@@ -47,13 +47,15 @@ wins, plus the fee for adding the answer. It splits the shares as
   price give a little.
 - The rest of Other's pool, as many YES as NO, is mana, and so is the fee. The
   new answer's NO side takes the fee's worth, or half if there's less, and the
-  new Other's the rest. Where Other's YES beyond its NO is above about 4,850
-  times that (an Other near 0% that holds a heavy position against it), no p
-  in [0.01, 0.99] prices the new answer at 2% on it, and its NO side takes what
-  2% needs out of the new Other's share instead, as far as the new Other can
-  spare it and still hold its own price at a p no higher than 0.99. Both parts
-  hold the same YES beyond the mana, so the split still pays the same whichever
-  wins.
+  new Other's the rest. Where Other's YES beyond its NO is above 99(1 − q)/q − 1
+  times that share for an opening at q (4,850 times at the 2% floor, 1,880 at
+  5%, 296 at 25%, 98 at 50%: an Other near 0% that holds a heavy position
+  against it, or a mid-priced Other whose pool is YES-heavy at a high p beside
+  a small fee), no p in [0.01, 0.99] prices the new answer at its opening on
+  it, and its NO side takes what the opening needs out of the new Other's share
+  instead, as far as the new Other can spare it and still hold its own price at
+  a p no higher than 0.99. Both parts hold the same YES beyond the mana, so the
+  split still pays the same whichever wins.
 
 So the new answer gets a pool of its own, paid for by the fee. The fee is
 tiered by the market's liquidity per answer (Ṁ25, Ṁ100, Ṁ1,000 or Ṁ10,000),

@@ -206,6 +206,227 @@ describe('CPMM Calculations', () => {
   })
 
   describe('calculateCpmmAmountToBuySharesFixedP (general p, cpmm-multi-2)', () => {
+    const residualFor = (
+      { pool, p }: CpmmState,
+      shares: number,
+      outcome: 'YES' | 'NO'
+    ) => {
+      const [own, other, pOwn] =
+        outcome === 'YES' ? [pool.YES, pool.NO, p] : [pool.NO, pool.YES, 1 - p]
+      return (cost: number) =>
+        cost - shares <= -own
+          ? -Infinity
+          : pOwn * Math.log1p((cost - shares) / own) +
+            (1 - pOwn) * Math.log1p(cost / other)
+    }
+
+    // The loop's own tolerance: rounding in h's two terms at the root.
+    const noiseFor = (
+      { pool, p }: CpmmState,
+      shares: number,
+      outcome: 'YES' | 'NO'
+    ) => {
+      const [own, other, pOwn] =
+        outcome === 'YES' ? [pool.YES, pool.NO, p] : [pool.NO, pool.YES, 1 - p]
+      return (cost: number) =>
+        8 *
+        Number.EPSILON *
+        (Math.abs(pOwn * Math.log1p((cost - shares) / own)) +
+          Math.abs((1 - pOwn) * Math.log1p(cost / other)))
+    }
+
+    // Independent bisection on the production residual, all the way to
+    // adjacent floats. A discontinuity can leave neither endpoint near zero.
+    const bisectCost = (
+      state: CpmmState,
+      shares: number,
+      outcome: 'YES' | 'NO'
+    ) => {
+      const own = state.pool[outcome]
+      const other = state.pool[outcome === 'YES' ? 'NO' : 'YES']
+      const residual = residualFor(state, shares, outcome)
+      let lo = shares > 0 ? Math.max(0, shares - own) : Math.max(shares, -other)
+      let hi = shares > 0 ? shares : 0
+      for (let i = 0; i < 2048; i++) {
+        const mid = lo + (hi - lo) / 2
+        if (!(mid > lo && mid < hi)) return { lo, hi }
+        if (residual(mid) < 0) lo = mid
+        else hi = mid
+      }
+      throw new Error('Bisection did not reach adjacent floats')
+    }
+
+    // Base loop from 72d02ef9, before the nudge and residual convergence guard.
+    const baseCost = (
+      state: CpmmState,
+      shares: number,
+      outcome: 'YES' | 'NO'
+    ) => {
+      const { YES: y, NO: n } = state.pool
+      if (shares === 0) return { cost: 0, iterations: 0, exhausted: false }
+      const { p } = state
+      const [own, other, pOwn] = outcome === 'YES' ? [y, n, p] : [n, y, 1 - p]
+      let lo = shares > 0 ? Math.max(0, shares - own) : Math.max(shares, -other)
+      let hi = shares > 0 ? shares : 0
+      if (!(hi > lo)) return { cost: hi, iterations: 0, exhausted: false }
+      const h = (a: number) =>
+        pOwn * Math.log1p((a - shares) / own) +
+        (1 - pOwn) * Math.log1p(a / other)
+      const slope = (a: number) =>
+        pOwn / (own + a - shares) + (1 - pOwn) / (other + a)
+      const price = (pOwn * other) / ((1 - pOwn) * own + pOwn * other)
+      let cost = shares * price
+      if (!(cost > lo && cost < hi)) cost = lo + (hi - lo) / 2
+      for (let i = 0; i < 100; i++) {
+        const value = cost - shares <= -own ? -Infinity : h(cost)
+        if (isNaN(value)) throw new Error('NaN in baseCost reference')
+        if (value === 0) return { cost, iterations: i + 1, exhausted: false }
+        if (value < 0) lo = cost
+        else hi = cost
+        let next = value === -Infinity ? NaN : cost - value / slope(cost)
+        if (!(next > lo && next < hi)) next = lo + (hi - lo) / 2
+        if (!(next > lo && next < hi))
+          return { cost: hi, iterations: i + 1, exhausted: false }
+        if (Math.abs(next - cost) <= 1e-15 * Math.abs(next))
+          return { cost: next, iterations: i + 1, exhausted: false }
+        cost = next
+      }
+      return { cost, iterations: 100, exhausted: true }
+    }
+
+    // Pre-fix loop from PR head 4aecfa37, with only return-value instrumentation.
+    const prefixCost = (
+      state: CpmmState,
+      shares: number,
+      outcome: 'YES' | 'NO'
+    ) => {
+      const { YES: y, NO: n } = state.pool
+      if (shares === 0) return { cost: 0, iterations: 0, exhausted: false }
+      const { p } = state
+      const [own, other, pOwn] = outcome === 'YES' ? [y, n, p] : [n, y, 1 - p]
+      let lo = shares > 0 ? Math.max(0, shares - own) : Math.max(shares, -other)
+      let hi = shares > 0 ? shares : 0
+      if (!(hi > lo)) return { cost: hi, iterations: 0, exhausted: false }
+      const h = (a: number) =>
+        pOwn * Math.log1p((a - shares) / own) +
+        (1 - pOwn) * Math.log1p(a / other)
+      const slope = (a: number) =>
+        pOwn / (own + a - shares) + (1 - pOwn) / (other + a)
+      const price = (pOwn * other) / ((1 - pOwn) * own + pOwn * other)
+      let cost = shares * price
+      if (!(cost > lo && cost < hi)) cost = lo + (hi - lo) / 2
+      const residual = (a: number) => (a - shares <= -own ? -Infinity : h(a))
+      const noise = (a: number) =>
+        8 *
+        Number.EPSILON *
+        (Math.abs(pOwn * Math.log1p((a - shares) / own)) +
+          Math.abs((1 - pOwn) * Math.log1p(a / other)))
+      let value = residual(cost)
+      for (let i = 0; i < 100; i++) {
+        if (isNaN(value)) throw new Error('NaN in prefixCost reference')
+        if (value === 0) return { cost, iterations: i + 1, exhausted: false }
+        if (value < 0) lo = cost
+        else hi = cost
+        let next = value === -Infinity ? NaN : cost - value / slope(cost)
+        if (next === cost)
+          next = cost + (value < 0 ? 1 : -1) * Math.abs(cost) * Number.EPSILON
+        if (!(next > lo && next < hi)) next = lo + (hi - lo) / 2
+        if (!(next > lo && next < hi))
+          return { cost: hi, iterations: i + 1, exhausted: false }
+        const nextValue = residual(next)
+        if (
+          Math.abs(next - cost) <= 1e-15 * Math.abs(next) &&
+          Math.abs(nextValue) <= noise(next)
+        )
+          return { cost: next, iterations: i + 1, exhausted: false }
+        cost = next
+        value = nextValue
+      }
+      return { cost, iterations: 100, exhausted: true }
+    }
+
+    // Fixed general-p loop, copied with return-value instrumentation only.
+    const fixedCost = (
+      state: CpmmState,
+      shares: number,
+      outcome: 'YES' | 'NO'
+    ) => {
+      const { YES: y, NO: n } = state.pool
+      if (shares === 0) return { cost: 0, iterations: 0, exhausted: false }
+      const { p } = state
+      const [own, other, pOwn] = outcome === 'YES' ? [y, n, p] : [n, y, 1 - p]
+      let lo = shares > 0 ? Math.max(0, shares - own) : Math.max(shares, -other)
+      let hi = shares > 0 ? shares : 0
+      if (!(hi > lo)) return { cost: hi, iterations: 0, exhausted: false }
+      const h = (a: number) =>
+        pOwn * Math.log1p((a - shares) / own) +
+        (1 - pOwn) * Math.log1p(a / other)
+      const slope = (a: number) =>
+        pOwn / (own + a - shares) + (1 - pOwn) / (other + a)
+      const price = (pOwn * other) / ((1 - pOwn) * own + pOwn * other)
+      let cost = shares * price
+      if (!(cost > lo && cost < hi)) cost = lo + (hi - lo) / 2
+      const residual = (a: number) => (a - shares <= -own ? -Infinity : h(a))
+      const noise = (a: number) =>
+        8 *
+        Number.EPSILON *
+        (Math.abs(pOwn * Math.log1p((a - shares) / own)) +
+          Math.abs((1 - pOwn) * Math.log1p(a / other)))
+      let value = residual(cost)
+      for (let i = 0; i < 100; i++) {
+        if (isNaN(value)) throw new Error('NaN in fixedCost reference')
+        if (value === 0) return { cost, iterations: i + 1, exhausted: false }
+        if (value < 0) lo = cost
+        else hi = cost
+        const derivative = slope(cost)
+        let next = value === -Infinity ? NaN : cost - value / derivative
+        const nudged = next === cost && Number.isFinite(derivative)
+        if (nudged)
+          next = cost + (value < 0 ? 1 : -1) * Math.abs(cost) * Number.EPSILON
+        if (!(next > lo && next < hi)) next = lo + (hi - lo) / 2
+        if (!(next > lo && next < hi))
+          return { cost: hi, iterations: i + 1, exhausted: false }
+        let nextValue = residual(next)
+        if (
+          nudged &&
+          nextValue < 0 === value < 0 &&
+          !(Math.abs(nextValue) <= noise(next))
+        ) {
+          next = lo + (hi - lo) / 2
+          if (!(next > lo && next < hi))
+            return { cost: hi, iterations: i + 1, exhausted: false }
+          nextValue = residual(next)
+        }
+        if (
+          Number.isFinite(nextValue) &&
+          Math.abs(next - cost) <= 1e-15 * Math.abs(next) &&
+          Math.abs(nextValue) <= noise(next)
+        )
+          return { cost: next, iterations: i + 1, exhausted: false }
+        cost = next
+        value = nextValue
+      }
+      return { cost, iterations: 100, exhausted: true }
+    }
+
+    const ulpsBetweenPositive = (a: number, b: number) => {
+      const view = new DataView(new ArrayBuffer(8))
+      view.setFloat64(0, a)
+      const aBits = view.getBigUint64(0)
+      view.setFloat64(0, b)
+      const bBits = view.getBigUint64(0)
+      return aBits > bBits ? aBits - bBits : bBits - aBits
+    }
+
+    const ulpsFromBracket = (
+      cost: number,
+      { lo, hi }: { lo: number; hi: number }
+    ) => {
+      const fromLo = ulpsBetweenPositive(cost, lo)
+      const fromHi = ulpsBetweenPositive(cost, hi)
+      return fromLo < fromHi ? fromLo : fromHi
+    }
+
     it("prices a share count below the pool's float resolution at 0", () => {
       const state = {
         pool: { YES: 3434.500000000031, NO: 6869.687037407544 },
@@ -346,6 +567,250 @@ describe('CPMM Calculations', () => {
         (1 - state.p) * Math.log1p((lower - shares) / NO) +
           state.p * Math.log1p(lower / YES)
       ).toBeLessThan(0)
+    })
+
+    it.each([
+      {
+        pool: { YES: 536870912, NO: 0.00000536870912 },
+        p: 0.01,
+        shares: 536870912,
+        outcome: 'YES' as const,
+      },
+      {
+        pool: { YES: 0.00000536870912, NO: 536870912 },
+        p: 0.99,
+        shares: 536870912,
+        outcome: 'NO' as const,
+      },
+    ])(
+      'bisects an infinite Newton slope for $outcome',
+      ({ pool, p, shares, outcome }) => {
+        const state: CpmmState = { pool, p, collectedFees: noFees }
+        const cost = calculateCpmmAmountToBuySharesFixedP(
+          state,
+          shares,
+          outcome
+        )
+        const bracket = bisectCost(state, shares, outcome)
+        expect(ulpsBetweenPositive(bracket.lo, bracket.hi)).toBe(1n)
+        expect(ulpsFromBracket(cost, bracket)).toBeLessThanOrEqual(4n)
+        expect(
+          ulpsBetweenPositive(cost, baseCost(state, shares, outcome).cost)
+        ).toBeLessThanOrEqual(4n)
+        expect(fixedCost(state, shares, outcome).cost).toBe(cost)
+        expect(
+          Math.abs(calculateCpmmShares(pool, p, cost, outcome) / shares - 1)
+        ).toBeLessThan(1e-6)
+      }
+    )
+
+    it.each(['YES', 'NO'] as const)(
+      'closes the bracket at the 1024-share rounding boundary for %s',
+      (outcome) => {
+        const own = 1024
+        const shares = own
+        const p = outcome === 'YES' ? 0.01 : 0.99
+        const pOwn = outcome === 'YES' ? p : 1 - p
+        const ulp = own * Number.EPSILON
+        const targetStart = (3 * ulp) / 8
+        // Invert shares * price to place the start strictly between ulp/4 and
+        // ulp/2: h is finite here, but own + cost - shares rounds to zero.
+        const other =
+          (targetStart * (1 - pOwn) * own) / (pOwn * (shares - targetStart))
+        const state: CpmmState = {
+          pool:
+            outcome === 'YES'
+              ? { YES: own, NO: other }
+              : { YES: other, NO: own },
+          p,
+          collectedFees: noFees,
+        }
+        const start =
+          shares * ((pOwn * other) / ((1 - pOwn) * own + pOwn * other))
+        expect(start).toBeGreaterThan(ulp / 4)
+        expect(start).toBeLessThan(ulp / 2)
+        const previous = prefixCost(state, shares, outcome)
+        expect(previous.iterations).toBe(100)
+        expect(previous.exhausted).toBe(true)
+        expect(
+          Math.abs(residualFor(state, shares, outcome)(previous.cost))
+        ).toBeGreaterThan(1e-3)
+        const cost = calculateCpmmAmountToBuySharesFixedP(
+          state,
+          shares,
+          outcome
+        )
+        expect(
+          ulpsFromBracket(cost, bisectCost(state, shares, outcome))
+        ).toBeLessThanOrEqual(4n)
+        const fixed = fixedCost(state, shares, outcome)
+        expect(fixed.cost).toBe(cost)
+        expect(fixed.iterations).toBeLessThan(100)
+        expect(
+          Math.abs(
+            calculateCpmmShares(state.pool, state.p, cost, outcome) / shares - 1
+          )
+        ).toBeLessThan(1e-6)
+      }
+    )
+
+    it('converges to the covering adjacent float when a Newton nudge stalls from above', () => {
+      const state: CpmmState = {
+        pool: { YES: 536870911, NO: 0.00000536870912 },
+        p: 0.01,
+        collectedFees: noFees,
+      }
+      const shares = 536870912
+      const cost = calculateCpmmAmountToBuySharesFixedP(state, shares, 'YES')
+      expect(
+        ulpsFromBracket(cost, bisectCost(state, shares, 'YES'))
+      ).toBeLessThanOrEqual(4n)
+      const previous = prefixCost(state, shares, 'YES')
+      const fixed = fixedCost(state, shares, 'YES')
+      expect(previous.iterations).toBe(100)
+      expect(previous.exhausted).toBe(true)
+      expect(fixed.cost).toBe(cost)
+      expect(fixed.iterations).toBeLessThan(100)
+      expect(
+        calculateCpmmShares(state.pool, state.p, cost, 'YES')
+      ).toBeGreaterThanOrEqual(shares * (1 - 1e-9))
+    })
+
+    it('is never further from the root than before, and at it wherever it converges, across random states', () => {
+      let seed = 4124
+      const random = () => {
+        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
+        return seed / 2 ** 32
+      }
+      const logUniform = () => 10 ** (-16 + 25 * random())
+      const ps = [0.01, 0.3, 0.49, 0.51, 0.7, 0.99]
+      // The root here is the float root of the loop's own residual, which the
+      // same-residual bisection to adjacent floats also finds. Where cost -
+      // shares cancels, h is quantized and that root can sit a few ulps off
+      // either endpoint, so distances are measured to the nearer one.
+      let checked = 0
+      let convergedBefore = 0
+      let differsFromPrefix = 0
+      let maxPrefixUlps = 0n
+      let prefixExhausted = 0
+      let fixedExhausted = 0
+      let maxFixedIterations = 0
+      let maxBisectionUlps = 0n
+      const failures: object[] = []
+      const check = (
+        state: CpmmState,
+        shares: number,
+        outcome: 'YES' | 'NO'
+      ) => {
+        checked++
+        const residual = residualFor(state, shares, outcome)
+        const cost = calculateCpmmAmountToBuySharesFixedP(
+          state,
+          shares,
+          outcome
+        )
+        const previous = prefixCost(state, shares, outcome)
+        const fixed = fixedCost(state, shares, outcome)
+        const bracket = bisectCost(state, shares, outcome)
+        const previousUlps = ulpsBetweenPositive(cost, previous.cost)
+        const bisectionUlps = ulpsFromBracket(cost, bracket)
+        const previousBisectionUlps = ulpsFromBracket(previous.cost, bracket)
+        if (previousUlps > 4n) {
+          differsFromPrefix++
+          if (previousUlps > maxPrefixUlps) maxPrefixUlps = previousUlps
+        }
+        if (previous.exhausted) prefixExhausted++
+        if (fixed.exhausted) fixedExhausted++
+        maxFixedIterations = Math.max(maxFixedIterations, fixed.iterations)
+        if (bisectionUlps > maxBisectionUlps) maxBisectionUlps = bisectionUlps
+        const fail = (kind: string) =>
+          failures.push({
+            kind,
+            state,
+            shares,
+            outcome,
+            cost,
+            fixed,
+            previous,
+            bracket,
+            bisectionUlps: bisectionUlps.toString(),
+            previousBisectionUlps: previousBisectionUlps.toString(),
+            h: residual(cost),
+            hPrevious: residual(previous.cost),
+          })
+        // The test copy is the production loop.
+        if (fixed.cost !== cost) fail('copy differs from production')
+        if (!Number.isFinite(cost)) fail('non-finite cost')
+        if (ulpsBetweenPositive(bracket.lo, bracket.hi) !== 1n)
+          fail('bisection bracket not adjacent')
+        // Where the loop converged before, it still lands within rounding of
+        // the same cost: the change only reaches cases that stalled.
+        if (Math.abs(residual(previous.cost)) <= 1e-9) {
+          convergedBefore++
+          if (previousUlps > 4n) fail('moved a converged cost')
+        }
+        // Never further from the root than before.
+        if (bisectionUlps > 4n && bisectionUlps > previousBisectionUlps)
+          fail('further from the root than before')
+        // And at the root wherever the iterations did not run out (the
+        // pre-existing 100-step budget on sub-1e-12 prices aside): within
+        // rounding of the bisection's adjacent floats, or h within rounding
+        // of 0. Where h rounds to 0 over a stretch of floats, Newton stops at
+        // the first it reaches and the bisection at the lowest.
+        if (
+          !fixed.exhausted &&
+          bisectionUlps > 4n &&
+          !(Math.abs(residual(cost)) <= noiseFor(state, shares, outcome)(cost))
+        )
+          fail('converged away from the root')
+      }
+      // 24,000 log-uniform cases, exercising both outcomes at every p.
+      for (let i = 0; i < 2000; i++) {
+        const pool = { YES: logUniform(), NO: logUniform() }
+        for (const p of ps)
+          for (const outcome of ['YES', 'NO'] as const) {
+            const shares =
+              10 ** (-16 + random() * (Math.log10(pool[outcome]) + 16))
+            check({ pool, p, collectedFees: noFees }, shares, outcome)
+          }
+      }
+      // Another 2,400 cases put shares exactly on a power-of-two own pool,
+      // including the cancellation boundary that made the slope infinite.
+      for (let i = 0; i < 200; i++) {
+        const own = 2 ** (-53 + Math.floor(83 * random()))
+        const other = logUniform()
+        for (const p of ps)
+          for (const outcome of ['YES', 'NO'] as const) {
+            const pool =
+              outcome === 'YES'
+                ? { YES: own, NO: other }
+                : { YES: other, NO: own }
+            check({ pool, p, collectedFees: noFees }, own, outcome)
+          }
+      }
+      expect(checked).toBe(26_400)
+      expect(convergedBefore).toBeGreaterThan(20_000)
+      expect(fixedExhausted).toBeLessThanOrEqual(prefixExhausted)
+      console.log('CPMM solver scan', {
+        cases: checked,
+        convergedBefore,
+        differsFromPrefixByMoreThan4Ulps: differsFromPrefix,
+        maxPrefixUlpDifference: maxPrefixUlps.toString(),
+        prefixExhausted100: prefixExhausted,
+        fixedExhausted100: fixedExhausted,
+        maxFixedIterations,
+        maxBisectionUlpDistance: maxBisectionUlps.toString(),
+      })
+      const byKind: { [kind: string]: number } = {}
+      for (const f of failures as { kind: string }[])
+        byKind[f.kind] = (byKind[f.kind] ?? 0) + 1
+      if (failures.length)
+        console.log(
+          'CPMM solver scan failures',
+          byKind,
+          JSON.stringify(failures.slice(0, 3), null, 1)
+        )
+      expect(byKind).toEqual({})
     })
 
     it('leaves the p = 0.5 closed form unchanged', () => {

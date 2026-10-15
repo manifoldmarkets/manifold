@@ -323,23 +323,47 @@ export function calculateCpmmAmountToBuySharesFixedP(
     if (value === 0) return cost
     if (value < 0) lo = cost
     else hi = cost
-    let next = value === -Infinity ? NaN : cost - value / slope(cost)
+    const derivative = slope(cost)
+    let next = value === -Infinity ? NaN : cost - value / derivative
     // A step below half an ulp leaves the root within rounding of the cost:
-    // the next float toward it, or two, settles which side.
-    if (next === cost)
+    // the next float toward it, or two, settles which side. Not where the
+    // slope is infinite: there the side the shares come from has rounded to
+    // nothing (own + cost - shares is 0 while cost - shares is still above
+    // -own, at a power of two), the step is 0 whatever h is, and only the
+    // midpoint moves. Nudging there crawled a float a step until the
+    // iterations ran out, returning a cost a fraction of the root.
+    const nudged = next === cost && Number.isFinite(derivative)
+    if (nudged)
       next = cost + (value < 0 ? 1 : -1) * Math.abs(cost) * Number.EPSILON
     if (!(next > lo && next < hi)) next = lo + (hi - lo) / 2
     // Down to adjacent floats: the high end is the least cost known to cover it.
     if (!(next > lo && next < hi)) return hi
-    const nextValue = residual(next)
+    let nextValue = residual(next)
+    // A nudge is right only where the root is within rounding of the cost, so
+    // it either brackets the root or lands within rounding of it. Where h
+    // keeps its sign and stays clear of 0, rounding has flattened h (the
+    // cancellation in cost - shares) and the slope misled: take the midpoint,
+    // which halves the bracket, rather than crawl a float at a time.
+    if (
+      nudged &&
+      nextValue < 0 === value < 0 &&
+      !(Math.abs(nextValue) <= noise(next))
+    ) {
+      next = lo + (hi - lo) / 2
+      if (!(next > lo && next < hi)) return hi
+      nextValue = residual(next)
+    }
     // A step down to a few ulps means Newton has converged, where h(next) is
     // within rounding of 0. Not where h is so steep that the step is small
     // only because the slope is huge: a sale from a side below an ulp of the
     // shares starts within an ulp of the bracket's low end, where the slope is
     // pOwn over that ulp, and its first step is below the tolerance while h is
     // still -0.04, a few hundred ulps short of the root. There the iteration
-    // goes on, and the bracket closes on the root where the steps can't.
+    // goes on, and the bracket closes on the root where the steps can't. Nor
+    // where next would drain the side (h is -Infinity): that is below the
+    // root however small the step, and the bracket closes just above it.
     if (
+      Number.isFinite(nextValue) &&
       Math.abs(next - cost) <= 1e-15 * Math.abs(next) &&
       Math.abs(nextValue) <= noise(next)
     )
@@ -1413,9 +1437,11 @@ const clampP = (p: number, [lo, hi] = [MIN_CPMM_PROB, MAX_CPMM_PROB]) =>
 //   per answer, so the new answer gets a pool of its own about as deep as the
 //   others', not a sliver of Other's. Where Other's YES beyond its NO dwarfs
 //   the fee, so that no p in band would price the new answer at its opening
-//   price on it, the new answer's side takes what that price needs out of the
-//   new Other's share, as far as the new Other can hold its own price without
-//   it (extraAt).
+//   price on it (above 99(1 - q)/q - 1 times the new answer's NO share for an
+//   opening at q: 4,850 times at the 2% floor, 296 at 25%, 98 at 50%), the
+//   new answer's side takes what that price needs out of the new Other's
+//   share, as far as the new Other can hold its own price without it
+//   (extraAt).
 // Every outcome then pays the fee more than it did, and nothing else changes.
 // A pool's p sets its prices without moving any value, so the prices come
 // last. The new answer opens at newAnswerOpeningProb(what Other has), which
@@ -1511,17 +1537,17 @@ export function addAnswerToCpmmMulti2Pools(
   })
   const newProbAt = (sets: number, extra: number) => {
     const pool = newPoolAt(sets, extra)
-    return getCpmmProbability(
-      pool,
-      clampP(pForProbability(pool, openAt))
-    )
+    return getCpmmProbability(pool, clampP(pForProbability(pool, openAt)))
   }
   // The new Other gives what it can toward the new answer, down to 1%.
   const otherTargetFor = (newProb: number) =>
     room < MIN_CPMM_PROB ? room : Math.max(MIN_CPMM_PROB, room - newProb)
   // The mana the new answer's pool takes beyond the fee's worth. Where Other's
-  // YES beyond its NO is far above newNo (for a 2% opening, about 4,850 times
-  // it), no p in band prices the new answer at openAt on newNo alone: it opens
+  // YES beyond its NO is far above newNo (above 99(1 - q)/q - 1 times it for
+  // an opening at q: 4,850 times at the 2% floor, 1,880 at 5%, 296 at 25%, 98
+  // at 50%, so an Other near 0% holding a heavy position against it, or a
+  // mid-priced Other whose pool is YES-heavy at a high p beside a small fee),
+  // no p in band prices the new answer at openAt on newNo alone: it opens
   // below that, even below the 1% bets are held to. It takes what openAt needs
   // from the new Other's share, as far as the new Other can spare it and still
   // hold its own price at a p no higher than 0.99; where it can't spare it
@@ -1580,7 +1606,10 @@ export function addAnswerToCpmmMulti2Pools(
       sumBy(listedIds, (id) =>
         getCpmmProbability(withSets(listed[id].pool), pAt(id, s))
       )
-    if (keptAt(0) > keep) return undefined
+    // Within rounding, as the two checks below: with every listed answer at
+    // its p floor, keptAt(0) and keep reach the same sum by different
+    // arithmetic, and a strict comparison refused the add by an ulp.
+    if (keptAt(0) > keep + 1e-12) return undefined
     let [lo, hi] = [0, 1]
     // Within rounding of keeping every price, they keep them exactly.
     if (keptAt(1) <= keep + 1e-12) lo = 1

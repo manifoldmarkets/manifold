@@ -545,6 +545,102 @@ describe('addAnswerToCpmmMulti2Pools', () => {
     )
   })
 
+  it('tolerates rounding when a listed answer already sits at its lower p bound', () => {
+    const before: Pools = {
+      a: { pool: { YES: 1, NO: 4 }, p: 0.01 },
+      other: { pool: { YES: 4_000_000, NO: 1_000_000 }, p: 0.99 },
+    }
+    const fee = 10_000
+    const after = split(before, fee)
+    expectSplitKeepsPayouts(before, after, fee)
+    expectSane(after)
+    expect(sumBy(Object.values(after), prob)).toBeCloseTo(1, 9)
+    expect(after.a).toEqual(before.a)
+  })
+
+  it('opens at 2% when the listed lower bound differs from the price left by one ulp', () => {
+    const before: Pools = {
+      a0: {
+        pool: { YES: 0.009733061358648928, NO: 1366.1110638140321 },
+        p: 0.023014311599191217,
+      },
+      other: {
+        pool: { YES: 82091989.6959784, NO: 24828.726675981437 },
+        p: 0.5,
+      },
+    }
+    const fee = 100
+    const after = split(before, fee)
+    expectSplitKeepsPayouts(before, after, fee)
+    expectSane(after)
+    expect(sumBy(Object.values(after), prob)).toBeCloseTo(1, 9)
+    expect(prob(after.new)).toBeCloseTo(0.02, 9)
+    expect(after.a0.p).toBe(0.01)
+  })
+
+  it('does not refuse lower-bound listed prices solely because of rounding across fee tiers', () => {
+    let seed = 4124
+    const rand = () => {
+      seed = (seed * 16807) % 2147483647
+      return seed / 2147483647
+    }
+    const logUniform = (lo: number, hi: number) =>
+      Math.exp(Math.log(lo) + rand() * (Math.log(hi) - Math.log(lo)))
+    const feeTiers = [25, 100, 1000, 10_000]
+    const comparisons = feeTiers.map(() => 0)
+    for (let trial = 0; trial < 600; trial++) {
+      const n = 1 + Math.floor(rand() * 6)
+      const room = 0.03 + 0.94 * rand()
+      const weights = Array.from({ length: n }, () => 0.1 + rand())
+      const total = sumBy(weights)
+      const before: Pools = {}
+      weights.forEach((weight, i) => {
+        const q = ((1 - room) * weight) / total
+        const { pool } = poolAt(q, 0.01, logUniform(1, 1e7))
+        // Keep the exact boundary float, not pForProbability's round trip.
+        before[`a${i}`] = { pool, p: 0.01 }
+      })
+      // YES >= NO leaves the listed pools and their lower-bound p unchanged.
+      const otherP = trial % 2 === 0 ? 0.99 : room + (0.99 - room) * rand()
+      before.other = poolAt(room, otherP, logUniform(1, 1e9))
+      expect(prob(before.other)).toBeGreaterThanOrEqual(0.03)
+      expect(
+        1 -
+          sumBy(Object.entries(before), ([id, a]) =>
+            id === 'other' ? 0 : prob(a)
+          )
+      ).toBeGreaterThanOrEqual(0.03)
+      const perturbed: Pools = Object.fromEntries(
+        Object.entries(before).map(([id, a]) => [
+          id,
+          id === 'other' ? a : { ...a, p: 0.01 * (1 + 1e-9) },
+        ])
+      )
+      feeTiers.forEach((fee, tier) => {
+        const after = addAnswerToCpmmMulti2Pools(before, 'other', 'new', fee)
+        const offBoundary = addAnswerToCpmmMulti2Pools(
+          perturbed,
+          'other',
+          'new',
+          fee
+        )
+        if (offBoundary) {
+          comparisons[tier]++
+          expect(after).toBeDefined()
+          expectSplitKeepsPayouts(perturbed, offBoundary, fee)
+          expectSane(offBoundary)
+        }
+        if (after) {
+          expectSplitKeepsPayouts(before, after, fee)
+          expectSane(after)
+        }
+      })
+    }
+    // Each fee tier must exercise the implication on at least 500 states.
+    for (const checked of comparisons)
+      expect(checked).toBeGreaterThanOrEqual(500)
+  })
+
   it('keeps payouts, prices and p in band over arbitrary markets', () => {
     let seed = 7
     const rand = () => {
@@ -685,6 +781,28 @@ describe('addAnswerToCpmmMulti2Pools', () => {
         12
       )
     }
+  })
+
+  it('takes the NO the opening needs above the 2% floor too', () => {
+    // The extra-NO path fires wherever Other's YES beyond its NO is above
+    // 99(1 - q)/q - 1 times the new answer's NO share for an opening at q:
+    // 4,850 times at the 2% floor, but 98 times at a 50% opening. Other at
+    // 50% on p 0.99 holds 98 times the YES of its NO; split beside a 50%
+    // answer for Ṁ25, the new answer opens at 25%, half of Other, on NO moved
+    // from the new Other's share, where the fee alone priced it at 2.5%.
+    const before: Pools = {
+      a0: poolAt(0.5, 0.5, 3000),
+      other: { pool: { YES: 99_000, NO: 1000 }, p: 0.99 },
+    }
+    const after = split(before, 25)
+    expectSplitKeepsPayouts(before, after, 25)
+    expectSane(after)
+    expect(prob(after.new)).toBeCloseTo(newAnswerOpeningProb(0.5), 12)
+    expect(after.new.p).toBeLessThanOrEqual(MAX_CPMM_PROB)
+    expect(after.new.pool.NO).toBeGreaterThan(25)
+    expect(after.other.p).toBeLessThan(MAX_CPMM_PROB)
+    expect(prob(after.other)).toBeCloseTo(0.25, 12)
+    expect(prob(after.a0)).toBeCloseTo(0.5, 12)
   })
 })
 
