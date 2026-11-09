@@ -100,3 +100,18 @@ test('a linked poll edited without a date shows Never and sends Never', () => {
     assert.deepEqual(getCreateMarketCloseParams(edited), { neverCloses: true })
   }
 })
+
+test('a closing time error is announced next to the date and time inputs', () => {
+  const error = 'Close time must be in the future'
+  const date = { closeDate: '2026-11-09', closeHoursMinutes: '10:00' }
+  assert.match(
+    renderToStaticMarkup(
+      <CloseTimeSection {...props} {...date} error={error} />
+    ),
+    /role="alert"[^>]*>Close time must be in the future</
+  )
+  assert.doesNotMatch(
+    renderToStaticMarkup(<CloseTimeSection {...props} {...date} />),
+    /role="alert"/
+  )
+})
