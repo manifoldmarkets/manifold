@@ -156,11 +156,16 @@ beforeEach(() => {
       totalLiquidity?: (field: string) => string
     }
     for (const field of ['subsidyPool', 'totalLiquidity'] as const) {
-      const change = binaryUpdate[field]
+      const change = binaryUpdate[field] as
+        | ((field: string) => string)
+        | number
+        | undefined
       if (typeof change === 'function') {
         const delta = Number(change(field))
         expect(Number.isFinite(delta)).toBe(true)
         contract[field] += delta
+      } else if (typeof change === 'number') {
+        contract[field] = change
       }
     }
     if (binaryUpdate.pool) contract.pool = binaryUpdate.pool
@@ -376,6 +381,27 @@ it('refuses the whole withdrawal, before writing anything, if a provider account
   expect(broadcastUserUpdates).not.toHaveBeenCalled()
 })
 
+it('counts a rounding residue in pending liquidity as none, and empties it outright when it takes it all', async () => {
+  // What taking a float's worth out of an exact decimal can leave.
+  contract.subsidyPool = -3.3e-15
+  await invoke(300)
+  expect(contract.subsidyPool).toBe(0)
+  expect(contract.pool.YES + contract.pool.NO).toBeLessThan(900 + 2100)
+  contract.subsidyPool = 99.66666666666667
+  await invoke(99.66666666666667)
+  expect(jest.mocked(updateContract).mock.calls.at(-1)?.[2]).toMatchObject({
+    subsidyPool: 0,
+  })
+  expect(contract.subsidyPool).toBe(0)
+})
+
+it('refuses, writing nothing, when pending liquidity is negative by more than rounding', async () => {
+  contract.subsidyPool = -1
+  await expect(invoke(300)).rejects.toMatchObject({ code: 500 })
+  expect(updateContract).not.toHaveBeenCalled()
+  expect(payments).toHaveLength(0)
+})
+
 it('locks the market row before reading it', async () => {
   await invoke(300)
   const lock = jest.mocked(transaction.oneOrNone).mock.invocationCallOrder[0]
@@ -452,6 +478,30 @@ describe('a linked cpmm-multi-2 market', () => {
         expect(after[userId] + credited).toBeCloseTo(before[i][userId], 8)
       }
     })
+  })
+
+  it('loses a provider at most the Ṁ0.001 that resolution leaves out of any payout', async () => {
+    // A provider with a sliver of the market: once half of it is given back,
+    // what is left of their payout is under the cut-off.
+    Object.assign(contract, {
+      subsidyPool: 100,
+      answers: [
+        { id: 'a', poolYes: 50, poolNo: 50, p: 0.5, subsidyPool: 0 },
+        { id: 'b', poolYes: 50, poolNo: 50, p: 0.5, subsidyPool: 0 },
+      ],
+    })
+    liquidities = [lp('alice', 199.999, 'a'), lp('dust', 0.001, 'd')]
+    const before = payoutsFor({ a: 1 })
+    expect(before.dust).toBeCloseTo(0.001, 12)
+    await invoke(100)
+    const after = payoutsFor({ a: 1 })
+    const back = payments.find((p) => p.toId === 'dust')!.amount
+    expect(back).toBeCloseTo(0.0005, 12)
+    expect(after.dust).toBeUndefined()
+    expect(before.dust - back).toBeLessThanOrEqual(0.001)
+    // Everyone else ends exactly as before.
+    const aliceBack = payments.find((p) => p.toId === 'alice')!.amount
+    expect(after.alice + aliceBack).toBeCloseTo(before.alice, 9)
   })
 
   it.each([

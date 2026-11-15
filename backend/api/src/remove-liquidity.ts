@@ -30,7 +30,9 @@ import {
 // together, each in proportion to their net contribution to the market
 // (getMultiLiquidityPoolPayouts), whichever answer wins. So mana taken out of
 // the market's pending subsidy comes out of what every outcome pays them by
-// the same amount, as it does on a binary market.
+// the same amount, as it does on a binary market. (Resolution leaves out a
+// provider's payout below Ṁ0.001, so a provider whose remaining share falls
+// under that loses it, as one with that little always has.)
 const isLinkedMultiCpmm2 = (
   contract: Contract
 ): contract is CPMMMultiContract =>
@@ -153,12 +155,17 @@ export const removeLiquidity: APIHandler<'market/:contractId/remove-liquidity'> 
             )} of this market was not found`
           )
 
-        const pendingLiquidity = contract.subsidyPool ?? 0
-        if (!Number.isFinite(pendingLiquidity) || pendingLiquidity < 0)
+        // Pending liquidity is kept as an exact decimal and read back as a
+        // float, so taking all of what was read can leave a residue of a few
+        // 1e-15 either way. Anything that small counts as none, and taking it
+        // all empties it outright, below.
+        const storedPending = contract.subsidyPool ?? 0
+        if (!Number.isFinite(storedPending) || storedPending < -1e-9)
           throw new APIError(
             500,
-            `This market's pending liquidity is ${pendingLiquidity}`
+            `This market's pending liquidity is ${storedPending}`
           )
+        const pendingLiquidity = Math.max(0, storedPending)
 
         const takeFromPending = Math.min(pendingLiquidity, totalAmount)
         const takeFromPool = totalAmount - takeFromPending
@@ -191,7 +198,12 @@ export const removeLiquidity: APIHandler<'market/:contractId/remove-liquidity'> 
         }
 
         await updateContract(pgTrans, contractId, {
-          subsidyPool: FieldVal.increment(-takeFromPending),
+          // An absolute 0 is safe under the market's lock: nothing has
+          // written the row since it was read.
+          subsidyPool:
+            takeFromPending >= pendingLiquidity
+              ? 0
+              : FieldVal.increment(-takeFromPending),
           totalLiquidity: FieldVal.increment(-totalAmount),
         })
 
