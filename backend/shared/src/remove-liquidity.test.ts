@@ -26,6 +26,7 @@ import { getContract, getUser } from 'shared/utils'
 import {
   broadcastNewSubsidy,
   broadcastUpdatedAnswers,
+  broadcastUpdatedContract,
 } from 'shared/websockets/helpers'
 import { updateAnswers } from 'shared/supabase/answers'
 import { getCpmmProbability } from 'common/calculate-cpmm'
@@ -54,6 +55,7 @@ jest.mock('shared/supabase/users', () => ({ broadcastUserUpdates: jest.fn() }))
 jest.mock('shared/websockets/helpers', () => ({
   broadcastNewSubsidy: jest.fn(),
   broadcastUpdatedAnswers: jest.fn(),
+  broadcastUpdatedContract: jest.fn(),
 }))
 jest.mock('shared/supabase/answers', () => ({ updateAnswers: jest.fn() }))
 jest.mock(
@@ -419,6 +421,48 @@ it('refuses, writing nothing, when pending liquidity is negative by more than ro
   await expect(invoke(300)).rejects.toMatchObject({ code: 500 })
   expect(updateContract).not.toHaveBeenCalled()
   expect(payments).toHaveLength(0)
+})
+
+it('refuses, writing nothing, a withdrawal so close to everything the providers put in that rounding would move their shares', async () => {
+  // About 41% / 59% of Ṁ6,201 between two providers, and pools worth far
+  // more after trading: withdrawing all but a hair of it would leave each
+  // remainder a rounding error, and resolution would split the pools by
+  // those.
+  contract.pool = { YES: 20000, NO: 20000 }
+  contract.subsidyPool = 0
+  liquidities = [lp('alice', 2560.4, 'a'), lp('bob', 3640.6, 'b')]
+  await expect(invoke(6200.999999999998)).rejects.toMatchObject({ code: 403 })
+  await expect(invoke(6200.999999999998)).rejects.toThrow(
+    /keep each one's share exact/
+  )
+  expect(payments).toHaveLength(0)
+  expect(updateContract).not.toHaveBeenCalled()
+  // Leaving Ṁ1 keeps the shares exact.
+  await invoke(6200)
+  const remaining = (id: string) =>
+    liquidities.filter((l) => l.userId === id).reduce((t, l) => t + l.amount, 0)
+  expect(
+    remaining('alice') / (remaining('alice') + remaining('bob'))
+  ).toBeCloseTo(2560.4 / 6201, 9)
+})
+
+it('announces the market, balances and pools only once it has committed', async () => {
+  const response = await invoke(1100)
+  // Every write held its announcement.
+  for (const call of jest.mocked(updateContract).mock.calls)
+    expect(call[3]).toEqual({ broadcast: false })
+  expect(broadcastUpdatedContract).not.toHaveBeenCalled()
+  await response.continue?.()
+  expect(broadcastUpdatedContract).toHaveBeenCalledTimes(1)
+  expect(jest.mocked(broadcastUpdatedContract).mock.calls[0]).toEqual([
+    'public',
+    expect.objectContaining({
+      id: 'market',
+      subsidyPool: 0,
+      totalLiquidity: 5800 - 1100,
+      pool: { YES: 200, NO: 1400 },
+    }),
+  ])
 })
 
 it('locks the market row before reading it', async () => {

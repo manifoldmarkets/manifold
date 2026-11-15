@@ -3,6 +3,7 @@ import {
   getCpmmMulti2SumToOneRemovalLimit,
   getCpmmProbability,
   getLiquidityProvidersNetTotal,
+  getCpmmLiquidityPoolWeights,
   getLiquidityWithdrawalShares,
   removeCpmmLiquidity,
   removeCpmmMulti2SumToOneLiquidity,
@@ -31,6 +32,7 @@ import { updateAnswers } from 'shared/supabase/answers'
 import {
   broadcastNewSubsidy,
   broadcastUpdatedAnswers,
+  broadcastUpdatedContract,
 } from 'shared/websockets/helpers'
 import { createLiquidityReturnedNotifications } from 'shared/notifications/create-liquidity-returned-notifications'
 import {
@@ -155,6 +157,34 @@ export const removeContractLiquidity = async (
           netTotal
         )} into this market, so less than that can be withdrawn`
       )
+    // The negative rows have to leave every provider's share of what is left
+    // where it was. Close to the providers' whole net contribution, each
+    // remainder is the difference of two nearly equal numbers, and rounding
+    // could move a share of the pools from one provider to another.
+    const weightsBefore = getCpmmLiquidityPoolWeights(liquidities)
+    const weightsAfter = getCpmmLiquidityPoolWeights([
+      ...liquidities,
+      ...Object.entries(shares).map(
+        ([id, share]) =>
+          ({
+            userId: id,
+            contractId,
+            amount: -share,
+            createdTime: Date.now(),
+          } as LiquidityProvision)
+      ),
+    ])
+    const sharesMove = Object.keys({ ...weightsBefore, ...weightsAfter }).some(
+      (id) =>
+        !(Math.abs((weightsAfter[id] ?? 0) - (weightsBefore[id] ?? 0)) <= 1e-9)
+    )
+    if (sharesMove)
+      throw new APIError(
+        403,
+        `That is too close to all ${formatMoneyWithDecimals(
+          netTotal
+        )} the providers have put into this market to keep each one's share exact: withdraw less`
+      )
 
     // Every provider's account has to be there to be paid. The credit
     // below wouldn't notice one that isn't (its CONTRACT -> USER check
@@ -252,21 +282,43 @@ export const removeContractLiquidity = async (
         throw new APIError(403, `Remaining liquidity too low`)
       }
 
-      await updateContract(pgTrans, contractId, {
-        pool: newPool,
-        p: newP,
-      })
+      await updateContract(
+        pgTrans,
+        contractId,
+        { pool: newPool, p: newP },
+        { broadcast: false }
+      )
     }
 
-    await updateContract(pgTrans, contractId, {
-      // An absolute 0 is safe under the market's lock: nothing has written
-      // the row since it was read.
-      subsidyPool:
-        takeFromPending >= pendingLiquidity
-          ? 0
-          : FieldVal.increment(-takeFromPending),
-      totalLiquidity: FieldVal.increment(-totalAmount),
-    })
+    // Announced after the commit, below, as everything this writes is.
+    const updated = await updateContract(
+      pgTrans,
+      contractId,
+      {
+        // An absolute 0 is safe under the market's lock: nothing has written
+        // the row since it was read.
+        subsidyPool:
+          takeFromPending >= pendingLiquidity
+            ? 0
+            : FieldVal.increment(-takeFromPending),
+        totalLiquidity: FieldVal.increment(-totalAmount),
+      },
+      { broadcast: false }
+    )
+    const changed = [
+      'subsidyPool',
+      'totalLiquidity',
+      ...(takeFromPool > 0 && !linked ? ['pool', 'p'] : []),
+    ]
+    const contractUpdate = {
+      id: contractId,
+      ...Object.fromEntries(
+        changed.map((k) => [
+          k,
+          (updated as unknown as Record<string, unknown>)[k] ?? null,
+        ])
+      ),
+    }
 
     const provisions: LiquidityProvision[] = []
     // Balance updates to announce once this commits, from this attempt
@@ -313,9 +365,10 @@ export const removeContractLiquidity = async (
       'providers'
     )
 
-    return { contract, provisions, userUpdates, answerUpdates }
+    return { contract, provisions, userUpdates, answerUpdates, contractUpdate }
   })
-  const { contract, provisions, userUpdates, answerUpdates } = result
+  const { contract, provisions, userUpdates, answerUpdates, contractUpdate } =
+    result
 
   const liquidity = provisions.find((l) => l.userId === userId)!
   const returned = provisions.filter((l) => l.userId !== userId)
@@ -323,6 +376,7 @@ export const removeContractLiquidity = async (
   return {
     result: liquidity,
     continue: async () => {
+      broadcastUpdatedContract(contract.visibility, contractUpdate)
       broadcastUserUpdates(userUpdates)
       broadcastUpdatedAnswers(contract.id, answerUpdates)
       broadcastNewSubsidy(contract.id, contract.visibility, -totalAmount)

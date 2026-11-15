@@ -1,6 +1,7 @@
 import { mapValues, sum, sumBy } from 'lodash'
 import {
   addCpmmMultiLiquidityAnswersSumToOneV2,
+  canDeployCpmmMulti2Liquidity,
   cpmmMulti2SumToOneCreationPools,
   getCpmmMulti2SumToOneRemovalLimit,
   getCpmmProbability,
@@ -207,6 +208,93 @@ describe('removeCpmmMulti2SumToOneLiquidity', () => {
     }
     // Most draws leave something to withdraw.
     expect(checked).toBeGreaterThan(200)
+  })
+
+  it('takes nothing out of pools too large to take the amount off exactly', () => {
+    // A pool of 2^54 shares can't lose half a share: the pools would keep
+    // what is paid out.
+    const huge: Pools = {
+      a0: { pool: { YES: 2 ** 54, NO: 2 ** 54 }, p: 0.5 },
+      a1: { pool: { YES: 2 ** 54, NO: 2 ** 54 }, p: 0.5 },
+    }
+    expect(removeCpmmMulti2SumToOneLiquidity(huge, 1).error).toBe(
+      'The pools are too large to withdraw this exactly'
+    )
+    // Reserves whose sum overflows.
+    const overflowing: Pools = {
+      a0: { pool: { YES: 1e308, NO: 1e308 }, p: 0.5 },
+      a1: { pool: { YES: 1e308, NO: 1e308 }, p: 0.5 },
+    }
+    expect(
+      removeCpmmMulti2SumToOneLiquidity(overflowing, 100).error
+    ).toBeTruthy()
+    expect(getCpmmMulti2SumToOneRemovalLimit(overflowing)).toBe(0)
+    // Whatever the limit says can be withdrawn can be, and nothing past it.
+    for (const pools of [huge, overflowing]) {
+      const limit = getCpmmMulti2SumToOneRemovalLimit(pools)
+      expect(Number.isFinite(limit)).toBe(true)
+      if (limit > 0)
+        expect(
+          removeCpmmMulti2SumToOneLiquidity(pools, limit).error
+        ).toBeUndefined()
+    }
+  })
+
+  it('advertises only what it will take out of very lopsided pools', () => {
+    // ΣN + min c loses digits here; the limit is checked against the removal.
+    const lopsided: Pools = {
+      a0: { pool: { YES: 1000.009999, NO: 1e12 }, p: 0.5 },
+      a1: { pool: { YES: 1e12, NO: 1000.009999 }, p: 0.5 },
+    }
+    const limit = getCpmmMulti2SumToOneRemovalLimit(lopsided)
+    expect(
+      removeCpmmMulti2SumToOneLiquidity(lopsided, limit).error
+    ).toBeUndefined()
+    const cents = Math.floor(limit * 100) / 100
+    if (cents > 0)
+      expect(
+        removeCpmmMulti2SumToOneLiquidity(lopsided, cents).error
+      ).toBeUndefined()
+  })
+
+  it('leaves answers at exactly 1% deepenable', () => {
+    // 100 answers at 1% each: re-solving p could put every price a few ulps
+    // under 1%, and adds and the drizzle would stop deepening the market.
+    const pools = created(Array(100).fill(0.01), 100000)
+    expect(canDeployCpmmMulti2Liquidity(pools)).toBe(true)
+    const after = expectRemoval(pools, 1)
+    expect(canDeployCpmmMulti2Liquidity(after)).toBe(true)
+    for (const prob of Object.values(probs(after)))
+      expect(prob).toBeGreaterThanOrEqual(0.01)
+  })
+
+  it('advertises only withdrawable amounts for random pools of every scale', () => {
+    const random = rng(4275)
+    for (let trial = 0; trial < 300; trial++) {
+      const n = 2 + Math.floor(random() * 6)
+      const pools: Pools = {}
+      for (let i = 0; i < n; i++) {
+        const scale = 10 ** (2 + random() * 10) // 1e2 to 1e12 shares
+        pools['a' + i] = {
+          pool: {
+            YES: 100 + random() * scale,
+            NO: 100 + random() * scale,
+          },
+          p: 0.01 + random() * 0.98,
+        }
+      }
+      const limit = getCpmmMulti2SumToOneRemovalLimit(pools)
+      expect(Number.isFinite(limit)).toBe(true)
+      if (!(limit > 0)) continue
+      expect(
+        removeCpmmMulti2SumToOneLiquidity(pools, limit).error
+      ).toBeUndefined()
+      const cents = Math.floor(limit * 100) / 100
+      if (cents > 0)
+        expect(
+          removeCpmmMulti2SumToOneLiquidity(pools, cents).error
+        ).toBeUndefined()
+    }
   })
 
   it('keeps every provider payout when the providers are paid by weight', () => {
