@@ -123,7 +123,9 @@ export function exactSum(values: number[]) {
 // doubles (no BigInt, which backend/shared's tests can't compile): each
 // position's sum stays an integer far below 2^53 for fewer than 2^20
 // values. A value that isn't finite gives what adding them up one by one
-// would; more values than that give NaN.
+// would; more values than that give NaN. A total that isn't 0 but is too
+// small for a double gives the smallest double of its sign, so that it
+// still counts as something.
 export function exactDecimalSum(values: number[]) {
   if (!values.every(Number.isFinite)) return sum(values)
   if (!(values.length < 2 ** 20)) return NaN
@@ -140,7 +142,8 @@ export function exactDecimalSum(values: number[]) {
   })
   const nonzero = parsed.filter(({ digits }) => digits.length > 0)
   if (nonzero.length === 0) return 0
-  const lowest = Math.min(...nonzero.map(({ power }) => power))
+  let lowest = Infinity
+  for (const { power } of nonzero) lowest = Math.min(lowest, power)
   // Signed digit sums by position, 10^(lowest + i) at index i.
   const columns: number[] = []
   for (const { negative, digits, power } of nonzero) {
@@ -173,5 +176,16 @@ export function exactDecimalSum(values: number[]) {
   const { out } = isNegative ? carryOut(columns.map((v) => -(v ?? 0))) : first
   const total = out.reverse().join('').replace(/^0+/, '')
   if (total.length === 0) return 0
-  return Number(`${isNegative ? '-' : ''}${total}e${lowest}`)
+  const rounded = Number(`${isNegative ? '-' : ''}${total}e${lowest}`)
+  if (rounded !== 0) return rounded
+  return isNegative ? -Number.MIN_VALUE : Number.MIN_VALUE
+}
+
+// exactSum, or for values past what it adds up (2^1000 and up), the plain
+// sum, so that a sum is never lost.
+export function sumExactlyIfPossible(values: number[]) {
+  const exact = exactSum(values)
+  return Number.isNaN(exact) && values.every(Number.isFinite)
+    ? sum(values)
+    : exact
 }

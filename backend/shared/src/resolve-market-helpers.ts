@@ -23,6 +23,7 @@ import { getLoanTrackingForContract } from './helpers/user-contract-loans'
 import { convertTxn } from 'common/supabase/txns'
 import { CancelUniqueBettorBonusTxn, Txn } from 'common/txn'
 import { User } from 'common/user'
+import { sumExactlyIfPossible } from 'common/util/math'
 import { removeUndefinedProps } from 'common/util/object'
 import { groupBy, keyBy, mapValues, sum, sumBy, uniqBy } from 'lodash'
 import { trackPublicEvent } from 'shared/analytics'
@@ -676,12 +677,16 @@ const checkAndMergePayouts = (payouts: Payout[]) => {
     }
   }
 
+  // Each user's payouts added up exactly (sumExactlyIfPossible), so that a
+  // large trading payout or loan, or a cancellation's large rows, can't
+  // round away a small change in what else they are paid: the sum is off
+  // by half an ulp of itself at most.
   const groupedPayouts = groupBy(payouts, 'userId')
   return Object.values(
     mapValues(groupedPayouts, (payouts, userId) => ({
       userId,
-      payout: sumBy(payouts, 'payout'),
-      deposit: sumBy(payouts, (p) => p.deposit ?? 0),
+      payout: sumExactlyIfPossible(payouts.map((p) => p.payout)),
+      deposit: sumExactlyIfPossible(payouts.map((p) => p.deposit ?? 0)),
     }))
   ).filter((p) => p!.payout !== 0 || p!.deposit !== 0)
 }

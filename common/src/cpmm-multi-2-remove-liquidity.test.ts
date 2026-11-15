@@ -942,10 +942,34 @@ describe('what every provider ends with through a withdrawal and the resolution 
 
   it('still pays out pools too large to add up exactly, as plain sums did', () => {
     // Reserves of 1e302: exactSum gives NaN past 2^1000, and resolution
-    // paid nobody (the second reviewer case).
+    // paid nobody (the second reviewer case); likewise a contribution of
+    // 1e302 (the first reviewer case).
     const answers = answersOf(uniform(2, 1e302, 1e302, 0.5))
     const payouts = payoutsOf(answers, { a0: 1 }, [lp('alice', 100, 'a')], 0)
     expect(payouts.alice).toBe(2e302)
+    const big = payoutsOf(
+      answers,
+      { a0: 1 },
+      [lp('alice', 1e302, 'a'), lp('bob', 1e302, 'b')],
+      0
+    )
+    expect(big).toEqual({ alice: 1e302, bob: 1e302 })
+  })
+
+  it('refuses where a provider could be credited too much for a double to hold the bound', () => {
+    // Resolution adds a provider's liquidity payout to their own trading
+    // payout, and a cancellation refunds their rows, each in one amount:
+    // past about 1.4e10 an ulp of it is over the bound (the reviewers'
+    // 1e13 cases).
+    const rows = [lp('alice', 100, 'a'), lp('bob', 100, 'b')]
+    expect(withdrawalKeepsProviderShares(rows, 10, 2000, 2000 + 1e6)).toBe(true)
+    expect(withdrawalKeepsProviderShares(rows, 10, 2000, 2000 + 1e13)).toBe(
+      false
+    )
+    expect(getLiquidityWithdrawalCap(rows, 2000, 2000 + 1e13)).toBe(0)
+    expect(getLiquidityWithdrawalCap(rows, 2000, 2000 + 1e6)).toBeGreaterThan(
+      199
+    )
   })
 
   it('refuses markets too large for the payouts to be added up exactly enough', () => {

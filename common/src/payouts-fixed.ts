@@ -1,11 +1,11 @@
-import { sum, sumBy } from 'lodash'
+import { sumBy } from 'lodash'
 import { Answer } from './answer'
 import { getCpmmLiquidityPoolWeights } from './calculate-cpmm'
 import { CPMMContract } from './contract'
 import { ContractMetric } from './contract-metric'
 import { LiquidityProvision } from './liquidity-provision'
 import { PayoutInfo } from './payouts'
-import { exactSum } from './util/math'
+import { sumExactlyIfPossible } from './util/math'
 
 export const getFixedCancelPayouts = (
   contractMetrics: ContractMetric[],
@@ -348,11 +348,9 @@ export const getMultiLiquidityPoolPayouts = (
     contractSubsidyPool,
     ...answers.map((a) => a.subsidyPool ?? 0),
   ]
-  // Pools of 2^1000 shares and up are past what exactSum adds up: plainly
-  // added, as before, rather than paying nobody.
-  const exact = exactSum(terms)
-  const totalPayout =
-    Number.isNaN(exact) && terms.every(Number.isFinite) ? sum(terms) : exact
+  // Pools of 2^1000 shares and up, past what exactSum adds up, are added
+  // up plainly, as before, rather than paying nobody.
+  const totalPayout = sumExactlyIfPossible(terms)
   const weightsByUser = getCpmmLiquidityPoolWeights(liquidities)
   // Every provider is paid their share, however small, as on a binary
   // market: leaving out payouts under some cut-off would cost a provider

@@ -186,13 +186,41 @@ export const removeContractLiquidity = async (
         : contract.mechanism === 'cpmm-1'
         ? Math.max(contract.pool.YES, contract.pool.NO)
         : NaN) + pendingLiquidity
+    // The largest of the providers' own trading positions and loans on this
+    // market, which resolution adds to their liquidity payout in one sum:
+    // with the most the pools pay and what a cancellation refunds, it bounds
+    // every amount a provider can be credited (settlementScale). Read under
+    // the market's lock, so no bet moves them before this commits.
+    const largestPosition = await pgTrans.one(
+      `select coalesce(max(scale), 0) as scale from (
+         select sum(
+           abs(coalesce(total_shares_yes, 0)) + abs(coalesce(total_shares_no, 0))
+           + abs(loan) + abs(margin_loan)
+           + abs(coalesce((data->>'totalAmountInvested')::numeric, 0))
+         ) as scale
+         from user_contract_metrics
+         where contract_id = $1 and user_id = any($2)
+         group by user_id
+       ) as positions`,
+      [contractId, Object.keys(shares)],
+      (r: { scale: string | number | null }) => Number(r.scale ?? 0)
+    )
+    const settlementScale = maxPayout + netTotal + largestPosition
     // The negative rows have to leave every provider's share of what is left
     // where it was, to within what rounding allows, as the resolution after
     // this will work the shares out: what each provider ends with, in any
     // outcome, moves by at most LIQUIDITY_WITHDRAWAL_MAX_ERROR
     // (withdrawalKeepsProviderShares). Withdrawing all but a sliver of the
-    // providers' net contribution can move the shares further.
-    if (!withdrawalKeepsProviderShares(liquidities, totalAmount, maxPayout))
+    // providers' net contribution can move the shares further, and amounts
+    // too large for a double to hold that bound can't be withdrawn from.
+    if (
+      !withdrawalKeepsProviderShares(
+        liquidities,
+        totalAmount,
+        maxPayout,
+        settlementScale
+      )
+    )
       throw new APIError(
         403,
         `That is too close to all ${formatMoneyWithDecimals(
@@ -247,7 +275,12 @@ export const removeContractLiquidity = async (
         const fits = (amount: number) =>
           amount > 0 &&
           amount < netTotal &&
-          withdrawalKeepsProviderShares(liquidities, amount, maxPayout) &&
+          withdrawalKeepsProviderShares(
+            liquidities,
+            amount,
+            maxPayout,
+            settlementScale
+          ) &&
           (amount <= pendingLiquidity ||
             !removeCpmmMulti2SumToOneLiquidity(
               poolsByAnswer,
@@ -258,7 +291,11 @@ export const removeContractLiquidity = async (
             Math.min(
               pendingLiquidity +
                 getCpmmMulti2SumToOneRemovalLimit(poolsByAnswer),
-              getLiquidityWithdrawalCap(liquidities, maxPayout),
+              getLiquidityWithdrawalCap(
+                liquidities,
+                maxPayout,
+                settlementScale
+              ),
               netTotal
             ) * 100
           ) / 100

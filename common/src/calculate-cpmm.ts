@@ -9,6 +9,7 @@ import {
   exactPartials,
   exactSum,
   floatingEqual,
+  sumExactlyIfPossible,
   floatingGreaterEqual,
   floatingLesserEqual,
 } from './util/math'
@@ -1921,7 +1922,7 @@ export function getCpmmLiquidityPoolWeights(liquidities: LiquidityProvision[]) {
   if (liquidities.length === 0) return {} // this should never happen
 
   const userAmounts = getNetLiquidityByUser(liquidities)
-  const totalAmount = exactSum(Object.values(userAmounts))
+  const totalAmount = sumExactlyIfPossible(Object.values(userAmounts))
   // ... unless they are all net liquidity leeches, in which case remaining
   // liquidity goes to the first liquidizer (presumably the creator): the
   // earliest row, then the smallest id, whatever order they come in.
@@ -1952,7 +1953,7 @@ export function getLiquidityWithdrawalShares(
 export function getLiquidityProvidersNetTotal(
   liquidities: LiquidityProvision[]
 ) {
-  return exactSum(Object.values(getNetLiquidityByUser(liquidities)))
+  return sumExactlyIfPossible(Object.values(getNetLiquidityByUser(liquidities)))
 }
 
 // How far a withdrawal of `amount` moves any provider's share of the pools:
@@ -1987,36 +1988,41 @@ export function getLiquidityWithdrawalShareShift(
 }
 
 // Whether a withdrawal of `amount` keeps every provider's share of the pools,
-// so that what each is paid as a provider in every outcome (their share of
-// the amount now plus their liquidity payout at resolution) stays within
-// LIQUIDITY_WITHDRAWAL_MAX_ERROR of what they'd have been paid without it.
-// `maxPayout` is the most the pools and pending liquidity pay the providers
-// in any outcome. (Resolution then adds a provider's liquidity payout to
-// whatever they win as a trader in one double, which rounds to half an ulp
-// of that sum whether or not they withdrew: under Ṁ1e-8 for sums below
-// 1e8, though an ulp of 1e13 is Ṁ0.002.)
+// so that what each ends with in every outcome (their share of the amount
+// now, plus what resolution or a cancellation credits them) stays within
+// LIQUIDITY_WITHDRAWAL_MAX_ERROR of what they'd have been credited without
+// it. `maxPayout` is the most the pools and pending liquidity pay the
+// providers in any outcome. `settlementScale` bounds any amount resolution
+// or a cancellation can credit a provider, or add up on the way: maxPayout,
+// plus the providers' net total (a cancellation refunds each one's rows),
+// plus the largest of their own trading positions and loans on the market,
+// which resolution adds to their liquidity payout in one sum.
 //
-// In outcome j, with the pools and pending paying T_j before and T_j − A
+// In outcome j, with the pools and pending paying T_j before and T_j - A
 // (to within POOL_REMOVAL_ERROR) after, provider i ends with their share s_i
-// of A now plus w'_i·(T_j − A), against w_i·T_j: off by (w'_i − w_i)·(T_j −
-// A), the pools' error times w'_i, and the rounding of s_i = w_i·A, of the
-// pending liquidity as stored and of the two payouts, each a few ulps of T_j
-// at most (resolution adds up T_j exactly, getMultiLiquidityPoolPayouts).
-// Proportional shares leave every
-// w'_i = w_i but for rounding: of each provider's share, and of what is left
-// them, which the subtraction scales up by the fraction of the net total
-// withdrawn, so withdrawing all but a sliver can move a share a long way.
-// So: the largest move times maxPayout within SHARE_MOVE_ERROR, and 8 ulps
-// of maxPayout within PAYOUT_ROUNDING_ERROR.
+// of A now plus w'_i·(T_j - A), against w_i·T_j: off by (w'_i - w_i)·(T_j -
+// A), the pools' error times w'_i, and rounding: of s_i = w_i·A, of the
+// pending liquidity as stored, of the two liquidity payouts (resolution adds
+// up T_j exactly, getMultiLiquidityPoolPayouts) and of each provider's two
+// credits as merged (exactly, checkAndMergePayouts), each an ulp or so of
+// settlementScale. Proportional shares leave every w'_i = w_i but for
+// rounding: of each provider's share, and of what is left them, which the
+// subtraction scales up by the fraction of the net total withdrawn, so
+// withdrawing all but a sliver can move a share a long way. So: the largest
+// move times maxPayout within SHARE_MOVE_ERROR, and 16 ulps of
+// settlementScale within PAYOUT_ROUNDING_ERROR (which refuses markets whose
+// providers could be credited around 1.4e10 and up).
 export function withdrawalKeepsProviderShares(
   liquidities: LiquidityProvision[],
   amount: number,
-  maxPayout: number
+  maxPayout: number,
+  settlementScale = maxPayout
 ) {
   const u = Number.EPSILON / 2
   return (
     maxPayout >= 0 &&
-    8 * u * maxPayout <= PAYOUT_ROUNDING_ERROR &&
+    settlementScale >= maxPayout &&
+    16 * u * settlementScale <= PAYOUT_ROUNDING_ERROR &&
     getLiquidityWithdrawalShareShift(liquidities, amount) * maxPayout <=
       SHARE_MOVE_ERROR
   )
@@ -2034,7 +2040,8 @@ export function withdrawalKeepsProviderShares(
 // what it names.
 export function getLiquidityWithdrawalCap(
   liquidities: LiquidityProvision[],
-  maxPayout: number
+  maxPayout: number,
+  settlementScale = maxPayout
 ) {
   const total = getLiquidityProvidersNetTotal(liquidities)
   if (!(Number.isFinite(total) && total > 0 && maxPayout >= 0)) return 0
@@ -2051,7 +2058,7 @@ export function getLiquidityWithdrawalCap(
   const cap = total * (1 - kept)
   return cap > 0 &&
     cap < total &&
-    withdrawalKeepsProviderShares(liquidities, cap, maxPayout)
+    withdrawalKeepsProviderShares(liquidities, cap, maxPayout, settlementScale)
     ? cap
     : 0
 }

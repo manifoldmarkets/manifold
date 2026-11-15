@@ -1,4 +1,9 @@
-import { exactDecimalSum, exactPartials, exactSum } from './math'
+import {
+  exactDecimalSum,
+  exactPartials,
+  exactSum,
+  sumExactlyIfPossible,
+} from './math'
 
 // Every double is an integer multiple of 2^-1074: this is that integer.
 const exact = (x: number) => {
@@ -175,5 +180,31 @@ describe('exactDecimalSum', () => {
   it('gives NaN or infinity as plain addition does for values that are not finite', () => {
     expect(exactDecimalSum([1, NaN])).toBeNaN()
     expect(exactDecimalSum([1, Infinity])).toBe(Infinity)
+  })
+
+  it('adds up long ledgers, and keeps a total too small for a double as something', () => {
+    // 130,000 rows overflowed the call stack (the first reviewer case).
+    expect(exactDecimalSum(Array(130000).fill(0.01))).toBe(1300)
+    // 1e-324 as decimals, which as a double would be 0.
+    expect(
+      exactDecimalSum([
+        2.225073858507201e-308, 5e-324, -2.2250738585072014e-308,
+      ])
+    ).toBe(Number.MIN_VALUE)
+    expect(
+      exactDecimalSum([
+        -2.225073858507201e-308, -5e-324, 2.2250738585072014e-308,
+      ])
+    ).toBe(-Number.MIN_VALUE)
+  })
+})
+
+describe('sumExactlyIfPossible', () => {
+  it('adds up exactly where it can, and plainly past that', () => {
+    expect(sumExactlyIfPossible([0.1, 0.2, -0.3])).toBe(
+      exactSum([0.1, 0.2, -0.3])
+    )
+    expect(sumExactlyIfPossible([1e302, 1e302])).toBe(2e302)
+    expect(sumExactlyIfPossible([1, NaN])).toBeNaN()
   })
 })

@@ -95,8 +95,17 @@ let payments: Parameters<typeof runTxnOutsideBetQueue>[1][]
 let inserted: LiquidityProvision[]
 // The users the handler finds when it locks the providers' rows.
 let existingUsers: (ids: string[]) => string[]
+// The largest trading position and loans of the providers on the market.
+let largestPosition = 0
 const transaction = {
   oneOrNone: jest.fn(async () => ({})),
+  one: jest.fn(
+    async (
+      _sql: string,
+      _values: unknown,
+      cb: (row: { scale: number }) => number
+    ) => cb({ scale: largestPosition })
+  ),
   map: jest.fn(
     async (
       sql: string,
@@ -129,6 +138,7 @@ const payouts = (outcome: 'YES' | 'NO') =>
 
 beforeEach(() => {
   jest.clearAllMocks()
+  largestPosition = 0
   existingUsers = (ids) => ids
   contract = {
     id: 'market',
@@ -542,6 +552,23 @@ it('lets a market withdraw beside a provider whose old rows left them a little',
   ]
   await invoke(1)
   expect(payments.map((p) => p.toId).sort()).toEqual(['a', 'alice'])
+})
+
+it('refuses, writing nothing, where a provider holds so large a position that their payout could round away the bound', async () => {
+  // A provider with 1e13 winning shares: their liquidity payout and their
+  // trading payout are credited as one amount, an ulp of which is Ṁ0.002
+  // (the second reviewer case). Resolution can't keep Ṁ0.0001 there.
+  largestPosition = 1e13
+  await expect(invoke(300)).rejects.toMatchObject({ code: 403 })
+  expect(payments).toHaveLength(0)
+  expect(updateContract).not.toHaveBeenCalled()
+  expect(jest.mocked(transaction.one).mock.calls[0][1]).toEqual([
+    'market',
+    expect.arrayContaining(['alice', 'bob', 'carol']),
+  ])
+  // A position of a million shares is far inside it.
+  largestPosition = 1e6
+  await invoke(300)
 })
 
 it('announces the market, balances and pools only once it has committed', async () => {
