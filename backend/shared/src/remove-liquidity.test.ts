@@ -6,6 +6,7 @@ import {
   HOUSE_LIQUIDITY_PROVIDER_ID,
 } from 'common/antes'
 import { CPMMContract } from 'common/contract'
+import * as contractFlags from 'common/contract'
 import { LiquidityProvision } from 'common/liquidity-provision'
 import {
   getLiquidityPoolPayouts,
@@ -22,7 +23,12 @@ import { runTransactionWithRetries } from 'shared/transact-with-retries'
 import { runTxnOutsideBetQueue } from 'shared/txn/run-txn'
 import { broadcastUserUpdates, UserUpdate } from 'shared/supabase/users'
 import { getContract, getUser } from 'shared/utils'
-import { broadcastNewSubsidy } from 'shared/websockets/helpers'
+import {
+  broadcastNewSubsidy,
+  broadcastUpdatedAnswers,
+} from 'shared/websockets/helpers'
+import { updateAnswers } from 'shared/supabase/answers'
+import { getCpmmProbability } from 'common/calculate-cpmm'
 
 jest.mock('api/helpers/endpoint', () => ({
   APIError: jest.requireActual('common/api/utils').APIError,
@@ -47,7 +53,9 @@ jest.mock('shared/txn/run-txn', () => ({ runTxnOutsideBetQueue: jest.fn() }))
 jest.mock('shared/supabase/users', () => ({ broadcastUserUpdates: jest.fn() }))
 jest.mock('shared/websockets/helpers', () => ({
   broadcastNewSubsidy: jest.fn(),
+  broadcastUpdatedAnswers: jest.fn(),
 }))
+jest.mock('shared/supabase/answers', () => ({ updateAnswers: jest.fn() }))
 jest.mock(
   'shared/notifications/create-liquidity-returned-notifications',
   () => ({
@@ -180,6 +188,17 @@ beforeEach(() => {
         { id: payment.toId, balance: payment.amount } as UserUpdate,
       ])
       return {} as Awaited<ReturnType<typeof runTxnOutsideBetQueue>>
+    })
+  jest
+    .mocked(updateAnswers)
+    .mockImplementation(async (_pg, contractId, updates, options) => {
+      expect(contractId).toBe(contract.id)
+      expect(options).toEqual({ broadcast: false })
+      const answers = (contract as unknown as { answers: Answer[] }).answers
+      for (const update of updates) {
+        const answer = answers.find((a) => a.id === update.id)!
+        Object.assign(answer, update)
+      }
     })
   jest.mocked(insertLiquidity).mockImplementation(async (_pg, provision) => {
     const saved = { ...provision, id: `returned-${inserted.length}` }
@@ -412,6 +431,14 @@ it('locks the market row before reading it', async () => {
   expect(lock).toBeLessThan(read)
 })
 
+// The pool path's switch, set per test and put back as committed after.
+const flags = contractFlags as { LINKED_MULTI_POOL_WITHDRAWAL_ENABLED: boolean }
+const committedPoolSwitch = flags.LINKED_MULTI_POOL_WITHDRAWAL_ENABLED
+const setPoolSwitch = (on: boolean) => {
+  flags.LINKED_MULTI_POOL_WITHDRAWAL_ENABLED = on
+}
+afterAll(() => setPoolSwitch(committedPoolSwitch))
+
 describe('a linked cpmm-multi-2 market', () => {
   const answers = [
     { id: 'a', poolYes: 400, poolNo: 900, p: 0.4, subsidyPool: 30 },
@@ -428,6 +455,7 @@ describe('a linked cpmm-multi-2 market', () => {
     })
     // A subsidy to one answer counts toward the market's weights too.
     liquidities[1].answerId = 'b'
+    setPoolSwitch(true)
   })
   const payoutsFor = (resolutions: { [answerId: string]: number }) =>
     Object.fromEntries(
@@ -480,6 +508,75 @@ describe('a linked cpmm-multi-2 market', () => {
     })
   })
 
+  it('takes what is beyond the pending liquidity out of the pools, holding every price, and changes nothing any provider ends with', async () => {
+    const before = scenarios.map(payoutsFor)
+    const probsBefore = linked().answers.map((a) =>
+      getCpmmProbability({ YES: a.poolYes, NO: a.poolNo }, a.p)
+    )
+    const response = await invoke(1000)
+    expect(response.result).toMatchObject({
+      userId: 'alice',
+      amount: expect.closeTo(-1000 / 6, 10),
+    })
+    expect(contract.subsidyPool).toBe(0)
+    expect(contract.totalLiquidity).toBe(4800)
+    linked().answers.forEach((a, i) => {
+      expect(
+        getCpmmProbability({ YES: a.poolYes, NO: a.poolNo }, a.p)
+      ).toBeCloseTo(probsBefore[i], 9)
+      expect(a.prob).toBeCloseTo(probsBefore[i], 9)
+      // Their own pending subsidy is untouched.
+      expect(a.subsidyPool).toBe(answers[i].subsidyPool)
+    })
+    scenarios.forEach((resolutions, i) => {
+      const after = payoutsFor(resolutions)
+      for (const { toId, amount } of payments)
+        expect(after[toId] + amount).toBeCloseTo(before[i][toId], 8)
+    })
+    // The new pools are announced once it has committed.
+    expect(broadcastUpdatedAnswers).not.toHaveBeenCalled()
+    await response.continue?.()
+    expect(broadcastUpdatedAnswers).toHaveBeenCalledWith(
+      'market',
+      expect.arrayContaining(
+        answers.map(({ id }) =>
+          expect.objectContaining({ id, poolYes: expect.any(Number) })
+        )
+      )
+    )
+  })
+
+  it('with the switch off, refuses what is beyond the pending liquidity and writes nothing', async () => {
+    setPoolSwitch(false)
+    const refusal = invoke(401)
+    await expect(refusal).rejects.toMatchObject({ code: 403 })
+    await expect(refusal).rejects.toThrow(/Only liquidity still waiting/)
+    expect(payments).toHaveLength(0)
+    expect(updateAnswers).not.toHaveBeenCalled()
+    expect(updateContract).not.toHaveBeenCalled()
+    // What is pending still comes out.
+    await invoke(400)
+    expect(contract.subsidyPool).toBe(0)
+    expect(updateAnswers).not.toHaveBeenCalled()
+  })
+
+  it('refuses more than the pools can give, saying how much can be', async () => {
+    // 400 pending, and 800 from these pools before c's NO side reaches 100.
+    const refusal = invoke(1201)
+    await expect(refusal).rejects.toMatchObject({ code: 403 })
+    await expect(refusal).rejects.toThrow(
+      /at most \D*1199\.99 can be withdrawn/
+    )
+    expect(payments).toHaveLength(0)
+    expect(updateAnswers).not.toHaveBeenCalled()
+    expect(updateContract).not.toHaveBeenCalled()
+    await invoke(1199)
+    expect(linked().answers.find((a) => a.id === 'c')!.poolNo).toBeCloseTo(
+      100,
+      0
+    )
+  })
+
   it('loses a provider at most the Ṁ0.001 that resolution leaves out of any payout', async () => {
     // A provider with a sliver of the market: once half of it is given back,
     // what is left of their payout is under the cut-off.
@@ -505,7 +602,6 @@ describe('a linked cpmm-multi-2 market', () => {
   })
 
   it.each([
-    ['more than is pending', 401, {}],
     ['a resolved answer', 100, { resolvedAnswer: true }],
     ['answers that need not sum to one', 100, { shouldAnswersSumToOne: false }],
     ['cpmm-multi-1', 100, { mechanism: 'cpmm-multi-1' }],

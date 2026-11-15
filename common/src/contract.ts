@@ -640,6 +640,14 @@ export const convertsToCpmmMulti2 = (contract: Contract) =>
 // provision has been recorded.
 export const INDEPENDENT_LIQUIDITY_EARMARK_ENABLED = true
 
+// Withdrawing liquidity from the answers' pools of a linked (sum-to-one)
+// cpmm-multi-2 market (removeCpmmMulti2SumToOneLiquidity, remove-liquidity).
+// Off, such a market gives back only its pending liquidity. It goes on in a
+// commit of its own, for the kickoff withdrawals on sports markets, once the
+// floor a withdrawal must leave and how it treats other providers' liquidity
+// are decided. Nothing else reads it, so it can go off again at any time.
+export const LINKED_MULTI_POOL_WITHDRAWAL_ENABLED = false
+
 export type Visibility = 'public' | 'unlisted'
 export const VISIBILITIES = ['public', 'unlisted'] as const
 

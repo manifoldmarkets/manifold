@@ -1669,6 +1669,148 @@ export function maximumRemovableLiquidity(pool: { [outcome: string]: number }) {
   return Math.max(Math.min(y, n) - MINIMUM_LIQUIDITY, 0)
 }
 
+// cpmm-multi-2, answers that sum to one: taking liquidity back out of the
+// answers' pools.
+//
+// The pools pay their providers, if answer j wins, the YES shares in j's pool
+// and the NO shares in every other's: Y_j + Σ_{i≠j} N_i, which is ΣN + c_j with
+// c_i = Y_i − N_i. A resolution split between answers pays the same mix of
+// these, its weights summing to one. Withdrawing has to take the same amount
+// off every one of these outcomes, or it would move value between providers
+// and traders' counterparties: what each provider gets back now, plus what
+// the pools then pay them, has to be what the pools would have paid them.
+//
+// The worst outcome for the pools pays P = ΣN + min c. Taking δ·N_i of NO out
+// of every answer's pool and δ·(N_i + min c) of YES takes δ·P off every
+// outcome, split ones included, for any 0 ≤ δ < 1. So withdrawing an amount A
+// takes δ = A / P: every NO side shrinks by that fraction, and every YES side
+// by that fraction of N_i + min c, which leaves an answer the pools would pay
+// more on (c_i above min c) all of the extra. Every answer's p is then set to
+// hold its probability, as an add does (pForProbability), so no price moves
+// and the answers still sum to one. On a market that hasn't traded since it
+// opened, every c_i is the same and every pool shrinks by δ: the reverse of
+// adding liquidity at its prices (addCpmmMultiLiquidityAnswersSumToOneV2).
+//
+// What it can't do: a withdrawal of P or more would leave the worst outcome
+// unfunded. Every pool side keeps at least `floor` shares (MINIMUM_LIQUIDITY,
+// as on a binary market), and no answer's p is pushed past 1%-99% unless it
+// stays where it was (the bounds an add keeps to).
+type MultiPools = {
+  [answerId: string]: { pool: { YES: number; NO: number }; p: number }
+}
+
+const MULTI_REMOVAL_TOLERANCE = 1e-9
+
+export function getCpmmMulti2SumToOneRemovalLimit(
+  poolsByAnswer: MultiPools,
+  floor = MINIMUM_LIQUIDITY
+) {
+  const answers = Object.values(poolsByAnswer)
+  if (answers.length < 2) return 0
+  const sane = answers.every(
+    ({ pool, p }) =>
+      Number.isFinite(pool.YES) &&
+      Number.isFinite(pool.NO) &&
+      pool.YES >= floor &&
+      pool.NO >= floor &&
+      p > 0 &&
+      p < 1
+  )
+  if (!sane) return 0
+  const minC = Math.min(...answers.map(({ pool }) => pool.YES - pool.NO))
+  const worst = sumBy(answers, ({ pool }) => pool.NO) + minC
+  if (!(worst > 0)) return 0
+  // The smallest fraction of each side that can be kept: λ = 1 − δ.
+  let lambda = 0
+  for (const { pool, p } of answers) {
+    const { YES: y, NO: n } = pool
+    const extra = y - n - minC // ≥ 0
+    // NO side: λ·n ≥ floor.
+    lambda = Math.max(lambda, floor / n)
+    // YES side: λ·(n + minC) + extra ≥ floor. With n + minC ≤ 0 it only grows
+    // as λ falls, from y ≥ floor.
+    if (n + minC > 0) lambda = Math.max(lambda, (floor - extra) / (n + minC))
+    // p: the YES side keeps the extra and the NO side shrinks, so p rises
+    // with δ. It may reach MAX_CPMM_PROB and no further, unless it doesn't
+    // move at all (no extra).
+    if (extra > 0) {
+      const prob = getCpmmProbability(pool, p)
+      // p ≤ MAX ⟺ Y/N ≤ bound.
+      const bound = (MAX_CPMM_PROB / (1 - MAX_CPMM_PROB)) * ((1 - prob) / prob)
+      // Y'/N' = (n + minC)/n + extra/(λ·n) ≤ bound.
+      const room = n * bound - (n + minC)
+      if (!(room > 0)) return 0
+      lambda = Math.max(lambda, extra / room)
+    }
+  }
+  if (!(lambda < 1)) return 0
+  // A hair inside the bounds, so that withdrawing exactly this passes the
+  // checks in removeCpmmMulti2SumToOneLiquidity despite rounding.
+  return Math.max(0, (1 - lambda) * worst * (1 - MULTI_REMOVAL_TOLERANCE))
+}
+
+export function removeCpmmMulti2SumToOneLiquidity(
+  poolsByAnswer: MultiPools,
+  amount: number,
+  floor = MINIMUM_LIQUIDITY
+):
+  | { newPoolsByAnswer: MultiPools; error?: undefined }
+  | { newPoolsByAnswer?: undefined; error: string } {
+  const ids = Object.keys(poolsByAnswer)
+  if (!(Number.isFinite(amount) && amount > 0))
+    return { error: 'The amount must be a positive number' }
+  if (ids.length < 2) return { error: 'The market needs at least two answers' }
+  const answers = ids.map((id) => poolsByAnswer[id])
+  if (
+    !answers.every(
+      ({ pool, p }) =>
+        Number.isFinite(pool.YES) &&
+        Number.isFinite(pool.NO) &&
+        pool.YES > 0 &&
+        pool.NO > 0 &&
+        p > 0 &&
+        p < 1
+    )
+  )
+    return { error: 'An answer pool is not valid' }
+  // A pool already below the floor gives nothing back, as on a binary market.
+  if (!answers.every(({ pool }) => pool.YES >= floor && pool.NO >= floor))
+    return { error: 'Remaining liquidity too low' }
+  const minC = Math.min(...answers.map(({ pool }) => pool.YES - pool.NO))
+  const worst = sumBy(answers, ({ pool }) => pool.NO) + minC
+  if (!(worst > 0) || !(amount < worst))
+    return { error: 'Remaining liquidity too low' }
+  const delta = amount / worst
+
+  const newPoolsByAnswer: MultiPools = {}
+  for (const id of ids) {
+    const { pool, p } = poolsByAnswer[id]
+    const prob = getCpmmProbability(pool, p)
+    const newPool = {
+      YES: pool.YES - delta * (pool.NO + minC),
+      NO: pool.NO - delta * pool.NO,
+    }
+    if (
+      !(newPool.YES >= floor * (1 - MULTI_REMOVAL_TOLERANCE)) ||
+      !(newPool.NO >= floor * (1 - MULTI_REMOVAL_TOLERANCE))
+    )
+      return { error: 'Remaining liquidity too low' }
+    const newP = pForProbability(newPool, prob)
+    const inBand =
+      newP >= MIN_CPMM_PROB * (1 - MULTI_REMOVAL_TOLERANCE) &&
+      newP <= MAX_CPMM_PROB * (1 + MULTI_REMOVAL_TOLERANCE)
+    const notFurtherOut =
+      Math.abs(newP - 0.5) <= Math.abs(p - 0.5) + MULTI_REMOVAL_TOLERANCE
+    if (!(newP > 0 && newP < 1) || !(inBand || notFurtherOut))
+      return { error: 'Remaining liquidity too low at these prices' }
+    const newProb = getCpmmProbability(newPool, newP)
+    if (!(Math.abs(newProb - prob) <= MULTI_REMOVAL_TOLERANCE))
+      return { error: 'Withdrawing this would move a price' }
+    newPoolsByAnswer[id] = { pool: newPool, p: newP }
+  }
+  return { newPoolsByAnswer }
+}
+
 // What each provider has put in, net of what they've taken out. We don't claw
 // back from users that took more liquidity than they gave; instead we count
 // their contribution as 0 and split the rest.
