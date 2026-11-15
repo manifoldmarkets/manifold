@@ -1,4 +1,4 @@
-import { exactPartials, exactSum } from './math'
+import { exactDecimalSum, exactPartials, exactSum } from './math'
 
 // Every double is an integer multiple of 2^-1074: this is that integer.
 const exact = (x: number) => {
@@ -114,5 +114,66 @@ describe('exactSum', () => {
     expect(exactSum([1e308, 1e308, -1e308])).toBeNaN()
     expect(exactSum([1e308, -1e308, 1e308])).toBeNaN()
     expect(exactSum([2 ** 999, 2 ** 999, -(2 ** 999)])).toBe(2 ** 999)
+  })
+})
+
+// The exact sum of the values as their shortest decimals, by BigInt, read
+// back as a double.
+const decimalOracle = (values: number[]) => {
+  const parsed = values.map((x) => {
+    const [, sign, whole, fraction = '', exponent = '0'] =
+      /^(-?)(\d+)(?:\.(\d+))?(?:e([+-]\d+))?$/.exec(String(x))!
+    const mantissa = BigInt(whole + fraction)
+    return {
+      mantissa: sign ? -mantissa : mantissa,
+      power: Number(exponent) - fraction.length,
+    }
+  })
+  if (parsed.length === 0) return 0
+  const lowest = Math.min(...parsed.map(({ power }) => power))
+  const total = parsed.reduce(
+    (t, { mantissa, power }) => t + mantissa * 10n ** BigInt(power - lowest),
+    0n
+  )
+  return total === 0n ? 0 : Number(`${total}e${lowest}`)
+}
+
+describe('exactDecimalSum', () => {
+  it('adds the values up as the decimals they are kept as', () => {
+    expect(exactDecimalSum([...Array(10).fill(0.1), -1])).toBe(0)
+    expect(exactDecimalSum([0.1, 0.2, -0.3])).toBe(0)
+    expect(exactDecimalSum([-0.1, -0.2])).toBe(-0.3)
+    // A real remainder of 1e-13 (the first reviewer case), which as doubles
+    // is 1.1368683772161603e-13.
+    expect(exactDecimalSum([1000, -999.9999999999999])).toBe(1e-13)
+    expect(
+      exactDecimalSum([1e6, ...Array(100).fill(0.1), -1000009.9999999977])
+    ).toBe(2.3e-9)
+    expect(exactDecimalSum([1e300, -1e300, 1e-300])).toBe(1e-300)
+    expect(exactDecimalSum([5e-324, 5e-324])).toBe(1e-323)
+    expect(exactDecimalSum([1e21, 1])).toBe(1e21 + 1) // rounds to 1e21
+    expect(exactDecimalSum([])).toBe(0)
+    expect(exactDecimalSum([0, -0])).toBe(0)
+  })
+
+  it('matches exact BigInt arithmetic on the decimals, in any order', () => {
+    const random = rng(4279)
+    for (let trial = 0; trial < 1000; trial++) {
+      const n = 1 + Math.floor(random() * 30)
+      const values = Array.from({ length: n }, () => {
+        const x = (random() - 0.5) * 10 ** Math.floor(random() * 30 - 15)
+        // Some rounded to cents, as amounts typed in are.
+        return random() < 0.3 ? Math.round(x * 100) / 100 : x
+      })
+      if (random() < 0.5) values.push(-decimalOracle(values))
+      const expected = decimalOracle(values)
+      expect(exactDecimalSum(values)).toBe(expected)
+      expect(exactDecimalSum(shuffle(values, random))).toBe(expected)
+    }
+  })
+
+  it('gives NaN or infinity as plain addition does for values that are not finite', () => {
+    expect(exactDecimalSum([1, NaN])).toBeNaN()
+    expect(exactDecimalSum([1, Infinity])).toBe(Infinity)
   })
 })

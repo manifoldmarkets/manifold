@@ -449,13 +449,11 @@ it('refuses, writing nothing, a withdrawal so close to everything the providers 
   ).toBeCloseTo(2560.4 / 6201, 9)
 })
 
-it('keeps the shares of providers whose rows come to the same whatever order the rows are read in, and refuses all but a hair of their money', async () => {
+it('lets all but a hair out of providers whose rows come to the same, leaving them the same shares whatever order the rows are read in', async () => {
   // Rows of 1,000 and 0.1 each. Added up one by one, the remainders of a
   // withdrawal of all but a hair came out 50/50 in one order and about
-  // 44/56 in another. Added up exactly they are the same in every order,
-  // but each is within the rounding of its rows, so it counts as nothing
-  // and the first provider would be paid the pools: refused, writing
-  // nothing. Leaving Ṁ0.20 keeps the shares at 50/50.
+  // 44/56 in another; added up as the decimals they are kept as, each is
+  // exactly 1e-13 in every order.
   contract.pool = { YES: 20000, NO: 20000 }
   contract.subsidyPool = 0
   const rows = [
@@ -465,14 +463,26 @@ it('keeps the shares of providers whose rows come to the same whatever order the
     lp('bob', 0.1, 'b2'),
   ]
   liquidities = [...rows]
-  await expect(invoke(2000.1999999999998)).rejects.toMatchObject({
-    code: 403,
-  })
-  expect(payments).toHaveLength(0)
-  expect(updateContract).not.toHaveBeenCalled()
-  await invoke(2000)
+  await invoke(2000.1999999999998)
   for (const order of [liquidities, [...liquidities].reverse()])
     expect(getCpmmLiquidityPoolWeights(order)).toEqual({ alice: 0.5, bob: 0.5 })
+})
+
+it('keeps every payout of a binary market whose side is nearly empty, the pending liquidity taken', async () => {
+  // YES pays the pools 0.0005 shares and the pending 1: taking the 1 left a
+  // final pool under the 0.001 below which resolution paid nobody (the
+  // first reviewer case).
+  contract.pool = { YES: 0.0005, NO: 20000000 }
+  contract.subsidyPool = 1
+  contract.totalLiquidity = 1000
+  liquidities = [lp('alice', 1000, 'a')]
+  const before = payouts('YES')
+  expect(before.alice).toBeCloseTo(1.0005, 12)
+  await invoke(1)
+  const back = payments.find((p) => p.toId === 'alice')!.amount
+  expect(Math.abs(payouts('YES').alice + back - before.alice)).toBeLessThan(
+    1e-12
+  )
 })
 
 it("keeps every payout beside a provider whose rows nearly cancel, in any order they're read", async () => {

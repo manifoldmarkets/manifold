@@ -112,3 +112,66 @@ export function exactSum(values: number[]) {
   }
   return hi
 }
+
+// The sum of the values as the decimals they are kept as, exactly, then
+// rounded to the nearest double. JSON, and so a jsonb column, holds a double
+// as the shortest decimal that reads back as it (String(x)), and Postgres
+// adds those decimals exactly: this is what `sum((data->>'amount')::numeric)`
+// gives, read back as a double. So rows that come to nothing as decimals
+// (ten 0.1s and a -1) come to exactly 0, rows that come to 1e-13 come to
+// that, and the order they come in can't change it. Digit by digit in
+// doubles (no BigInt, which backend/shared's tests can't compile): each
+// position's sum stays an integer far below 2^53 for fewer than 2^20
+// values. A value that isn't finite gives what adding them up one by one
+// would; more values than that give NaN.
+export function exactDecimalSum(values: number[]) {
+  if (!values.every(Number.isFinite)) return sum(values)
+  if (!(values.length < 2 ** 20)) return NaN
+  const parsed = values.map((x) => {
+    const match = /^(-?)(\d+)(?:\.(\d+))?(?:e([+-]\d+))?$/.exec(String(x))
+    if (!match) throw new Error(`Unexpected number format: ${x}`)
+    const [, sign, whole, fraction = '', exponent = '0'] = match
+    return {
+      negative: sign === '-',
+      digits: (whole + fraction).replace(/^0+/, ''),
+      // The value is digits × 10^power.
+      power: Number(exponent) - fraction.length,
+    }
+  })
+  const nonzero = parsed.filter(({ digits }) => digits.length > 0)
+  if (nonzero.length === 0) return 0
+  const lowest = Math.min(...nonzero.map(({ power }) => power))
+  // Signed digit sums by position, 10^(lowest + i) at index i.
+  const columns: number[] = []
+  for (const { negative, digits, power } of nonzero) {
+    const shift = power - lowest
+    for (let k = 0; k < digits.length; k++) {
+      const i = shift + digits.length - 1 - k
+      columns[i] =
+        (columns[i] ?? 0) + (negative ? -1 : 1) * (digits.charCodeAt(k) - 48)
+    }
+  }
+  // Carry into digits 0-9. A negative carry out of the top means a negative
+  // total: carry its negation instead.
+  const carryOut = (signed: number[]) => {
+    const out: number[] = []
+    let carry = 0
+    for (let i = 0; i < signed.length; i++) {
+      const v = (signed[i] ?? 0) + carry
+      const digit = ((v % 10) + 10) % 10
+      out.push(digit)
+      carry = (v - digit) / 10
+    }
+    while (carry > 0) {
+      out.push(carry % 10)
+      carry = Math.floor(carry / 10)
+    }
+    return { out, carry }
+  }
+  const first = carryOut(columns)
+  const isNegative = first.carry < 0
+  const { out } = isNegative ? carryOut(columns.map((v) => -(v ?? 0))) : first
+  const total = out.reverse().join('').replace(/^0+/, '')
+  if (total.length === 0) return 0
+  return Number(`${isNegative ? '-' : ''}${total}e${lowest}`)
+}

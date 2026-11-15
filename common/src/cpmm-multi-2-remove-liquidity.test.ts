@@ -655,8 +655,9 @@ describe('provider shares through a withdrawal', () => {
       [lp('alice', 100, 'a'), ...carol],
     ]) {
       const weights = getCpmmLiquidityPoolWeights(rows)
+      // Bob's rows come to 2.3e-9 as decimals; Carol's to nothing.
       expect(Object.keys(weights).sort()).toEqual(
-        rows.length > 10 ? ['alice', 'bob'] : ['alice', 'carol']
+        rows.length > 10 ? ['alice', 'bob'] : ['alice']
       )
       expect(getCpmmLiquidityPoolWeights([...rows].reverse())).toEqual(weights)
       for (let t = 0; t < 50; t++)
@@ -694,6 +695,24 @@ describe('provider shares through a withdrawal', () => {
         lp('c', -0.3, 'c3'),
       ])
     ).toBe(0)
+  })
+
+  it('keep a real remainder however small, which doubles would round to within their error', () => {
+    // Bob's 1,000 and -999.9999999999999 come to 1e-13 as decimals, and he
+    // is the only provider with anything left: he is paid the pools, as
+    // before (the first reviewer case).
+    const random = rng(6)
+    const rows = [
+      lp('alice', 1000, 'a1'),
+      lp('alice', -1000, 'a2'),
+      lp('bob', 1000, 'b1'),
+      lp('bob', -999.9999999999999, 'b2'),
+    ].map((row, i) => ({ ...row, createdTime: i }))
+    for (let t = 0; t < 20; t++)
+      expect(getCpmmLiquidityPoolWeights(shuffle(rows, random))).toEqual({
+        bob: 1,
+      })
+    expect(getLiquidityProvidersNetTotal(rows)).toBe(1e-13)
   })
 
   it('keep every payout when all but a sliver comes out beside rows that nearly cancel', () => {
@@ -919,6 +938,14 @@ describe('what every provider ends with through a withdrawal and the resolution 
         400
       )
     ).toBe(true)
+  })
+
+  it('still pays out pools too large to add up exactly, as plain sums did', () => {
+    // Reserves of 1e302: exactSum gives NaN past 2^1000, and resolution
+    // paid nobody (the second reviewer case).
+    const answers = answersOf(uniform(2, 1e302, 1e302, 0.5))
+    const payouts = payoutsOf(answers, { a0: 1 }, [lp('alice', 100, 'a')], 0)
+    expect(payouts.alice).toBe(2e302)
   })
 
   it('refuses markets too large for the payouts to be added up exactly enough', () => {

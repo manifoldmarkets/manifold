@@ -1,4 +1,4 @@
-import { sumBy } from 'lodash'
+import { sum, sumBy } from 'lodash'
 import { Answer } from './answer'
 import { getCpmmLiquidityPoolWeights } from './calculate-cpmm'
 import { CPMMContract } from './contract'
@@ -298,7 +298,9 @@ export const getLiquidityPoolPayouts = (
 ) => {
   const { pool, subsidyPool } = contract
   const finalPool = pool[outcome] + (subsidyPool ?? 0)
-  if (finalPool < 1e-3) return []
+  // Paid however small, or a withdrawal that left it small would cost the
+  // providers what is left (removeContractLiquidity).
+  if (!(finalPool > 0)) return []
 
   const weights = getCpmmLiquidityPoolWeights(liquidities)
 
@@ -338,14 +340,19 @@ export const getMultiLiquidityPoolPayouts = (
   // markets do, added up exactly (exactSum): a withdrawal takes its amount
   // off this to within Ṁ0.0001 (removeContractLiquidity), and the sum of
   // many answers' pools would otherwise round by more.
-  const totalPayout = exactSum([
+  const terms = [
     ...answers.flatMap((answer) => {
       const weight = resolutions[answer.id] ?? 0
       return [weight * answer.poolYes, (1 - weight) * answer.poolNo]
     }),
     contractSubsidyPool,
     ...answers.map((a) => a.subsidyPool ?? 0),
-  ])
+  ]
+  // Pools of 2^1000 shares and up are past what exactSum adds up: plainly
+  // added, as before, rather than paying nobody.
+  const exact = exactSum(terms)
+  const totalPayout =
+    Number.isNaN(exact) && terms.every(Number.isFinite) ? sum(terms) : exact
   const weightsByUser = getCpmmLiquidityPoolWeights(liquidities)
   // Every provider is paid their share, however small, as on a binary
   // market: leaving out payouts under some cut-off would cost a provider
@@ -436,7 +443,8 @@ export const getLiquidityPoolProbPayouts = (
     (o) => pool[o] * (outcomeProbs[o] ?? 0)
   )
   const finalPool = weightedPool + (subsidyPool ?? 0)
-  if (finalPool < 1e-3) return []
+  // Paid however small, as getLiquidityPoolPayouts.
+  if (!(finalPool > 0)) return []
 
   const weights = getCpmmLiquidityPoolWeights(liquidities)
 
