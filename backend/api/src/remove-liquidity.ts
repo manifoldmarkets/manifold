@@ -1,9 +1,9 @@
-import { sortBy } from 'lodash'
+import { sortBy, sumBy } from 'lodash'
 import {
+  getCpmmMulti2SumToOneMaxPayout,
   getCpmmMulti2SumToOneRemovalLimit,
   getCpmmProbability,
   getLiquidityProvidersNetTotal,
-  getCpmmLiquidityPoolWeights,
   getLiquidityWithdrawalCap,
   getLiquidityWithdrawalShares,
   removeCpmmLiquidity,
@@ -159,33 +159,42 @@ export const removeContractLiquidity = async (
           netTotal
         )} into this market, so less than that can be withdrawn`
       )
+    // Pending liquidity is kept as an exact decimal and read back as a
+    // float, so taking all of what was read can leave a residue of a few
+    // 1e-15 either way. Anything that small counts as none, and taking it
+    // all empties it outright, below.
+    const storedPending = contract.subsidyPool ?? 0
+    if (!Number.isFinite(storedPending) || storedPending < -1e-9)
+      throw new APIError(
+        500,
+        `This market's pending liquidity is ${storedPending}`
+      )
+    const pendingLiquidity = Math.max(0, storedPending)
+
+    const poolsByAnswer = linked
+      ? Object.fromEntries(
+          contract.answers.map((a) => [
+            a.id,
+            { pool: { YES: a.poolYes, NO: a.poolNo }, p: answerP(a) },
+          ])
+        )
+      : {}
+    // The most the pools and pending liquidity pay the providers in any
+    // outcome (getMultiLiquidityPoolPayouts, getLiquidityPoolPayouts).
+    const maxPayout =
+      (linked
+        ? getCpmmMulti2SumToOneMaxPayout(poolsByAnswer) +
+          sumBy(contract.answers, (a) => Math.max(0, a.subsidyPool ?? 0))
+        : contract.mechanism === 'cpmm-1'
+        ? Math.max(contract.pool.YES, contract.pool.NO)
+        : NaN) + pendingLiquidity
     // The negative rows have to leave every provider's share of what is left
-    // where it was. Close to the providers' whole net contribution, each
-    // remainder is the difference of two nearly equal numbers, and rounding,
-    // in any order resolution adds up the rows in, could move a share of the
-    // pools from one provider to another: every provider keeps at least a
-    // ten-thousandth of everything on their rows
-    // (withdrawalKeepsProviderShares), and the shares are checked as they
-    // come out here.
-    const keepsEnough = withdrawalKeepsProviderShares(liquidities, totalAmount)
-    const weightsBefore = getCpmmLiquidityPoolWeights(liquidities)
-    const weightsAfter = getCpmmLiquidityPoolWeights([
-      ...liquidities,
-      ...Object.entries(shares).map(
-        ([id, share]) =>
-          ({
-            userId: id,
-            contractId,
-            amount: -share,
-            createdTime: Date.now(),
-          } as LiquidityProvision)
-      ),
-    ])
-    const sharesMove = Object.keys({ ...weightsBefore, ...weightsAfter }).some(
-      (id) =>
-        !(Math.abs((weightsAfter[id] ?? 0) - (weightsBefore[id] ?? 0)) <= 1e-9)
-    )
-    if (!keepsEnough || sharesMove)
+    // where it was, to within what rounding allows: what the pools then pay
+    // any provider moves by at most LIQUIDITY_WITHDRAWAL_MAX_ERROR, as the
+    // resolution after this will work the shares out
+    // (withdrawalKeepsProviderShares). Withdrawing all but a sliver of the
+    // providers' net contribution can move them further.
+    if (!withdrawalKeepsProviderShares(liquidities, totalAmount, maxPayout))
       throw new APIError(
         403,
         `That is too close to all ${formatMoneyWithDecimals(
@@ -211,18 +220,6 @@ export const removeContractLiquidity = async (
         `Liquidity provider ${missing.join(', ')} of this market was not found`
       )
 
-    // Pending liquidity is kept as an exact decimal and read back as a
-    // float, so taking all of what was read can leave a residue of a few
-    // 1e-15 either way. Anything that small counts as none, and taking it
-    // all empties it outright, below.
-    const storedPending = contract.subsidyPool ?? 0
-    if (!Number.isFinite(storedPending) || storedPending < -1e-9)
-      throw new APIError(
-        500,
-        `This market's pending liquidity is ${storedPending}`
-      )
-    const pendingLiquidity = Math.max(0, storedPending)
-
     const takeFromPending = Math.min(pendingLiquidity, totalAmount)
     const takeFromPool = totalAmount - takeFromPending
 
@@ -242,12 +239,6 @@ export const removeContractLiquidity = async (
       // none has moved them since; the drizzle and a resolution write the
       // answers first, and one doing so now fails one of the two to
       // serialize, or deadlocks, and that one starts over.
-      const poolsByAnswer = Object.fromEntries(
-        contract.answers.map((a) => [
-          a.id,
-          { pool: { YES: a.poolYes, NO: a.poolNo }, p: answerP(a) },
-        ])
-      )
       const removal = removeCpmmMulti2SumToOneLiquidity(
         poolsByAnswer,
         takeFromPool
@@ -258,7 +249,7 @@ export const removeContractLiquidity = async (
         const fits = (amount: number) =>
           amount > 0 &&
           amount < netTotal &&
-          withdrawalKeepsProviderShares(liquidities, amount) &&
+          withdrawalKeepsProviderShares(liquidities, amount, maxPayout) &&
           (amount <= pendingLiquidity ||
             !removeCpmmMulti2SumToOneLiquidity(
               poolsByAnswer,
@@ -269,7 +260,7 @@ export const removeContractLiquidity = async (
             Math.min(
               pendingLiquidity +
                 getCpmmMulti2SumToOneRemovalLimit(poolsByAnswer),
-              getLiquidityWithdrawalCap(liquidities),
+              getLiquidityWithdrawalCap(liquidities, maxPayout),
               netTotal
             ) * 100
           ) / 100

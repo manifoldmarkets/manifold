@@ -29,7 +29,10 @@ import {
   broadcastUpdatedContract,
 } from 'shared/websockets/helpers'
 import { updateAnswers } from 'shared/supabase/answers'
-import { getCpmmProbability } from 'common/calculate-cpmm'
+import {
+  getCpmmLiquidityPoolWeights,
+  getCpmmProbability,
+} from 'common/calculate-cpmm'
 
 jest.mock('api/helpers/endpoint', () => ({
   APIError: jest.requireActual('common/api/utils').APIError,
@@ -437,8 +440,7 @@ it('refuses, writing nothing, a withdrawal so close to everything the providers 
   )
   expect(payments).toHaveLength(0)
   expect(updateContract).not.toHaveBeenCalled()
-  // Leaving Ṁ2 (each keeps more than a ten-thousandth of what is on their
-  // rows) keeps the shares exact.
+  // Leaving Ṁ2 keeps the shares exact.
   await invoke(6199)
   const remaining = (id: string) =>
     liquidities.filter((l) => l.userId === id).reduce((t, l) => t + l.amount, 0)
@@ -447,9 +449,10 @@ it('refuses, writing nothing, a withdrawal so close to everything the providers 
   ).toBeCloseTo(2560.4 / 6201, 9)
 })
 
-it('refuses all but a hair of the providers money whatever order their rows come in, writing nothing', async () => {
-  // Rows of 1,000 and 0.1 each: summed in one order the remainders give
-  // 50/50, in another about 44/56, a swing of most of the pools.
+it('lets all but a hair out of providers whose rows come to the same, leaving them the same shares whatever order the rows are read in', async () => {
+  // Rows of 1,000 and 0.1 each. Added up one by one, the remainders came out
+  // 50/50 in one order and about 44/56 in another; added up exactly they
+  // are the same in every order.
   contract.pool = { YES: 20000, NO: 20000 }
   contract.subsidyPool = 0
   const rows = [
@@ -458,14 +461,69 @@ it('refuses all but a hair of the providers money whatever order their rows come
     lp('alice', 0.1, 'a2'),
     lp('bob', 0.1, 'b2'),
   ]
-  for (const order of [rows, [...rows].reverse()]) {
-    liquidities = [...order]
-    await expect(invoke(2000.1999999999998)).rejects.toMatchObject({
-      code: 403,
-    })
+  liquidities = [...rows]
+  await invoke(2000.1999999999998)
+  for (const order of [liquidities, [...liquidities].reverse()])
+    expect(getCpmmLiquidityPoolWeights(order)).toEqual({ alice: 0.5, bob: 0.5 })
+})
+
+it("keeps every payout beside a provider whose rows nearly cancel, in any order they're read", async () => {
+  // Bob's rows come to about 2.3e-9, which added up one by one is 0 in the
+  // order the withdrawal read them and more in another: he was left out of
+  // the withdrawal and resolution then paid him Ṁ11.64 of Alice's (the
+  // first reviewer's). Added up exactly he gets his sliver back and keeps
+  // his share.
+  contract.pool = { YES: 1e8, NO: 1e8 }
+  contract.subsidyPool = 0
+  liquidities = [
+    lp('alice', 100, 'a'),
+    lp('bob', 1e6, 'b0'),
+    ...Array.from({ length: 100 }, (_, i) => lp('bob', 0.1, 'b' + (i + 1))),
+    lp('bob', -1000009.9999999977, 'bw'),
+  ]
+  const before = { YES: payouts('YES'), NO: payouts('NO') }
+  expect(before.YES.bob).toBeGreaterThan(0.002)
+  await invoke(99.98)
+  expect(payments.map((p) => p.toId).sort()).toEqual(['alice', 'bob'])
+  const back = (id: string) => payments.find((p) => p.toId === id)!.amount
+  for (const order of [[...liquidities], [...liquidities].reverse()]) {
+    liquidities = order
+    for (const outcome of ['YES', 'NO'] as const)
+      for (const id of ['alice', 'bob'])
+        expect(
+          Math.abs(payouts(outcome)[id] + back(id) - before[outcome][id])
+        ).toBeLessThan(1e-4)
   }
-  expect(payments).toHaveLength(0)
-  expect(updateContract).not.toHaveBeenCalled()
+})
+
+it('lets fresh funding out after a withdrawal of nearly everything', async () => {
+  // Alice and Bob put in 1,000 each and 1,999.60 comes out; then Bob adds
+  // 1,000, which the old rule on each provider's lifetime rows held in (the
+  // first reviewer's).
+  contract.pool = { YES: 5000, NO: 5000 }
+  contract.subsidyPool = 2000
+  contract.totalLiquidity = 2000
+  liquidities = [lp('alice', 1000, 'a'), lp('bob', 1000, 'b')]
+  await invoke(1999.6)
+  liquidities.push(lp('bob', 1000, 'b2'))
+  contract.subsidyPool += 1000
+  await invoke(1)
+  await invoke(999)
+  expect(contract.subsidyPool).toBeCloseTo(0.4, 9)
+})
+
+it('lets a market withdraw beside a provider whose old rows left them a little', async () => {
+  // A's 1,000 and -999.9 leave 0.1, under the ten-thousandth of their rows
+  // the old rule wanted kept, so nothing could come out (the second
+  // reviewer's).
+  contract.subsidyPool = 1000
+  liquidities = [
+    lp('a', 1000, 'a1'),
+    lp('a', -999.9, 'a2'),
+    lp('alice', 1000, 'b'),
+  ]
+  await invoke(1)
+  expect(payments.map((p) => p.toId).sort()).toEqual(['a', 'alice'])
 })
 
 it('announces the market, balances and pools only once it has committed', async () => {

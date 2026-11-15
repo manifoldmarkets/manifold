@@ -50,3 +50,61 @@ export function floatingGreaterEqual(a: number, b: number, epsilon = EPSILON) {
 export function floatingLesserEqual(a: number, b: number, epsilon = EPSILON) {
   return a - epsilon <= b
 }
+
+// Shewchuk's exact summation, as Python's math.fsum keeps it: partial sums
+// that don't overlap, smallest first, and add up to exactly the sum of the
+// values, with no rounding at all. Finite values only (see exactSum).
+export function exactPartials(values: number[]) {
+  const partials: number[] = []
+  for (const value of values) {
+    let x = value
+    let i = 0
+    for (let j = 0; j < partials.length; j++) {
+      let y = partials[j]
+      if (Math.abs(x) < Math.abs(y)) {
+        const t = x
+        x = y
+        y = t
+      }
+      const hi = x + y
+      const lo = y - (hi - x)
+      if (lo !== 0) partials[i++] = lo
+      x = hi
+    }
+    partials.length = i
+    if (x !== 0) partials.push(x)
+  }
+  return partials
+}
+
+// The sum of the values, correctly rounded (math.fsum): the double nearest
+// their exact sum, so the same in whatever order they come. A value that
+// isn't finite, or a sum too large for a double, gives what adding them up
+// one by one would (NaN or ±Infinity), or NaN.
+export function exactSum(values: number[]) {
+  if (!values.every(Number.isFinite)) return sum(values)
+  const partials = exactPartials(values)
+  if (!partials.every(Number.isFinite)) return NaN
+  let n = partials.length
+  if (n === 0) return 0
+  let hi = partials[--n]
+  let lo = 0
+  while (n > 0) {
+    const x = hi
+    const y = partials[--n]
+    hi = x + y
+    lo = y - (hi - x)
+    if (lo !== 0) break
+  }
+  // Round half to even across the partials still below, as math.fsum does,
+  // so that the result doesn't depend on how they were split.
+  if (
+    n > 0 &&
+    ((lo < 0 && partials[n - 1] < 0) || (lo > 0 && partials[n - 1] > 0))
+  ) {
+    const y = lo * 2
+    const x = hi + y
+    if (y === x - hi) hi = x
+  }
+  return hi
+}
