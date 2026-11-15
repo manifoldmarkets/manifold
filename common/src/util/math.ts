@@ -79,12 +79,16 @@ export function exactPartials(values: number[]) {
 
 // The sum of the values, correctly rounded (math.fsum): the double nearest
 // their exact sum, so the same in whatever order they come. A value that
-// isn't finite, or a sum too large for a double, gives what adding them up
-// one by one would (NaN or ±Infinity), or NaN.
+// isn't finite gives what adding them up one by one would (NaN or
+// ±Infinity). The partial sums can't overflow for fewer than 2^20 values
+// each below 2^1000; outside that, it gives NaN in any order.
 export function exactSum(values: number[]) {
   if (!values.every(Number.isFinite)) return sum(values)
+  if (
+    !(values.length < 2 ** 20 && values.every((x) => Math.abs(x) < 2 ** 1000))
+  )
+    return NaN
   const partials = exactPartials(values)
-  if (!partials.every(Number.isFinite)) return NaN
   let n = partials.length
   if (n === 0) return 0
   let hi = partials[--n]

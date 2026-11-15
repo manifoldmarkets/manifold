@@ -1,4 +1,4 @@
-import { groupBy, mapValues, minBy, omitBy, sortBy, sum, sumBy } from 'lodash'
+import { groupBy, mapValues, omitBy, sortBy, sum, sumBy } from 'lodash'
 import { fill, LimitBet } from './bet'
 import { Fees, getFeesSplit, getTakerFee, noFees } from './fees'
 import { LiquidityProvision } from './liquidity-provision'
@@ -1702,13 +1702,19 @@ type MultiPools = {
 }
 
 const MULTI_REMOVAL_TOLERANCE = 1e-9
-// The most, in mana, that a withdrawal may be off by: what the pools as
-// stored give up in any outcome, against the amount withdrawn
-// (removeCpmmMulti2SumToOneLiquidity), and what the pools then pay any
-// provider in any outcome, against what their share paid before
-// (withdrawalKeepsProviderShares). Pools too large to be held to it (sides
-// around 1e10 shares and up) give nothing back.
+// The most, in mana, that a withdrawal may change what any provider ends
+// with in any outcome: what it gives them now plus what resolution then pays
+// them, against what resolution would have paid them without it. It is
+// split between what can move that: half for their share of the pools
+// moving (withdrawalKeepsProviderShares), a quarter for the pools giving up
+// more or less than the amount (removeCpmmMulti2SumToOneLiquidity), and a
+// quarter for the rounding of the credit and of the payouts themselves.
+// Markets too large to be held to it (pool sides around 1e10 shares and up,
+// or paying out around 3e10) give nothing back.
 export const LIQUIDITY_WITHDRAWAL_MAX_ERROR = 1e-4
+const SHARE_MOVE_ERROR = LIQUIDITY_WITHDRAWAL_MAX_ERROR / 2
+const POOL_REMOVAL_ERROR = LIQUIDITY_WITHDRAWAL_MAX_ERROR / 4
+const PAYOUT_ROUNDING_ERROR = LIQUIDITY_WITHDRAWAL_MAX_ERROR / 4
 
 // The worst outcome's payout P, and each answer's N_i + min c, each added up
 // exactly (exactSum): P is the YES side of the answer with the lowest c plus
@@ -1762,11 +1768,13 @@ const isValidMultiPool = ({ pool, p }: MultiPools[string]) =>
 // floor as A grows (rounding is monotone); and the p of an answer that keeps
 // extra only rises (towards 99%), the others' staying put. The rest can't
 // refuse pools that pass the size rule: what the pools give up is within
-// about 2.25 × noise of the amount (see the check), a quarter of what is
-// allowed; a price is recomputed to within about 1e-13, against 1e-9; and
-// an answer at 1% or 99% needs a few of the 64 ulp steps the nudge allows.
-// Only p's rounding, within a few ulps of 99%, is left: the limit can sit
-// that close to where the p check starts refusing.
+// about 2.25 × noise of the amount (see the check), three quarters of what
+// is allowed; a price is recomputed to within about 1e-13, against 1e-9;
+// and an answer at 1% or 99% needs a few of the 64 ulp steps the nudge
+// allows. Only p's own rounding isn't monotone: where the 99% bound is what
+// limits a withdrawal, amounts within a few ulps below the limit can be
+// refused too, a window far narrower than a cent. The figure a refusal
+// names is rounded down to the cent and checked (removeContractLiquidity).
 export function getCpmmMulti2SumToOneRemovalLimit(
   poolsByAnswer: MultiPools,
   floor = MINIMUM_LIQUIDITY
@@ -1808,14 +1816,14 @@ export function removeCpmmMulti2SumToOneLiquidity(
   if (!(Number.isFinite(worst) && worst > 0) || !(amount < worst))
     return { error: 'Remaining liquidity too low' }
   // What any write to these pools can be off by: a few ulps of the largest
-  // side per answer. Where that could come to LIQUIDITY_WITHDRAWAL_MAX_ERROR,
-  // the pools can't be trusted to give up what is paid out (a pool of 2^54
+  // side per answer. Where that could come near POOL_REMOVAL_ERROR, the
+  // pools can't be trusted to give up what is paid out (a pool of 2^54
   // shares can't lose half a share), so nothing comes out.
   const noise =
     answers.length *
     Number.EPSILON *
     Math.max(...answers.flatMap(({ pool }) => [pool.YES, pool.NO]))
-  if (!(8 * noise <= LIQUIDITY_WITHDRAWAL_MAX_ERROR))
+  if (!(3 * noise <= POOL_REMOVAL_ERROR))
     return { error: 'The pools are too large to withdraw from exactly' }
   const delta = amount / worst
 
@@ -1872,9 +1880,9 @@ export function removeCpmmMulti2SumToOneLiquidity(
   // What the pools as stored will really pay less if answer j wins,
   // (Y_j − Y'_j) + Σ_{i≠j} (N_i − N'_i), less the amount, added up exactly
   // (the NO sides' partials once, then j's own terms), so that no withdrawal
-  // pays out more than LIQUIDITY_WITHDRAWAL_MAX_ERROR beyond what the pools
-  // give up, or less. A split resolution pays a mix of these. With P and the
-  // bases summed exactly, this comes to at most ε·A + (n + 3)·ε·M / 2, M the
+  // pays out more than POOL_REMOVAL_ERROR beyond what the pools give up, or
+  // less. A split resolution pays a mix of these. With P and the bases
+  // summed exactly, this comes to at most ε·A + (n + 3)·ε·M / 2, M the
   // largest side: 2.25 × noise, as A < P ≤ n·M. So pools that pass the size
   // rule above always pass it.
   const noPartials = exactPartials(
@@ -1889,30 +1897,45 @@ export function removeCpmmMulti2SumToOneLiquidity(
       newAnswers[j].pool.NO,
       -amount,
     ])
-    if (!(Math.abs(error) <= LIQUIDITY_WITHDRAWAL_MAX_ERROR))
+    if (!(Math.abs(error) <= POOL_REMOVAL_ERROR))
       return { error: 'The pools are too large to withdraw this exactly' }
   }
   return { newPoolsByAnswer }
 }
 
-// What each provider has put in, net of what they've taken out, added up
-// exactly (exactSum), so that the order the rows are read in can't change it
-// and a withdrawal works out every share as the resolution after it will. We
-// don't claw back from users that took more liquidity than they gave;
-// instead we count their contribution as 0 and split the rest.
-const getNetLiquidityByUser = (liquidities: LiquidityProvision[]) =>
-  mapValues(groupBy(liquidities, 'userId'), (rows) =>
-    Math.max(0, exactSum(rows.map((l) => l.amount)))
-  )
+// What each provider has put in, net of what they've taken out (net), and
+// everything on their rows (gross), added up exactly (exactSum), so that the
+// order the rows are read in can't change them and a withdrawal works out
+// every share as the resolution after it will.
+const getProviderRowTotals = (liquidities: LiquidityProvision[]) =>
+  mapValues(groupBy(liquidities, 'userId'), (rows) => {
+    const amounts = rows.map((l) => l.amount)
+    return { net: exactSum(amounts), gross: exactSum(amounts.map(Math.abs)) }
+  })
+
+// Whether a provider's rows come to nothing, to within their rounding. The
+// rows are kept as decimals, each the double nearest it, so rows that come
+// to exactly nothing, ten 0.1s and a -1, can add up as doubles to a few ε of
+// their size either way (5.6e-17 here). Each row's double is within ε/2 of
+// its decimal, relatively, so ε × the gross covers a decimal total of none.
+const isNetNothing = ({ net, gross }: { net: number; gross: number }) =>
+  net <= Number.EPSILON * gross
 
 export function getCpmmLiquidityPoolWeights(liquidities: LiquidityProvision[]) {
   if (liquidities.length === 0) return {} // this should never happen
 
-  const userAmounts = getNetLiquidityByUser(liquidities)
+  const totals = getProviderRowTotals(liquidities)
+  // We don't claw back from users that took more liquidity than they gave;
+  // instead we count their contribution as 0 and split the rest.
+  const userAmounts = mapValues(totals, ({ net }) => Math.max(0, net))
   const totalAmount = exactSum(Object.values(userAmounts))
-  // ... unless they are all net liquidity leeches, in which case remaining liquidity goes to the first liquidizer (persumably the creator)
-  if (totalAmount === 0) {
-    const firstUser = minBy(liquidities, 'createdTime')!.userId
+  // ... unless they are all net liquidity leeches, in which case remaining
+  // liquidity goes to the first liquidizer (presumably the creator). Rows
+  // that come to nothing count as nothing here, or the rounding of one
+  // provider's rows would decide who is paid the pools; the earliest row,
+  // then the smallest id, picks the first.
+  if (totalAmount === 0 || Object.values(totals).every(isNetNothing)) {
+    const firstUser = sortBy(liquidities, ['createdTime', 'id'])[0].userId
     return { [firstUser]: 1 }
   }
   const weights = mapValues(userAmounts, (amount) => amount / totalAmount)
@@ -1938,7 +1961,9 @@ export function getLiquidityWithdrawalShares(
 export function getLiquidityProvidersNetTotal(
   liquidities: LiquidityProvision[]
 ) {
-  return exactSum(Object.values(getNetLiquidityByUser(liquidities)))
+  const totals = getProviderRowTotals(liquidities)
+  if (Object.values(totals).every(isNetNothing)) return 0
+  return exactSum(Object.values(totals).map(({ net }) => Math.max(0, net)))
 }
 
 // How far a withdrawal of `amount` moves any provider's share of the pools:
@@ -1972,24 +1997,34 @@ export function getLiquidityWithdrawalShareShift(
   return shift
 }
 
-// Whether a withdrawal of `amount` leaves what the pools pay every provider,
-// in every outcome, within LIQUIDITY_WITHDRAWAL_MAX_ERROR of what their share
-// paid before (beside what it gives them now, their share of the amount).
-// Proportional shares leave every share where it was but for rounding: of
-// the share each provider gets, and of what is left them, which the
-// subtraction scales up by the fraction of the net total withdrawn, so
-// withdrawing all but a sliver can move a share a long way. `maxPayout` is
-// the most the pools and pending liquidity pay the providers in any outcome:
-// what a share's move applies to.
+// Whether a withdrawal of `amount` keeps every provider's share of the pools,
+// so that what they end with in every outcome stays within
+// LIQUIDITY_WITHDRAWAL_MAX_ERROR of what they'd have been paid without it.
+// `maxPayout` is the most the pools and pending liquidity pay the providers
+// in any outcome.
+//
+// In outcome j, with the pools and pending paying T_j before and T_j − A
+// (to within POOL_REMOVAL_ERROR) after, provider i ends with their share s_i
+// of A now plus w'_i·(T_j − A), against w_i·T_j: off by (w'_i − w_i)·(T_j −
+// A), the pools' error times w'_i, and the rounding of s_i = w_i·A, of the
+// pending liquidity as stored and of the two payouts, each a few ulps of T_j
+// at most (resolution adds up T_j exactly, getMultiLiquidityPoolPayouts). Proportional shares leave every
+// w'_i = w_i but for rounding: of each provider's share, and of what is left
+// them, which the subtraction scales up by the fraction of the net total
+// withdrawn, so withdrawing all but a sliver can move a share a long way.
+// So: the largest move times maxPayout within SHARE_MOVE_ERROR, and 8 ulps
+// of maxPayout within PAYOUT_ROUNDING_ERROR.
 export function withdrawalKeepsProviderShares(
   liquidities: LiquidityProvision[],
   amount: number,
   maxPayout: number
 ) {
+  const u = Number.EPSILON / 2
   return (
-    getLiquidityWithdrawalShareShift(liquidities, amount) *
-      Math.max(0, maxPayout) <=
-    LIQUIDITY_WITHDRAWAL_MAX_ERROR
+    maxPayout >= 0 &&
+    8 * u * maxPayout <= PAYOUT_ROUNDING_ERROR &&
+    getLiquidityWithdrawalShareShift(liquidities, amount) * maxPayout <=
+      SHARE_MOVE_ERROR
   )
 }
 
@@ -2000,7 +2035,8 @@ export function withdrawalKeepsProviderShares(
 // (their share's rounding and their net's, which the subtraction scales up
 // by 1/f, and the remainder's own), so a share w moves by at most about
 // 2·w·(1 − w)·H + 4u·w: the other providers' remainders are off too, and
-// the shares' own rounding. This keeps 4 times inside that.
+// the shares' own rounding. This keeps 4 times inside that, and checks
+// what it names.
 export function getLiquidityWithdrawalCap(
   liquidities: LiquidityProvision[],
   maxPayout: number
@@ -2011,14 +2047,18 @@ export function getLiquidityWithdrawalCap(
   const most = Math.max(0, ...weights)
   const spread = Math.max(0, ...weights.map((w) => w * (1 - w)))
   const u = Number.EPSILON / 2
-  // 2·spread·(4u/f + u) + 4u·most ≤ LIQUIDITY_WITHDRAWAL_MAX_ERROR / (4 × maxPayout)
+  // 2·spread·(4u/f + u) + 4u·most ≤ SHARE_MOVE_ERROR / (4 × maxPayout)
   const room =
-    LIQUIDITY_WITHDRAWAL_MAX_ERROR / (4 * maxPayout) -
-    2 * u * spread -
-    4 * u * most
+    SHARE_MOVE_ERROR / (4 * maxPayout) - 2 * u * spread - 4 * u * most
   if (!(room > 0)) return 0
   const kept = Math.max((8 * u * spread) / room, 1e-12)
-  return kept < 1 ? total * (1 - kept) : 0
+  if (!(kept < 1)) return 0
+  const cap = total * (1 - kept)
+  return cap > 0 &&
+    cap < total &&
+    withdrawalKeepsProviderShares(liquidities, cap, maxPayout)
+    ? cap
+    : 0
 }
 
 const getK = (pool: { [outcome: string]: number }) => {

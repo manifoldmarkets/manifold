@@ -449,10 +449,13 @@ it('refuses, writing nothing, a withdrawal so close to everything the providers 
   ).toBeCloseTo(2560.4 / 6201, 9)
 })
 
-it('lets all but a hair out of providers whose rows come to the same, leaving them the same shares whatever order the rows are read in', async () => {
-  // Rows of 1,000 and 0.1 each. Added up one by one, the remainders came out
-  // 50/50 in one order and about 44/56 in another; added up exactly they
-  // are the same in every order.
+it('keeps the shares of providers whose rows come to the same whatever order the rows are read in, and refuses all but a hair of their money', async () => {
+  // Rows of 1,000 and 0.1 each. Added up one by one, the remainders of a
+  // withdrawal of all but a hair came out 50/50 in one order and about
+  // 44/56 in another. Added up exactly they are the same in every order,
+  // but each is within the rounding of its rows, so it counts as nothing
+  // and the first provider would be paid the pools: refused, writing
+  // nothing. Leaving Ṁ0.20 keeps the shares at 50/50.
   contract.pool = { YES: 20000, NO: 20000 }
   contract.subsidyPool = 0
   const rows = [
@@ -462,7 +465,12 @@ it('lets all but a hair out of providers whose rows come to the same, leaving th
     lp('bob', 0.1, 'b2'),
   ]
   liquidities = [...rows]
-  await invoke(2000.1999999999998)
+  await expect(invoke(2000.1999999999998)).rejects.toMatchObject({
+    code: 403,
+  })
+  expect(payments).toHaveLength(0)
+  expect(updateContract).not.toHaveBeenCalled()
+  await invoke(2000)
   for (const order of [liquidities, [...liquidities].reverse()])
     expect(getCpmmLiquidityPoolWeights(order)).toEqual({ alice: 0.5, bob: 0.5 })
 })
@@ -702,9 +710,10 @@ describe('a linked cpmm-multi-2 market', () => {
     )
   })
 
-  it('loses a provider at most the Ṁ0.001 that resolution leaves out of any payout', async () => {
+  it('keeps a provider with a sliver whole: resolution pays their share however small', async () => {
     // A provider with a sliver of the market: once half of it is given back,
-    // what is left of their payout is under the cut-off.
+    // what is left of their payout is under Ṁ0.001, which resolution used to
+    // leave out.
     Object.assign(contract, {
       subsidyPool: 100,
       answers: [
@@ -717,13 +726,66 @@ describe('a linked cpmm-multi-2 market', () => {
     expect(before.dust).toBeCloseTo(0.001, 12)
     await invoke(100)
     const after = payoutsFor({ a: 1 })
-    const back = payments.find((p) => p.toId === 'dust')!.amount
-    expect(back).toBeCloseTo(0.0005, 12)
-    expect(after.dust).toBeUndefined()
-    expect(before.dust - back).toBeLessThanOrEqual(0.001)
-    // Everyone else ends exactly as before.
-    const aliceBack = payments.find((p) => p.toId === 'alice')!.amount
-    expect(after.alice + aliceBack).toBeCloseTo(before.alice, 9)
+    const back = (id: string) => payments.find((p) => p.toId === id)!.amount
+    expect(back('dust')).toBeCloseTo(0.0005, 12)
+    expect(after.dust).toBeCloseTo(0.0005, 12)
+    // Everyone ends exactly as before.
+    for (const id of ['alice', 'dust'])
+      expect(Math.abs(after[id] + back(id) - before[id])).toBeLessThan(1e-12)
+  })
+
+  it('keeps a sliver of Ṁ0.001 against Ṁ2,000 whole', async () => {
+    // The first reviewer's case.
+    Object.assign(contract, {
+      subsidyPool: 0,
+      answers: [
+        { id: 'a', poolYes: 1000, poolNo: 1000, p: 0.5, subsidyPool: 0 },
+        { id: 'b', poolYes: 1000, poolNo: 1000, p: 0.5, subsidyPool: 0 },
+      ],
+    })
+    liquidities = [lp('alice', 1999.999, 'a'), lp('bob', 0.001, 'b')]
+    const before = [payoutsFor({ a: 1 }), payoutsFor({ b: 1 })]
+    await invoke(1000)
+    const back = (id: string) => payments.find((p) => p.toId === id)!.amount
+    const after = [payoutsFor({ a: 1 }), payoutsFor({ b: 1 })]
+    after.forEach((payouts, i) => {
+      for (const id of ['alice', 'bob'])
+        expect(Math.abs(payouts[id] + back(id) - before[i][id])).toBeLessThan(
+          1e-4
+        )
+    })
+  })
+
+  it('refuses, writing nothing, a market whose payouts are too large to keep each share exact', async () => {
+    // Two answers of 1.8e10 shares a side: the share move and the pools'
+    // rounding came to Ṁ0.000102 together (the first reviewer's).
+    Object.assign(contract, {
+      subsidyPool: 0,
+      answers: [
+        {
+          id: 'a',
+          poolYes: 17846815636.847168,
+          poolNo: 17846815636.847168,
+          p: 0.5,
+          subsidyPool: 0,
+        },
+        {
+          id: 'b',
+          poolYes: 17846815636.847168,
+          poolNo: 17846815636.847168,
+          p: 0.5,
+          subsidyPool: 0,
+        },
+      ],
+    })
+    liquidities = [
+      lp('alice', 17.65649068634957, 'a'),
+      lp('bob', 47.280566431581974, 'b'),
+    ]
+    await expect(invoke(64.65)).rejects.toMatchObject({ code: 403 })
+    expect(payments).toHaveLength(0)
+    expect(updateAnswers).not.toHaveBeenCalled()
+    expect(updateContract).not.toHaveBeenCalled()
   })
 
   it.each([

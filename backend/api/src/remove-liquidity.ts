@@ -48,9 +48,7 @@ import {
 // (getMultiLiquidityPoolPayouts), whichever answer wins. So mana taken out of
 // the market's pending subsidy comes out of what every outcome pays them by
 // the same amount, as it does on a binary market, and so does mana taken out
-// of the pools by removeCpmmMulti2SumToOneLiquidity. (Resolution leaves out a
-// provider's payout below Ṁ0.001, so a provider whose remaining share falls
-// under that loses it, as one with that little always has.)
+// of the pools by removeCpmmMulti2SumToOneLiquidity.
 const isLinkedMultiCpmm2 = (
   contract: Contract
 ): contract is CPMMMultiContract =>
@@ -189,11 +187,11 @@ export const removeContractLiquidity = async (
         ? Math.max(contract.pool.YES, contract.pool.NO)
         : NaN) + pendingLiquidity
     // The negative rows have to leave every provider's share of what is left
-    // where it was, to within what rounding allows: what the pools then pay
-    // any provider moves by at most LIQUIDITY_WITHDRAWAL_MAX_ERROR, as the
-    // resolution after this will work the shares out
+    // where it was, to within what rounding allows, as the resolution after
+    // this will work the shares out: what each provider ends with, in any
+    // outcome, moves by at most LIQUIDITY_WITHDRAWAL_MAX_ERROR
     // (withdrawalKeepsProviderShares). Withdrawing all but a sliver of the
-    // providers' net contribution can move them further.
+    // providers' net contribution can move the shares further.
     if (!withdrawalKeepsProviderShares(liquidities, totalAmount, maxPayout))
       throw new APIError(
         403,

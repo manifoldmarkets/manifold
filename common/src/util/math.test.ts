@@ -107,4 +107,12 @@ describe('exactSum', () => {
     expect(exactSum([Infinity, -Infinity])).toBeNaN()
     expect(exactSum([Number.MAX_VALUE, Number.MAX_VALUE])).toBeNaN()
   })
+
+  it('gives NaN in any order for values too large to add up without overflow', () => {
+    // [1e308, 1e308, -1e308] overflowed part way and gave NaN, while
+    // [1e308, -1e308, 1e308] gave 1e308 (the first reviewer's).
+    expect(exactSum([1e308, 1e308, -1e308])).toBeNaN()
+    expect(exactSum([1e308, -1e308, 1e308])).toBeNaN()
+    expect(exactSum([2 ** 999, 2 ** 999, -(2 ** 999)])).toBe(2 ** 999)
+  })
 })

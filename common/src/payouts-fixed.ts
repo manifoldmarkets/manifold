@@ -5,6 +5,7 @@ import { CPMMContract } from './contract'
 import { ContractMetric } from './contract-metric'
 import { LiquidityProvision } from './liquidity-provision'
 import { PayoutInfo } from './payouts'
+import { exactSum } from './util/math'
 
 export const getFixedCancelPayouts = (
   contractMetrics: ContractMetric[],
@@ -333,21 +334,28 @@ export const getMultiLiquidityPoolPayouts = (
   liquidities: LiquidityProvision[],
   contractSubsidyPool: number
 ) => {
-  const poolPayout = sumBy(answers, (answer) => {
-    const weight = resolutions[answer.id] ?? 0
-    const { poolYes, poolNo } = answer
-    return weight * poolYes + (1 - weight) * poolNo
-  })
-  // Include undrizzled subsidy pools, like binary markets do
-  const answerSubsidyPools = sumBy(answers, (a) => a.subsidyPool ?? 0)
-  const totalPayout = poolPayout + contractSubsidyPool + answerSubsidyPools
+  // What the pools pay, with the undrizzled subsidy pools, like binary
+  // markets do, added up exactly (exactSum): a withdrawal takes its amount
+  // off this to within Ṁ0.0001 (removeContractLiquidity), and the sum of
+  // many answers' pools would otherwise round by more.
+  const totalPayout = exactSum([
+    ...answers.flatMap((answer) => {
+      const weight = resolutions[answer.id] ?? 0
+      return [weight * answer.poolYes, (1 - weight) * answer.poolNo]
+    }),
+    contractSubsidyPool,
+    ...answers.map((a) => a.subsidyPool ?? 0),
+  ])
   const weightsByUser = getCpmmLiquidityPoolWeights(liquidities)
+  // Every provider is paid their share, however small, as on a binary
+  // market: leaving out payouts under some cut-off would cost a provider
+  // whose share a withdrawal had made small.
   return Object.entries(weightsByUser)
     .map(([userId, weight]) => ({
       userId,
       payout: weight * totalPayout,
     }))
-    .filter(({ payout }) => payout >= 1e-3)
+    .filter(({ payout }) => payout > 0)
 }
 
 export const getMktFixedPayouts = (
