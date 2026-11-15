@@ -437,13 +437,35 @@ it('refuses, writing nothing, a withdrawal so close to everything the providers 
   )
   expect(payments).toHaveLength(0)
   expect(updateContract).not.toHaveBeenCalled()
-  // Leaving Ṁ1 keeps the shares exact.
-  await invoke(6200)
+  // Leaving Ṁ2 (each keeps more than a ten-thousandth of what is on their
+  // rows) keeps the shares exact.
+  await invoke(6199)
   const remaining = (id: string) =>
     liquidities.filter((l) => l.userId === id).reduce((t, l) => t + l.amount, 0)
   expect(
     remaining('alice') / (remaining('alice') + remaining('bob'))
   ).toBeCloseTo(2560.4 / 6201, 9)
+})
+
+it('refuses all but a hair of the providers money whatever order their rows come in, writing nothing', async () => {
+  // Rows of 1,000 and 0.1 each: summed in one order the remainders give
+  // 50/50, in another about 44/56, a swing of most of the pools.
+  contract.pool = { YES: 20000, NO: 20000 }
+  contract.subsidyPool = 0
+  const rows = [
+    lp('alice', 1000, 'a1'),
+    lp('bob', 1000, 'b1'),
+    lp('alice', 0.1, 'a2'),
+    lp('bob', 0.1, 'b2'),
+  ]
+  for (const order of [rows, [...rows].reverse()]) {
+    liquidities = [...order]
+    await expect(invoke(2000.1999999999998)).rejects.toMatchObject({
+      code: 403,
+    })
+  }
+  expect(payments).toHaveLength(0)
+  expect(updateContract).not.toHaveBeenCalled()
 })
 
 it('announces the market, balances and pools only once it has committed', async () => {
@@ -609,15 +631,16 @@ describe('a linked cpmm-multi-2 market', () => {
     const refusal = invoke(1201)
     await expect(refusal).rejects.toMatchObject({ code: 403 })
     await expect(refusal).rejects.toThrow(
-      /at most \D*1199\.99 can be withdrawn/
+      /at most \D*1200\.00 can be withdrawn/
     )
     expect(payments).toHaveLength(0)
     expect(updateAnswers).not.toHaveBeenCalled()
     expect(updateContract).not.toHaveBeenCalled()
-    await invoke(1199)
+    // The amount named goes through, taking c's NO side to the floor.
+    await invoke(1200)
     expect(linked().answers.find((a) => a.id === 'c')!.poolNo).toBeCloseTo(
       100,
-      0
+      6
     )
   })
 

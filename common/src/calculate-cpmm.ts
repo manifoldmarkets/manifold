@@ -1700,6 +1700,10 @@ type MultiPools = {
 }
 
 const MULTI_REMOVAL_TOLERANCE = 1e-9
+// The most, in mana, by which what the pools as stored give up in any outcome
+// may differ from the amount withdrawn. Pools too large to meet it (sides
+// around 1e10 shares and up) give nothing back.
+const MULTI_REMOVAL_MAX_ERROR = 1e-4
 
 // The worst outcome's payout P, and each answer's N_i + min c, without the
 // cancellation that ΣN + min c suffers when one pool is far deeper than
@@ -1725,58 +1729,24 @@ const isValidMultiPool = ({ pool, p }: MultiPools[string]) =>
   p > 0 &&
   p < 1
 
-// The most removeCpmmMulti2SumToOneLiquidity will take out of these pools. It
-// is checked against that function, so this much can always be withdrawn.
+// The most removeCpmmMulti2SumToOneLiquidity will take out of these pools,
+// found by searching what it accepts, so the two can't disagree. The amounts
+// it accepts run from 0 up to this: as more comes out, the NO sides and the
+// YES sides that shrink only get closer to the floor, and the p of an answer
+// that keeps extra only rises.
 export function getCpmmMulti2SumToOneRemovalLimit(
   poolsByAnswer: MultiPools,
   floor = MINIMUM_LIQUIDITY
 ) {
   const answers = Object.values(poolsByAnswer)
-  if (answers.length < 2) return 0
-  if (
-    !answers.every(
-      (a) => isValidMultiPool(a) && a.pool.YES >= floor && a.pool.NO >= floor
-    )
-  )
-    return 0
-  const { worst, base } = getMultiRemovalBasis(answers)
+  if (answers.length < 2 || !answers.every(isValidMultiPool)) return 0
+  const { worst } = getMultiRemovalBasis(answers)
   if (!(Number.isFinite(worst) && worst > 0)) return 0
-  // The smallest fraction of each side that can be kept: λ = 1 − δ.
-  let lambda = 0
-  for (let i = 0; i < answers.length; i++) {
-    const { pool, p } = answers[i]
-    const { YES: y, NO: n } = pool
-    // What answer i pays the providers beyond the worst outcome (≥ 0).
-    const extra = y - base[i]
-    // NO side: λ·n ≥ floor.
-    lambda = Math.max(lambda, floor / n)
-    // YES side: λ·base + extra ≥ floor. With base ≤ 0 it only grows as λ
-    // falls, from y ≥ floor.
-    if (base[i] > 0) lambda = Math.max(lambda, (floor - extra) / base[i])
-    // p: the YES side keeps the extra and the NO side shrinks, so p rises
-    // with δ. It may reach MAX_CPMM_PROB and no further, unless it doesn't
-    // move at all (no extra).
-    if (extra > 0) {
-      const prob = getCpmmProbability(pool, p)
-      // p ≤ MAX ⟺ Y/N ≤ bound.
-      const bound = (MAX_CPMM_PROB / (1 - MAX_CPMM_PROB)) * ((1 - prob) / prob)
-      // Y'/N' = base/n + extra/(λ·n) ≤ bound.
-      const room = n * bound - base[i]
-      if (!(room > 0)) return 0
-      lambda = Math.max(lambda, extra / room)
-    }
-  }
-  if (!(lambda < 1)) return 0
-  // A hair inside the bounds, and then checked against the removal itself,
-  // whose rounding can differ: the largest amount it accepts, found by
-  // halving, if it refuses this.
-  const candidate = (1 - lambda) * worst * (1 - MULTI_REMOVAL_TOLERANCE)
-  if (!(Number.isFinite(candidate) && candidate > 0)) return 0
   const accepts = (amount: number) =>
     !removeCpmmMulti2SumToOneLiquidity(poolsByAnswer, amount, floor).error
-  if (accepts(candidate)) return candidate
-  let [lo, hi] = [0, candidate]
-  for (let i = 0; i < 60; i++) {
+  let [lo, hi] = [0, worst * (1 - 1e-12)]
+  if (accepts(hi)) return hi
+  for (let i = 0; i < 80; i++) {
     const mid = (lo + hi) / 2
     if (accepts(mid)) lo = mid
     else hi = mid
@@ -1805,15 +1775,15 @@ export function removeCpmmMulti2SumToOneLiquidity(
   if (!(Number.isFinite(worst) && worst > 0) || !(amount < worst))
     return { error: 'Remaining liquidity too low' }
   // What any write to these pools can be off by: a few ulps of the largest
-  // side per answer. An amount not far above it can't be taken off exactly
-  // (a pool of 2^54 shares can't lose half a share), and the pools would
-  // keep some of what is paid out.
+  // side per answer. Where that could come to MULTI_REMOVAL_MAX_ERROR, the
+  // pools can't be trusted to give up what is paid out (a pool of 2^54
+  // shares can't lose half a share), so nothing comes out.
   const noise =
     answers.length *
     Number.EPSILON *
     Math.max(...answers.flatMap(({ pool }) => [pool.YES, pool.NO]))
-  if (!(amount >= 1e6 * noise))
-    return { error: 'The pools are too large to withdraw this exactly' }
+  if (!(8 * noise <= MULTI_REMOVAL_MAX_ERROR))
+    return { error: 'The pools are too large to withdraw from exactly' }
   const delta = amount / worst
 
   const newPoolsByAnswer: MultiPools = {}
@@ -1847,6 +1817,11 @@ export function removeCpmmMulti2SumToOneLiquidity(
       const step = Math.max(Number.EPSILON * newP, Number.MIN_VALUE)
       newP += getCpmmProbability(newPool, newP) < MIN_CPMM_PROB ? step : -step
     }
+    if (
+      isDeepenableProb(prob) &&
+      !isDeepenableProb(getCpmmProbability(newPool, newP))
+    )
+      return { error: 'Withdrawing this would move a price' }
     const inBand =
       newP >= MIN_CPMM_PROB * (1 - MULTI_REMOVAL_TOLERANCE) &&
       newP <= MAX_CPMM_PROB * (1 + MULTI_REMOVAL_TOLERANCE)
@@ -1862,10 +1837,10 @@ export function removeCpmmMulti2SumToOneLiquidity(
   }
 
   // What the pools as stored will really pay less in each outcome: the
-  // amount, to within their own rounding.
+  // amount, to within their own rounding (and the rounding of amount / P).
   const takenNo = answers.map(({ pool }, i) => pool.NO - newAnswers[i].pool.NO)
   const allNoTaken = sum(takenNo)
-  const tolerance = MULTI_REMOVAL_TOLERANCE * amount + 8 * noise
+  const tolerance = 8 * noise + 4 * Number.EPSILON * amount
   for (let j = 0; j < ids.length; j++) {
     const taken =
       answers[j].pool.YES - newAnswers[j].pool.YES + (allNoTaken - takenNo[j])
@@ -1917,6 +1892,48 @@ export function getLiquidityProvidersNetTotal(
   liquidities: LiquidityProvision[]
 ) {
   return sum(Object.values(getNetLiquidityByUser(liquidities)))
+}
+
+// What every provider must keep of their net contribution after a
+// withdrawal, as a fraction of everything on their rows. Close to the
+// providers' whole net contribution, each remainder is the difference of
+// nearly equal numbers, and the order resolution adds up the rows in could
+// move a share of the pools from one provider to another.
+export const LIQUIDITY_WITHDRAWAL_MIN_KEPT = 1e-4
+
+const getProviderRowTotals = (liquidities: LiquidityProvision[]) =>
+  mapValues(groupBy(liquidities, 'userId'), (rows) => ({
+    net: sumBy(rows, 'amount'),
+    gross: sumBy(rows, (l) => Math.abs(l.amount)),
+  }))
+
+// Whether every provider keeps that much after withdrawing `amount`.
+export function withdrawalKeepsProviderShares(
+  liquidities: LiquidityProvision[],
+  amount: number
+) {
+  const totals = getProviderRowTotals(liquidities)
+  return Object.entries(
+    getLiquidityWithdrawalShares(liquidities, amount)
+  ).every(
+    ([id, share]) =>
+      totals[id].net - share >=
+      LIQUIDITY_WITHDRAWAL_MIN_KEPT * (totals[id].gross + share)
+  )
+}
+
+// The most a withdrawal can be under that rule: share = weight × amount, so
+// net − w·a ≥ m·(gross + w·a) gives a ≤ (net − m·gross) / (w·(1 + m)).
+export function getLiquidityWithdrawalCap(liquidities: LiquidityProvision[]) {
+  const totals = getProviderRowTotals(liquidities)
+  const m = LIQUIDITY_WITHDRAWAL_MIN_KEPT
+  let cap = Infinity
+  for (const [id, w] of Object.entries(
+    getCpmmLiquidityPoolWeights(liquidities)
+  ))
+    cap = Math.min(cap, (totals[id].net - m * totals[id].gross) / (w * (1 + m)))
+  // A hair inside, so that the cap itself passes the check above.
+  return Number.isFinite(cap) ? Math.max(0, cap * (1 - 1e-9)) : 0
 }
 
 const getK = (pool: { [outcome: string]: number }) => {

@@ -4,9 +4,11 @@ import {
   getCpmmProbability,
   getLiquidityProvidersNetTotal,
   getCpmmLiquidityPoolWeights,
+  getLiquidityWithdrawalCap,
   getLiquidityWithdrawalShares,
   removeCpmmLiquidity,
   removeCpmmMulti2SumToOneLiquidity,
+  withdrawalKeepsProviderShares,
 } from 'common/calculate-cpmm'
 import { Answer, answerP } from 'common/answer'
 import {
@@ -159,8 +161,13 @@ export const removeContractLiquidity = async (
       )
     // The negative rows have to leave every provider's share of what is left
     // where it was. Close to the providers' whole net contribution, each
-    // remainder is the difference of two nearly equal numbers, and rounding
-    // could move a share of the pools from one provider to another.
+    // remainder is the difference of two nearly equal numbers, and rounding,
+    // in any order resolution adds up the rows in, could move a share of the
+    // pools from one provider to another: every provider keeps at least a
+    // ten-thousandth of everything on their rows
+    // (withdrawalKeepsProviderShares), and the shares are checked as they
+    // come out here.
+    const keepsEnough = withdrawalKeepsProviderShares(liquidities, totalAmount)
     const weightsBefore = getCpmmLiquidityPoolWeights(liquidities)
     const weightsAfter = getCpmmLiquidityPoolWeights([
       ...liquidities,
@@ -178,7 +185,7 @@ export const removeContractLiquidity = async (
       (id) =>
         !(Math.abs((weightsAfter[id] ?? 0) - (weightsBefore[id] ?? 0)) <= 1e-9)
     )
-    if (sharesMove)
+    if (!keepsEnough || sharesMove)
       throw new APIError(
         403,
         `That is too close to all ${formatMoneyWithDecimals(
@@ -246,13 +253,33 @@ export const removeContractLiquidity = async (
         takeFromPool
       )
       if (!removal.newPoolsByAnswer) {
-        const most =
-          pendingLiquidity + getCpmmMulti2SumToOneRemovalLimit(poolsByAnswer)
+        // The most that can be withdrawn, rounded down to the cent and
+        // checked, so that the amount named goes through.
+        const fits = (amount: number) =>
+          amount > 0 &&
+          amount < netTotal &&
+          withdrawalKeepsProviderShares(liquidities, amount) &&
+          (amount <= pendingLiquidity ||
+            !removeCpmmMulti2SumToOneLiquidity(
+              poolsByAnswer,
+              amount - pendingLiquidity
+            ).error)
+        let most =
+          Math.floor(
+            Math.min(
+              pendingLiquidity +
+                getCpmmMulti2SumToOneRemovalLimit(poolsByAnswer),
+              getLiquidityWithdrawalCap(liquidities),
+              netTotal
+            ) * 100
+          ) / 100
+        for (let i = 0; i < 3 && most > 0 && !fits(most); i++)
+          most = (Math.round(most * 100) - 1) / 100
+        if (!fits(most)) most = 0
         throw new APIError(
           403,
           `${removal.error}: at most ${formatMoneyWithDecimals(
-            // Rounded down, so that the amount shown can be withdrawn.
-            Math.floor(Math.max(0, Math.min(most, netTotal)) * 100) / 100
+            most
           )} can be withdrawn from this market now`
         )
       }
