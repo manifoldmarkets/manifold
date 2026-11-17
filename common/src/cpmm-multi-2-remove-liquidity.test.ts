@@ -1265,6 +1265,31 @@ describe('LP shares issued at the pools value', () => {
     expect(getLiquidityIssue(ragged, 'b', 100, 1000).shares).toBeNaN()
   })
 
+  it("refuse an issue where an adder's offset can't bring them to exactly 0 (the GPT reviewer)", () => {
+    // Old rows +1e30, -2e30 and +1e13 come to -1e30 + 1e13, which no double
+    // cancels: the offset rounded to +1e30 left 1e13 free shares, and one of
+    // -1e13 swallowed the payment.
+    const other = lp('o', 1000, 'o', 1000, 0)
+    for (const last of [1e13, -1e13]) {
+      const rows = [
+        other,
+        lp('a', 1e30, 'a1', undefined, 1),
+        lp('a', -2e30, 'a2', undefined, 2),
+        lp('a', last, 'a3', undefined, 3),
+      ]
+      expect(getLiquidityIssue(rows, 'a', 100, 1000).shares).toBeNaN()
+    }
+    // One that cancels exactly is issued as before.
+    const exact = [
+      other,
+      lp('a', 1e30, 'a1', undefined, 1),
+      lp('a', -2e30, 'a2', undefined, 2),
+    ]
+    const issue = getLiquidityIssue(exact, 'a', 100, 1000)
+    expect(issue.adjustments).toEqual([{ userId: 'a', shares: 1e30 }])
+    expect(issue.shares).toBeCloseTo(100, 9)
+  })
+
   it('refuse an issue that is not a positive finite number of shares', () => {
     const rows = [lp('a', 1e300, 'a', 1e300)]
     expect(getLiquidityIssue(rows, 'b', 1e300, 1e-300).shares).toBeNaN()

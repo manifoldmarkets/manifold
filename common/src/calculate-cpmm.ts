@@ -2160,9 +2160,10 @@ export function getLiquiditySharesOffset(
 // The rows of amount 0 due before an add by `userId` into pools valued at
 // `poolValue` (the first provider's offset and grant, then the adder's
 // offset), and the shares it is issued after them. Shares that aren't a
-// positive finite number are NaN, as are any where the grant doesn't leave
-// the first provider holding the pools' value (rows too large to add up to
-// it): nothing is issued then.
+// positive finite number are NaN, as are any where an offset doesn't bring
+// its provider to exactly 0 or the grant doesn't leave the first provider
+// holding the pools' value (rows too large for a double to cancel): nothing
+// is issued then.
 export function getLiquidityIssue(
   liquidities: LiquidityProvision[],
   userId: string,
@@ -2170,21 +2171,28 @@ export function getLiquidityIssue(
   poolValue: number
 ) {
   const adjustments: { userId: string; shares: number }[] = []
+  // Offsets that leave their provider at anything but exactly 0.
+  let inexact = false
+  const offsetFor = (rows: LiquidityProvision[], id: string) => {
+    const offset = getLiquiditySharesOffset(rows, id)
+    if (offset === undefined) return
+    const adjustment = { userId: id, shares: offset }
+    if (getRawShares([...rows, adjustmentRow(adjustment)], id) !== 0)
+      inexact = true
+    adjustments.push(adjustment)
+  }
   const grant = getLiquiditySharesGrant(liquidities, poolValue)
   if (grant) {
-    const offset = getLiquiditySharesOffset(liquidities, grant.userId)
-    if (offset !== undefined)
-      adjustments.push({ userId: grant.userId, shares: offset })
+    offsetFor(liquidities, grant.userId)
     adjustments.push(grant)
   }
-  const withGrant = [...liquidities, ...adjustments.map(adjustmentRow)]
-  const offset = getLiquiditySharesOffset(withGrant, userId)
-  if (offset !== undefined) adjustments.push({ userId, shares: offset })
+  offsetFor([...liquidities, ...adjustments.map(adjustmentRow)], userId)
   const rows = [...liquidities, ...adjustments.map(adjustmentRow)]
   const shares = getNewLiquidityShares(rows, amount, poolValue)
   const total = getLiquiditySharesTotal(rows) + shares
   const granted = grant ? getSharesByUser(rows)[grant.userId] ?? 0 : 0
   const valid =
+    !inexact &&
     Number.isFinite(shares) &&
     shares > 0 &&
     Number.isFinite(total) &&
