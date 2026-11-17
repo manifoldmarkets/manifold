@@ -11,8 +11,9 @@ jest.mock('shared/transact-with-retries', () => ({
 jest.mock('shared/supabase/contracts', () => ({ updateContract: jest.fn() }))
 jest.mock('shared/supabase/liquidity', () => ({ insertLiquidity: jest.fn() }))
 // The LP shares a provision is issued, at what the pools are worth (tested in
-// common); here only that they reach the row.
+// common); here only that they and the rows due first reach the table.
 jest.mock('shared/helpers/liquidity-shares', () => ({
+  ...jest.requireActual('shared/helpers/liquidity-shares'),
   getSharesForAdd: jest.fn(async () => undefined),
 }))
 jest.mock('shared/websockets/helpers', () => ({
@@ -56,10 +57,14 @@ const answerRow = (id: string, index: number, resolution: string | null) =>
     resolution,
   } as AnswerRow)
 
+// Whether the market reads as resolved under its lock.
+let resolvedUnderLock = false
+
 // The market's row lock, and the two statements addSubsidyToOpenAnswers runs.
 const fakeTx = (answers: AnswerRow[]) => ({
   oneOrNone: jest.fn(async (sql: string) => {
-    if (/from contracts where id = \$1 for update/.test(sql)) return {}
+    if (/from contracts where id = \$1 for update/.test(sql))
+      return /as resolved/.test(sql) ? { resolved: resolvedUnderLock } : {}
     throw new Error(`unexpected: ${sql}`)
   }),
   map: jest.fn(
@@ -117,14 +122,15 @@ afterAll(() => setEarmark(committedEarmark))
 
 beforeEach(() => {
   jest.clearAllMocks()
+  resolvedUnderLock = false
   setEarmark(true)
 })
 
 describe("the house's liquidity on a market it is priced on", () => {
-  it('records the LP shares it is issued, and the first provider grant before it', async () => {
+  it('records the LP shares it is issued, and the rows due before it', async () => {
     jest.mocked(getSharesForAdd).mockResolvedValueOnce({
       shares: 42.5,
-      grant: { userId: 'first', shares: 900 },
+      adjustments: [{ userId: 'first', shares: 900 }],
     })
     await run(
       {
@@ -144,7 +150,32 @@ describe("the house's liquidity on a market it is priced on", () => {
       shares: 42.5,
     })
     // Priced after the add's own increment, which it names.
-    expect(getSharesForAdd).toHaveBeenCalledWith(expect.anything(), 'M', 60, 60)
+    expect(getSharesForAdd).toHaveBeenCalledWith(
+      expect.anything(),
+      'M',
+      DEV_HOUSE_LIQUIDITY_PROVIDER_ID,
+      60,
+      60
+    )
+  })
+
+  it('adds nothing to a market that resolved before it took the lock', async () => {
+    // Shares priced at a resolved market's pools, its pending liquidity
+    // paid out, would claim what an unresolve restores (both reviewers').
+    resolvedUnderLock = true
+    for (const contract of [
+      {
+        mechanism: 'cpmm-1',
+        outcomeType: 'BINARY',
+        pool: { YES: 100, NO: 100 },
+        p: 0.5,
+      },
+      { mechanism: 'cpmm-multi-2', shouldAnswersSumToOne: true },
+    ])
+      await run(contract, [])
+    expect(insertedProvisions()).toHaveLength(0)
+    expect(contractUpdates()).toHaveLength(0)
+    expect(getSharesForAdd).not.toHaveBeenCalled()
   })
 })
 

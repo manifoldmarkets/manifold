@@ -62,6 +62,7 @@ jest.mock('shared/supabase/liquidity', () => ({ insertLiquidity: jest.fn() }))
 // The LP shares the answer's liquidity is issued (tested in common).
 jest.mock('shared/helpers/liquidity-shares', () => ({
   getSharesForAdd: jest.fn(async () => undefined),
+  insertLiquidityAdjustments: jest.fn(async () => undefined),
 }))
 jest.mock('shared/supabase/users', () => ({
   incrementBalance: jest.fn(),
@@ -102,6 +103,11 @@ import { updateContract } from 'shared/supabase/contracts'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
 import { broadcastUserUpdates, incrementBalance } from 'shared/supabase/users'
 import { getContractSupabase, getUser } from 'shared/utils'
+import {
+  getSharesForAdd,
+  insertLiquidityAdjustments,
+} from 'shared/helpers/liquidity-shares'
+import { insertLiquidity } from 'shared/supabase/liquidity'
 import {
   broadcastNewAnswer,
   broadcastOrders,
@@ -317,6 +323,33 @@ const createAnswer = async () => {
 }
 
 describe('createAnswerCPMM', () => {
+  it("prices the answer's liquidity once the split has reshaped the pools, less its own riskless cost", async () => {
+    // Both reviewers': priced before the split, its repricing of the old
+    // pools went to the answer's creator.
+    jest.mocked(getSharesForAdd).mockResolvedValueOnce({
+      shares: 77,
+      adjustments: [],
+    })
+    await createAnswer()
+    expect(getSharesForAdd).toHaveBeenCalledTimes(1)
+    const [, contractId, userId, amount, alreadyAdded] =
+      jest.mocked(getSharesForAdd).mock.calls[0]
+    expect([contractId, userId]).toEqual(['c1', 'u1'])
+    expect(amount).toBeGreaterThan(0)
+    expect(alreadyAdded).toBe(amount)
+    const priced = callOrder(getSharesForAdd)[0]
+    expect(callOrder(insertAnswer)[0]).toBeLessThan(priced)
+    expect(callOrder(updateAnswers).at(-1)!).toBeLessThan(priced)
+    expect(priced).toBeLessThan(callOrder(insertLiquidityAdjustments)[0])
+    expect(callOrder(insertLiquidityAdjustments)[0]).toBeLessThan(
+      callOrder(insertLiquidity).at(-1)!
+    )
+    expect(mocked(insertLiquidity).mock.calls.at(-1)![1]).toMatchObject({
+      userId: 'u1',
+      shares: 77,
+    })
+  })
+
   it('announces one answer, after the transaction commits, when an attempt fails to serialize', async () => {
     commitsToFail = 1
     unfilledBets = [order('o1', 'other', 'YES', 0.5)]

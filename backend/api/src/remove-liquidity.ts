@@ -4,8 +4,13 @@ import {
   getCpmmMulti2SumToOneRemovalLimit,
   getCpmmProbability,
   getLiquidityProvidersNetTotal,
+  getCpmmMultiSumToOnePoolValue,
+  getCpmmPoolValue,
+  getLiquidityWithdrawalBurns,
   getLiquidityWithdrawalNetCap,
   getLiquidityWithdrawalShares,
+  liquiditySettlementRoundsExactly,
+  maximumRemovableLiquidity,
   removeCpmmLiquidity,
   removeCpmmMulti2SumToOneLiquidity,
   withdrawalKeepsProviderNets,
@@ -220,22 +225,106 @@ export const removeContractLiquidity = async (
       (r: { scale: string | number | null }) => Number(r.scale ?? 0)
     )
     const settlementScale = maxPayout + netTotal + largestPosition
+    // What the pools and pending liquidity are worth at market prices: the
+    // withdrawal burns that fraction of everyone's LP shares
+    // (getLiquidityWithdrawalBurns), so a share keeps its value.
+    const poolValue = linked
+      ? getCpmmMultiSumToOnePoolValue(
+          poolsByAnswer,
+          pendingLiquidity +
+            sumBy(contract.answers, (a) => Math.max(0, a.subsidyPool ?? 0))
+        )
+      : contract.mechanism === 'cpmm-1'
+      ? getCpmmPoolValue(contract.pool, contract.p, pendingLiquidity)
+      : NaN
     // What each provider ends with, in any outcome, has to stay within
     // LIQUIDITY_WITHDRAWAL_MAX_ERROR of what they'd have been paid without
-    // this (withdrawalKeepsProviderShares): the rows it writes leave every
-    // share where it is, and a market whose providers could be credited
+    // this (withdrawalKeepsProviderShares): the burns are in proportion, so
+    // only their rounding moves anyone's share, and further the closer this
+    // comes to everything; and a market whose providers could be credited
     // amounts too large for a double to hold that bound gives nothing back.
+    if (!liquiditySettlementRoundsExactly(maxPayout, settlementScale))
+      throw new APIError(
+        403,
+        "This market's payouts are too large to withdraw from exactly"
+      )
+    // Whether pending liquidity and the pools can give `amount`, floors and
+    // prices kept (the removal below).
+    const poolsCanGive = (amount: number) =>
+      amount <= pendingLiquidity ||
+      (linked
+        ? LINKED_MULTI_POOL_WITHDRAWAL_ENABLED &&
+          !removeCpmmMulti2SumToOneLiquidity(
+            poolsByAnswer,
+            amount - pendingLiquidity
+          ).error
+        : contract.mechanism === 'cpmm-1' &&
+          !removeCpmmLiquidity(
+            contract.pool,
+            contract.p,
+            amount - pendingLiquidity
+          ).error)
+    // The most that can be withdrawn now, for a refusal to name: rounded
+    // down to the cent and checked against every rule here, so that the
+    // amount named goes through.
+    const fits = (amount: number) =>
+      amount > 0 &&
+      withdrawalKeepsProviderNets(liquidities, amount) &&
+      withdrawalKeepsProviderShares(
+        liquidities,
+        amount,
+        poolValue,
+        maxPayout,
+        settlementScale
+      ) &&
+      poolsCanGive(amount)
+    const mostWithdrawable = () => {
+      const fromPools = linked
+        ? LINKED_MULTI_POOL_WITHDRAWAL_ENABLED
+          ? getCpmmMulti2SumToOneRemovalLimit(poolsByAnswer)
+          : 0
+        : contract.mechanism === 'cpmm-1'
+        ? maximumRemovableLiquidity(contract.pool)
+        : 0
+      let most =
+        Math.floor(
+          Math.min(
+            pendingLiquidity + fromPools,
+            getLiquidityWithdrawalNetCap(liquidities)
+          ) * 100
+        ) / 100
+      if (most > 0 && !fits(most)) {
+        // Down to where every check passes: the share check binds the
+        // closer a withdrawal comes to everything, below these limits.
+        let lo = 0
+        let hi = most
+        for (let i = 0; i < 60; i++) {
+          const mid = (lo + hi) / 2
+          if (fits(mid)) lo = mid
+          else hi = mid
+        }
+        most = Math.floor(lo * 100) / 100
+      }
+      for (let i = 0; i < 3 && most > 0 && !fits(most); i++)
+        most = (Math.round(most * 100) - 1) / 100
+      return fits(most) ? most : 0
+    }
+    // An amount the pools can't give is refused below, saying why.
     if (
+      poolsCanGive(totalAmount) &&
       !withdrawalKeepsProviderShares(
         liquidities,
         totalAmount,
+        poolValue,
         maxPayout,
         settlementScale
       )
     )
       throw new APIError(
         403,
-        "This market's payouts are too large to withdraw from exactly"
+        `That is too close to everything in this market to keep each provider's share exact: at most ${formatMoneyWithDecimals(
+          mostWithdrawable()
+        )} can be withdrawn from this market now`
       )
 
     // Every provider's account has to be there to be paid. The credit
@@ -279,41 +368,13 @@ export const removeContractLiquidity = async (
         poolsByAnswer,
         takeFromPool
       )
-      if (!removal.newPoolsByAnswer) {
-        // The most that can be withdrawn, rounded down to the cent and
-        // checked, so that the amount named goes through.
-        const fits = (amount: number) =>
-          amount > 0 &&
-          withdrawalKeepsProviderNets(liquidities, amount) &&
-          withdrawalKeepsProviderShares(
-            liquidities,
-            amount,
-            maxPayout,
-            settlementScale
-          ) &&
-          (amount <= pendingLiquidity ||
-            !removeCpmmMulti2SumToOneLiquidity(
-              poolsByAnswer,
-              amount - pendingLiquidity
-            ).error)
-        let most =
-          Math.floor(
-            Math.min(
-              pendingLiquidity +
-                getCpmmMulti2SumToOneRemovalLimit(poolsByAnswer),
-              getLiquidityWithdrawalNetCap(liquidities)
-            ) * 100
-          ) / 100
-        for (let i = 0; i < 3 && most > 0 && !fits(most); i++)
-          most = (Math.round(most * 100) - 1) / 100
-        if (!fits(most)) most = 0
+      if (!removal.newPoolsByAnswer)
         throw new APIError(
           403,
           `${removal.error}: at most ${formatMoneyWithDecimals(
-            most
+            mostWithdrawable()
           )} can be withdrawn from this market now`
         )
-      }
       answerUpdates = Object.entries(removal.newPoolsByAnswer).map(
         ([id, { pool, p }]) => ({
           id,
@@ -378,6 +439,12 @@ export const removeContractLiquidity = async (
       ),
     }
 
+    // The shares each provider gives up, worked out as the check above did.
+    const burns = getLiquidityWithdrawalBurns(
+      liquidities,
+      totalAmount,
+      poolValue
+    )
     const provisions: LiquidityProvision[] = []
     // Balance updates to announce once this commits, from this attempt
     // only: one that fails to serialize and starts over announced nothing.
@@ -404,10 +471,10 @@ export const removeContractLiquidity = async (
         (updates) => userUpdates.push(...updates)
       )
 
-      // Paid out of their shares, which stay as they are.
+      // Paid out of their shares, the same fraction of everyone's.
       const newLiquidityProvision = {
         ...getNewLiquidityProvision(providerId, -1 * share, contract),
-        shares: 0,
+        shares: -(burns[providerId] ?? 0),
         ...(providerId !== userId ? { withdrawnBy: userId } : {}),
       }
 

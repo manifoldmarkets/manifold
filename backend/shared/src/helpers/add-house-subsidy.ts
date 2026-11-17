@@ -16,7 +16,10 @@ import {
   createSupabaseDirectClient,
   SupabaseTransaction,
 } from 'shared/supabase/init'
-import { getSharesForAdd } from 'shared/helpers/liquidity-shares'
+import {
+  getSharesForAdd,
+  insertLiquidityAdjustments,
+} from 'shared/helpers/liquidity-shares'
 import { APIError } from 'common/api/utils'
 import { updateContract } from 'shared/supabase/contracts'
 import { FieldVal } from 'shared/supabase/utils'
@@ -53,10 +56,10 @@ export const addHouseSubsidy = async (contractId: string, amount: number) => {
 
   await pg.tx(async (tx) => {
     // The market's row first, so the LP shares are priced at the pools as
-    // they are (getSharesForAdd).
-    await tx.oneOrNone(`select 1 from contracts where id = $1 for update`, [
-      contractId,
-    ])
+    // they are (getSharesForAdd). A market resolved since it was read gets
+    // none: its pools have paid out, and shares priced at what is left
+    // would claim what an unresolve restores.
+    if (await isResolvedUnderLock(tx, contractId)) return
     await updateContract(tx, contractId, {
       subsidyPool: FieldVal.increment(amount),
       totalLiquidity: FieldVal.increment(amount),
@@ -70,21 +73,42 @@ export const addHouseSubsidy = async (contractId: string, amount: number) => {
   })
 }
 
-// The provision, with the LP shares the add is issued, and the first
-// provider's grant where nobody held any (getSharesForAdd). Under the
-// market's row lock, after the add's own increment to pending liquidity.
+// Locks the market's row and reads whether it, or any of its answers, has
+// resolved.
+const isResolvedUnderLock = async (
+  tx: SupabaseTransaction,
+  contractId: string
+) => {
+  const row = await tx.oneOrNone<{ resolved: boolean }>(
+    `select (resolution is not null or resolution_time is not null
+        or exists (
+          select 1 from answers
+          where contract_id = $1
+            and (resolution is not null or resolution_time is not null)
+        )) as resolved
+    from contracts where id = $1 for update`,
+    [contractId]
+  )
+  return !row || row.resolved
+}
+
+// The provision, with the LP shares the add is issued and the rows of
+// amount 0 due first (getSharesForAdd). Under the market's row lock, after
+// the add's own increment to pending liquidity.
 const insertPricedLiquidity = async (
   tx: SupabaseTransaction,
   contract: CPMMContract | MultiContract,
   provision: ReturnType<typeof getNewLiquidityProvision>,
   amount: number
 ) => {
-  const priced = await getSharesForAdd(tx, contract.id, amount, amount)
-  if (priced?.grant)
-    await insertLiquidity(tx, {
-      ...getNewLiquidityProvision(priced.grant.userId, 0, contract),
-      shares: priced.grant.shares,
-    })
+  const priced = await getSharesForAdd(
+    tx,
+    contract.id,
+    provision.userId,
+    amount,
+    amount
+  )
+  await insertLiquidityAdjustments(tx, contract, priced)
   await insertLiquidity(tx, {
     ...provision,
     ...(priced ? { shares: priced.shares } : {}),
@@ -166,9 +190,8 @@ export const addHouseSubsidyToAnswer = async (
   await pg.tx(async (tx) => {
     // Match bets and answer creation: lock the contract before its answer.
     // Taking these in reverse order can drop this post-bet subsidy on deadlock.
-    await tx.one('select 1 from contracts where id = $1 for update', [
-      contractId,
-    ])
+    // A market or answer resolved since it was read gets none, as above.
+    if (await isResolvedUnderLock(tx, contractId)) return
 
     await tx.none(
       `update answers

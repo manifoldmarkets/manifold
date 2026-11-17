@@ -438,18 +438,54 @@ it('refuses, writing nothing, when pending liquidity is negative by more than ro
   expect(payments).toHaveLength(0)
 })
 
-it('lets all but a hair of the providers money out, leaving every share where it was', async () => {
-  // About 41% / 59% of Ṁ6,201 between two providers. Withdrawn as their
-  // remainders, all but a hair of it left each a rounding error, and
-  // resolution split the pools by those; its rows now carry shares: 0, so
-  // the shares stay as they were whatever comes out.
+it('lets all but a hair of the providers money out of pools worth more, burning the same fraction of every share', async () => {
+  // About 41% / 59% of Ṁ6,201 between two providers, out of pools worth
+  // Ṁ20,000: everyone's shares fall by 6,201 / 20,000, so a share keeps its
+  // value and nobody's share of what is left moves.
   contract.pool = { YES: 20000, NO: 20000 }
   contract.subsidyPool = 0
   liquidities = [lp('alice', 2560.4, 'a'), lp('bob', 3640.6, 'b')]
   const before = getCpmmLiquidityPoolWeights(liquidities)
   await invoke(6200.999999999998)
-  expect(inserted.every((row) => row.shares === 0)).toBe(true)
-  expect(getCpmmLiquidityPoolWeights(liquidities)).toEqual(before)
+  const fraction = 6200.999999999998 / 20000
+  expect(inserted.find((r) => r.userId === 'alice')?.shares).toBeCloseTo(
+    -2560.4 * fraction,
+    9
+  )
+  expect(inserted.find((r) => r.userId === 'bob')?.shares).toBeCloseTo(
+    -3640.6 * fraction,
+    9
+  )
+  const after = getCpmmLiquidityPoolWeights(liquidities)
+  expect(after.alice).toBeCloseTo(before.alice, 12)
+  expect(after.bob).toBeCloseTo(before.bob, 12)
+})
+
+it('refuses, writing nothing, a withdrawal of all but a hair of what the pools are worth, naming how much can be', async () => {
+  // Ṁ100,000,000 pending on a pool at its floor, worth Ṁ100 more: taking all
+  // of the pending liquidity burns all but a millionth of every share, and
+  // rounding what is left would move the providers' shares by more than
+  // the bound allows at these payouts.
+  contract.pool = { YES: 100, NO: 100 }
+  contract.subsidyPool = 1e8
+  contract.totalLiquidity = 1e8 + 100
+  liquidities = [lp('alice', 41000041.3, 'a'), lp('bob', 59000058.7, 'b')]
+  const refusal = invoke(1e8)
+  await expect(refusal).rejects.toMatchObject({ code: 403 })
+  await expect(refusal).rejects.toThrow(
+    /too close to everything.*at most \D*[\d,.]+ can be withdrawn/
+  )
+  expect(payments).toHaveLength(0)
+  expect(updateContract).not.toHaveBeenCalled()
+  // The amount it names goes through.
+  const message = await refusal.catch((e: Error) => e.message)
+  const most = Number(
+    (message as string).match(/at most \D*([\d,.]+) can/)![1].replace(/,/g, '')
+  )
+  expect(most).toBeGreaterThan(9.9e7)
+  expect(most).toBeLessThan(1e8)
+  await invoke(most)
+  expect(payments.length).toBeGreaterThan(0)
 })
 
 it('refuses, writing nothing, to pay a provider back more than they put in', async () => {

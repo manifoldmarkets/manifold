@@ -2,7 +2,7 @@ import clsx from 'clsx'
 import { APIError } from 'common/api/utils'
 import {
   getCpmmLiquidityPoolWeights,
-  getLiquidityProvidersNetTotal,
+  getLiquidityWithdrawalNetCap,
   getLiquidityWithdrawalShares,
   maximumRemovableLiquidity,
   removeCpmmLiquidity,
@@ -214,13 +214,14 @@ export function AddLiquidityControl(props: {
     canWithdraw &&
     !(user?.id === contract.creatorId && contract.token !== 'CASH')
   // A withdrawal goes back to every provider in proportion to their share,
-  // and has to stay below what they've put in (getLiquidityWithdrawalShares).
+  // and may pay none of them back more than they've put in
+  // (getLiquidityWithdrawalNetCap, as remove-liquidity.ts checks).
   const maxWithdrawable =
     !canWithdraw || !liquidities
       ? 0
       : Math.min(
           contract.subsidyPool + maximumRemovableLiquidity(contract.pool),
-          Math.ceil(getLiquidityProvidersNetTotal(liquidities)) - 1
+          Math.floor(getLiquidityWithdrawalNetCap(liquidities) * 100) / 100
         )
   const shares =
     canWithdraw && liquidities && mode === 'remove' && !!amount
@@ -354,8 +355,8 @@ export function AddLiquidityControl(props: {
       {mode === 'remove' && (
         <p className="text-ink-500 text-sm">
           Withdrawn liquidity goes back to everyone who added liquidity, in
-          proportion to what each put in. They're notified, and can add theirs
-          back.
+          proportion to their share of the pool, which is what their liquidity
+          is worth now. They're notified, and can add theirs back.
         </p>
       )}
 

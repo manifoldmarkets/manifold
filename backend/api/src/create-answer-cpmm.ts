@@ -57,8 +57,10 @@ import {
   SupabaseTransaction,
 } from 'shared/supabase/init'
 import { insertLiquidity } from 'shared/supabase/liquidity'
-import { getSharesForAdd } from 'shared/helpers/liquidity-shares'
-import { getNewLiquidityProvision } from 'common/add-liquidity'
+import {
+  getSharesForAdd,
+  insertLiquidityAdjustments,
+} from 'shared/helpers/liquidity-shares'
 import {
   broadcastUserUpdates,
   bulkIncrementBalancesQuery,
@@ -284,10 +286,6 @@ const createAnswerCpmmMain = async (
       )
 
       const answers = await getAnswersForContract(pgTrans, contract.id)
-      // The LP shares the answer's liquidity is issued, at what the pools
-      // were worth before it changes them (getSharesForAdd), under the
-      // locks taken above.
-      const priced = await getSharesForAdd(pgTrans, contract.id, answerCost, 0)
 
       const unresolvedAnswers = answers.filter((a) => !a.resolution)
       const maxAnswers = getMaximumAnswers(shouldAnswersSumToOne)
@@ -384,11 +382,20 @@ const createAnswerCpmmMain = async (
         newAnswer.id
       )
 
-      if (priced?.grant)
-        await insertLiquidity(pgTrans, {
-          ...getNewLiquidityProvision(priced.grant.userId, 0, currentContract),
-          shares: priced.grant.shares,
-        })
+      // The LP shares the answer's liquidity is issued, under the locks
+      // taken above, once the answer is in: at what the pools are worth now
+      // less the answer's own riskless Ṁ(answerCost) in every outcome, i.e.
+      // the old pools at the prices the split left (getSharesForAdd). Priced
+      // before the split, the split's own repricing of the old pools would
+      // go to the answer's creator.
+      const priced = await getSharesForAdd(
+        pgTrans,
+        contract.id,
+        user.id,
+        answerCost,
+        answerCost
+      )
+      await insertLiquidityAdjustments(pgTrans, currentContract, priced)
       await insertLiquidity(pgTrans, {
         ...lp,
         ...(priced ? { shares: priced.shares } : {}),
