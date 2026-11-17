@@ -12,7 +12,6 @@ import { convertLiquidity } from 'common/supabase/liquidity'
 import { SupabaseTransaction } from 'shared/supabase/init'
 import { insertLiquidity } from 'shared/supabase/liquidity'
 import { getContract } from 'shared/utils'
-import { MINUTE_MS } from 'common/util/time'
 
 export type LiquidityIssue = {
   shares: number
@@ -87,12 +86,13 @@ export const getSharesForAdd = async (
     // An answer added in the window split another's pool and moved prices
     // with no bet: the prices before it don't fit the pools as they are.
     // Each pool is then taken at its centre, the most it can be worth. The
-    // answers a market opens with are stamped with its creation, give or
-    // take the moments it takes to write them; they split nothing.
+    // answers a market opens with are all stamped with one time
+    // (createAnswers in common/src/new-contract.ts), the earliest; they
+    // split nothing. Any answer stamped after them was added later, however
+    // soon.
+    const opened = Math.min(...contract.answers.map((a) => a.createdTime))
     const split = contract.answers.some(
-      (a) =>
-        a.createdTime > since &&
-        a.createdTime > contract.createdTime + MINUTE_MS
+      (a) => a.createdTime > since && a.createdTime > opened
     )
     let visitedByAnswer: { [answerId: string]: number[] }
     if (split) {
