@@ -86,6 +86,16 @@ const isResolvedUnderLock = async (
 ) => {
   const checkAnswers = !('answers' in scope && scope.answers === 'none')
   const answerId = 'answerId' in scope ? scope.answerId : null
+  // The lock first, in a statement of its own: these transactions run at
+  // READ COMMITTED, where a statement reads as of when it began, so a check
+  // made in the statement that waited for the lock would miss a resolution
+  // that committed meanwhile (the GPT reviewer's). The next statement reads
+  // anew, after it.
+  const locked = await tx.oneOrNone(
+    `select 1 from contracts where id = $1 for update`,
+    [contractId]
+  )
+  if (!locked) return true
   const row = await tx.oneOrNone<{ resolved: boolean }>(
     `select (resolution is not null or resolution_time is not null
         or ($2 and exists (
@@ -93,7 +103,7 @@ const isResolvedUnderLock = async (
           where contract_id = $1 and ($3::text is null or id = $3)
             and (resolution is not null or resolution_time is not null)
         ))) as resolved
-    from contracts where id = $1 for update`,
+    from contracts where id = $1`,
     [contractId, checkAnswers, answerId]
   )
   return !row || row.resolved
@@ -200,14 +210,18 @@ export const addHouseSubsidyToAnswer = async (
     // A market or answer resolved since it was read gets none, as above.
     if (await isResolvedUnderLock(tx, contractId, { answerId })) return
 
-    await tx.none(
+    // Only an open answer of this market takes it, and then the rest.
+    const updated = await tx.oneOrNone(
       `update answers
       set
         total_liquidity = total_liquidity + $1,
         subsidy_pool = subsidy_pool + $1
-      where id = $2`,
-      [amount, answerId]
+      where id = $2 and contract_id = $3
+        and resolution is null and resolution_time is null
+      returning id`,
+      [amount, answerId, contractId]
     )
+    if (!updated) return
 
     await updateContract(tx, contractId, {
       totalLiquidity: FieldVal.increment(amount),

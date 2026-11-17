@@ -63,9 +63,10 @@ let resolvedUnderLock = false
 // The market's row lock, and the two statements addSubsidyToOpenAnswers runs.
 const fakeTx = (answers: AnswerRow[]) => ({
   none: jest.fn(async () => undefined),
-  oneOrNone: jest.fn(async (sql: string) => {
-    if (/from contracts where id = \$1 for update/.test(sql))
-      return /as resolved/.test(sql) ? { resolved: resolvedUnderLock } : {}
+  oneOrNone: jest.fn(async (sql: string, params: unknown[]) => {
+    if (/as resolved/.test(sql)) return { resolved: resolvedUnderLock }
+    if (/from contracts where id = \$1 for update/.test(sql)) return {}
+    if (/update answers/.test(sql)) return { id: (params as string[])[1] }
     throw new Error(`unexpected: ${sql}`)
   }),
   map: jest.fn(
@@ -175,10 +176,19 @@ describe("the house's liquidity on a market it is priced on", () => {
       answers: [],
     })
     await addHouseSubsidyToAnswer('M', 'A', 20)
-    const [sql, params] = tx.oneOrNone.mock.calls[0] as unknown as [
-      string,
-      unknown[]
-    ]
+    // The lock in a statement of its own, then the check: one that waited
+    // for the lock would read as of before a resolution that committed
+    // meanwhile (READ COMMITTED; the GPT reviewer's).
+    const calls = tx.oneOrNone.mock.calls as unknown as [string, unknown[]][]
+    expect(calls[0][0]).toMatch(
+      /^select 1 from contracts where id = \$1 for update$/
+    )
+    const [sql, params] = calls[1]
+    expect(sql).not.toMatch(/for update/)
+    // The answer is funded only if it is still open.
+    expect(calls[2][0].replace(/\s+/g, ' ')).toMatch(
+      /and resolution is null and resolution_time is null returning id/
+    )
     expect(sql.replace(/\s+/g, ' ')).toMatch(
       /\$2 and exists .*\(\$3::text is null or id = \$3\)/
     )
