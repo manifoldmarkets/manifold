@@ -5,6 +5,9 @@ import {
   getCpmmProbability,
   getCpmmShareIssueValue,
   getLiquidityIssue,
+  getLiquidityReferenceProbs,
+  LIQUIDITY_SHARE_PRICE_MARK_MS,
+  LIQUIDITY_SHARE_PRICE_MARKS,
   LIQUIDITY_SHARE_PRICE_WINDOW_MS,
 } from 'common/calculate-cpmm'
 import { isMultiCpmm } from 'common/contract'
@@ -20,13 +23,13 @@ export type LiquidityIssue = {
   adjustments: { userId: string; shares: number }[]
 }
 
-// The LP shares liquidity `userId` puts into a market now is issued: at what
-// the market's pools and pending liquidity are worth at its prices, or at
-// its prices before the last LIQUIDITY_SHARE_PRICE_WINDOW_MS of trades if
-// that is more (getCpmmShareIssueValue in common/src/calculate-cpmm.ts), so
-// a newcomer neither shares in what traders won or lost from earlier
-// providers nor pays for it, and can't buy in cheap at a price pushed for
-// the purpose. Also the rows of amount 0 due first: the grant to the first
+// The LP shares liquidity `userId` puts into a market now is issued: at the
+// most the market's pools and pending liquidity are worth at its prices now
+// or at its prices at any quarter hour of the last day, rebuilt from the
+// bets since (getCpmmShareIssueValue in common/src/calculate-cpmm.ts), so a
+// newcomer neither shares in what traders won or lost from earlier
+// providers nor pays for it, and can't buy in cheap at a price moved for
+// the purpose and moved back. Also the rows of amount 0 due first: the grant to the first
 // provider where nobody holds shares, and an offset bringing the adder back
 // to 0 shares if old rows left them below it.
 //
@@ -53,23 +56,29 @@ export const getSharesForAdd = async (
   if (contract.isResolved || contract.resolutionTime)
     throw new APIError(403, 'This market has already resolved')
   const since = Date.now() - LIQUIDITY_SHARE_PRICE_WINDOW_MS
+  // What the window's bets moved the price by, mark by mark: each bet
+  // records the price before and after it.
+  const mark = `floor((extract(epoch from created_time) * 1000 - $2) / $3)::int`
   let poolValue: number
   if (contract.mechanism === 'cpmm-1') {
-    // What the window's trades moved the price by: each bet records the
-    // price before and after it.
-    const moved = await tx.one(
-      `select coalesce(sum(prob_after - prob_before), 0) as moved
+    const moved = await tx.map(
+      `select ${mark} as mark, sum(prob_after - prob_before) as moved
       from contract_bets
       where contract_id = $1 and answer_id is null
-        and created_time > millis_to_ts($2) and not is_redemption`,
-      [contractId, since],
-      (r: { moved: string | number }) => Number(r.moved)
+        and created_time > millis_to_ts($2) and not is_redemption
+      group by 1`,
+      [contractId, since, LIQUIDITY_SHARE_PRICE_MARK_MS],
+      (r: { mark: number; moved: string | number | null }) =>
+        [Number(r.mark), Number(r.moved ?? 0)] as const
     )
     poolValue = getCpmmShareIssueValue(
       contract.pool,
       contract.p,
       contract.subsidyPool ?? 0,
-      getCpmmProbability(contract.pool, contract.p) - moved
+      getLiquidityReferenceProbs(
+        getCpmmProbability(contract.pool, contract.p),
+        Object.fromEntries(moved)
+      )
     )
   } else if (isMultiCpmm(contract) && contract.shouldAnswersSumToOne) {
     if (contract.answers.some((a) => a.resolution || a.resolutionTime))
@@ -82,22 +91,34 @@ export const getSharesForAdd = async (
     )
     // Redemptions included, as for these markets' price history
     // (update-contract-metrics-core).
-    const movedByAnswer = await tx.map(
-      `select answer_id, sum(prob_after - prob_before) as moved
+    const movedRows = await tx.map(
+      `select answer_id, ${mark} as mark, sum(prob_after - prob_before) as moved
       from contract_bets
       where contract_id = $1 and answer_id is not null
         and created_time > millis_to_ts($2)
-      group by answer_id`,
-      [contractId, since],
-      (r: { answer_id: string; moved: string | number | null }) =>
-        [r.answer_id, Number(r.moved ?? 0)] as const
+      group by 1, 2`,
+      [contractId, since, LIQUIDITY_SHARE_PRICE_MARK_MS],
+      (r: { answer_id: string; mark: number; moved: string | number | null }) =>
+        r
     )
-    const moved = Object.fromEntries(movedByAnswer)
-    const refProbs = Object.fromEntries(
+    const movedByAnswer: { [id: string]: { [mark: number]: number } } = {}
+    for (const r of movedRows)
+      (movedByAnswer[r.answer_id] ??= {})[Number(r.mark)] = Number(r.moved ?? 0)
+    const probsByAnswer = Object.fromEntries(
       Object.entries(poolsByAnswer).map(([id, { pool, p }]) => [
         id,
-        getCpmmProbability(pool, p) - (moved[id] ?? 0),
+        getLiquidityReferenceProbs(
+          getCpmmProbability(pool, p),
+          movedByAnswer[id] ?? {}
+        ),
       ])
+    )
+    const refStates = Array.from(
+      { length: LIQUIDITY_SHARE_PRICE_MARKS },
+      (_, k) =>
+        Object.fromEntries(
+          Object.entries(probsByAnswer).map(([id, probs]) => [id, probs[k]])
+        )
     )
     const pending =
       (contract.subsidyPool ?? 0) +
@@ -105,7 +126,7 @@ export const getSharesForAdd = async (
     poolValue = getCpmmMultiSumToOneShareIssueValue(
       poolsByAnswer,
       pending,
-      refProbs
+      refStates
     )
   } else {
     return undefined

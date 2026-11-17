@@ -20,7 +20,7 @@ import {
 import { Answer, answerP } from './answer'
 import { MarketContract, MAX_CPMM_PROB, MIN_CPMM_PROB } from 'common/contract'
 import { addObjects } from 'common/util/object'
-import { DAY_MS } from 'common/util/time'
+import { DAY_MS, MINUTE_MS } from 'common/util/time'
 
 // (GPnn labels cite machine-checked proofs: https://github.com/evand/manifold-math/tree/main/cpmm-multi-2/proofs)
 export const CPMM_ARBITRAGE_ERROR_PREFIX =
@@ -2014,9 +2014,33 @@ const getSumToOneValueAtProbs = (
   ])
 }
 
-// How far back liquidity going in looks for the price it is issued shares
-// at (getCpmmShareIssueValue).
+// How far back liquidity going in looks for the prices it is issued shares
+// at, and how often in that time (getCpmmShareIssueValue): every quarter
+// hour of the last day.
 export const LIQUIDITY_SHARE_PRICE_WINDOW_MS = DAY_MS
+export const LIQUIDITY_SHARE_PRICE_MARK_MS = 15 * MINUTE_MS
+export const LIQUIDITY_SHARE_PRICE_MARKS =
+  LIQUIDITY_SHARE_PRICE_WINDOW_MS / LIQUIDITY_SHARE_PRICE_MARK_MS
+
+// A price at every mark of the window, from the price now and what the bets
+// in each mark's interval moved it by (`movedByMark`: mark k is the interval
+// from k marks after the window's start; a bet stamped after now counts in
+// the last): mark k's price is the price now less what every bet since then
+// moved it.
+export function getLiquidityReferenceProbs(
+  probNow: number,
+  movedByMark: { [mark: number]: number }
+) {
+  const probs: number[] = []
+  let movedSince = 0
+  const marks = Object.keys(movedByMark).map(Number)
+  const lastMark = Math.max(LIQUIDITY_SHARE_PRICE_MARKS - 1, ...marks, 0)
+  for (let k = lastMark; k >= 0; k--) {
+    movedSince += movedByMark[k] ?? 0
+    if (k < LIQUIDITY_SHARE_PRICE_MARKS) probs.push(probNow - movedSince)
+  }
+  return probs.reverse()
+}
 
 // The pool a trade to probability `prob` would leave: trades keep
 // Y^p · N^(1−p), and at `prob` Y/N = p(1 − prob) / ((1 − p) prob).
@@ -2034,55 +2058,64 @@ export function getCpmmPoolAtProb(
 const clampReferenceProb = (prob: number) =>
   Math.min(1 - 1e-12, Math.max(1e-12, prob))
 
-// What liquidity going into a binary market is issued shares at: what the
-// pool and pending liquidity are worth at its price now, or at the price
-// before the last LIQUIDITY_SHARE_PRICE_WINDOW_MS of trades (`refProb`, the
-// price now less what those trades moved it), if that is more. Trades have
-// no fees, so anyone can push the price far, add, and trade it back for
-// nothing: the pushed pool is worth little at the pushed price, and shares
-// issued at that would buy the earlier providers' liquidity for a fraction
-// of what it is worth back where it was. Priced at the higher of the two,
-// that only works for a push held through the window, against everyone
-// else free to trade it back. A move that lasts is priced in once it is
-// older than that; until then, liquidity added pays the higher price.
+// What liquidity going into a binary market is issued shares at: the most
+// the pool and pending liquidity are worth on the pool's curve as it is now,
+// at its price now or at any of `refProbs` (its price at every quarter hour
+// of the last day, getLiquidityReferenceProbs). Trades have no fees, so a
+// price can be moved far and moved back for nothing: a pool moved away from
+// where it sat is worth little at the moved price, and shares issued at
+// that would buy the earlier providers' liquidity for a fraction of what it
+// is worth once the price is back. Priced at the most of these, liquidity
+// only buys in at a moved price once the price has been there at every mark
+// of the last day, with everyone else free to trade it back all that time.
+// Until then, liquidity added pays the higher price, and is never issued
+// more than the price now gives.
 export function getCpmmShareIssueValue(
   pool: { [outcome: string]: number },
   p: number,
   pending: number,
-  refProb: number
+  refProbs: number[]
 ) {
-  const now = getCpmmPoolValue(pool, p, pending)
-  const prob = clampReferenceProb(refProb)
-  const at = getCpmmPoolAtProb(pool, p, prob)
-  const ref = exactSum([prob * at.YES, (1 - prob) * at.NO, pending])
-  return Number.isNaN(ref) ? NaN : Math.max(now, ref)
+  let value = getCpmmPoolValue(pool, p, pending)
+  for (const refProb of refProbs) {
+    const prob = clampReferenceProb(refProb)
+    const at = getCpmmPoolAtProb(pool, p, prob)
+    const ref = exactSum([prob * at.YES, (1 - prob) * at.NO, pending])
+    if (Number.isNaN(ref)) return NaN
+    value = Math.max(value, ref)
+  }
+  return value
 }
 
-// The same for a multiple choice market whose answers sum to one: every
-// answer's pool at its price before the window's trades (`refProbs`; an
-// answer with none counts its price now), valued as
-// getCpmmMultiSumToOnePoolValue does, if that is worth more than the pools
-// at their prices now.
+// The same for a multiple choice market whose answers sum to one: at every
+// one of `refStates` (each answer's price at a mark; an answer missing from
+// one counts its price now), every answer's pool moved along its own curve
+// to its price there, valued as getCpmmMultiSumToOnePoolValue does; the most
+// of those and of the pools at their prices now.
 export function getCpmmMultiSumToOneShareIssueValue(
   poolsByAnswer: MultiPools,
   pending: number,
-  refProbs: { [answerId: string]: number }
+  refStates: { [answerId: string]: number }[]
 ) {
-  const now = getCpmmMultiSumToOnePoolValue(poolsByAnswer, pending)
+  let value = getCpmmMultiSumToOnePoolValue(poolsByAnswer, pending)
   const ids = Object.keys(poolsByAnswer)
-  const probs = ids.map((id) => {
-    const { pool, p } = poolsByAnswer[id]
-    return clampReferenceProb(refProbs[id] ?? getCpmmProbability(pool, p))
-  })
-  const ref = getSumToOneValueAtProbs(
-    ids.map((id, i) => {
+  for (const refProbs of refStates) {
+    const probs = ids.map((id) => {
       const { pool, p } = poolsByAnswer[id]
-      return getCpmmPoolAtProb(pool, p, probs[i])
-    }),
-    probs,
-    pending
-  )
-  return Number.isNaN(ref) ? NaN : Math.max(now, ref)
+      return clampReferenceProb(refProbs[id] ?? getCpmmProbability(pool, p))
+    })
+    const ref = getSumToOneValueAtProbs(
+      ids.map((id, i) => {
+        const { pool, p } = poolsByAnswer[id]
+        return getCpmmPoolAtProb(pool, p, probs[i])
+      }),
+      probs,
+      pending
+    )
+    if (Number.isNaN(ref)) return NaN
+    value = Math.max(value, ref)
+  }
+  return value
 }
 
 // The shares an add of `amount` is issued, into pools and pending liquidity

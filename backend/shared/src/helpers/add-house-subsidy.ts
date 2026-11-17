@@ -73,21 +73,24 @@ export const addHouseSubsidy = async (contractId: string, amount: number) => {
   })
 }
 
-// Locks the market's row and reads whether it, or any of its answers, has
-// resolved.
+// Locks the market's row and reads whether it has resolved, or the answer
+// the subsidy goes to (`answerId`), or, for the whole market, any of its
+// answers (a market whose answers sum to one resolves them together; an
+// independent market's other answers resolving leaves this one open).
 const isResolvedUnderLock = async (
   tx: SupabaseTransaction,
-  contractId: string
+  contractId: string,
+  answerId?: string
 ) => {
   const row = await tx.oneOrNone<{ resolved: boolean }>(
     `select (resolution is not null or resolution_time is not null
         or exists (
           select 1 from answers
-          where contract_id = $1
+          where contract_id = $1 and ($2::text is null or id = $2)
             and (resolution is not null or resolution_time is not null)
         )) as resolved
     from contracts where id = $1 for update`,
-    [contractId]
+    [contractId, answerId ?? null]
   )
   return !row || row.resolved
 }
@@ -191,7 +194,7 @@ export const addHouseSubsidyToAnswer = async (
     // Match bets and answer creation: lock the contract before its answer.
     // Taking these in reverse order can drop this post-bet subsidy on deadlock.
     // A market or answer resolved since it was read gets none, as above.
-    if (await isResolvedUnderLock(tx, contractId)) return
+    if (await isResolvedUnderLock(tx, contractId, answerId)) return
 
     await tx.none(
       `update answers

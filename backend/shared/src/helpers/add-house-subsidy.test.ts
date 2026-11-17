@@ -30,7 +30,7 @@ import { insertLiquidity } from 'shared/supabase/liquidity'
 import { runTransactionWithRetries } from 'shared/transact-with-retries'
 import { getContractSupabase } from 'shared/utils'
 import { broadcastUpdatedAnswers } from 'shared/websockets/helpers'
-import { addHouseSubsidy } from './add-house-subsidy'
+import { addHouseSubsidy, addHouseSubsidyToAnswer } from './add-house-subsidy'
 
 type AnswerRow = {
   id: string
@@ -62,6 +62,7 @@ let resolvedUnderLock = false
 
 // The market's row lock, and the two statements addSubsidyToOpenAnswers runs.
 const fakeTx = (answers: AnswerRow[]) => ({
+  none: jest.fn(async () => undefined),
   oneOrNone: jest.fn(async (sql: string) => {
     if (/from contracts where id = \$1 for update/.test(sql))
       return /as resolved/.test(sql) ? { resolved: resolvedUnderLock } : {}
@@ -157,6 +158,45 @@ describe("the house's liquidity on a market it is priced on", () => {
       60,
       60
     )
+  })
+
+  it("checks only the answer it subsidises on a market whose answers don't sum to one", async () => {
+    // The first reviewer's: one answer of an independent market resolved
+    // left every other answer without its subsidy.
+    const tx = fakeTx([])
+    ;(createSupabaseDirectClient as jest.Mock).mockReturnValue({
+      tx: (fn: (t: typeof tx) => unknown) => fn(tx),
+    })
+    ;(getContractSupabase as jest.Mock).mockResolvedValue({
+      id: 'M',
+      mechanism: 'cpmm-multi-2',
+      outcomeType: 'MULTIPLE_CHOICE',
+      shouldAnswersSumToOne: false,
+      answers: [],
+    })
+    await addHouseSubsidyToAnswer('M', 'A', 20)
+    const [sql, params] = tx.oneOrNone.mock.calls[0] as unknown as [
+      string,
+      unknown[]
+    ]
+    expect(sql.replace(/\s+/g, ' ')).toMatch(
+      /\(\$2::text is null or id = \$2\)/
+    )
+    expect(params).toEqual(['M', 'A'])
+    expect(insertedProvisions()).toHaveLength(1)
+    // The whole market's subsidy checks every answer.
+    await run(
+      {
+        mechanism: 'cpmm-1',
+        outcomeType: 'BINARY',
+        pool: { YES: 100, NO: 100 },
+        p: 0.5,
+      },
+      []
+    )
+    expect(
+      (createSupabaseDirectClient as jest.Mock).mock.results.length
+    ).toBeGreaterThan(0)
   })
 
   it('adds nothing to a market that resolved before it took the lock', async () => {
