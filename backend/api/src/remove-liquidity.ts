@@ -157,15 +157,6 @@ export const removeContractLiquidity = async (
         "You don't have any liquidity in this market to withdraw"
       )
     const netTotal = getLiquidityProvidersNetTotal(liquidities)
-    // No provider may be paid back more than they have put in, net: a
-    // cancellation refunds each one their net (withdrawalKeepsProviderNets).
-    if (!withdrawalKeepsProviderNets(liquidities, totalAmount))
-      throw new APIError(
-        403,
-        `That would pay a provider back more than they have put into this market: at most ${formatMoneyWithDecimals(
-          Math.floor(getLiquidityWithdrawalNetCap(liquidities) * 100) / 100
-        )} can be withdrawn`
-      )
     // Pending liquidity is kept as an exact decimal and read back as a
     // float, so taking all of what was read can leave a residue of a few
     // 1e-15 either way. Anything that small counts as none, and taking it
@@ -309,6 +300,15 @@ export const removeContractLiquidity = async (
         most = (Math.round(most * 100) - 1) / 100
       return fits(most) ? most : 0
     }
+    // No provider may be paid back more than they have put in, net: a
+    // cancellation refunds each one their net (withdrawalKeepsProviderNets).
+    if (!withdrawalKeepsProviderNets(liquidities, totalAmount))
+      throw new APIError(
+        403,
+        `That would pay a provider back more than they have put into this market: at most ${formatMoneyWithDecimals(
+          mostWithdrawable()
+        )} can be withdrawn from this market now`
+      )
     // An amount the pools can't give is refused below, saying why.
     if (
       poolsCanGive(totalAmount) &&

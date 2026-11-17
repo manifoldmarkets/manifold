@@ -488,6 +488,22 @@ it('refuses, writing nothing, a withdrawal of all but a hair of what the pools a
   expect(payments.length).toBeGreaterThan(0)
 })
 
+it('names, on refusing to pay a provider back more than they put in, an amount the pools can also give (the second reviewer)', async () => {
+  // One provider's Ṁ1,000 in a pool of 1,000 a side, nothing pending: the
+  // net cap is Ṁ1,000, but the pool keeps 100 a side, so Ṁ900 is the most.
+  contract.pool = { YES: 1000, NO: 1000 }
+  contract.subsidyPool = 0
+  contract.totalLiquidity = 1000
+  liquidities = [lp('alice', 1000, 'a')]
+  const refusal = invoke(1001)
+  await expect(refusal).rejects.toThrow(
+    /more than they have put into this market: at most \D*900(\.00)? can be withdrawn/
+  )
+  expect(payments).toHaveLength(0)
+  await invoke(900)
+  expect(payments.length).toBeGreaterThan(0)
+})
+
 it('refuses, writing nothing, to pay a provider back more than they put in', async () => {
   // Pools worth far more than the Ṁ6,201 put in: the providers' shares are
   // worth more than that, but a cancellation refunds each one's net, so no

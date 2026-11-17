@@ -20,7 +20,7 @@ import {
 import { Answer, answerP } from './answer'
 import { MarketContract, MAX_CPMM_PROB, MIN_CPMM_PROB } from 'common/contract'
 import { addObjects } from 'common/util/object'
-import { DAY_MS, MINUTE_MS } from 'common/util/time'
+import { DAY_MS } from 'common/util/time'
 
 // (GPnn labels cite machine-checked proofs: https://github.com/evand/manifold-math/tree/main/cpmm-multi-2/proofs)
 export const CPMM_ARBITRAGE_ERROR_PREFIX =
@@ -2015,32 +2015,8 @@ const getSumToOneValueAtProbs = (
 }
 
 // How far back liquidity going in looks for the prices it is issued shares
-// at, and how often in that time (getCpmmShareIssueValue): every quarter
-// hour of the last day.
+// at (getCpmmShareIssueValue).
 export const LIQUIDITY_SHARE_PRICE_WINDOW_MS = DAY_MS
-export const LIQUIDITY_SHARE_PRICE_MARK_MS = 15 * MINUTE_MS
-export const LIQUIDITY_SHARE_PRICE_MARKS =
-  LIQUIDITY_SHARE_PRICE_WINDOW_MS / LIQUIDITY_SHARE_PRICE_MARK_MS
-
-// A price at every mark of the window, from the price now and what the bets
-// in each mark's interval moved it by (`movedByMark`: mark k is the interval
-// from k marks after the window's start; a bet stamped after now counts in
-// the last): mark k's price is the price now less what every bet since then
-// moved it.
-export function getLiquidityReferenceProbs(
-  probNow: number,
-  movedByMark: { [mark: number]: number }
-) {
-  const probs: number[] = []
-  let movedSince = 0
-  const marks = Object.keys(movedByMark).map(Number)
-  const lastMark = Math.max(LIQUIDITY_SHARE_PRICE_MARKS - 1, ...marks, 0)
-  for (let k = lastMark; k >= 0; k--) {
-    movedSince += movedByMark[k] ?? 0
-    if (k < LIQUIDITY_SHARE_PRICE_MARKS) probs.push(probNow - movedSince)
-  }
-  return probs.reverse()
-}
 
 // The pool a trade to probability `prob` would leave: trades keep
 // Y^p · N^(1−p), and at `prob` Y/N = p(1 − prob) / ((1 − p) prob).
@@ -2054,68 +2030,77 @@ export function getCpmmPoolAtProb(
   return { YES: ratio * NO, NO }
 }
 
+// What a pool is worth, on its curve as it is, at price `prob`: the pool a
+// trade there would leave, valued at that price. Greatest at prob = p,
+// where YES = NO, and falling the further the price is from p on either
+// side, so the most over any set of prices is at the one nearest p from
+// below or from above.
+export function getCpmmPoolValueAtProb(
+  pool: { [outcome: string]: number },
+  p: number,
+  prob: number
+) {
+  const q = clampReferenceProb(prob)
+  const at = getCpmmPoolAtProb(pool, p, q)
+  return exactSum([q * at.YES, (1 - q) * at.NO])
+}
+
 // A price a trade can reach: strictly between 0 and 1.
 const clampReferenceProb = (prob: number) =>
   Math.min(1 - 1e-12, Math.max(1e-12, prob))
 
 // What liquidity going into a binary market is issued shares at: the most
-// the pool and pending liquidity are worth on the pool's curve as it is now,
-// at its price now or at any of `refProbs` (its price at every quarter hour
-// of the last day, getLiquidityReferenceProbs). Trades have no fees, so a
-// price can be moved far and moved back for nothing: a pool moved away from
-// where it sat is worth little at the moved price, and shares issued at
-// that would buy the earlier providers' liquidity for a fraction of what it
-// is worth once the price is back. Priced at the most of these, liquidity
-// only buys in at a moved price once the price has been there at every mark
-// of the last day, with everyone else free to trade it back all that time.
-// Until then, liquidity added pays the higher price, and is never issued
-// more than the price now gives.
+// the pool is worth on its curve as it is now, at its price now or at any
+// of `visitedProbs` (every price the market's bets started or ended at over
+// the last LIQUIDITY_SHARE_PRICE_WINDOW_MS), plus pending liquidity.
+//
+// Trades have no fees, so a price can be moved far and moved back for
+// nothing, and a pool moved away from where it sat is worth little at the
+// moved price: shares issued at that would buy the earlier providers'
+// liquidity for a fraction of what it is worth once the price is back.
+// Every price the window's bets passed through counts, the trade moving the
+// price back included, so liquidity only buys in at a moved price once the
+// price has stayed there, untraded back, for the whole window. Until then,
+// liquidity added pays the higher price, and is never issued more than the
+// price now gives.
 export function getCpmmShareIssueValue(
   pool: { [outcome: string]: number },
   p: number,
   pending: number,
-  refProbs: number[]
+  visitedProbs: number[]
 ) {
   let value = getCpmmPoolValue(pool, p, pending)
-  for (const refProb of refProbs) {
-    const prob = clampReferenceProb(refProb)
-    const at = getCpmmPoolAtProb(pool, p, prob)
-    const ref = exactSum([prob * at.YES, (1 - prob) * at.NO, pending])
-    if (Number.isNaN(ref)) return NaN
-    value = Math.max(value, ref)
+  for (const prob of visitedProbs) {
+    const at = exactSum([getCpmmPoolValueAtProb(pool, p, prob), pending])
+    if (Number.isNaN(at)) return NaN
+    value = Math.max(value, at)
   }
   return value
 }
 
-// The same for a multiple choice market whose answers sum to one: at every
-// one of `refStates` (each answer's price at a mark; an answer missing from
-// one counts its price now), every answer's pool moved along its own curve
-// to its price there, valued as getCpmmMultiSumToOnePoolValue does; the most
-// of those and of the pools at their prices now.
+// The same for a multiple choice market whose answers sum to one: each
+// answer's pool at the most it is worth at its price now or at any of the
+// prices its bets passed through (`visitedByAnswer`), added up, plus
+// pending liquidity, if that is more than the pools at their prices now.
+// With the answers' prices summing to one, the pools are worth what each
+// is worth at its own price added up (getCpmmMultiSumToOnePoolValue), so
+// this is at least what they were worth at any moment of the window, if
+// more where answers' best prices came at different moments.
 export function getCpmmMultiSumToOneShareIssueValue(
   poolsByAnswer: MultiPools,
   pending: number,
-  refStates: { [answerId: string]: number }[]
+  visitedByAnswer: { [answerId: string]: number[] }
 ) {
-  let value = getCpmmMultiSumToOnePoolValue(poolsByAnswer, pending)
-  const ids = Object.keys(poolsByAnswer)
-  for (const refProbs of refStates) {
-    const probs = ids.map((id) => {
-      const { pool, p } = poolsByAnswer[id]
-      return clampReferenceProb(refProbs[id] ?? getCpmmProbability(pool, p))
-    })
-    const ref = getSumToOneValueAtProbs(
-      ids.map((id, i) => {
-        const { pool, p } = poolsByAnswer[id]
-        return getCpmmPoolAtProb(pool, p, probs[i])
-      }),
-      probs,
-      pending
+  const now = getCpmmMultiSumToOnePoolValue(poolsByAnswer, pending)
+  const most = Object.entries(poolsByAnswer).map(([id, { pool, p }]) =>
+    Math.max(
+      ...[getCpmmProbability(pool, p), ...(visitedByAnswer[id] ?? [])].map(
+        (prob) => getCpmmPoolValueAtProb(pool, p, prob)
+      )
     )
-    if (Number.isNaN(ref)) return NaN
-    value = Math.max(value, ref)
-  }
-  return value
+  )
+  const ref = exactSum([...most, pending])
+  return Number.isNaN(ref) || Number.isNaN(now) ? NaN : Math.max(now, ref)
 }
 
 // The shares an add of `amount` is issued, into pools and pending liquidity
@@ -2137,8 +2122,11 @@ export function getNewLiquidityShares(
 // provider has taken out at least what they had), resolution pays them to
 // the first provider (getCpmmLiquidityPoolWeights). Liquidity added then
 // would hold every share and take all of it, so the first provider is first
-// granted shares worth the pools, at par: a row with amount 0. None is due
-// where someone holds shares, or there are no rows or no value.
+// granted shares worth the pools, at par: a row with amount 0, after an
+// offset bringing them to 0 if their rows come to less
+// (getLiquiditySharesOffset; kept apart, so a hole far larger than the
+// pools can't round the grant away). None is due where someone holds
+// shares, or there are no rows or no value.
 export function getLiquiditySharesGrant(
   liquidities: LiquidityProvision[],
   poolValue: number
@@ -2146,7 +2134,7 @@ export function getLiquiditySharesGrant(
   if (liquidities.length === 0 || !(poolValue > 0)) return undefined
   if (getLiquiditySharesTotal(liquidities) > 0) return undefined
   const userId = sortBy(liquidities, ['createdTime', 'id'])[0].userId
-  return { userId, shares: poolValue - getRawShares(liquidities, userId) }
+  return { userId, shares: poolValue }
 }
 
 // A provider's rows added up, before the floor at 0.
@@ -2170,9 +2158,11 @@ export function getLiquiditySharesOffset(
 }
 
 // The rows of amount 0 due before an add by `userId` into pools valued at
-// `poolValue` (the grant, then the offset), and the shares it is issued
-// after them. Shares that aren't a positive finite number are NaN: nothing
-// is issued then.
+// `poolValue` (the first provider's offset and grant, then the adder's
+// offset), and the shares it is issued after them. Shares that aren't a
+// positive finite number are NaN, as are any where the grant doesn't leave
+// the first provider holding the pools' value (rows too large to add up to
+// it): nothing is issued then.
 export function getLiquidityIssue(
   liquidities: LiquidityProvision[],
   userId: string,
@@ -2181,18 +2171,25 @@ export function getLiquidityIssue(
 ) {
   const adjustments: { userId: string; shares: number }[] = []
   const grant = getLiquiditySharesGrant(liquidities, poolValue)
-  if (grant) adjustments.push(grant)
+  if (grant) {
+    const offset = getLiquiditySharesOffset(liquidities, grant.userId)
+    if (offset !== undefined)
+      adjustments.push({ userId: grant.userId, shares: offset })
+    adjustments.push(grant)
+  }
   const withGrant = [...liquidities, ...adjustments.map(adjustmentRow)]
   const offset = getLiquiditySharesOffset(withGrant, userId)
   if (offset !== undefined) adjustments.push({ userId, shares: offset })
   const rows = [...liquidities, ...adjustments.map(adjustmentRow)]
   const shares = getNewLiquidityShares(rows, amount, poolValue)
   const total = getLiquiditySharesTotal(rows) + shares
+  const granted = grant ? getSharesByUser(rows)[grant.userId] ?? 0 : 0
   const valid =
     Number.isFinite(shares) &&
     shares > 0 &&
     Number.isFinite(total) &&
-    adjustments.every((a) => Number.isFinite(a.shares))
+    adjustments.every((a) => Number.isFinite(a.shares)) &&
+    (!grant || Math.abs(granted - poolValue) <= 1e-9 * poolValue)
   return { adjustments, shares: valid ? shares : NaN }
 }
 

@@ -180,9 +180,9 @@ describe("the house's liquidity on a market it is priced on", () => {
       unknown[]
     ]
     expect(sql.replace(/\s+/g, ' ')).toMatch(
-      /\(\$2::text is null or id = \$2\)/
+      /\$2 and exists .*\(\$3::text is null or id = \$3\)/
     )
-    expect(params).toEqual(['M', 'A'])
+    expect(params).toEqual(['M', true, 'A'])
     expect(insertedProvisions()).toHaveLength(1)
     // The whole market's subsidy checks every answer.
     await run(
@@ -197,6 +197,29 @@ describe("the house's liquidity on a market it is priced on", () => {
     expect(
       (createSupabaseDirectClient as jest.Mock).mock.results.length
     ).toBeGreaterThan(0)
+  })
+
+  it("gives an independent market's open answers the whole-market subsidy unless the market itself resolved", async () => {
+    // Its other answers resolving leaves the open ones theirs (the first
+    // reviewer's); resolving the whole market leaves every answer's own
+    // resolution unset, which only the market's shows (the second's).
+    const answers = [answerRow('A', 0, null), answerRow('B', 1, 'YES')]
+    await run(
+      { mechanism: 'cpmm-multi-1', shouldAnswersSumToOne: false },
+      answers
+    )
+    expect(answers.map((a) => a.subsidy_pool)).toEqual([60, 0])
+    const call = (runTransactionWithRetries as jest.Mock).mock.calls.length
+    expect(call).toBeGreaterThan(0)
+    jest.clearAllMocks()
+    resolvedUnderLock = true
+    const again = [answerRow('A', 0, null)]
+    await run(
+      { mechanism: 'cpmm-multi-1', shouldAnswersSumToOne: false },
+      again
+    )
+    expect(again[0].subsidy_pool).toBe(0)
+    expect(insertedProvisions()).toHaveLength(0)
   })
 
   it('adds nothing to a market that resolved before it took the lock', async () => {

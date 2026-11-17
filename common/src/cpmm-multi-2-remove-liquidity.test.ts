@@ -11,8 +11,7 @@ import {
   getCpmmShareIssueValue,
   getCpmmMultiSumToOneShareIssueValue,
   getLiquidityIssue,
-  getLiquidityReferenceProbs,
-  LIQUIDITY_SHARE_PRICE_MARKS,
+  getCpmmPoolValueAtProb,
   getLiquiditySharesGrant,
   getLiquiditySharesOffset,
   getLiquiditySharesTotal,
@@ -1074,7 +1073,7 @@ describe('LP shares issued at the pools value', () => {
     expect(at.NO).toBeCloseTo(987, 9)
   })
 
-  it('price liquidity at the most the pools were worth at any mark of the window, so a price moved and moved back buys nothing', () => {
+  it('price liquidity at the most the pools were worth at any price the window passed through, so a price moved and moved back buys nothing', () => {
     // A's Ṁ2,000 ante at 50%. A trader moves the price to 99%: fees are 0,
     // so moving it back costs nothing. Priced at the moved value, a Ṁ2,000
     // add, kept pending, would hold most of the pools once the price is
@@ -1091,9 +1090,9 @@ describe('LP shares issued at the pools value', () => {
       lp('b', 2000, 'b', cheap),
     ]).a
     expect(aCheap * (back.YES + 2000) - L).toBeLessThan(-1300)
-    // At the most of now and the price before the move (50%): A is whole in
-    // either outcome, and so is B.
-    const value = getCpmmShareIssueValue(pushed, 0.5, 0, [0.5])
+    // The move's own bet started at 50%: A is whole in either outcome, and
+    // so is B.
+    const value = getCpmmShareIssueValue(pushed, 0.5, 0, [0.5, 0.99])
     expect(value).toBeCloseTo(L, 6)
     const fair = getNewLiquidityShares(rows, 2000, value)
     const w = getCpmmLiquidityPoolWeights([...rows, lp('b', 2000, 'b', fair)])
@@ -1101,62 +1100,66 @@ describe('LP shares issued at the pools value', () => {
       expect(w.a * payout).toBeCloseTo(L, 6)
       expect(w.b * payout).toBeCloseTo(2000, 6)
     }
-    // A move that held at every mark of the window is priced in.
-    expect(
-      getCpmmShareIssueValue(pushed, 0.5, 0, Array(96).fill(0.99))
-    ).toBeCloseTo(now, 6)
-    // And never below the value now: a stale price that is worth less
-    // gives no discount.
+    // A price that stayed at 99%, untraded back, the whole window is priced
+    // in.
+    expect(getCpmmShareIssueValue(pushed, 0.5, 0, [0.99])).toBeCloseTo(now, 6)
+    // And never below the value now: an old price worth less gives no
+    // discount.
     expect(getCpmmShareIssueValue(back, 0.5, 0, [0.99])).toBeCloseTo(L, 6)
   })
 
-  it('rebuild the price at every mark of the window from what the bets in each interval moved', () => {
-    expect(LIQUIDITY_SHARE_PRICE_MARKS).toBe(96)
-    // No bets: the price now at every mark.
-    expect(getLiquidityReferenceProbs(0.4, {})).toEqual(Array(96).fill(0.4))
-    // Up 0.3 in mark 10's interval, down 0.1 in mark 50's.
-    const probs = getLiquidityReferenceProbs(0.6, { 10: 0.3, 50: -0.1 })
-    expect(probs).toHaveLength(96)
-    expect(probs[0]).toBeCloseTo(0.4, 12)
-    expect(probs[10]).toBeCloseTo(0.4, 12)
-    expect(probs[11]).toBeCloseTo(0.7, 12)
-    expect(probs[50]).toBeCloseTo(0.7, 12)
-    expect(probs[51]).toBeCloseTo(0.6, 12)
-    expect(probs[95]).toBeCloseTo(0.6, 12)
-    // A bet stamped after now counts in the last interval.
-    expect(getLiquidityReferenceProbs(0.6, { 97: 0.2 })[95]).toBeCloseTo(
-      0.4,
-      12
+  it('value a pool most at its centre, less the further its price is from it on either side', () => {
+    const random = rng(4291)
+    for (let t = 0; t < 2000; t++) {
+      const p = 0.02 + random() * 0.96
+      const pool = { YES: 10 + random() * 1e5, NO: 10 + random() * 1e5 }
+      const centre = getCpmmPoolValueAtProb(pool, p, p)
+      const [a, b] = [random(), random()].sort()
+      for (const q of [a, b])
+        expect(getCpmmPoolValueAtProb(pool, p, q)).toBeLessThanOrEqual(
+          centre * (1 + 1e-12)
+        )
+      if (b <= p)
+        expect(getCpmmPoolValueAtProb(pool, p, b)).toBeGreaterThanOrEqual(
+          getCpmmPoolValueAtProb(pool, p, a) * (1 - 1e-12)
+        )
+      if (a >= p)
+        expect(getCpmmPoolValueAtProb(pool, p, a)).toBeGreaterThanOrEqual(
+          getCpmmPoolValueAtProb(pool, p, b) * (1 - 1e-12)
+        )
+    }
+    // At its own price, what it is worth now.
+    const pool = { YES: 321, NO: 987 }
+    expect(
+      getCpmmPoolValueAtProb(pool, 0.4, getCpmmProbability(pool, 0.4))
+    ).toBeCloseTo(getCpmmPoolValue(pool, 0.4, 0), 9)
+  })
+
+  it('count the price every bet moved it back to, however briefly it was there (all three reviewers)', () => {
+    // Moved to 99% before the window opened, back to 50% inside it, moved
+    // to 99% again now (the second reviewer's); or moved to 99% for a few
+    // seconds around fixed moments and back each time (the third's): either
+    // way a bet in the window ended, or started, at 50%.
+    const L = 2000
+    const pushed = getCpmmPoolAtProb({ YES: L, NO: L }, 0.5, 0.99)
+    expect(
+      getCpmmShareIssueValue(pushed, 0.5, 0, [0.99, 0.5, 0.99])
+    ).toBeCloseTo(L, 6)
+    expect(
+      getCpmmShareIssueValue(pushed, 0.5, 0, [0.5, 0.99, 0.5, 0.99, 0.5])
+    ).toBeCloseTo(L, 6)
+    // Where the window's prices were all far from the pool's centre, the one
+    // nearest it (the first reviewer's: 95% a day ago, then 50%, then 99%).
+    expect(
+      getCpmmShareIssueValue(pushed, 0.5, 0, [0.95, 0.5, 0.99])
+    ).toBeCloseTo(L, 6)
+    expect(getCpmmShareIssueValue(pushed, 0.5, 0, [0.95])).toBeCloseTo(
+      getCpmmPoolValueAtProb(pushed, 0.5, 0.95),
+      6
     )
   })
 
-  it('not be fooled by a price moved before the window, moved back inside it and moved again (the second reviewer)', () => {
-    // At 99% when the window opened (moved there just before), back at 50%
-    // through most of it, at 99% again now: what the window's bets moved
-    // nets to 0, so the price where the window started reads 99%. Every
-    // mark counts, and the marks at 50% price the add.
-    const L = 2000
-    const pushed = getCpmmPoolAtProb({ YES: L, NO: L }, 0.5, 0.99)
-    const probs = getLiquidityReferenceProbs(0.99, { 2: -0.49, 95: 0.49 })
-    expect(probs[0]).toBeCloseTo(0.99, 12)
-    expect(probs[50]).toBeCloseTo(0.5, 12)
-    expect(getCpmmShareIssueValue(pushed, 0.5, 0, [probs[0]])).toBeLessThan(
-      L / 2
-    )
-    expect(getCpmmShareIssueValue(pushed, 0.5, 0, probs)).toBeCloseTo(L, 6)
-  })
-
-  it('not be fooled where the price at the start of the window was far from where the pools sit (the first reviewer)', () => {
-    // At 95% a day ago, back at 50% since, moved to 99% just now: the start
-    // of the window values the pools low, the marks at 50% don't.
-    const L = 2000
-    const pushed = getCpmmPoolAtProb({ YES: L, NO: L }, 0.5, 0.99)
-    const probs = getLiquidityReferenceProbs(0.99, { 0: -0.45, 95: 0.49 })
-    expect(probs[0]).toBeCloseTo(0.95, 12)
-    expect(getCpmmShareIssueValue(pushed, 0.5, 0, probs)).toBeCloseTo(L, 6)
-  })
-
-  it('price linked markets the same way, every answer back where the window started', () => {
+  it("price linked markets at each answer's most valuable price in the window, never below the value now", () => {
     const random = rng(4290)
     for (let trial = 0; trial < 100; trial++) {
       const n = 2 + Math.floor(random() * 4)
@@ -1167,8 +1170,7 @@ describe('LP shares issued at the pools value', () => {
         1000 + random() * 10000
       )
       const startProbs = probs(start)
-      // Trades move each answer along its curve; the start prices still sum
-      // to 1.
+      // Trades move each answer along its curve.
       const moved = mapValues(start, ({ pool, p }) => ({
         pool: getCpmmPoolAtProb(
           pool,
@@ -1181,25 +1183,38 @@ describe('LP shares issued at the pools value', () => {
         p,
       }))
       const pending = random() < 0.5 ? random() * 500 : 0
-      const value = getCpmmMultiSumToOneShareIssueValue(moved, pending, [
-        startProbs,
-      ])
-      const atStart = getCpmmMultiSumToOnePoolValue(start, pending)
-      expect(value).toBeCloseTo(
-        Math.max(atStart, getCpmmMultiSumToOnePoolValue(moved, pending)),
-        6
+      const now = getCpmmMultiSumToOnePoolValue(moved, pending)
+      // At least what the pools were worth at the window's first prices
+      // and now; more where answers' best prices came at different moments.
+      const value = getCpmmMultiSumToOneShareIssueValue(
+        moved,
+        pending,
+        mapValues(startProbs, (q) => [q])
       )
-      // No reference: the value now.
+      expect(value).toBeGreaterThanOrEqual(
+        getCpmmMultiSumToOnePoolValue(start, pending) - 1e-6
+      )
+      expect(value).toBeGreaterThanOrEqual(now - 1e-9)
+      // At most every pool at its centre (or the value now, where these
+      // made-up prices don't sum to one, as a market's do).
+      const most =
+        sum(
+          Object.values(moved).map(({ pool, p }) =>
+            getCpmmPoolValueAtProb(pool, p, p)
+          )
+        ) + pending
+      expect(value).toBeLessThanOrEqual(Math.max(most, now) + 1e-9)
       expect(
-        getCpmmMultiSumToOneShareIssueValue(moved, pending, [])
-      ).toBeCloseTo(getCpmmMultiSumToOnePoolValue(moved, pending), 6)
-      // The most of several marks.
+        getCpmmMultiSumToOneShareIssueValue(
+          moved,
+          pending,
+          mapValues(moved, ({ p }) => [p])
+        )
+      ).toBeCloseTo(Math.max(most, now), 6)
+      // No prices visited: at least the value now.
       expect(
-        getCpmmMultiSumToOneShareIssueValue(moved, pending, [
-          probs(moved),
-          startProbs,
-        ])
-      ).toBeCloseTo(value, 6)
+        getCpmmMultiSumToOneShareIssueValue(moved, pending, {})
+      ).toBeGreaterThanOrEqual(now - 1e-9)
     }
   })
 
@@ -1218,6 +1233,36 @@ describe('LP shares issued at the pools value', () => {
     // A newcomer's Ṁ100 then holds half.
     const issue = getLiquidityIssue(rows, 'b', 100, value)
     expect(issue.shares).toBeCloseTo(100, 6)
+  })
+
+  it('grant the first provider the pools however deep a hole their old rows left (the second reviewer)', () => {
+    // A's old rows come to -1e30; the pools are worth Ṁ1,000. A grant of
+    // 1,000 + 1e30 rounded to 1e30 and left A nothing, so a newcomer's Ṁ100
+    // took all Ṁ1,100. The offset and the grant are now two rows.
+    const rows = [
+      lp('a', 1e30, 'a1', undefined, 1),
+      lp('a', -2e30, 'a2', undefined, 2),
+    ]
+    const issue = getLiquidityIssue(rows, 'b', 100, 1000)
+    expect(issue.adjustments).toEqual([
+      { userId: 'a', shares: 1e30 },
+      { userId: 'a', shares: 1000 },
+    ])
+    const after = [
+      ...rows,
+      ...issue.adjustments.map((a, i) => lp(a.userId, 0, 'g' + i, a.shares, 3)),
+      lp('b', 100, 'b', issue.shares, 4),
+    ]
+    const w = getCpmmLiquidityPoolWeights(after)
+    expect(w.b).toBeCloseTo(100 / 1100, 12)
+    expect(w.a).toBeCloseTo(1000 / 1100, 12)
+    // A hole that can't be filled exactly refuses the issue.
+    const ragged = [
+      lp('a', 1e30, 'a1', undefined, 1),
+      lp('a', -2e30, 'a2', undefined, 2),
+      lp('a', 0.5, 'a3', undefined, 3),
+    ]
+    expect(getLiquidityIssue(ragged, 'b', 100, 1000).shares).toBeNaN()
   })
 
   it('refuse an issue that is not a positive finite number of shares', () => {

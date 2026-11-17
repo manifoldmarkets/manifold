@@ -59,7 +59,7 @@ export const addHouseSubsidy = async (contractId: string, amount: number) => {
     // they are (getSharesForAdd). A market resolved since it was read gets
     // none: its pools have paid out, and shares priced at what is left
     // would claim what an unresolve restores.
-    if (await isResolvedUnderLock(tx, contractId)) return
+    if (await isResolvedUnderLock(tx, contractId, { answers: 'any' })) return
     await updateContract(tx, contractId, {
       subsidyPool: FieldVal.increment(amount),
       totalLiquidity: FieldVal.increment(amount),
@@ -73,24 +73,28 @@ export const addHouseSubsidy = async (contractId: string, amount: number) => {
   })
 }
 
-// Locks the market's row and reads whether it has resolved, or the answer
-// the subsidy goes to (`answerId`), or, for the whole market, any of its
-// answers (a market whose answers sum to one resolves them together; an
-// independent market's other answers resolving leaves this one open).
+// Locks the market's row and reads whether it has resolved, or, as `scope`
+// says, any of its answers (a market whose answers sum to one resolves them
+// together), the one answer a subsidy goes to, or none (an independent
+// market's open answers take a whole-market subsidy whichever others have
+// resolved; resolving the whole market leaves each answer's resolution
+// unset, which only the market's own shows).
 const isResolvedUnderLock = async (
   tx: SupabaseTransaction,
   contractId: string,
-  answerId?: string
+  scope: { answers: 'any' | 'none' } | { answerId: string }
 ) => {
+  const checkAnswers = !('answers' in scope && scope.answers === 'none')
+  const answerId = 'answerId' in scope ? scope.answerId : null
   const row = await tx.oneOrNone<{ resolved: boolean }>(
     `select (resolution is not null or resolution_time is not null
-        or exists (
+        or ($2 and exists (
           select 1 from answers
-          where contract_id = $1 and ($2::text is null or id = $2)
+          where contract_id = $1 and ($3::text is null or id = $3)
             and (resolution is not null or resolution_time is not null)
-        )) as resolved
+        ))) as resolved
     from contracts where id = $1 for update`,
-    [contractId, answerId ?? null]
+    [contractId, checkAnswers, answerId]
   )
   return !row || row.resolved
 }
@@ -129,9 +133,9 @@ const addHouseSubsidyToOpenAnswers = async (
   // as bets do, where the drizzle and resolution lock an answer first.
   const answers = await runTransactionWithRetries(
     async (tx) => {
-      await tx.oneOrNone(`select 1 from contracts where id = $1 for update`, [
-        contract.id,
-      ])
+      // A market resolved whole since it was read gets none.
+      if (await isResolvedUnderLock(tx, contract.id, { answers: 'none' }))
+        return []
       const answers = await addSubsidyToOpenAnswers(tx, contract.id, amount)
       // With every answer resolved, nothing would ever pay it out.
       if (answers.length === 0) return answers
@@ -194,7 +198,7 @@ export const addHouseSubsidyToAnswer = async (
     // Match bets and answer creation: lock the contract before its answer.
     // Taking these in reverse order can drop this post-bet subsidy on deadlock.
     // A market or answer resolved since it was read gets none, as above.
-    if (await isResolvedUnderLock(tx, contractId, answerId)) return
+    if (await isResolvedUnderLock(tx, contractId, { answerId })) return
 
     await tx.none(
       `update answers
