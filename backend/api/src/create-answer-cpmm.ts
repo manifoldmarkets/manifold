@@ -57,6 +57,8 @@ import {
   SupabaseTransaction,
 } from 'shared/supabase/init'
 import { insertLiquidity } from 'shared/supabase/liquidity'
+import { getSharesForAdd } from 'shared/helpers/liquidity-shares'
+import { getNewLiquidityProvision } from 'common/add-liquidity'
 import {
   broadcastUserUpdates,
   bulkIncrementBalancesQuery,
@@ -282,6 +284,10 @@ const createAnswerCpmmMain = async (
       )
 
       const answers = await getAnswersForContract(pgTrans, contract.id)
+      // The LP shares the answer's liquidity is issued, at what the pools
+      // were worth before it changes them (getSharesForAdd), under the
+      // locks taken above.
+      const priced = await getSharesForAdd(pgTrans, contract.id, answerCost, 0)
 
       const unresolvedAnswers = answers.filter((a) => !a.resolution)
       const maxAnswers = getMaximumAnswers(shouldAnswersSumToOne)
@@ -378,7 +384,15 @@ const createAnswerCpmmMain = async (
         newAnswer.id
       )
 
-      await insertLiquidity(pgTrans, lp)
+      if (priced?.grant)
+        await insertLiquidity(pgTrans, {
+          ...getNewLiquidityProvision(priced.grant.userId, 0, currentContract),
+          shares: priced.grant.shares,
+        })
+      await insertLiquidity(pgTrans, {
+        ...lp,
+        ...(priced ? { shares: priced.shares } : {}),
+      })
 
       return { newAnswer, updatedAnswers, user, pending }
     },

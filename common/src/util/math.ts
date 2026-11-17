@@ -80,14 +80,14 @@ export function exactPartials(values: number[]) {
 // The sum of the values, correctly rounded (math.fsum): the double nearest
 // their exact sum, so the same in whatever order they come. A value that
 // isn't finite gives what adding them up one by one would (NaN or
-// ±Infinity). The partial sums can't overflow for fewer than 2^20 values
-// each below 2^1000; outside that, it gives NaN in any order.
+// ±Infinity). The partial sums can't overflow while the largest value
+// times how many there are stays below 2^1020; past that, it gives NaN in
+// any order (sumExactlyIfPossible adds those up plainly).
 export function exactSum(values: number[]) {
   if (!values.every(Number.isFinite)) return sum(values)
-  if (
-    !(values.length < 2 ** 20 && values.every((x) => Math.abs(x) < 2 ** 1000))
-  )
-    return NaN
+  let largest = 0
+  for (const x of values) largest = Math.max(largest, Math.abs(x))
+  if (!(largest * values.length < 2 ** 1020)) return NaN
   const partials = exactPartials(values)
   let n = partials.length
   if (n === 0) return 0
@@ -121,14 +121,14 @@ export function exactSum(values: number[]) {
 // (ten 0.1s and a -1) come to exactly 0, rows that come to 1e-13 come to
 // that, and the order they come in can't change it. Digit by digit in
 // doubles (no BigInt, which backend/shared's tests can't compile): each
-// position's sum stays an integer far below 2^53 for fewer than 2^20
+// position's sum stays an integer far below 2^53 for fewer than 2^40
 // values. A value that isn't finite gives what adding them up one by one
 // would; more values than that give NaN. A total that isn't 0 but is too
 // small for a double gives the smallest double of its sign, so that it
 // still counts as something.
 export function exactDecimalSum(values: number[]) {
   if (!values.every(Number.isFinite)) return sum(values)
-  if (!(values.length < 2 ** 20)) return NaN
+  if (!(values.length < 2 ** 40)) return NaN
   const parsed = values.map((x) => {
     const match = /^(-?)(\d+)(?:\.(\d+))?(?:e([+-]\d+))?$/.exec(String(x))
     if (!match) throw new Error(`Unexpected number format: ${x}`)

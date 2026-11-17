@@ -10,6 +10,11 @@ jest.mock('shared/transact-with-retries', () => ({
 }))
 jest.mock('shared/supabase/contracts', () => ({ updateContract: jest.fn() }))
 jest.mock('shared/supabase/liquidity', () => ({ insertLiquidity: jest.fn() }))
+// The LP shares a provision is issued, at what the pools are worth (tested in
+// common); here only that they reach the row.
+jest.mock('shared/helpers/liquidity-shares', () => ({
+  getSharesForAdd: jest.fn(async () => undefined),
+}))
 jest.mock('shared/websockets/helpers', () => ({
   broadcastNewAnswer: jest.fn(),
   broadcastUpdatedAnswers: jest.fn(),
@@ -18,6 +23,7 @@ jest.mock('shared/websockets/helpers', () => ({
 import { DEV_HOUSE_LIQUIDITY_PROVIDER_ID } from 'common/antes'
 import * as contractFlags from 'common/contract'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
+import { getSharesForAdd } from 'shared/helpers/liquidity-shares'
 import { updateContract } from 'shared/supabase/contracts'
 import { insertLiquidity } from 'shared/supabase/liquidity'
 import { runTransactionWithRetries } from 'shared/transact-with-retries'
@@ -112,6 +118,34 @@ afterAll(() => setEarmark(committedEarmark))
 beforeEach(() => {
   jest.clearAllMocks()
   setEarmark(true)
+})
+
+describe("the house's liquidity on a market it is priced on", () => {
+  it('records the LP shares it is issued, and the first provider grant before it', async () => {
+    jest.mocked(getSharesForAdd).mockResolvedValueOnce({
+      shares: 42.5,
+      grant: { userId: 'first', shares: 900 },
+    })
+    await run(
+      {
+        mechanism: 'cpmm-1',
+        outcomeType: 'BINARY',
+        pool: { YES: 100, NO: 100 },
+        p: 0.5,
+      },
+      []
+    )
+    const rows = insertedProvisions()
+    expect(rows).toHaveLength(2)
+    expect(rows[0]).toMatchObject({ userId: 'first', amount: 0, shares: 900 })
+    expect(rows[1]).toMatchObject({
+      userId: DEV_HOUSE_LIQUIDITY_PROVIDER_ID,
+      amount: 60,
+      shares: 42.5,
+    })
+    // Priced after the add's own increment, which it names.
+    expect(getSharesForAdd).toHaveBeenCalledWith(expect.anything(), 'M', 60, 60)
+  })
 })
 
 describe("the house's liquidity for a boost", () => {

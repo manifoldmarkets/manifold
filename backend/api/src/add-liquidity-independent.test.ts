@@ -18,6 +18,10 @@ jest.mock('shared/transact-with-retries', () => ({
 jest.mock('shared/txn/run-txn', () => ({ runTxnInBetQueue: jest.fn() }))
 jest.mock('shared/supabase/contracts', () => ({ updateContract: jest.fn() }))
 jest.mock('shared/supabase/liquidity', () => ({ insertLiquidity: jest.fn() }))
+// The LP shares an add is issued (tested in common and backend/shared).
+jest.mock('shared/helpers/liquidity-shares', () => ({
+  getSharesForAdd: jest.fn(async () => undefined),
+}))
 jest.mock('shared/websockets/helpers', () => ({
   broadcastNewAnswer: jest.fn(),
   broadcastUpdatedAnswers: jest.fn(),

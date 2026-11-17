@@ -31,7 +31,9 @@ import {
 import { updateAnswers } from 'shared/supabase/answers'
 import {
   getCpmmLiquidityPoolWeights,
+  getCpmmPoolValue,
   getCpmmProbability,
+  getNewLiquidityShares,
 } from 'common/calculate-cpmm'
 
 jest.mock('api/helpers/endpoint', () => ({
@@ -436,27 +438,35 @@ it('refuses, writing nothing, when pending liquidity is negative by more than ro
   expect(payments).toHaveLength(0)
 })
 
-it('refuses, writing nothing, a withdrawal so close to everything the providers put in that rounding would move their shares', async () => {
-  // About 41% / 59% of Ṁ6,201 between two providers, and pools worth far
-  // more after trading: withdrawing all but a hair of it would leave each
-  // remainder a rounding error, and resolution would split the pools by
-  // those.
+it('lets all but a hair of the providers money out, leaving every share where it was', async () => {
+  // About 41% / 59% of Ṁ6,201 between two providers. Withdrawn as their
+  // remainders, all but a hair of it left each a rounding error, and
+  // resolution split the pools by those; its rows now carry shares: 0, so
+  // the shares stay as they were whatever comes out.
   contract.pool = { YES: 20000, NO: 20000 }
   contract.subsidyPool = 0
   liquidities = [lp('alice', 2560.4, 'a'), lp('bob', 3640.6, 'b')]
-  await expect(invoke(6200.999999999998)).rejects.toMatchObject({ code: 403 })
-  await expect(invoke(6200.999999999998)).rejects.toThrow(
-    /keep each one's share exact/
+  const before = getCpmmLiquidityPoolWeights(liquidities)
+  await invoke(6200.999999999998)
+  expect(inserted.every((row) => row.shares === 0)).toBe(true)
+  expect(getCpmmLiquidityPoolWeights(liquidities)).toEqual(before)
+})
+
+it('refuses, writing nothing, to pay a provider back more than they put in', async () => {
+  // Pools worth far more than the Ṁ6,201 put in: the providers' shares are
+  // worth more than that, but a cancellation refunds each one's net, so no
+  // withdrawal may take a net below 0.
+  contract.pool = { YES: 20000, NO: 20000 }
+  contract.subsidyPool = 0
+  liquidities = [lp('alice', 2560.4, 'a'), lp('bob', 3640.6, 'b')]
+  const refusal = invoke(6201.01)
+  await expect(refusal).rejects.toMatchObject({ code: 403 })
+  await expect(refusal).rejects.toThrow(
+    /more than they have put into this market: at most \D*6200\.99 can be withdrawn/
   )
   expect(payments).toHaveLength(0)
   expect(updateContract).not.toHaveBeenCalled()
-  // Leaving Ṁ2 keeps the shares exact.
-  await invoke(6199)
-  const remaining = (id: string) =>
-    liquidities.filter((l) => l.userId === id).reduce((t, l) => t + l.amount, 0)
-  expect(
-    remaining('alice') / (remaining('alice') + remaining('bob'))
-  ).toBeCloseTo(2560.4 / 6201, 9)
+  await invoke(6200.99)
 })
 
 it('lets all but a hair out of providers whose rows come to the same, leaving them the same shares whatever order the rows are read in', async () => {
@@ -525,19 +535,40 @@ it("keeps every payout beside a provider whose rows nearly cancel, in any order 
 })
 
 it('lets fresh funding out after a withdrawal of nearly everything', async () => {
-  // Alice and Bob put in 1,000 each and 1,999.60 comes out; then Bob adds
-  // 1,000, which the old rule on each provider's lifetime rows held in (the
-  // first reviewer's).
-  contract.pool = { YES: 5000, NO: 5000 }
-  contract.subsidyPool = 2000
+  // Alice and Bob put in 1,000 each, worth what they put in, and 1,899.60
+  // comes out; then Bob adds 1,000, which the old rule on each provider's
+  // lifetime rows held in (the first reviewer's). The add is issued shares
+  // at what the pools are worth then, as the add endpoint does.
+  contract.pool = { YES: 100, NO: 100 }
+  contract.subsidyPool = 1900
   contract.totalLiquidity = 2000
   liquidities = [lp('alice', 1000, 'a'), lp('bob', 1000, 'b')]
-  await invoke(1999.6)
-  liquidities.push(lp('bob', 1000, 'b2'))
+  await invoke(1899.6)
+  const value = getCpmmPoolValue(
+    contract.pool,
+    contract.p,
+    contract.subsidyPool
+  )
+  liquidities.push({
+    ...lp('bob', 1000, 'b2'),
+    shares: getNewLiquidityShares(liquidities, 1000, value),
+  })
   contract.subsidyPool += 1000
   await invoke(1)
   await invoke(999)
   expect(contract.subsidyPool).toBeCloseTo(0.4, 9)
+  // Bob holds 95% of the shares after his add, so he got 95% of the 1,000
+  // back; Alice's share is worth the 50 she left in.
+  const bobBack = payments
+    .slice(-4)
+    .filter((p) => p.toId === 'bob')
+    .reduce((t, p) => t + p.amount, 0)
+  const bobShares = liquidities
+    .filter((l) => l.userId === 'bob')
+    .reduce((t, l) => t + (l.shares ?? l.amount), 0)
+  const allShares = liquidities.reduce((t, l) => t + (l.shares ?? l.amount), 0)
+  expect(bobBack).toBeCloseTo((1000 * bobShares) / allShares, 6)
+  expect(bobBack).toBeGreaterThan(950)
 })
 
 it('lets a market withdraw beside a provider whose old rows left them a little', async () => {
@@ -565,6 +596,7 @@ it('refuses, writing nothing, where a provider holds so large a position that th
   expect(jest.mocked(transaction.one).mock.calls[0][1]).toEqual([
     'market',
     expect.arrayContaining(['alice', 'bob', 'carol']),
+    expect.any(Number),
   ])
   // A position of a million shares is far inside it.
   largestPosition = 1e6

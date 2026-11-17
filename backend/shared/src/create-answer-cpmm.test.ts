@@ -59,6 +59,10 @@ jest.mock('api/helpers/bets', () => ({
 }))
 jest.mock('shared/supabase/contracts', () => ({ updateContract: jest.fn() }))
 jest.mock('shared/supabase/liquidity', () => ({ insertLiquidity: jest.fn() }))
+// The LP shares the answer's liquidity is issued (tested in common).
+jest.mock('shared/helpers/liquidity-shares', () => ({
+  getSharesForAdd: jest.fn(async () => undefined),
+}))
 jest.mock('shared/supabase/users', () => ({
   incrementBalance: jest.fn(),
   broadcastUserUpdates: jest.fn(),

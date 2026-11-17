@@ -14,6 +14,11 @@ export type LiquidityProvision = {
   // made before this was recorded don't have it.
   answerIds?: string[]
   amount: number // Ṁ quantity
+  // LP shares this row adds to its provider's holding: what the liquidity
+  // was worth in shares of the pools when it went in, at market prices
+  // (getNewLiquidityShares). 0 on a withdrawal, which pays out shares
+  // without taking any. Rows without it count their amount.
+  shares?: number
   // On a withdrawal's return of this provider's share: who withdrew it
   withdrawnBy?: string
 

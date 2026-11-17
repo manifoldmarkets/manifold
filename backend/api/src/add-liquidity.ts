@@ -8,6 +8,7 @@ import { SupabaseTransaction } from 'shared/supabase/init'
 import { getContract, getUser } from 'shared/utils'
 import { onCreateLiquidityProvision } from './on-update-liquidity-provision'
 import { insertLiquidity } from 'shared/supabase/liquidity'
+import { getSharesForAdd } from 'shared/helpers/liquidity-shares'
 import { convertLiquidity } from 'common/supabase/liquidity'
 import {
   convertsToCpmmMulti2,
@@ -212,13 +213,30 @@ export const addContractLiquidity = async (
       await refuseIfResolved()
     }
 
-    const newLiquidityProvision = getNewLiquidityProvision(
-      userId,
+    // LP shares at what the pools were worth just before this, under the
+    // market's lock taken above (getSharesForAdd), and the first provider's
+    // grant where nobody held any.
+    const priced = await getSharesForAdd(
+      tx,
+      contractId,
       subsidyAmount,
-      contract,
-      answerId,
-      answerIds
+      subsidyAmount
     )
+    if (priced?.grant)
+      await insertLiquidity(tx, {
+        ...getNewLiquidityProvision(priced.grant.userId, 0, contract),
+        shares: priced.grant.shares,
+      })
+    const newLiquidityProvision = {
+      ...getNewLiquidityProvision(
+        userId,
+        subsidyAmount,
+        contract,
+        answerId,
+        answerIds
+      ),
+      ...(priced ? { shares: priced.shares } : {}),
+    }
 
     const liquidityRow = await insertLiquidity(tx, newLiquidityProvision)
     const liquidity = convertLiquidity(liquidityRow)

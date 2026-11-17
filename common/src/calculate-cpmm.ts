@@ -1905,43 +1905,143 @@ export function removeCpmmMulti2SumToOneLiquidity(
   return { newPoolsByAnswer }
 }
 
-// What each provider has put in, net of what they've taken out, added up as
-// the decimals the rows are kept as, exactly (exactDecimalSum, what Postgres
-// gives adding them up): the order the rows are read in can't change it, a
-// withdrawal works out every share as the resolution after it will, rows
-// that come to nothing as decimals (ten 0.1s and a -1) come to exactly 0
-// however they'd round as doubles, and rows that come to 1e-13 come to
-// that. We don't claw back from users that took more liquidity than they
-// gave; instead we count their contribution as 0 and split the rest.
-const getNetLiquidityByUser = (liquidities: LiquidityProvision[]) =>
+// Every provider holds LP shares in a market's pools. Liquidity that goes in
+// is issued shares at what the pools and pending liquidity are worth at
+// market prices then (getCpmmPoolValue, getCpmmMultiSumToOnePoolValue,
+// getNewLiquidityShares): a newcomer buys in at the price a share has at
+// that moment. So a later provider neither takes part of what earlier ones
+// gained from traders, nor pays for what they lost: added and withdrawn at
+// once, liquidity comes back whole. Resolution pays the pools out by shares.
+// A withdrawal pays every provider their share of the amount and leaves the
+// shares as they are (its rows carry shares: 0), so nobody's share of what
+// is left moves. Rows from before shares were kept count their amount: an
+// add at par, a withdrawal taking its share off, as they were paid then.
+//
+// Shares are added up as the decimals the rows are kept as, exactly
+// (exactDecimalSum, what Postgres gives adding them up), so the order the
+// rows are read in can't change them, and a withdrawal works out every
+// share as the resolution after it will. A provider whose shares come to 0
+// or less holds none: we don't claw back from users that took out more than
+// they had.
+const getSharesByUser = (liquidities: LiquidityProvision[]) =>
   mapValues(groupBy(liquidities, 'userId'), (rows) =>
-    Math.max(0, exactDecimalSum(rows.map((l) => l.amount)))
+    Math.max(0, exactDecimalSum(rows.map((l) => l.shares ?? l.amount)))
   )
 
 export function getCpmmLiquidityPoolWeights(liquidities: LiquidityProvision[]) {
   if (liquidities.length === 0) return {} // this should never happen
 
-  const userAmounts = getNetLiquidityByUser(liquidities)
-  const totalAmount = sumExactlyIfPossible(Object.values(userAmounts))
-  // ... unless they are all net liquidity leeches, in which case remaining
-  // liquidity goes to the first liquidizer (presumably the creator): the
-  // earliest row, then the smallest id, whatever order they come in.
-  if (totalAmount === 0) {
+  const userShares = getSharesByUser(liquidities)
+  const totalShares = sumExactlyIfPossible(Object.values(userShares))
+  // ... unless nobody holds any, in which case remaining liquidity goes to
+  // the first liquidizer (presumably the creator): the earliest row, then
+  // the smallest id, whatever order they come in.
+  if (totalShares === 0) {
     const firstUser = sortBy(liquidities, ['createdTime', 'id'])[0].userId
     return { [firstUser]: 1 }
   }
-  const weights = mapValues(userAmounts, (amount) => amount / totalAmount)
+  const weights = mapValues(userShares, (shares) => shares / totalShares)
   return omitBy(weights, (w) => w === 0)
 }
 
-// Withdrawn liquidity goes back to every provider in proportion to their share
-// of the pool. Each provider's net contribution then shrinks by the same
-// fraction, so nobody's share of what's left changes: what each is paid at
-// resolution, plus what they got back now, is what they'd have been paid
-// without the withdrawal, whichever way the market resolves. Withdrawing the
-// providers' whole net contribution would leave every share at 0 (and the
-// fallback above would give the rest to the first provider), so the amount
-// must stay below getLiquidityProvidersNetTotal.
+// The shares outstanding.
+export function getLiquiditySharesTotal(liquidities: LiquidityProvision[]) {
+  return sumExactlyIfPossible(Object.values(getSharesByUser(liquidities)))
+}
+
+// What each provider has put in, net of what they've taken out, in mana:
+// what a cancellation refunds them (getFixedCancelPayouts). Exact, as the
+// decimals the rows are kept as, and not floored at 0.
+export const getLiquidityNetByUser = (liquidities: LiquidityProvision[]) =>
+  mapValues(groupBy(liquidities, 'userId'), (rows) =>
+    exactDecimalSum(rows.map((l) => l.amount))
+  )
+
+export function getLiquidityProvidersNetTotal(
+  liquidities: LiquidityProvision[]
+) {
+  return sumExactlyIfPossible(
+    Object.values(getLiquidityNetByUser(liquidities)).map((net) =>
+      Math.max(0, net)
+    )
+  )
+}
+
+// What a binary market's pool and pending liquidity are worth at its price:
+// the pool pays its YES shares if it resolves YES and its NO shares if NO,
+// and pending liquidity is paid either way.
+export function getCpmmPoolValue(
+  pool: { [outcome: string]: number },
+  p: number,
+  pending: number
+) {
+  const prob = getCpmmProbability(pool, p)
+  return exactSum([prob * pool.YES, (1 - prob) * pool.NO, pending])
+}
+
+// What a multiple choice market's pools and pending liquidity are worth at
+// its prices, where the answers sum to one: answer j winning pays
+// Y_j + Σ_{i≠j} N_i, so Σ_j q_j·(Y_j − N_j) + ΣN, with the answers'
+// probabilities q_j scaled to sum to exactly 1. Pending liquidity, the
+// market's and every answer's, is paid whichever answer wins.
+export function getCpmmMultiSumToOnePoolValue(
+  poolsByAnswer: MultiPools,
+  pending: number
+) {
+  const answers = Object.values(poolsByAnswer)
+  const probs = answers.map(({ pool, p }) => getCpmmProbability(pool, p))
+  const totalProb = exactSum(probs)
+  return exactSum([
+    ...answers.flatMap(({ pool }, i) => [
+      (probs[i] / totalProb) * pool.YES,
+      -(probs[i] / totalProb) * pool.NO,
+      pool.NO,
+    ]),
+    pending,
+  ])
+}
+
+// The shares an add of `amount` is issued, into pools and pending liquidity
+// worth `poolValue` just before it: amount × (shares out / poolValue), the
+// price a share has then. Where nobody holds shares yet (a new market), at
+// par.
+export function getNewLiquidityShares(
+  liquidities: LiquidityProvision[],
+  amount: number,
+  poolValue: number
+) {
+  const totalShares = getLiquiditySharesTotal(liquidities)
+  if (totalShares > 0 && poolValue > 0)
+    return (amount * totalShares) / poolValue
+  return amount
+}
+
+// Where nobody holds shares but the pools are worth something (every
+// provider has taken out at least what they had), resolution pays them to
+// the first provider (getCpmmLiquidityPoolWeights). Liquidity added then
+// would hold every share and take all of it, so the first provider is first
+// granted shares worth the pools, at par: a row with amount 0. None is due
+// where someone holds shares, or there are no rows or no value.
+export function getLiquiditySharesGrant(
+  liquidities: LiquidityProvision[],
+  poolValue: number
+) {
+  if (liquidities.length === 0 || !(poolValue > 0)) return undefined
+  if (getLiquiditySharesTotal(liquidities) > 0) return undefined
+  const userId = sortBy(liquidities, ['createdTime', 'id'])[0].userId
+  const held = exactDecimalSum(
+    liquidities
+      .filter((l) => l.userId === userId)
+      .map((l) => l.shares ?? l.amount)
+  )
+  return { userId, shares: poolValue - held }
+}
+
+// Withdrawn liquidity goes back to every provider in proportion to their
+// shares, and leaves the shares as they are, so nobody's share of what's
+// left changes: what each is paid at resolution, plus what they got back
+// now, is what they'd have been paid without the withdrawal, whichever way
+// the market resolves.
 export function getLiquidityWithdrawalShares(
   liquidities: LiquidityProvision[],
   amount: number
@@ -1950,17 +2050,49 @@ export function getLiquidityWithdrawalShares(
   return mapValues(weights, (weight) => weight * amount)
 }
 
-export function getLiquidityProvidersNetTotal(
+// Whether a withdrawal of `amount` leaves every provider's net in mana at 0
+// or more: a cancellation refunds each provider their net, so one that had
+// gone below 0 would have to be clawed back. A provider in profit can be
+// paid more of the pools than they put in (their shares are worth more), so
+// this can bind before the pools do. Exact, as decimals.
+export function withdrawalKeepsProviderNets(
+  liquidities: LiquidityProvision[],
+  amount: number
+) {
+  const rowsByUser = groupBy(liquidities, 'userId')
+  return Object.entries(
+    getLiquidityWithdrawalShares(liquidities, amount)
+  ).every(
+    ([userId, share]) =>
+      exactDecimalSum([
+        ...(rowsByUser[userId] ?? []).map((l) => l.amount),
+        -share,
+      ]) >= 0
+  )
+}
+
+// The most withdrawalKeepsProviderNets allows, a hair inside, and checked:
+// each provider with weight w and net n takes w·A, so A ≤ n / w for every
+// one of them.
+export function getLiquidityWithdrawalNetCap(
   liquidities: LiquidityProvision[]
 ) {
-  return sumExactlyIfPossible(Object.values(getNetLiquidityByUser(liquidities)))
+  const nets = getLiquidityNetByUser(liquidities)
+  let cap = Infinity
+  for (const [userId, w] of Object.entries(
+    getCpmmLiquidityPoolWeights(liquidities)
+  ))
+    cap = Math.min(cap, Math.max(0, nets[userId] ?? 0) / w)
+  if (!(Number.isFinite(cap) && cap > 0)) return 0
+  const candidate = cap * (1 - 1e-12)
+  return withdrawalKeepsProviderNets(liquidities, candidate) ? candidate : 0
 }
 
 // How far a withdrawal of `amount` moves any provider's share of the pools:
 // the shares worked out from the rows with and without the ones it writes
-// (each provider's share of the amount, taken off them), as resolution will
-// work them out once it has. Every provider is compared, those whose net is
-// 0 too.
+// (each provider's share of the amount, taken off their net with shares: 0),
+// as resolution will work them out once it has. With shares kept apart from
+// amounts this is 0; it is checked anyway.
 export function getLiquidityWithdrawalShareShift(
   liquidities: LiquidityProvision[],
   amount: number
@@ -1973,6 +2105,7 @@ export function getLiquidityWithdrawalShareShift(
         userId,
         contractId: liquidities[0]?.contractId ?? '',
         amount: -share,
+        shares: 0,
         createdTime: Infinity,
       } as LiquidityProvision)
   )
@@ -1987,31 +2120,28 @@ export function getLiquidityWithdrawalShareShift(
   return shift
 }
 
-// Whether a withdrawal of `amount` keeps every provider's share of the pools,
-// so that what each ends with in every outcome (their share of the amount
-// now, plus what resolution or a cancellation credits them) stays within
-// LIQUIDITY_WITHDRAWAL_MAX_ERROR of what they'd have been credited without
-// it. `maxPayout` is the most the pools and pending liquidity pay the
-// providers in any outcome. `settlementScale` bounds any amount resolution
-// or a cancellation can credit a provider, or add up on the way: maxPayout,
-// plus the providers' net total (a cancellation refunds each one's rows),
-// plus the largest of their own trading positions and loans on the market,
-// which resolution adds to their liquidity payout in one sum.
+// Whether a withdrawal of `amount` keeps what every provider ends with in
+// every outcome (their share of the amount now, plus what resolution or a
+// cancellation credits them) within LIQUIDITY_WITHDRAWAL_MAX_ERROR of what
+// they'd have been credited without it. `maxPayout` is the most the pools
+// and pending liquidity pay the providers in any outcome. `settlementScale`
+// bounds any amount resolution or a cancellation can credit a provider, or
+// add up on the way: maxPayout, plus the providers' net total (a
+// cancellation refunds each one's net), plus the largest of their own
+// trading positions, sales and loans on the market, which settlement adds
+// to their liquidity payout in one sum.
 //
 // In outcome j, with the pools and pending paying T_j before and T_j - A
 // (to within POOL_REMOVAL_ERROR) after, provider i ends with their share s_i
-// of A now plus w'_i·(T_j - A), against w_i·T_j: off by (w'_i - w_i)·(T_j -
-// A), the pools' error times w'_i, and rounding: of s_i = w_i·A, of the
-// pending liquidity as stored, of the two liquidity payouts (resolution adds
-// up T_j exactly, getMultiLiquidityPoolPayouts) and of each provider's two
-// credits as merged (exactly, checkAndMergePayouts), each an ulp or so of
-// settlementScale. Proportional shares leave every w'_i = w_i but for
-// rounding: of each provider's share, and of what is left them, which the
-// subtraction scales up by the fraction of the net total withdrawn, so
-// withdrawing all but a sliver can move a share a long way. So: the largest
-// move times maxPayout within SHARE_MOVE_ERROR, and 16 ulps of
-// settlementScale within PAYOUT_ROUNDING_ERROR (which refuses markets whose
-// providers could be credited around 1.4e10 and up).
+// of A now plus w_i·(T_j - A), against w_i·T_j: off by the pools' error
+// times w_i, and rounding: of s_i = w_i·A, of the pending liquidity as
+// stored, of the two liquidity payouts (resolution adds up T_j exactly,
+// getMultiLiquidityPoolPayouts) and of each provider's two credits as
+// merged (exactly, checkAndMergePayouts), each an ulp or so of
+// settlementScale. So: no share moves (getLiquidityWithdrawalShareShift; the
+// SHARE_MOVE_ERROR half of the budget is spare), and 16 ulps of
+// settlementScale within PAYOUT_ROUNDING_ERROR, which refuses markets whose
+// providers could be credited around 1.4e10 and up.
 export function withdrawalKeepsProviderShares(
   liquidities: LiquidityProvision[],
   amount: number,
@@ -2026,41 +2156,6 @@ export function withdrawalKeepsProviderShares(
     getLiquidityWithdrawalShareShift(liquidities, amount) * maxPayout <=
       SHARE_MOVE_ERROR
   )
-}
-
-// An amount withdrawalKeepsProviderShares accepts that is as near the
-// providers' net total as it allows, for naming the most that can be
-// withdrawn. Leaving the fraction f of the net total, what's left of each
-// provider's net is off by at most about H = 5u/f + u of itself, u = 2^-53
-// (their share's rounding, as a double and as the decimal it is kept as,
-// and their net's, which the subtraction scales up by 1/f, and the
-// remainder's own), so a share w moves by at most about
-// 2·w·(1 − w)·H + 4u·w: the other providers' remainders are off too, and
-// the shares' own rounding. This keeps 4 times inside that, and checks
-// what it names.
-export function getLiquidityWithdrawalCap(
-  liquidities: LiquidityProvision[],
-  maxPayout: number,
-  settlementScale = maxPayout
-) {
-  const total = getLiquidityProvidersNetTotal(liquidities)
-  if (!(Number.isFinite(total) && total > 0 && maxPayout >= 0)) return 0
-  const weights = Object.values(getCpmmLiquidityPoolWeights(liquidities))
-  const most = Math.max(0, ...weights)
-  const spread = Math.max(0, ...weights.map((w) => w * (1 - w)))
-  const u = Number.EPSILON / 2
-  // 2·spread·(5u/f + u) + 4u·most ≤ SHARE_MOVE_ERROR / (4 × maxPayout)
-  const room =
-    SHARE_MOVE_ERROR / (4 * maxPayout) - 2 * u * spread - 4 * u * most
-  if (!(room > 0)) return 0
-  const kept = Math.max((10 * u * spread) / room, 1e-12)
-  if (!(kept < 1)) return 0
-  const cap = total * (1 - kept)
-  return cap > 0 &&
-    cap < total &&
-    withdrawalKeepsProviderShares(liquidities, cap, maxPayout, settlementScale)
-    ? cap
-    : 0
 }
 
 const getK = (pool: { [outcome: string]: number }) => {

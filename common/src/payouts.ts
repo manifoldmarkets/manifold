@@ -12,7 +12,7 @@ import {
 import { ContractMetric } from './contract-metric'
 import { LiquidityProvision } from './liquidity-provision'
 import {
-  getFixedCancelPayouts,
+  getMarketCancelPayouts,
   getIndependentMultiCancelPayouts,
   getIndependentMultiMktPayouts,
   getIndependentMultiYesNoPayouts,
@@ -100,7 +100,7 @@ export const getPayouts = (
   }
   if (isMultiCpmm(contract)) {
     if (outcome === 'CANCEL') {
-      return getFixedCancelPayouts(contractMetrics, liquidities)
+      return getMarketCancelPayouts(contractMetrics, liquidities)
     }
     if (!resolutions) {
       throw new Error('getPayouts: resolutions required for cpmm-multi-1')
@@ -142,7 +142,7 @@ export const getFixedPayouts = (
       )
     default:
     case 'CANCEL':
-      return getFixedCancelPayouts(contractMetrics, liquidities)
+      return getMarketCancelPayouts(contractMetrics, liquidities)
   }
 }
 

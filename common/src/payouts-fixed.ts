@@ -1,11 +1,11 @@
-import { sumBy } from 'lodash'
+import { groupBy, sumBy } from 'lodash'
 import { Answer } from './answer'
 import { getCpmmLiquidityPoolWeights } from './calculate-cpmm'
 import { CPMMContract } from './contract'
 import { ContractMetric } from './contract-metric'
 import { LiquidityProvision } from './liquidity-provision'
 import { PayoutInfo } from './payouts'
-import { sumExactlyIfPossible } from './util/math'
+import { exactDecimalSum, sumExactlyIfPossible } from './util/math'
 
 export const getFixedCancelPayouts = (
   contractMetrics: ContractMetric[],
@@ -30,6 +30,26 @@ export const getFixedCancelPayouts = (
     traderPayouts,
     liquidityPayouts,
   }
+}
+
+// Cancelling a whole binary market, or a multiple choice market whose
+// answers sum to one: each provider is refunded their net, added up as the
+// decimals their rows are kept as (exactDecimalSum), which is what a
+// withdrawal keeps at 0 or more (withdrawalKeepsProviderNets). Their rows'
+// doubles can add up to something else entirely (1e30 -
+// 9.999999999999999e29 - 1e14 + 1000).
+export const getMarketCancelPayouts = (
+  contractMetrics: ContractMetric[],
+  liquidities: LiquidityProvision[]
+): PayoutInfo => {
+  const { traderPayouts } = getFixedCancelPayouts(contractMetrics, [])
+  const liquidityPayouts = Object.entries(
+    groupBy(liquidities, (l) => l.userId)
+  ).map(([userId, rows]) => ({
+    userId,
+    payout: exactDecimalSum(rows.map((l) => l.amount)),
+  }))
+  return { traderPayouts, liquidityPayouts }
 }
 
 // The mana an answer of an independent multiple choice market holds for its

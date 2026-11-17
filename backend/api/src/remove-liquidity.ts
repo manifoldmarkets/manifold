@@ -4,12 +4,14 @@ import {
   getCpmmMulti2SumToOneRemovalLimit,
   getCpmmProbability,
   getLiquidityProvidersNetTotal,
-  getLiquidityWithdrawalCap,
+  getLiquidityWithdrawalNetCap,
   getLiquidityWithdrawalShares,
   removeCpmmLiquidity,
   removeCpmmMulti2SumToOneLiquidity,
+  withdrawalKeepsProviderNets,
   withdrawalKeepsProviderShares,
 } from 'common/calculate-cpmm'
+import { LOAN_DAILY_INTEREST_RATE } from 'common/loans'
 import { Answer, answerP } from 'common/answer'
 import {
   Contract,
@@ -133,8 +135,8 @@ export const removeContractLiquidity = async (
         throw new APIError(403, 'You are not the creator of this market')
     }
 
-    // A withdrawal goes back to every provider in proportion to their share
-    // of the pool, not all to the withdrawer, who could otherwise take out
+    // A withdrawal goes back to every provider in proportion to their LP
+    // shares, not all to the withdrawer, who could otherwise take out
     // liquidity other people added (getLiquidityWithdrawalShares). Read
     // under the market's lock, after which an add has to wait to write
     // the row it updates before its provision.
@@ -150,12 +152,14 @@ export const removeContractLiquidity = async (
         "You don't have any liquidity in this market to withdraw"
       )
     const netTotal = getLiquidityProvidersNetTotal(liquidities)
-    if (totalAmount >= netTotal)
+    // No provider may be paid back more than they have put in, net: a
+    // cancellation refunds each one their net (withdrawalKeepsProviderNets).
+    if (!withdrawalKeepsProviderNets(liquidities, totalAmount))
       throw new APIError(
         403,
-        `Liquidity providers have put ${formatMoneyWithDecimals(
-          netTotal
-        )} into this market, so less than that can be withdrawn`
+        `That would pay a provider back more than they have put into this market: at most ${formatMoneyWithDecimals(
+          Math.floor(getLiquidityWithdrawalNetCap(liquidities) * 100) / 100
+        )} can be withdrawn`
       )
     // Pending liquidity is kept as an exact decimal and read back as a
     // float, so taking all of what was read can leave a residue of a few
@@ -186,33 +190,41 @@ export const removeContractLiquidity = async (
         : contract.mechanism === 'cpmm-1'
         ? Math.max(contract.pool.YES, contract.pool.NO)
         : NaN) + pendingLiquidity
-    // The largest of the providers' own trading positions and loans on this
-    // market, which resolution adds to their liquidity payout in one sum:
-    // with the most the pools pay and what a cancellation refunds, it bounds
-    // every amount a provider can be credited (settlementScale). Read under
-    // the market's lock, so no bet moves them before this commits.
+    // The largest of the providers' own trading positions on this market,
+    // which settlement adds to their liquidity payout in one sum: shares,
+    // what they invested and sold (a cancellation pays the difference), and
+    // loans, margin loans twice for the interest settlement charges on them
+    // (0.03% a day, so twice covers about 9 years of it) plus the interest
+    // already accrued. With the most the pools pay and what a cancellation
+    // refunds, it bounds every amount a provider can be credited
+    // (settlementScale). Read under the market's lock, so no bet moves them
+    // before this commits.
     const largestPosition = await pgTrans.one(
       `select coalesce(max(scale), 0) as scale from (
-         select sum(
-           abs(coalesce(total_shares_yes, 0)) + abs(coalesce(total_shares_no, 0))
-           + abs(loan) + abs(margin_loan)
-           + abs(coalesce((data->>'totalAmountInvested')::numeric, 0))
-         ) as scale
-         from user_contract_metrics
-         where contract_id = $1 and user_id = any($2)
-         group by user_id
+         select m.user_id,
+           sum(
+             abs(coalesce(m.total_shares_yes, 0))
+             + abs(coalesce(m.total_shares_no, 0))
+             + abs(m.loan) + 2 * abs(m.margin_loan)
+             + abs(coalesce((m.data->>'totalAmountInvested')::numeric, 0))
+             + abs(coalesce((m.data->>'totalAmountSold')::numeric, 0))
+           ) + coalesce((
+             select sum(abs(l.loan_day_integral)) from user_contract_loans l
+             where l.contract_id = $1 and l.user_id = m.user_id
+           ), 0) * $3 as scale
+         from user_contract_metrics m
+         where m.contract_id = $1 and m.user_id = any($2)
+         group by m.user_id
        ) as positions`,
-      [contractId, Object.keys(shares)],
+      [contractId, Object.keys(shares), LOAN_DAILY_INTEREST_RATE],
       (r: { scale: string | number | null }) => Number(r.scale ?? 0)
     )
     const settlementScale = maxPayout + netTotal + largestPosition
-    // The negative rows have to leave every provider's share of what is left
-    // where it was, to within what rounding allows, as the resolution after
-    // this will work the shares out: what each provider ends with, in any
-    // outcome, moves by at most LIQUIDITY_WITHDRAWAL_MAX_ERROR
-    // (withdrawalKeepsProviderShares). Withdrawing all but a sliver of the
-    // providers' net contribution can move the shares further, and amounts
-    // too large for a double to hold that bound can't be withdrawn from.
+    // What each provider ends with, in any outcome, has to stay within
+    // LIQUIDITY_WITHDRAWAL_MAX_ERROR of what they'd have been paid without
+    // this (withdrawalKeepsProviderShares): the rows it writes leave every
+    // share where it is, and a market whose providers could be credited
+    // amounts too large for a double to hold that bound gives nothing back.
     if (
       !withdrawalKeepsProviderShares(
         liquidities,
@@ -223,9 +235,7 @@ export const removeContractLiquidity = async (
     )
       throw new APIError(
         403,
-        `That is too close to all ${formatMoneyWithDecimals(
-          netTotal
-        )} the providers have put into this market to keep each one's share exact: withdraw less`
+        "This market's payouts are too large to withdraw from exactly"
       )
 
     // Every provider's account has to be there to be paid. The credit
@@ -274,7 +284,7 @@ export const removeContractLiquidity = async (
         // checked, so that the amount named goes through.
         const fits = (amount: number) =>
           amount > 0 &&
-          amount < netTotal &&
+          withdrawalKeepsProviderNets(liquidities, amount) &&
           withdrawalKeepsProviderShares(
             liquidities,
             amount,
@@ -291,12 +301,7 @@ export const removeContractLiquidity = async (
             Math.min(
               pendingLiquidity +
                 getCpmmMulti2SumToOneRemovalLimit(poolsByAnswer),
-              getLiquidityWithdrawalCap(
-                liquidities,
-                maxPayout,
-                settlementScale
-              ),
-              netTotal
+              getLiquidityWithdrawalNetCap(liquidities)
             ) * 100
           ) / 100
         for (let i = 0; i < 3 && most > 0 && !fits(most); i++)
@@ -399,8 +404,10 @@ export const removeContractLiquidity = async (
         (updates) => userUpdates.push(...updates)
       )
 
+      // Paid out of their shares, which stay as they are.
       const newLiquidityProvision = {
         ...getNewLiquidityProvision(providerId, -1 * share, contract),
+        shares: 0,
         ...(providerId !== userId ? { withdrawnBy: userId } : {}),
       }
 
