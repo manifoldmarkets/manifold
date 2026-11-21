@@ -1,6 +1,6 @@
 import { getUnfilledBetsAndUserBalances } from 'api/helpers/bets'
 import { onCreateBets } from 'api/on-create-bet'
-import { executeNewBetResult } from 'api/place-bet'
+import { executeNewBetResult, getTakerBetsOfLegs } from 'api/place-bet'
 import {
   cpmmMultiTradeMissesSumToOne,
   poolsAfterResults,
@@ -162,7 +162,7 @@ const multiSellMain: APIHandler<'multi-sell'> = async (props, auth) => {
     const results = []
     log(`Calculated new bet information for ${user.username} - auth ${uid}.`)
     const betGroupId = crypto.randomBytes(12).toString('hex')
-    for (const newBetResult of betResults) {
+    for (const [i, newBetResult] of betResults.entries()) {
       const result = await executeNewBetResult(
         pgTrans,
         newBetResult,
@@ -177,7 +177,8 @@ const multiSellMain: APIHandler<'multi-sell'> = async (props, auth) => {
         deterministic,
         false,
         false,
-        true
+        true,
+        getTakerBetsOfLegs(betResults.slice(i + 1), uid)
       )
       results.push(result)
     }

@@ -24,9 +24,12 @@ export const redeemShares = async (
   contract: Contract,
   newBets: MarginalBet[],
   contractMetrics: ContractMetric[],
-  // Other bets of this trade that are not stored yet: when the makers are
-  // redeemed, the taker's bets; when the taker is, what was just redeemed for
-  // the makers. Only a numeric market's redemption reads them.
+  // Other bets of this request that are not stored yet. When the makers are
+  // redeemed, the taker's bets. When the taker is, what was just redeemed for
+  // the makers and what was just filled of their orders. For both, the
+  // taker's bets in the legs of the request still to be written (a multi-sell
+  // or multi-bet writes one answer's leg at a time). Only a numeric market's
+  // redemption reads them.
   otherPendingBets: MarginalBet[] = []
 ) => {
   const betsToInsert: Bet[] = []
@@ -69,13 +72,16 @@ export const redeemShares = async (
         (bets) => sumBy(bets, (b) => b.shares)
       )
       const allShares = Object.values(answersToSharesIn)
-      // The complete sets in the stored bets. The bets of the trade under way
-      // are not stored yet, and it may be selling out of those very sets, or
-      // have had them redeemed already for this trader as a maker. So no more
-      // sets are redeemed than the trader holds once this trade's own bets
-      // are counted: redeeming the stored number as well as writing a sale
-      // paid for the same shares twice and left a negative position. This can
-      // only lower the number, never raise it.
+      // The complete sets in the stored bets. The bets of the request under
+      // way are not all stored yet, and it may be selling out of those very
+      // sets, or have had them redeemed already for this trader as a maker.
+      // So no more sets are redeemed than the trader holds once the request's
+      // bets still to be written are counted: redeeming the stored number as
+      // well as writing a sale paid for the same shares twice and left a
+      // negative position. What this bounds is the position the request
+      // leaves, which is never below nothing. It is not a bound on what the
+      // same request had redeemed before: over the legs of a multi-bet more
+      // can be redeemed than was, all of it held.
       const setsInStoredBets = min(allShares) ?? 0
       const pendingBets = [...newBets, ...otherPendingBets].filter(
         (bet) => bet.userId === userId

@@ -1,13 +1,16 @@
 jest.mock('shared/websockets/helpers')
 jest.mock('api/on-create-bet', () => ({ onCreateBets: jest.fn() }))
 jest.mock('shared/supabase/init', () => {
-  const actual = jest.requireActual('shared/supabase/init')
+  const actual = jest.requireActual<typeof import('shared/supabase/init')>(
+    'shared/supabase/init'
+  )
   return { ...actual, createSupabaseDirectClient: jest.fn() }
 })
 
 import { PGlite } from '@electric-sql/pglite'
 import { multiSell } from 'api/multi-sell'
 import { placeBet } from 'api/place-bet'
+import { placeMultiBet } from 'api/place-multi-bet'
 import { sellShares } from 'api/sell-shares'
 import { getDefaultMetric } from 'common/calculate-metrics'
 import { noFees } from 'common/fees'
@@ -294,6 +297,55 @@ const seedPosition = async (userId: string, positions: Position[]) => {
   )
 }
 
+// A trader's resting order in an answer, with nothing of it filled yet.
+const seedOrder = async (
+  userId: string,
+  answerId: string,
+  outcome: 'YES' | 'NO',
+  limitProb: number,
+  orderAmount: number
+) => {
+  const id = `seed-${betId++}`
+  await rows(
+    `insert into contract_bets (bet_id, contract_id, user_id, data)
+     values ($1, $2, $3, $4)`,
+    [
+      id,
+      MARKET,
+      userId,
+      {
+        id,
+        userId,
+        contractId: MARKET,
+        answerId,
+        outcome,
+        shares: 0,
+        amount: 0,
+        orderAmount,
+        limitProb,
+        fills: [],
+        isFilled: false,
+        isCancelled: false,
+        isRedemption: false,
+        probBefore: limitProb,
+        probAfter: limitProb,
+        loanAmount: 0,
+        fees: noFees,
+        createdTime: Date.now(),
+      },
+    ]
+  )
+  return id
+}
+// What has been filled of an order, in shares.
+const filledOf = async (orderId: string) => {
+  const [order] = await rows<{ shares: number }>(
+    `select shares from contract_bets where bet_id = $1`,
+    [orderId]
+  )
+  return order.shares
+}
+
 type Held = {
   user_id: string
   answer_id: string
@@ -422,6 +474,9 @@ const buy = (answerId: string, amount: number) =>
     req
   )
 
+const buySeveral = (answerIds: string[], amount: number) =>
+  placeMultiBet({ contractId: MARKET, answerIds, amount }, auth(SELLER), req)
+
 const cents = (x: number) => Math.round(x * 100) / 100 + 0
 
 // What a trade did for the seller: mana paid to them, and the YES shares they
@@ -495,40 +550,26 @@ describe('a holder of ten complete sets on a numeric market', () => {
     expectSound(before, after)
   })
 
+  // A purchase of several buckets is written one bucket at a time, as a sale
+  // of several is. Nothing it buys comes out of the sets held.
+  it('buys two buckets at once and has the ten sets redeemed, as before', async () => {
+    const { before, after, outcome } = await trade(market, ([a0, a1]) =>
+      buySeveral([a0, a1], 10)
+    )
+    // 10 for the purchase, and 10 back for the sets.
+    expect(outcome.paid).toBe(0)
+    expect(outcome.yes.slice(2)).toEqual([0, 0])
+    expect(Math.min(...outcome.yes.slice(0, 2))).toBeGreaterThan(0)
+    expectSound(before, after)
+  })
+
   // The seller's own order rests just above the price; their purchase fills
   // it, so they are the taker and a maker of one trade. Before: the ten sets
   // were redeemed for each role, 20 paid for 10, and -10 in the other buckets.
   it('fills their own resting order and has the ten sets redeemed once', async () => {
     const ids = await seedMarket(market)
     await seedPosition(SELLER, TEN_SETS)
-    await rows(
-      `insert into contract_bets (bet_id, contract_id, user_id, data)
-       values ('seed-own-order', $1, $2, $3)`,
-      [
-        MARKET,
-        SELLER,
-        {
-          id: 'seed-own-order',
-          userId: SELLER,
-          contractId: MARKET,
-          answerId: ids[0],
-          outcome: 'NO',
-          shares: 0,
-          amount: 0,
-          orderAmount: 5,
-          limitProb: 0.402,
-          fills: [],
-          isFilled: false,
-          isCancelled: false,
-          isRedemption: false,
-          probBefore: 0.4,
-          probAfter: 0.4,
-          loanAmount: 0,
-          fees: noFees,
-          createdTime: Date.now(),
-        },
-      ]
-    )
+    await seedOrder(SELLER, ids[0], 'NO', 0.402, 5)
     const before = await snapshot()
 
     await buy(ids[0], 30)
@@ -542,6 +583,67 @@ describe('a holder of ten complete sets on a numeric market', () => {
       paid: -25,
       yes: [expect.any(Number), 0, 0, 0],
     })
+    expectSound(before, after)
+  })
+
+  // A multi-sell writes one bucket's sale at a time. Here the first sale
+  // fills the seller's own order, which puts f shares back in that bucket,
+  // and the second sale is still to be written. Before: the seller's sets
+  // were counted without it, f of them were redeemed, and the second bucket,
+  // then sold in full, was left at -f.
+  it('sells two buckets, the first sale filling their own order, with no bucket left below nothing', async () => {
+    const ids = await seedMarket(market)
+    await seedPosition(SELLER, TEN_SETS)
+    const order = await seedOrder(SELLER, ids[0], 'YES', 0.3995, 1)
+    const before = await snapshot()
+
+    await sell([ids[0], ids[1]])
+
+    const after = await snapshot()
+    const f = await filledOf(order)
+    expect(f).toBeGreaterThan(1)
+    expect(f).toBeLessThan(10)
+    // Both buckets sold in full, f bought back by the order, and no set
+    // redeemed: with one bucket at nothing the seller holds none.
+    expect(ids.map((id) => after.shares(SELLER, id, 'YES'))).toEqual([
+      f,
+      0,
+      10,
+      10,
+    ])
+    // What the seller was paid is the value of what they gave up: no mana
+    // was made, and no position is below nothing.
+    expectSound(before, after)
+  })
+
+  // The seller holds ten sets and ten more shares in three buckets. Buying
+  // one of those fills their own order in the first bucket, for ten shares:
+  // twenty sets held, and twenty redeemed, ten for the order's fill and ten
+  // for the purchase.
+  it('buys one bucket, filling their own order in another, and has every set they hold redeemed', async () => {
+    const ids = await seedMarket(market)
+    await seedPosition(SELLER, [
+      { YES: [10] },
+      { YES: [20] },
+      { YES: [20] },
+      { YES: [20] },
+    ])
+    // 3.99 at 0.399 a share: ten shares.
+    const order = await seedOrder(SELLER, ids[0], 'YES', 0.399, 3.99)
+    const before = await snapshot()
+
+    await buy(ids[1], 30)
+
+    const after = await snapshot()
+    expect(await filledOf(order)).toBeCloseTo(10, 9)
+    const outcome = outcomeOf(before, after, ids)
+    // Paid 30 for the purchase and 3.99 for the order's fill, less 20 for
+    // the sets.
+    expect(outcome).toMatchObject({
+      paid: -13.99,
+      yes: [0, expect.any(Number), 0, 0],
+    })
+    expect(outcome.yes[1]).toBeGreaterThan(20)
     expectSound(before, after)
   })
 })
@@ -602,6 +704,7 @@ describe('any one trade by a holder of YES shares on a numeric market', () => {
   it('leaves no position below zero and makes no mana', async () => {
     const rng = seeded(49)
     const done = { sellMany: 0, sellOne: 0, sellSome: 0, buy: 0 }
+    let ownOrdersFilled = 0
     for (const _ of range(40)) {
       await db.exec(`
         truncate users; truncate contracts; truncate answers;
@@ -624,6 +727,19 @@ describe('any one trade by a holder of YES shares on a numeric market', () => {
       )
       const withShares = ids.filter((_id, i) => held[i] > 0)
       const pick = <T>(items: T[]) => items[Math.floor(rng() * items.length)]
+      // One time in two, an order of their own rests just under a bucket's
+      // price, for a trade that lowers it to fill.
+      const bucket = Math.floor(rng() * ids.length)
+      const order =
+        rng() < 0.67
+          ? await seedOrder(
+              SELLER,
+              ids[bucket],
+              'YES',
+              PROBS[bucket] - 0.0001 - rng() * 0.0004,
+              1 + Math.floor(rng() * 5)
+            )
+          : undefined
       const before = await snapshot()
 
       const kind = withShares.length === 0 ? 3 : Math.floor(rng() * 4)
@@ -645,8 +761,10 @@ describe('any one trade by a holder of YES shares on a numeric market', () => {
       }
 
       expectSound(before, await snapshot())
+      if (order && (await filledOf(order)) > 0) ownOrdersFilled++
     }
-    // Every kind of trade was made.
+    // Every kind of trade was made, and some filled the seller's own order.
     expect(Math.min(...Object.values(done))).toBeGreaterThan(2)
+    expect(ownOrdersFilled).toBeGreaterThan(4)
   }, 120_000)
 })

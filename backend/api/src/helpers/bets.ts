@@ -470,8 +470,9 @@ export const updateMakers = async (
   contract: MarketContract,
   contractMetrics: ContractMetric[],
   pgTrans: SupabaseTransaction,
-  // The taker's bets in the same trade, which are not stored yet. A maker who
-  // is also the taker has both counted when their complete sets are redeemed.
+  // The taker's bets in the same request, which are not stored yet. A maker
+  // who is also the taker has both counted when their complete sets are
+  // redeemed.
   takerBets: MarginalBet[] = []
 ) => {
   const allFillsAsNewBets: MarginalBet[] = []
@@ -532,6 +533,7 @@ export const updateMakers = async (
       balanceUpdates: [],
       bulkUpdateLimitOrdersQuery: 'select 1 where false',
       updatedMakers: [],
+      fillsAsBets: [],
     }
   }
 
@@ -573,6 +575,9 @@ export const updateMakers = async (
     ),
     bulkUpdateLimitOrdersQuery,
     updatedMakers,
+    // What these fills added to each order, as bets: not what the orders had
+    // filled before, which is stored.
+    fillsAsBets: allFillsAsNewBets,
   }
 }
 
