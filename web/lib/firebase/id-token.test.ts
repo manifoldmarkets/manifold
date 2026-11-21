@@ -1,15 +1,15 @@
-// node:test suite for reading the signed-in user from the auth cookie on the server. From web/:
+// node:test suite for reading the signed-in user from the auth cookie on the server.
+// In CI it runs through id-token.test.cjs (root `yarn test:web-auth`). By itself, from web/:
 //   TS_NODE_COMPILER_OPTIONS='{"module":"commonjs","moduleResolution":"node"}' \
 //     node --no-experimental-strip-types -r ts-node/register/transpile-only \
 //     -r tsconfig-paths/register --test lib/firebase/id-token.test.ts
 
-import { afterEach, describe, it } from 'node:test'
+import { describe, it } from 'node:test'
 import * as assert from 'node:assert/strict'
 import { createHmac, generateKeyPairSync, KeyObject, sign } from 'crypto'
 
 import {
-  clearCachedPublicKeys,
-  getGooglePublicKeys,
+  createPublicKeyCache,
   getRefreshTokenFromCookie,
   getVerifiedCredentials,
   PublicKeySource,
@@ -17,8 +17,11 @@ import {
 } from './id-token'
 
 const PROJECT = 'test-project'
+// Every test runs on this clock, never the real one, so no fixture can pass
+// or fail merely because of the day the suite is run.
 const NOW = Date.UTC(2026, 10, 21)
 const NOW_SECS = NOW / 1000
+const atNow = () => NOW
 
 const newKey = () => {
   const { publicKey, privateKey } = generateKeyPairSync('rsa', {
@@ -57,7 +60,7 @@ const makeToken = (
 }
 
 const keys: PublicKeySource = async () => ({ 'key-1': google.pem })
-const verify = (token: unknown, getKeys = keys, now = NOW) =>
+const verify = (token: unknown, getKeys = keys, now = atNow) =>
   verifyIdToken(token, PROJECT, getKeys, now)
 
 describe('verifyIdToken', () => {
@@ -82,8 +85,7 @@ describe('verifyIdToken', () => {
 
   it('refuses a token whose signature was cut off or altered', async () => {
     const [header, payload, signature] = makeToken().split('.')
-    const flipped =
-      (signature[0] === 'A' ? 'B' : 'A') + signature.slice(1)
+    const flipped = (signature[0] === 'A' ? 'B' : 'A') + signature.slice(1)
     assert.equal(await verify(`${header}.${payload}.${flipped}`), null)
     assert.equal(
       await verify(`${header}.${payload}.${signature.slice(0, 20)}`),
@@ -149,10 +151,7 @@ describe('verifyIdToken', () => {
       await verify(makeToken({ ...goodClaims, exp: NOW_SECS - 1 })),
       null
     )
-    assert.equal(
-      await verify(makeToken({ ...goodClaims, exp: NOW_SECS })),
-      null
-    )
+    assert.equal(await verify(makeToken({ ...goodClaims, exp: NOW_SECS })), null)
     for (const exp of [undefined, null, String(NOW_SECS + 3600), 1e400]) {
       assert.equal(await verify(makeToken({ ...goodClaims, exp })), null)
     }
@@ -160,6 +159,31 @@ describe('verifyIdToken', () => {
       await verify(makeToken({ ...goodClaims, exp: NOW_SECS + 1 })),
       'user-1'
     )
+  })
+
+  it('refuses a token that runs out while the keys are being fetched', async () => {
+    let clock = NOW
+    const slowKeys: PublicKeySource = async () => {
+      clock += 20_000
+      return { 'key-1': google.pem }
+    }
+    const token = makeToken({ ...goodClaims, exp: NOW_SECS + 10 })
+    assert.equal(await verify(token, slowKeys, () => clock), null)
+    // The same token is fine when the keys come back in time.
+    assert.equal(await verify(token, keys, atNow), 'user-1')
+  })
+
+  it('refuses a token that is not valid yet, and accepts it once it is', async () => {
+    const token = makeToken({ ...goodClaims, nbf: NOW_SECS + 60 })
+    assert.equal(await verify(token), null)
+    assert.equal(await verify(token, keys, () => NOW + 60_000), 'user-1')
+    assert.equal(
+      await verify(makeToken({ ...goodClaims, nbf: NOW_SECS - 60 })),
+      'user-1'
+    )
+    for (const nbf of [null, String(NOW_SECS - 60), 1e400]) {
+      assert.equal(await verify(makeToken({ ...goodClaims, nbf })), null)
+    }
   })
 
   it('refuses a token without a proper subject', async () => {
@@ -282,26 +306,18 @@ describe('getVerifiedCredentials', () => {
     'refresh-of-user-1': 'user-1',
     'refresh-of-attacker': 'attacker',
   }
-  const exchanged: string[] = []
-  const exchange = async (refreshToken: string, apiKey: string) => {
-    exchanged.push(`${apiKey}:${refreshToken}`)
-    const uid = accounts[refreshToken]
-    return uid
-      ? makeToken({
-          ...goodClaims,
-          sub: uid,
-          user_id: uid,
-          iat: Math.floor(Date.now() / 1000),
-          exp: Math.floor(Date.now() / 1000) + 3600,
-        })
-      : null
+  const newGoogle = () => {
+    const exchanged: string[] = []
+    const exchange = async (refreshToken: string, apiKey: string) => {
+      exchanged.push(`${apiKey}:${refreshToken}`)
+      const uid = accounts[refreshToken]
+      return uid ? makeToken({ ...goodClaims, sub: uid, user_id: uid }) : null
+    }
+    return { exchanged, deps: { exchange, getPublicKeys: keys, now: atNow } }
   }
-  const deps = { exchange, getPublicKeys: keys }
-  afterEach(() => {
-    exchanged.length = 0
-  })
 
   it('returns the account the refresh token belongs to', async () => {
+    const { exchanged, deps } = newGoogle()
     const creds = await getVerifiedCredentials(
       cookieFor('user-1', 'refresh-of-user-1'),
       config,
@@ -315,7 +331,7 @@ describe('getVerifiedCredentials', () => {
     const creds = await getVerifiedCredentials(
       cookieFor('victim', 'refresh-of-attacker'),
       config,
-      deps
+      newGoogle().deps
     )
     assert.deepEqual(creds, { uid: 'attacker' })
   })
@@ -323,10 +339,11 @@ describe('getVerifiedCredentials', () => {
   it('signs nobody in from a cookie that only claims to hold a valid token', async () => {
     // The cookie that used to be believed: a uid, plus an "access token" and a
     // far-off expiry so that nothing was ever checked with Google.
+    const { exchanged, deps } = newGoogle()
     const creds = await getVerifiedCredentials(
       cookieFor('victim', 'made-up', {
         accessToken: 'made-up',
-        expirationTime: Date.now() + 365 * 24 * 3600 * 1000,
+        expirationTime: NOW + 365 * 24 * 3600 * 1000,
       }),
       config,
       deps
@@ -336,6 +353,7 @@ describe('getVerifiedCredentials', () => {
   })
 
   it('does not accept a token placed in the cookie in place of the exchange', async () => {
+    const { exchanged, deps } = newGoogle()
     const creds = await getVerifiedCredentials(
       JSON.stringify({
         uid: 'victim',
@@ -343,7 +361,7 @@ describe('getVerifiedCredentials', () => {
         isAnonymous: false,
         stsTokenManager: {
           accessToken: makeToken({ ...goodClaims, sub: 'victim' }),
-          expirationTime: Date.now() + 3600 * 1000,
+          expirationTime: NOW + 3600 * 1000,
         },
       }),
       config,
@@ -354,6 +372,7 @@ describe('getVerifiedCredentials', () => {
   })
 
   it('signs nobody in when there is no cookie or it is malformed', async () => {
+    const { exchanged, deps } = newGoogle()
     for (const cookie of [undefined, null, '', 'not json', '{}']) {
       assert.equal(await getVerifiedCredentials(cookie, config, deps), null)
     }
@@ -361,22 +380,22 @@ describe('getVerifiedCredentials', () => {
   })
 
   it('signs nobody in when the exchanged token does not verify', async () => {
-    const wrongProject = {
-      ...deps,
-      exchange: async () => makeToken({ ...goodClaims, aud: 'other-project' }),
-    }
-    const wrongKey = {
-      ...deps,
-      exchange: async () =>
-        makeToken(goodClaims, goodHeader, someoneElse.privateKey),
-    }
-    for (const broken of [wrongProject, wrongKey]) {
+    const cookie = cookieFor('user-1', 'refresh-of-user-1')
+    const { deps } = newGoogle()
+    const exchanging = (token: string) => ({ ...deps, exchange: async () => token })
+
+    // The control: the same set-up with a good token does sign in, so the
+    // refusals below are down to the one thing each of them changes.
+    assert.deepEqual(
+      await getVerifiedCredentials(cookie, config, exchanging(makeToken())),
+      { uid: 'user-1' }
+    )
+    const wrongProject = makeToken({ ...goodClaims, aud: 'other-project' })
+    const wrongKey = makeToken(goodClaims, goodHeader, someoneElse.privateKey)
+    const expired = makeToken({ ...goodClaims, exp: NOW_SECS - 1 })
+    for (const token of [wrongProject, wrongKey, expired]) {
       assert.equal(
-        await getVerifiedCredentials(
-          cookieFor('user-1', 'refresh-of-user-1'),
-          config,
-          broken
-        ),
+        await getVerifiedCredentials(cookie, config, exchanging(token)),
         null
       )
     }
@@ -386,6 +405,7 @@ describe('getVerifiedCredentials', () => {
     const originalError = console.error
     console.error = () => undefined
     try {
+      const { deps } = newGoogle()
       const offline = {
         ...deps,
         exchange: async () => {
@@ -414,91 +434,273 @@ describe('getVerifiedCredentials', () => {
   })
 })
 
-describe('getGooglePublicKeys', () => {
-  const realFetch = globalThis.fetch
-  const realNow = Date.now
-  let fetches = 0
-  let clock = NOW
-  let respond: () => Response
+describe('the signing key cache', () => {
+  const SECOND = 1000
+  const MINUTE = 60 * SECOND
+  const HOUR = 60 * MINUTE
 
-  const install = () => {
-    fetches = 0
-    clock = NOW
-    clearCachedPublicKeys()
-    Date.now = () => clock
-    globalThis.fetch = (async () => {
-      fetches++
-      return respond()
-    }) as typeof fetch
-  }
-  afterEach(() => {
-    globalThis.fetch = realFetch
-    Date.now = realNow
-    clearCachedPublicKeys()
-  })
-
-  const certs = (body: unknown, cacheControl = 'public, max-age=600') =>
+  const certs = (body: unknown, headers: Record<string, string> = {}) =>
     new Response(JSON.stringify(body), {
       status: 200,
-      headers: { 'cache-control': cacheControl },
+      headers: { 'cache-control': 'public, max-age=600', ...headers },
     })
+  const unavailable = () => new Response('unavailable', { status: 503 })
+  const KEY_1 = { 'key-1': google.pem }
+  const KEY_2 = { 'key-2': someoneElse.pem }
+
+  // A cache on a clock the test moves, fed by whatever `respond` is set to.
+  const newCache = () => {
+    const state = {
+      clock: NOW,
+      fetches: 0,
+      respond: (): Response | Promise<Response> => certs(KEY_1),
+    }
+    const getKeys = createPublicKeyCache({
+      now: () => state.clock,
+      fetchKeys: async () => {
+        state.fetches++
+        return state.respond()
+      },
+    })
+    return { state, getKeys }
+  }
+
+  // Failed fetches are logged; keep the test output clean.
+  const quietly = async (run: () => Promise<void>) => {
+    const originalError = console.error
+    console.error = () => undefined
+    try {
+      await run()
+    } finally {
+      console.error = originalError
+    }
+  }
 
   it('fetches once and reuses the keys until max-age runs out', async () => {
-    install()
-    respond = () => certs({ 'key-1': google.pem })
-    assert.deepEqual(await getGooglePublicKeys({ refresh: false }), {
-      'key-1': google.pem,
+    const { state, getKeys } = newCache()
+    assert.deepEqual(await getKeys({ refresh: false }), KEY_1)
+    state.clock += 599 * SECOND
+    await getKeys({ refresh: false })
+    assert.equal(state.fetches, 1)
+    state.clock += 2 * SECOND
+    await getKeys({ refresh: false })
+    assert.equal(state.fetches, 2)
+  })
+
+  it('takes off the time the response already spent in a cache (Age)', async () => {
+    const { state, getKeys } = newCache()
+    state.respond = () =>
+      certs(KEY_1, { 'cache-control': 'max-age=3600', age: '3000' })
+    await getKeys({ refresh: false })
+    state.clock += 599 * SECOND
+    await getKeys({ refresh: false })
+    assert.equal(state.fetches, 1)
+    state.clock += 2 * SECOND
+    await getKeys({ refresh: false })
+    assert.equal(state.fetches, 2)
+  })
+
+  it('keeps a copy for at least a minute even if the response is already old', async () => {
+    const { state, getKeys } = newCache()
+    state.respond = () =>
+      certs(KEY_1, { 'cache-control': 'max-age=600', age: '5000' })
+    await getKeys({ refresh: false })
+    state.clock += 59 * SECOND
+    await getKeys({ refresh: false })
+    assert.equal(state.fetches, 1)
+  })
+
+  it('shares one fetch between requests that arrive together', async () => {
+    const { state, getKeys } = newCache()
+    let release: (response: Response) => void = () => undefined
+    state.respond = () => new Promise<Response>((resolve) => (release = resolve))
+    const waiting = [1, 2, 3, 4, 5].map(() => getKeys({ refresh: false }))
+    const forced = getKeys({ refresh: true })
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    assert.equal(state.fetches, 1)
+    release(certs(KEY_1))
+    for (const result of await Promise.all([...waiting, forced])) {
+      assert.deepEqual(result, KEY_1)
+    }
+    assert.equal(state.fetches, 1)
+  })
+
+  it('does not let a failed fetch replace working keys, and waits before retrying', async () => {
+    await quietly(async () => {
+      const { state, getKeys } = newCache()
+      await getKeys({ refresh: false })
+      state.clock += 601 * SECOND
+      state.respond = unavailable
+      assert.deepEqual(await getKeys({ refresh: false }), KEY_1)
+      assert.equal(state.fetches, 2)
+
+      // Straight after the failure nothing is fetched, by routine or by force.
+      assert.deepEqual(await getKeys({ refresh: false }), KEY_1)
+      assert.deepEqual(await getKeys({ refresh: true }), KEY_1)
+      state.clock += 4 * SECOND
+      await getKeys({ refresh: false })
+      assert.equal(state.fetches, 2)
+
+      // Then one try per wait, and each wait is longer: 5s, 10s, 20s.
+      state.clock += 1 * SECOND
+      await getKeys({ refresh: false })
+      assert.equal(state.fetches, 3)
+      state.clock += 9 * SECOND
+      await getKeys({ refresh: false })
+      assert.equal(state.fetches, 3)
+      state.clock += 1 * SECOND
+      await getKeys({ refresh: false })
+      assert.equal(state.fetches, 4)
+      state.clock += 19 * SECOND
+      await getKeys({ refresh: false })
+      assert.equal(state.fetches, 4)
+
+      // A good answer puts things back to normal.
+      state.clock += 1 * SECOND
+      state.respond = () => certs(KEY_2)
+      assert.deepEqual(await getKeys({ refresh: false }), KEY_2)
+      assert.equal(state.fetches, 5)
     })
-    clock += 599_000
-    await getGooglePublicKeys({ refresh: false })
-    assert.equal(fetches, 1)
-    clock += 2_000
-    await getGooglePublicKeys({ refresh: false })
-    assert.equal(fetches, 2)
   })
 
-  it('refetches for an unknown key id, but not more than once a minute', async () => {
-    install()
-    respond = () => certs({ 'key-1': google.pem })
-    await getGooglePublicKeys({ refresh: false })
-    await getGooglePublicKeys({ refresh: true })
-    assert.equal(fetches, 1)
-    clock += 61_000
-    await getGooglePublicKeys({ refresh: true })
-    assert.equal(fetches, 2)
-  })
-
-  it('keeps the old keys when a later fetch fails', async () => {
-    install()
-    respond = () => certs({ 'key-1': google.pem })
-    await getGooglePublicKeys({ refresh: false })
-    clock += 601_000
-    respond = () => new Response('unavailable', { status: 503 })
-    assert.deepEqual(await getGooglePublicKeys({ refresh: false }), {
-      'key-1': google.pem,
+  it('never waits more than a minute between tries while the endpoint is down', async () => {
+    await quietly(async () => {
+      const { state, getKeys } = newCache()
+      await getKeys({ refresh: false })
+      state.clock += 601 * SECOND
+      state.respond = unavailable
+      for (let i = 0; i < 12; i++) {
+        await getKeys({ refresh: false })
+        state.clock += MINUTE
+      }
+      // One failed try for each of the twelve minutes.
+      assert.equal(state.fetches, 13)
     })
   })
 
-  it('throws when there are no keys at all', async () => {
-    install()
-    respond = () => new Response('unavailable', { status: 503 })
-    await assert.rejects(
-      getGooglePublicKeys({ refresh: false }),
-      /signing keys: HTTP 503/
+  it('does not let an unusable 200 response replace working keys', async () => {
+    await quietly(async () => {
+      for (const body of [
+        {},
+        { 'key-1': 'not a certificate' },
+        { 'key-1': google.pem, 'key-2': 'not a certificate' },
+        { 'key-1': 42 },
+        ['not', 'a', 'key', 'map'],
+        null,
+        'text',
+      ]) {
+        const { state, getKeys } = newCache()
+        await getKeys({ refresh: false })
+        state.clock += 601 * SECOND
+        state.respond = () => certs(body)
+        assert.deepEqual(await getKeys({ refresh: false }), KEY_1)
+        assert.equal(state.fetches, 2)
+      }
+      const { state, getKeys } = newCache()
+      await getKeys({ refresh: false })
+      state.clock += 601 * SECOND
+      state.respond = () => new Response('<html>not json</html>', { status: 200 })
+      assert.deepEqual(await getKeys({ refresh: false }), KEY_1)
+    })
+  })
+
+  it('uses expired keys for a day at most while refreshing keeps failing', async () => {
+    await quietly(async () => {
+      const { state, getKeys } = newCache()
+      await getKeys({ refresh: false })
+      state.respond = unavailable
+      // Fresh for 600s, then usable for 24 more hours.
+      state.clock = NOW + 600 * SECOND + 24 * HOUR - SECOND
+      assert.deepEqual(await getKeys({ refresh: false }), KEY_1)
+      state.clock = NOW + 600 * SECOND + 24 * HOUR
+      await assert.rejects(getKeys({ refresh: false }), /unavailable/)
+      await assert.rejects(getKeys({ refresh: true }), /unavailable/)
+
+      // And a token is refused then, not checked against the old keys.
+      const token = makeToken({ ...goodClaims, exp: state.clock / 1000 + 600 })
+      await assert.rejects(
+        verifyIdToken(token, PROJECT, getKeys, () => state.clock),
+        /unavailable/
+      )
+    })
+  })
+
+  it('throws when there are no keys at all, without fetching again at once', async () => {
+    await quietly(async () => {
+      const { state, getKeys } = newCache()
+      state.respond = unavailable
+      await assert.rejects(getKeys({ refresh: false }), /unavailable/)
+      await assert.rejects(getKeys({ refresh: false }), /unavailable/)
+      await assert.rejects(getKeys({ refresh: true }), /unavailable/)
+      assert.equal(state.fetches, 1)
+      state.clock += 5 * SECOND
+      state.respond = () => certs(KEY_1)
+      assert.deepEqual(await getKeys({ refresh: false }), KEY_1)
+      assert.equal(state.fetches, 2)
+    })
+  })
+
+  it('refetches at once for a new key id, however recent the last routine fetch', async () => {
+    const { state, getKeys } = newCache()
+    await getKeys({ refresh: false })
+    // Google starts signing with a key published just after that fetch.
+    state.clock += 10 * SECOND
+    state.respond = () => certs({ ...KEY_1, ...KEY_2 })
+    assert.deepEqual(await getKeys({ refresh: true }), { ...KEY_1, ...KEY_2 })
+    assert.equal(state.fetches, 2)
+  })
+
+  it('refetches for an unknown key id at most once a minute', async () => {
+    const { state, getKeys } = newCache()
+    await getKeys({ refresh: false })
+    state.clock += 10 * SECOND
+    await getKeys({ refresh: true })
+    assert.equal(state.fetches, 2)
+    state.clock += 59 * SECOND
+    await getKeys({ refresh: true })
+    assert.equal(state.fetches, 2)
+    state.clock += 1 * SECOND
+    await getKeys({ refresh: true })
+    assert.equal(state.fetches, 3)
+  })
+
+  it('does not fetch twice for one token when the copy is seconds old', async () => {
+    const { state, getKeys } = newCache()
+    const unknownKid = makeToken(
+      { ...goodClaims, exp: state.clock / 1000 + 600 },
+      { alg: 'RS256', kid: 'key-9' }
     )
-    respond = () => certs(['not', 'a', 'key', 'map'])
-    await assert.rejects(
-      getGooglePublicKeys({ refresh: false }),
-      /unexpected response/
+    assert.equal(
+      await verifyIdToken(unknownKid, PROJECT, getKeys, () => state.clock),
+      null
     )
+    assert.equal(state.fetches, 1)
+  })
+
+  it('makes one token wait for one fetch at most when the endpoint is down', async () => {
+    await quietly(async () => {
+      const { state, getKeys } = newCache()
+      await getKeys({ refresh: false })
+      state.clock += 601 * SECOND
+      state.respond = unavailable
+      const unknownKid = makeToken(
+        { ...goodClaims, exp: state.clock / 1000 + 600 },
+        { alg: 'RS256', kid: 'key-9' }
+      )
+      assert.equal(
+        await verifyIdToken(unknownKid, PROJECT, getKeys, () => state.clock),
+        null
+      )
+      assert.equal(state.fetches, 2)
+    })
   })
 
   it('verifies a token end to end with the fetched keys', async () => {
-    install()
-    respond = () => certs({ 'key-1': google.pem })
+    const { state, getKeys } = newCache()
     assert.equal(
-      await verifyIdToken(makeToken(), PROJECT, getGooglePublicKeys, NOW),
+      await verifyIdToken(makeToken(), PROJECT, getKeys, () => state.clock),
       'user-1'
     )
+    assert.equal(state.fetches, 1)
   })
 })
