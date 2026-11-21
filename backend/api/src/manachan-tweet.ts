@@ -6,6 +6,7 @@ import { createSupabaseDirectClient } from 'shared/supabase/init'
 import { getUser } from 'shared/utils'
 import { runTxnInBetQueue } from 'shared/txn/run-txn'
 import { insert } from 'shared/supabase/utils'
+import { throwIfBannedFromAction } from './helpers/rate-limit'
 
 const bodySchema = z
   .object({
@@ -15,6 +16,9 @@ const bodySchema = z
 
 export const manachantweet = authEndpoint(async (req, auth) => {
   const { tweet } = validate(bodySchema, req.body)
+
+  // The tweet goes out from Manifold's own account, so it is a post.
+  await throwIfBannedFromAction(auth.uid, 'post')
 
   const pg = createSupabaseDirectClient()
 

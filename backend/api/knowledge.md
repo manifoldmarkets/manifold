@@ -267,6 +267,10 @@ if (isUserBanned(userBans, 'trading')) {
 - `purchase-boost.ts` → `'boost'`
 - `add-topic-to-market.ts` → `'addTopic'`
 - `post.ts` (comments) → `'comment'`
+- `close-market.ts` → `'updateMarket'`
+- `pending-clarifications.ts` (apply) → `'updateMarket'`
+- `edit-post-comment.ts` (edit) → `'comment'`
+- `request-loan.ts` → `'trade'`
 
 **Using manual ban checks:**
 
@@ -282,6 +286,7 @@ if (isUserBanned(userBans, 'trading')) {
 - `create-private-user-message-channel.ts` → checks `posting`
 - `create-public-chat-message.ts` → checks `posting`
 - `create-post-comment.ts` → checks `posting`
+- `manachan-tweet.ts` → checks `posting` via `throwIfBannedFromAction(uid, 'post')`, the same check as the wrapper, for `authEndpoint` handlers
 
 ### Endpoints That Intentionally Skip Ban Checks
 

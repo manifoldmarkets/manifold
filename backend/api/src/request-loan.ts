@@ -1,4 +1,5 @@
 import { APIError, type APIHandler } from './helpers/endpoint'
+import { onlyUsersWhoCanPerformAction } from './helpers/rate-limit'
 import {
   createSupabaseDirectClient,
   SupabaseTransaction,
@@ -43,7 +44,7 @@ import {
 import { type Row } from 'common/supabase/utils'
 import { getActiveSupporterEntitlements } from 'shared/supabase/entitlements'
 
-export const requestLoan: APIHandler<'request-loan'> = async (props, auth) => {
+const requestLoanMain: APIHandler<'request-loan'> = async (props, auth) => {
   const { amount, contractId, answerId: _answerId } = props
   const pg = createSupabaseDirectClient()
 
@@ -171,6 +172,10 @@ export const requestLoan: APIHandler<'request-loan'> = async (props, auth) => {
 
 // Must be called with the user row locked: the limits and the distribution
 // are only valid against loan state no other request can change.
+// Borrowing is a trading action, as in claim-free-loan.
+export const requestLoan: APIHandler<'request-loan'> =
+  onlyUsersWhoCanPerformAction('trade', requestLoanMain)
+
 const planGeneralLoan = async (
   tx: SupabaseTransaction,
   userId: string,

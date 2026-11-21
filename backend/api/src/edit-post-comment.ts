@@ -1,4 +1,5 @@
 import { type APIHandler, APIError } from 'api/helpers/endpoint'
+import { onlyUsersWhoCanPerformAction } from 'api/helpers/rate-limit'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
 import { isAdminId, isModId } from 'common/envs/constants'
 import { updateData } from 'shared/supabase/utils'
@@ -83,7 +84,7 @@ async function _editPostCommentInternal(props: EditProps, authId: string) {
   return { updatedComment, post }
 }
 
-export const editPostComment: APIHandler<'edit-post-comment'> = async (
+const editPostCommentMain: APIHandler<'edit-post-comment'> = async (
   props,
   auth
 ) => {
@@ -103,6 +104,10 @@ export const editPostComment: APIHandler<'edit-post-comment'> = async (
     },
   }
 }
+
+// Rewriting a comment on a post is commenting, as in edit-comment.
+export const editPostComment: APIHandler<'edit-post-comment'> =
+  onlyUsersWhoCanPerformAction('comment', editPostCommentMain)
 
 export const updatePostComment: APIHandler<'update-post-comment'> = async (
   props,

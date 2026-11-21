@@ -257,41 +257,50 @@ const getActionDisplayName = (action: string): string => {
   return actionNames[action] || action
 }
 
-// New granular ban check - uses pg.multi for single roundtrip
+// Throws unless the user exists, isn't deleted, and has no active ban that
+// blocks the action. Uses pg.multi for a single roundtrip. Call it directly
+// from a handler that can't be wrapped below (the authEndpoint ones).
+export const throwIfBannedFromAction = async (
+  userId: string,
+  action: string
+) => {
+  const pg = createSupabaseDirectClient()
+  const results = await pg.multi(
+    `select * from users where id = $1;
+       select * from user_bans where user_id = $1 and ended_at is null and (end_time is null or end_time > now());`,
+    [userId]
+  )
+  const user = results[0][0] ? convertUser(results[0][0]) : null
+  const activeBans = results[1] as UserBan[]
+
+  if (!user) {
+    throw new APIError(404, 'User not found')
+  }
+  if (user.userDeleted) {
+    throw new APIError(403, 'Your account has been deleted')
+  }
+
+  // Check all relevant ban types for this action
+  const banTypes = getBanTypesForAction(action)
+  for (const banType of banTypes) {
+    if (isUserBanned(activeBans, banType)) {
+      const message = getUserBanMessage(activeBans, banType)
+      const displayName = getActionDisplayName(action)
+      const errorMsg = message
+        ? `You are banned from ${displayName}. Reason: ${message}`
+        : `You are banned from ${displayName}`
+      throw new APIError(403, errorMsg)
+    }
+  }
+}
+
+// New granular ban check
 export const onlyUsersWhoCanPerformAction = <N extends APIPath>(
   action: string,
   f: APIHandler<N>
 ) => {
   return async (props: any, auth: any, req: any) => {
-    const pg = createSupabaseDirectClient()
-    const results = await pg.multi(
-      `select * from users where id = $1;
-       select * from user_bans where user_id = $1 and ended_at is null and (end_time is null or end_time > now());`,
-      [auth.uid]
-    )
-    const user = results[0][0] ? convertUser(results[0][0]) : null
-    const activeBans = results[1] as UserBan[]
-
-    if (!user) {
-      throw new APIError(404, 'User not found')
-    }
-    if (user.userDeleted) {
-      throw new APIError(403, 'Your account has been deleted')
-    }
-
-    // Check all relevant ban types for this action
-    const banTypes = getBanTypesForAction(action)
-    for (const banType of banTypes) {
-      if (isUserBanned(activeBans, banType)) {
-        const message = getUserBanMessage(activeBans, banType)
-        const displayName = getActionDisplayName(action)
-        const errorMsg = message
-          ? `You are banned from ${displayName}. Reason: ${message}`
-          : `You are banned from ${displayName}`
-        throw new APIError(403, errorMsg)
-      }
-    }
-
+    await throwIfBannedFromAction(auth.uid, action)
     return f(props, auth, req)
   }
 }
