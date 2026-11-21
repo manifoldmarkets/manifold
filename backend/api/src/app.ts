@@ -16,6 +16,7 @@ import { MINUTE_MS } from 'common/util/time'
 import { addOldRoutes } from './old-routes'
 import { handlers } from './routes'
 import { healthzLive, healthzReady } from './healthz'
+import { refuseRetiredIap } from './validate-iap'
 
 export const allowCorsUnrestricted: RequestHandler = cors({
   origin: '*',
@@ -142,6 +143,14 @@ app.use(compression())
 app.use(requestMonitoring)
 
 app.options('*', allowCorsUnrestricted)
+
+// In-app purchases are retired in production. This answers a signed-in caller
+// before the route below parses or validates the request body.
+app.post(
+  '/' + pathWithPrefix('validateIap'),
+  allowCorsUnrestricted,
+  refuseRetiredIap
+)
 
 Object.entries(handlers).forEach(([path, handler]) => {
   const api = API[path as APIPath]
