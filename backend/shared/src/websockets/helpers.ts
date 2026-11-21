@@ -7,6 +7,7 @@ import { PendingClarification } from 'common/pending-clarification'
 import { PerpQuote } from 'common/perps/quote'
 import { ChartAnnotation } from 'common/supabase/chart-annotations'
 import { User } from 'common/user'
+import { toPublicUser } from 'common/user-admin-notes'
 import { SportsLiveScore } from 'common/sports-schedule'
 import { groupBy } from 'lodash'
 import { broadcast, broadcastMulti } from './server'
@@ -16,16 +17,10 @@ export function broadcastUpdatedPrivateUser(userId: string) {
   broadcast(`private-user/${userId}`, {})
 }
 
+// Anyone can subscribe to any topic, so every user object sent here goes
+// through toPublicUser first: admin-only keys never go over the wire.
 export function broadcastUpdatedUser(user: Partial<User> & { id: string }) {
-  // Never broadcast admin-only verification fields: the user's own browser
-  // subscribes to user/{id}. Strip them before they go over the wire (they're
-  // also stripped from the public REST response).
-  const {
-    verificationFlagReason: _adminOnlyReason,
-    previousBonusEligibility: _adminOnlyPreviousEligibility,
-    ...safe
-  } = user
-  broadcast(`user/${user.id}`, { user: safe })
+  broadcast(`user/${user.id}`, { user: toPublicUser(user) })
 }
 
 export function broadcastNewBets(
@@ -71,7 +66,7 @@ export function broadcastNewComment(
   creator: User,
   comment: ContractComment
 ) {
-  const payload = { creator, comment }
+  const payload = { creator: toPublicUser(creator), comment }
   const topics = [`contract/${contractId}/new-comment`]
   if (visibility === 'public') {
     topics.push('global', 'global/new-comment')
@@ -84,7 +79,7 @@ export function broadcastNewPostComment(
   creator: User,
   comment: PostComment
 ) {
-  const payload = { creator, comment }
+  const payload = { creator: toPublicUser(creator), comment }
   const topics = [`post/${postId}/new-comment`]
   if (visibility === 'public') {
     topics.push('global', 'global/new-post-comment')
@@ -93,7 +88,7 @@ export function broadcastNewPostComment(
 }
 
 export function broadcastNewContract(contract: Contract, creator: User) {
-  const payload = { contract, creator }
+  const payload = { contract, creator: toPublicUser(creator) }
   if (contract.visibility === 'public') {
     broadcastMulti(['global', 'global/new-contract'], payload)
   }

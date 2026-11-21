@@ -2,7 +2,10 @@ import { Request, Response } from 'express'
 import * as crypto from 'crypto'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
 import { updateUser } from 'shared/supabase/users'
-import { FieldVal } from 'shared/supabase/utils'
+import {
+  getUserAdminNote,
+  setUserAdminNote,
+} from 'shared/supabase/user-admin-notes'
 import { getUser, log, getContractSupabase } from 'shared/utils'
 import { broadcastUpdatedPrivateUser } from 'shared/websockets/helpers'
 import { runTxnFromBank } from 'shared/txn/run-txn'
@@ -15,6 +18,10 @@ import {
 import { SignupBonusTxn } from 'common/txn'
 import { isUnderageDenial } from 'common/idenfy-helpers'
 import { paysLegacyReferralHalves } from 'common/user'
+import {
+  getAdminNoteOnFlagResolved,
+  keepsBonusBlockOnApproval,
+} from 'common/user-admin-notes'
 import { createReferralNotification } from 'shared/create-notification'
 import { payReferralBonus } from 'shared/referral-bonus'
 
@@ -172,9 +179,6 @@ function verifySignature(
   )
 }
 
-const markOutdated = (reason: string) =>
-  reason.endsWith(' (outdated)') ? reason : `${reason} (outdated)`
-
 export const idenfyCallback = async (req: Request, res: Response) => {
   const callbackSecret = process.env.IDENFY_CALLBACK_SECRET
 
@@ -285,12 +289,13 @@ export const idenfyCallback = async (req: Request, res: Response) => {
     const user = await getUser(userId)
     if (user) {
       // An admin/superban bonus block survives approval — current, or the
-      // snapshot under an admin flag. Such an account earns neither legacy
-      // payout below.
-      const keepsBonusBlock =
-        user.bonusEligibility === 'ineligible' ||
-        (user.bonusEligibility === 'requires_verification' &&
-          user.previousBonusEligibility === 'ineligible')
+      // snapshot under an admin flag (kept in the admin-only note, not on the
+      // user row). Such an account earns neither legacy payout below.
+      const adminNote = await getUserAdminNote(pg, userId)
+      const keepsBonusBlock = keepsBonusBlockOnApproval(
+        user.bonusEligibility,
+        adminNote
+      )
 
       // Legacy accounts were created with signupBonusPaid 0 (or, much older,
       // undefined) and promised the top-up on verification. Topped-up accounts
@@ -335,18 +340,16 @@ export const idenfyCallback = async (req: Request, res: Response) => {
           // alone, so pinning 'eligible' would let a superbanned account
           // that passes KYC buy tickets and claim cash. With it unset, the
           // isIdentityVerified fallback stays false for 'ineligible'.
-          // Approval resolves any flag, so its snapshot is spent either way.
+          // Approval resolves any flag, so its snapshot is spent either way;
+          // the flag reason stays in the admin-only note, marked outdated.
+          await setUserAdminNote(
+            tx,
+            userId,
+            getAdminNoteOnFlagResolved(adminNote)
+          )
           await updateUser(tx, userId, {
             bonusEligibility: keepsBonusBlock ? 'ineligible' : 'verified',
             ...(keepsBonusBlock ? {} : { prizeEligibility: 'eligible' }),
-            previousBonusEligibility: FieldVal.delete() as any,
-            ...(user.verificationFlagReason
-              ? {
-                  verificationFlagReason: markOutdated(
-                    user.verificationFlagReason
-                  ),
-                }
-              : {}),
           })
 
           // Pay the legacy top-up if not already paid. Match on description,

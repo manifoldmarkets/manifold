@@ -24,6 +24,11 @@ import { getActiveBlockingBans } from 'common/ban-utils'
 import { ConfirmActionModal } from 'web/components/admin/ConfirmActionModal'
 import { useRouter } from 'next/router'
 
+// The user being inspected plus the admin-only flag reason. The reason is not
+// part of the public user object: it comes from the admin-gated get-user-info
+// call and is merged in below.
+type AdminViewedUser = FullUser & { verificationFlagReason?: string }
+
 export default function AdminUserInfoPage() {
   useRedirectIfSignedOut()
   const isAdmin = useAdmin()
@@ -34,7 +39,7 @@ export default function AdminUserInfoPage() {
     Array<DisplayUser & { matchedEmail?: string; matchedOnOldEmail?: boolean }>
   >([])
   const [isSearching, setIsSearching] = useState(false)
-  const [selectedUser, setSelectedUser] = useState<FullUser | null>(null)
+  const [selectedUser, setSelectedUser] = useState<AdminViewedUser | null>(null)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [userInfo, setUserInfo] = useState<{
     supabaseEmail?: string
@@ -165,8 +170,8 @@ export default function AdminUserInfoPage() {
     }
   }, [selectedUser])
 
-  // verificationFlagReason is stripped from the public User response, so
-  // re-hydrate it onto selectedUser from the admin-gated get-user-info result.
+  // verificationFlagReason is never on the public User response, so merge it
+  // onto selectedUser from the admin-gated get-user-info result.
   // Keyed on userInfo (not selectedUser) + value-guarded so it doesn't loop.
   useEffect(() => {
     if (!userInfo || !selectedUser) return
@@ -1024,8 +1029,8 @@ function BonusEligibilitySection({
   user,
   onUpdate,
 }: {
-  user: FullUser
-  onUpdate: (user: FullUser) => void
+  user: AdminViewedUser
+  onUpdate: (user: AdminViewedUser) => void
 }) {
   const [isUpdating, setIsUpdating] = useState(false)
   // 'requires_verification' isn't selectable in this control — that path goes
@@ -1228,8 +1233,8 @@ function PrizeEligibilitySection({
   user,
   onUpdate,
 }: {
-  user: FullUser
-  onUpdate: (user: FullUser) => void
+  user: AdminViewedUser
+  onUpdate: (user: AdminViewedUser) => void
 }) {
   const [isUpdating, setIsUpdating] = useState(false)
   const [selectedEligibility, setSelectedEligibility] = useState<
@@ -1444,8 +1449,8 @@ function FlagForVerificationSection({
   user,
   onUpdate,
 }: {
-  user: FullUser
-  onUpdate: (user: FullUser) => void
+  user: AdminViewedUser
+  onUpdate: (user: AdminViewedUser) => void
 }) {
   const [isUpdating, setIsUpdating] = useState(false)
   const [reason, setReason] = useState('')
