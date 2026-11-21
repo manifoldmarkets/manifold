@@ -4,9 +4,18 @@ import { loadSecretsToEnv, getServiceAccountCredentials } from 'common/secrets'
 import { LOCAL_DEV, LOCAL_ONLY, log } from 'shared/utils'
 import { METRIC_WRITER } from 'shared/monitoring/metric-writer'
 import { startStallWatchdog } from 'shared/monitoring/stall-watchdog'
+import {
+  exitOnStartupFailure,
+  logUnhandledRejections,
+} from 'shared/monitoring/unhandled-rejections'
 import { initCaches } from 'shared/init-caches'
 import { listen as webSocketListen } from 'shared/websockets/server'
 import { app } from './app'
+
+// This file is the entry point of the write process and of each read worker
+// (pm2 runs it for both). A promise rejection nothing handled is logged, not
+// fatal: see shared/monitoring/unhandled-rejections.ts.
+logUnhandledRejections()
 
 if (!LOCAL_ONLY) {
   // Normal mode: initialize Firebase and GCP services
@@ -70,4 +79,5 @@ const startupProcess = async () => {
 
   log('Server started successfully')
 }
-startupProcess()
+// A failed start still ends the process, so pm2 starts it again.
+startupProcess().catch(exitOnStartupFailure)

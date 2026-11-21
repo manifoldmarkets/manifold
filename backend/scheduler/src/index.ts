@@ -9,6 +9,16 @@ import { createJobs, getSchedulerJobSet } from './jobs'
 import { MINUTE_MS } from 'common/util/time'
 import { initFirebase, initSecrets } from './utils'
 import { METRIC_WRITER } from 'shared/monitoring/metric-writer'
+import {
+  exitOnStartupFailure,
+  logUnhandledRejections,
+} from 'shared/monitoring/unhandled-rejections'
+
+// A job that fails is already caught and logged by the job runner. This is for
+// a promise some job started and did not wait for: logged, not fatal, so it
+// cannot end every other job in flight. See
+// shared/monitoring/unhandled-rejections.ts.
+logUnhandledRejections()
 
 if (!LOCAL_ONLY) {
   initFirebase()
@@ -163,4 +173,5 @@ async function start() {
   })
 }
 
-start()
+// A failed start still ends the process, so the container is started again.
+start().catch(exitOnStartupFailure)
