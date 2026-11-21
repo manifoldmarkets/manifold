@@ -102,7 +102,7 @@ export function bulkUpdateQuery<
   ])
   const formattedValues = values.map((row) =>
     pgp.as.format('($1:csv)', [
-      allColumns.map((col) => {
+      allColumns.map((col, i) => {
         const val = row[col as keyof ColumnValues]
         // Writing these values out by hand used to make the query invalid, so
         // the update failed. Keep failing: pg-promise would otherwise write
@@ -110,6 +110,15 @@ export function bulkUpdateQuery<
         if (val === undefined) {
           throw new Error(
             `bulkUpdateQuery: a ${table} row has no value for ${col}`
+          )
+        }
+        // The first idFields.length columns are what a row is matched on. A
+        // null there is valid SQL that matches nothing, so the row would be
+        // left as it was and the update would still report success. (A null
+        // in any other column is a value to write.)
+        if (val === null && i < idFields.length) {
+          throw new Error(
+            `bulkUpdateQuery: a ${table} row has a null ${col}, which rows are matched on`
           )
         }
         if (typeof val === 'number' && !Number.isFinite(val)) {

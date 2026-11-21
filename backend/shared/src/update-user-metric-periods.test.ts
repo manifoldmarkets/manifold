@@ -20,7 +20,10 @@ jest.mock('common/calculate-metrics', () => ({
   calculateMetricsFromProbabilityChanges: jest.fn(),
 }))
 
-import { calculateMetricsFromProbabilityChanges } from 'common/calculate-metrics'
+import {
+  calculateMetricsByContractAndAnswer,
+  calculateMetricsFromProbabilityChanges,
+} from 'common/calculate-metrics'
 import { ContractMetric } from 'common/contract-metric'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
 import { log } from 'shared/utils'
@@ -36,9 +39,14 @@ const FIRST_CHUNK_USER = userIds[0]
 const SECOND_CHUNK_USER = userIds[10]
 const metricIdOf = (userId: string) => userIds.indexOf(userId) + 1
 
+// An id carried inside a position's data, as older rows and a bad write can
+// leave it: missing, null, or another row's. Keyed by user for a test to set.
+let idInData: Record<string, unknown>
+
 const metricRow = (userId: string) => ({
   id: metricIdOf(userId),
   data: {
+    ...(userId in idInData ? { id: idInData[userId] } : {}),
     userId,
     contractId: 'c1',
     answerId: null,
@@ -53,6 +61,9 @@ const metricRow = (userId: string) => ({
 
 let writes: string[]
 let failWriteContaining: string | undefined
+// Which of the job's two reads the positions come from: the one for markets
+// the users bet on recently, or the one for the rest.
+let recentActivity: boolean
 
 const pg = {
   map: jest.fn(
@@ -61,10 +72,12 @@ const pg = {
       values: unknown[],
       convert: (r: unknown) => unknown
     ) => {
-      // No recent bets or perp events: every position takes the
-      // probability-change path, which the stub below controls.
-      if (sql.includes('recent_activity')) return []
+      if (sql.includes('recent_activity')) return recentActivity ? ['c1'] : []
+      // The bets themselves are not under test: the stubs below stand in
+      // for what the job computes from them.
+      if (sql.includes('from contract_bets as cb')) return []
       if (sql.includes('ucm.has_shares = true')) {
+        if (recentActivity) return []
         return (values[0] as string[]).map((id) => convert(metricRow(id)))
       }
       throw new Error(`unexpected read: ${sql}`)
@@ -79,30 +92,42 @@ const pg = {
       return []
     }
     // Contracts not loaded yet, their answers, metrics with recent activity.
-    const contracts = (values[0] as string[]).map((id) => ({
+    const [newContractIds, chunkUserIds, activeContractIds] = values as [
+      string[],
+      string[],
+      string[]
+    ]
+    const contracts = newContractIds.map((id) => ({
       data: { id, mechanism: 'cpmm-1' },
       importance_score: 0,
     }))
-    return [contracts, [], []]
+    const metrics = activeContractIds.length ? chunkUserIds.map(metricRow) : []
+    return [contracts, [], metrics]
   }),
 }
 
 // Every position gets a new day figure, so every user has an update to write.
-const freshMetricsWithProfit = (profitOf: (userId: string) => unknown) =>
-  jest
-    .mocked(calculateMetricsFromProbabilityChanges)
-    .mockImplementation((metrics) =>
-      metrics.map(
-        (m) =>
-          ({
-            ...m,
-            from: { day: { profit: 5 } },
-            payout: 1,
-            profitPercent: 1,
-            profit: profitOf(m.userId),
-          } as unknown as ContractMetric)
-      )
+// Both of the job's calculations are stubbed the same way: from bets for
+// markets with recent activity, from probability changes for the rest.
+const freshMetricsWithProfit = (profitOf: (userId: string) => unknown) => {
+  const fresh = (metrics: ContractMetric[]) =>
+    metrics.map(
+      (m) =>
+        ({
+          ...m,
+          from: { day: { profit: 5 } },
+          payout: 1,
+          profitPercent: 1,
+          profit: profitOf(m.userId),
+        } as unknown as ContractMetric)
     )
+  jest.mocked(calculateMetricsFromProbabilityChanges).mockImplementation(fresh)
+  jest
+    .mocked(calculateMetricsByContractAndAnswer)
+    .mockImplementation((_bets, _contracts, _userId, current) =>
+      recentActivity ? fresh(current) : []
+    )
+}
 
 const profitWriteFor = (userId: string) => `(${metricIdOf(userId)},12)`
 
@@ -110,6 +135,8 @@ beforeEach(() => {
   jest.clearAllMocks()
   writes = []
   failWriteContaining = undefined
+  idInData = {}
+  recentActivity = false
   jest
     .mocked(createSupabaseDirectClient)
     .mockReturnValue(
@@ -163,3 +190,25 @@ it('still logs and continues when the database rejects a batch', async () => {
   expect(writes[0]).toContain(profitWriteFor(SECOND_CHUNK_USER))
   expect(log.error).toHaveBeenCalledTimes(1)
 })
+
+it.each([
+  ['without recent activity', false],
+  ['with recent activity', true],
+])(
+  'matches each row on its own id, whatever id its data carries (positions %s)',
+  async (_name, recent) => {
+    recentActivity = recent
+    freshMetricsWithProfit(() => 12)
+    // Written with these as the keys, the first would match no row and the
+    // second would overwrite another user's position.
+    idInData = { [FIRST_CHUNK_USER]: null, [userIds[1]]: 999_999 }
+    await updateUserMetricPeriods(userIds)
+
+    expect(writes).toHaveLength(2)
+    expect(writes[0]).toContain(profitWriteFor(FIRST_CHUNK_USER))
+    expect(writes[0]).toContain(profitWriteFor(userIds[1]))
+    expect(writes[0]).not.toContain('999999')
+    expect(writes[0]).not.toContain('(null,')
+    expect(log.error).not.toHaveBeenCalled()
+  }
+)

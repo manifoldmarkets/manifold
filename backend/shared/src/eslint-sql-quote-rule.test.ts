@@ -36,6 +36,10 @@ describe('quoted interpolation in SQL is reported', () => {
     // An argument of a sql-builder function.
     "orderBy(`importance_score * (case when is_group_member(id, '${uid}') then 1 else 0.5 end) desc`)",
     "where(`name ilike '%${term}%'`)",
+    // Comparisons other than equality, and JSON arrows.
+    "where(`created_time > '${cutoff}'`)",
+    "where(`close_time <= '${cutoff}'`)",
+    "orderBy(`(data->'${field}')::numeric desc`)",
     // A branch of a conditional passed to either.
     "pg.map(mine ? `select * from contract_bets where user_id = '${uid}'` : `select * from contract_bets`)",
     "where(uid && `creator_id = '${uid}'`)",
@@ -77,6 +81,11 @@ describe('SQL that passes values as parameters is left alone', () => {
     "const where = `where mechanism in ${MULTI_CPMM_MECHANISMS_SQL} and token = 'MANA'`",
     'pg.none(`update users set data = data || $1 where created_time > now() - interval $2`, [data, `${days} days`])',
     "where('contract_id = ${contractId}', { contractId })",
+    // A template passed as a value is data, whatever it says.
+    "pg.one('select $1::text as message', `Please select '${choice}'`)",
+    "pg.map('select id from users where name = $1', `user ('${name}')`, (r) => r.id)",
+    "where('label = $1', `update ('${label}')`)",
+    "pgp.as.format('select $1, $2', cond ? `values ('${a}')` : `values ('${b}')`)",
   ])('%s', (code) => {
     expect(reports(code)).toEqual([])
   })

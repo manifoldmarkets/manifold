@@ -223,8 +223,11 @@ export async function updateUserMetricPeriods(
       .map(
         (r) =>
           ({
-            id: r.id,
             ...r.data,
+            // After the data, so it is always the row's own id: the writes
+            // below match rows on it, and an id inside data can be missing
+            // or stale.
+            id: r.id,
             loan: r.loan ?? r.data.loan ?? 0,
             marginLoan: r.margin_loan ?? r.data.marginLoan ?? 0,
           } as ContractMetric)
@@ -467,8 +470,9 @@ const getContractMetricsWithoutRecentActivity = async (
     [userIds, new Date(since).toISOString(), contractIdsWithRecentActivity],
     (r) =>
       ({
-        id: r.id as number,
         ...r.data,
+        // The row's own id, not one carried in data (see the reader above).
+        id: r.id as number,
         loan: r.loan ?? r.data.loan ?? 0,
         marginLoan: r.margin_loan ?? r.data.marginLoan ?? 0,
       } as ContractMetric)
