@@ -57,8 +57,8 @@ const isLocalPath = (href: string) =>
   (href.startsWith('/') && !href.startsWith('//') && !href.startsWith('/\\')) ||
   href.startsWith('#')
 
-const safeHref = (href: string | undefined | null): string => {
-  if (!href) return '#'
+const safeHref = (href: unknown): string => {
+  if (typeof href !== 'string' || !href) return '#'
   if (isLocalPath(href)) return href
   if (/^https?:\/\//i.test(href)) return href
   return '#'

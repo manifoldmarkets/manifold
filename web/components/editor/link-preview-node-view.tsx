@@ -11,6 +11,7 @@ import {
   replaceUrlWithTitleLink,
 } from 'web/components/editor/insert-manifold-mention'
 import { isFaviconAllowed } from 'common/favicon-allowlist'
+import { isWebUrl } from 'web/components/editor/utils'
 
 // Title-replacement is only safe when we recognise the destination host —
 // otherwise an attacker could host a page with a misleading `<title>` and the
@@ -40,6 +41,8 @@ export const LinkPreviewNodeView = (props: LinkPreviewProps) => {
     deleteNode()
     linkPreviewDismissed[inputKey + url] = true
   }
+  // url is stored content: a card only ever links over http(s)
+  if (!isWebUrl(url)) return null
   return (
     <div
       className="border-ink-300 not-prose relative w-full max-w-[25rem] overflow-hidden rounded-lg border"
