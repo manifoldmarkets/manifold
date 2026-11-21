@@ -18,7 +18,7 @@ import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import type { Editor, JSONContent } from '@tiptap/core'
+import type { Content, Editor, JSONContent } from '@tiptap/core'
 
 const jsdomPath = join(
   __dirname,
@@ -72,9 +72,12 @@ const setUp = () => {
   const core = require('@tiptap/core') as typeof import('@tiptap/core')
   const starterKit =
     require('@tiptap/starter-kit') as typeof import('@tiptap/starter-kit')
-  const { cleanStoredDoc } = require('./utils') as typeof import('./utils')
+  const image =
+    require('@tiptap/extension-image') as typeof import('@tiptap/extension-image')
+  const { cleanStoredDoc, toEditorContent } =
+    require('./utils') as typeof import('./utils')
   /* eslint-enable @typescript-eslint/no-require-imports */
-  const extensions = [starterKit.default]
+  const extensions = [starterKit.default, image.Image]
 
   // Mounts an editor on the content, hands it to `run`, and takes it down.
   const withEditor = <T>(
@@ -96,7 +99,10 @@ const setUp = () => {
     }
   }
   const load = (stored: unknown) => cleanStoredDoc(stored, extensions)
-  return { withEditor, load, close: () => window.close() }
+  // what the site's editor is started with
+  const enter = (stored: unknown) =>
+    toEditorContent(stored as Content, extensions)
+  return { withEditor, load, enter, close: () => window.close() }
 }
 
 const doc = (...content: unknown[]) => ({ type: 'doc', content })
@@ -116,8 +122,42 @@ const typeEverywhere = (editor: Editor) => {
 }
 
 test('stored documents in a real editor view', { skip }, async (t) => {
-  const { withEditor, load, close } = setUp()
+  const { withEditor, load, enter, close } = setUp()
   t.after(close)
+
+  await t.test('content stored as a list of nodes is drawn', () => {
+    // As a list, the editor cannot start from it at all: not even from [].
+    assert.throws(() => withEditor([], () => undefined))
+    for (const empty of [[], [{}], [null, 'x']])
+      assert.equal(
+        withEditor(enter(empty), (editor) => editor.getText()),
+        '',
+        JSON.stringify(empty)
+      )
+    assert.equal(
+      withEditor(
+        enter([paragraph(text('one')), text('two')]),
+        (_editor, element) => element.firstElementChild?.innerHTML
+      ),
+      '<p>one</p><p>two</p>'
+    )
+  })
+
+  await t.test('saving a bare-paragraph post keeps its image', () => {
+    const src = 'https://example.com/a.png'
+    const post = paragraph(text('caption'), { type: 'image', attrs: { src } })
+    // Saving only the title sends what the editor holds as the post's body.
+    const sent = withEditor(enter(post), (editor) =>
+      JSON.stringify(editor.getJSON())
+    )
+    assert.deepEqual(
+      JSON.parse(sent),
+      doc(paragraph(text('caption')), {
+        type: 'image',
+        attrs: { src, alt: null, title: null },
+      })
+    )
+  })
 
   await t.test('a post that holds a whole document is drawn', () => {
     // what an importer leaves when it appends a document to a post

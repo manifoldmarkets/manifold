@@ -815,6 +815,11 @@ export const cleanStoredDoc = (
 /**
  * Content to hand to an editor. A stored document (JSON) is cleaned first.
  * HTML goes through the editor's own parser, which already keeps to the schema.
+ *
+ * The editor holds one document. Stored content that is a list of nodes, or a
+ * single node that is not a document (a bare paragraph), is put inside one
+ * before it is fitted. The editor cannot start from a list, and a paragraph
+ * fitted on its own has nowhere to put an image it may not hold.
  */
 export const toEditorContent = (
   content: Content,
@@ -824,17 +829,12 @@ export const toEditorContent = (
   if (typeof content === 'string' || content === null || content === undefined)
     return content
   const known = schema ?? getSchema(extensions)
-  if (!Array.isArray(content))
-    return cleanStoredDoc(content, extensions, known) ?? ''
-  // A list of nodes goes inside a document, so a document in the list gives
-  // what it holds.
-  return content.flatMap((node) => {
-    const cleaned = cleanStoredDoc(node, extensions, known)
-    if (!cleaned) return []
-    return cleaned.type === known.topNodeType.name
-      ? cleaned.content ?? []
-      : [cleaned]
-  })
+  const top = known.topNodeType.name
+  const stored =
+    !Array.isArray(content) && content.type === top
+      ? content
+      : { type: top, content: Array.isArray(content) ? content : [content] }
+  return cleanStoredDoc(stored, extensions, known) ?? ''
 }
 
 /** Replace what an editor holds with a stored document, cleaned as above. */

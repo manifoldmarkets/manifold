@@ -1794,8 +1794,34 @@ test('a document stored inside a document loads as its paragraphs', () => {
       [paragraph(text('a')), imported, { type: 'table' }] as JSONContent[],
       editorExtensions(false)
     ),
-    [paragraph(text('a')), ...imported.content]
+    doc(paragraph(text('a')), ...imported.content)
   )
+})
+
+test('the editor is handed one document, whatever shape was stored', () => {
+  const extensions = editorExtensions(false)
+  const enter = (stored: unknown) =>
+    toEditorContent(stored as JSONContent, extensions) as JSONContent
+  // A post stored as a bare paragraph with a caption and an image. A
+  // paragraph may not hold the image, and on its own it has nowhere to put it.
+  const caption = text('caption')
+  assert.deepEqual(
+    enter(paragraph(caption, picture)),
+    doc(paragraph(caption), picture)
+  )
+  // a list of nodes
+  assert.deepEqual(
+    enter([paragraph(text('a')), text('b'), picture]),
+    doc(paragraph(text('a')), paragraph(text('b')), picture)
+  )
+  // nothing usable is an empty document, never an empty list
+  for (const empty of [[], [{}], [null, 5], {}, { type: 'table' }])
+    assert.deepEqual(enter(empty), doc({ type: 'paragraph' }))
+  // a document is handed over as it is
+  const whole = doc(paragraph(caption), picture)
+  assert.deepEqual(enter(whole), whole)
+  for (const stored of [paragraph(caption, picture), [], [text('b')], whole])
+    assertLoads(fullEditor, enter(stored), JSON.stringify(stored))
 })
 
 test('a node the schema does not allow where it is stored is moved, not lost', () => {
@@ -2015,9 +2041,12 @@ test('a stored document is cleaned before an editor loads it', () => {
       [paragraph(text('a')), { type: 'table' }] as JSONContent[],
       extensions
     ),
-    [paragraph(text('a'))]
+    doc(paragraph(text('a')))
   )
-  assert.equal(toEditorContent({ type: 'table' }, extensions), '')
+  assert.deepEqual(
+    toEditorContent({ type: 'table' }, extensions),
+    doc({ type: 'paragraph' })
+  )
 })
 
 test('the editor holds only image sources the page shows', () => {
