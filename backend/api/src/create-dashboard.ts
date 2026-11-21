@@ -37,23 +37,26 @@ export const createdashboard = authEndpoint(async (req, auth) => {
     throw new APIError(404, 'User not found')
   }
 
-  // create if not exists the group invite link row
-  const { id } = await pg.one(
-    `insert into dashboards(slug, creator_id, title, items, creator_username, creator_name, creator_avatar_url)
+  // The dashboard and its topics are created together: if a topic cannot be
+  // added, no half-made dashboard is left behind holding the slug.
+  const { id } = await pg.tx(async (txn) => {
+    const dashboard = await txn.one<{ id: string }>(
+      `insert into dashboards(slug, creator_id, title, items, creator_username, creator_name, creator_avatar_url)
       values ($1, $2, $3,$4, $5, $6, $7)
       returning id, slug`,
-    [
-      slug,
-      auth.uid,
-      title,
-      JSON.stringify(items),
-      user.username,
-      user.name,
-      user.avatarUrl,
-    ]
-  )
-
-  await pg.tx((txn) => updateDashboardGroups(id, topics, txn))
+      [
+        slug,
+        auth.uid,
+        title,
+        JSON.stringify(items),
+        user.username,
+        user.name,
+        user.avatarUrl,
+      ]
+    )
+    await updateDashboardGroups(dashboard.id, topics, txn)
+    return dashboard
+  })
 
   return { id: id, slug: slug }
 })

@@ -2,7 +2,7 @@ import { createSupabaseDirectClient } from 'shared/supabase/init'
 import { log, revalidateStaticProps } from 'shared/utils'
 import { DashboardItemSchema } from 'common/api/zod-types'
 import { z } from 'zod'
-import { authEndpoint, validate } from './helpers/endpoint'
+import { APIError, authEndpoint, validate } from './helpers/endpoint'
 import { isAdminId, isModId } from 'common/envs/constants'
 import { updateDashboardGroups } from 'shared/supabase/dashboard'
 import { MAX_DASHBOARD_TITLE_LENGTH } from 'common/dashboard'
@@ -26,8 +26,10 @@ export const updatedashboard = authEndpoint(async (req, auth) => {
 
   const pg = createSupabaseDirectClient()
 
-  const updatedDashboard = await pg.tx((txn) => {
-    const dashboard = txn.one(
+  // Both steps are awaited inside the transaction: if either fails, neither is
+  // kept and the error reaches the caller.
+  const updatedDashboard = await pg.tx(async (txn) => {
+    const dashboard = await txn.oneOrNone(
       `update dashboards
       set items = $1,
       title = $2
@@ -36,8 +38,13 @@ export const updatedashboard = authEndpoint(async (req, auth) => {
       returning *`,
       [JSON.stringify(items), title, dashboardId, auth.uid]
     )
+    // No such dashboard, or not the caller's to edit (only its creator, a mod
+    // or an admin may). Stop before its topics are touched.
+    if (!dashboard) {
+      throw new APIError(404, 'Dashboard not found, or you cannot edit it')
+    }
 
-    updateDashboardGroups(dashboardId, topics, txn)
+    await updateDashboardGroups(dashboardId, topics, txn)
 
     return dashboard
   })
