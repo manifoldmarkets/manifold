@@ -1,6 +1,15 @@
+import { keyBy } from 'lodash'
 import { getNewLiquidityProvision } from 'common/add-liquidity'
 import { getCpmmInitialLiquidity } from 'common/antes'
-import { BinaryContract, Contract, CPMMMultiContract } from 'common/contract'
+import {
+  BinaryContract,
+  Contract,
+  CPMMMultiContract,
+  INDEPENDENT_LIQUIDITY_EARMARK_ENABLED,
+  isMultiCpmm,
+} from 'common/contract'
+import { APIError } from 'common/api/utils'
+import { addSubsidyToOpenAnswers } from './supabase/answers'
 import { updateContract } from './supabase/contracts'
 import { SupabaseDirectClient } from './supabase/init'
 import { insertLiquidity } from './supabase/liquidity'
@@ -14,10 +23,11 @@ export async function generateAntes(
   ante: number,
   totalMarketCost: number
 ) {
-  if (
-    contract.mechanism === 'cpmm-multi-1' &&
-    !contract.shouldAnswersSumToOne
-  ) {
+  // NOTE: these branches must cover cpmm-multi-2 as well as cpmm-multi-1 — the
+  // ante LiquidityProvision row is what records the creator as the pool's LP, so
+  // that resolution returns the pools' resolved value to them (without it the
+  // ante is stranded). `isMultiCpmm` covers both mechanisms.
+  if (isMultiCpmm(contract) && !contract.shouldAnswersSumToOne) {
     const { answers } = contract
     // Each answer's pool was seeded with an even share of the ante. Record
     // that, not the pool's geometric mean: the two agree for an answer that
@@ -35,10 +45,7 @@ export async function generateAntes(
 
       await insertLiquidity(pg, lp)
     }
-  } else if (
-    contract.mechanism === 'cpmm-multi-1' ||
-    contract.mechanism === 'cpmm-1'
-  ) {
+  } else if (isMultiCpmm(contract) || contract.mechanism === 'cpmm-1') {
     const lp = getCpmmInitialLiquidity(
       providerId,
       contract as BinaryContract | CPMMMultiContract,
@@ -51,7 +58,7 @@ export async function generateAntes(
   const drizzledAmount = totalMarketCost - ante
   if (
     drizzledAmount > 0 &&
-    (contract.mechanism === 'cpmm-1' || contract.mechanism === 'cpmm-multi-1')
+    (contract.mechanism === 'cpmm-1' || isMultiCpmm(contract))
   ) {
     return await pg.txIf(async (tx) => {
       await runTxnOutsideBetQueue(tx, {
@@ -63,6 +70,42 @@ export async function generateAntes(
         token: 'M$',
         fromType: 'USER',
       })
+      if (
+        INDEPENDENT_LIQUIDITY_EARMARK_ENABLED &&
+        isMultiCpmm(contract) &&
+        !contract.shouldAnswersSumToOne
+      ) {
+        // The answers take it as their own pending subsidy, in equal shares,
+        // as a later whole-market add does (addSubsidyToOpenAnswers).
+        const updated = await updateContract(tx, contract.id, {
+          totalLiquidity: FieldVal.increment(drizzledAmount),
+        })
+        const answers = await addSubsidyToOpenAnswers(
+          tx,
+          contract.id,
+          drizzledAmount
+        )
+        if (answers.length === 0)
+          throw new APIError(400, 'Multiple choice markets need an answer')
+        // The market's creation announces its answers with their subsidy,
+        // and the total it is part of: pages take the answers' pending subsidy
+        // off the market's total to show what is active.
+        const updatedById = keyBy(answers, 'id')
+        contract.answers = contract.answers.map((a) => updatedById[a.id] ?? a)
+        if ('totalLiquidity' in updated)
+          contract.totalLiquidity = updated.totalLiquidity
+        await insertLiquidity(
+          tx,
+          getNewLiquidityProvision(
+            providerId,
+            drizzledAmount,
+            contract,
+            undefined,
+            answers.map((a) => a.id)
+          )
+        )
+        return
+      }
       const newLiquidityProvision = getNewLiquidityProvision(
         providerId,
         drizzledAmount,

@@ -4,7 +4,12 @@ import {
   getInitialProbability,
 } from 'common/calculate'
 import { binAvg, maxMinBin, serializeMultiPoints } from 'common/chart'
-import { Contract, ContractParams, MultiContract } from 'common/contract'
+import {
+  Contract,
+  ContractParams,
+  isMultiCpmm,
+  MultiContract,
+} from 'common/contract'
 import { getContractOGProps } from 'common/contract-seo'
 import { getChartAnnotations } from 'common/supabase/chart-annotations'
 import {
@@ -16,10 +21,7 @@ import {
   getTopContractMetrics,
 } from 'common/supabase/contract-metrics'
 import { getTopicsOnContract } from 'common/supabase/groups'
-import {
-  getPerpPositionCount,
-  getPerpTradeCount,
-} from 'common/supabase/perps'
+import { getPerpPositionCount, getPerpTradeCount } from 'common/supabase/perps'
 import { SupabaseClient } from 'common/supabase/utils'
 import { buildArray } from 'common/util/array'
 import { removeUndefinedProps } from 'common/util/object'
@@ -32,7 +34,7 @@ import {
   getSortedAnswers,
   sortAnswers,
 } from './answer'
-import { getBetPointsBetween, getTotalBetCount } from './bets'
+import { getBetPointsAndLatestBetTime, getTotalBetCount } from './bets'
 import { MarketContract } from './contract'
 import { getDashboardsToDisplayOnContract } from './supabase/dashboards'
 import { unauthedApi } from './util/api'
@@ -76,7 +78,7 @@ export async function getContractParams(
   const contractSlug = contract.slug
   const isCpmm1 = contract.mechanism === 'cpmm-1'
   const hasMechanism = contract.mechanism !== 'none'
-  const isMulti = contract.mechanism === 'cpmm-multi-1'
+  const isMulti = isMultiCpmm(contract)
   const isNumber = contract.outcomeType === 'NUMBER'
   const isPerp = contract.mechanism === 'perp'
   const numberContractBetCount = async () =>
@@ -86,11 +88,11 @@ export async function getContractParams(
       }).then((res) => res.count)
     )
   const includeRedemptions =
-    contract.mechanism === 'cpmm-multi-1' && contract.shouldAnswersSumToOne
+    isMultiCpmm(contract) && contract.shouldAnswersSumToOne
   const [
     totalBets,
     lastBetArray,
-    allBetPoints,
+    betPoints,
     comments,
     pinnedComments,
     totalComments,
@@ -121,13 +123,13 @@ export async function getContractParams(
         )
       : ([] as Bet[]),
     hasMechanism && !shouldHideGraph(contract)
-      ? getBetPointsBetween(contract as MarketContract, {
+      ? getBetPointsAndLatestBetTime(contract as MarketContract, {
           filterRedemptions: !includeRedemptions,
           includeZeroShareRedemptions: includeRedemptions,
           beforeTime: (contract.lastBetTime ?? contract.createdTime) + 1,
           afterTime: contract.createdTime,
         })
-      : [],
+      : { points: [], latestBetTime: undefined },
     getRecentTopLevelCommentsAndReplies(db, contract.id, 25),
     getPinnedComments(db, contract.id),
     getNumContractComments(contract.id),
@@ -137,16 +139,13 @@ export async function getContractParams(
       : isPerp
       ? getPerpPositionCount(contract.id, db)
       : 0,
-    retryUnAuthedApi(
-      contractSlug,
-      'get-related-markets',
-      () =>
-        unauthedApi('get-related-markets', {
-          contractId: contract.id,
-          limit: 10,
-          question: contract.question,
-          uniqueBettorCount: contract.uniqueBettorCount,
-        })
+    retryUnAuthedApi(contractSlug, 'get-related-markets', () =>
+      unauthedApi('get-related-markets', {
+        contractId: contract.id,
+        limit: 10,
+        question: contract.question,
+        uniqueBettorCount: contract.uniqueBettorCount,
+      })
     ),
     getChartAnnotations(contract.id, db),
     getTopicsOnContract(contract.id, db),
@@ -154,6 +153,7 @@ export async function getContractParams(
   ])
 
   // TODO: getMultiBetPoints breaks NUMBER market time series charts and I think MULTI_NUMERIC as well when they get enough bets
+  const allBetPoints = betPoints.points
   const multiPoints = isMulti ? getMultiBetPoints(allBetPoints, contract) : {}
   const multiPointsString = mapValues(multiPoints, (v) => pointsToBase64(v))
 
@@ -168,10 +168,11 @@ export async function getContractParams(
     points: ogPointsString,
   })
 
-  if (
-    contract.outcomeType === 'MULTIPLE_CHOICE' &&
-    contract.mechanism === 'cpmm-multi-1'
-  ) {
+  // Counted before the truncation below. The page loads the rest with the live
+  // contract, and until then knows from the count that it doesn't hold them all
+  const totalAnswers =
+    'answers' in contract ? contract.answers.length : undefined
+  if (contract.outcomeType === 'MULTIPLE_CHOICE' && isMultiCpmm(contract)) {
     contract.answers = sortAnswers(contract, contract.answers)
       .slice(0, 20)
       .map((a) => omit(a, ['textFts', 'fsUpdatedTime']) as any)
@@ -186,10 +187,14 @@ export async function getContractParams(
     pointsString,
     ogCardProps,
     multiPointsString,
+    // What the points are known to hold: the response they were made from can
+    // be older than the contract above.
+    pointsLatestBetTime: betPoints.latestBetTime,
     comments,
     totalComments,
     totalPositions,
     totalBets,
+    totalAnswers,
     topContractMetrics,
     relatedContracts: relatedContracts.marketsFromEmbeddings as Contract[],
     chartAnnotations,
@@ -302,7 +307,7 @@ export const getAnswerProbAtEveryBetTime = (
 }
 
 export const shouldHideGraph = (contract: Contract) => {
-  if (contract.mechanism !== 'cpmm-multi-1') return false
+  if (!isMultiCpmm(contract)) return false
   if (
     contract.outcomeType == 'NUMBER' ||
     contract.outcomeType == 'MULTI_NUMERIC' ||

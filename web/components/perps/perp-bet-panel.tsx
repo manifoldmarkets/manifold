@@ -57,6 +57,8 @@ import { api } from 'web/lib/api/api'
 import { usePersistentLocalState } from 'web/hooks/use-persistent-local-state'
 import { useUser } from 'web/hooks/use-user'
 import { track } from 'web/lib/service/analytics'
+import { usePerpOrder } from './use-perp-order'
+import { PerpExecutionNotice } from './perp-execution-notice'
 import { PerpPositionRow } from './use-perp-positions'
 
 // Tick labels rendered under the leverage slider. Density scales with the
@@ -80,6 +82,7 @@ const getLeverageMarks = (maxLeverage: number) => {
 
 export const PerpBetPanel = (props: {
   contract: PerpContract
+  initialDirection?: 'long' | 'short'
   // Called after a successful trade so the page re-polls positions/pools
   // immediately instead of waiting for the next 15s tick.
   onTrade?: () => void
@@ -102,9 +105,12 @@ export const PerpBetPanel = (props: {
     oracleTradingPaused = false,
   } = props
   const user = useUser()
+  const { order, pending, acceptOrder } = usePerpOrder(contract.id, onTrade)
 
-  const [direction, setDirection] = useState<'long' | 'short'>('long')
-  const [expanded, setExpanded] = useState(false)
+  const [direction, setDirection] = useState<'long' | 'short'>(
+    props.initialDirection ?? 'long'
+  )
+  const [expanded, setExpanded] = useState(!!props.initialDirection)
   const [margin, setMargin] = useState<number | undefined>(10)
   const [leverage, setLeverage] = usePersistentLocalState<number>(
     2,
@@ -136,8 +142,8 @@ export const PerpBetPanel = (props: {
   // Preselect the held side, so "add to position" is the default action when
   // one exists (one-way mode: opening the opposite side is a flip).
   useEffect(() => {
-    if (openDirection) setDirection(openDirection)
-  }, [openDirection])
+    if (openDirection && !props.initialDirection) setDirection(openDirection)
+  }, [openDirection, props.initialDirection])
 
   const price = Number(contract.oraclePrice)
   const priceDecimals = inferPriceDecimals([
@@ -482,6 +488,7 @@ export const PerpBetPanel = (props: {
       )
       return
     }
+    if (pending) return
     setSubmitting(true)
     try {
       const fingerprint = [
@@ -503,41 +510,18 @@ export const PerpBetPanel = (props: {
         idempotencyKey: request.idempotencyKey,
         maxFee,
       })
-      const verb = isAdd ? 'Added to' : isFlip ? 'Flipped to' : 'Opened'
-      toast.success(
-        `${verb} ${direction} at ${formatOraclePrice(
-          contract.oracleFeedId,
-          res.position.entryPrice,
-          priceDecimals
-        )}`
-      )
-      track('bet', {
-        location: 'bet panel',
-        outcomeType: contract.outcomeType,
-        token: contract.token,
-        slug: contract.slug,
+      acceptOrder(res.order)
+      track('perp trade', {
         contractId: contract.id,
+        action: 'trade',
+        direction,
         amount: margin,
-        outcome: direction,
-        isLimitOrder: false,
-        boosted: contract.boosted,
         leverage: effectiveLeverage,
-        notional,
-        perpAction: isAdd ? 'add' : isFlip ? 'flip' : 'open',
-        // Fee distribution telemetry: what rate people actually pay and how
-        // big they trade relative to the pool, for tuning takerFeeImpact.
-        // ALWAYS the engine's charged values from the trade response, never
-        // the client preview — the preview can lag pools/positions, and this
-        // dataset calibrates the impact coefficient.
-        fee: res.fee,
-        feeBps:
-          res.feeBps ??
-          (notional > 0 && res.fee > 0 ? (res.fee / notional) * 10_000 : 0),
-        poolShareAfter: res.poolShareAfter ?? feeDetails.poolShareAfter,
+        token: contract.token,
+        status: res.order?.status,
       })
-      // Reflect the trade everywhere on the page (position panel, pools,
-      // funding, this panel's open direction) immediately — onTrade bumps
-      // the parent's refreshKey, which refetches positions cache-bypassed.
+      if (res.order?.status === 'pending')
+        toast('Order submitted — waiting for the next price')
       pendingTrade.current = null
       onTrade?.()
     } catch (err: unknown) {
@@ -577,6 +561,12 @@ export const PerpBetPanel = (props: {
   if (!expanded) {
     return (
       <Col className="mt-2 w-full gap-1">
+        {order && order.status !== 'filled' && (
+          <PerpExecutionNotice
+            order={order}
+            closing={order.request.kind === 'close' || isFlip}
+          />
+        )}
         <Row className="w-full items-center gap-3">
           <Button
             color="green"
@@ -702,11 +692,16 @@ export const PerpBetPanel = (props: {
         </div>
       )}
 
+      <PerpExecutionNotice
+        order={order}
+        closing={order?.request.kind === 'close' || isFlip}
+      />
       <Button
         color={submitColor}
         onClick={onSubmit}
         loading={submitting}
         disabled={
+          pending ||
           submitting ||
           !user ||
           // Positions must be loaded before the previewed fee (and add/flip

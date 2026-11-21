@@ -14,6 +14,7 @@ import {
   contractPath,
   getMainBinaryMCAnswer,
   isBinaryMulti,
+  isMultiCpmm,
 } from 'common/contract'
 import { getMultiBetPoints, getSingleBetPoints } from 'common/contract-params'
 import {
@@ -56,7 +57,7 @@ import { Col } from 'web/components/layout/col'
 import { Row } from 'web/components/layout/row'
 import { Spacer } from 'web/components/layout/spacer'
 import { FeedPerpPriceSparkline } from 'web/components/perps/feed-perp-price-sparkline'
-import { PerpMarketBadge } from 'web/components/perps/perp-market-badge'
+import { MarketTitleLabel } from 'web/components/contract/market-title-label'
 import { PerpOracleAttribution } from 'web/components/perps/perp-oracle-attribution'
 import { useLivePerpContract } from 'web/components/perps/use-live-perp-contract'
 import { PollPanel } from 'web/components/poll/poll-panel'
@@ -112,7 +113,7 @@ export async function getStaticProps(props: {
       contract.outcomeType === 'DATE'
     ) {
       const includeRedemptions =
-        contract.mechanism === 'cpmm-multi-1' && contract.shouldAnswersSumToOne
+        isMultiCpmm(contract) && contract.shouldAnswersSumToOne
       const allBetPoints = await getBetPointsBetween(contract, {
         filterRedemptions: !includeRedemptions,
         includeZeroShareRedemptions: includeRedemptions,
@@ -351,6 +352,7 @@ function ContractSmolView(props: {
           className="hover:text-primary-700 text-ink-1000 text-lg transition-all hover:underline sm:text-xl lg:mb-4 lg:text-2xl"
           rel="noreferrer"
         >
+          <MarketTitleLabel contract={contract} className="mr-1" />
           {question}
         </a>
         {isBinary && (
@@ -397,7 +399,7 @@ function ContractSmolView(props: {
           >
             {(w, h) =>
               mainBinaryMCAnswer &&
-              contract.mechanism === 'cpmm-multi-1' &&
+              isMultiCpmm(contract) &&
               contract.outcomeType !== 'NUMBER' ? (
                 <div className="flex h-full flex-col justify-center">
                   {showMultiChart && (
@@ -566,7 +568,7 @@ function PerpContractSmolView(props: {
         rel="noreferrer"
         className="hover:text-primary-700 mt-1 flex min-w-0 items-start gap-2 text-lg font-semibold leading-tight transition-colors"
       >
-        <PerpMarketBadge contract={contract} />
+        <MarketTitleLabel contract={contract} />
         <span className="line-clamp-2">{contract.question}</span>
       </a>
 
@@ -618,6 +620,7 @@ function PerpContractSmolView(props: {
         className="mt-1 min-h-0 w-full flex-1 justify-center"
         showSummary
         showYAxis
+        hideCredit
         loadingState={
           <div className="text-ink-400 flex min-h-[64px] flex-1 items-center justify-center text-center text-xs">
             Loading 7D oracle history…

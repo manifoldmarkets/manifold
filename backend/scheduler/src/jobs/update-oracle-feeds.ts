@@ -1,3 +1,5 @@
+import { deliverPerpOrderEffects } from 'shared/perps/order-effects'
+import { settlePerpOrderBacklog } from 'shared/perps/engine'
 import {
   publishOracleObservation,
   reportOracleTickFailure,
@@ -6,9 +8,11 @@ import { normalizeOraclePointBatch } from 'common/perps/oracle'
 import { MINUTE_MS } from 'common/util/time'
 
 import { insertOraclePrices } from 'shared/oracle'
+import { databaseOracleClock } from 'shared/oracle-clock'
 import {
   ORACLE_FEEDS,
   OracleFeedDef,
+  isOracleFeedLive,
   validateOraclePoint,
 } from 'shared/oracle-feeds'
 import {
@@ -25,7 +29,7 @@ import { FAST_TICK_ORACLE_BOUNDS } from 'shared/perps/oracle-tick-bounds'
 //      ordering, and upsert into oracle_prices.
 //   2. Apply the price to every live perp on the feed via runOracleUpdate
 //      (liquidation + ADL run atomically with the price write — do NOT add a
-//      cheaper price-only path; closes settle against the cached price).
+//      cheaper price-only path; pending trades settle after this risk pass).
 //   3. Alert (log.error → GCP log-based alerting) when a feed goes stale.
 // `daily` feeds are written by their own jobs; their staleness is checked by
 // the hourly update-perps job, which sees which live contracts they back.
@@ -40,20 +44,44 @@ import { FAST_TICK_ORACLE_BOUNDS } from 'shared/perps/oracle-tick-bounds'
 // in-flight guard below is a strictly finer-grained `protect`: it still
 // prevents a feed from stacking on ITSELF, without coupling feeds to each
 // other.
+// Independent guards, so a stalled backlog pass cannot hold up outbox
+// delivery for every market, or the reverse.
+const orderHousekeeping = {
+  backlog: { running: false, run: settlePerpOrderBacklog },
+  effects: { running: false, run: deliverPerpOrderEffects },
+}
 export async function updateOracleFeeds() {
+  for (const job of Object.values(orderHousekeeping)) {
+    if (job.running) continue
+    job.running = true
+    void job
+      .run()
+      .catch((error) => log.error('[perp-orders] housekeeping failed', error))
+      .finally(() => {
+        job.running = false
+      })
+  }
+
   const pg = createSupabaseDirectClient()
   const now = Date.now()
 
+  // Before dispatching, so the firing that abandons a stuck run also starts
+  // its replacement instead of leaving the feed dark for one more tick.
+  releaseStuckFeeds(now)
+
   for (const feed of ORACLE_FEEDS) {
+    // A retired feed, or one whose source does not exist yet, is complete or
+    // not started — not stale. No poll, no probe, no alert. (The 2026
+    // generic ballot paged the daily-feed dead-man hourly for two days after
+    // its market settled before this existed.)
+    if (!isOracleFeedLive(feed)) continue
     if (feed.cadence === 'fast') {
       if (isPollDue(feed.id, feed.pollPeriodMs, now))
-        dispatch(feed.id, () => tickOneFeed(pg, feed))
+        dispatch(feed.id, (isCurrent) => tickOneFeed(pg, feed, isCurrent))
     } else if (isPollDue(feed.id, DAILY_PROBE_PERIOD_MS, now)) {
       dispatch(feed.id, () => probeDailyFeedStaleness(pg, feed))
     }
   }
-
-  alertOnStuckFeeds(now)
 }
 
 // Per-feed poll throttle. The cron fires at the rate the FASTEST feed wants
@@ -62,43 +90,61 @@ export async function updateOracleFeeds() {
 // in-memory — a scheduler restart polls everything once immediately, which is
 // the correct bias: fresher marks, and staleness alerting re-arms at once.
 const lastPollAttempt: Record<string, number> = {}
-/** Start time of the run currently in flight, or absent when idle. */
-const inFlightSince: Record<string, number> = {}
-/** Last time a stuck feed was reported, to keep the alert to once a period. */
-const lastStuckAlert: Record<string, number> = {}
+/** The run currently holding each feed's slot, or absent when idle. Compared
+ * by identity: a run that was abandoned as stuck may settle long after a newer
+ * run has taken its slot, and must not clear that newer run's entry. */
+const inFlight: Record<string, { startedAt: number }> = {}
 
-// How overdue an in-flight run must be before it is treated as stuck. Every
-// fetch adapter is bounded (AbortSignal.timeout), but the DB work behind
-// runOracleUpdate is not, and an advisory-lock wait or a pool starvation can
-// last far longer than any poll period.
+// How overdue an in-flight run must be before it is abandoned. Every fetch
+// adapter is bounded (AbortSignal.timeout), the fast tick bounds its own lock
+// and statement waits, and the pg client stops waiting on a query after an
+// hour — yet a btc-usd poll dispatched at 2026-09-26 17:09:48 UTC never
+// settled and logged nothing, not even the pg read timeout, so something in
+// it had no bound at all. Healthy runs finish in well under a second; a run
+// still going after two minutes is not coming back in time to matter.
 const STUCK_GRACE_MS = 2 * MINUTE_MS
-const STUCK_ALERT_INTERVAL_MS = 5 * MINUTE_MS
 
 /**
- * Because dispatch skips a feed while its previous run is in flight, a promise
- * that never settles takes that feed permanently dark — silently, since the
- * staleness check lives INSIDE the work that is no longer running. The job
- * itself keeps reporting success either way: `updateOracleFeeds` returns after
- * dispatching, so `scheduler_info.last_end_time` is now a dispatcher heartbeat
- * and says nothing about whether feed work completes. (`perp-launch-preflight`
- * reads that column as a liveness signal; it still correctly means "the job is
- * firing", which is what it checks.) This is the compensating signal.
+ * Abandon any run that has been in flight past STUCK_GRACE_MS, so the feed's
+ * next poll can start.
  *
- * `update-perps` would also catch it hourly for feeds with a live market; this
- * reports in minutes and covers feeds that have no market yet.
+ * Because dispatch skips a feed while its previous run is in flight, a promise
+ * that never settles would otherwise take that feed permanently dark — and
+ * silently, since the staleness check lives INSIDE the work that is no longer
+ * running. The job itself keeps reporting success either way:
+ * `updateOracleFeeds` returns after dispatching, so
+ * `scheduler_info.last_end_time` is a dispatcher heartbeat and says nothing
+ * about whether feed work completes. (`perp-launch-preflight` reads that
+ * column as a liveness signal; it still correctly means "the job is firing",
+ * which is what it checks.) This used to only log, every five minutes, while
+ * the feed stayed dark: the BTC market above sat frozen for six hours until
+ * the scheduler was redeployed.
+ *
+ * Abandoning does not cancel the run; it stops it blocking the feed, and the
+ * run checks before publishing and discards its result once abandoned (see
+ * discardIfAbandoned). That check is what makes a late finish safe: some
+ * adapters stamp a point when the fetch returns, so a run that hung and then
+ * finished would otherwise publish old quotes under a timestamp newer than
+ * its replacement's. A run abandoned mid-publish has already stamped its
+ * point, and overlapping a fresh run is safe then: runOracleUpdate serializes
+ * on the per-contract advisory lock, decideOracleTransition ignores a point
+ * older than the contract's cached one (so a late apply cannot move the mark
+ * backwards), provider health is ordered by checkedAt, and oracle_prices
+ * inserts are idempotent on (feed_id, ts). A source that hangs on EVERY poll
+ * leaks one run per grace period, each reported here — a better failure than a
+ * feed that is silently dark.
  */
-const alertOnStuckFeeds = (now: number) => {
-  for (const feedId of Object.keys(inFlightSince)) {
-    const startedAt = inFlightSince[feedId]
-    if (startedAt == null) continue
-    const age = now - startedAt
+const releaseStuckFeeds = (now: number) => {
+  for (const feedId of Object.keys(inFlight)) {
+    const run = inFlight[feedId]
+    if (!run) continue
+    const age = now - run.startedAt
     if (age < STUCK_GRACE_MS) continue
-    if (now - (lastStuckAlert[feedId] ?? 0) < STUCK_ALERT_INTERVAL_MS) continue
-    lastStuckAlert[feedId] = now
+    delete inFlight[feedId]
     log.error(
       `[oracle-feeds] ${feedId}: poll has been in flight for ${Math.round(
         age / 1000
-      )}s and is blocking its own next run — the feed is effectively dark`
+      )}s — abandoning it so the feed can poll again`
     )
   }
 }
@@ -116,16 +162,22 @@ const alertOnStuckFeeds = (now: number) => {
  * reject; the `.catch` is a backstop so a future edit that lets one throw
  * cannot become an unhandled rejection that takes the scheduler down.
  */
-const dispatch = (feedId: string, run: () => Promise<void>) => {
-  if (inFlightSince[feedId] != null) return
-  const startedAt = Date.now()
-  inFlightSince[feedId] = startedAt
-  lastPollAttempt[feedId] = startedAt
-  void run()
+const dispatch = (
+  feedId: string,
+  run: (isCurrent: () => boolean) => Promise<void>
+) => {
+  if (inFlight[feedId]) return
+  const entry = { startedAt: Date.now() }
+  inFlight[feedId] = entry
+  lastPollAttempt[feedId] = entry.startedAt
+  // False once releaseStuckFeeds has abandoned this run.
+  void run(() => inFlight[feedId] === entry)
     .catch((err) => log.error(`[oracle-feeds] ${feedId}: unhandled — ${err}`))
     .finally(() => {
-      delete inFlightSince[feedId]
-      delete lastStuckAlert[feedId]
+      // Only release our own slot. If releaseStuckFeeds abandoned this run, a
+      // newer one may hold the slot by now; clearing it would let a third run
+      // stack on top of that one.
+      if (inFlight[feedId] === entry) delete inFlight[feedId]
     })
 }
 
@@ -242,13 +294,32 @@ const probeDailyFeedStaleness = async (
   }
 }
 
-const tickOneFeed = async (pg: SupabaseDirectClient, feed: OracleFeedDef) => {
+// An abandoned run publishes nothing. Checked after every fetch, since the
+// fetch is where a run can hang. Even with sampling timestamps retained, an
+// abandoned run must not resume publishing after its replacement takes over.
+const discardIfAbandoned = (feed: OracleFeedDef, isCurrent: () => boolean) => {
+  if (isCurrent()) return false
+  log.warn(
+    `[oracle-feeds] ${feed.id}: abandoned poll finished; discarding its result`
+  )
+  return true
+}
+
+const tickOneFeed = async (
+  pg: SupabaseDirectClient,
+  feed: OracleFeedDef,
+  isCurrent: () => boolean
+) => {
+  // Observations are stamped on the clock that stamps pending orders.
+  const clock = databaseOracleClock(pg)
   try {
     if (feed.fetchObservation) {
+      const observation = await feed.fetchObservation(clock)
+      if (discardIfAbandoned(feed, isCurrent)) return
       await publishOracleObservation(
         pg,
         feed,
-        await feed.fetchObservation(),
+        observation,
         FAST_TICK_ORACLE_BOUNDS
       )
       return
@@ -271,6 +342,7 @@ const tickOneFeed = async (pg: SupabaseDirectClient, feed: OracleFeedDef) => {
       // the source's block cadence, not the tick rate, so shouldWrite's
       // dedupe isn't needed here.
       const points = await feed.fetchRecent()
+      if (discardIfAbandoned(feed, isCurrent)) return
       const valid: { ts: number; price: number }[] = []
       for (const point of points) {
         const rejection = validateOraclePoint(feed, null, point)
@@ -297,7 +369,8 @@ const tickOneFeed = async (pg: SupabaseDirectClient, feed: OracleFeedDef) => {
         }
       }
     } else if (feed.fetchLatest) {
-      const point = await feed.fetchLatest()
+      const point = await feed.fetchLatest(clock)
+      if (discardIfAbandoned(feed, isCurrent)) return
       if (point) {
         const rejection = validateOraclePoint(feed, prev, point)
         if (rejection) {
@@ -306,7 +379,13 @@ const tickOneFeed = async (pg: SupabaseDirectClient, feed: OracleFeedDef) => {
               point.ts
             ).toISOString()} — ${rejection}`
           )
-        } else if (shouldWrite(feed, prev, point)) {
+        } else if (
+          shouldWrite(feed, prev, point) ||
+          (await pg.oneOrNone(
+            "select o.id from perp_orders o join contracts c on c.id=o.contract_id where c.data->>'oracleFeedId'=$1 and o.status='pending' limit 1",
+            [feed.id]
+          ))
+        ) {
           await insertOraclePrices(pg, feed.id, [point])
           latest = point
         }
@@ -331,6 +410,7 @@ const tickOneFeed = async (pg: SupabaseDirectClient, feed: OracleFeedDef) => {
       return
     }
     const latestPoint = latest
+    if (discardIfAbandoned(feed, isCurrent)) return
 
     // Apply to live perps on this feed. runOracleUpdate takes the
     // per-contract advisory lock and no-ops cheaply when nothing changed.

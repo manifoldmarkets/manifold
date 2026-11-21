@@ -20,9 +20,11 @@ import { ReactNode, useEffect, useState } from 'react'
 import { useAnimatedNumber } from 'web/hooks/use-animated-number'
 import { useUser } from 'web/hooks/use-user'
 import { track } from 'web/lib/service/analytics'
+import { onSignedOutBetPress } from 'web/lib/util/signed-out-bet'
 import { formatTime } from 'client-common/lib/time'
 import { MoneyDisplay } from '../bet/money-display'
 import { SellSharesModal } from '../bet/sell-row'
+import { TradeDialog } from '../bet/trade-ticket'
 import { Button } from '../buttons/button'
 import { Col } from '../layout/col'
 import { Modal, MODAL_CLASS, SCROLLABLE_MODAL_CLASS } from '../layout/modal'
@@ -209,12 +211,40 @@ export const AddComment = (props: { onClick: () => void }) => {
   )
 }
 
+// The answer buttons open a trade ticket in place. With nobody signed in, the
+// press can also open sign-in (see common/signed-out-bet.ts).
+export const onAnswerBetPress = (
+  contract: CPMMMultiContract,
+  answer: Answer,
+  outcome: 'YES' | 'NO',
+  user: User | null | undefined
+) => {
+  // TODO: Twomba tracking bet terminology
+  track('bet intent', {
+    location: 'answer panel',
+    contractId: contract.id,
+    answerId: answer.id,
+    outcome,
+    signedOut: !user,
+  })
+  // Only once auth has settled on nobody: sign-in must not open at an account
+  // that is still loading.
+  if (user === null)
+    onSignedOutBetPress({
+      contractId: contract.id,
+      location: 'answer panel',
+      surface: 'ticket',
+      outcome,
+    })
+}
+
 export const MultiBettor = (props: {
   answer: Answer
   contract: CPMMMultiContract
   buttonClassName?: string
 }) => {
   const { answer, contract, buttonClassName } = props
+  const user = useUser()
   const [outcome, setOutcome] = useState<'YES' | 'NO' | undefined>(undefined)
 
   return (
@@ -239,8 +269,7 @@ export const MultiBettor = (props: {
         className={clsx('bg-primary-50', buttonClassName)}
         onClick={(e) => {
           e.stopPropagation()
-          // TODO: Twomba tracking bet terminology
-          track('bet intent', { location: 'answer panel' })
+          onAnswerBetPress(contract, answer, 'YES', user)
           setOutcome('YES')
         }}
       >
@@ -261,7 +290,13 @@ const YesNoBetButtons = (props: {
     !!user &&
     user.id === contract.creatorId &&
     contract.creatorBannedFromBetting === true
-  const [outcome, setOutcome] = useState<'YES' | 'NO' | undefined>(undefined)
+  // Kept after closing so the ticket doesn't flip sides while it fades out.
+  const [outcome, setOutcome] = useState<'YES' | 'NO'>('YES')
+  const [open, setOpen] = useState(false)
+  const openTicket = (side: 'YES' | 'NO') => {
+    setOutcome(side)
+    setOpen(true)
+  }
 
   if (isCreatorBanned) {
     return null
@@ -269,19 +304,17 @@ const YesNoBetButtons = (props: {
 
   return (
     <>
-      <Modal
-        open={outcome != undefined}
-        ariaLabel={`Bet on ${answer.text}`}
-        setOpen={(open) => setOutcome(open ? 'YES' : undefined)}
-      >
-        <AnswerCpmmBetPanel
-          answer={answer}
-          feedReason={feedReason}
-          contract={contract}
-          outcome={outcome}
-          closePanel={() => setOutcome(undefined)}
-        />
-      </Modal>
+      <TradeDialog
+        contract={contract}
+        multiProps={{ answers: contract.answers, answerToBuy: answer }}
+        open={open}
+        setOpen={setOpen}
+        initialOutcome={outcome}
+        trackingLocation="contract page answer"
+        feedReason={feedReason}
+        title={answer.text}
+        question={contract.question}
+      />
 
       <Button
         size="2xs"
@@ -291,9 +324,8 @@ const YesNoBetButtons = (props: {
         className={clsx('!px-2.5', fillColor ?? 'bg-canvas-50')}
         onClick={(e) => {
           e.stopPropagation()
-          // TODO: Twomba tracking bet terminology
-          track('bet intent', { location: 'answer panel' })
-          setOutcome('YES')
+          onAnswerBetPress(contract, answer, 'YES', user)
+          openTicket('YES')
         }}
       >
         Yes
@@ -306,9 +338,8 @@ const YesNoBetButtons = (props: {
         className={clsx('!px-2.5', fillColor ?? 'bg-canvas-50')}
         onClick={(e) => {
           e.stopPropagation()
-          // TODO: Twomba tracking bet terminology
-          track('bet intent', { location: 'answer panel' })
-          setOutcome('NO')
+          onAnswerBetPress(contract, answer, 'NO', user)
+          openTicket('NO')
         }}
       >
         No

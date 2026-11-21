@@ -15,7 +15,9 @@ import { Txn } from 'common/txn'
 import { filterDefined } from 'common/util/array'
 import { charities } from 'common/charity'
 import { convertTxn } from 'common/supabase/txns'
+import { toPublicTxn } from 'common/public-txn'
 import { LiquidityProvision } from 'common/liquidity-provision'
+import { isMultiCpmm } from 'common/contract'
 import { getContractsDirect } from 'shared/supabase/contracts'
 
 // market creation fees
@@ -187,7 +189,7 @@ const getTxnBalanceChanges = async (
     categoryFilter
       ? [before, after, userId, categoryFilter]
       : [before, after, userId],
-    convertTxn
+    (row) => toPublicTxn(convertTxn(row))
   )
   const contractIds = filterDefined(
     txns.map((txn) => getContractIdFromTxn(txn))
@@ -288,7 +290,7 @@ const getLiquidityBalanceChanges = async (
       answerText:
         doc.answerId &&
         contract.visibility === 'public' &&
-        contract.mechanism === 'cpmm-multi-1'
+        isMultiCpmm(contract)
           ? contract.answers.find((a) => a.id === doc.answerId)?.text
           : undefined,
     }

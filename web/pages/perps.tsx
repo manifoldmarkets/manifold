@@ -76,6 +76,10 @@ import { usePerpPositions } from 'web/components/perps/use-perp-positions'
 import { Avatar } from 'web/components/widgets/avatar'
 import { TokenNumber } from 'web/components/widgets/token-number'
 import { Tooltip } from 'web/components/widgets/tooltip'
+import {
+  MOD_ACTION_TEXT_CLASS,
+  ModActionBadge,
+} from 'web/components/moderation/mod-action'
 import { api } from 'web/lib/api/api'
 import { db } from 'web/lib/supabase/db'
 import { PerpSuggestion } from 'common/perps/suggestion'
@@ -734,6 +738,7 @@ export default function PerpsPage(props: { perps: Contract[] }) {
   const week = useWeekSeries(open)
   const activity = useRecentActivity(HUB_FEATURES.activity ? open : [])
   const user = useUser()
+  const isMnxCreator = !!user && user.id === getMnxCreatorId(ENV)
   // Nothing records referrals globally — every shareable page wires up both
   // halves itself. Incoming: a visitor who landed here from someone's link
   // carries their ?r= code, and this banks it so a sign-up in this session
@@ -957,9 +962,10 @@ export default function PerpsPage(props: { perps: Contract[] }) {
           <Col className="gap-1">
             {/* Back sits inline with the heading only (as on the sports
                 dashboards), so the subtitle and the stats strip below keep
-                the page's left edge. */}
+                the page's left edge. Hidden on desktop, where the sidebar
+                covers it. */}
             <Row className="items-center gap-1">
-              <BackButton size="xs" className="-ml-2 shrink-0" />
+              <BackButton size="xs" className="-ml-2 shrink-0 lg:hidden" />
               <h1 className="text-ink-1000 text-3xl font-semibold sm:text-4xl">
                 Perpetuals
               </h1>
@@ -989,11 +995,17 @@ export default function PerpsPage(props: { perps: Contract[] }) {
               </button>
             </div>
           </Col>
-          {user && (isAdminId(user.id) || user.id === getMnxCreatorId(ENV)) && (
+          {user && (isAdminId(user.id) || isMnxCreator) && (
             <Link
               href="/admin/mnx"
-              className="text-primary-600 text-sm hover:underline"
+              className={clsx(
+                'text-sm hover:underline',
+                isMnxCreator
+                  ? 'text-primary-600'
+                  : ['inline-flex items-center gap-1', MOD_ACTION_TEXT_CLASS]
+              )}
             >
+              {!isMnxCreator && <ModActionBadge admin />}
               Manage MNX markets
             </Link>
           )}
@@ -1028,7 +1040,14 @@ export default function PerpsPage(props: { perps: Contract[] }) {
         {selected ? (
           <Col className="gap-3">
             {railParam && <RailLayoutSwitcher current={railLayout} />}
-            <div className="grid grid-cols-1 items-start gap-4 xl:grid-cols-[minmax(0,1fr)_380px]">
+            <div
+              className={clsx(
+                'grid grid-cols-1 items-start gap-4 xl:grid-cols-[minmax(0,1fr)_380px]',
+                // Let the second row absorb a tall rail so activity stays
+                // directly below the terminal instead of splitting the excess.
+                railLayout === 'stack' && 'xl:grid-rows-[auto_1fr]'
+              )}
+            >
               {/* Fixed-width rail: a third of the grid was only ~330px at the
                   xl breakpoint, not enough for a ticker, sparkline, price,
                   change and lean side by side. */}
@@ -1212,14 +1231,19 @@ const YourPositions = (props: {
           </Row>
         </Row>
       )}
-      <Col className="divide-ink-200 dark:divide-ink-300 divide-y">
+      <Col
+        role="region"
+        aria-label="Open positions"
+        tabIndex={0}
+        className="divide-ink-200 dark:divide-ink-300 max-h-[min(22rem,45dvh)] divide-y overflow-y-auto overscroll-contain"
+      >
         {rows.map(({ p, contract, pnl, pnlPct, liqDistance }) => {
           const long = p.direction === 'long'
           return (
             <button
               key={`${p.contractId}-${p.direction}`}
               onClick={() => onSelect(contract.id)}
-              className="hover:bg-canvas-50 grid grid-cols-[3.25rem_minmax(0,1fr)_auto] items-center gap-x-2 px-3 py-2 text-left"
+              className="hover:bg-canvas-50 grid shrink-0 grid-cols-[3.25rem_minmax(0,1fr)_auto] items-center gap-x-2 px-3 py-2 text-left"
             >
               <span className="text-ink-900 truncate font-mono text-sm font-bold">
                 {getPerpTicker(contract)}
@@ -2491,7 +2515,10 @@ const SuggestionRow = (props: {
           <button
             onClick={() => onHide(s)}
             aria-label={`Hide "${s.name}"`}
-            className="text-ink-300 hover:text-scarlet-500 rounded p-1 transition-colors"
+            className={clsx(
+              'rounded p-1 transition-opacity hover:opacity-70',
+              MOD_ACTION_TEXT_CLASS
+            )}
           >
             <XIcon className="h-4 w-4" />
           </button>
@@ -2500,8 +2527,12 @@ const SuggestionRow = (props: {
       {onUnhide && (
         <button
           onClick={() => onUnhide(s)}
-          className="text-ink-500 hover:text-primary-500 shrink-0 rounded px-1 py-1 text-xs transition-colors"
+          className={clsx(
+            'flex shrink-0 items-center gap-1 rounded px-1 py-1 text-xs transition-opacity hover:opacity-70',
+            MOD_ACTION_TEXT_CLASS
+          )}
         >
+          <ModActionBadge />
           Unhide
         </button>
       )}
@@ -2719,8 +2750,12 @@ const Suggestions = () => {
             <Col className="border-ink-200 dark:border-ink-300 border-t">
               <button
                 onClick={() => setShowHidden((v) => !v)}
-                className="text-ink-400 hover:bg-canvas-50 hover:text-ink-600 px-3 py-2 text-left text-xs"
+                className={clsx(
+                  'hover:bg-canvas-50 flex items-center gap-1 px-3 py-2 text-left text-xs',
+                  MOD_ACTION_TEXT_CLASS
+                )}
               >
+                <ModActionBadge />
                 {hiddenList.length} hidden {showHidden ? '▾' : '▸'}
               </button>
               {showHidden && (
@@ -2870,7 +2905,7 @@ const MarketParameters = (props: { contract: PerpContract }) => {
     {
       label: 'Oracle',
       value: `pauses after ${formatCountdown(contract.maxOraclePriceAgeMs)}`,
-      note: 'Trades execute at the latest accepted oracle price. If the feed goes quiet for longer than this, opening and closing pause until it recovers.',
+      note: 'Orders wait for the next eligible oracle update. The displayed price is indicative; slow feeds may take longer.',
     },
   ]
   return (

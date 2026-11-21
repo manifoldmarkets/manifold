@@ -412,6 +412,14 @@ export const NEW_USER_HERLPER_IDS = [
   'OdBj5DW6PbYtnImvybpyZzfhb133', // jim
 ]
 
+// Accounts that create markets in bulk (ManifoldPolitics made 46 election
+// conditionals in one evening). Their followers still get the in-app
+// notification for each new market, but not the "<creator> asked <question>"
+// email, which would arrive once per market.
+export const NO_NEW_MARKET_EMAIL_CREATOR_IDS = [
+  'vuI5upWB8yU00rP7yxj95J2zd952', // ManifoldPolitics
+]
+
 export const OPTED_OUT_OF_LEAGUES = [
   'vuI5upWB8yU00rP7yxj95J2zd952', // ManifoldPolitics
   '8lZo8X5lewh4hnCoreI7iSc0GxK2', // ManifoldAI
@@ -429,6 +437,9 @@ export const HIDE_FROM_LEADERBOARD_USER_IDS = [
 ]
 
 export const INSTITUTIONAL_PARTNER_USER_IDS: string[] = []
+
+// @mods: tagging this account in a comment files a mod report
+export const MODS_USER_ID = 'WQJ92QkoqDPuyj6DAZ5lR6g1x573'
 
 export const BEING_DEAD_HEADS = [
   '6hHpzvRG0pMq8PNJs7RZj2qlZGn2',

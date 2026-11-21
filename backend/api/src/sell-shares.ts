@@ -8,9 +8,9 @@ import { onCreateBets } from 'api/on-create-bet'
 import { Answer } from 'common/answer'
 import { LimitBet } from 'common/bet'
 import { MS_PER_DAY } from 'common/loans'
-import { MarketContract } from 'common/contract'
+import { MarketContract, isMultiCpmm } from 'common/contract'
 import { ContractMetric } from 'common/contract-metric'
-import { CPMM_ARBITRAGE_ERROR_PREFIX } from 'common/calculate-cpmm'
+import { isCpmmDegenerateStateError } from 'common/calculate-cpmm'
 import { getCpmmMultiSellBetInfo, getCpmmSellBetInfo } from 'common/sell-bet'
 import { floatingLesserEqual } from 'common/util/math'
 import { randomString } from 'common/util/random'
@@ -67,7 +67,7 @@ const calculateSellResult = (
   let answer
   if (
     mechanism === 'cpmm-1' ||
-    (mechanism === 'cpmm-multi-1' && !contract.shouldAnswersSumToOne)
+    (isMultiCpmm(contract) && !contract.shouldAnswersSumToOne)
   ) {
     if (answerId) {
       answer = answers?.find((a) => a.id === answerId)
@@ -117,10 +117,7 @@ const calculateSellResult = (
     } catch (e) {
       // On a NaN-probability failure in the sum-to-one arbitrage, log the full
       // read-time pool state for diagnosis, then rethrow unchanged.
-      if (
-        e instanceof Error &&
-        e.message.startsWith(CPMM_ARBITRAGE_ERROR_PREFIX)
-      ) {
+      if (isCpmmDegenerateStateError(e)) {
         log.error('Sell arbitrage failed on degenerate pool state', {
           contractId: contract.id,
           mechanism: contract.mechanism,
@@ -233,7 +230,7 @@ const sellSharesMain: APIHandler<'market/:contractId/sell'> = async (
       contract: lockedContract,
       answers: lockedAnswers,
       unfilledBets: lockedUnfilledBets,
-      unfilledBetUserIds: lockedUnfilledBetUserIds,
+      balanceByUserId: lockedMakerBalances,
     } = await lockContractAndGetBetData(
       pgTrans,
       { ...props, outcome: oppositeOutcome },
@@ -248,11 +245,10 @@ const sellSharesMain: APIHandler<'market/:contractId/sell'> = async (
       )
     user.balance = balanceByUserId[uid]
 
-    for (const userId of lockedUnfilledBetUserIds) {
-      if (!(userId in balanceByUserId)) {
-        // Assume other makers have infinite balance since they are not involved in this bet.
-        balanceByUserId[userId] = Number.MAX_SAFE_INTEGER
-      }
+    // As in placeBetMain: the other makers keep the balances read with their
+    // orders, so the sale is worked out here as it was simulated.
+    for (const [userId, balance] of Object.entries(lockedMakerBalances)) {
+      if (!(userId in balanceByUserId)) balanceByUserId[userId] = balance
     }
 
     const userMetric = contractMetrics.find(

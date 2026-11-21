@@ -12,6 +12,7 @@ import {
 } from 'common/perps/oracle'
 import { notifyPerpOracleResult } from 'shared/notifications/perps'
 import { runOracleUpdate } from 'shared/perps/engine'
+import { hasPendingPerpOrders } from 'shared/perps/orders'
 import {
   isOracleTickTimeout,
   OracleUpdateBounds,
@@ -28,7 +29,7 @@ import { log } from 'shared/utils'
  * on a long budget the alert lands BEFORE the market freezes at that
  * threshold. This is the signal nothing else provides: feed staleness reads
  * oracle_prices, which the publisher has already written by the time apply
- * runs, and the stuck-feed detector reads inFlightSince, which is clear
+ * runs, and the stuck-feed detector reads the in-flight guard, which is clear
  * because the poll itself completed. Both stay green while a single contract
  * silently stops tracking the price it executes against.
  */
@@ -180,7 +181,28 @@ export const applyOraclePointToLivePerps = async (
         persistedPoint.sourceTs,
         bounds,
         health
-      )
+      ).catch(async (err) => {
+        // A bounded tick that gives up leaves this persisted point unapplied,
+        // and every order waiting on it would then be rejected as having
+        // missed its window. With orders waiting, apply late, not never.
+        if (
+          bounds == null ||
+          !isOracleTickTimeout(err) ||
+          !(await hasPendingPerpOrders(pg, contract.id))
+        )
+          throw err
+        log.warn(
+          `[oracle-feeds] ${contract.slug}: bounded apply of ${feedId} @ ${persistedPoint.ts} gave up with orders waiting; applying without bounds`
+        )
+        return runOracleUpdate(
+          contract.id,
+          persistedPoint.price,
+          persistedPoint.ts,
+          persistedPoint.sourceTs,
+          undefined,
+          health
+        )
+      })
       if (!result) continue
 
       if (result.solvencyHalt) {

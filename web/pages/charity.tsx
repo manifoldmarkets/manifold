@@ -18,6 +18,7 @@ import { api, APIError } from 'web/lib/api/api'
 import { Select } from 'web/components/widgets/select'
 import { SelectDropdown } from 'web/components/widgets/select-dropdown'
 import { Button } from 'web/components/buttons/button'
+import { ModActionBadge } from 'web/components/moderation/mod-action'
 import { Input } from 'web/components/widgets/input'
 import { Avatar } from 'web/components/widgets/avatar'
 import { UserLink } from 'web/components/widgets/user-link'
@@ -87,13 +88,25 @@ const COLORS = [
 ]
 
 export default function CharityGiveawayPage(props: { giveawayNum?: number }) {
+  // /charity and /charity/[giveawayNum] render this same component, so Next
+  // keeps its state when you switch giveaways. Key by giveaway so the reveal,
+  // wheel and entry form start fresh for each one.
+  return <CharityGiveaway key={props.giveawayNum ?? 'current'} {...props} />
+}
+
+function CharityGiveaway(props: { giveawayNum?: number }) {
   const { giveawayNum } = props
   const user = useUser()
   const isAdmin = useAdmin()
   const router = useRouter()
+  // useAPIGetter keys its cached data by `overrideKey ?? path`, not by props.
+  // Scope it per giveaway, or the last giveaway viewed shows until this one
+  // loads.
   const { data, refresh } = useAPIGetter(
     'get-charity-giveaway',
-    giveawayNum ? { giveawayNum } : {}
+    giveawayNum ? { giveawayNum } : {},
+    undefined,
+    `get-charity-giveaway-${giveawayNum ?? 'current'}`
   )
   const { data: giveawayListData } = useAPIGetter(
     'get-charity-giveaway-list',
@@ -393,9 +406,10 @@ export default function CharityGiveawayPage(props: { giveawayNum?: number }) {
           </p>
           {isAdmin && (
             <Button
-              color="indigo"
+              color="purple"
               onClick={() => setShowCreateGiveawayModal(true)}
             >
+              <ModActionBadge admin className="mr-1" />
               Create New Giveaway
             </Button>
           )}
@@ -460,10 +474,11 @@ export default function CharityGiveawayPage(props: { giveawayNum?: number }) {
               )}
               {isAdmin && (
                 <Button
-                  color="gray-outline"
+                  color="purple-outline"
                   size="sm"
                   onClick={handleOpenAdjustPrize}
                 >
+                  <ModActionBadge admin className="mr-1" />
                   Adjust prize
                 </Button>
               )}
@@ -472,10 +487,11 @@ export default function CharityGiveawayPage(props: { giveawayNum?: number }) {
                 (!activeGiveaway ||
                   activeGiveaway.giveawayNum === giveaway.giveawayNum) && (
                   <Button
-                    color="indigo"
+                    color="purple"
                     size="sm"
                     onClick={() => setShowCreateGiveawayModal(true)}
                   >
+                    <ModActionBadge admin className="mr-1" />
                     Create New Giveaway
                   </Button>
                 )}
@@ -613,12 +629,13 @@ export default function CharityGiveawayPage(props: { giveawayNum?: number }) {
                 winning charity.
               </p>
               <Button
-                color="indigo"
+                color="purple"
                 size="lg"
                 onClick={handleSelectWinner}
                 loading={isSelectingWinner}
                 disabled={isSelectingWinner}
               >
+                <ModActionBadge admin className="mr-1" />
                 🎟️ Draw Winning Entry
               </Button>
             </Col>
@@ -1258,10 +1275,12 @@ function GiveawayPieChart(props: {
 
 function SalesHistory(props: { giveawayNum: number; refreshKey: number }) {
   const { giveawayNum, refreshKey } = props
-  const { data, refresh } = useAPIGetter('get-charity-giveaway-sales', {
-    giveawayNum,
-    limit: 50,
-  })
+  const { data, refresh } = useAPIGetter(
+    'get-charity-giveaway-sales',
+    { giveawayNum, limit: 50 },
+    undefined,
+    `get-charity-giveaway-sales-${giveawayNum}`
+  )
 
   // Refresh sales when refreshKey changes
   useEffect(() => {

@@ -3,7 +3,7 @@ import {
   calculateMetricsFromProbabilityChanges,
   isEmptyMetric,
 } from 'common/calculate-metrics'
-import { Contract, CPMMMultiContract } from 'common/contract'
+import { Contract, CPMMMultiContract, isMultiCpmm } from 'common/contract'
 import { ContractMetric } from 'common/contract-metric'
 import { PERP_METRIC_PERIOD_MS } from 'common/perps/metric-periods'
 import { convertBet } from 'common/supabase/bets'
@@ -18,6 +18,7 @@ import {
 import { contractColumnsToSelect, isProd, log } from 'shared/utils'
 import { calculatePerpPeriodMetricUpdates } from './perps/user-contract-metric-periods'
 import { bulkUpdateDataQuery, bulkUpdateQuery } from './supabase/utils'
+import { MULTI_CPMM_MECHANISMS_SQL } from 'common/contract'
 
 const CHUNK_SIZE = isProd() ? 400 : 10
 export async function updateUserMetricPeriods(
@@ -114,6 +115,14 @@ export async function updateUserMetricPeriods(
 
   log(`Loaded ${allActiveUserIds.length} active users.`)
   const chunks = chunk(allActiveUserIds, CHUNK_SIZE)
+  // The computed metrics are only returned for a caller that asked about
+  // specific users (the API's get-daily-changed-metrics-and-contracts, one
+  // user at a time). The nightly run has no userIds and nobody reads its
+  // return value, yet it kept every metric for all ~27k users, 15k-27k rows
+  // per chunk across 69 chunks with their period histories, for the whole
+  // two-hour run, on a process that dies at a 14 GB heap. Skip the hoard
+  // unless someone will read it.
+  const collectMetricsByUser = userIds != null
   const metricsByUser: Record<string, ContractMetric[]> = {}
   const contractsById: Record<string, Contract> = {}
 
@@ -169,8 +178,11 @@ export async function updateUserMetricPeriods(
       (c) => !contractsById[c]
     )
     log('Loading contracts, answers, users, and current contract metrics...')
+    // A Set, not Array.includes: whales hold 10k+ positions, and the scan was
+    // quadratic, blocking the event loop for seconds per call.
+    const contractIdsWithoutActivitySet = new Set(contractIdsWithoutActivity)
     const contractIdsWithActivity = allContractIds.filter(
-      (contractId) => !contractIdsWithoutActivity.includes(contractId)
+      (contractId) => !contractIdsWithoutActivitySet.has(contractId)
     )
     // We could cache the contracts and answers to query for less data
     const results = await pg.multi(
@@ -199,7 +211,7 @@ export async function updateUserMetricPeriods(
     const contracts = results[0].map(convertContract)
     const answers = results[1].map(convertAnswer)
     contracts.forEach((c) => {
-      if (c.mechanism === 'cpmm-multi-1')
+      if (isMultiCpmm(c))
         contractsById[c.id] = {
           ...c,
           answers: answers.filter((a) => a.contractId === c.id),
@@ -227,6 +239,10 @@ export async function updateUserMetricPeriods(
 
     const currentMetricsByUserId = groupBy(
       currentContractMetrics,
+      (m) => m.userId
+    )
+    const metricsWithoutActivityByUserId = groupBy(
+      contractMetricsWithoutRecentActivity,
       (m) => m.userId
     )
     const perpMetricTargets = currentContractMetrics
@@ -258,9 +274,7 @@ export async function updateUserMetricPeriods(
     for (const userId of activeUserIds) {
       const userMetricRelevantBets = metricRelevantBets[userId] ?? []
       const userMetricsWithoutActivity =
-        contractMetricsWithoutRecentActivity.filter(
-          (metric) => metric.userId === userId
-        )
+        metricsWithoutActivityByUserId[userId] ?? []
 
       // Calculate ordinary metrics for contracts with recent bets.
       const metricRelevantBetsByContract = groupBy(
@@ -292,16 +306,22 @@ export async function updateUserMetricPeriods(
         ...freshPerpMetricsForUser,
       ]
 
-      metricsByUser[userId] = uniqBy(
-        [...freshMetrics, ...currentMetricsForUser],
-        (m) => m.contractId + m.answerId
-      )
-      for (const freshMetric of freshMetrics) {
-        const currentMetric = currentMetricsForUser.find(
-          (metric) =>
-            freshMetric.contractId === metric.contractId &&
-            freshMetric.answerId === metric.answerId
+      if (collectMetricsByUser) {
+        metricsByUser[userId] = uniqBy(
+          [...freshMetrics, ...currentMetricsForUser],
+          (m) => m.contractId + m.answerId
         )
+      }
+      // Index once instead of a .find per fresh metric, which was quadratic in
+      // the user's positions (the top frame in API event-loop stall profiles).
+      // Keeps the first match and strict answerId equality, as .find did.
+      const currentMetricByKey = new Map<string, ContractMetric>()
+      for (const metric of currentMetricsForUser) {
+        const key = metricKey(metric)
+        if (!currentMetricByKey.has(key)) currentMetricByKey.set(key, metric)
+      }
+      for (const freshMetric of freshMetrics) {
+        const currentMetric = currentMetricByKey.get(metricKey(freshMetric))
         if (!currentMetric) {
           if (!isEmptyMetric(freshMetric)) {
             log.error(
@@ -381,6 +401,11 @@ export async function updateUserMetricPeriods(
   log('Finished running user metrics period update')
   return { metricsByUser, contractsById }
 }
+
+// String(answerId) keeps null ('null') and undefined ('undefined') distinct,
+// matching the strict equality of the lookup this replaced.
+const metricKey = (m: Pick<ContractMetric, 'contractId' | 'answerId'>) =>
+  `${m.contractId}\u0000${String(m.answerId)}`
 
 const getContractIdsWithRecentMetricActivity = async (
   pg: SupabaseDirectClient,
@@ -467,7 +492,7 @@ const getUnresolvedOrRecentlyResolvedBets = async (
     where
       cb.user_id in ($1:list)
       and cb.contract_id in ($3:list)
-      and (c.mechanism != 'cpmm-multi-1' or not cb.is_redemption)
+      and (c.mechanism not in ${MULTI_CPMM_MECHANISMS_SQL} or not cb.is_redemption)
       and (c.resolution_time is null or c.resolution_time > $2)
       and (a is null or a.resolution_time is null or a.resolution_time > $2)
     `,

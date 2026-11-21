@@ -1,4 +1,4 @@
-import { Contract, isSportsContract } from 'common/contract'
+import { Contract, isMultiCpmm, isSportsContract } from 'common/contract'
 import { DiscoveryExperimentVariant } from 'common/discovery-experiment'
 import { PROD_MANIFOLD_LOVE_GROUP_SLUG } from 'common/envs/constants'
 import { GROUP_SCORE_PRIOR, nicheBlendTopicScoreSql } from 'common/feed'
@@ -35,6 +35,7 @@ import {
   userIdsToAverageTopicConversionScores,
 } from 'shared/topic-interests'
 import { contractColumnsToSelectWithPrefix, log } from 'shared/utils'
+import { MULTI_CPMM_MECHANISMS_SQL } from 'common/contract'
 
 const DEFAULT_THRESHOLD = 1000
 const GROUP_SCORE_POWER = 4
@@ -121,7 +122,7 @@ export const staleSeenMarketsSql = (
         -- Only CPMM markets have a normalized daily probability-change
         -- metric. Perps, polls, and bounties can be active while probChanges
         -- is absent, so never classify them as quiet from missing data.
-        and contracts.mechanism in ('cpmm-1', 'cpmm-multi-1')
+        and contracts.mechanism in ('cpmm-1', 'cpmm-multi-1', 'cpmm-multi-2')
         and abs(coalesce((contracts.data->'probChanges'->>'day')::numeric, 0))
             <= ${SEEN_PROB_MOVE_THRESHOLD}
         -- Multi-answer markets store movement on answers, not contracts. A
@@ -241,12 +242,25 @@ export async function getForYouSQL(
         'contracts.*, coalesce(avg(uti.avg_conversion_score),1) as avg_topic_conversion_score'
       ),
       from('contracts'),
-      join(`group_contracts on contracts.id = group_contracts.contract_id`),
+      // Left join, so a market with no topics keeps one row (topic columns
+      // null) and is ranked by the order by below instead of being dropped.
+      // An inner join here hid every untagged market from For You for every
+      // user with a topic profile. Topic predicates on this query must stay
+      // null-safe for that row: the blocked-topic filter is a correlated
+      // not exists, which keeps it. group_contracts must stay ahead of uti,
+      // whose on clause reads it; left joins render in the order given.
+      leftJoin(`group_contracts on contracts.id = group_contracts.contract_id`),
+      // The coalesce matches the same rows (no topic id is empty) but makes
+      // this condition non-strict in group_contracts. A strict one lets the
+      // planner nest the joins as contracts left join (group_contracts left
+      // join uti), and with its low row estimate for contracts it then
+      // rebuilt the uti join once per market: on prod that doubled a deep
+      // For You page for a user with 82 topics (3.4 s against 1.7 s before).
       leftJoin(
         `(select
           unnest(array[$1]) as group_id,
           unnest(array[$2]) as avg_conversion_score)
-          as uti on uti.group_id = group_contracts.group_id`,
+          as uti on uti.group_id = coalesce(group_contracts.group_id, '')`,
         [
           Object.keys(userIdsToAverageTopicConversionScores[userId]),
           Object.values(userIdsToAverageTopicConversionScores[userId]),
@@ -285,6 +299,7 @@ export async function getForYouSQL(
       groupBy('contracts.id'),
       // If user has contract-topic scores, use ONLY the defined topic scores when ranking
       // If the user has no contract-matching topic score, use only the contract's importance score
+      // times the prior. That includes a market with no topics at all.
       orderBy(`case
       when bool_or(contracts.boosted) then avg(contracts.${sortByScore})
       when bool_or(uti.avg_conversion_score is not null)
@@ -658,13 +673,13 @@ function getSearchContractWhereSQL(args: {
   const liquidityFilter = liquidity
     ? `(
     CASE
-        WHEN mechanism = 'cpmm-multi-1' AND jsonb_typeof(contracts.data->'answers') = 'array' AND jsonb_array_length(contracts.data->'answers') > 0
+        WHEN mechanism in ${MULTI_CPMM_MECHANISMS_SQL} AND jsonb_typeof(contracts.data->'answers') = 'array' AND jsonb_array_length(contracts.data->'answers') > 0
         THEN (coalesce((contracts.data->>'totalLiquidity')::numeric, 0) / jsonb_array_length(contracts.data->'answers'))
         WHEN mechanism = 'perp'
         THEN (coalesce((contracts.data->>'poolLong')::numeric, 0) + coalesce((contracts.data->>'poolShort')::numeric, 0))
         ELSE coalesce((contracts.data->>'totalLiquidity')::numeric, 0)
     END
-  ) >= case when mechanism = 'cpmm-multi-1' then ${answerLiquidity} else ${liquidity} end`
+  ) >= case when mechanism in ${MULTI_CPMM_MECHANISMS_SQL} then ${answerLiquidity} else ${liquidity} end`
     : ''
   const deletedFilter = `deleted = false`
 
@@ -765,7 +780,7 @@ export const sortFields: SortFields = {
     sortCallback: (c: Contract) =>
       c.mechanism === 'perp'
         ? getPerpBackingPool(c.poolLong, c.poolShort)
-        : c.mechanism === 'cpmm-1' || c.mechanism === 'cpmm-multi-1'
+        : c.mechanism === 'cpmm-1' || isMultiCpmm(c)
         ? c.totalLiquidity
         : 0,
     order: 'DESC',

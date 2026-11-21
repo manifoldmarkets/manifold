@@ -60,6 +60,7 @@ import { unbanUsers } from './unban-users'
 import { updateLeague } from './update-league'
 import { updateLeagueRanks } from './update-league-ranks'
 import { updateStatsCore } from './update-stats'
+import { checkStatsFreshness } from './check-stats-freshness'
 import { updatePerps } from './update-perps'
 import {
   ORACLE_TICK_PERIOD_MS,
@@ -75,6 +76,12 @@ import { updateFearGreed } from './update-fear-greed'
 import { resolveSportsMarkets } from './sports-resolve'
 import { createUpcomingSportsMarkets } from './sports-create-markets'
 import { pollSportsLiveScores } from './sports-live'
+import { createOddsSportsMarkets } from './sports-odds-create'
+import { resolveOddsSportsMarkets } from './sports-odds-resolve'
+import { createF1SportsMarkets } from './sports-f1-create'
+import { resolveF1SportsMarkets } from './sports-f1-resolve'
+import { updateSportsLeaderboards } from './update-sports-leaderboards'
+import { updateElectionLeaderboards } from './update-election-leaderboards'
 
 // Which subset of jobs this process runs. The 2s oracle tick (and the other
 // PERP jobs that apply funding and liquidations) must not share an event loop
@@ -400,6 +407,11 @@ export function createJobs(jobSet: SchedulerJobSet) {
       () => updateStatsCore(7)
     ),
     createJob(
+      'check-stats-freshness',
+      '0 0 8 * * *', // daily at 8:00 AM LA, a few hours after update-stats
+      checkStatsFreshness
+    ),
+    createJob(
       'update-trump-approval',
       // Every 5 minutes, which is VoteHub's OWN freshness bound: their
       // averages endpoint serves `Cache-Control: max-age=300`, so polling
@@ -492,6 +504,47 @@ export function createJobs(jobSet: SchedulerJobSet) {
       '0 0 7 * * *', // daily at 7:00 AM LA
       createUpcomingSportsMarkets
     ),
+    // The Odds API sports (NFL, college football, MLB, NBA, WNBA, EPL, MLS):
+    // create the coming two weeks' game markets, twice a day. Lines for a
+    // day's games are often posted only that morning, so one failed morning
+    // call used to cost a day's slate (EPL and the NBA on 31 Oct and 7 Nov
+    // 2026: a 502 and a 429 at the top of the hour, when every customer's
+    // cron hits the provider). Hence off the hour, a midday run that retries
+    // a failed morning and picks up late lines, and an alert only when the
+    // midday run fails too.
+    createJob(
+      'sports-odds-create',
+      '0 7 6 * * *', // daily at 6:07 AM LA
+      () => createOddsSportsMarkets({ lastRunOfDay: false })
+    ),
+    createJob(
+      'sports-odds-create-midday',
+      '0 7 12 * * *', // daily at 12:07 PM LA
+      () => createOddsSportsMarkets({ lastRunOfDay: true })
+    ),
+    // ...and while a game is on, ask for its sport's scores as often as
+    // /admin/sports says (live scores, and finals once a game is due to end),
+    // write them onto the market and resolve from the final. The tick only
+    // checks what's due; one scores call per sport, none while nothing is.
+    createJob(
+      'sports-odds-resolve',
+      '*/10 * * * * *', // every 10 seconds
+      resolveOddsSportsMarkets
+    ),
+    // F1 from BALLDONTLIE: the coming two weeks' session markets for the F1
+    // phases switched on in /admin/sports (all off by default)...
+    createJob(
+      'sports-f1-create',
+      '0 30 6 * * *', // daily at 6:30 AM LA
+      createF1SportsMarkets
+    ),
+    // ...and their resolution from the session's classification, two hours
+    // after each market closes.
+    createJob(
+      'sports-f1-resolve',
+      '0 5,20,35,50 * * * *', // every 15 minutes
+      resolveF1SportsMarkets
+    ),
     // Poll in-play scores every 10s and broadcast them over websockets. No-op
     // (no football-data call, just a cheap DB count) outside a tournament's
     // active match window. During a window it's ~6 calls/min per tournament,
@@ -501,6 +554,25 @@ export function createJobs(jobSet: SchedulerJobSet) {
       'sports-live',
       '*/10 * * * * *', // every 10 seconds
       pollSportsLiveScores
+    ),
+    // The sports pages' leaderboards: profit and creators per sport, from
+    // every sports market's positions. Between update-contract-metrics runs
+    // (:21 and :42), which refresh the profits it reads.
+    createJob(
+      'update-sports-leaderboards',
+      '0 33 * * * *', // hourly at :33
+      updateSportsLeaderboards
+    ),
+    // The /election page's leaderboards: profit and creators per election
+    // scope. Each run rebuilds only the boards that are due: the cycle boards
+    // hourly, and the US elections and US politics boards every 6 hours,
+    // because the US politics board reads positions on tens of thousands of
+    // markets. After update-contract-metrics at :42, which refreshes the
+    // profits it reads.
+    createJob(
+      'update-election-leaderboards',
+      '0 47 * * * *', // hourly at :47
+      updateElectionLeaderboards
     ),
   ])
   if (jobSet === 'perps' && jobs.length !== PERP_JOB_NAMES.size)
