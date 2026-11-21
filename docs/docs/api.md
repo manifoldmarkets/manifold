@@ -2017,6 +2017,14 @@ The server will send broadcast messages in this format:
 
 Note: The websocket connection requires periodic pings (every 30-60 seconds) to stay alive. If no ping is received for 60 seconds, the connection will be terminated.
 
+### Limits
+
+- A connection can hold at most 5,000 topics, and one `subscribe` or `unsubscribe` message can list at most 5,000.
+- A topic can be at most 200 characters long.
+- A message can be at most 1 MiB. The server closes a connection that sends a larger one.
+
+Topics about one user's notifications, private messages and account settings are only sent to that user's own signed-in session on the website. From a bot, read those through the REST API with your API key.
+
 ## Internal API
 
 Manifold has some internal API endpoints that are not part of the official API. These are largely undocumented, but a few are mentioned here for third-party use until a more permanent solution is implimented. These endpoints are not preceeded by `/v0` and are even more subject to sudden changes than the official API endpoints.

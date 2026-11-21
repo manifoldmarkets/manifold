@@ -8,11 +8,13 @@ import { PerpQuote } from 'common/perps/quote'
 import { ChartAnnotation } from 'common/supabase/chart-annotations'
 import { User } from 'common/user'
 import { SportsLiveScore } from 'common/sports-schedule'
+import { WebsocketTopic } from 'common/api/websocket-topics'
 import { groupBy } from 'lodash'
 import { broadcast, broadcastMulti } from './server'
 
 export function broadcastUpdatedPrivateUser(userId: string) {
-  // don't send private user info because it's private and anyone can listen
+  // Only that user's own connections receive this. It carries no data: the
+  // client refetches its private user over the API.
   broadcast(`private-user/${userId}`, {})
 }
 
@@ -72,7 +74,7 @@ export function broadcastNewComment(
   comment: ContractComment
 ) {
   const payload = { creator, comment }
-  const topics = [`contract/${contractId}/new-comment`]
+  const topics: WebsocketTopic[] = [`contract/${contractId}/new-comment`]
   if (visibility === 'public') {
     topics.push('global', 'global/new-comment')
   }
@@ -85,7 +87,7 @@ export function broadcastNewPostComment(
   comment: PostComment
 ) {
   const payload = { creator, comment }
-  const topics = [`post/${postId}/new-comment`]
+  const topics: WebsocketTopic[] = [`post/${postId}/new-comment`]
   if (visibility === 'public') {
     topics.push('global', 'global/new-post-comment')
   }
@@ -105,7 +107,7 @@ export function broadcastNewSubsidy(
   amount: number
 ) {
   const payload = { amount }
-  const topics = [`contract/${contractId}/new-subsidy`]
+  const topics: WebsocketTopic[] = [`contract/${contractId}/new-subsidy`]
   if (visibility === 'public') {
     topics.push('global', 'global/new-subsidy')
   }
@@ -117,7 +119,7 @@ export function broadcastUpdatedContract(
   contract: Partial<Contract> & { id: string }
 ) {
   const payload = { contract, broadcastTime: Date.now() }
-  const topics = [`contract/${contract.id}`]
+  const topics: WebsocketTopic[] = [`contract/${contract.id}`]
   if (visibility === 'public') {
     topics.push('global', 'global/updated-contract')
   }
@@ -147,7 +149,7 @@ export function broadcastPerpQuote(quote: PerpQuote) {
 
 export function broadcastNewAnswer(answer: Answer) {
   const payload = { answer }
-  const topics = [`contract/${answer.contractId}/new-answer`]
+  const topics: WebsocketTopic[] = [`contract/${answer.contractId}/new-answer`]
   // TODO: broadcast to global. we don't do this rn cuz too lazy get contract visibility to filter out unlisted
   broadcastMulti(topics, payload)
 }

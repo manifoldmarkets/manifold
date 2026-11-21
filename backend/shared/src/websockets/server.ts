@@ -4,15 +4,33 @@ import { createClient } from '@redis/client'
 import { Server as WebSocketServer, RawData, WebSocket } from 'ws'
 import { isError } from 'lodash'
 import { LOCAL_DEV, log, metrics } from 'shared/utils'
-import { Switchboard } from './switchboard'
+import {
+  ClientIdentity,
+  Switchboard,
+  WebsocketRequestError,
+} from './switchboard'
 import {
   BroadcastPayload,
   ClientMessage,
   ServerMessage,
   CLIENT_MESSAGE_SCHEMA,
+  WS_MAX_PAYLOAD_BYTES,
 } from 'common/api/websockets'
+import {
+  getWebsocketTopicAccess,
+  WebsocketTopic,
+} from 'common/api/websocket-topics'
 
 const SWITCHBOARD = new Switchboard()
+
+/**
+ * Checks the credential from an identify message and says who it belongs to.
+ * Throws if it doesn't hold up. `uid` is only what the client claimed.
+ */
+export type WebsocketAuthenticator = (credential: {
+  uid?: string
+  token?: string
+}) => Promise<ClientIdentity>
 
 // if a connection doesn't ping for this long, we assume the other side is toast
 const CONNECTION_TIMEOUT_MS = 60 * 1000
@@ -91,14 +109,43 @@ function parseMessage(data: RawData): ClientMessage {
   }
 }
 
-function processMessage(ws: WebSocket, data: RawData): ServerMessage<'ack'> {
+async function identify(
+  ws: WebSocket,
+  msg: ClientMessage<'identify'>,
+  authenticate: WebsocketAuthenticator
+) {
+  const { uid, token } = msg
+  const seq = SWITCHBOARD.startIdentify(ws)
+  if (!uid && !token) {
+    // Signed out.
+    SWITCHBOARD.deidentify(ws)
+    return
+  }
+  // Whoever the connection already is, it stays until this check passes.
+  let identity: ClientIdentity
+  try {
+    identity = await authenticate({ uid, token })
+  } catch (err) {
+    log.debug('Websocket identify refused.', { error: serializeError(err) })
+    throw new WebsocketRequestError('Could not verify that token.')
+  }
+  if (!SWITCHBOARD.identify(ws, seq, identity)) {
+    throw new WebsocketRequestError('Replaced by a later identify message.')
+  }
+}
+
+async function processMessage(
+  ws: WebSocket,
+  data: RawData,
+  authenticate: WebsocketAuthenticator
+): Promise<ServerMessage<'ack'>> {
   try {
     const msg = parseMessage(data)
     const { type, txid } = msg
     try {
       switch (type) {
         case 'identify': {
-          SWITCHBOARD.identify(ws, msg.uid)
+          await identify(ws, msg, authenticate)
           break
         }
         case 'subscribe': {
@@ -117,7 +164,8 @@ function processMessage(ws: WebSocket, data: RawData): ServerMessage<'ack'> {
           throw new Error("Unknown message type; shouldn't be possible here.")
       }
     } catch (err) {
-      log.error(err)
+      // A refusal is the client's doing, and not worth an error in the logs.
+      if (!(err instanceof WebsocketRequestError)) log.error(err)
       return { type: 'ack', txid, success: false, error: serializeError(err) }
     }
     return { type: 'ack', txid, success: true }
@@ -212,10 +260,11 @@ function recordBroadcastMetrics(topics: string[]) {
 
 function sendToLocalSubscribers(
   topic: string,
-  msg: ServerMessage<'broadcast'> & { topics?: string[] }
+  msg: ServerMessage<'broadcast'> & { topics?: string[] },
+  // Only the subscribers who are allowed to read the topic, unless told otherwise.
+  subscribers = SWITCHBOARD.getSubscribers(topic)
 ) {
   const json = JSON.stringify(msg)
-  const subscribers = SWITCHBOARD.getSubscribers(topic)
   return Promise.allSettled(
     subscribers.map(
       ([ws, _]) =>
@@ -235,7 +284,11 @@ function sendToLocalSubscribersMulti(topics: string[], data: BroadcastPayload) {
   // mqp: it isn't secure to do this in prod because we rely on security-through-
   // topic-id-obscurity for unlisted contracts. but it's super convenient for testing
   if (LOCAL_DEV) {
-    sendToLocalSubscribers('*', { type: 'broadcast', topic: '*', topics, data })
+    sendToLocalSubscribers(
+      '*',
+      { type: 'broadcast', topic: '*', topics, data },
+      SWITCHBOARD.getSubscribersUnchecked('*')
+    )
   }
 
   for (const topic of topics) {
@@ -441,7 +494,18 @@ function stopRedisBroadcastSubscriber() {
   })
 }
 
-export function broadcastMulti(topics: string[], data: BroadcastPayload) {
+export function broadcastMulti(
+  topics: WebsocketTopic[],
+  data: BroadcastPayload
+) {
+  for (const topic of topics) {
+    if (getWebsocketTopicAccess(topic).kind === 'none') {
+      log.error(
+        'Broadcast on a topic nobody may receive. List it in common/src/api/websocket-topics.ts.',
+        { topic }
+      )
+    }
+  }
   recordBroadcastMetrics(topics)
   sendToLocalSubscribersMulti(topics, data)
 
@@ -456,13 +520,21 @@ export function broadcastMulti(topics: string[], data: BroadcastPayload) {
   }
 }
 
-export function broadcast(topic: string, data: BroadcastPayload) {
+export function broadcast(topic: WebsocketTopic, data: BroadcastPayload) {
   return broadcastMulti([topic], data)
 }
 
-export function listen(server: HttpServer, path: string) {
+export function listen(
+  server: HttpServer,
+  path: string,
+  authenticate: WebsocketAuthenticator
+) {
   startRedisBroadcastSubscriber()
-  const wss = new WebSocketServer({ server, path })
+  const wss = new WebSocketServer({
+    server,
+    path,
+    maxPayload: WS_MAX_PAYLOAD_BYTES,
+  })
   let deadConnectionCleaner: NodeJS.Timeout | undefined
   wss.on('listening', () => {
     log.info(`Web socket server listening on ${path}.`)
@@ -485,10 +557,10 @@ export function listen(server: HttpServer, path: string) {
     metrics.set('ws/open_connections', wss.clients.size)
     log.debug('WS client connected.')
     SWITCHBOARD.connect(ws)
-    ws.on('message', (data) => {
-      const result = processMessage(ws, data)
-      // mqp: check ws.readyState before sending?
-      ws.send(JSON.stringify(result))
+    ws.on('message', async (data) => {
+      const result = await processMessage(ws, data, authenticate)
+      // Checking an identify takes a moment, and the client may be gone by then.
+      if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(result))
     })
     ws.on('close', (code, reason) => {
       metrics.inc('ws/connections_terminated')

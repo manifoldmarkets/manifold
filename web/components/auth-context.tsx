@@ -29,6 +29,10 @@ import { getSupabaseToken } from 'web/lib/api/api'
 
 import { useWebsocketUser, useWebsocketPrivateUser } from 'web/hooks/use-user'
 import { trackUserChanges } from 'client-common/hooks/use-websocket-user'
+import {
+  setWebsocketAuth,
+  syncWebsocketIdentity,
+} from 'client-common/hooks/use-api-subscription'
 import { useEffectCheckEquality } from 'web/hooks/use-effect-check-equality'
 import { getPrivateUserSafe, getUserSafe } from 'web/lib/supabase/users'
 import toast from 'react-hot-toast'
@@ -189,6 +193,8 @@ export function AuthProvider(props: {
         }
         const userData = (await resp.json()) as User
         setLocalOnlyUserId(userData.id)
+        // The local API trusts this id on the websocket too.
+        setWebsocketAuth(async () => ({ uid: userData.id }))
         setUser(userData)
         setPrivateUser({
           id: userData.id,
@@ -303,6 +309,21 @@ export function AuthProvider(props: {
         console.error(e)
       }
     )
+  }, [])
+
+  // The API websocket only sends a user's own topics (notifications, private
+  // user, messages) to a connection that has shown their ID token. Its own
+  // listener, so the socket hears of every sign-in and sign-out at once,
+  // whatever the profile loading above is in the middle of.
+  useEffect(() => {
+    if (IS_LOCAL_ONLY) return
+    setWebsocketAuth(async () => {
+      const fbUser = auth.currentUser
+      return fbUser
+        ? { uid: fbUser.uid, token: await fbUser.getIdToken() }
+        : undefined
+    })
+    return onIdTokenChanged(auth, () => syncWebsocketIdentity())
   }, [])
 
   const uid = authUser ? authUser.user.id : authUser

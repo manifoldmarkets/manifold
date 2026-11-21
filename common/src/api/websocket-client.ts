@@ -1,3 +1,4 @@
+import { chunk } from 'lodash'
 import { ClientMessage, ClientMessageType, ServerMessage } from './websockets'
 
 // mqp: useful for debugging
@@ -7,6 +8,10 @@ const VERBOSE_LOGGING = false
 const TIMEOUT_MS = 5000
 const HEARTBEAT_MS = 10_000
 const RECONNECT_WAIT_MS = 5000
+// Well under the server's cap on topics per message.
+const MAX_TOPICS_PER_MESSAGE = 1000
+// How often one credential is offered to one socket before giving up on it.
+const MAX_IDENTIFY_TRIES = 3
 
 type ConnectingState = typeof WebSocket.CONNECTING
 type OpenState = typeof WebSocket.OPEN
@@ -36,6 +41,11 @@ export function formatState(state: ReadyState) {
 
 export type BroadcastHandler = (msg: ServerMessage<'broadcast'>) => void
 
+/** The signed-in user. `token` is their Firebase ID token. */
+export type RealtimeAuth = { uid: string; token?: string }
+/** Resolves to the user signed in right now, or undefined if nobody is. */
+export type RealtimeAuthGetter = () => Promise<RealtimeAuth | undefined>
+
 type OutstandingTxn = {
   resolve: () => void
   reject: (err: Error) => void
@@ -55,12 +65,22 @@ export class APIRealtimeClient {
   subscriptions: Map<string, BroadcastHandler[]>
   connectTimeout?: NodeJS.Timeout
   heartbeat?: NodeJS.Timeout
+  // Supplies the signed-in user, so the server sends this connection that
+  // user's own topics (notifications and the like). Without it the connection
+  // is anonymous and only gets public topics.
+  getAuth?: RealtimeAuthGetter
+  // What the current socket's server was last told about who this is, and the
+  // credential it last refused.
+  identity: { sent?: string; refused?: string; tries: number }
+  identitySync: Promise<void>
 
   constructor(url: string) {
     this.url = url
     this.txid = 0
     this.txns = new Map()
     this.subscriptions = new Map()
+    this.identity = { tries: 0 }
+    this.identitySync = Promise.resolve()
     this.connect()
   }
 
@@ -97,15 +117,20 @@ export class APIRealtimeClient {
       if (this.heartbeat) {
         clearInterval(this.heartbeat)
       }
-      this.heartbeat = setInterval(
-        async () => this.sendMessage('ping', {}).catch(console.error),
-        HEARTBEAT_MS
-      )
+      this.heartbeat = setInterval(async () => {
+        this.sendMessage('ping', {}).catch(console.error)
+        // An ID token lasts an hour. This is what notices the next one.
+        this.syncIdentity()
+      }, HEARTBEAT_MS)
       if (this.subscriptions.size > 0) {
-        this.sendMessage('subscribe', {
-          topics: Array.from(this.subscriptions.keys()),
-        }).catch(console.error)
+        this.sendTopics(
+          'subscribe',
+          Array.from(this.subscriptions.keys())
+        ).catch(console.error)
       }
+      // A new socket starts out anonymous.
+      this.identity = { tries: 0 }
+      this.syncIdentity()
     }
     this.ws.onclose = (ev) => {
       // note that if the connection closes due to an error, onerror fires and then this
@@ -211,8 +236,63 @@ export class APIRealtimeClient {
     }
   }
 
-  async identify(uid: string) {
-    return await this.sendMessage('identify', { uid })
+  // One message per MAX_TOPICS_PER_MESSAGE topics.
+  async sendTopics(type: 'subscribe' | 'unsubscribe', topics: string[]) {
+    await Promise.all(
+      chunk(topics, MAX_TOPICS_PER_MESSAGE).map((part) =>
+        this.sendMessage(type, { topics: part })
+      )
+    )
+  }
+
+  setAuth(getAuth: RealtimeAuthGetter) {
+    this.getAuth = getAuth
+    return this.syncIdentity()
+  }
+
+  /**
+   * Tells the server who is signed in, if that changed since it was last told:
+   * a sign-in, a sign-out, or a refreshed token. Cheap to call often. Runs one
+   * at a time, each reading who is signed in when it starts, so the server
+   * ends up with the latest.
+   */
+  syncIdentity() {
+    this.identitySync = this.identitySync
+      .then(() => this.sendIdentity())
+      .catch((err) => console.error('API websocket identify failed: ', err))
+    return this.identitySync
+  }
+
+  private async sendIdentity() {
+    const { getAuth, ws } = this
+    if (getAuth == null || this.state !== WebSocket.OPEN) return
+    const auth = await getAuth()
+    // The socket may have been replaced meanwhile. Its onopen syncs again.
+    if (this.ws !== ws || this.state !== WebSocket.OPEN) return
+
+    const next = auth ? `${auth.uid} ${auth.token ?? ''}` : undefined
+    const { sent, refused, tries } = this.identity
+    if (next === sent) return
+    if (next === refused && tries >= MAX_IDENTIFY_TRIES) return
+    try {
+      // The uid proves nothing, but API servers from before the token was
+      // checked reject an identify without one.
+      await this.sendMessage('identify', {
+        uid: auth?.uid ?? '',
+        token: auth?.token,
+      })
+    } catch (err) {
+      // Whoever the server had this socket down as before, it still does.
+      if (this.ws === ws) {
+        this.identity = {
+          sent,
+          refused: next,
+          tries: next === refused ? tries + 1 : 1,
+        }
+      }
+      throw err
+    }
+    if (this.ws === ws) this.identity = { sent: next, tries: 0 }
   }
 
   async subscribe(topics: string[], handler: BroadcastHandler) {
@@ -230,7 +310,7 @@ export class APIRealtimeClient {
       }
     }
     if (newTopics.length > 0) {
-      return await this.sendMessage('subscribe', { topics: newTopics })
+      return await this.sendTopics('subscribe', newTopics)
     }
   }
 
@@ -251,7 +331,7 @@ export class APIRealtimeClient {
       }
     }
     if (droppedTopics.length > 0) {
-      return await this.sendMessage('unsubscribe', { topics: droppedTopics })
+      return await this.sendTopics('unsubscribe', droppedTopics)
     }
   }
 }

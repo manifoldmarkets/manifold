@@ -7,6 +7,7 @@ import { startStallWatchdog } from 'shared/monitoring/stall-watchdog'
 import { initCaches } from 'shared/init-caches'
 import { listen as webSocketListen } from 'shared/websockets/server'
 import { app } from './app'
+import { authenticateWebsocket } from './helpers/websocket-auth'
 
 if (!LOCAL_ONLY) {
   // Normal mode: initialize Firebase and GCP services
@@ -64,7 +65,7 @@ const startupProcess = async () => {
   })
 
   if (!process.env.READ_ONLY) {
-    webSocketListen(httpServer, '/ws')
+    webSocketListen(httpServer, '/ws', authenticateWebsocket)
     log.info('Web socket server listening on /ws')
   }
 
