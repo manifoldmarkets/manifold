@@ -76,9 +76,8 @@ const mount = async (
   const pushTokens: string[] = []
   const signedIn: unknown[] = []
   const questSyncs: unknown[][] = []
-  // Who the web side has signed in, and each time this page started sign-in.
+  // Who the web side has signed in.
   const auth: { currentUser: unknown } = { currentUser: null }
-  const logins: number[] = []
   // One router object for the life of the page, as Next gives.
   const router = { query, asPath: '/home', push: async () => true }
 
@@ -96,10 +95,7 @@ const mount = async (
       api: async (...args: unknown[]) => void apiCalls.push(args),
     },
     'web/lib/firebase/init': { app: {} },
-    'web/lib/firebase/users': {
-      auth,
-      firebaseLogin: () => void logins.push(Date.now()),
-    },
+    'web/lib/firebase/users': { auth },
     'web/lib/service/analytics': {
       track: (...args: unknown[]) => void tracked.push(args),
     },
@@ -150,9 +146,8 @@ const mount = async (
     questSyncs,
     getIsNative,
     auth,
-    logins,
-    // What an embed inside the app dispatches on this page to have it start
-    // sign-in (see firebaseLogin).
+    // What an embed inside the app dispatches on this page to have it get
+    // the signed-in user from the shell (see firebaseLogin).
     signInRequested: () =>
       settled(
         () =>
@@ -277,27 +272,36 @@ describe('the page the app shell loaded', () => {
 })
 
 describe('an embed inside the app asking for sign-in', () => {
-  it('has the page the shell loaded start it, but only while nobody is signed in', async () => {
-    const page = await mount({ ...makeBridge(), localStorage: APP_FLAGS })
-    await page.signInRequested()
-    assert.equal(page.logins.length, 1)
+  it('has the page the shell loaded ask the shell for its user again, and never press sign-in', async () => {
+    const { posts, bridge } = makeBridge()
+    const page = await mount({ bridge, localStorage: APP_FLAGS })
+    // What the page sent while starting up is not what is being looked at.
+    posts.length = 0
 
-    // With somebody signed in there is no sign-in button on this page
-    // either, and starting sign-in in the app signs the current user out.
+    // Nobody signed in on the web side: the shell's hand-off has not landed.
+    await page.signInRequested()
+    // 'startedListening' has the shell send its user again. 'loginClicked',
+    // which this page's own sign-in button sends, signs the shell's user out
+    // first, and must not go out for a press inside an embed.
+    assert.deepEqual(posts, [{ type: 'startedListening', data: {} }])
+
+    // Once the user is here there is nothing to ask for.
     page.auth.currentUser = { uid: 'user-1' }
     await page.signInRequested()
-    assert.equal(page.logins.length, 1)
+    assert.deepEqual(posts, [{ type: 'startedListening', data: {} }])
   })
 
   it('is heard by no other page: not a browser, not a framed copy', async () => {
+    const framed = makeBridge()
     const pages: Parameters<typeof openPage>[0][] = [
       { localStorage: APP_FLAGS },
-      { ...makeBridge(), framed: true, localStorage: APP_FLAGS },
+      { bridge: framed.bridge, framed: true, localStorage: APP_FLAGS },
     ]
     for (const opened of pages) {
       const page = await mount(opened)
+      assert.equal(page.window.listenerCount('manifold-sign-in-requested'), 0)
       await page.signInRequested()
-      assert.deepEqual(page.logins, [])
+      assert.deepEqual(framed.posts, [])
       await unmountAll()
       closePage?.()
     }

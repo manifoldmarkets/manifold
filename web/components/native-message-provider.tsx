@@ -14,7 +14,7 @@ import { useNativeMessages } from 'web/hooks/use-native-messages'
 import { createContext, useContext, useEffect, useRef } from 'react'
 import { usePrivateUser } from 'web/hooks/use-user'
 import { useEvent } from 'client-common/hooks/use-event'
-import { auth, firebaseLogin } from 'web/lib/firebase/users'
+import { auth } from 'web/lib/firebase/users'
 import { User as FirebaseUser } from 'firebase/auth'
 import { postMessageToNative } from 'web/lib/native/post-message'
 import {
@@ -88,15 +88,18 @@ export const NativeMessageProvider = (props: { children: React.ReactNode }) => {
   }, [])
 
   // An embed inside the app cannot sign in by itself, so it asks this page
-  // (see firebaseLogin). Only while nobody is signed in here, which is when
-  // this page's own sign-in button would be showing.
+  // (see firebaseLogin). While this page is on show the shell has a user (it
+  // shows its own sign-in screen instead when it has none), so nobody signed
+  // in here means the shell's hand-off has not landed yet: ask the shell to
+  // send its user again. Not this page's sign-in button, which in the app
+  // signs the shell's user out first.
   useEffect(() => {
     if (!isShellPage(window)) return
-    const signIn = () => {
-      if (!auth.currentUser) firebaseLogin()
+    const askForUser = () => {
+      if (!auth.currentUser) postMessageToNative('startedListening', {})
     }
-    window.addEventListener(SIGN_IN_REQUESTED, signIn)
-    return () => window.removeEventListener(SIGN_IN_REQUESTED, signIn)
+    window.addEventListener(SIGN_IN_REQUESTED, askForUser)
+    return () => window.removeEventListener(SIGN_IN_REQUESTED, askForUser)
   }, [])
 
   useNativeMessages(['version'], (type, data) => {

@@ -121,8 +121,8 @@ export async function firebaseLogin() {
   if (isFramedInShellPage(window)) {
     // An embed inside the app. A sign-in window opened from this frame leaves
     // the app and cannot come back to it, and a frame may not move the page
-    // around it. Sign-in belongs to the page the app loaded, so ask that page
-    // to start it (NativeMessageProvider listens).
+    // around it. The signed-in user comes from the app's shell through the
+    // page it loaded, so ask that page (NativeMessageProvider listens).
     window.top?.dispatchEvent(new Event(SIGN_IN_REQUESTED))
     return
   }
