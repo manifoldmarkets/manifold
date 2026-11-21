@@ -17,6 +17,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint . --ext .js,.jsx,.ts,.tsx --max-warnings=0",
+    "test:editor": "node run-editor-tests.cjs",
     "lint-fix": "eslint . --ext .js,.jsx,.ts,.tsx --fix",
     "format": "npx prettier --write .",
     "format-changed": "cd .. && git diff $(git merge-base --fork-point main) --name-only --diff-filter=d | xargs npx prettier -w",
