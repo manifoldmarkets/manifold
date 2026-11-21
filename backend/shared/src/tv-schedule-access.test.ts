@@ -1,0 +1,307 @@
+jest.mock('./utils', () => ({ LOCAL_ONLY: true, log: { warn: jest.fn() } }))
+jest.mock('./supabase/init', () => ({ createSupabaseDirectClient: jest.fn() }))
+jest.mock('./supabase/contracts', () => ({
+  getContractIdFromSlug: jest.fn(
+    async (_pg: unknown, slug: string) => `contract-of-${slug}`
+  ),
+}))
+jest.mock('./websockets/helpers', () => ({
+  broadcastTVScheduleUpdate: jest.fn(),
+}))
+jest.mock('api/helpers/rate-limit', () => ({ getActiveUserBans: jest.fn() }))
+
+import { PGlite } from '@electric-sql/pglite'
+import { NextFunction, Request, Response } from 'express'
+import * as pgPromise from 'pg-promise'
+import { ENV_CONFIG, MOD_IDS } from 'common/envs/constants'
+import { UserBan } from 'common/user'
+import { getActiveUserBans } from 'api/helpers/rate-limit'
+import { deletetv, settv } from 'api/set-tv'
+import { createSupabaseDirectClient } from './supabase/init'
+import { broadcastTVScheduleUpdate } from './websockets/helpers'
+
+jest.setTimeout(30_000)
+
+const MOD = MOD_IDS[0]
+const ADMIN = ENV_CONFIG.adminIds[0]
+const CREATOR = 'event-creator'
+const STRANGER = 'someone-else'
+
+const pgp = pgPromise()
+let db: PGlite
+// pg-promise formats the parameters into the query text itself, as it does in
+// production; PGlite runs the result.
+const run = async (sql: string, params?: unknown[]) =>
+  (await db.query<Record<string, unknown>>(pgp.as.format(sql, params))).rows
+const client = {
+  none: async (sql: string, params?: unknown[]) => {
+    await run(sql, params)
+  },
+  oneOrNone: async (sql: string, params?: unknown[]) => {
+    const rows = await run(sql, params)
+    if (rows.length > 1) throw new Error('expected at most one row')
+    return rows[0] ?? null
+  },
+}
+
+type Handler = (req: Request, res: Response, next: NextFunction) => unknown
+
+// Calls the endpoint the way express does. LOCAL_ONLY auth reads the caller
+// from the X-Local-User header; no header is a signed-out request.
+const call = async (
+  handler: Handler,
+  uid: string | undefined,
+  body: object
+) => {
+  const json = jest.fn()
+  const next = jest.fn()
+  const res = { status: () => ({ json }) } as unknown as Response
+  const req = {
+    get: (header: string) => (header === 'X-Local-User' ? uid : undefined),
+    body,
+  } as unknown as Request
+  await handler(req, res, next)
+  const error = next.mock.calls[0]?.[0] as
+    | { code?: number; message?: string }
+    | undefined
+  return { ok: json.mock.calls.length === 1 && !error, code: error?.code }
+}
+
+const edit = (uid: string | undefined, id: string | undefined, over = {}) =>
+  call(settv as Handler, uid, {
+    ...(id === undefined ? {} : { id }),
+    slug: 'new-market',
+    streamId: 'new-stream',
+    source: 'twitch',
+    title: 'New title',
+    startTime: '2026-12-01T10:00:00.000Z',
+    endTime: '2026-12-01T12:00:00.000Z',
+    isFeatured: true,
+    ...over,
+  })
+
+const remove = (uid: string | undefined, id: string) =>
+  call(deletetv as Handler, uid, { id })
+
+type EventRow = {
+  id: number
+  creator_id: string
+  contract_id: string
+  stream_id: string
+  source: string
+  title: string
+  is_featured: boolean
+}
+const getEvent = async (id: string) =>
+  (
+    await db.query<EventRow>(
+      `select id, creator_id, contract_id, stream_id, source, title, is_featured
+       from tv_schedule where id = $1`,
+      [Number(id)]
+    )
+  ).rows[0]
+
+const ORIGINAL = {
+  creator_id: CREATOR,
+  contract_id: 'original-contract',
+  stream_id: 'original-stream',
+  source: 'youtube',
+  title: 'Original title',
+}
+
+// A fresh event owned by CREATOR; returns its id as the client sends it.
+const addEvent = async (isFeatured = false) => {
+  const { rows } = await db.query<{ id: number }>(
+    `insert into tv_schedule (creator_id, contract_id, stream_id, source, title, start_time, end_time, is_featured)
+     values ($1, $2, $3, $4, $5, '2026-11-25T10:00:00Z', '2026-11-25T12:00:00Z', $6)
+     returning id`,
+    [
+      ORIGINAL.creator_id,
+      ORIGINAL.contract_id,
+      ORIGINAL.stream_id,
+      ORIGINAL.source,
+      ORIGINAL.title,
+      isFeatured,
+    ]
+  )
+  return rows[0].id.toString()
+}
+
+const postingBan = { ban_type: 'posting' } as UserBan
+const tradingBan = { ban_type: 'trading' } as UserBan
+
+beforeAll(async () => {
+  db = new PGlite()
+  await db.exec(`
+    create table tv_schedule (
+      contract_id text not null,
+      creator_id text not null,
+      end_time timestamp with time zone not null,
+      id serial not null primary key,
+      is_featured boolean default false,
+      schedule_created_time timestamp with time zone default now(),
+      source text not null,
+      start_time timestamp with time zone not null,
+      stream_id text not null,
+      title text not null
+    );
+  `)
+})
+afterAll(() => db.close())
+beforeEach(() => {
+  jest
+    .mocked(createSupabaseDirectClient)
+    .mockReturnValue(
+      client as unknown as ReturnType<typeof createSupabaseDirectClient>
+    )
+  jest.mocked(getActiveUserBans).mockReset().mockResolvedValue([])
+  jest.mocked(broadcastTVScheduleUpdate).mockClear()
+})
+
+test('the test accounts are what they claim to be', () => {
+  expect(MOD).toBeTruthy()
+  expect(ADMIN).toBeTruthy()
+  for (const uid of [CREATOR, STRANGER]) {
+    expect(MOD_IDS).not.toContain(uid)
+    expect(ENV_CONFIG.adminIds).not.toContain(uid)
+  }
+})
+
+describe('editing a TV event', () => {
+  test('another user cannot change it, and the event is left as it was', async () => {
+    const id = await addEvent(true)
+    expect(await edit(STRANGER, id)).toEqual({ ok: false, code: 403 })
+    expect(await getEvent(id)).toMatchObject({ ...ORIGINAL, is_featured: true })
+  })
+
+  test('its creator can change it', async () => {
+    const id = await addEvent()
+    expect(await edit(CREATOR, id)).toEqual({ ok: true, code: undefined })
+    expect(await getEvent(id)).toMatchObject({
+      creator_id: CREATOR,
+      contract_id: 'contract-of-new-market',
+      stream_id: 'new-stream',
+      source: 'twitch',
+      title: 'New title',
+      // Only mods and admins can feature an event.
+      is_featured: false,
+    })
+  })
+
+  test.each([
+    ['a mod', MOD],
+    ['an admin', ADMIN],
+  ])('%s can change and feature it; it stays the creator’s', async (_, uid) => {
+    const id = await addEvent()
+    expect(await edit(uid, id)).toEqual({ ok: true, code: undefined })
+    expect(await getEvent(id)).toMatchObject({
+      creator_id: CREATOR,
+      title: 'New title',
+      is_featured: true,
+    })
+  })
+
+  test('changes only the event that was named', async () => {
+    const id = await addEvent()
+    const other = await addEvent()
+    expect((await edit(CREATOR, id)).ok).toBe(true)
+    expect(await getEvent(other)).toMatchObject(ORIGINAL)
+  })
+
+  test('an event that does not exist is a 404, for anyone', async () => {
+    for (const uid of [STRANGER, CREATOR, MOD])
+      expect(await edit(uid, '999999')).toEqual({ ok: false, code: 404 })
+  })
+
+  test.each(['abc', '1 or 1=1', '-1', '1.5', '', '12345678901'])(
+    'an id that is not a plain number (%p) is refused',
+    async (badId) => {
+      const id = await addEvent()
+      expect(await edit(CREATOR, badId)).toEqual({ ok: false, code: 400 })
+      expect(await getEvent(id)).toMatchObject(ORIGINAL)
+    }
+  )
+
+  test('a signed-out caller is refused', async () => {
+    const id = await addEvent()
+    expect(await edit(undefined, id)).toEqual({ ok: false, code: 401 })
+    expect(await getEvent(id)).toMatchObject(ORIGINAL)
+  })
+})
+
+describe('scheduling a TV event', () => {
+  const countEvents = async () =>
+    Number(
+      (await db.query<{ n: number }>(`select count(*) as n from tv_schedule`))
+        .rows[0].n
+    )
+
+  test('any signed-in user can schedule one, as themselves and not featured', async () => {
+    const before = await countEvents()
+    expect(await edit(STRANGER, undefined)).toEqual({ ok: true })
+    expect(await countEvents()).toBe(before + 1)
+    const { rows } = await db.query<EventRow>(
+      `select creator_id, title, is_featured from tv_schedule order by id desc limit 1`
+    )
+    expect(rows[0]).toMatchObject({
+      creator_id: STRANGER,
+      title: 'New title',
+      is_featured: false,
+    })
+    expect(broadcastTVScheduleUpdate).toHaveBeenCalledTimes(1)
+  })
+
+  test('a user banned from posting cannot schedule or edit, but can still delete their own', async () => {
+    const id = await addEvent()
+    const before = await countEvents()
+    jest.mocked(getActiveUserBans).mockResolvedValue([postingBan])
+
+    expect(await edit(CREATOR, undefined)).toEqual({ ok: false, code: 403 })
+    expect(await edit(CREATOR, id)).toEqual({ ok: false, code: 403 })
+    expect(await countEvents()).toBe(before)
+    expect(await getEvent(id)).toMatchObject(ORIGINAL)
+    expect(getActiveUserBans).toHaveBeenCalledWith(CREATOR, client)
+
+    expect(await remove(CREATOR, id)).toEqual({ ok: true })
+    expect(await getEvent(id)).toBeUndefined()
+  })
+
+  test('a ban of another kind does not stop scheduling', async () => {
+    jest.mocked(getActiveUserBans).mockResolvedValue([tradingBan])
+    expect((await edit(STRANGER, undefined)).ok).toBe(true)
+  })
+})
+
+describe('deleting a TV event', () => {
+  test('another user cannot delete it', async () => {
+    const id = await addEvent()
+    expect(await remove(STRANGER, id)).toEqual({ ok: false, code: 403 })
+    expect(await getEvent(id)).toMatchObject(ORIGINAL)
+    expect(broadcastTVScheduleUpdate).not.toHaveBeenCalled()
+  })
+
+  test.each([
+    ['its creator', CREATOR],
+    ['a mod', MOD],
+    ['an admin', ADMIN],
+  ])('%s can delete it, and only it', async (_, uid) => {
+    const id = await addEvent()
+    const other = await addEvent()
+    expect(await remove(uid, id)).toEqual({ ok: true })
+    expect(await getEvent(id)).toBeUndefined()
+    expect(await getEvent(other)).toMatchObject(ORIGINAL)
+    expect(broadcastTVScheduleUpdate).toHaveBeenCalledTimes(1)
+  })
+
+  test('an event that does not exist is a 404', async () => {
+    expect(await remove(CREATOR, '999999')).toEqual({ ok: false, code: 404 })
+    expect(await remove(MOD, '999999')).toEqual({ ok: false, code: 404 })
+  })
+
+  test('an id that is not a plain number, or a signed-out caller, is refused', async () => {
+    const id = await addEvent()
+    expect(await remove(MOD, `${id} or 1=1`)).toEqual({ ok: false, code: 400 })
+    expect(await remove(undefined, id)).toEqual({ ok: false, code: 401 })
+    expect(await getEvent(id)).toMatchObject(ORIGINAL)
+  })
+})
