@@ -21,6 +21,7 @@ import { ContractComment } from 'common/comment'
 import { Contract } from 'common/contract'
 import { ENV_CONFIG, MOD_IDS } from 'common/envs/constants'
 import { ModReport } from 'common/mod-report'
+import { UserReport } from 'common/report'
 import { Row } from 'common/supabase/utils'
 import { AuthedUser, typedEndpoint } from 'api/helpers/endpoint'
 import { getModReports } from 'api/get-mod-reports'
@@ -56,7 +57,7 @@ const readUserReports = (uid: string, props: Record<string, unknown> = {}) =>
     API['get-user-reports'].props.parse(props),
     { uid } as AuthedUser,
     {} as Request
-  ) as Promise<{ reports: Row<'reports'>[] }>
+  ) as Promise<{ reports: UserReport[] }>
 
 // ---------------------------------------------------------------------------
 // A database shaped like production: the Supabase roles, the two tables with
@@ -311,10 +312,29 @@ describe('paging inputs', () => {
       expect(props.safeParse(bad).success).toBe(false)
   })
 
+  test('get-user-reports takes the cursor time and id together, or neither', () => {
+    const { props } = API['get-user-reports']
+    const cursorTime = '2026-11-01T10:00:00.123456Z'
+    expect(props.safeParse({ cursorTime, cursorId: 'r1' }).success).toBe(true)
+    expect(props.safeParse({}).success).toBe(true)
+    for (const bad of [
+      // Alone, either half would quietly page from somewhere else.
+      { cursorId: 'r1' },
+      { cursorTime },
+      { cursorTime, cursorId: '' },
+      // Postgres text cannot hold a NUL character.
+      { cursorTime, cursorId: 'r1\u0000' },
+      { cursorTime, cursorId: '\u0000' },
+      { cursorTime, cursorId: 'x'.repeat(201) },
+    ])
+      expect([bad, props.safeParse(bad).success]).toEqual([bad, false])
+  })
+
   test.each(['get-user-reports', 'get-mod-reports'] as const)(
     '%s takes only a real date and time as its cursor',
     (name) => {
-      const base = name === 'get-mod-reports' ? { statuses: ['new'] } : {}
+      const base =
+        name === 'get-mod-reports' ? { statuses: ['new'] } : { cursorId: 'r1' }
       const parses = (cursorTime: string) =>
         API[name].props.safeParse({ ...base, cursorTime }).success
 
@@ -497,6 +517,47 @@ describe.each(Object.keys(START_STATES) as StartState[])(
   }
 )
 
+test('the migration closes the public tables even when same-named tables come first in the search path', async () => {
+  const db = await newDatabase('no RLS at all')
+  try {
+    await addReport(db, 'r1', '2026-11-01T10:00:00Z')
+    await addModReport(db)
+    await db.exec(`
+      reset role;
+      create schema maintenance;
+      grant all on schema maintenance to table_owner;
+      set role table_owner;
+      create table maintenance.reports (id text);
+      create table maintenance.mod_reports (id text);
+      set search_path = maintenance, public;
+    `)
+    await applyLockdown(db)
+
+    const tables = await db.query(
+      `select n.nspname as schema, c.relname, c.relrowsecurity
+       from pg_class c join pg_namespace n on n.oid = c.relnamespace
+       where c.relname in ('reports', 'mod_reports')
+       order by 1, 2`
+    )
+    expect(tables.rows).toEqual([
+      { schema: 'maintenance', relname: 'mod_reports', relrowsecurity: false },
+      { schema: 'maintenance', relname: 'reports', relrowsecurity: false },
+      { schema: 'public', relname: 'mod_reports', relrowsecurity: true },
+      { schema: 'public', relname: 'reports', relrowsecurity: true },
+    ])
+    const seen = await asBrowser(db, 'anon', 'any-signed-in-user', async () =>
+      db.query<{ reports: number; mod_reports: number }>(
+        `select
+           (select count(*) from public.reports)::int as reports,
+           (select count(*) from public.mod_reports)::int as mod_reports`
+      )
+    )
+    expect(seen.rows[0]).toEqual({ reports: 0, mod_reports: 0 })
+  } finally {
+    await db.close()
+  }
+})
+
 // The handlers, run as the API's own connection against a database in its
 // final state (March policies, then the lockdown migration).
 describe('against the closed database', () => {
@@ -539,8 +600,8 @@ describe('against the closed database', () => {
       await addReport(db, 'nx', null, 'some-mod')
     })
 
-    // Pages the way the report pages do: the last row of a full page is the
-    // cursor for the next one, and a row with no time would end the paging.
+    // Pages the way the report pages do: the sort_time and id of the last row
+    // of a full page are the cursor for the next one.
     const readAll = async (order: 'asc' | 'desc', limit: number) => {
       const ids: string[] = []
       let cursor: { cursorTime?: string; cursorId?: string } = {}
@@ -552,8 +613,8 @@ describe('against the closed database', () => {
         })
         ids.push(...reports.map((r) => r.id))
         const last = reports.at(-1)
-        if (reports.length < limit || !last?.created_time) return ids
-        cursor = { cursorTime: last.created_time, cursorId: last.id }
+        if (reports.length < limit || !last) return ids
+        cursor = { cursorTime: last.sort_time, cursorId: last.id }
       }
       throw new Error('paging did not end')
     }
@@ -572,22 +633,30 @@ describe('against the closed database', () => {
         parent_type: null,
         dismissed_by_user_id: null,
         created_time: '2026-11-03T00:00:00.000000Z',
+        sort_time: '2026-11-03T00:00:00.000000Z',
       })
       // Microseconds survive, so the cursor can tell neighbouring rows apart.
       expect(reports[1].created_time).toBe('2026-11-01T10:00:00.000003Z')
+      expect(reports[1].sort_time).toBe('2026-11-01T10:00:00.000003Z')
     })
 
-    test('a report with no time is returned as the epoch, so it can be a cursor', async () => {
+    test('a report with no time keeps a null time, and sorts and pages as the epoch', async () => {
       const { reports } = await readUserReports(MOD, { order: 'asc' })
       expect(reports.map((r) => r.id)).toEqual(OLDEST_FIRST)
-      expect(reports[0].created_time).toBe('1970-01-01T00:00:00.000000Z')
-      expect(reports[1].created_time).toBe('1970-01-01T00:00:00.000000Z')
-      expect(
-        API['get-user-reports'].props.safeParse({
-          cursorTime: reports[0].created_time,
-          cursorId: reports[0].id,
-        }).success
-      ).toBe(true)
+      for (const report of reports.slice(0, 2)) {
+        // Nothing to show: the pages render no date for it.
+        expect(report.created_time).toBeNull()
+        expect(report.sort_time).toBe('1970-01-01T00:00:00.000000Z')
+        // Its cursor is one the endpoint accepts.
+        expect(
+          API['get-user-reports'].props.safeParse({
+            cursorTime: report.sort_time,
+            cursorId: report.id,
+          }).success
+        ).toBe(true)
+      }
+      // A dated report's two times are the same.
+      expect(reports[2].created_time).toBe(reports[2].sort_time)
     })
 
     test.each([1, 2, 3, 7, 8, 100])(
@@ -598,19 +667,19 @@ describe('against the closed database', () => {
       }
     )
 
-    test('supports offset paging and a cursor with no id', async () => {
+    test('supports offset paging, and a cursor inside a run of equal times', async () => {
       const page = await readUserReports(MOD, { limit: 2, offset: 2 })
       expect(page.reports.map((r) => r.id)).toEqual(['d', 'c'])
 
-      const older = await readUserReports(MOD, {
+      // b, c and d share one instant; the cursor sits on c.
+      const cursor = {
         cursorTime: '2026-11-01T10:00:00.000002Z',
-      })
-      expect(older.reports.map((r) => r.id)).toEqual(['a', 'n2', 'n1'])
-      const newer = await readUserReports(MOD, {
-        order: 'asc',
-        cursorTime: '2026-11-01T10:00:00.000002Z',
-      })
-      expect(newer.reports.map((r) => r.id)).toEqual(['e', 'f'])
+        cursorId: 'c',
+      }
+      const older = await readUserReports(MOD, cursor)
+      expect(older.reports.map((r) => r.id)).toEqual(['b', 'a', 'n2', 'n1'])
+      const newer = await readUserReports(MOD, { order: 'asc', ...cursor })
+      expect(newer.reports.map((r) => r.id)).toEqual(['d', 'e', 'f'])
     })
 
     test('treats the cursor id as data, not as query text', async () => {

@@ -85,6 +85,7 @@ import { Row } from 'common/supabase/utils'
 import type { ManaPayTxn, Txn } from 'common/txn'
 import { z } from 'zod'
 import { ModReport } from '../mod-report'
+import { UserReport } from '../report'
 import { PrivateUser, User, UserBan } from '../user'
 import {
   FIRESTORE_DOC_REF_ID_REGEX,
@@ -3799,11 +3800,21 @@ export const API = (_apiTypeCheck = {
         limit: z.coerce.number().int().gte(1).lte(100).default(50),
         offset: z.coerce.number().int().gte(0).lte(100_000).default(0),
         order: z.enum(['asc', 'desc']).default('desc'),
+        // The sort_time and id of the last row of the previous page.
         cursorTime: timestampCursorSchema.optional(),
-        cursorId: z.string().optional(),
+        cursorId: z
+          .string()
+          .min(1)
+          .max(200)
+          .refine((id) => !id.includes('\u0000'), 'Invalid id')
+          .optional(),
       })
-      .strict(),
-    returns: {} as { reports: Row<'reports'>[] },
+      .strict()
+      .refine(
+        (p) => (p.cursorTime === undefined) === (p.cursorId === undefined),
+        'cursorTime and cursorId go together'
+      ),
+    returns: {} as { reports: UserReport[] },
   },
   'create-post': {
     method: 'POST',
