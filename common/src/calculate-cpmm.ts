@@ -518,10 +518,19 @@ const computeFill = (
     matchedBetUserBalance && matchedBetUserBalance < 0
       ? 0
       : matchedBetUserBalance
-  const amountToFill = Math.min(
+  // What the order can still spend: what is left of its amount, within the
+  // maker's balance. Nothing once it is filled to its amount or past it (a
+  // stored order's amount can exceed its orderAmount), and nothing if this
+  // isn't a finite number. Less than nothing would fill a negative number of
+  // shares.
+  // An order that can spend nothing fills nothing, and computeFills passes
+  // over it.
+  const amountLeft = Math.min(
     amountRemaining,
     matchableUserBalance ?? amountRemaining
   )
+  const amountToFill =
+    Number.isFinite(amountLeft) && amountLeft > 0 ? amountLeft : 0
 
   const takerPrice =
     outcome === 'YES' ? matchedBet.limitProb : 1 - matchedBet.limitProb
