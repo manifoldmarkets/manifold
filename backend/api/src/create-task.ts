@@ -1,5 +1,6 @@
 import { log } from 'shared/utils'
 import { APIHandler } from './helpers/endpoint'
+import { throwIfBannedFromAction } from './helpers/rate-limit'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
 
 export const createTask: APIHandler<'create-task'> = async (props, auth) => {
@@ -9,6 +10,11 @@ export const createTask: APIHandler<'create-task'> = async (props, auth) => {
     priority,
     assignee_id: assigneeId,
   } = props
+  // A task given to someone else puts this user's text in front of them,
+  // which is a message. A task for oneself stays open to everyone.
+  if (assigneeId && assigneeId !== auth.uid) {
+    await throwIfBannedFromAction(auth.uid, 'message')
+  }
   const pg = createSupabaseDirectClient()
 
   log('Creating task', {

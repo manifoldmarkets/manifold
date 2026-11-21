@@ -1,4 +1,5 @@
 import { applyClarificationToContract } from 'shared/apply-clarification'
+import { getActionBlock } from 'shared/helpers/action-bans'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
 import { getContract, log } from 'shared/utils'
 
@@ -36,6 +37,24 @@ export async function applyPendingClarifications() {
       if (!contract) {
         log.error(`Contract not found for clarification ${clarification.id}`)
         // Mark as cancelled since contract doesn't exist
+        await pg.none(
+          `update pending_clarifications
+           set cancelled_time = now()
+           where id = $1`,
+          [clarification.id]
+        )
+        continue
+      }
+
+      // A clarification comes from the creator's own comment, and applying
+      // it edits their market. A creator who may not edit it by hand (banned
+      // from market control, or deleted) doesn't get it done for them.
+      const block = await getActionBlock(pg, contract.creatorId, 'updateMarket')
+      if (block) {
+        log(
+          `Not auto-applying clarification ${clarification.id}: creator of ${contract.slug} may not edit it (${block.kind})`
+        )
+        // Cancelled, so it isn't picked up again on every run.
         await pg.none(
           `update pending_clarifications
            set cancelled_time = now()

@@ -1,9 +1,16 @@
 // Endpoints that must turn a banned user away before they do anything else.
 
-jest.mock('shared/supabase/init', () => ({
-  ...jest.requireActual('shared/supabase/init'),
-  createSupabaseDirectClient: jest.fn(),
-}))
+jest.mock('shared/supabase/init', () => {
+  // The real module and shared/utils import each other, so this factory can
+  // run twice while they load. Both runs have to hand out the same function,
+  // or shared/utils ends up with one the tests never set up.
+  const shared = globalThis as { mockDirectClient?: jest.Mock }
+  shared.mockDirectClient = shared.mockDirectClient ?? jest.fn()
+  return {
+    ...jest.requireActual('shared/supabase/init'),
+    createSupabaseDirectClient: shared.mockDirectClient,
+  }
+})
 // Only imported for revalidatePost, and loading it needs a Firebase app.
 jest.mock('api/create-post-comment', () => ({ revalidatePost: jest.fn() }))
 // With the token check taken off, an authEndpoint handler is (req, auth).
@@ -12,24 +19,33 @@ jest.mock('api/helpers/endpoint', () => ({
   authEndpoint: (handler: unknown) => handler,
 }))
 
-import { readdirSync, readFileSync, statSync } from 'node:fs'
-import { join } from 'node:path'
+import { addOrRemoveTopicFromTopic } from 'api/add-topic-to-topic'
 import { closeMarket } from 'api/close-market'
-import { editPostComment } from 'api/edit-post-comment'
+import { createTask } from 'api/create-task'
+import { deleteSpamComments } from 'api/delete-spam-comments'
+import { editPostComment, updatePostComment } from 'api/edit-post-comment'
 import { manachantweet } from 'api/manachan-tweet'
 import { applyPendingClarification } from 'api/pending-clarifications'
+import { pinComment } from 'api/pin-comment'
 import { requestLoan } from 'api/request-loan'
+import { updateTask } from 'api/update-task'
 import { APIError } from 'common/api/utils'
-import { getBanTypesForAction } from 'common/ban-utils'
+import {
+  BANNED_TRADING_USER_IDS,
+  ENV_CONFIG,
+  MOD_IDS,
+} from 'common/envs/constants'
 import { BanType } from 'common/user'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
 
-const USER_ID = 'user-1'
-const auth = { uid: USER_ID, creds: { kind: 'jwt', data: {} } }
+const USER = 'user-1'
+const OTHER = 'user-2'
+const MOD = MOD_IDS[0]
+const ADMIN = ENV_CONFIG.adminIds[0]
 const REACHED_HANDLER = 'reached the handler'
 
-const userRow = (data: Record<string, unknown> = {}) => ({
-  id: USER_ID,
+const userRow = (id: string, data: Record<string, unknown> = {}) => ({
+  id,
   name: 'User',
   username: 'user',
   balance: 1000,
@@ -37,7 +53,6 @@ const userRow = (data: Record<string, unknown> = {}) => ({
 })
 const ban = (ban_type: BanType, fields: Record<string, unknown> = {}) => ({
   id: 1,
-  user_id: USER_ID,
   ban_type,
   reason: null,
   created_at: new Date().toISOString(),
@@ -48,137 +63,348 @@ const ban = (ban_type: BanType, fields: Record<string, unknown> = {}) => ({
   ...fields,
 })
 
-// A database that answers the ban check's one query, which comes first, and
-// fails loudly on anything after it. So a handler that gets past the check
-// says so.
-const queries: string[] = []
-const useDatabase = (user: object | undefined, bans: object[]) => {
-  queries.length = 0
-  const pg = new Proxy(
-    {},
-    {
-      get: (_target, method) => {
-        if (method === 'then') return undefined
-        return async () => {
-          queries.push(String(method))
-          if (method === 'multi' && queries.length === 1)
-            return [user ? [user] : [], bans]
-          throw new Error(REACHED_HANDLER)
+// The database, as far as these handlers get into it. The ban check's query
+// is answered for the user id it was bound to, from `accounts`. A test can
+// answer more queries with `answer`. Anything else fails loudly, so a handler
+// that gets past the check says so.
+type Account = { data?: Record<string, unknown>; bans?: object[] } | 'missing'
+let accounts: Record<string, Account> = {}
+let answer: (method: string, query: string, params: unknown[]) => unknown
+let queries: { method: string; query: string; params: unknown[] }[] = []
+const NOT_ANSWERED = Symbol('not answered')
+
+const isBanCheck = (method: string, query: string) =>
+  method === 'multi' && query.includes('from user_bans')
+const banChecks = () => queries.filter((q) => isBanCheck(q.method, q.query))
+
+const db: object = new Proxy(
+  {},
+  {
+    get: (_target, method) => {
+      if (method === 'then') return undefined
+      if (method === 'tx')
+        return (...args: unknown[]) => {
+          const fn = args[args.length - 1] as (tx: object) => unknown
+          return fn(db)
         }
-      },
-    }
-  )
-  jest.mocked(createSupabaseDirectClient).mockReturnValue(pg as never)
-}
+      return async (
+        query: unknown,
+        params: unknown[] = [],
+        convert?: (row: unknown) => unknown
+      ) => {
+        const text = String(query)
+        queries.push({ method: String(method), query: text, params })
+        if (isBanCheck(String(method), text)) {
+          const uid = params[0] as string
+          const account = accounts[uid] ?? {}
+          if (account === 'missing') return [[], []]
+          return [
+            [userRow(uid, account.data)],
+            (account.bans ?? []).map((b) => ({ ...b, user_id: uid })),
+          ]
+        }
+        const value = answer(String(method), text, params)
+        if (value === NOT_ANSWERED) throw new Error(REACHED_HANDLER)
+        return convert ? convert(value) : value
+      }
+    },
+  }
+)
 
-type Call = () => Promise<unknown>
-const call = (handler: unknown, props: object): Call => {
+beforeEach(() => {
+  accounts = {}
+  queries = []
+  answer = () => NOT_ANSWERED
+  jest.mocked(createSupabaseDirectClient).mockReturnValue(db as never)
+})
+
+type Run = (uid: string) => Promise<unknown>
+const typed = (handler: unknown, props: object): Run => {
   const run = handler as (props: object, auth: object, req: object) => unknown
-  return async () => run(props, auth, {})
+  return async (uid) =>
+    run(props, { uid, creds: { kind: 'jwt', data: {} } }, {})
 }
 
-const ENDPOINTS: [name: string, banType: BanType, call: Call][] = [
-  ['request-loan', 'trading', call(requestLoan, { amount: 10 })],
+// name, the kind of ban that covers it, who calls it, the call.
+const ENDPOINTS: [string, BanType, string, Run][] = [
+  ['request-loan', 'trading', USER, typed(requestLoan, { amount: 10 })],
   [
     'market/:contractId/close',
     'marketControl',
-    call(closeMarket, { contractId: 'c1' }),
+    USER,
+    typed(closeMarket, { contractId: 'c1' }),
   ],
   [
     'apply-pending-clarification',
     'marketControl',
-    call(applyPendingClarification, { clarificationId: 1 }),
+    USER,
+    typed(applyPendingClarification, { clarificationId: 1 }),
   ],
   [
     'edit-post-comment',
     'posting',
-    call(editPostComment, {
+    USER,
+    typed(editPostComment, {
       commentId: 'comment-1',
       postId: 'post-1',
       content: { type: 'doc', content: [] },
     }),
   ],
   [
+    'update-post-comment (hide)',
+    'marketControl',
+    MOD,
+    typed(updatePostComment, {
+      commentId: 'comment-1',
+      postId: 'post-1',
+      hidden: true,
+    }),
+  ],
+  [
+    'delete-spam-comments',
+    'marketControl',
+    MOD,
+    typed(deleteSpamComments, { commentIds: ['comment-1'] }),
+  ],
+  [
+    'pin-comment',
+    'marketControl',
+    USER,
+    typed(pinComment, { commentPath: 'user/c1/comment/comment-1' }),
+  ],
+  [
+    'group/by-id/:topId/group/:bottomId',
+    'marketControl',
+    ADMIN,
+    typed(addOrRemoveTopicFromTopic, { topId: 'g1', bottomId: 'g2' }),
+  ],
+  [
+    'create-task for someone else',
+    'posting',
+    USER,
+    typed(createTask, { text: 'do this', priority: 0, assignee_id: OTHER }),
+  ],
+  [
     // authEndpoint handlers take (req, auth).
     'manachantweet',
     'posting',
-    async () =>
+    USER,
+    async (uid) =>
       (manachantweet as unknown as (req: object, auth: object) => unknown)(
         { body: { tweet: 'hello' } },
-        auth
+        { uid }
       ),
   ],
 ]
+const POSTING = ENDPOINTS.filter(([, banType]) => banType === 'posting')
+const NOT_POSTING = ENDPOINTS.filter(([, banType]) => banType !== 'posting')
 
-describe.each(ENDPOINTS)('%s', (_name, banType, run) => {
+describe.each(ENDPOINTS)('%s', (_name, banType, uid, run) => {
   it(`refuses a user with a ${banType} ban, before doing anything`, async () => {
-    useDatabase(userRow(), [ban(banType, { reason: 'spam' })])
-    const error = await run().catch((e: unknown) => e)
+    accounts = { [uid]: { bans: [ban(banType, { reason: 'spam' })] } }
+    const error = await run(uid).catch((e: unknown) => e)
     expect(error).toBeInstanceOf(APIError)
     expect(error).toMatchObject({ code: 403 })
     expect((error as APIError).message).toMatch(/^You are banned from /)
     expect((error as APIError).message).toContain('Reason: spam')
-    expect(queries).toEqual(['multi'])
+    // One query, and it asked about the caller.
+    expect(queries).toHaveLength(1)
+    expect(banChecks()).toEqual([expect.objectContaining({ params: [uid] })])
+  })
+
+  it('goes by the bans of whoever is calling, not those of someone else', async () => {
+    const someoneElse = uid === OTHER ? USER : OTHER
+    accounts = { [someoneElse]: { bans: [ban(banType)] } }
+    await expect(run(uid)).rejects.toThrow(REACHED_HANDLER)
+    expect(banChecks()[0].params).toEqual([uid])
   })
 
   it('refuses a temporary ban that has not run out', async () => {
     const end_time = new Date(Date.now() + 60_000).toISOString()
-    useDatabase(userRow(), [ban(banType, { end_time })])
-    await expect(run()).rejects.toMatchObject({ code: 403 })
+    accounts = { [uid]: { bans: [ban(banType, { end_time })] } }
+    await expect(run(uid)).rejects.toMatchObject({ code: 403 })
   })
 
   it('lets a user with no bans through', async () => {
-    useDatabase(userRow(), [])
-    await expect(run()).rejects.toThrow(REACHED_HANDLER)
+    await expect(run(uid)).rejects.toThrow(REACHED_HANDLER)
   })
 
   it('lets through bans of other kinds, and bans that are over', async () => {
     const others = (
       ['posting', 'marketControl', 'trading', 'purchase', 'modAlert'] as const
     ).filter((type) => type !== banType)
-    useDatabase(userRow(), [
-      ...others.map((type) => ban(type)),
-      ban(banType, { ended_at: new Date().toISOString(), ended_by: 'mod' }),
-      ban(banType, { end_time: new Date(Date.now() - 60_000).toISOString() }),
-    ])
-    await expect(run()).rejects.toThrow(REACHED_HANDLER)
+    accounts = {
+      [uid]: {
+        bans: [
+          ...others.map((type) => ban(type)),
+          ban(banType, { ended_at: new Date().toISOString(), ended_by: 'mod' }),
+          ban(banType, {
+            end_time: new Date(Date.now() - 60_000).toISOString(),
+          }),
+        ],
+      },
+    }
+    await expect(run(uid)).rejects.toThrow(REACHED_HANDLER)
   })
 
   it('refuses a deleted account and an account that does not exist', async () => {
-    useDatabase(userRow({ userDeleted: true }), [])
-    await expect(run()).rejects.toMatchObject({ code: 403 })
-    expect(queries).toEqual(['multi'])
-    useDatabase(undefined, [])
-    await expect(run()).rejects.toMatchObject({ code: 404 })
+    accounts = { [uid]: { data: { userDeleted: true } } }
+    await expect(run(uid)).rejects.toMatchObject({ code: 403 })
+    expect(queries).toHaveLength(1)
+    accounts = { [uid]: 'missing' }
+    await expect(run(uid)).rejects.toMatchObject({ code: 404 })
   })
 })
 
-// A name that isn't in getBanTypesForAction checks nothing, and still compiles.
-describe('ban action names used by the API', () => {
-  const apiSrc = join(__dirname, '../../api/src')
-  const sourceFiles = (dir: string): string[] =>
-    readdirSync(dir).flatMap((name) => {
-      const path = join(dir, name)
-      if (statSync(path).isDirectory()) return sourceFiles(path)
-      return name.endsWith('.ts') && !name.endsWith('.test.ts') ? [path] : []
-    })
-  const used = new Map<string, string>()
-  for (const file of sourceFiles(apiSrc)) {
-    const source = readFileSync(file, 'utf8')
-    const calls = [
-      ...source.matchAll(/onlyUsersWhoCanPerformAction\(\s*'([^']+)'/g),
-      ...source.matchAll(/throwIfBannedFromAction\([^,()]+,\s*'([^']+)'/g),
-    ]
-    for (const match of calls) used.set(match[1], file)
-  }
-
-  it('finds the checks', () => {
-    expect(used.size).toBeGreaterThan(10)
-    for (const action of ['trade', 'updateMarket', 'comment', 'post'])
-      expect([...used.keys()]).toContain(action)
+describe('the older isBannedFromPosting flag, with no ban on record', () => {
+  it.each(POSTING)('%s is refused', async (_name, _type, uid, run) => {
+    accounts = { [uid]: { data: { isBannedFromPosting: true } } }
+    const error = await run(uid).catch((e: unknown) => e)
+    expect(error).toMatchObject({ code: 403 })
+    expect((error as APIError).message).toMatch(/^You are banned from /)
+    expect(queries).toHaveLength(1)
   })
 
-  it.each([...used.keys()])('%s blocks at least one ban type', (action) => {
-    expect(getBanTypesForAction(action).length).toBeGreaterThan(0)
+  it.each(NOT_POSTING)(
+    '%s is let through: the flag stands for a posting ban only',
+    async (_name, _type, uid, run) => {
+      accounts = { [uid]: { data: { isBannedFromPosting: true } } }
+      await expect(run(uid)).rejects.toThrow(REACHED_HANDLER)
+    }
+  )
+})
+
+describe('the fixed list of accounts barred from trading', () => {
+  const listed = BANNED_TRADING_USER_IDS[0]
+
+  it('refuses a margin loan to an account on it, with no ban on record', async () => {
+    const [, , , run] = ENDPOINTS[0]
+    const error = await run(listed).catch((e: unknown) => e)
+    expect(error).toMatchObject({ code: 403 })
+    expect((error as APIError).message).toBe('You are banned from trading')
+    expect(queries).toHaveLength(1)
+  })
+
+  it('does not stop that account commenting or editing a market', async () => {
+    for (const [name, , , run] of ENDPOINTS) {
+      if (!['edit-post-comment', 'market/:contractId/close'].includes(name))
+        continue
+      await expect(run(listed)).rejects.toThrow(REACHED_HANDLER)
+    }
+  })
+})
+
+describe('a margin loan that waited in the queue', () => {
+  it('is refused if a trading ban landed before its turn', async () => {
+    // Clean when the request is let in, banned by the time it holds the lock.
+    answer = (method, query) => {
+      if (query.includes('system_trading_status')) return { status: true }
+      if (query.includes('for update')) {
+        accounts = { [USER]: { bans: [ban('trading', { reason: 'late' })] } }
+        return { '?column?': 1 }
+      }
+      if (method === 'oneOrNone' && query.includes('from users'))
+        return userRow(USER)
+      return NOT_ANSWERED
+    }
+    const [, , , run] = ENDPOINTS[0]
+    const error = await run(USER).catch((e: unknown) => e)
+    expect(error).toMatchObject({ code: 403 })
+    expect((error as APIError).message).toContain('Reason: late')
+    // Checked once on the way in and once under the lock, and nothing after.
+    expect(banChecks()).toHaveLength(2)
+    expect(banChecks()[1]).toBe(queries[queries.length - 1])
+  })
+
+  it('goes ahead when nothing changed', async () => {
+    answer = (method, query) => {
+      if (query.includes('system_trading_status')) return { status: true }
+      if (query.includes('for update')) return { '?column?': 1 }
+      if (method === 'oneOrNone' && query.includes('from users'))
+        return userRow(USER)
+      return NOT_ANSWERED
+    }
+    const [, , , run] = ENDPOINTS[0]
+    await expect(run(USER)).rejects.toThrow(REACHED_HANDLER)
+    expect(banChecks()).toHaveLength(2)
+    // It got past the second check, as far as the membership lookup.
+    expect(banChecks()[1]).not.toBe(queries[queries.length - 1])
+  })
+})
+
+describe('tasks', () => {
+  const postingBan = () => ({ [USER]: { bans: [ban('posting')] } })
+  const taskRow = (creator_id: string, assignee_id: string) => {
+    answer = (_method, query) =>
+      query.includes('select creator_id, assignee_id from tasks')
+        ? { creator_id, assignee_id }
+        : NOT_ANSWERED
+  }
+  const update = (props: object) => typed(updateTask, { id: 7, ...props })(USER)
+
+  it('lets a posting-banned user keep their own list', async () => {
+    accounts = postingBan()
+    for (const props of [
+      { text: 'mine', priority: 0 },
+      { text: 'mine', priority: 0, assignee_id: USER },
+    ]) {
+      await expect(typed(createTask, props)(USER)).rejects.toThrow(
+        REACHED_HANDLER
+      )
+    }
+    taskRow(USER, USER)
+    await expect(update({ text: 'reworded' })).rejects.toThrow(REACHED_HANDLER)
+    expect(banChecks()).toHaveLength(0)
+  })
+
+  it('refuses a posting-banned user rewording a task someone else can see', async () => {
+    accounts = postingBan()
+    for (const [creator, assignee] of [
+      [USER, OTHER],
+      [OTHER, USER],
+    ]) {
+      taskRow(creator, assignee)
+      const error = await update({ text: 'reworded' }).catch((e: unknown) => e)
+      expect(error).toMatchObject({ code: 403 })
+      expect((error as APIError).message).toBe('You are banned from messaging')
+    }
+  })
+
+  it('refuses a posting-banned user handing their own task to someone else', async () => {
+    accounts = postingBan()
+    taskRow(USER, USER)
+    await expect(update({ assignee_id: OTHER })).rejects.toMatchObject({
+      code: 403,
+    })
+  })
+
+  it('lets them tick off, file and archive a shared task', async () => {
+    accounts = postingBan()
+    taskRow(OTHER, USER)
+    for (const props of [
+      { completed: true },
+      { priority: 2 },
+      { archived: true },
+      { category_id: 3 },
+    ]) {
+      await expect(update(props)).rejects.toThrow(REACHED_HANDLER)
+    }
+    expect(banChecks()).toHaveLength(0)
+  })
+
+  it('lets a user in good standing reword a shared task', async () => {
+    taskRow(USER, OTHER)
+    await expect(update({ text: 'reworded' })).rejects.toThrow(REACHED_HANDLER)
+    expect(banChecks()).toEqual([expect.objectContaining({ params: [USER] })])
+  })
+
+  it('still says not found for a task that is not theirs', async () => {
+    answer = (_method, query) =>
+      query.includes('select creator_id, assignee_id from tasks')
+        ? null
+        : NOT_ANSWERED
+    await expect(update({ text: 'reworded' })).rejects.toMatchObject({
+      code: 404,
+    })
   })
 })

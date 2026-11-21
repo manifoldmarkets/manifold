@@ -2,8 +2,9 @@ import { throwErrorIfNotMod } from 'shared/helpers/auth'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
 import { log, revalidateContractStaticProps } from 'shared/utils'
 import { type APIHandler } from './helpers/endpoint'
+import { onlyUsersWhoCanPerformAction } from './helpers/rate-limit'
 
-export const deleteSpamComments: APIHandler<'delete-spam-comments'> = async (
+const deleteSpamCommentsMain: APIHandler<'delete-spam-comments'> = async (
   { commentIds },
   auth
 ) => {
@@ -59,3 +60,7 @@ export const deleteSpamComments: APIHandler<'delete-spam-comments'> = async (
     },
   }
 }
+
+// Deleting comments is hiding them, for many at once.
+export const deleteSpamComments: APIHandler<'delete-spam-comments'> =
+  onlyUsersWhoCanPerformAction('hideComment', deleteSpamCommentsMain)

@@ -1,5 +1,8 @@
 import { APIError, type APIHandler } from './helpers/endpoint'
-import { onlyUsersWhoCanPerformAction } from './helpers/rate-limit'
+import {
+  onlyUsersWhoCanPerformAction,
+  throwIfBannedFromAction,
+} from './helpers/rate-limit'
 import {
   createSupabaseDirectClient,
   SupabaseTransaction,
@@ -89,6 +92,9 @@ const requestLoanMain: APIHandler<'request-loan'> = async (props, auth) => {
         await tx.oneOrNone('select 1 from users where id = $1 for update', [
           user.id,
         ])
+        // The request may have waited in the queue since it was let in. A ban
+        // that landed meanwhile still stops the payout.
+        await throwIfBannedFromAction(user.id, 'trade', tx)
         const now = Date.now()
 
         // Check if user has margin loan access (Pro or Premium tier required)
