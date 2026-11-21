@@ -513,6 +513,48 @@ describe('write helpers against Postgres', () => {
       incrementBalance(pg, 'u', { balance: Infinity }, { broadcast: false })
     ).rejects.toThrow()
   })
+
+  it('rejects a non-finite delta before applying any of the others', async () => {
+    await db.exec(`create table if not exists users (id text primary key,
+      balance numeric, cash_balance numeric, spice_balance numeric,
+      total_deposits numeric, total_cash_deposits numeric)`)
+    await db.query(`insert into users values ('mixed', 10, 0, 0, 5, 0)`)
+    const stored = async () => {
+      const [u] = (
+        await db.query<any>(`select * from users where id = 'mixed'`)
+      ).rows
+      return [Number(u.balance), Number(u.total_deposits)]
+    }
+    const increment = (deltas: Parameters<typeof incrementBalance>[2]) =>
+      incrementBalance(pg, 'mixed', deltas, { broadcast: false })
+
+    // NaN is falsy: it must be refused, not skipped while the finite delta
+    // next to it is written.
+    for (const bad of [NaN, Infinity, -Infinity, null, '5'] as any[]) {
+      await expect(
+        increment({ balance: bad, totalDeposits: 1 })
+      ).rejects.toThrow('balance delta must be finite')
+      await expect(
+        increment({ balance: 1, totalDeposits: bad })
+      ).rejects.toThrow('total_deposits delta must be finite')
+      await expect(increment({ cashBalance: bad })).rejects.toThrow(
+        'cash_balance delta must be finite'
+      )
+    }
+    expect(await stored()).toEqual([10, 5])
+
+    // Zeros and omitted deltas are still skipped, and the rest applied.
+    const applied = await increment({
+      balance: 0,
+      cashBalance: undefined,
+      totalDeposits: 2,
+    })
+    expect(Object.keys(applied ?? {}).sort()).toEqual(['id', 'totalDeposits'])
+    expect(await stored()).toEqual([10, 7])
+    expect(await increment({ balance: 0, totalDeposits: -0 })).toBeUndefined()
+    expect(await increment({})).toBeUndefined()
+    expect(await stored()).toEqual([10, 7])
+  })
 })
 
 describe('sql-builder', () => {
