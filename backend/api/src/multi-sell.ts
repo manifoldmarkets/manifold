@@ -123,7 +123,23 @@ const multiSellMain: APIHandler<'multi-sell'> = async (props, auth) => {
     // only while they hold no NO shares. With NO shares in the count, YES
     // shares the seller didn't have were sold. So a position with NO shares
     // anywhere in the market is refused, whichever answers were chosen.
-    const sharesByAnswerId = getSharesByAnswerId(userBets)
+    // The totals are added up by Postgres, as exact decimals. Added up here
+    // as floating point, a NO position that is exactly nothing can come to a
+    // remainder past the allowance for dust (200000000 + 0.2 - 200000000 -
+    // 0.2 is -1.2e-8), and its holder would be refused.
+    const sharesByAnswerId = getSharesByAnswerId(
+      await pgTrans.map(
+        `select answer_id, outcome, sum(shares) as shares from contract_bets
+          where user_id = $1 and contract_id = $2
+          group by answer_id, outcome`,
+        [uid, contractId],
+        (r: { answer_id: string | null; outcome: string; shares: number }) => ({
+          answerId: r.answer_id ?? undefined,
+          outcome: r.outcome,
+          shares: Number(r.shares),
+        })
+      )
+    )
     if (
       Object.values(sharesByAnswerId).some(
         ({ YES, NO }) =>

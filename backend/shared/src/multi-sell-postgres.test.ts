@@ -573,13 +573,44 @@ describe.each(MECHANISMS)(
       expect(after.shares(SELLER, a0, 'YES')).toBeCloseTo(0, 9)
     })
 
+    // 200000000 + 0.2 - 200000000 - 0.2 is -1.2e-8 in floating point, past the
+    // allowance for dust, and exactly nothing as Postgres adds it up.
+    it('counts a large NO holding sold back in full as none', async () => {
+      const [a0] = await seedMarket(market)
+      const no = [200000000, 0.2, -200000000, -0.2]
+      expect(
+        Math.abs(no.reduce((total, shares) => total + shares))
+      ).toBeGreaterThan(1e-8)
+      await seedPosition(SELLER, [{ YES: [10], NO: no }, {}, {}])
+      // The contract metric, as the trades that made the position left it.
+      await rows(
+        `update user_contract_metrics
+         set data = jsonb_set(data, '{totalShares,NO}', '0'), total_shares_no = 0
+         where user_id = $1 and answer_id = $2`,
+        [SELLER, a0]
+      )
+      const before = await snapshot()
+
+      await expect(sell([a0])).resolves.toHaveLength(1)
+
+      const after = await snapshot()
+      expectSound(before, after)
+      expect(after.shares(SELLER, a0, 'YES')).toBeCloseTo(0, 9)
+      expect(after.shares(SELLER, a0, 'NO')).toBe(0)
+      expect(after.balance(SELLER)).toBeGreaterThan(before.balance(SELLER))
+    })
+
     it('refuses when the seller has no YES shares in any chosen answer', async () => {
       const [a0, , a2] = await seedMarket(market)
       await seedPosition(SELLER, [{}, { YES: [25] }, {}])
       await expectRefused([a0, a2], 403, /don't have any YES shares/)
     })
 
-    it('sells once when the same request arrives twice at once', async () => {
+    // What this shows is how one API process handles a repeat: the second
+    // request waits in that process's queue and then finds nothing to sell.
+    // It runs on one connection, so it says nothing about the row lock, which
+    // is what orders sales made from two processes.
+    it('sells once when one process is sent the same request twice', async () => {
       const [a0, a1] = await seedMarket(market)
       await seedPosition(SELLER, [{ YES: [50] }, { YES: [20] }, {}])
       const before = await snapshot()
