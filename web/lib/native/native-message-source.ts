@@ -1,5 +1,6 @@
-// Tells a message the native app shell delivered apart from one that another
-// window sent to this page.
+// Tells the page the native app shell loaded, and the messages the shell
+// delivers to it, apart from everything else: a normal browser, a copy of the
+// site inside a frame, and messages that another window sent to this page.
 //
 // The shell (native/, a react-native-webview WebView around this site) has no
 // channel of its own into the page. Its messages arrive because it runs a
@@ -19,15 +20,52 @@
 // page that opened this one) is the opposite on every count: the browser
 // dispatches it, so isTrusted is true, origin is the sender's origin ('null'
 // for a sandboxed frame, never empty) and source is the sender's window. The
-// browser sets all three and the sender cannot choose them, so no other window
-// can produce the shell's shape. Only script already running in this document
-// can, and that script could call the handlers directly.
+// browser sets all three and the sender cannot choose them, so no window of
+// another origin can produce the shell's shape.
+//
+// WHAT THIS DOES NOT DO. It stops other origins. It cannot authenticate the
+// shell against script that runs on our own origin: such script (in this
+// document, or in a same-origin frame or popup that can reach this window) can
+// build and dispatch the same event, and nothing on the event tells the two
+// apart. That is no new power for it, since script on our origin can already
+// do whatever the page can, but it does mean the event's shape is not proof of
+// the shell. Proof needs the shell's help: a value only it and the page it
+// loaded know, sent with every message. Until the app does that, keeping
+// script we did not write off our origin is what this relies on.
 //
 // Outside the app there is no shell, so nothing is accepted there at all. The
 // bridge object is looked up as "exists", not "has a working postMessage":
 // after Android kills the WebView's renderer the object can come back without
 // its method (react-native-webview#2680) while the shell still delivers
 // messages, the sign-in hand-off among them.
+
+// The parts of `window` this module looks at.
+export type ShellWindow = {
+  self: unknown
+  top: unknown
+  // Defined in the page by the shell's WebView.
+  ReactNativeWebView?: unknown
+}
+
+// True for a copy of the site shown inside another page's frame, an embed for
+// instance. The shell loads the site as the top document, so a framed copy is
+// never the page it talks to, even inside the app (where Android hands the
+// bridge object to every frame).
+export const isFramedDocument = (win: Pick<ShellWindow, 'self' | 'top'>) => {
+  try {
+    return win.self !== win.top
+  } catch {
+    return true
+  }
+}
+
+export const hasNativeBridge = (win: ShellWindow) => !!win.ReactNativeWebView
+
+// True only for the page the shell itself loaded. Stored flags and the
+// ?nativePlatform= query say "app" too, but anybody who can write a link can
+// set those in any browser; the bridge object cannot be set from outside.
+export const isShellPage = (win: ShellWindow) =>
+  hasNativeBridge(win) && !isFramedDocument(win)
 
 // The fields of a 'message' event this module reads. A real MessageEvent fits.
 export type MessageSourceFields = {
@@ -36,9 +74,10 @@ export type MessageSourceFields = {
   source: unknown
 }
 
+// Stops other origins; cannot authenticate against same-origin script (above).
 export const isMessageFromNativeShell = (
   event: MessageSourceFields,
-  // window.ReactNativeWebView, which the shell's WebView defines in the page.
+  // window.ReactNativeWebView
   nativeBridge: unknown
 ) =>
   !!nativeBridge &&

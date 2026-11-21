@@ -6,6 +6,7 @@ import {
 } from 'common/store-review'
 import { usePrivateUser } from 'web/hooks/use-user'
 import { postMessageToNative } from 'web/lib/native/post-message'
+import { noteReviewRequested } from 'web/lib/native/store-review-request'
 import { track } from 'web/lib/service/analytics'
 import { useNativeInfo } from 'web/components/native-message-provider'
 
@@ -65,6 +66,8 @@ export const useStoreReviewNudge = (reason: StoreReviewReason) => {
 
     localLastFireTime = Date.now()
     track('review_prompt_attempt', { reason, eligible: true })
+    // The answer ('hasReviewAction') is acted on only while this is on record.
+    noteReviewRequested(reason)
     postMessageToNative('hasReviewActionRequested', { reason })
   })
 }

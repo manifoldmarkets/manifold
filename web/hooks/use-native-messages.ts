@@ -1,6 +1,9 @@
 import { useEffect } from 'react'
 import { MesageTypeMap, nativeToWebMessageType } from 'common/native-message'
-import { readNativeMessage } from 'web/lib/native/native-message-source'
+import {
+  isFramedDocument,
+  readNativeMessage,
+} from 'web/lib/native/native-message-source'
 
 export const useNativeMessages = <T extends nativeToWebMessageType>(
   messageTypes: T[],
@@ -23,6 +26,9 @@ export const useNativeMessages = <T extends nativeToWebMessageType>(
   }
 
   useEffect(() => {
+    // The shell talks to the page it loaded. A copy of the site inside a frame
+    // (an embed) is not that page, so it does not listen at all.
+    if (isFramedDocument(window)) return
     document.addEventListener('message', handleNativeMessage)
     window.addEventListener('message', handleNativeMessage)
     return () => {

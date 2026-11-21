@@ -7,7 +7,10 @@ import { describe, it } from 'node:test'
 import * as assert from 'node:assert/strict'
 
 import {
+  hasNativeBridge,
+  isFramedDocument,
   isMessageFromNativeShell,
+  isShellPage,
   readNativeMessage,
 } from './native-message-source'
 
@@ -171,5 +174,52 @@ describe('payloads that are not a shell message', () => {
     for (const data of [undefined, null, 42, { type: 'pushToken' }]) {
       assert.equal(readNativeMessage({ ...shell, data }, bridge), null)
     }
+  })
+})
+
+describe('which page this is', () => {
+  // A window is its own top unless it sits in a frame.
+  const topLevel = (extra: Record<string, unknown> = {}) => {
+    const win: Record<string, unknown> = { ...extra }
+    win.self = win
+    win.top = win
+    return win as { self: unknown; top: unknown; ReactNativeWebView?: unknown }
+  }
+  const framed = (extra: Record<string, unknown> = {}) => {
+    const win = topLevel(extra)
+    win.top = { name: 'the page around the frame' }
+    return win
+  }
+
+  it('knows a framed document from a top-level one', () => {
+    assert.equal(isFramedDocument(topLevel()), false)
+    assert.equal(isFramedDocument(framed()), true)
+  })
+
+  it('treats a window whose top cannot be read as framed', () => {
+    const win = {
+      self: {},
+      get top(): unknown {
+        throw new Error('blocked')
+      },
+    }
+    assert.equal(isFramedDocument(win), true)
+  })
+
+  it('sees the bridge object, with or without its postMessage method', () => {
+    assert.equal(hasNativeBridge(topLevel()), false)
+    assert.equal(hasNativeBridge(topLevel({ ReactNativeWebView: bridge })), true)
+    assert.equal(hasNativeBridge(topLevel({ ReactNativeWebView: {} })), true)
+    assert.equal(hasNativeBridge(topLevel({ ReactNativeWebView: null })), false)
+  })
+
+  it('counts only the top-level page with the bridge as the page the shell loaded', () => {
+    assert.equal(isShellPage(topLevel({ ReactNativeWebView: bridge })), true)
+    // A normal browser.
+    assert.equal(isShellPage(topLevel()), false)
+    // An embed viewed in the Android app, where frames get the bridge too.
+    assert.equal(isShellPage(framed({ ReactNativeWebView: bridge })), false)
+    // An embed anywhere else.
+    assert.equal(isShellPage(framed()), false)
   })
 })

@@ -12,6 +12,7 @@ import {
 } from 'common/browse-rollout'
 import { uniq } from 'lodash'
 import { safeLocalStorage, safeSessionStorage } from 'web/lib/util/local'
+import { hasNativeBridge } from 'web/lib/native/native-message-source'
 import { api } from '../api/api'
 
 /**@deprecated, use useNativeInfo() instead */
@@ -31,7 +32,12 @@ const getNativeInfo = () => {
   const ss = safeSessionStorage
   const isNative = local?.getItem(IS_NATIVE_KEY) || ss?.getItem(IS_NATIVE_KEY)
   const platform = local?.getItem(PLATFORM_KEY) || ss?.getItem(PLATFORM_KEY)
-  return { isNative: isNative === 'true', platform }
+  // The stored flag alone does not make this the app: a link carrying
+  // ?nativePlatform= used to set it in any browser, and sign-out keeps it. A
+  // browser left with the flag would send its sign-in button's press to a shell
+  // that is not there. Only the shell's WebView has the bridge object, so
+  // without it the flag is ignored.
+  return { isNative: isNative === 'true' && hasNativeBridge(window), platform }
 }
 
 // The logout path clears localStorage wholesale, which also drops the native
