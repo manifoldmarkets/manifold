@@ -175,6 +175,10 @@ export async function getCommentsDirect(
     commentId?: string
     afterTime?: number
     order?: 'likes' | 'newest' | 'oldest'
+    // Leave out comments on unlisted markets. For reads that are not about
+    // one market the caller already has the link to: a user's comments would
+    // otherwise list the unlisted markets they commented on.
+    publicMarketsOnly?: boolean
   }
 ) {
   const {
@@ -186,6 +190,7 @@ export async function getCommentsDirect(
     commentId,
     afterTime,
     order = 'newest',
+    publicMarketsOnly = false,
   } = filters
 
   const params: any[] = [
@@ -214,6 +219,7 @@ export async function getCommentsDirect(
           and ($6 is null or cc.comment_id = $6)          
           and ($7 is null or cc.created_time > $7)
           and (cc.data->>'deleted' is null or cc.data->>'deleted' = 'false')        
+          ${publicMarketsOnly ? `and c.visibility = 'public'` : ''}
         order by ${orderBy}
         limit $1
         offset $2

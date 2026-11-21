@@ -23,6 +23,7 @@ with filtered_data as (
     where 
         ucm.user_id = $1
         and c.token = 'MANA'
+        and c.visibility = 'public'
         and c.resolution_time >= '2025-01-01'::timestamp
         and c.resolution_time <= '2025-12-31 23:59:59'::timestamp
 ),

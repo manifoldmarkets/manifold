@@ -19,6 +19,9 @@ export const getComments: APIHandler<'comments'> = async (props) => {
   return await getCommentsDirect(pg, {
     ...props,
     contractId,
+    // Asked for by market, the caller has that market's link. Asked for by
+    // user alone, the answer is a list, and unlisted markets stay out of it.
+    publicMarketsOnly: !contractId,
   })
 }
 
