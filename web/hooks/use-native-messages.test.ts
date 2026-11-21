@@ -1,7 +1,8 @@
 // node:test suite for the listeners useNativeMessages really installs: which
 // targets it listens on, and which events get through to the caller. The hook
-// is called directly with a 'react' whose effects run on the spot, against a
-// stand-in window and document (see lib/native/test-page.ts). From web/:
+// runs in a component mounted with the real React, against a stand-in window
+// and document (see lib/native/test-page.ts). In CI it runs through
+// use-native-messages.test.cjs (root `yarn test:web-native`). By itself, from web/:
 //   TS_NODE_COMPILER_OPTIONS='{"module":"commonjs","moduleResolution":"node"}' \
 //     node --no-experimental-strip-types -r ts-node/register/transpile-only \
 //     -r tsconfig-paths/register --test hooks/use-native-messages.test.ts
@@ -11,11 +12,10 @@ import * as assert from 'node:assert/strict'
 
 import {
   makeBridge,
-  makeReact,
+  mountComponent,
   openPage,
   reload,
-  restoreModules,
-  standIn,
+  unmountAll,
 } from 'web/lib/native/test-page'
 
 const HOOK = 'web/hooks/use-native-messages'
@@ -23,30 +23,32 @@ const HOOK = 'web/hooks/use-native-messages'
 type Received = [type: string, data: unknown]
 let closePage: (() => void) | undefined
 
-// Opens a page, calls the hook once and returns what it installed and saw.
+// Opens a page, mounts a component that uses the hook, and returns what the
+// hook installed and saw.
 const mount = async (
-  page: { bridge?: unknown; framed?: boolean },
+  page: Parameters<typeof openPage>[0],
   types = ['version', 'pushToken', 'nativeFbUser']
 ) => {
   const opened = openPage(page)
   closePage = opened.close
-  const { react, cleanups } = makeReact()
-  standIn({ react })
   reload(HOOK)
-  // Called as a plain function here, with the stand-in 'react' underneath.
-  const { useNativeMessages: callHook } = (await import(HOOK)) as {
+  const { useNativeMessages } = (await import(HOOK)) as {
     useNativeMessages: (
       types: string[],
       onMessage: (type: string, data: unknown) => void
     ) => void
   }
   const received: Received[] = []
-  callHook(types, (type, data) => received.push([type, data]))
-  return { ...opened, received, cleanups }
+  const Listener = () => {
+    useNativeMessages(types, (type, data) => received.push([type, data]))
+    return null
+  }
+  const { rerender } = await mountComponent(Listener)
+  return { ...opened, received, rerender }
 }
 
-afterEach(() => {
-  restoreModules()
+afterEach(async () => {
+  await unmountAll()
   reload(HOOK)
   closePage?.()
   closePage = undefined
@@ -71,6 +73,16 @@ describe('in the app', () => {
     const { window, document } = await mount(makeBridge())
     assert.equal(window.listenerCount('message'), 1)
     assert.equal(document.listenerCount('message'), 1)
+  })
+
+  it('keeps to one listener on each, however often the page renders again', async () => {
+    const { window, document, received, rerender } = await mount(makeBridge())
+    await rerender()
+    await rerender()
+    assert.equal(window.listenerCount('message'), 1)
+    assert.equal(document.listenerCount('message'), 1)
+    window.dispatchEvent(new MessageEvent('message', { data: version }))
+    assert.deepEqual(received, [['version', { version: '2.1.0' }]])
   })
 
   it('acts on the event iOS dispatches on window', async () => {
@@ -150,10 +162,9 @@ describe('in the app', () => {
     assert.deepEqual(received, [])
   })
 
-  it('takes both listeners off again on cleanup', async () => {
-    const { window, document, received, cleanups } = await mount(makeBridge())
-    assert.equal(cleanups.length, 1)
-    cleanups[0]()
+  it('takes both listeners off again when it is unmounted', async () => {
+    const { window, document, received } = await mount(makeBridge())
+    await unmountAll()
     assert.equal(window.listenerCount('message'), 0)
     assert.equal(document.listenerCount('message'), 0)
     window.dispatchEvent(new MessageEvent('message', { data: version }))
@@ -181,16 +192,51 @@ describe('in a normal browser (no bridge object)', () => {
   })
 })
 
+describe('in a normal browser whose page content carries the bridge’s name', () => {
+  // window.ReactNativeWebView is then whatever the browser finds under that
+  // name in the page: an element, several, or a frame's window.
+  const element = (window: Record<string, unknown>) => {
+    class Node {}
+    window.Node = Node
+    window.ReactNativeWebView = new Node()
+  }
+  const collection = (window: Record<string, unknown>) => {
+    window.ReactNativeWebView = {
+      length: 2,
+      item: () => null,
+      namedItem: () => null,
+    }
+  }
+  const frameWindow = (window: Record<string, unknown>) => {
+    const frame: Record<string, unknown> = { postMessage: () => undefined }
+    frame.window = frame
+    window.ReactNativeWebView = frame
+  }
+
+  for (const [what, setUp] of [
+    ['an element', element],
+    ['several elements', collection],
+    ['a frame', frameWindow],
+  ] as const) {
+    it(`acts on nothing when the name belongs to ${what}`, async () => {
+      const { window, document, received } = await mount({ setUp })
+      assert.ok(window.ReactNativeWebView)
+      window.dispatchEvent(new MessageEvent('message', { data: version }))
+      document.dispatchEvent(new MessageEvent('message', { data: version }))
+      assert.deepEqual(received, [])
+    })
+  }
+})
+
 describe('in a copy of the site inside a frame', () => {
   it('installs no listener, even where the frame has the bridge object', async () => {
     // Android gives the bridge object to every frame inside the app.
-    const { window, document, received, cleanups } = await mount({
+    const { window, document, received } = await mount({
       ...makeBridge(),
       framed: true,
     })
     assert.equal(window.listenerCount('message'), 0)
     assert.equal(document.listenerCount('message'), 0)
-    assert.equal(cleanups.length, 0)
     window.dispatchEvent(new MessageEvent('message', { data: version }))
     document.dispatchEvent(new MessageEvent('message', { data: version }))
     assert.deepEqual(received, [])

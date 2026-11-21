@@ -45,6 +45,9 @@ export type ShellWindow = {
   top: unknown
   // Defined in the page by the shell's WebView.
   ReactNativeWebView?: unknown
+  // The browser's own constructors, where there is a browser.
+  Node?: unknown
+  HTMLCollection?: unknown
 }
 
 // True for a copy of the site shown inside another page's frame, an embed for
@@ -59,7 +62,62 @@ export const isFramedDocument = (win: Pick<ShellWindow, 'self' | 'top'>) => {
   }
 }
 
-export const hasNativeBridge = (win: ShellWindow) => !!win.ReactNativeWebView
+// `window.ReactNativeWebView` is not always something the WebView defined. For
+// a name nothing has defined, a browser answers `window.<name>` with whatever
+// in the page carries that name: an element with that id or name, a collection
+// when several do, or the window of a frame with that name. Content people
+// write can put such an element on a page (an image in a post keeps its
+// attributes) with no script at all, and a bare "is it there?" would then take
+// an ordinary browser for the app. An element, a collection and a window are
+// everything the browser can substitute (HTML: "named access on the Window
+// object"), so those three are what is ruled out here.
+const isPageContent = (win: ShellWindow, value: object) => {
+  try {
+    const { Node, HTMLCollection } = win
+    if (typeof Node === 'function' && value instanceof Node) return true
+    if (typeof HTMLCollection === 'function' && value instanceof HTMLCollection)
+      return true
+    // The same three by what they are like, for an object from another
+    // document, where instanceof says no. A window's `window` is itself, and
+    // that much can be read even on another site's window.
+    const probe = value as {
+      window?: unknown
+      nodeType?: unknown
+      item?: unknown
+      namedItem?: unknown
+    }
+    return (
+      probe.window === value ||
+      typeof probe.nodeType === 'number' ||
+      (typeof probe.item === 'function' &&
+        typeof probe.namedItem === 'function')
+    )
+  } catch {
+    // Reading it was refused, as another site's window does. Not the bridge.
+    return true
+  }
+}
+
+/**
+ * The bridge object the app's WebView defines in the page, or undefined. Every
+ * "is this the app?" and every message to or from the shell goes through this
+ * one lookup. It asks whether the object exists, not whether its postMessage
+ * works (see the note at the top).
+ */
+export const getNativeBridge = (win: ShellWindow): object | undefined => {
+  let value: unknown
+  try {
+    value = win.ReactNativeWebView
+  } catch {
+    return undefined
+  }
+  if (value === null) return undefined
+  if (typeof value !== 'object' && typeof value !== 'function') return undefined
+  return isPageContent(win, value) ? undefined : value
+}
+
+export const hasNativeBridge = (win: ShellWindow) =>
+  getNativeBridge(win) !== undefined
 
 // True only for the page the shell itself loaded. Stored flags and the
 // ?nativePlatform= query say "app" too, but anybody who can write a link can
@@ -77,7 +135,7 @@ export type MessageSourceFields = {
 // Stops other origins; cannot authenticate against same-origin script (above).
 export const isMessageFromNativeShell = (
   event: MessageSourceFields,
-  // window.ReactNativeWebView
+  // getNativeBridge(window)
   nativeBridge: unknown
 ) =>
   !!nativeBridge &&

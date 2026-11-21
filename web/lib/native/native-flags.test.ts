@@ -1,6 +1,9 @@
-// node:test suite for "is this the app?" (getIsNative) and for what the page
-// sends to the app shell (postMessageToNative), run against a stand-in page
-// (see test-page.ts) with the real is-native.ts and post-message.ts. From web/:
+// node:test suite for "is this the app?" (getIsNative, getNativePlatform), for
+// what the page sends to the app shell (postMessageToNative), and for a caller
+// that chooses between the app's way and the web's by them (firebaseLogin). Run
+// against a stand-in page (see test-page.ts) with the real is-native.ts,
+// post-message.ts and firebase/users.ts. In CI it runs through
+// native-flags.test.cjs (root `yarn test:web-native`). By itself, from web/:
 //   TS_NODE_COMPILER_OPTIONS='{"module":"commonjs","moduleResolution":"node"}' \
 //     node --no-experimental-strip-types -r ts-node/register/transpile-only \
 //     -r tsconfig-paths/register --test lib/native/native-flags.test.ts
@@ -21,6 +24,7 @@ const MODULES = [
   'web/lib/util/local',
   'web/lib/native/is-native',
   'web/lib/native/post-message',
+  'web/lib/firebase/users',
 ]
 
 // The flags as a visit to any address with ?nativePlatform=ios used to leave
@@ -32,7 +36,25 @@ let closePage: (() => void) | undefined
 const load = async (page: Parameters<typeof openPage>[0]) => {
   const opened = openPage(page)
   closePage = opened.close
-  standIn({ 'web/lib/api/api': { api: async () => ({}) } })
+  // Every Google sign-in window the page opened.
+  const popups: unknown[][] = []
+  standIn({
+    'web/lib/api/api': { api: async () => ({}) },
+    // What firebase/users.ts reaches outside the page for.
+    'firebase/auth': {
+      GoogleAuthProvider: class {},
+      OAuthProvider: class {},
+      signInWithPopup: async (...args: unknown[]) => {
+        popups.push(args)
+        return { user: { uid: 'signed-in-on-the-web' } }
+      },
+    },
+    'web/lib/firebase/auth': {
+      getFirebaseAuth: () => ({ currentUser: null }),
+    },
+    'web/lib/native/native-messages': { nativeSignOut: () => undefined },
+    'web/lib/supabase/notifications': { clearPushToken: async () => undefined },
+  })
   reload(...MODULES)
   const isNative = (await import('web/lib/native/is-native')) as {
     getIsNative: () => boolean
@@ -40,8 +62,19 @@ const load = async (page: Parameters<typeof openPage>[0]) => {
   }
   const { postMessageToNative } = (await import(
     'web/lib/native/post-message'
-  )) as { postMessageToNative: (type: string, data: unknown) => void }
-  return { ...opened, ...isNative, postMessageToNative }
+  )) as { postMessageToNative: (type: string, data: unknown) => boolean }
+  const { firebaseLogin } = (await import('web/lib/firebase/users')) as {
+    firebaseLogin: () => Promise<unknown>
+  }
+  return { ...opened, ...isNative, postMessageToNative, firebaseLogin, popups }
+}
+
+// window.ReactNativeWebView in a browser whose page has an element with that
+// name (an image in a post, say): the element, not anything the app defined.
+const elementWithTheBridgesName = (window: Record<string, unknown>) => {
+  class Node {}
+  window.Node = Node
+  window.ReactNativeWebView = Object.assign(new Node(), { nodeType: 1 })
 }
 
 afterEach(() => {
@@ -61,17 +94,45 @@ describe('getIsNative', () => {
     assert.deepEqual(getNativePlatform(), { isNative: true, platform: 'ios' })
   })
 
-  it('is false in a browser left with the flags by a ?nativePlatform= link', async () => {
+  it('is false, with no platform, in a browser left with the flags by a ?nativePlatform= link', async () => {
     const { getIsNative, getNativePlatform } = await load({
       localStorage: FLAGGED,
     })
     assert.equal(getIsNative(), false)
-    assert.equal(getNativePlatform().isNative, false)
+    // Nothing of the stale flags gets out: callers that ask only for the
+    // platform (the messages page does) must not see 'ios' here either.
+    assert.deepEqual(getNativePlatform(), { isNative: false, platform: '' })
   })
 
-  it('is false in a browser whose flags sit in sessionStorage only', async () => {
-    const { getIsNative } = await load({ sessionStorage: FLAGGED })
+  it('is false, with no platform, in a browser whose flags sit in sessionStorage only', async () => {
+    const { getIsNative, getNativePlatform } = await load({
+      sessionStorage: FLAGGED,
+    })
     assert.equal(getIsNative(), false)
+    assert.deepEqual(getNativePlatform(), { isNative: false, platform: '' })
+  })
+
+  it('is false, with no platform, in an embed inside the app', async () => {
+    // A frame in the Android app: it shares the top page's stored flags and is
+    // given the bridge object, but the shell does not hear it.
+    const { getIsNative, getNativePlatform } = await load({
+      ...makeBridge(),
+      framed: true,
+      localStorage: FLAGGED,
+      sessionStorage: FLAGGED,
+    })
+    assert.equal(getIsNative(), false)
+    assert.deepEqual(getNativePlatform(), { isNative: false, platform: '' })
+  })
+
+  it('is false, with no platform, in a browser whose page has an element named like the bridge', async () => {
+    const { window, getIsNative, getNativePlatform } = await load({
+      setUp: elementWithTheBridgesName,
+      localStorage: FLAGGED,
+    })
+    assert.ok(window.ReactNativeWebView)
+    assert.equal(getIsNative(), false)
+    assert.deepEqual(getNativePlatform(), { isNative: false, platform: '' })
   })
 
   it('is false in an ordinary browser', async () => {
@@ -97,8 +158,11 @@ describe('postMessageToNative', () => {
       bridge,
       localStorage: FLAGGED,
     })
-    postMessageToNative('versionRequested', {})
-    postMessageToNative('share', { url: 'https://manifold.markets/a/b' })
+    assert.equal(postMessageToNative('versionRequested', {}), true)
+    assert.equal(
+      postMessageToNative('share', { url: 'https://manifold.markets/a/b' }),
+      true
+    )
     assert.deepEqual(posts, [
       { type: 'versionRequested', data: {} },
       { type: 'share', data: { url: 'https://manifold.markets/a/b' } },
@@ -126,7 +190,7 @@ describe('postMessageToNative', () => {
       'theme',
       'log',
     ]) {
-      postMessageToNative(type, {})
+      assert.equal(postMessageToNative(type, {}), false, type)
     }
     assert.deepEqual(posts, [])
   })
@@ -134,23 +198,84 @@ describe('postMessageToNative', () => {
   it('sends nothing without the stored flag', async () => {
     const { posts, bridge } = makeBridge()
     const { postMessageToNative } = await load({ bridge })
-    postMessageToNative('versionRequested', {})
+    assert.equal(postMessageToNative('versionRequested', {}), false)
     assert.deepEqual(posts, [])
   })
 
-  it('does not throw in a browser, flagged or not', async () => {
+  it('does not call postMessage on page content named like the bridge', async () => {
+    // A frame called ReactNativeWebView: window.ReactNativeWebView is then
+    // that frame's window, which has a postMessage of its own.
+    const calls: unknown[][] = []
+    const { postMessageToNative } = await load({
+      setUp: (window) => {
+        const frame: Record<string, unknown> = {
+          postMessage: (...args: unknown[]) => void calls.push(args),
+        }
+        frame.window = frame
+        window.ReactNativeWebView = frame
+      },
+      localStorage: FLAGGED,
+    })
+    assert.equal(postMessageToNative('loginClicked', {}), false)
+    assert.deepEqual(calls, [])
+  })
+
+  it('does not throw in a browser, flagged or not, and says nothing was sent', async () => {
     for (const localStorage of [FLAGGED, {}]) {
       const { postMessageToNative } = await load({ localStorage })
-      postMessageToNative('loginClicked', {})
+      assert.equal(postMessageToNative('loginClicked', {}), false)
       closePage?.()
     }
   })
 
-  it('does not throw when the bridge object has no postMessage method', async () => {
+  it('does not throw when the bridge object has no postMessage method, and says nothing was sent', async () => {
     const { postMessageToNative } = await load({
       bridge: {},
       localStorage: FLAGGED,
     })
-    postMessageToNative('versionRequested', {})
+    assert.equal(postMessageToNative('versionRequested', {}), false)
+  })
+})
+
+describe('the sign-in button (firebaseLogin)', () => {
+  it('hands sign-in to the shell on the page the shell loaded', async () => {
+    const { posts, bridge } = makeBridge()
+    const { firebaseLogin, popups } = await load({
+      bridge,
+      localStorage: FLAGGED,
+    })
+    await firebaseLogin()
+    assert.deepEqual(posts, [{ type: 'loginClicked', data: {} }])
+    assert.deepEqual(popups, [])
+  })
+
+  it('opens the web sign-in in a browser left with the app’s flags', async () => {
+    const { firebaseLogin, popups } = await load({ localStorage: FLAGGED })
+    await firebaseLogin()
+    assert.equal(popups.length, 1)
+  })
+
+  it('opens the web sign-in in an embed inside the app, instead of doing nothing', async () => {
+    // Before: the embed chose the app's way (stored flags, bridge object), the
+    // message was not sent because a frame's are not, and the press did
+    // nothing at all.
+    const { posts, bridge } = makeBridge()
+    const { firebaseLogin, popups } = await load({
+      bridge,
+      framed: true,
+      localStorage: FLAGGED,
+    })
+    await firebaseLogin()
+    assert.deepEqual(posts, [])
+    assert.equal(popups.length, 1)
+  })
+
+  it('opens the web sign-in in a browser whose page has an element named like the bridge', async () => {
+    const { firebaseLogin, popups } = await load({
+      setUp: elementWithTheBridgesName,
+      localStorage: FLAGGED,
+    })
+    await firebaseLogin()
+    assert.equal(popups.length, 1)
   })
 })

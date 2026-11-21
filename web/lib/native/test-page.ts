@@ -1,11 +1,11 @@
 // Scaffolding for the node:test suites around the native app bridge. There is
 // no browser in those suites, so this stands up the few page globals the
 // bridge code touches (window, document, localStorage, sessionStorage), lets a
-// test swap a module's imports for small stand-ins, and gives a 'react' whose
-// effects run on the spot.
+// test swap a module's imports for small stand-ins, and mounts components and
+// hooks with the real React, so effects, state and context run when and as
+// often as they do on the site.
 
-// Loaded for real before any suite swaps 'react' out, so JSX keeps working.
-import 'react/jsx-runtime'
+import * as React from 'react'
 
 type Listener = (event: unknown) => unknown
 
@@ -105,6 +105,8 @@ export const openPage = (
     framed?: boolean
     localStorage?: Record<string, string>
     sessionStorage?: Record<string, string>
+    // Anything else the page has before the site's code runs.
+    setUp?: (window: FakeTarget & Record<string, unknown>) => void
   } = {}
 ) => {
   const before = PAGE_GLOBALS.map(
@@ -121,6 +123,16 @@ export const openPage = (
   window.localStorage = local
   window.sessionStorage = session
   if (opts.bridge !== undefined) window.ReactNativeWebView = opts.bridge
+  // What react-dom reads from a page when it mounts a component that renders
+  // no elements (see mountComponent).
+  Object.assign(document, {
+    nodeType: 9,
+    defaultView: window,
+    activeElement: null,
+    body: null,
+  })
+  window.HTMLIFrameElement = class {}
+  opts.setUp?.(window)
 
   setGlobal('window', window)
   setGlobal('document', document)
@@ -165,27 +177,54 @@ export const restoreModules = () => {
   replaced.clear()
 }
 
+// React 19 keeps act on 'react'; the installed type package predates that.
+const { act } = React as unknown as {
+  act: (run: () => Promise<void>) => Promise<void>
+}
+;(
+  globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+).IS_REACT_ACT_ENVIRONMENT = true
+
+type Root = { render: (node: React.ReactNode) => void; unmount: () => void }
+const mounted: Root[] = []
+
 /**
- * A 'react' for calling a hook or component function directly: effects run
- * immediately, refs and state keep their first value. `cleanups` collects what
- * the effects returned.
+ * Mounts `Component` on the open page with the real React and waits for its
+ * effects, and for whatever they set off, to settle. `rerender` renders it
+ * again, as a parent re-rendering would.
+ *
+ * The component must render no elements (null, context providers, components
+ * that do the same). There is no DOM here, and for such a tree react-dom asks
+ * nothing of its container beyond the few fields given below. If a React
+ * upgrade starts asking for more, mounting throws and says what.
  */
-export const makeReact = () => {
-  const cleanups: Array<() => void> = []
-  return {
-    cleanups,
-    react: {
-      useEffect: (effect: () => void | (() => void)) => {
-        const cleanup = effect()
-        if (typeof cleanup === 'function') cleanups.push(cleanup)
-      },
-      useState: (initial: unknown) => [initial, () => undefined],
-      useRef: (initial: unknown) => ({ current: initial }),
-      createContext: (initial: unknown) => ({
-        Provider: 'Context.Provider',
-        initial,
-      }),
-      useContext: (context: { initial: unknown }) => context.initial,
-    },
+export const mountComponent = async (Component: React.FunctionComponent) => {
+  // Loaded here, once a page is open.
+  const { createRoot } = (await import('react-dom/client')) as unknown as {
+    createRoot: (container: unknown) => Root
   }
+  const container = Object.assign(new FakeTarget(), {
+    nodeType: 1,
+    nodeName: 'DIV',
+    tagName: 'DIV',
+    namespaceURI: 'http://www.w3.org/1999/xhtml',
+    ownerDocument: document,
+  })
+  const root = createRoot(container)
+  mounted.push(root)
+  const render = () =>
+    act(async () => root.render(React.createElement(Component)))
+  await render()
+  return { rerender: render }
+}
+
+/**
+ * Runs something that changes a mounted component's state from outside it (a
+ * message arriving, say) and waits for React to settle.
+ */
+export const settled = (run: () => void) => act(async () => run())
+
+/** Unmounts everything mountComponent mounted, running the effects' cleanups. */
+export const unmountAll = async () => {
+  for (const root of mounted.splice(0)) await act(async () => root.unmount())
 }

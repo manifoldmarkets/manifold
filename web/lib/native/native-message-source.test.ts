@@ -1,4 +1,7 @@
-// node:test suite for telling the app shell's messages from another window's. From web/:
+// node:test suite for telling the app shell's messages from another window's,
+// and the shell's bridge object from page content with the same name. In CI it
+// runs through native-message-source.test.cjs (root `yarn test:web-native`).
+// By itself, from web/:
 //   TS_NODE_COMPILER_OPTIONS='{"module":"commonjs","moduleResolution":"node"}' \
 //     node --no-experimental-strip-types -r ts-node/register/transpile-only \
 //     -r tsconfig-paths/register --test lib/native/native-message-source.test.ts
@@ -7,6 +10,7 @@ import { describe, it } from 'node:test'
 import * as assert from 'node:assert/strict'
 
 import {
+  getNativeBridge,
   hasNativeBridge,
   isFramedDocument,
   isMessageFromNativeShell,
@@ -221,5 +225,152 @@ describe('which page this is', () => {
     assert.equal(isShellPage(framed({ ReactNativeWebView: bridge })), false)
     // An embed anywhere else.
     assert.equal(isShellPage(framed()), false)
+  })
+})
+
+describe('the bridge object, and page content that carries its name', () => {
+  // A browser's window, with the constructors a browser has. For a name
+  // nothing has defined, window.<name> is whatever in the page carries it.
+  const browser = (named?: (win: BrowserWindow) => unknown) => {
+    class Node {}
+    class Element extends Node {
+      nodeType = 1
+    }
+    class HTMLCollection {
+      length = 2
+      item() {
+        return null
+      }
+      namedItem() {
+        return null
+      }
+    }
+    const win = { Node, Element, HTMLCollection } as BrowserWindow
+    win.self = win
+    win.top = win
+    if (named) win.ReactNativeWebView = named(win)
+    return win
+  }
+  type BrowserWindow = {
+    self: unknown
+    top: unknown
+    ReactNativeWebView?: unknown
+    Node: new () => object
+    Element: new () => object
+    HTMLCollection: new () => object
+  }
+
+  // A frame's window as the page around it sees it: its `window` is itself.
+  const frameWindow = () => {
+    const frame: Record<string, unknown> = { postMessage: () => undefined }
+    frame.window = frame
+    frame.self = frame
+    return frame
+  }
+  // Another site's window: `window` can be read, anything else is refused.
+  const otherSitesWindow = () => {
+    const target = { postMessage: () => undefined }
+    const proxy: object = new Proxy(target, {
+      get: (_, key) => {
+        if (key === 'window') return proxy
+        throw new Error(`Blocked a frame from accessing ${String(key)}`)
+      },
+      getPrototypeOf: () => null,
+    })
+    return proxy
+  }
+
+  const pageContent: [string, (win: BrowserWindow) => unknown][] = [
+    ['an element with that id or name', (win) => new win.Element()],
+    [
+      'a form whose own fields hide what kind of thing it is',
+      (win) =>
+        Object.assign(new win.Element(), {
+          nodeType: { name: 'a field called nodeType' },
+          window: { name: 'a field called window' },
+          postMessage: { name: 'a field called postMessage' },
+        }),
+    ],
+    ['several elements with that name', (win) => new win.HTMLCollection()],
+    ['a frame with that name', () => frameWindow()],
+    ['a frame with that name showing another site', () => otherSitesWindow()],
+    [
+      'an element from another document',
+      () => ({ nodeType: 1, nodeName: 'IMG' }),
+    ],
+    [
+      'a collection from another document',
+      () => ({ length: 2, item: () => null, namedItem: () => null }),
+    ],
+    [
+      'something that cannot be read at all',
+      () =>
+        new Proxy(
+          {},
+          {
+            get: () => {
+              throw new Error('blocked')
+            },
+          }
+        ),
+    ],
+  ]
+
+  for (const [what, named] of pageContent) {
+    it(`is not taken for the bridge: ${what}`, () => {
+      const win = browser(named)
+      // The bare test this replaces says yes to every one of these.
+      assert.ok(win.ReactNativeWebView)
+      assert.equal(getNativeBridge(win), undefined)
+      assert.equal(hasNativeBridge(win), false)
+      assert.equal(isShellPage(win), false)
+      // And a message shaped like the shell's is not accepted on such a page.
+      const event = new MessageEvent('message', { data: pushToken })
+      assert.equal(readNativeMessage(event, getNativeBridge(win)), null)
+    })
+  }
+
+  it('is the object the WebView defined, in a browser’s window too', () => {
+    const plain = { postMessage: () => undefined }
+    // iOS defines a plain object; Android injects one of its own making.
+    class Injected {
+      postMessage() {
+        return undefined
+      }
+    }
+    const injected = new Injected()
+    // After Android has killed the renderer: the object, without its method.
+    const methodless = {}
+    for (const real of [plain, injected, methodless]) {
+      const win = browser(() => real)
+      assert.equal(getNativeBridge(win), real)
+      assert.equal(hasNativeBridge(win), true)
+      assert.equal(isShellPage(win), true)
+      const event = new MessageEvent('message', { data: pushToken })
+      assert.deepEqual(readNativeMessage(event, getNativeBridge(win)), {
+        type: 'pushToken',
+        data: { token: 'ExponentPushToken[abc]' },
+      })
+    }
+  })
+
+  it('is nothing when the name holds no object', () => {
+    for (const value of [undefined, null, '', 'bridge', 0, 1, true, false]) {
+      const win = browser(() => value)
+      assert.equal(getNativeBridge(win), undefined)
+      assert.equal(hasNativeBridge(win), false)
+    }
+    assert.equal(getNativeBridge(browser()), undefined)
+  })
+
+  it('is nothing when the window refuses to say', () => {
+    const win = {
+      self: {},
+      top: {},
+      get ReactNativeWebView(): unknown {
+        throw new Error('blocked')
+      },
+    }
+    assert.equal(getNativeBridge(win), undefined)
   })
 })

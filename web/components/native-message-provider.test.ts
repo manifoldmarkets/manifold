@@ -1,42 +1,56 @@
 // node:test suite for NativeMessageProvider: when a page counts as the app, what
-// it tells the app shell, and which of the shell's messages it acts on. The
-// provider is called directly against a stand-in page (lib/native/test-page.ts)
-// with the real hook, flag and post modules underneath it; only what reaches
-// outside (router, user, API, Firebase, analytics) is replaced. From web/:
+// it tells the app shell and when, and which of the shell's messages it acts
+// on. The provider is mounted with the real React against a stand-in page
+// (lib/native/test-page.ts), with the real hooks, flag, storage and post
+// modules underneath it; only what reaches outside the page (router, user, API,
+// Firebase, analytics) is replaced. In CI it runs through
+// native-message-provider.test.cjs (root `yarn test:web-native`). By itself,
+// from web/:
 //   TS_NODE_COMPILER_OPTIONS='{"module":"commonjs","moduleResolution":"node"}' \
 //     node --no-experimental-strip-types -r ts-node/register/transpile-only \
 //     -r tsconfig-paths/register --test components/native-message-provider.test.ts
 
 import { afterEach, describe, it } from 'node:test'
 import * as assert from 'node:assert/strict'
+import { createElement, FunctionComponent, ReactNode } from 'react'
 
 import {
   makeBridge,
-  makeReact,
+  mountComponent,
   openPage,
   reload,
   restoreModules,
+  settled,
   standIn,
+  unmountAll,
 } from 'web/lib/native/test-page'
 
 const PROVIDER = 'web/components/native-message-provider'
-// Real modules, loaded afresh for every page.
+const REVIEW_NUDGE = 'web/hooks/use-store-review-nudge'
+// Real modules, loaded afresh for every page, as a page load does.
 const REAL = [
   PROVIDER,
+  REVIEW_NUDGE,
   'web/hooks/use-native-messages',
+  'web/hooks/use-persistent-local-state',
+  'web/hooks/use-is-client',
+  'client-common/hooks/use-persistent-in-memory-state',
+  'client-common/hooks/use-event',
+  'client-common/hooks/use-safe-layout-effect',
   'web/lib/util/local',
   'web/lib/native/is-native',
   'web/lib/native/post-message',
   'web/lib/native/store-review-request',
 ]
 
-// As a visit to any address with ?nativePlatform=ios used to leave a browser.
-const STALE_FLAGS = {
-  'is-native': 'true',
-  'native-platform': 'ios',
-  'is-native-v2': 'true',
-  'native-platform-v2': '"ios"',
-}
+// What the shell's WebView writes into the page on every load.
+const SHELL_FLAGS = { 'is-native': 'true', 'native-platform': 'ios' }
+// What the page itself stores once it has seen ?nativePlatform=ios.
+const PAGE_FLAGS = { 'is-native-v2': 'true', 'native-platform-v2': '"ios"' }
+// Everything a page in the app finds in storage after its first load. Also
+// what a visit to any address with ?nativePlatform=ios used to leave in an
+// ordinary browser.
+const APP_FLAGS = { ...SHELL_FLAGS, ...PAGE_FLAGS }
 
 type ContextValue = {
   isNative: boolean
@@ -61,29 +75,18 @@ const mount = async (
   const tracked: unknown[][] = []
   const pushTokens: string[] = []
   const signedIn: unknown[] = []
-  const { react } = makeReact()
+  const questSyncs: unknown[][] = []
+  // One router object for the life of the page, as Next gives.
+  const router = { query, asPath: '/home', push: async () => true }
 
   standIn({
-    react,
-    'next/router': {
-      useRouter: () => ({ query, asPath: '/home', push: async () => true }),
-    },
-    'client-common/hooks/use-event': { useEvent: (fn: unknown) => fn },
+    'next/router': { useRouter: () => router },
     'common/firebase-auth': {
       setFirebaseUserViaJson: async (user: unknown) => void signedIn.push(user),
     },
     'common/notification': { getSourceUrl: () => '/home' },
-    'web/hooks/use-native-quest-sync': { useNativeQuestSync: () => undefined },
-    // Reads and writes the page's localStorage as JSON, like the real hook.
-    'web/hooks/use-persistent-local-state': {
-      usePersistentLocalState: (initial: unknown, key: string) => {
-        const raw = opened.localStorage.getItem(key)
-        return [
-          raw === null ? initial : JSON.parse(raw),
-          (next: unknown) =>
-            opened.localStorage.setItem(key, JSON.stringify(next)),
-        ]
-      },
+    'web/hooks/use-native-quest-sync': {
+      useNativeQuestSync: (...args: unknown[]) => void questSyncs.push(args),
     },
     'web/hooks/use-user': { usePrivateUser: () => privateUser },
     'web/lib/api/api': {
@@ -101,32 +104,50 @@ const mount = async (
   })
   reload(...REAL)
 
-  const { NativeMessageProvider } = (await import(PROVIDER)) as {
-    NativeMessageProvider: (props: { children: null }) => {
-      props: { value: ContextValue }
-    }
+  const { NativeMessageProvider, useNativeInfo } = (await import(PROVIDER)) as {
+    NativeMessageProvider: FunctionComponent<{ children: ReactNode }>
+    useNativeInfo: () => ContextValue
   }
-  // One call is one render; call again to see what a later render reports.
-  const render = () => NativeMessageProvider({ children: null }).props.value
-  const reviewRequests = (await import(
-    'web/lib/native/store-review-request'
-  )) as { noteReviewRequested: (reason: string) => void }
+  const { useStoreReviewNudge } = (await import(REVIEW_NUDGE)) as {
+    useStoreReviewNudge: (reason: string) => () => void
+  }
   const { getIsNative } = (await import('web/lib/native/is-native')) as {
     getIsNative: () => boolean
   }
+
+  // A component under the provider, like any on the site: it reads what the
+  // provider reports and can ask for the store review prompt.
+  let reported: ContextValue | undefined
+  let askForReview: () => void = () => undefined
+  const Consumer = () => {
+    reported = useNativeInfo()
+    askForReview = useStoreReviewNudge('win-bet')
+    return null
+  }
+  const Page = () =>
+    createElement(NativeMessageProvider, null, createElement(Consumer))
+  const { rerender } = await mountComponent(Page)
+
   return {
     ...opened,
-    render,
+    rerender,
+    // What the provider reports to the components under it, as of now.
+    value: () => reported,
+    askForReview: () => settled(() => askForReview()),
+    // A message arriving the way the shell delivers one.
+    fromShell: (target: EventTarget, type: string, data: unknown) =>
+      settled(() => void target.dispatchEvent(shellMessage(type, data))),
     apiCalls,
     tracked,
     pushTokens,
     signedIn,
+    questSyncs,
     getIsNative,
-    ...reviewRequests,
   }
 }
 
-afterEach(() => {
+afterEach(async () => {
+  await unmountAll()
   restoreModules()
   reload(...REAL)
   closePage?.()
@@ -136,61 +157,90 @@ afterEach(() => {
 const shellMessage = (type: string, data: unknown) =>
   new MessageEvent('message', { data: JSON.stringify({ type, data }) })
 
+const types = (posts: { type: string }[]) => posts.map((p) => p.type)
+
 describe('the page the app shell loaded', () => {
-  it('becomes the app from ?nativePlatform= and says so to the shell', async () => {
+  it('on its very first load, records that it is the app', async () => {
+    // Nothing is stored yet: the shell's own flags are written when the
+    // document has finished loading, which can be after the page starts.
     const { posts, bridge } = makeBridge()
     const page = await mount(
       { bridge },
       { query: { nativePlatform: 'ios' }, privateUser: { id: 'user-1' } }
     )
-    page.render()
 
-    assert.deepEqual(page.localStorage.dump(), {
-      'is-native': 'true',
-      'native-platform': 'ios',
-      'is-native-v2': 'true',
-      'native-platform-v2': '"ios"',
-    })
+    assert.deepEqual(page.localStorage.dump(), APP_FLAGS)
     assert.deepEqual(page.apiCalls, [
       ['me/private/update', { installedAppPlatforms: ['ios'] }],
     ])
     assert.equal(page.getIsNative(), true)
-    assert.deepEqual(page.render(), {
+    assert.deepEqual(page.value(), {
       isNative: true,
       platform: 'ios',
       version: '',
       isIOS: true,
     })
-    assert.deepEqual(
-      posts.map((p) => p.type),
-      // From the second render. On the very first one the start-up effects
-      // run before the flags are stored, so those two are not sent (unchanged
-      // from before).
-      ['startedListening', 'versionRequested']
+    // The two start-up messages go out when the provider mounts, and on this
+    // one load that is before anything says "app". They are not sent later
+    // either: this is how it was before, and is not changed here.
+    assert.deepEqual(posts, [])
+    await page.rerender()
+    assert.deepEqual(posts, [])
+  })
+
+  it('on every later load, tells the shell it is listening and asks its version, once', async () => {
+    const { posts, bridge } = makeBridge()
+    const page = await mount(
+      { bridge, localStorage: APP_FLAGS, sessionStorage: SHELL_FLAGS },
+      { query: { nativePlatform: 'ios' }, privateUser: { id: 'user-1' } }
     )
+    assert.deepEqual(types(posts), ['startedListening', 'versionRequested'])
+    assert.deepEqual(page.value(), {
+      isNative: true,
+      platform: 'ios',
+      version: '',
+      isIOS: true,
+    })
+
+    // Rendering again sends nothing more and adds no listener.
+    await page.rerender()
+    await page.rerender()
+    assert.deepEqual(types(posts), ['startedListening', 'versionRequested'])
+    assert.equal(page.window.listenerCount('message'), 2)
+    assert.equal(page.document.listenerCount('message'), 2)
+  })
+
+  it('does the same on a first load where the shell’s flags are already written', async () => {
+    const { posts, bridge } = makeBridge()
+    const page = await mount(
+      { bridge, localStorage: SHELL_FLAGS },
+      { query: { nativePlatform: 'ios' } }
+    )
+    assert.deepEqual(types(posts), ['startedListening', 'versionRequested'])
+    assert.deepEqual(page.localStorage.dump(), APP_FLAGS)
+    assert.equal(page.value()?.isNative, true)
   })
 
   it('ignores a repeated ?nativePlatform=', async () => {
     const page = await mount(makeBridge(), {
       query: { nativePlatform: ['ios', 'android'] },
     })
-    page.render()
     assert.deepEqual(page.localStorage.dump(), {})
     assert.deepEqual(page.apiCalls, [])
+    assert.equal(page.value()?.isNative, false)
   })
 
   it('acts on the shell’s messages on window (iOS) and on document (Android)', async () => {
     const page = await mount(makeBridge(), { query: { nativePlatform: 'ios' } })
-    page.render()
-    page.window.dispatchEvent(shellMessage('version', { version: '2.1.0' }))
+    await page.fromShell(page.window, 'version', { version: '2.1.0' })
     assert.equal(page.localStorage.getItem('native-version'), '"2.1.0"')
-    page.document.dispatchEvent(shellMessage('pushToken', { token: 'tok-1' }))
+    assert.equal(page.value()?.version, '2.1.0')
+    await page.fromShell(page.document, 'pushToken', { token: 'tok-1' })
     assert.deepEqual(page.pushTokens, ['tok-1'])
   })
 
   it('ignores the same messages when another window posts them', async () => {
     const page = await mount(makeBridge(), { query: { nativePlatform: 'ios' } })
-    page.render()
     const posted = (type: string, data: unknown) => ({
       type: 'message',
       isTrusted: true,
@@ -198,9 +248,11 @@ describe('the page the app shell loaded', () => {
       source: { name: 'frame' },
       data: JSON.stringify({ type, data }),
     })
-    page.window.deliver('message', posted('pushToken', { token: 'theirs' }))
-    page.window.deliver('message', posted('nativeFbUser', { uid: 'theirs' }))
-    page.window.deliver('message', posted('version', { version: '9.9.9' }))
+    await settled(() => {
+      page.window.deliver('message', posted('pushToken', { token: 'theirs' }))
+      page.window.deliver('message', posted('nativeFbUser', { uid: 'theirs' }))
+      page.window.deliver('message', posted('version', { version: '9.9.9' }))
+    })
     assert.deepEqual(page.pushTokens, [])
     assert.deepEqual(page.signedIn, [])
     assert.equal(page.localStorage.getItem('native-version'), null)
@@ -210,35 +262,118 @@ describe('the page the app shell loaded', () => {
 describe('a normal browser', () => {
   it('does not become the app from ?nativePlatform=', async () => {
     const page = await mount({}, { query: { nativePlatform: 'ios' } })
-    const value = page.render()
     assert.deepEqual(page.localStorage.dump(), {})
     assert.deepEqual(page.sessionStorage.dump(), {})
     assert.deepEqual(page.apiCalls, [])
-    assert.equal(value.isNative, false)
-    assert.equal(value.isIOS, false)
+    assert.deepEqual(page.value(), {
+      isNative: false,
+      platform: '',
+      version: '',
+      isIOS: false,
+    })
     assert.equal(page.getIsNative(), false)
   })
 
   it('recovers when it already carries the flags from an old link', async () => {
-    const page = await mount({ localStorage: STALE_FLAGS })
-    const value = page.render()
-    assert.equal(value.isNative, false)
-    assert.equal(value.isIOS, false)
+    const page = await mount({ localStorage: APP_FLAGS })
+    // Nothing of the stored flags is reported, the platform included.
+    assert.deepEqual(page.value(), {
+      isNative: false,
+      platform: '',
+      version: '',
+      isIOS: false,
+    })
     assert.equal(page.getIsNative(), false)
     assert.equal(page.window.listenerCount('message'), 2)
-    page.window.dispatchEvent(shellMessage('pushToken', { token: 'tok-1' }))
+    await page.fromShell(page.window, 'pushToken', { token: 'tok-1' })
     assert.deepEqual(page.pushTokens, [])
   })
 
   it('recovers even when the old link is opened again', async () => {
     const page = await mount(
-      { localStorage: STALE_FLAGS },
+      { localStorage: APP_FLAGS },
       { query: { nativePlatform: 'ios' } }
     )
-    assert.equal(page.render().isNative, false)
+    assert.equal(page.value()?.isNative, false)
     assert.equal(page.getIsNative(), false)
     assert.deepEqual(page.apiCalls, [])
   })
+
+  // window.ReactNativeWebView is then whatever the browser finds under that
+  // name in the page (an image in a post can carry it), not the app's bridge.
+  const namedByPageContent: [
+    string,
+    (window: Record<string, unknown>) => void
+  ][] = [
+    [
+      'an element',
+      (window) => {
+        class Node {}
+        window.Node = Node
+        window.ReactNativeWebView = Object.assign(new Node(), {
+          nodeType: 1,
+        })
+      },
+    ],
+    [
+      'several elements',
+      (window) => {
+        window.ReactNativeWebView = {
+          length: 2,
+          item: () => null,
+          namedItem: () => null,
+        }
+      },
+    ],
+    [
+      'a frame',
+      (window) => {
+        const frame: Record<string, unknown> = {
+          postMessage: () => {
+            throw new Error('posted to a frame')
+          },
+        }
+        frame.window = frame
+        window.ReactNativeWebView = frame
+      },
+    ],
+  ]
+
+  for (const [what, setUp] of namedByPageContent) {
+    it(`does not become the app when ${what} in the page is named like the bridge`, async () => {
+      const page = await mount(
+        { setUp },
+        { query: { nativePlatform: 'ios' }, privateUser: { id: 'user-1' } }
+      )
+      assert.ok(page.window.ReactNativeWebView)
+      // No flags written, nobody recorded as having the iOS app installed.
+      assert.deepEqual(page.localStorage.dump(), {})
+      assert.deepEqual(page.sessionStorage.dump(), {})
+      assert.deepEqual(page.apiCalls, [])
+      assert.equal(page.value()?.isNative, false)
+      assert.equal(page.getIsNative(), false)
+      // And a message shaped like the shell's is not acted on.
+      await page.fromShell(page.window, 'pushToken', { token: 'tok-1' })
+      await page.fromShell(page.document, 'nativeFbUser', { uid: 'theirs' })
+      assert.deepEqual(page.pushTokens, [])
+      assert.deepEqual(page.signedIn, [])
+    })
+
+    it(`stays recovered from old flags when ${what} in the page is named like the bridge`, async () => {
+      const page = await mount(
+        { setUp, localStorage: APP_FLAGS, sessionStorage: SHELL_FLAGS },
+        { query: { nativePlatform: 'ios' } }
+      )
+      assert.deepEqual(page.value(), {
+        isNative: false,
+        platform: '',
+        version: '',
+        isIOS: false,
+      })
+      assert.equal(page.getIsNative(), false)
+      assert.deepEqual(page.apiCalls, [])
+    })
+  }
 })
 
 describe('a copy of the site inside a frame', () => {
@@ -250,7 +385,6 @@ describe('a copy of the site inside a frame', () => {
       { bridge, framed: true },
       { query: { nativePlatform: 'ios' } }
     )
-    page.render()
     assert.deepEqual(page.localStorage.dump(), {})
     assert.deepEqual(page.apiCalls, [])
     assert.equal(page.window.listenerCount('message'), 0)
@@ -258,55 +392,141 @@ describe('a copy of the site inside a frame', () => {
     assert.deepEqual(posts, [])
   })
 
-  it('sends nothing to the shell even when the app’s flags are in storage', async () => {
+  it('is not the app even with the app’s flags in storage and the bridge in reach', async () => {
     const { posts, bridge } = makeBridge()
     const page = await mount({
       bridge,
       framed: true,
-      localStorage: STALE_FLAGS,
+      localStorage: APP_FLAGS,
+      sessionStorage: SHELL_FLAGS,
     })
-    page.render()
-    page.document.dispatchEvent(shellMessage('pushToken', { token: 'tok-1' }))
+    assert.deepEqual(page.value(), {
+      isNative: false,
+      platform: '',
+      version: '',
+      isIOS: false,
+    })
+    assert.equal(page.getIsNative(), false)
+    // The widget sync that only the app runs is never told to start.
+    assert.ok(page.questSyncs.length > 0)
+    for (const [, isNative] of page.questSyncs) assert.equal(isNative, false)
+    // A component asking for the review prompt gets nowhere, silently.
+    await page.askForReview()
+    await page.fromShell(page.document, 'pushToken', { token: 'tok-1' })
+    await page.rerender()
     assert.deepEqual(posts, [])
     assert.deepEqual(page.pushTokens, [])
+    assert.deepEqual(page.tracked, [])
   })
 })
 
 describe('the store review answer', () => {
-  const answer = (reason: string) =>
-    shellMessage('hasReviewAction', {
-      hasAction: true,
-      isAvailable: true,
-      reason,
-    })
+  const inApp = (extra: Record<string, string> = {}) => {
+    const { posts, bridge } = makeBridge()
+    return {
+      posts,
+      page: { bridge, localStorage: { ...APP_FLAGS, ...extra } },
+    }
+  }
+  const answer = (reason?: unknown) => ({
+    hasAction: true,
+    isAvailable: true,
+    ...(reason === undefined ? {} : { reason }),
+  })
+  const questions = (posts: { type: string; data: unknown }[]) =>
+    posts
+      .filter((p) => p.type === 'hasReviewActionRequested')
+      .map((p) => (p.data as { reason: string }).reason)
+  const prompts = (posts: { type: string }[]) =>
+    posts.filter((p) => p.type === 'storeReviewRequested').length
+  const requested = (tracked: unknown[][]) =>
+    tracked.filter(([event]) => event === 'review_prompt_requested')
 
   it('is ignored when this page did not ask', async () => {
-    const { posts, bridge } = makeBridge()
-    const page = await mount({ bridge, localStorage: STALE_FLAGS })
-    page.render()
-    posts.length = 0
-    page.window.dispatchEvent(answer('chosen-by-someone-else'))
-    assert.deepEqual(posts, [])
+    const { posts, page: opened } = inApp()
+    const page = await mount(opened)
+    await page.fromShell(page.window, 'hasReviewAction', answer('theirs'))
+    await page.fromShell(page.window, 'hasReviewAction', answer())
+    assert.equal(prompts(posts), 0)
     assert.deepEqual(page.apiCalls, [])
     assert.deepEqual(page.tracked, [])
   })
 
-  it('is acted on once when this page asked, with the reason it gave', async () => {
-    const { posts, bridge } = makeBridge()
-    const page = await mount({ bridge, localStorage: STALE_FLAGS })
-    page.render()
-    posts.length = 0
-    page.noteReviewRequested('win-bet')
-    page.window.dispatchEvent(answer('chosen-by-someone-else'))
-    assert.deepEqual(posts, [{ type: 'storeReviewRequested', data: {} }])
-    assert.deepEqual(page.tracked, [
+  it('is acted on once, with this page’s reason, and somebody else’s answer arriving first changes nothing', async () => {
+    const { posts, page: opened } = inApp()
+    const page = await mount(opened)
+    await page.askForReview()
+    const [question] = questions(posts)
+    // The reason goes out with a value after it that only this question has.
+    assert.match(question, /^win-bet#.{16}$/)
+
+    // A frame asked the shell too, with a reason of its own; the shell
+    // answers into this page, and that answer gets here first.
+    await page.fromShell(page.window, 'hasReviewAction', answer('theirs'))
+    await page.fromShell(page.window, 'hasReviewAction', answer('win-bet'))
+    assert.equal(prompts(posts), 0)
+    assert.deepEqual(page.apiCalls, [])
+    assert.deepEqual(requested(page.tracked), [])
+
+    // The answer to this page's own question.
+    await page.fromShell(page.window, 'hasReviewAction', answer(question))
+    assert.equal(prompts(posts), 1)
+    assert.deepEqual(requested(page.tracked), [
       ['review_prompt_requested', { reason: 'win-bet' }],
     ])
     assert.equal(page.apiCalls.length, 1)
     assert.equal(page.apiCalls[0][0], 'me/private/update')
 
-    page.window.dispatchEvent(answer('win-bet'))
-    assert.equal(posts.length, 1)
+    // The same answer again, and anybody else's after it: nothing more.
+    await page.fromShell(page.window, 'hasReviewAction', answer(question))
+    await page.fromShell(page.window, 'hasReviewAction', answer('theirs'))
+    assert.equal(prompts(posts), 1)
     assert.equal(page.apiCalls.length, 1)
+  })
+
+  it('is taken without its question named from a shell too old to name it', async () => {
+    // No version reported, or one from before the shell sent the reason back.
+    const stored: Record<string, string>[] = [
+      {},
+      { 'native-version': '"2.0.71"' },
+    ]
+    for (const extra of stored) {
+      const { posts, page: opened } = inApp(extra)
+      const page = await mount(opened)
+      await page.askForReview()
+      await page.fromShell(page.window, 'hasReviewAction', answer())
+      assert.equal(prompts(posts), 1)
+      assert.deepEqual(requested(page.tracked), [
+        ['review_prompt_requested', { reason: 'win-bet' }],
+      ])
+      await unmountAll()
+      closePage?.()
+    }
+  })
+
+  it('is left alone without its question named on a shell that always names it', async () => {
+    const { posts, page: opened } = inApp({ 'native-version': '"2.1.0"' })
+    const page = await mount(opened)
+    assert.equal(page.value()?.version, '2.1.0')
+    await page.askForReview()
+    const [question] = questions(posts)
+    await page.fromShell(page.window, 'hasReviewAction', answer())
+    await page.fromShell(page.window, 'hasReviewAction', answer(null))
+    assert.equal(prompts(posts), 0)
+    assert.deepEqual(page.apiCalls, [])
+    // This page's own answer still gets through afterwards.
+    await page.fromShell(page.window, 'hasReviewAction', answer(question))
+    assert.equal(prompts(posts), 1)
+  })
+
+  it('is not waited for when the question could not be sent', async () => {
+    // The bridge object without its postMessage, as after Android has killed
+    // the renderer: the question never leaves, so no answer is this page's.
+    const page = await mount({ bridge: {}, localStorage: APP_FLAGS })
+    assert.equal(page.value()?.isNative, true)
+    await page.askForReview()
+    await page.fromShell(page.document, 'hasReviewAction', answer())
+    assert.deepEqual(page.apiCalls, [])
+    assert.deepEqual(requested(page.tracked), [])
   })
 })

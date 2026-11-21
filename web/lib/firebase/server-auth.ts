@@ -46,37 +46,51 @@ export const redirectIfLoggedIn = <P extends { [k: string]: any }>(
         return props
       }
     } else {
-      const { nativePlatform, ...restQuery } = ctx.query ?? {}
-      if (nativePlatform) {
-        const nativeDest = '/sign-in-waiting'
-        console.debug(`Redirecting native platform to ${nativeDest}.`)
-        return { redirect: { destination: nativeDest, permanent: false } }
-      }
-      // Preserve query params when redirecting (e.g., for iDenfy verification results)
-      const queryString =
-        Object.keys(restQuery).length > 0
-          ? '?' +
-            Object.entries(restQuery)
-              .map(([key, value]) => {
-                if (Array.isArray(value)) {
-                  return value
-                    .map(
-                      (v) =>
-                        `${encodeURIComponent(key)}=${encodeURIComponent(v)}`
-                    )
-                    .join('&')
-                }
-                return `${encodeURIComponent(key)}=${encodeURIComponent(
-                  value ?? ''
-                )}`
-              })
-              .join('&')
-          : ''
-      const finalDest = dest + queryString
+      const finalDest = getSignedInRedirect(dest, ctx.query ?? {})
       console.debug(`Redirecting to ${finalDest}.`)
       return { redirect: { destination: finalDest, permanent: false } }
     }
   }
+}
+
+// The page the app waits on for its shell to hand over the signed-in user.
+export const NATIVE_WAITING_PAGE = '/sign-in-waiting'
+
+/**
+ * Where a signed-in visitor to a signed-out page (the landing page) is sent:
+ * `dest`, with the query they arrived with (the iDenfy result, for one).
+ *
+ * ?nativePlatform= on the address says the request comes from the app, which
+ * waits on a page of its own for the shell's hand-off. Anybody can write that
+ * into a link and the server cannot tell, so it does not decide: such a
+ * request goes to the waiting page with the rest of its query, and that page,
+ * which can look for the app's bridge, sends a browser straight on (see
+ * pages/sign-in-waiting.tsx).
+ */
+export const getSignedInRedirect = (
+  dest: string,
+  query: GetServerSidePropsContext['query']
+) => {
+  const { nativePlatform, ...restQuery } = query
+  const queryString =
+    Object.keys(restQuery).length > 0
+      ? '?' +
+        Object.entries(restQuery)
+          .map(([key, value]) => {
+            if (Array.isArray(value)) {
+              return value
+                .map(
+                  (v) => `${encodeURIComponent(key)}=${encodeURIComponent(v)}`
+                )
+                .join('&')
+            }
+            return `${encodeURIComponent(key)}=${encodeURIComponent(
+              value ?? ''
+            )}`
+          })
+          .join('&')
+      : ''
+  return (nativePlatform ? NATIVE_WAITING_PAGE : dest) + queryString
 }
 
 export const redirectIfLoggedOut = <P extends { [k: string]: any }>(

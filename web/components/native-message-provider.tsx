@@ -17,10 +17,7 @@ import { useEvent } from 'client-common/hooks/use-event'
 import { auth } from 'web/lib/firebase/users'
 import { User as FirebaseUser } from 'firebase/auth'
 import { postMessageToNative } from 'web/lib/native/post-message'
-import {
-  hasNativeBridge,
-  isShellPage,
-} from 'web/lib/native/native-message-source'
+import { isShellPage } from 'web/lib/native/native-message-source'
 import { takeReviewRequest } from 'web/lib/native/store-review-request'
 import {
   IS_NATIVE_V2_KEY,
@@ -54,11 +51,13 @@ export const NativeMessageProvider = (props: { children: React.ReactNode }) => {
     IS_NATIVE_V2_KEY
   )
   // The stored flag alone does not make this the app: a link carrying
-  // ?nativePlatform= used to set it in any browser, and sign-out keeps it. Only
-  // the shell's WebView has the bridge object, so without it the flag is
-  // ignored, which also puts right a browser that already carries the flag.
+  // ?nativePlatform= used to set it in any browser, sign-out keeps it, and a
+  // frame shares it with the page around it. It counts only on the page the
+  // shell itself loaded, which also puts right a browser that already carries
+  // the flag, and keeps an embed inside the app from acting as the app when
+  // the shell will not hear it.
   const isNative =
-    storedIsNative && typeof window !== 'undefined' && hasNativeBridge(window)
+    storedIsNative && typeof window !== 'undefined' && isShellPage(window)
   const [platform, setPlatform] = usePersistentLocalState(
     '',
     NATIVE_PLATFORM_V2_KEY
@@ -152,12 +151,15 @@ export const NativeMessageProvider = (props: { children: React.ReactNode }) => {
           console.log(`Error navigating to linked route`, e)
         }
       } else if (type === 'hasReviewAction') {
-        const { hasAction, isAvailable } =
-          data as MesageTypeMap['hasReviewAction']
-        // The shell answers into this page whoever asked it, and echoes the
-        // asker's reason. Act only on an answer to a question this page asked
-        // (see store-review-request.ts), and with the reason it gave.
-        const reason = takeReviewRequest()
+        const {
+          hasAction,
+          isAvailable,
+          reason: sentBack,
+        } = data as MesageTypeMap['hasReviewAction']
+        // The shell answers into this page whoever asked it. Act only on the
+        // answer to the question this page asked, and with the reason it gave
+        // (see store-review-request.ts).
+        const reason = takeReviewRequest(sentBack, version)
         if (reason === null) return
         if (hasAction && isAvailable) {
           console.log('Store review is available, requesting review.')
@@ -195,9 +197,13 @@ export const NativeMessageProvider = (props: { children: React.ReactNode }) => {
     handleNativeMessage
   )
 
-  const isIOS = platform === 'ios' && isNative
+  // Outside the app there is no platform to report, whatever is stored.
+  const shownPlatform = isNative ? platform : ''
+  const isIOS = shownPlatform === 'ios'
   return (
-    <NativeContext.Provider value={{ isNative, platform, version, isIOS }}>
+    <NativeContext.Provider
+      value={{ isNative, platform: shownPlatform, version, isIOS }}
+    >
       {children}
     </NativeContext.Provider>
   )
