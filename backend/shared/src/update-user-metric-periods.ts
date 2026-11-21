@@ -369,33 +369,37 @@ export async function updateUserMetricPeriods(
 
     if (totalUpdates > 0 && !skipUpdates) {
       log('Writing updates')
-      const queries: string[] = []
-      if (contractMetricUpdates.length > 0) {
-        queries.push(
-          bulkUpdateDataQuery('user_contract_metrics', contractMetricUpdates),
-          bulkUpdateQuery(
-            'user_contract_metrics',
-            ['id'],
-            contractMetricUpdates.map((metric) => ({
-              id: metric.id,
-              profit: metric.profit,
-            })) as any[]
+      // Building the queries is inside the try with running them:
+      // bulkUpdateQuery throws on a value it can't write (a NaN profit), and
+      // that batch is logged and skipped like one whose SQL failed, so the
+      // remaining batches still run.
+      try {
+        const queries: string[] = []
+        if (contractMetricUpdates.length > 0) {
+          queries.push(
+            bulkUpdateDataQuery('user_contract_metrics', contractMetricUpdates),
+            bulkUpdateQuery(
+              'user_contract_metrics',
+              ['id'],
+              contractMetricUpdates.map((metric) => ({
+                id: metric.id,
+                profit: metric.profit,
+              })) as any[]
+            )
           )
-        )
+        }
+        if (perpPeriodUpdates.length > 0) {
+          queries.push(
+            bulkUpdateDataQuery('user_contract_metrics', perpPeriodUpdates)
+          )
+        }
+        await pg.multi(queries.join(';\n'))
+      } catch (error) {
+        log.error('Error updating contract metrics', { error })
       }
-      if (perpPeriodUpdates.length > 0) {
-        queries.push(
-          bulkUpdateDataQuery('user_contract_metrics', perpPeriodUpdates)
-        )
-      }
-      await pg
-        .multi(queries.join(';\n'))
-        .catch((e) => log.error('Error updating contract metrics', e))
-        .then(() =>
-          log('Finished updating user period metrics.', {
-            totalUpdates,
-          })
-        )
+      log('Finished updating user period metrics.', {
+        totalUpdates,
+      })
     }
   }
   log('Finished running user metrics period update')
