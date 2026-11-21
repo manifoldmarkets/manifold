@@ -33,6 +33,9 @@ import {
   broadcastUpdatedMetrics,
 } from 'shared/websockets/helpers'
 import { convertAnswer, convertContract } from 'common/supabase/contracts'
+import { convertUser } from 'common/supabase/users'
+import { UserBan } from 'common/user'
+import { assertTradingEnabled, assertUserCanTrade } from './helpers/bets'
 
 export const rebalancePosition: APIHandler<
   'market/:contractId/rebalance'
@@ -70,6 +73,24 @@ export const rebalancePosition: APIHandler<
   return result
 }
 
+// What must hold of the market, checked on the row read under the lock on
+// every attempt: the checks before the queue saw an earlier row. Not that the
+// market is open. A rebalance trades with nobody, so it is allowed on a closed
+// market until that resolves.
+const assertRebalanceable = (contract: MarketContract) => {
+  if (
+    !('shouldAnswersSumToOne' in contract) ||
+    !contract.shouldAnswersSumToOne
+  ) {
+    throw new APIError(
+      400,
+      'Rebalance is only supported on sum-to-one multi-choice markets.'
+    )
+  }
+  if (contract.isResolved) throw new APIError(403, 'Market is resolved.')
+  if (contract.deleted) throw new APIError(403, 'Market is deleted.')
+}
+
 const rebalanceInTransaction = async (
   pg: ReturnType<typeof createSupabaseDirectClient>,
   userId: string,
@@ -91,23 +112,22 @@ const rebalanceInTransaction = async (
         `select ${contractColumnsToSelect} from contracts where id = $1 for update`,
         [contractId]
       )
-      const locked = convertContract(contractRows[0]?.[0]) as
-        | MarketContract
-        | undefined
-      if (!locked) throw new APIError(404, 'Contract not found.')
-      if (locked.isResolved) throw new APIError(403, 'Market is resolved.')
-      if (locked.closeTime && Date.now() > locked.closeTime)
-        throw new APIError(403, 'Trading is closed.')
-      if (locked.deleted) throw new APIError(403, 'Market is deleted.')
+      const lockedRow = contractRows[0]?.[0]
+      if (!lockedRow) throw new APIError(404, 'Contract not found.')
+      const locked = convertContract(lockedRow) as MarketContract
+      assertRebalanceable(locked)
       contract = locked
 
-      const [metricRows, answerRows, userRows] = await tx.multi(
-        `select data, margin_loan, loan from user_contract_metrics
+      const [metricRows, answerRows, userRows, banRows, statusRows] =
+        await tx.multi(
+          `select data, margin_loan, loan from user_contract_metrics
          where contract_id = $1 and user_id = $2;
        select * from answers where contract_id = $1 order by index;
-       select balance, cash_balance from users where id = $2;`,
-        [contractId, userId]
-      )
+       select * from users where id = $2;
+       select * from user_bans where user_id = $2 and ended_at is null and (end_time is null or end_time > now());
+       select status from system_trading_status where token = $3;`,
+          [contractId, userId, contract.token]
+        )
       const contractMetrics: ContractMetric[] = metricRows.map(
         (r: {
           data: ContractMetric
@@ -125,6 +145,26 @@ const rebalanceInTransaction = async (
       }
       if (userRows.length === 0) {
         throw new APIError(404, 'User not found.')
+      }
+      // The checks a bet or a sale makes of the account and of the token,
+      // made here on every attempt against rows read under the lock: a ban,
+      // a deleted account, a creator's block on their own market, or trading
+      // in the token switched off can each begin while this waits its turn.
+      assertTradingEnabled(statusRows[0], contract.token)
+      assertUserCanTrade({
+        user: convertUser(userRows[0]),
+        userBans: banRows as UserBan[],
+        contract,
+        // Only stock markets treat API trades differently, and they have no
+        // answers to rebalance.
+        isApi: false,
+        isAdminTrade: false,
+      })
+      // A linked market resolves as a whole, but the resolver will take one
+      // answer when a caller hands it one. Such an answer's shares are paid
+      // out, and must not be converted or redeemed again.
+      if (answers.some((a) => a.resolution)) {
+        throw new APIError(403, 'An answer of this market is resolved.')
       }
       const preBalance =
         contract.token === 'CASH'
