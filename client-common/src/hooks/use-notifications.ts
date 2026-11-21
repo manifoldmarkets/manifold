@@ -9,7 +9,10 @@ import { User } from 'common/user'
 import { Dictionary, first, groupBy, sortBy } from 'lodash'
 import { useEffect, useMemo } from 'react'
 
-import { useApiSubscription } from 'client-common/hooks/use-api-subscription'
+import {
+  useApiSubscription,
+  useOwnTopicsActive,
+} from 'client-common/hooks/use-api-subscription'
 import { APIParams, APIResponse } from 'common/api/schema'
 
 export const NOTIFICATIONS_PER_PAGE = 30
@@ -45,7 +48,7 @@ export function useNotifications(
     })
   }
 
-  useEffect(() => {
+  const loadNotifications = () => {
     if (userId) {
       const params = {
         limit: count,
@@ -90,7 +93,11 @@ export function useNotifications(
         })
       })
     }
-  }, [userId, count, newOnly])
+  }
+  useEffect(loadNotifications, [userId, count, newOnly])
+  // Notifications created, read or seen before the socket was identified were
+  // not sent to it.
+  useOwnTopicsActive(loadNotifications)
 
   useApiSubscription({
     topics: [`user-notifications/${userId}`],

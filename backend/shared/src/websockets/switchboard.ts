@@ -1,6 +1,9 @@
 import { WebSocket } from 'ws'
-import { WS_MAX_TOPICS_PER_CONNECTION } from 'common/api/websockets'
-import { canReceiveWebsocketTopic } from 'common/api/websocket-topics'
+import {
+  WS_ACK_CODES,
+  WS_MAX_TOPICS_PER_CONNECTION,
+} from 'common/api/websockets'
+import { getWebsocketTopicAccess } from 'common/api/websocket-topics'
 
 /** Who a connection has proven it is, and until when that proof holds. */
 export type ClientIdentity = {
@@ -24,9 +27,14 @@ export type ClientState = {
 
 /** A request refused because of what the client sent, not a server fault. */
 export class WebsocketRequestError extends Error {
-  constructor(message: string) {
+  // One of WS_ACK_CODES, sent back on the ack with any `details`.
+  code?: string
+  details?: { accepted?: number }
+  constructor(message: string, code?: string, details?: { accepted?: number }) {
     super(message)
     this.name = 'WebsocketRequestError'
+    this.code = code
+    this.details = details
   }
 }
 
@@ -61,14 +69,19 @@ export class Switchboard {
   }
   /** The subscribers who may be sent this topic (see websocket-topics.ts). */
   getSubscribers(topic: string, now = Date.now()) {
+    const access = getWebsocketTopicAccess(topic)
+    if (access.kind === 'none') return []
     const entries = Array.from(this.clients.entries())
     return entries.filter(
       ([_k, v]) =>
         v.subscriptions.has(topic) &&
-        canReceiveWebsocketTopic(topic, verifiedUserId(v, now))
+        (access.kind === 'public' || verifiedUserId(v, now) === access.userId)
     )
   }
-  /** Everyone subscribed to a topic, allowed or not. Local debugging only. */
+  /**
+   * Everyone subscribed to a topic, with no check on whether they may read
+   * it. Only for the local debugging wildcard, which has its own check.
+   */
   getSubscribersUnchecked(topic: string) {
     const entries = Array.from(this.clients.entries())
     return entries.filter(([_k, v]) => v.subscriptions.has(topic))
@@ -94,12 +107,29 @@ export class Switchboard {
     this.getClient(ws).lastSeen = Date.now()
   }
   /**
-   * Call when an identify message arrives, before checking its credential.
-   * Returns a number to hand to `identify`, and throws if this connection is
+   * Call when an identify message with a credential arrives, before checking
+   * it. `claimedUid` is who the client says it is.
+   *
+   * Whatever happens next, any check still running for an earlier message is
+   * now out of date, and if the client says it is someone other than the
+   * connection's current user, that user's access ends here. Both come before
+   * the rate limit, so a refused message still has that effect.
+   *
+   * Returns a number to hand to `identify`. Throws if this connection is
    * sending too many.
    */
-  startIdentify(ws: WebSocket, now = Date.now()) {
+  startIdentify(
+    ws: WebSocket,
+    claimedUid: string | undefined,
+    now = Date.now()
+  ) {
     const client = this.getClient(ws)
+    const seq = ++client.identifySeq
+    if (client.identity != null && client.identity.uid !== claimedUid) {
+      client.identity = undefined
+    }
+    this.markSeen(ws)
+
     if (now - client.identifyWindowStart >= IDENTIFY_WINDOW_MS) {
       client.identifyWindowStart = now
       client.identifyCount = 0
@@ -107,11 +137,11 @@ export class Switchboard {
     client.identifyCount++
     if (client.identifyCount > MAX_IDENTIFIES_PER_WINDOW) {
       throw new WebsocketRequestError(
-        'Too many identify messages. Try again in a minute.'
+        'Too many identify messages. Try again in a minute.',
+        WS_ACK_CODES.rateLimited
       )
     }
-    this.markSeen(ws)
-    return ++client.identifySeq
+    return seq
   }
   /**
    * Records who the connection is, once its credential has been checked.
@@ -124,24 +154,35 @@ export class Switchboard {
     client.identity = identity
     return true
   }
+  /**
+   * Signs the connection out. Never refused, and any check still running for
+   * an earlier identify message is now out of date.
+   */
   deidentify(ws: WebSocket) {
-    this.getClient(ws).identity = undefined
-    this.markSeen(ws)
-  }
-  subscribe(ws: WebSocket, ...topics: string[]) {
     const client = this.getClient(ws)
-    const added = new Set(topics.filter((t) => !client.subscriptions.has(t)))
-    if (client.subscriptions.size + added.size > WS_MAX_TOPICS_PER_CONNECTION) {
-      throw new WebsocketRequestError(
-        `Too many subscriptions: a connection can hold ${WS_MAX_TOPICS_PER_CONNECTION} topics.`
-      )
-    }
-    for (const topic of added) {
-      client.subscriptions.add(topic)
-    }
+    client.identifySeq++
+    client.identity = undefined
     this.markSeen(ws)
   }
-  unsubscribe(ws: WebSocket, ...topics: string[]) {
+  /**
+   * Subscribes to the topics in order, for as long as the connection has
+   * room. Returns how many, from the start of the list, it is now subscribed
+   * to. Fewer than all of them means the connection is full.
+   */
+  subscribe(ws: WebSocket, topics: string[]) {
+    const client = this.getClient(ws)
+    this.markSeen(ws)
+    let accepted = 0
+    for (const topic of topics) {
+      if (!client.subscriptions.has(topic)) {
+        if (client.subscriptions.size >= WS_MAX_TOPICS_PER_CONNECTION) break
+        client.subscriptions.add(topic)
+      }
+      accepted++
+    }
+    return accepted
+  }
+  unsubscribe(ws: WebSocket, topics: string[]) {
     const client = this.getClient(ws)
     for (const topic of topics) {
       client.subscriptions.delete(topic)

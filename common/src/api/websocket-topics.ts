@@ -1,84 +1,119 @@
-// Who may receive each websocket topic.
+// Every websocket topic, and who may receive it.
 //
-// Every topic the server broadcasts on has to be listed here. `broadcast()`
-// only accepts these patterns, and a topic that matches none of them is
-// delivered to no one. So before adding a topic, decide who may read it:
+// A topic the server broadcasts on has to be listed here, with its exact
+// shape: `broadcast()` only takes topics built by `websocketTopic()` from one
+// of these patterns, and at delivery a topic that matches none of them is sent
+// to no one. So before adding a topic, decide who may read it:
 //
 // - public: anyone, signed in or not. Only for data that is already public
 //   elsewhere (markets, bets, comments, positions, the public user row).
 // - owner: only a connection that has proven it is that user (see `identify`
 //   in ./websockets.ts). For anything about one user that others can't read.
+//
+// A segment that starts with `:` stands for one id. Ids have no `/` in them.
 
-// Topics that are exactly this string.
-const PUBLIC_TOPICS = [
+const PUBLIC_TOPIC_PATTERNS = [
   'global',
+  'global/new-bet',
+  'global/new-comment',
+  'global/new-post-comment',
+  'global/new-contract',
+  'global/new-subsidy',
+  'global/updated-contract',
+  'contract/:contractId',
+  'contract/:contractId/new-bet',
+  'contract/:contractId/orders',
+  'contract/:contractId/new-comment',
+  'contract/:contractId/new-subsidy',
+  'contract/:contractId/new-answer',
+  'contract/:contractId/updated-answers',
+  'contract/:contractId/chart-annotation',
+  'contract/:contractId/pending-clarification',
+  'contract/:contractId/sports-live',
+  'contract/:contractId/perp-quote',
+  // Positions are public.
+  'contract/:contractId/user-metrics/:userId',
+  'answer/:answerId/update',
+  'post/:postId/new-comment',
+  // The public user row, and that user's limit orders.
+  'user/:userId',
+  'user/:userId/orders',
+  'contract-follow/:contractId',
   'tv_schedule',
   'public-chat',
   'refresh-all-clients',
+  // For tests and backend/scripts/websocket-test.ts. Nothing else sends on it.
+  'test/:name',
 ] as const
 
-// Topics that start with this. Everything under the prefix is public.
-const PUBLIC_TOPIC_PREFIXES = [
-  'global/',
-  'contract/',
-  'answer/',
-  'post/',
-  'contract-follow/',
+// Delivered only to the user named by `:userId`.
+const OWNER_TOPIC_PATTERNS = [
+  'private-user/:userId',
+  'private-user-messages/:userId',
+  'user-notifications/:userId',
+  'user-notification-status/:userId',
 ] as const
 
-// `user/<id>` is the public user row and `user/<id>/orders` that user's
-// limit orders, both public. Nothing else under `user/` is delivered: a new
-// per-user topic is far more likely to be private, so it has to be listed.
-const PUBLIC_USER_PREFIX = 'user/'
-const PUBLIC_USER_SUBTOPICS = ['orders']
+export type WebsocketTopicPattern =
+  | (typeof PUBLIC_TOPIC_PATTERNS)[number]
+  | (typeof OWNER_TOPIC_PATTERNS)[number]
 
-// `<prefix><userId>`, delivered only to that user.
-const OWNER_TOPIC_PREFIXES = [
-  'private-user/',
-  'private-user-messages/',
-  'user-notifications/',
-  'user-notification-status/',
-] as const
+/** A topic built by `websocketTopic()`, so it has a declared shape. */
+export type WebsocketTopic = string & { readonly __websocketTopic: true }
 
-export type WebsocketTopic =
-  | (typeof PUBLIC_TOPICS)[number]
-  | `${(typeof PUBLIC_TOPIC_PREFIXES)[number]}${string}`
-  | `${typeof PUBLIC_USER_PREFIX}${string}`
-  | `${(typeof OWNER_TOPIC_PREFIXES)[number]}${string}`
+// One string argument for each `:id` segment of the pattern.
+type TopicIds<P extends string> = P extends `${infer Head}/${infer Rest}`
+  ? [...TopicIds<Head>, ...TopicIds<Rest>]
+  : P extends `:${string}`
+  ? [id: string]
+  : []
+
+/**
+ * Builds a topic to broadcast on, e.g.
+ * `websocketTopic('contract/:contractId/new-bet', contract.id)`.
+ */
+export function websocketTopic<P extends WebsocketTopicPattern>(
+  pattern: P,
+  ...ids: TopicIds<P>
+) {
+  const rest: string[] = [...ids]
+  return pattern
+    .split('/')
+    .map((segment) => (segment.startsWith(':') ? rest.shift() ?? '' : segment))
+    .join('/') as WebsocketTopic
+}
 
 export type WebsocketTopicAccess =
   | { kind: 'public' }
   | { kind: 'owner'; userId: string }
-  // Not a known topic: delivered to no one.
+  // Not a declared topic: delivered to no one.
   | { kind: 'none' }
 
-export function getWebsocketTopicAccess(topic: string): WebsocketTopicAccess {
-  if ((PUBLIC_TOPICS as readonly string[]).includes(topic)) {
-    return { kind: 'public' }
-  }
-  if (PUBLIC_TOPIC_PREFIXES.some((prefix) => topic.startsWith(prefix))) {
-    return { kind: 'public' }
-  }
-  if (topic.startsWith(PUBLIC_USER_PREFIX)) {
-    const [userId, subtopic, ...rest] = topic
-      .slice(PUBLIC_USER_PREFIX.length)
-      .split('/')
-    const known =
-      subtopic === undefined ||
-      (PUBLIC_USER_SUBTOPICS.includes(subtopic) && rest.length === 0)
-    return userId && known ? { kind: 'public' } : { kind: 'none' }
-  }
-  const ownerPrefix = OWNER_TOPIC_PREFIXES.find((prefix) =>
-    topic.startsWith(prefix)
+type CompiledPattern = { segments: string[]; owner: boolean }
+const compile = (patterns: readonly string[], owner: boolean) =>
+  patterns.map((p): CompiledPattern => ({ segments: p.split('/'), owner }))
+const PATTERNS = [
+  ...compile(PUBLIC_TOPIC_PATTERNS, false),
+  ...compile(OWNER_TOPIC_PATTERNS, true),
+]
+
+const matches = (pattern: CompiledPattern, parts: string[]) =>
+  pattern.segments.length === parts.length &&
+  pattern.segments.every((segment, i) =>
+    segment.startsWith(':') ? parts[i] !== '' : segment === parts[i]
   )
-  if (ownerPrefix !== undefined) {
-    const userId = topic.slice(ownerPrefix.length)
-    // A user id has no slash, so anything deeper is not a topic we know.
-    return userId && !userId.includes('/')
-      ? { kind: 'owner', userId }
-      : { kind: 'none' }
-  }
-  return { kind: 'none' }
+
+export function getWebsocketTopicAccess(topic: string): WebsocketTopicAccess {
+  const parts = topic.split('/')
+  const pattern = PATTERNS.find((p) => matches(p, parts))
+  if (!pattern) return { kind: 'none' }
+  if (!pattern.owner) return { kind: 'public' }
+  return { kind: 'owner', userId: parts[pattern.segments.indexOf(':userId')] }
+}
+
+/** Whether `topic` has a declared shape, e.g. before broadcasting user input. */
+export function isWebsocketTopic(topic: string): topic is WebsocketTopic {
+  return getWebsocketTopicAccess(topic).kind !== 'none'
 }
 
 /**

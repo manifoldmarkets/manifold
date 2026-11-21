@@ -1,7 +1,7 @@
 import { z } from 'zod'
-import { jsonEndpoint, validate } from './helpers/endpoint'
+import { APIError, jsonEndpoint, validate } from './helpers/endpoint'
 import { broadcast } from 'shared/websockets/server'
-import { WebsocketTopic } from 'common/api/websocket-topics'
+import { isWebsocketTopic } from 'common/api/websocket-topics'
 
 const bodySchema = z.object({
   topic: z.string(),
@@ -10,8 +10,12 @@ const bodySchema = z.object({
 
 export const broadcastTest = jsonEndpoint(async (req) => {
   const params = validate(bodySchema, req.body)
-  // Not a route (see backend/scripts/websocket-test.ts). A topic that isn't
-  // listed in common/src/api/websocket-topics.ts reaches no one.
-  broadcast(params.topic as WebsocketTopic, params.message)
+  // Not a route; backend/scripts/websocket-test.ts is its only caller. It may
+  // only send on the topics set aside for tests.
+  const { topic } = params
+  if (!isWebsocketTopic(topic) || !topic.startsWith('test/')) {
+    throw new APIError(400, 'Topic must be of the form test/<name>.')
+  }
+  broadcast(topic, params.message)
   return { success: true }
 })

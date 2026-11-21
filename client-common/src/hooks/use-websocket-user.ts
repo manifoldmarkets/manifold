@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react'
-import { useApiSubscription } from './use-api-subscription'
+import { useApiSubscription, useOwnTopicsActive } from './use-api-subscription'
 import { User } from 'common/user'
 import { useState } from 'react'
 import { FullUser } from 'common/api/user-types'
@@ -200,15 +200,20 @@ export const useWebsocketPrivateUser = (
     PrivateUser | null | undefined
   >()
 
+  const reloadPrivateUser = () => {
+    getPrivateUser().then((result) => {
+      if (result) {
+        setPrivateUser(result)
+      }
+    })
+  }
   useApiSubscription({
     topics: [`private-user/${userId ?? '_'}`],
-    onBroadcast: () => {
-      getPrivateUser().then((result) => {
-        if (result) {
-          setPrivateUser(result)
-        }
-      })
-    },
+    onBroadcast: reloadPrivateUser,
+  })
+  // A change made before the socket was identified was not announced to it.
+  useOwnTopicsActive(() => {
+    if (userId) reloadPrivateUser()
   })
 
   useEffect(() => {

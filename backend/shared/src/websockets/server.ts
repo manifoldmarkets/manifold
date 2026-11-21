@@ -14,7 +14,10 @@ import {
   ClientMessage,
   ServerMessage,
   CLIENT_MESSAGE_SCHEMA,
+  WS_ACK_CODES,
   WS_MAX_PAYLOAD_BYTES,
+  WS_MAX_TOPIC_LENGTH,
+  WS_MAX_TOPICS_PER_CONNECTION,
 } from 'common/api/websockets'
 import {
   getWebsocketTopicAccess,
@@ -25,12 +28,24 @@ const SWITCHBOARD = new Switchboard()
 
 /**
  * Checks the credential from an identify message and says who it belongs to.
- * Throws if it doesn't hold up. `uid` is only what the client claimed.
+ * `uid` is only what the client claimed.
+ *
+ * Throws InvalidCredentialError for a credential that is no good. Any other
+ * error means the credential could not be checked, and the client is told to
+ * try again.
  */
 export type WebsocketAuthenticator = (credential: {
   uid?: string
   token?: string
 }) => Promise<ClientIdentity>
+
+/** A credential that was checked and will never be accepted. */
+export class InvalidCredentialError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'InvalidCredentialError'
+  }
+}
 
 // if a connection doesn't ping for this long, we assume the other side is toast
 const CONNECTION_TIMEOUT_MS = 60 * 1000
@@ -87,15 +102,56 @@ function serializeError(err: unknown) {
   return isError(err) ? err.message : 'Unexpected error.'
 }
 
-function parseMessage(data: RawData): ClientMessage {
-  let messageObj: any
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value)
+
+function parseJson(data: RawData): unknown {
   try {
-    messageObj = JSON.parse(data.toString())
+    return JSON.parse(data.toString())
   } catch (err) {
     log.error(err)
     throw new MessageParseError('Message was not valid UTF-8 encoded JSON.')
   }
-  const result = CLIENT_MESSAGE_SCHEMA.safeParse(messageObj)
+}
+
+// The number the client gave the message, if it gave one. Read before the rest
+// of the message is checked, so a refusal can still be matched to its request.
+function readTxid(raw: unknown) {
+  const txid = isRecord(raw) ? raw.txid : undefined
+  return typeof txid === 'number' ? txid : undefined
+}
+
+/**
+ * Checks a message. `requested` is how many topics it named; `msg.topics`
+ * holds at most as many as a connection can hold, from the start of the list.
+ */
+function parseMessage(raw: unknown): { msg: ClientMessage; requested: number } {
+  let candidate = raw
+  let requested = 0
+  // The topic list is cut to size and checked by hand first. The schema would
+  // otherwise walk a list of any length and collect an error for each bad
+  // entry before refusing it.
+  if (
+    isRecord(raw) &&
+    (raw.type === 'subscribe' || raw.type === 'unsubscribe') &&
+    Array.isArray(raw.topics)
+  ) {
+    requested = raw.topics.length
+    const topics: unknown[] = raw.topics.slice(0, WS_MAX_TOPICS_PER_CONNECTION)
+    const bad = topics.findIndex(
+      (topic) => typeof topic !== 'string' || topic.length > WS_MAX_TOPIC_LENGTH
+    )
+    if (bad !== -1) {
+      throw new MessageParseError('Error parsing message.', [
+        {
+          field: `topics.${bad}`,
+          error: `Must be a string of at most ${WS_MAX_TOPIC_LENGTH} characters.`,
+        },
+      ])
+    }
+    candidate = { ...raw, topics }
+  }
+  const result = CLIENT_MESSAGE_SCHEMA.safeParse(candidate)
   if (!result.success) {
     const issues = result.error.issues.map((i) => {
       return {
@@ -104,9 +160,8 @@ function parseMessage(data: RawData): ClientMessage {
       }
     })
     throw new MessageParseError('Error parsing message.', issues)
-  } else {
-    return result.data
   }
+  return { msg: result.data, requested }
 }
 
 async function identify(
@@ -115,22 +170,40 @@ async function identify(
   authenticate: WebsocketAuthenticator
 ) {
   const { uid, token } = msg
-  const seq = SWITCHBOARD.startIdentify(ws)
   if (!uid && !token) {
-    // Signed out.
+    // Signed out. Never refused, whatever else the connection has sent.
     SWITCHBOARD.deidentify(ws)
     return
   }
-  // Whoever the connection already is, it stays until this check passes.
+  // From here any earlier check still running is out of date. If the client
+  // says it is someone else now, the connection's current user is already
+  // gone. If it says it is the same user with a newer token, that user stays
+  // while the token is checked, and stays if the check fails.
+  const seq = SWITCHBOARD.startIdentify(ws, uid)
   let identity: ClientIdentity
   try {
     identity = await authenticate({ uid, token })
   } catch (err) {
-    log.debug('Websocket identify refused.', { error: serializeError(err) })
-    throw new WebsocketRequestError('Could not verify that token.')
+    if (err instanceof InvalidCredentialError) {
+      log.debug('Websocket identify refused.', { error: err.message })
+      throw new WebsocketRequestError(
+        'Could not verify that token.',
+        WS_ACK_CODES.invalidCredential
+      )
+    }
+    log.warn('Websocket identify could not be checked.', {
+      error: serializeError(err),
+    })
+    throw new WebsocketRequestError(
+      'Could not check that token right now.',
+      WS_ACK_CODES.unavailable
+    )
   }
   if (!SWITCHBOARD.identify(ws, seq, identity)) {
-    throw new WebsocketRequestError('Replaced by a later identify message.')
+    throw new WebsocketRequestError(
+      'Replaced by a later identify message.',
+      WS_ACK_CODES.superseded
+    )
   }
 }
 
@@ -139,39 +212,61 @@ async function processMessage(
   data: RawData,
   authenticate: WebsocketAuthenticator
 ): Promise<ServerMessage<'ack'>> {
+  let txid: number | undefined
   try {
-    const msg = parseMessage(data)
-    const { type, txid } = msg
-    try {
-      switch (type) {
-        case 'identify': {
-          await identify(ws, msg, authenticate)
-          break
-        }
-        case 'subscribe': {
-          SWITCHBOARD.subscribe(ws, ...msg.topics)
-          break
-        }
-        case 'unsubscribe': {
-          SWITCHBOARD.unsubscribe(ws, ...msg.topics)
-          break
-        }
-        case 'ping': {
-          SWITCHBOARD.markSeen(ws)
-          break
-        }
-        default:
-          throw new Error("Unknown message type; shouldn't be possible here.")
+    const raw = parseJson(data)
+    txid = readTxid(raw)
+    const { msg, requested } = parseMessage(raw)
+    switch (msg.type) {
+      case 'identify': {
+        await identify(ws, msg, authenticate)
+        break
       }
-    } catch (err) {
-      // A refusal is the client's doing, and not worth an error in the logs.
-      if (!(err instanceof WebsocketRequestError)) log.error(err)
-      return { type: 'ack', txid, success: false, error: serializeError(err) }
+      case 'subscribe': {
+        const accepted = SWITCHBOARD.subscribe(ws, msg.topics)
+        if (accepted < requested) {
+          throw new WebsocketRequestError(
+            `Too many subscriptions: a connection can hold ${WS_MAX_TOPICS_PER_CONNECTION} topics.`,
+            WS_ACK_CODES.overCapacity,
+            { accepted }
+          )
+        }
+        break
+      }
+      case 'unsubscribe': {
+        SWITCHBOARD.unsubscribe(ws, msg.topics)
+        if (msg.topics.length < requested) {
+          throw new WebsocketRequestError(
+            `Only the first ${WS_MAX_TOPICS_PER_CONNECTION} topics of a message are read.`,
+            WS_ACK_CODES.overCapacity,
+            { accepted: msg.topics.length }
+          )
+        }
+        break
+      }
+      case 'ping': {
+        SWITCHBOARD.markSeen(ws)
+        break
+      }
+      default:
+        throw new Error("Unknown message type; shouldn't be possible here.")
     }
     return { type: 'ack', txid, success: true }
   } catch (err) {
+    if (err instanceof WebsocketRequestError) {
+      // A refusal is the client's doing, and not worth an error in the logs.
+      const { message, code, details } = err
+      return {
+        type: 'ack',
+        txid,
+        success: false,
+        error: message,
+        code,
+        ...details,
+      }
+    }
     log.error(err)
-    return { type: 'ack', success: false, error: serializeError(err) }
+    return { type: 'ack', txid, success: false, error: serializeError(err) }
   }
 }
 
@@ -284,11 +379,18 @@ function sendToLocalSubscribersMulti(topics: string[], data: BroadcastPayload) {
   // mqp: it isn't secure to do this in prod because we rely on security-through-
   // topic-id-obscurity for unlisted contracts. but it's super convenient for testing
   if (LOCAL_DEV) {
-    sendToLocalSubscribers(
-      '*',
-      { type: 'broadcast', topic: '*', topics, data },
-      SWITCHBOARD.getSubscribersUnchecked('*')
+    // The wildcard's listeners are anonymous, so it only carries what anyone
+    // may read: a broadcast that goes out on at least one public topic.
+    const publicTopics = topics.filter(
+      (topic) => getWebsocketTopicAccess(topic).kind === 'public'
     )
+    if (publicTopics.length > 0) {
+      sendToLocalSubscribers(
+        '*',
+        { type: 'broadcast', topic: '*', topics: publicTopics, data },
+        SWITCHBOARD.getSubscribersUnchecked('*')
+      )
+    }
   }
 
   for (const topic of topics) {

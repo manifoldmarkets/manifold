@@ -2019,11 +2019,11 @@ Note: The websocket connection requires periodic pings (every 30-60 seconds) to 
 
 ### Limits
 
-- A connection can hold at most 5,000 topics, and one `subscribe` or `unsubscribe` message can list at most 5,000.
+- A connection can hold at most 10,000 topics. A `subscribe` that would pass that is taken as far as it fits: the ack then has `success: false`, `code: "over-capacity"` and `accepted`, the number of topics from the start of your list that you are now subscribed to.
 - A topic can be at most 200 characters long.
-- A message can be at most 1 MiB. The server closes a connection that sends a larger one.
+- A message can be at most 2 MiB. The server closes a connection that sends a larger one.
 
-Topics about one user's notifications, private messages and account settings are only sent to that user's own signed-in session on the website. From a bot, read those through the REST API with your API key.
+A `subscribe` to a topic the server never sends on is accepted, and nothing arrives on it, so check a topic's spelling against the list above. Topics about one user's notifications, private messages and account settings are only sent to that user's own signed-in session on the website. From a bot, read those through the REST API with your API key.
 
 ## Internal API
 

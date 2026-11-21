@@ -30,8 +30,8 @@ import { getSupabaseToken } from 'web/lib/api/api'
 import { useWebsocketUser, useWebsocketPrivateUser } from 'web/hooks/use-user'
 import { trackUserChanges } from 'client-common/hooks/use-websocket-user'
 import {
-  setWebsocketAuth,
-  syncWebsocketIdentity,
+  setWebsocketFirebaseUser,
+  setWebsocketLocalUser,
 } from 'client-common/hooks/use-api-subscription'
 import { useEffectCheckEquality } from 'web/hooks/use-effect-check-equality'
 import { getPrivateUserSafe, getUserSafe } from 'web/lib/supabase/users'
@@ -194,7 +194,7 @@ export function AuthProvider(props: {
         const userData = (await resp.json()) as User
         setLocalOnlyUserId(userData.id)
         // The local API trusts this id on the websocket too.
-        setWebsocketAuth(async () => ({ uid: userData.id }))
+        setWebsocketLocalUser(userData.id)
         setUser(userData)
         setPrivateUser({
           id: userData.id,
@@ -317,13 +317,9 @@ export function AuthProvider(props: {
   // whatever the profile loading above is in the middle of.
   useEffect(() => {
     if (IS_LOCAL_ONLY) return
-    setWebsocketAuth(async () => {
-      const fbUser = auth.currentUser
-      return fbUser
-        ? { uid: fbUser.uid, token: await fbUser.getIdToken() }
-        : undefined
-    })
-    return onIdTokenChanged(auth, () => syncWebsocketIdentity())
+    return onIdTokenChanged(auth, () =>
+      setWebsocketFirebaseUser(auth.currentUser)
+    )
   }, [])
 
   const uid = authUser ? authUser.user.id : authUser
