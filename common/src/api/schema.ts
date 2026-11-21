@@ -113,6 +113,7 @@ import {
   verificationParams,
 } from 'common/gidx/gidx'
 import { Notification } from 'common/notification'
+import { isExpoPushToken } from 'common/push-token'
 import { RegistrationReturnType } from 'common/reason-codes'
 import { NON_POINTS_BETS_LIMIT } from 'common/supabase/bets'
 import { PrivateMessageChannel } from 'common/supabase/private-messages'
@@ -2134,7 +2135,14 @@ export const API = (_apiTypeCheck = {
     method: 'POST',
     visibility: 'undocumented',
     authed: true,
-    props: z.object({ pushToken: z.string() }).strict(),
+    props: z
+      .object({
+        // Only what the apps send: this endpoint pays the push bonus.
+        pushToken: z
+          .string()
+          .refine(isExpoPushToken, { message: 'Not an Expo push token' }),
+      })
+      .strict(),
   },
   'update-notif-settings': {
     method: 'POST',
