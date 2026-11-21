@@ -136,11 +136,6 @@ export const isFramedInShellPage = (win: ShellWindow) => {
   }
 }
 
-// What such a frame dispatches on the top window to have that page get the
-// signed-in user from the shell (see firebaseLogin). The frame itself still
-// never uses the bridge.
-export const SIGN_IN_REQUESTED = 'manifold-sign-in-requested'
-
 // The fields of a 'message' event this module reads. A real MessageEvent fits.
 export type MessageSourceFields = {
   isTrusted: boolean

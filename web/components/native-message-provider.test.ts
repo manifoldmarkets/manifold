@@ -76,8 +76,6 @@ const mount = async (
   const pushTokens: string[] = []
   const signedIn: unknown[] = []
   const questSyncs: unknown[][] = []
-  // Who the web side has signed in.
-  const auth: { currentUser: unknown } = { currentUser: null }
   // One router object for the life of the page, as Next gives.
   const router = { query, asPath: '/home', push: async () => true }
 
@@ -95,7 +93,7 @@ const mount = async (
       api: async (...args: unknown[]) => void apiCalls.push(args),
     },
     'web/lib/firebase/init': { app: {} },
-    'web/lib/firebase/users': { auth },
+    'web/lib/firebase/users': { auth: { currentUser: null } },
     'web/lib/service/analytics': {
       track: (...args: unknown[]) => void tracked.push(args),
     },
@@ -145,16 +143,6 @@ const mount = async (
     signedIn,
     questSyncs,
     getIsNative,
-    auth,
-    // What an embed inside the app dispatches on this page to have it get
-    // the signed-in user from the shell (see firebaseLogin).
-    signInRequested: () =>
-      settled(
-        () =>
-          void opened.window.dispatchEvent(
-            new Event('manifold-sign-in-requested')
-          )
-      ),
   }
 }
 
@@ -220,6 +208,14 @@ describe('the page the app shell loaded', () => {
     assert.deepEqual(types(posts), ['startedListening', 'versionRequested'])
     assert.equal(page.window.listenerCount('message'), 2)
     assert.equal(page.document.listenerCount('message'), 2)
+
+    // Nor does a frame get this page to talk to the shell: the event an
+    // earlier version listened for, to pass a frame's sign-in request on.
+    await settled(
+      () =>
+        void page.window.dispatchEvent(new Event('manifold-sign-in-requested'))
+    )
+    assert.deepEqual(types(posts), ['startedListening', 'versionRequested'])
   })
 
   it('does the same on a first load where the shell’s flags are already written', async () => {
@@ -268,43 +264,6 @@ describe('the page the app shell loaded', () => {
     assert.deepEqual(page.pushTokens, [])
     assert.deepEqual(page.signedIn, [])
     assert.equal(page.localStorage.getItem('native-version'), null)
-  })
-})
-
-describe('an embed inside the app asking for sign-in', () => {
-  it('has the page the shell loaded ask the shell for its user again, and never press sign-in', async () => {
-    const { posts, bridge } = makeBridge()
-    const page = await mount({ bridge, localStorage: APP_FLAGS })
-    // What the page sent while starting up is not what is being looked at.
-    posts.length = 0
-
-    // Nobody signed in on the web side: the shell's hand-off has not landed.
-    await page.signInRequested()
-    // 'startedListening' has the shell send its user again. 'loginClicked',
-    // which this page's own sign-in button sends, signs the shell's user out
-    // first, and must not go out for a press inside an embed.
-    assert.deepEqual(posts, [{ type: 'startedListening', data: {} }])
-
-    // Once the user is here there is nothing to ask for.
-    page.auth.currentUser = { uid: 'user-1' }
-    await page.signInRequested()
-    assert.deepEqual(posts, [{ type: 'startedListening', data: {} }])
-  })
-
-  it('is heard by no other page: not a browser, not a framed copy', async () => {
-    const framed = makeBridge()
-    const pages: Parameters<typeof openPage>[0][] = [
-      { localStorage: APP_FLAGS },
-      { bridge: framed.bridge, framed: true, localStorage: APP_FLAGS },
-    ]
-    for (const opened of pages) {
-      const page = await mount(opened)
-      assert.equal(page.window.listenerCount('manifold-sign-in-requested'), 0)
-      await page.signInRequested()
-      assert.deepEqual(framed.posts, [])
-      await unmountAll()
-      closePage?.()
-    }
   })
 })
 

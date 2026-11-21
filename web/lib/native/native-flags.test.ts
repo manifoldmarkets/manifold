@@ -255,10 +255,12 @@ describe('the sign-in button (firebaseLogin)', () => {
     assert.equal(popups.length, 1)
   })
 
-  it('asks the page around it to start sign-in, in an embed inside the app', async () => {
-    // A sign-in window opened from the frame would leave the app and could
-    // not come back to it, so none is opened. The frame does not use the
-    // bridge either, its own (Android hands it one) or the top page's.
+  it('does nothing in an embed inside the app', async () => {
+    // With no user the app shows its own sign-in screen, not the page, so
+    // this press comes only while the shell's hand-off is on its way, and
+    // that signs the user in. No window is opened (it would leave the app
+    // and could not come back), nothing is asked of the page around the
+    // frame, and neither bridge is used.
     const top = makeBridge()
     const own = makeBridge()
     const { window, firebaseLogin, popups } = await load({
@@ -273,12 +275,16 @@ describe('the sign-in button (firebaseLogin)', () => {
         around.ReactNativeWebView = top.bridge
       },
     })
-    let asked = 0
+    // Every event the frame dispatches on the page around it, of any kind.
+    const dispatched: string[] = []
     const around = window.top as EventTarget
-    around.addEventListener('manifold-sign-in-requested', () => asked++)
+    around.dispatchEvent = (event) => {
+      dispatched.push(event.type)
+      return true
+    }
     await firebaseLogin()
-    assert.equal(asked, 1)
     assert.deepEqual(popups, [])
+    assert.deepEqual(dispatched, [])
     assert.deepEqual(own.posts, [])
     assert.deepEqual(top.posts, [])
   })
