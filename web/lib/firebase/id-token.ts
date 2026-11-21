@@ -265,17 +265,26 @@ export const createPublicKeyCache = (
 
   return async ({ refresh: forced }) => {
     const t = now()
-    let wanted: boolean
-    if (forced) {
-      const justFetched =
-        current !== undefined && t - current.fetchedAt < JUST_FETCHED_MS
-      wanted = !justFetched && t - lastForcedAt >= FORCED_REFRESH_INTERVAL_MS
-      if (wanted) lastForcedAt = t
+    if (forced && inFlight !== undefined) {
+      // A fetch is already out, and this caller holds a key id the copy lacks:
+      // wait for it. The limits below are on starting another fetch, not on
+      // waiting for this one. Without this, of two requests arriving together
+      // with a just-rotated key, the first started the fetch and the second
+      // was answered from the old copy and refused.
+      await inFlight
     } else {
-      wanted = current === undefined || t >= current.freshUntil
-    }
-    if (wanted && (inFlight !== undefined || t >= retryNotBefore)) {
-      await refresh()
+      let wanted: boolean
+      if (forced) {
+        const justFetched =
+          current !== undefined && t - current.fetchedAt < JUST_FETCHED_MS
+        wanted = !justFetched && t - lastForcedAt >= FORCED_REFRESH_INTERVAL_MS
+        if (wanted) lastForcedAt = t
+      } else {
+        wanted = current === undefined || t >= current.freshUntil
+      }
+      if (wanted && (inFlight !== undefined || t >= retryNotBefore)) {
+        await refresh()
+      }
     }
     if (current && now() < current.freshUntil + MAX_STALE_MS) {
       return current.keys

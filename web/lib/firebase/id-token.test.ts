@@ -664,6 +664,110 @@ describe('the signing key cache', () => {
     assert.equal(state.fetches, 3)
   })
 
+  // A response the test hands over when it chooses, to hold a fetch open.
+  const heldBack = () => {
+    let release: (response: Response) => void = () => undefined
+    const response = new Promise<Response>((resolve) => (release = resolve))
+    return { response, release: (r: Response) => release(r) }
+  }
+  const nextTurn = () => new Promise<void>((resolve) => setImmediate(resolve))
+  // A token signed with the key Google has just started using.
+  const rotatedToken = (sub: string, clock: number) =>
+    makeToken(
+      { ...goodClaims, sub, exp: clock / 1000 + 600 },
+      { alg: 'RS256', kid: 'key-2' },
+      someoneElse.privateKey
+    )
+
+  it('verifies every request that arrives while the keys are refetched after a rotation', async () => {
+    const { state, getKeys } = newCache()
+    // A working copy with the old key only, fetched five minutes ago.
+    await getKeys({ refresh: false })
+    state.clock += 5 * MINUTE
+    const held = heldBack()
+    state.respond = () => held.response
+    const verifyNow = (sub: string) =>
+      verifyIdToken(
+        rotatedToken(sub, state.clock),
+        PROJECT,
+        getKeys,
+        () => state.clock
+      )
+
+    // Two visitors, both signed in, both with tokens signed by the new key.
+    const first = verifyNow('user-1')
+    const second = verifyNow('user-2')
+    const third = verifyNow('user-3')
+    await nextTurn()
+    // One refetch is out, on top of the first fetch; nobody has an answer yet.
+    assert.equal(state.fetches, 2)
+
+    held.release(certs({ ...KEY_1, ...KEY_2 }))
+    assert.deepEqual(await Promise.all([first, second, third]), [
+      'user-1',
+      'user-2',
+      'user-3',
+    ])
+    assert.equal(state.fetches, 2)
+  })
+
+  it('has a request with an unknown key id wait for a routine refresh that is already out', async () => {
+    const { state, getKeys } = newCache()
+    await getKeys({ refresh: false })
+    state.clock += 601 * SECOND
+    const held = heldBack()
+    state.respond = () => held.response
+    const routine = getKeys({ refresh: false })
+    const unknownKeyId = [1, 2, 3].map(() => getKeys({ refresh: true }))
+    await nextTurn()
+    assert.equal(state.fetches, 2)
+
+    held.release(certs({ ...KEY_1, ...KEY_2 }))
+    for (const result of await Promise.all([routine, ...unknownKeyId])) {
+      assert.deepEqual(result, { ...KEY_1, ...KEY_2 })
+    }
+    assert.equal(state.fetches, 2)
+  })
+
+  it('answers from the old copy, without another fetch, when the awaited refetch fails', async () => {
+    await quietly(async () => {
+      const { state, getKeys } = newCache()
+      await getKeys({ refresh: false })
+      state.clock += 5 * MINUTE
+      const held = heldBack()
+      state.respond = () => held.response
+      const waiting = [1, 2, 3].map(() => getKeys({ refresh: true }))
+      await nextTurn()
+      held.release(unavailable())
+      for (const result of await Promise.all(waiting)) {
+        assert.deepEqual(result, KEY_1)
+      }
+      assert.equal(state.fetches, 2)
+    })
+  })
+
+  it('still starts at most one refetch a minute once the awaited one is back', async () => {
+    const { state, getKeys } = newCache()
+    await getKeys({ refresh: false })
+    state.clock += 5 * MINUTE
+    const held = heldBack()
+    state.respond = () => held.response
+    const waiting = [1, 2].map(() => getKeys({ refresh: true }))
+    await nextTurn()
+    held.release(certs({ ...KEY_1, ...KEY_2 }))
+    await Promise.all(waiting)
+    assert.equal(state.fetches, 2)
+
+    // A key id nobody publishes, asked for again and again.
+    state.respond = () => certs({ ...KEY_1, ...KEY_2 })
+    state.clock += 30 * SECOND
+    await Promise.all([1, 2, 3].map(() => getKeys({ refresh: true })))
+    assert.equal(state.fetches, 2)
+    state.clock += 30 * SECOND
+    await Promise.all([1, 2, 3].map(() => getKeys({ refresh: true })))
+    assert.equal(state.fetches, 3)
+  })
+
   it('does not fetch twice for one token when the copy is seconds old', async () => {
     const { state, getKeys } = newCache()
     const unknownKid = makeToken(
