@@ -469,7 +469,10 @@ export const updateMakers = async (
   makersByTakerBetId: Record<string, maker[]>,
   contract: MarketContract,
   contractMetrics: ContractMetric[],
-  pgTrans: SupabaseTransaction
+  pgTrans: SupabaseTransaction,
+  // The taker's bets in the same trade, which are not stored yet. A maker who
+  // is also the taker has both counted when their complete sets are redeemed.
+  takerBets: MarginalBet[] = []
 ) => {
   const allFillsAsNewBets: MarginalBet[] = []
   const allMakerIds: string[] = []
@@ -557,7 +560,8 @@ export const updateMakers = async (
     makerIds,
     contract,
     allFillsAsNewBets,
-    allUpdatedMetrics
+    allUpdatedMetrics,
+    takerBets
   )
   const { query: bulkUpdateLimitOrdersQuery, updatedMakers } =
     getBulkUpdateLimitOrdersQueryAndValues(allUpdates)

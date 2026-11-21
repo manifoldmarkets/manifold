@@ -618,7 +618,13 @@ export const executeNewBetResult = async (
     balanceUpdates: makerRedemptionAndFillBalanceUpdates,
     bulkUpdateLimitOrdersQuery,
     updatedMakers,
-  } = await updateMakers(makersByTakerBetId, contract, updatedMetrics, pgTrans)
+  } = await updateMakers(
+    makersByTakerBetId,
+    contract,
+    updatedMetrics,
+    pgTrans,
+    betsToInsert
+  )
   // Create redemption bets for bettor w/o limit fills if needed:
   const {
     betsToInsert: bettorRedemptionBetsToInsert,
@@ -629,7 +635,8 @@ export const executeNewBetResult = async (
     [user.id],
     contract,
     [candidateBet],
-    makerRedemptionAndFillUpdatedMetrics
+    makerRedemptionAndFillUpdatedMetrics,
+    makerRedemptionBetsToInsert
   )
 
   const userBalanceUpdatesQuery = bulkIncrementBalancesQuery([

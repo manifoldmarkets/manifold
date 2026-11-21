@@ -23,7 +23,11 @@ export const redeemShares = async (
   userIds: string[],
   contract: Contract,
   newBets: MarginalBet[],
-  contractMetrics: ContractMetric[]
+  contractMetrics: ContractMetric[],
+  // Other bets of this trade that are not stored yet: when the makers are
+  // redeemed, the taker's bets; when the taker is, what was just redeemed for
+  // the makers. Only a numeric market's redemption reads them.
+  otherPendingBets: MarginalBet[] = []
 ) => {
   const betsToInsert: Bet[] = []
   const balanceUpdates: {
@@ -65,7 +69,33 @@ export const redeemShares = async (
         (bets) => sumBy(bets, (b) => b.shares)
       )
       const allShares = Object.values(answersToSharesIn)
-      const minShares = min(allShares) ?? 0
+      // The complete sets in the stored bets. The bets of the trade under way
+      // are not stored yet, and it may be selling out of those very sets, or
+      // have had them redeemed already for this trader as a maker. So no more
+      // sets are redeemed than the trader holds once this trade's own bets
+      // are counted: redeeming the stored number as well as writing a sale
+      // paid for the same shares twice and left a negative position. This can
+      // only lower the number, never raise it.
+      const setsInStoredBets = min(allShares) ?? 0
+      const pendingBets = [...newBets, ...otherPendingBets].filter(
+        (bet) => bet.userId === userId
+      )
+      const setsAfterThisTrade = Math.min(
+        ...contract.answers.map(
+          (answer) =>
+            (answersToSharesIn[answer.id] ?? 0) +
+            sumBy(
+              pendingBets.filter((bet) => bet.answerId === answer.id),
+              (bet) => bet.shares
+            )
+        )
+      )
+      const minShares = Math.min(
+        setsInStoredBets,
+        Number.isFinite(setsAfterThisTrade)
+          ? Math.max(setsAfterThisTrade, 0)
+          : 0
+      )
       if (minShares > 0 && allShares.length === contract.answers.length) {
         const loanAmountByAnswerId = mapValues(
           groupBy(
