@@ -11,7 +11,7 @@ import {
   MarketContract,
   MultiContract,
 } from './contract'
-import { sumBy } from 'lodash'
+import { groupBy, mapValues, sumBy } from 'lodash'
 import { Answer, answerP } from './answer'
 import { addObjects, removeUndefinedProps } from './util/object'
 import {
@@ -190,6 +190,23 @@ export const getCpmmMultiSellBetInfo = (
     otherBetResults: updatedOtherBetResults,
   }
 }
+// A trader's shares in each answer, by outcome, from their own bets: what they
+// bought of each, less what they sold and what was redeemed. Adding up every
+// bet's shares whatever its outcome counts NO shares as YES.
+export const getSharesByAnswerId = (
+  bets: Pick<Bet, 'answerId' | 'outcome' | 'shares'>[]
+) =>
+  mapValues(
+    groupBy(
+      bets.filter((b) => b.answerId !== undefined),
+      (b) => b.answerId
+    ),
+    (answerBets) => ({
+      YES: sumBy(answerBets, (b) => (b.outcome === 'YES' ? b.shares : 0)),
+      NO: sumBy(answerBets, (b) => (b.outcome === 'NO' ? b.shares : 0)),
+    })
+  )
+
 export const getCpmmMultiSellSharesInfo = (
   contract: MultiContract,
   userBetsByAnswerIdToSell: { [answerId: string]: Bet[] },

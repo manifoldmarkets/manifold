@@ -1,4 +1,7 @@
-import { getUnfilledBetsAndUserBalances } from 'api/helpers/bets'
+import {
+  fetchContractBetDataAndValidate,
+  getUnfilledBetsAndUserBalances,
+} from 'api/helpers/bets'
 import { onCreateBets } from 'api/on-create-bet'
 import { executeNewBetResult } from 'api/place-bet'
 import {
@@ -8,10 +11,14 @@ import {
 import { isSummary } from 'common/contract-metric'
 import { isMultiCpmm } from 'common/contract'
 import { MS_PER_DAY } from 'common/loans'
-import { getCpmmMultiSellSharesInfo } from 'common/sell-bet'
+import {
+  getCpmmMultiSellSharesInfo,
+  getSharesByAnswerId,
+} from 'common/sell-bet'
 import { convertBet } from 'common/supabase/bets'
+import { floatingEqual, floatingGreater } from 'common/util/math'
 import * as crypto from 'crypto'
-import { groupBy, keyBy, mapValues, sumBy } from 'lodash'
+import { groupBy, keyBy, mapValues, uniq } from 'lodash'
 import { betsQueue } from 'shared/helpers/fn-queue'
 import { getContractMetrics } from 'shared/helpers/user-contract-metrics'
 import {
@@ -20,7 +27,7 @@ import {
   LoanTrackingRow,
 } from 'shared/helpers/user-contract-loans'
 import { runTransactionWithRetries } from 'shared/transact-with-retries'
-import { getContract, getUser, log } from 'shared/utils'
+import { log } from 'shared/utils'
 import { APIError, type APIHandler } from './helpers/endpoint'
 
 export const multiSell: APIHandler<'multi-sell'> = async (props, auth, req) => {
@@ -31,26 +38,39 @@ export const multiSell: APIHandler<'multi-sell'> = async (props, auth, req) => {
 }
 
 const multiSellMain: APIHandler<'multi-sell'> = async (props, auth) => {
-  const { contractId, answerIds, deterministic } = props
+  const { contractId, deterministic } = props
+  const answerIds = uniq(props.answerIds)
   const { uid } = auth
   const isApi = auth.creds.kind === 'key'
-
-  const user = await getUser(uid)
-  if (!user) throw new APIError(401, 'Your account was not found')
+  // Postgres has no such character, and fails a query that carries one.
+  if ([contractId, ...answerIds].some((id) => id.includes('\u0000')))
+    throw new APIError(400, 'Invalid id')
 
   const results = await runTransactionWithRetries(async (pgTrans) => {
-    const contract = await getContract(pgTrans, contractId)
-    if (!contract) throw new APIError(404, 'Contract not found')
-    const { closeTime, isResolved } = contract
-    if (closeTime && Date.now() > closeTime)
-      throw new APIError(403, 'Trading is closed.')
-    if (isResolved) throw new APIError(403, 'Market is resolved.')
-    if (contract.creatorBannedFromBetting && uid === contract.creatorId) {
-      throw new APIError(
-        403,
-        'You have blocked yourself from betting on this market. Contact a moderator if you need this reversed.'
-      )
-    }
+    // Locked before anything is read, as bets, sells and multi-bets lock it,
+    // so the position sold below is the one this transaction writes over.
+    const locked = await pgTrans.any(
+      `select 1 from contracts where id = $1 for update`,
+      [contractId]
+    )
+    if (!locked.length) throw new APIError(404, 'Contract not found')
+
+    // The checks every bet and sale passes: trading in the market's token is
+    // on, the market is open and neither resolved nor deleted, and the seller
+    // isn't banned from trading, deleted, or a creator who blocked themselves.
+    const {
+      user,
+      contract: market,
+      answers,
+    } = await fetchContractBetDataAndValidate(
+      pgTrans,
+      { contractId, amount: undefined, answerIds, outcome: 'NO' },
+      uid,
+      isApi
+    )
+    // With the answers as the answers table has them (all of them, on a
+    // market whose answers sum to one), not the copy in the market's own row.
+    const contract = { ...market, answers }
     if (!isMultiCpmm(contract) || !('shouldAnswersSumToOne' in contract))
       throw new APIError(400, 'Contract type/mechanism not supported')
     // Selling every answer at once redeems full sets at M$1 each, which is
@@ -64,10 +84,11 @@ const multiSellMain: APIHandler<'multi-sell'> = async (props, auth) => {
         'Multi-sell is only supported on markets whose answers sum to one. Sell each answer individually instead.'
       )
 
-    const answersToSell = contract.answers.filter((a) =>
-      answerIds.includes(a.id)
-    )
-    if (!answersToSell) throw new APIError(404, 'Answers not found')
+    const answersToSell = answers.filter((a) => answerIds.includes(a.id))
+    if (answersToSell.length !== answerIds.length)
+      throw new APIError(404, 'Answer not found')
+    if (answersToSell.some((a) => a.resolution))
+      throw new APIError(403, 'Answer is resolved and cannot be bet on')
 
     const unfilledBetsAndBalances = await Promise.all(
       answersToSell.map((answer) =>
@@ -91,12 +112,28 @@ const multiSellMain: APIHandler<'multi-sell'> = async (props, auth) => {
       ...allMyMetrics,
     ]
 
+    // The seller's bets on every answer of the market, read under the lock.
     const userBets = await pgTrans.map(
-      `select * from contract_bets
-        where user_id = $1 and contract_id = $2 and answer_id in ($3:list)`,
-      [uid, contractId, answersToSell.map((a) => a.id)],
+      `select * from contract_bets where user_id = $1 and contract_id = $2`,
+      [uid, contractId],
       convertBet
     )
+    // This sale, and the redemption that follows it, add up a trader's
+    // shares in an answer whatever their outcome, which is their YES shares
+    // only while they hold no NO shares. With NO shares in the count, YES
+    // shares the seller didn't have were sold. So a position with NO shares
+    // anywhere in the market is refused, whichever answers were chosen.
+    const sharesByAnswerId = getSharesByAnswerId(userBets)
+    if (
+      Object.values(sharesByAnswerId).some(
+        ({ YES, NO }) =>
+          !Number.isFinite(YES) || !Number.isFinite(NO) || !floatingEqual(NO, 0)
+      )
+    )
+      throw new APIError(
+        403,
+        'Selling several answers at once is only for positions that hold nothing but YES shares in this market. Sell each answer on its own instead.'
+      )
 
     // Capture margin loan amounts before selling for loan tracking update
     const marginLoanByAnswerId = mapValues(
@@ -122,24 +159,36 @@ const multiSellMain: APIHandler<'multi-sell'> = async (props, auth) => {
       (m) => (m.loan ?? 0) + (m.marginLoan ?? 0)
     )
 
-    const nonRedemptionBetsByAnswerId = groupBy(
-      userBets.filter((bet) => bet.shares !== 0),
+    // The YES bets in each chosen answer where the seller holds YES shares:
+    // those add up to what is sold there. A chosen answer where they hold
+    // none is skipped.
+    const idsToSell = answerIds.filter((id) =>
+      floatingGreater(sharesByAnswerId[id]?.YES ?? 0, 0)
+    )
+    if (idsToSell.length === 0)
+      throw new APIError(
+        403,
+        `You don't have any YES shares to sell in the answers you chose.`
+      )
+    if (idsToSell.some((id) => !Number.isFinite(loanAmountByAnswerId[id] ?? 0)))
+      throw new APIError(
+        403,
+        'The loan recorded on this position is not a number, so it cannot be sold this way.'
+      )
+    const yesBetsByAnswerId = groupBy(
+      userBets.filter(
+        (bet) =>
+          bet.shares !== 0 &&
+          bet.outcome === 'YES' &&
+          bet.answerId !== undefined &&
+          idsToSell.includes(bet.answerId)
+      ),
       (bet) => bet.answerId
     )
-    const sharesByAnswerId = mapValues(nonRedemptionBetsByAnswerId, (bets) =>
-      sumBy(bets, (b) => b.shares)
-    )
-    const minShares = Math.min(...Object.values(sharesByAnswerId))
-
-    if (minShares === 0)
-      throw new APIError(
-        400,
-        `You specified an answer to sell in which you have 0 shares.`
-      )
 
     const betResults = getCpmmMultiSellSharesInfo(
       contract,
-      nonRedemptionBetsByAnswerId,
+      yesBetsByAnswerId,
       unfilledBets,
       balancesByUserId,
       loanAmountByAnswerId
