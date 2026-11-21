@@ -1146,9 +1146,9 @@ function BonusEligibilitySection({
         </div>
 
         <div className="mt-3 space-y-2">
-          <label className="text-ink-700 block text-sm font-medium">
+          <div className="text-ink-700 block text-sm font-medium">
             Change Eligibility:
-          </label>
+          </div>
           <Row className="flex-wrap gap-2">
             {eligibilityOptions.map((option) => (
               <button
@@ -1328,9 +1328,9 @@ function PrizeEligibilitySection({
         </div>
 
         <div className="mt-3 space-y-2">
-          <label className="text-ink-700 block text-sm font-medium">
+          <div className="text-ink-700 block text-sm font-medium">
             Change Eligibility:
-          </label>
+          </div>
           <Row className="flex-wrap gap-2">
             {eligibilityOptions.map((option) => (
               <button
@@ -1351,10 +1351,14 @@ function PrizeEligibilitySection({
         {selectedEligibility === 'ineligible' && (
           <div className="mt-2 space-y-2">
             <div>
-              <label className="text-ink-700 mb-1 block text-sm font-medium">
+              <label
+                htmlFor="prize-eligibility-void-reason"
+                className="text-ink-700 mb-1 block text-sm font-medium"
+              >
                 Reason (optional, stamped onto voided entry rows):
               </label>
               <input
+                id="prize-eligibility-void-reason"
                 type="text"
                 value={reason}
                 onChange={(e) => setReason(e.target.value)}
@@ -1539,10 +1543,14 @@ function FlagForVerificationSection({
         </div>
       ) : (
         <div className="space-y-2">
-          <label className="text-ink-700 block text-sm font-medium">
+          <label
+            htmlFor="verification-flag-reason"
+            className="text-ink-700 block text-sm font-medium"
+          >
             Reason (optional, shown to other admins):
           </label>
           <input
+            id="verification-flag-reason"
             type="text"
             value={reason}
             onChange={(e) => setReason(e.target.value)}
