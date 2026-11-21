@@ -577,15 +577,19 @@ type Building = {
  *
  * Where a node is: only where the schema allows it. The editor does not check
  * that when it loads JSON, and a node in the wrong place fails it: a document
- * inside a document cannot be drawn at all, and nothing can be typed into a
- * paragraph inside a paragraph. So a node that does not fit is moved, never
+ * inside a document cannot be drawn at all, and typing into a paragraph that
+ * holds another paragraph throws. So a node that does not fit is moved, never
  * dropped: wrapped (text in a paragraph, a list item in a list), or put after
  * the node it was in. A document below the root, and a quote or list nested
  * past the limit, give what they hold to the node around them.
  *
  * It walks the document with its own stack, so a document nested ten
- * thousand deep is read like any other. Nothing is cut for size or depth:
- * whatever this leaves out would be deleted by the next save.
+ * thousand deep is read like any other. (The editor reads JSON by calling
+ * itself for each level: left alone, it runs out of stack on such a document
+ * and comes up empty.) Nothing is cut for size or depth: whatever this
+ * leaves out would be deleted by the next save.
+ *
+ * editor-mount.test.ts tries all of this in a real editor view.
  */
 export const cleanStoredDoc = (
   doc: unknown,
