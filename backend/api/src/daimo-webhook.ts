@@ -13,6 +13,7 @@ import {
   CRYPTO_FIRST_PURCHASE_BONUS_PCT,
   CRYPTO_BULK_PURCHASE_BONUS_PCT,
   CRYPTO_BULK_THRESHOLD_INTERNAL,
+  CRYPTO_PURCHASES_ENABLED,
 } from 'common/economy'
 import {
   OFFER_MANA_AMOUNT,
@@ -159,6 +160,27 @@ export const daimowebhook = async (req: Request, res: Response) => {
   }
 
   if (event.type === 'session.succeeded') {
+    if (!CRYPTO_PURCHASES_ENABLED) {
+      // Crypto checkout is switched off, and create-daimo-session refuses to
+      // start a session while it is, so no payment of ours can be completing.
+      // Credit nothing. The line below is an error and the answer is not a
+      // 2xx, so a payment that did arrive is noticed and can be credited by
+      // hand.
+      const session = event.data?.session
+      log.error(
+        'Daimo session.succeeded while crypto purchases are switched off. Not credited: needs review',
+        {
+          eventId: event.id,
+          sessionId: session?.sessionId,
+          userId: session?.metadata?.userId,
+          receivedUnits: session?.destination?.delivery?.receivedUnits,
+          txHash: session?.destination?.delivery?.txHash,
+        }
+      )
+      res.status(503).send('Crypto purchases are switched off')
+      return
+    }
+
     try {
       await handleSessionSucceeded(event)
     } catch (e) {
