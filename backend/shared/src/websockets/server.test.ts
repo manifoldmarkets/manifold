@@ -517,6 +517,50 @@ describe('signing out and switching accounts', () => {
     broadcastAll()
     expect(await delivered()).toEqual(PUBLIC)
   })
+
+  it('identifies through setUser only, so a sign-out always knows to replace the socket', async () => {
+    const { client, ready, delivered } = await connect(ALL_TOPICS)
+    const frames = framesSent(client, 'identify')
+    await expect(
+      client.sendMessage('identify', { uid: ALICE, token: tokenFor(ALICE) })
+    ).rejects.toThrow('setUser')
+    expect(frames).toHaveLength(0)
+
+    // A socket that has identified goes on sign-out even if the client has no
+    // user on record by then.
+    await client.setUser(signedIn(ALICE))
+    const first = client.connection
+    client.user = undefined
+    await client.setUser(undefined)
+    expect(first.retired).toBe(true)
+    await ready()
+    broadcastAll()
+    expect(await delivered()).toEqual(PUBLIC)
+  })
+
+  it('stays closed after close(), whatever becomes of the user, until connect() is called', async () => {
+    const { client, ready, delivered, identified } = await connect(
+      ALL_TOPICS,
+      signedIn(ALICE)
+    )
+    client.close()
+    const closed = client.connection
+    await client.setUser(undefined)
+    await client.setUser(signedIn(BOB))
+    expect(client.connection).toBe(closed)
+    expect(client.connectTimeout).toBeUndefined()
+
+    // connect() puts it back to work, for whoever is signed in by then.
+    await client.setUser(signedIn(ALICE))
+    client.connect()
+    await ready()
+    await identified()
+    broadcastAll()
+    expect(await delivered()).toEqual(ALL_TOPICS)
+    const reopened = client.connection
+    await client.setUser(undefined)
+    expect(reopened.retired).toBe(true)
+  })
 })
 
 describe('a socket that has been replaced', () => {
@@ -595,6 +639,20 @@ describe('a socket that has been replaced', () => {
     expect(first.confirmed).toBeUndefined()
     expect(authenticate).not.toHaveBeenCalled()
   })
+
+  it('does not fail a subscription it had not answered: the next socket sends the topics', async () => {
+    const { client, ready } = await connect([], signedIn(ALICE))
+    const got: string[] = []
+    const subscribing = client.subscribe(PUBLIC, (msg) => got.push(msg.topic))
+    // The user signs out before the server has answered.
+    const signedOut = client.setUser(undefined)
+    await expect(subscribing).resolves.toBeUndefined()
+    await signedOut
+    await ready()
+    broadcastAll()
+    await until(() => got.length === PUBLIC.length)
+    expect(got).toEqual(PUBLIC)
+  })
 })
 
 describe('what the client sends to identify', () => {
@@ -664,6 +722,35 @@ describe('what the client sends to identify', () => {
       expect(await delivered()).toEqual(ALL_TOPICS)
     }
   )
+
+  it('offers a new token at once, and waits only to repeat the one that failed', async () => {
+    quiet()
+    const { client, delivered } = await connect(ALL_TOPICS)
+    const frames = framesSent(client, 'identify')
+    await client.setUser(signedIn(ALICE, 'down'))
+    await client.syncIdentity()
+    expect(frames).toHaveLength(1)
+    expect(client.connection.retryAt).toBeGreaterThan(Date.now())
+
+    // Firebase hands over a fresh token while that wait is still running.
+    await client.setUser(signedIn(ALICE))
+    expect(frames).toHaveLength(2)
+    expect(client.connection).toMatchObject({ failures: 0, retryAt: 0 })
+    broadcastAll()
+    expect(await delivered()).toEqual(ALL_TOPICS)
+  })
+
+  it('holds back even a new token once the server says it has had too many', async () => {
+    quiet()
+    const { client } = await connect([])
+    const frames = framesSent(client, 'identify')
+    for (let i = 0; i < 11; i++) await client.setUser(signedIn(ALICE))
+    expect(frames).toHaveLength(11)
+    expect(client.connection.failures).toBe(1)
+
+    await client.setUser(signedIn(ALICE))
+    expect(frames).toHaveLength(11)
+  })
 
   it('tries again later when the app cannot produce the token', async () => {
     quiet()
@@ -913,6 +1000,26 @@ describe('the topics a client asks for', () => {
     broadcastAll()
     await delivered()
     expect(got).toEqual([...PUBLIC, ...PUBLIC])
+  })
+
+  it('turns away a topic that is not a string before registering anything, even while connecting', async () => {
+    const client = new APIRealtimeClient(url)
+    clients.push(client)
+    expect(client.state).toBe(WebSocket.CONNECTING)
+    await expect(
+      client.subscribe([PUBLIC[1], 42 as unknown as string], () => {})
+    ).rejects.toThrow('must be a string')
+    const got: string[] = []
+    await client.subscribe([PUBLIC[0]], (msg) => got.push(msg.topic))
+    expect(Array.from(client.subscriptions.keys())).toEqual([PUBLIC[0]])
+
+    // So the list sent when the socket opens is one the server takes whole.
+    await until(() => client.state === WebSocket.OPEN)
+    await client.sendMessage('ping', {})
+    broadcastAll()
+    await until(() => got.length > 0)
+    expect(got).toEqual([PUBLIC[0]])
+    expect(client.subscriptions.has(PUBLIC[0])).toBe(true)
   })
 
   it('are sent again on a new socket', async () => {

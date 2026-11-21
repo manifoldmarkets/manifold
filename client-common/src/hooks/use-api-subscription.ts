@@ -41,9 +41,12 @@ export function useApiSubscription(opts: SubscriptionOptions) {
   useEffect(() => {
     const ws = client
     if (ws != null && (opts.enabled ?? true)) {
-      ws.subscribe(opts.topics, opts.onBroadcast).catch(opts.onError)
+      // A socket replaced mid-request (a change of user, say) is not an error
+      // and does not reject. Anything that does is reported somewhere.
+      const onError = opts.onError ?? console.error
+      ws.subscribe(opts.topics, opts.onBroadcast).catch(onError)
       return () => {
-        ws.unsubscribe(opts.topics, opts.onBroadcast).catch(opts.onError)
+        ws.unsubscribe(opts.topics, opts.onBroadcast).catch(onError)
       }
     }
   }, [opts.enabled, JSON.stringify(opts.topics)])

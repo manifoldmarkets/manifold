@@ -3,6 +3,7 @@ import {
   ClientMessage,
   ClientMessageType,
   ServerMessage,
+  WS_ACK_CODES,
   WS_MAX_TOPIC_LENGTH,
 } from './websockets'
 
@@ -131,9 +132,12 @@ class Connection {
   identityStarted = false
   // The credential the server last confirmed on this socket.
   confirmed?: string
-  // Identify failures in a row, and the time before which no other is sent.
+  // Identify failures in a row, and the time before which the credential that
+  // failed is not sent again. A different one is tried at once. With none on
+  // record (no token to be had, or the server said to slow down) all wait.
   failures = 0
   retryAt = 0
+  private failed?: string
   private identifying?: Promise<void>
   private identifyAgain = false
 
@@ -302,7 +306,7 @@ class Connection {
     const { client } = this
     const user = client.user
     if (!user || !this.isOpen) return
-    if (Date.now() < this.retryAt) return
+    if (Date.now() < this.retryAt && this.failed === undefined) return
 
     let token: string | undefined
     if (user.getToken) {
@@ -322,6 +326,7 @@ class Connection {
     }
     const credential = `${user.uid} ${token ?? ''}`
     if (credential === this.confirmed) return
+    if (Date.now() < this.retryAt && credential === this.failed) return
 
     this.identityStarted = true
     try {
@@ -332,7 +337,9 @@ class Connection {
     } catch (err) {
       // Whatever the reason (a bad token, a timeout, the server unable to
       // check it just now), it is tried again after a wait that grows.
-      this.identifyFailed()
+      const slowDown =
+        err instanceof RealtimeAckError && err.code === WS_ACK_CODES.rateLimited
+      this.identifyFailed(slowDown ? undefined : credential)
       throw err
     }
     this.confirmed = credential
@@ -340,8 +347,9 @@ class Connection {
     this.retryAt = 0
   }
 
-  private identifyFailed() {
+  private identifyFailed(credential?: string) {
     this.failures++
+    this.failed = credential
     this.retryAt = Date.now() + identifyRetryDelay(this.failures)
   }
 }
@@ -361,6 +369,8 @@ export class APIRealtimeClient {
   // public topics.
   user?: RealtimeUser
   private warnedNoTls = false
+  // Set by close(). Until connect() is called, nothing reopens the client.
+  private closed = false
 
   constructor(url: string) {
     this.url = url
@@ -377,6 +387,7 @@ export class APIRealtimeClient {
   }
 
   close() {
+    this.closed = true
     clearTimeout(this.connectTimeout)
     this.connectTimeout = undefined
     this.connection.retire('Closed manually.')
@@ -384,6 +395,7 @@ export class APIRealtimeClient {
 
   /** Opens a new socket. The one in use, if any, is retired first. */
   connect() {
+    this.closed = false
     clearTimeout(this.connectTimeout)
     this.connectTimeout = undefined
     this.connection?.retire('Replaced.')
@@ -432,6 +444,11 @@ export class APIRealtimeClient {
     type: T,
     data: Omit<ClientMessage<T>, 'type' | 'txid'>
   ) {
+    if (type === 'identify') {
+      // Sent from here, the client would not know the socket belongs to a
+      // user, and a sign-out would leave it open.
+      throw new Error('Use setUser() to say who is signed in.')
+    }
     if (this.connection.isOpen) {
       return this.connection.request(type, data)
     } else {
@@ -456,7 +473,11 @@ export class APIRealtimeClient {
   setUser(user: RealtimeUser | undefined) {
     const changed = user?.uid !== this.user?.uid
     this.user = user
-    if (changed && this.connection.identityStarted) this.connect()
+    // A sign-out also replaces a socket that has identified when no user was
+    // on record here. A client closed by hand stays closed.
+    if ((changed || !user) && this.connection.identityStarted && !this.closed) {
+      this.connect()
+    }
     return this.connection.syncIdentity()
   }
 
@@ -479,6 +500,9 @@ export class APIRealtimeClient {
         try {
           await connection.request(type, { topics: part })
         } catch (err) {
+          // Retired before the answer came (the user changed, say). The next
+          // socket sends what is subscribed, so nothing has failed.
+          if (connection.retired) return
           if (type === 'subscribe' && err instanceof RealtimeAckError) {
             // The server answered, and did not take all of them (the
             // connection is full, most likely). Asking again would get the
@@ -497,15 +521,16 @@ export class APIRealtimeClient {
   }
 
   async subscribe(topics: string[], handler: BroadcastHandler) {
-    // The server refuses a whole message over one topic that is too long, so
-    // such a topic is never registered.
-    const tooLong = topics.find((topic) => topic.length > WS_MAX_TOPIC_LENGTH)
-    if (tooLong !== undefined) {
+    // The server refuses a whole message over one topic it cannot read, so
+    // such a topic is never registered, whatever state the socket is in.
+    const bad = topics.findIndex(
+      (topic) => typeof topic !== 'string' || topic.length > WS_MAX_TOPIC_LENGTH
+    )
+    if (bad >= 0) {
       throw new Error(
-        `A topic can be at most ${WS_MAX_TOPIC_LENGTH} characters: ${tooLong.slice(
-          0,
-          40
-        )}...`
+        `A topic must be a string of at most ${WS_MAX_TOPIC_LENGTH} characters: ${String(
+          topics[bad]
+        ).slice(0, 40)}...`
       )
     }
     // Register every topic locally first, then tell the server about the new
