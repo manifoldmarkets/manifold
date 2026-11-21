@@ -1,10 +1,6 @@
 import { ModReport } from 'common/mod-report'
 import { APIError, type APIHandler } from './helpers/endpoint'
-import {
-  createSupabaseClient,
-  createSupabaseDirectClient,
-} from 'shared/supabase/init'
-import { removeUndefinedProps } from 'common/util/object'
+import { createSupabaseDirectClient } from 'shared/supabase/init'
 import { isAdminId, isModId } from 'common/envs/constants'
 import { runTxnOutsideBetQueue } from 'shared/txn/run-txn'
 import { log } from 'shared/utils'
@@ -18,22 +14,28 @@ export const updateModReport: APIHandler<'update-mod-report'> = async (
     throw new APIError(403, 'You are not authorized to update mod reports')
   }
   const { reportId, updates } = props
-  const db = createSupabaseClient()
   const pg = createSupabaseDirectClient()
 
-  const updateData = removeUndefinedProps(updates)
+  // Written with the direct client: mod_reports is closed to the REST roles.
+  // A field that was not sent keeps its value.
+  const report = await pg.oneOrNone<ModReport>(
+    `update mod_reports
+    set
+      status = coalesce($2::status_type, status),
+      mod_note = coalesce($3::text, mod_note)
+    where report_id = $1
+    returning
+      report_id,
+      user_id,
+      contract_id,
+      comment_id,
+      status,
+      mod_note,
+      to_char(created_time at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as created_time`,
+    [reportId, updates.status ?? null, updates.mod_note ?? null]
+  )
 
-  const { data, error } = await db
-    .from('mod_reports')
-    .update(updateData)
-    .eq('report_id', reportId)
-    .select()
-
-  if (error) {
-    log.error('Error updating report:', error)
-    throw new APIError(500, 'Error updating report', { error })
-  }
-  if (!data || data.length === 0) {
+  if (!report) {
     log.error('Report not found for ID:', { reportId })
     throw new APIError(404, 'Report not found')
   }
@@ -68,5 +70,5 @@ export const updateModReport: APIHandler<'update-mod-report'> = async (
     }
   }
 
-  return { status: 'success', report: data[0] as ModReport }
+  return { status: 'success', report }
 }

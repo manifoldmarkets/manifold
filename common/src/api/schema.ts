@@ -16,7 +16,11 @@ import { MnxDashboard, perpConfigFields } from 'common/perps/management'
 import { randomStringRegex } from 'common/util/random'
 import type { BrowsePersonalization } from 'common/browse-personalization'
 import { MAX_ANSWER_LENGTH, type Answer } from 'common/answer'
-import { coerceBoolean, contentSchema } from 'common/api/zod-types'
+import {
+  coerceBoolean,
+  contentSchema,
+  timestampCursorSchema,
+} from 'common/api/zod-types'
 import { AnyBalanceChangeType } from 'common/balance-change'
 import type { Bet, LimitBet } from 'common/bet'
 import { ChatMessage, PrivateChatMessage } from 'common/chat-message'
@@ -2781,7 +2785,7 @@ export const API = (_apiTypeCheck = {
         offset: z.coerce.number().gte(0).default(0),
         count: coerceBoolean.optional(),
         order: z.enum(['asc', 'desc']).default('desc'),
-        cursorTime: z.string().datetime({ offset: true }).optional(),
+        cursorTime: timestampCursorSchema.optional(),
         cursorId: z.coerce.number().int().optional(),
       })
       .strict(),
@@ -3793,9 +3797,9 @@ export const API = (_apiTypeCheck = {
     props: z
       .object({
         limit: z.coerce.number().int().gte(1).lte(100).default(50),
-        offset: z.coerce.number().int().gte(0).default(0),
+        offset: z.coerce.number().int().gte(0).lte(100_000).default(0),
         order: z.enum(['asc', 'desc']).default('desc'),
-        cursorTime: z.string().datetime({ offset: true }).optional(),
+        cursorTime: timestampCursorSchema.optional(),
         cursorId: z.string().optional(),
       })
       .strict(),
