@@ -10,13 +10,17 @@ import { contractMentionSuggestion } from './contract-mention-suggestion'
 const name = 'contract-mention-component'
 
 // label is stored content. The editor writes the market's path on this site.
-// A full URL of a market on this site is turned into its path. Nothing else
-// becomes a link.
+// A full URL of a market on this site is turned into its path, with the
+// query and fragment it had (a link to one comment keeps pointing at it).
+// Nothing else becomes a link.
 const toMarketPath = (label: unknown) => {
   if (isSitePath(label)) return label
   const market =
     typeof label === 'string' ? matchManifoldMarketUrl(label) : null
-  const path = market && `/${market.username}/${market.slug}`
+  if (typeof label !== 'string' || !market) return undefined
+  // matchManifoldMarketUrl has parsed this same string
+  const { search, hash } = new URL(label.trim())
+  const path = `/${market.username}/${market.slug}${search}${hash}`
   return isSitePath(path) ? path : undefined
 }
 

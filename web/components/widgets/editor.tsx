@@ -38,7 +38,9 @@ import { Row } from 'web/components/layout/row'
 import { usePersistentLocalState } from 'web/hooks/use-persistent-local-state'
 import { safeLocalStorage } from 'web/lib/util/local'
 
-const editorExtensions = (
+// What the editor can hold. Exported for the tests in components/editor,
+// which check stored rich text against this list rather than a copy of it.
+export const editorExtensions = (
   simple = false,
   priorityUserIds?: string[]
 ): Extensions =>

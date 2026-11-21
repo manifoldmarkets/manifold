@@ -1,3 +1,4 @@
+import { mergeAttributes } from '@tiptap/core'
 import { Image } from '@tiptap/extension-image'
 import clsx from 'clsx'
 import { useState } from 'react'
@@ -16,7 +17,21 @@ const text = (value: unknown) =>
     ? String(value)
     : undefined
 
-export const BasicImage = Image.extend({
+// What the editor draws before its node views load, and what it puts on the
+// clipboard: the same image sources as the components below, no others.
+const StoredImage = Image.extend({
+  renderHTML({ HTMLAttributes }) {
+    return [
+      'img',
+      mergeAttributes(this.options.HTMLAttributes, {
+        ...HTMLAttributes,
+        src: toImageSrc(HTMLAttributes.src),
+      }),
+    ]
+  },
+})
+
+export const BasicImage = StoredImage.extend({
   renderReact: (attrs: ImageAttrs) => {
     const src = toImageSrc(attrs.src)
     if (!src) return null
@@ -31,11 +46,11 @@ export const BasicImage = Image.extend({
   },
 })
 
-export const DisplayImage = Image.extend({
+export const DisplayImage = StoredImage.extend({
   renderReact: (attrs: ImageAttrs) => <ExpandingImage attrs={attrs} />,
 })
 
-export const MediumDisplayImage = Image.extend({
+export const MediumDisplayImage = StoredImage.extend({
   renderReact: (attrs: ImageAttrs) => (
     <ExpandingImage size={'md'} attrs={attrs} />
   ),

@@ -27,7 +27,7 @@ import { Node as ProseMirrorNode } from 'prosemirror-model'
 import { renderToStaticMarkup } from 'react-dom/server'
 import Iframe from 'common/util/tiptap-iframe'
 import { JSONEmpty } from 'web/components/contract/contract-description'
-import { Content } from 'web/components/widgets/editor'
+import { Content, editorExtensions } from 'web/components/widgets/editor'
 import {
   cleanStoredDoc,
   generateReact,
@@ -37,6 +37,7 @@ import {
   toHttpUrl,
   toImageSrc,
   toLinkHref,
+  toPageUrl,
 } from './utils'
 
 type Size = 'sm' | 'md' | 'lg'
@@ -607,7 +608,6 @@ test('embeds written through the API keep a size and media permissions', () => {
     'geolocation *',
     'display-capture; clipboard-read; payment',
     '',
-    'x'.repeat(5000),
     5,
     true,
   ])
@@ -626,6 +626,22 @@ test('embeds written through the API keep a size and media permissions', () => {
   )
   const denied = embed({ allowFullScreen: true, allow: "fullscreen 'none'" })
   assert.ok(denied?.includes(' allow="fullscreen &#x27;none&#x27;"'), denied)
+
+  // A value too long to read may hold a restriction. It grants nothing, also
+  // next to the fullscreen flag older embeds carry.
+  const nothing = [
+    'fullscreen',
+    'picture-in-picture',
+    'encrypted-media',
+    'autoplay',
+  ]
+    .map((feature) => `${feature} &#x27;none&#x27;`)
+    .join('; ')
+  const padded = "fullscreen 'none'; " + 'x; '.repeat(1000)
+  assert.equal(allowOf(padded), nothing)
+  assert.equal(allowOf('fullscreen; ' + 'x'.repeat(5000)), nothing)
+  const paddedWithFlag = embed({ allowFullScreen: true, allow: padded })
+  assert.ok(paddedWithFlag?.includes(` allow="${nothing}"`), paddedWithFlag)
 })
 
 test('unknown node types render nothing and unknown marks render their text', () => {
@@ -946,6 +962,56 @@ test('a very deep document renders its top levels and stops', () => {
   assert.ok(render(doc(shallow)).includes('bottom'))
 })
 
+test('a document stored inside a document renders what it holds, in place', () => {
+  // what an importer leaves when it appends a whole document to a post
+  const imported = doc(
+    paragraph(text('imported one')),
+    paragraph(text('imported two'))
+  )
+  const post = doc(
+    paragraph(text('intro')),
+    imported,
+    { type: 'blockquote', content: [doc(paragraph(text('quoted')))] },
+    paragraph(text('outro'))
+  )
+  for (const size of sizes) {
+    assert.ok(
+      render(post, size).includes(
+        '<p>intro</p><p>imported one</p><p>imported two</p>' +
+          '<blockquote><p>quoted</p></blockquote><p>outro</p>'
+      ),
+      size
+    )
+  }
+  // a paragraph still holds no paragraph, whatever sits between them
+  assert.equal(
+    render(doc(paragraph(text('a'), imported, text('b')), after)),
+    render(doc(paragraph(text('a'), text('b')), after))
+  )
+})
+
+test('every slot of a content array counts toward the node limit', () => {
+  // 20,001 things that are not nodes, then a paragraph
+  const filler = (length: number): unknown[] =>
+    Array.from({ length }, (_, i) => [5, 'x', null, true, [], 0][i % 6])
+  const shown = { type: 'doc', content: [...filler(15_000), after] }
+  assert.ok(render(shown).includes('<p>after</p>'))
+  assert.equal(render(shown), render(doc(after)))
+  const cut = { type: 'doc', content: [...filler(20_001), after] }
+  assert.ok(!render(cut).includes('<p>after</p>'))
+  // spread over many arrays, nested, or inside a paragraph: the same count
+  const spread = doc(
+    ...Array.from({ length: 21 }, () => ({
+      type: 'blockquote',
+      content: filler(1000),
+    })),
+    after
+  )
+  assert.ok(!render(spread).includes('<p>after</p>'))
+  const inline = doc({ type: 'paragraph', content: filler(20_001) }, after)
+  assert.ok(!render(inline).includes('<p>after</p>'))
+})
+
 test('a very wide document renders up to the node limit, and the rest is cut', () => {
   // More siblings than can be passed as arguments to one call.
   const breaks = Array.from({ length: 300_000 }, () => ({ type: 'hardBreak' }))
@@ -973,11 +1039,16 @@ test('link marks only ever point at http(s), a site path or an anchor', () => {
   assert.equal(hrefOf('HTTPS://Example.com/a b'), 'HTTPS://Example.com/a b')
   assert.equal(hrefOf('/browse'), '/browse')
   assert.equal(hrefOf('#section'), '#section')
-  // read the way a browser reads it, then written out plainly
-  assert.equal(hrefOf(' https://example.com/a\n'), 'https://example.com/a')
-  assert.equal(hrefOf('ht\ttps://example.com/a'), 'https://example.com/a')
-  assert.equal(hrefOf('https:example.com'), 'https://example.com/')
   for (const href of [
+    // where these lead depends on the page they are read from, so they are
+    // not links: a link is used exactly as stored, or not at all
+    'https:example.com',
+    'https:/example.com',
+    'https:\\\\example.com',
+    'http:example.com/a',
+    ' https://example.com/a',
+    '\nhttps://example.com/a',
+    'ht\ttps://example.com/a',
     'javascript:alert(1)',
     ' JaVaScRiPt:alert(1)',
     'java\tscript:alert(1)',
@@ -1009,7 +1080,7 @@ test('link marks only ever point at http(s), a site path or an anchor', () => {
   assert.ok(anchor('https://example.com/')?.includes('rel="noopener ugc"'))
 })
 
-test('link previews link and load images over http(s) only', () => {
+test('link previews link to, and load images from, http(s) or this site only', () => {
   const preview = (attrs: object) =>
     render(doc({ type: 'linkPreview', attrs: { title: 'T', ...attrs } }))
   const none = render(doc())
@@ -1024,7 +1095,12 @@ test('link previews link and load images over http(s) only', () => {
     'ms-msdt:x',
     'www.example.com/a',
     '//example.com/a',
-    '/a',
+    '/\\example.com/a',
+    '/\t/example.com/a',
+    'https:example.com',
+    ' https://example.com/a',
+    '#top',
+    'a',
     5,
     true,
     null,
@@ -1033,6 +1109,10 @@ test('link previews link and load images over http(s) only', () => {
   ]) {
     assert.equal(preview({ url }), none, String(url))
   }
+  // a page on this site, with a picture from this site
+  const onSite = preview({ url: '/browse', image: '/3d-coins/basic.png' })
+  assert.match(onSite, /<a [^>]*href="\/browse"/)
+  assert.match(onSite, /<img [^>]*src="\/3d-coins\/basic.png"/)
 
   // A bad image costs the image. The card, its text and its link stay.
   const withImage = (image: unknown) =>
@@ -1049,8 +1129,9 @@ test('link previews link and load images over http(s) only', () => {
     'javascript:alert(1)',
     'data:image/png;base64,iVBORw0KGgo=',
     'i.png',
-    '/i.png',
     '//example.com/i.png',
+    '/\\example.com/i.png',
+    'https:example.com/i.png',
     'hasOwnProperty',
     5,
     true,
@@ -1179,17 +1260,30 @@ test('mention labels stay on the site', () => {
   assert.deepEqual(hrefs(market('/alice/will-it-rain')), [
     '/alice/will-it-rain',
   ])
-  // the full address of a market on this site links to its path
-  for (const label of [
-    'https://manifold.markets/alice/will-it-rain',
-    'https://manifold.markets/alice/will-it-rain?play=true#comments',
-    'http://localhost:3000/alice/will-it-rain',
-    'https://dev.manifold.markets/embed/alice/will-it-rain',
+  // the full address of a market on this site links to its path, and keeps
+  // pointing at the comment or tab it named
+  for (const [label, path] of [
+    ['https://manifold.markets/alice/will-it-rain', '/alice/will-it-rain'],
+    [
+      'https://manifold.markets/alice/will-it-rain?play=true#comments',
+      '/alice/will-it-rain?play=true#comments',
+    ],
+    [
+      'https://manifold.markets/alice/will-it-rain#k3Jx9aBcD2',
+      '/alice/will-it-rain#k3Jx9aBcD2',
+    ],
+    [
+      ' https://manifold.markets/alice/will-it-rain?tab=trades ',
+      '/alice/will-it-rain?tab=trades',
+    ],
+    ['http://localhost:3000/alice/will-it-rain', '/alice/will-it-rain'],
+    [
+      'https://dev.manifold.markets/embed/alice/will-it-rain#x',
+      '/alice/will-it-rain#x',
+    ],
   ]) {
-    assert.deepEqual(hrefs(market(label)), ['/alice/will-it-rain'], label)
-    assert.ok(
-      market(label).includes('>' + label.replace('&', '&amp;') + '</a>')
-    )
+    assert.deepEqual(hrefs(market(label)), [path], label)
+    assert.ok(market(label).includes('>' + label + '</a>'))
   }
   for (const label of [
     'javascript:alert(1)',
@@ -1404,6 +1498,7 @@ test('URLs are read the way a browser reads them', () => {
   for (const path of ['/', '/alice', '/alice/will-it-rain?play=true#x']) {
     assert.ok(isSitePath(path), path)
     assert.equal(toLinkHref(path), path)
+    assert.equal(toPageUrl(path), path)
     assert.equal(toImageSrc(path), path)
     assert.equal(toHttpUrl(path), undefined)
   }
@@ -1424,6 +1519,7 @@ test('URLs are read the way a browser reads them', () => {
   ]) {
     assert.ok(!isSitePath(notPath), String(notPath))
     assert.equal(toLinkHref(notPath), undefined, String(notPath))
+    assert.equal(toPageUrl(notPath), undefined, String(notPath))
   }
 
   // kept as stored when plainly http(s)
@@ -1435,14 +1531,19 @@ test('URLs are read the way a browser reads them', () => {
   ]) {
     assert.equal(toHttpUrl(url), url)
     assert.equal(toLinkHref(url), url)
+    assert.equal(toPageUrl(url), url)
     assert.equal(toImageSrc(url), url)
   }
-  // otherwise as the browser would read it
-  assert.equal(toHttpUrl(' https://example.com/a '), 'https://example.com/a')
-  assert.equal(toHttpUrl('https://exa\nmple.com/a'), 'https://example.com/a')
-  assert.equal(toHttpUrl('https:\\\\example.com\\a'), 'https://example.com/a')
-  assert.equal(toHttpUrl('https:example.com'), 'https://example.com/')
   for (const notUrl of [
+    // Never turned into another URL. On an https page a browser reads
+    // `https:example.com` as a path under the page it is on.
+    'https:example.com',
+    'https:/example.com',
+    'http:example.com',
+    'https:\\\\example.com\\a',
+    ' https://example.com/a ',
+    '\thttps://example.com/a',
+    'ht\ntps://example.com/a',
     '',
     'example.com',
     'www.example.com',
@@ -1468,6 +1569,7 @@ test('URLs are read the way a browser reads them', () => {
 
   assert.equal(toLinkHref('#section'), '#section')
   assert.equal(toLinkHref('#a\nb'), undefined)
+  assert.equal(toPageUrl('#section'), undefined)
 
   // an image may also be relative to the page, or an inline bitmap
   const png = 'data:image/png;base64,iVBORw0KGgo='
@@ -1495,6 +1597,307 @@ test('URLs are read the way a browser reads them', () => {
   ]) {
     assert.equal(toImageSrc(notImage), undefined, String(notImage))
   }
+})
+
+// ---------------------------------------------------------------------------
+// Loading a stored document into an editor. These build the editor's real
+// schema and check documents against it. They do not mount an editor: there
+// is no DOM here.
+
+// Comments use the simple editor, descriptions and posts the full one.
+const editors = [false, true].map((simple) => {
+  const extensions = editorExtensions(simple)
+  const schema = getSchema(extensions)
+  const clean = (content: unknown) =>
+    cleanStoredDoc(content, extensions, schema)
+  return { name: simple ? 'simple editor' : 'full editor', schema, clean }
+})
+const fullEditor = editors[0]
+
+// The editor draws a node where its schema allows that node, and only there.
+// check() is ProseMirror's own test of that, for the whole document.
+const assertLoads = (
+  { schema }: typeof fullEditor,
+  cleaned: JSONContent | undefined,
+  message?: string
+) => {
+  assert.ok(cleaned, message)
+  try {
+    ProseMirrorNode.fromJSON(schema, cleaned).check()
+  } catch (error) {
+    assert.fail(`${error} in ${JSON.stringify(cleaned)} (${message})`)
+  }
+  const documentsBelowRoot = (node: JSONContent): number =>
+    (node.content ?? []).reduce(
+      (count, child) =>
+        count +
+        (child.type === schema.topNodeType.name ? 1 : 0) +
+        documentsBelowRoot(child),
+      0
+    )
+  assert.equal(documentsBelowRoot(cleaned), 0, message)
+}
+const depthOf = (node: JSONContent): number =>
+  1 + Math.max(0, ...(node.content ?? []).map(depthOf))
+
+const item = (...content: unknown[]) => ({ type: 'listItem', content })
+const bullets = (...content: unknown[]) => ({ type: 'bulletList', content })
+const quote = (...content: unknown[]) => ({ type: 'blockquote', content })
+const rule = { type: 'horizontalRule' }
+const picture = { type: 'image', attrs: { src: 'https://example.com/a.png' } }
+
+test('the editor can draw every node it is handed', () => {
+  // The document itself and text are the only types without a way to draw
+  // them, so a stored document must never put a document below the root.
+  for (const { name, schema } of editors) {
+    for (const [type, { spec }] of Object.entries(schema.nodes)) {
+      const drawn = typeof spec.toDOM === 'function'
+      assert.equal(
+        drawn,
+        type !== schema.topNodeType.name && type !== 'text',
+        `${name}: ${type}`
+      )
+    }
+  }
+})
+
+test('what the editor writes loads exactly as it is', () => {
+  const mainAttrs: Record<string, object> = {
+    image: { src: 'https://example.com/a.png' },
+    iframe: { src: 'https://www.youtube.com/embed/abc123' },
+    mention: { id: 'user-1', label: 'alice' },
+    'contract-mention': { id: 'contract-1', label: '/alice/will-it-rain' },
+    gridCardsComponent: { contractIds: 'contract-1,contract-2' },
+    tiptapTweet: { tweetId: 't1234567890123456789' },
+    linkPreview: { url: 'https://example.com/article' },
+    link: { href: 'https://example.com/' },
+  }
+  for (const editor of editors) {
+    const { name, schema, clean } = editor
+    const { nodes, marks } = schema
+    const has = (type: string) => type in nodes
+    const marked = (value: string, ...names: string[]) =>
+      schema.text(
+        value,
+        names.map((mark) => marks[mark].create(mainAttrs[mark]))
+      )
+    const para = (...content: ProseMirrorNode[]) =>
+      nodes.paragraph.create(null, content)
+    const listItem = (...content: ProseMirrorNode[]) =>
+      nodes.listItem.create(null, content)
+    const leaf = (type: string, attrs?: object) =>
+      nodes[type].create({ ...mainAttrs[type], ...attrs })
+
+    const written = nodes.doc.create(null, [
+      ...(has('heading')
+        ? [nodes.heading.create({ level: 2 }, [marked('Heading')])]
+        : []),
+      para(
+        marked('Plain, '),
+        marked('bold', 'bold'),
+        marked('italic', 'italic'),
+        marked('struck', 'strike'),
+        marked('code', 'code'),
+        marked('bold italic link', 'bold', 'italic', 'link'),
+        marked('spoiler', 'spoiler'),
+        nodes.hardBreak.create(null, null, [marks.bold.create()]),
+        leaf('mention'),
+        leaf('contract-mention')
+      ),
+      nodes.bulletList.create(null, [
+        listItem(
+          para(marked('One')),
+          nodes.bulletList.create(null, [listItem(para(marked('Nested')))])
+        ),
+      ]),
+      nodes.orderedList.create({ start: 3 }, [listItem(para(marked('Three')))]),
+      nodes.blockquote.create(null, [para(marked('Quoted'))]),
+      nodes.codeBlock.create({ language: 'text/x-sql' }, [marked('select 1')]),
+      nodes.codeBlock.create(),
+      ...(has('horizontalRule') ? [nodes.horizontalRule.create()] : []),
+      leaf('image'),
+      leaf('image', { alt: 2026, title: 'Photo title' }),
+      leaf('image', { src: '//cdn.example.org/chart.png' }),
+      leaf('iframe'),
+      leaf('gridCardsComponent'),
+      leaf('tiptapTweet'),
+      leaf('linkPreview', {
+        id: 'preview-1',
+        title: 'An article',
+        description: 'What the article says',
+        image: 'https://example.com/card.png',
+        inputKey: 'comment-input',
+        hideCloseButton: false,
+      }),
+      para(),
+    ])
+    written.check()
+    const json = written.toJSON()
+    const cleaned = clean(json)
+    assertLoads(editor, cleaned, name)
+    // (a link's class is the editor's own: it is not read from the document)
+    assert.deepEqual(
+      ProseMirrorNode.fromJSON(schema, cleaned).toJSON(),
+      json,
+      name
+    )
+  }
+})
+
+test('a document stored inside a document loads as its paragraphs', () => {
+  // What an importer leaves when it appends a whole document to a post. The
+  // post page loads a post into an editor for every reader.
+  const imported = doc(
+    paragraph(text('imported one')),
+    paragraph(text('imported two'))
+  )
+  const post = doc(paragraph(text('intro')), imported, paragraph(text('outro')))
+  const loaded = doc(
+    paragraph(text('intro')),
+    paragraph(text('imported one')),
+    paragraph(text('imported two')),
+    paragraph(text('outro'))
+  )
+  for (const editor of editors) {
+    const { name, schema, clean } = editor
+    assert.deepEqual(clean(post), loaded, name)
+    assertLoads(editor, clean(post), name)
+    // as it was stored, the editor could not have drawn it
+    assert.throws(() => ProseMirrorNode.fromJSON(schema, post).check())
+
+    // wherever the document sits, and however many there are
+    for (const [stored, expected] of [
+      [doc(doc(doc(paragraph(text('a'))))), doc(paragraph(text('a')))],
+      [doc(quote(imported)), doc(quote(...imported.content))],
+      [
+        doc(bullets(item(paragraph(text('a')), imported))),
+        doc(bullets(item(paragraph(text('a')), ...imported.content))),
+      ],
+      [
+        doc(paragraph(text('a'), imported, text('b'))),
+        doc(paragraph(text('a')), ...imported.content, paragraph(text('b'))),
+      ],
+      [doc(doc()), doc({ type: 'paragraph' })],
+    ]) {
+      assert.deepEqual(clean(stored), expected, JSON.stringify(stored))
+      assertLoads(editor, clean(stored), name)
+    }
+  }
+  // the editor is handed the same thing
+  assert.deepEqual(
+    toEditorContent(post as JSONContent, editorExtensions(false)),
+    loaded
+  )
+  // a list of nodes goes inside a document: a document in it gives its nodes
+  assert.deepEqual(
+    toEditorContent(
+      [paragraph(text('a')), imported, { type: 'table' }] as JSONContent[],
+      editorExtensions(false)
+    ),
+    [paragraph(text('a')), ...imported.content]
+  )
+})
+
+test('a node the schema does not allow where it is stored is moved, not lost', () => {
+  const { clean } = fullEditor
+  const p = (value: string) => paragraph(text(value))
+  const cases: [string, unknown, unknown][] = [
+    [
+      'a paragraph in a paragraph',
+      doc(paragraph(text('a'), p('b'), text('c'))),
+      doc(p('a'), p('b'), p('c')),
+    ],
+    [
+      'a rule in a heading',
+      doc({
+        type: 'heading',
+        attrs: { level: 2 },
+        content: [text('a'), rule, text('b')],
+      }),
+      doc(
+        { type: 'heading', attrs: { level: 2 }, content: [text('a')] },
+        rule,
+        p('b')
+      ),
+    ],
+    [
+      'an image in a paragraph',
+      doc(paragraph(text('a'), picture, text('b'))),
+      doc(p('a'), picture, p('b')),
+    ],
+    [
+      'text straight in the document',
+      doc(text('a'), text('b', { type: 'bold' }), p('c'), text('d')),
+      doc(paragraph(text('a'), text('b', { type: 'bold' })), p('c'), p('d')),
+    ],
+    [
+      'list items without a list',
+      doc(item(p('a')), item(p('b'))),
+      doc(bullets(item(p('a')), item(p('b')))),
+    ],
+    [
+      'a list item straight in a list item',
+      doc(bullets(item(p('a'), item(p('b'))))),
+      doc(bullets(item(p('a')), item(p('b')))),
+    ],
+    [
+      'a paragraph straight in a list',
+      doc(bullets(p('a'), item(p('b')))),
+      doc(p('a'), bullets(item(p('b')))),
+    ],
+    [
+      'a quote in a code block',
+      doc({ type: 'codeBlock', content: [text('a'), quote(p('b'))] }),
+      doc({ type: 'codeBlock', content: [text('a')] }, quote(p('b'))),
+    ],
+    [
+      'a list with no items, an empty quote and an empty item',
+      doc(bullets(), quote(), bullets(item()), p('kept')),
+      doc(p('kept')),
+    ],
+    ['nothing at all', doc(), doc({ type: 'paragraph' })],
+    ['a document without content', { type: 'doc' }, doc({ type: 'paragraph' })],
+    [
+      'text carried by a node that is not text, as the page shows it',
+      doc({ type: 'paragraph', text: 'carried' }, paragraph({ text: 'bare' })),
+      doc(p('carried'), p('bare')),
+    ],
+    [
+      'marks where the schema has none: on a block, and in a code block',
+      doc(
+        { ...p('a'), marks: [{ type: 'bold' }] },
+        { type: 'codeBlock', content: [text('b', { type: 'bold' })] }
+      ),
+      doc(p('a'), { type: 'codeBlock', content: [text('b')] }),
+    ],
+    [
+      'code takes no other mark, in the order they were stored',
+      doc(
+        paragraph(
+          text('a', { type: 'bold' }, { type: 'code' }),
+          text('b', { type: 'code' }, { type: 'italic' })
+        )
+      ),
+      doc(paragraph(text('a', { type: 'code' }), text('b', { type: 'code' }))),
+    ],
+  ]
+  for (const [name, stored, expected] of cases) {
+    assert.deepEqual(clean(stored), expected, name)
+    assertLoads(fullEditor, clean(stored), name)
+    // and what the editor would then save is left alone
+    assert.deepEqual(clean(expected), expected, name)
+  }
+
+  // not a document: the node itself, holding what it can
+  assert.deepEqual(
+    clean(paragraph(text('a'), quote(p('b')), text('c'))),
+    paragraph(text('a'), text('b'), text('c'))
+  )
+  assert.deepEqual(
+    clean(text('a', { type: 'bold' })),
+    text('a', { type: 'bold' })
+  )
+  assert.equal(clean(text('')), undefined)
 })
 
 test('a stored document is cleaned before an editor loads it', () => {
@@ -1573,7 +1976,6 @@ test('a stored document is cleaned before an editor loads it', () => {
         type: 'heading',
         content: [text('h', { type: 'bold' }), text('kept')],
       },
-      { type: 'orderedList' },
       { type: 'horizontalRule' }
     )
   )
@@ -1594,11 +1996,6 @@ test('a stored document is cleaned before an editor loads it', () => {
   )
   assert.ok(plainValues(loaded.toJSON()))
   assert.equal(loaded.firstChild?.attrs.language, null)
-
-  // nested past the limit, the rest is left out rather than loaded
-  let deep: unknown = paragraph(text('bottom'))
-  for (let i = 0; i < 5000; i++) deep = { type: 'blockquote', content: [deep] }
-  assert.ok(!JSON.stringify(clean(doc(deep))).includes('bottom'))
 
   assert.equal(clean(5), undefined)
   assert.equal(clean({ type: 'table' }), undefined)
@@ -1621,6 +2018,200 @@ test('a stored document is cleaned before an editor loads it', () => {
     [paragraph(text('a'))]
   )
   assert.equal(toEditorContent({ type: 'table' }, extensions), '')
+})
+
+test('the editor holds only image sources the page shows', () => {
+  const { clean } = fullEditor
+  const image = (src: unknown) => ({ type: 'image', attrs: { src, alt: 'a' } })
+  for (const src of [
+    'https://example.com/a.png',
+    '/a.png',
+    'chart.png',
+    'data:image/png;base64,iVBORw0KGgo=',
+  ])
+    assert.deepEqual(clean(doc(image(src))), doc(image(src)), src)
+  for (const src of [
+    'cid:chart',
+    'javascript:alert(1)',
+    'data:image/svg+xml;base64,PHN2Zz4=',
+    'data:text/html,<b>x</b>',
+    'blob:https://example.com/1',
+    true,
+  ]) {
+    assert.deepEqual(
+      clean(doc(image(src))),
+      doc({ type: 'image', attrs: { alt: 'a' } }),
+      String(src)
+    )
+  }
+  // What the editor puts on the clipboard, and draws before its node views
+  // load, goes through the same rule: also for an image pasted into it.
+  for (const simple of [false, true]) {
+    const { nodes } = getSchema(editorExtensions(simple))
+    const drawn = (src: string) => {
+      const node = nodes.image.create({ src, alt: 'a' })
+      return JSON.stringify(nodes.image.spec.toDOM?.(node))
+    }
+    assert.ok(drawn('https://example.com/a.png').includes('example.com/a.png'))
+    assert.ok(!drawn('cid:chart').includes('cid:'))
+    assert.ok(!drawn('javascript:alert(1)').includes('javascript'))
+  }
+})
+
+test('a document nested past the limit loads whole, flattened', () => {
+  const { clean } = fullEditor
+  const texts = (node: JSONContent): string[] =>
+    node.type === 'text'
+      ? [node.text ?? '']
+      : (node.content ?? []).flatMap(texts)
+
+  // 150 quotes in each other, a line in each
+  let quotes: unknown = paragraph(text('bottom'))
+  for (let i = 0; i < 150; i++) quotes = quote(paragraph(text(`q${i}`)), quotes)
+  const loaded = clean(doc(paragraph(text('first')), quotes))
+  assertLoads(fullEditor, loaded)
+  assert.ok(loaded)
+  assert.deepEqual(texts(loaded), [
+    'first',
+    ...Array.from({ length: 150 }, (_, i) => `q${149 - i}`),
+    'bottom',
+  ])
+  assert.ok(depthOf(loaded) <= 100, String(depthOf(loaded)))
+  // The page shows every line of what the editor would now save. As it was
+  // stored, the page stopped at its own limit.
+  const html = render(loaded)
+  assert.ok(html.includes('first') && html.includes('bottom'))
+  assert.ok(html.includes('<p>q0</p>') && html.includes('<p>q149</p>'))
+  assert.ok(!render(doc(quotes)).includes('bottom'))
+  // loading it again changes nothing
+  assert.deepEqual(clean(loaded), loaded)
+
+  // 80 lists in each other: two levels each
+  let lists: unknown = paragraph(text('bottom'))
+  for (let i = 0; i < 80; i++)
+    lists = bullets(item(paragraph(text(`i${i}`)), lists))
+  const list = clean(doc(lists))
+  assertLoads(fullEditor, list)
+  assert.ok(list)
+  assert.deepEqual(texts(list), [
+    ...Array.from({ length: 80 }, (_, i) => `i${79 - i}`),
+    'bottom',
+  ])
+  assert.ok(depthOf(list) <= 100, String(depthOf(list)))
+  assert.ok(render(list).includes('bottom'))
+
+  // ordinary nesting is far below the limit and loads as it is
+  let shallow: unknown = paragraph(text('bottom'))
+  for (let i = 0; i < 40; i++) shallow = quote(shallow)
+  assert.deepEqual(clean(doc(shallow)), doc(shallow))
+
+  // Deeper than a call stack: read all the same, with nothing lost.
+  let abyss: unknown = paragraph(text('bottom'))
+  for (let i = 0; i < 100_000; i++)
+    abyss = { type: 'blockquote', content: [abyss] }
+  const surfaced = clean(doc(abyss, after))
+  assertLoads(fullEditor, surfaced)
+  assert.ok(surfaced)
+  assert.deepEqual(texts(surfaced), ['bottom', 'after'])
+  assert.ok(depthOf(surfaced) <= 100)
+})
+
+test('a very long document loads whole', () => {
+  const { clean } = fullEditor
+  // Nothing is cut for size: whatever were left out here, the next save
+  // would delete. Slots that are not nodes cost nothing.
+  const content: unknown[] = []
+  for (let i = 0; i < 60_000; i++)
+    content.push(i % 2 ? [5, 'x', null][i % 3] : paragraph(text(`line ${i}`)))
+  const loaded = clean({ type: 'doc', content })
+  assert.equal(loaded?.content?.length, 30_000)
+  assert.deepEqual(loaded?.content?.[29_999], paragraph(text('line 59998')))
+})
+
+test('any stored document loads into the editor, with all its text', () => {
+  // Documents made of everything the editor has and a few things it does not,
+  // put together without regard for the schema.
+  let seed = 20261121
+  const random = (below: number) => {
+    seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff
+    return seed % below
+  }
+  const pick = <T,>(values: readonly T[]) => values[random(values.length)]
+
+  for (const editor of editors) {
+    const { name, schema, clean } = editor
+    const nodeTypes = Object.keys(schema.nodes)
+    const leaves = new Set(
+      nodeTypes.filter((type) => schema.nodes[type].isLeaf && type !== 'text')
+    )
+    const typeNames = [...nodeTypes, ...nodeTypes, 'table', 'bold', undefined]
+    const markNames = [...Object.keys(schema.marks), 'glow']
+    let made = 0
+
+    const someMarks = () =>
+      random(3) === 0
+        ? Array.from({ length: 1 + random(3) }, () => ({
+            type: pick(markNames),
+            attrs: random(2) ? { href: 'https://example.com/' } : undefined,
+          }))
+        : undefined
+    const make = (depth: number): unknown => {
+      if (random(12) === 0) return pick([5, 'x', null, true, [], {}])
+      const type = pick(typeNames)
+      const node: Record<string, unknown> = {}
+      if (type !== undefined) node.type = type
+      if (type === 'text' || type === undefined || random(8) === 0)
+        node.text = random(10) === 0 ? '' : `t${made++}`
+      const marks = someMarks()
+      if (marks) node.marks = marks
+      if (random(3) === 0)
+        node.attrs = { src: 'https://example.com/a.png', level: 2, x: {} }
+      if (depth < 7 && random(4) !== 0)
+        node.content = Array.from({ length: random(4) }, () => make(depth + 1))
+      return node
+    }
+
+    // What the page and the editor both take a stored node to hold: its text
+    // and its leaves, in order.
+    const atomsOf = (stored: unknown): string[] => {
+      if (typeof stored !== 'object' || !stored || Array.isArray(stored))
+        return []
+      const node = stored as JSONContent
+      const type =
+        node.type ?? (typeof node.text === 'string' ? 'text' : undefined)
+      if (typeof type !== 'string' || !(type in schema.nodes)) return []
+      if (type === 'text') return node.text ? [node.text] : []
+      if (leaves.has(type)) return [`<${type}>`]
+      const held = Array.isArray(node.content)
+        ? node.content
+        : typeof node.text === 'string'
+        ? [{ type: 'text', text: node.text }]
+        : []
+      return held.flatMap(atomsOf)
+    }
+    const atomsIn = (node: JSONContent): string[] =>
+      node.type === 'text'
+        ? [node.text ?? '']
+        : leaves.has(node.type ?? '')
+        ? [`<${node.type}>`]
+        : (node.content ?? []).flatMap(atomsIn)
+
+    for (let i = 0; i < 400; i++) {
+      const stored = {
+        type: 'doc',
+        content: Array.from({ length: 1 + random(5) }, () => make(1)),
+      }
+      const label = `${name} #${i}: ${JSON.stringify(stored).slice(0, 400)}`
+      const loaded = clean(stored)
+      assertLoads(editor, loaded, label)
+      assert.ok(loaded, label)
+      assert.deepEqual(atomsIn(loaded), atomsOf(stored), label)
+      // what the editor would save loads as it is
+      assert.deepEqual(clean(loaded), loaded, label)
+      // and the page renders it without failing
+      render(loaded)
+    }
+  }
 })
 
 test('JSONEmpty reads any stored value without failing', () => {

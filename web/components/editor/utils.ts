@@ -6,8 +6,9 @@ import {
   getExtensionField,
   AnyExtension,
   GlobalAttributes,
+  getSchema,
 } from '@tiptap/react'
-import { compact, isEmpty, isPlainObject, omitBy } from 'lodash'
+import { isEmpty, isPlainObject, omitBy } from 'lodash'
 import { createElement, Fragment, ReactNode } from 'react'
 
 export function insertContent(editor: Editor | null, ...contents: Content[]) {
@@ -82,7 +83,8 @@ export const pickStoredAttrs = (
 }
 
 // ---------------------------------------------------------------------------
-// URLs in stored documents. One reading of each, the same one the browser has.
+// URLs in stored documents. A link is used exactly as stored or not at all:
+// nothing here turns one URL into another.
 
 // Browsers drop a tab or newline anywhere in a URL, and spaces and control
 // characters around it, before they read it. This is the URL they read. For
@@ -96,21 +98,24 @@ const tidyUrl = (url: string) => {
   return joined.slice(start, end)
 }
 
-/** An absolute http(s) URL to use, or undefined for anything else. */
-export const toHttpUrl = (value: unknown): string | undefined => {
-  if (typeof value !== 'string') return undefined
+const parsesAsUrl = (value: string) => {
   try {
-    const url = new URL(value)
-    if (url.protocol !== 'https:' && url.protocol !== 'http:') return undefined
-    // As stored when it plainly is an http(s) URL, so existing links render
-    // unchanged. Otherwise as the browser would read it.
-    return tidyUrl(value) === value && /^https?:\/\//i.test(value)
-      ? value
-      : url.href
+    return Boolean(new URL(value))
   } catch {
-    return undefined
+    return false
   }
 }
+
+/**
+ * An absolute http(s) URL, as stored, or undefined for anything else.
+ * It has to say what it is: `http://` or `https://` at its very start. Where
+ * `https:example.com`, `//example.com` or ` https://…` lead depends on the
+ * page they are read from, so they are not links.
+ */
+export const toHttpUrl = (value: unknown): string | undefined =>
+  typeof value === 'string' && /^https?:\/\//i.test(value) && parsesAsUrl(value)
+    ? value
+    : undefined
 
 /**
  * True for a path on this site (`/alice/some-market`). False for `//host` and
@@ -123,12 +128,16 @@ export const isSitePath = (value: unknown): value is string =>
 const isAnchor = (value: unknown): value is string =>
   typeof value === 'string' && /^#[^\t\n\r]*$/.test(value)
 
+/** An http(s) URL or a path on this site, as stored. Undefined otherwise. */
+export const toPageUrl = (value: unknown): string | undefined =>
+  isSitePath(value) ? value : toHttpUrl(value)
+
 /**
  * Where a stored link may point: an http(s) URL, a path on this site or an
  * anchor on the page. Returns the href to use, or undefined for anything else.
  */
 export const toLinkHref = (value: unknown): string | undefined =>
-  isSitePath(value) || isAnchor(value) ? value : toHttpUrl(value)
+  isAnchor(value) ? value : toPageUrl(value)
 
 const isBitmapDataUrl = (value: unknown): value is string =>
   typeof value === 'string' &&
@@ -142,7 +151,7 @@ const isBitmapDataUrl = (value: unknown): value is string =>
  *
  * Only for images drawn with loading="lazy". React keeps a server-side table
  * of the other images keyed by src, and a src of `hasOwnProperty` breaks it:
- * those take toHttpUrl.
+ * those take toPageUrl.
  */
 export const toImageSrc = (value: unknown): string | undefined => {
   // an attribute pasted as "123" is stored as the number
@@ -197,13 +206,18 @@ const MEDIA_FEATURES = [
 ]
 const OPEN_ALLOWLIST = ['*', "'src'", "'self'"]
 const NOBODY = "'none'"
+const NO_MEDIA = MEDIA_FEATURES.map((feature) => `${feature} ${NOBODY}`).join(
+  '; '
+)
 
 // The `allow` to render for a stored one. A media feature keeps what the
 // document gave it. A grant of anything else is left out. A restriction is
 // always kept, or made tighter when its list of origins can't be read:
-// dropping one would hand the frame more than the document did.
+// dropping one would hand the frame more than the document did. A value too
+// long to read may hold a restriction, so it grants nothing.
 const toEmbedPermissions: AttrRule = (value) => {
-  if (typeof value !== 'string' || value.length > 2000) return undefined
+  if (typeof value !== 'string') return undefined
+  if (value.length > 2000) return NO_MEDIA
   const directives = new Map<string, string>()
   for (const directive of value.split(';')) {
     const [feature, ...allowlist] = directive.trim().toLowerCase().split(/\s+/)
@@ -242,6 +256,9 @@ const ATTR_RULES = new Map<string, Record<string, AttrRule>>([
     },
   ],
   ['iframe', { width: toDimension, allow: toEmbedPermissions }],
+  // the page and the editor (its DOM, and what it copies out) hold the same
+  // image sources
+  ['image', { src: toImageSrc }],
 ])
 
 const applyAttrRules = (type: string, attrs: StoredAttrs): StoredAttrs => {
@@ -456,13 +473,9 @@ export const generateReact = (doc: JSONContent, extensions: Extensions) => {
   ) => {
     const children: ReactNode[] = []
     for (let i = 0; i < content.length && nodesLeft > 0; i++) {
-      children.push(
-        createElement(
-          Fragment,
-          { key: i },
-          renderNode(content[i], depth + 1, context)
-        )
-      )
+      const child = renderNode(content[i], depth + 1, context)
+      if (child !== null)
+        children.push(createElement(Fragment, { key: i }, child))
     }
     return children
   }
@@ -472,8 +485,9 @@ export const generateReact = (doc: JSONContent, extensions: Extensions) => {
     depth: number,
     context: RenderContext
   ): ReactNode => {
-    if (!isPlainObject(content) || depth > MAX_RENDER_DEPTH) return null
+    // Every slot that is looked at counts, whatever it holds.
     if (nodesLeft-- <= 0) return null
+    if (!isPlainObject(content) || depth > MAX_RENDER_DEPTH) return null
     const node = content as JSONContent
     const text = typeof node.text === 'string' ? node.text : undefined
     if (!node.type) {
@@ -498,6 +512,8 @@ export const generateReact = (doc: JSONContent, extensions: Extensions) => {
       return context.phrasingOnly && !phrasing ? null : renderReact(attrs)
     }
 
+    // A type that draws nothing of its own is what it holds. That is the
+    // document, also one stored inside another: its paragraphs render in place.
     const renderHTML = getField(extension, 'renderHTML')
     const dom: ProsemirrorDOM =
       renderHTML?.({ node: { attrs }, HTMLAttributes: attrs }) ?? 0
@@ -520,58 +536,276 @@ export const generateReact = (doc: JSONContent, extensions: Extensions) => {
   return renderNode(doc, 0, { phrasingOnly: false })
 }
 
+// ---------------------------------------------------------------------------
+// Loading a stored document into an editor.
+
+type Schema = Editor['schema']
+type NodeType = Schema['nodes'][string]
+type ContentMatch = NodeType['contentMatch']
+type StoredMarkSet = ReturnType<
+  ReturnType<Schema['marks'][string]['create']>['addToSet']
+>
+
+// How deep a stored quote or list may sit and still open in the editor: far
+// deeper than anything the editor writes. One that sits deeper is not opened,
+// and what it holds stays, one level up. A paragraph gets a little further.
+// The room left under MAX_RENDER_DEPTH is for the wrapper, the paragraph and
+// the text that may still follow, so the page shows all of what is saved.
+const MAX_EDITOR_NESTING = MAX_RENDER_DEPTH - 10
+const MAX_EDITOR_TEXTBLOCK_NESTING = MAX_RENDER_DEPTH - 5
+
+/** The children of a stored node, and how far they have been read. */
+type Reading = { nodes: unknown[]; next: number }
+/** A node being built. It is open until what it holds has been read. */
+type Building = {
+  type: NodeType
+  node: JSONContent
+  content: JSONContent[]
+  /** What the schema allows next inside it. */
+  match: ContentMatch
+  /** The children that were being read when it was opened. */
+  opener: Reading
+}
+
 /**
- * A copy of a stored document that an editor with these extensions can load:
- * known node and mark types, declared attributes, plain values, nothing empty
- * or nested past the limit. The editor's own schema keeps declared attributes
- * as they come, so a value with spaces or a nested object would otherwise
- * reach the editor's DOM.
+ * A copy of a stored document that an editor with these extensions can load
+ * and save again without losing anything it can show.
+ *
+ * What a node is: known node and mark types, declared attributes, plain
+ * values. The editor's own schema keeps declared attributes as they come, so
+ * a value with spaces or a nested object would otherwise reach its DOM.
+ *
+ * Where a node is: only where the schema allows it. The editor does not check
+ * that when it loads JSON, and a node in the wrong place fails it: a document
+ * inside a document cannot be drawn at all, and nothing can be typed into a
+ * paragraph inside a paragraph. So a node that does not fit is moved, never
+ * dropped: wrapped (text in a paragraph, a list item in a list), or put after
+ * the node it was in. A document below the root, and a quote or list nested
+ * past the limit, give what they hold to the node around them.
+ *
+ * It walks the document with its own stack, so a document nested ten
+ * thousand deep is read like any other. Nothing is cut for size or depth:
+ * whatever this leaves out would be deleted by the next save.
  */
 export const cleanStoredDoc = (
   doc: unknown,
-  extensions: Extensions
+  extensions: Extensions,
+  schema: Schema = getSchema(extensions)
 ): JSONContent | undefined => {
   const rules = getContentRules(extensions)
-  let nodesLeft = MAX_RENDER_NODES
+  const nothing = schema.topNodeType.create().content
 
-  const cleanNode = (
-    content: unknown,
-    depth: number
-  ): JSONContent | undefined => {
-    if (!isPlainObject(content) || depth > MAX_RENDER_DEPTH) return undefined
-    if (nodesLeft-- <= 0) return undefined
-    const node = content as JSONContent
-    const extension = rules.getExtension(node.type, 'node')
-    if (!extension) return undefined
-
-    const marks = rules
-      .getMarks(node.marks)
-      .map((mark) =>
-        isEmpty(mark.attrs)
-          ? { type: mark.extension.name }
-          : { type: mark.extension.name, attrs: mark.attrs }
-      )
-    if (extension.name === 'text') {
-      // ProseMirror refuses an empty text node.
-      if (typeof node.text !== 'string' || !node.text) return undefined
-      return marks.length
-        ? { type: 'text', text: node.text, marks }
-        : { type: 'text', text: node.text }
-    }
-
-    const cleaned: JSONContent = { type: extension.name }
-    const attrs = rules.getAttrs(extension, node.attrs)
-    if (!isEmpty(attrs)) cleaned.attrs = attrs
-    if (!rules.getShape(extension).leaf && Array.isArray(node.content)) {
-      cleaned.content = compact(
-        node.content.map((child) => cleanNode(child, depth + 1))
-      )
-    }
-    if (marks.length) cleaned.marks = marks
-    return cleaned
+  const typeOf = (node: JSONContent) => {
+    // A node with text and no type is text, as it is on the page.
+    const name =
+      node.type ?? (typeof node.text === 'string' ? 'text' : undefined)
+    const extension = rules.getExtension(name, 'node')
+    const type = extension ? schema.nodes[extension.name] : undefined
+    return extension && type ? { extension, type } : undefined
   }
 
-  return cleanNode(doc, 0)
+  // The marks a node keeps where it ends up: known ones, one of each type,
+  // only those its parent allows, and never two that rule each other out.
+  const withMarks = (node: JSONContent, marks: unknown, parent?: NodeType) => {
+    const stored = rules.getMarks(marks)
+    if (!stored.length) return node
+    const attrsOf = new Map(
+      stored.map((mark): [string, StoredAttrs] => [
+        mark.extension.name,
+        mark.attrs,
+      ])
+    )
+    let kept: StoredMarkSet = []
+    for (const { extension, attrs } of stored) {
+      const type = schema.marks[extension.name]
+      if (!type || (parent && !parent.allowsMarkType(type))) continue
+      kept = type.create(attrs).addToSet(kept)
+    }
+    if (!kept.length) return node
+    return {
+      ...node,
+      marks: kept.map((mark) => {
+        const attrs = attrsOf.get(mark.type.name)
+        return isEmpty(attrs)
+          ? { type: mark.type.name }
+          : { type: mark.type.name, attrs }
+      }),
+    }
+  }
+
+  const toNode = (extension: AnyExtension, node: JSONContent): JSONContent => {
+    const attrs = rules.getAttrs(extension, node.attrs)
+    return isEmpty(attrs)
+      ? { type: extension.name }
+      : { type: extension.name, attrs }
+  }
+
+  // What a stored node holds. One that carries text instead shows that text
+  // on the page, so it is kept here too.
+  const childrenOf = (node: JSONContent): unknown[] =>
+    Array.isArray(node.content)
+      ? node.content
+      : typeof node.text === 'string'
+      ? [{ type: 'text', text: node.text }]
+      : []
+
+  const root = isPlainObject(doc) ? (doc as JSONContent) : undefined
+  const rootKind = root && typeOf(root)
+  if (!root || !rootKind) return undefined
+  if (rootKind.type.isText) {
+    // ProseMirror refuses an empty text node.
+    return typeof root.text === 'string' && root.text
+      ? withMarks({ type: 'text', text: root.text }, root.marks)
+      : undefined
+  }
+  const rootNode = withMarks(toNode(rootKind.extension, root), root.marks)
+  if (rootKind.type.isLeaf) return rootNode
+
+  let cleaned: JSONContent | undefined
+  const open: Building[] = []
+  const reading: Reading[] = []
+
+  // A node that needs something it does not have, and holds nothing: a list
+  // with no items, an empty quote. There is nothing in it to keep.
+  const isHollow = (building: Building) =>
+    !building.match.validEnd && !building.content.length
+
+  // Closes the innermost open node and puts it in the one around it.
+  const finish = () => {
+    const done = open.pop()
+    if (!done) return
+    const parent = open[open.length - 1]
+    if (parent && isHollow(done)) return
+    if (!done.match.validEnd) {
+      // The least the schema asks for: an empty paragraph, usually.
+      done.match
+        .fillBefore(nothing, true)
+        ?.forEach((node) => done.content.push(node.toJSON()))
+    }
+    if (done.content.length) done.node.content = done.content
+    if (!parent) {
+      cleaned = done.node
+      return
+    }
+    parent.content.push(done.node)
+    parent.match = parent.match.matchType(done.type) ?? parent.match
+  }
+
+  // Makes the innermost open node one that takes a child of this type. Of the
+  // open nodes, it goes into the one that needs the least wrapping around it
+  // (text in a paragraph, a list item in a list), the innermost when two need
+  // the same. The nodes inside that one are closed. This is how ProseMirror
+  // places a node when it parses HTML. False when nothing open can take it.
+  const place = (type: NodeType, opener: Reading) => {
+    let target = -1
+    let fewest = Infinity
+    // Whether the open node above the one looked at stays when it is closed.
+    let childStays = false
+    for (let depth = open.length - 1; depth >= 0; depth--) {
+      const building = open[depth]
+      const child = open[depth + 1]
+      const match =
+        child && childStays
+          ? building.match.matchType(child.type)
+          : building.match
+      const wrappers = match?.findWrapping(type)
+      if (wrappers && wrappers.length < fewest) {
+        target = depth
+        fewest = wrappers.length
+        if (!fewest) break
+      }
+      childStays = childStays || !isHollow(building)
+    }
+    if (target < 0) return false
+    while (open.length > target + 1) finish()
+
+    const wrappers = open[target].match.findWrapping(type)
+    if (!wrappers) return false
+    for (const wrapper of wrappers) {
+      open.push({
+        type: wrapper,
+        node: { type: wrapper.name },
+        content: [],
+        match: wrapper.contentMatch,
+        opener,
+      })
+    }
+    return true
+  }
+
+  const add = (
+    type: NodeType,
+    node: JSONContent,
+    marks: unknown,
+    opener: Reading
+  ) => {
+    if (!place(type, opener)) return
+    const top = open[open.length - 1]
+    top.content.push(withMarks(node, marks, top.type))
+    top.match = top.match.matchType(type) ?? top.match
+  }
+
+  const rootReading: Reading = { nodes: childrenOf(root), next: 0 }
+  open.push({
+    type: rootKind.type,
+    node: rootNode,
+    content: [],
+    match: rootKind.type.contentMatch,
+    opener: rootReading,
+  })
+  reading.push(rootReading)
+
+  while (reading.length) {
+    const current = reading[reading.length - 1]
+    if (current.next >= current.nodes.length) {
+      // These children are read: close what was opened for them.
+      reading.pop()
+      const from = open.findIndex((building) => building.opener === current)
+      while (from >= 0 && open.length > from) finish()
+      continue
+    }
+    const stored = current.nodes[current.next++]
+    if (!isPlainObject(stored)) continue
+    const node = stored as JSONContent
+    const kind = typeOf(node)
+    // A type the editor does not have can't be loaded, with all it holds.
+    if (!kind) continue
+    const { type, extension } = kind
+
+    if (type.isText) {
+      if (typeof node.text === 'string' && node.text)
+        add(type, { type: 'text', text: node.text }, node.marks, current)
+      continue
+    }
+    if (type.isLeaf) {
+      add(type, toNode(extension, node), node.marks, current)
+      continue
+    }
+
+    const inside: Reading = { nodes: childrenOf(node), next: 0 }
+    const limit = type.inlineContent
+      ? MAX_EDITOR_TEXTBLOCK_NESTING
+      : MAX_EDITOR_NESTING
+    // Not opened: a document that is not the root, a node past the limit and
+    // one that fits nowhere. What it holds is read all the same, and goes
+    // where the node would have.
+    if (
+      type !== schema.topNodeType &&
+      open.length < limit &&
+      place(type, current)
+    ) {
+      const parent = open[open.length - 1]
+      open.push({
+        type,
+        node: withMarks(toNode(extension, node), node.marks, parent.type),
+        content: [],
+        match: type.contentMatch,
+        opener: inside,
+      })
+    }
+    reading.push(inside)
+  }
+  return cleaned
 }
 
 /**
@@ -580,17 +814,27 @@ export const cleanStoredDoc = (
  */
 export const toEditorContent = (
   content: Content,
-  extensions: Extensions
+  extensions: Extensions,
+  schema?: Schema
 ): Content => {
   if (typeof content === 'string' || content === null || content === undefined)
     return content
-  if (Array.isArray(content))
-    return compact(content.map((node) => cleanStoredDoc(node, extensions)))
-  return cleanStoredDoc(content, extensions) ?? ''
+  const known = schema ?? getSchema(extensions)
+  if (!Array.isArray(content))
+    return cleanStoredDoc(content, extensions, known) ?? ''
+  // A list of nodes goes inside a document, so a document in the list gives
+  // what it holds.
+  return content.flatMap((node) => {
+    const cleaned = cleanStoredDoc(node, extensions, known)
+    if (!cleaned) return []
+    return cleaned.type === known.topNodeType.name
+      ? cleaned.content ?? []
+      : [cleaned]
+  })
 }
 
 /** Replace what an editor holds with a stored document, cleaned as above. */
 export const setStoredContent = (editor: Editor, content: Content) =>
   editor.commands.setContent(
-    toEditorContent(content, editor.extensionManager.extensions)
+    toEditorContent(content, editor.extensionManager.extensions, editor.schema)
   )

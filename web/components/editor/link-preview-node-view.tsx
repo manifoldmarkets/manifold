@@ -11,7 +11,7 @@ import {
   replaceUrlWithTitleLink,
 } from 'web/components/editor/insert-manifold-mention'
 import { isFaviconAllowed } from 'common/favicon-allowlist'
-import { toHttpUrl } from 'web/components/editor/utils'
+import { toPageUrl } from 'web/components/editor/utils'
 
 // Title-replacement is only safe when we recognise the destination host —
 // otherwise an attacker could host a page with a misleading `<title>` and the
@@ -33,9 +33,9 @@ export const LinkPreviewNodeView = (props: LinkPreviewProps) => {
     deleteNode()
     linkPreviewDismissed[inputKey + url] = true
   }
-  // url and image are stored content. A card links to an http(s) page or is
-  // not shown, and shows an http(s) image or none.
-  const href = toHttpUrl(url)
+  // url and image are stored content. A card links to an http(s) page or a
+  // page on this site, or it is not shown. Its image is one of those, or none.
+  const href = toPageUrl(url)
   if (!href) return null
   return (
     <div className="border-ink-300 not-prose relative w-full max-w-[25rem] overflow-hidden rounded-lg border">
@@ -57,7 +57,7 @@ export const LinkPreviewNodeView = (props: LinkPreviewProps) => {
       >
         <img
           className="m-0 h-[200px] w-full object-cover"
-          src={toHttpUrl(image)}
+          src={toPageUrl(image)}
           alt=""
           height={200}
         />
