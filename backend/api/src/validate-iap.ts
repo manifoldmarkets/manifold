@@ -12,6 +12,24 @@ import { MANI_IOS_PRICES, OLD_IOS_PRICES } from 'common/economy'
 const IAP_TYPES_PROCESSED = 'apple'
 
 export const validateiap: APIHandler<'validateIap'> = async (props, auth) => {
+  // In-app purchases are retired in production. The website has not offered
+  // them since May 2025 and the store app dropped its purchase code that July,
+  // so nothing of ours can start one there. Refuse before any validation or
+  // write, and leave a line in the log so any use of the endpoint is visible.
+  // Outside production the endpoint still serves the Sweeple (mani/) app.
+  if (isProd()) {
+    log.warn(
+      'validateIap refused: in-app purchases are retired in production',
+      {
+        userId: auth.uid,
+      }
+    )
+    throw new APIError(
+      403,
+      'In-app purchases are no longer supported, so no mana was added. If Apple charged you, ask Apple for a refund.'
+    )
+  }
+
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const iap = require('@flat/in-app-purchase')
   const { receipt } = props
