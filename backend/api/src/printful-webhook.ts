@@ -3,6 +3,7 @@ import { createSupabaseDirectClient } from 'shared/supabase/init'
 import { runTxnOutsideBetQueue, type TxnData } from 'shared/txn/run-txn'
 import { runTransactionWithRetries } from 'shared/transact-with-retries'
 import { betsQueue } from 'shared/helpers/fn-queue'
+import { secretsMatch } from 'shared/helpers/secrets-match'
 import { getShopItem } from 'common/shop/items'
 import { Notification } from 'common/notification'
 import { insertNotificationToSupabase } from 'shared/supabase/notifications'
@@ -62,10 +63,13 @@ const REFUND_EVENTS = new Set(['order_failed', 'order_canceled'])
 const MANUAL_REVIEW_EVENTS = new Set(['package_returned'])
 
 export const printfulWebhook = async (req: Request, res: Response) => {
-  // Verify the webhook secret token (configured in Printful dashboard as a query param)
-  const token = req.query.token
+  // Verify the webhook secret token (configured in Printful dashboard as a query param).
+  // The v1 webhook API used here sends no signature header, so the URL is the
+  // only place a secret can go; the request logger strips it
+  // (shared/monitoring/redact). Printful's v2 webhooks sign each delivery
+  // (x-pf-webhook-signature, HMAC-SHA256), with different event payloads.
   const expectedToken = process.env.PRINTFUL_WEBHOOK_SECRET
-  if (!expectedToken || token !== expectedToken) {
+  if (!secretsMatch(req.query.token, expectedToken)) {
     console.warn('Printful webhook: invalid or missing token')
     res.status(401).send('Unauthorized')
     return

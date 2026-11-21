@@ -2,6 +2,7 @@ import { format } from 'node:util'
 import { isError, pick, omit } from 'lodash'
 import { dim, red, yellow } from 'colors/safe'
 import { getMonitoringContext } from './context'
+import { isSensitiveHeaderName, REDACTED } from './redact'
 
 // mapping JS log levels (e.g. functions on console object) to GCP log levels
 const JS_TO_GCP_LEVELS = {
@@ -37,8 +38,12 @@ function toString(obj: unknown) {
   }
 }
 
-function replacer(_key: string, value: unknown) {
-  if (typeof value === 'bigint') {
+function replacer(key: string, value: unknown) {
+  if (value != null && isSensitiveHeaderName(key)) {
+    // A logged headers object (ours, or one attached to an HTTP client's
+    // error) must not put the credential it carries into the logs.
+    return REDACTED
+  } else if (typeof value === 'bigint') {
     return value.toString()
   } else if (isError(value)) {
     return {

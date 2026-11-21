@@ -1,3 +1,4 @@
+import { createHash, timingSafeEqual } from 'crypto'
 import type { NextApiRequest, NextApiResponse } from 'next'
 import { validate } from 'web/lib/api/validator'
 import { ValidationError } from 'web/lib/api/validator-types'
@@ -6,11 +7,25 @@ import { z } from 'zod'
 const queryParams = z
   .object({
     // This secret is stored in both Firebase and Vercel's environment variables, as API_SECRET.
-    apiSecret: z.string(),
+    // Callers now send it in the x-api-secret header, which stays out of
+    // request logs. The query form is still accepted for API servers that
+    // have not been redeployed; remove it once they all have.
+    apiSecret: z.string().optional(),
     // Path after domain: e.g. "/JamesGrugett/will-pete-buttigieg-ever-be-us-pres"
     pathToRevalidate: z.string(),
   })
   .strict()
+
+// Sent by revalidateStaticProps in backend/shared/src/utils.ts.
+const SECRET_HEADER = 'x-api-secret'
+
+const digest = (value: string) => createHash('sha256').update(value).digest()
+
+// Constant-time, and false when either side is missing.
+const secretsMatch = (provided: string | undefined, expected?: string) =>
+  !!provided &&
+  !!expected &&
+  timingSafeEqual(digest(provided), digest(expected))
 
 export default async function handler(
   req: NextApiRequest,
@@ -33,9 +48,12 @@ export default async function handler(
     })
   }
 
-  const { apiSecret, pathToRevalidate } = params
+  const { pathToRevalidate } = params
+  const headerSecret = req.headers[SECRET_HEADER]
+  const apiSecret =
+    typeof headerSecret === 'string' ? headerSecret : params.apiSecret
 
-  if (apiSecret !== process.env.API_SECRET) {
+  if (!secretsMatch(apiSecret, process.env.API_SECRET)) {
     return res.status(401).json({ message: 'Invalid api secret' })
   }
 

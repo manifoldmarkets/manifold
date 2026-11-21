@@ -28,6 +28,14 @@ export const getSolanaRpcUrls = (): string[] => {
     : [...configured, PUBLIC_SOLANA_RPC_URL]
 }
 
+const hostForLog = (url: string) => {
+  try {
+    return new URL(url).host
+  } catch {
+    return '<invalid url>'
+  }
+}
+
 export type SolanaAccount = {
   /** Program that owns the account, base58. */
   owner: string
@@ -58,8 +66,10 @@ export const getMultipleAccounts = async (
       return await requestMultipleAccounts(url, addresses, timeoutMs)
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)
-      failures.push(`${url}: ${message}`)
-      log(`[solana-rpc] ${url} failed — ${message}`)
+      // Host only: a keyed provider URL carries its key in the path or query.
+      const endpoint = hostForLog(url)
+      failures.push(`${endpoint}: ${message}`)
+      log(`[solana-rpc] ${endpoint} failed — ${message}`)
     }
   }
   throw new Error(
