@@ -2,7 +2,7 @@ import { APIError, type APIHandler } from './helpers/endpoint'
 import { Bet, getNewBetId } from 'common/bet'
 import { computeRebalance } from 'common/rebalance'
 import { ContractMetric } from 'common/contract-metric'
-import { MarketContract, isMultiCpmm } from 'common/contract'
+import { Contract, MarketContract, isMultiCpmm } from 'common/contract'
 import { noFees } from 'common/fees'
 import { MS_PER_DAY } from 'common/loans'
 import { EPSILON } from 'common/util/math'
@@ -34,8 +34,8 @@ import {
 } from 'shared/websockets/helpers'
 import { convertAnswer, convertContract } from 'common/supabase/contracts'
 import { convertUser } from 'common/supabase/users'
-import { UserBan } from 'common/user'
 import { assertTradingEnabled, assertUserCanTrade } from './helpers/bets'
+import { getActiveUserBans } from './helpers/rate-limit'
 
 export const rebalancePosition: APIHandler<
   'market/:contractId/rebalance'
@@ -46,7 +46,7 @@ export const rebalancePosition: APIHandler<
 
   const contract = await getContract(pg, contractId)
   if (!contract) throw new APIError(404, 'Contract not found.')
-  if (!isMultiCpmm(contract) || !contract.shouldAnswersSumToOne) {
+  if (!isSumToOneMultiCpmm(contract)) {
     throw new APIError(
       400,
       'Rebalance is only supported on sum-to-one multi-choice markets.'
@@ -67,15 +67,18 @@ export const rebalancePosition: APIHandler<
   return result
 }
 
+// The markets a rebalance is for. The one test of it, made before the queue
+// and again on the row read under the lock: that row is stored JSON, so both
+// the mechanism and the flag (true itself, not anything truthy) are checked.
+const isSumToOneMultiCpmm = (contract: Contract) =>
+  isMultiCpmm(contract) && contract.shouldAnswersSumToOne === true
+
 // What must hold of the market, checked on the row read under the lock on
 // every attempt: the checks before the queue saw an earlier row. Not that the
 // market is open. A rebalance trades with nobody, so it is allowed on a closed
 // market until that resolves.
 const assertRebalanceable = (contract: MarketContract) => {
-  if (
-    !('shouldAnswersSumToOne' in contract) ||
-    !contract.shouldAnswersSumToOne
-  ) {
+  if (!isSumToOneMultiCpmm(contract)) {
     throw new APIError(
       400,
       'Rebalance is only supported on sum-to-one multi-choice markets.'
@@ -112,16 +115,15 @@ const rebalanceInTransaction = async (
       assertRebalanceable(locked)
       contract = locked
 
-      const [metricRows, answerRows, userRows, banRows, statusRows] =
-        await tx.multi(
-          `select data, margin_loan, loan from user_contract_metrics
+      const [metricRows, answerRows, userRows, statusRows] = await tx.multi(
+        `select data, margin_loan, loan from user_contract_metrics
          where contract_id = $1 and user_id = $2;
        select * from answers where contract_id = $1 order by index;
        select * from users where id = $2;
-       select * from user_bans where user_id = $2 and ended_at is null and (end_time is null or end_time > now());
        select status from system_trading_status where token = $3;`,
-          [contractId, userId, contract.token]
-        )
+        [contractId, userId, contract.token]
+      )
+      const userBans = await getActiveUserBans(userId, tx)
       const contractMetrics: ContractMetric[] = metricRows.map(
         (r: {
           data: ContractMetric
@@ -147,7 +149,7 @@ const rebalanceInTransaction = async (
       assertTradingEnabled(statusRows[0], contract.token)
       assertUserCanTrade({
         user: convertUser(userRows[0]),
-        userBans: banRows as UserBan[],
+        userBans,
         contract,
         // Only stock markets treat API trades differently, and they have no
         // answers to rebalance.
@@ -156,8 +158,10 @@ const rebalanceInTransaction = async (
       })
       // A linked market resolves as a whole, but the resolver will take one
       // answer when a caller hands it one. Such an answer's shares are paid
-      // out, and must not be converted or redeemed again.
-      if (answers.some((a) => a.resolution)) {
+      // out, and must not be converted or redeemed again. Either mark of a
+      // settled answer refuses: the resolver writes the time without a
+      // resolution on some paths, and reads either as resolved.
+      if (answers.some((a) => a.resolution || a.resolutionTime)) {
         throw new APIError(403, 'An answer of this market is resolved.')
       }
       const preBalance =

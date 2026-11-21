@@ -671,12 +671,13 @@ export const getUniqueBettorBonusQuery = (
 
 // Whether trading in a market's token is switched on (system_trading_status).
 // Shared by every path that moves a trader's position, so a path that reads
-// the row itself (rebalance) refuses with the same check as the rest.
+// the row itself (rebalance) refuses with the same check as the rest. A token
+// with no row is not switched on.
 export const assertTradingEnabled = (
-  systemStatus: { status: boolean },
+  systemStatus: { status: boolean } | undefined,
   token: string
 ) => {
-  if (!systemStatus.status) {
+  if (!systemStatus?.status) {
     throw new APIError(403, `Trading with ${token} is currently disabled.`)
   }
 }
