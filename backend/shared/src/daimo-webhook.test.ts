@@ -40,8 +40,14 @@ import { runTxnInBetQueue } from 'shared/txn/run-txn'
 import { getPrivateUser, getUser, log } from 'shared/utils'
 
 const SECRET = 'test-webhook-secret'
+const REFUSED =
+  'Daimo session.succeeded refused while crypto purchases are switched off. No credit is recorded for this session: needs review'
 
-const event = (type: string, overrides: Record<string, unknown> = {}) => ({
+const event = (
+  type: string,
+  overrides: Record<string, unknown> = {},
+  metadata: Record<string, string> = { userId: 'buyer' }
+) => ({
   id: 'evt_1',
   type,
   createdAt: Date.now(),
@@ -60,7 +66,7 @@ const event = (type: string, overrides: Record<string, unknown> = {}) => ({
       },
       display: { title: 'Buy mana with crypto', verb: 'Deposit' },
       paymentMethod: null,
-      metadata: { userId: 'buyer' },
+      metadata,
       createdAt: Date.now(),
       expiresAt: Date.now() + 3_600_000,
     },
@@ -77,9 +83,10 @@ const sign = (body: string, secret = SECRET) => {
   return `t=${t},v1=${v1}`
 }
 
+// Delivers one event. The body that is signed is the body that is sent.
 const deliver = async (
   daimoEvent: Record<string, unknown>,
-  signature?: string
+  secret = SECRET
 ) => {
   const body = JSON.stringify(daimoEvent)
   const res = {
@@ -97,15 +104,18 @@ const deliver = async (
   await daimowebhook(
     {
       body: Buffer.from(body),
-      headers: { 'daimo-signature': signature ?? sign(body) },
+      headers: { 'daimo-signature': sign(body, secret) },
     } as never,
     res as never
   )
   return res.statusCode
 }
 
-// Postgres: the credit transaction. The first read is the count of earlier
-// crypto purchases, the second the insert of this one.
+// Postgres. `creditLookup` is the read of crypto_payment_intents for a
+// session: a row when the session has been credited.
+const creditLookup = jest.fn()
+// The credit transaction. Its first read is the count of earlier crypto
+// purchases, its second the insert of this one.
 const transaction = jest.fn(
   async (callback: (tx: unknown) => Promise<unknown>) =>
     callback({
@@ -123,13 +133,19 @@ const payouts = () =>
   }))
 const errorsLogged = () =>
   jest.mocked(log.error).mock.calls.map((call) => String(call[0]))
+const expectNothingPaid = () => {
+  expect(transaction).not.toHaveBeenCalled()
+  expect(runTxnInBetQueue).not.toHaveBeenCalled()
+  expect(recordManaPurchase).not.toHaveBeenCalled()
+}
 
 beforeEach(() => {
   jest.clearAllMocks()
   process.env.DAIMO_WEBHOOK_SECRET = SECRET
+  creditLookup.mockResolvedValue(null)
   jest
     .mocked(createSupabaseDirectClient)
-    .mockReturnValue({ tx: transaction } as never)
+    .mockReturnValue({ tx: transaction, oneOrNone: creditLookup } as never)
   jest
     .mocked(getUser)
     .mockImplementation(async (id: string) => ({ id } as never))
@@ -148,22 +164,21 @@ describe('while crypto purchases are switched off', () => {
   it('credits nothing for a correctly signed payment', async () => {
     expect(await deliver(event('session.succeeded'))).toBe(503)
 
-    expect(createSupabaseDirectClient).not.toHaveBeenCalled()
-    expect(transaction).not.toHaveBeenCalled()
-    expect(runTxnInBetQueue).not.toHaveBeenCalled()
-    expect(recordManaPurchase).not.toHaveBeenCalled()
+    expectNothingPaid()
   })
 
-  it('reports the payment so that it can be looked at', async () => {
+  it('reports a payment that has no credit, with what is needed to credit it by hand', async () => {
     await deliver(event('session.succeeded'))
 
+    expect(creditLookup).toHaveBeenCalledWith(expect.any(String), ['session-1'])
     expect(jest.mocked(log.error).mock.calls).toEqual([
       [
-        'Daimo session.succeeded while crypto purchases are switched off. Not credited: needs review',
+        REFUSED,
         {
           eventId: 'evt_1',
           sessionId: 'session-1',
           userId: 'buyer',
+          offerId: undefined,
           receivedUnits: '25.00',
           txHash: '0xabc',
         },
@@ -171,14 +186,51 @@ describe('while crypto purchases are switched off', () => {
     ])
   })
 
-  it('still refuses a bad signature first, without reporting it', async () => {
-    const body = JSON.stringify(event('session.succeeded'))
-    expect(
-      await deliver(event('session.succeeded'), sign(body, 'wrong-secret'))
-    ).toBe(401)
+  it('reports the offer a payment was for', async () => {
+    // 35 USDC bought the 5,000 mana offer pack, not 3,500 at the standard
+    // rate. Only the offer id tells the two apart.
+    await deliver(
+      event('session.succeeded', {}, { userId: 'buyer', offerId: 'offer-1' })
+    )
+
+    expect(jest.mocked(log.error).mock.calls[0][1]).toMatchObject({
+      userId: 'buyer',
+      offerId: 'offer-1',
+    })
+  })
+
+  it('acknowledges a payment that was already credited, and raises no alert', async () => {
+    // Credited before the switch went off, then delivered again.
+    creditLookup.mockResolvedValue({ credited: 1 })
+
+    expect(await deliver(event('session.succeeded'))).toBe(200)
 
     expect(errorsLogged()).toEqual([])
-    expect(runTxnInBetQueue).not.toHaveBeenCalled()
+    expectNothingPaid()
+  })
+
+  it('says so when it could not check for an earlier credit', async () => {
+    creditLookup.mockRejectedValue(new Error('Connection terminated'))
+
+    expect(await deliver(event('session.succeeded'))).toBe(503)
+
+    expect(errorsLogged()).toEqual([
+      'Daimo session.succeeded refused while crypto purchases are switched off. Could not check whether it was already credited: needs review',
+    ])
+    expectNothingPaid()
+  })
+
+  it('still refuses a bad signature first, without reporting it', async () => {
+    const payment = event('session.succeeded')
+    expect(await deliver(payment, 'wrong-secret')).toBe(401)
+
+    expect(errorsLogged()).toEqual([])
+    expect(creditLookup).not.toHaveBeenCalled()
+    expectNothingPaid()
+
+    // The same event with the right secret gets past the signature check, so
+    // the 401 above was the secret and nothing else.
+    expect(await deliver(payment)).toBe(503)
   })
 
   it('acknowledges the events that never credited anything', async () => {
@@ -189,7 +241,7 @@ describe('while crypto purchases are switched off', () => {
     ).toBe(200)
 
     expect(errorsLogged()).toEqual([])
-    expect(runTxnInBetQueue).not.toHaveBeenCalled()
+    expectNothingPaid()
   })
 })
 
@@ -210,11 +262,12 @@ describe('while crypto purchases are switched on', () => {
   })
 
   it('refuses a bad signature', async () => {
-    const body = JSON.stringify(event('session.succeeded'))
-    expect(
-      await deliver(event('session.succeeded'), sign(body, 'wrong-secret'))
-    ).toBe(401)
-
+    const payment = event('session.succeeded')
+    expect(await deliver(payment, 'wrong-secret')).toBe(401)
     expect(runTxnInBetQueue).not.toHaveBeenCalled()
+
+    // The same event with the right secret is credited.
+    expect(await deliver(payment)).toBe(200)
+    expect(payouts()).toHaveLength(1)
   })
 })

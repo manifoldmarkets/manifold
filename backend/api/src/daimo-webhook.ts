@@ -163,19 +163,54 @@ export const daimowebhook = async (req: Request, res: Response) => {
     if (!CRYPTO_PURCHASES_ENABLED) {
       // Crypto checkout is switched off, and create-daimo-session refuses to
       // start a session while it is, so no payment of ours can be completing.
-      // Credit nothing. The line below is an error and the answer is not a
-      // 2xx, so a payment that did arrive is noticed and can be credited by
-      // hand.
+      // Credit nothing.
       const session = event.data?.session
+      const sessionId = session?.sessionId
+      const delivery = {
+        eventId: event.id,
+        sessionId,
+        userId: session?.metadata?.userId,
+        // With an offer id the payment bought the offer pack, not the
+        // standard rate for the amount.
+        offerId: session?.metadata?.offerId,
+        receivedUnits: session?.destination?.delivery?.receivedUnits,
+        txHash: session?.destination?.delivery?.txHash,
+      }
+
+      // A payment credited before the switch went off can be delivered again
+      // (its first answer was lost, say). That is not a missing credit, so it
+      // is acknowledged and raises no alert.
+      let alreadyCredited: boolean
+      try {
+        alreadyCredited =
+          !!sessionId &&
+          !!(await createSupabaseDirectClient().oneOrNone(
+            `select 1 as credited from crypto_payment_intents
+            where intent_id = $1`,
+            [sessionId]
+          ))
+      } catch (e) {
+        log.error(
+          'Daimo session.succeeded refused while crypto purchases are switched off. Could not check whether it was already credited: needs review',
+          { ...delivery, error: e instanceof Error ? e.message : String(e) }
+        )
+        res.status(503).send('Crypto purchases are switched off')
+        return
+      }
+      if (alreadyCredited) {
+        log('Daimo session.succeeded for a session already credited', delivery)
+        res.status(200).send('already processed')
+        return
+      }
+
+      // The line below is an error and the answer is not a 2xx, so a payment
+      // that did arrive is noticed. To credit it by hand, insert the session id
+      // into crypto_payment_intents in the same transaction as the credit, as
+      // the code below does: that row is what stops a later delivery, or a
+      // second person, crediting it again.
       log.error(
-        'Daimo session.succeeded while crypto purchases are switched off. Not credited: needs review',
-        {
-          eventId: event.id,
-          sessionId: session?.sessionId,
-          userId: session?.metadata?.userId,
-          receivedUnits: session?.destination?.delivery?.receivedUnits,
-          txHash: session?.destination?.delivery?.txHash,
-        }
+        'Daimo session.succeeded refused while crypto purchases are switched off. No credit is recorded for this session: needs review',
+        delivery
       )
       res.status(503).send('Crypto purchases are switched off')
       return
