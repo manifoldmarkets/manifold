@@ -16,9 +16,9 @@ import {
   getSharesByAnswerId,
 } from 'common/sell-bet'
 import { convertBet } from 'common/supabase/bets'
-import { floatingEqual, floatingGreater } from 'common/util/math'
+import { EPSILON, floatingGreater } from 'common/util/math'
 import * as crypto from 'crypto'
-import { groupBy, keyBy, mapValues, uniq } from 'lodash'
+import { groupBy, keyBy, mapValues, sumBy, uniq } from 'lodash'
 import { betsQueue } from 'shared/helpers/fn-queue'
 import { getContractMetrics } from 'shared/helpers/user-contract-metrics'
 import {
@@ -29,6 +29,14 @@ import {
 import { runTransactionWithRetries } from 'shared/transact-with-retries'
 import { log } from 'shared/utils'
 import { APIError, type APIHandler } from './helpers/endpoint'
+
+// A seller holds NO shares in an answer when their NO total there is this far
+// from nothing or further, on either side. Closer than this is no holding: it
+// is what a NO position bought and sold back in full can be left with. The
+// site's usual allowance for dust (EPSILON, 1e-8).
+const NO_SHARES_DUST = EPSILON
+const holdsNoShares = (noTotal: number) =>
+  !Number.isFinite(noTotal) || Math.abs(noTotal) >= NO_SHARES_DUST
 
 export const multiSell: APIHandler<'multi-sell'> = async (props, auth, req) => {
   return await betsQueue.enqueueFn(
@@ -123,28 +131,27 @@ const multiSellMain: APIHandler<'multi-sell'> = async (props, auth) => {
     // only while they hold no NO shares. With NO shares in the count, YES
     // shares the seller didn't have were sold. So a position with NO shares
     // anywhere in the market is refused, whichever answers were chosen.
-    // The totals are added up by Postgres, as exact decimals. Added up here
-    // as floating point, a NO position that is exactly nothing can come to a
-    // remainder past the allowance for dust (200000000 + 0.2 - 200000000 -
-    // 0.2 is -1.2e-8), and its holder would be refused.
-    const sharesByAnswerId = getSharesByAnswerId(
-      await pgTrans.map(
-        `select answer_id, outcome, sum(shares) as shares from contract_bets
-          where user_id = $1 and contract_id = $2
-          group by answer_id, outcome`,
-        [uid, contractId],
-        (r: { answer_id: string | null; outcome: string; shares: number }) => ({
-          answerId: r.answer_id ?? undefined,
-          outcome: r.outcome,
-          shares: Number(r.shares),
-        })
-      )
+    // Whether they hold any is decided from each answer's NO total as
+    // Postgres adds it up, in exact decimals. Added up here in floating
+    // point, a NO position that is exactly nothing can come to a remainder
+    // past the allowance for dust (200000000 + 0.2 - 200000000 - 0.2 is
+    // -1.2e-8), and its holder would be refused. Those totals decide nothing
+    // else.
+    const noTotals = await pgTrans.map(
+      `select sum(shares) as shares from contract_bets
+        where user_id = $1 and contract_id = $2
+          and outcome = 'NO' and answer_id is not null
+        group by answer_id`,
+      [uid, contractId],
+      (r: { shares: number }) => Number(r.shares)
     )
+    // The seller's shares in each answer as this process adds them up, bet by
+    // bet. The YES sum chooses the answers to sell below, and is the sum the
+    // sale then sells: Postgres's total can differ from it by dust.
+    const sharesByAnswerId = getSharesByAnswerId(userBets)
     if (
-      Object.values(sharesByAnswerId).some(
-        ({ YES, NO }) =>
-          !Number.isFinite(YES) || !Number.isFinite(NO) || !floatingEqual(NO, 0)
-      )
+      noTotals.some(holdsNoShares) ||
+      Object.values(sharesByAnswerId).some(({ YES }) => !Number.isFinite(YES))
     )
       throw new APIError(
         403,
@@ -201,6 +208,23 @@ const multiSellMain: APIHandler<'multi-sell'> = async (props, auth) => {
       ),
       (bet) => bet.answerId
     )
+    // The sale adds these bets up for itself and sells the smallest answer's
+    // sum first, so if one came to nothing it would sell nothing of any
+    // answer and still write bets. They are the bets each answer was chosen
+    // by, and each must come to more than nothing by that same comparison.
+    if (
+      idsToSell.some(
+        (id) =>
+          !floatingGreater(
+            sumBy(yesBetsByAnswerId[id] ?? [], (bet) => bet.shares),
+            0
+          )
+      )
+    )
+      throw new APIError(
+        403,
+        `You don't have any YES shares to sell in the answers you chose.`
+      )
 
     const betResults = getCpmmMultiSellSharesInfo(
       contract,

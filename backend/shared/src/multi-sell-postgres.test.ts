@@ -488,6 +488,32 @@ const decided = (
   fills: (bet.fills ?? []).map((fill) => [fill.amount, fill.shares]),
 })
 
+// YES shares bought in 1,000 bets of 1000.1 and then sold: the sale sold what
+// those bets come to added up one by one in floating point, 1000099.9999999839.
+// Added up the same way with the sale, the bets come to nothing. As Postgres
+// adds them up, in exact decimals, 0.0000000161 is left, which is past the
+// allowance for dust.
+const boughtAndSoldLeavingDustInPostgres = () => {
+  const buys: number[] = Array(1000).fill(1000.1)
+  const sold = buys.reduce((total, shares) => total + shares)
+  return [...buys, -sold]
+}
+const expectDustInPostgresAlone = async (answerId: string) => {
+  const bets = (
+    await rows<Parameters<typeof convertBet>[0]>(
+      `select * from contract_bets where user_id = $1 and contract_id = $2`,
+      [SELLER, MARKET]
+    )
+  ).map(convertBet)
+  expect(
+    sumBy(
+      bets.filter((bet) => bet.answerId === answerId),
+      (bet) => bet.shares
+    )
+  ).toBe(0)
+  expect((await snapshot()).shares(SELLER, answerId, 'YES')).toBe(1.61e-8)
+}
+
 describe.each(MECHANISMS)(
   'multi-sell written to Postgres, $mechanism',
   (kind) => {
@@ -598,6 +624,86 @@ describe.each(MECHANISMS)(
       expect(after.shares(SELLER, a0, 'YES')).toBeCloseTo(0, 9)
       expect(after.shares(SELLER, a0, 'NO')).toBe(0)
       expect(after.balance(SELLER)).toBeGreaterThan(before.balance(SELLER))
+    })
+
+    // The allowance: a NO total, as Postgres adds it up, closer to nothing
+    // than 1e-8 is no holding. At 1e-8 or past it, the seller holds NO.
+    it('counts a NO total under 1e-8 as none, and refuses one over it', async () => {
+      const [a0, a1] = await seedMarket(market)
+      await seedPosition(SELLER, [{ YES: [25] }, { NO: [0.0000000101] }, {}])
+      expect((await snapshot()).shares(SELLER, a1, 'NO')).toBe(1.01e-8)
+      await expectRefused([a0], 403, YES_ONLY)
+
+      // 0.0000000002 less of it, and the total is under the allowance.
+      await rows(
+        `insert into contract_bets (bet_id, contract_id, user_id, data)
+         values ($1, $2, $3, $4)`,
+        [
+          `seed-${betId++}`,
+          MARKET,
+          SELLER,
+          {
+            userId: SELLER,
+            contractId: MARKET,
+            answerId: a1,
+            outcome: 'NO',
+            shares: -0.0000000002,
+            amount: 0,
+            isFilled: true,
+            isCancelled: false,
+            isRedemption: false,
+          },
+        ]
+      )
+      const before = await snapshot()
+      expect(before.shares(SELLER, a1, 'NO')).toBe(9.9e-9)
+
+      const result = await sell([a0])
+
+      expect(result.map((bet) => bet.answerId)).toEqual([a0])
+      const after = await snapshot()
+      expectSound(before, after)
+      expect(after.shares(SELLER, a0, 'YES')).toBeCloseTo(0, 9)
+    })
+
+    // What chooses an answer to sell is what the sale then sells of it: the
+    // seller's YES bets there, added up one by one. Chosen by Postgres's
+    // total instead, a0 here was sold for no shares, and with it a1.
+    it('sells the rest of a basket when one answer holds only dust in Postgres', async () => {
+      const [a0, a1] = await seedMarket(market)
+      await seedPosition(SELLER, [
+        { YES: boughtAndSoldLeavingDustInPostgres() },
+        { YES: [25] },
+        {},
+      ])
+      await expectDustInPostgresAlone(a0)
+      const before = await snapshot()
+      const expected = await saleAsBefore([a1])
+
+      const result = await sell([a0, a1])
+
+      // One sale, of the 25 in a1, as a1 sells on its own.
+      expect(result.map((bet) => bet.answerId)).toEqual([a1])
+      for (const bet of result) expect(bet.shares).toBeLessThan(0)
+      const sales = (await storedSales()).filter((bet) => bet.shares !== 0)
+      expect(sales.map(decided)).toEqual(expected.map((r) => decided(r.newBet)))
+      expect(sales[0].shares).toBeCloseTo(-25, 9)
+      const after = await snapshot()
+      expectSound(before, after)
+      expect(after.shares(SELLER, a1, 'YES')).toBeCloseTo(0, 9)
+      expect(after.shares(SELLER, a0, 'YES')).toBe(1.61e-8)
+    })
+
+    it('writes nothing when asked, twice, to sell only that answer', async () => {
+      const [a0] = await seedMarket(market)
+      await seedPosition(SELLER, [
+        { YES: boughtAndSoldLeavingDustInPostgres() },
+        { YES: [25] },
+        {},
+      ])
+      await expectDustInPostgresAlone(a0)
+      await expectRefused([a0], 403, /don't have any YES shares/)
+      await expectRefused([a0], 403, /don't have any YES shares/)
     })
 
     it('refuses when the seller has no YES shares in any chosen answer', async () => {
