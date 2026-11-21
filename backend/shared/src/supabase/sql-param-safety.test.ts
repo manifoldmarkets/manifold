@@ -42,6 +42,7 @@ import { blockUser, unblockUser } from 'api/block-user'
 import { unblockMarket } from 'api/block-market'
 import { unblockGroup } from 'api/block-group'
 import { updateNotifSettings } from 'api/update-notif-settings'
+import { getUserContractMetricsWithContracts } from 'api/get-user-contract-metrics-with-contracts'
 
 // Strips quoted literals ('...' with '' escapes) and quoted identifiers, so
 // whatever is left is the statement structure the server will parse.
@@ -597,6 +598,41 @@ describe('rendered SQL is not formatted again', () => {
     for (const v of ['$1', '$2:raw', '${constructor}', '$1^', "it''s"]) {
       expect(rendered).toContain(`'${v}'`)
     }
+  })
+
+  it('profile positions keep the viewer id in the privacy filter', async () => {
+    let rendered = ''
+    jest.mocked(createSupabaseDirectClient).mockReturnValue({
+      map: async (sql: string, values: unknown) => {
+        rendered = pgp.as.format(sql, values)
+        return []
+      },
+    } as any)
+    const positions = getUserContractMetricsWithContracts as (
+      props: { userId: string; limit: number; offset: number },
+      auth?: { uid: string }
+    ) => Promise<unknown>
+
+    // The filter is rendered with the viewer's id before the query runs. If
+    // the query's own values were then formatted into that text, $2 and $3
+    // inside an id would become the offset (0) and the limit (7).
+    for (const viewer of ['reader$2', 'reader$3:raw', '$1', "o'brien"]) {
+      await positions(
+        { userId: 'bettor', limit: 7, offset: 0 },
+        { uid: viewer }
+      )
+      const quoted = pgp.as.text(viewer)
+      expectSingleStatement(rendered)
+      expect(rendered).toContain(`creator_id=${quoted}`)
+      expect(rendered).toContain(
+        `select 1 from contract_bets where contract_id = c.id and user_id = ${quoted})`
+      )
+      expect(rendered).toContain(`AND ucm.user_id = 'bettor'`)
+      expect(rendered).toContain('OFFSET 0 LIMIT 7')
+    }
+
+    await positions({ userId: 'bettor', limit: 7, offset: 0 })
+    expect(rendered).toMatch(/WHERE \(visibility = 'public' \)\s+AND ucm/)
   })
 
   it('privacy filter quotes the user id', () => {

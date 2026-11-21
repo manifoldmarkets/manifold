@@ -30,7 +30,7 @@ export const getUserContractMetricsWithContracts: APIHandler<
             max((ucm.data->>'lastBetTime')::bigint) as last_bet_time
           FROM contracts c
           JOIN user_contract_metrics ucm ON c.id = ucm.contract_id
-          WHERE ${visibilitySQL}
+          WHERE $4:raw
             AND ucm.user_id = $1
             AND ${metricFilterSQL}
           GROUP BY c.id
@@ -48,10 +48,16 @@ export const getUserContractMetricsWithContracts: APIHandler<
         GROUP BY c.id, rc.total_profit, rc.last_bet_time
         ORDER BY ${finalOrderBySQL}
       `
-  const results = await pg.map(q, [userId, offset, limit], (row) => ({
-    contract: convertContract<MarketContract>(row.contract),
-    metrics: row.metrics as ContractMetric[],
-  }))
+  // visibilitySQL is already-formatted SQL with the viewer's id in it; :raw
+  // inserts it without re-scanning it for placeholders.
+  const results = await pg.map(
+    q,
+    [userId, offset, limit, visibilitySQL],
+    (row) => ({
+      contract: convertContract<MarketContract>(row.contract),
+      metrics: row.metrics as ContractMetric[],
+    })
+  )
 
   const { metricsByContract: allMetrics } =
     calculateUpdatedMetricsForContracts(results)
