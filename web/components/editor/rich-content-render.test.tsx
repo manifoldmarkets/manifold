@@ -1,41 +1,69 @@
 // How stored rich text (TipTap JSON) turns into DOM: it renders what the editor
 // can produce and nothing else a stored document asks for.
 //
-// Run from web/ (loads the real <Content>, so the first test takes ~10s):
-//   TS_NODE_COMPILER_OPTIONS='{"module":"commonjs","moduleResolution":"node"}' \
-//     node --no-experimental-strip-types -r ts-node/register/transpile-only \
-//     -r tsconfig-paths/register --test components/editor/rich-content-render.test.tsx
+// Run: `yarn test:editor` at the repo root or in web/ (CI runs it as part of
+// `yarn test`). For this file alone, from web/:
+//   node -r ./test-register.cjs --test components/editor/rich-content-render.test.tsx
+// It loads the real <Content>, so the first test takes ~10s.
 //
 // rich-content-render.golden.json is the HTML the renderer produced for
-// `everydayDoc` before stored attributes were filtered. The golden test keeps
-// ordinary content rendering byte for byte the same. Regenerate it only for an
-// intended change to how ordinary content looks: add UPDATE_GOLDEN=1.
+// `everydayDoc` before stored attributes were filtered: it was generated with
+// the editor components as they are on main at 7272bff9d. The golden test
+// keeps ordinary content rendering byte for byte the same. Regenerate it only
+// for an intended change to how ordinary content looks: add UPDATE_GOLDEN=1.
 import assert from 'node:assert/strict'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { Extension, Mark, Node, type JSONContent } from '@tiptap/core'
+import {
+  Extension,
+  getSchema,
+  Mark,
+  Node,
+  type JSONContent,
+} from '@tiptap/core'
 import StarterKit from '@tiptap/starter-kit'
+import { Node as ProseMirrorNode } from 'prosemirror-model'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { generateReact, isSitePath, isWebUrl, pickStoredAttrs } from './utils'
-
-// Icons are imported as .svg files, which only the Next build understands.
-require.extensions['.svg'] = (module) => {
-  module.exports = { __esModule: true, default: () => null }
-}
-// eslint-disable-next-line @typescript-eslint/no-require-imports
-const { Content } = require('web/components/widgets/editor') as Pick<
-  typeof import('web/components/widgets/editor'),
-  'Content'
->
+import Iframe from 'common/util/tiptap-iframe'
+import { JSONEmpty } from 'web/components/contract/contract-description'
+import { Content } from 'web/components/widgets/editor'
+import {
+  cleanStoredDoc,
+  generateReact,
+  isSitePath,
+  pickStoredAttrs,
+  toEditorContent,
+  toHttpUrl,
+  toImageSrc,
+  toLinkHref,
+} from './utils'
 
 type Size = 'sm' | 'md' | 'lg'
 const sizes: Size[] = ['sm', 'md', 'lg']
 
 // Test documents are deliberately not valid JSONContent: they are what a
 // client could send, not what the editor would write.
-const render = (content: unknown, size: Size = 'md') =>
-  renderToStaticMarkup(<Content content={content as JSONContent} size={size} />)
+//
+// <Content> catches an error from the renderer and shows nothing, which would
+// let a test pass on an empty page. So every render also checks that the
+// renderer did not throw.
+const render = (content: unknown, size: Size = 'md') => {
+  const logged: unknown[][] = []
+  const consoleError = console.error
+  console.error = (...args: unknown[]) => logged.push(args)
+  try {
+    return renderToStaticMarkup(
+      <Content content={content as JSONContent} size={size} />
+    )
+  } finally {
+    console.error = consoleError
+    const thrown = logged.filter((args) =>
+      String(args[0]).includes('Error generating react')
+    )
+    assert.deepEqual(thrown, [], 'the renderer threw')
+  }
+}
 
 const doc = (...content: unknown[]) => ({ type: 'doc', content })
 const text = (value: string, ...marks: unknown[]) =>
@@ -43,6 +71,8 @@ const text = (value: string, ...marks: unknown[]) =>
     ? { type: 'text', text: value, marks }
     : { type: 'text', text: value }
 const paragraph = (...content: unknown[]) => ({ type: 'paragraph', content })
+// A valid node to put after a bad one: it has to survive.
+const after = paragraph(text('after'))
 
 const MARKER = '<i data-probe="1">probe</i>'
 
@@ -55,7 +85,8 @@ const link = (href: string) => ({
 })
 
 // One of everything the editor writes today, plus the iframe attributes older
-// editor versions wrote (frameborder, allowfullscreen, height).
+// editor versions wrote (frameborder, allowfullscreen, height) and the ones
+// embeds written through the API carry (width, allow).
 const everydayDoc = doc(
   { type: 'heading', attrs: { level: 1 }, content: [text('Heading one')] },
   { type: 'heading', attrs: { level: 2 }, content: [text('Heading two')] },
@@ -179,6 +210,17 @@ const everydayDoc = doc(
       src: 'https://manifold.markets/embed/alice/will-it-rain',
       title: 'Embedded content',
       frameBorder: 0,
+    },
+  },
+  // an embed written through the API, with a size and media permissions
+  {
+    type: 'iframe',
+    attrs: {
+      src: 'https://player.vimeo.com/video/123',
+      width: 640,
+      height: 360,
+      allow: 'fullscreen; picture-in-picture',
+      allowfullscreen: true,
     },
   },
   {
@@ -441,13 +483,21 @@ test('undeclared attributes are dropped at every depth', () => {
 })
 
 test('a declared attribute still has to be a plain value', () => {
-  const plain = render(doc({ type: 'image', attrs: {} }))
   for (const value of [{ a: 1 }, ['a'], { toString: 'x' }]) {
     assert.equal(
       render(
-        doc({ type: 'image', attrs: { src: value, alt: value, title: value } })
+        doc({
+          type: 'image',
+          attrs: { src: 'https://example.com/a.png', alt: value, title: value },
+        })
       ),
-      plain
+      render(
+        doc({ type: 'image', attrs: { src: 'https://example.com/a.png' } })
+      )
+    )
+    assert.equal(
+      render(doc({ type: 'image', attrs: { src: value } }, after)),
+      render(doc(after))
     )
   }
   assert.equal(
@@ -462,15 +512,27 @@ test('a declared attribute still has to be a plain value', () => {
   )
 })
 
-test('a code block language is one token, never extra class names', () => {
+test('a code block language is one class token', () => {
   const block = (language: unknown) =>
     render(
       doc({ type: 'codeBlock', attrs: { language }, content: [text('x')] })
     )
-  assert.match(block('c++'), /<code class="language-c\+\+">/)
-  assert.match(block('objective-c'), /<code class="language-objective-c">/)
-  for (const language of ['js fixed inset-0 z-50', 'js\tfixed', '', 7, true]) {
-    assert.equal(block(language), block(null), String(language))
+  for (const language of ['js', 'c++', 'c#', 'objective-c', 'text/x-sql', 'λ'])
+    assert.ok(
+      block(language).includes(`<code class="language-${language}">`),
+      language
+    )
+  for (const language of [
+    'js fixed inset-0 z-50',
+    'js\tfixed',
+    'js\nfixed',
+    'js fixed',
+    'js\u0001',
+    '',
+    7,
+    true,
+  ]) {
+    assert.equal(block(language), block(null), JSON.stringify(language))
   }
 })
 
@@ -483,10 +545,10 @@ test('iframes keep their fixed presentation and sandbox', () => {
         style: { position: 'fixed', inset: 0 },
         class: 'fixed inset-0',
         sandbox: 'allow-top-navigation',
-        allow: 'camera',
+        allow: 'camera; microphone; geolocation',
         srcdoc: MARKER,
         srcDoc: MARKER,
-        width: 9999,
+        width: '100vw',
         height: 9999,
       },
     })
@@ -513,12 +575,63 @@ test('iframes keep their fixed presentation and sandbox', () => {
   }
 })
 
+test('embeds written through the API keep a size and media permissions', () => {
+  const embed = (attrs: object) =>
+    render(
+      doc({ type: 'iframe', attrs: { src: 'https://example.com/v', ...attrs } })
+    ).match(/<iframe [^>]*>/)?.[0]
+  const plain = embed({})
+  assert.ok(embed({ width: 640 })?.includes(' width="640"'))
+  assert.ok(embed({ width: '100%' })?.includes(' width="100%"'))
+  for (const width of ['100vw', '640 onload=x', -1, true])
+    assert.equal(embed({ width }), plain, String(width))
+
+  const allowOf = (allow: unknown) =>
+    embed({ allow })?.match(/ allow="([^"]*)"/)?.[1]
+  assert.equal(allowOf('fullscreen'), 'fullscreen')
+  assert.equal(
+    allowOf(
+      'accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share'
+    ),
+    'autoplay; encrypted-media; picture-in-picture'
+  )
+  // the first directive for a feature is the one that counts
+  assert.equal(allowOf("Fullscreen *; fullscreen 'none'"), 'fullscreen *')
+  assert.equal(
+    allowOf('fullscreen https://Example.com/path'),
+    'fullscreen https://example.com'
+  )
+  // nothing about the viewer's device is granted
+  for (const allow of [
+    'camera; microphone',
+    'geolocation *',
+    'display-capture; clipboard-read; payment',
+    '',
+    'x'.repeat(5000),
+    5,
+    true,
+  ])
+    assert.equal(embed({ allow }), plain, String(allow).slice(0, 40))
+
+  // A restriction is never dropped: without it the frame would get more than
+  // the document gave it.
+  assert.equal(allowOf("fullscreen 'none'"), 'fullscreen &#x27;none&#x27;')
+  assert.equal(
+    allowOf("camera 'none'; microphone; autoplay"),
+    'camera &#x27;none&#x27;; autoplay'
+  )
+  assert.equal(
+    allowOf('fullscreen javascript:alert(1)'),
+    'fullscreen &#x27;none&#x27;'
+  )
+  const denied = embed({ allowFullScreen: true, allow: "fullscreen 'none'" })
+  assert.ok(denied?.includes(' allow="fullscreen &#x27;none&#x27;"'), denied)
+})
+
 test('unknown node types render nothing and unknown marks render their text', () => {
   assert.equal(
-    render(
-      doc({ type: 'script', content: [text('x')] }, paragraph(text('after')))
-    ),
-    render(doc(paragraph(text('after'))))
+    render(doc({ type: 'script', content: [text('x')] }, after)),
+    render(doc(after))
   )
   for (const type of [
     'constructor',
@@ -527,8 +640,8 @@ test('unknown node types render nothing and unknown marks render their text', ()
     'hasOwnProperty',
   ]) {
     assert.equal(
-      render(doc({ type, attrs: undeclared }, paragraph(text('after')))),
-      render(doc(paragraph(text('after')))),
+      render(doc({ type, attrs: undeclared }, after)),
+      render(doc(after)),
       type
     )
   }
@@ -550,10 +663,8 @@ test('unknown node types render nothing and unknown marks render their text', ()
 
 test('a mark type is not a node type, nor the other way round', () => {
   assert.equal(
-    render(
-      doc({ type: 'bold', content: [text('x')] }, paragraph(text('after')))
-    ),
-    render(doc(paragraph(text('after'))))
+    render(doc({ type: 'bold', content: [text('x')] }, after)),
+    render(doc(after))
   )
   assert.equal(
     render(
@@ -576,67 +687,248 @@ test('a mark type is not a node type, nor the other way round', () => {
   )
 })
 
-test('malformed documents render what they can instead of failing the page', () => {
-  const empty = render(doc())
-  const cases: Record<string, unknown> = {
-    'text is an object': doc(paragraph({ type: 'text', text: { a: 1 } })),
-    'typeless text is an object': doc(paragraph({ text: { a: 1 } })),
-    'content is a string': { type: 'doc', content: 'x' },
-    'content is an object': { type: 'doc', content: { a: 1 } },
-    'children are not nodes': doc(null, 1, 'x', ['y'], undefined),
-    'marks is an object': doc(
-      paragraph({ type: 'text', text: 'x', marks: { a: 1 } })
+// What a malformed node costs: itself. Everything around it still renders,
+// and the renderer never throws (render() checks that on every call).
+test('a malformed node is skipped and the rest of the document renders', () => {
+  const nodes: Record<string, unknown> = {
+    'text is an object': paragraph({ type: 'text', text: { a: 1 } }),
+    'typeless text is an object': paragraph({ text: { a: 1 } }),
+    'content is a string': { type: 'paragraph', content: 'x' },
+    'content is an object': { type: 'blockquote', content: { a: 1 } },
+    'children are not nodes': paragraph(null, 1, 'x', ['y'], undefined),
+    'marks is an object': paragraph({ ...text('x'), marks: { a: 1 } }),
+    'marks are not marks': paragraph(text('x', null, 1, 'bold', ['bold'], {})),
+    'mark type is an object': paragraph(text('x', { type: { a: 1 } })),
+    'attrs is a string': { type: 'heading', attrs: 'x', content: [text('h')] },
+    'attrs is an array': { type: 'image', attrs: ['x'] },
+    'mark attrs is a string': paragraph(
+      text('x', { type: 'link', attrs: 'x' })
     ),
-    'marks are not marks': doc(
-      paragraph(text('x', null, 1, 'bold', ['bold'], {}))
-    ),
-    'mark type is an object': doc(paragraph(text('x', { type: { a: 1 } }))),
-    'attrs is a string': doc({
-      type: 'heading',
-      attrs: 'x',
-      content: [text('h')],
-    }),
-    'attrs is an array': doc({ type: 'image', attrs: ['x'] }),
-    'mark attrs is a string': doc(
-      paragraph(text('x', { type: 'link', attrs: 'x' }))
-    ),
-    'type is an object': doc({ type: { a: 1 } }),
-    'type is a number': doc({ type: 1 }),
-    'link without attrs': doc(paragraph(text('x', { type: 'link' }))),
-    'heading without attrs': doc({ type: 'heading', content: [text('h')] }),
-    'ordered list without attrs': doc({ type: 'orderedList' }),
-    'image without attrs': doc({ type: 'image' }),
-    'iframe without attrs': doc({ type: 'iframe' }),
-    'mention without attrs': doc(paragraph({ type: 'mention' })),
-    'contract mention without attrs': doc(
-      paragraph({ type: 'contract-mention' })
-    ),
-    'grid without attrs': doc({ type: 'gridCardsComponent' }),
-    'grid with a number': doc({
+    'type is an object': { type: { a: 1 } },
+    'type is a number': { type: 1 },
+    'a number': 5,
+    'a string': 'x',
+    null: null,
+    'an array': [paragraph(text('x'))],
+    'link without attrs': paragraph(text('x', { type: 'link' })),
+    'heading without attrs': { type: 'heading', content: [text('h')] },
+    'ordered list without attrs': { type: 'orderedList' },
+    'code block without attrs': { type: 'codeBlock', content: [text('x')] },
+    'image without attrs': { type: 'image' },
+    'iframe without attrs': { type: 'iframe' },
+    'mention without attrs': paragraph({ type: 'mention' }),
+    'contract mention without attrs': paragraph({ type: 'contract-mention' }),
+    'grid without attrs': { type: 'gridCardsComponent' },
+    'grid with a number': {
       type: 'gridCardsComponent',
       attrs: { contractIds: 5 },
-    }),
-    'tweet without attrs': doc({ type: 'tiptapTweet' }),
-    'tweet with a number': doc({ type: 'tiptapTweet', attrs: { tweetId: 5 } }),
-    'link preview without attrs': doc({ type: 'linkPreview' }),
-    'link preview with numbers': doc({
+    },
+    'tweet without attrs': { type: 'tiptapTweet' },
+    'tweet with a number': { type: 'tiptapTweet', attrs: { tweetId: 5 } },
+    'link preview without attrs': { type: 'linkPreview' },
+    'link preview with numbers': {
       type: 'linkPreview',
       attrs: { url: 5, title: 5, description: 5, image: 5, id: 5 },
-    }),
-    'a document that is not an object': 5,
-    'a document that is an array': [paragraph(text('x'))],
+    },
   }
-  for (const [name, content] of Object.entries(cases)) {
+  for (const [name, node] of Object.entries(nodes)) {
     for (const size of sizes) {
-      const html = render(content, size)
+      const html = render(doc(node, after), size)
+      assert.ok(html.endsWith('<p>after</p></div>'), `${name}: ${html}`)
       assert.ok(!html.includes('[object Object]'), `${name}: ${html}`)
     }
   }
-  assert.equal(render({ type: 'doc', content: 'x' }), empty)
   assert.match(render(doc(paragraph(text('x', { type: 'link' })))), /href="#"/)
   assert.match(
     render(doc({ type: 'heading', content: [text('h')] })),
     /<h1>h<\/h1>/
+  )
+})
+
+test('a document that is not a document renders nothing, without failing', () => {
+  for (const content of [
+    5,
+    true,
+    [paragraph(text('x'))],
+    { type: 'doc', content: 'x' },
+    { type: 'doc', content: { a: 1 } },
+    { type: { a: 1 } },
+    {},
+  ]) {
+    for (const size of sizes)
+      assert.equal(render(content, size), render(doc(), size))
+  }
+})
+
+test('a text node is its text and marks, whatever else it carries', () => {
+  assert.equal(
+    render(
+      doc(
+        paragraph({
+          type: 'text',
+          text: 'kept',
+          marks: [{ type: 'bold' }],
+          content: [paragraph(text('inner')), { type: 'horizontalRule' }],
+          attrs: undeclared,
+        })
+      )
+    ),
+    render(doc(paragraph(text('kept', { type: 'bold' }))))
+  )
+})
+
+test('nothing block-level is rendered inside a paragraph, heading or code block', () => {
+  const blocks: unknown[] = [
+    paragraph(text('inner')),
+    { type: 'heading', attrs: { level: 2 }, content: [text('inner')] },
+    { type: 'blockquote', content: [paragraph(text('inner'))] },
+    { type: 'bulletList', content: [{ type: 'listItem' }] },
+    { type: 'orderedList', attrs: { start: 1 } },
+    { type: 'listItem', content: [paragraph(text('inner'))] },
+    { type: 'codeBlock', content: [text('inner')] },
+    { type: 'horizontalRule' },
+    // drawn as a <div> around the frame
+    nodeSamples['manifold embed'],
+    { type: 'iframe', attrs: { src: 'javascript:alert(1)' } },
+    nodeSamples.linkPreview,
+    nodeSamples.tiptapTweet,
+    nodeSamples.gridCardsComponent,
+    // a document inside a paragraph is still inside a paragraph
+    doc(paragraph(text('inner'))),
+  ]
+  const containers = [
+    (...content: unknown[]) => paragraph(...content),
+    (...content: unknown[]) => ({
+      type: 'heading',
+      attrs: { level: 2 },
+      content,
+    }),
+    (...content: unknown[]) => ({ type: 'codeBlock', content }),
+  ]
+  for (const container of containers) {
+    const expected = render(doc(container(text('before'), text('after'))))
+    for (const block of blocks) {
+      assert.equal(
+        render(doc(container(text('before'), block, text('after')))),
+        expected,
+        JSON.stringify(block)
+      )
+    }
+  }
+  // What a line of text can hold still renders there.
+  const inLine = render(
+    doc(
+      paragraph(
+        text('a'),
+        { type: 'hardBreak' },
+        nodeSamples.mention,
+        nodeSamples['contract-mention'],
+        nodeSamples.image,
+        nodeSamples.iframe
+      )
+    )
+  )
+  for (const expected of [
+    '<br/>',
+    '@alice',
+    '/alice/will-it-rain',
+    '<img ',
+    '<iframe ',
+  ])
+    assert.ok(inLine.includes(expected), expected)
+  // And blocks render inside blocks as before.
+  assert.ok(
+    render(
+      doc({
+        type: 'blockquote',
+        content: [nodeSamples.bulletList, nodeSamples.linkPreview],
+      })
+    ).includes('<blockquote><ul><li><p>hi</p></li></ul><div ')
+  )
+})
+
+test('a list item straight inside a list item is not rendered', () => {
+  const item = (...content: unknown[]) => ({ type: 'listItem', content })
+  const list = (...content: unknown[]) => ({ type: 'bulletList', content })
+  assert.equal(
+    render(doc(list(item(paragraph(text('a')), item(paragraph(text('b'))))))),
+    render(doc(list(item(paragraph(text('a'))))))
+  )
+  // also with a document in between, which draws no element of its own
+  assert.equal(
+    render(
+      doc(list(item(paragraph(text('a')), doc(item(paragraph(text('b')))))))
+    ),
+    render(doc(list(item(paragraph(text('a')), doc()))))
+  )
+  // a nested list is the ordinary way to nest items
+  assert.ok(
+    render(
+      doc(list(item(paragraph(text('a')), list(item(paragraph(text('b')))))))
+    ).includes('<li><p>a</p><ul><li><p>b</p></li></ul></li>')
+  )
+})
+
+test('marks go around text only', () => {
+  const marks = [{ type: 'bold' }, link('https://example.com/')]
+  assert.equal(
+    render(doc({ ...paragraph(text('a'), nodeSamples.mention), marks })),
+    render(doc(paragraph(text('a'), nodeSamples.mention)))
+  )
+  assert.equal(
+    render(
+      doc(
+        paragraph(
+          { ...nodeSamples.mention, marks },
+          { type: 'hardBreak', marks }
+        )
+      )
+    ),
+    render(doc(paragraph(nodeSamples.mention, { type: 'hardBreak' })))
+  )
+})
+
+test('one mark of each type, and marks count toward the depth limit', () => {
+  const many = Array.from({ length: 5000 }, () => ({ type: 'bold' }))
+  assert.equal(
+    render(doc(paragraph(text('x', ...many, { type: 'italic' }, ...many)))),
+    render(doc(paragraph(text('x', { type: 'bold' }, { type: 'italic' }))))
+  )
+  assert.equal(
+    render(
+      doc(
+        paragraph(
+          text(
+            'x',
+            link('https://example.com/first'),
+            link('https://example.com/second')
+          )
+        )
+      )
+    ),
+    render(doc(paragraph(text('x', link('https://example.com/first')))))
+  )
+
+  // doc 0 > blockquote 1..97 > paragraph 98 > text 99: room for one mark
+  const nest = (inner: unknown, levels: number) => {
+    let node = inner
+    for (let i = 0; i < levels; i++)
+      node = { type: 'blockquote', content: [node] }
+    return doc(node)
+  }
+  const marked = text(
+    'x',
+    { type: 'bold' },
+    { type: 'italic' },
+    { type: 'code' }
+  )
+  assert.ok(
+    render(nest(paragraph(marked), 97)).includes('<p><strong>x</strong></p>')
+  )
+  assert.ok(
+    render(nest(paragraph(marked), 90)).includes(
+      '<p><strong><em><code>x</code></em></strong></p>'
+    )
   )
 })
 
@@ -654,32 +946,70 @@ test('a very deep document renders its top levels and stops', () => {
   assert.ok(render(doc(shallow)).includes('bottom'))
 })
 
+test('a very wide document renders up to the node limit, and the rest is cut', () => {
+  // More siblings than can be passed as arguments to one call.
+  const breaks = Array.from({ length: 300_000 }, () => ({ type: 'hardBreak' }))
+  const html = render(
+    doc({ type: 'paragraph', content: [text('first'), ...breaks] }, after)
+  )
+  assert.ok(html.includes('<p>first<br/><br/>'), html.slice(0, 300))
+  const rendered = html.split('<br/>').length - 1
+  assert.ok(rendered > 10_000 && rendered < 20_000, String(rendered))
+  assert.ok(!html.includes('<p>after</p>'))
+
+  // An ordinary long document is nowhere near it.
+  const long = doc(
+    ...Array.from({ length: 2000 }, (_, i) => paragraph(text(`line ${i}`)))
+  )
+  assert.ok(render(long).endsWith('<p>line 1999</p></div>'))
+})
+
 test('link marks only ever point at http(s), a site path or an anchor', () => {
   const hrefOf = (href: unknown) =>
     render(doc(paragraph(text('x', { type: 'link', attrs: { href } })))).match(
       /<a [^>]*href="([^"]*)"/
     )?.[1]
   assert.equal(hrefOf('https://example.com/a'), 'https://example.com/a')
+  assert.equal(hrefOf('HTTPS://Example.com/a b'), 'HTTPS://Example.com/a b')
   assert.equal(hrefOf('/browse'), '/browse')
   assert.equal(hrefOf('#section'), '#section')
+  // read the way a browser reads it, then written out plainly
+  assert.equal(hrefOf(' https://example.com/a\n'), 'https://example.com/a')
+  assert.equal(hrefOf('ht\ttps://example.com/a'), 'https://example.com/a')
+  assert.equal(hrefOf('https:example.com'), 'https://example.com/')
   for (const href of [
     'javascript:alert(1)',
     ' JaVaScRiPt:alert(1)',
+    'java\tscript:alert(1)',
     'data:text/html,<script>alert(1)</script>',
     'vbscript:x',
+    'mailto:a@example.com',
     '//example.com',
     '/\\example.com',
+    '/\t/example.com',
+    '/\n/example.com',
+    '/\r\\example.com',
+    '\t//example.com',
+    'example.com/a',
+    '',
     5,
     true,
     null,
     { a: 1 },
     ['https://example.com'],
   ]) {
-    assert.equal(hrefOf(href), '#', String(href))
+    assert.equal(hrefOf(href), '#', JSON.stringify(href))
   }
+  // a path on this site is an internal link, an http(s) one elsewhere is not
+  const anchor = (href: string) =>
+    render(doc(paragraph(text('x', link(href))))).match(/<a [^>]*>/)?.[0]
+  assert.ok(!anchor('/browse')?.includes('target='))
+  assert.ok(!anchor('https://manifold.markets/browse')?.includes('target='))
+  assert.ok(anchor('https://example.com/')?.includes('target="_blank"'))
+  assert.ok(anchor('https://example.com/')?.includes('rel="noopener ugc"'))
 })
 
-test('link previews only link over http(s)', () => {
+test('link previews link and load images over http(s) only', () => {
   const preview = (attrs: object) =>
     render(doc({ type: 'linkPreview', attrs: { title: 'T', ...attrs } }))
   const none = render(doc())
@@ -687,16 +1017,14 @@ test('link previews only link over http(s)', () => {
     preview({ url: 'https://example.com/a' }),
     /href="https:\/\/example.com\/a"/
   )
-  // previews stored without a scheme keep rendering as they always have
-  assert.match(
-    preview({ url: 'www.example.com/a' }),
-    /href="www.example.com\/a"/
-  )
   for (const url of [
     'javascript:alert(1)',
     'data:text/html,<b>x</b>',
     'vbscript:x',
     'ms-msdt:x',
+    'www.example.com/a',
+    '//example.com/a',
+    '/a',
     5,
     true,
     null,
@@ -705,6 +1033,128 @@ test('link previews only link over http(s)', () => {
   ]) {
     assert.equal(preview({ url }), none, String(url))
   }
+
+  // A bad image costs the image. The card, its text and its link stay.
+  const withImage = (image: unknown) =>
+    preview({ url: 'https://example.com/a', description: 'D', image })
+  const noImage = withImage(null)
+  assert.ok(noImage.includes('>T</div>') && noImage.includes('>D</div>'))
+  assert.ok(
+    withImage('https://example.com/i.png').includes(
+      'src="https://example.com/i.png"'
+    )
+  )
+  for (const image of [
+    'cid:chart',
+    'javascript:alert(1)',
+    'data:image/png;base64,iVBORw0KGgo=',
+    'i.png',
+    '/i.png',
+    '//example.com/i.png',
+    'hasOwnProperty',
+    5,
+    true,
+  ]) {
+    assert.equal(withImage(image), noImage, String(image))
+  }
+})
+
+test('an image named like a built-in does not fail the rest of the page', () => {
+  // React keeps a server-side table of the images it preloads, keyed by src.
+  // A preview image is one of those. An ordinary image is lazy and is not.
+  const preview = (image: unknown) => ({
+    type: 'linkPreview',
+    attrs: { url: 'https://example.com/a', title: 'T', image },
+  })
+  for (const name of [
+    'hasOwnProperty',
+    'constructor',
+    '__proto__',
+    'toString',
+  ]) {
+    const html = render(
+      doc(
+        preview(name),
+        preview('https://example.com/one.png'),
+        preview('https://example.com/two.png')
+      ),
+      'lg'
+    )
+    assert.ok(html.includes('src="https://example.com/one.png"'), name)
+    assert.ok(html.includes('src="https://example.com/two.png"'), name)
+    assert.ok(!html.includes(`"${name}"`), name)
+
+    for (const size of sizes) {
+      const withImage = render(
+        doc(
+          { type: 'image', attrs: { src: name } },
+          preview('https://example.com/one.png'),
+          preview('https://example.com/two.png')
+        ),
+        size
+      )
+      assert.ok(withImage.includes('src="https://example.com/two.png"'), name)
+    }
+  }
+})
+
+test('images load over http(s) or as an inline bitmap, nothing else', () => {
+  const png = 'data:image/png;base64,iVBORw0KGgo='
+  for (const size of sizes) {
+    const srcOf = (src: unknown) =>
+      render(
+        doc({ type: 'image', attrs: { src, alt: 'a' } }, after),
+        size
+      ).match(/<img [^>]*src="([^"]*)"/)?.[1]
+    for (const src of [
+      'https://example.com/a.png',
+      '/a.png',
+      '//cdn.example.com/a.png',
+      './chart.png',
+      'chart.png',
+      png,
+    ])
+      assert.equal(srcOf(src), src, `${size} ${src}`)
+    // read the way a browser reads it
+    assert.equal(
+      srcOf(' https://example.com/a.png\n'),
+      'https://example.com/a.png'
+    )
+    assert.equal(srcOf('/\t/example.com/a.png'), '//example.com/a.png')
+    assert.equal(srcOf(123), '123')
+
+    const none = render(doc(after), size)
+    for (const src of [
+      'cid:chart',
+      'javascript:alert(1)',
+      'java\tscript:alert(1)',
+      'data:text/html,<b>x</b>',
+      'data:image/svg+xml;base64,PHN2Zz4=',
+      'blob:https://example.com/1',
+      'file:///a.png',
+      'mailto:a@example.com',
+      '',
+      ' \n',
+      true,
+      null,
+    ]) {
+      assert.equal(
+        render(doc({ type: 'image', attrs: { src, alt: 'a' } }, after), size),
+        none,
+        `${size} ${String(src)}`
+      )
+    }
+  }
+  // alt and title pasted as numbers show as they always did
+  assert.ok(
+    render(
+      doc({
+        type: 'image',
+        attrs: { src: 'https://example.com/a.png', alt: 2026, title: 7 },
+      }),
+      'lg'
+    ).includes('alt="2026" title="7"')
+  )
 })
 
 test('mention labels stay on the site', () => {
@@ -723,15 +1173,29 @@ test('mention labels stay on the site', () => {
   assert.deepEqual(user('/alice/will-it-rain'), ['/alice/will-it-rain'])
 
   const market = (label: unknown) =>
-    hrefs(
-      render(
-        doc(paragraph({ type: 'contract-mention', attrs: { id: 'c', label } }))
-      )
+    render(
+      doc(paragraph({ type: 'contract-mention', attrs: { id: 'c', label } }))
     )
-  assert.deepEqual(market('/alice/will-it-rain'), ['/alice/will-it-rain'])
+  assert.deepEqual(hrefs(market('/alice/will-it-rain')), [
+    '/alice/will-it-rain',
+  ])
+  // the full address of a market on this site links to its path
+  for (const label of [
+    'https://manifold.markets/alice/will-it-rain',
+    'https://manifold.markets/alice/will-it-rain?play=true#comments',
+    'http://localhost:3000/alice/will-it-rain',
+    'https://dev.manifold.markets/embed/alice/will-it-rain',
+  ]) {
+    assert.deepEqual(hrefs(market(label)), ['/alice/will-it-rain'], label)
+    assert.ok(
+      market(label).includes('>' + label.replace('&', '&amp;') + '</a>')
+    )
+  }
   for (const label of [
     'javascript:alert(1)',
     'https://example.com/alice/will-it-rain',
+    'https://manifold.markets.example.com/alice/will-it-rain',
+    'https://manifold.markets/alice',
     '//example.com/a',
     '/\\example.com/a',
     '/\t/example.com/a',
@@ -740,8 +1204,10 @@ test('mention labels stay on the site', () => {
     true,
     { pathname: '/a' },
   ]) {
-    assert.deepEqual(market(label), [], String(label))
+    assert.deepEqual(hrefs(market(label)), [], String(label))
   }
+  // text that is not a link is still shown
+  assert.ok(market('https://example.com/a').includes('https://example.com/a'))
 })
 
 // The site's extensions never declare a risky name. These stand-ins do, to
@@ -808,18 +1274,16 @@ const TextAlign = Extension.create({
     { types: ['paragraph'], attributes: { textAlign: { default: null } } },
   ],
 })
+const standIns = [
+  StarterKit,
+  Iframe,
+  DeclaresRiskyNode,
+  DeclaresRiskyMark,
+  EmitsRiskyNode,
+  TextAlign,
+]
 const renderWith = (content: unknown) =>
-  renderToStaticMarkup(
-    <>
-      {generateReact(content as JSONContent, [
-        StarterKit,
-        DeclaresRiskyNode,
-        DeclaresRiskyMark,
-        EmitsRiskyNode,
-        TextAlign,
-      ])}
-    </>
-  )
+  renderToStaticMarkup(<>{generateReact(content as JSONContent, standIns)}</>)
 
 test('a risky name is refused even when an extension declares it', () => {
   const risky = Object.fromEntries(
@@ -872,6 +1336,37 @@ test('attributes an extension adds to another type count as declared', () => {
   )
 })
 
+test('generateReact itself never throws', () => {
+  const awkward: unknown[] = [
+    undefined,
+    null,
+    5,
+    'x',
+    [],
+    {},
+    { type: 'doc', content: 'x' },
+    doc(null, 5, 'x', [], {}, { type: 5 }, { type: 'text', text: {} }),
+    doc(paragraph({ type: 'text', text: 'x', marks: 'bold' })),
+    doc(paragraph(text('x', { type: 'declaresRiskyMark', attrs: 5 }))),
+    doc({
+      type: 'iframe',
+      attrs: { src: { toString: 1 }, width: {}, allow: [] },
+    }),
+    doc({ type: 'codeBlock', attrs: { language: { toString: 1 } } }),
+    doc({ type: 'heading', attrs: { level: { valueOf: 1 } } }),
+    doc({ type: 'orderedList', attrs: { start: [] } }),
+    JSON.parse(
+      '{"type":"doc","__proto__":{"type":"paragraph"},"content":[{"__proto__":[]}]}'
+    ),
+  ]
+  for (const content of awkward) {
+    assert.doesNotThrow(
+      () => renderWith(content),
+      JSON.stringify(content) ?? 'undefined'
+    )
+  }
+})
+
 test('pickStoredAttrs keeps plain values under harmless names', () => {
   const attrs = {
     src: 'https://example.com/a.png',
@@ -905,9 +1400,12 @@ test('pickStoredAttrs keeps plain values under harmless names', () => {
   assert.equal(({} as Record<string, unknown>).polluted, undefined)
 })
 
-test('isSitePath and isWebUrl', () => {
+test('URLs are read the way a browser reads them', () => {
   for (const path of ['/', '/alice', '/alice/will-it-rain?play=true#x']) {
     assert.ok(isSitePath(path), path)
+    assert.equal(toLinkHref(path), path)
+    assert.equal(toImageSrc(path), path)
+    assert.equal(toHttpUrl(path), undefined)
   }
   for (const notPath of [
     '',
@@ -917,7 +1415,7 @@ test('isSitePath and isWebUrl', () => {
     '/\t/example.com',
     '/\n/example.com',
     '/\r\\example.com',
-    'https://manifold.markets/alice',
+    ' /alice',
     'javascript:alert(1)',
     5,
     null,
@@ -925,18 +1423,31 @@ test('isSitePath and isWebUrl', () => {
     { pathname: '/' },
   ]) {
     assert.ok(!isSitePath(notPath), String(notPath))
+    assert.equal(toLinkHref(notPath), undefined, String(notPath))
   }
+
+  // kept as stored when plainly http(s)
   for (const url of [
     'https://example.com',
-    'HTTP://example.com',
-    '/alice',
-    'www.example.com',
-    '//example.com',
+    'HTTP://example.com/A?b=c#d',
+    'https://example.com/a b',
+    'https://user@example.com:8080/a',
   ]) {
-    assert.ok(isWebUrl(url), url)
+    assert.equal(toHttpUrl(url), url)
+    assert.equal(toLinkHref(url), url)
+    assert.equal(toImageSrc(url), url)
   }
+  // otherwise as the browser would read it
+  assert.equal(toHttpUrl(' https://example.com/a '), 'https://example.com/a')
+  assert.equal(toHttpUrl('https://exa\nmple.com/a'), 'https://example.com/a')
+  assert.equal(toHttpUrl('https:\\\\example.com\\a'), 'https://example.com/a')
+  assert.equal(toHttpUrl('https:example.com'), 'https://example.com/')
   for (const notUrl of [
     '',
+    'example.com',
+    'www.example.com',
+    '//example.com',
+    '/alice',
     'javascript:alert(1)',
     ' javascript:alert(1)',
     'java\tscript:alert(1)',
@@ -944,11 +1455,191 @@ test('isSitePath and isWebUrl', () => {
     'vbscript:x',
     'file:///etc/passwd',
     'mailto:a@example.com',
+    'cid:chart',
+    'https://',
+    'https://exa mple.com',
     5,
     null,
     undefined,
     { href: 'https://example.com' },
   ]) {
-    assert.ok(!isWebUrl(notUrl), String(notUrl))
+    assert.equal(toHttpUrl(notUrl), undefined, String(notUrl))
+  }
+
+  assert.equal(toLinkHref('#section'), '#section')
+  assert.equal(toLinkHref('#a\nb'), undefined)
+
+  // an image may also be relative to the page, or an inline bitmap
+  const png = 'data:image/png;base64,iVBORw0KGgo='
+  for (const src of ['a.png', './a.png', '//example.com/a.png', '#x', png])
+    assert.equal(toImageSrc(src), src)
+  assert.equal(toImageSrc(' a.png\t'), 'a.png')
+  assert.equal(toImageSrc('/\t/example.com/a.png'), '//example.com/a.png')
+  assert.equal(toImageSrc(5), '5')
+  assert.equal(toLinkHref(png), undefined)
+  for (const notImage of [
+    'data:image/svg+xml;base64,PHN2Zz4=',
+    'data:image/png;base64,iVBOR"onerror="x',
+    'data:image/png,<svg onload=x>',
+    'data:text/html;base64,PGI+',
+    'javascript:alert(1)',
+    'java\nscript:alert(1)',
+    'cid:chart',
+    'blob:https://example.com/1',
+    '',
+    ' ',
+    true,
+    null,
+    undefined,
+    { src: 'a.png' },
+  ]) {
+    assert.equal(toImageSrc(notImage), undefined, String(notImage))
+  }
+})
+
+test('a stored document is cleaned before an editor loads it', () => {
+  const extensions = [StarterKit, Iframe]
+  const schema = getSchema(extensions)
+  const clean = (content: unknown) => cleanStoredDoc(content, extensions)
+
+  // What the editor writes loads as it is.
+  const written = doc(
+    { type: 'heading', attrs: { level: 2 }, content: [text('Title')] },
+    paragraph(text('plain '), text('bold', { type: 'bold' }), {
+      type: 'hardBreak',
+      marks: [{ type: 'bold' }],
+    }),
+    {
+      type: 'orderedList',
+      attrs: { start: 3 },
+      content: [{ type: 'listItem', content: [paragraph(text('three'))] }],
+    },
+    {
+      type: 'codeBlock',
+      attrs: { language: 'text/x-sql' },
+      content: [text('select 1')],
+    },
+    { type: 'codeBlock', attrs: { language: null } },
+    {
+      type: 'iframe',
+      attrs: { src: 'https://example.com/v', title: 'T', frameBorder: 0 },
+    },
+    { type: 'paragraph' }
+  )
+  assert.deepEqual(clean(written), written)
+  assert.deepEqual(
+    ProseMirrorNode.fromJSON(schema, clean(written)).toJSON(),
+    ProseMirrorNode.fromJSON(schema, written).toJSON()
+  )
+
+  // A language with a space would become a second class name in the editor,
+  // and an object that can't be turned into a string would fail it.
+  for (const language of [
+    'plain sample',
+    'js\tfixed',
+    { toString: 1 },
+    {},
+    7,
+  ]) {
+    assert.deepEqual(
+      clean(doc({ type: 'codeBlock', attrs: { language } })),
+      doc({ type: 'codeBlock' }),
+      JSON.stringify(language)
+    )
+  }
+  assert.deepEqual(
+    clean(
+      doc(
+        {
+          type: 'heading',
+          attrs: { level: { toString: 1 }, onClick: 'x', style: {} },
+          content: [
+            text('h', { type: 'bold' }, { type: 'bold' }, { type: 'glow' }),
+            { type: 'text', text: '' },
+            { type: 'text' },
+            { ...text('kept'), content: [paragraph(text('inner'))] },
+          ],
+        },
+        { type: 'table', content: [paragraph(text('gone'))] },
+        { type: 'bold', content: [text('gone')] },
+        { type: 'orderedList', attrs: { start: { valueOf: 1 } } },
+        { type: 'horizontalRule', content: [paragraph(text('gone'))] },
+        null,
+        'x'
+      )
+    ),
+    doc(
+      {
+        type: 'heading',
+        content: [text('h', { type: 'bold' }), text('kept')],
+      },
+      { type: 'orderedList' },
+      { type: 'horizontalRule' }
+    )
+  )
+  // every attribute value the editor's own DOM code will see is plain
+  const plainValues = (node: JSONContent): boolean =>
+    Object.values(node.attrs ?? {}).every(
+      (value) => value === null || typeof value !== 'object'
+    ) && (node.content ?? []).every(plainValues)
+  const loaded = ProseMirrorNode.fromJSON(
+    schema,
+    clean(
+      doc({
+        type: 'codeBlock',
+        attrs: { language: { toString: 1 } },
+        content: [text('x')],
+      })
+    )
+  )
+  assert.ok(plainValues(loaded.toJSON()))
+  assert.equal(loaded.firstChild?.attrs.language, null)
+
+  // nested past the limit, the rest is left out rather than loaded
+  let deep: unknown = paragraph(text('bottom'))
+  for (let i = 0; i < 5000; i++) deep = { type: 'blockquote', content: [deep] }
+  assert.ok(!JSON.stringify(clean(doc(deep))).includes('bottom'))
+
+  assert.equal(clean(5), undefined)
+  assert.equal(clean({ type: 'table' }), undefined)
+
+  // HTML and nothing go to the editor as they are; documents are cleaned
+  assert.equal(toEditorContent('<p>hi</p>', extensions), '<p>hi</p>')
+  assert.equal(toEditorContent(null, extensions), null)
+  assert.deepEqual(
+    toEditorContent(
+      doc({ type: 'codeBlock', attrs: { language: 'a b' } }) as JSONContent,
+      extensions
+    ),
+    doc({ type: 'codeBlock' })
+  )
+  assert.deepEqual(
+    toEditorContent(
+      [paragraph(text('a')), { type: 'table' }] as JSONContent[],
+      extensions
+    ),
+    [paragraph(text('a'))]
+  )
+  assert.equal(toEditorContent({ type: 'table' }, extensions), '')
+})
+
+test('JSONEmpty reads any stored value without failing', () => {
+  assert.equal(JSONEmpty(''), true)
+  assert.equal(JSONEmpty('  '), true)
+  assert.equal(JSONEmpty('text'), false)
+  assert.equal(JSONEmpty(doc() as JSONContent), true)
+  assert.equal(JSONEmpty(doc({ type: 'paragraph' }) as JSONContent), true)
+  assert.equal(JSONEmpty(doc(paragraph(text('x'))) as JSONContent), false)
+  assert.equal(JSONEmpty(doc(nodeSamples.image) as JSONContent), false)
+  for (const odd of [
+    5,
+    true,
+    [],
+    {},
+    { content: 'x' },
+    { content: { length: 1 } },
+    { content: [null, 5, 'x'] },
+  ]) {
+    assert.equal(JSONEmpty(odd as unknown as JSONContent), true)
   }
 })

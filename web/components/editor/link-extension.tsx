@@ -3,8 +3,9 @@ import { Link as TiptapLink } from '@tiptap/extension-link'
 import NextLink from 'next/link'
 import { ReactNode } from 'react'
 import { linkClass, LinkFavicon } from 'web/components/widgets/site-link'
+import { toLinkHref } from './utils'
 
-const LinkComponent = (props: { href: string; children: ReactNode }) => {
+const LinkComponent = (props: { href: unknown; children: ReactNode }) => {
   const { href: rawHref, children } = props
   const href = safeHref(rawHref)
 
@@ -39,7 +40,7 @@ export const DisplayLink = TiptapLink.extend({
     ]
   },
 
-  renderReact(attrs: any, children: ReactNode) {
+  renderReact(attrs: { href?: unknown }, children: ReactNode) {
     return <LinkComponent href={attrs.href}>{children}</LinkComponent>
   },
 }).configure({
@@ -50,19 +51,11 @@ export const DisplayLink = TiptapLink.extend({
   },
 })
 
-// Allow http(s) absolute URLs, root-relative paths, and in-page anchors only.
-// Reject protocol-relative (`//host`, `/\host`) and everything else
-// (javascript:, data:, vbscript:, file:, etc.) → '#'.
-const isLocalPath = (href: string) =>
-  (href.startsWith('/') && !href.startsWith('//') && !href.startsWith('/\\')) ||
-  href.startsWith('#')
-
-const safeHref = (href: unknown): string => {
-  if (typeof href !== 'string' || !href) return '#'
-  if (isLocalPath(href)) return href
-  if (/^https?:\/\//i.test(href)) return href
-  return '#'
-}
+// A link goes to an http(s) URL, a path on this site or an anchor on the
+// page. Anything else (`//host`, `/\host`, javascript:, data:, a bare name,
+// not a string) becomes '#'. toLinkHref reads the URL the way a browser does,
+// so a tab or newline can't make an off-site link look like a site path.
+const safeHref = (href: unknown): string => toLinkHref(href) ?? '#'
 
 const INTERNAL_HOSTS = new Set([
   'manifold.markets',
@@ -70,8 +63,9 @@ const INTERNAL_HOSTS = new Set([
   'localhost',
 ])
 
+// Expects a href from safeHref: without a scheme it is a site path or anchor.
 const isInternal = (href: string) => {
-  if (isLocalPath(href)) return true
+  if (!/^https?:/i.test(href)) return true
   try {
     const { hostname } = new URL(href)
     return (
