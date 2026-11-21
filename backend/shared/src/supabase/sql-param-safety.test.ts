@@ -28,6 +28,7 @@ import {
 } from './utils'
 import { limit as limitSql, renderSql, select } from './sql-builder'
 import { incrementBalance } from './users'
+import { getBetsWithFilter } from './bets'
 import { getContractPrivacyWhereSQLFilter } from './contracts'
 import { getFollowedReposts } from './reposts'
 import {
@@ -675,6 +676,36 @@ describe('rendered SQL is not formatted again', () => {
 
     await positions({ userId: 'bettor', limit: 7, offset: 0 })
     expect(rendered).toMatch(/WHERE \(visibility = 'public' \)\s+AND ucm/)
+  })
+
+  it('bets are queried with no values, so the rendered text is final', async () => {
+    const map = jest.fn(async (..._args: unknown[]) => [])
+    const fake = { map } as any
+    const ids = {
+      contractId: 'c${constructor}',
+      userId: 'u$1',
+      answerId: '$2:raw',
+    }
+    await getBetsWithFilter(fake, { ...ids, limit: 10 } as any)
+    await getBetsWithFilter(fake, {
+      contractId: ['a$1', 'b${x}'],
+      points: true,
+      limit: 10,
+    } as any)
+
+    expect(map).toHaveBeenCalledTimes(2)
+    for (const call of map.mock.calls) {
+      // (query, values, row mapper). pg-promise formats again for any values
+      // other than undefined: [] and null rescan for $1, {} for ${name}.
+      expect(call).toHaveLength(3)
+      expect(call[1]).toBeUndefined()
+      expectSingleStatement(call[0] as string)
+    }
+    const [scalar, list] = map.mock.calls.map((call) => call[0] as string)
+    expect(scalar).toContain(`contract_id = 'c\${constructor}'`)
+    expect(scalar).toContain(`user_id = 'u$1'`)
+    expect(scalar).toContain(`answer_id = '$2:raw'`)
+    expect(list).toContain(`contract_id = ANY(array['a$1','b\${x}'])`)
   })
 
   it('privacy filter quotes the user id', () => {
