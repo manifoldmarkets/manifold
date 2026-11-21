@@ -10,14 +10,14 @@ import * as assert from 'node:assert/strict'
 
 import {
   askForStoreReview,
-  shellSendsReasonBack,
+  shellNeverSendsReasonBack,
   takeReviewRequest,
 } from './store-review-request'
 
 const T0 = Date.UTC(2026, 10, 21)
-// A shell that always sends the reason back, and one that may not.
+// A shell that always sends the reason back, and one from before any did.
 const NEW_SHELL = '2.1.0'
-const OLD_SHELL = '2.0.71'
+const OLD_SHELL = '2.0.70'
 
 // Asks, with a transport that sends, and returns the reason as it was sent.
 const ask = (reason: string, now = T0, marker?: string) => {
@@ -122,8 +122,8 @@ describe('an answer that says which question it answers', () => {
 })
 
 describe('an answer that does not say which question it answers', () => {
-  it('is taken from a shell too old to say, as it always was', () => {
-    for (const version of [OLD_SHELL, '2.0.0', '1.9.9', '']) {
+  it('is taken from a shell known to be too old to say, as it always was', () => {
+    for (const version of [OLD_SHELL, '2.0.0', '1.9.9']) {
       ask('win-bet')
       assert.equal(
         takeReviewRequest(undefined, version, T0 + 500),
@@ -134,10 +134,22 @@ describe('an answer that does not say which question it answers', () => {
     }
   })
 
-  it('is left alone on a shell that always says, and the page’s own is still taken', () => {
-    for (const version of [NEW_SHELL, '2.1.1', '2.10.0', '3.0.0']) {
+  it('is left alone on any other shell, and the page’s own is still taken', () => {
+    // One that says every time, one that may or may not (2.0.71), and one
+    // whose version the page has not been told.
+    for (const version of [NEW_SHELL, '2.1.1', '3.0.0', '2.0.71', '']) {
       const sentAs = ask('win-bet')
-      for (const sentBack of [undefined, null, 42, { reason: sentAs }]) {
+      assert.equal(takeReviewRequest(undefined, version, T0 + 100), null)
+      assert.equal(takeReviewRequest(sentAs, version, T0 + 500), 'win-bet')
+    }
+  })
+
+  it('is left alone on every shell when a reason is there but is no string', () => {
+    // No shell answers like this by itself: the old ones leave the reason
+    // out. Somebody asked with such a reason, and the shell sent it back.
+    for (const version of [OLD_SHELL, '2.0.71', NEW_SHELL, '']) {
+      const sentAs = ask('win-bet')
+      for (const sentBack of [null, 42, false, { reason: sentAs }, [sentAs]]) {
         assert.equal(takeReviewRequest(sentBack, version, T0 + 100), null)
       }
       assert.equal(takeReviewRequest(sentAs, version, T0 + 500), 'win-bet')
@@ -151,28 +163,30 @@ describe('an answer that does not say which question it answers', () => {
   })
 })
 
-describe('shellSendsReasonBack', () => {
-  it('is true from app version 2.1.0 on', () => {
-    for (const version of ['2.1.0', '2.1', '2.1.1', '2.2.0', '2.10.0', '3', '10.0.0'])
-      assert.equal(shellSendsReasonBack(version), true, version)
+describe('shellNeverSendsReasonBack', () => {
+  it('is true for app versions before 2.0.71', () => {
+    for (const version of ['2.0.70', '2.0.7', '2.0.0', '2.0', '2', '1.99.99'])
+      assert.equal(shellNeverSendsReasonBack(version), true, version)
   })
 
-  it('is false for older versions and for anything it cannot read', () => {
+  it('is false from 2.0.71 on, and for anything it cannot read', () => {
     for (const version of [
       '2.0.71',
+      '2.0.72',
       '2.0.999',
-      '2',
-      '1.99.99',
-      '0.0.1',
+      '2.1.0',
+      '2.1',
+      '2.10.0',
+      '3',
       '',
       'abc',
-      '2.1.0-beta',
-      'v2.1.0',
-      ' 2.1.0',
+      '2.0.70-beta',
+      'v2.0.70',
+      ' 2.0.70',
       undefined,
       null,
-      2.1,
+      2,
     ])
-      assert.equal(shellSendsReasonBack(version), false, String(version))
+      assert.equal(shellNeverSendsReasonBack(version), false, String(version))
   })
 })

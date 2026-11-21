@@ -22,9 +22,11 @@ export default function SignInWaiting() {
   const { isReady, query } = router
   useEffect(() => {
     if (!isReady) return
-    const onward = { pathname: DESTINATION, query }
-    if (!isShellPage(window)) router.replace(onward)
-    else if (user) router.push(onward)
+    // Replaced, not pushed: with this page left in the history, Back would
+    // come here and send the visitor on again with a query they have already
+    // dealt with (a verification result that was dismissed, say).
+    if (user || !isShellPage(window))
+      router.replace({ pathname: DESTINATION, query })
   }, [user, isReady])
 
   // Flappy is too small during an android native client side resizing, so we use dynamic sizing

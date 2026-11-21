@@ -8,6 +8,10 @@ import {
   signInWithPopup,
 } from 'firebase/auth'
 import { getIsNative } from 'web/lib/native/is-native'
+import {
+  isFramedInShellPage,
+  SIGN_IN_REQUESTED,
+} from 'web/lib/native/native-message-source'
 import { nativeSignOut } from 'web/lib/native/native-messages'
 import { postMessageToNative } from 'web/lib/native/post-message'
 import { getFirebaseAuth } from './auth'
@@ -112,6 +116,14 @@ export async function firebaseLogin() {
     void clearPushTokenBeforeAuthChange()
     // Post the message back to expo
     postMessageToNative('loginClicked', {})
+    return
+  }
+  if (isFramedInShellPage(window)) {
+    // An embed inside the app. A sign-in window opened from this frame leaves
+    // the app and cannot come back to it, and a frame may not move the page
+    // around it. Sign-in belongs to the page the app loaded, so ask that page
+    // to start it (NativeMessageProvider listens).
+    window.top?.dispatchEvent(new Event(SIGN_IN_REQUESTED))
     return
   }
   const provider = new GoogleAuthProvider()

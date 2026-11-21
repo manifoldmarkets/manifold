@@ -97,6 +97,28 @@ describe('where the server sends a signed-in visitor to the landing page', () =>
       assert.equal(sent.endsWith('?keep=1'), true, sent)
     }
   })
+
+  it('logs the path it sends them to, never the query', async () => {
+    const redirect = await load()
+    const logged: string[] = []
+    const original = console.debug
+    console.debug = (...args: unknown[]) => void logged.push(args.join(' '))
+    try {
+      // A preview link opened in the app: its token stays in the redirect...
+      assert.equal(
+        redirect('/home', { token: 'preview-value', nativePlatform: 'android' }),
+        '/sign-in-waiting?token=preview-value'
+      )
+      assert.equal(redirect('/home', { approved: '1' }), '/home?approved=1')
+    } finally {
+      console.debug = original
+    }
+    // ...and out of the server's log.
+    assert.deepEqual(logged, [
+      'Redirecting to /sign-in-waiting.',
+      'Redirecting to /home.',
+    ])
+  })
 })
 
 describe('the waiting page', () => {
@@ -204,28 +226,29 @@ describe('the waiting page', () => {
       { ...makeBridge(), localStorage: APP_FLAGS },
       { user: undefined, query: { previewFrozen: 'true' } }
     )
-    assert.deepEqual(page.pushes, [])
     assert.deepEqual(page.replaces, [])
     await page.rerender()
-    assert.deepEqual(page.pushes, [])
+    assert.deepEqual(page.replaces, [])
 
     // Signed out is still waiting: the shell shows its own sign-in.
     page.state.user = null
     await page.rerender()
-    assert.deepEqual(page.pushes, [])
+    assert.deepEqual(page.replaces, [])
 
+    // It takes this page's place in the history rather than going on top of
+    // it, so Back from /home does not land here and go on once more.
     page.state.user = signedIn
     await page.rerender()
-    assert.deepEqual(page.pushes, [home({ previewFrozen: 'true' })])
-    assert.deepEqual(page.replaces, [])
+    assert.deepEqual(page.replaces, [home({ previewFrozen: 'true' })])
+    assert.deepEqual(page.pushes, [])
     await page.rerender()
-    assert.deepEqual(page.pushes, [home({ previewFrozen: 'true' })])
+    assert.deepEqual(page.replaces, [home({ previewFrozen: 'true' })])
   })
 
   it('goes on at once in the app when the user is already there', async () => {
     const page = await open(makeBridge(), { user: signedIn })
-    assert.deepEqual(page.pushes, [home()])
-    assert.deepEqual(page.replaces, [])
+    assert.deepEqual(page.replaces, [home()])
+    assert.deepEqual(page.pushes, [])
   })
 
   it('does nothing until the router knows the address', async () => {

@@ -14,10 +14,13 @@ import { useNativeMessages } from 'web/hooks/use-native-messages'
 import { createContext, useContext, useEffect, useRef } from 'react'
 import { usePrivateUser } from 'web/hooks/use-user'
 import { useEvent } from 'client-common/hooks/use-event'
-import { auth } from 'web/lib/firebase/users'
+import { auth, firebaseLogin } from 'web/lib/firebase/users'
 import { User as FirebaseUser } from 'firebase/auth'
 import { postMessageToNative } from 'web/lib/native/post-message'
-import { isShellPage } from 'web/lib/native/native-message-source'
+import {
+  isShellPage,
+  SIGN_IN_REQUESTED,
+} from 'web/lib/native/native-message-source'
 import { takeReviewRequest } from 'web/lib/native/store-review-request'
 import {
   IS_NATIVE_V2_KEY,
@@ -82,6 +85,18 @@ export const NativeMessageProvider = (props: { children: React.ReactNode }) => {
 
   useEffect(() => {
     postMessageToNative('versionRequested', {})
+  }, [])
+
+  // An embed inside the app cannot sign in by itself, so it asks this page
+  // (see firebaseLogin). Only while nobody is signed in here, which is when
+  // this page's own sign-in button would be showing.
+  useEffect(() => {
+    if (!isShellPage(window)) return
+    const signIn = () => {
+      if (!auth.currentUser) firebaseLogin()
+    }
+    window.addEventListener(SIGN_IN_REQUESTED, signIn)
+    return () => window.removeEventListener(SIGN_IN_REQUESTED, signIn)
   }, [])
 
   useNativeMessages(['version'], (type, data) => {

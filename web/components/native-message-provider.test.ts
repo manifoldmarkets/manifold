@@ -76,6 +76,9 @@ const mount = async (
   const pushTokens: string[] = []
   const signedIn: unknown[] = []
   const questSyncs: unknown[][] = []
+  // Who the web side has signed in, and each time this page started sign-in.
+  const auth: { currentUser: unknown } = { currentUser: null }
+  const logins: number[] = []
   // One router object for the life of the page, as Next gives.
   const router = { query, asPath: '/home', push: async () => true }
 
@@ -93,7 +96,10 @@ const mount = async (
       api: async (...args: unknown[]) => void apiCalls.push(args),
     },
     'web/lib/firebase/init': { app: {} },
-    'web/lib/firebase/users': { auth: { currentUser: null } },
+    'web/lib/firebase/users': {
+      auth,
+      firebaseLogin: () => void logins.push(Date.now()),
+    },
     'web/lib/service/analytics': {
       track: (...args: unknown[]) => void tracked.push(args),
     },
@@ -143,6 +149,17 @@ const mount = async (
     signedIn,
     questSyncs,
     getIsNative,
+    auth,
+    logins,
+    // What an embed inside the app dispatches on this page to have it start
+    // sign-in (see firebaseLogin).
+    signInRequested: () =>
+      settled(
+        () =>
+          void opened.window.dispatchEvent(
+            new Event('manifold-sign-in-requested')
+          )
+      ),
   }
 }
 
@@ -256,6 +273,34 @@ describe('the page the app shell loaded', () => {
     assert.deepEqual(page.pushTokens, [])
     assert.deepEqual(page.signedIn, [])
     assert.equal(page.localStorage.getItem('native-version'), null)
+  })
+})
+
+describe('an embed inside the app asking for sign-in', () => {
+  it('has the page the shell loaded start it, but only while nobody is signed in', async () => {
+    const page = await mount({ ...makeBridge(), localStorage: APP_FLAGS })
+    await page.signInRequested()
+    assert.equal(page.logins.length, 1)
+
+    // With somebody signed in there is no sign-in button on this page
+    // either, and starting sign-in in the app signs the current user out.
+    page.auth.currentUser = { uid: 'user-1' }
+    await page.signInRequested()
+    assert.equal(page.logins.length, 1)
+  })
+
+  it('is heard by no other page: not a browser, not a framed copy', async () => {
+    const pages: Parameters<typeof openPage>[0][] = [
+      { localStorage: APP_FLAGS },
+      { ...makeBridge(), framed: true, localStorage: APP_FLAGS },
+    ]
+    for (const opened of pages) {
+      const page = await mount(opened)
+      await page.signInRequested()
+      assert.deepEqual(page.logins, [])
+      await unmountAll()
+      closePage?.()
+    }
   })
 })
 
@@ -484,45 +529,57 @@ describe('the store review answer', () => {
     assert.equal(page.apiCalls.length, 1)
   })
 
-  it('is taken without its question named from a shell too old to name it', async () => {
-    // No version reported, or one from before the shell sent the reason back.
+  // A shell from before any sent the reason back; its answers name nothing.
+  const OLD_SHELL = { 'native-version': '"2.0.70"' }
+
+  it('is taken without its question named from a shell known to be too old to name it', async () => {
+    const { posts, page: opened } = inApp(OLD_SHELL)
+    const page = await mount(opened)
+    await page.askForReview()
+    // A reason that is there but is no string is not how an old shell
+    // answers: somebody asked with it. Left alone, on this shell too.
+    await page.fromShell(page.window, 'hasReviewAction', answer(null))
+    assert.equal(prompts(posts), 0)
+    await page.fromShell(page.window, 'hasReviewAction', answer())
+    assert.equal(prompts(posts), 1)
+    assert.deepEqual(requested(page.tracked), [
+      ['review_prompt_requested', { reason: 'win-bet' }],
+    ])
+  })
+
+  it('is left alone without its question named on any other shell', async () => {
+    // A shell that always names it, one that may or may not, and one whose
+    // version this page has not been told (the first load after install).
     const stored: Record<string, string>[] = [
-      {},
+      { 'native-version': '"2.1.0"' },
       { 'native-version': '"2.0.71"' },
+      {},
     ]
     for (const extra of stored) {
       const { posts, page: opened } = inApp(extra)
       const page = await mount(opened)
       await page.askForReview()
+      const [question] = questions(posts)
       await page.fromShell(page.window, 'hasReviewAction', answer())
+      await page.fromShell(page.window, 'hasReviewAction', answer(null))
+      assert.equal(prompts(posts), 0)
+      assert.deepEqual(page.apiCalls, [])
+      // This page's own answer still gets through afterwards.
+      await page.fromShell(page.window, 'hasReviewAction', answer(question))
       assert.equal(prompts(posts), 1)
-      assert.deepEqual(requested(page.tracked), [
-        ['review_prompt_requested', { reason: 'win-bet' }],
-      ])
       await unmountAll()
       closePage?.()
     }
   })
 
-  it('is left alone without its question named on a shell that always names it', async () => {
-    const { posts, page: opened } = inApp({ 'native-version': '"2.1.0"' })
-    const page = await mount(opened)
-    assert.equal(page.value()?.version, '2.1.0')
-    await page.askForReview()
-    const [question] = questions(posts)
-    await page.fromShell(page.window, 'hasReviewAction', answer())
-    await page.fromShell(page.window, 'hasReviewAction', answer(null))
-    assert.equal(prompts(posts), 0)
-    assert.deepEqual(page.apiCalls, [])
-    // This page's own answer still gets through afterwards.
-    await page.fromShell(page.window, 'hasReviewAction', answer(question))
-    assert.equal(prompts(posts), 1)
-  })
-
   it('is not waited for when the question could not be sent', async () => {
     // The bridge object without its postMessage, as after Android has killed
-    // the renderer: the question never leaves, so no answer is this page's.
-    const page = await mount({ bridge: {}, localStorage: APP_FLAGS })
+    // the renderer: the question never leaves, so no answer is this page's,
+    // not even an old shell's.
+    const page = await mount({
+      bridge: {},
+      localStorage: { ...APP_FLAGS, ...OLD_SHELL },
+    })
     assert.equal(page.value()?.isNative, true)
     await page.askForReview()
     await page.fromShell(page.document, 'hasReviewAction', answer())

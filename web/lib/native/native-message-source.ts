@@ -125,6 +125,21 @@ export const hasNativeBridge = (win: ShellWindow) =>
 export const isShellPage = (win: ShellWindow) =>
   hasNativeBridge(win) && !isFramedDocument(win)
 
+// True in a copy of the site framed by the page the shell loaded (an embed
+// seen inside the app). Only a frame of our own origin can tell: for any
+// other, looking at the top window is refused.
+export const isFramedInShellPage = (win: ShellWindow) => {
+  try {
+    return isFramedDocument(win) && isShellPage(win.top as ShellWindow)
+  } catch {
+    return false
+  }
+}
+
+// What such a frame dispatches on the top window to have that page start
+// sign-in (see firebaseLogin). The frame itself still never uses the bridge.
+export const SIGN_IN_REQUESTED = 'manifold-sign-in-requested'
+
 // The fields of a 'message' event this module reads. A real MessageEvent fits.
 export type MessageSourceFields = {
   isTrusted: boolean

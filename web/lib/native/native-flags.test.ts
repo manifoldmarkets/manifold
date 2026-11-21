@@ -255,19 +255,60 @@ describe('the sign-in button (firebaseLogin)', () => {
     assert.equal(popups.length, 1)
   })
 
-  it('opens the web sign-in in an embed inside the app, instead of doing nothing', async () => {
-    // Before: the embed chose the app's way (stored flags, bridge object), the
-    // message was not sent because a frame's are not, and the press did
-    // nothing at all.
-    const { posts, bridge } = makeBridge()
-    const { firebaseLogin, popups } = await load({
-      bridge,
+  it('asks the page around it to start sign-in, in an embed inside the app', async () => {
+    // A sign-in window opened from the frame would leave the app and could
+    // not come back to it, so none is opened. The frame does not use the
+    // bridge either, its own (Android hands it one) or the top page's.
+    const top = makeBridge()
+    const own = makeBridge()
+    const { window, firebaseLogin, popups } = await load({
+      bridge: own.bridge,
       framed: true,
       localStorage: FLAGGED,
+      // The page around the frame is the page the app's shell loaded.
+      setUp: (window) => {
+        const around = window.top as Record<string, unknown>
+        around.self = around
+        around.top = around
+        around.ReactNativeWebView = top.bridge
+      },
     })
+    let asked = 0
+    const around = window.top as EventTarget
+    around.addEventListener('manifold-sign-in-requested', () => asked++)
     await firebaseLogin()
-    assert.deepEqual(posts, [])
-    assert.equal(popups.length, 1)
+    assert.equal(asked, 1)
+    assert.deepEqual(popups, [])
+    assert.deepEqual(own.posts, [])
+    assert.deepEqual(top.posts, [])
+  })
+
+  it('opens the web sign-in in an embed on any other page', async () => {
+    // Framed by a page that is not the app, and by one the frame may not
+    // look at (another site's).
+    const anotherSites = (window: Record<string, unknown>) => {
+      window.top = new Proxy(
+        {},
+        {
+          get: () => {
+            throw new Error('blocked')
+          },
+        }
+      )
+    }
+    for (const setUp of [undefined, anotherSites]) {
+      const { posts, bridge } = makeBridge()
+      const { firebaseLogin, popups } = await load({
+        bridge,
+        framed: true,
+        localStorage: FLAGGED,
+        setUp,
+      })
+      await firebaseLogin()
+      assert.deepEqual(posts, [])
+      assert.equal(popups.length, 1)
+      closePage?.()
+    }
   })
 
   it('opens the web sign-in in a browser whose page has an element named like the bridge', async () => {

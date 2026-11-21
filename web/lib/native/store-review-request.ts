@@ -9,8 +9,8 @@
 // App.tsx, 'hasReviewActionRequested'). So the page puts a value of its own
 // making after the reason it sends, different for every question, and takes
 // only the answer that carries exactly that back. Shells built before the
-// reason was sent back answer without one; for those, and only those, any
-// answer while a question is outstanding is taken, as it always was.
+// reason was sent back answer with no reason at all; from a shell known to be
+// one of those, and only then, such an answer is taken, as it always was.
 
 import { randomString } from 'common/util/random'
 
@@ -21,23 +21,26 @@ const ANSWER_WINDOW_MS = 30_000
 // Between the reason and the value added to it. No reason contains it.
 const SEPARATOR = '#'
 
-// The first app version whose shell is sure to send the reason back. The shell
-// began doing so on 2026-05-26 (#3841), while the app was at 2.0.71; 2.1.0 is
-// the first version built after that. A 2.0.71 shell may or may not, depending
-// on whether it has taken that update, so it counts as one that may not.
-const SENDS_REASON_BACK_FROM = [2, 1, 0]
+// The first app version whose shell may send the reason back. The shell began
+// doing so on 2026-05-26 (#3841), and the app had been at 2.0.71 since
+// 2025-10-15, so a shell reporting anything lower runs code from before that
+// and never does. A 2.0.71 shell may or may not; later ones always do.
+const MAY_SEND_REASON_BACK_FROM = [2, 0, 71]
 
-/** Whether a shell reporting app version `version` always sends the reason back. */
-export const shellSendsReasonBack = (version: unknown) => {
+/**
+ * Whether a shell reporting app version `version` is too old ever to send the
+ * reason back. A version that is unknown or cannot be read does not count.
+ */
+export const shellNeverSendsReasonBack = (version: unknown) => {
   if (typeof version !== 'string' || !/^\d+(\.\d+)*$/.test(version))
     return false
   const parts = version.split('.').map(Number)
-  for (let i = 0; i < SENDS_REASON_BACK_FROM.length; i++) {
+  for (let i = 0; i < MAY_SEND_REASON_BACK_FROM.length; i++) {
     const part = parts[i] ?? 0
-    if (part !== SENDS_REASON_BACK_FROM[i])
-      return part > SENDS_REASON_BACK_FROM[i]
+    if (part !== MAY_SEND_REASON_BACK_FROM[i])
+      return part < MAY_SEND_REASON_BACK_FROM[i]
   }
-  return true
+  return false
 }
 
 let pending: { reason: string; sentAs: string; askedAt: number } | undefined
@@ -80,11 +83,16 @@ export const takeReviewRequest = (
   if (typeof sentBack === 'string') {
     // An answer to a question, and it says which. Only ours will do.
     if (sentBack !== request.sentAs) return null
-  } else if (shellSendsReasonBack(shellVersion)) {
-    // This shell sends ours back every time, so this answers something else.
+  } else if (
+    sentBack !== undefined ||
+    !shellNeverSendsReasonBack(shellVersion)
+  ) {
+    // A reason that is there but is no string (null, say) is never ours. No
+    // reason at all is how a shell from before reasons were sent back
+    // answers, and is taken only from a shell known to be one of those.
     return null
   }
-  // Ours; or an older shell's answer, which cannot say whose it is.
+  // Ours; or an old shell's answer, which cannot say whose it is.
   pending = undefined
   return request.reason
 }

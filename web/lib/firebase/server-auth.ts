@@ -47,7 +47,6 @@ export const redirectIfLoggedIn = <P extends { [k: string]: any }>(
       }
     } else {
       const finalDest = getSignedInRedirect(dest, ctx.query ?? {})
-      console.debug(`Redirecting to ${finalDest}.`)
       return { redirect: { destination: finalDest, permanent: false } }
     }
   }
@@ -90,7 +89,11 @@ export const getSignedInRedirect = (
           })
           .join('&')
       : ''
-  return (nativePlatform ? NATIVE_WAITING_PAGE : dest) + queryString
+  const path = nativePlatform ? NATIVE_WAITING_PAGE : dest
+  // The path only. The query can carry a preview token or a verification
+  // result, and those do not belong in the server's log.
+  console.debug(`Redirecting to ${path}.`)
+  return path + queryString
 }
 
 export const redirectIfLoggedOut = <P extends { [k: string]: any }>(
