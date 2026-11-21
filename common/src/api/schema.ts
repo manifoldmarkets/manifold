@@ -3785,6 +3785,22 @@ export const API = (_apiTypeCheck = {
       .strict(),
     returns: {} as { success: boolean },
   },
+  // Open user reports, for mods and admins (the handler checks the caller).
+  'get-user-reports': {
+    method: 'GET',
+    visibility: 'undocumented',
+    authed: true,
+    props: z
+      .object({
+        limit: z.coerce.number().int().gte(1).lte(100).default(50),
+        offset: z.coerce.number().int().gte(0).default(0),
+        order: z.enum(['asc', 'desc']).default('desc'),
+        cursorTime: z.string().datetime({ offset: true }).optional(),
+        cursorId: z.string().optional(),
+      })
+      .strict(),
+    returns: {} as { reports: Row<'reports'>[] },
+  },
   'create-post': {
     method: 'POST',
     visibility: 'public',

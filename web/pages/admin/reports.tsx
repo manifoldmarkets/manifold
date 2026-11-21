@@ -180,34 +180,18 @@ export const getReportBatch = async (p: {
   after?: ReportCursor
   ascending?: boolean
 }) => {
-  const ascending = p.ascending ?? false
-  const q = db
-    .from('reports')
-    .select()
-    .is('dismissed_by_user_id', null)
-    .order('created_time', { ascending })
-    .order('id', { ascending })
-
   const cursorTime =
     p.after?.createdTimeIso ??
     (p.after?.createdTime != null ? millisToTs(p.after.createdTime) : undefined)
-  if (cursorTime) {
-    const op = ascending ? 'gt' : 'lt'
-    if (p.after?.id) {
-      q.or(
-        `created_time.${op}.${cursorTime},and(created_time.eq.${cursorTime},id.${op}.${JSON.stringify(
-          p.after.id
-        )})`
-      )
-    } else if (ascending) q.gt('created_time', cursorTime)
-    else q.lt('created_time', cursorTime)
-    q.limit(p.limit)
-  } else {
-    const offset = p.offset ?? 0
-    q.range(offset, offset + p.limit - 1)
-  }
-
-  const { data } = await run(q)
+  // The reports table is not readable from the browser: the API checks that
+  // the caller is a mod or admin.
+  const { reports: data } = await api('get-user-reports', {
+    limit: p.limit,
+    order: p.ascending ? 'asc' : 'desc',
+    ...(cursorTime
+      ? { cursorTime, cursorId: p.after?.id }
+      : { offset: p.offset ?? 0 }),
+  })
   const last = data.at(-1)
   return {
     reports: await convertReports(data),
