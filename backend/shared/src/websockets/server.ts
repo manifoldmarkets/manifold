@@ -12,8 +12,9 @@ import {
 import {
   BroadcastPayload,
   ClientMessage,
+  ClientMessageType,
   ServerMessage,
-  CLIENT_MESSAGE_SCHEMA,
+  CLIENT_MESSAGE_SCHEMAS,
   WS_ACK_CODES,
   WS_MAX_PAYLOAD_BYTES,
   WS_MAX_TOPIC_LENGTH,
@@ -28,24 +29,13 @@ const SWITCHBOARD = new Switchboard()
 
 /**
  * Checks the credential from an identify message and says who it belongs to.
- * `uid` is only what the client claimed.
- *
- * Throws InvalidCredentialError for a credential that is no good. Any other
- * error means the credential could not be checked, and the client is told to
- * try again.
+ * `uid` is only what the client claimed. Throws if it cannot vouch for the
+ * credential, for whatever reason.
  */
 export type WebsocketAuthenticator = (credential: {
   uid?: string
   token?: string
 }) => Promise<ClientIdentity>
-
-/** A credential that was checked and will never be accepted. */
-export class InvalidCredentialError extends Error {
-  constructor(message: string) {
-    super(message)
-    this.name = 'InvalidCredentialError'
-  }
-}
 
 // if a connection doesn't ping for this long, we assume the other side is toast
 const CONNECTION_TIMEOUT_MS = 60 * 1000
@@ -126,16 +116,22 @@ function readTxid(raw: unknown) {
  * holds at most as many as a connection can hold, from the start of the list.
  */
 function parseMessage(raw: unknown): { msg: ClientMessage; requested: number } {
+  // The type picks the one schema the message is held to. Trying each schema
+  // in turn would let a message of one type be walked by the others.
+  const type = isRecord(raw) ? raw.type : undefined
+  if (
+    !isRecord(raw) ||
+    typeof type !== 'string' ||
+    !Object.prototype.hasOwnProperty.call(CLIENT_MESSAGE_SCHEMAS, type)
+  ) {
+    throw new MessageParseError('Unknown message type.')
+  }
   let candidate = raw
   let requested = 0
-  // The topic list is cut to size and checked by hand first. The schema would
-  // otherwise walk a list of any length and collect an error for each bad
-  // entry before refusing it.
-  if (
-    isRecord(raw) &&
-    (raw.type === 'subscribe' || raw.type === 'unsubscribe') &&
-    Array.isArray(raw.topics)
-  ) {
+  // A topic list, on any type of message, is cut to size and checked by hand
+  // first. A schema would walk a list of any length and collect an error for
+  // each bad entry before refusing it.
+  if (Array.isArray(raw.topics)) {
     requested = raw.topics.length
     const topics: unknown[] = raw.topics.slice(0, WS_MAX_TOPICS_PER_CONNECTION)
     const bad = topics.findIndex(
@@ -151,7 +147,8 @@ function parseMessage(raw: unknown): { msg: ClientMessage; requested: number } {
     }
     candidate = { ...raw, topics }
   }
-  const result = CLIENT_MESSAGE_SCHEMA.safeParse(candidate)
+  const schema = CLIENT_MESSAGE_SCHEMAS[type as ClientMessageType]
+  const result = schema.safeParse(candidate)
   if (!result.success) {
     const issues = result.error.issues.map((i) => {
       return {
@@ -184,19 +181,11 @@ async function identify(
   try {
     identity = await authenticate({ uid, token })
   } catch (err) {
-    if (err instanceof InvalidCredentialError) {
-      log.debug('Websocket identify refused.', { error: err.message })
-      throw new WebsocketRequestError(
-        'Could not verify that token.',
-        WS_ACK_CODES.invalidCredential
-      )
-    }
-    log.warn('Websocket identify could not be checked.', {
-      error: serializeError(err),
-    })
+    // A bad token, or a check that could not be made: the two look alike.
+    log.debug('Websocket identify refused.', { error: serializeError(err) })
     throw new WebsocketRequestError(
-      'Could not check that token right now.',
-      WS_ACK_CODES.unavailable
+      'Could not verify that token.',
+      WS_ACK_CODES.unverified
     )
   }
   if (!SWITCHBOARD.identify(ws, seq, identity)) {
@@ -206,6 +195,15 @@ async function identify(
     )
   }
 }
+
+// The list was longer than is read from one message. What was read was dealt
+// with, and the connection may well have room for the rest.
+const messageTooLong = (accepted: number) =>
+  new WebsocketRequestError(
+    `Only the first ${WS_MAX_TOPICS_PER_CONNECTION} topics of a message are read. Send the rest in another message.`,
+    WS_ACK_CODES.messageTooLong,
+    { accepted }
+  )
 
 async function processMessage(
   ws: WebSocket,
@@ -224,23 +222,20 @@ async function processMessage(
       }
       case 'subscribe': {
         const accepted = SWITCHBOARD.subscribe(ws, msg.topics)
-        if (accepted < requested) {
+        if (accepted < msg.topics.length) {
           throw new WebsocketRequestError(
             `Too many subscriptions: a connection can hold ${WS_MAX_TOPICS_PER_CONNECTION} topics.`,
             WS_ACK_CODES.overCapacity,
             { accepted }
           )
         }
+        if (msg.topics.length < requested) throw messageTooLong(accepted)
         break
       }
       case 'unsubscribe': {
         SWITCHBOARD.unsubscribe(ws, msg.topics)
         if (msg.topics.length < requested) {
-          throw new WebsocketRequestError(
-            `Only the first ${WS_MAX_TOPICS_PER_CONNECTION} topics of a message are read.`,
-            WS_ACK_CODES.overCapacity,
-            { accepted: msg.topics.length }
-          )
+          throw messageTooLong(msg.topics.length)
         }
         break
       }

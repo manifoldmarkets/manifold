@@ -2019,7 +2019,8 @@ Note: The websocket connection requires periodic pings (every 30-60 seconds) to 
 
 ### Limits
 
-- A connection can hold at most 10,000 topics. A `subscribe` that would pass that is taken as far as it fits: the ack then has `success: false`, `code: "over-capacity"` and `accepted`, the number of topics from the start of your list that you are now subscribed to.
+- A connection can hold at most 10,000 topics. A `subscribe` that would pass that is taken as far as it fits: the ack then has `success: false`, `code: "over-capacity"` and `accepted`, the number of topics from the start of your list that you are now subscribed to. Unsubscribe from something to make room.
+- Only the first 10,000 topics of one message are read. If you list more, the ack has `success: false`, `code: "message-too-long"` and `accepted`, the number that were read. The connection is not full: send the rest in another message.
 - A topic can be at most 200 characters long.
 - A message can be at most 2 MiB. The server closes a connection that sends a larger one.
 

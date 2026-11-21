@@ -13,10 +13,7 @@ import { usePathname } from 'next/navigation'
 import { api } from 'web/lib/api/api'
 import { PrivateMessageChannel } from 'common/supabase/private-messages'
 import { useAPIGetter } from 'web/hooks/use-api-getter'
-import {
-  useApiSubscription,
-  useOwnTopicsActive,
-} from 'client-common/hooks/use-api-subscription'
+import { useApiSubscription } from 'client-common/hooks/use-api-subscription'
 import { usePersistentInMemoryState } from 'client-common/hooks/use-persistent-in-memory-state'
 
 export function usePrivateMessages(
@@ -52,10 +49,6 @@ export function usePrivateMessages(
     onBroadcast: () => {
       fetchMessages()
     },
-  })
-  // A message sent before the socket was identified was not announced to it.
-  useOwnTopicsActive(() => {
-    fetchMessages()
   })
 
   return messages

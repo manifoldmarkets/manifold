@@ -14,14 +14,13 @@ jest.mock('shared/utils', () => ({
     return mockEnv.localOnly
   },
 }))
-// Only its error class and types are used; loading it needs a Redis client.
+// Only its types are used; loading it needs a Redis client.
 jest.mock('@redis/client', () => ({ createClient: jest.fn() }))
 
 import { authenticateWebsocket } from 'api/helpers/websocket-auth'
-import { InvalidCredentialError } from './server'
 
-const firebaseError = (code: string) =>
-  Object.assign(new Error(`Firebase said ${code}.`), { code })
+const firebaseError = (code: string, message = `Firebase said ${code}.`) =>
+  Object.assign(new Error(message), { code })
 
 beforeEach(() => {
   mockEnv.localOnly = false
@@ -54,43 +53,39 @@ describe('authenticateWebsocket', () => {
     for (const token of [undefined, '']) {
       await expect(
         authenticateWebsocket({ uid: 'alice', token })
-      ).rejects.toBeInstanceOf(InvalidCredentialError)
+      ).rejects.toThrow('Missing Firebase ID token')
     }
     expect(mockVerifyIdToken).not.toHaveBeenCalled()
   })
 
   it.each([
-    'auth/argument-error',
-    'auth/id-token-expired',
-    'auth/id-token-revoked',
-    'auth/user-disabled',
-  ])('refuses a token Firebase rejects with %s', async (code) => {
-    mockVerifyIdToken.mockRejectedValue(firebaseError(code))
+    // What firebase-admin 11 reports for a bad signature and, with the same
+    // code, for failing to fetch Google's signing keys.
+    firebaseError(
+      'auth/argument-error',
+      'Firebase ID token has invalid signature.'
+    ),
+    firebaseError(
+      'auth/argument-error',
+      'Error fetching public keys for Google certs: getaddrinfo ENOTFOUND www.googleapis.com'
+    ),
+    firebaseError('auth/id-token-expired'),
+    firebaseError('auth/id-token-revoked'),
+    firebaseError('auth/user-disabled'),
+    firebaseError('auth/internal-error'),
+    new Error('getaddrinfo ENOTFOUND www.googleapis.com'),
+  ])('refuses when Firebase does not verify the token: %s', async (failure) => {
+    mockVerifyIdToken.mockRejectedValue(failure)
     await expect(
       authenticateWebsocket({ uid: 'alice', token: 'a.b.c' })
-    ).rejects.toBeInstanceOf(InvalidCredentialError)
+    ).rejects.toBe(failure)
   })
 
   it('refuses a verified token that names no user', async () => {
     mockVerifyIdToken.mockResolvedValue({ exp: 1_800_000_000 })
     await expect(
       authenticateWebsocket({ uid: 'alice', token: 'a.b.c' })
-    ).rejects.toBeInstanceOf(InvalidCredentialError)
-  })
-
-  it('passes on any other failure as it is, so the client tries again', async () => {
-    for (const failure of [
-      firebaseError('auth/internal-error'),
-      new Error('getaddrinfo ENOTFOUND www.googleapis.com'),
-    ]) {
-      mockVerifyIdToken.mockRejectedValue(failure)
-      const error = await authenticateWebsocket({
-        uid: 'alice',
-        token: 'a.b.c',
-      }).catch((e: unknown) => e)
-      expect(error).toBe(failure)
-      expect(error).not.toBeInstanceOf(InvalidCredentialError)
-    }
+    ).rejects.toThrow('must contain Manifold user ID')
   })
 
   it('believes a bare uid only in LOCAL_ONLY mode, where there is no Firebase', async () => {
@@ -99,9 +94,9 @@ describe('authenticateWebsocket', () => {
       uid: 'alice',
       expiresAt: Number.POSITIVE_INFINITY,
     })
-    await expect(
-      authenticateWebsocket({ token: 'a.b.c' })
-    ).rejects.toBeInstanceOf(InvalidCredentialError)
+    await expect(authenticateWebsocket({ token: 'a.b.c' })).rejects.toThrow(
+      'Missing uid'
+    )
     expect(mockVerifyIdToken).not.toHaveBeenCalled()
   })
 })

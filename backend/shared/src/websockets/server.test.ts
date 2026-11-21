@@ -33,7 +33,6 @@ import { websocketTopic, WebsocketTopic } from 'common/api/websocket-topics'
 import { log } from 'shared/utils'
 import {
   broadcast,
-  InvalidCredentialError,
   listen,
   MessageParseError,
   WebsocketAuthenticator,
@@ -46,9 +45,8 @@ const HOUR = 60 * 60 * 1000
 // Broadcast last, so a client that has seen it has seen everything before it.
 const DONE = websocketTopic('test/:name', 'done')
 
-// Stands in for a Firebase ID token: "valid|<uid>|<expiry in ms>|<n>". A
-// token that starts with "down" is one the check cannot be made for just now.
-// Anything else is no good.
+// Stands in for a Firebase ID token: "valid|<uid>|<expiry in ms>|<n>".
+// Anything else is refused, as a bad token or a failed check would be.
 let tokens = 0
 const tokenFor = (uid: string, expiresAt = Date.now() + HOUR) =>
   `valid|${uid}|${expiresAt}|${tokens++}`
@@ -57,8 +55,7 @@ const authenticate = jest.fn<
   Parameters<WebsocketAuthenticator>
 >(async ({ token }) => {
   const [kind, uid, expiresAt] = (token ?? '').split('|')
-  if (kind === 'down') throw new Error('Could not fetch the public keys.')
-  if (kind !== 'valid') throw new InvalidCredentialError('Not one of ours.')
+  if (kind !== 'valid') throw new Error('Could not vouch for it.')
   return { uid, expiresAt: Number(expiresAt) }
 })
 /** Makes the next token check wait until `finish` is called. */
@@ -111,18 +108,27 @@ const until = async (condition: () => boolean) => {
   }
   if (!condition()) throw new Error('Timed out waiting.')
 }
+const quiet = () => {
+  jest.spyOn(console, 'error').mockImplementation(() => {})
+  return jest.spyOn(console, 'warn').mockImplementation(() => {})
+}
 
 /** A connected client, listening to `topics`. */
 const connect = async (topics: string[], user?: RealtimeUser) => {
   const client = new APIRealtimeClient(url)
   clients.push(client)
-  await until(() => client.state === WebSocket.OPEN)
   const received: ServerMessage<'broadcast'>[] = []
+  /**
+   * Waits for the client's current socket to be open and for the server to
+   * have its topics. (The ping is answered after the subscribe sent before it.)
+   */
+  const ready = async () => {
+    await until(() => client.state === WebSocket.OPEN)
+    await client.sendMessage('ping', {})
+  }
+  await ready()
   await client.subscribe([...topics, DONE], (msg) => received.push(msg))
   if (user) await client.setUser(user)
-  /** Waits for a socket the client has just opened to be subscribed again. */
-  const ready = () =>
-    until(() => client.state === WebSocket.OPEN && client.confirmed.has(DONE))
   /** The topics of everything delivered since the last call. */
   const delivered = async () => {
     broadcast(DONE, {})
@@ -132,7 +138,9 @@ const connect = async (topics: string[], user?: RealtimeUser) => {
       .map((msg) => msg.topic)
       .filter((topic) => topic !== DONE)
   }
-  return { client, received, ready, delivered }
+  const identified = () =>
+    until(() => client.connection.confirmed !== undefined)
+  return { client, received, ready, delivered, identified }
 }
 
 /** A bare socket, for sending what the client class never would. */
@@ -169,6 +177,19 @@ const connectRaw = async () => {
   return { ws, send, acks, delivered }
 }
 
+/** The frames of one type that a client sends on its current socket. */
+const framesSent = (client: APIRealtimeClient, type: string) => {
+  const frames: Record<string, unknown>[] = []
+  const { ws } = client
+  const send = ws.send.bind(ws)
+  ws.send = ((data: string) => {
+    const frame = JSON.parse(data)
+    if (frame.type === type) frames.push(frame)
+    send(data)
+  }) as typeof ws.send
+  return frames
+}
+
 const PRIVATE_TOPICS = [
   websocketTopic('user-notifications/:userId', ALICE),
   websocketTopic('user-notification-status/:userId', ALICE),
@@ -185,6 +206,8 @@ const broadcastAll = () => {
   for (const topic of [...PRIVATE_TOPICS, ...PUBLIC_TOPICS])
     broadcast(topic, { secret: topic })
 }
+const many = (n: number, from = 0) =>
+  Array.from({ length: n }, (_, i) => `contract/${from + i}`)
 
 describe('private topics', () => {
   it('sends a connection that never identifies the public topics only', async () => {
@@ -203,7 +226,7 @@ describe('private topics', () => {
     expect(received).toEqual([
       { type: 'broadcast', topic, data: { notification: { id: 'n1' } } },
     ])
-    expect(client.identity.confirmed).toBeDefined()
+    expect(client.connection.confirmed).toBeDefined()
   })
 
   it("does not send a signed-in user someone else's topics", async () => {
@@ -230,7 +253,7 @@ describe('private topics', () => {
       txid: 1,
       success: false,
       error: 'Could not verify that token.',
-      code: WS_ACK_CODES.invalidCredential,
+      code: WS_ACK_CODES.unverified,
     })
     expect(
       await send({ type: 'identify', txid: 2, uid: ALICE, token: 'forged' })
@@ -266,19 +289,19 @@ describe('private topics', () => {
     expect(await delivered()).toEqual(ALL_TOPICS)
   })
 
-  it('identifies again by itself after a reconnect', async () => {
-    const { client, ready, delivered } = await connect(
+  it('subscribes and identifies again by itself after a reconnect', async () => {
+    const { client, ready, delivered, identified } = await connect(
       ALL_TOPICS,
       signedIn(ALICE)
     )
-    const first = client.ws
+    const first = client.connection
     // Drop the connection from the server's side.
     for (const socket of wss.clients) socket.terminate()
-    await until(() => client.state === WebSocket.CLOSED)
+    await until(() => first.retired)
     client.connect()
-    expect(client.ws).not.toBe(first)
+    expect(client.connection).not.toBe(first)
     await ready()
-    await until(() => client.identity.confirmed !== undefined)
+    await identified()
 
     broadcastAll()
     expect(await delivered()).toEqual(ALL_TOPICS)
@@ -306,70 +329,108 @@ describe('private topics', () => {
 describe('signing out and switching accounts', () => {
   it('stops on sign-out, and starts for whoever signs in next', async () => {
     const topics = [...ALL_TOPICS, `user-notifications/${BOB}`]
-    const { client, ready, delivered } = await connect(topics, signedIn(ALICE))
-    const first = client.ws
+    const { client, ready, delivered, identified } = await connect(
+      topics,
+      signedIn(ALICE)
+    )
+    const first = client.connection
     broadcastAll()
     expect(await delivered()).toEqual(ALL_TOPICS)
 
     await client.setUser(undefined)
     // The socket Alice was known on is gone, not just told to forget her.
-    expect(client.ws).not.toBe(first)
+    expect(first.retired).toBe(true)
+    expect(client.connection).not.toBe(first)
+    // Public topics carry on, on the new socket.
     await ready()
     broadcastAll()
     expect(await delivered()).toEqual(PUBLIC)
 
     await client.setUser(signedIn(BOB))
-    await until(() => client.identity.confirmed !== undefined)
+    await identified()
     broadcastAll()
     broadcast(websocketTopic('user-notifications/:userId', BOB), {})
     expect(await delivered()).toEqual([...PUBLIC, `user-notifications/${BOB}`])
+  })
+
+  it('makes a new connection for every change of user once one has identified, and only then', async () => {
+    const token = tokenFor(ALICE)
+    const { client, ready, identified } = await connect([])
+    const first = client.connection
+
+    // Nobody yet, and then the first sign-in: nothing to shed.
+    await client.setUser(undefined)
+    await client.setUser(signedIn(ALICE, token))
+    expect(client.connection).toBe(first)
+    expect(first.confirmed).toBeDefined()
+
+    // The same user again, with the same or a newer token.
+    await client.setUser(signedIn(ALICE, token))
+    await client.setUser(signedIn(ALICE))
+    expect(client.connection).toBe(first)
+
+    // Someone else, and then nobody.
+    void client.setUser(signedIn(BOB))
+    const second = client.connection
+    expect(second).not.toBe(first)
+    expect(first.retired).toBe(true)
+    await ready()
+    await identified()
+    void client.setUser(undefined)
+    expect(client.connection).not.toBe(second)
+    expect(second.retired).toBe(true)
+    await until(() => wss.clients.size === 1)
   })
 
   it('does not become the user after sign-out, when their check finishes late', async () => {
     // The identify goes out, the server takes its time, the user signs out.
     const finish = holdNextCheck()
     const { client, ready, delivered } = await connect(ALL_TOPICS)
-    const first = client.ws
+    const first = client.connection
     void client.setUser(signedIn(ALICE))
     await until(() => authenticate.mock.calls.length === 1)
-    expect(client.identity).toMatchObject({ offered: true })
-    expect(client.identity.confirmed).toBeUndefined()
+    expect(first.identityStarted).toBe(true)
+    expect(first.confirmed).toBeUndefined()
 
     await client.setUser(undefined)
-    expect(client.ws).not.toBe(first)
+    expect(client.connection).not.toBe(first)
     await ready()
     finish(ALICE)
 
     broadcastAll()
     expect(await delivered()).toEqual(PUBLIC)
+    expect(first.confirmed).toBeUndefined()
   })
 
   it('ends the previous user at once on a switch, without waiting for the next token', async () => {
-    const { client, ready, delivered } = await connect(
+    const { client, ready, delivered, identified } = await connect(
       ALL_TOPICS,
       signedIn(ALICE)
     )
-    const first = client.ws
+    const first = client.connection
     // Bob's token doesn't arrive.
     let giveUp: (err: Error) => void = () => {}
     const stalled = new Promise<string>((_, reject) => (giveUp = reject))
     void client.setUser({ uid: BOB, getToken: () => stalled })
-    expect(client.ws).not.toBe(first)
+    expect(first.retired).toBe(true)
     await ready()
-    await until(() => client.identityRun !== undefined)
     broadcastAll()
     expect(await delivered()).toEqual(PUBLIC)
 
     // The stalled token holds nothing else up: a sign-in after it works.
+    const waiting = client.connection
     await client.setUser(signedIn(ALICE))
-    await until(() => client.identity.confirmed !== undefined)
+    expect(waiting.retired).toBe(true)
+    await ready()
+    await identified()
     broadcastAll()
     expect(await delivered()).toEqual(ALL_TOPICS)
 
     // Bob's token failing at last changes nothing for Alice.
+    quiet()
     giveUp(new Error('offline'))
     await new Promise((resolve) => setTimeout(resolve, 20))
-    expect(client.identity).toMatchObject({ failures: 0, retryAt: 0 })
+    expect(client.connection).toMatchObject({ failures: 0, retryAt: 0 })
     broadcastAll()
     expect(await delivered()).toEqual(ALL_TOPICS)
   })
@@ -400,21 +461,18 @@ describe('signing out and switching accounts', () => {
     expect(await pending).toMatchObject({ success: true })
   })
 
-  it('keeps a user whose newer token is refused or cannot be checked', async () => {
+  it('keeps a user whose newer token is refused', async () => {
+    quiet()
     let token = tokenFor(ALICE)
     const { client, delivered } = await connect(ALL_TOPICS, {
       uid: ALICE,
       getToken: async () => token,
     })
-    const error = jest.spyOn(console, 'error').mockImplementation(() => {})
-    for (const next of ['garbled', 'down']) {
-      token = next
-      client.identity.retryAt = 0
-      await client.syncIdentity()
-      broadcastAll()
-      expect(await delivered()).toEqual(ALL_TOPICS)
-    }
-    expect(error).toHaveBeenCalledTimes(2)
+    token = 'garbled'
+    await client.syncIdentity()
+    expect(client.connection.failures).toBe(1)
+    broadcastAll()
+    expect(await delivered()).toEqual(ALL_TOPICS)
   })
 
   it('signs out a connection that has used up its identify messages', async () => {
@@ -461,23 +519,89 @@ describe('signing out and switching accounts', () => {
   })
 })
 
-describe('what the client sends to identify', () => {
-  const identifyFrames = (client: APIRealtimeClient) => {
-    const frames: Record<string, unknown>[] = []
-    const send = client.ws.send.bind(client.ws)
-    client.ws.send = ((data: string) => {
-      const frame = JSON.parse(data)
-      if (frame.type === 'identify') frames.push(frame)
-      send(data)
-    }) as typeof client.ws.send
-    return frames
-  }
-  const quiet = () => jest.spyOn(console, 'error').mockImplementation(() => {})
+describe('a socket that has been replaced', () => {
+  it('cannot start a reconnect or close its successor when its own end arrives late', async () => {
+    // A heartbeat goes unanswered: the socket is given up on and another is
+    // opened while the first is still closing.
+    quiet()
+    const { client, ready, delivered, identified } = await connect(
+      ALL_TOPICS,
+      signedIn(ALICE)
+    )
+    const first = client.connection
+    const firstSocket = first.ws
+    client.connectionFailed(first)
+    expect(first.retired).toBe(true)
+    client.connect()
+    const second = client.connection
+    await ready()
+    await identified()
 
+    // The first socket's close and error turn up now. So does a late report
+    // that its heartbeat failed.
+    firstSocket.onclose?.({ code: 1006 } as CloseEvent)
+    firstSocket.onerror?.({} as Event)
+    ;(firstSocket as unknown as WebSocket).emit('close', 1006, Buffer.from(''))
+    client.connectionFailed(first)
+
+    expect(client.connection).toBe(second)
+    expect(second.retired).toBe(false)
+    expect(client.connectTimeout).toBeUndefined()
+    broadcastAll()
+    expect(await delivered()).toEqual(ALL_TOPICS)
+
+    // So a sign-out now leaves no socket behind that is still Alice.
+    await client.setUser(undefined)
+    await ready()
+    await until(() => wss.clients.size === 1)
+    broadcastAll()
+    expect(await delivered()).toEqual(PUBLIC)
+  })
+
+  it('fails what it had outstanding, and none of that reaches its successor', async () => {
+    quiet()
+    const finish = holdNextCheck()
+    const { client, ready } = await connect([])
+    const first = client.connection
+    const identifying = client.setUser(signedIn(ALICE))
+    await until(() => authenticate.mock.calls.length === 1)
+
+    client.connect()
+    await identifying
+    expect(first.confirmed).toBeUndefined()
+    await ready()
+    // The old socket's answer, had it come, would have nowhere to go.
+    finish(ALICE)
+    await until(() => client.connection.confirmed !== undefined)
+    expect(first.confirmed).toBeUndefined()
+    expect(authenticate).toHaveBeenCalledTimes(2)
+  })
+
+  it('does not count itself identified if it closed while the token was being fetched', async () => {
+    let release: (token: string) => void = () => {}
+    const getToken = jest.fn(
+      () => new Promise<string>((resolve) => (release = resolve))
+    )
+    const { client } = await connect([])
+    const first = client.connection
+    const identifying = client.setUser({ uid: ALICE, getToken })
+    await until(() => getToken.mock.calls.length === 1)
+
+    for (const socket of wss.clients) socket.terminate()
+    await until(() => first.retired)
+    release(tokenFor(ALICE))
+    await identifying
+
+    expect(first.confirmed).toBeUndefined()
+    expect(authenticate).not.toHaveBeenCalled()
+  })
+})
+
+describe('what the client sends to identify', () => {
   it('always includes a string uid, which API servers before the token require', async () => {
     const token = tokenFor(ALICE)
     const { client } = await connect([])
-    const frames = identifyFrames(client)
+    const frames = framesSent(client, 'identify')
     await client.setUser(signedIn(ALICE, token))
     expect(frames).toEqual([
       { type: 'identify', txid: expect.any(Number), uid: ALICE, token },
@@ -486,13 +610,10 @@ describe('what the client sends to identify', () => {
 
   it('sends nothing while signed out, and each token once', async () => {
     const { client } = await connect([])
-    const first = client.ws
-    const frames = identifyFrames(client)
+    const frames = framesSent(client, 'identify')
     await client.setUser(undefined)
     await client.syncIdentity()
     expect(frames).toHaveLength(0)
-    // Nothing was ever offered on this socket, so there is nothing to drop.
-    expect(client.ws).toBe(first)
 
     const alice = signedIn(ALICE)
     await Promise.all([client.setUser(alice), client.syncIdentity()])
@@ -501,61 +622,55 @@ describe('what the client sends to identify', () => {
     expect(frames).toHaveLength(1)
   })
 
-  it('sends a token the server calls invalid once, and the next token once', async () => {
-    quiet()
-    let token = 'garbled'
-    const { client } = await connect([])
-    const frames = identifyFrames(client)
-    await client.setUser({ uid: ALICE, getToken: async () => token })
-    for (let i = 0; i < 4; i++) await client.syncIdentity()
-    expect(frames).toHaveLength(1)
-    expect(client.identity).toMatchObject({ failures: 0, retryAt: 0 })
+  it.each([
+    ['a bad token', 'garbled'],
+    // The server cannot tell this from a bad token, so neither can the client.
+    ['a token that could not be checked just now', 'down'],
+  ])(
+    'offers %s again, waiting longer each time, for as long as it takes',
+    async (_what, token) => {
+      quiet()
+      const { client, delivered } = await connect(ALL_TOPICS)
+      const frames = framesSent(client, 'identify')
+      const { connection } = client
+      await client.setUser(signedIn(ALICE, token))
+      expect(frames).toHaveLength(1)
 
-    token = tokenFor(ALICE)
-    await client.syncIdentity()
-    expect(frames).toHaveLength(2)
-    expect(client.identity.confirmed).toBeDefined()
-  })
+      const waits: number[] = []
+      for (let i = 0; i < 5; i++) {
+        waits.push(connection.retryAt - Date.now())
+        // Not before the wait is over.
+        await client.syncIdentity()
+        expect(frames).toHaveLength(1 + i)
+        // The wait is over.
+        connection.retryAt = 0
+        await client.syncIdentity()
+        expect(frames).toHaveLength(2 + i)
+      }
+      expect(waits.map((ms) => Math.round(ms / 1000))).toEqual([
+        2, 4, 8, 16, 32,
+      ])
+      expect(connection.failures).toBe(6)
 
-  it('keeps trying a token that could not be checked, waiting longer each time', async () => {
-    quiet()
-    const { client, delivered } = await connect(ALL_TOPICS)
-    const frames = identifyFrames(client)
-    await client.setUser(signedIn(ALICE, 'down'))
-    expect(frames).toHaveLength(1)
-
-    // Not again before the wait is over.
-    const waits: number[] = []
-    for (let i = 0; i < 5; i++) {
-      waits.push(client.identity.retryAt - Date.now())
+      // The same token is accepted once the server can vouch for it.
+      authenticate.mockImplementationOnce(async () => ({
+        uid: ALICE,
+        expiresAt: Date.now() + HOUR,
+      }))
+      connection.retryAt = 0
       await client.syncIdentity()
-      expect(frames).toHaveLength(1 + i)
-      // The wait is over.
-      client.identity.retryAt = 0
-      await client.syncIdentity()
-      expect(frames).toHaveLength(2 + i)
+      expect(connection).toMatchObject({ failures: 0, retryAt: 0 })
+      broadcastAll()
+      expect(await delivered()).toEqual(ALL_TOPICS)
     }
-    expect(waits.map((ms) => Math.round(ms / 1000))).toEqual([2, 4, 8, 16, 32])
-    expect(client.identity.failures).toBe(6)
-
-    // The same token works once the check can be made.
-    authenticate.mockImplementationOnce(async () => ({
-      uid: ALICE,
-      expiresAt: Date.now() + HOUR,
-    }))
-    client.identity.retryAt = 0
-    await client.syncIdentity()
-    expect(client.identity).toMatchObject({ failures: 0, retryAt: 0 })
-    broadcastAll()
-    expect(await delivered()).toEqual(ALL_TOPICS)
-  })
+  )
 
   it('tries again later when the app cannot produce the token', async () => {
     quiet()
     let fail = true
     const token = tokenFor(ALICE)
     const { client } = await connect([])
-    const frames = identifyFrames(client)
+    const frames = framesSent(client, 'identify')
     await client.setUser({
       uid: ALICE,
       getToken: async () => {
@@ -564,20 +679,19 @@ describe('what the client sends to identify', () => {
       },
     })
     expect(frames).toHaveLength(0)
-    expect(client.identity.failures).toBe(1)
+    expect(client.connection.failures).toBe(1)
 
     fail = false
-    client.identity.retryAt = 0
+    client.connection.retryAt = 0
     await client.syncIdentity()
     expect(frames).toHaveLength(1)
   })
 
   it('does not send a token over an unencrypted connection to another machine', async () => {
-    quiet()
-    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {})
+    const warn = quiet()
     const getToken = jest.fn(async () => tokenFor(ALICE))
     const { client } = await connect([])
-    const frames = identifyFrames(client)
+    const frames = framesSent(client, 'identify')
     // As web's dev:remote script would have it.
     client.url = 'ws://192.168.1.99:8088/ws'
     await client.setUser({ uid: ALICE, getToken })
@@ -585,71 +699,12 @@ describe('what the client sends to identify', () => {
     expect(frames).toHaveLength(0)
     expect(getToken).not.toHaveBeenCalled()
     expect(warn).toHaveBeenCalledTimes(1)
+    expect(client.connection.identityStarted).toBe(false)
 
     // A uid with no token is no secret (LOCAL_ONLY development).
     await client.setUser({ uid: BOB })
     expect(frames).toEqual([expect.objectContaining({ uid: BOB })])
     expect(frames[0]).not.toHaveProperty('token')
-  })
-})
-
-describe("when the user's own topics start to arrive", () => {
-  it('tells listeners once per socket, not on every new token', async () => {
-    let token = tokenFor(ALICE)
-    const { client, ready } = await connect(ALL_TOPICS)
-    const active = jest.fn()
-    const stop = client.onIdentified(active)
-
-    await client.setUser({ uid: ALICE, getToken: async () => token })
-    expect(active).toHaveBeenCalledTimes(1)
-
-    // A refreshed token: the topics never stopped.
-    token = tokenFor(ALICE)
-    await client.syncIdentity()
-    expect(active).toHaveBeenCalledTimes(1)
-
-    // A new socket starts from nothing.
-    for (const socket of wss.clients) socket.terminate()
-    await until(() => client.state === WebSocket.CLOSED)
-    client.connect()
-    await ready()
-    await until(() => active.mock.calls.length === 2)
-
-    stop()
-    await client.setUser(undefined)
-    await client.setUser({ uid: ALICE, getToken: async () => token })
-    expect(active).toHaveBeenCalledTimes(2)
-  })
-
-  it('has delivery working by the time it tells them', async () => {
-    const topic = websocketTopic('user-notifications/:userId', ALICE)
-    const { client, received } = await connect([topic])
-    // A notification made while the token is still being checked is missed.
-    const finish = holdNextCheck()
-    const identified = client.setUser(signedIn(ALICE))
-    await until(() => authenticate.mock.calls.length === 1)
-    broadcast(topic, { notification: { id: 'missed' } })
-
-    // The listener is where a hook fetches again, to pick that one up.
-    client.onIdentified(() =>
-      broadcast(topic, { notification: { id: 'after' } })
-    )
-    finish(ALICE)
-    await identified
-    await until(() => received.length > 0)
-    expect(received.map((msg) => msg.data)).toEqual([
-      { notification: { id: 'after' } },
-    ])
-  })
-
-  it('does not tell them when the token is refused', async () => {
-    jest.spyOn(console, 'error').mockImplementation(() => {})
-    const { client } = await connect([])
-    const active = jest.fn()
-    client.onIdentified(active)
-    await client.setUser(signedIn(ALICE, 'garbled'))
-    await client.setUser(signedIn(BOB, 'down'))
-    expect(active).not.toHaveBeenCalled()
   })
 })
 
@@ -691,38 +746,8 @@ describe('the local debugging wildcard', () => {
   })
 })
 
-describe('subscriptions the server has no room for', () => {
-  const many = (n: number, from = 0) =>
-    Array.from({ length: n }, (_, i) => `contract/${from + i}`)
-
-  it('takes the first topics of a list longer than a connection holds, and says how many', async () => {
-    // A browser from before the client split its messages sends everything
-    // it holds in one message when it reconnects.
-    const { send, delivered } = await connectRaw()
-    const topics = [
-      ...PUBLIC,
-      ...many(WS_MAX_TOPICS_PER_CONNECTION),
-      'contract/last',
-    ]
-    expect(await send({ type: 'subscribe', txid: 7, topics })).toEqual({
-      type: 'ack',
-      txid: 7,
-      success: false,
-      error: expect.stringContaining('Too many subscriptions'),
-      code: WS_ACK_CODES.overCapacity,
-      accepted: WS_MAX_TOPICS_PER_CONNECTION,
-    })
-    // It keeps what fitted, public topics included, and stays connected.
-    // (One topic is dropped so the helper has room for its own.)
-    await send({ type: 'unsubscribe', topics: ['contract/1'] })
-    broadcastAll()
-    broadcast(websocketTopic('contract/:contractId', 'last'), {})
-    broadcast(websocketTopic('contract/:contractId', '0'), {})
-    expect(await delivered()).toEqual([...PUBLIC, 'contract/0'])
-    expect(log.error).not.toHaveBeenCalled()
-  })
-
-  it('takes part of a message that passes the limit, and says how much', async () => {
+describe('how many topics the server takes', () => {
+  it('fills a connection in order and says how far it got', async () => {
     const { send } = await connectRaw()
     expect(
       await send({
@@ -731,77 +756,171 @@ describe('subscriptions the server has no room for', () => {
       })
     ).toMatchObject({ success: true })
     expect(
-      await send({ type: 'subscribe', topics: many(5, 1_000_000) })
-    ).toMatchObject({
+      await send({ type: 'subscribe', txid: 7, topics: many(5, 1_000_000) })
+    ).toEqual({
+      type: 'ack',
+      txid: 7,
       success: false,
+      error: expect.stringContaining('Too many subscriptions'),
       code: WS_ACK_CODES.overCapacity,
       accepted: 2,
     })
+    expect(log.error).not.toHaveBeenCalled()
   })
 
-  it('keeps a refused topic wanted, and subscribes to it once there is room', async () => {
-    const { client } = await connect([])
-    const handler = jest.fn()
-    // DONE is the one topic it already has.
-    await client.subscribe(many(WS_MAX_TOPICS_PER_CONNECTION - 1), () => {})
-    expect(client.confirmed.size).toBe(WS_MAX_TOPICS_PER_CONNECTION)
+  it('takes the first topics of a list longer than it reads, and keeps the connection', async () => {
+    // A browser from before the client split its messages sends everything
+    // it holds in one message when it reconnects.
+    const { send, delivered } = await connectRaw()
+    const topics = [
+      ...PUBLIC,
+      ...many(WS_MAX_TOPICS_PER_CONNECTION),
+      'contract/last',
+    ]
+    expect(await send({ type: 'subscribe', topics })).toMatchObject({
+      success: false,
+      code: WS_ACK_CODES.messageTooLong,
+      accepted: WS_MAX_TOPICS_PER_CONNECTION,
+    })
+    // It keeps what was read, public topics included.
+    // (One topic is dropped so the helper has room for its own.)
+    await send({ type: 'unsubscribe', topics: ['contract/1'] })
+    broadcastAll()
+    broadcast(websocketTopic('contract/:contractId', 'last'), {})
+    broadcast(websocketTopic('contract/:contractId', '0'), {})
+    expect(await delivered()).toEqual([...PUBLIC, 'contract/0'])
+  })
 
-    await expect(client.subscribe(['contract/extra'], handler)).rejects.toThrow(
-      'no room'
+  it('does not call a connection full when only the message was too long', async () => {
+    const { send, delivered } = await connectRaw()
+    const repeats = Array.from(
+      { length: WS_MAX_TOPICS_PER_CONNECTION },
+      () => 'global'
     )
-    expect(client.full).toBe(true)
-    expect(client.subscriptions.has('contract/extra')).toBe(true)
-    expect(client.confirmed.has('contract/extra')).toBe(false)
+    expect(
+      await send({ type: 'subscribe', topics: [...repeats, 'global/new-bet'] })
+    ).toMatchObject({
+      success: false,
+      code: WS_ACK_CODES.messageTooLong,
+      accepted: WS_MAX_TOPICS_PER_CONNECTION,
+    })
+    // The rest can go straight out in another message.
+    expect(
+      await send({ type: 'subscribe', topics: ['global/new-bet'] })
+    ).toMatchObject({ success: true })
+    broadcastAll()
+    expect(await delivered()).toEqual(['global/new-bet'])
+  })
 
-    // A second listener on the same topic doesn't make it look subscribed.
-    const second = jest.fn()
-    await client.subscribe(['contract/extra'], second)
-    expect(client.confirmed.has('contract/extra')).toBe(false)
-    broadcast(websocketTopic('contract/:contractId', 'extra'), { n: 1 })
+  it('looks at no more of a topic list than it reads', async () => {
+    const { send } = await connectRaw()
+    // Fits in the byte cap many times over, and is far too long.
+    const topics = Array.from({ length: 300_000 }, () => 'a')
+    for (const type of ['subscribe', 'unsubscribe']) {
+      expect(await send({ type, topics })).toMatchObject({
+        success: false,
+        code: WS_ACK_CODES.messageTooLong,
+        accepted: WS_MAX_TOPICS_PER_CONNECTION,
+      })
+    }
+  })
+})
 
-    // Room is made, and the client asks again by itself.
-    await client.unsubscribe([DONE], client.subscriptions.get(DONE)![0])
-    await until(() => client.confirmed.has('contract/extra'))
-    expect(client.full).toBe(false)
+describe('the topics a client asks for', () => {
+  it('drops the ones the server refuses, says so, and keeps the rest working', async () => {
+    const warn = quiet()
+    const { client, delivered } = await connect(PUBLIC)
+    // DONE and the two public topics are already held.
+    await client.subscribe(many(WS_MAX_TOPICS_PER_CONNECTION - 3), () => {})
+    expect(warn).not.toHaveBeenCalled()
+
+    const handler = jest.fn()
+    await expect(
+      client.subscribe(['contract/extra', 'contract/more'], handler)
+    ).rejects.toThrow('Too many subscriptions')
+    expect(warn).toHaveBeenCalledTimes(1)
+    expect(warn.mock.calls[0][0]).toContain('refused 2 topics')
+    expect(client.subscriptions.has('contract/extra')).toBe(false)
+    expect(client.subscriptions.size).toBe(WS_MAX_TOPICS_PER_CONNECTION)
+
+    // What it already had is untouched.
+    broadcastAll()
+    broadcast(websocketTopic('contract/:contractId', 'extra'), {})
+    expect(await delivered()).toEqual(PUBLIC)
+    expect(handler).not.toHaveBeenCalled()
+
+    // Letting go of a dropped topic is nothing; asking again once there is
+    // room works.
+    const frames = framesSent(client, 'unsubscribe')
+    await client.unsubscribe(['contract/extra', 'contract/more'], handler)
+    expect(frames).toHaveLength(0)
+    await client.unsubscribe(
+      [PUBLIC[0]],
+      client.subscriptions.get(PUBLIC[0])![0]
+    )
+    await client.subscribe(['contract/extra'], handler)
     broadcast(websocketTopic('contract/:contractId', 'extra'), { n: 2 })
     await until(() => handler.mock.calls.length > 0)
-    expect(handler.mock.calls).toEqual([
-      [expect.objectContaining({ data: { n: 2 } })],
-    ])
-    expect(second).toHaveBeenCalledTimes(1)
+    expect(handler).toHaveBeenCalledWith(
+      expect.objectContaining({ data: { n: 2 } })
+    )
   })
 
-  it('records which part of a split subscribe the server took', async () => {
+  it('splits a long list across messages, and drops only what did not fit', async () => {
+    const warn = quiet()
     const { client } = await connect([])
     const topics = many(WS_MAX_TOPICS_PER_CONNECTION + 1500)
-    const sent: number[] = []
-    const send = client.ws.send.bind(client.ws)
-    client.ws.send = ((data: string) => {
-      const frame = JSON.parse(data)
-      if (frame.type === 'subscribe') sent.push(frame.topics.length)
-      send(data)
-    }) as typeof client.ws.send
+    const sent = framesSent(client, 'subscribe')
 
-    await expect(client.subscribe(topics, () => {})).rejects.toThrow('1501')
-    expect(sent).toEqual([...Array(11).fill(1000), 500])
+    await expect(client.subscribe(topics, () => {})).rejects.toThrow(
+      'Too many subscriptions'
+    )
+    expect(sent.map((frame) => (frame.topics as string[]).length)).toEqual([
+      ...Array(11).fill(1000),
+      500,
+    ])
     // DONE took one place, so all but the last 1,501 fitted.
-    expect(client.confirmed.size).toBe(WS_MAX_TOPICS_PER_CONNECTION)
-    expect(client.confirmed.has(topics[WS_MAX_TOPICS_PER_CONNECTION - 2])).toBe(
-      true
-    )
-    expect(client.confirmed.has(topics[WS_MAX_TOPICS_PER_CONNECTION - 1])).toBe(
-      false
-    )
-    expect(client.sending.size).toBe(0)
+    expect(client.subscriptions.size).toBe(WS_MAX_TOPICS_PER_CONNECTION)
+    expect(
+      client.subscriptions.has(topics[WS_MAX_TOPICS_PER_CONNECTION - 2])
+    ).toBe(true)
+    expect(
+      client.subscriptions.has(topics[WS_MAX_TOPICS_PER_CONNECTION - 1])
+    ).toBe(false)
+    expect(warn).toHaveBeenCalledTimes(3)
   })
 
-  it('sends again what a new socket has not confirmed', async () => {
-    const { client, ready, delivered } = await connect(PUBLIC)
-    for (const socket of wss.clients) socket.terminate()
-    await until(() => client.state === WebSocket.CLOSED)
-    expect(client.confirmed.size).toBeGreaterThan(0)
+  it('never registers a topic that is too long, so it cannot hold up the others', async () => {
+    const { client, ready, delivered } = await connect([])
+    const frames = framesSent(client, 'subscribe')
+    const tooLong = 'contract/'.padEnd(WS_MAX_TOPIC_LENGTH + 1, 'x')
+    await expect(
+      client.subscribe([PUBLIC[0], tooLong], () => {})
+    ).rejects.toThrow('at most 200 characters')
+    expect(frames).toHaveLength(0)
+    expect(client.subscriptions.has(tooLong)).toBe(false)
+    expect(client.subscriptions.has(PUBLIC[0])).toBe(false)
+
+    // Later subscriptions go through, now and on the next socket.
+    const got: string[] = []
+    await client.subscribe(PUBLIC, (msg) => got.push(msg.topic))
+    broadcastAll()
+    await delivered()
+    expect(got).toEqual(PUBLIC)
+
     client.connect()
-    expect(client.confirmed.size).toBe(0)
+    await ready()
+    broadcastAll()
+    await delivered()
+    expect(got).toEqual([...PUBLIC, ...PUBLIC])
+  })
+
+  it('are sent again on a new socket', async () => {
+    const { client, ready, delivered } = await connect(PUBLIC)
+    const first = client.connection
+    for (const socket of wss.clients) socket.terminate()
+    await until(() => first.retired)
+    client.connect()
     await ready()
     broadcastAll()
     expect(await delivered()).toEqual(PUBLIC)
@@ -809,6 +928,17 @@ describe('subscriptions the server has no room for', () => {
 })
 
 describe('limits on a message', () => {
+  const bad = Array.from({ length: 300_000 }, () => 7)
+  const loggedDetails = () =>
+    jest
+      .mocked(log.error)
+      .mock.calls.map(([error]) => error)
+      .filter(
+        (error): error is MessageParseError =>
+          error instanceof MessageParseError
+      )
+      .map((error) => error.details)
+
   it('answers a refused message with its number', async () => {
     const { send, ws } = await connectRaw()
     const long = 'contract/'.padEnd(WS_MAX_TOPIC_LENGTH + 1, 'x')
@@ -823,9 +953,11 @@ describe('limits on a message', () => {
     expect(
       await send({ type: 'identify', txid: 42, token: 'x'.repeat(9000) })
     ).toMatchObject({ txid: 42, success: false })
-    expect(await send({ type: 'nonsense', txid: 43 })).toMatchObject({
+    expect(await send({ type: 'nonsense', txid: 43 })).toEqual({
+      type: 'ack',
       txid: 43,
       success: false,
+      error: 'Unknown message type.',
     })
     expect(await send({ type: 'ping', txid: 44 })).toEqual({
       type: 'ack',
@@ -845,36 +977,46 @@ describe('limits on a message', () => {
     expect(acks.size).toBe(1)
   })
 
-  it('looks at no more of a topic list than a connection can hold', async () => {
-    const { send } = await connectRaw()
-    // Fits in the byte cap many times over, and is far too long.
-    const topics = Array.from({ length: 300_000 }, () => 'a')
-    expect(await send({ type: 'subscribe', topics })).toMatchObject({
-      success: false,
-      code: WS_ACK_CODES.overCapacity,
-      accepted: WS_MAX_TOPICS_PER_CONNECTION,
-    })
-    expect(await send({ type: 'unsubscribe', topics })).toMatchObject({
-      success: false,
-      code: WS_ACK_CODES.overCapacity,
-      accepted: WS_MAX_TOPICS_PER_CONNECTION,
-    })
-  })
+  it.each(['subscribe', 'unsubscribe', 'ping', 'identify'])(
+    'refuses a %s carrying a long list of bad topics with one error, not one each',
+    async (type) => {
+      const { send } = await connectRaw()
+      expect(await send({ type, txid: 9, topics: bad })).toEqual({
+        type: 'ack',
+        txid: 9,
+        success: false,
+        error: 'Error parsing message.',
+      })
+      expect(loggedDetails()).toEqual([
+        [{ field: 'topics.0', error: expect.any(String) }],
+      ])
+    }
+  )
 
-  it('refuses a list of bad topics with one error, not one each', async () => {
-    const { send } = await connectRaw()
-    const topics = Array.from({ length: 300_000 }, () => 7)
-    expect(await send({ type: 'subscribe', txid: 9, topics })).toEqual({
-      type: 'ack',
-      txid: 9,
-      success: false,
-      error: 'Error parsing message.',
-    })
-    const [error] = jest.mocked(log.error).mock.calls[0]
-    expect(error).toBeInstanceOf(MessageParseError)
-    expect((error as MessageParseError).details).toEqual([
-      { field: 'topics.0', error: expect.any(String) },
-    ])
+  it.each(['nonsense', 'constructor', 'toString', '__proto__', 7, null])(
+    'refuses a message of type %p at once, whatever else is in it',
+    async (type) => {
+      const { ws, acks } = await connectRaw()
+      ws.send(JSON.stringify({ type, txid: 9, topics: bad }))
+      await until(() => acks.has(9))
+      expect(acks.get(9)).toEqual({
+        type: 'ack',
+        txid: 9,
+        success: false,
+        error: 'Unknown message type.',
+      })
+      // No schema ran over it.
+      expect(loggedDetails()).toEqual([undefined])
+    }
+  )
+
+  it('ignores a list of good topics on a message that has no use for one', async () => {
+    const { send, delivered } = await connectRaw()
+    expect(
+      await send({ type: 'ping', topics: [...PUBLIC, ...many(100_000)] })
+    ).toMatchObject({ success: true })
+    broadcastAll()
+    expect(await delivered()).toEqual([])
   })
 
   it('closes a connection that sends a message over the payload cap', async () => {

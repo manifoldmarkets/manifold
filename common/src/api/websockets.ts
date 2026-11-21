@@ -8,11 +8,11 @@ import { z } from 'zod'
 // 10,000 topics is more than 60 pages. The longest topic,
 // `contract/<id>/user-metrics/<userId>`, is about 75 characters.
 export const WS_MAX_TOPIC_LENGTH = 200
-// A connection holds this many topics. A subscribe that would pass it is
-// taken as far as it fits (see `accepted` on the ack), not refused whole:
-// browsers from before the client split its messages send every topic they
-// hold in one message when they reconnect. Only this many topics of one
-// message are looked at.
+// A connection holds this many topics, about ten times what the largest page
+// asks for. A subscribe that would pass it is taken as far as it fits (see
+// `accepted` on the ack), not refused whole: browsers from before the client
+// split its messages send every topic they hold in one message when they
+// reconnect. Only this many topics of one message are looked at.
 export const WS_MAX_TOPICS_PER_CONNECTION = 10_000
 // The server closes a connection that sends a larger message (code 1009),
 // before anything is parsed. This counts bytes and is separate from the two
@@ -77,10 +77,10 @@ export const SERVER_MESSAGE_SCHEMAS = {
     txid: z.number().optional(),
     success: z.boolean(),
     error: z.string().optional(),
-    // Why a request was refused, for the client to act on. See WS_ACK_CODES.
+    // Why a request was refused. See WS_ACK_CODES.
     code: z.string().optional(),
-    // With 'over-capacity': how many topics, from the start of the message,
-    // were taken. The rest were not.
+    // On a refused subscribe or unsubscribe: how many topics, from the start
+    // of the message, were dealt with. The rest were not.
     accepted: z.number().optional(),
   }),
   broadcast: z.object({
@@ -91,16 +91,17 @@ export const SERVER_MESSAGE_SCHEMAS = {
 }
 
 export const WS_ACK_CODES = {
-  // The token is not one the server will ever accept. Sending it again is
-  // pointless; a newer token may work.
-  invalidCredential: 'invalid-credential',
-  // The token could not be checked just now. Worth trying again later.
-  unavailable: 'unavailable',
+  // The server could not vouch for the token: it is bad, or it could not be
+  // checked just now. The two can't be told apart, so try again after a wait.
+  unverified: 'unverified',
   rateLimited: 'rate-limited',
   // A later identify message on the same connection took this one's place.
   superseded: 'superseded',
-  // The connection holds as many topics as it may.
+  // The connection holds as many topics as it may. Unsubscribing makes room.
   overCapacity: 'over-capacity',
+  // The message listed more topics than are read from one message. Nothing is
+  // wrong with the connection: send the rest in another message.
+  messageTooLong: 'message-too-long',
 } as const
 
 export const SERVER_MESSAGE_SCHEMA = z.union([

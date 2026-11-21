@@ -3,7 +3,7 @@ import {
   ClientMessage,
   ClientMessageType,
   ServerMessage,
-  WS_ACK_CODES,
+  WS_MAX_TOPIC_LENGTH,
 } from './websockets'
 
 // mqp: useful for debugging
@@ -17,8 +17,8 @@ const RECONNECT_WAIT_MS = 5000
 const MAX_TOPICS_PER_MESSAGE = 1000
 // How long the app gets to produce the user's token.
 const TOKEN_TIMEOUT_MS = 30_000
-// After an identify fails for a reason other than the token being bad, the
-// next one waits this long, then twice as long each time, up to the cap.
+// After an identify fails, the next one waits this long, then twice as long
+// each time, up to the cap.
 const IDENTIFY_RETRY_MS = 2000
 const IDENTIFY_RETRY_MAX_MS = 60_000
 
@@ -58,9 +58,11 @@ export type RealtimeUser = {
   getToken?: () => Promise<string>
 }
 
-/** The server refused a request. `code` is one of WS_ACK_CODES, if it gave one. */
+/** The server answered a request and refused it. */
 export class RealtimeAckError extends Error {
+  // One of WS_ACK_CODES, if the server gave one.
   code?: string
+  // For a subscribe: how many topics, from the start of the list, it took.
   accepted?: number
   constructor(message: string, code?: string, accepted?: number) {
     super(message)
@@ -110,186 +112,112 @@ type OutstandingTxn = {
   timeout?: NodeJS.Timeout
 }
 
-// What has become of the identify messages sent on one socket.
-type IdentityState = {
-  // One has gone out. Answered or not, the server may be holding it.
-  offered: boolean
-  // The credential the server last confirmed.
-  confirmed?: string
-  // The credential the server last called invalid. It isn't offered again.
-  invalid?: string
-  // Failures in a row that were not the credential's fault, and the time
-  // before which no other is sent.
-  failures: number
-  retryAt: number
-}
-
-/** Client for the API websocket realtime server. Automatically manages reconnection
- * and resubscription on disconnect, and allows subscribers to get a callback
- * when something is broadcasted. */
-export class APIRealtimeClient {
-  ws!: WebSocket
-  url: string
-  txid: number
+/**
+ * One websocket, from the moment it is made until it is retired. Its requests,
+ * its heartbeat and what the server knows it as all live here and nowhere
+ * else. Once retired it does nothing more: a late event, answer or timer from
+ * an old socket has nothing of the next one to touch.
+ */
+class Connection {
+  ws: WebSocket
+  retired = false
+  private txid = 0
   // all txns that are in flight, with no ack/error/timeout
-  txns: Map<number, OutstandingTxn>
-  // subscribers by the topic they are subscribed to. This is what the app
-  // wants, whether or not the server has taken it.
-  subscriptions: Map<string, BroadcastHandler[]>
-  // For the current socket: the topics the server has confirmed, the topics
-  // sent and not yet answered, and whether the server has said it is full.
-  confirmed: Set<string>
-  sending: Set<string>
-  full: boolean
-  connectTimeout?: NodeJS.Timeout
-  heartbeat?: NodeJS.Timeout
-  // Who is signed in. With nobody, the connection is anonymous and only gets
-  // public topics.
-  user?: RealtimeUser
-  identity: IdentityState
-  // Goes up whenever the user changes or the socket is replaced. An identify
-  // that started under an earlier number is for someone or something that is
-  // gone, and its outcome is ignored.
-  identityEpoch: number
-  identityRun?: { epoch: number; again: boolean; promise: Promise<void> }
-  identifiedListeners: Set<() => void>
-  warnedNoTls: boolean
+  private txns = new Map<number, OutstandingTxn>()
+  private heartbeat?: ReturnType<typeof setInterval>
+  // Whether this socket has begun telling the server who the user is. From
+  // then on it is that user's and nobody else's: when the user changes, the
+  // client retires it and opens another.
+  identityStarted = false
+  // The credential the server last confirmed on this socket.
+  confirmed?: string
+  // Identify failures in a row, and the time before which no other is sent.
+  failures = 0
+  retryAt = 0
+  private identifying?: Promise<void>
+  private identifyAgain = false
 
-  constructor(url: string) {
-    this.url = url
-    this.txid = 0
-    this.txns = new Map()
-    this.subscriptions = new Map()
-    this.confirmed = new Set()
-    this.sending = new Set()
-    this.full = false
-    this.identity = { offered: false, failures: 0, retryAt: 0 }
-    this.identityEpoch = 0
-    this.identifiedListeners = new Set()
-    this.warnedNoTls = false
-    this.connect()
+  constructor(private client: APIRealtimeClient) {
+    // you may wish to refer to https://websockets.spec.whatwg.org/
+    // in order to check the semantics of events etc.
+    const ws = new WebSocket(client.url)
+    this.ws = ws
+    ws.onmessage = (ev) => {
+      if (!this.retired) this.receiveMessage(JSON.parse(ev.data))
+    }
+    ws.onerror = (ev) => {
+      if (this.retired) return
+      console.error('API websocket error: ', ev)
+      // this can fire without an onclose if this is the first time we ever try
+      // to connect, so we need to turn on our reconnect in that case
+      client.waitAndReconnect()
+    }
+    ws.onopen = (_ev) => {
+      if (this.retired) return
+      if (VERBOSE_LOGGING) {
+        console.info('API websocket opened.')
+      }
+      this.heartbeat = setInterval(() => {
+        this.request('ping', {}).catch((error) => {
+          if (this.retired) return
+          console.error('Heartbeat failed, attempting to reconnect:', error)
+          client.connectionFailed(this)
+        })
+        // Sends on a refreshed token (they last an hour).
+        this.syncIdentity()
+      }, HEARTBEAT_MS)
+      client
+        .sendTopics('subscribe', Array.from(client.subscriptions.keys()), this)
+        .catch(console.error)
+      this.syncIdentity()
+    }
+    ws.onclose = (ev) => {
+      if (this.retired) return
+      // note that if the connection closes due to an error, onerror fires and then this
+      if (VERBOSE_LOGGING) {
+        console.info(`API websocket closed with code=${ev.code}: ${ev.reason}`)
+      }
+      this.retire()
+      // 1000 is RFC code for normal on-purpose closure
+      if (ev.code !== 1000) {
+        client.waitAndReconnect()
+      }
+    }
   }
 
-  get state() {
-    return this.ws.readyState as ReadyState
+  get isOpen() {
+    return !this.retired && this.ws.readyState === WebSocket.OPEN
   }
 
-  close() {
-    this.dropSocket('Closed manually.')
-  }
-
-  // Closes the socket for good: nothing it does from here on is listened to,
-  // so it can't bring about a reconnect.
-  private dropSocket(reason: string) {
+  /** Ends this socket's part in anything. Safe to call more than once. */
+  retire(reason = 'Retired.') {
+    if (this.retired) return
+    this.retired = true
+    clearInterval(this.heartbeat)
+    // mqp: we might need to change how the txn stuff works if we ever want to
+    // implement "wait until i am subscribed, and then do something" in a component.
+    // right now it cannot be reliably used to detect that in the presence of reconnects
+    for (const txn of Array.from(this.txns.values())) {
+      clearTimeout(txn.timeout)
+      txn.reject(new Error('Websocket was closed.'))
+    }
+    this.txns.clear()
     const { ws } = this
     ws.onopen = null
     ws.onmessage = null
     ws.onclose = null
     // Closing a socket that is still connecting reports an error.
     ws.onerror = () => {}
-    clearInterval(this.heartbeat)
-    this.heartbeat = undefined
-    clearTimeout(this.connectTimeout)
-    this.connectTimeout = undefined
-    this.failOutstanding()
     ws.close(1000, reason)
   }
 
-  connect() {
-    // you may wish to refer to https://websockets.spec.whatwg.org/
-    // in order to check the semantics of events etc.
-    this.ws = new WebSocket(this.url)
-    // To the server a new socket is nobody, subscribed to nothing.
-    this.identity = { offered: false, failures: 0, retryAt: 0 }
-    this.identityEpoch++
-    this.confirmed.clear()
-    this.sending.clear()
-    this.full = false
-
-    this.ws.onmessage = (ev) => {
-      this.receiveMessage(JSON.parse(ev.data))
-    }
-    this.ws.onerror = (ev) => {
-      console.error('API websocket error: ', ev)
-      // this can fire without an onclose if this is the first time we ever try
-      // to connect, so we need to turn on our reconnect in that case
-      this.waitAndReconnect()
-    }
-    this.ws.onopen = (_ev) => {
-      if (VERBOSE_LOGGING) {
-        console.info('API websocket opened.')
-      }
-      if (this.heartbeat) {
-        clearInterval(this.heartbeat)
-      }
-      this.heartbeat = setInterval(async () => {
-        this.sendMessage('ping', {}).catch(console.error)
-        // Sends on a refreshed token (they last an hour), and sends again
-        // whatever the server has not confirmed.
-        this.syncIdentity()
-        this.syncSubscriptions()
-      }, HEARTBEAT_MS)
-      this.syncSubscriptions()
-      this.syncIdentity()
-    }
-    this.ws.onclose = (ev) => {
-      // note that if the connection closes due to an error, onerror fires and then this
-      if (VERBOSE_LOGGING) {
-        console.info(`API websocket closed with code=${ev.code}: ${ev.reason}`)
-      }
-      clearInterval(this.heartbeat)
-
-      // mqp: we might need to change how the txn stuff works if we ever want to
-      // implement "wait until i am subscribed, and then do something" in a component.
-      // right now it cannot be reliably used to detect that in the presence of reconnects
-      this.failOutstanding()
-
-      // 1000 is RFC code for normal on-purpose closure
-      if (ev.code !== 1000) {
-        this.waitAndReconnect()
-      }
-    }
-  }
-
-  waitAndReconnect() {
-    if (this.connectTimeout == null) {
-      this.connectTimeout = setTimeout(() => {
-        this.connectTimeout = undefined
-        this.connect()
-      }, RECONNECT_WAIT_MS)
-    }
-  }
-
-  private failOutstanding() {
-    for (const txn of Array.from(this.txns.values())) {
-      clearTimeout(txn.timeout)
-      txn.reject(new Error('Websocket was closed.'))
-    }
-    this.txns.clear()
-  }
-
-  // Drops the socket and opens another at once. The app's subscriptions are
-  // sent again when it opens.
-  private replaceSocket() {
-    this.dropSocket('Signed-in user changed.')
-    this.connect()
-  }
-
-  receiveMessage(msg: ServerMessage) {
+  private receiveMessage(msg: ServerMessage) {
     if (VERBOSE_LOGGING) {
       console.info('< Incoming API websocket message: ', msg)
     }
     switch (msg.type) {
       case 'broadcast': {
-        const handlers = this.subscriptions.get(msg.topic)
-        if (handlers == null) {
-          // it's not exceptional for a message to come in with no handlers --
-          // maybe the server didn't get our unsubscribe yet
-          return
-        }
-        for (const handler of handlers) {
-          handler(msg)
-        }
+        this.client.receiveBroadcast(msg)
         return
       }
       case 'ack': {
@@ -317,35 +245,199 @@ export class APIRealtimeClient {
     }
   }
 
-  async sendMessage<T extends ClientMessageType>(
+  /**
+   * Sends a message and resolves when the server has acknowledged it. Rejects
+   * if the server refuses it, does not answer in time, or the socket is not
+   * open: nothing counts as done without the server's word for it.
+   */
+  request<T extends ClientMessageType>(
     type: T,
     data: Omit<ClientMessage<T>, 'type' | 'txid'>
   ) {
     if (VERBOSE_LOGGING) {
       console.info(`> Outgoing API websocket ${type} message: `, data)
     }
-    if (this.state === WebSocket.OPEN) {
-      return new Promise<void>((resolve, reject) => {
-        const txid = this.txid++
-        const timeout = setTimeout(() => {
-          this.txns.delete(txid)
-          reject(new Error(`Websocket message with txid ${txid} timed out.`))
-        }, TIMEOUT_MS)
-        this.txns.set(txid, { resolve, reject, timeout })
-        this.ws.send(JSON.stringify({ type, txid, ...data }))
-      }).catch((error) => {
-        // If this is a heartbeat message that failed, trigger reconnection
-        if (type === 'ping') {
-          console.error('Heartbeat failed, attempting to reconnect:', error)
-          this.ws.close()
-          this.waitAndReconnect()
+    return new Promise<void>((resolve, reject) => {
+      if (!this.isOpen) {
+        reject(new Error('Websocket is not open.'))
+        return
+      }
+      const txid = this.txid++
+      const timeout = setTimeout(() => {
+        this.txns.delete(txid)
+        reject(new Error(`Websocket message with txid ${txid} timed out.`))
+      }, TIMEOUT_MS)
+      this.txns.set(txid, { resolve, reject, timeout })
+      this.ws.send(JSON.stringify({ type, txid, ...data }))
+    })
+  }
+
+  /**
+   * Shows the server the signed-in user's token, if it has not confirmed that
+   * token on this socket. Cheap to call often. One runs at a time; calls made
+   * meanwhile are folded into one more run after it.
+   */
+  syncIdentity() {
+    if (this.identifying) {
+      this.identifyAgain = true
+      return this.identifying
+    }
+    this.identifying = (async () => {
+      do {
+        this.identifyAgain = false
+        try {
+          await this.sendIdentity()
+        } catch (err) {
+          if (!this.retired) {
+            console.error('API websocket identify failed: ', err)
+          }
         }
-        throw error // Re-throw the error for other message types
-      })
+      } while (this.identifyAgain && !this.retired)
+      this.identifying = undefined
+    })()
+    return this.identifying
+  }
+
+  private async sendIdentity() {
+    const { client } = this
+    const user = client.user
+    if (!user || !this.isOpen) return
+    if (Date.now() < this.retryAt) return
+
+    let token: string | undefined
+    if (user.getToken) {
+      if (!mayCarryToken(client.url)) {
+        client.warnNoTls()
+        return
+      }
+      this.identityStarted = true
+      try {
+        token = await withTimeout(user.getToken(), TOKEN_TIMEOUT_MS)
+      } catch (err) {
+        this.identifyFailed()
+        throw err
+      }
+      // Retired while the token was fetched: this socket is done.
+      if (this.retired) return
+    }
+    const credential = `${user.uid} ${token ?? ''}`
+    if (credential === this.confirmed) return
+
+    this.identityStarted = true
+    try {
+      // The uid proves nothing. It tells the server whether this is the same
+      // user with a newer token, and API servers from before the token was
+      // checked reject an identify without one.
+      await this.request('identify', { uid: user.uid, token })
+    } catch (err) {
+      // Whatever the reason (a bad token, a timeout, the server unable to
+      // check it just now), it is tried again after a wait that grows.
+      this.identifyFailed()
+      throw err
+    }
+    this.confirmed = credential
+    this.failures = 0
+    this.retryAt = 0
+  }
+
+  private identifyFailed() {
+    this.failures++
+    this.retryAt = Date.now() + identifyRetryDelay(this.failures)
+  }
+}
+
+/** Client for the API websocket realtime server. Automatically manages reconnection
+ * and resubscription on disconnect, and allows subscribers to get a callback
+ * when something is broadcasted. */
+export class APIRealtimeClient {
+  url: string
+  // subscribers by the topic they are subscribed to
+  subscriptions: Map<string, BroadcastHandler[]>
+  // The socket in use. Every reconnect, and every change of signed-in user,
+  // retires it and makes a new one.
+  connection!: Connection
+  connectTimeout?: NodeJS.Timeout
+  // Who is signed in. With nobody, the connection is anonymous and only gets
+  // public topics.
+  user?: RealtimeUser
+  private warnedNoTls = false
+
+  constructor(url: string) {
+    this.url = url
+    this.subscriptions = new Map()
+    this.connect()
+  }
+
+  get ws() {
+    return this.connection.ws
+  }
+
+  get state() {
+    return this.ws.readyState as ReadyState
+  }
+
+  close() {
+    clearTimeout(this.connectTimeout)
+    this.connectTimeout = undefined
+    this.connection.retire('Closed manually.')
+  }
+
+  /** Opens a new socket. The one in use, if any, is retired first. */
+  connect() {
+    clearTimeout(this.connectTimeout)
+    this.connectTimeout = undefined
+    this.connection?.retire('Replaced.')
+    this.connection = new Connection(this)
+  }
+
+  waitAndReconnect() {
+    if (this.connectTimeout == null) {
+      this.connectTimeout = setTimeout(() => {
+        this.connectTimeout = undefined
+        this.connect()
+      }, RECONNECT_WAIT_MS)
+    }
+  }
+
+  // For the connection in use to say its heartbeat went unanswered.
+  connectionFailed(connection: Connection) {
+    if (connection !== this.connection) return
+    connection.retire('Heartbeat failed.')
+    this.waitAndReconnect()
+  }
+
+  // For the connection in use to hand over a broadcast.
+  receiveBroadcast(msg: ServerMessage<'broadcast'>) {
+    const handlers = this.subscriptions.get(msg.topic)
+    if (handlers == null) {
+      // it's not exceptional for a message to come in with no handlers --
+      // maybe the server didn't get our unsubscribe yet
+      return
+    }
+    for (const handler of handlers) {
+      handler(msg)
+    }
+  }
+
+  warnNoTls() {
+    if (this.warnedNoTls) return
+    this.warnedNoTls = true
+    console.warn(
+      'API websocket: not sending the sign-in token over an unencrypted connection to another machine. ' +
+        'Your own notifications, messages and settings will not update live.'
+    )
+  }
+
+  async sendMessage<T extends ClientMessageType>(
+    type: T,
+    data: Omit<ClientMessage<T>, 'type' | 'txid'>
+  ) {
+    if (this.connection.isOpen) {
+      return this.connection.request(type, data)
     } else {
       // expected if components in the code try to subscribe or unsubscribe
       // while the socket is closed -- in this case we expect to get the state
-      // fixed up in the websocket onopen handler when we reconnect
+      // fixed up when the next socket opens
     }
   }
 
@@ -353,189 +445,69 @@ export class APIRealtimeClient {
    * Tells the client who is signed in. Call it on every sign-in and sign-out,
    * and whenever the user's token changes.
    *
-   * When the user changes, a socket that was ever offered the previous user's
-   * token is dropped for a new one, there and then. Whatever became of that
-   * offer (confirmed, refused, still being checked, never answered), the
-   * server can no longer take this connection for the previous user.
+   * A socket that has begun identifying as one user is never used for another
+   * user, or for nobody. When the user changes it is retired on the spot and a
+   * new one opened, without waiting for a token. Whatever became of what the
+   * old socket sent (confirmed, refused, still being checked, never answered),
+   * the server can no longer take this client for the previous user, and
+   * nothing still arriving on the old socket reaches the new one. The topics
+   * the app is subscribed to are sent again when the new socket opens.
    */
   setUser(user: RealtimeUser | undefined) {
     const changed = user?.uid !== this.user?.uid
     this.user = user
-    if (changed) {
-      this.identityEpoch++
-      if (this.identity.offered) this.replaceSocket()
-    }
-    return this.syncIdentity()
+    if (changed && this.connection.identityStarted) this.connect()
+    return this.connection.syncIdentity()
   }
 
-  /**
-   * Calls `listener` each time the server starts treating this connection as
-   * the signed-in user, which is when their own topics start to arrive.
-   * Anything sent on those topics before then was not delivered. Returns a
-   * function that removes the listener.
-   */
-  onIdentified(listener: () => void) {
-    this.identifiedListeners.add(listener)
-    return () => {
-      this.identifiedListeners.delete(listener)
-    }
-  }
-
-  /**
-   * Shows the server the signed-in user's token, if it has not confirmed that
-   * token on this socket. Cheap to call often. Calls made while one is under
-   * way are folded into one more run after it.
-   */
+  /** See Connection.syncIdentity. */
   syncIdentity() {
-    const epoch = this.identityEpoch
-    const running = this.identityRun
-    if (running && running.epoch === epoch) {
-      running.again = true
-      return running.promise
-    }
-    const run = { epoch, again: false, promise: Promise.resolve() }
-    run.promise = (async () => {
-      do {
-        run.again = false
-        try {
-          await this.sendIdentity(epoch)
-        } catch (err) {
-          // If the user or the socket has changed since, it no longer matters.
-          if (epoch === this.identityEpoch) {
-            console.error('API websocket identify failed: ', err)
-          }
-        }
-      } while (run.again && this.identityEpoch === epoch)
-      if (this.identityRun === run) this.identityRun = undefined
-    })()
-    this.identityRun = run
-    return run.promise
+    return this.connection.syncIdentity()
   }
 
-  private async sendIdentity(epoch: number) {
-    const { user, identity } = this
-    if (!user || this.state !== WebSocket.OPEN) return
-    if (Date.now() < identity.retryAt) return
-
-    let token: string | undefined
-    if (user.getToken) {
-      if (!mayCarryToken(this.url)) {
-        if (!this.warnedNoTls) {
-          this.warnedNoTls = true
-          console.warn(
-            'API websocket: not sending the sign-in token over an unencrypted connection to another machine. ' +
-              'Your own notifications, messages and settings will not update live.'
-          )
-        }
-        return
-      }
-      try {
-        token = await withTimeout(user.getToken(), TOKEN_TIMEOUT_MS)
-      } catch (err) {
-        if (epoch === this.identityEpoch) this.identifyFailed(identity)
-        throw err
-      }
-      // The user or the socket changed while the token was fetched.
-      if (epoch !== this.identityEpoch) return
-    }
-    const credential = `${user.uid} ${token ?? ''}`
-    if (credential === identity.confirmed || credential === identity.invalid) {
-      return
-    }
-
-    identity.offered = true
-    try {
-      // The uid proves nothing. It tells the server whether this is the same
-      // user with a newer token, and API servers from before the token was
-      // checked reject an identify without one.
-      await this.sendMessage('identify', { uid: user.uid, token })
-    } catch (err) {
-      if (epoch === this.identityEpoch) {
-        if (
-          err instanceof RealtimeAckError &&
-          err.code === WS_ACK_CODES.invalidCredential
-        ) {
-          // No use sending this one again. The next token gets its own try.
-          identity.invalid = credential
-        } else {
-          // A timeout, the rate limit, or the server unable to check. The
-          // token may be fine, so it is offered again after a wait.
-          this.identifyFailed(identity)
-        }
-      }
-      throw err
-    }
-    if (epoch !== this.identityEpoch) return
-
-    const wasIdentified = identity.confirmed !== undefined
-    identity.confirmed = credential
-    identity.invalid = undefined
-    identity.failures = 0
-    identity.retryAt = 0
-    if (!wasIdentified) {
-      for (const listener of Array.from(this.identifiedListeners)) {
-        try {
-          listener()
-        } catch (err) {
-          console.error('API websocket identified listener failed: ', err)
-        }
-      }
-    }
-  }
-
-  private identifyFailed(identity: IdentityState) {
-    identity.failures++
-    identity.retryAt = Date.now() + identifyRetryDelay(identity.failures)
-  }
-
-  /**
-   * Sends the server every topic the app wants that it has not confirmed on
-   * this socket. Resolves when each has been answered; `confirmed` has the
-   * outcome. Topics that failed are sent again on the next heartbeat, and
-   * topics the server had no room for once it has room.
-   */
-  async syncSubscriptions() {
-    if (this.state !== WebSocket.OPEN || this.full) return
-    const ws = this.ws
-    const topics = Array.from(this.subscriptions.keys()).filter(
-      (topic) => !this.confirmed.has(topic) && !this.sending.has(topic)
-    )
+  // Sends topics to the server in messages of MAX_TOPICS_PER_MESSAGE. If the
+  // socket is not open they go out when the next one opens.
+  async sendTopics(
+    type: 'subscribe' | 'unsubscribe',
+    topics: string[],
+    connection = this.connection
+  ) {
+    if (!connection.isOpen) return
+    const failures: unknown[] = []
     await Promise.all(
-      chunk(topics, MAX_TOPICS_PER_MESSAGE).map((part) =>
-        this.sendSubscribe(ws, part)
-      )
+      chunk(topics, MAX_TOPICS_PER_MESSAGE).map(async (part) => {
+        try {
+          await connection.request(type, { topics: part })
+        } catch (err) {
+          if (type === 'subscribe' && err instanceof RealtimeAckError) {
+            // The server answered, and did not take all of them (the
+            // connection is full, most likely). Asking again would get the
+            // same answer, so they are dropped, and said to be.
+            const refused = part.slice(err.accepted ?? 0)
+            for (const topic of refused) this.subscriptions.delete(topic)
+            console.warn(
+              `API websocket: the server refused ${refused.length} topics (${err.message}) They will not update live.`
+            )
+          }
+          failures.push(err)
+        }
+      })
     )
-  }
-
-  // Never rejects: what the server took is recorded, and the rest stays
-  // unconfirmed.
-  private async sendSubscribe(ws: WebSocket, topics: string[]) {
-    for (const topic of topics) this.sending.add(topic)
-    let accepted = 0
-    let full = false
-    try {
-      await this.sendMessage('subscribe', { topics })
-      accepted = topics.length
-    } catch (err) {
-      if (
-        err instanceof RealtimeAckError &&
-        err.code === WS_ACK_CODES.overCapacity
-      ) {
-        // The server took the first `accepted` of them and has no more room.
-        accepted = err.accepted ?? 0
-        full = true
-      }
-    }
-    // A socket opened since has its own record.
-    if (this.ws !== ws) return
-    topics.forEach((topic, i) => {
-      this.sending.delete(topic)
-      if (i < accepted) this.confirmed.add(topic)
-    })
-    if (full) this.full = true
+    if (failures.length > 0) throw failures[0]
   }
 
   async subscribe(topics: string[], handler: BroadcastHandler) {
+    // The server refuses a whole message over one topic that is too long, so
+    // such a topic is never registered.
+    const tooLong = topics.find((topic) => topic.length > WS_MAX_TOPIC_LENGTH)
+    if (tooLong !== undefined) {
+      throw new Error(
+        `A topic can be at most ${WS_MAX_TOPIC_LENGTH} characters: ${tooLong.slice(
+          0,
+          40
+        )}...`
+      )
+    }
     // Register every topic locally first, then tell the server about the new
     // ones in a single message. (Returning from inside the loop used to drop
     // every topic after the first new one when several were passed at once.)
@@ -549,23 +521,8 @@ export class APIRealtimeClient {
         existingHandlers.push(handler)
       }
     }
-    if (newTopics.length === 0) return
-    await this.syncSubscriptions()
-    // If the socket is closed, they are sent when the next one opens.
-    if (this.state !== WebSocket.OPEN) return
-    const unconfirmed = newTopics.filter(
-      (topic) =>
-        this.subscriptions.has(topic) &&
-        !this.confirmed.has(topic) &&
-        !this.sending.has(topic)
-    )
-    if (unconfirmed.length > 0) {
-      // They stay wanted, and are sent again when that can work.
-      throw new Error(
-        this.full
-          ? `The server has no room on this connection for ${unconfirmed.length} more topics.`
-          : `Subscribing to ${unconfirmed.length} topics failed.`
-      )
+    if (newTopics.length > 0) {
+      return await this.sendTopics('subscribe', newTopics)
     }
   }
 
@@ -573,35 +530,19 @@ export class APIRealtimeClient {
     const droppedTopics: string[] = []
     for (const topic of new Set(topics)) {
       const existingHandlers = this.subscriptions.get(topic)
-      if (existingHandlers == null) {
-        console.error(`Subscription mapping busted -- ${topic} handlers null.`)
+      // Nothing to do for a topic that was never registered, or that was
+      // dropped because the server refused it.
+      if (existingHandlers == null) continue
+      const remainingHandlers = existingHandlers.filter((h) => h != handler)
+      if (remainingHandlers.length > 0) {
+        this.subscriptions.set(topic, remainingHandlers)
       } else {
-        const remainingHandlers = existingHandlers.filter((h) => h != handler)
-        if (remainingHandlers.length > 0) {
-          this.subscriptions.set(topic, remainingHandlers)
-        } else {
-          this.subscriptions.delete(topic)
-          droppedTopics.push(topic)
-        }
+        this.subscriptions.delete(topic)
+        droppedTopics.push(topic)
       }
     }
-    if (droppedTopics.length === 0) return
-    const ws = this.ws
-    try {
-      await Promise.all(
-        chunk(droppedTopics, MAX_TOPICS_PER_MESSAGE).map((part) =>
-          this.sendMessage('unsubscribe', { topics: part })
-        )
-      )
-      // That made room on the server.
-      if (this.ws === ws) this.full = false
-    } finally {
-      if (this.ws === ws) {
-        // Whether or not the server answered, don't count on it still having
-        // them: one that is wanted again gets sent again.
-        for (const topic of droppedTopics) this.confirmed.delete(topic)
-        this.syncSubscriptions()
-      }
+    if (droppedTopics.length > 0) {
+      return await this.sendTopics('unsubscribe', droppedTopics)
     }
   }
 }
