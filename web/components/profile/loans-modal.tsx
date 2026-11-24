@@ -75,22 +75,15 @@ export function LoansModal(props: {
       return
     }
 
-    // Round input to whole number for display
-    amountToRequest = Math.floor(amountToRequest)
-
-    // Clamp to maximum available (use actual max, not rounded)
-    const maxAvailable = requestLoanMaxActual
-
-    // If user selected the rounded max (or slider is at max), send the actual max
-    if (amountToRequest === requestLoanMax && requestLoanMax < maxAvailable) {
-      amountToRequest = maxAvailable
-    } else if (amountToRequest > maxAvailable) {
-      amountToRequest = maxAvailable
-      setLoanAmount(Math.floor(maxAvailable))
-    } else {
-      // For display, keep the rounded amount
-      setLoanAmount(amountToRequest)
+    // Whole mana only, and never more than the whole-mana max shown. The
+    // server recomputes the limits from live equity, so sending the exact
+    // fractional max we read a moment ago can land a hair over and be refused.
+    amountToRequest = Math.min(Math.floor(amountToRequest), requestLoanMax)
+    if (amountToRequest <= 0) {
+      toast.error('Please enter a valid loan amount')
+      return
     }
+    setLoanAmount(amountToRequest)
 
     setLoaning(true)
     if (isQuickLoan) {
@@ -115,6 +108,8 @@ export function LoansModal(props: {
     } catch (e: any) {
       console.error(e)
       toast.error(e.message || 'Error requesting loan')
+      // The limits we showed are stale if the server refused; show its figures.
+      refetchLoanData()
     } finally {
       setLoaning(false)
       setQuickLoanLoading(null)
@@ -129,10 +124,10 @@ export function LoansModal(props: {
       api('me/update', { hasSeenLoanModal: true })
   }, [isOpen, user.hasSeenLoanModal])
 
-  // Store actual max (before rounding) for use in API calls and validation
-  const requestLoanMaxActual = Math.min(availableGeneralLoan, availableToday)
-  // Round down for display/slider max
-  const requestLoanMax = Math.floor(requestLoanMaxActual)
+  // Whole mana: what is shown, slid to, and requested.
+  const requestLoanMax = Math.floor(
+    Math.min(availableGeneralLoan, availableToday)
+  )
 
   // Create filtered slider values that respect the max (rounded down)
   // Ensures the rounded max is included as the last value
@@ -486,20 +481,15 @@ export function LoansModal(props: {
                       setLoanAmount(undefined)
                       return
                     }
-                    // Round to whole number
-                    const roundedAmount = Math.floor(newAmount)
-                    const maxAvailable = requestLoanMaxActual
-                    // Clamp to max available
-                    if (roundedAmount > maxAvailable) {
-                      setLoanAmount(Math.floor(maxAvailable))
-                    } else {
-                      setLoanAmount(roundedAmount)
-                    }
+                    // Whole mana, clamped to the max available
+                    setLoanAmount(
+                      Math.min(Math.floor(newAmount), requestLoanMax)
+                    )
                   }}
                   error={requestLoanError}
                   setError={setRequestLoanError}
                   disabled={loaning}
-                  maximumAmount={requestLoanMaxActual}
+                  maximumAmount={requestLoanMax}
                   showSlider={false}
                   token="M$"
                   disregardUserBalance
@@ -512,8 +502,6 @@ export function LoansModal(props: {
                     amount={getRequestLoanSliderIndex(loanAmount)}
                     onChange={(index) => {
                       const newAmount = requestLoanSliderValues[index] ?? 0
-                      // Store rounded amount for display
-                      // If user selects the max slider value (rounded max), we'll send actual max in API call
                       setLoanAmount(Math.floor(newAmount))
                     }}
                     step={1}

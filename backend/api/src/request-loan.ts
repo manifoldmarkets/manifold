@@ -9,9 +9,10 @@ import {
   calculateDailyLoanLimit,
   distributeLoanProportionally,
   filterLoanEquityMetrics,
-  isUserEligibleForGeneralLoan,
   isMarketEligibleForLoan,
   getMidnightPacific,
+  clampLoanToLimit,
+  isUserEligibleForGeneralLoan,
 } from 'common/loans'
 import { Contract } from 'common/contract'
 import { MarginLoanTxn } from 'common/txn'
@@ -75,7 +76,9 @@ export const requestLoan: APIHandler<'request-loan'> = async (props, auth) => {
     )
   }
 
-  const { txnQuery, balanceUpdateQuery } = payUserLoan(user.id, amount)
+  // What is actually paid out: a request a fraction of a mana over a live
+  // limit is clamped to it inside the transaction (see planGeneralLoan).
+  let grantedAmount = amount
 
   const { userUpdates, distributions } = await betsQueue.enqueueFn(async () => {
     return runTransactionWithRetries(
@@ -120,7 +123,7 @@ export const requestLoan: APIHandler<'request-loan'> = async (props, auth) => {
 
         const midnightPT = getMidnightPacific()
 
-        const distributions = await planGeneralLoan(
+        const { distributions, granted } = await planGeneralLoan(
           tx,
           user.id,
           amount,
@@ -128,6 +131,8 @@ export const requestLoan: APIHandler<'request-loan'> = async (props, auth) => {
           portfolioMetric,
           midnightPT
         )
+        grantedAmount = granted
+        const { txnQuery, balanceUpdateQuery } = payUserLoan(user.id, granted)
 
         // Loan tracking must accrue against the old marginLoan, so it runs
         // before the increment.
@@ -160,21 +165,23 @@ export const requestLoan: APIHandler<'request-loan'> = async (props, auth) => {
   }, [auth.uid])
 
   broadcastUserUpdates(userUpdates)
-  log(`User ${user.id} took general loan of ${amount}`)
+  log(`User ${user.id} took general loan of ${grantedAmount}`)
 
   return {
     success: true,
-    amount,
+    amount: grantedAmount,
     distributed: distributions,
   }
 }
 
 // Must be called with the user row locked: the limits and the distribution
 // are only valid against loan state no other request can change.
+// Returns the amount actually granted: a request that overshoots a limit by
+// less than LOAN_LIMIT_TOLERANCE is clamped to it (see clampLoanToLimit).
 const planGeneralLoan = async (
   tx: SupabaseTransaction,
   userId: string,
-  amount: number,
+  requestedAmount: number,
   maxLoanPercent: number,
   portfolioMetric: PortfolioMetrics,
   midnightPT: Date
@@ -203,15 +210,16 @@ const planGeneralLoan = async (
 
   // Check total loan limit based on equity (tier-specific)
   // Override loanTotal with live value so validation matches the UI display
+  const maxLoan = calculateMaxGeneralLoanAmount(equity, maxLoanPercent)
+  let granted = clampLoanToLimit(requestedAmount, maxLoan - loanTotal)
   if (
     !isUserEligibleForGeneralLoan(
       { ...portfolioMetric, loanTotal },
       equity,
-      amount,
+      granted,
       maxLoanPercent
     )
   ) {
-    const maxLoan = calculateMaxGeneralLoanAmount(equity, maxLoanPercent)
     const currentLoan = loanTotal
     throw new APIError(
       400,
@@ -234,9 +242,13 @@ const planGeneralLoan = async (
     [userId, midnightPT.toISOString()]
   )
   const todayLoans = todayLoansResult?.total ?? 0
+  // Compared with the room left, not added back to today's total: a clamped
+  // amount equals the room exactly, but todayLoans + (dailyLimit - todayLoans)
+  // can round to just above dailyLimit.
+  const availableToday = Math.max(0, dailyLimit - todayLoans)
+  granted = clampLoanToLimit(granted, availableToday)
 
-  if (todayLoans + amount > dailyLimit) {
-    const availableToday = Math.max(0, dailyLimit - todayLoans)
+  if (granted > availableToday) {
     throw new APIError(
       400,
       `Daily loan limit exceeded. You can borrow up to ${dailyLimit.toFixed(
@@ -273,7 +285,7 @@ const planGeneralLoan = async (
 
   // Distribute loan proportionally
   const distributions = distributeLoanProportionally(
-    amount,
+    granted,
     unresolvedManaMetrics
   )
 
@@ -284,7 +296,7 @@ const planGeneralLoan = async (
     )
   }
 
-  return distributions
+  return { distributions, granted }
 }
 
 const payUserLoan = (userId: string, payout: number) => {

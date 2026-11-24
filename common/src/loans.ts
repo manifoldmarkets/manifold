@@ -232,6 +232,19 @@ export const isUserEligibleForLoan = (portfolio: PortfolioMetrics) => {
 }
 
 /**
+ * A request that overshoots a loan limit by less than this is clamped to the
+ * limit instead of refused. The client computes the max it offers from an
+ * earlier read, and both limits move with equity between that read and the
+ * request, so an honest "borrow the max" can land a fraction of a mana over.
+ */
+export const LOAN_LIMIT_TOLERANCE = 1
+
+export const clampLoanToLimit = (amount: number, available: number) => {
+  if (available <= 0 || amount <= available) return amount
+  return amount - available < LOAN_LIMIT_TOLERANCE ? available : amount
+}
+
+/**
  * Check if user is eligible for a general loan based on equity.
  * Using equity instead of net worth prevents the feedback loop.
  */
@@ -246,7 +259,10 @@ export const isUserEligibleForGeneralLoan = (
 
   const maxLoan = calculateMaxGeneralLoanAmount(equity, maxLoanPercent)
   const currentLoan = loanTotal ?? 0
-  return currentLoan + requestedAmount <= maxLoan
+  // Compared with the room left, not added back to the current total: an
+  // amount clamped to that room (clampLoanToLimit) equals it exactly, but
+  // currentLoan + (maxLoan - currentLoan) can round to just above maxLoan.
+  return requestedAmount <= maxLoan - currentLoan
 }
 
 /**

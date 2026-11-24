@@ -1,6 +1,9 @@
 import {
   canTakeLoans,
+  clampLoanToLimit,
   filterLoanEquityMetrics,
+  isUserEligibleForGeneralLoan,
+  LOAN_LIMIT_TOLERANCE,
   sumExcludedPerpEquity,
 } from './loans'
 
@@ -151,5 +154,61 @@ describe('sumExcludedPerpEquity', () => {
     const kept = filterLoanEquityMetrics(metrics, contractsById)
     expect(kept.map((m) => m.contractId)).toEqual(['binary'])
     expect(sumExcludedPerpEquity(metrics, contractsById)).toEqual(700)
+  })
+})
+
+describe('clampLoanToLimit', () => {
+  it('leaves a request within the limit alone', () => {
+    expect(clampLoanToLimit(100, 100)).toBe(100)
+    expect(clampLoanToLimit(99.5, 100)).toBe(99.5)
+  })
+
+  // The modal offers a max it computed from an earlier read of the limits;
+  // equity moving between that read and the request can put an honest
+  // "borrow the max" a fraction of a mana over the live limit.
+  it('clamps an overshoot of under a mana down to the limit', () => {
+    expect(clampLoanToLimit(100, 99.4)).toBe(99.4)
+    expect(clampLoanToLimit(100.99, 100)).toBe(100)
+  })
+
+  it('does not clamp an overshoot of a mana or more', () => {
+    expect(clampLoanToLimit(100 + LOAN_LIMIT_TOLERANCE, 100)).toBe(
+      100 + LOAN_LIMIT_TOLERANCE
+    )
+    expect(clampLoanToLimit(150, 100)).toBe(150)
+  })
+
+  it('never clamps to a limit that is already used up', () => {
+    expect(clampLoanToLimit(0.5, 0)).toBe(0.5)
+    expect(clampLoanToLimit(0.5, -3)).toBe(0.5)
+  })
+})
+
+describe('isUserEligibleForGeneralLoan', () => {
+  const portfolio = (loanTotal: number) =>
+    ({ loanTotal } as Parameters<typeof isUserEligibleForGeneralLoan>[0])
+
+  it('allows up to the room under the cap and refuses more', () => {
+    expect(isUserEligibleForGeneralLoan(portfolio(40), 100, 60)).toBe(true)
+    expect(isUserEligibleForGeneralLoan(portfolio(40), 100, 60.01)).toBe(false)
+    expect(isUserEligibleForGeneralLoan(portfolio(40), 100, 160, 2)).toBe(true)
+  })
+
+  it('refuses when there is no equity', () => {
+    expect(isUserEligibleForGeneralLoan(portfolio(0), 0, 1)).toBe(false)
+  })
+
+  // 0.3 + (0.9 - 0.3) is 0.9000000000000001 in floating point, so adding the
+  // clamped amount back to the current loan would refuse it.
+  it('accepts an amount clamped to exactly the room left', () => {
+    const equity = 0.9
+    const loanTotal = 0.3
+    const room = equity - loanTotal
+    expect(loanTotal + room).toBeGreaterThan(equity)
+    const granted = clampLoanToLimit(room + 0.5, room)
+    expect(granted).toBe(room)
+    expect(
+      isUserEligibleForGeneralLoan(portfolio(loanTotal), equity, granted)
+    ).toBe(true)
   })
 })
