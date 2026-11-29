@@ -115,11 +115,18 @@ let markets: { [id: string]: Market }
 let pendingAnswers: Answer[]
 let snapshots: { [contractId: string]: DrizzlePriceSnapshot | Error }
 
+// Whether each market's rows carry LP shares (none, unless a case says so).
+let unitsRows: { [contractId: string]: boolean } = {}
 const tx = {
   oneOrNone: jest.fn(async (sql: string, params: unknown[]) => {
     if (sql.includes('select mechanism'))
       return { mechanism: markets[params[0] as string]?.mechanism }
     return { subsidy_pool: 0 }
+  }),
+  one: jest.fn(async (sql: string, params: unknown[]) => {
+    if (sql.includes('as units'))
+      return { units: !!unitsRows[params[0] as string] }
+    throw new Error(`unexpected: ${sql}`)
   }),
 }
 const pg = {
@@ -136,6 +143,7 @@ beforeEach(() => {
   jest.clearAllMocks()
   jest.spyOn(Math, 'random').mockReturnValue(0.5)
   markets = {}
+  unitsRows = {}
   pendingAnswers = []
   snapshots = {}
   mocked(createSupabaseDirectClient).mockReturnValue(pg as never)

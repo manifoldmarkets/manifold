@@ -1,4 +1,16 @@
-import { CPMMContract, CPMMMultiContract, isMultiCpmm } from 'common/contract'
+import {
+  CPMMContract,
+  CPMMMultiContract,
+  isMultiCpmm,
+  LP_UNITS_ENABLED,
+  usesLpUnits,
+} from 'common/contract'
+import {
+  getLiquidityDeployPlan,
+  getLiquidityPoolsAndBuckets,
+} from 'common/liquidity-units'
+import { convertLiquidity } from 'common/supabase/liquidity'
+import { insertLiquidityAdjustments } from 'shared/helpers/liquidity-shares'
 import { mapAsync } from 'common/util/promise'
 import { APIError } from 'common/api/utils'
 import {
@@ -12,11 +24,12 @@ import {
   getCpmmProbability,
   isDeepenableProb,
 } from 'common/calculate-cpmm'
-import { Answer } from 'common/answer'
+import { Answer, answerP } from 'common/answer'
 import { formatMoneyWithDecimals } from 'common/util/format'
 import { shuffle, sumBy } from 'lodash'
 import {
   SupabaseDirectClient,
+  SupabaseTransaction,
   createSupabaseDirectClient,
 } from 'shared/supabase/init'
 import { convertAnswer } from 'common/supabase/contracts'
@@ -31,6 +44,7 @@ import { updateContract } from 'shared/supabase/contracts'
 import { broadcastUpdatedAnswers } from 'shared/websockets/helpers'
 import {
   DrizzledPool,
+  DrizzlePriceSnapshot,
   getAnswerDrizzleWaitReason,
   getDrizzleLossWaitReason,
   getDrizzlePriceSnapshot,
@@ -42,8 +56,27 @@ import {
 export const drizzleLiquidity = async () => {
   const pg = createSupabaseDirectClient()
 
+  // Markets with pending liquidity of their own, and markets that keep LP
+  // shares (usesLpUnits: here, linked cpmm-multi-2 ones) with pending
+  // liquidity in any open answer: on those, this phase deploys every bucket
+  // (drizzleUnitsMarket).
   const data = await pg.manyOrNone<{ id: string }>(
-    `select id from contracts where (data->'subsidyPool')::numeric > 1e-7`
+    `select id from contracts where (data->'subsidyPool')::numeric > 1e-7
+    union
+    select c.id from contracts c
+    where c.mechanism = 'cpmm-multi-2'
+      and (c.data->>'shouldAnswersSumToOne')::boolean
+      and c.resolution is null and c.resolution_time is null
+      and exists (
+        select 1 from answers a
+        where a.contract_id = c.id and a.subsidy_pool > 1e-7
+          and a.resolution is null
+      )
+      and ($1 or exists (
+        select 1 from contract_liquidity l
+        where l.contract_id = c.id and l.data ? 'shares'
+      ))`,
+    [LP_UNITS_ENABLED]
   )
   const contractIds = shuffle(data.map((doc) => doc.id))
   log('found', contractIds.length, 'markets to drizzle')
@@ -51,6 +84,8 @@ export const drizzleLiquidity = async () => {
   // Markets and answers whose liquidity stays pending on this run because
   // their prices haven't settled (common/src/liquidity-drizzle.ts).
   let waiting = 0
+  // Markets that keep LP shares, whose answers this phase drizzles too.
+  const unitsMarkets = new Set<string>()
 
   // One market that can't be drizzled (a pool the add rejects, a deleted
   // contract) is logged and skipped, so it stops neither the rest nor the
@@ -59,7 +94,7 @@ export const drizzleLiquidity = async () => {
     contractIds,
     async (cid) => {
       try {
-        if (await drizzleMarket(pg, cid)) waiting++
+        if (await drizzleMarket(pg, cid, unitsMarkets)) waiting++
       } catch (e) {
         log.error(`drizzleMarket failed for ${cid}`, { e })
       }
@@ -68,12 +103,16 @@ export const drizzleLiquidity = async () => {
   )
 
   // A resolved answer has paid out its pool and its subsidy and never pays out
-  // again, so nothing goes into it (see drizzleMarket).
-  const answers = await pg.map(
-    `select * from answers where subsidy_pool > 1e-7 and resolution is null`,
-    [],
-    convertAnswer
-  )
+  // again, so nothing goes into it (see drizzleMarket). The answers of a
+  // market that keeps LP shares were drizzled with it above, or wait with
+  // it.
+  const answers = (
+    await pg.map(
+      `select * from answers where subsidy_pool > 1e-7 and resolution is null`,
+      [],
+      convertAnswer
+    )
+  ).filter((a) => !unitsMarkets.has(a.contractId))
 
   log('found', answers.length, 'answers to drizzle')
 
@@ -108,9 +147,28 @@ export const drizzleLiquidity = async () => {
     log('left', waiting, 'markets and answers pending until prices settle')
 }
 
+// Whether a market that can keep LP shares (usesLpUnits) does: once the
+// switch is on, or once any of its rows carries them.
+const keepsLpUnits = async (tx: SupabaseDirectClient, contractId: string) =>
+  LP_UNITS_ENABLED ||
+  (
+    await tx.one<{ units: boolean }>(
+      `select exists (
+        select 1 from contract_liquidity
+        where contract_id = $1 and data ? 'shares'
+      ) as units`,
+      [contractId]
+    )
+  ).units
+
 // Returns whether the market's pending liquidity was left where it is
-// because its prices haven't settled.
-const drizzleMarket = async (pg: SupabaseDirectClient, contractId: string) => {
+// because its prices haven't settled. Adds the market to `unitsMarkets` if
+// it keeps LP shares.
+const drizzleMarket = async (
+  pg: SupabaseDirectClient,
+  contractId: string,
+  unitsMarkets: Set<string>
+) => {
   // What the attempt that committed decided.
   let waitReason: string | undefined
   let waitingSlug: string | undefined
@@ -134,7 +192,6 @@ const drizzleMarket = async (pg: SupabaseDirectClient, contractId: string) => {
     const contract = fetched as CPMMContract | CPMMMultiContract
 
     const { subsidyPool, slug, uniqueBettorCount } = contract
-    if ((subsidyPool ?? 0) < 1e-7) return
 
     // Returns whether the liquidity waits, keeping why.
     const waits = (reason: string | undefined) => {
@@ -142,6 +199,16 @@ const drizzleMarket = async (pg: SupabaseDirectClient, contractId: string) => {
       waitingSlug = slug
       return reason !== undefined
     }
+
+    // A market that keeps LP shares: every bucket, a quarter of each add
+    // at a time, issued shares at what the pools are worth now.
+    if (usesLpUnits(contract) && (await keepsLpUnits(pgTrans, contractId))) {
+      unitsMarkets.add(contractId)
+      waits(await drizzleUnitsMarket(pgTrans, contract, snapshot))
+      return
+    }
+
+    if ((subsidyPool ?? 0) < 1e-7) return
     if (waits(getDrizzleWaitReason(snapshot, contract))) return
 
     const r = Math.random()
@@ -301,6 +368,152 @@ const drizzleMarket = async (pg: SupabaseDirectClient, contractId: string) => {
   return waitReason !== undefined
 }
 
+// One run of the drizzle on a market that keeps LP shares, in its
+// transaction, under its lock (taken first, as for every market): every
+// bucket of pending liquidity, the market's and each answer's, goes in
+// together (getLiquidityDeployPlan in common/src/liquidity-units.ts). Of a
+// bucket's joint part, the share the drizzle has always taken; of each add,
+// a quarter of its amount, issued LP shares at what the pools and the joint
+// pending are worth before any of the run goes in, so every row of the run
+// gets one price. The run goes in only if the drizzle's check of the prices
+// passes on every pool it changes, against the whole amount; otherwise
+// nothing is written. Returns why the liquidity waits, if it does.
+const drizzleUnitsMarket = async (
+  tx: SupabaseTransaction,
+  contract: CPMMContract | CPMMMultiContract,
+  snapshot: DrizzlePriceSnapshot | undefined
+): Promise<string | undefined> => {
+  const { id: contractId, slug } = contract
+  // A resolved market has paid its pending liquidity out (resolution
+  // leaves the rows as they are, for an unresolve to restore).
+  if (contract.isResolved || contract.resolutionTime) return undefined
+  if (
+    isMultiCpmm(contract) &&
+    contract.answers.some((a) => a.resolution || a.resolutionTime)
+  )
+    return undefined
+  const market = getLiquidityPoolsAndBuckets(contract)
+  if (!market) return undefined
+  const { pools, buckets } = market
+  if (
+    !(
+      buckets.market > 1e-7 ||
+      Object.values(buckets.answers).some((x) => x > 1e-7)
+    )
+  )
+    return undefined
+  const early = getDrizzleWaitReason(snapshot, contract)
+  if (early) return early
+
+  const liquidities = await tx.map(
+    `select * from contract_liquidity where contract_id = $1`,
+    [contractId],
+    convertLiquidity
+  )
+  const v = (contract.uniqueBettorCount ?? 0) < 50 ? 0.3 : 0.6
+  const plan = getLiquidityDeployPlan({
+    pools,
+    buckets,
+    liquidities,
+    jointPace: { market: Math.random() * v, answer: Math.random() * 0.4 },
+    now: Date.now(),
+  })
+  // Rows whose LP shares can't be priced (shares out, pools of no value)
+  // keep their pending liquidity; the joint part still goes in.
+  if (plan.rowsWait)
+    log('left the added liquidity of', slug, 'pending:', plan.rowsWait)
+  if (!(plan.amount > 0)) return undefined
+
+  const lossWait = getDrizzleLossWaitReason(
+    snapshot,
+    plan.pools.map(({ answerId, before, after }) => ({
+      ...(answerId === undefined ? {} : { answerId }),
+      before,
+      after,
+    })),
+    plan.amount
+  )
+  if (lossWait) return lossWait
+
+  // The rows of amount 0 due first, then each row's part: its pending
+  // lowered from what it was read as, its LP shares, and the part's record.
+  // Under the lock nothing else writes these rows, so one that has changed
+  // means something wrote outside it, and nothing goes in.
+  await insertLiquidityAdjustments(tx, contract, plan)
+  const read = Object.fromEntries(liquidities.map((l) => [l.id, l]))
+  for (const row of plan.rows) {
+    const updated = await tx.oneOrNone(
+      `update contract_liquidity
+      set data = data || jsonb_build_object(
+        'pending', $3::numeric, 'shares', $4::numeric, 'deploys', $5::jsonb)
+      where contract_id = $1 and liquidity_id = $2
+        and (data->>'pending')::numeric = $6::numeric
+      returning liquidity_id`,
+      [
+        contractId,
+        row.id,
+        row.pending,
+        row.shares,
+        JSON.stringify(row.deploys),
+        read[row.id].pending,
+      ]
+    )
+    if (!updated)
+      throw new APIError(
+        500,
+        `Liquidity row ${row.id} changed while it was being deployed`
+      )
+  }
+
+  // The pools and the buckets, as worked out under the lock.
+  const bucketAfter = (answerId?: string) =>
+    plan.buckets.find((b) => b.answerId === answerId)?.after
+  if (pools.kind === 'binary') {
+    const after = plan.pools[0]?.after
+    await updateContract(tx, contractId, {
+      ...(after ? { pool: after.pool, p: after.p } : {}),
+      subsidyPool: bucketAfter(undefined) ?? buckets.market,
+    })
+  } else if (isMultiCpmm(contract)) {
+    const poolAfter = Object.fromEntries(
+      plan.pools.map((x) => [x.answerId as string, x.after])
+    )
+    // Every answer gets the same fields, as one bulk update needs.
+    await updateAnswers(
+      tx,
+      contractId,
+      contract.answers.map((a) => {
+        const { pool, p } = poolAfter[a.id] ?? {
+          pool: { YES: a.poolYes, NO: a.poolNo },
+          p: answerP(a),
+        }
+        return {
+          id: a.id,
+          poolYes: pool.YES,
+          poolNo: pool.NO,
+          p,
+          prob: getCpmmProbability(pool, p),
+          subsidyPool: bucketAfter(a.id) ?? a.subsidyPool ?? 0,
+        }
+      })
+    )
+    await updateContract(tx, contractId, {
+      subsidyPool: bucketAfter(undefined) ?? buckets.market,
+    })
+  }
+
+  log(
+    'added subsidy',
+    formatMoneyWithDecimals(plan.amount),
+    'to',
+    slug,
+    'of which',
+    plan.rows.length,
+    'added rows issued LP shares'
+  )
+  return undefined
+}
+
 // Returns whether the answer's pending liquidity was left where it is
 // because its price hasn't settled.
 const drizzleAnswer = async (pg: SupabaseDirectClient, answerId: string) => {
@@ -330,10 +543,25 @@ const drizzleAnswer = async (pg: SupabaseDirectClient, answerId: string) => {
     // Read just the mechanism column, but INSIDE the tx (a v1->v2 conversion can flip it; a
     // stale pre-job read could apply the lossy v1 add to a converted market) — the win over
     // getContract is skipping the whole data-blob fetch+convert once per subsidized answer.
-    const row = await tx.oneOrNone<{ mechanism: string }>(
-      `select mechanism from contracts where id = $1`,
+    const row = await tx.oneOrNone<{
+      mechanism: string
+      sums_to_one: boolean | null
+    }>(
+      `select mechanism, (data->>'shouldAnswersSumToOne')::boolean as sums_to_one
+      from contracts where id = $1`,
       [answer.contractId]
     )
+    // A market that keeps LP shares drizzles its answers' buckets with its
+    // own (drizzleUnitsMarket): its rows own parts of them.
+    if (
+      row &&
+      usesLpUnits({
+        mechanism: row.mechanism,
+        shouldAnswersSumToOne: !!row.sums_to_one,
+      }) &&
+      (await keepsLpUnits(tx, answer.contractId))
+    )
+      return
     const isV2 = row?.mechanism === 'cpmm-multi-2'
     if (isV2 && !isDeepenableProb(getCpmmProbability(pool, answer.p))) return
 
