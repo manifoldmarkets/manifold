@@ -1,6 +1,7 @@
 import { runScript } from 'run-script'
 
 import * as fs from 'fs'
+import * as os from 'os'
 import {
   conversionTarget,
   runConversionCommand,
@@ -38,11 +39,15 @@ runScript(async ({ pg }) => {
   const { exitCode } = await runConversionCommand(pg, process.argv.slice(2), {
     target: conversionTarget({
       localOnly: LOCAL_ONLY,
+      localHost: process.env.SUPABASE_HOST,
       instanceId: LOCAL_ONLY ? undefined : getInstanceId(),
     }),
     readFile: (file) => fs.readFileSync(file, 'utf8'),
     writeFile: (file, text) => fs.writeFileSync(file, text),
     print: (line) => console.log(line),
+    // Recorded beside the operator: the operator id is what the person
+    // running this says, and these say where it ran.
+    runner: { osUser: os.userInfo().username, host: os.hostname() },
   })
   // runScript exits with this.
   process.exitCode = exitCode

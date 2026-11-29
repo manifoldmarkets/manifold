@@ -38,8 +38,9 @@ A dry run unless --apply is given. See dev-docs/cpmm-multi-2-conversion.md.
   npx ts-node convert-mc-to-cpmm-multi-2.ts --ids <id or slug>,<id or slug>
 
   --apply              Convert the markets that pass. Needs --operator and --env.
-  --operator <id>      User id of the admin converting, recorded with each market.
-                       (Or the OPERATOR_USER_ID environment variable.)
+  --operator <id>      User id of the admin the run is attributed to, recorded
+                       with each market. (Or the OPERATOR_USER_ID environment
+                       variable.)
   --env <prod|dev|local>
                        The database you mean to convert in. Refused if the
                        script is connected to another.
@@ -82,25 +83,63 @@ export const parseConversionArgs = (argv: string[]): ConversionArgs => {
   return args
 }
 
-const isUrl = (key: string) => /^https?:\/\//.test(key)
-// A market's URL names it by its slug, the last part of its path.
-const slugOfUrl = (url: string) => url.split('/').pop() ?? ''
+const isUrl = (key: string) => /^https?:\/\//i.test(key)
 
 // Market ids or slugs, one a line (or separated by commas or spaces). `#`
-// starts a comment. A market's URL is kept as a URL (without its query or a
-// trailing slash), so that it is only ever taken for a slug.
+// starts a comment. A market's URL is one key, whatever its query holds
+// (commas included), kept without its query or a trailing slash, so that it
+// is only ever taken for that one market.
 export const parseAllowlist = (text: string) =>
   uniq(
     text
       .split(/\r?\n/)
-      .map((line) => line.replace(/#.*$/, ''))
-      .flatMap((line) => line.split(/[\s,]+/))
-      .map((key) => key.trim())
-      .map((key) =>
-        isUrl(key) ? key.replace(/[?#].*$/, '').replace(/\/+$/, '') : key
+      .map((line) => line.replace(/(^|\s)#.*$/, ''))
+      .flatMap((line) => line.split(/\s+/))
+      .flatMap((token) =>
+        isUrl(token)
+          ? [token.replace(/[?#].*$/, '').replace(/\/+$/, '')]
+          : token.split(',')
       )
-      .filter((key) => key.length > 0 && (!isUrl(key) || slugOfUrl(key)))
+      .map((key) => key.trim())
+      .filter((key) => key.length > 0)
   )
+
+// The hosts a market URL may name, by the database the script is connected
+// to. Locally (or in tests, where there is none) any of them.
+const MARKET_HOSTS: { [target: string]: string[] } = {
+  PROD: [PROD_CONFIG.domain, `www.${PROD_CONFIG.domain}`],
+  DEV: [DEV_CONFIG.domain],
+}
+const ANY_MARKET_HOST = [
+  ...MARKET_HOSTS.PROD,
+  ...MARKET_HOSTS.DEV,
+  'localhost:3000',
+]
+
+// A market's page is /<creator's username>/<slug>, and nothing else is.
+export const parseMarketUrl = (
+  url: string,
+  target?: string
+): { username: string; slug: string } | { invalid: string } => {
+  let parsed: URL
+  try {
+    parsed = new URL(url)
+  } catch {
+    return { invalid: 'not a URL' }
+  }
+  const hosts = (target && MARKET_HOSTS[target]) || ANY_MARKET_HOST
+  if (!hosts.includes(parsed.host))
+    return {
+      invalid: `${parsed.host} is not where ${
+        target ?? 'these'
+      } markets are (${hosts.join(', ')})`,
+    }
+  const parts = parsed.pathname.split('/').filter((part) => part.length > 0)
+  if (parts.length !== 2)
+    return { invalid: `${parsed.pathname} is not a market's page` }
+  const [username, slug] = parts.map((part) => decodeURIComponent(part))
+  return { username, slug }
+}
 
 export type ResolvedMarketKey = {
   key: string
@@ -109,43 +148,79 @@ export type ResolvedMarketKey = {
   // The markets a key names when it names more than one: an id that is also
   // another market's slug, or a slug two markets share. None is converted.
   ambiguous?: string[]
+  // Why a key can't name a market: a URL that isn't a market's page, on
+  // another site, or whose user didn't create the market with that slug.
+  invalid?: string
 }
 
-// The market each key names: a URL by its slug, anything else by id or by
-// slug. A key that could name two markets names neither. A market named
-// twice is kept once.
+// The market each key names: a URL by its slug and its creator, anything
+// else by id or by slug. A key that could name two markets names neither. A
+// market named twice is kept once.
 export const resolveMarketKeys = async (
   pg: SupabaseDirectClient,
-  keys: string[]
+  keys: string[],
+  target?: string
 ): Promise<ResolvedMarketKey[]> => {
-  const lookups = keys.map((key) => ({
-    key,
-    slug: isUrl(key) ? slugOfUrl(key) : undefined,
-  }))
-  const values = uniq(lookups.map(({ key, slug }) => slug ?? key))
-  const rows: { id: string; slug: string | null }[] = []
+  const lookups = keys.map((key) => {
+    if (!isUrl(key)) return { key }
+    const url = parseMarketUrl(key, target)
+    return 'invalid' in url ? { key, invalid: url.invalid } : { key, url }
+  })
+  const values = uniq(
+    lookups.flatMap((l) =>
+      'url' in l && l.url ? [l.url.slug] : 'invalid' in l ? [] : [l.key]
+    )
+  )
+  const rows: { id: string; slug: string | null; creator: string | null }[] = []
   for (const batch of chunk(values, 500)) {
     rows.push(
-      ...(await pg.manyOrNone<{ id: string; slug: string | null }>(
-        `select id, slug from contracts
+      ...(await pg.manyOrNone<{
+        id: string
+        slug: string | null
+        creator: string | null
+      }>(
+        `select id, slug, data->>'creatorUsername' as creator from contracts
         where id in ($1:list) or slug in ($1:list)`,
         [batch]
       ))
     )
   }
   const ids = new Set(rows.map((r) => r.id))
-  const idsBySlug = new Map<string, string[]>()
-  for (const { id, slug } of rows)
-    if (slug !== null)
-      idsBySlug.set(slug, uniq([...(idsBySlug.get(slug) ?? []), id]))
+  const bySlug = new Map<string, typeof rows>()
+  for (const row of rows)
+    if (row.slug !== null)
+      bySlug.set(row.slug, [...(bySlug.get(row.slug) ?? []), row])
 
   const seen = new Set<string>()
   const resolved: ResolvedMarketKey[] = []
-  for (const { key, slug } of lookups) {
-    const named =
-      slug !== undefined
-        ? idsBySlug.get(slug) ?? []
-        : uniq([...(ids.has(key) ? [key] : []), ...(idsBySlug.get(key) ?? [])])
+  for (const lookup of lookups) {
+    const { key } = lookup
+    if ('invalid' in lookup && lookup.invalid !== undefined) {
+      resolved.push({ key, contractId: undefined, invalid: lookup.invalid })
+      continue
+    }
+    let named: string[]
+    if ('url' in lookup && lookup.url) {
+      const { username, slug } = lookup.url
+      const withSlug = bySlug.get(slug) ?? []
+      named = uniq(
+        withSlug.filter((r) => r.creator === username).map((r) => r.id)
+      )
+      if (withSlug.length > 0 && named.length === 0) {
+        resolved.push({
+          key,
+          contractId: undefined,
+          invalid: `${slug} was created by ${uniq(
+            withSlug.map((r) => r.creator)
+          ).join(', ')}, not ${username}`,
+        })
+        continue
+      }
+    } else
+      named = uniq([
+        ...(ids.has(key) ? [key] : []),
+        ...(bySlug.get(key) ?? []).map((r) => r.id),
+      ])
     if (named.length > 1) {
       resolved.push({ key, contractId: undefined, ambiguous: named.sort() })
       continue
@@ -161,9 +236,10 @@ export const resolveMarketKeys = async (
 }
 
 export type ConversionAnnouncement = {
-  // Whether the page cache was asked to rebuild the market's page. Only
-  // production has one; elsewhere this asks nothing and still says true.
-  revalidated: boolean
+  // Whether a request to rebuild the market's page was sent. Only production
+  // has one to send; elsewhere this sends nothing and still says true. What
+  // the page cache made of the request isn't known here.
+  revalidationRequested: boolean
   error?: string
 }
 
@@ -179,20 +255,21 @@ export const announceConversion = async (
   report: ConversionReport
 ): Promise<ConversionAnnouncement> => {
   const { market, contractId } = report
-  if (report.status !== 'converted' || !market) return { revalidated: false }
-  broadcastUpdatedContract(market.visibility as Visibility, {
-    id: contractId,
-    ...CPMM_MULTI_2_CONVERSION_UPDATE,
-  })
+  if (report.status !== 'converted' || !market)
+    return { revalidationRequested: false }
   try {
+    broadcastUpdatedContract(market.visibility as Visibility, {
+      id: contractId,
+      ...CPMM_MULTI_2_CONVERSION_UPDATE,
+    })
     await revalidateContractStaticProps({
       creatorUsername: market.creatorUsername,
       slug: market.slug,
     })
-    return { revalidated: true }
+    return { revalidationRequested: true }
   } catch (e) {
     return {
-      revalidated: false,
+      revalidationRequested: false,
       error: e instanceof Error ? e.message : String(e),
     }
   }
@@ -202,12 +279,15 @@ export type MarketOutcome = Omit<ConversionReport, 'status'> & {
   // The id or slug the market was listed by.
   key: string
   // 'error' is a failure nothing above explains: the market is as it was (its
-  // transaction rolled back), and the run exits non-zero. 'ambiguous' is a key
-  // that could name more than one market (see resolveMarketKeys): a dry run
-  // reports it, and a real run refuses to start.
-  status: ConversionStatus | 'error' | 'ambiguous'
+  // transaction rolled back), and the run exits non-zero. 'ambiguous' and
+  // 'invalid' are keys that don't name exactly one market (see
+  // resolveMarketKeys): a dry run reports them, and a real run refuses to
+  // start.
+  status: ConversionStatus | 'error' | 'ambiguous' | 'invalid'
   error?: string
   announcement?: ConversionAnnouncement
+  // How many times it was found busy and tried again.
+  busyRetries?: number
   durationMs: number
 }
 
@@ -216,6 +296,7 @@ export type ConversionWaveReport = {
   mode: 'apply' | 'dry-run'
   environment?: string
   operatorId?: string
+  runner?: { [key: string]: string }
   startedAt: string
   finishedAt: string
   // Markets listed, and how many of them were looked at (fewer with --limit,
@@ -225,7 +306,9 @@ export type ConversionWaveReport = {
   stoppedOnError: boolean
   counts: { [status in MarketOutcome['status']]: number }
   refusalCounts: { [code in ConversionRefusalCode]?: number }
-  // True when any market failed unexpectedly, or any key was ambiguous.
+  // True when any market failed unexpectedly, or any key was ambiguous or
+  // invalid. A market still busy after its retries isn't a failure: run the
+  // list again.
   failed: boolean
   markets: MarketOutcome[]
 }
@@ -233,34 +316,48 @@ export type ConversionWaveReport = {
 export type ConversionWaveOptions = {
   apply: boolean
   operatorId?: string
+  runner?: { [key: string]: string }
   environment?: string
   limit?: number
   stopOnError?: boolean
+  // How long to wait before each new try of a busy market (ms).
+  busyRetryDelaysMs?: number[]
   // Takes each line of the report as it is made. Silent if not given.
   print?: (line: string) => void
   // Replaces announceConversion (tests).
   announce?: (report: ConversionReport) => Promise<ConversionAnnouncement>
 }
 
+export const CONVERSION_BUSY_RETRY_DELAYS_MS = [1000, 3000]
+
+const errorMessage = (e: unknown) =>
+  e instanceof Error ? e.message : String(e)
+
 export const runConversionWave = async (
   pg: SupabaseDirectClient,
   keys: string[],
   options: ConversionWaveOptions
 ): Promise<ConversionWaveReport> => {
-  const { apply, operatorId, environment, limit, stopOnError } = options
+  const { apply, operatorId, runner, environment, limit, stopOnError } = options
   const print = options.print ?? (() => undefined)
   const announce = options.announce ?? announceConversion
+  const busyRetryDelaysMs =
+    options.busyRetryDelaysMs ?? CONVERSION_BUSY_RETRY_DELAYS_MS
   if (apply && !operatorId)
     throw new Error('Converting markets needs the id of the admin doing it.')
 
   const startedAt = new Date().toISOString()
-  const resolved = await resolveMarketKeys(pg, keys)
-  const ambiguous = resolved.filter((r) => r.ambiguous)
-  if (apply && ambiguous.length > 0)
+  const resolved = await resolveMarketKeys(pg, keys, environment)
+  const unusable = resolved.filter((r) => r.ambiguous || r.invalid)
+  if (apply && unusable.length > 0)
     throw new Error(
-      `Nothing converted: ${ambiguous
-        .map((r) => `${r.key} could be any of ${r.ambiguous?.join(', ')}`)
-        .join('; ')}. List those markets by id or URL instead.`
+      `Nothing converted: ${unusable
+        .map((r) =>
+          r.ambiguous
+            ? `${r.key} could be any of ${r.ambiguous.join(', ')}`
+            : `${r.key}: ${r.invalid}`
+        )
+        .join('; ')}. List those markets by id or by their own page's URL.`
     )
   const todo = limit === undefined ? resolved : resolved.slice(0, limit)
   print(
@@ -271,17 +368,17 @@ export const runConversionWave = async (
 
   const markets: MarketOutcome[] = []
   let stoppedOnError = false
-  for (const [i, { key, contractId, ambiguous }] of todo.entries()) {
+  for (const [i, { key, contractId, ambiguous, invalid }] of todo.entries()) {
     const started = Date.now()
     let outcome: MarketOutcome
-    if (ambiguous) {
+    if (ambiguous || invalid) {
       outcome = {
         key,
         contractId: key,
-        status: 'ambiguous',
+        status: ambiguous ? 'ambiguous' : 'invalid',
         apply,
         refusals: [],
-        error: `could be any of ${ambiguous.join(', ')}`,
+        error: ambiguous ? `could be any of ${ambiguous.join(', ')}` : invalid,
         durationMs: 0,
       }
     } else if (contractId === undefined) {
@@ -295,13 +392,32 @@ export const runConversionWave = async (
       }
     } else {
       try {
-        const report = await convertMarketToCpmmMulti2(pg, contractId, {
+        let report = await convertMarketToCpmmMulti2(pg, contractId, {
           apply,
           operatorId,
+          runner,
         })
-        outcome = { ...report, key, durationMs: Date.now() - started }
-        if (report.status === 'converted')
-          outcome.announcement = await announce(report)
+        let busyRetries = 0
+        while (
+          report.status === 'busy' &&
+          busyRetries < busyRetryDelaysMs.length
+        ) {
+          await new Promise((resolve) =>
+            setTimeout(resolve, busyRetryDelaysMs[busyRetries])
+          )
+          busyRetries++
+          report = await convertMarketToCpmmMulti2(pg, contractId, {
+            apply,
+            operatorId,
+            runner,
+          })
+        }
+        outcome = {
+          ...report,
+          key,
+          durationMs: Date.now() - started,
+          ...(busyRetries > 0 ? { busyRetries } : {}),
+        }
       } catch (e) {
         outcome = {
           key,
@@ -309,15 +425,35 @@ export const runConversionWave = async (
           status: 'error',
           apply,
           refusals: [],
-          error: e instanceof Error ? e.message : String(e),
+          error: errorMessage(e),
           durationMs: Date.now() - started,
+        }
+      }
+    }
+    // A committed conversion stays reported as converted, with its audit
+    // event, whatever goes wrong telling pages or printing it.
+    if (outcome.status === 'converted') {
+      try {
+        outcome.announcement = await announce(outcome as ConversionReport)
+      } catch (e) {
+        outcome.announcement = {
+          revalidationRequested: false,
+          error: errorMessage(e),
         }
       }
     }
     markets.push(outcome)
     print('')
-    for (const line of formatMarketOutcome(outcome, i + 1, todo.length))
-      print(line)
+    try {
+      for (const line of formatMarketOutcome(outcome, i + 1, todo.length))
+        print(line)
+    } catch (e) {
+      print(
+        `[${i + 1}/${todo.length}] ${outcome.status} ${
+          outcome.contractId
+        } (could not print it: ${errorMessage(e)})`
+      )
+    }
     if (outcome.status === 'error' && stopOnError) {
       stoppedOnError = true
       break
@@ -329,8 +465,10 @@ export const runConversionWave = async (
     eligible: 0,
     already_converted: 0,
     refused: 0,
+    busy: 0,
     not_found: 0,
     ambiguous: 0,
+    invalid: 0,
     error: 0,
   }
   const refusalCounts: ConversionWaveReport['refusalCounts'] = {}
@@ -344,6 +482,7 @@ export const runConversionWave = async (
     mode: apply ? 'apply' : 'dry-run',
     environment,
     operatorId,
+    ...(runner ? { runner } : {}),
     startedAt,
     finishedAt: new Date().toISOString(),
     listed: resolved.length,
@@ -351,11 +490,15 @@ export const runConversionWave = async (
     stoppedOnError,
     counts,
     refusalCounts,
-    failed: counts.error > 0 || counts.ambiguous > 0,
+    failed: counts.error > 0 || counts.ambiguous > 0 || counts.invalid > 0,
     markets,
   }
   print('')
-  for (const line of formatWaveSummary(report)) print(line)
+  try {
+    for (const line of formatWaveSummary(report)) print(line)
+  } catch (e) {
+    print(`(could not print the summary: ${errorMessage(e)})`)
+  }
   return report
 }
 
@@ -403,10 +546,11 @@ export const formatSnapshots = (
     ],
     ...before.answers.slice(0, MAX_TABLE_ROWS).map((b) => {
       const a = afterById.get(b.id)
-      const text = b.text.length > 28 ? b.text.slice(0, 27) + '…' : b.text
+      const text = String(b.text ?? '')
+      const shown = text.length > 28 ? text.slice(0, 27) + '…' : text
       return [
         String(b.index),
-        `${text} (${b.id})`,
+        `${shown} (${b.id})`,
         fixed(b.poolYes, 6),
         fixed(b.poolNo, 6),
         after ? `${b.p} -> ${a?.p}` : String(b.p),
@@ -440,8 +584,10 @@ const STATUS_LABELS: { [status in MarketOutcome['status']]: string } = {
   eligible: 'WOULD CONVERT',
   already_converted: 'ALREADY cpmm-multi-2',
   refused: 'REFUSED',
+  busy: 'BUSY (run it again)',
   not_found: 'NOT FOUND',
   ambiguous: 'AMBIGUOUS',
+  invalid: 'NOT A MARKET',
   error: 'ERROR',
 }
 
@@ -450,7 +596,7 @@ export const formatMarketOutcome = (
   position: number,
   total: number
 ) => {
-  const { market, before, after, conservation, liquidityProbe } = outcome
+  const { market, before, after, conservation, liquidityProbes } = outcome
   const lines = [
     `[${position}/${total}] ${STATUS_LABELS[outcome.status]}  ${
       outcome.contractId
@@ -468,16 +614,23 @@ export const formatMarketOutcome = (
         market.hasOtherAnswer ? ' (with Other)' : ''
       }, adding answers: ${market.addAnswersMode ?? 'not set'}, ${
         market.uniqueBettorCount
-      } traders, total liquidity ${fixed(
-        market.totalLiquidity,
-        2
-      )}, resting orders ${market.restingOrders}, last bet ${
+      } traders, total liquidity ${fixed(market.totalLiquidity, 2)}, ${
+        market.liquidityProviders
+      } liquidity provisions, resting orders ${
+        market.restingOrders
+      }, last bet ${
         market.lastBetTime
           ? new Date(market.lastBetTime).toISOString()
           : 'never'
       }`
     )
   if (outcome.error) lines.push(`  ! ${outcome.error}`)
+  if (outcome.busy)
+    lines.push(
+      `  ! busy${
+        outcome.busyRetries ? ` after ${outcome.busyRetries} more tries` : ''
+      }: ${outcome.busy}`
+    )
   for (const { code, reason, detail } of outcome.refusals)
     lines.push(`  x ${code}: ${reason}${detail ? ` [${detail}]` : ''}`)
   if (before) lines.push(...formatSnapshots(before, after))
@@ -487,13 +640,13 @@ export const formatMarketOutcome = (
         ? '  unchanged: every pool, probability, payout and the pending liquidity are identical before and after'
         : `  CHANGED: ${conservation.differences.join('; ')}`
     )
-  if (liquidityProbe)
+  for (const probe of liquidityProbes ?? [])
     lines.push(
-      `  liquidity check: ${fixed(liquidityProbe.amount, 2)} added the ` +
-        `cpmm-multi-2 way moves no probability by more than ${liquidityProbe.maxProbDrift.toExponential(
+      `  liquidity check: ${fixed(probe.amount, 2)} added the ` +
+        `cpmm-multi-2 way moves no probability by more than ${probe.maxProbDrift.toExponential(
           1
-        )} and adds ${fixed(liquidityProbe.minPayoutIncrease, 6)} to ${fixed(
-          liquidityProbe.maxPayoutIncrease,
+        )} and adds ${fixed(probe.minPayoutIncrease, 6)} to ${fixed(
+          probe.maxPayoutIncrease,
           6
         )} to what the pools pay in every outcome`
     )
@@ -501,7 +654,7 @@ export const formatMarketOutcome = (
     lines.push(
       `  audit event ${outcome.auditEventId}; ` +
         (outcome.announcement?.error
-          ? `page cache NOT refreshed: ${outcome.announcement.error}`
+          ? `page cache NOT asked to refresh: ${outcome.announcement.error}`
           : 'page cache refresh requested')
     )
   return lines
@@ -518,8 +671,10 @@ export const formatWaveSummary = (report: ConversionWaveReport) => {
       : `  would convert        ${counts.eligible}`,
     `  already cpmm-multi-2 ${counts.already_converted}`,
     `  refused              ${counts.refused}`,
+    `  busy (run again)     ${counts.busy}`,
     `  not found            ${counts.not_found}`,
     `  ambiguous key        ${counts.ambiguous}`,
+    `  not a market's URL   ${counts.invalid}`,
     `  failed unexpectedly  ${counts.error}`,
   ]
   const codes = Object.entries(report.refusalCounts)
@@ -534,16 +689,22 @@ export const formatWaveSummary = (report: ConversionWaveReport) => {
   return lines
 }
 
+const LOOPBACK_HOSTS = ['127.0.0.1', 'localhost', '::1', '[::1]']
+
 // The database the script writes to, named as --env names it: from what
-// createSupabaseDirectClient connects to (a local database under LOCAL_ONLY,
+// createSupabaseDirectClient connects to (SUPABASE_HOST under LOCAL_ONLY,
 // otherwise the Supabase instance), not from the Firebase project, which a
 // stray NEXT_PUBLIC_FIREBASE_ENV or SUPABASE_INSTANCE_ID can contradict.
+// LOCAL_ONLY counts as local only on this machine's own address.
 export const conversionTarget = (connection: {
   localOnly: boolean
+  localHost?: string
   instanceId?: string
 }) =>
   connection.localOnly
-    ? 'LOCAL'
+    ? LOOPBACK_HOSTS.includes((connection.localHost ?? '').toLowerCase())
+      ? 'LOCAL'
+      : `host ${connection.localHost}`
     : connection.instanceId === PROD_CONFIG.supabaseInstanceId
     ? 'PROD'
     : connection.instanceId === DEV_CONFIG.supabaseInstanceId
@@ -568,7 +729,7 @@ export const checkApplyPreconditions = async (
       : null
   if (admins === null)
     throw new Error(
-      `Connected to ${target}, which is not prod, dev or a local database.`
+      `Connected to ${target}, which is not prod, dev or a database on this machine.`
     )
   if (env?.toUpperCase() !== target)
     throw new Error(
@@ -593,13 +754,17 @@ export type ConversionCommandIO = {
   readFile: (file: string) => string
   writeFile: (file: string, text: string) => void
   print: (line: string) => void
+  // Where the run comes from, recorded with each conversion.
+  runner?: { [key: string]: string }
   // Replaces announceConversion (tests).
   announce?: ConversionWaveOptions['announce']
+  busyRetryDelaysMs?: number[]
 }
 
 // What backend/scripts/convert-mc-to-cpmm-multi-2.ts runs: the options, the
 // checks before anything is written, the wave, and the JSON report. Returns
-// the exit code: 1 when any market failed unexpectedly.
+// the exit code: 1 when any market failed unexpectedly or any key named no
+// one market.
 export const runConversionCommand = async (
   pg: SupabaseDirectClient,
   argv: string[],
@@ -628,9 +793,11 @@ export const runConversionCommand = async (
   const report = await runConversionWave(pg, keys, {
     apply: args.apply,
     operatorId: args.apply ? operatorId : undefined,
+    runner: io.runner,
     environment: io.target,
     limit: args.limit,
     stopOnError: args.stopOnError,
+    busyRetryDelaysMs: io.busyRetryDelaysMs,
     print: io.print,
     announce: io.announce,
   })

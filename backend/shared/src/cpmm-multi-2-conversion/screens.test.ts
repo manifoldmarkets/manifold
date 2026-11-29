@@ -6,17 +6,21 @@ import {
   getCpmmProbability,
   getInitialAnswerPools,
 } from 'common/calculate-cpmm'
+import { getMultiFixedPayouts } from 'common/payouts-fixed'
 import { range, sum } from 'lodash'
 import {
   checkConservation,
   CONVERSION_MAX_ANSWERS,
   CONVERSION_MIN_ANSWER_PROB,
   CONVERSION_PROBE_AMOUNT,
+  CONVERSION_SMALL_PROBE_AMOUNT,
   CONVERSION_REFUSALS,
   ConversionMarketState,
   ConversionRefusalCode,
   isAlreadyCpmmMulti2,
-  liquidityProbeAmount,
+  liquidityProbeAmounts,
+  nonFiniteAmounts,
+  screenMarket,
   probeCpmmMulti2LiquidityAdd,
   screenMarketForConversion,
   takeConversionSnapshot,
@@ -69,6 +73,19 @@ const market = (
   uniqueBettorCount: 12,
   lastBetTime: NOW - DAY,
   answers: answersAt([0.5, 0.3, 0.2]),
+  answersWithNullBalances: [],
+  // The cached copy of the answers exists, and names none that isn't live.
+  cachedAnswerIds: [],
+  liquidities: [
+    {
+      id: 'ante',
+      userId: 'creator',
+      contractId: 'market',
+      createdTime: NOW - 30 * DAY,
+      amount: 1000,
+      isAnte: true,
+    },
+  ],
   restingOrders: 0,
   expiredRestingOrders: 0,
   readAt: NOW,
@@ -111,6 +128,35 @@ describe('a market that converts', () => {
     ).toBeLessThan(1e-15)
     expect(
       codes(market({ answers: answersAt([0.6, 0.4 - 2 * low, 2 * low]) }))
+    ).toEqual([])
+  })
+
+  it('passes with an answer priced at exactly the lowest probability taken', () => {
+    const answers = answersAt([0.5, 0.4999, 0.0001])
+    answers[2] = { ...answers[2], poolYes: 9999, poolNo: 1, prob: 0.0001 }
+    expect(
+      getCpmmProbability(
+        { YES: answers[2].poolYes, NO: answers[2].poolNo },
+        0.5
+      )
+    ).toBe(CONVERSION_MIN_ANSWER_PROB)
+    expect(codes(market({ answers }))).toEqual([])
+    // A hair below it is refused.
+    answers[2] = { ...answers[2], poolYes: 9999.000001 }
+    expect(codes(market({ answers }))).toContain('answer_prob_out_of_range')
+  })
+
+  it('passes a market whose answers can be added and which has one Other', () => {
+    const answers = answersAt([0.5, 0.3, 0.2])
+    answers[2] = { ...answers[2], isOther: true }
+    expect(
+      codes(
+        market({
+          addAnswersMode: 'ANYONE',
+          answers,
+          cachedAnswerIds: ['answer0', 'answer1', 'answer2'],
+        })
+      )
     ).toEqual([])
   })
 
@@ -335,7 +381,7 @@ const REFUSED: [
     'subsidy_not_finite',
     'pending liquidity that is not a number',
     market({ subsidyPool: NaN }),
-    ['subsidy_not_finite'],
+    ['subsidy_not_finite', 'payout_not_finite'],
   ],
   [
     'subsidy_not_finite',
@@ -347,7 +393,7 @@ const REFUSED: [
     'subsidy_not_finite',
     "an answer's pending liquidity that is not a number",
     withAnswer(0, { subsidyPool: NaN }),
-    ['subsidy_not_finite'],
+    ['subsidy_not_finite', 'payout_not_finite'],
   ],
   [
     'resting_orders',
@@ -366,6 +412,75 @@ const REFUSED: [
     'both answers outside 1%-99%',
     market({ answers: answersAt([0.995, 0.005]) }),
     ['no_answer_takes_liquidity'],
+  ],
+  [
+    'answer_balance_missing',
+    'an answer whose subsidy_pool or total_liquidity is null',
+    market({ answersWithNullBalances: ['1 (answer1)'] }),
+    ['answer_balance_missing'],
+  ],
+  [
+    'answers_cache_missing',
+    'a market whose data has no answers array',
+    market({ cachedAnswerIds: undefined }),
+    ['answers_cache_missing'],
+  ],
+  [
+    'answers_cache_stale',
+    'a cached answer that is not among the live ones',
+    market({ cachedAnswerIds: ['answer0', 'gone'] }),
+    ['answers_cache_stale'],
+  ],
+  [
+    'other_answer_required',
+    'answers can be added and there is no Other',
+    market({ addAnswersMode: 'ANYONE' }),
+    ['other_answer_required'],
+  ],
+  [
+    'other_answer_required',
+    'only the creator can add answers and there are two Others',
+    market({
+      addAnswersMode: 'ONLY_CREATOR',
+      answers: answersAt([0.5, 0.3, 0.2]).map((a, i) => ({
+        ...a,
+        isOther: i > 0,
+      })),
+    }),
+    ['other_answer_required'],
+  ],
+  [
+    'no_liquidity_providers',
+    'no liquidity provisions on record',
+    market({ liquidities: [] }),
+    ['no_liquidity_providers'],
+  ],
+  [
+    'liquidity_weights_unsound',
+    'a provision whose amount is not a number',
+    market({
+      liquidities: [
+        {
+          id: 'ante',
+          userId: 'creator',
+          contractId: 'market',
+          createdTime: 0,
+          amount: NaN,
+        },
+      ],
+    }),
+    ['liquidity_weights_unsound'],
+  ],
+  [
+    'payout_not_finite',
+    'two answers pending amounts that are finite but sum to infinity',
+    (() => {
+      const state = market()
+      state.answers[0] = { ...state.answers[0], subsidyPool: 1e308 }
+      state.answers[1] = { ...state.answers[1], subsidyPool: 1e308 }
+      return state
+    })(),
+    ['payout_not_finite'],
   ],
 ]
 
@@ -407,7 +522,8 @@ describe('a market that is refused', () => {
       expect(screenMarketForConversion(market(), NOW)).toEqual([
         expect.objectContaining({
           code: 'liquidity_add_unsound',
-          detail: 'the add threw: no solution',
+          detail:
+            'adding 1: the add threw: no solution | adding 1000: the add threw: no solution',
         }),
       ])
     } finally {
@@ -567,6 +683,65 @@ describe('the check that nothing changed', () => {
     expect(check.maxProbDifference).toBe(Infinity)
     expect(check.maxPoolPayoutDifference).toBe(Infinity)
   })
+
+  it('never calls money that is not a finite number conserved, even where both sides agree', () => {
+    // Each pending amount is finite; their sum is not.
+    const huge = answers.map((a, i) => ({
+      ...a,
+      subsidyPool: i < 2 ? 1e308 : 0,
+    }))
+    const snapshot = takeConversionSnapshot(huge, 0, 'before-converting')
+    expect(snapshot.pendingSubsidy.total).toBe(Infinity)
+    expect(nonFiniteAmounts(snapshot)).toEqual(
+      expect.arrayContaining(['pending subsidy (answers) Infinity'])
+    )
+    const check = checkConservation(snapshot, snapshot)
+    expect(check.conserved).toBe(false)
+    expect(check.differences.join('\n')).toMatch(
+      /before: pending subsidy \(answers\) Infinity/
+    )
+  })
+
+  it("pays out in each outcome exactly what resolution pays the market's providers", () => {
+    const pools = answersAt([0.5, 0.3, 0.2]).map((a, i) => ({
+      ...a,
+      subsidyPool: [1.5, 0, 2.25][i],
+    }))
+    const providers = [
+      {
+        id: 'a',
+        userId: 'a',
+        contractId: 'market',
+        createdTime: 0,
+        amount: 700,
+      },
+      {
+        id: 'b',
+        userId: 'b',
+        contractId: 'market',
+        createdTime: 1,
+        amount: 300,
+      },
+    ]
+    const snapshot = takeConversionSnapshot(pools, 40, 'before-converting')
+    for (const winner of pools) {
+      const { liquidityPayouts } = getMultiFixedPayouts(
+        pools,
+        { [winner.id]: 1 },
+        [],
+        providers,
+        40
+      )
+      expect(snapshot.payoutIfWins[winner.id]).toBeCloseTo(
+        sum(liquidityPayouts.map((p) => p.payout)),
+        9
+      )
+      expect(snapshot.payoutIfWins[winner.id]).toBeCloseTo(
+        snapshot.poolPayoutIfWins[winner.id] + 40 + 1.5 + 2.25,
+        9
+      )
+    }
+  })
 })
 
 describe('the cpmm-multi-2 liquidity add on a market about to convert', () => {
@@ -605,6 +780,29 @@ describe('the cpmm-multi-2 liquidity add on a market about to convert', () => {
     expect(probe.problems.join('; ')).toMatch(/payout would rise by/)
   })
 
+  it('refuses a market whose pending mana, at the size the drizzle adds it, its pools would lose', () => {
+    // 1e16 a side: Ṁ1,000 shows, Ṁ1 rounds away. The drizzle adds a pending
+    // Ṁ1 all at once.
+    const deep = answersAt([0.5, 0.5]).map((a) => ({
+      ...a,
+      poolYes: 1e16,
+      poolNo: 1e16,
+      prob: 0.5,
+    }))
+    expect(probeCpmmMulti2LiquidityAdd(deep, 1000).sound).toBe(true)
+    expect(probeCpmmMulti2LiquidityAdd(deep, 1).sound).toBe(false)
+    const { refusals, liquidityProbes } = screenMarket(
+      market({ answers: deep, subsidyPool: 1 }),
+      NOW
+    )
+    expect(refusals.map((r) => r.code)).toEqual(['liquidity_add_unsound'])
+    expect(refusals[0].detail).toMatch(/^adding 1: /)
+    expect(liquidityProbes?.map((p) => [p.amount, p.sound])).toEqual([
+      [1, false],
+      [1000, true],
+    ])
+  })
+
   it('is what cpmm-multi-1 does not do: its add loses part of the amount in some outcome', () => {
     // The same check on the cpmm-multi-1 add, to show it can fail.
     const answers = answersAt([0.9, 0.04, 0.03, 0.02, 0.01])
@@ -634,12 +832,19 @@ describe('the cpmm-multi-2 liquidity add on a market about to convert', () => {
   })
 
   it('adds what the market has pending, or a round amount when it has none', () => {
-    expect(liquidityProbeAmount(market({ subsidyPool: 3210.5 }))).toBe(3210.5)
-    expect(liquidityProbeAmount(market({ subsidyPool: 0 }))).toBe(
-      CONVERSION_PROBE_AMOUNT
-    )
-    expect(liquidityProbeAmount(market({ subsidyPool: 0.3 }))).toBe(
-      CONVERSION_PROBE_AMOUNT
-    )
+    const S = CONVERSION_SMALL_PROBE_AMOUNT
+    const L = CONVERSION_PROBE_AMOUNT
+    expect(liquidityProbeAmounts(market({ subsidyPool: 3210.5 }))).toEqual([
+      S,
+      L,
+      3210.5,
+    ])
+    expect(liquidityProbeAmounts(market({ subsidyPool: 0 }))).toEqual([S, L])
+    // A small amount pending is what the drizzle adds, all at once.
+    expect(liquidityProbeAmounts(market({ subsidyPool: 0.3 }))).toEqual([
+      0.3,
+      S,
+      L,
+    ])
   })
 })

@@ -11,23 +11,29 @@
 //   be part-way through at the old mechanism when it changes. The drizzle,
 //   resolution and liquidity adds write that row, so they wait too, and where
 //   they read the mechanism before waiting they fail to serialize and run
-//   again.
+//   again. The answers' rows are taken without waiting: whatever holds one
+//   (a resolution, a drizzle) may be waiting for the market's row this holds,
+//   so the conversion gives way to it and reports the market busy.
 // - After every screen has passed on what the locked rows hold. The
-//   transaction runs at READ COMMITTED, so each statement after the lock sees
-//   what committed before it, a limit order placed while this waited for the
-//   lock included. (At SERIALIZABLE it would count the orders from a snapshot
-//   taken before the wait, and a limit order that fills nothing writes no row
-//   this transaction locks.)
+//   transaction runs at READ COMMITTED, whatever the session's default, so
+//   each statement after the lock sees what committed before it, a limit
+//   order placed while this waited for the lock included. (At REPEATABLE READ
+//   or SERIALIZABLE it would count the orders from a snapshot taken before
+//   the wait, and a limit order that fills nothing writes no row this
+//   transaction locks.)
 // - With a check, on the rows read back after the write, that no price, pool,
 //   payout or pending liquidity changed, and that nothing on either row
-//   changed but the mechanism. Anything else rolls the conversion back.
+//   changed but the mechanism, and, last of all, that the market is still
+//   open. Anything else rolls the conversion back.
 //
 // There is no way back: nothing converts a market to cpmm-multi-1.
 import { CPMM_MULTI_2_CONVERSION_UPDATE } from 'common/contract'
 import { convertAnswer } from 'common/supabase/contracts'
+import { convertLiquidity } from 'common/supabase/liquidity'
 import { Row } from 'common/supabase/utils'
 import { updateContract } from 'shared/supabase/contracts'
 import {
+  pgp,
   READ_ONLY_REPEATABLE_MODE,
   SupabaseDirectClient,
   SupabaseTransaction,
@@ -39,6 +45,7 @@ import {
   ConversionMarketState,
   ConversionRefusal,
   ConversionSnapshot,
+  CONVERSION_REFUSALS,
   isAlreadyCpmmMulti2,
   LiquidityProbe,
   screenMarket,
@@ -47,11 +54,18 @@ import {
 
 // The name of the audit_events row a conversion writes.
 export const CONVERSION_AUDIT_EVENT = 'convert to cpmm-multi-2'
-// The longest a conversion waits for a lock. It holds the market's row while
-// it waits for the answers' rows, and nothing can trade on the market
-// meanwhile, so it gives up (the market is left as it was, to be run again)
-// rather than wait behind something stuck.
+// The longest a conversion waits for the market's row. Nothing can trade on
+// the market while it holds it, so it gives up (the market is left as it was,
+// to be run again) rather than wait behind something stuck.
 export const CONVERSION_LOCK_TIMEOUT = '10s'
+// PostgreSQL's lock_not_available: a lock timeout, or a row NOWAIT found held.
+const LOCK_NOT_AVAILABLE = '55P03'
+
+// Set explicitly: a session or role default of REPEATABLE READ would count
+// the orders from before the wait for the lock (see above).
+export const READ_COMMITTED_MODE = new pgp.txMode.TransactionMode({
+  tiLevel: pgp.txMode.isolationLevel.readCommitted,
+})
 
 export type ConversionStatus =
   // No market has this id.
@@ -60,6 +74,9 @@ export type ConversionStatus =
   | 'already_converted'
   // Fails a screen (see refusals). Nothing was written.
   | 'refused'
+  // Something else held the market or its answers (a trade, a resolution, a
+  // drizzle). Nothing was written; run it again.
+  | 'busy'
   // Dry run: passes every screen, and would be converted.
   | 'eligible'
   // Converted by this call.
@@ -72,6 +89,8 @@ export type ConversionReport = {
   // dry run (nothing is locked or written).
   apply: boolean
   refusals: ConversionRefusal[]
+  // What held the market, when it was busy.
+  busy?: string
   market?: {
     slug: string
     question: string
@@ -87,6 +106,7 @@ export type ConversionReport = {
     lastBetTime: number | undefined
     closeTime: number | undefined
     totalLiquidity: number
+    liquidityProviders: number
     restingOrders: number
     expiredRestingOrders: number
   }
@@ -97,7 +117,7 @@ export type ConversionReport = {
   // run, worked out from the same rows on a dry run.
   after?: ConversionSnapshot
   conservation?: ConservationCheck
-  liquidityProbe?: LiquidityProbe
+  liquidityProbes?: LiquidityProbe[]
   // The mechanism on the row once converted.
   mechanismAfter?: string
   auditEventId?: number
@@ -111,6 +131,14 @@ export class ConversionInvariantError extends Error {
       )}`
     )
     this.name = 'ConversionInvariantError'
+  }
+}
+
+// Thrown inside the transaction to roll it back when the market closed after
+// it was screened; reported as refused.
+class ClosedWhileConvertingError extends Error {
+  constructor(readonly report: ConversionReport) {
+    super(`${report.contractId} closed while it was being converted`)
   }
 }
 
@@ -135,10 +163,12 @@ type MarketRow = {
   total_liquidity: number | null
   unique_bettor_count: number | null
   last_bet_time: number | null
+  cached_answer_ids: string[] | null
 }
 
-// The market's row, then its answers' rows, then its resting orders, in that
-// order: with `lock`, each statement runs once the locks before it are held.
+// The market's row, then its answers' rows, then its resting orders and its
+// liquidity provisions, in that order: with `lock`, each statement runs once
+// the locks before it are held.
 const readMarketState = async (
   tx: SupabaseDirectClient,
   contractId: string,
@@ -160,7 +190,10 @@ const readMarketState = async (
         as has_subsidy_pool,
       (data->>'totalLiquidity')::float8 as total_liquidity,
       unique_bettor_count::float8 as unique_bettor_count,
-      (data->>'lastBetTime')::float8 as last_bet_time
+      (data->>'lastBetTime')::float8 as last_bet_time,
+      case when jsonb_typeof(data->'answers') = 'array' then
+        array(select e->>'id' from jsonb_array_elements(data->'answers') e)
+      end as cached_answer_ids
     from contracts
     where id = $1
     ${lock ? 'for update' : ''}`,
@@ -168,14 +201,18 @@ const readMarketState = async (
   )
   if (!row) return undefined
 
-  const answers = await tx.map(
-    `select * from answers
+  const answerRows = await tx.manyOrNone<
+    Row<'answers'> & { balance_missing: boolean }
+  >(
+    `select *,
+      (subsidy_pool is null or total_liquidity is null) as balance_missing
+    from answers
     where contract_id = $1
     order by index, id
-    ${lock ? 'for update' : ''}`,
-    [contractId],
-    (r: Row<'answers'>) => convertAnswer(r)
+    ${lock ? 'for update nowait' : ''}`,
+    [contractId]
   )
+  const answers = answerRows.map((r) => convertAnswer(r))
 
   // contract_bets_contract_limit_orders (contract_id, is_filled, is_cancelled).
   // The time is the database's, once the locks above are held: a market that
@@ -194,6 +231,13 @@ const readMarketState = async (
       and is_filled = false
       and is_cancelled = false`,
     [contractId]
+  )
+
+  // What resolution reads to pay out the pools (contract_liquidity_pkey).
+  const liquidities = await tx.map(
+    `select * from contract_liquidity where contract_id = $1`,
+    [contractId],
+    (r: Row<'contract_liquidity'>) => convertLiquidity(r)
   )
 
   return {
@@ -219,6 +263,11 @@ const readMarketState = async (
     uniqueBettorCount: row.unique_bettor_count ?? 0,
     lastBetTime: row.last_bet_time ?? undefined,
     answers,
+    answersWithNullBalances: answerRows
+      .filter((r) => r.balance_missing)
+      .map((r) => `${r.index} (${r.id})`),
+    cachedAnswerIds: row.cached_answer_ids ?? undefined,
+    liquidities,
     restingOrders: orders.resting,
     expiredRestingOrders: orders.expired,
     readAt: orders.read_at,
@@ -262,6 +311,7 @@ const marketSummary = (
   lastBetTime: state.lastBetTime,
   closeTime: state.closeTime,
   totalLiquidity: state.totalLiquidity,
+  liquidityProviders: state.liquidities.length,
   restingOrders: state.restingOrders,
   expiredRestingOrders: state.expiredRestingOrders,
 })
@@ -269,10 +319,21 @@ const marketSummary = (
 export type ConvertOptions = {
   // False (a dry run) reads the market without locking it and writes nothing.
   apply: boolean
-  // The admin converting it, recorded on the audit event. Required to apply.
+  // The admin the run is attributed to, recorded on the audit event. Required
+  // to apply. It is what the person running the script says; the database
+  // credentials are what let them run it.
   operatorId?: string
+  // Where the run came from (the script's OS user and host), recorded beside
+  // the operator.
+  runner?: { [key: string]: string }
   now?: number
 }
+
+const isLockNotAvailable = (e: unknown) =>
+  typeof e === 'object' &&
+  e !== null &&
+  'code' in e &&
+  (e as { code: unknown }).code === LOCK_NOT_AVAILABLE
 
 export const convertMarketToCpmmMulti2 = async (
   pg: SupabaseDirectClient,
@@ -302,7 +363,7 @@ export const convertMarketToCpmmMulti2 = async (
         mechanismAfter: state.mechanism,
       }
 
-    const { refusals, liquidityProbe } = screenMarket(state, now)
+    const { refusals, liquidityProbes } = screenMarket(state, now)
     const before = takeConversionSnapshot(
       state.answers,
       state.subsidyPool,
@@ -316,7 +377,7 @@ export const convertMarketToCpmmMulti2 = async (
         refusals,
         market,
         before,
-        liquidityProbe,
+        liquidityProbes,
       }
 
     if (!apply) {
@@ -334,7 +395,7 @@ export const convertMarketToCpmmMulti2 = async (
         before,
         after,
         conservation: checkConservation(before, after),
-        liquidityProbe,
+        liquidityProbes,
         mechanismAfter: CPMM_MULTI_2_CONVERSION_UPDATE.mechanism,
       }
     }
@@ -381,14 +442,43 @@ export const convertMarketToCpmmMulti2 = async (
           mechanismBefore: state.mechanism,
           mechanismAfter: stateAfter.mechanism,
           restingOrders: state.restingOrders,
+          liquidityProviders: state.liquidities.length,
           // What the market held, which is also what it holds now: see
           // conservation.
           before,
           conservation,
-          liquidityProbe,
+          liquidityProbes,
+          ...(options.runner ? { runner: options.runner } : {}),
         },
       ]
     )
+
+    // Last, by the database's clock: a market that closed since it was
+    // screened is left as it was.
+    const { open } = await tx.one<{ open: boolean }>(
+      `select coalesce(
+        (data->>'closeTime')::float8 > extract(epoch from clock_timestamp()) * 1000,
+        true
+      ) as open
+      from contracts where id = $1`,
+      [contractId]
+    )
+    if (!open)
+      throw new ClosedWhileConvertingError({
+        contractId,
+        status: 'refused',
+        apply,
+        refusals: [
+          {
+            code: 'closed',
+            reason: CONVERSION_REFUSALS.closed,
+            detail: 'it closed while it was being converted',
+          },
+        ],
+        market,
+        before,
+        liquidityProbes,
+      })
 
     return {
       contractId,
@@ -399,16 +489,31 @@ export const convertMarketToCpmmMulti2 = async (
       before,
       after,
       conservation,
-      liquidityProbe,
+      liquidityProbes,
       mechanismAfter: stateAfter.mechanism,
       auditEventId: Number(audit.id),
     }
   }
 
-  // A real run retries a deadlock: it locks the market's row before its
-  // answers' rows, as bets do, and the drizzle, resolution and new answers
-  // lock them in the other order. A dry run reads one snapshot.
-  return apply
-    ? await transactWithRetries(pg, 3, run, { mode: 'default' })
-    : await pg.tx({ mode: READ_ONLY_REPEATABLE_MODE }, run)
+  if (!apply) return await pg.tx({ mode: READ_ONLY_REPEATABLE_MODE }, run)
+  // A real run retries a deadlock, and reports a market whose rows another
+  // transaction holds as busy rather than wait for them.
+  try {
+    return await transactWithRetries(pg, 3, run, {
+      mode: READ_COMMITTED_MODE,
+      isExpectedError: (e) =>
+        isLockNotAvailable(e) || e instanceof ClosedWhileConvertingError,
+    })
+  } catch (e) {
+    if (e instanceof ClosedWhileConvertingError) return e.report
+    if (isLockNotAvailable(e))
+      return {
+        contractId,
+        status: 'busy',
+        apply,
+        refusals: [],
+        busy: e instanceof Error ? e.message : String(e),
+      }
+    throw e
+  }
 }

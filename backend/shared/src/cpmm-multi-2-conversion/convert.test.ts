@@ -163,6 +163,15 @@ create table users (
   id text primary key not null,
   data jsonb not null default '{}'
 );
+
+create table contract_liquidity (
+  contract_id text not null,
+  data jsonb not null,
+  liquidity_id text not null,
+  created_time timestamptz default now(),
+  user_id text not null,
+  primary key (contract_id, liquidity_id)
+);
 `
 
 // The trigger that fills contracts.mechanism (and the other columns) from
@@ -261,6 +270,8 @@ type Seed = {
   answers?: { [index: number]: Record<string, unknown> }
   // Columns the trigger doesn't fill.
   token?: string
+  // Its liquidity provisions: the creator's ante unless given.
+  liquidities?: Record<string, unknown>[]
 }
 
 const NOW = Date.now()
@@ -302,6 +313,22 @@ const seedMarket = async (id: string, seed: Seed = {}) => {
       [id, data, seed.token ?? 'MANA']
     )
   )
+  const liquidities = seed.liquidities ?? [
+    {
+      userId: 'creator',
+      amount: ante,
+      isAnte: true,
+      createdTime: NOW - 60 * DAY,
+    },
+  ]
+  for (const [n, liquidity] of liquidities.entries())
+    await db.query(
+      pgp.as.format(
+        `insert into contract_liquidity (contract_id, liquidity_id, user_id, data)
+        values ($1, $2, $3, $4)`,
+        [id, `${id}-lp${n}`, String(liquidity.userId ?? 'creator'), liquidity]
+      )
+    )
   const pools = getInitialAnswerPools(probs, ante, true)
   for (const [index, pool] of pools.entries()) {
     const row: Record<string, unknown> = {
@@ -398,6 +425,7 @@ beforeEach(async () => {
     drop trigger if exists meddle on contracts;
     truncate contracts; truncate answers; truncate contract_bets;
     truncate audit_events restart identity; truncate users;
+    truncate contract_liquidity;
   `)
   statements = []
 })
@@ -440,7 +468,7 @@ describe('converting a market', () => {
   it('reports the same pools, probabilities, payouts and pending liquidity before and after', async () => {
     await seedMarket('m1', { data: { subsidyPool: 321.25 } })
     const report = await apply('m1')
-    const { before, after, conservation, liquidityProbe, market } = report
+    const { before, after, conservation, liquidityProbes, market } = report
     expect(conservation).toEqual({
       conserved: true,
       differences: [],
@@ -467,8 +495,12 @@ describe('converting a market', () => {
       9
     )
     // The check adds what is pending, as the drizzle will.
-    expect(liquidityProbe).toMatchObject({ amount: 321.25, sound: true })
-    expect(liquidityProbe?.minPayoutIncrease).toBeCloseTo(321.25, 9)
+    expect(liquidityProbes?.map((p) => [p.amount, p.sound])).toEqual([
+      [1, true],
+      [321.25, true],
+      [1000, true],
+    ])
+    expect(liquidityProbes?.[1].minPayoutIncrease).toBeCloseTo(321.25, 9)
     expect(market).toMatchObject({
       slug: 'slug-of-m1',
       mechanism: 'cpmm-multi-1',
@@ -479,6 +511,21 @@ describe('converting a market', () => {
       totalLiquidity: 1000,
     })
     expect(report.mechanismAfter).toBe('cpmm-multi-2')
+  })
+
+  it('records where the run came from beside the operator', async () => {
+    await seedMarket('m1')
+    await convertMarketToCpmmMulti2(client, 'm1', {
+      apply: true,
+      operatorId: OPERATOR,
+      runner: { osUser: 'tod', host: 'laptop' },
+    })
+    const [audit] = (await stored('m1')).audits
+    expect(audit.user_id).toBe(OPERATOR)
+    expect((audit.data as Record<string, unknown>).runner).toEqual({
+      osUser: 'tod',
+      host: 'laptop',
+    })
   })
 
   it('writes one audit event, naming the operator and holding the market as it was', async () => {
@@ -501,7 +548,10 @@ describe('converting a market', () => {
     })
     // Stored as JSON, so equal after the same round trip.
     expect(data.before).toEqual(JSON.parse(JSON.stringify(report.before)))
-    expect(data.liquidityProbe).toMatchObject({ amount: 1000, sound: true })
+    expect(data.liquidityProbes).toMatchObject([
+      { amount: 1, sound: true },
+      { amount: 1000, sound: true },
+    ])
   })
 
   it('is refused without an operator', async () => {
@@ -591,8 +641,9 @@ describe('the lock', () => {
     const begin = at(/^begin/i)
     const timeout = at(/^set local lock_timeout = '10s'$/)
     const market = at(/from contracts\s+where id = 'm1'\s+for update/)
+    // Without waiting: see "doesn't wait for an answer's row" below.
     const answers = at(
-      /from answers\s+where contract_id = 'm1'[\s\S]*for update/
+      /from answers\s+where contract_id = 'm1'[\s\S]*for update nowait/
     )
     const orders = at(/from contract_bets/)
     const write = at(/^\s*update contracts/i)
@@ -601,7 +652,7 @@ describe('the lock', () => {
     expect(begin).toBe(0)
     // READ COMMITTED: every statement after the lock sees what committed
     // before it.
-    expect(statements[begin]).toBe('begin')
+    expect(statements[begin]).toBe('begin isolation level read committed')
     // It gives up rather than wait long for a lock while it holds another.
     expect(timeout).toBe(1)
     expect(market).toBe(2)
@@ -649,7 +700,78 @@ describe('the lock', () => {
     const report = await apply('m1')
     expect(report.status).toBe('refused')
     expect(report.refusals.map((r) => r.code)).toEqual(['closed'])
+    // Refused by the screens, on the time the locks were taken, before
+    // anything was written (not by the last check, after the write).
+    expect(report.refusals[0].detail).toMatch(/^\d{4}-\d\d-\d\dT/)
+    expect(statements.some((s) => /^\s*update contracts/i.test(s))).toBe(false)
     expect(await stored('m1')).toEqual(before)
+  })
+
+  it('refuses, and rolls back, a market that closed after it was screened', async () => {
+    // Passes every screen, then closes while the rows are read back.
+    await seedMarket('m1', { data: { closeTime: Date.now() + 300 } })
+    const before = await stored('m1')
+    delayNext = { pattern: /^\s*select\s+md5\(/, ms: 600 }
+    const report = await apply('m1')
+    expect(report).toMatchObject({
+      status: 'refused',
+      refusals: [
+        { code: 'closed', detail: 'it closed while it was being converted' },
+      ],
+    })
+    expect(report.auditEventId).toBeUndefined()
+    expect(await stored('m1')).toEqual(before)
+    expect(statements[statements.length - 1]).toBe('rollback')
+  })
+
+  it('runs at READ COMMITTED even where the session defaults to REPEATABLE READ', async () => {
+    await seedMarket('m1')
+    await db.exec(`
+      create table if not exists isolation_seen (level text);
+      truncate isolation_seen;
+      create or replace function meddle() returns trigger language plpgsql as $$
+      begin
+        insert into isolation_seen values (current_setting('transaction_isolation'));
+        return new;
+      end $$;
+      create trigger meddle after update on contracts
+        for each row execute function meddle();
+      set default_transaction_isolation = 'repeatable read';
+    `)
+    try {
+      expect((await apply('m1')).status).toBe('converted')
+    } finally {
+      await db.exec(`set default_transaction_isolation = 'read committed'`)
+    }
+    expect(await rows('select level from isolation_seen')).toEqual([
+      { level: 'read committed' },
+    ])
+  })
+
+  it("doesn't wait for an answer's row another transaction holds, and reports the market busy", async () => {
+    await seedMarket('m1')
+    const before = await stored('m1')
+    failNext = {
+      pattern: /from answers[\s\S]*for update nowait/,
+      code: '55P03',
+    }
+    const report = await apply('m1')
+    expect(report).toMatchObject({ status: 'busy', refusals: [] })
+    expect(report.busy).toMatch(/simulated 55P03/)
+    expect(await stored('m1')).toEqual(before)
+    // It gave way at once: one attempt, rolled back.
+    expect(statements.filter((s) => /^begin/.test(s))).toHaveLength(1)
+    expect(statements[statements.length - 1]).toBe('rollback')
+  })
+
+  it('reports a market busy when it waited too long for its row', async () => {
+    await seedMarket('m1')
+    failNext = {
+      pattern: /from contracts\s+where id = 'm1'\s+for update/,
+      code: '55P03',
+    }
+    expect((await apply('m1')).status).toBe('busy')
+    expect((await mechanismOf('m1')).mechanism).toBe('cpmm-multi-1')
   })
 })
 
@@ -824,6 +946,70 @@ const REFUSED_ROWS: [
     'no_answer_takes_liquidity',
     'both answers outside 1%-99%',
     (id) => seedMarket(id, { probs: [0.995, 0.005] }),
+  ],
+  [
+    'has_sweepstakes_twin',
+    'a sweepstakes twin whose id is empty',
+    (id) => seedMarket(id, { data: { siblingContractId: '' } }),
+  ],
+  [
+    'answer_balance_missing',
+    'an answer whose subsidy_pool is null',
+    (id) => seedMarket(id, { answers: { 1: { subsidy_pool: null } } }),
+  ],
+  [
+    'answer_balance_missing',
+    'an answer whose total_liquidity is null',
+    (id) => seedMarket(id, { answers: { 2: { total_liquidity: null } } }),
+  ],
+  [
+    'answers_cache_missing',
+    'a market whose data has no answers array',
+    async (id) => {
+      await seedMarket(id)
+      await db.query(
+        `update contracts set data = data - 'answers' where id = '${id}'`
+      )
+    },
+  ],
+  [
+    'answers_cache_stale',
+    'a cached answer that is not among the live ones',
+    async (id) => {
+      await seedMarket(id)
+      await db.query(
+        `update contracts
+        set data = jsonb_set(data, '{answers}',
+          data->'answers' || '[{"id": "gone", "index": 9}]')
+        where id = '${id}'`
+      )
+    },
+  ],
+  [
+    'other_answer_required',
+    'anyone can add answers and there is no Other',
+    (id) => seedMarket(id, { data: { addAnswersMode: 'ANYONE' } }),
+  ],
+  [
+    'no_liquidity_providers',
+    'no liquidity provisions on record',
+    (id) => seedMarket(id, { liquidities: [] }),
+  ],
+  [
+    'liquidity_weights_unsound',
+    'a provision whose amount is not a number',
+    (id) =>
+      seedMarket(id, {
+        liquidities: [{ userId: 'creator', amount: 'lots', createdTime: 0 }],
+      }),
+  ],
+  [
+    'payout_not_finite',
+    'two pending amounts that are finite but sum to infinity',
+    (id) =>
+      seedMarket(id, {
+        answers: { 0: { subsidy_pool: 1e308 }, 1: { subsidy_pool: 1e308 } },
+      }),
   ],
 ]
 
@@ -1012,18 +1198,103 @@ describe('the list of markets to convert', () => {
     ])
   })
 
+  it('keeps a URL whole, commas in its query and all, so it names one market', async () => {
+    expect(
+      parseAllowlist(
+        'https://manifold.markets/creator/slug-of-first?tags=one,second other'
+      )
+    ).toEqual(['https://manifold.markets/creator/slug-of-first', 'other'])
+    // As the reviewer found: a URL whose query named another market's id.
+    await seedMarket('first')
+    await seedMarket('second')
+    const report = await runConversionWave(
+      client,
+      parseAllowlist(
+        'https://manifold.markets/creator/slug-of-first?tags=one,second'
+      ),
+      {
+        apply: true,
+        operatorId: OPERATOR,
+        announce: async () => ({ revalidationRequested: true }),
+      }
+    )
+    expect(report.markets.map((m) => [m.contractId, m.status])).toEqual([
+      ['first', 'converted'],
+    ])
+    expect((await mechanismOf('second')).mechanism).toBe('cpmm-multi-1')
+  })
+
+  it("takes a URL only for a market's own page, on the site of the database it converts in", async () => {
+    await seedMarket('m1')
+    const keys = [
+      // A post with the market's slug.
+      'https://manifold.markets/post/slug-of-m1',
+      // Another user's path to it.
+      'https://manifold.markets/someone/slug-of-m1',
+      // Not a market's page.
+      'https://manifold.markets/creator/slug-of-m1/extra',
+      'https://manifold.markets/slug-of-m1',
+      // Dev's site while converting on prod, and another site.
+      'https://dev.manifold.markets/creator/slug-of-m1',
+      'https://example.com/creator/slug-of-m1',
+      'https://manifold.markets/creator/slug-of-m1',
+    ]
+    const resolved = await resolveMarketKeys(client, keys, 'PROD')
+    expect(resolved.map((r) => [r.contractId, r.invalid ?? ''])).toEqual([
+      [undefined, 'slug-of-m1 was created by creator, not post'],
+      [undefined, 'slug-of-m1 was created by creator, not someone'],
+      [undefined, "/creator/slug-of-m1/extra is not a market's page"],
+      [undefined, "/slug-of-m1 is not a market's page"],
+      [
+        undefined,
+        'dev.manifold.markets is not where PROD markets are (manifold.markets, www.manifold.markets)',
+      ],
+      [
+        undefined,
+        'example.com is not where PROD markets are (manifold.markets, www.manifold.markets)',
+      ],
+      ['m1', ''],
+    ])
+    // Dev's site is fine on dev.
+    expect(
+      (
+        await resolveMarketKeys(
+          client,
+          ['https://dev.manifold.markets/creator/slug-of-m1'],
+          'DEV'
+        )
+      )[0].contractId
+    ).toBe('m1')
+
+    // A dry run reports them; a real run converts nothing while one is listed.
+    const dry = await runConversionWave(client, keys, {
+      apply: false,
+      environment: 'PROD',
+    })
+    expect(dry.counts).toMatchObject({ invalid: 6, eligible: 1 })
+    expect(dry.failed).toBe(true)
+    await expect(
+      runConversionWave(client, keys, {
+        apply: true,
+        operatorId: OPERATOR,
+        environment: 'PROD',
+      })
+    ).rejects.toThrow(/Nothing converted: https:\/\/manifold\.markets\/post/)
+    expect((await mechanismOf('m1')).mechanism).toBe('cpmm-multi-1')
+  })
+
   it('takes a slug two markets share for neither', async () => {
     await seedMarket('m1', { data: { slug: 'shared' } })
     await seedMarket('m2', { data: { slug: 'shared' } })
     expect(
       await resolveMarketKeys(client, [
         'shared',
-        'https://manifold.markets/x/shared',
+        'https://manifold.markets/creator/shared',
       ])
     ).toEqual([
       { key: 'shared', contractId: undefined, ambiguous: ['m1', 'm2'] },
       {
-        key: 'https://manifold.markets/x/shared',
+        key: 'https://manifold.markets/creator/shared',
         contractId: undefined,
         ambiguous: ['m1', 'm2'],
       },
@@ -1045,7 +1316,7 @@ describe('the list of markets to convert', () => {
       runConversionWave(client, ['m3', 'm1'], {
         apply: true,
         operatorId: OPERATOR,
-        announce: async () => ({ revalidated: true }),
+        announce: async () => ({ revalidationRequested: true }),
       })
     ).rejects.toThrow(/Nothing converted: m1 could be any of m1, m2/)
     expect((await mechanismOf('m3')).mechanism).toBe('cpmm-multi-1')
@@ -1106,7 +1377,13 @@ describe("the script's options", () => {
 
 describe('the database the script converts in', () => {
   it('is named from what it connects to', () => {
-    expect(conversionTarget({ localOnly: true })).toBe('LOCAL')
+    for (const localHost of ['127.0.0.1', 'localhost', '::1'])
+      expect(conversionTarget({ localOnly: true, localHost })).toBe('LOCAL')
+    // LOCAL_ONLY pointed at a database somewhere else is not local.
+    expect(
+      conversionTarget({ localOnly: true, localHost: 'db.example.supabase.co' })
+    ).toBe('host db.example.supabase.co')
+    expect(conversionTarget({ localOnly: true })).toBe('host undefined')
     expect(
       conversionTarget({
         localOnly: false,
@@ -1140,12 +1417,20 @@ describe('the database the script converts in', () => {
     ['DEV', 'dev', 'someone', 'someone', /someone is not an admin on DEV/],
     ['PROD', 'prod', prodAdmin, undefined, /There is no user .* on PROD/],
     ['LOCAL', 'local', 'anyone', undefined, /There is no user anyone on LOCAL/],
+    // LOCAL_ONLY with SUPABASE_HOST somewhere else: not local, whatever --env says.
+    [
+      'host db.example.supabase.co',
+      'local',
+      'anyone',
+      'anyone',
+      /not prod, dev or a database on this machine/,
+    ],
     [
       'instance abc',
       'instance abc',
       'anyone',
       'anyone',
-      /not prod, dev or a local/,
+      /not prod, dev or a database on this machine/,
     ],
   ])(
     'refuses to apply on %s with --env %s and operator %s',
@@ -1175,7 +1460,7 @@ describe('the database the script converts in', () => {
 
 describe('the script', () => {
   const announce = jest.fn(async (_report: ConversionReport) => ({
-    revalidated: true,
+    revalidationRequested: true,
   }))
   const io = (files: { [file: string]: string }) => {
     const written: { [file: string]: string } = {}
@@ -1296,7 +1581,7 @@ describe('the script', () => {
 
 describe('a run over a list', () => {
   const announce = jest.fn(async (_report: ConversionReport) => ({
-    revalidated: true,
+    revalidationRequested: true,
   }))
   const seedWave = async () => {
     await seedMarket('good1')
@@ -1331,8 +1616,10 @@ describe('a run over a list', () => {
         eligible: 2,
         already_converted: 1,
         refused: 2,
+        busy: 0,
         not_found: 1,
         ambiguous: 0,
+        invalid: 0,
         error: 0,
       },
       refusalCounts: { resting_orders: 1, closed: 1 },
@@ -1373,8 +1660,10 @@ describe('a run over a list', () => {
       eligible: 0,
       already_converted: 1,
       refused: 2,
+      busy: 0,
       not_found: 1,
       ambiguous: 0,
+      invalid: 0,
       error: 0,
     })
     expect(report.failed).toBe(false)
@@ -1383,7 +1672,9 @@ describe('a run over a list', () => {
     for (const id of ['orders', 'closed'])
       expect((await mechanismOf(id)).mechanism).toBe('cpmm-multi-1')
     // One transaction a market that is there.
-    expect(statements.filter((s) => s === 'begin')).toHaveLength(5)
+    expect(
+      statements.filter((s) => s === 'begin isolation level read committed')
+    ).toHaveLength(5)
     expect(
       await rows('select contract_id from audit_events order by id')
     ).toEqual([{ contract_id: 'good1' }, { contract_id: 'good2' }])
@@ -1392,7 +1683,9 @@ describe('a run over a list', () => {
       'good1',
       'good2',
     ])
-    expect(report.markets[0].announcement).toEqual({ revalidated: true })
+    expect(report.markets[0].announcement).toEqual({
+      revalidationRequested: true,
+    })
 
     // The same list again converts nothing more.
     announce.mockClear()
@@ -1467,6 +1760,76 @@ describe('a run over a list', () => {
     expect((await mechanismOf('good2')).mechanism).toBe('cpmm-multi-1')
   })
 
+  it('reports a market converted, with its audit event, whatever goes wrong printing it or telling pages', async () => {
+    // An answer with no text, as answers.text allows.
+    await seedMarket('untitled', { answers: { 1: { text: null } } })
+    await seedMarket('good1')
+    const lines: string[] = []
+    const report = await runConversionWave(client, ['untitled', 'good1'], {
+      apply: true,
+      operatorId: OPERATOR,
+      print: (line) => lines.push(line),
+      announce: async () => {
+        throw new Error('the page cache is down')
+      },
+    })
+    expect(report.counts).toMatchObject({ converted: 2, error: 0 })
+    expect(report.failed).toBe(false)
+    for (const market of report.markets) {
+      expect(market.status).toBe('converted')
+      expect(market.auditEventId).toEqual(expect.any(Number))
+      expect(market.announcement).toEqual({
+        revalidationRequested: false,
+        error: 'the page cache is down',
+      })
+    }
+    expect(lines.join('\n')).toMatch(/0 {2}Answer 0 \(untitled-0\)/)
+    expect(lines.join('\n')).toMatch(/ {2}\(untitled-1\)/)
+    expect(lines.join('\n')).toMatch(/page cache NOT asked to refresh/)
+    expect((await mechanismOf('good1')).mechanism).toBe('cpmm-multi-2')
+  })
+
+  it('tries a busy market again, and reports it busy if it stays so, without calling the run failed', async () => {
+    await seedMarket('m1')
+    await seedMarket('m2')
+    // m1's answers are held once, then free; m2's every time.
+    failNext = {
+      pattern: /from answers\s+where contract_id = 'm1'/,
+      code: '55P03',
+    }
+    const stub = client as unknown as {
+      manyOrNone: (sql: string, params?: unknown) => Promise<unknown[]>
+    }
+    const original = stub.manyOrNone
+    stub.manyOrNone = async (sql, params) => {
+      const text = params === undefined ? sql : pgp.as.format(sql, params)
+      if (/from answers\s+where contract_id = 'm2'[\s\S]*nowait/.test(text))
+        throw Object.assign(new Error('could not obtain lock on row'), {
+          code: '55P03',
+        })
+      return original(sql, params)
+    }
+    try {
+      const report = await runConversionWave(client, ['m1', 'm2'], {
+        apply: true,
+        operatorId: OPERATOR,
+        busyRetryDelaysMs: [0, 0],
+        announce: async () => ({ revalidationRequested: true }),
+      })
+      expect(
+        report.markets.map((m) => [m.contractId, m.status, m.busyRetries])
+      ).toEqual([
+        ['m1', 'converted', 1],
+        ['m2', 'busy', 2],
+      ])
+      expect(report.counts).toMatchObject({ converted: 1, busy: 1 })
+      expect(report.failed).toBe(false)
+    } finally {
+      stub.manyOrNone = original
+    }
+    expect((await mechanismOf('m2')).mechanism).toBe('cpmm-multi-1')
+  })
+
   it('takes only the first markets of the list when given a limit', async () => {
     await seedWave()
     const report = await runConversionWave(client, LIST, {
@@ -1500,7 +1863,7 @@ describe('a run over a list', () => {
       /\[1\/1\] CONVERTED {2}m1 {2}slug-of-m1 {2}"Question m1\?"/
     )
     expect(text).toMatch(
-      /cpmm-multi-1 MULTIPLE_CHOICE MANA, 3 answers, adding answers: DISABLED, 7 traders, total liquidity 1000\.00, resting orders 0/
+      /cpmm-multi-1 MULTIPLE_CHOICE MANA, 3 answers, adding answers: DISABLED, 7 traders, total liquidity 1000\.00, 1 liquidity provisions, resting orders 0/
     )
     expect(text).toMatch(
       /prob before\s+prob after\s+pools pay if it wins\s+after/
@@ -1526,7 +1889,9 @@ describe('once a market has converted', () => {
       await seedMarket('m1')
       const report = await apply('m1')
       expect(broadcastUpdatedContract).not.toHaveBeenCalled()
-      expect(await announceConversion(report)).toEqual({ revalidated: true })
+      expect(await announceConversion(report)).toEqual({
+        revalidationRequested: true,
+      })
       expect(broadcastUpdatedContract).toHaveBeenCalledWith('public', {
         id: 'm1',
         mechanism: 'cpmm-multi-2',
@@ -1539,7 +1904,7 @@ describe('once a market has converted', () => {
       // A cache that can't be reached doesn't undo or fail the conversion.
       revalidate.mockRejectedValue(new Error('missing API_SECRET'))
       expect(await announceConversion(report)).toEqual({
-        revalidated: false,
+        revalidationRequested: false,
         error: 'missing API_SECRET',
       })
     } finally {
@@ -1555,12 +1920,90 @@ describe('once a market has converted', () => {
       .mockResolvedValue(undefined)
     try {
       for (const report of [await apply('m1'), await dryRun('nothing')]) {
-        expect(await announceConversion(report)).toEqual({ revalidated: false })
+        expect(await announceConversion(report)).toEqual({
+          revalidationRequested: false,
+        })
       }
       expect(broadcastUpdatedContract).not.toHaveBeenCalled()
       expect(revalidate).not.toHaveBeenCalled()
     } finally {
       revalidate.mockRestore()
     }
+  })
+})
+
+// backend/scripts/convert-mc-to-cpmm-multi-2-eligible.sql, run on the same
+// rows as the screens: it must list every market a dry run would convert.
+describe('the eligibility query', () => {
+  const eligibilitySql = () =>
+    fs
+      .readFileSync(
+        path.join(
+          __dirname,
+          '../../../scripts/convert-mc-to-cpmm-multi-2-eligible.sql'
+        ),
+        'utf8'
+      )
+      .replace(/;\s*$/, '')
+  const listed = async () =>
+    (await rows<{ id: string }>(eligibilitySql())).map((r) => r.id).sort()
+
+  // Refusals only the script makes: the query may list these markets.
+  const SCRIPT_ONLY: ConversionRefusalCode[] = [
+    'liquidity_weights_unsound',
+    'payout_not_finite',
+    'liquidity_add_unsound',
+  ]
+
+  it('lists the markets the screens pass, and only those but for what only the script checks', async () => {
+    await seedMarket('good1')
+    await seedMarket('good2', { probs: [0.7, 0.2, 0.1] })
+    await seedMarket('good3', {
+      data: { addAnswersMode: 'ANYONE' },
+      answers: { 2: { is_other: true } },
+    })
+    for (const [n, [, , seed]] of REFUSED_ROWS.entries()) await seed(`r${n}`)
+
+    const eligible: string[] = []
+    const scriptOnly: string[] = []
+    for (const id of [
+      'good1',
+      'good2',
+      'good3',
+      ...REFUSED_ROWS.map((_, n) => `r${n}`),
+    ]) {
+      const report = await dryRun(id)
+      if (report.status === 'eligible') eligible.push(id)
+      else if (
+        report.refusals.length > 0 &&
+        report.refusals.every((r) => SCRIPT_ONLY.includes(r.code))
+      )
+        scriptOnly.push(id)
+    }
+    expect(eligible.sort()).toEqual(['good1', 'good2', 'good3'])
+    const sqlIds = await listed()
+    expect(sqlIds).toEqual(expect.arrayContaining(eligible))
+    expect(sqlIds.filter((id) => !eligible.includes(id)).sort()).toEqual(
+      scriptOnly.sort()
+    )
+  })
+
+  it("lists a market at the screens' exact bounds, which exact decimals put a hair outside", async () => {
+    // 9999.0000000000001 is 9999 as a double: the screens price the answer at
+    // exactly 1e-4, the query just under it.
+    await seedMarket('edge', { probs: [0.0001, 0.5, 0.4999] })
+    await db.query(
+      `update answers set pool_yes = 9999.0000000000001, pool_no = 1, prob = 0.0001
+      where id = 'edge-0'`
+    )
+    expect(
+      (
+        await rows<{ p: string }>(
+          `select (pool_no / (pool_yes + pool_no))::text as p from answers where id = 'edge-0'`
+        )
+      )[0].p
+    ).toMatch(/^0\.0000999999/)
+    expect((await dryRun('edge')).status).toBe('eligible')
+    expect(await listed()).toEqual(['edge'])
   })
 })
