@@ -5,6 +5,7 @@ import { MANIFOLD_SPORTS_USER_IDS } from 'common/sports'
 import { sportsCreator } from '../odds-markets'
 import { resolveMarketHelper } from '../resolve-market-helpers'
 import type { SupabaseDirectClient } from '../supabase/init'
+import { nbaFirstResolution } from './nba-result-watch'
 import { getContract, log } from '../utils'
 import {
   fundedNba,
@@ -22,7 +23,9 @@ function initialResult(c: FundedNbaContract) {
     !isMatch(c, o) ||
     typeof c.closeTime !== 'number' ||
     !Number.isSafeInteger(c.closeTime) ||
-    c.closeTime >= o.sportsLiveUpdatedTime
+    (c.sportsFinalCutoffTime === undefined
+      ? c.closeTime >= o.sportsLiveUpdatedTime
+      : c.closeTime !== c.sportsFinalCutoffTime || c.closeTime >= Date.now())
   )
     return
   return nbaResultFrom(c, o)
@@ -42,14 +45,19 @@ export async function settleNbaGame(pg: SupabaseDirectClient, id: string) {
     creator,
     sportsPayoutArgs(result),
     undefined,
-    (current: FundedNbaContract) => {
+    async (current: FundedNbaContract, tx) => {
       if (
         !isSportsBdlEnabled() ||
         current.id !== id ||
         current.creatorId !== creator.id ||
         current.closeTime !== c.closeTime ||
         !isEqual(current.sportsFinalObservation, c.sportsFinalObservation) ||
-        !isEqual(initialResult(current), result)
+        !isEqual(initialResult(current), result) ||
+        (await tx.oneOrNone(
+          `select 1 from contracts c where c.id=$1 and ${nbaFirstResolution} is not null`,
+          [id]
+        )) ||
+        !isSportsBdlEnabled()
       )
         throw new Error('NBA final changed or settlement disabled')
     }
@@ -62,10 +70,11 @@ export async function settlePendingNbaGames(
 ) {
   if (!isSportsBdlEnabled()) return ''
   const rows = await pg.manyOrNone<{ id: string }>(
-    `select id from contracts where creator_id = any($1) and id > $2
+    `select id from contracts c where creator_id = any($1) and id > $2
       and token = 'MANA' and visibility = 'public' and deleted is not true
       and data @> $3::jsonb and data ? 'sportsFundedAnswerIds'
       and resolution is null and close_time <= now() and data ? 'sportsFinalObservation'
+      and ${nbaFirstResolution} is null
       order by id limit 20`,
     [MANIFOLD_SPORTS_USER_IDS, afterId, JSON.stringify(fundedNba)]
   )

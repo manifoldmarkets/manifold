@@ -114,14 +114,20 @@ afterEach(() => {
 it('pays the funded Philadelphia answer from the stored final after restart', async () => {
   await settleNbaGame(pg, id)
   expect(paid).toEqual([home.id])
-  expect(oneOrNone).not.toHaveBeenCalled()
+  expect(oneOrNone).toHaveBeenCalledWith(
+    expect.stringContaining('contract_edits'),
+    [id]
+  )
 })
 it('pays an issued game even after the league stops creating or admin records attention', async () => {
   current = fixture({ sportsAttentionReason: 'Check fixture' })
   jest.mocked(getContract).mockResolvedValue(current)
   await settleNbaGame(pg, id)
   expect(paid).toEqual([home.id])
-  expect(oneOrNone).not.toHaveBeenCalled()
+  expect(oneOrNone).toHaveBeenCalledWith(
+    expect.stringContaining('contract_edits'),
+    [id]
+  )
 })
 it('refunds a provider cancellation with no score and no winner', async () => {
   const cancellation = {
@@ -231,4 +237,34 @@ it('rotates a bounded page of holds and lets an unrelated funded market proceed 
     expect.any(String),
   ])
   expect(paid).toEqual([home.id])
+})
+
+it('pays a row-locked close committed after the provider receipt and before the payout', async () => {
+  current = fixture({
+    closeTime: receipt + 999,
+    sportsFinalCutoffTime: receipt + 999,
+  })
+  jest.mocked(getContract).mockResolvedValue(current)
+  await settleNbaGame(pg, id)
+  expect(paid).toEqual([home.id])
+})
+it.each([
+  ['later than the committed native cutoff', receipt + 500],
+  ['still open at native equality', receipt + 60000],
+] as const)(
+  'does not issue a payout when the close is %s',
+  async (_label, closeTime) => {
+    current = fixture({ closeTime, sportsFinalCutoffTime: receipt + 60000 })
+    jest.mocked(getContract).mockResolvedValue(current)
+    await settleNbaGame(pg, id)
+    expect(paid).toEqual([])
+  }
+)
+it('does not issue an initial payout after a moderator has undone an earlier native payout', async () => {
+  oneOrNone.mockResolvedValueOnce({ exists: true })
+  await expect(settleNbaGame(pg, id)).rejects.toThrow(/changed/)
+  expect(paid).toEqual([])
+  manyOrNone.mockResolvedValue([])
+  await settlePendingNbaGames(pg)
+  expect(manyOrNone.mock.calls[0][0]).toContain('undone:')
 })

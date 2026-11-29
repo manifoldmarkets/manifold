@@ -31,6 +31,7 @@ export type NbaObservation = SportsLiveScore &
 export type SportsResult = { outcome: string; name: string; score?: string }
 export type FundedNbaContract = Contract &
   Partial<Sports> & {
+    sportsFinalCutoffTime?: number
     sportsFinalObservation?: NbaObservation
   }
 
