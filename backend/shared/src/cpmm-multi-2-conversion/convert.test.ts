@@ -1811,6 +1811,32 @@ describe('the script', () => {
     expect(await rows('select 1 from audit_events')).toEqual([])
   })
 
+  it('leaves a report saying so when it stops before converting anything', async () => {
+    await seedMarket('m1')
+    await db.query(`insert into users (id) values ('${OPERATOR}')`)
+    const { io: files, written } = io({ 'wave.txt': 'm1\nnope' })
+    await expect(
+      runConversionCommand(
+        client,
+        [
+          'wave.txt',
+          '--apply',
+          '--env',
+          'local',
+          '--operator',
+          OPERATOR,
+          '--out',
+          'r.json',
+        ],
+        files
+      )
+    ).rejects.toThrow(/nope names no market/)
+    expect(JSON.parse(written[path.resolve('r.json')]).status).toMatch(
+      /^stopped before converting anything: Nothing converted: nope names no market/
+    )
+    expect((await mechanismOf('m1')).mechanism).toBe('cpmm-multi-1')
+  })
+
   it('prints its usage without stopping when the printer fails', async () => {
     const { io: files } = io({})
     expect(

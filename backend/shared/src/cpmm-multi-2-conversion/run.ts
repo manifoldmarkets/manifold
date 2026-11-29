@@ -991,31 +991,35 @@ export const runConversionCommand = async (
         .toISOString()
         .replace(/[:.]/g, '-')}.json`
   )
-  io.writeFile(
-    reportFile,
-    JSON.stringify(
-      {
-        tool: 'convert-mc-to-cpmm-multi-2',
-        mode,
-        status: 'in progress: the full report replaces this when the run ends',
-        startedAt: new Date().toISOString(),
-      },
-      null,
-      2
+  const writeStatus = (status: string) =>
+    io.writeFile(
+      reportFile,
+      JSON.stringify(
+        { tool: 'convert-mc-to-cpmm-multi-2', mode, status, at: new Date() },
+        null,
+        2
+      )
     )
-  )
+  writeStatus('in progress: the full report replaces this when the run ends')
 
-  const report = await runConversionWave(pg, keys, {
-    apply: args.apply,
-    operatorId: args.apply ? operatorId : undefined,
-    runner: io.runner,
-    environment: target,
-    limit: args.limit,
-    stopOnError: args.stopOnError,
-    busyRetryDelaysMs: io.busyRetryDelaysMs,
-    print: io.print,
-    announce: io.announce,
-  })
+  let report: ConversionWaveReport
+  try {
+    report = await runConversionWave(pg, keys, {
+      apply: args.apply,
+      operatorId: args.apply ? operatorId : undefined,
+      runner: io.runner,
+      environment: target,
+      limit: args.limit,
+      stopOnError: args.stopOnError,
+      busyRetryDelaysMs: io.busyRetryDelaysMs,
+      print: io.print,
+      announce: io.announce,
+    })
+  } catch (e) {
+    // The wave refuses to start (an unusable key) before converting anything.
+    writeStatus(`stopped before converting anything: ${errorMessage(e)}`)
+    throw e
+  }
 
   io.writeFile(reportFile, JSON.stringify(report, null, 2))
   print(`\nReport written to ${reportFile}`)
