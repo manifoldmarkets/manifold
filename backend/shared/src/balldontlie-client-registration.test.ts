@@ -43,11 +43,13 @@ it.each([false, true])(
       throw new Error('Cannot exercise scheduler registration')
     registry.createJobs('main')
     expect(started.includes('sports-bdl-create')).toBe(enabled)
+    expect(started.includes('sports-bdl-esports-create')).toBe(enabled)
     expect(started).toContain('sports-f1-create')
     expect(started).toContain('sports-odds-create')
     const mainCount = started.length
     registry.createJobs('perps')
     expect(started.slice(mainCount)).not.toContain('sports-bdl-create')
+    expect(started.slice(mainCount)).not.toContain('sports-bdl-esports-create')
     expect(
       started.filter((name) => /bdl.*record|record.*bdl/i.test(name))
     ).toEqual([])
