@@ -50,7 +50,7 @@ import {
   MIN_WITHDRAWAL,
   moveKickoffCarriedMarket,
   orderKickoffWork,
-  PROVIDER_CHECK_INTERVAL_MS,
+  isProviderCheckDue,
   PROVIDER_CHECK_WINDOW_MS,
   PROVIDER_EARLIER_SLACK_MS,
   RUNNABLE_KICKOFF_STATES,
@@ -1758,7 +1758,7 @@ export async function checkKickoffProviders(
   let triggers = 0
   for (const [sportKey, games] of Object.entries(bySport)) {
     const last = state.lastChecked.get(sportKey)
-    if (last !== undefined && now - last < PROVIDER_CHECK_INTERVAL_MS) continue
+    if (!isProviderCheckDue(last, now)) continue
     state.lastChecked.set(sportKey, now)
     let scores: OddsApiScore[]
     try {

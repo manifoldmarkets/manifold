@@ -69,6 +69,15 @@ export const ANTE_BACKOFF_MS = [1, 2, 4, 8, 15].map((m) => m * 60 * 1000)
 // before its kickoff until its withdrawal.
 export const PROVIDER_CHECK_WINDOW_MS = 30 * 60 * 1000
 export const PROVIDER_CHECK_INTERVAL_MS = 5 * 60 * 1000
+// Whether a sport's next check is due: the job runs once a minute, so a
+// check counts as five minutes on once it is within half a run of it (a
+// run's own timing would otherwise push every check to the sixth minute).
+export const isProviderCheckDue = (
+  lastChecked: number | undefined,
+  now: number
+) =>
+  lastChecked === undefined ||
+  now - lastChecked >= PROVIDER_CHECK_INTERVAL_MS - 30 * 1000
 // A provider start time earlier than the seeded one by more than this
 // counts as moved earlier.
 export const PROVIDER_EARLIER_SLACK_MS = 60 * 1000

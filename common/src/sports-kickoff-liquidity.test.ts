@@ -43,6 +43,7 @@ import {
   initialKickoffSchedule,
   isGoodLine,
   isKickoffActionDue,
+  isProviderCheckDue,
   isKickoffFunded,
   kickoffActionKey,
   kickoffAnteKeepsReserve,
@@ -1299,5 +1300,16 @@ describe("the opening line's book count", () => {
     expect(
       buildOddsMarketParams(event([]), entry).openingBookCount
     ).toBeUndefined()
+  })
+})
+
+describe('the provider checks', () => {
+  it('come every fifth run of a once-a-minute job, whatever each run’s own timing', () => {
+    const MIN = 60_000
+    const first = 15_300 // a run's check, a few hundred ms after :15
+    expect(isProviderCheckDue(undefined, first)).toBe(true)
+    expect(isProviderCheckDue(first, first + 4 * MIN + 100)).toBe(false)
+    // Five runs on, this run's check started a little earlier in its minute.
+    expect(isProviderCheckDue(first, first + 5 * MIN - 200)).toBe(true)
   })
 })
