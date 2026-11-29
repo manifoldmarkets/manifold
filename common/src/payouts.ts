@@ -105,13 +105,14 @@ export const getPayouts = (
     if (!resolutions) {
       throw new Error('getPayouts: resolutions required for cpmm-multi-1')
     }
-    // Includes equivalent of 'MKT' and 'YES/NO' resolutions.
+    // Includes equivalent of 'MKT' and 'YES/NO' resolutions. A market made
+    // before `subsidyPool` existed has none on record: none is pending.
     return getMultiFixedPayouts(
       contract.answers,
       resolutions,
       contractMetrics,
       liquidities,
-      contract.subsidyPool
+      contract.subsidyPool ?? 0
     )
   }
   throw new Error('getPayouts not implemented')
