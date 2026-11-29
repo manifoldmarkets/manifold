@@ -163,3 +163,27 @@ it('does not publish an old in-progress score as a final score after a BDL resol
     })
   ).toMatchObject({ winnerAnswerId: 'home', finalScore: { home: 2, away: 1 } })
 })
+
+it.each([
+  ['cs', 'CS2'],
+  ['dota', 'Dota 2'],
+  ['lol', 'LoL'],
+  ['valorant', 'Valorant'],
+])(
+  'uses the existing two-team game card and native answer IDs for %s',
+  (league, label) => {
+    const game = project({
+      sportsEventId: 'bdl:' + league + ':285',
+      sportsLeagueKey: league,
+      sportsLeague: label,
+    })
+    expect(game).toMatchObject({
+      id: market.id,
+      sport: 'esports',
+      league: label,
+      draw: null,
+      home: { answerId: 'home', prob: 0.6 },
+      away: { answerId: 'away', prob: 0.4 },
+    })
+  }
+)

@@ -42,7 +42,7 @@ export function toOfficialGame(
     bdlEnabled &&
     (provider === 'bdl' || parseBdlEventId(sportsEventId)) &&
     (!league ||
-      !['team-2way', 'team-3way'].includes(league.archetype) ||
+      !['team-2way', 'team-3way', 'series'].includes(league.archetype) ||
       d.sportsMarketType !== 'moneyline')
   )
     return null

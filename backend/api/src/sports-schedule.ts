@@ -361,7 +361,21 @@ export const sportsSchedule: APIHandler<'sports-schedule'> = async (props) => {
     raceChampionships: championships,
     counts,
     liveCount,
-    sports: index.sports,
+    sports:
+      isSportsBdlEnabled() &&
+      games.some((g) => g.sport === 'esports') &&
+      !index.sports.some((s) => s.key === 'esports')
+        ? [
+            ...index.sports,
+            {
+              key: 'esports',
+              label: 'Esports',
+              longLabel: 'Esports',
+              emoji: '🎮',
+              groupIds: [],
+            },
+          ]
+        : index.sports,
   }
   return response
 }
@@ -537,7 +551,9 @@ async function getOfficialGames(
             !game ||
             (resuming &&
               (!game.sportsLeagueKey ||
-                BDL_LEAGUES[game.sportsLeagueKey].adapter !== 'us-majors' ||
+                !['us-majors', 'esports'].includes(
+                  BDL_LEAGUES[game.sportsLeagueKey].adapter
+                ) ||
                 !game.resumptionTime))
           )
             continue
