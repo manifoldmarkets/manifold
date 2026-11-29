@@ -1,0 +1,708 @@
+// The kickoff liquidity job's executor end to end on PGlite, on one
+// connection with real transactions: the planner, the executor, the run and
+// the shared withdrawal core as they are, writing the ledger rows (the
+// provisions through insertLiquidity, the answers and the market through
+// their own update helpers) that the reconciliation queries then read. Stood
+// in for: the market read (getContract, the stored row and its answers),
+// the credits (a txn row and the balance, as runTxn writes them) and the
+// announcements. Races between sessions (locks, SERIALIZABLE retries) need
+// several connections: they run in the real-Postgres harness, outside CI.
+import { PGlite } from '@electric-sql/pglite'
+import * as fs from 'fs'
+import * as path from 'path'
+
+jest.mock('shared/utils', () => ({
+  ...jest.requireActual('shared/utils'),
+  getContract: jest.fn(),
+  getUser: jest.fn(),
+  log: Object.assign(jest.fn(), {
+    warn: jest.fn(),
+    error: jest.fn(),
+    info: jest.fn(),
+    debug: jest.fn(),
+  }),
+}))
+jest.mock('shared/monitoring/log', () => ({
+  ...jest.requireActual('shared/monitoring/log'),
+  log: Object.assign(jest.fn(), {
+    warn: jest.fn(),
+    error: jest.fn(),
+    info: jest.fn(),
+    debug: jest.fn(),
+  }),
+}))
+jest.mock('shared/txn/run-txn', () => ({ runTxnOutsideBetQueue: jest.fn() }))
+jest.mock('shared/supabase/users', () => ({ broadcastUserUpdates: jest.fn() }))
+jest.mock('shared/websockets/helpers', () => ({
+  broadcastNewSubsidy: jest.fn(),
+  broadcastUpdatedAnswers: jest.fn(),
+  broadcastUpdatedContract: jest.fn(),
+}))
+jest.mock(
+  'shared/notifications/create-liquidity-returned-notifications',
+  () => ({ createLiquidityReturnedNotifications: jest.fn() })
+)
+
+import * as pgPromise from 'pg-promise'
+import { cpmmMulti2SumToOneCreationPools } from 'common/calculate-cpmm'
+import { Contract } from 'common/contract'
+import {
+  KICKOFF_BUDGET,
+  kickoffGameTarget,
+} from 'common/sports-kickoff-liquidity'
+import { convertAnswer } from 'common/supabase/contracts'
+import { Row } from 'common/supabase/utils'
+import {
+  addKickoffFollowUp,
+  executeKickoffAction,
+  getKickoffRows,
+  KickoffContext,
+  planKickoffActions,
+  runKickoffLiquidity,
+  setKickoffMode,
+} from 'shared/sports-kickoff-liquidity'
+import { SupabaseDirectClient, SupabaseTransaction } from 'shared/supabase/init'
+import { insertLiquidity } from 'shared/supabase/liquidity'
+import { runTxnOutsideBetQueue } from 'shared/txn/run-txn'
+import { getContract, getUser, log } from 'shared/utils'
+
+jest.setTimeout(300_000)
+
+const ROOT = path.join(__dirname, '..', '..')
+const read = (f: string) => fs.readFileSync(path.join(ROOT, f), 'utf8')
+const MIGRATION = read(
+  'supabase/migrations/2026112901_sports_kickoff_liquidity.sql'
+)
+const QUERY = (name: string) =>
+  read(`scripts/sports-kickoff-liquidity-queries/${name}.sql`)
+
+// The tables the job, the core and the queries read, with production's
+// column names; contract_liquidity's columns from its data, as in
+// production.
+const SCHEMA = `
+create or replace function millis_to_ts(millis bigint) returns timestamptz
+  language sql immutable as $$ select to_timestamp(millis / 1000.0) $$;
+create table users (id text primary key, balance numeric not null default 0);
+create table contracts (id text primary key, creator_id text, token text,
+  resolution text, outcome_type text, mechanism text, data jsonb not null,
+  close_time timestamptz, created_time timestamptz default now(),
+  question text, resolution_time timestamptz, importance_score numeric,
+  visibility text default 'public');
+create table answers (id text primary key, index int, contract_id text,
+  user_id text, text text, color text, pool_yes numeric, pool_no numeric,
+  p numeric, prob numeric, total_liquidity numeric,
+  subsidy_pool numeric default 0, created_time timestamptz default now(),
+  is_other boolean default false, resolution text,
+  resolution_time timestamptz, resolution_probability numeric,
+  resolver_id text, prob_change_day numeric, prob_change_week numeric,
+  prob_change_month numeric, image_url text, short_text text,
+  midpoint numeric, volume numeric);
+create table contract_liquidity (contract_id text not null, data jsonb not null,
+  liquidity_id text not null, created_time timestamptz default now(),
+  user_id text not null, answer_id text,
+  primary key (contract_id, liquidity_id));
+create or replace function contract_liquidity_populate_cols() returns trigger
+  language plpgsql as $f$
+begin
+  if new.data is not null then
+    new.user_id := (new.data) ->> 'userId';
+    new.answer_id := (new.data) ->> 'answerId';
+    new.created_time := millis_to_ts(((new.data) ->> 'createdTime')::bigint);
+  end if;
+  return new;
+end $f$;
+create trigger contract_liquidity_populate before insert or update
+  on contract_liquidity for each row
+  execute function contract_liquidity_populate_cols();
+create table txns (amount numeric not null, category text not null,
+  created_time timestamptz default now() not null, data jsonb not null,
+  from_id text not null, from_type text not null, id text primary key,
+  to_id text not null, to_type text not null, token text default 'M$' not null);
+create table contract_bets (bet_id text primary key, contract_id text,
+  answer_id text, user_id text, amount numeric, prob_before numeric,
+  data jsonb, created_time timestamptz, is_redemption boolean);
+create table user_contract_metrics (contract_id text, user_id text,
+  total_shares_yes numeric, total_shares_no numeric, loan numeric default 0,
+  margin_loan numeric default 0, data jsonb);
+create table user_contract_loans (contract_id text, user_id text,
+  loan_day_integral numeric);
+`
+
+type Rec = Record<string, unknown>
+const pgp = pgPromise()
+let db: PGlite
+const rows = async (sql: string, params?: unknown) =>
+  (await db.query<Rec>(pgp.as.format(sql, params))).rows
+
+// pg-promise's methods on the one connection, formatting as in production,
+// with transactions (BEGIN at the mode asked for, COMMIT or ROLLBACK) and
+// tasks.
+type Mapper = (row: Rec) => unknown
+const client = {
+  none: async (sql: string, params?: unknown) => {
+    await db.exec(pgp.as.format(sql, params))
+    return null
+  },
+  one: async (sql: string, params?: unknown, map?: Mapper) => {
+    const result = await rows(sql, params)
+    if (result.length !== 1) throw new Error('One row was expected.')
+    return map ? map(result[0]) : result[0]
+  },
+  oneOrNone: async (sql: string, params?: unknown, map?: Mapper) => {
+    const [row] = await rows(sql, params)
+    return row === undefined ? null : map ? map(row) : row
+  },
+  manyOrNone: rows,
+  any: rows,
+  map: async (sql: string, params: unknown, map: Mapper) =>
+    (await rows(sql, params)).map((row) => map(row)),
+  tx: async (
+    a: { mode?: { begin?: () => string } } | ((t: unknown) => unknown),
+    b?: (t: unknown) => unknown
+  ) => {
+    const fn = typeof a === 'function' ? a : b
+    if (!fn) throw new Error('no transaction callback')
+    const mode = typeof a === 'function' ? undefined : a.mode
+    await db.exec(typeof mode?.begin === 'function' ? mode.begin() : 'begin')
+    try {
+      const result = await fn(client)
+      await db.exec('commit')
+      return result
+    } catch (e) {
+      await db.exec('rollback')
+      throw e
+    }
+  },
+  task: async (fn: (t: unknown) => unknown) => fn(client),
+}
+const pg = client as unknown as SupabaseDirectClient
+
+const HOUSE = 'house'
+const MIN = 60_000
+const HOUR = 60 * MIN
+const ON = { lpUnitsEnabled: true, linkedPoolWithdrawalEnabled: true }
+const NBA = 'nba-regular-2026-27'
+
+// The clock the job reads: real time plus an offset, so the database's
+// now() and the job's agree up to the offset.
+let offset = 0
+const ctx = (o: Partial<KickoffContext> = {}): KickoffContext => ({
+  houseId: HOUSE,
+  cap: 'live',
+  switches: ON,
+  now: () => Date.now() + offset,
+  ...o,
+})
+
+let txnCount = 0
+type Payment = {
+  fromType: string
+  fromId: string
+  toType: string
+  toId: string
+  category: string
+  amount: number
+  token: string
+  data?: unknown
+}
+
+beforeAll(async () => {
+  db = new PGlite({ parsers: { 1700: parseFloat, 20: Number } })
+  await db.exec(SCHEMA)
+  await db.exec(MIGRATION)
+})
+afterAll(async () => {
+  await db.close()
+})
+
+beforeEach(async () => {
+  jest.clearAllMocks()
+  offset = 0
+  await db.exec(`
+    truncate users, contracts, answers, contract_liquidity, txns,
+      contract_bets, user_contract_metrics, user_contract_loans,
+      sports_kickoff_liquidity_actions, sports_kickoff_liquidity_dry_runs,
+      sports_kickoff_liquidity_carried, sports_kickoff_liquidity_modes,
+      sports_kickoff_liquidity_heartbeat;
+    insert into users (id, balance) values ('house', 1000000), ('bot', 0);
+  `)
+  jest
+    .mocked(getUser)
+    .mockImplementation(
+      async (id: string) => ({ id } as Awaited<ReturnType<typeof getUser>>)
+    )
+  // The market as stored, with its answers, as the API reads it.
+  jest.mocked(getContract).mockImplementation(async (_pg, id) => {
+    const [c] = await rows(`select data from contracts where id = $1`, [id])
+    if (!c) return undefined
+    const answers = await rows(
+      `select * from answers where contract_id = $1 order by index`,
+      [id]
+    )
+    return {
+      ...(c.data as object),
+      answers: answers.map((a) => convertAnswer(a as Row<'answers'>)),
+    } as Contract
+  })
+  // A credit: the txn row and the balance, in the caller's transaction.
+  jest.mocked(runTxnOutsideBetQueue).mockImplementation((async (
+    t: SupabaseTransaction,
+    p: Payment
+  ) => {
+    const id = `txn${++txnCount}`
+    await t.none(
+      `insert into txns (id, amount, category, data, from_id, from_type,
+           to_id, to_type, token)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+      [
+        id,
+        p.amount,
+        p.category,
+        JSON.stringify({ id, ...p }),
+        p.fromId,
+        p.fromType,
+        p.toId,
+        p.toType,
+        p.token,
+      ]
+    )
+    await t.none(`update users set balance = balance + $1 where id = $2`, [
+      p.amount,
+      p.toId,
+    ])
+    return { id, ...p }
+  }) as never)
+  await setKickoffMode(pg, { target: 'global', mode: 'live' }, HOUSE)
+  await setKickoffMode(
+    pg,
+    { target: `competition:${NBA}`, mode: 'live' },
+    HOUSE
+  )
+})
+
+// A game market as creation opens it, kicking off `inMinutes` from now.
+const game = async (
+  id: string,
+  o: { ante?: number; inMinutes?: number; books?: number } = {}
+) => {
+  const ante = o.ante ?? KICKOFF_BUDGET
+  const now = Date.now() + offset
+  const kickoff = now + (o.inMinutes ?? 60) * MIN
+  const answerIds = [`${id}-a`, `${id}-b`]
+  await rows(
+    `insert into contracts (id, creator_id, token, resolution, outcome_type,
+       mechanism, data, close_time, question)
+     values ($1, $2, 'MANA', null, 'MULTIPLE_CHOICE', 'cpmm-multi-2', $3, $4, $1)`,
+    [
+      id,
+      HOUSE,
+      JSON.stringify({
+        id,
+        slug: id,
+        question: id,
+        creatorId: HOUSE,
+        mechanism: 'cpmm-multi-2',
+        outcomeType: 'MULTIPLE_CHOICE',
+        shouldAnswersSumToOne: true,
+        addAnswersMode: 'DISABLED',
+        visibility: 'public',
+        token: 'MANA',
+        createdTime: now - HOUR,
+        closeTime: kickoff + 3 * HOUR,
+        isResolved: false,
+        collectedFees: { creatorFee: 0, platformFee: 0, liquidityFee: 0 },
+        totalLiquidity: ante,
+        subsidyPool: 0,
+        uniqueBettorCount: 0,
+        sportsStartTimestamp: new Date(kickoff).toISOString(),
+        sportsEventId: `odds:basketball_nba:${id}`,
+        sportsMarketType: 'moneyline',
+        openingBookCount: o.books ?? 5,
+      }),
+      new Date(kickoff + 3 * HOUR).toISOString(),
+    ]
+  )
+  const pools = cpmmMulti2SumToOneCreationPools([0.5, 0.5], ante)
+  for (const [index, answerId] of answerIds.entries()) {
+    const { poolYes, poolNo, p, prob } = pools[index]
+    await rows(
+      `insert into answers (id, index, contract_id, user_id, text, pool_yes,
+         pool_no, p, prob, total_liquidity, subsidy_pool)
+       values ($1, $2, $3, $4, $1, $5, $6, $7, $8, $9, 0)`,
+      [answerId, index, id, HOUSE, poolYes, poolNo, p, prob, ante / 2]
+    )
+  }
+  await insertLiquidity(pg, {
+    userId: HOUSE,
+    contractId: id,
+    createdTime: now - HOUR,
+    isAnte: true,
+    amount: ante,
+  })
+  await rows(`update users set balance = balance - $1 where id = $2`, [
+    ante,
+    HOUSE,
+  ])
+  return { id, kickoff }
+}
+
+const live = (contractId: string) =>
+  getKickoffRows(pg, 'live', { contractIds: [contractId] })
+const dry = (contractId: string) =>
+  getKickoffRows(pg, 'dry-run', { contractIds: [contractId] })
+const balance = async (id: string) =>
+  Number(
+    (await rows(`select balance from users where id = $1`, [id]))[0].balance
+  )
+const keyed = async (contractId: string) => ({
+  provisions: await rows(
+    `select * from contract_liquidity
+     where contract_id = $1 and data ? 'kickoffActionKey'`,
+    [contractId]
+  ),
+  txns: await rows(
+    `select * from txns
+     where from_id = $1 and data -> 'data' ? 'kickoffActionKey'`,
+    [contractId]
+  ),
+})
+const marketState = async (contractId: string) => ({
+  contract: (
+    await rows(`select data from contracts where id = $1`, [contractId])
+  )[0].data,
+  answers: await rows(
+    `select id, pool_yes, pool_no, p, total_liquidity, subsidy_pool
+     from answers where contract_id = $1 order by id`,
+    [contractId]
+  ),
+})
+const findings = async () => ({
+  q3: await rows(QUERY('q3-reconcile')),
+  q3b: await rows(QUERY('q3b-done-results')),
+  q3bRetained: await rows(QUERY('q3b-retained-results')),
+  q3c: await rows(QUERY('q3c-pending-left')),
+})
+const NONE = { q3: [], q3b: [], q3bRetained: [], q3c: [] }
+
+// Plans, and moves the clock past the withdrawal's due time.
+const dueWithdrawal = async (contractId: string, c = ctx()) => {
+  await planKickoffActions(pg, c)
+  const row = (await live(contractId)).find((r) => r.action === 'withdraw')!
+  offset = Math.max(offset, row.dueTime - Date.now() + 1000)
+  return {
+    row,
+    work: { kind: 'live' as const, id: row.id, action: row.action },
+  }
+}
+
+describe('a live withdrawal through the real executor and core', () => {
+  it('pays the house once, writes one keyed provision and txn a provider, and reconciles clean', async () => {
+    await game('g1')
+    const { work } = await dueWithdrawal('g1')
+    const before = await balance(HOUSE)
+    const outcome = await executeKickoffAction(pg, ctx(), work)
+    expect(outcome.state).toBe('done')
+    const [row] = await live('g1')
+    expect(row.state).toBe('done')
+    const result = row.result as {
+      amount: number
+      credits: Record<string, number>
+      provisionIds: string[]
+      txnIds: string[]
+      pendingRows: unknown[]
+      request: unknown
+    }
+    expect(result.amount).toBeGreaterThanOrEqual(50)
+    expect(await balance(HOUSE)).toBeCloseTo(before + result.amount, 6)
+    const written = await keyed('g1')
+    expect(written.provisions.map((p) => p.liquidity_id).sort()).toEqual(
+      [...result.provisionIds].sort()
+    )
+    expect(written.txns.map((t) => t.id).sort()).toEqual(
+      [...result.txnIds].sort()
+    )
+    expect(Array.isArray(result.pendingRows)).toBe(true)
+    expect(result.request).toBeDefined()
+    // The market's liquidity is down by what was paid.
+    const after = await marketState('g1')
+    expect(
+      (after.contract as { totalLiquidity: number }).totalLiquidity
+    ).toBeCloseTo(KICKOFF_BUDGET - result.amount, 6)
+    expect(await findings()).toEqual(NONE)
+    // Run again: nothing more is paid.
+    const again = await executeKickoffAction(pg, ctx(), work)
+    expect(again.state).not.toBe('done')
+    expect(await balance(HOUSE)).toBeCloseTo(before + result.amount, 6)
+    expect((await keyed('g1')).provisions).toHaveLength(
+      written.provisions.length
+    )
+  })
+
+  it("returns a provider's own pending first, and the add rows show it (Q3c reads them)", async () => {
+    await game('gp')
+    // Bot's Ṁ300 add, still pending on the market.
+    const now = Date.now()
+    await insertLiquidity(pg, {
+      userId: 'bot',
+      contractId: 'gp',
+      createdTime: now - HOUR / 2,
+      amount: 300,
+      shares: 0,
+      pending: 300,
+    })
+    await rows(
+      `update contracts set data = data || '{"subsidyPool": 300}'::jsonb
+         || jsonb_build_object('totalLiquidity', (data ->> 'totalLiquidity')::numeric + 300)
+       where id = 'gp'`
+    )
+    const { work } = await dueWithdrawal('gp')
+    expect((await executeKickoffAction(pg, ctx(), work)).state).toBe('done')
+    const result = (await live('gp'))[0].result as {
+      credits: Record<string, number>
+      pendingTaken: number
+      pendingRows: { id: string; before: number; after: number }[]
+    }
+    expect(result.credits.bot).toBeCloseTo(300, 6)
+    expect(result.pendingTaken).toBeCloseTo(300, 6)
+    expect(result.pendingRows).toEqual([
+      expect.objectContaining({ before: 300, after: 0 }),
+    ])
+    expect(await balance('bot')).toBeCloseTo(300, 6)
+    const [pending] = await rows(
+      `select (data ->> 'pending')::numeric as pending from contract_liquidity
+       where contract_id = 'gp' and user_id = 'bot'
+         and not data ? 'kickoffActionKey'`
+    )
+    expect(pending.pending).toBe(0)
+    expect(await findings()).toEqual(NONE)
+    // Had the row kept its pending, Q3c would say so whatever the result
+    // says.
+    await rows(
+      `update contract_liquidity set data = data || '{"pending": 300}'::jsonb
+       where contract_id = 'gp' and user_id = 'bot'
+         and not data ? 'kickoffActionKey'`
+    )
+    expect(
+      (await rows(QUERY('q3c-pending-left'))).map((r) => r.user_id)
+    ).toEqual(['bot'])
+  })
+
+  it('writes nothing when its transaction rolls back, and pays once on the retry', async () => {
+    await game('g2')
+    const { work } = await dueWithdrawal('g2')
+    const before = await balance(HOUSE)
+    const market = await marketState('g2')
+    const failing = ctx({
+      hooks: {
+        beforeCommit: async () => {
+          throw new Error('stopped before the commit')
+        },
+      },
+    })
+    const outcome = await executeKickoffAction(pg, failing, work)
+    expect(outcome.state).toBe('failed')
+    expect(await balance(HOUSE)).toBe(before)
+    expect(await keyed('g2')).toEqual({ provisions: [], txns: [] })
+    expect(await marketState('g2')).toEqual(market)
+    const [failed] = await live('g2')
+    expect(failed).toMatchObject({
+      state: 'failed',
+      attempts: 1,
+      lastError: 'stopped before the commit',
+    })
+    expect(failed.result).toBeNull()
+    const retry = await executeKickoffAction(pg, ctx(), work)
+    expect(retry.state).toBe('done')
+    const [done] = await live('g2')
+    const result = done.result as { amount: number; provisionIds: string[] }
+    expect(await balance(HOUSE)).toBeCloseTo(before + result.amount, 6)
+    expect((await keyed('g2')).provisions).toHaveLength(
+      result.provisionIds.length
+    )
+    expect(await findings()).toEqual(NONE)
+  })
+
+  it('is found by the reconciliation when the ledger and the result disagree', async () => {
+    await game('g3')
+    const { work } = await dueWithdrawal('g3')
+    expect((await executeKickoffAction(pg, ctx(), work)).state).toBe('done')
+    expect(await findings()).toEqual(NONE)
+    // A second provision with the same key, as if it ran twice.
+    const [p] = (await keyed('g3')).provisions
+    await rows(
+      `insert into contract_liquidity (contract_id, liquidity_id, data)
+       values ($1, $2, $3)`,
+      ['g3', 'copy', JSON.stringify({ ...(p.data as object), id: 'copy' })]
+    )
+    const q3 = await rows(QUERY('q3-reconcile'))
+    expect(q3.map((r) => r.finding)).toContain('more than one row: ran twice?')
+    // A result that claims more than was paid.
+    await rows(
+      `update sports_kickoff_liquidity_actions
+       set result = jsonb_set(result, '{amount}',
+         to_jsonb((result ->> 'amount')::numeric + 1))
+       where contract_id = 'g3'`
+    )
+    const q3b = await rows(QUERY('q3b-done-results'))
+    expect(q3b.map((r) => r.idempotency_key)).toEqual([
+      'kickoff:g3:withdraw:1:1',
+    ])
+  })
+
+  it('moves nothing under a dry-run cap or mode, both code switches on (P1-1)', async () => {
+    await game('g4')
+    const { work } = await dueWithdrawal('g4')
+    const before = await balance(HOUSE)
+    const market = await marketState('g4')
+    const capped = await executeKickoffAction(pg, ctx({ cap: 'dry-run' }), work)
+    expect(capped.state).toBe('held')
+    expect(capped.detail).toMatch(/dry-run: only live or drain moves mana/)
+    await setKickoffMode(pg, { target: 'global', mode: 'dry-run' }, HOUSE)
+    const moded = await executeKickoffAction(pg, ctx(), work)
+    expect(moded.state).toBe('held')
+    expect(await balance(HOUSE)).toBe(before)
+    expect(await keyed('g4')).toEqual({ provisions: [], txns: [] })
+    expect(await marketState('g4')).toEqual(market)
+    expect((await live('g4'))[0].state).toBe('planned')
+    // Drain recovers it.
+    await setKickoffMode(pg, { target: 'global', mode: 'drain' }, HOUSE)
+    expect((await executeKickoffAction(pg, ctx(), work)).state).toBe('done')
+  })
+
+  it('marks a payment after the known start an incident, by the completion clock (P2-6)', async () => {
+    const { kickoff } = await game('g5')
+    const { work } = await dueWithdrawal('g5')
+    // Two minutes after kickoff, inside the give-up window.
+    offset = kickoff + 2 * MIN - Date.now()
+    const outcome = await executeKickoffAction(pg, ctx(), work)
+    expect(outcome.state).toBe('done')
+    const result = (await live('g5'))[0].result as {
+      incident?: boolean
+      secondsLate?: number
+    }
+    expect(result.incident).toBe(true)
+    expect(result.secondsLate).toBeGreaterThanOrEqual(115)
+    expect(result.secondsLate).toBeLessThanOrEqual(125)
+    expect(jest.mocked(log.error).mock.calls.map((c) => String(c[0]))).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(/incident: live withdrawal of g5/),
+      ])
+    )
+  })
+})
+
+describe('a follow-up withdrawal (P2-7)', () => {
+  it('needs its predecessor finished, and a retry returns the one already made', async () => {
+    await game('f1')
+    const { work } = await dueWithdrawal('f1')
+    await expect(addKickoffFollowUp(pg, 'f1', 1, ctx().now())).rejects.toThrow()
+    expect((await executeKickoffAction(pg, ctx(), work)).state).toBe('done')
+    const first = await addKickoffFollowUp(pg, 'f1', 1, ctx().now())
+    expect(first).toEqual({ key: 'kickoff:f1:withdraw:1:2', created: true })
+    const again = await addKickoffFollowUp(pg, 'f1', 1, ctx().now())
+    expect(again).toEqual({ key: 'kickoff:f1:withdraw:1:2', created: false })
+    expect((await live('f1')).map((r) => r.seq)).toEqual([1, 2])
+    // Not after one that hasn't finished.
+    await expect(addKickoffFollowUp(pg, 'f1', 2, ctx().now())).rejects.toThrow()
+  })
+})
+
+describe('a run with held work (P1-3)', () => {
+  it('pays a funded withdrawal due after 50 held ones', async () => {
+    for (let i = 0; i < 50; i++) {
+      await game(`held${i}`)
+      await setKickoffMode(
+        pg,
+        { target: kickoffGameTarget(`held${i}`), mode: 'off' },
+        HOUSE
+      )
+    }
+    await game('later', { inMinutes: 61 })
+    await planKickoffActions(pg, ctx())
+    const [row] = await live('later')
+    offset = row.dueTime - Date.now() + 1000
+    const run = await runKickoffLiquidity(pg, ctx())
+    expect((await live('later'))[0].state).toBe('done')
+    expect(run.counts.done).toBe(1)
+    expect(run.counts.held).toBe(50)
+    expect((await live('held0'))[0].state).toBe('planned')
+  })
+
+  it('runs an eleventh hypothetical ante behind ten held ones', async () => {
+    for (let i = 0; i < 10; i++) {
+      await game(`a${i}`, { ante: 1000 })
+      await setKickoffMode(
+        pg,
+        { target: kickoffGameTarget(`a${i}`), mode: 'off' },
+        HOUSE
+      )
+    }
+    await planKickoffActions(pg, ctx())
+    offset += 1000
+    // The eleventh game is in dry-run, the one mode a hypothetical ante
+    // runs in.
+    await game('a10', { ante: 1000 })
+    await setKickoffMode(
+      pg,
+      { target: kickoffGameTarget('a10'), mode: 'dry-run' },
+      HOUSE
+    )
+    await planKickoffActions(pg, ctx())
+    offset += 1000
+    const ante = (id: string) =>
+      dry(id).then((r) => r.find((x) => x.action === 'ante')!)
+    expect((await ante('a0')).dueTime).toBeLessThan((await ante('a10')).dueTime)
+    const run = await runKickoffLiquidity(pg, ctx())
+    expect((await ante('a10')).state).toBe('done')
+    expect(run.counts.dryRun).toBe(1)
+    for (let i = 0; i < 10; i++)
+      expect((await ante(`a${i}`)).state).toBe('planned')
+  })
+})
+
+describe('the dry run of a market funded for real (P2-11)', () => {
+  const dryWithdraw = async (contractId: string) => {
+    await planKickoffActions(pg, ctx())
+    const w = (await dry(contractId)).find((r) => r.action === 'withdraw')!
+    offset = Math.max(offset, w.dueTime - Date.now() + 1000)
+    return {
+      outcome: await executeKickoffAction(pg, ctx(), {
+        kind: 'dry-run',
+        id: w.id,
+        action: 'withdraw',
+      }),
+      row: (await dry(contractId)).find((r) => r.action === 'withdraw')!,
+    }
+  }
+
+  it('records and returns the state its reading gives, and moves nothing', async () => {
+    // Pools already at the target: a live withdrawal would retain it.
+    await game('dr1')
+    const pools = cpmmMulti2SumToOneCreationPools([0.5, 0.5], 1000)
+    for (const [i, a] of ['dr1-a', 'dr1-b'].entries())
+      await rows(
+        `update answers set pool_yes = $2, pool_no = $3, p = $4, prob = $5
+         where id = $1`,
+        [a, pools[i].poolYes, pools[i].poolNo, pools[i].p, pools[i].prob]
+      )
+    await game('dr2')
+    const before = await balance(HOUSE)
+    const retained = await dryWithdraw('dr1')
+    expect(retained.outcome.state).toBe('retained')
+    expect(retained.row.state).toBe('retained')
+    expect(retained.row.result).toMatchObject({
+      fundedLive: true,
+      realMarket: { kind: 'retained' },
+      switchesOff: [],
+    })
+    const withdrawn = await dryWithdraw('dr2')
+    expect(withdrawn.outcome.state).toBe('done')
+    expect(withdrawn.row.state).toBe('done')
+    expect(withdrawn.row.result).toMatchObject({
+      realMarket: { kind: 'withdraw' },
+    })
+    expect(await balance(HOUSE)).toBe(before)
+    expect(await keyed('dr1')).toEqual({ provisions: [], txns: [] })
+    expect(await keyed('dr2')).toEqual({ provisions: [], txns: [] })
+  })
+})
