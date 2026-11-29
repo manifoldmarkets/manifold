@@ -262,6 +262,9 @@ const worstLossBetween = (
     if (!Number.isFinite(constant) || !Number.isFinite(slope)) return NaN
     const bend = slope !== 0 ? -constant / slope : NaN
     const cuts = bend > from && bend < to ? [from, bend, to] : [from, to]
+    // The slope runs on through the bend, so the most is there only where
+    // the slope is 0 at it, which the search for a turn can miss by
+    // rounding: tried for that.
     if (cuts.length === 3) tried.push(bend)
     for (let i = 0; i + 1 < cuts.length; i++) {
       const start = Math.max(cuts[i], -SEARCH_LIMIT)

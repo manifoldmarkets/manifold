@@ -447,31 +447,29 @@ describe('the price check the drizzle reads', () => {
   })
 
   it('ends the window when it is read, not when its transaction began', async () => {
-    await insertBinary('waited', 0.6)
-    await insertBet('waited', null, 10 * SECOND, 0.4, 0.6)
-    // A transaction that has waited half a second (on a lock, say) before it
-    // reads the prices.
+    // 10% until 10 seconds ago, 90% since.
+    await insertBinary('waited', 0.9)
+    await insertBet('waited', null, 10 * SECOND, 0.1, 0.9)
+    // A transaction that waits two seconds (on a lock, say) before it reads
+    // the prices.
     await db.exec('begin')
+    let inside: DrizzlePriceCheck | undefined
     try {
-      const { rows } = await db.query<{ began: number }>(
-        `select (extract(epoch from now()) * 1000)::float8 as began`
-      )
-      await db.query(`select pg_sleep(0.5)`)
-      const market = (await snapshotOf('waited')).market
-      const fresh = (await snapshotOf('waited')).market
-      // The price had been 60% for more of the window by then.
-      expect(market?.timeWeightedProb).toBeCloseTo(
-        fresh?.timeWeightedProb ?? NaN,
-        3
-      )
-      const began = Number(rows[0].began)
-      const read = await db.query<{ at: number }>(
-        `select (extract(epoch from statement_timestamp()) * 1000)::float8 as at`
-      )
-      expect(Number(read.rows[0].at) - began).toBeGreaterThanOrEqual(450)
+      await db.query(`select pg_sleep(2)`)
+      inside = (await snapshotOf('waited')).market
     } finally {
       await db.exec('commit')
     }
+    const after = (await snapshotOf('waited')).market
+    // By the time it read them, 90% had stood two seconds longer: 0.18
+    // points more on the average than when the transaction began. Read just
+    // after it, the average is all but the same.
+    const twoSeconds = (0.8 * 2) / WINDOW_SECONDS
+    expect(twoSeconds).toBeGreaterThan(0.0017)
+    expect(inside?.timeWeightedProb).toBeCloseTo(
+      after?.timeWeightedProb ?? NaN,
+      3
+    )
   })
 
   it('goes by every price in the window when the moves do not join up', async () => {
