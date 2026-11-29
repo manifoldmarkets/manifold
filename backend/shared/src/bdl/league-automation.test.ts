@@ -70,14 +70,30 @@ it('loads all automatic leagues, defaults newly provisioned leagues off and unca
   }
 })
 it('saves settings together and rejects a stale multi-scope edit or a disabled master before any row changes', async () => {
+  const [global] = await readLeagueAutomation(pg, ['global'])
   const [wave] = await readLeagueAutomation(pg, ['wave:4'])
   const [cs] = await readLeagueAutomation(pg, ['cs'])
   const csOn = { ...cs, enabled: true, baseAnte: 130, cap: 0 }
   const waveCapped = { ...wave, cap: 500 }
+  await expect(
+    saveLeagueAutomation(pg, [{ expected: cs, next: csOn }], 'admin')
+  ).rejects.toMatchObject({ code: 409 })
+  await expect(
+    saveLeagueAutomation(
+      pg,
+      [
+        { expected: cs, next: csOn },
+        { expected: wave, next: waveCapped },
+        { expected: { ...global, cap: null }, next: global },
+      ],
+      'admin'
+    )
+  ).rejects.toMatchObject({ code: 409 })
   await saveLeagueAutomation(
     pg,
     [
       { expected: cs, next: csOn },
+      { expected: global, next: global },
       { expected: wave, next: waveCapped },
     ],
     'admin'
@@ -96,6 +112,11 @@ it('saves settings together and rejects a stale multi-scope edit or a disabled m
       'second'
     )
   ).rejects.toMatchObject({ code: 409 })
+  expect(
+    await rows(
+      "select updated_by from sports_creation_settings where scope='global'"
+    )
+  ).toEqual([{ updated_by: 'previous' }])
   process.env.NEXT_PUBLIC_SPORTS_BDL_ENABLED = 'false'
   await expect(
     saveLeagueAutomation(pg, [{ expected: csOn, next: cs }], 'second')
@@ -131,9 +152,13 @@ it('uses the league switch for every NBA phase while ignoring a stale phase swit
   const off = await getCreationSwitches(pg)
   expect(phases.every((p) => off[calendarPhaseKey(p)] === false)).toBe(true)
   const [nba] = await readLeagueAutomation(pg, ['nba'])
+  const caps = await readLeagueAutomation(pg, ['wave:1', 'global'])
   await saveLeagueAutomation(
     pg,
-    [{ expected: nba, next: { ...nba, enabled: true } }],
+    [
+      { expected: nba, next: { ...nba, enabled: true } },
+      ...caps.map((row) => ({ expected: row, next: row })),
+    ],
     'admin'
   )
   const on = await getCreationSwitches(pg)

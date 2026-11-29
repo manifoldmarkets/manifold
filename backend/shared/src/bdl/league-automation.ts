@@ -1,6 +1,8 @@
 import { APIError } from 'common/api/utils'
 import {
   AUTOMATION_SCOPES,
+  AUTOMATION_WAVES,
+  isAutomationLeague,
   LeagueAutomationChange,
   LeagueAutomationRow,
 } from 'common/bdl/league-automation'
@@ -25,6 +27,21 @@ export async function saveLeagueAutomation(
   changes: LeagueAutomationChange[],
   userId: string
 ) {
+  const scopes = new Set(changes.map((change) => change.expected.scope))
+  for (const { expected, next } of changes) {
+    if (
+      !expected.enabled &&
+      next.enabled &&
+      isAutomationLeague(next.scope) &&
+      (!scopes.has('global') ||
+        !scopes.has('wave:' + AUTOMATION_WAVES[next.scope]))
+    ) {
+      throw new APIError(
+        409,
+        'Include the current wave and global caps when enabling a league.'
+      )
+    }
+  }
   await pg.tx(async (tx) => {
     await tx.one(SPORTS_CREATION_BUDGET_LOCK_SQL)
     const current = await readLeagueAutomation(
@@ -52,7 +69,8 @@ export async function saveLeagueAutomation(
         enabled = n.enabled, ante_cap = n.cap, base_ante = n."baseAnte",
         updated_by = $2, updated_at = now()
       from jsonb_to_recordset($1::jsonb) as n(scope text, enabled boolean, cap integer, "baseAnte" integer)
-      where s.scope = n.scope`,
+      where s.scope = n.scope and (s.enabled,s.ante_cap,s.base_ante)
+        is distinct from (n.enabled,n.cap,n."baseAnte")`,
       [JSON.stringify(changes.map((c) => c.next)), userId]
     )
   })
