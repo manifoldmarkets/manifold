@@ -1708,6 +1708,8 @@ export const newKickoffProviderState = (): KickoffProviderState => ({
   lastChecked: new Map(),
 })
 
+// The kickoff a check compares with is the one the withdrawal follows: the
+// seeded one, or the market's own where creation has moved it earlier.
 // Every 5 minutes from 30 minutes before a funded kickoff (live or dry
 // run) until its withdrawal: one scores call per sport key. A game shown
 // as started, listed earlier, or gone from the feed gets an emergency
@@ -1721,11 +1723,12 @@ export async function checkKickoffProviders(
   if (!getScores) return { calls: 0, triggers: 0 }
   const now = ctx.now()
   const rows = await pg.map(
-    `select a.contract_id, a.kickoff_time, c.data ->> 'sportsEventId' as event_id
+    `select a.contract_id, least(a.kickoff_time, coalesce((c.data ->> 'sportsStartTimestamp')::timestamptz, a.kickoff_time)) as kickoff_time,
+       c.data ->> 'sportsEventId' as event_id
      from sports_kickoff_liquidity_actions a
      join contracts c on c.id = a.contract_id
      where a.action = 'withdraw' and a.state in ('planned', 'failed')
-       and a.kickoff_time - $4 * interval '1 millisecond' <= $1
+       and least(a.kickoff_time, coalesce((c.data ->> 'sportsStartTimestamp')::timestamptz, a.kickoff_time)) - $4 * interval '1 millisecond' <= $1
        and a.due_time > $1
        and exists (
          select 1 from contract_liquidity k
@@ -1733,11 +1736,12 @@ export async function checkKickoffProviders(
            and (k.data ->> 'isAnte')::boolean
            and (k.data ->> 'amount')::numeric >= $3)
      union
-     select d.contract_id, d.kickoff_time, c.data ->> 'sportsEventId'
+     select d.contract_id, least(d.kickoff_time, coalesce((c.data ->> 'sportsStartTimestamp')::timestamptz, d.kickoff_time)),
+       c.data ->> 'sportsEventId'
      from sports_kickoff_liquidity_dry_runs d
      join contracts c on c.id = d.contract_id
      where d.action = 'withdraw' and d.state in ('planned', 'failed')
-       and d.kickoff_time - $4 * interval '1 millisecond' <= $1
+       and least(d.kickoff_time, coalesce((c.data ->> 'sportsStartTimestamp')::timestamptz, d.kickoff_time)) - $4 * interval '1 millisecond' <= $1
        and d.due_time > $1
        and exists (
          select 1 from sports_kickoff_liquidity_dry_runs x
