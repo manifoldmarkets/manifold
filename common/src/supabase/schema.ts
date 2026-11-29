@@ -3679,6 +3679,30 @@ export type Database = {
         }
         Relationships: []
       }
+      sports_kickoff_liquidity_heartbeat: {
+        Row: {
+          id: string
+          line: string
+          mode: string
+          switches: Json
+          updated_time: string
+        }
+        Insert: {
+          id: string
+          line: string
+          mode: string
+          switches: Json
+          updated_time?: string
+        }
+        Update: {
+          id?: string
+          line?: string
+          mode?: string
+          switches?: Json
+          updated_time?: string
+        }
+        Relationships: []
+      }
       sports_kickoff_liquidity_modes: {
         Row: {
           live_from: string | null
