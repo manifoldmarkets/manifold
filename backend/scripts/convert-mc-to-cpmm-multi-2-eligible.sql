@@ -1,14 +1,20 @@
 -- The markets wave 1 of the cpmm-multi-2 conversion can take: open cpmm-multi-1
 -- multiple choice mana markets whose answers sum to one, with 2 to 50 answers,
 -- none of them resolved or outside 0.01%-99.99%, no resting limit orders, no
--- sweepstakes twin, and a subsidyPool on record. See
+-- sweepstakes twin, a subsidyPool and liquidity provisions on record, a cached
+-- answers array naming only live answers, no null answer balances, and one
+-- Other answer where answers can be added. See
 -- dev-docs/cpmm-multi-2-conversion.md.
 --
 -- Read-only. It lists candidates for an allowlist; it decides nothing. The
 -- script (backend/scripts/convert-mc-to-cpmm-multi-2.ts) checks every market
 -- again, on its own, in a dry run and under a lock before it converts, and
--- makes one check this query can't: that adding liquidity the cpmm-multi-2 way
--- holds every price and loses nothing.
+-- makes checks this query doesn't: that the providers' shares of the pools
+-- are sound, that every payout is a finite number, and that adding liquidity
+-- the cpmm-multi-2 way holds every price and loses nothing. Its bounds are a
+-- little wider than the script's (by 1e-12), as it works in exact decimals
+-- and the script in doubles: it may list a market the script refuses, never
+-- the other way round.
 --
 -- Quietest markets first (fewest traders, longest since a bet), so the first
 -- rows are the safest to start with. The id column is what goes in the
@@ -17,9 +23,10 @@
 -- How it reads the tables: contracts by outcome type, close time and
 -- resolution time (contracts_outcome_type_not_binary, contracts_close_time,
 -- contracts_resolution_time), then, for each market that passes, its answers
--- (answer_contract_id) and its limit orders
--- (contract_bets_contract_limit_orders). It never scans contract_bets or
--- answers as a whole. About 0.25 s on dev for 245 candidate markets.
+-- (answer_contract_id), its limit orders (contract_bets_contract_limit_orders)
+-- and its liquidity provisions (contract_liquidity_pkey). It never scans
+-- contract_bets, answers or contract_liquidity as a whole. About 0.4 s on dev
+-- for 245 candidate markets, from a cold cache.
 with
   open_markets as (
     select
@@ -32,7 +39,8 @@ with
       c.close_time,
       (c.data ->> 'totalLiquidity')::numeric as total_liquidity,
       (c.data ->> 'subsidyPool')::numeric as pending_liquidity,
-      c.data ->> 'addAnswersMode' as add_answers_mode
+      coalesce(c.data ->> 'addAnswersMode', 'DISABLED') as add_answers_mode,
+      c.data -> 'answers' as cached_answers
     from
       contracts c
     where
@@ -44,10 +52,14 @@ with
       and c.mechanism = 'cpmm-multi-1'
       and c.data ->> 'mechanism' = c.mechanism
       and c.token = 'MANA'
+      -- Any value counts as a twin, an empty one too.
       and c.data ->> 'siblingContractId' is null
       -- Resolution reads a missing subsidyPool as it is, and pays the
       -- market's liquidity providers nothing; the script refuses these.
       and jsonb_typeof(c.data -> 'subsidyPool') = 'number'
+      -- getContract only gives the handlers the market's answers when its
+      -- data has this array.
+      and jsonb_typeof(c.data -> 'answers') = 'array'
       and coalesce(c.deleted, false) = false
       and c.resolution_time is null
       and c.resolution is null
@@ -71,7 +83,7 @@ select
   m.close_time,
   0 as resting_orders,
   m.add_answers_mode,
-  s.has_other,
+  s.others > 0 as has_other,
   round(s.min_prob, 6) as min_prob,
   round(s.max_prob, 6) as max_prob,
   (s.prob_sum - 1)::float8 as prob_sum_error
@@ -81,7 +93,10 @@ from
   cross join lateral (
     select
       count(*) as answers,
-      coalesce(bool_or(a.is_other), false) as has_other,
+      count(*) filter (
+        where
+          a.is_other
+      ) as others,
       count(*) filter (
         where
           a.resolution is not null
@@ -96,6 +111,13 @@ from
             false
           )
       ) as unsound_pools,
+      -- An increment of a null balance stays null, so liquidity added to
+      -- such an answer would be lost.
+      count(*) filter (
+        where
+          a.subsidy_pool is null
+          or a.total_liquidity is null
+      ) as null_balances,
       -- cpmm-multi-1 prices every answer at p = 0.5 whatever this holds;
       -- cpmm-multi-2 would price it at this.
       count(*) filter (
@@ -112,7 +134,7 @@ from
       -- Answers cpmm-multi-2 can add liquidity to: those within 1%-99%.
       count(*) filter (
         where
-          a.pool_no / nullif(a.pool_yes + a.pool_no, 0) between 0.01 and 0.99
+          a.pool_no / nullif(a.pool_yes + a.pool_no, 0) between 0.01 - 1e-12 and 0.99 + 1e-12
       ) as answers_taking_liquidity,
       coalesce(min(a.subsidy_pool), 0) as min_answer_pending_liquidity,
       coalesce(sum(a.subsidy_pool), 0) as answers_pending_liquidity
@@ -125,14 +147,45 @@ where
   s.answers between 2 and 50
   and s.resolved_answers = 0
   and s.unsound_pools = 0
+  and s.null_balances = 0
   and s.answers_not_at_half_p = 0
-  and s.min_prob >= 0.0001
-  and s.max_prob <= 0.9999
+  and s.min_prob >= 0.0001 - 1e-12
+  and s.max_prob <= 0.9999 + 1e-12
   and s.answers_taking_liquidity > 0
-  and abs(s.prob_sum - 1) <= 0.000001
-  and s.max_stored_prob_error <= 0.000001
+  and abs(s.prob_sum - 1) <= 0.000001 + 1e-12
+  and s.max_stored_prob_error <= 0.000001 + 1e-12
   and m.pending_liquidity >= 0
   and s.min_answer_pending_liquidity >= 0
+  and (
+    m.add_answers_mode = 'DISABLED'
+    or s.others = 1
+  )
+  -- Every answer the cached copy names is a live one.
+  and not exists (
+    select
+      1
+    from
+      jsonb_array_elements(m.cached_answers) e
+    where
+      not exists (
+        select
+          1
+        from
+          answers a
+        where
+          a.contract_id = m.id
+          and a.id = e ->> 'id'
+      )
+  )
+  -- Someone for resolution to pay the pools to.
+  and exists (
+    select
+      1
+    from
+      contract_liquidity l
+    where
+      l.contract_id = m.id
+  )
   -- No limit order neither filled nor cancelled, expired or not.
   and not exists (
     select
