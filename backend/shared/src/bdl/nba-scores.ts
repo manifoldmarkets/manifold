@@ -107,11 +107,7 @@ export function majorScorePatch(
       game.awayScore === null ||
       (game.status === 'final' &&
         game.homeScore === game.awayScore &&
-        !(
-          market.league === 'nfl' &&
-          game.postseason === false &&
-          game.season >= 2027
-        )))
+        !(market.league === 'nfl' && game.postseason === false)))
   )
     return null
   const same =
