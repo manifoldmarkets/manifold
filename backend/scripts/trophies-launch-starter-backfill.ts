@@ -19,39 +19,56 @@ runScript(async ({ pg }) => {
   const start = STARTER_TROPHIES_START_TIME
   if (start === null || !starterTrophiesLaunched())
     throw new Error('Getting Started trophies have not launched yet.')
-  // Optional. Without a copy of the database at launch, stats are read live:
-  // what an account does between launch and its turn counts as done before
-  // launch, so it pays nothing. Recently active accounts go first to keep
-  // that window short for the people most likely to act in it.
+  // A copy of the database at launch keeps the boundary exact. --live reads
+  // live stats instead: what an account does between launch and its turn
+  // counts as done before launch and pays nothing, and a mutable stat changed
+  // in that window (a follow, a push token) can be collected later. Recently
+  // active accounts go first, and more workers run, to keep the window short.
   const connectionString = process.env.TROPHY_STARTER_LAUNCH_DATABASE_URL
-  const concurrency = 3
+  const live = process.argv.includes('--live')
+  if (!connectionString && !live)
+    throw new Error(
+      'Set TROPHY_STARTER_LAUNCH_DATABASE_URL to a read-only copy of the database at launch, or pass --live to read live stats (see the trophies README).'
+    )
+  const concurrency = connectionString ? 3 : 8
   const snapshot = connectionString
     ? pgp({ connectionString, max: concurrency })
     : null
   const source = snapshot ?? pg
   const launch = new Date(start)
   const apply = process.argv.includes('--apply')
+  // A dry run writes no markers, so it remembers whom it has counted.
+  const counted = new Set<string>()
   let cursor: string | null = null
   let accounts = 0
   let milestones = 0
   const byTrophy: Record<string, number> = {}
   try {
     if (snapshot) {
-      const tooLate = await snapshot.oneOrNone(
-        `select 1 from users where created_time > $1 limit 1`,
-        [launch]
+      // A copy from after launch, or long before it (a stale backup, or
+      // another environment's), would move the boundary.
+      const { latest } = await snapshot.one<{ latest: Date | null }>(
+        `select max(created_time) as latest from users`
       )
-      if (tooLate)
+      const latestMs = latest ? new Date(latest).valueOf() : NaN
+      if (!(latestMs <= launch.valueOf()))
         throw new Error(
-          'The launch snapshot contains accounts created after launch.'
+          'The launch copy has accounts created after launch, or none at all.'
+        )
+      if (latestMs < launch.valueOf() - 60 * 60 * 1000)
+        throw new Error(
+          `The launch copy's newest account is from ${new Date(
+            latestMs
+          ).toISOString()}, over an hour before launch: is it the right copy?`
         )
     } else {
       console.log(
-        'No TROPHY_STARTER_LAUNCH_DATABASE_URL: reading live stats, recently active accounts first.'
+        'Reading live stats (--live), recently active accounts first.'
       )
     }
     const passes = [
-      `(u.data->>'lastBetTime')::bigint >= extract(epoch from now() - interval '30 days') * 1000`,
+      // numeric: lastBetTime can hold fractional milliseconds.
+      `(u.data->>'lastBetTime')::numeric >= extract(epoch from now() - interval '30 days') * 1000`,
       'true',
     ]
     for (const pass of passes) {
@@ -65,7 +82,9 @@ runScript(async ({ pg }) => {
           [cursor, launch]
         )
         if (!batch.length) break
-        for (const group of chunk(batch, concurrency)) {
+        const todo = batch.filter(({ id }) => !counted.has(id))
+        if (!apply) for (const { id } of todo) counted.add(id)
+        for (const group of chunk(todo, concurrency)) {
           const results = await Promise.allSettled(
             group.map(({ id }) =>
               backfillStarterTrophies(pg, id, source, apply)

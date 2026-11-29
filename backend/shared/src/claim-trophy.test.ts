@@ -440,7 +440,11 @@ describe('the starter launch backfill', () => {
     expect((await trophiesOf('old')).starter).toBeNull()
     expect(new Set(await run(true))).toEqual(new Set(preview))
     const profile = await trophiesOf('old')
-    expect(profile.claims).toHaveLength(5)
+    // Member reads a private stat: a receipt, but no public claim.
+    expect(profile.claims).toHaveLength(4)
+    expect(profile.claims.map((c) => c.trophyId)).not.toContain(
+      'starter-membership'
+    )
     expect(profile.rewarded).toHaveLength(5)
     expect(profile.rewarded).toEqual(expect.arrayContaining(preview!))
     expect(

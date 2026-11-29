@@ -1,4 +1,5 @@
 import {
+  PRIVATE_STARTER_STAT_KEYS,
   STARTER_TROPHIES_START_TIME,
   TROPHY_DEFINITIONS,
   TrophyMilestoneRef,
@@ -46,7 +47,17 @@ export async function backfillStarterTrophies(
         milestone_id: milestone.id,
       })
     )
-    const params = { userId, reached }
+    // Claims are public. Whether push is on, or a membership was paid for,
+    // is the owner's to show by claiming: those get only the zero receipt.
+    const claimed = reached.filter(
+      (r) =>
+        !starterDefinitions.some(
+          (d) =>
+            d.id === r.trophy_id &&
+            PRIVATE_STARTER_STAT_KEYS.some((key) => key === d.statKey)
+        )
+    )
+    const params = { userId, reached, claimed }
     if (!apply)
       return tx.manyOrNone<TrophyMilestoneRef>(
         `select trophy_id as "trophyId", milestone_id as "milestoneId"
@@ -63,7 +74,7 @@ export async function backfillStarterTrophies(
       await tx.none(
         `insert into user_trophy_milestones (user_id, trophy_id, milestone_id)
          select $[userId], trophy_id, milestone_id
-         from jsonb_to_recordset($[reached:json]) as r(trophy_id text, milestone_id text)
+         from jsonb_to_recordset($[claimed:json]) as r(trophy_id text, milestone_id text)
          on conflict (user_id, trophy_id, milestone_id) do nothing`,
         params
       )
