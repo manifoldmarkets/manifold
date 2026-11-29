@@ -31,6 +31,7 @@ import {
 import { Flag } from 'web/components/sports/sports-match-card'
 import { AdminCompetitionSwitches } from 'web/components/sports/admin-competition-switches'
 import { AdminScorePolling } from 'web/components/sports/admin-score-polling'
+import { AdminKickoffLiquidity } from 'web/components/sports/admin-kickoff-liquidity'
 import clsx from 'clsx'
 import {
   calendarEntriesFor,
@@ -811,6 +812,10 @@ export default function SportsAdminPage() {
 
         <Section title="Scheduler switches" defaultOpen>
           <AdminCompetitionSwitches />
+        </Section>
+
+        <Section title="Kickoff liquidity">
+          <AdminKickoffLiquidity />
         </Section>
 
         <Section title="Live scores and credits" defaultOpen>
