@@ -44,7 +44,8 @@ export const runTransactionWithRetries = async <T>(
   return transactWithRetries(pg, maxAttempts, callback, options)
 }
 
-async function transactWithRetries<T>(
+// The same, on a client the caller already holds.
+export async function transactWithRetries<T>(
   pg: SupabaseDirectClient,
   maxAttempts = 5,
   fn: (t: SupabaseTransaction) => Promise<T>,
