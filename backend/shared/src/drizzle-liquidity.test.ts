@@ -121,6 +121,7 @@ const tx = {
       return { mechanism: markets[params[0] as string]?.mechanism }
     return { subsidy_pool: 0 }
   }),
+  manyOrNone: jest.fn(async (_sql: string, _params: unknown[]) => []),
 }
 const pg = {
   manyOrNone: jest.fn(async () =>
@@ -244,6 +245,14 @@ describe("the drizzle of a market's pending liquidity", () => {
     // The prices on the scheduler's own connection, not the transaction's.
     for (const [client] of mocked(getDrizzlePriceSnapshot).mock.calls)
       expect(client).toBe(pg)
+    // And the answers' rows, before the prices are read.
+    const answerLocks = tx.manyOrNone.mock.calls
+      .map((call, i) => ({
+        sql: call[0],
+        order: tx.manyOrNone.mock.invocationCallOrder[i],
+      }))
+      .filter(({ sql }) => /from answers where contract_id = \$1/.test(sql))
+    expect(answerLocks).toHaveLength(2)
     const lockCalls = tx.oneOrNone.mock.calls
       .map((call, i) => ({
         sql: call[0],
@@ -254,6 +263,8 @@ describe("the drizzle of a market's pending liquidity", () => {
     const checks = callOrder(getDrizzlePriceSnapshot)
     const reads = callOrder(getContract)
     for (const attempt of [0, 1]) {
+      expect(lockCalls[attempt].order).toBeLessThan(answerLocks[attempt].order)
+      expect(answerLocks[attempt].order).toBeLessThan(checks[attempt])
       expect(lockCalls[attempt].order).toBeLessThan(checks[attempt])
       expect(checks[attempt]).toBeLessThan(reads[attempt])
     }

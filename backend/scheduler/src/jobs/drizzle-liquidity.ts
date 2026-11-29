@@ -118,9 +118,15 @@ const drizzleMarket = async (pg: SupabaseDirectClient, contractId: string) => {
   await runTransactionWithRetries(async (pgTrans) => {
     waitReason = undefined
     // The market's row first, as a bet and a new answer take it: from here
-    // until this commits, nothing can change the market's prices.
+    // until this commits, nothing can change the market's prices. Then its
+    // answers' rows, so that writing them later can't wait on another
+    // transaction after the prices are checked.
     await pgTrans.oneOrNone(
       `select 1 from contracts where id = $1 for update`,
+      [contractId]
+    )
+    await pgTrans.manyOrNone(
+      `select 1 from answers where contract_id = $1 order by id for update`,
       [contractId]
     )
     // Liquidity goes in at the prices of the moment, so only while prices
