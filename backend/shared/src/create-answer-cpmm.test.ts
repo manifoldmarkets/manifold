@@ -749,7 +749,7 @@ describe('addAnswerRefusalMessage', () => {
     )
   })
 
-  it('shortens a long answer, and names the two causes no market reaches', () => {
+  it('shortens a long answer, and names the three causes no market reaches', () => {
     const long = { id: 'a', text: 'x'.repeat(80) } as Answer
     expect(
       addAnswerRefusalMessage(
@@ -771,6 +771,9 @@ describe('addAnswerRefusalMessage', () => {
     )
     expect(addAnswerRefusalMessage({ cause: 'pools' }, [])).toBe(
       "Can't add an answer: one of this market's answers has an empty pool."
+    )
+    expect(addAnswerRefusalMessage({ cause: 'precision' }, [])).toBe(
+      "Can't add an answer: this market's pools are too extreme to split exactly."
     )
   })
 })

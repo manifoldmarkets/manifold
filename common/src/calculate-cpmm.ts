@@ -1437,9 +1437,18 @@ type Cpmm2Pools = {
 
 // Why a market's pools can't take another answer (addAnswerToCpmmMulti2Pools).
 export type AddAnswerRefusal =
-  // A pool side, a p or the fee isn't a positive, finite number. The answers
-  // table doesn't store such pools, so no market gets here.
+  // A pool side, a p or the fee isn't a positive, finite number, or a side is
+  // so small a double holds it without full precision (subnormal), where
+  // prices can't be computed exactly. The answers table doesn't store such
+  // pools, so no market gets here.
   | { cause: 'pools' }
+  // The split the arithmetic came to breaks what every split keeps: both
+  // sides of every pool positive and finite, every p in band (a listed
+  // answer's no further out than it was), prices summing to one and every
+  // outcome paying what it did plus the fee. Only pools near the limits of a
+  // double get here: beside a NO side of 1e18 the fold's arithmetic can round
+  // away a fee of 25.
+  | { cause: 'precision' }
   // Other's pool can't be priced at what the listed answers leave it with a
   // p in [0.01, 0.99], and nor can the new answer's pool take the difference.
   // That takes an Other whose p is already outside the band, which creation,
@@ -1507,17 +1516,20 @@ export type AddAnswerRefusal =
 //   new answer's price, the pools take the fewest that make room, none if
 //   none are needed, and the listed answers that can give more make up what
 //   the one at its floor can't.
-// - Where the listed answers can't give the opening price at any sets, the
-//   new answer opens at what they can give, on as many sets as half the new
-//   Other's NO. Only where that gives it no price at all do the pools take
-//   more, as far as the new Other can spare them and hold its own.
+// - Where the listed answers can't give the opening price on up to half the
+//   new Other's NO as sets, the new answer opens at what they can give on
+//   that half, even where more sets would free more. Only where that gives
+//   it no price at all do the pools take more, as far as the new Other can
+//   spare them and hold its own, keeping a ten-thousandth of its NO.
 // No listed price rises, the new Other is never priced below what it keeps,
 // and the answers sum to one.
 //
 // It refuses only where no opening price works (AddAnswerRefusal). In a
 // market whose p are all in band that takes an Other below 2% beside listed
 // answers that can't give: with Other at 2% or more, Other alone has a new
-// answer's price to give.
+// answer's price to give. And it checks every split it returns against what
+// a split must keep, refusing one that rounding at the limits of a double
+// has broken.
 export function addAnswerToCpmmMulti2Pools(
   poolsByAnswer: Cpmm2Pools,
   otherAnswerId: string,
@@ -1526,11 +1538,14 @@ export function addAnswerToCpmmMulti2Pools(
 ):
   | { pools: Cpmm2Pools; refusal?: undefined }
   | { pools?: undefined; refusal: AddAnswerRefusal } {
+  // A double's smallest normal number. Below it a side keeps fewer digits,
+  // and the prices on it are off by more than the checks below allow.
+  const smallest = 2 ** -1022
   const isUsable = ({ pool, p }: Cpmm2Pools[string]) =>
     Number.isFinite(pool.YES) &&
     Number.isFinite(pool.NO) &&
-    pool.YES > 0 &&
-    pool.NO > 0 &&
+    pool.YES >= smallest &&
+    pool.NO >= smallest &&
     p > 0 &&
     p < 1
   if (
@@ -1538,6 +1553,59 @@ export function addAnswerToCpmmMulti2Pools(
     !Object.values(poolsByAnswer).every(isUsable)
   )
     return { refusal: { cause: 'pools' } }
+
+  // What the pools pay if `winner` resolves YES: its YES and every other NO,
+  // summed term by term, as a NO side of 1e18 would swallow the rest of a
+  // total taken first.
+  const payouts = (pools: Cpmm2Pools) => {
+    const sides = Object.entries(pools)
+    return (winner: string) =>
+      sumBy(sides, ([id, { pool }]) => (id === winner ? pool.YES : pool.NO))
+  }
+  // Every split is held to what it must keep before it's returned, whatever
+  // arithmetic made it, and refused if it breaks any of it.
+  const checked = (
+    pools: Cpmm2Pools
+  ):
+    | { pools: Cpmm2Pools; refusal?: undefined }
+    | { pools?: undefined; refusal: AddAnswerRefusal } => {
+    const ids = Object.keys(poolsByAnswer)
+    const paid = Math.max(0, answerCost)
+    const sane = ([id, { pool, p }]: [string, Cpmm2Pools[string]]) => {
+      const was = id === otherAnswerId ? undefined : poolsByAnswer[id]?.p
+      const lo = Math.min(MIN_CPMM_PROB, was ?? MIN_CPMM_PROB)
+      const hi = Math.max(MAX_CPMM_PROB, was ?? MAX_CPMM_PROB)
+      return (
+        Number.isFinite(pool.YES) &&
+        Number.isFinite(pool.NO) &&
+        pool.YES > 0 &&
+        pool.NO > 0 &&
+        p > 0 &&
+        p < 1 &&
+        p >= lo - 1e-12 &&
+        p <= hi + 1e-12
+      )
+    }
+    const total = sumBy(Object.values(pools), ({ pool, p }) =>
+      getCpmmProbability(pool, p)
+    )
+    const before = payouts(poolsByAnswer)
+    const after = payouts(pools)
+    const pays = ids.every((id) => {
+      const was = before(id) + paid
+      const winners = id === otherAnswerId ? [newAnswerId, otherAnswerId] : [id]
+      return winners.every(
+        (winner) => Math.abs(after(winner) - was) <= 1e-9 * was
+      )
+    })
+    return Object.keys(pools).length === ids.length + 1 &&
+      pools[newAnswerId] !== undefined &&
+      Object.entries(pools).every(sane) &&
+      Math.abs(total - 1) <= 1e-9 &&
+      pays
+      ? { pools }
+      : { refusal: { cause: 'precision' } }
+  }
 
   const { YES: y, NO: n } = poolsByAnswer[otherAnswerId].pool
   const fee = Math.max(0, answerCost)
@@ -1806,7 +1874,7 @@ export function addAnswerToCpmmMulti2Pools(
   const isFull = (at: Split) => at.opening >= openAt * (1 - 1e-9)
   const planned = splitAt(sets, openAt)
   if (works(planned) && (sets === 0 || isFull(planned)))
-    return { pools: planned.pools }
+    return checked(planned.pools)
 
   // Otherwise the sets planned are too many (the split is 'over', or opens
   // the new answer lower than fewer sets would) or too few. Sets lower the
@@ -1822,7 +1890,7 @@ export function addAnswerToCpmmMulti2Pools(
     // its share, so they stand where they open it as high.
     const asHigh =
       works(planned) && planned.opening >= none.opening * (1 - 1e-9)
-    return { pools: (asHigh ? planned : none).pools }
+    return checked((asHigh ? planned : none).pools)
   }
 
   // With no sets the listed answers can't give what the new answer's pool
@@ -1841,6 +1909,27 @@ export function addAnswerToCpmmMulti2Pools(
         if (at === 'short') tooFew = mid
         else [fewest, found] = [mid, at]
       }
+    // Halving from the limit reaches sets no closer to none than a 2^60th of
+    // it. Where every count it tried was too many, a window that works can
+    // still lie below, or between two of them: a listed answer on a pool of
+    // next to nothing, priced at a p of 0.99, loses its price to sets a
+    // fraction of its YES, so they work from 1e-22 to 1e-19, say, with a
+    // limit of 6. There it halves their order of magnitude instead.
+    if (!works(found) && tooFew === 0 && limit > 0) {
+      const least = Math.log(Number.MIN_VALUE)
+      let [lo, hi] = [least, Math.log(limit)]
+      for (let i = 0; i < 60; i++) {
+        const mid = lo + (hi - lo) / 2
+        if (!(mid > lo && mid < hi)) break
+        const at = splitAt(Math.exp(mid), openAt)
+        if (at === 'short') lo = mid
+        else {
+          hi = mid
+          if (works(at)) [fewest, found] = [Math.exp(mid), at]
+        }
+      }
+      if (lo > least) tooFew = Math.exp(lo)
+    }
     const fewestSplit = works(found) ? found : undefined
     if (fewestSplit && isFull(fewestSplit))
       return { split: fewestSplit, tooFew }
@@ -1873,9 +1962,9 @@ export function addAnswerToCpmmMulti2Pools(
   // refused do they take more, as far as the new Other can spare them and
   // hold its own price.
   const withinHalf = openingWithin(most)
-  if (withinHalf.split) return { pools: withinHalf.split.pools }
+  if (withinHalf.split) return checked(withinHalf.split.pools)
   const { split, tooFew } = openingWithin(Math.max(0, otherNo * (1 - 1e-4)))
-  if (split) return { pools: split.pools }
+  if (split) return checked(split.pools)
 
   // Not even the lowest price the new answer's pool can be given fits: the
   // least it opens at, what the new Other keeps and the least the listed

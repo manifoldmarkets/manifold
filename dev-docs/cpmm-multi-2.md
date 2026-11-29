@@ -125,10 +125,14 @@ like any other: the first buyer moves it up. Two things back an opening:
   holding Ṁ10,000,000 of YES to Ṁ9.9 of NO opens it at 0.0345% for a Ṁ25 fee.
 - Room among the listed prices. Past what Other gives, the opening comes out
   of the listed answers, and one whose p is at its floor gives only what sets
-  free. Where they can't give the opening price at any sets, the new answer
-  opens at what they can give, on as many sets as half the new Other's NO. A
+  free. Sets come out of the new Other's NO, and it keeps at least half of
+  it wherever that leaves the new answer any opening: where the listed
+  answers can't give the opening price on up to half, the new answer opens at
+  what they can give there, even where more sets would free more. A
   favourite at 99.98% with its p at the floor, beside an Other at 0.02% with
-  NO to spare, gives 0.14%, and that's the opening.
+  NO to spare, gives 0.14%, and that's the opening. Only where half leaves no
+  opening at all do sets take more, down to the ten-thousandth of its NO the
+  new Other always keeps.
 
 An add is refused, with a 403 and nothing charged, only where no opening price
 works at all: the listed answers can't give even the lowest price the new
@@ -152,18 +156,27 @@ The refusal says what's in the way and how far it has to move
 answer while Other is below 1.1%." The level is the one at which the add goes
 through with that much price moved from the favourite to Other, on the pools
 as they are. It's 1% plus the lowest price the new answer's pool can be
-given, less what the listed answers can give.
+given, less what the listed answers can give, worked out for the sets the
+search stopped at. On 207 refused test markets that could be re-priced that
+way, the add went through 0.1% above the level in 199, up to 6% above it in
+the other 8, and 1% below it in none.
 
 Other never gives below 1% to make that room, and an Other under 1% keeps its
 price, sets or no sets. The split before #4124 broke that by accident: its
 sets could take NO the new Other needed, which cut Other's price to make the
 new answer's. Those adds are now refused, with Other named as too low.
 
-Two more refusals exist that no market reaches. Other's p is in band after
+Three more refusals exist that no market reaches. Other's p is in band after
 creation, liquidity adds and every split; were it above 0.99, its pool might
 not be priceable at what the listed answers leave it, and the add is refused
-as such. And pools with a side that isn't a positive, finite number, which
-the answers table doesn't store, are refused rather than split.
+as such. Pools with a side that isn't a positive, finite number, which the
+answers table doesn't store, or so small a double holds it with too few
+digits to price (below 2^-1022), are refused rather than split. And every
+split is checked before it's returned: both sides of every pool positive and
+finite, every p in band, prices summing to one and every outcome paying what
+it did plus the fee. One that breaks any of it is refused ("too extreme to
+split exactly"). Only pools near the limits of a double do: beside a NO side
+of 1e18, the fold's arithmetic rounds away a Ṁ25 fee.
 
 Where a listed price gives, the backend cancels the YES orders the new price
 has passed. Other's resting orders are always cancelled.

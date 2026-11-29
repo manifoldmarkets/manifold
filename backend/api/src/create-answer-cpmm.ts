@@ -666,6 +666,8 @@ export const addAnswerRefusalMessage = (
 ) => {
   if (refusal.cause === 'pools')
     return "Can't add an answer: one of this market's answers has an empty pool."
+  if (refusal.cause === 'precision')
+    return "Can't add an answer: this market's pools are too extreme to split exactly."
   const otherIs = percent(refusal.otherProb)
   if (refusal.cause === 'other-pool')
     return `Can't add an answer: Other's pool holds too few NO shares to be split at its price of ${otherIs}.`

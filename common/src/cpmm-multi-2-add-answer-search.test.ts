@@ -692,6 +692,28 @@ describe('addAnswerToCpmmMulti2Pools where its plan does not fit', () => {
       expect(after.new.pool.NO).toBeGreaterThan(0.9 * fee)
     }
   })
+
+  it('finds the sets that work far below the most it may take', () => {
+    // A favourite at 99.99999% on a pool of next to nothing, priced at a p of
+    // 0.99: sets of a sliver of its YES take its price down. No sets leave
+    // the new answer no room, 2e-24 of them give it its 2%, and 1e-19 are
+    // too many. Halving from the 6 the new Other could spare never gets that
+    // low; halving their order of magnitude does.
+    const before: Pools = {
+      favourite: pinnedAt(0.999999899, 0.99, 1e-25),
+      longShot: pinnedAt(1e-9, 0.01, 100),
+      other: pinnedAt(1e-7, 0.04, 200),
+    }
+    expect(splitBeforeThisChange(before, 'other', 'new', 25)).toBe(undefined)
+    const after = expectSplit(before, 25)
+    expect(prob(after.new)).toBeCloseTo(0.02, 9)
+    expect(prob(after.other)).toBeCloseTo(prob(before.other), 15)
+    // The sets, as the favourite's YES shows them (the long shot's 100 YES
+    // can't).
+    const sets = after.favourite.pool.YES - before.favourite.pool.YES
+    expect(sets).toBeGreaterThan(1e-24)
+    expect(sets).toBeLessThan(1e-19)
+  })
 })
 
 describe('addAnswerToCpmmMulti2Pools, refusing', () => {
@@ -841,6 +863,36 @@ describe('addAnswerToCpmmMulti2Pools, refusing', () => {
       expect(split({ ...sound, a0: { pool: sound.a0.pool, p } }, 25)).toEqual({
         refusal: pools,
       })
+  })
+
+  it('refuses, rather than return, a split the arithmetic breaks, and pools too small to price', () => {
+    // No market holds pools like these. A NO side of 1e18 beside 10 YES
+    // rounds away the 25 the fold moves into it: the split would pay 36 if
+    // that answer won, as it did before the fee.
+    const withPrice = (YES: number, NO: number, q: number) => ({
+      pool: { YES, NO },
+      p: pForProbability({ YES, NO }, q),
+    })
+    const fold = {
+      a0: withPrice(10, 1e18, 0.991),
+      other: withPrice(1, 26, 0.009),
+    }
+    expect(split(fold, 25)).toEqual({ refusal: { cause: 'precision' } })
+    // Sides of 1e308, whose sums overflow.
+    const huge = {
+      a0: { pool: { YES: 1e308, NO: 1e308 }, p: 0.5 },
+      other: { pool: { YES: 5e307, NO: 1.5e308 }, p: 0.25 },
+    }
+    expect(split(huge, 25)).toEqual({ refusal: { cause: 'precision' } })
+    // Subnormal sides, which a double holds with too few digits to price:
+    // one of them read 25% where its pool says 22.6%.
+    const u = Number.MIN_VALUE
+    const tiny = {
+      a0: { pool: { YES: 4 * u, NO: 7 * u }, p: 0.125 },
+      a1: { pool: { YES: 1000, NO: 3878.048780487803 }, p: 0.5 },
+      other: withPrice(250, 100, 0.005),
+    }
+    expect(split(tiny, 25)).toEqual({ refusal: { cause: 'pools' } })
   })
 })
 
