@@ -651,7 +651,7 @@ export async function addKickoffFollowUp(
   now: number
 ) {
   return pg.tx(async (tx) => {
-    await tx.none(`select 1 from contracts where id = $1 for update`, [
+    await tx.oneOrNone(`select 1 from contracts where id = $1 for update`, [
       contractId,
     ])
     const last = await tx.oneOrNone<{
@@ -851,6 +851,13 @@ const lockAndCheck = async (
   if (!contract) {
     await setRowState(tx, row, 'skipped', { reason: 'deleted' }, ctx.now())
     return { stop: { ...base, state: 'skipped', detail: 'deleted' } }
+  }
+  // Before the schedule: resolving a market closes it, which would read as
+  // past give-up.
+  const skip = unwithdrawable(contract)
+  if (skip) {
+    await setRowState(tx, row, 'skipped', { reason: skip }, ctx.now())
+    return { stop: { ...base, state: 'skipped', detail: skip } }
   }
   const now = ctx.now()
   const market = marketTimes(contract)
@@ -1905,23 +1912,40 @@ export async function runKickoffLiquidity(
     )
 
   // Past give-up: a withdrawal needs a person; a hypothetical ante is too
-  // late.
+  // late. A market resolved meanwhile (resolving closes it) is skipped.
   for (const kind of ['live', 'dry-run'] as const) {
     const gaveUp = await pg.map(
-      `update ${KICKOFF_TABLES[kind]}
-       set state = case when action = 'withdraw' then 'needs_attention' else 'skipped' end,
-           last_error = case when action = 'withdraw' then 'past give-up time' else 'too late' end,
-           result = coalesce(result, '{}'::jsonb) || jsonb_build_object('reason',
-             case when action = 'withdraw' then 'past give-up time' else 'too late' end),
+      `with past as (
+         select a.id, a.action, c.resolution is not null as resolved
+         from ${KICKOFF_TABLES[kind]} a
+         join contracts c on c.id = a.contract_id
+         where a.state in ('planned', 'failed') and a.give_up_time <= $1
+       ),
+       why as (
+         select id,
+           case when resolved then 'skipped'
+                when action = 'withdraw' then 'needs_attention'
+                else 'skipped' end as state,
+           case when resolved then 'resolved'
+                when action = 'withdraw' then 'past give-up time'
+                else 'too late' end as reason
+         from past
+       )
+       update ${KICKOFF_TABLES[kind]} a
+       set state = why.state,
+           last_error = why.reason,
+           result = coalesce(a.result, '{}'::jsonb)
+             || jsonb_build_object('reason', why.reason),
            finished_time = $1,
            updated_time = now()
-       where state in ('planned', 'failed') and give_up_time <= $1
-       returning contract_id, action`,
+       from why
+       where a.id = why.id and a.state in ('planned', 'failed')
+       returning a.contract_id, a.action, why.state`,
       [iso(now)],
-      (r: { contract_id: string; action: string }) => r
+      (r: { contract_id: string; action: string; state: string }) => r
     )
     for (const g of gaveUp)
-      if (g.action === 'withdraw') {
+      if (g.state === 'needs_attention') {
         counts.attention++
         log.error(
           `${KICKOFF_LOG_PREFIX} ${kind} withdrawal of ${g.contract_id} gave up at close`
