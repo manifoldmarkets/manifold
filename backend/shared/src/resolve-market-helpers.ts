@@ -88,6 +88,15 @@ export const resolveMarketHelper = async (
   } = await pg.tx({ mode: SERIAL_MODE }, async (tx) => {
     onTransactionState?.('started')
     const { closeTime, id: contractId } = unresolvedContract
+    // The market's row first, in a statement of its own, as bets, adds, the
+    // drizzle and a withdrawal take it before they write the answers: a
+    // resolution that wrote an answer first could hold it while one of them
+    // waits for it, holding the market's row this then waits for. Taken
+    // first, the other waits, or this fails to serialize, but neither is
+    // stuck on the other.
+    await tx.oneOrNone(`select 1 from contracts where id = $1 for update`, [
+      contractId,
+    ])
     const {
       contract: c,
       liquidities,
