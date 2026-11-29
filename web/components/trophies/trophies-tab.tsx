@@ -237,7 +237,6 @@ export function TrophiesTab(props: {
   }
 
   const { claims, starter, ranks, rankPeaks, ranksComputedTime } = trophies
-  // "Getting started" trophies, and their live counts, are for new accounts.
   const earnableDefs = getTrophyDefinitionsFor(!!starter)
   const stats = getTrophyDisplayStats(achievements, trophies)
   const netWorth = getNetWorthStatus(stats, claims)

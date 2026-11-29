@@ -22,7 +22,7 @@ import {
   STARTER_STATS_BET_LIMIT,
   STARTER_STATS_ROW_LIMIT,
   getStarterStats,
-} from 'api/helpers/trophies'
+} from 'shared/starter-trophy-stats'
 import { EMPTY_STARTER_STATS, StarterStats } from 'common/trophies'
 import { createStreakFreezeUsedNotification } from 'shared/create-notification'
 import { createSupabaseDirectClient } from 'shared/supabase/init'

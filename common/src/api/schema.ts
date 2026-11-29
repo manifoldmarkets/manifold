@@ -3348,8 +3348,8 @@ export const API = (_apiTypeCheck = {
       league: Pick<League, 'season' | 'division'> | null
       // Effective season used for the league lookup, even when league is null.
       season: number
-      // Counts for the "Getting started" trophies, or null for accounts that
-      // don't get them (see isStarterTrophyAccount). Only the owner gets the
+      // Null before launch or while an account awaits its backfill.
+      // Only the owner gets the
       // private ones as they are (getPublicStarterStats).
       starter: StarterStats | null
       // Milestones whose prize has been paid. A milestone pays once.

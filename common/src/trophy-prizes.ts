@@ -73,7 +73,7 @@ export const NO_MANA_TROPHY_IDS: readonly string[] = [
 // Milestones with their own prize, by trophy id then milestone id. Every
 // starter milestone needs an entry (trophy-prizes.test.ts checks).
 export const MILESTONE_PRIZES: Record<string, Record<string, TrophyPrize>> = {
-  // --- Getting started (new accounts only) ---
+  // --- Getting started ---
   'starter-trades': {
     'first-trade': { mana: 50 },
     'hat-trick': { mana: 50 },

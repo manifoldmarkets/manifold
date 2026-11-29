@@ -4,7 +4,7 @@ import {
   assertOwnProfile,
   convertTrophyClaim,
   getRewardedMilestones,
-  getStarterStats,
+  getStarterTrophyAccess,
   getTrophyClaims,
 } from 'api/helpers/trophies'
 import {
@@ -22,12 +22,13 @@ import {
   getTrophyDefinition,
   getTrophyStatValue,
   isStarterTrophy,
-  isStarterTrophyAccount,
+  starterTrophiesLaunched,
 } from 'common/trophies'
 import { isEmptyPrizeTotal } from 'common/trophy-prizes'
 import { getBanTypesForAction, isUserBanned } from 'common/ban-utils'
 import { UserBan } from 'common/user'
 import { log } from 'shared/monitoring/log'
+import { getStarterStats } from 'shared/starter-trophy-stats'
 import {
   SupabaseDirectClient,
   SupabaseTransaction,
@@ -62,16 +63,19 @@ export const claimTrophy: APIHandler<'claim-trophy'> =
       if (!milestone) throw new APIError(404, 'Milestone not found')
 
       const pg = createSupabaseDirectClient()
-      const user = await pg.oneOrNone<{ created_time: Date }>(
-        `select created_time from users where id = $1`,
-        [auth.uid]
-      )
-      if (!user) throw new APIError(404, 'User not found')
-      const isStarterAccount = isStarterTrophyAccount(
-        new Date(user.created_time).valueOf()
-      )
-      if (isStarterTrophy(def) && !isStarterAccount) {
-        throw new APIError(403, 'These trophies are for new accounts')
+      const access = await getStarterTrophyAccess(pg, auth.uid)
+      if (!access) throw new APIError(404, 'User not found')
+      const { isStarterAccount, starterReady } = access
+      if (isStarterTrophy(def) && !starterReady) {
+        if (!starterTrophiesLaunched())
+          throw new APIError(
+            403,
+            'Getting Started trophies have not launched yet.'
+          )
+        throw new APIError(
+          409,
+          'Getting Started trophies are being set up for your account. Try again in a few minutes.'
+        )
       }
 
       const milestonesForValue = (value: number) => {

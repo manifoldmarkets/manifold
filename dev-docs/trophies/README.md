@@ -77,7 +77,7 @@ values
 
 ## Onboarding
 
-The Getting Started trophies are for new accounts only. `getStarterStats` counts their stats live, on profile views and claims.
+Every account can earn Getting Started trophies after launch. Accounts created before launch receive claims for the starter milestones they had already reached, each with a zero-prize receipt. Later milestones pay their usual prizes. The profile and claim endpoint both use `getStarterStats`.
 
 | Trophy           | Milestones                                                                  | Stat                                                                                                         |
 | ---------------- | --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
@@ -93,11 +93,11 @@ The Getting Started trophies are for new accounts only. `getStarterStats` counts
 | Bring a Friend   | Bring a Friend 1                                                            | People who signed up with the account's referral. The person rules for likers and qualifying referrals apply |
 | Member           | Member 1                                                                    | A `MEMBERSHIP_PAYMENT` from the account. Free membership days pay nothing, so they don't count               |
 
-The bet stats (trades, markets, days, sales and limit orders) read the account's first 500 bets and orders. Only those placed in mana markets and not via the API count, but API bets and bets in other currencies still use up the 500. Arbitrage legs, redemptions and automatic full-set redemptions (`isAutoRedemption`) don't use it up and never count, but the read stops after 3,000 rows in all. Activity after either limit doesn't count, so a first sale or limit order placed later earns nothing, and the Next trophy card can keep asking for one. The other counts stop at their top milestone: Wins shows at most 3.
+The bet stats (trades, markets, days, sales and limit orders) read the account's first 500 bets and orders. Only those placed in mana markets and not via the API count, but API bets and bets in other currencies still use up the 500. Arbitrage legs, redemptions and automatic full-set redemptions (`isAutoRedemption`) don't use it up and never count, but the read stops after 3,000 rows in all. These limits also apply to pre-launch accounts. A heavy trader whose first sale or limit order fell outside their first 500 bets cannot earn that trophy through later trades. The Next trophy card can keep asking for it. The other counts stop at their top milestone: Wins shows at most 3.
 
-Accounts with these trophies no longer get the M1,000 push notification bonus from `set-push-token`. Stay in the Loop replaces it. Other accounts still do. An account that was paid that bonus before (a `PUSH_NOTIFICATION_BONUS` transaction) can still claim Stay in the Loop, but `claim-trophy` pays it no mana for the milestone, only the freeze. The trophy card can't tell and still shows the mana.
+From launch, `set-push-token` stops paying the automatic M1,000 bonus for everyone. Turning on push earns Stay in the Loop. An old `PUSH_NOTIFICATION_BONUS` transaction counts as having reached the milestone even if its token was later removed. The backfill records that milestone with zero mana and zero freezes. On ordinary claims, the payout also checks for that transaction and withholds Stay in the Loop's M500 if the account already received the old bonus.
 
-Prizes are in the Prizes section below. The eligibility cutoff is 1 November 2026 on dev and disabled on prod. Everyone can claim Newcomer.
+Newcomer remains separate. Everyone can claim it. Accounts created at or after the launch timestamp get M50, and earlier accounts get one freeze.
 
 Navigation and the Trophies tab share claim counts and unlock notifications. Missing badge art falls back to the milestone emoji.
 
@@ -113,7 +113,7 @@ Navigation and the Trophies tab share claim counts and unlock notifications. Mis
 | Leagues, Account Age, Legacy Charity | The colour's prize with its mana swapped for one streak freeze                                 |
 | Getting Started milestone            | Its own entry in `MILESTONE_PRIZES`                                                            |
 | Prediction Streak, Close Call        | Their own entries in `MILESTONE_PRIZES`                                                        |
-| Newcomer                             | M50 for an account that gets the starter trophies, one freeze for everyone else                |
+| Newcomer                             | M50 for accounts created at or after launch, one freeze for earlier accounts                   |
 | Rank title                           | `RANK_TIER_PRIZES`: Super and Mega, once each per trophy. The #1 crown has no prize of its own |
 
 Every account collects prizes except bots and the accounts in `BANNED_TRADING_USER_IDS` (banned from trading before `user_bans` existed, so they have no ban row). Those can claim, and are paid nothing. A milestone pays once per account, ever. Claiming a milestone also pays the unpaid ones below it. Net Worth pays a tier only while the account is at or above it.
@@ -186,6 +186,15 @@ select indisvalid from pg_index where indexrelid = 'user_reactions_comment_likes
 ```
 
 If the result is false, run `drop index concurrently user_reactions_comment_likes_by_owner;` outside a transaction, rerun `2026112501` and verify again.
+
+### Getting Started launch
+
+1. Apply `backend/supabase/migrations/2026112901_trophy_starter_backfill.sql` after the prize migrations.
+2. Set `STARTER_TROPHIES_START_TIME` for the environment in `common/src/trophies.ts` and deploy the API before that instant. Deploy web with the same value. Production currently has no launch time and dev uses 1 November 2026 at 00:00 UTC. At launch, new accounts can claim immediately. Older accounts see no starter stats and starter claims return HTTP 409 until their backfill transaction commits. Lifetime trophies stay available.
+3. Optional: point `TROPHY_STARTER_LAUNCH_DATABASE_URL` at a read-only, point-in-time copy of this environment's database at the launch instant, and keep it unchanged across retries. Mutable values such as follows, push tokens and order fills can't be reconstructed from their current rows, so only a copy keeps the launch boundary exact. Without one, the script reads live stats: what an older account does between launch and its turn counts as done before launch and pays nothing. It does accounts that bet in the last 30 days first, then everyone, to keep that window short.
+4. Select the live destination with Firebase and set `NEXT_PUBLIC_FIREBASE_ENV` to its environment (`DEV` or `PROD`). Preview with `yarn --cwd=backend/scripts ts-node trophies-launch-starter-backfill.ts`, then run `yarn --cwd=backend/scripts ts-node trophies-launch-starter-backfill.ts --apply`.
+
+The script pages by user ID, processing up to three accounts concurrently. For each pre-launch account it locks the live user row, reads the same starter stats from the launch copy, and writes the historical claims, zero-prize receipts and processed marker in one destination transaction. Existing payments keep their original values. Accounts with no reached milestones also get a marker. A restart uses the same launch copy and skips committed markers. The summary counts processed accounts and newly recorded zero-prize milestones by trophy.
 
 ### Dev only
 

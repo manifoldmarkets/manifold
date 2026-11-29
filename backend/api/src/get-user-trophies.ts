@@ -1,9 +1,8 @@
 import { APIHandler } from 'api/helpers/endpoint'
 import {
-  getIsStarterTrophyAccount,
+  getStarterTrophyAccess,
   getRewardedMilestones,
   getShowcasePins,
-  getStarterStats,
   getTrophyClaims,
 } from 'api/helpers/trophies'
 import {
@@ -17,6 +16,7 @@ import {
   createSupabaseDirectClient,
   READ_ONLY_REPEATABLE_MODE,
 } from 'shared/supabase/init'
+import { getStarterStats } from 'shared/starter-trophy-stats'
 import { getEffectiveCurrentSeason } from 'shared/supabase/leagues'
 
 export const getUserTrophies: APIHandler<'get-user-trophies'> = async (
@@ -34,10 +34,10 @@ export const getUserTrophies: APIHandler<'get-user-trophies'> = async (
       `select season, division from leagues where user_id = $1 and season = $2`,
       [userId, season]
     )
-    // Only new accounts get the starter trophies, so only they pay for the
-    // live count.
-    const isStarterAccount = await getIsStarterTrophyAccount(tx, userId)
-    const stats = isStarterAccount ? await getStarterStats(tx, userId) : null
+    const access = await getStarterTrophyAccess(tx, userId)
+    const stats = access?.starterReady
+      ? await getStarterStats(tx, userId)
+      : null
     // The endpoint is public. Whether push is on, and whether the account
     // has paid for a membership, are for its owner: anyone else sees only
     // what its claims already show.

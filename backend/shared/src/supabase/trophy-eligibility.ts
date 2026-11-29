@@ -8,14 +8,19 @@ export const TROPHY_FRESH_PORTFOLIO_FILTER = `uphl.last_calculated between
 
 // Shared by live trophy stats and nightly ranks. The users row is aliased as person.
 // Rank exclusions apply only to holders, so they are checked separately.
-export const TROPHY_PERSON_FILTER = `not person.is_bot
+const trophyPersonFilter = (at: string) => `not person.is_bot
   and person.id <> all($[bannedTradingIds]::text[])
   and not coalesce((person.data->>'userDeleted')::boolean, false)
   and not exists (
     select 1 from user_bans b
     where b.user_id = person.id and b.ended_at is null
-      and (b.end_time is null or b.end_time > now()) and b.ban_type <> 'modAlert'
+      and (b.end_time is null or b.end_time > ${at}) and b.ban_type <> 'modAlert'
   )`
+
+export const TROPHY_PERSON_FILTER = trophyPersonFilter('now()')
+export const TROPHY_PERSON_FILTER_AS_OF = trophyPersonFilter(
+  'coalesce($[asOf]::timestamptz, now())'
+)
 
 // Check visibility once per (author, comment), even for heavily liked comments.
 export const trophyLikedCommentsQuery = (scope: 'user' | 'all') => `

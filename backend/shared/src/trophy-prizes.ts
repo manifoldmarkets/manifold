@@ -208,7 +208,17 @@ export async function payTrophyPrizes(
 
     // A prize that would pay nothing is not recorded, so it stays collectable.
     if (!(mana > 0) && !(freezes > 0) && membership?.status !== 'pending') {
-      if (membership) unpaidForPaidTier.push(prize.membership[0])
+      // A launch receipt also settles Member permanently, even when the
+      // account no longer has the paid tier to which a fresh prize would go.
+      if (
+        membership &&
+        !(await tx.oneOrNone(
+          `select 1 from user_trophy_rewards
+         where user_id = $1 and trophy_id = $2 and milestone_id = $3`,
+          [userId, trophyId, rewardId]
+        ))
+      )
+        unpaidForPaidTier.push(prize.membership[0])
       continue
     }
     rows.push({

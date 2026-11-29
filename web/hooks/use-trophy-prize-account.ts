@@ -5,7 +5,7 @@ import {
   TrophyPrizeAccount,
   getTrophyFreezeRoom,
   getTrophyPrizeStanding,
-  isStarterTrophyAccount,
+  starterTrophiesLaunched,
   resolveTrophyPrizeTier,
 } from 'common/trophies'
 import { useUser } from 'web/hooks/use-user'
@@ -27,7 +27,7 @@ export function useTrophyPrizeAccount(): TrophyPrizeAccount | undefined {
     if (getsNoPrizes || createdTime === undefined) return undefined
     const tier = resolveTrophyPrizeTier({ entitlements, bonusEligibility })
     return {
-      isStarterAccount: isStarterTrophyAccount(createdTime),
+      isStarterAccount: starterTrophiesLaunched(createdTime),
       standing: getTrophyPrizeStanding(tier),
       freezeRoom: getTrophyFreezeRoom(heldFreezes),
     }
