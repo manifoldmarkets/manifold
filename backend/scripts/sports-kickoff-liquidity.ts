@@ -150,9 +150,23 @@ export async function kickoffScript(
 }
 
 if (require.main === module) {
-  import('run-script').then(({ runScript }) =>
-    runScript(async ({ pg }) => {
-      await kickoffScript(pg, process.argv.slice(2), getKickoffContext())
-    })
-  )
+  const argv = process.argv.slice(2)
+  if (process.env.LOCAL_ONLY === 'true')
+    // A local stack: its own database, no secrets to load.
+    import('shared/supabase/init').then(
+      async ({ createSupabaseDirectClient }) => {
+        await kickoffScript(
+          createSupabaseDirectClient(),
+          argv,
+          getKickoffContext()
+        )
+        process.exit(0)
+      }
+    )
+  else
+    import('run-script').then(({ runScript }) =>
+      runScript(async ({ pg }) => {
+        await kickoffScript(pg, argv, getKickoffContext())
+      })
+    )
 }
