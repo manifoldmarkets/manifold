@@ -27,7 +27,7 @@ import {
 } from 'shared/sports-markets'
 import { getScores, getUpcomingOdds } from 'shared/the-odds-api-client'
 import { manifoldSportsUserId, MANIFOLD_SPORTS_USER_IDS } from 'common/sports'
-import { getCompetitionSwitches } from 'shared/supabase/sports-competition-switches'
+import { getCreationSwitches } from 'shared/supabase/sports-competition-switches'
 import { isMajorOddsEvent } from './bdl/major-moneyline-identity'
 import { UnidentifiedSportsMoneyline } from './sports-market-dedupe'
 import { isMajorLeague } from 'common/bdl/major-leagues'
@@ -355,7 +355,7 @@ export async function createOddsMarketsForCompetition(
           minLeadMs: MIN_CREATE_LEAD_MS,
           checkOddsCutover: guardMajor
             ? async (tx) => {
-                const latest = await getCompetitionSwitches(tx)
+                const latest = await getCreationSwitches(tx)
                 if (competing.some((p) => autoCreates(p, latest)))
                   throw new OddsCutoverHold(
                     'BDL creation is enabled for this game'
@@ -502,7 +502,7 @@ export async function createOddsMarketsForActiveCalendar(
   // create games an admin switched off.
   let switches: CompetitionSwitches
   try {
-    switches = await getCompetitionSwitches(pg)
+    switches = await getCreationSwitches(pg)
   } catch (e) {
     log.error(
       `[sports-odds-create] couldn't read the switches, so this run creates nothing: ${e}`
