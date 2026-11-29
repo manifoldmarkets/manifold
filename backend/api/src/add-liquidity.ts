@@ -173,12 +173,13 @@ export const addContractLiquidity = async (
       // losslessly), and in its totalLiquidity, as addHouseSubsidyToAnswer does. An atomic
       // increment, so it can't interleave with the scheduler's drizzleAnswer, which
       // read-modify-writes subsidyPool under a row lock in another process. The resolution
-      // check here also covers an answer resolved on its own since the check above.
+      // check here also covers an answer resolved on its own since the check above. Both
+      // columns are nullable: a null counts as 0, or the sum would be null and the add lost.
       const updated = await tx.oneOrNone<Row<'answers'>>(
         `update answers
         set
-          total_liquidity = total_liquidity + $1,
-          subsidy_pool = subsidy_pool + $1
+          total_liquidity = coalesce(total_liquidity, 0) + $1,
+          subsidy_pool = coalesce(subsidy_pool, 0) + $1
         where id = $2 and resolution is null
         returning *`,
         [subsidyAmount, answerId]
@@ -210,7 +211,7 @@ export const addContractLiquidity = async (
       answerIds = updatedAnswers.map((a) => a.id)
     } else {
       await updateContract(tx, contractId, {
-        subsidyPool: FieldVal.increment(subsidyAmount),
+        subsidyPool: FieldVal.incrementFromZero(subsidyAmount),
         totalLiquidity: FieldVal.increment(subsidyAmount),
         ...(shouldConvertToV2 ? { mechanism: 'cpmm-multi-2' as const } : {}),
       })

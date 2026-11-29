@@ -336,7 +336,8 @@ const drizzleMarket = async (
       const pendingUpdates: { id: string; subsidyPool: number }[] = []
       for (const [answerId, pending] of pendingByAnswer) {
         const row = await pgTrans.oneOrNone<{ subsidy_pool: number }>(
-          `update answers set subsidy_pool = subsidy_pool + $1 where id = $2
+          `update answers set subsidy_pool = coalesce(subsidy_pool, 0) + $1
+          where id = $2
           returning subsidy_pool`,
           [pending, answerId]
         )

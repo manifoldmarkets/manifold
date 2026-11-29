@@ -281,16 +281,33 @@ export async function updateData<T extends TableName>(
  * this attempts to copy the firebase syntax
  * each returns a function that takes the field name and returns a sql string that updateData can handle
  */
+// Interpolating NaN/Infinity used to produce invalid SQL and fail the write;
+// keep failing loudly rather than storing a non-finite number.
+const assertFiniteIncrement = (name: string, n: number) => {
+  if (typeof n !== 'number' || !Number.isFinite(n)) {
+    throw new Error(`FieldVal.${name}: expected a finite number, got ${n}`)
+  }
+}
+
 export const FieldVal = {
+  // Adds n to a number the row already holds. A missing field or a JSON null
+  // fails the write (a JSON null can't be cast to a number), as a counter of
+  // money such as totalLiquidity has no safe starting value. It used to read
+  // a missing field as null, so the write stored null.
   increment: (n: number) => {
-    // Interpolating NaN/Infinity used to produce invalid SQL and fail the
-    // write; keep failing loudly rather than storing a non-finite number.
-    if (typeof n !== 'number' || !Number.isFinite(n)) {
-      throw new Error(`FieldVal.increment: expected a finite number, got ${n}`)
-    }
-    // A field that is missing, or JSON null, counts as 0, as Firestore's
-    // increment does. Read as JSON, a missing field made the sum null, so the
-    // write stored null and lost the amount; JSON null failed the cast.
+    assertFiniteIncrement('increment', n)
+    return (fieldName: string) =>
+      pgp.as.format(
+        `|| jsonb_build_object($1, coalesce(data->$1, 'null'::jsonb)::numeric + $2)`,
+        [fieldName, n]
+      )
+  },
+
+  // Adds n to a field for which missing means 0: a market's pending subsidy
+  // (subsidyPool), which markets made before it existed don't have. A JSON
+  // null counts as 0 too.
+  incrementFromZero: (n: number) => {
+    assertFiniteIncrement('incrementFromZero', n)
     return (fieldName: string) =>
       pgp.as.format(
         `|| jsonb_build_object($1, coalesce((data->>$1)::numeric, 0) + $2)`,

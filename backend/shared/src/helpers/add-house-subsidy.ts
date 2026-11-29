@@ -58,7 +58,7 @@ export const addHouseSubsidy = async (contractId: string, amount: number) => {
     // overwrites.
     if (await isResolvedUnderLock(tx, contractId, { answers: 'any' })) return
     await updateContract(tx, contractId, {
-      subsidyPool: FieldVal.increment(amount),
+      subsidyPool: FieldVal.incrementFromZero(amount),
       totalLiquidity: FieldVal.increment(amount),
     })
     await insertHouseLiquidity(
@@ -200,12 +200,14 @@ export const addHouseSubsidyToAnswer = async (
     // A market or answer resolved since it was read gets none, as above.
     if (await isResolvedUnderLock(tx, contractId, { answerId })) return
 
-    // Only an open answer of this market takes it, and then the rest.
+    // Only an open answer of this market takes it, and then the rest. Both
+    // columns are nullable: a null counts as 0, or the sum would be null and
+    // the subsidy lost.
     const updated = await tx.oneOrNone(
       `update answers
       set
-        total_liquidity = total_liquidity + $1,
-        subsidy_pool = subsidy_pool + $1
+        total_liquidity = coalesce(total_liquidity, 0) + $1,
+        subsidy_pool = coalesce(subsidy_pool, 0) + $1
       where id = $2 and contract_id = $3
         and resolution is null and resolution_time is null
       returning id`,
