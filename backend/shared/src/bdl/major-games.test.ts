@@ -3,6 +3,7 @@ import { join } from 'path'
 import { selectOpeningLine } from 'common/bdl/opening-line'
 import { createBdlClient } from '../balldontlie-client'
 import {
+  fetchMajorGameById,
   fetchMajorGames,
   fetchMajorOdds,
   MajorLeague,
@@ -117,7 +118,7 @@ function localClient(response: (url: URL) => Page) {
 }
 const dateFor = (league: MajorLeague) => schedules[league].slateDate
 
-it('certifies recorded NFL shutouts, overtime wins and ties only when quarter scores reconcile', async () => {
+it('uses the published NFL result even when the period totals disagree', async () => {
   const { data }: Page = JSON.parse(
     readFileSync(
       join(
@@ -127,65 +128,52 @@ it('certifies recorded NFL shutouts, overtime wins and ties only when quarter sc
       'utf8'
     )
   )
-  const eligible = async (raw: Raw) => {
-    const day = new Intl.DateTimeFormat('en-CA', {
-      timeZone: 'America/New_York',
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-    }).format(new Date(String(raw.date)))
-    const { client } = localClient(() => ({ data: [raw] }))
+  for (const raw of data) {
+    const date = String(raw.date).slice(0, 10)
+    const { client } = localClient(() => ({
+      data: [{ ...raw, home_team_q1: 99 }],
+    }))
     const [game] = await fetchMajorGames(
       client,
       'nfl',
-      day,
-      day,
+      date,
+      date,
       new Set([Number(raw.id)])
     )
-    return game.eligible
+    expect(game).toMatchObject({
+      eligible: true,
+      status: 'final',
+      homeScore: raw.home_team_score,
+      awayScore: raw.visitor_team_score,
+    })
   }
-  const [shutout, overtime, tied] = data
-  expect(await Promise.all(data.map(eligible))).toEqual([true, true, true])
-  for (const row of [
-    { ...shutout, home_team_score: 30 }, // Published 31, visitor's quarter fields are all null.
-    { ...shutout, visitor_team_q4: '0' },
-    { ...shutout, visitor_team_q4: undefined },
-    { ...shutout, home_team_q1: null, home_team_q2: null, home_team_q3: 31 },
-    { ...shutout, home_team_ot: 6, home_team_score: 37 },
-    { ...overtime, home_team_q4: 3, home_team_score: 12 }, // Totals match but regulation was not tied.
-    { ...overtime, home_team_ot: -3, home_team_score: 10 },
-    { ...overtime, summary: 'Game forfeited' },
-    { ...tied, status: 'Final' }, // The regulation tie alone is insufficient.
-    { ...tied, home_team_ot: null, visitor_team_ot: null },
-  ])
-    expect(await eligible(row)).toBe(false)
 })
 
-it.each([
-  ['nhl', { game_state: 'LIVE' }],
-  ['nhl', { period: 3, time_remaining: '08:15' }],
-  ['wnba', { status: 'post', period: 0 }],
-  ['mlb', { status: 'STATUS_SUSPENDED' }],
-  ['mlb', { status: 'STATUS_FINAL', period: 5 }],
-  ['nfl', { status: 'Forfeit', home_team_q4: 0, visitor_team_q4: 0 }],
-] as const)(
-  'holds a contradictory or shortened %s final even with scores and the terminal enum',
-  async (league, override) => {
-    const raw = {
-      ...fixture(league, 'games').data[0],
-      status_state: 'final',
-      ...override,
-    }
-    const { client } = localClient(() => ({ data: [raw] }))
-    const day = dateFor(league)
-    const [game] = await fetchMajorGames(
-      client,
-      league,
-      day,
-      day,
-      new Set([schedules[league].id])
+it.each(['nba', 'wnba', 'mlb', 'nhl', 'nfl'] as const)(
+  'follows the %s funded event on its documented canonical route',
+  async (league) => {
+    const {
+      data: [raw],
+    } = fixture(league, 'games')
+    const id = Number(raw.id)
+    const transport = jest.fn(
+      async () =>
+        new Response(JSON.stringify({ data: league === 'nhl' ? [raw] : raw }), {
+          status: 200,
+        })
     )
-    expect(game.eligible).toBe(false)
+    const client = createBdlClient({
+      role: 'recorder',
+      transport,
+      key: 'offline',
+    })
+    expect((await fetchMajorGameById(client, league, id))?.id).toBe(id)
+    const url = new URL(String((transport.mock.calls[0] as unknown[])[0]))
+    expect(url.pathname).toBe(
+      '/' + league + '/v1/games' + (league === 'nhl' ? '' : '/' + id)
+    )
+    if (league === 'nhl')
+      expect(url.searchParams.getAll('game_ids[]')).toEqual([String(id)])
   }
 )
 

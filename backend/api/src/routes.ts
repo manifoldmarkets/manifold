@@ -104,6 +104,7 @@ import { getPerpPositions } from './get-perp-positions'
 import { getPerpQuote } from './get-perp-quote'
 import { internalPerpBroadcast } from './internal-perp-broadcast'
 import { internalSportsBroadcast } from './internal-sports-broadcast'
+import { internalSportsCorrection } from './internal-sports-correction'
 import { getPerpFundingEvents } from './get-perp-funding-events'
 import { getPerpEvents } from './get-perp-events'
 import {
@@ -516,6 +517,7 @@ export const handlers: { [k in APIPath]: APIHandler<k> } = {
   'get-perp-quote': getPerpQuote,
   'internal-perp-broadcast': internalPerpBroadcast,
   'internal-sports-broadcast': internalSportsBroadcast,
+  'internal-sports-correction': internalSportsCorrection,
   'get-perp-funding-events': getPerpFundingEvents,
   'get-perp-events': getPerpEvents,
   'get-perp-suggestions': getPerpSuggestions,

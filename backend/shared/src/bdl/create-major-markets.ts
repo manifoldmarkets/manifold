@@ -145,13 +145,10 @@ function gameMarket(
   const question = `${away} at ${home}, ${titleDate.format(start)}${suffix}`
   const codes = [teamCode(league, away), teamCode(league, home)]
   const colors = gameAnswerColors(league, home, away, false)
-  const tie =
-    league === 'nfl'
-      ? 'A final tie pays 50% to each team.'
-      : 'A level final goes to a moderator for review.'
+  const tie = league === 'nfl' ? ' A final tie pays 50% to each team.' : ''
   const rules = `${away} at ${home}. Resolves to the official winner including overtime${
     league === 'nhl' ? ' and any shootout' : ''
-  }. ${tie} A postponement follows the rescheduled game. A confirmed cancellation resolves N/A.`
+  }.${tie} A postponement follows the rescheduled game. A confirmed cancellation resolves N/A. If the official result changes within 72 hours of resolution, this market will be re-resolved and @ManifoldSports will post a correction.`
   return {
     outcomeType: 'MULTIPLE_CHOICE',
     question,
