@@ -241,6 +241,13 @@ const REDIRECTED_USER_PARTS = redirectParts
   .filter(([first, second]) => first?.startsWith(':') && second !== undefined)
   .map(([, second]) => second)
 
+// Next.js matches a redirect's source without regard to case (/Group/x is
+// redirected as /group/x is), so every part is compared that way. That also
+// refuses a few URLs only a page route of another case would serve; a market's
+// id always works instead.
+const isRoutePart = (parts: string[], part: string) =>
+  parts.some((route) => route.toLowerCase() === part.toLowerCase())
+
 // A market's page is exactly https://<site>/<creator's username>/<slug>: no
 // other path, no query, no fragment, no trailing slash, and neither part one
 // of the site's own routes.
@@ -269,13 +276,13 @@ export const parseMarketUrl = (
     decodeURIComponent(part)
   )
   if (
-    SITE_ROUTES.includes(username) ||
-    REDIRECTED_FIRST_PARTS.includes(username)
+    isRoutePart(SITE_ROUTES, username) ||
+    isRoutePart(REDIRECTED_FIRST_PARTS, username)
   )
     return { invalid: `/${username}/... is a page of the site, not a market` }
-  if (USER_ROUTES.includes(slug))
+  if (isRoutePart(USER_ROUTES, slug))
     return { invalid: `/${username}/${slug} is the user's ${slug} page` }
-  if (REDIRECTED_USER_PARTS.includes(slug))
+  if (isRoutePart(REDIRECTED_USER_PARTS, slug))
     return { invalid: `/${username}/${slug} redirects to another page` }
   return { username, slug }
 }

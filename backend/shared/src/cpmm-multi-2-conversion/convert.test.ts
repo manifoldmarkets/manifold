@@ -1468,11 +1468,33 @@ describe('the list of markets to convert', () => {
         invalid: '/Alice/portfolio redirects to another page',
       },
     ])
-    // A first part a redirect takes, too.
+    // A first part a redirect takes, too, in any case: Next.js redirects
+    // /Group/x as it does /group/x.
     expect(
       (await resolveMarketKeys(client, ['https://manifold.markets/group/x']))[0]
         .invalid
     ).toBe('/group/... is a page of the site, not a market')
+    await seedMarket('grp', {
+      data: { slug: 'owner-check', creatorUsername: 'Group' },
+    })
+    const mixedCase = 'https://manifold.markets/Group/owner-check'
+    expect((await resolveMarketKeys(client, [mixedCase]))[0].invalid).toBe(
+      '/Group/... is a page of the site, not a market'
+    )
+    await expect(
+      runConversionWave(client, [mixedCase], {
+        apply: true,
+        operatorId: OPERATOR,
+      })
+    ).rejects.toThrow(/a page of the site/)
+    expect((await mechanismOf('grp')).mechanism).toBe('cpmm-multi-1')
+    expect(
+      (
+        await resolveMarketKeys(client, [
+          'https://manifold.markets/Alice/Portfolio',
+        ])
+      )[0].invalid
+    ).toBe('/Alice/Portfolio redirects to another page')
     await expect(
       runConversionWave(client, [url], { apply: true, operatorId: OPERATOR })
     ).rejects.toThrow(/redirects to another page/)
