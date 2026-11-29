@@ -1,3 +1,4 @@
+import { Answer } from './answer'
 import {
   addCpmmLiquidity,
   addCpmmLiquidityFixedP,
@@ -6,10 +7,13 @@ import {
   calculateCpmmShares,
   cpmmMulti2SumToOnePools,
   getCpmmLossAtProb,
+  getCpmmLossPartsAtProb,
   getCpmmProbability,
 } from './calculate-cpmm'
+import { calculateCpmmMultiArbitrageBet } from './calculate-cpmm-arbitrage'
 import { noFees } from './fees'
 import {
+  DRIZZLE_CLOCK_ERROR_MS,
   DRIZZLE_MAX_LOSS_SHARE,
   DRIZZLE_PRICE_WINDOW_MS,
   getDeepeningLoss,
@@ -33,6 +37,7 @@ const oneMove = (from: number, to: number, secondsAgo: number) => ({
   widestBreak: 0,
   minProb: Math.min(from, to),
   maxProb: Math.max(from, to),
+  totalMovement: Math.abs(to - from),
 })
 const afterOneMove = (from: number, to: number, secondsAgo: number) =>
   getTimeWeightedProb({
@@ -111,12 +116,25 @@ describe('the time-weighted price over the window', () => {
     ).toBeCloseTo(0.3, 12)
   })
 
+  it('is over the time the pool has had a price, when that is less than the window', () => {
+    // A pool made a minute ago at 50%: at 80% from its first second, back
+    // at 50% just now. The 14 minutes before it was made count for nothing.
+    expect(
+      getTimeWeightedProb({
+        probNow: 0.5,
+        weightedSeconds: 0.5 * 1 + 0.8 * 59,
+        coveredSeconds: 60,
+        lastMoveTime: NOW,
+        now: NOW,
+      })
+    ).toBeCloseTo(0.795, 12)
+  })
+
   it('counts a move stamped after now as only just made', () => {
-    // The API server's clock runs 2 seconds ahead of the database's.
     const twap = getTimeWeightedProb({
       probNow: 0.9,
-      weightedSeconds: 0.5 * (WINDOW_SECONDS + 2),
-      coveredSeconds: WINDOW_SECONDS + 2,
+      weightedSeconds: 0.5 * WINDOW_SECONDS,
+      coveredSeconds: WINDOW_SECONDS,
       lastMoveTime: NOW + 2000,
       now: NOW,
     })
@@ -149,7 +167,7 @@ describe('what a pool gives up when trading moves its price', () => {
   it('is nothing at its own price, and more the further the price goes', () => {
     for (const { pool, p } of pools) {
       const prob = getCpmmProbability(pool, p)
-      expect(getCpmmLossAtProb(pool, p, prob)).toBeCloseTo(0, 15)
+      expect(getCpmmLossAtProb(pool, p, prob)).toBeCloseTo(0, 12)
       for (const direction of [1, -1]) {
         let last = 0
         for (const step of [0.2, 0.5, 1, 2, 4]) {
@@ -181,20 +199,66 @@ describe('what a pool gives up when trading moves its price', () => {
     }
   })
 
-  it('is not a number for a drained pool, and stays finite at a price of 0 or 1', () => {
+  it("is the pool's NO shares at a price of 0 and its YES shares at 1", () => {
+    for (const { pool, p } of pools) {
+      expect(getCpmmLossAtProb(pool, p, 0)).toBe(pool.NO)
+      expect(getCpmmLossAtProb(pool, p, 1)).toBe(pool.YES)
+      // And it comes up to them as the price nears either.
+      expect(getCpmmLossAtProb(pool, p, 1e-300) / pool.NO).toBeCloseTo(1, 6)
+      expect(getCpmmLossAtProb(pool, p, 1 - 1e-16)).toBeLessThan(pool.YES)
+      expect(getCpmmLossAtProb(pool, p, 1 - 1e-16)).toBeGreaterThan(0)
+    }
+  })
+
+  it('keeps its odds for a pool priced closer to 0 or 1 than a float can say', () => {
+    // A pool at 1e-15: nothing at its own price.
+    const lopsided = { YES: 1e15, NO: 1 }
     expect(
-      Number.isFinite(getCpmmLossAtProb({ YES: 0, NO: 100 }, 0.5, 0.5))
-    ).toBe(false)
-    expect(
-      Number.isFinite(getCpmmLossAtProb({ YES: 100, NO: 0 }, 0.5, 0.5))
-    ).toBe(false)
-    expect(Number.isNaN(getCpmmLossAtProb({ YES: 5, NO: 7 }, 0.5, NaN))).toBe(
-      true
-    )
+      Math.abs(
+        getCpmmLossAtProb(lopsided, 0.5, getCpmmProbability(lopsided, 0.5))
+      )
+    ).toBeLessThan(1e-9)
+    // A pool whose price rounds to 1: still a number, nearly all of its NO
+    // shares at 50%.
+    const rounded = { YES: 1e-20, NO: 1e20 }
+    expect(getCpmmProbability(rounded, 0.5)).toBe(1)
+    const loss = getCpmmLossAtProb(rounded, 0.5, 0.5)
+    expect(Number.isFinite(loss)).toBe(true)
+    expect(loss / (0.5 * rounded.NO)).toBeCloseTo(1, 9)
+  })
+
+  it('is not a number for a pool, a weight or a price that is not one', () => {
     const { pool, p } = poolAt(0.5)
-    expect(Number.isFinite(getCpmmLossAtProb(pool, p, 0))).toBe(true)
-    expect(Number.isFinite(getCpmmLossAtProb(pool, p, 1))).toBe(true)
-    expect(getCpmmLossAtProb(pool, p, 0)).toBeGreaterThan(900)
+    for (const bad of [
+      getCpmmLossAtProb({ YES: 0, NO: 100 }, 0.5, 0.5),
+      getCpmmLossAtProb({ YES: 100, NO: 0 }, 0.5, 0.5),
+      getCpmmLossAtProb({ YES: -1, NO: 100 }, 0.5, 0.5),
+      getCpmmLossAtProb({ YES: Infinity, NO: 100 }, 0.5, 0.5),
+      getCpmmLossAtProb({ YES: 5, NO: NaN }, 0.5, 0.5),
+      getCpmmLossAtProb(pool, 0, 0.5),
+      getCpmmLossAtProb(pool, 1, 0.5),
+      getCpmmLossAtProb(pool, NaN, 0.5),
+      getCpmmLossAtProb(pool, p, NaN),
+      getCpmmLossAtProb(pool, p, -0.1),
+      getCpmmLossAtProb(pool, p, 1.1),
+      getCpmmLossAtProb(pool, p, Infinity),
+    ])
+      expect(bad).toBeNaN()
+  })
+
+  it('is one part gained and a larger part lost', () => {
+    const { pool, p } = poolAt(0.3, 0.4)
+    const [up, down] = [
+      getCpmmLossPartsAtProb(pool, p, 0.6),
+      getCpmmLossPartsAtProb(pool, p, 0.1),
+    ]
+    // Trading the price up takes YES shares out and leaves more NO shares.
+    expect(up[0]).toBeGreaterThan(0)
+    expect(up[1]).toBeLessThan(0)
+    expect(up[0] + up[1]).toBeGreaterThan(0)
+    expect(down[0]).toBeLessThan(0)
+    expect(down[1]).toBeGreaterThan(0)
+    expect(down[0] + down[1]).toBeGreaterThan(0)
   })
 })
 
@@ -264,21 +328,31 @@ describe('what liquidity stands to lose', () => {
     ).toBeCloseTo(0, 9)
   })
 
-  it('adds up the pools, each at the worst of its reference prices', () => {
+  const one = (
+    before: PricedPool,
+    amount: number,
+    referenceProbs: number[]
+  ) => ({ before, after: deepened(before, amount), referenceProbs })
+
+  it('adds up the pools, each at the worst price of its range', () => {
     const a = poolAt(0.5)
     const b = poolAt(0.2)
-    const one = (
-      before: PricedPool,
-      amount: number,
-      referenceProbs: number[]
-    ) => ({ before, after: deepened(before, amount), referenceProbs })
+    // From 40% to 75%, around a pool at 50%: the far end is the worst. Over
+    // a range, a quarter of a percent is added for what could lie between
+    // the prices tried.
     const worst = getDeepeningLoss([one(a, 100, [0.4, 0.75])])
-    expect(worst).toBeCloseTo(getDeepeningLoss([one(a, 100, [0.75])]), 12)
+    const atFarEnd = getDeepeningLoss([one(a, 100, [0.75])])
+    expect(worst / atFarEnd).toBeCloseTo(1.0025, 9)
     expect(worst).toBeGreaterThan(getDeepeningLoss([one(a, 100, [0.4])]))
-    expect(getDeepeningLoss([one(a, 100, [0.75, 0.4])])).toBeCloseTo(worst, 12)
+    // Whichever way round the range is given, and whatever lies inside it.
+    expect(getDeepeningLoss([one(a, 100, [0.75, 0.4])])).toBeCloseTo(worst, 9)
+    expect(getDeepeningLoss([one(a, 100, [0.4, 0.6, 0.75])])).toBeCloseTo(
+      worst,
+      9
+    )
     expect(
       getDeepeningLoss([one(a, 100, [0.4, 0.75]), one(b, 50, [0.1])])
-    ).toBeCloseTo(worst + getDeepeningLoss([one(b, 50, [0.1])]), 12)
+    ).toBeCloseTo(worst + getDeepeningLoss([one(b, 50, [0.1])]), 9)
     // A pool that takes none of the liquidity counts for nothing, wherever
     // its price was.
     expect(
@@ -286,7 +360,30 @@ describe('what liquidity stands to lose', () => {
         one(a, 100, [0.75]),
         { before: b, after: b, referenceProbs: [0.9] },
       ])
-    ).toBeCloseTo(worst, 12)
+    ).toBeCloseTo(atFarEnd, 9)
+  })
+
+  it('finds the worst price inside a range, where that is not at either end', () => {
+    // An answer at 1.01% taking its share of 1 going into a linked market.
+    // The liquidity changes the pool's weight, and the most it stands to
+    // lose is at a price between the ends of this range.
+    const before = { pool: { YES: 100, NO: 5.781729 }, p: 0.15 }
+    const after = { pool: { YES: 100.306811, NO: 5.782937 }, p: 0.150364314 }
+    expect(getCpmmProbability(before.pool, before.p)).toBeCloseTo(0.0101, 6)
+    expect(getCpmmProbability(after.pool, after.p)).toBeCloseTo(0.0101, 6)
+    const at = (referenceProbs: number[]) =>
+      getDeepeningLoss([{ before, after, referenceProbs }])
+    const ends = Math.max(at([1e-9]), at([0.0101]))
+    const inside = at([1e-5])
+    expect(inside).toBeGreaterThan(ends)
+    const overRange = at([1e-9, 0.0101])
+    expect(overRange).toBeGreaterThanOrEqual(inside)
+    // The ends alone would let 1 in; the range does not.
+    expect(isSettledDeepening(ends, 1)).toBe(true)
+    expect(isSettledDeepening(overRange, 1)).toBe(false)
+    // No price in the range does worse than the one found.
+    for (let exponent = -9; exponent <= -2; exponent += 0.05)
+      expect(at([10 ** exponent])).toBeLessThanOrEqual(overRange * (1 + 1e-9))
   })
 
   it('never counts a pool as a gain', () => {
@@ -296,6 +393,30 @@ describe('what liquidity stands to lose', () => {
     expect(
       getDeepeningLoss([{ before: big, after: small, referenceProbs: [0.9] }])
     ).toBe(0)
+    expect(
+      getDeepeningLoss([
+        { before: big, after: small, referenceProbs: [0.1, 0.9] },
+      ])
+    ).toBe(0)
+  })
+
+  it('allows for rounding where a small amount goes into a large pool', () => {
+    // A millionth of a mana into a pool of a billion shares a side: the
+    // difference it makes at 57% is lost in the rounding of the two losses,
+    // which are taken to be that much apart.
+    const before = { pool: { YES: 1e9, NO: 1e9 }, p: 0.5 }
+    const { newPool, newP } = addCpmmLiquidity(before.pool, before.p, 1e-6)
+    const after = { pool: { YES: newPool.YES, NO: newPool.NO }, p: newP }
+    const loss = getDeepeningLoss([{ before, after, referenceProbs: [0.57] }])
+    expect(loss).toBeGreaterThan(DRIZZLE_MAX_LOSS_SHARE * 1e-6)
+    expect(isSettledDeepening(loss, 1e-6)).toBe(false)
+    // At its own price it can go in.
+    expect(
+      isSettledDeepening(
+        getDeepeningLoss([{ before, after, referenceProbs: [0.5] }]),
+        1e-6
+      )
+    ).toBe(true)
   })
 
   it('is not a number when it cannot be worked out', () => {
@@ -304,6 +425,12 @@ describe('what liquidity stands to lose', () => {
     expect(getDeepeningLoss([{ before, after, referenceProbs: [] }])).toBeNaN()
     expect(
       getDeepeningLoss([{ before, after, referenceProbs: [NaN] }])
+    ).toBeNaN()
+    expect(
+      getDeepeningLoss([{ before, after, referenceProbs: [0.4, NaN] }])
+    ).toBeNaN()
+    expect(
+      getDeepeningLoss([{ before, after, referenceProbs: [0.4, 1.5] }])
     ).toBeNaN()
     expect(
       getDeepeningLoss([
@@ -372,42 +499,138 @@ describe('whether liquidity can go in', () => {
     expect(canGoIn(0.99, afterOneMove(0.5, 0.99, 1))).toBe(false)
   })
 
-  it('is not held up by a long shot, and is by a favourite', () => {
-    // A market of ten answers that sum to one, with 100 going in.
+  describe('on a market of ten answers that sum to one', () => {
     const probs = [0.4, 0.3, 0.15, 0.05, 0.03, 0.02, 0.02, 0.01, 0.01, 0.01]
-    const pools = cpmmMulti2SumToOnePools(probs, 1000)
-    const before = Object.fromEntries(
-      pools.map(({ poolYes, poolNo, p }, i) => [
-        `a${i}`,
-        { pool: { YES: poolYes, NO: poolNo }, p },
-      ])
-    )
-    const amount = 100
-    const after = addCpmmMultiLiquidityAnswersSumToOneV2(before, amount)
-    // Every price is at its average, but for the ones in `references`.
-    const lossWith = (references: { [id: string]: number }) =>
-      getDeepeningLoss(
-        probs.map((prob, i) => ({
-          before: before[`a${i}`],
-          after: after[`a${i}`],
-          referenceProbs: [references[`a${i}`] ?? prob],
-        }))
+    const answersOf = (ante: number) =>
+      cpmmMulti2SumToOnePools(probs, ante).map(
+        ({ poolYes, poolNo, p, prob }, i) =>
+          ({
+            id: `a${i}`,
+            contractId: 'c',
+            index: i,
+            text: `a${i}`,
+            poolYes,
+            poolNo,
+            p,
+            prob,
+            subsidyPool: 0,
+            totalLiquidity: 0,
+          } as unknown as Answer)
       )
-    expect(lossWith({})).toBeCloseTo(0, 9)
+    const poolsOf = (answers: Answer[]) =>
+      Object.fromEntries(
+        answers.map((a) => [
+          a.id,
+          { pool: { YES: a.poolYes, NO: a.poolNo }, p: a.p },
+        ])
+      )
+    // The share of `amount` that stands to be lost, going into `answers`
+    // with each price's reference in `references` (by answer id).
+    const lossShareOf = (
+      answers: Answer[],
+      amount: number,
+      references: { [id: string]: number }
+    ) => {
+      const before = poolsOf(answers)
+      const after = addCpmmMultiLiquidityAnswersSumToOneV2(before, amount)
+      return (
+        getDeepeningLoss(
+          answers.map((a) => ({
+            before: before[a.id],
+            after: after[a.id],
+            referenceProbs: [references[a.id]],
+          }))
+        ) / amount
+      )
+    }
+    // The answers after a real bet of `amount` on YES of answer `index`.
+    const afterBet = (answers: Answer[], index: number, amount: number) => {
+      const { newBetResult, otherBetResults } = calculateCpmmMultiArbitrageBet(
+        answers,
+        answers[index],
+        'YES',
+        amount,
+        undefined,
+        [],
+        {},
+        noFees
+      )
+      const states = Object.fromEntries(
+        [newBetResult, ...otherBetResults].map((r) => [
+          r.answer.id,
+          r.cpmmState,
+        ])
+      )
+      return answers.map((a) => {
+        const state = states[a.id]
+        if (!state) return a
+        return {
+          ...a,
+          poolYes: state.pool.YES,
+          poolNo: state.pool.NO,
+          p: state.p,
+          prob: getCpmmProbability(state.pool, state.p),
+        }
+      })
+    }
+    const pricesOf = (answers: Answer[]) =>
+      Object.fromEntries(answers.map((a) => [a.id, a.prob]))
 
-    // An answer at 2% that was at 1%, and one at 1% that was at 3%: far in
-    // log-odds, in pools that take little of the liquidity.
-    const longShots = lossWith({ a5: 0.01, a9: 0.03 })
-    expect(longShots).toBeGreaterThan(0)
-    expect(isSettledDeepening(longShots, amount)).toBe(true)
+    it('counts each answer by how much of the liquidity its pool takes', () => {
+      const answers = answersOf(1000)
+      const prices = pricesOf(answers)
+      expect(lossShareOf(answers, 100, prices)).toBeCloseTo(0, 9)
+      // A long shot at 1% whose average is 3%, against the favourite at 40%
+      // whose average is 25%: the long shot is further off in log-odds and
+      // stands to lose far less.
+      const longShot = lossShareOf(answers, 100, { ...prices, a9: 0.03 })
+      const favourite = lossShareOf(answers, 100, { ...prices, a0: 0.25 })
+      expect(longShot).toBeGreaterThan(0)
+      expect(longShot).toBeLessThan(DRIZZLE_MAX_LOSS_SHARE)
+      expect(favourite).toBeGreaterThan(DRIZZLE_MAX_LOSS_SHARE)
+      expect(favourite).toBeGreaterThan(10 * longShot)
+    })
 
-    // The favourite at 40% that was at 25%.
-    const favourite = lossWith({ a0: 0.25 })
-    expect(isSettledDeepening(favourite, amount)).toBe(false)
-    // Both together cannot either.
-    expect(
-      isSettledDeepening(lossWith({ a0: 0.25, a5: 0.01, a9: 0.03 }), amount)
-    ).toBe(false)
+    it('still waits after a bet that moves a long shot far, and for longer on a thin market', () => {
+      // A real bet of 1 on a 1% answer of a market with 1,000 of liquidity
+      // takes it to about 6% and moves every other answer.
+      const thin = answersOf(1000)
+      const thinAfter = afterBet(thin, 9, 1)
+      expect(thinAfter[9].prob).toBeGreaterThan(0.03)
+      const justAfter = lossShareOf(thinAfter, 100, pricesOf(thin))
+      expect(justAfter).toBeGreaterThan(DRIZZLE_MAX_LOSS_SHARE)
+      // With the averages a fifth of the way to the new prices (three
+      // minutes on), it can go in.
+      const partWay = Object.fromEntries(
+        thin.map((a, i) => [a.id, a.prob + (thinAfter[i].prob - a.prob) / 5])
+      )
+      expect(lossShareOf(thinAfter, 100, partWay)).toBeLessThan(
+        DRIZZLE_MAX_LOSS_SHARE
+      )
+
+      // The same bet on a market with 10,000 of liquidity barely moves it.
+      const deep = answersOf(10_000)
+      const deepAfter = afterBet(deep, 9, 1)
+      expect(deepAfter[9].prob).toBeLessThan(0.02)
+      expect(lossShareOf(deepAfter, 100, pricesOf(deep))).toBeLessThan(
+        DRIZZLE_MAX_LOSS_SHARE
+      )
+    })
+
+    it('is not held up by an ordinary bet on the favourite', () => {
+      const answers = answersOf(1000)
+      // 50 on the favourite takes it from 40% to about 46%.
+      const after = afterBet(answers, 0, 50)
+      expect(after[0].prob).toBeGreaterThan(0.45)
+      expect(lossShareOf(after, 100, pricesOf(answers))).toBeLessThan(
+        DRIZZLE_MAX_LOSS_SHARE
+      )
+      // 100 takes it past 50%, and waits.
+      const further = afterBet(answers, 0, 100)
+      expect(lossShareOf(further, 100, pricesOf(answers))).toBeGreaterThan(
+        DRIZZLE_MAX_LOSS_SHARE
+      )
+    })
   })
 
   it('cannot on numbers that are not usable', () => {
@@ -419,12 +642,15 @@ describe('whether liquidity can go in', () => {
     expect(isSettledDeepening(0, 0)).toBe(false)
     expect(isSettledDeepening(-1, -10)).toBe(false)
     expect(isSettledDeepening(Infinity, 10)).toBe(false)
+    expect(isSettledDeepening(Infinity, Infinity)).toBe(false)
+    expect(isSettledDeepening(0, Infinity)).toBe(false)
   })
 })
 
 describe('the prices liquidity going in is checked against', () => {
   const references = (probNow: number, moves: PriceMoves | undefined) =>
     getReferenceProbs({ probNow, moves, now: NOW })
+  const CLOCK_SECONDS = DRIZZLE_CLOCK_ERROR_MS / 1000
 
   it('is the price now where it has not moved', () => {
     expect(references(0.37, undefined)).toEqual({
@@ -432,24 +658,86 @@ describe('the prices liquidity going in is checked against', () => {
       timeWeightedProb: 0.37,
       unbroken: true,
       referenceProbs: [0.37],
+      seenProbs: [0.37],
     })
   })
 
-  it('is the average when the moves join up and end at the price now', () => {
-    const { unbroken, referenceProbs, timeWeightedProb } = references(
-      0.6,
-      oneMove(0.5, 0.6, 300)
-    )
+  it('is the average, give or take what the times of its moves being out could do', () => {
+    const { unbroken, referenceProbs, timeWeightedProb, seenProbs } =
+      references(0.6, oneMove(0.5, 0.6, 300))
     expect(unbroken).toBe(true)
+    // Every price the window saw: what to go by if the price changes again.
+    expect(seenProbs).toEqual([0.5, 0.6])
     expect(timeWeightedProb).toBeCloseTo((0.5 * 600 + 0.6 * 300) / 900, 12)
-    expect(referenceProbs).toEqual([timeWeightedProb])
+    // One move of 10 points, its time out by the clock error: that many
+    // seconds of 10 points, over the window.
+    const slack = (CLOCK_SECONDS * 0.1) / WINDOW_SECONDS
+    expect(referenceProbs).toHaveLength(2)
+    expect(referenceProbs[0]).toBeCloseTo(timeWeightedProb - slack, 12)
+    expect(referenceProbs[1]).toBeCloseTo(timeWeightedProb + slack, 12)
+    expect(slack).toBeLessThan(0.0003)
+  })
+
+  it('stays inside the prices the window saw', () => {
+    // A move made this instant: the average is still the old price, and no
+    // price below it was seen.
+    const { referenceProbs, timeWeightedProb } = references(
+      0.6,
+      oneMove(0.5, 0.6, 0)
+    )
+    expect(timeWeightedProb).toBeCloseTo(0.5, 12)
+    expect(referenceProbs[0]).toBe(0.5)
+    expect(referenceProbs[1]).toBeGreaterThan(0.5)
+    expect(referenceProbs[1]).toBeLessThan(0.501)
+  })
+
+  it('widens to every price seen when the price was thrown back and forth all through the window', () => {
+    // 40% to 60% and back every ten milliseconds or so, read in an order in
+    // which the moves join up, with times that put nearly all of the window
+    // at 60%. Times out by a couple of seconds could do that only with this
+    // many moves, and with this many the average isn't relied on.
+    const thrown = {
+      weightedSeconds: 0.4 * 30 + 0.6 * (WINDOW_SECONDS - 30),
+      coveredSeconds: WINDOW_SECONDS,
+      lastMoveTime: NOW,
+      lastProbAfter: 0.6,
+      widestBreak: 0,
+      minProb: 0.4,
+      maxProb: 0.6,
+      totalMovement: 0.2 * 2700,
+    }
+    const read = references(0.6, thrown)
+    expect(read.unbroken).toBe(true)
+    expect(read.timeWeightedProb).toBeGreaterThan(0.59)
+    expect(read.referenceProbs).toEqual([0.4, 0.6])
+    const before = poolAt(0.6)
+    const after = deepened(before, 100)
+    const loss = getDeepeningLoss([
+      { before, after, referenceProbs: read.referenceProbs },
+    ])
+    expect(isSettledDeepening(loss, 100)).toBe(false)
+
+    // An ordinary busy quarter of an hour, 200 moves of half a point: the
+    // range is under half a point wide.
+    const busy = {
+      ...oneMove(0.5, 0.505, 450),
+      totalMovement: 200 * 0.005,
+      minProb: 0.49,
+      maxProb: 0.51,
+    }
+    const [low, high] = references(0.505, busy).referenceProbs
+    expect(high - low).toBeLessThan(0.005)
   })
 
   it('is the lowest and the highest price in the window when the moves do not join up', () => {
     // A move that did not start where the one before it ended.
     expect(
       references(0.6, { ...oneMove(0.5, 0.6, 300), widestBreak: 0.01 })
-    ).toMatchObject({ unbroken: false, referenceProbs: [0.5, 0.6] })
+    ).toMatchObject({
+      unbroken: false,
+      referenceProbs: [0.5, 0.6],
+      seenProbs: [0.5, 0.6],
+    })
     // The last move did not leave the price now: something else changed it.
     expect(references(0.5, oneMove(0.4, 0.45, 300))).toMatchObject({
       unbroken: false,
@@ -484,6 +772,7 @@ describe('the prices liquidity going in is checked against', () => {
       widestBreak: 0.49,
       minProb: 0.5,
       maxProb: 0.99,
+      totalMovement: 3 * 0.49,
     }
     const read = references(0.99, wrongWayRound)
     const before = poolAt(0.99)

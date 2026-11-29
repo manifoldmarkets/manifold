@@ -13,13 +13,15 @@ import { SupabaseDirectClient } from 'shared/supabase/init'
 
 // A price as the drizzle's check found it: what it was, its time-weighted
 // average over the window, whether its moves in the window read as one path
-// that ends at it, and the prices that liquidity going into its pool is
-// checked against (common/src/liquidity-drizzle.ts).
+// that ends at it, the range of prices that liquidity going into its pool is
+// checked against, and the widest that range could be: every price the
+// window saw (common/src/liquidity-drizzle.ts).
 export type DrizzlePriceCheck = {
   probNow: number
   timeWeightedProb: number
   unbroken: boolean
   referenceProbs: number[]
+  seenProbs: number[]
 }
 
 export type DrizzlePriceSnapshot = {
@@ -35,6 +37,7 @@ export type DrizzlePriceSnapshot = {
 
 type SnapshotRow = {
   now_ms: number
+  created_ms: number | null
   mechanism: string
   pool: { YES: number; NO: number } | null
   p: number | null
@@ -49,6 +52,8 @@ type SnapshotRow = {
   }[]
   moves: {
     answerId: string | null
+    firstMoveMs: number
+    firstProbBefore: number
     weightedSeconds: number
     coveredSeconds: number
     lastMoveMs: number
@@ -56,11 +61,13 @@ type SnapshotRow = {
     widestBreak: number
     minProb: number
     maxProb: number
+    totalMovement: number
   }[]
 }
 
 // Every price of a market the drizzle could deepen, with its time-weighted
-// average over the last DRIZZLE_PRICE_WINDOW_MS.
+// average over the last DRIZZLE_PRICE_WINDOW_MS, or since its pool was made
+// if that is later: a pool had no price before it was made.
 //
 // One statement, so the pools and the bets are read as of the same moment,
 // on the database's clock. The price history is the bets that moved a price
@@ -70,14 +77,16 @@ type SnapshotRow = {
 // (redemption pairs, resting orders) carry an old price and are left out.
 // Bets are taken in the order of their times, and the query also reports
 // whether they join up in that order (PriceMoves): two made in the same
-// millisecond can come out either way round.
+// millisecond can come out either way round. A bet stamped ahead of the
+// database's clock counts as made now.
 //
-// Read it outside the drizzle's own transaction: a serializable transaction
-// that reads a busy market's bets can be made to fail by any bet anywhere
-// (see create-answer-cpmm.ts), and the drizzle has no use for it. The
-// transaction checks the pools it reads itself against the prices found here
-// (getDrizzleLossWaitReason), so a bet that lands in between is checked
-// like any other move.
+// On a serializable transaction, read it on a connection outside the
+// transaction: one that reads a busy market's bets can be made to fail by
+// any bet anywhere (see create-answer-cpmm.ts). Read it at the start of each
+// attempt, before the transaction's own reads, so that what the transaction
+// reads is no older than this, and check the pools the transaction reads
+// against the prices found here (getDrizzleLossWaitReason): a bet that lands
+// in between is then checked like any other move.
 export const getDrizzlePriceSnapshot = async (
   pg: SupabaseDirectClient,
   contractId: string
@@ -88,8 +97,8 @@ export const getDrizzlePriceSnapshot = async (
         now() - $2 * interval '1 millisecond' as window_start
     ),
     moves as (
-      select b.answer_id, b.created_time, b.prob_before, b.prob_after,
-        b.bet_id
+      select b.answer_id, b.created_time, b.bet_id, b.prob_before,
+        b.prob_after, least(b.created_time, clock.now_ts) as at
       from contract_bets b, clock
       where b.contract_id = $1
         and b.created_time > clock.window_start
@@ -98,12 +107,10 @@ export const getDrizzlePriceSnapshot = async (
         and b.prob_before <> b.prob_after
     ),
     segments as (
-      select m.answer_id, m.created_time, m.prob_before, m.prob_after,
-        extract(epoch from m.created_time - coalesce(
-          lag(m.created_time) over in_order,
-          (select window_start from clock)
-        )) as seconds,
+      select m.answer_id, m.at, m.prob_before, m.prob_after,
+        extract(epoch from m.at - lag(m.at) over in_order) as seconds,
         abs(m.prob_before - lag(m.prob_after) over in_order) as path_break,
+        lag(m.bet_id) over in_order is null as is_first,
         lead(m.bet_id) over in_order is null as is_last
       from moves m
       window in_order as (
@@ -112,18 +119,22 @@ export const getDrizzlePriceSnapshot = async (
     ),
     by_answer as (
       select answer_id,
-        sum(prob_before * seconds) as weighted_seconds,
-        sum(seconds) as covered_seconds,
-        max(created_time) as last_move,
+        min(at) as first_move,
+        max(prob_before) filter (where is_first) as first_prob_before,
+        coalesce(sum(prob_before * seconds), 0) as weighted_seconds,
+        coalesce(sum(seconds), 0) as covered_seconds,
+        max(at) as last_move,
         max(prob_after) filter (where is_last) as last_prob_after,
         coalesce(max(path_break), 0) as widest_break,
         least(min(prob_before), min(prob_after)) as min_prob,
-        greatest(max(prob_before), max(prob_after)) as max_prob
+        greatest(max(prob_before), max(prob_after)) as max_prob,
+        sum(abs(prob_after - prob_before)) as total_movement
       from segments
       group by answer_id
     )
     select
       (extract(epoch from clock.now_ts) * 1000)::float8 as now_ms,
+      (extract(epoch from c.created_time) * 1000)::float8 as created_ms,
       c.mechanism,
       c.data->'pool' as pool,
       (c.data->>'p')::float8 as p,
@@ -143,13 +154,16 @@ export const getDrizzlePriceSnapshot = async (
       (
         select coalesce(jsonb_agg(jsonb_build_object(
           'answerId', s.answer_id,
+          'firstMoveMs', (extract(epoch from s.first_move) * 1000)::float8,
+          'firstProbBefore', s.first_prob_before::float8,
           'weightedSeconds', s.weighted_seconds::float8,
           'coveredSeconds', s.covered_seconds::float8,
           'lastMoveMs', (extract(epoch from s.last_move) * 1000)::float8,
           'lastProbAfter', s.last_prob_after::float8,
           'widestBreak', s.widest_break::float8,
           'minProb', s.min_prob::float8,
-          'maxProb', s.max_prob::float8
+          'maxProb', s.max_prob::float8,
+          'totalMovement', s.total_movement::float8
         )), '[]'::jsonb)
         from by_answer s
       ) as moves
@@ -160,21 +174,39 @@ export const getDrizzlePriceSnapshot = async (
   if (!row) return undefined
 
   const now = Number(row.now_ms)
+  const windowStart = now - DRIZZLE_PRICE_WINDOW_MS
+  // `created`: when the price's pool was made.
   const check = (
     probNow: number,
-    answerId: string | null
+    answerId: string | null,
+    created: number | null
   ): DrizzlePriceCheck => {
     const moved = row.moves.find((m) => m.answerId === answerId)
+    if (!moved) return getReferenceProbs({ probNow, moves: undefined, now })
+    // The seconds before the first move are counted at the price it found,
+    // from when the window opened: at the pool's making, if that is inside
+    // it. (The query's sums start at the first move.)
+    const opened = Math.max(
+      windowStart,
+      created !== null && Number.isFinite(created) ? created : windowStart
+    )
+    const firstSeconds = Math.max(
+      0,
+      (Number(moved.firstMoveMs) - opened) / 1000
+    )
     return getReferenceProbs({
       probNow,
-      moves: moved && {
-        weightedSeconds: Number(moved.weightedSeconds),
-        coveredSeconds: Number(moved.coveredSeconds),
+      moves: {
+        weightedSeconds:
+          Number(moved.firstProbBefore) * firstSeconds +
+          Number(moved.weightedSeconds),
+        coveredSeconds: firstSeconds + Number(moved.coveredSeconds),
         lastMoveTime: Number(moved.lastMoveMs),
         lastProbAfter: Number(moved.lastProbAfter),
         widestBreak: Number(moved.widestBreak),
         minProb: Number(moved.minProb),
         maxProb: Number(moved.maxProb),
+        totalMovement: Number(moved.totalMovement),
       },
       now,
     })
@@ -187,7 +219,8 @@ export const getDrizzlePriceSnapshot = async (
   if (row.mechanism === 'cpmm-1' && row.pool) {
     snapshot.market = check(
       getCpmmProbability(row.pool, Number(row.p ?? 0.5)),
-      null
+      null,
+      row.created_ms === null ? null : Number(row.created_ms)
     )
   }
   for (const a of row.answers) {
@@ -195,7 +228,8 @@ export const getDrizzlePriceSnapshot = async (
     const pool = { YES: Number(a.poolYes), NO: Number(a.poolNo) }
     snapshot.answers[a.id] = check(
       getCpmmProbability(pool, Number(a.p ?? 0.5)),
-      a.id
+      a.id,
+      Number(a.createdTime)
     )
   }
   if (row.sums_to_one && row.answers.length > 0) {
@@ -204,8 +238,7 @@ export const getDrizzlePriceSnapshot = async (
     const opened = Math.min(...row.answers.map((a) => Number(a.createdTime)))
     snapshot.answerAddedInWindow = row.answers.some(
       (a) =>
-        Number(a.createdTime) > opened &&
-        Number(a.createdTime) > now - DRIZZLE_PRICE_WINDOW_MS
+        Number(a.createdTime) > opened && Number(a.createdTime) > windowStart
     )
   }
   return snapshot
@@ -252,10 +285,16 @@ export type DrizzledPool = {
   after: PricedPool
 }
 
+// A pool whose price isn't the one the check read has had it changed since,
+// by a bet that landed between the check and the drizzle's own read.
+const SAME_PRICE = 1e-9
+
 // Why `amount` of liquidity shouldn't go into `pools` on this run, if it
 // shouldn't: undefined means that prices going back to where the check found
 // them over the window would cost it no more than the share allowed
-// (common/src/liquidity-drizzle.ts).
+// (common/src/liquidity-drizzle.ts). A pool whose price has changed since
+// the check is held to every price the window saw: the check's average
+// knows nothing of what changed it.
 export const getDrizzleLossWaitReason = (
   snapshot: DrizzlePriceSnapshot | undefined,
   pools: DrizzledPool[],
@@ -268,7 +307,15 @@ export const getDrizzleLossWaitReason = (
     const check =
       answerId === undefined ? snapshot.market : snapshot.answers[answerId]
     if (!check) return 'a price the check has not seen'
-    deepenings.push({ before, after, referenceProbs: check.referenceProbs })
+    const probNow = getCpmmProbability(before.pool, before.p)
+    const unchanged = Math.abs(probNow - check.probNow) <= SAME_PRICE
+    deepenings.push({
+      before,
+      after,
+      referenceProbs: unchanged
+        ? check.referenceProbs
+        : [...check.referenceProbs, ...check.seenProbs],
+    })
   }
   const loss = getDeepeningLoss(deepenings)
   if (isSettledDeepening(loss, amount)) return undefined
