@@ -3,7 +3,13 @@ import type { MultiContract, Sports } from 'common/contract'
 /** Native answer IDs for the two verified provider entrants, at funding or on reread. */
 export function majorAnswerIds(
   contract: MultiContract & Partial<Sports>,
-  teams: Partial<Sports> = contract
+  teams: Pick<
+    Sports,
+    | 'sportsHomeTeam'
+    | 'sportsAwayTeam'
+    | 'sportsHomeTeamId'
+    | 'sportsAwayTeamId'
+  > = contract
 ) {
   const entrants = contract.sportsEntrantIds
   if (
