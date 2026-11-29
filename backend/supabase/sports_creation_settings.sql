@@ -50,14 +50,54 @@ select
 update on public.sports_creation_settings to service_role;
 
 -- Missing league rows start off. Pre-existing budgets, opening dates and topics survive.
-insert into public.sports_creation_settings (scope, base_ante, starts_on, group_slugs, updated_by)
-select scope, 100, date '1970-01-01', array['sports'], 'system'
-from unnest(array[
-  'nba','nhl','wnba','mlb','nfl','epl','laliga','seriea','bundesliga','ligue1',
-  'ncaab','ncaaw','ncaaf','mma','atp','pga','cs','valorant','lol','dota'
-]) as league(scope)
+insert into
+  public.sports_creation_settings (
+    scope,
+    base_ante,
+    starts_on,
+    group_slugs,
+    updated_by
+  )
+select
+  scope,
+  100,
+  date '1970-01-01',
+  array['sports'],
+  'system'
+from
+  unnest(
+    array[
+      'nba',
+      'nhl',
+      'wnba',
+      'mlb',
+      'nfl',
+      'epl',
+      'laliga',
+      'seriea',
+      'bundesliga',
+      'ligue1',
+      'ncaab',
+      'ncaaw',
+      'ncaaf',
+      'mma',
+      'atp',
+      'pga',
+      'cs',
+      'valorant',
+      'lol',
+      'dota'
+    ]
+  ) as league (scope)
 on conflict (scope) do nothing;
 
-insert into public.sports_creation_settings (scope, updated_by)
-select scope, 'system' from unnest(array['wave:1','wave:2','wave:3','wave:4','global']) as budget(scope)
+insert into
+  public.sports_creation_settings (scope, updated_by)
+select
+  scope,
+  'system'
+from
+  unnest(
+    array['wave:1', 'wave:2', 'wave:3', 'wave:4', 'global']
+  ) as budget (scope)
 on conflict (scope) do nothing;
