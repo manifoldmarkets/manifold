@@ -46,12 +46,21 @@ test('legacy YAML reads the intended container and accepts a single renamed cont
   assert.throws(() => readSportsSwitch(template(item), 'scheduler'))
 })
 
-test('the modern startup script uses container-env even with stale legacy metadata', () => {
+test('overlapping metadata follows the active launcher during migration', () => {
   const old = declaration([
-    { name: 'api', env: [{ name: flag, value: 'true' }] },
+    { name: 'api', env: [{ name: flag, value: 'false' }] },
   ])
+  const newer = modern(flag + '=true')
+  const startup = {
+    key: 'startup-script',
+    value: 'ENV_LINES=$(md container-env)',
+  }
+  assert.equal(readSportsSwitch(template(old, newer), 'api'), 'false')
+  assert.equal(readSportsSwitch(template(old, newer, startup), 'api'), 'true')
+  const remote = { key: 'startup-script-url', value: 'gs://example/startup.sh' }
+  assert.throws(() => readSportsSwitch(template(old, newer, remote), 'api'))
   assert.equal(
-    readSportsSwitch(template(old, modern('OTHER=true')), 'api'),
+    readSportsSwitch(template(old, modern(flag + '=false'), remote), 'api'),
     'false'
   )
 })
