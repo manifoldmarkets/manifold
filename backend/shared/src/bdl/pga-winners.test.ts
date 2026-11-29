@@ -131,6 +131,58 @@ it('follows the recorded tournament champion, a corrected winner outside named a
   )
 })
 
+it('ignores a withdrawn golfer while requiring a current price for every golfer in the verified field', async () => {
+  const withdrawn = {
+    ...prices[0],
+    player: { id: 899, display_name: 'Withdrawn golfer' },
+    updated_at: '2026-11-16T15:58:00Z',
+  }
+  const offers = await readPgaOffers(source().client, now)
+  expect(offers).toHaveLength(1)
+  expect(
+    await readPgaOffers(source({ futures: [...prices, withdrawn] }).client, now)
+  ).toEqual(offers)
+  expect(
+    await readPgaOffers(
+      source({ futures: [...prices.slice(1), withdrawn] }).client,
+      now
+    )
+  ).toEqual([])
+})
+
+it('changes the scheduled start only when round-one tee times cover the entire current field', async () => {
+  const market = {
+    eventId: 'bdl:pga:6904',
+    parentId: 6904,
+    season: 2026,
+    entrantIds: [900, 901, null],
+  }
+  const morning = {
+    ...tees[0],
+    participants: tees[0].participants.slice(0, 16),
+  }
+  const afternoon = {
+    ...tees[0],
+    id: 13,
+    tee_time: '2026-11-19T17:30:00Z',
+    participants: tees[0].participants.slice(16),
+  }
+  const get = async (groups: typeof tees) =>
+    (await readPgaResults(source({ tee_times: groups }).client, [market])).get(
+      market.eventId
+    )
+  expect(await get([afternoon])).toBeUndefined()
+  expect(await get([afternoon, morning])).toMatchObject({
+    kind: 'scheduled',
+    start: Date.parse(morning.tee_time),
+  })
+  const rescheduled = { ...morning, tee_time: '2026-11-19T15:30:00Z' }
+  expect(await get([afternoon, rescheduled])).toMatchObject({
+    kind: 'scheduled',
+    start: Date.parse(rescheduled.tee_time),
+  })
+})
+
 it('fits longshot prices into native trading bounds and preserves the complete priced field', async () => {
   const [offer] = await readPgaOffers(
     source({
