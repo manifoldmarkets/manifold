@@ -75,28 +75,36 @@ report, `CONVERSION_REFUSALS` in `screens.ts`):
   column and the data;
 - answers sum to one (`shouldAnswersSumToOne`), 2 to 50 answers, none
   resolved; the market's data has its `answers` array (getContract only gives
-  the handlers the answers then), naming no answer that isn't live; exactly
-  one Other where answers can be added;
-- every pool side a positive finite number, every `p` exactly 0.5, every
-  answer within 0.01%-99.99%, the probabilities summing to one within 1e-6,
-  every stored probability within 1e-6 of its pool's;
+  the handlers the answers then), every id in it a JSON string naming a live
+  answer; exactly one Other where answers can be added (an unset or empty
+  `addAnswersMode` counts as disabled, as answer creation reads it);
+- every pool side a positive finite number no deeper than 1e7, every `p`
+  exactly 0.5 as a double, every answer within 0.01%-99.99%, the
+  probabilities summing to one within 1e-6, every stored probability within
+  1e-6 of its pool's. The depth bound: below 2^24 (16,777,216) a double's
+  spacing is at most 2^(23-52) = 2^-29, about 1.9e-9, so even Ṁ0.01 added to
+  a side changes it by Ṁ0.01 to within 1e-9 of a mana; at 2^51 the spacing
+  is 0.5, and a Ṁ0.24 drizzle leaves the side as it was;
 - `subsidyPool` on record, finite and not negative (a market whose data lacks
   it pays its liquidity providers nothing when it resolves, converted or not:
   `getMultiFixedPayouts` adds it as it is; 2 of the 3,317 unresolved
-  sum-to-one `cpmm-multi-1` markets on dev); no answer whose `subsidy_pool` or
-  `total_liquidity` is null (an increment of null stays null, so a per-answer
-  add would be lost);
+  sum-to-one `cpmm-multi-1` markets on dev), and none of it pending below
+  Ṁ0.01 (dust the drizzle can't add soundly; it never picks up 1e-7 or less);
+  no answer with pending liquidity of its own, and none whose `subsidy_pool`
+  or `total_liquidity` is null (an increment of null stays null, so a
+  per-answer add would be lost);
 - liquidity provisions on record whose shares of the pools are finite and add
-  up to the whole, and every payout, pending amounts included, a finite
-  number (worked out with resolution's own `getMultiLiquidityPoolPayouts`);
+  up to the whole; every payout, pending amounts included, a finite number;
+  and in every outcome, resolution's own `getMultiLiquidityPoolPayouts`, run
+  on the market's real provisions, pays them in all within Ṁ0.01 of what the
+  pools and pending liquidity hold (it pays no provider due under Ṁ0.001, so
+  a market split among many tiny providers would leave money unpaid);
 - no limit order neither filled nor cancelled (an expired one counts until the
   scheduler cancels it, so the market stays out until then);
 - `cpmm-multi-2` can take liquidity: an answer within 1%-99%, and the drizzle's
   add (`addCpmmMultiLiquidityAnswersSumToOneV2`) of what is pending, of Ṁ1 and
   of Ṁ1,000 holds every price to 1e-9 and raises the pools' payout in every
-  outcome by the amount, to a millionth of it. Pools too deep to show a
-  single mana fail: the drizzle would add a small pending amount and the pools
-  would not hold it.
+  outcome by the amount, to a millionth of it.
 
 ## Before any production wave
 
@@ -133,8 +141,10 @@ report, `CONVERSION_REFUSALS` in `screens.ts`):
    candidate's answers, limit orders and liquidity provisions by market. Its
    bounds are a hair wider than the script's, so it may list a market the
    script refuses, never the other way round. Copy the `id` column, quietest
-   markets first, into an allowlist file, one id a line (`#` starts a comment;
-   slugs and market URLs work too). Start with a short list, e.g. the first 10.
+   markets first, into an allowlist file, one id a line. Keys can also be
+   separated by commas or spaces; a key that starts with `#` starts a comment
+   to the end of the line (`first,#hold,second` lists only `first`). Slugs and
+   bare market URLs work too. Start with a short list, e.g. the first 10.
 
 2. Dry run (locks and writes nothing):
 
@@ -157,9 +167,14 @@ report, `CONVERSION_REFUSALS` in `screens.ts`):
    ```
 
    `--env` must name the database the script is connected to, worked out from
-   the connection, not the Firebase project; `local` only for a database on
-   this machine (`LOCAL_ONLY` with `SUPABASE_HOST` 127.0.0.1, localhost or
-   ::1). `--operator` must be an admin who exists there. It is the attribution
+   the connection, not the Firebase project. `local` is only for a rehearsal
+   database on this machine, and the address doesn't prove that (a loopback
+   port can be a tunnel to prod): it takes `LOCAL_ONLY`, `SUPABASE_HOST`
+   127.0.0.1, localhost or ::1, and the database saying so itself, with
+   `comment on database postgres is 'manifold local rehearsal'` run on it.
+   Dev's and prod's databases keep Postgres's default comment. Anything else is
+   named for what it is, and a real run is refused. `--operator` must be an
+   admin who exists there. It is the attribution
    you give: the script records it, and where it ran, but anyone holding the
    database credentials can run it, so who may convert is decided by who holds
    them. `--limit N` takes the first N listed markets. Running the same list
@@ -167,19 +182,25 @@ report, `CONVERSION_REFUSALS` in `screens.ts`):
    ones are tried again.
 
    A key that could name two markets (an id that is also another market's
-   slug, or a shared slug) is `AMBIGUOUS`. A URL counts only as a market's own
-   page, `https://manifold.markets/<creator>/<slug>` (dev's site for dev), its
-   query and commas ignored; a post, another site, another user's name or any
-   other path is `NOT A MARKET`. Either is reported on a dry run and stops a
-   real run before anything converts; list that market by id instead. The exit
-   code is non-zero if any market failed unexpectedly or any key named no one
-   market.
+   slug, or a slug two markets share, in a URL too, whatever creator it names)
+   is `AMBIGUOUS`: only an id tells them apart. A URL counts only as exactly a
+   market's own page, `https://manifold.markets/<creator>/<slug>` (dev's site
+   for dev), with no query, fragment, trailing slash or other path, whose
+   creator made the market; a post or any other page of the site (a first part
+   such as `post` or `embed`, or a user's `calibration` page), another site
+   or another user's name is `NOT A MARKET`. A key naming no market is
+   `NOT FOUND`. Any of these is reported on a dry run, stops a real run before
+   anything converts, and makes the exit code non-zero; fix the list (by id
+   where in doubt) and run it again. The exit code is non-zero too if any
+   market failed unexpectedly.
 
 ## Reading the report
 
 - `counts`: converted (or, on a dry run, eligible), refused, already
   converted, busy, not found, ambiguous, invalid, and `error` (failed
   unexpectedly: rolled back, market as it was).
+- `printFailures`: lines the terminal didn't take. Printing never stops the
+  run, and the JSON report holds everything regardless.
 - Every converted market prints "unchanged: every pool, probability, payout
   and the pending liquidity are identical before and after". The check runs
   inside the transaction; a market where anything else changed is rolled back
