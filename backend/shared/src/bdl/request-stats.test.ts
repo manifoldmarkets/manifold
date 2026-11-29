@@ -111,6 +111,30 @@ it('aggregates each HTTP outcome across retries, keeps the most recent quota and
     last_minute: 8,
   })
 })
+it('combines recorded UFC card routes while retaining the latest quota observation', async () => {
+  await recordBdlAttempt(
+    pg,
+    'scheduler',
+    attempt('/mma/v1/events/215917', 200, 1, 100, 82)
+  )
+  await recordBdlAttempt(
+    pg,
+    'scheduler',
+    attempt('/mma/v1/events/271472', 429, 2, 100, 0)
+  )
+  const { rows } = await db.query(
+    'select endpoint_template, success_count::int, rate_limited_count::int, quota_remaining from sports_provider_request_stats'
+  )
+  expect(rows).toEqual([
+    {
+      endpoint_template: 'v1/events/{id}',
+      success_count: 1,
+      rate_limited_count: 1,
+      quota_remaining: 0,
+    },
+  ])
+})
+
 it('stores malformed or out-of-range numeric quota headers as unknown', async () => {
   await recordBdlAttempt(
     pg,
@@ -183,11 +207,30 @@ it.each([
   ['/nba/v1/box_scores/live', 'nba', 'v1/box_scores/live'],
   ['/nfl/v1/teams/33/roster', 'nfl', 'v1/teams/{id}/roster'],
   ['/nhl/v1/plays', 'nhl', 'v1/plays'],
+  ['/mma/v1/events', 'mma', 'v1/events'],
+  ['/mma/v1/events/215917', 'mma', 'v1/events/{id}'],
+  ['/mma/v1/fights', 'mma', 'v1/fights'],
+  ['/atp/v1/tournaments', 'atp', 'v1/tournaments'],
+  ['/pga/v2/tournaments', 'pga', 'v2/tournaments'],
+  ['/pga/v2/tournament_competitors', 'pga', 'v2/tournament_competitors'],
+  ['/pga/v2/tee_times', 'pga', 'v2/tee_times'],
+  ['/pga/v1/futures', 'pga', 'v1/futures'],
+  ['/ncaab/v1/bracket', 'ncaab', 'v1/bracket'],
+  ['/ncaaw/v1/bracket', 'ncaaw', 'v1/bracket'],
+  ['/ncaaf/v1/rankings', 'ncaaf', 'v1/rankings'],
+  ['/lol/v1/tournaments', 'lol', 'v1/tournaments'],
+  ['/dota/v1/tournaments', 'dota', 'v1/tournaments'],
 ])('classifies %s without storing path identifiers', (path, league, template) =>
   expect(bdlStatsEndpoint(path)).toEqual({ league, template })
 )
 it.each([
   '/nba/v1/games/42?secret=private',
+  '/mma/v1/events/unknown',
+  '/mma/v1/events/215917?cursor=private',
+  '/nba/v1/fights',
+  '/pga/v2/futures',
+  '/pga/v1/tee_times',
+  '/ncaaf/v1/bracket',
   '/nba/v1/games/private',
   '/nba/v1/teams/42/private',
   '/nba/v1/games/00000',
