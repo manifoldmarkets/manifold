@@ -11,6 +11,7 @@ import { range, sum } from 'lodash'
 import {
   checkConservation,
   CONVERSION_MAX_ANSWERS,
+  CONVERSION_MAX_POOL_SIDE,
   CONVERSION_MIN_ANSWER_PROB,
   CONVERSION_PROBE_AMOUNT,
   CONVERSION_SMALL_PROBE_AMOUNT,
@@ -76,6 +77,7 @@ const market = (
   answersWithNullBalances: [],
   // The cached copy of the answers exists, and names none that isn't live.
   cachedAnswerIds: [],
+  cachedAnswersMalformed: false,
   liquidities: [
     {
       id: 'ante',
@@ -480,7 +482,59 @@ const REFUSED: [
       state.answers[1] = { ...state.answers[1], subsidyPool: 1e308 }
       return state
     })(),
-    ['payout_not_finite'],
+    ['payout_not_finite', 'answer_pending_liquidity'],
+  ],
+  [
+    'pool_too_deep',
+    '2^51 a side',
+    market({
+      answers: answersAt([0.5, 0.5]).map((a) => ({
+        ...a,
+        poolYes: 2 ** 51,
+        poolNo: 2 ** 51,
+        prob: 0.5,
+      })),
+      subsidyPool: 2,
+    }),
+    ['pool_too_deep'],
+  ],
+  [
+    'pending_liquidity_dust',
+    'Ṁ1.1e-7 pending on the market',
+    market({ subsidyPool: 1.1e-7 }),
+    ['pending_liquidity_dust'],
+  ],
+  [
+    'answer_pending_liquidity',
+    'Ṁ1.1e-7 pending on one answer',
+    withAnswer(1, { subsidyPool: 1.1e-7 }),
+    ['answer_pending_liquidity'],
+  ],
+  [
+    'providers_underpaid',
+    '2,000 providers each due less than Ṁ0.001',
+    market({
+      answers: answersAt([0.5, 0.5]).map((a) => ({
+        ...a,
+        poolYes: 0.5,
+        poolNo: 0.5,
+        prob: 0.5,
+      })),
+      liquidities: range(2000).map((n) => ({
+        id: `lp${n}`,
+        userId: `lp${n}`,
+        contractId: 'market',
+        createdTime: n,
+        amount: 1,
+      })),
+    }),
+    ['providers_underpaid'],
+  ],
+  [
+    'answers_cache_malformed',
+    'a cached answer whose id is not a string',
+    market({ cachedAnswersMalformed: true }),
+    ['answers_cache_malformed'],
   ],
 ]
 
@@ -791,16 +845,30 @@ describe('the cpmm-multi-2 liquidity add on a market about to convert', () => {
     }))
     expect(probeCpmmMulti2LiquidityAdd(deep, 1000).sound).toBe(true)
     expect(probeCpmmMulti2LiquidityAdd(deep, 1).sound).toBe(false)
+    // Pools that deep are refused before the probe, and the bound keeps a
+    // Ṁ0.01 add within 1e-9 of a mana on every side.
+    expect(
+      screenMarket(market({ answers: deep, subsidyPool: 1 }), NOW).refusals.map(
+        (r) => r.code
+      )
+    ).toEqual(['pool_too_deep'])
+    const atBound = answersAt([0.5, 0.5]).map((a) => ({
+      ...a,
+      poolYes: CONVERSION_MAX_POOL_SIDE,
+      poolNo: CONVERSION_MAX_POOL_SIDE,
+      prob: 0.5,
+    }))
+    expect(
+      Math.abs(
+        CONVERSION_MAX_POOL_SIDE + 0.01 - CONVERSION_MAX_POOL_SIDE - 0.01
+      )
+    ).toBeLessThan(1e-9)
     const { refusals, liquidityProbes } = screenMarket(
-      market({ answers: deep, subsidyPool: 1 }),
+      market({ answers: atBound, subsidyPool: 1 }),
       NOW
     )
-    expect(refusals.map((r) => r.code)).toEqual(['liquidity_add_unsound'])
-    expect(refusals[0].detail).toMatch(/^adding 1: /)
-    expect(liquidityProbes?.map((p) => [p.amount, p.sound])).toEqual([
-      [1, false],
-      [1000, true],
-    ])
+    expect(refusals).toEqual([])
+    expect(liquidityProbes?.every((p) => p.sound)).toBe(true)
   })
 
   it('is what cpmm-multi-1 does not do: its add loses part of the amount in some outcome', () => {

@@ -1,17 +1,19 @@
 -- The markets wave 1 of the cpmm-multi-2 conversion can take: open cpmm-multi-1
 -- multiple choice mana markets whose answers sum to one, with 2 to 50 answers,
--- none of them resolved or outside 0.01%-99.99%, no resting limit orders, no
--- sweepstakes twin, a subsidyPool and liquidity provisions on record, a cached
--- answers array naming only live answers, no null answer balances, and one
--- Other answer where answers can be added. See
--- dev-docs/cpmm-multi-2-conversion.md.
+-- none of them resolved or outside 0.01%-99.99%, no pool side above 1e7, p 0.5
+-- as a double, no resting limit orders, no sweepstakes twin, a subsidyPool on
+-- record and not dust (under 0.01), no answer pending of its own, liquidity
+-- provisions on record, a cached answers array of string ids naming only live
+-- answers, no null answer balances, and one Other answer where answers can be
+-- added. See dev-docs/cpmm-multi-2-conversion.md.
 --
 -- Read-only. It lists candidates for an allowlist; it decides nothing. The
 -- script (backend/scripts/convert-mc-to-cpmm-multi-2.ts) checks every market
 -- again, on its own, in a dry run and under a lock before it converts, and
 -- makes checks this query doesn't: that the providers' shares of the pools
--- are sound, that every payout is a finite number, and that adding liquidity
--- the cpmm-multi-2 way holds every price and loses nothing. Its bounds are a
+-- are sound, that every payout is a finite number, that resolution would pay
+-- the providers what the pools hold, and that adding liquidity the
+-- cpmm-multi-2 way holds every price and loses nothing. Its bounds are a
 -- little wider than the script's (by 1e-12), as it works in exact decimals
 -- and the script in doubles: it may list a market the script refuses, never
 -- the other way round.
@@ -39,7 +41,8 @@ with
       c.close_time,
       (c.data ->> 'totalLiquidity')::numeric as total_liquidity,
       (c.data ->> 'subsidyPool')::numeric as pending_liquidity,
-      coalesce(c.data ->> 'addAnswersMode', 'DISABLED') as add_answers_mode,
+      -- Unset or empty reads as disabled, as answer creation reads it.
+      coalesce(nullif(c.data ->> 'addAnswersMode', ''), 'DISABLED') as add_answers_mode,
       c.data -> 'answers' as cached_answers
     from
       contracts c
@@ -119,11 +122,20 @@ from
           or a.total_liquidity is null
       ) as null_balances,
       -- cpmm-multi-1 prices every answer at p = 0.5 whatever this holds;
-      -- cpmm-multi-2 would price it at this.
+      -- cpmm-multi-2 would price it at this, read as the app reads it, as a
+      -- double.
       count(*) filter (
         where
-          a.p <> 0.5
+          a.p::float8 <> 0.5
       ) as answers_not_at_half_p,
+      -- Pool sides so deep that small liquidity adds wouldn't change them
+      -- (CONVERSION_MAX_POOL_SIDE).
+      max(greatest(a.pool_yes, a.pool_no)) as max_pool_side,
+      -- Pending liquidity of an answer's own, which wave 1 doesn't take.
+      count(*) filter (
+        where
+          a.subsidy_pool > 0
+      ) as answers_with_pending,
       -- At p = 0.5 an answer's probability is NO / (YES + NO).
       min(a.pool_no / nullif(a.pool_yes + a.pool_no, 0)) as min_prob,
       max(a.pool_no / nullif(a.pool_yes + a.pool_no, 0)) as max_prob,
@@ -155,12 +167,27 @@ where
   and abs(s.prob_sum - 1) <= 0.000001 + 1e-12
   and s.max_stored_prob_error <= 0.000001 + 1e-12
   and m.pending_liquidity >= 0
+  -- Dust the drizzle can't add soundly (CONVERSION_MIN_PENDING).
+  and not (
+    m.pending_liquidity > 0
+    and m.pending_liquidity < 0.01 - 1e-12
+  )
   and s.min_answer_pending_liquidity >= 0
+  and s.answers_with_pending = 0
+  and s.max_pool_side <= 10000000 * (1 + 1e-12)
   and (
     m.add_answers_mode = 'DISABLED'
     or s.others = 1
   )
-  -- Every answer the cached copy names is a live one.
+  -- Every answer the cached copy names has a string id, and is a live one.
+  and not exists (
+    select
+      1
+    from
+      jsonb_array_elements(m.cached_answers) e
+    where
+      jsonb_typeof(e -> 'id') is distinct from 'string'
+  )
   and not exists (
     select
       1

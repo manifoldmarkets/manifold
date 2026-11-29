@@ -85,24 +85,20 @@ export const parseConversionArgs = (argv: string[]): ConversionArgs => {
 
 const isUrl = (key: string) => /^https?:\/\//i.test(key)
 
-// Market ids or slugs, one a line (or separated by commas or spaces). `#`
-// starts a comment. A market's URL is one key, whatever its query holds
-// (commas included), kept without its query or a trailing slash, so that it
-// is only ever taken for that one market.
-export const parseAllowlist = (text: string) =>
-  uniq(
-    text
-      .split(/\r?\n/)
-      .map((line) => line.replace(/(^|\s)#.*$/, ''))
-      .flatMap((line) => line.split(/\s+/))
-      .flatMap((token) =>
-        isUrl(token)
-          ? [token.replace(/[?#].*$/, '').replace(/\/+$/, '')]
-          : token.split(',')
-      )
-      .map((key) => key.trim())
-      .filter((key) => key.length > 0)
-  )
+// Market ids, slugs or URLs, one a line or separated by commas or spaces. A
+// `#` at the start of a key starts a comment, to the end of the line. Keys are
+// split first and only then read, so a comma always separates two keys, in a
+// URL too (and a URL with a query or a fragment is refused: parseMarketUrl).
+export const parseAllowlist = (text: string) => {
+  const keys: string[] = []
+  for (const line of text.split(/\r?\n/)) {
+    for (const key of line.split(/[\s,]+/)) {
+      if (key.startsWith('#')) break
+      if (key.length > 0) keys.push(key)
+    }
+  }
+  return uniq(keys)
+}
 
 // The hosts a market URL may name, by the database the script is connected
 // to. Locally (or in tests, where there is none) any of them.
@@ -116,7 +112,90 @@ const ANY_MARKET_HOST = [
   'localhost:3000',
 ]
 
-// A market's page is /<creator's username>/<slug>, and nothing else is.
+// web/pages' own routes, which take the first part of a path before any
+// username does, and web/pages/[username]'s, which take the second before any
+// market's slug does. A test checks these against web/pages.
+export const SITE_ROUTES = [
+  '404',
+  'about',
+  'activity',
+  'add-funds',
+  'admin',
+  'ai',
+  'api',
+  'browse',
+  'calculator',
+  'calibration',
+  'charity',
+  'checkout',
+  'comments',
+  'community-guidelines',
+  'communityguidelines',
+  'complexsystems',
+  'cowp',
+  'create',
+  'create-post',
+  'dashboard',
+  'discord-bot',
+  'election',
+  'election2026',
+  'embed',
+  'explore',
+  'feed',
+  'home',
+  'jobs',
+  'lab',
+  'leaderboards',
+  'leagues',
+  'link',
+  'links',
+  'live',
+  'login',
+  'mana-auction',
+  'manachan',
+  'me',
+  'membership',
+  'messages',
+  'my-calibration',
+  'news',
+  'notifications',
+  'og-test',
+  'old-charity',
+  'pakman',
+  'payments',
+  'perps',
+  'post',
+  'posts',
+  'predictle',
+  'press',
+  'prize',
+  'public-messages',
+  'redeem',
+  'referrals',
+  'register-on-discord',
+  'reports',
+  'server-sitemap.xml',
+  'shop',
+  'sign-in-waiting',
+  'sitemap',
+  'sports',
+  'stats',
+  'styles',
+  'todo',
+  'topic',
+  'tv',
+  'twitch',
+  'websocket-live',
+  'welcomeoffer',
+  'wrapped',
+  'yap',
+  'yc-s23',
+]
+export const USER_ROUTES = ['calibration']
+
+// A market's page is exactly https://<site>/<creator's username>/<slug>: no
+// other path, no query, no fragment, no trailing slash, and neither part one
+// of the site's own routes.
 export const parseMarketUrl = (
   url: string,
   target?: string
@@ -134,10 +213,17 @@ export const parseMarketUrl = (
         target ?? 'these'
       } markets are (${hosts.join(', ')})`,
     }
-  const parts = parsed.pathname.split('/').filter((part) => part.length > 0)
-  if (parts.length !== 2)
-    return { invalid: `${parsed.pathname} is not a market's page` }
-  const [username, slug] = parts.map((part) => decodeURIComponent(part))
+  if (parsed.search || parsed.hash || /[?#]/.test(url))
+    return { invalid: 'a URL with a query or a fragment: list the bare URL' }
+  const match = parsed.pathname.match(/^\/([^/]+)\/([^/]+)$/)
+  if (!match) return { invalid: `${parsed.pathname} is not a market's page` }
+  const [username, slug] = [match[1], match[2]].map((part) =>
+    decodeURIComponent(part)
+  )
+  if (SITE_ROUTES.includes(username))
+    return { invalid: `/${username}/... is a page of the site, not a market` }
+  if (USER_ROUTES.includes(slug))
+    return { invalid: `/${username}/${slug} is the user's ${slug} page` }
   return { username, slug }
 }
 
@@ -146,7 +232,8 @@ export type ResolvedMarketKey = {
   // The market the key names, if it names exactly one.
   contractId: string | undefined
   // The markets a key names when it names more than one: an id that is also
-  // another market's slug, or a slug two markets share. None is converted.
+  // another market's slug, or a slug two markets share, in a URL too whatever
+  // user it names. None is converted; only a market's id tells them apart.
   ambiguous?: string[]
   // Why a key can't name a market: a URL that isn't a market's page, on
   // another site, or whose user didn't create the market with that slug.
@@ -202,11 +289,11 @@ export const resolveMarketKeys = async (
     let named: string[]
     if ('url' in lookup && lookup.url) {
       const { username, slug } = lookup.url
+      // Every market with the slug: the site shows whichever it finds first,
+      // whatever user the URL names, so two of them is ambiguous.
       const withSlug = bySlug.get(slug) ?? []
-      named = uniq(
-        withSlug.filter((r) => r.creator === username).map((r) => r.id)
-      )
-      if (withSlug.length > 0 && named.length === 0) {
+      named = uniq(withSlug.map((r) => r.id))
+      if (named.length === 1 && withSlug[0].creator !== username) {
         resolved.push({
           key,
           contractId: undefined,
@@ -279,10 +366,10 @@ export type MarketOutcome = Omit<ConversionReport, 'status'> & {
   // The id or slug the market was listed by.
   key: string
   // 'error' is a failure nothing above explains: the market is as it was (its
-  // transaction rolled back), and the run exits non-zero. 'ambiguous' and
-  // 'invalid' are keys that don't name exactly one market (see
-  // resolveMarketKeys): a dry run reports them, and a real run refuses to
-  // start.
+  // transaction rolled back), and the run exits non-zero. 'not_found',
+  // 'ambiguous' and 'invalid' are keys that don't name exactly one market (see
+  // resolveMarketKeys): a dry run reports them, a real run refuses to start,
+  // and either exits non-zero.
   status: ConversionStatus | 'error' | 'ambiguous' | 'invalid'
   error?: string
   announcement?: ConversionAnnouncement
@@ -306,10 +393,12 @@ export type ConversionWaveReport = {
   stoppedOnError: boolean
   counts: { [status in MarketOutcome['status']]: number }
   refusalCounts: { [code in ConversionRefusalCode]?: number }
-  // True when any market failed unexpectedly, or any key was ambiguous or
-  // invalid. A market still busy after its retries isn't a failure: run the
+  // True when any market failed unexpectedly, or any key named no one
+  // market. A market still busy after its retries isn't a failure: run the
   // list again.
   failed: boolean
+  // Lines the printer failed to take. The report holds everything anyway.
+  printFailures: number
   markets: MarketOutcome[]
 }
 
@@ -339,7 +428,16 @@ export const runConversionWave = async (
   options: ConversionWaveOptions
 ): Promise<ConversionWaveReport> => {
   const { apply, operatorId, runner, environment, limit, stopOnError } = options
-  const print = options.print ?? (() => undefined)
+  // Printing never stops the run: after a commit above all, the report must
+  // still be made and returned.
+  let printFailures = 0
+  const print = (line: string) => {
+    try {
+      options.print?.(line)
+    } catch {
+      printFailures++
+    }
+  }
   const announce = options.announce ?? announceConversion
   const busyRetryDelaysMs =
     options.busyRetryDelaysMs ?? CONVERSION_BUSY_RETRY_DELAYS_MS
@@ -348,14 +446,18 @@ export const runConversionWave = async (
 
   const startedAt = new Date().toISOString()
   const resolved = await resolveMarketKeys(pg, keys, environment)
-  const unusable = resolved.filter((r) => r.ambiguous || r.invalid)
+  const unusable = resolved.filter(
+    (r) => r.ambiguous || r.invalid || r.contractId === undefined
+  )
   if (apply && unusable.length > 0)
     throw new Error(
       `Nothing converted: ${unusable
         .map((r) =>
           r.ambiguous
             ? `${r.key} could be any of ${r.ambiguous.join(', ')}`
-            : `${r.key}: ${r.invalid}`
+            : r.invalid
+            ? `${r.key}: ${r.invalid}`
+            : `${r.key} names no market`
         )
         .join('; ')}. List those markets by id or by their own page's URL.`
     )
@@ -490,7 +592,12 @@ export const runConversionWave = async (
     stoppedOnError,
     counts,
     refusalCounts,
-    failed: counts.error > 0 || counts.ambiguous > 0 || counts.invalid > 0,
+    failed:
+      counts.error > 0 ||
+      counts.ambiguous > 0 ||
+      counts.invalid > 0 ||
+      counts.not_found > 0,
+    printFailures: 0,
     markets,
   }
   print('')
@@ -499,6 +606,7 @@ export const runConversionWave = async (
   } catch (e) {
     print(`(could not print the summary: ${errorMessage(e)})`)
   }
+  report.printFailures = printFailures
   return report
 }
 
@@ -711,6 +819,28 @@ export const conversionTarget = (connection: {
     ? 'DEV'
     : `instance ${connection.instanceId}`
 
+// What a database on this machine must say of itself (its comment, set with
+// `comment on database postgres is 'manifold local rehearsal'`) to count as
+// local. A loopback address alone proves nothing: it can be a tunnel to prod.
+// Dev's and prod's databases keep Postgres's default comment.
+export const LOCAL_DATABASE_MARKER = 'manifold local rehearsal'
+
+// LOCAL only where the database carries the marker; anything else on a
+// loopback address is named so that a real run refuses it.
+export const confirmLocalTarget = async (
+  pg: SupabaseDirectClient,
+  target: string
+) => {
+  if (target !== 'LOCAL') return target
+  const row = await pg.oneOrNone<{ comment: string | null }>(
+    `select shobj_description(oid, 'pg_database') as comment
+    from pg_database where datname = current_database()`
+  )
+  return row?.comment === LOCAL_DATABASE_MARKER
+    ? 'LOCAL'
+    : 'a database on a loopback address without the local marker'
+}
+
 // Refuses to convert anything unless --env names the database the script is
 // connected to, and the operator is an admin there (any user, locally).
 export const checkApplyPreconditions = async (
@@ -780,9 +910,18 @@ export const runConversionCommand = async (
     return { exitCode: 1 }
   }
   const operatorId = args.operatorId ?? process.env.OPERATOR_USER_ID
-  io.print(`Connected to ${io.target}.`)
+  // Printing never stops the command (see runConversionWave).
+  const print = (line: string) => {
+    try {
+      io.print(line)
+    } catch {
+      // The report file holds everything.
+    }
+  }
+  const target = await confirmLocalTarget(pg, io.target)
+  print(`Connected to ${target}.`)
   if (args.apply)
-    await checkApplyPreconditions(pg, io.target, args.env, operatorId)
+    await checkApplyPreconditions(pg, target, args.env, operatorId)
 
   const keys = [
     ...args.files.flatMap((file) => parseAllowlist(io.readFile(file))),
@@ -794,7 +933,7 @@ export const runConversionCommand = async (
     apply: args.apply,
     operatorId: args.apply ? operatorId : undefined,
     runner: io.runner,
-    environment: io.target,
+    environment: target,
     limit: args.limit,
     stopOnError: args.stopOnError,
     busyRetryDelaysMs: io.busyRetryDelaysMs,
@@ -810,6 +949,6 @@ export const runConversionCommand = async (
       )}.json`
   )
   io.writeFile(reportFile, JSON.stringify(report, null, 2))
-  io.print(`\nReport written to ${reportFile}`)
+  print(`\nReport written to ${reportFile}`)
   return { exitCode: report.failed ? 1 : 0, report, reportFile }
 }

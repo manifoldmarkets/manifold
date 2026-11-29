@@ -46,12 +46,16 @@ import { PROD_CONFIG } from 'common/envs/prod'
 import {
   announceConversion,
   checkApplyPreconditions,
+  confirmLocalTarget,
+  LOCAL_DATABASE_MARKER,
   conversionTarget,
   formatMarketOutcome,
   parseAllowlist,
   parseConversionArgs,
   resolveMarketKeys,
   runConversionCommand,
+  SITE_ROUTES,
+  USER_ROUTES,
   runConversionWave,
 } from './run'
 import { ConversionRefusalCode } from './screens'
@@ -411,7 +415,16 @@ beforeAll(async () => {
   })
   await db.exec(TABLES)
   await db.exec(contractsTrigger())
+  // This database says it is a local one (see confirmLocalTarget).
+  await markLocal(LOCAL_DATABASE_MARKER)
 })
+
+const markLocal = (comment: string | null) =>
+  db.exec(`do $$ begin
+    execute format('comment on database %I is ${
+      comment === null ? 'null' : `%L`
+    }', current_database()${comment === null ? '' : `, '${comment}'`});
+  end $$`)
 
 afterAll(async () => {
   await db.close()
@@ -1011,6 +1024,59 @@ const REFUSED_ROWS: [
         answers: { 0: { subsidy_pool: 1e308 }, 1: { subsidy_pool: 1e308 } },
       }),
   ],
+  [
+    'pool_too_deep',
+    '2^51 a side, with Ṁ2 pending (a Ṁ0.24 drizzle would change neither)',
+    (id) =>
+      seedMarket(id, {
+        probs: [0.5, 0.5],
+        data: { subsidyPool: 2 },
+        answers: {
+          0: { pool_yes: 2 ** 51, pool_no: 2 ** 51, prob: 0.5 },
+          1: { pool_yes: 2 ** 51, pool_no: 2 ** 51, prob: 0.5 },
+        },
+      }),
+  ],
+  [
+    'pending_liquidity_dust',
+    'Ṁ1.1e-7 pending on the market',
+    (id) => seedMarket(id, { data: { subsidyPool: 1.1e-7 } }),
+  ],
+  [
+    'answer_pending_liquidity',
+    'Ṁ1.1e-7 pending on one answer',
+    (id) => seedMarket(id, { answers: { 1: { subsidy_pool: 1.1e-7 } } }),
+  ],
+  [
+    'providers_underpaid',
+    '2,000 providers each due less than the Ṁ0.001 resolution pays at least',
+    (id) =>
+      seedMarket(id, {
+        probs: [0.5, 0.5],
+        answers: {
+          0: { pool_yes: 0.5, pool_no: 0.5, prob: 0.5 },
+          1: { pool_yes: 0.5, pool_no: 0.5, prob: 0.5 },
+        },
+        liquidities: range(2000).map((n) => ({
+          userId: `lp${n}`,
+          amount: 1,
+          createdTime: n,
+        })),
+      }),
+  ],
+  [
+    'answers_cache_malformed',
+    'a cached answer id that is the number 123, beside a live "123"',
+    async (id) => {
+      await seedMarket(id)
+      await db.query(`update answers set id = '123' where id = '${id}-0'`)
+      await db.query(
+        `update contracts
+        set data = jsonb_set(data, '{answers,0,id}', '123'::jsonb)
+        where id = '${id}'`
+      )
+    },
+  ],
 ]
 
 describe('a market that fails a screen', () => {
@@ -1149,10 +1215,38 @@ describe('the list of markets to convert', () => {
       'will-it-rain',
       'def456',
       'ghi789',
-      'https://manifold.markets/Someone/a-slug-here',
-      'https://manifold.markets/Someone/trailing-slash',
+      // Kept as given: resolving them refuses the query and the slash.
+      'https://manifold.markets/Someone/a-slug-here?play=true',
+      'https://manifold.markets/Someone/trailing-slash/',
     ])
     expect(parseAllowlist('# nothing\n\n')).toEqual([])
+  })
+
+  it('takes a # at the start of any key, after a comma too, as a comment to the end of the line', () => {
+    expect(parseAllowlist('first,#hold,second')).toEqual(['first'])
+    expect(parseAllowlist('first #hold second\nthird')).toEqual([
+      'first',
+      'third',
+    ])
+    expect(parseAllowlist('a, #b c\n#d\ne,f')).toEqual(['a', 'e', 'f'])
+  })
+
+  it('converts only what is before a comment that follows a comma', async () => {
+    await seedMarket('first')
+    await seedMarket('second')
+    const report = await runConversionWave(
+      client,
+      parseAllowlist('first,#hold,second'),
+      {
+        apply: true,
+        operatorId: OPERATOR,
+        announce: async () => ({ revalidationRequested: true }),
+      }
+    )
+    expect(report.markets.map((m) => [m.contractId, m.status])).toEqual([
+      ['first', 'converted'],
+    ])
+    expect((await mechanismOf('second')).mechanism).toBe('cpmm-multi-1')
   })
 
   it('finds markets by id or by slug, once each, and keeps what it cannot find', async () => {
@@ -1198,42 +1292,57 @@ describe('the list of markets to convert', () => {
     ])
   })
 
-  it('keeps a URL whole, commas in its query and all, so it names one market', async () => {
-    expect(
-      parseAllowlist(
-        'https://manifold.markets/creator/slug-of-first?tags=one,second other'
-      )
-    ).toEqual(['https://manifold.markets/creator/slug-of-first', 'other'])
-    // As the reviewer found: a URL whose query named another market's id.
+  it('splits a list before reading a URL in it, and refuses a URL with a query, so a list names no market it does not list', async () => {
+    const list =
+      'prefix,https://manifold.markets/creator/slug-of-first?tags=one,second'
+    expect(parseAllowlist(list)).toEqual([
+      'prefix',
+      'https://manifold.markets/creator/slug-of-first?tags=one',
+      'second',
+    ])
+    // As the reviewer found: three markets the list could reach.
+    await seedMarket('prefix')
     await seedMarket('first')
     await seedMarket('second')
-    const report = await runConversionWave(
-      client,
-      parseAllowlist(
-        'https://manifold.markets/creator/slug-of-first?tags=one,second'
-      ),
-      {
+    const dry = await runConversionWave(client, parseAllowlist(list), {
+      apply: false,
+    })
+    expect(dry.markets.map((m) => [m.key, m.status, m.error ?? ''])).toEqual([
+      ['prefix', 'eligible', ''],
+      [
+        'https://manifold.markets/creator/slug-of-first?tags=one',
+        'invalid',
+        'a URL with a query or a fragment: list the bare URL',
+      ],
+      ['second', 'eligible', ''],
+    ])
+    expect(dry.failed).toBe(true)
+    await expect(
+      runConversionWave(client, parseAllowlist(list), {
         apply: true,
         operatorId: OPERATOR,
         announce: async () => ({ revalidationRequested: true }),
-      }
-    )
-    expect(report.markets.map((m) => [m.contractId, m.status])).toEqual([
-      ['first', 'converted'],
-    ])
-    expect((await mechanismOf('second')).mechanism).toBe('cpmm-multi-1')
+      })
+    ).rejects.toThrow(/Nothing converted: .*a URL with a query/)
+    for (const id of ['prefix', 'first', 'second'])
+      expect((await mechanismOf(id)).mechanism).toBe('cpmm-multi-1')
   })
 
   it("takes a URL only for a market's own page, on the site of the database it converts in", async () => {
     await seedMarket('m1')
+    await seedMarket('c1', { data: { slug: 'calibration' } })
     const keys = [
       // A post with the market's slug.
       'https://manifold.markets/post/slug-of-m1',
       // Another user's path to it.
       'https://manifold.markets/someone/slug-of-m1',
-      // Not a market's page.
+      // The creator's calibration page, though a market has that slug.
+      'https://manifold.markets/creator/calibration',
+      // Not exactly a market's page.
       'https://manifold.markets/creator/slug-of-m1/extra',
+      'https://manifold.markets/creator/slug-of-m1/',
       'https://manifold.markets/slug-of-m1',
+      'https://manifold.markets/creator/slug-of-m1#comments',
       // Dev's site while converting on prod, and another site.
       'https://dev.manifold.markets/creator/slug-of-m1',
       'https://example.com/creator/slug-of-m1',
@@ -1241,10 +1350,13 @@ describe('the list of markets to convert', () => {
     ]
     const resolved = await resolveMarketKeys(client, keys, 'PROD')
     expect(resolved.map((r) => [r.contractId, r.invalid ?? ''])).toEqual([
-      [undefined, 'slug-of-m1 was created by creator, not post'],
+      [undefined, '/post/... is a page of the site, not a market'],
       [undefined, 'slug-of-m1 was created by creator, not someone'],
+      [undefined, "/creator/calibration is the user's calibration page"],
       [undefined, "/creator/slug-of-m1/extra is not a market's page"],
+      [undefined, "/creator/slug-of-m1/ is not a market's page"],
       [undefined, "/slug-of-m1 is not a market's page"],
+      [undefined, 'a URL with a query or a fragment: list the bare URL'],
       [
         undefined,
         'dev.manifold.markets is not where PROD markets are (manifold.markets, www.manifold.markets)',
@@ -1271,7 +1383,7 @@ describe('the list of markets to convert', () => {
       apply: false,
       environment: 'PROD',
     })
-    expect(dry.counts).toMatchObject({ invalid: 6, eligible: 1 })
+    expect(dry.counts).toMatchObject({ invalid: 9, eligible: 1 })
     expect(dry.failed).toBe(true)
     await expect(
       runConversionWave(client, keys, {
@@ -1281,6 +1393,59 @@ describe('the list of markets to convert', () => {
       })
     ).rejects.toThrow(/Nothing converted: https:\/\/manifold\.markets\/post/)
     expect((await mechanismOf('m1')).mechanism).toBe('cpmm-multi-1')
+    expect((await mechanismOf('c1')).mechanism).toBe('cpmm-multi-1')
+  })
+
+  it("knows every route of the site's own that a market URL could be taken for", () => {
+    const pages = path.join(__dirname, '../../../../web/pages')
+    const routes = (dir: string) =>
+      fs
+        .readdirSync(dir)
+        .map((name) => name.replace(/\.tsx?$/, ''))
+        .filter((name) => !/^(_|\[|index$)/.test(name))
+    expect(routes(pages).filter((r) => !SITE_ROUTES.includes(r))).toEqual([])
+    expect(
+      routes(path.join(pages, '[username]')).filter(
+        (r) => !USER_ROUTES.includes(r)
+      )
+    ).toEqual([])
+  })
+
+  it('takes a URL for a slug two markets share for neither, whichever creator it names', async () => {
+    // Alice's and Bob's markets both have this slug; the site would show
+    // whichever it found first.
+    await seedMarket('alice1', {
+      data: { slug: 'shared-slug', creatorUsername: 'Alice' },
+    })
+    await seedMarket('bob1', {
+      data: { slug: 'shared-slug', creatorUsername: 'Bob' },
+    })
+    const resolved = await resolveMarketKeys(client, [
+      'https://manifold.markets/Bob/shared-slug',
+      'https://manifold.markets/Alice/shared-slug',
+    ])
+    expect(resolved).toEqual([
+      {
+        key: 'https://manifold.markets/Bob/shared-slug',
+        contractId: undefined,
+        ambiguous: ['alice1', 'bob1'],
+      },
+      {
+        key: 'https://manifold.markets/Alice/shared-slug',
+        contractId: undefined,
+        ambiguous: ['alice1', 'bob1'],
+      },
+    ])
+    await expect(
+      runConversionWave(client, ['https://manifold.markets/Bob/shared-slug'], {
+        apply: true,
+        operatorId: OPERATOR,
+      })
+    ).rejects.toThrow(/could be any of alice1, bob1/)
+    // Only the id tells them apart.
+    expect((await resolveMarketKeys(client, ['bob1']))[0].contractId).toBe(
+      'bob1'
+    )
   })
 
   it('takes a slug two markets share for neither', async () => {
@@ -1492,6 +1657,62 @@ describe('the script', () => {
     expect(statements).toEqual([])
   })
 
+  it("counts a loopback database as local only if it carries the local marker, and won't apply on one without it", async () => {
+    expect(await confirmLocalTarget(client, 'LOCAL')).toBe('LOCAL')
+    expect(await confirmLocalTarget(client, 'PROD')).toBe('PROD')
+    await seedMarket('m1')
+    await db.query(`insert into users (id) values ('${OPERATOR}')`)
+    for (const comment of [null, 'default administrative connection database'])
+      try {
+        await markLocal(comment)
+        const target = await confirmLocalTarget(client, 'LOCAL')
+        expect(target).toBe(
+          'a database on a loopback address without the local marker'
+        )
+        const { io: files, lines } = io({ 'wave.txt': 'm1' })
+        await expect(
+          runConversionCommand(
+            client,
+            ['wave.txt', '--apply', '--env', 'local', '--operator', OPERATOR],
+            files
+          )
+        ).rejects.toThrow(/without the local marker, which is not prod/)
+        expect(lines[0]).toBe(`Connected to ${target}.`)
+      } finally {
+        await markLocal(LOCAL_DATABASE_MARKER)
+      }
+    expect((await mechanismOf('m1')).mechanism).toBe('cpmm-multi-1')
+  })
+
+  it('writes the report even when printing fails', async () => {
+    await seedMarket('m1')
+    await db.query(`insert into users (id) values ('${OPERATOR}')`)
+    const { io: files, written } = io({ 'wave.txt': 'm1' })
+    const out = await runConversionCommand(
+      client,
+      [
+        'wave.txt',
+        '--apply',
+        '--env',
+        'local',
+        '--operator',
+        OPERATOR,
+        '--out',
+        'r.json',
+      ],
+      {
+        ...files,
+        print: () => {
+          throw new Error('stdout is gone')
+        },
+      }
+    )
+    expect(out.exitCode).toBe(0)
+    expect(JSON.parse(written[path.resolve('r.json')])).toMatchObject({
+      counts: { converted: 1 },
+    })
+  })
+
   it('dry-runs an allowlist file and writes the report where it is told', async () => {
     await seedMarket('m1')
     await seedMarket('m2', { data: { closeTime: NOW - DAY } })
@@ -1592,6 +1813,8 @@ describe('a run over a list', () => {
     await seedMarket('done', { data: { mechanism: 'cpmm-multi-2' } })
   }
   const LIST = ['good1', 'orders', 'slug-of-good2', 'missing', 'closed', 'done']
+  // A key naming no market stops a real run (see below).
+  const APPLY_LIST = LIST.filter((key) => key !== 'missing')
 
   beforeEach(() => announce.mockClear())
 
@@ -1609,7 +1832,8 @@ describe('a run over a list', () => {
       environment: 'DEV',
       listed: 6,
       processed: 6,
-      failed: false,
+      // A key named no market.
+      failed: true,
       stoppedOnError: false,
       counts: {
         converted: 0,
@@ -1650,7 +1874,7 @@ describe('a run over a list', () => {
 
   it('converts the markets that pass, one at a time, and goes on past the others', async () => {
     await seedWave()
-    const report = await runConversionWave(client, LIST, {
+    const report = await runConversionWave(client, APPLY_LIST, {
       apply: true,
       operatorId: OPERATOR,
       announce,
@@ -1661,7 +1885,7 @@ describe('a run over a list', () => {
       already_converted: 1,
       refused: 2,
       busy: 0,
-      not_found: 1,
+      not_found: 0,
       ambiguous: 0,
       invalid: 0,
       error: 0,
@@ -1689,7 +1913,7 @@ describe('a run over a list', () => {
 
     // The same list again converts nothing more.
     announce.mockClear()
-    const again = await runConversionWave(client, LIST, {
+    const again = await runConversionWave(client, APPLY_LIST, {
       apply: true,
       operatorId: OPERATOR,
       announce,
@@ -1714,7 +1938,7 @@ describe('a run over a list', () => {
         for each row execute function meddle();
     `)
     const lines: string[] = []
-    const report = await runConversionWave(client, LIST, {
+    const report = await runConversionWave(client, APPLY_LIST, {
       apply: true,
       operatorId: OPERATOR,
       print: (line) => lines.push(line),
@@ -1745,7 +1969,7 @@ describe('a run over a list', () => {
       create trigger meddle after update on contracts
         for each row execute function meddle();
     `)
-    const report = await runConversionWave(client, LIST, {
+    const report = await runConversionWave(client, APPLY_LIST, {
       apply: true,
       operatorId: OPERATOR,
       stopOnError: true,
@@ -1753,7 +1977,7 @@ describe('a run over a list', () => {
     })
     expect(report).toMatchObject({
       processed: 1,
-      listed: 6,
+      listed: 5,
       stoppedOnError: true,
       failed: true,
     })
@@ -1830,15 +2054,55 @@ describe('a run over a list', () => {
     expect((await mechanismOf('m2')).mechanism).toBe('cpmm-multi-1')
   })
 
+  it('converts nothing for real while a key names no market, and calls the run failed', async () => {
+    await seedWave()
+    await expect(
+      runConversionWave(client, LIST, {
+        apply: true,
+        operatorId: OPERATOR,
+        announce,
+      })
+    ).rejects.toThrow(/Nothing converted: missing names no market/)
+    expect((await mechanismOf('good1')).mechanism).toBe('cpmm-multi-1')
+    const dry = await runConversionWave(client, ['missing'], { apply: false })
+    expect(dry).toMatchObject({ failed: true, counts: { not_found: 1 } })
+  })
+
+  it('makes and returns the whole report when printing fails after a commit, separators and all', async () => {
+    await seedMarket('good1')
+    await seedMarket('good2')
+    let converted = 0
+    const report = await runConversionWave(client, ['good1', 'good2'], {
+      apply: true,
+      operatorId: OPERATOR,
+      announce: async () => {
+        converted++
+        return { revalidationRequested: true }
+      },
+      // The printer fails on the blank line after a commit, and on everything
+      // after that.
+      print: (line) => {
+        if (converted > 0 && line === '') throw new Error('stdout is gone')
+        if (converted > 0) throw new Error('stdout is gone')
+      },
+    })
+    expect(report.markets.map((m) => [m.contractId, m.status])).toEqual([
+      ['good1', 'converted'],
+      ['good2', 'converted'],
+    ])
+    expect(report.printFailures).toBeGreaterThan(0)
+    expect((await mechanismOf('good2')).mechanism).toBe('cpmm-multi-2')
+  })
+
   it('takes only the first markets of the list when given a limit', async () => {
     await seedWave()
-    const report = await runConversionWave(client, LIST, {
+    const report = await runConversionWave(client, APPLY_LIST, {
       apply: true,
       operatorId: OPERATOR,
       limit: 2,
       announce,
     })
-    expect(report).toMatchObject({ listed: 6, processed: 2 })
+    expect(report).toMatchObject({ listed: 5, processed: 2 })
     expect(report.markets.map((m) => m.contractId)).toEqual(['good1', 'orders'])
     expect((await mechanismOf('good2')).mechanism).toBe('cpmm-multi-1')
   })
@@ -1952,6 +2216,7 @@ describe('the eligibility query', () => {
   const SCRIPT_ONLY: ConversionRefusalCode[] = [
     'liquidity_weights_unsound',
     'payout_not_finite',
+    'providers_underpaid',
     'liquidity_add_unsound',
   ]
 
@@ -1962,6 +2227,11 @@ describe('the eligibility query', () => {
       data: { addAnswersMode: 'ANYONE' },
       answers: { 2: { is_other: true } },
     })
+    // A p a hair off 0.5 in decimals, which is 0.5 as a double, as the app
+    // reads it; and an empty addAnswersMode, which answer creation reads as
+    // disabled, with no Other.
+    await seedMarket('good4', { answers: { 1: { p: '0.50000000000000001' } } })
+    await seedMarket('good5', { data: { addAnswersMode: '' } })
     for (const [n, [, , seed]] of REFUSED_ROWS.entries()) await seed(`r${n}`)
 
     const eligible: string[] = []
@@ -1970,6 +2240,8 @@ describe('the eligibility query', () => {
       'good1',
       'good2',
       'good3',
+      'good4',
+      'good5',
       ...REFUSED_ROWS.map((_, n) => `r${n}`),
     ]) {
       const report = await dryRun(id)
@@ -1980,7 +2252,13 @@ describe('the eligibility query', () => {
       )
         scriptOnly.push(id)
     }
-    expect(eligible.sort()).toEqual(['good1', 'good2', 'good3'])
+    expect(eligible.sort()).toEqual([
+      'good1',
+      'good2',
+      'good3',
+      'good4',
+      'good5',
+    ])
     const sqlIds = await listed()
     expect(sqlIds).toEqual(expect.arrayContaining(eligible))
     expect(sqlIds.filter((id) => !eligible.includes(id)).sort()).toEqual(

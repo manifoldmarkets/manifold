@@ -43,6 +43,21 @@ export const CONVERSION_STORED_PROB_TOLERANCE = 1e-6
 // one drizzle of a small pending amount.
 export const CONVERSION_PROBE_AMOUNT = 1000
 export const CONVERSION_SMALL_PROBE_AMOUNT = 1
+// The deepest a pool side may be. Below 2^24 (16,777,216) a double's spacing
+// is at most 2^(23 - 52) = 2^-29, about 1.9e-9, so adding Ṁ0.01 (or the share
+// of it one side of one answer takes, down to about 1e-4 of it) changes the
+// side by that amount to within 1e-9 of a mana, a millionth of the Ṁ0.01 or
+// less. A side of 2^51 has a spacing of 0.5, and a drizzle of Ṁ0.24 leaves it
+// as it was. 1e7 keeps well inside that.
+export const CONVERSION_MAX_POOL_SIDE = 1e7
+// Pending liquidity below this, on the market, is dust: the drizzle moves
+// none of it at or below 1e-7, and moves amounts so small that the pools may
+// not show them. Answers' own pending liquidity is refused outright (a
+// cpmm-multi-1 market whose answers sum to one takes none).
+export const CONVERSION_MIN_PENDING = 0.01
+// How much less than the pools pay the providers may be paid in all, in any
+// outcome: resolution pays no provider whose share is under Ṁ0.001.
+export const CONVERSION_PAYOUT_SHORTFALL_TOLERANCE = 0.01
 
 // Outcome types that are cpmm-multi-1 and never convert: they take bets across
 // several answers at once, which cpmm-multi-2 refuses.
@@ -88,6 +103,9 @@ export type ConversionMarketState = {
   // live answers on a market whose data has the array, and bets read them
   // from there.
   cachedAnswerIds: string[] | undefined
+  // Whether any cached answer has an id that isn't a JSON string (a number
+  // matches a text id in SQL, and the handlers would keep both).
+  cachedAnswersMalformed: boolean
   // Its liquidity provisions (contract_liquidity), which resolution pays the
   // pools out to.
   liquidities: LiquidityProvision[]
@@ -118,10 +136,17 @@ export const CONVERSION_REFUSALS = {
   answer_resolved: 'An answer is resolved',
   answers_cache_missing:
     "The market's data has no answers array, so the handlers would not see its answers",
+  answers_cache_malformed:
+    "The market's cached answers include one whose id isn't a string",
   answers_cache_stale:
     "The market's cached answers name an answer it doesn't have",
   other_answer_required:
     'Answers can be added, which takes exactly one Other answer',
+  pool_too_deep: `A pool side is above ${CONVERSION_MAX_POOL_SIDE}, where small liquidity adds wouldn't change it`,
+  pending_liquidity_dust: `The market has pending liquidity below ${CONVERSION_MIN_PENDING}, which the drizzle can't add soundly`,
+  answer_pending_liquidity:
+    'An answer has pending liquidity of its own, which wave 1 does not take',
+  providers_underpaid: `In some outcome resolution would pay the providers more than ${CONVERSION_PAYOUT_SHORTFALL_TOLERANCE} less than the pools pay`,
   pool_not_positive:
     "An answer's pool has a side that is not a positive number",
   answer_p_not_half:
@@ -228,8 +253,11 @@ export type ConversionSnapshot = {
   // side, and every other answer's NO side.
   poolPayoutIfWins: { [answerId: string]: number }
   // The same with the pending liquidity, which resolution pays out too: what
-  // the providers are paid in all.
+  // the providers are owed in all.
   payoutIfWins: { [answerId: string]: number }
+  // What resolution's payout function pays the market's own providers in all,
+  // each provider under Ṁ0.001 left out as it leaves them out.
+  providersPaidIfWins: { [answerId: string]: number }
   pendingSubsidy: { market: number; answers: number; total: number }
 }
 
@@ -238,7 +266,10 @@ export const takeConversionSnapshot = (
   marketSubsidyPool: number,
   // As the market prices its answers before converting (every answer at p =
   // 0.5), or as it does once converted (each at its own p).
-  priced: 'before-converting' | 'once-converted'
+  priced: 'before-converting' | 'once-converted',
+  // The market's liquidity provisions. One standing for them all if not
+  // given.
+  liquidities: LiquidityProvision[] = ALL_PROVIDERS
 ): ConversionSnapshot => {
   const rows = answers.map((a) => ({
     id: a.id,
@@ -268,6 +299,20 @@ export const takeConversionSnapshot = (
         resolutionPayoutIfWins(answers, a.id, marketSubsidyPool),
       ])
     ),
+    providersPaidIfWins: Object.fromEntries(
+      answers.map((a) => [
+        a.id,
+        sumBy(
+          getMultiLiquidityPoolPayouts(
+            answers,
+            { [a.id]: 1 },
+            liquidities,
+            marketSubsidyPool
+          ),
+          (p) => p.payout
+        ),
+      ])
+    ),
     pendingSubsidy: {
       market: marketSubsidyPool,
       answers: answerSubsidy,
@@ -285,6 +330,9 @@ export const nonFiniteAmounts = (snapshot: ConversionSnapshot) => [
     .filter(([, x]) => !isFiniteNumber(x))
     .map(([id, x]) => `pools pay ${x} if ${id} wins`),
   ...Object.entries(snapshot.payoutIfWins)
+    .filter(([, x]) => !isFiniteNumber(x))
+    .map(([id, x]) => `providers are owed ${x} if ${id} wins`),
+  ...Object.entries(snapshot.providersPaidIfWins)
     .filter(([, x]) => !isFiniteNumber(x))
     .map(([id, x]) => `providers are paid ${x} if ${id} wins`),
 ]
@@ -340,7 +388,8 @@ export const checkConservation = (
     )
     for (const [what, payouts] of [
       ['pools pay', 'poolPayoutIfWins'],
-      ['providers are paid', 'payoutIfWins'],
+      ['providers are owed', 'payoutIfWins'],
+      ['providers are paid', 'providersPaidIfWins'],
     ] as const) {
       const payoutBefore = before[payouts][b.id]
       const payoutAfter = after[payouts][b.id]
@@ -557,6 +606,7 @@ export const screenMarket = (
   if (resolved.length > 0)
     refuse('answer_resolved', resolved.map(label).join(', '))
 
+  if (state.cachedAnswersMalformed) refuse('answers_cache_malformed')
   if (state.cachedAnswerIds === undefined) refuse('answers_cache_missing')
   else {
     const live = new Set(answers.map((a) => a.id))
@@ -577,6 +627,8 @@ export const screenMarket = (
   if (state.answersWithNullBalances.length > 0)
     refuse('answer_balance_missing', state.answersWithNullBalances.join(', '))
 
+  // Whether the providers' shares can be paid out at all (checked below).
+  let sharesSound = false
   if (state.liquidities.length === 0) refuse('no_liquidity_providers')
   else {
     const weights = Object.values(
@@ -591,6 +643,7 @@ export const screenMarket = (
         'liquidity_weights_unsound',
         `${weights.length} providers, shares summing to ${sum(weights)}`
       )
+    else sharesSound = true
   }
 
   const badPools = answers.filter(
@@ -609,6 +662,27 @@ export const screenMarket = (
   const badSubsidy = answers.filter(
     (a) => !isFiniteNumber(a.subsidyPool ?? 0) || (a.subsidyPool ?? 0) < 0
   )
+  const deep = answers.filter(
+    // Infinite or missing sides are pool_not_positive.
+    (a) =>
+      (isFiniteNumber(a.poolYes) && a.poolYes > CONVERSION_MAX_POOL_SIDE) ||
+      (isFiniteNumber(a.poolNo) && a.poolNo > CONVERSION_MAX_POOL_SIDE)
+  )
+  if (deep.length > 0)
+    refuse(
+      'pool_too_deep',
+      deep
+        .map((a) => `${label(a)}: YES ${a.poolYes}, NO ${a.poolNo}`)
+        .join('; ')
+    )
+  if (state.subsidyPool > 0 && state.subsidyPool < CONVERSION_MIN_PENDING)
+    refuse('pending_liquidity_dust', `${state.subsidyPool}`)
+  const answerPending = answers.filter((a) => (a.subsidyPool ?? 0) > 0)
+  if (answerPending.length > 0)
+    refuse(
+      'answer_pending_liquidity',
+      answerPending.map((a) => `${label(a)}: ${a.subsidyPool}`).join('; ')
+    )
   if (badSubsidy.length > 0)
     refuse(
       'subsidy_not_finite',
@@ -626,10 +700,35 @@ export const screenMarket = (
   if (badPools.length > 0 || answers.length === 0) return { refusals }
 
   // Each amount on its own can be finite and their sums not.
-  const nonFinite = nonFiniteAmounts(
-    takeConversionSnapshot(answers, state.subsidyPool, 'before-converting')
+  const snapshot = takeConversionSnapshot(
+    answers,
+    state.subsidyPool,
+    'before-converting',
+    state.liquidities
   )
+  const nonFinite = nonFiniteAmounts(snapshot)
   if (nonFinite.length > 0) refuse('payout_not_finite', nonFinite.join('; '))
+  else if (sharesSound) {
+    const short = answers.filter(
+      (a) =>
+        !(
+          snapshot.payoutIfWins[a.id] - snapshot.providersPaidIfWins[a.id] <=
+          CONVERSION_PAYOUT_SHORTFALL_TOLERANCE
+        )
+    )
+    if (short.length > 0)
+      refuse(
+        'providers_underpaid',
+        short
+          .map(
+            (a) =>
+              `if ${label(a)} wins: owed ${snapshot.payoutIfWins[a.id]}, paid ${
+                snapshot.providersPaidIfWins[a.id]
+              }`
+          )
+          .join('; ')
+      )
+  }
 
   const outOfRange = answers.filter((a) => {
     const prob = probAsCpmmMulti1(a)

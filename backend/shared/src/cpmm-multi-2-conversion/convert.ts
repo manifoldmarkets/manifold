@@ -164,6 +164,7 @@ type MarketRow = {
   unique_bettor_count: number | null
   last_bet_time: number | null
   cached_answer_ids: string[] | null
+  cached_answers_malformed: boolean
 }
 
 // The market's row, then its answers' rows, then its resting orders and its
@@ -192,8 +193,14 @@ const readMarketState = async (
       unique_bettor_count::float8 as unique_bettor_count,
       (data->>'lastBetTime')::float8 as last_bet_time,
       case when jsonb_typeof(data->'answers') = 'array' then
-        array(select e->>'id' from jsonb_array_elements(data->'answers') e)
-      end as cached_answer_ids
+        array(select e->>'id' from jsonb_array_elements(data->'answers') e
+          where jsonb_typeof(e->'id') = 'string')
+      end as cached_answer_ids,
+      -- An id that isn't a JSON string (a number reads as the same text).
+      case when jsonb_typeof(data->'answers') = 'array' then exists (
+        select 1 from jsonb_array_elements(data->'answers') e
+        where jsonb_typeof(e->'id') is distinct from 'string'
+      ) else false end as cached_answers_malformed
     from contracts
     where id = $1
     ${lock ? 'for update' : ''}`,
@@ -267,6 +274,7 @@ const readMarketState = async (
       .filter((r) => r.balance_missing)
       .map((r) => `${r.index} (${r.id})`),
     cachedAnswerIds: row.cached_answer_ids ?? undefined,
+    cachedAnswersMalformed: row.cached_answers_malformed,
     liquidities,
     restingOrders: orders.resting,
     expiredRestingOrders: orders.expired,
@@ -367,7 +375,8 @@ export const convertMarketToCpmmMulti2 = async (
     const before = takeConversionSnapshot(
       state.answers,
       state.subsidyPool,
-      'before-converting'
+      'before-converting',
+      state.liquidities
     )
     if (refusals.length > 0)
       return {
@@ -384,7 +393,8 @@ export const convertMarketToCpmmMulti2 = async (
       const after = takeConversionSnapshot(
         state.answers,
         state.subsidyPool,
-        'once-converted'
+        'once-converted',
+        state.liquidities
       )
       return {
         contractId,
@@ -415,7 +425,8 @@ export const convertMarketToCpmmMulti2 = async (
     const after = takeConversionSnapshot(
       stateAfter.answers,
       stateAfter.subsidyPool,
-      'once-converted'
+      'once-converted',
+      stateAfter.liquidities
     )
     const conservation = checkConservation(before, after)
     const problems = [...conservation.differences]
