@@ -1,6 +1,7 @@
+import type { AutomationLeague } from 'common/bdl/league-automation'
 import { BDL_KICKOFF_FUNDING } from 'common/bdl/constants'
 import { BdlLeagueKey } from 'common/bdl/leagues'
-import { MAJOR_LEAGUES, MajorLeague } from 'common/bdl/major-leagues'
+import { MAJOR_LEAGUES, MONEYLINE_LEAGUES } from 'common/bdl/major-leagues'
 import { SPORT_LEAGUE_LABEL } from 'common/sports-calendar'
 import { SPORTS_GAME_EVENT_PATTERNS } from 'common/sports-discovery'
 import { majorOddsKeys } from './major-moneyline-identity'
@@ -21,7 +22,7 @@ export type BdlCreationLimits = {
 }
 export type BdlBudgetInput = {
   creatorId: string
-  leagueKey: MajorLeague
+  leagueKey: AutomationLeague
   waveLeagueKeys: readonly BdlLeagueKey[]
   expectedBaseAnte: number
   limits: BdlCreationLimits
@@ -60,7 +61,7 @@ const legacyMajorLeagueKeys = Object.fromEntries(
   MAJOR_LEAGUES.map((key) => [SPORT_LEAGUE_LABEL[key], key])
 )
 const leagueByOddsKey = Object.fromEntries(
-  MAJOR_LEAGUES.flatMap((league) =>
+  MONEYLINE_LEAGUES.flatMap((league) =>
     majorOddsKeys(league).map((key) => [key, league])
   )
 )

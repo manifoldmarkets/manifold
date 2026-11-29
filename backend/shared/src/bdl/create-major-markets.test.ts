@@ -1,5 +1,10 @@
 import { BDL_MIN_CREATION_LEAD_MS } from 'common/bdl/constants'
-import { MajorLeague, MajorSettings } from 'common/bdl/major-leagues'
+import type { AutomationLeague } from 'common/bdl/league-automation'
+import {
+  MajorLeague,
+  MajorSettings,
+  MoneylineLeague,
+} from 'common/bdl/major-leagues'
 import { bdlEventId } from 'common/sports-ids'
 import { ProviderOdds } from 'common/sports-provider'
 import { calendarPhaseKey, SPORTS_CALENDAR } from 'common/sports-calendar'
@@ -89,7 +94,7 @@ const firstPhase = (league: MajorLeague) =>
 const enabled = (league: MajorLeague) => ({
   [calendarPhaseKey(firstPhase(league))]: true,
 })
-const settings = (league: MajorLeague): MajorSettings => ({
+const settings = <L extends AutomationLeague>(league: L): MajorSettings<L> => ({
   league,
   baseAnte: 175,
   startsOn: '2026-10-01',
@@ -115,7 +120,7 @@ const game = (id: number, extra: Partial<MajorGame> = {}): MajorGame => ({
   season: 2026,
   ...extra,
 })
-const line = (league: MajorLeague, g: MajorGame): ProviderOdds => ({
+const line = (league: MoneylineLeague, g: MajorGame): ProviderOdds => ({
   eventId: bdlEventId(league, g.id),
   vendor: 'polymarket',
   updatedAtMs: initial,
