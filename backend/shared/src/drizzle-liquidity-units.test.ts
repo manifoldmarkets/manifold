@@ -291,6 +291,27 @@ describe('the drizzle on a market that keeps LP shares', () => {
     expect(rowUpdates()).toHaveLength(0)
   })
 
+  it('writes nothing when its check of the prices took too long', async () => {
+    market = binaryMarket(100)
+    rows = [par('a', 1000), add('b', 100, 'b1')]
+    // The check began at 0; the writes would come 2.5 seconds after.
+    let clock = 0
+    jest.spyOn(performance, 'now').mockImplementation(() => {
+      const t = clock
+      clock += 2500
+      return t
+    })
+    await drizzleLiquidity()
+    expect(updateContract).not.toHaveBeenCalled()
+    expect(rowUpdates()).toHaveLength(0)
+    expect(insertLiquidity).not.toHaveBeenCalled()
+    expect(
+      mocked(log).mock.calls.some((c) =>
+        c.join(' ').includes('a check that took too long')
+      )
+    ).toBe(true)
+  })
+
   it('grants the first provider the pools before issuing, where nobody holds shares', async () => {
     // A took out all it put in and holds no shares; the pool is still
     // worth 1,000, which resolution would pay A.

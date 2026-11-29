@@ -206,7 +206,7 @@ const drizzleMarket = async (
     // at a time, issued shares at what the pools are worth now.
     if (usesLpUnits(contract) && (await keepsLpUnits(pgTrans, contractId))) {
       unitsMarkets.add(contractId)
-      waits(await drizzleUnitsMarket(pgTrans, contract, snapshot))
+      waits(await drizzleUnitsMarket(pgTrans, contract, snapshot, checkedAt))
       return
     }
 
@@ -394,7 +394,10 @@ const drizzleMarket = async (
 const drizzleUnitsMarket = async (
   tx: SupabaseTransaction,
   contract: CPMMContract | CPMMMultiContract,
-  snapshot: DrizzlePriceSnapshot | undefined
+  snapshot: DrizzlePriceSnapshot | undefined,
+  // When the check of the prices began (performance.now()): just before
+  // the snapshot was read.
+  checkedAt: number
 ): Promise<string | undefined> => {
   const { id: contractId, slug } = contract
   // A resolved market has paid its pending liquidity out (resolution
@@ -447,11 +450,58 @@ const drizzleUnitsMarket = async (
     plan.amount
   )
   if (lossWait) return lossWait
+  // The check of the prices still fresh enough to count, just before the
+  // pools are written. Everything is written after it, the pools first.
+  const late = tookTooLong(checkedAt)
+  if (late) return late
+
+  // The pools and the buckets, as worked out under the lock. On a multiple
+  // choice market, only the answers whose pool or bucket the run changes
+  // are written, each with the same fields, as one bulk update needs.
+  const bucketAfter = (answerId?: string) =>
+    plan.buckets.find((b) => b.answerId === answerId)?.after
+  if (pools.kind === 'binary') {
+    const after = plan.pools[0]?.after
+    await updateContract(tx, contractId, {
+      ...(after ? { pool: after.pool, p: after.p } : {}),
+      subsidyPool: bucketAfter(undefined) ?? buckets.market,
+    })
+  } else if (isMultiCpmm(contract)) {
+    const poolAfter = Object.fromEntries(
+      plan.pools.map((x) => [x.answerId as string, x.after])
+    )
+    const answerUpdates = contract.answers
+      .filter(
+        (a) =>
+          poolAfter[a.id] !== undefined ||
+          bucketAfter(a.id) !== (a.subsidyPool ?? 0)
+      )
+      .map((a) => {
+        const { pool, p } = poolAfter[a.id] ?? {
+          pool: { YES: a.poolYes, NO: a.poolNo },
+          p: answerP(a),
+        }
+        return {
+          id: a.id,
+          poolYes: pool.YES,
+          poolNo: pool.NO,
+          p,
+          prob: getCpmmProbability(pool, p),
+          subsidyPool: bucketAfter(a.id) ?? a.subsidyPool ?? 0,
+        }
+      })
+    if (answerUpdates.length > 0)
+      await updateAnswers(tx, contractId, answerUpdates)
+    await updateContract(tx, contractId, {
+      subsidyPool: bucketAfter(undefined) ?? buckets.market,
+    })
+  }
 
   // The rows of amount 0 due first, then each row's part: its pending
   // lowered from what it was read as, its LP shares, and the part's record.
   // Under the lock nothing else writes these rows, so one that has changed
-  // means something wrote outside it, and nothing goes in.
+  // means something wrote outside it: this throws, and the transaction,
+  // pools included, rolls back.
   await insertLiquidityAdjustments(tx, contract, plan)
   const read = Object.fromEntries(liquidities.map((l) => [l.id, l]))
   for (const row of plan.rows) {
@@ -476,43 +526,6 @@ const drizzleUnitsMarket = async (
         500,
         `Liquidity row ${row.id} changed while it was being deployed`
       )
-  }
-
-  // The pools and the buckets, as worked out under the lock.
-  const bucketAfter = (answerId?: string) =>
-    plan.buckets.find((b) => b.answerId === answerId)?.after
-  if (pools.kind === 'binary') {
-    const after = plan.pools[0]?.after
-    await updateContract(tx, contractId, {
-      ...(after ? { pool: after.pool, p: after.p } : {}),
-      subsidyPool: bucketAfter(undefined) ?? buckets.market,
-    })
-  } else if (isMultiCpmm(contract)) {
-    const poolAfter = Object.fromEntries(
-      plan.pools.map((x) => [x.answerId as string, x.after])
-    )
-    // Every answer gets the same fields, as one bulk update needs.
-    await updateAnswers(
-      tx,
-      contractId,
-      contract.answers.map((a) => {
-        const { pool, p } = poolAfter[a.id] ?? {
-          pool: { YES: a.poolYes, NO: a.poolNo },
-          p: answerP(a),
-        }
-        return {
-          id: a.id,
-          poolYes: pool.YES,
-          poolNo: pool.NO,
-          p,
-          prob: getCpmmProbability(pool, p),
-          subsidyPool: bucketAfter(a.id) ?? a.subsidyPool ?? 0,
-        }
-      })
-    )
-    await updateContract(tx, contractId, {
-      subsidyPool: bucketAfter(undefined) ?? buckets.market,
-    })
   }
 
   log(
