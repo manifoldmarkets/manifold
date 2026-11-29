@@ -231,14 +231,17 @@ export type LiquidityWithdrawalPlan = {
     jointTaken: number
     after: number
   }[]
-  // The add rows whose `pending` is lowered: before, after, and the mana
-  // returned to the row's provider.
+  // The add rows whose `pending` is lowered: before, after, what comes
+  // off it, and the mana returned to the row's provider. `taken` is what
+  // is written, off what the row says: `after` is a double, which can't
+  // hold every balance less a small amount.
   pendingRows: {
     id: string
     userId: string
     answerId?: string
     before: number
     after: number
+    taken: number
     returned: number
   }[]
   // Everyone paid, in order of user id.
@@ -709,6 +712,7 @@ const planByShares = (
           userId: row.userId,
           before: row.pending,
           after,
+          taken: off,
           returned,
         }
       }),
@@ -917,6 +921,7 @@ const planByShares = (
             : { answerId: bucket.answerId }),
           before: r.before,
           after: r.after,
+          taken: r.taken,
           returned: r.returned,
         }))
     )

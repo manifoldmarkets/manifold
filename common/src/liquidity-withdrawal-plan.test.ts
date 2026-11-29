@@ -607,7 +607,7 @@ describe('a withdrawal on a market that keeps LP shares', () => {
       row: { amount: -10, shares: 0 },
     })
     expect(plan.pendingRows).toEqual([
-      { id: 'b', userId: 'b', before: 10, after: 0, returned: 10 },
+      { id: 'b', userId: 'b', before: 10, after: 0, taken: 10, returned: 10 },
     ])
     expect(plan.poolAmount).toBe(0)
     const after = expectSound(market, plan)
@@ -966,7 +966,14 @@ describe('asking for all pending and the pools down to a worst-case payout', () 
     expect(creditsOf(none).whale).toBe(10000)
     expect(creditsOf(none).house).toBeCloseTo(1000, 6)
     expect(none.pendingRows).toEqual([
-      { id: 'w1', userId: 'whale', before: 10000, after: 0, returned: 10000 },
+      {
+        id: 'w1',
+        userId: 'whale',
+        before: 10000,
+        after: 0,
+        taken: 10000,
+        returned: 10000,
+      },
     ])
     expectSound(pending, none)
     // One part in (2,500), 7,500 pending: 7,500 back whole, and the pools'

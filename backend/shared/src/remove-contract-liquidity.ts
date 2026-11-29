@@ -20,6 +20,7 @@ import {
 import { LOAN_DAILY_INTEREST_RATE } from 'common/loans'
 import { convertLiquidity } from 'common/supabase/liquidity'
 import { formatMoneyWithDecimals } from 'common/util/format'
+import { exactSum } from 'common/util/math'
 import { createLiquidityReturnedNotifications } from 'shared/notifications/create-liquidity-returned-notifications'
 import { updateAnswers } from 'shared/supabase/answers'
 import { updateContract } from 'shared/supabase/contracts'
@@ -183,17 +184,26 @@ export const removeContractLiquidityInTx = async (
       `Liquidity provider ${missing.join(', ')} of this market was not found`
     )
 
+  // Every pending balance below is lowered in SQL, as the exact decimal it
+  // is kept as less what leaves it, or set to 0 where all of it goes, as
+  // branch A (#4391) wrote the market's: written back from a double, Ṁ1e16
+  // less Ṁ1 is Ṁ1e16 again, and 0.3 less 0.1 is 0.19999999999999998.
+  const takenFrom = (bucket: LiquidityWithdrawalPlan['buckets'][number]) =>
+    exactSum([bucket.ownTaken, bucket.jointTaken])
+
   // The add rows whose pending liquidity comes back, each from what it was
   // read as: under the lock nothing else writes them, so a row that has
   // changed means something wrote outside it, and nothing is paid.
   for (const row of plan.pendingRows) {
     const updated = await tx.oneOrNone(
       `update contract_liquidity
-      set data = jsonb_set(data, '{pending}', to_jsonb($3::numeric))
+      set data = jsonb_set(data, '{pending}', to_jsonb(
+        case when $5 then 0::numeric
+        else (data->>'pending')::numeric - $3::numeric end))
       where contract_id = $1 and liquidity_id = $2
         and (data->>'pending')::numeric = $4::numeric
       returning liquidity_id`,
-      [contractId, row.id, row.after, row.before]
+      [contractId, row.id, row.taken, row.before, row.after === 0]
     )
     if (!updated)
       throw new APIError(
@@ -202,23 +212,25 @@ export const removeContractLiquidityInTx = async (
       )
   }
 
-  // The answers: their pools, if the withdrawal takes from them, and their
-  // own pending liquidity, written as the values worked out under the
-  // locks. Every answer gets the same fields, as one bulk update needs.
+  // The answers: their pools, if the withdrawal takes from them, as worked
+  // out under the locks, in one bulk update (every answer gets the same
+  // fields); then the own pending liquidity of each that gives some up.
   // Announced after the commit.
   let answerUpdates: (Partial<Answer> & { id: string })[] = []
   if (isMultiCpmm(contract)) {
     const pools = Object.fromEntries(
       (plan.after.answers ?? []).map((a) => [a.id, a])
     )
-    const bucketTaken = Object.fromEntries(
-      plan.buckets.flatMap((b) =>
-        b.answerId === undefined ? [] : [[b.answerId, b.before - b.after]]
-      )
+    const answerBuckets = plan.buckets.flatMap((b) =>
+      b.answerId === undefined ? [] : [{ ...b, answerId: b.answerId }]
     )
-    const changes =
-      plan.after.answers !== undefined ||
-      Object.values(bucketTaken).some((x) => x !== 0)
+    const bucketTaken = Object.fromEntries(
+      answerBuckets.map((b) => [b.answerId, b.before - b.after])
+    )
+    const lowered = answerBuckets.filter(
+      (b) => takenFrom(b) > 0 || b.after !== b.before
+    )
+    const changes = plan.after.answers !== undefined || lowered.length > 0
     // What an answer's own pending liquidity gave up comes off its
     // liquidity too, as an add to it added there.
     const totals = contract.answers.every((a) =>
@@ -235,22 +247,46 @@ export const removeContractLiquidityInTx = async (
               prob: pools[a.id].prob,
             }
           : {}),
-        subsidyPool: plan.after.answerSubsidyPools[a.id] ?? a.subsidyPool ?? 0,
         ...(totals
           ? { totalLiquidity: a.totalLiquidity - (bucketTaken[a.id] ?? 0) }
           : {}),
       }))
-      await updateAnswers(tx, contractId, answerUpdates, { broadcast: false })
+      if (plan.after.answers !== undefined || totals)
+        await updateAnswers(tx, contractId, answerUpdates, {
+          broadcast: false,
+        })
+      const subsidyPools: { [answerId: string]: number } = {}
+      for (const b of lowered) {
+        const { subsidyPool } = await tx.one<{ subsidyPool: number }>(
+          `update answers
+          set subsidy_pool = case when $3 then 0
+            else coalesce(subsidy_pool, 0) - $2::numeric end
+          where id = $1 and contract_id = $4
+          returning subsidy_pool::float8 as "subsidyPool"`,
+          [b.answerId, takenFrom(b), b.after === 0, contractId]
+        )
+        subsidyPools[b.answerId] = subsidyPool
+      }
+      answerUpdates = answerUpdates.map((u) =>
+        u.id in subsidyPools ? { ...u, subsidyPool: subsidyPools[u.id] } : u
+      )
     }
   }
 
-  // The market's own pending liquidity, as worked out under the lock, and
-  // a binary market's pool.
+  // The market's own pending liquidity, and a binary market's pool.
+  const marketBucket = plan.buckets.find((b) => b.answerId === undefined)
   const updated = await updateContract(
     tx,
     contractId,
     {
-      subsidyPool: plan.after.subsidyPool,
+      ...(marketBucket
+        ? {
+            subsidyPool:
+              marketBucket.after === 0
+                ? 0
+                : FieldVal.incrementFromZero(-takenFrom(marketBucket)),
+          }
+        : {}),
       totalLiquidity: FieldVal.increment(-plan.amountPlanned),
       ...(plan.after.pool && contract.mechanism === 'cpmm-1'
         ? { pool: plan.after.pool, p: plan.after.p }

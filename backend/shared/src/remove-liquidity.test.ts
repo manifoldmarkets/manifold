@@ -54,7 +54,10 @@ jest.mock('shared/transact-with-retries', () => ({
 jest.mock('shared/supabase/contracts', () => ({ updateContract: jest.fn() }))
 jest.mock('shared/supabase/liquidity', () => ({ insertLiquidity: jest.fn() }))
 jest.mock('shared/supabase/utils', () => ({
-  FieldVal: { increment: (delta: number) => () => String(delta) },
+  FieldVal: {
+    increment: (delta: number) => () => String(delta),
+    incrementFromZero: (delta: number) => () => String(delta),
+  },
 }))
 jest.mock('shared/txn/run-txn', () => ({ runTxnOutsideBetQueue: jest.fn() }))
 jest.mock('shared/supabase/users', () => ({ broadcastUserUpdates: jest.fn() }))
@@ -113,23 +116,42 @@ const transaction = {
         ? {}
         : null
     if (/update contract_liquidity/.test(sql)) {
-      const [, id, after, before] = values as [string, string, number, number]
+      // Lowered by what comes off it, or to 0 where all of it does.
+      const [, id, taken, before, all] = values as [
+        string,
+        string,
+        number,
+        number,
+        boolean
+      ]
       const l = liquidities.find((x) => x.id === id)
       if (!l || l.pending !== before) return null
-      l.pending = after
-      pendingWrites.push({ id, after, before })
+      l.pending = all ? 0 : before - taken
+      pendingWrites.push({ id, after: l.pending, before })
       return { liquidity_id: id }
     }
     return {}
   }),
   // The answers' locks.
   manyOrNone: jest.fn(async () => []),
+  // The providers' largest position; and an answer's own pending
+  // liquidity lowered by what leaves it, or set to 0 where all of it does.
   one: jest.fn(
     async (
-      _sql: string,
-      _values: unknown,
-      cb: (row: { scale: number }) => number
-    ) => cb({ scale: largestPosition })
+      sql: string,
+      values: unknown[],
+      cb?: (row: { scale: number }) => number
+    ) => {
+      if (/update answers/.test(sql)) {
+        const [id, taken, all] = values as [string, number, boolean]
+        const answer = (
+          contract as unknown as { answers: Answer[] }
+        ).answers.find((a) => a.id === id)!
+        answer.subsidyPool = all ? 0 : (answer.subsidyPool ?? 0) - taken
+        return { subsidyPool: answer.subsidyPool }
+      }
+      return cb!({ scale: largestPosition })
+    }
   ),
   map: jest.fn(
     async (
