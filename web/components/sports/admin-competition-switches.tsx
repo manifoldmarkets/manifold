@@ -10,6 +10,7 @@ import {
   countByReadiness,
   DEFAULT_SWITCH_FILTER,
   filterSwitches,
+  SPORTS_CALENDAR,
   SPORT_LEAGUE_LABEL,
   SportId,
   SportsCalendarStatus,
@@ -27,7 +28,15 @@ import { api } from 'web/lib/api/api'
 // Which calendar phases the daily sports-odds-create and sports-f1-create
 // jobs, and the dry runs below, make markets for. A switch overrides the
 // phase's default in common/sports-calendar.ts.
-export function AdminCompetitionSwitches() {
+const bdlPhases = new Set(
+  SPORTS_CALENDAR.filter((e) => e.provider === 'bdl').map(calendarPhaseKey)
+)
+
+export function AdminCompetitionSwitches({
+  otherProvidersOnly = false,
+}: {
+  otherProvidersOnly?: boolean
+}) {
   const { data, refresh } = useAPIGetter(
     'admin-sports-competition-switches',
     {}
@@ -40,11 +49,14 @@ export function AdminCompetitionSwitches() {
   const [pending, setPending] = useState<Record<string, boolean>>({})
 
   if (!data) return <LoadingIndicator />
-  const shown = filterSwitches(data.switches, filter)
-  const counts = countByReadiness(data.switches, filter)
-  const finished = data.switches.filter((s) => s.status === 'completed')
+  const switches = otherProvidersOnly
+    ? data.switches.filter((s) => !bdlPhases.has(calendarPhaseKey(s)))
+    : data.switches
+  const shown = filterSwitches(switches, filter)
+  const counts = countByReadiness(switches, filter)
+  const finished = switches.filter((s) => s.status === 'completed')
   const sports = sortBy(
-    Object.keys(groupBy(data.switches, (s) => s.sport)) as SportId[],
+    Object.keys(groupBy(switches, (s) => s.sport)) as SportId[],
     (sport) => SPORT_LEAGUE_LABEL[sport]
   )
 
@@ -84,7 +96,7 @@ export function AdminCompetitionSwitches() {
         finishedCount={finished.length}
       />
       <span className="text-ink-500 text-xs">
-        Showing {shown.length} of {data.switches.length} phases.
+        Showing {shown.length} of {switches.length} phases.
         {filter.readiness === 'ready' && counts['needs-validation'] > 0 && (
           <>
             {' '}
