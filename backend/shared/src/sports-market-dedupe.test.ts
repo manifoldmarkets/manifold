@@ -11,6 +11,13 @@ import {
   sameNearbyMoneyline,
 } from './sports-market-dedupe'
 
+// Written when the BALLDONTLIE code was off unless switched on. Tests that
+// need it on set NEXT_PUBLIC_SPORTS_BDL_ENABLED to 'true' themselves.
+beforeEach(() => {
+  if (process.env.NEXT_PUBLIC_SPORTS_BDL_ENABLED === undefined)
+    process.env.NEXT_PUBLIC_SPORTS_BDL_ENABLED = 'false'
+})
+
 jest.mock('./supabase/init', () => ({
   pgp: jest.requireActual('pg-promise')(),
 }))
@@ -511,7 +518,7 @@ it.each(['bdl:nfl:410', 'bdl:mlb:410:prop', 'bdl:mlb:unknown'])(
 
 it('uses only the original event lock for a legacy Odds moneyline with rollout off', async () => {
   process.env = { ...process.env }
-  delete process.env.NEXT_PUBLIC_SPORTS_BDL_ENABLED
+  process.env.NEXT_PUBLIC_SPORTS_BDL_ENABLED = 'false'
   await insert('bdl-counterpart', {
     ...candidate,
     sportsMarketType: 'moneyline',

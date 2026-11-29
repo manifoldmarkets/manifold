@@ -338,7 +338,7 @@ it('does zero I/O for the 2026 football season, bowls, the unverified basketball
     expect(await fetchCollegeMoneylineGames(client, league, day, day)).toEqual(
       []
     )
-  delete process.env.NEXT_PUBLIC_SPORTS_BDL_ENABLED
+  process.env.NEXT_PUBLIC_SPORTS_BDL_ENABLED = 'false'
   expect(
     await fetchCollegeMoneylineGames(
       client,

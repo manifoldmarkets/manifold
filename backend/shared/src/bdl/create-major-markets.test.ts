@@ -328,7 +328,7 @@ afterEach(() => {
   process.env = originalEnv
 })
 it('returns before reading switches or initializing any client with rollout off', async () => {
-  delete process.env.NEXT_PUBLIC_SPORTS_BDL_ENABLED
+  process.env.NEXT_PUBLIC_SPORTS_BDL_ENABLED = 'false'
   expect(
     (await run({ force: true, competitionId: firstPhase('nba').competitionId }))
       .log

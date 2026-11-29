@@ -54,6 +54,13 @@ import { runTxnOutsideBetQueue } from './txn/run-txn'
 import { createSportsContract, SportsContractParams } from './sports-markets'
 import { resolveSportsGameAnte } from './sports-game-ante'
 
+// Written when the BALLDONTLIE code was off unless switched on. Tests that
+// need it on set NEXT_PUBLIC_SPORTS_BDL_ENABLED to 'true' themselves.
+beforeEach(() => {
+  if (process.env.NEXT_PUBLIC_SPORTS_BDL_ENABLED === undefined)
+    process.env.NEXT_PUBLIC_SPORTS_BDL_ENABLED = 'false'
+})
+
 const creator = {
   id: MANIFOLD_SPORTS_USER_IDS[0],
   username: 'ManifoldSports',

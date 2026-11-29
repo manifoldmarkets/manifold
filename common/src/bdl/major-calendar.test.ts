@@ -30,11 +30,11 @@ it('starts every supported moneyline league off and keeps the previous NFL seaso
     SPORTS_CALENDAR.length
   )
 })
-it('shows the legacy calendar and rejects hidden BDL phase changes by default', () => {
+it('shows the legacy calendar and rejects hidden BDL phase changes when switched off', () => {
   const previous = process.env
   process.env = { ...process.env }
   try {
-    delete process.env.NEXT_PUBLIC_SPORTS_BDL_ENABLED
+    process.env.NEXT_PUBLIC_SPORTS_BDL_ENABLED = 'false'
     expect(getSportsCalendar()).toEqual(
       SPORTS_CALENDAR.filter((p) => p.provider !== 'bdl')
     )

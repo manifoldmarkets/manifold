@@ -155,7 +155,7 @@ it('stops a payout when the master turns off after the precheck', async () => {
     .mocked(resolveMarketHelper)
     .mockImplementationOnce(
       async (_market, _user, _creator, _args, _stage, guard) => {
-        delete process.env.NEXT_PUBLIC_SPORTS_BDL_ENABLED
+        process.env.NEXT_PUBLIC_SPORTS_BDL_ENABLED = 'false'
         await guard!(current, tx)
         throw new Error('payout ran with master disabled')
       }

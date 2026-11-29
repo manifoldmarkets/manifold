@@ -81,7 +81,7 @@ it.each([read, save])(
     await expect(handler({ changes }, { uid: 'user' })).rejects.toMatchObject({
       code: 403,
     })
-    delete process.env.NEXT_PUBLIC_SPORTS_BDL_ENABLED
+    process.env.NEXT_PUBLIC_SPORTS_BDL_ENABLED = 'false'
     await expect(handler({ changes }, { uid: 'admin' })).rejects.toMatchObject({
       code: 404,
     })

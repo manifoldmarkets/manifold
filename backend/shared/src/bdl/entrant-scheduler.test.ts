@@ -5,6 +5,13 @@ import { readUfcOffers } from './ufc-winners'
 import { readLeagueAutomation } from './league-automation'
 import { fundEntrantOffer } from './fund-entrant-offer'
 import type { EntrantOffer } from './entrant-markets'
+
+// Written when the BALLDONTLIE code was off unless switched on. Tests that
+// need it on set NEXT_PUBLIC_SPORTS_BDL_ENABLED to 'true' themselves.
+beforeEach(() => {
+  if (process.env.NEXT_PUBLIC_SPORTS_BDL_ENABLED === undefined)
+    process.env.NEXT_PUBLIC_SPORTS_BDL_ENABLED = 'false'
+})
 jest.mock('./atp-winners', () => ({ readAtpOffers: jest.fn() }))
 jest.mock('./pga-winners', () => ({ readPgaOffers: jest.fn() }))
 jest.mock('./ufc-winners', () => ({ readUfcOffers: jest.fn() }))
@@ -61,7 +68,7 @@ it('discovers every eligible winner automatically, isolates a failed league, and
   expect(readUfcOffers).not.toHaveBeenCalled()
 })
 it('turning off master suppresses all provider and database work', async () => {
-  delete process.env.NEXT_PUBLIC_SPORTS_BDL_ENABLED
+  process.env.NEXT_PUBLIC_SPORTS_BDL_ENABLED = 'false'
   expect(await createScheduledEntrantMarkets()).toEqual({
     created: 0,
     skipped: 0,

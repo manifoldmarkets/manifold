@@ -43,7 +43,7 @@ const db = {
 beforeEach(() => {
   jest.clearAllMocks()
   process.env = { ...process.env }
-  delete process.env.NEXT_PUBLIC_SPORTS_BDL_ENABLED
+  process.env.NEXT_PUBLIC_SPORTS_BDL_ENABLED = 'false'
   jest
     .mocked(createSupabaseDirectClient)
     .mockReturnValue(

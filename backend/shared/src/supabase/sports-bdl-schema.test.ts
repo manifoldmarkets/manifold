@@ -8,6 +8,13 @@ import { SPORTS_DATA_PROVIDERS } from 'common/sports-provider'
 import { MANIFOLD_SPORTS_USER_IDS } from 'common/sports'
 import { findSportsMarket } from '../sports-market-dedupe'
 
+// Written when the BALLDONTLIE code was off unless switched on. Tests that
+// need it on set NEXT_PUBLIC_SPORTS_BDL_ENABLED to 'true' themselves.
+beforeEach(() => {
+  if (process.env.NEXT_PUBLIC_SPORTS_BDL_ENABLED === undefined)
+    process.env.NEXT_PUBLIC_SPORTS_BDL_ENABLED = 'false'
+})
+
 jest.mock('./init', () => ({ pgp: jest.requireActual('pg-promise')() }))
 jest.setTimeout(30_000)
 

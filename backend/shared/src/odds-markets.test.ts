@@ -75,6 +75,13 @@ import {
   pollOddsScoresAndResolve,
 } from './odds-markets'
 
+// Written when the BALLDONTLIE code was off unless switched on. Tests that
+// need it on set NEXT_PUBLIC_SPORTS_BDL_ENABLED to 'true' themselves.
+beforeEach(() => {
+  if (process.env.NEXT_PUBLIC_SPORTS_BDL_ENABLED === undefined)
+    process.env.NEXT_PUBLIC_SPORTS_BDL_ENABLED = 'false'
+})
+
 // Pipeline code filters on Date.now(); pin it inside the NFL regular season,
 // before the fixture's kickoff, so the fixtures never go stale.
 const NOW = Date.parse('2026-09-10T12:00:00Z')
@@ -1660,7 +1667,7 @@ afterEach(() => {
 })
 it('preserves legacy NBA creation without BDL locks or switch rechecks when rollout is off', async () => {
   process.env = { ...process.env }
-  delete process.env.NEXT_PUBLIC_SPORTS_BDL_ENABLED
+  process.env.NEXT_PUBLIC_SPORTS_BDL_ENABLED = 'false'
   const competitionId = 'nba-regular-2026-27'
   const locks = jest.fn()
   const db = database({

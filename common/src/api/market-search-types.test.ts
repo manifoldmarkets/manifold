@@ -92,22 +92,22 @@ describe('official sports discovery', () => {
           sort: 'score',
           forYou: '1',
         })
-      ).toBe(flag === 'true')
+      ).toBe(flag !== 'false')
       expect(
         shouldExcludeOfficialSports({
           sportsDiscovery: 'home',
           sort: 'daily-score',
         })
-      ).toBe(flag === 'true')
+      ).toBe(flag !== 'false')
       expect(
         shouldExcludeOfficialSports({ sportsDiscovery: 'new', sort: 'newest' })
-      ).toBe(flag === 'true')
+      ).toBe(flag !== 'false')
       expect(
         shouldExcludeOfficialSports({
           sportsDiscovery: 'sitemap',
           sort: 'score',
         })
-      ).toBe(flag === 'true')
+      ).toBe(flag !== 'false')
       expect(shouldExcludeOfficialSports({ sort: 'newest' })).toBe(false)
       expect(
         shouldExcludeOfficialSports({ sportsDiscovery: 'new', sort: 'score' })
