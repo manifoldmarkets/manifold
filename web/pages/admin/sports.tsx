@@ -299,6 +299,7 @@ function ProviderAdmin() {
   const admin = useAdmin()
   const authorized = useIsAuthorized()
   const [section, setSection] = useState<ProviderSection>('bdl')
+  const [saving, setSaving] = useState(false)
   if (!admin || !user) return <SportsAdmin />
   if (!authorized) return <LoadingIndicator />
   if (section === 'other') return <SportsAdmin chooseProvider={setSection} />
@@ -309,8 +310,8 @@ function ProviderAdmin() {
         <Title>
           Sports Admin <ModActionTag admin className="ml-2 align-middle" />
         </Title>
-        <ProviderNav section={section} choose={setSection} />
-        <AdminLeagueAutomation />
+        <ProviderNav section={section} choose={setSection} disabled={saving} />
+        <AdminLeagueAutomation busy={saving} setBusy={setSaving} />
         <Section title="League operations" defaultOpen={false}>
           <AdminScorePolling provider="bdl" />
         </Section>

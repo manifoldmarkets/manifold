@@ -145,7 +145,13 @@ function LeagueEditor(props: {
   )
 }
 
-export function AdminLeagueAutomation() {
+export function AdminLeagueAutomation({
+  busy,
+  setBusy,
+}: {
+  busy: boolean
+  setBusy: (value: boolean) => void
+}) {
   const [revision, setRevision] = useState(0)
   const [response, setResponse] = useState<{
     revision: number
@@ -169,7 +175,6 @@ export function AdminLeagueAutomation() {
     return () => controller.abort()
   }, [revision])
   const [editing, setEditing] = useState<Settings>()
-  const [busy, setBusy] = useState(false)
   const writing = useRef(false)
   const [message, setMessage] = useState('')
   const save = async (changes: LeagueAutomationChange[]) => {
@@ -252,11 +257,16 @@ export function AdminLeagueAutomation() {
                     on={league.enabled}
                     size="sm"
                     disabled={busy || !!editing}
-                    setOn={(enabled) =>
-                      void save([
+                    setOn={(enabled) => {
+                      const changes = [
                         { expected: league, next: { ...league, enabled } },
-                      ])
-                    }
+                      ]
+                      // Only enable against the full set of caps shown to the operator.
+                      if (enabled)
+                        for (const shared of [wave, global])
+                          changes.push({ expected: shared, next: shared })
+                      void save(changes)
+                    }}
                   />
                   <span className="font-semibold">{label}</span>
                 </div>
