@@ -126,6 +126,16 @@ const tx = {
     if (/from contract_liquidity/.test(sql)) return rows.map((l) => ({ ...l }))
     throw new Error(`unexpected: ${sql}`)
   }),
+  // The answers' row locks, taken after the market's.
+  manyOrNone: jest.fn(async (sql: string, _params: unknown[]) => {
+    if (
+      /^select 1 from answers where contract_id = \$1 order by id for update$/.test(
+        sql
+      )
+    )
+      return []
+    throw new Error(`unexpected: ${sql}`)
+  }),
 }
 const pg = {
   manyOrNone: jest.fn(async () => [{ id: market.id }]),
@@ -244,17 +254,24 @@ describe('the drizzle on a market that keeps LP shares', () => {
     expect(rows.find((l) => l.id === 'b1')!.amount).toBe(100)
   })
 
-  it('locks the market row first, then reads the prices, then the market and its rows', async () => {
+  it('locks the market row first, then its answers, then reads the prices, then the market and its rows', async () => {
     market = binaryMarket(100)
     rows = [par('a', 1000), add('b', 100, 'b1')]
     await drizzleLiquidity()
     expect(tx.oneOrNone.mock.calls[0][0]).toMatch(
       /^select 1 from contracts where id = \$1 for update$/
     )
+    expect(tx.manyOrNone.mock.calls[0]).toEqual([
+      'select 1 from answers where contract_id = $1 order by id for update',
+      [market.id],
+    ])
     const lock = tx.oneOrNone.mock.invocationCallOrder[0]
+    const answerLocks = tx.manyOrNone.mock.invocationCallOrder[0]
     const prices = mocked(getDrizzlePriceSnapshot).mock.invocationCallOrder[0]
     const read = mocked(getContract).mock.invocationCallOrder[0]
     const rowsRead = tx.map.mock.invocationCallOrder[0]
+    expect(lock).toBeLessThan(answerLocks)
+    expect(answerLocks).toBeLessThan(prices)
     expect(lock).toBeLessThan(prices)
     expect(prices).toBeLessThan(read)
     expect(read).toBeLessThan(rowsRead)
