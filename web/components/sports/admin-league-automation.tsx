@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { BDL_LEAGUES, BDL_LEAGUE_KEYS, BdlLeagueKey } from 'common/bdl/leagues'
+import { BDL_LEAGUES, BdlLeagueKey } from 'common/bdl/leagues'
 import {
   AUTOMATION_WAVES,
   LeagueAutomationRow,
@@ -10,15 +10,13 @@ import { Button } from 'web/components/buttons/button'
 import { Input } from 'web/components/widgets/input'
 import { LoadingIndicator } from 'web/components/widgets/loading-indicator'
 import ShortToggle from 'web/components/widgets/short-toggle'
+import {
+  AdminLeagueGroups,
+  type AdminLeagueSelection,
+} from './admin-league-filter'
 import { api } from 'web/lib/api/api'
 
 const waves: Partial<Record<BdlLeagueKey, number>> = AUTOMATION_WAVES
-const automationLeagues = BDL_LEAGUE_KEYS.filter(
-  (key) => waves[key] !== undefined
-)
-const statusLeagues = BDL_LEAGUE_KEYS.filter(
-  (key) => key !== 'f1' && waves[key] === undefined
-)
 const money = (n: number | null) =>
   n === null ? 'No cap' : 'Ṁ' + n.toLocaleString()
 type Settings = {
@@ -150,10 +148,12 @@ function LeagueEditor(props: {
 }
 
 export function AdminLeagueAutomation({
+  selectedLeague,
   busy,
   setBusy,
 }: {
   busy: boolean
+  selectedLeague: AdminLeagueSelection
   setBusy: (value: boolean) => void
 }) {
   const [revision, setRevision] = useState(0)
@@ -229,13 +229,23 @@ export function AdminLeagueAutomation({
       >
         {message}
       </p>
-      <ul className="border-ink-200 divide-ink-200 divide-y rounded-lg border">
-        {automationLeagues.map((key) => {
-          const waveNumber = waves[key]!
+      <AdminLeagueGroups selected={selectedLeague}>
+        {(key) => {
+          const label = BDL_LEAGUES[key].label
+          const waveNumber = waves[key]
+          if (waveNumber === undefined)
+            return (
+              <li
+                key={key}
+                className="text-ink-600 flex justify-between gap-2 p-3 text-sm"
+              >
+                <span>{label}</span>
+                <span>Status only</span>
+              </li>
+            )
           const league = rows.get(key),
             wave = rows.get('wave:' + waveNumber),
             global = rows.get('global')
-          const label = BDL_LEAGUES[key].label
           if (!league || !wave || !global)
             return (
               <li key={key} className="p-3 text-sm">
@@ -308,24 +318,8 @@ export function AdminLeagueAutomation({
               )}
             </li>
           )
-        })}
-      </ul>
-      <details className="text-ink-700 text-sm">
-        <summary className="cursor-pointer font-semibold">
-          Leagues without automation ({statusLeagues.length})
-        </summary>
-        <ul className="grid gap-x-4 pt-2 sm:grid-cols-2">
-          {statusLeagues.map((key) => (
-            <li
-              key={key}
-              className="border-ink-200 flex justify-between gap-2 border-b py-1.5"
-            >
-              <span>{BDL_LEAGUES[key].label}</span>
-              <span className="text-ink-500">Status only</span>
-            </li>
-          ))}
-        </ul>
-      </details>
+        }}
+      </AdminLeagueGroups>
     </section>
   )
 }

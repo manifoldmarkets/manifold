@@ -1,5 +1,5 @@
 import { groupBy, sortBy } from 'lodash'
-import { useState } from 'react'
+import { ReactNode, useRef, useState } from 'react'
 import toast from 'react-hot-toast'
 
 import { usePersistentInMemoryState } from 'client-common/hooks/use-persistent-in-memory-state'
@@ -34,26 +34,49 @@ const bdlPhases = new Set(
 
 export function AdminCompetitionSwitches({
   otherProvidersOnly = false,
+  sportScope,
+  supplemental = [],
+  onSaving,
 }: {
   otherProvidersOnly?: boolean
+  sportScope?: string
+  supplemental?: { sport: string; label: string; details: ReactNode }[]
+  onSaving?: (saving: boolean) => void
 }) {
-  const { data, refresh } = useAPIGetter(
+  const { data, error, refresh } = useAPIGetter(
     'admin-sports-competition-switches',
     {}
   )
   const [filter, setFilter] = usePersistentInMemoryState<SwitchFilter>(
     DEFAULT_SWITCH_FILTER,
-    'admin-sports-switch-filter'
+    sportScope
+      ? 'admin-other-sports-switch-filter'
+      : 'admin-sports-switch-filter'
   )
   // Switches waiting on the API, by phase key, with the value asked for.
   const [pending, setPending] = useState<Record<string, boolean>>({})
+  const writing = useRef(false)
 
+  if (!data && error && sportScope)
+    return (
+      <button onClick={() => void refresh()}>
+        Could not load scheduler switches. Retry
+      </button>
+    )
   if (!data) return <LoadingIndicator />
-  const switches = otherProvidersOnly
+  const providerSwitches = otherProvidersOnly
     ? data.switches.filter((s) => !bdlPhases.has(calendarPhaseKey(s)))
     : data.switches
-  const shown = filterSwitches(switches, filter)
-  const counts = countByReadiness(switches, filter)
+  const singleSport =
+    sportScope && sportScope !== 'all' ? sportScope : undefined
+  const switches = singleSport
+    ? providerSwitches.filter((s) => s.sport === singleSport)
+    : providerSwitches
+  const scopeFilter = singleSport
+    ? { ...filter, sport: singleSport as SportId }
+    : filter
+  const shown = filterSwitches(switches, scopeFilter)
+  const counts = countByReadiness(switches, scopeFilter)
   const finished = switches.filter((s) => s.status === 'completed')
   const sports = sortBy(
     Object.keys(groupBy(switches, (s) => s.sport)) as SportId[],
@@ -61,6 +84,9 @@ export function AdminCompetitionSwitches({
   )
 
   const setOn = async (s: CompetitionSwitchState, on: boolean) => {
+    if (sportScope && writing.current) return
+    if (sportScope) writing.current = true
+    onSaving?.(true)
     const key = calendarPhaseKey(s)
     setPending((p) => ({ ...p, [key]: on }))
     try {
@@ -74,7 +100,69 @@ export function AdminCompetitionSwitches({
       toast.error(e instanceof Error ? e.message : String(e))
     } finally {
       setPending(({ [key]: _done, ...rest }) => rest)
+      writing.current = false
+      onSaving?.(false)
     }
+  }
+
+  const renderPhase = (s: CompetitionSwitchState) => {
+    const key = calendarPhaseKey(s)
+    return (
+      <SwitchRow
+        key={key}
+        phase={s}
+        on={pending[key] ?? s.on}
+        busy={sportScope ? writing.current : key in pending}
+        setOn={(on) => setOn(s, on)}
+      />
+    )
+  }
+
+  if (sportScope === 'all') {
+    const phases = groupBy(switches, (s) => s.sport)
+    const statuses = groupBy(supplemental, (s) => s.sport)
+    const groups = sortBy(
+      Object.keys({ ...phases, ...statuses }),
+      (s) => SPORT_LEAGUE_LABEL[s as SportId]
+    )
+    return (
+      <Col className="gap-4">
+        {groups.length === 0 && (
+          <p className="text-ink-600 text-sm">
+            No creation phases are configured for this sport.
+          </p>
+        )}
+        {groups.map((sport) => (
+          <section
+            key={sport}
+            aria-label={SPORT_LEAGUE_LABEL[sport as SportId]}
+          >
+            <h3 className="text-ink-700 text-sm font-semibold">
+              {SPORT_LEAGUE_LABEL[sport as SportId]}
+            </h3>
+            {!!phases[sport]?.length && (
+              <p className="text-ink-500 text-xs">
+                {sport === 'f1'
+                  ? 'Formula 1 · Fixed Ṁ1,000 liquidity tier · Up to 12 new markets per run'
+                  : 'The Odds API · Fixed Ṁ1,000 liquidity tier · Up to 25 new markets per competition per run'}
+              </p>
+            )}
+            {Object.values(groupBy(phases[sport], (s) => s.competitionId)).map(
+              (league) => league.map(renderPhase)
+            )}
+            {statuses[sport]?.map(({ label, details }) => (
+              <div
+                key={label}
+                className="border-ink-100 border-b py-2 text-sm last:border-b-0"
+              >
+                <span className="text-ink-900 font-medium">{label}</span>
+                {details}
+              </div>
+            ))}
+          </section>
+        ))}
+      </Col>
+    )
   }
 
   return (
@@ -89,7 +177,8 @@ export function AdminCompetitionSwitches({
           ' On dev every phase defaults to off: switch on only what you want to test.'}
       </p>
       <SwitchFilters
-        filter={filter}
+        filter={scopeFilter}
+        fixedSport={!!singleSport}
         setFilter={setFilter}
         counts={counts}
         sports={sports}
@@ -133,18 +222,7 @@ export function AdminCompetitionSwitches({
           <span className="text-ink-500 text-xs font-semibold uppercase tracking-wide">
             {SPORT_LEAGUE_LABEL[phases[0].sport]}
           </span>
-          {phases.map((s) => {
-            const key = calendarPhaseKey(s)
-            return (
-              <SwitchRow
-                key={key}
-                phase={s}
-                on={pending[key] ?? s.on}
-                busy={key in pending}
-                setOn={(on) => setOn(s, on)}
-              />
-            )
-          })}
+          {phases.map(renderPhase)}
         </Col>
       ))}
     </Col>
@@ -155,6 +233,7 @@ export function AdminCompetitionSwitches({
 // locked pending a settlement check, and an admin switching things on wants
 // the ones that can run.
 function SwitchFilters(props: {
+  fixedSport?: boolean
   filter: SwitchFilter
   setFilter: (filter: SwitchFilter) => void
   counts: Record<SwitchFilter['readiness'], number>
@@ -183,6 +262,7 @@ function SwitchFilters(props: {
       />
       <Row className="flex-wrap items-center gap-3">
         <select
+          hidden={props.fixedSport}
           aria-label="Sport"
           value={filter.sport}
           onChange={(e) =>
