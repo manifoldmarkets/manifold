@@ -102,9 +102,13 @@ function LeagueEditor(props: {
         disabled={busy}
         className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4"
       >
-        <label className="text-ink-700 grid content-start gap-1 font-medium">
+        <label
+          htmlFor={league.scope + '-base-ante'}
+          className="text-ink-700 grid content-start gap-1 font-medium"
+        >
           Ante per market (Ṁ)
           <Input
+            id={league.scope + '-base-ante'}
             type="number"
             required
             step={1}
