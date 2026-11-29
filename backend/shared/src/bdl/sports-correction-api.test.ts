@@ -244,7 +244,7 @@ beforeEach(() => {
     const debit = data.debits.find(
       (d) =>
         args.category === 'RESTORE_UNIQUE_BETTOR_BONUS' &&
-        d.id === args.data.revertsTxnId
+        d.id === args.data?.revertsTxnId
     )
     expect(debit).toBeDefined()
     expect(debit!.restored).toBe(false)
