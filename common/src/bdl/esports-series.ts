@@ -12,7 +12,6 @@ import { normalizeBdlStatus } from '../sports-provider'
 export type EsportsReview =
   | 'entrants'
   | 'format'
-  | 'forfeit'
   | 'status'
   | 'score'
   | 'winner'
@@ -74,14 +73,6 @@ function readStage(game: EsportsGame, value: unknown) {
   }
 }
 
-const isForfeit = (row: Row) =>
-  row.forfeit === true ||
-  row.is_forfeit === true ||
-  text(row.status)?.toLowerCase() === 'defwin' ||
-  /\b(?:forfeit(?:ed|ure)?|walk[ -]?over|disqualified|defaulted|w\/o)\b/i.test(
-    String(row.status ?? '').replace(/_/g, ' ')
-  )
-
 // A reported winner or loser is that entrant only by both its ID and its name.
 const isSameTeam = (value: unknown, team: EsportsTeamRef) => {
   const r = asRow(value)
@@ -89,74 +80,54 @@ const isSameTeam = (value: unknown, team: EsportsTeamRef) => {
   return r?.id === team.id && !!name && nameKey(name) === nameKey(team.name)
 }
 
-// A winner counts only when the entrants, format, status, score and reported
-// winner all agree. Anything else is held with the first reason that applies.
-//
-// Each state is trusted only with the provider's own word for it, the same
-// in all four games' recordings: `upcoming` when scheduled, `current` when in
-// progress and `finished` when final. (No live LoL row was recorded, so its
-// `current` is assumed.) Any other word with that state, or none, is held as
-// 'status': canceled, postponed, a word we haven't seen.
+// A final names the winner. Score, forfeits and best-of detail are not the
+// source of the match result. Match the winner to a reported entrant by ID and
+// name. Funding and settlement independently bind that entrant to its answer.
 function outcome(
   row: Row,
   s: Omit<EsportsSeriesFacts, 'winnerId' | 'review'>
 ): Outcome {
   const hold = (review: EsportsReview | null) => ({ review, winnerId: null })
-  if (isForfeit(row)) return hold('forfeit')
-  const { team1, team2, score, status, bestOf } = s
+  const { team1, team2, status, bestOf } = s
+  if (status === 'canceled' || status === 'postponed' || bestOf === 2)
+    return hold(null)
   if (
-    !team1 ||
-    !team2 ||
-    team1.id === team2.id ||
-    nameKey(team1.name) === nameKey(team2.name)
+    team1 &&
+    team2 &&
+    (team1.id === team2.id || nameKey(team1.name) === nameKey(team2.name))
   )
     return hold('entrants')
-  // A best of 2 can end level, so it never has a two-sided result.
-  if (bestOf === 2) return hold(null)
-  if (!bestOf || ![1, 3, 5].includes(bestOf)) return hold('format')
-  const target = (bestOf + 1) / 2
+  if (status === 'final') {
+    const winner = [team1, team2].find(
+      (team) => team && isSameTeam(row.winner, team)
+    )
+    return winner ? { winnerId: winner.id, review: null } : hold('winner')
+  }
+  if (!team1 || !team2) return hold('entrants')
+  if (bestOf === null && s.game !== 'valorant') return hold('format')
+  const target = bestOf === null ? Infinity : Math.floor(bestOf / 2) + 1
   const rawStatus = s.rawStatus?.toLowerCase()
   const sent = [row.team1_score, row.team2_score]
   const named = row.winner != null || row.loser != null
-  if (status !== 'final') {
-    // A score that was sent but isn't a whole number from zero up. The two
-    // sides are checked one by one: `score` is null unless both are valid.
-    if (sent.some((v) => v != null && !isCount(v))) return hold('score')
-    if (status === 'scheduled') {
-      if (rawStatus !== 'upcoming' || named || sent.some(isId))
-        return hold('status')
-      return hold(s.startTimeMs === null ? 'start' : null)
-    }
-    // Live, yet one side has already reached the winning score.
-    return hold(
-      rawStatus !== 'current' ||
-        named ||
-        sent.some((v) => isId(v) && v >= target)
-        ? 'status'
-        : null
-    )
+  // A score that was sent but isn't a whole number from zero up. The two
+  // sides are checked one by one: `score` is null unless both are valid.
+  if (sent.some((v) => v != null && !isCount(v))) return hold('score')
+  if (status === 'scheduled') {
+    if (rawStatus !== 'upcoming' || named || sent.some(isId))
+      return hold('status')
+    return hold(s.startTimeMs === null ? 'start' : null)
   }
-  if (rawStatus !== 'finished') return hold('status')
-  if (
-    !score ||
-    Math.max(score.team1, score.team2) !== target ||
-    score.team1 === score.team2
+  // Live, yet one side has already reached the winning score.
+  return hold(
+    rawStatus !== 'current' || named || sent.some((v) => isId(v) && v >= target)
+      ? 'status'
+      : null
   )
-    return hold('score')
-  const [won, lost] =
-    score.team1 > score.team2 ? [team1, team2] : [team2, team1]
-  if (
-    !isSameTeam(row.winner, won) ||
-    (row.loser != null && !isSameTeam(row.loser, lost))
-  )
-    return hold('winner')
-  return { winnerId: won.id, review: null }
 }
 
 /**
  * One provider match as series facts. Returns null when the row can't be a
- * series in a tournament view: no valid ID or tournament, or a status other
- * than scheduled, in progress or final (canceled, postponed, unknown).
+ * series with a stable ID, tournament and known lifecycle state.
  */
 export function readEsportsSeries(
   game: EsportsGame,
@@ -166,16 +137,26 @@ export function readEsportsSeries(
   const row = asRow(value)
   const t = asRow(row?.tournament)
   const tournamentName = text(t?.name)
-  const status = normalizeBdlStatus(row?.status_state)
+  const state = row?.status_state
+  const status =
+    state === 'withdrawn' || state === 'cancelled' || state === 'abandoned'
+      ? 'canceled'
+      : normalizeBdlStatus(state)
   if (!row || !isId(row.id) || !t || !isId(t.id) || !tournamentName) return null
-  if (status !== 'scheduled' && status !== 'in_progress' && status !== 'final')
+  if (
+    status !== 'scheduled' &&
+    status !== 'in_progress' &&
+    status !== 'final' &&
+    status !== 'canceled' &&
+    status !== 'postponed'
+  )
     return null
   const stage = readStage(game, row.stage)
   const format =
     game === 'cs'
       ? row.best_of ?? (stage ? asRow(row.stage)?.best_of : null)
       : game === 'valorant'
-      ? null
+      ? row.best_of
       : row.bo_type
   const time =
     game === 'cs'
