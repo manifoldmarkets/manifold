@@ -15,8 +15,12 @@ export type EsportsTeamRef = {
   code: string | null
 }
 
-/** The reader skips series the provider marks canceled or postponed. */
-export type EsportsSeriesStatus = 'scheduled' | 'in_progress' | 'final'
+export type EsportsSeriesStatus =
+  | 'scheduled'
+  | 'in_progress'
+  | 'final'
+  | 'canceled'
+  | 'postponed'
 
 /**
  * What the provider said about a stage, merged across the stage's series.
@@ -89,7 +93,7 @@ export type EsportsSeriesFacts = {
   status: EsportsSeriesStatus
   /**
    * The provider's own status word, as sent: "upcoming", "current",
-   * "finished" or "defwin". A result is trusted only with "finished".
+   * "finished" or "defwin". The normalized final state and the winner identify the result.
    */
   rawStatus?: string | null
   team1: EsportsTeamRef | null
@@ -99,8 +103,7 @@ export type EsportsSeriesFacts = {
   winnerId: number | null
   /**
    * Why a result or pairing is held back from counting, if it is: 'entrants',
-   * 'format', 'forfeit', 'status', 'score', 'winner' or 'start'. Valorant
-   * sends no best-of, so every Valorant series is held as 'format'.
+   * 'format', 'status', 'score', 'winner' or 'start'.
    */
   review: string | null
   /** When this row was captured. The latest capture wins a disagreement. */

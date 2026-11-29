@@ -59,8 +59,10 @@ test.each(['cs', 'dota', 'lol'] as const)(
   }
 )
 
-test('Valorant keeps stage, position and acronym, and never infers a best-of', () => {
+test('Valorant settles from its final and winner without inferring a best-of', () => {
   const s = series('valorant', {
+    best_of: undefined,
+    bo_type: undefined,
     stage: { id: 1, name: 'Playoffs' },
     round: 'Semifinal',
     position: 3,
@@ -74,17 +76,29 @@ test('Valorant keeps stage, position and acronym, and never infers a best-of', (
     position: 3,
     team1: { ...a, code: 'ONE' },
     bestOf: null,
-    review: 'format',
-    winnerId: null,
+    review: null,
+    winnerId: b.id,
   })
-  // Every recorded Valorant result is held the same way.
+  // Compare the recorded finals to winners carried by the provider.
   const recorded = providerRows(RECORDED.vctEuropeSwiss).map((row) =>
     readEsportsSeries('valorant', row)
   )
   expect(recorded).toHaveLength(16)
-  expect(recorded.every((r) => r?.review === 'format' && !r.winnerId)).toBe(
-    true
+  const finals = providerRows(RECORDED.vctEuropeSwiss).filter(
+    (row) => row.status_state === 'final'
   )
+  expect(finals.length).toBeGreaterThan(0)
+  for (const row of finals) {
+    const winner = row.winner
+    if (
+      !winner ||
+      typeof winner !== 'object' ||
+      !('id' in winner) ||
+      typeof winner.id !== 'number'
+    )
+      throw new Error('Recorded final is missing its winner ID')
+    expect(readEsportsSeries('valorant', row)?.winnerId).toBe(winner.id)
+  }
 })
 
 test('CS2 reads the stage signals, round and short names; LoL and Dota have none', () => {
@@ -125,7 +139,13 @@ test('CS2 reads the stage signals, round and short names; LoL and Dota have none
   // A stage without an ID is no stage, so its round and best-of don't count.
   expect(
     series('cs', { stage: { name: 'Playoffs' }, round: 'Final', best_of: null })
-  ).toMatchObject({ stage: null, round: null, bestOf: null, review: 'format' })
+  ).toMatchObject({
+    stage: null,
+    round: null,
+    bestOf: null,
+    winnerId: b.id,
+    review: null,
+  })
   expect(series('cs', {}).observedAtMs).toBeNull()
   expect(readEsportsSeries('cs', raw, 1795609713046)?.observedAtMs).toBe(
     1795609713046
@@ -164,52 +184,47 @@ test('recorded Dota best-of-2 series: a 1-1 tie, a 2-0 and a 0-2', () => {
 })
 
 test.each([
-  [{ team2: null }, 'entrants'],
+  [{ team2: null }, 'winner'],
   [{ team2: a }, 'entrants'],
-  [{ team2: { id: 32, name: '  FIRST ' } }, 'entrants'],
+  [{ team2: { id: 32, name: ' FIRST ' } }, 'entrants'],
   [{ winner: { id: b.id, name: a.name } }, 'winner'],
-  [{ status: 'upcoming' }, 'status'],
-  [
-    {
-      status: 'upcoming',
-      status_state: 'scheduled',
-      winner: null,
-      team1_score: 1,
-      team2_score: null,
-    },
-    'status',
-  ],
-  [{ team1: { id: 44, name: 'TBD' } }, 'entrants'],
-  [{ team1: { id: 44, name: 'Winner of earlier series' } }, 'entrants'],
-  [{ status: 'walkover' }, 'forfeit'],
-  [{ is_forfeit: true }, 'forfeit'],
-  [{ status: 'lost_by_forfeit' }, 'forfeit'],
-  [{ status: 'canceled' }, 'status'],
-  [{ status: 'Cancelled' }, 'status'],
-  [{ status: 'postponed' }, 'status'],
-  [{ team1_score: 0, team2_score: 1 }, 'score'],
-  [{ team1_score: 0, team2_score: 3 }, 'score'],
-  [{ team1_score: 2, team2_score: 2 }, 'score'],
-  [{ team1_score: 1.5 }, 'score'],
-  [{ team2_score: null }, 'score'],
-  [{ winner: a }, 'winner'],
   [{ winner: null }, 'winner'],
   [{ winner: { id: 77, name: 'Other' } }, 'winner'],
-  [{ loser: b }, 'winner'],
-  [{ best_of: 7 }, 'format'],
   [{ status_state: 'scheduled' }, 'status'],
   [{ status_state: 'in_progress' }, 'status'],
-] as const)('holds contradictory or unknown evidence %#', (changes, review) => {
-  expect(series('cs', changes)).toMatchObject({ review, winnerId: null })
-})
+] as const)(
+  'cannot bind a winner to contradictory or missing evidence %#',
+  (changes, review) => {
+    expect(series('cs', changes)).toMatchObject({ review, winnerId: null })
+  }
+)
+
+test.each([
+  { status: 'walkover' },
+  { is_forfeit: true },
+  { status: 'lost_by_forfeit' },
+  { status: 'defwin' },
+  { team1_score: 0, team2_score: 1 },
+  { team1_score: 2, team2_score: 2 },
+  { team2_score: null },
+  { best_of: 7 },
+  { loser: null },
+  { team1: null },
+])(
+  'a published final winner survives missing or contradictory secondary fields %#',
+  (changes) => {
+    expect(series('cs', changes)).toMatchObject({
+      review: null,
+      winnerId: b.id,
+    })
+  }
+)
 
 test.each([
   [{ id: 0 }],
   [{ id: 4.5 }],
   [{ tournament: null }],
   [{ tournament: { id: 7 } }],
-  [{ status_state: 'canceled' }],
-  [{ status_state: 'postponed' }],
   [{ status_state: 'unknown' }],
   [{ status: 'finished', status_state: null }],
 ])('a row that cannot be a series in a view is not read %#', (changes) => {
@@ -218,7 +233,7 @@ test.each([
 })
 
 test.each(['cs', 'dota', 'valorant', 'lol'] as const)(
-  '%s forfeits keep the reported score but never a winner',
+  '%s forfeits keep the published winner and score',
   (game) => {
     const received = {
       ...raw,
@@ -233,12 +248,12 @@ test.each(['cs', 'dota', 'valorant', 'lol'] as const)(
     expect(readEsportsSeries(game, received)).toMatchObject({
       score: { team1: 1, team2: 0 },
       status: 'final',
-      review: 'forfeit',
-      winnerId: null,
+      review: null,
+      winnerId: a.id,
     })
     expect(
       readEsportsSeries(game, { ...received, status: ' DEFWIN ' })?.review
-    ).toBe('forfeit')
+    ).toBeNull()
     if (game !== 'valorant')
       expect(
         readEsportsSeries(game, { ...received, status: 'finished' })
@@ -246,7 +261,62 @@ test.each(['cs', 'dota', 'valorant', 'lol'] as const)(
   }
 )
 
-test('a recorded forfeit is held: CYBERSHOKE advanced without a result', () => {
+test.each([
+  [
+    'dota',
+    {
+      id: 194549,
+      tournament: { id: 687, name: 'DreamLeague Season 28', tier: 's' },
+      team1: { id: 12, name: 'Aurora Gaming' },
+      team2: { id: 8, name: 'Xtreme Gaming' },
+      winner: { id: 12, name: 'Aurora Gaming' },
+      start_date: '2026-02-28T14:00:00.000Z',
+      status: 'finished',
+      status_state: 'final',
+      team1_score: 2,
+      team2_score: 1,
+      bo_type: 3,
+    },
+    12,
+  ],
+  [
+    'cs',
+    {
+      id: 18041472,
+      tournament: { id: 18615, name: 'PGL Masters Bucharest 2026', tier: 's' },
+      team1: { id: 768, name: 'Liquid' },
+      team2: { id: 5556, name: 'Legacy' },
+      winner: { id: 768, name: 'Liquid' },
+      start_time: '2026-10-26T14:10:00.000Z',
+      status: 'finished',
+      status_state: 'final',
+      team1_score: 2,
+      team2_score: 0,
+      best_of: 3,
+    },
+    768,
+  ],
+] as const)(
+  '%s replay binds a top-tier recorded final to the provider winner',
+  (game, row, id) => {
+    expect(readEsportsSeries(game, row)).toMatchObject({
+      id: row.id,
+      status: 'final',
+      winnerId: id,
+      review: null,
+      tournament: { tier: 's' },
+    })
+  }
+)
+
+test('Valorant with a published two-map format remains outside the two-answer offering', () => {
+  expect(series('valorant', { best_of: 2 })).toMatchObject({
+    winnerId: null,
+    bestOf: 2,
+  })
+})
+
+test('the recorded CYBERSHOKE forfeit resolves to its actual provider winner', () => {
   const [, forfeit] = providerRows(RECORDED.provingGrounds).map((row) =>
     readEsportsSeries('cs', row)
   )
@@ -254,20 +324,41 @@ test('a recorded forfeit is held: CYBERSHOKE advanced without a result', () => {
     id: 61876,
     status: 'final',
     score: { team1: 0, team2: 1 },
-    review: 'forfeit',
-    winnerId: null,
+    review: null,
+    winnerId: 5279,
   })
 })
 
-test.each([1, 3, 5])('a Bo%s only counts a clinched score', (bo) => {
-  const needed = (bo + 1) / 2
-  expect(
-    series('lol', { bo_type: bo, team1_score: 0, team2_score: needed })
-  ).toMatchObject({ review: null, winnerId: b.id })
-  expect(
-    series('lol', { bo_type: bo, team1_score: 0, team2_score: needed - 1 })
-  ).toMatchObject({ review: 'score', winnerId: null })
-})
+test.each([
+  'canceled',
+  'withdrawn',
+  'cancelled',
+  'abandoned',
+  'postponed',
+] as const)(
+  'reads terminal and postponed series for the funded watch (%s)',
+  (state) => {
+    expect(series('cs', { status_state: state })).toMatchObject({
+      id: 42,
+      status: state === 'postponed' ? state : 'canceled',
+      winnerId: null,
+      review: null,
+    })
+  }
+)
+
+test.each([1, 3, 5])(
+  'a Bo%s uses the published winner despite an incomplete score',
+  (bo) => {
+    const needed = (bo + 1) / 2
+    expect(
+      series('lol', { bo_type: bo, team1_score: 0, team2_score: needed })
+    ).toMatchObject({ review: null, winnerId: b.id })
+    expect(
+      series('lol', { bo_type: bo, team1_score: 0, team2_score: needed - 1 })
+    ).toMatchObject({ review: null, winnerId: b.id })
+  }
+)
 
 test('unplayed and in-progress series never have a winner', () => {
   const scheduled = {
@@ -305,13 +396,13 @@ test('unplayed and in-progress series never have a winner', () => {
 })
 
 test.each(['canceled', 'postponed', 'current', 'unknown', '', null, undefined])(
-  'a final counts only with the raw status "finished" (raw %p)',
+  'the provider final state and declared winner take precedence over raw status %p',
   (status) => {
     expect(series('dota', { status })).toMatchObject({
       status: 'final',
       rawStatus: status || null,
-      winnerId: null,
-      review: 'status',
+      winnerId: b.id,
+      review: null,
     })
   }
 )
@@ -325,8 +416,8 @@ test('the raw status word is kept as sent, and compared without case or padding'
   })
   expect(series('cs', { status: 7 })).toMatchObject({
     rawStatus: null,
-    review: 'status',
-    winnerId: null,
+    review: null,
+    winnerId: b.id,
   })
 })
 
@@ -337,7 +428,6 @@ test.each([
   ['upcoming', 'in_progress', 1, 0],
   ['live', 'in_progress', 1, 0],
   ['scheduled', 'scheduled', 0, 0],
-  ['rescheduled', 'final', 1, 2],
 ] as const)(
   'raw %s cannot back a %s series',
   (status, state, team1_score, team2_score) => {
@@ -347,7 +437,7 @@ test.each([
         status_state: state,
         team1_score,
         team2_score,
-        winner: state === 'final' ? b : null,
+        winner: null,
       })
     ).toMatchObject({
       rawStatus: status,
@@ -363,10 +453,7 @@ test.each([
   { winner: { id: b.id, name: 'Unrelated' } },
   { winner: { id: b.id, name: '  ' } },
   { winner: { id: 77, name: b.name } },
-  { loser: { id: a.id } },
-  { loser: { id: a.id, name: 'Second' } },
-  { loser: { id: 77, name: a.name } },
-])('a winner or loser must match its team by ID and name %#', (changes) => {
+])('a winner must match its team by ID and name %#', (changes) => {
   expect(series('cs', changes)).toMatchObject({
     winnerId: null,
     review: 'winner',
@@ -389,7 +476,7 @@ test('names are normalized the same way on both sides, placeholders included', (
     'To be\u00a0announced',
   ]) {
     expect(series('cs', { team2: { id: b.id, name } })).toMatchObject({
-      review: 'entrants',
+      review: 'winner',
       team2: null,
       winnerId: null,
     })
