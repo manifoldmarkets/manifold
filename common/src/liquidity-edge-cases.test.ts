@@ -17,6 +17,7 @@ import {
 } from './liquidity-units'
 import {
   getLiquidityWithdrawalPlan,
+  largestThatFits,
   LiquidityWithdrawalPlan,
   LiquidityWithdrawalRefusal,
   LiquidityWithdrawalRequest,
@@ -110,6 +111,39 @@ describe('the most a withdrawal names', () => {
   })
 })
 
+describe('the search for the most that passes', () => {
+  it('ends past 2^53 cents, where a double cannot hold every cent (the GPT reviewer: 1e14 pending)', () => {
+    // Everything to Ṁ1e14 passes, and nothing above it: the search comes
+    // down to two neighbouring doubles 2 cents apart, with none between.
+    let calls = 0
+    const most = largestThatFits(1e14 + 100, (amount) => {
+      if (++calls > 1200) throw new Error('the search did not end')
+      return amount <= 1e14
+    })
+    expect(most).toBe(1e14)
+    expect(calls).toBeLessThan(80)
+  })
+
+  it('takes no more steps than the largest finite amount needs', () => {
+    let calls = 0
+    const most = largestThatFits(Number.MAX_VALUE / 200, (amount) => {
+      calls++
+      return amount <= 1
+    })
+    expect(most).toBe(1)
+    expect(calls).toBeLessThanOrEqual(1102)
+  })
+
+  it('answers a small request on a market at its floor with 1e14 pending (the GPT reviewer)', () => {
+    const contract = binaryMarket({ YES: 100, NO: 100 }, 1e14)
+    const rows = [par('house', 1e14 + 100)]
+    const plan = accepted(planFor(contract, rows, { amount: 5 }, OFF))
+    expect(plan.snapshot.mode).toBe('legacy')
+    expect(plan.amountPlanned).toBe(5)
+    expect(plan.mostWithdrawable).toBe(1e14)
+  })
+})
+
 describe('a market that keeps no LP shares', () => {
   it('takes the most up to the target before falling back to the pending alone (the GPT reviewer)', () => {
     // A sole provider at par, a pool of 200 a side and 20 pending: 170 is
@@ -126,6 +160,61 @@ describe('a market that keeps no LP shares', () => {
     expect(plan.snapshot.mode).toBe('legacy')
     expect(plan.amountPlanned).toBe(120)
     expect(plan.after.pool).toEqual({ YES: 100, NO: 100 })
+  })
+
+  it('takes a lopsided pool down to its floor, as branch A did (the GPT reviewer: 1e8 / 1e7 at p 0.9)', () => {
+    // Its price and value as stored come back a hair off, which a market
+    // that keeps LP shares refuses (below); branch A paid it, and so does
+    // this. Every amount up to the floor passes, so the most is the floor.
+    const contract = binaryMarket({ YES: 1e8, NO: 1e7 }, 0, 0.9)
+    const rows = [par('house', 1e8)]
+    const plan = accepted(planFor(contract, rows, { amount: 9999900 }, OFF))
+    expect(plan.snapshot.mode).toBe('legacy')
+    expect(plan.after.pool).toEqual({ YES: 90000100, NO: 100 })
+    expect(plan.mostWithdrawable).toBe(9999900)
+    for (const amount of [1, 5e6, 9999000, 9999899.99, 9999900]) {
+      const each = accepted(planFor(contract, rows, { amount }, OFF))
+      expect(each.mostWithdrawable).toBe(9999900)
+    }
+    expect(planFor(contract, rows, { amount: 9999900.01 }, OFF)).toMatchObject({
+      ok: false,
+      code: 'floor',
+      mostWithdrawable: 9999900,
+    })
+  })
+
+  it('never names a most below an amount it accepts, where rounding near everything refuses less (the GPT reviewer)', () => {
+    // Pending only, so no pool limit binds: near the providers' whole net,
+    // the share-shift check's rounding refuses some amounts just under ones
+    // it passes. A plan names at least what it plans.
+    const contract = binaryMarket({ YES: 1000, NO: 1000 }, 9e9)
+    const rows = [par('house', 4e9), par('bob', 2.9e9)]
+    const searched = accepted(
+      planFor(contract, rows, { amount: 1 }, OFF)
+    ).mostWithdrawable
+    const amount = 6894954074.95
+    expect(amount).toBeGreaterThan(searched)
+    const plan = accepted(planFor(contract, rows, { amount }, OFF))
+    expect(plan.amountPlanned).toBe(amount)
+    expect(plan.mostWithdrawable).toBeGreaterThanOrEqual(amount)
+    // What it names passes.
+    accepted(planFor(contract, rows, { amount: plan.mostWithdrawable }, OFF))
+  })
+
+  it('names at least what a request down to a target plans, there too', () => {
+    // 6e9 pending and a pool of 1e9 a side, down to a target that asks
+    // for an amount the share-shift check passes above the searched most.
+    const contract = binaryMarket({ YES: 1e9, NO: 1e9 }, 6e9)
+    const rows = [par('house', 4e9), par('bob', 2.9e9)]
+    const searched = accepted(
+      planFor(contract, rows, { amount: 1 }, OFF)
+    ).mostWithdrawable
+    const plan = accepted(
+      planFor(contract, rows, { allPendingThenPoolsDownTo: 105052499.63 }, OFF)
+    )
+    expect(plan.amountPlanned).toBe(plan.amountAsked)
+    expect(plan.amountPlanned).toBeGreaterThan(searched)
+    expect(plan.mostWithdrawable).toBeGreaterThanOrEqual(plan.amountPlanned)
   })
 
   it('withdraws from pools too large for the settlement bound, as branch A did (#4391)', () => {

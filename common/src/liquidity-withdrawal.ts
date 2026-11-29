@@ -313,14 +313,18 @@ const atMost = (most: number) =>
   )} can be withdrawn from this market now`
 
 // Taking `amount` out of the pools, holding every price: the pools after,
-// or which of their limits stops it. The pools as they would be stored are
-// checked too: at the same prices, and worth exactly `amount` less at
-// them, to within LIQUIDITY_PAYOUT_ROUNDING_MAX_ERROR (a lopsided pool whose
-// price comes back a hair off would be worth more or less than what was
-// paid for it, and a share's value would move).
+// or which of their limits stops it. On a market that keeps LP shares
+// (`stored`), the pools as they would be stored are checked too: at the
+// same prices, and worth exactly `amount` less at them, to within
+// LIQUIDITY_PAYOUT_ROUNDING_MAX_ERROR (a lopsided pool whose price comes
+// back a hair off would be worth more or less than what was paid for it,
+// and a share's value would move). A market that keeps none is withdrawn
+// from as branch A (#4391) did, with neither check: its providers are paid
+// by what they put in, not by what the pools are worth.
 const removeFromPools = (
   pools: LiquidityPools,
-  amount: number
+  amount: number,
+  stored: boolean
 ):
   | { after: LiquidityPools; check?: undefined }
   | { after?: undefined; check: LiquidityWithdrawalCheck; error: string } => {
@@ -339,7 +343,7 @@ const removeFromPools = (
     )
       return { check: 'floor', error: 'Remaining liquidity too low' }
     const was = getCpmmProbability(pools.pool, pools.p)
-    if (!(Math.abs(getCpmmProbability(newPool, newP) - was) <= 1e-9))
+    if (stored && !(Math.abs(getCpmmProbability(newPool, newP) - was) <= 1e-9))
       return { check: 'price', error: 'Withdrawing this would move a price' }
     after = {
       kind: 'binary',
@@ -351,6 +355,7 @@ const removeFromPools = (
     if (!removal.newPoolsByAnswer) return removalRefusal(removal.error)
     after = { kind: 'linked', answers: removal.newPoolsByAnswer }
   }
+  if (!stored) return { after }
   const given = exactSum([
     getLiquidityPoolsValue(pools, 0),
     -getLiquidityPoolsValue(after, 0),
@@ -395,13 +400,25 @@ const getPoolLimit = (
     ? getCpmmMulti2SumToOneRemovalLimit(pools.answers)
     : 0
 
+// Halving from the largest double's cents down to one takes about 1,024
+// steps; ordinary amounts take 20 to 40.
+const CENTS_SEARCH_STEPS = 1100
+
 // The largest whole number of cents `fits` accepts, at or below `upper`,
 // checked: so that the amount named goes through. The amounts a withdrawal
 // accepts run from 0 up to its limit (see getCpmmMulti2SumToOneRemovalLimit),
 // which is what lets a search over whole cents find it where a check binds
 // below `upper`. The next cent is tried too, in case `upper` was a hair
 // under a cent that also passes.
-const largestThatFits = (upper: number, fits: (amount: number) => boolean) => {
+//
+// It ends on every finite input, after at most CENTS_SEARCH_STEPS halvings.
+// Past 2^53 cents (Ṁ90 trillion) a double can't hold every cent: the gap
+// between two neighbours can be 2 cents with no double between them, so the
+// search stops there, at the lower one, which passes. Exported for its tests.
+export const largestThatFits = (
+  upper: number,
+  fits: (amount: number) => boolean
+) => {
   const top = toCents(upper)
   if (!(Number.isFinite(top) && top > 0)) return 0
   const passes = (c: number) => c > 0 && fits(c / 100)
@@ -410,14 +427,16 @@ const largestThatFits = (upper: number, fits: (amount: number) => boolean) => {
   else {
     let lo = 0
     let hi = top
-    while (hi - lo > 1) {
-      const mid = Math.floor((lo + hi) / 2)
+    for (let step = 0; step < CENTS_SEARCH_STEPS && hi - lo > 1; step++) {
+      // Not (lo + hi) / 2, which can round back onto lo.
+      const mid = lo + Math.floor((hi - lo) / 2)
+      if (!(mid > lo && mid < hi)) break
       if (passes(mid)) lo = mid
       else hi = mid
     }
     best = lo
   }
-  if (passes(best + 1)) best += 1
+  if (best + 1 > best && passes(best + 1)) best += 1
   return best > 0 ? best / 100 : 0
 }
 
@@ -709,7 +728,7 @@ const planByShares = (
         }
       // The pools have to be able to give what was asked of them, whatever
       // the caps below then leave in.
-      const removal = removeFromPools(pools, poolAsked)
+      const removal = removeFromPools(pools, poolAsked, true)
       if (removal.check)
         return { ok: false, code: removal.check, reason: removal.error }
     }
@@ -840,7 +859,7 @@ const planByShares = (
     // 5. The pools, with what they really give up.
     let poolsAfter = pools
     if (poolAmount > 0) {
-      const removal = removeFromPools(pools, poolAmount)
+      const removal = removeFromPools(pools, poolAmount, true)
       if (removal.check)
         return { ok: false, code: removal.check, reason: removal.error }
       poolsAfter = removal.after
@@ -1191,7 +1210,7 @@ const planBeforeShares = (
             pending
           )}`,
         }
-      const removal = removeFromPools(pools, takeFromPool)
+      const removal = removeFromPools(pools, takeFromPool, false)
       if (removal.check)
         return { ok: false, code: removal.check, reason: removal.error }
       poolsAfter = removal.after
@@ -1215,9 +1234,12 @@ const planBeforeShares = (
     // after this will work the shares out. Withdrawing all but a sliver of
     // the providers' net contribution can move the shares further. (Branch A
     // had no such check, and this is the one place it refuses what A would
-    // pass. A's withdrawal had no settlement bound either, and neither does
-    // this: a market too large for a double to hold the bound withdraws as
-    // it did under A.)
+    // pass, besides a pool that would come out not a number or with p at 0
+    // or 1, which A would have written. A's withdrawal had no settlement
+    // bound either, nor a check of the pools' value after, and neither does
+    // this: a market too large for a double to hold the bound, or whose
+    // lopsided pool is worth a hair more or less than the credit after,
+    // withdraws as it did under A.)
     const shift = getLiquidityWithdrawalShareShift(liquidities, providers, NaN)
     if (!(shift * maxPayout <= LIQUIDITY_SHARE_MOVE_MAX_ERROR))
       return {
@@ -1263,6 +1285,10 @@ const planBeforeShares = (
     }
   }
 
+  // The most that passes, found to the cent. The share-shift check above is
+  // rounding, which near the providers' whole net can refuse an amount and
+  // pass a larger one; so a plan that goes through names at least what it
+  // plans, and never a most below an amount it accepts.
   const poolLimit = linked ? 0 : getPoolLimit(pools, false)
   const mostWithdrawable = () =>
     largestThatFits(
@@ -1279,7 +1305,7 @@ const planBeforeShares = (
       ok: true,
       snapshot,
       amountAsked: request.amount,
-      mostWithdrawable: most,
+      mostWithdrawable: Math.max(most, request.amount),
       binds: [],
       ...result.plan,
     }
@@ -1316,7 +1342,7 @@ const planBeforeShares = (
     ok: true,
     snapshot,
     amountAsked,
-    mostWithdrawable: most,
+    mostWithdrawable: Math.max(most, result.plan.amountPlanned),
     binds,
     ...result.plan,
   }

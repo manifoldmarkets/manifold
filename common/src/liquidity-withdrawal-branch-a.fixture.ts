@@ -314,4 +314,35 @@ export const BRANCH_A_WITHDRAWALS = [
       pendingLiquidity: 250.5,
     },
   },
+  // The GPT reviewer's: a lopsided pool taken down to its floor, whose
+  // price and value as stored come back a hair off. Branch A pays it.
+  {
+    name: 'binary, a lopsided pool down to its floor',
+    linked: false,
+    pool: {
+      YES: 1e8,
+      NO: 1e7,
+    },
+    p: 0.9,
+    subsidyPool: 0,
+    rows: [['alice', 1e8]],
+    uid: 'alice',
+    amount: 9999900,
+    expected: {
+      takeFromPending: 0,
+      takeFromPool: 9999900,
+      emptiesPending: true,
+      pool: {
+        YES: 90000100,
+        NO: 100,
+      },
+      p: 0.9999987654349946,
+      rows: [
+        {
+          userId: 'alice',
+          amount: -9999900,
+        },
+      ],
+    },
+  },
 ]
