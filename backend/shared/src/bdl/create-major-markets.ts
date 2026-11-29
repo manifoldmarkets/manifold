@@ -1,3 +1,4 @@
+import type { BdlLeagueKey } from 'common/bdl/leagues'
 import {
   BDL_DEFAULT_STARTING_LIQUIDITY,
   BDL_MIN_CREATION_LEAD_MS,
@@ -6,10 +7,10 @@ import {
 import { isSportsBdlEnabled } from 'common/bdl/rollout'
 import { BDL_LEAGUES } from 'common/bdl/leagues'
 import {
-  MAJOR_LEAGUES,
+  MONEYLINE_LEAGUES,
   MAX_CREATION_GAME_KEYS,
   MajorCreationConfirmation,
-  MajorLeague,
+  MoneylineLeague,
   MajorCreationDecision,
   MajorCreationResult,
 } from 'common/bdl/major-leagues'
@@ -66,15 +67,15 @@ import {
   majorCreationHold,
 } from './major-creation-store'
 import {
-  fetchMajorGames,
-  fetchMajorOdds,
-  MajorGame,
-  matchesMajorStage,
-} from './major-games'
+  fetchMoneylineGames,
+  fetchMoneylineOdds,
+  matchesMoneylinePhase,
+  MoneylineGame,
+} from './moneyline-feed'
 import { getMajorSettings } from './major-settings'
 
 export type MajorCreationOptions = {
-  league?: MajorLeague
+  league?: MoneylineLeague
   competitionId?: string
   keys?: readonly string[]
   maxAntes?: Readonly<Record<string, number>>
@@ -103,18 +104,18 @@ const titleDate = new Intl.DateTimeFormat('en-US', {
 })
 
 function eligiblePhases(
-  league: MajorLeague,
+  league: MoneylineLeague,
   from: number,
   to: number,
   switches: CompetitionSwitches,
   options: MajorCreationOptions,
-  game?: MajorGame
+  game?: MoneylineGame
 ) {
   const applicable = calendarEntriesOverlapping(from, to).filter(
     (phase) =>
       phase.bdlLeagueKey === league &&
       phase.provider === 'bdl' &&
-      (!game || matchesMajorStage(league, phase.phase, game))
+      (!game || matchesMoneylinePhase(league, phase, game))
   )
   const enabled = applicable.filter(
     (phase) =>
@@ -128,8 +129,8 @@ function eligiblePhases(
 }
 
 function gameMarket(
-  league: MajorLeague,
-  game: MajorGame,
+  league: MoneylineLeague,
+  game: MoneylineGame,
   start: number,
   phase: SportsCalendarEntry,
   line: SportsOpeningLine,
@@ -139,22 +140,40 @@ function gameMarket(
   const home = game.home.name,
     away = game.away.name
   const suffix = league === 'mlb' && game.gameNumber === 2 ? ' (Game 2)' : ''
-  const question = `${away} at ${home}, ${titleDate.format(start)}${suffix}`
-  const codes = [teamCode(league, away), teamCode(league, home)]
-  const colors = gameAnswerColors(league, home, away, false)
+  const threeWay = config.threeWay
+  const date = threeWay
+    ? new Intl.DateTimeFormat('en-US', {
+        month: 'short',
+        day: 'numeric',
+        timeZone: config.titleDateTz,
+      }).format(start)
+    : titleDate.format(start)
+  const question = threeWay
+    ? `${home} vs ${away}, ${date}`
+    : `${away} at ${home}, ${date}${suffix}`
+  const teams = threeWay ? [game.home, game.away] : [game.away, game.home]
+  const codes = teams.map((t) => teamCode(config.sportId, t.name))
+  if (threeWay) codes.push('Draw')
+  const colors = gameAnswerColors(config.sportId, home, away, threeWay)
   const tie = league === 'nfl' ? ' A final tie pays 50% to each team.' : ''
-  const rules = `${away} at ${home}. Resolves to the official winner including overtime${
-    league === 'nhl' ? ' and any shootout' : ''
-  }.${tie} A postponement follows the rescheduled game. A confirmed cancellation resolves N/A. If the official result changes within 72 hours of resolution, this market will be re-resolved and @ManifoldSports will post a correction.`
+  const rules = threeWay
+    ? `${home} vs ${away}. Resolves to the winner after 90 minutes plus stoppage time, or Draw if level. Extra time and penalties are excluded. A postponement follows the rescheduled match. A confirmed cancellation resolves N/A.`
+    : `${away} at ${home}. Resolves to the official winner including overtime${
+        league === 'nhl' ? ' and any shootout' : ''
+      }.${tie} A postponement follows the rescheduled game. A confirmed cancellation resolves N/A.`
   return {
     outcomeType: 'MULTIPLE_CHOICE',
     question,
-    description: anythingToRichText({ raw: rules })!,
+    description: anythingToRichText({
+      raw:
+        rules +
+        ' If the official result changes within 72 hours of resolution, this market will be re-resolved and @ManifoldSports will post a correction.',
+    })!,
     liquidityTier: BDL_DEFAULT_STARTING_LIQUIDITY,
-    answers: [away, home],
+    answers: threeWay ? [home, away, 'Draw'] : [away, home],
     answerProbs: line.probs.map((p) => p * 100),
     answerShortTexts: codes.every((c): c is string => !!c) ? codes : undefined,
-    answerColors: colors ? [colors[1], colors[0]] : undefined,
+    answerColors: threeWay ? colors : colors && [colors[1], colors[0]],
     closeTime:
       start + (config.closeAtStart ? 0 : config.closeBufferHours! * HOUR_MS),
     sportsStartTimestamp: new Date(start).toISOString(),
@@ -164,12 +183,14 @@ function gameMarket(
     sportsLeagueKey: league,
     sportsCompetitionId: phase.competitionId,
     sportsCompetitionPhase: phase.phase,
-    sportsLeague: SPORT_LEAGUE_LABEL[league],
+    sportsLeague: SPORT_LEAGUE_LABEL[config.sportId],
     sportsHomeTeam: home,
     sportsAwayTeam: away,
     sportsHomeTeamId: String(game.home.id),
     sportsAwayTeamId: String(game.away.id),
-    sportsEntrantIds: [game.away.id, game.home.id],
+    sportsEntrantIds: threeWay
+      ? [game.home.id, game.away.id, null]
+      : [game.away.id, game.home.id],
     sportsStartKnown: true,
     openingLineSource: line.source,
     openingProbs: line.probs,
@@ -211,7 +232,7 @@ export async function runMajorCreation(
   const switches = await getCreationSwitches(pg)
   const selected = options.keys && new Set(options.keys)
   const batch = new Set<string>(),
-    planned = new Map<MajorLeague, number>()
+    planned = new Map<BdlLeagueKey, number>()
   let warnedLow = false
   const creatorId = manifoldSportsUserId(isProd())
   let creator: Awaited<ReturnType<typeof sportsCreator>> | undefined
@@ -222,7 +243,7 @@ export async function runMajorCreation(
     else result[decision.status]++
   }
   const reportLeague = (
-    league: MajorLeague,
+    league: MoneylineLeague,
     status: 'skipped' | 'error',
     reason: string
   ) => {
@@ -242,7 +263,9 @@ export async function runMajorCreation(
     }
   }
   try {
-    for (const league of options.league ? [options.league] : MAJOR_LEAGUES) {
+    for (const league of options.league
+      ? [options.league]
+      : MONEYLINE_LEAGUES) {
       try {
         const config = BDL_LEAGUES[league],
           began = clock.now(),
@@ -283,7 +306,7 @@ export async function runMajorCreation(
                 options
               ).length > 0,
           })
-        const games = await fetchMajorGames(
+        const games = await fetchMoneylineGames(
           client,
           league,
           easternDay.format(began - BDL_REISSUED_EVENT_MATCH_WINDOW_MS),
@@ -315,10 +338,11 @@ export async function runMajorCreation(
             start > began + BDL_MIN_CREATION_LEAD_MS &&
             start <= began + maxLead
         )
-        const odds = await fetchMajorOdds(
+        const odds = await fetchMoneylineOdds(
           client,
           league,
-          candidates.map((x) => x.game)
+          candidates.map((x) => x.game),
+          clock.now
         )
         // The diagnostic needs a whole date even on an admin-selected run.
         for (const day of Object.values(
@@ -376,14 +400,16 @@ export async function runMajorCreation(
             const target = {
               league,
               eventId,
-              entrantIds: [String(game.away.id), String(game.home.id)] as const,
+              entrantIds: config.threeWay
+                ? ([String(game.home.id), String(game.away.id)] as const)
+                : ([String(game.away.id), String(game.home.id)] as const),
             }
             const rows = odds.get(game.id) ?? []
             const line = selectOpeningLine(rows, target, now)
             decision.line = line
             const params = gameMarket(league, game, start, phase, line, [])
             decision.question = params.question
-            decision.answerLabels = [game.away.name, game.home.name]
+            decision.answerLabels = params.answers
             if (line.source === 'none') hold('no eligible moneyline')
             decision.ante = settings?.baseAnte ?? BDL_DEFAULT_STARTING_LIQUIDITY
             if (!settings) hold('budget-unconfigured')
@@ -471,7 +497,7 @@ export async function runMajorCreation(
                 {
                   dailyAnte: planned.get(league) ?? 0,
                   waveAnte: settings.waveLeagueKeys.reduce(
-                    (a, k) => a + (planned.get(k as MajorLeague) ?? 0),
+                    (a, k) => a + (planned.get(k) ?? 0),
                     0
                   ),
                   openAnte: simulated,

@@ -2,7 +2,7 @@ import { mapValues } from 'lodash'
 
 import { isSportsBdlEnabled } from './bdl/rollout'
 import { BDL_ESPORTS_CLOSE_HOURS } from './bdl/constants'
-import { isMajorLeague } from './bdl/major-leagues'
+import { isCollegeMoneyline, moneylineLeagueForOdds } from './bdl/major-leagues'
 import type { AutomationLeague } from './bdl/league-automation'
 import { additionalFeedCalendar } from './sports-feeds'
 import type { SportKey } from './sports-schedule'
@@ -616,24 +616,65 @@ export const SPORTS_CALENDAR: SportsCalendarEntry[] = [
     oddsKey: ODDS_KEY_BY_COMPETITION[e.competitionId],
   })),
   ...additionalFeedCalendar(),
-  ...ENTRIES.flatMap((entry): SportsCalendarEntry[] =>
-    isMajorLeague(entry.sport) &&
-    entry.sport !== 'nfl' &&
-    !entry.locked &&
-    !/preseason|exhibition|all.star/i.test(entry.phase)
+  ...ENTRIES.flatMap((entry): SportsCalendarEntry[] => {
+    const league = moneylineLeagueForOdds(
+      entry.sport,
+      ODDS_KEY_BY_COMPETITION[entry.competitionId]
+    )
+    return league &&
+      !isCollegeMoneyline(league) &&
+      entry.sport !== 'nfl' &&
+      !entry.locked &&
+      !/preseason|exhibition|all.star/i.test(entry.phase)
       ? [
           {
             ...entry,
             phase: entry.phase + ' (BDL)',
             provider: 'bdl',
-            bdlLeagueKey: entry.sport,
+            bdlLeagueKey: league,
             autoCreate: false,
             autoResolve: true,
             notes: undefined,
           },
         ]
       : []
-  ),
+  }),
+  {
+    sport: 'cbb',
+    competition: "NCAA Men's Championship 2027",
+    competitionId: 'ncaab-tournament-2027',
+    phase: 'March Madness (BDL)',
+    startDate: '2027-03-16',
+    endDate: '2027-04-05',
+    provider: 'bdl',
+    bdlLeagueKey: 'ncaab',
+    autoCreate: false,
+    autoResolve: true,
+  },
+  {
+    sport: 'wcbb',
+    competition: "NCAA Women's Championship 2027",
+    competitionId: 'ncaaw-tournament-2027',
+    phase: 'March Madness (BDL)',
+    startDate: '2027-03-17',
+    endDate: '2027-04-04',
+    provider: 'bdl',
+    bdlLeagueKey: 'ncaaw',
+    autoCreate: false,
+    autoResolve: true,
+  },
+  {
+    sport: 'cfb',
+    competition: 'College Football 2027',
+    competitionId: 'cfb-regular-2027',
+    phase: 'AP Top 25 Regular Season (BDL)',
+    startDate: '2027-08-01',
+    endDate: '2027-11-27',
+    provider: 'bdl',
+    bdlLeagueKey: 'ncaaf',
+    autoCreate: false,
+    autoResolve: true,
+  },
   {
     sport: 'nfl',
     competition: 'NFL 2027 season',
@@ -780,6 +821,14 @@ export function competitionSwitchError(
       if (
         other.sport !== entry.sport ||
         !(entry.oddsKey ? other.provider === 'bdl' : other.oddsKey) ||
+        ((entry.sport === 'soccer' ||
+          entry.sport === 'cfb' ||
+          entry.sport === 'cbb' ||
+          entry.sport === 'wcbb') &&
+          (entry.bdlLeagueKey ??
+            moneylineLeagueForOdds(entry.sport, entry.oddsKey)) !==
+            (other.bdlLeagueKey ??
+              moneylineLeagueForOdds(other.sport, other.oddsKey))) ||
         !autoCreates(other, switches)
       )
         return false
@@ -794,6 +843,9 @@ export function competitionSwitchError(
 
 /** A phase as the switches panel on /admin/sports shows it. */
 export interface CompetitionSwitchState {
+  /** Older APIs omit the source; clients can match the exact calendar phase. */
+  provider?: 'bdl' | 'odds'
+  bdlLeagueKey?: AutomationLeague | 'f1'
   competitionId: string
   competition: string
   phase: string

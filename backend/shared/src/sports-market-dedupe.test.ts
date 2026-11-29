@@ -8,6 +8,7 @@ import { MANIFOLD_SPORTS_USER_IDS } from 'common/sports'
 import {
   findLockedSportsMarket,
   findSportsMarket,
+  sameNearbyMoneyline,
 } from './sports-market-dedupe'
 
 jest.mock('./supabase/init', () => ({
@@ -339,6 +340,106 @@ it('holds the reverse cutover on different kickoff dates while allowing distinct
   expect(
     await findLockedSportsMarket(tx, game, 'moneyline', undefined, true)
   ).toMatchObject({ id: 'open-bdl' })
+})
+
+it.each([
+  ['mlb', 'baseball_mlb', 'Oakland Athletics', 'Athletics'],
+  ['nba', 'basketball_nba', 'LA Clippers', 'Los Angeles Clippers'],
+  ['wnba', 'basketball_wnba', 'Fire', 'Portland Fire'],
+  ['wnba', 'basketball_wnba', 'Tempo', 'Toronto Tempo'],
+] as const)(
+  'reserves the same %s franchise under both names and home/away orders',
+  async (sport, key, short, full) => {
+    process.env = { ...process.env, NEXT_PUBLIC_SPORTS_BDL_ENABLED: 'true' }
+    const bdlGame = {
+      ...candidate,
+      sportsEventId: 'bdl:' + sport + ':410',
+      sportsLeagueKey: sport,
+      sportsLeague: sport.toUpperCase(),
+      sportsHomeTeam: short,
+      sportsAwayTeam: 'Opponent',
+      sportsMarketType: 'moneyline',
+    }
+    const oddsGame = {
+      ...odds,
+      sportsEventId: 'odds:' + key + ':abc',
+      sportsLeague: sport.toUpperCase(),
+      sportsHomeTeam: 'Opponent',
+      sportsAwayTeam: full,
+    }
+    const keys: string[][] = []
+    for (const [stored, next] of [
+      [oddsGame, bdlGame],
+      [bdlGame, oddsGame],
+    ] as const) {
+      await pg.exec('truncate contracts')
+      locks.length = 0
+      await insert('existing', stored, { close: '2020-01-01' })
+      expect(
+        await findLockedSportsMarket(
+          tx,
+          next,
+          'moneyline',
+          undefined,
+          next === oddsGame
+        )
+      ).toMatchObject({ id: 'existing' })
+      keys.push(locks.slice(1))
+      await pg.query("update contracts set close_time='2099-12-01'")
+      expect(
+        await findLockedSportsMarket(
+          tx,
+          next,
+          'moneyline',
+          undefined,
+          next === oddsGame
+        )
+      ).toMatchObject({ id: 'existing' })
+    }
+    expect(keys[0].length).toBeGreaterThan(0)
+    expect(keys[1]).toEqual(keys[0])
+    const record = {
+      id: 'existing',
+      home: full,
+      away: 'Opponent',
+      trading: false,
+      start: candidate.sportsStartTimestamp,
+    }
+    expect(
+      sameNearbyMoneyline(
+        'soccer',
+        record,
+        short,
+        'Opponent',
+        Date.parse(candidate.sportsStartTimestamp)
+      )
+    ).toBe(false)
+  }
+)
+
+it('keeps the WNBA cutover held when a matching short name is the only known opponent', async () => {
+  process.env = { ...process.env, NEXT_PUBLIC_SPORTS_BDL_ENABLED: 'true' }
+  await insert('partial', {
+    ...odds,
+    sportsLeague: 'WNBA',
+    sportsEventId: 'odds:basketball_wnba:abc',
+    sportsHomeTeam: null,
+    sportsAwayTeam: 'Toronto Tempo',
+  })
+  expect(
+    await findLockedSportsMarket(
+      tx,
+      {
+        ...candidate,
+        sportsLeagueKey: 'wnba',
+        sportsLeague: 'WNBA',
+        sportsEventId: 'bdl:wnba:7',
+        sportsHomeTeam: 'Tempo',
+        sportsAwayTeam: 'New York Liberty',
+      },
+      'moneyline'
+    )
+  ).toMatchObject({ id: 'partial' })
 })
 
 it('reserves a roleless canonical major game for both an exact Odds retry and an opposite BDL retry', async () => {

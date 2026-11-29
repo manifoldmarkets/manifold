@@ -4,7 +4,11 @@ import {
   majorOddsKeys,
   majorOddsMoneylineSql,
 } from './major-moneyline-identity'
-import { MAX_CREATION_GAME_KEYS, MajorLeague } from 'common/bdl/major-leagues'
+import {
+  MAX_CREATION_GAME_KEYS,
+  MoneylineLeague,
+} from 'common/bdl/major-leagues'
+import { BDL_LEAGUES } from 'common/bdl/leagues'
 import { SPORT_LEAGUE_LABEL } from 'common/sports-calendar'
 import { parseSportsKickoffMs } from 'common/sports-kickoff-interface'
 import { OppositeMoneyline, sameNearbyMoneyline } from '../sports-market-dedupe'
@@ -19,7 +23,7 @@ export { existingMajorGroups } from './major-settings'
 export async function canceledMajorContractIds(
   pg: ReadDb,
   eventId: string,
-  league: MajorLeague
+  league: MoneylineLeague
 ) {
   const rows = await pg.manyOrNone<{
     id: string
@@ -51,7 +55,7 @@ type StoredGame = OppositeMoneyline & { source: string }
 export async function majorCreationHold(
   pg: ReadDb,
   input: {
-    league: MajorLeague
+    league: MoneylineLeague
     homeId: number
     awayId: number
     home: string
@@ -82,7 +86,7 @@ export async function majorCreationHold(
              or (c.data->>'sportsHomeTeamId' = $8 and c.data->>'sportsAwayTeamId' = $7))))`,
     [
       MANIFOLD_SPORTS_USER_IDS,
-      SPORT_LEAGUE_LABEL[league],
+      SPORT_LEAGUE_LABEL[BDL_LEAGUES[league].sportId],
       new Date(now),
       league,
       eventId,
@@ -102,7 +106,15 @@ export async function majorCreationHold(
     )
       return 'possible-reid: ' + row.id
     if (row.source === 'odds') {
-      if (sameNearbyMoneyline(row, input.home, input.away, start))
+      if (
+        sameNearbyMoneyline(
+          BDL_LEAGUES[league].sportId,
+          row,
+          input.home,
+          input.away,
+          start
+        )
+      )
         return 'market already exists'
       if (row.trading && start < other) beforeOpenOdds = true
     }

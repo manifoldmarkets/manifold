@@ -94,7 +94,7 @@ export type MajorCreationConfirmation = {
 }
 
 export interface MajorCreationDecision {
-  league: MajorLeague
+  league: MoneylineLeague
   eventId: string | null
   question: string | null
   status: 'created' | 'dry-run' | 'skipped' | 'error'

@@ -56,7 +56,7 @@ const etDay = new Intl.DateTimeFormat('en-CA', {
   day: '2-digit',
 })
 
-function dayMs(date: unknown) {
+export function dayMs(date: unknown) {
   if (typeof date !== 'string' || !/^\d{4}-\d\d-\d\d$/.test(date)) return NaN
   return parseSportsKickoffMs(date + 'T00:00:00Z')
 }

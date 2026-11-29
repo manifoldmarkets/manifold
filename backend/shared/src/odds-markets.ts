@@ -30,7 +30,7 @@ import { manifoldSportsUserId, MANIFOLD_SPORTS_USER_IDS } from 'common/sports'
 import { getCreationSwitches } from 'shared/supabase/sports-competition-switches'
 import { isMajorOddsEvent } from './bdl/major-moneyline-identity'
 import { UnidentifiedSportsMoneyline } from './sports-market-dedupe'
-import { isMajorLeague } from 'common/bdl/major-leagues'
+import { moneylineLeagueForOdds } from 'common/bdl/major-leagues'
 import { isSportsBdlEnabled } from 'common/bdl/rollout'
 import { SPORTS_CREATION_BUDGET_LOCK_SQL } from 'shared/bdl/major-settings'
 import { getScorePollingSettings } from 'shared/supabase/sports-score-polling'
@@ -157,7 +157,8 @@ export async function createOddsMarketsForCompetition(
       `${competitionId} has no Odds API sport key; create by hand`
     )
   }
-  const guardMajor = isSportsBdlEnabled() && isMajorLeague(entry.sport)
+  const league = moneylineLeagueForOdds(entry.sport, entry.oddsKey)
+  const guardMajor = isSportsBdlEnabled() && !!league
   const switches = opts.switches ?? {}
   // Every phase a market could have been made in: a market that exists is
   // re-synced to the provider's kickoff even after its phase is switched off,
@@ -325,7 +326,7 @@ export async function createOddsMarketsForCompetition(
         ? calendarEntriesOverlapping(start, start)
         : []
       const competing = atKickoff.filter(
-        (p) => p.provider === 'bdl' && p.sport === entry.sport
+        (p) => p.provider === 'bdl' && p.bdlLeagueKey === league
       )
       const contract = await createSportsContract(
         pg,

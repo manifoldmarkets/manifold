@@ -2,7 +2,10 @@ import { isSportsBdlEnabled } from 'common/bdl/rollout'
 import { BDL_OPEN_ODDS_MATCH_WINDOW_MS } from 'common/bdl/constants'
 import { BDL_LEAGUES, BdlLeagueKey } from 'common/bdl/leagues'
 import { MULTI_CPMM_MECHANISMS_SQL } from 'common/contract'
-import { isMajorLeague } from 'common/bdl/major-leagues'
+import {
+  isMoneylineLeague,
+  moneylineLeagueForOdds,
+} from 'common/bdl/major-leagues'
 import {
   isMajorOddsEvent,
   majorOddsKeys,
@@ -70,22 +73,31 @@ const easternDate = new Intl.DateTimeFormat('en-CA', {
   day: '2-digit',
 })
 
-function knownTeam(name: string | null | undefined) {
+// Recorded provider names for the same franchise. Keep aliases scoped to the
+// sport: "Fire", for example, is also a soccer club nickname.
+const aliases = new Map([
+  ['mlb:oakland athletics', 'athletics'],
+  ['nba:la clippers', 'los angeles clippers'],
+  ['wnba:fire', 'portland fire'],
+  ['wnba:tempo', 'toronto tempo'],
+])
+function knownTeam(sport: SportId, name: string | null | undefined) {
   const normalized = normalizeTeam(name ?? '')
   return /^(?:tbd|tba|to be determined|to be announced)$/.test(normalized)
     ? ''
-    : normalized
+    : aliases.get(sport + ':' + normalized) ?? normalized
 }
 
 export class UnidentifiedSportsMoneyline extends Error {}
 
 function teamPair(
+  sport: SportId,
   home: string | null | undefined,
   away: string | null | undefined
 ) {
   if (!home || !away) return
-  const a = knownTeam(home),
-    b = knownTeam(away)
+  const a = knownTeam(sport, home),
+    b = knownTeam(sport, away)
   if (!a || !b || a === b) return
   return [a, b].sort().join(':')
 }
@@ -100,16 +112,17 @@ export type OppositeMoneyline = {
 
 /** An unresolved postponement can cross midnight after native trading closes. */
 export function sameNearbyMoneyline(
+  sport: SportId,
   row: OppositeMoneyline,
   home: string | undefined,
   away: string | undefined,
   start: number
 ) {
   const otherStart = parseSportsKickoffMs(row.start ?? undefined)
-  const pair = teamPair(row.home, row.away)
+  const pair = teamPair(sport, row.home, row.away)
   return (
     !!pair &&
-    pair === teamPair(home, away) &&
+    pair === teamPair(sport, home, away) &&
     Math.abs(start - otherStart) <= DAY_MS
   )
 }
@@ -146,7 +159,14 @@ export async function findLockedSportsMarket(
     ? candidate.sportsLeagueKey &&
       BDL_LEAGUES[candidate.sportsLeagueKey]?.sportId
     : sportForLeague(candidate.sportsLeague)
-  if (bdl && sport && isMajorLeague(sport) && isSportsBdlEnabled()) {
+  const key = candidate.sportsLeagueKey
+  const league = bdl
+    ? key && isMoneylineLeague(key)
+      ? key
+      : undefined
+    : sport &&
+      moneylineLeagueForOdds(sport, candidate.sportsEventId.split(':')[1])
+  if (bdl && league && isSportsBdlEnabled()) {
     const event = parseBdlEventId(candidate.sportsEventId)
     if (
       event?.league !== candidate.sportsLeagueKey ||
@@ -157,7 +177,8 @@ export async function findLockedSportsMarket(
         'Unverified BDL moneyline event identity'
       )
   }
-  const teams = teamPair(candidate.sportsHomeTeam, candidate.sportsAwayTeam)
+  const teams =
+    sport && teamPair(sport, candidate.sportsHomeTeam, candidate.sportsAwayTeam)
   const start = Date.parse(candidate.sportsStartTimestamp)
   if (!sport || !teams || !Number.isFinite(start)) {
     if (bdl || checkOpenBdl)
@@ -181,7 +202,7 @@ export async function findLockedSportsMarket(
 
   // Read the kickoff recorded on the contract. Its close time can differ, e.g.
   // after a manual change. Normalize both sides in TS using the same team rules.
-  const historicOdds = bdl && isMajorLeague(sport) && isSportsBdlEnabled()
+  const historicOdds = bdl && !!league && isSportsBdlEnabled()
   const classification = historicOdds
     ? majorOddsMoneylineSql('$2', '$4')
     : "c.data->>'sportsLeague' = $2 and c.data->>'sportsMarketType' = 'moneyline'"
@@ -202,17 +223,18 @@ export async function findLockedSportsMarket(
       MANIFOLD_SPORTS_USER_IDS,
       SPORT_LEAGUE_LABEL[sport],
       bdl ? 'odds' : 'bdl',
-      majorOddsKeys(sport),
+      majorOddsKeys(league),
     ]
   )
   const candidates = [
-    normalizeTeam(candidate.sportsHomeTeam!),
-    normalizeTeam(candidate.sportsAwayTeam!),
+    knownTeam(sport, candidate.sportsHomeTeam),
+    knownTeam(sport, candidate.sportsAwayTeam),
   ]
   return (
     rows.find((row) => {
       if (!row.trading)
         return sameNearbyMoneyline(
+          sport,
           row,
           candidate.sportsHomeTeam,
           candidate.sportsAwayTeam,
@@ -225,13 +247,13 @@ export async function findLockedSportsMarket(
         if (!(Math.abs(start - otherStart) <= BDL_OPEN_ODDS_MATCH_WINDOW_MS))
           return false
       }
-      const pair = teamPair(row.home, row.away)
+      const pair = teamPair(sport, row.home, row.away)
       if (pair) return pair === teams
       // Without both opponents, allow funding only when a known side rules this game out.
       return (
         cutover &&
         [row.home, row.away].every((name) => {
-          const known = knownTeam(name)
+          const known = knownTeam(sport, name)
           return !known || candidates.includes(known)
         })
       )
