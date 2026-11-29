@@ -193,6 +193,10 @@ function hold(reason: string): never {
   throw new CreationHold(reason)
 }
 
+const assertFundingEnabled = () => {
+  if (!isSportsBdlEnabled()) hold('sports creation disabled')
+}
+
 export async function runMajorCreation(
   options: MajorCreationOptions = {},
   deps: Dependencies = {}
@@ -394,8 +398,9 @@ export async function runMajorCreation(
             decision.ante = settings?.baseAnte ?? BDL_DEFAULT_STARTING_LIQUIDITY
             if (!settings) hold('budget-unconfigured')
             if (
-              perLeague >= config.perRunCap ||
-              plannedTotal >= BDL_GLOBAL_RUN_CAP
+              league !== 'nba' &&
+              (perLeague >= config.perRunCap ||
+                plannedTotal >= BDL_GLOBAL_RUN_CAP)
             )
               hold('run cap')
             groupIds ??= await existingMajorGroups(pg, settings.groupSlugs)
@@ -499,6 +504,8 @@ export async function runMajorCreation(
               creator ??= await sportsCreator()
               const contract = await createSportsContract(pg, creator, params, {
                 groupEmbeddingBatch: batch,
+                assertFundingEnabled:
+                  league === 'nba' ? assertFundingEnabled : undefined,
                 minLeadMs: BDL_MIN_CREATION_LEAD_MS,
                 now: () => clock.now(),
                 allowCanceledEventId,
@@ -508,6 +515,7 @@ export async function runMajorCreation(
                     ...budget,
                     ante: ante.ante,
                   })
+                  if (league === 'nba') assertFundingEnabled()
                   if (options.operator) {
                     await confirmCurrent(tx)
                     if (
@@ -566,8 +574,7 @@ export async function runMajorCreation(
                     !isEqual({ ...fresh, sampledTime: line.sampledTime }, line)
                   )
                     hold('opening line changed or expired')
-                  if (options.operator && !isSportsBdlEnabled())
-                    hold('sports creation disabled')
+                  if (options.operator) assertFundingEnabled()
                   decision.ante = ante.ante
                   return ante
                 },
