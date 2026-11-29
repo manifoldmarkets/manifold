@@ -37,7 +37,10 @@ export function AddLiquidityModal(props: {
 }) {
   const { contract, isOpen, setOpen, answerId, answerText } = props
 
-  const liquidities = useLiquidity(contract.id)
+  // Fetched again whenever the pools or pending liquidity change: the
+  // drizzle rewrites the rows as it puts liquidity in, and a preview from
+  // stale rows would split a withdrawal wrongly.
+  const liquidities = useLiquidity(contract.id, getLiquidityRevision(contract))
   // Opened for an answer, its own contributors: those who subsidized it,
   // whoever added it, and those whose liquidity for the whole market was
   // split among answers including it, at its share.
@@ -548,3 +551,14 @@ function PreviewRow(props: {
     </Row>
   )
 }
+
+// What changes whenever a market's pools or pending liquidity do.
+const getLiquidityRevision = (contract: MarketContract) =>
+  JSON.stringify([
+    contract.totalLiquidity,
+    contract.subsidyPool,
+    'pool' in contract ? contract.pool : undefined,
+    isMultiCpmm(contract)
+      ? contract.answers.map((a) => [a.poolYes, a.poolNo, a.subsidyPool])
+      : undefined,
+  ])
