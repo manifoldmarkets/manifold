@@ -1,3 +1,7 @@
+import {
+  DEFAULT_ESPORTS_TOURNAMENTS,
+  isEsportsLeague,
+} from 'common/bdl/esports-tournaments'
 import { APIError } from 'common/api/utils'
 import {
   AUTOMATION_SCOPES,
@@ -11,14 +15,26 @@ import { isEqual } from 'lodash'
 import type { SupabaseDirectClient } from '../supabase/init'
 import { SPORTS_CREATION_BUDGET_LOCK_SQL } from './major-settings'
 
-export function readLeagueAutomation(
+export async function readLeagueAutomation(
   pg: Pick<SupabaseDirectClient, 'manyOrNone'>,
   scopes = AUTOMATION_SCOPES
 ) {
-  return pg.manyOrNone<LeagueAutomationRow>(
-    `select scope, enabled, base_ante as "baseAnte", ante_cap as cap
+  const rows = await pg.manyOrNone<
+    LeagueAutomationRow & { tournaments: string[] | null }
+  >(
+    `select scope, enabled, base_ante as "baseAnte", ante_cap as cap, esports_tournaments as tournaments
      from sports_creation_settings where scope = any($1::text[]) order by scope`,
     [scopes]
+  )
+  return rows.map(
+    ({ tournaments, ...row }): LeagueAutomationRow =>
+      isEsportsLeague(row.scope)
+        ? {
+            ...row,
+            esportsTournaments:
+              tournaments ?? DEFAULT_ESPORTS_TOURNAMENTS[row.scope],
+          }
+        : row
   )
 }
 
@@ -67,11 +83,15 @@ export async function saveLeagueAutomation(
     await tx.none(
       `update sports_creation_settings s set
         enabled = n.enabled, ante_cap = n.cap, base_ante = n."baseAnte",
-        updated_by = $2, updated_at = now()
-      from jsonb_to_recordset($1::jsonb) as n(scope text, enabled boolean, cap integer, "baseAnte" integer)
-      where s.scope = n.scope and (s.enabled,s.ante_cap,s.base_ante)
-        is distinct from (n.enabled,n.cap,n."baseAnte")`,
-      [JSON.stringify(changes.map((c) => c.next)), userId]
+        esports_tournaments = n."esportsTournaments", updated_by = $2, updated_at = now()
+      from jsonb_to_recordset($1::jsonb) as n(scope text, enabled boolean, cap integer, "baseAnte" integer, "esportsTournaments" text[])
+      where s.scope = n.scope`,
+      [
+        JSON.stringify(
+          changes.filter((c) => !isEqual(c.expected, c.next)).map((c) => c.next)
+        ),
+        userId,
+      ]
     )
   })
 }

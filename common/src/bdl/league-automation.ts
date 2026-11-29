@@ -40,6 +40,7 @@ export type LeagueAutomationRow = {
   enabled: boolean
   baseAnte: number | null
   cap: number | null
+  esportsTournaments?: string[]
 }
 export type LeagueAutomationChange = {
   expected: LeagueAutomationRow

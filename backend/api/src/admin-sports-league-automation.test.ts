@@ -96,3 +96,15 @@ it('passes each expected and replacement row through a single authenticated save
   })
   expect(saveLeagueAutomation).toHaveBeenCalledWith('db', changes, 'admin')
 })
+
+it('accepts an empty esports list and prevents omitting or injecting settings for another league', () => {
+  const row = { ...setting, scope: 'cs', esportsTournaments: ['IEM'] }
+  const accepts = (expected: unknown, next: unknown) =>
+    schema.safeParse({ changes: [{ expected, next }] }).success
+  expect(accepts(row, { ...row, esportsTournaments: [] })).toBe(true)
+  expect(accepts(row, { ...row, esportsTournaments: undefined })).toBe(false)
+  expect(accepts(setting, { ...setting, esportsTournaments: [] })).toBe(false)
+  expect(accepts(row, { ...row, esportsTournaments: ['IEM', 'iem'] })).toBe(
+    false
+  )
+})

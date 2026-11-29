@@ -3506,6 +3506,7 @@ export type Database = {
           enabled: boolean
           ante_cap: number | null
           base_ante: number | null
+          esports_tournaments: string[] | null
           group_slugs: string[] | null
           scope: string
           starts_on: string | null
@@ -3516,6 +3517,7 @@ export type Database = {
           enabled?: boolean
           ante_cap?: number | null
           base_ante?: number | null
+          esports_tournaments?: string[] | null
           group_slugs?: string[] | null
           scope: string
           starts_on?: string | null
@@ -3526,6 +3528,7 @@ export type Database = {
           enabled?: boolean
           ante_cap?: number | null
           base_ante?: number | null
+          esports_tournaments?: string[] | null
           group_slugs?: string[] | null
           scope?: string
           starts_on?: string | null

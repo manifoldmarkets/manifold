@@ -9,6 +9,7 @@ import {
   SocialPostDetail,
   SocialLikerPage,
 } from '../social-post'
+import { isEsportsLeague } from '../bdl/esports-tournaments'
 import { PerpOrder } from '../perps/orders'
 import { PerpSuggestion } from '../perps/suggestion'
 import { MNX_LINK_LOCATIONS } from 'common/perps/mnx-cta'
@@ -199,8 +200,28 @@ const leagueAutomationRow = z
     enabled: z.boolean(),
     baseAnte: creationAmount.min(1).max(MAX_SPORTS_BASE_ANTE).nullable(),
     cap: creationAmount.nullable(),
+    esportsTournaments: z
+      .array(
+        z
+          .string()
+          .trim()
+          .min(1)
+          .max(80)
+          .regex(/[\p{L}\p{N}]/u)
+      )
+      .max(32)
+      .optional(),
   })
   .strict()
+  .refine(
+    (row) =>
+      isEsportsLeague(row.scope) === (row.esportsTournaments !== undefined)
+  )
+  .refine(
+    (row) =>
+      new Set(row.esportsTournaments?.map((s) => s.toLowerCase())).size ===
+      (row.esportsTournaments?.length ?? 0)
+  )
   .refine((row) =>
     isAutomationLeague(row.scope)
       ? row.baseAnte !== null

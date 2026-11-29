@@ -8,6 +8,14 @@ create table if not exists
     base_ante integer,
     starts_on date,
     group_slugs text[],
+    esports_tournaments text[] check (
+      esports_tournaments is null
+      or (
+        scope in ('cs', 'dota', 'lol', 'valorant')
+        and cardinality(esports_tournaments) <= 32
+        and array_position(esports_tournaments, null) is null
+      )
+    ),
     updated_by text not null,
     updated_at timestamptz not null default now(),
     check (
