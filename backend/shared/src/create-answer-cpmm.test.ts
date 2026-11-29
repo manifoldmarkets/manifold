@@ -695,7 +695,7 @@ describe('createAnswerCPMM', () => {
   it('says which answer leaves no room for a new one, and what it has to come down to', async () => {
     answers = [atItsFloor('Brazil', 0, 0.995), lowOther(1)]
     await expectRefusedWith(
-      `Can't add an answer while "Brazil" is above 98.9%. There's no room for a new answer to open: Other is at 0.5% and needs 1.1%.`
+      `Can't add an answer while "Brazil" is at 99.5%. There's no room for a new answer to open: Other is at 0.5% and needs about 1.1%, which takes "Brazil" down to about 98.9%.`
     )
   })
 
@@ -706,7 +706,7 @@ describe('createAnswerCPMM', () => {
       lowOther(2),
     ]
     await expectRefusedWith(
-      `Can't add an answer while Other is below 1.1%. It's at 0.5%, and the listed answers can't give up enough of their prices to make room for a new one.`
+      `Can't add an answer while Other is at 0.5%. It needs about 1.1%: the listed answers can't give up enough of their prices to make room for a new one.`
     )
   })
 })
@@ -730,7 +730,7 @@ describe('addAnswerRefusalMessage', () => {
         [brazil]
       )
     ).toBe(
-      `Can't add an answer while "Brazil" is above 99.999954%. There's no room for a new answer to open: Other is at 0.000001% and needs 0.000046%.`
+      `Can't add an answer while "Brazil" is at 99.999999%. There's no room for a new answer to open: Other is at 0.000001% and needs about 0.000046%, which takes "Brazil" down to about 99.999954%.`
     )
     expect(
       addAnswerRefusalMessage(
@@ -745,8 +745,20 @@ describe('addAnswerRefusalMessage', () => {
         [brazil]
       )
     ).toBe(
-      "Can't add an answer while Other is below 1.4%. It's at 1.2%, and the listed answers can't give up enough of their prices to make room for a new one."
+      "Can't add an answer while Other is at 1.2%. It needs about 1.4%: the listed answers can't give up enough of their prices to make room for a new one."
     )
+    // Only a few ulps count as rounding: a level a hair above 1.1% is shown
+    // as 1.2%, which is above it.
+    expect(
+      addAnswerRefusalMessage(
+        {
+          cause: 'no-room',
+          otherProb: 0.005,
+          otherProbNeeded: 0.0110000000005,
+        },
+        []
+      )
+    ).toContain('needs about 1.2%')
   })
 
   it('shortens a long answer, and names the three causes no market reaches', () => {
@@ -763,14 +775,20 @@ describe('addAnswerRefusalMessage', () => {
         },
         [long]
       )
-    ).toContain(`while "${'x'.repeat(57)}..." is above 98.9%`)
+    ).toContain(
+      `while "${'x'.repeat(
+        57
+      )}..." is at 99.5%. There's no room for a new answer to open: Other is at 0.5% and needs about 1.1%, which takes "${'x'.repeat(
+        57
+      )}..." down to about 98.9%.`
+    )
     expect(
       addAnswerRefusalMessage({ cause: 'other-pool', otherProb: 0.3 }, [])
     ).toBe(
       "Can't add an answer: Other's pool holds too few NO shares to be split at its price of 30%."
     )
     expect(addAnswerRefusalMessage({ cause: 'pools' }, [])).toBe(
-      "Can't add an answer: one of this market's answers has a pool that's empty or too small to price."
+      "Can't add an answer: one of this market's answers has a pool that's empty, or too small or too large to price."
     )
     expect(addAnswerRefusalMessage({ cause: 'precision' }, [])).toBe(
       "Can't add an answer: this market's pools are too large or too small to split without rounding errors."

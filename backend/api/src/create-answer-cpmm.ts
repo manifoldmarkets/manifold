@@ -638,7 +638,8 @@ async function createAnswerAndSumAnswersToOne(
 // A probability as a percentage, with the decimals that tell it from 0% or
 // 100%: one, or two significant ones of its distance from the nearer edge. A
 // level something has to get above is rounded up and one it has to get below
-// down, so that reaching the level shown is enough.
+// down. Only a few ulps of the product are taken as rounding (98.9 held as
+// 98.89999999999999 stays 98.9), so a level a hair above 1.1% shows as 1.2%.
 const percent = (prob: number, round?: 'up' | 'down') => {
   const value = prob * 100
   const edge = Math.min(value, 100 - value)
@@ -647,25 +648,27 @@ const percent = (prob: number, round?: 'up' | 'down') => {
       ? 1
       : Math.min(10, Math.ceil(-Math.log10(edge)) + 1)
   const scale = 10 ** decimals
-  // Less a hair, so that 98.9 held as 98.89999999999999 stays 98.9.
   const steps =
     round === 'up'
-      ? Math.ceil(value * scale - 1e-9)
+      ? Math.ceil(value * scale * (1 - 4 * Number.EPSILON))
       : round === 'down'
-      ? Math.floor(value * scale + 1e-9)
+      ? Math.floor(value * scale * (1 + 4 * Number.EPSILON))
       : Math.round(value * scale)
   return (steps / scale).toFixed(decimals).replace(/\.?0+$/, '') + '%'
 }
 
 // What stopped addAnswerToCpmmMulti2Pools, for the person adding the answer.
 // It refuses only where the prices have no room for a new answer to open at
-// any price: Other is too low to give one, and the listed answers can't.
+// any price: Other is too low to give one, and the listed answers can't. The
+// level Other needs is worked out for the sets the split's search stopped at,
+// on the pools as they are, so it's what Other needs give or take a few
+// percent of it: "about".
 export const addAnswerRefusalMessage = (
   refusal: AddAnswerRefusal,
   answers: Answer[]
 ) => {
   if (refusal.cause === 'pools')
-    return "Can't add an answer: one of this market's answers has a pool that's empty or too small to price."
+    return "Can't add an answer: one of this market's answers has a pool that's empty, or too small or too large to price."
   if (refusal.cause === 'precision')
     return "Can't add an answer: this market's pools are too large or too small to split without rounding errors."
   const otherIs = percent(refusal.otherProb)
@@ -679,17 +682,24 @@ export const addAnswerRefusalMessage = (
     answerProb !== undefined && answerProb >= 0.9
       ? answers.find((a) => a.id === answerId)
       : undefined
-  if (favourite && answerProbNeeded !== undefined && answerProbNeeded > 0) {
+  if (
+    favourite &&
+    answerProb !== undefined &&
+    answerProbNeeded !== undefined &&
+    answerProbNeeded > 0
+  ) {
     const text =
       favourite.text.length > 60
         ? favourite.text.slice(0, 57) + '...'
         : favourite.text
-    return `Can't add an answer while "${text}" is above ${percent(
+    return `Can't add an answer while "${text}" is at ${percent(
+      answerProb
+    )}. There's no room for a new answer to open: Other is at ${otherIs} and needs about ${otherNeeds}, which takes "${text}" down to about ${percent(
       answerProbNeeded,
       'down'
-    )}. There's no room for a new answer to open: Other is at ${otherIs} and needs ${otherNeeds}.`
+    )}.`
   }
-  return `Can't add an answer while Other is below ${otherNeeds}. It's at ${otherIs}, and the listed answers can't give up enough of their prices to make room for a new one.`
+  return `Can't add an answer while Other is at ${otherIs}. It needs about ${otherNeeds}: the listed answers can't give up enough of their prices to make room for a new one.`
 }
 
 // cpmm-multi-2: split "Other" into the new answer and a new Other with
