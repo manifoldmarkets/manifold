@@ -112,6 +112,7 @@ export async function loadUserAchievements(
     streakFreezesUsed: Number(result?.streak_freezes_used ?? 0),
     modTicketsResolved: Number(result?.mod_tickets_resolved ?? 0),
     charityDonatedMana: Number(result?.charity_donated_mana ?? 0),
+    charityGiveawayMana: Number(result?.charity_giveaway_mana ?? 0),
     ranks,
   }
 }
@@ -208,6 +209,7 @@ type StatsRow = {
   streak_freezes_used: number | null
   mod_tickets_resolved: number | null
   charity_donated_mana: number | null
+  charity_giveaway_mana: number | null
   ranks_json: Partial<Record<RankKey, number | null>> | null
 }
 
@@ -256,6 +258,13 @@ const STATS_QUERY = `with
          + coalesce(sum(case when token = 'SPICE' then amount / 1000.0 else 0 end), 0) as charity_donated_mana
     from txns
     where category = 'CHARITY' and from_id = $[userId]
+  ),
+  -- Tickets are paid from the balance and never refunded
+  -- (charity_giveaway_tickets_user_id).
+  giveaway as (
+    select coalesce(sum(mana_spent), 0) as charity_giveaway_mana
+    from charity_giveaway_tickets
+    where user_id = $[userId]
   ),
   -- Volume and the P&L counts in one pass over the user's market summaries.
   metrics as (
@@ -377,6 +386,7 @@ const STATS_QUERY = `with
     creators.streak_freezes_used,
     mod_tickets.mod_tickets_resolved,
     charity.charity_donated_mana,
+    giveaway.charity_giveaway_mana,
     json_build_object(
       'creatorTraders', (select creator_traders_rank from mv_ach_creator_traders where user_id = $[userId]),
       'totalReferrals', (select total_referrals_rank from mv_ach_referrals where user_id = $[userId]),
@@ -409,6 +419,7 @@ const STATS_QUERY = `with
   left join referrals on true
   left join mod_tickets on true
   left join charity on true
+  left join giveaway on true
   left join leagues_cte on true
   left join comments on true
   left join created on true

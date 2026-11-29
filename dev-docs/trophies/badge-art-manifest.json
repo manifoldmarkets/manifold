@@ -753,6 +753,72 @@
       ]
     },
     {
+      "trophyId": "charity-giveaways",
+      "series": "Giving to charity, growing step by step. The same small, warm, glossy red heart appears in every image and becomes a bigger part of it, glowing brighter at each step: a raffle ticket, hands, a gift, a hug, a life ring, a torch, a sunflower, an angel, a lighthouse, then a radiant winged heart with a halo. Match the clay look of the references in refs/ (the Legacy Charity hearts, Well Said, Builder and Phoenix). The top step must be clearly the grandest.",
+      "assets": [
+        {
+          "milestoneId": "ticket-holder",
+          "name": "Ticket Holder",
+          "tier": "green",
+          "subject": "A single paper raffle ticket with notched, perforated edges and a small red heart printed in its middle, tilted slightly. No numbers or writing on it"
+        },
+        {
+          "milestoneId": "good-cause",
+          "name": "Good Cause",
+          "tier": "teal",
+          "subject": "Two open cupped hands, palms up, gently holding a small glowing red heart"
+        },
+        {
+          "milestoneId": "giving-back",
+          "name": "Giving Back",
+          "tier": "blue",
+          "subject": "A wrapped gift box tied with a ribbon bow, with a small red heart-shaped gift tag hanging from the bow"
+        },
+        {
+          "milestoneId": "big-heart",
+          "name": "Big Heart",
+          "tier": "indigo",
+          "subject": "A big, plump, glossy red heart held in a warm hug by two small arms wrapped around it"
+        },
+        {
+          "milestoneId": "lifeline",
+          "name": "Lifeline",
+          "tier": "purple",
+          "subject": "A round red-and-white life ring (life buoy) with a short rope around it and a glowing red heart floating in its centre hole"
+        },
+        {
+          "milestoneId": "torchbearer",
+          "name": "Torchbearer",
+          "tier": "pink",
+          "subject": "A hand holding up a wooden torch whose bright flame is shaped like a heart"
+        },
+        {
+          "milestoneId": "changemaker",
+          "name": "Changemaker",
+          "tier": "crimson",
+          "subject": "A tall, healthy sunflower with green leaves and big yellow petals, whose centre is a glowing red heart"
+        },
+        {
+          "milestoneId": "guardian-angel",
+          "name": "Guardian Angel",
+          "tier": "orange",
+          "subject": "A friendly little angel with feathered wings spread wide and a soft golden halo, hugging a glowing red heart to its chest"
+        },
+        {
+          "milestoneId": "lighthouse",
+          "name": "Lighthouse",
+          "tier": "gold",
+          "subject": "A sturdy striped lighthouse on a small rock, its lamp glowing with a heart-shaped light and warm beams shining out to both sides"
+        },
+        {
+          "milestoneId": "saint",
+          "name": "Saint",
+          "tier": "prismatic",
+          "subject": "A large radiant red heart with big feathered angel wings spread wide on both sides and a glowing golden halo above it, surrounded by soft rays of light: the grandest image of the series"
+        }
+      ]
+    },
+    {
       "trophyId": "charity-donated",
       "series": "The same rounded heart every time, with no base, stand or extra parts. Only its colour and glow change: soft pink, rose, deep red, ruby, gold, then iridescent.",
       "assets": [
@@ -803,7 +869,8 @@
       "markets-created",
       "creator-traders",
       "liked-comments",
-      "leagues"
+      "leagues",
+      "charity-giveaways"
     ],
     "tiers": {
       "super": "The trophy's top subject, with a silver star emblem and silver sparkles around it",

@@ -188,6 +188,7 @@ export const TROPHY_STAT_KEYS = [
   'likedComments',
   'referredTraders',
   'charityDonatedMana',
+  'charityGiveawayMana',
   'leagueLevel',
   'accountAgeYears',
 ] as const
@@ -570,6 +571,29 @@ export const TROPHY_DEFINITIONS: TrophyDefinition[] = [
       m('elder', 'Elder', '🌰', 3, 'orange'),
       m('old-guard', 'Old Guard', '🏛', 4, 'gold'),
       m('founding-member', 'Founding Member', '🌌', 5, 'prismatic'),
+    ],
+  },
+  {
+    id: 'charity-giveaways',
+    label: 'Charity Giveaways',
+    description: 'Mana you spent on charity giveaway tickets',
+    category: 'social',
+    statKey: 'charityGiveawayMana',
+    unit: 'mana',
+    ranked: true,
+    // Where the ladder starts is still open (M1,000 or M100). Change a
+    // threshold freely; ids are stored once claimed.
+    milestones: [
+      m('ticket-holder', 'Ticket Holder', '🎟', 1_000, 'green'),
+      m('good-cause', 'Good Cause', '🤲', 2_500, 'teal'),
+      m('giving-back', 'Giving Back', '🎁', 5_000, 'blue'),
+      m('big-heart', 'Big Heart', '🫶', 10_000, 'indigo'),
+      m('lifeline', 'Lifeline', '🛟', 15_000, 'purple'),
+      m('torchbearer', 'Torchbearer', '🔦', 25_000, 'pink'),
+      m('changemaker', 'Changemaker', '🌻', 35_000, 'crimson'),
+      m('guardian-angel', 'Guardian Angel', '😇', 50_000, 'orange'),
+      m('lighthouse', 'Lighthouse', '🗼', 75_000, 'gold'),
+      m('saint', 'Saint', '👼', 100_000, 'prismatic'),
     ],
   },
   {

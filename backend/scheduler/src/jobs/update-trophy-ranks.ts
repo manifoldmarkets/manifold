@@ -110,6 +110,9 @@ const valueQueries: Record<string, string> = {
       when max(division) >= 2 then 1
       else 0 end as value
     from leagues group by user_id`,
+  // Same sum as get-user-achievements.
+  'charity-giveaways': `select user_id, sum(mana_spent) as value
+    from charity_giveaway_tickets group by user_id`,
 }
 
 // PostgreSQL numeric sorts NaN above Infinity.

@@ -3317,6 +3317,8 @@ export const API = (_apiTypeCheck = {
       largestLeagueSeasonEarnings: number
       modTicketsResolved: number
       charityDonatedMana: number
+      // All-time mana spent on charity giveaway tickets.
+      charityGiveawayMana: number
       ranks: RanksType
     },
     props: z

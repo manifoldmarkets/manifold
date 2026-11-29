@@ -175,6 +175,11 @@ beforeAll(async () => {
       visibility text, deleted boolean, unique_bettor_count int, mechanism text, data jsonb, close_time timestamptz
     );
     create table answers (id text primary key, contract_id text, resolution text);
+    create table charity_giveaway_tickets (
+      id text primary key default md5(random()::text), giveaway_num int not null,
+      charity_id text not null, user_id text not null, num_tickets numeric not null,
+      mana_spent numeric not null, created_time timestamptz not null default now()
+    );
     create table perp_orders (user_id text not null, created_time timestamptz not null);
     create table group_members (group_id text not null, member_id text not null);
     create table private_users (id text primary key, data jsonb not null);
@@ -266,6 +271,7 @@ beforeEach(async () => {
     delete from user_stats;
     delete from user_contract_metrics;
     delete from answers;
+    delete from charity_giveaway_tickets;
     delete from contracts where creator_id is not null;
     delete from user_trophy_milestones;
     delete from user_trophy_rewards;
@@ -855,6 +861,36 @@ describe('other trophies', () => {
     expect(newlyClaimed.map((c) => c.milestoneId)).toEqual(['close-call'])
   })
 
+  it('claims Charity Giveaways from mana spent on tickets across giveaways', async () => {
+    await addUser('u', { createdTime: START - 1 })
+    const buy = (giveawayNum: number, manaSpent: number) =>
+      rows(
+        `insert into charity_giveaway_tickets (giveaway_num, charity_id, user_id, num_tickets, mana_spent)
+         values ($1, 'c', 'u', 1, $2)`,
+        [giveawayNum, manaSpent]
+      )
+    await buy(1, 6000)
+    await buy(2, 3999.5)
+    expect((await loadLive('u')).charityGiveawayMana).toBe(9999.5)
+    jest.mocked(loadUserAchievements).mockImplementationOnce(loadLive)
+    await expect(
+      claim('u', 'charity-giveaways', 'big-heart')
+    ).rejects.toMatchObject({ code: 403 })
+
+    await buy(2, 0.5)
+    jest.mocked(loadUserAchievements).mockImplementationOnce(loadLive)
+    const result = await claim('u', 'charity-giveaways', 'big-heart')
+    // Green to indigo by colour: three freezes, M50 and three days of Plus.
+    expect(result.newlyClaimed.map((c) => c.milestoneId)).toEqual([
+      'ticket-holder',
+      'good-cause',
+      'giving-back',
+      'big-heart',
+    ])
+    expect(result.rewardAmount).toBe(50)
+    expect(await freezesOf('u')).toBe(3)
+  })
+
   it('crosses Account Age thresholds on the UTC calendar anniversary', async () => {
     await addUser('u')
     // now() is fixed within a transaction. PostgreSQL interval addition
@@ -1397,11 +1433,19 @@ describe('nightly trophy ranks', () => {
 
       insert into leagues (season, division, cohort, user_id)
         select i, 6, 'c1', 'maker' from generate_series(1, 8) i;
+      -- Two giveaways add up past the top tier; below it, no rank.
+      insert into charity_giveaway_tickets (giveaway_num, charity_id, user_id, num_tickets, mana_spent)
+        values (1, 'c', 'maker', 10, 60000), (2, 'c', 'maker', 10, 40000.5),
+               (2, 'c', 'liker', 10, 99999);
       refresh materialized view mv_ach_txns_achievements;
     `)
     await rows("insert into user_stats values ('liker', 10), ($1, 10)", [
       bannedId,
     ])
+    await rows(
+      "insert into charity_giveaway_tickets (giveaway_num, charity_id, user_id, num_tickets, mana_spent) values (1, 'c', $1, 10, 500000)",
+      [bannedId]
+    )
     await rows(
       "insert into user_reactions values ('maker', 'banned-like', 'comment', 'like', $1)",
       [bannedId]
@@ -1419,7 +1463,9 @@ describe('nightly trophy ranks', () => {
       likedComments: 1000,
       referredTraders: 1,
       leagueLevel: 12,
+      charityGiveawayMana: 100000.5,
     })
+    expect((await loadLive('liker')).charityGiveawayMana).toBe(99999)
     const { ranks } = await trophiesOf('maker')
     expect(ranks).toHaveLength(RANKED_TROPHY_DEFINITIONS.length)
     for (const def of RANKED_TROPHY_DEFINITIONS) {

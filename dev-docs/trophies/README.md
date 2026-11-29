@@ -1,6 +1,6 @@
 # Trophies
 
-The 12 main trophies have 106 milestones. The ten-step Spectrum runs from green through teal, blue, indigo, purple, pink, crimson, orange and gold to prismatic. Net Worth has nine steps and skips teal. Legacy Charity keeps six colours (green, blue, purple, crimson, gold and prismatic). Close Call has one step. The 11 Getting Started trophies have 23 additional milestones.
+The 13 main trophies have 116 milestones. The ten-step Spectrum runs from green through teal, blue, indigo, purple, pink, crimson, orange and gold to prismatic. Net Worth has nine steps and skips teal. Legacy Charity keeps six colours (green, blue, purple, crimson, gold and prismatic). Close Call has one step. The 11 Getting Started trophies have 23 additional milestones.
 
 `common/src/trophies.ts` defines thresholds, titles, claim eligibility and pin rules. Claiming records the selected milestone and all lower ones in `user_trophy_milestones`. The records last. Each milestone pays its prize once (see [Prizes](#prizes)). Retired IDs are ignored. Keep IDs stable after launch. Milestone IDs use lower-case letters, digits and hyphens only.
 
@@ -11,6 +11,8 @@ A drop lowers the displayed Net Worth tier. A higher previous tier appears as hi
 **Account Age** uses UTC calendar anniversaries at signup, 1, 3, 6, 12 and 18 months, then 2, 3, 4 and 5 years. The live stat expresses completed months plus the elapsed fraction of the current month in years. A January 31 signup reaches one month on the last day of February at its signup time.
 
 **Close Call** has one milestone: a streak freeze saved your streak. The nightly `reset-betting-streaks` job adds one to `users.data.streakFreezesUsed` in the same update that uses the freeze, so saves from before that job's deploy don't count. The trophy has no nightly title.
+
+**Charity Giveaways** adds up the mana an account has spent on charity giveaway tickets (`charity_giveaway_tickets.mana_spent`), from Ticket Holder (M1,000) to Saint (M100,000). Tickets are paid from the balance and never refunded, so the total only rises. It is ranked; **Legacy Charity**, which counts the old program's donations and can't grow, is not. Where the ladder starts is still open (M1,000 or M100).
 
 **Profitable Markets** runs from Lucky (10), Steady (25), Savvy (50), Shrewd (100), Tactician (250), Sage (400), Seer (500) and Sharpe (750) to Clairvoyant (1,000) and Oracle (2,000). Talent Scout requires 25 qualifying referrals.
 
@@ -29,6 +31,7 @@ The main scheduler runs `update-trophy-ranks` at 4:10 AM Los Angeles time after 
 | Creator Popularity | All-time creator traders, counted once per market                                                                            |
 | Liked Comments     | Distinct visible market or legacy post comments by the holder that another eligible person liked                             |
 | Leagues            | Silver, Gold, Platinum and Diamond score 1–4. Each Masters season adds one to 4. GOAT requires 8 Masters seasons (level 12). |
+| Charity Giveaways  | All-time mana spent on charity giveaway tickets                                                                              |
 
 For Net Worth, an active trader has placed a trade or order in the last 90 days, or has an open order that can still fill. The 90-day window runs from placement and includes perpetuals orders and maker orders that have since filled. To qualify through an older open order, the holder needs at least M1 in spendable mana and trading must be enabled for the market's token. The order must have remaining quantity, be uncancelled and unexpired, and be on a market that is still trading with an unresolved answer if it specifies one.
 
