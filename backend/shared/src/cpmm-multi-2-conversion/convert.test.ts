@@ -41,12 +41,17 @@ import {
   ConversionReport,
   convertMarketToCpmmMulti2,
 } from './convert'
+import { DEV_CONFIG } from 'common/envs/dev'
+import { PROD_CONFIG } from 'common/envs/prod'
 import {
   announceConversion,
+  checkApplyPreconditions,
+  conversionTarget,
   formatMarketOutcome,
   parseAllowlist,
   parseConversionArgs,
   resolveMarketKeys,
+  runConversionCommand,
   runConversionWave,
 } from './run'
 import { ConversionRefusalCode } from './screens'
@@ -958,8 +963,8 @@ describe('the list of markets to convert', () => {
       'will-it-rain',
       'def456',
       'ghi789',
-      'a-slug-here',
-      'trailing-slash',
+      'https://manifold.markets/Someone/a-slug-here',
+      'https://manifold.markets/Someone/trailing-slash',
     ])
     expect(parseAllowlist('# nothing\n\n')).toEqual([])
   })
@@ -982,12 +987,68 @@ describe('the list of markets to convert', () => {
     ])
   })
 
-  it("takes a key that is one market's id and another's slug as the id", async () => {
+  it("takes a key that is one market's id and another's slug for neither", async () => {
     await seedMarket('m1')
     await seedMarket('m2', { data: { slug: 'm1' } })
     expect(await resolveMarketKeys(client, ['m1'])).toEqual([
-      { key: 'm1', contractId: 'm1' },
+      { key: 'm1', contractId: undefined, ambiguous: ['m1', 'm2'] },
     ])
+  })
+
+  it("takes a market's URL for its slug only, even where the slug is another market's id", async () => {
+    await seedMarket('abcdefghij')
+    await seedMarket('m2', { data: { slug: 'abcdefghij' } })
+    expect(
+      await resolveMarketKeys(client, [
+        'https://manifold.markets/creator/abcdefghij',
+        'https://manifold.markets/creator/slug-of-abcdefghij',
+      ])
+    ).toEqual([
+      { key: 'https://manifold.markets/creator/abcdefghij', contractId: 'm2' },
+      {
+        key: 'https://manifold.markets/creator/slug-of-abcdefghij',
+        contractId: 'abcdefghij',
+      },
+    ])
+  })
+
+  it('takes a slug two markets share for neither', async () => {
+    await seedMarket('m1', { data: { slug: 'shared' } })
+    await seedMarket('m2', { data: { slug: 'shared' } })
+    expect(
+      await resolveMarketKeys(client, [
+        'shared',
+        'https://manifold.markets/x/shared',
+      ])
+    ).toEqual([
+      { key: 'shared', contractId: undefined, ambiguous: ['m1', 'm2'] },
+      {
+        key: 'https://manifold.markets/x/shared',
+        contractId: undefined,
+        ambiguous: ['m1', 'm2'],
+      },
+    ])
+  })
+
+  it('reports an ambiguous key on a dry run, and converts nothing for real while one is listed', async () => {
+    await seedMarket('m1')
+    await seedMarket('m2', { data: { slug: 'm1' } })
+    await seedMarket('m3')
+    const dry = await runConversionWave(client, ['m3', 'm1'], { apply: false })
+    expect(dry.markets.map((m) => [m.key, m.status])).toEqual([
+      ['m3', 'eligible'],
+      ['m1', 'ambiguous'],
+    ])
+    expect(dry.counts.ambiguous).toBe(1)
+    expect(dry.failed).toBe(true)
+    await expect(
+      runConversionWave(client, ['m3', 'm1'], {
+        apply: true,
+        operatorId: OPERATOR,
+        announce: async () => ({ revalidated: true }),
+      })
+    ).rejects.toThrow(/Nothing converted: m1 could be any of m1, m2/)
+    expect((await mechanismOf('m3')).mechanism).toBe('cpmm-multi-1')
   })
 })
 
@@ -1043,6 +1104,196 @@ describe("the script's options", () => {
   })
 })
 
+describe('the database the script converts in', () => {
+  it('is named from what it connects to', () => {
+    expect(conversionTarget({ localOnly: true })).toBe('LOCAL')
+    expect(
+      conversionTarget({
+        localOnly: false,
+        instanceId: PROD_CONFIG.supabaseInstanceId,
+      })
+    ).toBe('PROD')
+    expect(
+      conversionTarget({
+        localOnly: false,
+        instanceId: DEV_CONFIG.supabaseInstanceId,
+      })
+    ).toBe('DEV')
+    expect(conversionTarget({ localOnly: false, instanceId: 'abc' })).toBe(
+      'instance abc'
+    )
+  })
+
+  const addUserRow = (id: string) =>
+    db.query(pgp.as.format(`insert into users (id) values ($1)`, [id]))
+  const prodAdmin = PROD_CONFIG.adminIds[0]
+  const devAdmin = DEV_CONFIG.adminIds[0]
+
+  it.each<
+    [string, string | undefined, string | undefined, string | undefined, RegExp]
+  >([
+    ['PROD', 'dev', prodAdmin, prodAdmin, /on PROD\. Pass --env prod/],
+    ['PROD', undefined, prodAdmin, prodAdmin, /on PROD\. Pass --env prod/],
+    ['DEV', 'prod', devAdmin, devAdmin, /on DEV\. Pass --env dev/],
+    ['PROD', 'prod', undefined, prodAdmin, /Pass --operator/],
+    ['PROD', 'prod', 'someone', 'someone', /someone is not an admin on PROD/],
+    ['DEV', 'dev', 'someone', 'someone', /someone is not an admin on DEV/],
+    ['PROD', 'prod', prodAdmin, undefined, /There is no user .* on PROD/],
+    ['LOCAL', 'local', 'anyone', undefined, /There is no user anyone on LOCAL/],
+    [
+      'instance abc',
+      'instance abc',
+      'anyone',
+      'anyone',
+      /not prod, dev or a local/,
+    ],
+  ])(
+    'refuses to apply on %s with --env %s and operator %s',
+    async (target, env, operatorId, userRow, message) => {
+      if (userRow) await addUserRow(userRow)
+      await expect(
+        checkApplyPreconditions(client, target, env, operatorId)
+      ).rejects.toThrow(message)
+    }
+  )
+
+  it('lets an admin who exists there apply, and anyone who exists locally', async () => {
+    await addUserRow(prodAdmin)
+    await addUserRow(devAdmin)
+    await addUserRow('anyone')
+    await expect(
+      checkApplyPreconditions(client, 'PROD', 'prod', prodAdmin)
+    ).resolves.toBeUndefined()
+    await expect(
+      checkApplyPreconditions(client, 'DEV', 'DEV', devAdmin)
+    ).resolves.toBeUndefined()
+    await expect(
+      checkApplyPreconditions(client, 'LOCAL', 'local', 'anyone')
+    ).resolves.toBeUndefined()
+  })
+})
+
+describe('the script', () => {
+  const announce = jest.fn(async (_report: ConversionReport) => ({
+    revalidated: true,
+  }))
+  const io = (files: { [file: string]: string }) => {
+    const written: { [file: string]: string } = {}
+    const lines: string[] = []
+    return {
+      written,
+      lines,
+      io: {
+        target: 'LOCAL',
+        readFile: (file: string) => {
+          if (!(file in files)) throw new Error(`no file ${file}`)
+          return files[file]
+        },
+        writeFile: (file: string, text: string) => {
+          written[file] = text
+        },
+        print: (line: string) => lines.push(line),
+        announce,
+      },
+    }
+  }
+
+  it('prints its usage, and fails, with no markets given', async () => {
+    const { io: files, lines } = io({})
+    expect(await runConversionCommand(client, [], files)).toEqual({
+      exitCode: 1,
+    })
+    expect(lines.join('\n')).toMatch(/A dry run unless --apply is given/)
+    expect(statements).toEqual([])
+  })
+
+  it('dry-runs an allowlist file and writes the report where it is told', async () => {
+    await seedMarket('m1')
+    await seedMarket('m2', { data: { closeTime: NOW - DAY } })
+    const {
+      io: files,
+      written,
+      lines,
+    } = io({
+      'wave.txt': '# wave\nm1\nslug-of-m2\n',
+    })
+    const out = await runConversionCommand(
+      client,
+      ['wave.txt', '--out', 'report.json'],
+      files
+    )
+    expect(out.exitCode).toBe(0)
+    expect(out.reportFile).toBe(path.resolve('report.json'))
+    const report = JSON.parse(written[out.reportFile as string])
+    expect(report).toMatchObject({
+      mode: 'dry-run',
+      environment: 'LOCAL',
+      counts: { eligible: 1, refused: 1 },
+    })
+    expect(lines[0]).toBe('Connected to LOCAL.')
+    expect(lines.join('\n')).toMatch(/Report written to .*report\.json/)
+    expect((await mechanismOf('m1')).mechanism).toBe('cpmm-multi-1')
+  })
+
+  it('applies only with --env naming the database and an operator who exists there, before reading the list', async () => {
+    await seedMarket('m1')
+    const { io: files } = io({ 'wave.txt': 'm1' })
+    await expect(
+      runConversionCommand(
+        client,
+        ['wave.txt', '--apply', '--env', 'prod', '--operator', OPERATOR],
+        files
+      )
+    ).rejects.toThrow(/on LOCAL\. Pass --env local/)
+    await expect(
+      runConversionCommand(
+        client,
+        ['wave.txt', '--apply', '--env', 'local', '--operator', OPERATOR],
+        files
+      )
+    ).rejects.toThrow(/There is no user admin-operator on LOCAL/)
+    expect(statements.join('\n')).not.toMatch(/from contracts/)
+
+    await db.query(`insert into users (id) values ('${OPERATOR}')`)
+    const out = await runConversionCommand(
+      client,
+      ['wave.txt', '--apply', '--env', 'local', '--operator', OPERATOR],
+      files
+    )
+    expect(out.exitCode).toBe(0)
+    expect(out.report?.counts.converted).toBe(1)
+    expect((await mechanismOf('m1')).mechanism).toBe('cpmm-multi-2')
+    expect(await rows('select user_id from audit_events')).toEqual([
+      { user_id: OPERATOR },
+    ])
+  })
+
+  it('exits non-zero when a market fails unexpectedly', async () => {
+    await seedMarket('m1')
+    await db.query(`insert into users (id) values ('${OPERATOR}')`)
+    await db.exec(`
+      create or replace function meddle() returns trigger language plpgsql as $$
+      begin
+        if new.data->>'mechanism' = 'cpmm-multi-2' then
+          update answers set pool_no = pool_no * 2 where id = 'm1-0';
+        end if;
+        return new;
+      end $$;
+      create trigger meddle after update on contracts
+        for each row execute function meddle();
+    `)
+    const { io: files } = io({})
+    const out = await runConversionCommand(
+      client,
+      ['--ids', 'm1', '--apply', '--env', 'local', '--operator', OPERATOR],
+      files
+    )
+    expect(out.exitCode).toBe(1)
+    expect(out.report?.counts.error).toBe(1)
+    expect((await mechanismOf('m1')).mechanism).toBe('cpmm-multi-1')
+  })
+})
+
 describe('a run over a list', () => {
   const announce = jest.fn(async (_report: ConversionReport) => ({
     revalidated: true,
@@ -1081,6 +1332,7 @@ describe('a run over a list', () => {
         already_converted: 1,
         refused: 2,
         not_found: 1,
+        ambiguous: 0,
         error: 0,
       },
       refusalCounts: { resting_orders: 1, closed: 1 },
@@ -1122,6 +1374,7 @@ describe('a run over a list', () => {
       already_converted: 1,
       refused: 2,
       not_found: 1,
+      ambiguous: 0,
       error: 0,
     })
     expect(report.failed).toBe(false)

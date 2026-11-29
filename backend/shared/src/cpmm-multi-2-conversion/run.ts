@@ -3,7 +3,10 @@
 // backend/scripts/convert-mc-to-cpmm-multi-2.ts that needs no credentials, so
 // tests can run it.
 import { CPMM_MULTI_2_CONVERSION_UPDATE, Visibility } from 'common/contract'
+import { DEV_CONFIG } from 'common/envs/dev'
+import { PROD_CONFIG } from 'common/envs/prod'
 import { chunk, uniq } from 'lodash'
+import * as path from 'path'
 import { SupabaseDirectClient } from 'shared/supabase/init'
 import { revalidateContractStaticProps } from 'shared/utils'
 import { broadcastUpdatedContract } from 'shared/websockets/helpers'
@@ -31,13 +34,14 @@ export type ConversionArgs = {
 export const CONVERSION_USAGE = `Converts cpmm-multi-1 multiple choice markets to cpmm-multi-2.
 A dry run unless --apply is given. See dev-docs/cpmm-multi-2-conversion.md.
 
-  ts-node convert-mc-to-cpmm-multi-2.ts <allowlist file> [more files]
-  ts-node convert-mc-to-cpmm-multi-2.ts --ids <id or slug>,<id or slug>
+  npx ts-node convert-mc-to-cpmm-multi-2.ts <allowlist file> [more files]
+  npx ts-node convert-mc-to-cpmm-multi-2.ts --ids <id or slug>,<id or slug>
 
   --apply              Convert the markets that pass. Needs --operator and --env.
   --operator <id>      User id of the admin converting, recorded with each market.
                        (Or the OPERATOR_USER_ID environment variable.)
-  --env <dev|prod>     The environment you mean to convert in. Refused if the
+  --env <prod|dev|local>
+                       The database you mean to convert in. Refused if the
                        script is connected to another.
   --limit <n>          Stop after the first n markets of the list.
   --stop-on-error      Stop at the first market that fails unexpectedly.
@@ -78,8 +82,13 @@ export const parseConversionArgs = (argv: string[]): ConversionArgs => {
   return args
 }
 
+const isUrl = (key: string) => /^https?:\/\//.test(key)
+// A market's URL names it by its slug, the last part of its path.
+const slugOfUrl = (url: string) => url.split('/').pop() ?? ''
+
 // Market ids or slugs, one a line (or separated by commas or spaces). `#`
-// starts a comment. A market's URL counts as its slug.
+// starts a comment. A market's URL is kept as a URL (without its query or a
+// trailing slash), so that it is only ever taken for a slug.
 export const parseAllowlist = (text: string) =>
   uniq(
     text
@@ -87,28 +96,35 @@ export const parseAllowlist = (text: string) =>
       .map((line) => line.replace(/#.*$/, ''))
       .flatMap((line) => line.split(/[\s,]+/))
       .map((key) => key.trim())
-      .filter((key) => key.length > 0)
       .map((key) =>
-        /^https?:\/\//.test(key)
-          ? key
-              .replace(/[?#].*$/, '')
-              .replace(/\/+$/, '')
-              .split('/')
-              .pop() ?? ''
-          : key
+        isUrl(key) ? key.replace(/[?#].*$/, '').replace(/\/+$/, '') : key
       )
-      .filter((key) => key.length > 0)
+      .filter((key) => key.length > 0 && (!isUrl(key) || slugOfUrl(key)))
   )
 
-// The market each key names: by id where one has that id, by slug otherwise.
-// Keys naming no market keep an undefined id. A market named twice is kept
-// once.
+export type ResolvedMarketKey = {
+  key: string
+  // The market the key names, if it names exactly one.
+  contractId: string | undefined
+  // The markets a key names when it names more than one: an id that is also
+  // another market's slug, or a slug two markets share. None is converted.
+  ambiguous?: string[]
+}
+
+// The market each key names: a URL by its slug, anything else by id or by
+// slug. A key that could name two markets names neither. A market named
+// twice is kept once.
 export const resolveMarketKeys = async (
   pg: SupabaseDirectClient,
   keys: string[]
-) => {
+): Promise<ResolvedMarketKey[]> => {
+  const lookups = keys.map((key) => ({
+    key,
+    slug: isUrl(key) ? slugOfUrl(key) : undefined,
+  }))
+  const values = uniq(lookups.map(({ key, slug }) => slug ?? key))
   const rows: { id: string; slug: string | null }[] = []
-  for (const batch of chunk(uniq(keys), 500)) {
+  for (const batch of chunk(values, 500)) {
     rows.push(
       ...(await pg.manyOrNone<{ id: string; slug: string | null }>(
         `select id, slug from contracts
@@ -118,13 +134,23 @@ export const resolveMarketKeys = async (
     )
   }
   const ids = new Set(rows.map((r) => r.id))
-  const idBySlug = new Map(
-    rows.filter((r) => r.slug !== null).map((r) => [r.slug as string, r.id])
-  )
+  const idsBySlug = new Map<string, string[]>()
+  for (const { id, slug } of rows)
+    if (slug !== null)
+      idsBySlug.set(slug, uniq([...(idsBySlug.get(slug) ?? []), id]))
+
   const seen = new Set<string>()
-  const resolved: { key: string; contractId: string | undefined }[] = []
-  for (const key of keys) {
-    const contractId = ids.has(key) ? key : idBySlug.get(key)
+  const resolved: ResolvedMarketKey[] = []
+  for (const { key, slug } of lookups) {
+    const named =
+      slug !== undefined
+        ? idsBySlug.get(slug) ?? []
+        : uniq([...(ids.has(key) ? [key] : []), ...(idsBySlug.get(key) ?? [])])
+    if (named.length > 1) {
+      resolved.push({ key, contractId: undefined, ambiguous: named.sort() })
+      continue
+    }
+    const contractId = named[0]
     if (contractId !== undefined) {
       if (seen.has(contractId)) continue
       seen.add(contractId)
@@ -176,8 +202,10 @@ export type MarketOutcome = Omit<ConversionReport, 'status'> & {
   // The id or slug the market was listed by.
   key: string
   // 'error' is a failure nothing above explains: the market is as it was (its
-  // transaction rolled back), and the run exits non-zero.
-  status: ConversionStatus | 'error'
+  // transaction rolled back), and the run exits non-zero. 'ambiguous' is a key
+  // that could name more than one market (see resolveMarketKeys): a dry run
+  // reports it, and a real run refuses to start.
+  status: ConversionStatus | 'error' | 'ambiguous'
   error?: string
   announcement?: ConversionAnnouncement
   durationMs: number
@@ -197,7 +225,7 @@ export type ConversionWaveReport = {
   stoppedOnError: boolean
   counts: { [status in MarketOutcome['status']]: number }
   refusalCounts: { [code in ConversionRefusalCode]?: number }
-  // True when any market failed unexpectedly.
+  // True when any market failed unexpectedly, or any key was ambiguous.
   failed: boolean
   markets: MarketOutcome[]
 }
@@ -227,6 +255,13 @@ export const runConversionWave = async (
 
   const startedAt = new Date().toISOString()
   const resolved = await resolveMarketKeys(pg, keys)
+  const ambiguous = resolved.filter((r) => r.ambiguous)
+  if (apply && ambiguous.length > 0)
+    throw new Error(
+      `Nothing converted: ${ambiguous
+        .map((r) => `${r.key} could be any of ${r.ambiguous?.join(', ')}`)
+        .join('; ')}. List those markets by id or URL instead.`
+    )
   const todo = limit === undefined ? resolved : resolved.slice(0, limit)
   print(
     `${apply ? 'CONVERTING' : 'DRY RUN'}: ${todo.length} of ${
@@ -236,10 +271,20 @@ export const runConversionWave = async (
 
   const markets: MarketOutcome[] = []
   let stoppedOnError = false
-  for (const [i, { key, contractId }] of todo.entries()) {
+  for (const [i, { key, contractId, ambiguous }] of todo.entries()) {
     const started = Date.now()
     let outcome: MarketOutcome
-    if (contractId === undefined) {
+    if (ambiguous) {
+      outcome = {
+        key,
+        contractId: key,
+        status: 'ambiguous',
+        apply,
+        refusals: [],
+        error: `could be any of ${ambiguous.join(', ')}`,
+        durationMs: 0,
+      }
+    } else if (contractId === undefined) {
       outcome = {
         key,
         contractId: key,
@@ -285,6 +330,7 @@ export const runConversionWave = async (
     already_converted: 0,
     refused: 0,
     not_found: 0,
+    ambiguous: 0,
     error: 0,
   }
   const refusalCounts: ConversionWaveReport['refusalCounts'] = {}
@@ -305,7 +351,7 @@ export const runConversionWave = async (
     stoppedOnError,
     counts,
     refusalCounts,
-    failed: counts.error > 0,
+    failed: counts.error > 0 || counts.ambiguous > 0,
     markets,
   }
   print('')
@@ -395,6 +441,7 @@ const STATUS_LABELS: { [status in MarketOutcome['status']]: string } = {
   already_converted: 'ALREADY cpmm-multi-2',
   refused: 'REFUSED',
   not_found: 'NOT FOUND',
+  ambiguous: 'AMBIGUOUS',
   error: 'ERROR',
 }
 
@@ -472,6 +519,7 @@ export const formatWaveSummary = (report: ConversionWaveReport) => {
     `  already cpmm-multi-2 ${counts.already_converted}`,
     `  refused              ${counts.refused}`,
     `  not found            ${counts.not_found}`,
+    `  ambiguous key        ${counts.ambiguous}`,
     `  failed unexpectedly  ${counts.error}`,
   ]
   const codes = Object.entries(report.refusalCounts)
@@ -484,4 +532,117 @@ export const formatWaveSummary = (report: ConversionWaveReport) => {
   if (report.mode === 'dry-run')
     lines.push('Nothing was written. Run again with --apply to convert.')
   return lines
+}
+
+// The database the script writes to, named as --env names it: from what
+// createSupabaseDirectClient connects to (a local database under LOCAL_ONLY,
+// otherwise the Supabase instance), not from the Firebase project, which a
+// stray NEXT_PUBLIC_FIREBASE_ENV or SUPABASE_INSTANCE_ID can contradict.
+export const conversionTarget = (connection: {
+  localOnly: boolean
+  instanceId?: string
+}) =>
+  connection.localOnly
+    ? 'LOCAL'
+    : connection.instanceId === PROD_CONFIG.supabaseInstanceId
+    ? 'PROD'
+    : connection.instanceId === DEV_CONFIG.supabaseInstanceId
+    ? 'DEV'
+    : `instance ${connection.instanceId}`
+
+// Refuses to convert anything unless --env names the database the script is
+// connected to, and the operator is an admin there (any user, locally).
+export const checkApplyPreconditions = async (
+  pg: SupabaseDirectClient,
+  target: string,
+  env: string | undefined,
+  operatorId: string | undefined
+) => {
+  const admins =
+    target === 'PROD'
+      ? PROD_CONFIG.adminIds
+      : target === 'DEV'
+      ? DEV_CONFIG.adminIds
+      : target === 'LOCAL'
+      ? undefined
+      : null
+  if (admins === null)
+    throw new Error(
+      `Connected to ${target}, which is not prod, dev or a local database.`
+    )
+  if (env?.toUpperCase() !== target)
+    throw new Error(
+      `This would convert markets on ${target}. Pass --env ${target.toLowerCase()} to confirm that is the database you mean.`
+    )
+  if (!operatorId)
+    throw new Error(
+      'Pass --operator <user id> (or set OPERATOR_USER_ID): the admin converting these markets, recorded with each one.'
+    )
+  if (admins && !admins.includes(operatorId))
+    throw new Error(`${operatorId} is not an admin on ${target}.`)
+  const user = await pg.oneOrNone<{ id: string }>(
+    `select id from users where id = $1`,
+    [operatorId]
+  )
+  if (!user) throw new Error(`There is no user ${operatorId} on ${target}.`)
+}
+
+export type ConversionCommandIO = {
+  // conversionTarget of the connection pg is on.
+  target: string
+  readFile: (file: string) => string
+  writeFile: (file: string, text: string) => void
+  print: (line: string) => void
+  // Replaces announceConversion (tests).
+  announce?: ConversionWaveOptions['announce']
+}
+
+// What backend/scripts/convert-mc-to-cpmm-multi-2.ts runs: the options, the
+// checks before anything is written, the wave, and the JSON report. Returns
+// the exit code: 1 when any market failed unexpectedly.
+export const runConversionCommand = async (
+  pg: SupabaseDirectClient,
+  argv: string[],
+  io: ConversionCommandIO
+): Promise<{
+  exitCode: number
+  report?: ConversionWaveReport
+  reportFile?: string
+}> => {
+  const args = parseConversionArgs(argv)
+  if (args.files.length === 0 && args.ids.length === 0) {
+    io.print(CONVERSION_USAGE)
+    return { exitCode: 1 }
+  }
+  const operatorId = args.operatorId ?? process.env.OPERATOR_USER_ID
+  io.print(`Connected to ${io.target}.`)
+  if (args.apply)
+    await checkApplyPreconditions(pg, io.target, args.env, operatorId)
+
+  const keys = [
+    ...args.files.flatMap((file) => parseAllowlist(io.readFile(file))),
+    ...args.ids,
+  ]
+  if (keys.length === 0) throw new Error('The allowlist names no markets.')
+
+  const report = await runConversionWave(pg, keys, {
+    apply: args.apply,
+    operatorId: args.apply ? operatorId : undefined,
+    environment: io.target,
+    limit: args.limit,
+    stopOnError: args.stopOnError,
+    print: io.print,
+    announce: io.announce,
+  })
+
+  const reportFile = path.resolve(
+    args.out ??
+      `cpmm-multi-2-conversion-${report.mode}-${report.startedAt.replace(
+        /[:.]/g,
+        '-'
+      )}.json`
+  )
+  io.writeFile(reportFile, JSON.stringify(report, null, 2))
+  io.print(`\nReport written to ${reportFile}`)
+  return { exitCode: report.failed ? 1 : 0, report, reportFile }
 }
