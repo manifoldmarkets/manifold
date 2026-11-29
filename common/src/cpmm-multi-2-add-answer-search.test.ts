@@ -865,19 +865,28 @@ describe('addAnswerToCpmmMulti2Pools, refusing', () => {
       })
   })
 
-  it('refuses, rather than return, a split the arithmetic breaks, and pools too small to price', () => {
-    // No market holds pools like these. A NO side of 1e18 beside 10 YES
-    // rounds away the 25 the fold moves into it: the split would pay 36 if
-    // that answer won, as it did before the fee.
+  it('keeps the fee where the fold shrinks a pool far deeper than it, and refuses pools too extreme to split', () => {
+    // No market holds pools like these. Other's 25 NO beyond its YES folds
+    // into a listed answer with a NO side of 1e18 beside 10 YES by shrinking
+    // it. The NO that frees, n(1 - scale), rounded to 0 there: the split paid
+    // 36 if that answer won, the fee short, or 30,000,000,035 beside an Other
+    // of 3e10. Taken as n * delta / (n - y), it pays the fee.
     const withPrice = (YES: number, NO: number, q: number) => ({
       pool: { YES, NO },
       p: pForProbability({ YES, NO }, q),
     })
-    const fold = {
-      a0: withPrice(10, 1e18, 0.991),
-      other: withPrice(1, 26, 0.009),
+    for (const otherYes of [1, 3e10]) {
+      const fold = {
+        a0: withPrice(10, 1e18, 0.991),
+        other: withPrice(otherYes, otherYes + 25, 0.009),
+      }
+      const after = split(fold, 25).pools!
+      expect(poolPayout(after, 'a0') - poolPayout(fold, 'a0')).toBeCloseTo(
+        25,
+        6
+      )
+      expect(brokenInvariants(fold, after, 25)).toEqual([])
     }
-    expect(split(fold, 25)).toEqual({ refusal: { cause: 'precision' } })
     // Sides of 1e308, whose sums overflow.
     const huge = {
       a0: { pool: { YES: 1e308, NO: 1e308 }, p: 0.5 },

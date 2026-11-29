@@ -174,9 +174,13 @@ answers table doesn't store, or so small a double holds it with too few
 digits to price (below 2^-1022), are refused rather than split. And every
 split is checked before it's returned: both sides of every pool positive and
 finite, every p in band, prices summing to one and every outcome paying what
-it did plus the fee. One that breaks any of it is refused ("too extreme to
-split exactly"). Only pools near the limits of a double do: beside a NO side
-of 1e18, the fold's arithmetic rounds away a Ṁ25 fee.
+it did plus the fee, to within 1e-11 of what it pays. One that breaks any
+of it is refused ("too large or too small to split without rounding
+errors"). Only pools near the limits of a double do, such as sides of 1e308
+whose sums overflow. (The check found one in the fold: shrinking a listed
+pool with a NO side of 1e18 beside 10 YES freed its NO as n(1 - scale),
+which rounded to 0 and dropped the Ṁ25 fee from what that answer pays. It
+takes the NO as nδ/(n - y) now.)
 
 Where a listed price gives, the backend cancels the YES orders the new price
 has passed. Other's resting orders are always cancelled.

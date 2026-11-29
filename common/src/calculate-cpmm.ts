@@ -1384,10 +1384,12 @@ const foldIntoListedAnswer = (
     }
   if (n - y >= 2 * delta) {
     const scale = 1 - delta / (n - y)
+    // The NO it frees, n(1 - scale), taken as nδ/(n - y): 1 - scale rounds
+    // away a δ far below n - y, and with it the fee of a pool that wins.
     return {
       pool: { YES: y * scale, NO: n * scale },
       p,
-      cost: -n * (1 - scale),
+      cost: -(n * delta) / (n - y),
     }
   }
   if (upTo === 'free') return undefined
@@ -1445,9 +1447,9 @@ export type AddAnswerRefusal =
   // The split the arithmetic came to breaks what every split keeps: both
   // sides of every pool positive and finite, every p in band (a listed
   // answer's no further out than it was), prices summing to one and every
-  // outcome paying what it did plus the fee. Only pools near the limits of a
-  // double get here: beside a NO side of 1e18 the fold's arithmetic can round
-  // away a fee of 25.
+  // outcome paying what it did plus the fee, to within 1e-11 of what it pays.
+  // Only pools near the limits of a double get here, such as sides of 1e308
+  // whose sums overflow.
   | { cause: 'precision' }
   // Other's pool can't be priced at what the listed answers leave it with a
   // p in [0.01, 0.99], and nor can the new answer's pool take the difference.
@@ -1595,7 +1597,7 @@ export function addAnswerToCpmmMulti2Pools(
       const was = before(id) + paid
       const winners = id === otherAnswerId ? [newAnswerId, otherAnswerId] : [id]
       return winners.every(
-        (winner) => Math.abs(after(winner) - was) <= 1e-9 * was
+        (winner) => Math.abs(after(winner) - was) <= 1e-11 * was
       )
     })
     return Object.keys(pools).length === ids.length + 1 &&

@@ -770,10 +770,10 @@ describe('addAnswerRefusalMessage', () => {
       "Can't add an answer: Other's pool holds too few NO shares to be split at its price of 30%."
     )
     expect(addAnswerRefusalMessage({ cause: 'pools' }, [])).toBe(
-      "Can't add an answer: one of this market's answers has an empty pool."
+      "Can't add an answer: one of this market's answers has a pool that's empty or too small to price."
     )
     expect(addAnswerRefusalMessage({ cause: 'precision' }, [])).toBe(
-      "Can't add an answer: this market's pools are too extreme to split exactly."
+      "Can't add an answer: this market's pools are too large or too small to split without rounding errors."
     )
   })
 })
