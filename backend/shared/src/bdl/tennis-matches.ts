@@ -105,7 +105,10 @@ function state(
   phase: string | null | undefined
 ): Pick<TennisMatch, 'status' | 'attention'> {
   if (raw === 'walkover' || raw === 'retired' || raw === 'defaulted')
-    return { status: 'unavailable', attention: raw }
+    return {
+      status: phase === 'final' ? 'final' : 'unavailable',
+      attention: raw,
+    }
   if (raw === 'finished' && phase === 'final')
     return { status: 'final', attention: null }
   if (raw === 'in_progress' && phase === 'in_progress')
@@ -220,7 +223,9 @@ export function parseTennisMatch(
       (slam && ['M3', 'M4'].includes(rawRound)))
   const reportedState = state(m.match_status, m.status_state)
   const liveConflict =
-    m.is_live != null && m.is_live !== (reportedState.status === 'live')
+    reportedState.status !== 'final' &&
+    m.is_live != null &&
+    m.is_live !== (reportedState.status === 'live')
   const prematureWinner =
     (reportedState.status === 'scheduled' ||
       reportedState.status === 'live' ||
@@ -239,7 +244,7 @@ export function parseTennisMatch(
   const scoreBearing =
     status === 'live' || status === 'final' || status === 'suspended'
   // The four majors unified their final-set format in 2022, starting at Roland-Garros.
-  // Hold historical deciding tiebreaks until their tournament-specific rule is known.
+  // Omit a historical tiebreak breakdown when its rules are unknown.
   const decidingTarget = slam ? (t.season >= 2023 ? 10 : null) : 7
   const evidence = scoreBearing
     ? scoreLine(m.set_scores, bestOf, status === 'final', decidingTarget)
@@ -247,13 +252,14 @@ export function parseTennisMatch(
   const ids = [m.player1.id, m.player2.id]
   const reported = z.object({ id }).safeParse(m.winner)
   const winnerId =
-    status === 'final' &&
-    evidence &&
-    reported.success &&
-    ids[evidence.winner] === reported.data.id
+    status === 'final' && reported.success && ids.includes(reported.data.id)
       ? reported.data.id
       : null
-  if ((status === 'final' && winnerId === null) || (scoreBearing && !evidence))
+  if (
+    !attention &&
+    ((status === 'final' && (!evidence || ids[evidence.winner] !== winnerId)) ||
+      (scoreBearing && !evidence))
+  )
     attention = 'scores'
   const sets = evidence?.sets ?? []
   const last = sets[sets.length - 1]

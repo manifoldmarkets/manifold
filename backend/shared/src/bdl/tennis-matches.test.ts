@@ -56,11 +56,11 @@ it('accepts recorded Masters and Australian Open finals with winning set scores 
     winnerId: 9,
   })
 })
-it('suppresses the recorded Indian Wells player-slot contradiction and never guesses the inverse', () => {
+it('uses the published Indian Wells winner and suppresses the inconsistent set breakdown', () => {
   const m = parsed(conflicting)
   expect(m).toMatchObject({
     status: 'final',
-    winnerId: null,
+    winnerId: 10,
     attention: 'scores',
   })
   expect(m.sides.map((p) => p.sets)).toEqual([[], []])
@@ -156,10 +156,11 @@ it('uses an order-independent market identity but changes the identity after a s
     expect(parseTennisMatch('atp', { ...good, player2: other })).toBeNull()
 })
 it.each(['walkover', 'retired', 'defaulted'] as const)(
-  'routes %s to a person even when the recorded score would otherwise confirm a winner',
+  'uses the published winner for a final %s',
   (match_status) => {
     expect(parsed({ ...good, match_status })).toMatchObject({
-      winnerId: null,
+      winnerId: 2,
+      status: 'final',
       attention: match_status,
       sides: [{ sets: [] }, { sets: [] }],
     })
@@ -180,6 +181,17 @@ it.each([
       { ...good.set_scores[1], player1_tiebreak: 2, player2_tiebreak: 7 },
     ],
   },
+])(
+  'keeps the final winner when a set breakdown cannot be displayed',
+  (patch) => {
+    expect(parsed({ ...good, ...patch })).toMatchObject({
+      winnerId: 2,
+      attention: 'scores',
+      sides: [{ sets: [] }, { sets: [] }],
+    })
+  }
+)
+it.each([
   { winner: null },
   { winner: { id: 998 } },
   { status_state: 'in_progress' },
@@ -201,7 +213,7 @@ it('derives the needed winning set count from tour/category, independently of nu
   }
   expect(parsed(slam)).toMatchObject({
     bestOf: 5,
-    winnerId: null,
+    winnerId: 2,
     attention: 'scores',
   })
   expect(
@@ -282,7 +294,7 @@ it('accepts only scores at which the tiebreak could actually end, including part
     [10, 6],
   ]) {
     expect(tie(x, y)).toMatchObject({
-      winnerId: null,
+      winnerId: 2,
       attention: 'scores',
       sides: [{ sets: [] }, { sets: [] }],
     })
@@ -341,13 +353,13 @@ it.each(['atp', 'wta'] as const)(
       [11, 7],
       [9, null],
     ])
-      expect(final(x, y)).toMatchObject({ winnerId: null, attention: 'scores' })
+      expect(final(x, y)).toMatchObject({ winnerId: 2, attention: 'scores' })
     expect(final(10, 8, 2021)).toMatchObject({
-      winnerId: null,
+      winnerId: 2,
       attention: 'scores',
     })
     expect(final(null, null, 2021)).toMatchObject({
-      winnerId: null,
+      winnerId: 2,
       attention: 'scores',
     })
   }
@@ -389,7 +401,7 @@ it('withholds terminal or played evidence from an allegedly scheduled or live ma
       attention: 'status',
       winnerId: null,
     })
-  expect(parsed({ ...good, is_live: true }).winnerId).toBeNull()
+  expect(parsed({ ...good, is_live: true }).winnerId).toBe(2)
 })
 it('validates a live point pair together, including tiebreaks still being played', () => {
   const game = (x: string, y: string, sets = live.set_scores) =>
