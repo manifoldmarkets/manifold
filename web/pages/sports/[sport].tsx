@@ -118,7 +118,6 @@ export default function SportPage() {
         selected="all"
         rail={rail}
         heading="Sport not found"
-        subheading="Pick a sport below, or see every game."
         seo={{ title: 'Sports', description: '', url: '/sports' }}
         trackPageView="/sports/unknown"
       >
@@ -157,13 +156,6 @@ export default function SportPage() {
           <span className="bg-ink-100 inline-block h-7 w-40 animate-pulse rounded align-middle" />
         )
       }
-      subheading={
-        topic.notice ||
-        (sport
-          ? `Every ${sport.label} game, plus props and futures.`
-          : undefined)
-      }
-      actions={topic.follow}
       leagues={
         isSportsBdlEnabled() ? schedule?.availableLeagues ?? [] : undefined
       }

@@ -139,10 +139,6 @@ export default function SportsPage({
       selected="all"
       rail={rail}
       heading="Sports"
-      subheading={
-        topic.notice || 'Pick a game. Make a call. Trade with the crowd.'
-      }
-      actions={topic.follow}
       leagues={
         isSportsBdlEnabled() ? schedule?.availableLeagues ?? [] : undefined
       }
