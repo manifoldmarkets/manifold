@@ -12,7 +12,6 @@ import {
   sumExactlyIfPossible,
   floatingGreaterEqual,
   floatingLesserEqual,
-  logit,
 } from './util/math'
 import {
   calculateCpmmMultiArbitrageSellNo,
@@ -945,23 +944,59 @@ export function addCpmmLiquidityFixedP(
   return { newPool, liquidity, sharesThrownAway }
 }
 
+// What a pool's liquidity gives up if trading takes its price to `prob`, in
+// two parts: its YES shares valued at that price as they are, less the YES
+// shares the trading leaves it, valued the same; and its NO shares likewise.
+// Trades keep Y^p * N^(1-p), so a move that multiplies the odds by r leaves
+// Y * r^-(1-p) and N * r^p: one part is a gain, the other a larger loss, and
+// their sum is what the pool gives up (getCpmmLossAtProb). Not numbers for a
+// pool without shares on both sides, a weight outside 0 to 1, or a price
+// outside 0 to 1.
+export function getCpmmLossPartsAtProb(
+  pool: { [outcome: string]: number },
+  p: number,
+  prob: number
+): [number, number] {
+  const { YES: y, NO: n } = pool
+  const usable =
+    Number.isFinite(y) &&
+    Number.isFinite(n) &&
+    y > 0 &&
+    n > 0 &&
+    p > 0 &&
+    p < 1 &&
+    prob >= 0 &&
+    prob <= 1
+  if (!usable) return [NaN, NaN]
+  // At a price of 0 the trading leaves the pool only YES shares, worth
+  // nothing there, so it gives up its NO shares; at 1, its YES shares.
+  if (prob === 0) return [0, n]
+  if (prob === 1) return [y, 0]
+  // The pool's own odds are pN / ((1 - p)Y). Taken in logs, so a pool whose
+  // price is too close to 0 or 1 for a float still has them.
+  const logOddsMove =
+    Math.log(prob) -
+    Math.log1p(-prob) -
+    (Math.log(p) - Math.log1p(-p) + Math.log(n) - Math.log(y))
+  return [
+    -prob * y * Math.expm1(-(1 - p) * logOddsMove),
+    -(1 - prob) * n * Math.expm1(p * logOddsMove),
+  ]
+}
+
 // What a pool's liquidity gives up if trading takes its price to `prob`: its
 // shares valued at that price as they are, less the shares the trading
-// leaves it, valued the same. Trades keep Y^p * N^(1-p), so a move that
-// multiplies the odds by r leaves Y * r^-(1-p) and N * r^p. Zero at the
-// pool's own price and more the further `prob` is from it on either side;
-// the traders who move the price gain it.
+// leaves it, valued the same. Zero at the pool's own price and more the
+// further `prob` is from it on either side, up to the pool's NO shares at a
+// price of 0 and its YES shares at 1; the traders who move the price gain
+// it.
 export function getCpmmLossAtProb(
   pool: { [outcome: string]: number },
   p: number,
   prob: number
 ) {
-  const q = Math.min(1 - 1e-12, Math.max(1e-12, prob))
-  const logOddsMove = logit(q) - logit(getCpmmProbability(pool, p))
-  return -(
-    q * pool.YES * Math.expm1(-(1 - p) * logOddsMove) +
-    (1 - q) * pool.NO * Math.expm1(p * logOddsMove)
-  )
+  const [yesPart, noPart] = getCpmmLossPartsAtProb(pool, p, prob)
+  return yesPart + noPart
 }
 
 export function addCpmmMultiLiquidityToAnswersIndependently(

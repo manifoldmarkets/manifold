@@ -58,6 +58,7 @@ const at = (prob: number): DrizzlePriceCheck => ({
   timeWeightedProb: prob,
   unbroken: true,
   referenceProbs: [prob],
+  seenProbs: [prob],
 })
 const snapshot = (
   over: Partial<DrizzlePriceSnapshot>
@@ -165,6 +166,8 @@ afterEach(() => {
 const logged = (text: string) =>
   mocked(log).mock.calls.some((call) => call.join(' ').includes(text))
 const loggedErrors = () => (log.error as unknown as jest.Mock).mock.calls
+const callOrder = (fn: (...args: never[]) => unknown) =>
+  (fn as unknown as jest.Mock).mock.invocationCallOrder
 
 // What the drizzle wrote to the markets.
 type ContractWrite = {
@@ -177,6 +180,17 @@ const contractWrites = () =>
     id,
     update: update as ContractWrite,
   }))
+
+// A transaction that is run twice: `between` happens after the first run,
+// which doesn't commit.
+const runTwice = (between: () => void) =>
+  mocked(runTransactionWithRetries).mockImplementation((async (
+    fn: (t: typeof tx) => unknown
+  ) => {
+    await fn(tx)
+    between()
+    return fn(tx)
+  }) as never)
 
 describe("the drizzle of a market's pending liquidity", () => {
   it('goes in where the price is where it has been', async () => {
@@ -194,6 +208,7 @@ describe("the drizzle of a market's pending liquidity", () => {
       getCpmmProbability(update.pool ?? { YES: 0, NO: 0 }, update.p ?? NaN)
     ).toBeCloseTo(0.4, 12)
     expect(logged('markets and answers pending')).toBe(false)
+    expect(logged('left the subsidy')).toBe(false)
   })
 
   it('stays pending while the price is far from its average', async () => {
@@ -222,6 +237,35 @@ describe("the drizzle of a market's pending liquidity", () => {
     markets.b = binary('b', 0.41, 100)
     await drizzleLiquidity()
     expect(contractWrites().map((w) => w.id)).toEqual(['b'])
+
+    // Unless the window saw prices far from it: the check's average knows
+    // nothing of the bet, so every price the window saw counts.
+    jest.clearAllMocks()
+    snapshots.b = snapshot({ market: { ...at(0.4), seenProbs: [0.2, 0.8] } })
+    await drizzleLiquidity()
+    expect(updateContract).not.toHaveBeenCalled()
+    // With the pool where the check found it, the average decides.
+    markets.b = binary('b', 0.4, 100)
+    await drizzleLiquidity()
+    expect(contractWrites().map((w) => w.id)).toEqual(['b'])
+  })
+
+  it('reads the prices again, before the market, each time its transaction is run', async () => {
+    markets.b = binary('b', 0.4, 100)
+    snapshots.b = snapshot({ market: at(0.4) })
+    runTwice(() => undefined)
+    await drizzleLiquidity()
+
+    expect(getDrizzlePriceSnapshot).toHaveBeenCalledTimes(2)
+    expect(getContract).toHaveBeenCalledTimes(2)
+    // On the scheduler's own connection, not the transaction's.
+    for (const [client] of mocked(getDrizzlePriceSnapshot).mock.calls)
+      expect(client).toBe(pg)
+    const checks = callOrder(getDrizzlePriceSnapshot)
+    const reads = callOrder(getContract)
+    expect(checks[0]).toBeLessThan(reads[0])
+    expect(reads[0]).toBeLessThan(checks[1])
+    expect(checks[1]).toBeLessThan(reads[1])
   })
 
   it('decides again each time its transaction is run again', async () => {
@@ -229,45 +273,40 @@ describe("the drizzle of a market's pending liquidity", () => {
     // the second finds that bet's price.
     markets.b = binary('b', 0.4, 100)
     snapshots.b = snapshot({ market: at(0.4) })
-    mocked(runTransactionWithRetries).mockImplementation((async (
-      fn: (t: typeof tx) => unknown
-    ) => {
-      await fn(tx)
-      markets.b = binary('b', 0.6, 100)
-      return fn(tx)
-    }) as never)
+    runTwice(() => (markets.b = binary('b', 0.6, 100)))
     await drizzleLiquidity()
     // Only the run that was rolled back wrote.
     expect(updateContract).toHaveBeenCalledTimes(1)
     expect(logged('left 1 markets and answers pending')).toBe(true)
+    expect(logged('left the subsidy of b pending')).toBe(true)
 
-    // The other way round: the run that counts added, so nothing waits.
+    // The other way round: the run that counts added, so nothing waits, and
+    // nothing says it did.
     jest.clearAllMocks()
     markets.b = binary('b', 0.6, 100)
-    mocked(runTransactionWithRetries).mockImplementation((async (
-      fn: (t: typeof tx) => unknown
-    ) => {
-      await fn(tx)
-      markets.b = binary('b', 0.4, 100)
-      return fn(tx)
-    }) as never)
+    runTwice(() => (markets.b = binary('b', 0.4, 100)))
     await drizzleLiquidity()
     expect(updateContract).toHaveBeenCalledTimes(1)
     expect(logged('markets and answers pending')).toBe(false)
+    expect(logged('left the subsidy')).toBe(false)
 
     // Or the run that counts found nothing left to add.
     jest.clearAllMocks()
     markets.b = binary('b', 0.6, 100)
-    mocked(runTransactionWithRetries).mockImplementation((async (
-      fn: (t: typeof tx) => unknown
-    ) => {
-      await fn(tx)
-      markets.b = binary('b', 0.6, 0)
-      return fn(tx)
-    }) as never)
+    runTwice(() => (markets.b = binary('b', 0.6, 0)))
     await drizzleLiquidity()
     expect(updateContract).not.toHaveBeenCalled()
     expect(logged('markets and answers pending')).toBe(false)
+    expect(logged('left the subsidy')).toBe(false)
+
+    // Or the prices read for the second run have settled.
+    jest.clearAllMocks()
+    markets.b = binary('b', 0.4, 100)
+    snapshots.b = snapshot({ market: { ...at(0.4), referenceProbs: [0.2] } })
+    runTwice(() => (snapshots.b = snapshot({ market: at(0.4) })))
+    await drizzleLiquidity()
+    expect(updateContract).toHaveBeenCalledTimes(1)
+    expect(logged('left the subsidy')).toBe(false)
   })
 
   it('stays pending, and says so loudly, when the check cannot be made', async () => {
@@ -322,6 +361,34 @@ describe("the drizzle of a market's pending liquidity", () => {
     expect(contractWrites()[0].update.subsidyPool).toBeCloseTo(85, 9)
   })
 
+  it('measures against the part that goes into pools, where an answer keeps its share pending', async () => {
+    // Independent answers split the 15 going in. The one at 99.5% is outside
+    // the band bets are held to and keeps its 7.5 pending, so 7.5 goes in,
+    // into the answer at 50%.
+    const answers = [answer('a1', 'm', 0.5), answer('a2', 'm', 0.995)]
+    markets.m = multi('m', false, answers, 100)
+    // 50% against an average of 43.8% is 0.25 apart in log-odds: 0.78% of
+    // the 7.5 (and under 0.5% of the 15).
+    snapshots.m = snapshot({
+      answers: { a1: { ...at(0.5), referenceProbs: [0.4378] }, a2: at(0.995) },
+    })
+    await drizzleLiquidity()
+    expect(updateAnswers).not.toHaveBeenCalled()
+    expect(logged('have not settled')).toBe(true)
+
+    // 0.15 apart: 0.28% of the 7.5.
+    snapshots.m = snapshot({
+      answers: { a1: { ...at(0.5), referenceProbs: [0.4626] }, a2: at(0.995) },
+    })
+    await drizzleLiquidity()
+    expect(updateAnswers).toHaveBeenCalledTimes(1)
+    const updates = mocked(updateAnswers).mock.calls[0][2]
+    const a1 = updates.find((u) => u.id === 'a1')
+    const a2 = updates.find((u) => u.id === 'a2')
+    expect(a1?.poolYes).toBeCloseTo(507.5, 9)
+    expect(a2?.poolYes).toBeCloseTo(5, 9)
+  })
+
   it('checks a market of the first multiple choice kind the same way', async () => {
     const answers = [answer('a1', 'v1', 0.6), answer('a2', 'v1', 0.4)]
     markets.v1 = multi('v1', true, answers, 100, 'cpmm-multi-1')
@@ -355,7 +422,7 @@ describe("the drizzle of a market's pending liquidity", () => {
 })
 
 describe("the drizzle of an answer's own pending liquidity", () => {
-  it('goes into each answer whose own price is where it has been, on one check per market', async () => {
+  it('goes into each answer whose own price is where it has been', async () => {
     pendingAnswers = [
       answer('a1', 'm', 0.3, 40),
       answer('a2', 'm', 0.8, 40),
@@ -367,13 +434,12 @@ describe("the drizzle of an answer's own pending liquidity", () => {
         a1: at(0.3),
         // At 80%, with an average of 40%.
         a2: { ...at(0.8), referenceProbs: [0.4] },
-        // Checked at 75%; a bet has since taken it to 50%.
-        a3: at(0.75),
+        // At 50%, with an average of 75%.
+        a3: { ...at(0.5), referenceProbs: [0.75] },
       },
     })
     await drizzleLiquidity()
 
-    expect(getDrizzlePriceSnapshot).toHaveBeenCalledTimes(1)
     expect(updateAnswer).toHaveBeenCalledTimes(1)
     const [, id, update] = mocked(updateAnswer).mock.calls[0]
     expect(id).toBe('a1')
@@ -381,6 +447,28 @@ describe("the drizzle of an answer's own pending liquidity", () => {
     expect(update.subsidyPool).toBeCloseTo(32, 9)
     expect(update.prob).toBeCloseTo(0.3, 9)
     expect(logged('left 2 markets and answers pending')).toBe(true)
+    expect(logged('left the subsidy of answer a2 pending')).toBe(true)
+  })
+
+  it("reads the prices in the answer's transaction, once its row is locked", async () => {
+    pendingAnswers = [answer('a1', 'm', 0.3, 40), answer('a2', 'm', 0.6, 40)]
+    markets.m = multi('m', false, pendingAnswers, 0)
+    snapshots.m = snapshot({ answers: { a1: at(0.3), a2: at(0.6) } })
+    await drizzleLiquidity()
+
+    // A check for each answer, on its transaction.
+    expect(getDrizzlePriceSnapshot).toHaveBeenCalledTimes(2)
+    for (const [client] of mocked(getDrizzlePriceSnapshot).mock.calls)
+      expect(client).toBe(tx)
+    const locks = callOrder(getAnswerForUpdate)
+    const checks = callOrder(getDrizzlePriceSnapshot)
+    const writes = callOrder(updateAnswer)
+    expect(writes).toHaveLength(2)
+    // Each answer: lock, then check, then write.
+    expect(Math.min(...locks)).toBeLessThan(Math.min(...checks))
+    expect(Math.min(...checks)).toBeLessThan(Math.min(...writes))
+    expect(Math.max(...locks)).toBeLessThan(Math.max(...checks))
+    expect(Math.max(...checks)).toBeLessThan(Math.max(...writes))
   })
 
   it('checks an answer of the first multiple choice kind the same way', async () => {
@@ -393,21 +481,58 @@ describe("the drizzle of an answer's own pending liquidity", () => {
     expect(mocked(updateAnswer).mock.calls.map(([, id]) => id)).toEqual(['a1'])
   })
 
-  it('stays pending, and says so loudly, when the check cannot be made', async () => {
-    pendingAnswers = [answer('a1', 'm', 0.3, 40), answer('a2', 'm', 0.8, 40)]
-    markets.m = multi('m', false, pendingAnswers, 0)
+  it('stays pending, and says so loudly once a market, when the check cannot be made', async () => {
+    pendingAnswers = [
+      answer('a1', 'm', 0.3, 40),
+      answer('a2', 'm', 0.8, 40),
+      answer('b1', 'n', 0.5, 40),
+    ]
+    markets.m = multi('m', false, pendingAnswers.slice(0, 2), 0)
+    markets.n = multi('n', false, pendingAnswers.slice(2), 0)
     snapshots.m = new Error('the database is away')
+    snapshots.n = snapshot({ answers: { b1: at(0.5) } })
     await drizzleLiquidity()
 
-    expect(updateAnswer).not.toHaveBeenCalled()
+    // The other market's answer is not held up.
+    expect(mocked(updateAnswer).mock.calls.map(([, id]) => id)).toEqual(['b1'])
     // Once for the market, not once per answer.
     expect(log.error).toHaveBeenCalledTimes(1)
-    expect(logged('no price check')).toBe(true)
+    expect(loggedErrors()[0][0]).toContain('m')
   })
 
-  it('stays pending after an answer was added to its linked market', async () => {
+  it('carries on past an answer that cannot be drizzled', async () => {
+    pendingAnswers = [answer('a1', 'm', 0.3, 40), answer('b1', 'n', 0.5, 40)]
+    markets.m = multi('m', false, pendingAnswers.slice(0, 1), 0)
+    markets.n = multi('n', false, pendingAnswers.slice(1), 0)
+    snapshots.m = snapshot({ answers: { a1: at(0.3) } })
+    snapshots.n = snapshot({ answers: { b1: at(0.5) } })
+    mocked(getAnswerForUpdate).mockImplementation((async (
+      _tx: unknown,
+      id: string
+    ) => {
+      if (id === 'a1') throw new Error('the row is gone')
+      return pendingAnswers.find((a) => a.id === id)
+    }) as never)
+    await drizzleLiquidity()
+
+    expect(mocked(updateAnswer).mock.calls.map(([, id]) => id)).toEqual(['b1'])
+    expect(log.error).toHaveBeenCalledTimes(1)
+    expect(loggedErrors()[0][0]).toContain('a1')
+  })
+
+  it('stays pending without a check of the answer, or after one was added to its linked market', async () => {
     pendingAnswers = [answer('a1', 'm', 0.3, 40)]
     markets.m = multi('m', true, pendingAnswers, 0)
+    // The market was not there when the check looked.
+    await drizzleLiquidity()
+    expect(updateAnswer).not.toHaveBeenCalled()
+    expect(logged('no price check')).toBe(true)
+
+    snapshots.m = snapshot({ answers: {} })
+    await drizzleLiquidity()
+    expect(updateAnswer).not.toHaveBeenCalled()
+    expect(logged('has not seen')).toBe(true)
+
     snapshots.m = snapshot({
       answers: { a1: at(0.3) },
       answerAddedInWindow: true,

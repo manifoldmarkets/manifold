@@ -31,7 +31,6 @@ import { updateContract } from 'shared/supabase/contracts'
 import { broadcastUpdatedAnswers } from 'shared/websockets/helpers'
 import {
   DrizzledPool,
-  DrizzlePriceSnapshot,
   getAnswerDrizzleWaitReason,
   getDrizzleLossWaitReason,
   getDrizzlePriceSnapshot,
@@ -84,25 +83,23 @@ export const drizzleLiquidity = async () => {
   // writes to the same answer (bets, per-answer adds, resolution). An answer's undrizzled
   // subsidy is paid out when it resolves.
   //
-  // One price check per market serves all of its answers: each answer's
-  // transaction checks its own pool against it. A check that can't be made
-  // leaves the market's answers pending, loudly: nothing would drizzle if it
-  // kept failing.
-  const snapshots: {
-    [contractId: string]: Promise<DrizzlePriceSnapshot | undefined>
-  } = {}
-  const snapshotOf = (contractId: string) =>
-    (snapshots[contractId] ??= getDrizzlePriceSnapshot(pg, contractId).catch(
-      (e) => {
-        log.error(`drizzle price check failed for ${contractId}`, { e })
-        return undefined
-      }
-    ))
+  // An answer that can't be drizzled is logged and skipped, like a market
+  // above, once per market: a price check that kept failing would fail for
+  // every answer of it, on every run.
+  const failedMarkets = new Set<string>()
   await mapAsync(
     answers,
     async (answer) => {
-      const snapshot = await snapshotOf(answer.contractId)
-      if (await drizzleAnswer(pg, answer.id, snapshot)) waiting++
+      try {
+        if (await drizzleAnswer(pg, answer.id)) waiting++
+      } catch (e) {
+        if (failedMarkets.has(answer.contractId)) return
+        failedMarkets.add(answer.contractId)
+        log.error(
+          `drizzleAnswer failed for ${answer.id} of ${answer.contractId}`,
+          { e }
+        )
+      }
     },
     10
   )
@@ -114,15 +111,18 @@ export const drizzleLiquidity = async () => {
 // Returns whether the market's pending liquidity was left where it is
 // because its prices haven't settled.
 const drizzleMarket = async (pg: SupabaseDirectClient, contractId: string) => {
-  // Liquidity goes in at the prices of the moment, so only while prices
-  // going back to where they have been would cost it little
-  // (common/src/liquidity-drizzle.ts). Where they have been is read here,
-  // before the transaction and outside it (getDrizzlePriceSnapshot says
-  // why); the transaction checks the pools it reads against that.
-  const snapshot = await getDrizzlePriceSnapshot(pg, contractId)
+  // What the attempt that committed decided.
   let waitReason: string | undefined
+  let waitingSlug: string | undefined
   await runTransactionWithRetries(async (pgTrans) => {
     waitReason = undefined
+    // Liquidity goes in at the prices of the moment, so only while prices
+    // going back to where they have been would cost it little
+    // (common/src/liquidity-drizzle.ts). Where they have been is read on
+    // every attempt, on a connection outside this transaction and before
+    // its own reads (getDrizzlePriceSnapshot says why); the transaction
+    // checks the pools it reads against that.
+    const snapshot = await getDrizzlePriceSnapshot(pg, contractId)
     const fetched = await getContract(pgTrans, contractId)
     if (!fetched) throw new APIError(404, 'Contract not found.')
     const contract = fetched as CPMMContract | CPMMMultiContract
@@ -130,10 +130,10 @@ const drizzleMarket = async (pg: SupabaseDirectClient, contractId: string) => {
     const { subsidyPool, slug, uniqueBettorCount } = contract
     if ((subsidyPool ?? 0) < 1e-7) return
 
-    // Returns whether the liquidity waits, saying why.
+    // Returns whether the liquidity waits, keeping why.
     const waits = (reason: string | undefined) => {
       waitReason = reason
-      if (reason) log('left the subsidy of', slug, 'pending:', reason)
+      waitingSlug = slug
       return reason !== undefined
     }
     if (waits(getDrizzleWaitReason(snapshot, contract))) return
@@ -290,19 +290,16 @@ const drizzleMarket = async (pg: SupabaseDirectClient, contractId: string) => {
       slug
     )
   })
+  if (waitReason)
+    log('left the subsidy of', waitingSlug, 'pending:', waitReason)
   return waitReason !== undefined
 }
 
 // Returns whether the answer's pending liquidity was left where it is
-// because its price hasn't settled. `snapshot` is its market's price check,
-// taken before this transaction; the row lock keeps the price from moving
-// between the check below and the write.
-const drizzleAnswer = async (
-  pg: SupabaseDirectClient,
-  answerId: string,
-  snapshot: DrizzlePriceSnapshot | undefined
-) => {
+// because its price hasn't settled.
+const drizzleAnswer = async (pg: SupabaseDirectClient, answerId: string) => {
   let waitReason: string | undefined
+  let waitingText: string | undefined
   await pg.tx(async (tx) => {
     // Row-locked read: this tx read-modify-writes subsidyPool (and pools) with concrete
     // values, racing the per-answer addLiquidity API path in another process.
@@ -315,11 +312,15 @@ const drizzleAnswer = async (
     const { subsidyPool, poolYes, poolNo } = answer
     if ((subsidyPool ?? 0) < 1e-7) return
 
-    // Returns whether the liquidity waits, saying why.
+    // The market's price check, read now that the row is locked: this
+    // answer's price can't move again before this commits, and an answer
+    // added to its market from here on has to wait for the row.
+    const snapshot = await getDrizzlePriceSnapshot(tx, answer.contractId)
+
+    // Returns whether the liquidity waits, keeping why.
     const waits = (reason: string | undefined) => {
       waitReason = reason
-      if (reason)
-        log('left the subsidy of answer', answer.text, 'pending:', reason)
+      waitingText = answer.text
       return reason !== undefined
     }
     if (waits(getAnswerDrizzleWaitReason(snapshot, answer))) return
@@ -385,5 +386,7 @@ const drizzleAnswer = async (
       answer.text
     )
   })
+  if (waitReason)
+    log('left the subsidy of answer', waitingText, 'pending:', waitReason)
   return waitReason !== undefined
 }

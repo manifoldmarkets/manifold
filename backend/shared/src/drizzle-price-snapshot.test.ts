@@ -18,7 +18,10 @@ jest.setTimeout(60_000)
 
 // The columns the price check reads.
 const SCHEMA = `
-create table contracts (id text primary key, data jsonb not null, mechanism text);
+create table contracts (
+  id text primary key, data jsonb not null, mechanism text,
+  created_time timestamptz
+);
 create table answers (
   id text primary key, contract_id text, pool_yes numeric, pool_no numeric,
   p numeric default 0.5 not null, resolution text,
@@ -42,6 +45,7 @@ const pg = {
 
 const SECOND = 1000
 const MINUTE = 60 * SECOND
+const DAY = 24 * 60 * MINUTE
 const WINDOW_SECONDS = DRIZZLE_PRICE_WINDOW_MS / 1000
 
 let nextId = 0
@@ -77,12 +81,13 @@ const poolAt = (prob: number) => ({
   p: 0.5,
 })
 
-// A binary market whose pool sits at `prob`.
-const insertBinary = (id: string, prob: number) =>
+// A binary market whose pool sits at `prob`, made `madeMsAgo` ago.
+const insertBinary = (id: string, prob: number, madeMsAgo = 2 * DAY) =>
   db.query(
     pgp.as.format(
-      `insert into contracts (id, data, mechanism) values ($1, $2, 'cpmm-1')`,
-      [id, { id, mechanism: 'cpmm-1', ...poolAt(prob) }]
+      `insert into contracts (id, data, mechanism, created_time)
+      values ($1, $2, 'cpmm-1', now() - $3 * interval '1 millisecond')`,
+      [id, { id, mechanism: 'cpmm-1', ...poolAt(prob) }, madeMsAgo]
     )
   )
 
@@ -99,7 +104,8 @@ const insertMulti = async (
 ) => {
   await db.query(
     pgp.as.format(
-      `insert into contracts (id, data, mechanism) values ($1, $2, $3)`,
+      `insert into contracts (id, data, mechanism, created_time)
+      values ($1, $2, $3, now() - interval '2 days')`,
       [
         id,
         { id, mechanism, shouldAnswersSumToOne: sumsToOne, answers: [] },
@@ -118,7 +124,7 @@ const insertMulti = async (
         1000 * (1 - a.prob),
         1000 * a.prob,
         a.resolution ?? null,
-        a.msAgo ?? 2 * 24 * 60 * MINUTE,
+        a.msAgo ?? 2 * DAY,
       ]
     )
   )
@@ -148,6 +154,17 @@ const waitsAt = (check: DrizzlePriceCheck | undefined, prob: number) => {
   )
 }
 
+// The check's range of reference prices is a hair either side of the
+// average, for a price with only a few moves.
+const expectRangeAroundAverage = (check: DrizzlePriceCheck | undefined) => {
+  if (!check) throw new Error('no check')
+  const [low, high] = check.referenceProbs
+  expect(check.referenceProbs).toHaveLength(2)
+  expect(low).toBeLessThanOrEqual(check.timeWeightedProb)
+  expect(high).toBeGreaterThanOrEqual(check.timeWeightedProb)
+  expect(high - low).toBeLessThan(0.005)
+}
+
 beforeAll(async () => {
   db = new PGlite()
   await db.exec(SCHEMA)
@@ -170,6 +187,7 @@ describe('the price check the drizzle reads', () => {
     expect(market?.timeWeightedProb).toBeCloseTo(0.37, 12)
     expect(market?.unbroken).toBe(true)
     expect(market?.referenceProbs).toEqual([market?.probNow])
+    expect(market?.seenProbs).toEqual([market?.probNow])
     expect(waitsAt(market, 0.37)).toBeUndefined()
     expect(answers).toEqual({})
     expect(answerAddedInWindow).toBe(false)
@@ -186,7 +204,8 @@ describe('the price check the drizzle reads', () => {
     expect(market?.probNow).toBeCloseTo(0.6, 12)
     expect(market?.timeWeightedProb).toBeCloseTo(expected, 3)
     expect(market?.unbroken).toBe(true)
-    expect(market?.referenceProbs).toEqual([market?.timeWeightedProb])
+    expectRangeAroundAverage(market)
+    expect(market?.seenProbs).toEqual([0.5, 0.6])
     // 60% against an average of 54.7% is 0.22 apart in log-odds: not yet.
     expect(waitsAt(market, 0.6)).toMatch(/have not settled/)
 
@@ -213,6 +232,51 @@ describe('the price check the drizzle reads', () => {
     await insertBinary('held', 0.9)
     await insertBet('held', null, 14 * MINUTE + 50 * SECOND, 0.5, 0.9)
     expect(waitsAt((await snapshotOf('held')).market, 0.9)).toBeUndefined()
+  })
+
+  it('averages a new pool over the time it has had a price', async () => {
+    // Made a minute ago at 50%, taken to 80% a second later, back at 50%
+    // a second ago. Over its minute it was at 80%, so 50% has not settled.
+    await insertBinary('young', 0.5, MINUTE)
+    await insertBet('young', null, 59 * SECOND, 0.5, 0.8)
+    await insertBet('young', null, SECOND, 0.8, 0.5)
+    const young = (await snapshotOf('young')).market
+    expect(young?.timeWeightedProb).toBeCloseTo(
+      (0.5 * 1 + 0.8 * 58 + 0.5 * 1) / 60,
+      2
+    )
+    expect(young?.unbroken).toBe(true)
+    expect(waitsAt(young, 0.5)).toMatch(/have not settled/)
+
+    // The same two bets on a market made two days ago: it was at 50% for
+    // the 14 minutes before them.
+    await insertBinary('old', 0.5)
+    await insertBet('old', null, 59 * SECOND, 0.5, 0.8)
+    await insertBet('old', null, SECOND, 0.8, 0.5)
+    const old = (await snapshotOf('old')).market
+    expect(old?.timeWeightedProb).toBeCloseTo(
+      (0.5 * 841 + 0.8 * 58 + 0.5 * 1) / WINDOW_SECONDS,
+      2
+    )
+    expect(waitsAt(old, 0.5)).toBeUndefined()
+
+    // An answer added to an independent market two minutes ago, moved from
+    // its opening 50% to 20% a minute ago.
+    await insertMulti('young-answer', false, [
+      { id: 'ya', prob: 0.4 },
+      { id: 'yb', prob: 0.2, msAgo: 2 * MINUTE },
+    ])
+    await insertBet('young-answer', 'yb', MINUTE, 0.5, 0.2)
+    const { answers } = await snapshotOf('young-answer')
+    expect(answers.yb.timeWeightedProb).toBeCloseTo(
+      (0.5 * 60 + 0.2 * 60) / 120,
+      2
+    )
+
+    // A pool made this instant, with no moves: its own price.
+    await insertBinary('just-made', 0.3, 0)
+    const justMade = (await snapshotOf('just-made')).market
+    expect(justMade?.referenceProbs).toEqual([justMade?.probNow])
   })
 
   it('leaves out rows that moved no price, whatever price they carry', async () => {
@@ -258,7 +322,7 @@ describe('the price check the drizzle reads', () => {
     expect(answers.lc.timeWeightedProb).toBeCloseTo(expected(0.2, 0.12), 2)
     for (const check of Object.values(answers)) {
       expect(check.unbroken).toBe(true)
-      expect(check.referenceProbs).toEqual([check.timeWeightedProb])
+      expectRangeAroundAverage(check)
     }
     // The averages of prices that sum to one sum to one.
     expect(
@@ -278,10 +342,11 @@ describe('the price check the drizzle reads', () => {
     const { answers } = await snapshotOf('independent')
     expect(Object.keys(answers).sort()).toEqual(['ia', 'ib'])
     expect(answers.ia.referenceProbs).toEqual([answers.ia.probNow])
-    expect(answers.ib.referenceProbs[0]).toBeCloseTo(
+    expect(answers.ib.timeWeightedProb).toBeCloseTo(
       (0.4 * 870 + 0.8 * 30) / WINDOW_SECONDS,
       2
     )
+    expectRangeAroundAverage(answers.ib)
   })
 
   it('orders moves made at the same instant by their ids, and stays finite', async () => {
@@ -349,12 +414,54 @@ describe('the price check the drizzle reads', () => {
     expect(waitsAt(calm, 0.53)).toBeUndefined()
   })
 
-  it('counts a move stamped ahead of the database clock as only just made', async () => {
+  it('counts moves stamped ahead of the database clock as made now', async () => {
     await insertBinary('ahead', 0.52)
     await insertBet('ahead', null, -5 * SECOND, 0.5, 0.52)
     const { market } = await snapshotOf('ahead')
     expect(market?.timeWeightedProb).toBeCloseTo(0.5, 6)
     expect(market?.unbroken).toBe(true)
+
+    // 20% all through; a bet stamped a second ahead takes it to 80%, and one
+    // stamped five seconds ahead to 60%. Neither price has stood for any
+    // time yet, and the window is no longer for them.
+    await insertBinary('ahead-twice', 0.6)
+    await insertBet('ahead-twice', null, -1 * SECOND, 0.2, 0.8)
+    await insertBet('ahead-twice', null, -5 * SECOND, 0.8, 0.6)
+    const twice = (await snapshotOf('ahead-twice')).market
+    expect(twice?.timeWeightedProb).toBeCloseTo(0.2, 6)
+    expect(twice?.unbroken).toBe(true)
+    expect(waitsAt(twice, 0.6)).toMatch(/have not settled/)
+  })
+
+  it('does not rely on the average of a price thrown back and forth all through the window', async () => {
+    // 300 moves between 40% and 60%, two seconds apart, ending at 60%.
+    await insertBinary('thrown', 0.6)
+    await db.query(
+      `insert into contract_bets
+        (bet_id, contract_id, answer_id, created_time, prob_before, prob_after)
+      select 'thrown-' || lpad(i::text, 4, '0'), 'thrown', null,
+        now() - (301 - i) * interval '2 seconds',
+        case when i % 2 = 1 then 0.4 else 0.6 end,
+        case when i % 2 = 1 then 0.6 else 0.4 end
+      from generate_series(1, 301) as i`
+    )
+    const thrown = (await snapshotOf('thrown')).market
+    expect(thrown?.unbroken).toBe(true)
+    // Its moves add up to 60: times out by two seconds each could put the
+    // average anywhere between the two prices.
+    expect(thrown?.referenceProbs).toEqual([0.4, 0.6])
+    expect(waitsAt(thrown, 0.6)).toMatch(/have not settled/)
+
+    // Three small moves leave the range a hair wide.
+    await insertBinary('few', 0.52)
+    await insertBet('few', null, 12 * MINUTE, 0.5, 0.51)
+    await insertBet('few', null, 8 * MINUTE, 0.51, 0.505)
+    await insertBet('few', null, 3 * MINUTE, 0.505, 0.52)
+    const few = (await snapshotOf('few')).market
+    expectRangeAroundAverage(few)
+    const [low, high] = few?.referenceProbs ?? []
+    expect(high - low).toBeLessThan(0.0002)
+    expect(waitsAt(few, 0.52)).toBeUndefined()
   })
 
   it('says when an answer was added to a linked market inside the window', async () => {
@@ -399,6 +506,7 @@ describe('whether the drizzle waits', () => {
     timeWeightedProb: prob,
     unbroken: true,
     referenceProbs: [prob],
+    seenProbs: [prob],
   })
   const binary = (prob: number) =>
     ({ mechanism: 'cpmm-1', ...poolAt(prob) } as unknown as CPMMContract)
@@ -509,6 +617,44 @@ describe('whether the drizzle waits', () => {
         50
       )
     ).toMatch(/have not settled/)
+    // Or a price inside its range is far, though neither end is.
+    expect(
+      getDrizzleLossWaitReason(
+        snapshot({ market: { ...at(0.6), referenceProbs: [0.6, 0.4, 0.61] } }),
+        [deepened(0.6, 50)],
+        50
+      )
+    ).toMatch(/have not settled/)
+  })
+
+  it('holds a pool whose price changed after the check to every price the window saw', () => {
+    // The window saw 20% to 80%; the average is 40%, where the check found
+    // the price.
+    const check = { ...at(0.4), seenProbs: [0.2, 0.8] }
+    // Still at 40%: the average decides.
+    expect(
+      getDrizzleLossWaitReason(
+        snapshot({ market: check }),
+        [deepened(0.4, 50)],
+        50
+      )
+    ).toBeUndefined()
+    // A bet has since made it 41%, which the check knows nothing of.
+    expect(
+      getDrizzleLossWaitReason(
+        snapshot({ market: check }),
+        [deepened(0.41, 50)],
+        50
+      )
+    ).toMatch(/have not settled/)
+    // With a window that saw only prices near it, 41% can go in.
+    expect(
+      getDrizzleLossWaitReason(
+        snapshot({ market: { ...at(0.4), seenProbs: [0.39, 0.42] } }),
+        [deepened(0.41, 50)],
+        50
+      )
+    ).toBeUndefined()
   })
 
   it('adds up the pools of a multiple choice market', () => {
@@ -560,6 +706,9 @@ describe('whether the drizzle waits', () => {
     const s = snapshot({ market: at(0.4) })
     expect(getDrizzleLossWaitReason(s, pools, 0)).toBe('nothing to add')
     expect(getDrizzleLossWaitReason(s, pools, NaN)).toBe('nothing to add')
+    expect(getDrizzleLossWaitReason(s, pools, Infinity)).toMatch(
+      /cannot work with|have not settled/
+    )
     expect(
       getDrizzleLossWaitReason(
         s,
