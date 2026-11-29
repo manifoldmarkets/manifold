@@ -9,6 +9,7 @@ import {
 } from './calculate-cpmm'
 import { Contract } from './contract'
 import { LiquidityProvision } from './liquidity-provision'
+import { buildOddsMarketParams, fairLine } from './odds-markets'
 import {
   getLiquidityDeployPlan,
   getLiquidityPoolsAndBuckets,
@@ -1248,4 +1249,55 @@ it('asks the plan function for all pending and the pools down to the target', ()
     ON
   )
   expect(direct).toEqual(d.plan)
+})
+
+describe("the opening line's book count", () => {
+  const book = (key: string, home: number, away: number) => ({
+    key,
+    title: key,
+    last_update: '',
+    markets: [
+      {
+        key: 'h2h' as const,
+        last_update: '',
+        outcomes: [
+          { name: 'Home', price: home },
+          { name: 'Away', price: away },
+        ],
+      },
+    ],
+  })
+  const event = (books: ReturnType<typeof book>[]) => ({
+    id: 'e1',
+    sport_key: 'basketball_nba',
+    sport_title: 'NBA',
+    commence_time: '2026-12-01T00:00:00Z',
+    home_team: 'Home',
+    away_team: 'Away',
+    bookmakers: books,
+  })
+
+  it('counts the books the line is averaged over, broken quotes left out', () => {
+    const entry = {
+      sport: 'nba' as const,
+      competition: 'NBA',
+      tiesAllowed: false,
+    }
+    const three = buildOddsMarketParams(
+      event([book('a', -150, 130), book('b', -140, 120), book('c', -160, 140)]),
+      entry
+    )
+    expect(three.openingBookCount).toBe(3)
+    expect(isGoodLine(three.openingBookCount)).toBe(true)
+    const thin = buildOddsMarketParams(
+      event([book('a', -150, 130), book('b', 0, 120)]),
+      entry
+    )
+    expect(thin.openingBookCount).toBe(1)
+    expect(isGoodLine(thin.openingBookCount)).toBe(false)
+    expect(fairLine(event([]), ['Away', 'Home'])).toBeNull()
+    expect(
+      buildOddsMarketParams(event([]), entry).openingBookCount
+    ).toBeUndefined()
+  })
 })
