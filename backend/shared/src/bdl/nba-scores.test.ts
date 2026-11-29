@@ -1142,3 +1142,48 @@ it('polls a funded domestic draw with live updates off, then follows the same ev
   await nbaScores.pollMajorScores(pg, new Map(), undefined, ['epl'])
   expect(requests).toHaveLength(2)
 })
+
+it('checks funded college entrants separately for mismatched markets on the same game ID', async () => {
+  const recorded = JSON.parse(
+    readFileSync(
+      join(
+        __dirname,
+        '../../test/fixtures/bdl/ncaab/games__recorded-championship-game.json'
+      ),
+      'utf8'
+    )
+  ) as { data: Row[] }
+  detail = {
+    ...recorded.data[0],
+    season: 2026,
+    date: '2027-03-17T22:40:00.000Z',
+  }
+  now = Date.parse('2027-03-18T02:00:00Z')
+  const matchup = {
+    sportsLeagueKey: 'ncaab',
+    sportsEventId: 'bdl:ncaab:2798561',
+    sportsCompetitionId: 'ncaab-tournament-2027',
+    sportsStartTimestamp: '2027-03-17T22:40:00.000Z',
+    sportsHomeTeam: 'Howard Bison',
+    sportsHomeTeamId: '201',
+    sportsAwayTeam: 'UMBC Retrievers',
+    sportsAwayTeamId: '37',
+    sportsEntrantIds: [201, 37],
+    sportsFundedAnswerIds: ['home', 'away'],
+  }
+  const outdated = await market({
+    ...matchup,
+    sportsAwayTeamId: '27',
+    sportsEntrantIds: [201, 27],
+  })
+  const correct = await market(matchup)
+  await nbaScores.pollMajorScores(pg, new Map(), undefined, ['ncaab'])
+  expect((await stored(outdated)).sportsFinalObservation).toBeUndefined()
+  expect(await stored(correct)).toMatchObject({
+    sportsHomeScore: 86,
+    sportsAwayScore: 83,
+    sportsFinalObservation: expect.objectContaining({
+      sportsEventId: matchup.sportsEventId,
+    }),
+  })
+})

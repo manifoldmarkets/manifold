@@ -275,7 +275,11 @@ export async function pollMajorScores(
     patch: NonNullable<ReturnType<typeof majorScorePatch>>
   }[] = []
   for (const slate of Object.values(
-    groupBy(eligible, (m) => m.league + ':' + m.slate)
+    groupBy(eligible, (m) =>
+      isMajorLeague(m.league)
+        ? m.league + ':' + m.slate
+        : JSON.stringify([m.league, m.gameId, m.competition, m.home, m.away])
+    )
   )) {
     if (!active()) return
     const { league, slate: day } = slate[0]
