@@ -1,5 +1,8 @@
 import { chunk } from 'lodash'
-import type { MajorLeague } from 'common/bdl/major-leagues'
+import type {
+  CollegeMoneylineLeague,
+  MajorLeague,
+} from 'common/bdl/major-leagues'
 import { BDL_LEAGUES } from 'common/bdl/leagues'
 import { TEAM_CODES } from 'common/sports-team-codes'
 import { normalizeTeam } from 'common/sports-team-colors'
@@ -365,7 +368,7 @@ export async function fetchMajorGames(
  * is retained so the selector cannot resurrect an older, withdrawn quote. */
 export async function fetchMajorOdds(
   client: Client,
-  league: MajorLeague,
+  league: MajorLeague | CollegeMoneylineLeague,
   games: readonly MajorGame[]
 ): Promise<Map<number, ProviderOdds[]>> {
   const result = new Map<number, ProviderOdds[]>(games.map((g) => [g.id, []]))
