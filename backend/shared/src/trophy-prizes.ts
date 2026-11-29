@@ -638,7 +638,6 @@ async function canStillGrantMembership(
   return standing.membership
 }
 
-
 // A retry finds the grant an earlier attempt made ('duplicate'). Report what
 // became of that grant, so the row records the same outcome either way.
 function getGrantedOutcome(result: MembershipGrantResult): GrantedOutcome {
