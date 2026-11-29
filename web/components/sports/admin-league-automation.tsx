@@ -1,0 +1,317 @@
+import { useEffect, useRef, useState } from 'react'
+import { BDL_LEAGUES, BDL_LEAGUE_KEYS, BdlLeagueKey } from 'common/bdl/leagues'
+import {
+  AUTOMATION_WAVES,
+  LeagueAutomationRow,
+  LeagueAutomationChange,
+} from 'common/bdl/league-automation'
+import { MAX_SPORTS_CREATION_AMOUNT } from 'common/bdl/major-leagues'
+import { Button } from 'web/components/buttons/button'
+import { Input } from 'web/components/widgets/input'
+import { LoadingIndicator } from 'web/components/widgets/loading-indicator'
+import ShortToggle from 'web/components/widgets/short-toggle'
+import { api } from 'web/lib/api/api'
+
+const waves: Partial<Record<BdlLeagueKey, number>> = AUTOMATION_WAVES
+const automationLeagues = BDL_LEAGUE_KEYS.filter(
+  (key) => waves[key] !== undefined
+)
+const statusLeagues = BDL_LEAGUE_KEYS.filter(
+  (key) => key !== 'f1' && waves[key] === undefined
+)
+const money = (n: number | null) =>
+  n === null ? 'No cap' : 'Ṁ' + n.toLocaleString()
+type Settings = {
+  league: LeagueAutomationRow
+  wave: LeagueAutomationRow
+  global: LeagueAutomationRow
+}
+
+function CapInput(props: { name: string; label: string; cap: number | null }) {
+  const { name, label, cap } = props
+  const [limited, setLimited] = useState(cap !== null)
+  return (
+    <fieldset className="grid content-start gap-1">
+      <legend className="text-ink-700 mb-1 font-medium">{label}</legend>
+      <select
+        className="border-ink-300 bg-canvas-0 min-h-[40px] rounded border px-2"
+        aria-label={label + ' mode'}
+        value={limited ? 'limited' : 'none'}
+        onChange={(e) => setLimited(e.target.value === 'limited')}
+      >
+        <option value="none">No cap</option>
+        <option value="limited">Set cap</option>
+      </select>
+      {limited && (
+        <Input
+          type="number"
+          min={0}
+          step={1}
+          max={MAX_SPORTS_CREATION_AMOUNT}
+          aria-label={label + ' amount'}
+          required
+          className="w-full min-w-0"
+          name={name}
+          defaultValue={cap ?? ''}
+          placeholder="Mana"
+        />
+      )}
+    </fieldset>
+  )
+}
+
+function LeagueEditor(props: {
+  settings: Settings
+  wave: number
+  busy: boolean
+  save: (changes: LeagueAutomationChange[]) => void
+  close: () => void
+}) {
+  const {
+    settings: { league, wave: budget, global },
+    wave,
+    busy,
+    save,
+    close,
+  } = props
+  return (
+    <form
+      className="bg-canvas-50 border-ink-200 grid gap-3 rounded-md border p-3 text-sm"
+      aria-label="League settings"
+      onSubmit={(e) => {
+        e.preventDefault()
+        const fields = new FormData(e.currentTarget)
+        const amount = (key: string) =>
+          fields.has(key) ? Number(fields.get(key)) : null
+        const changes = [
+          {
+            expected: league,
+            next: { ...league, baseAnte: amount('ante'), cap: amount('daily') },
+          },
+          { expected: budget, next: { ...budget, cap: amount('wave') } },
+          { expected: global, next: { ...global, cap: amount('global') } },
+        ].filter(
+          ({ expected, next }) =>
+            expected.baseAnte !== next.baseAnte || expected.cap !== next.cap
+        )
+        if (changes.length) save(changes)
+        else close()
+      }}
+    >
+      <fieldset
+        disabled={busy}
+        className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4"
+      >
+        <label className="text-ink-700 grid content-start gap-1 font-medium">
+          Ante per market (Ṁ)
+          <Input
+            type="number"
+            required
+            step={1}
+            min={1}
+            max={MAX_SPORTS_CREATION_AMOUNT}
+            className="w-full min-w-0"
+            name="ante"
+            defaultValue={league.baseAnte ?? ''}
+          />
+        </label>
+        <CapInput label="League daily cap" name="daily" cap={league.cap} />
+        <CapInput
+          label={'Wave ' + wave + ' monthly cap'}
+          name="wave"
+          cap={budget.cap}
+        />
+        <CapInput label="Global open cap" name="global" cap={global.cap} />
+      </fieldset>
+      <p className="text-ink-600 text-xs">
+        The wave cap covers every league in wave {wave}. The global cap covers
+        open market funding across all leagues.
+      </p>
+      <div className="flex gap-2">
+        <Button type="submit" color="indigo" size="sm" disabled={busy}>
+          Save settings
+        </Button>
+        <Button
+          type="button"
+          color="gray-white"
+          size="sm"
+          disabled={busy}
+          onClick={close}
+        >
+          Cancel
+        </Button>
+      </div>
+    </form>
+  )
+}
+
+export function AdminLeagueAutomation() {
+  const [revision, setRevision] = useState(0)
+  const [response, setResponse] = useState<{
+    revision: number
+    rows: LeagueAutomationRow[] | null
+  }>()
+  const data = response?.revision === revision ? response.rows : undefined
+  const refresh = () => setRevision((n) => n + 1)
+  useEffect(() => {
+    const controller = new AbortController()
+    const receive = (rows: LeagueAutomationRow[] | null) => {
+      if (!controller.signal.aborted) setResponse({ revision, rows })
+    }
+    void api(
+      'admin-sports-league-automation',
+      {},
+      { cache: 'no-store', signal: controller.signal }
+    ).then(
+      ({ rows }) => receive(rows),
+      () => receive(null)
+    )
+    return () => controller.abort()
+  }, [revision])
+  const [editing, setEditing] = useState<Settings>()
+  const [busy, setBusy] = useState(false)
+  const writing = useRef(false)
+  const [message, setMessage] = useState('')
+  const save = async (changes: LeagueAutomationChange[]) => {
+    if (writing.current) return
+    writing.current = true
+    setBusy(true)
+    setMessage('')
+    try {
+      await api('admin-set-sports-league-automation', { changes })
+      setEditing(undefined)
+      setMessage('Settings saved.')
+    } catch (err: unknown) {
+      setEditing(undefined)
+      setMessage(
+        err instanceof Error ? err.message : 'Could not save league settings.'
+      )
+    } finally {
+      refresh()
+      writing.current = false
+      setBusy(false)
+    }
+  }
+  if (data === null)
+    return (
+      <div role="alert" className="flex items-center gap-3">
+        Could not load league settings.{' '}
+        <Button size="sm" color="gray-white" onClick={refresh}>
+          Retry
+        </Button>
+      </div>
+    )
+  if (!data) return <LoadingIndicator />
+  const rows = new Map(data.map((row) => [row.scope, row]))
+  return (
+    <section aria-label="BALLDONTLIE league automation" className="grid gap-4">
+      <div>
+        <h2 className="text-lg font-semibold">League automation</h2>
+        <p className="text-ink-600 text-sm">
+          Switch on a league to create eligible markets. Switching it off stops
+          new funding. Existing markets continue to settle and receive
+          corrections.
+        </p>
+      </div>
+      <p
+        role="status"
+        aria-live="polite"
+        className="text-ink-700 text-sm empty:hidden"
+      >
+        {message}
+      </p>
+      <ul className="border-ink-200 divide-ink-200 divide-y rounded-lg border">
+        {automationLeagues.map((key) => {
+          const waveNumber = waves[key]!
+          const league = rows.get(key),
+            wave = rows.get('wave:' + waveNumber),
+            global = rows.get('global')
+          const label = BDL_LEAGUES[key].label
+          if (!league || !wave || !global)
+            return (
+              <li key={key} className="p-3 text-sm">
+                {label} · Settings unavailable
+              </li>
+            )
+          const open = editing?.league.scope === key
+          const details = [
+            [
+              'Ante',
+              league.baseAnte === null ? 'Unavailable' : money(league.baseAnte),
+            ],
+            ['Daily cap', money(league.cap)],
+            ['Wave ' + waveNumber + ' cap', money(wave.cap)],
+            ['Global open cap', money(global.cap)],
+          ]
+          return (
+            <li key={key} className="grid gap-3 p-3">
+              <div className="grid grid-cols-[1fr_auto] items-center gap-3 md:grid-cols-[minmax(12rem,1.2fr)_3fr_auto]">
+                <div className="flex items-center gap-2">
+                  <ShortToggle
+                    ariaLabel={'Automatic creation for ' + label}
+                    on={league.enabled}
+                    size="sm"
+                    disabled={busy || !!editing}
+                    setOn={(enabled) =>
+                      void save([
+                        { expected: league, next: { ...league, enabled } },
+                      ])
+                    }
+                  />
+                  <span className="font-semibold">{label}</span>
+                </div>
+                <dl className="order-3 col-span-2 grid grid-cols-2 gap-x-2 gap-y-1 text-sm sm:grid-cols-4 md:order-none md:col-span-1">
+                  {details.map(([name, value]) => (
+                    <div key={name}>
+                      <dt className="text-ink-500 text-xs">{name}</dt>
+                      <dd className="text-ink-800 tabular-nums">{value}</dd>
+                    </div>
+                  ))}
+                </dl>
+                <Button
+                  type="button"
+                  size="xs"
+                  color="gray-white"
+                  aria-label={'Edit ' + label + ' settings'}
+                  aria-expanded={open}
+                  disabled={busy || (!!editing && !open)}
+                  onClick={() => {
+                    setMessage('')
+                    setEditing(open ? undefined : { league, wave, global })
+                  }}
+                >
+                  Settings
+                </Button>
+              </div>
+              {editing && open && (
+                <LeagueEditor
+                  settings={editing}
+                  wave={waveNumber}
+                  busy={busy}
+                  save={(changes) => void save(changes)}
+                  close={() => setEditing(undefined)}
+                />
+              )}
+            </li>
+          )
+        })}
+      </ul>
+      <details className="text-ink-700 text-sm">
+        <summary className="cursor-pointer font-semibold">
+          Leagues without automation ({statusLeagues.length})
+        </summary>
+        <ul className="grid gap-x-4 pt-2 sm:grid-cols-2">
+          {statusLeagues.map((key) => (
+            <li
+              key={key}
+              className="border-ink-200 flex justify-between gap-2 border-b py-1.5"
+            >
+              <span>{BDL_LEAGUES[key].label}</span>
+              <span className="text-ink-500">Status only</span>
+            </li>
+          ))}
+        </ul>
+      </details>
+    </section>
+  )
+}

@@ -15,7 +15,7 @@ import { ChoicesToggleGroup } from 'web/components/widgets/choices-toggle-group'
 import ShortToggle from 'web/components/widgets/short-toggle'
 import { NoSEO } from 'web/components/NoSEO'
 import { useAdmin, useDev } from 'web/hooks/use-admin'
-import { useUser } from 'web/hooks/use-user'
+import { useIsAuthorized, useUser } from 'web/hooks/use-user'
 import { useRedirectIfSignedOut } from 'web/hooks/use-redirect-if-signed-out'
 import { api, getSimilarGroupsToContract } from 'web/lib/api/api'
 import { APIResponse } from 'common/api/schema'
@@ -31,7 +31,7 @@ import {
   PREMIER_LEAGUE_2526,
 } from 'common/sports'
 import { Flag } from 'web/components/sports/sports-match-card'
-import { AdminBdlCreation } from 'web/components/sports/admin-bdl-creation'
+import { AdminLeagueAutomation } from 'web/components/sports/admin-league-automation'
 import { AdminCompetitionSwitches } from 'web/components/sports/admin-competition-switches'
 import { AdminSportsAttention } from 'web/components/sports/admin-sports-attention'
 import { AdminScorePolling } from 'web/components/sports/admin-score-polling'
@@ -118,7 +118,8 @@ function calendarCompetitions(sport: SportId): CompetitionOption[] {
   const seen = new Set<string>()
   const out: CompetitionOption[] = []
   for (const e of getSportsCalendar()) {
-    if (e.sport !== sport || seen.has(e.competitionId)) continue
+    if (e.provider === 'bdl' || e.sport !== sport || seen.has(e.competitionId))
+      continue
     seen.add(e.competitionId)
     const locked = calendarEntriesFor(e.competitionId).every((p) => p.locked)
       ? e.locked
@@ -264,10 +265,68 @@ export default function SportsAdminPage() {
 
 function ScopedSportsAdmin() {
   const user = useUser()
-  return <SportsAdmin key={user?.id ?? 'signed-out'} />
+  return <ProviderAdmin key={user?.id ?? 'signed-out'} />
 }
 
-function SportsAdmin() {
+type ProviderSection = 'bdl' | 'other'
+function ProviderNav({
+  section,
+  choose,
+  disabled,
+}: {
+  section: ProviderSection
+  choose: (value: ProviderSection) => void
+  disabled?: boolean
+}) {
+  return (
+    <ChoicesToggleGroup
+      className="mb-4"
+      ariaLabel="Sports provider"
+      color="gray"
+      currentChoice={section}
+      disabled={disabled}
+      choicesMap={{ BALLDONTLIE: 'bdl', 'Other providers': 'other' }}
+      setChoice={(v) => {
+        if (v === 'bdl' || v === 'other') choose(v)
+      }}
+    />
+  )
+}
+
+function ProviderAdmin() {
+  useRedirectIfSignedOut()
+  const user = useUser()
+  const admin = useAdmin()
+  const authorized = useIsAuthorized()
+  const [section, setSection] = useState<ProviderSection>('bdl')
+  if (!admin || !user) return <SportsAdmin />
+  if (!authorized) return <LoadingIndicator />
+  if (section === 'other') return <SportsAdmin chooseProvider={setSection} />
+  return (
+    <Page trackPageView="sports admin page">
+      <NoSEO />
+      <div className="mx-auto w-full min-w-0 max-w-5xl space-y-4 px-4 pb-16">
+        <Title>
+          Sports Admin <ModActionTag admin className="ml-2 align-middle" />
+        </Title>
+        <ProviderNav section={section} choose={setSection} />
+        <AdminLeagueAutomation />
+        <Section title="League operations" defaultOpen={false}>
+          <AdminScorePolling provider="bdl" />
+        </Section>
+        <Section title="Markets needing attention" defaultOpen={false}>
+          <AdminSportsAttention overdue={[]} />
+        </Section>
+      </div>
+    </Page>
+  )
+}
+
+function SportsAdmin({
+  chooseProvider,
+}: {
+  chooseProvider?: (value: ProviderSection) => void
+}) {
   useRedirectIfSignedOut()
   // Both hooks run on every render; `useAdmin() || useDev()` skipped one.
   const admin = useAdmin()
@@ -802,6 +861,19 @@ function SportsAdmin() {
           Sports Admin
           {admin && <ModActionTag admin className="ml-2 align-middle" />}
         </Title>
+        {chooseProvider && (
+          <ProviderNav
+            section="other"
+            choose={chooseProvider}
+            disabled={
+              creating ||
+              oddsApiCreating ||
+              resolving ||
+              communityAdding !== null ||
+              communityIniting
+            }
+          />
+        )}
 
         <div className="border-ink-200 bg-ink-50 text-ink-600 mb-6 rounded-lg border p-4 text-sm">
           <p className="text-ink-800 mb-1 font-medium">How this works</p>
@@ -828,17 +900,13 @@ function SportsAdmin() {
         </div>
 
         <Section title="Scheduler switches" defaultOpen>
-          <AdminCompetitionSwitches />
+          <AdminCompetitionSwitches otherProvidersOnly={isSportsBdlEnabled()} />
         </Section>
 
-        {isSportsBdlEnabled() && admin && (
-          <Section title="Game creation budgets" keepMounted>
-            <AdminBdlCreation />
-          </Section>
-        )}
-
         <Section title="Live scores and credits" defaultOpen>
-          <AdminScorePolling />
+          <AdminScorePolling
+            provider={isSportsBdlEnabled() ? 'other' : undefined}
+          />
         </Section>
 
         {/* ── 1. Sport + Competition Selector ── */}
