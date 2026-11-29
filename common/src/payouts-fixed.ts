@@ -4,6 +4,13 @@ import { getCpmmLiquidityPoolWeights } from './calculate-cpmm'
 import { CPMMContract } from './contract'
 import { ContractMetric } from './contract-metric'
 import { LiquidityProvision } from './liquidity-provision'
+import {
+  getJointPending,
+  getOwnPendingByUser,
+  getPendingBucketSplit,
+  hasOwnPending,
+  PendingBuckets,
+} from './liquidity-units'
 import { PayoutInfo } from './payouts'
 import { exactDecimalSum, sumExactlyIfPossible } from './util/math'
 
@@ -35,9 +42,10 @@ export const getFixedCancelPayouts = (
 // Cancelling a whole binary market, or a multiple choice market whose
 // answers sum to one: each provider is refunded their net, added up as the
 // decimals their rows are kept as (exactDecimalSum), which is what a
-// withdrawal keeps at 0 or more (withdrawalKeepsProviderNets). Their rows'
-// doubles can add up to something else entirely (1e30 -
-// 9.999999999999999e29 - 1e14 + 1000).
+// withdrawal keeps at 0 or more (getLiquidityWithdrawalPlan). Their net
+// includes liquidity of theirs that is still pending. Their rows' doubles
+// can add up to something else entirely (1e30 - 9.999999999999999e29 - 1e14
+// + 1000).
 export const getMarketCancelPayouts = (
   contractMetrics: ContractMetric[],
   liquidities: LiquidityProvision[]
@@ -311,15 +319,49 @@ export const getIndependentMultiYesNoPayouts = (
   }
 }
 
+// What the pools and pending liquidity pay each provider where rows carry
+// pending liquidity of their provider's own (hasOwnPending): that comes back
+// to its provider whole, and the pools' payout and the pending liquidity
+// that belongs to every provider (what the buckets hold beyond the rows')
+// are split by LP shares. Each provider's own part is what the bucket holds
+// for their rows, so no more is ever paid out than the buckets and the
+// pools hold (getPendingBucketSplit). `poolTerms` add up to what the pools
+// pay. Everything is added up exactly, and every payout paid however
+// small.
+const getLiquidityPayoutsWithOwnPending = (
+  liquidities: LiquidityProvision[],
+  poolTerms: number[],
+  buckets: PendingBuckets
+) => {
+  const split = getPendingBucketSplit(buckets, liquidities)
+  const own = getOwnPendingByUser(split)
+  const byShares = sumExactlyIfPossible([...poolTerms, getJointPending(split)])
+  const weights = getCpmmLiquidityPoolWeights(liquidities)
+  return Object.keys({ ...weights, ...own })
+    .map((userId) => ({
+      userId,
+      payout: sumExactlyIfPossible([
+        own[userId] ?? 0,
+        byShares > 0 ? (weights[userId] ?? 0) * byShares : 0,
+      ]),
+    }))
+    .filter(({ payout }) => payout > 0)
+}
+
 export const getLiquidityPoolPayouts = (
   contract: CPMMContract,
   outcome: string,
   liquidities: LiquidityProvision[]
 ) => {
   const { pool, subsidyPool } = contract
+  if (liquidities.some(hasOwnPending))
+    return getLiquidityPayoutsWithOwnPending(liquidities, [pool[outcome]], {
+      market: subsidyPool ?? 0,
+      answers: {},
+    })
   const finalPool = pool[outcome] + (subsidyPool ?? 0)
   // Paid however small, or a withdrawal that left it small would cost the
-  // providers what is left (removeContractLiquidity).
+  // providers what is left (removeContractLiquidityInTx).
   if (!(finalPool > 0)) return []
 
   const weights = getCpmmLiquidityPoolWeights(liquidities)
@@ -358,13 +400,21 @@ export const getMultiLiquidityPoolPayouts = (
 ) => {
   // What the pools pay, with the undrizzled subsidy pools, like binary
   // markets do, added up exactly (exactSum): a withdrawal takes its amount
-  // off this to within Ṁ0.0001 (removeContractLiquidity), and the sum of
-  // many answers' pools would otherwise round by more.
+  // off this to within Ṁ0.0001 (removeContractLiquidityInTx), and the sum
+  // of many answers' pools would otherwise round by more.
+  const poolTerms = answers.flatMap((answer) => {
+    const weight = resolutions[answer.id] ?? 0
+    return [weight * answer.poolYes, (1 - weight) * answer.poolNo]
+  })
+  if (liquidities.some(hasOwnPending))
+    return getLiquidityPayoutsWithOwnPending(liquidities, poolTerms, {
+      market: contractSubsidyPool ?? 0,
+      answers: Object.fromEntries(
+        answers.map((a) => [a.id, a.subsidyPool ?? 0])
+      ),
+    })
   const terms = [
-    ...answers.flatMap((answer) => {
-      const weight = resolutions[answer.id] ?? 0
-      return [weight * answer.poolYes, (1 - weight) * answer.poolNo]
-    }),
+    ...poolTerms,
     contractSubsidyPool,
     ...answers.map((a) => a.subsidyPool ?? 0),
   ]
@@ -456,6 +506,12 @@ export const getLiquidityPoolProbPayouts = (
 ) => {
   const { pool, subsidyPool } = contract
 
+  if (liquidities.some(hasOwnPending))
+    return getLiquidityPayoutsWithOwnPending(
+      liquidities,
+      Object.keys(pool).map((o) => pool[o] * (outcomeProbs[o] ?? 0)),
+      { market: subsidyPool ?? 0, answers: {} }
+    )
   const weightedPool = sumBy(
     Object.keys(pool),
     (o) => pool[o] * (outcomeProbs[o] ?? 0)
