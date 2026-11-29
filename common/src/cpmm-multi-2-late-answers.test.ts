@@ -16,7 +16,8 @@ import { noFees } from './fees'
 import { getNewContract } from './new-contract'
 import { getCpmmMultiSellSharesInfo } from './sell-bet'
 
-// Until new answers opened at 2% (addAnswerToCpmmMulti2Pools), adding one to
+// Until new answers got an opening price of 2% or more and a pool of their
+// own (addAnswerToCpmmMulti2Pools), adding one to
 // a cpmm-multi-2 market cut Other's pool in two, each half at half Other's
 // price, and spread the fee over the market. A market that gained answers
 // while nobody bought Other ended up with answers far below 1%, priced by a

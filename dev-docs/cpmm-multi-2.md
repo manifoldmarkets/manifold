@@ -219,8 +219,9 @@ can fall to 1e-20 or below. What keeps that priceable:
   about that much), and raises it as YES goes into its pool. Trades can't get an answer there
   either: pushing a low-`p` answer toward 0%, or a high-`p` one toward 100%,
   moves its price only in proportion to the mana spent.
-- Until each new answer got a pool of its own and an opening price of at
-  least 2%, splitting a tiny Other was the one way an answer came to be priced
+- Until each new answer got a pool of its own and an opening price of 2% or
+  more (where the pools can back it), splitting a tiny Other was the one way
+  an answer came to be priced
   by a sliver of its pool. Each answer added halved Other with no floor and no
   pool of its own, so a market that gained answers while nobody bought Other
   ended up with answers far below 1% (from 30%, the 50th opened near 3e-16),
