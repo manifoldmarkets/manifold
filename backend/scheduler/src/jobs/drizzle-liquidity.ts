@@ -507,7 +507,9 @@ const drizzleUnitsMarket = async (
   // lowered from what it was read as, its LP shares, and the part's record.
   // Under the lock nothing else writes these rows, so one that has changed
   // means something wrote outside it: this throws, and the transaction,
-  // pools included, rolls back.
+  // pools included, rolls back. What a row was read as is a double, the same
+  // to within 1e-12 of what is stored, which a withdrawal's exact decrement
+  // can leave with more digits than a double holds.
   await insertLiquidityAdjustments(tx, contract, plan)
   const read = Object.fromEntries(liquidities.map((l) => [l.id, l]))
   for (const row of plan.rows) {
@@ -516,7 +518,8 @@ const drizzleUnitsMarket = async (
       set data = data || jsonb_build_object(
         'pending', $3::numeric, 'shares', $4::numeric, 'deploys', $5::jsonb)
       where contract_id = $1 and liquidity_id = $2
-        and (data->>'pending')::numeric = $6::numeric
+        and abs((data->>'pending')::numeric - $6::numeric)
+          <= 1e-12 * greatest(1, abs($6::numeric))
       returning liquidity_id`,
       [
         contractId,

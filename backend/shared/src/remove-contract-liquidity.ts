@@ -20,7 +20,7 @@ import {
 import { LOAN_DAILY_INTEREST_RATE } from 'common/loans'
 import { convertLiquidity } from 'common/supabase/liquidity'
 import { formatMoneyWithDecimals } from 'common/util/format'
-import { exactSum } from 'common/util/math'
+import { sumExactlyIfPossible } from 'common/util/math'
 import { createLiquidityReturnedNotifications } from 'shared/notifications/create-liquidity-returned-notifications'
 import { updateAnswers } from 'shared/supabase/answers'
 import { updateContract } from 'shared/supabase/contracts'
@@ -188,12 +188,21 @@ export const removeContractLiquidityInTx = async (
   // is kept as less what leaves it, or set to 0 where all of it goes, as
   // branch A (#4391) wrote the market's: written back from a double, Ṁ1e16
   // less Ṁ1 is Ṁ1e16 again, and 0.3 less 0.1 is 0.19999999999999998.
-  const takenFrom = (bucket: LiquidityWithdrawalPlan['buckets'][number]) =>
-    exactSum([bucket.ownTaken, bucket.jointTaken])
+  // What leaves a bucket: finite for every finite part, a single part
+  // being itself, and the plain sum where the parts are past what an exact
+  // sum adds up (2^1000 and up).
+  const takenFrom = (bucket: LiquidityWithdrawalPlan['buckets'][number]) => {
+    const parts = [bucket.ownTaken, bucket.jointTaken].filter((x) => x !== 0)
+    return parts.length === 1 ? parts[0] : sumExactlyIfPossible(parts)
+  }
 
   // The add rows whose pending liquidity comes back, each from what it was
   // read as: under the lock nothing else writes them, so a row that has
-  // changed means something wrote outside it, and nothing is paid.
+  // changed means something wrote outside it, and nothing is paid. What it
+  // was read as is a double, and what is stored can be the exact decimal a
+  // decrement like this one left (99.66666666666666663, read as
+  // 99.66666666666667): the two are the same to within 1e-12 of it, where
+  // any write that changed it moves it by far more.
   for (const row of plan.pendingRows) {
     const updated = await tx.oneOrNone(
       `update contract_liquidity
@@ -201,7 +210,8 @@ export const removeContractLiquidityInTx = async (
         case when $5 then 0::numeric
         else (data->>'pending')::numeric - $3::numeric end))
       where contract_id = $1 and liquidity_id = $2
-        and (data->>'pending')::numeric = $4::numeric
+        and abs((data->>'pending')::numeric - $4::numeric)
+          <= 1e-12 * greatest(1, abs($4::numeric))
       returning liquidity_id`,
       [contractId, row.id, row.taken, row.before, row.after === 0]
     )

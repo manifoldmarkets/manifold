@@ -275,9 +275,12 @@ describe('the drizzle on a market that keeps LP shares', () => {
     expect(lock).toBeLessThan(prices)
     expect(prices).toBeLessThan(read)
     expect(read).toBeLessThan(rowsRead)
-    // Each row's pending is lowered from what it was read as.
+    // Each row's pending is lowered from what it was read as (a double, so
+    // to within 1e-12 of what is stored).
     const [sql, params] = rowUpdates()[0] as [string, unknown[]]
-    expect(sql).toMatch(/\(data->>'pending'\)::numeric = \$6::numeric/)
+    expect(sql).toMatch(
+      /abs\(\(data->>'pending'\)::numeric - \$6::numeric\)\s+<= 1e-12 \* greatest\(1, abs\(\$6::numeric\)\)/
+    )
     expect(params[5]).toBe(100)
   })
 

@@ -2,9 +2,14 @@
 // exact decimal it is kept as less what leaves it, or sets it to 0 where all
 // of it goes, as branch A (#4391) wrote the market's. Written back from a
 // double instead, Ṁ1e16 less Ṁ1 is Ṁ1e16 again (a credit with nothing
-// taken off), and 0.3 less 0.1 is 0.19999999999999998. The withdrawal runs
-// here as it does in production, against an in-memory PostgreSQL; only the
-// credits, the provisions and the announcements are stood in for.
+// taken off), and 0.3 less 0.1 is 0.19999999999999998. What such a
+// decrement leaves can have more digits than a double holds
+// (99.66666666666666667, read as 99.66666666666667), so whatever then
+// writes the row from what it read (the next withdrawal, the drizzle, the
+// reconciliation of an add) finds it as it read it, to within 1e-12 of it.
+// The withdrawal and the drizzle run here as they do in production, against
+// an in-memory PostgreSQL; only the credits, the provisions, the price
+// check's query and the announcements are stood in for.
 import { PGlite } from '@electric-sql/pglite'
 
 jest.mock('shared/supabase/init', () => ({
@@ -35,14 +40,31 @@ jest.mock(
   'shared/notifications/create-liquidity-returned-notifications',
   () => ({ createLiquidityReturnedNotifications: jest.fn() })
 )
+jest.mock('shared/transact-with-retries', () => ({
+  runTransactionWithRetries: jest.fn(),
+}))
+// The price check's query is replaced; what the drizzle does with its answer
+// is the real code.
+jest.mock('shared/drizzle-price-snapshot', () => ({
+  ...jest.requireActual('shared/drizzle-price-snapshot'),
+  getDrizzlePriceSnapshot: jest.fn(),
+}))
 
 import { Contract } from 'common/contract'
 import { LiquidityProvision } from 'common/liquidity-provision'
+import { drizzleLiquidity } from 'scheduler/jobs/drizzle-liquidity'
+import { getDrizzlePriceSnapshot } from 'shared/drizzle-price-snapshot'
+import { reconcileOwnPending } from 'shared/helpers/liquidity-shares'
 import { removeContractLiquidityInTx } from 'shared/remove-contract-liquidity'
-import { pgp, SupabaseTransaction } from 'shared/supabase/init'
+import {
+  createSupabaseDirectClient,
+  pgp,
+  SupabaseTransaction,
+} from 'shared/supabase/init'
 import { insertLiquidity } from 'shared/supabase/liquidity'
+import { runTransactionWithRetries } from 'shared/transact-with-retries'
 import { runTxnOutsideBetQueue } from 'shared/txn/run-txn'
-import { getContract, getUser } from 'shared/utils'
+import { getContract, getUser, log } from 'shared/utils'
 
 type Row = { [column: string]: unknown }
 let db: PGlite
@@ -60,6 +82,10 @@ const tx = {
   oneOrNone: async (sql: string, params?: unknown) =>
     (await rows(sql, params))[0] ?? null,
   manyOrNone: rows,
+  none: async (sql: string, params?: unknown) => {
+    await rows(sql, params)
+    return null
+  },
   map: async (sql: string, params: unknown, map: (row: Row) => unknown) =>
     (await rows(sql, params)).map((row) => map(row)),
 } as unknown as SupabaseTransaction
@@ -87,7 +113,6 @@ const insertMarket = async (
       values ($1, $2, $3)`,
       [contract.id, l.id, JSON.stringify(l)]
     )
-  jest.mocked(getContract).mockResolvedValue(contract as unknown as Contract)
 }
 
 // Pending balances as they are stored, to the digit.
@@ -164,12 +189,16 @@ beforeEach(async () => {
     create table contracts (
       id text primary key,
       data jsonb not null,
+      mechanism text not null default 'cpmm-1',
+      resolution text,
+      resolution_time timestamptz,
       importance_score numeric
     );
     create table answers (
       id text primary key,
       contract_id text not null,
-      subsidy_pool numeric
+      subsidy_pool numeric,
+      resolution text
     );
     create table contract_liquidity (
       contract_id text not null,
@@ -196,6 +225,20 @@ beforeEach(async () => {
   jest
     .mocked(getUser)
     .mockResolvedValue({ id: 'alice' } as Awaited<ReturnType<typeof getUser>>)
+  // The market as stored, read back as the API reads it: its numbers as
+  // doubles.
+  jest
+    .mocked(getContract)
+    .mockImplementation(
+      async (_tx, id) =>
+        (await rows(`select data from contracts where id = $1`, [id]))[0]
+          ?.data as Contract
+    )
+  jest.mocked(createSupabaseDirectClient).mockReturnValue(tx as never)
+  jest
+    .mocked(runTransactionWithRetries)
+    .mockImplementation((async (fn: (t: unknown) => unknown) =>
+      fn(tx)) as never)
   jest
     .mocked(runTxnOutsideBetQueue)
     .mockImplementation(async (_tx, payment) => {
@@ -233,6 +276,85 @@ describe('a market that keeps no LP shares', () => {
     await insertMarket(binary(0.3), [par('a', 'alice', 1000)])
     await withdraw(0.3)
     expect(await marketPending()).toBe('0')
+  })
+
+  it('takes 6e306 off 1e307 pending, near the top of what a double holds (the GPT reviewer)', async () => {
+    await insertMarket(binary(1e307), [par('a', 'alice', 1e307)])
+    await withdraw(6e306)
+    expect(credits).toEqual({ alice: 6e306 })
+    expect(Number(await marketPending())).toBe(4e306)
+  })
+})
+
+describe('a row an exact decrement left with more digits than a double holds', () => {
+  // Alice's 100 and Bob's 200, their own pending: Ṁ1 out takes a third off
+  // Alice's row, which keeps 99.66666666666666667.
+  const market = async () => {
+    await insertMarket(binary(300), [
+      { ...par('h', 'bob', 1000), shares: 100 },
+      own('a', 'alice', 100),
+      own('b', 'bob', 200),
+    ])
+    await withdraw(1)
+    const stored = await rowPending('a')
+    expect(stored).not.toBe(String(Number(stored)))
+  }
+  // The market's pending liquidity is what its rows own, to within 1e-12.
+  const consistent = async () => {
+    const [{ gap }] = await rows(
+      `select abs((select (data->>'subsidyPool')::numeric from contracts)
+        - (select sum((data->>'pending')::numeric) from contract_liquidity
+           where data ? 'pending'))::float8 as gap`
+    )
+    expect(gap).toBeLessThanOrEqual(1e-12)
+  }
+
+  it('is withdrawn from again, and the rows stay what their bucket holds (the GPT reviewer)', async () => {
+    await market()
+    await withdraw(1)
+    expect(credits.alice).toBeCloseTo(2 / 3, 12)
+    expect(credits.bob).toBeCloseTo(4 / 3, 12)
+    expect(Number(await marketPending())).toBeCloseTo(298, 12)
+    await consistent()
+  })
+
+  it('is deployed from by the drizzle', async () => {
+    await market()
+    await db.query(
+      `update contracts set data = data || '{"uniqueBettorCount": 10}'`
+    )
+    const random = jest.spyOn(Math, 'random').mockReturnValue(0.5)
+    const at = {
+      probNow: 0.5,
+      timeWeightedProb: 0.5,
+      unbroken: true,
+      referenceProbs: [0.5],
+    }
+    jest.mocked(getDrizzlePriceSnapshot).mockResolvedValue({
+      market: at,
+      answers: {},
+      answerAddedInWindow: false,
+    })
+    await drizzleLiquidity()
+    random.mockRestore()
+    expect(log.error).not.toHaveBeenCalled()
+    const [{ deploys }] = await rows(
+      `select jsonb_array_length(data->'deploys') as deploys
+      from contract_liquidity where liquidity_id = 'a'`
+    )
+    expect(deploys).toBe(1)
+    await consistent()
+  })
+
+  it('is brought down to its bucket by the reconciliation of an add', async () => {
+    await market()
+    // An old scheduler drizzled half the bucket as if it were joint.
+    await db.query(
+      `update contracts set data = data || '{"subsidyPool": 149.5}'`
+    )
+    const changes = await reconcileOwnPending(tx, 'm')
+    expect(changes.map((c) => c.id).sort()).toEqual(['a', 'b'])
+    await consistent()
   })
 })
 

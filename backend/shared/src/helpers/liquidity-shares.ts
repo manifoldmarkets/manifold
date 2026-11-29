@@ -195,7 +195,9 @@ export const marketKeepsLpUnits = async (
 // joint, and the rows still say what was there. Call it under the market's
 // lock, before an add is counted in, so the new deposit is its provider's
 // own whole: an earlier claim then takes none of it. Each row is lowered
-// from the value it was read as; returns the rows it lowered.
+// from the value it was read as, a double, to within 1e-12 of what is
+// stored (which a withdrawal's exact decrement can leave with more digits
+// than a double holds); returns the rows it lowered.
 export const reconcileOwnPending = async (
   tx: SupabaseTransaction,
   contractId: string
@@ -230,7 +232,8 @@ export const reconcileOwnPending = async (
       `update contract_liquidity
       set data = jsonb_set(data, '{pending}', to_jsonb($3::numeric))
       where contract_id = $1 and liquidity_id = $2
-        and (data->>'pending')::numeric = $4::numeric
+        and abs((data->>'pending')::numeric - $4::numeric)
+          <= 1e-12 * greatest(1, abs($4::numeric))
       returning liquidity_id`,
       [contractId, change.id, change.after, change.before]
     )
