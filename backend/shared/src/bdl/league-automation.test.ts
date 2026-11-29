@@ -42,6 +42,7 @@ beforeAll(async () => {
     values ('nba',125,850,array['nba'],'2027-01-01','previous');
     insert into sports_creation_settings(scope,ante_cap,updated_by) values('global',0,'previous');`)
   await db.exec(ddl('migrations/2026112903_sports_league_automation.sql'))
+  await db.exec(ddl('migrations/2026112906_esports_tournament_allowlists.sql'))
 })
 beforeEach(() => {
   process.env.NEXT_PUBLIC_SPORTS_BDL_ENABLED = 'true'
@@ -164,4 +165,19 @@ it('uses the league switch for every NBA phase while ignoring a stale phase swit
   const on = await getCreationSwitches(pg)
   expect(phases.every((p) => on[calendarPhaseKey(p)] === true)).toBe(true)
   expect(on[calendarPhaseKey(odds)]).toBe(true)
+})
+
+it('retains an explicit empty tournament list and rejects stale changes to it', async () => {
+  const [dota] = await readLeagueAutomation(pg, ['dota'])
+  expect(dota.esportsTournaments).toContain('The International')
+  const none = { ...dota, esportsTournaments: [] }
+  await saveLeagueAutomation(pg, [{ expected: dota, next: none }], 'editor')
+  expect(await readLeagueAutomation(pg, ['dota'])).toEqual([none])
+  await expect(
+    saveLeagueAutomation(
+      pg,
+      [{ expected: dota, next: { ...dota, cap: 0 } }],
+      'stale'
+    )
+  ).rejects.toMatchObject({ code: 409 })
 })

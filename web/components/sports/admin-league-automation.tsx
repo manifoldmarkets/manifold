@@ -5,6 +5,7 @@ import {
   LeagueAutomationRow,
   LeagueAutomationChange,
 } from 'common/bdl/league-automation'
+import { isEqual } from 'lodash'
 import { MAX_SPORTS_CREATION_AMOUNT } from 'common/bdl/major-leagues'
 import { Button } from 'web/components/buttons/button'
 import { Input } from 'web/components/widgets/input'
@@ -83,17 +84,29 @@ function LeagueEditor(props: {
         const fields = new FormData(e.currentTarget)
         const amount = (key: string) =>
           fields.has(key) ? Number(fields.get(key)) : null
+        const tournaments = fields.get('tournaments')
+        const esports =
+          typeof tournaments === 'string'
+            ? {
+                esportsTournaments: tournaments
+                  .split('\n')
+                  .map((s) => s.trim())
+                  .filter(Boolean),
+              }
+            : {}
         const changes = [
           {
             expected: league,
-            next: { ...league, baseAnte: amount('ante'), cap: amount('daily') },
+            next: {
+              ...league,
+              ...esports,
+              baseAnte: amount('ante'),
+              cap: amount('daily'),
+            },
           },
           { expected: budget, next: { ...budget, cap: amount('wave') } },
           { expected: global, next: { ...global, cap: amount('global') } },
-        ].filter(
-          ({ expected, next }) =>
-            expected.baseAnte !== next.baseAnte || expected.cap !== next.cap
-        )
+        ].filter(({ expected, next }) => !isEqual(expected, next))
         if (changes.length) save(changes)
         else close()
       }}
@@ -126,6 +139,27 @@ function LeagueEditor(props: {
           cap={budget.cap}
         />
         <CapInput label="Global open cap" name="global" cap={global.cap} />
+        {league.esportsTournaments && (
+          <div className="grid gap-1 sm:col-span-2">
+            <label
+              htmlFor="league-tournaments"
+              className="text-ink-700 font-medium"
+            >
+              Eligible tournament families
+            </label>
+            <textarea
+              id="league-tournaments"
+              name="tournaments"
+              rows={5}
+              maxLength={2592}
+              className="border-ink-300 bg-canvas-0 rounded border p-2"
+              defaultValue={league.esportsTournaments.join('\n')}
+            />
+            <span className="text-ink-600 text-xs">
+              One family per line. An empty list stops new match funding.
+            </span>
+          </div>
+        )}
       </fieldset>
       <p className="text-ink-600 text-xs">
         The wave cap covers every league in wave {wave}. The global cap covers
