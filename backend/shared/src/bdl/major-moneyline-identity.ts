@@ -1,16 +1,17 @@
-import { isMajorLeague } from 'common/bdl/major-leagues'
+import { moneylineLeagueForOdds } from 'common/bdl/major-leagues'
 import { MULTI_CPMM_MECHANISMS_SQL } from 'common/contract'
-import { SPORTS_CALENDAR, SportId } from 'common/sports-calendar'
+import { SPORTS_CALENDAR } from 'common/sports-calendar'
 import { SPORTS_GAME_EVENT_PATTERNS } from 'common/sports-discovery'
 
-const majorFeeds = SPORTS_CALENDAR.flatMap(({ sport, oddsKey }) =>
-  oddsKey && isMajorLeague(sport) ? [{ sport, oddsKey }] : []
-)
+const majorFeeds = SPORTS_CALENDAR.flatMap(({ sport, oddsKey }) => {
+  const league = moneylineLeagueForOdds(sport, oddsKey)
+  return league && oddsKey ? [{ league, oddsKey }] : []
+})
 
-export function majorOddsKeys(sport: SportId) {
+export function majorOddsKeys(league?: string | null) {
   return [
     ...new Set(
-      majorFeeds.filter((f) => f.sport === sport).map((f) => f.oddsKey)
+      majorFeeds.filter((f) => f.league === league).map((f) => f.oddsKey)
     ),
   ]
 }
@@ -30,7 +31,9 @@ export function majorOddsMoneylineSql(label: string, keys: string) {
   const role = "c.data->>'sportsMarketType'"
   const league = "c.data->>'sportsLeague'"
   const event = "c.data->>'sportsEventId'"
-  return `((${league} = ${label} and ${role} = 'moneyline') or (
+  // Soccer shares one display label across competitions. Use the source key
+  // for the league cutoff, even on markets that explicitly say "moneyline".
+  return `((${label} <> 'Soccer' and ${league} = ${label} and ${role} = 'moneyline') or (
     (${league} is null or ${league} = ${label})
     and (${role} = 'moneyline' or (${role} is null and c.mechanism in ${MULTI_CPMM_MECHANISMS_SQL}))
     and ${event} collate "C" ~ '${SPORTS_GAME_EVENT_PATTERNS.odds}'
