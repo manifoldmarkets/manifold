@@ -1,3 +1,4 @@
+import type { AutomationLeague } from './league-automation'
 import type { BdlLeagueKey } from './leagues'
 import type { SportsOpeningLine } from '../sports-kickoff-interface'
 
@@ -12,6 +13,47 @@ export type MajorLeague = (typeof MAJOR_LEAGUES)[number]
 export const isMajorLeague = (key: string): key is MajorLeague =>
   MAJOR_LEAGUES.some((league) => league === key)
 
+export const REGULATION_SOCCER_LEAGUES = [
+  'epl',
+  'laliga',
+  'seriea',
+  'bundesliga',
+  'ligue1',
+] as const
+export type RegulationSoccerLeague = (typeof REGULATION_SOCCER_LEAGUES)[number]
+const soccerOddsKeys: Record<RegulationSoccerLeague, string> = {
+  epl: 'soccer_epl',
+  laliga: 'soccer_spain_la_liga',
+  seriea: 'soccer_italy_serie_a',
+  bundesliga: 'soccer_germany_bundesliga',
+  ligue1: 'soccer_france_ligue_one',
+}
+export const COLLEGE_MONEYLINE_LEAGUES = ['ncaab', 'ncaaw', 'ncaaf'] as const
+export type CollegeMoneylineLeague = (typeof COLLEGE_MONEYLINE_LEAGUES)[number]
+export const isCollegeMoneyline = (
+  key: string
+): key is CollegeMoneylineLeague =>
+  COLLEGE_MONEYLINE_LEAGUES.some((league) => league === key)
+export const MONEYLINE_LEAGUES = [
+  ...MAJOR_LEAGUES,
+  ...REGULATION_SOCCER_LEAGUES,
+  ...COLLEGE_MONEYLINE_LEAGUES,
+] as const
+export type MoneylineLeague = (typeof MONEYLINE_LEAGUES)[number]
+export const isMoneylineLeague = (key: string): key is MoneylineLeague =>
+  MONEYLINE_LEAGUES.some((league) => league === key)
+
+export function moneylineLeagueForOdds(sport: string, oddsKey?: string) {
+  if (!oddsKey) return undefined
+  if (isMajorLeague(sport)) return sport
+  if (sport === 'cbb' && oddsKey === 'basketball_ncaab') return 'ncaab'
+  if (sport === 'wcbb' && oddsKey === 'basketball_wncaab') return 'ncaaw'
+  if (sport === 'cfb' && oddsKey === 'americanfootball_ncaaf') return 'ncaaf'
+  return sport === 'soccer'
+    ? REGULATION_SOCCER_LEAGUES.find((key) => soccerOddsKeys[key] === oddsKey)
+    : undefined
+}
+
 export const MAJOR_WAVES: Record<MajorLeague, number> = {
   nba: 1,
   nhl: 2,
@@ -20,8 +62,8 @@ export const MAJOR_WAVES: Record<MajorLeague, number> = {
   nfl: 3,
 }
 
-export interface MajorSettings {
-  league: MajorLeague
+export interface MajorSettings<L extends AutomationLeague = MajorLeague> {
+  league: L
   baseAnte: number
   startsOn: string
   groupSlugs: string[]

@@ -2,7 +2,8 @@ import { mapValues } from 'lodash'
 
 import { isSportsBdlEnabled } from './bdl/rollout'
 import { BDL_ESPORTS_CLOSE_HOURS } from './bdl/constants'
-import { isMajorLeague, MajorLeague } from './bdl/major-leagues'
+import { isMajorLeague } from './bdl/major-leagues'
+import type { AutomationLeague } from './bdl/league-automation'
 import { additionalFeedCalendar } from './sports-feeds'
 import type { SportKey } from './sports-schedule'
 import { ENV } from './envs/constants'
@@ -86,7 +87,7 @@ export interface SportsCalendarEntry {
    * markets from: 'bdl-f1' is BALLDONTLIE's F1 API (shared/f1-markets.ts).
    */
   provider?: 'bdl-f1' | 'bdl'
-  bdlLeagueKey?: MajorLeague
+  bdlLeagueKey?: AutomationLeague
   /**
    * F1: how many rounds the season was announced with. The season title
    * markets need it to pay out: the provider must list at least this many

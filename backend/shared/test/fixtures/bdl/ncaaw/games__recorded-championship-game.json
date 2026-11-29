@@ -1,0 +1,27 @@
+{
+  "data": [
+    {
+      "id": 6031,
+      "season": 2025,
+      "date": "2026-03-19T01:00:00.000Z",
+      "status": "post",
+      "status_state": "final",
+      "period": 4,
+      "period_detail": "Final",
+      "home_score": 85,
+      "away_score": 75,
+      "home_team": {
+        "id": 162,
+        "full_name": "Missouri State Bears",
+        "conference_id": 13,
+        "abbreviation": "MOST"
+      },
+      "visitor_team": {
+        "id": 319,
+        "full_name": "Stephen F. Austin Ladyjacks",
+        "conference_id": 27,
+        "abbreviation": "SFA"
+      }
+    }
+  ]
+}

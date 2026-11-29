@@ -1,6 +1,5 @@
 import { BDL_LEAGUE_KEYS, isBdlLeagueKey } from 'common/bdl/leagues'
 import {
-  MajorLeague,
   MajorSettingRow,
   StoredMajorSettingRow,
   MajorSettings,
@@ -9,6 +8,7 @@ import {
   AUTOMATION_SHARED_SCOPES,
   AUTOMATION_WAVES,
   isAutomationLeague,
+  type AutomationLeague,
 } from 'common/bdl/league-automation'
 import { APIError } from 'common/api/utils'
 import { isSportsBdlEnabled } from 'common/bdl/rollout'
@@ -96,10 +96,10 @@ export async function saveCreationSetting(
   })
 }
 
-export async function getMajorSettings(
+export async function getMajorSettings<L extends AutomationLeague>(
   pg: Pick<SupabaseDirectClient, 'manyOrNone'>,
-  league: MajorLeague
-): Promise<MajorSettings | null> {
+  league: L
+): Promise<MajorSettings<L> | null> {
   const wave = AUTOMATION_WAVES[league]
   const settings = await creationSettings(pg, [
     league,
