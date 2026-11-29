@@ -15,7 +15,7 @@ import {
 } from '../sports-markets'
 import { log } from '../utils'
 import { findLockedSportsMarket } from '../sports-market-dedupe'
-import { getCompetitionSwitches } from '../supabase/sports-competition-switches'
+import { getCreationSwitches } from '../supabase/sports-competition-switches'
 import type { SupabaseDirectClient } from '../supabase/init'
 import {
   inspectBdlCreationBudget,
@@ -55,7 +55,7 @@ jest.mock('../utils', () => ({
   log: { error: jest.fn(), warn: jest.fn() },
 }))
 jest.mock('../supabase/sports-competition-switches', () => ({
-  getCompetitionSwitches: jest.fn(),
+  getCreationSwitches: jest.fn(),
 }))
 jest.mock('./creation-budget', () => ({
   inspectBdlCreationBudget: jest.fn(),
@@ -132,7 +132,7 @@ const healthy = { reason: null, lowBalance: false } as Awaited<
 >
 const existing = jest.mocked(findLockedSportsMarket),
   readSettings = jest.mocked(getMajorSettings),
-  switches = jest.mocked(getCompetitionSwitches),
+  switches = jest.mocked(getCreationSwitches),
   schedule = jest.mocked(fetchMajorGames),
   odds = jest.mocked(fetchMajorOdds),
   save = jest.mocked(createSportsContract),
@@ -332,6 +332,17 @@ it('never overrides an enabled overlapping Odds phase, even when forced', async 
     (await run({ force: true, competitionId: p.competitionId })).created
   ).toBe(0)
   expect(schedule).not.toHaveBeenCalled()
+})
+it('funds the admitted BDL game when the league is switched on over an existing Odds calendar phase', async () => {
+  const phase = firstPhase('nba')
+  const odds = SPORTS_CALENDAR.find(
+    (p) => p.oddsKey && p.competitionId === phase.competitionId
+  )!
+  switches.mockResolvedValue({
+    ...enabled('nba'),
+    [calendarPhaseKey(odds)]: true,
+  })
+  expect((await run()).created).toBe(1)
 })
 it('only allows a targeted force and never bypasses cutover or budget', async () => {
   await expect(run({ force: true })).rejects.toThrow()

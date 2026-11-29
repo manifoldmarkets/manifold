@@ -247,6 +247,10 @@ import { adminGetManaSales } from './admin-get-mana-sales'
 import { adminGetTopWhaleUsers } from './admin-get-top-whale-users'
 import { adminGetNewUsers } from './admin-get-new-users'
 import {
+  adminSportsLeagueAutomation,
+  adminSetSportsLeagueAutomation,
+} from './admin-sports-league-automation'
+import {
   adminSportsCreationSettings,
   adminSetSportsCreationBudget,
   adminCreateBdlMarkets,
@@ -675,6 +679,8 @@ export const handlers: { [k in APIPath]: APIHandler<k> } = {
   'link-market': linkMarket,
   'unlink-market': unlinkMarket,
   'get-market-links': getMarketLinksHandler,
+  'admin-sports-league-automation': adminSportsLeagueAutomation,
+  'admin-set-sports-league-automation': adminSetSportsLeagueAutomation,
   'admin-sports-creation-settings': adminSportsCreationSettings,
   'admin-sports-set-creation-budget': adminSetSportsCreationBudget,
   'admin-sports-create-bdl-markets': adminCreateBdlMarkets,

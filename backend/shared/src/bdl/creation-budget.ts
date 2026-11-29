@@ -123,8 +123,7 @@ select daily::double precision as "dailyAnte", wave::double precision as "waveAn
        open::double precision as "openAnte", balance::double precision as balance,
        (balance-$9::numeric)::double precision as "remainingBalance",
        balance-$9::numeric < $13::numeric as "lowBalance",
-       case when $10::numeric is null or $11::numeric is null or $12::numeric is null then 'budget-unconfigured'
-            when balance < $9::numeric then 'low-balance'
+       case when balance < $9::numeric then 'low-balance'
             when daily+$9::numeric > $10::numeric then 'league-daily-cap'
             when wave+$9::numeric > $11::numeric then 'wave-monthly-cap'
             when open+$9::numeric > $12::numeric then 'global-open-cap'

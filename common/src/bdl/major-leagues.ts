@@ -1,3 +1,4 @@
+import type { BdlLeagueKey } from './leagues'
 import type { SportsOpeningLine } from '../sports-kickoff-interface'
 
 /** PostgreSQL integer columns hold whole-mana funding settings. */
@@ -22,25 +23,23 @@ export interface MajorSettings {
   baseAnte: number
   startsOn: string
   groupSlugs: string[]
-  waveLeagueKeys: MajorLeague[]
+  waveLeagueKeys: BdlLeagueKey[]
   limits: {
-    perLeagueDailyAnte: number
-    perWaveAnte: number
-    globalOpenAnte: number
+    perLeagueDailyAnte: number | null
+    perWaveAnte: number | null
+    globalOpenAnte: number | null
   }
 }
 
 export type MajorSettingRow = {
   scope: string
-  cap: number
+  cap: number | null
   baseAnte: number | null
   startsOn: string | null
   groupSlugs: string[] | null
 }
 
-export type StoredMajorSettingRow = Omit<MajorSettingRow, 'cap'> & {
-  cap: number | null
-}
+export type StoredMajorSettingRow = MajorSettingRow
 
 export type MajorCreationConfirmation = {
   awayId: number
