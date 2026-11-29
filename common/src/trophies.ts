@@ -1152,13 +1152,15 @@ export function formatMembershipResult(result: TrophyMembershipResult) {
     grantedDays > 0 &&
     grantedDays < days
   if (!cut) return `${label}: ${text}`
-  // Rounded down, so a cut grant never reads as the full prize.
+  // Rounded down, so a cut grant never reads as the full prize. Since 29 Nov
+  // trophy days skip the holding cap, so a short grant is an older capped one
+  // or the rest of one that ended early; the reason isn't shown.
   const granted = Math.floor(grantedDays * 10) / 10
   const amount =
     granted < 0.1
       ? 'under 0.1 days'
       : `${granted} ${granted === 1 ? 'day' : 'days'}`
-  return `${label}: ${text} (${amount}, ${MEMBERSHIP_CAP_DAYS}-day limit)`
+  return `${label}: ${text} (${amount})`
 }
 
 export function getTrophyDefinition(

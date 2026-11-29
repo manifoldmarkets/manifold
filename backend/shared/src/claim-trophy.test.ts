@@ -2510,16 +2510,6 @@ describe('trophy prizes', () => {
           banFrom('posting'),
           () => rows(`delete from user_bans`),
         ],
-        [
-          'was flagged',
-          (uid: string) => setEligibility(uid, 'requires_verification'),
-          (uid: string) => setEligibility(uid, 'verified'),
-        ],
-        [
-          'was bonus-blocked',
-          (uid: string) => setEligibility(uid, 'ineligible'),
-          (uid: string) => setEligibility(uid, 'verified'),
-        ],
       ])(
         'are skipped, not granted, when it %s before they were granted',
         async (_, change, undo) => {
@@ -2547,6 +2537,37 @@ describe('trophy prizes', () => {
             (await prizeRows('old', 'total-trades')).regular
           ).toMatchObject(skippedRow)
           expect(await grantRows('old')).toEqual([])
+        }
+      )
+
+      // Tod, 29 Nov: a flag or a bonus block holds the days, rather than
+      // losing them for good.
+      it.each([
+        ['was flagged', 'requires_verification'],
+        ['was bonus-blocked', 'ineligible'],
+      ] as const)(
+        'wait, not skipped, when it %s before they were granted, and are granted once it clears',
+        async (_, eligibility) => {
+          await addOldUser('old')
+          const grant = failGrantOnce()
+          expect((await regular('old')).prize.membership).toEqual([pending])
+          await setEligibility('old', eligibility)
+          await ageRewards('old')
+          await settleTrophyPrizes()
+          expect(grant).toHaveBeenCalledTimes(2)
+          expect(
+            (await prizeRows('old', 'total-trades')).regular
+          ).toMatchObject({ status: 'pending' })
+          expect(await grantRows('old')).toEqual([])
+
+          await setEligibility('old', 'verified')
+          await ageRewards('old')
+          await settleTrophyPrizes()
+          expect(grant).toHaveBeenCalledTimes(3)
+          expect(
+            (await prizeRows('old', 'total-trades')).regular
+          ).toMatchObject({ status: 'granted', outcome: 'started' })
+          expect(await grantRows('old')).toHaveLength(1)
         }
       )
 

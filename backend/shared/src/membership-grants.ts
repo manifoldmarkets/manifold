@@ -266,6 +266,9 @@ type MembershipGrantInput = {
   // turn behind the rest (trophy prizes, Tod 29 Nov). Banked grants start
   // highest tier first, then oldest, and wait behind a higher paid tier.
   uncapped?: boolean
+  // No expiry notice as the grant starts: the daily check sends one, seeing
+  // grants made after this one (trophy prizes settle one grant at a time).
+  quietStart?: boolean
 }
 
 // A caller's own condition on a new grant. It is asked inside the grant's
@@ -347,7 +350,11 @@ function commitMembershipDays(
       values ($1,$2,$3,$4,$5,'banked',$6) on conflict (user_id,source,source_id) do nothing returning id`,
         [userId, tier, durationMs, source, sourceId, note]
       )
-      const change = inserted ? await advanceGrants(tx, userId, now) : null
+      const change = inserted
+        ? await advanceGrants(tx, userId, now, {
+            deferExpiryNotices: !!input.quietStart,
+          })
+        : null
       const grant = await lookup()
       if (!grant) throw new Error('Membership grant receipt missing')
       const outcome: MembershipGrantResult['outcome'] = !inserted

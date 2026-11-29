@@ -460,7 +460,7 @@ export async function settleTrophyMembershipPrizes(
   }
 
   for (const [userId, rows] of Object.entries(groupBy(pending, 'user_id'))) {
-    // The holding cap can cut later grants short, so the best tier goes first.
+    // The best tier goes first, then the longest.
     const ordered = sortBy(
       rows,
       (r) => -(SUPPORTER_TIERS[r.membership_tier]?.order ?? 0),
@@ -469,6 +469,13 @@ export async function settleTrophyMembershipPrizes(
     for (const row of ordered) {
       try {
         const outcome = await settleRow(pg, row)
+        if (outcome === 'held') {
+          // Flagged or bonus-blocked since the prize was paid: the days wait
+          // for the standing to clear, as an unpaid prize does (Tod, 29 Nov).
+          // The rest wait with them, to keep their order.
+          await postponePending(pg, userId)
+          break
+        }
         settled.push({
           userId,
           trophyId: row.trophy_id,
@@ -519,8 +526,12 @@ async function postponePending(
 async function settleRow(
   pg: SupabaseDirectClientTimeout,
   row: PendingRow
-): Promise<SettledTrophyMembership['outcome']> {
+): Promise<SettledTrophyMembership['outcome'] | 'held'> {
   const { user_id, trophy_id, milestone_id, membership_tier } = row
+  // Set by the precondition, which runs inside the grant's transaction.
+  const check: {
+    verdict: Awaited<ReturnType<typeof canStillGrantMembership>>
+  } = { verdict: 'grant' }
   const days = row.membership_days
   if (!TIER_ORDER.includes(membership_tier) || !(days > 0))
     throw new Error('Invalid pending trophy membership prize')
@@ -540,12 +551,19 @@ async function settleRow(
     sourceId,
     note: `Trophy prize ${trophy_id}/${milestone_id}.`,
     uncapped: true,
+    // The daily expiry check warns once the queue is in: a notice sent as
+    // this grant starts can't see the parts settled after it.
+    quietStart: true,
     // Asked for this part alone, in the grant's transaction and after its
     // wait for the user's queue slot. The answer and the grant share one
     // snapshot, so a ban or a flag that is in before that transaction starts
     // stops the grant.
-    precondition: (tx) => canStillGrantMembership(tx, user_id, !!rankTier),
+    precondition: async (tx) => {
+      check.verdict = await canStillGrantMembership(tx, user_id, !!rankTier)
+      return check.verdict === 'grant'
+    },
   })
+  if (result.outcome === 'ineligible' && check.verdict === 'hold') return 'held'
   if (result.outcome === 'ineligible') {
     // Final: the part is not granted later if the account recovers. As with
     // the cap above, a grant that has appeared since is left to its maker.
@@ -591,14 +609,15 @@ async function settleRow(
  * later, and by then the account may be a bot, deleted, banned, flagged or
  * bonus-blocked, or (for a rank title) kept out of the ranks. The rules are
  * those of the payout itself: claim-trophy's for a milestone, the rank job's
- * for a rank title.
+ * for a rank title. 'refuse' is final; 'hold' (a flag or a bonus block) waits
+ * for the standing to clear.
  */
 async function canStillGrantMembership(
   pg: SupabaseDirectClient,
   userId: string,
   isRankPrize: boolean
-) {
-  if (isLegacyBannedTrader(userId)) return false
+): Promise<'grant' | 'hold' | 'refuse'> {
+  if (isLegacyBannedTrader(userId)) return 'refuse'
   const user = await pg.oneOrNone<{
     bonus_eligibility: string | null
     is_bot: boolean
@@ -614,8 +633,8 @@ async function canStillGrantMembership(
      from users where id = $1`,
     [userId]
   )
-  if (!user || user.is_bot || user.user_deleted) return false
-  if (isRankPrize && user.excluded) return false
+  if (!user || user.is_bot || user.user_deleted) return 'refuse'
+  if (isRankPrize && user.excluded) return 'refuse'
 
   const bans = await pg.manyOrNone<UserBan>(
     `select * from user_bans where user_id = $1 and ended_at is null
@@ -628,14 +647,14 @@ async function canStillGrantMembership(
     : getBanTypesForAction('claimTrophy').some((type) =>
         isUserBanned(bans, type)
       )
-  if (banned) return false
+  if (banned) return 'refuse'
 
   const { standing } = await getAccountPrizeStanding(
     pg,
     userId,
     user.bonus_eligibility
   )
-  return standing.membership
+  return standing.membership ? 'grant' : 'hold'
 }
 
 // A retry finds the grant an earlier attempt made ('duplicate'). Report what

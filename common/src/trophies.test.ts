@@ -1365,7 +1365,7 @@ describe('membership prize results', () => {
     ])
     expect(summary.map(formatMembershipResult)).toEqual([
       '7 days of Pro: started',
-      '5 days of Pro: saved for later (3.5 days, 30-day limit)',
+      '5 days of Pro: saved for later (3.5 days)',
       '3 days of Plus: saved for later',
       '7 days of Plus: 30-day limit reached',
     ])
@@ -1383,16 +1383,16 @@ describe('membership prize results', () => {
     })
   })
 
-  it('say when the holding cap cut a grant short, rounding down', () => {
+  it('say when a grant came out short, rounding down', () => {
     expect(
       formatMembershipResult({ ...part, grantedDays: 1.96, outcome: 'started' })
-    ).toBe('3 days of Plus: started (1.9 days, 30-day limit)')
+    ).toBe('3 days of Plus: started (1.9 days)')
     expect(
       formatMembershipResult({ ...part, grantedDays: 1, outcome: 'banked' })
-    ).toBe('3 days of Plus: saved for later (1 day, 30-day limit)')
+    ).toBe('3 days of Plus: saved for later (1 day)')
     expect(
       formatMembershipResult({ ...part, grantedDays: 0.01, outcome: 'started' })
-    ).toBe('3 days of Plus: started (under 0.1 days, 30-day limit)')
+    ).toBe('3 days of Plus: started (under 0.1 days)')
     expect(
       formatMembershipResult({ ...part, grantedDays: NaN, outcome: 'started' })
     ).toBe('3 days of Plus: started')

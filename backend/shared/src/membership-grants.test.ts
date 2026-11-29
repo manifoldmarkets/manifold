@@ -2371,6 +2371,23 @@ it('banks the whole duration past the holding cap when uncapped', async () => {
   expect(queued.grant.note ?? '').not.toContain('Holding cap')
 })
 
+// Trophy prizes settle one grant at a time, so a notice as the first starts
+// can't see the rest; the daily check warns instead.
+it.each([false, true])(
+  'sends an expiry notice as a short grant starts unless it starts quietly (%p)',
+  async (quietStart) => {
+    jest.spyOn(Date, 'now').mockReturnValue(Date.UTC(2026, 10, 27, 2))
+    await grantMembershipDays(pg, {
+      ...input,
+      durationMs: 2 * DAY_MS,
+      quietStart,
+    })
+    expect(
+      await rows('select notice_key from membership_notice_deliveries')
+    ).toHaveLength(quietStart ? 0 : 1)
+  }
+)
+
 it('sends no free-days expiry notice when free days of the same tier start next', async () => {
   const endsTime = Date.UTC(2026, 10, 29, 2)
   const clock = jest.spyOn(Date, 'now').mockReturnValue(endsTime - 10 * DAY_MS)
