@@ -102,6 +102,7 @@ import { cancelLimitOrders, insertBet } from 'shared/supabase/bets'
 import { updateContract } from 'shared/supabase/contracts'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
 import { broadcastUserUpdates, incrementBalance } from 'shared/supabase/users'
+import { getAnswerCostFromLiquidity } from 'common/tier'
 import { getContractSupabase, getUser } from 'shared/utils'
 import {
   getNewAnswerLiquidityIssue,
@@ -191,6 +192,7 @@ type LockedContract = {
   mechanism: string
   resolved?: boolean
   closeTime?: number | null
+  totalLiquidity?: number | null
 }
 const trans = {
   one: jest.fn(
@@ -641,6 +643,31 @@ describe('createAnswerCPMM', () => {
     expect(lockRows).toBeLessThan(callOrder(getUnfilledBets)[0])
     expect(lockRows).toBeLessThan(trans.map.mock.invocationCallOrder[0])
     expect(callOrder(getUser)[0]).toBeLessThan(callOrder(incrementBalance)[0])
+  })
+
+  it("charges the answer's cost from the market and its answers as they are under the locks (the GPT reviewer)", async () => {
+    // The market was read with more liquidity than it has once locked: a
+    // withdrawal committed in between.
+    const n = initialAnswers().length
+    expect(getAnswerCostFromLiquidity(10, n)).not.toBe(
+      getAnswerCostFromLiquidity(1000, n)
+    )
+    trans.one.mockResolvedValueOnce({
+      mechanism: 'cpmm-multi-2',
+      totalLiquidity: 10,
+    })
+    await createAnswer()
+    const [, , deltas] = mocked(incrementBalance).mock.calls[0] as unknown as [
+      unknown,
+      string,
+      { balance: number }
+    ]
+    expect(-deltas.balance).toBe(getAnswerCostFromLiquidity(10, n))
+    // Worked out from the answers read under the locks, before the balance
+    // is checked and debited.
+    expect(callOrder(getAnswersForContract)[0]).toBeLessThan(
+      callOrder(getUser)[0]
+    )
   })
 
   const expectNothingWritten = () => {
