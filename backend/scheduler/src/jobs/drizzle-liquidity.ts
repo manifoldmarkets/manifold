@@ -14,7 +14,7 @@ import {
 } from 'common/calculate-cpmm'
 import { Answer } from 'common/answer'
 import { formatMoneyWithDecimals } from 'common/util/format'
-import { shuffle } from 'lodash'
+import { shuffle, sumBy } from 'lodash'
 import {
   SupabaseDirectClient,
   createSupabaseDirectClient,
@@ -29,6 +29,14 @@ import { runTransactionWithRetries } from 'shared/transact-with-retries'
 import { getContract, log } from 'shared/utils'
 import { updateContract } from 'shared/supabase/contracts'
 import { broadcastUpdatedAnswers } from 'shared/websockets/helpers'
+import {
+  DrizzledPool,
+  DrizzlePriceSnapshot,
+  getAnswerDrizzleWaitReason,
+  getDrizzleLossWaitReason,
+  getDrizzlePriceSnapshot,
+  getDrizzleWaitReason,
+} from 'shared/drizzle-price-snapshot'
 
 // (GPnn labels cite machine-checked proofs: https://github.com/evand/manifold-math/tree/main/cpmm-multi-2/proofs)
 
@@ -41,6 +49,10 @@ export const drizzleLiquidity = async () => {
   const contractIds = shuffle(data.map((doc) => doc.id))
   log('found', contractIds.length, 'markets to drizzle')
 
+  // Markets and answers whose liquidity stays pending on this run because
+  // their prices haven't settled (common/src/liquidity-drizzle.ts).
+  let waiting = 0
+
   // One market that can't be drizzled (a pool the add rejects, a deleted
   // contract) is logged and skipped, so it stops neither the rest nor the
   // per-answer phase below.
@@ -48,7 +60,7 @@ export const drizzleLiquidity = async () => {
     contractIds,
     async (cid) => {
       try {
-        await drizzleMarket(cid)
+        if (await drizzleMarket(pg, cid)) waiting++
       } catch (e) {
         log.error(`drizzleMarket failed for ${cid}`, { e })
       }
@@ -71,17 +83,60 @@ export const drizzleLiquidity = async () => {
   // finished, so the two phases never contend. drizzleAnswer's row lock orders it with the API's
   // writes to the same answer (bets, per-answer adds, resolution). An answer's undrizzled
   // subsidy is paid out when it resolves.
-  await mapAsync(answers, (answer) => drizzleAnswer(pg, answer.id), 10)
+  //
+  // One price check per market serves all of its answers: each answer's
+  // transaction checks its own pool against it. A check that can't be made
+  // leaves the market's answers pending, loudly: nothing would drizzle if it
+  // kept failing.
+  const snapshots: {
+    [contractId: string]: Promise<DrizzlePriceSnapshot | undefined>
+  } = {}
+  const snapshotOf = (contractId: string) =>
+    (snapshots[contractId] ??= getDrizzlePriceSnapshot(pg, contractId).catch(
+      (e) => {
+        log.error(`drizzle price check failed for ${contractId}`, { e })
+        return undefined
+      }
+    ))
+  await mapAsync(
+    answers,
+    async (answer) => {
+      const snapshot = await snapshotOf(answer.contractId)
+      if (await drizzleAnswer(pg, answer.id, snapshot)) waiting++
+    },
+    10
+  )
+
+  if (waiting > 0)
+    log('left', waiting, 'markets and answers pending until prices settle')
 }
 
-const drizzleMarket = async (contractId: string) => {
+// Returns whether the market's pending liquidity was left where it is
+// because its prices haven't settled.
+const drizzleMarket = async (pg: SupabaseDirectClient, contractId: string) => {
+  // Liquidity goes in at the prices of the moment, so only while prices
+  // going back to where they have been would cost it little
+  // (common/src/liquidity-drizzle.ts). Where they have been is read here,
+  // before the transaction and outside it (getDrizzlePriceSnapshot says
+  // why); the transaction checks the pools it reads against that.
+  const snapshot = await getDrizzlePriceSnapshot(pg, contractId)
+  let waitReason: string | undefined
   await runTransactionWithRetries(async (pgTrans) => {
+    waitReason = undefined
     const fetched = await getContract(pgTrans, contractId)
     if (!fetched) throw new APIError(404, 'Contract not found.')
     const contract = fetched as CPMMContract | CPMMMultiContract
 
     const { subsidyPool, slug, uniqueBettorCount } = contract
     if ((subsidyPool ?? 0) < 1e-7) return
+
+    // Returns whether the liquidity waits, saying why.
+    const waits = (reason: string | undefined) => {
+      waitReason = reason
+      if (reason) log('left the subsidy of', slug, 'pending:', reason)
+      return reason !== undefined
+    }
+    if (waits(getDrizzleWaitReason(snapshot, contract))) return
 
     const r = Math.random()
     const v = (uniqueBettorCount ?? 0) < 50 ? 0.3 : 0.6
@@ -110,6 +165,8 @@ const drizzleMarket = async (contractId: string) => {
       const isV2 = contract.mechanism === 'cpmm-multi-2'
 
       let answerUpdates: (Partial<Answer> & { id: string })[]
+      // Each answer's pool as it is and as it would be with the subsidy in.
+      let drizzledPools: DrizzledPool[]
       // Shares of the subsidy that independent answers outside 1%-99% hold as
       // their own pending subsidy.
       let pendingByAnswer: [string, number][] = []
@@ -143,6 +200,13 @@ const drizzleMarket = async (contractId: string) => {
             p,
             prob: getCpmmProbability(pool, p),
           }))
+        drizzledPools = Object.entries(newByAnswer).map(
+          ([answerId, { pool, p }]) => ({
+            answerId,
+            before: poolsByAnswer[answerId],
+            after: { pool, p },
+          })
+        )
       } else {
         // cpmm-multi-1 (frozen v1): lossy fixed-p add, p pinned at 0.5.
         const poolsByAnswer = Object.fromEntries(
@@ -160,7 +224,18 @@ const drizzleMarket = async (contractId: string) => {
             poolNo: newPool.NO,
             prob: getCpmmProbability(newPool, 0.5),
           }))
+        drizzledPools = Object.entries(newPools).map(([answerId, newPool]) => ({
+          answerId,
+          before: { pool: poolsByAnswer[answerId], p: 0.5 },
+          after: { pool: newPool, p: 0.5 },
+        }))
       }
+
+      // The part that goes into pools now, against where their prices have
+      // been.
+      const added = amount - sumBy(pendingByAnswer, ([, pending]) => pending)
+      if (waits(getDrizzleLossWaitReason(snapshot, drizzledPools, added)))
+        return
 
       await updateAnswers(pgTrans, contractId, answerUpdates)
       // Atomic, as drizzleAnswer read-modify-writes subsidy_pool in its own tx.
@@ -192,6 +267,13 @@ const drizzleMarket = async (contractId: string) => {
         )
       }
 
+      const drizzledPool = {
+        before: { pool: { YES: pool.YES, NO: pool.NO }, p },
+        after: { pool: { YES: newPool.YES, NO: newPool.NO }, p: newP },
+      }
+      if (waits(getDrizzleLossWaitReason(snapshot, [drizzledPool], amount)))
+        return
+
       await updateContract(pgTrans, contract.id, {
         pool: newPool,
         p: newP,
@@ -208,9 +290,19 @@ const drizzleMarket = async (contractId: string) => {
       slug
     )
   })
+  return waitReason !== undefined
 }
 
-const drizzleAnswer = async (pg: SupabaseDirectClient, answerId: string) => {
+// Returns whether the answer's pending liquidity was left where it is
+// because its price hasn't settled. `snapshot` is its market's price check,
+// taken before this transaction; the row lock keeps the price from moving
+// between the check below and the write.
+const drizzleAnswer = async (
+  pg: SupabaseDirectClient,
+  answerId: string,
+  snapshot: DrizzlePriceSnapshot | undefined
+) => {
+  let waitReason: string | undefined
   await pg.tx(async (tx) => {
     // Row-locked read: this tx read-modify-writes subsidyPool (and pools) with concrete
     // values, racing the per-answer addLiquidity API path in another process.
@@ -222,6 +314,15 @@ const drizzleAnswer = async (pg: SupabaseDirectClient, answerId: string) => {
 
     const { subsidyPool, poolYes, poolNo } = answer
     if ((subsidyPool ?? 0) < 1e-7) return
+
+    // Returns whether the liquidity waits, saying why.
+    const waits = (reason: string | undefined) => {
+      waitReason = reason
+      if (reason)
+        log('left the subsidy of answer', answer.text, 'pending:', reason)
+      return reason !== undefined
+    }
+    if (waits(getAnswerDrizzleWaitReason(snapshot, answer))) return
 
     const r = Math.random()
     const amount = subsidyPool <= 1 ? subsidyPool : r * 0.4 * subsidyPool
@@ -253,6 +354,16 @@ const drizzleAnswer = async (pg: SupabaseDirectClient, answerId: string) => {
       )
     }
 
+    // Only while the price going back to where it has been would cost the
+    // liquidity little.
+    const drizzledPool = {
+      answerId,
+      before: { pool, p: isV2 ? answer.p : 0.5 },
+      after: { pool: newPool, p: newP },
+    }
+    if (waits(getDrizzleLossWaitReason(snapshot, [drizzledPool], amount)))
+      return
+
     await updateAnswer(tx, answerId, {
       poolYes: newPool.YES,
       poolNo: newPool.NO,
@@ -274,4 +385,5 @@ const drizzleAnswer = async (pg: SupabaseDirectClient, answerId: string) => {
       answer.text
     )
   })
+  return waitReason !== undefined
 }

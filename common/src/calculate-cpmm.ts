@@ -8,6 +8,7 @@ import {
   floatingEqual,
   floatingGreaterEqual,
   floatingLesserEqual,
+  logit,
 } from './util/math'
 import {
   calculateCpmmMultiArbitrageSellNo,
@@ -938,6 +939,25 @@ export function addCpmmLiquidityFixedP(
   const liquidity = newLiquidity - oldLiquidity
 
   return { newPool, liquidity, sharesThrownAway }
+}
+
+// What a pool's liquidity gives up if trading takes its price to `prob`: its
+// shares valued at that price as they are, less the shares the trading
+// leaves it, valued the same. Trades keep Y^p * N^(1-p), so a move that
+// multiplies the odds by r leaves Y * r^-(1-p) and N * r^p. Zero at the
+// pool's own price and more the further `prob` is from it on either side;
+// the traders who move the price gain it.
+export function getCpmmLossAtProb(
+  pool: { [outcome: string]: number },
+  p: number,
+  prob: number
+) {
+  const q = Math.min(1 - 1e-12, Math.max(1e-12, prob))
+  const logOddsMove = logit(q) - logit(getCpmmProbability(pool, p))
+  return -(
+    q * pool.YES * Math.expm1(-(1 - p) * logOddsMove) +
+    (1 - q) * pool.NO * Math.expm1(p * logOddsMove)
+  )
 }
 
 export function addCpmmMultiLiquidityToAnswersIndependently(
