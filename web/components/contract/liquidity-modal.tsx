@@ -1,19 +1,17 @@
 import clsx from 'clsx'
 import { APIError } from 'common/api/utils'
-import {
-  getCpmmLiquidityPoolWeights,
-  getLiquidityWithdrawalNetCap,
-  getLiquidityWithdrawalShares,
-  maximumRemovableLiquidity,
-  removeCpmmLiquidity,
-} from 'common/calculate-cpmm'
 import { isMultiCpmm, type MarketContract } from 'common/contract'
-import { isAdminId } from 'common/envs/constants'
 import { LiquidityProvision } from 'common/liquidity-provision'
+import {
+  getLiquidityPoolsAndBuckets,
+  getOwnPendingByUser,
+  getPendingBucketSplit,
+} from 'common/liquidity-units'
+import { getLiquidityWithdrawalPlan } from 'common/liquidity-withdrawal'
 import { formatWithCommas } from 'common/util/format'
 import { floatingEqual } from 'common/util/math'
-import { sumBy } from 'lodash'
-import { useState } from 'react'
+import { sum, sumBy } from 'lodash'
+import { useMemo, useState } from 'react'
 import toast from 'react-hot-toast'
 import { FeedLiquidity } from 'web/components/feed/feed-liquidity'
 import { useLiquidity } from 'web/hooks/use-liquidity'
@@ -43,8 +41,11 @@ export function AddLiquidityModal(props: {
   // Opened for an answer, its own contributors: those who subsidized it,
   // whoever added it, and those whose liquidity for the whole market was
   // split among answers including it, at its share.
+  // Rows of amount 0 (LP share bookkeeping) are nobody's contribution.
   const lps = (liquidities ?? []).flatMap((lp) =>
-    !answerId || lp.answerId === answerId
+    lp.amount === 0
+      ? []
+      : !answerId || lp.answerId === answerId
       ? [lp]
       : lp.answerIds?.includes(answerId)
       ? [{ ...lp, amount: lp.amount / lp.answerIds.length }]
@@ -71,7 +72,11 @@ export function AddLiquidityModal(props: {
         </div>
 
         {/* Stats Section */}
-        <LiquidityStats contract={contract} answerId={answerId} />
+        <LiquidityStats
+          contract={contract}
+          answerId={answerId}
+          liquidities={liquidities}
+        />
 
         {/* Action Section */}
         <AddLiquidityControl
@@ -109,9 +114,21 @@ export function AddLiquidityModal(props: {
 function LiquidityStats(props: {
   contract: MarketContract
   answerId?: string
+  liquidities: LiquidityProvision[] | undefined
 }) {
-  const { contract, answerId } = props
+  const { contract, answerId, liquidities } = props
   const isCashContract = contract.token === 'CASH'
+  const user = useUser()
+
+  // What the user added that the drizzle hasn't put into the pools yet: on
+  // a market that keeps LP shares, theirs until it goes in.
+  const market = getLiquidityPoolsAndBuckets(contract)
+  const yourPending =
+    user && market && liquidities
+      ? getOwnPendingByUser(getPendingBucketSplit(market.buckets, liquidities))[
+          user.id
+        ] ?? 0
+      : 0
 
   // Active liquidity is the total less subsidy still waiting to drizzle in:
   // the market's own and, on a multiple choice market, each open answer's.
@@ -162,6 +179,21 @@ function LiquidityStats(props: {
           />
         </Row>
       )}
+      {yourPending > 0 && (
+        <Row className="items-center gap-1.5">
+          <span className="text-ink-500">Yours, pending:</span>
+          <span className="text-ink-900 font-medium">
+            <MoneyDisplay
+              amount={yourPending}
+              isCashContract={isCashContract}
+            />
+          </span>
+          <InfoTooltip
+            text="Comes back to you whole until it goes into the pool."
+            size="sm"
+          />
+        </Row>
+      )}
       {contract.mechanism === 'cpmm-1' && (
         <Row className="items-center gap-1.5">
           <span className="text-ink-500">Pool:</span>
@@ -201,53 +233,63 @@ export function AddLiquidityControl(props: {
     (contract.mechanism == 'cpmm-1' || isMultiCpmm(contract)) &&
     contractOpenAndPublic
   const [mode, setMode] = useState<'add' | 'remove'>('add')
+  // What a withdrawal of the amount does, as the API works it out
+  // (getLiquidityWithdrawalPlan): who may withdraw, the most that passes,
+  // and each provider's part. Withdrawing is the creator's (the house's on
+  // a sweepcash market), and needs liquidity of their own in the market.
+  const withdrawal = useMemo(
+    () =>
+      user && liquidities
+        ? getLiquidityWithdrawalPlan(
+            { contract, liquidities, userId: user.id },
+            {
+              amount: mode === 'remove' && amount && amount > 0 ? amount : 0.01,
+            }
+          )
+        : undefined,
+    [contract, liquidities, user?.id, mode, amount]
+  )
   const canWithdraw =
-    contract.mechanism === 'cpmm-1' &&
-    !!user &&
-    ((user.id === contract.creatorId && contract.token !== 'CASH') ||
-      isAdminId(user.id)) &&
-    // Only someone with a share of the pool can withdraw (remove-liquidity.ts)
-    !!liquidities &&
-    !!getCpmmLiquidityPoolWeights(liquidities)[user.id]
-  // Can only withdraw because the user is an admin
-  const withdrawIsAdminAction =
-    canWithdraw &&
-    !(user?.id === contract.creatorId && contract.token !== 'CASH')
-  // A withdrawal goes back to every provider in proportion to their share,
-  // and may pay none of them back more than they've put in
-  // (getLiquidityWithdrawalNetCap, as remove-liquidity.ts checks).
-  const maxWithdrawable =
-    !canWithdraw || !liquidities
-      ? 0
-      : Math.min(
-          contract.subsidyPool + maximumRemovableLiquidity(contract.pool),
-          Math.floor(getLiquidityWithdrawalNetCap(liquidities) * 100) / 100
-        )
-  const shares =
-    canWithdraw && liquidities && mode === 'remove' && !!amount
-      ? getLiquidityWithdrawalShares(liquidities, amount)
+    !!withdrawal && (withdrawal.ok || withdrawal.mostWithdrawable !== undefined)
+  // The house withdrawing from a sweepcash market.
+  const withdrawIsAdminAction = canWithdraw && contract.token === 'CASH'
+  const maxWithdrawable = withdrawal?.mostWithdrawable ?? 0
+  const plan =
+    canWithdraw && mode === 'remove' && !!amount && withdrawal?.ok
+      ? withdrawal
       : undefined
-  const yourShare = shares && user ? shares[user.id] ?? 0 : 0
-  const othersShare = shares && amount ? amount - yourShare : 0
-  const otherProviders = shares
-    ? Object.keys(shares).filter((id) => id !== user?.id).length
+  const yours = plan?.providers.find((p) => p.userId === user?.id)
+  const yourShare = yours?.credit ?? 0
+  const yourPendingBack = yours?.ownPending ?? 0
+  const othersShare = plan ? plan.amountPlanned - yourShare : 0
+  const otherProviders = plan
+    ? plan.providers.filter((p) => p.userId !== user?.id).length
     : 0
   const aboveMax = mode === 'remove' && amount && amount > maxWithdrawable
-  const newTotal = totalLiquidity + (amount ?? 0) * (mode === 'add' ? 1 : -1)
+  const newTotal =
+    mode === 'add'
+      ? totalLiquidity + (amount ?? 0)
+      : totalLiquidity - (plan?.amountPlanned ?? amount ?? 0)
 
+  // Pending liquidity: the market's and, on a multiple choice market, each
+  // open answer's.
+  const pendingNow =
+    (contract.subsidyPool ?? 0) +
+    (isMultiCpmm(contract)
+      ? sumBy(
+          contract.answers.filter((a) => !a.resolution),
+          (a) => a.subsidyPool ?? 0
+        )
+      : 0)
   const newTrickleQueue = !amount
     ? undefined
-    : Math.max(0, contract.subsidyPool + amount * (mode === 'add' ? 1 : -1))
+    : mode === 'add'
+    ? pendingNow + amount
+    : plan
+    ? plan.after.subsidyPool + sum(Object.values(plan.after.answerSubsidyPools))
+    : undefined
 
-  const newPool =
-    contract.mechanism === 'cpmm-1' && mode === 'remove' && !!amount
-      ? amount > contract.subsidyPool &&
-        removeCpmmLiquidity(
-          contract.pool,
-          contract.p,
-          amount - contract.subsidyPool
-        ).newPool
-      : undefined
+  const newPool = mode === 'remove' ? plan?.after.pool : undefined
 
   const isCashContract = contract.token === 'CASH'
 
@@ -271,17 +313,15 @@ export function AddLiquidityControl(props: {
           </>
         )
       } else {
-        const yours = await api('market/:contractId/remove-liquidity', {
+        const returned = await api('market/:contractId/remove-liquidity', {
           amount,
           contractId,
         })
         toast.success(
           <>
-            Success! Withdrew{' '}
-            <MoneyDisplay amount={amount} isCashContract={isCashContract} /> of
-            liquidity, of which{' '}
+            Success! Withdrew liquidity, of which{' '}
             <MoneyDisplay
-              amount={-yours.amount}
+              amount={returned.userId === user?.id ? -returned.amount : 0}
               isCashContract={isCashContract}
             />{' '}
             came back to you.
@@ -354,9 +394,9 @@ export function AddLiquidityControl(props: {
 
       {mode === 'remove' && (
         <p className="text-ink-500 text-sm">
-          Withdrawn liquidity goes back to everyone who added liquidity, in
-          proportion to their share of the pool, which is what their liquidity
-          is worth now. They're notified, and can add theirs back.
+          A withdrawal first returns all pending liquidity to whoever added it,
+          then pays out the pool to every provider by their share. They're
+          notified, and can add theirs back.
         </p>
       )}
 
@@ -376,89 +416,101 @@ export function AddLiquidityControl(props: {
       </div>
 
       {/* Preview Changes */}
-      {hasChanges && contract.mechanism === 'cpmm-1' && (
-        <div className="bg-canvas-50 rounded-lg border px-4 py-3">
-          <div className="text-ink-600 mb-2 text-xs font-medium uppercase tracking-wide">
-            Preview
-          </div>
-          <div className="space-y-1.5 text-sm">
-            <PreviewRow
-              label="Total liquidity"
-              from={
-                <MoneyDisplay
-                  amount={totalLiquidity}
-                  isCashContract={isCashContract}
-                />
-              }
-              to={
-                <MoneyDisplay
-                  amount={newTotal}
-                  isCashContract={isCashContract}
-                />
-              }
-            />
-            {newTrickleQueue != undefined &&
-              !floatingEqual(newTrickleQueue, contract.subsidyPool) && (
+      {hasChanges &&
+        (mode === 'remove' ? !!plan : contract.mechanism === 'cpmm-1') && (
+          <div className="bg-canvas-50 rounded-lg border px-4 py-3">
+            <div className="text-ink-600 mb-2 text-xs font-medium uppercase tracking-wide">
+              Preview
+            </div>
+            <div className="space-y-1.5 text-sm">
+              <PreviewRow
+                label="Total liquidity"
+                from={
+                  <MoneyDisplay
+                    amount={totalLiquidity}
+                    isCashContract={isCashContract}
+                  />
+                }
+                to={
+                  <MoneyDisplay
+                    amount={newTotal}
+                    isCashContract={isCashContract}
+                  />
+                }
+              />
+              {newTrickleQueue != undefined &&
+                !floatingEqual(newTrickleQueue, pendingNow) && (
+                  <PreviewRow
+                    label="Pending subsidy"
+                    from={
+                      <MoneyDisplay
+                        amount={pendingNow}
+                        isCashContract={isCashContract}
+                      />
+                    }
+                    to={
+                      <MoneyDisplay
+                        amount={newTrickleQueue}
+                        isCashContract={isCashContract}
+                      />
+                    }
+                  />
+                )}
+              {plan && (
                 <PreviewRow
-                  label="Pending subsidy"
-                  from={
-                    <MoneyDisplay
-                      amount={contract.subsidyPool}
-                      isCashContract={isCashContract}
-                    />
-                  }
+                  label="Back to you"
                   to={
                     <MoneyDisplay
-                      amount={newTrickleQueue}
+                      amount={yourShare}
                       isCashContract={isCashContract}
                     />
                   }
                 />
               )}
-            {shares && (
-              <PreviewRow
-                label="Back to you"
-                to={
-                  <MoneyDisplay
-                    amount={yourShare}
-                    isCashContract={isCashContract}
-                  />
-                }
-              />
-            )}
-            {shares && otherProviders > 0 && (
-              <PreviewRow
-                label={`Back to ${otherProviders} other provider${
-                  otherProviders === 1 ? '' : 's'
-                }`}
-                to={
-                  <MoneyDisplay
-                    amount={othersShare}
-                    isCashContract={isCashContract}
-                  />
-                }
-              />
-            )}
-            {newPool && (
-              <PreviewRow
-                label="Pool"
-                from={
-                  <>
-                    {formatWithCommas(Math.round(contract.pool.YES))} /{' '}
-                    {formatWithCommas(Math.round(contract.pool.NO))}
-                  </>
-                }
-                to={
-                  <span className={clsx(aboveMax && 'text-scarlet-500')}>
-                    {formatWithCommas(Math.round(newPool.YES))} /{' '}
-                    {formatWithCommas(Math.round(newPool.NO))}
-                  </span>
-                }
-              />
-            )}
+              {plan && yourPendingBack > 0 && (
+                <PreviewRow
+                  label="Of which your pending"
+                  to={
+                    <MoneyDisplay
+                      amount={yourPendingBack}
+                      isCashContract={isCashContract}
+                    />
+                  }
+                />
+              )}
+              {plan && otherProviders > 0 && (
+                <PreviewRow
+                  label={`Back to ${otherProviders} other provider${
+                    otherProviders === 1 ? '' : 's'
+                  }`}
+                  to={
+                    <MoneyDisplay
+                      amount={othersShare}
+                      isCashContract={isCashContract}
+                    />
+                  }
+                />
+              )}
+              {newPool && contract.mechanism === 'cpmm-1' && (
+                <PreviewRow
+                  label="Pool"
+                  from={
+                    <>
+                      {formatWithCommas(Math.round(contract.pool.YES))} /{' '}
+                      {formatWithCommas(Math.round(contract.pool.NO))}
+                    </>
+                  }
+                  to={
+                    <span className={clsx(aboveMax && 'text-scarlet-500')}>
+                      {formatWithCommas(Math.round(newPool.YES))} /{' '}
+                      {formatWithCommas(Math.round(newPool.NO))}
+                    </span>
+                  }
+                />
+              )}
+            </div>
           </div>
-        </div>
-      )}
+        )}
 
       {/* Submit Button */}
       <Button
