@@ -20,6 +20,7 @@ import {
   ConversionRefusalCode,
   isAlreadyCpmmMulti2,
   liquidityProbeAmounts,
+  maxProviderShortfall,
   nonFiniteAmounts,
   screenMarket,
   probeCpmmMulti2LiquidityAdd,
@@ -536,7 +537,100 @@ const REFUSED: [
     market({ cachedAnswersMalformed: true }),
     ['answers_cache_malformed'],
   ],
+  [
+    'pending_liquidity_too_large',
+    '2^52 pending beside pools of Ṁ100 a side',
+    market({
+      answers: answersAt([0.5, 0.5]).map((a) => ({
+        ...a,
+        poolYes: 100,
+        poolNo: 100,
+        prob: 0.5,
+      })),
+      subsidyPool: 2 ** 52,
+    }),
+    ['pending_liquidity_too_large'],
+  ],
 ]
+
+// The reviewer's case: when 0.25 / 0.75 wins the pools pay 6 / 2; at 50/50,
+// 4. Twenty providers of 0.02% each are paid Ṁ0.0012 if the first wins,
+// Ṁ0.0004 (nothing) if the second does, Ṁ0.0008 (nothing) at 50/50: Ṁ0.016
+// unpaid, though no single winner leaves more than Ṁ0.008.
+const twentySmallProviders = () =>
+  market({
+    answers: answersAt([0.25, 0.75]).map((a, i) => ({
+      ...a,
+      poolYes: [3, 1][i],
+      poolNo: [1, 3][i],
+      prob: [0.25, 0.75][i],
+    })),
+    liquidities: [
+      {
+        id: 'big',
+        userId: 'big',
+        contractId: 'market',
+        createdTime: 0,
+        amount: 996,
+      },
+      ...range(20).map((n) => ({
+        id: `small${n}`,
+        userId: `small${n}`,
+        contractId: 'market',
+        createdTime: n + 1,
+        amount: 0.2,
+      })),
+    ],
+  })
+
+describe('what resolution could leave the providers unpaid', () => {
+  it('is bounded over splits, not only single winners', () => {
+    const state = twentySmallProviders()
+    // Resolution's own payouts: the single winners leave at most 0.008 unpaid,
+    // a 50/50 split 0.016.
+    const paid = (resolutions: { [id: string]: number }) =>
+      sum(
+        getMultiFixedPayouts(
+          state.answers,
+          resolutions,
+          [],
+          state.liquidities,
+          0
+        ).liquidityPayouts.map((p) => p.payout)
+      )
+    expect(6 - paid({ answer0: 1 })).toBeLessThan(1e-9)
+    expect(2 - paid({ answer1: 1 })).toBeCloseTo(0.008, 9)
+    expect(4 - paid({ answer0: 0.5, answer1: 0.5 })).toBeCloseTo(0.016, 9)
+    // The bound covers the split.
+    const weights = state.liquidities.map((l) => l.amount / 1000)
+    const bound = maxProviderShortfall(weights, [6, 2])
+    expect(bound).toBeGreaterThanOrEqual(0.016)
+    expect(codes(state)).toEqual(['providers_underpaid'])
+  })
+
+  it('passes a market whose providers are paid in every resolution', () => {
+    const state = market({
+      liquidities: range(5).map((n) => ({
+        id: `lp${n}`,
+        userId: `lp${n}`,
+        contractId: 'market',
+        createdTime: n,
+        amount: 200,
+      })),
+    })
+    expect(codes(state)).toEqual([])
+    // Each provider's share of the least an outcome pays is over Ṁ0.001.
+    expect(
+      maxProviderShortfall(
+        range(5).map(() => 0.2),
+        Object.values(
+          takeConversionSnapshot(state.answers, 0, 'before-converting')
+            .payoutIfWins
+        )
+      )
+    ).toBe(0)
+  })
+})
 
 describe('a market that is refused', () => {
   it.each(REFUSED)('%s: %s', (code, _what, state, expected) => {

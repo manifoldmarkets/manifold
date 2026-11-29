@@ -172,6 +172,9 @@ where
     m.pending_liquidity > 0
     and m.pending_liquidity < 0.01 - 1e-12
   )
+  -- More pending than the pools can take without rounding
+  -- (CONVERSION_MAX_POOL_SIDE).
+  and m.pending_liquidity <= 10000000 * (1 + 1e-12)
   and s.min_answer_pending_liquidity >= 0
   and s.answers_with_pending = 0
   and s.max_pool_side <= 10000000 * (1 + 1e-12)

@@ -192,6 +192,54 @@ export const SITE_ROUTES = [
   'yc-s23',
 ]
 export const USER_ROUTES = ['calibration']
+// web/next.config.js's redirect sources. A path a redirect takes is not a
+// market's page either: one whose first part is fixed takes that first part
+// (as SITE_ROUTES do), and /:username/<x> takes <x> (as USER_ROUTES do). A
+// test checks these against next.config.js.
+export const REDIRECT_SOURCES = [
+  '/community-guidelines/prize-faq',
+  '/community-guidelines/prize-rules',
+  '/supporter',
+  '/politics',
+  '/elections',
+  '/api',
+  '/api/v0',
+  '/analytics',
+  '/labs',
+  '/store',
+  '/versus',
+  '/privacy',
+  '/terms',
+  '/mana-only-terms',
+  '/sweepstakes-rules',
+  '/data',
+  '/umami',
+  '/this-month',
+  '/search',
+  '/browse/for-you',
+  '/find',
+  '/groups',
+  '/group/:slug*',
+  '/browse/:slug+',
+  '/old-posts/:slug*',
+  '/questions',
+  '/dashboard/:slug',
+  '/sports/f1/f1',
+  '/sports/world-cup',
+  '/home/:newsSlug*',
+  '/news/:newsSlug*',
+  '/:username/portfolio',
+  '/browse',
+]
+const redirectParts = REDIRECT_SOURCES.map((source) =>
+  source.split('/').filter((part) => part.length > 0)
+)
+const REDIRECTED_FIRST_PARTS = redirectParts
+  .filter(([first]) => first !== undefined && !first.startsWith(':'))
+  .map(([first]) => first)
+const REDIRECTED_USER_PARTS = redirectParts
+  .filter(([first, second]) => first?.startsWith(':') && second !== undefined)
+  .map(([, second]) => second)
 
 // A market's page is exactly https://<site>/<creator's username>/<slug>: no
 // other path, no query, no fragment, no trailing slash, and neither part one
@@ -220,10 +268,15 @@ export const parseMarketUrl = (
   const [username, slug] = [match[1], match[2]].map((part) =>
     decodeURIComponent(part)
   )
-  if (SITE_ROUTES.includes(username))
+  if (
+    SITE_ROUTES.includes(username) ||
+    REDIRECTED_FIRST_PARTS.includes(username)
+  )
     return { invalid: `/${username}/... is a page of the site, not a market` }
   if (USER_ROUTES.includes(slug))
     return { invalid: `/${username}/${slug} is the user's ${slug} page` }
+  if (REDIRECTED_USER_PARTS.includes(slug))
+    return { invalid: `/${username}/${slug} redirects to another page` }
   return { username, slug }
 }
 
@@ -905,11 +958,6 @@ export const runConversionCommand = async (
   reportFile?: string
 }> => {
   const args = parseConversionArgs(argv)
-  if (args.files.length === 0 && args.ids.length === 0) {
-    io.print(CONVERSION_USAGE)
-    return { exitCode: 1 }
-  }
-  const operatorId = args.operatorId ?? process.env.OPERATOR_USER_ID
   // Printing never stops the command (see runConversionWave).
   const print = (line: string) => {
     try {
@@ -918,6 +966,11 @@ export const runConversionCommand = async (
       // The report file holds everything.
     }
   }
+  if (args.files.length === 0 && args.ids.length === 0) {
+    print(CONVERSION_USAGE)
+    return { exitCode: 1 }
+  }
+  const operatorId = args.operatorId ?? process.env.OPERATOR_USER_ID
   const target = await confirmLocalTarget(pg, io.target)
   print(`Connected to ${target}.`)
   if (args.apply)
@@ -928,6 +981,29 @@ export const runConversionCommand = async (
     ...args.ids,
   ]
   if (keys.length === 0) throw new Error('The allowlist names no markets.')
+
+  // The report's file is written once before anything is converted, so a
+  // destination that can't be written stops the run while nothing has.
+  const mode = args.apply ? 'apply' : 'dry-run'
+  const reportFile = path.resolve(
+    args.out ??
+      `cpmm-multi-2-conversion-${mode}-${new Date()
+        .toISOString()
+        .replace(/[:.]/g, '-')}.json`
+  )
+  io.writeFile(
+    reportFile,
+    JSON.stringify(
+      {
+        tool: 'convert-mc-to-cpmm-multi-2',
+        mode,
+        status: 'in progress: the full report replaces this when the run ends',
+        startedAt: new Date().toISOString(),
+      },
+      null,
+      2
+    )
+  )
 
   const report = await runConversionWave(pg, keys, {
     apply: args.apply,
@@ -941,13 +1017,6 @@ export const runConversionCommand = async (
     announce: io.announce,
   })
 
-  const reportFile = path.resolve(
-    args.out ??
-      `cpmm-multi-2-conversion-${report.mode}-${report.startedAt.replace(
-        /[:.]/g,
-        '-'
-      )}.json`
-  )
   io.writeFile(reportFile, JSON.stringify(report, null, 2))
   print(`\nReport written to ${reportFile}`)
   return { exitCode: report.failed ? 1 : 0, report, reportFile }

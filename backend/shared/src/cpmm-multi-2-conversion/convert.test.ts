@@ -8,6 +8,7 @@
 // is asked for, in the right order, before the screens read anything.
 import { PGlite } from '@electric-sql/pglite'
 import * as fs from 'fs'
+import * as os from 'os'
 import * as path from 'path'
 import * as pgPromise from 'pg-promise'
 
@@ -54,6 +55,7 @@ import {
   parseConversionArgs,
   resolveMarketKeys,
   runConversionCommand,
+  REDIRECT_SOURCES,
   SITE_ROUTES,
   USER_ROUTES,
   runConversionWave,
@@ -1077,6 +1079,39 @@ const REFUSED_ROWS: [
       )
     },
   ],
+  [
+    'pending_liquidity_too_large',
+    '2^52 pending beside pools of Ṁ100 a side',
+    (id) =>
+      seedMarket(id, {
+        probs: [0.5, 0.5],
+        data: { subsidyPool: 2 ** 52 },
+        answers: {
+          0: { pool_yes: 100, pool_no: 100, prob: 0.5 },
+          1: { pool_yes: 100, pool_no: 100, prob: 0.5 },
+        },
+      }),
+  ],
+  [
+    'providers_underpaid',
+    '20 small providers paid when one answer wins, none at 50/50',
+    (id) =>
+      seedMarket(id, {
+        probs: [0.25, 0.75],
+        answers: {
+          0: { pool_yes: 3, pool_no: 1, prob: 0.25 },
+          1: { pool_yes: 1, pool_no: 3, prob: 0.75 },
+        },
+        liquidities: [
+          { userId: 'big', amount: 996, createdTime: 0 },
+          ...range(20).map((n) => ({
+            userId: `small${n}`,
+            amount: 0.2,
+            createdTime: n + 1,
+          })),
+        ],
+      }),
+  ],
 ]
 
 describe('a market that fails a screen', () => {
@@ -1409,6 +1444,39 @@ describe('the list of markets to convert', () => {
         (r) => !USER_ROUTES.includes(r)
       )
     ).toEqual([])
+    // And every redirect next.config.js has.
+    const config = fs.readFileSync(
+      path.join(__dirname, '../../../../web/next.config.js'),
+      'utf8'
+    )
+    const sources = [...config.matchAll(/source:\s*'([^']+)'/g)].map(
+      (m) => m[1]
+    )
+    expect(sources.length).toBeGreaterThan(0)
+    expect(sources.filter((s) => !REDIRECT_SOURCES.includes(s))).toEqual([])
+  })
+
+  it("takes no URL a redirect takes: a market with slug portfolio isn't /<user>/portfolio", async () => {
+    await seedMarket('pf', {
+      data: { slug: 'portfolio', creatorUsername: 'Alice' },
+    })
+    const url = 'https://manifold.markets/Alice/portfolio'
+    expect(await resolveMarketKeys(client, [url])).toEqual([
+      {
+        key: url,
+        contractId: undefined,
+        invalid: '/Alice/portfolio redirects to another page',
+      },
+    ])
+    // A first part a redirect takes, too.
+    expect(
+      (await resolveMarketKeys(client, ['https://manifold.markets/group/x']))[0]
+        .invalid
+    ).toBe('/group/... is a page of the site, not a market')
+    await expect(
+      runConversionWave(client, [url], { apply: true, operatorId: OPERATOR })
+    ).rejects.toThrow(/redirects to another page/)
+    expect((await mechanismOf('pf')).mechanism).toBe('cpmm-multi-1')
   })
 
   it('takes a URL for a slug two markets share for neither, whichever creator it names', async () => {
@@ -1711,6 +1779,48 @@ describe('the script', () => {
     expect(JSON.parse(written[path.resolve('r.json')])).toMatchObject({
       counts: { converted: 1 },
     })
+  })
+
+  it("converts nothing when the report can't be written where it is told", async () => {
+    await seedMarket('m1')
+    await db.query(`insert into users (id) values ('${OPERATOR}')`)
+    const missing = path.join(
+      os.tmpdir(),
+      `no-such-dir-${Date.now()}`,
+      'r.json'
+    )
+    const { io: files } = io({ 'wave.txt': 'm1' })
+    await expect(
+      runConversionCommand(
+        client,
+        [
+          'wave.txt',
+          '--apply',
+          '--env',
+          'local',
+          '--operator',
+          OPERATOR,
+          '--out',
+          missing,
+        ],
+        // The real file system, whose missing directory refuses the write.
+        { ...files, writeFile: (file, text) => fs.writeFileSync(file, text) }
+      )
+    ).rejects.toThrow(/ENOENT/)
+    expect((await mechanismOf('m1')).mechanism).toBe('cpmm-multi-1')
+    expect(await rows('select 1 from audit_events')).toEqual([])
+  })
+
+  it('prints its usage without stopping when the printer fails', async () => {
+    const { io: files } = io({})
+    expect(
+      await runConversionCommand(client, [], {
+        ...files,
+        print: () => {
+          throw new Error('stdout is gone')
+        },
+      })
+    ).toEqual({ exitCode: 1 })
   })
 
   it('dry-runs an allowlist file and writes the report where it is told', async () => {

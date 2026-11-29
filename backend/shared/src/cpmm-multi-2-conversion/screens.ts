@@ -56,8 +56,30 @@ export const CONVERSION_MAX_POOL_SIDE = 1e7
 // cpmm-multi-1 market whose answers sum to one takes none).
 export const CONVERSION_MIN_PENDING = 0.01
 // How much less than the pools pay the providers may be paid in all, in any
-// outcome: resolution pays no provider whose share is under Ṁ0.001.
+// resolution: resolution pays no provider whose share is under Ṁ0.001.
 export const CONVERSION_PAYOUT_SHORTFALL_TOLERANCE = 0.01
+export const CONVERSION_MIN_PROVIDER_PAYOUT = 0.001
+
+// The most resolution can leave unpaid, over every resolution, single winners
+// and splits alike. A resolution's total is a weighted average of the
+// single-winner totals, so it lies between the least and the greatest of them
+// (pMin, pMax). A provider of share w is paid nothing when w times the total
+// is under Ṁ0.001, so it can lose at most min(w * pMax, Ṁ0.001), and nothing
+// at all when even w * pMin reaches Ṁ0.001.
+export const maxProviderShortfall = (
+  weights: number[],
+  singleWinnerPayouts: number[]
+) => {
+  const pMax = Math.max(...singleWinnerPayouts)
+  const pMin = Math.min(...singleWinnerPayouts)
+  return sum(
+    weights.map((w) =>
+      w * pMin >= CONVERSION_MIN_PROVIDER_PAYOUT * (1 + 1e-9)
+        ? 0
+        : Math.min(w * pMax, CONVERSION_MIN_PROVIDER_PAYOUT)
+    )
+  )
+}
 
 // Outcome types that are cpmm-multi-1 and never convert: they take bets across
 // several answers at once, which cpmm-multi-2 refuses.
@@ -143,10 +165,11 @@ export const CONVERSION_REFUSALS = {
   other_answer_required:
     'Answers can be added, which takes exactly one Other answer',
   pool_too_deep: `A pool side is above ${CONVERSION_MAX_POOL_SIDE}, where small liquidity adds wouldn't change it`,
+  pending_liquidity_too_large: `The market has more than ${CONVERSION_MAX_POOL_SIDE} pending, more than the pools can take without rounding`,
   pending_liquidity_dust: `The market has pending liquidity below ${CONVERSION_MIN_PENDING}, which the drizzle can't add soundly`,
   answer_pending_liquidity:
     'An answer has pending liquidity of its own, which wave 1 does not take',
-  providers_underpaid: `In some outcome resolution would pay the providers more than ${CONVERSION_PAYOUT_SHORTFALL_TOLERANCE} less than the pools pay`,
+  providers_underpaid: `Some resolution could pay the providers more than ${CONVERSION_PAYOUT_SHORTFALL_TOLERANCE} less than the pools pay`,
   pool_not_positive:
     "An answer's pool has a side that is not a positive number",
   answer_p_not_half:
@@ -677,6 +700,8 @@ export const screenMarket = (
     )
   if (state.subsidyPool > 0 && state.subsidyPool < CONVERSION_MIN_PENDING)
     refuse('pending_liquidity_dust', `${state.subsidyPool}`)
+  if (state.subsidyPool > CONVERSION_MAX_POOL_SIDE)
+    refuse('pending_liquidity_too_large', `${state.subsidyPool}`)
   const answerPending = answers.filter((a) => (a.subsidyPool ?? 0) > 0)
   if (answerPending.length > 0)
     refuse(
@@ -709,25 +734,12 @@ export const screenMarket = (
   const nonFinite = nonFiniteAmounts(snapshot)
   if (nonFinite.length > 0) refuse('payout_not_finite', nonFinite.join('; '))
   else if (sharesSound) {
-    const short = answers.filter(
-      (a) =>
-        !(
-          snapshot.payoutIfWins[a.id] - snapshot.providersPaidIfWins[a.id] <=
-          CONVERSION_PAYOUT_SHORTFALL_TOLERANCE
-        )
+    const shortfall = maxProviderShortfall(
+      Object.values(getCpmmLiquidityPoolWeights(state.liquidities)),
+      Object.values(snapshot.payoutIfWins)
     )
-    if (short.length > 0)
-      refuse(
-        'providers_underpaid',
-        short
-          .map(
-            (a) =>
-              `if ${label(a)} wins: owed ${snapshot.payoutIfWins[a.id]}, paid ${
-                snapshot.providersPaidIfWins[a.id]
-              }`
-          )
-          .join('; ')
-      )
+    if (!(shortfall <= CONVERSION_PAYOUT_SHORTFALL_TOLERANCE))
+      refuse('providers_underpaid', `up to ${shortfall} unpaid`)
   }
 
   const outOfRange = answers.filter((a) => {
