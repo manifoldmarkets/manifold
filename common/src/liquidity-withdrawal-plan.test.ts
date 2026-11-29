@@ -903,6 +903,9 @@ describe("no provider is paid back more than they have put in: each one's own ca
   it('returns pending to a provider who had taken out more than they put in before adding, and pays them nothing by shares', () => {
     // From before withdrawals went to everyone: the creator took out 500
     // more than they put in. Their new 200 is theirs while it is pending.
+    // The one exception to every net staying at least its own pending (the
+    // header of liquidity-withdrawal.ts): their net, -300 with 200 pending,
+    // ends at -500 with none, as far below as it was.
     const market: Market = {
       contract: binaryMarket({ YES: 3000, NO: 3000 }, 200),
       rows: [
@@ -1005,7 +1008,12 @@ describe('asking for all pending and the pools down to a worst-case payout', () 
     expect(plan.after.answerSubsidyPools).toEqual({ a0: 0, a1: 0 })
     const after = expectSound(market, plan)
     for (const l of after.rows) expect(l.pending ?? 0).toBe(0)
-    expect(plan.pendingRows).toHaveLength(amounts.length)
+    // Every row still pending comes back (a part too small to leave a
+    // remainder went in whole on the drizzle's run).
+    expect(plan.pendingRows).toHaveLength(
+      market.rows.filter((l) => (l.pending ?? 0) > 0).length
+    )
+    expect(plan.pendingRows.length).toBeGreaterThan(amounts.length - 2)
   })
 
   it('takes all pending and nothing from the pools where they are already under the target', () => {

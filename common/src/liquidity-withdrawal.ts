@@ -71,6 +71,13 @@ import { exactDecimalSum, exactSum } from './util/math'
 // market, as does the mana (the pools give up that much less). Everyone
 // else is paid in full: one provider's cap never lowers another's credit.
 //
+// So after any withdrawal every provider's net is at least their own pending,
+// with one exception: a provider who had already taken out more than they
+// put in (rows from before withdrawals went to everyone) and then added.
+// Their net was below their pending before; they get their pending back
+// whole, as it is theirs, and nothing by shares, so their net ends exactly
+// as far below their pending as it was, never further.
+//
 // A market that keeps no LP shares yet (no row carries them, and the switch
 // is off) is withdrawn from as before them: the market's own pending
 // liquidity, then a binary market's pool, to every provider in proportion to
@@ -293,7 +300,12 @@ const refusal: Refuse = (code, message, status = 403) => ({
   message,
 })
 
-const cents = (amount: number) => Math.floor(amount * 100) / 100
+// Whole cents of an amount, rounded down. The amount can be the double just
+// under a whole number of cents (1.15 is 1.1499999999999999), which a plain
+// floor of amount × 100 would take a cent off.
+const toCents = (amount: number) =>
+  Math.floor(amount * 100 * (1 + 1e-12) + 1e-9)
+const cents = (amount: number) => toCents(amount) / 100
 
 const atMost = (most: number) =>
   `at most ${formatMoneyWithDecimals(
@@ -301,13 +313,18 @@ const atMost = (most: number) =>
   )} can be withdrawn from this market now`
 
 // Taking `amount` out of the pools, holding every price: the pools after,
-// or which of their limits stops it.
+// or which of their limits stops it. The pools as they would be stored are
+// checked too: at the same prices, and worth exactly `amount` less at
+// them, to within LIQUIDITY_PAYOUT_ROUNDING_MAX_ERROR (a lopsided pool whose
+// price comes back a hair off would be worth more or less than what was
+// paid for it, and a share's value would move).
 const removeFromPools = (
   pools: LiquidityPools,
   amount: number
 ):
   | { after: LiquidityPools; check?: undefined }
   | { after?: undefined; check: LiquidityWithdrawalCheck; error: string } => {
+  let after: LiquidityPools
   if (pools.kind === 'binary') {
     const { newPool, newP, error } = removeCpmmLiquidity(
       pools.pool,
@@ -321,18 +338,35 @@ const removeFromPools = (
       !(newP > 0 && newP < 1)
     )
       return { check: 'floor', error: 'Remaining liquidity too low' }
-    return {
-      after: {
-        kind: 'binary',
-        pool: { YES: newPool.YES, NO: newPool.NO },
-        p: newP,
-      },
+    const was = getCpmmProbability(pools.pool, pools.p)
+    if (!(Math.abs(getCpmmProbability(newPool, newP) - was) <= 1e-9))
+      return { check: 'price', error: 'Withdrawing this would move a price' }
+    after = {
+      kind: 'binary',
+      pool: { YES: newPool.YES, NO: newPool.NO },
+      p: newP,
     }
+  } else {
+    const removal = removeCpmmMulti2SumToOneLiquidity(pools.answers, amount)
+    if (!removal.newPoolsByAnswer) return removalRefusal(removal.error)
+    after = { kind: 'linked', answers: removal.newPoolsByAnswer }
   }
-  const removal = removeCpmmMulti2SumToOneLiquidity(pools.answers, amount)
-  if (removal.newPoolsByAnswer)
-    return { after: { kind: 'linked', answers: removal.newPoolsByAnswer } }
-  const { error } = removal
+  const given = exactSum([
+    getLiquidityPoolsValue(pools, 0),
+    -getLiquidityPoolsValue(after, 0),
+    -amount,
+  ])
+  if (!(Math.abs(given) <= LIQUIDITY_PAYOUT_ROUNDING_MAX_ERROR))
+    return {
+      check: 'pools',
+      error: 'The pools are too large to withdraw this exactly',
+    }
+  return { after }
+}
+
+const removalRefusal = (
+  error: string
+): { check: LiquidityWithdrawalCheck; error: string } => {
   const check: LiquidityWithdrawalCheck =
     error === 'Remaining liquidity too low'
       ? 'floor'
@@ -361,27 +395,30 @@ const getPoolLimit = (
     ? getCpmmMulti2SumToOneRemovalLimit(pools.answers)
     : 0
 
-// The largest amount `fits` accepts, to the cent, at or below `upper`:
-// rounded down and checked, so that the amount named goes through. The
-// amounts a withdrawal accepts run from 0 up to its limit (see
-// getCpmmMulti2SumToOneRemovalLimit), which is what lets a bisection find
-// it where a check binds below `upper`.
+// The largest whole number of cents `fits` accepts, at or below `upper`,
+// checked: so that the amount named goes through. The amounts a withdrawal
+// accepts run from 0 up to its limit (see getCpmmMulti2SumToOneRemovalLimit),
+// which is what lets a search over whole cents find it where a check binds
+// below `upper`. The next cent is tried too, in case `upper` was a hair
+// under a cent that also passes.
 const largestThatFits = (upper: number, fits: (amount: number) => boolean) => {
-  let most = cents(upper)
-  if (!(most > 0)) return 0
-  if (!fits(most)) {
+  const top = toCents(upper)
+  if (!(Number.isFinite(top) && top > 0)) return 0
+  const passes = (c: number) => c > 0 && fits(c / 100)
+  let best = 0
+  if (passes(top)) best = top
+  else {
     let lo = 0
-    let hi = most
-    for (let i = 0; i < 60; i++) {
-      const mid = (lo + hi) / 2
-      if (fits(mid)) lo = mid
+    let hi = top
+    while (hi - lo > 1) {
+      const mid = Math.floor((lo + hi) / 2)
+      if (passes(mid)) lo = mid
       else hi = mid
     }
-    most = cents(lo)
+    best = lo
   }
-  for (let i = 0; i < 3 && most > 0 && !fits(most); i++)
-    most = (Math.round(most * 100) - 1) / 100
-  return most > 0 && fits(most) ? most : 0
+  if (passes(best + 1)) best += 1
+  return best > 0 ? best / 100 : 0
 }
 
 const isPositive = (x: number) => Number.isFinite(x) && x > 0
@@ -583,8 +620,13 @@ const planByShares = (
     snapshot,
   })
 
-  // The withdrawer has to hold LP shares or pending liquidity of their own.
-  if (!weights[userId] && !saidPending[userId]?.length)
+  // The withdrawer has to hold LP shares or pending liquidity of their own
+  // that a bucket holds: a row whose bucket a scheduler from before LP
+  // shares emptied is no stake in the market.
+  const fundedPending = split.some((b) =>
+    b.rows.some((r) => r.userId === userId && r.own > 0)
+  )
+  if (!weights[userId] && !fundedPending)
     return refuse(
       'no-liquidity',
       "You don't have any liquidity in this market to withdraw"
@@ -597,11 +639,19 @@ const planByShares = (
   )
   // A market whose providers could be credited amounts too large for a
   // double to hold the bound gives nothing back.
+  // The bound counts the providers' own trading positions, which only the
+  // server reads (largestPosition): a preview without them can find room
+  // here that the withdrawal then refuses, saying it has none.
   if (!liquiditySettlementRoundsExactly(maxPayout, settlementScale))
-    return refuse(
-      'settlement',
-      "This market's payouts are too large to withdraw from exactly"
-    )
+    return {
+      ...refuse(
+        'settlement',
+        `This market's payouts are too large to withdraw from exactly: ${atMost(
+          0
+        )}`
+      ),
+      mostWithdrawable: 0,
+    }
 
   // The plan that takes the fraction `fraction` of all pending liquidity
   // and `poolAsked` out of the pools, or what refuses it. `most` is only
@@ -1112,11 +1162,7 @@ const planBeforeShares = (
       'no-liquidity',
       "You don't have any liquidity in this market to withdraw"
     )
-  const { maxPayout, settlementScale } = getSettlementBounds(
-    state,
-    pools,
-    totalPending
-  )
+  const { maxPayout } = getSettlementBounds(state, pools, totalPending)
 
   const evaluate = (
     amount: number
@@ -1167,15 +1213,11 @@ const planBeforeShares = (
     // The negative rows have to leave every provider's share of what is
     // left where it was, to within what rounding allows, as the resolution
     // after this will work the shares out. Withdrawing all but a sliver of
-    // the providers' net contribution can move the shares further, and
-    // amounts too large for a double to hold the bound can't be withdrawn
-    // from.
-    if (!liquiditySettlementRoundsExactly(maxPayout, settlementScale))
-      return {
-        ok: false,
-        code: 'settlement',
-        reason: "This market's payouts are too large to withdraw from exactly",
-      }
+    // the providers' net contribution can move the shares further. (Branch A
+    // had no such check, and this is the one place it refuses what A would
+    // pass. A's withdrawal had no settlement bound either, and neither does
+    // this: a market too large for a double to hold the bound withdraws as
+    // it did under A.)
     const shift = getLiquidityWithdrawalShareShift(liquidities, providers, NaN)
     if (!(shift * maxPayout <= LIQUIDITY_SHARE_MOVE_MAX_ERROR))
       return {
@@ -1245,7 +1287,7 @@ const planBeforeShares = (
 
   // All of the market's own pending liquidity, then a binary pool down to
   // the target, or the most of that which passes: all that was asked, else
-  // the pending liquidity alone, else the most to the cent.
+  // the most to the cent up to it, else the pending liquidity alone.
   const wantedFromPool = Number.isFinite(worstBefore)
     ? Math.max(0, worstBefore - request.allPendingThenPoolsDownTo)
     : 0
@@ -1255,7 +1297,7 @@ const planBeforeShares = (
   let result = amountAsked > 0 ? evaluate(amountAsked) : undefined
   if (result && !result.ok) {
     binds.push({ check: result.code as LiquidityWithdrawalCheck })
-    for (const amount of [pending, Math.min(amountAsked, most)]) {
+    for (const amount of [Math.min(amountAsked, most), pending]) {
       if (result.ok || !(amount > 0) || !(amount < amountAsked)) continue
       result = evaluate(amount)
     }

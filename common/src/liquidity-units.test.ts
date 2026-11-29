@@ -491,28 +491,53 @@ describe('LP shares issued as the drizzle puts liquidity in', () => {
     expect(worth(apply(hole, filled), 'b')).toBeCloseTo(10, 9)
   })
 
-  it('put no row in where its shares cannot be priced, and still put the joint part in', () => {
-    // Shares are out, but the rows can't be issued any: a hole that no
-    // double fills exactly (getLiquidityIssues).
+  it("offset an old hole no single double fills with several exact rows, so nobody's part waits for it (the GPT reviewer)", () => {
+    // B's old rows +10.000000000000002 and -110 need 99.999999999999998.
     const state: State = {
-      pools: binary(100, 100),
-      buckets: { market: 50, answers: {} },
+      pools: binary(500, 500),
+      buckets: { market: 120, answers: {} },
       rows: [
-        par('a', 100, 'a1'),
-        par('b', 1e30, 'b1'),
-        par('b', -2e30, 'b2'),
-        par('b', 0.5, 'b3'),
-        add('b', 40, 'b4'),
+        par('a', 500, 'a1'),
+        par('b', 10.000000000000002, 'b1'),
+        par('b', -110, 'b2'),
+        add('b', 20, 'b3'),
+        add('c', 100, 'c1'),
       ],
     }
     const plan = run(state, 0.5)
-    expect(plan.rowsWait).toBeDefined()
-    expect(plan.rows).toEqual([])
+    expect(plan.rowsWait).toBeUndefined()
+    expect(plan.rows.map((r) => r.id).sort()).toEqual(['b3', 'c1'])
+    const after = apply(state, plan)
+    // B comes to exactly 0 before their part, then holds what it bought.
+    expect(getLiquiditySharesByUser(after.rows).b).toBeCloseTo(5, 9)
+    expect(worth(after, 'c')).toBeCloseTo(25, 9)
+  })
+
+  it('defer only a provider whose old rows no rows can offset, issue everyone else at the same price, and still put the joint part in', () => {
+    // B's old rows are past what a double holds: no offset brings them to 0.
+    const state: State = {
+      pools: binary(100, 100),
+      buckets: { market: 150, answers: {} },
+      rows: [
+        par('a', 100, 'a1'),
+        par('b', -1e308, 'b1'),
+        par('b', -1e308, 'b2'),
+        add('b', 40, 'b4'),
+        add('c', 100, 'c1'),
+      ],
+    }
+    const plan = run(state, 0.5)
+    expect(plan.rowsWait).toContain('b')
+    // C's quarter goes in at the price before the run; B's waits.
+    expect(plan.rows.map((r) => r.id)).toEqual(['c1'])
+    // At the price before the run: 100 shares for the pool's 100 and the
+    // joint 10.
+    expect(plan.rows[0].issued).toBeCloseTo((25 * 100) / 110, 9)
     expect(plan.adjustments).toEqual([])
-    // The joint 10 still goes in at its pace.
-    expect(plan.buckets[0]).toMatchObject({ joint: 5, own: 0 })
-    expect(plan.amount).toBe(5)
-    expect(plan.buckets[0].after).toBe(45)
+    // The joint 10 still goes in at its pace, with C's 25.
+    expect(plan.buckets[0]).toMatchObject({ joint: 5, own: 25 })
+    expect(plan.amount).toBe(30)
+    expect(plan.buckets[0].after).toBe(120)
   })
 
   it('put each bucket into its own pools on a linked market, and leave a bucket whose pools cannot take it', () => {

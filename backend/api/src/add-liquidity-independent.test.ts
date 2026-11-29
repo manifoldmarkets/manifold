@@ -66,10 +66,29 @@ const answerRow = (id: string, index: number, resolution: string | null) =>
     resolution,
   } as AnswerRow)
 
+// Rows that own pending liquidity, and the market's pending bucket, as the
+// reconciliation reads them (none, unless a case says so); and the rows it
+// lowered.
+let owners: Record<string, unknown>[] = []
+let bucket = 0
+let lowered: unknown[][] = []
+// What the add did, in order.
+let events: string[] = []
+
 // The two statements addSubsidyToOpenAnswers runs, honouring their predicates.
 const fakeTx = (answers: AnswerRow[]) => ({
   oneOrNone: jest.fn(async (sql: string, params: unknown[]) => {
     if (/system_trading_status/.test(sql)) return { status: true }
+    // The market's row lock, on a market that can keep LP shares.
+    if (/from contracts where id = \$1 for update/.test(sql)) {
+      events.push('lock')
+      return {}
+    }
+    if (/update contract_liquidity/.test(sql)) {
+      events.push('lower')
+      lowered.push(params)
+      return { liquidity_id: (params as string[])[1] }
+    }
     // An add to one answer: getAnswer, then its increment.
     if (/select \* from answers where id = \$1/.test(sql))
       return answers.find((a) => a.id === (params as string[])[0]) ?? null
@@ -83,12 +102,22 @@ const fakeTx = (answers: AnswerRow[]) => ({
     }
     throw new Error(`unexpected: ${sql}`)
   }),
-  one: jest.fn(async (sql: string) => {
+  one: jest.fn(async (sql: string, _p?: unknown, cb?: (r: any) => unknown) => {
     if (/as resolved/.test(sql)) return { resolved: false }
+    if (/subsidyPool'\)::numeric, 0\) as pending/.test(sql))
+      return cb ? cb({ pending: bucket }) : { pending: bucket }
+    // Whether a row carries LP shares (none here).
+    if (/as units/.test(sql)) return { units: owners.length > 0 }
     throw new Error(`unexpected: ${sql}`)
   }),
   map: jest.fn(
     async (sql: string, params: unknown[], cb: (r: any) => unknown) => {
+      // Rows that own pending liquidity, to reconcile.
+      if (/from contract_liquidity/.test(sql))
+        return owners.map((data) =>
+          cb({ liquidity_id: data.id, contract_id: data.contractId, data })
+        )
+      if (/coalesce\(subsidy_pool, 0\) as pending/.test(sql)) return []
       if (/select id from answers/.test(sql)) {
         if (!/for update/.test(sql)) throw new Error('must lock the answers')
         const open = /resolution is null/.test(sql)
@@ -171,6 +200,13 @@ afterAll(() => {
 
 beforeEach(() => {
   jest.clearAllMocks()
+  owners = []
+  bucket = 0
+  lowered = []
+  events = []
+  jest.mocked(updateContract).mockImplementation((async () => {
+    events.push('deposit')
+  }) as never)
   setEarmark(true)
   setUnits(false)
   ;(getUser as jest.Mock).mockResolvedValue({ id: 'whale', balance: 1000 })
@@ -294,5 +330,40 @@ describe('adding liquidity to a market that keeps LP shares', () => {
       expect(liquidity.shares).toBeUndefined()
       expect(liquidity.pending).toBeUndefined()
     }
+  })
+})
+
+describe('an add on a market whose rows say more pending than its bucket holds', () => {
+  it("brings the earlier rows down to the bucket under the market's lock before the deposit is counted (the GPT reviewer)", async () => {
+    // An old scheduler put Bob's 100 in as if it were joint: the bucket is
+    // empty and his row still says 100. With the switch off, the market
+    // still keeps LP shares: a row carries them.
+    owners = [
+      {
+        id: 'b1',
+        userId: 'bob',
+        contractId: 'M',
+        createdTime: 1,
+        amount: 100,
+        shares: 0,
+        pending: 100,
+      },
+    ]
+    bucket = 0
+    const liquidity = await run(
+      {
+        mechanism: 'cpmm-1',
+        outcomeType: 'BINARY',
+        pool: { YES: 100, NO: 100 },
+        p: 0.5,
+      },
+      []
+    )
+    // Bob's row lowered from the 100 it was read as, to what is left: 0.
+    expect(lowered).toEqual([['M', 'b1', 0, 100]])
+    // The new deposit is the whale's own, whole.
+    expect(liquidity).toMatchObject({ amount: 90, shares: 0, pending: 90 })
+    // In order: the market's lock, the reconciliation, then the deposit.
+    expect(events.slice(0, 3)).toEqual(['lock', 'lower', 'deposit'])
   })
 })

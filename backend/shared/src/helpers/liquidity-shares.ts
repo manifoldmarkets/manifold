@@ -2,15 +2,22 @@ import { answerP } from 'common/answer'
 import { APIError } from 'common/api/utils'
 import {
   getCpmmMultiSumToOneShareIssueValue,
+  getCpmmProbability,
   getLiquidityIssue,
 } from 'common/calculate-cpmm'
-import { isMultiCpmm, marketUsesLpUnits, usesLpUnits } from 'common/contract'
+import {
+  isMultiCpmm,
+  LP_UNITS_ENABLED,
+  marketUsesLpUnits,
+  usesLpUnits,
+} from 'common/contract'
 import { getNewLiquidityProvision } from 'common/add-liquidity'
 import { DRIZZLE_PRICE_WINDOW_MS } from 'common/liquidity-drizzle'
 import {
   getJointPending,
   getLiquidityPoolsAndBuckets,
   getPendingBucketSplit,
+  getPendingReconciliation,
 } from 'common/liquidity-units'
 import { convertLiquidity } from 'common/supabase/liquidity'
 import { SupabaseTransaction } from 'shared/supabase/init'
@@ -30,9 +37,11 @@ export type LiquidityIssue = {
 // have settled (common/src/liquidity-units.ts); an answer's cost goes
 // straight into the pools, so it is priced here instead: at the most the
 // pools are worth at their prices now or at any price their bets started or
-// ended at over the drizzle's window (getCpmmMultiSumToOneShareIssueValue),
-// with the pending liquidity that belongs to every provider, less the
-// answer's own riskless `cost` in every outcome. Also the rows of amount 0
+// ended at over the drizzle's window, for each answer whose price is still
+// the last one its bets left (getCpmmMultiSumToOneShareIssueValue), with the
+// pending liquidity that belongs to every provider, less the answer's own
+// riskless `cost` in every outcome. With no bets in the window, that is the
+// pools at their prices now. Also the rows of amount 0
 // due first: the grant to the first provider where nobody holds shares, and
 // an offset bringing the answer's creator back to 0 shares if old rows left
 // them below it.
@@ -46,7 +55,9 @@ export const getNewAnswerLiquidityIssue = async (
   tx: SupabaseTransaction,
   contractId: string,
   userId: string,
-  cost: number
+  cost: number,
+  // The answer being created, whose own split this prices.
+  newAnswerId?: string
 ): Promise<LiquidityIssue | undefined> => {
   const contract = await getContract(tx, contractId)
   if (!contract || !usesLpUnits(contract) || !isMultiCpmm(contract))
@@ -65,32 +76,34 @@ export const getNewAnswerLiquidityIssue = async (
   if (!market || market.pools.kind !== 'linked') return undefined
 
   const since = Date.now() - DRIZZLE_PRICE_WINDOW_MS
-  // An answer added in the window split another's pool and moved prices
-  // with no bet: the prices before it don't fit the pools as they are. Each
-  // pool is then taken at its centre, the most it can be worth. The answers
-  // a market opens with are all stamped with one time (createAnswers in
-  // common/src/new-contract.ts), the earliest; they split nothing. Any
-  // answer stamped after them was added later, however soon, and that
-  // includes the answer this prices, so its own split is always priced at
-  // the centres.
+  // Another answer added in the window split a pool and moved prices with
+  // no bet: the prices before it don't fit the pools as they are. Each pool
+  // is then taken at its centre, the most it can be worth. The answers a
+  // market opens with are all stamped with one time (createAnswers in
+  // common/src/new-contract.ts), the earliest, and split nothing; the
+  // answer being created is this split, which the prices now already show.
   const opened = Math.min(...contract.answers.map((a) => a.createdTime))
-  const split = contract.answers.some(
-    (a) => a.createdTime > since && a.createdTime > opened
+  const splitBefore = contract.answers.some(
+    (a) =>
+      a.id !== newAnswerId && a.createdTime > since && a.createdTime > opened
   )
   let visitedByAnswer: { [answerId: string]: number[] }
-  if (split) {
+  if (splitBefore) {
     visitedByAnswer = Object.fromEntries(
       contract.answers.map((a) => [a.id, [answerP(a)]])
     )
   } else {
     // Each answer's prices nearest its centre from below and above, of
-    // every one its bets started or ended at. Redemptions included: a
-    // trade's legs on the other answers are written as redemptions, and
-    // move their prices (as update-contract-metrics-core counts them).
+    // every one its bets started or ended at, and the last price its bets
+    // left. Redemptions included: a trade's legs on the other answers are
+    // written as redemptions, and move their prices (as
+    // update-contract-metrics-core counts them).
     const rows = await tx.map(
       `select b.answer_id,
         max(v.q) filter (where v.q <= c.centre) as below,
-        min(v.q) filter (where v.q >= c.centre) as above
+        min(v.q) filter (where v.q >= c.centre) as above,
+        (array_agg(b.prob_after order by b.created_time desc, b.bet_id desc))[1]
+          as last
       from unnest($3::text[], $4::float8[]) as c(id, centre)
       join contract_bets b on b.contract_id = $1 and b.answer_id = c.id
         and b.created_time > millis_to_ts($2)
@@ -106,13 +119,31 @@ export const getNewAnswerLiquidityIssue = async (
         answer_id: string
         below: string | number | null
         above: string | number | null
-      }) =>
-        [
-          r.answer_id,
-          [r.below, r.above].filter((q) => q != null).map(Number),
-        ] as const
+        last: string | number | null
+      }) => ({
+        answerId: r.answer_id,
+        visited: [r.below, r.above].filter((q) => q != null).map(Number),
+        last: r.last == null ? NaN : Number(r.last),
+      })
     )
-    visitedByAnswer = Object.fromEntries(rows)
+    // An answer's prices from its bets count only while its price is still
+    // the last one they left: the split this prices re-solves every pool,
+    // and one it moved is priced where it is now. With no bets in the
+    // window, every answer is priced where it is now.
+    const answersById = Object.fromEntries(
+      contract.answers.map((a) => [a.id, a])
+    )
+    visitedByAnswer = Object.fromEntries(
+      rows.flatMap(({ answerId, visited, last }) => {
+        const answer = answersById[answerId]
+        if (!answer || answerId === newAnswerId) return []
+        const now = getCpmmProbability(
+          { YES: answer.poolYes, NO: answer.poolNo },
+          answerP(answer)
+        )
+        return Math.abs(now - last) <= 1e-9 ? [[answerId, visited]] : []
+      })
+    )
   }
   // Pending liquidity of its provider's own is no part of what the shares
   // own (getJointPending).
@@ -138,6 +169,78 @@ export const getNewAnswerLiquidityIssue = async (
       `Liquidity of ${cost} can't be issued shares in market ${contractId}`
     )
   return issue
+}
+
+// Whether a market that can keep LP shares (usesLpUnits) does now: once the
+// switch is on, or once any of its rows carries them. Read it under the
+// market's lock.
+export const marketKeepsLpUnits = async (
+  tx: SupabaseTransaction,
+  contractId: string
+) =>
+  LP_UNITS_ENABLED ||
+  (
+    await tx.one<{ units: boolean }>(
+      `select exists (
+        select 1 from contract_liquidity
+        where contract_id = $1 and data ? 'shares'
+      ) as units`,
+      [contractId]
+    )
+  ).units
+
+// Brings the pending liquidity the market's rows say they own down to what
+// each bucket holds, where they say more (getPendingReconciliation): a
+// scheduler from before LP shares drizzled a bucket as if all of it were
+// joint, and the rows still say what was there. Call it under the market's
+// lock, before an add is counted in, so the new deposit is its provider's
+// own whole: an earlier claim then takes none of it. Each row is lowered
+// from the value it was read as; returns the rows it lowered.
+export const reconcileOwnPending = async (
+  tx: SupabaseTransaction,
+  contractId: string
+) => {
+  const owners = await tx.map(
+    `select * from contract_liquidity
+    where contract_id = $1 and data ? 'shares'
+      and coalesce((data->>'pending')::numeric, 0) > 0`,
+    [contractId],
+    convertLiquidity
+  )
+  if (owners.length === 0) return []
+  const market = await tx.one(
+    `select coalesce((data->>'subsidyPool')::numeric, 0) as pending
+    from contracts where id = $1`,
+    [contractId],
+    (r: { pending: string | number }) => Number(r.pending)
+  )
+  const answers = await tx.map(
+    `select id, coalesce(subsidy_pool, 0) as pending
+    from answers where contract_id = $1`,
+    [contractId],
+    (r: { id: string; pending: string | number }) =>
+      [r.id, Number(r.pending)] as const
+  )
+  const changes = getPendingReconciliation(
+    { market, answers: Object.fromEntries(answers) },
+    owners
+  )
+  for (const change of changes) {
+    const updated = await tx.oneOrNone(
+      `update contract_liquidity
+      set data = jsonb_set(data, '{pending}', to_jsonb($3::numeric))
+      where contract_id = $1 and liquidity_id = $2
+        and (data->>'pending')::numeric = $4::numeric
+      returning liquidity_id`,
+      [contractId, change.id, change.after, change.before]
+    )
+    if (!updated)
+      throw new APIError(
+        500,
+        `Liquidity row ${change.id} changed while its pending was reconciled`
+      )
+  }
+  return changes
 }
 
 // The rows of amount 0 an issue is due first (getNewAnswerLiquidityIssue,

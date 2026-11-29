@@ -53,6 +53,9 @@ const par = (userId: string, amount: number): LiquidityProvision => ({
   createdTime: 1,
 })
 
+// What the window's bets left, per answer (none unless a case says so).
+let bets: { answer_id: string; below: number; above: number; last: number }[] =
+  []
 const fakeTx = (rows: LiquidityProvision[]) => ({
   map: jest.fn(
     async (sql: string, _params: unknown[], cb: (r: any) => unknown) => {
@@ -60,7 +63,7 @@ const fakeTx = (rows: LiquidityProvision[]) => ({
         return rows.map((l) =>
           cb({ liquidity_id: l.id, contract_id: l.contractId, data: l })
         )
-      if (/join contract_bets/.test(sql)) return []
+      if (/join contract_bets/.test(sql)) return bets.map((b) => cb(b))
       throw new Error(`unexpected: ${sql}`)
     }
   ),
@@ -69,6 +72,7 @@ const fakeTx = (rows: LiquidityProvision[]) => ({
 beforeEach(() => {
   jest.clearAllMocks()
   flags.LP_UNITS_ENABLED = false
+  bets = []
 })
 
 describe("a new answer's liquidity", () => {
@@ -77,13 +81,66 @@ describe("a new answer's liquidity", () => {
     { ...par('bob', 100), shares: 0, pending: 100 },
   ]
 
-  it('is issued LP shares at the pools at their centres, with only the joint pending, less its own cost', async () => {
+  it("is issued LP shares at the pools as they are where no bets are in the window, whatever the answer's own stamp (the GPT reviewer)", async () => {
     flags.LP_UNITS_ENABLED = true
     jest.mocked(getContract).mockResolvedValue(market() as never)
     const tx = fakeTx(rows)
-    const issue = await getNewAnswerLiquidityIssue(tx as never, 'M', 'u', 25)
-    // The answer it prices was stamped in the window, so the split prices
-    // every pool at its centre, and no bets are read.
+    // a2 is the answer being created: its split is what the prices now
+    // show, so it doesn't make the pools be priced at their centres.
+    const issue = await getNewAnswerLiquidityIssue(
+      tx as never,
+      'M',
+      'u',
+      25,
+      'a2'
+    )
+    const now = getCpmmMultiSumToOneShareIssueValue(pools, 50, {}) - 25
+    expect(issue).toEqual({ adjustments: [], shares: (25 * 3000) / now })
+    // Priced at the centres it would be issued fewer.
+    const centres = Object.fromEntries(
+      Object.entries(pools).map(([id, { p }]) => [id, [p]])
+    )
+    const atCentres =
+      getCpmmMultiSumToOneShareIssueValue(pools, 50, centres) - 25
+    expect(issue!.shares).toBeGreaterThan((25 * 3000) / atCentres)
+  })
+
+  it("uses an answer's bets only while its price is the last one they left, and the price now for one the split moved", async () => {
+    flags.LP_UNITS_ENABLED = true
+    jest.mocked(getContract).mockResolvedValue(market() as never)
+    const prob = (id: string) => getCpmmProbability(pools[id].pool, pools[id].p)
+    bets = [
+      // a0 still at the price its last bet left: its bets count.
+      { answer_id: 'a0', below: 0.4, above: 0.6, last: prob('a0') },
+      // a1 moved since (by the split): priced where it is now.
+      { answer_id: 'a1', below: 0.1, above: 0.31, last: prob('a1') + 0.05 },
+    ]
+    const issue = await getNewAnswerLiquidityIssue(
+      fakeTx(rows) as never,
+      'M',
+      'u',
+      25,
+      'a2'
+    )
+    const value =
+      getCpmmMultiSumToOneShareIssueValue(pools, 50, { a0: [0.4, 0.6] }) - 25
+    expect(issue!.shares).toBeCloseTo((25 * 3000) / value, 9)
+  })
+
+  it('is issued LP shares at the pools at their centres where another answer was added in the window, with only the joint pending, less its own cost', async () => {
+    flags.LP_UNITS_ENABLED = true
+    jest.mocked(getContract).mockResolvedValue(market() as never)
+    const tx = fakeTx(rows)
+    // a2 was added in the window by someone else (the answer priced here
+    // is another): every pool is priced at its centre, and no bets are
+    // read.
+    const issue = await getNewAnswerLiquidityIssue(
+      tx as never,
+      'M',
+      'u',
+      25,
+      'a-new'
+    )
     const centres = Object.fromEntries(
       Object.entries(pools).map(([id, { p }]) => [id, [p]])
     )

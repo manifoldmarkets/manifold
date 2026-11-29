@@ -56,6 +56,11 @@ let resolvedUnderLock = false
 // The market's row lock, and the two statements addSubsidyToOpenAnswers runs.
 const fakeTx = (answers: AnswerRow[]) => ({
   none: jest.fn(async () => undefined),
+  // Whether a row carries LP shares (none here).
+  one: jest.fn(async (sql: string) => {
+    if (/as units/.test(sql)) return { units: false }
+    throw new Error(`unexpected: ${sql}`)
+  }),
   oneOrNone: jest.fn(async (sql: string, params: unknown[]) => {
     if (/as resolved/.test(sql)) return { resolved: resolvedUnderLock }
     if (/from contracts where id = \$1 for update/.test(sql)) return {}
@@ -64,6 +69,8 @@ const fakeTx = (answers: AnswerRow[]) => ({
   }),
   map: jest.fn(
     async (sql: string, params: unknown[], cb: (r: any) => unknown) => {
+      // Rows that own pending liquidity, to reconcile (none here).
+      if (/from contract_liquidity/.test(sql)) return []
       if (/select id from answers/.test(sql))
         return answers
           .filter((a) => a.resolution === null)

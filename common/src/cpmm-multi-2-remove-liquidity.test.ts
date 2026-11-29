@@ -1342,19 +1342,36 @@ describe('LP shares issued at the pools value', () => {
     const w = getCpmmLiquidityPoolWeights(after)
     expect(w.b).toBeCloseTo(100 / 1100, 12)
     expect(w.a).toBeCloseTo(1000 / 1100, 12)
-    // A hole that can't be filled exactly refuses the issue.
+    // A hole no single double fills is filled exactly by more than one row.
     const ragged = [
       lp('a', 1e30, 'a1', undefined, 1),
       lp('a', -2e30, 'a2', undefined, 2),
       lp('a', 0.5, 'a3', undefined, 3),
     ]
-    expect(getLiquidityIssue(ragged, 'b', 100, 1000).shares).toBeNaN()
+    const filled = getLiquidityIssue(ragged, 'b', 100, 1000)
+    expect(filled.adjustments.filter((a) => a.userId === 'a')).toHaveLength(3)
+    const aRows = [
+      ...ragged,
+      ...filled.adjustments.map((a, i) =>
+        lp(a.userId, 0, 'f' + i, a.shares, 3)
+      ),
+    ]
+    // Offset to exactly 0, then granted the pools' value.
+    expect(getLiquiditySharesByUser(aRows).a).toBe(1000)
+    expect(filled.shares).toBeCloseTo(100, 9)
+    // One no rows can fill (rows past what a double holds) refuses the
+    // issue: the price itself depends on the first provider's grant.
+    const overflow = [
+      lp('a', -1e308, 'a1', undefined, 1),
+      lp('a', -1e308, 'a2', undefined, 2),
+    ]
+    expect(getLiquidityIssue(overflow, 'b', 100, 1000).shares).toBeNaN()
   })
 
-  it("refuse an issue where an adder's offset can't bring them to exactly 0 (the GPT reviewer)", () => {
+  it('bring an adder exactly to 0 before issuing, with as many offset rows as the decimals need (the GPT reviewer)', () => {
     // Old rows +1e30, -2e30 and +1e13 come to -1e30 + 1e13, which no double
-    // cancels: the offset rounded to +1e30 left 1e13 free shares, and one of
-    // -1e13 swallowed the payment.
+    // cancels: one offset rounded to +1e30 left 1e13 free shares, and one of
+    // -1e13 swallowed the payment. Two rows cancel it exactly.
     const other = lp('o', 1000, 'o', 1000, 0)
     for (const last of [1e13, -1e13]) {
       const rows = [
@@ -1363,8 +1380,25 @@ describe('LP shares issued at the pools value', () => {
         lp('a', -2e30, 'a2', undefined, 2),
         lp('a', last, 'a3', undefined, 3),
       ]
-      expect(getLiquidityIssue(rows, 'a', 100, 1000).shares).toBeNaN()
+      const issue = getLiquidityIssue(rows, 'a', 100, 1000)
+      expect(issue.adjustments.length).toBeGreaterThan(1)
+      const offset = [
+        ...rows,
+        ...issue.adjustments.map((a, i) =>
+          lp(a.userId, 0, 'f' + i, a.shares, 4)
+        ),
+      ]
+      // No free shares and nothing swallowed: exactly 0, then the issue.
+      expect(getLiquiditySharesByUser(offset).a).toBe(0)
+      expect(issue.shares).toBeCloseTo(100, 9)
     }
+    // One no rows can bring to 0 waits, alone (getLiquidityIssues defers it).
+    const overflow = [
+      other,
+      lp('a', -1e308, 'a1', undefined, 1),
+      lp('a', -1e308, 'a2', undefined, 2),
+    ]
+    expect(getLiquidityIssue(overflow, 'a', 100, 1000).shares).toBeNaN()
     // One that cancels exactly is issued as before.
     const exact = [
       other,

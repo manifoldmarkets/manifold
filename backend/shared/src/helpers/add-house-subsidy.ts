@@ -17,6 +17,10 @@ import {
   SupabaseTransaction,
 } from 'shared/supabase/init'
 import { getAddLiquidityFields } from 'common/liquidity-units'
+import {
+  marketKeepsLpUnits,
+  reconcileOwnPending,
+} from 'shared/helpers/liquidity-shares'
 import { APIError } from 'common/api/utils'
 import { updateContract } from 'shared/supabase/contracts'
 import { FieldVal } from 'shared/supabase/utils'
@@ -57,6 +61,9 @@ export const addHouseSubsidy = async (contractId: string, amount: number) => {
     // added now would wait in pending liquidity that an unresolve
     // overwrites.
     if (await isResolvedUnderLock(tx, contractId, { answers: 'any' })) return
+    // Before it is counted in: the rows' pending brought down to what the
+    // buckets hold, so this subsidy is the house's own whole.
+    await reconcileOwnPending(tx, contractId)
     await updateContract(tx, contractId, {
       subsidyPool: FieldVal.incrementFromZero(amount),
       totalLiquidity: FieldVal.increment(amount),
@@ -107,9 +114,10 @@ const isResolvedUnderLock = async (
 }
 
 // The provision, under the market's row lock, after the add's own
-// increment to pending liquidity. On a market that keeps LP shares, with the
-// switch on, it is the house's own pending liquidity, with no shares until
-// the drizzle deploys it (getAddLiquidityFields), as a user's add is.
+// increment to pending liquidity. On a market that keeps LP shares (the
+// switch on, or a row carrying them), it is the house's own pending
+// liquidity, with no shares until the drizzle deploys it
+// (getAddLiquidityFields), as a user's add is.
 const insertHouseLiquidity = async (
   tx: SupabaseTransaction,
   contract: CPMMContract | MultiContract,
@@ -118,7 +126,11 @@ const insertHouseLiquidity = async (
 ) => {
   await insertLiquidity(tx, {
     ...provision,
-    ...getAddLiquidityFields(contract, amount),
+    ...getAddLiquidityFields(
+      contract,
+      amount,
+      await marketKeepsLpUnits(tx, contract.id)
+    ),
   })
 }
 
@@ -199,6 +211,7 @@ export const addHouseSubsidyToAnswer = async (
     // Taking these in reverse order can drop this post-bet subsidy on deadlock.
     // A market or answer resolved since it was read gets none, as above.
     if (await isResolvedUnderLock(tx, contractId, { answerId })) return
+    await reconcileOwnPending(tx, contractId)
 
     // Only an open answer of this market takes it, and then the rest. Both
     // columns are nullable: a null counts as 0, or the sum would be null and

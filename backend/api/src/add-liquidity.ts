@@ -14,7 +14,12 @@ import {
   convertsToCpmmMulti2,
   INDEPENDENT_LIQUIDITY_EARMARK_ENABLED,
   isMultiCpmm,
+  usesLpUnits,
 } from 'common/contract'
+import {
+  marketKeepsLpUnits,
+  reconcileOwnPending,
+} from 'shared/helpers/liquidity-shares'
 import { FieldVal } from 'shared/supabase/utils'
 import { updateContract } from 'shared/supabase/contracts'
 import { addSubsidyToOpenAnswers, getAnswer } from 'shared/supabase/answers'
@@ -137,6 +142,31 @@ export const addContractLiquidity = async (
     // that switches reads/bets/drizzle to the v2 (lossless + reversible-fill) path. Gated behind its
     // own kill switch, separate from v2 creation, so it stays inert until deliberately enabled.
     const shouldConvertToV2 = convertsToCpmmMulti2(contract)
+    // The market as this add leaves it.
+    const kind = {
+      mechanism: shouldConvertToV2 ? 'cpmm-multi-2' : contract.mechanism,
+      shouldAnswersSumToOne:
+        'shouldAnswersSumToOne' in contract
+          ? contract.shouldAnswersSumToOne
+          : undefined,
+    }
+
+    // On a market that can keep LP shares, the market's row now, in a
+    // statement of its own and after the debit above (taken before it, the
+    // lock would wait on a bet that holds the bets queue's slot for the
+    // market while waiting for the row). Under it, before anything of this
+    // add is counted: pending the rows say they own beyond what a bucket
+    // holds is brought down to it, so this deposit is its provider's own
+    // whole (reconcileOwnPending); and whether the market keeps LP shares,
+    // which decides how the add is recorded.
+    let keepsUnits = false
+    if (usesLpUnits(kind)) {
+      await tx.oneOrNone(`select 1 from contracts where id = $1 for update`, [
+        contractId,
+      ])
+      await reconcileOwnPending(tx, contractId)
+      keepsUnits = await marketKeepsLpUnits(tx, contractId)
+    }
 
     // A resolution that committed after this transaction read the market has
     // already paid out its pools and pending subsidy, and would strand this
@@ -218,11 +248,11 @@ export const addContractLiquidity = async (
       await refuseIfResolved()
     }
 
-    // On a market that keeps LP shares, with the switch on, the add is the
-    // provider's own pending liquidity, with no shares yet: the drizzle
-    // issues them part by part as it deploys it, at what the pools are
-    // worth then (getAddLiquidityFields). Nothing is priced now. Otherwise
-    // main's row, counted at par.
+    // On a market that keeps LP shares, the add is the provider's own
+    // pending liquidity, with no shares yet: the drizzle issues them part by
+    // part as it deploys it, at what the pools are worth then
+    // (getAddLiquidityFields). Nothing is priced now. Otherwise main's row,
+    // counted at par.
     const newLiquidityProvision = {
       ...getNewLiquidityProvision(
         userId,
@@ -231,16 +261,7 @@ export const addContractLiquidity = async (
         answerId,
         answerIds
       ),
-      ...getAddLiquidityFields(
-        {
-          mechanism: shouldConvertToV2 ? 'cpmm-multi-2' : contract.mechanism,
-          shouldAnswersSumToOne:
-            'shouldAnswersSumToOne' in contract
-              ? contract.shouldAnswersSumToOne
-              : undefined,
-        },
-        subsidyAmount
-      ),
+      ...getAddLiquidityFields(kind, subsidyAmount, keepsUnits),
     }
 
     const liquidityRow = await insertLiquidity(tx, newLiquidityProvision)

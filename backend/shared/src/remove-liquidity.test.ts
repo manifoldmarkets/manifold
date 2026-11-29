@@ -721,9 +721,15 @@ it('lets a market withdraw beside a provider whose old rows left them a little',
 it('refuses, writing nothing, where a provider holds so large a position that their payout could round away the bound', async () => {
   // A provider with 1e13 winning shares: their liquidity payout and their
   // trading payout are credited as one amount, an ulp of which is Ṁ0.002
-  // (the second reviewer case). Resolution can't keep Ṁ0.0001 there.
+  // (the second reviewer case). Resolution can't keep Ṁ0.0001 there. (On
+  // a market that keeps no LP shares a withdrawal is as branch A's, which
+  // had no such bound.)
+  setUnits(true)
   largestPosition = 1e13
-  await expect(invoke(300)).rejects.toMatchObject({ code: 403 })
+  const refused = invoke(300)
+  await expect(refused).rejects.toMatchObject({ code: 403 })
+  // The refusal says how much can be withdrawn: nothing.
+  await expect(refused).rejects.toThrow(/at most \D*0\.00 can be withdrawn/)
   expect(payments).toHaveLength(0)
   expect(updateContract).not.toHaveBeenCalled()
   expect(jest.mocked(transaction.one).mock.calls[0][1]).toEqual([
@@ -1251,4 +1257,17 @@ describe('removeContractLiquidityInTx on a market that keeps LP shares', () => {
       expect.objectContaining({ toId: 'alice', amount: 500 }),
     ])
   })
+})
+
+it('withdraws as branch A did from a market that keeps no LP shares, however large its pools', async () => {
+  // A 1e10 pool and one provider at par (#4391): no settlement bound.
+  contract.pool = { YES: 1e10, NO: 1e10 }
+  contract.subsidyPool = 0
+  contract.totalLiquidity = 1e10
+  liquidities = [lp('alice', 1e10, 'a')]
+  await invoke(1)
+  expect(contract.pool).toEqual({ YES: 1e10 - 1, NO: 1e10 - 1 })
+  expect(payments).toEqual([
+    expect.objectContaining({ toId: 'alice', amount: 1 }),
+  ])
 })

@@ -6,11 +6,16 @@ import {
   usesLpUnits,
 } from 'common/contract'
 import {
+  DRIZZLE_PENDING_THRESHOLD,
   getLiquidityDeployPlan,
   getLiquidityPoolsAndBuckets,
+  isWritableDeployPlan,
 } from 'common/liquidity-units'
 import { convertLiquidity } from 'common/supabase/liquidity'
-import { insertLiquidityAdjustments } from 'shared/helpers/liquidity-shares'
+import {
+  insertLiquidityAdjustments,
+  marketKeepsLpUnits,
+} from 'shared/helpers/liquidity-shares'
 import { mapAsync } from 'common/util/promise'
 import { APIError } from 'common/api/utils'
 import {
@@ -149,20 +154,6 @@ export const drizzleLiquidity = async () => {
     log('left', waiting, 'markets and answers pending until prices settle')
 }
 
-// Whether a market that can keep LP shares (usesLpUnits) does: once the
-// switch is on, or once any of its rows carries them.
-const keepsLpUnits = async (tx: SupabaseDirectClient, contractId: string) =>
-  LP_UNITS_ENABLED ||
-  (
-    await tx.one<{ units: boolean }>(
-      `select exists (
-        select 1 from contract_liquidity
-        where contract_id = $1 and data ? 'shares'
-      ) as units`,
-      [contractId]
-    )
-  ).units
-
 // Returns whether the market's pending liquidity was left where it is
 // because its prices haven't settled. Adds the market to `unitsMarkets` if
 // it keeps LP shares.
@@ -211,7 +202,10 @@ const drizzleMarket = async (
 
     // A market that keeps LP shares: every bucket, a quarter of each add
     // at a time, issued shares at what the pools are worth now.
-    if (usesLpUnits(contract) && (await keepsLpUnits(pgTrans, contractId))) {
+    if (
+      usesLpUnits(contract) &&
+      (await marketKeepsLpUnits(pgTrans, contractId))
+    ) {
       unitsMarkets.add(contractId)
       waits(await drizzleUnitsMarket(pgTrans, contract, snapshot, checkedAt))
       return
@@ -421,8 +415,8 @@ const drizzleUnitsMarket = async (
   const { pools, buckets } = market
   if (
     !(
-      buckets.market > 1e-7 ||
-      Object.values(buckets.answers).some((x) => x > 1e-7)
+      buckets.market > DRIZZLE_PENDING_THRESHOLD ||
+      Object.values(buckets.answers).some((x) => x > DRIZZLE_PENDING_THRESHOLD)
     )
   )
     return undefined
@@ -447,6 +441,10 @@ const drizzleUnitsMarket = async (
   if (plan.rowsWait)
     log('left the added liquidity of', slug, 'pending:', plan.rowsWait)
   if (!(plan.amount > 0)) return undefined
+  // Nothing is written that can't be stored as it is: a number past what a
+  // double holds, a pool side at 0, a bucket below 0.
+  if (!isWritableDeployPlan(plan))
+    return 'a plan with numbers that cannot be stored'
 
   const lossWait = getDrizzleLossWaitReason(
     snapshot,
@@ -593,7 +591,7 @@ const drizzleAnswer = async (pg: SupabaseDirectClient, answerId: string) => {
         mechanism: row.mechanism,
         shouldAnswersSumToOne: !!row.sums_to_one,
       }) &&
-      (await keepsLpUnits(tx, answer.contractId))
+      (await marketKeepsLpUnits(tx, answer.contractId))
     )
       return
     const isV2 = row?.mechanism === 'cpmm-multi-2'

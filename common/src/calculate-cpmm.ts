@@ -1849,8 +1849,12 @@ export function maximumRemovableLiquidity(pool: { [outcome: string]: number }) {
 //
 // What it can't do: a withdrawal of P or more would leave the worst outcome
 // unfunded. Every pool side keeps at least `floor` shares (MINIMUM_LIQUIDITY,
-// as on a binary market), and no answer's p is pushed past 1%-99% unless it
-// stays where it was (the bounds an add keeps to).
+// as on a binary market), as stored: a pool it leaves is one the next
+// withdrawal accepts. No answer's p is pushed past 1%-99%, with one
+// exception: an answer whose p is already outside it (from before adds kept
+// to the band) may stay there, provided the withdrawal moves it no further
+// out, so that one old answer does not stop every withdrawal from the
+// market.
 export type MultiPools = {
   [answerId: string]: { pool: { YES: number; NO: number }; p: number }
 }
@@ -2006,10 +2010,7 @@ export function removeCpmmMulti2SumToOneLiquidity(
     }
     if (!Number.isFinite(newPool.YES) || !Number.isFinite(newPool.NO))
       return { error: 'An answer pool is not valid' }
-    if (
-      !(newPool.YES >= floor * (1 - MULTI_REMOVAL_TOLERANCE)) ||
-      !(newPool.NO >= floor * (1 - MULTI_REMOVAL_TOLERANCE))
-    )
+    if (!(newPool.YES >= floor) || !(newPool.NO >= floor))
       return { error: 'Remaining liquidity too low' }
     let newP = pForProbability(newPool, prob)
     // Re-solving p can put a price a few ulps on the other side of 1% or 99%
@@ -2307,15 +2308,26 @@ export function getLiquiditySharesOffset(
   return raw < 0 ? -raw : undefined
 }
 
+// How many rows of amount 0 an offset may take. The first brings its
+// provider's rows to the double nearest 0 shares; the next take off what the
+// decimals the rows are kept as still leave (rows of +10.000000000000002 and
+// -110 need 99.999999999999998, which no single double is).
+const MAX_OFFSET_ROWS = 4
+
 // The shares each of `adds` is issued going into pools valued at
 // `poolValue`, all at the one price a share has before any of them, and the
 // rows of amount 0 due before them: the first provider's offset and grant
-// (getLiquiditySharesGrant), then an offset for each provider issued to
-// whose rows come to less than 0. `valid` is false, and every issue NaN,
-// where any of them isn't a positive finite number of shares, an offset
-// doesn't bring its provider to exactly 0, or the grant doesn't leave the
-// first provider holding the pools' value (rows too large for a double to
-// cancel): nothing is issued then.
+// (getLiquiditySharesGrant), then the offset of each provider issued to
+// whose rows come to less than 0. An offset is as many rows as bring its
+// provider to exactly 0 as decimals, up to MAX_OFFSET_ROWS.
+//
+// `valid` is false, and every issue NaN, where the price itself can't be
+// trusted: shares that aren't a positive finite number, a grant that
+// doesn't leave the first provider holding the pools' value, or a first
+// provider no offset brings to 0. A provider whose own offset can't be made
+// exact is `deferred`: their issues are NaN and their liquidity waits, and
+// everyone else is issued at the same price (an offset only brings its
+// provider to 0, so it moves nobody's shares and not the price).
 export function getLiquidityIssues(
   liquidities: LiquidityProvision[],
   adds: { userId: string; amount: number }[],
@@ -2325,42 +2337,59 @@ export function getLiquidityIssues(
   if (adds.length === 0)
     return {
       adjustments,
-      shares: [],
+      shares: [] as number[],
       totalShares: getLiquiditySharesTotal(liquidities),
       valid: true,
+      deferred: [] as string[],
     }
-  // Offsets that leave their provider at anything but exactly 0.
-  let inexact = false
+  // The rows that bring `id` to exactly 0 shares, if their rows come to
+  // less; undefined if MAX_OFFSET_ROWS rows can't.
   const offsetFor = (rows: LiquidityProvision[], id: string) => {
-    const offset = getLiquiditySharesOffset(rows, id)
-    if (offset === undefined) return
-    const adjustment = { userId: id, shares: offset }
-    if (getRawShares([...rows, adjustmentRow(adjustment)], id) !== 0)
-      inexact = true
-    adjustments.push(adjustment)
+    const added: { userId: string; shares: number }[] = []
+    if (!(getRawShares(rows, id) < 0)) return added
+    for (let i = 0; i <= MAX_OFFSET_ROWS; i++) {
+      const raw = getRawShares([...rows, ...added.map(adjustmentRow)], id)
+      if (raw === 0) return added
+      if (!Number.isFinite(raw) || i === MAX_OFFSET_ROWS) return undefined
+      added.push({ userId: id, shares: -raw })
+    }
+    return undefined
   }
+  let invalid = false
   const grant = getLiquiditySharesGrant(liquidities, poolValue)
   if (grant) {
-    offsetFor(liquidities, grant.userId)
+    const offset = offsetFor(liquidities, grant.userId)
+    if (offset) adjustments.push(...offset)
+    else invalid = true
     adjustments.push(grant)
   }
-  for (const userId of uniq(adds.map((a) => a.userId)))
-    offsetFor([...liquidities, ...adjustments.map(adjustmentRow)], userId)
+  const deferred = new Set<string>()
+  for (const userId of uniq(adds.map((a) => a.userId))) {
+    const offset = offsetFor(
+      [...liquidities, ...adjustments.map(adjustmentRow)],
+      userId
+    )
+    if (offset) adjustments.push(...offset)
+    else deferred.add(userId)
+  }
   const rows = [...liquidities, ...adjustments.map(adjustmentRow)]
   // One price for every add: the shares out and the value before them.
   const totalShares = getLiquiditySharesTotal(rows)
-  const shares = adds.map(({ amount }) =>
-    !(totalShares > 0)
+  const shares = adds.map(({ userId, amount }) =>
+    deferred.has(userId)
+      ? NaN
+      : !(totalShares > 0)
       ? amount
       : !(poolValue > 0)
       ? NaN
       : (amount * totalShares) / poolValue
   )
-  const total = totalShares + sum(shares)
+  const issued = shares.filter((_, i) => !deferred.has(adds[i].userId))
+  const total = totalShares + sum(issued)
   const granted = grant ? getLiquiditySharesByUser(rows)[grant.userId] ?? 0 : 0
   const valid =
-    !inexact &&
-    shares.every((s) => Number.isFinite(s) && s > 0) &&
+    !invalid &&
+    issued.every((s) => Number.isFinite(s) && s > 0) &&
     Number.isFinite(total) &&
     adjustments.every((a) => Number.isFinite(a.shares)) &&
     (!grant || Math.abs(granted - poolValue) <= 1e-9 * poolValue)
@@ -2370,6 +2399,7 @@ export function getLiquidityIssues(
     // The shares out before the adds, the adjustments counted.
     totalShares,
     valid,
+    deferred: [...deferred],
   }
 }
 

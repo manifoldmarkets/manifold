@@ -1,4 +1,4 @@
-import { groupBy, sumBy } from 'lodash'
+import { groupBy, sortBy, sumBy } from 'lodash'
 import { Answer } from './answer'
 import { getCpmmLiquidityPoolWeights } from './calculate-cpmm'
 import { CPMMContract } from './contract'
@@ -337,7 +337,7 @@ const getLiquidityPayoutsWithOwnPending = (
   const own = getOwnPendingByUser(split)
   const byShares = sumExactlyIfPossible([...poolTerms, getJointPending(split)])
   const weights = getCpmmLiquidityPoolWeights(liquidities)
-  return Object.keys({ ...weights, ...own })
+  const payouts = Object.keys({ ...weights, ...own })
     .map((userId) => ({
       userId,
       payout: sumExactlyIfPossible([
@@ -346,6 +346,40 @@ const getLiquidityPayoutsWithOwnPending = (
       ]),
     }))
     .filter(({ payout }) => payout > 0)
+  return withExactTotal(
+    payouts,
+    sumExactlyIfPossible([...Object.values(own), byShares > 0 ? byShares : 0])
+  )
+}
+
+// Payouts that add up exactly to `total`, as the decimals they are credited
+// as. Each provider's is rounded on its own, so together they can be a hair
+// off (three equal holders of 100 are each paid 33.33333333333333): the
+// largest payout, then the first by user id, takes the difference, where it
+// is within rounding of that payout and leaves it positive. Otherwise, or
+// where no double makes the sum exact, they are as they were.
+const withExactTotal = (
+  payouts: { userId: string; payout: number }[],
+  total: number
+) => {
+  if (payouts.length < 2 || !(Number.isFinite(total) && total > 0))
+    return payouts
+  const values = payouts.map((p) => p.payout)
+  if (!values.every(Number.isFinite)) return payouts
+  if (exactDecimalSum(values) === total) return payouts
+  const [largest] = sortBy(payouts, [(p) => -p.payout, (p) => p.userId])
+  const others = payouts.filter((p) => p !== largest).map((p) => p.payout)
+  const settled = exactDecimalSum([total, ...others.map((x) => -x)])
+  if (
+    !(settled > 0) ||
+    !(
+      Math.abs(settled - largest.payout) <=
+      1e-12 * Math.max(1, largest.payout)
+    ) ||
+    exactDecimalSum([...others, settled]) !== total
+  )
+    return payouts
+  return payouts.map((p) => (p === largest ? { ...p, payout: settled } : p))
 }
 
 export const getLiquidityPoolPayouts = (
@@ -366,10 +400,13 @@ export const getLiquidityPoolPayouts = (
 
   const weights = getCpmmLiquidityPoolWeights(liquidities)
 
-  return Object.entries(weights).map(([providerId, weight]) => ({
-    userId: providerId,
-    payout: weight * finalPool,
-  }))
+  return withExactTotal(
+    Object.entries(weights).map(([providerId, weight]) => ({
+      userId: providerId,
+      payout: weight * finalPool,
+    })),
+    finalPool
+  )
 }
 
 export const getIndependentMultiLiquidityPoolPayouts = (
@@ -425,12 +462,15 @@ export const getMultiLiquidityPoolPayouts = (
   // Every provider is paid their share, however small, as on a binary
   // market: leaving out payouts under some cut-off would cost a provider
   // whose share a withdrawal had made small.
-  return Object.entries(weightsByUser)
-    .map(([userId, weight]) => ({
-      userId,
-      payout: weight * totalPayout,
-    }))
-    .filter(({ payout }) => payout > 0)
+  return withExactTotal(
+    Object.entries(weightsByUser)
+      .map(([userId, weight]) => ({
+        userId,
+        payout: weight * totalPayout,
+      }))
+      .filter(({ payout }) => payout > 0),
+    totalPayout
+  )
 }
 
 export const getMktFixedPayouts = (
@@ -522,8 +562,11 @@ export const getLiquidityPoolProbPayouts = (
 
   const weights = getCpmmLiquidityPoolWeights(liquidities)
 
-  return Object.entries(weights).map(([providerId, weight]) => ({
-    userId: providerId,
-    payout: weight * finalPool,
-  }))
+  return withExactTotal(
+    Object.entries(weights).map(([providerId, weight]) => ({
+      userId: providerId,
+      payout: weight * finalPool,
+    })),
+    finalPool
+  )
 }
