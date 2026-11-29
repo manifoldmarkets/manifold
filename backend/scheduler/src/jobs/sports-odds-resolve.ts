@@ -7,6 +7,7 @@
 
 import { MINUTE_MS } from 'common/util/time'
 import { isSportsBdlEnabled } from 'common/bdl/rollout'
+import { refreshScheduledEntrantResults } from 'shared/bdl/scheduled-entrant-results'
 import { MajorPollAttempts, pollMajorScores } from 'shared/bdl/nba-scores'
 import { settlePendingMajorGames } from 'shared/bdl/settle-nba-game'
 import { log } from 'shared/utils'
@@ -45,6 +46,7 @@ let current: { id: string } | undefined
 let nextRunId = 0
 
 export async function resolveOddsSportsMarkets() {
+  refreshScheduledEntrantResults()
   // The existing tick drives both sources. Waiting for a BDL quota slot must
   // neither delay Odds resolution nor start a second BDL read on the next tick.
   if (
