@@ -105,7 +105,8 @@ export async function settlePendingMajorGames(
   const rows = await pg.manyOrNone<{ id: string; pendingNotice: boolean }>(
     `select id, exists(select 1 from sports_resolution_notices n where n.contract_id=c.id) as "pendingNotice" from contracts c where creator_id = any($1) and id > $2
       and token = 'MANA' and visibility = 'public' and deleted is not true
-      and data @> $3::jsonb and data->>'sportsLeagueKey'=any($4::text[]) and data ? 'sportsFundedAnswerIds'
+      and (data @> $3::jsonb or data @> '{"sportsProvider":"bdl","sportsLeagueKey":"pga","sportsMarketType":"winner","sportsStartKnown":true}'::jsonb)
+      and data->>'sportsLeagueKey'=any($4::text[]) and data ? 'sportsFundedAnswerIds'
       and (data ? 'sportsPendingCorrection' or data ? 'sportsCorrectionObservation'
         or (resolution is null and close_time <= now() and data ? 'sportsFinalObservation' and ${nbaFirstResolution} is null)
         or exists(select 1 from sports_resolution_notices n where n.contract_id=c.id))

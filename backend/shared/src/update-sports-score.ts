@@ -12,6 +12,7 @@ export async function updateSportsScore(
     identity: Record<string, unknown>
     readStartedAt: number
     closeOnFinal?: { closeTime: number }
+    rescheduledClose?: number
   }
 ) {
   const time = patch.sportsLiveUpdatedTime
@@ -28,8 +29,13 @@ export async function updateSportsScore(
       floor(extract(epoch from clock_timestamp())*1000)::bigint) as ms from locked
   )`
     : ''
+  const reschedule = binding?.rescheduledClose
   const closePatch = closing
     ? " || jsonb_build_object('closeTime', cutoff.ms, 'sportsFinalCutoffTime', cutoff.ms)"
+    : reschedule !== undefined
+    ? ` || case when close_time > clock_timestamp() and data->'sportsScheduledCloseTime' = data->'closeTime'
+          and coalesce(data->>'sportsLiveStatus','') not in ('IN_PLAY','PAUSED')
+          then jsonb_build_object('closeTime',$7::bigint) else '{}'::jsonb end`
     : ''
   const bound = binding
     ? `and data @> $4::jsonb and creator_id = any($5)
@@ -63,7 +69,11 @@ export async function updateSportsScore(
             JSON.stringify(binding.identity),
             MANIFOLD_SPORTS_USER_IDS,
             binding.readStartedAt,
-            ...(closing ? [closing.closeTime] : []),
+            ...(closing
+              ? [closing.closeTime]
+              : reschedule !== undefined
+              ? [reschedule]
+              : []),
           ]
         : []),
     ]
