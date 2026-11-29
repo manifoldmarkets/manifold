@@ -952,6 +952,27 @@ describe('addAnswerToCpmmMulti2Pools, refusing', () => {
       })
   })
 
+  it('never opens above its opening price, even where a listed p rounds its price away', () => {
+    // A listed answer at 99.5% on a p a hair below 1, which no market holds:
+    // adjacent doubles of p price it far apart, so it gives far more than
+    // the new answer's 2% or nothing. The split before this change opened
+    // the new answer at 2.9% on what it gave; this one doesn't open it above
+    // 2%, here by refusing.
+    const other = { YES: 250, NO: 100 }
+    const before: Pools = {
+      a0: { pool: { YES: 100, NO: 2.20934381900406e-12 }, p: 1 - 2 ** -53 },
+      other: { pool: other, p: pForProbability(other, 0.005) },
+    }
+    expect(prob(before.a0)).toBeCloseTo(0.995, 9)
+    const prior = splitBeforeThisChange(before, 'other', 'new', 25)!
+    expect(prob(prior.new)).toBeGreaterThan(0.028)
+    const { pools } = split(before, 25)
+    expect(
+      pools === undefined ||
+        prob(pools.new) <= newAnswerOpeningProb(0.005) * (1 + 1e-12)
+    ).toBe(true)
+  })
+
   it('keeps the fee where the fold shrinks a pool far deeper than it, and refuses pools too extreme to split', () => {
     // No market holds pools like these. Other's 25 NO beyond its YES folds
     // into a listed answer with a NO side of 1e18 beside 10 YES by shrinking
