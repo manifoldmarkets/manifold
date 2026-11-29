@@ -1,6 +1,5 @@
 import {
   BDL_DEFAULT_STARTING_LIQUIDITY,
-  BDL_GLOBAL_RUN_CAP,
   BDL_MIN_CREATION_LEAD_MS,
   BDL_REISSUED_EVENT_MATCH_WINDOW_MS,
 } from 'common/bdl/constants'
@@ -213,8 +212,7 @@ export async function runMajorCreation(
   const selected = options.keys && new Set(options.keys)
   const batch = new Set<string>(),
     planned = new Map<MajorLeague, number>()
-  let plannedTotal = 0,
-    warnedLow = false
+  let warnedLow = false
   const creatorId = manifoldSportsUserId(isProd())
   let creator: Awaited<ReturnType<typeof sportsCreator>> | undefined
   const push = (decision: MajorCreationDecision) => {
@@ -339,8 +337,7 @@ export async function runMajorCreation(
             (event, detail) => log.warn('[sports-bdl-odds] ' + event, detail)
           )
         }
-        let perLeague = 0,
-          groupIds: string[] | null | undefined
+        let groupIds: string[] | null | undefined
         for (const { game, start, eventId } of slate.sort(
           (a, b) => a.start - b.start || a.game.id - b.game.id
         )) {
@@ -390,12 +387,6 @@ export async function runMajorCreation(
             if (line.source === 'none') hold('no eligible moneyline')
             decision.ante = settings?.baseAnte ?? BDL_DEFAULT_STARTING_LIQUIDITY
             if (!settings) hold('budget-unconfigured')
-            if (
-              league !== 'nba' &&
-              (perLeague >= config.perRunCap ||
-                plannedTotal >= BDL_GLOBAL_RUN_CAP)
-            )
-              hold('run cap')
             groupIds ??= await existingMajorGroups(pg, settings.groupSlugs)
             if (!groupIds) hold('configured group unavailable')
             params.groupIds = groupIds
@@ -497,8 +488,7 @@ export async function runMajorCreation(
               creator ??= await sportsCreator()
               const contract = await createSportsContract(pg, creator, params, {
                 groupEmbeddingBatch: batch,
-                assertFundingEnabled:
-                  league === 'nba' ? assertFundingEnabled : undefined,
+                assertFundingEnabled,
                 minLeadMs: BDL_MIN_CREATION_LEAD_MS,
                 now: () => clock.now(),
                 allowCanceledEventId,
@@ -508,7 +498,7 @@ export async function runMajorCreation(
                     ...budget,
                     ante: ante.ante,
                   })
-                  if (league === 'nba') assertFundingEnabled()
+                  assertFundingEnabled()
                   if (options.operator) {
                     await confirmCurrent(tx)
                     if (
@@ -567,7 +557,7 @@ export async function runMajorCreation(
                     !isEqual({ ...fresh, sampledTime: line.sampledTime }, line)
                   )
                     hold('opening line changed or expired')
-                  if (options.operator) assertFundingEnabled()
+                  assertFundingEnabled()
                   decision.ante = ante.ante
                   return ante
                 },
@@ -575,8 +565,6 @@ export async function runMajorCreation(
               decision.status = 'created'
               decision.contractId = contract.id
             }
-            perLeague++
-            plannedTotal++
           } catch (e) {
             if (e instanceof SportsMarketAlreadyExistsError) {
               decision.reason = 'market already exists'
