@@ -111,27 +111,61 @@ const poolPayout = (pools: Pools, winner: string) =>
     id === winner ? pool.YES : pool.NO
   )
 
+// A double as the whole number of 2^-1074 it is, so sums of balances are
+// exact: a Ṁ25 slip beside balances of 1e18 shows.
+const exactly = (x: number) => {
+  const view = new DataView(new ArrayBuffer(8))
+  view.setFloat64(0, x)
+  const bits = view.getBigUint64(0)
+  const exponent = Number((bits >> BigInt(52)) & BigInt(0x7ff))
+  const fraction = bits & ((BigInt(1) << BigInt(52)) - BigInt(1))
+  const mantissa =
+    exponent === 0 ? fraction : fraction | (BigInt(1) << BigInt(52))
+  const units = mantissa << BigInt(Math.max(exponent, 1) - 1)
+  return bits >> BigInt(63) ? -units : units
+}
+
+// Whether `winner` winning pays exactly what it did before the split (Other
+// winning, for the new answer), plus the fee, but for rounding: of its own
+// YES, and of each NO balance it pays from that moved, a few ulps of each.
+const paysTheFee = (
+  before: Pools,
+  after: Pools,
+  winner: string,
+  fee: number,
+  newId: string
+) => {
+  const was = winner === newId ? 'other' : winner
+  const sides = (pools: Pools, w: string) =>
+    Object.entries(pools).map(([id, { pool }]) =>
+      id === w ? pool.YES : pool.NO
+    )
+  let slip = -exactly(fee)
+  for (const side of sides(after, winner)) slip += exactly(side)
+  for (const side of sides(before, was)) slip -= exactly(side)
+  const moved = sumBy(Object.entries(after), ([id, { pool }]) =>
+    id === winner || before[id]?.pool.NO === pool.NO ? 0 : pool.NO
+  )
+  const rounding =
+    1e-9 * (1 + fee) +
+    8 * Number.EPSILON * (after[winner].pool.YES + before[was].pool.YES + moved)
+  return (slip < BigInt(0) ? -slip : slip) <= exactly(rounding)
+}
+
 // The pools pay what they did whichever answer wins, plus the fee, to within
-// rounding of the shares they hold.
+// rounding of the balances that moved.
 const expectSplitKeepsPayouts = (
   before: Pools,
   after: Pools,
   fee: number,
   newId = 'new'
 ) => {
-  const shares = sumBy(Object.values(before), ({ pool }) => pool.YES + pool.NO)
-  const expectPays = (winner: string, was: number) =>
-    expect(Math.abs(poolPayout(after, winner) - (was + fee))).toBeLessThan(
-      1e-12 * (shares + fee)
-    )
-  for (const id of Object.keys(before)) {
-    const was = poolPayout(before, id)
-    if (id === 'other') {
-      // Whichever part of Other wins, the pools pay what Other winning did.
-      expectPays(newId, was)
-      expectPays('other', was)
-    } else expectPays(id, was)
-  }
+  // Whichever part of Other wins, the pools pay what Other winning did.
+  for (const winner of Object.keys(after))
+    expect([winner, paysTheFee(before, after, winner, fee, newId)]).toEqual([
+      winner,
+      true,
+    ])
 }
 
 // How far a billionth of a mana on either side moves an answer. An answer
@@ -721,18 +755,17 @@ describe('addAnswerToCpmmMulti2Pools', () => {
           )
       const atTop = (p: number) => p >= MAX_CPMM_PROB * (1 - 1e-9)
       const listedIds = Object.keys(before).filter((id) => id !== 'other')
-      // What Other has is what the listed prices leave, which is Other's own
-      // price unless a listed answer at its p bound gave some of its.
+      // What Other has before the split sets the opening price.
       const openAt = newAnswerOpeningProb(
-        1 - sumBy(listedIds, (id) => prob(after[id]))
+        1 - sumBy(listedIds, (id) => prob(before[id]))
       )
       // The new answer opens at half of Other, or 2%, where the pools can back
       // that, and never higher. Where it opens lower, something held it there,
       // and nothing promises it 1%:
       // - its own pool, priced as high as a p in band puts it, at 0.99, on all
       //   the NO the new Other could spare: the new Other's p is at 0.99 too,
-      //   on just the NO that holds its own price, or it's down to the sliver
-      //   it always keeps, a ten-thousandth of what the two had to share;
+      //   on just the NO that holds its own price, or it's down to the hair it
+      //   keeps where its pool has as many YES as NO;
       // - or the listed answers, each of which gave all it could, down to its
       //   p floor.
       expect(prob(after.new)).toBeLessThanOrEqual(openAt * (1 + 1e-9))
@@ -742,7 +775,7 @@ describe('addAnswerToCpmmMulti2Pools', () => {
         const mana = fee + Math.min(YES, NO)
         const feeWorth = fee > 0 ? Math.min(fee, mana / 2) : mana / 2
         const toShare = after.other.pool.NO + after.new.pool.NO - feeWorth
-        const sliver = after.other.pool.NO <= toShare * 1e-4 * (1 + 1e-9)
+        const sliver = after.other.pool.NO <= toShare * 1e-11
         const heldByItsPool =
           atTop(after.new.p) && (atTop(after.other.p) || sliver)
         const heldByTheListed = listedIds.every(
@@ -778,7 +811,7 @@ describe('addAnswerToCpmmMulti2Pools', () => {
     // Other at 0.000001% holds Ṁ10,000,000 of YES against Ṁ9.9 of NO. At a p
     // of 0.99 a pool is priced by a sliver of its NO: 2% takes Ṁ206 of NO for
     // every Ṁ1,000,000 of YES, Ṁ2,062 here, and the Ṁ25 fee and Other's NO are
-    // Ṁ34.9 together. The new Other keeps the Ṁ0.002 that holds its own price
+    // Ṁ34.9 together. The new Other keeps the Ṁ0.001 that holds its own price
     // and the new answer opens on the rest: 0.0345%, the highest price these
     // pools can back. Nothing is lost: every outcome pays what it did plus
     // the fee, and the answer trades up from there like any other.
@@ -799,7 +832,7 @@ describe('addAnswerToCpmmMulti2Pools', () => {
     const before = toPools(answers)
     const fee = 25
     const after = split(before, fee)
-    expect(prob(after.new)).toBeCloseTo(0.0003453725384, 12)
+    expect(prob(after.new)).toBeCloseTo(0.0003453798089, 12)
     expect(prob(after.new)).toBeLessThan(MIN_CPMM_PROB)
     // Its pool holds the fee and all of Other's NO but that sliver, at the
     // highest p in band.
@@ -835,6 +868,29 @@ describe('addAnswerToCpmmMulti2Pools', () => {
         expect(isDrainedPool({ YES: a.poolYes, NO: a.poolNo })).toBe(false)
       expect(traded[i].prob).toBeGreaterThan(added[i].prob)
     }
+  })
+
+  it('never opens above the price Other had before the split, one trade after creation', () => {
+    // A Ṁ1,000 market opened at 99% and 1% Other. Ṁ10 of NO on the listed
+    // answer takes Other to 2.66%, with more NO than YES in its pool, which
+    // the split folds into the listed answer as YES. Its p can't hold its
+    // price on that, so it gives some. Opening the new answer at half of the
+    // room that left, as the split once did, opened it at 2.13%; its opening
+    // price is 2%, from Other before the split, and the new Other takes the
+    // rest.
+    const answers = trade(openAddable([99]), 0, 'NO', 10)
+    const before = toPools(answers)
+    const otherWas = prob(before.other)
+    expect(otherWas).toBeCloseTo(0.02659474736, 9)
+    expect(before.other.pool.NO).toBeGreaterThan(before.other.pool.YES)
+    const after = split(before, 100)
+    expectSplitKeepsPayouts(before, after, 100)
+    expectSane(after)
+    expect(prob(after.new)).toBeLessThanOrEqual(
+      newAnswerOpeningProb(otherWas) * (1 + 1e-12)
+    )
+    expect(prob(after.new)).toBeCloseTo(0.02, 12)
+    expect(prob(after.a0)).toBeLessThanOrEqual(prob(before.a0))
   })
 
   it('opens at 2% on NO from the new Other where the fee alone would not price it', () => {
@@ -1002,6 +1058,30 @@ describe('addCpmmMultiLiquidityAnswersSumToOneV2', () => {
         expect(addCpmmMultiLiquidityAnswersSumToOneV2(before, amount)).toEqual(
           reference(before, amount)
         )
+  })
+
+  it("runs creation's solve only where every answer is in band", () => {
+    // The solve takes some 75ms at 50 answers. With an answer outside the
+    // band the per-answer adds replace whatever it returns, so it isn't run.
+    let solves = 0
+    const counted = (q: number[], ante: number) => {
+      solves++
+      return cpmmMulti2SumToOneCreationPools(q, ante)
+    }
+    const outside: Pools = {
+      a0: poolAt(0.6, 0.6, 500),
+      a1: poolAt(0.4 - 1e-7, 0.4, 500),
+      a2: poolAt(1e-7, 0.98, 800),
+    }
+    const inBand = fromCreation([0.55, 0.3, 0.15], 500)
+    expect(
+      addCpmmMultiLiquidityAnswersSumToOneV2(outside, 100, counted)
+    ).toEqual(reference(outside, 100))
+    expect(solves).toBe(0)
+    expect(
+      addCpmmMultiLiquidityAnswersSumToOneV2(inBand, 100, counted)
+    ).toEqual(reference(inBand, 100))
+    expect(solves).toBe(1)
   })
 
   it('leaves an answer outside 1%-99% as it is', () => {

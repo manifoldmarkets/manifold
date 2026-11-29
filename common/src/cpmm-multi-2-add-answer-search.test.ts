@@ -32,13 +32,6 @@ const prob = ({ pool, p }: Pools[string]) => getCpmmProbability(pool, p)
 const listedIn = (pools: Pools) =>
   Object.keys(pools).filter((id) => id !== 'other' && id !== 'new')
 
-// What the pools pay their providers if `winner` resolves YES: its YES shares
-// and every other answer's NO.
-const poolPayout = (pools: Pools, winner: string) =>
-  sumBy(Object.entries(pools), ([id, { pool }]) =>
-    id === winner ? pool.YES : pool.NO
-  )
-
 // An answer at probability q priced at p, with `yes` YES in its pool.
 const poolAt = (q: number, p: number, yes: number) => {
   const pool = { YES: yes, NO: (yes * (q / (1 - q))) / (p / (1 - p)) }
@@ -65,6 +58,46 @@ const seeded = (seed: number) => {
 const split = (before: Pools, fee: number) =>
   addAnswerToCpmmMulti2Pools(before, 'other', 'new', fee)
 
+// A double as the whole number of 2^-1074 it is, so sums of balances are
+// exact: a Ṁ25 slip beside balances of 1e18 shows.
+const exactly = (x: number) => {
+  const view = new DataView(new ArrayBuffer(8))
+  view.setFloat64(0, x)
+  const bits = view.getBigUint64(0)
+  const exponent = Number((bits >> BigInt(52)) & BigInt(0x7ff))
+  const fraction = bits & ((BigInt(1) << BigInt(52)) - BigInt(1))
+  const mantissa =
+    exponent === 0 ? fraction : fraction | (BigInt(1) << BigInt(52))
+  const units = mantissa << BigInt(Math.max(exponent, 1) - 1)
+  return bits >> BigInt(63) ? -units : units
+}
+
+// Whether `winner` winning pays exactly what it did before the split (Other
+// winning, for the new answer), plus the fee, but for rounding: of its own
+// YES, and of each NO balance it pays from that moved, a few ulps of each.
+const paysTheFee = (
+  before: Pools,
+  after: Pools,
+  winner: string,
+  fee: number
+) => {
+  const was = winner === 'new' ? 'other' : winner
+  const sides = (pools: Pools, w: string) =>
+    Object.entries(pools).map(([id, { pool }]) =>
+      id === w ? pool.YES : pool.NO
+    )
+  let slip = -exactly(fee)
+  for (const side of sides(after, winner)) slip += exactly(side)
+  for (const side of sides(before, was)) slip -= exactly(side)
+  const moved = sumBy(Object.entries(after), ([id, { pool }]) =>
+    id === winner || before[id]?.pool.NO === pool.NO ? 0 : pool.NO
+  )
+  const rounding =
+    1e-9 * (1 + fee) +
+    8 * Number.EPSILON * (after[winner].pool.YES + before[was].pool.YES + moved)
+  return (slip < BigInt(0) ? -slip : slip) <= exactly(rounding)
+}
+
 // What a split breaks of what every split must keep, whatever it opens the new
 // answer at: pools with both sides positive and finite, every p in
 // [0.01, 0.99] (a listed answer's no further out than it was), probabilities
@@ -86,19 +119,10 @@ const brokenInvariants = (before: Pools, after: Pools, fee: number) => {
   }
   if (!(Math.abs(sumBy(Object.values(after), prob) - 1) <= 1e-9))
     broken.push('sum')
-  const shares = sumBy(Object.values(before), ({ pool }) => pool.YES + pool.NO)
-  for (const id of Object.keys(before)) {
-    const was = poolPayout(before, id)
-    // Whichever part of Other wins, the pools pay what Other winning did.
-    for (const winner of id === 'other' ? ['new', 'other'] : [id])
-      if (
-        !(
-          Math.abs(poolPayout(after, winner) - (was + fee)) <=
-          1e-11 * (shares + fee)
-        )
-      )
-        broken.push(`${winner}: payout`)
-  }
+  // Whichever part of Other wins, the pools pay what Other winning did.
+  for (const winner of Object.keys(after))
+    if (!paysTheFee(before, after, winner, fee))
+      broken.push(`${winner}: payout`)
   return broken
 }
 
@@ -132,14 +156,14 @@ const brokenPrices = (before: Pools, after: Pools) => {
 
 // The highest price a brute-force search finds the new answer could open at:
 // every split of Other's mana between the new answer's NO, the new Other's NO
-// and sets, on a grid, with sets up to `most` of the new Other's NO. Its own
+// and sets, on a grid, with sets up to all of the new Other's NO. Its own
 // arithmetic, sharing only the rules: prices on a p in [0.01, 0.99], the new
 // Other at what it keeps (what it has below 1%, else what the new answer
 // leaves it, down to 1%) and never short of that for the NO it gave up, the
 // new answer no higher than newAnswerOpeningProb, no listed price up.
 // Undefined where it finds no split at all. Only for an Other with no more NO
 // than YES, which folds nothing into the listed pools.
-const bestOpening = (before: Pools, fee: number, most: number) => {
+const bestOpening = (before: Pools, fee: number) => {
   // Looked up once: under jest a global is slow to reach, and this is a loop.
   const { min, max } = Math
   const priceOf = (yes: number, no: number, p: number) =>
@@ -165,7 +189,7 @@ const bestOpening = (before: Pools, fee: number, most: number) => {
   const keeps = (opening: number) =>
     room < 0.01 ? room : max(0.01, room - opening)
   let best: number | undefined
-  for (const sets of grid(most * otherNo)) {
+  for (const sets of grid(otherNo)) {
     // The least and the most the listed answers can be priced at between them.
     const least = sum(
       listed.map((a) => priceOf(a.pool.YES + sets, a.pool.NO, min(0.01, a.p)))
@@ -175,7 +199,7 @@ const bestOpening = (before: Pools, fee: number, most: number) => {
         min(was[i], priceOf(a.pool.YES + sets, a.pool.NO, max(0.99, a.p)))
       )
     )
-    for (const extra of grid((otherNo - sets) * (1 - 1e-4))) {
+    for (const extra of grid((otherNo - sets) * (1 - 1e-12))) {
       const newPool = [over + sets + newNo + extra, newNo + extra] as const
       const otherPool = [
         over + otherNo - extra,
@@ -457,6 +481,7 @@ describe('addAnswerToCpmmMulti2Pools on 20,000 markets with p at the edges of th
     refused: 0,
     belowOnePercent: 0,
     searched: 0,
+    noHeavySplits: 0,
   }
   const brokeInvariants: string[] = []
   const brokePrices: string[] = []
@@ -490,13 +515,20 @@ describe('addAnswerToCpmmMulti2Pools on 20,000 markets with p at the edges of th
           const prices = brokenPrices(before, pools)
           if (prices.length) brokePrices.push(`${prices} ${tag()}`)
         }
+        // Whatever Other holds, no listed price rises and the new answer
+        // opens no higher than Other before the split sets.
+        for (const id of listedIn(before))
+          if (!(prob(pools[id]) <= prob(before[id]) * (1 + 1e-12)))
+            brokePrices.push(`${id}: rose ${tag()}`)
+        if (!(prob(pools.new) <= newAnswerOpeningProb(room) * (1 + 1e-9)))
+          brokePrices.push(`new: above its opening price ${tag()}`)
+        if (YES < NO) tally.noHeavySplits++
         if (prob(pools.new) < MIN_CPMM_PROB) tally.belowOnePercent++
-        // Against the search, for one split in eight. Sets stay within half
-        // of the new Other's NO wherever that leaves any opening.
-        if (YES >= NO && state % 8 === 0) {
+        // Against the search, for one split in seven: every fee tier, as
+        // four of them come round per market.
+        if (YES >= NO && state % 7 === 0) {
           tally.searched++
-          const best =
-            bestOpening(before, fee, 0.5) ?? bestOpening(before, fee, 1 - 1e-4)
+          const best = bestOpening(before, fee)
           if (best !== undefined && prob(pools.new) < best * (1 - 1e-6) - 1e-12)
             openedBelowSearch.push(`${prob(pools.new)} < ${best} ${tag()}`)
         }
@@ -515,7 +547,7 @@ describe('addAnswerToCpmmMulti2Pools on 20,000 markets with p at the edges of th
         badRefusals.push(`${JSON.stringify(refusal)} ${tag()}`)
       if (room >= 2 * MIN_CPMM_PROB) refusedWithRoom.push(tag())
       // And the search finds no split at all, with any number of sets.
-      if (YES >= NO && bestOpening(before, fee, 1 - 1e-4) !== undefined)
+      if (YES >= NO && bestOpening(before, fee) !== undefined)
         badRefusals.push(`the search finds a split: ${tag()}`)
       if (prior) {
         // The split before this change took its sets out of NO the new Other
@@ -535,6 +567,8 @@ describe('addAnswerToCpmmMulti2Pools on 20,000 markets with p at the edges of th
 
   it('opens no higher than the opening price, never lifts a listed price, and keeps Other at what it has or 1%', () => {
     expect(brokePrices).toEqual([])
+    // The first two hold for an Other with more NO than YES too.
+    expect(tally.noHeavySplits).toBeGreaterThan(1000)
   })
 
   it('splits wherever the split before this change did, unless that one cut into what Other keeps', () => {
@@ -618,9 +652,10 @@ describe('addAnswerToCpmmMulti2Pools where its plan does not fit', () => {
   it('opens the new answer lower where the listed answers cannot give its opening price', () => {
     // A favourite at 99.98% with its p at the floor gives only what sets free.
     // Other's pool could price the new answer at 2% on NO from the new Other,
-    // but the favourite can't give that at any sets: with as many as half the
-    // new Other's NO it gives 0.14%, so that's what the new answer opens at.
-    // Before this change it opened at 0.006%, on the fee alone.
+    // but the favourite can't give that at any sets: with all the new Other
+    // can spare and hold its price, it gives 0.28%, so that's what the new
+    // answer opens at. Before this change it opened at 0.006%, on the fee
+    // alone, and on half the new Other's NO at 0.14%.
     const before: Pools = {
       favourite: pinnedAt(0.99978814, 0.01, 11575.8),
       other: poolAt(0.00021186, 0.0559, 4.31738e7),
@@ -628,43 +663,95 @@ describe('addAnswerToCpmmMulti2Pools where its plan does not fit', () => {
     const prior = splitBeforeThisChange(before, 'other', 'new', 25)!
     expect(prob(prior.new)).toBeCloseTo(0.0000575, 6)
     const after = expectSplit(before, 25)
-    expect(prob(after.new)).toBeCloseTo(0.0014117, 6)
+    expect(prob(after.new)).toBeCloseTo(0.0027959, 6)
     expect(prob(after.other)).toBeCloseTo(prob(before.other), 12)
     expect(after.favourite.p).toBe(0.01)
-    // Half of the new Other's NO went into every pool as YES.
+    // Most of the new Other's NO went into every pool as YES, and it kept
+    // what holds its price at a p of 0.99.
     const sets = after.favourite.pool.YES - before.favourite.pool.YES
-    expect(sets).toBeCloseTo(before.other.pool.NO / 2, 6)
-    expect(after.other.pool.NO).toBeGreaterThan(before.other.pool.NO * 0.49)
-    expect(bestOpening(before, 25, 0.5)!).toBeLessThanOrEqual(
+    expect(sets).toBeGreaterThan(before.other.pool.NO * 0.98)
+    expect(after.other.p).toBeCloseTo(MAX_CPMM_PROB, 9)
+    expect(bestOpening(before, 25)!).toBeLessThanOrEqual(
       prob(after.new) * (1 + 1e-6)
     )
   })
 
-  it("takes more than half the new Other's NO as sets only where the add would otherwise be refused", () => {
+  it("takes sets beyond half the new Other's NO wherever they open the new answer higher", () => {
     const other = { YES: 250, NO: 100 }
     const market = (favouriteYes: number): Pools => ({
       favourite: pinnedAt(0.995, 0.01, favouriteYes),
       other: { pool: other, p: pForProbability(other, 0.005) },
     })
-    // Within half, the favourite gives 0.12%, which the new answer's pool can
-    // be priced at: the new Other keeps half of its NO.
-    const within = expectSplit(market(200), 25)
-    expect(within.other.pool.NO).toBeCloseTo(50, 9)
-    expect(prob(within.new)).toBeCloseTo(0.0012422, 6)
-    // A deeper favourite gives less than the lowest price the new answer's
-    // pool can be given, on half. It takes more sets, which the new Other
-    // spares down to the sliver that holds its price at a p of 0.99.
-    const before = market(300)
-    expect(bestOpening(before, 25, 0.5)).toBe(undefined)
-    expect(splitBeforeThisChange(before, 'other', 'new', 25)).toBe(undefined)
-    const beyond = expectSplit(before, 25)
-    expect(beyond.other.pool.NO).toBeLessThan(1)
-    expect(beyond.other.p).toBeCloseTo(MAX_CPMM_PROB, 9)
-    expect(prob(beyond.other)).toBeCloseTo(0.005, 12)
-    expect(prob(beyond.new)).toBeGreaterThan(0.0015)
-    expect(prob(beyond.new)).toBeGreaterThanOrEqual(
-      bestOpening(before, 25, 1 - 1e-4)! * (1 - 1e-6)
+    // On half the new Other's NO the favourite gives 0.12%; on all it can
+    // spare, down to the NO that holds its price at a p of 0.99, 0.25%.
+    // Before this change the add stopped at half and opened at 0.12%.
+    const before = market(200)
+    const after = expectSplit(before, 25)
+    expect(prob(after.new)).toBeCloseTo(0.002481, 6)
+    expect(after.other.pool.NO).toBeLessThan(0.02)
+    expect(after.other.p).toBeCloseTo(MAX_CPMM_PROB, 9)
+    expect(prob(after.other)).toBeCloseTo(0.005, 12)
+    expect(prob(after.new)).toBeGreaterThanOrEqual(
+      bestOpening(before, 25)! * (1 - 1e-6)
     )
+    // A deeper favourite gives less than the lowest price the new answer's
+    // pool can be given on half, which the split before this change refused.
+    const deeper = market(300)
+    expect(splitBeforeThisChange(deeper, 'other', 'new', 25)).toBe(undefined)
+    expect(prob(expectSplit(deeper, 25).new)).toBeCloseTo(0.0016554, 6)
+    // And a favourite on a pool that sets free 2% from at 66 of them: on half
+    // (50) it gave 1.53%; now the new answer opens at its opening price.
+    const full = expectSplit(
+      {
+        favourite: { pool: { YES: 16, NO: 315216 }, p: 0.01 },
+        other: { pool: other, p: pForProbability(other, 0.005) },
+      },
+      25
+    )
+    expect(prob(full.new)).toBeCloseTo(0.02, 9)
+    expect(prob(full.other)).toBeCloseTo(0.005, 12)
+    expect(prob(full.favourite)).toBeCloseTo(0.975, 9)
+  })
+
+  it('leaves the new Other only the NO its price needs, not a fixed share', () => {
+    // Other at 0.5% on a pool of 3 YES and 1 NO, beside a favourite at its p
+    // floor. Freeing the 0.47% the new answer opens at takes 12.999 of the
+    // new Other's 13 NO as sets, which leaves it 0.0008, what a p of 0.99
+    // prices it at 0.5% on. Keeping a ten-thousandth of its NO, as the split
+    // once did, stopped the sets at 12.9987 and refused the add.
+    const after = expectSplit(
+      {
+        favourite: { pool: { YES: 13.7887, NO: 271651.1787 }, p: 0.01 },
+        other: {
+          pool: { YES: 3, NO: 1 },
+          p: pForProbability({ YES: 3, NO: 1 }, 0.005),
+        },
+      },
+      25
+    )
+    expect(prob(after.new)).toBeCloseTo(0.0046682, 6)
+    expect(prob(after.other)).toBeCloseTo(0.005, 12)
+    expect(after.other.pool.NO).toBeLessThan(0.001)
+    expect(after.other.p).toBeCloseTo(MAX_CPMM_PROB, 9)
+  })
+
+  it('keeps a tiny Other at its price, its pool too small to take the fee', () => {
+    // Other at 0.0101% on 1e-6 YES and 1e-8 NO. Half the fee's NO for the new
+    // Other would price it at 1% at the least, which once lifted it there out
+    // of the listed answers. The new answer's side takes all but the 1e-8 or
+    // so that prices the new Other where it was, at a p of 0.01.
+    const other = { pool: { YES: 1e-6, NO: 1e-8 }, p: 0.01 }
+    const before: Pools = {
+      a0: poolAt(0.6, 0.5, 3000),
+      a1: poolAt(0.4 - prob(other), 0.5, 2000),
+      other,
+    }
+    const after = expectSplit(before, 25)
+    // Its 1e-8 of NO is what's left of 12.5 less what the new answer took,
+    // so it's priced within 1e-7 of where it was, a p of 0.01 not quite
+    // reaching it.
+    expect(prob(after.other) / prob(other)).toBeCloseTo(1, 6)
+    expect(prob(after.new)).toBeCloseTo(0.02, 9)
   })
 
   it('keeps an Other below 1% at its price where the fee is far above its NO', () => {
@@ -868,9 +955,11 @@ describe('addAnswerToCpmmMulti2Pools, refusing', () => {
   it('keeps the fee where the fold shrinks a pool far deeper than it, and refuses pools too extreme to split', () => {
     // No market holds pools like these. Other's 25 NO beyond its YES folds
     // into a listed answer with a NO side of 1e18 beside 10 YES by shrinking
-    // it. The NO that frees, n(1 - scale), rounded to 0 there: the split paid
-    // 36 if that answer won, the fee short, or 30,000,000,035 beside an Other
-    // of 3e10. Taken as n * delta / (n - y), it pays the fee.
+    // it, which leaves 1e18 as it was: 25 is below its rounding. Counting the
+    // 25 as freed anyway paid either part of Other 50 more than before, and
+    // not counting it paid that answer 36, the fee short. The fold puts the
+    // 25 on the YES side, which holds it, and counts only NO that left the
+    // pool: every outcome pays exactly the fee more.
     const withPrice = (YES: number, NO: number, q: number) => ({
       pool: { YES, NO },
       p: pForProbability({ YES, NO }, q),
@@ -881,18 +970,22 @@ describe('addAnswerToCpmmMulti2Pools, refusing', () => {
         other: withPrice(otherYes, otherYes + 25, 0.009),
       }
       const after = split(fold, 25).pools!
-      expect(poolPayout(after, 'a0') - poolPayout(fold, 'a0')).toBeCloseTo(
-        25,
-        6
-      )
+      for (const winner of ['a0', 'new', 'other'])
+        expect(paysTheFee(fold, after, winner, 25)).toBe(true)
       expect(brokenInvariants(fold, after, 25)).toEqual([])
     }
-    // Sides of 1e308, whose sums overflow.
+    // Both sides of the listed pool too large to move by 25: no fold holds.
+    const neither = {
+      a0: { pool: { YES: 1e18, NO: 3e18 }, p: 0.99 },
+      other: withPrice(1, 26, 0.0034),
+    }
+    expect(split(neither, 25)).toEqual({ refusal: { cause: 'precision' } })
+    // Sides past 1e300, whose sums can overflow, are outside what it splits.
     const huge = {
       a0: { pool: { YES: 1e308, NO: 1e308 }, p: 0.5 },
       other: { pool: { YES: 5e307, NO: 1.5e308 }, p: 0.25 },
     }
-    expect(split(huge, 25)).toEqual({ refusal: { cause: 'precision' } })
+    expect(split(huge, 25)).toEqual({ refusal: { cause: 'pools' } })
     // Subnormal sides, which a double holds with too few digits to price:
     // one of them read 25% where its pool says 22.6%.
     const u = Number.MIN_VALUE
