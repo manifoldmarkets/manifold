@@ -88,8 +88,17 @@ test('Valorant settles from its final and winner without inferring a best-of', (
     (row) => row.status_state === 'final'
   )
   expect(finals.length).toBeGreaterThan(0)
-  for (const row of finals)
-    expect(readEsportsSeries('valorant', row)?.winnerId).toBe(row.winner?.id)
+  for (const row of finals) {
+    const winner = row.winner
+    if (
+      !winner ||
+      typeof winner !== 'object' ||
+      !('id' in winner) ||
+      typeof winner.id !== 'number'
+    )
+      throw new Error('Recorded final is missing its winner ID')
+    expect(readEsportsSeries('valorant', row)?.winnerId).toBe(winner.id)
+  }
 })
 
 test('CS2 reads the stage signals, round and short names; LoL and Dota have none', () => {
