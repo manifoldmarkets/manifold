@@ -1,4 +1,4 @@
-import { nbaAnswerIds } from './bdl/nba-answers'
+import { majorAnswerIds } from './bdl/nba-answers'
 import { camelCase } from 'lodash'
 import { ENV } from 'common/envs/constants'
 import { getUser, log as logger, revalidateStaticProps } from 'shared/utils'
@@ -37,7 +37,7 @@ import {
   SportsAnteDecision,
 } from 'common/sports-kickoff-interface'
 import { isSportsBdlEnabled } from 'common/bdl/rollout'
-import { isMajorLeague } from 'common/bdl/major-leagues'
+import { isMoneylineLeague } from 'common/bdl/major-leagues'
 import { BDL_MIN_CREATION_LEAD_MS } from 'common/bdl/constants'
 import { isMajorOddsEvent } from './bdl/major-moneyline-identity'
 import { SPORTS_CREATION_BUDGET_LOCK_SQL } from './bdl/major-settings'
@@ -1128,6 +1128,8 @@ export interface SportsContractParams
     | 'sportsProvider'
     | 'sportsLeagueKey'
     | 'sportsCompetitionId'
+    | 'sportsEntrantEvent'
+    | 'sportsCompetitionPhase'
     | 'sportsHomeTeamId'
     | 'sportsAwayTeamId'
     | 'openingLineSource'
@@ -1216,6 +1218,8 @@ export async function createSportsContract(
   opts: {
     /** Evaluate the funding decision under the same locks as creation. */
     chooseAnte?: (tx: SupabaseTransaction) => Promise<SportsAnteDecision>
+    /** Recheck the creator's emergency switch before debiting and before commit. */
+    assertFundingEnabled?: () => void
     groupEmbeddingBatch?: Set<string>
     notifyFollowers?: boolean
     /** Recheck the legacy creator under the operator lock during a BDL cutover. */
@@ -1250,7 +1254,17 @@ export async function createSportsContract(
     })
     if (error) throw new Error(`${params.question}: ${error}`)
   }
-  if (opts.chooseAnte && params.sportsMarketType !== 'moneyline')
+  const entrantMarket =
+    params.sportsProvider === 'bdl' && !!params.sportsEntrantEvent
+  if (
+    opts.chooseAnte &&
+    params.sportsMarketType !== 'moneyline' &&
+    !(
+      entrantMarket &&
+      params.sportsLeagueKey === 'pga' &&
+      params.sportsMarketType === 'winner'
+    )
+  )
     throw new Error('Sports game ante hooks require a moneyline')
   const standardAnte = sportsMarketAnte(params)
   const proposedSlug = slugify(params.question)
@@ -1308,7 +1322,12 @@ export async function createSportsContract(
       removeUndefinedProps({
         sportsProvider: params.sportsProvider,
         sportsLeagueKey: params.sportsLeagueKey,
+        sportsEntrantEvent: params.sportsEntrantEvent,
+        sportsScheduledCloseTime: params.sportsEntrantEvent
+          ? params.closeTime
+          : undefined,
         sportsCompetitionId: params.sportsCompetitionId,
+        sportsCompetitionPhase: params.sportsCompetitionPhase,
         sportsHomeTeamId: params.sportsHomeTeamId,
         sportsAwayTeamId: params.sportsAwayTeamId,
         openingLineSource: params.openingLineSource,
@@ -1333,17 +1352,41 @@ export async function createSportsContract(
     )
       throw new Error('Ineligible kickoff funding')
     const multi = contract as CPMMMultiContract
+    if (entrantMarket) {
+      const entrants = params.sportsEntrantIds
+      if (
+        !opts.chooseAnte ||
+        !opts.assertFundingEnabled ||
+        !entrants ||
+        !Array.isArray(multi.answers) ||
+        multi.answers.length !== entrants.length ||
+        !multi.answers.every(
+          (a, i) =>
+            a.index === i &&
+            (a.isOther
+              ? entrants[i] === null && params.sportsLeagueKey === 'pga'
+              : a.text === answers[i])
+        )
+      ) {
+        throw new Error('Cannot bind native answers to the funded participants')
+      }
+      Object.assign(contract, {
+        sportsFundedAnswerIds: multi.answers.map((a) => a.id),
+      })
+    }
     if (
       params.sportsProvider === 'bdl' &&
-      params.sportsLeagueKey === 'nba' &&
+      isMoneylineLeague(params.sportsLeagueKey ?? '') &&
       params.sportsMarketType === 'moneyline' &&
       params.sportsEntrantIds
     ) {
-      const binding = nbaAnswerIds(multi)
-      if (!binding || binding.away !== multi.answers[0].id)
-        throw new Error('Invalid NBA entrant or funded answer')
+      const binding = majorAnswerIds(multi)
+      if (!binding || (!binding.draw && binding.away !== multi.answers[0].id))
+        throw new Error('Invalid BDL entrant or funded answer')
       Object.assign(contract, {
-        sportsFundedAnswerIds: [binding.away, binding.home],
+        sportsFundedAnswerIds: binding.draw
+          ? [binding.home, binding.away, binding.draw]
+          : [binding.away, binding.home],
       })
     }
 
@@ -1387,11 +1430,12 @@ export async function createSportsContract(
     throw new Error('BDL creation requires a market type for deduplication')
   const majorBdl =
     params.sportsProvider === 'bdl' &&
-    isMajorLeague(params.sportsLeagueKey ?? '')
+    isMoneylineLeague(params.sportsLeagueKey ?? '')
   const guardFunding =
-    isSportsBdlEnabled() &&
-    dedupeType === 'moneyline' &&
-    (majorBdl || isMajorOddsEvent(params.sportsEventId))
+    entrantMarket ||
+    (isSportsBdlEnabled() &&
+      dedupeType === 'moneyline' &&
+      (majorBdl || isMajorOddsEvent(params.sportsEventId)))
   const start = Date.parse(params.sportsStartTimestamp ?? '')
   const minLead = guardFunding
     ? Math.max(opts.minLeadMs ?? 0, BDL_MIN_CREATION_LEAD_MS)
@@ -1452,6 +1496,7 @@ export async function createSportsContract(
       await tx.none(contractQuery)
     }
     if (guardFunding) checkLead()
+    opts.assertFundingEnabled?.()
     const debit = {
       fromId: providerId,
       fromType: 'USER',
@@ -1471,6 +1516,7 @@ export async function createSportsContract(
     }
     await generateAntes(tx, providerId, contract, ante, ante)
     if (guardFunding) checkLead()
+    opts.assertFundingEnabled?.()
     return contract
   })
   if (pendingBalance.length) {

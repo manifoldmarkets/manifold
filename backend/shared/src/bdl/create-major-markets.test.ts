@@ -1,9 +1,10 @@
+import type { AutomationLeague } from 'common/bdl/league-automation'
+import { BDL_MIN_CREATION_LEAD_MS } from 'common/bdl/constants'
 import {
-  BDL_GLOBAL_RUN_CAP,
-  BDL_MIN_CREATION_LEAD_MS,
-} from 'common/bdl/constants'
-import * as settingsConstants from 'common/bdl/constants'
-import { MajorLeague, MajorSettings } from 'common/bdl/major-leagues'
+  MajorLeague,
+  MoneylineLeague,
+  MajorSettings,
+} from 'common/bdl/major-leagues'
 import { bdlEventId } from 'common/sports-ids'
 import { ProviderOdds } from 'common/sports-provider'
 import { calendarPhaseKey, SPORTS_CALENDAR } from 'common/sports-calendar'
@@ -71,6 +72,7 @@ jest.mock('./major-creation-store', () => ({
   canceledMajorContractIds: jest.fn(),
 }))
 jest.mock('./major-games', () => ({
+  ...jest.requireActual('./major-games'),
   fetchMajorGames: jest.fn(),
   fetchMajorOdds: jest.fn(),
 }))
@@ -92,7 +94,7 @@ const firstPhase = (league: MajorLeague) =>
 const enabled = (league: MajorLeague) => ({
   [calendarPhaseKey(firstPhase(league))]: true,
 })
-const settings = (league: MajorLeague): MajorSettings => ({
+const settings = <L extends AutomationLeague>(league: L): MajorSettings<L> => ({
   league,
   baseAnte: 175,
   startsOn: '2026-10-01',
@@ -118,7 +120,7 @@ const game = (id: number, extra: Partial<MajorGame> = {}): MajorGame => ({
   season: 2026,
   ...extra,
 })
-const line = (league: MajorLeague, g: MajorGame): ProviderOdds => ({
+const line = (league: MoneylineLeague, g: MajorGame): ProviderOdds => ({
   eventId: bdlEventId(league, g.id),
   vendor: 'polymarket',
   updatedAtMs: initial,
@@ -174,6 +176,83 @@ beforeEach(() => {
 })
 afterEach(() => jest.restoreAllMocks())
 
+it('funds a regulation match with the home, away and draw probabilities in native answer order', async () => {
+  const league = 'epl'
+  const switchRows = {
+    'epl-2026-27:Season (BDL)': true,
+    'epl-2026-27:Season': false,
+  }
+  switches.mockResolvedValue(switchRows)
+  const startTime = '2026-10-23T14:00:00Z'
+  const clubs = [
+    { id: 10, name: 'Home' },
+    { id: 20, name: 'Away' },
+  ]
+  const match = {
+    id: 1,
+    season: 2026,
+    date: startTime,
+    home_team_id: 10,
+    away_team_id: 20,
+    status_state: 'scheduled',
+    status: 'STATUS_SCHEDULED',
+  }
+  const quotes = [
+    {
+      match_id: 1,
+      vendor: 'test-book',
+      updated_at: new Date(initial - 1000).toISOString(),
+      moneyline_home_odds: -120,
+      moneyline_away_odds: 175,
+      moneyline_draw_odds: 300,
+    },
+  ]
+  const client = {
+    get: jest.fn(async () => ({ body: { data: clubs } })),
+    getAll: jest.fn(
+      async (
+        path: string,
+        params: { dates?: string[] },
+        _opts: unknown,
+        timing?: { onPage: (p: unknown[], t: number) => void }
+      ) => {
+        if (path.endsWith('/matches'))
+          return params.dates?.includes(startTime.slice(0, 10)) ? [match] : []
+        timing?.onPage(quotes, initial)
+        return quotes
+      }
+    ),
+  } as unknown as ReturnType<
+    typeof import('../balldontlie-client').createBdlClient
+  >
+  const runSoccer = () =>
+    runMajorCreation({ league }, { pg: db, clock, client })
+  const funded = await runSoccer()
+  expect(funded.log).toEqual([
+    expect.objectContaining({ status: 'created', reason: null }),
+  ])
+  expect(funded).toMatchObject({ created: 1, errors: 0 })
+  const market = save.mock.calls[0][2]
+  expect(market).toMatchObject({
+    sportsCompetitionId: 'epl-2026-27',
+    sportsCompetitionPhase: 'Season (BDL)',
+    sportsEntrantIds: [10, 20, null],
+    answers: ['Home', 'Away', 'Draw'],
+    sportsLeague: 'Soccer',
+  })
+  const probs = market.answerProbs!
+  expect(probs[0]).toBeGreaterThan(probs[1])
+  expect(probs[1]).toBeGreaterThan(probs[2])
+  expect(probs.reduce((a, b) => a + b, 0)).toBeCloseTo(100)
+  switches.mockResolvedValue({
+    ...switchRows,
+    'epl-2026-27:Season (BDL)': false,
+  })
+  jest.mocked(client.get).mockClear()
+  expect(await runSoccer()).toMatchObject({ created: 0, errors: 0 })
+  expect(client.get).not.toHaveBeenCalled()
+})
+
 it('creates a priced market with its stored line, fixed answers, notified budget and one group refresh', async () => {
   const res = await run()
   expect(res).toMatchObject({
@@ -183,6 +262,7 @@ it('creates a priced market with its stored line, fixed answers, notified budget
     log: [{ ante: 175, contractId: 'created-bdl:nba:1' }],
   })
   expect(save.mock.calls[0][2]).toMatchObject({
+    sportsCompetitionPhase: 'Regular Season (BDL)',
     question: 'Away at Home, Oct 23',
     sportsProvider: 'bdl',
     sportsEventId: 'bdl:nba:1',
@@ -208,6 +288,11 @@ it('creates a priced market with its stored line, fixed answers, notified budget
   )
   expect(save.mock.calls[0][3]?.minLeadMs).toBe(BDL_MIN_CREATION_LEAD_MS)
   expect(save.mock.calls[0][3]?.now?.()).toBe(initial)
+  const guard = save.mock.calls[0][3]?.assertFundingEnabled
+  expect(guard).toBeDefined()
+  expect(guard).not.toThrow()
+  process.env.NEXT_PUBLIC_SPORTS_BDL_ENABLED = 'false'
+  expect(guard).toThrow('sports creation disabled')
   expect(flushSportsGroupEmbeddings).toHaveBeenCalledTimes(1)
   const opts = jest.mocked(createBdlClient).mock.calls[0][0]!
   expect(opts.enabledLeagues?.has('nba')).toBe(true)
@@ -600,28 +685,42 @@ it('restricts the canceled-market remedy to both a forced run and a selected eve
   }
 })
 
-it('caps accepted games per league and across a run in earliest-start order', async () => {
-  schedule.mockResolvedValue(Array.from({ length: 27 }, (_, i) => game(27 - i)))
-  const r = await run({ dryRun: true })
-  expect(r.wouldCreate).toBe(25)
-  expect(r.log[0].eventId).toBe('bdl:nba:1')
-  expect(r.log.at(-1)?.reason).toBe('run cap')
-  expect(BDL_GLOBAL_RUN_CAP).toBe(300)
-  const original = Object.getOwnPropertyDescriptor(
-    settingsConstants,
-    'BDL_GLOBAL_RUN_CAP'
-  )!
-  Object.defineProperty(settingsConstants, 'BDL_GLOBAL_RUN_CAP', {
-    ...original,
-    value: 1,
-  })
-  try {
-    expect((await run({ dryRun: true })).wouldCreate).toBe(1)
-  } finally {
-    Object.defineProperty(settingsConstants, 'BDL_GLOBAL_RUN_CAP', original)
-  }
+it('automatically funds every qualifying NBA game in kickoff order within the configured budgets', async () => {
+  const ids = Array.from({ length: 27 }, (_, i) => i + 1)
+  schedule.mockResolvedValue([...ids].reverse().map((id) => game(id)))
+  const result = await run({ role: 'scheduler' })
+  expect(result).toMatchObject({ created: 27, skipped: 0, errors: 0 })
+  expect(result.log.map((row) => row.eventId)).toEqual(
+    ids.map((id) => 'bdl:nba:' + id)
+  )
+  expect(requireBdlCreationBudget).toHaveBeenCalledTimes(27)
+  expect(inspectBdlCreationBudget).not.toHaveBeenCalled()
 })
 
+it('stops automatic NBA funding when the master switch turns off during budget admission', async () => {
+  jest.mocked(requireBdlCreationBudget).mockImplementationOnce(async () => {
+    process.env.NEXT_PUBLIC_SPORTS_BDL_ENABLED = 'false'
+    return healthy
+  })
+  const result = await run({ role: 'scheduler' })
+  expect(result).toMatchObject({
+    created: 0,
+    log: [{ status: 'skipped', reason: 'sports creation disabled' }],
+  })
+  expect(flushSportsGroupEmbeddings).not.toHaveBeenCalled()
+})
+
+it('automatically funds the whole qualifying MLB slate against the operator budget', async () => {
+  schedule.mockResolvedValue(
+    Array.from({ length: 27 }, (_, i) => game(27 - i, { postseason: true }))
+  )
+  const r = await run({ league: 'mlb', role: 'scheduler' })
+  expect(r.created).toBe(27)
+  expect(r.log.map((entry) => entry.eventId)).toEqual(
+    Array.from({ length: 27 }, (_, i) => 'bdl:mlb:' + (i + 1))
+  )
+  expect(requireBdlCreationBudget).toHaveBeenCalledTimes(27)
+})
 it('holds higher transaction ante and accepts the exact confirmed maximum for that game', async () => {
   schedule.mockResolvedValue([game(1), game(2)])
   const result = await run({

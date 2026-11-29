@@ -1,5 +1,8 @@
 import { chunk } from 'lodash'
-import type { MajorLeague } from 'common/bdl/major-leagues'
+import type {
+  CollegeMoneylineLeague,
+  MajorLeague,
+} from 'common/bdl/major-leagues'
 import { BDL_LEAGUES } from 'common/bdl/leagues'
 import { TEAM_CODES } from 'common/sports-team-codes'
 import { normalizeTeam } from 'common/sports-team-colors'
@@ -53,7 +56,7 @@ const etDay = new Intl.DateTimeFormat('en-CA', {
   day: '2-digit',
 })
 
-function dayMs(date: unknown) {
+export function dayMs(date: unknown) {
   if (typeof date !== 'string' || !/^\d{4}-\d\d-\d\d$/.test(date)) return NaN
   return parseSportsKickoffMs(date + 'T00:00:00Z')
 }
@@ -133,6 +136,17 @@ function team(league: MajorLeague, value: unknown): Team {
 const unknownOpponent = /^(tbd|tba|to be (determined|announced))$/i
 const exhibition =
   /\b(pre[ -]?season|spring training|exhibition|all[ -]?stars?|pro bowl|rising stars)\b/i
+export function matchesMajorStage(
+  league: MajorLeague,
+  phase: string,
+  game: MajorGame
+) {
+  if (league === 'nfl' && game.season < 2027) return false
+  if (/regular season/i.test(phase)) return game.postseason === false
+  if (/playoffs|world series/i.test(phase)) return game.postseason === true
+  return true
+}
+
 function mapGame(league: MajorLeague, row: Row): MajorGame {
   if (!isId(row.id) || !isId(row.season))
     throw new Error('[sports-bdl-' + league + '] Invalid game ID or season')
@@ -147,7 +161,10 @@ function mapGame(league: MajorLeague, row: Row): MajorGame {
       '[sports-bdl-' + league + '] Both sides have the same provider team ID'
     )
   const visitorScores = league === 'nba' || league === 'nfl'
-  const status = normalizeBdlStatus(row.status_state)
+  const status =
+    row.status_state === 'withdrawn' || row.status_state === 'cancelled'
+      ? 'canceled'
+      : normalizeBdlStatus(row.status_state)
   const homeScore = score(
     league === 'mlb'
       ? asRow(row.home_team_data)?.runs
@@ -199,6 +216,27 @@ function mapGame(league: MajorLeague, row: Row): MajorGame {
       ? { clock }
       : {}),
   }
+}
+
+// A rescheduled game can disappear from its original date listing. The detail
+// endpoint follows the funded event ID even if its kickoff moves to a new slate.
+export async function fetchMajorGameById(
+  client: Pick<ReturnType<typeof createBdlClient>, 'get'>,
+  league: MajorLeague,
+  id: number
+) {
+  const games = BDL_LEAGUES[league].apiBase + '/games'
+  if (league === 'nhl') {
+    // NHL exposes its exact-ID lookup on the collection, without a /games/{id} route.
+    const { body } = await client.get(games, { game_ids: [id] })
+    const rows = asRow(body)?.data
+    if (!Array.isArray(rows) || rows.length !== 1) return
+    const row = asRow(rows[0])
+    return row?.id === id ? mapGame(league, row) : undefined
+  }
+  const { body } = await client.get(games + '/' + id)
+  const row = asRow(asRow(body)?.data)
+  return row?.id === id ? mapGame(league, row) : undefined
 }
 
 function numberDoubleheaders(games: MajorGame[]) {
@@ -303,21 +341,6 @@ export async function fetchMajorGames(
           games.delete(id)
           continue
         }
-        if (scoreIds && league === 'nba' && game.status === 'final') {
-          const row = raw as Row
-          const finalLabel = /^final(?:\s*\/\s*\d*ot)?$/i
-          // A terminal enum can also cover an adjudication. Recorded ordinary
-          // NBA finals have completed regulation and have no running clock.
-          game.eligible &&=
-            typeof row.status === 'string' &&
-            finalLabel.test(row.status.trim()) &&
-            isId(row.period) &&
-            row.period >= 4 &&
-            (row.time == null ||
-              (typeof row.time === 'string' &&
-                (finalLabel.test(row.time.trim()) ||
-                  /^0?0:00(?:\.0+)?$/.test(row.time.trim()))))
-        }
         if (game.slateDate < fromDate || game.slateDate > toDate) continue
         const prior = games.get(game.id)
         if (prior && JSON.stringify(prior) !== JSON.stringify(game)) {
@@ -345,7 +368,7 @@ export async function fetchMajorGames(
  * is retained so the selector cannot resurrect an older, withdrawn quote. */
 export async function fetchMajorOdds(
   client: Client,
-  league: MajorLeague,
+  league: MajorLeague | CollegeMoneylineLeague,
   games: readonly MajorGame[]
 ): Promise<Map<number, ProviderOdds[]>> {
   const result = new Map<number, ProviderOdds[]>(games.map((g) => [g.id, []]))

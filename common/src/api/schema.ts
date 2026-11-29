@@ -1608,6 +1608,15 @@ export const API = (_apiTypeCheck = {
       })
       .strict(),
   },
+  'internal-sports-correction': {
+    method: 'POST',
+    visibility: 'private',
+    authed: false,
+    returns: {} as { success: boolean },
+    props: z
+      .object({ apiSecret: z.string().min(1), contractId: z.string().min(1) })
+      .strict(),
+  },
   'get-perp-positions': {
     method: 'GET',
     visibility: 'public',

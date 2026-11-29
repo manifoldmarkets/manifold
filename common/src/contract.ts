@@ -432,6 +432,8 @@ export type Sports = {
   sportsProvider?: import('./sports-provider').SportsProvider
   sportsLeagueKey?: import('./bdl/leagues').BdlLeagueKey
   sportsCompetitionId?: string
+  /** Calendar phase selected when funding this provider game. */
+  readonly sportsCompetitionPhase?: string
   sportsHomeTeamId?: string
   sportsAwayTeamId?: string
   openingLineSource?: import('./sports-kickoff-interface').OpeningLineSource
@@ -441,6 +443,8 @@ export type Sports = {
   openingSampledTime?: number
   /** Kickoff as known at creation. Schedule changes only update sportsStartTimestamp. */
   readonly sportsSeededStartTimestamp?: string
+  /** Latest provider trading deadline for participant markets. A separately edited native deadline remains authoritative. */
+  sportsScheduledCloseTime?: number
   sportsStartKnown?: boolean
   sportsKickoffBudget?: number
   sportsObservedStartTime?: number
@@ -481,7 +485,9 @@ export type Sports = {
    * resolver matches results by id, never by name.
    */
   sportsEntrantIds?: (number | null)[]
-  /** The native answers issued to these NBA entrants at initial funding, by index. */
+  /** Tournament/card and season identifying a participant market's official result feed. */
+  readonly sportsEntrantEvent?: { parentId: number; season: number }
+  /** Native answers issued to the original entrants at initial funding, by index. */
   readonly sportsFundedAnswerIds?: string[]
   /**
    * A field event's session: when the pipeline first saw the provider mark
