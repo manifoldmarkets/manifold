@@ -114,12 +114,11 @@ function outright(
       r.vendor !== vendor ||
       r.market_type !== 'tournament_winner' ||
       obj(r.tournament)?.id !== tournamentId ||
-      !id(pid) ||
-      !players.has(pid) ||
-      !Number.isFinite(at) ||
-      at > now
+      !id(pid)
     )
       return
+    if (!players.has(pid)) continue
+    if (!Number.isFinite(at) || at > now) return
     const prior = latest.get(pid)
     if (prior && prior.at === at && prior.odds !== r.american_odds) return
     if (!prior || at >= prior.at) latest.set(pid, { at, odds: r.american_odds })
@@ -182,6 +181,29 @@ const tournaments = (client: Client, season: number) =>
     { season, include_format: 'true' },
     { maxPages: 8, matches: (r) => id(obj(r)?.id) && r.season === season }
   )
+async function readFieldStart(client: Client, tid: number) {
+  const players = entrants(
+    await client.getAll<Row>(
+      '/pga/v2/tournament_competitors',
+      { tournament_id: tid },
+      { maxPages: 8, matches: (r) => obj(r)?.tournament_id === tid }
+    ),
+    tid
+  )
+  if (!players) return
+  const teeTimes = await client.getAll<Row>(
+    '/pga/v2/tee_times',
+    { tournament_id: tid, round_number: 1 },
+    {
+      maxPages: 8,
+      matches: (r) => obj(r)?.tournament_id === tid && r.round_number === 1,
+    }
+  )
+  const start = firstTee(teeTimes, tid, players)
+  if (start !== undefined) return { players, start }
+  return undefined
+}
+
 export async function readPgaOffers(
   client: Client,
   now: number
@@ -222,24 +244,9 @@ export async function readPgaOffers(
         !close
       )
         continue
-      const players = entrants(
-        await client.getAll<Row>(
-          '/pga/v2/tournament_competitors',
-          { tournament_id: tid },
-          { maxPages: 8, matches: (r) => obj(r)?.tournament_id === tid }
-        ),
-        tid
-      )
-      if (!players) continue
-      const teeTimes = await client.getAll<Row>(
-        '/pga/v2/tee_times',
-        { tournament_id: tid, round_number: 1 },
-        {
-          maxPages: 8,
-          matches: (r) => obj(r)?.tournament_id === tid && r.round_number === 1,
-        }
-      )
-      const start = firstTee(teeTimes, tid, players)
+      const timings = await readFieldStart(client, tid)
+      if (!timings) continue
+      const { players, start } = timings
       if (
         !start ||
         start <= now + BDL_MIN_CREATION_LEAD_MS ||
@@ -332,20 +339,9 @@ export async function readPgaResults(client: Client, funded: FundedEntrants[]) {
       ) {
         const close = closeTime(t)
         if (close) {
-          const teeTimes = await client.getAll<Row>(
-            '/pga/v2/tee_times',
-            { tournament_id: market.parentId, round_number: 1 },
-            {
-              maxPages: 8,
-              matches: (r) =>
-                obj(r)?.tournament_id === market.parentId &&
-                r.round_number === 1,
-            }
-          )
-          const times = teeTimes.map((r) => time(r.tee_time))
-          const start = Math.min(...times)
-          if (Number.isFinite(start) && start < close)
-            result = { kind: 'scheduled', start, close }
+          const field = await readFieldStart(client, market.parentId)
+          if (field && field.start < close)
+            result = { kind: 'scheduled', start: field.start, close }
         }
       }
       if (result) observations.set(market.eventId, result)
