@@ -37,7 +37,7 @@ import {
   SportsAnteDecision,
 } from 'common/sports-kickoff-interface'
 import { isSportsBdlEnabled } from 'common/bdl/rollout'
-import { isMajorLeague } from 'common/bdl/major-leagues'
+import { isMoneylineLeague } from 'common/bdl/major-leagues'
 import { BDL_MIN_CREATION_LEAD_MS } from 'common/bdl/constants'
 import { isMajorOddsEvent } from './bdl/major-moneyline-identity'
 import { SPORTS_CREATION_BUDGET_LOCK_SQL } from './bdl/major-settings'
@@ -1339,15 +1339,17 @@ export async function createSportsContract(
     const multi = contract as CPMMMultiContract
     if (
       params.sportsProvider === 'bdl' &&
-      isMajorLeague(params.sportsLeagueKey ?? '') &&
+      isMoneylineLeague(params.sportsLeagueKey ?? '') &&
       params.sportsMarketType === 'moneyline' &&
       params.sportsEntrantIds
     ) {
       const binding = majorAnswerIds(multi)
-      if (!binding || binding.away !== multi.answers[0].id)
+      if (!binding || (!binding.draw && binding.away !== multi.answers[0].id))
         throw new Error('Invalid BDL entrant or funded answer')
       Object.assign(contract, {
-        sportsFundedAnswerIds: [binding.away, binding.home],
+        sportsFundedAnswerIds: binding.draw
+          ? [binding.home, binding.away, binding.draw]
+          : [binding.away, binding.home],
       })
     }
 
@@ -1391,7 +1393,7 @@ export async function createSportsContract(
     throw new Error('BDL creation requires a market type for deduplication')
   const majorBdl =
     params.sportsProvider === 'bdl' &&
-    isMajorLeague(params.sportsLeagueKey ?? '')
+    isMoneylineLeague(params.sportsLeagueKey ?? '')
   const guardFunding =
     isSportsBdlEnabled() &&
     dedupeType === 'moneyline' &&

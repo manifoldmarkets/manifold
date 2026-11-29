@@ -5,17 +5,23 @@ import {
   competitionSwitchError,
   SPORTS_CALENDAR,
 } from '../sports-calendar'
-import { MAJOR_LEAGUES } from './major-leagues'
+import { isMoneylineLeague, MONEYLINE_LEAGUES } from './major-leagues'
 
 const majors = SPORTS_CALENDAR.filter((p) => p.provider === 'bdl')
 const nba = majors.find((p) => p.competitionId === 'nba-regular-2026-27')!
 const legacy = SPORTS_CALENDAR.find(
   (p) => p.competitionId === nba.competitionId && !!p.oddsKey
 )!
-it('starts all five major leagues off and keeps the previous NFL season with its existing provider', () => {
-  expect(new Set(majors.map((p) => p.bdlLeagueKey))).toEqual(
-    new Set(MAJOR_LEAGUES)
-  )
+it('starts every supported moneyline league off and keeps the previous NFL season with its existing provider', () => {
+  expect(
+    new Set(
+      majors.flatMap((p) =>
+        p.bdlLeagueKey && isMoneylineLeague(p.bdlLeagueKey)
+          ? [p.bdlLeagueKey]
+          : []
+      )
+    )
+  ).toEqual(new Set(MONEYLINE_LEAGUES))
   expect(majors.every((p) => !autoCreates(p, {}))).toBe(true)
   expect(
     majors.filter((p) => p.bdlLeagueKey === 'nfl').map((p) => p.competitionId)
@@ -45,6 +51,21 @@ it('shows the legacy calendar and rejects hidden BDL phase changes by default', 
   }
 })
 const originalEnv = process.env
+it('switches domestic soccer one competition at a time and excludes knockout matches', () => {
+  process.env = { ...process.env, NEXT_PUBLIC_SPORTS_BDL_ENABLED: 'true' }
+  const enabled = { 'epl-2026-27:Season': false, 'laliga-2026-27:Season': true }
+  expect(
+    competitionSwitchError('epl-2026-27', 'Season (BDL)', true, enabled)
+  ).toBeUndefined()
+  expect(
+    competitionSwitchError('laliga-2026-27', 'Season (BDL)', true, enabled)
+  ).toContain('Switch off')
+  expect(
+    SPORTS_CALENDAR.some(
+      (p) => p.provider === 'bdl' && p.competitionId.startsWith('ucl-')
+    )
+  ).toBe(false)
+})
 afterEach(() => {
   process.env = originalEnv
 })

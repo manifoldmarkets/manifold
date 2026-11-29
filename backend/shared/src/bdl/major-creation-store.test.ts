@@ -101,6 +101,15 @@ it('holds only an earlier kickoff than the latest open official legacy Odds mark
   )
   expect(await majorCreationHold(db, { ...input, start: start + 1 })).toBeNull()
 })
+it('recognizes the relocated MLB team in the closed, unresolved Odds preflight', async () => {
+  await insert(
+    { ...odds, sportsHomeTeam: 'Athletics', sportsAwayTeam: 'Away Club' },
+    { close: now }
+  )
+  expect(
+    await majorCreationHold(db, { ...input, home: 'Oakland Athletics' })
+  ).toBe('market already exists')
+})
 it('reserves the nearby unresolved Odds pair after close without extending the league cutoff', async () => {
   await insert(
     {
@@ -117,6 +126,27 @@ it('reserves the nearby unresolved Odds pair after close without extending the l
   ).toBeNull()
   await postgres.exec("update contracts set resolution='CANCEL'")
   expect(await majorCreationHold(db, input)).toBeNull()
+})
+
+it('applies soccer cutover to the selected competition, including a closed unresolved match', async () => {
+  const match = { ...input, league: 'epl' as const, eventId: 'bdl:epl:12' }
+  await insert({
+    ...odds,
+    sportsLeague: 'Soccer',
+    sportsEventId: 'odds:soccer_spain_la_liga:442',
+  })
+  expect(await majorCreationHold(db, match)).toBeNull()
+  await insert(
+    {
+      ...odds,
+      sportsLeague: 'Soccer',
+      sportsEventId: 'odds:soccer_epl:443',
+      sportsHomeTeam: input.home,
+      sportsAwayTeam: input.away,
+    },
+    { close: now }
+  )
+  expect(await majorCreationHold(db, match)).toBe('market already exists')
 })
 
 it('requires an earlier unstamped canonical Odds game to close before the league cutover', async () => {
