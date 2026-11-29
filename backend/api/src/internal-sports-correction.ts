@@ -115,6 +115,57 @@ async function acceptObservation(
   )
 }
 
+// Native undo withdraws trader payouts. Restore the distinct creator debit for each withdrawn N/A.
+async function restoreCancellationBonuses(
+  tx: SupabaseTransaction,
+  id: string,
+  creatorId: string,
+  scope: { resolutionKey: string } | { pendingId: string }
+) {
+  // Each payout edit holds its pre-resolution contract, including the durable correction ID.
+  // A native whole-market undo rekeys that edit. A never-paid intent has no matching edit.
+  const debits = await tx.manyOrNone<{
+    id: string
+    bank: string
+    amount: number
+  }>(
+    `select t.id, t.to_id as bank, t.amount::double precision as amount
+       from contract_edits e join txns t on t.created_time=e.created_time
+      where e.contract_id=$1 and (
+          e.idempotency_key=$2 or e.idempotency_key='undone:' || e.id || ':' || $2
+          or (e.data->'sportsPendingCorrection'->>'commentId'=$4
+              and e.idempotency_key like 'undone:' || e.id || ':resolution:market:%'))
+        and t.data->'data'->>'contractId'=$1 and t.from_id=$3
+        and t.from_type='USER' and t.to_type='BANK' and t.token='M$'
+        and t.category='CANCEL_UNIQUE_BETTOR_BONUS'
+        and not exists (select 1 from txns r where r.category='RESTORE_UNIQUE_BETTOR_BONUS'
+          and r.to_id=$3 and r.data->'data'->>'revertsTxnId'=t.id)
+      order by e.id`,
+    [
+      id,
+      'resolutionKey' in scope ? scope.resolutionKey : null,
+      creatorId,
+      'pendingId' in scope ? scope.pendingId : null,
+    ]
+  )
+  for (const debit of debits)
+    await runTxnOutsideBetQueue(
+      tx,
+      {
+        category: 'RESTORE_UNIQUE_BETTOR_BONUS',
+        token: 'M$',
+        fromType: 'BANK',
+        fromId: debit.bank,
+        toType: 'USER',
+        toId: creatorId,
+        amount: debit.amount,
+        data: { contractId: id, revertsTxnId: debit.id },
+      },
+      false,
+      () => {}
+    )
+}
+
 async function prepareCorrection(
   pg: SupabaseDirectClient,
   id: string,
@@ -124,6 +175,10 @@ async function prepareCorrection(
     const c = await lockedContract(tx, id)
     if (!isSportsBdlEnabled() || !c || c.creatorId !== creator.id) return
     const pending = c.sportsPendingCorrection
+    if (pending)
+      await restoreCancellationBonuses(tx, id, creator.id, {
+        pendingId: pending.commentId,
+      })
     let previous = sportsRecordedResult(c)
     if (
       pending &&
@@ -192,41 +247,10 @@ async function prepareCorrection(
     )
       throw new Error('Missing native resolution edit for ' + id)
 
-    // A whole-market N/A debits the creator's unique-trader bonuses in the same
-    // transaction as its resolution edit. The native unresolve reverses trader
-    // payouts; restore that specific creator debit too if the N/A is withdrawn.
-    if (previous.outcome === 'CANCEL') {
-      const debit = await tx.oneOrNone<{
-        id: string
-        bank: string
-        amount: number
-      }>(
-        `select t.id, t.to_id as bank, t.amount::double precision as amount
-           from contract_edits e join txns t on t.created_time=e.created_time
-          where e.contract_id=$1 and (e.idempotency_key=$2 or e.idempotency_key='undone:' || e.id || ':' || $2)
-            and t.data->'data'->>'contractId'=$1
-            and t.from_id=$3 and t.from_type='USER' and t.to_type='BANK'
-            and t.token='M$' and t.category='CANCEL_UNIQUE_BETTOR_BONUS'`,
-        [id, key, creator.id]
-      )
-      if (debit) {
-        await runTxnOutsideBetQueue(
-          tx,
-          {
-            category: 'RESTORE_UNIQUE_BETTOR_BONUS',
-            token: 'M$',
-            fromType: 'BANK',
-            fromId: debit.bank,
-            toType: 'USER',
-            toId: creator.id,
-            amount: debit.amount,
-            data: { contractId: id, revertsTxnId: debit.id },
-          },
-          false,
-          () => {}
-        )
-      }
-    }
+    if (previous.outcome === 'CANCEL')
+      await restoreCancellationBonuses(tx, id, creator.id, {
+        resolutionKey: key,
+      })
 
     const next: Correction = {
       commentId: randomUUID(),

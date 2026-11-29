@@ -98,6 +98,13 @@ type TestState = {
   payouts: string[]
   comments: string[]
   bonusRestored: number
+  debits: {
+    id: string
+    pendingId?: string
+    undone: boolean
+    restored: boolean
+    resolutionTime: number
+  }[]
 }
 let lastPaidSnapshot: typeof original | undefined
 let data: TestState
@@ -118,9 +125,22 @@ const tx = {
         : null
       : q.includes('first from contracts c')
       ? { first }
-      : q.includes('join txns')
-      ? { id: 'creator-bonus-debit', bank: 'bank', amount: 5 }
       : { id }
+  ),
+  manyOrNone: jest.fn(
+    async (
+      _query: string,
+      [_, key, , pendingId]: [string, string | null, string, string | null]
+    ) =>
+      data.debits
+        .filter(
+          (d) =>
+            !d.restored &&
+            ((key !== null &&
+              key === 'resolution:market:' + d.resolutionTime) ||
+              (pendingId !== null && d.pendingId === pendingId && d.undone))
+        )
+        .map(({ id }) => ({ id, bank: 'bank', amount: 5 }))
   ),
   none: jest.fn(async (q: string, values: unknown[]) => {
     if (q.includes('jsonb_build_object')) {
@@ -157,12 +177,17 @@ beforeEach(() => {
     payouts: [],
     comments: [],
     bonusRestored: 0,
+    debits: [],
   }
   nextFailure = undefined
   concurrentRead = undefined
   lastPaidSnapshot = undefined
   jest.mocked(getContract).mockImplementation(async () => market())
   jest.mocked(unresolveInTransaction).mockImplementation(async () => {
+    const debit = data.debits.find(
+      (d) => !d.undone && d.resolutionTime === data.market.resolutionTime
+    )
+    if (debit) debit.undone = true
     data.undos++
     Object.assign(data.market, { isResolved: false, closeTime: Date.now() })
     delete data.market.resolutionTime
@@ -177,6 +202,16 @@ beforeEach(() => {
         data.market.sportsCorrectionObservation = concurrentRead
       await guard!(market(), tx as unknown as SupabaseTransaction)
       data.payouts.push(params.outcome)
+      if (params.outcome === 'CANCEL')
+        data.debits.push({
+          id: 'debit-' + data.payouts.length,
+          resolutionTime: Date.now(),
+          pendingId: (
+            data.market.sportsPendingCorrection as { commentId: string }
+          ).commentId,
+          undone: false,
+          restored: false,
+        })
       Object.assign(data.market, {
         isResolved: true,
         resolutionTime: Date.now(),
@@ -206,10 +241,14 @@ beforeEach(() => {
       >
     })
   jest.mocked(runTxnOutsideBetQueue).mockImplementation(async (_tx, args) => {
-    expect(args.data).toEqual({
-      contractId: id,
-      revertsTxnId: 'creator-bonus-debit',
-    })
+    const debit = data.debits.find(
+      (d) =>
+        args.category === 'RESTORE_UNIQUE_BETTOR_BONUS' &&
+        d.id === args.data?.revertsTxnId
+    )
+    expect(debit).toBeDefined()
+    expect(debit!.restored).toBe(false)
+    debit!.restored = true
     data.bonusRestored += args.amount
     return {} as Awaited<ReturnType<typeof runTxnOutsideBetQueue>>
   })
@@ -285,6 +324,42 @@ it('withdraws the prior result to N/A, then restores its creator bonus on reinst
   await run()
   expect(data.payouts).toEqual(['CANCEL', 'away'])
   expect(data.bonusRestored).toBe(5)
+})
+it('restores each withdrawn N/A debit once across an interrupted comment and a moderator undo', async () => {
+  data.market.sportsCorrectionObservation = {
+    ...corrected,
+    sportsLiveStatus: 'CANCELLED',
+    sportsHomeScore: null,
+    sportsAwayScore: null,
+  }
+  nextFailure = 'comment'
+  await expect(run()).rejects.toThrow('comment unavailable')
+  expect(data.debits).toHaveLength(1)
+  await unresolveInTransaction(
+    tx as unknown as SupabaseTransaction,
+    id,
+    undefined,
+    creator.id
+  )
+  jest.spyOn(Date, 'now').mockReturnValue(when + 2)
+  data.market.sportsCorrectionObservation = {
+    ...corrected,
+    sportsLiveUpdatedTime: when + 2,
+  }
+
+  // Recover the native undo, then lose the worker before it can replay the payout.
+  nextFailure = 'resolve'
+  await expect(run()).rejects.toThrow('before payout')
+  expect(data.bonusRestored).toBe(5)
+  expect(data.comments).toHaveLength(0)
+  nextFailure = undefined
+  await run()
+  await run()
+  await run()
+  expect(data.market.resolution).toBe('away')
+  expect(data.comments).toHaveLength(2)
+  expect(data.debits.map((d) => d.restored)).toEqual([true, true])
+  expect(data.bonusRestored).toBe(10)
 })
 it('does not extend the observation window from a later native resolution', async () => {
   const late = first + 72 * 60 * 60 * 1000 + 1
