@@ -43,6 +43,12 @@ const fixture = (league: CollegeMoneylineLeague, name: string): Row =>
       'utf8'
     )
   ).data[0]
+const fundedTeams = (game: Row) => ({
+  homeId: Number((game.home_team as Row).id),
+  awayId: Number((game.visitor_team as Row).id),
+})
+const fundedGame = (game: Row) =>
+  new Map([[Number(game.id), fundedTeams(game)]])
 function offline(pages: Record<string, Row[]>) {
   const requests: URL[] = []
   let clockMs = 0
@@ -60,11 +66,10 @@ function offline(pages: Record<string, Row[]>) {
       requests.push(url)
       const key = url.pathname.split('/').pop()!
       if (/^\d+$/.test(key) && url.pathname.includes('/games/')) {
-        return new Response(
-          JSON.stringify({
-            data: pages.games?.find((r) => r.id === Number(key)) ?? null,
-          })
-        )
+        const found = pages.games?.find((row) => row.id === Number(key))
+        return found
+          ? new Response(JSON.stringify({ data: found }))
+          : new Response(null, { status: 404 })
       }
       if (!(key in pages)) throw new Error('Unexpected test endpoint ' + key)
       return new Response(JSON.stringify({ data: pages[key] }))
@@ -96,7 +101,7 @@ it.each(['ncaab', 'ncaaw'] as const)(
       league,
       from,
       day,
-      new Set([Number(ordinary.id)])
+      fundedGame(ordinary)
     )
     expect(game).toMatchObject({
       id: ordinary.id,
@@ -117,7 +122,7 @@ it.each(['ncaab', 'ncaaw'] as const)(
         league,
         from,
         day,
-        new Set([Number(ordinary.id)])
+        fundedGame(ordinary)
       )
     ).toMatchObject([
       {
@@ -276,7 +281,7 @@ it('checks a complete AP issue for the exact regular-season football game week, 
     'ncaaf',
     day,
     day,
-    new Set([Number(actual.id)])
+    fundedGame(actual)
   )
   expect(final).toMatchObject({
     status: 'final',
@@ -297,10 +302,30 @@ it('follows a funded event across a season boundary while a missing event stays 
     'ncaab',
     '2026-07-12',
     '2026-07-12',
-    new Set([Number(ordinary.id), 17])
+    new Map([
+      [Number(ordinary.id), fundedTeams(ordinary)],
+      [17, fundedTeams(ordinary)],
+    ])
   )
   expect(matched).toMatchObject([{ id: ordinary.id, status: 'final' }])
   expect(offlineApi.requests).toHaveLength(2)
+})
+it('rejects an opponent substitution under the same funded game ID', async () => {
+  const original = fixture('ncaab', 'games__recorded-championship-game')
+  const replacement = {
+    ...original,
+    visitor_team: { ...(original.visitor_team as Row), id: 37777 },
+  }
+  const { client } = offline({ games: [replacement] })
+  expect(
+    await fetchCollegeMoneylineGames(
+      client,
+      'ncaab',
+      '2026-04-06',
+      '2026-04-06',
+      fundedGame(original)
+    )
+  ).toEqual([])
 })
 it('does zero I/O for the 2026 football season, bowls, the unverified basketball regular season, and a disabled rollout', async () => {
   const { client, requests } = offline({})

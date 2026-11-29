@@ -14,7 +14,7 @@ import { isSportsBdlEnabled } from 'common/bdl/rollout'
 import { SPORTS_CALENDAR } from 'common/sports-calendar'
 import { normalizeBdlStatus, type ProviderOdds } from 'common/sports-provider'
 import { DAY_MS } from 'common/util/time'
-import type { createBdlClient } from '../balldontlie-client'
+import { BdlHttpError, type createBdlClient } from '../balldontlie-client'
 import { fetchMajorOdds, type MajorGame } from './major-games'
 
 type Client = Pick<ReturnType<typeof createBdlClient>, 'get' | 'getAll'>
@@ -42,21 +42,41 @@ function supportedDay(league: CollegeMoneylineLeague, day: string) {
   )
 }
 
+export type CollegeEntrants = { homeId: number; awayId: number }
+
 // A funded game's identity survives schedule, rankings and bracket changes.
 export async function fetchFundedCollegeGame(
   client: Client,
   league: CollegeMoneylineLeague,
-  id: number
+  id: number,
+  entrants: CollegeEntrants
 ): Promise<MajorGame | null> {
   if (!isSportsBdlEnabled() || !collegeId(id)) return null
-  const { body } = await client.get(
-    BDL_LEAGUES[league].apiBase + '/games/' + id
-  )
-  const row = collegeObject(collegeObject(body).data)
+  let row: Row
+  try {
+    const { body } = await client.get(
+      BDL_LEAGUES[league].apiBase + '/games/' + id
+    )
+    row = collegeObject(collegeObject(body).data)
+  } catch (error) {
+    if (
+      error instanceof BdlHttpError &&
+      (error.status === 404 || error.status === 410)
+    )
+      return null
+    throw error
+  }
   if (row.id !== id) return null
   const game = collegeGame(league, row)
   const { home, away, startTime, slateDate } = game
-  if (!home || !away || !slateDate) return null
+  if (
+    !home ||
+    !away ||
+    !slateDate ||
+    home.id !== entrants.homeId ||
+    away.id !== entrants.awayId
+  )
+    return null
   return {
     id,
     home,
@@ -134,15 +154,15 @@ export async function fetchCollegeMoneylineGames(
   league: CollegeMoneylineLeague,
   from: string,
   to: string,
-  scoreIds?: ReadonlySet<number>
+  funded?: ReadonlyMap<number, CollegeEntrants>
 ): Promise<MajorGame[]> {
   if (!isSportsBdlEnabled()) return []
   if (!collegeDay(from) || !collegeDay(to) || from > to)
     throw new Error('Invalid college schedule dates')
-  if (scoreIds) {
+  if (funded) {
     const games: MajorGame[] = []
-    for (const id of scoreIds) {
-      const game = await fetchFundedCollegeGame(client, league, id)
+    for (const [id, entrants] of funded) {
+      const game = await fetchFundedCollegeGame(client, league, id, entrants)
       if (game) games.push(game)
     }
     return games
