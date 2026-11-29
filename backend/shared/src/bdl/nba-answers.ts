@@ -6,6 +6,7 @@ export function majorAnswerIds(
   contract: MultiContract & Partial<Sports>,
   teams: Pick<
     Sports,
+    | 'sportsLeagueKey'
     | 'sportsHomeTeam'
     | 'sportsAwayTeam'
     | 'sportsHomeTeamId'
