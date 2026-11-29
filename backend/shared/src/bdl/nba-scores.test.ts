@@ -735,7 +735,7 @@ it('watches through the inclusive 72-hour boundary, keeps the original clock and
   expect(requests).toHaveLength(3)
 })
 
-it('requires an explicit result for withdrawals and recognizes an authoritative match returned to play', async () => {
+it('requires an explicit published withdrawal and ignores a stale live, scheduled or missing canonical result', async () => {
   const id = await settledMarket()
   const poll = async () => {
     now += 1800_000
@@ -753,7 +753,12 @@ it('requires an explicit result for withdrawals and recognizes an authoritative 
   detail = { ...live, id: 12345 }
   await poll()
   expect((await stored(id)).sportsCorrectionObservation).toBeUndefined()
-  detail = live
+  for (const state of ['in_progress', 'scheduled', 'postponed', 'suspended']) {
+    detail = { ...live, status_state: state }
+    await poll()
+    expect((await stored(id)).sportsCorrectionObservation).toBeUndefined()
+  }
+  detail = { ...live, status_state: 'withdrawn' }
   await poll()
   expect((await stored(id)).sportsCorrectionObservation).toMatchObject({
     sportsLiveStatus: 'CANCELLED',
@@ -844,6 +849,10 @@ it('uses the very first immutable market edit even when re-resolved before the f
     JSON.stringify({ resolutionTime: now }),
     paid,
   ])
+  await db.query('update contracts set data=data||$1::jsonb where id=$2', [
+    JSON.stringify({ sportsFirstResolutionTime: now, resolutionTime: now }),
+    paid,
+  ])
   now += 2 * 3600_000
   detail = { ...final, visitor_team_score: 140 }
   await nbaScores.pollNbaScores(pg, new Map())
@@ -890,6 +899,45 @@ it('protects unfunded markets and checks the paid event again near the deadline 
   })
   for (const excluded of [unbacked, mismatched])
     expect((await stored(excluded)).sportsLiveStatus).toBeUndefined()
+})
+
+it('closes immediately with the true kickoff if a moved-earlier game is first seen final', async () => {
+  now = Date.parse(kickoff) - 3600_000
+  const id = await market()
+  const moved = new Date(now - 3 * 3600_000).toISOString()
+  wire = [{ ...final, datetime: moved }]
+  await nbaScores.pollNbaScores(pg, new Map())
+  expect(await stored(id)).toMatchObject({
+    sportsStartTimestamp: moved,
+    closeTime: now - 1,
+    sportsFinalObservation: {
+      sportsStartTimestamp: moved,
+      sportsLiveUpdatedTime: now,
+      sportsLiveStatus: 'FINISHED',
+    },
+  })
+})
+
+it('requires both funded team IDs and names to agree on a paid correction', async () => {
+  const id = await settledMarket()
+  now += 3600_000
+  detail = {
+    ...final,
+    home_team: { ...(final.home_team as Row), full_name: 'Milwaukee Bucks' },
+    visitor_team: {
+      ...(final.visitor_team as Row),
+      full_name: 'Philadelphia 76ers',
+    },
+    visitor_team_score: 150,
+  }
+  await nbaScores.pollNbaScores(pg, new Map())
+  expect((await stored(id)).sportsCorrectionObservation).toBeUndefined()
+  now += 3600_000
+  detail = { ...final, visitor_team_score: 150 }
+  await nbaScores.pollNbaScores(pg, new Map())
+  expect((await stored(id)).sportsCorrectionObservation).toMatchObject({
+    sportsAwayScore: 150,
+  })
 })
 
 it('keeps a concurrently written score and rejects another copy of the same receipt', async () => {
