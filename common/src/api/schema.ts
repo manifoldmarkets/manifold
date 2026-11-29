@@ -5428,14 +5428,14 @@ export const API = (_apiTypeCheck = {
             .array(z.string().regex(/^[a-z0-9-]{1,100}$/))
             .min(1)
             .max(8),
-          cap: creationAmount,
+          cap: creationAmount.nullable(),
         })
         .strict(),
       z
         .object({
           expected: expectedCreationSetting,
           scope: z.enum(['wave:1', 'wave:2', 'wave:3', 'global']),
-          cap: creationAmount,
+          cap: creationAmount.nullable(),
         })
         .strict(),
     ]),

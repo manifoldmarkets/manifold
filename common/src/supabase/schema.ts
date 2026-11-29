@@ -3503,7 +3503,7 @@ export type Database = {
       }
       sports_creation_settings: {
         Row: {
-          ante_cap: number
+          ante_cap: number | null
           base_ante: number | null
           group_slugs: string[] | null
           scope: string
@@ -3512,7 +3512,7 @@ export type Database = {
           updated_by: string
         }
         Insert: {
-          ante_cap: number
+          ante_cap?: number | null
           base_ante?: number | null
           group_slugs?: string[] | null
           scope: string
@@ -3521,7 +3521,7 @@ export type Database = {
           updated_by: string
         }
         Update: {
-          ante_cap?: number
+          ante_cap?: number | null
           base_ante?: number | null
           group_slugs?: string[] | null
           scope?: string

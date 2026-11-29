@@ -110,9 +110,8 @@ export async function getMajorSettings(
     !local?.baseAnte ||
     !local.startsOn ||
     !local.groupSlugs?.length ||
-    local.cap == null ||
-    waveLimit?.cap == null ||
-    global?.cap == null
+    !waveLimit ||
+    !global
   )
     return null
   return {
