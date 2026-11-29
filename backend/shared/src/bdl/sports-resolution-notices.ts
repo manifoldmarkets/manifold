@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { MarketContract, isMultiCpmm } from 'common/contract'
 import { groupPayoutsByUser } from 'common/payouts'
 import { User } from 'common/user'
@@ -74,16 +75,22 @@ export async function deliverSportsResolutionNotices(
   contractId: string,
   creator: User
 ) {
-  await pg.tx(async (tx) => {
-    const notice = await tx.oneOrNone<{ comment_id: string; payload: Notice }>(
-      `select comment_id,payload from sports_resolution_notices where comment_id=(
+  // Claim the oldest notice in one statement. Native push and email can take
+  // longer than the database's idle transaction timeout. A lost worker's lease
+  // expires without blocking a later correction or keeping a connection open.
+  const claim = randomUUID()
+  const notice = await pg.oneOrNone<{ comment_id: string; payload: Notice }>(
+    `update sports_resolution_notices set claim_id=$2,claimed_until=now()+interval '10 minutes'
+       where comment_id=(
          select comment_id from sports_resolution_notices where contract_id=$1
          order by created_time,comment_id limit 1
-       ) for update skip locked`,
-      [contractId]
-    )
-    if (!notice) return
-    const { contract, outcome, resolutionData } = notice.payload
+       ) and (claimed_until is null or claimed_until <= now())
+       returning comment_id,payload`,
+    [contractId, claim]
+  )
+  if (!notice) return
+  const { contract, outcome, resolutionData } = notice.payload
+  try {
     await sendContractResolvedNotifications(
       contract,
       creator,
@@ -95,8 +102,15 @@ export async function deliverSportsResolutionNotices(
       resolutionData,
       notice.comment_id
     )
-    await tx.none('delete from sports_resolution_notices where comment_id=$1', [
-      notice.comment_id,
-    ])
-  })
+    await pg.none(
+      'delete from sports_resolution_notices where comment_id=$1 and claim_id=$2',
+      [notice.comment_id, claim]
+    )
+  } catch (error) {
+    await pg.none(
+      'update sports_resolution_notices set claim_id=null,claimed_until=null where comment_id=$1 and claim_id=$2',
+      [notice.comment_id, claim]
+    )
+    throw error
+  }
 }
