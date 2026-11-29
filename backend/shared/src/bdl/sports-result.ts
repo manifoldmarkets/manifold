@@ -12,6 +12,7 @@ import { parseBdlEventId } from 'common/sports-ids'
 import { parseSportsKickoffMs } from 'common/sports-kickoff-interface'
 import type { SportsLiveScore } from 'common/sports-schedule'
 import { majorAnswerIds } from './nba-answers'
+import { entrantResultFrom, ENTRANT_RESULT_LEAGUES } from './entrant-result'
 
 export const fundedSports = {
   sportsProvider: 'bdl',
@@ -19,7 +20,10 @@ export const fundedSports = {
   sportsStartKnown: true,
 } as const
 
-export const FUNDED_RESULT_LEAGUES: readonly BdlLeagueKey[] = MONEYLINE_LEAGUES
+export const FUNDED_RESULT_LEAGUES: readonly BdlLeagueKey[] = [
+  ...MONEYLINE_LEAGUES,
+  ...ENTRANT_RESULT_LEAGUES,
+]
 export type SportsObservation = Partial<Sports> & {
   sportsOfficialWinner?:
     | { kind: 'winner'; id: number | 'draw'; score?: string }
@@ -75,6 +79,11 @@ export function sportsResultFrom(
   c: FundedSportsContract,
   o: SportsObservation | undefined
 ): SportsResult | undefined {
+  if (
+    c.sportsLeagueKey &&
+    ENTRANT_RESULT_LEAGUES.some((l) => l === c.sportsLeagueKey)
+  )
+    return entrantResultFrom(c, o)
   if (!o || !isMatch(o, fundedSports) || !isMatch(c, fundedSports)) return
   const event =
     typeof o.sportsEventId === 'string' && parseBdlEventId(o.sportsEventId)

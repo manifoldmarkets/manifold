@@ -1,0 +1,25 @@
+import { bdlClock, createBdlClient } from '../balldontlie-client'
+import { isProd } from '../utils'
+import { readAtpOffers, readAtpResults } from './atp-winners'
+import { readPgaOffers, readPgaResults } from './pga-winners'
+import { readUfcOffers, readUfcResults } from './ufc-winners'
+
+export const ENTRANT_READERS = {
+  atp: { offers: readAtpOffers, results: readAtpResults },
+  pga: { offers: readPgaOffers, results: readPgaResults },
+  mma: { offers: readUfcOffers, results: readUfcResults },
+}
+export type ParticipantLeague = keyof typeof ENTRANT_READERS
+export const participantLeagues = ['atp', 'pga', 'mma'] as const
+export function entrantClient(
+  league: ParticipantLeague,
+  active: () => Promise<boolean>
+) {
+  return createBdlClient({
+    role: isProd() ? 'scheduler' : 'dev',
+    key: process.env.BALLDONTLIE_API_KEY,
+    clock: bdlClock(),
+    enabledLeagues: new Set([league]),
+    isLeagueEnabled: async (key) => key === league && (await active()),
+  })
+}
