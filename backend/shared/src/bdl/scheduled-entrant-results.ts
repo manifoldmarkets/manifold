@@ -1,3 +1,9 @@
+import {
+  DEFAULT_ESPORTS_TOURNAMENTS,
+  isEsportsLeague,
+} from 'common/bdl/esports-tournaments'
+import type { EntrantLeague } from './entrant-markets'
+import { readEsportsResults } from './esports-winners'
 import { isSportsBdlEnabled } from 'common/bdl/rollout'
 import { MINUTE_MS } from 'common/util/time'
 import { createSupabaseDirectClient } from '../supabase/init'
@@ -6,12 +12,15 @@ import {
   entrantClient,
   ENTRANT_READERS,
   participantLeagues,
-  type ParticipantLeague,
 } from './entrant-readers'
 import { pollFundedEntrants } from './entrant-result-watch'
 
+const resultLeagues = [
+  ...participantLeagues,
+  ...Object.keys(DEFAULT_ESPORTS_TOURNAMENTS).filter(isEsportsLeague),
+]
 const progress = new Map<
-  ParticipantLeague,
+  EntrantLeague,
   { after: string; running: boolean; next: number }
 >()
 
@@ -22,7 +31,7 @@ export function refreshScheduledEntrantResults() {
     !(process.env.BALLDONTLIE_API_KEY || process.env.BDL_FIXTURE_DIR)
   )
     return
-  for (const league of participantLeagues) {
+  for (const league of resultLeagues) {
     const state = progress.get(league) ?? { after: '', running: false, next: 0 }
     if (state.running || state.next > Date.now()) continue
     progress.set(league, state)
@@ -34,7 +43,10 @@ export function refreshScheduledEntrantResults() {
       state.after = await pollFundedEntrants(
         createSupabaseDirectClient(),
         league,
-        (funded) => ENTRANT_READERS[league].results(client, funded),
+        (funded) =>
+          isEsportsLeague(league)
+            ? readEsportsResults(client, league, funded)
+            : ENTRANT_READERS[league].results(client, funded),
         state.after,
         isSportsBdlEnabled,
         active
