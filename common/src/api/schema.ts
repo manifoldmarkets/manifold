@@ -91,6 +91,7 @@ import { isBdlLeagueKey } from 'common/bdl/leagues'
 import {
   MAJOR_LEAGUES,
   MAX_SPORTS_CREATION_AMOUNT,
+  MAX_SPORTS_BASE_ANTE,
   MAX_CREATION_GAME_KEYS,
   AdminMajorCreationResult,
   StoredMajorSettingRow,
@@ -196,7 +197,7 @@ const leagueAutomationRow = z
   .object({
     scope: z.string().refine((scope) => AUTOMATION_SCOPES.includes(scope)),
     enabled: z.boolean(),
-    baseAnte: creationAmount.min(1).nullable(),
+    baseAnte: creationAmount.min(1).max(MAX_SPORTS_BASE_ANTE).nullable(),
     cap: creationAmount.nullable(),
   })
   .strict()
@@ -5477,7 +5478,7 @@ export const API = (_apiTypeCheck = {
         .object({
           expected: expectedCreationSetting,
           league: z.string().refine(isBdlLeagueKey, 'Unknown league'),
-          baseAnte: creationAmount.min(1),
+          baseAnte: creationAmount.min(1).max(MAX_SPORTS_BASE_ANTE),
           startsOn: z
             .string()
             .length(10)

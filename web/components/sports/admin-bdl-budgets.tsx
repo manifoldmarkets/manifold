@@ -7,6 +7,7 @@ import {
   isBdlLeagueKey,
 } from 'common/bdl/leagues'
 import {
+  MAX_SPORTS_BASE_ANTE,
   StoredMajorSettingRow,
   MAX_SPORTS_CREATION_AMOUNT,
 } from 'common/bdl/major-leagues'
@@ -134,6 +135,7 @@ export function BudgetForm(props: Props) {
           {input('Starting ante (Ṁ)', 'baseAnte', row?.baseAnte, {
             ...whole,
             min: 1,
+            max: MAX_SPORTS_BASE_ANTE,
           })}
           {input('Starts on (Eastern time)', 'startsOn', row?.startsOn, {
             type: 'date',

@@ -3,6 +3,8 @@ import type { SportsOpeningLine } from '../sports-kickoff-interface'
 
 /** PostgreSQL integer columns hold whole-mana funding settings. */
 export const MAX_SPORTS_CREATION_AMOUNT = 2_147_483_647
+/** A typo in a starting ante must not open markets with a huge house stake. */
+export const MAX_SPORTS_BASE_ANTE = 10_000
 export const MAX_CREATION_GAME_KEYS = 200
 
 export const MAJOR_LEAGUES = ['nba', 'nhl', 'wnba', 'mlb', 'nfl'] as const

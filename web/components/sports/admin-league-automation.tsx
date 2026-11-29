@@ -5,7 +5,10 @@ import {
   LeagueAutomationRow,
   LeagueAutomationChange,
 } from 'common/bdl/league-automation'
-import { MAX_SPORTS_CREATION_AMOUNT } from 'common/bdl/major-leagues'
+import {
+  MAX_SPORTS_BASE_ANTE,
+  MAX_SPORTS_CREATION_AMOUNT,
+} from 'common/bdl/major-leagues'
 import { Button } from 'web/components/buttons/button'
 import { Input } from 'web/components/widgets/input'
 import { LoadingIndicator } from 'web/components/widgets/loading-indicator'
@@ -111,7 +114,7 @@ function LeagueEditor(props: {
             required
             step={1}
             min={1}
-            max={MAX_SPORTS_CREATION_AMOUNT}
+            max={MAX_SPORTS_BASE_ANTE}
             className="w-full min-w-0"
             name="ante"
             defaultValue={league.baseAnte ?? ''}

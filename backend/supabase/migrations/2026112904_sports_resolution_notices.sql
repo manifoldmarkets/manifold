@@ -1,3 +1,6 @@
+-- The foreign key briefly locks contracts. Fail fast rather than queue writes.
+set lock_timeout = '5s';
+
 -- Durable post-payout work. The public correction comment supplies the stable
 -- delivery key. Browser, email and push use the native notification preferences.
 create table if not exists
@@ -26,3 +29,5 @@ select
   insert,
 update,
 delete on public.sports_resolution_notices to service_role;
+
+reset lock_timeout;
