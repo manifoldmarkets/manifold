@@ -441,6 +441,13 @@ export type Sports = {
   /** What the market is about the game; the sports page files it by this. */
   sportsMarketType?: SportsMarketType
   /**
+   * A pipeline game market: how many bookmakers its opening line was
+   * averaged over. The kickoff liquidity job funds only a good line
+   * (common/src/sports-kickoff-liquidity.ts); markets made before it have
+   * none and count as thin.
+   */
+  openingBookCount?: number
+  /**
    * A field event's entrants by answer index: the provider's id of the
    * driver each answer stands for, null for the stand-in answer. The
    * resolver matches results by id, never by name.

@@ -112,6 +112,18 @@ export function fairProbs(
   event: OddsApiEvent,
   outcomes: string[]
 ): number[] | null {
+  return fairLine(event, outcomes)?.probs ?? null
+}
+
+/**
+ * The fair line, as fairProbs works it out, with how many bookmakers it is
+ * averaged over: a line from fewer than the kickoff liquidity job's
+ * MIN_BOOKS is thin (common/sports-kickoff-liquidity.ts).
+ */
+export function fairLine(
+  event: OddsApiEvent,
+  outcomes: string[]
+): { probs: number[]; books: number } | null {
   const perBook = event.bookmakers.flatMap((b) =>
     b.markets
       .filter((m) => m.key === 'h2h')
@@ -135,7 +147,10 @@ export function fairProbs(
   const avg = outcomes.map(
     (_, i) => sum(perBook.map((p) => p[i])) / perBook.length
   )
-  return fitProbs(avg, MIN_CPMM_PROB, MAX_CPMM_PROB)
+  return {
+    probs: fitProbs(avg, MIN_CPMM_PROB, MAX_CPMM_PROB),
+    books: perBook.length,
+  }
 }
 
 /**
@@ -317,6 +332,8 @@ export interface OddsMarketParams {
    * moneyline. Undefined without a line: the answers then open level.
    */
   answerProbs?: number[]
+  /** How many bookmakers the opening line is averaged over. */
+  openingBookCount?: number
   answerShortTexts?: string[]
   /**
    * Team colours in answer order, with a neutral Draw. Undefined when either
@@ -354,7 +371,8 @@ export function buildOddsMarketParams(
   const answers = threeWay ? [home, away, DRAW_ANSWER] : [away, home]
   // Percent, unrounded: rounding can push a pinned 1% answer under the
   // floor once the pools rescale the total to exactly 100.
-  const answerProbs = fairProbs(event, answers)?.map((p) => p * 100)
+  const line = fairLine(event, answers)
+  const answerProbs = line?.probs.map((p) => p * 100)
 
   const homeShort = teamCode(entry.sport, home)
   const awayShort = teamCode(entry.sport, away)
@@ -410,6 +428,7 @@ export function buildOddsMarketParams(
     description,
     answers,
     answerProbs,
+    ...(line ? { openingBookCount: line.books } : {}),
     answerShortTexts,
     answerColors,
     closeTime,

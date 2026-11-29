@@ -24,6 +24,7 @@ import {
 import { insert, bulkInsert, bulkInsertQuery } from 'shared/supabase/utils'
 import { answerToRow } from 'shared/supabase/answers'
 import { generateAntes } from 'shared/create-contract-helpers'
+import { kickoffAnteKeepsReserve } from 'common/sports-kickoff-liquidity'
 import { runTxnOutsideBetQueue } from 'shared/txn/run-txn'
 import { addGroupToContract } from 'shared/update-group-contracts-internal'
 import { broadcastNewComment } from 'shared/websockets/helpers'
@@ -1126,6 +1127,8 @@ export interface SportsContractParams {
    * answers added later have none.
    */
   sportsEntrantIds?: (number | null)[]
+  /** A game market: how many bookmakers its opening line is averaged over. */
+  openingBookCount?: number
   groupIds: string[]
 }
 
@@ -1193,6 +1196,15 @@ export async function createSportsContract(
      * the last check before the ante moves.
      */
     minLeadMs?: number
+    /**
+     * Open with this ante instead of the tier's, if the creator's balance
+     * stays at or above `reserve` once it is paid: the kickoff liquidity
+     * job's Ṁ2,000 on a good line (common/sports-kickoff-liquidity.ts).
+     * The balance is read under the creator's row lock, in the transaction
+     * that debits it, so two antes in flight can't both pass. Under the
+     * reserve the market opens at the tier's ante, as without it.
+     */
+    fundedAnte?: { amount: number; reserve: number }
   } = {}
 ): Promise<Contract> {
   const answers = params.answers ?? []
@@ -1215,71 +1227,93 @@ export async function createSportsContract(
     [proposedSlug]
   )
   const slug = slugExists ? `${proposedSlug}-${randomString(4)}` : proposedSlug
+  const id = randomString()
 
-  const contract = getNewContract({
-    id: randomString(),
-    slug,
-    creator: creatorUser,
-    question: params.question,
-    outcomeType: params.outcomeType,
-    description: params.description,
-    initialProb: params.initialProb ?? 50,
-    ante,
-    closeTime: params.closeTime,
-    visibility: 'public',
-    isTwitchContract: undefined,
-    token: 'MANA',
-    takerAPIOrdersDisabled: undefined,
-    siblingContractId: undefined,
-    coverImageUrl: undefined,
-    min: 0,
-    max: 0,
-    isLogScale: false,
-    answers,
-    addAnswersMode,
-    shouldAnswersSumToOne,
-    answerShortTexts: params.answerShortTexts,
-    answerImageUrls: params.answerImageUrls,
-    answerProbs: params.answerProbs,
-    answerColors: params.answerColors,
-    sportsStartTimestamp: params.sportsStartTimestamp,
-    sportsEventId: params.sportsEventId,
-    sportsLeague: params.sportsLeague,
-    sportsHomeTeam: params.sportsHomeTeam,
-    sportsAwayTeam: params.sportsAwayTeam,
-    sportsMarketType: params.sportsMarketType,
-    sportsEntrantIds: params.sportsEntrantIds,
-    unit: undefined,
-    midpoints: undefined,
-    timezone: undefined,
-    voterVisibility: undefined,
-    pollType: undefined,
-    maxSelections: undefined,
-  })
-  const multi = contract as CPMMMultiContract
+  const newContract = (anteAmount: number) => {
+    const built = getNewContract({
+      id,
+      slug,
+      creator: creatorUser,
+      question: params.question,
+      outcomeType: params.outcomeType,
+      description: params.description,
+      initialProb: params.initialProb ?? 50,
+      ante: anteAmount,
+      closeTime: params.closeTime,
+      visibility: 'public',
+      isTwitchContract: undefined,
+      token: 'MANA',
+      takerAPIOrdersDisabled: undefined,
+      siblingContractId: undefined,
+      coverImageUrl: undefined,
+      min: 0,
+      max: 0,
+      isLogScale: false,
+      answers,
+      addAnswersMode,
+      shouldAnswersSumToOne,
+      answerShortTexts: params.answerShortTexts,
+      answerImageUrls: params.answerImageUrls,
+      answerProbs: params.answerProbs,
+      answerColors: params.answerColors,
+      sportsStartTimestamp: params.sportsStartTimestamp,
+      sportsEventId: params.sportsEventId,
+      sportsLeague: params.sportsLeague,
+      sportsHomeTeam: params.sportsHomeTeam,
+      sportsAwayTeam: params.sportsAwayTeam,
+      sportsMarketType: params.sportsMarketType,
+      sportsEntrantIds: params.sportsEntrantIds,
+      unit: undefined,
+      midpoints: undefined,
+      timezone: undefined,
+      voterVisibility: undefined,
+      pollType: undefined,
+      maxSelections: undefined,
+    })
+    if (params.openingBookCount !== undefined)
+      (built as Contract & { openingBookCount?: number }).openingBookCount =
+        params.openingBookCount
+    return built
+  }
   const providerId = creatorUser.id
 
   // Insert with all native columns set (creator_id, slug, outcome_type,
   // mechanism, importance_score, freshness_score, etc.) so feed ranking,
   // search, and other systems that read native columns work correctly.
   const nativeColumns = nativeContractColumnsArray.filter((c) => c !== 'data')
-  const nativeValues = nativeColumns.map((column) => {
-    const camelKey = camelCase(column) as keyof Contract
-    return camelKey in contract ? contract[camelKey] : null
-  })
   const nativeKeys = nativeColumns.map(camelCase)
-  const contractDataToInsert = Object.fromEntries(
-    Object.entries(contract).filter(([key]) => !nativeKeys.includes(key))
-  )
-  const contractQuery = pgp.as.format(
-    `insert into contracts (id, data, ${nativeColumns.join(',')})
-     values ($1, $2, ${nativeValues.map((_, i) => `$${i + 3}`).join(',')})`,
-    [contract.id, JSON.stringify(contractDataToInsert), ...nativeValues]
-  )
-  const hasAnswers = multi.answers?.length > 0
-  const insertAnswersQuery = hasAnswers
-    ? bulkInsertQuery('answers', multi.answers.map(answerToRow), true)
-    : null
+  const prepare = (anteAmount: number) => {
+    const contract = newContract(anteAmount)
+    const multi = contract as CPMMMultiContract
+    const nativeValues = nativeColumns.map((column) => {
+      const camelKey = camelCase(column) as keyof Contract
+      return camelKey in contract ? contract[camelKey] : null
+    })
+    const contractDataToInsert = Object.fromEntries(
+      Object.entries(contract).filter(([key]) => !nativeKeys.includes(key))
+    )
+    const contractQuery = pgp.as.format(
+      `insert into contracts (id, data, ${nativeColumns.join(',')})
+       values ($1, $2, ${nativeValues.map((_, i) => `$${i + 3}`).join(',')})`,
+      [contract.id, JSON.stringify(contractDataToInsert), ...nativeValues]
+    )
+    const insertAnswersQuery =
+      multi.answers?.length > 0
+        ? bulkInsertQuery('answers', multi.answers.map(answerToRow), true)
+        : null
+    return {
+      ante: anteAmount,
+      contract,
+      multi,
+      contractQuery,
+      insertAnswersQuery,
+    }
+  }
+  const tier = prepare(ante)
+  const funded =
+    opts.fundedAnte && opts.fundedAnte.amount > ante
+      ? prepare(opts.fundedAnte.amount)
+      : undefined
 
   const dedupeType = opts.deduplicateMoneyline
     ? 'moneyline'
@@ -1303,6 +1337,30 @@ export async function createSportsContract(
       if (!(start > Date.now() + opts.minLeadMs))
         throw new SportsGameStartedError(params.sportsStartTimestamp ?? '?')
     }
+    // A funded ante takes the creator's row lock before the balance is
+    // read, so every such ante serializes on it and reads the balance its
+    // debit will see. No market's lock is held here.
+    let chosen = tier
+    if (funded && opts.fundedAnte) {
+      const row = await tx.oneOrNone<{ balance: number }>(
+        `select balance from users where id = $1 for update`,
+        [providerId]
+      )
+      const balance = Number(row?.balance ?? NaN)
+      if (
+        kickoffAnteKeepsReserve(
+          balance,
+          opts.fundedAnte.amount,
+          opts.fundedAnte.reserve
+        )
+      )
+        chosen = funded
+      else
+        logger.error(
+          `[sports-kickoff-liquidity] @ManifoldSports has Ṁ${balance}: a Ṁ${opts.fundedAnte.amount} ante would take it under the Ṁ${opts.fundedAnte.reserve} reserve, so "${params.question}" opens at Ṁ${ante}`
+        )
+    }
+    const { contract, multi, contractQuery, insertAnswersQuery } = chosen
     if (insertAnswersQuery) {
       const rows = await tx.multi(`${contractQuery}; ${insertAnswersQuery};`)
       if (rows[1]?.length > 0) multi.answers = rows[1].map(convertAnswer)
@@ -1314,11 +1372,11 @@ export async function createSportsContract(
       fromType: 'USER',
       toId: contract.id,
       toType: 'CONTRACT',
-      amount: ante,
+      amount: chosen.ante,
       token: 'M$',
       category: 'CREATE_CONTRACT_ANTE',
     })
-    await generateAntes(tx, providerId, contract, ante, ante)
+    await generateAntes(tx, providerId, contract, chosen.ante, chosen.ante)
     return contract
   })
 
