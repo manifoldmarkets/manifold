@@ -1,0 +1,74 @@
+// Every minute at :15 s: kickoff liquidity for @ManifoldSports game markets
+// (rules in common/src/sports-kickoff-liquidity.ts, queries and execution in
+// shared/sports-kickoff-liquidity.ts). Plans a withdrawal for every game in
+// scope, in the live plan and the dry-run plan; asks the provider about
+// funded games from 30 minutes before kickoff; runs what is due, funded
+// withdrawals first; and ends with a heartbeat line. The code caps prod at
+// dry run, and while either liquidity code switch is off nothing is funded
+// and live withdrawals are held.
+
+import {
+  KICKOFF_LOG_PREFIX,
+  RUN_BUDGET_MS,
+} from 'common/sports-kickoff-liquidity'
+import {
+  getKickoffContext,
+  newKickoffProviderState,
+  runKickoffLiquidity,
+} from 'shared/sports-kickoff-liquidity'
+import { createSupabaseDirectClient } from 'shared/supabase/init'
+import { getScores, hasOddsApiKey } from 'shared/the-odds-api-client'
+import { log } from 'shared/utils'
+
+// The provider checks' last call per sport key, for this process's life.
+const providers = newKickoffProviderState()
+let current: { id: number } | undefined
+let nextRunId = 0
+
+export async function runSportsKickoffLiquidity() {
+  const run = { id: ++nextRunId }
+  current = run
+  const isCurrent = () => current === run
+  const pg = createSupabaseDirectClient()
+  const ctx = getKickoffContext({
+    getScores: hasOddsApiKey()
+      ? (sportKey) => getScores(sportKey, { retryDelaysMs: [] })
+      : undefined,
+  })
+  const work = runKickoffLiquidity(pg, ctx, { providers, isCurrent })
+  // A run abandoned at its deadline settles later; say so, without an
+  // unhandled rejection. Each action is one transaction, so an abandoned
+  // run leaves nothing half written.
+  work.catch((err) => {
+    if (!isCurrent())
+      log(`${KICKOFF_LOG_PREFIX} abandoned run ${run.id} ended: ${err}`)
+  })
+  let timer: NodeJS.Timeout | undefined
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(
+      () =>
+        reject(
+          new Error(
+            `${KICKOFF_LOG_PREFIX} run ${run.id} exceeded ${
+              RUN_BUDGET_MS / 1000
+            }s and was abandoned; the next run picks up what is still due`
+          )
+        ),
+      RUN_BUDGET_MS
+    )
+  })
+  try {
+    await Promise.race([work, deadline])
+  } catch (err) {
+    // Logged, not thrown: a thrown error would go through the scheduler's
+    // damping of transient errors.
+    log.error(
+      `${KICKOFF_LOG_PREFIX} run failed: ${
+        err instanceof Error ? err.message : String(err)
+      }`
+    )
+  } finally {
+    clearTimeout(timer)
+    if (current === run) current = undefined
+  }
+}
