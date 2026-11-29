@@ -256,6 +256,10 @@ import {
   adminSportsSetCompetitionSwitch,
 } from './admin-sports-competition-switches'
 import {
+  adminSportsKickoffLiquidity,
+  adminSportsSetKickoffLiquidityMode,
+} from './admin-sports-kickoff-liquidity'
+import {
   adminSportsScorePolling,
   adminSportsSetScorePolling,
 } from './admin-sports-score-polling'
@@ -667,6 +671,8 @@ export const handlers: { [k in APIPath]: APIHandler<k> } = {
   'get-market-links': getMarketLinksHandler,
   'admin-sports-competition-switches': adminSportsCompetitionSwitches,
   'admin-sports-set-competition-switch': adminSportsSetCompetitionSwitch,
+  'admin-sports-kickoff-liquidity': adminSportsKickoffLiquidity,
+  'admin-sports-set-kickoff-liquidity-mode': adminSportsSetKickoffLiquidityMode,
   'admin-sports-score-polling': adminSportsScorePolling,
   'admin-sports-set-score-polling': adminSportsSetScorePolling,
   'sports-markets': sportsMarkets,

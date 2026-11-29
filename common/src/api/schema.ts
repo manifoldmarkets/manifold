@@ -76,6 +76,7 @@ import {
 import { SportsLeaderboards } from 'common/sports-leaderboards'
 import { ElectionLeaderboards } from 'common/election-leaderboards'
 import { CompetitionSwitchState } from 'common/sports-calendar'
+import { KickoffAdminView, KickoffMode } from 'common/sports-kickoff-liquidity'
 import { ScorePollingPanel } from 'common/sports-score-polling'
 import { Row } from 'common/supabase/utils'
 import type { ManaPayTxn, Txn } from 'common/txn'
@@ -5376,6 +5377,31 @@ export const API = (_apiTypeCheck = {
       })
       .strict(),
     returns: {} as { on: boolean },
+  },
+  // Kickoff liquidity for the game markets: the switch, the next day's and
+  // the last two days' actions of both plans, what needs a person, totals.
+  'admin-sports-kickoff-liquidity': {
+    method: 'GET',
+    visibility: 'undocumented',
+    authed: true,
+    props: z.object({}).strict(),
+    returns: {} as KickoffAdminView,
+  },
+  // Sets the switch for everything, a competition or one game. live_from and
+  // live_until bound where 'live' holds; outside them it reads as dry-run.
+  'admin-sports-set-kickoff-liquidity-mode': {
+    method: 'POST',
+    visibility: 'undocumented',
+    authed: true,
+    props: z
+      .object({
+        target: z.string().max(150),
+        mode: z.enum(['off', 'dry-run', 'drain', 'live']),
+        liveFrom: z.number().int().positive().optional(),
+        liveUntil: z.number().int().positive().optional(),
+      })
+      .strict(),
+    returns: {} as { target: string; mode: KickoffMode },
   },
   // How often the sports resolver asks for scores, and the credits it spends.
   'admin-sports-score-polling': {

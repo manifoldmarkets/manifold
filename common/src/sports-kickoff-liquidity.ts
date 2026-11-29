@@ -1228,6 +1228,52 @@ export const kickoffHypotheticalAnteAccepted = (args: {
     args.amount
   )
 
+// ─── The admin view ──────────────────────────────────────────────────────────
+
+// One row of either plan, as /admin/sports shows it.
+export type KickoffAdminRow = {
+  run: KickoffPlanKind
+  id: number
+  contractId: string
+  question: string
+  action: KickoffAction
+  seq: number
+  state: KickoffActionState
+  kickoffTime: number
+  dueTime: number
+  finishedTime?: number
+  emergencyReason?: string
+  attempts: number
+  lastError?: string
+  // From the result: everything that left the market, the house's part,
+  // pending returned to other providers, other providers' credits by units.
+  amount?: number
+  houseCredit?: number
+  othersPending?: number
+  othersByUnits?: number
+  capped?: boolean
+  reason?: string
+  attention?: boolean
+  incident?: boolean
+  secondsLate?: number
+}
+
+export type KickoffAdminView = {
+  modes: (KickoffModeRow & { updatedBy: string; updatedTime: number })[]
+  cap: KickoffMode
+  // The liquidity code switches of the API's build (the scheduler's are in
+  // its heartbeat line).
+  switches: LiquidityWithdrawalSwitches
+  next24h: KickoffAdminRow[]
+  last48h: KickoffAdminRow[]
+  needsAttention: KickoffAdminRow[]
+  totals: {
+    outstanding: number
+    withdrawnToday: number
+    dryRunWouldWithdraw: number
+  }
+}
+
 // ─── Logs ────────────────────────────────────────────────────────────────────
 
 export const KICKOFF_LOG_PREFIX = '[sports-kickoff-liquidity]'
