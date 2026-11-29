@@ -156,7 +156,9 @@ export const Stats = (props: {
   const drizzled = drizzler
     ? contract.totalLiquidity -
       (contract.subsidyPool ?? 0) -
-      ('answers' in contract ? sumBy(contract.answers, 'subsidyPool') : 0)
+      ('answers' in contract
+        ? sumBy(contract.answers, (a) => a.subsidyPool ?? 0)
+        : 0)
     : 0
 
   const { prefersPlay, setPrefersPlay } = useSweepstakes()

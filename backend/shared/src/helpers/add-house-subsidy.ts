@@ -50,7 +50,7 @@ export const addHouseSubsidy = async (contractId: string, amount: number) => {
   await pg.tx(async (tx) => {
     await insertLiquidity(tx, newLiquidityProvision)
     await updateContract(tx, contractId, {
-      subsidyPool: FieldVal.increment(amount),
+      subsidyPool: FieldVal.incrementFromZero(amount),
       totalLiquidity: FieldVal.increment(amount),
     })
   })
@@ -136,11 +136,13 @@ export const addHouseSubsidyToAnswer = async (
     ])
     await insertLiquidity(tx, newLiquidityProvision)
 
+    // Both columns are nullable: a null counts as 0, or the sum would be null
+    // and the subsidy lost.
     await tx.none(
       `update answers
       set
-        total_liquidity = total_liquidity + $1,
-        subsidy_pool = subsidy_pool + $1
+        total_liquidity = coalesce(total_liquidity, 0) + $1,
+        subsidy_pool = coalesce(subsidy_pool, 0) + $1
       where id = $2`,
       [amount, answerId]
     )
