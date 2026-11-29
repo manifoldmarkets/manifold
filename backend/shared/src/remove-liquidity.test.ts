@@ -29,6 +29,7 @@ import {
   broadcastUpdatedContract,
 } from 'shared/websockets/helpers'
 import { updateAnswers } from 'shared/supabase/answers'
+import { removeContractLiquidityInTx } from 'shared/remove-contract-liquidity'
 import {
   getCpmmLiquidityPoolWeights,
   getCpmmPoolValue,
@@ -99,8 +100,30 @@ let inserted: LiquidityProvision[]
 let existingUsers: (ids: string[]) => string[]
 // The largest trading position and loans of the providers on the market.
 let largestPosition = 0
+// The add rows a withdrawal lowered the pending liquidity of, as written.
+let pendingWrites: { id: string; after: number; before: number }[]
 const transaction = {
-  oneOrNone: jest.fn(async () => ({})),
+  // The market's lock, the check for a caller's key, and each add row's
+  // pending liquidity lowered from what it was read as.
+  oneOrNone: jest.fn(async (sql: string, values: unknown[]) => {
+    if (/kickoffActionKey/.test(sql))
+      return liquidities.some(
+        (l) => l.kickoffActionKey === (values as string[])[1]
+      )
+        ? {}
+        : null
+    if (/update contract_liquidity/.test(sql)) {
+      const [, id, after, before] = values as [string, string, number, number]
+      const l = liquidities.find((x) => x.id === id)
+      if (!l || l.pending !== before) return null
+      l.pending = after
+      pendingWrites.push({ id, after, before })
+      return { liquidity_id: id }
+    }
+    return {}
+  }),
+  // The answers' locks.
+  manyOrNone: jest.fn(async () => []),
   one: jest.fn(
     async (
       _sql: string,
@@ -119,6 +142,26 @@ const transaction = {
         : liquidities.map((provision) => ({ ...provision }))
   ),
 } as unknown as SupabaseTransaction
+
+// The switches, set per test and put back as committed after: LP shares
+// (off, and no row carrying them: as branch A withdrew), and the pool path
+// of linked markets.
+const flags = contractFlags as {
+  LINKED_MULTI_POOL_WITHDRAWAL_ENABLED: boolean
+  LP_UNITS_ENABLED: boolean
+}
+const committedPoolSwitch = flags.LINKED_MULTI_POOL_WITHDRAWAL_ENABLED
+const committedUnits = flags.LP_UNITS_ENABLED
+const setPoolSwitch = (on: boolean) => {
+  flags.LINKED_MULTI_POOL_WITHDRAWAL_ENABLED = on
+}
+const setUnits = (on: boolean) => {
+  flags.LP_UNITS_ENABLED = on
+}
+afterAll(() => {
+  setPoolSwitch(committedPoolSwitch)
+  setUnits(committedUnits)
+})
 
 const invoke = async (amount: number, uid = 'alice') => {
   const response = await removeLiquidity(
@@ -140,6 +183,8 @@ const payouts = (outcome: 'YES' | 'NO') =>
 
 beforeEach(() => {
   jest.clearAllMocks()
+  setUnits(false)
+  pendingWrites = []
   largestPosition = 0
   existingUsers = (ids) => ids
   contract = {
@@ -204,7 +249,9 @@ beforeEach(() => {
       onUserUpdates?.([
         { id: payment.toId, balance: payment.amount } as UserUpdate,
       ])
-      return {} as Awaited<ReturnType<typeof runTxnOutsideBetQueue>>
+      return { id: `txn-${payments.length}` } as Awaited<
+        ReturnType<typeof runTxnOutsideBetQueue>
+      >
     })
   jest
     .mocked(updateAnswers)
@@ -442,6 +489,7 @@ it('lets all but a hair of the providers money out of pools worth more, burning 
   // About 41% / 59% of Ṁ6,201 between two providers, out of pools worth
   // Ṁ20,000: everyone's shares fall by 6,201 / 20,000, so a share keeps its
   // value and nobody's share of what is left moves.
+  setUnits(true)
   contract.pool = { YES: 20000, NO: 20000 }
   contract.subsidyPool = 0
   liquidities = [lp('alice', 2560.4, 'a'), lp('bob', 3640.6, 'b')]
@@ -466,6 +514,7 @@ it('refuses, writing nothing, a withdrawal of all but a hair of what the pools a
   // of the pending liquidity burns all but a millionth of every share, and
   // rounding what is left would move the providers' shares by more than
   // the bound allows at these payouts.
+  setUnits(true)
   contract.pool = { YES: 100, NO: 100 }
   contract.subsidyPool = 1e8
   contract.totalLiquidity = 1e8 + 100
@@ -488,37 +537,69 @@ it('refuses, writing nothing, a withdrawal of all but a hair of what the pools a
   expect(payments.length).toBeGreaterThan(0)
 })
 
-it('names, on refusing to pay a provider back more than they put in, an amount the pools can also give (the second reviewer)', async () => {
-  // One provider's Ṁ1,000 in a pool of 1,000 a side, nothing pending: the
-  // net cap is Ṁ1,000, but the pool keeps 100 a side, so Ṁ900 is the most.
+it('names, on refusing more than the pool can give, an amount that goes through (the second reviewer)', async () => {
+  // One provider's Ṁ1,000 in a pool of 1,000 a side, nothing pending: their
+  // net is Ṁ1,000, but the pool keeps 100 a side, so Ṁ900 is the most.
+  setUnits(true)
   contract.pool = { YES: 1000, NO: 1000 }
   contract.subsidyPool = 0
   contract.totalLiquidity = 1000
   liquidities = [lp('alice', 1000, 'a')]
   const refusal = invoke(1001)
   await expect(refusal).rejects.toThrow(
-    /more than they have put into this market: at most \D*900(\.00)? can be withdrawn/
+    /Remaining liquidity too low: at most \D*900(\.00)? can be withdrawn/
   )
   expect(payments).toHaveLength(0)
   await invoke(900)
   expect(payments.length).toBeGreaterThan(0)
 })
 
-it('refuses, writing nothing, to pay a provider back more than they put in', async () => {
+it('pays no provider back more than they put in: each is held at their net, and keeps the LP shares they were not paid for', async () => {
   // Pools worth far more than the Ṁ6,201 put in: the providers' shares are
   // worth more than that, but a cancellation refunds each one's net, so no
   // withdrawal may take a net below 0.
+  setUnits(true)
   contract.pool = { YES: 20000, NO: 20000 }
   contract.subsidyPool = 0
   liquidities = [lp('alice', 2560.4, 'a'), lp('bob', 3640.6, 'b')]
-  const refusal = invoke(6201.01)
-  await expect(refusal).rejects.toMatchObject({ code: 403 })
-  await expect(refusal).rejects.toThrow(
-    /more than they have put into this market: at most \D*6200\.99 can be withdrawn/
+  const before = getCpmmLiquidityPoolWeights(liquidities)
+  await invoke(10000)
+  // Each is paid back exactly what they put in, out of the pool, which
+  // gives up that and no more: it ends deeper than asked.
+  expect(Object.fromEntries(payments.map((p) => [p.toId, p.amount]))).toEqual({
+    alice: 2560.4,
+    bob: 3640.6,
+  })
+  expect(contract.pool.YES).toBeCloseTo(20000 - 6201, 9)
+  expect(contract.pool.NO).toBeCloseTo(20000 - 6201, 9)
+  for (const id of ['alice', 'bob'])
+    expect(
+      liquidities
+        .filter((l) => l.userId === id)
+        .reduce((t, l) => t + l.amount, 0)
+    ).toBeCloseTo(0, 9)
+  // They burned the shares what they were paid is worth, Ṁ20,000 / 6,201
+  // a share, so their shares of what is left stay as they were.
+  const after = getCpmmLiquidityPoolWeights(liquidities)
+  expect(after.alice).toBeCloseTo(before.alice, 12)
+  expect(inserted.find((r) => r.userId === 'alice')?.shares).toBeCloseTo(
+    (-2560.4 * 6201) / 20000,
+    9
   )
+})
+
+it('refuses, writing nothing, all that the providers have put in, before LP shares', async () => {
+  // As branch A: strictly less than the providers' net total.
+  contract.pool = { YES: 20000, NO: 20000 }
+  contract.subsidyPool = 0
+  liquidities = [lp('alice', 2560.4, 'a'), lp('bob', 3640.6, 'b')]
+  const refusal = invoke(6201)
+  await expect(refusal).rejects.toMatchObject({ code: 403 })
+  await expect(refusal).rejects.toThrow(/so less than that can be withdrawn/)
   expect(payments).toHaveLength(0)
   expect(updateContract).not.toHaveBeenCalled()
   await invoke(6200.99)
+  expect(inserted.every((r) => r.shares === undefined)).toBe(true)
 })
 
 it('lets all but a hair out of providers whose rows come to the same, leaving them the same shares whatever order the rows are read in', async () => {
@@ -684,19 +765,32 @@ it('locks the market row before reading it', async () => {
   expect(lock).toBeLessThan(read)
 })
 
-// The pool path's switch, set per test and put back as committed after.
-const flags = contractFlags as { LINKED_MULTI_POOL_WITHDRAWAL_ENABLED: boolean }
-const committedPoolSwitch = flags.LINKED_MULTI_POOL_WITHDRAWAL_ENABLED
-const setPoolSwitch = (on: boolean) => {
-  flags.LINKED_MULTI_POOL_WITHDRAWAL_ENABLED = on
-}
-afterAll(() => setPoolSwitch(committedPoolSwitch))
-
 describe('a linked cpmm-multi-2 market', () => {
   const answers = [
-    { id: 'a', poolYes: 400, poolNo: 900, p: 0.4, subsidyPool: 30 },
-    { id: 'b', poolYes: 700, poolNo: 500, p: 0.3, subsidyPool: 20 },
-    { id: 'c', poolYes: 1000, poolNo: 300, p: 0.2, subsidyPool: 0 },
+    {
+      id: 'a',
+      poolYes: 400,
+      poolNo: 900,
+      p: 0.4,
+      subsidyPool: 30,
+      totalLiquidity: 130,
+    },
+    {
+      id: 'b',
+      poolYes: 700,
+      poolNo: 500,
+      p: 0.3,
+      subsidyPool: 20,
+      totalLiquidity: 120,
+    },
+    {
+      id: 'c',
+      poolYes: 1000,
+      poolNo: 300,
+      p: 0.2,
+      subsidyPool: 0,
+      totalLiquidity: 100,
+    },
   ] as Answer[]
   const linked = () => contract as unknown as { answers: Answer[] }
   beforeEach(() => {
@@ -761,7 +855,8 @@ describe('a linked cpmm-multi-2 market', () => {
     })
   })
 
-  it('takes what is beyond the pending liquidity out of the pools, holding every price, and changes nothing any provider ends with', async () => {
+  it('takes all pending liquidity and then the pools, holding every price, and changes nothing any provider ends with', async () => {
+    setUnits(true)
     const before = scenarios.map(payoutsFor)
     const probsBefore = linked().answers.map((a) =>
       getCpmmProbability({ YES: a.poolYes, NO: a.poolNo }, a.p)
@@ -778,8 +873,11 @@ describe('a linked cpmm-multi-2 market', () => {
         getCpmmProbability({ YES: a.poolYes, NO: a.poolNo }, a.p)
       ).toBeCloseTo(probsBefore[i], 9)
       expect(a.prob).toBeCloseTo(probsBefore[i], 9)
-      // Their own pending subsidy is untouched.
-      expect(a.subsidyPool).toBe(answers[i].subsidyPool)
+      // Every answer's pending liquidity came out first, with the market's.
+      expect(a.subsidyPool).toBe(0)
+      expect(a.totalLiquidity).toBe(
+        answers[i].totalLiquidity - answers[i].subsidyPool
+      )
     })
     scenarios.forEach((resolutions, i) => {
       const after = payoutsFor(resolutions)
@@ -814,17 +912,19 @@ describe('a linked cpmm-multi-2 market', () => {
   })
 
   it('refuses more than the pools can give, saying how much can be', async () => {
-    // 400 pending, and 800 from these pools before c's NO side reaches 100.
-    const refusal = invoke(1201)
+    // 450 pending (the market's 400 and the answers' 50), and 800 from
+    // these pools before c's NO side reaches 100.
+    setUnits(true)
+    const refusal = invoke(1251)
     await expect(refusal).rejects.toMatchObject({ code: 403 })
     await expect(refusal).rejects.toThrow(
-      /at most \D*1200\.00 can be withdrawn/
+      /at most \D*1250\.00 can be withdrawn/
     )
     expect(payments).toHaveLength(0)
     expect(updateAnswers).not.toHaveBeenCalled()
     expect(updateContract).not.toHaveBeenCalled()
     // The amount named goes through, taking c's NO side to the floor.
-    await invoke(1200)
+    await invoke(1250)
     expect(linked().answers.find((a) => a.id === 'c')!.poolNo).toBeCloseTo(
       100,
       6
@@ -857,6 +957,7 @@ describe('a linked cpmm-multi-2 market', () => {
 
   it('keeps a sliver of Ṁ0.001 against Ṁ2,000 whole', async () => {
     // The first reviewer's case.
+    setUnits(true)
     Object.assign(contract, {
       subsidyPool: 0,
       answers: [
@@ -926,4 +1027,228 @@ describe('a linked cpmm-multi-2 market', () => {
       expect(updateContract).not.toHaveBeenCalled()
     }
   )
+})
+
+// The shared core, called as the kickoff job calls it: in the caller's
+// transaction, with an amount or an intent, a caller key and switches.
+describe('removeContractLiquidityInTx on a market that keeps LP shares', () => {
+  // Alice's 1,000 at par in a pool of 1,000 a side; Bob's 200 still his own
+  // pending; and 100 pending from before rows carried it, joint.
+  const setUp = () => {
+    setUnits(true)
+    contract.pool = { YES: 1000, NO: 1000 }
+    contract.subsidyPool = 300
+    contract.totalLiquidity = 1300
+    liquidities = [
+      lp('alice', 1000, 'a'),
+      { ...lp('bob', 200, 'b'), shares: 0, pending: 200 },
+    ]
+  }
+  const withdraw = (
+    request: Parameters<typeof removeContractLiquidityInTx>[1]['request'],
+    extra: Partial<Parameters<typeof removeContractLiquidityInTx>[1]> = {}
+  ) =>
+    removeContractLiquidityInTx(transaction, {
+      contractId: 'market',
+      userId: 'alice',
+      request,
+      ...extra,
+    })
+
+  it("returns every provider's own pending whole, lowers their rows, and pays the joint pending and the pools by shares", async () => {
+    setUp()
+    const result = await withdraw({ amount: 500 })
+    if (!result.ok) throw new Error(result.message)
+    // V = the pool at 50% and the joint 100: 1,100 for Alice's 1,000
+    // shares. The 300 by shares burns 300 / 1.1 of them.
+    expect(result.providers).toEqual([
+      {
+        userId: 'alice',
+        credit: 300,
+        ownPending: 0,
+        sharesBurned: expect.closeTo(300 / 1.1, 9),
+        provisionId: expect.any(String),
+        txnId: expect.any(String),
+      },
+      {
+        userId: 'bob',
+        credit: 200,
+        ownPending: 200,
+        sharesBurned: 0,
+        provisionId: expect.any(String),
+        txnId: expect.any(String),
+      },
+    ])
+    expect(result.pendingRows).toEqual([
+      { id: 'b', userId: 'bob', before: 200, after: 0 },
+    ])
+    expect(pendingWrites).toEqual([{ id: 'b', before: 200, after: 0 }])
+    // The add row is lowered in place and keeps its amount; one new row per
+    // provider paid.
+    expect(liquidities.find((l) => l.id === 'b')).toMatchObject({
+      amount: 200,
+      shares: 0,
+      pending: 0,
+    })
+    expect(
+      inserted.map(({ userId, amount, shares, withdrawnBy }) => ({
+        userId,
+        amount,
+        shares,
+        withdrawnBy,
+      }))
+    ).toEqual([
+      {
+        userId: 'alice',
+        amount: -300,
+        shares: expect.closeTo(-300 / 1.1, 9),
+        withdrawnBy: undefined,
+      },
+      { userId: 'bob', amount: -200, shares: 0, withdrawnBy: 'alice' },
+    ])
+    expect(result.provisions.map((p) => p.id)).toEqual(
+      result.providers.map((p) => p.provisionId)
+    )
+    expect(contract.subsidyPool).toBe(0)
+    expect(contract.pool).toEqual({ YES: 800, NO: 800 })
+    expect(contract.totalLiquidity).toBe(800)
+    // Nothing announced until the caller runs it, after its commit.
+    expect(broadcastNewSubsidy).not.toHaveBeenCalled()
+    await result.postCommit()
+    expect(broadcastNewSubsidy).toHaveBeenCalledWith('market', 'public', -500)
+    expect(createLiquidityReturnedNotifications).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'market' }),
+      expect.objectContaining({ id: 'alice' }),
+      [expect.objectContaining({ userId: 'bob', amount: -200 })]
+    )
+  })
+
+  it('takes the lock as its first statement, then the answers, before reading anything', async () => {
+    setUp()
+    await withdraw({ amount: 100 })
+    const oneOrNone = jest.mocked(transaction.oneOrNone)
+    expect(oneOrNone.mock.calls[0][0]).toMatch(
+      /^select 1 from contracts where id = \$1 for update$/
+    )
+    const lock = oneOrNone.mock.invocationCallOrder[0]
+    const answersLock = jest.mocked(transaction.manyOrNone).mock
+      .invocationCallOrder[0]
+    expect(jest.mocked(transaction.manyOrNone).mock.calls[0][0]).toMatch(
+      /from answers where contract_id = \$1 order by id for update/
+    )
+    expect(lock).toBeLessThan(answersLock)
+    expect(answersLock).toBeLessThan(
+      jest.mocked(getContract).mock.invocationCallOrder[0]
+    )
+    expect(answersLock).toBeLessThan(
+      jest.mocked(getUser).mock.invocationCallOrder[0]
+    )
+  })
+
+  it("stamps the caller's key on the provisions and txns it writes, not on the add rows, and refuses a second run", async () => {
+    setUp()
+    const key = 'kickoff:market:withdraw:1:0'
+    const result = await withdraw(
+      { amount: 500 },
+      { provisionData: { kickoffActionKey: key } }
+    )
+    if (!result.ok) throw new Error(result.message)
+    expect(inserted.map((r) => r.kickoffActionKey)).toEqual([key, key])
+    expect(payments.map((p) => p.data)).toEqual([
+      { kickoffActionKey: key },
+      { kickoffActionKey: key },
+    ])
+    expect(liquidities.find((l) => l.id === 'b')!.kickoffActionKey).toBe(
+      undefined
+    )
+    // A second run with the key: refused under the lock, nothing written.
+    jest.clearAllMocks()
+    payments = []
+    const again = await withdraw(
+      { amount: 1 },
+      { provisionData: { kickoffActionKey: key } }
+    )
+    expect(again).toMatchObject({
+      ok: false,
+      code: 'already-withdrawn',
+      status: 409,
+    })
+    expect(payments).toHaveLength(0)
+    expect(updateContract).not.toHaveBeenCalled()
+    expect(getContract).not.toHaveBeenCalled()
+  })
+
+  it('returns a refusal as data, naming the most that passes, and writes nothing', async () => {
+    setUp()
+    const over = await withdraw({ amount: 1201 })
+    expect(over).toMatchObject({ ok: false, code: 'floor', status: 403 })
+    if (over.ok) throw new Error('accepted')
+    expect(over.mostWithdrawable).toBe(1200)
+    const notCreator = await withdraw({ amount: 10 }, { userId: 'bob' })
+    expect(notCreator).toMatchObject({ ok: false, code: 'not-permitted' })
+    expect(payments).toHaveLength(0)
+    expect(inserted).toHaveLength(0)
+    expect(pendingWrites).toHaveLength(0)
+    expect(updateContract).not.toHaveBeenCalled()
+  })
+
+  it('pays nothing if an add row changed since it was read', async () => {
+    setUp()
+    // Something wrote the row outside the market's lock.
+    jest
+      .mocked(transaction.map)
+      .mockImplementationOnce(
+        async () =>
+          liquidities.map((l) =>
+            l.id === 'b' ? { ...l, pending: 150 } : { ...l }
+          ) as never
+      )
+    await expect(withdraw({ amount: 500 })).rejects.toMatchObject({
+      code: 500,
+    })
+    expect(payments).toHaveLength(0)
+    expect(inserted).toHaveLength(0)
+  })
+
+  it('takes all pending and the pools down to a worst-case payout when asked to', async () => {
+    setUp()
+    const result = await withdraw({ allPendingThenPoolsDownTo: 600 })
+    if (!result.ok) throw new Error(result.message)
+    expect(result.plan.amountAsked).toBeCloseTo(300 + 400, 9)
+    expect(contract.subsidyPool).toBe(0)
+    expect(contract.pool).toEqual({ YES: 600, NO: 600 })
+    expect(
+      Object.fromEntries(result.providers.map((p) => [p.userId, p.credit]))
+    ).toEqual({ alice: expect.closeTo(500, 9), bob: 200 })
+  })
+
+  it('evaluates with the switches it is given, whatever is committed', async () => {
+    // Rows from before LP shares, both switches committed off: as branch A,
+    // a linked market gives back only its pending liquidity...
+    setUnits(false)
+    Object.assign(contract, {
+      mechanism: 'cpmm-multi-2',
+      outcomeType: 'MULTIPLE_CHOICE',
+      shouldAnswersSumToOne: true,
+      subsidyPool: 0,
+      answers: [
+        { id: 'x', poolYes: 1000, poolNo: 1000, p: 0.5, subsidyPool: 0 },
+        { id: 'y', poolYes: 1000, poolNo: 1000, p: 0.5, subsidyPool: 0 },
+      ],
+    })
+    liquidities = [lp('alice', 2000, 'a')]
+    expect(await withdraw({ amount: 500 })).toMatchObject({
+      ok: false,
+      code: 'linked-pools',
+    })
+    // ...and with both on, as a dry run evaluates it, the pools give too.
+    const dry = await withdraw(
+      { amount: 500 },
+      { switches: { lpUnitsEnabled: true, linkedPoolWithdrawalEnabled: true } }
+    )
+    expect(dry).toMatchObject({ ok: true })
+    expect(payments).toEqual([
+      expect.objectContaining({ toId: 'alice', amount: 500 }),
+    ])
+  })
 })

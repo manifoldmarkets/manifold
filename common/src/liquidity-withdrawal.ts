@@ -28,6 +28,7 @@ import {
   LP_UNITS_ENABLED,
   marketUsesLpUnits,
 } from './contract'
+import type { ErrorCode } from './api/utils'
 import { LiquidityProvision } from './liquidity-provision'
 import {
   getJointPending,
@@ -140,6 +141,10 @@ export type LiquidityWithdrawalRefusalCode =
   | 'no-liquidity'
   | 'no-value'
   | 'nothing-to-withdraw'
+  // From removeContractLiquidityInTx (backend/shared), before a plan: the
+  // market isn't there, or a withdrawal with the caller's key already is.
+  | 'not-found'
+  | 'already-withdrawn'
 
 // The market's liquidity as a withdrawal finds it.
 export type LiquidityWithdrawalSnapshot = {
@@ -160,7 +165,7 @@ export type LiquidityWithdrawalRefusal = {
   ok: false
   code: LiquidityWithdrawalRefusalCode
   // The HTTP status the API answers with.
-  status: number
+  status: ErrorCode
   message: string
   // The most that can be asked for now and pass, where that applies.
   mostWithdrawable?: number
@@ -278,7 +283,7 @@ const isLinkedMultiCpmm2 = (
 type Refuse = (
   code: LiquidityWithdrawalRefusalCode,
   message: string,
-  status?: number
+  status?: ErrorCode
 ) => LiquidityWithdrawalRefusal
 
 const refusal: Refuse = (code, message, status = 403) => ({
@@ -610,7 +615,7 @@ const planByShares = (
         ok: false
         code: LiquidityWithdrawalRefusalCode
         reason: string
-        status?: number
+        status?: ErrorCode
       } => {
     // 1. Pending liquidity, the same fraction of every bucket.
     const all = fraction === 1
