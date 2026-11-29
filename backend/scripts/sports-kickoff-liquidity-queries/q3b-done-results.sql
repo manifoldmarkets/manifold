@@ -44,6 +44,7 @@ from (
                           = (select array_agg(cl.liquidity_id order by cl.liquidity_id)
                              from contract_liquidity cl
                              where cl.contract_id = a.contract_id
+                               and cl.data ? 'kickoffActionKey'
                                and cl.data ->> 'kickoffActionKey' = a.idempotency_key)
                   end, false) as provision_ids_ok,
          coalesce(case when jsonb_typeof(a.result -> 'txnIds') = 'array'
@@ -52,7 +53,8 @@ from (
                              from jsonb_array_elements_text(a.result -> 'txnIds') x)
                           = (select array_agg(t.id order by t.id)
                              from txns t
-                             where t.data -> 'data' ->> 'kickoffActionKey' = a.idempotency_key)
+                             where t.data -> 'data' ? 'kickoffActionKey'
+                               and t.data -> 'data' ->> 'kickoffActionKey' = a.idempotency_key)
                   end, false) as txn_ids_ok,
          coalesce(case when jsonb_typeof(a.result -> 'amount') = 'number'
                         and jsonb_typeof(a.result -> 'planned') = 'number'
@@ -66,9 +68,35 @@ from (
                                    from jsonb_array_elements(a.result -> 'cappedBy') x
                                    where jsonb_typeof(x -> 'excess') = 'number')
                                 - (a.result ->> 'amount')::numeric) <= 0.001
-                  end, false) as capped_ok
+                  end, false) as capped_ok,
+         -- pendingLeft, a number from 0, and pendingRows, an array whose
+         -- entries are complete, never return more than they held, and name
+         -- rows that hold no more pending now than the result says it left.
+         coalesce(case when jsonb_typeof(a.result -> 'pendingLeft') = 'number'
+                        and jsonb_typeof(a.result -> 'pendingRows') = 'array'
+                       then (a.result ->> 'pendingLeft')::numeric >= 0
+                        and (select coalesce(bool_and(
+                               case when jsonb_typeof(x -> 'id') = 'string'
+                                     and jsonb_typeof(x -> 'before') = 'number'
+                                     and jsonb_typeof(x -> 'after') = 'number'
+                                     and jsonb_typeof(x -> 'returned') = 'number'
+                                    then (x ->> 'after')::numeric >= 0
+                                     and (x ->> 'returned')::numeric
+                                         <= (x ->> 'before')::numeric + 0.000001
+                                     and exists (
+                                       select 1 from contract_liquidity cl
+                                       where cl.contract_id = a.contract_id
+                                         and cl.liquidity_id = x ->> 'id'
+                                         and case when jsonb_typeof(cl.data -> 'pending') = 'number'
+                                                  then (cl.data ->> 'pending')::numeric
+                                                  else 0 end
+                                             <= (x ->> 'after')::numeric + 0.000001)
+                                    else false end), true)
+                             from jsonb_array_elements(a.result -> 'pendingRows') x)
+                  end, false) as pending_ok
   from sports_kickoff_liquidity_actions a
   where a.state = 'done'
     and a.created_time > now() - interval '30 days'
 ) r
-where not (amount_ok and parts_ok and credits_ok and provision_ids_ok and txn_ids_ok and capped_ok);
+where not (amount_ok and parts_ok and credits_ok and provision_ids_ok and txn_ids_ok and capped_ok
+           and pending_ok);

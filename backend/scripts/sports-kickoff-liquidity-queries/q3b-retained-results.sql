@@ -13,6 +13,7 @@ where a.state = 'retained'
           and jsonb_typeof(a.result -> 'minWithdrawal') = 'number'
           and jsonb_typeof(a.result -> 'worstCase') = 'number'
           and jsonb_typeof(a.result -> 'valueLeft') = 'number'
+          and jsonb_typeof(a.result -> 'payable') = 'number'
          then case a.result ->> 'reason'
                 when 'at target'
                   then (a.result ->> 'wanted')::numeric
@@ -20,7 +21,8 @@ where a.state = 'retained'
                 when 'nothing removable'
                   then (a.result ->> 'wanted')::numeric
                        >= (a.result ->> 'minWithdrawal')::numeric
-                   and (a.result ->> 'mostWithdrawable')::numeric
+                   -- what would be paid once every cap applied
+                   and (a.result ->> 'payable')::numeric
                        < (a.result ->> 'minWithdrawal')::numeric
                 else false
               end

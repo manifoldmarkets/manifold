@@ -55,6 +55,8 @@ prov as (
                            then (cl.data ->> 'shares')::numeric end), 0) as units
   from contract_liquidity cl
   join keys k on k.key = cl.data ->> 'kickoffActionKey'
+  -- The partial index's own predicate, so the keyed rows are read by it.
+  where cl.data ? 'kickoffActionKey'
   group by 1, 2, 3
 ),
 tx as (
@@ -71,6 +73,7 @@ tx as (
          sum(case when t.to_type = 'CONTRACT' then t.amount else -t.amount end) as amount
   from txns t
   join keys k on k.key = t.data -> 'data' ->> 'kickoffActionKey'
+  where t.data -> 'data' ? 'kickoffActionKey'
   group by 1, 2, 3
 ),
 joined as (

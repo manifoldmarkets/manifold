@@ -16,5 +16,6 @@ from (
   select 'dry-run', d.* from sports_kickoff_liquidity_dry_runs d
 ) r
 where r.kickoff_time > now() - interval '7 days'
+  and r.kickoff_time <= now()
 group by 1, 2, 3, 4, 5
 order by 2, 3, 4, 1, 5;

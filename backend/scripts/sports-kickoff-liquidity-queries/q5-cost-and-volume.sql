@@ -20,7 +20,9 @@ select m.league,
        round(avg(v.pregame)) as avg_pregame_bet,
        round(avg(v.last_4h)) as avg_last_4h_bet,
        round(avg(v.in_play)) as avg_in_play_bet,
-       round(avg(v.traders)) as avg_traders
+       round(avg(v.pregame_traders), 1) as avg_pregame_traders,
+       round(avg(v.last_4h_traders), 1) as avg_last_4h_traders,
+       round(avg(v.traders), 1) as avg_traders
 from m
 cross join lateral (
   select coalesce(sum(t.amount) filter (
@@ -44,7 +46,14 @@ cross join lateral (
            where x.at >= m.kickoff - interval '4 hours' and x.at < m.kickoff
          ), 0) as last_4h,
          coalesce(sum(abs(x.amount)) filter (where x.at >= m.kickoff), 0) as in_play,
-         count(distinct x.user_id) as traders
+         -- People who traded: a fill of some amount, before kickoff, in its
+         -- last four hours, and over the whole game.
+         count(distinct x.user_id) filter (
+           where x.amount <> 0 and x.at < m.kickoff) as pregame_traders,
+         count(distinct x.user_id) filter (
+           where x.amount <> 0 and x.at >= m.kickoff - interval '4 hours'
+             and x.at < m.kickoff) as last_4h_traders,
+         count(distinct x.user_id) filter (where x.amount <> 0) as traders
   from contract_bets b
   cross join lateral (
     select b.user_id,

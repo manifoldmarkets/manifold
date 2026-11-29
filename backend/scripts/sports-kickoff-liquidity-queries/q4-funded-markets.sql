@@ -14,6 +14,10 @@
 -- seeded on the withdrawal row. house_net_now is what @ManifoldSports still
 -- has in the market. The pool column is context only, since in-play trading
 -- moves it; it is the pools' worst-case payout plus pending liquidity.
+-- Punctuality goes by the first outcome; a market resolved before its
+-- kickoff is told apart from one settled later (resolved), which keeps its
+-- other findings; and liquidity added since is measured from the latest
+-- completed withdrawal, so one a follow-up returned isn't listed.
 with funded as (
   select cl.contract_id,
          1 as cycle,
@@ -35,13 +39,20 @@ checked as (
          al.state as last_outcome,
          (al.result ->> 'shortfall')::numeric as shortfall,
          s.added_since,
+         c.resolution is not null as resolved,
          round(h.house_net_now) as house_net_now,
          round(p.worst_case_now) as worst_case_now,
          case
-           when c.resolution is not null then 'resolved'
+           when c.resolution is not null
+                and c.resolution_time < coalesce(a1.kickoff_time,
+                  (c.data ->> 'sportsStartTimestamp')::timestamptz)
+             then 'resolved before kickoff'
            when least(w.withdrawn_time, r.retained_time) is null then 'withdrawal missing'
-           when least(w.withdrawn_time, r.retained_time)
-                > a1.kickoff_time + interval '5 minutes' then 'withdrawal late'
+           -- After the kickoff the withdrawal followed, or recorded as an
+           -- incident (paid after a start known earlier): late, as the
+           -- result's incident flag has it.
+           when least(w.withdrawn_time, r.retained_time) > a1.kickoff_time
+                or a1.result -> 'incident' = 'true'::jsonb then 'withdrawal late'
            when al.state = 'retained' then 'retained (nothing to move)'
            when (al.result ->> 'capped')::boolean then 'capped (recorded shortfall)'
            when (al.result ->> 'poolAmount')::numeric = 0 then 'pending returned only (pools at the target)'
@@ -63,13 +74,16 @@ checked as (
   ) al on true
   cross join lateral (
     select min(cl.created_time) as withdrawn_time,
+           max(cl.created_time) as last_withdrawn_time,
            count(distinct cl.data ->> 'kickoffActionKey') as withdrawals
     from contract_liquidity cl
     where cl.contract_id = f.contract_id
+      and cl.data ? 'kickoffActionKey'
       and cl.data ->> 'kickoffActionKey' like 'kickoff:' || f.contract_id || ':withdraw:' || f.cycle || ':%'
   ) w
   cross join lateral (
-    select min(a.finished_time) as retained_time
+    select min(a.finished_time) as retained_time,
+           max(a.finished_time) as last_retained_time
     from sports_kickoff_liquidity_actions a
     where a.contract_id = f.contract_id and a.cycle = f.cycle
       and a.action = 'withdraw' and a.state = 'retained'
@@ -81,7 +95,8 @@ checked as (
     where cl.contract_id = f.contract_id
       and (cl.data ->> 'amount')::numeric > 0
       and not (cl.data ? 'kickoffActionKey')
-      and cl.created_time > coalesce(least(w.withdrawn_time, r.retained_time), f.funded_time)
+      and cl.created_time > coalesce(
+        greatest(w.last_withdrawn_time, r.last_retained_time), f.funded_time)
   ) s
   cross join lateral (
     select coalesce(sum((cl.data ->> 'amount')::numeric), 0) as house_net_now
