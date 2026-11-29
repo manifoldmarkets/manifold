@@ -31,22 +31,29 @@ market:
 Single-answer buys, sales and limit-order fills price the same until a `p`
 moves.
 
-Per market, in one READ COMMITTED transaction (`backend/shared/src/cpmm-multi-2-conversion/convert.ts`):
+Per market, in one transaction begun at READ COMMITTED whatever the session's
+default (`backend/shared/src/cpmm-multi-2-conversion/convert.ts`):
 
-1. Lock the market's row, then its answers' rows (`for update`, giving up
-   after 10 s), as bets do. A bet, sale, limit order or new answer in flight
-   finishes first; one that starts after waits, then runs again on
-   `cpmm-multi-2`. The drizzle and resolution, which lock in the other order,
-   either wait or deadlock and run again (the drizzle retries; a manual
-   resolution at that moment fails with an error and can be resubmitted, as it
-   can against any concurrent bet).
-2. Re-check every screen on the locked rows, at the database's clock, counting
-   resting limit orders only now.
-3. Write the mechanism, read both rows back, and roll back unless every pool,
+1. Lock the market's row (waiting up to 10 s), as bets do. A bet, sale, limit
+   order or new answer in flight finishes first; one that starts after waits,
+   then runs again on `cpmm-multi-2`.
+2. Lock its answers' rows without waiting (`for update nowait`). Whatever
+   holds one (a resolution, a drizzle, a per-answer drizzle) may be waiting for
+   the market's row, so the conversion gives way at once, rolls back, and is
+   tried twice more; a market still held is reported `BUSY`. So it can't
+   deadlock a manual resolution. (Once #4392 is merged, the market drizzle
+   takes the market's row first and the answers' rows after, as the
+   conversion does.)
+3. Re-check every screen on the locked rows, at the database's clock, counting
+   resting limit orders and liquidity provisions only now.
+4. Write the mechanism, read both rows back, and roll back unless every pool,
    probability, payout in each outcome and the pending liquidity are
    identical and nothing else on either row changed.
-4. Insert an `audit_events` row (`name = 'convert to cpmm-multi-2'`,
-   `user_id` = the operator) holding the market as it was.
+5. Insert an `audit_events` row (`name = 'convert to cpmm-multi-2'`,
+   `user_id` = the operator, `data.runner` = the OS user and host the script
+   ran from) holding the market as it was.
+6. Last, check the market is still open by the database's clock, and roll back
+   (reported refused, `closed`) if it closed meanwhile.
 
 After it commits, the script asks for the market's page to be rebuilt
 (production only; the request isn't checked beyond being sent). It also
@@ -62,32 +69,50 @@ reads the market fresh.
 A market converts only if all of these hold (each refusal has a code in the
 report, `CONVERSION_REFUSALS` in `screens.ts`):
 
-- open: not deleted, not resolved, not closed; MANA, with no sweepstakes twin;
-  `MULTIPLE_CHOICE` (numeric, date and multi-numeric never convert);
-  `cpmm-multi-1`, the same in the column and the data;
+- open: not deleted, not resolved, not closed; MANA, with no sweepstakes twin
+  (any `siblingContractId`, an empty one too); `MULTIPLE_CHOICE` (numeric,
+  date and multi-numeric never convert); `cpmm-multi-1`, the same in the
+  column and the data;
 - answers sum to one (`shouldAnswersSumToOne`), 2 to 50 answers, none
-  resolved;
+  resolved; the market's data has its `answers` array (getContract only gives
+  the handlers the answers then), naming no answer that isn't live; exactly
+  one Other where answers can be added;
 - every pool side a positive finite number, every `p` exactly 0.5, every
   answer within 0.01%-99.99%, the probabilities summing to one within 1e-6,
   every stored probability within 1e-6 of its pool's;
 - `subsidyPool` on record, finite and not negative (a market whose data lacks
   it pays its liquidity providers nothing when it resolves, converted or not:
   `getMultiFixedPayouts` adds it as it is; 2 of the 3,317 unresolved
-  sum-to-one `cpmm-multi-1` markets on dev);
-- no limit order neither filled nor cancelled (expired ones count until the
-  scheduler cancels them);
+  sum-to-one `cpmm-multi-1` markets on dev); no answer whose `subsidy_pool` or
+  `total_liquidity` is null (an increment of null stays null, so a per-answer
+  add would be lost);
+- liquidity provisions on record whose shares of the pools are finite and add
+  up to the whole, and every payout, pending amounts included, a finite
+  number (worked out with resolution's own `getMultiLiquidityPoolPayouts`);
+- no limit order neither filled nor cancelled (an expired one counts until the
+  scheduler cancels it, so the market stays out until then);
 - `cpmm-multi-2` can take liquidity: an answer within 1%-99%, and the drizzle's
-  add (`addCpmmMultiLiquidityAnswersSumToOneV2`) of what is pending, or Ṁ1,000,
-  holds every price to 1e-9 and raises the pools' payout in every outcome by
-  the amount, to a millionth of it.
+  add (`addCpmmMultiLiquidityAnswersSumToOneV2`) of what is pending, of Ṁ1 and
+  of Ṁ1,000 holds every price to 1e-9 and raises the pools' payout in every
+  outcome by the amount, to a millionth of it. Pools too deep to show a
+  single mana fail: the drizzle would add a small pending amount and the pools
+  would not hold it.
 
 ## Before any production wave
 
 - PR #4124 (cpmm-multi-2 follow-ups: solver band, Newton fallback, added-answer
   floor) is merged, and the API and the main scheduler (which runs the
-  drizzle) run a revision that includes it. Check the API's with
-  `gcloud compute instance-groups managed list --project mantic-markets --format="value(name,instanceTemplate.basename())"`
-  (the template ends in the git sha), and the scheduler's the same way.
+  drizzle) run a revision that includes it. Both images are tagged
+  `<time>-<short git sha>` by their deploy scripts.
+  - API: `gcloud compute instance-groups managed list --project mantic-markets --format="value(name,instanceTemplate.basename())"`
+    gives each group's template (ending in the sha), and
+    `gcloud compute instance-groups managed list-instances <group> --project mantic-markets --zone us-east4-a`
+    should show every instance on that template with no action pending.
+  - Main scheduler (a VM, not a group):
+    `gcloud compute instances describe scheduler --project mantic-markets --zone us-east4-a --format="value(metadata.items.filter(\"key='container-image'\").extract(value))"`
+    gives the image it boots. The deploy restarts the VM after setting it;
+    `gcloud compute instances tail-serial-port-output scheduler --project mantic-markets --zone us-east4-a`
+    shows the container starting.
 - Every live API and scheduler revision includes #4102 (176e9942f), which reads
   `cpmm-multi-2`, and nobody will roll back past it. Code from before it can't
   price a converted market.
@@ -103,12 +128,13 @@ report, `CONVERSION_REFUSALS` in `screens.ts`):
 1. List the candidates. Run
    `backend/scripts/convert-mc-to-cpmm-multi-2-eligible.sql` read-only
    (Supabase SQL editor, or psql in a read-only transaction). On dev it took
-   35-250 ms and listed 225 of the 245 open sum-to-one `cpmm-multi-1` markets: it
-   reads contracts by outcome type, close and resolution time, then each
-   candidate's answers and limit orders by market. Copy the `id` column,
-   quietest markets first, into an allowlist file, one id a line (`#` starts a
-   comment; slugs and market URLs work too). Start with a short list, e.g. the
-   first 10.
+   about 0.4 s and listed 224 of the 245 open sum-to-one `cpmm-multi-1` markets:
+   it reads contracts by outcome type, close and resolution time, then each
+   candidate's answers, limit orders and liquidity provisions by market. Its
+   bounds are a hair wider than the script's, so it may list a market the
+   script refuses, never the other way round. Copy the `id` column, quietest
+   markets first, into an allowlist file, one id a line (`#` starts a comment;
+   slugs and market URLs work too). Start with a short list, e.g. the first 10.
 
 2. Dry run (locks and writes nothing):
 
@@ -121,48 +147,58 @@ report, `CONVERSION_REFUSALS` in `screens.ts`):
    It prints the database it is connected to, then for every market
    `WOULD CONVERT` or `REFUSED` with its reasons, its answers' pools, `p` and
    probabilities before and after, what the pools pay if each answer wins, and
-   the liquidity check. The JSON report's path is printed at the end
+   the liquidity checks. The JSON report's path is printed at the end
    (`--out <path>` to choose it).
 
-3. Apply:
+3. Apply, stopping at the first unexpected failure:
 
    ```shell
-   npx ts-node convert-mc-to-cpmm-multi-2.ts wave-1.txt --apply --env prod --operator <your admin user id> --limit 10
+   npx ts-node convert-mc-to-cpmm-multi-2.ts wave-1.txt --apply --env prod --operator <your admin user id> --limit 10 --stop-on-error
    ```
 
-   `--env` must name the database the script is connected to (worked out from
-   the connection, not the Firebase project), and `--operator` an admin who
-   exists there. `--limit N` takes the first N listed markets;
-   `--stop-on-error` stops at the first unexpected failure. Running the same
-   list again is safe: converted markets report `ALREADY cpmm-multi-2`. A key
-   that could name two markets (an id that is also another market's slug, or
-   a shared slug) is reported `AMBIGUOUS` on a dry run and stops a real run
-   before anything converts; list that market by id or URL. The exit code is
-   non-zero if any market failed unexpectedly or any key was ambiguous.
+   `--env` must name the database the script is connected to, worked out from
+   the connection, not the Firebase project; `local` only for a database on
+   this machine (`LOCAL_ONLY` with `SUPABASE_HOST` 127.0.0.1, localhost or
+   ::1). `--operator` must be an admin who exists there. It is the attribution
+   you give: the script records it, and where it ran, but anyone holding the
+   database credentials can run it, so who may convert is decided by who holds
+   them. `--limit N` takes the first N listed markets. Running the same list
+   again is safe: converted markets report `ALREADY cpmm-multi-2`, and busy
+   ones are tried again.
+
+   A key that could name two markets (an id that is also another market's
+   slug, or a shared slug) is `AMBIGUOUS`. A URL counts only as a market's own
+   page, `https://manifold.markets/<creator>/<slug>` (dev's site for dev), its
+   query and commas ignored; a post, another site, another user's name or any
+   other path is `NOT A MARKET`. Either is reported on a dry run and stops a
+   real run before anything converts; list that market by id instead. The exit
+   code is non-zero if any market failed unexpectedly or any key named no one
+   market.
 
 ## Reading the report
 
 - `counts`: converted (or, on a dry run, eligible), refused, already
-  converted, not found, ambiguous, and `error` (failed unexpectedly: rolled
-  back, market as it was).
+  converted, busy, not found, ambiguous, invalid, and `error` (failed
+  unexpectedly: rolled back, market as it was).
 - Every converted market prints "unchanged: every pool, probability, payout
   and the pending liquidity are identical before and after". The check runs
   inside the transaction; a market where anything else changed is rolled back
   and reported as an `error`, never converted.
 - `refusalCounts`: why markets were refused. A refusal is not a failure;
   `resting_orders` is the usual one, and the market can go in a later wave
-  once its orders are filled, cancelled or expired.
+  once its orders are filled or cancelled.
+- `busy`: something held the market three times running. Nothing was
+  written; run the list again later.
 - `announcement.error` means the request to rebuild the market's page wasn't
-  sent (on production, usually a missing `API_SECRET`). The page is rebuilt on
-  the market's next trade.
+  sent (on production, usually a missing `API_SECRET`). The market is still
+  converted, with its audit event; the page is rebuilt on its next trade.
 - Keep the JSON file with the wave's notes. `audit_events` has the same per
   market (`select * from audit_events where name = 'convert to cpmm-multi-2'`).
 
 ## Stop the wave if
 
-- any market reports `error` (look at the message: a lock timeout `55P03` just
-  means something held the market for 10 s and it can be run again; anything
-  else, stop and investigate);
+- any market reports `error` (`--stop-on-error` stops there; look at the
+  message and investigate before running more);
 - a dry run shows markets passing that you didn't expect, or the allowlist
   resolves to markets you didn't mean (check the slugs it prints);
 - after a wave: the scheduler logs `drizzleMarket failed` for a converted
@@ -171,34 +207,53 @@ report, `CONVERSION_REFUSALS` in `screens.ts`):
 
 ## If a converted market misbehaves
 
-There is no reverse tool. The options:
+There is no reverse. To contain it:
 
-- Close trading on it (an admin sets its close time to now) while you look.
-  That stops new trades; the pools and positions stay as they are.
+1. Keep the evidence first: save the market's row, its answers' rows, its
+   `contract_liquidity` rows and its `audit_events` row as they are now
+   (`select ... where contract_id = '<id>'`), before anything else changes
+   them.
+2. Close trading on it (an admin sets its close time to now). That stops
+   trades and liquidity adds; the pools and positions stay as they are.
+3. Closing doesn't stop the drizzle, which still moves the market's pending
+   liquidity into its pools, and each answer's own. To stop that, pause the
+   `drizzle-liquidity` job on the main scheduler's job page (basic auth as
+   `admin`; `POST /jobs/drizzle-liquidity/pause`). It pauses the drizzle for
+   every market until it is resumed, or until the scheduler restarts (a deploy
+   included), so resume it once the market is dealt with.
+
+Then:
+
 - Fix the `cpmm-multi-2` code path. Converted markets run the same code as
   every new multiple choice market, so a fault there isn't specific to them.
 - Resolve it, or resolve it N/A, as with any market: payouts read the pools
   and shares, which converting didn't touch.
-- Flipping `mechanism` back to `cpmm-multi-1` by hand is only sound while every
-  answer still holds `p = 0.5` (no liquidity drizzled in and no answer added
-  since the conversion), under the same locks, and the tool won't do it. Once
-  any `p` has moved, `cpmm-multi-1` would misprice the market: don't.
+
+Don't set the mechanism back by hand. Even with every `p` still at 0.5, a
+user can have added liquidity to a single answer since the conversion, which
+`cpmm-multi-1`'s drizzle would add with its lossy fixed-`p` merge, and
+positions and orders placed since were priced as `cpmm-multi-2`.
 
 ## How it was tested
 
 - `backend/shared/src/cpmm-multi-2-conversion/*.test.ts` (in CI): every
   screen; the conversion, its idempotence, its audit row and its rollback when
   anything but the mechanism changes, against PGlite with the real contracts
-  trigger; the order the locks are taken in, and a market that closes while
-  the conversion waits for them; the allowlist, ambiguous keys, the
-  environment and operator checks, and the report.
+  trigger; the order the locks are taken in, NOWAIT on the answers and the
+  busy result, READ COMMITTED under a REPEATABLE READ session default, and a
+  market that closes while the conversion waits or after it is screened; the
+  allowlist, URLs, ambiguous keys, the environment and operator checks, and
+  the report when printing or the page cache fails; and the eligibility
+  query, run on the same rows, listing every market the screens pass.
 - Against a real PostgreSQL with the repo's schema (outside CI): the
   conversion waits for a transaction holding the market and is refused for
   the limit order it placed; a bet waiting behind the conversion then trades
   on `cpmm-multi-2`; a drizzle that read the market before it converted runs
-  again and adds the lossless way; races of the conversion against real bets,
-  limit orders and liquidity adds; the script's command from an allowlist file
-  to the JSON report. Removing either lock, or running at SERIALIZABLE, fails
+  again and adds the lossless way; a transaction holding the answers and
+  waiting for the market (as resolution does) makes the conversion give way,
+  with no deadlock; races of the conversion against real bets, limit orders
+  and liquidity adds; the script's command from an allowlist file to the JSON
+  report. Removing either lock, NOWAIT, or the explicit isolation level fails
   those tests.
 - A rehearsal on copies of five dev markets (2 to 44 answers, one with Other),
   converted and not, through the real handlers: buys, sales, a multi-sell,
