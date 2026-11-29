@@ -1,4 +1,8 @@
-import { BDL_LEAGUES, isBdlLeagueKey } from 'common/bdl/leagues'
+import {
+  BDL_LEAGUES,
+  isBdlLeagueKey,
+  type BdlLeagueKey,
+} from 'common/bdl/leagues'
 import {
   isSportsDataProvider,
   type SportsDataProvider,
@@ -32,6 +36,16 @@ const serviceResources = new Set([
   'teams/{id}/roster',
   'rosters',
 ])
+const leagueResources: Partial<Record<BdlLeagueKey, readonly string[]>> = {
+  mma: ['events', 'events/{id}', 'fights'],
+  atp: ['tournaments'],
+  pga: ['tournaments', 'tournament_competitors', 'tee_times'],
+  ncaab: ['bracket'],
+  ncaaw: ['bracket'],
+  ncaaf: ['rankings'],
+  lol: ['tournaments'],
+  dota: ['tournaments'],
+}
 const priceResources = new Set(['odds', 'odds/opening'])
 
 export function bdlStatsEndpoint(path: string) {
@@ -50,9 +64,12 @@ export function bdlStatsEndpoint(path: string) {
 function isBdlStatsRoute(league: string, version: string, resource: string) {
   if (!isBdlLeagueKey(league)) return false
   const config = BDL_LEAGUES[league]
-  const base = priceResources.has(resource)
+  const price =
+    priceResources.has(resource) || (league === 'pga' && resource === 'futures')
+  const base = price
     ? config.oddsApiBase
-    : serviceResources.has(resource)
+    : serviceResources.has(resource) ||
+      leagueResources[league]?.includes(resource)
     ? config.apiBase
     : null
   return base === '/' + league + '/' + version
