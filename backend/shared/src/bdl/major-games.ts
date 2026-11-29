@@ -133,6 +133,17 @@ function team(league: MajorLeague, value: unknown): Team {
 const unknownOpponent = /^(tbd|tba|to be (determined|announced))$/i
 const exhibition =
   /\b(pre[ -]?season|spring training|exhibition|all[ -]?stars?|pro bowl|rising stars)\b/i
+export function matchesMajorStage(
+  league: MajorLeague,
+  phase: string,
+  game: MajorGame
+) {
+  if (league === 'nfl' && game.season < 2027) return false
+  if (/regular season/i.test(phase)) return game.postseason === false
+  if (/playoffs|world series/i.test(phase)) return game.postseason === true
+  return true
+}
+
 function mapGame(league: MajorLeague, row: Row): MajorGame {
   if (!isId(row.id) || !isId(row.season))
     throw new Error('[sports-bdl-' + league + '] Invalid game ID or season')
@@ -148,8 +159,7 @@ function mapGame(league: MajorLeague, row: Row): MajorGame {
     )
   const visitorScores = league === 'nba' || league === 'nfl'
   const status =
-    league === 'nba' &&
-    (row.status_state === 'withdrawn' || row.status_state === 'cancelled')
+    row.status_state === 'withdrawn' || row.status_state === 'cancelled'
       ? 'canceled'
       : normalizeBdlStatus(row.status_state)
   const homeScore = score(
@@ -207,13 +217,23 @@ function mapGame(league: MajorLeague, row: Row): MajorGame {
 
 // A rescheduled game can disappear from its original date listing. The detail
 // endpoint follows the funded event ID even if its kickoff moves to a new slate.
-export async function fetchNbaGameById(
+export async function fetchMajorGameById(
   client: Pick<ReturnType<typeof createBdlClient>, 'get'>,
+  league: MajorLeague,
   id: number
 ) {
-  const { body } = await client.get(BDL_LEAGUES.nba.apiBase + '/games/' + id)
+  const games = BDL_LEAGUES[league].apiBase + '/games'
+  if (league === 'nhl') {
+    // NHL exposes its exact-ID lookup on the collection, without a /games/{id} route.
+    const { body } = await client.get(games, { game_ids: [id] })
+    const rows = asRow(body)?.data
+    if (!Array.isArray(rows) || rows.length !== 1) return
+    const row = asRow(rows[0])
+    return row?.id === id ? mapGame(league, row) : undefined
+  }
+  const { body } = await client.get(games + '/' + id)
   const row = asRow(asRow(body)?.data)
-  return row?.id === id ? mapGame('nba', row) : undefined
+  return row?.id === id ? mapGame(league, row) : undefined
 }
 
 function numberDoubleheaders(games: MajorGame[]) {

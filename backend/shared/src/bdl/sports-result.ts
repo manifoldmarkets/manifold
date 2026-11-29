@@ -1,3 +1,5 @@
+import { isMajorLeague, MAJOR_LEAGUES } from 'common/bdl/major-leagues'
+import type { BdlLeagueKey } from 'common/bdl/leagues'
 import { isEqual, isMatch, pick } from 'lodash'
 import { Contract, isMultiCpmm, Sports } from 'common/contract'
 import { SPORTS_CALENDAR } from 'common/sports-calendar'
@@ -5,40 +7,55 @@ import { MANIFOLD_SPORTS_USER_IDS } from 'common/sports'
 import { parseBdlEventId } from 'common/sports-ids'
 import { parseSportsKickoffMs } from 'common/sports-kickoff-interface'
 import type { SportsLiveScore } from 'common/sports-schedule'
-import { nbaAnswerIds } from './nba-answers'
+import { majorAnswerIds } from './nba-answers'
 
-export const fundedNba = {
+export const fundedSports = {
   sportsProvider: 'bdl',
-  sportsLeagueKey: 'nba',
   sportsMarketType: 'moneyline',
   sportsStartKnown: true,
 } as const
 
-export type NbaObservation = SportsLiveScore &
-  typeof fundedNba &
-  Required<
+export const FUNDED_RESULT_LEAGUES: readonly BdlLeagueKey[] = MAJOR_LEAGUES
+export type SportsObservation = Partial<Sports> & {
+  sportsOfficialWinner?:
+    | { kind: 'winner'; id: number | 'draw'; score?: string }
+    | { kind: 'cancel' }
+} & Pick<SportsLiveScore, 'sportsLiveUpdatedTime' | 'sportsLiveStatus'> &
+  Partial<
     Pick<
-      Sports,
-      | 'sportsCompetitionId'
-      | 'sportsStartTimestamp'
-      | 'sportsEventId'
-      | 'sportsHomeTeamId'
-      | 'sportsAwayTeamId'
-      | 'sportsHomeTeam'
-      | 'sportsAwayTeam'
+      SportsLiveScore,
+      | 'sportsHomeScore'
+      | 'sportsAwayScore'
+      | 'sportsLiveMinute'
+      | 'sportsScoreUpdatedTime'
     >
   >
-export type SportsResult = { outcome: string; name: string; score?: string }
-export type FundedNbaContract = Contract &
+export type SportsResult = {
+  outcome: string
+  name: string
+  score?: string
+  resolutions?: Record<string, number>
+}
+export type FundedSportsContract = Contract &
   Partial<Sports> & {
-    sportsCorrectionObservation?: NbaObservation
     sportsFinalCutoffTime?: number
+    sportsFinalObservation?: SportsObservation
+    sportsCorrectionObservation?: SportsObservation
     sportsPendingCorrection?: unknown
-    sportsFinalObservation?: NbaObservation
   }
+export const sameSportsOutcome = (
+  left: SportsResult | undefined,
+  right: SportsResult
+) =>
+  left?.outcome === right.outcome &&
+  (left.outcome !== 'CHOOSE_MULTIPLE' ||
+    isEqual(left.resolutions, right.resolutions))
 
 const eventFields = [
   'sportsEventId',
+  'sportsLeagueKey',
+  'sportsCompetitionPhase',
+  'sportsMarketType',
   'sportsCompetitionId',
   'sportsStartTimestamp',
   'sportsHomeTeamId',
@@ -50,23 +67,31 @@ const eventFields = [
 const scoreIsValid = (value: unknown): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
 
-export function nbaResultFrom(
-  c: FundedNbaContract,
-  o: NbaObservation | undefined
+export function sportsResultFrom(
+  c: FundedSportsContract,
+  o: SportsObservation | undefined
 ): SportsResult | undefined {
-  if (!o || !isMatch(o, fundedNba) || !isMatch(c, fundedNba)) return
+  if (!o || !isMatch(o, fundedSports) || !isMatch(c, fundedSports)) return
   const event =
     typeof o.sportsEventId === 'string' && parseBdlEventId(o.sportsEventId)
   const start = parseSportsKickoffMs(o.sportsStartTimestamp)
   const received = o.sportsLiveUpdatedTime
   if (
     !event ||
-    event.league !== 'nba' ||
+    !isMajorLeague(event.league) ||
+    'entrantIds' in event ||
+    event.league !== o.sportsLeagueKey ||
+    event.league !== c.sportsLeagueKey ||
+    c.sportsCompetitionPhase !== o.sportsCompetitionPhase ||
+    !o.sportsHomeTeam ||
+    !o.sportsAwayTeam ||
     event.suffix ||
     !SPORTS_CALENDAR.some(
       (phase) =>
-        phase.bdlLeagueKey === 'nba' &&
+        phase.bdlLeagueKey === event.league &&
         phase.competitionId === o.sportsCompetitionId &&
+        (!o.sportsCompetitionPhase ||
+          phase.phase === o.sportsCompetitionPhase) &&
         phase.autoResolve &&
         !phase.locked
     ) ||
@@ -90,7 +115,7 @@ export function nbaResultFrom(
     !isMatch(c, pick(o, eventFields))
   )
     return
-  const answers = nbaAnswerIds(c, o)
+  const answers = majorAnswerIds(c, o)
   if (!answers) return
   if (o.sportsLiveStatus === 'CANCELLED')
     return { outcome: 'CANCEL', name: 'N/A' }
@@ -99,10 +124,23 @@ export function nbaResultFrom(
     o.sportsLiveStatus !== 'FINISHED' ||
     start > received ||
     !scoreIsValid(home) ||
-    !scoreIsValid(away) ||
-    home === away
+    !scoreIsValid(away)
   )
     return
+  if (home === away) {
+    if (
+      event.league !== 'nfl' ||
+      !o.sportsCompetitionPhase ||
+      !/regular season/i.test(o.sportsCompetitionPhase)
+    )
+      return
+    return {
+      outcome: 'CHOOSE_MULTIPLE',
+      name: 'a tie',
+      resolutions: { [answers.home]: 50, [answers.away]: 50 },
+      score: home + '–' + away,
+    }
+  }
   return home > away
     ? {
         outcome: answers.home,
@@ -116,13 +154,13 @@ export function nbaResultFrom(
       }
 }
 
-export const sportsPayoutArgs = ({ outcome }: SportsResult) =>
+export const sportsPayoutArgs = ({ outcome, resolutions }: SportsResult) =>
   outcome === 'CANCEL'
     ? { outcome }
-    : { outcome, resolutions: { [outcome]: 100 } }
+    : { outcome, resolutions: resolutions ?? { [outcome]: 100 } }
 
-export function nbaCorrectionTarget(
-  c: FundedNbaContract,
+export function sportsCorrectionTarget(
+  c: FundedSportsContract,
   observed = c.sportsCorrectionObservation
 ) {
   if (
@@ -134,11 +172,11 @@ export function nbaCorrectionTarget(
     )
   )
     return
-  return nbaResultFrom(c, observed)
+  return sportsResultFrom(c, observed)
 }
 
-export function nbaRecordedResult(
-  c: FundedNbaContract
+export function sportsRecordedResult(
+  c: FundedSportsContract
 ): SportsResult | undefined {
   if (!c.isResolved || !isMultiCpmm(c)) return
   if (c.resolution === 'CANCEL') return { outcome: 'CANCEL', name: 'N/A' }
@@ -161,11 +199,20 @@ export function nbaRecordedResult(
           c.resolutions[a.id] < 100
       ) &&
       Object.values(c.resolutions).reduce((n, p) => n + p, 0) === 100
-    )
-      return { outcome: 'CHOOSE_MULTIPLE', name: 'a split result' }
+    ) {
+      const previous = sportsResultFrom(c, c.sportsFinalObservation)
+      const recorded = {
+        outcome: 'CHOOSE_MULTIPLE',
+        name: 'a split result',
+        resolutions: c.resolutions,
+      }
+      return previous && sameSportsOutcome(previous, recorded)
+        ? previous
+        : recorded
+    }
     return
   }
-  const prior = nbaResultFrom(c, c.sportsFinalObservation)
+  const prior = sportsResultFrom(c, c.sportsFinalObservation)
   return prior?.outcome === winner.id
     ? prior
     : { outcome: winner.id, name: winner.text }

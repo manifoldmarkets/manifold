@@ -12,9 +12,9 @@ import { hasOddsApiKey } from '../the-odds-api-client'
 import { fetchMajorGames } from './major-games'
 import * as nbaScores from './nba-scores'
 import { nbaScorePatch } from './nba-scores'
-import { settlePendingNbaGames } from './settle-nba-game'
+import { settlePendingMajorGames as settlePendingNbaGames } from './settle-nba-game'
 jest.mock('./settle-nba-game', () => ({
-  settlePendingNbaGames: jest.fn().mockResolvedValue(''),
+  settlePendingMajorGames: jest.fn().mockResolvedValue(''),
 }))
 
 jest.mock('../balldontlie-client', () => ({
@@ -40,12 +40,13 @@ jest.mock('../odds-markets', () => ({
 }))
 
 type Row = Record<string, unknown>
-const fixture = (name: string): Row =>
+const fixture = (name: string, league = 'nba'): Row =>
   JSON.parse(
     readFileSync(
       join(
         __dirname,
-        '../../test/fixtures/bdl/nba',
+        '../../test/fixtures/bdl',
+        league,
         'games__recorded-' + name + '.json'
       ),
       'utf8'
@@ -256,6 +257,48 @@ it('runs the recorded NBA game on the native tick without an Odds credential; bi
   expect(pollOddsScoresAndResolve).not.toHaveBeenCalled()
 })
 
+it.each([false, true])(
+  'checks a funded NFL tie against its event and postseason status after a season relabel (postseason=%s)',
+  async (postseason) => {
+    const start = '2027-11-22T18:00:00.000Z'
+    now = Date.parse(start) + 4 * 3_600_000
+    const id = await market({
+      sportsLeagueKey: 'nfl',
+      sportsCompetitionId: 'nfl-regular-2027',
+      sportsCompetitionPhase: phase,
+      sportsEventId: 'bdl:nfl:1392367',
+      sportsStartTimestamp: start,
+      sportsHomeTeamId: '3',
+      sportsHomeTeam: 'Buffalo Bills',
+      sportsAwayTeamId: '5',
+      sportsAwayTeam: 'Miami Dolphins',
+      sportsEntrantIds: [5, 3],
+    })
+    const game = {
+      ...fixture('major-slate', 'nfl'),
+      date: start,
+      season: 2026,
+      postseason,
+      status: 'Final',
+      status_state: 'final',
+      home_team_score: 24,
+      visitor_team_score: 24,
+    }
+    wire = [game]
+    detail = game
+    await nbaScores.pollMajorScores(pg, new Map(), undefined, ['nfl'])
+    const observed = (await stored(id)).sportsFinalObservation
+    if (postseason) expect(observed).toBeUndefined()
+    else
+      expect(observed).toMatchObject({
+        sportsEventId: 'bdl:nfl:1392367',
+        sportsHomeScore: 24,
+        sportsAwayScore: 24,
+        sportsLiveStatus: 'FINISHED',
+      })
+  }
+)
+
 it('records the actual closing millisecond when a final arrives at the deadline', async () => {
   const id = await market()
   wire = [final]
@@ -454,7 +497,7 @@ it.each(['candidate scan', 'quota permission', 'provider response'])(
       }
     if (stage === 'provider response') beforeResponse = stall
     const timers = jest.spyOn(global, 'setTimeout')
-    const polls = jest.spyOn(nbaScores, 'pollNbaScores')
+    const polls = jest.spyOn(nbaScores, 'pollMajorScores')
     const first = resolveOddsSportsMarkets()
     await entered.promise
     const coalesced = resolveOddsSportsMarkets()

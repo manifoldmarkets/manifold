@@ -1,8 +1,4 @@
-import {
-  BDL_GLOBAL_RUN_CAP,
-  BDL_MIN_CREATION_LEAD_MS,
-} from 'common/bdl/constants'
-import * as settingsConstants from 'common/bdl/constants'
+import { BDL_MIN_CREATION_LEAD_MS } from 'common/bdl/constants'
 import { MajorLeague, MajorSettings } from 'common/bdl/major-leagues'
 import { bdlEventId } from 'common/sports-ids'
 import { ProviderOdds } from 'common/sports-provider'
@@ -71,6 +67,7 @@ jest.mock('./major-creation-store', () => ({
   canceledMajorContractIds: jest.fn(),
 }))
 jest.mock('./major-games', () => ({
+  ...jest.requireActual('./major-games'),
   fetchMajorGames: jest.fn(),
   fetchMajorOdds: jest.fn(),
 }))
@@ -183,6 +180,7 @@ it('creates a priced market with its stored line, fixed answers, notified budget
     log: [{ ante: 175, contractId: 'created-bdl:nba:1' }],
   })
   expect(save.mock.calls[0][2]).toMatchObject({
+    sportsCompetitionPhase: 'Regular Season (BDL)',
     question: 'Away at Home, Oct 23',
     sportsProvider: 'bdl',
     sportsEventId: 'bdl:nba:1',
@@ -630,28 +628,16 @@ it('stops automatic NBA funding when the master switch turns off during budget a
   expect(flushSportsGroupEmbeddings).not.toHaveBeenCalled()
 })
 
-it('retains existing limits for the other majors until their rollout', async () => {
+it('automatically funds the whole qualifying MLB slate against the operator budget', async () => {
   schedule.mockResolvedValue(
     Array.from({ length: 27 }, (_, i) => game(27 - i, { postseason: true }))
   )
-  const r = await run({ league: 'mlb', dryRun: true })
-  expect(r.wouldCreate).toBe(25)
-  expect(r.log[0].eventId).toBe('bdl:mlb:1')
-  expect(r.log.at(-1)?.reason).toBe('run cap')
-  expect(BDL_GLOBAL_RUN_CAP).toBe(300)
-  const original = Object.getOwnPropertyDescriptor(
-    settingsConstants,
-    'BDL_GLOBAL_RUN_CAP'
-  )!
-  Object.defineProperty(settingsConstants, 'BDL_GLOBAL_RUN_CAP', {
-    ...original,
-    value: 1,
-  })
-  try {
-    expect((await run({ league: 'mlb', dryRun: true })).wouldCreate).toBe(1)
-  } finally {
-    Object.defineProperty(settingsConstants, 'BDL_GLOBAL_RUN_CAP', original)
-  }
+  const r = await run({ league: 'mlb', role: 'scheduler' })
+  expect(r.created).toBe(27)
+  expect(r.log.map((entry) => entry.eventId)).toEqual(
+    Array.from({ length: 27 }, (_, i) => 'bdl:mlb:' + (i + 1))
+  )
+  expect(requireBdlCreationBudget).toHaveBeenCalledTimes(27)
 })
 
 it('holds higher transaction ante and accepts the exact confirmed maximum for that game', async () => {

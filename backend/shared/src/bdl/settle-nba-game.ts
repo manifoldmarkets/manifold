@@ -9,13 +9,14 @@ import { resolveMarketHelper } from '../resolve-market-helpers'
 import type { SupabaseDirectClient } from '../supabase/init'
 import { getContract, LOCAL_DEV, log } from '../utils'
 import {
-  fundedNba,
-  FundedNbaContract,
-  nbaResultFrom,
+  fundedSports,
+  FUNDED_RESULT_LEAGUES,
+  FundedSportsContract,
+  sportsResultFrom,
   sportsPayoutArgs,
 } from './sports-result'
 
-function initialResult(c: FundedNbaContract) {
+function initialResult(c: FundedSportsContract) {
   const o = c.sportsFinalObservation
   if (
     c.isResolved ||
@@ -30,7 +31,7 @@ function initialResult(c: FundedNbaContract) {
       : c.closeTime !== c.sportsFinalCutoffTime || c.closeTime >= Date.now())
   )
     return
-  return nbaResultFrom(c, o)
+  return sportsResultFrom(c, o)
 }
 
 async function correct(id: string) {
@@ -39,7 +40,7 @@ async function correct(id: string) {
     LOCAL_DEV &&
     !['localhost', '127.0.0.1', '[::1]'].includes(address.hostname)
   ) {
-    throw new Error('Local NBA correction requires a loopback API')
+    throw new Error('Local sports correction requires a loopback API')
   }
   const apiSecret = process.env.API_SECRET
   if (!apiSecret) throw new Error('Missing internal API credentials')
@@ -49,16 +50,16 @@ async function correct(id: string) {
     body: JSON.stringify({ apiSecret, contractId: id }),
     signal: AbortSignal.timeout(20_000),
   })
-  if (!res.ok) throw new Error('NBA correction returned HTTP ' + res.status)
+  if (!res.ok) throw new Error('sports correction returned HTTP ' + res.status)
 }
 
-export async function settleNbaGame(
+export async function settleMajorGame(
   pg: SupabaseDirectClient,
   id: string,
   pendingNotice = false
 ) {
   if (!isSportsBdlEnabled()) return
-  const c: FundedNbaContract | undefined = await getContract(pg, id)
+  const c: FundedSportsContract | undefined = await getContract(pg, id)
   if (!c || c.id !== id || !isMultiCpmm(c)) return
   if (
     pendingNotice ||
@@ -76,7 +77,7 @@ export async function settleNbaGame(
     creator,
     sportsPayoutArgs(result),
     undefined,
-    async (current: FundedNbaContract, tx) => {
+    async (current: FundedSportsContract, tx) => {
       if (
         !isSportsBdlEnabled() ||
         current.id !== id ||
@@ -95,28 +96,34 @@ export async function settleNbaGame(
   )
 }
 
-export async function settlePendingNbaGames(
+export async function settlePendingMajorGames(
   pg: SupabaseDirectClient,
-  afterId = ''
+  afterId = '',
+  leagues: readonly string[] = FUNDED_RESULT_LEAGUES
 ) {
   if (!isSportsBdlEnabled()) return ''
   const rows = await pg.manyOrNone<{ id: string; pendingNotice: boolean }>(
     `select id, exists(select 1 from sports_resolution_notices n where n.contract_id=c.id) as "pendingNotice" from contracts c where creator_id = any($1) and id > $2
       and token = 'MANA' and visibility = 'public' and deleted is not true
-      and data @> $3::jsonb and data ? 'sportsFundedAnswerIds'
+      and data @> $3::jsonb and data->>'sportsLeagueKey'=any($4::text[]) and data ? 'sportsFundedAnswerIds'
       and (data ? 'sportsPendingCorrection' or data ? 'sportsCorrectionObservation'
         or (resolution is null and close_time <= now() and data ? 'sportsFinalObservation' and ${nbaFirstResolution} is null)
         or exists(select 1 from sports_resolution_notices n where n.contract_id=c.id))
       order by id limit 20`,
-    [MANIFOLD_SPORTS_USER_IDS, afterId, JSON.stringify(fundedNba)]
+    [MANIFOLD_SPORTS_USER_IDS, afterId, JSON.stringify(fundedSports), leagues]
   )
   for (const { id, pendingNotice } of rows) {
     if (!isSportsBdlEnabled()) break
     try {
-      await settleNbaGame(pg, id, pendingNotice)
+      await settleMajorGame(pg, id, pendingNotice)
     } catch (error) {
-      log.error('[sports-bdl-nba] settlement failed for ' + id + ': ' + error)
+      log.error('[sports-bdl-major] settlement failed for ' + id + ': ' + error)
     }
   }
   return rows.length === 20 ? rows[rows.length - 1].id : ''
 }
+
+export const settleNbaGame = (pg: SupabaseDirectClient, id: string) =>
+  settleMajorGame(pg, id)
+export const settlePendingNbaGames = (pg: SupabaseDirectClient, after = '') =>
+  settlePendingMajorGames(pg, after, ['nba'])

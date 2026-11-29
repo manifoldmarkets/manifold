@@ -7,7 +7,11 @@ import type {
   SupabaseTransaction,
 } from '../supabase/init'
 import { getContract } from '../utils'
-import { settleNbaGame, settlePendingNbaGames } from './settle-nba-game'
+import {
+  settleMajorGame,
+  settleNbaGame,
+  settlePendingNbaGames,
+} from './settle-nba-game'
 
 jest.mock('../odds-markets', () => ({ sportsCreator: jest.fn() }))
 jest.mock('../resolve-market-helpers', () => ({
@@ -18,6 +22,7 @@ jest.mock('../utils', () => ({
   log: { error: jest.fn() },
 }))
 const id = 'sixers-bucks'
+const phase = 'Regular Season (BDL)'
 const competition = 'nba-regular-2026-27'
 const receipt = Date.parse('2026-11-21T20:46:05.674Z')
 const facts = {
@@ -99,7 +104,11 @@ beforeEach(() => {
         if (!guard) throw new Error('no transaction guard')
         await guard(current, tx)
         expect(args.resolutions).toEqual(
-          args.outcome === 'CANCEL' ? undefined : { [args.outcome]: 100 }
+          args.outcome === 'CANCEL'
+            ? undefined
+            : args.outcome === 'CHOOSE_MULTIPLE'
+            ? { [home.id]: 50, [away.id]: 50 }
+            : { [args.outcome]: 100 }
         )
         paid.push(args.outcome)
         return { contract: current, userUpdates: [] }
@@ -235,6 +244,7 @@ it('rotates a bounded page of holds and lets an unrelated funded market proceed 
     MANIFOLD_SPORTS_USER_IDS,
     cursor,
     expect.any(String),
+    ['nba'],
   ])
   expect(paid).toEqual([home.id])
 })
@@ -268,3 +278,44 @@ it('does not issue an initial payout after a moderator has undone an earlier nat
   await settlePendingNbaGames(pg)
   expect(manyOrNone.mock.calls[0][0]).toContain('undone:')
 })
+it.each([
+  ['nhl', 'nhl-2026-27', phase, '2026-11-20', 5, 1],
+  ['wnba', 'wnba-2027', 'Season (BDL)', '2027-08-14', 79, 81],
+  ['mlb', 'mlb-2027', phase, '2027-08-14', 7, 0],
+  ['nfl', 'nfl-regular-2027', phase, '2027-11-22', 24, 24],
+] as const)(
+  'pays the %s funded native answers from the published final with its creation switch off',
+  async (league, comp, fundedPhase, day, homeScore, awayScore) => {
+    const start = day + 'T18:00:00.000Z'
+    const at = Date.parse(start) + 4 * 3600_000
+    jest.spyOn(Date, 'now').mockReturnValue(at + 1)
+    const observation = {
+      ...facts,
+      sportsLeagueKey: league,
+      sportsCompetitionId: comp,
+      sportsCompetitionPhase: fundedPhase,
+      sportsEventId: `bdl:${league}:101`,
+      sportsStartTimestamp: start,
+      sportsLiveUpdatedTime: at,
+      sportsHomeScore: homeScore,
+      sportsAwayScore: awayScore,
+    }
+    current = fixture({
+      ...observation,
+      sportsFinalObservation: observation,
+      closeTime: at - 1,
+    })
+    jest.mocked(getContract).mockResolvedValue(current)
+    await settleMajorGame(pg, id)
+    const winner = homeScore > awayScore ? home.id : away.id
+    expect(jest.mocked(resolveMarketHelper).mock.calls[0][3]).toEqual(
+      homeScore === awayScore
+        ? {
+            outcome: 'CHOOSE_MULTIPLE',
+            resolutions: { [home.id]: 50, [away.id]: 50 },
+          }
+        : { outcome: winner, resolutions: { [winner]: 100 } }
+    )
+    expect(oneOrNone).toHaveBeenCalledTimes(1)
+  }
+)

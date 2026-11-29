@@ -9,10 +9,11 @@ import {
   nbaFirstResolution,
 } from 'shared/bdl/nba-result-watch'
 import {
-  nbaCorrectionTarget,
-  nbaRecordedResult,
-  NbaObservation,
+  sportsCorrectionTarget,
+  sportsRecordedResult,
+  SportsObservation,
   SportsResult,
+  sameSportsOutcome,
   sportsPayoutArgs,
 } from 'shared/bdl/sports-result'
 import {
@@ -37,13 +38,13 @@ type Correction = {
   commentId: string
   previous: SportsResult
   target: SportsResult
-  observation: NbaObservation
+  observation: SportsObservation
 }
 
 type WatchedContract = Contract &
   Partial<Sports> & {
     sportsFirstResolutionTime?: number
-    sportsCorrectionObservation?: NbaObservation
+    sportsCorrectionObservation?: SportsObservation
     sportsPendingCorrection?: Correction
   }
 
@@ -82,7 +83,7 @@ export function correctionText(previous: SportsResult, target: SportsResult) {
 async function acceptObservation(
   tx: SupabaseTransaction,
   contract: WatchedContract,
-  observation: NbaObservation
+  observation: SportsObservation
 ) {
   const {
     sportsHomeScore,
@@ -103,6 +104,9 @@ async function acceptObservation(
     sportsLiveUpdatedTime,
     sportsLiveMinute,
     sportsScoreUpdatedTime,
+    ...(observation.sportsOfficialWinner
+      ? { sportsOfficialWinner: observation.sportsOfficialWinner }
+      : {}),
     sportsFinalObservation: observation,
   }
   await tx.none(
@@ -175,16 +179,16 @@ async function prepareCorrection(
       await restoreCancellationBonuses(tx, id, creator.id, {
         pendingId: pending.commentId,
       })
-    let previous = nbaRecordedResult(c)
+    let previous = sportsRecordedResult(c)
     if (
       pending &&
-      (!c.isResolved || previous?.outcome === pending.target.outcome)
+      (!c.isResolved || sameSportsOutcome(previous, pending.target))
     )
       return pending
     // A moderator may have paid a different result after our committed clawback.
     // Reconcile against the actual payout and retain the latest valid provider read.
     const observation = c.sportsCorrectionObservation ?? pending?.observation
-    const target = nbaCorrectionTarget(c, observation)
+    const target = sportsCorrectionTarget(c, observation)
     const first = (
       await tx.oneOrNone<{ first: number }>(
         `select (${nbaFirstResolution} #>> '{}')::double precision as first from contracts c where id=$1`,
@@ -219,14 +223,14 @@ async function prepareCorrection(
       if (
         !undone ||
         !isEqual(undone.data.sportsFundedAnswerIds, c.sportsFundedAnswerIds) ||
-        !isEqual(nbaCorrectionTarget(undone.data, observation), target)
+        !isEqual(sportsCorrectionTarget(undone.data, observation), target)
       )
         return
       paid = undone.data
-      previous = nbaRecordedResult(paid)
+      previous = sportsRecordedResult(paid)
     }
     if (!previous || !paid.resolutionTime || !paid.closeTime) return
-    if (c.isResolved && previous.outcome === target.outcome) {
+    if (c.isResolved && sameSportsOutcome(previous, target)) {
       await acceptObservation(tx, c, observation)
       return
     }
@@ -279,7 +283,7 @@ function validPending(
     isSportsBdlEnabled() &&
     c.creatorId === creatorId &&
     isEqual(c.sportsPendingCorrection, pending) &&
-    isEqual(nbaCorrectionTarget(c, pending.observation), pending.target)
+    isEqual(sportsCorrectionTarget(c, pending.observation), pending.target)
   )
 }
 
@@ -317,27 +321,26 @@ export async function applySportsCorrection(
       !validPending(current, pending, creator.id) ||
       !current.isResolved ||
       !isMultiCpmm(current) ||
-      nbaRecordedResult(current)?.outcome !== pending.target.outcome
+      !sameSportsOutcome(sportsRecordedResult(current), pending.target)
     )
       return
     const text = correctionText(pending.previous, pending.target)
-    const comment =
-      pending.previous.outcome === pending.target.outcome
-        ? undefined
-        : await createCommentOnContractInternal(
-            id,
-            { uid: creator.id, creds: { kind: 'internal' } },
-            {
-              id: pending.commentId,
-              content: {
-                type: 'doc',
-                content: [
-                  { type: 'paragraph', content: [{ type: 'text', text }] },
-                ],
-              },
+    const comment = sameSportsOutcome(pending.previous, pending.target)
+      ? undefined
+      : await createCommentOnContractInternal(
+          id,
+          { uid: creator.id, creds: { kind: 'internal' } },
+          {
+            id: pending.commentId,
+            content: {
+              type: 'doc',
+              content: [
+                { type: 'paragraph', content: [{ type: 'text', text }] },
+              ],
             },
-            tx
-          )
+          },
+          tx
+        )
     await enqueueSportsResolutionNotice(
       tx,
       current,

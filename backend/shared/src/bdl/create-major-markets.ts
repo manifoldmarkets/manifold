@@ -1,6 +1,5 @@
 import {
   BDL_DEFAULT_STARTING_LIQUIDITY,
-  BDL_GLOBAL_RUN_CAP,
   BDL_MIN_CREATION_LEAD_MS,
   BDL_REISSUED_EVENT_MATCH_WINDOW_MS,
 } from 'common/bdl/constants'
@@ -66,7 +65,12 @@ import {
   existingMajorGroups,
   majorCreationHold,
 } from './major-creation-store'
-import { fetchMajorGames, fetchMajorOdds, MajorGame } from './major-games'
+import {
+  fetchMajorGames,
+  fetchMajorOdds,
+  MajorGame,
+  matchesMajorStage,
+} from './major-games'
 import { getMajorSettings } from './major-settings'
 
 export type MajorCreationOptions = {
@@ -110,7 +114,7 @@ function eligiblePhases(
     (phase) =>
       phase.bdlLeagueKey === league &&
       phase.provider === 'bdl' &&
-      (!game || matchesGameStage(phase, game))
+      (!game || matchesMajorStage(league, phase.phase, game))
   )
   const enabled = applicable.filter(
     (phase) =>
@@ -121,13 +125,6 @@ function eligiblePhases(
   // A schedule window can span several phases. For a particular game, every
   // indistinguishable phase covering its kickoff must permit creation.
   return game && enabled.length !== applicable.length ? [] : enabled
-}
-
-function matchesGameStage(phase: SportsCalendarEntry, game: MajorGame) {
-  if (/regular season/i.test(phase.phase)) return game.postseason === false
-  if (/playoffs|world series/i.test(phase.phase))
-    return game.postseason === true
-  return true
 }
 
 function gameMarket(
@@ -145,15 +142,10 @@ function gameMarket(
   const question = `${away} at ${home}, ${titleDate.format(start)}${suffix}`
   const codes = [teamCode(league, away), teamCode(league, home)]
   const colors = gameAnswerColors(league, home, away, false)
-  const tie =
-    league === 'nba'
-      ? 'If the official result changes within 72 hours of resolution, this market will be re-resolved and @ManifoldSports will post a correction.'
-      : league === 'nfl'
-      ? 'A final tie pays 50% to each team.'
-      : 'A level final goes to a moderator for review.'
+  const tie = league === 'nfl' ? ' A final tie pays 50% to each team.' : ''
   const rules = `${away} at ${home}. Resolves to the official winner including overtime${
     league === 'nhl' ? ' and any shootout' : ''
-  }. ${tie} A postponement follows the rescheduled game. A confirmed cancellation resolves N/A.`
+  }.${tie} A postponement follows the rescheduled game. A confirmed cancellation resolves N/A. If the official result changes within 72 hours of resolution, this market will be re-resolved and @ManifoldSports will post a correction.`
   return {
     outcomeType: 'MULTIPLE_CHOICE',
     question,
@@ -171,13 +163,13 @@ function gameMarket(
     sportsProvider: 'bdl',
     sportsLeagueKey: league,
     sportsCompetitionId: phase.competitionId,
+    sportsCompetitionPhase: phase.phase,
     sportsLeague: SPORT_LEAGUE_LABEL[league],
     sportsHomeTeam: home,
     sportsAwayTeam: away,
     sportsHomeTeamId: String(game.home.id),
     sportsAwayTeamId: String(game.away.id),
-    sportsEntrantIds:
-      league === 'nba' ? [game.away.id, game.home.id] : undefined,
+    sportsEntrantIds: [game.away.id, game.home.id],
     sportsStartKnown: true,
     openingLineSource: line.source,
     openingProbs: line.probs,
@@ -220,8 +212,7 @@ export async function runMajorCreation(
   const selected = options.keys && new Set(options.keys)
   const batch = new Set<string>(),
     planned = new Map<MajorLeague, number>()
-  let plannedTotal = 0,
-    warnedLow = false
+  let warnedLow = false
   const creatorId = manifoldSportsUserId(isProd())
   let creator: Awaited<ReturnType<typeof sportsCreator>> | undefined
   const push = (decision: MajorCreationDecision) => {
@@ -346,8 +337,7 @@ export async function runMajorCreation(
             (event, detail) => log.warn('[sports-bdl-odds] ' + event, detail)
           )
         }
-        let perLeague = 0,
-          groupIds: string[] | null | undefined
+        let groupIds: string[] | null | undefined
         for (const { game, start, eventId } of slate.sort(
           (a, b) => a.start - b.start || a.game.id - b.game.id
         )) {
@@ -397,12 +387,6 @@ export async function runMajorCreation(
             if (line.source === 'none') hold('no eligible moneyline')
             decision.ante = settings?.baseAnte ?? BDL_DEFAULT_STARTING_LIQUIDITY
             if (!settings) hold('budget-unconfigured')
-            if (
-              league !== 'nba' &&
-              (perLeague >= config.perRunCap ||
-                plannedTotal >= BDL_GLOBAL_RUN_CAP)
-            )
-              hold('run cap')
             groupIds ??= await existingMajorGroups(pg, settings.groupSlugs)
             if (!groupIds) hold('configured group unavailable')
             params.groupIds = groupIds
@@ -504,8 +488,7 @@ export async function runMajorCreation(
               creator ??= await sportsCreator()
               const contract = await createSportsContract(pg, creator, params, {
                 groupEmbeddingBatch: batch,
-                assertFundingEnabled:
-                  league === 'nba' ? assertFundingEnabled : undefined,
+                assertFundingEnabled,
                 minLeadMs: BDL_MIN_CREATION_LEAD_MS,
                 now: () => clock.now(),
                 allowCanceledEventId,
@@ -515,7 +498,7 @@ export async function runMajorCreation(
                     ...budget,
                     ante: ante.ante,
                   })
-                  if (league === 'nba') assertFundingEnabled()
+                  assertFundingEnabled()
                   if (options.operator) {
                     await confirmCurrent(tx)
                     if (
@@ -574,7 +557,7 @@ export async function runMajorCreation(
                     !isEqual({ ...fresh, sampledTime: line.sampledTime }, line)
                   )
                     hold('opening line changed or expired')
-                  if (options.operator) assertFundingEnabled()
+                  assertFundingEnabled()
                   decision.ante = ante.ante
                   return ante
                 },
@@ -582,8 +565,6 @@ export async function runMajorCreation(
               decision.status = 'created'
               decision.contractId = contract.id
             }
-            perLeague++
-            plannedTotal++
           } catch (e) {
             if (e instanceof SportsMarketAlreadyExistsError) {
               decision.reason = 'market already exists'

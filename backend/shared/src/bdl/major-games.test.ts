@@ -2,7 +2,13 @@ import { readFileSync } from 'fs'
 import { join } from 'path'
 import { selectOpeningLine } from 'common/bdl/opening-line'
 import { createBdlClient } from '../balldontlie-client'
-import { fetchMajorGames, fetchMajorOdds, MajorLeague } from './major-games'
+import {
+  fetchMajorGameById,
+  fetchMajorGames,
+  fetchMajorOdds,
+  MajorLeague,
+  matchesMajorStage,
+} from './major-games'
 
 type Raw = Record<string, unknown>
 type Page = { data: Raw[]; meta?: { next_cursor: number | null } }
@@ -111,6 +117,72 @@ function localClient(response: (url: URL) => Page) {
   return { client, urls }
 }
 const dateFor = (league: MajorLeague) => schedules[league].slateDate
+
+it('uses the published NFL result even when the period totals disagree', async () => {
+  const { data }: Page = JSON.parse(
+    readFileSync(
+      join(
+        __dirname,
+        '../../test/fixtures/bdl/nfl/games__recorded-scoreless-quarters.json'
+      ),
+      'utf8'
+    )
+  )
+  for (const raw of data) {
+    const date = String(raw.date).slice(0, 10)
+    const { client } = localClient(() => ({
+      data: [{ ...raw, home_team_q1: 99 }],
+    }))
+    const [game] = await fetchMajorGames(
+      client,
+      'nfl',
+      date,
+      date,
+      new Set([Number(raw.id)])
+    )
+    expect(game).toMatchObject({
+      eligible: true,
+      status: 'final',
+      homeScore: raw.home_team_score,
+      awayScore: raw.visitor_team_score,
+    })
+  }
+})
+
+it.each(['nba', 'wnba', 'mlb', 'nhl', 'nfl'] as const)(
+  'follows the %s funded event on its documented canonical route',
+  async (league) => {
+    const {
+      data: [raw],
+    } = fixture(league, 'games')
+    const id = Number(raw.id)
+    const transport = jest.fn(
+      async () =>
+        new Response(JSON.stringify({ data: league === 'nhl' ? [raw] : raw }), {
+          status: 200,
+        })
+    )
+    const client = createBdlClient({
+      role: 'recorder',
+      transport,
+      key: 'offline',
+    })
+    expect((await fetchMajorGameById(client, league, id))?.id).toBe(id)
+    const url = new URL(String((transport.mock.calls[0] as unknown[])[0]))
+    expect(url.pathname).toBe(
+      '/' + league + '/v1/games' + (league === 'nhl' ? '' : '/' + id)
+    )
+    if (league === 'nhl')
+      expect(url.searchParams.getAll('game_ids[]')).toEqual([String(id)])
+  }
+)
+
+it('keeps the recorded 2026 NFL slate outside a 2027 regular-season opt-in', async () => {
+  const { client } = localClient(() => fixture('nfl', 'games'))
+  const day = dateFor('nfl')
+  const [game] = await fetchMajorGames(client, 'nfl', day, day)
+  expect(matchesMajorStage('nfl', 'Regular Season (BDL)', game)).toBe(false)
+})
 
 it.each(leagues)(
   'maps the %s schedule, filter and entrant identity',
