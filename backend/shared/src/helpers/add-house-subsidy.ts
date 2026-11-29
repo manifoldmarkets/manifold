@@ -142,7 +142,7 @@ const addHouseSubsidyToOpenAnswers = async (
   amount: number
 ) => {
   // Retried on a deadlock: this locks the market's row, then its open answers,
-  // as bets do, where the drizzle and resolution lock an answer first.
+  // as bets and resolution do, where the drizzle locks an answer first.
   const answers = await runTransactionWithRetries(
     async (tx) => {
       // A market resolved whole since it was read gets none.
