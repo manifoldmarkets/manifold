@@ -15,7 +15,7 @@ import {
   SportId,
 } from 'common/sports-calendar'
 import type { SupabaseDirectClient } from '../supabase/init'
-import { getCompetitionSwitches } from '../supabase/sports-competition-switches'
+import { getCreationSwitches } from '../supabase/sports-competition-switches'
 import { sportsProviderSql } from '../supabase/sports-provider'
 
 // Several Odds competitions share a generic sport label such as Soccer.
@@ -67,7 +67,7 @@ export async function getBdlOperatorPanel(
   asOf = new Date()
 ): Promise<BdlOperatorPanel> {
   const [switches, inventory, requests] = await Promise.all([
-    getCompetitionSwitches(pg),
+    getCreationSwitches(pg),
     pg.manyOrNone<Inventory>(
       `with unresolved_odds as (
         select c.data->>'sportsEventId' as event, c.data->>'sportsLeague' as label,

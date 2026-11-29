@@ -48,16 +48,8 @@ const leagueSettings = {
   startsOn: date,
   groupSlugs: ['nba', 'nba'],
 }
-const emptyResult = {
-  created: 0,
-  wouldCreate: 0,
-  skipped: 0,
-  errors: 0,
-  log: [],
-}
 beforeEach(() => {
   jest.clearAllMocks()
-  jest.mocked(runMajorCreation).mockResolvedValue(emptyResult)
 })
 it('rejects all three anonymous HTTP requests before invoking admin, storage or provider operations', async () => {
   const req = { get: () => undefined } as unknown as Request
@@ -123,51 +115,19 @@ it('persists league and shared caps as separate scopes with the operator identit
   jest.mocked(creationSettings).mockResolvedValue([])
   await expect(read({}, admin)).resolves.toEqual({ settings: [] })
 })
-it('passes scoped previews to creation and rejects a competition owned by a different league', async () => {
-  const props = {
-    league: 'nba',
-    competitionId: 'nba-regular-2026-27',
-    dryRun: true,
-    keys: ['bdl:nba:44'],
+it.each([true, false])(
+  'retires manual creation and preview without accessing storage or the provider (dryRun %s)',
+  async (dryRun) => {
+    await expect(
+      create(
+        { league: 'nba', competitionId: 'nba-regular-2026-27', dryRun },
+        admin
+      )
+    ).rejects.toMatchObject({ code: 410 })
+    expect(runMajorCreation).not.toHaveBeenCalled()
+    expect(createSupabaseDirectClient).not.toHaveBeenCalled()
   }
-  await expect(
-    create({ ...props, league: 'mlb' }, admin)
-  ).rejects.toMatchObject({ code: 400 })
-  expect(runMajorCreation).not.toHaveBeenCalled()
-  expect(createSupabaseDirectClient).not.toHaveBeenCalled()
-  const decision = {
-    league: 'nba' as const,
-    eventId: props.keys[0],
-    question: 'Visitors at Hosts',
-    status: 'dry-run' as const,
-    reason: null,
-    ante: 100,
-    answerLabels: ['Visitors', 'Hosts'],
-    confirmation: { awayId: 20, homeId: 10, startTime: 1_800_000_000_000 },
-  }
-  const line = {
-    source: 'books' as const,
-    vendors: ['fixture source'],
-    probs: [0.45, 0.55],
-    bookCount: 1,
-    sampledTime: 12345678,
-  }
-  jest.mocked(runMajorCreation).mockResolvedValueOnce({
-    ...emptyResult,
-    wouldCreate: 1,
-    log: [{ ...decision, line }],
-  })
-  await expect(create(props, admin)).resolves.toEqual({
-    ...emptyResult,
-    wouldCreate: 1,
-    log: [decision],
-  })
-  expect(runMajorCreation).toHaveBeenCalledWith({
-    ...props,
-    operator: true,
-    role: 'api',
-  })
-})
+)
 it.each([
   { startsOn: '2027-02-30' },
   { groupSlugs: ['a,b'] },
@@ -278,69 +238,4 @@ it('accepts registry league budgets independently of supported creation leagues'
       dryRun: true,
     }).success
   ).toBe(false)
-})
-
-it('requires confirmation of a maximum for every selected game before it can be funded', async () => {
-  const props = {
-    league: 'nba',
-    competitionId: 'nba-regular-2026-27',
-    keys: ['bdl:nba:7'],
-    dryRun: false,
-  }
-  await expect(create(props, admin)).rejects.toMatchObject({ code: 409 })
-  expect(runMajorCreation).not.toHaveBeenCalled()
-  const schema = API['admin-sports-create-bdl-markets'].props
-  for (const maxAntes of [
-    {},
-    { 'bdl:nba:8': 100 },
-    { 'bdl:nba:7': -1 },
-    { 'bdl:nba:7': 42.5 },
-    { 'bdl:nba:7': 100, 'bdl:nba:8': 100 },
-  ])
-    expect(schema.safeParse({ ...props, maxAntes }).success).toBe(false)
-  const maxAntes = { 'bdl:nba:7': 100 }
-  await expect(create({ ...props, maxAntes }, admin)).rejects.toMatchObject({
-    code: 409,
-  })
-  const approved = { awayId: 20, homeId: 10, startTime: 1_800_000_000_000 }
-  const confirmations = { 'bdl:nba:7': approved }
-  await create({ ...props, maxAntes, confirmations }, admin)
-  expect(runMajorCreation).toHaveBeenCalledWith({
-    ...props,
-    maxAntes,
-    confirmations,
-    operator: true,
-    role: 'api',
-  })
-  expect(schema.safeParse({ ...props, maxAntes, confirmations }).success).toBe(
-    true
-  )
-  expect(
-    schema.safeParse({
-      ...props,
-      maxAntes,
-      force: true,
-      confirmations: {
-        'bdl:nba:7': {
-          ...approved,
-          canceledContractIds: ['canceled-original'],
-        },
-      },
-    }).success
-  ).toBe(true)
-  for (const fields of [
-    { confirmations: {} },
-    { confirmations: { 'bdl:nba:7': { ...approved, awayId: 10 } } },
-    { force: true, confirmations },
-    {
-      force: true,
-      confirmations: { 'bdl:nba:7': { ...approved, canceledContractIds: [] } },
-    },
-    {
-      confirmations: { 'bdl:nba:7': { ...approved, canceledContractIds: [] } },
-    },
-  ])
-    expect(schema.safeParse({ ...props, maxAntes, ...fields }).success).toBe(
-      false
-    )
 })

@@ -1,0 +1,38 @@
+alter table public.sports_creation_settings
+  add column enabled boolean not null default false,
+  drop constraint sports_creation_settings_check,
+  add constraint sports_creation_settings_check check (
+      (
+        scope <> 'global'
+        and length(scope) <= 64
+        and scope collate "C" ~ '^[A-Za-z0-9][A-Za-z0-9/_-]*$'
+        and base_ante is not null
+        and base_ante > 0
+        and starts_on is not null
+        and isfinite(starts_on)
+        and group_slugs is not null
+        and cardinality(group_slugs) <= 8
+        and group_slugs = string_to_array(array_to_string(group_slugs, ','), ',')
+        and array_to_string(group_slugs, ',') ~ '^[a-z0-9-]+(,[a-z0-9-]+)*$'
+      )
+      or (
+        scope in ('wave:1', 'wave:2', 'wave:3', 'wave:4', 'global')
+        and not enabled
+        and base_ante is null
+        and starts_on is null
+        and group_slugs is null
+      )
+    );
+
+-- Missing league rows start off. Pre-existing budgets, opening dates and topics survive.
+insert into public.sports_creation_settings (scope, base_ante, starts_on, group_slugs, updated_by)
+select scope, 100, date '1970-01-01', array['sports'], 'system'
+from unnest(array[
+  'nba','nhl','wnba','mlb','nfl','epl','laliga','seriea','bundesliga','ligue1',
+  'ncaab','ncaaw','ncaaf','mma','atp','pga','cs','valorant','lol','dota'
+]) as league(scope)
+on conflict (scope) do nothing;
+
+insert into public.sports_creation_settings (scope, updated_by)
+select scope, 'system' from unnest(array['wave:1','wave:2','wave:3','wave:4','global']) as budget(scope)
+on conflict (scope) do nothing;
