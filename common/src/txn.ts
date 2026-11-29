@@ -18,6 +18,7 @@ type AnyTxnType =
   | UniqueBettorBonus
   | BettingStreakBonus
   | CancelUniqueBettorBonus
+  | RestoreUniqueBettorBonus
   | CharityFee
   | ManaPurchase
   | SignupBonus
@@ -175,6 +176,13 @@ type BettingStreakBonus = {
     streakMultiplier?: number
     supporterBonus?: boolean
   }
+}
+
+type RestoreUniqueBettorBonus = {
+  fromType: 'BANK'
+  toType: 'USER'
+  category: 'RESTORE_UNIQUE_BETTOR_BONUS'
+  data: { contractId: string; revertsTxnId: string }
 }
 
 type CancelUniqueBettorBonus = {

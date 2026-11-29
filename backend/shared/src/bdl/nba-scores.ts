@@ -133,14 +133,14 @@ export async function pollNbaScores(
     return
   const now = Date.now()
   const markets = await pg.manyOrNone<Market>(
-    `select c.id, data->>'sportsEventId' as event, (resolution is not null or data ? 'sportsPendingCorrection') as paid,
+    `select c.id, data->>'sportsEventId' as event, first_paid.value is not null as paid,
             (first_paid.value #>> '{}')::double precision as "firstPaidAt",
             data->'sportsFundedAnswerIds' as "fundedAnswers", data->'sportsEntrantIds' as entrants,
             data->>'sportsCompetitionId' as competition, data->>'sportsStartTimestamp' as start,
             data->>'sportsHomeTeamId' as home, data->>'sportsAwayTeamId' as away,
             (extract(epoch from close_time)*1000)::double precision as "closeMs"
        from contracts c
-       cross join lateral (select case when c.resolution is not null or c.data ? 'sportsPendingCorrection' then
+       cross join lateral (select case when c.data ? 'sportsFinalObservation' then
          ${nbaFirstResolution} end as value) first_paid
       where creator_id = any($1) and data @> $2::jsonb and token = 'MANA'
         and visibility = 'public' and deleted is not true
@@ -148,11 +148,11 @@ export async function pollNbaScores(
         and mechanism in ${MULTI_CPMM_MECHANISMS_SQL}
         and jsonb_typeof(data->'sportsFundedAnswerIds')='array'
         and jsonb_typeof(data->'sportsEntrantIds')='array'
-        and ((resolution is null and not data ? 'sportsPendingCorrection' and data->>'isResolved' is distinct from 'true'
+        and ((resolution is null and first_paid.value is null and not data ? 'sportsPendingCorrection' and data->>'isResolved' is distinct from 'true'
               and coalesce(data->>'sportsLiveStatus','') not in ('FINISHED','CANCELLED'))
           or (((resolution is not null and data->'isResolved'='true'::jsonb and
                   data->'resolutionTime' >= to_jsonb($3::bigint - $4::bigint))
-               or jsonb_typeof(data->'sportsPendingCorrection')='object')
+               or resolution is null)
               and data ? 'sportsFinalObservation'
               and first_paid.value between to_jsonb($3::bigint - $4::bigint) and to_jsonb($3::bigint)))`,
     [

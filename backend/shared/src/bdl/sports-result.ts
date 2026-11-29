@@ -31,9 +31,21 @@ export type NbaObservation = SportsLiveScore &
 export type SportsResult = { outcome: string; name: string; score?: string }
 export type FundedNbaContract = Contract &
   Partial<Sports> & {
+    sportsCorrectionObservation?: NbaObservation
     sportsFinalCutoffTime?: number
+    sportsPendingCorrection?: unknown
     sportsFinalObservation?: NbaObservation
   }
+
+const eventFields = [
+  'sportsEventId',
+  'sportsCompetitionId',
+  'sportsStartTimestamp',
+  'sportsHomeTeamId',
+  'sportsAwayTeamId',
+  'sportsHomeTeam',
+  'sportsAwayTeam',
+] as const
 
 const scoreIsValid = (value: unknown): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
@@ -75,18 +87,7 @@ export function nbaResultFrom(
       c.sportsFundedAnswerIds,
       c.answers.map((a) => a.id)
     ) ||
-    !isMatch(
-      c,
-      pick(o, [
-        'sportsEventId',
-        'sportsCompetitionId',
-        'sportsStartTimestamp',
-        'sportsHomeTeamId',
-        'sportsAwayTeamId',
-        'sportsHomeTeam',
-        'sportsAwayTeam',
-      ])
-    )
+    !isMatch(c, pick(o, eventFields))
   )
     return
   const answers = nbaAnswerIds(c, o)
@@ -119,3 +120,53 @@ export const sportsPayoutArgs = ({ outcome }: SportsResult) =>
   outcome === 'CANCEL'
     ? { outcome }
     : { outcome, resolutions: { [outcome]: 100 } }
+
+export function nbaCorrectionTarget(
+  c: FundedNbaContract,
+  observed = c.sportsCorrectionObservation
+) {
+  if (
+    !observed ||
+    !c.sportsFinalObservation ||
+    !isEqual(
+      pick(observed, eventFields),
+      pick(c.sportsFinalObservation, eventFields)
+    )
+  )
+    return
+  return nbaResultFrom(c, observed)
+}
+
+export function nbaRecordedResult(
+  c: FundedNbaContract
+): SportsResult | undefined {
+  if (!c.isResolved || !isMultiCpmm(c)) return
+  if (c.resolution === 'CANCEL') return { outcome: 'CANCEL', name: 'N/A' }
+  const distributed =
+    c.resolution === 'MKT' || c.resolution === 'CHOOSE_MULTIPLE'
+  const winner = c.answers.find(
+    (a) =>
+      a.id === c.resolution ||
+      (distributed && isEqual(c.resolutions, { [a.id]: 100 }))
+  )
+  if (!winner) {
+    if (
+      distributed &&
+      c.resolutions &&
+      c.answers.length === 2 &&
+      c.answers.every(
+        (a) =>
+          typeof c.resolutions?.[a.id] === 'number' &&
+          c.resolutions[a.id] > 0 &&
+          c.resolutions[a.id] < 100
+      ) &&
+      Object.values(c.resolutions).reduce((n, p) => n + p, 0) === 100
+    )
+      return { outcome: 'CHOOSE_MULTIPLE', name: 'a split result' }
+    return
+  }
+  const prior = nbaResultFrom(c, c.sportsFinalObservation)
+  return prior?.outcome === winner.id
+    ? prior
+    : { outcome: winner.id, name: winner.text }
+}

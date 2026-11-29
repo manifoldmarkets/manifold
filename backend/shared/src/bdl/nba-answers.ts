@@ -29,8 +29,8 @@ export function nbaAnswerIds(
       a.contractId === contract.id &&
       a.text === name &&
       !a.isOther &&
-      a.resolution == null &&
-      a.resolutionTime == null
+      (contract.isResolved ||
+        (a.resolution == null && a.resolutionTime == null))
       ? a.id
       : undefined
   }
