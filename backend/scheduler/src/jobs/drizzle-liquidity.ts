@@ -60,9 +60,10 @@ export const drizzleLiquidity = async () => {
   // Markets with pending liquidity of their own, and markets that keep LP
   // shares (usesLpUnits: here, linked cpmm-multi-2 ones) with pending
   // liquidity in any open answer: on those, this phase deploys every bucket
-  // (drizzleUnitsMarket).
+  // (drizzleUnitsMarket). The text form (->>) reads a JSON null pending pool
+  // as none, where a cast of the JSON value would fail the whole query.
   const data = await pg.manyOrNone<{ id: string }>(
-    `select id from contracts where (data->'subsidyPool')::numeric > 1e-7
+    `select id from contracts where (data->>'subsidyPool')::numeric > 1e-7
     union
     select c.id from contracts c
     where c.mechanism = 'cpmm-multi-2'
