@@ -3,7 +3,7 @@
 create table if not exists
   public.sports_creation_settings (
     scope text primary key,
-    ante_cap integer not null check (ante_cap >= 0),
+    ante_cap integer check (ante_cap >= 0),
     base_ante integer,
     starts_on date,
     group_slugs text[],

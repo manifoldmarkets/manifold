@@ -183,7 +183,7 @@ it.each([
     }).success
   ).toBe(false)
 })
-it('round-trips a stored null cap as the expected value while requiring a numeric new cap', async () => {
+it('round-trips uncapped budgets as both the expected and the new value', async () => {
   const stored = {
     scope: 'global',
     cap: null,
@@ -208,7 +208,7 @@ it('round-trips a stored null cap as the expected value while requiring a numeri
       expected
     )
     expect(schema.safeParse({ ...next, cap: null, expected }).success).toBe(
-      false
+      true
     )
   }
 })
