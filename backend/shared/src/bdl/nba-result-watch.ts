@@ -25,7 +25,10 @@ export async function recordNbaResultCheck(
   identity: Record<string, unknown>,
   score: SportsLiveScore,
   readStartedAt: number,
-  binding: { sportsFundedAnswerIds: string[]; sportsEntrantIds: (number | null)[] },
+  binding: {
+    sportsFundedAnswerIds: string[]
+    sportsEntrantIds: (number | null)[]
+  },
   firstPaidAt: number
 ) {
   // Only changed observations enter settlement. A later read of the same
