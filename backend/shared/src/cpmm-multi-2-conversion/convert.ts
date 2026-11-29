@@ -125,11 +125,13 @@ type MarketRow = {
   deleted: boolean
   resolved: boolean
   data_mechanism: string | null
+  sibling_contract_id: string | null
   creator_username: string | null
   close_time: number | null
   sums_to_one: boolean
   add_answers_mode: string | null
   subsidy_pool: number | null
+  has_subsidy_pool: boolean
   total_liquidity: number | null
   unique_bettor_count: number | null
   last_bet_time: number | null
@@ -148,11 +150,14 @@ const readMarketState = async (
       (resolution is not null or resolution_time is not null
         or coalesce((data->>'isResolved')::boolean, false)) as resolved,
       data->>'mechanism' as data_mechanism,
+      data->>'siblingContractId' as sibling_contract_id,
       data->>'creatorUsername' as creator_username,
       (data->>'closeTime')::float8 as close_time,
       coalesce((data->>'shouldAnswersSumToOne')::boolean, false) as sums_to_one,
       data->>'addAnswersMode' as add_answers_mode,
       (data->>'subsidyPool')::float8 as subsidy_pool,
+      coalesce(jsonb_typeof(data->'subsidyPool') = 'number', false)
+        as has_subsidy_pool,
       (data->>'totalLiquidity')::float8 as total_liquidity,
       unique_bettor_count::float8 as unique_bettor_count,
       (data->>'lastBetTime')::float8 as last_bet_time
@@ -173,10 +178,17 @@ const readMarketState = async (
   )
 
   // contract_bets_contract_limit_orders (contract_id, is_filled, is_cancelled).
-  const orders = await tx.one<{ resting: number; expired: number }>(
+  // The time is the database's, once the locks above are held: a market that
+  // closed while the conversion waited for them is closed.
+  const orders = await tx.one<{
+    resting: number
+    expired: number
+    read_at: number
+  }>(
     `select count(*)::int as resting,
       (count(*) filter (where expires_at is not null and expires_at <= now()))::int
-        as expired
+        as expired,
+      (extract(epoch from clock_timestamp()) * 1000)::float8 as read_at
     from contract_bets
     where contract_id = $1
       and is_filled = false
@@ -194,19 +206,22 @@ const readMarketState = async (
     dataMechanism: row.data_mechanism ?? '',
     outcomeType: row.outcome_type ?? '',
     token: row.token ?? '',
+    siblingContractId: row.sibling_contract_id ?? undefined,
     deleted: row.deleted,
     resolved: row.resolved,
     closeTime: row.close_time ?? undefined,
     shouldAnswersSumToOne: row.sums_to_one,
     addAnswersMode: row.add_answers_mode ?? undefined,
-    // Absent on some old markets, which have none pending.
+    // Absent on a few old markets, which have none pending (and are refused).
     subsidyPool: row.subsidy_pool ?? 0,
+    hasSubsidyPool: row.has_subsidy_pool,
     totalLiquidity: row.total_liquidity ?? 0,
     uniqueBettorCount: row.unique_bettor_count ?? 0,
     lastBetTime: row.last_bet_time ?? undefined,
     answers,
     restingOrders: orders.resting,
     expiredRestingOrders: orders.expired,
+    readAt: orders.read_at,
   }
 }
 
@@ -269,11 +284,12 @@ export const convertMarketToCpmmMulti2 = async (
     throw new Error('Converting a market needs the id of the admin doing it.')
 
   const run = async (tx: SupabaseTransaction): Promise<ConversionReport> => {
-    const now = options.now ?? Date.now()
     if (apply)
       await tx.none(`set local lock_timeout = $1`, [CONVERSION_LOCK_TIMEOUT])
     const state = await readMarketState(tx, contractId, apply)
     if (!state) return { contractId, status: 'not_found', apply, refusals: [] }
+    // When the locked rows were read, not when this started waiting for them.
+    const now = options.now ?? state.readAt
 
     const market = marketSummary(state)
     if (isAlreadyCpmmMulti2(state))

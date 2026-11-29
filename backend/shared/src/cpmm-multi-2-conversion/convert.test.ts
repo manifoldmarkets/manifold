@@ -153,6 +153,11 @@ create table audit_events (
   name text not null,
   user_id text not null
 );
+
+create table users (
+  id text primary key not null,
+  data jsonb not null default '{}'
+);
 `
 
 // The trigger that fills contracts.mechanism (and the other columns) from
@@ -180,6 +185,9 @@ let statements: string[] = []
 // Fails the next statement that matches, once, as PostgreSQL reports a
 // deadlock or a failure to serialize.
 let failNext: { pattern: RegExp; code: string } | undefined
+// Holds the next statement that matches back for a while, once, as a lock
+// another transaction holds would.
+let delayNext: { pattern: RegExp; ms: number } | undefined
 
 const query = async (sql: string, params?: unknown) => {
   const text = params === undefined ? sql : pgp.as.format(sql, params)
@@ -188,6 +196,11 @@ const query = async (sql: string, params?: unknown) => {
     const { code } = failNext
     failNext = undefined
     throw Object.assign(new Error(`simulated ${code}`), { code })
+  }
+  if (delayNext && delayNext.pattern.test(text)) {
+    const { ms } = delayNext
+    delayNext = undefined
+    await new Promise((resolve) => setTimeout(resolve, ms))
   }
   return (await db.query<Record<string, unknown>>(text)).rows
 }
@@ -375,10 +388,11 @@ afterAll(async () => {
 beforeEach(async () => {
   jest.clearAllMocks()
   failNext = undefined
+  delayNext = undefined
   await db.exec(`
     drop trigger if exists meddle on contracts;
     truncate contracts; truncate answers; truncate contract_bets;
-    truncate audit_events restart identity;
+    truncate audit_events restart identity; truncate users;
   `)
   statements = []
 })
@@ -618,6 +632,20 @@ describe('the lock', () => {
     }
     expect(await stored('m1')).toEqual(before)
   })
+
+  it('refuses a market that closed while it waited for the lock', async () => {
+    // Closes 300 ms from now; the lock is held for 600.
+    await seedMarket('m1', { data: { closeTime: Date.now() + 300 } })
+    const before = await stored('m1')
+    delayNext = {
+      pattern: /from contracts\s+where id = 'm1'\s+for update/,
+      ms: 600,
+    }
+    const report = await apply('m1')
+    expect(report.status).toBe('refused')
+    expect(report.refusals.map((r) => r.code)).toEqual(['closed'])
+    expect(await stored('m1')).toEqual(before)
+  })
 })
 
 // Each screen, on rows in the database: refused, and nothing written.
@@ -685,6 +713,11 @@ const REFUSED_ROWS: [
     (id) => seedMarket(id, { token: 'CASH' }),
   ],
   [
+    'has_sweepstakes_twin',
+    'a mana market with a sweepstakes twin',
+    (id) => seedMarket(id, { data: { siblingContractId: `${id}-cash` } }),
+  ],
+  [
     'not_sum_to_one',
     'a market of independent answers',
     (id) => seedMarket(id, { data: { shouldAnswersSumToOne: false } }),
@@ -750,6 +783,16 @@ const REFUSED_ROWS: [
     'stored_prob_mismatch',
     'a stored probability that is not the pool price',
     (id) => seedMarket(id, { answers: { 1: { prob: 0.35 } } }),
+  ],
+  [
+    'subsidy_pool_missing',
+    'a market whose data has no subsidyPool',
+    async (id) => {
+      await seedMarket(id)
+      await db.query(
+        `update contracts set data = data - 'subsidyPool' where id = '${id}'`
+      )
+    },
   ],
   [
     'subsidy_not_finite',

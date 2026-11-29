@@ -57,18 +57,21 @@ const market = (
   dataMechanism: 'cpmm-multi-1',
   outcomeType: 'MULTIPLE_CHOICE',
   token: 'MANA',
+  siblingContractId: undefined,
   deleted: false,
   resolved: false,
   closeTime: NOW + 30 * DAY,
   shouldAnswersSumToOne: true,
   addAnswersMode: 'DISABLED',
   subsidyPool: 0,
+  hasSubsidyPool: true,
   totalLiquidity: 1000,
   uniqueBettorCount: 12,
   lastBetTime: NOW - DAY,
   answers: answersAt([0.5, 0.3, 0.2]),
   restingOrders: 0,
   expiredRestingOrders: 0,
+  readAt: NOW,
   ...overrides,
 })
 
@@ -197,6 +200,12 @@ const REFUSED: [
   ],
   ['not_mana', 'a sweepstakes market', market({ token: 'CASH' }), ['not_mana']],
   [
+    'has_sweepstakes_twin',
+    'a mana market with a sweepstakes twin',
+    market({ siblingContractId: 'cash-twin' }),
+    ['has_sweepstakes_twin'],
+  ],
+  [
     'not_sum_to_one',
     'independent answers',
     market({ shouldAnswersSumToOne: false }),
@@ -315,6 +324,12 @@ const REFUSED: [
     'an answer whose stored probability is not its pool price',
     withAnswer(1, { prob: 0.31 }),
     ['stored_prob_mismatch'],
+  ],
+  [
+    'subsidy_pool_missing',
+    'no pending liquidity recorded at all',
+    market({ hasSubsidyPool: false }),
+    ['subsidy_pool_missing'],
   ],
   [
     'subsidy_not_finite',
@@ -576,6 +591,19 @@ describe('the cpmm-multi-2 liquidity add on a market about to convert', () => {
       }
     }
   )
+
+  it('fails where the pools are too deep for their payouts to show the amount', () => {
+    // 1e19 a side: Ṁ1,000 is below the rounding of what they pay.
+    const deep = answersAt([0.5, 0.5]).map((a) => ({
+      ...a,
+      poolYes: 1e19,
+      poolNo: 1e19,
+      prob: 0.5,
+    }))
+    const probe = probeCpmmMulti2LiquidityAdd(deep, 1000)
+    expect(probe.sound).toBe(false)
+    expect(probe.problems.join('; ')).toMatch(/payout would rise by/)
+  })
 
   it('is what cpmm-multi-1 does not do: its add loses part of the amount in some outcome', () => {
     // The same check on the cpmm-multi-1 add, to show it can fail.

@@ -4,9 +4,11 @@
 //
 // A cpmm-multi-1 answer is priced at p = 0.5 whatever its row says, and a
 // cpmm-multi-2 answer at its own p (answers.p, 0.5 unless something set it).
-// So a market whose answers all hold p = 0.5 prices the same under both, and
-// converting it is the mechanism changing on the market's row and nothing
-// else. Everything below is there to make sure that is all that happens.
+// So a market whose answers all hold p = 0.5 has the same prices and payouts
+// under both, and converting it is the mechanism changing on the market's row
+// and nothing else. Everything below is there to make sure that is all that
+// happens. What the market does next differs: see
+// dev-docs/cpmm-multi-2-conversion.md.
 import { Answer, answerP } from 'common/answer'
 import {
   addCpmmMultiLiquidityAnswersSumToOneV2,
@@ -54,13 +56,17 @@ export type ConversionMarketState = {
   dataMechanism: string
   outcomeType: string
   token: string
+  // The market's sweepstakes twin (siblingContractId), if it has one.
+  siblingContractId: string | undefined
   deleted: boolean
   resolved: boolean
   closeTime: number | undefined
   shouldAnswersSumToOne: boolean
   addAnswersMode: string | undefined
-  // Liquidity the drizzle has yet to move into the pools.
+  // Liquidity the drizzle has yet to move into the pools, and whether the
+  // market's data holds the field at all (0 above where it doesn't).
   subsidyPool: number
+  hasSubsidyPool: boolean
   totalLiquidity: number
   uniqueBettorCount: number
   lastBetTime: number | undefined
@@ -70,6 +76,8 @@ export type ConversionMarketState = {
   // expired without being cancelled yet.
   restingOrders: number
   expiredRestingOrders: number
+  // When these were read, by the database's clock (ms).
+  readAt: number
 }
 
 export const CONVERSION_REFUSALS = {
@@ -82,6 +90,8 @@ export const CONVERSION_REFUSALS = {
   resolved: 'The market is resolved',
   closed: 'The market is closed',
   not_mana: 'Not a mana market',
+  has_sweepstakes_twin:
+    'The market has a sweepstakes twin, which would stay cpmm-multi-1',
   not_sum_to_one:
     "The market's answers are independent (they don't sum to one)",
   too_few_answers: 'Fewer than two answers',
@@ -96,6 +106,8 @@ export const CONVERSION_REFUSALS = {
   stored_prob_mismatch:
     "An answer's stored probability differs from what its pool prices it at",
   subsidy_not_finite: 'Pending or total liquidity is not a finite number',
+  subsidy_pool_missing:
+    "The market's data has no subsidyPool; resolving a market like this pays its liquidity providers nothing (getMultiFixedPayouts adds it as it is)",
   resting_orders: 'The market has limit orders neither filled nor cancelled',
   no_answer_takes_liquidity:
     'No answer is within 1%-99%, so cpmm-multi-2 could not deploy liquidity',
@@ -342,9 +354,11 @@ export const probeCpmmMulti2LiquidityAdd = (
   const increases = answers.map((a) => after[a.id] - before[a.id])
   const minPayoutIncrease = Math.min(...increases)
   const maxPayoutIncrease = Math.max(...increases)
-  // To the rounding of the payouts themselves.
+  // To the rounding of the payouts themselves, but never more than a
+  // millionth of the amount: pools so deep that their payouts can't resolve
+  // the amount fail.
   const largestPayout = Math.max(...answers.map((a) => Math.abs(after[a.id])))
-  const tolerance = 1e-9 * Math.max(1, largestPayout)
+  const tolerance = Math.min(1e-6 * amount, 1e-9 * Math.max(1, largestPayout))
   if (
     !(Math.abs(minPayoutIncrease - amount) <= tolerance) ||
     !(Math.abs(maxPayoutIncrease - amount) <= tolerance)
@@ -404,11 +418,16 @@ export const screenMarket = (
   if (state.closeTime !== undefined && !(state.closeTime > now))
     refuse('closed', new Date(state.closeTime).toISOString())
   if (state.token !== 'MANA') refuse('not_mana', state.token)
+  // Wave 1 leaves a market and its twin trading alike: the twin is a CASH
+  // market, which this never converts.
+  if (state.siblingContractId)
+    refuse('has_sweepstakes_twin', state.siblingContractId)
 
   // The rest reads the answers as a cpmm-multi-1 multiple choice market's.
   if (!isCpmmMulti1MultipleChoice(state)) return { refusals }
 
   if (!state.shouldAnswersSumToOne) refuse('not_sum_to_one')
+  if (!state.hasSubsidyPool) refuse('subsidy_pool_missing')
   if (!isFiniteNumber(state.subsidyPool) || state.subsidyPool < 0)
     refuse('subsidy_not_finite', `pending ${state.subsidyPool}`)
   if (!isFiniteNumber(state.totalLiquidity))
