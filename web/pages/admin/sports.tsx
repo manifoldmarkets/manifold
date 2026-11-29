@@ -316,7 +316,7 @@ function ProviderAdmin() {
           <AdminScorePolling provider="bdl" />
         </Section>
         <Section title="Markets needing attention" defaultOpen={false}>
-          <AdminSportsAttention overdue={[]} />
+          <AdminSportsAttention providerGroup="bdl" overdue={[]} />
         </Section>
       </div>
     </Page>
@@ -1983,7 +1983,10 @@ function SportsAdmin({
 
         {isSportsBdlEnabled() ? (
           <Section title="6. Markets needing attention">
-            <AdminSportsAttention overdue={alertMarkets} />
+            <AdminSportsAttention
+              providerGroup={chooseProvider ? 'other' : undefined}
+              overdue={alertMarkets}
+            />
           </Section>
         ) : (
           <Section

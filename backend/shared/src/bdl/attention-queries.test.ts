@@ -87,6 +87,40 @@ afterAll(async () => db.close())
 const read = (limit = 100, cursor?: string, clock = now) =>
   getSportsAttention(pg, { limit, cursor }, clock)
 
+it('paginates each provider section independently, keeping F1 with BALLDONTLIE', async () => {
+  await seed(
+    { id: 'aOdds', data: { sportsEventId: 'odds:basketball_nba:x' } },
+    { id: 'bNba' },
+    { id: 'cFootball', data: { sportsEventId: 'fd-123' } },
+    {
+      id: 'dF1',
+      data: {
+        sportsEventId: 'bdl-f1-title:2026:drivers',
+        sportsAttentionReason: 'Review final standings',
+      },
+    }
+  )
+  for (const [group, expected] of [
+    ['bdl', ['bNba', 'dF1']],
+    ['other', ['aOdds', 'cFootball']],
+  ] as const) {
+    const first = await getSportsAttention(
+      pg,
+      { providerGroup: group, limit: 1 },
+      now
+    )
+    expect(first.items.map((row) => row.id)).toEqual([expected[0]])
+    expect(first.nextCursor).toBeTruthy()
+    const second = await getSportsAttention(
+      pg,
+      { providerGroup: group, limit: 1, cursor: first.nextCursor! },
+      now
+    )
+    expect(second.items.map((row) => row.id)).toEqual([expected[1]])
+    expect(second.nextCursor).toBeNull()
+  }
+})
+
 it('selects only real official public MANA incidents, including legacy games and explicit title incidents', async () => {
   const past = due - 1
   const f1 = {
