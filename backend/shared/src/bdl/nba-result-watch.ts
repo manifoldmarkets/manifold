@@ -31,12 +31,14 @@ export async function recordNbaResultCheck(
   // Only changed observations enter settlement. A later read of the same
   // result advances the watermark without invalidating a pending correction.
   await pg.oneOrNone(
-    `update contracts set data = data || jsonb_build_object(
+    `update contracts c set data = data || jsonb_build_object(
          'sportsFirstResolutionTime', $9::bigint, 'sportsResultCheckedTime', $3::bigint
-       ) || case when (coalesce(data->'sportsCorrectionObservation', data->'sportsFinalObservation')
+       ) || case when (c.resolution is not null or c.data ? 'sportsPendingCorrection') and (coalesce(data->'sportsCorrectionObservation', data->'sportsFinalObservation')
                           - 'sportsLiveUpdatedTime') @> ($1::jsonb - 'sportsLiveUpdatedTime')
                  then '{}'::jsonb else jsonb_build_object('sportsCorrectionObservation', $1::jsonb) end
-      where id=$2 and ${officialMarket} and ((resolution is not null and data->'isResolved'='true'::jsonb) or jsonb_typeof(data->'sportsPendingCorrection')='object')
+      where id=$2 and ${officialMarket} and ((resolution is not null and data->'isResolved'='true'::jsonb) or jsonb_typeof(data->'sportsPendingCorrection')='object'
+             or (c.resolution is null and ${nbaFirstResolution} = to_jsonb($9::bigint)
+                 and coalesce((data->>'lastUpdatedTime')::numeric,0) <= $6::bigint))
         and data->'sportsFinalObservation' @> $4::jsonb and data @> $8::jsonb
         and data->'sportsFundedAnswerIds' = $8::jsonb->'sportsFundedAnswerIds'
         and data->'sportsEntrantIds' = $8::jsonb->'sportsEntrantIds'

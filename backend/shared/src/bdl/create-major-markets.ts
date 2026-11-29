@@ -148,7 +148,9 @@ function gameMarket(
   const codes = [teamCode(league, away), teamCode(league, home)]
   const colors = gameAnswerColors(league, home, away, false)
   const tie =
-    league === 'nfl'
+    league === 'nba'
+      ? 'If the official result changes within 72 hours of resolution, this market will be re-resolved and @ManifoldSports will post a correction.'
+      : league === 'nfl'
       ? 'A final tie pays 50% to each team.'
       : 'A level final goes to a moderator for review.'
   const rules = `${away} at ${home}. Resolves to the official winner including overtime${

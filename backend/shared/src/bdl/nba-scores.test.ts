@@ -1054,3 +1054,29 @@ it('continues the next native score tick while a previous settlement is still de
     complete('')
   }
 })
+
+it('gets a fresh canonical read after a manual unresolve even when the official result is unchanged', async () => {
+  const id = await settledMarket()
+  const original = now
+  now += 36 * 3600_000
+  await db.query(
+    "update contracts set resolution=null, data=(data - 'resolutionTime')||$1::jsonb where id=$2",
+    [JSON.stringify({ isResolved: false, lastUpdatedTime: now }), id]
+  )
+  await db.query(
+    "update contract_edits set idempotency_key='undone:1:'||idempotency_key where contract_id=$1",
+    [id]
+  )
+  now += 100
+  await nbaScores.pollNbaScores(pg, new Map())
+  expect((await stored(id)).sportsCorrectionObservation).toMatchObject({
+    sportsHomeScore: 132,
+    sportsAwayScore: 129,
+    sportsLiveUpdatedTime: now,
+  })
+  expect((await stored(id)).sportsFirstResolutionTime).toBe(original)
+  const count = requests.length
+  now = original + 72 * 3600_000 + 1
+  await nbaScores.pollNbaScores(pg, new Map())
+  expect(requests.length).toBe(count)
+})

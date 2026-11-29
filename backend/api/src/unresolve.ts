@@ -371,7 +371,7 @@ export const unresolveMain: APIHandler<'unresolve'> = async (props, auth) => {
   return result
 }
 
-const unresolveInTransaction = async (
+export const unresolveInTransaction = async (
   tx: SupabaseTransaction,
   contractId: string,
   answerId: string | undefined,

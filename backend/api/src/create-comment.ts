@@ -93,7 +93,7 @@ const joinSocialDiscussion = async (
 
 export const createCommentOnContractInternal = async (
   contractId: string,
-  auth: AuthedUser,
+  auth: AuthedUser | { uid: string; creds: { kind: 'internal' } },
   options: {
     content: JSONContent | undefined
     html?: string
