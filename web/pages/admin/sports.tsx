@@ -998,7 +998,10 @@ function SportsAdmin({
                     setSelectedSportId(sport.id)
                     const first = sport.competitions[0]
                     setSelectedCompetition(first)
-                    if (first.type === 'active') {
+                    if (
+                      first.type === 'active' &&
+                      (!chooseProvider || first.config !== tournament)
+                    ) {
                       setTournament(first.config)
                       setGroupSlug(first.config.officialGroupSlug)
                       setDashboardUrl(
@@ -1052,7 +1055,10 @@ function SportsAdmin({
                       (c) => c.label === e.target.value
                     )!
                     setSelectedCompetition(comp)
-                    if (comp.type === 'active') {
+                    if (
+                      comp.type === 'active' &&
+                      (!chooseProvider || comp.config !== tournament)
+                    ) {
                       setTournament(comp.config)
                       setGroupSlug(comp.config.officialGroupSlug)
                       setDashboardUrl(
