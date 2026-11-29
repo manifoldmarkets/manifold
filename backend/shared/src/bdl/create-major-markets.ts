@@ -151,9 +151,13 @@ function gameMarket(
     league === 'nfl'
       ? 'A final tie pays 50% to each team.'
       : 'A level final goes to a moderator for review.'
+  const extraRules =
+    league === 'nba'
+      ? 'Official result changes within 72 hours of resolution will be applied to this market.'
+      : tie
   const rules = `${away} at ${home}. Resolves to the official winner including overtime${
     league === 'nhl' ? ' and any shootout' : ''
-  }. ${tie} A postponement follows the rescheduled game. A confirmed cancellation resolves N/A.`
+  }. ${extraRules} A postponement follows the rescheduled game. A confirmed cancellation resolves N/A.`
   return {
     outcomeType: 'MULTIPLE_CHOICE',
     question,
@@ -394,8 +398,9 @@ export async function runMajorCreation(
             decision.ante = settings?.baseAnte ?? BDL_DEFAULT_STARTING_LIQUIDITY
             if (!settings) hold('budget-unconfigured')
             if (
-              perLeague >= config.perRunCap ||
-              plannedTotal >= BDL_GLOBAL_RUN_CAP
+              league !== 'nba' &&
+              (perLeague >= config.perRunCap ||
+                plannedTotal >= BDL_GLOBAL_RUN_CAP)
             )
               hold('run cap')
             groupIds ??= await existingMajorGroups(pg, settings.groupSlugs)
@@ -566,7 +571,10 @@ export async function runMajorCreation(
                     !isEqual({ ...fresh, sampledTime: line.sampledTime }, line)
                   )
                     hold('opening line changed or expired')
-                  if (options.operator && !isSportsBdlEnabled())
+                  if (
+                    (league === 'nba' || options.operator) &&
+                    !isSportsBdlEnabled()
+                  )
                     hold('sports creation disabled')
                   decision.ante = ante.ante
                   return ante
