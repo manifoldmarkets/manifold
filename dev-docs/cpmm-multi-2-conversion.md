@@ -72,7 +72,8 @@ report, `CONVERSION_REFUSALS` in `screens.ts`):
   every stored probability within 1e-6 of its pool's;
 - `subsidyPool` on record, finite and not negative (a market whose data lacks
   it pays its liquidity providers nothing when it resolves, converted or not:
-  `getMultiFixedPayouts` adds it as it is; 2 of 3,317 such markets on dev);
+  `getMultiFixedPayouts` adds it as it is; 2 of the 3,317 unresolved
+  sum-to-one `cpmm-multi-1` markets on dev);
 - no limit order neither filled nor cancelled (expired ones count until the
   scheduler cancels them);
 - `cpmm-multi-2` can take liquidity: an answer within 1%-99%, and the drizzle's
@@ -102,7 +103,7 @@ report, `CONVERSION_REFUSALS` in `screens.ts`):
 1. List the candidates. Run
    `backend/scripts/convert-mc-to-cpmm-multi-2-eligible.sql` read-only
    (Supabase SQL editor, or psql in a read-only transaction). On dev it took
-   35-250 ms and listed 225 of 3,317 open sum-to-one `cpmm-multi-1` markets: it
+   35-250 ms and listed 225 of the 245 open sum-to-one `cpmm-multi-1` markets: it
    reads contracts by outcome type, close and resolution time, then each
    candidate's answers and limit orders by market. Copy the `id` column,
    quietest markets first, into an allowlist file, one id a line (`#` starts a
