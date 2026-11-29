@@ -29,21 +29,18 @@ it('retries the oldest committed notice first and sends each durable ID once', a
       )
     )
     const pg = {
-      tx: <T>(work: (tx: unknown) => Promise<T>) =>
-        db.transaction((tx) =>
-          work({
-            oneOrNone: async (q: string, args: string[]) =>
-              (await tx.query(q, args)).rows[0],
-            none: (q: string, args: string[]) => tx.query(q, args),
-          })
-        ),
+      oneOrNone: async (q: string, params: unknown[]) =>
+        (await db.query(q, params)).rows[0] ?? null,
+      none: async (q: string, params: unknown[]) => {
+        await db.query(q, params)
+      },
     } as unknown as SupabaseDirectClient
     for (const [key, second] of [
       ['first', 1],
       ['next', 2],
     ] as const) {
       await db.query(
-        'insert into sports_resolution_notices values($1,$2,to_timestamp($3),$4::jsonb)',
+        'insert into sports_resolution_notices(comment_id,contract_id,created_time,payload) values($1,$2,to_timestamp($3),$4::jsonb)',
         [
           key,
           'game',
@@ -62,7 +59,27 @@ it('retries the oldest committed notice first and sends each durable ID once', a
       .mockResolvedValue(undefined)
     const deliver = () => deliverSportsResolutionNotices(pg, 'game', creator)
     await expect(deliver()).rejects.toThrow('connection lost')
+    // A second worker cannot overtake the first, including after 61 seconds.
+    let release!: () => void
+    let started!: () => void
+    const inFlight = new Promise<void>((r) => {
+      started = r
+    })
+    send.mockImplementationOnce(async () => {
+      started()
+      await new Promise<void>((r) => {
+        release = r
+      })
+    })
+    const slow = deliver()
+    await inFlight
+    await db.query(
+      "update sports_resolution_notices set claimed_until=claimed_until-interval '61 seconds' where comment_id='first'"
+    )
     await deliver()
+    expect(send).toHaveBeenCalledTimes(2)
+    release()
+    await slow
     await deliver()
     await deliver()
     expect(send.mock.calls.map((call) => call[8])).toEqual([

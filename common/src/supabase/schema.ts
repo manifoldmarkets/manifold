@@ -3632,18 +3632,24 @@ export type Database = {
       }
       sports_resolution_notices: {
         Row: {
+          claim_id: string | null
+          claimed_until: string | null
           comment_id: string
           contract_id: string
           created_time: string
           payload: Json
         }
         Insert: {
+          claim_id?: string | null
+          claimed_until?: string | null
           comment_id: string
           contract_id: string
           created_time?: string
           payload: Json
         }
         Update: {
+          claim_id?: string | null
+          claimed_until?: string | null
           comment_id?: string
           contract_id?: string
           created_time?: string
