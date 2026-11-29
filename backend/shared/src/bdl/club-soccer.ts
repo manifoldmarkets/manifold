@@ -116,6 +116,9 @@ const sourceStates: Readonly<Record<string, ProviderGameStatus | undefined>> = {
   STATUS_HALFTIME: 'in_progress',
   STATUS_SECOND_HALF: 'in_progress',
   STATUS_FULL_TIME: 'final',
+  STATUS_AWARDED: 'final',
+  STATUS_FORFEIT: 'final',
+  STATUS_WALKOVER: 'final',
   STATUS_POSTPONED: 'postponed',
   STATUS_SUSPENDED: 'suspended',
   STATUS_CANCELED: 'canceled',
@@ -245,7 +248,7 @@ export function decodeClubSlate(
       r.season === season && startTime
         ? competitionFor(league, season, startTime.slice(0, 10))
         : null
-    const isFt = r.status === 'STATUS_FULL_TIME' && statusDetail === 'FT'
+    const reportedFinal = sourceState === 'final' && status === 'final'
     const exceptionalRound =
       r.round_number != null &&
       (!id(r.round_number) ||
@@ -256,10 +259,8 @@ export function decodeClubSlate(
           : league !== 'mls' && r.round_number > 38))
     const exceptional =
       exceptionalRound ||
-      /EXTRA|PENALTY|FINAL_PEN|FINAL_AET|AWARD|FORFEIT|WALKOVER/i.test(
-        String(r.status)
-      ) ||
-      /^(?:AET|PEN|AWD|WO)\b/i.test(statusDetail ?? '')
+      /EXTRA|PENALTY|FINAL_PEN|FINAL_AET/i.test(String(r.status)) ||
+      /^(?:AET|PEN)\b/i.test(statusDetail ?? '')
     let hold: Hold | null = null
     if (!startTime || r.season !== season) hold = 'invalid-schedule'
     else if (
@@ -273,19 +274,10 @@ export function decodeClubSlate(
     else if (
       status === 'unknown' ||
       sourceState !== status ||
-      (status === 'scheduled' && !verifiedPregame(r, at)) ||
-      (status === 'final') !== isFt
+      (status === 'scheduled' && !verifiedPregame(r, at))
     )
       hold = 'unverified-status'
-    else if (
-      isFt &&
-      (!score ||
-        !first ||
-        !second ||
-        first.home + second.home !== score.home ||
-        first.away + second.away !== score.away)
-    )
-      hold = 'unverified-regulation'
+    else if (reportedFinal && !score) hold = 'unverified-regulation'
     const regulationResult =
       !hold && status === 'final' && score && home && away
         ? score.home === score.away

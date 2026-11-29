@@ -108,7 +108,7 @@ afterEach(() => {
   else process.env.NEXT_PUBLIC_SPORTS_BDL_ENABLED = previous
 })
 
-it('joins four recorded EPL clubs and withholds a 2–2 total contradicted by its two halves', async () => {
+it('joins four recorded EPL clubs and uses the official 2–2 final despite an inconsistent first-half breakdown', async () => {
   const api = client(
     recorded('matches__recorded-regulation'),
     recorded('teams__recorded-regulation')
@@ -139,8 +139,8 @@ it('joins four recorded EPL clubs and withholds a 2–2 total contradicted by it
       { home: 0, away: 0 },
       { home: 1, away: 2 },
     ],
-    hold: 'unverified-regulation',
-    regulationResult: null,
+    hold: null,
+    regulationResult: 'draw',
   })
   expect(slate?.incomplete).toBe(false)
 })
@@ -255,13 +255,10 @@ it('preserves held and duplicated event IDs without claiming unrelated teams or 
   expect(filtered.matches.map((m) => m.id)).toEqual([401])
 })
 it.each([
-  ['epl', { first_half_home_score: null }, 'unverified-regulation'],
   ['epl', { home_score: -1 }, 'unverified-regulation'],
   ['epl', { away_score: 1.5 }, 'unverified-regulation'],
-  ['epl', { first_half_away_score: 0 }, 'unverified-regulation'],
   ['epl', { status: 'STATUS_FINAL_AET' }, 'unverified-phase'],
   ['ucl', { status: 'STATUS_FINAL_PEN' }, 'unverified-phase'],
-  ['epl', { status: 'STATUS_FORFEIT' }, 'unverified-phase'],
   ['epl', { status_state: 'in_progress' }, 'unverified-status'],
   [
     'epl',
@@ -288,6 +285,18 @@ it.each([
     expect(result.regulationResult).toBeNull()
   }
 )
+it.each([
+  { first_half_home_score: null },
+  { first_half_away_score: 0 },
+  { status: 'STATUS_WALKOVER', status_detail: 'WO' },
+  { status: 'STATUS_FORFEIT' },
+  { status: 'STATUS_AWARDED', status_detail: 'AWD' },
+])('uses the official match score for final %j', (patch) => {
+  expect(decode([{ ...final, ...patch }]).matches[0]).toMatchObject({
+    regulationResult: { winnerId: '11' },
+    hold: null,
+  })
+})
 it('awards the verified away club, and preserves partial halftime data without a result', () => {
   expect(
     decode([
