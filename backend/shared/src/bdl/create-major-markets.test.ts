@@ -210,6 +210,11 @@ it('creates a priced market with its stored line, fixed answers, notified budget
   )
   expect(save.mock.calls[0][3]?.minLeadMs).toBe(BDL_MIN_CREATION_LEAD_MS)
   expect(save.mock.calls[0][3]?.now?.()).toBe(initial)
+  const guard = save.mock.calls[0][3]?.assertFundingEnabled
+  expect(guard).toBeDefined()
+  expect(guard).not.toThrow()
+  process.env.NEXT_PUBLIC_SPORTS_BDL_ENABLED = 'false'
+  expect(guard).toThrow('sports creation disabled')
   expect(flushSportsGroupEmbeddings).toHaveBeenCalledTimes(1)
   const opts = jest.mocked(createBdlClient).mock.calls[0][0]!
   expect(opts.enabledLeagues?.has('nba')).toBe(true)
@@ -591,11 +596,38 @@ it('restricts the canceled-market remedy to both a forced run and a selected eve
   }
 })
 
-it('caps accepted games per league and across a run in earliest-start order', async () => {
-  schedule.mockResolvedValue(Array.from({ length: 27 }, (_, i) => game(27 - i)))
-  const r = await run({ dryRun: true })
+it('automatically funds every qualifying NBA game in kickoff order within the configured budgets', async () => {
+  const ids = Array.from({ length: 27 }, (_, i) => i + 1)
+  schedule.mockResolvedValue([...ids].reverse().map((id) => game(id)))
+  const result = await run({ role: 'scheduler' })
+  expect(result).toMatchObject({ created: 27, skipped: 0, errors: 0 })
+  expect(result.log.map((row) => row.eventId)).toEqual(
+    ids.map((id) => 'bdl:nba:' + id)
+  )
+  expect(requireBdlCreationBudget).toHaveBeenCalledTimes(27)
+  expect(inspectBdlCreationBudget).not.toHaveBeenCalled()
+})
+
+it('stops automatic NBA funding when the master switch turns off during budget admission', async () => {
+  jest.mocked(requireBdlCreationBudget).mockImplementationOnce(async () => {
+    process.env.NEXT_PUBLIC_SPORTS_BDL_ENABLED = 'false'
+    return healthy
+  })
+  const result = await run({ role: 'scheduler' })
+  expect(result).toMatchObject({
+    created: 0,
+    log: [{ status: 'skipped', reason: 'sports creation disabled' }],
+  })
+  expect(flushSportsGroupEmbeddings).not.toHaveBeenCalled()
+})
+
+it('retains existing limits for the other majors until their rollout', async () => {
+  schedule.mockResolvedValue(
+    Array.from({ length: 27 }, (_, i) => game(27 - i, { postseason: true }))
+  )
+  const r = await run({ league: 'mlb', dryRun: true })
   expect(r.wouldCreate).toBe(25)
-  expect(r.log[0].eventId).toBe('bdl:nba:1')
+  expect(r.log[0].eventId).toBe('bdl:mlb:1')
   expect(r.log.at(-1)?.reason).toBe('run cap')
   expect(BDL_GLOBAL_RUN_CAP).toBe(300)
   const original = Object.getOwnPropertyDescriptor(
@@ -607,7 +639,7 @@ it('caps accepted games per league and across a run in earliest-start order', as
     value: 1,
   })
   try {
-    expect((await run({ dryRun: true })).wouldCreate).toBe(1)
+    expect((await run({ league: 'mlb', dryRun: true })).wouldCreate).toBe(1)
   } finally {
     Object.defineProperty(settingsConstants, 'BDL_GLOBAL_RUN_CAP', original)
   }
