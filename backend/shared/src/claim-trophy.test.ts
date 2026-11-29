@@ -863,7 +863,8 @@ describe('other trophies', () => {
 
   it('claims Charity Giveaways from mana spent on tickets across giveaways', async () => {
     await addUser('u', { createdTime: START - 1 })
-    const buy = (giveawayNum: number, manaSpent: number) =>
+    // A string keeps the exact numeric: a JavaScript number would round it.
+    const buy = (giveawayNum: number, manaSpent: number | string) =>
       rows(
         `insert into charity_giveaway_tickets (giveaway_num, charity_id, user_id, num_tickets, mana_spent)
          values ($1, 'c', 'u', 1, $2)`,
@@ -871,7 +872,7 @@ describe('other trophies', () => {
       )
     await buy(1, 6000)
     await buy(2, 3999.5)
-    expect((await loadLive('u')).charityGiveawayMana).toBe(9999.5)
+    expect((await loadLive('u')).charityGiveawayMana).toBe(9999)
     jest.mocked(loadUserAchievements).mockImplementationOnce(loadLive)
     await expect(
       claim('u', 'charity-giveaways', 'big-heart')
@@ -889,6 +890,17 @@ describe('other trophies', () => {
     ])
     expect(result.rewardAmount).toBe(50)
     expect(await freezesOf('u')).toBe(3)
+
+    // Just short of Saint in exact numeric, which a float would round up to
+    // 100,000: the claim and the nightly rank both see 99,999.
+    await buy(3, '89999.999999999999')
+    expect((await loadLive('u')).charityGiveawayMana).toBe(99_999)
+    jest.mocked(loadUserAchievements).mockImplementationOnce(loadLive)
+    await expect(
+      claim('u', 'charity-giveaways', 'saint')
+    ).rejects.toMatchObject({ code: 403 })
+    await updateTrophyRanks()
+    expect((await trophiesOf('u')).ranks).toEqual([])
   })
 
   it('crosses Account Age thresholds on the UTC calendar anniversary', async () => {
@@ -1463,7 +1475,7 @@ describe('nightly trophy ranks', () => {
       likedComments: 1000,
       referredTraders: 1,
       leagueLevel: 12,
-      charityGiveawayMana: 100000.5,
+      charityGiveawayMana: 100000,
     })
     expect((await loadLive('liker')).charityGiveawayMana).toBe(99999)
     const { ranks } = await trophiesOf('maker')

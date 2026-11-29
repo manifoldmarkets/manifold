@@ -15,7 +15,7 @@ const rankRing = (tier: TrophyRankTier) =>
     : 'ring-amber-500 dark:ring-amber-400'
 
 export function formatRankValue(def: TrophyDefinition, value: number) {
-  return (def.id === 'net-worth' ? 'M' : '') + formatTrophyValue(def, value)
+  return (def.unit === 'mana' ? 'M' : '') + formatTrophyValue(def, value)
 }
 
 // Everything the chip means is in its text; the trophies page explains ranks.

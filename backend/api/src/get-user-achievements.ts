@@ -260,9 +260,10 @@ const STATS_QUERY = `with
     where category = 'CHARITY' and from_id = $[userId]
   ),
   -- Tickets are paid from the balance and never refunded
-  -- (charity_giveaway_tickets_user_id).
+  -- (charity_giveaway_tickets_user_id). Whole mana, as in update-trophy-ranks:
+  -- a fractional total could round up past a threshold in JavaScript.
   giveaway as (
-    select coalesce(sum(mana_spent), 0) as charity_giveaway_mana
+    select floor(coalesce(sum(mana_spent), 0)) as charity_giveaway_mana
     from charity_giveaway_tickets
     where user_id = $[userId]
   ),

@@ -581,8 +581,9 @@ export const TROPHY_DEFINITIONS: TrophyDefinition[] = [
     statKey: 'charityGiveawayMana',
     unit: 'mana',
     ranked: true,
-    // Where the ladder starts is still open (M1,000 or M100). Change a
-    // threshold freely; ids are stored once claimed.
+    // Where the ladder starts is still open (M1,000 or M100): thresholds can
+    // change before launch. After it, a tier claimed under an old threshold
+    // still collects its prize. Ids never change once shipped.
     milestones: [
       m('ticket-holder', 'Ticket Holder', '🎟', 1_000, 'green'),
       m('good-cause', 'Good Cause', '🤲', 2_500, 'teal'),
