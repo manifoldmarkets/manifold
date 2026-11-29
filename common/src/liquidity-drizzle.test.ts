@@ -232,6 +232,14 @@ describe('what a pool gives up when trading moves its price', () => {
     expect(loss / (0.5 * rounded.NO)).toBeCloseTo(1, 9)
   })
 
+  it('is exact for a small move in a large pool', () => {
+    // A billion shares a side at 50%, and the price taken to 50.000001%: the
+    // pool gives up 2e-7, a difference of two parts of about 10 each, which
+    // the rounding of shares worth 5e8 would swamp.
+    const loss = getCpmmLossAtProb({ YES: 1e9, NO: 1e9 }, 0.5, 0.5 + 1e-8)
+    expect(loss / 2e-7).toBeCloseTo(1, 4)
+  })
+
   it('stays finite where a factor of it alone would not', () => {
     // A weight near 0 and a price far below the pool's: e^(0.99 * 736)
     // overflows, the price times it does not.
@@ -799,6 +807,7 @@ describe('whether liquidity can go in', () => {
     expect(isSettledDeepening(-1, -10)).toBe(false)
     expect(isSettledDeepening(Infinity, 10)).toBe(false)
     expect(isSettledDeepening(Infinity, Infinity)).toBe(false)
+    expect(isSettledDeepening(-Infinity, 10)).toBe(false)
     expect(isSettledDeepening(0, Infinity)).toBe(false)
   })
 })
