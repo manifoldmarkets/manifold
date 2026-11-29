@@ -89,10 +89,9 @@ function tournamentMatches(
   game: EsportsGame,
   parentId: number
 ) {
-  const params: BdlParams =
-    game === 'lol' || game === 'dota'
-      ? { tournament_id: parentId }
-      : { tournament_ids: [parentId] }
+  // Every game filters on tournament_ids[]. The singular tournament_id is
+  // ignored and returns other tournaments' matches (checked live, 29 Nov 2026).
+  const params: BdlParams = { tournament_ids: [parentId] }
   return client.getAll<Row>('/' + game + '/v1/matches', params, {
     maxPages: 32,
     matches: (row) =>
@@ -100,7 +99,7 @@ function tournamentMatches(
   })
 }
 
-// CS2 and Valorant accept date lists. LoL and Dota only support a tournament ID.
+// CS2 and Valorant accept date lists. LoL and Dota are read one tournament at a time.
 // Discover their eligible tournaments before asking for matches in each one.
 export async function readEsportsSlate(
   client: Client,

@@ -209,7 +209,8 @@ export function atpObservation(
       (value) => value === 'canceled' || value === 'cancelled'
     ) ||
     state === 'withdrawn' ||
-    (status === 'withdrawn' && !(final && id(winner)))
+    (status === 'withdrawn' && !(final && id(winner))) ||
+    ([state, status].includes('abandoned') && !(final && id(winner)))
   const outcome = headToHeadFinal(
     funded,
     [record(row.player1)?.id, record(row.player2)?.id],

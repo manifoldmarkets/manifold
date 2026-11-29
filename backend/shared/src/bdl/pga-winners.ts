@@ -312,7 +312,7 @@ export function pgaObservation(
     status = String(t.status).toLowerCase()
   if (
     [state, status].some((s) =>
-      ['withdrawn', 'canceled', 'cancelled'].includes(s)
+      ['withdrawn', 'canceled', 'cancelled', 'abandoned'].includes(s)
     )
   )
     return { kind: 'cancel' }

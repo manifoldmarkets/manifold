@@ -1,4 +1,4 @@
-import { pollFundedEntrants } from './entrant-result-watch'
+import { pollFundedEntrants, unresolvedTooLong } from './entrant-result-watch'
 import { updateSportsScore } from '../update-sports-score'
 import { recordNbaResultCheck } from './nba-result-watch'
 import type { EntrantObservation } from './entrant-markets'
@@ -200,5 +200,65 @@ it('tracks a postponed kickoff and its trading deadline under the same guarded w
       sportsResumptionTime: start,
     }),
     expect.objectContaining({ rescheduledClose: close })
+  )
+})
+
+it('resolves N/A a day after close without a usable result, but never after a payout or before a rescheduled close', () => {
+  const day = 86_400_000
+  const closed = {
+    firstPaid: null,
+    close: 1_000_000_000_000,
+    entrantIds: [3, 5],
+  }
+  const at = closed.close + day
+  expect(unresolvedTooLong('atp', closed, undefined, at - 1)).toBe(false)
+  expect(unresolvedTooLong('atp', closed, undefined, at)).toBe(true)
+  expect(unresolvedTooLong('atp', closed, { kind: 'live' }, at)).toBe(true)
+  expect(unresolvedTooLong('atp', closed, { kind: 'winner', id: 9 }, at)).toBe(
+    true
+  )
+  expect(unresolvedTooLong('atp', closed, { kind: 'winner', id: 5 }, at)).toBe(
+    false
+  )
+  expect(unresolvedTooLong('atp', closed, { kind: 'cancel' }, at)).toBe(false)
+  expect(
+    unresolvedTooLong(
+      'atp',
+      closed,
+      { kind: 'scheduled', start: at, close: at + 3_600_000 },
+      at
+    )
+  ).toBe(false)
+  expect(
+    unresolvedTooLong(
+      'atp',
+      { ...closed, firstPaid: closed.close },
+      undefined,
+      at
+    )
+  ).toBe(false)
+})
+
+it('writes the N/A observation for a funded event that never reports a result', async () => {
+  const stale = { ...market, close: Date.now() - 86_400_001 }
+  manyOrNone.mockResolvedValue([stale])
+  await pollFundedEntrants(
+    pg,
+    'pga',
+    jest.fn(async () => new Map()),
+    '',
+    () => true
+  )
+  expect(updateSportsScore).toHaveBeenCalledWith(
+    pg,
+    'native',
+    expect.objectContaining({
+      sportsLiveStatus: 'CANCELLED',
+      sportsOfficialWinner: { kind: 'cancel' },
+      sportsFinalObservation: expect.objectContaining({
+        sportsLiveStatus: 'CANCELLED',
+      }),
+    }),
+    expect.objectContaining({ closeOnFinal: { closeTime: stale.close } })
   )
 })

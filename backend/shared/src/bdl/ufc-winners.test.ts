@@ -135,6 +135,21 @@ it('returns the recorded official winner and reads an amended winner or no conte
     await observe({ ...fight, fighter1: { id: 432, name: 'Replacement' } })
   ).toEqual({ kind: 'cancel' })
   expect(await observe({ ...fight, winner: null })).toBeUndefined()
+  // Recorded encoding (Road to UFC S5, fight 20426096).
+  expect(
+    await observe({
+      ...fight,
+      winner: null,
+      result_method: 'Decision',
+      result_method_detail: 'Decision - Split (Draw)',
+    })
+  ).toEqual({ kind: 'winner', id: 'draw' })
+  expect(
+    await observe({ ...fight, winner: null, result_method: 'Withdrawal' })
+  ).toBeUndefined()
+  expect(await observe({ ...fight, status_state: 'abandoned' })).toEqual({
+    kind: 'cancel',
+  })
 })
 
 it('prioritizes the funded bout, including a single known replacement or an official no contest with a retained winner', async () => {

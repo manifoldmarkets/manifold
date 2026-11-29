@@ -92,7 +92,7 @@ it.each([
       if (path.endsWith('/tournaments'))
         return [{ ...row.tournament, status_state: 'in_progress' }]
       if (game === 'dota') {
-        expect(params).toEqual({ tournament_id: dota.tournament.id })
+        expect(params).toEqual({ tournament_ids: [dota.tournament.id] })
         return [{ ...row, ...queued }]
       }
       return (params.dates as string[]).includes(cs.start_time.slice(0, 10))
@@ -170,7 +170,10 @@ it('reads reschedules, cancellation, a missing loser and the reversed official r
   ] as const) {
     const result = await readEsportsResults(
       clientWith((path, p) => {
-        expect([path, p]).toEqual(['/dota/v1/matches', { tournament_id: 687 }])
+        expect([path, p]).toEqual([
+          '/dota/v1/matches',
+          { tournament_ids: [687] },
+        ])
         return [row]
       }),
       'dota',

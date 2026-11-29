@@ -1,3 +1,4 @@
+import { BDL_NO_RESULT_NA_MS } from 'common/bdl/constants'
 import { isSportsBdlEnabled } from 'common/bdl/rollout'
 import { MULTI_CPMM_MECHANISMS_SQL } from 'common/contract'
 import { MANIFOLD_SPORTS_USER_IDS } from 'common/sports'
@@ -27,6 +28,33 @@ type WatchedEntrants = FundedEntrants & {
   firstPaid: number | null
   nativeIds: string[]
   entrantIds: (number | null)[]
+}
+
+/**
+ * A funded event with no usable result a day after its trading closed: missing
+ * from the feed, never marked final, a final without a winner, or a winner who
+ * isn't one of the answers. It resolves N/A instead of waiting on a person. A
+ * dated reschedule moves the close first. A real result inside the 72-hour
+ * correction window re-resolves it. A failed read never gets here.
+ */
+export function unresolvedTooLong(
+  league: EntrantLeague,
+  m: Pick<WatchedEntrants, 'firstPaid' | 'close' | 'entrantIds'>,
+  read: EntrantObservation | undefined,
+  now: number
+) {
+  if (m.firstPaid !== null) return false
+  if (read?.kind === 'cancel') return false
+  if (
+    read?.kind === 'winner' &&
+    entrantWinnerIndex(league, m.entrantIds, read.id) >= 0
+  )
+    return false
+  const close =
+    read?.kind === 'scheduled' && Number.isSafeInteger(read.close)
+      ? Math.max(m.close, read.close)
+      : m.close
+  return Number.isSafeInteger(close) && now - close >= BDL_NO_RESULT_NA_MS
 }
 
 export async function pollFundedEntrants(
@@ -110,7 +138,10 @@ export async function pollFundedEntrants(
     for (const m of group) {
       if (!active()) break
       visited.add(m.id)
-      const observation = results.get(m.eventId)
+      const read = results.get(m.eventId)
+      const observation = unresolvedTooLong(league, m, read, Date.now())
+        ? ({ kind: 'cancel' } as const)
+        : read
       if (!observation) continue
       const binding = {
         sportsEntrantIds: m.entrantIds,
