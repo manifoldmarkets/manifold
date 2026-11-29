@@ -1440,8 +1440,12 @@ const movedBy = (was: number, is: number) =>
 // would credit the split with mana no pool gave up. So what the fold didn't
 // move goes on a side that can hold it, and only NO that left the pool counts
 // as freed. What the listed answer pays if it wins holds its YES, not its NO,
-// so its YES may round as the payout does, and its NO not at all. Undefined
-// where neither side can hold it.
+// so the fold may be off by the rounding of its YES, as the sets added to that
+// YES are (the check every split gets allows the same), and its NO not at
+// all. An Other whose NO beyond its YES is below that rounding moves nothing:
+// a listed pool at (130, 130) can't take 2^-46, half an ulp of 130, which a
+// Ṁ100 market's liquidity adds leave between Other's sides. Undefined where
+// neither side can hold it.
 const exactFold = (
   pool: { YES: number; NO: number },
   folded: { YES: number; NO: number },
@@ -1455,7 +1459,7 @@ const exactFold = (
     after.YES > 0 &&
     after.NO > 0 &&
     Math.abs(grew(after) - delta) <=
-      8 * Number.EPSILON * (movedBy(pool.YES, after.YES) + Math.max(delta, 1))
+      8 * Number.EPSILON * (Math.max(pool.YES, after.YES) + Math.max(delta, 1))
   const short = delta - grew(folded)
   const exact = [
     folded,

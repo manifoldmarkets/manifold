@@ -973,6 +973,67 @@ describe('addAnswerToCpmmMulti2Pools, refusing', () => {
     ).toBe(true)
   })
 
+  it("splits where Other's NO beyond its YES is below the rounding of the listed pool", () => {
+    // A Ṁ100 market at 18% and 82% Other, after Ṁ99 of liquidity added to the
+    // listed answer and drizzled in four draws: its pool is (130, 130), and
+    // Other's sides differ by 2^-46, half an ulp of 130. That excess NO
+    // folds into the listed answer as YES, which can't move by it, so the
+    // fold moves nothing. It once refused the add as 'precision'. Every
+    // outcome pays the fee more, but for that rounding of 130.
+    const other = { YES: 49.99999999999999, NO: 50.00000000000001 }
+    expect(other.NO - other.YES).toBe(2 ** -46)
+    const before: Pools = {
+      a0: { pool: { YES: 130, NO: 130 }, p: 0.18 },
+      other: { pool: other, p: pForProbability(other, 0.82) },
+    }
+    const after = split(before, 25).pools!
+    expect(brokenInvariants(before, after, 25)).toEqual([])
+    for (const winner of ['a0', 'new', 'other'])
+      expect(paysTheFee(before, after, winner, 25)).toBe(true)
+    expect(prob(after.a0)).toBeCloseTo(0.18, 12)
+    expect(prob(after.new)).toBeCloseTo(0.41, 12)
+    expect(prob(after.other)).toBeCloseTo(0.41, 12)
+  })
+
+  it('refuses no market as precision for float noise between the sides of Other', () => {
+    // Other with sides a few ulps apart, either way, beside listed pools of 1
+    // to 1e9 at their prices, at every fee tier.
+    const { rand, logUniform } = seeded(130)
+    const ulp = (x: number) => 2 ** (Math.floor(Math.log2(x)) - 52)
+    let states = 0
+    let noHeavy = 0
+    const refused: string[] = []
+    for (let market = 0; market < 1500; market++) {
+      const n = 1 + Math.floor(rand() * 3)
+      const room = 0.02 + 0.96 * rand()
+      const before: Pools = {}
+      let left = 1 - room
+      for (let i = 0; i < n; i++) {
+        const q = i === n - 1 ? left : left * (0.1 + 0.8 * rand())
+        left -= q
+        const YES = logUniform(1, 1e9)
+        const pool = { YES, NO: rand() < 0.5 ? YES : YES * logUniform(0.1, 10) }
+        before[`a${i}`] = { pool, p: pForProbability(pool, q) }
+      }
+      const side = logUniform(1e-3, 1e9)
+      const noise = () => Math.round((rand() - 0.5) * 8) * ulp(side)
+      const pool = { YES: side + noise(), NO: side + noise() }
+      before.other = { pool, p: pForProbability(pool, room) }
+      if (Object.values(before).some(({ p }) => !(p >= 0.01 && p <= 0.99)))
+        continue
+      for (const fee of feeTiers) {
+        states++
+        if (pool.NO > pool.YES) noHeavy++
+        const { refusal } = split(before, fee)
+        if (refusal?.cause === 'precision')
+          refused.push(`fee ${fee} ${JSON.stringify(before)}`)
+      }
+    }
+    expect(states).toBeGreaterThan(5000)
+    expect(noHeavy).toBeGreaterThan(1000)
+    expect(refused).toEqual([])
+  })
+
   it('keeps the fee where the fold shrinks a pool far deeper than it, and refuses pools too extreme to split', () => {
     // No market holds pools like these. Other's 25 NO beyond its YES folds
     // into a listed answer with a NO side of 1e18 beside 10 YES by shrinking
@@ -995,12 +1056,16 @@ describe('addAnswerToCpmmMulti2Pools, refusing', () => {
         expect(paysTheFee(fold, after, winner, 25)).toBe(true)
       expect(brokenInvariants(fold, after, 25)).toEqual([])
     }
-    // Both sides of the listed pool too large to move by 25: no fold holds.
+    // Both sides of the listed pool too large to move by 25: 25 is below
+    // the rounding of its YES, as it would be in any split of these pools,
+    // and every outcome pays the fee more to within that rounding.
     const neither = {
       a0: { pool: { YES: 1e18, NO: 3e18 }, p: 0.99 },
       other: withPrice(1, 26, 0.0034),
     }
-    expect(split(neither, 25)).toEqual({ refusal: { cause: 'precision' } })
+    const rounded = split(neither, 25).pools!
+    for (const winner of ['a0', 'new', 'other'])
+      expect(paysTheFee(neither, rounded, winner, 25)).toBe(true)
     // Sides past 1e300, whose sums can overflow, are outside what it splits.
     const huge = {
       a0: { pool: { YES: 1e308, NO: 1e308 }, p: 0.5 },
