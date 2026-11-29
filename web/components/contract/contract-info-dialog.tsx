@@ -155,7 +155,7 @@ export const Stats = (props: {
   const drizzler = mechanism === 'cpmm-1' || isMultiCpmm(contract)
   const drizzled = drizzler
     ? contract.totalLiquidity -
-      contract.subsidyPool -
+      (contract.subsidyPool ?? 0) -
       ('answers' in contract ? sumBy(contract.answers, 'subsidyPool') : 0)
     : 0
 

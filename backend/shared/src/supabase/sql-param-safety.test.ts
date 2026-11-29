@@ -114,7 +114,7 @@ describe('FieldVal', () => {
 
   it('increment renders a numeric parameter', () => {
     expect(FieldVal.increment(5)('totalLiquidity')).toBe(
-      `|| jsonb_build_object('totalLiquidity', (data->'totalLiquidity')::numeric + 5)`
+      `|| jsonb_build_object('totalLiquidity', coalesce((data->>'totalLiquidity')::numeric, 0) + 5)`
     )
     expect(FieldVal.increment(-2.5)('bountyLeft')).toContain('+ -2.5')
   })
