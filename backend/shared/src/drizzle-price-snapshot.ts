@@ -31,8 +31,9 @@ export type DrizzlePriceSnapshot = {
   // or the one asked for.
   answers: { [answerId: string]: DrizzlePriceCheck }
   // On a market whose answers sum to one: an answer was added inside the
-  // window. Adding it re-priced the others, and no bet records that, so
-  // their averages can't be trusted until the window has passed.
+  // window, or within DRIZZLE_CLOCK_ERROR_MS before it (its time is stamped
+  // before it commits). Adding it re-priced the others, and no bet records
+  // that, so their averages can't be trusted until the window has passed.
   answerAddedInWindow: boolean
 }
 
@@ -61,6 +62,7 @@ type SnapshotRow = {
     minProb: number
     maxProb: number
     totalMovement: number
+    openedInWindow: boolean
   }[]
 }
 
@@ -134,8 +136,9 @@ export const getDrizzlePriceSnapshot = async (
           / nullif(greatest(t.prob_before, lag(t.prob_after) over in_order), 0)
           as path_break,
         t.stamped = lag(t.stamped) over in_order as tied,
-        lead(t.bet_id) over in_order is null as is_last
-      from timed t
+        lead(t.bet_id) over in_order is null as is_last,
+        t.opening > clock.window_start as opened_in_window
+      from timed t, clock
       window in_order as (
         partition by t.answer_id order by t.stamped, t.bet_id
       )
@@ -150,7 +153,8 @@ export const getDrizzlePriceSnapshot = async (
         coalesce(bool_or(tied), false) as has_tie,
         least(min(prob_before), min(prob_after)) as min_prob,
         greatest(max(prob_before), max(prob_after)) as max_prob,
-        sum(abs(prob_after - prob_before)) as total_movement
+        sum(abs(prob_after - prob_before)) as total_movement,
+        bool_or(opened_in_window) as opened_in_window
       from segments
       group by answer_id
     )
@@ -164,6 +168,7 @@ export const getDrizzlePriceSnapshot = async (
         select 1 from answers a
         where a.contract_id = m.id
           and a.created_time > clock.window_start
+            - $3 * interval '1 millisecond'
           and a.created_time > (
             select min(o.created_time) from answers o
             where o.contract_id = m.id
@@ -192,7 +197,8 @@ export const getDrizzlePriceSnapshot = async (
           'hasTie', s.has_tie,
           'minProb', s.min_prob::float8,
           'maxProb', s.max_prob::float8,
-          'totalMovement', s.total_movement::float8
+          'totalMovement', s.total_movement::float8,
+          'openedInWindow', s.opened_in_window
         )), '[]'::jsonb)
         from by_answer s
       ) as moves
@@ -225,6 +231,7 @@ export const getDrizzlePriceSnapshot = async (
         minProb: Number(moved.minProb),
         maxProb: Number(moved.maxProb),
         totalMovement: Number(moved.totalMovement),
+        openedInWindow: Boolean(moved.openedInWindow),
       },
       now,
     })

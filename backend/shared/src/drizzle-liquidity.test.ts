@@ -376,7 +376,62 @@ describe("the drizzle of a market's pending liquidity", () => {
     expect(updateAnswers).toHaveBeenCalledTimes(1)
     const updates = mocked(updateAnswers).mock.calls[0][2]
     expect(updates.find((u) => u.id === 'a1')?.poolYes).toBeCloseTo(507.5, 9)
+    // Its pool isn't written: a pool with no YES shares can't be.
+    expect(updates.map((u) => u.id)).toEqual(['a1'])
     expect(log.error).not.toHaveBeenCalled()
+  })
+
+  it('waits when the check took too long to be trusted by the time of the write', async () => {
+    markets.b = binary('b', 0.4, 100)
+    snapshots.b = snapshot({ market: at(0.4) })
+    // Three seconds pass between reading the prices and the write.
+    let clock = 1_000_000
+    jest.spyOn(performance, 'now').mockImplementation(() => clock)
+    mocked(getDrizzlePriceSnapshot).mockImplementation((async () => {
+      clock += 3000
+      return snapshots.b
+    }) as never)
+    await drizzleLiquidity()
+    expect(updateContract).not.toHaveBeenCalled()
+    expect(logged('a check that took too long')).toBe(true)
+
+    // A second is fine.
+    jest.clearAllMocks()
+    mocked(getDrizzlePriceSnapshot).mockImplementation((async () => {
+      clock += 1000
+      return snapshots.b
+    }) as never)
+    await drizzleLiquidity()
+    expect(updateContract).toHaveBeenCalledTimes(1)
+  })
+
+  it('waits the same way on a multiple choice market and for one answer', async () => {
+    const answers = [answer('a1', 'm', 0.6), answer('a2', 'm', 0.4)]
+    markets.m = multi('m', true, answers, 100)
+    pendingAnswers = [answer('i1', 'n', 0.3, 40)]
+    markets.n = multi('n', false, pendingAnswers, 0)
+    snapshots.m = snapshot({ answers: { a1: at(0.6), a2: at(0.4) } })
+    snapshots.n = snapshot({ answers: { i1: at(0.3) } })
+    let clock = 1_000_000
+    jest.spyOn(performance, 'now').mockImplementation(() => clock)
+    mocked(getDrizzlePriceSnapshot).mockImplementation((async (
+      _pg: unknown,
+      id: string
+    ) => {
+      clock += 3000
+      return snapshots[id]
+    }) as never)
+    await drizzleLiquidity()
+    expect(updateAnswers).not.toHaveBeenCalled()
+    expect(updateAnswer).not.toHaveBeenCalled()
+    expect(
+      logged('left the subsidy of m pending: a check that took too long')
+    ).toBe(true)
+    expect(
+      logged(
+        'left the subsidy of answer i1 pending: a check that took too long'
+      )
+    ).toBe(true)
   })
 
   it('measures against the part that goes into pools, where an answer keeps its share pending', async () => {
@@ -401,10 +456,10 @@ describe("the drizzle of a market's pending liquidity", () => {
     await drizzleLiquidity()
     expect(updateAnswers).toHaveBeenCalledTimes(1)
     const updates = mocked(updateAnswers).mock.calls[0][2]
-    const a1 = updates.find((u) => u.id === 'a1')
-    const a2 = updates.find((u) => u.id === 'a2')
-    expect(a1?.poolYes).toBeCloseTo(507.5, 9)
-    expect(a2?.poolYes).toBeCloseTo(5, 9)
+    // 7.5 into the answer at 50%; the other keeps its pool, and its share is
+    // pending.
+    expect(updates.map((u) => u.id)).toEqual(['a1'])
+    expect(updates[0].poolYes).toBeCloseTo(507.5, 9)
   })
 
   it('checks a market of the first multiple choice kind the same way', async () => {

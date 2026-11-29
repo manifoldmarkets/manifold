@@ -239,6 +239,14 @@ describe('the price check the drizzle reads', () => {
     await insertBet('young', null, 59 * SECOND, 0.5, 0.8)
     await insertBet('young', null, SECOND, 0.8, 0.5)
     const young = (await snapshotOf('young')).market
+    // Its window opens when its making was stamped, which is as uncertain as
+    // a bet's time: the range allows for that as well as for the moves' times
+    // (two moves of 30 points) and for the check's lifetime, over 60 seconds.
+    const [youngLow] = young?.referenceProbs ?? []
+    expect(youngLow).toBeCloseTo(
+      (young?.timeWeightedProb ?? NaN) - (2 * 0.6 + (2 + 2) * 0.3) / 60,
+      3
+    )
     expect(young?.timeWeightedProb).toBeCloseTo(
       (0.5 * 1 + 0.8 * 58 + 0.5 * 1) / 60,
       2
@@ -564,7 +572,7 @@ describe('the price check the drizzle reads', () => {
     const few = (await snapshotOf('few')).market
     expectRangeAroundAverage(few)
     const [low, high] = few?.referenceProbs ?? []
-    expect(high - low).toBeLessThan(0.0002)
+    expect(high - low).toBeLessThan(0.0003)
     expect(waitsAt(few, 0.52)).toBeUndefined()
   })
 
@@ -576,6 +584,17 @@ describe('the price check the drizzle reads', () => {
       { id: 'nd', prob: 0.2, msAgo: 5 * MINUTE },
     ])
     expect((await snapshotOf('grew')).answerAddedInWindow).toBe(true)
+
+    // Added a second before the window opened, by its stamp: it may have
+    // taken hold inside it.
+    await insertMulti('grew-just-before', true, [
+      { id: 'ja', prob: 0.5 },
+      { id: 'jb', prob: 0.3 },
+      { id: 'jd', prob: 0.2, msAgo: 15 * MINUTE + SECOND },
+    ])
+    expect((await snapshotOf('grew-just-before')).answerAddedInWindow).toBe(
+      true
+    )
 
     // Added before the window: its move is history.
     await insertMulti('grew-earlier', true, [
