@@ -8,6 +8,7 @@ import { Answer, getMaximumAnswers } from 'common/answer'
 import { getCpmmInitialLiquidity } from 'common/antes'
 import { Bet, getNewBetId, LimitBet, maker } from 'common/bet'
 import {
+  AddAnswerRefusal,
   addAnswerToCpmmMulti2Pools,
   addCpmmMultiLiquidityAnswersSumToOne,
   getCpmmLiquidity,
@@ -634,12 +635,69 @@ async function createAnswerAndSumAnswersToOne(
   )
 }
 
+// A probability as a percentage, with the decimals that tell it from 0% or
+// 100%: one, or two significant ones of its distance from the nearer edge. A
+// level something has to get above is rounded up and one it has to get below
+// down, so that reaching the level shown is enough.
+const percent = (prob: number, round?: 'up' | 'down') => {
+  const value = prob * 100
+  const edge = Math.min(value, 100 - value)
+  const decimals =
+    edge >= 1 || !(edge > 0)
+      ? 1
+      : Math.min(10, Math.ceil(-Math.log10(edge)) + 1)
+  const scale = 10 ** decimals
+  // Less a hair, so that 98.9 held as 98.89999999999999 stays 98.9.
+  const steps =
+    round === 'up'
+      ? Math.ceil(value * scale - 1e-9)
+      : round === 'down'
+      ? Math.floor(value * scale + 1e-9)
+      : Math.round(value * scale)
+  return (steps / scale).toFixed(decimals).replace(/\.?0+$/, '') + '%'
+}
+
+// What stopped addAnswerToCpmmMulti2Pools, for the person adding the answer.
+// It refuses only where the prices have no room for a new answer to open at
+// any price: Other is too low to give one, and the listed answers can't.
+export const addAnswerRefusalMessage = (
+  refusal: AddAnswerRefusal,
+  answers: Answer[]
+) => {
+  if (refusal.cause === 'pools')
+    return "Can't add an answer: one of this market's answers has an empty pool."
+  const otherIs = percent(refusal.otherProb)
+  if (refusal.cause === 'other-pool')
+    return `Can't add an answer: Other's pool holds too few NO shares to be split at its price of ${otherIs}.`
+  const { otherProbNeeded, answerId, answerProb, answerProbNeeded } = refusal
+  const otherNeeds = percent(otherProbNeeded, 'up')
+  // Where one answer holds nearly all of the price, it's what a trader sees
+  // in the way: name it, with the price it has to come down to.
+  const favourite =
+    answerProb !== undefined && answerProb >= 0.9
+      ? answers.find((a) => a.id === answerId)
+      : undefined
+  if (favourite && answerProbNeeded !== undefined && answerProbNeeded > 0) {
+    const text =
+      favourite.text.length > 60
+        ? favourite.text.slice(0, 57) + '...'
+        : favourite.text
+    return `Can't add an answer while "${text}" is above ${percent(
+      answerProbNeeded,
+      'down'
+    )}. There's no room for a new answer to open: Other is at ${otherIs} and needs ${otherNeeds}.`
+  }
+  return `Can't add an answer while Other is below ${otherNeeds}. It's at ${otherIs}, and the listed answers can't give up enough of their prices to make room for a new one.`
+}
+
 // cpmm-multi-2: split "Other" into the new answer and a new Other with
 // addAnswerToCpmmMulti2Pools, which keeps every share in the pools (so each
 // liquidity provider's share of them is unchanged) and puts the fee for the
 // answer into the new answer's pool. The new answer opens at half of what
 // Other has, or 2% if that's more (newAnswerOpeningProb), out of Other while
-// Other can spare it, and otherwise partly out of the listed answers.
+// Other can spare it, and otherwise partly out of the listed answers; lower
+// where the pools can't back that, and not at all (a 403 that says why,
+// nothing charged) where they have no room for it at any price.
 // Users' own positions in Other are refined the same way by
 // convertOtherAnswerShares.
 async function createAnswerAndSumAnswersToOneV2(
@@ -658,7 +716,7 @@ async function createAnswerAndSumAnswersToOneV2(
     )
   }
 
-  const pools = addAnswerToCpmmMulti2Pools(
+  const split = addAnswerToCpmmMulti2Pools(
     Object.fromEntries(
       answers.map((a) => [
         a.id,
@@ -669,11 +727,9 @@ async function createAnswerAndSumAnswersToOneV2(
     newAnswer.id,
     answerCost
   )
-  if (!pools)
-    throw new APIError(
-      403,
-      "This market's prices leave no room to add another answer."
-    )
+  if (split.refusal)
+    throw new APIError(403, addAnswerRefusalMessage(split.refusal, answers))
+  const { pools } = split
   const poolFields = (answerId: string) => {
     const { pool, p } = pools[answerId]
     return {

@@ -165,9 +165,14 @@ const poolAt = (q: number, p: number, yes: number) => {
 
 // The pools after adding an answer, `new` unless named.
 const split = (before: Pools, fee: number, newId = 'new') => {
-  const after = addAnswerToCpmmMulti2Pools(before, 'other', newId, fee)
-  if (!after) throw new Error('No room for the new answer')
-  return after
+  const { pools, refusal } = addAnswerToCpmmMulti2Pools(
+    before,
+    'other',
+    newId,
+    fee
+  )
+  if (!pools) throw new Error('Refused: ' + JSON.stringify(refusal))
+  return pools
 }
 
 // The answers after a split, in the order the backend reads them: the listed
@@ -435,7 +440,7 @@ describe('addAnswerToCpmmMulti2Pools', () => {
     const start = toPools(openAddable([35, 35, 20]))
     let fees = 0
     for (let k = 0; k < 10; k++) {
-      const next = addAnswerToCpmmMulti2Pools(pools, 'other', `n${k}`, 10)!
+      const next = split(pools, 10, `n${k}`)
       fees += 10
       for (const id of ['a0', 'a1', 'a2'])
         expect(poolPayout(next, id)).toBeCloseTo(
@@ -461,7 +466,7 @@ describe('addAnswerToCpmmMulti2Pools', () => {
     for (let k = 0; k < 60; k++) {
       const fee = getAnswerCostFromLiquidity(1000 + 25 * k, answers.length)
       const before = toPools(answers)
-      const after = addAnswerToCpmmMulti2Pools(before, 'other', `n${k}`, fee)!
+      const after = split(before, fee, `n${k}`)
       expectSane(after)
       expect(prob(after[`n${k}`])).toBeCloseTo(
         newAnswerOpeningProb(prob(before.other)),
@@ -533,16 +538,21 @@ describe('addAnswerToCpmmMulti2Pools', () => {
     }
   })
 
-  it("refuses an answer it can't make room for", () => {
+  it("refuses an answer it can't make room for, and says what's in the way", () => {
     // A favourite at 1 - 1e-8, priced by a sea of NO no fee could move: no
     // trade can take an answer past 99%.
     const before: Pools = {
       a0: poolAt(1 - 1e-8, 0.44, 1.2),
       other: poolAt(1e-8, 0.5, 40),
     }
-    expect(addAnswerToCpmmMulti2Pools(before, 'other', 'new', 300)).toBe(
-      undefined
+    const { pools, refusal } = addAnswerToCpmmMulti2Pools(
+      before,
+      'other',
+      'new',
+      300
     )
+    expect(pools).toBe(undefined)
+    expect(refusal).toMatchObject({ cause: 'no-room', answerId: 'a0' })
   })
 
   it('tolerates rounding when a listed answer already sits at its lower p bound', () => {
@@ -617,13 +627,18 @@ describe('addAnswerToCpmmMulti2Pools', () => {
         ])
       )
       feeTiers.forEach((fee, tier) => {
-        const after = addAnswerToCpmmMulti2Pools(before, 'other', 'new', fee)
+        const after = addAnswerToCpmmMulti2Pools(
+          before,
+          'other',
+          'new',
+          fee
+        ).pools
         const offBoundary = addAnswerToCpmmMulti2Pools(
           perturbed,
           'other',
           'new',
           fee
-        )
+        ).pools
         if (offBoundary) {
           comparisons[tier]++
           expect(after).toBeDefined()
@@ -652,7 +667,9 @@ describe('addAnswerToCpmmMulti2Pools', () => {
     let checked = 0
     let openedOnExtraNo = 0
     let openedShort = 0
-    for (let trial = 0; trial < 3000; trial++) {
+    let openedBelowOnePercentOnAFee = 0
+    let refused = 0
+    for (let trial = 0; trial < 4000; trial++) {
       const n = 1 + Math.floor(rand() * 6)
       // Probabilities from a spread of shapes, down to 1e-9.
       const weights = Array.from({ length: n + 1 }, () =>
@@ -661,13 +678,17 @@ describe('addAnswerToCpmmMulti2Pools', () => {
       const total = sumBy(weights)
       // Only states trades can reach: none past 99%, none a hair trigger.
       if (weights.some((w) => w / total > 0.99)) continue
+      // One Other in four holds a position far bigger than any fee: YES from
+      // 10,000 up to 100 million, against which the fee's worth of NO prices
+      // the new answer well below its opening price, and below 1%.
+      const heavyOther = rand() < 0.25
       const before: Pools = {}
       weights.forEach((w, i) => {
         const p = 0.01 + 0.98 * rand()
         before[i === n ? 'other' : `a${i}`] = poolAt(
           w / total,
           p,
-          logUniform(0.1, 10_000)
+          i === n && heavyOther ? logUniform(1e4, 1e8) : logUniform(0.1, 10_000)
         )
       })
       if (Object.values(before).some((a) => !(hairTrigger(a) < 1e-4))) continue
@@ -677,38 +698,60 @@ describe('addAnswerToCpmmMulti2Pools', () => {
       )
       const fee =
         rand() < 0.2 ? 0 : getAnswerCostFromLiquidity(liquidity, n + 1)
-      const after = split(before, fee)
+      const { pools: after, refusal } = addAnswerToCpmmMulti2Pools(
+        before,
+        'other',
+        'new',
+        fee
+      )
+      if (!after) {
+        // Only an Other below 2% beside listed answers that can't give.
+        expect(refusal.cause).toBe('no-room')
+        expect(prob(before.other)).toBeLessThan(0.02)
+        refused++
+        continue
+      }
       expectSplitKeepsPayouts(before, after, fee)
       expectSane(after)
-      // No listed price rises, and the new answer opens at half of Other, or
-      // 2%, unless the new Other's p is held at 0.99. There the new Other
-      // couldn't hold its price and the new answer took what it left, above
-      // that, or Other's pool held too little mana beside its YES to price
-      // both parts at a p in band, which leaves the new answer short, even of
-      // 1%. Where only the new answer's p is at 0.99, its NO side took what its
-      // opening price needs out of the new Other's share.
+      // No listed price rises.
       for (const id of Object.keys(before))
         if (id !== 'other')
           expect(prob(after[id])).toBeLessThanOrEqual(
             prob(before[id]) * (1 + 1e-12)
           )
       const atTop = (p: number) => p >= MAX_CPMM_PROB * (1 - 1e-9)
+      const listedIds = Object.keys(before).filter((id) => id !== 'other')
       // What Other has is what the listed prices leave, which is Other's own
       // price unless a listed answer at its p bound gave some of its.
-      const listedAfter = sumBy(
-        Object.keys(before).filter((id) => id !== 'other'),
-        (id) => prob(after[id])
+      const openAt = newAnswerOpeningProb(
+        1 - sumBy(listedIds, (id) => prob(after[id]))
       )
-      if (!atTop(after.other.p)) {
-        expect(prob(after.new)).toBeCloseTo(
-          newAnswerOpeningProb(1 - listedAfter),
-          9
+      // The new answer opens at half of Other, or 2%, where the pools can back
+      // that, and never higher. Where it opens lower, something held it there,
+      // and nothing promises it 1%:
+      // - its own pool, priced as high as a p in band puts it, at 0.99, on all
+      //   the NO the new Other could spare: the new Other's p is at 0.99 too,
+      //   on just the NO that holds its own price, or it's down to the sliver
+      //   it always keeps, a ten-thousandth of what the two had to share;
+      // - or the listed answers, each of which gave all it could, down to its
+      //   p floor.
+      expect(prob(after.new)).toBeLessThanOrEqual(openAt * (1 + 1e-9))
+      if (prob(after.new) < openAt * (1 - 1e-9)) {
+        openedShort++
+        const { YES, NO } = before.other.pool
+        const mana = fee + Math.min(YES, NO)
+        const feeWorth = fee > 0 ? Math.min(fee, mana / 2) : mana / 2
+        const toShare = after.other.pool.NO + after.new.pool.NO - feeWorth
+        const sliver = after.other.pool.NO <= toShare * 1e-4 * (1 + 1e-9)
+        const heldByItsPool =
+          atTop(after.new.p) && (atTop(after.other.p) || sliver)
+        const heldByTheListed = listedIds.every(
+          (id) => after[id].p <= MIN_CPMM_PROB * (1 + 1e-9)
         )
-        if (atTop(after.new.p)) openedOnExtraNo++
-      }
-      if (!(atTop(after.new.p) && atTop(after.other.p)))
-        expect(prob(after.new)).toBeGreaterThanOrEqual(MIN_CPMM_PROB - 1e-12)
-      else if (prob(after.new) < MIN_CPMM_PROB) openedShort++
+        expect(heldByItsPool || heldByTheListed).toBe(true)
+        if (prob(after.new) < MIN_CPMM_PROB && fee > 0)
+          openedBelowOnePercentOnAFee++
+      } else if (atTop(after.new.p)) openedOnExtraNo++
       // With room in Other and nothing to fold into the listed answers, only
       // Other's pool is split.
       if (
@@ -721,10 +764,77 @@ describe('addAnswerToCpmmMulti2Pools', () => {
           if (id !== 'other') expect(after[id]).toEqual(before[id])
       checked++
     }
-    expect(checked).toBeGreaterThan(1500)
+    expect(checked).toBeGreaterThan(2000)
     expect(openedOnExtraNo).toBeGreaterThan(0)
-    // Only an Other near 0% split for no fee comes up short.
-    expect(openedShort).toBeLessThan(checked / 20)
+    // An Other near 0% that holds a heavy position comes up short, fee or no
+    // fee, and often of 1% too.
+    expect(openedShort).toBeGreaterThan(20)
+    expect(openedShort).toBeLessThan(checked / 5)
+    expect(openedBelowOnePercentOnAFee).toBeGreaterThan(10)
+    expect(refused).toBeLessThan(checked / 100)
+  })
+
+  it("opens below 1% where the fee and Other's NO can't price the new answer any higher", () => {
+    // Other at 0.000001% holds Ṁ10,000,000 of YES against Ṁ9.9 of NO. At a p
+    // of 0.99 a pool is priced by a sliver of its NO: 2% takes Ṁ206 of NO for
+    // every Ṁ1,000,000 of YES, Ṁ2,062 here, and the Ṁ25 fee and Other's NO are
+    // Ṁ34.9 together. The new Other keeps the Ṁ0.002 that holds its own price
+    // and the new answer opens on the rest: 0.0345%, the highest price these
+    // pools can back. Nothing is lost: every outcome pays what it did plus
+    // the fee, and the answer trades up from there like any other.
+    const other = { pool: { YES: 10_000_000, NO: 9.900000099 }, p: 0.01 }
+    expect(prob(other)).toBeCloseTo(1e-8, 15)
+    const fixture: Pools = {
+      a0: poolAt(0.6, 0.5, 3000),
+      a1: poolAt(0.4 - prob(other), 0.5, 2000),
+      other,
+    }
+    const answers = openAddable([60, 39]).map((a) => ({
+      ...a,
+      poolYes: fixture[a.id].pool.YES,
+      poolNo: fixture[a.id].pool.NO,
+      p: fixture[a.id].p,
+      prob: prob(fixture[a.id]),
+    }))
+    const before = toPools(answers)
+    const fee = 25
+    const after = split(before, fee)
+    expect(prob(after.new)).toBeCloseTo(0.0003453725384, 12)
+    expect(prob(after.new)).toBeLessThan(MIN_CPMM_PROB)
+    // Its pool holds the fee and all of Other's NO but that sliver, at the
+    // highest p in band.
+    expect(after.new.p).toBe(MAX_CPMM_PROB)
+    expect(after.new.pool.NO + after.other.pool.NO).toBeCloseTo(
+      fee + other.pool.NO,
+      9
+    )
+    expect(after.other.pool.NO).toBeLessThan(0.002)
+    // Conserved in every outcome, summing to one, every p in [0.01, 0.99].
+    expectSplitKeepsPayouts(before, after, fee)
+    expect(sumBy(Object.values(after), prob)).toBeCloseTo(1, 12)
+    for (const { p } of Object.values(after)) {
+      expect(p).toBeGreaterThanOrEqual(MIN_CPMM_PROB)
+      expect(p).toBeLessThanOrEqual(MAX_CPMM_PROB)
+    }
+    expectSane(after)
+    // Other keeps its price, and the listed answers give the 0.0345% between
+    // them, each the same share of its price.
+    expect(prob(after.other)).toBeCloseTo(prob(other), 15)
+    for (const id of ['a0', 'a1'])
+      expect(prob(after[id]) / prob(before[id])).toBeCloseTo(
+        (1 - prob(after.new) - prob(other)) / (1 - prob(other)),
+        12
+      )
+
+    // It still trades: a buy moves it up, and no pool drains.
+    const added = withSplit(answers, after)
+    const i = added.findIndex((a) => a.id === 'new')
+    for (const amount of [1, 100, 10_000]) {
+      const traded = trade(added, i, 'YES', amount)
+      for (const a of traded)
+        expect(isDrainedPool({ YES: a.poolYes, NO: a.poolNo })).toBe(false)
+      expect(traded[i].prob).toBeGreaterThan(added[i].prob)
+    }
   })
 
   it('opens at 2% on NO from the new Other where the fee alone would not price it', () => {
@@ -758,7 +868,8 @@ describe('addAnswerToCpmmMulti2Pools', () => {
     // Ṁ206 of NO at p 0.99, and the fee and Other's NO are Ṁ200 together.
     // The new Other keeps the Ṁ1 that holds its price and the new answer
     // opens on the rest, just under 2%. For no fee it has Ṁ100, and opens
-    // below 1%: the exception the design notes.
+    // below 1%. The opening is as high as the pools can back, whatever that
+    // comes to: the next test's opens at 0.03% on a Ṁ25 fee.
     const listed: Pools = {
       a0: poolAt(0.6, 0.5, 3000),
       a1: poolAt(0.3999, 0.5, 2000),
@@ -783,10 +894,10 @@ describe('addAnswerToCpmmMulti2Pools', () => {
     }
   })
 
-  it('takes the NO the opening needs above the 2% floor too', () => {
+  it('takes the NO the opening needs above 2% too', () => {
     // The extra-NO path fires wherever Other's YES beyond its NO is above
     // 99(1 - q)/q - 1 times the new answer's NO share for an opening at q:
-    // 4,850 times at the 2% floor, but 98 times at a 50% opening. Other at
+    // 4,850 times at 2%, but 98 times at a 50% opening. Other at
     // 50% on p 0.99 holds 98 times the YES of its NO; split beside a 50%
     // answer for Ṁ25, the new answer opens at 25%, half of Other, on NO moved
     // from the new Other's share, where the fee alone priced it at 2.5%.

@@ -80,7 +80,10 @@ import { CPMMMultiContract } from 'common/contract'
 import { ContractMetric } from 'common/contract-metric'
 import { User } from 'common/user'
 import { AuthedUser } from 'api/helpers/endpoint'
-import { createAnswerCPMM } from 'api/create-answer-cpmm'
+import {
+  addAnswerRefusalMessage,
+  createAnswerCPMM,
+} from 'api/create-answer-cpmm'
 import {
   getUnfilledBets,
   getUnfilledBetsAndUserBalances,
@@ -660,5 +663,114 @@ describe('createAnswerCPMM', () => {
       clock.mockRestore()
     }
     expectNothingWritten()
+  })
+
+  // An answer at `prob` whose p earlier adds have taken to its floor, on a
+  // pool of `poolYes` YES.
+  const atItsFloor = (id: string, index: number, prob: number): Answer => {
+    const poolYes = 1_000_000
+    const poolNo = (poolYes * (prob / (1 - prob))) / (0.01 / 0.99)
+    return { ...answer(id, index, poolYes, poolNo), p: 0.01, prob }
+  }
+  // Other at 0.5% on a far smaller pool.
+  const lowOther = (index: number): Answer => ({
+    ...answer('other', index, 1000, 1000 * (0.005 / 0.995), true),
+    prob: 0.005,
+  })
+
+  // The split refuses inside the transaction, after the fee is debited, so
+  // the 403 rolls the debit back: nothing is charged.
+  const expectRefusedWith = async (message: string) => {
+    await expect(createAnswer()).rejects.toMatchObject({ code: 403, message })
+    expect(txOptions).toHaveLength(1)
+    expect(incrementBalance).toHaveBeenCalledTimes(1)
+    expect(insertAnswer).not.toHaveBeenCalled()
+    expect(updateAnswer).not.toHaveBeenCalled()
+    expect(updateAnswers).not.toHaveBeenCalled()
+    expect(updateContract).not.toHaveBeenCalled()
+    expect(cancelLimitOrders).not.toHaveBeenCalled()
+    expect(broadcastCount()).toBe(0)
+  }
+
+  it('says which answer leaves no room for a new one, and what it has to come down to', async () => {
+    answers = [atItsFloor('Brazil', 0, 0.995), lowOther(1)]
+    await expectRefusedWith(
+      `Can't add an answer while "Brazil" is above 98.9%. There's no room for a new answer to open: Other is at 0.5% and needs 1.1%.`
+    )
+  })
+
+  it('says how high Other has to be where no one answer holds the price', async () => {
+    answers = [
+      atItsFloor('Brazil', 0, 0.5),
+      atItsFloor('France', 1, 0.495),
+      lowOther(2),
+    ]
+    await expectRefusedWith(
+      `Can't add an answer while Other is below 1.1%. It's at 0.5%, and the listed answers can't give up enough of their prices to make room for a new one.`
+    )
+  })
+})
+
+describe('addAnswerRefusalMessage', () => {
+  const brazil = { id: 'a', text: 'Brazil' } as Answer
+
+  it('keeps the levels true once rounded, with the decimals an edge needs', () => {
+    // "Above" rounds down and "below" up. Near 100% and near 0% a level keeps
+    // the decimals that tell it from the edge.
+    expect(
+      addAnswerRefusalMessage(
+        {
+          cause: 'no-room',
+          otherProb: 1e-8,
+          otherProbNeeded: 4.548e-7,
+          answerId: 'a',
+          answerProb: 1 - 1e-8,
+          answerProbNeeded: 1 - 4.548e-7,
+        },
+        [brazil]
+      )
+    ).toBe(
+      `Can't add an answer while "Brazil" is above 99.999954%. There's no room for a new answer to open: Other is at 0.000001% and needs 0.000046%.`
+    )
+    expect(
+      addAnswerRefusalMessage(
+        {
+          cause: 'no-room',
+          otherProb: 0.0123,
+          otherProbNeeded: 0.01361,
+          answerId: 'a',
+          answerProb: 0.6,
+          answerProbNeeded: 0.59869,
+        },
+        [brazil]
+      )
+    ).toBe(
+      "Can't add an answer while Other is below 1.4%. It's at 1.2%, and the listed answers can't give up enough of their prices to make room for a new one."
+    )
+  })
+
+  it('shortens a long answer, and names the two causes no market reaches', () => {
+    const long = { id: 'a', text: 'x'.repeat(80) } as Answer
+    expect(
+      addAnswerRefusalMessage(
+        {
+          cause: 'no-room',
+          otherProb: 0.005,
+          otherProbNeeded: 0.011,
+          answerId: 'a',
+          answerProb: 0.995,
+          answerProbNeeded: 0.989,
+        },
+        [long]
+      )
+    ).toContain(`while "${'x'.repeat(57)}..." is above 98.9%`)
+    expect(
+      addAnswerRefusalMessage({ cause: 'other-pool', otherProb: 0.3 }, [])
+    ).toBe(
+      "Can't add an answer: Other's pool holds too few NO shares to be split at its price of 30%."
+    )
+    expect(addAnswerRefusalMessage({ cause: 'pools' }, [])).toBe(
+      "Can't add an answer: one of this market's answers has an empty pool."
+    )
   })
 })
