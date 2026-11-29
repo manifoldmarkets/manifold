@@ -42,6 +42,7 @@ beforeAll(async () => {
       resolution text, deleted boolean, close_time timestamptz, mechanism text, data jsonb);`)
   await db.exec(ddl('sports_provider_request_stats.sql'))
   await db.exec(ddl('sports_competition_switches.sql'))
+  await db.exec(ddl('sports_creation_settings.sql'))
 })
 afterAll(async () => db.close())
 

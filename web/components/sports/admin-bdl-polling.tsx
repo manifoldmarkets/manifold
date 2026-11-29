@@ -17,6 +17,7 @@ import {
 import { useAPIGetter } from 'web/hooks/use-api-getter'
 
 type Props = {
+  showPhases?: boolean
   leagues: ScorePollingPanel['leagues']
   pending: Record<string, number | null>
   save: (target: string, seconds: number | null) => Promise<void>
@@ -27,7 +28,12 @@ const timestamp = (value: string | null | undefined) =>
     ? new Date(value).toLocaleString()
     : 'Unknown'
 
-export function AdminBdlPolling({ leagues, pending, save }: Props) {
+export function AdminBdlPolling({
+  leagues,
+  pending,
+  save,
+  showPhases = true,
+}: Props) {
   const [key, setKey] = useState('nba')
   const { data, error, refresh, loading } = useAPIGetter(
     'admin-sports-bdl-competitions',
@@ -144,43 +150,47 @@ export function AdminBdlPolling({ leagues, pending, save }: Props) {
               <dd>Unknown</dd>
             </div>
           </dl>
-          <h4 className="text-ink-800 font-medium">Competition phases</h4>
-          {summary.phases?.length ? (
-            <ul className="space-y-2">
-              {summary.phases.map((phase) => (
-                <li
-                  key={
-                    phase.provider +
-                    '/' +
-                    phase.competitionId +
-                    '/' +
-                    phase.phase
-                  }
-                  className="text-ink-700"
-                >
-                  <span className="font-medium">
-                    {phase.competition} · {phase.phase}
-                  </span>
-                  <span className="block text-xs">
-                    {phase.provider === 'odds' ? 'Odds API' : 'BDL'} ·{' '}
-                    {phase.on ? 'On' : 'Off'} (default{' '}
-                    {phase.defaultOn ? 'on' : 'off'}) · {phase.startDate} –{' '}
-                    {phase.endDate}
-                  </span>
-                  {phase.locked && (
-                    <span className="block text-xs">
-                      Locked · {phase.locked}
-                    </span>
-                  )}
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p className="text-ink-600">
-              {summary.phases
-                ? 'No configured phases.'
-                : 'Phase status unavailable.'}
-            </p>
+          {showPhases && (
+            <>
+              <h4 className="text-ink-800 font-medium">Competition phases</h4>
+              {summary.phases?.length ? (
+                <ul className="space-y-2">
+                  {summary.phases.map((phase) => (
+                    <li
+                      key={
+                        phase.provider +
+                        '/' +
+                        phase.competitionId +
+                        '/' +
+                        phase.phase
+                      }
+                      className="text-ink-700"
+                    >
+                      <span className="font-medium">
+                        {phase.competition} · {phase.phase}
+                      </span>
+                      <span className="block text-xs">
+                        {phase.provider === 'odds' ? 'Odds API' : 'BDL'} ·{' '}
+                        {phase.on ? 'On' : 'Off'} (default{' '}
+                        {phase.defaultOn ? 'on' : 'off'}) · {phase.startDate} –{' '}
+                        {phase.endDate}
+                      </span>
+                      {phase.locked && (
+                        <span className="block text-xs">
+                          Locked · {phase.locked}
+                        </span>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="text-ink-600">
+                  {summary.phases
+                    ? 'No configured phases.'
+                    : 'Phase status unavailable.'}
+                </p>
+              )}
+            </>
           )}
           <h4 className="text-ink-800 font-medium">HTTP requests</h4>
           {summary.requests?.length ? (

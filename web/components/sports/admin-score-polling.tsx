@@ -25,7 +25,11 @@ type Pending = Record<string, number | null>
 
 // How often the resolver asks The Odds API for scores, and what it spends.
 // Changes apply on the scheduler's next 10-second tick.
-export function AdminScorePolling() {
+export function AdminScorePolling({
+  provider,
+}: {
+  provider?: 'bdl' | 'other'
+}) {
   const { data, error, refresh } = useAPIGetter(
     'admin-sports-score-polling',
     {}
@@ -48,9 +52,32 @@ export function AdminScorePolling() {
     }
   }
 
-  const bdlPanel = isSportsBdlEnabled() && (
-    <AdminBdlPolling leagues={data?.leagues} pending={pending} save={save} />
+  const bdlPanel = provider !== 'other' && isSportsBdlEnabled() && (
+    <AdminBdlPolling
+      showPhases={provider !== 'bdl'}
+      leagues={data?.leagues}
+      pending={pending}
+      save={save}
+    />
   )
+  if (provider === 'bdl')
+    return (
+      <Col className="gap-3">
+        {bdlPanel}
+        {data && (
+          <GamesNow
+            data={{
+              ...data,
+              games: data.games.filter(
+                (g) => g.leagueKey && g.leagueKey !== 'f1'
+              ),
+            }}
+            pending={pending}
+            save={save}
+          />
+        )}
+      </Col>
+    )
   if (!data && !isSportsBdlEnabled()) return <LoadingIndicator />
   if (!data)
     return (
@@ -115,7 +142,20 @@ export function AdminScorePolling() {
           with live scores off. Every 30 minutes once a game is 3 hours overdue.
         </span>
       </Row>
-      <GamesNow data={data} pending={pending} save={save} />
+      <GamesNow
+        data={
+          provider === 'other'
+            ? {
+                ...data,
+                games: data.games.filter(
+                  (g) => !g.leagueKey || g.leagueKey === 'f1'
+                ),
+              }
+            : data
+        }
+        pending={pending}
+        save={save}
+      />
     </Col>
   )
 }

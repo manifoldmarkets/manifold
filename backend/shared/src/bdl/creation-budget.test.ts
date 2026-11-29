@@ -415,14 +415,14 @@ it('serializes distinct creators before rereading the payer and current settings
   expect(getMajorSettings).toHaveBeenCalledWith(tx, 'nba')
 })
 
-it('fails closed on missing limits, removed settings, changed ante or changed wave members', async () => {
+it('accepts an uncapped scope and fails closed on missing or changed settings', async () => {
   for (const key of Object.keys(limits) as (keyof BdlCreationLimits)[]) {
     await expect(
       inspectBdlCreationBudget(tx, {
         ...input,
         limits: { ...limits, [key]: null },
       })
-    ).resolves.toMatchObject({ reason: 'budget-unconfigured' })
+    ).resolves.toMatchObject({ reason: null })
   }
   jest.mocked(getMajorSettings).mockResolvedValueOnce(null)
   await expect(requireBdlCreationBudget(tx, input)).rejects.toMatchObject({

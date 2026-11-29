@@ -61,7 +61,8 @@ beforeAll(async () => {
 `)
   const migration = ddl('migrations/2026112102_sports_creation_settings.sql')
   await db.exec(migration)
-  await db.exec(migration)
+  await db.exec(ddl('migrations/2026112901_optional_sports_ante_caps.sql'))
+  await db.exec(ddl('migrations/2026112903_sports_league_automation.sql'))
   await db.exec(`create table groups(id text primary key, slug text, privacy_status text);
     insert into groups values ('1','sports','curated'),('2','baseball','public'),('3','secret','private')`)
 })
@@ -94,8 +95,12 @@ it('keeps missing settings disabled and reads only the selected league, wave and
     },
   })
   expect([...(initial?.waveLeagueKeys ?? [])].sort()).toEqual([
+    'atp',
     'mlb',
+    'ncaaf',
+    'ncaaw',
     'nfl',
+    'pga',
     'wnba',
   ])
   expect(await getMajorSettings(pg, 'nhl')).toBeNull()
@@ -111,6 +116,20 @@ it('keeps missing settings disabled and reads only the selected league, wave and
   expect((await getMajorSettings(pg, 'nfl'))?.limits.perLeagueDailyAnte).toBe(
     800
   )
+})
+it('distinguishes uncapped settings from missing settings and a zero cap', async () => {
+  for (const row of [league, shared('wave:3', 10), shared('global', 20)]) {
+    await seed({ ...row, cap: null })
+  }
+  expect((await getMajorSettings(pg, 'mlb'))?.limits).toEqual({
+    perLeagueDailyAnte: null,
+    perWaveAnte: null,
+    globalOpenAnte: null,
+  })
+  await db.exec(
+    "update sports_creation_settings set ante_cap=0 where scope='wave:3'"
+  )
+  expect((await getMajorSettings(pg, 'mlb'))?.limits.perWaveAnte).toBe(0)
 })
 it('stores other league settings without enabling a major or spending its budget', async () => {
   const epl = { ...league, scope: 'epl' }
@@ -132,7 +151,7 @@ it('stores other league settings without enabling a major or spending its budget
   expect((await creationSettings(pg)).map((row) => row.scope)).not.toContain(
     future.scope
   )
-  for (const unknown of [future.scope, 'other:scope', 'wave:4', 'toString'])
+  for (const unknown of [future.scope, 'other:scope', 'wave:5', 'toString'])
     await expect(creationSettings(pg, [unknown])).rejects.toThrow(
       'Unknown sports creation scope'
     )
@@ -253,7 +272,7 @@ it('defers incomplete backfilled settings and attaches all independent caps only
   }
 })
 
-it('requires an audit user, timestamp, and cap and rejects an unknown shared-budget scope', async () => {
+it('requires an audit user and timestamp and defaults an omitted cap to no cap', async () => {
   await expect(
     db.query(
       "insert into sports_creation_settings (scope,ante_cap) values('global',1)"
@@ -264,13 +283,13 @@ it('requires an audit user, timestamp, and cap and rejects an unknown shared-bud
       "insert into sports_creation_settings (scope,ante_cap,updated_by,updated_at) values('global',1,'admin',null)"
     )
   ).rejects.toThrow()
-  await expect(
-    db.query(
-      "insert into sports_creation_settings (scope,updated_by) values('global','admin')"
-    )
-  ).rejects.toThrow()
-  await expect(seed(shared('wave:4', 55))).rejects.toThrow()
-  expect(await creationSettings(pg)).toEqual([])
+  await db.query(
+    "insert into sports_creation_settings (scope,updated_by) values('global','admin')"
+  )
+  await expect(seed(shared('wave:5', 55))).rejects.toThrow()
+  expect(await creationSettings(pg)).toEqual([
+    { ...shared('global', 0), cap: null },
+  ])
 })
 
 it('serializes admin saves with both creators and records the current operator on every upsert', async () => {

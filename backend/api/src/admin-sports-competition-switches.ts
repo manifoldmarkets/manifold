@@ -10,7 +10,7 @@ import { SPORTS_CREATION_BUDGET_LOCK_SQL } from 'shared/bdl/major-settings'
 import { log } from 'shared/utils'
 import {
   getCompetitionSwitchRows,
-  getCompetitionSwitches,
+  getCreationSwitches,
   setCompetitionSwitch,
 } from 'shared/supabase/sports-competition-switches'
 import {
@@ -45,7 +45,9 @@ export const adminSportsCompetitionSwitches: APIHandler<
 
   const now = Date.now()
   // Phases a scheduled job creates from: an Odds API key or another feed.
-  const scheduled = getSportsCalendar().filter((e) => e.oddsKey || e.provider)
+  const scheduled = getSportsCalendar().filter(
+    (e) => e.provider !== 'bdl' && (e.oddsKey || e.provider)
+  )
   return {
     switches: scheduled.map((e) => {
       const row = byKey[calendarPhaseKey(e)]
@@ -76,6 +78,16 @@ export const adminSportsSetCompetitionSwitch: APIHandler<
 > = async (props, auth) => {
   throwErrorIfNotAdmin(auth.uid)
   const { competitionId, phase, on } = props
+  if (
+    getSportsCalendar().some(
+      (e) =>
+        e.competitionId === competitionId &&
+        e.phase === phase &&
+        e.provider === 'bdl'
+    )
+  ) {
+    throw new APIError(410, 'Set automation for the league in Sports Admin.')
+  }
   const change = { competitionId, phase, on, userId: auth.uid }
   if (!isSportsBdlEnabled()) {
     const error = competitionSwitchError(competitionId, phase, on)
@@ -85,7 +97,7 @@ export const adminSportsSetCompetitionSwitch: APIHandler<
     await createSupabaseDirectClient().tx(async (tx) => {
       // Two operators enabling different providers must see each other's changes.
       await tx.one(SPORTS_CREATION_BUDGET_LOCK_SQL)
-      const switches = await getCompetitionSwitches(tx)
+      const switches = await getCreationSwitches(tx)
       const error = competitionSwitchError(competitionId, phase, on, switches)
       if (error) throw new APIError(400, error)
       await setCompetitionSwitch(tx, change)
