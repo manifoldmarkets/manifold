@@ -364,7 +364,6 @@ function SportsAdmin({
   const [allSports, setAllSports] = useState(!!chooseProvider)
   const [savingSwitch, setSavingSwitch] = useState(false)
   const [pollingWrites, setPollingWrites] = useState(0)
-  const [pollingWrites, setPollingWrites] = useState(0)
   const [selectedSportId, setSelectedSportId] = useState<string>('soccer')
   const [selectedCompetition, setSelectedCompetition] =
     useState<CompetitionOption>(SPORT_CATEGORIES[0].competitions[0])
