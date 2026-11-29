@@ -121,6 +121,20 @@ case $PERP_TRADING_MODE in
         exit 1 ;;
 esac
 
+# Read the active template before publishing an image. A failed lookup must
+# not turn an enabled sports worker off during a routine deployment.
+source "$(dirname "${BASH_SOURCE[0]}")/../deploy/sports-switch.sh"
+if [[ $ENV == prod ]]; then
+    if [[ ! -v NEXT_PUBLIC_SPORTS_BDL_ENABLED ]]; then
+        template=$(gcloud compute instance-groups managed describe "$SERVICE_GROUP" \
+            --project "$GCLOUD_PROJECT" --zone "$ZONE" --format='value(instanceTemplate)')
+        [[ -n $template ]] || { echo "Cannot identify the active API template." >&2; exit 1; }
+        NEXT_PUBLIC_SPORTS_BDL_ENABLED=$(read_sports_switch "$SERVICE_NAME" instance-templates describe \
+            "$template" --project "$GCLOUD_PROJECT" --format='json(name,properties.metadata)')
+    fi
+    validate_prod_sports_switch
+fi
+
 echo "Deploy start time: $(date "+%Y-%m-%d %I:%M:%S %p")"
 
 GIT_REVISION=$(git rev-parse --short HEAD)
@@ -197,7 +211,7 @@ printf '%s\n' \
     "REDIS_URL=${REDIS_URL}" \
     "DISABLE_REDIS_CACHE=${DISABLE_REDIS_CACHE}" \
     "PERP_TRADING_MODE=${PERP_TRADING_MODE}" > "${ENV_FILE}"
-if [[ "$ENV" == dev && -v NEXT_PUBLIC_SPORTS_BDL_ENABLED ]]; then
+if [[ -v NEXT_PUBLIC_SPORTS_BDL_ENABLED ]]; then
     # The container environment file stores exactly one variable per line.
     if [[ "$NEXT_PUBLIC_SPORTS_BDL_ENABLED" == *$'\n'* || "$NEXT_PUBLIC_SPORTS_BDL_ENABLED" == *$'\r'* ]]; then
         echo "NEXT_PUBLIC_SPORTS_BDL_ENABLED must be a single line." >&2

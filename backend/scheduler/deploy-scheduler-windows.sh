@@ -73,7 +73,28 @@ GIT_REVISION=$(git rev-parse --short HEAD)
 TIMESTAMP=$(date +"%s")
 IMAGE_TAG="${TIMESTAMP}-${GIT_REVISION}"
 
-if gcloud compute instances describe ${SERVICE_NAME} \
+source ../deploy/sports-switch.sh
+if [[ $ENV == prod ]]; then
+    # Listing distinguishes an absent VM from a failed describe. A new VM
+    # starts off. Existing main and perps VMs inherit their own settings.
+    instances=$(gcloud compute instances list --project "$GCLOUD_PROJECT" \
+        --filter="name=$SERVICE_NAME" --format='value(selfLink)')
+    INSTANCE_EXISTS=false
+    while IFS= read -r instance; do
+        if [[ $instance == */zones/"$ZONE"/instances/"$SERVICE_NAME" ]]; then
+            INSTANCE_EXISTS=true
+        fi
+    done <<< "$instances"
+    if [[ ! -v NEXT_PUBLIC_SPORTS_BDL_ENABLED ]]; then
+        if [[ $INSTANCE_EXISTS == true ]]; then
+            NEXT_PUBLIC_SPORTS_BDL_ENABLED=$(read_sports_switch "$SERVICE_NAME" instances describe \
+                "$SERVICE_NAME" --project "$GCLOUD_PROJECT" --zone "$ZONE" --format='json(name,metadata)')
+        else
+            NEXT_PUBLIC_SPORTS_BDL_ENABLED=false
+        fi
+    fi
+    validate_prod_sports_switch
+elif gcloud compute instances describe ${SERVICE_NAME} \
      --project ${GCLOUD_PROJECT} --zone ${ZONE} \
      --format="value(name)" >/dev/null 2>&1; then
     INSTANCE_EXISTS=true
@@ -149,7 +170,7 @@ printf '%s\n' \
     "NEXT_PUBLIC_FIREBASE_ENV=${NEXT_PUBLIC_FIREBASE_ENV}" \
     "GOOGLE_CLOUD_PROJECT=${GCLOUD_PROJECT}" \
     "SCHEDULER_JOBS=${TARGET}" > "${ENV_FILE}"
-if [[ "$ENV" == dev && -v NEXT_PUBLIC_SPORTS_BDL_ENABLED ]]; then
+if [[ -v NEXT_PUBLIC_SPORTS_BDL_ENABLED ]]; then
     # The container environment file stores exactly one variable per line.
     if [[ "$NEXT_PUBLIC_SPORTS_BDL_ENABLED" == *$'\n'* || "$NEXT_PUBLIC_SPORTS_BDL_ENABLED" == *$'\r'* ]]; then
         echo "NEXT_PUBLIC_SPORTS_BDL_ENABLED must be a single line." >&2
