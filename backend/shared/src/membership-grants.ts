@@ -13,6 +13,7 @@ import {
   renewDueMembership,
 } from './membership-renewal'
 import { SupporterTier } from 'common/supporter-config'
+import { DAY_MS } from 'common/util/time'
 import {
   SupabaseDirectClientTimeout,
   SupabaseTransaction,
@@ -33,6 +34,7 @@ import {
   ExpiryNoticeDelivery,
   TransitionExpiryNotice,
   publishExpiryNotice,
+  writeExpiryNotice,
   writeTransitionExpiryNotice,
 } from './membership-expiry-notice'
 
@@ -288,13 +290,28 @@ export async function writeCurrentExpiryNotice(
     3,
     async (tx) => {
       const row = await getSupporterRow(tx, userId)
-      if (!row) return null
-      return writeTransitionExpiryNotice(
+      const now = await readDbNowMs(tx)
+      // writeTransitionExpiryNotice's window, with the row's exact expiry:
+      // a paid row can carry microseconds that a Date would drop, and the
+      // notice matches the row on it.
+      if (
+        !row ||
+        row.expiresTime === undefined ||
+        row.expiresTime <= now ||
+        row.expiresTime > now + 3 * DAY_MS
+      )
+        return null
+      return writeExpiryNotice(
         tx,
-        userId,
-        row,
-        row.metadata?.membershipGrantId ?? null,
-        await readDbNowMs(tx)
+        {
+          user_id: userId,
+          entitlement_id: row.entitlementId,
+          expires_time:
+            row.expiresTimeText ?? new Date(row.expiresTime).toISOString(),
+          auto_renew: row.autoRenew,
+          grant_id: row.metadata?.membershipGrantId ?? null,
+        },
+        now
       )
     },
     grantRetryOptions

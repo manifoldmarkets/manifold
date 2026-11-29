@@ -464,6 +464,8 @@ export async function settleTrophyMembershipPrizes(
 
   for (const [userId, rows] of Object.entries(groupBy(pending, 'user_id'))) {
     let granted = false
+    // A failed part is retried soon, and the notice waits for it.
+    let retrying = false
     // The best tier goes first, then the longest.
     const ordered = sortBy(
       rows,
@@ -496,12 +498,14 @@ export async function settleTrophyMembershipPrizes(
           error: error instanceof Error ? error.message : String(error),
         })
         await postponePending(pg, userId)
+        retrying = true
         // The parts after this one wait with it, to keep their order.
         break
       }
     }
-    // Grants start quietly; warn once this pass's days are all in.
-    if (granted) {
+    // Grants start quietly; warn once this pass's days are all in. Parts
+    // held by a flag may wait for a long time, so they don't hold it up.
+    if (granted && !retrying) {
       try {
         await writeCurrentExpiryNotice(pg, userId)
       } catch (error) {
