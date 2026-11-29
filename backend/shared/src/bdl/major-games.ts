@@ -147,7 +147,11 @@ function mapGame(league: MajorLeague, row: Row): MajorGame {
       '[sports-bdl-' + league + '] Both sides have the same provider team ID'
     )
   const visitorScores = league === 'nba' || league === 'nfl'
-  const status = normalizeBdlStatus(row.status_state)
+  const status =
+    league === 'nba' &&
+    (row.status_state === 'withdrawn' || row.status_state === 'cancelled')
+      ? 'canceled'
+      : normalizeBdlStatus(row.status_state)
   const homeScore = score(
     league === 'mlb'
       ? asRow(row.home_team_data)?.runs
@@ -199,6 +203,17 @@ function mapGame(league: MajorLeague, row: Row): MajorGame {
       ? { clock }
       : {}),
   }
+}
+
+// A rescheduled game can disappear from its original date listing. The detail
+// endpoint follows the funded event ID even if its kickoff moves to a new slate.
+export async function fetchNbaGameById(
+  client: Pick<ReturnType<typeof createBdlClient>, 'get'>,
+  id: number
+) {
+  const { body } = await client.get(BDL_LEAGUES.nba.apiBase + '/games/' + id)
+  const row = asRow(asRow(body)?.data)
+  return row?.id === id ? mapGame('nba', row) : undefined
 }
 
 function numberDoubleheaders(games: MajorGame[]) {
@@ -302,21 +317,6 @@ export async function fetchMajorGames(
           invalid.add(id)
           games.delete(id)
           continue
-        }
-        if (scoreIds && league === 'nba' && game.status === 'final') {
-          const row = raw as Row
-          const finalLabel = /^final(?:\s*\/\s*\d*ot)?$/i
-          // A terminal enum can also cover an adjudication. Recorded ordinary
-          // NBA finals have completed regulation and have no running clock.
-          game.eligible &&=
-            typeof row.status === 'string' &&
-            finalLabel.test(row.status.trim()) &&
-            isId(row.period) &&
-            row.period >= 4 &&
-            (row.time == null ||
-              (typeof row.time === 'string' &&
-                (finalLabel.test(row.time.trim()) ||
-                  /^0?0:00(?:\.0+)?$/.test(row.time.trim()))))
         }
         if (game.slateDate < fromDate || game.slateDate > toDate) continue
         const prior = games.get(game.id)

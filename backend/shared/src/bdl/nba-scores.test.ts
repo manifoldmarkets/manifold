@@ -80,6 +80,7 @@ const pg = {
 } as unknown as ReturnType<typeof createSupabaseDirectClient>
 let now: number
 let wire: Row[]
+let detail: Row | null
 let beforeResponse: (() => Promise<unknown>) | undefined
 const requests: URL[] = []
 const makeClient = jest.requireActual<typeof import('../balldontlie-client')>(
@@ -97,6 +98,8 @@ async function market(fields: Row = {}) {
     sportsLeagueKey: 'nba',
     sportsMarketType: 'moneyline',
     sportsStartKnown: true,
+    sportsFundedAnswerIds: ['visitors', 'hosts'],
+    sportsEntrantIds: [17, 23],
     sportsEventId: 'bdl:nba:21718156',
     sportsHomeTeamId: '23',
     sportsHomeTeam: 'Philadelphia 76ers',
@@ -127,6 +130,7 @@ jest.setTimeout(30_000)
 beforeAll(async () => {
   db = new PGlite()
   await db.exec(`create table contracts(id text primary key, creator_id text, token text, visibility text, deleted boolean, resolution text, mechanism text, close_time timestamptz, data jsonb);
+    create table contract_edits(id serial primary key, contract_id text, idempotency_key text);
     create table sports_score_polling(target text,interval_seconds integer,updated_by text,updated_time timestamptz);
     create table sports_competition_switches(competition_id text,phase text,enabled boolean,updated_by text,updated_time timestamptz);`)
 })
@@ -137,7 +141,7 @@ beforeEach(async () => {
   process.env.NEXT_PUBLIC_SPORTS_BDL_ENABLED = 'true'
   process.env.BALLDONTLIE_API_KEY = 'offline-test'
   await db.exec(
-    'truncate contracts,sports_score_polling,sports_competition_switches'
+    'truncate contracts,contract_edits,sports_score_polling,sports_competition_switches'
   )
   await db.query(
     'insert into sports_competition_switches values($1,$2,true,null,null)',
@@ -149,6 +153,7 @@ beforeEach(async () => {
   now = Date.parse('2026-11-21T18:19:40.469Z')
   jest.spyOn(Date, 'now').mockImplementation(() => now)
   wire = [live]
+  detail = null
   requests.length = 0
   beforeResponse = undefined
   beforeCandidates = undefined
@@ -169,7 +174,12 @@ beforeEach(async () => {
         transport: async (url) => {
           requests.push(new URL(url))
           await beforeResponse?.()
-          return new Response(JSON.stringify({ data: wire }), { status: 200 })
+          const response = /\/games\/\d+$/.test(new URL(url).pathname)
+            ? detail
+            : wire
+          return new Response(JSON.stringify({ data: response }), {
+            status: 200,
+          })
         },
       })
     )
@@ -277,7 +287,7 @@ it('keeps scheduled, unknown, malformed, replaced and conflicted siblings out of
     expect((await stored(id)).sportsLiveStatus).toBeUndefined()
 })
 
-it('per-game cadence overrides the league, requires an enabled BDL phase, and does no I/O with the master off', async () => {
+it('per-game cadence overrides the league and continues after creation is stopped, with no I/O while the master is off', async () => {
   const id = await market()
   await db.exec('update sports_score_polling set interval_seconds=0')
   await resolveOddsSportsMarkets()
@@ -286,10 +296,11 @@ it('per-game cadence overrides the league, requires an enabled BDL phase, and do
   ])
   await db.exec('update sports_competition_switches set enabled=false')
   await resolveOddsSportsMarkets()
-  await db.exec('update sports_competition_switches set enabled=true')
+  expect(requests).toHaveLength(1)
+  now += 30_000
   delete process.env.BALLDONTLIE_API_KEY
   await resolveOddsSportsMarkets()
-  expect(requests).toHaveLength(0)
+  expect(requests).toHaveLength(1)
   process.env.BALLDONTLIE_API_KEY = 'offline-test'
   process.env.NEXT_PUBLIC_SPORTS_BDL_ENABLED = 'false'
   jest.mocked(hasOddsApiKey).mockReturnValue(true)
@@ -302,21 +313,21 @@ it('per-game cadence overrides the league, requires an enabled BDL phase, and do
   })
   await resolveOddsSportsMarkets()
   expect(pollOddsScoresAndResolve).toHaveBeenCalledTimes(1)
-  expect(requests).toHaveLength(0)
+  expect(requests).toHaveLength(1)
   process.env.NEXT_PUBLIC_SPORTS_BDL_ENABLED = 'true'
   jest.mocked(hasOddsApiKey).mockReturnValue(false)
   await resolveOddsSportsMarkets()
-  expect(requests).toHaveLength(1)
+  expect(requests).toHaveLength(2)
   now += 29_999
   await resolveOddsSportsMarkets()
-  expect(requests).toHaveLength(1)
+  expect(requests).toHaveLength(2)
   now++
   await resolveOddsSportsMarkets()
-  expect(requests).toHaveLength(2)
+  expect(requests).toHaveLength(3)
   await db.exec("delete from sports_score_polling where target like 'game:%'")
   now += 60_000
   await resolveOddsSportsMarkets()
-  expect(requests).toHaveLength(2)
+  expect(requests).toHaveLength(3)
 })
 
 it('keeps an authorized Odds tick independent of a slow NBA read and coalesces concurrent NBA ticks', async () => {
@@ -354,7 +365,7 @@ it('keeps an authorized Odds tick independent of a slow NBA read and coalesces c
   expect((await stored(id)).sportsLiveStatus).toBe('IN_PLAY')
 })
 
-it.each(['game', 'league', 'phase'])(
+it.each(['game', 'league'])(
   'rechecks the %s opt-out between two finals from one slate',
   async (scope) => {
     const first = await market()
@@ -366,9 +377,7 @@ it.each(['game', 'league', 'phase'])(
     afterWrite = async (written) => {
       afterWrite = undefined
       held = written === first ? second : first
-      if (scope === 'phase')
-        await db.exec('update sports_competition_switches set enabled=false')
-      else if (scope === 'league')
+      if (scope === 'league')
         await db.exec('update sports_score_polling set interval_seconds=0')
       else
         await db.query(
@@ -472,7 +481,7 @@ it.each(['candidate scan', 'quota permission', 'provider response'])(
   }
 )
 
-it('rechecks identity, visibility, phase and actual close after a slow fetch', async () => {
+it('rechecks identity, visibility and actual close after a slow fetch, and settles when the creation switch is off', async () => {
   const changed = await market(),
     hidden = await market(),
     extended = await market(),
@@ -498,10 +507,10 @@ it('rechecks identity, visibility, phase and actual close after a slow fetch', a
     expect((await stored(id)).sportsLiveStatus).toBeUndefined()
   beforeResponse = () =>
     db.exec('update sports_competition_switches set enabled=false')
-  await market()
+  const pending = await market()
   now += 60_000
   await resolveOddsSportsMarkets()
-  expect(publishSportsLiveScore).toHaveBeenCalledTimes(1)
+  expect((await stored(pending)).sportsLiveStatus).toBe('FINISHED')
 })
 
 it('commits both verified finals before the first broadcast and preserves an earlier close', async () => {
@@ -617,28 +626,26 @@ it('retains the 300-second live cadence under 60-second finals checks', async ()
   expect(publishSportsLiveScore).toHaveBeenCalledTimes(2)
 })
 
-it('checks finals with live polling off and holds contradictory or incomplete evidence independently', async () => {
+it('uses the official final despite attention, forfeits or a stale clock, and waits for missing results', async () => {
   await db.exec('update sports_score_polling set interval_seconds=0')
   now = Date.parse('2026-11-21T20:09:59.999Z')
-  const good = await market()
-  const variants = [
-    { status: 'Forfeit' },
-    { status: 'Postponed' },
-    { time: 'Q4 1:31' },
-    { period: 2 },
-    { status_state: 'canceled' },
-    { visitor_team_score: null },
-    { visitor_team_score: 132 },
-    { datetime: '2026-11-21T18:15:00Z' },
-  ]
-  wire = [{ ...final, status: 'Final/OT', period: 5 }]
-  const held: string[] = []
-  for (const [i, fields] of variants.entries()) {
-    held.push(await market({ sportsEventId: 'bdl:nba:' + (100 + i) }))
-    wire.push({ ...final, ...fields, id: 100 + i })
-  }
+  const good = await market({ sportsAttentionReason: 'Check fixture' })
+  const cancel = await market({ sportsEventId: 'bdl:nba:100' })
+  const missing = await market({ sportsEventId: 'bdl:nba:101' })
+  const tied = await market({ sportsEventId: 'bdl:nba:102' })
   const named = await market({ sportsAwayTeam: 'Unconfirmed team' })
-  const attention = await market({ sportsAttentionReason: 'Check fixture' })
+  wire = [
+    { ...final, status: 'Forfeit', period: 2, time: 'Q4 1:31' },
+    {
+      ...final,
+      id: 100,
+      status_state: 'canceled',
+      home_team_score: null,
+      visitor_team_score: null,
+    },
+    { ...final, id: 101, visitor_team_score: null },
+    { ...final, id: 102, visitor_team_score: 132 },
+  ]
   await resolveOddsSportsMarkets()
   expect(requests).toHaveLength(0)
   now++
@@ -647,12 +654,242 @@ it('checks finals with live polling off and holds contradictory or incomplete ev
   expect(await stored(good)).toMatchObject({
     sportsLiveStatus: 'FINISHED',
     closeTime: now - 1,
+    sportsAttentionReason: 'Check fixture',
   })
-  for (const id of [...held, named, attention]) {
+  expect(await stored(cancel)).toMatchObject({
+    sportsLiveStatus: 'CANCELLED',
+    closeTime: now - 1,
+    sportsFinalObservation: expect.objectContaining({
+      sportsHomeScore: null,
+      sportsAwayScore: null,
+    }),
+  })
+  for (const id of [missing, tied, named])
     expect((await stored(id)).sportsLiveStatus).toBeUndefined()
-    expect((await stored(id)).closeTime).toBeUndefined()
+  expect(publishSportsLiveScore).toHaveBeenCalledTimes(2)
+})
+
+it('closes a funded market on an explicit cancellation before its scheduled kickoff', async () => {
+  now = Date.parse(kickoff) - 24 * 3600_000
+  const id = await market()
+  wire = [
+    {
+      ...final,
+      status_state: 'canceled',
+      home_team_score: null,
+      visitor_team_score: null,
+    },
+  ]
+  await nbaScores.pollNbaScores(pg, new Map())
+  expect(await stored(id)).toMatchObject({
+    sportsLiveStatus: 'CANCELLED',
+    closeTime: now - 1,
+  })
+})
+
+async function settledMarket() {
+  const id = await market({ sportsFundedAnswerIds: ['visitors', 'hosts'] })
+  wire = [final]
+  now = Date.parse('2026-11-21T20:46:05.674Z')
+  await nbaScores.pollNbaScores(pg, new Map())
+  await db.query(
+    "update contracts set resolution='hosts',data=data||$1::jsonb where id=$2",
+    [JSON.stringify({ isResolved: true, resolutionTime: now }), id]
+  )
+  await db.query(
+    'insert into contract_edits(contract_id,idempotency_key) values($1,$2)',
+    [id, 'resolution:market:' + now]
+  )
+  detail = final
+  return id
+}
+
+it('watches through the inclusive 72-hour boundary, keeps the original clock and persists a correction for a late settlement worker', async () => {
+  const id = await settledMarket()
+  const resolution = now
+  await db.exec('update sports_competition_switches set enabled=false')
+  now += 1800_000
+  await nbaScores.pollNbaScores(pg, new Map())
+  expect((await stored(id)).sportsCorrectionObservation).toBeUndefined()
+  expect((await stored(id)).sportsFirstResolutionTime).toBe(resolution)
+  await db.query('update contracts set data=data||$1::jsonb where id=$2', [
+    JSON.stringify({ resolutionTime: now }),
+    id,
+  ])
+  now = resolution + 72 * 3600_000
+  detail = { ...final, visitor_team_score: 135 }
+  await nbaScores.pollNbaScores(pg, new Map())
+  const corrected = await stored(id)
+  expect(corrected.sportsCorrectionObservation).toMatchObject({
+    sportsAwayScore: 135,
+    sportsHomeScore: 132,
+    sportsLiveUpdatedTime: now,
+  })
+  expect(corrected.sportsFinalObservation).toMatchObject({
+    sportsAwayScore: 129,
+  })
+  now++
+  wire = [final]
+  await nbaScores.pollNbaScores(pg, new Map())
+  expect(await stored(id)).toEqual(corrected)
+  expect(requests).toHaveLength(3)
+})
+
+it('requires an explicit result for withdrawals and recognizes an authoritative match returned to play', async () => {
+  const id = await settledMarket()
+  const poll = async () => {
+    now += 1800_000
+    await nbaScores.pollNbaScores(pg, new Map())
   }
-  expect(publishSportsLiveScore).toHaveBeenCalledTimes(1)
+  wire = []
+  detail = null
+  await poll()
+  expect(requests[requests.length - 1]?.pathname).toBe('/nba/v1/games/21718156')
+  expect((await stored(id)).sportsCorrectionObservation).toBeUndefined()
+  wire = [{ ...final, status_state: 'unknown' }]
+  await poll()
+  expect((await stored(id)).sportsCorrectionObservation).toBeUndefined()
+  wire = [live]
+  detail = { ...live, id: 12345 }
+  await poll()
+  expect((await stored(id)).sportsCorrectionObservation).toBeUndefined()
+  detail = live
+  await poll()
+  expect((await stored(id)).sportsCorrectionObservation).toMatchObject({
+    sportsLiveStatus: 'CANCELLED',
+    sportsAwayScore: null,
+  })
+  detail = { ...final, visitor_team_score: 140 }
+  await poll()
+  expect((await stored(id)).sportsCorrectionObservation).toMatchObject({
+    sportsLiveStatus: 'FINISHED',
+    sportsAwayScore: 140,
+  })
+})
+
+it('follows the same funded event by its canonical ID across a postponement without reopening trading', async () => {
+  const id = await market()
+  now = Date.parse(kickoff) + 7 * 24 * 3600_000
+  wire = []
+  const newStart = now + 3600_000
+  detail = {
+    ...live,
+    date: new Date(newStart).toISOString().slice(0, 10),
+    datetime: new Date(newStart).toISOString(),
+    status_state: 'scheduled',
+  }
+  await nbaScores.pollNbaScores(pg, new Map())
+  expect(requests[requests.length - 1]?.pathname).toBe('/nba/v1/games/21718156')
+  expect((await stored(id)).sportsStartTimestamp).toBe(
+    new Date(newStart).toISOString()
+  )
+  expect((await stored(id)).closeTime).toBeUndefined()
+  now = newStart + 4 * 3600_000
+  detail = { ...final, date: detail.date, datetime: detail.datetime }
+  await nbaScores.pollNbaScores(pg, new Map())
+  expect((await stored(id)).sportsFinalObservation).toMatchObject({
+    sportsHomeScore: 132,
+    sportsAwayScore: 129,
+    sportsEventId: 'bdl:nba:21718156',
+  })
+  expect(Number((await stored(id)).closeTime)).toBeLessThan(now)
+})
+
+it('never takes a paid result from a live sibling, rebinding, or an unproven first payout', async () => {
+  const paid = await settledMarket()
+  const attempts: nbaScores.NbaPollAttempts = new Map()
+  const before = now
+  const sibling = await market()
+  wire = [live]
+  detail = final
+  await nbaScores.pollNbaScores(pg, attempts)
+  now += 60_000
+  await nbaScores.pollNbaScores(pg, attempts)
+  expect((await stored(paid)).sportsCorrectionObservation).toBeUndefined()
+  await db.query(
+    'update contracts set data = data || $1::jsonb where id = $2',
+    [
+      JSON.stringify({ sportsEventId: 'bdl:nba:999', resolutionTime: now }),
+      paid,
+    ]
+  )
+  detail = { ...final, id: 999, visitor_team_score: 140 }
+  now = before + 3600_000
+  await nbaScores.pollNbaScores(pg, new Map())
+  expect((await stored(paid)).sportsCorrectionObservation).toBeUndefined()
+  await db.query(
+    "update contracts set data = (data - 'sportsFirstResolutionTime') || $1::jsonb where id=$2",
+    [JSON.stringify({ sportsEventId: 'bdl:nba:21718156' }), paid]
+  )
+  await db.query('delete from contract_edits where contract_id=$1', [paid])
+  detail = { ...final, visitor_team_score: 145 }
+  await nbaScores.pollNbaScores(pg, new Map())
+  expect((await stored(paid)).sportsCorrectionObservation).toBeUndefined()
+  expect((await stored(sibling)).sportsCorrectionObservation).toBeUndefined()
+})
+
+it('uses the very first immutable market edit even when re-resolved before the first poll', async () => {
+  const paid = await settledMarket()
+  const original = now
+  await db.query(
+    "update contract_edits set idempotency_key='undone:19:' || idempotency_key where contract_id=$1",
+    [paid]
+  )
+  now += 71 * 3600_000
+  await db.query(
+    'insert into contract_edits(contract_id,idempotency_key) values($1,$2)',
+    [paid, 'resolution:market:' + now]
+  )
+  await db.query('update contracts set data=data||$1::jsonb where id=$2', [
+    JSON.stringify({ resolutionTime: now }),
+    paid,
+  ])
+  now += 2 * 3600_000
+  detail = { ...final, visitor_team_score: 140 }
+  await nbaScores.pollNbaScores(pg, new Map())
+  expect((await stored(paid)).sportsCorrectionObservation).toBeUndefined()
+  expect(now - original).toBe(73 * 3600_000)
+})
+
+it('receives the new official result while a previous correction has clawed back the payout', async () => {
+  const paid = await settledMarket()
+  const journal = { id: 'correction-1', step: 'clawed-back' }
+  await db.query(
+    "update contracts set resolution=null, data=(data - 'resolutionTime') || $1::jsonb where id=$2",
+    [
+      JSON.stringify({
+        sportsFirstResolutionTime: now,
+        isResolved: false,
+        sportsPendingCorrection: journal,
+      }),
+      paid,
+    ]
+  )
+  now += 600_000
+  detail = { ...final, visitor_team_score: 150 }
+  await nbaScores.pollNbaScores(pg, new Map())
+  expect(await stored(paid)).toMatchObject({
+    sportsCorrectionObservation: { sportsAwayScore: 150 },
+    sportsPendingCorrection: journal,
+  })
+})
+
+it('protects unfunded markets and checks the paid event again near the deadline with a warm scheduler cache', async () => {
+  const id = await settledMarket()
+  const first = now
+  const unbacked = await market({ sportsFundedAnswerIds: null })
+  const mismatched = await market({ sportsEntrantIds: [17, 24] })
+  const attempts: nbaScores.NbaPollAttempts = new Map()
+  now = first + 72 * 3600_000 - 20 * 60_000
+  await nbaScores.pollNbaScores(pg, attempts)
+  now += 10 * 60_000
+  detail = { ...final, visitor_team_score: 141 }
+  await nbaScores.pollNbaScores(pg, attempts)
+  expect((await stored(id)).sportsCorrectionObservation).toMatchObject({
+    sportsAwayScore: 141,
+  })
+  for (const excluded of [unbacked, mismatched])
+    expect((await stored(excluded)).sportsLiveStatus).toBeUndefined()
 })
 
 it('keeps a concurrently written score and rejects another copy of the same receipt', async () => {

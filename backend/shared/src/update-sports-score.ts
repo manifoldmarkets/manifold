@@ -11,13 +11,13 @@ export async function updateSportsScore(
   binding?: {
     identity: Record<string, unknown>
     readStartedAt: number
-    closeOnFinal?: { phase: string; closeTime: number }
+    closeOnFinal?: { closeTime: number }
   }
 ) {
   const time = patch.sportsLiveUpdatedTime
   if (typeof time !== 'number' || !Number.isFinite(time))
     throw new Error('Score update time must be finite')
-  const closing = patch.sportsLiveStatus === 'FINISHED' && binding?.closeOnFinal
+  const closing = binding?.closeOnFinal
   // The contracts trigger copies JSON closeTime to the native trading column.
   // At equality the market is still open. Preserve any earlier deadline.
   const closePatch = closing
@@ -31,17 +31,11 @@ export async function updateSportsScore(
        and coalesce(data->'sportsFixture', 'false'::jsonb) = 'false'::jsonb
        ${
          closing
-           ? `and close_time = to_timestamp($7::double precision / 1000)
-                and data->>'sportsLiveStatus' is distinct from 'FINISHED'
-                and nullif(data->>'sportsAttentionReason', '') is null
-                and exists (select 1 from sports_competition_switches
-                             where competition_id = ($4::jsonb)->>'sportsCompetitionId'
-                               and phase = $8 and enabled for share)`
+           ? `and close_time = to_timestamp($7::double precision / 1000)`
            : `and (($1::jsonb)->>'sportsLiveStatus' <> 'FINISHED'
                 or close_time < to_timestamp($3::double precision / 1000))`
        }
-       and (data->>'sportsLiveStatus' is distinct from 'FINISHED'
-            or ($1::jsonb)->>'sportsLiveStatus' = 'FINISHED')`
+       and coalesce(data->>'sportsLiveStatus','') not in ('FINISHED','CANCELLED')`
     : ''
   const row = await pg.oneOrNone<{ id: string }>(
     `update contracts set data = data || $1::jsonb${closePatch}
@@ -59,7 +53,7 @@ export async function updateSportsScore(
             JSON.stringify(binding.identity),
             MANIFOLD_SPORTS_USER_IDS,
             binding.readStartedAt,
-            ...(closing ? [closing.closeTime, closing.phase] : []),
+            ...(closing ? [closing.closeTime] : []),
           ]
         : []),
     ]
