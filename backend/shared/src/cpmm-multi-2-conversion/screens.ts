@@ -369,14 +369,15 @@ export const liquidityProbeAmount = (state: ConversionMarketState) =>
     ? state.subsidyPool
     : CONVERSION_PROBE_AMOUNT
 
-// Every reason this market can't be converted now. None means it can.
+// Every reason this market can't be converted now (none means it can), and
+// the liquidity check where the market got as far as it.
 //
 // A market that is cpmm-multi-2 already is not refused here: ask
 // isAlreadyCpmmMulti2 first.
-export const screenMarketForConversion = (
+export const screenMarket = (
   state: ConversionMarketState,
   now: number
-): ConversionRefusal[] => {
+): { refusals: ConversionRefusal[]; liquidityProbe?: LiquidityProbe } => {
   const refusals: ConversionRefusal[] = []
   const refuse = (code: ConversionRefusalCode, detail?: string) =>
     refusals.push(refusal(code, detail))
@@ -405,7 +406,7 @@ export const screenMarketForConversion = (
   if (state.token !== 'MANA') refuse('not_mana', state.token)
 
   // The rest reads the answers as a cpmm-multi-1 multiple choice market's.
-  if (!isCpmmMulti1MultipleChoice(state)) return refusals
+  if (!isCpmmMulti1MultipleChoice(state)) return { refusals }
 
   if (!state.shouldAnswersSumToOne) refuse('not_sum_to_one')
   if (!isFiniteNumber(state.subsidyPool) || state.subsidyPool < 0)
@@ -459,7 +460,7 @@ export const screenMarketForConversion = (
     )
 
   // Prices mean nothing on a pool that isn't sound.
-  if (badPools.length > 0 || answers.length === 0) return refusals
+  if (badPools.length > 0 || answers.length === 0) return { refusals }
 
   const outOfRange = answers.filter((a) => {
     const prob = probAsCpmmMulti1(a)
@@ -510,20 +511,26 @@ export const screenMarketForConversion = (
 
   // The liquidity checks run the cpmm-multi-2 add, which takes the market as
   // one whose answers sum to one and price as cpmm-multi-2 would.
-  if (refusals.length > 0) return refusals
+  if (refusals.length > 0) return { refusals }
 
   const poolsByAnswer = Object.fromEntries(
     answers.map((a) => [a.id, { pool: poolOf(a), p: answerP(a) }])
   )
   if (!canDeployCpmmMulti2Liquidity(poolsByAnswer)) {
     refuse('no_answer_takes_liquidity')
-    return refusals
+    return { refusals }
   }
-  const probe = probeCpmmMulti2LiquidityAdd(
+  const liquidityProbe = probeCpmmMulti2LiquidityAdd(
     answers,
     liquidityProbeAmount(state)
   )
-  if (!probe.sound) refuse('liquidity_add_unsound', probe.problems.join('; '))
+  if (!liquidityProbe.sound)
+    refuse('liquidity_add_unsound', liquidityProbe.problems.join('; '))
 
-  return refusals
+  return { refusals, liquidityProbe }
 }
+
+export const screenMarketForConversion = (
+  state: ConversionMarketState,
+  now: number
+) => screenMarket(state, now).refusals

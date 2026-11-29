@@ -482,7 +482,7 @@ describe('converting a market', () => {
     })
     // Stored as JSON, so equal after the same round trip.
     expect(data.before).toEqual(JSON.parse(JSON.stringify(report.before)))
-    expect(data.after).toEqual(JSON.parse(JSON.stringify(report.after)))
+    expect(data.liquidityProbe).toMatchObject({ amount: 1000, sound: true })
   })
 
   it('is refused without an operator', async () => {
@@ -570,6 +570,7 @@ describe('the lock', () => {
     await apply('m1')
     const at = (pattern: RegExp) => statements.findIndex((s) => pattern.test(s))
     const begin = at(/^begin/i)
+    const timeout = at(/^set local lock_timeout = '10s'$/)
     const market = at(/from contracts\s+where id = 'm1'\s+for update/)
     const answers = at(
       /from answers\s+where contract_id = 'm1'[\s\S]*for update/
@@ -582,7 +583,9 @@ describe('the lock', () => {
     // READ COMMITTED: every statement after the lock sees what committed
     // before it.
     expect(statements[begin]).toBe('begin')
-    expect(market).toBe(1)
+    // It gives up rather than wait long for a lock while it holds another.
+    expect(timeout).toBe(1)
+    expect(market).toBe(2)
     expect(answers).toBeGreaterThan(market)
     expect(orders).toBeGreaterThan(answers)
     expect(write).toBeGreaterThan(orders)

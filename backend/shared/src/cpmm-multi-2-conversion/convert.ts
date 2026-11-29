@@ -40,15 +40,18 @@ import {
   ConversionRefusal,
   ConversionSnapshot,
   isAlreadyCpmmMulti2,
-  liquidityProbeAmount,
   LiquidityProbe,
-  probeCpmmMulti2LiquidityAdd,
-  screenMarketForConversion,
+  screenMarket,
   takeConversionSnapshot,
 } from './screens'
 
 // The name of the audit_events row a conversion writes.
 export const CONVERSION_AUDIT_EVENT = 'convert to cpmm-multi-2'
+// The longest a conversion waits for a lock. It holds the market's row while
+// it waits for the answers' rows, and nothing can trade on the market
+// meanwhile, so it gives up (the market is left as it was, to be run again)
+// rather than wait behind something stuck.
+export const CONVERSION_LOCK_TIMEOUT = '10s'
 
 export type ConversionStatus =
   // No market has this id.
@@ -267,6 +270,8 @@ export const convertMarketToCpmmMulti2 = async (
 
   const run = async (tx: SupabaseTransaction): Promise<ConversionReport> => {
     const now = options.now ?? Date.now()
+    if (apply)
+      await tx.none(`set local lock_timeout = $1`, [CONVERSION_LOCK_TIMEOUT])
     const state = await readMarketState(tx, contractId, apply)
     if (!state) return { contractId, status: 'not_found', apply, refusals: [] }
 
@@ -281,20 +286,22 @@ export const convertMarketToCpmmMulti2 = async (
         mechanismAfter: state.mechanism,
       }
 
-    const refusals = screenMarketForConversion(state, now)
+    const { refusals, liquidityProbe } = screenMarket(state, now)
     const before = takeConversionSnapshot(
       state.answers,
       state.subsidyPool,
       'before-converting'
     )
     if (refusals.length > 0)
-      return { contractId, status: 'refused', apply, refusals, market, before }
-
-    // Passed, so the add this repeats was sound.
-    const liquidityProbe = probeCpmmMulti2LiquidityAdd(
-      state.answers,
-      liquidityProbeAmount(state)
-    )
+      return {
+        contractId,
+        status: 'refused',
+        apply,
+        refusals,
+        market,
+        before,
+        liquidityProbe,
+      }
 
     if (!apply) {
       const after = takeConversionSnapshot(
@@ -358,8 +365,9 @@ export const convertMarketToCpmmMulti2 = async (
           mechanismBefore: state.mechanism,
           mechanismAfter: stateAfter.mechanism,
           restingOrders: state.restingOrders,
+          // What the market held, which is also what it holds now: see
+          // conservation.
           before,
-          after,
           conservation,
           liquidityProbe,
         },
