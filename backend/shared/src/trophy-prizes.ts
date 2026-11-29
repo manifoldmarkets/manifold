@@ -45,7 +45,10 @@ import { TrophyMembershipPrize, TrophyPrizeTotal } from 'common/trophy-prizes'
 import { TrophyRewardTxn } from 'common/txn'
 import { User, UserBan } from 'common/user'
 import { DAY_MS } from 'common/util/time'
-import { grantMembershipDays } from './membership-grants'
+import {
+  grantMembershipDays,
+  writeCurrentExpiryNotice,
+} from './membership-grants'
 import { log } from './monitoring/log'
 import {
   activeSupporterAccessSql,
@@ -460,6 +463,7 @@ export async function settleTrophyMembershipPrizes(
   }
 
   for (const [userId, rows] of Object.entries(groupBy(pending, 'user_id'))) {
+    let granted = false
     // The best tier goes first, then the longest.
     const ordered = sortBy(
       rows,
@@ -482,6 +486,7 @@ export async function settleTrophyMembershipPrizes(
           rewardId: row.milestone_id,
           outcome,
         })
+        if (outcome === 'started' || outcome === 'banked') granted = true
       } catch (error) {
         failed++
         log.error('Failed to grant trophy membership days; left pending', {
@@ -493,6 +498,17 @@ export async function settleTrophyMembershipPrizes(
         await postponePending(pg, userId)
         // The parts after this one wait with it, to keep their order.
         break
+      }
+    }
+    // Grants start quietly; warn once this pass's days are all in.
+    if (granted) {
+      try {
+        await writeCurrentExpiryNotice(pg, userId)
+      } catch (error) {
+        log.error('Failed to send a trophy membership expiry notice', {
+          userId,
+          error: error instanceof Error ? error.message : String(error),
+        })
       }
     }
   }
@@ -511,7 +527,7 @@ async function postponePending(
       `update user_trophy_rewards
        set membership_attempts = membership_attempts + 1,
          membership_next_attempt_time =
-           now() + least(power(2, membership_attempts + 1), 360) * interval '1 minute'
+           now() + least(power(2, least(membership_attempts + 1, 9)), 360) * interval '1 minute'
        where user_id = $1 and membership_status = 'pending'`,
       [userId]
     )
@@ -551,8 +567,7 @@ async function settleRow(
     sourceId,
     note: `Trophy prize ${trophy_id}/${milestone_id}.`,
     uncapped: true,
-    // The daily expiry check warns once the queue is in: a notice sent as
-    // this grant starts can't see the parts settled after it.
+    // The account's notice is sent once all its parts are in (below).
     quietStart: true,
     // Asked for this part alone, in the grant's transaction and after its
     // wait for the user's queue slot. The answer and the grant share one

@@ -266,9 +266,40 @@ type MembershipGrantInput = {
   // turn behind the rest (trophy prizes, Tod 29 Nov). Banked grants start
   // highest tier first, then oldest, and wait behind a higher paid tier.
   uncapped?: boolean
-  // No expiry notice as the grant starts: the daily check sends one, seeing
-  // grants made after this one (trophy prizes settle one grant at a time).
+  // No expiry notice from this grant's transitions. The caller sends one
+  // with writeCurrentExpiryNotice once its other grants are in: trophy
+  // prizes settle one grant at a time, and a notice as the first starts
+  // can't see the rest.
   quietStart?: boolean
+}
+
+/**
+ * The expiry notice for whatever membership the account has now: a free
+ * grant or a restored paid membership. For callers that made grants with
+ * quietStart. The usual rules decide whether it's due (the 3-day window, the
+ * same-tier skip), and a notice already sent isn't sent again.
+ */
+export async function writeCurrentExpiryNotice(
+  pg: SupabaseDirectClientTimeout,
+  userId: string
+) {
+  const delivery = await transactWithRetries(
+    pg,
+    3,
+    async (tx) => {
+      const row = await getSupporterRow(tx, userId)
+      if (!row) return null
+      return writeTransitionExpiryNotice(
+        tx,
+        userId,
+        row,
+        row.metadata?.membershipGrantId ?? null,
+        await readDbNowMs(tx)
+      )
+    },
+    grantRetryOptions
+  )
+  await publishExpiryNotice(delivery)
 }
 
 // A caller's own condition on a new grant. It is asked inside the grant's

@@ -173,7 +173,11 @@ const issue = adminGrantMembershipDays as (
   props: Parameters<typeof adminGrantMembershipDays>[0],
   auth: { uid: string }
 ) => Promise<unknown>
-const { grantMembershipDays, processUserMembershipGrants } = membershipGrants
+const {
+  grantMembershipDays,
+  processUserMembershipGrants,
+  writeCurrentExpiryNotice,
+} = membershipGrants
 const { runShopCheckout } = checkout
 const cancel = shopCancelSubscription as Handler
 const supporter = () =>
@@ -2385,6 +2389,34 @@ it.each([false, true])(
     expect(
       await rows('select notice_key from membership_notice_deliveries')
     ).toHaveLength(quietStart ? 0 : 1)
+  }
+)
+
+it.each([
+  ['one grant: warned', false, 1],
+  ['another of the same tier queued behind it: not warned', true, 0],
+])(
+  'sends the notice for quiet grants once they are in (%s)',
+  async (_, queued, notices) => {
+    jest.spyOn(Date, 'now').mockReturnValue(Date.UTC(2026, 10, 27, 2))
+    await grantMembershipDays(pg, {
+      ...input,
+      durationMs: 2 * DAY_MS,
+      quietStart: true,
+    })
+    if (queued)
+      await grantMembershipDays(pg, {
+        ...input,
+        sourceId: 'next',
+        durationMs: DAY_MS,
+        uncapped: true,
+        quietStart: true,
+      })
+    await writeCurrentExpiryNotice(pg, userId)
+    await writeCurrentExpiryNotice(pg, userId)
+    expect(
+      await rows('select notice_key from membership_notice_deliveries')
+    ).toHaveLength(notices)
   }
 )
 
