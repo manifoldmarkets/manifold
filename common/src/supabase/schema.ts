@@ -3630,6 +3630,35 @@ export type Database = {
         }
         Relationships: []
       }
+      sports_resolution_notices: {
+        Row: {
+          comment_id: string
+          contract_id: string
+          created_time: string
+          payload: Json
+        }
+        Insert: {
+          comment_id: string
+          contract_id: string
+          created_time?: string
+          payload: Json
+        }
+        Update: {
+          comment_id?: string
+          contract_id?: string
+          created_time?: string
+          payload?: Json
+        }
+        Relationships: [
+          {
+            foreignKeyName: 'sports_resolution_notices_contract_id_fkey'
+            columns: ['contract_id']
+            isOneToOne: false
+            referencedRelation: 'contracts'
+            referencedColumns: ['id']
+          }
+        ]
+      }
       sports_score_polling: {
         Row: {
           interval_seconds: number
