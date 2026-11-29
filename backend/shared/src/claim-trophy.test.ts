@@ -1512,6 +1512,59 @@ describe('nightly trophy ranks', () => {
     ).toEqual([])
   })
 
+  it('looks up trading only at or above the 25th recent eligible Net Worth, counting no bots', async () => {
+    const recent = { data: { lastBetTime: Date.now() - DAY } }
+    const stale = { data: { lastBetTime: Date.now() - 100 * DAY } }
+    const snapshot = (id: string, netWorth: number) =>
+      rows(
+        `insert into user_portfolio_history_latest (user_id, balance, investment_value) values ($1, $2, 0)`,
+        [id, netWorth]
+      )
+    for (let i = 1; i <= 24; i++) {
+      await addUser(`r${i}`, recent)
+      await snapshot(`r${i}`, 100_000 + i * 1_000)
+    }
+    await addUser('bot', recent)
+    await rows("update users set is_bot = true where id = 'bot'")
+    await snapshot('bot', 1_000_000)
+    // Active only through a bet: lastBetTime is stale.
+    for (const [id, netWorth] of [
+      ['late', 100_500],
+      ['top', 200_000],
+    ] as const) {
+      await addUser(id, stale)
+      await snapshot(id, netWorth)
+      await rows(
+        `insert into contract_bets (bet_id, user_id, contract_id, amount, created_time)
+         values ($1, $2, 'm1', 10, now() - interval '1 day')`,
+        [`${id}-bet`, id]
+      )
+    }
+    const rankOf = async (id: string) =>
+      (await trophiesOf(id)).ranks.find((r) => r.trophyId === 'net-worth')?.rank
+
+    // 'top' and the 24 recent people rank above 'late', which is 26th.
+    await updateTrophyRanks()
+    expect(await rankOf('top')).toBe(1)
+    expect(await rankOf('bot')).toBeUndefined()
+    expect(await rankOf('late')).toBeUndefined()
+
+    // Without 'top', 'late' is 25th. Only 24 eligible people have a recent
+    // lastBetTime (the bot doesn't count), so everyone is looked up.
+    await rows(
+      "delete from user_portfolio_history_latest where user_id = 'top'"
+    )
+    await updateTrophyRanks()
+    expect(await rankOf('late')).toBe(25)
+
+    // A 25th recent person above it: 'late' can't make the top 25.
+    await addUser('r25', recent)
+    await snapshot('r25', 125_500)
+    await updateTrophyRanks()
+    expect(await rankOf('late')).toBeUndefined()
+    expect(await rankOf('r25')).toBe(1)
+  })
+
   it('replaces held ranks, preserving ties, best ranks and net worth peaks', async () => {
     const active = { data: { lastBetTime: Date.now() - DAY } }
     for (const id of ['a', 'b', 'house', 'bot', 'banned'])

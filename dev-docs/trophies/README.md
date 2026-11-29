@@ -20,7 +20,7 @@ Owners can browse all milestones. Visitors see claimed trophies, current Net Wor
 
 ## Nightly titles
 
-The main scheduler runs `update-trophy-ranks` at 4:10 AM Los Angeles time after the achievement refreshes. Any score that has reached the trophy's first milestone can rank (Tod, 29 Nov). The title takes the name of the milestone the score has reached, so the 20th holder at Guardian Angel is a Super Guardian Angel and the top five Saints are Mega Saints. The Super, Mega and #1 pin art is drawn from the top milestone and shows only for a score at that milestone; other holders keep their milestone's art inside the rank ring. A rank that is no longer held shows as "Best rank: #N". Net Worth checks recent trading for only the 1,000 richest fresh snapshots, which on prod hold over 500 active traders.
+The main scheduler runs `update-trophy-ranks` at 4:10 AM Los Angeles time after the achievement refreshes. Any score that has reached the trophy's first milestone can rank (Tod, 29 Nov). The title takes the name of the milestone the score has reached, so the 20th holder at Guardian Angel is a Super Guardian Angel and the top five Saints are Mega Saints. The Super, Mega and #1 pin art is drawn from the top milestone and shows only for a score at that milestone; other holders keep their milestone's art inside the rank ring. A rank that is no longer held shows as "Best rank: #N". For Net Worth, a recent `lastBetTime` proves activity without a lookup. Nobody below the 25th such eligible score can make the top 25, so only accounts at or above it get the bet and order lookups.
 
 | Trophy             | Ranked value                                                                                                                 |
 | ------------------ | ---------------------------------------------------------------------------------------------------------------------------- |
@@ -39,7 +39,7 @@ Ranked accounts must be people. Bots, deleted accounts, accounts in `BANNED_TRAD
 
 Markets Created uses `contracts.unique_bettor_count`, which includes bot traders. The streak rank reflects the last successful `mv_ach_txns_achievements` refresh.
 
-Equal scores share a rank. First place holds #1, ranks 2–5 hold Mega and ranks 6–25 hold Super. The prefix uses the prismatic milestone's name, such as Mega Whale. Held titles appear automatically above the pins. Falling out removes the title and the trophy card can show the best tier previously held.
+Equal scores share a rank. First place holds #1, ranks 2–5 hold Mega and ranks 6–25 hold Super. The prefix goes before the name of the milestone the score has reached, such as Mega Whale or Super Guardian Angel. Held titles appear automatically above the pins, and a pinned trophy shows its title and the art of that milestone. Falling out removes the title, and the trophy card shows the best rank previously held ("Best rank: #20").
 
 | New table                | Contents                                                                    |
 | ------------------------ | --------------------------------------------------------------------------- |

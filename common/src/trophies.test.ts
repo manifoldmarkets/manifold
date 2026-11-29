@@ -288,6 +288,9 @@ describe('nightly ranks', () => {
     expect(hasRankPinArt(charity, 100_000)).toBe(true)
     expect(hasRankPinArt(charity, 99_999)).toBe(false)
     expect(hasRankPinArt(netWorth, 499_999)).toBe(false)
+    expect(hasRankPinArt(charity, Infinity)).toBe(false)
+    expect(hasRankPinArt(charity, -Infinity)).toBe(false)
+    expect(hasRankPinArt(charity, NaN)).toBe(false)
   })
 })
 

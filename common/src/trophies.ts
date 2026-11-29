@@ -709,6 +709,7 @@ export function getTrophyRankTitle(
  * their milestone's art inside the rank ring.
  */
 export const hasRankPinArt = (def: TrophyDefinition, value: number) =>
+  Number.isFinite(value) &&
   getRankMilestone(def, value).id === getTopMilestone(def).id
 
 export function getHeldTrophyTitles(ranks: TrophyRank[]) {

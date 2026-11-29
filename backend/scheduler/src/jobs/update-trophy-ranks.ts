@@ -42,19 +42,27 @@ import {
 import { log } from 'shared/utils'
 import { relayTrophyPrizeBroadcasts } from './settle-trophy-prizes'
 
-// How many of the richest fresh snapshots the Net Worth rank checks for
-// recent trading (see its query).
-const NET_WORTH_RANK_CANDIDATES = 1_000
-
 const valueQueries: Record<string, string> = {
-  // Restrict the indexed bet and order lookups to the richest candidates.
-  // Every Minnow can rank, but only the 25 richest active traders do: on
-  // prod (29 Nov) 554 of the top 1,000 had bet in the last 90 days, while
-  // checking all ~8,000 fresh snapshots would run the lookups ~6,000 times.
-  'net-worth': `with candidates as materialized (
-      select * from trophy_net_worth_sample
-      where value >= $[threshold] and value < 'Infinity'::numeric
-      order by value desc limit $[netWorthCandidates]
+  // Every Minnow can rank, but only the 25 richest active traders do. A
+  // recent lastBetTime proves activity without a lookup. Below the 25th such
+  // eligible score nobody can make the top 25, so only accounts at or above
+  // it need the indexed bet and order lookups (prod, 29 Nov: ~8,000 fresh
+  // snapshots above Minnow, ~6,000 of them without a recent lastBetTime).
+  'net-worth': `with eligible as materialized (
+      select sample.* from trophy_net_worth_sample sample
+      join users person on person.id = sample.user_id
+      where sample.value >= $[threshold] and sample.value < 'Infinity'::numeric
+        and ${TROPHY_PERSON_FILTER}
+        and not exists (select 1 from trophy_rank_exclusions e where e.user_id = sample.user_id)
+    ), candidates as materialized (
+      select * from eligible
+      where value >= coalesce((
+        select recent.value from eligible recent
+        where recent.last_bet_time between
+          extract(epoch from (now() - make_interval(days => $[activeDays]))) * 1000
+          and extract(epoch from now()) * 1000
+        order by recent.value desc offset ($[maxRank] - 1) limit 1
+      ), $[threshold])
     )
     select n.user_id, n.value from candidates n
     where n.last_bet_time between
@@ -347,7 +355,6 @@ async function readTrophyRanks(tx: SupabaseTransaction) {
       def.id === 'net-worth' ? withNetWorthPeaks(holders) : holders,
       {
         threshold: getRankThreshold(def),
-        netWorthCandidates: NET_WORTH_RANK_CANDIDATES,
         maxRank: MAX_TROPHY_RANK,
         activeDays: NET_WORTH_RANK_ACTIVE_DAYS,
         bannedTradingIds: BANNED_TRADING_USER_IDS,

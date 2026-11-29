@@ -24,7 +24,6 @@ import {
   getMaxShowcasePins,
   getTrophyDisplayStats,
   getTrophyPinId,
-  getTopMilestone,
   hasRankPinArt,
 } from 'common/trophies'
 import { Col } from 'web/components/layout/col'
@@ -323,6 +322,9 @@ export function getTrophyShowcaseBadge(
   // A Net Worth pin shows the title only while still at the ranked tier.
   const rank =
     status && status.current?.id !== held?.milestone.id ? undefined : held
+  // A claim unlocks the pin; a held title shows the tier its score reached,
+  // which can be above the highest claim.
+  const shown = rank ? rank.milestone : milestone
   const history = status?.previousBest
     ? `Best: ${status.previousBest.name}`
     : undefined
@@ -332,13 +334,10 @@ export function getTrophyShowcaseBadge(
   return {
     id: getTrophyPinId(def.id),
     label: historic ? `Best: ${milestone.name}` : rank?.title ?? milestone.name,
-    rankTier: rank?.tier,
-    artRankTier:
-      rank &&
-      milestone.id === getTopMilestone(def).id &&
-      hasRankPinArt(def, rank.value)
-        ? rank.tier
-        : undefined,
+    // The ring follows the title held tonight, even after Net Worth moves
+    // to another tier.
+    rankTier: historic ? undefined : held?.tier,
+    artRankTier: rank && hasRankPinArt(def, rank.value) ? rank.tier : undefined,
     stat: historic ? score : [score, history].filter(Boolean).join(' · '),
     detail: held
       ? `${def.label} · #${held.rank}`
@@ -349,9 +348,9 @@ export function getTrophyShowcaseBadge(
             ? ''
             : ` ${def.unit}`
         }`,
-    emoji: milestone.emoji,
-    art: { trophyId: def.id, milestone },
-    tier: historic ? 'gray' : milestone.tier,
+    emoji: shown.emoji,
+    art: { trophyId: def.id, milestone: shown },
+    tier: historic ? 'gray' : shown.tier,
   }
 }
 
