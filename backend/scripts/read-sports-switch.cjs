@@ -1,6 +1,7 @@
 // gcloud emits JSON. Legacy Compute Engine container declarations contain YAML.
 const { readFileSync } = require('node:fs')
 const { parse } = require('yaml')
+const { join } = require('node:path')
 
 const flag = 'NEXT_PUBLIC_SPORTS_BDL_ENABLED'
 
@@ -51,7 +52,12 @@ function readSportsSwitch(resource, service) {
   const startup = entry('startup-script')?.value
   if (!startup && !entry('startup-script-url'))
     return legacySwitch(legacy.value, service)
-  if (/^\s*ENV_LINES=\$\(md container-env\)\s*$/m.test(startup ?? ''))
+  const deployedLauncher = readFileSync(
+    join(__dirname, '../deploy/cos-container-startup.sh'),
+    'utf8'
+  )
+  const normalize = (source) => source.replace(/\r\n/g, '\n').trimEnd()
+  if (startup && normalize(startup) === normalize(deployedLauncher))
     return modernSwitch(modern.value)
   const current = modernSwitch(modern.value)
   if (current === legacySwitch(legacy.value, service)) return current

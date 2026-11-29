@@ -1,4 +1,6 @@
 const test = require('node:test')
+const { readFileSync } = require('node:fs')
+const { join } = require('node:path')
 const assert = require('node:assert/strict')
 const { readSportsSwitch } = require('./read-sports-switch.cjs')
 
@@ -51,10 +53,19 @@ test('overlapping metadata follows the active launcher during migration', () => 
     { name: 'api', env: [{ name: flag, value: 'false' }] },
   ])
   const newer = modern(flag + '=true')
+  const launcher = readFileSync(
+    join(__dirname, '../deploy/cos-container-startup.sh'),
+    'utf8'
+  )
   const startup = {
     key: 'startup-script',
-    value: 'ENV_LINES=$(md container-env)',
+    value: launcher.replace(/\r?\n/g, '\r\n'),
   }
+  const unused = {
+    key: 'startup-script',
+    value: 'unused() {\nENV_LINES=$(md container-env)\n}',
+  }
+  assert.throws(() => readSportsSwitch(template(old, newer, unused), 'api'))
   assert.equal(readSportsSwitch(template(old, newer), 'api'), 'false')
   assert.equal(readSportsSwitch(template(old, newer, startup), 'api'), 'true')
   const remote = { key: 'startup-script-url', value: 'gs://example/startup.sh' }
