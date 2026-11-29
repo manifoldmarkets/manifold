@@ -288,11 +288,14 @@ export const FieldVal = {
     if (typeof n !== 'number' || !Number.isFinite(n)) {
       throw new Error(`FieldVal.increment: expected a finite number, got ${n}`)
     }
+    // A field that is missing, or JSON null, counts as 0, as Firestore's
+    // increment does. Read as JSON, a missing field made the sum null, so the
+    // write stored null and lost the amount; JSON null failed the cast.
     return (fieldName: string) =>
-      pgp.as.format(`|| jsonb_build_object($1, (data->$1)::numeric + $2)`, [
-        fieldName,
-        n,
-      ])
+      pgp.as.format(
+        `|| jsonb_build_object($1, coalesce((data->>$1)::numeric, 0) + $2)`,
+        [fieldName, n]
+      )
   },
 
   delete: () => (fieldName: string) => pgp.as.format(`- $1`, [fieldName]),
