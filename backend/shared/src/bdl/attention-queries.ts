@@ -28,7 +28,11 @@ type Row = Omit<SportsAttentionItem, 'href'> & {
   creatorUsername: string | null
   slug: string | null
 }
-type Query = { limit?: number; cursor?: string }
+type Query = {
+  limit?: number
+  cursor?: string
+  providerGroup?: 'bdl' | 'other'
+}
 
 // These fields are stored as JSON numbers in epoch milliseconds. A CASE guards
 // the cast even if the planner reorders the surrounding WHERE conditions.
@@ -51,7 +55,7 @@ const f1SessionMs =
 
 export async function getSportsAttention(
   pg: SupabaseDirectClient,
-  { limit = SPORTS_ATTENTION_DEFAULT_LIMIT, cursor }: Query = {},
+  { limit = SPORTS_ATTENTION_DEFAULT_LIMIT, cursor, providerGroup }: Query = {},
   now = Date.now()
 ): Promise<SportsAttentionPage> {
   const after = cursor === undefined ? null : parseSportsAttentionCursor(cursor)
@@ -158,6 +162,7 @@ export async function getSportsAttention(
       since::double precision as since, close_ms::double precision as "closeTime"
     from incidents
     where (reason is not null or since < $2)
+      and ($9::text is null or (provider = 'bdl') = ($9::text = 'bdl'))
       -- A dated incident first seen after this page sequence belongs on the next refresh.
       and ($4::text is null or reason is null or marked is null or marked <= $2 or marked > $8)
       and ($4::text is null or (coalesce(since,${
@@ -175,6 +180,7 @@ export async function getSportsAttention(
       limit + 1,
       BDL_LEAGUE_KEYS,
       now,
+      providerGroup ?? null,
     ]
   )
 

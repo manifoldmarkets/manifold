@@ -10,12 +10,18 @@ type LegacyMarket = Pick<SportsMarket, 'id' | 'question' | 'url' | 'closeTime'>
 const action =
   'text-primary-700 min-h-[40px] rounded px-2 text-sm underline disabled:opacity-50'
 
-export function AdminSportsAttention({ overdue }: { overdue: LegacyMarket[] }) {
+type QueueProps = { providerGroup?: 'bdl' | 'other'; overdue: LegacyMarket[] }
+
+export function AdminSportsAttention({ overdue, providerGroup }: QueueProps) {
   const user = useUser()
   const isAdmin = useAdmin()
   const authorized = useIsAuthorized()
   return authorized && isAdmin && user ? (
-    <AttentionQueue key={user.id} overdue={overdue} />
+    <AttentionQueue
+      key={user.id + (providerGroup ?? 'all')}
+      providerGroup={providerGroup}
+      overdue={overdue}
+    />
   ) : (
     <SelectedLeagueOverdue markets={overdue} />
   )
@@ -48,7 +54,7 @@ function queueStatus(state: PageState | undefined, page: number) {
   }
 }
 
-function AttentionQueue({ overdue }: { overdue: LegacyMarket[] }) {
+function AttentionQueue({ overdue, providerGroup }: QueueProps) {
   // A cursor belongs to the previous page. Refresh starts again at the oldest item.
   const [cursors, setCursors] = useState<string[]>([])
   const [response, setResponse] = useState<{
@@ -64,7 +70,7 @@ function AttentionQueue({ overdue }: { overdue: LegacyMarket[] }) {
     }
     void api(
       'admin-sports-bdl-attention',
-      { cursor: cursors[cursors.length - 1] },
+      { providerGroup, cursor: cursors[cursors.length - 1] },
       { cache: 'no-store', signal: controller.signal }
     ).then(
       (page) => receive({ kind: 'ready', page }),
@@ -81,17 +87,23 @@ function AttentionQueue({ overdue }: { overdue: LegacyMarket[] }) {
       }
     )
     return () => controller.abort()
-  }, [cursors])
+  }, [cursors, providerGroup])
 
   const retry = state?.kind === 'error' || state?.kind === 'unavailable'
   const next = state?.kind === 'ready' ? state.page.nextCursor : null
   return (
     <section
-      aria-label="Cross-provider attention queue"
+      aria-label="Markets needing attention"
       className="min-w-0 space-y-3"
     >
       <div className="flex flex-wrap items-center justify-between gap-x-4">
-        <h3 className="text-ink-900 font-semibold">All providers</h3>
+        <h3 className="text-ink-900 font-semibold">
+          {providerGroup === 'bdl'
+            ? 'BALLDONTLIE'
+            : providerGroup === 'other'
+            ? 'Other providers'
+            : 'All providers'}
+        </h3>
         <button
           type="button"
           className={action}

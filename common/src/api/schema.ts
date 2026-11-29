@@ -5571,6 +5571,7 @@ export const API = (_apiTypeCheck = {
     cache: 'private, no-store',
     props: z
       .object({
+        providerGroup: z.enum(['bdl', 'other']).optional(),
         limit: z
           .union([z.number(), z.string().regex(/^[1-9]\d{0,2}$/)])
           .pipe(z.coerce.number().int().min(1).max(SPORTS_ATTENTION_MAX_LIMIT))
