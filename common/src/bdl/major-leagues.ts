@@ -1,3 +1,4 @@
+import type { BdlLeagueKey } from './leagues'
 import type { SportsOpeningLine } from '../sports-kickoff-interface'
 
 /** PostgreSQL integer columns hold whole-mana funding settings. */
@@ -22,7 +23,7 @@ export interface MajorSettings {
   baseAnte: number
   startsOn: string
   groupSlugs: string[]
-  waveLeagueKeys: MajorLeague[]
+  waveLeagueKeys: BdlLeagueKey[]
   limits: {
     perLeagueDailyAnte: number | null
     perWaveAnte: number | null

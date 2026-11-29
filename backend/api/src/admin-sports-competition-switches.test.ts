@@ -1,7 +1,7 @@
 import { createSupabaseDirectClient } from 'shared/supabase/init'
 import {
   getCompetitionSwitchRows,
-  getCompetitionSwitches,
+  getCreationSwitches,
   setCompetitionSwitch,
 } from 'shared/supabase/sports-competition-switches'
 import {
@@ -16,7 +16,7 @@ jest.mock('shared/supabase/init', () => ({
 }))
 jest.mock('shared/supabase/sports-competition-switches', () => ({
   getCompetitionSwitchRows: jest.fn(),
-  getCompetitionSwitches: jest.fn(),
+  getCreationSwitches: jest.fn(),
   setCompetitionSwitch: jest.fn(),
 }))
 
@@ -50,7 +50,7 @@ beforeEach(() => {
       db as unknown as ReturnType<typeof createSupabaseDirectClient>
     )
   jest.mocked(getCompetitionSwitchRows).mockResolvedValue([])
-  jest.mocked(getCompetitionSwitches).mockResolvedValue({})
+  jest.mocked(getCreationSwitches).mockResolvedValue({})
 })
 const originalEnv = process.env
 afterEach(() => {
@@ -70,14 +70,18 @@ it('exposes legacy phases and applies a legacy switch with no new lock or budget
     userId: auth.uid,
   })
   expect(db.tx).not.toHaveBeenCalled()
-  expect(getCompetitionSwitches).not.toHaveBeenCalled()
+  expect(getCreationSwitches).not.toHaveBeenCalled()
 })
 it('serializes a switch change and rechecks conflicting providers after opt-in', async () => {
   process.env.NEXT_PUBLIC_SPORTS_BDL_ENABLED = 'true'
+  expect(
+    (await get({}, auth)).switches.some((s) => s.phase === bdl.phase)
+  ).toBe(false)
+  await expect(set(bdl, auth)).rejects.toMatchObject({ code: 410 })
   jest
-    .mocked(getCompetitionSwitches)
-    .mockResolvedValue({ [legacy.competitionId + ':' + legacy.phase]: true })
-  await expect(set(bdl, auth)).rejects.toMatchObject({ code: 400 })
+    .mocked(getCreationSwitches)
+    .mockResolvedValue({ [bdl.competitionId + ':' + bdl.phase]: true })
+  await expect(set(legacy, auth)).rejects.toMatchObject({ code: 400 })
   expect(tx.one).toHaveBeenCalledTimes(1)
   expect(tx.one).toHaveBeenCalledWith(
     "select pg_advisory_xact_lock(hashtext('sports-creation-budget'))"

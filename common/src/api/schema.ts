@@ -82,6 +82,11 @@ import { SportsLeaderboards } from 'common/sports-leaderboards'
 import { rolloutSportsScoreSchema } from 'common/sports-scoreboard'
 import { ElectionLeaderboards } from 'common/election-leaderboards'
 import { CompetitionSwitchState } from 'common/sports-calendar'
+import {
+  AUTOMATION_SCOPES,
+  isAutomationLeague,
+  LeagueAutomationRow,
+} from 'common/bdl/league-automation'
 import { isBdlLeagueKey } from 'common/bdl/leagues'
 import {
   MAJOR_LEAGUES,
@@ -187,6 +192,19 @@ const creationAmount = z
   .int()
   .nonnegative()
   .max(MAX_SPORTS_CREATION_AMOUNT)
+const leagueAutomationRow = z
+  .object({
+    scope: z.string().refine((scope) => AUTOMATION_SCOPES.includes(scope)),
+    enabled: z.boolean(),
+    baseAnte: creationAmount.min(1).nullable(),
+    cap: creationAmount.nullable(),
+  })
+  .strict()
+  .refine((row) =>
+    isAutomationLeague(row.scope)
+      ? row.baseAnte !== null
+      : row.baseAnte === null && !row.enabled
+  )
 const positiveId = z.number().int().positive().max(Number.MAX_SAFE_INTEGER)
 const creationConfirmation = z
   .object({
@@ -5407,6 +5425,41 @@ export const API = (_apiTypeCheck = {
     returns: {} as MarketLinks,
   },
 
+  'admin-sports-league-automation': {
+    method: 'GET',
+    visibility: 'undocumented',
+    authed: true,
+    cache: 'private, no-store',
+    props: z.object({}).strict(),
+    returns: {} as { rows: LeagueAutomationRow[] },
+  },
+  'admin-set-sports-league-automation': {
+    method: 'POST',
+    visibility: 'undocumented',
+    authed: true,
+    props: z
+      .object({
+        changes: z
+          .array(
+            z
+              .object({
+                expected: leagueAutomationRow,
+                next: leagueAutomationRow,
+              })
+              .strict()
+              .refine(({ expected, next }) => expected.scope === next.scope)
+          )
+          .min(1)
+          .max(AUTOMATION_SCOPES.length)
+          .refine(
+            (changes) =>
+              new Set(changes.map(({ expected }) => expected.scope)).size ===
+              changes.length
+          ),
+      })
+      .strict(),
+    returns: {} as { saved: true },
+  },
   'admin-sports-creation-settings': {
     method: 'GET',
     visibility: 'undocumented',

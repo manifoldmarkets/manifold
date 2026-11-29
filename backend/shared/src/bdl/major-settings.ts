@@ -1,12 +1,15 @@
 import { BDL_LEAGUE_KEYS, isBdlLeagueKey } from 'common/bdl/leagues'
 import {
-  MAJOR_LEAGUES,
-  MAJOR_WAVES,
   MajorLeague,
   MajorSettingRow,
   StoredMajorSettingRow,
   MajorSettings,
 } from 'common/bdl/major-leagues'
+import {
+  AUTOMATION_SHARED_SCOPES,
+  AUTOMATION_WAVES,
+  isAutomationLeague,
+} from 'common/bdl/league-automation'
 import { APIError } from 'common/api/utils'
 import { isSportsBdlEnabled } from 'common/bdl/rollout'
 import { isEqual } from 'lodash'
@@ -15,7 +18,7 @@ import type { SupabaseDirectClient } from '../supabase/init'
 export const SPORTS_CREATION_BUDGET_LOCK_SQL =
   "select pg_advisory_xact_lock(hashtext('sports-creation-budget'))"
 export type { MajorSettings }
-const sharedScopes = ['global', 'wave:1', 'wave:2', 'wave:3']
+const sharedScopes: readonly string[] = AUTOMATION_SHARED_SCOPES
 const knownScopes = [...BDL_LEAGUE_KEYS, ...sharedScopes]
 
 export async function creationSettings(
@@ -97,7 +100,7 @@ export async function getMajorSettings(
   pg: Pick<SupabaseDirectClient, 'manyOrNone'>,
   league: MajorLeague
 ): Promise<MajorSettings | null> {
-  const wave = MAJOR_WAVES[league]
+  const wave = AUTOMATION_WAVES[league]
   const settings = await creationSettings(pg, [
     league,
     'wave:' + wave,
@@ -119,7 +122,9 @@ export async function getMajorSettings(
     baseAnte: local.baseAnte,
     startsOn: local.startsOn,
     groupSlugs: local.groupSlugs,
-    waveLeagueKeys: MAJOR_LEAGUES.filter((key) => MAJOR_WAVES[key] === wave),
+    waveLeagueKeys: BDL_LEAGUE_KEYS.filter(
+      (key) => isAutomationLeague(key) && AUTOMATION_WAVES[key] === wave
+    ),
     limits: {
       perLeagueDailyAnte: local.cap,
       perWaveAnte: waveLimit.cap,

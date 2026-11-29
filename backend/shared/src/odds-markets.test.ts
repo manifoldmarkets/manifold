@@ -1771,6 +1771,11 @@ it.each(['off', 'dual', 'on'] as const)(
         'Regular Season (BDL)': state === 'dual',
       },
     })
+    db.pg.manyOrNone.mockImplementation(async (sql: string) =>
+      sql.includes('sports_creation_settings')
+        ? [{ scope: 'nba', enabled: state === 'dual' }]
+        : []
+    )
     jest.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-11-21T15:00:00Z'))
     jest.mocked(getUpcomingOdds).mockResolvedValue([
       {

@@ -22,7 +22,6 @@ import {
   autoCreates,
   calendarEntriesOverlapping,
   CompetitionSwitches,
-  competitionSwitchError,
   SPORT_LEAGUE_LABEL,
   SportsCalendarEntry,
 } from 'common/sports-calendar'
@@ -54,7 +53,7 @@ import {
   createSupabaseDirectClient,
   SupabaseDirectClient,
 } from '../supabase/init'
-import { getCompetitionSwitches } from '../supabase/sports-competition-switches'
+import { getCreationSwitches } from '../supabase/sports-competition-switches'
 import { anythingToRichText } from '../tiptap'
 import { isProd, log } from '../utils'
 import {
@@ -117,8 +116,7 @@ function eligiblePhases(
     (phase) =>
       (!options.competitionId ||
         phase.competitionId === options.competitionId) &&
-      autoCreates(phase, switches) &&
-      !competitionSwitchError(phase.competitionId, phase.phase, true, switches)
+      autoCreates(phase, switches)
   )
   // A schedule window can span several phases. For a particular game, every
   // indistinguishable phase covering its kickoff must permit creation.
@@ -218,7 +216,7 @@ export async function runMajorCreation(
   const pg = deps.pg ?? createSupabaseDirectClient()
   const clock = deps.clock ?? bdlClock()
   const role = options.role ?? 'dev'
-  const switches = await getCompetitionSwitches(pg)
+  const switches = await getCreationSwitches(pg)
   const selected = options.keys && new Set(options.keys)
   const batch = new Set<string>(),
     planned = new Map<MajorLeague, number>()
@@ -290,7 +288,7 @@ export async function runMajorCreation(
                 league,
                 began,
                 began + maxLead,
-                await getCompetitionSwitches(pg),
+                await getCreationSwitches(pg),
                 options
               ).length > 0,
           })
@@ -539,7 +537,7 @@ export async function runMajorCreation(
                   }
                   reportLow(status.lowBalance)
                   const [latest, current] = await Promise.all([
-                    getCompetitionSwitches(tx),
+                    getCreationSwitches(tx),
                     getMajorSettings(tx, league),
                   ])
                   if (
