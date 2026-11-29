@@ -245,6 +245,7 @@ it('rotates a bounded page of holds and lets an unrelated funded market proceed 
     cursor,
     expect.any(String),
     ['nba'],
+    expect.any(Number),
   ])
   expect(paid).toEqual([home.id])
 })

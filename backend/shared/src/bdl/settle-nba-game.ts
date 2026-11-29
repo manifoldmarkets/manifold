@@ -3,7 +3,10 @@ import { isEqual, isMatch } from 'lodash'
 import { isSportsBdlEnabled } from 'common/bdl/rollout'
 import { isMultiCpmm } from 'common/contract'
 import { MANIFOLD_SPORTS_USER_IDS } from 'common/sports'
-import { nbaFirstResolution } from './nba-result-watch'
+import {
+  NBA_CORRECTION_WINDOW_MS,
+  nbaFirstResolution,
+} from './nba-result-watch'
 import { sportsCreator } from '../odds-markets'
 import { resolveMarketHelper } from '../resolve-market-helpers'
 import type { SupabaseDirectClient } from '../supabase/init'
@@ -96,6 +99,8 @@ export async function settleMajorGame(
   )
 }
 
+const CORRECTION_RETRY_GRACE_MS = 4 * 24 * 3600_000
+
 export async function settlePendingMajorGames(
   pg: SupabaseDirectClient,
   afterId = '',
@@ -106,11 +111,20 @@ export async function settlePendingMajorGames(
     `select id, exists(select 1 from sports_resolution_notices n where n.contract_id=c.id) as "pendingNotice" from contracts c where creator_id = any($1) and id > $2
       and token = 'MANA' and visibility = 'public' and deleted is not true
       and data @> $3::jsonb and data->>'sportsLeagueKey'=any($4::text[]) and data ? 'sportsFundedAnswerIds'
-      and (data ? 'sportsPendingCorrection' or data ? 'sportsCorrectionObservation'
+      and (data ? 'sportsPendingCorrection'
+        or (data ? 'sportsCorrectionObservation' and coalesce((data->>'sportsFirstResolutionTime')::numeric, 0) > $5::bigint)
         or (resolution is null and close_time <= now() and data ? 'sportsFinalObservation' and ${nbaFirstResolution} is null)
         or exists(select 1 from sports_resolution_notices n where n.contract_id=c.id))
       order by id limit 20`,
-    [MANIFOLD_SPORTS_USER_IDS, afterId, JSON.stringify(fundedSports), leagues]
+    [
+      MANIFOLD_SPORTS_USER_IDS,
+      afterId,
+      JSON.stringify(fundedSports),
+      leagues,
+      // A correction that can't apply (for example after a moderator's split
+      // resolution) stops costing a provider read a few days after the window.
+      Date.now() - NBA_CORRECTION_WINDOW_MS - CORRECTION_RETRY_GRACE_MS,
+    ]
   )
   for (const { id, pendingNotice } of rows) {
     if (!isSportsBdlEnabled()) break
