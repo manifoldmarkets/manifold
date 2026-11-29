@@ -349,3 +349,35 @@ it('does zero I/O for the 2026 football season, bowls, the unverified basketball
   ).toEqual([])
   expect(requests).toHaveLength(0)
 })
+
+it('keeps scores attached to their provider IDs when a neutral game reverses sides, and recognizes a withdrawn final', async () => {
+  const game = fixture('ncaab', 'games__recorded-championship-game')
+  const swapped = {
+    ...game,
+    home_team: game.visitor_team,
+    visitor_team: game.home_team,
+    home_score: game.away_score,
+    away_score: game.home_score,
+  }
+  for (const [raw, status] of [
+    [swapped, 'final'],
+    [{ ...swapped, status_state: 'withdrawn' }, 'canceled'],
+  ] as const) {
+    const { client } = offline({ games: [raw] })
+    const result = await fetchCollegeMoneylineGames(
+      client,
+      'ncaab',
+      '2026-04-06',
+      '2026-04-06',
+      fundedGame(game)
+    )
+    expect(result).toMatchObject([
+      {
+        status,
+        home: { id: fundedTeams(game).awayId },
+        away: { id: fundedTeams(game).homeId },
+      },
+    ])
+    if (status === 'final') expect(result[0].homeScore).toBe(game.away_score)
+  }
+})

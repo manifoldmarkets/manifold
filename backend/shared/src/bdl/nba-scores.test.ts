@@ -1123,3 +1123,110 @@ it('gets a fresh canonical read after a manual unresolve even when the official 
   await nbaScores.pollNbaScores(pg, new Map())
   expect(requests.length).toBe(count)
 })
+
+it('polls a funded domestic draw with live updates off, then follows the same event and shares after payout', async () => {
+  const [, draw] = (
+    JSON.parse(
+      readFileSync(
+        join(
+          __dirname,
+          '../../test/fixtures/bdl/epl/matches__recorded-regulation.json'
+        ),
+        'utf8'
+      )
+    ) as { data: Row[] }
+  ).data
+  const iso = '2026-11-21T18:00:00.000Z'
+  now = Date.parse(iso) + 3 * 3_600_000
+  const id = await market({
+    sportsLeagueKey: 'epl',
+    sportsEventId: 'bdl:epl:3818207',
+    sportsCompetitionId: 'epl-2026-27',
+    sportsCompetitionPhase: 'Season (BDL)',
+    sportsStartTimestamp: iso,
+    sportsHomeTeam: 'Everton',
+    sportsAwayTeam: 'Manchester United',
+    sportsHomeTeamId: '9',
+    sportsAwayTeamId: '14',
+    sportsFundedAnswerIds: ['everton', 'man-utd', 'draw'],
+    sportsEntrantIds: [9, 14, null],
+  })
+  wire = [{ ...draw, date: iso }]
+  await nbaScores.pollMajorScores(pg, new Map(), undefined, ['epl'])
+  expect(requests.map((r) => r.pathname)).toEqual(['/epl/v2/matches'])
+  expect(requests[0].searchParams.getAll('team_ids[]')).toEqual(['9'])
+  expect(await stored(id)).toMatchObject({
+    sportsHomeScore: 2,
+    sportsAwayScore: 2,
+    sportsLiveStatus: 'FINISHED',
+    sportsFinalObservation: expect.objectContaining({
+      sportsEventId: 'bdl:epl:3818207',
+      sportsLeagueKey: 'epl',
+    }),
+  })
+  await db.query(
+    "update contracts set resolution='draw', data=data || $1::jsonb where id=$2",
+    [JSON.stringify({ isResolved: true, resolutionTime: now }), id]
+  )
+  await db.query(
+    'insert into contract_edits(contract_id,idempotency_key) values ($1,$2)',
+    [id, 'resolution:market:' + now]
+  )
+  now += 36 * 3_600_000
+  wire = [{ ...draw, date: iso, home_score: 3 }]
+  await nbaScores.pollMajorScores(pg, new Map(), undefined, ['epl'])
+  expect(await stored(id)).toMatchObject({
+    sportsCorrectionObservation: expect.objectContaining({
+      sportsHomeScore: 3,
+      sportsAwayScore: 2,
+    }),
+  })
+  now += 37 * 3_600_000
+  await nbaScores.pollMajorScores(pg, new Map(), undefined, ['epl'])
+  expect(requests).toHaveLength(2)
+})
+
+it('checks funded college entrants separately for mismatched markets on the same game ID', async () => {
+  const recorded = JSON.parse(
+    readFileSync(
+      join(
+        __dirname,
+        '../../test/fixtures/bdl/ncaab/games__recorded-championship-game.json'
+      ),
+      'utf8'
+    )
+  ) as { data: Row[] }
+  detail = {
+    ...recorded.data[0],
+    season: 2026,
+    date: '2027-03-17T22:40:00.000Z',
+  }
+  now = Date.parse('2027-03-18T02:00:00Z')
+  const matchup = {
+    sportsLeagueKey: 'ncaab',
+    sportsEventId: 'bdl:ncaab:2798561',
+    sportsCompetitionId: 'ncaab-tournament-2027',
+    sportsStartTimestamp: '2027-03-17T22:40:00.000Z',
+    sportsHomeTeam: 'Howard Bison',
+    sportsHomeTeamId: '201',
+    sportsAwayTeam: 'UMBC Retrievers',
+    sportsAwayTeamId: '37',
+    sportsEntrantIds: [201, 37],
+    sportsFundedAnswerIds: ['home', 'away'],
+  }
+  const outdated = await market({
+    ...matchup,
+    sportsAwayTeamId: '27',
+    sportsEntrantIds: [201, 27],
+  })
+  const correct = await market(matchup)
+  await nbaScores.pollMajorScores(pg, new Map(), undefined, ['ncaab'])
+  expect((await stored(outdated)).sportsFinalObservation).toBeUndefined()
+  expect(await stored(correct)).toMatchObject({
+    sportsHomeScore: 86,
+    sportsAwayScore: 83,
+    sportsFinalObservation: expect.objectContaining({
+      sportsEventId: matchup.sportsEventId,
+    }),
+  })
+})

@@ -1,4 +1,10 @@
-import { MAJOR_LEAGUES, MajorLeague } from 'common/bdl/major-leagues'
+import {
+  MONEYLINE_LEAGUES,
+  isMajorLeague,
+  type MoneylineLeague,
+} from 'common/bdl/major-leagues'
+import { BDL_LEAGUES } from 'common/bdl/leagues'
+import { fetchFundedTeamGame } from './funded-team-game'
 import { SPORTS_CALENDAR } from 'common/sports-calendar'
 import { groupBy } from 'lodash'
 import { isSportsBdlEnabled } from 'common/bdl/rollout'
@@ -37,12 +43,14 @@ type Market = {
   id: string
   event: string
   competition: string
-  league: MajorLeague
+  league: MoneylineLeague
+  homeName: string
+  awayName: string
   phase: string | null
   paid: boolean
   firstPaidAt: number | null
   fundedAnswers: string[]
-  entrants: number[]
+  entrants: (number | null)[]
   start: string
   closeMs: number
   home: string
@@ -83,7 +91,11 @@ async function nbaPolling(pg: SupabaseDirectClient, markets: Market[]) {
     const live =
       now < closeTime ? bdlLiveInterval(market.league, market.id, settings) : 0
     const finals = finalsPollInterval(
-      { sport: market.league, startTime: start, closeTime },
+      {
+        sport: BDL_LEAGUES[market.league].sportId,
+        startTime: start,
+        closeTime,
+      },
       now,
       settings.finals
     )
@@ -107,6 +119,7 @@ export function majorScorePatch(
       game.awayScore === null ||
       (game.status === 'final' &&
         game.homeScore === game.awayScore &&
+        !BDL_LEAGUES[market.league].threeWay &&
         !(market.league === 'nfl' && game.postseason === false)))
   )
     return null
@@ -131,12 +144,12 @@ export function majorScorePatch(
 
 export type MajorPollAttempts = Map<string, { live?: number; finals?: number }>
 
-/** One NBA slate read supplies every due market on that Eastern game day. */
+/** Share US-major slates; read college and domestic club finals by the funded game identity. */
 export async function pollMajorScores(
   pg: SupabaseDirectClient,
   lastAttempts: MajorPollAttempts,
   signal?: AbortSignal,
-  leagues: readonly MajorLeague[] = MAJOR_LEAGUES
+  leagues: readonly MoneylineLeague[] = MONEYLINE_LEAGUES
 ) {
   const active = () => !signal?.aborted && isSportsBdlEnabled()
   if (
@@ -152,6 +165,7 @@ export async function pollMajorScores(
             data->>'sportsLeagueKey' as league, data->>'sportsCompetitionPhase' as phase,
             data->>'sportsCompetitionId' as competition, data->>'sportsStartTimestamp' as start,
             data->>'sportsHomeTeamId' as home, data->>'sportsAwayTeamId' as away,
+            data->>'sportsHomeTeam' as "homeName", data->>'sportsAwayTeam' as "awayName",
             (extract(epoch from close_time)*1000)::double precision as "closeMs"
        from contracts c
        cross join lateral (select case when c.data ? 'sportsFinalObservation' then
@@ -191,6 +205,8 @@ export async function pollMajorScores(
   })
   const eligible = markets.flatMap((market) => {
     const parsed = parseBdlEventId(market.event)
+    const threeWay = BDL_LEAGUES[market.league].threeWay
+    const answerCount = threeWay ? 3 : 2
     const start = parseSportsKickoffMs(market.start)
     if (
       !parsed ||
@@ -201,10 +217,11 @@ export async function pollMajorScores(
       !/^[1-9]\d*$/.test(market.home) ||
       !/^[1-9]\d*$/.test(market.away) ||
       market.home === market.away ||
-      market.fundedAnswers.length !== 2 ||
+      market.fundedAnswers.length !== answerCount ||
       market.fundedAnswers.some((id) => typeof id !== 'string' || !id) ||
-      market.fundedAnswers[0] === market.fundedAnswers[1] ||
-      market.entrants.length !== 2 ||
+      new Set(market.fundedAnswers).size !== answerCount ||
+      market.entrants.length !== answerCount ||
+      (threeWay && market.entrants[2] !== null) ||
       !market.entrants.includes(Number(market.home)) ||
       !market.entrants.includes(Number(market.away))
     )
@@ -221,7 +238,10 @@ export async function pollMajorScores(
         ...market,
         gameId: parsed.id,
         // Paid games always use the canonical game record, never a sibling's slate.
-        slate: market.paid ? 'paid:' + parsed.id : easternDay.format(start),
+        slate:
+          market.paid || !isMajorLeague(market.league)
+            ? 'game:' + parsed.id
+            : easternDay.format(start),
         liveDue,
         finalsDue,
         // A requesting market must keep its original due lane. A sibling may
@@ -251,7 +271,11 @@ export async function pollMajorScores(
     patch: NonNullable<ReturnType<typeof majorScorePatch>>
   }[] = []
   for (const slate of Object.values(
-    groupBy(eligible, (m) => m.league + ':' + m.slate)
+    groupBy(eligible, (m) =>
+      isMajorLeague(m.league)
+        ? m.league + ':' + m.slate
+        : JSON.stringify([m.league, m.gameId, m.competition, m.home, m.away])
+    )
   )) {
     if (!active()) return
     const { league, slate: day } = slate[0]
@@ -272,7 +296,7 @@ export async function pollMajorScores(
     const ids = new Set(due.map((m) => m.gameId))
     const readStartedAt = Date.now()
     let games: MajorGame[] = []
-    if (!due[0].paid) {
+    if (isMajorLeague(league) && !due[0].paid) {
       try {
         games = await fetchMajorGames(client, league, day, day, ids)
       } catch (error) {
@@ -288,7 +312,13 @@ export async function pollMajorScores(
     )
     const candidates = due[0].paid ? due : slate
     const missing = new Set(
-      due.filter((m) => m.finalsDue && !byId.has(m.gameId)).map((m) => m.gameId)
+      due
+        .filter(
+          (m) =>
+            (m.finalsDue || (!isMajorLeague(league) && m.liveDue)) &&
+            !byId.has(m.gameId)
+        )
+        .map((m) => m.gameId)
     )
     // Close a verified slate final before an unrelated postponed game waits
     // on its detail endpoint. A missing row alone never certifies a result.
@@ -300,11 +330,14 @@ export async function pollMajorScores(
       if (!active()) return
       if (missing.delete(market.gameId)) {
         try {
-          const canonical = await fetchMajorGameById(
-            client,
-            league,
-            market.gameId
-          )
+          const canonical = isMajorLeague(league)
+            ? await fetchMajorGameById(client, league, market.gameId)
+            : await fetchFundedTeamGame(client, league, {
+                id: market.gameId,
+                competitionId: market.competition,
+                home: { id: Number(market.home), name: market.homeName },
+                away: { id: Number(market.away), name: market.awayName },
+              })
           if (canonical)
             byId.set(market.gameId, { game: canonical, receivedAt: Date.now() })
         } catch (error) {
@@ -322,8 +355,16 @@ export async function pollMajorScores(
       if (!game.eligible) continue
       const same = market.home === String(game.home.id)
       const teams = {
-        sportsHomeTeam: same ? game.home.name : game.away.name,
-        sportsAwayTeam: same ? game.away.name : game.home.name,
+        sportsHomeTeam: isMajorLeague(league)
+          ? same
+            ? game.home.name
+            : game.away.name
+          : market.homeName,
+        sportsAwayTeam: isMajorLeague(league)
+          ? same
+            ? game.away.name
+            : game.home.name
+          : market.awayName,
       }
       const identity = {
         ...majorMoneyline,
