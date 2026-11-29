@@ -1112,3 +1112,40 @@ it('uses the legacy single capped close-time scan and original scores when rollo
     jest.mocked(isSportsBdlEnabled).mockReturnValue(true)
   }
 })
+
+it('serves an official esports moneyline with native answer IDs on the ordinary sport schedule without an esports topic', async () => {
+  officialRows = [
+    {
+      data: {
+        ...official[0].data,
+        id: 'esports-series',
+        creatorId: MANIFOLD_SPORTS_USER_IDS[0],
+        sportsEventId: 'bdl:cs:11074817',
+        sportsProvider: 'bdl',
+        sportsLeagueKey: 'cs',
+        sportsMarketType: 'moneyline',
+        sportsLeague: 'CS2',
+        sportsHomeTeam: 'Spirit',
+        sportsAwayTeam: 'Aurora',
+      },
+    },
+  ]
+  const endpoint = sportsSchedule as (
+    props: Parameters<typeof sportsSchedule>[0]
+  ) => ReturnType<typeof sportsSchedule>
+  const response = await endpoint({ sport: 'esports' })
+  const schedule = 'result' in response ? response.result : response
+  expect(schedule.sports.filter((s) => s.key === 'esports')).toHaveLength(1)
+  expect(schedule.games).toHaveLength(1)
+  expect(schedule.games[0]).toMatchObject({
+    sport: 'esports',
+    sportsLeagueKey: 'cs',
+    sportsEventId: 'bdl:cs:11074817',
+    home: { name: 'Spirit' },
+    away: { name: 'Aurora' },
+  })
+  expect(schedule.games[0].home.answerId).toBeTruthy()
+  expect(schedule.games[0].away.answerId).not.toBe(
+    schedule.games[0].home.answerId
+  )
+})
