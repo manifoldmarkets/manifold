@@ -178,8 +178,32 @@ export type LiquidityWithdrawalRefusal = {
   mostWithdrawable?: number
   // For an intent that comes to nothing: what holds the pools' part back.
   binds?: { check: LiquidityWithdrawalCheck; userId?: string }[]
+  // For an intent: what it asked for (all pending plus the pools down to the
+  // target), once the market could be read.
+  amountAsked?: number
   // The market as found, once it could be read.
   snapshot?: LiquidityWithdrawalSnapshot
+}
+
+// What the caps on providers' parts held back: it stays in the market, in
+// the pools as far as they were asked for it and as joint pending liquidity
+// beyond that. For each provider at their cap, in order of user id: their
+// part by LP shares before the cap and what they were paid of it, the
+// difference, and the LP shares they keep beyond what the fraction everyone
+// else burns would have left them.
+export type LiquidityWithdrawalHeldBack = {
+  total: number
+  inPools: number
+  inPending: number
+  providers: {
+    userId: string
+    entitled: number
+    paid: number
+    excess: number
+    sharesBefore: number
+    sharesBurned: number
+    sharesKept: number
+  }[]
 }
 
 export type LiquidityWithdrawalProvider = {
@@ -251,6 +275,11 @@ export type LiquidityWithdrawalPlan = {
   // left is paid nothing and is not among `providers`; their LP shares all
   // stay in the market.
   capped: { userId: string; entitled: number; byShares: number }[]
+  // What the plan took from the buckets and the pools before the caps held
+  // any of it back (amountPlanned plus heldBack.total, to rounding), and
+  // what they held back.
+  amountBeforeCaps: number
+  heldBack: LiquidityWithdrawalHeldBack
   // The pools and buckets once it is written.
   after: {
     subsidyPool: number
@@ -842,6 +871,30 @@ const planByShares = (
     )
     const poolAmount = heldBack >= poolAsked ? 0 : poolAsked - heldBack
     const jointHeld = heldBack > poolAsked ? heldBack - poolAsked : 0
+    const heldBackDetail: LiquidityWithdrawalHeldBack = {
+      total: heldBack,
+      inPools: exactSum([poolAsked, -poolAmount]),
+      inPending: jointHeld,
+      providers: parts
+        .filter((p) => p.capped)
+        .map((p) => ({
+          userId: p.userId,
+          entitled: p.entitled,
+          paid: p.byShares,
+          excess: Math.max(0, exactSum([p.entitled, -p.byShares])),
+          sharesBefore: p.sharesBefore,
+          sharesBurned: p.sharesBurned,
+          sharesKept: Math.max(
+            0,
+            exactSum([p.sharesBefore * burnFraction, -p.sharesBurned])
+          ),
+        })),
+    }
+    const amountBeforeCaps = exactSum([
+      ...taken.flatMap((t) => t.rows.map((r) => r.returned)),
+      jointAsked,
+      poolAsked,
+    ])
     const buckets = taken.map(({ bucket, rows, jointAsked: asked }) => {
       const ownTaken = exactSum(rows.map((r) => r.returned))
       const jointTaken =
@@ -940,6 +993,8 @@ const planByShares = (
         pendingRows,
         providers,
         capped,
+        amountBeforeCaps,
+        heldBack: heldBackDetail,
         after: {
           subsidyPool: buckets[0].after,
           answerSubsidyPools: Object.fromEntries(
@@ -1047,6 +1102,7 @@ const planByShares = (
       ),
       mostWithdrawable: mostWithdrawable(),
       binds,
+      amountAsked,
     }
   return {
     ok: true,
@@ -1277,6 +1333,8 @@ const planBeforeShares = (
         pendingRows: [],
         providers,
         capped: [],
+        amountBeforeCaps: amount,
+        heldBack: { total: 0, inPools: 0, inPending: 0, providers: [] },
         after: {
           subsidyPool: emptied ? 0 : pending - takeFromPending,
           answerSubsidyPools: Object.fromEntries(
@@ -1342,6 +1400,7 @@ const planBeforeShares = (
       ),
       mostWithdrawable: most,
       binds,
+      amountAsked,
     }
   return {
     ok: true,
