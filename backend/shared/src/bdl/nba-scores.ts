@@ -3,6 +3,7 @@ import {
   isMajorLeague,
   type MoneylineLeague,
 } from 'common/bdl/major-leagues'
+import { BDL_NO_RESULT_NA_MS } from 'common/bdl/constants'
 import { BDL_LEAGUES } from 'common/bdl/leagues'
 import { fetchFundedTeamGame } from './funded-team-game'
 import { SPORTS_CALENDAR } from 'common/sports-calendar'
@@ -136,6 +137,36 @@ export function majorScorePatch(
       : game.status === 'final'
       ? 'FINISHED'
       : 'IN_PLAY',
+    sportsLiveMinute: null,
+    sportsLiveUpdatedTime: receivedAt,
+    sportsScoreUpdatedTime: null,
+  }
+}
+
+/**
+ * A funded game that still has no usable final a day after its scheduled
+ * start: postponed without a new date, reissued under another provider ID,
+ * stuck in progress, or a final with missing or impossible scores. It resolves
+ * N/A instead of waiting on a person. A dated reschedule moves the start first,
+ * so it keeps following the rescheduled game. A real final that arrives inside
+ * the 72-hour correction window re-resolves the market to the winner.
+ */
+export function unplayedGamePatch(
+  market: Pick<Market, 'home' | 'away' | 'start'>,
+  game: MajorGame,
+  receivedAt: number
+) {
+  if (!game.eligible) return null
+  const start = parseSportsKickoffMs(game.startTime ?? market.start)
+  if (!Number.isFinite(start) || receivedAt - start < BDL_NO_RESULT_NA_MS)
+    return null
+  const ids = [String(game.home.id), String(game.away.id)]
+  if (!ids.includes(market.home) || !ids.includes(market.away)) return null
+  if (market.home === market.away) return null
+  return {
+    sportsHomeScore: null,
+    sportsAwayScore: null,
+    sportsLiveStatus: 'CANCELLED' as const,
     sportsLiveMinute: null,
     sportsLiveUpdatedTime: receivedAt,
     sportsScoreUpdatedTime: null,
@@ -407,7 +438,9 @@ export async function pollMajorScores(
           }
           continue
         }
-        const patch = majorScorePatch(market, game, receivedAt)
+        const patch =
+          majorScorePatch(market, game, receivedAt) ??
+          (market.paid ? null : unplayedGamePatch(market, game, receivedAt))
         if (!patch) continue
         const final = patch.sportsLiveStatus !== 'IN_PLAY'
         if (!final && !market.liveDue) continue

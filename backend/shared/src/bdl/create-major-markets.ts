@@ -157,10 +157,10 @@ function gameMarket(
   const colors = gameAnswerColors(config.sportId, home, away, threeWay)
   const tie = league === 'nfl' ? ' A final tie pays 50% to each team.' : ''
   const rules = threeWay
-    ? `${home} vs ${away}. Resolves to the winner after 90 minutes plus stoppage time, or Draw if level. Extra time and penalties are excluded. A postponement follows the rescheduled match. A confirmed cancellation resolves N/A.`
+    ? `${home} vs ${away}. Resolves to the winner after 90 minutes plus stoppage time, or Draw if level. Extra time and penalties are excluded. A postponement follows the rescheduled match. A confirmed cancellation, or no result 24 hours after the scheduled start, resolves N/A.`
     : `${away} at ${home}. Resolves to the official winner including overtime${
         league === 'nhl' ? ' and any shootout' : ''
-      }.${tie} A postponement follows the rescheduled game. A confirmed cancellation resolves N/A.`
+      }.${tie} A postponement follows the rescheduled game. A confirmed cancellation, or no result 24 hours after the scheduled start, resolves N/A.`
   return {
     outcomeType: 'MULTIPLE_CHOICE',
     question,

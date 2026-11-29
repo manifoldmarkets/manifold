@@ -761,6 +761,54 @@ it('closes a funded market on an explicit cancellation before its scheduled kick
   })
 })
 
+it('resolves N/A a day after the scheduled start when no usable final arrives, and follows a dated reschedule', async () => {
+  await db.exec('update sports_score_polling set interval_seconds=0')
+  const start = Date.parse(kickoff)
+  const postponed = await market({ sportsEventId: 'bdl:nba:110' })
+  const tied = await market({ sportsEventId: 'bdl:nba:111' })
+  const moved = await market({ sportsEventId: 'bdl:nba:112' })
+  const later = new Date(start + 3 * 86_400_000).toISOString()
+  wire = [
+    {
+      ...final,
+      id: 110,
+      status: 'Postponed',
+      status_state: 'postponed',
+      home_team_score: null,
+      visitor_team_score: null,
+    },
+    { ...final, id: 111, visitor_team_score: final.home_team_score },
+  ]
+  // The moved game leaves its original slate; the poller reads it by ID.
+  detail = {
+    ...final,
+    id: 112,
+    status: 'Postponed',
+    status_state: 'postponed',
+    date: later.slice(0, 10),
+    datetime: later,
+    home_team_score: null,
+    visitor_team_score: null,
+  }
+  now = start + 86_400_000 - 1
+  await nbaScores.pollNbaScores(pg, new Map())
+  for (const id of [postponed, tied])
+    expect((await stored(id)).sportsLiveStatus).toBeUndefined()
+  expect((await stored(moved)).sportsStartTimestamp).toBe(later)
+  now = start + 86_400_000
+  await nbaScores.pollNbaScores(pg, new Map())
+  for (const id of [postponed, tied])
+    expect(await stored(id)).toMatchObject({
+      sportsLiveStatus: 'CANCELLED',
+      sportsFinalObservation: expect.objectContaining({
+        sportsLiveStatus: 'CANCELLED',
+        sportsHomeScore: null,
+        sportsAwayScore: null,
+      }),
+    })
+  expect((await stored(moved)).sportsLiveStatus).not.toBe('CANCELLED')
+})
+
 async function settledMarket() {
   const id = await market({ sportsFundedAnswerIds: ['visitors', 'hosts'] })
   wire = [final]

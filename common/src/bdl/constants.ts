@@ -34,6 +34,9 @@ export const BDL_FINAL_SETTLEMENT_DELAY_MS = 0
 export const BDL_F1_SETTLEMENT_DELAY_MS = 2 * HOUR_MS
 export const BDL_CANCELLATION_HOLD_MS = DAY_MS
 export const BDL_UNDATED_POSTPONEMENT_REVIEW_MS = 7 * DAY_MS
+// A funded game with no final this long after its scheduled start resolves N/A.
+// A provider that later posts the final inside the correction window re-resolves it.
+export const BDL_NO_RESULT_NA_MS = DAY_MS
 export const BDL_CORRECTION_WATCH_MS = 14 * DAY_MS
 
 // Monitoring and event matching defaults.
