@@ -899,8 +899,11 @@ describe('other trophies', () => {
     await expect(
       claim('u', 'charity-giveaways', 'saint')
     ).rejects.toMatchObject({ code: 403 })
+    // Ranked at that whole-mana score, as a Guardian Angel.
     await updateTrophyRanks()
-    expect((await trophiesOf('u')).ranks).toEqual([])
+    expect((await trophiesOf('u')).ranks).toEqual([
+      { trophyId: 'charity-giveaways', rank: 1, value: 99_999 },
+    ])
   })
 
   it('crosses Account Age thresholds on the UTC calendar anniversary', async () => {
@@ -1080,7 +1083,10 @@ describe('nightly trophy ranks', () => {
     expect(
       await rows('select peak_net_worth from user_net_worth_peaks')
     ).toEqual([{ peak_net_worth: 400000 }])
-    expect((await trophiesOf('seller')).ranks).toEqual([])
+    // Ranked on the snapshot too, not the balance with the proceeds.
+    expect((await trophiesOf('seller')).ranks).toEqual([
+      { trophyId: 'net-worth', rank: 1, value: 400000 },
+    ])
   })
 
   it('reports an old snapshot without raising the stored peak or qualifying for a rank', async () => {
@@ -1189,8 +1195,11 @@ describe('nightly trophy ranks', () => {
     expect(
       await rows('select peak_net_worth from user_net_worth_peaks')
     ).toEqual([{ peak_net_worth: 499999 }])
+    // Ranked as an Orca: whole mana in the nightly score too.
     await updateTrophyRanks()
-    expect((await trophiesOf('u')).ranks).toEqual([])
+    expect((await trophiesOf('u')).ranks).toEqual([
+      { trophyId: 'net-worth', rank: 1, value: 499999 },
+    ])
 
     await rows(
       `update user_portfolio_history_latest set balance = 500000 where user_id = 'u'`
@@ -1487,7 +1496,10 @@ describe('nightly trophy ranks', () => {
         value: getTrophyStatValue(def, live),
       })
     }
-    expect((await trophiesOf('liker')).ranks).toEqual([])
+    // Below the top tier still ranks: Guardian Angel, second to the maker.
+    expect((await trophiesOf('liker')).ranks).toEqual([
+      { trophyId: 'charity-giveaways', rank: 2, value: 99999 },
+    ])
     expect((await trophiesOf(bannedId)).ranks).toEqual([])
     expect(await loadLive('liker')).toMatchObject({
       netWorth: 515000,
@@ -1526,8 +1538,19 @@ describe('nightly trophy ranks', () => {
       { user_id: 'a', rank: 1 },
       { user_id: 'b', rank: 1 },
     ])
+    // Below Whale it still ranks, a place lower, and keeps its best rank.
     await db.exec(
       "update user_portfolio_history_latest set balance = 400000 where user_id = 'a'"
+    )
+    await updateTrophyRanks()
+    const lower = await trophiesOf('a')
+    expect(lower.ranks).toEqual([
+      { trophyId: 'net-worth', value: 450000, rank: 2 },
+    ])
+    expect(lower.rankPeaks).toEqual(first.rankPeaks)
+    // Below the first tier (Minnow) it can't rank at all.
+    await db.exec(
+      "update user_portfolio_history_latest set balance = 1000, investment_value = 1000 where user_id = 'a'"
     )
     await updateTrophyRanks()
     const next = await trophiesOf('a')
@@ -2908,7 +2931,7 @@ describe('trophy prizes', () => {
 })
 
 describe('rank title prizes', () => {
-  // An active trader with this net worth: ranked from M500,000.
+  // An active trader with this net worth: ranked from Minnow (M2,500).
   const holder = async (id: string, netWorth: number, data: object = {}) => {
     await addUser(id, {
       createdTime: START - 1,
@@ -2939,6 +2962,21 @@ describe('rank title prizes', () => {
     outcome: 'started',
     granted_ms: 14 * DAY,
   }
+
+  // Tod, 29 Nov: the top 25 rank whatever tier they're at.
+  it('pays a holder below the top tier, ranked from the first milestone', async () => {
+    await holder('barracuda', 60_000)
+    await holder('below-minnow', 2_000)
+    await updateTrophyRanks()
+    expect((await trophiesOf('barracuda')).ranks).toEqual([
+      { trophyId: 'net-worth', rank: 1, value: 60_000 },
+    ])
+    expect(
+      Object.keys(await prizeRows('barracuda', 'net-worth')).sort()
+    ).toEqual(['rank:mega', 'rank:super'])
+    expect((await trophiesOf('below-minnow')).ranks).toEqual([])
+    expect(await prizeRows('below-minnow', 'net-worth')).toEqual({})
+  })
 
   it('pays Mega and Super to the top five and Super to the rest, once', async () => {
     for (let i = 1; i <= 6; i++) await holder(`u${i}`, 1_000_000 - i * 1_000)

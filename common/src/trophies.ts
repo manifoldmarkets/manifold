@@ -592,8 +592,8 @@ export const TROPHY_DEFINITIONS: TrophyDefinition[] = [
       m('lifeline', 'Lifeline', '🛟', 15_000, 'purple'),
       m('torchbearer', 'Torchbearer', '🔦', 25_000, 'pink'),
       m('changemaker', 'Changemaker', '🌻', 35_000, 'crimson'),
-      m('guardian-angel', 'Guardian Angel', '😇', 50_000, 'orange'),
-      m('lighthouse', 'Lighthouse', '🗼', 75_000, 'gold'),
+      m('lighthouse', 'Lighthouse', '🗼', 50_000, 'orange'),
+      m('guardian-angel', 'Guardian Angel', '😇', 75_000, 'gold'),
       m('saint', 'Saint', '👼', 100_000, 'prismatic'),
     ],
   },
@@ -674,13 +674,42 @@ export function getTrophyRankTier(
 export const getTopMilestone = (def: TrophyDefinition) =>
   def.milestones[def.milestones.length - 1]
 
+/**
+ * The nightly top 25 ranks everyone who has reached a trophy's first
+ * milestone, whatever their tier (Tod, 29 Nov). A score below it can't rank.
+ */
+export const getRankThreshold = (def: TrophyDefinition) =>
+  def.milestones[0].threshold
+
+/** The milestone a ranked score has reached, which names its title. */
+export const getRankMilestone = (def: TrophyDefinition, value: number) =>
+  getHighestMilestone(def, value) ?? def.milestones[0]
+
+/**
+ * "Super Guardian Angel": the rank tier's prefix and the milestone the score
+ * has reached. Without a score (a prize paid after the holder left the
+ * ranks), the trophy's label stands in for the milestone.
+ */
 export function getTrophyRankTitle(
   def: TrophyDefinition,
-  tier: TrophyRankTier
+  tier: TrophyRankTier,
+  value: number | undefined
 ) {
   const { prefix } = TROPHY_RANK_TIERS.find((t) => t.tier === tier)!
-  return `${prefix} ${getTopMilestone(def).name}`
+  const name =
+    value === undefined || !Number.isFinite(value)
+      ? def.label
+      : getRankMilestone(def, value).name
+  return `${prefix} ${name}`
 }
+
+/**
+ * Whether a rank shows its Super, Mega or #1 pin art: drawn from the top
+ * milestone, so only for a score that has reached it. Other holders keep
+ * their milestone's art inside the rank ring.
+ */
+export const hasRankPinArt = (def: TrophyDefinition, value: number) =>
+  getRankMilestone(def, value).id === getTopMilestone(def).id
 
 export function getHeldTrophyTitles(ranks: TrophyRank[]) {
   // Start in trophy order. A stable sort by rank groups the tiers and retains ties.
@@ -694,7 +723,8 @@ export function getHeldTrophyTitles(ranks: TrophyRank[]) {
             tier,
             rank: held.rank,
             value: held.value,
-            title: getTrophyRankTitle(definition, tier),
+            milestone: getRankMilestone(definition, held.value),
+            title: getTrophyRankTitle(definition, tier, held.value),
           },
         ]
       : []

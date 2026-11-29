@@ -24,6 +24,8 @@ import {
   getMaxShowcasePins,
   getTrophyDisplayStats,
   getTrophyPinId,
+  getTopMilestone,
+  hasRankPinArt,
 } from 'common/trophies'
 import { Col } from 'web/components/layout/col'
 import { Row } from 'web/components/layout/row'
@@ -256,7 +258,8 @@ type ShowcaseBadgeData = {
   // A trophy's art, shown instead of the emoji.
   art?: { trophyId: string; milestone: TrophyMilestone }
   tier: BadgeTier
-  rankTier?: TrophyRankTier
+  rankTier?: TrophyRankTier // the ring
+  artRankTier?: TrophyRankTier // the pin art, only at the top milestone
 }
 
 const BADGE_TIER_ORDER: BadgeTier[] = [...TROPHY_TIER_ORDER, 'gray']
@@ -317,7 +320,9 @@ export function getTrophyShowcaseBadge(
 ): ShowcaseBadgeData {
   const value = stat === undefined ? undefined : formatTrophyValue(def, stat)
   const historic = status && !status.current
-  const rank = status && status.current?.tier !== 'prismatic' ? undefined : held
+  // A Net Worth pin shows the title only while still at the ranked tier.
+  const rank =
+    status && status.current?.id !== held?.milestone.id ? undefined : held
   const history = status?.previousBest
     ? `Best: ${status.previousBest.name}`
     : undefined
@@ -328,6 +333,12 @@ export function getTrophyShowcaseBadge(
     id: getTrophyPinId(def.id),
     label: historic ? `Best: ${milestone.name}` : rank?.title ?? milestone.name,
     rankTier: rank?.tier,
+    artRankTier:
+      rank &&
+      milestone.id === getTopMilestone(def).id &&
+      hasRankPinArt(def, rank.value)
+        ? rank.tier
+        : undefined,
     stat: historic ? score : [score, history].filter(Boolean).join(' · '),
     detail: held
       ? `${def.label} · #${held.rank}`
@@ -427,7 +438,7 @@ export function ShowcaseBadge(props: {
             <TrophyBadgeImage
               trophyId={badge.art.trophyId}
               milestone={badge.art.milestone}
-              rankTier={badge.rankTier}
+              rankTier={badge.artRankTier}
               className={isLarge ? 'h-7 w-7' : 'h-5 w-5'}
               emojiClassName={isLarge ? 'text-lg' : 'text-sm'}
             />

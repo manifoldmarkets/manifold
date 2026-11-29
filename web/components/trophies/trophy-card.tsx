@@ -19,9 +19,10 @@ import {
   MAX_TROPHY_RANK,
   formatLeagueRemaining,
   getPeakRankTier,
+  getRankMilestone,
   getTopMilestone,
   getTrophyRankTier,
-  getTrophyRankTitle,
+  hasRankPinArt,
   formatTrophyValue,
   getAccountAnniversaryTime,
   getMilestonePrizesFor,
@@ -35,7 +36,7 @@ import { Col } from 'web/components/layout/col'
 import { Row } from 'web/components/layout/row'
 import { Tooltip } from 'web/components/widgets/tooltip'
 import { TrophyBadgeImage } from 'web/components/trophies/trophy-badge-image'
-import { TrophyRankChip, TrophyRankRing, formatRankValue } from './trophy-rank'
+import { TrophyRankChip, TrophyRankRing } from './trophy-rank'
 import {
   PrizeChipParts,
   TrophyPrizeChip,
@@ -96,6 +97,9 @@ export function TrophyGrid(props: {
             progress={progress}
             rank={props.ranks.find((r) => r.trophyId === def.id)}
             peakTier={getPeakRankTier(props.rankPeaks, def.id)}
+            peakRank={
+              props.rankPeaks.find((p) => p.trophyId === def.id)?.bestRank
+            }
             claimedIds={claimedIdsByTrophy.get(def.id) ?? EMPTY_SET}
             rewarded={rewarded}
             isOwnProfile={isOwnProfile}
@@ -118,6 +122,7 @@ export function TrophyCard(props: {
   definition: TrophyDefinition
   rank?: TrophyRank
   peakTier: TrophyRankTier | null
+  peakRank?: number
   previousBestNetWorth?: TrophyMilestone | null
   progress: ComputedTrophyProgress
   claimedIds: Set<string>
@@ -134,6 +139,7 @@ export function TrophyCard(props: {
     definition,
     rank,
     peakTier,
+    peakRank,
     progress,
     claimedIds,
     rewarded,
@@ -171,8 +177,14 @@ export function TrophyCard(props: {
   const heldTier = getTrophyRankTier(rank?.rank)
   // A visitor can see a nightly title even before the owner claims a milestone.
   const rankOnly = !shown.length && (heldTier || peakTier)
+  // Ranks reach every tier: show the one the score has reached.
   const viewing =
-    shown[viewingIdx] ?? (rankOnly ? getTopMilestone(definition) : undefined)
+    shown[viewingIdx] ??
+    (rankOnly
+      ? rank
+        ? getRankMilestone(definition, rank.value)
+        : highestMilestone ?? milestones[0]
+      : undefined)
   const [hasBeenVisible, setHasBeenVisible] = useState(false)
   const { ref } = useIsVisible(
     () => setHasBeenVisible(true),
@@ -243,7 +255,10 @@ export function TrophyCard(props: {
           trophyId={definition.id}
           milestone={viewing}
           rankTier={
-            viewing.tier === 'prismatic' && (!isNetWorth || earned)
+            rank &&
+            viewing.id === getTopMilestone(definition).id &&
+            hasRankPinArt(definition, rank.value) &&
+            (!isNetWorth || earned)
               ? heldTier
               : null
           }
@@ -262,10 +277,8 @@ export function TrophyCard(props: {
         rank={rank.rank}
         value={rank.value}
       />
-    ) : peakTier ? (
-      <span className="text-ink-500 text-xs">
-        Peak: {getTrophyRankTitle(definition, peakTier)}
-      </span>
+    ) : peakTier && peakRank ? (
+      <span className="text-ink-500 text-xs">Best rank: #{peakRank}</span>
     ) : null
   if (rankOnly)
     return (
@@ -343,9 +356,7 @@ export function TrophyCard(props: {
 
         {definition.ranked && isOwnProfile && !heldTier && !peakTier && (
           <span className="text-ink-500 text-center text-[11px]">
-            Top {MAX_TROPHY_RANK} with at least{' '}
-            {formatRankValue(definition, getTopMilestone(definition).threshold)}
-            : {getTrophyRankTitle(definition, 'super')}
+            Top {MAX_TROPHY_RANK} each night get a Super title
           </span>
         )}
 

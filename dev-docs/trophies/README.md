@@ -20,7 +20,7 @@ Owners can browse all milestones. Visitors see claimed trophies, current Net Wor
 
 ## Nightly titles
 
-The main scheduler runs `update-trophy-ranks` at 4:10 AM Los Angeles time after the achievement refreshes. A score must reach the trophy's prismatic threshold to qualify.
+The main scheduler runs `update-trophy-ranks` at 4:10 AM Los Angeles time after the achievement refreshes. Any score that has reached the trophy's first milestone can rank (Tod, 29 Nov). The title takes the name of the milestone the score has reached, so the 20th holder at Guardian Angel is a Super Guardian Angel and the top five Saints are Mega Saints. The Super, Mega and #1 pin art is drawn from the top milestone and shows only for a score at that milestone; other holders keep their milestone's art inside the rank ring. A rank that is no longer held shows as "Best rank: #N". Net Worth checks recent trading for only the 1,000 richest fresh snapshots, which on prod hold over 500 active traders.
 
 | Trophy             | Ranked value                                                                                                                 |
 | ------------------ | ---------------------------------------------------------------------------------------------------------------------------- |

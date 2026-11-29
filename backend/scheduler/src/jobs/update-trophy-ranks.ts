@@ -11,7 +11,7 @@ import {
   getRankPrizeRewardId,
   getRankPrizeTiers,
   getRankTierPrize,
-  getTopMilestone,
+  getRankThreshold,
   getTrophyRankTitle,
 } from 'common/trophies'
 import {
@@ -42,11 +42,19 @@ import {
 import { log } from 'shared/utils'
 import { relayTrophyPrizeBroadcasts } from './settle-trophy-prizes'
 
+// How many of the richest fresh snapshots the Net Worth rank checks for
+// recent trading (see its query).
+const NET_WORTH_RANK_CANDIDATES = 1_000
+
 const valueQueries: Record<string, string> = {
-  // Restrict the indexed bet and order lookups to Whale candidates.
+  // Restrict the indexed bet and order lookups to the richest candidates.
+  // Every Minnow can rank, but only the 25 richest active traders do: on
+  // prod (29 Nov) 554 of the top 1,000 had bet in the last 90 days, while
+  // checking all ~8,000 fresh snapshots would run the lookups ~6,000 times.
   'net-worth': `with candidates as materialized (
       select * from trophy_net_worth_sample
       where value >= $[threshold] and value < 'Infinity'::numeric
+      order by value desc limit $[netWorthCandidates]
     )
     select n.user_id, n.value from candidates n
     where n.last_bet_time between
@@ -179,10 +187,14 @@ export async function payRankTitlePrizes() {
     trophy_id: string
     best_rank: number
     paid_ids: string[]
+    // Tonight's score, which names the title; null once out of the ranks.
+    value: string | null
   }>(
     `select peak.user_id, peak.trophy_id, peak.best_rank,
        array(select r.milestone_id from user_trophy_rewards r
-         where r.user_id = peak.user_id and r.trophy_id = peak.trophy_id) as paid_ids
+         where r.user_id = peak.user_id and r.trophy_id = peak.trophy_id) as paid_ids,
+       (select tr.value::text from trophy_ranks tr
+         where tr.user_id = peak.user_id and tr.trophy_id = peak.trophy_id) as value
      from user_trophy_rank_peaks peak
      join users person on person.id = peak.user_id
      where peak.trophy_id in ($[rankedIds:csv]) and peak.best_rank <= $[maxRank]
@@ -191,13 +203,20 @@ export async function payRankTitlePrizes() {
      order by peak.user_id, peak.trophy_id`,
     params
   )
-  const owed = peaks.flatMap(({ user_id, trophy_id, best_rank, paid_ids }) => {
-    const definition = RANKED_TROPHY_DEFINITIONS.find((d) => d.id === trophy_id)
-    const tiers = getRankPrizeTiers(best_rank).filter(
-      (tier) => !paid_ids.includes(getRankPrizeRewardId(tier))
-    )
-    return definition && tiers.length ? [{ user_id, definition, tiers }] : []
-  })
+  const owed = peaks.flatMap(
+    ({ user_id, trophy_id, best_rank, paid_ids, value }) => {
+      const definition = RANKED_TROPHY_DEFINITIONS.find(
+        (d) => d.id === trophy_id
+      )
+      const tiers = getRankPrizeTiers(best_rank).filter(
+        (tier) => !paid_ids.includes(getRankPrizeRewardId(tier))
+      )
+      const score = value === null ? undefined : Number(value)
+      return definition && tiers.length
+        ? [{ user_id, definition, tiers, score }]
+        : []
+    }
+  )
 
   let accounts = 0
   let prizes = 0
@@ -223,11 +242,11 @@ export async function payRankTitlePrizes() {
           person.bonus_eligibility
         )
         const paid: string[] = []
-        for (const { definition, tiers } of trophies) {
+        for (const { definition, tiers, score } of trophies) {
           const due = tiers
             .map((tier) => ({
               rewardId: getRankPrizeRewardId(tier),
-              name: getTrophyRankTitle(definition, tier),
+              name: getTrophyRankTitle(definition, tier, score),
               baseMana: totalPrizes([RANK_TIER_PRIZES[tier]]).mana,
               prize: getRankTierPrize(tier, standing),
             }))
@@ -327,7 +346,8 @@ async function readTrophyRanks(tx: SupabaseTransaction) {
     const rows = await tx.manyOrNone<Score & { rank: number | null }>(
       def.id === 'net-worth' ? withNetWorthPeaks(holders) : holders,
       {
-        threshold: getTopMilestone(def).threshold,
+        threshold: getRankThreshold(def),
+        netWorthCandidates: NET_WORTH_RANK_CANDIDATES,
         maxRank: MAX_TROPHY_RANK,
         activeDays: NET_WORTH_RANK_ACTIVE_DAYS,
         bannedTradingIds: BANNED_TRADING_USER_IDS,
