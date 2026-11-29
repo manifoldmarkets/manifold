@@ -1,4 +1,8 @@
-import { isMajorLeague, MAJOR_LEAGUES } from 'common/bdl/major-leagues'
+import {
+  isMoneylineLeague,
+  isMajorLeague,
+  MONEYLINE_LEAGUES,
+} from 'common/bdl/major-leagues'
 import type { BdlLeagueKey } from 'common/bdl/leagues'
 import { isEqual, isMatch, pick } from 'lodash'
 import { Contract, isMultiCpmm, Sports } from 'common/contract'
@@ -15,7 +19,7 @@ export const fundedSports = {
   sportsStartKnown: true,
 } as const
 
-export const FUNDED_RESULT_LEAGUES: readonly BdlLeagueKey[] = MAJOR_LEAGUES
+export const FUNDED_RESULT_LEAGUES: readonly BdlLeagueKey[] = MONEYLINE_LEAGUES
 export type SportsObservation = Partial<Sports> & {
   sportsOfficialWinner?:
     | { kind: 'winner'; id: number | 'draw'; score?: string }
@@ -78,7 +82,8 @@ export function sportsResultFrom(
   const received = o.sportsLiveUpdatedTime
   if (
     !event ||
-    !isMajorLeague(event.league) ||
+    !isMoneylineLeague(event.league) ||
+    (!isMajorLeague(event.league) && !o.sportsCompetitionPhase) ||
     'entrantIds' in event ||
     event.league !== o.sportsLeagueKey ||
     event.league !== c.sportsLeagueKey ||
@@ -107,7 +112,6 @@ export function sportsResultFrom(
     c.outcomeType !== 'MULTIPLE_CHOICE' ||
     !c.shouldAnswersSumToOne ||
     c.addAnswersMode !== 'DISABLED' ||
-    c.answers.length !== 2 ||
     !isEqual(
       c.sportsFundedAnswerIds,
       c.answers.map((a) => a.id)
@@ -128,6 +132,8 @@ export function sportsResultFrom(
   )
     return
   if (home === away) {
+    if (answers.draw)
+      return { outcome: answers.draw, name: 'Draw', score: home + '–' + away }
     if (
       event.league !== 'nfl' ||
       !o.sportsCompetitionPhase ||

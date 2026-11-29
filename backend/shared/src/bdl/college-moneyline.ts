@@ -73,8 +73,10 @@ export async function fetchFundedCollegeGame(
     !home ||
     !away ||
     !slateDate ||
-    home.id !== entrants.homeId ||
-    away.id !== entrants.awayId
+    !(
+      (home.id === entrants.homeId && away.id === entrants.awayId) ||
+      (home.id === entrants.awayId && away.id === entrants.homeId)
+    )
   )
     return null
   return {
@@ -84,7 +86,10 @@ export async function fetchFundedCollegeGame(
     startTime,
     slateDate,
     season: game.season,
-    status: game.status,
+    status:
+      row.status_state === 'withdrawn' || row.status_state === 'cancelled'
+        ? 'canceled'
+        : game.status,
     homeScore: game.homeScore,
     awayScore: game.awayScore,
     postseason: game.postseason ?? undefined,

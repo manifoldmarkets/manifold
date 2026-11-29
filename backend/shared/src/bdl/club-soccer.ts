@@ -210,7 +210,8 @@ export function decodeClubSlate(
   season: number,
   teams: readonly unknown[],
   rows: readonly unknown[],
-  dates?: ReadonlySet<string>
+  dates?: ReadonlySet<string>,
+  funded?: { id: number; competitionId: string }
 ): ClubSlate {
   const clubs = directory(teams)
   const matches = new Map<number, ClubMatch>()
@@ -246,7 +247,10 @@ export function decodeClubSlate(
     const halves: ClubMatch['halves'] = [first, second]
     const competition =
       r.season === season && startTime
-        ? competitionFor(league, season, startTime.slice(0, 10))
+        ? competitionFor(league, season, startTime.slice(0, 10)) ??
+          (funded?.id === r.id
+            ? { id: funded.competitionId, phase: 'Season' }
+            : null)
         : null
     const reportedFinal = sourceState === 'final' && status === 'final'
     const exceptionalRound =
