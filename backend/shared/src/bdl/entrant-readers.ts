@@ -1,3 +1,4 @@
+import type { EntrantLeague } from './entrant-markets'
 import { bdlClock, createBdlClient } from '../balldontlie-client'
 import { isProd } from '../utils'
 import { readAtpOffers, readAtpResults } from './atp-winners'
@@ -8,7 +9,7 @@ export const ENTRANT_READERS = {
 export type ParticipantLeague = keyof typeof ENTRANT_READERS
 export const participantLeagues = ['atp'] as const
 export function entrantClient(
-  league: ParticipantLeague,
+  league: EntrantLeague,
   active: () => Promise<boolean>
 ) {
   return createBdlClient({
