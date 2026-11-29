@@ -1,7 +1,8 @@
 // Through the real resolveMarketHelper, with an in-memory stand-in for the
-// database that applies the helper's writes: a market resolved N/A that
-// nobody but its creator traded is unlisted, and no other resolution changes
-// a market's listing. No live database or network is used.
+// database that applies the helper's writes and an in-process PGlite for the
+// bets: a market resolved N/A that nobody but its creator traded is unlisted,
+// and no other resolution changes a market's listing. No live database or
+// network is used.
 jest.mock('./supabase/init', () => ({
   createSupabaseDirectClient: jest.fn(),
   SERIAL_MODE: {},
@@ -43,6 +44,8 @@ jest.mock('./websockets/helpers', () => ({
   broadcastUpdatedMetrics: jest.fn(),
 }))
 
+import { PGlite } from '@electric-sql/pglite'
+import * as pgPromise from 'pg-promise'
 import { Answer } from 'common/answer'
 import { MarketContract } from 'common/contract'
 import { User } from 'common/user'
@@ -120,18 +123,42 @@ const multipleChoice = (shouldAnswersSumToOne: boolean) =>
   } as unknown as MarketContract)
 
 let contract: MarketContract
-// What the bets query answers: whether anyone but the creator ever bet.
-let othersBet: boolean
-const one = jest.fn(async (_sql: string, _params: unknown[]) => ({
-  traded: othersBet,
-}))
+// The bets live in a real database, so the helper's own query decides who
+// traded. pg-promise formats it as in production; PGlite runs it.
+const pgp = pgPromise()
+let db: PGlite
+const one = jest.fn(async (sql: string, params?: unknown) => {
+  const { rows } = await db.query(pgp.as.format(sql, params))
+  if (rows.length !== 1) throw new Error('No data returned from the query.')
+  return rows[0]
+})
 const multi = jest.fn().mockResolvedValue([[], [], [], []])
 // The creator's unique bettor bonuses, which N/A takes back: none.
 const map = jest.fn().mockResolvedValue([])
 
-beforeEach(() => {
+// A filled bet, or with amount 0 a limit order nothing has filled.
+const bet = (userId: string, amount = 10, contractId = 'market') =>
+  db.query(
+    `insert into contract_bets (contract_id, user_id, amount) values ($1, $2, $3)`,
+    [contractId, userId, amount]
+  )
+
+beforeAll(async () => {
+  db = new PGlite()
+  await db.exec(`
+    create table contract_bets (
+      contract_id text not null, user_id text not null, amount numeric
+    );
+  `)
+})
+
+afterAll(async () => {
+  await db.close()
+})
+
+beforeEach(async () => {
   jest.clearAllMocks()
-  othersBet = false
+  await db.exec('truncate contract_bets')
   contract = binary()
   jest.mocked(createSupabaseDirectClient).mockReturnValue({
     tx: async (
@@ -183,6 +210,11 @@ const listing = () => ({
 
 describe('a market resolved N/A', () => {
   it('is unlisted, by its resolver, when nobody but its creator traded it', async () => {
+    await bet(CREATOR)
+    await bet(CREATOR, 0)
+    // Someone else's bet, on another market.
+    await bet('alice', 10, 'other')
+
     const { contract: resolved } = await resolve(creator, {
       outcome: 'CANCEL',
     })
@@ -214,8 +246,18 @@ describe('a market resolved N/A', () => {
     expect(listing()).toEqual({ visibility: 'unlisted', unlistedById: 'mod' })
   })
 
-  it('stays listed when anyone else ever bet on it', async () => {
-    othersBet = true
+  it('is unlisted when nobody ever bet on it', async () => {
+    await resolve(creator, { outcome: 'CANCEL' })
+
+    expect(listing()).toEqual({ visibility: 'unlisted', unlistedById: CREATOR })
+  })
+
+  it.each([
+    ['bet on it', 10],
+    ['placed a limit order nothing filled', 0],
+  ])('stays listed when anyone else %s', async (_label, amount) => {
+    await bet(CREATOR)
+    await bet('alice', amount)
 
     await resolve(creator, { outcome: 'CANCEL' })
 
