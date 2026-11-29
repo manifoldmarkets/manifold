@@ -181,6 +181,17 @@ describe('a market that keeps no LP shares', () => {
       code: 'floor',
       mostWithdrawable: 9999900,
     })
+    // Lopsided enough that the price comes back 1.04e-9 off: branch A paid
+    // it (the branch A cases), and a market that keeps LP shares refuses it.
+    const off = binaryMarket({ YES: 1e9, NO: 1e8 }, 0, 0.999)
+    const big = [par('house', 1e9)]
+    expect(accepted(planFor(off, big, { amount: 99999900 }, OFF)).after.p).toBe(
+      0.9999999988877769
+    )
+    expect(planFor(off, big, { amount: 99999900 }, ON)).toMatchObject({
+      ok: false,
+      code: 'price',
+    })
   })
 
   it('never names a most below an amount it accepts, where rounding near everything refuses less (the GPT reviewer)', () => {

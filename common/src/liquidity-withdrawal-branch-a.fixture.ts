@@ -345,4 +345,34 @@ export const BRANCH_A_WITHDRAWALS = [
       ],
     },
   },
+  // Lopsided enough that the price comes back 1.04e-9 off.
+  {
+    name: 'binary, a lopsided pool down to its floor, its price a hair off',
+    linked: false,
+    pool: {
+      YES: 1e9,
+      NO: 1e8,
+    },
+    p: 0.999,
+    subsidyPool: 0,
+    rows: [['alice', 1e9]],
+    uid: 'alice',
+    amount: 99999900,
+    expected: {
+      takeFromPending: 0,
+      takeFromPool: 99999900,
+      emptiesPending: true,
+      pool: {
+        YES: 900000100,
+        NO: 100,
+      },
+      p: 0.9999999988877769,
+      rows: [
+        {
+          userId: 'alice',
+          amount: -99999900,
+        },
+      ],
+    },
+  },
 ]
