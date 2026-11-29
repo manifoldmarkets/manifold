@@ -515,6 +515,7 @@ export async function runMajorCreation(
                     ...budget,
                     ante: ante.ante,
                   })
+                  if (league === 'nba') assertFundingEnabled()
                   if (options.operator) {
                     await confirmCurrent(tx)
                     if (
@@ -573,8 +574,7 @@ export async function runMajorCreation(
                     !isEqual({ ...fresh, sampledTime: line.sampledTime }, line)
                   )
                     hold('opening line changed or expired')
-                  if (league === 'nba' || options.operator)
-                    assertFundingEnabled()
+                  if (options.operator) assertFundingEnabled()
                   decision.ante = ante.ante
                   return ante
                 },
