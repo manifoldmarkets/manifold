@@ -1128,6 +1128,7 @@ export interface SportsContractParams
     | 'sportsProvider'
     | 'sportsLeagueKey'
     | 'sportsCompetitionId'
+    | 'sportsEntrantEvent'
     | 'sportsCompetitionPhase'
     | 'sportsHomeTeamId'
     | 'sportsAwayTeamId'
@@ -1253,7 +1254,17 @@ export async function createSportsContract(
     })
     if (error) throw new Error(`${params.question}: ${error}`)
   }
-  if (opts.chooseAnte && params.sportsMarketType !== 'moneyline')
+  const entrantMarket =
+    params.sportsProvider === 'bdl' && !!params.sportsEntrantEvent
+  if (
+    opts.chooseAnte &&
+    params.sportsMarketType !== 'moneyline' &&
+    !(
+      entrantMarket &&
+      params.sportsLeagueKey === 'pga' &&
+      params.sportsMarketType === 'winner'
+    )
+  )
     throw new Error('Sports game ante hooks require a moneyline')
   const standardAnte = sportsMarketAnte(params)
   const proposedSlug = slugify(params.question)
@@ -1311,6 +1322,10 @@ export async function createSportsContract(
       removeUndefinedProps({
         sportsProvider: params.sportsProvider,
         sportsLeagueKey: params.sportsLeagueKey,
+        sportsEntrantEvent: params.sportsEntrantEvent,
+        sportsScheduledCloseTime: params.sportsEntrantEvent
+          ? params.closeTime
+          : undefined,
         sportsCompetitionId: params.sportsCompetitionId,
         sportsCompetitionPhase: params.sportsCompetitionPhase,
         sportsHomeTeamId: params.sportsHomeTeamId,
@@ -1337,6 +1352,28 @@ export async function createSportsContract(
     )
       throw new Error('Ineligible kickoff funding')
     const multi = contract as CPMMMultiContract
+    if (entrantMarket) {
+      const entrants = params.sportsEntrantIds
+      if (
+        !opts.chooseAnte ||
+        !opts.assertFundingEnabled ||
+        !entrants ||
+        !Array.isArray(multi.answers) ||
+        multi.answers.length !== entrants.length ||
+        !multi.answers.every(
+          (a, i) =>
+            a.index === i &&
+            (a.isOther
+              ? entrants[i] === null && params.sportsLeagueKey === 'pga'
+              : a.text === answers[i])
+        )
+      ) {
+        throw new Error('Cannot bind native answers to the funded participants')
+      }
+      Object.assign(contract, {
+        sportsFundedAnswerIds: multi.answers.map((a) => a.id),
+      })
+    }
     if (
       params.sportsProvider === 'bdl' &&
       isMoneylineLeague(params.sportsLeagueKey ?? '') &&
@@ -1395,9 +1432,10 @@ export async function createSportsContract(
     params.sportsProvider === 'bdl' &&
     isMoneylineLeague(params.sportsLeagueKey ?? '')
   const guardFunding =
-    isSportsBdlEnabled() &&
-    dedupeType === 'moneyline' &&
-    (majorBdl || isMajorOddsEvent(params.sportsEventId))
+    entrantMarket ||
+    (isSportsBdlEnabled() &&
+      dedupeType === 'moneyline' &&
+      (majorBdl || isMajorOddsEvent(params.sportsEventId)))
   const start = Date.parse(params.sportsStartTimestamp ?? '')
   const minLead = guardFunding
     ? Math.max(opts.minLeadMs ?? 0, BDL_MIN_CREATION_LEAD_MS)
