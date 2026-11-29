@@ -1216,6 +1216,8 @@ export async function createSportsContract(
   opts: {
     /** Evaluate the funding decision under the same locks as creation. */
     chooseAnte?: (tx: SupabaseTransaction) => Promise<SportsAnteDecision>
+    /** Recheck the creator's emergency switch before debiting and before commit. */
+    assertFundingEnabled?: () => void
     groupEmbeddingBatch?: Set<string>
     notifyFollowers?: boolean
     /** Recheck the legacy creator under the operator lock during a BDL cutover. */
@@ -1452,6 +1454,7 @@ export async function createSportsContract(
       await tx.none(contractQuery)
     }
     if (guardFunding) checkLead()
+    opts.assertFundingEnabled?.()
     const debit = {
       fromId: providerId,
       fromType: 'USER',
@@ -1471,6 +1474,7 @@ export async function createSportsContract(
     }
     await generateAntes(tx, providerId, contract, ante, ante)
     if (guardFunding) checkLead()
+    opts.assertFundingEnabled?.()
     return contract
   })
   if (pendingBalance.length) {

@@ -284,6 +284,53 @@ describe('enabled major funding', () => {
     jest.mocked(insertLiquidity).mockReset()
   })
 
+  it.each(['insert', 'liquidity'])(
+    'rolls back native funding when the emergency switch turns off during %s',
+    async (stage) => {
+      const { tx } = database()
+      let committed = false
+      const pg = {
+        oneOrNone: tx.oneOrNone,
+        tx: async (fn: (t: typeof tx) => Promise<unknown>) => {
+          const created = await fn(tx)
+          committed = true
+          return created
+        },
+      } as unknown as SupabaseDirectClient
+      tx.multi.mockImplementationOnce(async () => {
+        if (stage === 'insert')
+          process.env.NEXT_PUBLIC_SPORTS_BDL_ENABLED = 'false'
+        return [[], []]
+      })
+      jest.mocked(insertLiquidity).mockImplementationOnce(async (_db, lp) => {
+        if (stage === 'liquidity')
+          process.env.NEXT_PUBLIC_SPORTS_BDL_ENABLED = 'false'
+        return {
+          liquidity_id: 'lp',
+          contract_id: lp.contractId,
+          user_id: lp.userId,
+          created_time: kickoff,
+          data: {},
+        }
+      })
+      await expect(
+        createSportsContract(pg, creator, bdl, {
+          chooseAnte: async () => funded,
+          assertFundingEnabled: () => {
+            if (process.env.NEXT_PUBLIC_SPORTS_BDL_ENABLED !== 'true')
+              throw Error('sports creation disabled')
+          },
+        })
+      ).rejects.toThrow('sports creation disabled')
+      expect(committed).toBe(false)
+      expect(tx.multi).toHaveBeenCalledTimes(1)
+      expect(runTxnOutsideBetQueue).toHaveBeenCalledTimes(
+        stage === 'insert' ? 0 : 1
+      )
+      expect(broadcastUserUpdates).not.toHaveBeenCalled()
+    }
+  )
+
   it.each(['settings', 'insert', 'debit', 'liquidity', 'commit', 'success'])(
     'retains the five-minute lead and publishes only a committed debit after %s',
     async (stage) => {

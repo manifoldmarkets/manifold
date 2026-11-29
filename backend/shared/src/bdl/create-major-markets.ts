@@ -151,13 +151,9 @@ function gameMarket(
     league === 'nfl'
       ? 'A final tie pays 50% to each team.'
       : 'A level final goes to a moderator for review.'
-  const extraRules =
-    league === 'nba'
-      ? 'Official result changes within 72 hours of resolution will be applied to this market.'
-      : tie
   const rules = `${away} at ${home}. Resolves to the official winner including overtime${
     league === 'nhl' ? ' and any shootout' : ''
-  }. ${extraRules} A postponement follows the rescheduled game. A confirmed cancellation resolves N/A.`
+  }. ${tie} A postponement follows the rescheduled game. A confirmed cancellation resolves N/A.`
   return {
     outcomeType: 'MULTIPLE_CHOICE',
     question,
@@ -195,6 +191,10 @@ function gameMarket(
 class CreationHold extends Error {}
 function hold(reason: string): never {
   throw new CreationHold(reason)
+}
+
+const assertFundingEnabled = () => {
+  if (!isSportsBdlEnabled()) hold('sports creation disabled')
 }
 
 export async function runMajorCreation(
@@ -504,6 +504,8 @@ export async function runMajorCreation(
               creator ??= await sportsCreator()
               const contract = await createSportsContract(pg, creator, params, {
                 groupEmbeddingBatch: batch,
+                assertFundingEnabled:
+                  league === 'nba' ? assertFundingEnabled : undefined,
                 minLeadMs: BDL_MIN_CREATION_LEAD_MS,
                 now: () => clock.now(),
                 allowCanceledEventId,
@@ -571,11 +573,8 @@ export async function runMajorCreation(
                     !isEqual({ ...fresh, sampledTime: line.sampledTime }, line)
                   )
                     hold('opening line changed or expired')
-                  if (
-                    (league === 'nba' || options.operator) &&
-                    !isSportsBdlEnabled()
-                  )
-                    hold('sports creation disabled')
+                  if (league === 'nba' || options.operator)
+                    assertFundingEnabled()
                   decision.ante = ante.ante
                   return ante
                 },

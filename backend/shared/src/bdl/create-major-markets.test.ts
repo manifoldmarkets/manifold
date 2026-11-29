@@ -208,6 +208,11 @@ it('creates a priced market with its stored line, fixed answers, notified budget
   )
   expect(save.mock.calls[0][3]?.minLeadMs).toBe(BDL_MIN_CREATION_LEAD_MS)
   expect(save.mock.calls[0][3]?.now?.()).toBe(initial)
+  const guard = save.mock.calls[0][3]?.assertFundingEnabled
+  expect(guard).toBeDefined()
+  expect(guard).not.toThrow()
+  process.env.NEXT_PUBLIC_SPORTS_BDL_ENABLED = 'false'
+  expect(guard).toThrow('sports creation disabled')
   expect(flushSportsGroupEmbeddings).toHaveBeenCalledTimes(1)
   const opts = jest.mocked(createBdlClient).mock.calls[0][0]!
   expect(opts.enabledLeagues?.has('nba')).toBe(true)
