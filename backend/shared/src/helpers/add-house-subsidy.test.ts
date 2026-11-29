@@ -10,12 +10,6 @@ jest.mock('shared/transact-with-retries', () => ({
 }))
 jest.mock('shared/supabase/contracts', () => ({ updateContract: jest.fn() }))
 jest.mock('shared/supabase/liquidity', () => ({ insertLiquidity: jest.fn() }))
-// The LP shares a provision is issued, at what the pools are worth (tested in
-// common); here only that they and the rows due first reach the table.
-jest.mock('shared/helpers/liquidity-shares', () => ({
-  ...jest.requireActual('shared/helpers/liquidity-shares'),
-  getSharesForAdd: jest.fn(async () => undefined),
-}))
 jest.mock('shared/websockets/helpers', () => ({
   broadcastNewAnswer: jest.fn(),
   broadcastUpdatedAnswers: jest.fn(),
@@ -24,7 +18,6 @@ jest.mock('shared/websockets/helpers', () => ({
 import { DEV_HOUSE_LIQUIDITY_PROVIDER_ID } from 'common/antes'
 import * as contractFlags from 'common/contract'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
-import { getSharesForAdd } from 'shared/helpers/liquidity-shares'
 import { updateContract } from 'shared/supabase/contracts'
 import { insertLiquidity } from 'shared/supabase/liquidity'
 import { runTransactionWithRetries } from 'shared/transact-with-retries'
@@ -111,54 +104,108 @@ const insertedProvisions = () =>
 const contractUpdates = () =>
   (updateContract as jest.Mock).mock.calls.map(([, , update]) => update)
 
-// Whether whole-market liquidity is recorded with its answers. Set for each
-// case, so the cases hold whichever way the constant is committed.
+// Whether whole-market liquidity is recorded with its answers, and whether
+// adds are recorded as their provider's own pending liquidity. Set for each
+// case, so the cases hold whichever way the constants are committed.
 const flags = contractFlags as {
   INDEPENDENT_LIQUIDITY_EARMARK_ENABLED: boolean
+  LP_UNITS_ENABLED: boolean
 }
 const committedEarmark = flags.INDEPENDENT_LIQUIDITY_EARMARK_ENABLED
+const committedUnits = flags.LP_UNITS_ENABLED
 const setEarmark = (on: boolean) => {
   flags.INDEPENDENT_LIQUIDITY_EARMARK_ENABLED = on
 }
-afterAll(() => setEarmark(committedEarmark))
+const setUnits = (on: boolean) => {
+  flags.LP_UNITS_ENABLED = on
+}
+afterAll(() => {
+  setEarmark(committedEarmark)
+  setUnits(committedUnits)
+})
 
 beforeEach(() => {
   jest.clearAllMocks()
   resolvedUnderLock = false
   setEarmark(true)
+  setUnits(false)
 })
 
-describe("the house's liquidity on a market it is priced on", () => {
-  it('records the LP shares it is issued, and the rows due before it', async () => {
-    jest.mocked(getSharesForAdd).mockResolvedValueOnce({
-      shares: 42.5,
-      adjustments: [{ userId: 'first', shares: 900 }],
+const binary = {
+  mechanism: 'cpmm-1',
+  outcomeType: 'BINARY',
+  pool: { YES: 100, NO: 100 },
+  p: 0.5,
+}
+const linked = { mechanism: 'cpmm-multi-2', shouldAnswersSumToOne: true }
+
+describe("the house's liquidity on a market that keeps LP shares", () => {
+  it("is the house's own pending liquidity with the switch on, with no shares until it is deployed", async () => {
+    setUnits(true)
+    for (const contract of [binary, linked]) {
+      jest.clearAllMocks()
+      await run(contract, [])
+      expect(insertedProvisions()).toEqual([
+        expect.objectContaining({
+          userId: DEV_HOUSE_LIQUIDITY_PROVIDER_ID,
+          amount: 60,
+          shares: 0,
+          pending: 60,
+        }),
+      ])
+      // Into the market's own bucket, as before.
+      expect(contractUpdates()).toEqual([
+        {
+          subsidyPool: expect.anything(),
+          totalLiquidity: expect.anything(),
+        },
+      ])
+    }
+    // To one answer of a linked market: that answer's bucket.
+    jest.clearAllMocks()
+    const tx = fakeTx([])
+    ;(createSupabaseDirectClient as jest.Mock).mockReturnValue({
+      tx: (fn: (t: typeof tx) => unknown) => fn(tx),
     })
-    await run(
-      {
-        mechanism: 'cpmm-1',
-        outcomeType: 'BINARY',
-        pool: { YES: 100, NO: 100 },
-        p: 0.5,
-      },
-      []
-    )
-    const rows = insertedProvisions()
-    expect(rows).toHaveLength(2)
-    expect(rows[0]).toMatchObject({ userId: 'first', amount: 0, shares: 900 })
-    expect(rows[1]).toMatchObject({
-      userId: DEV_HOUSE_LIQUIDITY_PROVIDER_ID,
-      amount: 60,
-      shares: 42.5,
+    ;(getContractSupabase as jest.Mock).mockResolvedValue({
+      id: 'M',
+      outcomeType: 'MULTIPLE_CHOICE',
+      answers: [],
+      ...linked,
     })
-    // Priced after the add's own increment, which it names.
-    expect(getSharesForAdd).toHaveBeenCalledWith(
-      expect.anything(),
-      'M',
-      DEV_HOUSE_LIQUIDITY_PROVIDER_ID,
-      60,
-      60
-    )
+    await addHouseSubsidyToAnswer('M', 'A', 20)
+    expect(insertedProvisions()).toEqual([
+      expect.objectContaining({
+        answerId: 'A',
+        amount: 20,
+        shares: 0,
+        pending: 20,
+      }),
+    ])
+  })
+
+  it("writes main's row, with no new field, with the switch off or on a market that keeps none", async () => {
+    // The switch off: binary and linked.
+    for (const contract of [binary, linked]) {
+      jest.clearAllMocks()
+      await run(contract, [])
+      expect(insertedProvisions()).toHaveLength(1)
+      expect(insertedProvisions()[0].shares).toBeUndefined()
+      expect(insertedProvisions()[0].pending).toBeUndefined()
+    }
+    // The switch on, a market that keeps no LP shares: a cpmm-multi-1
+    // market whose answers sum to one, and an independent one.
+    setUnits(true)
+    for (const contract of [
+      { mechanism: 'cpmm-multi-1', shouldAnswersSumToOne: true },
+      { mechanism: 'cpmm-multi-2', shouldAnswersSumToOne: false },
+    ]) {
+      jest.clearAllMocks()
+      await run(contract, [answerRow('A', 0, null)])
+      expect(insertedProvisions()).toHaveLength(1)
+      expect(insertedProvisions()[0].shares).toBeUndefined()
+      expect(insertedProvisions()[0].pending).toBeUndefined()
+    }
   })
 
   it("checks only the answer it subsidises on a market whose answers don't sum to one", async () => {
@@ -248,7 +295,6 @@ describe("the house's liquidity on a market it is priced on", () => {
       await run(contract, [])
     expect(insertedProvisions()).toHaveLength(0)
     expect(contractUpdates()).toHaveLength(0)
-    expect(getSharesForAdd).not.toHaveBeenCalled()
   })
 })
 

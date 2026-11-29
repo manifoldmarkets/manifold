@@ -16,10 +16,7 @@ import {
   createSupabaseDirectClient,
   SupabaseTransaction,
 } from 'shared/supabase/init'
-import {
-  getSharesForAdd,
-  insertLiquidityAdjustments,
-} from 'shared/helpers/liquidity-shares'
+import { getAddLiquidityFields } from 'common/liquidity-units'
 import { APIError } from 'common/api/utils'
 import { updateContract } from 'shared/supabase/contracts'
 import { FieldVal } from 'shared/supabase/utils'
@@ -55,16 +52,16 @@ export const addHouseSubsidy = async (contractId: string, amount: number) => {
   )
 
   await pg.tx(async (tx) => {
-    // The market's row first, so the LP shares are priced at the pools as
-    // they are (getSharesForAdd). A market resolved since it was read gets
-    // none: its pools have paid out, and shares priced at what is left
-    // would claim what an unresolve restores.
+    // The market's row first. A market resolved since it was read gets
+    // none: its pools and pending liquidity have paid out, and liquidity
+    // added now would wait in pending liquidity that an unresolve
+    // overwrites.
     if (await isResolvedUnderLock(tx, contractId, { answers: 'any' })) return
     await updateContract(tx, contractId, {
       subsidyPool: FieldVal.increment(amount),
       totalLiquidity: FieldVal.increment(amount),
     })
-    await insertPricedLiquidity(
+    await insertHouseLiquidity(
       tx,
       contract as CPMMContract | CPMMMultiContract,
       newLiquidityProvision,
@@ -109,26 +106,19 @@ const isResolvedUnderLock = async (
   return !row || row.resolved
 }
 
-// The provision, with the LP shares the add is issued and the rows of
-// amount 0 due first (getSharesForAdd). Under the market's row lock, after
-// the add's own increment to pending liquidity.
-const insertPricedLiquidity = async (
+// The provision, under the market's row lock, after the add's own
+// increment to pending liquidity. On a market that keeps LP shares, with the
+// switch on, it is the house's own pending liquidity, with no shares until
+// the drizzle deploys it (getAddLiquidityFields), as a user's add is.
+const insertHouseLiquidity = async (
   tx: SupabaseTransaction,
   contract: CPMMContract | MultiContract,
   provision: ReturnType<typeof getNewLiquidityProvision>,
   amount: number
 ) => {
-  const priced = await getSharesForAdd(
-    tx,
-    contract.id,
-    provision.userId,
-    amount,
-    amount
-  )
-  await insertLiquidityAdjustments(tx, contract, priced)
   await insertLiquidity(tx, {
     ...provision,
-    ...(priced ? { shares: priced.shares } : {}),
+    ...getAddLiquidityFields(contract, amount),
   })
 }
 
@@ -226,7 +216,7 @@ export const addHouseSubsidyToAnswer = async (
     await updateContract(tx, contractId, {
       totalLiquidity: FieldVal.increment(amount),
     })
-    await insertPricedLiquidity(
+    await insertHouseLiquidity(
       tx,
       contract as CPMMContract | CPMMMultiContract,
       newLiquidityProvision,

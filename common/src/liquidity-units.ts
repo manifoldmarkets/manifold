@@ -10,7 +10,12 @@ import {
   isDeepenableProb,
   MultiPools,
 } from './calculate-cpmm'
-import { Contract, isMultiCpmm, usesLpUnits } from './contract'
+import {
+  Contract,
+  isMultiCpmm,
+  LP_UNITS_ENABLED,
+  usesLpUnits,
+} from './contract'
 import { LiquidityProvision } from './liquidity-provision'
 import { exactSum } from './util/math'
 
@@ -61,6 +66,22 @@ export type PendingBucket = {
   own: number
   joint: number
 }
+
+// The fields an add's row carries beyond main's: on a market that keeps LP
+// shares, with the switch on, the add holds no shares and is all its
+// provider's own pending liquidity until the drizzle deploys it. Otherwise
+// none, and the row counts its amount at par, as it always has. For a
+// user's add (to the market or to one answer) and the house's subsidies;
+// `contract` as it is once the add has written it (an add can convert a
+// market to cpmm-multi-2).
+export const getAddLiquidityFields = (
+  contract: { mechanism: string; shouldAnswersSumToOne?: boolean },
+  amount: number,
+  lpUnitsEnabled: boolean = LP_UNITS_ENABLED
+): { shares?: number; pending?: number } =>
+  lpUnitsEnabled && usesLpUnits(contract) && amount > 0
+    ? { shares: 0, pending: amount }
+    : {}
 
 // Whether a row owns part of a bucket. Only rows that keep LP shares do: one
 // without `shares` counts its amount at par, pending or not.

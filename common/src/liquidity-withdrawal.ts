@@ -254,11 +254,12 @@ export type LiquidityWithdrawalPlan = {
   }
 }
 
-export const DEFAULT_LIQUIDITY_WITHDRAWAL_SWITCHES: LiquidityWithdrawalSwitches =
-  {
+// The switches as committed (contract.ts), read when called.
+export const getCommittedLiquidityWithdrawalSwitches =
+  (): LiquidityWithdrawalSwitches => ({
     lpUnitsEnabled: LP_UNITS_ENABLED,
     linkedPoolWithdrawalEnabled: LINKED_MULTI_POOL_WITHDRAWAL_ENABLED,
-  }
+  })
 
 // A multiple choice market whose answers sum to one, on cpmm-multi-2. Its
 // providers are paid out of every answer's pool and every pending subsidy
@@ -417,7 +418,7 @@ const NAMES_THE_MOST: LiquidityWithdrawalRefusalCode[] = [
 export function getLiquidityWithdrawalPlan(
   state: LiquidityWithdrawalState,
   request: LiquidityWithdrawalRequest,
-  switches: LiquidityWithdrawalSwitches = DEFAULT_LIQUIDITY_WITHDRAWAL_SWITCHES
+  switches: LiquidityWithdrawalSwitches = getCommittedLiquidityWithdrawalSwitches()
 ): LiquidityWithdrawalPlan | LiquidityWithdrawalRefusal {
   const { contract, liquidities, userId } = state
 

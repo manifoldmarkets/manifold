@@ -28,7 +28,7 @@ import {
   hasOwnPending,
 } from './liquidity-units'
 import {
-  DEFAULT_LIQUIDITY_WITHDRAWAL_SWITCHES,
+  getCommittedLiquidityWithdrawalSwitches,
   getLiquidityWithdrawalPlan,
   LiquidityWithdrawalPlan,
   LiquidityWithdrawalRefusal,
@@ -511,7 +511,7 @@ describe('the switches', () => {
   it('are both committed off, and are what the plan goes by unless told otherwise', () => {
     expect(LP_UNITS_ENABLED).toBe(false)
     expect(LINKED_MULTI_POOL_WITHDRAWAL_ENABLED).toBe(false)
-    expect(DEFAULT_LIQUIDITY_WITHDRAWAL_SWITCHES).toEqual(OFF)
+    expect(getCommittedLiquidityWithdrawalSwitches()).toEqual(OFF)
     const market: Market = {
       contract: binaryMarket({ YES: 1000, NO: 1000 }, 100),
       rows: [par('house', 1000), par('bob', 100)],

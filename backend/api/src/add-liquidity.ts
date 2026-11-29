@@ -8,10 +8,7 @@ import { SupabaseTransaction } from 'shared/supabase/init'
 import { getContract, getUser } from 'shared/utils'
 import { onCreateLiquidityProvision } from './on-update-liquidity-provision'
 import { insertLiquidity } from 'shared/supabase/liquidity'
-import {
-  getSharesForAdd,
-  insertLiquidityAdjustments,
-} from 'shared/helpers/liquidity-shares'
+import { getAddLiquidityFields } from 'common/liquidity-units'
 import { convertLiquidity } from 'common/supabase/liquidity'
 import {
   convertsToCpmmMulti2,
@@ -216,17 +213,11 @@ export const addContractLiquidity = async (
       await refuseIfResolved()
     }
 
-    // LP shares at what the pools were worth just before this, under the
-    // market's lock taken above (getSharesForAdd), after the rows of amount
-    // 0 due first.
-    const priced = await getSharesForAdd(
-      tx,
-      contractId,
-      userId,
-      subsidyAmount,
-      subsidyAmount
-    )
-    await insertLiquidityAdjustments(tx, contract, priced)
+    // On a market that keeps LP shares, with the switch on, the add is the
+    // provider's own pending liquidity, with no shares yet: the drizzle
+    // issues them part by part as it deploys it, at what the pools are
+    // worth then (getAddLiquidityFields). Nothing is priced now. Otherwise
+    // main's row, counted at par.
     const newLiquidityProvision = {
       ...getNewLiquidityProvision(
         userId,
@@ -235,7 +226,16 @@ export const addContractLiquidity = async (
         answerId,
         answerIds
       ),
-      ...(priced ? { shares: priced.shares } : {}),
+      ...getAddLiquidityFields(
+        {
+          mechanism: shouldConvertToV2 ? 'cpmm-multi-2' : contract.mechanism,
+          shouldAnswersSumToOne:
+            'shouldAnswersSumToOne' in contract
+              ? contract.shouldAnswersSumToOne
+              : undefined,
+        },
+        subsidyAmount
+      ),
     }
 
     const liquidityRow = await insertLiquidity(tx, newLiquidityProvision)

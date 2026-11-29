@@ -18,11 +18,6 @@ jest.mock('shared/transact-with-retries', () => ({
 jest.mock('shared/txn/run-txn', () => ({ runTxnInBetQueue: jest.fn() }))
 jest.mock('shared/supabase/contracts', () => ({ updateContract: jest.fn() }))
 jest.mock('shared/supabase/liquidity', () => ({ insertLiquidity: jest.fn() }))
-// The LP shares an add is issued (tested in common and backend/shared).
-jest.mock('shared/helpers/liquidity-shares', () => ({
-  getSharesForAdd: jest.fn(async () => undefined),
-  insertLiquidityAdjustments: jest.fn(async () => undefined),
-}))
 jest.mock('shared/websockets/helpers', () => ({
   broadcastNewAnswer: jest.fn(),
   broadcastUpdatedAnswers: jest.fn(),
@@ -73,8 +68,19 @@ const answerRow = (id: string, index: number, resolution: string | null) =>
 
 // The two statements addSubsidyToOpenAnswers runs, honouring their predicates.
 const fakeTx = (answers: AnswerRow[]) => ({
-  oneOrNone: jest.fn(async (sql: string) => {
+  oneOrNone: jest.fn(async (sql: string, params: unknown[]) => {
     if (/system_trading_status/.test(sql)) return { status: true }
+    // An add to one answer: getAnswer, then its increment.
+    if (/select \* from answers where id = \$1/.test(sql))
+      return answers.find((a) => a.id === (params as string[])[0]) ?? null
+    if (/update answers/.test(sql)) {
+      const [amount, id] = params as [number, string]
+      const a = answers.find((x) => x.id === id && x.resolution === null)
+      if (!a) return null
+      a.subsidy_pool += amount
+      a.total_liquidity += amount
+      return { ...a }
+    }
     throw new Error(`unexpected: ${sql}`)
   }),
   one: jest.fn(async (sql: string) => {
@@ -104,7 +110,11 @@ const fakeTx = (answers: AnswerRow[]) => ({
   ),
 })
 
-const run = async (contract: Record<string, unknown>, answers: AnswerRow[]) => {
+const run = async (
+  contract: Record<string, unknown>,
+  answers: AnswerRow[],
+  answerId?: string
+) => {
   const tx = fakeTx(answers)
   ;(runTransactionWithRetries as jest.Mock).mockImplementation(
     (fn: (t: typeof tx) => unknown) => fn(tx)
@@ -129,7 +139,8 @@ const run = async (contract: Record<string, unknown>, answers: AnswerRow[]) => {
   const { result, continue: then } = await addContractLiquidity(
     'M',
     90,
-    'whale'
+    'whale',
+    answerId
   )
   await then()
   return result
@@ -138,20 +149,30 @@ const run = async (contract: Record<string, unknown>, answers: AnswerRow[]) => {
 const contractUpdate = () =>
   (updateContract as jest.Mock).mock.calls.map(([, , update]) => update)
 
-// Whether whole-market liquidity is recorded with its answers. Set for each
-// case, so the cases hold whichever way the constant is committed.
+// Whether whole-market liquidity is recorded with its answers, and whether
+// adds are recorded as their provider's own pending liquidity. Set for each
+// case, so the cases hold whichever way the constants are committed.
 const flags = contractFlags as {
   INDEPENDENT_LIQUIDITY_EARMARK_ENABLED: boolean
+  LP_UNITS_ENABLED: boolean
 }
 const committedEarmark = flags.INDEPENDENT_LIQUIDITY_EARMARK_ENABLED
+const committedUnits = flags.LP_UNITS_ENABLED
 const setEarmark = (on: boolean) => {
   flags.INDEPENDENT_LIQUIDITY_EARMARK_ENABLED = on
 }
-afterAll(() => setEarmark(committedEarmark))
+const setUnits = (on: boolean) => {
+  flags.LP_UNITS_ENABLED = on
+}
+afterAll(() => {
+  setEarmark(committedEarmark)
+  setUnits(committedUnits)
+})
 
 beforeEach(() => {
   jest.clearAllMocks()
   setEarmark(true)
+  setUnits(false)
   ;(getUser as jest.Mock).mockResolvedValue({ id: 'whale', balance: 1000 })
 })
 
@@ -217,5 +238,61 @@ describe('adding liquidity to a whole independent multiple choice market', () =>
     expect(liquidity.answerId).toBeUndefined()
     expect(liquidity.answerIds).toBeUndefined()
     expect(broadcastUpdatedAnswers).not.toHaveBeenCalled()
+  })
+})
+
+describe('adding liquidity to a market that keeps LP shares', () => {
+  const binary = {
+    mechanism: 'cpmm-1',
+    outcomeType: 'BINARY',
+    pool: { YES: 100, NO: 100 },
+    p: 0.5,
+  }
+  const linked = { mechanism: 'cpmm-multi-2', shouldAnswersSumToOne: true }
+
+  it("is the adder's own pending liquidity with the switch on, priced by nobody until the drizzle deploys it", async () => {
+    setUnits(true)
+    for (const contract of [binary, linked]) {
+      jest.clearAllMocks()
+      const answers = [answerRow('A', 0, null), answerRow('B', 1, null)]
+      const liquidity = await run(contract, answers)
+      expect(liquidity).toMatchObject({ amount: 90, shares: 0, pending: 90 })
+      expect(liquidity.deploys).toBeUndefined()
+      // Into the market's own bucket, as before.
+      expect(Object.keys(contractUpdate()[0])).toContain('subsidyPool')
+      expect(insertLiquidity).toHaveBeenCalledTimes(1)
+    }
+    // To one answer of a linked market: that answer's bucket, the row
+    // naming it.
+    jest.clearAllMocks()
+    const answers = [answerRow('A', 0, null), answerRow('B', 1, null)]
+    const one = await run(linked, answers, 'B')
+    expect(one).toMatchObject({
+      amount: 90,
+      answerId: 'B',
+      shares: 0,
+      pending: 90,
+    })
+    expect(answers.map((a) => a.subsidy_pool)).toEqual([0, 90])
+    expect(Object.keys(contractUpdate()[0])).not.toContain('subsidyPool')
+  })
+
+  it("writes main's row, with no new field, with the switch off or on a market that keeps none", async () => {
+    for (const contract of [binary, linked]) {
+      jest.clearAllMocks()
+      const liquidity = await run(contract, [answerRow('A', 0, null)])
+      expect(liquidity.shares).toBeUndefined()
+      expect(liquidity.pending).toBeUndefined()
+    }
+    setUnits(true)
+    for (const contract of [
+      { mechanism: 'cpmm-multi-1', shouldAnswersSumToOne: true },
+      { mechanism: 'cpmm-multi-2', shouldAnswersSumToOne: false },
+    ]) {
+      jest.clearAllMocks()
+      const liquidity = await run(contract, [answerRow('A', 0, null)])
+      expect(liquidity.shares).toBeUndefined()
+      expect(liquidity.pending).toBeUndefined()
+    }
   })
 })

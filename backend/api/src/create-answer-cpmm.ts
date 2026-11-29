@@ -58,7 +58,7 @@ import {
 } from 'shared/supabase/init'
 import { insertLiquidity } from 'shared/supabase/liquidity'
 import {
-  getSharesForAdd,
+  getNewAnswerLiquidityIssue,
   insertLiquidityAdjustments,
 } from 'shared/helpers/liquidity-shares'
 import {
@@ -382,17 +382,17 @@ const createAnswerCpmmMain = async (
         newAnswer.id
       )
 
-      // The LP shares the answer's liquidity is issued, under the locks
-      // taken above, once the answer is in: at what the pools are worth now
-      // less the answer's own riskless Ṁ(answerCost) in every outcome, i.e.
-      // the old pools at the prices the split left (getSharesForAdd). Priced
-      // before the split, the split's own repricing of the old pools would
-      // go to the answer's creator.
-      const priced = await getSharesForAdd(
+      // On a market that keeps LP shares, the LP shares the answer's
+      // liquidity is issued, under the locks taken above, once the answer is
+      // in: at what the pools are worth now less the answer's own riskless
+      // Ṁ(answerCost) in every outcome, i.e. the old pools at the prices the
+      // split left (getNewAnswerLiquidityIssue). Priced before the split, the
+      // split's own repricing of the old pools would go to the answer's
+      // creator. Elsewhere main's row, at par.
+      const priced = await getNewAnswerLiquidityIssue(
         pgTrans,
         contract.id,
         user.id,
-        answerCost,
         answerCost
       )
       await insertLiquidityAdjustments(pgTrans, currentContract, priced)
