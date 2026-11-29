@@ -1,3 +1,4 @@
+import type { BdlLeagueKey } from 'common/bdl/leagues'
 import { isSportsBdlEnabled } from 'common/bdl/rollout'
 import { AdminBdlPolling } from './admin-bdl-polling'
 import Link from 'next/link'
@@ -27,7 +28,11 @@ type Pending = Record<string, number | null>
 // Changes apply on the scheduler's next 10-second tick.
 export function AdminScorePolling({
   provider,
+  league,
+  onPendingChange,
 }: {
+  onPendingChange?: (delta: 1 | -1) => void
+  league?: BdlLeagueKey
   provider?: 'bdl' | 'other'
 }) {
   const { data, error, refresh } = useAPIGetter(
@@ -41,6 +46,7 @@ export function AdminScorePolling({
   const [pending, setPending] = useState<Pending>({})
 
   const save = async (target: string, intervalSeconds: number | null) => {
+    onPendingChange?.(1)
     setPending((p) => ({ ...p, [target]: intervalSeconds }))
     try {
       await api('admin-sports-set-score-polling', { target, intervalSeconds })
@@ -49,11 +55,13 @@ export function AdminScorePolling({
       toast.error(e instanceof Error ? e.message : String(e))
     } finally {
       setPending(({ [target]: _done, ...rest }) => rest)
+      onPendingChange?.(-1)
     }
   }
 
   const bdlPanel = provider !== 'other' && isSportsBdlEnabled() && (
     <AdminBdlPolling
+      selectedLeague={league}
       showPhases={provider !== 'bdl'}
       leagues={data?.leagues}
       pending={pending}
@@ -68,8 +76,10 @@ export function AdminScorePolling({
           <GamesNow
             data={{
               ...data,
-              games: data.games.filter(
-                (g) => g.leagueKey && g.leagueKey !== 'f1'
+              games: data.games.filter((g) =>
+                league
+                  ? g.leagueKey === league
+                  : g.leagueKey && g.leagueKey !== 'f1'
               ),
             }}
             pending={pending}

@@ -5,6 +5,7 @@ import {
   SPORTS_DATA_PROVIDER_LABELS,
 } from 'common/sports-provider'
 import {
+  type BdlLeagueKey,
   BDL_LEAGUES,
   BDL_LEAGUE_KEYS,
   isBdlLeagueKey,
@@ -17,6 +18,7 @@ import {
 import { useAPIGetter } from 'web/hooks/use-api-getter'
 
 type Props = {
+  selectedLeague?: BdlLeagueKey
   showPhases?: boolean
   leagues: ScorePollingPanel['leagues']
   pending: Record<string, number | null>
@@ -32,9 +34,11 @@ export function AdminBdlPolling({
   leagues,
   pending,
   save,
+  selectedLeague,
   showPhases = true,
 }: Props) {
-  const [key, setKey] = useState('nba')
+  const [localLeague, setKey] = useState('nba')
+  const key = selectedLeague ?? localLeague
   const { data, error, refresh, loading } = useAPIGetter(
     'admin-sports-bdl-competitions',
     {}
@@ -57,11 +61,16 @@ export function AdminBdlPolling({
     >
       <h3 className="text-ink-900 font-semibold">Sports provider operations</h3>
       <div className="flex flex-wrap items-end gap-3">
-        <label className="text-ink-700 grid min-w-0 gap-1">
+        <label
+          className={
+            selectedLeague ? 'hidden' : 'text-ink-700 grid min-w-0 gap-1'
+          }
+        >
           League
           <select
             className="bg-canvas-0 border-ink-300 min-h-[40px] max-w-full rounded border px-2"
             aria-label="League"
+            disabled={!!selectedLeague}
             value={key}
             onChange={(e) => setKey(e.target.value)}
           >
