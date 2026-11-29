@@ -1,7 +1,7 @@
 import { randomUUID, timingSafeEqual } from 'node:crypto'
 import { APIError } from 'common/api/utils'
 import { isSportsBdlEnabled } from 'common/bdl/rollout'
-import { Contract, isMultiCpmm } from 'common/contract'
+import { Contract, isMultiCpmm, Sports } from 'common/contract'
 import { User } from 'common/user'
 import { isEqual } from 'lodash'
 import {
@@ -40,11 +40,12 @@ type Correction = {
   observation: NbaObservation
 }
 
-type WatchedContract = Contract & {
-  sportsFirstResolutionTime?: number
-  sportsCorrectionObservation?: NbaObservation
-  sportsPendingCorrection?: Correction
-}
+type WatchedContract = Contract &
+  Partial<Sports> & {
+    sportsFirstResolutionTime?: number
+    sportsCorrectionObservation?: NbaObservation
+    sportsPendingCorrection?: Correction
+  }
 
 const lockedContract = async (tx: SupabaseTransaction, id: string) => {
   await tx.oneOrNone('select id from contracts where id=$1 for update', [id])
@@ -161,7 +162,6 @@ async function prepareCorrection(
         [id]
       )
       if (
-        observation.sportsLiveUpdatedTime < c.lastUpdatedTime ||
         !undone ||
         !isEqual(undone.data.sportsFundedAnswerIds, c.sportsFundedAnswerIds) ||
         !isEqual(nbaCorrectionTarget(undone.data, observation), target)
