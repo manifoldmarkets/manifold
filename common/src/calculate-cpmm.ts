@@ -1505,13 +1505,13 @@ export type AddAnswerRefusal =
   // in. The answers table doesn't store pools outside it, and no trade or
   // liquidity add comes near either end.
   | { cause: 'pools' }
-  // The doubles can't hold the split: folding Other's NO beyond its YES into
-  // a listed pool whose sides are both too large to move by it (beside 1e18
-  // of each, 25 rounds away), or a split that breaks what every split keeps
-  // once rounded: both sides of every pool positive and finite, every p in
+  // The doubles can't hold the split: once rounded, it breaks what every
+  // split keeps: both sides of every pool positive and finite, every p in
   // band (a listed answer's no further out than it was), prices summing to
   // one, and every outcome paying what it did plus the fee, to within the
-  // rounding of the balances it pays from that the split moved.
+  // rounding of the balances it pays from. A fold of Other's NO beyond its
+  // YES that is smaller than the listed pool's own rounding moves nothing
+  // and is not a refusal: beside 1e18 of each side, 25 is such a fold.
   | { cause: 'precision' }
   // Other's pool can't be priced at what the listed answers leave it with a
   // p in [0.01, 0.99], and nor can the new answer's pool take the difference.
