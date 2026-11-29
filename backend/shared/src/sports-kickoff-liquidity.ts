@@ -1289,8 +1289,16 @@ async function executeDryRunWithdrawal(
       } catch {
         modes = undefined
       }
-      if (!kickoffDryRunWithdrawalAllowed(kickoffModeForRow(ctx, modes, row)))
-        return { ...base, state: 'held', detail: 'the admin switch is off' }
+      // Only a funded withdrawal waits for the switch; an unfunded one is
+      // skipped whatever it says.
+      const held = !kickoffDryRunWithdrawalAllowed(
+        kickoffModeForRow(ctx, modes, row)
+      )
+      const heldOutcome: KickoffOutcome = {
+        ...base,
+        state: 'held',
+        detail: 'the admin switch is off',
+      }
 
       const { liquidities, state } = await readWithdrawalState(
         tx,
@@ -1313,6 +1321,7 @@ async function executeDryRunWithdrawal(
         ...(isKickoffIncident(row.kickoffTime, now) ? { incident: true } : {}),
       }
       if (isKickoffFunded(liquidities, ctx.houseId)) {
+        if (held) return heldOutcome
         // Funded for real: the live plan withdraws it; the dry run only
         // reads what that would be.
         await setRowState(
@@ -1343,6 +1352,7 @@ async function executeDryRunWithdrawal(
         )
         return { ...base, state: 'skipped', detail: 'not funded' }
       }
+      if (held) return heldOutcome
       const carriedRow = await tx.oneOrNone<{
         hypothetical: KickoffCarriedMarket
       }>(
@@ -1916,7 +1926,17 @@ export async function runKickoffLiquidity(
   for (const kind of ['live', 'dry-run'] as const) {
     const gaveUp = await pg.map(
       `with past as (
-         select a.id, a.action, c.resolution is not null as resolved
+         select a.id, a.action, c.resolution is not null as resolved,
+           exists (
+             select 1 from contract_liquidity k
+             where k.contract_id = a.contract_id and k.user_id = $2
+               and (k.data ->> 'isAnte')::boolean
+               and (k.data ->> 'amount')::numeric >= $3
+           ) or ($4 and exists (
+             select 1 from ${KICKOFF_TABLES[kind]} x
+             where x.contract_id = a.contract_id and x.action = 'ante'
+               and x.state = 'done'
+           )) as funded
          from ${KICKOFF_TABLES[kind]} a
          join contracts c on c.id = a.contract_id
          where a.state in ('planned', 'failed') and a.give_up_time <= $1
@@ -1924,10 +1944,11 @@ export async function runKickoffLiquidity(
        why as (
          select id,
            case when resolved then 'skipped'
-                when action = 'withdraw' then 'needs_attention'
+                when action = 'withdraw' and funded then 'needs_attention'
                 else 'skipped' end as state,
            case when resolved then 'resolved'
-                when action = 'withdraw' then 'past give-up time'
+                when action = 'withdraw' and funded then 'past give-up time'
+                when action = 'withdraw' then 'not funded'
                 else 'too late' end as reason
          from past
        )
@@ -1941,7 +1962,7 @@ export async function runKickoffLiquidity(
        from why
        where a.id = why.id and a.state in ('planned', 'failed')
        returning a.contract_id, a.action, why.state`,
-      [iso(now)],
+      [iso(now), ctx.houseId, KICKOFF_BUDGET, kind === 'dry-run'],
       (r: { contract_id: string; action: string; state: string }) => r
     )
     for (const g of gaveUp)
