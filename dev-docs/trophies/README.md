@@ -12,7 +12,7 @@ A drop lowers the displayed Net Worth tier. A higher previous tier appears as hi
 
 **Close Call** has one milestone: a streak freeze saved your streak. The nightly `reset-betting-streaks` job adds one to `users.data.streakFreezesUsed` in the same update that uses the freeze, so saves from before that job's deploy don't count. The trophy has no nightly title.
 
-**Charity Giveaways** adds up the mana an account has spent on charity giveaway tickets (`charity_giveaway_tickets.mana_spent`), from Ticket Holder (M1,000) to Saint (M100,000). Tickets are paid from the balance and never refunded, so the total only rises. It is ranked; **Legacy Charity**, which counts the old program's donations and can't grow, is not. Where the ladder starts is still open (M1,000 or M100).
+**Charity Giveaways** adds up the mana an account has spent on charity giveaway entries (`charity_giveaway_tickets.mana_spent`), from Entry Holder (M100) to Saint (M100,000). Entries are paid from the balance and never refunded, so the total only rises. Entry Holder pays its M100 back, with green's freeze; the other steps pay by colour. It is ranked; **Legacy Charity**, which counts the old program's donations and can't grow, is not. Use sweepstakes wording for it: "entries".
 
 **Profitable Markets** runs from Lucky (10), Steady (25), Savvy (50), Shrewd (100), Tactician (250), Sage (400), Seer (500) and Sharpe (750) to Clairvoyant (1,000) and Oracle (2,000). Talent Scout requires 25 qualifying referrals.
 
@@ -31,7 +31,7 @@ The main scheduler runs `update-trophy-ranks` at 4:10 AM Los Angeles time after 
 | Creator Popularity | All-time creator traders, counted once per market                                                                            |
 | Liked Comments     | Distinct visible market or legacy post comments by the holder that another eligible person liked                             |
 | Leagues            | Silver, Gold, Platinum and Diamond score 1–4. Each Masters season adds one to 4. GOAT requires 8 Masters seasons (level 12). |
-| Charity Giveaways  | All-time mana spent on charity giveaway tickets                                                                              |
+| Charity Giveaways  | All-time mana spent on charity giveaway entries                                                                              |
 
 For Net Worth, an active trader has placed a trade or order in the last 90 days, or has an open order that can still fill. The 90-day window runs from placement and includes perpetuals orders and maker orders that have since filled. To qualify through an older open order, the holder needs at least M1 in spendable mana and trading must be enabled for the market's token. The order must have remaining quantity, be uncancelled and unexpired, and be on a market that is still trading with an unresolved answer if it specifies one.
 
@@ -39,7 +39,7 @@ Ranked accounts must be people. Bots, deleted accounts, accounts in `BANNED_TRAD
 
 Markets Created uses `contracts.unique_bettor_count`, which includes bot traders. The streak rank reflects the last successful `mv_ach_txns_achievements` refresh.
 
-Equal scores share a rank. First place holds #1, ranks 2–5 hold Mega and ranks 6–25 hold Super. The prefix goes before the name of the milestone the score has reached, such as Mega Whale or Super Guardian Angel. Held titles appear automatically above the pins. A pinned trophy shows its title and that milestone's art too, except a Net Worth pin whose live tier has moved since the nightly run: it shows the live tier inside the title's ring. Falling out removes the title, and the trophy card shows the best rank previously held ("Best rank: #20").
+Equal scores share a rank and the next one is skipped (1, 2, 2, 4), so there can be more than one #1, five Megas or 25 Supers (Tod, 29 Nov). First place holds #1, ranks 2–5 hold Mega and ranks 6–25 hold Super. The prefix goes before the name of the milestone the score has reached, such as Mega Whale or Super Guardian Angel. Held titles appear automatically above the pins. A pinned trophy shows its title and that milestone's art too, except a Net Worth pin whose live tier has moved since the nightly run: it shows the live tier inside the title's ring. Falling out removes the title, and the trophy card shows the best rank previously held ("Best rank: #20").
 
 | New table                | Contents                                                                    |
 | ------------------------ | --------------------------------------------------------------------------- |

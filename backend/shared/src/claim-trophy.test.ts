@@ -60,7 +60,11 @@ import { unclaimTrophy } from 'api/unclaim-trophy'
 import { APIResponse } from 'common/api/schema'
 import { BANNED_TRADING_USER_IDS, ENV_CONFIG } from 'common/envs/constants'
 import * as trophies from 'common/trophies'
-import { RANKED_TROPHY_DEFINITIONS, getTrophyStatValue } from 'common/trophies'
+import {
+  RANKED_TROPHY_DEFINITIONS,
+  getHeldTrophyTitles,
+  getTrophyStatValue,
+} from 'common/trophies'
 import * as membershipGrants from 'shared/membership-grants'
 import { relayMembershipBroadcast } from 'shared/relay-membership-broadcast'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
@@ -861,7 +865,7 @@ describe('other trophies', () => {
     expect(newlyClaimed.map((c) => c.milestoneId)).toEqual(['close-call'])
   })
 
-  it('claims Charity Giveaways from mana spent on tickets across giveaways', async () => {
+  it('claims Charity Giveaways from mana spent on entries across giveaways', async () => {
     await addUser('u', { createdTime: START - 1 })
     // A string keeps the exact numeric: a JavaScript number would round it.
     const buy = (giveawayNum: number, manaSpent: number | string) =>
@@ -870,9 +874,9 @@ describe('other trophies', () => {
          values ($1, 'c', 'u', 1, $2)`,
         [giveawayNum, manaSpent]
       )
-    await buy(1, 6000)
-    await buy(2, 3999.5)
-    expect((await loadLive('u')).charityGiveawayMana).toBe(9999)
+    await buy(1, 600)
+    await buy(2, 399.5)
+    expect((await loadLive('u')).charityGiveawayMana).toBe(999)
     jest.mocked(loadUserAchievements).mockImplementationOnce(loadLive)
     await expect(
       claim('u', 'charity-giveaways', 'big-heart')
@@ -881,19 +885,20 @@ describe('other trophies', () => {
     await buy(2, 0.5)
     jest.mocked(loadUserAchievements).mockImplementationOnce(loadLive)
     const result = await claim('u', 'charity-giveaways', 'big-heart')
-    // Green to indigo by colour: three freezes, M50 and three days of Plus.
+    // Entry Holder's M100 and freeze, then teal to indigo by colour: two more
+    // freezes, M50 and three days of Plus.
     expect(result.newlyClaimed.map((c) => c.milestoneId)).toEqual([
-      'ticket-holder',
+      'entry-holder',
       'good-cause',
       'giving-back',
       'big-heart',
     ])
-    expect(result.rewardAmount).toBe(50)
+    expect(result.rewardAmount).toBe(150)
     expect(await freezesOf('u')).toBe(3)
 
     // Just short of Saint in exact numeric, which a float would round up to
     // 100,000: the claim and the nightly rank both see 99,999.
-    await buy(3, '89999.999999999999')
+    await buy(3, '98999.999999999999')
     expect((await loadLive('u')).charityGiveawayMana).toBe(99_999)
     jest.mocked(loadUserAchievements).mockImplementationOnce(loadLive)
     await expect(
@@ -1574,6 +1579,57 @@ describe('nightly trophy ranks', () => {
     await updateTrophyRanks()
     expect(await rankOf('late')).toBeUndefined()
     expect(await rankOf('r25')).toBe(1)
+  })
+
+  // Tod, 29 Nov: ties share a number and skip the next (1, 1, 3, 3, 5, 6),
+  // so there can be two crowns or more than five Megas.
+  it('gives tied scores the same rank and skips the next, titles and prizes included', async () => {
+    const recent = { data: { lastBetTime: Date.now() - DAY } }
+    const scores = [
+      ['p1', 900_000],
+      ['p2', 900_000],
+      ['p3', 800_000],
+      ['p4', 800_000],
+      ['p5', 700_000],
+      ['p6', 600_000],
+    ] as const
+    for (const [id, netWorth] of scores) {
+      await addUser(id, { createdTime: START - 1, ...recent })
+      await rows(
+        `insert into user_portfolio_history_latest (user_id, balance, investment_value) values ($1, $2, 0)`,
+        [id, netWorth]
+      )
+    }
+    await updateTrophyRanks()
+    const ranks: Record<string, number | undefined> = {}
+    for (const [id] of scores)
+      ranks[id] = (await trophiesOf(id)).ranks.find(
+        (r) => r.trophyId === 'net-worth'
+      )?.rank
+    expect(ranks).toEqual({ p1: 1, p2: 1, p3: 3, p4: 3, p5: 5, p6: 6 })
+    // Two crowns, then Mega down to the tie-free fifth place.
+    const titles = scores.map(([id, value]) =>
+      getHeldTrophyTitles([{ trophyId: 'net-worth', rank: ranks[id]!, value }])
+        .map((h) => h.title)
+        .join()
+    )
+    expect(titles).toEqual([
+      '#1 Whale',
+      '#1 Whale',
+      'Mega Whale',
+      'Mega Whale',
+      'Mega Whale',
+      'Super Whale',
+    ])
+    // Everyone tied into the top five gets Mega's prize.
+    for (const id of ['p1', 'p2', 'p3', 'p4', 'p5'])
+      expect(Object.keys(await prizeRows(id, 'net-worth')).sort()).toEqual([
+        'rank:mega',
+        'rank:super',
+      ])
+    expect(Object.keys(await prizeRows('p6', 'net-worth'))).toEqual([
+      'rank:super',
+    ])
   })
 
   it('replaces held ranks, preserving ties, best ranks and net worth peaks', async () => {

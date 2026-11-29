@@ -259,7 +259,7 @@ const STATS_QUERY = `with
     from txns
     where category = 'CHARITY' and from_id = $[userId]
   ),
-  -- Tickets are paid from the balance and never refunded
+  -- Entries are paid from the balance and never refunded
   -- (charity_giveaway_tickets_user_id). Whole mana, as in update-trophy-ranks:
   -- a fractional total could round up past a threshold in JavaScript.
   giveaway as (

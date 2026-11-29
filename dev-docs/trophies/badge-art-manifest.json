@@ -754,13 +754,13 @@
     },
     {
       "trophyId": "charity-giveaways",
-      "series": "Giving to charity, growing step by step. The same small, warm, glossy red heart appears in every image and becomes a bigger part of it, glowing brighter at each step: a raffle ticket, hands, a gift, a hug, a life ring, a torch, a sunflower, a lighthouse, an angel, then a radiant winged heart with a halo. Match the clay look of the references in refs/ (the Legacy Charity hearts, Well Said, Builder and Phoenix). The top step must be clearly the grandest.",
+      "series": "Giving to charity, growing step by step. The same small, warm, glossy red heart appears in every image and becomes a bigger part of it, glowing brighter at each step: an entry envelope, hands, a gift, a hug, a life ring, a torch, a sunflower, a lighthouse, an angel, then a radiant winged heart with a halo. Match the clay look of the references in refs/ (the Legacy Charity hearts, Well Said, Builder and Phoenix). The top step must be clearly the grandest.",
       "assets": [
         {
-          "milestoneId": "ticket-holder",
-          "name": "Ticket Holder",
+          "milestoneId": "entry-holder",
+          "name": "Entry Holder",
           "tier": "green",
-          "subject": "A single paper raffle ticket with notched, perforated edges and a small red heart printed in its middle, tilted slightly. No numbers or writing on it"
+          "subject": "A single cream paper envelope, closed and slightly tilted, sealed with a small glossy red heart-shaped seal on its flap. No stamps, writing, address lines, letters or numbers"
         },
         {
           "milestoneId": "good-cause",

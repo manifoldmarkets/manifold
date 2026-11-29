@@ -132,16 +132,21 @@ describe('trophy prizes', () => {
     ).toEqual({ freezes: 1, membership: { tier: 'plus', days: 3 } })
   })
 
-  it('pays Charity Giveaways by colour, with mana: M2,400 over the whole ladder', () => {
+  it('pays Charity Giveaways by colour with mana, and M100 back for the first M100 entry', () => {
     expect(NO_MANA_TROPHY_IDS).not.toContain('charity-giveaways')
     const def = TROPHY_DEFINITIONS.find((d) => d.id === 'charity-giveaways')!
     const prizes = def.milestones.map((m) =>
       getMilestonePrize(def.id, m, { isStarterAccount: false })
     )
-    expect(prizes).toEqual(
-      def.milestones.map((m) => LIFETIME_PRIZES_BY_TIER[m.tier])
+    expect(def.milestones[0]).toMatchObject({
+      id: 'entry-holder',
+      threshold: 100,
+    })
+    expect(prizes[0]).toEqual({ mana: 100, freezes: 1 })
+    expect(prizes.slice(1)).toEqual(
+      def.milestones.slice(1).map((m) => LIFETIME_PRIZES_BY_TIER[m.tier])
     )
-    expect(totalPrizes(prizes).mana).toBe(2_400)
+    expect(totalPrizes(prizes).mana).toBe(2_500)
   })
 
   it('pays Newcomer as mana to new accounts and a freeze to everyone else', () => {

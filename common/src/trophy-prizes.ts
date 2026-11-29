@@ -123,6 +123,9 @@ export const MILESTONE_PRIZES: Record<string, Record<string, TrophyPrize>> = {
   },
   // Close Call: a freeze saved your streak. Refills the freeze.
   'streak-saves': { 'close-call': { freezes: 1 } },
+  // A first M100 entry pays its M100 back (Tod, 29 Nov), with green's
+  // freeze. The other steps pay by colour.
+  'charity-giveaways': { 'entry-holder': { mana: 100, freezes: 1 } },
 }
 
 // Newcomer (Account Age, day one): starter accounts get mana to start with,

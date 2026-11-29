@@ -576,24 +576,24 @@ export const TROPHY_DEFINITIONS: TrophyDefinition[] = [
   {
     id: 'charity-giveaways',
     label: 'Charity Giveaways',
-    description: 'Mana you spent on charity giveaway tickets',
+    description: 'Mana you spent on charity giveaway entries',
     category: 'social',
     statKey: 'charityGiveawayMana',
     unit: 'mana',
     ranked: true,
-    // Where the ladder starts is still open (M1,000 or M100): thresholds can
-    // change before launch. After it, a tier claimed under an old threshold
-    // still collects its prize. Ids never change once shipped.
+    // Starts at M100 (Tod, 29 Nov). Use sweepstakes wording: "entries".
+    // Thresholds can change before launch; after it, a tier claimed under an
+    // old threshold still collects its prize. Ids never change once shipped.
     milestones: [
-      m('ticket-holder', 'Ticket Holder', '🎟', 1_000, 'green'),
-      m('good-cause', 'Good Cause', '🤲', 2_500, 'teal'),
-      m('giving-back', 'Giving Back', '🎁', 5_000, 'blue'),
-      m('big-heart', 'Big Heart', '🫶', 10_000, 'indigo'),
-      m('lifeline', 'Lifeline', '🛟', 15_000, 'purple'),
-      m('torchbearer', 'Torchbearer', '🔦', 25_000, 'pink'),
-      m('changemaker', 'Changemaker', '🌻', 35_000, 'crimson'),
-      m('lighthouse', 'Lighthouse', '🗼', 50_000, 'orange'),
-      m('guardian-angel', 'Guardian Angel', '😇', 75_000, 'gold'),
+      m('entry-holder', 'Entry Holder', '💌', 100, 'green'),
+      m('good-cause', 'Good Cause', '🤲', 250, 'teal'),
+      m('giving-back', 'Giving Back', '🎁', 500, 'blue'),
+      m('big-heart', 'Big Heart', '🫶', 1_000, 'indigo'),
+      m('lifeline', 'Lifeline', '🛟', 2_500, 'purple'),
+      m('torchbearer', 'Torchbearer', '🔦', 5_000, 'pink'),
+      m('changemaker', 'Changemaker', '🌻', 10_000, 'crimson'),
+      m('lighthouse', 'Lighthouse', '🗼', 25_000, 'orange'),
+      m('guardian-angel', 'Guardian Angel', '😇', 50_000, 'gold'),
       m('saint', 'Saint', '👼', 100_000, 'prismatic'),
     ],
   },

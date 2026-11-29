@@ -262,7 +262,7 @@ describe('nightly ranks', () => {
   // Tod, 29 Nov: the top 25 rank whatever tier they're at.
   it('names a rank after the tier the score has reached, and keeps the pin art for the top tier', () => {
     const charity = getTrophyDefinition('charity-giveaways')!
-    expect(getRankThreshold(charity)).toBe(1_000)
+    expect(getRankThreshold(charity)).toBe(100)
     expect(getRankThreshold(netWorth)).toBe(2_500)
     const [angel, saint] = getHeldTrophyTitles([
       { trophyId: 'charity-giveaways', rank: 20, value: 80_000 },
@@ -274,7 +274,7 @@ describe('nightly ranks', () => {
     expect(angel.title).toBe('Super Guardian Angel')
     expect(angel.milestone.id).toBe('guardian-angel')
     expect(saint.title).toBe('Mega Saint')
-    expect(getTrophyRankTitle(charity, 'crown', 1_000)).toBe('#1 Ticket Holder')
+    expect(getTrophyRankTitle(charity, 'crown', 100)).toBe('#1 Entry Holder')
     expect(getTrophyRankTitle(charity, 'super', 99_999.99)).toBe(
       'Super Guardian Angel'
     )
