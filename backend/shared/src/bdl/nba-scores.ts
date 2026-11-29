@@ -2,26 +2,26 @@ import { groupBy } from 'lodash'
 import { isSportsBdlEnabled } from 'common/bdl/rollout'
 import { MULTI_CPMM_MECHANISMS_SQL } from 'common/contract'
 import { MANIFOLD_SPORTS_USER_IDS } from 'common/sports'
-import {
-  autoCreates,
-  calendarEntriesOverlapping,
-  competitionSwitchError,
-} from 'common/sports-calendar'
 import { parseBdlEventId } from 'common/sports-ids'
 import { parseSportsKickoffMs } from 'common/sports-kickoff-interface'
 import {
   bdlLiveInterval,
   finalsPollInterval,
+  OVERDUE_FINALS_INTERVAL,
   pollingTarget,
 } from 'common/sports-score-polling'
 import { createBdlClient } from '../balldontlie-client'
 import { publishSportsLiveScore } from '../publish-sports-live-score'
 import type { SupabaseDirectClient } from '../supabase/init'
-import { getCompetitionSwitches } from '../supabase/sports-competition-switches'
 import { getScorePollingSettings } from '../supabase/sports-score-polling'
 import { updateSportsScore } from '../update-sports-score'
 import { isProd, log } from '../utils'
-import { fetchMajorGames, MajorGame } from './major-games'
+import { fetchMajorGames, fetchNbaGameById, MajorGame } from './major-games'
+import {
+  NBA_CORRECTION_WINDOW_MS,
+  nbaFirstResolution,
+  recordNbaResultCheck,
+} from './nba-result-watch'
 
 const nbaMoneyline = {
   sportsProvider: 'bdl',
@@ -36,6 +36,10 @@ type Market = {
   id: string
   event: string
   competition: string
+  paid: boolean
+  firstPaidAt: number | null
+  fundedAnswers: string[]
+  entrants: number[]
   start: string
   closeMs: number
   home: string
@@ -43,25 +47,27 @@ type Market = {
 }
 
 async function nbaPolling(pg: SupabaseDirectClient, markets: Market[]) {
-  const [switches, settings] = await Promise.all([
-    getCompetitionSwitches(pg),
-    getScorePollingSettings(pg, [
-      pollingTarget.finals,
-      pollingTarget.league('nba'),
-      ...markets.map((m) => pollingTarget.game(m.id)),
-    ]),
+  const settings = await getScorePollingSettings(pg, [
+    pollingTarget.finals,
+    pollingTarget.league('nba'),
+    ...markets.map((m) => pollingTarget.game(m.id)),
   ])
   return (market: Market) => {
     const start = parseSportsKickoffMs(market.start)
-    const phase = calendarEntriesOverlapping(start, start).find(
-      (p) => p.bdlLeagueKey === 'nba' && p.competitionId === market.competition
-    )
-    if (
-      !phase ||
-      !autoCreates(phase, switches) ||
-      competitionSwitchError(phase.competitionId, phase.phase, true, switches)
-    )
-      return { live: 0, finals: 0, phase: undefined }
+    if (market.paid) {
+      const remaining =
+        market.firstPaidAt! + NBA_CORRECTION_WINDOW_MS - Date.now()
+      // Take shorter intervals near expiry so an earlier poll cannot consume
+      // the remainder of the window. The scheduler already limits tick rate.
+      return {
+        live: 0,
+        finals: Math.max(
+          1,
+          Math.min(OVERDUE_FINALS_INTERVAL, remaining / 2000)
+        ),
+      }
+    }
+    if (Date.now() < start) return { live: 0, finals: OVERDUE_FINALS_INTERVAL }
     const now = Date.now()
     const closeTime = market.closeMs
     const live =
@@ -71,7 +77,7 @@ async function nbaPolling(pg: SupabaseDirectClient, markets: Market[]) {
       now,
       settings.finals
     )
-    return { live, finals, phase: phase.phase }
+    return { live, finals }
   }
 }
 
@@ -80,14 +86,16 @@ export function nbaScorePatch(
   game: MajorGame | undefined,
   receivedAt: number
 ) {
+  if (!game?.eligible) return null
+  const cancelled = game.status === 'canceled' || game.status === 'abandoned'
   if (
-    !game?.eligible ||
-    !game.startTime ||
-    Date.parse(game.startTime) > receivedAt ||
-    (game.status !== 'in_progress' && game.status !== 'final') ||
-    game.homeScore === null ||
-    game.awayScore === null ||
-    (game.status === 'final' && game.homeScore === game.awayScore)
+    !cancelled &&
+    (!game.startTime ||
+      Date.parse(game.startTime) > receivedAt ||
+      (game.status !== 'in_progress' && game.status !== 'final') ||
+      game.homeScore === null ||
+      game.awayScore === null ||
+      (game.status === 'final' && game.homeScore === game.awayScore))
   )
     return null
   const same =
@@ -96,9 +104,13 @@ export function nbaScorePatch(
     market.home === String(game.away.id) && market.away === String(game.home.id)
   if (!same && !swapped) return null
   return {
-    sportsHomeScore: same ? game.homeScore : game.awayScore,
-    sportsAwayScore: same ? game.awayScore : game.homeScore,
-    sportsLiveStatus: game.status === 'final' ? 'FINISHED' : 'IN_PLAY',
+    sportsHomeScore: cancelled ? null : same ? game.homeScore : game.awayScore,
+    sportsAwayScore: cancelled ? null : same ? game.awayScore : game.homeScore,
+    sportsLiveStatus: cancelled
+      ? 'CANCELLED'
+      : game.status === 'final'
+      ? 'FINISHED'
+      : 'IN_PLAY',
     sportsLiveMinute: null,
     sportsLiveUpdatedTime: receivedAt,
     sportsScoreUpdatedTime: null,
@@ -121,19 +133,34 @@ export async function pollNbaScores(
     return
   const now = Date.now()
   const markets = await pg.manyOrNone<Market>(
-    `select id, data->>'sportsEventId' as event,
+    `select c.id, data->>'sportsEventId' as event, (resolution is not null or data ? 'sportsPendingCorrection') as paid,
+            (first_paid.value #>> '{}')::double precision as "firstPaidAt",
+            data->'sportsFundedAnswerIds' as "fundedAnswers", data->'sportsEntrantIds' as entrants,
             data->>'sportsCompetitionId' as competition, data->>'sportsStartTimestamp' as start,
             data->>'sportsHomeTeamId' as home, data->>'sportsAwayTeamId' as away,
             (extract(epoch from close_time)*1000)::double precision as "closeMs"
-       from contracts
+       from contracts c
+       cross join lateral (select case when c.resolution is not null or c.data ? 'sportsPendingCorrection' then
+         ${nbaFirstResolution} end as value) first_paid
       where creator_id = any($1) and data @> $2::jsonb and token = 'MANA'
-        and visibility = 'public' and deleted is not true and resolution is null
-        and data->>'isResolved' is distinct from 'true'
-        and data->>'sportsLiveStatus' is distinct from 'FINISHED'
+        and visibility = 'public' and deleted is not true
         and coalesce(data->'sportsFixture', 'false'::jsonb) = 'false'::jsonb
         and mechanism in ${MULTI_CPMM_MECHANISMS_SQL}
-        and close_time between $3::timestamptz - interval '3 days' and $3::timestamptz + interval '8 hours'`,
-    [MANIFOLD_SPORTS_USER_IDS, JSON.stringify(nbaMoneyline), new Date(now)]
+        and jsonb_typeof(data->'sportsFundedAnswerIds')='array'
+        and jsonb_typeof(data->'sportsEntrantIds')='array'
+        and ((resolution is null and not data ? 'sportsPendingCorrection' and data->>'isResolved' is distinct from 'true'
+              and coalesce(data->>'sportsLiveStatus','') not in ('FINISHED','CANCELLED'))
+          or (((resolution is not null and data->'isResolved'='true'::jsonb and
+                  data->'resolutionTime' >= to_jsonb($3::bigint - $4::bigint))
+               or jsonb_typeof(data->'sportsPendingCorrection')='object')
+              and data ? 'sportsFinalObservation'
+              and first_paid.value between to_jsonb($3::bigint - $4::bigint) and to_jsonb($3::bigint)))`,
+    [
+      MANIFOLD_SPORTS_USER_IDS,
+      JSON.stringify(nbaMoneyline),
+      now,
+      NBA_CORRECTION_WINDOW_MS,
+    ]
   )
   if (!active()) return
   const currentIds = new Set(markets.map((m) => m.id))
@@ -153,25 +180,31 @@ export async function pollNbaScores(
     if (
       parsed?.league !== 'nba' ||
       parsed.suffix ||
-      !(start <= now) ||
+      !Number.isFinite(start) ||
       !/^[1-9]\d*$/.test(market.home) ||
       !/^[1-9]\d*$/.test(market.away) ||
-      market.home === market.away
+      market.home === market.away ||
+      market.fundedAnswers.length !== 2 ||
+      market.fundedAnswers.some((id) => typeof id !== 'string' || !id) ||
+      market.fundedAnswers[0] === market.fundedAnswers[1] ||
+      market.entrants.length !== 2 ||
+      !market.entrants.includes(Number(market.home)) ||
+      !market.entrants.includes(Number(market.away))
     )
       return []
-    const { live, finals, phase } = interval(market)
+    const { live, finals } = interval(market)
     const last = lastAttempts.get(market.id)
     const liveDue = live > 0 && now - (last?.live ?? -Infinity) >= live * 1000
     const finalsDue =
       finals > 0 && now - (last?.finals ?? -Infinity) >= finals * 1000
-    if (!phase || (!live && !finals)) return []
+    if (!live && !finals) return []
     const due = liveDue || finalsDue
     return [
       {
         ...market,
         gameId: parsed.id,
-        slate: easternDay.format(start),
-        phase,
+        // Paid games always use the canonical game record, never a sibling's slate.
+        slate: market.paid ? 'paid:' + parsed.id : easternDay.format(start),
         liveDue,
         finalsDue,
         // A requesting market must keep its original due lane. A sibling may
@@ -220,28 +253,43 @@ export async function pollNbaScores(
     }
     const ids = new Set(due.map((m) => m.gameId))
     const readStartedAt = Date.now()
-    let games: MajorGame[]
-    try {
-      games = await fetchMajorGames(client, 'nba', day, day, ids)
-    } catch (error) {
-      log.error('[sports-bdl-nba] score read failed for ' + day + ': ' + error)
-      continue
+    let games: MajorGame[] = []
+    if (!due[0].paid) {
+      try {
+        games = await fetchMajorGames(client, 'nba', day, day, ids)
+      } catch (error) {
+        log.error(
+          '[sports-bdl-nba] score read failed for ' + day + ': ' + error
+        )
+        continue
+      }
     }
-    const receivedAt = Date.now()
+    const slateReceivedAt = Date.now()
+    const detailReceivedAt = new Map<number, number>()
     const byId = new Map(games.map((game) => [game.id, game]))
-    for (const market of slate) {
+    // A moved event can disappear from its old slate. An absent or malformed
+    // canonical response is no observation; keep trying on the next due poll.
+    for (const id of new Set(
+      due.filter((m) => m.finalsDue && !byId.has(m.gameId)).map((m) => m.gameId)
+    )) {
+      if (!active()) return
+      try {
+        const canonical = await fetchNbaGameById(client, id)
+        if (canonical) {
+          byId.set(id, canonical)
+          detailReceivedAt.set(id, Date.now())
+        }
+      } catch (error) {
+        log.error(
+          '[sports-bdl-nba] detail read failed for ' + id + ': ' + error
+        )
+      }
+    }
+    for (const market of due[0].paid ? due : slate) {
+      const receivedAt = detailReceivedAt.get(market.gameId) ?? slateReceivedAt
       if (!active()) return
       const game = byId.get(market.gameId)
-      if (!game) continue
-      const patch = nbaScorePatch(market, game, receivedAt)
-      if (!patch) continue
-      const final = patch.sportsLiveStatus === 'FINISHED'
-      if (!final && !market.liveDue) continue
-      if (
-        final &&
-        Date.parse(game.startTime!) !== parseSportsKickoffMs(market.start)
-      )
-        continue
+      if (!game?.eligible) continue
       const same = market.home === String(game.home.id)
       const teams = {
         sportsHomeTeam: same ? game.home.name : game.away.name,
@@ -255,24 +303,75 @@ export async function pollNbaScores(
         sportsHomeTeamId: market.home,
         sportsAwayTeamId: market.away,
       }
+      if (!same && market.home !== String(game.away.id)) continue
+      if (market.away !== String(same ? game.away.id : game.home.id)) continue
       try {
+        const funding = {
+          sportsFundedAnswerIds: market.fundedAnswers,
+          sportsEntrantIds: market.entrants,
+        }
+        // A confirmed reschedule changes the fixture display. Only resolution
+        // can change an already funded market's trading cutoff in this job.
+        const nextStart = parseSportsKickoffMs(game.startTime ?? undefined)
+        if (
+          !market.paid &&
+          ['scheduled', 'postponed'].includes(game.status) &&
+          Number.isFinite(nextStart) &&
+          nextStart !== parseSportsKickoffMs(market.start)
+        ) {
+          if ((await enabled([market])) && active()) {
+            await updateSportsScore(
+              pg,
+              market.id,
+              {
+                sportsStartTimestamp: game.startTime,
+                sportsLiveStatus:
+                  game.status === 'postponed' ? 'POSTPONED' : 'SCHEDULED',
+                sportsLiveUpdatedTime: receivedAt,
+              },
+              { identity: { ...identity, ...teams, ...funding }, readStartedAt }
+            )
+          }
+          continue
+        }
+        const patch = nbaScorePatch(market, game, receivedAt)
+        if (!patch) continue
+        const final = patch.sportsLiveStatus !== 'IN_PLAY'
+        if (!final && !market.liveDue) continue
         // An in-flight live-only read cannot acquire a new finals permission
         // after an operator disables live updates. The next due final can retry.
         const permitted = () => enabled([market], !final)
         if (!(await permitted()) || !active()) continue
+        if (market.paid) {
+          await recordNbaResultCheck(
+            pg,
+            market.id,
+            { ...identity, ...teams },
+            patch,
+            readStartedAt,
+            funding,
+            market.firstPaidAt!
+          )
+          continue
+        }
         // A historical FINISHED badge alone is insufficient evidence for payout.
+        const observedStart = game.startTime ?? market.start
         const stored = final
           ? {
               ...patch,
-              sportsFinalObservation: { ...identity, ...teams, ...patch },
+              sportsStartTimestamp: observedStart,
+              sportsFinalObservation: {
+                ...identity,
+                sportsStartTimestamp: observedStart,
+                ...teams,
+                ...patch,
+              },
             }
           : patch
         const written = await updateSportsScore(pg, market.id, stored, {
-          identity: final ? { ...identity, ...teams } : identity,
+          identity: { ...identity, ...funding, ...(final ? teams : {}) },
           readStartedAt,
-          closeOnFinal: final
-            ? { phase: market.phase, closeTime: market.closeMs }
-            : undefined,
+          closeOnFinal: final ? { closeTime: market.closeMs } : undefined,
         })
         if (written) broadcasts.push({ market, patch })
       } catch (error) {
@@ -287,7 +386,7 @@ export async function pollNbaScores(
     if (!active()) return
     try {
       if (
-        (await enabled([market], patch.sportsLiveStatus !== 'FINISHED')) &&
+        (await enabled([market], patch.sportsLiveStatus === 'IN_PLAY')) &&
         active()
       )
         await publishSportsLiveScore(market.id, patch)
