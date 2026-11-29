@@ -750,7 +750,7 @@ it('requires an explicit published withdrawal and ignores a stale live, schedule
   await poll()
   expect((await stored(id)).sportsCorrectionObservation).toBeUndefined()
   wire = [live]
-  detail = { ...live, id: 12345 }
+  detail = { ...final, id: 12345, visitor_team_score: 150 }
   await poll()
   expect((await stored(id)).sportsCorrectionObservation).toBeUndefined()
   for (const state of ['in_progress', 'scheduled', 'postponed', 'suspended']) {
