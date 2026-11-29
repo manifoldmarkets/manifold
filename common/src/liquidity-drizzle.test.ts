@@ -15,6 +15,7 @@ import {
 import { calculateCpmmMultiArbitrageBet } from './calculate-cpmm-arbitrage'
 import { noFees } from './fees'
 import {
+  DRIZZLE_CHECK_LIFETIME_MS,
   DRIZZLE_CLOCK_ERROR_MS,
   DRIZZLE_MAX_LOSS_SHARE,
   DRIZZLE_PRICE_WINDOW_MS,
@@ -40,6 +41,7 @@ const oneMove = (from: number, to: number, secondsAgo: number) => ({
   lastProbAfter: to,
   widestBreak: 0,
   hasTie: false,
+  openedInWindow: false,
   minProb: Math.min(from, to),
   maxProb: Math.max(from, to),
   totalMovement: Math.abs(to - from),
@@ -829,6 +831,7 @@ describe('the prices liquidity going in is checked against', () => {
   const references = (probNow: number, moves: PriceMoves | undefined) =>
     getReferenceProbs({ probNow, moves, now: NOW })
   const CLOCK_SECONDS = DRIZZLE_CLOCK_ERROR_MS / 1000
+  const LIFETIME_SECONDS = DRIZZLE_CHECK_LIFETIME_MS / 1000
 
   it('is the price now where it has not moved', () => {
     expect(references(0.37, undefined)).toEqual({
@@ -846,13 +849,61 @@ describe('the prices liquidity going in is checked against', () => {
     )
     expect(unbroken).toBe(true)
     expect(timeWeightedProb).toBeCloseTo((0.5 * 600 + 0.6 * 300) / 900, 12)
-    // One move of 10 points, its time out by the clock error: that many
-    // seconds of 10 points, over the window.
-    const slack = (CLOCK_SECONDS * 0.1) / WINDOW_SECONDS
+    // One move of 10 points, its time out by the clock error, and the window
+    // moving on for as long as a check may take: that many seconds of 10
+    // points, over the window.
+    const slack = ((CLOCK_SECONDS + LIFETIME_SECONDS) * 0.1) / WINDOW_SECONDS
     expect(referenceProbs).toHaveLength(2)
     expect(referenceProbs[0]).toBeCloseTo(timeWeightedProb - slack, 12)
     expect(referenceProbs[1]).toBeCloseTo(timeWeightedProb + slack, 12)
-    expect(slack).toBeLessThan(0.0003)
+    expect(slack).toBeLessThan(0.0005)
+  })
+
+  it("allows for the window opening when a young pool's making was stamped", () => {
+    // A pool made at 50%, its making stamped a second late; a bet two seconds
+    // early taking it to 75%; the check 30 seconds after it was made. The
+    // window it is read over is 29 seconds long, and its average is 73.3%,
+    // while the price over the pool's real 30 seconds averaged 70.8%.
+    const now = 1_800_000_030_000
+    const moves = {
+      weightedSeconds: 0.5 * 2,
+      coveredSeconds: 2,
+      lastMoveTime: now - 27_000,
+      lastProbAfter: 0.75,
+      widestBreak: 0,
+      hasTie: false,
+      minProb: 0.5,
+      maxProb: 0.75,
+      totalMovement: 0.25,
+      openedInWindow: true,
+    }
+    const read = getReferenceProbs({ probNow: 0.75, moves, now })
+    expect(read.timeWeightedProb).toBeCloseTo((1 + 0.75 * 27) / 29, 9)
+    const trueAverage = (0.5 * 5 + 0.75 * 25) / 30
+    expect(read.referenceProbs[0]).toBeLessThan(trueAverage)
+    // 100 into a pool of 1,000 YES and 3,000 NO would lose more than 0.5%
+    // if the price went back to its real average: it waits.
+    const before = { pool: { YES: 1000, NO: 3000 }, p: 0.5 }
+    const after = deepened(before, 100)
+    expect(
+      getDeepeningLoss([{ before, after, referenceProbs: [trueAverage] }])
+    ).toBeGreaterThan(0.5)
+    expect(
+      isSettledDeepening(
+        getDeepeningLoss([
+          { before, after, referenceProbs: read.referenceProbs },
+        ]),
+        100
+      )
+    ).toBe(false)
+    // The same moves in a pool made before the window: no uncertainty about
+    // when the window opened, so a narrower range.
+    const old = getReferenceProbs({
+      probNow: 0.75,
+      moves: { ...moves, openedInWindow: false },
+      now,
+    })
+    expect(old.referenceProbs[0]).toBeGreaterThan(read.referenceProbs[0])
   })
 
   it('stays inside the prices the window saw', () => {
@@ -880,6 +931,7 @@ describe('the prices liquidity going in is checked against', () => {
       lastProbAfter: 0.6,
       widestBreak: 0,
       hasTie: false,
+      openedInWindow: false,
       minProb: 0.4,
       maxProb: 0.6,
       totalMovement: 0.2 * 2700,
@@ -955,6 +1007,7 @@ describe('the prices liquidity going in is checked against', () => {
       // The third bet found 50%, where the bet read before it left 99%.
       widestBreak: 0.49 / 0.99,
       hasTie: false,
+      openedInWindow: false,
       minProb: 0.5,
       maxProb: 0.99,
       totalMovement: 3 * 0.49,

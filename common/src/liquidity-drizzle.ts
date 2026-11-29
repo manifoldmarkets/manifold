@@ -25,6 +25,10 @@ export const DRIZZLE_MAX_LOSS_SHARE = 0.005
 // out (getReferenceProbs), and the price history is read from this long
 // before the window opens.
 export const DRIZZLE_CLOCK_ERROR_MS = 2000
+// The most time a drizzle may take from reading the price history to
+// writing the pools: the window moves on meanwhile, and the check allows for
+// this much of it (getReferenceProbs). A drizzle that takes longer waits.
+export const DRIZZLE_CHECK_LIFETIME_MS = 2000
 
 // What a price did inside the window, from the bets that moved it, taken in
 // the order of their times. The window opens when the pool was made, if that
@@ -50,6 +54,9 @@ export type PriceMoves = {
   maxProb: number
   // How far the moves went, added up.
   totalMovement: number
+  // Whether the pool was made inside the window, so that the window opens
+  // when its making was stamped, which is as uncertain as a bet's time.
+  openedInWindow: boolean
 }
 
 // The seconds the average is over: from the window opening to `now`.
@@ -127,7 +134,11 @@ export function isUnbrokenPricePath(probNow: number, moves: PriceMoves) {
 // move's time being out by a second puts a second of its size on the wrong
 // side of it. A few moves leave the range a hair wide; a price thrown back
 // and forth all through the window, which is the only way times that far out
-// could tell on the average, widens it to every price visited.
+// could tell on the average, widens it to every price visited. Likewise for
+// the window's ends: it moves on by up to DRIZZLE_CHECK_LIFETIME_MS before the
+// pools are written, and opens when a pool made inside it was stamped, give
+// or take DRIZZLE_CLOCK_ERROR_MS. A second at either end moves the average by
+// at most a second of the spread between the lowest and the highest price.
 //
 // Otherwise the lowest and the highest price in the window, whatever the
 // order.
@@ -158,9 +169,15 @@ export function getReferenceProbs(args: {
     moves.lastMoveTime,
     now
   )
+  const edgeSeconds =
+    (DRIZZLE_CHECK_LIFETIME_MS +
+      (moves.openedInWindow ? DRIZZLE_CLOCK_ERROR_MS : 0)) /
+    1000
   const slack =
     seconds > 0
-      ? ((DRIZZLE_CLOCK_ERROR_MS / 1000) * moves.totalMovement) / seconds
+      ? ((DRIZZLE_CLOCK_ERROR_MS / 1000) * moves.totalMovement +
+          edgeSeconds * (moves.maxProb - moves.minProb)) /
+        seconds
       : Infinity
   return {
     probNow,
@@ -214,7 +231,12 @@ const lossAt = (before: PricedPool, after: PricedPool, logOdds: number) => {
 const logOddsOf = (prob: number) => Math.log(prob) - Math.log1p(-prob)
 
 // The search for a turn stays within these log-odds; the ends of a range are
-// taken as they are, a price of 0 or 1 included.
+// taken as they are, a price of 0 or 1 included. The price of any pool of
+// finite shares lies far inside them (within log-odds of 2,200, from its
+// shares and weight), and so does every price a range is made of
+// (getReferenceProbs takes them from bets): only a range reaching 0 or 1 can
+// have a turn beyond them, and there the most found is that of the range cut
+// off at the limit.
 const SEARCH_LIMIT = 1e4
 const BISECTIONS = 200
 
@@ -263,8 +285,9 @@ const worstLossBetween = (
     const bend = slope !== 0 ? -constant / slope : NaN
     const cuts = bend > from && bend < to ? [from, bend, to] : [from, to]
     // The slope runs on through the bend, so the most is there only where
-    // the slope is 0 at it, which the search for a turn can miss by
-    // rounding: tried for that.
+    // the slope is 0 at it (which the search for a turn can miss by
+    // rounding), or where the concave side's turn lies beyond the search
+    // limit: tried for those.
     if (cuts.length === 3) tried.push(bend)
     for (let i = 0; i + 1 < cuts.length; i++) {
       const start = Math.max(cuts[i], -SEARCH_LIMIT)
