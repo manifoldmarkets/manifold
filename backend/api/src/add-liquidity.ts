@@ -11,6 +11,7 @@ import { insertLiquidity } from 'shared/supabase/liquidity'
 import { convertLiquidity } from 'common/supabase/liquidity'
 import {
   convertsToCpmmMulti2,
+  CPMM_MULTI_2_CONVERSION_UPDATE,
   INDEPENDENT_LIQUIDITY_EARMARK_ENABLED,
   isMultiCpmm,
 } from 'common/contract'
@@ -161,7 +162,7 @@ export const addContractLiquidity = async (
       // bet can; the loser's transaction is rolled back and retried (runTransactionWithRetries).
       await updateContract(tx, contractId, {
         totalLiquidity: FieldVal.increment(subsidyAmount),
-        ...(shouldConvertToV2 ? { mechanism: 'cpmm-multi-2' as const } : {}),
+        ...(shouldConvertToV2 ? CPMM_MULTI_2_CONVERSION_UPDATE : {}),
       })
       await refuseIfResolved()
       // Per-answer: the subsidy lands in THAT answer's subsidyPool (drizzleAnswer deepens it
@@ -191,7 +192,7 @@ export const addContractLiquidity = async (
       // Contract row first, as above.
       await updateContract(tx, contractId, {
         totalLiquidity: FieldVal.increment(subsidyAmount),
-        ...(shouldConvertToV2 ? { mechanism: 'cpmm-multi-2' as const } : {}),
+        ...(shouldConvertToV2 ? CPMM_MULTI_2_CONVERSION_UPDATE : {}),
       })
       await refuseIfResolved()
       updatedAnswers = await addSubsidyToOpenAnswers(
@@ -207,7 +208,7 @@ export const addContractLiquidity = async (
       await updateContract(tx, contractId, {
         subsidyPool: FieldVal.increment(subsidyAmount),
         totalLiquidity: FieldVal.increment(subsidyAmount),
-        ...(shouldConvertToV2 ? { mechanism: 'cpmm-multi-2' as const } : {}),
+        ...(shouldConvertToV2 ? CPMM_MULTI_2_CONVERSION_UPDATE : {}),
       })
       await refuseIfResolved()
     }
