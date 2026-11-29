@@ -1543,6 +1543,17 @@ describe('nightly trophy ranks', () => {
     const rankOf = async (id: string) =>
       (await trophiesOf(id)).ranks.find((r) => r.trophyId === 'net-worth')?.rank
 
+    // 1,000 richer accounts that haven't traded in 90 days: a cap on the
+    // richest candidates would look up only them and miss everyone above.
+    await db.exec(`
+      insert into users (id, created_time, data)
+        select 'idle-' || g, now() - interval '1 year',
+          jsonb_build_object('lastBetTime', (extract(epoch from now() - interval '100 days') * 1000)::bigint)
+        from generate_series(1, 1000) g;
+      insert into user_portfolio_history_latest (user_id, balance, investment_value)
+        select 'idle-' || g, 300000 + g, 0 from generate_series(1, 1000) g;
+    `)
+
     // 'top' and the 24 recent people rank above 'late', which is 26th.
     await updateTrophyRanks()
     expect(await rankOf('top')).toBe(1)
