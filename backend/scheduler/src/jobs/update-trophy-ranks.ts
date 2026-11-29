@@ -266,6 +266,8 @@ export async function payRankTitlePrizes() {
             prizes: due,
             effectiveTier,
             multiplier: standing.manaMultiplier,
+            // Title prizes pay no freezes.
+            freezeLimit: null,
             describe: (names) => `Trophy title prize: ${names.join(', ')}`,
             // The scheduler has no browser sockets: see the relay below.
             onUserUpdates: () => {},

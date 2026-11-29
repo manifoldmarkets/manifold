@@ -179,6 +179,9 @@ export async function payTrophyPrizes(
     prizes: TrophyPrizeToPay[]
     effectiveTier: EffectiveTier
     multiplier: number
+    // The most freezes the account may hold after this payout, or null for
+    // no limit (Getting Started trophies). See isFreezeLimitedTrophy.
+    freezeLimit: number | null
     describe: (names: string[]) => string
     // Balance updates to broadcast once the transaction has committed.
     onUserUpdates: (updates: UserUpdate[]) => void
@@ -254,6 +257,34 @@ export async function payTrophyPrizes(
   const paid = rows.filter((r) => insertedIds.has(r.reward_id))
   if (!paid.length) return { ...NO_TROPHY_PRIZES_PAID, unpaidForPaidTier }
 
+  // Fill freezes up to the limit, lowest milestone first. What doesn't fit
+  // is recorded as not paid and never pays later: the limit caps what an
+  // account collects, not just when (Tod, 29 Nov).
+  if (input.freezeLimit !== null && paid.some((r) => r.freezes > 0)) {
+    const { held } = await tx.one<{ held: number }>(
+      `select coalesce(floor((data->>'streakForgiveness')::numeric), 0)::int as held
+       from users where id = $1`,
+      [userId]
+    )
+    let room = Math.max(input.freezeLimit - held, 0)
+    const trimmed: { reward_id: string; freezes: number }[] = []
+    for (const row of paid) {
+      const freezes = Math.min(row.freezes, room)
+      room -= freezes
+      if (freezes !== row.freezes) {
+        row.freezes = freezes
+        trimmed.push({ reward_id: row.reward_id, freezes })
+      }
+    }
+    if (trimmed.length)
+      await tx.none(
+        `update user_trophy_rewards r set freezes = t.freezes
+         from jsonb_to_recordset($[trimmed:json]::jsonb) as t(reward_id text, freezes int)
+         where r.user_id = $[userId] and r.trophy_id = $[trophyId] and r.milestone_id = t.reward_id`,
+        { userId, trophyId, trimmed }
+      )
+  }
+
   const mana = Math.round(sumBy(paid, 'mana') * 100) / 100
   if (!Number.isFinite(mana)) throw new Error('Invalid trophy prize total')
   const freezes = sumBy(paid, 'freezes')
@@ -298,7 +329,6 @@ export async function payTrophyPrizes(
     )
   }
 
-  // No cap: the shop's limit on held freezes applies to purchases only.
   const streakForgiveness =
     freezes > 0
       ? (

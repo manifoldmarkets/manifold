@@ -18,6 +18,7 @@ import { UserEntitlement } from 'common/shop/types'
 import {
   EffectiveTier,
   SupporterTier,
+  TIER_BENEFITS,
   TIER_ORDER,
   getEffectiveBonusMultiplier,
   resolveEffectiveTier,
@@ -99,8 +100,9 @@ export const CATEGORY_ORDER: TrophyCategory[] = [
 // - starterMarkets: distinct markets among them
 // - starterDays: distinct days among them
 // - starterSells: market-days whose sells add up to M10 or more
-// - starterLimitOrders: limit orders of M10 or more, filled or not. Quick
-//   orders that expire at once (slippage protection) don't count
+// - starterLimitOrders: limit orders with M10 or more filled. Unfilled
+//   orders don't count (Tod, 29 Nov), nor quick orders that expire at once
+//   (slippage protection)
 //
 // From the account, each counted only as far as its top milestone:
 // - starterWins: resolved mana markets, not cancelled and not its own, where
@@ -300,7 +302,7 @@ export const TROPHY_DEFINITIONS: TrophyDefinition[] = [
   {
     id: 'starter-limit-orders',
     label: 'Limit Order',
-    description: 'Limit orders of M10 or more',
+    description: 'Limit orders with M10 or more filled',
     category: 'starter',
     statKey: 'starterLimitOrders',
     unit: 'limit orders',
@@ -874,7 +876,26 @@ export const getPaidEntitlements = (
 export type TrophyPrizeAccount = {
   isStarterAccount: boolean
   standing: PrizeStanding
+  // Freezes the account can still take before its shop limit, for the
+  // trophies that respect it. Left out, no limit is applied here
+  // (claim-trophy applies it when paying).
+  freezeRoom?: number
 }
+
+/**
+ * Freeze prizes fill up to the shop's limit for the account's tier (Tod,
+ * 29 Nov), except on Getting Started trophies: a new account can go past it.
+ * Freezes over the limit are not paid, then or later.
+ */
+export const isFreezeLimitedTrophy = (def: TrophyDefinition) =>
+  !isStarterTrophy(def)
+
+export const getTrophyFreezeLimit = (tier: EffectiveTier) =>
+  TIER_BENEFITS[tier].maxStreakFreezes
+
+/** Room under the shop limit for an account holding this many freezes. */
+export const getTrophyFreezeRoom = (tier: EffectiveTier, held: number) =>
+  Math.max(getTrophyFreezeLimit(tier) - (Number.isFinite(held) ? held : 0), 0)
 
 export type TrophyMilestonePrize = {
   milestone: TrophyMilestone
@@ -894,6 +915,11 @@ export function getMilestonePrizesFor(
   milestones: TrophyMilestone[],
   account: TrophyPrizeAccount
 ): TrophyMilestonePrize[] {
+  // Lowest milestone first, as claim-trophy pays them.
+  let room =
+    account.freezeRoom !== undefined && isFreezeLimitedTrophy(definition)
+      ? account.freezeRoom
+      : Infinity
   return milestones
     .map((milestone) => {
       const base = totalPrizes([
@@ -901,11 +927,10 @@ export function getMilestonePrizesFor(
           isStarterAccount: account.isStarterAccount,
         }),
       ])
-      return {
-        milestone,
-        base,
-        prize: applyPrizeStanding(base, account.standing),
-      }
+      const prize = applyPrizeStanding(base, account.standing)
+      const freezes = Math.min(prize.freezes, room)
+      room -= freezes
+      return { milestone, base, prize: { ...prize, freezes } }
     })
     .filter(({ prize }) => !isEmptyPrizeTotal(prize))
 }
@@ -1347,7 +1372,10 @@ export function getStarterMilestoneHint(next: {
     case 'starterSells':
       return { ...market, text: `Sell ${minimum} of a position` }
     case 'starterLimitOrders':
-      return { ...market, text: `Place a limit order of ${minimum}` }
+      return {
+        ...market,
+        text: `Place a limit order and get ${minimum} of it filled`,
+      }
     case 'topicsFollowed':
       return {
         cta: 'Browse topics',

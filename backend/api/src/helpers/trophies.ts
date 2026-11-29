@@ -123,7 +123,8 @@ type StarterBetStatsRow = {
 // adds up; redemptions don't count, nor do the sell legs that redeem a full
 // set automatically (isAutoRedemption, as for the Trades Placed count). A
 // limit order counts as a trade on the day it was placed, once its fills
-// reach M10, and as a limit order when the order itself is M10 or more. Bets
+// reach M10, and as a limit order then too: unfilled orders count for
+// nothing (Tod, 29 Nov). A fill updates the order row's amount. Bets
 // after the limits don't count, so every number is at most the true one.
 const STARTER_BET_STATS_QUERY = `
   with first_rows as (
@@ -150,8 +151,7 @@ const STARTER_BET_STATS_QUERY = `
       -- A slippage-protected buy is sent as a silent limit order that
       -- expires within a second; it is not a limit order to the trader.
       (fb.data->>'limitProb') is not null
-        and not coalesce((fb.data->>'silent')::boolean, false) as is_limit_order,
-      coalesce((fb.data->>'orderAmount')::numeric, 0) as order_amount
+        and not coalesce((fb.data->>'silent')::boolean, false) as is_limit_order
     from first_bets fb
     join contracts c on c.id = fb.contract_id
     where c.token = 'MANA' and not coalesce(fb.is_api, false)
@@ -175,7 +175,7 @@ const STARTER_BET_STATS_QUERY = `
     (count(*) filter (where sold >= $[minAmount] - 1e-6))::int as sells,
     (
       select count(*) from mana_bets
-      where is_limit_order and order_amount >= $[minAmount]
+      where is_limit_order and amount >= $[minAmount] - 1e-6
     )::int as limit_orders
   from market_days`
 

@@ -5,6 +5,7 @@ import { getUserSupporterTier } from 'common/supporter-config'
 import {
   TrophyPrizeAccount,
   getPaidEntitlements,
+  getTrophyFreezeRoom,
   getTrophyPrizeStanding,
   isStarterTrophyAccount,
   resolveTrophyPrizeTier,
@@ -23,26 +24,22 @@ export function useTrophyPrizeAccount(): TrophyPrizeAccount | undefined {
   const createdTime = user?.createdTime
   const entitlements = user?.entitlements
   const bonusEligibility = user?.bonusEligibility
-  return useMemo(
-    () =>
-      getsNoPrizes || createdTime === undefined
-        ? undefined
-        : {
-            isStarterAccount: isStarterTrophyAccount(createdTime),
-            standing: getTrophyPrizeStanding(
-              resolveTrophyPrizeTier({
-                entitlements,
-                bonusEligibility,
-                // A paid membership set aside while free days run isn't
-                // public. The server counts it; the page can't.
-                paidTier: getUserSupporterTier(
-                  getPaidEntitlements(entitlements)
-                ),
-              })
-            ),
-          },
-    [getsNoPrizes, createdTime, entitlements, bonusEligibility]
-  )
+  const heldFreezes = user?.streakForgiveness ?? 0
+  return useMemo(() => {
+    if (getsNoPrizes || createdTime === undefined) return undefined
+    const tier = resolveTrophyPrizeTier({
+      entitlements,
+      bonusEligibility,
+      // A paid membership set aside while free days run isn't
+      // public. The server counts it; the page can't.
+      paidTier: getUserSupporterTier(getPaidEntitlements(entitlements)),
+    })
+    return {
+      isStarterAccount: isStarterTrophyAccount(createdTime),
+      standing: getTrophyPrizeStanding(tier),
+      freezeRoom: getTrophyFreezeRoom(tier, heldFreezes),
+    }
+  }, [getsNoPrizes, createdTime, entitlements, bonusEligibility, heldFreezes])
 }
 
 /** Whether the account's standing lets it collect anything at all. */

@@ -275,31 +275,36 @@ describe('starter bet stats', () => {
     await expectStats('u', { starterSells: 1 })
   })
 
-  it('count limit orders of M10 or more, filled or not', async () => {
+  // Tod, 29 Nov: unfilled orders count for nothing. A fill updates the order
+  // row's amount.
+  it('count limit orders once M10 or more of them has filled', async () => {
     await addUser('u')
     const order = (orderAmount: number, more: object = {}) => ({
       data: { limitProb: 0.4, orderAmount, ...more },
     })
     await bet('u', 'm1', 0, 0, order(10)) // resting, nothing filled yet
-    await bet('u', 'm1', 0, 0, order(9.99)) // too small
-    await bet('u', 'm1', 0, 0, order(9.9999995)) // an order amount is exact
+    await bet('u', 'm1', 0, 0, order(100, { isCancelled: true })) // never filled
+    await bet('u', 'm1', 9.99, 0, order(100)) // under M10 filled so far
     // A slippage-protected buy: a silent limit order that expires at once.
     await bet('u', 'm1', 50, 1, order(50, { silent: true }))
     await bet('u', 'm2', 20, 1, { data: { orderAmount: 20 } }) // a market buy
-    await bet('u', 'm2', 0, 1, {
+    await bet('u', 'm2', 30, 1, {
       isApi: true,
       data: { limitProb: 0.4, orderAmount: 100 },
     })
-    await bet('u', 'cash1', 0, 1, order(100))
+    await bet('u', 'cash1', 30, 1, order(100))
     await expectStats('u', {
       starterTrades: 2,
       starterMarkets: 2,
       starterDays: 1,
-      starterLimitOrders: 1,
+      starterLimitOrders: 0,
     })
-    await bet('u', 'm2', 30, 2, order(30)) // filled at once still counts
+    // M12 filled before it was cancelled: that part traded, so it counts.
+    await bet('u', 'm2', 12, 2, order(100, { isCancelled: true }))
+    // Fills whose float amounts come to just under M10.
+    await bet('u', 'm1', 9.999999999999998, 3, order(10))
     expect(await statsOf('u')).toMatchObject({
-      starterTrades: 3,
+      starterTrades: 4,
       starterLimitOrders: 2,
     })
   })

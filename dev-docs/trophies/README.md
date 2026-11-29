@@ -87,7 +87,7 @@ The Getting Started trophies are for new accounts only. `getStarterStats` counts
 | Wins             | Called It 1, Hot Hand 3                                                     | Resolved mana markets with a profit: the Profitable Markets rule, less markets the account created           |
 | Topics           | Pick Your Topics 3                                                          | Topics followed                                                                                              |
 | First Sale       | First Sale 1                                                                | Market-days whose sells add up to M10 or more                                                                |
-| Limit Order      | Limit Order 1                                                               | Limit orders of M10 or more, filled or not. Slippage-protected buys (silent orders) don't count              |
+| Limit Order      | Limit Order 1                                                               | Limit orders with M10 or more filled; unfilled orders count for nothing. Silent orders don't count           |
 | Stay in the Loop | Stay in the Loop 1                                                          | A push token on the account, or the old push notification bonus                                              |
 | First Question   | First Question 1                                                            | Public mana markets the account created with at least 5 traders, excluding polls and bounties                |
 | Bring a Friend   | Bring a Friend 1                                                            | People who signed up with the account's referral. The person rules for likers and qualifying referrals apply |
@@ -128,7 +128,7 @@ Standing follows `getPrizeStanding`, from the account's effective tier at the ti
 
 Membership pays no more than 1x. A membership the account pays for counts ahead of a flag or a bonus block, as it does for other bonuses. Free membership days don't (`resolveTrophyPrizeTier`): prizes pay free days, and a flagged account holding some would otherwise collect in full and keep itself topped up. A paid membership set aside while free days run still counts, including in the gap after those days run out and before the scheduler restores it, when no entitlement is active. Quests, streaks and referrals still treat free days as a membership. A milestone that would pay the account nothing is not recorded, so it can be collected later.
 
-Freezes go to `users.data.streakForgiveness` with no cap. The shop's limit applies to purchases only. Free membership days keep every benefit.
+Freezes go to `users.data.streakForgiveness`. Getting Started trophies pay theirs whatever the account holds, so a new account can go past the shop's limit. Every other trophy fills freezes only up to that limit for the account's tier (free 2, Plus 3, Pro 5, Premium 10, flagged or bonus-blocked 1), lowest milestone first, under the claim's row lock. A freeze that doesn't fit is recorded as not paid and never pays later (Tod, 29 Nov). The cards preview the same trim. Free membership days keep every benefit.
 
 Member (`starter-membership`) pays seven days of the tier the account pays for. Free days don't count as a paid membership. While free days run, the paid membership waits in the grant's `paused_paid`, and it counts while it has paid time left. With no paid membership the prize stays unpaid and can be collected once there is one.
 

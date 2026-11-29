@@ -723,6 +723,43 @@ describe('formatTrophyValue', () => {
   })
 })
 
+// Tod, 29 Nov: freezes fill up to the shop limit, except on Getting Started.
+describe('freeze limit in prize previews', () => {
+  const account = (freezeRoom?: number) => ({
+    isStarterAccount: true,
+    standing: getTrophyPrizeStanding('free'),
+    freezeRoom,
+  })
+  const freezes = (id: string, room?: number) => {
+    const def = getTrophyDefinition(id)!
+    return getMilestonePrizesFor(
+      def,
+      def.milestones.slice(0, 4),
+      account(room)
+    ).map((p) => `${p.milestone.id}:${p.prize.freezes}`)
+  }
+
+  it('fills the room lowest milestone first, and drops a milestone left with nothing', () => {
+    expect(freezes('total-trades', 1)).toEqual([
+      'rookie:1',
+      'regular:0', // still a day of Plus
+      'enthusiast:0',
+    ])
+    expect(freezes('total-trades', 0)).toEqual(['regular:0', 'enthusiast:0'])
+    // No room given: no limit applied here.
+    expect(freezes('total-trades')).toEqual([
+      'rookie:1',
+      'dabbler:1',
+      'regular:1',
+      'enthusiast:0',
+    ])
+  })
+
+  it('lets Getting Started trophies go past it', () => {
+    expect(freezes('starter-days', 0)[0]).toBe('back-again:1')
+  })
+})
+
 describe('getting started trophies', () => {
   const starterDefs = TROPHY_DEFINITIONS.filter(isStarterTrophy)
 
@@ -1482,7 +1519,7 @@ describe('onboarding milestones', () => {
     })
     expect(hint('starter-limit-orders', 'limit-order', 0)).toEqual({
       ...market,
-      text: `Place a limit order of ${min}`,
+      text: `Place a limit order and get ${min} of it filled`,
     })
     expect(hint('starter-topics', 'pick-your-topics', 0)).toEqual({
       cta: 'Browse topics',

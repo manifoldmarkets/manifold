@@ -17,9 +17,11 @@ import {
   getClaimedMilestonesUpTo,
   getMilestone,
   getMilestonePrizesFor,
+  getTrophyFreezeLimit,
   getMilestonesToClaim,
   getTrophyDefinition,
   getTrophyStatValue,
+  isFreezeLimitedTrophy,
   isStarterTrophy,
   isStarterTrophyAccount,
 } from 'common/trophies'
@@ -198,6 +200,9 @@ export const claimTrophy: APIHandler<'claim-trophy'> =
           })),
           effectiveTier,
           multiplier: standing.manaMultiplier,
+          freezeLimit: isFreezeLimitedTrophy(def)
+            ? getTrophyFreezeLimit(effectiveTier)
+            : null,
           describe: (names) => `Trophy reward: ${names.join(', ')}`,
           // Balance updates are broadcast after commit.
           onUserUpdates: (u) => userUpdates.push(...u),
