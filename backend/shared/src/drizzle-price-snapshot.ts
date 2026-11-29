@@ -30,10 +30,13 @@ export type DrizzlePriceSnapshot = {
   // Each unresolved answer's price, on a multiple choice market: all of them,
   // or the one asked for.
   answers: { [answerId: string]: DrizzlePriceCheck }
-  // On a market whose answers sum to one: an answer was added inside the
+  // On a market whose answers sum to one: an answer was made inside the
   // window, or within DRIZZLE_CLOCK_ERROR_MS before it (its time is stamped
-  // before it commits). Adding it re-priced the others, and no bet records
-  // that, so their averages can't be trusted until the window has passed.
+  // before it commits). Adding one re-prices the others, and no bet records
+  // that, so their averages can't be trusted until the window has passed. A
+  // market's own first answers count too: they can't be told for certain
+  // from one added in the same millisecond, so a new market waits out its
+  // first window.
   answerAddedInWindow: boolean
 }
 
@@ -169,10 +172,6 @@ export const getDrizzlePriceSnapshot = async (
         where a.contract_id = m.id
           and a.created_time > clock.window_start
             - $3 * interval '1 millisecond'
-          and a.created_time > (
-            select min(o.created_time) from answers o
-            where o.contract_id = m.id
-          )
       ) as answer_added_in_window,
       (
         select coalesce(jsonb_agg(jsonb_build_object(

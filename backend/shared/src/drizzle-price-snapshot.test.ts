@@ -604,12 +604,14 @@ describe('the price check the drizzle reads', () => {
     ])
     expect((await snapshotOf('grew-earlier')).answerAddedInWindow).toBe(false)
 
-    // A market that opened a minute ago: its answers came with it.
+    // A market that opened a minute ago waits out its first window: an
+    // answer added in the same millisecond as its first ones couldn't be
+    // told from them.
     await insertMulti('new', true, [
       { id: 'xa', prob: 0.6, msAgo: MINUTE },
       { id: 'xb', prob: 0.4, msAgo: MINUTE },
     ])
-    expect((await snapshotOf('new')).answerAddedInWindow).toBe(false)
+    expect((await snapshotOf('new')).answerAddedInWindow).toBe(true)
 
     // Independent answers don't re-price each other.
     await insertMulti('grew-independent', false, [
