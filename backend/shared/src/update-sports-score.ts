@@ -18,10 +18,18 @@ export async function updateSportsScore(
   if (typeof time !== 'number' || !Number.isFinite(time))
     throw new Error('Score update time must be finite')
   const closing = binding?.closeOnFinal
-  // The contracts trigger copies JSON closeTime to the native trading column.
-  // At equality the market is still open. Preserve any earlier deadline.
+  // A bet already holding this row may finish before the final can close it.
+  // Record the actual cutoff inside the lock and preserve any earlier deadline.
+  const cutoff = closing
+    ? `with locked as materialized (
+    select close_time from contracts where id=$2 for update
+  ), cutoff as materialized (
+    select least(floor(extract(epoch from close_time)*1000)::bigint,
+      floor(extract(epoch from clock_timestamp())*1000)::bigint) as ms from locked
+  )`
+    : ''
   const closePatch = closing
-    ? " || jsonb_build_object('closeTime', least(floor(extract(epoch from close_time)*1000)::bigint, $3::bigint - 1))"
+    ? " || jsonb_build_object('closeTime', cutoff.ms, 'sportsFinalCutoffTime', cutoff.ms)"
     : ''
   const bound = binding
     ? `and data @> $4::jsonb and creator_id = any($5)
@@ -38,7 +46,9 @@ export async function updateSportsScore(
        and coalesce(data->>'sportsLiveStatus','') not in ('FINISHED','CANCELLED')`
     : ''
   const row = await pg.oneOrNone<{ id: string }>(
-    `update contracts set data = data || $1::jsonb${closePatch}
+    `${cutoff} update contracts set data = data || $1::jsonb${closePatch} ${
+      closing ? 'from cutoff' : ''
+    }
      where id = $2 and resolution is null
        and not coalesce((data->>'isResolved')::boolean, false)
        and coalesce((data->>'sportsLiveUpdatedTime')::numeric, 0) < $3::numeric

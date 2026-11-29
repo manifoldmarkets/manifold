@@ -69,7 +69,15 @@ const pg = {
     return rows(sql, params)
   },
   oneOrNone: async (sql: string, params: unknown[]) => {
-    const result = (await rows(sql, params))[0] ?? null
+    // Freeze only the test database's clock alongside the provider fixture.
+    const at = (lockedTime ?? now) / 1000
+    const result =
+      (
+        await rows(
+          sql.replace('clock_timestamp()', 'to_timestamp(' + at + ')'),
+          params
+        )
+      )[0] ?? null
     if (result) await afterWrite?.(String(params[1]))
     return result
   },
@@ -79,6 +87,7 @@ const pg = {
   },
 } as unknown as ReturnType<typeof createSupabaseDirectClient>
 let now: number
+let lockedTime: number | undefined
 let wire: Row[]
 let detail: Row | null
 let beforeResponse: (() => Promise<unknown>) | undefined
@@ -155,6 +164,7 @@ beforeEach(async () => {
   wire = [live]
   detail = null
   requests.length = 0
+  lockedTime = undefined
   beforeResponse = undefined
   beforeCandidates = undefined
   beforeSettings = undefined
@@ -224,7 +234,7 @@ it('runs the recorded NBA game on the native tick without an Odds credential; bi
   now = Date.parse('2026-11-21T20:46:05.674Z')
   await resolveOddsSportsMarkets()
   expect(await stored(home)).toMatchObject({
-    closeTime: now - 1,
+    closeTime: now,
     sportsHomeScore: 132,
     sportsAwayScore: 129,
     sportsLiveStatus: 'FINISHED',
@@ -246,7 +256,7 @@ it('runs the recorded NBA game on the native tick without an Odds credential; bi
   expect(pollOddsScoresAndResolve).not.toHaveBeenCalled()
 })
 
-it('shortens the exact equality millisecond when closing a recorded final', async () => {
+it('records the actual closing millisecond when a final arrives at the deadline', async () => {
   const id = await market()
   wire = [final]
   now = Date.parse('2026-11-21T21:00:00Z')
@@ -254,7 +264,7 @@ it('shortens the exact equality millisecond when closing a recorded final', asyn
   expect(requests).toHaveLength(1)
   expect(await stored(id)).toMatchObject({
     sportsLiveStatus: 'FINISHED',
-    closeTime: now - 1,
+    closeTime: now,
   })
   expect(publishSportsLiveScore).toHaveBeenCalledTimes(1)
 })
@@ -532,7 +542,7 @@ it('commits both verified finals before the first broadcast and preserves an ear
   expect(atFirstBroadcast).toEqual([
     expect.objectContaining({
       sportsLiveStatus: 'FINISHED',
-      closeTime: now - 1,
+      closeTime: now,
     }),
     expect.objectContaining({
       sportsLiveStatus: 'FINISHED',
@@ -541,6 +551,27 @@ it('commits both verified finals before the first broadcast and preserves an ear
   ])
   expect(requests).toHaveLength(1)
   expect(publishSportsLiveScore).toHaveBeenCalledTimes(2)
+})
+
+it('certifies a listed final at its locked trading cutoff before any unrelated detail fetch', async () => {
+  const known = await market()
+  await market({ sportsEventId: 'bdl:nba:999' })
+  wire = [final]
+  now = Date.parse('2026-11-21T20:46:05.674Z')
+  const received = now
+  lockedTime = received + 5000
+  let duringDetail: Row | undefined
+  beforeResponse = async () => {
+    if (requests[requests.length - 1]?.pathname.endsWith('/999'))
+      duringDetail = await stored(known)
+  }
+  await nbaScores.pollNbaScores(pg, new Map())
+  expect(duringDetail).toMatchObject({
+    sportsLiveStatus: 'FINISHED',
+    sportsFinalCutoffTime: lockedTime,
+    closeTime: lockedTime,
+    sportsFinalObservation: { sportsLiveUpdatedTime: received },
+  })
 })
 
 it('shares a verified final with slower siblings without advancing their poll clocks', async () => {
@@ -582,7 +613,7 @@ it('shares a verified final with slower siblings without advancing their poll cl
         sportsLiveStatus: 'FINISHED',
         sportsHomeScore: 132,
         sportsAwayScore: 129,
-        closeTime: now - 1,
+        closeTime: now,
       })
     )
   )
@@ -653,12 +684,12 @@ it('uses the official final despite attention, forfeits or a stale clock, and wa
   expect(requests).toHaveLength(1)
   expect(await stored(good)).toMatchObject({
     sportsLiveStatus: 'FINISHED',
-    closeTime: now - 1,
+    closeTime: now,
     sportsAttentionReason: 'Check fixture',
   })
   expect(await stored(cancel)).toMatchObject({
     sportsLiveStatus: 'CANCELLED',
-    closeTime: now - 1,
+    closeTime: now,
     sportsFinalObservation: expect.objectContaining({
       sportsHomeScore: null,
       sportsAwayScore: null,
@@ -683,7 +714,7 @@ it('closes a funded market on an explicit cancellation before its scheduled kick
   await nbaScores.pollNbaScores(pg, new Map())
   expect(await stored(id)).toMatchObject({
     sportsLiveStatus: 'CANCELLED',
-    closeTime: now - 1,
+    closeTime: now,
   })
 })
 
@@ -909,7 +940,7 @@ it('closes immediately with the true kickoff if a moved-earlier game is first se
   await nbaScores.pollNbaScores(pg, new Map())
   expect(await stored(id)).toMatchObject({
     sportsStartTimestamp: moved,
-    closeTime: now - 1,
+    closeTime: now,
     sportsFinalObservation: {
       sportsStartTimestamp: moved,
       sportsLiveUpdatedTime: now,

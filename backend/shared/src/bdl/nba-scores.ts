@@ -265,31 +265,39 @@ export async function pollNbaScores(
       }
     }
     const slateReceivedAt = Date.now()
-    const detailReceivedAt = new Map<number, number>()
-    const byId = new Map(games.map((game) => [game.id, game]))
-    // A moved event can disappear from its old slate. An absent or malformed
-    // canonical response is no observation; keep trying on the next due poll.
-    for (const id of new Set(
+    const byId = new Map(
+      games.map((game) => [game.id, { game, receivedAt: slateReceivedAt }])
+    )
+    const candidates = due[0].paid ? due : slate
+    const missing = new Set(
       due.filter((m) => m.finalsDue && !byId.has(m.gameId)).map((m) => m.gameId)
-    )) {
+    )
+    // Close a verified slate final before an unrelated postponed game waits
+    // on its detail endpoint. A missing row alone never certifies a result.
+    const ordered = [
+      ...candidates.filter((m) => byId.has(m.gameId)),
+      ...candidates.filter((m) => !byId.has(m.gameId)),
+    ]
+    for (const market of ordered) {
       if (!active()) return
-      try {
-        const canonical = await fetchNbaGameById(client, id)
-        if (canonical) {
-          byId.set(id, canonical)
-          detailReceivedAt.set(id, Date.now())
+      if (missing.delete(market.gameId)) {
+        try {
+          const canonical = await fetchNbaGameById(client, market.gameId)
+          if (canonical)
+            byId.set(market.gameId, { game: canonical, receivedAt: Date.now() })
+        } catch (error) {
+          log.error(
+            '[sports-bdl-nba] detail read failed for ' +
+              market.gameId +
+              ': ' +
+              error
+          )
         }
-      } catch (error) {
-        log.error(
-          '[sports-bdl-nba] detail read failed for ' + id + ': ' + error
-        )
       }
-    }
-    for (const market of due[0].paid ? due : slate) {
-      const receivedAt = detailReceivedAt.get(market.gameId) ?? slateReceivedAt
-      if (!active()) return
-      const game = byId.get(market.gameId)
-      if (!game?.eligible) continue
+      const found = byId.get(market.gameId)
+      if (!active() || !found) continue
+      const { game, receivedAt } = found
+      if (!game.eligible) continue
       const same = market.home === String(game.home.id)
       const teams = {
         sportsHomeTeam: same ? game.home.name : game.away.name,

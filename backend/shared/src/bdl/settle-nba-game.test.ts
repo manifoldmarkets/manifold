@@ -2,7 +2,6 @@ import { CPMMMultiContract } from 'common/contract'
 import { MANIFOLD_SPORTS_USER_IDS } from 'common/sports'
 import { sportsCreator } from '../odds-markets'
 import { resolveMarketHelper } from '../resolve-market-helpers'
-import { getCompetitionSwitches } from '../supabase/sports-competition-switches'
 import type {
   SupabaseDirectClient,
   SupabaseTransaction,
@@ -14,16 +13,12 @@ jest.mock('../odds-markets', () => ({ sportsCreator: jest.fn() }))
 jest.mock('../resolve-market-helpers', () => ({
   resolveMarketHelper: jest.fn(),
 }))
-jest.mock('../supabase/sports-competition-switches', () => ({
-  getCompetitionSwitches: jest.fn(),
-}))
 jest.mock('../utils', () => ({
   getContract: jest.fn(),
   log: { error: jest.fn() },
 }))
 const id = 'sixers-bucks'
 const competition = 'nba-regular-2026-27'
-const phase = 'Regular Season (BDL)'
 const receipt = Date.parse('2026-11-21T20:46:05.674Z')
 const facts = {
   sportsProvider: 'bdl',
@@ -92,11 +87,6 @@ beforeEach(() => {
   paid = []
   current = fixture()
   jest.mocked(getContract).mockResolvedValue(current)
-  oneOrNone.mockResolvedValue({ enabled: true })
-  jest.mocked(getCompetitionSwitches).mockResolvedValue({
-    [competition + ':' + phase]: true,
-    [competition + ':Regular Season']: false,
-  })
   jest
     .mocked(sportsCreator)
     .mockResolvedValue({ id: original.creatorId } as Awaited<
@@ -108,7 +98,9 @@ beforeEach(() => {
       async (_market, _user, _creator, args, _stage, guard) => {
         if (!guard) throw new Error('no transaction guard')
         await guard(current, tx)
-        expect(args.resolutions).toEqual({ [args.outcome]: 100 })
+        expect(args.resolutions).toEqual(
+          args.outcome === 'CANCEL' ? undefined : { [args.outcome]: 100 }
+        )
         paid.push(args.outcome)
         return { contract: current, userUpdates: [] }
       }
@@ -123,9 +115,45 @@ it('pays the funded Philadelphia answer from the stored final after restart', as
   await settleNbaGame(pg, id)
   expect(paid).toEqual([home.id])
   expect(oneOrNone).toHaveBeenCalledWith(
-    expect.stringMatching(/^select .*enabled for share$/i),
-    [competition, phase]
+    expect.stringContaining('contract_edits'),
+    [id]
   )
+})
+it('pays an issued game even after the league stops creating or admin records attention', async () => {
+  current = fixture({ sportsAttentionReason: 'Check fixture' })
+  jest.mocked(getContract).mockResolvedValue(current)
+  await settleNbaGame(pg, id)
+  expect(paid).toEqual([home.id])
+  expect(oneOrNone).toHaveBeenCalledWith(
+    expect.stringContaining('contract_edits'),
+    [id]
+  )
+})
+it('refunds a provider cancellation with no score and no winner', async () => {
+  const cancellation = {
+    ...facts,
+    sportsLiveStatus: 'CANCELLED',
+    sportsHomeScore: null,
+    sportsAwayScore: null,
+  }
+  current = fixture({ ...cancellation, sportsFinalObservation: cancellation })
+  jest.mocked(getContract).mockResolvedValue(current)
+  await settleNbaGame(pg, id)
+  expect(paid).toEqual(['CANCEL'])
+})
+it('stops a payout when the master turns off after the precheck', async () => {
+  jest
+    .mocked(resolveMarketHelper)
+    .mockImplementationOnce(
+      async (_market, _user, _creator, _args, _stage, guard) => {
+        delete process.env.NEXT_PUBLIC_SPORTS_BDL_ENABLED
+        await guard!(current, tx)
+        throw new Error('payout ran with master disabled')
+      }
+    )
+  await expect(settleNbaGame(pg, id)).rejects.toThrow(/disabled$/)
+  await settlePendingNbaGames(pg)
+  expect(manyOrNone).not.toHaveBeenCalled()
 })
 it('keeps the funded winner if the verified scoreboard listed the teams in reverse', async () => {
   const swapped = {
@@ -172,7 +200,6 @@ const invalid = [
     { sportsStartTimestamp: '2025-11-21T18:00:00Z' },
   ],
   ['native close exactly at receipt', { closeTime: receipt }],
-  ['prior manual decision', { sportsAttentionReason: 'Check fixture' }],
   ['another creator', { creatorId: 'another' }],
   ['fixture', { sportsFixture: true }],
   ['paid market', { isResolved: true }],
@@ -197,30 +224,6 @@ it.each(invalid)(
     expect(paid).toEqual([])
   }
 )
-it('holds when the admin disables after the enabled precheck but before the payout transaction', async () => {
-  oneOrNone.mockResolvedValueOnce(null)
-  await expect(settleNbaGame(pg, id)).rejects.toThrow(/disabled/)
-  expect(oneOrNone).toHaveBeenCalledWith(expect.stringContaining('for share'), [
-    competition,
-    phase,
-  ])
-  expect(paid).toEqual([])
-  await settleNbaGame(pg, id)
-  expect(paid).toEqual([home.id])
-})
-it('requires an explicit phase and honors a master shutdown while the guard awaits its read', async () => {
-  jest.mocked(getCompetitionSwitches).mockResolvedValueOnce({})
-  await settleNbaGame(pg, id)
-  expect(resolveMarketHelper).not.toHaveBeenCalled()
-  oneOrNone.mockImplementationOnce(async () => {
-    delete process.env.NEXT_PUBLIC_SPORTS_BDL_ENABLED
-    return { enabled: true }
-  })
-  await expect(settleNbaGame(pg, id)).rejects.toThrow(/disabled/)
-  expect(paid).toEqual([])
-  await settlePendingNbaGames(pg)
-  expect(manyOrNone).not.toHaveBeenCalled()
-})
 it('rotates a bounded page of holds and lets an unrelated funded market proceed on the next page', async () => {
   const held = Array.from({ length: 20 }, (_, i) => ({ id: 'hold-' + i }))
   manyOrNone.mockResolvedValueOnce(held).mockResolvedValueOnce([{ id }])
@@ -234,4 +237,34 @@ it('rotates a bounded page of holds and lets an unrelated funded market proceed 
     expect.any(String),
   ])
   expect(paid).toEqual([home.id])
+})
+
+it('pays a row-locked close committed after the provider receipt and before the payout', async () => {
+  current = fixture({
+    closeTime: receipt + 999,
+    sportsFinalCutoffTime: receipt + 999,
+  })
+  jest.mocked(getContract).mockResolvedValue(current)
+  await settleNbaGame(pg, id)
+  expect(paid).toEqual([home.id])
+})
+it.each([
+  ['later than the committed native cutoff', receipt + 500],
+  ['still open at native equality', receipt + 60000],
+] as const)(
+  'does not issue a payout when the close is %s',
+  async (_label, closeTime) => {
+    current = fixture({ closeTime, sportsFinalCutoffTime: receipt + 60000 })
+    jest.mocked(getContract).mockResolvedValue(current)
+    await settleNbaGame(pg, id)
+    expect(paid).toEqual([])
+  }
+)
+it('does not issue an initial payout after a moderator has undone an earlier native payout', async () => {
+  oneOrNone.mockResolvedValueOnce({ exists: true })
+  await expect(settleNbaGame(pg, id)).rejects.toThrow(/changed/)
+  expect(paid).toEqual([])
+  manyOrNone.mockResolvedValue([])
+  await settlePendingNbaGames(pg)
+  expect(manyOrNone.mock.calls[0][0]).toContain('undone:')
 })
