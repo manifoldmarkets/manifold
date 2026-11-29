@@ -145,6 +145,39 @@ it('joins four recorded EPL clubs and uses the official 2–2 final despite an i
   expect(slate?.incomplete).toBe(false)
 })
 
+it('uses an unchanged recorded final when overlapping pages correct an interval', () => {
+  const original = recorded('matches__recorded-regulation')
+    .map(clubRow)
+    .find((row) => row.id === 3818207)!
+  const revised = { ...original, second_half_home_score: 2 }
+  for (const rows of [
+    [original, revised, revised],
+    [revised, original, original],
+  ]) {
+    const slate = decodeClubSlate(
+      'epl',
+      season,
+      recorded('teams__recorded-regulation'),
+      rows
+    )
+    expect(slate.matches[0]).toMatchObject({
+      hold: null,
+      regulationResult: 'draw',
+      halves: [{ home: 0, away: 0 }, null],
+    })
+  }
+})
+it('omits a match with an explicitly TBD kickoff from the opening odds request', async () => {
+  const row = { ...next, status_detail: 'TBD' }
+  const slate = decode([row])
+  const api = client([row])
+  expect(slate.matches[0].hold).toBe('unverified-status')
+  expect(
+    (await readClubOdds(api, 'epl', slate.matches, true, () => at - 60000))
+      ?.size
+  ).toBe(0)
+  expect(api.calls).toEqual([])
+})
 it.each(CLUB_LEAGUES)(
   'uses the %s versioned directory and paged match/odds selectors',
   async (league) => {

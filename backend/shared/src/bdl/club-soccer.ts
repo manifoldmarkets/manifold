@@ -171,7 +171,7 @@ function verifiedPregame(r: Record<string, unknown>, at: number) {
     const text = detail.trim()
     if (
       text &&
-      !/^(?:NS|scheduled|not started|TBD)$/i.test(text) &&
+      !/^(?:NS|scheduled|not started)$/i.test(text) &&
       !matchesKickoffDetail(text, at)
     )
       return false
@@ -300,6 +300,21 @@ export function decodeClubSlate(
       regulationResult,
     }
     const prior = matches.get(r.id)
+    if (prior && prior.regulationResult && match.regulationResult) {
+      // Overlapping pages can disagree on periods while reporting the same final.
+      // Retain only the breakdowns both pages confirm.
+      const { halves: previousHalves, ...previousFinal } = prior
+      const { halves: currentHalves, ...currentFinal } = match
+      if (JSON.stringify(previousFinal) === JSON.stringify(currentFinal)) {
+        const commonHalf = (index: 0 | 1) =>
+          JSON.stringify(previousHalves[index]) ===
+          JSON.stringify(currentHalves[index])
+            ? previousHalves[index]
+            : null
+        matches.set(r.id, { ...match, halves: [commonHalf(0), commonHalf(1)] })
+        continue
+      }
+    }
     if (prior && JSON.stringify(prior) !== JSON.stringify(match)) {
       matches.set(r.id, conflictingMatch(match))
     } else matches.set(r.id, match)
