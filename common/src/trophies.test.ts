@@ -40,6 +40,7 @@ import {
   getRankPrizeTiers,
   getRankTierPrize,
   getTrophyClaimPrize,
+  getTrophyFreezeRoom,
   getTrophyPrizeStanding,
   getTrophyRewardMultiplier,
   isRankPrizeRewardId,
@@ -757,6 +758,31 @@ describe('freeze limit in prize previews', () => {
 
   it('lets Getting Started trophies go past it', () => {
     expect(freezes('starter-days', 0)[0]).toBe('back-again:1')
+  })
+
+  it('splits a two-freeze milestone, and treats a bad room as none', () => {
+    const streak = getTrophyDefinition('prediction-streak')!
+    const bonfire = streak.milestones.find((m) => m.id === 'bonfire')!
+    const of = (room: number) =>
+      getMilestonePrizesFor(streak, [bonfire], account(room))[0]?.prize.freezes
+    expect(of(1)).toBe(1)
+    expect(of(5)).toBe(2)
+    expect(of(-3)).toBe(0)
+    expect(of(NaN)).toBe(0)
+    expect(of(1.7)).toBe(1)
+  })
+
+  it.each([
+    ['free', 0, 2],
+    ['free', 5, 0],
+    ['basic', 1, 2],
+    ['plus', 0, 5],
+    ['premium', 4, 6],
+    ['reduced', 0, 1],
+    ['free', NaN, 2],
+    ['free', -1, 3],
+  ] as const)('%s holding %s has room for %s', (tier, held, room) => {
+    expect(getTrophyFreezeRoom(tier, held)).toBe(room)
   })
 })
 

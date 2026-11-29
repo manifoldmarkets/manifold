@@ -165,9 +165,8 @@ const STARTER_BET_STATS_QUERY = `
     from mana_bets
     group by 1, 2
   )
-  -- Amounts are floats: legs of a split M10 purchase or sale can sum to
-  -- 9.99999999999999. An order amount is what the trader typed, so it is
-  -- compared exactly.
+  -- Amounts are floats: legs of a split M10 purchase or sale, or the fills
+  -- of a limit order, can sum to 9.99999999999999.
   select
     (count(*) filter (where bought >= $[minAmount] - 1e-6))::int as trades,
     (count(distinct contract_id) filter (where bought >= $[minAmount] - 1e-6))::int as markets,

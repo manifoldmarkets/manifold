@@ -1901,6 +1901,27 @@ describe('trophy prizes', () => {
     expect(await freezesOf('old')).toBe(0)
   })
 
+  it('pays no freeze to an account holding more than its limit, and takes none away', async () => {
+    await addOldUser('stocked', { streakForgiveness: 6 })
+    const result = await enthusiast('stocked')
+    expect(result.prize).toMatchObject({ mana: 50, freezes: 0 })
+    expect(await freezesOf('stocked')).toBe(6)
+  })
+
+  it.each([
+    ['supporter-basic', 3],
+    ['supporter-premium', 10],
+  ])('fills up to the limit of a %s member', async (entitlement, limit) => {
+    await addOldUser('member', { streakForgiveness: limit - 1 })
+    await rows(
+      `insert into user_entitlements (user_id, entitlement_id, expires_time)
+       values ('member', $1, now() + interval '20 days')`,
+      [entitlement]
+    )
+    expect((await enthusiast('member')).prize.freezes).toBe(1)
+    expect(await freezesOf('member')).toBe(limit)
+  })
+
   it('fills up to the higher limit of a paying member', async () => {
     await addOldUser('member', { streakForgiveness: 4 })
     await rows(

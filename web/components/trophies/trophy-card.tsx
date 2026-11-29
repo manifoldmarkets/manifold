@@ -224,8 +224,9 @@ export function TrophyCard(props: {
       )
     : getTrophyClaimPrize(definition, viewing, rewarded, prizeAccount)
   const unpaidPrize = !isEmptyPrizeTotal(claimPrize)
-  // A milestone still ahead shows its own prize, which doesn't shrink as the
-  // ones below it are collected.
+  // A milestone still ahead shows its own prize. Its freezes are the room
+  // left under the shop limit today, so they can shrink as freezes are
+  // collected elsewhere.
   const isPaid = rewarded.some(
     (r) => r.trophyId === definition.id && r.milestoneId === viewing.id
   )

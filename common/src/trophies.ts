@@ -916,9 +916,12 @@ export function getMilestonePrizesFor(
   account: TrophyPrizeAccount
 ): TrophyMilestonePrize[] {
   // Lowest milestone first, as claim-trophy pays them.
+  const { freezeRoom } = account
   let room =
-    account.freezeRoom !== undefined && isFreezeLimitedTrophy(definition)
-      ? account.freezeRoom
+    freezeRoom !== undefined && isFreezeLimitedTrophy(definition)
+      ? Number.isFinite(freezeRoom)
+        ? Math.max(Math.floor(freezeRoom), 0)
+        : 0
       : Infinity
   return milestones
     .map((milestone) => {
