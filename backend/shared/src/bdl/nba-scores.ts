@@ -120,11 +120,7 @@ export function majorScorePatch(
       (game.status === 'final' &&
         game.homeScore === game.awayScore &&
         !BDL_LEAGUES[market.league].threeWay &&
-        !(
-          market.league === 'nfl' &&
-          game.postseason === false &&
-          game.season >= 2027
-        )))
+        !(market.league === 'nfl' && game.postseason === false)))
   )
     return null
   const same =
