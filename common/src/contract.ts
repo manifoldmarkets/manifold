@@ -654,9 +654,12 @@ export const LINKED_MULTI_POOL_WITHDRAWAL_ENABLED = false
 // added to a market that keeps them (usesLpUnits) is first its provider's
 // own pending liquidity (the row's `pending`), and is issued LP shares part
 // by part as the drizzle puts it into the pools, at what the pools are worth
-// then (common/src/liquidity-units.ts). Off, an add is recorded as it always
-// was: a row of its amount, counted at par, in pending liquidity that belongs
-// to every provider.
+// then (common/src/liquidity-units.ts). Off, an add to a market that keeps
+// no LP shares yet is recorded as it always was: a row of its amount, counted
+// at par, in pending liquidity that belongs to every provider. An add to a
+// market that already keeps them (a row carries `shares`) is its provider's
+// own pending liquidity either way (marketKeepsLpUnits), as a par row there
+// would take a share of what the earlier providers' LP shares are worth.
 //
 // It only decides how NEW adds are recorded. Whatever reads the rows (the
 // drizzle, a withdrawal, resolution, cancellation, the site) goes by the
