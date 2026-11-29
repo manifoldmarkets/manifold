@@ -6,6 +6,7 @@ import {
   createSupabaseDirectClient,
   pgp,
   SupabaseDirectClient,
+  SupabaseTransaction,
 } from 'shared/supabase/init'
 import { resolveMarketHelper } from 'shared/resolve-market-helpers'
 import { anythingToRichText } from 'shared/tiptap'
@@ -1129,6 +1130,8 @@ export interface SportsContractParams {
   sportsEntrantIds?: (number | null)[]
   /** A game market: how many bookmakers its opening line is averaged over. */
   openingBookCount?: number
+  /** A game market: the calendar competition it is created for. */
+  sportsCompetitionId?: string
   groupIds: string[]
 }
 
@@ -1204,7 +1207,16 @@ export async function createSportsContract(
      * that debits it, so two antes in flight can't both pass. Under the
      * reserve the market opens at the tier's ante, as without it.
      */
-    fundedAnte?: { amount: number; reserve: number }
+    fundedAnte?: {
+      amount: number
+      reserve: number
+      // Asked again under the funding lock, in the transaction that pays the
+      // ante: whether the ante is still allowed (the kickoff liquidity
+      // switch, read so that a change to it waits for this ante to commit).
+      authorize?: (
+        tx: SupabaseTransaction
+      ) => Promise<{ ok: boolean; reason: string }>
+    }
   } = {}
 ): Promise<Contract> {
   const answers = params.answers ?? []
@@ -1270,9 +1282,14 @@ export async function createSportsContract(
       pollType: undefined,
       maxSelections: undefined,
     })
+    const sports = built as Contract & {
+      openingBookCount?: number
+      sportsCompetitionId?: string
+    }
     if (params.openingBookCount !== undefined)
-      (built as Contract & { openingBookCount?: number }).openingBookCount =
-        params.openingBookCount
+      sports.openingBookCount = params.openingBookCount
+    if (params.sportsCompetitionId !== undefined)
+      sports.sportsCompetitionId = params.sportsCompetitionId
     return built
   }
   const providerId = creatorUser.id
@@ -1347,7 +1364,20 @@ export async function createSportsContract(
         [providerId]
       )
       const balance = Number(row?.balance ?? NaN)
-      if (
+      // The game may have come too close while this waited for the lock.
+      if (opts.minLeadMs != null) {
+        const start = Date.parse(params.sportsStartTimestamp ?? '')
+        if (!(start > Date.now() + opts.minLeadMs))
+          throw new SportsGameStartedError(params.sportsStartTimestamp ?? '?')
+      }
+      const authorized = opts.fundedAnte.authorize
+        ? await opts.fundedAnte.authorize(tx)
+        : { ok: true, reason: '' }
+      if (!authorized.ok)
+        logger(
+          `[sports-kickoff-liquidity] "${params.question}" opens at Ṁ${ante}: ${authorized.reason}`
+        )
+      else if (
         kickoffAnteKeepsReserve(
           balance,
           opts.fundedAnte.amount,

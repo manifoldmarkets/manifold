@@ -24,14 +24,30 @@ export function AdminKickoffLiquidity() {
   const [target, setTarget] = useState('global')
   const [mode, setMode] = useState<KickoffMode>('dry-run')
   const [saving, setSaving] = useState(false)
+  // A live window's bounds, as local date and time.
+  const [from, setFrom] = useState('')
+  const [until, setUntil] = useState('')
 
   if (!data) return <LoadingIndicator />
   const onOff = (x: boolean) => (x ? 'on' : 'off')
+  const ms = (local: string) => {
+    const t = local ? new Date(local).getTime() : NaN
+    return Number.isFinite(t) ? t : undefined
+  }
 
-  const save = async () => {
+  // Set mode keeps the target's window; Set window replaces it with the
+  // bounds given (an empty one is open); Clear window removes both.
+  const save = async (window: 'keep' | 'set' | 'clear') => {
     setSaving(true)
     try {
-      await api('admin-sports-set-kickoff-liquidity-mode', { target, mode })
+      await api('admin-sports-set-kickoff-liquidity-mode', {
+        target,
+        mode,
+        ...(window === 'set'
+          ? { liveFrom: ms(from), liveUntil: ms(until), clearWindow: true }
+          : {}),
+        ...(window === 'clear' ? { clearWindow: true } : {}),
+      })
       await refresh()
     } catch (e) {
       toast.error(e instanceof Error ? e.message : String(e))
@@ -47,8 +63,17 @@ export function AdminKickoffLiquidity() {
         before kickoff its liquidity comes back down to a Ṁ1,000 worst case. The
         code caps this environment at <strong>{data.cap}</strong>. Code switches
         in the API&apos;s build: LP units {onOff(data.switches.lpUnitsEnabled)},
-        pool withdrawal {onOff(data.switches.linkedPoolWithdrawalEnabled)}; the
-        scheduler reports its own in its heartbeat.
+        pool withdrawal {onOff(data.switches.linkedPoolWithdrawalEnabled)}.{' '}
+        {data.heartbeat ? (
+          <>
+            The scheduler&apos;s last run (
+            {new Date(data.heartbeat.time).toLocaleString()}): LP units{' '}
+            {onOff(data.heartbeat.switches.lpUnitsEnabled)}, pool withdrawal{' '}
+            {onOff(data.heartbeat.switches.linkedPoolWithdrawalEnabled)}.
+          </>
+        ) : (
+          'No scheduler run yet.'
+        )}
       </p>
 
       <Row className="flex-wrap gap-4 text-sm">
@@ -99,8 +124,38 @@ export function AdminKickoffLiquidity() {
             choicesMap={Object.fromEntries(KICKOFF_MODES.map((m) => [m, m]))}
             setChoice={(c) => setMode(c as KickoffMode)}
           />
-          <Button size="sm" loading={saving} onClick={save}>
-            Set
+          <Button size="sm" loading={saving} onClick={() => save('keep')}>
+            Set mode
+          </Button>
+        </Row>
+        <Row className="flex-wrap items-center gap-2 text-sm">
+          <span className="text-ink-500">Live for kickoffs from</span>
+          <Input
+            type="datetime-local"
+            value={from}
+            onChange={(e) => setFrom(e.target.value)}
+          />
+          <span className="text-ink-500">until</span>
+          <Input
+            type="datetime-local"
+            value={until}
+            onChange={(e) => setUntil(e.target.value)}
+          />
+          <Button
+            size="sm"
+            color="gray-outline"
+            loading={saving}
+            onClick={() => save('set')}
+          >
+            Set window
+          </Button>
+          <Button
+            size="sm"
+            color="gray-outline"
+            loading={saving}
+            onClick={() => save('clear')}
+          >
+            Clear window
           </Button>
         </Row>
       </Col>

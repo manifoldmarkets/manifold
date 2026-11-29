@@ -48,6 +48,9 @@ import {
   kickoffActionKey,
   kickoffAnteKeepsReserve,
   kickoffAnteMayStart,
+  kickoffWorkCounts,
+  kickoffWorkLimit,
+  getEarliestKnownKickoff,
   KickoffCarriedMarket,
   kickoffDryRunWithdrawalAllowed,
   kickoffFundingAllowed,
@@ -648,7 +651,11 @@ describe('the net rule caps another provider, never the withdrawal', () => {
     expect(Math.abs(unitValue(after) - unitValue(m))).toBeLessThan(1e-9)
     // All three circuit breakers pass a plan with a provider capped.
     expect(
-      checkKickoffCircuitBreakers(plan, { liquidities: m.rows, houseId: HOUSE })
+      checkKickoffCircuitBreakers(plan, {
+        contract: m.contract,
+        liquidities: m.rows,
+        houseId: HOUSE,
+      })
     ).toEqual([])
   })
 })
@@ -664,7 +671,11 @@ describe('the circuit breakers', () => {
   it('pass a sound plan', () => {
     const { m, plan } = planned()
     expect(
-      checkKickoffCircuitBreakers(plan, { liquidities: m.rows, houseId: HOUSE })
+      checkKickoffCircuitBreakers(plan, {
+        contract: m.contract,
+        liquidities: m.rows,
+        houseId: HOUSE,
+      })
     ).toEqual([])
   })
 
@@ -682,6 +693,7 @@ describe('the circuit breakers', () => {
       },
     ]
     const breaches = checkKickoffCircuitBreakers(plan, {
+      contract: m.contract,
       liquidities: rows,
       houseId: HOUSE,
     })
@@ -701,30 +713,47 @@ describe('the circuit breakers', () => {
       { id: 'x', userId: HOUSE, contractId: 'm', createdTime: 0, amount: 5000 },
     ]
     const breaches = checkKickoffCircuitBreakers(bigger, {
+      contract: m.contract,
       liquidities: rows,
       houseId: HOUSE,
     })
     expect(breaches.some((b) => b.includes('over the budget'))).toBe(true)
   })
 
-  it('stop a plan that leaves the pools under the target', () => {
+  it('stop pools the plan would leave under the target, whatever its summary of them says', () => {
     const { m, plan } = planned()
-    const deeper = {
+    // One share a side, with the plan's own worst case left as it was.
+    const drained = {
       ...plan,
-      worstCasePayout: { ...plan.worstCasePayout, after: 990 },
+      after: {
+        ...plan.after,
+        answers: plan.after.answers!.map((a) => ({
+          ...a,
+          poolYes: 1,
+          poolNo: 1,
+        })),
+      },
     }
-    expect(
-      checkKickoffCircuitBreakers(deeper, {
-        liquidities: m.rows,
-        houseId: HOUSE,
-      })
-    ).toHaveLength(1)
+    const breaches = checkKickoffCircuitBreakers(drained, {
+      contract: m.contract,
+      liquidities: m.rows,
+      houseId: HOUSE,
+    })
+    expect(breaches.some((b) => b.includes('in the worst case'))).toBe(true)
+    expect(breaches.some((b) => b.startsWith('credits of'))).toBe(true)
   })
 
   it('stop credits that do not add up to what left the market', () => {
     const { m, plan } = planned()
-    const off = { ...plan, poolAmount: plan.poolAmount - 1 }
+    // A credit a Ṁ1 more than what the pools and buckets give up.
+    const off = {
+      ...plan,
+      providers: plan.providers.map((p, i) =>
+        i === 0 ? { ...p, credit: p.credit + 1 } : p
+      ),
+    }
     const breaches = checkKickoffCircuitBreakers(off, {
+      contract: m.contract,
       liquidities: m.rows,
       houseId: HOUSE,
     })
@@ -936,13 +965,16 @@ describe('the code switches', () => {
     }
   )
 
-  it('with both on: live funds a good line, holds nothing', () => {
+  it('with both on: live funds a good line; only live or drain moves mana', () => {
     expect(
       chooseKickoffAnte({ mode: 'live', bookCount: 3, switches: both }).fund
     ).toBe(true)
     expect(kickoffLiveWithdrawalHeldBy('live', both)).toBeUndefined()
     expect(kickoffLiveWithdrawalHeldBy('drain', both)).toBeUndefined()
-    expect(kickoffLiveWithdrawalHeldBy('dry-run', both)).toBeUndefined()
+    // A dry-run cap never moves mana, whatever the switches.
+    expect(kickoffLiveWithdrawalHeldBy('dry-run', both)).toBe(
+      'the mode is dry-run: only live or drain moves mana'
+    )
     expect(kickoffLiveWithdrawalHeldBy('off', both)).toBe(
       'the admin switch is off'
     )
@@ -1087,9 +1119,15 @@ describe('which work a run does first', () => {
     expect(order.slice(0, 5).map((w) => w.id)).toEqual([
       100, 101, 102, 103, 104,
     ])
-    expect(order.filter((w) => w.action === 'ante')).toHaveLength(
+    // Nothing is cut from the order: the places go to rows that finish.
+    expect(order.filter((w) => w.action === 'ante')).toHaveLength(40)
+    expect(kickoffWorkLimit({ kind: 'dry-run', action: 'ante' })).toBe(
       MAX_DRY_RUN_ANTES_PER_RUN
     )
+    for (const state of ['held', 'waiting', 'not-runnable', 'failed'])
+      expect(kickoffWorkCounts(state)).toBe(false)
+    for (const state of ['done', 'retained', 'skipped', 'needs_attention'])
+      expect(kickoffWorkCounts(state)).toBe(true)
     expect(kickoffAnteMayStart(0, RUN_BUDGET_MS - 15_000)).toBe(true)
     expect(kickoffAnteMayStart(0, RUN_BUDGET_MS - 14_999)).toBe(false)
   })
@@ -1311,5 +1349,126 @@ describe('the provider checks', () => {
     expect(isProviderCheckDue(first, first + 4 * MIN + 100)).toBe(false)
     // Five runs on, this run's check started a little earlier in its minute.
     expect(isProviderCheckDue(first, first + 5 * MIN - 200)).toBe(true)
+  })
+})
+
+describe('what is paid, and when', () => {
+  it('moves nothing when what the caps leave payable is under the minimum', () => {
+    // The house took Ṁ1,980 out by hand: Ṁ20 of net is all it can be paid.
+    const m = game([0.5, 0.5])
+    const d = decide({
+      ...m,
+      rows: [
+        ...m.rows,
+        {
+          id: 'h',
+          userId: HOUSE,
+          contractId: 'm',
+          createdTime: 0,
+          amount: -1980,
+          shares: 0,
+        },
+      ],
+    })
+    expect(d.kind).toBe('retained')
+    if (d.kind !== 'retained') return
+    expect(d.result.reason).toBe('nothing removable')
+    expect(d.result.wanted).toBeCloseTo(1000, 6)
+    expect(d.result.payable).toBeCloseTo(20, 6)
+  })
+
+  it('records any payment after the earliest known start as an incident', () => {
+    const m = game([0.5, 0.5])
+    const d = withdraws(decide(m))
+    const at = (kickoffTime: number, finishedTime: number) =>
+      buildKickoffWithdrawalResult({
+        plan: d.plan,
+        evaluation: d.evaluation,
+        poolsBefore: poolsOf(m),
+        liquidities: m.rows,
+        houseId: HOUSE,
+        written: [],
+        kickoffTime,
+        finishedTime,
+      })
+    const K = 100 * MIN
+    expect(at(K, K - 2 * MIN).incident).toBeUndefined()
+    expect(at(K, K + 2 * MIN)).toMatchObject({
+      incident: true,
+      secondsLate: 120,
+    })
+    // A start the provider reported, earlier than the seeded kickoff.
+    const earliest = getEarliestKnownKickoff({
+      seededKickoff: K,
+      storedKickoff: K + 60 * MIN,
+      emergencyReason: 'started',
+      emergencyObservedTime: K - 10 * MIN,
+    })
+    expect(earliest).toBe(K - 10 * MIN)
+    expect(at(earliest, K - 5 * MIN).incident).toBe(true)
+    expect(
+      getEarliestKnownKickoff({
+        seededKickoff: K,
+        providerListedStart: K - 3 * MIN,
+      })
+    ).toBe(K - 3 * MIN)
+  })
+
+  it('finds a provider or a row written more than once', () => {
+    const m = withAdd(game([0.5, 0.5]), 'bot', 300)
+    const plan = withdraws(decide(m)).plan
+    const p = plan.providers.map((x) => ({
+      userId: x.userId,
+      credit: x.credit,
+      sharesBurned: x.sharesBurned,
+    }))
+    expect(
+      compareKickoffWritten(plan, {
+        providers: [...p, p[0]],
+        pendingRows: plan.pendingRows,
+      })
+    ).toContain('a provider written more than once')
+    expect(
+      compareKickoffWritten(plan, {
+        providers: p,
+        pendingRows: [...plan.pendingRows, plan.pendingRows[0]],
+      })
+    ).toContain('a pending row written more than once')
+  })
+})
+
+describe('the book count', () => {
+  const quote = (key: string, n = 1) => ({
+    key,
+    title: key,
+    last_update: '',
+    markets: Array.from({ length: n }, () => ({
+      key: 'h2h' as const,
+      last_update: '',
+      outcomes: [
+        { name: 'Home', price: -150 },
+        { name: 'Away', price: 130 },
+      ],
+    })),
+  })
+  const ev = (books: ReturnType<typeof quote>[]) => ({
+    id: 'e',
+    sport_key: 'basketball_nba',
+    sport_title: 'NBA',
+    commence_time: '2026-12-01T00:00:00Z',
+    home_team: 'Home',
+    away_team: 'Away',
+    bookmakers: books,
+  })
+  it('counts distinct bookmakers, one quote each', () => {
+    expect(
+      fairLine(ev([quote('a'), quote('a'), quote('a')]), ['Away', 'Home'])
+        ?.books
+    ).toBe(1)
+    expect(fairLine(ev([quote('a', 3)]), ['Away', 'Home'])?.books).toBe(1)
+    expect(
+      fairLine(ev([quote('a'), quote('b'), quote('c')]), ['Away', 'Home'])
+        ?.books
+    ).toBe(3)
   })
 })

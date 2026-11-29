@@ -124,8 +124,13 @@ export function fairLine(
   event: OddsApiEvent,
   outcomes: string[]
 ): { probs: number[]; books: number } | null {
-  const perBook = event.bookmakers.flatMap((b) =>
-    b.markets
+  // One complete, valid quote per bookmaker, by its key: the first h2h
+  // market that has every outcome. Repeated entries for a book, or repeated
+  // markets within one, count once, in the average and in the count.
+  const seen = new Set<string>()
+  const perBook = event.bookmakers.flatMap((b) => {
+    if (seen.has(b.key)) return []
+    const quote = b.markets
       .filter((m) => m.key === 'h2h')
       .flatMap((market) => {
         // A book with any broken quote in the market is left out: its
@@ -141,8 +146,11 @@ export function fairLine(
         )
         if (!(totalRaw > 0)) return []
         return [prices.map((price) => americanOddsToProb(price!) / totalRaw)]
-      })
-  )
+      })[0]
+    if (!quote) return []
+    seen.add(b.key)
+    return [quote]
+  })
   if (perBook.length === 0) return null
   const avg = outcomes.map(
     (_, i) => sum(perBook.map((p) => p[i])) / perBook.length

@@ -11,13 +11,16 @@ import {
   getKickoffRows,
   KICKOFF_OUTSTANDING_SQL,
   KickoffContext,
+  kickoffCompetitionFor,
+  kickoffModeForRow,
   planKickoffActions,
+  readKickoffCreationModeLocked,
   readKickoffModes,
   recordKickoffFailure,
   setKickoffEmergency,
   setKickoffMode,
 } from 'shared/sports-kickoff-liquidity'
-import { SupabaseDirectClient } from 'shared/supabase/init'
+import { SupabaseDirectClient, SupabaseTransaction } from 'shared/supabase/init'
 
 jest.mock('shared/utils', () => ({
   ...jest.requireActual('shared/utils'),
@@ -44,17 +47,15 @@ const MIGRATION = fs.readFileSync(
   ),
   'utf8'
 )
-const INDEXES = fs
-  .readFileSync(
-    path.join(
-      ROOT,
-      'supabase/migrations/2026112902_kickoff_action_key_indexes.sql'
-    ),
-    'utf8'
-  )
-  // PGlite runs every statement in one session; the concurrent build is for
-  // production.
-  .replace(/ concurrently /g, ' ')
+// One file per index, each a single concurrent build, so each runs as its
+// own autocommit statement. PGlite has one backend, where a concurrent build
+// can't run, so here it is a plain build; the files as written ran on a
+// real Postgres (the harness).
+const INDEX_FILES = [
+  'supabase/migrations/2026112902_contract_liquidity_kickoff_action_key.sql',
+  'supabase/migrations/2026112903_txns_kickoff_action_key.sql',
+].map((f) => fs.readFileSync(path.join(ROOT, f), 'utf8'))
+const INDEXES = INDEX_FILES.map((sql) => sql.replace(/ concurrently /g, ' '))
 const query = (name: string) =>
   fs.readFileSync(
     path.join(ROOT, 'scripts/sports-kickoff-liquidity-queries', `${name}.sql`),
@@ -70,7 +71,7 @@ create table users (id text primary key, balance numeric not null default 0);
 create table contracts (id text primary key, creator_id text, token text,
   resolution text, outcome_type text, mechanism text, data jsonb,
   close_time timestamptz, created_time timestamptz default now(),
-  question text);
+  question text, resolution_time timestamptz);
 create table answers (id text primary key, contract_id text, pool_yes numeric,
   pool_no numeric, subsidy_pool numeric default 0, p numeric default 0.5);
 create table contract_liquidity (contract_id text not null, data jsonb not null,
@@ -139,6 +140,8 @@ const market = async (
     books?: number
     mechanism?: string
     resolution?: string
+    sportKey?: string
+    competitionId?: string
   } = {}
 ) => {
   const kickoff = o.kickoff ?? NOW + 2 * HOUR
@@ -153,10 +156,13 @@ const market = async (
       o.mechanism ?? 'cpmm-multi-2',
       JSON.stringify({
         sportsStartTimestamp: new Date(kickoff).toISOString(),
-        sportsEventId: `odds:basketball_nba:${id}`,
+        sportsEventId: `odds:${o.sportKey ?? 'basketball_nba'}:${id}`,
         sportsMarketType: 'moneyline',
         shouldAnswersSumToOne: true,
         ...(o.books === undefined ? {} : { openingBookCount: o.books }),
+        ...(o.competitionId === undefined
+          ? {}
+          : { sportsCompetitionId: o.competitionId }),
       }),
       new Date(kickoff + 3 * HOUR).toISOString(),
     ]
@@ -180,7 +186,7 @@ beforeAll(async () => {
   await db.exec(SCHEMA)
   await db.exec(MIGRATION)
   await db.exec(MIGRATION)
-  await db.exec(INDEXES)
+  for (const statement of INDEXES) await db.exec(statement)
   await run(
     `insert into users (id, balance) values ($1, 250000), ('admin', 0)`,
     [HOUSE]
@@ -224,6 +230,17 @@ describe('the migration', () => {
     ).rejects.toThrow()
   })
 
+  it('builds each key index in a file of its own, one concurrent statement each', () => {
+    for (const sql of INDEX_FILES) {
+      const code = sql
+        .split(/\r?\n/)
+        .filter((l) => !l.trim().startsWith('--'))
+        .join(' ')
+      expect(code.match(/;/g)).toHaveLength(1)
+      expect(code).toMatch(/create index concurrently if not exists/)
+    }
+  })
+
   it('has the partial key indexes on the ledger', async () => {
     const found = await run(
       `select indexname from pg_indexes where indexname like '%kickoff_action_key'
@@ -264,9 +281,16 @@ describe('the reconciliation queries', () => {
   })
 
   it('find a withdrawal that ran twice and an add that kept its pending, and nothing in a correct one', async () => {
+    // pendingRows: what the result says of the add row. 'took' (it gave its
+    // 300 back), 'unlisted' (the result doesn't name it), 'lied' (says it
+    // took the 300 while the row kept it).
     const write = async (
       contractId: string,
-      o: { twice?: boolean; leavePending?: boolean } = {}
+      o: {
+        twice?: boolean
+        leavePending?: boolean
+        pendingRows?: 'took' | 'unlisted'
+      } = {}
     ) => {
       await market(contractId, { kickoff: NOW - HOUR })
       const add = await liq(contractId, {
@@ -327,6 +351,19 @@ describe('the reconciliation queries', () => {
             poolAmount: 1000,
             planned: 1300,
             pendingLeft: 0,
+            pendingRows:
+              o.pendingRows === 'unlisted'
+                ? []
+                : [
+                    {
+                      id: add,
+                      userId: 'bot',
+                      before: 300,
+                      after: 0,
+                      returned: 300,
+                    },
+                  ],
+            request: { allPendingThenPoolsDownTo: 1000 },
             cappedBy: [],
             credits: { [HOUSE]: 1000, bot: 300 },
             burns: { [HOUSE]: 1000, bot: 0 },
@@ -342,7 +379,14 @@ describe('the reconciliation queries', () => {
     }
     await write('ok1')
     await write('twice1', { twice: true })
+    // The result names the row and says it took the 300; the row kept it.
     const leftAdd = await write('left1', { leavePending: true })
+    // The result doesn't name the row at all, and adds up: only Q3c, which
+    // reads the add rows themselves, finds it.
+    const hiddenAdd = await write('hidden1', {
+      leavePending: true,
+      pendingRows: 'unlisted',
+    })
     const q3 = await run(query('q3-reconcile'))
     expect(
       q3.map((r) => `${r.contract_id}/${r.user_id}: ${r.finding}`).sort()
@@ -351,11 +395,14 @@ describe('the reconciliation queries', () => {
       'twice1/house: more than one row: ran twice?',
     ])
     const q3b = await run(query('q3b-done-results'))
-    expect(q3b.map((r) => r.idempotency_key)).toEqual([
+    expect(q3b.map((r) => r.idempotency_key).sort()).toEqual([
+      'kickoff:left1:withdraw:1:1',
       'kickoff:twice1:withdraw:1:1',
     ])
     const q3c = await run(query('q3c-pending-left'))
-    expect(q3c.map((r) => `${r.liquidity_id}`)).toEqual([leftAdd])
+    expect(q3c.map((r) => `${r.liquidity_id}`).sort()).toEqual(
+      [leftAdd, hiddenAdd].sort()
+    )
   })
 })
 
@@ -401,6 +448,40 @@ describe('the planner', () => {
     expect(ante.giveUpTime).toBe(w.dueTime)
     // Planning again adds nothing.
     expect((await planKickoffActions(pg, ctx())).inserted).toBe(0)
+  })
+
+  it('plans a market by the competition that created it: a CFP game in bowl season', async () => {
+    // 20 Dec: the calendar puts an NCAAF game in Bowl Season (cfb-regular)
+    // first, though the CFP window holds it too.
+    const kickoff = Date.UTC(2026, 11, 20, 1, 0)
+    expect(kickoffCompetitionFor('americanfootball_ncaaf', kickoff)).toBe(
+      'cfb-regular-2026'
+    )
+    const o = {
+      kickoff,
+      ante: 1000,
+      books: 5,
+      sportKey: 'americanfootball_ncaaf',
+    }
+    await market('cfp1', { ...o, competitionId: 'cfb-cfp-2027' })
+    await market('bowl1', { ...o, competitionId: 'cfb-regular-2026' })
+    // Made before the competition was recorded: the calendar's.
+    await market('older1', o)
+    await planKickoffActions(pg, ctx())
+    const plan = async (id: string) => (await rows('live', id))[0].plan
+    expect((await plan('cfp1')).competitionId).toBe('cfb-cfp-2027')
+    expect((await plan('bowl1')).competitionId).toBe('cfb-regular-2026')
+    expect((await plan('older1')).competitionId).toBe('cfb-regular-2026')
+    // The CFP's switch runs the CFP game, and only it.
+    const modes: KickoffModeRow[] = [
+      { target: 'global', mode: 'live' },
+      { target: 'competition:cfb-cfp-2027', mode: 'live' },
+      { target: 'competition:cfb-regular-2026', mode: 'off' },
+    ]
+    const [cfp] = await rows('live', 'cfp1')
+    const [bowl] = await rows('live', 'bowl1')
+    expect(kickoffModeForRow(ctx(), modes, cfp)).toBe('live')
+    expect(kickoffModeForRow(ctx(), modes, bowl)).toBe('off')
   })
 
   it('keeps the seeded time when the kickoff moves later, and follows it earlier', async () => {
@@ -464,12 +545,20 @@ describe('the planner', () => {
 
 describe('the due query and the guarded failure update', () => {
   it('puts funded withdrawals first, respects a backoff, and never overwrites a finished row', async () => {
+    // d1's withdrawal is due; so is d2's hypothetical ante (its give-up is
+    // its own withdrawal's due time, still ahead).
     await market('d1', { kickoff: NOW - MIN, ante: 1000, books: 5 })
+    await market('d2', { kickoff: NOW + 2 * HOUR, ante: 1000, books: 5 })
     await planKickoffActions(pg, ctx(NOW - 30 * MIN))
     const live = (await rows('live', 'd1'))[0]
-    const ante = (await rows('dry-run', 'd1')).find((r) => r.action === 'ante')!
+    const ante = (await rows('dry-run', 'd2')).find((r) => r.action === 'ante')!
     const due = await findDueKickoffWork(pg, NOW)
-    const mine = due.filter((d) => d.id === live.id || d.id === ante.id)
+    // The two tables number their rows apart: match on both.
+    const mine = due.filter(
+      (d) =>
+        (d.kind === 'live' && d.id === live.id) ||
+        (d.kind === 'dry-run' && d.id === ante.id)
+    )
     expect(mine.map((d) => `${d.kind}:${d.action}`)).toEqual([
       'live:withdraw',
       'dry-run:ante',
@@ -502,7 +591,39 @@ describe('the due query and the guarded failure update', () => {
     // A row past give-up is not due.
     expect(
       (await findDueKickoffWork(pg, NOW + 10 * HOUR)).some(
-        (d) => d.id === ante.id
+        (d) => d.kind === 'dry-run' && d.id === ante.id
+      )
+    ).toBe(false)
+  })
+})
+
+describe('the attention list', () => {
+  it('selects terminal errors and finished withdrawals flagged for attention, in SQL', async () => {
+    for (const id of ['att1', 'att2', 'att3'])
+      await market(id, { kickoff: NOW - HOUR })
+    await planKickoffActions(pg, ctx(NOW - 2 * HOUR))
+    const set = async (id: string, state: string, result: object) =>
+      run(
+        `update sports_kickoff_liquidity_actions set state = $2, result = $3
+         where contract_id = $1`,
+        [id, state, JSON.stringify(result)]
+      )
+    await set('att1', 'needs_attention', { reason: 'mismatch' })
+    await set('att2', 'done', { attention: true })
+    await set('att3', 'done', { attention: false })
+    const found = await getKickoffRows(pg, 'live', {
+      attentionSince: NOW - 30 * 24 * HOUR,
+    })
+    expect(
+      found
+        .map((r) => r.contractId)
+        .filter((id) => id.startsWith('att'))
+        .sort()
+    ).toEqual(['att1', 'att2'])
+    // Older than the window: not listed.
+    expect(
+      (await getKickoffRows(pg, 'live', { attentionSince: NOW })).some((r) =>
+        r.contractId.startsWith('att')
       )
     ).toBe(false)
   })
@@ -522,5 +643,53 @@ describe('the admin switch', () => {
     expect(modes).toEqual(
       expect.arrayContaining([row, { target: 'global', mode: 'dry-run' }])
     )
+  })
+
+  it('keeps the window when only the mode changes, and clears it when asked', async () => {
+    const target = 'competition:mlb-2027'
+    const read = async () =>
+      (await readKickoffModes(pg)).find((m) => m.target === target)
+    await setKickoffMode(
+      pg,
+      { target, mode: 'live', liveFrom: NOW, liveUntil: NOW + HOUR },
+      'admin'
+    )
+    await setKickoffMode(pg, { target, mode: 'drain' }, 'admin')
+    expect(await read()).toEqual({
+      target,
+      mode: 'drain',
+      liveFrom: NOW,
+      liveUntil: NOW + HOUR,
+    })
+    await setKickoffMode(
+      pg,
+      { target, mode: 'live', clearWindow: true },
+      'admin'
+    )
+    expect(await read()).toEqual({ target, mode: 'live' })
+  })
+
+  it('gives the creation its mode from the global and competition rows', async () => {
+    await setKickoffMode(pg, { target: 'global', mode: 'live' }, 'admin')
+    await setKickoffMode(
+      pg,
+      { target: 'competition:nfl-2026', mode: 'live' },
+      'admin'
+    )
+    const tx = pg as unknown as SupabaseTransaction
+    const read = (competitionId: string) =>
+      readKickoffCreationModeLocked(
+        tx,
+        { cap: 'live' },
+        {
+          competitionId,
+          kickoffTime: NOW + 2 * HOUR,
+        }
+      )
+    expect(await read('nfl-2026')).toBe('live')
+    expect(await read('no-such-competition')).toBe('off')
+    await setKickoffMode(pg, { target: 'global', mode: 'off' }, 'admin')
+    expect(await read('nfl-2026')).toBe('off')
+    await setKickoffMode(pg, { target: 'global', mode: 'dry-run' }, 'admin')
   })
 })

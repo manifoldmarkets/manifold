@@ -5388,7 +5388,9 @@ export const API = (_apiTypeCheck = {
     returns: {} as KickoffAdminView,
   },
   // Sets the switch for everything, a competition or one game. live_from and
-  // live_until bound where 'live' holds; outside them it reads as dry-run.
+  // live_until bound where 'live' holds; outside them it reads as dry-run. A
+  // bound left out keeps the one already set; clearWindow removes both
+  // before any given here are set.
   'admin-sports-set-kickoff-liquidity-mode': {
     method: 'POST',
     visibility: 'undocumented',
@@ -5397,8 +5399,10 @@ export const API = (_apiTypeCheck = {
       .object({
         target: z.string().max(150),
         mode: z.enum(['off', 'dry-run', 'drain', 'live']),
-        liveFrom: z.number().int().positive().optional(),
-        liveUntil: z.number().int().positive().optional(),
+        // Milliseconds a JavaScript Date can hold.
+        liveFrom: z.number().int().positive().max(8.64e15).optional(),
+        liveUntil: z.number().int().positive().max(8.64e15).optional(),
+        clearWindow: z.boolean().optional(),
       })
       .strict(),
     returns: {} as { target: string; mode: KickoffMode },

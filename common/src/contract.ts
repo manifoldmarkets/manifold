@@ -448,6 +448,13 @@ export type Sports = {
    */
   openingBookCount?: number
   /**
+   * A pipeline game market: the calendar competition it was created for,
+   * whose kickoff liquidity switch chose its ante. The job reads it for every
+   * later plan of the market: phases on one feed can overlap (the CFP and
+   * the bowls), so a date and a sport key don't name one competition.
+   */
+  sportsCompetitionId?: string
+  /**
    * A field event's entrants by answer index: the provider's id of the
    * driver each answer stands for, null for the stand-in answer. The
    * resolver matches results by id, never by name.

@@ -185,16 +185,20 @@ export const getKickoffSwitchesOff = (
 const bothOn = (switches: LiquidityWithdrawalSwitches) =>
   switches.lpUnitsEnabled && switches.linkedPoolWithdrawalEnabled
 
-// What each mode lets run. Funded withdrawals run in every mode but 'off',
-// and only with both code switches on (otherwise they are held); a Ṁ2,000
-// ante needs 'live' and both switches; hypothetical antes need 'dry-run';
-// dry-run withdrawals of funded dry-run games run in every mode but 'off'.
+// What each mode lets run. A real withdrawal moves mana only in 'live' or
+// 'drain' (drain recovers what is out), and only with both code switches on;
+// otherwise it is held. So a 'dry-run' cap never moves mana, whatever the
+// switches say. A Ṁ2,000 ante needs 'live' and both switches; hypothetical
+// antes need 'dry-run'; dry-run withdrawals of funded dry-run games run in
+// every mode but 'off'.
 export const kickoffLiveWithdrawalHeldBy = (
   mode: KickoffMode,
   switches: LiquidityWithdrawalSwitches
 ): string | undefined =>
   mode === 'off'
     ? 'the admin switch is off'
+    : mode !== 'live' && mode !== 'drain'
+    ? `the mode is ${mode}: only live or drain moves mana`
     : !bothOn(switches)
     ? `${getKickoffSwitchesOff(switches).join(' and ')} off in this build`
     : undefined
@@ -344,9 +348,38 @@ export const getAnteBackoffMs = (attempts: number) =>
     Math.min(ANTE_BACKOFF_MS.length - 1, Math.max(0, Math.floor(attempts) - 1))
   ]
 
-// A withdrawal not landed by kickoff + LATE_ALERT_MS is an incident.
+// A withdrawal still outstanding at kickoff + LATE_ALERT_MS pages: an
+// ERROR, then hourly. (Any payment after kickoff is recorded as an incident;
+// isKickoffPaymentLate.)
 export const isKickoffIncident = (kickoffTime: number, now: number) =>
   now >= kickoffTime + LATE_ALERT_MS
+
+// The earliest the game is known to start: the seeded kickoff, the one the
+// market stores if creation moved it earlier, a start the provider listed
+// earlier, or, for a game the provider showed as started, when that was
+// seen.
+export const getEarliestKnownKickoff = (args: {
+  seededKickoff: number
+  storedKickoff?: number
+  emergencyReason?: string
+  emergencyObservedTime?: number
+  providerListedStart?: number
+}) =>
+  Math.min(
+    args.seededKickoff,
+    ...[
+      args.storedKickoff,
+      args.emergencyReason === 'started'
+        ? args.emergencyObservedTime
+        : undefined,
+      args.providerListedStart,
+    ].filter((t): t is number => typeof t === 'number' && Number.isFinite(t))
+  )
+// A payment that completed after the earliest known start is late.
+export const isKickoffPaymentLate = (
+  earliestKickoff: number,
+  completedAt: number
+) => completedAt > earliestKickoff
 
 // ─── Which work a run does first ─────────────────────────────────────────────
 
@@ -357,21 +390,33 @@ export type KickoffDueWork = {
   dueTime: number
 }
 
-// Funded withdrawals first, most overdue first, up to the limit; then
-// dry-run withdrawals; then hypothetical antes, up to their limit. Antes run
-// only while enough of the run is left (the caller checks the clock before
-// each one: kickoffAnteMayStart).
+// Funded withdrawals first, most overdue first; then dry-run withdrawals;
+// then hypothetical antes. Nothing is cut here: the limits count only work
+// an action actually did (kickoffWorkCounts), so held, waiting or failing
+// rows can't take the places of eligible ones. Antes run only while enough
+// of the run is left (kickoffAnteMayStart).
 export function orderKickoffWork(due: KickoffDueWork[]): KickoffDueWork[] {
   const by = (kind: KickoffPlanKind, action: KickoffAction) =>
     due
       .filter((w) => w.kind === kind && w.action === action)
       .sort((a, b) => a.dueTime - b.dueTime || a.id - b.id)
   return [
-    ...by('live', 'withdraw').slice(0, MAX_WITHDRAWALS_PER_RUN),
-    ...by('dry-run', 'withdraw').slice(0, MAX_WITHDRAWALS_PER_RUN),
-    ...by('dry-run', 'ante').slice(0, MAX_DRY_RUN_ANTES_PER_RUN),
+    ...by('live', 'withdraw'),
+    ...by('dry-run', 'withdraw'),
+    ...by('dry-run', 'ante'),
   ]
 }
+// The most of each kind of work one run does.
+export const kickoffWorkLimit = (w: Pick<KickoffDueWork, 'kind' | 'action'>) =>
+  w.action === 'ante' ? MAX_DRY_RUN_ANTES_PER_RUN : MAX_WITHDRAWALS_PER_RUN
+// Whether an action's outcome used one of its kind's places: it finished
+// the row. Held, not yet due, already finished elsewhere or failed (retried
+// next run) leave the place to the next row.
+export const kickoffWorkCounts = (state: string) =>
+  state === 'done' ||
+  state === 'retained' ||
+  state === 'skipped' ||
+  state === 'needs_attention'
 export const kickoffAnteMayStart = (runStartedAt: number, now: number) =>
   RUN_BUDGET_MS - (now - runStartedAt) >= DRY_RUN_ANTE_MIN_REMAINING_MS
 
@@ -455,6 +500,8 @@ export type KickoffCappedBy = {
 export type KickoffEvaluation = {
   wanted: number
   mostWithdrawable: number
+  // What the plan would pay, after the pools' limits and every cap.
+  payable: number
   minWithdrawal: number
   totalPending: number
   worstCase: number
@@ -601,15 +648,40 @@ export function readKickoffMarket(
   }
 }
 
-// The house's credit stays within the budget and its net; the pools keep at
-// least min(P, target) plus what the caps left in them, to the cent; the
-// credits are what left the buckets and pools, each positive and within its
-// provider's net; and no row returns more pending than it held.
+// The market's pending buckets as stored: its own and each answer's.
+const bucketsOf = (contract: Contract) => {
+  const multi = contract as CPMMMultiContract
+  const num = (x: unknown) =>
+    typeof x === 'number' && Number.isFinite(x) && x > 0 ? x : 0
+  return {
+    market: num(multi.subsidyPool),
+    answers: Object.fromEntries(
+      (multi.answers ?? []).map((a) => [a.id, num(a.subsidyPool)])
+    ),
+  }
+}
+
+// Checks of a plan against the market it is to be written to, worked out
+// from the pools and buckets themselves (as they are now and as the plan
+// leaves them) with the trading code's own sums, not from the plan's
+// summaries of them:
+// 1. the house's credit stays within the budget and its net;
+// 2. the pools still pay at least min(P, target), plus what the caps left
+//    in them, in the worst outcome, to the cent, and every outcome loses the
+//    same amount;
+// 3. the credits are what left the buckets and the pools, to Ṁ0.001, each
+//    positive and within its provider's net, and no row returns more pending
+//    than it held.
 export function checkKickoffCircuitBreakers(
   plan: LiquidityWithdrawalPlan,
-  args: { liquidities: LiquidityProvision[]; houseId: string; target?: number }
+  args: {
+    contract: Contract
+    liquidities: LiquidityProvision[]
+    houseId: string
+    target?: number
+  }
 ): string[] {
-  const { liquidities, houseId } = args
+  const { liquidities, houseId, contract } = args
   const target = args.target ?? TARGET_WORST_CASE
   const breaches: string[] = []
   const house = plan.providers.find((p) => p.userId === houseId)
@@ -622,17 +694,43 @@ export function checkKickoffCircuitBreakers(
   if (!(houseCredit <= houseNet + 1e-9))
     breaches.push(`house credit ${houseCredit} is over its net of ${houseNet}`)
 
-  const { before, after } = plan.worstCasePayout
-  const floor = Math.min(before, target) + plan.heldBack.inPools
-  if (!(after >= floor - 0.01))
+  const poolsBefore = linkedPools(contract)
+  if (!poolsBefore) return [...breaches, 'not a linked market']
+  const poolsAfter = getKickoffPoolsAfter(plan, poolsBefore)
+  const worstBefore = getCpmmMulti2SumToOneWorstPayout(poolsBefore)
+  const worstAfter = getCpmmMulti2SumToOneWorstPayout(poolsAfter)
+  const bestBefore = getCpmmMulti2SumToOneMaxPayout(poolsBefore)
+  const bestAfter = getCpmmMulti2SumToOneMaxPayout(poolsAfter)
+  const fromPools = exactSum([worstBefore, -worstAfter])
+  const heldInPools = plan.heldBack.inPools
+  const floor = Math.min(worstBefore, target) + heldInPools
+  if (!(worstAfter >= floor - 0.01))
     breaches.push(
-      `the pools are left paying ${after} in the worst case, under ${floor}`
+      `the pools are left paying ${worstAfter} in the worst case, under ${floor}`
+    )
+  if (!(Math.abs(exactSum([bestBefore, -bestAfter]) - fromPools) <= 0.01))
+    breaches.push(
+      `the pools give up ${fromPools} in the worst outcome but ${exactSum([
+        bestBefore,
+        -bestAfter,
+      ])} in the best`
     )
 
+  const before = bucketsOf(contract)
+  const fromBuckets = exactSum([
+    before.market,
+    -plan.after.subsidyPool,
+    ...Object.entries(before.answers).map(([id, x]) =>
+      exactSum([x, -(plan.after.answerSubsidyPools[id] ?? x)])
+    ),
+  ])
   const credits = exactSum(plan.providers.map((p) => p.credit))
-  const left = exactSum([plan.pendingTaken, plan.poolAmount])
-  if (!(Math.abs(credits - left) <= 0.001))
+  const left = exactSum([fromBuckets, fromPools])
+  if (!(Number.isFinite(left) && Math.abs(credits - left) <= 0.001))
     breaches.push(`credits of ${credits} against ${left} out of the market`)
+  const ids = plan.providers.map((p) => p.userId)
+  if (new Set(ids).size !== ids.length)
+    breaches.push('a provider is paid more than once')
   for (const p of plan.providers) {
     if (!(Number.isFinite(p.credit) && p.credit > 0))
       breaches.push(`credit of ${p.credit} to ${p.userId}`)
@@ -642,8 +740,15 @@ export function checkKickoffCircuitBreakers(
         `credit of ${p.credit} to ${p.userId} is over their net of ${net}`
       )
   }
+  const stored = new Map(liquidities.map((l) => [l.id, l.pending]))
   for (const r of plan.pendingRows)
-    if (!(r.returned <= r.before + 1e-9 && r.after >= 0))
+    if (
+      !(
+        r.returned <= r.before + 1e-9 &&
+        r.after >= 0 &&
+        stored.get(r.id) === r.before
+      )
+    )
       breaches.push(`row ${r.id} returns ${r.returned} of ${r.before} pending`)
   return breaches
 }
@@ -652,6 +757,7 @@ const evaluationOf = (
   args: {
     wanted: number
     mostWithdrawable: number
+    payable: number
     totalPending: number
     worstCase: number
     valueLeft: number
@@ -668,8 +774,9 @@ const evaluationOf = (
 // Works out the kickoff withdrawal from the market as read under its locks:
 // the withdrawal's own plan for all pending and the pools down to the
 // target (or, retrying a refusal, the amount it named), then the job's own
-// rules on top: less than MIN_WITHDRAWAL wanted or withdrawable moves
-// nothing, and a plan that trips a circuit breaker is never carried out.
+// rules on top: less than MIN_WITHDRAWAL wanted, or payable once every cap
+// has applied, moves nothing, and a plan that trips a circuit breaker is
+// never carried out.
 export function evaluateKickoffWithdrawal(args: {
   state: LiquidityWithdrawalState
   // The switches the plan runs with: the build's for a live withdrawal,
@@ -703,6 +810,7 @@ export function evaluateKickoffWithdrawal(args: {
             {
               wanted,
               mostWithdrawable: plan.mostWithdrawable ?? 0,
+              payable: 0,
               totalPending: plan.snapshot.totalPending,
               worstCase: plan.snapshot.worstCasePayout,
               valueLeft: before.valueLeft,
@@ -728,6 +836,7 @@ export function evaluateKickoffWithdrawal(args: {
     {
       wanted,
       mostWithdrawable: plan.mostWithdrawable,
+      payable: plan.amountPlanned,
       totalPending: plan.snapshot.totalPending,
       worstCase: plan.snapshot.worstCasePayout,
       valueLeft: plan.snapshot.poolValue,
@@ -748,10 +857,13 @@ export function evaluateKickoffWithdrawal(args: {
     },
   })
   if (wanted < MIN_WITHDRAWAL) return retained('at target')
-  if (plan.mostWithdrawable < MIN_WITHDRAWAL || plan.amountPlanned <= 0)
+  // What would actually be paid, after the pools' limits and every
+  // provider's cap.
+  if (!(plan.amountPlanned >= MIN_WITHDRAWAL))
     return retained('nothing removable')
 
   const breaches = checkKickoffCircuitBreakers(plan, {
+    contract: state.contract,
     liquidities: state.liquidities,
     houseId: state.userId,
   })
@@ -908,7 +1020,8 @@ export function buildKickoffWithdrawalResult(args: {
         houseShortfall > ATTENTION_HOUSE_SHORTFALL),
     switchesOff: evaluation.switchesOff,
     request: evaluation.request,
-    ...(late > 0 && isKickoffIncident(args.kickoffTime, args.finishedTime)
+    // Paid after the earliest known start: late, whatever the margin.
+    ...(isKickoffPaymentLate(args.kickoffTime, args.finishedTime)
       ? { incident: true, secondsLate: Math.round(late / 1000) }
       : {}),
   }
@@ -924,6 +1037,28 @@ export function compareKickoffWritten(
   }
 ): string[] {
   const differences: string[] = []
+  // One credit per provider and one write per row, each way, before they
+  // are compared by id.
+  const once = (what: string, ids: string[]) => {
+    if (new Set(ids).size !== ids.length)
+      differences.push(`${what} more than once`)
+  }
+  once(
+    'a provider planned',
+    plan.providers.map((p) => p.userId)
+  )
+  once(
+    'a provider written',
+    written.providers.map((p) => p.userId)
+  )
+  once(
+    'a pending row planned',
+    plan.pendingRows.map((r) => r.id)
+  )
+  once(
+    'a pending row written',
+    written.pendingRows.map((r) => r.id)
+  )
   const planned = new Map(plan.providers.map((p) => [p.userId, p]))
   const wrote = new Map(written.providers.map((p) => [p.userId, p]))
   for (const id of new Set([...planned.keys(), ...wrote.keys()])) {
@@ -1273,6 +1408,13 @@ export type KickoffAdminView = {
   // The liquidity code switches of the API's build (the scheduler's are in
   // its heartbeat line).
   switches: LiquidityWithdrawalSwitches
+  // The scheduler's last heartbeat: its build's switches, and when.
+  heartbeat?: {
+    switches: LiquidityWithdrawalSwitches
+    mode: string
+    line: string
+    time: number
+  }
   next24h: KickoffAdminRow[]
   last48h: KickoffAdminRow[]
   needsAttention: KickoffAdminRow[]

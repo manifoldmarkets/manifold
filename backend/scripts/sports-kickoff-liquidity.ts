@@ -12,8 +12,9 @@
 //   --due [--apply]                         list what is due; --apply runs it
 //   --contract <id> --emergency <reason>    due at once, whatever the market
 //                                           stores as its kickoff
-//   --contract <id> --follow-up             a new withdrawal (next seq),
-//                                           due now; run it with --due --apply
+//   --contract <id> --follow-up --after <seq>   a new withdrawal (next seq)
+//                                           after a finished one, due now;
+//                                           run it with --due --apply
 //
 // Without --apply nothing is written, except by --plan, --emergency and
 // --follow-up, which only write the job's own rows.
@@ -119,8 +120,34 @@ export async function kickoffScript(
   }
 
   if (contractId && argv.includes('--follow-up')) {
-    const key = await addKickoffFollowUp(pg, contractId, ctx.now())
-    console.log(`follow-up withdrawal ${key} is due now`)
+    // The follow-up names the withdrawal it follows, which must have
+    // finished: run again with the same --after, it returns the follow-up
+    // already made rather than making a second.
+    const after = Number(arg(argv, '--after'))
+    if (!Number.isInteger(after) || after < 1) {
+      print(
+        'withdrawals of this market',
+        await pg.manyOrNone(
+          `select seq, state, due_time, finished_time
+           from sports_kickoff_liquidity_actions
+           where contract_id = $1 and action = 'withdraw' order by seq`,
+          [contractId]
+        )
+      )
+      console.log('Add --after <seq of the finished withdrawal to follow>.')
+      return
+    }
+    const { key, created } = await addKickoffFollowUp(
+      pg,
+      contractId,
+      after,
+      ctx.now()
+    )
+    console.log(
+      created
+        ? `follow-up withdrawal ${key} is due now`
+        : `follow-up withdrawal ${key} already exists; nothing added`
+    )
     return
   }
 
@@ -145,7 +172,7 @@ export async function kickoffScript(
   }
 
   console.log(
-    'Usage: --inspect | --reconcile | --plan | --due [--apply] | --contract <id> --emergency <reason> | --contract <id> --follow-up'
+    'Usage: --inspect | --reconcile | --plan | --due [--apply] | --contract <id> --emergency <reason> | --contract <id> --follow-up --after <seq>'
   )
 }
 

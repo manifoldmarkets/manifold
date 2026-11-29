@@ -102,12 +102,21 @@ export const adminSportsKickoffLiquidity: APIHandler<
   const byTarget = new Map(meta.map((m) => [m.target, m]))
   const next = await listKickoffRows(pg, now, now + 24 * HOUR_MS)
   const last = await listKickoffRows(pg, now - 48 * HOUR_MS, now)
+  // Terminal errors, and finished withdrawals flagged for attention, of
+  // the last 30 days, selected in SQL.
+  const since = now - 30 * 24 * HOUR_MS
   const attention = [
-    ...(await getKickoffRows(pg, 'live', {})),
-    ...(await getKickoffRows(pg, 'dry-run', {})),
-  ].filter(
-    (r) =>
-      r.state === 'needs_attention' && r.kickoffTime > now - 30 * 24 * HOUR_MS
+    ...(await getKickoffRows(pg, 'live', { attentionSince: since })),
+    ...(await getKickoffRows(pg, 'dry-run', { attentionSince: since })),
+  ]
+  const beat = await pg.oneOrNone<{
+    line: string
+    switches: { lpUnitsEnabled: boolean; linkedPoolWithdrawalEnabled: boolean }
+    mode: string
+    updated_time: string
+  }>(
+    `select line, switches, mode, updated_time
+     from sports_kickoff_liquidity_heartbeat where id = 'scheduler'`
   )
   const startOfDay = new Date(now).setUTCHours(0, 0, 0, 0)
   const doneToday = (rows: KickoffActionRow[], kind: 'live' | 'dry-run') =>
@@ -138,6 +147,16 @@ export const adminSportsKickoffLiquidity: APIHandler<
     })),
     cap: getKickoffMaxMode(ENV, LOCAL_ONLY),
     switches: getCommittedLiquidityWithdrawalSwitches(),
+    ...(beat
+      ? {
+          heartbeat: {
+            switches: beat.switches,
+            mode: beat.mode,
+            line: beat.line,
+            time: new Date(beat.updated_time).getTime(),
+          },
+        }
+      : {}),
     next24h: next.map((r) => toAdminRow(r, ctx.houseId)),
     last48h: last.map((r) => toAdminRow(r, ctx.houseId)),
     needsAttention: attention.map((r) => toAdminRow(r, ctx.houseId)),
@@ -153,7 +172,7 @@ export const adminSportsSetKickoffLiquidityMode: APIHandler<
   'admin-sports-set-kickoff-liquidity-mode'
 > = async (props, auth) => {
   throwErrorIfNotAdmin(auth.uid)
-  const { target, mode, liveFrom, liveUntil } = props
+  const { target, mode, liveFrom, liveUntil, clearWindow } = props
   if (!isKickoffModeTarget(target))
     throw new APIError(
       400,
@@ -171,7 +190,11 @@ export const adminSportsSetKickoffLiquidityMode: APIHandler<
   )
     throw new APIError(400, 'live_from must be before live_until')
   const pg = createSupabaseDirectClient()
-  await setKickoffMode(pg, { target, mode, liveFrom, liveUntil }, auth.uid)
+  await setKickoffMode(
+    pg,
+    { target, mode, liveFrom, liveUntil, clearWindow },
+    auth.uid
+  )
   log(
     `[sports-kickoff-liquidity] ${auth.uid} set ${target} to ${mode}${
       liveFrom || liveUntil
@@ -179,7 +202,7 @@ export const adminSportsSetKickoffLiquidityMode: APIHandler<
             liveFrom ? new Date(liveFrom).toISOString() : '…'
           }, ${liveUntil ? new Date(liveUntil).toISOString() : '…'})`
         : ''
-    }`
+    }${clearWindow ? ' (window cleared first)' : ''}`
   )
   return { target, mode }
 }

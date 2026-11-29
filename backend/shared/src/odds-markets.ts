@@ -82,7 +82,10 @@ import {
   KICKOFF_BUDGET,
   KickoffMode,
 } from 'common/sports-kickoff-liquidity'
-import { getKickoffCreationMode } from 'shared/sports-kickoff-liquidity'
+import {
+  getKickoffCreationMode,
+  readKickoffCreationModeLocked,
+} from 'shared/sports-kickoff-liquidity'
 
 const ROLLING_WINDOW_DAYS = 14
 /** The most the Odds API will look back for completed games. */
@@ -371,6 +374,7 @@ export async function createOddsMarketsForCompetition(
           sportsAwayTeam: params.sportsAwayTeam,
           sportsMarketType: params.sportsMarketType,
           openingBookCount: params.openingBookCount,
+          sportsCompetitionId: competitionId,
           groupIds,
         },
         {
@@ -378,7 +382,24 @@ export async function createOddsMarketsForCompetition(
           minLeadMs: MIN_CREATE_LEAD_MS,
           ...(anteChoice.fund
             ? {
-                fundedAnte: { amount: KICKOFF_BUDGET, reserve: ANTE_RESERVE },
+                fundedAnte: {
+                  amount: KICKOFF_BUDGET,
+                  reserve: ANTE_RESERVE,
+                  // Asked again under the funding lock: the switch may have
+                  // changed since it was read above.
+                  authorize: async (tx) => {
+                    const again = chooseKickoffAnte({
+                      mode: await readKickoffCreationModeLocked(
+                        tx,
+                        { cap: kickoffCap },
+                        { competitionId, kickoffTime: start }
+                      ),
+                      bookCount: params.openingBookCount,
+                      switches: kickoffSwitches,
+                    })
+                    return { ok: again.fund, reason: again.reason }
+                  },
+                },
               }
             : {}),
         }
