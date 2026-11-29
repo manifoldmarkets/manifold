@@ -34,6 +34,7 @@ jest.mock('shared/supabase/init', () => {
 jest.mock('shared/supabase/users', () => ({ broadcastUserUpdates: jest.fn() }))
 jest.mock('shared/websockets/helpers', () => ({
   broadcastUpdatedUser: jest.fn(),
+  broadcastUpdatedPrivateUser: jest.fn(),
 }))
 // The scheduler asks the API to broadcast; nothing to call here.
 jest.mock('shared/relay-membership-broadcast', () => ({
@@ -42,19 +43,23 @@ jest.mock('shared/relay-membership-broadcast', () => ({
 jest.mock('api/get-user-achievements', () => ({
   loadUserAchievements: jest.fn(),
 }))
-// Starter trophies are off on prod; turn them on from START for this test.
+// Fix both the launch and the request time so this passes on either side of launch.
 jest.mock('common/trophies', () => {
-  const actual = jest.requireActual('common/trophies')
+  const actual =
+    jest.requireActual<typeof import('common/trophies')>('common/trophies')
+  const start = Date.UTC(2026, 11, 1)
   return {
     ...actual,
-    isStarterTrophyAccount: (createdTime: number) =>
-      actual.isStarterTrophyAccount(createdTime, Date.UTC(2026, 11, 1)),
+    STARTER_TROPHIES_START_TIME: start,
+    starterTrophiesLaunched: (at = start) =>
+      actual.starterTrophiesLaunched(at, start),
   }
 })
 
 import { claimTrophy } from 'api/claim-trophy'
 import { loadUserAchievements } from 'api/get-user-achievements'
 import { getUserTrophies } from 'api/get-user-trophies'
+import { setPushToken } from 'api/push-token'
 import { setShowcasePins } from 'api/set-showcase-pins'
 import { unclaimTrophy } from 'api/unclaim-trophy'
 import { APIResponse } from 'common/api/schema'
@@ -65,6 +70,7 @@ import {
   getHeldTrophyTitles,
   getTrophyStatValue,
 } from 'common/trophies'
+import { backfillStarterTrophies } from 'shared/backfill-starter-trophies'
 import * as membershipGrants from 'shared/membership-grants'
 import { relayMembershipBroadcast } from 'shared/relay-membership-broadcast'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
@@ -135,6 +141,7 @@ const MIGRATIONS = [
   '2026112502_trophy_ladders_v2.sql',
   '2026112503_membership_grants.sql',
   '2026112801_trophy_prizes.sql',
+  '2026112901_trophy_starter_backfill.sql',
 ]
 
 beforeAll(async () => {
@@ -416,6 +423,154 @@ const pg = () =>
     typeof membershipGrants.grantMembershipDays
   >[0]
 
+describe('the starter launch backfill', () => {
+  const nothing = { mana: 0, freezes: 0, membership: [] }
+
+  it('records reached steps without paying and never consumes later progress on a retry', async () => {
+    await addUser('old', { createdTime: START - 10 * DAY })
+    for (const day of [-3, -2, -1]) await bet('old', 'm1', 10, day)
+    await rows(`insert into txns (amount, category, from_id, from_type, to_id, to_type, token)
+      values (500, 'MEMBERSHIP_PAYMENT', 'old', 'USER', 'BANK', 'BANK', 'M$')`)
+    const run = (apply: boolean) =>
+      backfillStarterTrophies(pg(), 'old', pg(), apply)
+    const preview = await run(false)
+    expect(preview).toHaveLength(5)
+    expect(await claimRows('old')).toEqual([])
+    expect(await rewardRows('old')).toEqual([])
+    expect((await trophiesOf('old')).starter).toBeNull()
+    expect(new Set(await run(true))).toEqual(new Set(preview))
+    const profile = await trophiesOf('old')
+    expect(profile.claims).toHaveLength(5)
+    expect(profile.rewarded).toHaveLength(5)
+    expect(profile.rewarded).toEqual(expect.arrayContaining(preview!))
+    expect(
+      await rows(`select distinct mana, freezes, membership_tier, membership_days, membership_status, txn_id
+      from user_trophy_rewards where user_id = 'old'`)
+    ).toEqual([
+      {
+        mana: 0,
+        freezes: 0,
+        membership_tier: null,
+        membership_days: null,
+        membership_status: 'none',
+        txn_id: null,
+      },
+    ])
+    expect((await claim('old', 'starter-days', 'three-days')).prize).toEqual(
+      nothing
+    )
+    expect((await claim('old', 'starter-membership', 'member')).prize).toEqual(
+      nothing
+    )
+    expect(await balance('old')).toEqual({ balance: 0, total_deposits: 0 })
+    expect(await freezesOf('old')).toBeNull()
+    expect(await grantRows('old')).toEqual([])
+    expect(await rewardTxns('old')).toEqual([])
+    await bet('old', 'm1', 10, 0)
+    await bet('old', 'm1', 10, 1)
+    expect(await run(true)).toBeNull()
+    expect((await claim('old', 'starter-trades', 'high-five')).prize).toEqual({
+      mana: 50,
+      freezes: 0,
+      membership: [],
+    })
+    expect((await claim('old', 'starter-trades', 'high-five')).prize).toEqual(
+      nothing
+    )
+  })
+
+  it('rolls back claims and leaves the account gated if a receipt cannot be written', async () => {
+    await addUser('old', { createdTime: START - DAY })
+    await bet('old', 'm1', 10, -1)
+    await rows(
+      `alter table user_trophy_rewards add constraint fail_receipt check (user_id <> 'old')`
+    )
+    try {
+      await expect(
+        backfillStarterTrophies(pg(), 'old', pg(), true)
+      ).rejects.toThrow('fail_receipt')
+    } finally {
+      await rows(`alter table user_trophy_rewards drop constraint fail_receipt`)
+    }
+    expect(await claimRows('old')).toEqual([])
+    expect(await rewardRows('old')).toEqual([])
+    expect((await trophiesOf('old')).starter).toBeNull()
+    expect(await backfillStarterTrophies(pg(), 'old', pg(), true)).toHaveLength(
+      1
+    )
+  })
+
+  it('keeps an existing prize and skips accounts created at the launch instant', async () => {
+    await addUser('old', { createdTime: START - DAY })
+    await bet('old', 'm1', 10, -1)
+    await rows(`insert into user_trophy_rewards (user_id, trophy_id, milestone_id, mana, freezes, txn_id)
+      values ('old', 'starter-trades', 'first-trade', 50, 1, 'prior-txn')`)
+    expect(await backfillStarterTrophies(pg(), 'old', pg(), false)).toEqual([])
+    expect(await backfillStarterTrophies(pg(), 'old', pg(), true)).toEqual([])
+    expect(await claimRows('old')).toHaveLength(1)
+    expect(
+      await rows(`select mana, freezes, txn_id from user_trophy_rewards`)
+    ).toEqual([{ mana: 50, freezes: 1, txn_id: 'prior-txn' }])
+    await addUser('new', { createdTime: START })
+    await bet('new', 'm1', 10, 0)
+    expect(await backfillStarterTrophies(pg(), 'new', pg(), true)).toBeNull()
+    expect(await rows(`select user_id from trophy_starter_backfill`)).toEqual([
+      { user_id: 'old' },
+    ])
+    expect(
+      (await claim('new', 'starter-trades', 'first-trade')).rewardAmount
+    ).toBe(50)
+  })
+
+  it('pays for push enabled between launch and processing, and waives an old push bonus', async () => {
+    for (const id of ['old', 'already-paid'])
+      await addUser(id, { createdTime: START - DAY })
+    await rows(`insert into txns (amount, category, from_id, from_type, to_id, to_type, token)
+      values (1000, 'PUSH_NOTIFICATION_BONUS', 'BANK', 'BANK', 'already-paid', 'USER', 'M$')`)
+    const snapshot = await db.clone()
+    const read = async (sql: string, params?: unknown) =>
+      (await snapshot.query(pgp.as.format(sql, params))).rows[0] ?? null
+    const source = { one: read } as Parameters<
+      typeof backfillStarterTrophies
+    >[2]
+    try {
+      await rows(`insert into private_users values ('old', '{}')`)
+      await setPushToken(
+        { pushToken: 'after-launch' },
+        { uid: 'old' } as never,
+        {} as never
+      )
+      expect(
+        await rows(
+          `select 1 from txns where category = 'PUSH_NOTIFICATION_BONUS' and to_id = 'old'`
+        )
+      ).toEqual([])
+      await backfillStarterTrophies(pg(), 'old', source, true)
+      await backfillStarterTrophies(pg(), 'already-paid', source, true)
+      await addUser('finishing-signup', { createdTime: START - 1 })
+      expect(
+        await backfillStarterTrophies(pg(), 'finishing-signup', source, true)
+      ).toEqual([])
+      expect((await trophiesOf('finishing-signup')).starter).toEqual(
+        trophies.EMPTY_STARTER_STATS
+      )
+    } finally {
+      await snapshot.close()
+    }
+    const push = (id: string) => claim(id, 'starter-push', 'stay-in-the-loop')
+    expect((await push('old')).prize).toEqual({
+      mana: 500,
+      freezes: 1,
+      membership: [],
+    })
+    expect((await push('old')).prize).toEqual(nothing)
+    expect((await push('already-paid')).prize).toEqual(nothing)
+    expect(await rewardTxns('old')).toHaveLength(1)
+    expect(await rewardTxns('already-paid')).toEqual([])
+    expect(await freezesOf('already-paid')).toBeNull()
+  })
+})
+
 describe('starter stats', () => {
   it('count market-days whose buys add up to M10 in mana markets', async () => {
     await addUser('u')
@@ -457,10 +612,12 @@ describe('starter stats', () => {
     expect((await trophiesOf('u')).starter?.starterTrades).toBe(1)
   })
 
-  it('are null for accounts created before the start', async () => {
+  it('are hidden for a pre-launch account until its backfill commits', async () => {
     await addUser('old', { createdTime: START - 1 })
     await bet('old', 'm1', 100, 0)
     expect((await trophiesOf('old')).starter).toBeNull()
+    await backfillStarterTrophies(pg(), 'old', pg(), true)
+    expect((await trophiesOf('old')).starter?.starterTrades).toBe(1)
   })
 
   // get-user-trophies is public. Push settings and membership payments are
@@ -589,13 +746,17 @@ describe('claiming a starter milestone', () => {
     expect(await rewardTxns('u')).toHaveLength(0)
   })
 
-  it('refuses starter trophies for accounts created before the start', async () => {
+  it('refuses starter claims while a pre-launch account awaits processing', async () => {
     await addUser('old', { createdTime: START - 1 })
-    await bet('old', 'm1', 10, 0)
+    await bet('old', 'm1', 10, -1)
     await expect(
       claim('old', 'starter-trades', 'first-trade')
-    ).rejects.toMatchObject({ code: 403 })
-    expect(await rewardTxns('old')).toHaveLength(0)
+    ).rejects.toMatchObject({
+      code: 409,
+      message: expect.stringContaining('being set up'),
+    })
+    expect(await claimRows('old')).toEqual([])
+    expect(await rewardRows('old')).toEqual([])
   })
 
   it('leaves a flagged account unpaid, and pays it once unflagged', async () => {

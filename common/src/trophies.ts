@@ -8,9 +8,8 @@
 // the authority on what can be claimed (claim-trophy recomputes the stat); the
 // helpers here are shared so the web shows the same answer.
 //
-// The "Getting started" trophies are for new accounts only (see
-// isStarterTrophyAccount); every other trophy is for everyone. Every milestone
-// pays its prize once, to any account that can earn it (trophy-prizes.ts).
+// At launch, pre-existing accounts receive claims for reached starter milestones
+// with zero prizes. Later milestones pay their usual prizes (trophy-prizes.ts).
 
 import { groupBy, minBy, sortBy, sumBy } from 'lodash'
 import { ENV } from 'common/envs/constants'
@@ -89,7 +88,7 @@ export const CATEGORY_ORDER: TrophyCategory[] = [
 ]
 
 // Stats of the "Getting started" trophies, counted live by get-user-trophies
-// (see getStarterStats in backend/api).
+// (see getStarterStats in backend/shared).
 //
 // From the account's first bets, not via the API and in mana markets.
 // Redemptions are not bets, automatic ones included. The unit is a
@@ -150,8 +149,8 @@ export const PRIVATE_STARTER_STAT_KEYS: readonly StarterStatKey[] = [
 export const STARTER_MIN_TRADE_AMOUNT = 10
 export const STARTER_QUESTION_MIN_TRADERS = 5
 
-// Accounts created at or after this time get the "Getting started" trophies.
-// null switches them off: they are hidden, and claim-trophy refuses them.
+// This launch also switches the automatic push bonus to Stay in the Loop.
+// Keep production off until the rollout has an agreed timestamp.
 const STARTER_TROPHIES_START_TIMES: Record<typeof ENV, number | null> = {
   PROD: null,
   DEV: Date.UTC(2026, 10, 1),
@@ -159,15 +158,11 @@ const STARTER_TROPHIES_START_TIMES: Record<typeof ENV, number | null> = {
 export const STARTER_TROPHIES_START_TIME: number | null =
   STARTER_TROPHIES_START_TIMES[ENV] ?? null
 
-export function isStarterTrophyAccount(
-  accountCreatedTime: number,
+export function starterTrophiesLaunched(
+  at: number = Date.now(),
   startTime: number | null = STARTER_TROPHIES_START_TIME
 ): boolean {
-  return (
-    startTime !== null &&
-    Number.isFinite(accountCreatedTime) &&
-    accountCreatedTime >= startTime
-  )
+  return startTime !== null && Number.isFinite(at) && at >= startTime
 }
 
 export const MARKET_CREATED_MIN_TRADERS = 10
@@ -220,7 +215,7 @@ const m = (
 ): TrophyMilestone => ({ id, name, emoji, threshold, tier })
 
 export const TROPHY_DEFINITIONS: TrophyDefinition[] = [
-  // --- Getting started (new accounts only; each milestone pays once) ---
+  // --- Getting started ---
   {
     id: 'starter-trades',
     label: 'First Trades',
@@ -772,11 +767,11 @@ export function formatLeagueRemaining(current: number, target: number) {
 export const isStarterTrophy = (def: TrophyDefinition) =>
   def.category === 'starter'
 
-/** The trophies an account can earn: starter ones only for new accounts. */
+/** Starter progress is available once the launch backfill has cleared the account. */
 export function getTrophyDefinitionsFor(
-  isStarterAccount: boolean
+  starterReady: boolean
 ): TrophyDefinition[] {
-  return isStarterAccount
+  return starterReady
     ? TROPHY_DEFINITIONS
     : TROPHY_DEFINITIONS.filter((d) => !isStarterTrophy(d))
 }
@@ -863,6 +858,7 @@ export const getPaidEntitlements = (
 // Who is collecting. Newcomer pays new accounts differently, and standing
 // reduces what flagged and bonus-blocked accounts get.
 export type TrophyPrizeAccount = {
+  // Only Newcomer uses the signup date to decide the prize.
   isStarterAccount: boolean
   standing: PrizeStanding
   // Freezes the account can still take before TROPHY_FREEZE_LIMIT. Left

@@ -1,7 +1,3 @@
-// The push notification bonus: accounts with the "Getting started" trophies
-// earn Stay in the Loop for turning push on, so set-push-token pays the old
-// bonus only to accounts from before them.
-//
 // Runs the real handler SQL against in-memory PostgreSQL.
 import { PGlite } from '@electric-sql/pglite'
 import * as pgPromise from 'pg-promise'
@@ -27,19 +23,23 @@ jest.mock('shared/websockets/helpers', () => ({
   broadcastUpdatedPrivateUser: jest.fn(),
 }))
 jest.mock('shared/txn/run-txn', () => ({ runTxnFromBank: jest.fn() }))
-// Starter trophies are off on prod; turn them on from START for this test.
+// Fix both the launch and the request time so this passes on either side of launch.
 jest.mock('common/trophies', () => {
-  const actual = jest.requireActual('common/trophies')
+  const actual =
+    jest.requireActual<typeof import('common/trophies')>('common/trophies')
+  const start = Date.UTC(2026, 11, 1)
   return {
     ...actual,
-    isStarterTrophyAccount: (createdTime: number) =>
-      actual.isStarterTrophyAccount(createdTime, Date.UTC(2026, 11, 1)),
+    STARTER_TROPHIES_START_TIME: start,
+    starterTrophiesLaunched: (at = start) =>
+      actual.starterTrophiesLaunched(at, start),
   }
 })
 
-import { getStarterStats } from 'api/helpers/trophies'
+import { getStarterStats } from 'shared/starter-trophy-stats'
 import { setPushToken } from 'api/push-token'
 import { PUSH_NOTIFICATION_BONUS } from 'common/economy'
+import * as trophies from 'common/trophies'
 import { PrivateUser, User } from 'common/user'
 import { createPushNotificationBonusNotification } from 'shared/create-notification'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
@@ -161,6 +161,8 @@ afterAll(async () => {
   await db.close()
 })
 
+afterEach(() => jest.restoreAllMocks())
+
 beforeEach(async () => {
   await db.exec(
     `delete from txns; delete from private_users; delete from users;`
@@ -191,17 +193,21 @@ const pushEnabled = async (uid: string) =>
   (await getStarterStats(client as never, uid)).pushEnabled
 
 describe('the push notification bonus', () => {
-  it('is not paid to a starter account, which gets Stay in the Loop instead', async () => {
-    await addAccount('new', START)
-    expect(await pushEnabled('new')).toBe(0)
-    await setToken('new', 'token-new')
-    expect(await bonusTxns('new')).toEqual([])
-    expect(createPushNotificationBonusNotification).not.toHaveBeenCalled()
-    // The token is saved, and the trophy's stat sees it.
-    expect(await pushEnabled('new')).toBe(1)
-  })
+  it.each([START - 1, START])(
+    'stops at launch for an account created at %s',
+    async (createdTime) => {
+      await addAccount('new', createdTime)
+      expect(await pushEnabled('new')).toBe(0)
+      await setToken('new', 'token-new')
+      expect(await bonusTxns('new')).toEqual([])
+      expect(createPushNotificationBonusNotification).not.toHaveBeenCalled()
+      // The token is saved, and the trophy's stat sees it.
+      expect(await pushEnabled('new')).toBe(1)
+    }
+  )
 
-  it('is still paid once to an account from before the starter trophies', async () => {
+  it('is still paid once before launch', async () => {
+    jest.spyOn(trophies, 'starterTrophiesLaunched').mockReturnValue(false)
     await addAccount('old', START - 1)
     await setToken('old', 'token-old')
     expect(await bonusTxns('old')).toEqual([

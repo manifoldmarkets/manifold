@@ -50,7 +50,7 @@ import {
   getTrophyDefinitionsFor,
   getTrophyDisplayStats,
   isStarterTrophy,
-  isStarterTrophyAccount,
+  starterTrophiesLaunched,
   countEarnedMilestones,
   countReachedMilestones,
   getAccountAnniversaryTime,
@@ -858,16 +858,16 @@ describe('getting started trophies', () => {
     })
   })
 
-  it('are only for accounts created at or after the start time', () => {
+  it('launch at the configured time and stay off with no start time', () => {
     const start = Date.UTC(2026, 11, 1)
-    expect(isStarterTrophyAccount(start - 1, start)).toBe(false)
-    expect(isStarterTrophyAccount(start, start)).toBe(true)
-    expect(isStarterTrophyAccount(start + 1, start)).toBe(true)
-    expect(isStarterTrophyAccount(start, null)).toBe(false)
-    expect(isStarterTrophyAccount(NaN, start)).toBe(false)
+    expect(starterTrophiesLaunched(start - 1, start)).toBe(false)
+    expect(starterTrophiesLaunched(start, start)).toBe(true)
+    expect(starterTrophiesLaunched(start + 1, start)).toBe(true)
+    expect(starterTrophiesLaunched(start, null)).toBe(false)
+    expect(starterTrophiesLaunched(NaN, start)).toBe(false)
   })
 
-  it('are left out for other accounts', () => {
+  it('are hidden while starter stats are unavailable', () => {
     expect(getTrophyDefinitionsFor(false).some(isStarterTrophy)).toBe(false)
     expect(getTrophyDefinitionsFor(true)).toEqual(TROPHY_DEFINITIONS)
   })
