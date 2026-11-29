@@ -7,12 +7,12 @@ import type { SupabaseDirectClient } from '../supabase/init'
 export const NBA_CORRECTION_WINDOW_MS = 3 * DAY_MS
 // Use with contracts aliased as c. A later native unresolve keeps the first
 // immutable resolution edit under an undone key, even before the first poll.
-export const nbaFirstResolution = `coalesce(c.data->'sportsFirstResolutionTime', (
+export const nbaFirstResolution = `(
            select to_jsonb((regexp_match(e.idempotency_key,
              '^(?:undone:[0-9]+:)?resolution:market:([1-9][0-9]{0,12})$'))[1]::bigint)
            from contract_edits e where e.contract_id=c.id and
              e.idempotency_key ~ '^(?:undone:[0-9]+:)?resolution:market:[1-9][0-9]{0,12}$'
-           order by e.id limit 1))`
+           order by e.id limit 1)`
 
 const officialMarket = `creator_id = any($5) and data @> $4::jsonb
   and token = 'MANA' and visibility = 'public' and deleted is not true
@@ -40,7 +40,6 @@ export async function recordNbaResultCheck(
         and data->'sportsFinalObservation' @> $4::jsonb and data @> $8::jsonb
         and data->'sportsFundedAnswerIds' = $8::jsonb->'sportsFundedAnswerIds'
         and data->'sportsEntrantIds' = $8::jsonb->'sportsEntrantIds'
-        and coalesce(data->'sportsFirstResolutionTime',to_jsonb($9::bigint))=to_jsonb($9::bigint)
         and $9::bigint between $3::bigint - $7::bigint and $3::bigint
         and coalesce((data->>'sportsResultCheckedTime')::numeric,(data->>'sportsLiveUpdatedTime')::numeric,0)
             <= $6::bigint

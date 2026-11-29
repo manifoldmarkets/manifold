@@ -44,8 +44,6 @@ type Market = {
   closeMs: number
   home: string
   away: string
-  homeName: string
-  awayName: string
 }
 
 async function nbaPolling(pg: SupabaseDirectClient, markets: Market[]) {
@@ -86,15 +84,10 @@ async function nbaPolling(pg: SupabaseDirectClient, markets: Market[]) {
 export function nbaScorePatch(
   market: Pick<Market, 'home' | 'away'>,
   game: MajorGame | undefined,
-  receivedAt: number,
-  previouslyResolved = false
+  receivedAt: number
 ) {
   if (!game?.eligible) return null
-  const withdrawn =
-    previouslyResolved &&
-    ['scheduled', 'postponed', 'in_progress', 'suspended'].includes(game.status)
-  const cancelled =
-    withdrawn || game.status === 'canceled' || game.status === 'abandoned'
+  const cancelled = game.status === 'canceled' || game.status === 'abandoned'
   if (
     !cancelled &&
     (!game.startTime ||
@@ -144,7 +137,6 @@ export async function pollNbaScores(
             (first_paid.value #>> '{}')::double precision as "firstPaidAt",
             data->'sportsFundedAnswerIds' as "fundedAnswers", data->'sportsEntrantIds' as entrants,
             data->>'sportsCompetitionId' as competition, data->>'sportsStartTimestamp' as start,
-            data->>'sportsHomeTeam' as "homeName", data->>'sportsAwayTeam' as "awayName",
             data->>'sportsHomeTeamId' as home, data->>'sportsAwayTeamId' as away,
             (extract(epoch from close_time)*1000)::double precision as "closeMs"
        from contracts c
@@ -300,16 +292,8 @@ export async function pollNbaScores(
       if (!game?.eligible) continue
       const same = market.home === String(game.home.id)
       const teams = {
-        sportsHomeTeam: market.paid
-          ? market.homeName
-          : same
-          ? game.home.name
-          : game.away.name,
-        sportsAwayTeam: market.paid
-          ? market.awayName
-          : same
-          ? game.away.name
-          : game.home.name,
+        sportsHomeTeam: same ? game.home.name : game.away.name,
+        sportsAwayTeam: same ? game.away.name : game.home.name,
       }
       const identity = {
         ...nbaMoneyline,
@@ -350,7 +334,7 @@ export async function pollNbaScores(
           }
           continue
         }
-        const patch = nbaScorePatch(market, game, receivedAt, market.paid)
+        const patch = nbaScorePatch(market, game, receivedAt)
         if (!patch) continue
         const final = patch.sportsLiveStatus !== 'IN_PLAY'
         if (!final && !market.liveDue) continue
@@ -371,10 +355,17 @@ export async function pollNbaScores(
           continue
         }
         // A historical FINISHED badge alone is insufficient evidence for payout.
+        const observedStart = game.startTime ?? market.start
         const stored = final
           ? {
               ...patch,
-              sportsFinalObservation: { ...identity, ...teams, ...patch },
+              sportsStartTimestamp: observedStart,
+              sportsFinalObservation: {
+                ...identity,
+                sportsStartTimestamp: observedStart,
+                ...teams,
+                ...patch,
+              },
             }
           : patch
         const written = await updateSportsScore(pg, market.id, stored, {
