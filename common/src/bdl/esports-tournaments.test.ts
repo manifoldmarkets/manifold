@@ -43,6 +43,7 @@ it.each<[EsportsGame, string, string | null, string?]>([
   ['cs', 'PGL Fall 2026', 's', 'Open Qualifier'],
   ['dota', 'DreamLeague Season 28', null],
   ['dota', 'DreamLeague Season 28', 'a'],
+  ['lol', 'LCS 2027 Promotion Tournament', 's'],
   ['lol', 'LCK CL 2026 Season', null],
   ['lol', '2026 LCK AS Academy League Split 2', null],
   ['lol', 'LCK 2026 Road to MSI', null],

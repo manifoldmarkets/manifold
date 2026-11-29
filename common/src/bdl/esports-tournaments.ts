@@ -58,7 +58,7 @@ export function admitsEsportsTournament(
     [tournament.name, stage?.name, round].filter(Boolean).join(' ')
   )
   if (
-    /\b(?:qualifiers?|qualifying|qualification|relegation|showmatch|academy)\b/.test(
+    /\b(?:qualifiers?|qualifying|qualification|relegation|promotion|showmatch|academy)\b/.test(
       context
     )
   )
