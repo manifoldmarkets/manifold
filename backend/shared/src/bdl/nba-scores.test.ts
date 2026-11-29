@@ -809,6 +809,35 @@ it('resolves N/A a day after the scheduled start when no usable final arrives, a
   expect((await stored(moved)).sportsLiveStatus).not.toBe('CANCELLED')
 })
 
+it('waits for a rescheduled date without a time, and resolves a game stuck in progress after three days', async () => {
+  await db.exec('update sports_score_polling set interval_seconds=0')
+  const start = Date.parse(kickoff)
+  const stuck = await market({ sportsEventId: 'bdl:nba:114' })
+  const undated = await market({ sportsEventId: 'bdl:nba:113' })
+  const day = 86_400_000
+  const laterDay = new Date(start + 10 * day).toISOString().slice(0, 10)
+  wire = [{ ...final, id: 114, status: '3rd Qtr', status_state: 'in_progress' }]
+  // The new date is published before the new time.
+  detail = {
+    ...final,
+    id: 113,
+    status: 'Postponed',
+    status_state: 'postponed',
+    date: laterDay,
+    datetime: null,
+    home_team_score: null,
+    visitor_team_score: null,
+  }
+  now = start + day
+  await nbaScores.pollNbaScores(pg, new Map())
+  for (const id of [stuck, undated])
+    expect((await stored(id)).sportsLiveStatus).not.toBe('CANCELLED')
+  now = start + 3 * day
+  await nbaScores.pollNbaScores(pg, new Map())
+  expect((await stored(stuck)).sportsLiveStatus).toBe('CANCELLED')
+  expect((await stored(undated)).sportsLiveStatus).not.toBe('CANCELLED')
+})
+
 async function settledMarket() {
   const id = await market({ sportsFundedAnswerIds: ['visitors', 'hosts'] })
   wire = [final]

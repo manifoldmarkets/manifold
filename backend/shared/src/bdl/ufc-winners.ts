@@ -148,14 +148,17 @@ const cancelled = (s: unknown) =>
   s === 'abandoned'
 async function readCards<T>(
   ids: Iterable<number>,
-  read: (cardId: number) => Promise<T[]>
+  read: (cardId: number) => Promise<T[]>,
+  // Results must not look like a missing bout when a card couldn't be read.
+  failOnError = false
 ): Promise<T[]> {
   const rows: T[] = []
   for (const cardId of ids) {
     try {
       rows.push(...(await read(cardId)))
-    } catch {
+    } catch (error) {
       log.error('[sports-bdl] UFC card unavailable', { cardId })
+      if (failOnError) throw error
     }
   }
   return rows
@@ -322,10 +325,19 @@ export function ufcObservation(
       ? { kind: 'cancel' }
       : undefined
   const state = b.status_state
-  // The provider also sends a draw inside a decision, e.g. "Decision - Split (Draw)".
-  const neutral = [b.result_method, b.result_method_detail].some((s) =>
-    /\bdraw\b|\bno[ -]?contest\b|^nc$/i.test(s?.trim() ?? '')
+  const methods = [b.result_method, b.result_method_detail].map(
+    (s) => s?.trim() ?? ''
   )
+  // An exact draw or no-contest method overrides a stale winner. A draw named
+  // inside a decision ("Decision - Split (Draw)") counts only without a winner.
+  const neutral =
+    methods.some((s) =>
+      /^(?:(?:majority|split|unanimous|technical) )?draw$|^no[ -]contest$|^nc$/i.test(
+        s
+      )
+    ) ||
+    (!b.winner?.id &&
+      methods.some((s) => /\bdraw\b|\bno[ -]?contest\b/i.test(s)))
   const outcome = headToHeadFinal(funded, [b.fighter1?.id, b.fighter2?.id], {
     cancelled: cancelled(state) || cancelled(b.status),
     final: state === 'final',
@@ -350,7 +362,8 @@ export async function readUfcResults(client: Client, funded: FundedEntrants[]) {
           const result = ufcObservation(m, card, bouts)
           return result ? [[m.eventId, result] as const] : []
         })
-    }
+    },
+    true
   )
   return new Map(values)
 }

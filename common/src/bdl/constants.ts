@@ -37,6 +37,9 @@ export const BDL_UNDATED_POSTPONEMENT_REVIEW_MS = 7 * DAY_MS
 // A funded game with no final this long after its scheduled start resolves N/A.
 // A provider that later posts the final inside the correction window re-resolves it.
 export const BDL_NO_RESULT_NA_MS = DAY_MS
+// While the provider still reports the event in progress (a suspended match, a
+// weather-delayed golf finish), wait this long before the same N/A.
+export const BDL_LIVE_NO_RESULT_NA_MS = 3 * DAY_MS
 export const BDL_CORRECTION_WATCH_MS = 14 * DAY_MS
 
 // Monitoring and event matching defaults.

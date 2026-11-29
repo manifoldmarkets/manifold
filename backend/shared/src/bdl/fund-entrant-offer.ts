@@ -28,7 +28,7 @@ import { readLeagueAutomation } from './league-automation'
 import { existingMajorGroups, getMajorSettings } from './major-settings'
 
 const RULES =
-  'This market resolves from the official final result. A cancellation resolves N/A. If the official result changes within 72 hours of resolution, this market will be re-resolved and @ManifoldSports will post a correction.'
+  'This market resolves from the official final result. A cancellation, or no result 24 hours after the scheduled finish, resolves N/A. If the official result changes within 72 hours of resolution, this market will be re-resolved and @ManifoldSports will post a correction.'
 const pairRule = ' A change to either named opponent resolves N/A.'
 const hold = (reason: string) => ({ status: 'skipped', reason } as const)
 class FundingHold extends Error {}

@@ -3,7 +3,10 @@ import {
   isMajorLeague,
   type MoneylineLeague,
 } from 'common/bdl/major-leagues'
-import { BDL_NO_RESULT_NA_MS } from 'common/bdl/constants'
+import {
+  BDL_LIVE_NO_RESULT_NA_MS,
+  BDL_NO_RESULT_NA_MS,
+} from 'common/bdl/constants'
 import { BDL_LEAGUES } from 'common/bdl/leagues'
 import { fetchFundedTeamGame } from './funded-team-game'
 import { SPORTS_CALENDAR } from 'common/sports-calendar'
@@ -157,9 +160,18 @@ export function unplayedGamePatch(
   receivedAt: number
 ) {
   if (!game.eligible) return null
-  const start = parseSportsKickoffMs(game.startTime ?? market.start)
-  if (!Number.isFinite(start) || receivedAt - start < BDL_NO_RESULT_NA_MS)
-    return null
+  let start = parseSportsKickoffMs(game.startTime ?? market.start)
+  // A reschedule can publish the new date before its time. Wait from the end
+  // of that day (generous for any US time zone) rather than the old start.
+  if (!game.startTime && game.slateDate) {
+    const dayEnd = Date.parse(game.slateDate + 'T00:00:00Z') + 32 * 3600_000
+    if (Number.isFinite(dayEnd)) start = Math.max(start, dayEnd)
+  }
+  const wait =
+    game.status === 'in_progress'
+      ? BDL_LIVE_NO_RESULT_NA_MS
+      : BDL_NO_RESULT_NA_MS
+  if (!Number.isFinite(start) || receivedAt - start < wait) return null
   const ids = [String(game.home.id), String(game.away.id)]
   if (!ids.includes(market.home) || !ids.includes(market.away)) return null
   if (market.home === market.away) return null
@@ -438,9 +450,12 @@ export async function pollMajorScores(
           }
           continue
         }
+        const scored = majorScorePatch(market, game, receivedAt)
+        // An unpaid game with no final, or one stuck in progress, past its wait.
         const patch =
-          majorScorePatch(market, game, receivedAt) ??
-          (market.paid ? null : unplayedGamePatch(market, game, receivedAt))
+          !market.paid && (!scored || scored.sportsLiveStatus === 'IN_PLAY')
+            ? unplayedGamePatch(market, game, receivedAt) ?? scored
+            : scored
         if (!patch) continue
         const final = patch.sportsLiveStatus !== 'IN_PLAY'
         if (!final && !market.liveDue) continue

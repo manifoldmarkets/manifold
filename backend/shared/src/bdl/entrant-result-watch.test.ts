@@ -208,12 +208,26 @@ it('resolves N/A a day after close without a usable result, but never after a pa
   const closed = {
     firstPaid: null,
     close: 1_000_000_000_000,
+    scheduledClose: null,
     entrantIds: [3, 5],
   }
   const at = closed.close + day
   expect(unresolvedTooLong('atp', closed, undefined, at - 1)).toBe(false)
   expect(unresolvedTooLong('atp', closed, undefined, at)).toBe(true)
-  expect(unresolvedTooLong('atp', closed, { kind: 'live' }, at)).toBe(true)
+  // Still in progress (a suspended match, a delayed golf finish): three days.
+  expect(unresolvedTooLong('atp', closed, { kind: 'live' }, at)).toBe(false)
+  expect(
+    unresolvedTooLong('atp', closed, { kind: 'live' }, closed.close + 3 * day)
+  ).toBe(true)
+  // A reschedule after trading closed is remembered in the scheduled close.
+  expect(
+    unresolvedTooLong(
+      'atp',
+      { ...closed, scheduledClose: closed.close + day },
+      undefined,
+      at
+    )
+  ).toBe(false)
   expect(unresolvedTooLong('atp', closed, { kind: 'winner', id: 9 }, at)).toBe(
     true
   )

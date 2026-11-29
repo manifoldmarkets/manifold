@@ -1,4 +1,7 @@
-import { BDL_NO_RESULT_NA_MS } from 'common/bdl/constants'
+import {
+  BDL_LIVE_NO_RESULT_NA_MS,
+  BDL_NO_RESULT_NA_MS,
+} from 'common/bdl/constants'
 import { isSportsBdlEnabled } from 'common/bdl/rollout'
 import { MULTI_CPMM_MECHANISMS_SQL } from 'common/contract'
 import { MANIFOLD_SPORTS_USER_IDS } from 'common/sports'
@@ -35,11 +38,15 @@ type WatchedEntrants = FundedEntrants & {
  * from the feed, never marked final, a final without a winner, or a winner who
  * isn't one of the answers. It resolves N/A instead of waiting on a person. A
  * dated reschedule moves the close first. A real result inside the 72-hour
- * correction window re-resolves it. A failed read never gets here.
+ * correction window re-resolves it. A failed read throws before this, so a
+ * provider outage never resolves anything.
  */
 export function unresolvedTooLong(
   league: EntrantLeague,
-  m: Pick<WatchedEntrants, 'firstPaid' | 'close' | 'entrantIds'>,
+  m: Pick<
+    WatchedEntrants,
+    'firstPaid' | 'close' | 'scheduledClose' | 'entrantIds'
+  >,
   read: EntrantObservation | undefined,
   now: number
 ) {
@@ -50,11 +57,15 @@ export function unresolvedTooLong(
     entrantWinnerIndex(league, m.entrantIds, read.id) >= 0
   )
     return false
-  const close =
-    read?.kind === 'scheduled' && Number.isSafeInteger(read.close)
-      ? Math.max(m.close, read.close)
-      : m.close
-  return Number.isSafeInteger(close) && now - close >= BDL_NO_RESULT_NA_MS
+  // A reschedule after trading closed only updates the scheduled close.
+  const closes = [m.close, m.scheduledClose]
+  if (read?.kind === 'scheduled') closes.push(read.close)
+  const close = Math.max(
+    ...closes.filter((c): c is number => Number.isSafeInteger(c))
+  )
+  const wait =
+    read?.kind === 'live' ? BDL_LIVE_NO_RESULT_NA_MS : BDL_NO_RESULT_NA_MS
+  return Number.isSafeInteger(close) && now - close >= wait
 }
 
 export async function pollFundedEntrants(

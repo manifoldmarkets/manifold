@@ -183,7 +183,7 @@ it('prioritizes the funded bout, including a single known replacement or an offi
     ).has(eventId)
   ).toBe(false)
 })
-it('admits the active bout when a removed preliminary slot is unnumbered and reads it despite a different unavailable card', async () => {
+it('admits the active bout when a removed preliminary slot is unnumbered, reads each card on its own, and fails an unavailable card instead of reporting its bouts missing', async () => {
   const inactive = {
     ...bout,
     id: 777,
@@ -206,12 +206,15 @@ it('admits the active bout when a removed preliminary slot is unnumbered and rea
         ? { status: 404, body: {} }
         : { status: 200, body: { data: card } },
   } as unknown as typeof client
-  expect(
-    (
-      await readUfcResults(partial, [
-        { ...funded, eventId: 'bdl:mma:88:1-2', parentId: 77 },
-        funded,
-      ])
-    ).get(eventId)
-  ).toEqual({ kind: 'winner', id: fight.winner.id })
+  // The watcher reads one card per call. A card that can't be read must fail,
+  // so its funded bouts are never mistaken for bouts dropped from the card.
+  expect((await readUfcResults(partial, [funded])).get(eventId)).toEqual({
+    kind: 'winner',
+    id: fight.winner.id,
+  })
+  await expect(
+    readUfcResults(partial, [
+      { ...funded, eventId: 'bdl:mma:88:1-2', parentId: 77 },
+    ])
+  ).rejects.toThrow()
 })
