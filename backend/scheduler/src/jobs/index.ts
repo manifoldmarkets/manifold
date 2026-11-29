@@ -77,6 +77,7 @@ import { updateFearGreed } from './update-fear-greed'
 import { resolveSportsMarkets } from './sports-resolve'
 import { createUpcomingSportsMarkets } from './sports-create-markets'
 import { pollSportsLiveScores } from './sports-live'
+import { createEsportsMarkets } from 'shared/bdl/create-esports-markets'
 import { createMajorSportsMarkets } from './sports-bdl-create'
 import { createOddsSportsMarkets } from './sports-odds-create'
 import { resolveOddsSportsMarkets } from './sports-odds-resolve'
@@ -506,6 +507,12 @@ export function createJobs(jobSet: SchedulerJobSet) {
       '0 0 7 * * *', // daily at 7:00 AM LA
       createUpcomingSportsMarkets
     ),
+    isSportsBdlEnabled() &&
+      createJob(
+        'sports-bdl-esports-create',
+        '0 15 * * * *',
+        createEsportsMarkets
+      ),
     isSportsBdlEnabled() &&
       createJob('sports-bdl-create', '0 11 * * * *', createMajorSportsMarkets),
     // The Odds API sports (NFL, college football, MLB, NBA, WNBA, EPL, MLS):
