@@ -58,7 +58,6 @@ const at = (prob: number): DrizzlePriceCheck => ({
   timeWeightedProb: prob,
   unbroken: true,
   referenceProbs: [prob],
-  seenProbs: [prob],
 })
 const snapshot = (
   over: Partial<DrizzlePriceSnapshot>
@@ -224,33 +223,17 @@ describe("the drizzle of a market's pending liquidity", () => {
     expect(log.error).not.toHaveBeenCalled()
   })
 
-  it('checks the pool its transaction reads, not the one the check read', async () => {
-    // The check found 40% all through; a bet has since taken the pool to
-    // 60%.
-    markets.b = binary('b', 0.6, 100)
+  it('waits when the pool its transaction reads is not at the price the check read', async () => {
+    // The check found 40%; the transaction reads 41%.
+    markets.b = binary('b', 0.41, 100)
     snapshots.b = snapshot({ market: at(0.4) })
     await drizzleLiquidity()
     expect(updateContract).not.toHaveBeenCalled()
-    expect(logged('have not settled')).toBe(true)
-
-    // A bet that moved it a little doesn't hold it up.
-    markets.b = binary('b', 0.41, 100)
-    await drizzleLiquidity()
-    expect(contractWrites().map((w) => w.id)).toEqual(['b'])
-
-    // Unless the window saw prices far from it: the check's average knows
-    // nothing of the bet, so every price the window saw counts.
-    jest.clearAllMocks()
-    snapshots.b = snapshot({ market: { ...at(0.4), seenProbs: [0.2, 0.8] } })
-    await drizzleLiquidity()
-    expect(updateContract).not.toHaveBeenCalled()
-    // With the pool where the check found it, the average decides.
-    markets.b = binary('b', 0.4, 100)
-    await drizzleLiquidity()
-    expect(contractWrites().map((w) => w.id)).toEqual(['b'])
+    expect(logged('changed while it was being checked')).toBe(true)
+    expect(log.error).not.toHaveBeenCalled()
   })
 
-  it('reads the prices again, before the market, each time its transaction is run', async () => {
+  it("locks the market's row, then reads the prices, then the market, each time its transaction is run", async () => {
     markets.b = binary('b', 0.4, 100)
     snapshots.b = snapshot({ market: at(0.4) })
     runTwice(() => undefined)
@@ -258,14 +241,23 @@ describe("the drizzle of a market's pending liquidity", () => {
 
     expect(getDrizzlePriceSnapshot).toHaveBeenCalledTimes(2)
     expect(getContract).toHaveBeenCalledTimes(2)
-    // On the scheduler's own connection, not the transaction's.
+    // The prices on the scheduler's own connection, not the transaction's.
     for (const [client] of mocked(getDrizzlePriceSnapshot).mock.calls)
       expect(client).toBe(pg)
+    const lockCalls = tx.oneOrNone.mock.calls
+      .map((call, i) => ({
+        sql: call[0],
+        order: tx.oneOrNone.mock.invocationCallOrder[i],
+      }))
+      .filter(({ sql }) => /from contracts where id = \$1 for update/.test(sql))
+    expect(lockCalls).toHaveLength(2)
     const checks = callOrder(getDrizzlePriceSnapshot)
     const reads = callOrder(getContract)
-    expect(checks[0]).toBeLessThan(reads[0])
-    expect(reads[0]).toBeLessThan(checks[1])
-    expect(checks[1]).toBeLessThan(reads[1])
+    for (const attempt of [0, 1]) {
+      expect(lockCalls[attempt].order).toBeLessThan(checks[attempt])
+      expect(checks[attempt]).toBeLessThan(reads[attempt])
+    }
+    expect(reads[0]).toBeLessThan(lockCalls[1].order)
   })
 
   it('decides again each time its transaction is run again', async () => {
@@ -359,6 +351,24 @@ describe("the drizzle of a market's pending liquidity", () => {
       expect(u.poolYes).toBeGreaterThan(before?.poolYes ?? NaN)
     }
     expect(contractWrites()[0].update.subsidyPool).toBeCloseTo(85, 9)
+  })
+
+  it('is not held up by an answer that takes none of the liquidity', async () => {
+    // An answer whose pool has run out of YES shares keeps its share pending.
+    const empty = {
+      ...answer('a2', 'm', 0.5),
+      poolYes: 0,
+      poolNo: 100,
+      prob: 1,
+    } as Answer
+    const answers = [answer('a1', 'm', 0.5), empty]
+    markets.m = multi('m', false, answers, 100)
+    snapshots.m = snapshot({ answers: { a1: at(0.5), a2: at(1) } })
+    await drizzleLiquidity()
+    expect(updateAnswers).toHaveBeenCalledTimes(1)
+    const updates = mocked(updateAnswers).mock.calls[0][2]
+    expect(updates.find((u) => u.id === 'a1')?.poolYes).toBeCloseTo(507.5, 9)
+    expect(log.error).not.toHaveBeenCalled()
   })
 
   it('measures against the part that goes into pools, where an answer keeps its share pending', async () => {
@@ -456,10 +466,18 @@ describe("the drizzle of an answer's own pending liquidity", () => {
     snapshots.m = snapshot({ answers: { a1: at(0.3), a2: at(0.6) } })
     await drizzleLiquidity()
 
-    // A check for each answer, on its transaction.
+    // A check for each answer, of that answer alone, on its transaction.
     expect(getDrizzlePriceSnapshot).toHaveBeenCalledTimes(2)
     for (const [client] of mocked(getDrizzlePriceSnapshot).mock.calls)
       expect(client).toBe(tx)
+    expect(
+      mocked(getDrizzlePriceSnapshot)
+        .mock.calls.map(([, contractId, answerId]) => [contractId, answerId])
+        .sort()
+    ).toEqual([
+      ['m', 'a1'],
+      ['m', 'a2'],
+    ])
     const locks = callOrder(getAnswerForUpdate)
     const checks = callOrder(getDrizzlePriceSnapshot)
     const writes = callOrder(updateAnswer)
@@ -469,6 +487,16 @@ describe("the drizzle of an answer's own pending liquidity", () => {
     expect(Math.min(...checks)).toBeLessThan(Math.min(...writes))
     expect(Math.max(...locks)).toBeLessThan(Math.max(...checks))
     expect(Math.max(...checks)).toBeLessThan(Math.max(...writes))
+  })
+
+  it('reads no prices for an answer that cannot take its liquidity anyway', async () => {
+    // A cpmm-multi-2 answer at 99.5%, outside the band bets are held to.
+    pendingAnswers = [answer('a1', 'm', 0.995, 40)]
+    markets.m = multi('m', false, pendingAnswers, 0)
+    snapshots.m = snapshot({ answers: { a1: at(0.995) } })
+    await drizzleLiquidity()
+    expect(updateAnswer).not.toHaveBeenCalled()
+    expect(getDrizzlePriceSnapshot).not.toHaveBeenCalled()
   })
 
   it('checks an answer of the first multiple choice kind the same way', async () => {

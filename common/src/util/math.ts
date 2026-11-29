@@ -9,6 +9,11 @@ export const logInterpolation = (min: number, max: number, value: number) => {
 
 export const logit = (x: number) => Math.log(x / (1 - x))
 
+// log(1 / (1 + e^-x)): the log of the probability whose log-odds are x,
+// without rounding the probability to 0 or 1 on the way.
+export const logSigmoid = (x: number) =>
+  x >= 0 ? -Math.log1p(Math.exp(-x)) : x - Math.log1p(Math.exp(x))
+
 export function median(xs: number[]) {
   if (xs.length === 0) return NaN
 

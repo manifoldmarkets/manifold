@@ -116,12 +116,18 @@ const drizzleMarket = async (pg: SupabaseDirectClient, contractId: string) => {
   let waitingSlug: string | undefined
   await runTransactionWithRetries(async (pgTrans) => {
     waitReason = undefined
+    // The market's row first, as a bet and a new answer take it: from here
+    // until this commits, nothing can change the market's prices.
+    await pgTrans.oneOrNone(
+      `select 1 from contracts where id = $1 for update`,
+      [contractId]
+    )
     // Liquidity goes in at the prices of the moment, so only while prices
     // going back to where they have been would cost it little
-    // (common/src/liquidity-drizzle.ts). Where they have been is read on
-    // every attempt, on a connection outside this transaction and before
-    // its own reads (getDrizzlePriceSnapshot says why); the transaction
-    // checks the pools it reads against that.
+    // (common/src/liquidity-drizzle.ts). Where they have been is read now,
+    // on every attempt, on a connection outside this transaction
+    // (getDrizzlePriceSnapshot says why); the transaction checks the pools it
+    // reads against that.
     const snapshot = await getDrizzlePriceSnapshot(pg, contractId)
     const fetched = await getContract(pgTrans, contractId)
     if (!fetched) throw new APIError(404, 'Contract not found.')
@@ -312,19 +318,6 @@ const drizzleAnswer = async (pg: SupabaseDirectClient, answerId: string) => {
     const { subsidyPool, poolYes, poolNo } = answer
     if ((subsidyPool ?? 0) < 1e-7) return
 
-    // The market's price check, read now that the row is locked: this
-    // answer's price can't move again before this commits, and an answer
-    // added to its market from here on has to wait for the row.
-    const snapshot = await getDrizzlePriceSnapshot(tx, answer.contractId)
-
-    // Returns whether the liquidity waits, keeping why.
-    const waits = (reason: string | undefined) => {
-      waitReason = reason
-      waitingText = answer.text
-      return reason !== undefined
-    }
-    if (waits(getAnswerDrizzleWaitReason(snapshot, answer))) return
-
     const r = Math.random()
     const amount = subsidyPool <= 1 ? subsidyPool : r * 0.4 * subsidyPool
 
@@ -356,7 +349,21 @@ const drizzleAnswer = async (pg: SupabaseDirectClient, answerId: string) => {
     }
 
     // Only while the price going back to where it has been would cost the
-    // liquidity little.
+    // liquidity little. Where it has been is read now that the row is
+    // locked: this answer's price can't move again before this commits, and
+    // an answer added to its market from here on has to wait for the row.
+    const snapshot = await getDrizzlePriceSnapshot(
+      tx,
+      answer.contractId,
+      answerId
+    )
+    // Returns whether the liquidity waits, keeping why.
+    const waits = (reason: string | undefined) => {
+      waitReason = reason
+      waitingText = answer.text
+      return reason !== undefined
+    }
+    if (waits(getAnswerDrizzleWaitReason(snapshot, answer))) return
     const drizzledPool = {
       answerId,
       before: { pool, p: isV2 ? answer.p : 0.5 },

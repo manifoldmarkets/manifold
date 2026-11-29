@@ -1,4 +1,8 @@
-import { getCpmmLossPartsAtProb } from './calculate-cpmm'
+import {
+  getCpmmLossDifferenceCurvature,
+  getCpmmLossDifferenceSlopeSign,
+  getCpmmLossPartsAtLogOdds,
+} from './calculate-cpmm'
 import { MINUTE_MS } from './util/time'
 
 // The scheduler's drizzle moves a market's pending liquidity into its pools
@@ -18,12 +22,14 @@ export const DRIZZLE_MAX_LOSS_SHARE = 0.005
 // How far a bet's time can be from the moment its price took hold: the
 // servers that stamp bets keep their own clocks, and a bet is stamped before
 // it commits. The average allows for every move in the window being this far
-// out (getReferenceProbs).
+// out (getReferenceProbs), and the price history is read from this long
+// before the window opens.
 export const DRIZZLE_CLOCK_ERROR_MS = 2000
 
 // What a price did inside the window, from the bets that moved it, taken in
 // the order of their times. The window opens when the pool was made, if that
-// is later than DRIZZLE_PRICE_WINDOW_MS ago: before then it had no price.
+// is later than DRIZZLE_PRICE_WINDOW_MS ago: before then it had no price. A
+// move stamped before the window opened counts as made when it opened.
 export type PriceMoves = {
   // The sum, over the moves, of the price before each one times the seconds
   // it had stood there (since the move before it, or since the window
@@ -34,8 +40,11 @@ export type PriceMoves = {
   lastMoveTime: number
   lastProbAfter: number
   // The widest gap between the price one move left and the price the next
-  // one found.
+  // one found, as a share of the larger of the two.
   widestBreak: number
+  // Whether two moves of the price were stamped with the same time, so that
+  // their order isn't known.
+  hasTie: boolean
   // The lowest and the highest price any move started or ended at.
   minProb: number
   maxProb: number
@@ -82,20 +91,29 @@ export function getTimeWeightedProb(args: {
   return (weightedSeconds + sinceLastMove * probNow) / seconds
 }
 
-// The price a bet leaves is the price the next bet finds, to rounding.
-const SAME_PRICE = 1e-6
+// The price a bet leaves is the price the next bet finds, to rounding: on
+// the dev database over 120 days, to within 1e-14 of the price where no
+// answer was added in between.
+const SAME_PRICE = 1e-9
+
+// Whether two prices are the same, to rounding.
+export function isSamePrice(a: number, b: number) {
+  return a === b || Math.abs(a - b) <= SAME_PRICE * Math.max(a, b)
+}
 
 // Whether the moves in the window read as one path that ends at the price
-// now: each starts where the one before it ended, and the last ended here.
-// They do when every change of the price was a bet and the bets are read in
-// the order they were made. When they don't (two bets stamped with the same
-// millisecond and read the wrong way round, a price changed by something
-// other than a bet), the seconds can't be matched to the prices that stood
-// for them, and the average means nothing.
+// now: no two at the same time, each starting where the one before it
+// ended, and the last ending here. They do when every change of the price
+// was a bet and the bets are read in the order they were made. When they
+// don't (bets stamped with the same millisecond, which can be read either
+// way round, a price changed by something other than a bet), the seconds
+// can't be matched to the prices that stood for them, and the average means
+// nothing.
 export function isUnbrokenPricePath(probNow: number, moves: PriceMoves) {
   return (
+    !moves.hasTie &&
     moves.widestBreak <= SAME_PRICE &&
-    Math.abs(probNow - moves.lastProbAfter) <= SAME_PRICE
+    isSamePrice(probNow, moves.lastProbAfter)
   )
 }
 
@@ -113,9 +131,6 @@ export function isUnbrokenPricePath(probNow: number, moves: PriceMoves) {
 //
 // Otherwise the lowest and the highest price in the window, whatever the
 // order.
-//
-// `seenProbs` is that widest range, whichever of the two applies: what to
-// check against if the price has changed again since this was read.
 export function getReferenceProbs(args: {
   probNow: number
   moves: PriceMoves | undefined
@@ -128,18 +143,15 @@ export function getReferenceProbs(args: {
       timeWeightedProb: probNow,
       unbroken: true,
       referenceProbs: [probNow],
-      seenProbs: [probNow],
     }
   const timeWeightedProb = getTimeWeightedProb({ probNow, ...moves, now })
   const unbroken = isUnbrokenPricePath(probNow, moves)
-  const seenProbs = [moves.minProb, moves.maxProb]
   if (!unbroken)
     return {
       probNow,
       timeWeightedProb,
       unbroken,
-      referenceProbs: seenProbs,
-      seenProbs,
+      referenceProbs: [moves.minProb, moves.maxProb],
     }
   const { seconds } = secondsCovered(
     moves.coveredSeconds,
@@ -158,7 +170,6 @@ export function getReferenceProbs(args: {
       Math.max(moves.minProb, timeWeightedProb - slack),
       Math.min(moves.maxProb, timeWeightedProb + slack),
     ],
-    seenProbs,
   }
 }
 
@@ -178,15 +189,19 @@ export type PoolDeepening = {
 // taken to be that much more than it comes to.
 const ROUNDING = 2 ** -48
 
-// What liquidity stands to lose in one pool if the pool's price goes to
-// `prob`: the pool's loss there with the liquidity in, less its loss there
-// without it (getCpmmLossAtProb).
-const lossAt = (before: PricedPool, after: PricedPool, prob: number) => {
-  const [afterYes, afterNo] = getCpmmLossPartsAtProb(after.pool, after.p, prob)
-  const [beforeYes, beforeNo] = getCpmmLossPartsAtProb(
+// What liquidity stands to lose in one pool if the pool's price goes to the
+// one whose log-odds are `logOdds`: the pool's loss there with the liquidity
+// in, less its loss there without it (getCpmmLossAtProb).
+const lossAt = (before: PricedPool, after: PricedPool, logOdds: number) => {
+  const [afterYes, afterNo] = getCpmmLossPartsAtLogOdds(
+    after.pool,
+    after.p,
+    logOdds
+  )
+  const [beforeYes, beforeNo] = getCpmmLossPartsAtLogOdds(
     before.pool,
     before.p,
-    prob
+    logOdds
   )
   const size =
     Math.abs(afterYes) +
@@ -197,98 +212,94 @@ const lossAt = (before: PricedPool, after: PricedPool, prob: number) => {
 }
 
 const logOddsOf = (prob: number) => Math.log(prob) - Math.log1p(-prob)
-const probOf = (logOdds: number) =>
-  logOdds >= 0
-    ? 1 / (1 + Math.exp(-logOdds))
-    : Math.exp(logOdds) / (1 + Math.exp(logOdds))
 
-// The spacing, in log-odds, of the prices tried between the ends of a range,
-// and the most of them.
-const LOG_ODDS_STEP = 0.1
-const MAX_STEPS = 4000
-const GOLDEN = (Math.sqrt(5) - 1) / 2
-// The loss is made of powers of the odds no steeper than the odds
-// themselves, so between two tried prices it can rise above both by no more
-// than about an eighth of the step squared, as a share of itself. Twice
-// that is added to what is found.
-const BETWEEN_STEPS = 1 + LOG_ODDS_STEP ** 2 / 4
+// The search for a turn stays within these log-odds; the ends of a range are
+// taken as they are, a price of 0 or 1 included.
+const SEARCH_LIMIT = 1e4
+const BISECTIONS = 200
 
-// The most `lossAt` comes to anywhere from `low` to `high`. The liquidity
-// re-weights the pool, so that isn't always at an end of the range: every
-// LOG_ODDS_STEP in between is tried, and the best of those is closed in on.
+// Where the difference of losses turns from rising to falling, between the
+// log-odds `from` and `to`, if it does there. It is concave there, so its
+// slope falls all the way, and the sign of the slope finds the turn.
+const turnBetween = (
+  before: PricedPool,
+  after: PricedPool,
+  from: number,
+  to: number
+) => {
+  if (!(getCpmmLossDifferenceSlopeSign(before, after, from) > 0)) return
+  if (!(getCpmmLossDifferenceSlopeSign(before, after, to) < 0)) return
+  let low = from
+  let high = to
+  for (let i = 0; i < BISECTIONS; i++) {
+    const mid = low + (high - low) / 2
+    if (!(mid > low && mid < high)) break
+    const sign = getCpmmLossDifferenceSlopeSign(before, after, mid)
+    if (sign > 0) low = mid
+    else if (sign < 0) high = mid
+    else return mid
+  }
+  return low + (high - low) / 2
+}
+
+// The most `lossAt` comes to anywhere from the price `low` to the price
+// `high`. The difference of losses is convex in the price on one side of one
+// point and concave on the other (getCpmmLossDifferenceCurvature), so the
+// most is at an end of the range, at that point, or at the turn of its
+// concave side: those are the prices it is worked out at.
 const worstLossBetween = (
   before: PricedPool,
   after: PricedPool,
   low: number,
   high: number
 ) => {
-  const loss = (prob: number) => {
-    const at = lossAt(before, after, prob)
-    return Number.isFinite(at) ? at : NaN
+  const from = logOddsOf(low)
+  const to = logOddsOf(high)
+  if (Number.isNaN(from) || Number.isNaN(to)) return NaN
+  const tried = [from, to]
+  if (from < to) {
+    const { constant, slope } = getCpmmLossDifferenceCurvature(before, after)
+    if (!Number.isFinite(constant) || !Number.isFinite(slope)) return NaN
+    const bend = slope !== 0 ? -constant / slope : NaN
+    const cuts = bend > from && bend < to ? [from, bend, to] : [from, to]
+    if (cuts.length === 3) tried.push(bend)
+    for (let i = 0; i + 1 < cuts.length; i++) {
+      const start = Math.max(cuts[i], -SEARCH_LIMIT)
+      const end = Math.min(cuts[i + 1], SEARCH_LIMIT)
+      if (!(start < end)) continue
+      const concave = constant + slope * ((start + end) / 2) < 0
+      if (!concave) continue
+      const turn = turnBetween(before, after, start, end)
+      if (turn !== undefined) tried.push(turn)
+    }
   }
-  const atEnds = Math.max(loss(low), loss(high))
-  if (Number.isNaN(atEnds) || low === high) return atEnds
-
-  let worst = atEnds
-  const from = logOddsOf(Math.max(low, Number.MIN_VALUE))
-  const to = logOddsOf(Math.min(high, 1 - Number.EPSILON / 2))
-  if (!(to > from)) return worst
-  const steps = Math.min(
-    MAX_STEPS,
-    Math.max(2, Math.ceil((to - from) / LOG_ODDS_STEP))
-  )
-  const width = (to - from) / steps
-  let worstAt = from
-  for (let i = 1; i < steps; i++) {
-    const x = from + i * width
-    const at = loss(probOf(x))
+  let worst = -Infinity
+  for (const logOdds of tried) {
+    const at = lossAt(before, after, logOdds)
     if (Number.isNaN(at)) return NaN
-    if (at > worst) {
-      worst = at
-      worstAt = x
-    }
+    worst = Math.max(worst, at)
   }
-
-  // A golden-section search between the tried prices either side of the
-  // best one.
-  let a = Math.max(from, worstAt - width)
-  let b = Math.min(to, worstAt + width)
-  let c = b - GOLDEN * (b - a)
-  let d = a + GOLDEN * (b - a)
-  let atC = loss(probOf(c))
-  let atD = loss(probOf(d))
-  for (let i = 0; i < 48 && b - a > 1e-12; i++) {
-    if (Number.isNaN(atC) || Number.isNaN(atD)) return NaN
-    worst = Math.max(worst, atC, atD)
-    if (atC > atD) {
-      b = d
-      d = c
-      atD = atC
-      c = b - GOLDEN * (b - a)
-      atC = loss(probOf(c))
-    } else {
-      a = c
-      c = d
-      atC = atD
-      d = a + GOLDEN * (b - a)
-      atD = loss(probOf(d))
-    }
-  }
-  return worst > 0 ? worst * BETWEEN_STEPS : worst
+  return worst
 }
+
+const isSamePool = (a: PricedPool, b: PricedPool) =>
+  a.pool.YES === b.pool.YES && a.pool.NO === b.pool.NO && a.p === b.p
 
 // What liquidity stands to lose if, once it is in, each pool's price goes to
 // the worst for it of the prices in that pool's range: the pool's loss there
 // with the liquidity in, less its loss there without it. At one price, that
 // difference is what a trader who took the price from there to where it is
-// now, and takes it back once the liquidity is in, comes out ahead by. NaN
-// when it can't be worked out.
+// now, and takes it back once the liquidity is in, comes out ahead by. A pool
+// that takes none of the liquidity loses nothing. NaN when it can't be
+// worked out.
 export function getDeepeningLoss(deepenings: PoolDeepening[]) {
   let total = 0
   for (const { before, after, referenceProbs } of deepenings) {
+    if (isSamePool(before, after)) continue
     if (referenceProbs.length === 0) return NaN
     const low = Math.min(...referenceProbs)
     const high = Math.max(...referenceProbs)
+    if (!(low >= 0 && high <= 1)) return NaN
     const worst = worstLossBetween(before, after, low, high)
     if (Number.isNaN(worst)) return NaN
     total += Math.max(0, worst)
