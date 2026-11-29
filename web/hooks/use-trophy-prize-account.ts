@@ -1,10 +1,8 @@
 import { useMemo } from 'react'
 
 import { BANNED_TRADING_USER_IDS } from 'common/envs/constants'
-import { getUserSupporterTier } from 'common/supporter-config'
 import {
   TrophyPrizeAccount,
-  getPaidEntitlements,
   getTrophyFreezeRoom,
   getTrophyPrizeStanding,
   isStarterTrophyAccount,
@@ -27,17 +25,11 @@ export function useTrophyPrizeAccount(): TrophyPrizeAccount | undefined {
   const heldFreezes = user?.streakForgiveness ?? 0
   return useMemo(() => {
     if (getsNoPrizes || createdTime === undefined) return undefined
-    const tier = resolveTrophyPrizeTier({
-      entitlements,
-      bonusEligibility,
-      // A paid membership set aside while free days run isn't
-      // public. The server counts it; the page can't.
-      paidTier: getUserSupporterTier(getPaidEntitlements(entitlements)),
-    })
+    const tier = resolveTrophyPrizeTier({ entitlements, bonusEligibility })
     return {
       isStarterAccount: isStarterTrophyAccount(createdTime),
       standing: getTrophyPrizeStanding(tier),
-      freezeRoom: getTrophyFreezeRoom(tier, heldFreezes),
+      freezeRoom: getTrophyFreezeRoom(heldFreezes),
     }
   }, [getsNoPrizes, createdTime, entitlements, bonusEligibility, heldFreezes])
 }

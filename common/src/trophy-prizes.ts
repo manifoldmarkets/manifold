@@ -223,10 +223,10 @@ export function getPrizeStanding(
     Number.isFinite(manaMultiplier) && manaMultiplier > 0
       ? Math.min(manaMultiplier, 1)
       : 0
-  if (tier === 'restricted')
+  // A flagged or bonus-blocked account collects nothing: the prize stays
+  // unrecorded and pays in full once its standing clears (Tod, 29 Nov).
+  if (tier === 'restricted' || tier === 'reduced')
     return { manaMultiplier: 0, freezes: false, membership: false }
-  if (tier === 'reduced')
-    return { manaMultiplier: multiplier, freezes: true, membership: false }
   return { manaMultiplier: multiplier, freezes: true, membership: true }
 }
 

@@ -179,8 +179,9 @@ describe('trophy prizes', () => {
     expect(applyPrizeStanding(total, getPrizeStanding('premium', 2))).toEqual(
       total
     )
+    // Bonus-blocked, like flagged: held in full until the standing clears.
     expect(applyPrizeStanding(total, getPrizeStanding('reduced', 0.2))).toEqual(
-      { mana: 20, freezes: 2, membership: [] }
+      { mana: 0, freezes: 0, membership: [] }
     )
     expect(
       applyPrizeStanding(total, getPrizeStanding('restricted', 0))

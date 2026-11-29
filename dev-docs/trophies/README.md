@@ -68,8 +68,8 @@ values
 - The writer updates its in-memory portfolio before the history insert succeeds. If the insert fails and the portfolio stays the same on the next run, the writer can advance `last_calculated` on the old row. Stale values can then pass the 72-hour freshness check for peak recording and ranks.
 - Two legacy multiple-choice markets in production have `isResolved` set in their data and a null contract `resolution`. Profitable Markets skips both, so profitable holders receive no credit for either market.
 - The nav count and unlock toasts cover milestones that are reached and unclaimed. A milestone claimed before prizes existed has a prize to collect, and only its trophy card says so.
-- A prize's membership days count towards the 30-day cap on free days held (`MAX_FREE_MEMBERSHIP_HELD_MS`). Whatever doesn't fit is lost: the grant is cut short, or recorded as capped. One whole ladder pays 30 days (18 of Plus and 12 of Pro), so an account collecting several ladders at once keeps the first 30 days. Free days already running open the cap by only the time that has passed. With under an hour of room no grant is made (`MIN_GRANT_ROOM_MS`), so a prize is never cut to a grant of minutes. Within one claim the best tier is granted first.
-- Mega pays 30 Premium days and Super 14 Pro days. An account that reaches Mega before it was paid for Super is granted Mega first, which fills the cap, so Super's days are recorded as capped. An account already holding 30 free days gets neither.
+- A prize's membership days skip the 30-day cap on free days held (Tod, 29 Nov: `grantMembershipDays` with `uncapped`). Every grant is banked in full and waits its turn: banked grants start highest tier first, then oldest, and lower-tier days wait while the account pays for a higher tier, until that membership ends. Same-tier free days that start as others end send no "ending soon" notice. Within one claim the best tier is granted first. Days a cap trimmed before this change stay as recorded.
+- Mega pays 30 Premium days and Super 14 Pro days. An account that reaches Mega before it was paid for Super is granted Mega first; Super's days queue behind it.
 - A milestone that pays mana or freezes as well as membership days is recorded as paid for a bonus-blocked account, which gets no membership days. Those days are not paid later if its standing improves. A milestone it would get nothing from stays unpaid and can be collected later.
 - A grant of three days or fewer that starts at once sends the "free days ending" notice at once (membership grants rule).
 - Rank title prizes arrive with no notification of their own.
@@ -87,7 +87,7 @@ The Getting Started trophies are for new accounts only. `getStarterStats` counts
 | Wins             | Called It 1, Hot Hand 3                                                     | Resolved mana markets with a profit: the Profitable Markets rule, less markets the account created           |
 | Topics           | Pick Your Topics 3                                                          | Topics followed                                                                                              |
 | First Sale       | First Sale 1                                                                | Market-days whose sells add up to M10 or more                                                                |
-| Limit Order      | Limit Order 1                                                               | Limit orders with M10 or more filled; unfilled orders count for nothing. Silent orders don't count           |
+| Limit Order      | Limit Order 1                                                               | Limit orders that have filled, any amount; unfilled orders count for nothing. Silent orders don't count      |
 | Stay in the Loop | Stay in the Loop 1                                                          | A push token on the account, or the old push notification bonus                                              |
 | First Question   | First Question 1                                                            | Public mana markets the account created with at least 5 traders, excluding polls and bounties                |
 | Bring a Friend   | Bring a Friend 1                                                            | People who signed up with the account's referral. The person rules for likers and qualifying referrals apply |
@@ -120,15 +120,14 @@ Every account collects prizes except bots and the accounts in `BANNED_TRADING_US
 
 Standing follows `getPrizeStanding`, from the account's effective tier at the time it is paid:
 
-| Standing                              | Mana | Freezes | Membership days |
-| ------------------------------------- | ---- | ------- | --------------- |
-| Paid member, or any unflagged account | 1x   | Yes     | Yes             |
-| Bonus-blocked (`reduced`)             | 0.2x | Yes     | No              |
-| Flagged (`restricted`)                | 0    | No      | No              |
+| Standing                                 | Mana | Freezes | Membership days |
+| ---------------------------------------- | ---- | ------- | --------------- |
+| Any account not flagged or bonus-blocked | 1x   | Yes     | Yes             |
+| Bonus-blocked (`reduced`) or flagged     | 0    | No      | No              |
 
-Membership pays no more than 1x. A membership the account pays for counts ahead of a flag or a bonus block, as it does for other bonuses. Free membership days don't (`resolveTrophyPrizeTier`): prizes pay free days, and a flagged account holding some would otherwise collect in full and keep itself topped up. A paid membership set aside while free days run still counts, including in the gap after those days run out and before the scheduler restores it, when no entitlement is active. Quests, streaks and referrals still treat free days as a membership. A milestone that would pay the account nothing is not recorded, so it can be collected later.
+Membership pays no more than 1x. A flagged or bonus-blocked account can still claim trophies, but collects nothing, whatever membership it holds, paid or free (Tod, 29 Nov): unlike quests, streaks and referrals, a membership doesn't lift the flag here. Its prizes are not recorded, so they pay in full once its standing clears and it collects them. Bots and accounts on the old trading ban list get no prizes at all.
 
-Freezes go to `users.data.streakForgiveness`. Getting Started trophies pay theirs whatever the account holds, so a new account can go past the shop's limit. Every other trophy fills freezes only up to that limit for the account's tier (free 2, Plus 3, Pro 5, Premium 10, bonus-blocked 1; flagged accounts get no freezes at all), lowest milestone first, under the claim's row lock. A freeze that doesn't fit is recorded as not paid and never pays later (Tod, 29 Nov). The limit is on what an account holds when it claims: a milestone not yet claimed keeps its freeze, so claiming one tier at a time as freezes get used collects more, and claiming Getting Started freezes first can fill the room. The cards preview the trim against today's room, each card on its own. Free membership days keep every benefit.
+Freezes go to `users.data.streakForgiveness`. Trophies fill them up to 30 held (`TROPHY_FREEZE_LIMIT`, Tod, 29 Nov), lowest milestone first, under the claim's row lock; the shop's lower limits apply to buying only. A freeze a claim can't fit is recorded as not paid and never pays later. The limit is on what an account holds when it claims: a milestone not yet claimed keeps its freeze (Tod accepts this). The cards preview the trim against today's room, each card on its own. Free membership days keep every benefit.
 
 Member (`starter-membership`) pays seven days of the tier the account pays for. Free days don't count as a paid membership. While free days run, the paid membership waits in the grant's `paused_paid`, and it counts while it has paid time left. With no paid membership the prize stays unpaid and can be collected once there is one.
 
@@ -148,10 +147,10 @@ Membership days are granted after commit, outside the transaction and the bet qu
 | ----------- | -------------------------------------------------------------- |
 | `started`   | The days are running                                           |
 | `banked`    | Saved. They start when the account's current membership allows |
-| `capped`    | The 30-day cap left nothing, or under an hour of room          |
+| `capped`    | The 30-day cap left nothing (only grants from before 29 Nov)   |
 | `duplicate` | An earlier attempt made the grant, and it has since ended      |
 
-An account's pending rows are granted best tier first. A grant that fails leaves its row `pending` and stops the pass for that account, so a lesser prize can't take the room under the cap that a better one is owed. Three paths retry, and all are safe to repeat:
+An account's pending rows are granted best tier first. A grant that fails leaves its row `pending` and stops the pass for that account, so the days keep their order. Three paths retry, and all are safe to repeat:
 
 1. Every later claim by the account settles its pending rows before answering.
 2. The main scheduler's `settle-trophy-prizes` job runs every two minutes. It takes up to 100 accounts with a pending row that is due, oldest first, and settles all their pending rows. A row is due one minute after it was written. After a failed pass the account waits 2, 4, 8 minutes and so on, up to 6 hours, and each failure is logged as an error. The job asks the API to broadcast a membership it started, as the membership grant job does.

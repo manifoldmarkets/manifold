@@ -18,7 +18,6 @@ import { UserEntitlement } from 'common/shop/types'
 import {
   EffectiveTier,
   SupporterTier,
-  TIER_BENEFITS,
   TIER_ORDER,
   getEffectiveBonusMultiplier,
   resolveEffectiveTier,
@@ -100,7 +99,7 @@ export const CATEGORY_ORDER: TrophyCategory[] = [
 // - starterMarkets: distinct markets among them
 // - starterDays: distinct days among them
 // - starterSells: market-days whose sells add up to M10 or more
-// - starterLimitOrders: limit orders with M10 or more filled. Unfilled
+// - starterLimitOrders: limit orders that have filled, any amount. Unfilled
 //   orders don't count (Tod, 29 Nov), nor quick orders that expire at once
 //   (slippage protection)
 //
@@ -302,7 +301,7 @@ export const TROPHY_DEFINITIONS: TrophyDefinition[] = [
   {
     id: 'starter-limit-orders',
     label: 'Limit Order',
-    description: 'Limit orders with M10 or more filled',
+    description: 'Limit orders that have filled',
     category: 'starter',
     statKey: 'starterLimitOrders',
     unit: 'limit orders',
@@ -840,30 +839,20 @@ export const isPrizeStandingCut = (bonusEligibility: BonusEligibility) =>
   bonusEligibility === 'ineligible'
 
 /**
- * The effective tier that sets an account's trophy prizes. As for other
- * bonuses, a membership outranks a flag or a bonus block, but here only a
- * membership the account pays for. Prizes pay free membership days, and those
- * must not buy back the standing a flag took away.
+ * The effective tier that sets an account's trophy prizes. Unlike other
+ * bonuses, a flag or a bonus block outranks any membership, paid or free
+ * (Tod, 29 Nov): such an account collects nothing, and the prize waits,
+ * unrecorded, until its standing clears.
  */
 export function resolveTrophyPrizeTier(args: {
   entitlements: UserEntitlement[] | undefined
   bonusEligibility: BonusEligibility
-  // The tier of the membership the account pays for, or null. It includes one
-  // set aside while free days run. Only read when the account is flagged or
-  // bonus-blocked.
-  paidTier: SupporterTier | null
   now?: number
 }): EffectiveTier {
-  const { entitlements, bonusEligibility, paidTier, now } = args
-  if (!isPrizeStandingCut(bonusEligibility))
-    return resolveEffectiveTier({ entitlements, bonusEligibility, now })
-  if (!paidTier)
-    return resolveEffectiveTier({ entitlements: undefined, bonusEligibility })
-  // A paying member, whatever the entitlements show. Paid time set aside
-  // behind free days has no entitlement of its own, and none at all is active
-  // between those days running out and the scheduler restoring it.
-  const tier = resolveEffectiveTier({ entitlements, bonusEligibility, now })
-  return TIER_ORDER.some((t) => t === tier) ? tier : paidTier
+  const { entitlements, bonusEligibility, now } = args
+  return isPrizeStandingCut(bonusEligibility)
+    ? resolveEffectiveTier({ entitlements: undefined, bonusEligibility })
+    : resolveEffectiveTier({ entitlements, bonusEligibility, now })
 }
 
 /** Active entitlements that are not free membership days. */
@@ -876,26 +865,22 @@ export const getPaidEntitlements = (
 export type TrophyPrizeAccount = {
   isStarterAccount: boolean
   standing: PrizeStanding
-  // Freezes the account can still take before its shop limit, for the
-  // trophies that respect it. Left out, no limit is applied here
-  // (claim-trophy applies it when paying).
+  // Freezes the account can still take before TROPHY_FREEZE_LIMIT. Left
+  // out, no limit is applied here (claim-trophy applies it when paying).
   freezeRoom?: number
 }
 
 /**
- * Freeze prizes fill up to the shop's limit for the account's tier (Tod,
- * 29 Nov), except on Getting Started trophies: a new account can go past it.
- * Freezes over the limit are not paid, then or later.
+ * Trophy freezes stop at 30 held, on every trophy (Tod, 29 Nov). The shop's
+ * lower limits apply to buying only, so new accounts can go past them.
+ * Freezes a claim can't fit are not paid; a milestone not yet claimed keeps
+ * its freezes.
  */
-export const isFreezeLimitedTrophy = (def: TrophyDefinition) =>
-  !isStarterTrophy(def)
+export const TROPHY_FREEZE_LIMIT = 30
 
-export const getTrophyFreezeLimit = (tier: EffectiveTier) =>
-  TIER_BENEFITS[tier].maxStreakFreezes
-
-/** Room under the shop limit for an account holding this many freezes. */
-export const getTrophyFreezeRoom = (tier: EffectiveTier, held: number) =>
-  Math.max(getTrophyFreezeLimit(tier) - (Number.isFinite(held) ? held : 0), 0)
+/** Room under the trophy limit for an account holding this many freezes. */
+export const getTrophyFreezeRoom = (held: number) =>
+  Math.max(TROPHY_FREEZE_LIMIT - (Number.isFinite(held) ? held : 0), 0)
 
 export type TrophyMilestonePrize = {
   milestone: TrophyMilestone
@@ -918,11 +903,11 @@ export function getMilestonePrizesFor(
   // Lowest milestone first, as claim-trophy pays them.
   const { freezeRoom } = account
   let room =
-    freezeRoom !== undefined && isFreezeLimitedTrophy(definition)
-      ? Number.isFinite(freezeRoom)
-        ? Math.max(Math.floor(freezeRoom), 0)
-        : 0
-      : Infinity
+    freezeRoom === undefined
+      ? Infinity
+      : Number.isFinite(freezeRoom)
+      ? Math.max(Math.floor(freezeRoom), 0)
+      : 0
   return milestones
     .map((milestone) => {
       const base = totalPrizes([
@@ -1377,7 +1362,7 @@ export function getStarterMilestoneHint(next: {
     case 'starterLimitOrders':
       return {
         ...market,
-        text: `Place a limit order and get ${minimum} of it filled`,
+        text: 'Place a limit order that fills',
       }
     case 'topicsFollowed':
       return {

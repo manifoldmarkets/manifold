@@ -18,20 +18,15 @@
 //   inside the grant's own transaction: a ban or flag that lands before that
 //   transaction starts stops the grant, and the part is recorded as skipped.
 //
-// Free days count towards the 30-day holding cap, and what doesn't fit is
-// lost. Behind free days that are already running, the room under a full cap
-// is only the time that has passed since it filled. A grant of those seconds
-// would still be banked, started and announced like any other, so under an
-// hour of room counts as none and no grant is made (MIN_GRANT_ROOM_MS).
+// Trophy days skip the 30-day holding cap (Tod, 29 Nov): every grant is
+// banked in full and waits its turn, highest tier first, behind any higher
+// paid tier. Days that a cap trimmed before this change stay as recorded.
 
 import { groupBy, sortBy, sumBy } from 'lodash'
 
 import { getBanTypesForAction, isUserBanned } from 'common/ban-utils'
 import { BANNED_TRADING_USER_IDS } from 'common/envs/constants'
-import {
-  MembershipGrantResult,
-  capGrantDuration,
-} from 'common/membership-grants'
+import { MembershipGrantResult } from 'common/membership-grants'
 import {
   EffectiveTier,
   SUPPORTER_ENTITLEMENT_IDS,
@@ -44,20 +39,18 @@ import {
   TrophyMembershipResult,
   getRankPrizeTierFromRewardId,
   getTrophyPrizeStanding,
-  isPrizeStandingCut,
   resolveTrophyPrizeTier,
 } from 'common/trophies'
 import { TrophyMembershipPrize, TrophyPrizeTotal } from 'common/trophy-prizes'
 import { TrophyRewardTxn } from 'common/txn'
 import { User, UserBan } from 'common/user'
-import { DAY_MS, HOUR_MS } from 'common/util/time'
+import { DAY_MS } from 'common/util/time'
 import { grantMembershipDays } from './membership-grants'
 import { log } from './monitoring/log'
 import {
   activeSupporterAccessSql,
   getActiveSupporterEntitlements,
 } from './supabase/entitlements'
-import { heldGrants } from './supabase/membership-grants'
 import {
   SupabaseDirectClient,
   SupabaseDirectClientTimeout,
@@ -134,11 +127,10 @@ const BONUS_ELIGIBILITY_VALUES: BonusEligibility[] = [
 ]
 
 /**
- * The account's effective tier and what it collects of a prize. A membership
- * the account pays for takes precedence over a flag and collects the full
- * prize. Free membership days don't: see resolveTrophyPrizeTier. Otherwise
- * flagged accounts get nothing and bonus-blocked ones get reduced mana and no
- * membership days (getPrizeStanding).
+ * The account's effective tier and what it collects of a prize. A flagged or
+ * bonus-blocked account collects nothing, whatever membership it holds, and
+ * the prize waits until its standing clears (resolveTrophyPrizeTier,
+ * getPrizeStanding).
  *
  * `bonusEligibility` is users.data->>'bonusEligibility'. A payout reads it
  * under the user's row lock.
@@ -155,12 +147,6 @@ export async function getAccountPrizeStanding(
   const effectiveTier = resolveTrophyPrizeTier({
     entitlements,
     bonusEligibility: eligibility,
-    // Only a flagged or bonus-blocked account needs the answer. It includes a
-    // paid membership set aside behind free days, which no entitlement shows
-    // once those days run out and before the scheduler restores it.
-    paidTier: isPrizeStandingCut(eligibility)
-      ? await getPaidSupporterTier(tx, userId)
-      : null,
   })
   return { effectiveTier, standing: getTrophyPrizeStanding(effectiveTier) }
 }
@@ -179,8 +165,8 @@ export async function payTrophyPrizes(
     prizes: TrophyPrizeToPay[]
     effectiveTier: EffectiveTier
     multiplier: number
-    // The most freezes the account may hold after this payout, or null for
-    // no limit (Getting Started trophies). See isFreezeLimitedTrophy.
+    // The most freezes the account may hold after this payout
+    // (TROPHY_FREEZE_LIMIT), or null for none: title prizes pay no freezes.
     freezeLimit: number | null
     describe: (names: string[]) => string
     // Balance updates to broadcast once the transaction has committed.
@@ -258,8 +244,7 @@ export async function payTrophyPrizes(
   if (!paid.length) return { ...NO_TROPHY_PRIZES_PAID, unpaidForPaidTier }
 
   // Fill freezes up to the limit, lowest milestone first. What doesn't fit
-  // is recorded as not paid and never pays later: the limit caps what an
-  // account collects, not just when (Tod, 29 Nov).
+  // is recorded as not paid and never pays later (Tod, 29 Nov).
   if (input.freezeLimit !== null && paid.some((r) => r.freezes > 0)) {
     const { held } = await tx.one<{ held: number }>(
       `select coalesce(floor((data->>'streakForgiveness')::numeric), 0)::int as held
@@ -531,9 +516,6 @@ async function postponePending(
   }
 }
 
-// Less room than this under the holding cap counts as none.
-export const MIN_GRANT_ROOM_MS = HOUR_MS
-
 async function settleRow(
   pg: SupabaseDirectClientTimeout,
   row: PendingRow
@@ -549,29 +531,7 @@ async function settleRow(
   const key = [user_id, trophy_id, milestone_id]
 
   // An earlier attempt may have made the grant and died before recording it.
-  // Then the grant below returns it, whatever room is left now.
-  const granted = await pg.oneOrNone(
-    `select 1 from membership_grants
-     where user_id = $1 and source = $2 and source_id = $3`,
-    [user_id, source, sourceId]
-  )
-  if (!granted && !(await hasRoomUnderCap(pg, user_id, durationMs))) {
-    // No grant is made, so this row is the receipt. If a grant for it has
-    // appeared since the check above, its maker records the outcome instead.
-    await pg.none(
-      `update user_trophy_rewards
-       set membership_status = 'granted', membership_outcome = 'capped',
-         membership_granted_ms = 0, membership_settled_time = now()
-       where user_id = $1 and trophy_id = $2 and milestone_id = $3
-         and membership_status = 'pending'
-         and not exists (
-           select 1 from membership_grants g
-           where g.user_id = $1 and g.source = $4 and g.source_id = $5)`,
-      [...key, source, sourceId]
-    )
-    return 'capped'
-  }
-
+  // Then the grant below returns it as a duplicate.
   const result = await grantMembershipDays(pg, {
     userId: user_id,
     tier: membership_tier,
@@ -579,6 +539,7 @@ async function settleRow(
     source,
     sourceId,
     note: `Trophy prize ${trophy_id}/${milestone_id}.`,
+    uncapped: true,
     // Asked for this part alone, in the grant's transaction and after its
     // wait for the user's queue slot. The answer and the grant share one
     // snapshot, so a ban or a flag that is in before that transaction starts
@@ -677,20 +638,6 @@ async function canStillGrantMembership(
   return standing.membership
 }
 
-async function hasRoomUnderCap(
-  pg: SupabaseDirectClientTimeout,
-  userId: string,
-  durationMs: number
-) {
-  const held = await heldGrants(pg, userId)
-  const { now } = await pg.one<{ now: number }>(
-    `select (extract(epoch from now()) * 1000)::float8 as now`
-  )
-  const nowMs = Math.trunc(Number(now))
-  if (!Number.isFinite(nowMs)) throw new Error('Invalid database time')
-  const room = capGrantDuration(durationMs, held, nowMs).durationMs
-  return room >= Math.min(durationMs, MIN_GRANT_ROOM_MS)
-}
 
 // A retry finds the grant an earlier attempt made ('duplicate'). Report what
 // became of that grant, so the row records the same outcome either way.

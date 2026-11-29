@@ -40,6 +40,7 @@ import {
   getRankPrizeTiers,
   getRankTierPrize,
   getTrophyClaimPrize,
+  TROPHY_FREEZE_LIMIT,
   getTrophyFreezeRoom,
   getTrophyPrizeStanding,
   getTrophyRewardMultiplier,
@@ -724,7 +725,7 @@ describe('formatTrophyValue', () => {
   })
 })
 
-// Tod, 29 Nov: freezes fill up to the shop limit, except on Getting Started.
+// Tod, 29 Nov: trophy freezes fill up to 30 held, on every trophy.
 describe('freeze limit in prize previews', () => {
   const account = (freezeRoom?: number) => ({
     isStarterAccount: true,
@@ -756,8 +757,8 @@ describe('freeze limit in prize previews', () => {
     ])
   })
 
-  it('lets Getting Started trophies go past it', () => {
-    expect(freezes('starter-days', 0)[0]).toBe('back-again:1')
+  it('holds Getting Started trophies to it too', () => {
+    expect(freezes('starter-days', 0)[0]).toBe('back-again:0')
   })
 
   it('splits a two-freeze milestone, and treats a bad room as none', () => {
@@ -773,16 +774,14 @@ describe('freeze limit in prize previews', () => {
   })
 
   it.each([
-    ['free', 0, 2],
-    ['free', 5, 0],
-    ['basic', 1, 2],
-    ['plus', 0, 5],
-    ['premium', 4, 6],
-    ['reduced', 0, 1],
-    ['free', NaN, 2],
-    ['free', -1, 3],
-  ] as const)('%s holding %s has room for %s', (tier, held, room) => {
-    expect(getTrophyFreezeRoom(tier, held)).toBe(room)
+    [0, 30],
+    [29, 1],
+    [30, 0],
+    [45, 0],
+    [NaN, 30],
+  ] as const)('holding %s leaves room for %s', (held, room) => {
+    expect(TROPHY_FREEZE_LIMIT).toBe(30)
+    expect(getTrophyFreezeRoom(held)).toBe(room)
   })
 })
 
@@ -896,7 +895,7 @@ describe('getting started trophies', () => {
       freezes: 0,
       membership: [],
     })
-    // First Trade is paid already; a bonus-blocked account gets 0.2x.
+    // First Trade is paid already; a bonus-blocked account's prize waits.
     expect(
       getTrophyClaimPrize(
         trades,
@@ -904,7 +903,7 @@ describe('getting started trophies', () => {
         [claim(trades.id, 'first-trade')],
         account('reduced')
       )
-    ).toEqual({ mana: 10, freezes: 0, membership: [] })
+    ).toEqual({ mana: 0, freezes: 0, membership: [] })
   })
 })
 
@@ -1028,28 +1027,23 @@ describe('trophy claim prizes', () => {
     for (const tier of ['basic', 'plus', 'premium'] as const) {
       expect(getTrophyClaimPrize(trades, top, [], account(tier))).toEqual(full)
     }
-    // Bonus-blocked: a fifth of the mana, the freezes, no membership days.
-    expect(getTrophyClaimPrize(trades, top, [], account('reduced'))).toEqual({
-      mana: full.mana / 5,
-      freezes: 3,
-      membership: [],
-    })
-    // Flagged: nothing.
-    expect(getTrophyClaimPrize(trades, top, [], account('restricted'))).toEqual(
-      EMPTY_PRIZE_TOTAL
-    )
+    // Bonus-blocked or flagged: nothing yet; the prize waits (Tod, 29 Nov).
+    for (const tier of ['reduced', 'restricted'] as const)
+      expect(getTrophyClaimPrize(trades, top, [], account(tier))).toEqual(
+        EMPTY_PRIZE_TOTAL
+      )
   })
 
   it('leaves out milestones that would pay the account nothing, so they stay unpaid', () => {
-    // Every Prediction Streak milestone has a freeze, which a bonus-blocked
-    // account still gets.
+    // A bonus-blocked or flagged account collects nothing, so every
+    // milestone stays unpaid until its standing clears.
     const streak = getTrophyDefinition('prediction-streak')!
     const ids = (tier: 'free' | 'reduced' | 'restricted') =>
       getMilestonePrizesFor(streak, streak.milestones, account(tier)).map(
         (p) => p.milestone.id
       )
     expect(ids('free')).toEqual(streak.milestones.map((m) => m.id))
-    expect(ids('reduced')).toEqual(streak.milestones.map((m) => m.id))
+    expect(ids('reduced')).toEqual([])
     expect(ids('restricted')).toEqual([])
     // In the Groove pays Pro days only.
     const starter = getTrophyDefinition('starter-trades')!
@@ -1233,47 +1227,22 @@ describe('trophy prize standing', () => {
     entitlements: (typeof paid)[],
     bonusEligibility: Parameters<
       typeof resolveTrophyPrizeTier
-    >[0]['bonusEligibility'],
-    paidTier: 'basic' | 'plus' | null = entitlements.some(
-      (e) => !('metadata' in e)
-    )
-      ? 'basic'
-      : null
-  ) => resolveTrophyPrizeTier({ entitlements, bonusEligibility, paidTier, now })
+    >[0]['bonusEligibility']
+  ) => resolveTrophyPrizeTier({ entitlements, bonusEligibility, now })
 
-  it('lets a paid membership outrank a flag or a bonus block', () => {
-    expect(tier([paid], 'requires_verification')).toBe('basic')
-    expect(tier([paid], 'ineligible')).toBe('basic')
-    // Paid time set aside while free days run still counts.
-    expect(tier([free], 'requires_verification', 'basic')).toBe('basic')
-    // Its free days can be of a higher tier than it pays for.
-    expect(
-      tier(
-        [{ ...free, entitlementId: 'supporter-premium' }],
-        'ineligible',
-        'plus'
-      )
-    ).toBe('premium')
-  })
-
-  // Free days have run out and the scheduler has not restored the paid
-  // membership yet: nothing is active, and it is still a paying member.
-  it('keeps a paying member at its paid tier while no entitlement is active', () => {
-    const lapsed = { ...free, expiresTime: now - 1000 }
-    expect(tier([lapsed], 'requires_verification', 'plus')).toBe('plus')
-    expect(tier([], 'requires_verification', 'plus')).toBe('plus')
-    expect(tier([], 'ineligible', 'basic')).toBe('basic')
-    // With nothing paid, the flag stands.
-    expect(tier([lapsed], 'requires_verification', null)).toBe('restricted')
-    // An unflagged account needs no paid tier to be paid in full.
-    expect(tier([lapsed], 'verified', null)).toBe('free')
-  })
-
-  it('does not let free membership days outrank a flag or a bonus block', () => {
-    expect(tier([free], 'requires_verification')).toBe('restricted')
-    expect(tier([free], 'ineligible')).toBe('reduced')
-    expect(tier([], 'requires_verification')).toBe('restricted')
-    expect(tier([], 'ineligible')).toBe('reduced')
+  // Tod, 29 Nov: a flag or a bonus block holds trophy prizes whatever the
+  // account pays for.
+  it('lets no membership, paid or free, outrank a flag or a bonus block', () => {
+    for (const held of [[paid], [free], []]) {
+      expect(tier(held, 'requires_verification')).toBe('restricted')
+      expect(tier(held, 'ineligible')).toBe('reduced')
+    }
+    for (const t of ['restricted', 'reduced'] as const)
+      expect(getTrophyPrizeStanding(t)).toEqual({
+        manaMultiplier: 0,
+        freezes: false,
+        membership: false,
+      })
   })
 
   it('treats every other account as before, with or without a membership', () => {
@@ -1545,7 +1514,7 @@ describe('onboarding milestones', () => {
     })
     expect(hint('starter-limit-orders', 'limit-order', 0)).toEqual({
       ...market,
-      text: `Place a limit order and get ${min} of it filled`,
+      text: 'Place a limit order that fills',
     })
     expect(hint('starter-topics', 'pick-your-topics', 0)).toEqual({
       cta: 'Browse topics',

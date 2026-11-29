@@ -123,8 +123,8 @@ type StarterBetStatsRow = {
 // adds up; redemptions don't count, nor do the sell legs that redeem a full
 // set automatically (isAutoRedemption, as for the Trades Placed count). A
 // limit order counts as a trade on the day it was placed, once its fills
-// reach M10, and as a limit order then too: unfilled orders count for
-// nothing (Tod, 29 Nov). A fill updates the order row's amount. Bets
+// reach M10, and as a limit order once any of it fills: unfilled orders count
+// for nothing (Tod, 29 Nov). A fill updates the order row's amount. Bets
 // after the limits don't count, so every number is at most the true one.
 const STARTER_BET_STATS_QUERY = `
   with first_rows as (
@@ -165,8 +165,8 @@ const STARTER_BET_STATS_QUERY = `
     from mana_bets
     group by 1, 2
   )
-  -- Amounts are floats: legs of a split M10 purchase or sale, or the fills
-  -- of a limit order, can sum to 9.99999999999999.
+  -- Amounts are floats: legs of a split M10 purchase or sale can sum to
+  -- 9.99999999999999.
   select
     (count(*) filter (where bought >= $[minAmount] - 1e-6))::int as trades,
     (count(distinct contract_id) filter (where bought >= $[minAmount] - 1e-6))::int as markets,
@@ -174,7 +174,7 @@ const STARTER_BET_STATS_QUERY = `
     (count(*) filter (where sold >= $[minAmount] - 1e-6))::int as sells,
     (
       select count(*) from mana_bets
-      where is_limit_order and amount >= $[minAmount] - 1e-6
+      where is_limit_order and amount > 0
     )::int as limit_orders
   from market_days`
 

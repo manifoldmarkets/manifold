@@ -262,6 +262,10 @@ type MembershipGrantInput = {
   source: string
   sourceId: string
   note?: string
+  // Skip the 30-day holding cap: the whole duration is banked and waits its
+  // turn behind the rest (trophy prizes, Tod 29 Nov). Banked grants start
+  // highest tier first, then oldest, and wait behind a higher paid tier.
+  uncapped?: boolean
 }
 
 // A caller's own condition on a new grant. It is asked inside the grant's
@@ -319,11 +323,9 @@ function commitMembershipDays(
           result: { grant: null, outcome: 'ineligible' as const },
           change: null,
         }
-      const { durationMs, reductionNote } = capGrantDuration(
-        input.durationMs,
-        await heldGrants(tx, userId),
-        now
-      )
+      const { durationMs, reductionNote } = input.uncapped
+        ? { durationMs: input.durationMs, reductionNote: null }
+        : capGrantDuration(input.durationMs, await heldGrants(tx, userId), now)
       const note = [input.note, reductionNote].filter(Boolean).join(' ') || null
       if (durationMs === 0) {
         // Nothing left under the cap: keep a used receipt so the source

@@ -663,7 +663,6 @@ describe('claiming a starter milestone', () => {
   it.each([
     ['basic', 'eligible'],
     ['premium', 'eligible'],
-    ['premium', 'requires_verification'],
   ] as const)(
     'pays a %s member M50 once for First Trade (%s)',
     async (tier, bonusEligibility) => {
@@ -689,22 +688,39 @@ describe('claiming a starter milestone', () => {
     }
   )
 
-  it('pays a bonus-blocked account M10 once for First Trade', async () => {
-    await addUser('blocked', { data: { bonusEligibility: 'ineligible' } })
-    await bet('blocked', 'm1', 10, 0)
-    const firstTrade = () => claim('blocked', 'starter-trades', 'first-trade')
-    expect((await firstTrade()).rewardAmount).toBe(10)
-    expect((await firstTrade()).rewardAmount).toBe(0)
-    expect((await balance('blocked')).balance).toBe(10)
-    expect(await rewardTxns('blocked')).toMatchObject([
-      {
-        amount: 10,
-        data: {
-          data: { baseAmount: 50, effectiveTier: 'reduced', multiplier: 0.2 },
-        },
-      },
-    ])
-  })
+  // Tod, 29 Nov: a flagged or bonus-blocked account claims, but its prize
+  // waits until its standing clears, even while it pays for a membership.
+  it.each([
+    ['ineligible', null],
+    ['requires_verification', null],
+    ['requires_verification', 'premium'],
+  ] as const)(
+    'holds the First Trade prize of a %s account (membership: %s) until it clears',
+    async (bonusEligibility, tier) => {
+      await addUser('held', { data: { bonusEligibility } })
+      if (tier)
+        await rows(
+          `insert into user_entitlements (user_id, entitlement_id, expires_time, auto_renew)
+           values ('held', $1, now() + interval '10 days', true)`,
+          [`supporter-${tier}`]
+        )
+      await bet('held', 'm1', 10, 0)
+      const firstTrade = () => claim('held', 'starter-trades', 'first-trade')
+      const held = await firstTrade()
+      expect(held.newlyClaimed.map((c) => c.milestoneId)).toEqual([
+        'first-trade',
+      ])
+      expect(held.rewardAmount).toBe(0)
+      expect(await rewardRows('held')).toEqual([])
+      expect(await rewardTxns('held')).toEqual([])
+
+      await rows(
+        `update users set data = data - 'bonusEligibility' where id = 'held'`
+      )
+      expect((await firstTrade()).rewardAmount).toBe(50)
+      expect((await balance('held')).balance).toBe(50)
+    }
+  )
 
   it('rolls back the claim when the payout fails', async () => {
     await addUser('u')
@@ -782,10 +798,9 @@ describe('Newcomer rewards', () => {
       'half-year',
       'established',
     ])
-    // Newcomer's M50. The rest of Account Age pays Plus days, and freezes up
-    // to the free limit of 2.
+    // Newcomer's M50. The rest of Account Age pays freezes and Plus days.
     expect(paid.rewardAmount).toBe(50)
-    expect(paid.prize.freezes).toBe(2)
+    expect(paid.prize.freezes).toBe(4)
 
     const retry = await claim('flagged', 'account-age', 'newcomer')
     expect(retry.rewardAmount).toBe(0)
@@ -804,7 +819,7 @@ describe('Newcomer rewards', () => {
       balance: 50,
       total_deposits: 50,
     })
-    expect(await freezesOf('flagged')).toBe(2)
+    expect(await freezesOf('flagged')).toBe(4)
   })
 
   it.each(['newcomer', 'veteran'])(
@@ -886,8 +901,8 @@ describe('other trophies', () => {
     await buy(2, 0.5)
     jest.mocked(loadUserAchievements).mockImplementationOnce(loadLive)
     const result = await claim('u', 'charity-giveaways', 'big-heart')
-    // Entry Holder's M100 and freeze, then teal to indigo by colour: M50,
-    // three days of Plus and one more freeze (the free limit is 2).
+    // Entry Holder's M100 and freeze, then teal to indigo by colour: two more
+    // freezes, M50 and three days of Plus.
     expect(result.newlyClaimed.map((c) => c.milestoneId)).toEqual([
       'entry-holder',
       'good-cause',
@@ -895,7 +910,7 @@ describe('other trophies', () => {
       'big-heart',
     ])
     expect(result.rewardAmount).toBe(150)
-    expect(await freezesOf('u')).toBe(2)
+    expect(await freezesOf('u')).toBe(3)
 
     // Just short of Saint in exact numeric, which a float would round up to
     // 100,000: the claim and the nightly rank both see 99,999.
@@ -1729,14 +1744,14 @@ describe('trophy prizes', () => {
     // The two-day grant goes first and starts; the other waits behind it.
     expect(result.prize).toEqual({
       mana: 50,
-      freezes: 2, // the free limit
+      freezes: 3,
       membership: [
         { tier: 'basic', days: 1, grantedDays: 1, outcome: 'banked' },
         { tier: 'basic', days: 2, grantedDays: 2, outcome: 'started' },
       ],
     })
     expect(await balance('old')).toEqual({ balance: 50, total_deposits: 50 })
-    expect(await freezesOf('old')).toBe(2)
+    expect(await freezesOf('old')).toBe(3)
 
     const [txn] = await rewardTxns('old')
     expect(txn).toMatchObject({ amount: 50, from_type: 'BANK', token: 'M$' })
@@ -1746,7 +1761,7 @@ describe('trophy prizes', () => {
       baseAmount: 50,
       effectiveTier: 'free',
       multiplier: 1,
-      freezes: 2,
+      freezes: 3,
       membership: [
         { milestoneId: 'regular', tier: 'basic', days: 1 },
         { milestoneId: 'enthusiast', tier: 'basic', days: 2 },
@@ -1758,7 +1773,7 @@ describe('trophy prizes', () => {
       dabbler: { mana: 0, freezes: 1, tier: 'free', ...none, granted_ms: null },
       regular: {
         mana: 0,
-        freezes: 0, // over the free limit
+        freezes: 1,
         tier: 'free',
         m_tier: 'basic',
         days: 1,
@@ -1811,7 +1826,7 @@ describe('trophy prizes', () => {
     expect(broadcastUserUpdates).toHaveBeenCalledTimes(1)
     expect(broadcastUpdatedUser).toHaveBeenCalledWith({
       id: 'old',
-      streakForgiveness: 2,
+      streakForgiveness: 3,
     })
     // Paid milestones are reported for every account, not only new ones.
     expect(result.rewarded).toEqual(expect.arrayContaining(allFour))
@@ -1826,7 +1841,7 @@ describe('trophy prizes', () => {
     expect(again.rewardAmount).toBe(0)
     expect(again.prize).toEqual(NOTHING)
     expect(await balance('old')).toEqual({ balance: 50, total_deposits: 50 })
-    expect(await freezesOf('old')).toBe(2)
+    expect(await freezesOf('old')).toBe(3)
     expect(await rewardTxns('old')).toHaveLength(1)
     expect(await grantRows('old')).toHaveLength(2)
   })
@@ -1842,13 +1857,13 @@ describe('trophy prizes', () => {
     withTrades(250)
     expect((await enthusiast('old')).prize).toEqual({
       mana: 50,
-      freezes: 0, // the free limit was filled by the first two
+      freezes: 1,
       membership: [
         { tier: 'basic', days: 1, grantedDays: 1, outcome: 'banked' },
         { tier: 'basic', days: 2, grantedDays: 2, outcome: 'started' },
       ],
     })
-    expect(await freezesOf('old')).toBe(2)
+    expect(await freezesOf('old')).toBe(3)
     expect((await balance('old')).balance).toBe(50)
   })
 
@@ -1875,23 +1890,27 @@ describe('trophy prizes', () => {
     expect(await grantRows('old')).toHaveLength(1)
   })
 
-  // Tod, 29 Nov: freezes fill up to the shop's limit (free 2, Plus 3, Pro 5,
-  // Premium 10), except on Getting Started trophies.
-  it('fills freezes up to the shop limit, lowest milestone first, and never pays the rest', async () => {
-    await addOldUser('old', { streakForgiveness: 1 })
-    const result = await enthusiast('old')
-    expect(result.prize.freezes).toBe(1)
-    expect(await freezesOf('old')).toBe(2)
+  it('adds freezes above the limit the shop sells up to', async () => {
+    await addOldUser('old', { streakForgiveness: 10 })
+    expect((await enthusiast('old')).prize.freezes).toBe(3)
+    expect(await freezesOf('old')).toBe(13)
     expect(broadcastUpdatedUser).toHaveBeenCalledWith({
       id: 'old',
-      streakForgiveness: 2,
+      streakForgiveness: 13,
     })
+  })
+
+  // Tod, 29 Nov: trophies fill freezes up to 30 held, on every trophy.
+  it('fills freezes up to 30 held, lowest milestone first, and never pays the rest', async () => {
+    await addOldUser('old', { streakForgiveness: 29 })
+    const result = await enthusiast('old')
+    expect(result.prize).toMatchObject({ mana: 50, freezes: 1 })
+    expect(await freezesOf('old')).toBe(30)
     const recorded = await prizeRows('old', 'total-trades')
     expect(
       ['rookie', 'dabbler', 'regular'].map((id) => recorded[id].freezes)
     ).toEqual([1, 0, 0])
-    // The other parts still pay: M50 and the Plus days.
-    expect(result.prize.mana).toBe(50)
+    expect((await rewardTxns('old'))[0].data.data.freezes).toBe(1)
 
     // Using freezes later doesn't make the trimmed ones payable again.
     await rows(
@@ -1901,77 +1920,39 @@ describe('trophy prizes', () => {
     expect(await freezesOf('old')).toBe(0)
   })
 
-  it('pays no freeze to an account holding more than its limit, and takes none away', async () => {
-    await addOldUser('stocked', { streakForgiveness: 6 })
+  it('pays no freeze to an account holding more than 30, and takes none away', async () => {
+    await addOldUser('stocked', { streakForgiveness: 31 })
     const result = await enthusiast('stocked')
     expect(result.prize).toMatchObject({ mana: 50, freezes: 0 })
-    expect(await freezesOf('stocked')).toBe(6)
+    expect(await freezesOf('stocked')).toBe(31)
   })
 
-  it.each([
-    ['supporter-basic', 3],
-    ['supporter-premium', 10],
-  ])('fills up to the limit of a %s member', async (entitlement, limit) => {
-    await addOldUser('member', { streakForgiveness: limit - 1 })
-    await rows(
-      `insert into user_entitlements (user_id, entitlement_id, expires_time)
-       values ('member', $1, now() + interval '20 days')`,
-      [entitlement]
-    )
-    expect((await enthusiast('member')).prize.freezes).toBe(1)
-    expect(await freezesOf('member')).toBe(limit)
-  })
-
-  it('fills up to the higher limit of a paying member', async () => {
-    await addOldUser('member', { streakForgiveness: 4 })
-    await rows(
-      `insert into user_entitlements (user_id, entitlement_id, expires_time)
-       values ('member', 'supporter-plus', now() + interval '20 days')`
-    )
-    // Pro's limit is 5.
-    expect((await enthusiast('member')).prize.freezes).toBe(1)
-    expect(await freezesOf('member')).toBe(5)
-  })
-
-  it('lets a Getting Started trophy go past the limit', async () => {
-    await addUser('u', { data: { streakForgiveness: 2 } })
+  it('holds Getting Started freezes to the same limit', async () => {
+    await addUser('u', { data: { streakForgiveness: 30 } })
     await rows(
       `insert into private_users (id, data) values ('u', '{"pushToken": "token"}')`
     )
     const result = await claim('u', 'starter-push', 'stay-in-the-loop')
-    expect(result.prize.freezes).toBe(1)
-    expect(await freezesOf('u')).toBe(3)
+    expect(result.prize).toMatchObject({ mana: 500, freezes: 0 })
+    expect(await freezesOf('u')).toBe(30)
   })
 
-  it('pays a bonus-blocked account a fifth of the mana, the freezes and no membership days', async () => {
+  // Tod, 29 Nov: a bonus block holds the prize like a flag, rather than
+  // paying part of it for good.
+  it('leaves a bonus-blocked account unpaid, and pays the whole prize once it clears', async () => {
     await addOldUser('blocked', { bonusEligibility: 'ineligible' })
-    const result = await enthusiast('blocked')
-    expect(result.prize).toEqual({ mana: 10, freezes: 1, membership: [] })
-    expect(await balance('blocked')).toEqual({
-      balance: 10,
-      total_deposits: 10,
-    })
-    expect(await freezesOf('blocked')).toBe(1)
-    expect((await rewardTxns('blocked'))[0].data.data).toMatchObject({
-      baseAmount: 50,
-      effectiveTier: 'reduced',
-      multiplier: 0.2,
-      membership: [],
-    })
-    expect(await prizeRows('blocked', 'total-trades')).toMatchObject({
-      regular: { freezes: 0, tier: 'reduced', status: 'none', m_tier: null },
-      enthusiast: { mana: 10, tier: 'reduced', status: 'none', m_tier: null },
-    })
-    expect(await grantRows('blocked')).toEqual([])
-    expect(
-      await rows(`select * from user_entitlements where user_id = 'blocked'`)
-    ).toEqual([])
+    const unpaid = await enthusiast('blocked')
+    expect(unpaid.newlyClaimed).toHaveLength(4)
+    expect(unpaid.prize).toEqual(NOTHING)
+    expect(unpaid.rewarded).toEqual([])
+    expect(await prizeRows('blocked', 'total-trades')).toEqual({})
+    expect(await rewardTxns('blocked')).toEqual([])
 
-    // Each milestone pays once: better standing later doesn't pay it again.
     await setEligibility('blocked', 'verified')
-    expect((await enthusiast('blocked')).prize).toEqual(NOTHING)
-    expect((await balance('blocked')).balance).toBe(10)
-    expect(await grantRows('blocked')).toEqual([])
+    const paid = await enthusiast('blocked')
+    expect(paid.prize).toMatchObject({ mana: 50, freezes: 3 })
+    expect(paid.prize.membership).toHaveLength(2)
+    expect((await balance('blocked')).balance).toBe(50)
   })
 
   it('leaves a flagged account unpaid, and pays the whole prize once it is unflagged', async () => {
@@ -1987,7 +1968,7 @@ describe('trophy prizes', () => {
     await setEligibility('flagged', 'verified')
     const paid = await enthusiast('flagged')
     expect(paid.newlyClaimed).toEqual([])
-    expect(paid.prize).toMatchObject({ mana: 50, freezes: 2 })
+    expect(paid.prize).toMatchObject({ mana: 50, freezes: 3 })
     expect(paid.prize.membership).toHaveLength(2)
     expect(paid.rewarded).toHaveLength(4)
     expect((await balance('flagged')).balance).toBe(50)
@@ -2018,74 +1999,31 @@ describe('trophy prizes', () => {
       expect((await balance('flagged')).balance).toBe(0)
     })
 
-    it('pay a bonus-blocked account holding only free days its reduced prize', async () => {
+    it('pay a bonus-blocked account holding only free days nothing', async () => {
       await addOldUser('blocked', { bonusEligibility: 'ineligible' })
       await gift('blocked', 'basic')
-      expect((await enthusiast('blocked')).prize).toEqual({
-        mana: 10,
-        freezes: 1, // a bonus-blocked account's limit
-        membership: [],
-      })
-      expect((await rewardTxns('blocked'))[0].data.data).toMatchObject({
-        effectiveTier: 'reduced',
-        multiplier: 0.2,
-      })
+      expect((await enthusiast('blocked')).prize).toEqual(NOTHING)
+      expect(await rewardTxns('blocked')).toEqual([])
       expect(await grantRows('blocked')).toHaveLength(1)
     })
 
-    it('pay a flagged account in full while it pays for a membership, even one set aside', async () => {
+    // Tod, 29 Nov: unlike other bonuses, a paid membership doesn't lift a
+    // flag for trophies.
+    it('pay a flagged account nothing while it pays for a membership, and in full once cleared', async () => {
       await addOldUser('member', { bonusEligibility: 'requires_verification' })
       await rows(
         `insert into user_entitlements (user_id, entitlement_id, expires_time)
          values ('member', 'supporter-basic', now() + interval '10 days')`
       )
-      // Free Premium days take over the supporter row; paid Plus waits.
-      await gift('member', 'premium')
-      const result = await enthusiast('member')
-      expect(result.prize).toMatchObject({ mana: 50, freezes: 3 })
-      expect(result.prize.membership).toHaveLength(2)
-      expect((await rewardTxns('member'))[0].data.data).toMatchObject({
-        effectiveTier: 'premium',
-        multiplier: 1,
-      })
-    })
+      expect((await enthusiast('member')).prize).toEqual(NOTHING)
+      expect(await prizeRows('member', 'total-trades')).toEqual({})
 
-    it('pay a flagged paying member in full once its free days have run out, before the paid ones are back', async () => {
-      await addOldUser('member', { bonusEligibility: 'requires_verification' })
-      await rows(
-        `insert into user_entitlements (user_id, entitlement_id, expires_time)
-         values ('member', 'supporter-basic', now() + interval '10 days')`
-      )
-      await gift('member', 'premium')
-      // The free days ended a minute ago. The scheduler has not run yet, so
-      // the paid Plus days are still set aside and no entitlement is active.
-      await db.exec(`
-        update membership_grants
-          set started_time = now() - interval '5 days', ends_time = now() - interval '1 minute'
-          where user_id = 'member';
-        update user_entitlements set expires_time = now() - interval '1 minute'
-          where user_id = 'member';
-      `)
-      expect(
-        await rows(
-          `select 1 from user_entitlements where user_id = 'member' and expires_time > now()`
-        )
-      ).toEqual([])
-
-      const result = await enthusiast('member')
-      expect(result.prize).toMatchObject({ mana: 50, freezes: 3 })
-      // Paid as the Plus member it is, and none of its days are skipped.
+      await setEligibility('member', 'verified')
+      const paid = await enthusiast('member')
+      expect(paid.prize).toMatchObject({ mana: 50, freezes: 3 })
       expect((await rewardTxns('member'))[0].data.data).toMatchObject({
         effectiveTier: 'basic',
         multiplier: 1,
-      })
-      expect(result.prize.membership.map((m) => m.outcome).sort()).toEqual([
-        'banked',
-        'started',
-      ])
-      expect(await prizeRows('member', 'total-trades')).toMatchObject({
-        regular: { status: 'granted' },
-        enthusiast: { status: 'granted' },
       })
     })
 
@@ -2099,7 +2037,7 @@ describe('trophy prizes', () => {
     })
   })
 
-  it('leaves a milestone that pays only membership days unpaid for a bonus-blocked account', async () => {
+  it('holds every milestone of a bonus-blocked account, membership days included, until it clears', async () => {
     await addUser('u', { data: { bonusEligibility: 'ineligible' } })
     // 25 market-days: In the Groove, which pays three days of Pro.
     for (let day = 0; day < 25; day++) await bet('u', 'm1', 10, day)
@@ -2107,30 +2045,16 @@ describe('trophy prizes', () => {
     expect(first.newlyClaimed.map((c) => c.milestoneId)).toContain(
       'in-the-groove'
     )
-    expect(first.prize.membership).toEqual([])
-    const paidBefore = await prizeRows('u', 'starter-trades')
-    expect(paidBefore['first-trade']).toMatchObject({ mana: 10 })
-    expect(paidBefore['in-the-groove']).toBeUndefined()
-    expect(first.rewarded.map((r) => r.milestoneId)).not.toContain(
-      'in-the-groove'
-    )
-    const txns = (await rewardTxns('u')).length
+    expect(first.prize).toEqual(NOTHING)
+    expect(await prizeRows('u', 'starter-trades')).toEqual({})
 
     await setEligibility('u', 'verified')
     const later = await claim('u', 'starter-trades', 'in-the-groove')
     expect(later.newlyClaimed).toEqual([])
-    expect(later.prize).toEqual({
-      mana: 0,
-      freezes: 0,
-      membership: [
-        { tier: 'plus', days: 3, grantedDays: 3, outcome: 'started' },
-      ],
-    })
-    expect(later.rewardAmount).toBe(0)
-    expect(await rewardTxns('u')).toHaveLength(txns)
-    expect(
-      (await prizeRows('u', 'starter-trades'))['in-the-groove']
-    ).toMatchObject({ mana: 0, m_tier: 'plus', days: 3, outcome: 'started' })
+    expect(later.prize.mana).toBe(250) // M50 x3 and M100
+    expect(later.prize.membership).toEqual([
+      { tier: 'plus', days: 3, grantedDays: 3, outcome: 'started' },
+    ])
     expect(await grantRows('u')).toEqual([
       {
         tier: 'plus',
@@ -2186,7 +2110,7 @@ describe('trophy prizes', () => {
 
       const paid = await enthusiast('old')
       expect(paid.newlyClaimed).toEqual([])
-      expect(paid.prize).toMatchObject({ mana: 50, freezes: 2 })
+      expect(paid.prize).toMatchObject({ mana: 50, freezes: 3 })
       expect(paid.prize.membership).toHaveLength(2)
       expect(paid.rewarded).toHaveLength(4)
       expect((await balance('old')).balance).toBe(50)
@@ -2390,7 +2314,7 @@ describe('trophy prizes', () => {
     }
     expect((await enthusiast('old')).prize).toMatchObject({
       mana: 50,
-      freezes: 2,
+      freezes: 3,
     })
   })
 
@@ -2433,10 +2357,10 @@ describe('trophy prizes', () => {
       // The rest of the prize is paid; only the days wait.
       expect(result.prize).toEqual({
         mana: 0,
-        freezes: 2, // the free limit
+        freezes: 3,
         membership: [pending],
       })
-      expect(await freezesOf('old')).toBe(2)
+      expect(await freezesOf('old')).toBe(3)
       expect((await prizeRows('old', 'total-trades')).regular).toMatchObject({
         m_tier: 'basic',
         days: 1,
@@ -2448,7 +2372,7 @@ describe('trophy prizes', () => {
 
       // Any later claim retries what is pending before it answers.
       const next = await claim('old', 'account-age', 'newcomer')
-      expect(next.prize).toEqual({ mana: 0, freezes: 0, membership: [] }) // at the limit
+      expect(next.prize).toEqual({ mana: 0, freezes: 1, membership: [] })
       expect(grant).toHaveBeenCalledTimes(2)
       expect((await prizeRows('old', 'total-trades')).regular).toMatchObject({
         status: 'granted',
@@ -2676,7 +2600,7 @@ describe('trophy prizes', () => {
         // The rest of the prize was paid before the ban.
         expect(result.prize).toEqual({
           mana: 0,
-          freezes: 2, // the free limit
+          freezes: 3,
           membership: [
             { tier: 'basic', days: 1, grantedDays: 0, outcome: 'skipped' },
           ],
@@ -2865,11 +2789,12 @@ describe('trophy prizes', () => {
       })
     })
 
+    // Tod, 29 Nov: trophy days queue in full, past the 30-day holding cap.
     it.each([
       ['banked behind a paid Premium membership', true],
       ['already running', false],
     ])(
-      'report the holding cap when the account holds 30 free days %s',
+      'queue the days in full behind 30 free days %s',
       async (_, paidPremium) => {
         await addOldUser('old')
         if (paidPremium) {
@@ -2885,43 +2810,32 @@ describe('trophy prizes', () => {
           source: 'admin',
           sourceId: 'gift',
         })
-        const grant = jest.spyOn(membershipGrants, 'grantMembershipDays')
-        const result = await enthusiast('old').finally(() =>
-          grant.mockRestore()
-        )
-        // Mana and freezes are not affected by the cap.
+        const result = await enthusiast('old')
         expect(result.prize).toEqual({
           mana: 50,
           freezes: 3,
           membership: [
-            { tier: 'basic', days: 1, grantedDays: 0, outcome: 'capped' },
-            { tier: 'basic', days: 2, grantedDays: 0, outcome: 'capped' },
+            { tier: 'basic', days: 1, grantedDays: 1, outcome: 'banked' },
+            { tier: 'basic', days: 2, grantedDays: 2, outcome: 'banked' },
           ],
         })
         expect(await prizeRows('old', 'total-trades')).toMatchObject({
-          regular: { status: 'granted', outcome: 'capped', granted_ms: 0 },
-          enthusiast: { status: 'granted', outcome: 'capped', granted_ms: 0 },
+          regular: { status: 'granted', outcome: 'banked', granted_ms: DAY },
+          enthusiast: {
+            status: 'granted',
+            outcome: 'banked',
+            granted_ms: 2 * DAY,
+          },
         })
-        // No grant is made: not even one of the moments that have passed
-        // since running days filled the cap. The rows are the receipts.
-        expect(grant).not.toHaveBeenCalled()
         expect(await grantRows('old')).toEqual([
           expect.objectContaining({
             source: 'admin',
             status: paidPremium ? 'banked' : 'active',
           }),
+          // Settled larger first.
+          expect.objectContaining({ duration_ms: 2 * DAY, status: 'banked' }),
+          expect.objectContaining({ duration_ms: DAY, status: 'banked' }),
         ])
-        // Capped is final: more room later doesn't grant these again.
-        await rows(`delete from membership_grants where user_id = 'old'`)
-        await rows(`delete from user_entitlements where user_id = 'old'`)
-        await ageRewards('old')
-        await settleTrophyPrizes()
-        expect((await claim('old', 'account-age', 'newcomer')).prize).toEqual({
-          mana: 0,
-          freezes: 0, // at the free limit already
-          membership: [],
-        })
-        expect(await grantRows('old')).toEqual([])
       }
     )
 
@@ -2945,7 +2859,7 @@ describe('trophy prizes', () => {
       // Mana and freezes are not affected by the cap.
       expect(result.prize).toEqual({
         mana: 50,
-        freezes: 2, // the free limit
+        freezes: 3,
         membership: [
           { tier: 'basic', days: 1, grantedDays: 0, outcome: 'capped' },
           { tier: 'basic', days: 2, grantedDays: 0, outcome: 'capped' },
@@ -2962,7 +2876,7 @@ describe('trophy prizes', () => {
       ])
     })
 
-    it('report a grant the holding cap cut short', async () => {
+    it('grant trophy days in full when the holding cap has room for part', async () => {
       await addOldUser('old')
       await membershipGrants.grantMembershipDays(pg(), {
         userId: 'old',
@@ -2972,10 +2886,12 @@ describe('trophy prizes', () => {
         sourceId: 'gift',
       })
       const [part] = (await regular('old')).prize.membership
-      expect(part).toMatchObject({ tier: 'basic', days: 1, outcome: 'banked' })
-      // Half a day was left under the cap, plus the moments since the gift.
-      expect(part.grantedDays).toBeGreaterThanOrEqual(0.5)
-      expect(part.grantedDays).toBeLessThan(0.51)
+      expect(part).toEqual({
+        tier: 'basic',
+        days: 1,
+        grantedDays: 1,
+        outcome: 'banked',
+      })
     })
   })
 
@@ -3161,11 +3077,11 @@ describe('rank title prizes', () => {
     for (let i = 1; i <= 6; i++) await holder(`u${i}`, 1_000_000 - i * 1_000)
     await updateTrophyRanks()
 
-    // Mega's 30 Premium days go first and fill the 30-day holding cap, so
-    // Super's Pro days are recorded as capped and no grant is made for them.
+    // Mega's 30 Premium days start; Super's Pro days queue behind them in
+    // full (Tod, 29 Nov: trophy days skip the 30-day holding cap).
     expect(await prizeRows('u1', 'net-worth')).toEqual({
       'rank:mega': mega,
-      'rank:super': { ...superPrize, outcome: 'capped', granted_ms: 0 },
+      'rank:super': { ...superPrize, outcome: 'banked' },
     })
     expect(await grantRows('u1')).toEqual([
       {
@@ -3174,6 +3090,13 @@ describe('rank title prizes', () => {
         source: 'trophy-rank',
         source_id: 'net-worth/mega',
         status: 'active',
+      },
+      {
+        tier: 'plus',
+        duration_ms: 14 * DAY,
+        source: 'trophy-rank',
+        source_id: 'net-worth/super',
+        status: 'banked',
       },
     ])
     expect(Object.keys(await prizeRows('u5', 'net-worth')).sort()).toEqual([
@@ -3208,10 +3131,10 @@ describe('rank title prizes', () => {
         `select count(*)::int as n from user_trophy_rewards where milestone_id like 'rank:%'`
       )
     ).toEqual([{ n: 11 }])
-    // One grant each: Mega for the top five, Super for sixth place.
+    // One grant per prize: Mega and Super for the top five, Super for sixth.
     expect(
       await rows(`select count(*)::int as n from membership_grants`)
-    ).toEqual([{ n: 6 }])
+    ).toEqual([{ n: 11 }])
 
     // Sixth place climbs to first: Mega is new, Super is not paid again.
     await rows(
@@ -3220,15 +3143,14 @@ describe('rank title prizes', () => {
     await updateTrophyRanks()
     const climbed = await prizeRows('u6', 'net-worth')
     expect(climbed['rank:super']).toEqual(superPrize)
-    // About 16 days fit under the cap behind the Pro days still running.
+    // All 30 days, queued behind the Pro days still running.
     expect(climbed['rank:mega']).toMatchObject({
       m_tier: 'premium',
       days: 30,
       status: 'granted',
       outcome: 'banked',
+      granted_ms: 30 * DAY,
     })
-    expect(climbed['rank:mega'].granted_ms / DAY).toBeGreaterThanOrEqual(16)
-    expect(climbed['rank:mega'].granted_ms / DAY).toBeLessThan(16.01)
     expect(await grantRows('u6')).toHaveLength(2)
     expect(relayMembershipBroadcast).toHaveBeenCalledTimes(1)
     expect(relayMembershipBroadcast).toHaveBeenCalledWith('u6')
@@ -3238,7 +3160,7 @@ describe('rank title prizes', () => {
     )
     await updateTrophyRanks()
     expect(Object.keys(await prizeRows('u1', 'net-worth'))).toHaveLength(2)
-    expect(await grantRows('u1')).toHaveLength(1)
+    expect(await grantRows('u1')).toHaveLength(2)
   })
 
   it('leaves a flagged or bonus-blocked holder unpaid until its standing allows membership days', async () => {
@@ -3289,8 +3211,8 @@ describe('rank title prizes', () => {
       .mockRejectedValueOnce(new Error('Database restarting'))
     try {
       await updateTrophyRanks()
-      // Mega failed and stays owed. Super waits behind it rather than take
-      // 14 of the 30 days of room Mega's Premium days are owed.
+      // Mega failed and stays owed. Super waits behind it, so the days
+      // keep their order.
       expect(await prizeRows('u', 'net-worth')).toMatchObject({
         'rank:mega': { status: 'pending', outcome: null },
         'rank:super': { status: 'pending', outcome: null },
@@ -3303,16 +3225,16 @@ describe('rank title prizes', () => {
            membership_next_attempt_time = now() - interval '1 second'`
       )
       await settleTrophyPrizes()
-      expect(grant).toHaveBeenCalledTimes(2)
+      expect(grant).toHaveBeenCalledTimes(3)
     } finally {
       grant.mockRestore()
     }
-    // Mega in full, then Super finds the cap full.
+    // Mega starts, then Super queues behind it.
     expect(await prizeRows('u', 'net-worth')).toEqual({
       'rank:mega': mega,
-      'rank:super': { ...superPrize, outcome: 'capped', granted_ms: 0 },
+      'rank:super': { ...superPrize, outcome: 'banked' },
     })
-    expect(await grantRows('u')).toHaveLength(1)
+    expect(await grantRows('u')).toHaveLength(2)
     expect(relayMembershipBroadcast).toHaveBeenCalledWith('u')
   })
 
@@ -3332,18 +3254,18 @@ describe('rank title prizes', () => {
 
       // The next night, with no sweep in between and the wait still running.
       await updateTrophyRanks()
-      expect(grant).toHaveBeenCalledTimes(2)
+      expect(grant).toHaveBeenCalledTimes(3)
       expect(await prizeRows('u', 'net-worth')).toEqual({
         'rank:mega': mega,
-        'rank:super': { ...superPrize, outcome: 'capped', granted_ms: 0 },
+        'rank:super': { ...superPrize, outcome: 'banked' },
       })
-      expect(await grantRows('u')).toHaveLength(1)
+      expect(await grantRows('u')).toHaveLength(2)
       // The membership that started is announced.
       expect(relayMembershipBroadcast).toHaveBeenCalledTimes(2)
 
       // Nothing is pending now: a third night grants and announces nothing.
       await updateTrophyRanks()
-      expect(grant).toHaveBeenCalledTimes(2)
+      expect(grant).toHaveBeenCalledTimes(3)
       expect(relayMembershipBroadcast).toHaveBeenCalledTimes(2)
       expect(
         await rows(`select count(*)::int as n from user_trophy_rewards`)

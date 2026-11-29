@@ -2354,6 +2354,42 @@ it('records a grant the holding cap cuts to nothing as a used receipt', async ()
   ).toMatchObject({ outcome: 'duplicate', grant: { status: 'used' } })
 })
 
+// Tod, 29 Nov: trophy prizes queue in full rather than lose what's over.
+it('banks the whole duration past the holding cap when uncapped', async () => {
+  jest.spyOn(Date, 'now').mockReturnValue(Date.now())
+  await grantMembershipDays(pg, { ...input, durationMs: 30 * DAY_MS })
+  const queued = await grantMembershipDays(pg, {
+    ...input,
+    sourceId: 'queued',
+    durationMs: 5 * DAY_MS,
+    uncapped: true,
+  })
+  expect(queued).toMatchObject({
+    outcome: 'banked',
+    grant: { status: 'banked', durationMs: 5 * DAY_MS },
+  })
+  expect(queued.grant.note ?? '').not.toContain('Holding cap')
+})
+
+it('sends no free-days expiry notice when free days of the same tier start next', async () => {
+  const endsTime = Date.UTC(2026, 10, 29, 2)
+  const clock = jest.spyOn(Date, 'now').mockReturnValue(endsTime - 10 * DAY_MS)
+  // Ten days: too far off for a notice when it starts.
+  await grantMembershipDays(pg, { ...input, durationMs: 10 * DAY_MS })
+  await grantMembershipDays(pg, {
+    ...input,
+    sourceId: 'next',
+    durationMs: 2 * DAY_MS,
+    uncapped: true,
+  })
+  clock.mockReturnValue(endsTime - DAY_MS)
+  await checkSubscriptionExpiry()
+  expect(
+    await rows('select notice_key from membership_notice_deliveries')
+  ).toEqual([])
+  expect(createPushNotifications).not.toHaveBeenCalled()
+})
+
 it.each([
   { ends: Date.UTC(2026, 10, 25), expected: 'Nov 24, 4:00 PM PT' },
   { ends: Date.UTC(2026, 6, 25), expected: 'Jul 24, 5:00 PM PT' },

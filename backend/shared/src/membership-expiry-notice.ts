@@ -63,6 +63,15 @@ export async function writeExpiryNotice(
 
   const view = grant_id ? await readMembershipGrantView(tx, userId, now) : null
   if (grant_id && view?.active?.id !== grant_id) return null
+  // Free days of the same tier start as these end: nothing changes for the
+  // member, so no notice. Queued trophy prizes chain many short grants
+  // (Tod, 29 Nov). A change of tier is still announced.
+  if (
+    grant_id &&
+    view?.next?.kind === 'free' &&
+    view.next.tier === view.active?.tier
+  )
+    return null
   const reason = grant_id
     ? 'free_days'
     : auto_renew
