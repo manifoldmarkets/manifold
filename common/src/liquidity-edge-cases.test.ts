@@ -136,13 +136,14 @@ describe('the search for the most that passes', () => {
     expect(calls).toBeLessThanOrEqual(1102)
   })
 
-  it('answers a small request on a market at its floor with 1e14 pending (the GPT reviewer)', () => {
+  it('answers a small request on a market at its floor with 1e14 pending at once: past the magnitude limit (the GPT reviewer)', () => {
     const contract = binaryMarket({ YES: 100, NO: 100 }, 1e14)
     const rows = [par('house', 1e14 + 100)]
-    const plan = accepted(planFor(contract, rows, { amount: 5 }, OFF))
-    expect(plan.snapshot.mode).toBe('legacy')
-    expect(plan.amountPlanned).toBe(5)
-    expect(plan.mostWithdrawable).toBe(1e14)
+    expect(planFor(contract, rows, { amount: 5 }, OFF)).toMatchObject({
+      ok: false,
+      code: 'too-large',
+      mostWithdrawable: 0,
+    })
   })
 })
 
@@ -200,12 +201,12 @@ describe('a market that keeps no LP shares', () => {
     // Pending only, so no pool limit binds: near the providers' whole net,
     // the share-shift check's rounding refuses some amounts just under ones
     // it passes. A plan names at least what it plans.
-    const contract = binaryMarket({ YES: 1000, NO: 1000 }, 9e9)
-    const rows = [par('house', 4e9), par('bob', 2.9e9)]
+    const contract = binaryMarket({ YES: 1000, NO: 1000 }, 9e8)
+    const rows = [par('house', 4e8), par('bob', 2.9e8)]
     const searched = accepted(
       planFor(contract, rows, { amount: 1 }, OFF)
     ).mostWithdrawable
-    const amount = 6894954074.95
+    const amount = 689326508.76
     expect(amount).toBeGreaterThan(searched)
     const plan = accepted(planFor(contract, rows, { amount }, OFF))
     expect(plan.amountPlanned).toBe(amount)
@@ -215,35 +216,29 @@ describe('a market that keeps no LP shares', () => {
   })
 
   it('names at least what a request down to a target plans, there too', () => {
-    // 6e9 pending and a pool of 1e9 a side, down to a target that asks
+    // 6e8 pending and a pool of 1e8 a side, down to a target that asks
     // for an amount the share-shift check passes above the searched most.
-    const contract = binaryMarket({ YES: 1e9, NO: 1e9 }, 6e9)
-    const rows = [par('house', 4e9), par('bob', 2.9e9)]
+    const contract = binaryMarket({ YES: 1e8, NO: 1e8 }, 6e8)
+    const rows = [par('house', 4e8), par('bob', 2.9e8)]
     const searched = accepted(
       planFor(contract, rows, { amount: 1 }, OFF)
     ).mostWithdrawable
     const plan = accepted(
-      planFor(contract, rows, { allPendingThenPoolsDownTo: 105052499.63 }, OFF)
+      planFor(contract, rows, { allPendingThenPoolsDownTo: 10673802.78 }, OFF)
     )
     expect(plan.amountPlanned).toBe(plan.amountAsked)
     expect(plan.amountPlanned).toBeGreaterThan(searched)
     expect(plan.mostWithdrawable).toBeGreaterThanOrEqual(plan.amountPlanned)
   })
 
-  it('withdraws from pools too large for the settlement bound, as branch A did (#4391)', () => {
+  it('refuses pools past the magnitude limit, which branch A withdrew from (#4391), in either mode', () => {
+    // The settlement bound binds only above the limit, so a market that
+    // keeps no LP shares meets the limit first, and is refused there.
     const contract = binaryMarket({ YES: 1e10, NO: 1e10 })
-    const plan = accepted(
-      planFor(contract, [par('house', 1e10)], { amount: 1 }, OFF)
-    )
-    expect(plan.after.pool).toEqual({ YES: 1e10 - 1, NO: 1e10 - 1 })
-    // On a market that keeps LP shares the bound holds, and the refusal
-    // says nothing can be withdrawn.
-    const refused = planFor(contract, [par('house', 1e10)], { amount: 1 }, ON)
-    expect(refused).toMatchObject({
-      ok: false,
-      code: 'settlement',
-      mostWithdrawable: 0,
-    })
+    for (const switches of [OFF, ON])
+      expect(
+        planFor(contract, [par('house', 1e10)], { amount: 1 }, switches)
+      ).toMatchObject({ ok: false, code: 'too-large', mostWithdrawable: 0 })
   })
 })
 
@@ -310,27 +305,30 @@ describe('the drizzle', () => {
     expect(getRowDeployAmount({ amount: 100, pending: 100 })).toBe(25)
   })
 
-  it("takes nothing off pending that the pools can't hold whole (the GPT reviewer: part of it in)", () => {
-    // Pool sides of 2^49 move by eighths: a quarter of 0.8, 0.2, would go in
-    // as 0.25, and 0.2 would come off pending for a pool paid 0.25 more.
-    // (The reviewer's: sides of 2^52 took 1.25 as 1.)
+  it("takes nothing off pending that the pools as stored can't hold whole (the GPT reviewer: part of it in)", () => {
+    // Sides of 605,326,998.234: a part of 1e-6 is stored as 9e-7 more on
+    // each (the decimals a side is kept as), and 1e-6 would come off
+    // pending for a pool paid 9e-7 more. (The reviewer's: sides of 8e14
+    // were stored 0.1 more for 0.125 taken off; past the limit now.)
+    const sides = { YES: 605326998.234, NO: 605326998.234 }
     const plan = run(
-      { kind: 'binary', pool: { YES: 2 ** 49, NO: 2 ** 49 }, p: 0.5 },
-      { market: 0.8, answers: {} },
-      [par('a', 2 ** 49), add('b', 0.8, 'b1')]
+      { kind: 'binary', pool: sides, p: 0.5 },
+      { market: 4e-6, answers: {} },
+      [par('a', 605326998), add('b', 4e-6, 'b1')]
     )
     expect(plan.rows).toEqual([])
     expect(plan.amount).toBe(0)
-    expect(plan.buckets[0]).toMatchObject({ after: 0.8, own: 0, joint: 0 })
+    expect(plan.buckets[0]).toMatchObject({ after: 4e-6, own: 0, joint: 0 })
     expect(plan.buckets[0].waits).toMatch(/so little/)
-    // A part a pool side can hold exactly goes in.
+    // Where the side as stored grows by the part exactly, it goes in, though
+    // as a double it is 1.0133e-6 more: sides of 5e8.
     const exact = run(
-      { kind: 'binary', pool: { YES: 2 ** 49, NO: 2 ** 49 }, p: 0.5 },
-      { market: 1, answers: {} },
-      [par('a', 2 ** 49), add('b', 1, 'b1')]
+      { kind: 'binary', pool: { YES: 5e8, NO: 5e8 }, p: 0.5 },
+      { market: 4e-6, answers: {} },
+      [par('a', 5e8), add('b', 4e-6, 'b1')]
     )
     expect(exact.rows).toEqual([
-      expect.objectContaining({ id: 'b1', amount: 0.25 }),
+      expect.objectContaining({ id: 'b1', amount: 1e-6 }),
     ])
   })
 
@@ -630,19 +628,123 @@ describe('the review of be92da915', () => {
     // An amount past it on a market within it.
     expect(
       planFor(binaryMarket({ YES: 1000, NO: 1000 }, 10), [par('house', 2000)], {
-        amount: 2e15,
+        amount: 2e9,
       })
     ).toMatchObject({ ok: false, code: 'too-large' })
     // The limit itself is within it.
     expect(
       planFor(
-        binaryMarket({ YES: 100, NO: 100 }, 1e15),
-        [par('house', 2e15)],
+        binaryMarket({ YES: 100, NO: 100 }, 1e9),
+        [par('house', 2e9)],
         {
           amount: 1,
         },
         OFF
       ).ok
     ).toBe(true)
+  })
+})
+
+describe('the review of c7716fb24', () => {
+  const run = (
+    pools: Parameters<typeof getLiquidityDeployPlan>[0]['pools'],
+    buckets: Parameters<typeof getLiquidityDeployPlan>[0]['buckets'],
+    liquidities: LiquidityProvision[]
+  ) =>
+    getLiquidityDeployPlan({
+      pools,
+      buckets,
+      liquidities,
+      jointPace: { market: 0.5, answer: 0.5 },
+      now: 1,
+    })
+
+  it("refuses the reviewer's large withdrawals at the limit of Ṁ1e9 (8e14, 5e14)", () => {
+    // The legacy intent from 8e14 pending and 8e14 a side credited
+    // Ṁ1,599,999,999,999,900; and 5e14 out of 1e15 pending, to providers of
+    // 3e14, 7e14 and 0.02, came to a cent more in credits than the debit.
+    expect(
+      planFor(
+        binaryMarket({ YES: 8e14, NO: 8e14 }, 8e14),
+        [par('house', 1.6e15)],
+        { allPendingThenPoolsDownTo: 100 },
+        OFF
+      )
+    ).toMatchObject({ ok: false, code: 'too-large', mostWithdrawable: 0 })
+    expect(
+      planFor(
+        binaryMarket({ YES: 100, NO: 100 }, 1e15),
+        [par('house', 3e14), par('bob', 7e14), par('carol', 0.02)],
+        { amount: 5e14 },
+        OFF
+      )
+    ).toMatchObject({ ok: false, code: 'too-large' })
+  })
+
+  it('refuses an intent whose own amount is past the limit on a market within it', () => {
+    // 9e8 pending and 9e8 a side: the intent comes to about 1.8e9.
+    for (const switches of [OFF, ON])
+      expect(
+        planFor(
+          binaryMarket({ YES: 9e8, NO: 9e8 }, 9e8),
+          [par('house', 2e9)],
+          { allPendingThenPoolsDownTo: 100 },
+          switches
+        )
+      ).toMatchObject({ ok: false, code: 'too-large', mostWithdrawable: 0 })
+  })
+
+  it("leaves a deploy that would take a pool past the limit pending, and the reviewer's 8e14 and 1.2e15", () => {
+    // Sides of 9.9e8 and an add of 2e8: a quarter would take them to
+    // 1.04e9. The run waits whole; the add stays pending, to be withdrawn
+    // or paid out at resolution.
+    const crossing = run(
+      { kind: 'binary', pool: { YES: 9.9e8, NO: 9.9e8 }, p: 0.5 },
+      { market: 2e8, answers: {} },
+      [par('a', 9.9e8), add('b', 2e8, 'b1')]
+    )
+    expect(crossing).toMatchObject({ amount: 0, rows: [], pools: [] })
+    expect(crossing.buckets[0]).toMatchObject({ before: 2e8, after: 2e8 })
+    expect(crossing.rowsWait).toMatch(/too large/)
+    // 8e14 a side, and four buckets of 3e14.
+    expect(
+      run(
+        { kind: 'binary', pool: { YES: 8e14, NO: 8e14 }, p: 0.5 },
+        { market: 4, answers: {} },
+        [par('a', 8e14), add('b', 4, 'b1')]
+      )
+    ).toMatchObject({ amount: 0, rows: [] })
+    const answers = Object.fromEntries(
+      cpmmMulti2SumToOneCreationPools([0.25, 0.25, 0.25, 0.25], 4000).map(
+        (x, i) => ['a' + i, { pool: { YES: x.poolYes, NO: x.poolNo }, p: x.p }]
+      )
+    )
+    expect(
+      run(
+        { kind: 'linked', answers },
+        { market: 3e14, answers: { a0: 3e14, a1: 3e14, a2: 3e14 } },
+        [par('a', 4000)]
+      )
+    ).toMatchObject({ amount: 0, rows: [], pools: [] })
+  })
+
+  it('puts dust of a row in whole with no LP shares, and the joint part and other rows go in (P3)', () => {
+    // Pools of 1,000 a side, 500 shares out, Ṁ100 joint, and one row of a
+    // subnormal: its issue would round to 0 shares, which used to make the
+    // whole run wait.
+    const plan = run(
+      { kind: 'binary', pool: { YES: 1000, NO: 1000 }, p: 0.5 },
+      { market: 100 + 5e-324 + 8, answers: {} },
+      [
+        { ...par('a', 500), shares: 500 },
+        add('b', 5e-324, 'b1'),
+        add('c', 8, 'c1'),
+      ]
+    )
+    expect(plan.amount).toBeGreaterThan(50)
+    const rows = Object.fromEntries(plan.rows.map((r) => [r.id, r]))
+    expect(rows.b1).toMatchObject({ issued: 0, pending: 0 })
+    expect(rows.c1.issued).toBeGreaterThan(0)
+    expect(rows.c1.amount).toBe(2)
   })
 })

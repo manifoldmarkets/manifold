@@ -37,6 +37,7 @@ import {
   getPendingBucketSplit,
   hasOwnPending,
   isWithinLiquidityMagnitude,
+  LIQUIDITY_MAGNITUDE_LIMIT,
   LiquidityPools,
   PendingBucket,
 } from './liquidity-units'
@@ -369,6 +370,17 @@ const toCents = (amount: number) =>
   Math.floor(amount * 100 * (1 + 1e-12) + 1e-9)
 const cents = (amount: number) => toCents(amount) / 100
 
+// A market, or an amount, past LIQUIDITY_MAGNITUDE_LIMIT.
+const tooLarge = (): LiquidityWithdrawalRefusal => ({
+  ...refusal(
+    'too-large',
+    `This market's liquidity is too large to withdraw from exactly: ${atMost(
+      0
+    )}`
+  ),
+  mostWithdrawable: 0,
+})
+
 const atMost = (most: number) =>
   `at most ${formatMoneyWithDecimals(
     most
@@ -619,15 +631,7 @@ export function getLiquidityWithdrawalPlan(
       asked,
     ])
   )
-    return {
-      ...refusal(
-        'too-large',
-        `This market's liquidity is too large to withdraw from exactly: ${atMost(
-          0
-        )}`
-      ),
-      mostWithdrawable: 0,
-    }
+    return tooLarge()
 
   const args = { state, request, switches, pools: market.pools, linked }
   return marketUsesLpUnits(contract, liquidities, switches.lpUnitsEnabled)
@@ -1113,6 +1117,8 @@ const planByShares = (
     ? Math.max(0, exactSum([worstBefore, -target]))
     : 0
   const amountAsked = exactSum([totalPending, wanted])
+  if (!(amountAsked <= LIQUIDITY_MAGNITUDE_LIMIT))
+    return { ...tooLarge(), snapshot }
   const binds: LiquidityWithdrawalPlan['binds'] = []
   let poolAsked = wanted
   let result = evaluate(fraction, poolAsked)
@@ -1419,6 +1425,13 @@ const planBeforeShares = (
     ? Math.max(0, worstBefore - request.allPendingThenPoolsDownTo)
     : 0
   const amountAsked = pending + wantedFromPool
+  // The amount the intent comes to, within the limit as an amount asked
+  // for is.
+  if (!(amountAsked <= LIQUIDITY_MAGNITUDE_LIMIT))
+    return {
+      ...tooLarge(),
+      snapshot,
+    }
   const most = mostWithdrawable()
   const binds: LiquidityWithdrawalPlan['binds'] = []
   let result = amountAsked > 0 ? evaluate(amountAsked) : undefined

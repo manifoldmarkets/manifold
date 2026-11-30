@@ -1281,14 +1281,15 @@ describe('removeContractLiquidityInTx on a market that keeps LP shares', () => {
   })
 })
 
-it('withdraws as branch A did from a market that keeps no LP shares, however large its pools', async () => {
-  // A 1e10 pool and one provider at par (#4391): no settlement bound.
-  contract.pool = { YES: 1e10, NO: 1e10 }
+it('withdraws as branch A did from a market that keeps no LP shares, as large as the magnitude limit', async () => {
+  // A 1e9 pool and one provider at par (#4391): no settlement bound. (Past
+  // the limit, as branch A's 1e10 was, a withdrawal is refused.)
+  contract.pool = { YES: 1e9, NO: 1e9 }
   contract.subsidyPool = 0
-  contract.totalLiquidity = 1e10
-  liquidities = [lp('alice', 1e10, 'a')]
+  contract.totalLiquidity = 1e9
+  liquidities = [lp('alice', 1e9, 'a')]
   await invoke(1)
-  expect(contract.pool).toEqual({ YES: 1e10 - 1, NO: 1e10 - 1 })
+  expect(contract.pool).toEqual({ YES: 1e9 - 1, NO: 1e9 - 1 })
   expect(payments).toEqual([
     expect.objectContaining({ toId: 'alice', amount: 1 }),
   ])

@@ -13,7 +13,7 @@ import {
 } from './calculate-cpmm'
 import { Contract, isMultiCpmm, usesLpUnits } from './contract'
 import { LiquidityProvision } from './liquidity-provision'
-import { exactSum, sumExactlyIfPossible } from './util/math'
+import { exactDecimalSum, exactSum, sumExactlyIfPossible } from './util/math'
 
 // The accounting of a market's liquidity in LP shares (see the note above
 // getLiquiditySharesByUser in calculate-cpmm.ts, and LP_UNITS_ENABLED in
@@ -266,11 +266,16 @@ export const getRowDeployAmount = (row: {
 }
 
 // The largest pool side, pending balance or amount that liquidity is
-// withdrawn from or put into. Past Ṁ1e15 a double's step is an eighth of a
-// mana or more, so rounding a pool side, a balance or a credit could move
-// mana: a withdrawal is refused, and the drizzle leaves the liquidity
-// pending.
-export const LIQUIDITY_MAGNITUDE_LIMIT = 1e15
+// withdrawn from or put into. A double's step there is about 1.2e-7 of a
+// mana, and grows with the number, until rounding a pool side, a balance or
+// one provider's credit moves whole cents (at 1e15, an eighth of a mana).
+// Real pools are far below it. Past it a withdrawal is refused, and the
+// drizzle leaves the liquidity pending.
+export const LIQUIDITY_MAGNITUDE_LIMIT = 1e9
+
+// A row's own pending liquidity this small or smaller is dust: it goes in
+// whole, with no LP shares, as an issue of it could round to 0 shares.
+const LP_PENDING_DUST = 1e-9
 
 // Whether every pool side, bucket and row's pending liquidity, and every one
 // of the amounts, is a number within LIQUIDITY_MAGNITUDE_LIMIT.
@@ -424,15 +429,19 @@ export function getLiquidityDeployPlan(args: {
     const joint = bucket.joint <= 1 ? bucket.joint : pace * bucket.joint
     const rows = bucket.rows
       .map((row) => {
-        const taken = getRowDeployAmount({
-          amount: rowsById[row.id].amount,
-          pending: row.pending,
-        })
+        const dust = row.pending <= LP_PENDING_DUST
+        const taken = dust
+          ? row.pending
+          : getRowDeployAmount({
+              amount: rowsById[row.id].amount,
+              pending: row.pending,
+            })
         return {
           ...row,
           // Off the row's pending, and the mana that is of the bucket.
           taken,
           amount: bucket.scale === 1 ? taken : taken * bucket.scale,
+          dust,
         }
       })
       .filter((r) => r.taken > 0)
@@ -442,8 +451,10 @@ export function getLiquidityDeployPlan(args: {
 
   // The LP shares every part on offer would be issued, all at the price a
   // share has before the run, whichever of them then goes in.
+  // Dust is issued none: one row's issue rounding to 0 shares would
+  // otherwise make the whole run's price untrustworthy.
   const funded = offers.flatMap((offer) =>
-    offer.waits ? [] : offer.rows.filter((r) => r.amount > 0)
+    offer.waits ? [] : offer.rows.filter((r) => r.amount > 0 && !r.dust)
   )
   const issue = getLiquidityIssues(
     liquidities,
@@ -461,8 +472,8 @@ export function getLiquidityDeployPlan(args: {
   // A row goes in with its shares; one of a bucket that holds nothing for
   // it (it says more than the bucket has) only has its part taken off what
   // it says, so that it comes back in step with its bucket.
-  const canGoIn = (r: { id: string; amount: number }) =>
-    r.amount > 0 ? Number.isFinite(issuedById[r.id]) : true
+  const canGoIn = (r: { id: string; amount: number; dust: boolean }) =>
+    r.amount > 0 && !r.dust ? Number.isFinite(issuedById[r.id]) : true
   let rowsWait: string | undefined =
     issue.deferred.length > 0
       ? `the old rows of ${issue.deferred.join(
@@ -564,7 +575,7 @@ export function getLiquidityDeployPlan(args: {
   const rows = deployed.map((row) => {
     const l = rowsById[row.id]
     const left = row.taken >= row.pending ? 0 : row.pending - row.taken
-    const issued = row.amount > 0 ? issuedById[row.id] : 0
+    const issued = row.amount > 0 && !row.dust ? issuedById[row.id] : 0
     return {
       id: row.id,
       userId: row.userId,
@@ -579,8 +590,22 @@ export function getLiquidityDeployPlan(args: {
       ],
     }
   })
+  // What the run would leave in the pools, and the run's total, within the
+  // limit too: a run that would take a pool past it waits whole, and its
+  // pending liquidity stays pending, to be withdrawn or paid out at
+  // resolution as pending is, so nothing of it is lost.
+  const amount = exactSum(deposits.map((d) => d.amount))
+  if (
+    !(Math.abs(amount) <= LIQUIDITY_MAGNITUDE_LIMIT) ||
+    !changed.every(({ after }) =>
+      [after.pool.YES, after.pool.NO].every(
+        (x) => Math.abs(x) <= LIQUIDITY_MAGNITUDE_LIMIT
+      )
+    )
+  )
+    return holdAll('the pools would be too large to add liquidity to exactly')
   return {
-    amount: exactSum(deposits.map((d) => d.amount)),
+    amount,
     buckets: deposits.map((d) => {
       const before = d.bucket.total
       const gives = d.amount > 0
@@ -629,14 +654,19 @@ const depositsExactly = (
     Math.abs(gain - amount) <=
       Math.max(DEPOSIT_TOLERANCE * amount, DEPOSIT_ROUNDING) &&
     Math.abs(gain - amount) < amount / 2
+  // Added up as the decimals the sides are stored as, which is what each
+  // outcome then pays (a double's shortest decimal form, not its binary
+  // value: at 8e14 a side's stored gain was 0.1 for 0.125 taken off).
   if (before.length === 1)
     return (
-      close(exactSum([after[0].YES, -before[0].YES])) &&
-      close(exactSum([after[0].NO, -before[0].NO]))
+      close(exactDecimalSum([after[0].YES, -before[0].YES])) &&
+      close(exactDecimalSum([after[0].NO, -before[0].NO]))
     )
   const noGains = before.flatMap((b, i) => [after[i].NO, -b.NO])
   return before.every((b, j) =>
-    close(exactSum([...noGains, after[j].YES, -b.YES, -after[j].NO, b.NO]))
+    close(
+      exactDecimalSum([...noGains, after[j].YES, -b.YES, -after[j].NO, b.NO])
+    )
   )
 }
 

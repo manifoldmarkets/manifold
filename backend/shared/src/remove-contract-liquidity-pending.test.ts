@@ -280,15 +280,15 @@ beforeEach(async () => {
 })
 
 describe('a market that keeps no LP shares', () => {
-  it("takes exactly the credit off Ṁ1e15 pending, the most a market may hold (the GPT reviewer's case)", async () => {
-    // As a double, 1e15 less 0.01 is 1e15 again: the credit would be paid
+  it("takes exactly the credit off Ṁ1e9 pending, the most a market may hold (the GPT reviewer's case)", async () => {
+    // As a double, 1e9 less 1e-8 is 1e9 again: the credit would be paid
     // with nothing taken off. (The reviewer's Ṁ1e16 is past the limit now:
     // below.)
-    expect(1e15 - 0.01).toBe(1e15)
-    await insertMarket(binary(1e15), [par('a', 'alice', 1e15 + 100)])
-    await withdraw(0.01)
-    expect(credits).toEqual({ alice: 0.01 })
-    expect(await marketPending()).toBe('999999999999999.99')
+    expect(1e9 - 1e-8).toBe(1e9)
+    await insertMarket(binary(1e9), [par('a', 'alice', 1e9 + 100)])
+    await withdraw(1e-8)
+    expect(credits).toEqual({ alice: 1e-8 })
+    expect(await marketPending()).toBe('999999999.99999999')
   })
 
   it('takes 0.1 off 0.3 pending, leaving 0.2', async () => {
@@ -306,9 +306,11 @@ describe('a market that keeps no LP shares', () => {
 
   it('refuses a market past the magnitude limit, writing nothing (the GPT reviewer: 1e307 and two providers)', async () => {
     // Paid, the second provider's credit came to Ṁ60 more than the debit.
+    // And 5e14 of 1e15, to three providers, a cent more.
     for (const [pending, amount] of [
       [1e307, 6e306],
       [1e16, 1],
+      [1e15, 5e14],
     ]) {
       await db.exec(`delete from contracts; delete from contract_liquidity`)
       await insertMarket(binary(pending), [
@@ -479,19 +481,19 @@ describe('a market that keeps LP shares', () => {
     expect(await rowPending('a')).toBe(await marketPending())
   })
 
-  it('takes exactly the credit off a provider’s own Ṁ1e9 + 0.3 pending', async () => {
+  it('takes exactly the credit off a provider’s own Ṁ999,999,999.3 pending', async () => {
     // Ṁ1e16 is past the magnitude limit (refused before anything is
     // written); here a double can't hold the balance less the credit
     // exactly either.
-    await insertMarket(binary(1e9 + 0.3), [
+    await insertMarket(binary(999999999.3), [
       { ...par('h', 'bob', 100), shares: 100 },
-      own('a', 'alice', 1e9 + 0.3),
+      own('a', 'alice', 999999999.3),
     ])
-    expect(1e9 + 0.3 - 0.1).not.toBe(1e9 + 0.2)
+    expect(999999999.3 - 0.1).not.toBe(999999999.2)
     await withdraw(0.1)
     expect(credits).toEqual({ alice: 0.1 })
-    expect(await marketPending()).toBe('1000000000.2')
-    expect(await rowPending('a')).toBe('1000000000.2')
+    expect(await marketPending()).toBe('999999999.2')
+    expect(await rowPending('a')).toBe('999999999.2')
   })
 })
 
