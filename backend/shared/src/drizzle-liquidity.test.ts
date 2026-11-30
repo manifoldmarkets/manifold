@@ -746,6 +746,34 @@ describe("the drizzle of an independent market's pending liquidity, at the magni
     await drizzleLiquidity()
     expect(updateContract).toHaveBeenCalledTimes(1)
   })
+
+  it('drizzles past an answer it leaves as it is, with both sides at the limit (the GPT reviewer: it held the run)', async () => {
+    // Ṁ100 pending on the market, one answer at 50%, and one at 99.5%
+    // with both sides at Ṁ1e9 and none pending of its own: as before the
+    // limit was kept with a margin, 7.5 goes into the first answer, the
+    // second's 7.5 goes on its pending, and its pool isn't written.
+    markets.m = multi(
+      'm',
+      false,
+      [
+        answer('a', 'm', 0.5),
+        { ...answer('b', 'm', 0.995), poolYes: 1e9, poolNo: 1e9, p: 0.995 },
+      ],
+      100
+    )
+    snapshots.m = snapshot({ answers: { a: at(0.5), b: at(0.995) } })
+    await drizzleLiquidity()
+    expect(logged('too large')).toBe(false)
+    expect(updateAnswers).toHaveBeenCalledTimes(1)
+    const updates = mocked(updateAnswers).mock.calls[0][2]
+    expect(updates.map((u) => u.id)).toEqual(['a'])
+    expect(updates[0].poolYes).toBeCloseTo(507.5, 9)
+    expect(tx.oneOrNone).toHaveBeenCalledWith(
+      expect.stringContaining('subsidy_pool = coalesce(subsidy_pool, 0) + $1'),
+      [7.5, 'b']
+    )
+    expect(contractWrites()).toEqual([{ id: 'm', update: { subsidyPool: 85 } }])
+  })
 })
 
 describe("the drizzle of an independent market's pending liquidity, a hair under the limit", () => {

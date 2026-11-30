@@ -356,7 +356,14 @@ const drizzleMarket = async (
       // The part that goes into pools now, against where their prices have
       // been.
       const added = amount - sumBy(pendingByAnswer, ([, pending]) => pending)
-      if (waits(tooLargeAfter(drizzledPools))) return
+      // An answer that takes none of it keeps its pool: not written, so an
+      // answer in a state no pool can be written in doesn't stop the rest.
+      // Only the pools written are held to the limit: an answer left as it
+      // is, with a side at the limit, holds nothing up.
+      const changedPools = drizzledPools.filter(
+        ({ before, after }) => !isSamePool(before, after)
+      )
+      if (waits(tooLargeAfter(changedPools))) return
       // An answer outside 1%-99% takes its share as its own pending, which
       // the limit holds too: past it, that answer's own drizzle would never
       // take it.
@@ -381,13 +388,7 @@ const drizzleMarket = async (
         return
       if (waits(tookTooLong(checkedAt))) return
 
-      // An answer that takes none of it keeps its pool: not written, so an
-      // answer in a state no pool can be written in doesn't stop the rest.
-      const changed = new Set(
-        drizzledPools
-          .filter(({ before, after }) => !isSamePool(before, after))
-          .map(({ answerId }) => answerId)
-      )
+      const changed = new Set(changedPools.map(({ answerId }) => answerId))
       answerUpdates = answerUpdates.filter(({ id }) => changed.has(id))
       if (answerUpdates.length > 0) {
         await updateAnswers(pgTrans, contractId, answerUpdates, {
