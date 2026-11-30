@@ -366,10 +366,11 @@ export const resolveMarketHelper = async (
     }
 
     // Who is told of their payout: everyone paid, but a provider whose
-    // liquidity payout is under Ṁ0.001 is told of none of it. Payouts that
-    // small were not paid before LP shares, and their providers were not
-    // notified of them; they are paid now, and left out of the notice as
-    // before.
+    // liquidity payout is under Ṁ0.001 is told of none of it, on any market,
+    // binary ones included (as the owner wants: before LP shares, a binary
+    // market left out only a whole winning pool under Ṁ0.001, and told a
+    // provider of a smaller part of a larger one). Payouts that small are
+    // paid now, and left out of the notice.
     const notifiedPayouts = [
       ...liquidityPayouts
         .filter((p) => p.payout >= LIQUIDITY_PAYOUT_NOTICE_MIN)

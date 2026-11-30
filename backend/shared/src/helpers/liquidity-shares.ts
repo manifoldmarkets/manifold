@@ -44,8 +44,10 @@ export type LiquidityIssue = {
 // rows of amount 0 a split writes for the positions it converts move none.
 // With no such bets in the window, or where an earlier answer's split has
 // moved an answer since its last one, that answer is priced where it is now
-// (an earlier answer's own stamp says nothing of the prices). Also the rows
-// of amount 0
+// (an earlier answer's own stamp says nothing of the prices). An answer no
+// split has moved since its last bet keeps the prices of its bets in the
+// window, before a split or after: the most the pools were worth over it.
+// Also the rows of amount 0
 // due first: the grant to the first provider where nobody holds shares, and
 // an offset bringing the answer's creator back to 0 shares if old rows left
 // them below it.
