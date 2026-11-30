@@ -1,7 +1,7 @@
 -- Q4. Markets in the kickoff liquidity job past kickoff, read from the
 -- ledger. A market is in the job when its first withdrawal was planned with
--- a share of its opening ante over 0 (a legacy Odds competition's
--- auto-withdraw, or a BALLDONTLIE league's "Withdraw at kickoff (%)"). Its
+-- an amount left at kickoff (a legacy Odds competition's auto-withdraw, or a
+-- BALLDONTLIE league's "Left at kickoff (Ṁ)"). Its
 -- first outcome is its first withdrawal provision (any seq, any provider:
 -- a withdrawal that only returned other providers' pending counts), or its
 -- first withdrawal recorded retained: nothing to move, with its locked
@@ -36,8 +36,7 @@ with funded as (
       select 1 from sports_kickoff_liquidity_actions a
       where a.contract_id = cl.contract_id
         and a.action = 'withdraw' and a.cycle = 1 and a.seq = 1
-        and jsonb_typeof(a.plan -> 'withdrawPct') = 'number'
-        and (a.plan ->> 'withdrawPct')::numeric > 0)
+        and jsonb_typeof(a.plan -> 'withdrawTo') = 'number')
   group by 1
 ),
 checked as (

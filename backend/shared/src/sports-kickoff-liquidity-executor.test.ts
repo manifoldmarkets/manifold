@@ -65,6 +65,7 @@ import { convertAnswer } from 'common/supabase/contracts'
 import { Row } from 'common/supabase/utils'
 import {
   addKickoffFollowUp,
+  checkKickoffProviders,
   executeKickoffAction,
   getKickoffRows,
   KickoffContext,
@@ -142,7 +143,7 @@ create table user_contract_metrics (contract_id text, user_id text,
 create table user_contract_loans (contract_id text, user_id text,
   loan_day_integral numeric);
 create table sports_creation_settings (scope text primary key,
-  kickoff_withdraw_pct integer not null default 0);
+  kickoff_keep_amount integer);
 `
 
 type Rec = Record<string, unknown>
@@ -292,8 +293,8 @@ beforeEach(async () => {
   }) as never)
   await setKickoffMode(pg, { target: 'global', mode: 'live' }, HOUSE)
   // The NBA competition with both of its controls on, at their defaults:
-  // a good line opens at Ṁ2,000, and kickoff takes back 50% of the opening
-  // ante (Ṁ2,000 down to a Ṁ1,000 worst case).
+  // a good line opens at Ṁ2,000, and kickoff withdraws down to a Ṁ1,000
+  // worst case.
   await setKickoffMode(
     pg,
     {
@@ -1075,11 +1076,11 @@ describe('a reply lost after the commit (P2-18)', () => {
 
 // ─── The product owner's controls (Tod, 29–30 Nov) ───────────────────────────
 
-const leaguePct = (league: string, pct: number) =>
+const leagueKeep = (league: string, keep: number | null) =>
   rows(
-    `update sports_creation_settings set kickoff_withdraw_pct = $2
+    `update sports_creation_settings set kickoff_keep_amount = $2
      where scope = $1`,
-    [league, pct]
+    [league, keep]
   )
 const runDue = async (contractId: string, c = ctx()) => {
   await planKickoffActions(pg, c)
@@ -1095,7 +1096,7 @@ const runDue = async (contractId: string, c = ctx()) => {
 type Paid = {
   target: number
   budget: number
-  withdrawPct: number
+  withdrawTo: number
   openingAnte: number
   houseCredit: number
   amount: number
@@ -1106,9 +1107,9 @@ const paid = async (contractId: string) =>
   (await live(contractId)).find((r) => r.action === 'withdraw')!.result as Paid
 
 describe('BALLDONTLIE moneylines (B4)', () => {
-  it('withdraw the league’s share of the opening ante, with no global row and no Odds API call', async () => {
+  it('withdraw down to the league’s amount left at kickoff, with no global row and no Odds API call', async () => {
     await rows(`delete from sports_kickoff_liquidity_modes`)
-    await leaguePct('nba', 50)
+    await leagueKeep('nba', 500)
     await game('b1', { ante: 1000, bdlLeague: 'nba' })
     const getScores = jest.fn(async () => [])
     const c = ctx({ getScores })
@@ -1118,7 +1119,7 @@ describe('BALLDONTLIE moneylines (B4)', () => {
       provider: 'bdl',
       leagueKey: 'nba',
       openingAnte: 1000,
-      withdrawPct: 50,
+      withdrawTo: 500,
       target: 500,
     })
     offset = w.dueTime - Date.now() + 1000
@@ -1131,7 +1132,7 @@ describe('BALLDONTLIE moneylines (B4)', () => {
     expect(result).toMatchObject({
       target: 500,
       budget: 1000,
-      withdrawPct: 50,
+      withdrawTo: 500,
       openingAnte: 1000,
     })
     expect(result.houseCredit).toBeCloseTo(500, 6)
@@ -1139,15 +1140,15 @@ describe('BALLDONTLIE moneylines (B4)', () => {
     expect(await findings()).toEqual(NONE)
   })
 
-  it('take no part at 0%, and a share set to 0 before the withdrawal skips it', async () => {
+  it('take no part while off, and an amount cleared before the withdrawal skips it', async () => {
     await game('b2', { ante: 1000, bdlLeague: 'nba' })
     await planKickoffActions(pg, ctx())
     expect(await live('b2')).toEqual([])
     expect(await dry('b2')).toEqual([])
-    await leaguePct('nba', 50)
+    await leagueKeep('nba', 500)
     await planKickoffActions(pg, ctx())
     const [w] = await live('b2')
-    await leaguePct('nba', 0)
+    await leagueKeep('nba', null)
     offset = w.dueTime - Date.now() + 1000
     const before = await manaSnapshot('b2')
     const outcome = await executeKickoffAction(pg, ctx(), {
@@ -1162,8 +1163,19 @@ describe('BALLDONTLIE moneylines (B4)', () => {
     expect(await manaSnapshot('b2')).toEqual(before)
   })
 
+  it('keep a market whose worst case is already at or under the amount: nothing is withdrawn', async () => {
+    await leagueKeep('nba', 1500)
+    await game('b5', { ante: 1000, bdlLeague: 'nba' })
+    const before = await manaSnapshot('b5')
+    expect(await runDue('b5')).toMatchObject({
+      state: 'retained',
+      detail: 'at target',
+    })
+    expect(await manaSnapshot('b5')).toEqual(before)
+  })
+
   it('are lowered by a global or game row, never by a competition row', async () => {
-    await leaguePct('nba', 50)
+    await leagueKeep('nba', 500)
     await game('b3', { ante: 1000, bdlLeague: 'nba' })
     await setKickoffMode(pg, { target: 'global', mode: 'dry-run' }, HOUSE)
     const before = await manaSnapshot('b3')
@@ -1187,8 +1199,8 @@ describe('BALLDONTLIE moneylines (B4)', () => {
     expect(await runDue('b3')).toMatchObject({ state: 'done' })
   })
 
-  it('take all of the house’s withdrawable part at 100%, read from the opening ante, not the setting now', async () => {
-    await leaguePct('nba', 100)
+  it('take as much as the pools allow at 0, the house no more than its opening ante, whatever else is in', async () => {
+    await leagueKeep('nba', 0)
     await game('b4', { ante: 1000, bdlLeague: 'nba' })
     // A third party's Ṁ400 add: no part of the house's opening ante.
     await insertLiquidity(pg, {
@@ -1218,7 +1230,7 @@ describe('a legacy Odds competition’s controls (B5)', () => {
     autoAdd?: boolean
     addAnte?: number
     autoWithdraw?: boolean
-    withdrawPct?: number
+    withdrawTo?: number
     mode?: 'live' | 'dry-run'
   }) =>
     setKickoffMode(
@@ -1227,16 +1239,22 @@ describe('a legacy Odds competition’s controls (B5)', () => {
       HOUSE
     )
 
-  it('auto-withdraws from a market opened at the tier’s Ṁ1,000 without auto-add: a Ṁ500 worst case at 50%', async () => {
-    await controls({ autoAdd: false })
+  it('auto-withdraws a market opened at the tier’s Ṁ1,000 without auto-add down to the amount left: Ṁ500', async () => {
+    await controls({ autoAdd: false, withdrawTo: 500 })
     await game('o1', { ante: 1000 })
     expect(await runDue('o1')).toMatchObject({ state: 'done' })
     const result = await paid('o1')
-    expect(result).toMatchObject({ target: 500, budget: 1000, withdrawPct: 50 })
+    expect(result).toMatchObject({ target: 500, budget: 1000, withdrawTo: 500 })
     expect(result.worstCase.after).toBeCloseTo(500, 6)
     expect(result.houseCredit).toBeCloseTo(500, 6)
     // No hypothetical ante with auto-add off.
     expect((await dry('o1')).map((r) => r.action)).toEqual(['withdraw'])
+  })
+
+  it('keeps a tier market at the default Ṁ1,000: nothing to withdraw', async () => {
+    await controls({ autoAdd: false })
+    await game('o5', { ante: 1000 })
+    expect(await runDue('o5')).toMatchObject({ state: 'retained' })
   })
 
   it('plans nothing to withdraw with auto-withdraw off, whatever the market opened at', async () => {
@@ -1247,16 +1265,16 @@ describe('a legacy Odds competition’s controls (B5)', () => {
     expect((await dry('o2')).map((r) => r.action)).toEqual([])
   })
 
-  it('withdraws a Ṁ2,000 opening at 25% to a Ṁ1,500 worst case', async () => {
-    await controls({ withdrawPct: 25 })
+  it('withdraws a Ṁ2,000 opening down to Ṁ1,500 left', async () => {
+    await controls({ withdrawTo: 1500 })
     await game('o3')
     expect(await runDue('o3')).toMatchObject({ state: 'done' })
     const result = await paid('o3')
-    expect(result).toMatchObject({ target: 1500, withdrawPct: 25 })
+    expect(result).toMatchObject({ target: 1500, withdrawTo: 1500 })
     expect(result.worstCase.after).toBeCloseTo(1500, 6)
   })
 
-  it('carries a Ṁ3,000 auto-add ante in the dry run: Ṁ2,000 more, down to Ṁ1,500 at 50%', async () => {
+  it('carries a Ṁ3,000 auto-add ante in the dry run: Ṁ2,000 more, down to the Ṁ1,000 left', async () => {
     await controls({ addAnte: 3000, mode: 'dry-run' })
     await game('o4', { ante: 1000 })
     await planKickoffActions(pg, ctx())
@@ -1289,9 +1307,9 @@ describe('a legacy Odds competition’s controls (B5)', () => {
     ).toBe('done')
     const result = (await dry('o4')).find((r) => r.action === 'withdraw')!
       .result as Paid & { cashAfter: number }
-    expect(result).toMatchObject({ target: 1500, budget: 3000 })
-    expect(result.worstCase.after).toBeCloseTo(1500, 6)
-    expect(result.houseCredit).toBeCloseTo(1500, 6)
+    expect(result).toMatchObject({ target: 1000, budget: 3000 })
+    expect(result.worstCase.after).toBeCloseTo(1000, 6)
+    expect(result.houseCredit).toBeCloseTo(2000, 6)
     // The live plan's own withdrawal of the real market is held in dry-run.
     expect(await runDue('o4')).toMatchObject({ state: 'held' })
     expect(await manaSnapshot('o4')).toEqual(before)
@@ -1301,7 +1319,7 @@ describe('a legacy Odds competition’s controls (B5)', () => {
 describe('dry runs never move mana (B1)', () => {
   it('a whole run in dry-run: hypothetical antes, carried and read-only withdrawals, Odds and BALLDONTLIE', async () => {
     await setKickoffMode(pg, { target: 'global', mode: 'dry-run' }, HOUSE)
-    await leaguePct('nba', 50)
+    await leagueKeep('nba', 500)
     await game('d1', { ante: 1000 })
     await game('d2')
     await game('d3', { ante: 1000, bdlLeague: 'nba' })
@@ -1324,5 +1342,165 @@ describe('dry runs never move mana (B1)', () => {
     }
     expect(await Promise.all(ids.map(manaSnapshot))).toEqual(before)
     expect(await rows(`select * from txns`)).toEqual([])
+  })
+})
+
+// ─── The second review (b81fbe176) ───────────────────────────────────────────
+
+// Every statement the one connection was sent, in order, while `fn` ran.
+const statementsDuring = async (fn: () => Promise<unknown>) => {
+  const query = jest.spyOn(db, 'query')
+  const exec = jest.spyOn(db, 'exec')
+  try {
+    await fn()
+    return [
+      ...query.mock.calls.map((c, i) => ({
+        at: query.mock.invocationCallOrder[i],
+        sql: String(c[0]),
+      })),
+      ...exec.mock.calls.map((c, i) => ({
+        at: exec.mock.invocationCallOrder[i],
+        sql: String(c[0]),
+      })),
+    ]
+      .sort((a, b) => a.at - b.at)
+      .map((s) => s.sql.trim().toLowerCase())
+  } finally {
+    query.mockRestore()
+    exec.mockRestore()
+  }
+}
+
+describe('the planner’s writes (second review, P2: short transactions)', () => {
+  it('commits each planned row on its own, so no market row is held FOR KEY SHARE past it', async () => {
+    await leagueKeep('nba', 500)
+    for (const id of ['p1', 'p2', 'p3'])
+      await game(id, { ante: 1000, bdlLeague: 'nba' })
+    const sent = await statementsDuring(() => runKickoffLiquidity(pg, ctx()))
+    let open = false
+    let inserts = 0
+    let most = 0
+    for (const s of sent) {
+      if (s.startsWith('begin')) {
+        open = true
+        inserts = 0
+      } else if (s === 'commit' || s === 'rollback') open = false
+      else if (
+        /^insert into sports_kickoff_liquidity_(actions|dry_runs)/.test(s)
+      )
+        most = Math.max(most, open ? ++inserts : 1)
+    }
+    // Six rows, each in a transaction of its own.
+    expect((await live('p1')).length + (await dry('p1')).length).toBe(2)
+    expect(most).toBe(1)
+  })
+})
+
+describe('games already under way (second review, P2: no late plans)', () => {
+  it('never plans a first withdrawal for a game in play or within two minutes of kickoff, and pays nothing for it', async () => {
+    await leagueKeep('nba', 500)
+    // An hour in, a minute off, and three minutes off.
+    await game('late1', { ante: 1000, bdlLeague: 'nba', inMinutes: -60 })
+    await game('late2', { ante: 1000, bdlLeague: 'nba', inMinutes: 1 })
+    await game('soon1', { ante: 1000, bdlLeague: 'nba', inMinutes: 3 })
+    const before = await manaSnapshot('late1')
+    const run = await runKickoffLiquidity(pg, ctx())
+    expect(await live('late1')).toEqual([])
+    expect(await dry('late1')).toEqual([])
+    expect(await live('late2')).toEqual([])
+    expect((await live('soon1')).map((r) => r.action)).toEqual(['withdraw'])
+    expect(run.counts.done).toBe(0)
+    expect(await manaSnapshot('late1')).toEqual(before)
+  })
+})
+
+describe('held rows (second review, P2: no churn while held)', () => {
+  it('holds a live withdrawal without a lock or a transaction while a code switch is off, and backs it off', async () => {
+    await game('h1')
+    const off = { lpUnitsEnabled: false, linkedPoolWithdrawalEnabled: false }
+    const { work } = await dueWithdrawal('h1', ctx({ switches: off }))
+    let outcome: Awaited<ReturnType<typeof executeKickoffAction>> | undefined
+    const sent = await statementsDuring(async () => {
+      outcome = await executeKickoffAction(pg, ctx({ switches: off }), work)
+    })
+    expect(outcome?.state).toBe('held')
+    expect(sent.some((s) => s.startsWith('begin'))).toBe(false)
+    expect(sent.some((s) => / for (update|share)|^lock table/.test(s))).toBe(
+      false
+    )
+    const [row] = await live('h1')
+    expect(row.state).toBe('planned')
+    expect(row.nextAttemptTime! - ctx().now()).toBeGreaterThan(9 * MIN)
+  })
+
+  it('leaves the next runs to newly due rows, and a change to the switch brings it back', async () => {
+    await game('h2')
+    await game('h3', { inMinutes: 65 })
+    await setKickoffMode(
+      pg,
+      { target: kickoffGameTarget('h2'), mode: 'off' },
+      HOUSE
+    )
+    await planKickoffActions(pg, ctx())
+    const [h2] = await live('h2')
+    const [h3] = await live('h3')
+    offset = h2.dueTime - Date.now() + 1000
+    expect((await runKickoffLiquidity(pg, ctx())).counts.held).toBe(1)
+    offset = h3.dueTime - Date.now() + 1000
+    const next = await runKickoffLiquidity(pg, ctx())
+    expect(next.counts.held).toBe(0)
+    expect(next.counts.done).toBe(1)
+    expect((await live('h3'))[0].state).toBe('done')
+    // The game is switched back on: its hold is lifted at once.
+    await setKickoffMode(
+      pg,
+      { target: kickoffGameTarget('h2'), mode: 'live' },
+      HOUSE
+    )
+    expect((await live('h2'))[0].nextAttemptTime).toBeUndefined()
+    expect((await runKickoffLiquidity(pg, ctx())).counts.done).toBe(1)
+    expect((await live('h2'))[0].state).toBe('done')
+  })
+})
+
+describe('the provider checks (second review, P3: unreadable kickoffs)', () => {
+  it('skip and log a market whose stored kickoff PostgreSQL can’t read, and check the rest', async () => {
+    const { kickoff } = await game('pc1', { inMinutes: 20 })
+    await game('pc2', { inMinutes: 20 })
+    await game('pc3', { inMinutes: 20 })
+    await planKickoffActions(pg, ctx())
+    await rows(
+      `update contracts set data = data || '{"sportsStartTimestamp": "2026-02-30T00:00:00Z"}'::jsonb
+       where id = 'pc2'`
+    )
+    await rows(
+      `update contracts set data = data || '{"sportsStartTimestamp": "not a time"}'::jsonb
+       where id = 'pc3'`
+    )
+    const getScores = jest.fn(async () => [
+      {
+        id: 'pc1',
+        sport_key: 'basketball_nba',
+        commence_time: new Date(kickoff).toISOString(),
+        completed: false,
+        home_team: 'A',
+        away_team: 'B',
+        scores: [{ name: 'A', score: '2' }],
+      },
+    ])
+    const checked = await checkKickoffProviders(
+      pg,
+      ctx({ getScores: getScores as never }),
+      newKickoffProviderState()
+    )
+    expect(checked).toEqual({ calls: 1, triggers: 1 })
+    expect((await live('pc1'))[0].emergencyReason).toBe('started')
+    expect((await live('pc2'))[0].emergencyReason).toBeUndefined()
+    expect(jest.mocked(log.error).mock.calls.map((c) => String(c[0]))).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(/pc2's stored kickoff can't be read/),
+        expect.stringMatching(/pc3's stored kickoff can't be read/),
+      ])
+    )
   })
 })

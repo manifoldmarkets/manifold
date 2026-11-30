@@ -47,7 +47,7 @@ it('discovers every eligible winner automatically, isolates a failed league, and
       enabled: scope !== 'mma',
       baseAnte: 100,
       cap: null,
-      kickoffWithdrawPct: 0,
+      kickoffKeepAmount: null,
     }))
   )
   jest.mocked(readAtpOffers).mockRejectedValue(new Error('feed unavailable'))

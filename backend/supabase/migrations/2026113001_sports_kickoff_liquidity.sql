@@ -1,3 +1,7 @@
+-- The foreign keys to contracts and users briefly lock them. Fail fast
+-- rather than queue bets and other writes behind this migration.
+set lock_timeout = '5s';
+
 -- Kickoff liquidity for @ManifoldSports game markets (job
 -- sports-kickoff-liquidity; rules in common/src/sports-kickoff-liquidity.ts).
 -- The live plan: one row per market, action and sequence. withdraw takes a
@@ -125,3 +129,5 @@ alter table sports_kickoff_liquidity_modes enable row level security;
 -- 2026113003_txns_kickoff_action_key.sql, each built concurrently on its own
 -- outside a transaction, since txns is large. The job's heartbeat table is
 -- 2026113004_sports_kickoff_liquidity_heartbeat.sql.
+
+reset lock_timeout;

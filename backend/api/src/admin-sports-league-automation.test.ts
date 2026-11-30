@@ -26,7 +26,7 @@ const setting = {
   enabled: false,
   baseAnte: 100,
   cap: null,
-  kickoffWithdrawPct: 0,
+  kickoffKeepAmount: null,
 }
 const schema = API['admin-set-sports-league-automation'].props
 const changes = [
@@ -52,7 +52,7 @@ it('accepts the full range of supported caps and rejects stale-scope substitutio
     enabled: false,
     baseAnte: null,
     cap: 2147483647,
-    kickoffWithdrawPct: 0,
+    kickoffKeepAmount: null,
   }
   expect(
     schema.safeParse({
@@ -117,20 +117,20 @@ it('accepts an empty esports list and prevents omitting or injecting settings fo
   )
 })
 
-it('accepts a whole-percent withdraw at kickoff from 0 to 100 on a league and only 0 on a shared budget', () => {
+it('accepts an amount left at kickoff from 0, or off, on a league, and only off on a shared budget', () => {
   const accepts = (expected: unknown, next: unknown) =>
     schema.safeParse({ changes: [{ expected, next }] }).success
-  for (const kickoffWithdrawPct of [0, 1, 50, 100])
-    expect(accepts(setting, { ...setting, kickoffWithdrawPct })).toBe(true)
-  for (const kickoffWithdrawPct of [101, -1, 1.5, NaN, '50', null])
-    expect(accepts(setting, { ...setting, kickoffWithdrawPct })).toBe(false)
-  const missing = omit(setting, 'kickoffWithdrawPct')
+  for (const kickoffKeepAmount of [null, 0, 1, 1000, 2147483647])
+    expect(accepts(setting, { ...setting, kickoffKeepAmount })).toBe(true)
+  for (const kickoffKeepAmount of [-1, 1.5, NaN, '500', 2147483648])
+    expect(accepts(setting, { ...setting, kickoffKeepAmount })).toBe(false)
+  const missing = omit(setting, 'kickoffKeepAmount')
   expect(accepts(setting, missing)).toBe(false)
   expect(accepts(missing, setting)).toBe(false)
   for (const scope of ['global', 'wave:2']) {
     const shared = { ...setting, scope, baseAnte: null }
     expect(accepts(shared, shared)).toBe(true)
-    expect(accepts(shared, { ...shared, kickoffWithdrawPct: 10 })).toBe(false)
-    expect(accepts({ ...shared, kickoffWithdrawPct: 10 }, shared)).toBe(false)
+    expect(accepts(shared, { ...shared, kickoffKeepAmount: 0 })).toBe(false)
+    expect(accepts({ ...shared, kickoffKeepAmount: 1000 }, shared)).toBe(false)
   }
 })

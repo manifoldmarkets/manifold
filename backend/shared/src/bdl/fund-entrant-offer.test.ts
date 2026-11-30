@@ -60,7 +60,7 @@ beforeEach(() => {
       enabled: true,
       baseAnte: 100,
       cap: null,
-      kickoffWithdrawPct: 0,
+      kickoffKeepAmount: null,
     },
   ])
   jest.mocked(existingMajorGroups).mockResolvedValue(['g'])
@@ -124,7 +124,7 @@ it('never funds disabled, changed, stale, unpriced or misbound games', async () 
         enabled: true,
         baseAnte: 100,
         cap: null,
-        kickoffWithdrawPct: 0,
+        kickoffKeepAmount: null,
       },
     ])
     .mockResolvedValueOnce([
@@ -133,7 +133,7 @@ it('never funds disabled, changed, stale, unpriced or misbound games', async () 
         enabled: false,
         baseAnte: 100,
         cap: null,
-        kickoffWithdrawPct: 0,
+        kickoffKeepAmount: null,
       },
     ])
   expect((await fundEntrantOffer(conn, offer, creator, clock)).status).toBe(

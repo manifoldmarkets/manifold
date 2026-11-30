@@ -31,16 +31,16 @@ import { exactDecimalSum, exactSum } from './util/math'
 //   kickoff liquidity switch: auto-add opens a market on a good line at the
 //   competition's ante (Ṁ2,000 by default) when the job's switches allow it
 //   (live mode, both liquidity code switches on, the funding account above
-//   its reserve); auto-withdraw takes back a share of the opening ante at
-//   kickoff (50% by default), whatever ante the market opened at;
+//   its reserve); auto-withdraw, with the amount left at kickoff (Ṁ1,000 by
+//   default), whatever ante the market opened at;
 // - BALLDONTLIE moneylines (sportsEventId 'bdl:…'), by league in Sports
-//   Admin: "Withdraw at kickoff (%)" beside the league's ante.
+//   Admin: "Left at kickoff (Ṁ)" beside the league's ante (blank is off).
 // Two minutes before the kickoff the withdrawal follows, the job withdraws
 // all pending liquidity (each provider's own back to them) and the pools
-// down to a worst-case payout of the opening ante less that share, split by
-// LP shares. Every amount comes from the withdrawal's own plan
-// (getLiquidityWithdrawalPlan); nothing here works out pools or LP shares
-// itself.
+// down to a worst-case payout of that amount, split by LP shares; a market
+// whose pools already pay no more than it keeps them. Every amount comes
+// from the withdrawal's own plan (getLiquidityWithdrawalPlan); nothing here
+// works out pools or LP shares itself.
 
 // ─── Parameters ──────────────────────────────────────────────────────────────
 
@@ -50,11 +50,12 @@ export const DEFAULT_KICKOFF_ADD_ANTE = KICKOFF_BUDGET
 // The most a competition's auto-add ante can be (a typo must not open
 // markets with a huge house stake; MAX_SPORTS_BASE_ANTE's bound).
 export const MAX_KICKOFF_ADD_ANTE = 10_000
-// The default share of the opening ante auto-withdraw takes back.
-export const DEFAULT_KICKOFF_WITHDRAW_PCT = 50
-// What the withdrawal leaves the pools paying in the worst outcome, for a
-// Ṁ2,000 market at the default 50%.
+// What auto-withdraw leaves a legacy Odds market's pools paying in the
+// worst outcome by default: Ṁ1,000, as a Ṁ2,000 opening comes down to.
 export const TARGET_WORST_CASE = 1000
+export const DEFAULT_KICKOFF_WITHDRAW_TO = TARGET_WORST_CASE
+// The most an amount left at kickoff can be (a PostgreSQL integer).
+export const MAX_KICKOFF_WITHDRAW_TO = 2147483647
 // A line quoted by fewer bookmakers than this is thin: the market opens at
 // today's Ṁ1,000.
 export const MIN_BOOKS = 3
@@ -136,13 +137,12 @@ export const getKickoffMaxMode = (env: string, localOnly: boolean) =>
 
 // A row of the admin switch (sports_kickoff_liquidity_modes). A legacy Odds
 // competition's row also carries its controls: auto-add (and its ante) and
-// auto-withdraw (and the share of the opening ante it takes back), each off
-// unless set.
+// auto-withdraw (and the amount left at kickoff), each off unless set.
 export type KickoffCompetitionControls = {
   autoAdd: boolean
   addAnte: number
   autoWithdraw: boolean
-  withdrawPct: number
+  withdrawTo: number
 }
 export type KickoffModeRow = {
   target: string
@@ -150,8 +150,12 @@ export type KickoffModeRow = {
   liveFrom?: number
   liveUntil?: number
 } & Partial<KickoffCompetitionControls>
-export const isKickoffWithdrawPct = (x: unknown): x is number =>
-  typeof x === 'number' && Number.isInteger(x) && x >= 0 && x <= 100
+// An amount left at kickoff: whole mana from 0 (as much as the pools allow).
+export const isKickoffWithdrawTo = (x: unknown): x is number =>
+  typeof x === 'number' &&
+  Number.isInteger(x) &&
+  x >= 0 &&
+  x <= MAX_KICKOFF_WITHDRAW_TO
 export const isKickoffAddAnte = (x: unknown): x is number =>
   typeof x === 'number' &&
   Number.isInteger(x) &&
@@ -211,6 +215,33 @@ export function getKickoffGameMode(args: {
   )
 }
 
+// What a competition's editor saves: only what differs from the row as it
+// was loaded (from a new row's defaults where there was none), with that
+// row's updated time, so a save from a stale view is refused (409) and a
+// save of the controls never touches the mode.
+export type KickoffCompetitionDraft = {
+  mode: KickoffMode
+} & KickoffCompetitionControls
+export function kickoffCompetitionSave(
+  loaded: (KickoffModeRow & { updatedTime: number }) | undefined,
+  draft: KickoffCompetitionDraft
+): Partial<KickoffCompetitionDraft> & { expectedUpdatedTime: number } {
+  const was: KickoffCompetitionDraft = {
+    mode: loaded?.mode ?? 'off',
+    autoAdd: loaded?.autoAdd ?? false,
+    addAnte: loaded?.addAnte ?? DEFAULT_KICKOFF_ADD_ANTE,
+    autoWithdraw: loaded?.autoWithdraw ?? false,
+    withdrawTo: loaded?.withdrawTo ?? DEFAULT_KICKOFF_WITHDRAW_TO,
+  }
+  const keys = Object.keys(was) as (keyof KickoffCompetitionDraft)[]
+  return {
+    ...Object.fromEntries(
+      keys.filter((k) => draft[k] !== was[k]).map((k) => [k, draft[k]])
+    ),
+    expectedUpdatedTime: loaded?.updatedTime ?? 0,
+  }
+}
+
 // ─── A market's controls ────────────────────────────────────────────────────
 
 export type KickoffProvider = 'odds' | 'bdl'
@@ -224,24 +255,24 @@ export const kickoffProviderOf = (
     ? 'bdl'
     : undefined
 
-// What a game market runs by: its mode, the share of its opening ante to
-// withdraw at kickoff (0: it takes no part), and for a legacy Odds market,
-// auto-add and its ante.
+// What a game market runs by: its mode, the worst case its withdrawal at
+// kickoff leaves (undefined: it takes no part), and for a legacy Odds
+// market, auto-add and its ante.
 export type KickoffPolicy = {
   provider: KickoffProvider
   mode: KickoffMode
-  withdrawPct: number
+  withdrawTo: number | undefined
   autoAdd: boolean
   addAnte: number
 }
 
 // A legacy Odds market's controls are its competition's row; its mode the
 // lowest of the code's cap and the global, competition and game rows (a
-// missing global or competition row is off). A BALLDONTLIE market's share
-// is its league's "Withdraw at kickoff (%)", and its mode the lowest of the
-// code's cap, live while that share is over 0 (off at 0), and the global and
-// game rows where they exist: no competition row applies, and a missing
-// global row doesn't stop it.
+// missing global or competition row is off). A BALLDONTLIE market's amount
+// is its league's "Left at kickoff (Ṁ)", and its mode the lowest of the
+// code's cap, live while that amount is set (off while blank), and the
+// global and game rows where they exist: no competition row applies, and a
+// missing global row doesn't stop it.
 export function getKickoffPolicy(args: {
   provider: KickoffProvider
   cap: KickoffMode
@@ -249,14 +280,14 @@ export function getKickoffPolicy(args: {
   competitionId: string | undefined
   contractId?: string
   kickoffTime: number | number[]
-  // A BALLDONTLIE league's setting.
-  leagueWithdrawPct?: number
+  // A BALLDONTLIE league's setting (null: off).
+  leagueKeepAmount?: number | null
 }): KickoffPolicy {
   const { provider, cap, rows, contractId, kickoffTime } = args
   if (provider === 'bdl') {
-    const pct = isKickoffWithdrawPct(args.leagueWithdrawPct)
-      ? args.leagueWithdrawPct
-      : 0
+    const keep = isKickoffWithdrawTo(args.leagueKeepAmount)
+      ? args.leagueKeepAmount
+      : undefined
     const byTarget = new Map(rows.map((r) => [r.target, r]))
     const global = byTarget.get(KICKOFF_GLOBAL_TARGET)
     const game = contractId
@@ -266,11 +297,11 @@ export function getKickoffPolicy(args: {
       provider,
       mode: lowestKickoffMode(
         cap,
-        pct > 0 ? 'live' : 'off',
+        keep !== undefined ? 'live' : 'off',
         ...(global ? [rowModeAt(global, kickoffTime)] : []),
         ...(game ? [rowModeAt(game, kickoffTime)] : [])
       ),
-      withdrawPct: pct,
+      withdrawTo: keep,
       autoAdd: false,
       addAnte: 0,
     }
@@ -283,13 +314,11 @@ export function getKickoffPolicy(args: {
   return {
     provider,
     mode: getKickoffGameMode(args),
-    withdrawPct:
+    withdrawTo:
       competition?.autoWithdraw === true &&
-      isKickoffWithdrawPct(
-        competition.withdrawPct ?? DEFAULT_KICKOFF_WITHDRAW_PCT
-      )
-        ? competition.withdrawPct ?? DEFAULT_KICKOFF_WITHDRAW_PCT
-        : 0,
+      isKickoffWithdrawTo(competition.withdrawTo ?? DEFAULT_KICKOFF_WITHDRAW_TO)
+        ? competition.withdrawTo ?? DEFAULT_KICKOFF_WITHDRAW_TO
+        : undefined,
     autoAdd: competition?.autoAdd === true,
     addAnte: isKickoffAddAnte(competition?.addAnte)
       ? competition!.addAnte!
@@ -312,33 +341,23 @@ export const getKickoffOpeningAnte = (
       .map((l) => l.amount)
   )
 
-// The worst-case payout a withdrawal leaves: the opening ante less the share
-// taken back, to the cent. 100% leaves nothing it can take; 0% everything.
-export const kickoffTargetWorstCase = (openingAnte: number, pct: number) =>
-  Number.isFinite(openingAnte) && openingAnte > 0 && isKickoffWithdrawPct(pct)
-    ? Math.round(openingAnte * (100 - pct)) / 100
-    : NaN
-
 // What a withdrawal is held to, from a market's controls and its ledger:
-// nothing where the share to withdraw is 0 or the market has no opening
-// ante; else down to the opening ante less that share, the house credited
-// no more than the opening ante.
+// nothing where it takes no part or has no opening ante; else down to the
+// amount it leaves (used as it is, never worked out from the ante), the
+// house credited no more than its opening ante.
 export type KickoffWithdrawalTerms =
-  | { ok: true; openingAnte: number; withdrawPct: number; target: number }
+  | { ok: true; openingAnte: number; target: number }
   | { ok: false; reason: string }
 export function getKickoffWithdrawalTerms(
-  policy: Pick<KickoffPolicy, 'withdrawPct'>,
+  policy: Pick<KickoffPolicy, 'withdrawTo'>,
   liquidities: LiquidityProvision[],
   houseId: string
 ): KickoffWithdrawalTerms {
-  if (!(policy.withdrawPct > 0))
+  if (!isKickoffWithdrawTo(policy.withdrawTo))
     return { ok: false, reason: 'withdraw at kickoff is off' }
   const openingAnte = getKickoffOpeningAnte(liquidities, houseId)
   if (!(openingAnte > 0)) return { ok: false, reason: 'no opening ante' }
-  const target = kickoffTargetWorstCase(openingAnte, policy.withdrawPct)
-  if (!Number.isFinite(target))
-    return { ok: false, reason: 'no worst case to leave' }
-  return { ok: true, openingAnte, withdrawPct: policy.withdrawPct, target }
+  return { ok: true, openingAnte, target: policy.withdrawTo }
 }
 
 // The two liquidity code switches of a build, by name, that are off.

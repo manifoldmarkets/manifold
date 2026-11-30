@@ -15,7 +15,6 @@ from (
     and a.seq = 1
     and c.resolution is null
     and c.creator_id = $1
-    and jsonb_typeof(a.plan -> 'withdrawPct') = 'number'
-    and (a.plan ->> 'withdrawPct')::numeric > 0
+    and jsonb_typeof(a.plan -> 'withdrawTo') = 'number'
     and jsonb_typeof(a.plan -> 'target') = 'number'
 ) h;

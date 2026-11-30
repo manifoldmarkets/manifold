@@ -192,7 +192,7 @@ const CONTROLS = fs.readFileSync(
   'utf8'
 )
 // The competitions this file's markets are in, both controls on (at
-// Ṁ2,000 and 50%), as an admin sets them on /admin/sports.
+// Ṁ2,000, leaving Ṁ1,000), as an admin sets them on /admin/sports.
 const COMPETITIONS = ['nba-regular-2026-27', 'cfb-cfp-2027', 'cfb-regular-2026']
 
 beforeAll(async () => {
@@ -277,6 +277,32 @@ describe('the migration', () => {
       'contract_liquidity_kickoff_action_key',
       'txns_kickoff_action_key',
     ])
+  })
+
+  it('fails fast on a lock rather than queue bets behind its foreign keys and alters (second review, P1)', () => {
+    for (const name of [
+      '2026113001_sports_kickoff_liquidity',
+      '2026113004_sports_kickoff_liquidity_heartbeat',
+      '2026113005_sports_kickoff_keep_amount',
+      '2026113006_sports_kickoff_liquidity_competition_controls',
+    ]) {
+      const statements = fs
+        .readFileSync(
+          path.join(ROOT, `supabase/migrations/${name}.sql`),
+          'utf8'
+        )
+        .split(/\r?\n/)
+        .filter((l) => !l.trim().startsWith('--'))
+        .join(' ')
+        .split(';')
+        .map((s) => s.replace(/\s+/g, ' ').trim())
+        .filter(Boolean)
+      expect([name, statements[0]]).toEqual([name, "set lock_timeout = '5s'"])
+      expect([name, statements[statements.length - 1]]).toEqual([
+        name,
+        'reset lock_timeout',
+      ])
+    }
   })
 
   it('creates the heartbeat table in a migration of its own, after a database that ran the first one without it', async () => {
@@ -476,7 +502,7 @@ describe('the reconciliation queries', () => {
            seq, state, kickoff_time, due_time, give_up_time, idempotency_key,
            result, finished_time, created_time, plan)
          values ('q4late', 'withdraw', $1, $2, $3, $4, $5, $6, $7, $8, $9,
-           '{"withdrawPct": 50, "target": 1000}'::jsonb)`,
+           '{"withdrawTo": 1000, "target": 1000}'::jsonb)`,
         [
           seq,
           state,
@@ -763,14 +789,14 @@ describe('the admin switch', () => {
           autoAdd: true,
           addAnte: 2000,
           autoWithdraw: true,
-          withdrawPct: 50,
+          withdrawTo: 1000,
         },
         { target: 'global', mode: 'dry-run' },
       ])
     )
   })
 
-  it('keeps a competition’s controls off at Ṁ2,000 and 50% until set, and each as set after', async () => {
+  it('keeps a competition’s controls off at Ṁ2,000 and Ṁ1,000 left until set, and each as set after', async () => {
     const target = 'competition:epl-2026-27'
     const read = async () =>
       (await readKickoffModes(pg)).find((m) => m.target === target)
@@ -781,7 +807,7 @@ describe('the admin switch', () => {
       autoAdd: false,
       addAnte: 2000,
       autoWithdraw: false,
-      withdrawPct: 50,
+      withdrawTo: 1000,
     })
     await setKickoffMode(
       pg,
@@ -790,7 +816,7 @@ describe('the admin switch', () => {
     )
     await setKickoffMode(
       pg,
-      { target, mode: 'dry-run', autoWithdraw: true, withdrawPct: 40 },
+      { target, mode: 'dry-run', autoWithdraw: true, withdrawTo: 400 },
       'admin'
     )
     expect(await read()).toEqual({
@@ -799,21 +825,21 @@ describe('the admin switch', () => {
       autoAdd: true,
       addAnte: 2500,
       autoWithdraw: true,
-      withdrawPct: 40,
+      withdrawTo: 400,
     })
     for (const bad of [
       { target: 'global', mode: 'live' as const, autoAdd: true },
-      { target: 'game:abc', mode: 'off' as const, withdrawPct: 10 },
+      { target: 'game:abc', mode: 'off' as const, withdrawTo: 10 },
       { target, mode: 'live' as const, addAnte: 0 },
       { target, mode: 'live' as const, addAnte: 10_001 },
-      { target, mode: 'live' as const, withdrawPct: 101 },
-      { target, mode: 'live' as const, withdrawPct: 2.5 },
+      { target, mode: 'live' as const, withdrawTo: -1 },
+      { target, mode: 'live' as const, withdrawTo: 2.5 },
     ])
       await expect(setKickoffMode(pg, bad, 'admin')).rejects.toThrow()
     // The table refuses them too.
     await expect(
       run(
-        `update sports_kickoff_liquidity_modes set withdraw_pct = 101
+        `update sports_kickoff_liquidity_modes set withdraw_to = -1
          where target = $1`,
         [target]
       )
@@ -826,7 +852,63 @@ describe('the admin switch', () => {
         [target]
       )
     ).rejects.toThrow()
-    expect((await read())?.withdrawPct).toBe(40)
+    expect((await read())?.withdrawTo).toBe(400)
+  })
+
+  it('refuses a save made from a stale view with 409, and a controls save never touches the mode (second review, P2)', async () => {
+    const target = 'competition:mls-2027'
+    const read = async () =>
+      (await readKickoffModes(pg)).find((m) => m.target === target)
+    const updated = async () =>
+      Number(
+        (
+          await run(
+            `select floor(extract(epoch from updated_time) * 1000)::bigint as ms
+             from sports_kickoff_liquidity_modes where target = $1`,
+            [target]
+          )
+        )[0].ms
+      )
+    await setKickoffMode(
+      pg,
+      { target, mode: 'live', autoWithdraw: true, expectedUpdatedTime: 0 },
+      'admin'
+    )
+    const seen = await updated()
+    // Another admin switches it off; the first one's view is now stale.
+    await setKickoffMode(pg, { target, mode: 'off' }, 'admin')
+    await run(
+      `update sports_kickoff_liquidity_modes
+       set updated_time = updated_time + interval '1 second' where target = $1`,
+      [target]
+    )
+    await expect(
+      setKickoffMode(
+        pg,
+        { target, withdrawTo: 600, expectedUpdatedTime: seen },
+        'admin'
+      )
+    ).rejects.toMatchObject({ code: 409 })
+    // As if new: refused too, the row being there.
+    await expect(
+      setKickoffMode(
+        pg,
+        { target, withdrawTo: 600, expectedUpdatedTime: 0 },
+        'admin'
+      )
+    ).rejects.toMatchObject({ code: 409 })
+    expect(await read()).toMatchObject({ mode: 'off', withdrawTo: 1000 })
+    // From a fresh view, only the amount changes: the mode stays off.
+    await setKickoffMode(
+      pg,
+      { target, withdrawTo: 600, expectedUpdatedTime: await updated() },
+      'admin'
+    )
+    expect(await read()).toMatchObject({
+      mode: 'off',
+      autoWithdraw: true,
+      withdrawTo: 600,
+    })
   })
 
   it('gives creation the competition’s auto-add and its ante, under the rows’ share lock', async () => {
@@ -879,7 +961,7 @@ describe('the admin switch', () => {
       autoAdd: false,
       addAnte: 2000,
       autoWithdraw: false,
-      withdrawPct: 50,
+      withdrawTo: 1000,
     }
     expect(await read()).toEqual({
       target,

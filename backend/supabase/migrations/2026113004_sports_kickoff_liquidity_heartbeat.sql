@@ -1,3 +1,6 @@
+-- Fail fast rather than queue writes behind this migration.
+set lock_timeout = '5s';
+
 -- The kickoff liquidity job's last heartbeat, for /admin/sports: the line it
 -- logged, its build's two liquidity code switches and the global mode it
 -- read. One row per scheduler ('scheduler'). Its own migration, so a
@@ -13,3 +16,5 @@ create table if not exists
   );
 
 alter table sports_kickoff_liquidity_heartbeat enable row level security;
+
+reset lock_timeout;

@@ -28,12 +28,12 @@ import {
   ANTE_RESERVE,
   assertKickoffMovesMana,
   DEFAULT_KICKOFF_ADD_ANTE,
-  DEFAULT_KICKOFF_WITHDRAW_PCT,
+  DEFAULT_KICKOFF_WITHDRAW_TO,
+  kickoffCompetitionSave,
   getKickoffOpeningAnte,
   getKickoffPolicy,
   getKickoffWithdrawalTerms,
   kickoffProviderOf,
-  kickoffTargetWorstCase,
   applyKickoffPlanToCarried,
   buildKickoffCarriedMarket,
   buildKickoffWithdrawalResult,
@@ -1610,7 +1610,7 @@ describe('a market’s controls', () => {
   const K = Date.UTC(2026, 11, 1, 20)
   const live = (target: string) => ({ target, mode: 'live' as const })
 
-  it('take a legacy Odds market’s share and auto-add from its competition, off unless set', () => {
+  it('take a legacy Odds market’s amount left at kickoff and auto-add from its competition, off unless set', () => {
     const policy = (rows: KickoffModeRow[]) =>
       getKickoffPolicy({
         provider: 'odds',
@@ -1624,7 +1624,7 @@ describe('a market’s controls', () => {
     expect(policy([live('global'), live('competition:nba')])).toEqual({
       provider: 'odds',
       mode: 'live',
-      withdrawPct: 0,
+      withdrawTo: undefined,
       autoAdd: false,
       addAnte: DEFAULT_KICKOFF_ADD_ANTE,
     })
@@ -1636,22 +1636,29 @@ describe('a market’s controls', () => {
           autoAdd: true,
           addAnte: 3000,
           autoWithdraw: true,
-          withdrawPct: 40,
+          withdrawTo: 1500,
         },
       ])
-    ).toMatchObject({ withdrawPct: 40, autoAdd: true, addAnte: 3000 })
-    // Auto-withdraw at its default share; off keeps whatever share is set.
+    ).toMatchObject({ withdrawTo: 1500, autoAdd: true, addAnte: 3000 })
+    // Auto-withdraw at its default amount; off whatever amount is set.
     expect(
       policy([
         live('global'),
         { ...live('competition:nba'), autoWithdraw: true },
-      ]).withdrawPct
-    ).toBe(DEFAULT_KICKOFF_WITHDRAW_PCT)
+      ]).withdrawTo
+    ).toBe(DEFAULT_KICKOFF_WITHDRAW_TO)
     expect(
       policy([
         live('global'),
-        { ...live('competition:nba'), autoWithdraw: false, withdrawPct: 80 },
-      ]).withdrawPct
+        { ...live('competition:nba'), autoWithdraw: false, withdrawTo: 800 },
+      ]).withdrawTo
+    ).toBeUndefined()
+    // 0: as much as the pools allow.
+    expect(
+      policy([
+        live('global'),
+        { ...live('competition:nba'), autoWithdraw: true, withdrawTo: 0 },
+      ]).withdrawTo
     ).toBe(0)
     // Without a global row a legacy Odds market stays off.
     expect(
@@ -1659,8 +1666,12 @@ describe('a market’s controls', () => {
     ).toBe('off')
   })
 
-  it('take a BALLDONTLIE market’s share from its league, live while it is over 0; a missing global row doesn’t stop it, and no competition row applies', () => {
-    const policy = (rows: KickoffModeRow[], pct: number, cap = 'live') =>
+  it('take a BALLDONTLIE market’s amount from its league, live while it is set; a missing global row doesn’t stop it, and no competition row applies', () => {
+    const policy = (
+      rows: KickoffModeRow[],
+      keep: number | null,
+      cap = 'live'
+    ) =>
       getKickoffPolicy({
         provider: 'bdl',
         cap: cap as 'live',
@@ -1668,26 +1679,35 @@ describe('a market’s controls', () => {
         competitionId: 'nba-regular-2026',
         contractId: 'c1',
         kickoffTime: K,
-        leagueWithdrawPct: pct,
+        leagueKeepAmount: keep,
       })
-    expect(policy([], 50)).toEqual({
+    expect(policy([], 500)).toEqual({
       provider: 'bdl',
       mode: 'live',
-      withdrawPct: 50,
+      withdrawTo: 500,
       autoAdd: false,
       addAnte: 0,
     })
-    expect(policy([], 0)).toMatchObject({ mode: 'off', withdrawPct: 0 })
-    // Not a whole percent from 0 to 100: off.
-    expect(policy([], 101)).toMatchObject({ mode: 'off', withdrawPct: 0 })
-    expect(policy([], 12.5)).toMatchObject({ mode: 'off', withdrawPct: 0 })
-    expect(policy([], 50, 'dry-run').mode).toBe('dry-run')
-    expect(policy([{ target: 'global', mode: 'dry-run' }], 50).mode).toBe(
+    // 0 takes part: as much as the pools allow.
+    expect(policy([], 0)).toMatchObject({ mode: 'live', withdrawTo: 0 })
+    expect(policy([], null)).toMatchObject({
+      mode: 'off',
+      withdrawTo: undefined,
+    })
+    // Not a whole amount from 0: off.
+    expect(policy([], -1)).toMatchObject({ mode: 'off', withdrawTo: undefined })
+    expect(policy([], 12.5)).toMatchObject({
+      mode: 'off',
+      withdrawTo: undefined,
+    })
+    expect(policy([], 500, 'dry-run').mode).toBe('dry-run')
+    expect(policy([{ target: 'global', mode: 'dry-run' }], 500).mode).toBe(
       'dry-run'
     )
-    expect(policy([{ target: 'game:c1', mode: 'off' }], 50).mode).toBe('off')
+    expect(policy([{ target: 'game:c1', mode: 'off' }], 500).mode).toBe('off')
     expect(
-      policy([{ target: 'competition:nba-regular-2026', mode: 'off' }], 50).mode
+      policy([{ target: 'competition:nba-regular-2026', mode: 'off' }], 500)
+        .mode
     ).toBe('live')
     // The live window of a global row holds for the kickoffs followed.
     const windowed: KickoffModeRow = {
@@ -1703,7 +1723,7 @@ describe('a market’s controls', () => {
         rows: [windowed],
         competitionId: undefined,
         kickoffTime: [K, K - 30 * MIN],
-        leagueWithdrawPct: 50,
+        leagueKeepAmount: 500,
       }).mode
     ).toBe('dry-run')
   })
@@ -1715,31 +1735,20 @@ describe('a market’s controls', () => {
     expect(kickoffProviderOf(undefined)).toBeUndefined()
   })
 
-  it('leave the opening ante less the share taken back, read from the ante rows', () => {
-    expect(kickoffTargetWorstCase(2000, 50)).toBe(1000)
-    expect(kickoffTargetWorstCase(1000, 50)).toBe(500)
-    expect(kickoffTargetWorstCase(1000, 100)).toBe(0)
-    expect(kickoffTargetWorstCase(1000, 0)).toBe(1000)
-    expect(kickoffTargetWorstCase(1500, 33)).toBe(1005)
-    expect(kickoffTargetWorstCase(1000, 101)).toBeNaN()
-    expect(kickoffTargetWorstCase(0, 50)).toBeNaN()
+  it('leave the amount set, used as it is, and credit the house no more than its opening ante, read from the ante rows', () => {
     const m = withAdd(game([0.5, 0.5], 1000), HOUSE, 5000)
     expect(getKickoffOpeningAnte(m.rows, HOUSE)).toBe(1000)
     expect(
-      getKickoffWithdrawalTerms({ withdrawPct: 50 }, m.rows, HOUSE)
-    ).toEqual({
-      ok: true,
-      openingAnte: 1000,
-      withdrawPct: 50,
-      target: 500,
-    })
+      getKickoffWithdrawalTerms({ withdrawTo: 700 }, m.rows, HOUSE)
+    ).toEqual({ ok: true, openingAnte: 1000, target: 700 })
+    // An amount over the opening ante is the target all the same.
     expect(
-      getKickoffWithdrawalTerms({ withdrawPct: 0 }, m.rows, HOUSE)
-    ).toEqual({
-      ok: false,
-      reason: 'withdraw at kickoff is off',
-    })
-    expect(getKickoffWithdrawalTerms({ withdrawPct: 50 }, [], HOUSE)).toEqual({
+      getKickoffWithdrawalTerms({ withdrawTo: 2500 }, m.rows, HOUSE)
+    ).toEqual({ ok: true, openingAnte: 1000, target: 2500 })
+    expect(
+      getKickoffWithdrawalTerms({ withdrawTo: undefined }, m.rows, HOUSE)
+    ).toEqual({ ok: false, reason: 'withdraw at kickoff is off' })
+    expect(getKickoffWithdrawalTerms({ withdrawTo: 500 }, [], HOUSE)).toEqual({
       ok: false,
       reason: 'no opening ante',
     })
@@ -1755,9 +1764,52 @@ describe('a market’s controls', () => {
       })
     ).toEqual({ fund: false, reason: 'auto-add is off' })
   })
+
+  it('save only what changed in a competition’s editor: a controls save leaves the mode alone, and carries the version it was read at', () => {
+    const loaded = {
+      target: 'competition:nba',
+      mode: 'live' as const,
+      autoAdd: true,
+      addAnte: 2000,
+      autoWithdraw: true,
+      withdrawTo: 1000,
+      updatedTime: 1234,
+    }
+    const draft = {
+      mode: 'live' as const,
+      autoAdd: true,
+      addAnte: 2000,
+      autoWithdraw: true,
+      withdrawTo: 600,
+    }
+    expect(kickoffCompetitionSave(loaded, draft)).toEqual({
+      withdrawTo: 600,
+      expectedUpdatedTime: 1234,
+    })
+    expect(
+      kickoffCompetitionSave(loaded, {
+        ...draft,
+        mode: 'off',
+        withdrawTo: 1000,
+      })
+    ).toEqual({ mode: 'off', expectedUpdatedTime: 1234 })
+    expect(
+      kickoffCompetitionSave(loaded, { ...draft, withdrawTo: 1000 })
+    ).toEqual({ expectedUpdatedTime: 1234 })
+    // No row yet: against a new row's defaults, expecting none.
+    expect(
+      kickoffCompetitionSave(undefined, {
+        mode: 'off',
+        autoAdd: false,
+        addAnte: 2000,
+        autoWithdraw: true,
+        withdrawTo: 1000,
+      })
+    ).toEqual({ autoWithdraw: true, expectedUpdatedTime: 0 })
+  })
 })
 
-describe('the withdrawal to a share of the opening ante', () => {
+describe('the withdrawal down to the amount left at kickoff', () => {
   const at = (m: Market, target: number, budget: number) =>
     evaluateKickoffWithdrawal({
       state: { contract: m.contract, liquidities: m.rows, userId: HOUSE },
@@ -1767,7 +1819,7 @@ describe('the withdrawal to a share of the opening ante', () => {
       budget,
     })
 
-  it('takes a Ṁ1,000 tier market opened without auto-add down to Ṁ500 at 50%', () => {
+  it('takes a Ṁ1,000 tier market opened without auto-add down to Ṁ500', () => {
     const m = game([0.5, 0.5], 1000)
     const { plan, evaluation } = withdraws(at(m, 500, 1000))
     expect(plan.amountPlanned).toBeCloseTo(500, 6)
@@ -1776,7 +1828,16 @@ describe('the withdrawal to a share of the opening ante', () => {
     expect(credit(plan, HOUSE)).toBeCloseTo(500, 6)
   })
 
-  it('takes all of the house’s withdrawable part at 100%, never more than its opening ante', () => {
+  it('retains a market whose worst case is already at or under the amount: nothing is withdrawn', () => {
+    const m = game([0.5, 0.5], 1000)
+    for (const target of [1000, 1500]) {
+      const d = at(m, target, 1000)
+      expect(d.kind).toBe('retained')
+      if (d.kind === 'retained') expect(d.result.reason).toBe('at target')
+    }
+  })
+
+  it('takes as much as the pools allow at 0, never more than the house’s opening ante', () => {
     const m = game([0.5, 0.5], 1000)
     const { plan } = withdraws(at(m, 0, 1000))
     expect(plan.amountPlanned).toBeCloseTo(plan.mostWithdrawable, 2)

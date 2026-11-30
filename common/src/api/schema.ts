@@ -88,7 +88,7 @@ import {
   AUTOMATION_SCOPES,
   isAutomationLeague,
   LeagueAutomationRow,
-  MAX_KICKOFF_WITHDRAW_PCT,
+  MAX_KICKOFF_KEEP_AMOUNT,
 } from 'common/bdl/league-automation'
 import { isBdlLeagueKey } from 'common/bdl/leagues'
 import {
@@ -203,7 +203,12 @@ const leagueAutomationRow = z
     enabled: z.boolean(),
     baseAnte: creationAmount.min(1).max(MAX_SPORTS_BASE_ANTE).nullable(),
     cap: creationAmount.nullable(),
-    kickoffWithdrawPct: z.number().int().min(0).max(MAX_KICKOFF_WITHDRAW_PCT),
+    kickoffKeepAmount: z
+      .number()
+      .int()
+      .min(0)
+      .max(MAX_KICKOFF_KEEP_AMOUNT)
+      .nullable(),
     esportsTournaments: z
       .array(
         z
@@ -218,7 +223,7 @@ const leagueAutomationRow = z
   })
   .strict()
   .refine(
-    (row) => isAutomationLeague(row.scope) || row.kickoffWithdrawPct === 0
+    (row) => isAutomationLeague(row.scope) || row.kickoffKeepAmount === null
   )
   .refine(
     (row) =>
@@ -5665,7 +5670,9 @@ export const API = (_apiTypeCheck = {
     props: z
       .object({
         target: z.string().max(150),
-        mode: z.enum(['off', 'dry-run', 'drain', 'live']),
+        // Left out: the mode stays as set (a new row starts off), so a save
+        // of a competition's controls never touches it.
+        mode: z.enum(['off', 'dry-run', 'drain', 'live']).optional(),
         // Milliseconds before the year 10000: a later Date writes an
         // expanded year (+010000-...) that PostgreSQL can't read.
         liveFrom: z.number().int().positive().max(253402300799999).optional(),
@@ -5673,15 +5680,18 @@ export const API = (_apiTypeCheck = {
         clearWindow: z.boolean().optional(),
         // A legacy Odds competition's controls (competition:<id> only): a
         // market on a good line opens at addAnte, and at kickoff the job
-        // takes back withdrawPct of the market's opening ante. Left out:
-        // kept as set (a new row starts off, at Ṁ2,000 and 50%).
+        // withdraws it down to a worst case of withdrawTo. Left out: kept as
+        // set (a new row starts off, at Ṁ2,000 and Ṁ1,000 left).
         autoAdd: z.boolean().optional(),
         addAnte: z.number().int().min(1).max(10_000).optional(),
         autoWithdraw: z.boolean().optional(),
-        withdrawPct: z.number().int().min(0).max(100).optional(),
+        withdrawTo: z.number().int().min(0).max(2147483647).optional(),
+        // The row's updated time as loaded (ms; 0 for no row yet): a save
+        // made from a stale view is refused with 409.
+        expectedUpdatedTime: z.number().int().min(0).max(8.64e15).optional(),
       })
       .strict(),
-    returns: {} as { target: string; mode: KickoffMode },
+    returns: {} as { target: string; mode?: KickoffMode },
   },
   // How often the sports resolver asks for scores, and the credits it spends.
   'admin-sports-score-polling': {

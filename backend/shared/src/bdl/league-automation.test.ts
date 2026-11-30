@@ -43,7 +43,7 @@ beforeAll(async () => {
     insert into sports_creation_settings(scope,ante_cap,updated_by) values('global',0,'previous');`)
   await db.exec(ddl('migrations/2026112903_sports_league_automation.sql'))
   await db.exec(ddl('migrations/2026112906_esports_tournament_allowlists.sql'))
-  await db.exec(ddl('migrations/2026113005_sports_kickoff_withdraw_pct.sql'))
+  await db.exec(ddl('migrations/2026113005_sports_kickoff_keep_amount.sql'))
 })
 beforeEach(() => {
   process.env.NEXT_PUBLIC_SPORTS_BDL_ENABLED = 'true'
@@ -71,18 +71,18 @@ it('loads all automatic leagues, defaults newly provisioned leagues off and unca
       })
   }
 })
-it('defaults withdraw at kickoff to off on every scope, and reapplying the migration keeps saved values', async () => {
+it('defaults left at kickoff to off on every scope, and reapplying the migration keeps saved values', async () => {
   const settings = await readLeagueAutomation(pg)
   expect(settings).toHaveLength(AUTOMATION_SCOPES.length)
-  expect(settings.every((row) => row.kickoffWithdrawPct === 0)).toBe(true)
+  expect(settings.every((row) => row.kickoffKeepAmount === null)).toBe(true)
   await db.exec(
-    "update sports_creation_settings set kickoff_withdraw_pct = 40 where scope = 'nhl'"
+    "update sports_creation_settings set kickoff_keep_amount = 400 where scope = 'nhl'"
   )
-  await db.exec(ddl('migrations/2026113005_sports_kickoff_withdraw_pct.sql'))
+  await db.exec(ddl('migrations/2026113005_sports_kickoff_keep_amount.sql'))
   const [nhl] = await readLeagueAutomation(pg, ['nhl'])
-  expect(nhl.kickoffWithdrawPct).toBe(40)
+  expect(nhl.kickoffKeepAmount).toBe(400)
   await db.exec(
-    "update sports_creation_settings set kickoff_withdraw_pct = 0 where scope = 'nhl'"
+    "update sports_creation_settings set kickoff_keep_amount = null where scope = 'nhl'"
   )
 })
 it('saves settings together and rejects a stale multi-scope edit or a disabled master before any row changes', async () => {
@@ -197,85 +197,82 @@ it('retains an explicit empty tournament list and rejects stale changes to it', 
   ).rejects.toMatchObject({ code: 409 })
 })
 
-const kickoffPct = async (scope: string) =>
+const kickoffKeep = async (scope: string) =>
   (
     await rows(
-      'select kickoff_withdraw_pct as pct, updated_by from sports_creation_settings where scope = $1',
+      'select kickoff_keep_amount as keep, updated_by from sports_creation_settings where scope = $1',
       [scope]
     )
-  )[0] as { pct: number; updated_by: string }
+  )[0] as { keep: number | null; updated_by: string }
 
-it('saves a league withdraw at kickoff share and reads it back', async () => {
+it('saves a league’s amount left at kickoff, 0 and off included, and reads it back', async () => {
   const [epl] = await readLeagueAutomation(pg, ['epl'])
-  const half = { ...epl, kickoffWithdrawPct: 50 }
-  await saveLeagueAutomation(pg, [{ expected: epl, next: half }], 'pct-admin')
-  expect(await readLeagueAutomation(pg, ['epl'])).toEqual([half])
-  expect(await kickoffPct('epl')).toEqual({ pct: 50, updated_by: 'pct-admin' })
-  const full = { ...half, kickoffWithdrawPct: 100 }
-  await saveLeagueAutomation(pg, [{ expected: half, next: full }], 'pct-admin')
-  await saveLeagueAutomation(pg, [{ expected: full, next: epl }], 'pct-admin')
+  const leaves = { ...epl, kickoffKeepAmount: 500 }
+  await saveLeagueAutomation(pg, [{ expected: epl, next: leaves }], 'keep-admin')
+  expect(await readLeagueAutomation(pg, ['epl'])).toEqual([leaves])
+  expect(await kickoffKeep('epl')).toEqual({
+    keep: 500,
+    updated_by: 'keep-admin',
+  })
+  const all = { ...leaves, kickoffKeepAmount: 0 }
+  await saveLeagueAutomation(pg, [{ expected: leaves, next: all }], 'keep-admin')
+  expect(await kickoffKeep('epl')).toEqual({ keep: 0, updated_by: 'keep-admin' })
+  await saveLeagueAutomation(pg, [{ expected: all, next: epl }], 'keep-admin')
   expect(await readLeagueAutomation(pg, ['epl'])).toEqual([epl])
+  expect((await kickoffKeep('epl')).keep).toBeNull()
 })
 
-it('rejects a stale withdraw at kickoff share and writes nothing', async () => {
+it('rejects a stale amount left at kickoff and writes nothing', async () => {
   const [epl, laliga] = await readLeagueAutomation(pg, ['epl', 'laliga'])
   await db.exec(
-    "update sports_creation_settings set kickoff_withdraw_pct = 75, updated_by = 'other' where scope = 'epl'"
+    "update sports_creation_settings set kickoff_keep_amount = 750, updated_by = 'other' where scope = 'epl'"
   )
   await expect(
     saveLeagueAutomation(
       pg,
       [
-        { expected: laliga, next: { ...laliga, kickoffWithdrawPct: 20 } },
-        { expected: epl, next: { ...epl, kickoffWithdrawPct: 10 } },
+        { expected: laliga, next: { ...laliga, kickoffKeepAmount: 200 } },
+        { expected: epl, next: { ...epl, kickoffKeepAmount: 100 } },
       ],
       'stale'
     )
   ).rejects.toMatchObject({ code: 409 })
-  expect(await kickoffPct('epl')).toEqual({ pct: 75, updated_by: 'other' })
+  expect(await kickoffKeep('epl')).toEqual({ keep: 750, updated_by: 'other' })
   expect(await readLeagueAutomation(pg, ['laliga'])).toEqual([laliga])
   await db.exec(
-    "update sports_creation_settings set kickoff_withdraw_pct = 0 where scope = 'epl'"
+    "update sports_creation_settings set kickoff_keep_amount = null where scope = 'epl'"
   )
 })
 
-it('rejects a withdraw at kickoff share outside 0 to 100 or on a shared budget in the database', async () => {
+it('rejects a negative amount left at kickoff, or one on a shared budget, in the database', async () => {
   const violates = /violates check constraint/
-  for (const pct of [101, -1])
-    await expect(
-      db.query(
-        "update sports_creation_settings set kickoff_withdraw_pct = $1 where scope = 'nba'",
-        [pct]
-      )
-    ).rejects.toThrow(violates)
   await expect(
     db.query(
-      "update sports_creation_settings set kickoff_withdraw_pct = null where scope = 'nba'"
+      "update sports_creation_settings set kickoff_keep_amount = -1 where scope = 'nba'"
     )
-  ).rejects.toThrow(/null/)
-  for (const pct of [101, -1])
-    await expect(
-      db.query(
-        `insert into sports_creation_settings(scope,base_ante,ante_cap,group_slugs,starts_on,kickoff_withdraw_pct,updated_by)
-         values ('xfl',100,null,array['sports'],'2027-01-01',$1,'direct')`,
-        [pct]
-      )
-    ).rejects.toThrow(violates)
+  ).rejects.toThrow(violates)
+  await expect(
+    db.query(
+      `insert into sports_creation_settings(scope,base_ante,ante_cap,group_slugs,starts_on,kickoff_keep_amount,updated_by)
+       values ('xfl',100,null,array['sports'],'2027-01-01',-5,'direct')`
+    )
+  ).rejects.toThrow(violates)
   for (const scope of ['global', 'wave:2'])
-    await expect(
-      db.query(
-        'update sports_creation_settings set kickoff_withdraw_pct = 1 where scope = $1',
-        [scope]
-      )
-    ).rejects.toThrow(violates)
+    for (const keep of [0, 1000])
+      await expect(
+        db.query(
+          'update sports_creation_settings set kickoff_keep_amount = $2 where scope = $1',
+          [scope, keep]
+        )
+      ).rejects.toThrow(violates)
   expect(
     await rows(
-      "select count(*)::int as n from sports_creation_settings where kickoff_withdraw_pct <> 0 or scope = 'xfl'"
+      "select count(*)::int as n from sports_creation_settings where kickoff_keep_amount is not null or scope = 'xfl'"
     )
   ).toEqual([{ n: 0 }])
 })
 
-it('rejects a non-zero share on a shared budget or an invalid share before reading or writing', async () => {
+it('rejects an amount on a shared budget or an invalid amount before reading or writing', async () => {
   const [epl, global, wave] = await readLeagueAutomation(pg, [
     'global',
     'wave:2',
@@ -287,22 +284,60 @@ it('rejects a non-zero share on a shared budget or an invalid share before readi
     'wave:2',
   ])
   const before = await rows(
-    'select scope, kickoff_withdraw_pct, updated_by, updated_at from sports_creation_settings order by scope'
+    'select scope, kickoff_keep_amount, updated_by, updated_at from sports_creation_settings order by scope'
   )
   for (const change of [
-    { expected: global, next: { ...global, kickoffWithdrawPct: 5 } },
-    { expected: wave, next: { ...wave, kickoffWithdrawPct: 100 } },
-    { expected: epl, next: { ...epl, kickoffWithdrawPct: 101 } },
-    { expected: epl, next: { ...epl, kickoffWithdrawPct: -1 } },
-    { expected: epl, next: { ...epl, kickoffWithdrawPct: 12.5 } },
-    { expected: epl, next: { ...epl, kickoffWithdrawPct: NaN } },
+    { expected: global, next: { ...global, kickoffKeepAmount: 0 } },
+    { expected: wave, next: { ...wave, kickoffKeepAmount: 1000 } },
+    { expected: epl, next: { ...epl, kickoffKeepAmount: -1 } },
+    { expected: epl, next: { ...epl, kickoffKeepAmount: 12.5 } },
+    { expected: epl, next: { ...epl, kickoffKeepAmount: NaN } },
+    { expected: epl, next: { ...epl, kickoffKeepAmount: 2 ** 31 } },
   ])
     await expect(
-      saveLeagueAutomation(pg, [change], 'bad-pct')
+      saveLeagueAutomation(pg, [change], 'bad-keep')
     ).rejects.toMatchObject({ code: 400 })
   expect(
     await rows(
-      'select scope, kickoff_withdraw_pct, updated_by, updated_at from sports_creation_settings order by scope'
+      'select scope, kickoff_keep_amount, updated_by, updated_at from sports_creation_settings order by scope'
     )
   ).toEqual(before)
+})
+
+it('keeps the table snapshot’s checks those of the migrations: the base ante ceiling and the amount left at kickoff', async () => {
+  const snap = new PGlite()
+  try {
+    await snap.exec(
+      'create role anon; create role authenticated; create role service_role bypassrls;'
+    )
+    await snap.exec(ddl('sports_creation_settings.sql'))
+    const insert = (scope: string, baseAnte: number | null, keep: number | null) =>
+      snap.query(
+        `insert into sports_creation_settings(scope,base_ante,ante_cap,group_slugs,starts_on,kickoff_keep_amount,updated_by)
+         values ($1,$2,null,$3,$4,$5,'snap')`,
+        [
+          scope,
+          baseAnte,
+          baseAnte === null ? null : ['sports'],
+          baseAnte === null ? null : '2027-01-01',
+          keep,
+        ]
+      )
+    await insert('snap1', 10000, 0)
+    await expect(insert('snap2', 10001, null)).rejects.toThrow(
+      /base_ante_max/
+    )
+    await expect(insert('snap3', 100, -1)).rejects.toThrow(
+      /kickoff_keep_amount/
+    )
+    await expect(
+      snap.query(
+        `insert into sports_creation_settings(scope,kickoff_keep_amount,updated_by)
+         values ('global',1000,'snap')
+         on conflict (scope) do update set kickoff_keep_amount = 1000`
+      )
+    ).rejects.toThrow(/kickoff_keep_amount_scope/)
+  } finally {
+    await snap.close()
+  }
 })

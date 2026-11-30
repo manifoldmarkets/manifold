@@ -189,9 +189,10 @@ export const adminSportsSetKickoffLiquidityMode: APIHandler<
     autoAdd,
     addAnte,
     autoWithdraw,
-    withdrawPct,
+    withdrawTo,
+    expectedUpdatedTime,
   } = props
-  const controls = { autoAdd, addAnte, autoWithdraw, withdrawPct }
+  const controls = { autoAdd, addAnte, autoWithdraw, withdrawTo }
   if (!isKickoffModeTarget(target))
     throw new APIError(
       400,
@@ -220,11 +221,21 @@ export const adminSportsSetKickoffLiquidityMode: APIHandler<
   // The merged window and the controls are checked again as written.
   await setKickoffMode(
     pg,
-    { target, mode, liveFrom, liveUntil, clearWindow, ...controls },
+    {
+      target,
+      mode,
+      liveFrom,
+      liveUntil,
+      clearWindow,
+      expectedUpdatedTime,
+      ...controls,
+    },
     auth.uid
   )
   log(
-    `[sports-kickoff-liquidity] ${auth.uid} set ${target} to ${mode}${
+    `[sports-kickoff-liquidity] ${auth.uid} set ${target}${
+      mode ? ` to ${mode}` : ''
+    }${
       liveFrom || liveUntil
         ? ` for kickoffs in [${
             liveFrom ? new Date(liveFrom).toISOString() : '…'
@@ -236,7 +247,7 @@ export const adminSportsSetKickoffLiquidityMode: APIHandler<
       autoWithdraw !== undefined
         ? `; auto-withdraw ${autoWithdraw ? 'on' : 'off'}`
         : ''
-    }${withdrawPct !== undefined ? ` at ${withdrawPct}%` : ''}`
+    }${withdrawTo !== undefined ? `, leaving Ṁ${withdrawTo}` : ''}`
   )
   return { target, mode }
 }

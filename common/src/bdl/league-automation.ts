@@ -35,16 +35,22 @@ export const AUTOMATION_SCOPES = [
   ...AUTOMATION_SHARED_SCOPES,
 ]
 
-// Withdraw at kickoff: the whole-percent share of a market's opening house ante
-// taken back 2 minutes before kickoff. 0 is off; shared scopes always keep 0.
-export const MAX_KICKOFF_WITHDRAW_PCT = 100
+// Left at kickoff: the worst-case payout (Ṁ) the kickoff liquidity job
+// withdraws a league's markets down to, 2 minutes before start. Null is off;
+// 0 takes as much as the pools allow. Shared scopes always keep null.
+export const MAX_KICKOFF_KEEP_AMOUNT = 2147483647
+export const isKickoffKeepAmount = (x: unknown): x is number =>
+  typeof x === 'number' &&
+  Number.isInteger(x) &&
+  x >= 0 &&
+  x <= MAX_KICKOFF_KEEP_AMOUNT
 
 export type LeagueAutomationRow = {
   scope: string
   enabled: boolean
   baseAnte: number | null
   cap: number | null
-  kickoffWithdrawPct: number
+  kickoffKeepAmount: number | null
   esportsTournaments?: string[]
 }
 export type LeagueAutomationChange = {

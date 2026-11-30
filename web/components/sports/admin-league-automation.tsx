@@ -4,7 +4,7 @@ import {
   AUTOMATION_WAVES,
   LeagueAutomationRow,
   LeagueAutomationChange,
-  MAX_KICKOFF_WITHDRAW_PCT,
+  MAX_KICKOFF_KEEP_AMOUNT,
 } from 'common/bdl/league-automation'
 import { isEqual } from 'lodash'
 import {
@@ -104,7 +104,11 @@ function LeagueEditor(props: {
               ...esports,
               baseAnte: amount('ante'),
               cap: amount('daily'),
-              kickoffWithdrawPct: Number(fields.get('kickoffPct')),
+              // Blank is off.
+              kickoffKeepAmount:
+                String(fields.get('kickoffKeep') ?? '').trim() === ''
+                  ? null
+                  : Number(fields.get('kickoffKeep')),
             },
           },
           { expected: budget, next: { ...budget, cap: amount('wave') } },
@@ -137,29 +141,29 @@ function LeagueEditor(props: {
         </label>
         <div className="grid content-start gap-1">
           <label
-            htmlFor={league.scope + '-kickoff-pct'}
+            htmlFor={league.scope + '-kickoff-keep'}
             className="text-ink-700 font-medium"
           >
-            Withdraw at kickoff (%)
+            Left at kickoff (Ṁ)
           </label>
           <Input
-            id={league.scope + '-kickoff-pct'}
+            id={league.scope + '-kickoff-keep'}
             type="number"
-            required
             step={1}
             min={0}
-            max={MAX_KICKOFF_WITHDRAW_PCT}
+            max={MAX_KICKOFF_KEEP_AMOUNT}
+            placeholder="Off"
             className="w-full min-w-0"
-            name="kickoffPct"
-            aria-describedby={league.scope + '-kickoff-pct-help'}
-            defaultValue={league.kickoffWithdrawPct}
+            name="kickoffKeep"
+            aria-describedby={league.scope + '-kickoff-keep-help'}
+            defaultValue={league.kickoffKeepAmount ?? ''}
           />
           <span
-            id={league.scope + '-kickoff-pct-help'}
+            id={league.scope + '-kickoff-keep-help'}
             className="text-ink-600 text-xs"
           >
-            Share of the market&apos;s opening ante taken back 2 minutes before
-            kickoff. 0 is off.
+            Liquidity is withdrawn down to this 2 minutes before start; everyone
+            gets their share back.
           </span>
         </div>
         <CapInput label="League daily cap" name="daily" cap={league.cap} />
@@ -324,12 +328,6 @@ export function AdminLeagueAutomation({
               'Ante',
               league.baseAnte === null ? 'Unavailable' : money(league.baseAnte),
             ],
-            [
-              'Kickoff withdraw',
-              league.kickoffWithdrawPct === 0
-                ? 'Off'
-                : league.kickoffWithdrawPct + '%',
-            ],
             ['Daily cap', money(league.cap)],
             ['Wave ' + waveNumber + ' cap', money(wave.cap)],
             ['Global open cap', money(global.cap)],
@@ -363,6 +361,14 @@ export function AdminLeagueAutomation({
                       <dd className="text-ink-800 tabular-nums">{value}</dd>
                     </div>
                   ))}
+                  <div className="col-span-2 sm:col-span-3">
+                    <dt className="sr-only">Kickoff</dt>
+                    <dd className="text-ink-600 text-xs">
+                      {league.kickoffKeepAmount === null
+                        ? 'Kickoff: off'
+                        : 'Kickoff: leaves ' + money(league.kickoffKeepAmount)}
+                    </dd>
+                  </div>
                 </dl>
                 <Button
                   type="button"

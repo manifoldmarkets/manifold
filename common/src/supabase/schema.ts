@@ -3508,7 +3508,7 @@ export type Database = {
           base_ante: number | null
           esports_tournaments: string[] | null
           group_slugs: string[] | null
-          kickoff_withdraw_pct: number
+          kickoff_keep_amount: number | null
           scope: string
           starts_on: string | null
           updated_at: string
@@ -3520,7 +3520,7 @@ export type Database = {
           base_ante?: number | null
           esports_tournaments?: string[] | null
           group_slugs?: string[] | null
-          kickoff_withdraw_pct?: number
+          kickoff_keep_amount?: number | null
           scope: string
           starts_on?: string | null
           updated_at?: string
@@ -3532,7 +3532,7 @@ export type Database = {
           base_ante?: number | null
           esports_tournaments?: string[] | null
           group_slugs?: string[] | null
-          kickoff_withdraw_pct?: number
+          kickoff_keep_amount?: number | null
           scope?: string
           starts_on?: string | null
           updated_at?: string
@@ -3759,7 +3759,7 @@ export type Database = {
           target: string
           updated_by: string
           updated_time: string
-          withdraw_pct: number
+          withdraw_to: number
         }
         Insert: {
           add_ante?: number
@@ -3771,7 +3771,7 @@ export type Database = {
           target: string
           updated_by: string
           updated_time?: string
-          withdraw_pct?: number
+          withdraw_to?: number
         }
         Update: {
           add_ante?: number
@@ -3783,7 +3783,7 @@ export type Database = {
           target?: string
           updated_by?: string
           updated_time?: string
-          withdraw_pct?: number
+          withdraw_to?: number
         }
         Relationships: [
           {

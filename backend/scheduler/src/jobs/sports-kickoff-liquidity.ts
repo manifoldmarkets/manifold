@@ -2,8 +2,8 @@
 // (rules in common/src/sports-kickoff-liquidity.ts, queries and execution in
 // shared/sports-kickoff-liquidity.ts). Plans a withdrawal, in the live plan
 // and the dry-run plan, for every game whose controls take part (a legacy
-// Odds competition's auto-withdraw, a BALLDONTLIE league's "Withdraw at
-// kickoff (%)"); asks The Odds API about legacy Odds games from 30 minutes
+// Odds competition's auto-withdraw, a BALLDONTLIE league's "Left at
+// kickoff (Ṁ)"); asks The Odds API about legacy Odds games from 30 minutes
 // before kickoff (never about BALLDONTLIE games); runs what is due, live
 // withdrawals first; and ends with a heartbeat line. The code caps prod at
 // live, and while either liquidity code switch is off nothing is funded and

@@ -4,13 +4,15 @@ import toast from 'react-hot-toast'
 
 import {
   DEFAULT_KICKOFF_ADD_ANTE,
-  DEFAULT_KICKOFF_WITHDRAW_PCT,
+  DEFAULT_KICKOFF_WITHDRAW_TO,
   KICKOFF_MODES,
   KickoffAdminRow,
   KickoffAdminView,
+  kickoffCompetitionSave,
+  KickoffCompetitionDraft,
   KickoffMode,
-  kickoffTargetWorstCase,
   MAX_KICKOFF_ADD_ANTE,
+  MAX_KICKOFF_WITHDRAW_TO,
 } from 'common/sports-kickoff-liquidity'
 import { formatMoney } from 'common/util/format'
 import { Button } from 'web/components/buttons/button'
@@ -66,14 +68,14 @@ export function AdminKickoffLiquidity() {
   return (
     <Col className="gap-4">
       <p className="text-ink-500 text-sm">
-        Two minutes before kickoff, a game market in the job gives back a share
-        of its opening ante: a legacy Odds competition by its auto-withdraw
-        below, a BALLDONTLIE league by its &quot;Withdraw at kickoff (%)&quot;
-        in League automation. With auto-add, a legacy Odds game on a good line
-        opens at the competition&apos;s ante in live mode. The code caps this
-        environment at <strong>{data.cap}</strong>; nothing moves mana unless
-        both code switches are on. Code switches in the API&apos;s build: LP
-        units {onOff(data.switches.lpUnitsEnabled)}, pool withdrawal{' '}
+        Two minutes before kickoff, a game market in the job is withdrawn down
+        to the amount left at kickoff: a legacy Odds competition&apos;s
+        auto-withdraw below, a BALLDONTLIE league&apos;s &quot;Left at kickoff
+        (Ṁ)&quot; in League automation. With auto-add, a legacy Odds game on a
+        good line opens at the competition&apos;s ante in live mode. The code
+        caps this environment at <strong>{data.cap}</strong>; nothing moves mana
+        unless both code switches are on. Code switches in the API&apos;s build:
+        LP units {onOff(data.switches.lpUnitsEnabled)}, pool withdrawal{' '}
         {onOff(data.switches.linkedPoolWithdrawalEnabled)}.{' '}
         {data.heartbeat ? (
           <>
@@ -119,7 +121,9 @@ export function AdminKickoffLiquidity() {
                   `; auto-add ${
                     m.autoAdd ? `on at ${formatMoney(m.addAnte ?? 0)}` : 'off'
                   }; auto-withdraw ${
-                    m.autoWithdraw ? `on at ${m.withdrawPct}%` : 'off'
+                    m.autoWithdraw
+                      ? `on, leaving ${formatMoney(m.withdrawTo ?? 0)}`
+                      : 'off'
                   }`}
                 {(m.liveFrom || m.liveUntil) &&
                   ` (live for kickoffs ${
@@ -199,13 +203,7 @@ function CompetitionControls(props: {
   const rows = new Map(data.modes.map((m) => [m.target, m]))
   const set = data.competitions.filter((c) => rows.has(`competition:${c.id}`))
   const current = id ? rows.get(`competition:${id}`) : undefined
-  const [draft, setDraft] = useState<{
-    mode: KickoffMode
-    autoAdd: boolean
-    addAnte: number
-    autoWithdraw: boolean
-    withdrawPct: number
-  }>()
+  const [draft, setDraft] = useState<KickoffCompetitionDraft>()
   const pick = (next: string) => {
     setId(next)
     const row = rows.get(`competition:${next}`)
@@ -214,7 +212,7 @@ function CompetitionControls(props: {
       autoAdd: row?.autoAdd ?? false,
       addAnte: row?.addAnte ?? DEFAULT_KICKOFF_ADD_ANTE,
       autoWithdraw: row?.autoWithdraw ?? false,
-      withdrawPct: row?.withdrawPct ?? DEFAULT_KICKOFF_WITHDRAW_PCT,
+      withdrawTo: row?.withdrawTo ?? DEFAULT_KICKOFF_WITHDRAW_TO,
     })
   }
   const valid =
@@ -222,16 +220,22 @@ function CompetitionControls(props: {
     Number.isInteger(draft.addAnte) &&
     draft.addAnte >= 1 &&
     draft.addAnte <= MAX_KICKOFF_ADD_ANTE &&
-    Number.isInteger(draft.withdrawPct) &&
-    draft.withdrawPct >= 0 &&
-    draft.withdrawPct <= 100
+    Number.isInteger(draft.withdrawTo) &&
+    draft.withdrawTo >= 0 &&
+    draft.withdrawTo <= MAX_KICKOFF_WITHDRAW_TO
   const save = async () => {
     if (!draft || !valid) return
+    // Only what changed, against the row as loaded: a stale save is refused.
+    const change = kickoffCompetitionSave(current, draft)
+    if (Object.keys(change).length === 1) {
+      toast('Nothing changed')
+      return
+    }
     setSaving(true)
     try {
       await api('admin-sports-set-kickoff-liquidity-mode', {
         target: `competition:${id}`,
-        ...draft,
+        ...change,
       })
       toast.success('Competition saved')
       await onSaved()
@@ -241,8 +245,6 @@ function CompetitionControls(props: {
       setSaving(false)
     }
   }
-  const leaves = (ante: number) =>
-    draft ? kickoffTargetWorstCase(ante, draft.withdrawPct) : NaN
 
   return (
     <Col className="gap-2">
@@ -278,7 +280,9 @@ function CompetitionControls(props: {
                       {r.autoAdd ? formatMoney(r.addAnte ?? 0) : 'Off'}
                     </td>
                     <td className="px-2 py-1">
-                      {r.autoWithdraw ? `${r.withdrawPct}%` : 'Off'}
+                      {r.autoWithdraw
+                        ? `leaves ${formatMoney(r.withdrawTo ?? 0)}`
+                        : 'Off'}
                     </td>
                   </tr>
                 )
@@ -352,31 +356,28 @@ function CompetitionControls(props: {
                 <span className="text-ink-700 font-medium">Auto-withdraw</span>
               </Row>
               <label
-                htmlFor="kickoff-withdraw-pct"
+                htmlFor="kickoff-withdraw-to"
                 className="text-ink-600 grid gap-1"
               >
-                Withdraw at kickoff (% of the opening ante)
+                Left at kickoff (Ṁ)
                 <Input
-                  id="kickoff-withdraw-pct"
+                  id="kickoff-withdraw-to"
                   type="number"
                   min={0}
-                  max={100}
+                  max={MAX_KICKOFF_WITHDRAW_TO}
                   step={1}
                   disabled={!draft.autoWithdraw}
                   className="w-full min-w-0"
-                  value={draft.withdrawPct}
+                  value={draft.withdrawTo}
                   onChange={(e) =>
-                    setDraft({ ...draft, withdrawPct: Number(e.target.value) })
+                    setDraft({ ...draft, withdrawTo: Number(e.target.value) })
                   }
                 />
               </label>
-              {draft.autoWithdraw && valid && (
-                <span className="text-ink-500 text-xs">
-                  Ṁ{draft.addAnte.toLocaleString()} opening → worst case{' '}
-                  {formatMoney(leaves(draft.addAnte))}; Ṁ1,000 opening →{' '}
-                  {formatMoney(leaves(1000))}
-                </span>
-              )}
+              <span className="text-ink-500 text-xs">
+                Liquidity is withdrawn down to this 2 minutes before start;
+                everyone gets their share back.
+              </span>
             </Col>
           </div>
           <Row className="gap-2">

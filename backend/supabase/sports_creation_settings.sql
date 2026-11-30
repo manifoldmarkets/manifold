@@ -16,14 +16,24 @@ create table if not exists
         and array_position(esports_tournaments, null) is null
       )
     ),
-    -- Withdraw at kickoff (2026113005): the share of a market's opening
-    -- house ante the kickoff liquidity job takes back; league rows only.
-    kickoff_withdraw_pct integer not null default 0 check (kickoff_withdraw_pct between 0 and 100),
+    -- Left at kickoff (2026113005): the worst case the kickoff liquidity job
+    -- withdraws a market down to; null is off. League rows only.
+    kickoff_keep_amount integer,
     updated_by text not null,
     updated_at timestamptz not null default now(),
-    constraint sports_creation_settings_kickoff_withdraw_pct_scope check (
-      kickoff_withdraw_pct = 0
+    constraint sports_creation_settings_kickoff_keep_amount check (
+      kickoff_keep_amount is null
+      or kickoff_keep_amount between 0 and 2147483647
+    ),
+    constraint sports_creation_settings_kickoff_keep_amount_scope check (
+      kickoff_keep_amount is null
       or scope not in ('wave:1', 'wave:2', 'wave:3', 'wave:4', 'global')
+    ),
+    -- A typo in a league's starting ante must not open markets with a huge
+    -- house stake (2026112907; MAX_SPORTS_BASE_ANTE).
+    constraint sports_creation_settings_base_ante_max check (
+      base_ante is null
+      or base_ante <= 10000
     ),
     check (
       (
