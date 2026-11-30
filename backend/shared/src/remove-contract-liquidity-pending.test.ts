@@ -54,7 +54,10 @@ import { Contract } from 'common/contract'
 import { LiquidityProvision } from 'common/liquidity-provision'
 import { drizzleLiquidity } from 'scheduler/jobs/drizzle-liquidity'
 import { getDrizzlePriceSnapshot } from 'shared/drizzle-price-snapshot'
-import { reconcileOwnPending } from 'shared/helpers/liquidity-shares'
+import {
+  getNewAnswerLiquidityIssue,
+  reconcileOwnPending,
+} from 'shared/helpers/liquidity-shares'
 import { removeContractLiquidityInTx } from 'shared/remove-contract-liquidity'
 import {
   createSupabaseDirectClient,
@@ -221,6 +224,18 @@ beforeEach(async () => {
       user_id text,
       loan_day_integral numeric
     );
+    drop table if exists contract_bets;
+    create table contract_bets (
+      bet_id text primary key,
+      contract_id text,
+      answer_id text,
+      created_time timestamptz,
+      prob_before numeric,
+      prob_after numeric
+    );
+    create or replace function millis_to_ts(millis bigint)
+      returns timestamptz language sql immutable
+      as $fn$ select to_timestamp(millis / 1000.0) $fn$;
   `)
   jest
     .mocked(getUser)
@@ -470,5 +485,61 @@ describe('a market that keeps LP shares', () => {
     expect(credits).toEqual({ alice: 0.1 })
     expect(await marketPending()).toBe('1000000000.2')
     expect(await rowPending('a')).toBe('1000000000.2')
+  })
+})
+
+describe("a new answer's LP shares, against the bets in PostgreSQL", () => {
+  // A linked market whose Other a bet took from 15% to 20% a minute ago,
+  // and the new answer's split then took to 10%, writing a row of amount 0
+  // at 10% for a position it converted.
+  const answers = [
+    { id: 'x', poolYes: 300, poolNo: 700, p: 0.5 },
+    { id: 'o', poolYes: 900, poolNo: 100, p: 0.5 },
+    { id: 'n', poolYes: 500, poolNo: 500, p: 0.5 },
+  ].map((a) => ({
+    ...a,
+    contractId: 'm',
+    prob: a.poolNo / (a.poolYes + a.poolNo),
+    subsidyPool: 0,
+    totalLiquidity: 100,
+    createdTime: 1,
+  }))
+  const market = async () =>
+    insertMarket(
+      {
+        ...binary(0),
+        mechanism: 'cpmm-multi-2',
+        outcomeType: 'MULTIPLE_CHOICE',
+        shouldAnswersSumToOne: true,
+        answers,
+        pool: undefined,
+        p: undefined,
+      },
+      [{ ...par('h', 'bob', 1000), shares: 1000 }]
+    )
+  const bet = (id: string, before: number, after: number, ago: number) =>
+    db.query(`insert into contract_bets values ($1, 'm', 'o', $2, $3, $4)`, [
+      id,
+      new Date(Date.now() - ago).toISOString(),
+      before,
+      after,
+    ])
+  const issue = async () =>
+    (await getNewAnswerLiquidityIssue(tx, 'm', 'alice', 100, 'n'))!.shares
+
+  it('is priced the same whether or not the split wrote rows for the positions it converted (finding 10)', async () => {
+    await market()
+    await bet('b1', 0.15, 0.2, 60_000)
+    const withoutRows = await issue()
+    await bet('c1', 0.1, 0.1, 1_000)
+    expect(await issue()).toBe(withoutRows)
+  })
+
+  it('is priced at the pools as they are where an earlier answer moved the prices since the last bet (finding 3)', async () => {
+    await market()
+    const noBets = await issue()
+    // Other's last bet left it at 20%; it is at 10% now, moved by a split.
+    await bet('b1', 0.15, 0.2, 60_000)
+    expect(await issue()).toBe(noBets)
   })
 })

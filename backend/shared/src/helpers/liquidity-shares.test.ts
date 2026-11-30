@@ -127,13 +127,13 @@ describe("a new answer's liquidity", () => {
     expect(issue!.shares).toBeCloseTo((25 * 3000) / value, 9)
   })
 
-  it('is issued LP shares at the pools at their centres where another answer was added in the window, with only the joint pending, less its own cost', async () => {
+  it('is issued LP shares at the pools as they are where another answer was added in the window and no bets since, with only the joint pending, less its own cost (finding 3)', async () => {
     flags.LP_UNITS_ENABLED = true
     jest.mocked(getContract).mockResolvedValue(market() as never)
     const tx = fakeTx(rows)
     // a2 was added in the window by someone else (the answer priced here
-    // is another): every pool is priced at its centre, and no bets are
-    // read.
+    // is another), and nobody has bet since: its stamp says nothing of the
+    // prices, so every pool is priced where it is now.
     const issue = await getNewAnswerLiquidityIssue(
       tx as never,
       'M',
@@ -141,20 +141,31 @@ describe("a new answer's liquidity", () => {
       25,
       'a-new'
     )
+    const value = getCpmmMultiSumToOneShareIssueValue(pools, 50, {}) - 25
+    expect(issue).toEqual({ adjustments: [], shares: (25 * 3000) / value })
+    // Priced at the centres it would be issued fewer.
     const centres = Object.fromEntries(
       Object.entries(pools).map(([id, { p }]) => [id, [p]])
     )
-    const value = getCpmmMultiSumToOneShareIssueValue(pools, 50, centres) - 25
-    expect(issue).toEqual({ adjustments: [], shares: (25 * 3000) / value })
-    expect(tx.map).toHaveBeenCalledTimes(1)
+    const atCentres =
+      getCpmmMultiSumToOneShareIssueValue(pools, 50, centres) - 25
+    expect(issue!.shares).toBeGreaterThan((25 * 3000) / atCentres)
     // Bob's own pending is no part of what the shares own: counted in, the
     // answer would be issued fewer.
-    const withOwn =
-      getCpmmMultiSumToOneShareIssueValue(pools, 150, centres) - 25
+    const withOwn = getCpmmMultiSumToOneShareIssueValue(pools, 150, {}) - 25
     expect(issue!.shares).toBeGreaterThan((25 * 3000) / withOwn)
   })
 
-  it('reads the prices of the bets of the last fifteen minutes where no answer was added in them', async () => {
+  it("reads only the bets that moved a price (finding 10: a split's conversion rows move none)", async () => {
+    flags.LP_UNITS_ENABLED = true
+    jest.mocked(getContract).mockResolvedValue(market() as never)
+    const tx = fakeTx(rows)
+    await getNewAnswerLiquidityIssue(tx as never, 'M', 'u', 25, 'a2')
+    const [sql] = tx.map.mock.calls[1] as unknown as [string]
+    expect(sql).toMatch(/b\.prob_before is distinct from b\.prob_after/)
+  })
+
+  it('reads the prices of the bets of the last fifteen minutes', async () => {
     flags.LP_UNITS_ENABLED = true
     const opened = market()
     opened.answers.forEach((a) => (a.createdTime = OPENED))

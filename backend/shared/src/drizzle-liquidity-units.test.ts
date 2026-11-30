@@ -24,6 +24,7 @@ jest.mock('shared/supabase/contracts', () => ({ updateContract: jest.fn() }))
 jest.mock('shared/supabase/liquidity', () => ({ insertLiquidity: jest.fn() }))
 jest.mock('shared/websockets/helpers', () => ({
   broadcastUpdatedAnswers: jest.fn(),
+  broadcastUpdatedContract: jest.fn(),
 }))
 // The price check's query is replaced; what the drizzle does with its answer
 // is the real code.
@@ -457,3 +458,15 @@ describe('the drizzle on a market that keeps LP shares', () => {
 
 const callOrder = (fn: (...args: never[]) => unknown) =>
   (fn as unknown as jest.Mock).mock.invocationCallOrder
+
+describe('the drizzle on a market that keeps LP shares, at the threshold (finding 14)', () => {
+  it('puts in a row of its provider’s own pending at or under the threshold, whole', async () => {
+    market = binaryMarket(5e-8)
+    rows = [par('a', 1000), add('b', 5e-8, 'b1')]
+    await drizzleLiquidity()
+    const b = rows.find((l) => l.id === 'b1')!
+    expect(b.pending).toBe(0)
+    expect(b.deploys).toHaveLength(1)
+    expect(b.deploys![0].amount).toBe(5e-8)
+  })
+})

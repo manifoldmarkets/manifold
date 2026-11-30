@@ -9,7 +9,9 @@ import {
   DRIZZLE_PENDING_THRESHOLD,
   getLiquidityDeployPlan,
   getLiquidityPoolsAndBuckets,
+  hasOwnPending,
   isWritableDeployPlan,
+  LIQUIDITY_MAGNITUDE_LIMIT,
 } from 'common/liquidity-units'
 import { convertLiquidity } from 'common/supabase/liquidity'
 import {
@@ -46,7 +48,10 @@ import {
 import { runTransactionWithRetries } from 'shared/transact-with-retries'
 import { getContract, log } from 'shared/utils'
 import { updateContract } from 'shared/supabase/contracts'
-import { broadcastUpdatedAnswers } from 'shared/websockets/helpers'
+import {
+  broadcastUpdatedAnswers,
+  broadcastUpdatedContract,
+} from 'shared/websockets/helpers'
 import { DRIZZLE_CHECK_LIFETIME_MS } from 'common/liquidity-drizzle'
 import {
   DrizzledPool,
@@ -65,8 +70,11 @@ export const drizzleLiquidity = async () => {
   // Markets with pending liquidity of their own, and markets that keep LP
   // shares (usesLpUnits: here, linked cpmm-multi-2 ones) with pending
   // liquidity in any open answer: on those, this phase deploys every bucket
-  // (drizzleUnitsMarket). The text form (->>) reads a JSON null pending pool
-  // as none, where a cast of the JSON value would fail the whole query.
+  // (drizzleUnitsMarket). And open markets with a row of its provider's own
+  // pending liquidity, however little: a row's last part takes what is
+  // left, so none waits on the threshold (getRowDeployAmount). The text form
+  // (->>) reads a JSON null pending pool as none, where a cast of the JSON
+  // value would fail the whole query.
   const data = await pg.manyOrNone<{ id: string }>(
     `select id from contracts where (data->>'subsidyPool')::numeric > 1e-7
     union
@@ -82,7 +90,15 @@ export const drizzleLiquidity = async () => {
       and ($1 or exists (
         select 1 from contract_liquidity l
         where l.contract_id = c.id and l.data ? 'shares'
-      ))`,
+      ))
+    union
+    select c.id from contracts c
+    where c.resolution is null and c.resolution_time is null
+      and exists (
+        select 1 from contract_liquidity l
+        where l.contract_id = c.id and l.data ? 'shares'
+          and (l.data->>'pending')::numeric > 0
+      )`,
     [LP_UNITS_ENABLED]
   )
   const contractIds = shuffle(data.map((doc) => doc.id))
@@ -162,11 +178,15 @@ const drizzleMarket = async (
   contractId: string,
   unitsMarkets: Set<string>
 ) => {
-  // What the attempt that committed decided.
+  // What the attempt that committed decided, and what it announces once it
+  // has: an open page refetches the providers' rows on hearing of the
+  // pools, and before the commit it would read them as they were.
   let waitReason: string | undefined
   let waitingSlug: string | undefined
+  let announce: (() => void)[] = []
   await runTransactionWithRetries(async (pgTrans) => {
     waitReason = undefined
+    announce = []
     // The market's row first, as a bet and a new answer take it: from here
     // until this commits, nothing can change the market's prices. Then its
     // answers' rows, so that writing them later can't wait on another
@@ -207,11 +227,31 @@ const drizzleMarket = async (
       (await marketKeepsLpUnits(pgTrans, contractId))
     ) {
       unitsMarkets.add(contractId)
-      waits(await drizzleUnitsMarket(pgTrans, contract, snapshot, checkedAt))
+      waits(
+        await drizzleUnitsMarket(
+          pgTrans,
+          contract,
+          snapshot,
+          checkedAt,
+          announce
+        )
+      )
       return
     }
 
     if ((subsidyPool ?? 0) < 1e-7) return
+    // Past the magnitude limit a pool side's step is an eighth of a mana or
+    // more: what went in could differ from what came off pending.
+    const sides = isMultiCpmm(contract)
+      ? contract.answers.flatMap((a) => [a.poolYes, a.poolNo])
+      : [contract.pool.YES, contract.pool.NO]
+    if (
+      !(subsidyPool <= LIQUIDITY_MAGNITUDE_LIMIT) ||
+      !sides.every((x) => Math.abs(x) <= LIQUIDITY_MAGNITUDE_LIMIT)
+    ) {
+      waits('the market is too large to add liquidity to exactly')
+      return
+    }
     if (waits(getDrizzleWaitReason(snapshot, contract))) return
 
     const r = Math.random()
@@ -322,8 +362,13 @@ const drizzleMarket = async (
           .map(({ answerId }) => answerId)
       )
       answerUpdates = answerUpdates.filter(({ id }) => changed.has(id))
-      if (answerUpdates.length > 0)
-        await updateAnswers(pgTrans, contractId, answerUpdates)
+      if (answerUpdates.length > 0) {
+        await updateAnswers(pgTrans, contractId, answerUpdates, {
+          broadcast: false,
+        })
+        const updates = answerUpdates
+        announce.push(() => broadcastUpdatedAnswers(contractId, updates))
+      }
       // Atomic, as drizzleAnswer read-modify-writes subsidy_pool in its own tx.
       // The broadcast above doesn't carry subsidyPool, so send each new pending
       // balance too, or open pages count it as active liquidity.
@@ -338,11 +383,14 @@ const drizzleMarket = async (
         if (row)
           pendingUpdates.push({ id: answerId, subsidyPool: row.subsidy_pool })
       }
-      broadcastUpdatedAnswers(contractId, pendingUpdates)
+      announce.push(() => broadcastUpdatedAnswers(contractId, pendingUpdates))
 
-      await updateContract(pgTrans, contract.id, {
-        subsidyPool: subsidyPool - amount,
-      })
+      await updateContractAndAnnounce(
+        pgTrans,
+        contract.id,
+        { subsidyPool: subsidyPool - amount },
+        announce
+      )
     } else {
       const { pool, p } = contract
       const { newPool, newP } = addCpmmLiquidity(pool, p, amount)
@@ -362,11 +410,12 @@ const drizzleMarket = async (
         return
       if (waits(tookTooLong(checkedAt))) return
 
-      await updateContract(pgTrans, contract.id, {
-        pool: newPool,
-        p: newP,
-        subsidyPool: subsidyPool - amount,
-      })
+      await updateContractAndAnnounce(
+        pgTrans,
+        contract.id,
+        { pool: newPool, p: newP, subsidyPool: subsidyPool - amount },
+        announce
+      )
     }
 
     log(
@@ -378,9 +427,30 @@ const drizzleMarket = async (
       slug
     )
   })
+  for (const send of announce) send()
   if (waitReason)
     log('left the subsidy of', waitingSlug, 'pending:', waitReason)
   return waitReason !== undefined
+}
+
+// Writes the market's fields, and keeps their announcement for after the
+// commit.
+const updateContractAndAnnounce = async (
+  tx: SupabaseTransaction,
+  contractId: string,
+  update: Parameters<typeof updateContract>[2],
+  announce: (() => void)[]
+) => {
+  const updated = await updateContract(tx, contractId, update, {
+    broadcast: false,
+  })
+  const written = updated as unknown as Record<string, unknown>
+  const values = Object.fromEntries(
+    Object.keys(update).map((k) => [k, written[k] ?? null])
+  )
+  announce.push(() =>
+    broadcastUpdatedContract(updated.visibility, { id: contractId, ...values })
+  )
 }
 
 // One run of the drizzle on a market that keeps LP shares, in its
@@ -399,7 +469,9 @@ const drizzleUnitsMarket = async (
   snapshot: DrizzlePriceSnapshot | undefined,
   // When the check of the prices began (performance.now()): just before
   // the snapshot was read.
-  checkedAt: number
+  checkedAt: number,
+  // The announcements of what it writes, for after the commit.
+  announce: (() => void)[]
 ): Promise<string | undefined> => {
   const { id: contractId, slug } = contract
   // A resolved market has paid its pending liquidity out (resolution
@@ -414,20 +486,29 @@ const drizzleUnitsMarket = async (
   if (!market) return undefined
   const { pools, buckets } = market
   if (
+    !(buckets.market > 0 || Object.values(buckets.answers).some((x) => x > 0))
+  )
+    return undefined
+  const liquidities = await tx.map(
+    `select * from contract_liquidity where contract_id = $1`,
+    [contractId],
+    convertLiquidity
+  )
+  // Joint pending liquidity over the threshold, or any of a row's own: a
+  // row's last part takes what is left of it, however little.
+  if (
     !(
       buckets.market > DRIZZLE_PENDING_THRESHOLD ||
-      Object.values(buckets.answers).some((x) => x > DRIZZLE_PENDING_THRESHOLD)
+      Object.values(buckets.answers).some(
+        (x) => x > DRIZZLE_PENDING_THRESHOLD
+      ) ||
+      liquidities.some((l) => hasOwnPending(l) && (l.pending ?? 0) > 0)
     )
   )
     return undefined
   const early = getDrizzleWaitReason(snapshot, contract)
   if (early) return early
 
-  const liquidities = await tx.map(
-    `select * from contract_liquidity where contract_id = $1`,
-    [contractId],
-    convertLiquidity
-  )
   const v = (contract.uniqueBettorCount ?? 0) < 50 ? 0.3 : 0.6
   const plan = getLiquidityDeployPlan({
     pools,
@@ -468,10 +549,15 @@ const drizzleUnitsMarket = async (
     plan.buckets.find((b) => b.answerId === answerId)?.after
   if (pools.kind === 'binary') {
     const after = plan.pools[0]?.after
-    await updateContract(tx, contractId, {
-      ...(after ? { pool: after.pool, p: after.p } : {}),
-      subsidyPool: bucketAfter(undefined) ?? buckets.market,
-    })
+    await updateContractAndAnnounce(
+      tx,
+      contractId,
+      {
+        ...(after ? { pool: after.pool, p: after.p } : {}),
+        subsidyPool: bucketAfter(undefined) ?? buckets.market,
+      },
+      announce
+    )
   } else if (isMultiCpmm(contract)) {
     const poolAfter = Object.fromEntries(
       plan.pools.map((x) => [x.answerId as string, x.after])
@@ -496,11 +582,16 @@ const drizzleUnitsMarket = async (
           subsidyPool: bucketAfter(a.id) ?? a.subsidyPool ?? 0,
         }
       })
-    if (answerUpdates.length > 0)
-      await updateAnswers(tx, contractId, answerUpdates)
-    await updateContract(tx, contractId, {
-      subsidyPool: bucketAfter(undefined) ?? buckets.market,
-    })
+    if (answerUpdates.length > 0) {
+      await updateAnswers(tx, contractId, answerUpdates, { broadcast: false })
+      announce.push(() => broadcastUpdatedAnswers(contractId, answerUpdates))
+    }
+    await updateContractAndAnnounce(
+      tx,
+      contractId,
+      { subsidyPool: bucketAfter(undefined) ?? buckets.market },
+      announce
+    )
   }
 
   // The rows of amount 0 due first, then each row's part: its pending
@@ -554,6 +645,7 @@ const drizzleUnitsMarket = async (
 const drizzleAnswer = async (pg: SupabaseDirectClient, answerId: string) => {
   let waitReason: string | undefined
   let waitingText: string | undefined
+  let written: Answer | undefined
   await pg.tx(async (tx) => {
     // Row-locked read: this tx read-modify-writes subsidyPool (and pools) with concrete
     // values, racing the per-answer addLiquidity API path in another process.
@@ -565,6 +657,16 @@ const drizzleAnswer = async (pg: SupabaseDirectClient, answerId: string) => {
 
     const { subsidyPool, poolYes, poolNo } = answer
     if ((subsidyPool ?? 0) < 1e-7) return
+    // Past the magnitude limit, as for a market.
+    if (
+      ![subsidyPool, poolYes, poolNo].every(
+        (x) => Math.abs(x) <= LIQUIDITY_MAGNITUDE_LIMIT
+      )
+    ) {
+      waitReason = 'the answer is too large to add liquidity to exactly'
+      waitingText = answer.text
+      return
+    }
 
     const r = Math.random()
     const amount = subsidyPool <= 1 ? subsidyPool : r * 0.4 * subsidyPool
@@ -637,13 +739,18 @@ const drizzleAnswer = async (pg: SupabaseDirectClient, answerId: string) => {
       return
     if (waits(tookTooLong(checkedAt))) return
 
-    await updateAnswer(tx, answerId, {
-      poolYes: newPool.YES,
-      poolNo: newPool.NO,
-      ...(isV2 ? { p: newP } : {}),
-      prob: getCpmmProbability(newPool, newP),
-      subsidyPool: subsidyPool - amount,
-    })
+    written = await updateAnswer(
+      tx,
+      answerId,
+      {
+        poolYes: newPool.YES,
+        poolNo: newPool.NO,
+        ...(isV2 ? { p: newP } : {}),
+        prob: getCpmmProbability(newPool, newP),
+        subsidyPool: subsidyPool - amount,
+      },
+      { broadcast: false }
+    )
 
     log(
       'added subsidy',
@@ -658,6 +765,8 @@ const drizzleAnswer = async (pg: SupabaseDirectClient, answerId: string) => {
       answer.text
     )
   })
+  // Announced once it has committed.
+  if (written) broadcastUpdatedAnswers(written.contractId, [written])
   if (waitReason)
     log('left the subsidy of answer', waitingText, 'pending:', waitReason)
   return waitReason !== undefined

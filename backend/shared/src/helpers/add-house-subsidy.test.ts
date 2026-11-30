@@ -1,4 +1,5 @@
 jest.mock('shared/utils', () => ({
+  getContract: jest.fn(),
   getContractSupabase: jest.fn(),
   isProd: () => false,
 }))
@@ -21,7 +22,7 @@ import { createSupabaseDirectClient } from 'shared/supabase/init'
 import { updateContract } from 'shared/supabase/contracts'
 import { insertLiquidity } from 'shared/supabase/liquidity'
 import { runTransactionWithRetries } from 'shared/transact-with-retries'
-import { getContractSupabase } from 'shared/utils'
+import { getContract, getContractSupabase } from 'shared/utils'
 import { broadcastUpdatedAnswers } from 'shared/websockets/helpers'
 import { addHouseSubsidy, addHouseSubsidyToAnswer } from './add-house-subsidy'
 
@@ -52,13 +53,26 @@ const answerRow = (id: string, index: number, resolution: string | null) =>
 
 // Whether the market reads as resolved under its lock.
 let resolvedUnderLock = false
+// The market as it is under its lock, where a case says it differs from
+// the read before it; otherwise the same.
+let lockedContract: Record<string, unknown> | undefined
+// Whether a row carries LP shares.
+let carriesShares = false
+beforeEach(() => {
+  lockedContract = undefined
+  carriesShares = false
+  ;(getContract as jest.Mock).mockImplementation(
+    async (_tx: unknown, id: string) =>
+      lockedContract ?? (getContractSupabase as jest.Mock)(id)
+  )
+})
 
 // The market's row lock, and the two statements addSubsidyToOpenAnswers runs.
 const fakeTx = (answers: AnswerRow[]) => ({
   none: jest.fn(async () => undefined),
   // Whether a row carries LP shares (none here).
   one: jest.fn(async (sql: string) => {
-    if (/as units/.test(sql)) return { units: false }
+    if (/as units/.test(sql)) return { units: carriesShares }
     throw new Error(`unexpected: ${sql}`)
   }),
   oneOrNone: jest.fn(async (sql: string, params: unknown[]) => {
@@ -377,5 +391,27 @@ describe("the house's liquidity for a boost", () => {
       'totalLiquidity',
     ])
     expect(broadcastUpdatedAnswers).not.toHaveBeenCalled()
+  })
+})
+
+describe("the house's add, read under the market's lock (finding 8)", () => {
+  it('records its row by the market as it is under the lock, not as it was read before it', async () => {
+    // Read before the lock: a cpmm-multi-1 market. Under it: converted to
+    // cpmm-multi-2 by a user's add, whose row carries LP shares.
+    lockedContract = {
+      id: 'M',
+      outcomeType: 'MULTIPLE_CHOICE',
+      mechanism: 'cpmm-multi-2',
+      shouldAnswersSumToOne: true,
+      answers: [],
+    }
+    carriesShares = true
+    await run({ mechanism: 'cpmm-multi-1', shouldAnswersSumToOne: true }, [
+      answerRow('a', 0, null),
+      answerRow('b', 1, null),
+    ])
+    expect(insertedProvisions()).toEqual([
+      expect.objectContaining({ amount: 60, shares: 0, pending: 60 }),
+    ])
   })
 })

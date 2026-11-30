@@ -102,6 +102,16 @@ const fakeTx = (answers: AnswerRow[]) => ({
     }
     throw new Error(`unexpected: ${sql}`)
   }),
+  // The reconciliation's lock of the answers' rows.
+  manyOrNone: jest.fn(async (sql: string) => {
+    if (
+      /from answers where contract_id = \$1 order by id for update/.test(sql)
+    ) {
+      events.push('answers')
+      return []
+    }
+    throw new Error(`unexpected: ${sql}`)
+  }),
   one: jest.fn(async (sql: string, _p?: unknown, cb?: (r: any) => unknown) => {
     if (/as resolved/.test(sql)) return { resolved: false }
     if (/subsidyPool'\)::numeric, 0\) as pending/.test(sql))
@@ -117,7 +127,10 @@ const fakeTx = (answers: AnswerRow[]) => ({
         return owners.map((data) =>
           cb({ liquidity_id: data.id, contract_id: data.contractId, data })
         )
-      if (/coalesce\(subsidy_pool, 0\) as pending/.test(sql)) return []
+      if (/coalesce\(subsidy_pool, 0\) as pending/.test(sql)) {
+        events.push('buckets')
+        return []
+      }
       if (/select id from answers/.test(sql)) {
         if (!/for update/.test(sql)) throw new Error('must lock the answers')
         const open = /resolution is null/.test(sql)
@@ -364,6 +377,14 @@ describe('an add on a market whose rows say more pending than its bucket holds',
     // The new deposit is the whale's own, whole.
     expect(liquidity).toMatchObject({ amount: 90, shares: 0, pending: 90 })
     // In order: the market's lock, the reconciliation, then the deposit.
-    expect(events.slice(0, 3)).toEqual(['lock', 'lower', 'deposit'])
+    // In order: the market's lock, the answers' (before their buckets are
+    // read), the reconciliation, then the deposit.
+    expect(events.slice(0, 5)).toEqual([
+      'lock',
+      'answers',
+      'buckets',
+      'lower',
+      'deposit',
+    ])
   })
 })
