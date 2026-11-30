@@ -1,5 +1,6 @@
 import { sum } from 'lodash'
 import {
+  canDeployCpmmMulti2Liquidity,
   cpmmMulti2SumToOneCreationPools,
   getCpmmLiquidityPoolWeights,
   getCpmmPoolAtProb,
@@ -7,6 +8,7 @@ import {
   getLiquidityIssues,
   getLiquiditySharesByUser,
   getLiquiditySharesTotal,
+  isDeepenableProb,
   MultiPools,
 } from './calculate-cpmm'
 import { Answer } from './answer'
@@ -371,20 +373,20 @@ describe('LP shares issued as the drizzle puts liquidity in', () => {
       expect(run(state).amount).toBe(0)
     }
 
-    // After a withdrawal returned part of it, fewer parts are left: 6 of
-    // 10 goes in as 2.5, 2.5 and 1.
+    // After a withdrawal returned part of it, what is left goes in in four
+    // parts of it: 6 of 10 as 1.5 four times, not as 2.5, 2.5 and 1.
     let state: State = {
       pools: binary(1000, 1000),
       buckets: { market: 6, answers: {} },
       rows: [par('a', 1000), { ...add('b', 10), pending: 6 }],
     }
     const parts: number[] = []
-    for (let i = 0; i < 3; i++) {
+    for (let i = 0; i < 4; i++) {
       const plan = run(state)
       parts.push(plan.rows[0].amount)
       state = apply(state, plan)
     }
-    expect(parts).toEqual([2.5, 2.5, 1])
+    expect(parts).toEqual([1.5, 1.5, 1.5, 1.5])
     expect(state.rows.find((l) => l.id === 'b')!.pending).toBe(0)
   })
 
@@ -628,10 +630,10 @@ describe('LP shares issued as the drizzle puts liquidity in', () => {
     }
     const plan = run(state)
     // The row comes down to the 40 the bucket holds for it, and a quarter
-    // of the add goes in from that and is issued shares.
-    expect(plan.rows[0]).toMatchObject({ amount: 20, pending: 20 })
-    expect(plan.amount).toBe(20)
-    expect(plan.buckets[0].after).toBe(20)
+    // of that goes in and is issued shares.
+    expect(plan.rows[0]).toMatchObject({ amount: 10, pending: 30 })
+    expect(plan.amount).toBe(10)
+    expect(plan.buckets[0].after).toBe(30)
     for (let i = 0; i < 4; i++) state = apply(state, run(state))
     const row = state.rows.find((l) => l.id === 'b')!
     expect(row.pending).toBe(0)
@@ -774,5 +776,69 @@ describe('what resolution pays the providers with pending liquidity of their own
     ]
     const { liquidityPayouts } = getMarketCancelPayouts([], rows)
     expect(byUser(liquidityPayouts)).toEqual({ a: 400, b: 50 })
+  })
+})
+
+describe('the review of cbf5b5cd4', () => {
+  // A quiet answer at 1%, Ṁ100 a side, with Ṁ3,055 in its bucket for a row
+  // that says 6,110 (an old scheduler put the rest in as if it were joint).
+  const quiet = (p = 0.01): State => ({
+    pools: {
+      kind: 'linked',
+      answers: {
+        a: { pool: { YES: 100, NO: 100 }, p },
+        b: { pool: { YES: 100, NO: 100 }, p: 0.99 },
+      },
+    },
+    buckets: { market: 0, answers: { a: 3055, b: 0 } },
+    rows: [{ ...par('h', 200), shares: 200 }, add('u', 6110, 'u1', 'a')],
+  })
+
+  it('puts a row brought down to its part of its bucket in in four parts of that (the GPT reviewer: 1,527.50 once, then stuck)', () => {
+    let state = quiet()
+    const parts: number[] = []
+    for (let i = 0; i < 4; i++) {
+      const plan = run(state)
+      expect(plan.buckets.find((b) => b.answerId === 'a')?.waits).toBe(
+        undefined
+      )
+      parts.push(plan.amount)
+      state = apply(state, plan)
+    }
+    expect(parts).toEqual([763.75, 763.75, 763.75, 763.75])
+    expect(state.rows.find((l) => l.id === 'u1')!.pending).toBe(0)
+    expect(state.buckets.answers.a).toBe(0)
+  })
+
+  it('counts a price a rounding off 1% or 99% as on it', () => {
+    expect(isDeepenableProb(0.009999999999999998)).toBe(true)
+    expect(isDeepenableProb(0.99 + 2e-16)).toBe(true)
+    expect(isDeepenableProb(0.01 - 1e-11)).toBe(false)
+    expect(isDeepenableProb(0.99 + 1e-11)).toBe(false)
+    // An answer that a run left a rounding under 1% still takes the rest.
+    const state = quiet(0.009999999999999998)
+    if (state.pools.kind !== 'linked') throw new Error('linked')
+    const { pool, p } = state.pools.answers.a
+    expect(getCpmmProbability(pool, p)).toBeLessThan(0.01)
+    expect(canDeployCpmmMulti2Liquidity({ a: state.pools.answers.a })).toBe(
+      true
+    )
+    const plan = run(state)
+    expect(plan.buckets.find((b) => b.answerId === 'a')?.waits).toBe(undefined)
+    expect(plan.amount).toBe(763.75)
+  })
+
+  it('takes quarters of what an add puts in, where its row says less than its amount', () => {
+    // Brought down to half, nothing in yet: quarters of the half.
+    expect(
+      getRowDeployAmount({ amount: 6110, pending: 3055, deployed: 0 })
+    ).toBe(763.75)
+    // A row whose pending and parts in make up its amount: quarters of it.
+    expect(getRowDeployAmount({ amount: 100, pending: 75, deployed: 25 })).toBe(
+      25
+    )
+    expect(getRowDeployAmount({ amount: 100, pending: 100, deployed: 0 })).toBe(
+      25
+    )
   })
 })

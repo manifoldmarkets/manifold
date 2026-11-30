@@ -254,16 +254,29 @@ export const DRIZZLE_PENDING_THRESHOLD = 1e-7
 export const LP_SMALLEST_PART = 0.01
 
 // What one run of the drizzle takes from a row's pending liquidity: a
-// quarter of the amount that was added, or all that is left once that is no
+// quarter of what the add puts in, or all that is left once that is no
 // more than a quarter (the last part takes any residue with it), or would
 // leave DRIZZLE_PENDING_THRESHOLD or less, or where a quarter is under
 // LP_SMALLEST_PART. So an add of Ṁ0.04 or more goes in four parts, a smaller
 // one whole, and no row is left with a remainder of the threshold or less.
+// What an add puts in is its amount, or what has gone in of it
+// (`deployed`) and what is left, where that is less: a row brought down to
+// its part of a bucket that held less than it said, or withdrawn from.
+// Quarters of the amount would put such a row in in fewer, larger parts
+// (one brought down to half in two of half of it), each at one run's
+// prices; four parts of what goes in keep each run's deposit, and what a
+// price that doesn't hold can cost it, a quarter of it, as for any add.
 export const getRowDeployAmount = (row: {
   amount: number
   pending: number
+  deployed?: number
 }) => {
-  const part = row.amount / LP_DEPLOY_PARTS
+  const putsIn =
+    row.deployed === undefined
+      ? row.amount
+      : sumExactlyIfPossible([row.pending, row.deployed])
+  const size = putsIn < row.amount * (1 - 1e-9) ? putsIn : row.amount
+  const part = size / LP_DEPLOY_PARTS
   return !(part >= LP_SMALLEST_PART) ||
     row.pending <= part * (1 + 1e-9) ||
     row.pending - part <= DRIZZLE_PENDING_THRESHOLD
@@ -491,6 +504,9 @@ export function getLiquidityDeployPlan(args: {
         const part = getRowDeployAmount({
           amount: rowsById[row.id].amount,
           pending: row.pending,
+          deployed: sumExactlyIfPossible(
+            (rowsById[row.id].deploys ?? []).map((d) => d.amount)
+          ),
         })
         const funded = bucket.scale === 1 ? part : part * bucket.scale
         // Dust as funded, after the bucket's scale too: a part the bucket
