@@ -7,7 +7,11 @@ import {
 } from 'common/antes'
 import { CPMMContract } from 'common/contract'
 import { LiquidityProvision } from 'common/liquidity-provision'
-import { getLiquidityPoolPayouts } from 'common/payouts-fixed'
+import {
+  getLiquidityPoolPayouts,
+  getMultiLiquidityPoolPayouts,
+} from 'common/payouts-fixed'
+import { Answer } from 'common/answer'
 import { Row } from 'common/supabase/utils'
 import { User } from 'common/user'
 import { createLiquidityReturnedNotifications } from 'shared/notifications/create-liquidity-returned-notifications'
@@ -15,7 +19,8 @@ import { updateContract } from 'shared/supabase/contracts'
 import { SupabaseTransaction } from 'shared/supabase/init'
 import { insertLiquidity } from 'shared/supabase/liquidity'
 import { runTransactionWithRetries } from 'shared/transact-with-retries'
-import { runTxnInBetQueue } from 'shared/txn/run-txn'
+import { runTxnOutsideBetQueue } from 'shared/txn/run-txn'
+import { broadcastUserUpdates, UserUpdate } from 'shared/supabase/users'
 import { getContract, getUser } from 'shared/utils'
 import { broadcastNewSubsidy } from 'shared/websockets/helpers'
 
@@ -38,7 +43,8 @@ jest.mock('shared/supabase/liquidity', () => ({ insertLiquidity: jest.fn() }))
 jest.mock('shared/supabase/utils', () => ({
   FieldVal: { increment: (delta: number) => () => String(delta) },
 }))
-jest.mock('shared/txn/run-txn', () => ({ runTxnInBetQueue: jest.fn() }))
+jest.mock('shared/txn/run-txn', () => ({ runTxnOutsideBetQueue: jest.fn() }))
+jest.mock('shared/supabase/users', () => ({ broadcastUserUpdates: jest.fn() }))
 jest.mock('shared/websockets/helpers', () => ({
   broadcastNewSubsidy: jest.fn(),
 }))
@@ -72,10 +78,22 @@ const row = (provision: LiquidityProvision): Row<'contract_liquidity'> => ({
 
 let contract: CPMMContract
 let liquidities: LiquidityProvision[]
-let payments: Parameters<typeof runTxnInBetQueue>[1][]
+let payments: Parameters<typeof runTxnOutsideBetQueue>[1][]
 let inserted: LiquidityProvision[]
+// The users the handler finds when it locks the providers' rows.
+let existingUsers: (ids: string[]) => string[]
 const transaction = {
-  map: jest.fn(async () => liquidities.map((provision) => ({ ...provision }))),
+  oneOrNone: jest.fn(async () => ({})),
+  map: jest.fn(
+    async (
+      sql: string,
+      values: [string[]],
+      cb: (row: { id: string }) => string
+    ) =>
+      sql.includes('from users')
+        ? existingUsers(values[0]).map((id) => cb({ id }))
+        : liquidities.map((provision) => ({ ...provision }))
+  ),
 } as unknown as SupabaseTransaction
 
 const invoke = async (amount: number, uid = 'alice') => {
@@ -98,6 +116,7 @@ const payouts = (outcome: 'YES' | 'NO') =>
 
 beforeEach(() => {
   jest.clearAllMocks()
+  existingUsers = (ids) => ids
   contract = {
     id: 'market',
     slug: 'market',
@@ -137,21 +156,31 @@ beforeEach(() => {
       totalLiquidity?: (field: string) => string
     }
     for (const field of ['subsidyPool', 'totalLiquidity'] as const) {
-      const change = binaryUpdate[field]
+      const change = binaryUpdate[field] as
+        | ((field: string) => string)
+        | number
+        | undefined
       if (typeof change === 'function') {
         const delta = Number(change(field))
         expect(Number.isFinite(delta)).toBe(true)
         contract[field] += delta
+      } else if (typeof change === 'number') {
+        contract[field] = change
       }
     }
     if (binaryUpdate.pool) contract.pool = binaryUpdate.pool
     if (typeof binaryUpdate.p === 'number') contract.p = binaryUpdate.p
     return contract
   })
-  jest.mocked(runTxnInBetQueue).mockImplementation(async (_pg, payment) => {
-    payments.push(payment)
-    return {} as Awaited<ReturnType<typeof runTxnInBetQueue>>
-  })
+  jest
+    .mocked(runTxnOutsideBetQueue)
+    .mockImplementation(async (_pg, payment, _profit, onUserUpdates) => {
+      payments.push(payment)
+      onUserUpdates?.([
+        { id: payment.toId, balance: payment.amount } as UserUpdate,
+      ])
+      return {} as Awaited<ReturnType<typeof runTxnOutsideBetQueue>>
+    })
   jest.mocked(insertLiquidity).mockImplementation(async (_pg, provision) => {
     const saved = { ...provision, id: `returned-${inserted.length}` }
     inserted.push(saved)
@@ -250,11 +279,14 @@ it.each([HOUSE_LIQUIDITY_PROVIDER_ID, DEV_HOUSE_LIQUIDITY_PROVIDER_ID])(
     expect(result.withdrawnBy).toBeUndefined()
     expect(
       payments.map(({ toId, amount, token }) => ({ toId, amount, token }))
-    ).toEqual([
-      { toId: 'bob', amount: 180, token: 'CASH' },
-      { toId: houseId, amount: 20, token: 'CASH' },
-    ])
-    expect(inserted[0]).toMatchObject({
+    ).toEqual(
+      expect.arrayContaining([
+        { toId: 'bob', amount: 180, token: 'CASH' },
+        { toId: houseId, amount: 20, token: 'CASH' },
+      ])
+    )
+    expect(payments).toHaveLength(2)
+    expect(inserted.find((p) => p.userId === 'bob')).toMatchObject({
       userId: 'bob',
       amount: -180,
       withdrawnBy: houseId,
@@ -292,4 +324,202 @@ it.each([
   expect(inserted).toHaveLength(0)
   expect(updateContract).not.toHaveBeenCalled()
   expect(createLiquidityReturnedNotifications).not.toHaveBeenCalled()
+})
+
+it('announces balances only once the withdrawal has committed, from the attempt that did', async () => {
+  let calls = 0
+  jest.mocked(runTransactionWithRetries).mockImplementation(async (fn) => {
+    const snapshot = { ...contract }
+    const savedLiquidities = [...liquidities]
+    await expect(fn(transaction)).rejects.toThrow('serialization failure')
+    // What PostgreSQL's rollback of the failed attempt does.
+    Object.assign(contract, snapshot)
+    liquidities = savedLiquidities
+    inserted = []
+    payments = []
+    expect(broadcastUserUpdates).not.toHaveBeenCalled()
+    return fn(transaction)
+  })
+  jest
+    .mocked(runTxnOutsideBetQueue)
+    .mockImplementation(async (_pg, payment, _profit, onUserUpdates) => {
+      calls++
+      payments.push(payment)
+      onUserUpdates?.([
+        {
+          id: payment.toId,
+          balance: calls <= 2 ? -1 : payment.amount,
+        } as UserUpdate,
+      ])
+      if (calls === 2) throw new Error('serialization failure')
+      return {} as Awaited<ReturnType<typeof runTxnOutsideBetQueue>>
+    })
+  const response = await invoke(300)
+  expect(broadcastUserUpdates).not.toHaveBeenCalled()
+  await response.continue?.()
+  expect(broadcastUserUpdates).toHaveBeenCalledTimes(1)
+  expect(jest.mocked(broadcastUserUpdates).mock.calls[0][0]).toEqual([
+    { id: 'alice', balance: 50 },
+    { id: 'bob', balance: 150 },
+    { id: 'carol', balance: 100 },
+  ])
+})
+
+it('announces nothing when a credit fails', async () => {
+  jest.mocked(runTxnOutsideBetQueue).mockRejectedValue(new Error('failed'))
+  await expect(invoke(300)).rejects.toThrow('failed')
+  expect(broadcastUserUpdates).not.toHaveBeenCalled()
+  expect(broadcastNewSubsidy).not.toHaveBeenCalled()
+})
+
+it('refuses the whole withdrawal, before writing anything, if a provider account is missing', async () => {
+  existingUsers = (ids) => ids.filter((id) => id !== 'bob')
+  await expect(invoke(300)).rejects.toMatchObject({ code: 500 })
+  expect(updateContract).not.toHaveBeenCalled()
+  expect(payments).toHaveLength(0)
+  expect(inserted).toHaveLength(0)
+  expect(broadcastUserUpdates).not.toHaveBeenCalled()
+})
+
+it('counts a rounding residue in pending liquidity as none, and empties it outright when it takes it all', async () => {
+  // What taking a float's worth out of an exact decimal can leave.
+  contract.subsidyPool = -3.3e-15
+  await invoke(300)
+  expect(contract.subsidyPool).toBe(0)
+  expect(contract.pool.YES + contract.pool.NO).toBeLessThan(900 + 2100)
+  contract.subsidyPool = 99.66666666666667
+  await invoke(99.66666666666667)
+  expect(jest.mocked(updateContract).mock.calls.at(-1)?.[2]).toMatchObject({
+    subsidyPool: 0,
+  })
+  expect(contract.subsidyPool).toBe(0)
+})
+
+it('refuses, writing nothing, when pending liquidity is negative by more than rounding', async () => {
+  contract.subsidyPool = -1
+  await expect(invoke(300)).rejects.toMatchObject({ code: 500 })
+  expect(updateContract).not.toHaveBeenCalled()
+  expect(payments).toHaveLength(0)
+})
+
+it('locks the market row before reading it', async () => {
+  await invoke(300)
+  const lock = jest.mocked(transaction.oneOrNone).mock.invocationCallOrder[0]
+  const read = jest.mocked(getContract).mock.invocationCallOrder[0]
+  expect(jest.mocked(transaction.oneOrNone).mock.calls[0][0]).toMatch(
+    /from contracts where id = \$1 for update/
+  )
+  expect(lock).toBeLessThan(read)
+})
+
+describe('a linked cpmm-multi-2 market', () => {
+  const answers = [
+    { id: 'a', poolYes: 400, poolNo: 900, p: 0.4, subsidyPool: 30 },
+    { id: 'b', poolYes: 700, poolNo: 500, p: 0.3, subsidyPool: 20 },
+    { id: 'c', poolYes: 1000, poolNo: 300, p: 0.2, subsidyPool: 0 },
+  ] as Answer[]
+  const linked = () => contract as unknown as { answers: Answer[] }
+  beforeEach(() => {
+    Object.assign(contract, {
+      mechanism: 'cpmm-multi-2',
+      outcomeType: 'MULTIPLE_CHOICE',
+      shouldAnswersSumToOne: true,
+      answers: structuredClone(answers),
+    })
+    // A subsidy to one answer counts toward the market's weights too.
+    liquidities[1].answerId = 'b'
+  })
+  const payoutsFor = (resolutions: { [answerId: string]: number }) =>
+    Object.fromEntries(
+      getMultiLiquidityPoolPayouts(
+        linked().answers,
+        resolutions,
+        liquidities,
+        contract.subsidyPool
+      ).map(({ userId, payout }) => [userId, payout])
+    )
+  const scenarios: { [answerId: string]: number }[] = [
+    { a: 1 },
+    { b: 1 },
+    { c: 1 },
+    { a: 0.2, b: 0.3, c: 0.5 },
+  ]
+
+  it('returns pending liquidity in proportion and leaves what every provider ends with, whichever way it resolves', async () => {
+    const before = scenarios.map(payoutsFor)
+    const oldAnswers = structuredClone(linked().answers)
+    const response = await invoke(300)
+    expect(response.result).toMatchObject({ userId: 'alice', amount: -50 })
+    expect(contract.subsidyPool).toBe(100)
+    expect(contract.totalLiquidity).toBe(5500)
+    // The answers' pools and their own pending subsidy are untouched.
+    expect(linked().answers).toEqual(oldAnswers)
+    expect(
+      payments.reduce((total, payment) => total + payment.amount, 0)
+    ).toBeCloseTo(300, 10)
+    scenarios.forEach((resolutions, i) => {
+      const after = payoutsFor(resolutions)
+      for (const { toId, amount } of payments)
+        expect(after[toId] + amount).toBeCloseTo(before[i][toId], 8)
+    })
+  })
+
+  it('does the same over repeated withdrawals, down to no pending liquidity', async () => {
+    const before = scenarios.map(payoutsFor)
+    await invoke(100)
+    await invoke(300)
+    expect(contract.subsidyPool).toBe(0)
+    scenarios.forEach((resolutions, i) => {
+      const after = payoutsFor(resolutions)
+      for (const userId of ['alice', 'bob', 'carol']) {
+        const credited = payments
+          .filter((p) => p.toId === userId)
+          .reduce((s, p) => s + p.amount, 0)
+        expect(after[userId] + credited).toBeCloseTo(before[i][userId], 8)
+      }
+    })
+  })
+
+  it('loses a provider at most the Ṁ0.001 that resolution leaves out of any payout', async () => {
+    // A provider with a sliver of the market: once half of it is given back,
+    // what is left of their payout is under the cut-off.
+    Object.assign(contract, {
+      subsidyPool: 100,
+      answers: [
+        { id: 'a', poolYes: 50, poolNo: 50, p: 0.5, subsidyPool: 0 },
+        { id: 'b', poolYes: 50, poolNo: 50, p: 0.5, subsidyPool: 0 },
+      ],
+    })
+    liquidities = [lp('alice', 199.999, 'a'), lp('dust', 0.001, 'd')]
+    const before = payoutsFor({ a: 1 })
+    expect(before.dust).toBeCloseTo(0.001, 12)
+    await invoke(100)
+    const after = payoutsFor({ a: 1 })
+    const back = payments.find((p) => p.toId === 'dust')!.amount
+    expect(back).toBeCloseTo(0.0005, 12)
+    expect(after.dust).toBeUndefined()
+    expect(before.dust - back).toBeLessThanOrEqual(0.001)
+    // Everyone else ends exactly as before.
+    const aliceBack = payments.find((p) => p.toId === 'alice')!.amount
+    expect(after.alice + aliceBack).toBeCloseTo(before.alice, 9)
+  })
+
+  it.each([
+    ['more than is pending', 401, {}],
+    ['a resolved answer', 100, { resolvedAnswer: true }],
+    ['answers that need not sum to one', 100, { shouldAnswersSumToOne: false }],
+    ['cpmm-multi-1', 100, { mechanism: 'cpmm-multi-1' }],
+    ['a numeric market', 100, { outcomeType: 'NUMBER' }],
+  ])(
+    'refuses %s without recording a payment or provision',
+    async (_label, amount, change: Record<string, unknown>) => {
+      const { resolvedAnswer, ...rest } = change
+      Object.assign(contract, rest)
+      if (resolvedAnswer) linked().answers[0].resolution = 'NO'
+      await expect(invoke(amount)).rejects.toMatchObject({ code: 403 })
+      expect(payments).toHaveLength(0)
+      expect(inserted).toHaveLength(0)
+      expect(updateContract).not.toHaveBeenCalled()
+    }
+  )
 })

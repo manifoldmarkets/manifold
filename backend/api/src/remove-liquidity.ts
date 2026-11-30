@@ -1,13 +1,16 @@
+import { sortBy } from 'lodash'
 import {
   getLiquidityProvidersNetTotal,
   getLiquidityWithdrawalShares,
   removeCpmmLiquidity,
 } from 'common/calculate-cpmm'
+import { Contract, CPMMMultiContract, isMultiCpmm } from 'common/contract'
 import { formatMoneyWithDecimals } from 'common/util/format'
 import { runTransactionWithRetries } from 'shared/transact-with-retries'
 import { updateContract } from 'shared/supabase/contracts'
 import { FieldVal } from 'shared/supabase/utils'
-import { runTxnInBetQueue } from 'shared/txn/run-txn'
+import { broadcastUserUpdates, UserUpdate } from 'shared/supabase/users'
+import { runTxnOutsideBetQueue } from 'shared/txn/run-txn'
 import { getContract, getUser, log } from 'shared/utils'
 import { APIError, type APIHandler } from './helpers/endpoint'
 import { onlyUsersWhoCanPerformAction } from './helpers/rate-limit'
@@ -22,6 +25,22 @@ import {
   HOUSE_LIQUIDITY_PROVIDER_ID,
 } from 'common/antes'
 
+// A multiple choice market whose answers sum to one, on cpmm-multi-2. Its
+// providers are paid out of every answer's pool and every pending subsidy
+// together, each in proportion to their net contribution to the market
+// (getMultiLiquidityPoolPayouts), whichever answer wins. So mana taken out of
+// the market's pending subsidy comes out of what every outcome pays them by
+// the same amount, as it does on a binary market. (Resolution leaves out a
+// provider's payout below Ṁ0.001, so a provider whose remaining share falls
+// under that loses it, as one with that little always has.)
+const isLinkedMultiCpmm2 = (
+  contract: Contract
+): contract is CPMMMultiContract =>
+  isMultiCpmm(contract) &&
+  contract.mechanism === 'cpmm-multi-2' &&
+  contract.outcomeType === 'MULTIPLE_CHOICE' &&
+  contract.shouldAnswersSumToOne
+
 export const removeLiquidity: APIHandler<'market/:contractId/remove-liquidity'> =
   onlyUsersWhoCanPerformAction(
     'removeLiquidity',
@@ -32,11 +51,24 @@ export const removeLiquidity: APIHandler<'market/:contractId/remove-liquidity'> 
         throw new APIError(403, 'Your account has been deleted')
 
       const result = await runTransactionWithRetries(async (pgTrans) => {
+        // The market's row first, as a bet locks it (lockContractAndGetBetData)
+        // and the unresolve does: a bet, the drizzle, a liquidity add, a
+        // resolution or an unresolve that writes the row after this waits for
+        // the withdrawal to commit, and one that wrote it first makes this
+        // fail to serialize and start over on what it wrote.
+        await pgTrans.oneOrNone(
+          `select 1 from contracts where id = $1 for update`,
+          [contractId]
+        )
         const contract = await getContract(pgTrans, contractId)
         if (!contract) throw new APIError(404, `Contract not found`)
 
-        if (contract.mechanism !== 'cpmm-1')
-          throw new APIError(403, 'Only cpmm-1 is supported')
+        const linked = isLinkedMultiCpmm2(contract)
+        if (contract.mechanism !== 'cpmm-1' && !linked)
+          throw new APIError(
+            403,
+            'Liquidity can only be withdrawn from binary markets and from cpmm-multi-2 multiple choice markets whose answers sum to one'
+          )
 
         // Resolution pays each liquidity provider out of pool[outcome] +
         // subsidyPool but never zeroes contract.pool, so a resolved market's
@@ -50,6 +82,17 @@ export const removeLiquidity: APIHandler<'market/:contractId/remove-liquidity'> 
             'Cannot remove liquidity from a resolved market'
           )
         if (contract.deleted) throw new APIError(403, 'Market is deleted')
+        // A linked market resolves all of its answers at once, so none should
+        // be resolved on an open one. If one is, its pools have paid out on
+        // their own terms, and the payout reasoning above doesn't hold.
+        if (
+          linked &&
+          contract.answers.some((a) => a.resolution || a.resolutionTime)
+        )
+          throw new APIError(
+            403,
+            'Cannot remove liquidity from a market with a resolved answer'
+          )
 
         // TODO: this should be based on liquidity providers instead ...
         if (contract.token === 'CASH') {
@@ -69,9 +112,9 @@ export const removeLiquidity: APIHandler<'market/:contractId/remove-liquidity'> 
 
         // A withdrawal goes back to every provider in proportion to their share
         // of the pool, not all to the withdrawer, who could otherwise take out
-        // liquidity other people added (getLiquidityWithdrawalShares). Read in
-        // this transaction, so a subsidy added meanwhile fails it to serialize
-        // instead of being left out of the split.
+        // liquidity other people added (getLiquidityWithdrawalShares). Read
+        // under the market's lock, after which an add has to wait to write
+        // the row it updates before its provision.
         const liquidities = await pgTrans.map(
           `select * from contract_liquidity where contract_id = $1`,
           [contractId],
@@ -92,12 +135,52 @@ export const removeLiquidity: APIHandler<'market/:contractId/remove-liquidity'> 
             )} into this market, so less than that can be withdrawn`
           )
 
-        const { subsidyPool: pendingLiquidity } = contract
+        // Every provider's account has to be there to be paid. The credit
+        // below wouldn't notice one that isn't (its CONTRACT -> USER check
+        // reads the wrong result), and the provision that takes the share off
+        // them would be written anyway. FOR KEY SHARE keeps the rows from
+        // being deleted until this commits and blocks no balance update.
+        const recipientIds = sortBy(Object.keys(shares))
+        const found = await pgTrans.map(
+          `select id from users where id = any($1) order by id for key share`,
+          [recipientIds],
+          (r: { id: string }) => r.id
+        )
+        const missing = recipientIds.filter((id) => !found.includes(id))
+        if (missing.length > 0)
+          throw new APIError(
+            500,
+            `Liquidity provider ${missing.join(
+              ', '
+            )} of this market was not found`
+          )
+
+        // Pending liquidity is kept as an exact decimal and read back as a
+        // float, so taking all of what was read can leave a residue of a few
+        // 1e-15 either way. Anything that small counts as none, and taking it
+        // all empties it outright, below.
+        const storedPending = contract.subsidyPool ?? 0
+        if (!Number.isFinite(storedPending) || storedPending < -1e-9)
+          throw new APIError(
+            500,
+            `This market's pending liquidity is ${storedPending}`
+          )
+        const pendingLiquidity = Math.max(0, storedPending)
 
         const takeFromPending = Math.min(pendingLiquidity, totalAmount)
         const takeFromPool = totalAmount - takeFromPending
 
         if (takeFromPool > 0) {
+          // For now only what is still pending comes out of a linked market:
+          // its pools hold the answers' prices, and the binary removal below
+          // isn't how they'd give mana back.
+          if (linked)
+            throw new APIError(
+              403,
+              `Only liquidity still waiting to be added to the answers can be withdrawn from this market for now, which is ${formatMoneyWithDecimals(
+                pendingLiquidity
+              )}`
+            )
           const { newPool, newP, error } = removeCpmmLiquidity(
             contract.pool,
             contract.p,
@@ -115,21 +198,40 @@ export const removeLiquidity: APIHandler<'market/:contractId/remove-liquidity'> 
         }
 
         await updateContract(pgTrans, contractId, {
-          subsidyPool: FieldVal.increment(-takeFromPending),
+          // An absolute 0 is safe under the market's lock: nothing has
+          // written the row since it was read.
+          subsidyPool:
+            takeFromPending >= pendingLiquidity
+              ? 0
+              : FieldVal.increment(-takeFromPending),
           totalLiquidity: FieldVal.increment(-totalAmount),
         })
 
         const provisions: LiquidityProvision[] = []
-        for (const [userId, share] of Object.entries(shares)) {
-          await runTxnInBetQueue(pgTrans, {
-            fromType: 'CONTRACT',
-            fromId: contract.id,
-            toType: 'USER',
-            toId: userId,
-            category: 'REMOVE_SUBSIDY',
-            amount: share,
-            token: contract.token === 'CASH' ? 'CASH' : 'M$',
-          })
+        // Balance updates to announce once this commits, from this attempt
+        // only: one that fails to serialize and starts over announced nothing.
+        const userUpdates: UserUpdate[] = []
+        for (const userId of recipientIds) {
+          const share = shares[userId]
+          // Outside the bets queue: this transaction holds the market's row,
+          // and a bet waiting in the queue's slot for the market can be the one
+          // waiting for that row, which neither would ever give up. These are
+          // credits, increments to the providers' rows, so they need no place
+          // in the queue, and Postgres sees any wait on those rows.
+          await runTxnOutsideBetQueue(
+            pgTrans,
+            {
+              fromType: 'CONTRACT',
+              fromId: contract.id,
+              toType: 'USER',
+              toId: userId,
+              category: 'REMOVE_SUBSIDY',
+              amount: share,
+              token: contract.token === 'CASH' ? 'CASH' : 'M$',
+            },
+            false,
+            (updates) => userUpdates.push(...updates)
+          )
 
           const newLiquidityProvision = {
             ...getNewLiquidityProvision(userId, -1 * share, contract),
@@ -153,9 +255,9 @@ export const removeLiquidity: APIHandler<'market/:contractId/remove-liquidity'> 
           'providers'
         )
 
-        return { contract, provisions }
+        return { contract, provisions, userUpdates }
       })
-      const { contract, provisions } = result
+      const { contract, provisions, userUpdates } = result
 
       const liquidity = provisions.find((l) => l.userId === auth.uid)!
       const returned = provisions.filter((l) => l.userId !== auth.uid)
@@ -163,6 +265,7 @@ export const removeLiquidity: APIHandler<'market/:contractId/remove-liquidity'> 
       return {
         result: liquidity,
         continue: async () => {
+          broadcastUserUpdates(userUpdates)
           broadcastNewSubsidy(contract.id, contract.visibility, -totalAmount)
           await createLiquidityReturnedNotifications(contract, user, returned)
         },
