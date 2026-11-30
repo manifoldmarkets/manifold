@@ -58,7 +58,14 @@ import {
   getNewAnswerLiquidityIssue,
   reconcileOwnPending,
 } from 'shared/helpers/liquidity-shares'
-import { removeContractLiquidityInTx } from 'shared/remove-contract-liquidity'
+import {
+  readLiquidityWithdrawalPlan,
+  removeContractLiquidityInTx,
+} from 'shared/remove-contract-liquidity'
+import {
+  getCommittedLiquidityWithdrawalSwitches,
+  toLiquidityWithdrawalPreview,
+} from 'common/liquidity-withdrawal'
 import {
   createSupabaseDirectClient,
   pgp,
@@ -541,5 +548,60 @@ describe("a new answer's LP shares, against the bets in PostgreSQL", () => {
     // Other's last bet left it at 20%; it is at 10% now, moved by a split.
     await bet('b1', 0.15, 0.2, 60_000)
     expect(await issue()).toBe(noBets)
+  })
+})
+
+describe('the preview of a withdrawal', () => {
+  it('works it out as the withdrawal does, with the bound on the providers own positions (finding 10)', async () => {
+    // A pool of 1,000 a side, 100 of Alice's own pending, and a position of
+    // 2e10 shares: the settlement bound, which only the server reads,
+    // refuses it, and the preview says so with the same most.
+    await insertMarket({ ...binary(100), pool: { YES: 1000, NO: 1000 } }, [
+      { ...par('h', 'alice', 1000), shares: 1000 },
+      own('a', 'alice', 100),
+    ])
+    await db.query(
+      `insert into user_contract_metrics
+        (contract_id, user_id, total_shares_yes, total_shares_no, loan, margin_loan, data)
+        values ('m', 'alice', 2e10, 0, 0, 0, '{}')`
+    )
+    const read = await readLiquidityWithdrawalPlan(tx, {
+      contractId: 'm',
+      userId: 'alice',
+      request: { amount: 50 },
+      switches: getCommittedLiquidityWithdrawalSwitches(),
+    })
+    if (!read.ok) throw new Error(read.message)
+    const preview = toLiquidityWithdrawalPreview(read.plan)
+    expect(preview).toMatchObject({
+      ok: false,
+      code: 'settlement',
+      mostWithdrawable: 0,
+    })
+    const withdrawal = await removeContractLiquidityInTx(tx, {
+      contractId: 'm',
+      userId: 'alice',
+      request: { amount: 50 },
+    })
+    expect(withdrawal).toMatchObject({
+      ok: false,
+      code: 'settlement',
+      mostWithdrawable: 0,
+    })
+    // Without the position, both agree on a withdrawal and its parts.
+    await db.exec(`delete from user_contract_metrics`)
+    const again = await readLiquidityWithdrawalPlan(tx, {
+      contractId: 'm',
+      userId: 'alice',
+      request: { amount: 50 },
+      switches: getCommittedLiquidityWithdrawalSwitches(),
+    })
+    if (!again.ok) throw new Error(again.message)
+    expect(toLiquidityWithdrawalPreview(again.plan)).toMatchObject({
+      ok: true,
+      amountPlanned: 50,
+      providers: [{ userId: 'alice', credit: 50, ownPending: 50 }],
+      after: { subsidyPool: 50 },
+    })
   })
 })

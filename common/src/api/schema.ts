@@ -54,6 +54,7 @@ import {
 import { League } from 'common/leagues'
 import { type LinkPreview } from 'common/link-preview'
 import { LiquidityProvision } from 'common/liquidity-provision'
+import type { LiquidityWithdrawalPreview } from 'common/liquidity-withdrawal'
 import { CandidateBet } from 'common/new-bet'
 import { Headline } from 'common/news'
 import { PERIODS } from 'common/period'
@@ -1026,6 +1027,20 @@ export const API = (_apiTypeCheck = {
       .object({
         contractId: z.string(),
         amount: z.number().gt(0).finite(),
+      })
+      .strict(),
+  },
+  // What a withdrawal of `amount` by the caller would do now, as the
+  // withdrawal itself works it out: for the liquidity modal.
+  'market/:contractId/liquidity-withdrawal-preview': {
+    method: 'GET',
+    visibility: 'undocumented',
+    authed: true,
+    returns: {} as LiquidityWithdrawalPreview,
+    props: z
+      .object({
+        contractId: z.string(),
+        amount: z.coerce.number().gt(0).finite(),
       })
       .strict(),
   },

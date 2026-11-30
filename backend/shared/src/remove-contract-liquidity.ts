@@ -147,23 +147,14 @@ export const removeContractLiquidityInTx = async (
   if (!user) return refuse('not-permitted', 'User not found', 404)
   if (user.userDeleted)
     return refuse('not-permitted', 'Your account has been deleted')
-  const contract = await getContract(tx, contractId)
-  if (!contract) return refuse('not-found', 'Contract not found', 404)
-  const liquidities = await tx.map(
-    `select * from contract_liquidity where contract_id = $1`,
-    [contractId],
-    convertLiquidity
-  )
-  const largestPosition = await getProvidersLargestPosition(
-    tx,
+  const read = await readLiquidityWithdrawalPlan(tx, {
     contractId,
-    uniq(liquidities.map((l) => l.userId))
-  )
-  const plan = getLiquidityWithdrawalPlan(
-    { contract, liquidities, userId, largestPosition },
+    userId,
     request,
-    switches
-  )
+    switches,
+  })
+  if (!read.ok) return read
+  const { contract, plan } = read
   if (!plan.ok) return plan
 
   // Every provider's account has to be there to be paid. The credit below
@@ -407,6 +398,47 @@ export const removeContractLiquidityInTx = async (
       await createLiquidityReturnedNotifications(contract, user, returned)
     },
   }
+}
+
+// The market, its rows and the plan of a withdrawal from them, read in
+// `tx` as the withdrawal reads them (removeContractLiquidityInTx, under the
+// market's lock) or its preview does (in a snapshot, with no lock): the
+// same rows, and the same bound on the providers' own positions.
+export const readLiquidityWithdrawalPlan = async (
+  tx: SupabaseTransaction,
+  args: {
+    contractId: string
+    userId: string
+    request: LiquidityWithdrawalRequest
+    switches: LiquidityWithdrawalSwitches
+  }
+): Promise<
+  | {
+      ok: true
+      contract: Contract
+      plan: LiquidityWithdrawalPlan | LiquidityWithdrawalRefusal
+    }
+  | LiquidityWithdrawalRefusal
+> => {
+  const { contractId, userId, request, switches } = args
+  const contract = await getContract(tx, contractId)
+  if (!contract) return refuse('not-found', 'Contract not found', 404)
+  const liquidities = await tx.map(
+    `select * from contract_liquidity where contract_id = $1`,
+    [contractId],
+    convertLiquidity
+  )
+  const largestPosition = await getProvidersLargestPosition(
+    tx,
+    contractId,
+    uniq(liquidities.map((l) => l.userId))
+  )
+  const plan = getLiquidityWithdrawalPlan(
+    { contract, liquidities, userId, largestPosition },
+    request,
+    switches
+  )
+  return { ok: true, contract, plan }
 }
 
 // The largest of these providers' own trading positions on the market,

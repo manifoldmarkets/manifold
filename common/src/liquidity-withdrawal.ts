@@ -190,6 +190,57 @@ export type LiquidityWithdrawalRefusal = {
   snapshot?: LiquidityWithdrawalSnapshot
 }
 
+// What a preview of a withdrawal shows, from the plan the server works out
+// (market/:contractId/liquidity-withdrawal-preview): the most that can be
+// withdrawn, each provider's part, and the pending liquidity and pool it
+// leaves; or why it is refused.
+export type LiquidityWithdrawalPreview =
+  | {
+      ok: true
+      amountPlanned: number
+      mostWithdrawable: number
+      providers: { userId: string; credit: number; ownPending: number }[]
+      after: {
+        subsidyPool: number
+        answerSubsidyPools: { [answerId: string]: number }
+        pool?: { YES: number; NO: number }
+      }
+    }
+  | {
+      ok: false
+      code: LiquidityWithdrawalRefusalCode
+      message: string
+      mostWithdrawable?: number
+    }
+
+export const toLiquidityWithdrawalPreview = (
+  plan: LiquidityWithdrawalPlan | LiquidityWithdrawalRefusal
+): LiquidityWithdrawalPreview =>
+  plan.ok
+    ? {
+        ok: true,
+        amountPlanned: plan.amountPlanned,
+        mostWithdrawable: plan.mostWithdrawable,
+        providers: plan.providers.map(({ userId, credit, ownPending }) => ({
+          userId,
+          credit,
+          ownPending,
+        })),
+        after: {
+          subsidyPool: plan.after.subsidyPool,
+          answerSubsidyPools: plan.after.answerSubsidyPools,
+          ...(plan.after.pool ? { pool: plan.after.pool } : {}),
+        },
+      }
+    : {
+        ok: false,
+        code: plan.code,
+        message: plan.message,
+        ...(plan.mostWithdrawable !== undefined
+          ? { mostWithdrawable: plan.mostWithdrawable }
+          : {}),
+      }
+
 export type LiquidityWithdrawalProvider = {
   userId: string
   // What they are paid now: one REMOVE_SUBSIDY credit.

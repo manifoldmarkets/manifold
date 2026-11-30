@@ -7,13 +7,13 @@ import {
   getOwnPendingByUser,
   getPendingBucketSplit,
 } from 'common/liquidity-units'
-import { getLiquidityWithdrawalPlan } from 'common/liquidity-withdrawal'
 import { formatWithCommas } from 'common/util/format'
 import { floatingEqual } from 'common/util/math'
 import { sum, sumBy } from 'lodash'
-import { useMemo, useState } from 'react'
+import { useEffect, useState } from 'react'
 import toast from 'react-hot-toast'
 import { FeedLiquidity } from 'web/components/feed/feed-liquidity'
+import { useAPIGetter } from 'web/hooks/use-api-getter'
 import { useLiquidity } from 'web/hooks/use-liquidity'
 import { useUser } from 'web/hooks/use-user'
 import { api } from 'web/lib/api/api'
@@ -87,7 +87,6 @@ export function AddLiquidityModal(props: {
           amount={amount}
           setAmount={setAmount}
           answerId={answerId}
-          liquidities={liquidities}
         />
 
         {/* Contributors Section */}
@@ -216,10 +215,8 @@ export function AddLiquidityControl(props: {
   setAmount: (amount: number | undefined) => void
   // When set, the subsidy targets a single answer (its own binary CPMM).
   answerId?: string
-  // Every provision on the market, to split a withdrawal between providers.
-  liquidities: LiquidityProvision[] | undefined
 }) {
-  const { contract, amount, setAmount, answerId, liquidities } = props
+  const { contract, amount, setAmount, answerId } = props
   const { id: contractId, slug, totalLiquidity } = contract
 
   const [error, setError] = useState<string | undefined>(undefined)
@@ -236,22 +233,28 @@ export function AddLiquidityControl(props: {
     (contract.mechanism == 'cpmm-1' || isMultiCpmm(contract)) &&
     contractOpenAndPublic
   const [mode, setMode] = useState<'add' | 'remove'>('add')
-  // What a withdrawal of the amount does, as the API works it out
-  // (getLiquidityWithdrawalPlan): who may withdraw, the most that passes,
-  // and each provider's part. Withdrawing is the creator's (the house's on
-  // a sweepcash market), and needs liquidity of their own in the market.
-  const withdrawal = useMemo(
-    () =>
-      user && liquidities
-        ? getLiquidityWithdrawalPlan(
-            { contract, liquidities, userId: user.id },
-            {
-              amount: mode === 'remove' && amount && amount > 0 ? amount : 0.01,
-            }
-          )
-        : undefined,
-    [contract, liquidities, user?.id, mode, amount]
+  // What a withdrawal of the amount does, from the server, which works it
+  // out as the withdrawal will (getLiquidityWithdrawalPlan, with the bound
+  // on the providers' own positions only it reads): who may withdraw, the
+  // most that passes, and each provider's part. Withdrawing is the
+  // creator's (the house's on a sweepcash market), and needs liquidity of
+  // their own in the market.
+  const { data: withdrawal, refresh } = useAPIGetter(
+    'market/:contractId/liquidity-withdrawal-preview',
+    user && addLiquidityEnabled
+      ? {
+          contractId,
+          amount: mode === 'remove' && amount && amount > 0 ? amount : 0.01,
+        }
+      : undefined
   )
+  // Asked again whenever the pools or pending liquidity change: they are
+  // announced once whatever wrote them (a bet, an add, the drizzle) has
+  // committed, with the providers' rows.
+  const revision = getLiquidityRevision(contract)
+  useEffect(() => {
+    refresh()
+  }, [revision])
   const canWithdraw =
     !!withdrawal && (withdrawal.ok || withdrawal.mostWithdrawable !== undefined)
   // The house withdrawing from a sweepcash market.
