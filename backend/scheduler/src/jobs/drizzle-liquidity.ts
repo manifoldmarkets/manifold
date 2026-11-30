@@ -35,8 +35,11 @@ import { broadcastUpdatedAnswers } from 'shared/websockets/helpers'
 export const drizzleLiquidity = async () => {
   const pg = createSupabaseDirectClient()
 
+  // Read as text (->>), a pending pool that is missing or JSON null counts
+  // as none; a cast of the JSON value fails on JSON null, and with it the
+  // whole query, so no market would drizzle.
   const data = await pg.manyOrNone<{ id: string }>(
-    `select id from contracts where (data->'subsidyPool')::numeric > 1e-7`
+    `select id from contracts where (data->>'subsidyPool')::numeric > 1e-7`
   )
   const contractIds = shuffle(data.map((doc) => doc.id))
   log('found', contractIds.length, 'markets to drizzle')
@@ -169,7 +172,8 @@ const drizzleMarket = async (contractId: string) => {
       const pendingUpdates: { id: string; subsidyPool: number }[] = []
       for (const [answerId, pending] of pendingByAnswer) {
         const row = await pgTrans.oneOrNone<{ subsidy_pool: number }>(
-          `update answers set subsidy_pool = subsidy_pool + $1 where id = $2
+          `update answers set subsidy_pool = coalesce(subsidy_pool, 0) + $1
+          where id = $2
           returning subsidy_pool`,
           [pending, answerId]
         )

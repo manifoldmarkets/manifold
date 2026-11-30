@@ -214,7 +214,7 @@ const getAMMLiquidity = async () => {
   const [binaryLiquidity, multiLiquidity] = await Promise.all([
     pg.many<{ sum: number; token: 'MANA' | 'CASH' }>(
       `select
-        sum((data->>'prob')::numeric * (data->'pool'->>'YES')::numeric + (1-(data->>'prob')::numeric) *(data->'pool'->>'NO')::numeric + (data->'subsidyPool')::numeric),
+        sum((data->>'prob')::numeric * (data->'pool'->>'YES')::numeric + (1-(data->>'prob')::numeric) *(data->'pool'->>'NO')::numeric + coalesce((data->>'subsidyPool')::numeric, 0)),
         token
       from contracts
       where resolution is null and mechanism = 'cpmm-1'
@@ -222,7 +222,7 @@ const getAMMLiquidity = async () => {
       []
     ),
     pg.many<{ sum: number; token: 'MANA' | 'CASH' }>(
-      `select sum(prob * pool_yes + (1-prob) * pool_no + subsidy_pool), contracts.token
+      `select sum(prob * pool_yes + (1-prob) * pool_no + coalesce(subsidy_pool, 0)), contracts.token
         from answers join contracts on contract_id = contracts.id
         where contracts.resolution is null
         group by contracts.token`,
