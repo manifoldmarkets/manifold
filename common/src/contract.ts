@@ -618,13 +618,33 @@ export const CPMM_MULTI_2_CREATION_ENABLED = true
 // a live market trades (limit-order fills, liquidity adds) under positions and
 // orders placed against v1, so it stays off until v2 has run on new markets.
 export const CPMM_MULTI_2_CONVERSION_ENABLED = false
-// Whether adding liquidity converts this market to cpmm-multi-2. Only multiple
-// choice markets: numeric and date markets take bets across several answers at
-// once (multi-bet), which cpmm-multi-2 refuses for now.
-export const convertsToCpmmMulti2 = (contract: Contract) =>
-  CPMM_MULTI_2_CONVERSION_ENABLED &&
+// Whether a market is of the kind that can convert to cpmm-multi-2: a
+// cpmm-multi-1 multiple choice market. Not numeric or date markets, which take
+// bets across several answers at once (multi-bet), which cpmm-multi-2 refuses
+// for now.
+//
+// Conversion is the one thing that has to tell the two mechanisms apart, so
+// this is the one place that compares against 'cpmm-multi-1' on purpose.
+// Everything else asks isMultiCpmm, which covers both. Takes the two fields
+// alone so it can also be asked of a row read under a lock.
+export const isCpmmMulti1MultipleChoice = (contract: {
+  mechanism: string
+  outcomeType: string
+}) =>
   contract.mechanism === 'cpmm-multi-1' &&
   contract.outcomeType === 'MULTIPLE_CHOICE'
+// Whether adding liquidity converts this market to cpmm-multi-2.
+export const convertsToCpmmMulti2 = (contract: Contract) =>
+  CPMM_MULTI_2_CONVERSION_ENABLED && isCpmmMulti1MultipleChoice(contract)
+// What converting a market to cpmm-multi-2 writes to its row: the mechanism
+// and nothing else. A cpmm-multi-1 answer is a cpmm-multi-2 answer with p =
+// 0.5, which answers.p already holds, so pools, p and probabilities stay as
+// they are. Both ways of converting write this: a user's liquidity add (when
+// the switch above is on) and the admin tool
+// (backend/shared/src/cpmm-multi-2-conversion).
+export const CPMM_MULTI_2_CONVERSION_UPDATE = {
+  mechanism: 'cpmm-multi-2',
+} as const
 
 // Whole-market liquidity on an independent multiple choice market (a user's
 // add, a house subsidy, the extra at creation) goes at once to the answers
