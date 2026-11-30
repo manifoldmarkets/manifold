@@ -2,7 +2,6 @@ import {
   groupBy,
   mapValues,
   maxBy,
-  minBy,
   omitBy,
   sortBy,
   sum,
@@ -17,7 +16,10 @@ import {
   EPSILON,
   exactDecimalSum,
   exactPartials,
-  exactSum,
+  // util/math's correctly rounded sum (math.fsum), for the code below that
+  // was written against it; this module's own exactSum, a compensated sum,
+  // is the add-answer split's.
+  exactSum as correctlyRoundedSum,
   floatingEqual,
   sumExactlyIfPossible,
   floatingGreaterEqual,
@@ -2511,7 +2513,7 @@ export const LIQUIDITY_PAYOUT_ROUNDING_MAX_ERROR =
 const PAYOUT_ROUNDING_ERROR = LIQUIDITY_PAYOUT_ROUNDING_MAX_ERROR
 
 // The worst outcome's payout P, and each answer's N_i + min c, each added up
-// exactly (exactSum): P is the YES side of the answer with the lowest c plus
+// exactly (correctlyRoundedSum): P is the YES side of the answer with the lowest c plus
 // every other NO side, and that answer's N + min c is its YES side. (Picking
 // that answer by c as rounded can pick one a hair above the lowest: the
 // removal still takes the same amount off every outcome, which holds for
@@ -2519,14 +2521,14 @@ const PAYOUT_ROUNDING_ERROR = LIQUIDITY_PAYOUT_ROUNDING_MAX_ERROR
 const getMultiRemovalBasis = (answers: MultiPools[string][]) => {
   const c = answers.map(({ pool }) => pool.YES - pool.NO)
   const k = c.indexOf(Math.min(...c))
-  const worst = exactSum([
+  const worst = correctlyRoundedSum([
     answers[k].pool.YES,
     ...answers.filter((_, i) => i !== k).map(({ pool }) => pool.NO),
   ])
   const base = answers.map(({ pool }, i) =>
     i === k
       ? pool.YES
-      : exactSum([pool.NO, -answers[k].pool.NO, answers[k].pool.YES])
+      : correctlyRoundedSum([pool.NO, -answers[k].pool.NO, answers[k].pool.YES])
   )
   return { worst, base }
 }
@@ -2550,7 +2552,7 @@ export function getCpmmMulti2SumToOneMaxPayout(poolsByAnswer: MultiPools) {
   const c = answers.map(({ pool }) => pool.YES - pool.NO)
   const j = c.indexOf(Math.max(...c))
   if (j < 0) return NaN
-  return exactSum([
+  return correctlyRoundedSum([
     answers[j].pool.YES,
     ...answers.filter((_, i) => i !== j).map(({ pool }) => pool.NO),
   ])
@@ -2691,7 +2693,7 @@ export function removeCpmmMulti2SumToOneLiquidity(
     answers.flatMap(({ pool }, i) => [pool.NO, -newAnswers[i].pool.NO])
   )
   for (let j = 0; j < ids.length; j++) {
-    const error = exactSum([
+    const error = correctlyRoundedSum([
       ...noPartials,
       answers[j].pool.YES,
       -newAnswers[j].pool.YES,
@@ -2781,7 +2783,7 @@ export function getCpmmPoolValue(
   pending: number
 ) {
   const prob = getCpmmProbability(pool, p)
-  return exactSum([prob * pool.YES, (1 - prob) * pool.NO, pending])
+  return correctlyRoundedSum([prob * pool.YES, (1 - prob) * pool.NO, pending])
 }
 
 // What a multiple choice market's pools and pending liquidity are worth at
@@ -2806,8 +2808,8 @@ const getSumToOneValueAtProbs = (
   probs: number[],
   pending: number
 ) => {
-  const totalProb = exactSum(probs)
-  return exactSum([
+  const totalProb = correctlyRoundedSum(probs)
+  return correctlyRoundedSum([
     ...pools.flatMap((pool, i) => [
       (probs[i] / totalProb) * pool.YES,
       -(probs[i] / totalProb) * pool.NO,
@@ -2841,7 +2843,7 @@ export function getCpmmPoolValueAtProb(
 ) {
   const q = clampReferenceProb(prob)
   const at = getCpmmPoolAtProb(pool, p, q)
-  return exactSum([q * at.YES, (1 - q) * at.NO])
+  return correctlyRoundedSum([q * at.YES, (1 - q) * at.NO])
 }
 
 // A price a trade can reach: strictly between 0 and 1.
@@ -2882,7 +2884,7 @@ export function getCpmmMultiSumToOneShareIssueValue(
       )
     )
   )
-  const ref = exactSum([...most, pending])
+  const ref = correctlyRoundedSum([...most, pending])
   return Number.isNaN(ref) || Number.isNaN(now) ? NaN : Math.max(now, ref)
 }
 

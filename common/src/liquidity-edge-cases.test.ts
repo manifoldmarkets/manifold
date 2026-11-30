@@ -1,6 +1,8 @@
 import { sum } from 'lodash'
 import {
+  addAnswerToCpmmMulti2Pools,
   cpmmMulti2SumToOneCreationPools,
+  getCpmmMultiSumToOnePoolValue,
   getCpmmPoolValue,
   getCpmmProbability,
   getLiquidityIssues,
@@ -747,4 +749,69 @@ describe('the review of c7716fb24', () => {
     expect(rows.c1.issued).toBeGreaterThan(0)
     expect(rows.c1.amount).toBe(2)
   })
+})
+
+describe("a new answer's LP shares, priced on the split of #4124", () => {
+  // The new answer's liquidity is issued shares at what the pools are worth
+  // after the split less its fee (getNewAnswerLiquidityIssue): the old
+  // pools at the prices the split left. That holds because the split pays
+  // every outcome exactly the fee more than it did, which it checks and
+  // refuses to break; these are splits that take price from the listed
+  // answers as well as from Other, and one at its opening floor.
+  // What each answer winning pays.
+  const payouts = (pools: MultiPools): { [id: string]: number } =>
+    Object.fromEntries(
+      Object.keys(pools).map((j) => [
+        j,
+        sum(
+          Object.entries(pools).map(([id, { pool }]) =>
+            id === j ? pool.YES : pool.NO
+          )
+        ),
+      ])
+    )
+  for (const [name, probs] of [
+    ['Other at 25%', [0.45, 0.3, 0.25]],
+    ['Other at 3%, so price comes from the listed answers', [0.6, 0.37, 0.03]],
+    ['Other at 1.5%, at its floor', [0.7, 0.285, 0.015]],
+  ] as const)
+    it(`is the old pools at the prices the split left: ${name}`, () => {
+      const before: MultiPools = Object.fromEntries(
+        cpmmMulti2SumToOneCreationPools([...probs], 3000).map((x, i) => [
+          i === probs.length - 1 ? 'other' : 'a' + i,
+          { pool: { YES: x.poolYes, NO: x.poolNo }, p: x.p },
+        ])
+      )
+      const cost = 100
+      const split = addAnswerToCpmmMulti2Pools(before, 'other', 'new', cost)
+      if (!split.pools) throw new Error(JSON.stringify(split.refusal))
+      const after = split.pools
+      // Every outcome pays the fee more; the new answer's as Other's did.
+      const was = payouts(before)
+      const now = payouts(after)
+      for (const id of Object.keys(after))
+        expect(now[id] - (id === 'new' ? was.other : was[id])).toBeCloseTo(
+          cost,
+          6
+        )
+      // So the value the issue is priced at, less the fee, is the old pools
+      // valued at the new prices.
+      const probsAfter = Object.fromEntries(
+        Object.entries(after).map(([id, { pool, p }]) => [
+          id,
+          getCpmmProbability(pool, p),
+        ])
+      )
+      const total = sum(Object.values(probsAfter))
+      const oldAtNewPrices = sum(
+        Object.keys(after).map(
+          (id) =>
+            (probsAfter[id] / total) * (id === 'new' ? was.other : was[id])
+        )
+      )
+      expect(getCpmmMultiSumToOnePoolValue(after, 0) - cost).toBeCloseTo(
+        oldAtNewPrices,
+        6
+      )
+    })
 })
