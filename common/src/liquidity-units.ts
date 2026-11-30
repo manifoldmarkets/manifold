@@ -7,6 +7,7 @@ import {
   getCpmmPoolValue,
   getCpmmProbability,
   getLiquidityIssues,
+  getLiquiditySharesTotal,
   isDeepenableProb,
   MultiPools,
 } from './calculate-cpmm'
@@ -241,14 +242,17 @@ export const getLiquidityPoolsValue = (
 // the drizzle that passes its check of the prices.
 export const LP_DEPLOY_PARTS = 4
 
-// Pending liquidity under this, in a bucket, is not worth a run of the
-// drizzle: the drizzle doesn't select a market for it.
+// Joint pending liquidity at or under this, in a bucket, is not worth a
+// run of the drizzle: the drizzle doesn't select a market for it alone. A
+// row's own pending liquidity is selected however little it is, and a row
+// never keeps this little: its last part takes it (getRowDeployAmount).
 export const DRIZZLE_PENDING_THRESHOLD = 1e-7
 
 // What one run of the drizzle takes from a row's pending liquidity: a
 // quarter of the amount that was added, or all that is left once that is no
 // more than a quarter (the last part takes any residue with it), or would
-// leave less than the drizzle would ever come back for.
+// leave DRIZZLE_PENDING_THRESHOLD or less. So an add of that or less goes
+// in whole, and no row is left with a remainder that small.
 export const getRowDeployAmount = (row: {
   amount: number
   pending: number
@@ -256,10 +260,35 @@ export const getRowDeployAmount = (row: {
   const part = row.amount / LP_DEPLOY_PARTS
   return !(part > 0) ||
     row.pending <= part * (1 + 1e-9) ||
-    row.pending - part < DRIZZLE_PENDING_THRESHOLD
+    row.pending - part <= DRIZZLE_PENDING_THRESHOLD
     ? row.pending
     : part
 }
+
+// The largest pool side, pending balance or amount that liquidity is
+// withdrawn from or put into. Past Ṁ1e15 a double's step is an eighth of a
+// mana or more, so rounding a pool side, a balance or a credit could move
+// mana: a withdrawal is refused, and the drizzle leaves the liquidity
+// pending.
+export const LIQUIDITY_MAGNITUDE_LIMIT = 1e15
+
+// Whether every pool side, bucket and row's pending liquidity, and every one
+// of the amounts, is a number within LIQUIDITY_MAGNITUDE_LIMIT.
+export const isWithinLiquidityMagnitude = (
+  pools: LiquidityPools,
+  buckets: PendingBuckets,
+  liquidities: LiquidityProvision[],
+  amounts: number[] = []
+) =>
+  [
+    ...(pools.kind === 'binary'
+      ? [pools.pool.YES, pools.pool.NO]
+      : Object.values(pools.answers).flatMap((a) => [a.pool.YES, a.pool.NO])),
+    buckets.market,
+    ...Object.values(buckets.answers),
+    ...liquidities.map((l) => l.pending ?? 0),
+    ...amounts,
+  ].every((x) => Math.abs(x) <= LIQUIDITY_MAGNITUDE_LIMIT)
 
 // Pending liquidity under this is no longer worth keeping count of.
 const PENDING_RESIDUE = 1e-9
@@ -326,12 +355,14 @@ export type LiquidityDeployPlan = {
 // everything for a later run where its pools can't take liquidity now (no
 // answer inside 1%-99%, or that answer outside it), or where the pools as
 // they would be don't pay its deposit more in every outcome, to within
-// DEPOSIT_TOLERANCE of it (a deposit too small for the pools' precision
-// would be taken off pending and found nowhere). A bucket that gives
-// nothing keeps exactly what it holds. Where the rows can't be issued
-// shares at all (shares out but pools with no value, or numbers a double
-// can't hold), only the joint parts go in; where one provider's old rows
-// can't be offset exactly (getLiquidityIssues), only theirs wait.
+// rounding of it (a deposit too small for the pools' precision would be
+// taken off pending and found nowhere). A bucket that gives nothing keeps
+// exactly what it holds. Where the price the rows would be issued shares
+// at can't be trusted (shares out but pools with no value, numbers a
+// double can't hold, or a first provider no offset brings to 0), the whole
+// run waits, and nothing is written; where one provider's old rows can't
+// be offset exactly (getLiquidityIssues), only theirs wait. A market past
+// LIQUIDITY_MAGNITUDE_LIMIT waits whole too.
 //
 // Pure: the caller checks the prices (the pools it changes, against where
 // they have been) and that the plan can be stored (isWritableDeployPlan),
@@ -348,6 +379,28 @@ export function getLiquidityDeployPlan(args: {
   const split = getPendingBucketSplit(buckets, liquidities)
   const poolValue = getLiquidityPoolsValue(pools, getJointPending(split))
   const rowsById = Object.fromEntries(liquidities.map((l) => [l.id, l]))
+
+  // A run that puts nothing in and writes nothing: every bucket keeps what
+  // it holds.
+  const holdAll = (reason: string): LiquidityDeployPlan => ({
+    amount: 0,
+    buckets: split.map((b) => ({
+      ...(b.answerId === undefined ? {} : { answerId: b.answerId }),
+      before: b.total,
+      joint: 0,
+      own: 0,
+      after: b.total,
+      waits: reason,
+    })),
+    pools: [],
+    adjustments: [],
+    rows: [],
+    poolValue,
+    shares: getLiquiditySharesTotal(liquidities),
+    rowsWait: reason,
+  })
+  if (!isWithinLiquidityMagnitude(pools, buckets, liquidities))
+    return holdAll('the market is too large to add liquidity to exactly')
 
   // Whether each bucket's pools can take liquidity now.
   const waitReason = (answerId: string | undefined) => {
@@ -397,6 +450,11 @@ export function getLiquidityDeployPlan(args: {
     funded.map((r) => ({ userId: r.userId, amount: r.amount })),
     poolValue
   )
+  // Where the one price itself can't be trusted, nothing goes in: no
+  // row, no joint part, and none of the rows of amount 0 (a grant written
+  // without the shares it was due with would hand its provider the pools).
+  if (!issue.valid)
+    return holdAll(`LP shares can't be issued at a pool value of ${poolValue}`)
   const issuedById = Object.fromEntries(
     funded.map((r, i) => [r.id, issue.shares[i]])
   )
@@ -404,14 +462,13 @@ export function getLiquidityDeployPlan(args: {
   // it (it says more than the bucket has) only has its part taken off what
   // it says, so that it comes back in step with its bucket.
   const canGoIn = (r: { id: string; amount: number }) =>
-    issue.valid && (r.amount > 0 ? Number.isFinite(issuedById[r.id]) : true)
-  let rowsWait: string | undefined = !issue.valid
-    ? `LP shares can't be issued at a pool value of ${poolValue}`
-    : issue.deferred.length > 0
-    ? `the old rows of ${issue.deferred.join(
-        ', '
-      )} can't be brought to exactly 0 LP shares`
-    : undefined
+    r.amount > 0 ? Number.isFinite(issuedById[r.id]) : true
+  let rowsWait: string | undefined =
+    issue.deferred.length > 0
+      ? `the old rows of ${issue.deferred.join(
+          ', '
+        )} can't be brought to exactly 0 LP shares`
+      : undefined
 
   // Each bucket's deposit, into the pools in turn, checked.
   const deposits = offers.map((offer) => {
@@ -550,11 +607,12 @@ export function getLiquidityDeployPlan(args: {
 }
 
 // How close a deposit has to come to paying every outcome its amount more:
-// within DEPOSIT_TOLERANCE of it, or of the pools' own rounding (a few ulps
-// of their largest side per answer), and never off by half of it or more,
-// which is a deposit too small for the pools to hold at all (a pool side of
-// 2^55 can't take 1: it moves by 0 or 8).
+// within DEPOSIT_TOLERANCE of it, or DEPOSIT_ROUNDING of a mana for one
+// too small for that, and never off by half of it or more. Not the pools'
+// own rounding: a pool side of 2^52 takes 1.25 as 1, which would take a
+// quarter off pending for nothing.
 const DEPOSIT_TOLERANCE = 1e-9
+const DEPOSIT_ROUNDING = 1e-9
 
 // Whether pools that went from `before` to `after` (each answer's sides, in
 // the same order; one pool for a binary market) pay every outcome `amount`
@@ -566,14 +624,10 @@ const depositsExactly = (
   after: { YES: number; NO: number }[],
   amount: number
 ) => {
-  const largest = Math.max(
-    ...before.flatMap((b) => [b.YES, b.NO]),
-    ...after.flatMap((a) => [a.YES, a.NO])
-  )
-  const rounding = 8 * before.length * Number.EPSILON * largest
   const close = (gain: number) =>
     Number.isFinite(gain) &&
-    Math.abs(gain - amount) <= Math.max(DEPOSIT_TOLERANCE * amount, rounding) &&
+    Math.abs(gain - amount) <=
+      Math.max(DEPOSIT_TOLERANCE * amount, DEPOSIT_ROUNDING) &&
     Math.abs(gain - amount) < amount / 2
   if (before.length === 1)
     return (

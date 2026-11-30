@@ -36,6 +36,7 @@ import {
   getLiquidityPoolsValue,
   getPendingBucketSplit,
   hasOwnPending,
+  isWithinLiquidityMagnitude,
   LiquidityPools,
   PendingBucket,
 } from './liquidity-units'
@@ -135,6 +136,10 @@ export type LiquidityWithdrawalCheck =
   | 'share-shift'
   // The market's payouts are too large to settle to within the bound.
   | 'settlement'
+  // On a market that keeps LP shares, an amount above the most named
+  // (mostWithdrawable), though it passes: the checks of rounding refuse
+  // amounts under it.
+  | 'over-most'
 
 export type LiquidityWithdrawalRefusalCode =
   | LiquidityWithdrawalCheck
@@ -148,6 +153,9 @@ export type LiquidityWithdrawalRefusalCode =
   | 'no-liquidity'
   | 'no-value'
   | 'nothing-to-withdraw'
+  // A pool side, pending balance or the amount is past
+  // LIQUIDITY_MAGNITUDE_LIMIT.
+  | 'too-large'
   // From removeContractLiquidityInTx (backend/shared), before a plan: the
   // market isn't there, or a withdrawal with the caller's key already is.
   | 'not-found'
@@ -205,6 +213,57 @@ export type LiquidityWithdrawalHeldBack = {
     sharesKept: number
   }[]
 }
+
+// What a preview of a withdrawal shows, from the plan the server works out
+// (market/:contractId/liquidity-withdrawal-preview): the most that can be
+// withdrawn, each provider's part, and the pending liquidity and pool it
+// leaves; or why it is refused.
+export type LiquidityWithdrawalPreview =
+  | {
+      ok: true
+      amountPlanned: number
+      mostWithdrawable: number
+      providers: { userId: string; credit: number; ownPending: number }[]
+      after: {
+        subsidyPool: number
+        answerSubsidyPools: { [answerId: string]: number }
+        pool?: { YES: number; NO: number }
+      }
+    }
+  | {
+      ok: false
+      code: LiquidityWithdrawalRefusalCode
+      message: string
+      mostWithdrawable?: number
+    }
+
+export const toLiquidityWithdrawalPreview = (
+  plan: LiquidityWithdrawalPlan | LiquidityWithdrawalRefusal
+): LiquidityWithdrawalPreview =>
+  plan.ok
+    ? {
+        ok: true,
+        amountPlanned: plan.amountPlanned,
+        mostWithdrawable: plan.mostWithdrawable,
+        providers: plan.providers.map(({ userId, credit, ownPending }) => ({
+          userId,
+          credit,
+          ownPending,
+        })),
+        after: {
+          subsidyPool: plan.after.subsidyPool,
+          answerSubsidyPools: plan.after.answerSubsidyPools,
+          ...(plan.after.pool ? { pool: plan.after.pool } : {}),
+        },
+      }
+    : {
+        ok: false,
+        code: plan.code,
+        message: plan.message,
+        ...(plan.mostWithdrawable !== undefined
+          ? { mostWithdrawable: plan.mostWithdrawable }
+          : {}),
+      }
 
 export type LiquidityWithdrawalProvider = {
   userId: string
@@ -506,6 +565,7 @@ const NAMES_THE_MOST: LiquidityWithdrawalRefusalCode[] = [
   'pools',
   'share-shift',
   'nothing-to-withdraw',
+  'over-most',
 ]
 
 export function getLiquidityWithdrawalPlan(
@@ -580,6 +640,23 @@ export function getLiquidityWithdrawalPlan(
         `This market's pending liquidity is ${stored}`,
         500
       )
+
+  // Past LIQUIDITY_MAGNITUDE_LIMIT a double's rounding of a pool side, a
+  // balance or a credit can move mana.
+  if (
+    !isWithinLiquidityMagnitude(market.pools, market.buckets, liquidities, [
+      asked,
+    ])
+  )
+    return {
+      ...refusal(
+        'too-large',
+        `This market's liquidity is too large to withdraw from exactly: ${atMost(
+          0
+        )}`
+      ),
+      mostWithdrawable: 0,
+    }
 
   const args = { state, request, switches, pools: market.pools, linked }
   return marketUsesLpUnits(contract, liquidities, switches.lpUnitsEnabled)
@@ -673,11 +750,12 @@ const planByShares = (
 
   // The withdrawer has to hold LP shares or pending liquidity of their own
   // that a bucket holds: a row whose bucket a scheduler from before LP
-  // shares emptied is no stake in the market.
+  // shares emptied is no stake in the market, and nor is being the first
+  // provider where nobody holds any shares (who resolution would pay).
   const fundedPending = split.some((b) =>
     b.rows.some((r) => r.userId === userId && r.own > 0)
   )
-  if (!weights[userId] && !fundedPending)
+  if (!((sharesByUser[userId] ?? 0) > 0) && !fundedPending)
     return refuse(
       'no-liquidity',
       "You don't have any liquidity in this market to withdraw"
@@ -1035,16 +1113,28 @@ const planByShares = (
     const { fraction, poolAsked } = partsOf(amount)
     return evaluate(fraction, poolAsked).ok
   }
+  // The most that passes, to the cent, and no more: an amount above its
+  // cent is refused even where it passes, so that the most named is never
+  // below an amount that goes through. The checks of rounding (the shares'
+  // shift, the pools' value as stored) can refuse an amount and pass a
+  // larger one, so a search can't find the largest that passes; this makes
+  // what it finds the largest.
   const poolLimit = getPoolLimit(pools, switches.linkedPoolWithdrawalEnabled)
-  const mostWithdrawable = () =>
-    largestThatFits(exactSum([totalPending, poolLimit]), fits)
+  const most = largestThatFits(exactSum([totalPending, poolLimit]), fits)
+  const overMost = (amount: number) => toCents(amount) > toCents(most)
+  const overMostRefusal = () =>
+    refuse(
+      'over-most',
+      `Some amounts under this one can't be withdrawn exactly: ${atMost(most)}`
+    )
   const capsOf = (capped: LiquidityWithdrawalPlan['capped']) =>
     capped.map((p) => ({ check: 'net' as const, userId: p.userId }))
 
   if ('amount' in request) {
     const { fraction, poolAsked } = partsOf(request.amount)
     const result = evaluate(fraction, poolAsked)
-    const most = mostWithdrawable()
+    if (result.ok && overMost(request.amount))
+      return { ...overMostRefusal(), mostWithdrawable: most }
     if (!result.ok)
       return {
         ...refuse(
@@ -1064,7 +1154,7 @@ const planByShares = (
       ok: true,
       snapshot,
       amountAsked: request.amount,
-      mostWithdrawable: most,
+      mostWithdrawable: Math.max(most, request.amount),
       binds: capsOf(result.plan.capped),
       ...result.plan,
     }
@@ -1091,6 +1181,12 @@ const planByShares = (
     poolAsked = poolFits(upper) ? upper : largestThatFits(upper, poolFits)
     result = evaluate(fraction, poolAsked)
   }
+  // No more than the most named: down to it, where the plan would go above.
+  if (result.ok && overMost(exactSum([totalPending, poolAsked]))) {
+    binds.push({ check: 'over-most' })
+    const parts = partsOf(most)
+    result = evaluate(parts.fraction, parts.poolAsked)
+  }
   if (!result.ok)
     return {
       ...refuse(
@@ -1100,7 +1196,7 @@ const planByShares = (
           : result.reason,
         result.status
       ),
-      mostWithdrawable: mostWithdrawable(),
+      mostWithdrawable: most,
       binds,
       amountAsked,
     }
@@ -1108,7 +1204,7 @@ const planByShares = (
     ok: true,
     snapshot,
     amountAsked,
-    mostWithdrawable: mostWithdrawable(),
+    mostWithdrawable: Math.max(most, result.plan.amountPlanned),
     binds: [...binds, ...capsOf(result.plan.capped)],
     ...result.plan,
   }

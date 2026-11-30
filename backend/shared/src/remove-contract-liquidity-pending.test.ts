@@ -54,8 +54,18 @@ import { Contract } from 'common/contract'
 import { LiquidityProvision } from 'common/liquidity-provision'
 import { drizzleLiquidity } from 'scheduler/jobs/drizzle-liquidity'
 import { getDrizzlePriceSnapshot } from 'shared/drizzle-price-snapshot'
-import { reconcileOwnPending } from 'shared/helpers/liquidity-shares'
-import { removeContractLiquidityInTx } from 'shared/remove-contract-liquidity'
+import {
+  getNewAnswerLiquidityIssue,
+  reconcileOwnPending,
+} from 'shared/helpers/liquidity-shares'
+import {
+  readLiquidityWithdrawalPlan,
+  removeContractLiquidityInTx,
+} from 'shared/remove-contract-liquidity'
+import {
+  getCommittedLiquidityWithdrawalSwitches,
+  toLiquidityWithdrawalPreview,
+} from 'common/liquidity-withdrawal'
 import {
   createSupabaseDirectClient,
   pgp,
@@ -221,6 +231,18 @@ beforeEach(async () => {
       user_id text,
       loan_day_integral numeric
     );
+    drop table if exists contract_bets;
+    create table contract_bets (
+      bet_id text primary key,
+      contract_id text,
+      answer_id text,
+      created_time timestamptz,
+      prob_before numeric,
+      prob_after numeric
+    );
+    create or replace function millis_to_ts(millis bigint)
+      returns timestamptz language sql immutable
+      as $fn$ select to_timestamp(millis / 1000.0) $fn$;
   `)
   jest
     .mocked(getUser)
@@ -258,11 +280,15 @@ beforeEach(async () => {
 })
 
 describe('a market that keeps no LP shares', () => {
-  it("takes exactly the credit off Ṁ1e16 pending (the GPT reviewer's case)", async () => {
-    await insertMarket(binary(1e16), [par('a', 'alice', 1e16 + 100)])
-    await withdraw(1)
-    expect(credits).toEqual({ alice: 1 })
-    expect(await marketPending()).toBe('9999999999999999')
+  it("takes exactly the credit off Ṁ1e15 pending, the most a market may hold (the GPT reviewer's case)", async () => {
+    // As a double, 1e15 less 0.01 is 1e15 again: the credit would be paid
+    // with nothing taken off. (The reviewer's Ṁ1e16 is past the limit now:
+    // below.)
+    expect(1e15 - 0.01).toBe(1e15)
+    await insertMarket(binary(1e15), [par('a', 'alice', 1e15 + 100)])
+    await withdraw(0.01)
+    expect(credits).toEqual({ alice: 0.01 })
+    expect(await marketPending()).toBe('999999999999999.99')
   })
 
   it('takes 0.1 off 0.3 pending, leaving 0.2', async () => {
@@ -278,11 +304,30 @@ describe('a market that keeps no LP shares', () => {
     expect(await marketPending()).toBe('0')
   })
 
-  it('takes 6e306 off 1e307 pending, near the top of what a double holds (the GPT reviewer)', async () => {
-    await insertMarket(binary(1e307), [par('a', 'alice', 1e307)])
-    await withdraw(6e306)
-    expect(credits).toEqual({ alice: 6e306 })
-    expect(Number(await marketPending())).toBe(4e306)
+  it('refuses a market past the magnitude limit, writing nothing (the GPT reviewer: 1e307 and two providers)', async () => {
+    // Paid, the second provider's credit came to Ṁ60 more than the debit.
+    for (const [pending, amount] of [
+      [1e307, 6e306],
+      [1e16, 1],
+    ]) {
+      await db.exec(`delete from contracts; delete from contract_liquidity`)
+      await insertMarket(binary(pending), [
+        par('a', 'alice', pending),
+        par('b', 'bob', 100),
+      ])
+      const result = await removeContractLiquidityInTx(tx, {
+        contractId: 'm',
+        userId: 'alice',
+        request: { amount },
+      })
+      expect(result).toMatchObject({
+        ok: false,
+        code: 'too-large',
+        mostWithdrawable: 0,
+      })
+      expect(credits).toEqual({})
+      expect(Number(await marketPending())).toBe(pending)
+    }
   })
 })
 
@@ -404,7 +449,7 @@ describe('a market that keeps LP shares', () => {
     expect(await marketPending()).toBe('0')
   })
 
-  it('refuses Ṁ1 of a provider’s own Ṁ1e16 pending, past the settlement bound, writing nothing', async () => {
+  it('refuses Ṁ1 of a provider’s own Ṁ1e16 pending, past the magnitude limit, writing nothing', async () => {
     await insertMarket(binary(1e16), [
       { ...par('h', 'bob', 100), shares: 100 },
       own('a', 'alice', 1e16),
@@ -414,7 +459,7 @@ describe('a market that keeps LP shares', () => {
       userId: 'alice',
       request: { amount: 1 },
     })
-    expect(result).toMatchObject({ ok: false, code: 'settlement' })
+    expect(result).toMatchObject({ ok: false, code: 'too-large' })
     expect(credits).toEqual({})
     expect(await marketPending()).toBe('10000000000000000')
     expect(await rowPending('a')).toBe('10000000000000000')
@@ -435,9 +480,9 @@ describe('a market that keeps LP shares', () => {
   })
 
   it('takes exactly the credit off a provider’s own Ṁ1e9 + 0.3 pending', async () => {
-    // Ṁ1e16 is past the settlement bound of a market that keeps LP shares
-    // (refused before anything is written); here a double can't hold the
-    // balance less the credit exactly either.
+    // Ṁ1e16 is past the magnitude limit (refused before anything is
+    // written); here a double can't hold the balance less the credit
+    // exactly either.
     await insertMarket(binary(1e9 + 0.3), [
       { ...par('h', 'bob', 100), shares: 100 },
       own('a', 'alice', 1e9 + 0.3),
@@ -447,5 +492,116 @@ describe('a market that keeps LP shares', () => {
     expect(credits).toEqual({ alice: 0.1 })
     expect(await marketPending()).toBe('1000000000.2')
     expect(await rowPending('a')).toBe('1000000000.2')
+  })
+})
+
+describe("a new answer's LP shares, against the bets in PostgreSQL", () => {
+  // A linked market whose Other a bet took from 15% to 20% a minute ago,
+  // and the new answer's split then took to 10%, writing a row of amount 0
+  // at 10% for a position it converted.
+  const answers = [
+    { id: 'x', poolYes: 300, poolNo: 700, p: 0.5 },
+    { id: 'o', poolYes: 900, poolNo: 100, p: 0.5 },
+    { id: 'n', poolYes: 500, poolNo: 500, p: 0.5 },
+  ].map((a) => ({
+    ...a,
+    contractId: 'm',
+    prob: a.poolNo / (a.poolYes + a.poolNo),
+    subsidyPool: 0,
+    totalLiquidity: 100,
+    createdTime: 1,
+  }))
+  const market = async () =>
+    insertMarket(
+      {
+        ...binary(0),
+        mechanism: 'cpmm-multi-2',
+        outcomeType: 'MULTIPLE_CHOICE',
+        shouldAnswersSumToOne: true,
+        answers,
+        pool: undefined,
+        p: undefined,
+      },
+      [{ ...par('h', 'bob', 1000), shares: 1000 }]
+    )
+  const bet = (id: string, before: number, after: number, ago: number) =>
+    db.query(`insert into contract_bets values ($1, 'm', 'o', $2, $3, $4)`, [
+      id,
+      new Date(Date.now() - ago).toISOString(),
+      before,
+      after,
+    ])
+  const issue = async () =>
+    (await getNewAnswerLiquidityIssue(tx, 'm', 'alice', 100, 'n'))!.shares
+
+  it('is priced the same whether or not the split wrote rows for the positions it converted (finding 10)', async () => {
+    await market()
+    await bet('b1', 0.15, 0.2, 60_000)
+    const withoutRows = await issue()
+    await bet('c1', 0.1, 0.1, 1_000)
+    expect(await issue()).toBe(withoutRows)
+  })
+
+  it('is priced at the pools as they are where an earlier answer moved the prices since the last bet (finding 3)', async () => {
+    await market()
+    const noBets = await issue()
+    // Other's last bet left it at 20%; it is at 10% now, moved by a split.
+    await bet('b1', 0.15, 0.2, 60_000)
+    expect(await issue()).toBe(noBets)
+  })
+})
+
+describe('the preview of a withdrawal', () => {
+  it('works it out as the withdrawal does, with the bound on the providers own positions (finding 10)', async () => {
+    // A pool of 1,000 a side, 100 of Alice's own pending, and a position of
+    // 2e10 shares: the settlement bound, which only the server reads,
+    // refuses it, and the preview says so with the same most.
+    await insertMarket({ ...binary(100), pool: { YES: 1000, NO: 1000 } }, [
+      { ...par('h', 'alice', 1000), shares: 1000 },
+      own('a', 'alice', 100),
+    ])
+    await db.query(
+      `insert into user_contract_metrics
+        (contract_id, user_id, total_shares_yes, total_shares_no, loan, margin_loan, data)
+        values ('m', 'alice', 2e10, 0, 0, 0, '{}')`
+    )
+    const read = await readLiquidityWithdrawalPlan(tx, {
+      contractId: 'm',
+      userId: 'alice',
+      request: { amount: 50 },
+      switches: getCommittedLiquidityWithdrawalSwitches(),
+    })
+    if (!read.ok) throw new Error(read.message)
+    const preview = toLiquidityWithdrawalPreview(read.plan)
+    expect(preview).toMatchObject({
+      ok: false,
+      code: 'settlement',
+      mostWithdrawable: 0,
+    })
+    const withdrawal = await removeContractLiquidityInTx(tx, {
+      contractId: 'm',
+      userId: 'alice',
+      request: { amount: 50 },
+    })
+    expect(withdrawal).toMatchObject({
+      ok: false,
+      code: 'settlement',
+      mostWithdrawable: 0,
+    })
+    // Without the position, both agree on a withdrawal and its parts.
+    await db.exec(`delete from user_contract_metrics`)
+    const again = await readLiquidityWithdrawalPlan(tx, {
+      contractId: 'm',
+      userId: 'alice',
+      request: { amount: 50 },
+      switches: getCommittedLiquidityWithdrawalSwitches(),
+    })
+    if (!again.ok) throw new Error(again.message)
+    expect(toLiquidityWithdrawalPreview(again.plan)).toMatchObject({
+      ok: true,
+      amountPlanned: 50,
+      providers: [{ userId: 'alice', credit: 50, ownPending: 50 }],
+      after: { subsidyPool: 50 },
+    })
   })
 })

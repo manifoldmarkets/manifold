@@ -40,8 +40,12 @@ export type LiquidityIssue = {
 // ended at over the drizzle's window, for each answer whose price is still
 // the last one its bets left (getCpmmMultiSumToOneShareIssueValue), with the
 // pending liquidity that belongs to every provider, less the answer's own
-// riskless `cost` in every outcome. With no bets in the window, that is the
-// pools at their prices now. Also the rows of amount 0
+// riskless `cost` in every outcome. Only bets that moved a price count: the
+// rows of amount 0 a split writes for the positions it converts move none.
+// With no such bets in the window, or where an earlier answer's split has
+// moved an answer since its last one, that answer is priced where it is now
+// (an earlier answer's own stamp says nothing of the prices). Also the rows
+// of amount 0
 // due first: the grant to the first provider where nobody holds shares, and
 // an offset bringing the answer's creator back to 0 shares if old rows left
 // them below it.
@@ -76,75 +80,59 @@ export const getNewAnswerLiquidityIssue = async (
   if (!market || market.pools.kind !== 'linked') return undefined
 
   const since = Date.now() - DRIZZLE_PRICE_WINDOW_MS
-  // Another answer added in the window split a pool and moved prices with
-  // no bet: the prices before it don't fit the pools as they are. Each pool
-  // is then taken at its centre, the most it can be worth. The answers a
-  // market opens with are all stamped with one time (createAnswers in
-  // common/src/new-contract.ts), the earliest, and split nothing; the
-  // answer being created is this split, which the prices now already show.
-  const opened = Math.min(...contract.answers.map((a) => a.createdTime))
-  const splitBefore = contract.answers.some(
-    (a) =>
-      a.id !== newAnswerId && a.createdTime > since && a.createdTime > opened
+  // Each answer's prices nearest its centre from below and above, of every
+  // one its price-moving bets started or ended at, and the last price they
+  // left. Redemptions included: a trade's legs on the other answers are
+  // written as redemptions, and move their prices (as
+  // update-contract-metrics-core counts them). Rows that move no price (a
+  // split's conversion of a position, at the price after it) are left out,
+  // or the newest of them would pass for the last price, and make the
+  // prices before the split count.
+  const rows = await tx.map(
+    `select b.answer_id,
+      max(v.q) filter (where v.q <= c.centre) as below,
+      min(v.q) filter (where v.q >= c.centre) as above,
+      (array_agg(b.prob_after order by b.created_time desc, b.bet_id desc))[1]
+        as last
+    from unnest($3::text[], $4::float8[]) as c(id, centre)
+    join contract_bets b on b.contract_id = $1 and b.answer_id = c.id
+      and b.created_time > millis_to_ts($2)
+      and b.prob_before is distinct from b.prob_after
+    cross join lateral (values (b.prob_before), (b.prob_after)) as v(q)
+    group by b.answer_id`,
+    [
+      contractId,
+      since,
+      contract.answers.map((a) => a.id),
+      contract.answers.map((a) => answerP(a)),
+    ],
+    (r: {
+      answer_id: string
+      below: string | number | null
+      above: string | number | null
+      last: string | number | null
+    }) => ({
+      answerId: r.answer_id,
+      visited: [r.below, r.above].filter((q) => q != null).map(Number),
+      last: r.last == null ? NaN : Number(r.last),
+    })
   )
-  let visitedByAnswer: { [answerId: string]: number[] }
-  if (splitBefore) {
-    visitedByAnswer = Object.fromEntries(
-      contract.answers.map((a) => [a.id, [answerP(a)]])
-    )
-  } else {
-    // Each answer's prices nearest its centre from below and above, of
-    // every one its bets started or ended at, and the last price its bets
-    // left. Redemptions included: a trade's legs on the other answers are
-    // written as redemptions, and move their prices (as
-    // update-contract-metrics-core counts them).
-    const rows = await tx.map(
-      `select b.answer_id,
-        max(v.q) filter (where v.q <= c.centre) as below,
-        min(v.q) filter (where v.q >= c.centre) as above,
-        (array_agg(b.prob_after order by b.created_time desc, b.bet_id desc))[1]
-          as last
-      from unnest($3::text[], $4::float8[]) as c(id, centre)
-      join contract_bets b on b.contract_id = $1 and b.answer_id = c.id
-        and b.created_time > millis_to_ts($2)
-      cross join lateral (values (b.prob_before), (b.prob_after)) as v(q)
-      group by b.answer_id`,
-      [
-        contractId,
-        since,
-        contract.answers.map((a) => a.id),
-        contract.answers.map((a) => answerP(a)),
-      ],
-      (r: {
-        answer_id: string
-        below: string | number | null
-        above: string | number | null
-        last: string | number | null
-      }) => ({
-        answerId: r.answer_id,
-        visited: [r.below, r.above].filter((q) => q != null).map(Number),
-        last: r.last == null ? NaN : Number(r.last),
-      })
-    )
-    // An answer's prices from its bets count only while its price is still
-    // the last one they left: the split this prices re-solves every pool,
-    // and one it moved is priced where it is now. With no bets in the
-    // window, every answer is priced where it is now.
-    const answersById = Object.fromEntries(
-      contract.answers.map((a) => [a.id, a])
-    )
-    visitedByAnswer = Object.fromEntries(
-      rows.flatMap(({ answerId, visited, last }) => {
-        const answer = answersById[answerId]
-        if (!answer || answerId === newAnswerId) return []
-        const now = getCpmmProbability(
-          { YES: answer.poolYes, NO: answer.poolNo },
-          answerP(answer)
-        )
-        return Math.abs(now - last) <= 1e-9 ? [[answerId, visited]] : []
-      })
-    )
-  }
+  // An answer's prices from its bets count only while its price is still
+  // the last one they left: a split (this one, or an earlier answer's)
+  // re-solves every pool, and one it moved is priced where it is now. With
+  // no bets in the window, every answer is priced where it is now.
+  const answersById = Object.fromEntries(contract.answers.map((a) => [a.id, a]))
+  const visitedByAnswer: { [answerId: string]: number[] } = Object.fromEntries(
+    rows.flatMap(({ answerId, visited, last }) => {
+      const answer = answersById[answerId]
+      if (!answer || answerId === newAnswerId) return []
+      const now = getCpmmProbability(
+        { YES: answer.poolYes, NO: answer.poolNo },
+        answerP(answer)
+      )
+      return Math.abs(now - last) <= 1e-9 ? [[answerId, visited]] : []
+    })
+  )
   // Pending liquidity of its provider's own is no part of what the shares
   // own (getJointPending).
   const jointPending = getJointPending(
@@ -194,10 +182,11 @@ export const marketKeepsLpUnits = async (
 // scheduler from before LP shares drizzled a bucket as if all of it were
 // joint, and the rows still say what was there. Call it under the market's
 // lock, before an add is counted in, so the new deposit is its provider's
-// own whole: an earlier claim then takes none of it. Each row is lowered
-// from the value it was read as, a double, to within 1e-12 of what is
-// stored (which a withdrawal's exact decrement can leave with more digits
-// than a double holds); returns the rows it lowered.
+// own whole: an earlier claim then takes none of it. The answers' rows are
+// locked before their buckets are read. Each row is lowered from the value
+// it was read as, a double, to within 1e-12 of what is stored (which a
+// withdrawal's exact decrement can leave with more digits than a double
+// holds); returns the rows it lowered.
 export const reconcileOwnPending = async (
   tx: SupabaseTransaction,
   contractId: string
@@ -210,6 +199,14 @@ export const reconcileOwnPending = async (
     convertLiquidity
   )
   if (owners.length === 0) return []
+  // The answers' rows locked before their buckets are read (after the
+  // market's, as the drizzle and a withdrawal take them): a drizzle of an
+  // answer can't then commit between this read and the add's own write to
+  // the answer, and leave a row owning what was drizzled away.
+  await tx.manyOrNone(
+    `select 1 from answers where contract_id = $1 order by id for update`,
+    [contractId]
+  )
   const market = await tx.one(
     `select coalesce((data->>'subsidyPool')::numeric, 0) as pending
     from contracts where id = $1`,

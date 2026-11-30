@@ -63,6 +63,9 @@ export type ResolutionParams = {
   resolutions?: { [key: string]: number }
 }
 
+// The least liquidity payout a resolution notice tells its provider of.
+export const LIQUIDITY_PAYOUT_NOTICE_MIN = 0.001
+
 export const resolveMarketHelper = async (
   unresolvedContract: MarketContract,
   resolver: User,
@@ -85,7 +88,7 @@ export const resolveMarketHelper = async (
   const {
     resolvedContract,
     updatedContractMetrics,
-    payoutsWithoutLoans,
+    notifiedPayouts,
     updatedContractAttrs,
     userUpdates,
   } = await pg.tx({ mode: SERIAL_MODE }, async (tx) => {
@@ -141,8 +144,8 @@ export const resolveMarketHelper = async (
     const {
       resolutionProbability,
       payouts: basePayouts,
-      payoutsWithoutLoans,
       traderPayouts,
+      liquidityPayouts,
       withheldLiquidityRefund,
     } = getPayoutInfo(
       outcome,
@@ -365,9 +368,21 @@ export const resolveMarketHelper = async (
       await undoUniqueBettorRewardsIfCancelResolution(tx, resolvedContract)
     }
 
+    // Who is told of their payout: everyone paid, but a provider whose
+    // liquidity payout is under Ṁ0.001 is told of none of it. Payouts that
+    // small were not paid before LP shares, and their providers were not
+    // notified of them; they are paid now, and left out of the notice as
+    // before.
+    const notifiedPayouts = [
+      ...liquidityPayouts
+        .filter((p) => p.payout >= LIQUIDITY_PAYOUT_NOTICE_MIN)
+        .map((p) => ({ ...p, deposit: p.payout })),
+      ...traderPayouts,
+    ]
+
     return {
       resolvedContract,
-      payoutsWithoutLoans,
+      notifiedPayouts,
       updatedContractAttrs,
       userUpdates,
       updatedContractMetrics,
@@ -377,7 +392,7 @@ export const resolveMarketHelper = async (
   onTransactionState?.('committed')
   broadcastUpdatedContract(resolvedContract.visibility, updatedContractAttrs)
   broadcastUpdatedMetrics(updatedContractMetrics)
-  const userPayoutsWithoutLoans = groupPayoutsByUser(payoutsWithoutLoans)
+  const userPayoutsWithoutLoans = groupPayoutsByUser(notifiedPayouts)
 
   await trackPublicEvent(resolver.id, 'resolve market', {
     resolution: outcome,
@@ -482,6 +497,7 @@ export const getPayoutInfo = (
     resolutionProbability,
     payouts,
     traderPayouts,
+    liquidityPayouts,
     withheldLiquidityRefund,
   }
 }

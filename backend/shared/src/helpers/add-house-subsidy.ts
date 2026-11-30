@@ -5,7 +5,7 @@ import {
   isMultiCpmm,
   MultiContract,
 } from 'common/contract'
-import { getContractSupabase, isProd } from 'shared/utils'
+import { getContract, getContractSupabase, isProd } from 'shared/utils'
 import {
   DEV_HOUSE_LIQUIDITY_PROVIDER_ID,
   HOUSE_LIQUIDITY_PROVIDER_ID,
@@ -49,18 +49,17 @@ export const addHouseSubsidy = async (contractId: string, amount: number) => {
     return
   }
 
-  const newLiquidityProvision = getNewLiquidityProvision(
-    providerId,
-    amount,
-    contract as CPMMContract | CPMMMultiContract
-  )
-
   await pg.tx(async (tx) => {
     // The market's row first. A market resolved since it was read gets
     // none: its pools and pending liquidity have paid out, and liquidity
     // added now would wait in pending liquidity that an unresolve
     // overwrites.
     if (await isResolvedUnderLock(tx, contractId, { answers: 'any' })) return
+    // The market as it is under the lock: a user's add can have converted
+    // it to cpmm-multi-2 since it was read, which decides how the house's
+    // row is recorded.
+    const locked = await getContract(tx, contractId)
+    if (!locked) return
     // Before it is counted in: the rows' pending brought down to what the
     // buckets hold, so this subsidy is the house's own whole.
     await reconcileOwnPending(tx, contractId)
@@ -70,8 +69,12 @@ export const addHouseSubsidy = async (contractId: string, amount: number) => {
     })
     await insertHouseLiquidity(
       tx,
-      contract as CPMMContract | CPMMMultiContract,
-      newLiquidityProvision,
+      locked as CPMMContract | CPMMMultiContract,
+      getNewLiquidityProvision(
+        providerId,
+        amount,
+        locked as CPMMContract | CPMMMultiContract
+      ),
       amount
     )
   })
@@ -199,18 +202,14 @@ export const addHouseSubsidyToAnswer = async (
     ? HOUSE_LIQUIDITY_PROVIDER_ID
     : DEV_HOUSE_LIQUIDITY_PROVIDER_ID
 
-  const newLiquidityProvision = getNewLiquidityProvision(
-    providerId,
-    amount,
-    contract as CPMMContract | CPMMMultiContract,
-    answerId
-  )
-
   await pg.tx(async (tx) => {
     // Match bets and answer creation: lock the contract before its answer.
     // Taking these in reverse order can drop this post-bet subsidy on deadlock.
     // A market or answer resolved since it was read gets none, as above.
     if (await isResolvedUnderLock(tx, contractId, { answerId })) return
+    // The market as it is under the lock, as above.
+    const locked = await getContract(tx, contractId)
+    if (!locked) return
     await reconcileOwnPending(tx, contractId)
 
     // Only an open answer of this market takes it, and then the rest. Both
@@ -233,8 +232,13 @@ export const addHouseSubsidyToAnswer = async (
     })
     await insertHouseLiquidity(
       tx,
-      contract as CPMMContract | CPMMMultiContract,
-      newLiquidityProvision,
+      locked as CPMMContract | CPMMMultiContract,
+      getNewLiquidityProvision(
+        providerId,
+        amount,
+        locked as CPMMContract | CPMMMultiContract,
+        answerId
+      ),
       amount
     )
   })

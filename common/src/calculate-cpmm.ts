@@ -2394,7 +2394,9 @@ export function getLiquidityIssues(
     adjustments.every((a) => Number.isFinite(a.shares)) &&
     (!grant || Math.abs(granted - poolValue) <= 1e-9 * poolValue)
   return {
-    adjustments,
+    // None where the price can't be trusted: nothing of the issue is
+    // written.
+    adjustments: valid ? adjustments : [],
     shares: valid ? shares : shares.map(() => NaN),
     // The shares out before the adds, the adjustments counted.
     totalShares,

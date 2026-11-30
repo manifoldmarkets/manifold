@@ -50,6 +50,7 @@ import {
   revalidateStaticProps,
 } from './utils'
 import { broadcastUpdatedContract } from './websockets/helpers'
+import { createContractResolvedNotifications } from './create-notification'
 import { resolveMarketHelper } from './resolve-market-helpers'
 
 const contract = {
@@ -254,4 +255,35 @@ it("locks the market's row as the first statement of its transaction, before it 
     jest.mocked(getContractAndMetricsAndLiquidities).mock.invocationCallOrder[0]
   )
   expect(locked).toBeLessThan(multi.mock.invocationCallOrder[0])
+})
+
+it('tells a provider of their liquidity payout only where it is Ṁ0.001 or more, as before such payouts were paid', async () => {
+  // The house and a provider of a millionth: on YES, the pool's 100 pays
+  // the house 99.9999 and the other Ṁ0.0001, which is paid but not told of.
+  jest.mocked(getContractAndMetricsAndLiquidities).mockResolvedValueOnce({
+    contract,
+    liquidities: [
+      {
+        id: 'h',
+        userId: 'house',
+        amount: 999999,
+        contractId: 'game',
+        createdTime: 1,
+      },
+      {
+        id: 't',
+        userId: 'tiny',
+        amount: 1,
+        contractId: 'game',
+        createdTime: 2,
+      },
+    ],
+    contractMetrics: [],
+  })
+  await resolveMarketHelper(contract, user, user, { outcome: 'YES' })
+  const [[, , , , , , , data]] = jest.mocked(
+    createContractResolvedNotifications
+  ).mock.calls
+  expect(Object.keys(data.userPayouts)).toEqual(['house'])
+  expect(data.userPayouts.house).toBeCloseTo(99.9999, 9)
 })

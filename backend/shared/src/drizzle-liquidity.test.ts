@@ -23,6 +23,7 @@ jest.mock('shared/supabase/answers', () => ({
 jest.mock('shared/supabase/contracts', () => ({ updateContract: jest.fn() }))
 jest.mock('shared/websockets/helpers', () => ({
   broadcastUpdatedAnswers: jest.fn(),
+  broadcastUpdatedContract: jest.fn(),
 }))
 // The price check's query is replaced; what the drizzle does with its answer
 // is the real code.
@@ -48,6 +49,7 @@ import { updateContract } from 'shared/supabase/contracts'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
 import { runTransactionWithRetries } from 'shared/transact-with-retries'
 import { getContract, log } from 'shared/utils'
+import { broadcastUpdatedContract } from 'shared/websockets/helpers'
 
 const mocked = <T extends (...args: never[]) => unknown>(fn: T) =>
   fn as unknown as jest.MockedFunction<T>
@@ -154,6 +156,12 @@ beforeEach(() => {
   mocked(getContract).mockImplementation(
     (async (_pg: unknown, id: string) => markets[id]) as never
   )
+  // A write returns the market as written.
+  mocked(updateContract).mockImplementation((async (
+    _tx: unknown,
+    id: string,
+    update: object
+  ) => ({ ...markets[id], ...update, visibility: 'public' })) as never)
   mocked(getAnswerForUpdate).mockImplementation((async (
     _tx: unknown,
     id: string
@@ -642,5 +650,48 @@ describe("the drizzle of an answer's own pending liquidity", () => {
     await drizzleLiquidity()
     expect(updateAnswer).not.toHaveBeenCalled()
     expect(logged('answer added')).toBe(true)
+  })
+})
+
+describe("the drizzle of a market's pending liquidity, past the magnitude limit and after its commit", () => {
+  it('leaves a market past the magnitude limit pending, writing nothing (2d4149c4c)', async () => {
+    markets.b = { ...binary('b', 0.4, 100), subsidyPool: 2e15 }
+    snapshots.b = snapshot({ market: at(0.4) })
+    await drizzleLiquidity()
+    expect(updateContract).not.toHaveBeenCalled()
+    expect(logged('too large')).toBe(true)
+    // An answer past it waits too.
+    markets.b = binary('b', 0.4, 0)
+    pendingAnswers = [{ ...answer('a', 'b', 0.4, 2e15) }]
+    snapshots.b = snapshot({ answers: { a: at(0.4) } })
+    jest.clearAllMocks()
+    await drizzleLiquidity()
+    expect(updateAnswer).not.toHaveBeenCalled()
+    expect(logged('too large')).toBe(true)
+  })
+
+  it('announces the market only once its transaction has committed (finding 10)', async () => {
+    markets.b = binary('b', 0.4, 100)
+    snapshots.b = snapshot({ market: at(0.4) })
+    const committed = jest.fn()
+    mocked(runTransactionWithRetries).mockImplementation((async (
+      fn: (t: typeof tx) => unknown
+    ) => {
+      const result = await fn(tx)
+      committed()
+      return result
+    }) as never)
+    await drizzleLiquidity()
+    expect(mocked(updateContract).mock.calls[0][3]).toEqual({
+      broadcast: false,
+    })
+    expect(broadcastUpdatedContract).toHaveBeenCalledTimes(1)
+    expect(callOrder(committed)[0]).toBeLessThan(
+      callOrder(broadcastUpdatedContract)[0]
+    )
+    expect(mocked(broadcastUpdatedContract).mock.calls[0][1]).toMatchObject({
+      id: 'b',
+      subsidyPool: expect.closeTo(85, 9),
+    })
   })
 })

@@ -241,6 +241,15 @@ describe('the drizzle', () => {
     await insertContract('json-null', { subsidyPool: null })
     await insertContract('none', { subsidyPool: 0 })
     await insertContract('dust', { subsidyPool: 1e-8 })
+    // A row's own pending however little, on a market that keeps LP
+    // shares: selected. One with nothing pending: not.
+    await insertContract('own-dust', { subsidyPool: 5e-8 })
+    await insertContract('own-none', { subsidyPool: 5e-8 })
+    await db.query(
+      `insert into contract_liquidity (contract_id, liquidity_id, data) values
+        ('own-dust', 'l1', '{"shares": 0, "pending": 5e-8}'),
+        ('own-none', 'l2', '{"shares": 0, "pending": 0}')`
+    )
     // The contract reads are stand-ins (each market is then skipped), so the
     // query alone decides which markets are drizzled. Each market's
     // transaction runs on the database, which takes its locks.
@@ -249,9 +258,9 @@ describe('the drizzle', () => {
     )
     ;(getContract as jest.Mock).mockResolvedValue(undefined)
     await drizzleLiquidity()
-    expect((getContract as jest.Mock).mock.calls.map(([, id]) => id)).toEqual([
-      'pending',
-    ])
+    expect(
+      (getContract as jest.Mock).mock.calls.map(([, id]) => id).sort()
+    ).toEqual(['own-dust', 'pending'])
   })
 })
 
@@ -262,12 +271,14 @@ describe("the house's subsidy to one answer", () => {
       insert into answers (id, contract_id, prob, pool_yes, pool_no, subsidy_pool)
         values ('a', 'm', 0.5, 100, 100, null);
     `)
-    ;(getContractSupabase as jest.Mock).mockResolvedValue({
+    const market = {
       id: 'm',
       mechanism: 'cpmm-multi-2',
       shouldAnswersSumToOne: true,
       answers: [],
-    })
+    }
+    ;(getContractSupabase as jest.Mock).mockResolvedValue(market)
+    ;(getContract as jest.Mock).mockResolvedValue(market)
     await addHouseSubsidyToAnswer('m', 'a', 40)
     const [row] = await rows(
       `select subsidy_pool, total_liquidity from answers where id = 'a'`
