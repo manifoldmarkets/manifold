@@ -586,8 +586,9 @@ const twentySmallProviders = () =>
 describe('what resolution could leave the providers unpaid', () => {
   it('is bounded over splits, not only single winners', () => {
     const state = twentySmallProviders()
-    // Resolution's own payouts: the single winners leave at most 0.008 unpaid,
-    // a 50/50 split 0.016.
+    // Resolution's own payouts. Before #4415 it paid no provider a share
+    // under Ṁ0.001, so these single winners left up to 0.008 unpaid and a
+    // 50/50 split 0.016. It now pays every share, however small.
     const paid = (resolutions: { [id: string]: number }) =>
       sum(
         getMultiFixedPayouts(
@@ -598,10 +599,13 @@ describe('what resolution could leave the providers unpaid', () => {
           0
         ).liquidityPayouts.map((p) => p.payout)
       )
-    expect(6 - paid({ answer0: 1 })).toBeLessThan(1e-9)
-    expect(2 - paid({ answer1: 1 })).toBeCloseTo(0.008, 9)
-    expect(4 - paid({ answer0: 0.5, answer1: 0.5 })).toBeCloseTo(0.016, 9)
-    // The bound covers the split.
+    expect(Math.abs(6 - paid({ answer0: 1 }))).toBeLessThan(1e-9)
+    expect(Math.abs(2 - paid({ answer1: 1 }))).toBeLessThan(1e-9)
+    expect(Math.abs(4 - paid({ answer0: 0.5, answer1: 0.5 }))).toBeLessThan(
+      1e-9
+    )
+    // The screen's bound still models that cutoff, so it stays conservative:
+    // it covers the split, and the market is refused.
     const weights = state.liquidities.map((l) => l.amount / 1000)
     const bound = maxProviderShortfall(weights, [6, 2])
     expect(bound).toBeGreaterThanOrEqual(0.016)

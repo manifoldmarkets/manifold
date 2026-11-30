@@ -59,11 +59,6 @@ jest.mock('shared/update-user-portfolio-histories-core', () => ({
   updateUserPortfolioHistoriesCore: jest.fn(),
 }))
 jest.mock('shared/supabase/liquidity', () => ({ insertLiquidity: jest.fn() }))
-// No bets table here: the drizzle's check of the prices finds nothing.
-jest.mock('shared/drizzle-price-snapshot', () => ({
-  ...jest.requireActual('shared/drizzle-price-snapshot'),
-  getDrizzlePriceSnapshot: jest.fn(async () => undefined),
-}))
 
 import { drizzleLiquidity } from 'scheduler/jobs/drizzle-liquidity'
 import { addHouseSubsidyToAnswer } from 'shared/helpers/add-house-subsidy'
@@ -105,10 +100,6 @@ const client = {
     return result
   },
   manyOrNone: rows,
-  oneOrNone: async (sql: string, params?: unknown) => {
-    const result = await rows(sql, params)
-    return result[0] ?? null
-  },
   map: async (sql: string, params: unknown, map: (row: Row) => unknown) =>
     (await rows(sql, params)).map((row) => map(row)),
   none: async (sql: string, params?: unknown) => {
