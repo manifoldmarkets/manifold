@@ -607,3 +607,50 @@ describe('the preview of a withdrawal', () => {
     })
   })
 })
+
+describe("a run of the drizzle, as PostgreSQL stores it (the GPT reviewer's binary case)", () => {
+  it('takes off pending exactly what goes into the pools, so the run is off by no more than the pools round', async () => {
+    // Sides of 600,000,000.0000002 and Ṁ850,001,390.46958 joint pending:
+    // a part of 12.000000655651093 went in, and pending came down by
+    // 12.0000005, the balance rounded on its own: Ṁ3e-7 made.
+    const side = 600000000.0000002
+    const pending = 850001390.46958
+    await insertMarket({ ...binary(pending), pool: { YES: side, NO: side } }, [
+      { ...par('h', 'bob', 1e9), shares: 1e9 },
+    ])
+    const random = jest
+      .spyOn(Math, 'random')
+      .mockReturnValue(12.000000655651093 / (pending * 0.3))
+    const at = {
+      probNow: 0.5,
+      timeWeightedProb: 0.5,
+      unbroken: true,
+      referenceProbs: [0.5],
+    }
+    jest.mocked(getDrizzlePriceSnapshot).mockResolvedValue({
+      market: at,
+      answers: {},
+      answerAddedInWindow: false,
+    })
+    await drizzleLiquidity()
+    random.mockRestore()
+    expect(log.error).not.toHaveBeenCalled()
+    const [moved] = await rows(
+      `select (data->'pool'->>'YES')::numeric - $1::numeric as yes,
+        (data->'pool'->>'NO')::numeric - $1::numeric as no,
+        $2::numeric - (data->>'subsidyPool')::numeric as debit
+      from contracts`,
+      [side, pending]
+    )
+    const { yes, no, debit } = moved as {
+      yes: number
+      no: number
+      debit: number
+    }
+    expect(debit).toBeCloseTo(12.000000655651093, 9)
+    // Every outcome is paid what came off pending, to within an ulp of the
+    // sides there (2^-22 at most below the limit).
+    expect(Math.abs(yes - debit)).toBeLessThanOrEqual(2 ** -22)
+    expect(Math.abs(no - debit)).toBeLessThanOrEqual(2 ** -22)
+  })
+})

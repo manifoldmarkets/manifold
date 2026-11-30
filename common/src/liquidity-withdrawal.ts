@@ -1117,19 +1117,22 @@ const planByShares = (
     const { fraction, poolAsked } = partsOf(amount)
     return evaluate(fraction, poolAsked).ok
   }
-  // The most that passes, to the cent, and no more: an amount above its
-  // cent is refused even where it passes, so that the most named is never
-  // below an amount that goes through. The checks of rounding (the shares'
-  // shift, the pools' value as stored) can refuse an amount and pass a
-  // larger one, so a search can't find the largest that passes; this makes
-  // what it finds the largest.
+  // The most that passes, and no more: an amount above it is refused even
+  // where it passes, so that the most named is never below an amount that
+  // goes through, and every plan names the same most. The checks of
+  // rounding (the shares' shift, the pools' value as stored) can refuse an
+  // amount and pass a larger one, so a search can't find the largest that
+  // passes; this makes what it finds the largest. It is everything the
+  // pools and pending give, exactly, where that passes (all pending of
+  // Ṁ123.456 is 123.456), and otherwise the most to the cent; within the
+  // limit, as an amount asked for is.
   const poolLimit = getPoolLimit(pools, switches.linkedPoolWithdrawalEnabled)
-  // Within the limit, as an amount asked for is.
-  const most = largestThatFits(
-    Math.min(exactSum([totalPending, poolLimit]), LIQUIDITY_MAGNITUDE_LIMIT),
-    fits
+  const upper = Math.min(
+    exactSum([totalPending, poolLimit]),
+    LIQUIDITY_MAGNITUDE_LIMIT
   )
-  const overMost = (amount: number) => toCents(amount) > toCents(most)
+  const most = fits(upper) ? upper : largestThatFits(upper, fits)
+  const overMost = (amount: number) => amount > most
   const overMostRefusal = () =>
     refuse(
       'over-most',
@@ -1162,7 +1165,7 @@ const planByShares = (
       ok: true,
       snapshot,
       amountAsked: request.amount,
-      mostWithdrawable: Math.max(most, request.amount),
+      mostWithdrawable: most,
       binds: capsOf(result.plan.capped),
       ...result.plan,
     }
@@ -1185,10 +1188,12 @@ const planByShares = (
     binds.push({ check: result.code as LiquidityWithdrawalCheck })
     // The most of what was wanted that the pools give with all pending
     // liquidity out.
-    const upper = Math.min(wanted, poolLimit)
+    const poolUpper = Math.min(wanted, poolLimit)
     const poolFits = (amount: number) =>
       amount > 0 && evaluate(fraction, amount).ok
-    poolAsked = poolFits(upper) ? upper : largestThatFits(upper, poolFits)
+    poolAsked = poolFits(poolUpper)
+      ? poolUpper
+      : largestThatFits(poolUpper, poolFits)
     result = evaluate(fraction, poolAsked)
   }
   // No more than the most named: down to it, where the plan would go above.
@@ -1214,7 +1219,7 @@ const planByShares = (
     ok: true,
     snapshot,
     amountAsked,
-    mostWithdrawable: Math.max(most, result.plan.amountPlanned),
+    mostWithdrawable: most,
     binds: [...binds, ...capsOf(result.plan.capped)],
     ...result.plan,
   }

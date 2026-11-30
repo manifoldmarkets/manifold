@@ -747,3 +747,23 @@ describe("the drizzle of an independent market's pending liquidity, at the magni
     expect(updateContract).toHaveBeenCalledTimes(1)
   })
 })
+
+describe("the drizzle of an independent market's pending liquidity, a hair under the limit", () => {
+  it("leaves the run pending where an answer's pending would round to the limit and be stored past it (the GPT reviewer)", async () => {
+    // 999,999,999.9999999 and the 0.00000017 share make exactly 1e9 as
+    // doubles, and 1,000,000,000.00000007 as numerics: past the limit as
+    // stored. Writes are kept a hair under it.
+    expect(999999999.9999999 + 0.00000017).toBe(1e9)
+    markets.m = multi(
+      'm',
+      false,
+      [answer('a', 'm', 0.5), answer('b', 'm', 0.995, 999999999.9999999)],
+      0.00000034
+    )
+    snapshots.m = snapshot({ answers: { a: at(0.5), b: at(0.995) } })
+    await drizzleLiquidity()
+    expect(updateAnswers).not.toHaveBeenCalled()
+    expect(updateContract).not.toHaveBeenCalled()
+    expect(logged('too large')).toBe(true)
+  })
+})

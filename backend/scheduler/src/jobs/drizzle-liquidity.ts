@@ -12,7 +12,10 @@ import {
   hasOwnPending,
   isWritableDeployPlan,
   LIQUIDITY_MAGNITUDE_LIMIT,
+  LIQUIDITY_MAGNITUDE_WRITE_LIMIT,
 } from 'common/liquidity-units'
+import { exactSum } from 'common/util/math'
+import { FieldVal } from 'shared/supabase/utils'
 import { convertLiquidity } from 'common/supabase/liquidity'
 import {
   insertLiquidityAdjustments,
@@ -365,7 +368,7 @@ const drizzleMarket = async (
           ([answerId, pending]) =>
             !(
               Math.abs((pendingOf[answerId] ?? 0) + pending) <=
-              LIQUIDITY_MAGNITUDE_LIMIT
+              LIQUIDITY_MAGNITUDE_WRITE_LIMIT
             )
         )
       ) {
@@ -546,77 +549,108 @@ const drizzleUnitsMarket = async (
   // keep their pending liquidity; the joint part still goes in.
   if (plan.rowsWait)
     log('left the added liquidity of', slug, 'pending:', plan.rowsWait)
-  if (!(plan.amount > 0)) return undefined
+  // A run with nothing to put in may still clear rows of dust.
+  if (!(plan.amount > 0) && plan.rows.length === 0) return undefined
   // Nothing is written that can't be stored as it is: a number past what a
   // double holds, a pool side at 0, a bucket below 0.
   if (!isWritableDeployPlan(plan))
     return 'a plan with numbers that cannot be stored'
 
-  const lossWait = getDrizzleLossWaitReason(
-    snapshot,
-    plan.pools.map(({ answerId, before, after }) => ({
-      ...(answerId === undefined ? {} : { answerId }),
-      before,
-      after,
-    })),
-    plan.amount
-  )
-  if (lossWait) return lossWait
+  if (plan.amount > 0) {
+    const lossWait = getDrizzleLossWaitReason(
+      snapshot,
+      plan.pools.map(({ answerId, before, after }) => ({
+        ...(answerId === undefined ? {} : { answerId }),
+        before,
+        after,
+      })),
+      plan.amount
+    )
+    if (lossWait) return lossWait
+  }
   // The check of the prices still fresh enough to count, just before the
   // pools are written. Everything is written after it, the pools first.
   const late = tookTooLong(checkedAt)
   if (late) return late
 
-  // The pools and the buckets, as worked out under the lock. On a multiple
-  // choice market, only the answers whose pool or bucket the run changes
-  // are written, each with the same fields, as one bulk update needs.
-  const bucketAfter = (answerId?: string) =>
-    plan.buckets.find((b) => b.answerId === answerId)?.after
+  // The pools, as worked out under the lock, and what each bucket gave,
+  // taken off its stored balance in SQL as the exact decimal the deposit
+  // is (or the balance set to 0 where it all went): written back as a
+  // double, the balance would be rounded on its own, and pending would
+  // come down by more or less than the pools went up. On a multiple choice
+  // market, only the answers whose pool the run changes are written, each
+  // with the same fields, as one bulk update needs.
+  const gaveFrom = (answerId?: string) => {
+    const bucket = plan.buckets.find((b) => b.answerId === answerId)
+    if (!bucket) return undefined
+    const gave = exactSum([bucket.joint, bucket.own])
+    return gave > 0 ? { gave, all: bucket.after === 0 } : undefined
+  }
+  const marketGave = gaveFrom(undefined)
+  const marketPending = marketGave
+    ? {
+        subsidyPool: marketGave.all
+          ? 0
+          : FieldVal.incrementFromZero(-marketGave.gave),
+      }
+    : {}
   if (pools.kind === 'binary') {
     const after = plan.pools[0]?.after
-    await updateContractAndAnnounce(
-      tx,
-      contractId,
-      {
-        ...(after ? { pool: after.pool, p: after.p } : {}),
-        subsidyPool: bucketAfter(undefined) ?? buckets.market,
-      },
-      announce
-    )
+    if (after || marketGave)
+      await updateContractAndAnnounce(
+        tx,
+        contractId,
+        {
+          ...(after ? { pool: after.pool, p: after.p } : {}),
+          ...marketPending,
+        },
+        announce
+      )
   } else if (isMultiCpmm(contract)) {
     const poolAfter = Object.fromEntries(
       plan.pools.map((x) => [x.answerId as string, x.after])
     )
     const answerUpdates = contract.answers
-      .filter(
-        (a) =>
-          poolAfter[a.id] !== undefined ||
-          bucketAfter(a.id) !== (a.subsidyPool ?? 0)
-      )
+      .filter((a) => poolAfter[a.id] !== undefined)
       .map((a) => {
-        const { pool, p } = poolAfter[a.id] ?? {
-          pool: { YES: a.poolYes, NO: a.poolNo },
-          p: answerP(a),
-        }
+        const { pool, p } = poolAfter[a.id]
         return {
           id: a.id,
           poolYes: pool.YES,
           poolNo: pool.NO,
           p,
           prob: getCpmmProbability(pool, p),
-          subsidyPool: bucketAfter(a.id) ?? a.subsidyPool ?? 0,
         }
       })
-    if (answerUpdates.length > 0) {
+    if (answerUpdates.length > 0)
       await updateAnswers(tx, contractId, answerUpdates, { broadcast: false })
-      announce.push(() => broadcastUpdatedAnswers(contractId, answerUpdates))
+    const pendingUpdates: { id: string; subsidyPool: number }[] = []
+    for (const a of contract.answers) {
+      const gave = gaveFrom(a.id)
+      if (!gave) continue
+      const { subsidy_pool } = await tx.one<{ subsidy_pool: number }>(
+        `update answers
+        set subsidy_pool = case when $3 then 0
+          else coalesce(subsidy_pool, 0) - $2::numeric end
+        where id = $1 and contract_id = $4
+        returning subsidy_pool::float8 as subsidy_pool`,
+        [a.id, gave.gave, gave.all, contractId]
+      )
+      pendingUpdates.push({ id: a.id, subsidyPool: subsidy_pool })
     }
-    await updateContractAndAnnounce(
-      tx,
-      contractId,
-      { subsidyPool: bucketAfter(undefined) ?? buckets.market },
-      announce
-    )
+    const announced = [
+      ...answerUpdates.map((u) => ({
+        ...u,
+        ...(pendingUpdates.find((x) => x.id === u.id) ?? {}),
+      })),
+      ...pendingUpdates.filter(
+        (x) => !answerUpdates.some((u) => u.id === x.id)
+      ),
+    ]
+    if (announced.length > 0)
+      announce.push(() => broadcastUpdatedAnswers(contractId, announced))
+    if (marketGave)
+      await updateContractAndAnnounce(tx, contractId, marketPending, announce)
   }
 
   // The rows of amount 0 due first, then each row's part: its pending
@@ -805,15 +839,18 @@ const drizzleAnswer = async (pg: SupabaseDirectClient, answerId: string) => {
 }
 
 // Why a run waits, where a pool it would leave is past the magnitude
-// limit: its pending liquidity stays pending, to be withdrawn (the market
-// itself is under the limit) or paid out at resolution, so nothing of it is
-// lost.
+// limit, kept to with a margin (LIQUIDITY_MAGNITUDE_WRITE_LIMIT: a double
+// that rounds down to the limit can be stored above it). Its pending
+// liquidity stays pending, so nothing of it is lost: it goes in on a later
+// run, or is paid out at resolution, or, on a binary market or a linked
+// one whose answers sum to one, can be withdrawn (an independent market's
+// can't be).
 const tooLargeAfter = (
   pools: { after: { pool: { YES: number; NO: number } } }[]
 ) =>
   pools.every(({ after }) =>
     [after.pool.YES, after.pool.NO].every(
-      (x) => Math.abs(x) <= LIQUIDITY_MAGNITUDE_LIMIT
+      (x) => Math.abs(x) <= LIQUIDITY_MAGNITUDE_WRITE_LIMIT
     )
   )
     ? undefined
