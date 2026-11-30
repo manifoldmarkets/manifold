@@ -550,7 +550,8 @@ const drizzleUnitsMarket = async (
   // keep their pending liquidity; the joint part still goes in.
   if (plan.rowsWait)
     log('left the added liquidity of', slug, 'pending:', plan.rowsWait)
-  // A run with nothing to put in may still clear rows of dust.
+  // A run with nothing to put in may still clear rows of dust, or bring
+  // rows down to their part of a bucket that holds less than they say.
   if (!(plan.amount > 0) && plan.rows.length === 0) return undefined
   // Nothing is written that can't be stored as it is: a number past what a
   // double holds, a pool side at 0, a bucket below 0.

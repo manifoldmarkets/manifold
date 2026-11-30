@@ -1,4 +1,5 @@
 import { sum } from 'lodash'
+import { Answer } from './answer'
 import {
   addAnswerToCpmmMulti2Pools,
   addCpmmMultiLiquidityAnswersSumToOneV2,
@@ -29,7 +30,10 @@ import {
   LiquidityWithdrawalRefusal,
   LiquidityWithdrawalRequest,
 } from './liquidity-withdrawal'
-import { getLiquidityPoolPayouts } from './payouts-fixed'
+import {
+  getLiquidityPoolPayouts,
+  getMultiLiquidityPoolPayouts,
+} from './payouts-fixed'
 import { exactDecimalSum } from './util/math'
 
 const ON = { lpUnitsEnabled: true, linkedPoolWithdrawalEnabled: true }
@@ -1070,6 +1074,76 @@ describe('the review of 1411cd2e5', () => {
       answers = { ...answers, [changed.answerId!]: changed.after }
     bucket = second.buckets[0].after
     expect(bucket).toBe(0)
+  })
+
+  it('leaves dust it clears joint where a bucket holds less than its rows say, in the drizzle, a withdrawal and resolution (the GPT reviewer: Bob was paid Ṁ1)', () => {
+    // 25 answers with sides of Ṁ9M. One, at 0.5%, outside the band, holds
+    // Ṁ1 against rows that say 2^16 times that (an old scheduler put the
+    // rest in as if it were joint): Alice's 128 rows of 0.015625 and Bob's
+    // 65,534. Each of Alice's is backed by 2^-22, dust on these pools
+    // (3.7e-7); Bob's by 0.999969482421875. Clearing Alice's rows used to
+    // scale Bob's up to the whole Ṁ1.
+    const answers: MultiPools = Object.fromEntries(
+      Array.from({ length: 25 }, (_, i) => [
+        'a' + i,
+        { pool: { YES: 9e6, NO: 9e6 }, p: i === 0 ? 0.005 : 0.995 / 24 },
+      ])
+    )
+    const buckets = {
+      market: 0,
+      answers: Object.fromEntries(
+        Object.keys(answers).map((id) => [id, id === 'a0' ? 1 : 0])
+      ),
+    }
+    let rows: LiquidityProvision[] = [
+      { ...par('house', 9e6), shares: 9e6 },
+      ...Array.from({ length: 128 }, (_, i) => ({
+        ...add('alice', 0.015625, 'alice' + i),
+        answerId: 'a0',
+      })),
+      { ...add('bob', 65534, 'b1'), answerId: 'a0' },
+    ]
+    const plan = run({ kind: 'linked', answers }, buckets, rows)
+    // Bob's row comes down to what the bucket holds for it, Alice's are
+    // cleared, and the bucket keeps its Ṁ1: 2^-15 of it now joint.
+    expect(plan.amount).toBe(0)
+    const written = Object.fromEntries(plan.rows.map((r) => [r.id, r]))
+    expect(written.b1).toMatchObject({ pending: 0.999969482421875, issued: 0 })
+    for (let i = 0; i < 128; i++)
+      expect(written['alice' + i]).toMatchObject({ pending: 0, issued: 0 })
+    expect(plan.buckets.find((b) => b.answerId === 'a0')).toMatchObject({
+      before: 1,
+      after: 1,
+    })
+    rows = rows.map((l) =>
+      written[l.id] ? { ...l, pending: written[l.id].pending } : l
+    )
+    // The next run of the drizzle finds nothing to bring down or clear.
+    expect(run({ kind: 'linked', answers }, buckets, rows).rows).toEqual([])
+    // A withdrawal of all of it gives Bob what the bucket held for him, and
+    // the 2^-15 to the holder of the LP shares.
+    const contract = {
+      ...(linkedMarket(answers) as unknown as Record<string, unknown>),
+      answers: (
+        linkedMarket(answers) as unknown as { answers: object[] }
+      ).answers.map((a, i) => ({ ...a, subsidyPool: i === 0 ? 1 : 0 })),
+    } as unknown as Contract
+    const withdrawal = accepted(planFor(contract, rows, { amount: 1 }))
+    expect(
+      Object.fromEntries(withdrawal.providers.map((p) => [p.userId, p.credit]))
+    ).toEqual({ bob: 0.999969482421875, house: 2 ** -15 })
+    // Resolution pays the same: Bob his part, the LP shares the 2^-15 with
+    // the pools.
+    const resolved = getMultiLiquidityPoolPayouts(
+      (contract as unknown as { answers: Answer[] }).answers,
+      { a1: 1 },
+      rows,
+      0
+    )
+    const paid = Object.fromEntries(resolved.map((p) => [p.userId, p.payout]))
+    expect(paid.bob).toBe(0.999969482421875)
+    expect(paid.house - 25 * 9e6).toBeCloseTo(2 ** -15, 7)
+    expect(exactDecimalSum(resolved.map((p) => p.payout))).toBe(25 * 9e6 + 1)
   })
 
   it("keeps what a bucket doesn't put in, however little (the GPT reviewer: three buckets emptied, 2.8e-9 lost)", () => {

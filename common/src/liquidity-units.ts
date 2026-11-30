@@ -339,7 +339,8 @@ export type LiquidityDeployPlan = {
   // (getLiquidityIssues).
   adjustments: { userId: string; shares: number }[]
   // The rows part of whose pending liquidity goes in, as they are to be
-  // kept afterwards.
+  // kept afterwards; rows of dust, their claim cleared; and rows only
+  // brought down to their part of a bucket that holds less than they say.
   rows: {
     id: string
     userId: string
@@ -396,7 +397,28 @@ export function getLiquidityDeployPlan(args: {
   jointPace: { market: number; answer: number }
   now: number
 }): LiquidityDeployPlan {
-  const { pools, buckets, liquidities, jointPace, now } = args
+  const { pools, buckets, jointPace, now } = args
+  // Where a bucket holds less than its rows say (a scheduler from before LP
+  // shares drizzled it as if it were joint), its rows come down first to
+  // their part of what it holds, as before an add is counted in
+  // (getPendingReconciliation), and are written so with the rest of the
+  // run. Every claim the run then takes from or clears is a claim on what
+  // is there: dust it clears stays joint, the LP shares', in every later
+  // split of the bucket (the drizzle's, a withdrawal's, resolution's),
+  // where the claims left, scaled to the bucket again, would otherwise
+  // take it between them.
+  const broughtDown = new Map(
+    getPendingReconciliation(buckets, args.liquidities)
+      .filter((r) => r.after !== r.before)
+      .map((r) => [r.id, r.after])
+  )
+  const liquidities =
+    broughtDown.size === 0
+      ? args.liquidities
+      : args.liquidities.map((l) => {
+          const down = broughtDown.get(l.id)
+          return down === undefined ? l : { ...l, pending: down }
+        })
   const split = getPendingBucketSplit(buckets, liquidities)
   const poolValue = getLiquidityPoolsValue(pools, getJointPending(split))
   const rowsById = Object.fromEntries(liquidities.map((l) => [l.id, l]))
@@ -661,6 +683,24 @@ export function getLiquidityDeployPlan(args: {
       ],
     }
   })
+  // Rows only brought down to their part of their bucket: none of theirs
+  // goes in on this run, and none is cleared.
+  const written = new Set([...rows, ...cleared].map((r) => r.id))
+  const reconciled = [...broughtDown]
+    .filter(([id]) => !written.has(id))
+    .map(([id, pending]) => {
+      const l = rowsById[id]
+      return {
+        id,
+        userId: l.userId,
+        ...(l.answerId === undefined ? {} : { answerId: l.answerId }),
+        amount: 0,
+        issued: 0,
+        pending,
+        shares: l.shares ?? 0,
+        deploys: l.deploys ?? [],
+      }
+    })
   // What the run would leave in the pools, and the run's total, within the
   // limit too: a run that would take a pool past it waits whole, and its
   // pending liquidity stays pending, to be withdrawn (the market is under
@@ -701,7 +741,7 @@ export function getLiquidityDeployPlan(args: {
     }),
     pools: changed,
     adjustments: issue.adjustments,
-    rows: [...rows, ...cleared],
+    rows: [...rows, ...cleared, ...reconciled],
     poolValue,
     shares: issue.totalShares,
     ...(rowsWait ? { rowsWait } : {}),

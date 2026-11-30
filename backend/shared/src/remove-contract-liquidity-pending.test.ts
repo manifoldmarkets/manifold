@@ -737,3 +737,58 @@ describe('a run of the drizzle that leaves a little in its buckets, as PostgreSQ
     expect(Math.abs(b - debit)).toBeLessThanOrEqual(1e-9)
   })
 })
+
+describe('a run of the drizzle on a bucket that holds less than its rows say, as PostgreSQL stores it', () => {
+  it('writes the rows down to their part of it, so the dust it clears stays joint (the GPT reviewer: Bob was paid Ṁ1)', async () => {
+    // 25 answers with sides of Ṁ9M. One, at 0.5%, outside the band, holds
+    // Ṁ1 against Alice's 128 rows of 0.015625 and Bob's of 65,534, 2^16
+    // times that. Alice's are backed by 2^-22 each, dust on these pools.
+    const prob = (i: number) => (i === 0 ? 0.005 : 0.995 / 24)
+    const answers = Array.from({ length: 25 }, (_, i) => ({
+      id: 'a' + i,
+      contractId: 'm',
+      text: 'a' + i,
+      poolYes: 9e6,
+      poolNo: 9e6,
+      p: prob(i),
+      prob: prob(i),
+      subsidyPool: i === 0 ? 1 : 0,
+    }))
+    await insertMarket(
+      {
+        ...binary(0),
+        mechanism: 'cpmm-multi-2',
+        outcomeType: 'MULTIPLE_CHOICE',
+        shouldAnswersSumToOne: true,
+        answers,
+      },
+      [
+        { ...par('h', 'house', 9e6), shares: 9e6 },
+        ...Array.from({ length: 128 }, (_, i) =>
+          own('alice' + i, 'alice', 0.015625, 'a0')
+        ),
+        own('b1', 'bob', 65534, 'a0'),
+      ],
+      Object.fromEntries(answers.map((a) => [a.id, a.subsidyPool]))
+    )
+    const at = (p: number) => ({
+      probNow: p,
+      timeWeightedProb: p,
+      unbroken: true,
+      referenceProbs: [p],
+    })
+    jest.mocked(getDrizzlePriceSnapshot).mockResolvedValue({
+      answers: Object.fromEntries(answers.map((a) => [a.id, at(a.prob)])),
+      answerAddedInWindow: false,
+    })
+    await drizzleLiquidity()
+    expect(log.error).not.toHaveBeenCalled()
+    // Bob's row says what the bucket holds for it; Alice's are cleared; the
+    // bucket keeps its Ṁ1, of which 2^-15 is now joint.
+    expect(Number(await rowPending('b1'))).toBe(0.999969482421875)
+    for (let i = 0; i < 128; i++)
+      expect(Number(await rowPending('alice' + i))).toBe(0)
+    expect(Number(await answerPending('a0'))).toBe(1)
+    expect(updateAnswers).not.toHaveBeenCalled()
+  })
+})

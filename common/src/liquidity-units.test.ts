@@ -627,11 +627,11 @@ describe('LP shares issued as the drizzle puts liquidity in', () => {
       rows: [par('a', 1000), add('b', 80)],
     }
     const plan = run(state)
-    // A quarter of the add comes off the row, and half of that is there to
-    // go in and be issued shares.
-    expect(plan.rows[0]).toMatchObject({ amount: 10, pending: 60 })
-    expect(plan.amount).toBe(10)
-    expect(plan.buckets[0].after).toBe(30)
+    // The row comes down to the 40 the bucket holds for it, and a quarter
+    // of the add goes in from that and is issued shares.
+    expect(plan.rows[0]).toMatchObject({ amount: 20, pending: 20 })
+    expect(plan.amount).toBe(20)
+    expect(plan.buckets[0].after).toBe(20)
     for (let i = 0; i < 4; i++) state = apply(state, run(state))
     const row = state.rows.find((l) => l.id === 'b')!
     expect(row.pending).toBe(0)
