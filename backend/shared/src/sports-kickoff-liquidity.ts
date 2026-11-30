@@ -11,6 +11,7 @@ import { OddsApiScore, parseOddsEventId } from 'common/odds-markets'
 import { phaseWindow, SPORTS_CALENDAR } from 'common/sports-calendar'
 import { manifoldSportsUserId } from 'common/sports'
 import {
+  assertKickoffMovesMana,
   applyKickoffPlanToCarried,
   buildKickoffCarriedMarket,
   buildKickoffWithdrawalResult,
@@ -29,12 +30,10 @@ import {
   initialKickoffSchedule,
   isGoodLine,
   isKickoffActionDue,
-  isKickoffFunded,
   isKickoffMode,
   KICKOFF_BUDGET,
   KICKOFF_ERROR_REPEAT_MS,
   KICKOFF_GLOBAL_TARGET,
-  KICKOFF_INTENT,
   KICKOFF_LOG_PREFIX,
   KickoffAction,
   kickoffActionKey,
@@ -62,6 +61,18 @@ import {
   sameKickoffSchedule,
   KickoffSchedule,
   KickoffActionState,
+  DEFAULT_KICKOFF_ADD_ANTE,
+  DEFAULT_KICKOFF_WITHDRAW_PCT,
+  getKickoffOpeningAnte,
+  getKickoffPolicy,
+  getKickoffWithdrawalTerms,
+  isKickoffAddAnte,
+  isKickoffWithdrawPct,
+  kickoffIntent,
+  KickoffPolicy,
+  KickoffProvider,
+  kickoffProviderOf,
+  kickoffTargetWorstCase,
 } from 'common/sports-kickoff-liquidity'
 import { convertLiquidity } from 'common/supabase/liquidity'
 import { Row } from 'common/supabase/utils'
@@ -131,9 +142,20 @@ export const getKickoffContext = (
 // ─── Rows ────────────────────────────────────────────────────────────────────
 
 export type KickoffRowPlan = {
+  // Where the market comes from: a legacy Odds competition, or a
+  // BALLDONTLIE league.
+  provider?: KickoffProvider
   competitionId?: string
   sportKey?: string
+  leagueKey?: string
   eventId?: string
+  // The controls as the planner last read them, for the reports (the
+  // executor reads them again under its locks): the opening ante, the share
+  // to withdraw and the worst case it leaves; a hypothetical ante's ante.
+  openingAnte?: number
+  withdrawPct?: number
+  target?: number
+  addAnte?: number
   question?: string
   openingBookCount?: number | null
   // A refusal of the core named the most that passes: the next attempt
@@ -207,35 +229,65 @@ const iso = (ms: number) => new Date(ms).toISOString()
 
 // ─── The admin switch ────────────────────────────────────────────────────────
 
+const isCompetitionTarget = (target: string) =>
+  target.startsWith('competition:')
+
+type ModeRecord = {
+  target: string
+  mode: string
+  live_from: string | null
+  live_until: string | null
+  auto_add: boolean | null
+  add_ante: number | null
+  auto_withdraw: boolean | null
+  withdraw_pct: number | null
+}
+const MODE_COLUMNS = `target, mode, live_from, live_until, auto_add, add_ante,
+  auto_withdraw, withdraw_pct`
+// A row as stored: an unknown mode reads as off, and a competition's
+// controls are its own (other rows have none).
+const toModeRow = (r: ModeRecord): KickoffModeRow => ({
+  target: r.target,
+  mode: isKickoffMode(r.mode) ? r.mode : 'off',
+  ...(r.live_from ? { liveFrom: new Date(r.live_from).getTime() } : {}),
+  ...(r.live_until ? { liveUntil: new Date(r.live_until).getTime() } : {}),
+  ...(isCompetitionTarget(r.target)
+    ? {
+        autoAdd: r.auto_add === true,
+        addAnte: Number(r.add_ante ?? DEFAULT_KICKOFF_ADD_ANTE),
+        autoWithdraw: r.auto_withdraw === true,
+        withdrawPct: Number(r.withdraw_pct ?? DEFAULT_KICKOFF_WITHDRAW_PCT),
+      }
+    : {}),
+})
+
 export async function readKickoffModes(
   pg: SupabaseDirectClient
 ): Promise<KickoffModeRow[]> {
   return pg.map(
-    `select target, mode, live_from, live_until
-     from sports_kickoff_liquidity_modes`,
+    `select ${MODE_COLUMNS} from sports_kickoff_liquidity_modes`,
     [],
-    (r: {
-      target: string
-      mode: string
-      live_from: string | null
-      live_until: string | null
-    }) => {
-      // An unknown mode reads as off.
-      const mode: KickoffMode = isKickoffMode(r.mode) ? r.mode : 'off'
-      return {
-        target: r.target,
-        mode,
-        ...(r.live_from ? { liveFrom: new Date(r.live_from).getTime() } : {}),
-        ...(r.live_until
-          ? { liveUntil: new Date(r.live_until).getTime() }
-          : {}),
-      }
-    }
+    toModeRow
   )
 }
 
-// Sets a target's mode. A bound left out keeps the one already set;
-// clearWindow removes both before any given here are set.
+// The BALLDONTLIE leagues whose "Withdraw at kickoff (%)" is over 0.
+export async function readKickoffLeagueWithdrawPcts(
+  pg: SupabaseDirectClient
+): Promise<Map<string, number>> {
+  const rows = await pg.map(
+    `select scope, kickoff_withdraw_pct as pct from sports_creation_settings
+     where kickoff_withdraw_pct > 0`,
+    [],
+    (r: { scope: string; pct: number }) => [r.scope, Number(r.pct)] as const
+  )
+  return new Map(rows.filter(([, pct]) => isKickoffWithdrawPct(pct)))
+}
+
+// Sets a target's mode, and on a competition its controls. A bound or
+// control left out keeps the one already set (a new row starts with them
+// off, at Ṁ2,000 and 50%); clearWindow removes both bounds before any
+// given here are set.
 // The window a row is left with is checked once merged with the bounds
 // already set: a one-sided edit never leaves it ending before it starts.
 const MERGED_FROM = `case when $6 then excluded.live_from
@@ -249,6 +301,16 @@ export async function setKickoffMode(
 ) {
   const windowError = () =>
     new APIError(400, 'live_from must be before live_until')
+  const controls = [row.autoAdd, row.addAnte, row.autoWithdraw, row.withdrawPct]
+  if (!isCompetitionTarget(row.target) && controls.some((c) => c !== undefined))
+    throw new APIError(
+      400,
+      'Auto-add and auto-withdraw are set on a competition:<id> row'
+    )
+  if (row.addAnte !== undefined && !isKickoffAddAnte(row.addAnte))
+    throw new APIError(400, 'The auto-add ante is a whole Ṁ1 to Ṁ10,000')
+  if (row.withdrawPct !== undefined && !isKickoffWithdrawPct(row.withdrawPct))
+    throw new APIError(400, 'The auto-withdraw share is a whole 0 to 100%')
   if (
     row.liveFrom !== undefined &&
     row.liveUntil !== undefined &&
@@ -257,12 +319,23 @@ export async function setKickoffMode(
     throw windowError()
   const written = await pg.oneOrNone<{ target: string }>(
     `insert into sports_kickoff_liquidity_modes
-       (target, mode, live_from, live_until, updated_by)
-     values ($1, $2, $3, $4, $5)
+       (target, mode, live_from, live_until, updated_by, auto_add, add_ante,
+        auto_withdraw, withdraw_pct)
+     values ($1, $2, $3, $4, $5, coalesce($7::boolean, false),
+       coalesce($8::integer, $11::integer), coalesce($9::boolean, false),
+       coalesce($10::integer, $12::integer))
      on conflict (target) do update
        set mode = excluded.mode,
            live_from = ${MERGED_FROM},
            live_until = ${MERGED_UNTIL},
+           auto_add = coalesce($7::boolean,
+             sports_kickoff_liquidity_modes.auto_add),
+           add_ante = coalesce($8::integer,
+             sports_kickoff_liquidity_modes.add_ante),
+           auto_withdraw = coalesce($9::boolean,
+             sports_kickoff_liquidity_modes.auto_withdraw),
+           withdraw_pct = coalesce($10::integer,
+             sports_kickoff_liquidity_modes.withdraw_pct),
            updated_by = excluded.updated_by,
            updated_time = now()
        where ${MERGED_FROM} is null or ${MERGED_UNTIL} is null
@@ -275,6 +348,12 @@ export async function setKickoffMode(
       row.liveUntil === undefined ? null : iso(row.liveUntil),
       userId,
       row.clearWindow ?? false,
+      row.autoAdd ?? null,
+      row.addAnte ?? null,
+      row.autoWithdraw ?? null,
+      row.withdrawPct ?? null,
+      DEFAULT_KICKOFF_ADD_ANTE,
+      DEFAULT_KICKOFF_WITHDRAW_PCT,
     ]
   )
   if (!written) throw windowError()
@@ -320,6 +399,58 @@ export const kickoffModeForRow = (
             : [row.kickoffTime, followedKickoff],
       })
 
+// A row's controls under the executor's locks: for its market's provider,
+// the switch's rows and, for a BALLDONTLIE market, its league's setting,
+// read for the kickoff seeded on the row and the one it follows now.
+// Undefined where the switch can't be read (nothing runs then).
+const readKickoffPolicy = async (
+  tx: SupabaseTransaction,
+  ctx: KickoffContext,
+  row: KickoffActionRow,
+  contract: Contract,
+  followedKickoff?: number
+): Promise<KickoffPolicy | undefined> => {
+  const sports = contract as Contract & {
+    sportsEventId?: string
+    sportsLeagueKey?: string
+  }
+  const provider =
+    kickoffProviderOf(sports.sportsEventId) ??
+    kickoffProviderOf(row.plan.eventId)
+  if (!provider) return undefined
+  let modes: KickoffModeRow[]
+  try {
+    modes = await readKickoffModes(tx)
+  } catch {
+    return undefined
+  }
+  const leagueKey = sports.sportsLeagueKey ?? row.plan.leagueKey
+  const league =
+    provider === 'bdl' && leagueKey
+      ? await tx.oneOrNone<{ pct: number }>(
+          `select kickoff_withdraw_pct as pct from sports_creation_settings
+           where scope = $1`,
+          [leagueKey]
+        )
+      : null
+  return getKickoffPolicy({
+    provider,
+    cap: ctx.cap,
+    rows: modes,
+    competitionId:
+      provider === 'odds'
+        ? row.plan.competitionId ??
+          kickoffCompetitionFor(row.plan.sportKey, row.kickoffTime)
+        : undefined,
+    contractId: row.contractId,
+    kickoffTime:
+      followedKickoff === undefined || !Number.isFinite(followedKickoff)
+        ? row.kickoffTime
+        : [row.kickoffTime, followedKickoff],
+    leagueWithdrawPct: Number(league?.pct ?? 0),
+  })
+}
+
 // ─── Planning ────────────────────────────────────────────────────────────────
 
 export type KickoffMarketInScope = {
@@ -328,16 +459,22 @@ export type KickoffMarketInScope = {
   closeTime: number
   kickoffTime: number
   eventId: string
+  provider: KickoffProvider
   sportKey?: string
+  leagueKey?: string
   competitionId?: string
   openingBookCount?: number
-  // The house's ante on the ledger is at the budget.
-  funded: boolean
+  // What @ManifoldSports paid at creation, as its ante rows record it.
+  openingAnte: number
 }
 
-// Every open game market in scope. The mechanism filter is the test of a
-// market that keeps LP shares on a linked market (usesLpUnits), on purpose:
-// pool withdrawal exists only for linked cpmm-multi-2 markets.
+// Every open game market in scope: @ManifoldSports's linked cpmm-multi-2
+// moneylines, from the legacy Odds API ('odds:…') or BALLDONTLIE ('bdl:…',
+// two or three named answers, none Other and none to be added, so 3-way
+// soccer, esports and bouts are in and field markets out). The mechanism
+// filter is the test of a market that keeps LP shares on a linked market
+// (usesLpUnits), on purpose: pool withdrawal exists only for linked
+// cpmm-multi-2 markets.
 export async function findKickoffMarketsInScope(
   pg: SupabaseDirectClient,
   houseId: string,
@@ -350,14 +487,13 @@ export async function findKickoffMarketsInScope(
             c.data ->> 'sportsStartTimestamp' as kickoff,
             c.data ->> 'sportsEventId' as event_id,
             c.data ->> 'sportsCompetitionId' as competition_id,
+            c.data ->> 'sportsLeagueKey' as league_key,
             (c.data ->> 'openingBookCount')::int as opening_books,
-            exists (
-              select 1 from contract_liquidity k
-              where k.contract_id = c.id
-                and k.user_id = $1
-                and (k.data ->> 'isAnte')::boolean
-                and (k.data ->> 'amount')::numeric >= $3
-            ) as funded
+            (select coalesce(sum((k.data ->> 'amount')::numeric), 0)
+             from contract_liquidity k
+             where k.contract_id = c.id
+               and k.user_id = $1
+               and (k.data ->> 'isAnte')::boolean) as opening_ante
      from contracts c
      where c.creator_id = $1
        and c.token = 'MANA'
@@ -365,10 +501,16 @@ export async function findKickoffMarketsInScope(
        and c.outcome_type = 'MULTIPLE_CHOICE'
        and c.mechanism = 'cpmm-multi-2'
        and (c.data ->> 'shouldAnswersSumToOne')::boolean
-       and c.data ->> 'sportsEventId' like 'odds:%'
        and c.data ->> 'sportsMarketType' = 'moneyline'
-       and c.close_time > $2`,
-    [houseId, iso(now), KICKOFF_BUDGET],
+       and c.close_time > $2
+       and (c.data ->> 'sportsEventId' like 'odds:%'
+         or (c.data ->> 'sportsEventId' like 'bdl:%'
+           and c.data ->> 'sportsProvider' = 'bdl'
+           and c.data ->> 'addAnswersMode' = 'DISABLED'
+           and (select count(*) between 2 and 3
+                  and bool_and(not coalesce(a.is_other, false))
+                from answers a where a.contract_id = c.id)))`,
+    [houseId, iso(now)],
     (r: {
       id: string
       question: string | null
@@ -376,27 +518,33 @@ export async function findKickoffMarketsInScope(
       kickoff: string | null
       event_id: string
       competition_id: string | null
+      league_key: string | null
       opening_books: number | null
-      funded: boolean
+      opening_ante: number | string | null
     }) => {
       const kickoffTime = Date.parse(r.kickoff ?? '')
-      const parsed = parseOddsEventId(r.event_id)
+      const provider = kickoffProviderOf(r.event_id) ?? 'odds'
+      const parsed = provider === 'odds' ? parseOddsEventId(r.event_id) : null
       return {
         id: r.id,
         question: r.question ?? '',
         closeTime: new Date(r.close_time).getTime(),
         kickoffTime,
         eventId: r.event_id,
+        provider,
         sportKey: parsed?.sportKey,
+        ...(r.league_key ? { leagueKey: r.league_key } : {}),
         // The competition that created the market, which chose its ante;
         // the calendar only for a market made before it was recorded.
         competitionId:
           r.competition_id ??
-          kickoffCompetitionFor(parsed?.sportKey, kickoffTime),
+          (provider === 'odds'
+            ? kickoffCompetitionFor(parsed?.sportKey, kickoffTime)
+            : undefined),
         ...(r.opening_books === null
           ? {}
           : { openingBookCount: r.opening_books }),
-        funded: r.funded,
+        openingAnte: Number(r.opening_ante ?? 0),
       }
     }
   )
@@ -487,10 +635,12 @@ export async function getKickoffRows(
   )
 }
 
-// Keeps both plans' rows for every game in scope: a withdrawal for each,
-// and in the dry-run plan a hypothetical ante for a market opened under the
-// budget on a good line. Rows that can still run are rescheduled, earlier
-// only.
+// Keeps both plans' rows for every game in scope whose controls are on: a
+// withdrawal for each market whose share to withdraw is over 0, and in the
+// dry-run plan a hypothetical ante for a legacy Odds market of a
+// competition with auto-add on, opened under its ante on a good line. Rows
+// that can still run are rescheduled, earlier only, and keep the controls
+// as they are now for the reports.
 export async function planKickoffActions(
   pg: SupabaseDirectClient,
   ctx: KickoffContext
@@ -508,18 +658,39 @@ export async function planKickoffActions(
       await getKickoffRows(pg, 'dry-run', { contractIds: ids })
     ),
   }
+  const modes = valid.length > 0 ? await readKickoffModes(pg) : []
+  const leaguePcts = valid.some((m) => m.provider === 'bdl')
+    ? await readKickoffLeagueWithdrawPcts(pg)
+    : new Map<string, number>()
+  const plans = new Map<string, KickoffRowPlan>()
   for (const m of valid) {
     const market = { kickoffTime: m.kickoffTime, closeTime: m.closeTime }
+    const policy = getKickoffPolicy({
+      provider: m.provider,
+      cap: ctx.cap,
+      rows: modes,
+      competitionId: m.provider === 'odds' ? m.competitionId : undefined,
+      contractId: m.id,
+      kickoffTime: m.kickoffTime,
+      leagueWithdrawPct: m.leagueKey ? leaguePcts.get(m.leagueKey) ?? 0 : 0,
+    })
+    const target = kickoffTargetWorstCase(m.openingAnte, policy.withdrawPct)
     const plan: KickoffRowPlan = {
+      provider: m.provider,
       competitionId: m.competitionId,
       sportKey: m.sportKey,
+      ...(m.leagueKey ? { leagueKey: m.leagueKey } : {}),
       eventId: m.eventId,
       question: m.question,
       openingBookCount: m.openingBookCount ?? null,
+      openingAnte: m.openingAnte,
+      withdrawPct: policy.withdrawPct,
+      ...(Number.isFinite(target) ? { target } : {}),
     }
+    plans.set(m.id, plan)
     for (const kind of ['live', 'dry-run'] as const) {
       const rows = existing[kind][m.id] ?? []
-      if (!rows.some((r) => r.action === 'withdraw'))
+      if (policy.withdrawPct > 0 && !rows.some((r) => r.action === 'withdraw'))
         inserted += await insertKickoffRow(pg, kind, {
           contractId: m.id,
           action: 'withdraw',
@@ -530,7 +701,9 @@ export async function planKickoffActions(
         })
       if (
         kind === 'dry-run' &&
-        !m.funded &&
+        policy.provider === 'odds' &&
+        policy.autoAdd &&
+        m.openingAnte < policy.addAnte &&
         isGoodLine(m.openingBookCount) &&
         !rows.some((r) => r.action === 'ante')
       )
@@ -540,7 +713,7 @@ export async function planKickoffActions(
           seq: 1,
           kickoffTime: m.kickoffTime,
           schedule: initialKickoffSchedule('ante', market, now),
-          plan,
+          plan: { ...plan, addAnte: policy.addAnte },
         })
     }
   }
@@ -553,10 +726,31 @@ export async function planKickoffActions(
       const market = { kickoffTime: m.kickoffTime, closeTime: m.closeTime }
       const list = rows[m.id] ?? []
       const withdrawals = list.filter((r) => r.action === 'withdraw')
+      const current = plans.get(m.id)
       for (const r of withdrawals) {
         const s = scheduleFor('withdraw', r, market)
         if (!sameKickoffSchedule(s, r))
           rescheduled += await rescheduleKickoffRow(pg, kind, r.id, s)
+        // The controls as they are now, for the reports.
+        if (
+          current &&
+          (r.plan.withdrawPct !== current.withdrawPct ||
+            r.plan.target !== current.target ||
+            r.plan.openingAnte !== current.openingAnte)
+        )
+          await pg.none(
+            `update ${KICKOFF_TABLES[kind]}
+             set plan = plan || $2::jsonb, updated_time = now()
+             where id = $1 and state in ('planned', 'failed')`,
+            [
+              r.id,
+              JSON.stringify({
+                withdrawPct: current.withdrawPct,
+                openingAnte: current.openingAnte,
+                target: current.target ?? null,
+              }),
+            ]
+          )
       }
       // A hypothetical ante's give-up follows its withdrawal's due time.
       const first = withdrawals.find((r) => r.seq === 1)
@@ -932,9 +1126,10 @@ const writeSchedule = (
 // Step 1 to 3 of the protocol, shared by every action: the market's row
 // lock (for a withdrawal), then the action's row lock; stop unless it can
 // still run; the schedule repaired under the locks; stop unless it is due.
-// The statement that takes the switch's table in share mode: the admin
-// setter's writes wait for it, and it waits for theirs.
-export const KICKOFF_SWITCH_LOCK_SQL = `lock table sports_kickoff_liquidity_modes in share mode`
+// The statement that takes the switch's tables in share mode (its rows and
+// the BALLDONTLIE leagues' settings): the admin setters' writes wait for
+// it, and it waits for theirs.
+export const KICKOFF_SWITCH_LOCK_SQL = `lock table sports_kickoff_liquidity_modes, sports_creation_settings in share mode`
 
 // The earliest a row's game is known to start, from the row: its seeded
 // kickoff, the one the market stores, an emergency trigger's observed start
@@ -1201,34 +1396,47 @@ async function executeLiveWithdrawal(
         contract,
         ctx.houseId
       )
-      if (!isKickoffFunded(liquidities, ctx.houseId)) {
-        await setRowState(tx, row, 'skipped', { reason: 'not funded' }, now)
-        return { ...base, state: 'skipped', detail: 'not funded' }
+      // The market's controls, under the switch's lock: the share to
+      // withdraw, and the mode for every kickoff it has followed.
+      const policy = await readKickoffPolicy(
+        tx,
+        ctx,
+        row,
+        contract,
+        earliestKickoff
+      )
+      if (!policy)
+        return { ...base, state: 'held', detail: "the switch can't be read" }
+      const terms = getKickoffWithdrawalTerms(policy, liquidities, ctx.houseId)
+      if (!terms.ok) {
+        await setRowState(tx, row, 'skipped', { reason: terms.reason }, now)
+        return { ...base, state: 'skipped', detail: terms.reason }
       }
-      let modes: KickoffModeRow[] | undefined
-      try {
-        modes = await readKickoffModes(tx)
-      } catch {
-        modes = undefined
-      }
-      const mode = kickoffModeForRow(ctx, modes, row, earliestKickoff)
-      const held = kickoffLiveWithdrawalHeldBy(mode, ctx.switches)
+      const held = kickoffLiveWithdrawalHeldBy(policy.mode, ctx.switches)
       if (held) return { ...base, state: 'held', detail: held }
 
-      // Step 4: the plan, from the locked state.
+      // Step 4: the plan, from the locked state: down to the opening ante
+      // less the share withdrawn, the house credited no more than it.
       const named =
         row.plan.namedAmount !== undefined && !row.plan.namedAmountUsed
           ? row.plan.namedAmount
           : undefined
       const request: LiquidityWithdrawalRequest =
-        named !== undefined ? { amount: named } : KICKOFF_INTENT
+        named !== undefined ? { amount: named } : kickoffIntent(terms.target)
       const decision = evaluateKickoffWithdrawal({
         state,
         switches: ctx.switches,
         buildSwitches: ctx.switches,
         request,
         wanted: named !== undefined ? row.plan.wanted : undefined,
+        target: terms.target,
+        budget: terms.openingAnte,
       })
+      const recorded = {
+        provider: policy.provider,
+        withdrawPct: terms.withdrawPct,
+        openingAnte: terms.openingAnte,
+      }
       const incident = isKickoffPaymentLate(earliestKickoff, ctx.now())
       switch (decision.kind) {
         case 'skip':
@@ -1268,6 +1476,7 @@ async function executeLiveWithdrawal(
         case 'retained': {
           const result = {
             ...decision.result,
+            ...recorded,
             ...(incident ? { incident: true } : {}),
           }
           await setRowState(tx, row, 'retained', result, now, {
@@ -1304,7 +1513,9 @@ async function executeLiveWithdrawal(
       }
 
       // Step 5: the withdrawal through the shared core, in this
-      // transaction, with the action's key on every row it writes.
+      // transaction, with the action's key on every row it writes. Only in
+      // live or drain, with both code switches on: never in a dry run.
+      assertKickoffMovesMana(policy.mode, ctx.switches)
       const written: LiquidityWithdrawalWritten | LiquidityWithdrawalRefused =
         await removeContractLiquidityInTx(tx, {
           contractId: row.contractId,
@@ -1347,9 +1558,10 @@ async function executeLiveWithdrawal(
       // The amount a refusal named: capped, by what the refusal said.
       const result =
         named === undefined
-          ? built
+          ? { ...built, ...recorded }
           : {
               ...built,
+              ...recorded,
               capped: true,
               reason:
                 built.reason ??
@@ -1464,17 +1676,18 @@ async function executeDryRunWithdrawal(
         await setRowState(tx, row, 'skipped', { reason: skip }, now)
         return { ...base, state: 'skipped', detail: skip }
       }
-      let modes: KickoffModeRow[] | undefined
-      try {
-        modes = await readKickoffModes(tx)
-      } catch {
-        modes = undefined
-      }
-      // Only a funded withdrawal waits for the switch; an unfunded one is
-      // skipped whatever it says.
-      const held = !kickoffDryRunWithdrawalAllowed(
-        kickoffModeForRow(ctx, modes, row, earliestKickoff)
+      const policy = await readKickoffPolicy(
+        tx,
+        ctx,
+        row,
+        contract,
+        earliestKickoff
       )
+      if (!policy)
+        return { ...base, state: 'held', detail: "the switch can't be read" }
+      // A market in the job waits for the switch; one whose share to
+      // withdraw is 0 is skipped whatever it says.
+      const held = !kickoffDryRunWithdrawalAllowed(policy.mode)
       const heldOutcome: KickoffOutcome = {
         ...base,
         state: 'held',
@@ -1486,16 +1699,27 @@ async function executeDryRunWithdrawal(
         contract,
         ctx.houseId
       )
+      const terms = getKickoffWithdrawalTerms(policy, liquidities, ctx.houseId)
+      if (!terms.ok) {
+        await setRowState(tx, row, 'skipped', { reason: terms.reason }, now)
+        return { ...base, state: 'skipped', detail: terms.reason }
+      }
       // What a live withdrawal would do on the real market now.
       const real = evaluateKickoffWithdrawal({
         state,
         switches: BOTH_ON,
         buildSwitches: ctx.switches,
+        target: terms.target,
+        budget: terms.openingAnte,
       })
       const realMarket = decisionSummary(real)
       const lateBy = now - row.dueTime
       const common = {
         switchesOff: getKickoffSwitchesOff(ctx.switches),
+        provider: policy.provider,
+        withdrawPct: terms.withdrawPct,
+        openingAnte: terms.openingAnte,
+        realTarget: terms.target,
         realMarket,
         ranAt: now,
         secondsAfterDue: Math.round(lateBy / 1000),
@@ -1506,7 +1730,16 @@ async function executeDryRunWithdrawal(
             }
           : {}),
       }
-      if (isKickoffFunded(liquidities, ctx.houseId)) {
+      // A market without a hypothetical ante is the live plan's own (what
+      // it opened at is what it has): the dry run only reads what the live
+      // withdrawal would do to it. One with a hypothetical ante withdraws
+      // from its carried market.
+      const ante = await tx.oneOrNone<{ state: string }>(
+        `select state from ${KICKOFF_TABLES[kind]}
+         where contract_id = $1 and action = 'ante' and cycle = 1`,
+        [row.contractId]
+      )
+      if (ante?.state !== 'done') {
         if (held) return heldOutcome
         // A refusal that may pass on the next attempt is retried, as the
         // live plan retries it: never a terminal state.
@@ -1529,7 +1762,7 @@ async function executeDryRunWithdrawal(
           tx,
           row,
           readState,
-          { ...common, fundedLive: true },
+          { ...common, target: terms.target, fundedLive: true },
           now,
           {
             plannedAmount:
@@ -1539,23 +1772,8 @@ async function executeDryRunWithdrawal(
         return {
           ...base,
           state: readState,
-          detail: `funded live; read only (${real.kind})`,
+          detail: `the live plan's own; read only (${real.kind})`,
         }
-      }
-      const ante = await tx.oneOrNone<{ state: string }>(
-        `select state from ${KICKOFF_TABLES[kind]}
-         where contract_id = $1 and action = 'ante' and cycle = 1`,
-        [row.contractId]
-      )
-      if (ante?.state !== 'done') {
-        await setRowState(
-          tx,
-          row,
-          'skipped',
-          { reason: 'not funded', ...common },
-          now
-        )
-        return { ...base, state: 'skipped', detail: 'not funded' }
       }
       if (held) return heldOutcome
       const carriedRow = await tx.oneOrNone<{
@@ -1587,10 +1805,19 @@ async function executeDryRunWithdrawal(
         Object.fromEntries(multi.answers.map((a) => [a.id, a.prob]))
       )
       const carriedState = getKickoffCarriedState(contract, moved, ctx.houseId)
+      // The carried market opened at its auto-add ante: down to that less
+      // the share withdrawn now.
+      const carriedBudget = moved.budget ?? KICKOFF_BUDGET
+      const carriedTarget = kickoffTargetWorstCase(
+        carriedBudget,
+        terms.withdrawPct
+      )
       const decision = evaluateKickoffWithdrawal({
         state: carriedState,
         switches: BOTH_ON,
         buildSwitches: ctx.switches,
+        target: carriedTarget,
+        budget: carriedBudget,
       })
       const saveCarried = (c: KickoffCarriedMarket) =>
         tx.none(
@@ -1640,12 +1867,10 @@ async function executeDryRunWithdrawal(
         )
         return { ...base, state: 'needs_attention', detail: decision.kind }
       }
-      const after = applyKickoffPlanToCarried(
-        moved,
-        decision.plan,
-        ctx.houseId,
-        now
-      )
+      const after = {
+        ...applyKickoffPlanToCarried(moved, decision.plan, ctx.houseId, now),
+        target: carriedTarget,
+      }
       await saveCarried(after)
       const result = {
         ...buildKickoffWithdrawalResult({
@@ -1715,7 +1940,13 @@ async function executeHypotheticalAnte(
         return { ...base, state: 'skipped', detail: skip }
       }
       const liquidities = await readLiquidities(tx, row.contractId)
-      if (isKickoffFunded(liquidities, ctx.houseId)) {
+      const policy = await readKickoffPolicy(tx, ctx, row, contract)
+      if (!policy)
+        return { ...base, state: 'held', detail: "the switch can't be read" }
+      const realAnte = getKickoffOpeningAnte(liquidities, ctx.houseId)
+      if (policy.provider !== 'odds' || !policy.autoAdd)
+        return { ...base, state: 'held', detail: 'auto-add is off' }
+      if (!(realAnte < policy.addAnte)) {
         await setRowState(
           tx,
           row,
@@ -1725,13 +1956,7 @@ async function executeHypotheticalAnte(
         )
         return { ...base, state: 'skipped', detail: 'already at the budget' }
       }
-      let modes: KickoffModeRow[] | undefined
-      try {
-        modes = await readKickoffModes(tx)
-      } catch {
-        modes = undefined
-      }
-      if (!kickoffHypotheticalAnteAllowed(kickoffModeForRow(ctx, modes, row)))
+      if (!kickoffHypotheticalAnteAllowed(policy.mode))
         return { ...base, state: 'held', detail: 'the game is not in dry-run' }
 
       // The dry-run funding ledger, one ante at a time.
@@ -1757,10 +1982,7 @@ async function executeHypotheticalAnte(
           )
         ).cash
       )
-      const realAnte = liquidities
-        .filter((l) => l.userId === ctx.houseId && l.isAnte)
-        .reduce((s, l) => s + l.amount, 0)
-      const amount = KICKOFF_BUDGET - realAnte
+      const amount = policy.addAnte - realAnte
       const multi = contract as CPMMMultiContract
       const reading = {
         switchesOff: getKickoffSwitchesOff(ctx.switches),
@@ -1802,12 +2024,15 @@ async function executeHypotheticalAnte(
         return { ...base, state: 'skipped', detail: 'reserve' }
       }
       const opening = await getOpeningProbs(tx, multi)
+      const target = kickoffTargetWorstCase(policy.addAnte, policy.withdrawPct)
       const carried = buildKickoffCarriedMarket({
         answerIds: multi.answers.map((a) => a.id),
         openingProbs: opening,
         houseId: ctx.houseId,
         realAnte,
         now,
+        budget: policy.addAnte,
+        ...(Number.isFinite(target) ? { target } : {}),
       })
       const insertedCarried = await tx.oneOrNone(
         `insert into ${CARRIED_TABLE} (contract_id, hypothetical)
@@ -1977,10 +2202,12 @@ export const newKickoffProviderState = (): KickoffProviderState => ({
 
 // The kickoff a check compares with is the one the withdrawal follows: the
 // seeded one, or the market's own where creation has moved it earlier.
-// Every 5 minutes from 30 minutes before a funded kickoff (live or dry
-// run) until its withdrawal: one scores call per sport key. A game shown
-// as started, listed earlier, or gone from the feed gets an emergency
-// trigger.
+// Every 5 minutes from 30 minutes before the kickoff of a legacy Odds
+// market whose withdrawal is planned (live, or a dry run's carried market)
+// until its withdrawal: one scores call per sport key. A game shown as
+// started, listed earlier, or gone from the feed gets an emergency trigger.
+// BALLDONTLIE markets are never checked here: their kickoff is the one the
+// BALLDONTLIE poller keeps on the market.
 export async function checkKickoffProviders(
   pg: SupabaseDirectClient,
   ctx: KickoffContext,
@@ -1995,26 +2222,25 @@ export async function checkKickoffProviders(
      from sports_kickoff_liquidity_actions a
      join contracts c on c.id = a.contract_id
      where a.action = 'withdraw' and a.state in ('planned', 'failed')
-       and least(a.kickoff_time, coalesce((c.data ->> 'sportsStartTimestamp')::timestamptz, a.kickoff_time)) - $4 * interval '1 millisecond' <= $1
+       and c.data ->> 'sportsEventId' like 'odds:%'
+       and least(a.kickoff_time, coalesce((c.data ->> 'sportsStartTimestamp')::timestamptz, a.kickoff_time)) - $2 * interval '1 millisecond' <= $1
        and a.due_time > $1
-       and exists (
-         select 1 from contract_liquidity k
-         where k.contract_id = a.contract_id and k.user_id = $2
-           and (k.data ->> 'isAnte')::boolean
-           and (k.data ->> 'amount')::numeric >= $3)
+       and jsonb_typeof(a.plan -> 'withdrawPct') = 'number'
+       and (a.plan ->> 'withdrawPct')::numeric > 0
      union
      select d.contract_id, least(d.kickoff_time, coalesce((c.data ->> 'sportsStartTimestamp')::timestamptz, d.kickoff_time)),
        c.data ->> 'sportsEventId'
      from sports_kickoff_liquidity_dry_runs d
      join contracts c on c.id = d.contract_id
      where d.action = 'withdraw' and d.state in ('planned', 'failed')
-       and least(d.kickoff_time, coalesce((c.data ->> 'sportsStartTimestamp')::timestamptz, d.kickoff_time)) - $4 * interval '1 millisecond' <= $1
+       and c.data ->> 'sportsEventId' like 'odds:%'
+       and least(d.kickoff_time, coalesce((c.data ->> 'sportsStartTimestamp')::timestamptz, d.kickoff_time)) - $2 * interval '1 millisecond' <= $1
        and d.due_time > $1
        and exists (
          select 1 from sports_kickoff_liquidity_dry_runs x
          where x.contract_id = d.contract_id and x.action = 'ante'
            and x.state = 'done')`,
-    [iso(now), ctx.houseId, KICKOFF_BUDGET, PROVIDER_CHECK_WINDOW_MS],
+    [iso(now), PROVIDER_CHECK_WINDOW_MS],
     (r: { contract_id: string; kickoff_time: string; event_id: string }) => ({
       contractId: r.contract_id,
       kickoffTime: new Date(r.kickoff_time).getTime(),
@@ -2098,23 +2324,26 @@ const hourly = (key: string, now: number, line: string) => {
   log.error(line)
 }
 
-export const KICKOFF_OUTSTANDING_SQL = `select coalesce(sum(greatest(0, h.house_net - 1000)), 0) as outstanding
+export const KICKOFF_OUTSTANDING_SQL = `select coalesce(sum(greatest(0, h.house_net - h.target)), 0) as outstanding
 from (
-  select cl.contract_id,
-         coalesce(sum((cl.data ->> 'amount')::numeric) filter (where cl.user_id = $1), 0) as house_net
-  from contract_liquidity cl
-  join contracts c on c.id = cl.contract_id
-  where c.resolution is null
+  select a.contract_id,
+         (a.plan ->> 'target')::numeric as target,
+         coalesce((
+           select sum((cl.data ->> 'amount')::numeric)
+           from contract_liquidity cl
+           where cl.contract_id = a.contract_id
+             and cl.user_id = $1
+         ), 0) as house_net
+  from sports_kickoff_liquidity_actions a
+  join contracts c on c.id = a.contract_id
+  where a.action = 'withdraw'
+    and a.cycle = 1
+    and a.seq = 1
+    and c.resolution is null
     and c.creator_id = $1
-    and c.data ->> 'sportsEventId' like 'odds:%'
-    and exists (
-      select 1 from contract_liquidity k
-      where k.contract_id = cl.contract_id
-        and k.user_id = $1
-        and (k.data ->> 'isAnte')::boolean
-        and (k.data ->> 'amount')::numeric >= 2000
-    )
-  group by cl.contract_id
+    and jsonb_typeof(a.plan -> 'withdrawPct') = 'number'
+    and (a.plan ->> 'withdrawPct')::numeric > 0
+    and jsonb_typeof(a.plan -> 'target') = 'number'
 ) h;`
 
 export async function runKickoffLiquidity(
@@ -2199,10 +2428,13 @@ const followedKickoffSql = (a: string) => `least(${a}.kickoff_time,
   case when jsonb_typeof(${a}.plan -> 'knownStart') = 'number'
     then to_timestamp((${a}.plan ->> 'knownStart')::numeric / 1000) end)`
 
-// Past give-up: a withdrawal needs a person; a hypothetical ante is too
-// late. A market resolved meanwhile (resolving closes it) is skipped. Each
-// row is finished through the same record as the executor's outcomes, with
-// the build's switches.
+// Past give-up: a withdrawal of a market in the job needs a person; a
+// hypothetical ante is too late. A market resolved meanwhile (resolving
+// closes it) is skipped, as is a market whose share to withdraw is 0, and a
+// live withdrawal this build could never have made (a code switch off: it
+// moved nothing, and nothing was ever funded beyond its ante). Each row is
+// finished through the same record as the executor's outcomes, with the
+// build's switches.
 async function sweepGivenUp(
   tx: SupabaseTransaction,
   ctx: KickoffContext,
@@ -2216,34 +2448,33 @@ async function sweepGivenUp(
   }[] = []
   const switchesOff = getKickoffSwitchesOff(ctx.switches)
   for (const kind of ['live', 'dry-run'] as const) {
+    // A live withdrawal held only by this build's switches needs nobody.
+    const held =
+      kind === 'live' && switchesOff.length > 0
+        ? `past give-up time; ${switchesOff.join(' and ')} off in this build`
+        : null
     const due = await tx.map(
       `with past as (
          select a.id, a.action, c.resolution is not null as resolved,
-           exists (
-             select 1 from contract_liquidity k
-             where k.contract_id = a.contract_id and k.user_id = $2
-               and (k.data ->> 'isAnte')::boolean
-               and (k.data ->> 'amount')::numeric >= $3
-           ) or ($4 and exists (
-             select 1 from ${KICKOFF_TABLES[kind]} x
-             where x.contract_id = a.contract_id and x.action = 'ante'
-               and x.state = 'done'
-           )) as funded
+           jsonb_typeof(a.plan -> 'withdrawPct') = 'number'
+             and (a.plan ->> 'withdrawPct')::numeric > 0 as in_job
          from ${KICKOFF_TABLES[kind]} a
          join contracts c on c.id = a.contract_id
          where a.state in ('planned', 'failed') and a.give_up_time <= $1
        )
        select id,
          case when resolved then 'skipped'
-              when action = 'withdraw' and funded then 'needs_attention'
+              when action = 'withdraw' and in_job and $2::text is null
+                then 'needs_attention'
               else 'skipped' end as state,
          case when resolved then 'resolved'
-              when action = 'withdraw' and funded then 'past give-up time'
-              when action = 'withdraw' then 'not funded'
+              when action = 'withdraw' and in_job
+                then coalesce($2::text, 'past give-up time')
+              when action = 'withdraw' then 'withdraw at kickoff is off'
               else 'too late' end as reason
        from past
        order by id`,
-      [iso(now), ctx.houseId, KICKOFF_BUDGET, kind === 'dry-run'],
+      [iso(now), held],
       (r: { id: number; state: string; reason: string }) => r
     )
     for (const d of due) {
@@ -2424,22 +2655,23 @@ async function runLocked(
   try {
     tail = await step(async (tx) => ({
       swept: await sweepGivenUp(tx, run, now),
-      // Funded withdrawals still out 5 minutes after the kickoff they
-      // follow: incidents.
-      late: await tx.map(
-        `select a.contract_id, ${followedKickoffSql('a')} as kickoff_time
-         from sports_kickoff_liquidity_actions a
-         join contracts c on c.id = a.contract_id
-         where a.action = 'withdraw' and a.state in ('planned', 'failed')
-           and ${followedKickoffSql('a')} + interval '5 minutes' <= $1
-           and exists (
-             select 1 from contract_liquidity k
-             where k.contract_id = a.contract_id and k.user_id = $2
-               and (k.data ->> 'isAnte')::boolean
-               and (k.data ->> 'amount')::numeric >= $3)`,
-        [iso(now), ctx.houseId, KICKOFF_BUDGET],
-        (r: { contract_id: string; kickoff_time: string }) => r
-      ),
+      // Withdrawals of markets in the job still out 5 minutes after the
+      // kickoff they follow: incidents, where this build could have made
+      // them (both code switches on).
+      late:
+        getKickoffSwitchesOff(ctx.switches).length > 0
+          ? []
+          : await tx.map(
+              `select a.contract_id, ${followedKickoffSql('a')} as kickoff_time
+               from sports_kickoff_liquidity_actions a
+               join contracts c on c.id = a.contract_id
+               where a.action = 'withdraw' and a.state in ('planned', 'failed')
+                 and ${followedKickoffSql('a')} + interval '5 minutes' <= $1
+                 and jsonb_typeof(a.plan -> 'withdrawPct') = 'number'
+                 and (a.plan ->> 'withdrawPct')::numeric > 0`,
+              [iso(now)],
+              (r: { contract_id: string; kickoff_time: string }) => r
+            ),
       outstanding: Number(
         (
           await tx.one<{ outstanding: number }>(KICKOFF_OUTSTANDING_SQL, [
@@ -2523,16 +2755,26 @@ export async function listKickoffRows(
   return sortBy(rows, (r) => r.kickoffTime)
 }
 
-// What creation reads to choose a market's ante: the game's mode, failing
-// closed to off when the switch can't be read.
-export async function getKickoffCreationMode(
+const OFF_POLICY: KickoffPolicy = {
+  provider: 'odds',
+  mode: 'off',
+  withdrawPct: 0,
+  autoAdd: false,
+  addAnte: DEFAULT_KICKOFF_ADD_ANTE,
+}
+
+// What creation reads to choose a legacy Odds market's ante: the game's
+// mode and its competition's auto-add, failing closed to off when the
+// switch can't be read.
+export async function getKickoffCreationPolicy(
   pg: SupabaseDirectClient,
   ctx: Pick<KickoffContext, 'cap'>,
   args: { competitionId: string; kickoffTime: number }
-): Promise<KickoffMode> {
+): Promise<KickoffPolicy> {
   try {
     const modes = await readKickoffModes(pg)
-    return getKickoffGameMode({
+    return getKickoffPolicy({
+      provider: 'odds',
       cap: ctx.cap,
       rows: modes,
       competitionId: args.competitionId,
@@ -2542,45 +2784,48 @@ export async function getKickoffCreationMode(
     hourly(
       'switches',
       Date.now(),
-      `${KICKOFF_LOG_PREFIX} the admin switches can't be read; markets open at Ṁ1,000: ${
+      `${KICKOFF_LOG_PREFIX} the admin switches can't be read; markets open at their tier's ante: ${
         e instanceof Error ? e.message : String(e)
       }`
     )
-    return 'off'
+    return OFF_POLICY
   }
 }
+export const getKickoffCreationMode = async (
+  pg: SupabaseDirectClient,
+  ctx: Pick<KickoffContext, 'cap'>,
+  args: { competitionId: string; kickoffTime: number }
+): Promise<KickoffMode> => (await getKickoffCreationPolicy(pg, ctx, args)).mode
 
-// The game's mode as creation pays a Ṁ2,000 ante: read in the ante's
-// transaction with the mode rows share-locked, so a change to the switch
-// waits until this ante has committed, and an ante after the change sees
-// it. A row that doesn't exist yet reads as off, which never funds.
-export async function readKickoffCreationModeLocked(
+// The game's mode and its competition's auto-add as creation pays an
+// auto-add ante: read in the ante's transaction with the rows
+// share-locked, so a change to the switch waits until this ante has
+// committed, and an ante after the change sees it. A row that doesn't
+// exist yet reads as off, which never funds.
+export async function readKickoffCreationPolicyLocked(
   tx: SupabaseTransaction,
   ctx: Pick<KickoffContext, 'cap'>,
   args: { competitionId: string; kickoffTime: number }
-): Promise<KickoffMode> {
+): Promise<KickoffPolicy> {
   const rows = await tx.map(
-    `select target, mode, live_from, live_until
+    `select ${MODE_COLUMNS}
      from sports_kickoff_liquidity_modes
      where target = any($1)
      for share`,
     [[KICKOFF_GLOBAL_TARGET, `competition:${args.competitionId}`]],
-    (r: {
-      target: string
-      mode: string
-      live_from: string | null
-      live_until: string | null
-    }): KickoffModeRow => ({
-      target: r.target,
-      mode: isKickoffMode(r.mode) ? r.mode : 'off',
-      ...(r.live_from ? { liveFrom: new Date(r.live_from).getTime() } : {}),
-      ...(r.live_until ? { liveUntil: new Date(r.live_until).getTime() } : {}),
-    })
+    toModeRow
   )
-  return getKickoffGameMode({
+  return getKickoffPolicy({
+    provider: 'odds',
     cap: ctx.cap,
     rows,
     competitionId: args.competitionId,
     kickoffTime: args.kickoffTime,
   })
 }
+export const readKickoffCreationModeLocked = async (
+  tx: SupabaseTransaction,
+  ctx: Pick<KickoffContext, 'cap'>,
+  args: { competitionId: string; kickoffTime: number }
+): Promise<KickoffMode> =>
+  (await readKickoffCreationPolicyLocked(tx, ctx, args)).mode

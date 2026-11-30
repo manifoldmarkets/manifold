@@ -1,11 +1,13 @@
 // Every minute at :15 s: kickoff liquidity for @ManifoldSports game markets
 // (rules in common/src/sports-kickoff-liquidity.ts, queries and execution in
-// shared/sports-kickoff-liquidity.ts). Plans a withdrawal for every game in
-// scope, in the live plan and the dry-run plan; asks the provider about
-// funded games from 30 minutes before kickoff; runs what is due, funded
+// shared/sports-kickoff-liquidity.ts). Plans a withdrawal, in the live plan
+// and the dry-run plan, for every game whose controls take part (a legacy
+// Odds competition's auto-withdraw, a BALLDONTLIE league's "Withdraw at
+// kickoff (%)"); asks The Odds API about legacy Odds games from 30 minutes
+// before kickoff (never about BALLDONTLIE games); runs what is due, live
 // withdrawals first; and ends with a heartbeat line. The code caps prod at
-// dry run, and while either liquidity code switch is off nothing is funded
-// and live withdrawals are held.
+// live, and while either liquidity code switch is off nothing is funded and
+// live withdrawals are held.
 
 import {
   KICKOFF_LOG_PREFIX,

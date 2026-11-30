@@ -26,21 +26,34 @@ import { exactDecimalSum, exactSum } from './util/math'
 // backend/scheduler/src/jobs/sports-kickoff-liquidity.ts). Pure: no clock,
 // no database.
 //
-// A game market opens with a Ṁ2,000 ante when its line is good and the job's
-// switches allow it (live mode, both liquidity code switches on, the funding
-// account above its reserve). Two minutes before the kickoff fixed when the
-// market was seeded, the job withdraws all pending liquidity (each
-// provider's own back to them) and the pools down to a worst-case payout of
-// Ṁ1,000, split by LP shares. Every amount comes from the withdrawal's own
-// plan (getLiquidityWithdrawalPlan); nothing here works out pools or LP
-// shares itself.
+// Two kinds of game market take part, each by its own controls:
+// - legacy Odds API markets (sportsEventId 'odds:…'), by competition on the
+//   kickoff liquidity switch: auto-add opens a market on a good line at the
+//   competition's ante (Ṁ2,000 by default) when the job's switches allow it
+//   (live mode, both liquidity code switches on, the funding account above
+//   its reserve); auto-withdraw takes back a share of the opening ante at
+//   kickoff (50% by default), whatever ante the market opened at;
+// - BALLDONTLIE moneylines (sportsEventId 'bdl:…'), by league in Sports
+//   Admin: "Withdraw at kickoff (%)" beside the league's ante.
+// Two minutes before the kickoff the withdrawal follows, the job withdraws
+// all pending liquidity (each provider's own back to them) and the pools
+// down to a worst-case payout of the opening ante less that share, split by
+// LP shares. Every amount comes from the withdrawal's own plan
+// (getLiquidityWithdrawalPlan); nothing here works out pools or LP shares
+// itself.
 
 // ─── Parameters ──────────────────────────────────────────────────────────────
 
-// The ante on a good line, and so the most the house can ever be credited
-// back from one market.
+// The default ante auto-add opens a legacy Odds market at on a good line.
 export const KICKOFF_BUDGET = 2000
-// What the withdrawal leaves the pools paying in the worst outcome.
+export const DEFAULT_KICKOFF_ADD_ANTE = KICKOFF_BUDGET
+// The most a competition's auto-add ante can be (a typo must not open
+// markets with a huge house stake; MAX_SPORTS_BASE_ANTE's bound).
+export const MAX_KICKOFF_ADD_ANTE = 10_000
+// The default share of the opening ante auto-withdraw takes back.
+export const DEFAULT_KICKOFF_WITHDRAW_PCT = 50
+// What the withdrawal leaves the pools paying in the worst outcome, for a
+// Ṁ2,000 market at the default 50%.
 export const TARGET_WORST_CASE = 1000
 // A line quoted by fewer bookmakers than this is thin: the market opens at
 // today's Ṁ1,000.
@@ -105,12 +118,14 @@ export const isKickoffMode = (x: unknown): x is KickoffMode =>
 export const lowestKickoffMode = (...modes: KickoffMode[]): KickoffMode =>
   modes.reduce((a, b) => (MODE_RANK[b] < MODE_RANK[a] ? b : a), 'live')
 
-// The code's cap: going live on prod takes a reviewed change here and a
-// scheduler deploy. A local-only build (LOCAL_ONLY, which can't reach
-// production) runs live for the local pilot.
+// The code's cap. Prod is capped at live: what a game runs in is then up
+// to its controls, and a live withdrawal or ante still moves mana only with
+// both liquidity code switches on in the build (LP_UNITS_ENABLED and
+// LINKED_MULTI_POOL_WITHDRAWAL_ENABLED, both off until their switch-on).
+// A local-only build (LOCAL_ONLY, which can't reach production) runs live.
 export const KICKOFF_LIQUIDITY_MAX_MODE: Record<'DEV' | 'PROD', KickoffMode> = {
   DEV: 'live',
-  PROD: 'dry-run',
+  PROD: 'live',
 }
 export const getKickoffMaxMode = (env: string, localOnly: boolean) =>
   localOnly
@@ -119,13 +134,29 @@ export const getKickoffMaxMode = (env: string, localOnly: boolean) =>
     ? KICKOFF_LIQUIDITY_MAX_MODE.DEV
     : KICKOFF_LIQUIDITY_MAX_MODE.PROD
 
-// A row of the admin switch (sports_kickoff_liquidity_modes).
+// A row of the admin switch (sports_kickoff_liquidity_modes). A legacy Odds
+// competition's row also carries its controls: auto-add (and its ante) and
+// auto-withdraw (and the share of the opening ante it takes back), each off
+// unless set.
+export type KickoffCompetitionControls = {
+  autoAdd: boolean
+  addAnte: number
+  autoWithdraw: boolean
+  withdrawPct: number
+}
 export type KickoffModeRow = {
   target: string
   mode: KickoffMode
   liveFrom?: number
   liveUntil?: number
-}
+} & Partial<KickoffCompetitionControls>
+export const isKickoffWithdrawPct = (x: unknown): x is number =>
+  typeof x === 'number' && Number.isInteger(x) && x >= 0 && x <= 100
+export const isKickoffAddAnte = (x: unknown): x is number =>
+  typeof x === 'number' &&
+  Number.isInteger(x) &&
+  x >= 1 &&
+  x <= MAX_KICKOFF_ADD_ANTE
 export const KICKOFF_GLOBAL_TARGET = 'global'
 export const kickoffCompetitionTarget = (competitionId: string) =>
   `competition:${competitionId}`
@@ -180,6 +211,136 @@ export function getKickoffGameMode(args: {
   )
 }
 
+// ─── A market's controls ────────────────────────────────────────────────────
+
+export type KickoffProvider = 'odds' | 'bdl'
+// The markets the job takes part in, by their event id.
+export const kickoffProviderOf = (
+  eventId: string | undefined | null
+): KickoffProvider | undefined =>
+  eventId?.startsWith('odds:')
+    ? 'odds'
+    : eventId?.startsWith('bdl:')
+    ? 'bdl'
+    : undefined
+
+// What a game market runs by: its mode, the share of its opening ante to
+// withdraw at kickoff (0: it takes no part), and for a legacy Odds market,
+// auto-add and its ante.
+export type KickoffPolicy = {
+  provider: KickoffProvider
+  mode: KickoffMode
+  withdrawPct: number
+  autoAdd: boolean
+  addAnte: number
+}
+
+// A legacy Odds market's controls are its competition's row; its mode the
+// lowest of the code's cap and the global, competition and game rows (a
+// missing global or competition row is off). A BALLDONTLIE market's share
+// is its league's "Withdraw at kickoff (%)", and its mode the lowest of the
+// code's cap, live while that share is over 0 (off at 0), and the global and
+// game rows where they exist: no competition row applies, and a missing
+// global row doesn't stop it.
+export function getKickoffPolicy(args: {
+  provider: KickoffProvider
+  cap: KickoffMode
+  rows: KickoffModeRow[]
+  competitionId: string | undefined
+  contractId?: string
+  kickoffTime: number | number[]
+  // A BALLDONTLIE league's setting.
+  leagueWithdrawPct?: number
+}): KickoffPolicy {
+  const { provider, cap, rows, contractId, kickoffTime } = args
+  if (provider === 'bdl') {
+    const pct = isKickoffWithdrawPct(args.leagueWithdrawPct)
+      ? args.leagueWithdrawPct
+      : 0
+    const byTarget = new Map(rows.map((r) => [r.target, r]))
+    const global = byTarget.get(KICKOFF_GLOBAL_TARGET)
+    const game = contractId
+      ? byTarget.get(kickoffGameTarget(contractId))
+      : undefined
+    return {
+      provider,
+      mode: lowestKickoffMode(
+        cap,
+        pct > 0 ? 'live' : 'off',
+        ...(global ? [rowModeAt(global, kickoffTime)] : []),
+        ...(game ? [rowModeAt(game, kickoffTime)] : [])
+      ),
+      withdrawPct: pct,
+      autoAdd: false,
+      addAnte: 0,
+    }
+  }
+  const competition = args.competitionId
+    ? rows.find(
+        (r) => r.target === kickoffCompetitionTarget(args.competitionId!)
+      )
+    : undefined
+  return {
+    provider,
+    mode: getKickoffGameMode(args),
+    withdrawPct:
+      competition?.autoWithdraw === true &&
+      isKickoffWithdrawPct(
+        competition.withdrawPct ?? DEFAULT_KICKOFF_WITHDRAW_PCT
+      )
+        ? competition.withdrawPct ?? DEFAULT_KICKOFF_WITHDRAW_PCT
+        : 0,
+    autoAdd: competition?.autoAdd === true,
+    addAnte: isKickoffAddAnte(competition?.addAnte)
+      ? competition!.addAnte!
+      : DEFAULT_KICKOFF_ADD_ANTE,
+  }
+}
+
+// What a market's house ante was when it opened: what @ManifoldSports paid
+// at creation, as its ante rows record it (never a setting as it is now).
+export const getKickoffOpeningAnte = (
+  liquidities: LiquidityProvision[],
+  houseId: string
+) =>
+  exactDecimalSum(
+    liquidities
+      .filter(
+        (l) =>
+          l.userId === houseId && l.isAnte === true && Number.isFinite(l.amount)
+      )
+      .map((l) => l.amount)
+  )
+
+// The worst-case payout a withdrawal leaves: the opening ante less the share
+// taken back, to the cent. 100% leaves nothing it can take; 0% everything.
+export const kickoffTargetWorstCase = (openingAnte: number, pct: number) =>
+  Number.isFinite(openingAnte) && openingAnte > 0 && isKickoffWithdrawPct(pct)
+    ? Math.round(openingAnte * (100 - pct)) / 100
+    : NaN
+
+// What a withdrawal is held to, from a market's controls and its ledger:
+// nothing where the share to withdraw is 0 or the market has no opening
+// ante; else down to the opening ante less that share, the house credited
+// no more than the opening ante.
+export type KickoffWithdrawalTerms =
+  | { ok: true; openingAnte: number; withdrawPct: number; target: number }
+  | { ok: false; reason: string }
+export function getKickoffWithdrawalTerms(
+  policy: Pick<KickoffPolicy, 'withdrawPct'>,
+  liquidities: LiquidityProvision[],
+  houseId: string
+): KickoffWithdrawalTerms {
+  if (!(policy.withdrawPct > 0))
+    return { ok: false, reason: 'withdraw at kickoff is off' }
+  const openingAnte = getKickoffOpeningAnte(liquidities, houseId)
+  if (!(openingAnte > 0)) return { ok: false, reason: 'no opening ante' }
+  const target = kickoffTargetWorstCase(openingAnte, policy.withdrawPct)
+  if (!Number.isFinite(target))
+    return { ok: false, reason: 'no worst case to leave' }
+  return { ok: true, openingAnte, withdrawPct: policy.withdrawPct, target }
+}
+
 // The two liquidity code switches of a build, by name, that are off.
 export const getKickoffSwitchesOff = (
   switches: LiquidityWithdrawalSwitches
@@ -209,6 +370,15 @@ export const kickoffLiveWithdrawalHeldBy = (
     : !bothOn(switches)
     ? `${getKickoffSwitchesOff(switches).join(' and ')} off in this build`
     : undefined
+// The last check before mana moves (the executor's, just before the shared
+// core): a dry run, or a build with a code switch off, never gets past it.
+export function assertKickoffMovesMana(
+  mode: KickoffMode,
+  switches: LiquidityWithdrawalSwitches
+) {
+  const held = kickoffLiveWithdrawalHeldBy(mode, switches)
+  if (held) throw new Error(`no mana moves: ${held}`)
+}
 export const kickoffFundingAllowed = (
   mode: KickoffMode,
   switches: LiquidityWithdrawalSwitches
@@ -225,14 +395,17 @@ export const isGoodLine = (bookCount: number | undefined) =>
   Number.isFinite(bookCount) &&
   bookCount >= MIN_BOOKS
 
-// Whether a game market opens at Ṁ2,000, before the reserve, which creation
-// checks under the funding account's row lock (kickoffAnteKeepsReserve).
+// Whether a legacy Odds market opens at its competition's auto-add ante,
+// before the reserve, which creation checks under the funding account's row
+// lock (kickoffAnteKeepsReserve).
 export function chooseKickoffAnte(args: {
   mode: KickoffMode
+  autoAdd: boolean
   bookCount: number | undefined
   switches: LiquidityWithdrawalSwitches
 }): { fund: boolean; reason: string } {
   const { mode, bookCount, switches } = args
+  if (!args.autoAdd) return { fund: false, reason: 'auto-add is off' }
   if (mode !== 'live') return { fund: false, reason: `mode is ${mode}` }
   if (!bothOn(switches))
     return {
@@ -444,17 +617,18 @@ export const kickoffAnteMayStart = (runStartedAt: number, now: number) =>
 
 // ─── Funding ─────────────────────────────────────────────────────────────────
 
-// A market is funded when the ledger shows the house's ante at the budget.
+// A market is at the budget when the ledger shows the house's ante there.
 export const isKickoffFunded = (
   liquidities: LiquidityProvision[],
-  houseId: string
+  houseId: string,
+  budget = KICKOFF_BUDGET
 ) =>
   liquidities.some(
     (l) =>
       l.userId === houseId &&
       l.isAnte === true &&
       Number.isFinite(l.amount) &&
-      l.amount >= KICKOFF_BUDGET
+      l.amount >= budget
   )
 
 // The house's net in the market: what it has put in less what it has had
@@ -469,9 +643,10 @@ export const getProviderNet = (
 
 // ─── The withdrawal ──────────────────────────────────────────────────────────
 
-export const KICKOFF_INTENT: LiquidityWithdrawalRequest = {
-  allPendingThenPoolsDownTo: TARGET_WORST_CASE,
-}
+export const kickoffIntent = (target: number): LiquidityWithdrawalRequest => ({
+  allPendingThenPoolsDownTo: target,
+})
+export const KICKOFF_INTENT = kickoffIntent(TARGET_WORST_CASE)
 
 // Why a market that is due can't be withdrawn from, final: the action is
 // skipped. Codes of the plan's refusals that won't change on a retry.
@@ -521,6 +696,10 @@ export type KickoffCappedBy = {
 }
 
 export type KickoffEvaluation = {
+  // The worst case the withdrawal leaves, and the most the house may be
+  // credited (its opening ante).
+  target: number
+  budget: number
   wanted: number
   mostWithdrawable: number
   // What the plan would pay, after the pools' limits and every cap.
@@ -542,6 +721,8 @@ export type KickoffRetainedResult = KickoffEvaluation & {
 }
 
 export type KickoffWithdrawalResult = {
+  target: number
+  budget: number
   amount: number
   pendingTaken: number
   poolAmount: number
@@ -688,7 +869,8 @@ const bucketsOf = (contract: Contract) => {
 // from the pools and buckets themselves (as they are now and as the plan
 // leaves them) with the trading code's own sums, not from the plan's
 // summaries of them:
-// 1. the house's credit stays within the budget and its net;
+// 1. the house's credit stays within the budget (the market's opening
+//    ante) and its net;
 // 2. the pools still pay at least min(P, target), plus what the caps left
 //    in them, in the worst outcome, to the cent, and every outcome loses the
 //    same amount;
@@ -702,18 +884,20 @@ export function checkKickoffCircuitBreakers(
     liquidities: LiquidityProvision[]
     houseId: string
     target?: number
+    budget?: number
   }
 ): string[] {
   const { liquidities, houseId, contract } = args
   const target = args.target ?? TARGET_WORST_CASE
+  const budget = args.budget ?? KICKOFF_BUDGET
   const breaches: string[] = []
   const house = plan.providers.find((p) => p.userId === houseId)
   const houseCredit = house?.credit ?? 0
   const houseNet = getProviderNet(liquidities, houseId)
-  if (!(houseCredit <= KICKOFF_BUDGET + 1e-9))
-    breaches.push(
-      `house credit ${houseCredit} is over the budget of ${KICKOFF_BUDGET}`
-    )
+  if (!(Number.isFinite(target) && target >= 0))
+    breaches.push(`the target worst case is ${target}`)
+  if (!(houseCredit <= budget + 1e-9))
+    breaches.push(`house credit ${houseCredit} is over the budget of ${budget}`)
   if (!(houseCredit <= houseNet + 1e-9))
     breaches.push(`house credit ${houseCredit} is over its net of ${houseNet}`)
 
@@ -805,6 +989,8 @@ export function checkKickoffCircuitBreakers(
 
 const evaluationOf = (
   args: {
+    target: number
+    budget: number
     wanted: number
     mostWithdrawable: number
     payable: number
@@ -837,9 +1023,16 @@ export function evaluateKickoffWithdrawal(args: {
   request?: LiquidityWithdrawalRequest
   // What the intent wanted, when retrying a refusal's named amount.
   wanted?: number
+  // The worst case to leave (TARGET_WORST_CASE unless given) and the most
+  // the house may be credited (KICKOFF_BUDGET unless given): the market's
+  // opening ante, less the share withdrawn, and the opening ante.
+  target?: number
+  budget?: number
 }): KickoffWithdrawalDecision {
   const { state, switches } = args
-  const request = args.request ?? KICKOFF_INTENT
+  const target = args.target ?? TARGET_WORST_CASE
+  const budget = args.budget ?? KICKOFF_BUDGET
+  const request = args.request ?? kickoffIntent(target)
   const switchesOff = getKickoffSwitchesOff(args.buildSwitches)
   const plan = getLiquidityWithdrawalPlan(state, request, switches)
   const pools = linkedPools(state.contract)
@@ -858,6 +1051,8 @@ export function evaluateKickoffWithdrawal(args: {
         result: {
           ...evaluationOf(
             {
+              target,
+              budget,
               wanted,
               mostWithdrawable: plan.mostWithdrawable ?? 0,
               payable: 0,
@@ -884,6 +1079,8 @@ export function evaluateKickoffWithdrawal(args: {
   const wanted = args.wanted ?? plan.amountAsked
   const evaluation = evaluationOf(
     {
+      target,
+      budget,
       wanted,
       mostWithdrawable: plan.mostWithdrawable,
       payable: plan.amountPlanned,
@@ -916,6 +1113,8 @@ export function evaluateKickoffWithdrawal(args: {
     contract: state.contract,
     liquidities: state.liquidities,
     houseId: state.userId,
+    target,
+    budget,
   })
   if (breaches.length > 0) return { kind: 'breach', breaches, plan, evaluation }
   return { kind: 'withdraw', request, plan, evaluation }
@@ -1016,6 +1215,8 @@ export function buildKickoffWithdrawalResult(args: {
   const late = args.finishedTime - args.kickoffTime
 
   return {
+    target: evaluation.target,
+    budget: evaluation.budget,
     amount: plan.amountPlanned,
     pendingTaken: plan.pendingTaken,
     poolAmount: plan.poolAmount,
@@ -1161,21 +1362,28 @@ export type KickoffCarriedMarket = {
   cash: number
   // Hypothetical bets that moved it to the real market's prices.
   traded: number
+  // The ante it opened at (KICKOFF_BUDGET where not recorded), and the
+  // worst case its withdrawal is to leave, as last worked out.
+  budget?: number
+  target?: number
 }
 
-// The Ṁ2,000 market creation would have opened: pools for the budget at the
-// real market's opening line, and the house's real ante with the rest of
-// the budget beside it. Nothing pending, so no LP shares are priced.
+// The market creation would have opened at the auto-add ante: pools for it
+// at the real market's opening line, and the house's real ante with the
+// rest of it beside it. Nothing pending, so no LP shares are priced.
 export function buildKickoffCarriedMarket(args: {
   answerIds: string[]
   openingProbs: number[]
   houseId: string
   realAnte: number
   now: number
+  budget?: number
+  target?: number
 }): KickoffCarriedMarket {
   const { answerIds, openingProbs, houseId, realAnte, now } = args
-  const hypothetical = exactSum([KICKOFF_BUDGET, -realAnte])
-  const pools = cpmmMulti2SumToOneCreationPools(openingProbs, KICKOFF_BUDGET)
+  const budget = args.budget ?? KICKOFF_BUDGET
+  const hypothetical = exactSum([budget, -realAnte])
+  const pools = cpmmMulti2SumToOneCreationPools(openingProbs, budget)
   return {
     openingProbs: Object.fromEntries(
       answerIds.map((id, i) => [id, openingProbs[i]])
@@ -1204,6 +1412,8 @@ export function buildKickoffCarriedMarket(args: {
     ],
     cash: -hypothetical,
     traded: 0,
+    budget,
+    ...(args.target === undefined ? {} : { target: args.target }),
   }
 }
 
@@ -1394,10 +1604,11 @@ export function applyKickoffPlanToCarried(
 }
 
 // What the dry run still has out per market, as the live figure is worked
-// out (Q6): the house's net beyond the Ṁ1,000 a market keeps.
+// out (Q6): the house's net beyond the worst case a market keeps.
 export const getKickoffCarriedOutstanding = (
   carried: KickoffCarriedMarket,
-  houseId: string
+  houseId: string,
+  target = carried.target ?? TARGET_WORST_CASE
 ) =>
   Math.max(
     0,
@@ -1405,7 +1616,7 @@ export const getKickoffCarriedOutstanding = (
       ...carried.provisions
         .filter((p) => p.userId === houseId)
         .map((p) => p.amount),
-      -TARGET_WORST_CASE,
+      -target,
     ])
   )
 
@@ -1454,6 +1665,8 @@ export type KickoffAdminRow = {
 
 export type KickoffAdminView = {
   modes: (KickoffModeRow & { updatedBy: string; updatedTime: number })[]
+  // The legacy Odds competitions a row can be set for.
+  competitions: { id: string; label: string }[]
   cap: KickoffMode
   // The liquidity code switches of the API's build (the scheduler's are in
   // its heartbeat line).

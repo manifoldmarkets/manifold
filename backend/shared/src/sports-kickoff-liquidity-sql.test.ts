@@ -15,6 +15,7 @@ import {
   kickoffModeForRow,
   planKickoffActions,
   readKickoffCreationModeLocked,
+  readKickoffCreationPolicyLocked,
   readKickoffModes,
   recordKickoffFailure,
   setKickoffEmergency,
@@ -73,7 +74,8 @@ create table contracts (id text primary key, creator_id text, token text,
   close_time timestamptz, created_time timestamptz default now(),
   question text, resolution_time timestamptz);
 create table answers (id text primary key, contract_id text, pool_yes numeric,
-  pool_no numeric, subsidy_pool numeric default 0, p numeric default 0.5);
+  pool_no numeric, subsidy_pool numeric default 0, p numeric default 0.5,
+  is_other boolean default false);
 create table contract_liquidity (contract_id text not null, data jsonb not null,
   liquidity_id text not null, created_time timestamptz default now(),
   user_id text not null, primary key (contract_id, liquidity_id));
@@ -181,16 +183,41 @@ const liq = async (contractId: string, d: object) => {
 const rows = async (kind: 'live' | 'dry-run', contractId: string) =>
   getKickoffRows(pg, kind, { contractIds: [contractId] })
 
+// The competitions' controls, after the first migration.
+const CONTROLS = fs.readFileSync(
+  path.join(
+    ROOT,
+    'supabase/migrations/2026113006_sports_kickoff_liquidity_competition_controls.sql'
+  ),
+  'utf8'
+)
+// The competitions this file's markets are in, both controls on (at
+// Ṁ2,000 and 50%), as an admin sets them on /admin/sports.
+const COMPETITIONS = ['nba-regular-2026-27', 'cfb-cfp-2027', 'cfb-regular-2026']
+
 beforeAll(async () => {
   db = new PGlite()
   await db.exec(SCHEMA)
   await db.exec(MIGRATION)
   await db.exec(MIGRATION)
+  await db.exec(CONTROLS)
+  await db.exec(CONTROLS)
   for (const statement of INDEXES) await db.exec(statement)
   await run(
     `insert into users (id, balance) values ($1, 250000), ('admin', 0)`,
     [HOUSE]
   )
+  for (const id of COMPETITIONS)
+    await setKickoffMode(
+      pg,
+      {
+        target: `competition:${id}`,
+        mode: 'live',
+        autoAdd: true,
+        autoWithdraw: true,
+      },
+      'admin'
+    )
 })
 afterAll(async () => {
   await db.close()
@@ -447,8 +474,9 @@ describe('the reconciliation queries', () => {
       run(
         `insert into sports_kickoff_liquidity_actions (contract_id, action,
            seq, state, kickoff_time, due_time, give_up_time, idempotency_key,
-           result, finished_time, created_time)
-         values ('q4late', 'withdraw', $1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+           result, finished_time, created_time, plan)
+         values ('q4late', 'withdraw', $1, $2, $3, $4, $5, $6, $7, $8, $9,
+           '{"withdrawPct": 50, "target": 1000}'::jsonb)`,
         [
           seq,
           state,
@@ -727,9 +755,114 @@ describe('the admin switch', () => {
     await setKickoffMode(pg, row, 'admin')
     await setKickoffMode(pg, { target: 'global', mode: 'dry-run' }, 'admin')
     const modes = await readKickoffModes(pg)
+    // A competition's row carries its controls (here set on at the start).
     expect(modes).toEqual(
-      expect.arrayContaining([row, { target: 'global', mode: 'dry-run' }])
+      expect.arrayContaining([
+        {
+          ...row,
+          autoAdd: true,
+          addAnte: 2000,
+          autoWithdraw: true,
+          withdrawPct: 50,
+        },
+        { target: 'global', mode: 'dry-run' },
+      ])
     )
+  })
+
+  it('keeps a competition’s controls off at Ṁ2,000 and 50% until set, and each as set after', async () => {
+    const target = 'competition:epl-2026-27'
+    const read = async () =>
+      (await readKickoffModes(pg)).find((m) => m.target === target)
+    await setKickoffMode(pg, { target, mode: 'live' }, 'admin')
+    expect(await read()).toEqual({
+      target,
+      mode: 'live',
+      autoAdd: false,
+      addAnte: 2000,
+      autoWithdraw: false,
+      withdrawPct: 50,
+    })
+    await setKickoffMode(
+      pg,
+      { target, mode: 'live', autoAdd: true, addAnte: 2500 },
+      'admin'
+    )
+    await setKickoffMode(
+      pg,
+      { target, mode: 'dry-run', autoWithdraw: true, withdrawPct: 40 },
+      'admin'
+    )
+    expect(await read()).toEqual({
+      target,
+      mode: 'dry-run',
+      autoAdd: true,
+      addAnte: 2500,
+      autoWithdraw: true,
+      withdrawPct: 40,
+    })
+    for (const bad of [
+      { target: 'global', mode: 'live' as const, autoAdd: true },
+      { target: 'game:abc', mode: 'off' as const, withdrawPct: 10 },
+      { target, mode: 'live' as const, addAnte: 0 },
+      { target, mode: 'live' as const, addAnte: 10_001 },
+      { target, mode: 'live' as const, withdrawPct: 101 },
+      { target, mode: 'live' as const, withdrawPct: 2.5 },
+    ])
+      await expect(setKickoffMode(pg, bad, 'admin')).rejects.toThrow()
+    // The table refuses them too.
+    await expect(
+      run(
+        `update sports_kickoff_liquidity_modes set withdraw_pct = 101
+         where target = $1`,
+        [target]
+      )
+    ).rejects.toThrow()
+    await expect(
+      run(
+        `update sports_kickoff_liquidity_modes
+         set live_from = now(), live_until = now() - interval '1 hour'
+         where target = $1`,
+        [target]
+      )
+    ).rejects.toThrow()
+    expect((await read())?.withdrawPct).toBe(40)
+  })
+
+  it('gives creation the competition’s auto-add and its ante, under the rows’ share lock', async () => {
+    await setKickoffMode(pg, { target: 'global', mode: 'live' }, 'admin')
+    await setKickoffMode(
+      pg,
+      {
+        target: 'competition:nfl-2026',
+        mode: 'live',
+        autoAdd: true,
+        addAnte: 3000,
+      },
+      'admin'
+    )
+    const tx = pg as unknown as SupabaseTransaction
+    const read = (competitionId: string) =>
+      readKickoffCreationPolicyLocked(
+        tx,
+        { cap: 'live' },
+        { competitionId, kickoffTime: NOW + 2 * HOUR }
+      )
+    expect(await read('nfl-2026')).toMatchObject({
+      mode: 'live',
+      autoAdd: true,
+      addAnte: 3000,
+    })
+    expect(await read('no-such-competition')).toMatchObject({
+      mode: 'off',
+      autoAdd: false,
+    })
+    await setKickoffMode(
+      pg,
+      { target: 'competition:nfl-2026', mode: 'live', autoAdd: false },
+      'admin'
+    )
+    expect(await read('nfl-2026')).toMatchObject({ autoAdd: false })
   })
 
   it('keeps the window when only the mode changes, and clears it when asked', async () => {
@@ -742,18 +875,25 @@ describe('the admin switch', () => {
       'admin'
     )
     await setKickoffMode(pg, { target, mode: 'drain' }, 'admin')
+    const off = {
+      autoAdd: false,
+      addAnte: 2000,
+      autoWithdraw: false,
+      withdrawPct: 50,
+    }
     expect(await read()).toEqual({
       target,
       mode: 'drain',
       liveFrom: NOW,
       liveUntil: NOW + HOUR,
+      ...off,
     })
     await setKickoffMode(
       pg,
       { target, mode: 'live', clearWindow: true },
       'admin'
     )
-    expect(await read()).toEqual({ target, mode: 'live' })
+    expect(await read()).toEqual({ target, mode: 'live', ...off })
   })
 
   it('refuses a one-sided edit that would leave the window ending before it starts', async () => {

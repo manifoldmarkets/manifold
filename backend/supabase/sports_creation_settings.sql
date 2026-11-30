@@ -16,8 +16,15 @@ create table if not exists
         and array_position(esports_tournaments, null) is null
       )
     ),
+    -- Withdraw at kickoff (2026113005): the share of a market's opening
+    -- house ante the kickoff liquidity job takes back; league rows only.
+    kickoff_withdraw_pct integer not null default 0 check (kickoff_withdraw_pct between 0 and 100),
     updated_by text not null,
     updated_at timestamptz not null default now(),
+    constraint sports_creation_settings_kickoff_withdraw_pct_scope check (
+      kickoff_withdraw_pct = 0
+      or scope not in ('wave:1', 'wave:2', 'wave:3', 'wave:4', 'global')
+    ),
     check (
       (
         scope <> 'global'

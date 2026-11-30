@@ -5653,10 +5653,11 @@ export const API = (_apiTypeCheck = {
     props: z.object({}).strict(),
     returns: {} as KickoffAdminView,
   },
-  // Sets the switch for everything, a competition or one game. live_from and
-  // live_until bound where 'live' holds; outside them it reads as dry-run. A
-  // bound left out keeps the one already set; clearWindow removes both
-  // before any given here are set.
+  // Sets the switch for everything, a legacy Odds competition (with its
+  // auto-add and auto-withdraw) or one game. live_from and live_until bound
+  // where 'live' holds; outside them it reads as dry-run. A bound left out
+  // keeps the one already set; clearWindow removes both before any given
+  // here are set.
   'admin-sports-set-kickoff-liquidity-mode': {
     method: 'POST',
     visibility: 'undocumented',
@@ -5670,6 +5671,14 @@ export const API = (_apiTypeCheck = {
         liveFrom: z.number().int().positive().max(253402300799999).optional(),
         liveUntil: z.number().int().positive().max(253402300799999).optional(),
         clearWindow: z.boolean().optional(),
+        // A legacy Odds competition's controls (competition:<id> only): a
+        // market on a good line opens at addAnte, and at kickoff the job
+        // takes back withdrawPct of the market's opening ante. Left out:
+        // kept as set (a new row starts off, at Ṁ2,000 and 50%).
+        autoAdd: z.boolean().optional(),
+        addAnte: z.number().int().min(1).max(10_000).optional(),
+        autoWithdraw: z.boolean().optional(),
+        withdrawPct: z.number().int().min(0).max(100).optional(),
       })
       .strict(),
     returns: {} as { target: string; mode: KickoffMode },

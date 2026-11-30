@@ -3,6 +3,8 @@
 // about to do. The job is shared/sports-kickoff-liquidity.ts; its rules are
 // common/sports-kickoff-liquidity.ts.
 
+import { uniqBy } from 'lodash'
+
 import { ENV } from 'common/envs/constants'
 import { getCommittedLiquidityWithdrawalSwitches } from 'common/liquidity-withdrawal'
 import { SPORTS_CALENDAR } from 'common/sports-calendar'
@@ -137,7 +139,13 @@ export const adminSportsKickoffLiquidity: APIHandler<
       ])
     ).outstanding
   )
+  // The legacy Odds competitions, which a competition row is set for.
+  const competitions = uniqBy(
+    SPORTS_CALENDAR.filter((e) => !!e.oddsKey && e.provider === undefined),
+    (e) => e.competitionId
+  ).map((e) => ({ id: e.competitionId, label: e.competition }))
   return {
+    competitions,
     modes: modes.map((m) => ({
       ...m,
       updatedBy: byTarget.get(m.target)?.updated_by ?? '',
@@ -172,7 +180,18 @@ export const adminSportsSetKickoffLiquidityMode: APIHandler<
   'admin-sports-set-kickoff-liquidity-mode'
 > = async (props, auth) => {
   throwErrorIfNotAdmin(auth.uid)
-  const { target, mode, liveFrom, liveUntil, clearWindow } = props
+  const {
+    target,
+    mode,
+    liveFrom,
+    liveUntil,
+    clearWindow,
+    autoAdd,
+    addAnte,
+    autoWithdraw,
+    withdrawPct,
+  } = props
+  const controls = { autoAdd, addAnte, autoWithdraw, withdrawPct }
   if (!isKickoffModeTarget(target))
     throw new APIError(
       400,
@@ -184,15 +203,24 @@ export const adminSportsSetKickoffLiquidityMode: APIHandler<
       throw new APIError(400, `No competition ${id} in the sports calendar`)
   }
   if (
+    !target.startsWith('competition:') &&
+    Object.values(controls).some((c) => c !== undefined)
+  )
+    throw new APIError(
+      400,
+      'Auto-add and auto-withdraw are set on a competition:<id> row'
+    )
+  if (
     liveFrom !== undefined &&
     liveUntil !== undefined &&
     liveFrom >= liveUntil
   )
     throw new APIError(400, 'live_from must be before live_until')
   const pg = createSupabaseDirectClient()
+  // The merged window and the controls are checked again as written.
   await setKickoffMode(
     pg,
-    { target, mode, liveFrom, liveUntil, clearWindow },
+    { target, mode, liveFrom, liveUntil, clearWindow, ...controls },
     auth.uid
   )
   log(
@@ -202,7 +230,13 @@ export const adminSportsSetKickoffLiquidityMode: APIHandler<
             liveFrom ? new Date(liveFrom).toISOString() : '…'
           }, ${liveUntil ? new Date(liveUntil).toISOString() : '…'})`
         : ''
-    }${clearWindow ? ' (window cleared first)' : ''}`
+    }${clearWindow ? ' (window cleared first)' : ''}${
+      autoAdd !== undefined ? `; auto-add ${autoAdd ? 'on' : 'off'}` : ''
+    }${addAnte !== undefined ? ` at Ṁ${addAnte}` : ''}${
+      autoWithdraw !== undefined
+        ? `; auto-withdraw ${autoWithdraw ? 'on' : 'off'}`
+        : ''
+    }${withdrawPct !== undefined ? ` at ${withdrawPct}%` : ''}`
   )
   return { target, mode }
 }

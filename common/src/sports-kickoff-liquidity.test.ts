@@ -26,6 +26,14 @@ import {
 import {
   ANTE_BACKOFF_MS,
   ANTE_RESERVE,
+  assertKickoffMovesMana,
+  DEFAULT_KICKOFF_ADD_ANTE,
+  DEFAULT_KICKOFF_WITHDRAW_PCT,
+  getKickoffOpeningAnte,
+  getKickoffPolicy,
+  getKickoffWithdrawalTerms,
+  kickoffProviderOf,
+  kickoffTargetWorstCase,
   applyKickoffPlanToCarried,
   buildKickoffCarriedMarket,
   buildKickoffWithdrawalResult,
@@ -968,10 +976,15 @@ describe('modes', () => {
     expect(at(K + 60 * MIN)).toBe('dry-run')
   })
 
-  it('caps prod at dry-run and runs live on dev and under LOCAL_ONLY', () => {
-    expect(getKickoffMaxMode('PROD', false)).toBe('dry-run')
+  it('caps prod at live, where both code switches still hold everything that moves mana', () => {
+    expect(getKickoffMaxMode('PROD', false)).toBe('live')
     expect(getKickoffMaxMode('DEV', false)).toBe('live')
     expect(getKickoffMaxMode('PROD', true)).toBe('live')
+    const off = { lpUnitsEnabled: false, linkedPoolWithdrawalEnabled: false }
+    expect(kickoffLiveWithdrawalHeldBy('live', off)).toContain(
+      'off in this build'
+    )
+    expect(kickoffFundingAllowed('live', off)).toBe(false)
   })
 })
 
@@ -989,7 +1002,12 @@ describe('the code switches', () => {
     'with %s: nothing is funded in live, live withdrawals are held, the dry run runs',
     (_, switches) => {
       expect(
-        chooseKickoffAnte({ mode: 'live', bookCount: 8, switches }).fund
+        chooseKickoffAnte({
+          mode: 'live',
+          autoAdd: true,
+          bookCount: 8,
+          switches,
+        }).fund
       ).toBe(false)
       expect(kickoffFundingAllowed('live', switches)).toBe(false)
       expect(kickoffLiveWithdrawalHeldBy('live', switches)).toContain(
@@ -1013,9 +1031,24 @@ describe('the code switches', () => {
     }
   )
 
+  it('let mana move only in live or drain with both switches on, never in a dry run', () => {
+    expect(() => assertKickoffMovesMana('live', ON)).not.toThrow()
+    expect(() => assertKickoffMovesMana('drain', ON)).not.toThrow()
+    expect(() => assertKickoffMovesMana('dry-run', ON)).toThrow(/dry-run/)
+    expect(() => assertKickoffMovesMana('off', ON)).toThrow()
+    expect(() =>
+      assertKickoffMovesMana('live', { ...ON, lpUnitsEnabled: false })
+    ).toThrow(/LP_UNITS_ENABLED/)
+  })
+
   it('with both on: live funds a good line; only live or drain moves mana', () => {
     expect(
-      chooseKickoffAnte({ mode: 'live', bookCount: 3, switches: both }).fund
+      chooseKickoffAnte({
+        mode: 'live',
+        autoAdd: true,
+        bookCount: 3,
+        switches: both,
+      }).fund
     ).toBe(true)
     expect(kickoffLiveWithdrawalHeldBy('live', both)).toBeUndefined()
     expect(kickoffLiveWithdrawalHeldBy('drain', both)).toBeUndefined()
@@ -1036,7 +1069,8 @@ describe('the ante at creation', () => {
     const choose = (
       mode: 'off' | 'dry-run' | 'drain' | 'live',
       bookCount?: number
-    ) => chooseKickoffAnte({ mode, bookCount, switches: ON }).fund
+    ) =>
+      chooseKickoffAnte({ mode, autoAdd: true, bookCount, switches: ON }).fund
     expect(choose('live', 3)).toBe(true)
     expect(choose('live', 2)).toBe(false)
     expect(choose('live', undefined)).toBe(false)
@@ -1528,6 +1562,29 @@ describe('refusals of the withdrawal', () => {
     if (d.kind === 'attention') expect(d.refusal.code).toBe('too-large')
   })
 
+  it('accept a named amount of the most the core names, and refuse one over it, retryably (over-most)', () => {
+    const m = withAdd(at(game([0.5, 0.5]), 0.8), 'bot', 300)
+    const state = { contract: m.contract, liquidities: m.rows, userId: HOUSE }
+    const most = withdraws(decide(m)).plan.mostWithdrawable
+    // What a retry names is never over the most: the core passes it.
+    expect(getLiquidityWithdrawalPlan(state, { amount: most }, ON).ok).toBe(
+      true
+    )
+    // Two cents over it is refused, naming the most again, and the job
+    // keeps that refusal retryable.
+    const over = getLiquidityWithdrawalPlan(state, { amount: most + 0.02 }, ON)
+    expect(over.ok).toBe(false)
+    if (!over.ok) expect(over.mostWithdrawable).toBe(most)
+    expect(
+      evaluateKickoffWithdrawal({
+        state,
+        switches: ON,
+        buildSwitches: ON,
+        request: { amount: most + 0.02 },
+      }).kind
+    ).toBe('error')
+  })
+
   it('count the house’s ante as its holding, with nothing else of its own in the market', () => {
     // The house holds only its ante's units; a bot's pending sits beside it.
     const m = withAdd(game([0.5, 0.5]), 'bot', 500)
@@ -1544,5 +1601,217 @@ describe('the admin switch’s bounds', () => {
       props.safeParse({ target: 'global', mode: 'live', liveFrom }).success
     expect(at(Date.UTC(9999, 11, 31, 23, 59))).toBe(true)
     expect(at(Date.UTC(10000, 0, 1))).toBe(false)
+  })
+})
+
+// ─── The controls (Tod, 29–30 Nov) ───────────────────────────────────────────
+
+describe('a market’s controls', () => {
+  const K = Date.UTC(2026, 11, 1, 20)
+  const live = (target: string) => ({ target, mode: 'live' as const })
+
+  it('take a legacy Odds market’s share and auto-add from its competition, off unless set', () => {
+    const policy = (rows: KickoffModeRow[]) =>
+      getKickoffPolicy({
+        provider: 'odds',
+        cap: 'live',
+        rows,
+        competitionId: 'nba',
+        contractId: 'c1',
+        kickoffTime: K,
+      })
+    // A competition live with nothing else set takes no part.
+    expect(policy([live('global'), live('competition:nba')])).toEqual({
+      provider: 'odds',
+      mode: 'live',
+      withdrawPct: 0,
+      autoAdd: false,
+      addAnte: DEFAULT_KICKOFF_ADD_ANTE,
+    })
+    expect(
+      policy([
+        live('global'),
+        {
+          ...live('competition:nba'),
+          autoAdd: true,
+          addAnte: 3000,
+          autoWithdraw: true,
+          withdrawPct: 40,
+        },
+      ])
+    ).toMatchObject({ withdrawPct: 40, autoAdd: true, addAnte: 3000 })
+    // Auto-withdraw at its default share; off keeps whatever share is set.
+    expect(
+      policy([
+        live('global'),
+        { ...live('competition:nba'), autoWithdraw: true },
+      ]).withdrawPct
+    ).toBe(DEFAULT_KICKOFF_WITHDRAW_PCT)
+    expect(
+      policy([
+        live('global'),
+        { ...live('competition:nba'), autoWithdraw: false, withdrawPct: 80 },
+      ]).withdrawPct
+    ).toBe(0)
+    // Without a global row a legacy Odds market stays off.
+    expect(
+      policy([{ ...live('competition:nba'), autoWithdraw: true }]).mode
+    ).toBe('off')
+  })
+
+  it('take a BALLDONTLIE market’s share from its league, live while it is over 0; a missing global row doesn’t stop it, and no competition row applies', () => {
+    const policy = (rows: KickoffModeRow[], pct: number, cap = 'live') =>
+      getKickoffPolicy({
+        provider: 'bdl',
+        cap: cap as 'live',
+        rows,
+        competitionId: 'nba-regular-2026',
+        contractId: 'c1',
+        kickoffTime: K,
+        leagueWithdrawPct: pct,
+      })
+    expect(policy([], 50)).toEqual({
+      provider: 'bdl',
+      mode: 'live',
+      withdrawPct: 50,
+      autoAdd: false,
+      addAnte: 0,
+    })
+    expect(policy([], 0)).toMatchObject({ mode: 'off', withdrawPct: 0 })
+    // Not a whole percent from 0 to 100: off.
+    expect(policy([], 101)).toMatchObject({ mode: 'off', withdrawPct: 0 })
+    expect(policy([], 12.5)).toMatchObject({ mode: 'off', withdrawPct: 0 })
+    expect(policy([], 50, 'dry-run').mode).toBe('dry-run')
+    expect(policy([{ target: 'global', mode: 'dry-run' }], 50).mode).toBe(
+      'dry-run'
+    )
+    expect(policy([{ target: 'game:c1', mode: 'off' }], 50).mode).toBe('off')
+    expect(
+      policy([{ target: 'competition:nba-regular-2026', mode: 'off' }], 50).mode
+    ).toBe('live')
+    // The live window of a global row holds for the kickoffs followed.
+    const windowed: KickoffModeRow = {
+      target: 'global',
+      mode: 'live',
+      liveFrom: K - MIN,
+      liveUntil: K + MIN,
+    }
+    expect(
+      getKickoffPolicy({
+        provider: 'bdl',
+        cap: 'live',
+        rows: [windowed],
+        competitionId: undefined,
+        kickoffTime: [K, K - 30 * MIN],
+        leagueWithdrawPct: 50,
+      }).mode
+    ).toBe('dry-run')
+  })
+
+  it('tell the two providers apart by event id', () => {
+    expect(kickoffProviderOf('odds:basketball_nba:x')).toBe('odds')
+    expect(kickoffProviderOf('bdl:nba:101')).toBe('bdl')
+    expect(kickoffProviderOf('bdl-f1:race')).toBeUndefined()
+    expect(kickoffProviderOf(undefined)).toBeUndefined()
+  })
+
+  it('leave the opening ante less the share taken back, read from the ante rows', () => {
+    expect(kickoffTargetWorstCase(2000, 50)).toBe(1000)
+    expect(kickoffTargetWorstCase(1000, 50)).toBe(500)
+    expect(kickoffTargetWorstCase(1000, 100)).toBe(0)
+    expect(kickoffTargetWorstCase(1000, 0)).toBe(1000)
+    expect(kickoffTargetWorstCase(1500, 33)).toBe(1005)
+    expect(kickoffTargetWorstCase(1000, 101)).toBeNaN()
+    expect(kickoffTargetWorstCase(0, 50)).toBeNaN()
+    const m = withAdd(game([0.5, 0.5], 1000), HOUSE, 5000)
+    expect(getKickoffOpeningAnte(m.rows, HOUSE)).toBe(1000)
+    expect(
+      getKickoffWithdrawalTerms({ withdrawPct: 50 }, m.rows, HOUSE)
+    ).toEqual({
+      ok: true,
+      openingAnte: 1000,
+      withdrawPct: 50,
+      target: 500,
+    })
+    expect(
+      getKickoffWithdrawalTerms({ withdrawPct: 0 }, m.rows, HOUSE)
+    ).toEqual({
+      ok: false,
+      reason: 'withdraw at kickoff is off',
+    })
+    expect(getKickoffWithdrawalTerms({ withdrawPct: 50 }, [], HOUSE)).toEqual({
+      ok: false,
+      reason: 'no opening ante',
+    })
+  })
+
+  it('fund an auto-add ante only with auto-add on', () => {
+    expect(
+      chooseKickoffAnte({
+        mode: 'live',
+        autoAdd: false,
+        bookCount: 9,
+        switches: ON,
+      })
+    ).toEqual({ fund: false, reason: 'auto-add is off' })
+  })
+})
+
+describe('the withdrawal to a share of the opening ante', () => {
+  const at = (m: Market, target: number, budget: number) =>
+    evaluateKickoffWithdrawal({
+      state: { contract: m.contract, liquidities: m.rows, userId: HOUSE },
+      switches: ON,
+      buildSwitches: ON,
+      target,
+      budget,
+    })
+
+  it('takes a Ṁ1,000 tier market opened without auto-add down to Ṁ500 at 50%', () => {
+    const m = game([0.5, 0.5], 1000)
+    const { plan, evaluation } = withdraws(at(m, 500, 1000))
+    expect(plan.amountPlanned).toBeCloseTo(500, 6)
+    expect(plan.worstCasePayout.after).toBeCloseTo(500, 6)
+    expect(evaluation).toMatchObject({ target: 500, budget: 1000 })
+    expect(credit(plan, HOUSE)).toBeCloseTo(500, 6)
+  })
+
+  it('takes all of the house’s withdrawable part at 100%, never more than its opening ante', () => {
+    const m = game([0.5, 0.5], 1000)
+    const { plan } = withdraws(at(m, 0, 1000))
+    expect(plan.amountPlanned).toBeCloseTo(plan.mostWithdrawable, 2)
+    // The floor keeps the rest: Ṁ800 of an even Ṁ1,000 market.
+    expect(plan.binds.map((x) => x.check)).toContain('floor')
+    expect(plan.amountPlanned).toBeCloseTo(800, 2)
+    expect(credit(plan, HOUSE)).toBeLessThanOrEqual(1000)
+  })
+
+  it('stops a house credit over the market’s own opening ante', () => {
+    const m = game([0.5, 0.5], 1000)
+    const { plan } = withdraws(at(m, 500, 1000))
+    const bigger = {
+      ...plan,
+      providers: plan.providers.map((p) =>
+        p.userId === HOUSE ? { ...p, credit: 1001 } : p
+      ),
+    }
+    expect(
+      checkKickoffCircuitBreakers(bigger, {
+        contract: m.contract,
+        liquidities: [
+          ...m.rows,
+          {
+            id: 'x',
+            userId: HOUSE,
+            contractId: 'm',
+            createdTime: 0,
+            amount: 5000,
+          },
+        ],
+        houseId: HOUSE,
+        target: 500,
+        budget: 1000,
+      }).some((b) => b.includes('over the budget of 1000'))
+    ).toBe(true)
   })
 })

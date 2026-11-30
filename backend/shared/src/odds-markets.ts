@@ -85,12 +85,11 @@ import {
   ANTE_RESERVE,
   chooseKickoffAnte,
   getKickoffMaxMode,
-  KICKOFF_BUDGET,
   KickoffMode,
 } from 'common/sports-kickoff-liquidity'
 import {
-  getKickoffCreationMode,
-  readKickoffCreationModeLocked,
+  getKickoffCreationPolicy,
+  readKickoffCreationPolicyLocked,
 } from 'shared/sports-kickoff-liquidity'
 
 class OddsCutoverHold extends Error {}
@@ -325,19 +324,23 @@ export async function createOddsMarketsForCompetition(
         continue
       }
       planned++
-      // The ante: Ṁ2,000 when the game's kickoff liquidity mode is live,
-      // the line is good and both liquidity code switches are on, and the
-      // funding account stays above its reserve (checked under its lock
-      // when the ante is paid); today's otherwise.
+      // The ante: the competition's auto-add ante (Ṁ2,000 unless set) when
+      // auto-add is on, the game's kickoff liquidity mode is live, the line
+      // is good and both liquidity code switches are on, and the funding
+      // account stays above its reserve (checked under its lock when the
+      // ante is paid); the tier's otherwise.
+      const kickoffPolicy = await getKickoffCreationPolicy(
+        pg,
+        { cap: kickoffCap },
+        { competitionId, kickoffTime: start }
+      )
       const anteChoice = chooseKickoffAnte({
-        mode: await getKickoffCreationMode(
-          pg,
-          { cap: kickoffCap },
-          { competitionId, kickoffTime: start }
-        ),
+        mode: kickoffPolicy.mode,
+        autoAdd: kickoffPolicy.autoAdd,
         bookCount: params.openingBookCount,
         switches: kickoffSwitches,
       })
+      const addAnte = kickoffPolicy.addAnte
       if (opts.dryRun) {
         result.log.push({
           eventId: event.id,
@@ -346,9 +349,7 @@ export async function createOddsMarketsForCompetition(
           reason: `would open at ${params.answers
             .map((a, i) => `${a} ${Math.round(answerProbs[i])}%`)
             .join(', ')}${
-            anteChoice.fund
-              ? `, with Ṁ${KICKOFF_BUDGET} (${anteChoice.reason})`
-              : ''
+            anteChoice.fund ? `, with Ṁ${addAnte} (${anteChoice.reason})` : ''
           }`,
         })
         continue
@@ -430,20 +431,27 @@ export async function createOddsMarketsForCompetition(
           ...(anteChoice.fund
             ? {
                 fundedAnte: {
-                  amount: KICKOFF_BUDGET,
+                  amount: addAnte,
                   reserve: ANTE_RESERVE,
-                  // Asked again under the funding lock: the switch may have
-                  // changed since it was read above.
+                  // Asked again under the funding lock: the switch, auto-add
+                  // or its ante may have changed since they were read above.
                   authorize: async (tx) => {
+                    const locked = await readKickoffCreationPolicyLocked(
+                      tx,
+                      { cap: kickoffCap },
+                      { competitionId, kickoffTime: start }
+                    )
                     const again = chooseKickoffAnte({
-                      mode: await readKickoffCreationModeLocked(
-                        tx,
-                        { cap: kickoffCap },
-                        { competitionId, kickoffTime: start }
-                      ),
+                      mode: locked.mode,
+                      autoAdd: locked.autoAdd,
                       bookCount: params.openingBookCount,
                       switches: kickoffSwitches,
                     })
+                    if (again.fund && locked.addAnte !== addAnte)
+                      return {
+                        ok: false,
+                        reason: `the auto-add ante changed to Ṁ${locked.addAnte}`,
+                      }
                     return { ok: again.fund, reason: again.reason }
                   },
                 },

@@ -1,5 +1,7 @@
--- Q4. Funded markets past kickoff, read from the ledger. A market is funded
--- when @ManifoldSports put the budget in: an ante of at least Ṁ2,000. Its
+-- Q4. Markets in the kickoff liquidity job past kickoff, read from the
+-- ledger. A market is in the job when its first withdrawal was planned with
+-- a share of its opening ante over 0 (a legacy Odds competition's
+-- auto-withdraw, or a BALLDONTLIE league's "Withdraw at kickoff (%)"). Its
 -- first outcome is its first withdrawal provision (any seq, any provider:
 -- a withdrawal that only returned other providers' pending counts), or its
 -- first withdrawal recorded retained: nothing to move, with its locked
@@ -28,10 +30,14 @@ with funded as (
   from contract_liquidity cl
   join contracts c on c.id = cl.contract_id
   where c.creator_id = $1
-    and c.data ->> 'sportsEventId' like 'odds:%'
     and cl.user_id = $1
     and (cl.data ->> 'isAnte')::boolean
-    and (cl.data ->> 'amount')::numeric >= 2000
+    and exists (
+      select 1 from sports_kickoff_liquidity_actions a
+      where a.contract_id = cl.contract_id
+        and a.action = 'withdraw' and a.cycle = 1 and a.seq = 1
+        and jsonb_typeof(a.plan -> 'withdrawPct') = 'number'
+        and (a.plan ->> 'withdrawPct')::numeric > 0)
   group by 1
 ),
 checked as (

@@ -1,6 +1,8 @@
-select coalesce(sum(greatest(0, h.house_net - 1000)), 0) as hypothetical_outstanding
+select coalesce(sum(greatest(0, h.house_net - h.target)), 0) as hypothetical_outstanding
 from (
   select k.contract_id,
+         coalesce(case when jsonb_typeof(k.hypothetical -> 'target') = 'number'
+                       then (k.hypothetical ->> 'target')::numeric end, 1000) as target,
          coalesce(sum(case when jsonb_typeof(p -> 'amount') = 'number'
                            then (p ->> 'amount')::numeric end)
                     filter (where p ->> 'userId' = $1), 0) as house_net
@@ -11,5 +13,5 @@ from (
          then k.hypothetical -> 'provisions' else '[]'::jsonb end
   ) p
   where c.resolution is null
-  group by k.contract_id
+  group by k.contract_id, k.hypothetical
 ) h;

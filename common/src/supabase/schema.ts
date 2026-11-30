@@ -3750,28 +3750,40 @@ export type Database = {
       }
       sports_kickoff_liquidity_modes: {
         Row: {
+          add_ante: number
+          auto_add: boolean
+          auto_withdraw: boolean
           live_from: string | null
           live_until: string | null
           mode: string
           target: string
           updated_by: string
           updated_time: string
+          withdraw_pct: number
         }
         Insert: {
+          add_ante?: number
+          auto_add?: boolean
+          auto_withdraw?: boolean
           live_from?: string | null
           live_until?: string | null
           mode: string
           target: string
           updated_by: string
           updated_time?: string
+          withdraw_pct?: number
         }
         Update: {
+          add_ante?: number
+          auto_add?: boolean
+          auto_withdraw?: boolean
           live_from?: string | null
           live_until?: string | null
           mode?: string
           target?: string
           updated_by?: string
           updated_time?: string
+          withdraw_pct?: number
         }
         Relationships: [
           {
