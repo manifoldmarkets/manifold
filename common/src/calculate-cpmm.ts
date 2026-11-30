@@ -8,6 +8,7 @@ import {
   floatingEqual,
   floatingGreaterEqual,
   floatingLesserEqual,
+  logSigmoid,
 } from './util/math'
 import {
   calculateCpmmMultiArbitrageSellNo,
@@ -938,6 +939,157 @@ export function addCpmmLiquidityFixedP(
   const liquidity = newLiquidity - oldLiquidity
 
   return { newPool, liquidity, sharesThrownAway }
+}
+
+// w * s * (1 - e^z), from the logs of w and s: by expm1 where z is small,
+// where the two terms nearly cancel, and otherwise term by term in logs, so
+// neither factor of a large product overflows on its own.
+const valueLeft = (logW: number, logS: number, z: number) => {
+  if (Math.abs(z) <= 1) return -Math.exp(logW + logS) * Math.expm1(z)
+  return Math.exp(logW + logS) - Math.exp(logW + logS + z)
+}
+
+// What a pool's liquidity gives up if trading takes its price to the one
+// whose log-odds are `logOdds`, in two parts: its YES shares valued at that
+// price as they are, less the YES shares the trading leaves it, valued the
+// same; and its NO shares likewise. Trades keep Y^p * N^(1-p), so a move that
+// multiplies the odds by r leaves Y * r^-(1-p) and N * r^p: one part is a
+// gain, the other a larger loss, and their sum is what the pool gives up.
+// Everything is taken in logs, so a pool, or a price, too close to 0 or 1
+// for a float still has its odds. At log-odds of minus or plus infinity (a
+// price of 0 or 1) the trading leaves the pool only YES or only NO shares,
+// worth nothing there, so it gives up its NO or its YES shares. Not numbers
+// for a pool without shares on both sides or a weight outside 0 to 1.
+export function getCpmmLossPartsAtLogOdds(
+  pool: { [outcome: string]: number },
+  p: number,
+  logOdds: number
+): [number, number] {
+  const { YES: y, NO: n } = pool
+  const usable =
+    Number.isFinite(y) &&
+    Number.isFinite(n) &&
+    y > 0 &&
+    n > 0 &&
+    p > 0 &&
+    p < 1 &&
+    !Number.isNaN(logOdds)
+  if (!usable) return [NaN, NaN]
+  if (logOdds === -Infinity) return [0, n]
+  if (logOdds === Infinity) return [y, 0]
+  // The pool's own log-odds: its odds are pN / ((1 - p)Y).
+  const poolLogOdds = Math.log(p) - Math.log1p(-p) + Math.log(n) - Math.log(y)
+  const move = logOdds - poolLogOdds
+  return [
+    valueLeft(logSigmoid(logOdds), Math.log(y), -(1 - p) * move),
+    valueLeft(logSigmoid(-logOdds), Math.log(n), p * move),
+  ]
+}
+
+// The same at the price `prob`. Not numbers for a price outside 0 to 1.
+export function getCpmmLossPartsAtProb(
+  pool: { [outcome: string]: number },
+  p: number,
+  prob: number
+): [number, number] {
+  if (!(prob >= 0 && prob <= 1)) return [NaN, NaN]
+  return getCpmmLossPartsAtLogOdds(pool, p, Math.log(prob) - Math.log1p(-prob))
+}
+
+// What a pool's liquidity gives up if trading takes its price to `prob`: its
+// shares valued at that price as they are, less the shares the trading
+// leaves it, valued the same. Zero at the pool's own price and more the
+// further `prob` is from it on either side, up to the pool's NO shares at a
+// price of 0 and its YES shares at 1; the traders who move the price gain
+// it.
+export function getCpmmLossAtProb(
+  pool: { [outcome: string]: number },
+  p: number,
+  prob: number
+) {
+  const [yesPart, noPart] = getCpmmLossPartsAtProb(pool, p, prob)
+  return yesPart + noPart
+}
+
+// The log of C in a pool's value at price q once trading has taken it there,
+// C * q^p * (1 - q)^(1 - p), with C = Y^p N^(1-p) / (p^p (1-p)^(1-p)).
+export function getCpmmLogValueScale(
+  pool: { [outcome: string]: number },
+  p: number
+) {
+  return (
+    p * Math.log(pool.YES) +
+    (1 - p) * Math.log(pool.NO) -
+    p * Math.log(p) -
+    (1 - p) * Math.log1p(-p)
+  )
+}
+
+type PricedCpmmPool = { pool: { [outcome: string]: number }; p: number }
+
+// For one pool before and after liquidity goes in: where the difference of
+// their losses (getCpmmLossAtProb, after less before) is convex in the price
+// and where it is concave. A pool's loss at price q is
+// qY + (1 - q)N - C q^p (1 - q)^(1 - p), whose second derivative in q is
+// C p (1 - p) q^(p - 2) (1 - q)^(-1 - p). So the difference is convex where
+// constant + slope * x > 0, x being the price's log-odds, and concave where
+// that is below 0: one of each side of x = -constant / slope at most.
+export function getCpmmLossDifferenceCurvature(
+  before: PricedCpmmPool,
+  after: PricedCpmmPool
+) {
+  return {
+    constant:
+      getCpmmLogValueScale(after.pool, after.p) +
+      Math.log(after.p) +
+      Math.log1p(-after.p) -
+      getCpmmLogValueScale(before.pool, before.p) -
+      Math.log(before.p) -
+      Math.log1p(-before.p),
+    slope: after.p - before.p,
+  }
+}
+
+// The sign of the slope, in the price, of that difference at the price whose
+// log-odds are `logOdds`: the sign of q(1 - q) times the slope, which is
+// (dY - dN) q(1 - q) - C' q^p' (1 - q)^(1 - p') (p' - q)
+//   + C q^p (1 - q)^(1 - p) (p - q),
+// each term taken in logs, so that none overflows or vanishes on its own.
+export function getCpmmLossDifferenceSlopeSign(
+  before: PricedCpmmPool,
+  after: PricedCpmmPool,
+  logOdds: number
+) {
+  const logQ = logSigmoid(logOdds)
+  const logNotQ = logSigmoid(-logOdds)
+  const q = Math.exp(logQ)
+  // Each term as [its sign, the log of its size].
+  const terms: [number, number][] = []
+  const shift =
+    after.pool.YES - before.pool.YES - (after.pool.NO - before.pool.NO)
+  if (shift !== 0)
+    terms.push([Math.sign(shift), Math.log(Math.abs(shift)) + logQ + logNotQ])
+  const pools: [PricedCpmmPool, number][] = [
+    [after, -1],
+    [before, 1],
+  ]
+  for (const [{ pool, p }, sign] of pools) {
+    const gap = p - q
+    if (gap === 0) continue
+    terms.push([
+      sign * Math.sign(gap),
+      getCpmmLogValueScale(pool, p) +
+        p * logQ +
+        (1 - p) * logNotQ +
+        Math.log(Math.abs(gap)),
+    ])
+  }
+  if (terms.length === 0) return 0
+  const top = Math.max(...terms.map(([, size]) => size))
+  if (!Number.isFinite(top)) return NaN
+  return Math.sign(
+    terms.reduce((sum, [sign, size]) => sum + sign * Math.exp(size - top), 0)
+  )
 }
 
 export function addCpmmMultiLiquidityToAnswersIndependently(

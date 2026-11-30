@@ -38,9 +38,12 @@ export const addContractLiquidity = async (
   answerId?: string
 ) => {
   // One transaction, so nothing can interleave with the balance check and the
-  // writes. Retried on a deadlock: the drizzle, resolution and answer creation
-  // lock answer rows before the contract row, the reverse of bets and of the
-  // per-answer branch below, and all of them retry the same way. At Postgres's
+  // writes. Retried on a deadlock: resolution locks answer rows before the
+  // contract row, the reverse of bets, answer creation, the market drizzle
+  // (drizzleMarket takes the contract row first) and the per-answer branch
+  // below. Those retry the same way (runTransactionWithRetries); resolution
+  // doesn't, so a resolution that loses a deadlock to one of them fails with
+  // an error and has to be run again, as against a bet. At Postgres's
   // default READ COMMITTED level, as before, not the helper's SERIALIZABLE:
   // this transaction's snapshot starts before it waits in the bets queue, so
   // under SERIALIZABLE every bet committing meanwhile would abort it, where
@@ -156,9 +159,10 @@ export const addContractLiquidity = async (
     if (answerId !== undefined) {
       // contract-level totalLiquidity still tracks the whole market's subsidy; the conversion
       // trigger applies just as for a whole-market add. Update the contract row before the
-      // answer row, the order bets lock them in. The drizzle (drizzleMarket), resolution and
-      // answer creation lock in the other order, so this can deadlock with one of them, as a
-      // bet can; the loser's transaction is rolled back and retried (runTransactionWithRetries).
+      // answer row, the order bets, answer creation and the drizzle (drizzleMarket) lock them
+      // in. Resolution locks in the other order, so this can deadlock with it, as a bet can.
+      // If this side loses, its transaction is rolled back and retried
+      // (runTransactionWithRetries); a resolution that loses isn't retried and fails with an error.
       await updateContract(tx, contractId, {
         totalLiquidity: FieldVal.increment(subsidyAmount),
         ...(shouldConvertToV2 ? { mechanism: 'cpmm-multi-2' as const } : {}),
