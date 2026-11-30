@@ -235,6 +235,18 @@ export function AddLiquidityControl(props: {
     (contract.mechanism == 'cpmm-1' || isMultiCpmm(contract)) &&
     contractOpenAndPublic
   const [mode, setMode] = useState<'add' | 'remove'>('add')
+  // Every opening reads the previews afresh: what was cached when the
+  // modal was last open can be out of date (the pools may have changed
+  // while it was closed). Before the getter's first read, in render, as its
+  // own effect reads before any effect here would run.
+  const opened = useRef(false)
+  if (!opened.current) {
+    opened.current = true
+    clearAPIGetterCache(
+      'market/:contractId/liquidity-withdrawal-preview',
+      (cached) => cached.contractId === contractId
+    )
+  }
   // What a withdrawal of the amount does, from the server, which works it
   // out as the withdrawal will (getLiquidityWithdrawalPlan, with the bound
   // on the providers' own positions only it reads): who may withdraw, the
@@ -254,7 +266,10 @@ export function AddLiquidityControl(props: {
   // change, and on a new subsidy, which is announced once the add has
   // committed (the add's own update of the market can arrive before).
   const askAgain = () => {
-    clearAPIGetterCache('market/:contractId/liquidity-withdrawal-preview')
+    clearAPIGetterCache(
+      'market/:contractId/liquidity-withdrawal-preview',
+      (cached) => cached.contractId === contractId
+    )
     refresh()
   }
   const revision = getLiquidityRevision(contract)
