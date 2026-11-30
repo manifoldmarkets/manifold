@@ -106,7 +106,9 @@ const client = {
     await rows(sql, params)
     return null
   },
-  tx: async (fn: (tx: unknown) => Promise<unknown>) => fn(client),
+  // With or without options (getManaSupply asks for a read-only snapshot).
+  tx: async (...args: unknown[]) =>
+    (args[args.length - 1] as (tx: unknown) => Promise<unknown>)(client),
 }
 const pg = client as unknown as ReturnType<typeof createSupabaseDirectClient>
 
@@ -147,7 +149,8 @@ beforeEach(async () => {
       mechanism text,
       resolution text,
       resolution_time timestamptz,
-      token text not null default 'MANA'
+      token text not null default 'MANA',
+      deleted boolean
     );
     create table contract_liquidity (
       contract_id text not null,
@@ -320,15 +323,30 @@ describe('the mana supply', () => {
       subsidyPool: null,
     })
     // Multiple choice: 0.6 × 50 + 0.4 × 100 + 4 = 74; 0.4 × 100 + 0.6 × 50
-    // = 70 with no pending on record. 144 in all.
+    // = 70 with no pending on record. 144 in all. A second market's own
+    // pending, not yet in any answer's pool, counts too: 25 (and a JSON null
+    // counts as none).
     await insertContract('m', {}, 'cpmm-multi-1')
+    await insertContract('m2', { subsidyPool: 25 }, 'cpmm-multi-2')
+    await insertContract('m3', { subsidyPool: null }, 'cpmm-multi-2')
+    // Not counted: a deleted market holds nothing, and an independent market's
+    // resolved answer has paid out. Its open answer counts: 0.5 × 10 + 0.5 × 10.
+    await insertContract('del', {
+      prob: 0.5,
+      pool: { YES: 100, NO: 100 },
+      subsidyPool: 30,
+    })
+    await db.exec(`update contracts set deleted = true where id = 'del'`)
+    await insertContract('ind', { subsidyPool: 0 }, 'cpmm-multi-2')
     await db.exec(`
       insert into answers values ('m1', 'm', 0.6, 50, 100, 4, null);
       insert into answers values ('m2', 'm', 0.4, 100, 50, null, null);
+      insert into answers values ('i1', 'ind', 1, 80, 20, 0, 'YES');
+      insert into answers values ('i2', 'ind', 0.5, 10, 10, 0, null);
     `)
     const supply = await getManaSupply(pg)
-    expect(supply.ammManaLiquidity).toBeCloseTo(344, 9)
-    expect(supply.totalManaValue).toBeCloseTo(1344, 9)
+    expect(supply.ammManaLiquidity).toBeCloseTo(379, 9)
+    expect(supply.totalManaValue).toBeCloseTo(1379, 9)
   })
 })
 
