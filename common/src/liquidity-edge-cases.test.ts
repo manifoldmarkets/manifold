@@ -18,6 +18,7 @@ import {
   DRIZZLE_PENDING_THRESHOLD,
   getAddLiquidityFields,
   getLiquidityDeployPlan,
+  getPendingBucketSplit,
   getPendingReconciliation,
   getRowDeployAmount,
   isWritableDeployPlan,
@@ -1246,5 +1247,54 @@ describe('the review of 1411cd2e5', () => {
       123.456
     )
     expect(planFor(pending, units, { amount: 123.456 }).ok).toBe(true)
+  })
+})
+
+describe('rows that say more than the limit, in a bucket that holds less', () => {
+  const run = (subsidyPool: number, rows: LiquidityProvision[]) =>
+    getLiquidityDeployPlan({
+      pools: { kind: 'binary', pool: { YES: 1000, NO: 1000 }, p: 0.5 },
+      buckets: { market: subsidyPool, answers: {} },
+      liquidities: rows,
+      jointPace: { market: 0.5, answer: 0.5 },
+      now: 1,
+    })
+  const house = { ...par('house', 1000), shares: 1000 }
+
+  it('hold the run, as recorded, whatever they are brought down to (the GPT reviewer: it went in)', () => {
+    // Ṁ1 against two rows of Ṁ1,000,000,001: brought down, each would be
+    // 0.5, under the limit; as recorded they are past it.
+    const plan = run(1, [
+      house,
+      add('a', 1000000001, 'a1'),
+      add('b', 1000000001, 'b1'),
+    ])
+    expect(plan).toMatchObject({
+      amount: 0,
+      rows: [],
+      rowsWait: 'the market is too large to add liquidity to exactly',
+    })
+    expect(plan.buckets[0].after).toBe(1)
+  })
+
+  it('keep their parts of the bucket past what a double holds (the GPT reviewer: at 1e308 each, all of it went in as joint)', () => {
+    const rows = [house, add('a', 1e308, 'a1'), add('b', 1e308, 'b1')]
+    const [bucket] = getPendingBucketSplit({ market: 1, answers: {} }, rows)
+    expect(bucket.rows.map((r) => r.own)).toEqual([0.5, 0.5])
+    expect(bucket).toMatchObject({ own: 1, joint: 0 })
+    expect(bucket.scale).toBeGreaterThan(0)
+    // The drizzle holds it, and resolution pays each row its half.
+    expect(run(1, rows)).toMatchObject({ amount: 0, rows: [] })
+    const paid = Object.fromEntries(
+      getLiquidityPoolPayouts(
+        {
+          pool: { YES: 1000, NO: 1000 },
+          subsidyPool: 1,
+        } as unknown as CPMMContract,
+        'YES',
+        rows
+      ).map((p) => [p.userId, p.payout])
+    )
+    expect(paid).toEqual({ house: 1000, a: 0.5, b: 0.5 })
   })
 })

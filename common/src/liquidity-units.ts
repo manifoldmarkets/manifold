@@ -101,21 +101,33 @@ const getPendingBucket = (
   const owners = liquidities.filter(
     (l) => hasOwnPending(l) && l.answerId === answerId
   ) as (LiquidityProvision & { pending: number })[]
-  // Added up exactly, or plainly past what that adds up (2^1000 and up).
-  const said = sumExactlyIfPossible(owners.map((l) => l.pending))
-  let scale = said > total ? total / said : 1
+  // Added up exactly, or plainly past what that adds up (2^1000 and up);
+  // past what a double holds (rows of 1e308), as parts of the largest, in
+  // which the rows' claims are worked out too, so that they don't come to
+  // Infinity and the bucket to nobody's but the LP shares'.
+  const pendings = owners.map((l) => l.pending)
+  let unit = 1
+  let said = sumExactlyIfPossible(pendings)
+  if (!Number.isFinite(said)) {
+    unit = Math.max(...pendings)
+    said = sumExactlyIfPossible(pendings.map((x) => x / unit))
+  }
+  // What a unit of a row's claim is worth of the bucket: a unit, or less
+  // where it holds less than its rows say.
+  let worth = said > total / unit ? total / said : unit
   const scaled = () =>
-    owners.map((l) => (scale === 1 ? l.pending : l.pending * scale))
+    pendings.map((x) => (worth === unit ? x : (x / unit) * worth))
   let own = sumExactlyIfPossible(scaled())
   // Rounding can leave the scaled parts a hair over what the bucket holds.
   for (let i = 0; i < 8 && own > total; i++) {
-    scale *= 1 - 2 ** -50
+    worth *= 1 - 2 ** -50
     own = sumExactlyIfPossible(scaled())
   }
   if (!(own <= total)) {
-    scale = 0
+    worth = 0
     own = 0
   }
+  const scale = worth / unit
   const parts = scaled()
   return {
     ...(answerId === undefined ? {} : { answerId }),
@@ -455,7 +467,10 @@ export function getLiquidityDeployPlan(args: {
     shares: getLiquiditySharesTotal(liquidities),
     rowsWait: reason,
   })
-  if (!isWithinLiquidityMagnitude(pools, buckets, liquidities))
+  // The rows as recorded, before any is brought down to its part of its
+  // bucket: a claim past the limit holds the run, however little it is
+  // brought down to.
+  if (!isWithinLiquidityMagnitude(pools, buckets, args.liquidities))
     return holdAll('the market is too large to add liquidity to exactly')
 
   // Whether each bucket's pools can take liquidity now.
