@@ -1,4 +1,13 @@
-import { groupBy, mapValues, minBy, omitBy, sortBy, sum, sumBy } from 'lodash'
+import {
+  groupBy,
+  mapValues,
+  maxBy,
+  minBy,
+  omitBy,
+  sortBy,
+  sum,
+  sumBy,
+} from 'lodash'
 import { fill, LimitBet } from './bet'
 import { Fees, getFeesSplit, getTakerFee, noFees } from './fees'
 import { LiquidityProvision } from './liquidity-provision'
@@ -302,11 +311,19 @@ export function calculateCpmmAmountToBuySharesFixedP(
   const price = (pOwn * other) / ((1 - pOwn) * own + pOwn * other)
   let cost = shares * price
   if (!(cost > lo && cost < hi)) cost = lo + (hi - lo) / 2
+  // h at a cost, or -Infinity where it would take more than the side holds:
+  // when the side the shares come from is below one ulp of them, the bracket's
+  // low end can round to such a cost, where log1p's argument passes -1.
+  const residual = (a: number) => (a - shares <= -own ? -Infinity : h(a))
+  // How far from 0 rounding alone leaves h at the root, where its two terms
+  // cancel: a few ulps of either.
+  const noise = (a: number) =>
+    8 *
+    Number.EPSILON *
+    (Math.abs(pOwn * Math.log1p((a - shares) / own)) +
+      Math.abs((1 - pOwn) * Math.log1p(a / other)))
+  let value = residual(cost)
   for (let i = 0; i < 100; i++) {
-    // When the side the shares come from is below one ulp of them, the bracket's
-    // low end can round to a cost that would take more than the side holds,
-    // where log1p's argument passes -1: that cost is too low.
-    const value = cost - shares <= -own ? -Infinity : h(cost)
     // Only a degenerate pool gets here; fail the way the bisection this
     // replaced did, which the sell diagnostics recognize.
     if (isNaN(value))
@@ -316,12 +333,53 @@ export function calculateCpmmAmountToBuySharesFixedP(
     if (value === 0) return cost
     if (value < 0) lo = cost
     else hi = cost
-    let next = value === -Infinity ? NaN : cost - value / slope(cost)
+    const derivative = slope(cost)
+    let next = value === -Infinity ? NaN : cost - value / derivative
+    // A step below half an ulp leaves the root within rounding of the cost:
+    // the next float toward it, or two, settles which side. Not where the
+    // slope is infinite: there the side the shares come from has rounded to
+    // nothing (own + cost - shares is 0 while cost - shares is still above
+    // -own, at a power of two), the step is 0 whatever h is, and only the
+    // midpoint moves. Nudging there crawled a float a step until the
+    // iterations ran out, returning a cost a fraction of the root.
+    const nudged = next === cost && Number.isFinite(derivative)
+    if (nudged)
+      next = cost + (value < 0 ? 1 : -1) * Math.abs(cost) * Number.EPSILON
     if (!(next > lo && next < hi)) next = lo + (hi - lo) / 2
     // Down to adjacent floats: the high end is the least cost known to cover it.
     if (!(next > lo && next < hi)) return hi
-    if (Math.abs(next - cost) <= 1e-15 * Math.abs(next)) return next
+    let nextValue = residual(next)
+    // A nudge is right only where the root is within rounding of the cost, so
+    // it either brackets the root or lands within rounding of it. Where h
+    // keeps its sign and stays clear of 0, rounding has flattened h (the
+    // cancellation in cost - shares) and the slope misled: take the midpoint,
+    // which halves the bracket, rather than crawl a float at a time.
+    if (
+      nudged &&
+      nextValue < 0 === value < 0 &&
+      !(Math.abs(nextValue) <= noise(next))
+    ) {
+      next = lo + (hi - lo) / 2
+      if (!(next > lo && next < hi)) return hi
+      nextValue = residual(next)
+    }
+    // A step down to a few ulps means Newton has converged, where h(next) is
+    // within rounding of 0. Not where h is so steep that the step is small
+    // only because the slope is huge: a sale from a side below an ulp of the
+    // shares starts within an ulp of the bracket's low end, where the slope is
+    // pOwn over that ulp, and its first step is below the tolerance while h is
+    // still -0.04, a few hundred ulps short of the root. There the iteration
+    // goes on, and the bracket closes on the root where the steps can't. Nor
+    // where next would drain the side (h is -Infinity): that is below the
+    // root however small the step, and the bracket closes just above it.
+    if (
+      Number.isFinite(nextValue) &&
+      Math.abs(next - cost) <= 1e-15 * Math.abs(next) &&
+      Math.abs(nextValue) <= noise(next)
+    )
+      return next
     cost = next
+    value = nextValue
   }
   return cost
 }
@@ -1340,41 +1398,29 @@ export function addCpmmMultiLiquidityAnswersSumToOneV2(
   poolsByAnswer: {
     [answerId: string]: { pool: { YES: number; NO: number }; p: number }
   },
-  amount: number
+  amount: number,
+  // Creation's shape for the added mana. A parameter so that a test can count
+  // the solves the band check saves.
+  creationShape = cpmmMulti2SumToOneCreationPools
 ) {
   const answerIds = Object.keys(poolsByAnswer)
   // Current probabilities (Σ = 1 for a sum-to-one market).
   const probs = answerIds.map((id) =>
     getCpmmProbability(poolsByAnswer[id].pool, poolsByAnswer[id].p)
   )
-  // Allocate the ADDED mana exactly as creation would, at the current probs (√variance shape).
-  const delta = cpmmMulti2SumToOneCreationPools(probs, amount)
-  const result: {
+  type Result = {
     [answerId: string]: {
       pool: { YES: number; NO: number }
       p: number
       liquidity: number
     }
-  } = {}
-  answerIds.forEach((id, i) => {
-    const { pool } = poolsByAnswer[id]
-    const prob = probs[i]
-    const newPool = {
-      YES: pool.YES + delta[i].poolYes,
-      NO: pool.NO + delta[i].poolNo,
-    }
-    // Re-price p so prob(newPool, newP) == prob (unique; same form as creation's p).
-    const newP = pForProbability(newPool, prob)
-    const liquidity =
-      getCpmmLiquidity(newPool, newP) - getCpmmLiquidity(pool, newP)
-    result[id] = { pool: newPool, p: newP, liquidity }
-  })
+  }
 
   // GP19c guard: a sane TRADED market can sit at creation-infeasible probs, where the
   // √variance closed form's delta has dY_i < 0 on some answers, and a large enough add (or
   // drizzle, which accumulates to the same bound) drives a merged poolYes < 0. The delta
-  // now comes from creation's rule, which solves the shape exactly wherever the closed
-  // form fails, so it's positive everywhere; the sanity check stays as a backstop. Rather
+  // comes from creation's rule, which solves the shape exactly wherever the closed form
+  // fails, so it's positive everywhere; the sanity check stays as a backstop. Rather
   // than cap or reject (drizzle must never brick), the fallback is per-answer lossless
   // adds (GP19e: floated p is the GP6a weight — sane and prob-preserving for ANY positive
   // reserves; the same op as a per-answer addLiquidity, so conservation is inherited),
@@ -1389,38 +1435,66 @@ export function addCpmmMultiLiquidityAnswersSumToOneV2(
   // resolve. Only answers inside the band take the per-answer adds, which keeps their p
   // inside too; the rest keep their pools and p. Callers leave the subsidy pending if no
   // answer can take it (canDeployCpmmMulti2Liquidity).
-  const keepsPInBand = (id: string) => {
-    const p = result[id].p
-    return (
-      (p >= MIN_CPMM_PROB && p <= MAX_CPMM_PROB) ||
-      Math.abs(p - 0.5) <= Math.abs(poolsByAnswer[id].p - 0.5)
-    )
-  }
-  const deepenable = deepenableAnswerIds(poolsByAnswer)
-  if (
-    deepenable.length < answerIds.length ||
-    !answerIds.every(
-      (id) => isSanePoolYesNo(result[id].pool, result[id].p) && keepsPInBand(id)
-    )
-  ) {
-    const depth = (id: string) => {
-      const q = probs[answerIds.indexOf(id)]
-      return Math.sqrt(q * (1 - q))
-    }
-    const totalDepth = sumBy(deepenable, depth)
-    answerIds.forEach((id) => {
-      const { pool, p } = poolsByAnswer[id]
-      if (!deepenable.includes(id)) {
-        result[id] = { pool, p, liquidity: 0 }
-        return
+  // An answer outside the band settles it before the solve: creation's exact shape
+  // (cpmmMulti2SumToOneCreationPools) takes some 75ms at 50 answers and 150ms at 100, on
+  // every drizzle tick, and once a market has traded an answer outside the band is the
+  // common case.
+
+  // The merge, where it leaves every answer sane and its p in band.
+  const mergeCreationShape = (): Result | undefined => {
+    // Allocate the ADDED mana exactly as creation would, at the current probs (√variance shape).
+    const delta = creationShape(probs, amount)
+    const result: Result = {}
+    answerIds.forEach((id, i) => {
+      const { pool } = poolsByAnswer[id]
+      const prob = probs[i]
+      const newPool = {
+        YES: pool.YES + delta[i].poolYes,
+        NO: pool.NO + delta[i].poolNo,
       }
-      const share = (amount * depth(id)) / totalDepth
-      const { newPool, newP } = addCpmmLiquidity(pool, p, share)
+      // Re-price p so prob(newPool, newP) == prob (unique; same form as creation's p).
+      const newP = pForProbability(newPool, prob)
       const liquidity =
         getCpmmLiquidity(newPool, newP) - getCpmmLiquidity(pool, newP)
       result[id] = { pool: newPool, p: newP, liquidity }
     })
+    const keepsPInBand = (id: string) => {
+      const p = result[id].p
+      return (
+        (p >= MIN_CPMM_PROB && p <= MAX_CPMM_PROB) ||
+        Math.abs(p - 0.5) <= Math.abs(poolsByAnswer[id].p - 0.5)
+      )
+    }
+    return answerIds.every(
+      (id) => isSanePoolYesNo(result[id].pool, result[id].p) && keepsPInBand(id)
+    )
+      ? result
+      : undefined
   }
+
+  const deepenable = deepenableAnswerIds(poolsByAnswer)
+  const merged =
+    deepenable.length === answerIds.length ? mergeCreationShape() : undefined
+  if (merged) return merged
+
+  const result: Result = {}
+  const depth = (id: string) => {
+    const q = probs[answerIds.indexOf(id)]
+    return Math.sqrt(q * (1 - q))
+  }
+  const totalDepth = sumBy(deepenable, depth)
+  answerIds.forEach((id) => {
+    const { pool, p } = poolsByAnswer[id]
+    if (!deepenable.includes(id)) {
+      result[id] = { pool, p, liquidity: 0 }
+      return
+    }
+    const share = (amount * depth(id)) / totalDepth
+    const { newPool, newP } = addCpmmLiquidity(pool, p, share)
+    const liquidity =
+      getCpmmLiquidity(newPool, newP) - getCpmmLiquidity(pool, newP)
+    result[id] = { pool: newPool, p: newP, liquidity }
+  })
   return result
 }
 
@@ -1489,26 +1563,128 @@ const foldIntoListedAnswer = (
   }
 }
 
-// cpmm-multi-2: the least an answer opens at when it's added to a sum-to-one
+// A sum of doubles to within a rounding of the result, however its terms
+// cancel (Neumaier's compensated sum): the change in what a market pays, say,
+// from balances of 1e18 that each moved by a few mana.
+const exactSum = (terms: number[]) => {
+  let total = 0
+  let lost = 0
+  for (const term of terms) {
+    const next = total + term
+    lost +=
+      Math.abs(total) >= Math.abs(term)
+        ? total - next + term
+        : term - next + total
+    total = next
+  }
+  return total + lost
+}
+
+// How far a balance moved, for the rounding a check allows on it: nothing if
+// it didn't, else its size.
+const movedBy = (was: number, is: number) =>
+  was === is ? 0 : Math.max(Math.abs(was), Math.abs(is))
+
+// A folded listed pool as the doubles that hold it can have it: its YES - NO
+// grown by exactly `delta`, and the NO it adds (or, negative, frees) as its NO
+// side actually moved. A side of 1e18 can't move by 25: shrinking such a pool
+// in proportion leaves it as it was, and counting the NO it was meant to free
+// would credit the split with mana no pool gave up. So what the fold didn't
+// move goes on a side that can hold it, and only NO that left the pool counts
+// as freed. What the listed answer pays if it wins holds its YES, not its NO,
+// so the fold may be off by the rounding of its YES, as the sets added to that
+// YES are (the check every split gets allows the same), and its NO not at
+// all. An Other whose NO beyond its YES is below that rounding moves nothing:
+// a listed pool at (130, 130) can't take 2^-46, half an ulp of 130, which a
+// Ṁ100 market's liquidity adds leave between Other's sides. Undefined where
+// neither side can hold it.
+const exactFold = (
+  pool: { YES: number; NO: number },
+  folded: { YES: number; NO: number },
+  delta: number
+) => {
+  const grew = (after: { YES: number; NO: number }) =>
+    exactSum([after.YES, -pool.YES, -after.NO, pool.NO])
+  const holds = (after: { YES: number; NO: number }) =>
+    Number.isFinite(after.YES) &&
+    Number.isFinite(after.NO) &&
+    after.YES > 0 &&
+    after.NO > 0 &&
+    Math.abs(grew(after) - delta) <=
+      8 * Number.EPSILON * (Math.max(pool.YES, after.YES) + Math.max(delta, 1))
+  const short = delta - grew(folded)
+  const exact = [
+    folded,
+    { YES: folded.YES + short, NO: folded.NO },
+    { YES: folded.YES, NO: folded.NO - short },
+  ].find(holds)
+  return exact && { pool: exact, cost: exactSum([exact.NO, -pool.NO]) }
+}
+
+// cpmm-multi-2: the least opening price of an answer added to a sum-to-one
 // market. Nobody picks it. A contender worth more gets bought up from there,
 // and a long shot barely moves anything.
 export const NEW_ANSWER_PROB = 0.02
 
-// What an added answer opens at: half of what Other has, as cpmm-multi-1's
-// split gives it (createAnswerAndSumAnswersToOne), and never less than
-// NEW_ANSWER_PROB. Other priced every unlisted answer together, and halving it
+// An added answer's opening price, which it opens at wherever the pools can
+// back it, and below wherever they can't (addAnswerToCpmmMulti2Pools): half
+// of what Other has, as cpmm-multi-1's split gives it
+// (createAnswerAndSumAnswersToOne), and never less than NEW_ANSWER_PROB.
+// Other priced every unlisted answer together, and halving it
 // claims nothing about which of them the new answer is. It also bounds what
 // the first buyer can take from the pools by Other's own price. A fixed 2%
 // opening didn't: an Other at 99% is a near-certain NO at 1%, so on a market
 // opened with Other alone, a Ṁ100 buy of the first answer added took 1,184
 // shares and left the pools paying Ṁ15 if it won. Opening at half, the same
-// buy takes 192, as it does on cpmm-multi-1. Below 4% Other the floor applies,
-// and Other gives what it can toward it, down to 1%.
+// buy takes 192, as it does on cpmm-multi-1. Below 4% Other it's the 2%, and
+// Other gives what it can toward it, down to 1%.
 export const newAnswerOpeningProb = (otherProb: number) =>
   Math.max(NEW_ANSWER_PROB, otherProb / 2)
 
 const clampP = (p: number, [lo, hi] = [MIN_CPMM_PROB, MAX_CPMM_PROB]) =>
   Math.min(hi, Math.max(lo, p))
+
+type Cpmm2Pools = {
+  [answerId: string]: { pool: { YES: number; NO: number }; p: number }
+}
+
+// Why a market's pools can't take another answer (addAnswerToCpmmMulti2Pools).
+export type AddAnswerRefusal =
+  // A p isn't in (0, 1), or a pool side or the fee isn't a number from 2^-1022
+  // (a double's smallest normal number: below it a side keeps fewer digits,
+  // and prices on it are off by more than a split can allow) to 1e300 (sums
+  // of a market's balances stay finite). That's the range the split works
+  // in. The answers table doesn't store pools outside it, and no trade or
+  // liquidity add comes near either end.
+  | { cause: 'pools' }
+  // The doubles can't hold the split: once rounded, it breaks what every
+  // split keeps: both sides of every pool positive and finite, every p in
+  // band (a listed answer's no further out than it was), prices summing to
+  // one, and every outcome paying what it did plus the fee, to within the
+  // rounding of the balances it pays from. A fold of Other's NO beyond its
+  // YES that is smaller than the listed pool's own rounding moves nothing
+  // and is not a refusal: beside 1e18 of each side, 25 is such a fold.
+  | { cause: 'precision' }
+  // Other's pool can't be priced at what the listed answers leave it with a
+  // p in [0.01, 0.99], and nor can the new answer's pool take the difference.
+  // That takes an Other whose p is already outside the band, which creation,
+  // liquidity adds and earlier splits never leave it.
+  | { cause: 'other-pool'; otherProb: number }
+  // No room for the new answer's price. Other is below otherProbNeeded, so it
+  // has less than a new answer's lowest opening to give above its own 1%, and
+  // the listed answers can't give the rest: their p is at its floor, and the
+  // new Other's NO can't put enough YES into every pool to free it.
+  // `answerId` is the listed answer keeping the most price it can't give, at
+  // `answerProb`. With that answer down to answerProbNeeded and Other up to
+  // otherProbNeeded by as much, on the same pools, the add goes through.
+  | {
+      cause: 'no-room'
+      otherProb: number
+      otherProbNeeded: number
+      answerId?: string
+      answerProb?: number
+      answerProbNeeded?: number
+    }
 
 // cpmm-multi-2: the pools after adding an answer to a sum-to-one market, which
 // splits "Other" into the new answer and a new Other. Other's pool belongs to
@@ -1525,50 +1701,189 @@ const clampP = (p: number, [lo, hi] = [MIN_CPMM_PROB, MAX_CPMM_PROB]) =>
 //   The new answer's NO side takes the fee's worth, or half if there's less,
 //   and the new Other's the rest. The fee is tiered by the market's liquidity
 //   per answer, so the new answer gets a pool of its own about as deep as the
-//   others', not a sliver of Other's.
+//   others', not a sliver of Other's. Where the fee is more than Other's
+//   matched mana, part of it deepens the new Other: where liquidity sits, not
+//   who's paid, and the new Other's NO is what sets are made of. All of the
+//   fee in the new answer refused 1,610 adds of 20,000 bound-pinned ones,
+//   against 705, and opened none higher. Where Other's YES beyond its NO dwarfs
+//   the fee, so that no p in band would price the new answer at its opening
+//   price on it (above 99(1 - q)/q - 1 times the new answer's NO share for an
+//   opening at q: 4,850 times at 2%, 296 at 25%, 98 at 50%), the
+//   new answer's side takes what that price needs out of the new Other's
+//   share, as far as the new Other can hold its own price without it
+//   (extraAt).
+// - Any `sets`: the same YES in every pool, out of the new Other's NO. YES in
+//   every answer pays the same whichever wins.
 // Every outcome then pays the fee more than it did, and nothing else changes.
 // A pool's p sets its prices without moving any value, so the prices come
-// last. The new answer opens at newAnswerOpeningProb(what Other has), which
-// comes out of the new Other down to 1%. The listed answers keep their prices unless that leaves
-// some still to find, which they give up in proportion to their prices. An
-// answer's p falls with its price and stays in [0.01, 0.99]. Where one
-// couldn't give its share, every pool first takes the same YES out of the new
-// Other's NO, which pays the same whichever answer wins and leaves each p more
-// room. Undefined if even that can't make room, which takes an answer above
-// 99%.
+// last, each on a p in [0.01, 0.99] (a listed answer's no further out than it
+// was):
+// - The new answer opens at newAnswerOpeningProb(what Other has before the
+//   split), never higher, where the pools can back that, and otherwise at
+//   the highest price they can back,
+//   which can be below the 1% bets are held to. Two things back it. Its own
+//   pool: one holding far more YES than NO can't be priced any higher than a
+//   p of 0.99 puts it, and the fee and what the new Other can spare are all
+//   the NO it gets. And room among the other prices, which comes next.
+// - Its price comes out of the new Other down to 1% (an Other below 1% keeps
+//   what it has), and the rest out of the listed answers, each the same share
+//   of its price. A listed answer's p falls with its price, so one near 0.01
+//   can't give its share. Sets leave its p more room, so the pools take the
+//   fewest that let each listed answer give its share, up to half the new
+//   Other's NO.
+// - Sets cost an answer priced at a p of 0.99 some of its price, as its p
+//   can't rise to hold it, and the new Other the NO it holds its own with.
+//   Where the sets a listed answer needs would cost the rest more than the
+//   new answer's price, the pools take the fewest that make room, none if
+//   none are needed, and the listed answers that can give more make up what
+//   the one at its floor can't.
+// - Where the listed answers can't give the opening price on up to half the
+//   new Other's NO as sets, the pools take as many as open the new answer
+//   highest, up to all the new Other can spare and still hold its price on
+//   the least NO a p of 0.99 asks (reserveAt).
+// No listed price rises, the new Other is never priced below what it keeps,
+// and the answers sum to one.
+//
+// It refuses only where no opening price works (AddAnswerRefusal). In a
+// market whose p are all in band that takes an Other below 2% beside listed
+// answers that can't give: with Other at 2% or more, Other alone has a new
+// answer's price to give. And it checks every split it returns against what
+// a split must keep, refusing one that rounding at the limits of a double
+// has broken.
 export function addAnswerToCpmmMulti2Pools(
-  poolsByAnswer: {
-    [answerId: string]: { pool: { YES: number; NO: number }; p: number }
-  },
+  poolsByAnswer: Cpmm2Pools,
   otherAnswerId: string,
   newAnswerId: string,
   answerCost: number
-) {
+):
+  | { pools: Cpmm2Pools; refusal?: undefined }
+  | { pools?: undefined; refusal: AddAnswerRefusal } {
+  // The balances it splits: from a double's smallest normal number (below
+  // it a side keeps fewer digits, and prices on it are off by more than the
+  // checks below allow) to 1e300 (sums of a market's balances stay finite).
+  // No market comes near either.
+  const isInRange = (side: number) => side >= 2 ** -1022 && side <= 1e300
+  const isUsable = ({ pool, p }: Cpmm2Pools[string]) =>
+    isInRange(pool.YES) && isInRange(pool.NO) && p > 0 && p < 1
+  if (!(answerCost <= 1e300) || !Object.values(poolsByAnswer).every(isUsable))
+    return { refusal: { cause: 'pools' } }
+
+  // Every split is held to what it must keep before it's returned, whatever
+  // arithmetic made it, and refused if it breaks any of it.
+  const checked = (
+    pools: Cpmm2Pools
+  ):
+    | { pools: Cpmm2Pools; refusal?: undefined }
+    | { pools?: undefined; refusal: AddAnswerRefusal } => {
+    const ids = Object.keys(poolsByAnswer)
+    const paid = Math.max(0, answerCost)
+    if (
+      Object.keys(pools).length !== ids.length + 1 ||
+      pools[newAnswerId] === undefined
+    )
+      return { refusal: { cause: 'precision' } }
+    // What each outcome pays is the sum of every NO, less the winner's NO,
+    // plus its YES. Summing 1e18 of NO and comparing totals would hide a Ṁ25
+    // slip, so this takes how much each balance moved, exactly, and allows
+    // each outcome only a few ulps of the NO balances it pays from that moved
+    // and of its own YES, which sets too small for it round away from.
+    const listedIds = ids.filter((id) => id !== otherAnswerId)
+    const was = poolsByAnswer[otherAnswerId].pool
+    const parts = [pools[newAnswerId].pool, pools[otherAnswerId].pool]
+    const noMoved = exactSum([
+      ...listedIds.flatMap((id) => [
+        pools[id].pool.NO,
+        -poolsByAnswer[id].pool.NO,
+      ]),
+      parts[0].NO,
+      parts[1].NO,
+      -was.NO,
+    ])
+    const noSize =
+      sumBy(listedIds, (id) =>
+        movedBy(poolsByAnswer[id].pool.NO, pools[id].pool.NO)
+      ) +
+      parts[0].NO +
+      Math.max(parts[1].NO, was.NO)
+    const pays = (
+      before: { YES: number; NO: number },
+      after: { YES: number; NO: number },
+      size: number
+    ) =>
+      Math.abs(
+        exactSum([noMoved, after.YES, -before.YES, -after.NO, before.NO]) - paid
+      ) <=
+      16 * Number.EPSILON * size + 8 * Number.EPSILON * Math.max(paid, 1)
+    const conserves =
+      listedIds.every((id) => {
+        const { pool: before } = poolsByAnswer[id]
+        const { pool: after } = pools[id]
+        return pays(
+          before,
+          after,
+          noSize -
+            movedBy(before.NO, after.NO) +
+            Math.max(before.YES, after.YES)
+        )
+      }) &&
+      parts.every((after) =>
+        pays(was, after, noSize + Math.max(after.YES, was.YES))
+      )
+    const sane = ([id, { pool, p }]: [string, Cpmm2Pools[string]]) => {
+      const was = id === otherAnswerId ? undefined : poolsByAnswer[id]?.p
+      const lo = Math.min(MIN_CPMM_PROB, was ?? MIN_CPMM_PROB)
+      const hi = Math.max(MAX_CPMM_PROB, was ?? MAX_CPMM_PROB)
+      return (
+        Number.isFinite(pool.YES) &&
+        Number.isFinite(pool.NO) &&
+        pool.YES > 0 &&
+        pool.NO > 0 &&
+        p > 0 &&
+        p < 1 &&
+        p >= lo - 1e-12 &&
+        p <= hi + 1e-12
+      )
+    }
+    const total = sumBy(Object.values(pools), ({ pool, p }) =>
+      getCpmmProbability(pool, p)
+    )
+    return Object.entries(pools).every(sane) &&
+      Math.abs(total - 1) <= 1e-9 &&
+      conserves
+      ? { pools }
+      : { refusal: { cause: 'precision' } }
+  }
+
   const { YES: y, NO: n } = poolsByAnswer[otherAnswerId].pool
   const fee = Math.max(0, answerCost)
   const delta = Math.max(0, n - y)
   const mana = fee + Math.min(y, n)
-  if (!(mana > 0)) return undefined
   const newNo = fee > 0 ? Math.min(fee, mana / 2) : mana / 2
 
   // Listed answers that hold their price without the budget go first; the rest
   // take it cheapest first, and any it can't cover gives a little of its price.
-  const listed: {
-    [answerId: string]: { pool: { YES: number; NO: number }; p: number }
-  } = {}
+  const listed: Cpmm2Pools = {}
   let budget = (mana - newNo) / 2
   let cost = 0
   const pending: string[] = []
+  let representable = true
+  const take = (
+    id: string,
+    folded: { pool: { YES: number; NO: number }; p: number }
+  ) => {
+    const exact = exactFold(poolsByAnswer[id].pool, folded.pool, delta)
+    if (!exact) representable = false
+    else {
+      cost += exact.cost
+      budget -= exact.cost
+      listed[id] = { pool: exact.pool, p: folded.p }
+    }
+  }
   for (const [id, { pool, p }] of Object.entries(poolsByAnswer)) {
     if (id === otherAnswerId) continue
     const folded = foldIntoListedAnswer(pool, p, delta, 0, 'free')
-    if (!folded) {
-      pending.push(id)
-      continue
-    }
-    cost += folded.cost
-    budget -= folded.cost
-    listed[id] = { pool: folded.pool, p: folded.p }
+    if (!folded) pending.push(id)
+    else take(id, folded)
   }
   const topUpCost = (id: string) => {
     const { pool, p } = poolsByAnswer[id]
@@ -1577,11 +1892,9 @@ export function addAnswerToCpmmMulti2Pools(
   }
   for (const id of sortBy(pending, topUpCost)) {
     const { pool, p } = poolsByAnswer[id]
-    const folded = foldIntoListedAnswer(pool, p, delta, budget, 'any')!
-    cost += folded.cost
-    budget -= folded.cost
-    listed[id] = { pool: folded.pool, p: folded.p }
+    take(id, foldIntoListedAnswer(pool, p, delta, budget, 'any')!)
   }
+  if (!representable) return { refusal: { cause: 'precision' } }
 
   const yesOver = Math.max(0, y - n)
   const otherNo = mana - newNo - cost
@@ -1595,48 +1908,203 @@ export function addAnswerToCpmmMulti2Pools(
     return [Math.min(MIN_CPMM_PROB, p), Math.max(MAX_CPMM_PROB, p)]
   }
 
-  // What Other has sets what the new answer opens at. A market opened with
-  // Other alone sums to one only from this split, so its first answer and its
-  // new Other open at 50% each.
-  const openAt = newAnswerOpeningProb(room)
+  // What Other has before the split sets what the new answer opens at, and
+  // it never opens higher. Folding Other's NO beyond its YES can take some of
+  // a listed answer's price where its p can't hold it, which leaves more than
+  // Other had to share out: the new Other takes that, not the new answer (one
+  // trade on a new market at 99% gets there: Other at 2.66% opened the new
+  // answer at 2.13%). A market opened with Other alone sums to one only from
+  // this split, so its first answer and its new Other open at 50% each.
+  const openAt = newAnswerOpeningProb(
+    1 -
+      sumBy(listedIds, (id) =>
+        getCpmmProbability(poolsByAnswer[id].pool, poolsByAnswer[id].p)
+      )
+  )
 
-  // The new answer's and the new Other's pools and prices with `sets` YES
-  // added to every pool, out of the new Other's NO, and what that leaves the
-  // listed answers to keep between them.
-  const partsAt = (sets: number) => {
-    const newPool = { YES: yesOver + sets + newNo, NO: newNo }
-    const otherPool = { YES: yesOver + otherNo, NO: otherNo - sets }
-    const newProb = getCpmmProbability(
-      newPool,
-      clampP(pForProbability(newPool, openAt))
+  // The NO a pool holding `yes` more YES than NO is priced at q on, at a
+  // given p. At a p of 0.99 that's the least NO a p in band prices it there
+  // with: a pool is priced by a sliver of its NO there, so q takes NO in
+  // proportion to the YES. At a p of 0.01 it's the most, for a q below 1%.
+  const noAt = (yes: number, q: number, p: number) => {
+    const r = odds(q) / odds(p)
+    return (r * yes) / (1 - r)
+  }
+  // The new answer's and the new Other's pools with `sets` YES added to every
+  // pool, out of the new Other's NO, and `extra` mana moved from the new
+  // Other's share to the new answer's. Both parts hold Other's YES beyond its
+  // NO, so the pools pay the same whichever answer wins.
+  const newPoolAt = (sets: number, extra: number) => ({
+    YES: yesOver + sets + newNo + extra,
+    NO: newNo + extra,
+  })
+  const otherPoolAt = (sets: number, extra: number) => ({
+    YES: yesOver + otherNo - extra,
+    NO: otherNo - sets - extra,
+  })
+  const withSets = (pool: { YES: number; NO: number }, sets: number) => ({
+    YES: pool.YES + sets,
+    NO: pool.NO,
+  })
+  // What the new answer's pool prices it at when it aims for `openTo`: that,
+  // as near as a p in band allows.
+  const newProbAt = (sets: number, extra: number, openTo: number) => {
+    const pool = newPoolAt(sets, extra)
+    return getCpmmProbability(pool, clampP(pForProbability(pool, openTo)))
+  }
+  // The new Other gives what it can toward the new answer, down to 1%.
+  const otherTargetFor = (newProb: number) =>
+    room < MIN_CPMM_PROB ? room : Math.max(MIN_CPMM_PROB, room - newProb)
+  // The most the new Other's pool can be priced at with all of its NO. That
+  // covers what Other has, give or take the hair a market's prices can be off
+  // summing to one.
+  const otherMost = getCpmmProbability(otherPoolAt(0, 0), MAX_CPMM_PROB)
+  // The least NO the new Other can be left and still hold its price, whatever
+  // takes the rest (sets, or NO for the new answer). A pool holding `yes` more
+  // YES than NO is priced at q by a p of 0.99 on NO in proportion to the YES
+  // (noAt), and q is at least the lowest price it can be asked to hold: what
+  // Other has below 1%, else 1% or what the opening leaves it. A pool with as
+  // many YES as NO is priced at its p on any NO, so it keeps a hair of what
+  // it has. That's all a p in band asks, and splitAt checks each split
+  // against its own price.
+  const lowestTarget =
+    room < MIN_CPMM_PROB ? room : Math.max(MIN_CPMM_PROB, room - openAt)
+  const reserveRate = noAt(1, lowestTarget, MAX_CPMM_PROB)
+  const reserveAt = (sets: number) =>
+    Math.max(reserveRate * (yesOver + sets), otherNo * 1e-12)
+  // The most sets the new Other can spare: otherNo - sets >= reserveAt(sets).
+  const allSets = Math.max(
+    0,
+    Math.min(
+      otherNo * (1 - 1e-12),
+      (otherNo - reserveRate * yesOver) / (1 + reserveRate)
     )
-    // The new Other gives what it can toward the new answer, down to 1%.
-    const otherTarget =
-      room < MIN_CPMM_PROB ? room : Math.max(MIN_CPMM_PROB, room - newProb)
-    const otherP = clampP(pForProbability(otherPool, otherTarget))
-    const keep = 1 - newProb - getCpmmProbability(otherPool, otherP)
-    return { newPool, otherPool, otherP, keep }
+  )
+  // The mana the new answer's pool takes beyond the fee's worth to open at
+  // `openTo`. Where Other's YES beyond its NO is far above newNo (above
+  // 99(1 - q)/q - 1 times it for an opening at q: 4,850 times at 2%, 1,880
+  // at 5%, 296 at 25%, 98 at 50%, so an Other near 0% holding a heavy
+  // position against it, or a mid-priced Other whose pool is YES-heavy at a
+  // high p beside a small fee), no p in band prices the new answer at that
+  // on newNo alone: it opens below it, even below the 1% bets are held to.
+  // It takes what the price needs from the new Other's share, as far as
+  // the new Other can spare it and still hold its own price at a p no higher
+  // than 0.99; where it can't spare it all, as much as it can, which leaves
+  // the new answer as near its price as the mana allows. The new Other keeps
+  // the least NO it can hold its price on (reserveAt).
+  // It also takes the NO a new Other below 1% can't hold. Other stays at what
+  // it has there, and a pool is priced no lower than a p of 0.01 puts it: a
+  // fee far above Other's own NO would leave the new Other more NO than that
+  // prices at what Other had, and lift it by up to 1%, out of the listed
+  // answers' prices.
+  const extraAt = (sets: number, openTo: number) => {
+    const spare = otherNo - sets - reserveAt(sets)
+    const yes = yesOver + sets
+    const otherHolds =
+      room < MIN_CPMM_PROB && yes > 0
+        ? noAt(yes, room, MIN_CPMM_PROB)
+        : Infinity
+    const least = Math.max(0, Math.min(spare, otherNo - sets - otherHolds))
+    const needed = noAt(yes, openTo, MAX_CPMM_PROB) - newNo
+    const most = Math.min(Math.max(least, needed), spare)
+    if (!(most > least)) return least
+    // Whether the new Other holds its price on what `extra` leaves it, with
+    // the new answer at newProb.
+    const holdsAt = (extra: number, newProb: number) =>
+      pForProbability(otherPoolAt(sets, extra), otherTargetFor(newProb)) <=
+      MAX_CPMM_PROB
+    const otherHoldsAt = (extra: number) =>
+      holdsAt(extra, newProbAt(sets, extra, openTo))
+    if (otherHoldsAt(most)) return most
+    // The most extra that `holds`, between one that does and one that doesn't.
+    const mostThat = (
+      holds: (extra: number) => boolean,
+      from: number,
+      to: number
+    ) => {
+      let [lo, hi] = [from, to]
+      for (let i = 0; i < 100; i++) {
+        const mid = lo + (hi - lo) / 2
+        if (!(mid > lo && mid < hi)) break
+        if (holds(mid)) lo = mid
+        else hi = mid
+      }
+      return lo
+    }
+    // The new Other holds its price over one stretch of `extra`, if at all.
+    // It ends where the new Other is left too little NO for the least it
+    // could be asked to hold, its price with the new answer at openTo:
+    let top = most
+    if (!holdsAt(most, openTo)) {
+      if (!holdsAt(least, openTo)) return least
+      top = mostThat((extra) => holdsAt(extra, openTo), least, most)
+      if (otherHoldsAt(top)) return top
+    }
+    // or sooner, where the two parts can't hold what Other had between them.
+    // Short of openTo each is priced by a sliver of its NO, and together they
+    // hold the most with the NO split evenly. So the stretch starts with no
+    // extra, where the new answer's price leaves the new Other little enough
+    // to hold, or it takes in the even split.
+    if (otherHoldsAt(least)) return mostThat(otherHoldsAt, least, top)
+    const even = (otherNo - sets - newNo) / 2
+    if (even > least && even < top && otherHoldsAt(even))
+      return mostThat(otherHoldsAt, even, top)
+    return least
   }
 
-  const splitAt = (sets: number) => {
-    const { newPool, otherPool, otherP, keep } = partsAt(sets)
-    const withSets = (pool: { YES: number; NO: number }) => ({
-      YES: pool.YES + sets,
-      NO: pool.NO,
-    })
+  // The new answer's and the new Other's pools and prices with `sets` YES
+  // added to every pool and the new answer aiming to open at `openTo`, and
+  // what that leaves the listed answers to keep between them.
+  const partsAt = (sets: number, openTo: number) => {
+    const extra = extraAt(sets, openTo)
+    const newPool = newPoolAt(sets, extra)
+    const otherPool = otherPoolAt(sets, extra)
+    const newProb = newProbAt(sets, extra, openTo)
+    const otherP = clampP(pForProbability(otherPool, otherTargetFor(newProb)))
+    const otherProb = getCpmmProbability(otherPool, otherP)
+    const keep = 1 - newProb - otherProb
+    return { newPool, otherPool, newProb, otherP, otherProb, keep }
+  }
+
+  type Split = { pools: Cpmm2Pools; opening: number }
+  const works = (at: Split | 'short' | 'over'): at is Split =>
+    typeof at === 'object'
+  // The split with `sets` and the new answer aiming to open at `openTo`.
+  // 'short' where that leaves too little room: the listed answers can't give
+  // that much of their prices, or the new answer's pool can't be priced as
+  // low as what they give. More sets make room, and so does a lower opening.
+  // 'over' where it leaves too much: the sets cost the new Other the NO it
+  // holds its price with, or a listed answer priced at a p of 0.99 more than
+  // its share, and the new answer would have to open above its price to take
+  // up the difference, or above anything its pool can be priced at. Fewer
+  // sets cost less.
+  const splitAt = (sets: number, openTo: number): Split | 'short' | 'over' => {
+    const { newPool, otherPool, newProb, otherP, otherProb, keep } = partsAt(
+      sets,
+      openTo
+    )
+    // Sets mustn't cost the new Other its price. What its pool couldn't hold
+    // even with all of its NO, the new answer takes up, sets or no sets.
+    const otherTarget = otherTargetFor(newProb)
+    const otherShort = Math.max(0, otherTarget - otherProb)
+    if (sets > 0 && otherProb < Math.min(otherTarget, otherMost) * (1 - 1e-13))
+      return 'over'
     // Each listed answer at s of its price, as near as its p allows.
     const pAt = (id: string, s: number) =>
       s === 1 && sets === 0
         ? listed[id].p
         : clampP(
-            pForProbability(withSets(listed[id].pool), s * probs[id]),
+            pForProbability(withSets(listed[id].pool, sets), s * probs[id]),
             bounds(id)
           )
     const keptAt = (s: number) =>
       sumBy(listedIds, (id) =>
-        getCpmmProbability(withSets(listed[id].pool), pAt(id, s))
+        getCpmmProbability(withSets(listed[id].pool, sets), pAt(id, s))
       )
-    if (keptAt(0) > keep) return undefined
+    // Within rounding, as the two checks below: with every listed answer at
+    // its p floor, keptAt(0) and keep reach the same sum by different
+    // arithmetic, and a strict comparison refused the add by an ulp.
+    if (keptAt(0) > keep + 1e-12) return 'short'
     let [lo, hi] = [0, 1]
     // Within rounding of keeping every price, they keep them exactly.
     if (keptAt(1) <= keep + 1e-12) lo = 1
@@ -1646,11 +2114,9 @@ export function addAnswerToCpmmMulti2Pools(
         if (keptAt(mid) > keep) hi = mid
         else lo = mid
       }
-    const pools: {
-      [answerId: string]: { pool: { YES: number; NO: number }; p: number }
-    } = {}
+    const pools: Cpmm2Pools = {}
     for (const id of listedIds)
-      pools[id] = { pool: withSets(listed[id].pool), p: pAt(id, lo) }
+      pools[id] = { pool: withSets(listed[id].pool, sets), p: pAt(id, lo) }
     pools[otherAnswerId] = { pool: otherPool, p: otherP }
     // The new answer takes exactly what's left, so the answers sum to one.
     const left =
@@ -1659,19 +2125,24 @@ export function addAnswerToCpmmMulti2Pools(
     // Rounding in what's left can carry its p a hair past an edge it was held
     // at, where it stays, leaving the sum off by no more than the rounding.
     const newP = clampP(pForProbability(newPool, left))
-    if (!(Math.abs(getCpmmProbability(newPool, newP) - left) <= 1e-12))
-      return undefined
+    const opening = getCpmmProbability(newPool, newP)
+    if (!(Math.abs(opening - left) <= 1e-12))
+      return opening > left ? 'short' : 'over'
+    // Nor a listed answer more of its price than the new answer was to take,
+    // and never the new answer above its opening price.
+    if (sets > 0 && opening > newProb + otherShort + 1e-12) return 'over'
+    if (opening > openAt * (1 + 1e-12)) return 'over'
     pools[newAnswerId] = { pool: newPool, p: newP }
-    return pools
+    return { pools, opening }
   }
 
   // The share of its price every listed answer keeps, if each can.
-  const { keep } = partsAt(0)
+  const { keep } = partsAt(0, openAt)
   const share = keep >= 1 - room - 1e-12 ? 1 : keep / (1 - room)
   // An answer's p falls with its price, so one near the bottom of its bounds
   // can't give its share. YES added to its pool raises the p any price needs,
   // so every pool takes the same YES, the fewest that let each give its share,
-  // out of the new Other's NO, which keeps at least half.
+  // out of the new Other's NO, planned within half of it.
   const setsNeeded = (id: string) => {
     const target = share * probs[id]
     const { YES, NO } = listed[id].pool
@@ -1679,10 +2150,171 @@ export function addAnswerToCpmmMulti2Pools(
     const sets = (odds(lo) * NO) / odds(target) - YES
     return isFinite(sets) ? sets : 0
   }
-  const most = Math.max(0, otherNo / 2)
+  const most = Math.max(0, Math.min(otherNo / 2, allSets))
   const sets =
     share >= 1 ? 0 : Math.min(most, Math.max(0, ...listedIds.map(setsNeeded)))
-  return splitAt(sets) ?? (sets < most ? splitAt(most) : undefined)
+
+  // As planned, wherever that opens the new answer at its price.
+  const isFull = (at: Split) => at.opening >= openAt * (1 - 1e-9)
+  const planned = splitAt(sets, openAt)
+  if (works(planned) && (sets === 0 || isFull(planned)))
+    return checked(planned.pools)
+
+  // Otherwise the sets planned are too many (the split is 'over', or opens
+  // the new answer lower than fewer sets would) or too few. Sets lower the
+  // least the listed answers can keep and the most they can, and leave the
+  // new answer and the new Other less NO to be priced on. So a split aiming
+  // for the opening price is 'short' up to some number of sets and 'over'
+  // past another, and works in between, lower the more sets there are.
+  const none = sets === 0 ? planned : splitAt(0, openAt)
+  if (none === 'over')
+    return { refusal: { cause: 'other-pool', otherProb: room } }
+  if (works(none)) {
+    // No sets open the new answer highest. The plan's give each listed answer
+    // its share, so they stand where they open it as high.
+    const asHigh =
+      works(planned) && planned.opening >= none.opening * (1 - 1e-9)
+    return checked((asHigh ? planned : none).pools)
+  }
+
+  // With no sets the listed answers can't give what the new answer's pool
+  // could open at. The highest opening on up to `limit` sets, and the most
+  // of them that are too few to open it at what its pool could.
+  const openingWithin = (limit: number) => {
+    let tooFew = 0
+    let fewest = limit
+    let found = splitAt(limit, openAt)
+    if (found === 'short') tooFew = limit
+    else
+      for (let i = 0; i < 60; i++) {
+        const mid = tooFew + (fewest - tooFew) / 2
+        if (!(mid > tooFew && mid < fewest)) break
+        const at = splitAt(mid, openAt)
+        if (at === 'short') tooFew = mid
+        else [fewest, found] = [mid, at]
+      }
+    // Halving from the limit reaches sets no closer to none than a 2^60th of
+    // it. Where every count it tried was too many, a window that works can
+    // still lie below, or between two of them: a listed answer on a pool of
+    // next to nothing, priced at a p of 0.99, loses its price to sets a
+    // fraction of its YES, so they work from 1e-22 to 1e-19, say, with a
+    // limit of 6. There it halves their order of magnitude instead.
+    if (!works(found) && tooFew === 0 && limit > 0) {
+      const least = Math.log(Number.MIN_VALUE)
+      let [lo, hi] = [least, Math.log(limit)]
+      for (let i = 0; i < 60; i++) {
+        const mid = lo + (hi - lo) / 2
+        if (!(mid > lo && mid < hi)) break
+        const at = splitAt(Math.exp(mid), openAt)
+        if (at === 'short') lo = mid
+        else {
+          hi = mid
+          if (works(at)) [fewest, found] = [Math.exp(mid), at]
+        }
+      }
+      if (lo > least) tooFew = Math.exp(lo)
+    }
+    const fewestSplit = works(found) ? found : undefined
+    if (fewestSplit && isFull(fewestSplit))
+      return { split: fewestSplit, tooFew }
+    // The fewest sets that work don't open the new answer at its price, if
+    // any work at all. On too few, the listed answers can't give what its
+    // pool could open at, but they can give something less, and more of it
+    // the more sets there are. So the highest opening is one of two: on the
+    // fewest sets that work, or on the most that are too few, at the most
+    // the listed answers give there, above which the split is 'short'.
+    let lowered: Split | undefined
+    let [fits, tooHigh] = [0, openAt]
+    for (let i = 0; i < 60; i++) {
+      const mid = fits + (tooHigh - fits) / 2
+      if (!(mid > fits && mid < tooHigh)) break
+      const at = splitAt(tooFew, mid)
+      if (at === 'short') tooHigh = mid
+      else {
+        fits = mid
+        if (works(at)) lowered = at
+      }
+    }
+    const split =
+      fewestSplit && !(lowered && lowered.opening > fewestSplit.opening)
+        ? fewestSplit
+        : lowered
+    return { split, tooFew }
+  }
+  // Sets take the new Other's NO, up to all it can spare and hold its price.
+  // Within half of it where that opens the new answer at its price; else
+  // whatever count opens it highest, so it opens low only where no count of
+  // sets backs more.
+  const withinHalf = openingWithin(most)
+  if (withinHalf.split && isFull(withinHalf.split))
+    return checked(withinHalf.split.pools)
+  const beyond = allSets > most ? openingWithin(allSets) : withinHalf
+  const best =
+    withinHalf.split &&
+    !(
+      beyond.split &&
+      beyond.split.opening > withinHalf.split.opening * (1 + 1e-9)
+    )
+      ? withinHalf.split
+      : beyond.split
+  if (best) return checked(best.pools)
+  const { tooFew } = beyond
+
+  // Not even the lowest price the new answer's pool can be given fits: the
+  // least it opens at, what the new Other keeps and the least the listed
+  // answers keep come to more than 1.
+  const extra = extraAt(tooFew, 0)
+  const lowest = getCpmmProbability(newPoolAt(tooFew, extra), MIN_CPMM_PROB)
+  const otherPool = otherPoolAt(tooFew, extra)
+  const otherKeeps = getCpmmProbability(
+    otherPool,
+    clampP(pForProbability(otherPool, otherTargetFor(lowest)))
+  )
+  const floors = mapValues(listed, ({ pool }, id) =>
+    getCpmmProbability(withSets(pool, tooFew), bounds(id)[0])
+  )
+  const kept = sum(Object.values(floors))
+  // Other has the difference to give once it's that much above 1%. It takes
+  // less where the price Other gains comes off the listed answer that keeps
+  // the most: the least an answer can keep falls faster than its price. So
+  // the level is found for price moved to Other from that answer, on the
+  // pools as they are.
+  const answerId = maxBy(listedIds, (id) => floors[id])
+  const shortAt = (other: number) => {
+    const otherKeeps = Math.min(other, MIN_CPMM_PROB)
+    if (answerId === undefined) return lowest + otherKeeps + kept - 1
+    const was = probs[answerId]
+    const now = was - (other - room)
+    const floorOdds =
+      now > 0 ? (odds(now) * odds(floors[answerId])) / odds(was) : 0
+    const floor = floorOdds / (1 + floorOdds)
+    return lowest + otherKeeps + kept - floors[answerId] + floor - 1
+  }
+  let needed =
+    Math.max(room, MIN_CPMM_PROB) + Math.max(0, lowest + otherKeeps + kept - 1)
+  if (shortAt(room) > 0 && shortAt(needed) <= 0) {
+    let tooLow = room
+    for (let i = 0; i < 60; i++) {
+      const mid = tooLow + (needed - tooLow) / 2
+      if (!(mid > tooLow && mid < needed)) break
+      if (shortAt(mid) > 0) tooLow = mid
+      else needed = mid
+    }
+  }
+  return {
+    refusal: {
+      cause: 'no-room',
+      otherProb: room,
+      otherProbNeeded: needed,
+      ...(answerId === undefined
+        ? {}
+        : {
+            answerId,
+            answerProb: probs[answerId],
+            answerProbNeeded: probs[answerId] - (needed - room),
+          }),
+    },
+  }
 }
 
 // cpmm-multi-2: lossless whole-market liquidity add for INDEPENDENT (non-sum-to-one / "Set")
