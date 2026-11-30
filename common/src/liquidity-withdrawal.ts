@@ -1058,7 +1058,7 @@ const planByShares = (
         }
       : { fraction: amount / totalPending, poolAsked: 0 }
   const fits = (amount: number) => {
-    if (!(amount > 0)) return false
+    if (!(amount > 0 && amount <= LIQUIDITY_MAGNITUDE_LIMIT)) return false
     const { fraction, poolAsked } = partsOf(amount)
     return evaluate(fraction, poolAsked).ok
   }
@@ -1069,7 +1069,11 @@ const planByShares = (
   // larger one, so a search can't find the largest that passes; this makes
   // what it finds the largest.
   const poolLimit = getPoolLimit(pools, switches.linkedPoolWithdrawalEnabled)
-  const most = largestThatFits(exactSum([totalPending, poolLimit]), fits)
+  // Within the limit, as an amount asked for is.
+  const most = largestThatFits(
+    Math.min(exactSum([totalPending, poolLimit]), LIQUIDITY_MAGNITUDE_LIMIT),
+    fits
+  )
   const overMost = (amount: number) => toCents(amount) > toCents(most)
   const overMostRefusal = () =>
     refuse(
@@ -1399,8 +1403,9 @@ const planBeforeShares = (
   const poolLimit = linked ? 0 : getPoolLimit(pools, false)
   const mostWithdrawable = () =>
     largestThatFits(
-      Math.min(pending + poolLimit, netTotal),
-      (amount) => amount > 0 && evaluate(amount).ok
+      Math.min(pending + poolLimit, netTotal, LIQUIDITY_MAGNITUDE_LIMIT),
+      (amount) =>
+        amount > 0 && amount <= LIQUIDITY_MAGNITUDE_LIMIT && evaluate(amount).ok
     )
 
   if ('amount' in request) {

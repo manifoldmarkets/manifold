@@ -429,18 +429,23 @@ export function getLiquidityDeployPlan(args: {
     const joint = bucket.joint <= 1 ? bucket.joint : pace * bucket.joint
     const rows = bucket.rows
       .map((row) => {
-        const dust = row.pending <= LP_PENDING_DUST
-        const taken = dust
-          ? row.pending
-          : getRowDeployAmount({
-              amount: rowsById[row.id].amount,
-              pending: row.pending,
-            })
+        // Off the row's pending, and the mana that is of the bucket: less
+        // than the part where the bucket holds less than its rows say.
+        const part = getRowDeployAmount({
+          amount: rowsById[row.id].amount,
+          pending: row.pending,
+        })
+        const funded = bucket.scale === 1 ? part : part * bucket.scale
+        // Dust as funded, after the bucket's scale: a part the bucket backs
+        // with a subnormal is as untrustworthy an issue as a tiny row. All
+        // of the row goes, with all the bucket backs it with.
+        const dust =
+          row.pending <= LP_PENDING_DUST ||
+          (funded > 0 && funded <= LP_PENDING_DUST)
         return {
           ...row,
-          // Off the row's pending, and the mana that is of the bucket.
-          taken,
-          amount: bucket.scale === 1 ? taken : taken * bucket.scale,
+          taken: dust ? row.pending : part,
+          amount: dust ? row.own : funded,
           dust,
         }
       })
@@ -592,8 +597,10 @@ export function getLiquidityDeployPlan(args: {
   })
   // What the run would leave in the pools, and the run's total, within the
   // limit too: a run that would take a pool past it waits whole, and its
-  // pending liquidity stays pending, to be withdrawn or paid out at
-  // resolution as pending is, so nothing of it is lost.
+  // pending liquidity stays pending, to be withdrawn (the market is under
+  // the limit) or paid out at resolution, so nothing of it is lost. A
+  // market already past it waits whole too (above), and its pending is
+  // paid out at resolution.
   const amount = exactSum(deposits.map((d) => d.amount))
   if (
     !(Math.abs(amount) <= LIQUIDITY_MAGNITUDE_LIMIT) ||
@@ -632,12 +639,24 @@ export function getLiquidityDeployPlan(args: {
 }
 
 // How close a deposit has to come to paying every outcome its amount more:
-// within DEPOSIT_TOLERANCE of it, or DEPOSIT_ROUNDING of a mana for one
-// too small for that, and never off by half of it or more. Not the pools'
-// own rounding: a pool side of 2^52 takes 1.25 as 1, which would take a
-// quarter off pending for nothing.
+// within DEPOSIT_TOLERANCE of it, DEPOSIT_ROUNDING of a mana, or the pools'
+// own rounding of the sides that outcome is paid from, whichever is most,
+// and never off by half of it or more (a deposit too small for the pools to
+// hold at all). The pools' rounding is an ulp of the largest side after, for
+// each side the outcome's sum rounds: 1 for a binary side, the number of
+// answers for a linked outcome (its own NO cancels). The magnitude limit is
+// what makes that safe: below Ṁ1e9 an ulp, its exponent rounded up, is at
+// most 2^-22 (2.4e-7), so a run moves no more than 2.4e-7 of a mana on a
+// binary market and 4.8e-5 on a linked one of 200 answers, at the limit.
+// Without it, a pool side of 2^52 took 1.25 as 1. On ordinary pools the
+// rounding is what decides: an outcome of a 50/30/20 market with a side of
+// 5,209,761.21 gains 0.9999999988 on Ṁ1, which 1e-9 alone refused forever.
 const DEPOSIT_TOLERANCE = 1e-9
 const DEPOSIT_ROUNDING = 1e-9
+
+// An ulp of x or more: 2^(e - 52) for the power of two 2^e at or above it.
+const ulpAtMost = (x: number) =>
+  x > 0 && Number.isFinite(x) ? 2 ** (Math.ceil(Math.log2(x)) - 52) : 0
 
 // Whether pools that went from `before` to `after` (each answer's sides, in
 // the same order; one pool for a binary market) pay every outcome `amount`
@@ -649,23 +668,29 @@ const depositsExactly = (
   after: { YES: number; NO: number }[],
   amount: number
 ) => {
-  const close = (gain: number) =>
+  const largest = Math.max(...after.flatMap((a) => [a.YES, a.NO]))
+  const close = (gain: number, sides: number) =>
     Number.isFinite(gain) &&
     Math.abs(gain - amount) <=
-      Math.max(DEPOSIT_TOLERANCE * amount, DEPOSIT_ROUNDING) &&
+      Math.max(
+        DEPOSIT_TOLERANCE * amount,
+        DEPOSIT_ROUNDING,
+        sides * ulpAtMost(largest)
+      ) &&
     Math.abs(gain - amount) < amount / 2
   // Added up as the decimals the sides are stored as, which is what each
   // outcome then pays (a double's shortest decimal form, not its binary
   // value: at 8e14 a side's stored gain was 0.1 for 0.125 taken off).
   if (before.length === 1)
     return (
-      close(exactDecimalSum([after[0].YES, -before[0].YES])) &&
-      close(exactDecimalSum([after[0].NO, -before[0].NO]))
+      close(exactDecimalSum([after[0].YES, -before[0].YES]), 1) &&
+      close(exactDecimalSum([after[0].NO, -before[0].NO]), 1)
     )
   const noGains = before.flatMap((b, i) => [after[i].NO, -b.NO])
   return before.every((b, j) =>
     close(
-      exactDecimalSum([...noGains, after[j].YES, -b.YES, -after[j].NO, b.NO])
+      exactDecimalSum([...noGains, after[j].YES, -b.YES, -after[j].NO, b.NO]),
+      before.length
     )
   )
 }

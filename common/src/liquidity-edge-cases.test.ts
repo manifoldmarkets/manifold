@@ -307,23 +307,23 @@ describe('the drizzle', () => {
     expect(getRowDeployAmount({ amount: 100, pending: 100 })).toBe(25)
   })
 
-  it("takes nothing off pending that the pools as stored can't hold whole (the GPT reviewer: part of it in)", () => {
+  it("puts in a part the pools hold to within their own rounding, and takes nothing off pending that they can't hold (the GPT reviewer)", () => {
     // Sides of 605,326,998.234: a part of 1e-6 is stored as 9e-7 more on
-    // each (the decimals a side is kept as), and 1e-6 would come off
-    // pending for a pool paid 9e-7 more. (The reviewer's: sides of 8e14
-    // were stored 0.1 more for 0.125 taken off; past the limit now.)
-    const sides = { YES: 605326998.234, NO: 605326998.234 }
-    const plan = run(
-      { kind: 'binary', pool: sides, p: 0.5 },
+    // each, off by 1e-7, within the side's own rounding (an ulp there is
+    // 1.2e-7): it goes in.
+    const near = run(
+      {
+        kind: 'binary',
+        pool: { YES: 605326998.234, NO: 605326998.234 },
+        p: 0.5,
+      },
       { market: 4e-6, answers: {} },
       [par('a', 605326998), add('b', 4e-6, 'b1')]
     )
-    expect(plan.rows).toEqual([])
-    expect(plan.amount).toBe(0)
-    expect(plan.buckets[0]).toMatchObject({ after: 4e-6, own: 0, joint: 0 })
-    expect(plan.buckets[0].waits).toMatch(/so little/)
-    // Where the side as stored grows by the part exactly, it goes in, though
-    // as a double it is 1.0133e-6 more: sides of 5e8.
+    expect(near.rows).toEqual([
+      expect.objectContaining({ id: 'b1', amount: 1e-6 }),
+    ])
+    // Sides of 5e8 grow by it exactly, as stored.
     const exact = run(
       { kind: 'binary', pool: { YES: 5e8, NO: 5e8 }, p: 0.5 },
       { market: 4e-6, answers: {} },
@@ -332,6 +332,18 @@ describe('the drizzle', () => {
     expect(exact.rows).toEqual([
       expect.objectContaining({ id: 'b1', amount: 1e-6 }),
     ])
+    // A part the sides can't take at all: 3e-8 on sides of 999,999,999.9,
+    // under half an ulp, moves neither. It waits, and nothing comes off
+    // pending.
+    const lost = run(
+      { kind: 'binary', pool: { YES: 999999999.9, NO: 999999999.9 }, p: 0.5 },
+      { market: 3e-8, answers: {} },
+      [par('a', 999999999), add('b', 3e-8, 'b1')]
+    )
+    expect(lost.rows).toEqual([])
+    expect(lost.amount).toBe(0)
+    expect(lost.buckets[0]).toMatchObject({ after: 3e-8, own: 0, joint: 0 })
+    expect(lost.buckets[0].waits).toMatch(/so little/)
   })
 
   it('leaves a market past the magnitude limit pending, writing nothing (the GPT reviewer: 2^55)', () => {
@@ -814,4 +826,89 @@ describe("a new answer's LP shares, priced on the split of #4124", () => {
         6
       )
     })
+})
+
+describe('the review of 130270e49', () => {
+  const run = (
+    pools: Parameters<typeof getLiquidityDeployPlan>[0]['pools'],
+    buckets: Parameters<typeof getLiquidityDeployPlan>[0]['buckets'],
+    liquidities: LiquidityProvision[]
+  ) =>
+    getLiquidityDeployPlan({
+      pools,
+      buckets,
+      liquidities,
+      jointPace: { market: 0.5, answer: 0.5 },
+      now: 1,
+    })
+  const linked = (probs: number[], ante: number): MultiPools =>
+    Object.fromEntries(
+      cpmmMulti2SumToOneCreationPools(probs, ante).map((x, i) => [
+        'a' + i,
+        { pool: { YES: x.poolYes, NO: x.poolNo }, p: x.p },
+      ])
+    )
+
+  it("puts an ordinary Ṁ4 add in, a quarter a run, on a quiet linked market of 50/30/20 (the GPT reviewer's 5,209,761.21)", () => {
+    // An outcome gains 0.9999999988 on Ṁ1 there, which 1e-9 alone refused
+    // on every run.
+    let answers = linked([0.5, 0.3, 0.2], 9e6)
+    expect(
+      Math.max(
+        ...Object.values(answers).flatMap((a) => [a.pool.YES, a.pool.NO])
+      )
+    ).toBeCloseTo(5209761.21, 2)
+    let rows: LiquidityProvision[] = [par('h', 9e6), add('b', 4, 'b1')]
+    let bucket = 4
+    for (let i = 0; i < 4; i++) {
+      const plan = run(
+        { kind: 'linked', answers },
+        { market: bucket, answers: {} },
+        rows
+      )
+      expect(plan.amount).toBe(1)
+      for (const changed of plan.pools)
+        answers = { ...answers, [changed.answerId!]: changed.after }
+      bucket = plan.buckets[0].after
+      rows = rows.map((r) => {
+        const w = plan.rows.find((x) => x.id === r.id)
+        return w
+          ? { ...r, pending: w.pending, shares: w.shares, deploys: w.deploys }
+          : r
+      })
+    }
+    expect(bucket).toBe(0)
+    expect(rows.find((r) => r.id === 'b1')!.pending).toBe(0)
+  })
+
+  it('puts a row in whole, with no LP shares, where its bucket backs it with a subnormal, and the joint part goes in (P3)', () => {
+    // 500 shares out, Ṁ100 joint, and a Ṁ0.1 row whose answer bucket holds
+    // 1e-323: its funded part rounded to 5e-324 and its issue to 0 shares,
+    // which held up the whole run.
+    const plan = run(
+      { kind: 'linked', answers: linked([0.5, 0.5], 1000) },
+      { market: 100, answers: { a0: 1e-323 } },
+      [
+        { ...par('h', 1000), shares: 500 },
+        { ...add('b', 0.1, 'b1'), answerId: 'a0' },
+      ]
+    )
+    expect(plan.amount).toBeGreaterThanOrEqual(50)
+    expect(plan.rowsWait ?? '').not.toMatch(/can't be issued/)
+    const market = plan.buckets.find((b) => b.answerId === undefined)!
+    expect(market.after).toBeCloseTo(50, 9)
+  })
+
+  it('names a most no larger than the magnitude limit, in either mode (Ṁ1,799,999,900 was named, then refused)', () => {
+    const contract = binaryMarket({ YES: 9e8, NO: 9e8 }, 9e8)
+    const rows = [par('house', 2e9)]
+    for (const switches of [OFF, ON]) {
+      const probe = planFor(contract, rows, { amount: 0.01 }, switches)
+      expect(probe.mostWithdrawable).toBeLessThanOrEqual(1e9)
+      expect(
+        planFor(contract, rows, { amount: probe.mostWithdrawable! }, switches)
+          .ok
+      ).toBe(true)
+    }
+  })
 })
