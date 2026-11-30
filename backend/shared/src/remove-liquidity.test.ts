@@ -56,7 +56,6 @@ jest.mock('shared/supabase/liquidity', () => ({ insertLiquidity: jest.fn() }))
 jest.mock('shared/supabase/utils', () => ({
   FieldVal: {
     increment: (delta: number) => () => String(delta),
-    incrementFromZero: (delta: number) => () => String(delta),
   },
 }))
 jest.mock('shared/txn/run-txn', () => ({ runTxnOutsideBetQueue: jest.fn() }))
@@ -116,7 +115,8 @@ const transaction = {
         ? {}
         : null
     if (/update contract_liquidity/.test(sql)) {
-      // Lowered by what comes off it, or to 0 where all of it does.
+      // Lowered by what comes off it, never below 0, or to 0 where all of
+      // it does.
       const [, id, taken, before, all] = values as [
         string,
         string,
@@ -126,32 +126,40 @@ const transaction = {
       ]
       const l = liquidities.find((x) => x.id === id)
       if (!l || l.pending !== before) return null
-      l.pending = all ? 0 : before - taken
+      l.pending = all ? 0 : Math.max(0, before - taken)
       pendingWrites.push({ id, after: l.pending, before })
       return { liquidity_id: id }
+    }
+    // The market's own pending liquidity, and an answer's, lowered the same
+    // way.
+    if (/update contracts/.test(sql)) {
+      const [, taken, all] = values as [string, number, boolean]
+      contract.subsidyPool = all
+        ? 0
+        : Math.max(0, (contract.subsidyPool ?? 0) - taken)
+      return { subsidy_pool: contract.subsidyPool }
+    }
+    if (/update answers/.test(sql)) {
+      const [id, taken, all] = values as [string, number, boolean]
+      const answer = (
+        contract as unknown as { answers: Answer[] }
+      ).answers.find((a) => a.id === id)!
+      answer.subsidyPool = all
+        ? 0
+        : Math.max(0, (answer.subsidyPool ?? 0) - taken)
+      return { subsidy_pool: answer.subsidyPool }
     }
     return {}
   }),
   // The answers' locks.
   manyOrNone: jest.fn(async () => []),
-  // The providers' largest position; and an answer's own pending
-  // liquidity lowered by what leaves it, or set to 0 where all of it does.
+  // The providers' largest position.
   one: jest.fn(
     async (
-      sql: string,
-      values: unknown[],
+      _sql: string,
+      _values: unknown[],
       cb?: (row: { scale: number }) => number
-    ) => {
-      if (/update answers/.test(sql)) {
-        const [id, taken, all] = values as [string, number, boolean]
-        const answer = (
-          contract as unknown as { answers: Answer[] }
-        ).answers.find((a) => a.id === id)!
-        answer.subsidyPool = all ? 0 : (answer.subsidyPool ?? 0) - taken
-        return { subsidyPool: answer.subsidyPool }
-      }
-      return cb!({ scale: largestPosition })
-    }
+    ) => cb!({ scale: largestPosition })
   ),
   map: jest.fn(
     async (
@@ -494,9 +502,15 @@ it('counts a rounding residue in pending liquidity as none, and empties it outri
   expect(contract.pool.YES + contract.pool.NO).toBeLessThan(900 + 2100)
   contract.subsidyPool = 99.66666666666667
   await invoke(99.66666666666667)
-  expect(jest.mocked(updateContract).mock.calls.at(-1)?.[2]).toMatchObject({
-    subsidyPool: 0,
-  })
+  // Set to 0 outright, not lowered by what it was read as.
+  const marketWrites = (
+    transaction.oneOrNone as unknown as jest.Mock
+  ).mock.calls.filter(([sql]) => /update contracts/.test(sql))
+  expect(marketWrites.at(-1)?.[1].slice(0, 3)).toEqual([
+    'market',
+    99.66666666666667,
+    true,
+  ])
   expect(contract.subsidyPool).toBe(0)
 })
 

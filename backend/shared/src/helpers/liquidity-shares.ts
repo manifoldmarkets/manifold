@@ -18,6 +18,7 @@ import {
   getLiquidityPoolsAndBuckets,
   getPendingBucketSplit,
   getPendingReconciliation,
+  getPendingWriteSlack,
 } from 'common/liquidity-units'
 import { convertLiquidity } from 'common/supabase/liquidity'
 import { SupabaseTransaction } from 'shared/supabase/init'
@@ -159,6 +160,54 @@ export const getNewAnswerLiquidityIssue = async (
       `Liquidity of ${cost} can't be issued shares in market ${contractId}`
     )
   return issue
+}
+
+// Takes `taken` off the market's own pending liquidity, or an answer's, in
+// SQL: the exact decimal the balance is stored as less `taken`, or 0 where
+// all of it goes (`all`). The balance can be stored with more digits than
+// the double `read` it was read as (an exact decrement left
+// 0.89999999999999998, read as 0.9), so taking off what that double held
+// can come out a rounding below 0 (getPendingWriteSlack): that is kept as
+// 0, as no balance is ever written below 0. Further below, the balance
+// isn't what was read: nothing is written, and this throws, so the
+// transaction rolls back. Returns the balance as written.
+export const takeOffPending = async (
+  tx: SupabaseTransaction,
+  contractId: string,
+  answerId: string | undefined,
+  taken: { taken: number; read: number; all: boolean }
+) => {
+  const slack = getPendingWriteSlack(taken.read, taken.taken)
+  const row =
+    answerId === undefined
+      ? await tx.oneOrNone<{ subsidy_pool: number }>(
+          `update contracts
+          set data = data || jsonb_build_object('subsidyPool',
+            case when $3 then 0 else greatest(0,
+              coalesce((data->>'subsidyPool')::numeric, 0) - $2::numeric) end)
+          where id = $1 and ($3 or
+            coalesce((data->>'subsidyPool')::numeric, 0) - $2::numeric
+              >= -$4::numeric)
+          returning (data->>'subsidyPool')::float8 as subsidy_pool`,
+          [contractId, taken.taken, taken.all, slack]
+        )
+      : await tx.oneOrNone<{ subsidy_pool: number }>(
+          `update answers
+          set subsidy_pool = case when $3 then 0 else greatest(0,
+            coalesce(subsidy_pool, 0) - $2::numeric) end
+          where id = $1 and contract_id = $5 and ($3 or
+            coalesce(subsidy_pool, 0) - $2::numeric >= -$4::numeric)
+          returning subsidy_pool::float8 as subsidy_pool`,
+          [answerId, taken.taken, taken.all, slack, contractId]
+        )
+  if (!row)
+    throw new APIError(
+      500,
+      `The pending liquidity of ${
+        answerId === undefined ? `market ${contractId}` : `answer ${answerId}`
+      } is not what was read`
+    )
+  return row.subsidy_pool
 }
 
 // Whether a market that can keep LP shares (usesLpUnits) does now: once the

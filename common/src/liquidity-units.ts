@@ -790,6 +790,14 @@ const DEPOSIT_ROUNDING = 1e-9
 const ulpAtMost = (x: number) =>
   x > 0 && Number.isFinite(x) ? 2 ** (Math.ceil(Math.log2(x)) - 52) : 0
 
+// How far below 0 taking `taken` off a pending balance read as `read` can
+// come out from rounding alone: a balance is stored as a decimal that can
+// have more digits than the double it is read as (an exact decrement left
+// 0.89999999999999998, read as 0.9), and what is taken can round to that
+// double. Four ulps of the larger of the two.
+export const getPendingWriteSlack = (read: number, taken: number) =>
+  4 * ulpAtMost(Math.max(Math.abs(read), Math.abs(taken)))
+
 // Whether pools that went from `before` to `after` (each answer's sides, in
 // the same order; one pool for a binary market) pay every outcome `amount`
 // more, added up exactly. A binary pool pays its YES side if YES wins and

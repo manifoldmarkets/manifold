@@ -57,6 +57,7 @@ import { getDrizzlePriceSnapshot } from 'shared/drizzle-price-snapshot'
 import {
   getNewAnswerLiquidityIssue,
   reconcileOwnPending,
+  takeOffPending,
 } from 'shared/helpers/liquidity-shares'
 import {
   readLiquidityWithdrawalPlan,
@@ -790,5 +791,95 @@ describe('a run of the drizzle on a bucket that holds less than its rows say, as
       expect(Number(await rowPending('alice' + i))).toBe(0)
     expect(Number(await answerPending('a0'))).toBe(1)
     expect(updateAnswers).not.toHaveBeenCalled()
+  })
+})
+
+describe('a pending balance taken down by what was read of it', () => {
+  const at = {
+    probNow: 0.5,
+    timeWeightedProb: 0.5,
+    unbroken: true,
+    referenceProbs: [0.5],
+  }
+
+  it('is never written below 0 (the GPT reviewer: a drizzle from Ṁ1.04 and an add of Ṁ0.01 left it at -0.00000000000000002)', async () => {
+    // Ṁ1.04 joint and Bob's add of Ṁ0.01. A run puts in 0.14 of the joint
+    // part and Bob's 0.01, 0.15000000000000002 as a double, which leaves
+    // 0.89999999999999998, read as 0.9.
+    await insertMarket({ ...binary(1.05), pool: { YES: 1000, NO: 1000 } }, [
+      { ...par('h', 'alice', 1000), shares: 1000 },
+      own('b1', 'bob', 0.01),
+    ])
+    jest.mocked(getDrizzlePriceSnapshot).mockResolvedValue({
+      market: at,
+      answers: {},
+      answerAddedInWindow: false,
+    })
+    const random = jest
+      .spyOn(Math, 'random')
+      .mockReturnValue(0.4487179487179488)
+    await drizzleLiquidity()
+    expect(await marketPending()).toBe('0.89999999999999998')
+    // Bob adds Ṁ0.01 more.
+    await db.query(
+      `update contracts set data = data || jsonb_build_object('subsidyPool',
+        (data->>'subsidyPool')::numeric + 0.01)`
+    )
+    await db.query(
+      `insert into contract_liquidity (contract_id, liquidity_id, data)
+      values ('m', 'b2', $1)`,
+      [JSON.stringify(own('b2', 'bob', 0.01))]
+    )
+    // All of it goes in: 0.9 of joint and Bob's 0.01, which as a double is
+    // the 0.91 read, a rounding more than the 0.90999999999999998 stored.
+    // Taken off as it is, that left -0.00000000000000002.
+    await drizzleLiquidity()
+    random.mockRestore()
+    expect(log.error).not.toHaveBeenCalled()
+    expect(await marketPending()).toBe('0')
+    expect(Number(await rowPending('b2'))).toBe(0)
+    // And a withdrawal of Ṁ1 still reads the market as it is: Alice and
+    // Bob, who now holds shares too, are paid it between them.
+    await withdraw(1)
+    expect(credits.alice + credits.bob).toBeCloseTo(1, 9)
+  })
+
+  it('keeps a balance stored a rounding under what was read at 0, refuses one further under, and leaves it as it was', async () => {
+    // Ṁ9,550,000.01 read from a decimal 9e-10 under it, all taken off.
+    const read = 9550000.01
+    await insertMarket(
+      { ...binary(read), pool: { YES: 9.55e6, NO: 9.55e6 } },
+      [{ ...par('h', 'alice', 1e7), shares: 1e7 }],
+      { a1: read }
+    )
+    const stored = `${read} - 0.0000000009`
+    await db.query(
+      `update contracts set data = jsonb_set(data, '{subsidyPool}',
+        to_jsonb(${stored}::numeric))`
+    )
+    await db.query(`update answers set subsidy_pool = ${stored}`)
+    expect(Number(await marketPending())).toBe(read)
+    const taken = { taken: read, read, all: false }
+    expect(await takeOffPending(tx, 'm', undefined, taken)).toBe(0)
+    expect(await takeOffPending(tx, 'm', 'a1', taken)).toBe(0)
+    expect(await marketPending()).toBe('0')
+    expect(await answerPending('a1')).toBe('0')
+    // A later withdrawal of Ṁ1 goes through.
+    await withdraw(1)
+    expect(credits.alice).toBeCloseTo(1, 9)
+    // Further under than a rounding, the balance isn't what was read:
+    // nothing is written.
+    await db.query(
+      `update contracts set data = jsonb_set(data, '{subsidyPool}',
+        to_jsonb(5::numeric))`
+    )
+    await expect(
+      takeOffPending(tx, 'm', undefined, {
+        taken: 5.000001,
+        read: 5,
+        all: false,
+      })
+    ).rejects.toThrow('is not what was read')
+    expect(await marketPending()).toBe('5')
   })
 })

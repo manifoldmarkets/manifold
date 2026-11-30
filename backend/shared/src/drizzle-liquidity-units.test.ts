@@ -21,17 +21,6 @@ jest.mock('shared/supabase/answers', () => ({
   updateAnswers: jest.fn(),
 }))
 jest.mock('shared/supabase/contracts', () => ({ updateContract: jest.fn() }))
-// A decrement of a pending balance, as the fake market below applies it.
-jest.mock('shared/supabase/utils', () => {
-  const actual = jest.requireActual('shared/supabase/utils')
-  return {
-    ...actual,
-    FieldVal: {
-      ...actual.FieldVal,
-      incrementFromZero: (n: number) => ({ incrementFromZero: n }),
-    },
-  }
-})
 jest.mock('shared/supabase/liquidity', () => ({ insertLiquidity: jest.fn() }))
 jest.mock('shared/websockets/helpers', () => ({
   broadcastUpdatedAnswers: jest.fn(),
@@ -127,18 +116,24 @@ const tx = {
         mechanism: market.mechanism,
         sums_to_one: market.shouldAnswersSumToOne ?? null,
       }
-    return {}
-  }),
-  one: jest.fn(async (sql: string, params?: unknown[]) => {
-    if (sql.includes('as units'))
-      return { units: rows.some((l) => l.shares !== undefined) }
-    // An answer's pending lowered by what it gave, or set to 0.
+    // The market's pending, or an answer's, lowered by what it gave (never
+    // below 0), or set to 0.
+    if (/update contracts/.test(sql)) {
+      const [, gave, all] = params as [string, number, boolean]
+      market.subsidyPool = all ? 0 : Math.max(0, market.subsidyPool - gave)
+      return { subsidy_pool: market.subsidyPool }
+    }
     if (/update answers/.test(sql)) {
       const [id, gave, all] = params as [string, number, boolean]
       const a = market.answers!.find((x) => x.id === id)!
-      a.subsidyPool = all ? 0 : (a.subsidyPool ?? 0) - gave
+      a.subsidyPool = all ? 0 : Math.max(0, (a.subsidyPool ?? 0) - gave)
       return { subsidy_pool: a.subsidyPool }
     }
+    return {}
+  }),
+  one: jest.fn(async (sql: string, _params?: unknown[]) => {
+    if (sql.includes('as units'))
+      return { units: rows.some((l) => l.shares !== undefined) }
     throw new Error(`unexpected: ${sql}`)
   }),
   map: jest.fn(async (sql: string) => {
@@ -214,10 +209,6 @@ beforeEach(() => {
     const { subsidyPool, ...rest } = update
     Object.assign(market, rest)
     if (typeof subsidyPool === 'number') market.subsidyPool = subsidyPool
-    else if (subsidyPool !== undefined)
-      market.subsidyPool += (
-        subsidyPool as { incrementFromZero: number }
-      ).incrementFromZero
     return market
   }) as never)
   mocked(updateAnswers).mockImplementation((async (
