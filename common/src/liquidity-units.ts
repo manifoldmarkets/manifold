@@ -101,22 +101,52 @@ const getPendingBucket = (
   const owners = liquidities.filter(
     (l) => hasOwnPending(l) && l.answerId === answerId
   ) as (LiquidityProvision & { pending: number })[]
+  const pendings = owners.map((l) => l.pending)
+  // The largest claim, found in a loop: a market can have more rows than a
+  // call takes arguments.
+  let largestAt = -1
+  for (let i = 0; i < pendings.length; i++)
+    if (largestAt < 0 || pendings[i] > pendings[largestAt]) largestAt = i
   // Added up exactly, or plainly past what that adds up (2^1000 and up).
-  const said = sumExactlyIfPossible(owners.map((l) => l.pending))
-  let scale = said > total ? total / said : 1
-  const scaled = () =>
-    owners.map((l) => (scale === 1 ? l.pending : l.pending * scale))
-  let own = sumExactlyIfPossible(scaled())
-  // Rounding can leave the scaled parts a hair over what the bucket holds.
-  for (let i = 0; i < 8 && own > total; i++) {
-    scale *= 1 - 2 ** -50
-    own = sumExactlyIfPossible(scaled())
+  const said = sumExactlyIfPossible(pendings)
+  let scale = 1
+  let parts = pendings
+  if (said > total) {
+    if (Number.isFinite(said)) {
+      scale = total / said
+      const scaled = () => pendings.map((x) => x * scale)
+      parts = scaled()
+      // Rounding can leave the scaled parts a hair over what the bucket
+      // holds.
+      for (let i = 0; i < 8 && sumExactlyIfPossible(parts) > total; i++) {
+        scale *= 1 - 2 ** -50
+        parts = scaled()
+      }
+    } else {
+      // Past what a double holds (rows of 1e308): each claim as a part of
+      // the largest, at most 1 each and the number of rows at most
+      // together, and the bucket split by those parts.
+      const largest = pendings[largestAt]
+      const fractions = pendings.map((x) => x / largest)
+      const whole = sumExactlyIfPossible(fractions)
+      parts = fractions.map((f) => total * (f / whole))
+      scale = total / whole / largest
+    }
   }
-  if (!(own <= total)) {
-    scale = 0
-    own = 0
+  // Whatever rounding still leaves over what the bucket holds comes off the
+  // largest claim's part: no claim is ever dropped for it, nor the bucket
+  // handed to the LP shares.
+  let own = sumExactlyIfPossible(parts)
+  for (let i = 0; i < 64 && own > total && largestAt >= 0; i++) {
+    const over = Math.max(
+      sumExactlyIfPossible([own, -total]),
+      ulpAtMost(parts[largestAt])
+    )
+    parts = parts.map((x, j) =>
+      j === largestAt ? Math.max(0, sumExactlyIfPossible([x, -over])) : x
+    )
+    own = sumExactlyIfPossible(parts)
   }
-  const parts = scaled()
   return {
     ...(answerId === undefined ? {} : { answerId }),
     total,
@@ -254,16 +284,32 @@ export const DRIZZLE_PENDING_THRESHOLD = 1e-7
 export const LP_SMALLEST_PART = 0.01
 
 // What one run of the drizzle takes from a row's pending liquidity: a
-// quarter of the amount that was added, or all that is left once that is no
+// quarter of what the add puts in, or all that is left once that is no
 // more than a quarter (the last part takes any residue with it), or would
 // leave DRIZZLE_PENDING_THRESHOLD or less, or where a quarter is under
 // LP_SMALLEST_PART. So an add of Ṁ0.04 or more goes in four parts, a smaller
 // one whole, and no row is left with a remainder of the threshold or less.
+// What an add puts in is its amount, or what has gone in of it
+// (`deployed`) and what is left, added up as the decimals they are kept as,
+// wherever that is less by more than the rounding of the row's writes (4
+// ulps of the amount: a cent less of Ṁ1e7 is less): a row brought down to
+// its part of a bucket that held less than it said, or withdrawn from.
+// Quarters of the amount would put such a row in in fewer, larger parts
+// (one brought down to half in two of half of it), each at one run's
+// prices; four parts of what goes in keep each run's deposit, and what a
+// price that doesn't hold can cost it, a quarter of it, as for any add.
 export const getRowDeployAmount = (row: {
   amount: number
   pending: number
+  deployed?: number
 }) => {
-  const part = row.amount / LP_DEPLOY_PARTS
+  const putsIn =
+    row.deployed === undefined
+      ? row.amount
+      : exactDecimalSum([row.pending, row.deployed])
+  const size =
+    putsIn < row.amount - 4 * ulpAtMost(row.amount) ? putsIn : row.amount
+  const part = size / LP_DEPLOY_PARTS
   return !(part >= LP_SMALLEST_PART) ||
     row.pending <= part * (1 + 1e-9) ||
     row.pending - part <= DRIZZLE_PENDING_THRESHOLD
@@ -339,7 +385,8 @@ export type LiquidityDeployPlan = {
   // (getLiquidityIssues).
   adjustments: { userId: string; shares: number }[]
   // The rows part of whose pending liquidity goes in, as they are to be
-  // kept afterwards.
+  // kept afterwards; rows of dust, their claim cleared; and rows only
+  // brought down to their part of a bucket that holds less than they say.
   rows: {
     id: string
     userId: string
@@ -396,7 +443,28 @@ export function getLiquidityDeployPlan(args: {
   jointPace: { market: number; answer: number }
   now: number
 }): LiquidityDeployPlan {
-  const { pools, buckets, liquidities, jointPace, now } = args
+  const { pools, buckets, jointPace, now } = args
+  // Where a bucket holds less than its rows say (a scheduler from before LP
+  // shares drizzled it as if it were joint), its rows come down first to
+  // their part of what it holds, as before an add is counted in
+  // (getPendingReconciliation), and are written so with the rest of the
+  // run. Every claim the run then takes from or clears is a claim on what
+  // is there: dust it clears stays joint, the LP shares', in every later
+  // split of the bucket (the drizzle's, a withdrawal's, resolution's),
+  // where the claims left, scaled to the bucket again, would otherwise
+  // take it between them.
+  const broughtDown = new Map(
+    getPendingReconciliation(buckets, args.liquidities)
+      .filter((r) => r.after !== r.before)
+      .map((r) => [r.id, r.after])
+  )
+  const liquidities =
+    broughtDown.size === 0
+      ? args.liquidities
+      : args.liquidities.map((l) => {
+          const down = broughtDown.get(l.id)
+          return down === undefined ? l : { ...l, pending: down }
+        })
   const split = getPendingBucketSplit(buckets, liquidities)
   const poolValue = getLiquidityPoolsValue(pools, getJointPending(split))
   const rowsById = Object.fromEntries(liquidities.map((l) => [l.id, l]))
@@ -420,7 +488,10 @@ export function getLiquidityDeployPlan(args: {
     shares: getLiquiditySharesTotal(liquidities),
     rowsWait: reason,
   })
-  if (!isWithinLiquidityMagnitude(pools, buckets, liquidities))
+  // The rows as recorded, before any is brought down to its part of its
+  // bucket: a claim past the limit holds the run, however little it is
+  // brought down to.
+  if (!isWithinLiquidityMagnitude(pools, buckets, args.liquidities))
     return holdAll('the market is too large to add liquidity to exactly')
 
   // Whether each bucket's pools can take liquidity now.
@@ -469,6 +540,9 @@ export function getLiquidityDeployPlan(args: {
         const part = getRowDeployAmount({
           amount: rowsById[row.id].amount,
           pending: row.pending,
+          deployed: exactDecimalSum(
+            (rowsById[row.id].deploys ?? []).map((d) => d.amount)
+          ),
         })
         const funded = bucket.scale === 1 ? part : part * bucket.scale
         // Dust as funded, after the bucket's scale too: a part the bucket
@@ -661,6 +735,24 @@ export function getLiquidityDeployPlan(args: {
       ],
     }
   })
+  // Rows only brought down to their part of their bucket: none of theirs
+  // goes in on this run, and none is cleared.
+  const written = new Set([...rows, ...cleared].map((r) => r.id))
+  const reconciled = [...broughtDown]
+    .filter(([id]) => !written.has(id))
+    .map(([id, pending]) => {
+      const l = rowsById[id]
+      return {
+        id,
+        userId: l.userId,
+        ...(l.answerId === undefined ? {} : { answerId: l.answerId }),
+        amount: 0,
+        issued: 0,
+        pending,
+        shares: l.shares ?? 0,
+        deploys: l.deploys ?? [],
+      }
+    })
   // What the run would leave in the pools, and the run's total, within the
   // limit too: a run that would take a pool past it waits whole, and its
   // pending liquidity stays pending, to be withdrawn (the market is under
@@ -690,14 +782,18 @@ export function getLiquidityDeployPlan(args: {
         before,
         joint: gives ? d.joint : 0,
         own: gives ? d.own : 0,
-        // A bucket that gives nothing keeps exactly what it holds.
-        after: !gives ? before : left < PENDING_RESIDUE ? 0 : left,
+        // A bucket that gives nothing keeps exactly what it holds, and one
+        // that gives keeps all of it that doesn't go in, however little:
+        // emptied, its balance is set to 0 rather than taken down by what
+        // went in (drizzleUnitsMarket), so it is emptied only where all of
+        // it goes in.
+        after: !gives ? before : left > 0 ? left : 0,
         ...(d.waits ? { waits: d.waits } : {}),
       }
     }),
     pools: changed,
     adjustments: issue.adjustments,
-    rows: [...rows, ...cleared],
+    rows: [...rows, ...cleared, ...reconciled],
     poolValue,
     shares: issue.totalShares,
     ...(rowsWait ? { rowsWait } : {}),
@@ -729,6 +825,14 @@ const DEPOSIT_ROUNDING = 1e-9
 // An ulp of x or more: 2^(e - 52) for the power of two 2^e at or above it.
 const ulpAtMost = (x: number) =>
   x > 0 && Number.isFinite(x) ? 2 ** (Math.ceil(Math.log2(x)) - 52) : 0
+
+// How far below 0 taking `taken` off a pending balance read as `read` can
+// come out from rounding alone: a balance is stored as a decimal that can
+// have more digits than the double it is read as (an exact decrement left
+// 0.89999999999999998, read as 0.9), and what is taken can round to that
+// double. Four ulps of the larger of the two.
+export const getPendingWriteSlack = (read: number, taken: number) =>
+  4 * ulpAtMost(Math.max(Math.abs(read), Math.abs(taken)))
 
 // Whether pools that went from `before` to `after` (each answer's sides, in
 // the same order; one pool for a binary market) pay every outcome `amount`

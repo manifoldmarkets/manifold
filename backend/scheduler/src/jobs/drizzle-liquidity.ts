@@ -15,11 +15,11 @@ import {
   LIQUIDITY_MAGNITUDE_WRITE_LIMIT,
 } from 'common/liquidity-units'
 import { exactSum } from 'common/util/math'
-import { FieldVal } from 'shared/supabase/utils'
 import { convertLiquidity } from 'common/supabase/liquidity'
 import {
   insertLiquidityAdjustments,
   marketKeepsLpUnits,
+  takeOffPending,
 } from 'shared/helpers/liquidity-shares'
 import { mapAsync } from 'common/util/promise'
 import { APIError } from 'common/api/utils'
@@ -356,7 +356,14 @@ const drizzleMarket = async (
       // The part that goes into pools now, against where their prices have
       // been.
       const added = amount - sumBy(pendingByAnswer, ([, pending]) => pending)
-      if (waits(tooLargeAfter(drizzledPools))) return
+      // An answer that takes none of it keeps its pool: not written, so an
+      // answer in a state no pool can be written in doesn't stop the rest.
+      // Only the pools written are held to the limit: an answer left as it
+      // is, with a side at the limit, holds nothing up.
+      const changedPools = drizzledPools.filter(
+        ({ before, after }) => !isSamePool(before, after)
+      )
+      if (waits(tooLargeAfter(changedPools))) return
       // An answer outside 1%-99% takes its share as its own pending, which
       // the limit holds too: past it, that answer's own drizzle would never
       // take it.
@@ -381,13 +388,7 @@ const drizzleMarket = async (
         return
       if (waits(tookTooLong(checkedAt))) return
 
-      // An answer that takes none of it keeps its pool: not written, so an
-      // answer in a state no pool can be written in doesn't stop the rest.
-      const changed = new Set(
-        drizzledPools
-          .filter(({ before, after }) => !isSamePool(before, after))
-          .map(({ answerId }) => answerId)
-      )
+      const changed = new Set(changedPools.map(({ answerId }) => answerId))
       answerUpdates = answerUpdates.filter(({ id }) => changed.has(id))
       if (answerUpdates.length > 0) {
         await updateAnswers(pgTrans, contractId, answerUpdates, {
@@ -462,24 +463,43 @@ const drizzleMarket = async (
 }
 
 // Writes the market's fields, and keeps their announcement for after the
-// commit.
+// commit, with `written`: fields written already.
 const updateContractAndAnnounce = async (
   tx: SupabaseTransaction,
   contractId: string,
   update: Parameters<typeof updateContract>[2],
-  announce: (() => void)[]
+  announce: (() => void)[],
+  written: Record<string, unknown> = {}
 ) => {
   const updated = await updateContract(tx, contractId, update, {
     broadcast: false,
   })
-  const written = updated as unknown as Record<string, unknown>
+  const fields = updated as unknown as Record<string, unknown>
   const values = Object.fromEntries(
-    Object.keys(update).map((k) => [k, written[k] ?? null])
+    Object.keys(update).map((k) => [k, fields[k] ?? null])
   )
   announce.push(() =>
-    broadcastUpdatedContract(updated.visibility, { id: contractId, ...values })
+    broadcastUpdatedContract(updated.visibility, {
+      id: contractId,
+      ...written,
+      ...values,
+    })
   )
 }
+
+// Keeps the announcement of fields of the market written already for after
+// the commit.
+const announceContract = (
+  announce: (() => void)[],
+  contract: { id: string; visibility: CPMMContract['visibility'] },
+  written: Record<string, unknown>
+) =>
+  announce.push(() =>
+    broadcastUpdatedContract(contract.visibility, {
+      id: contract.id,
+      ...written,
+    })
+  )
 
 // One run of the drizzle on a market that keeps LP shares, in its
 // transaction, under its lock (taken first, as for every market): every
@@ -549,7 +569,8 @@ const drizzleUnitsMarket = async (
   // keep their pending liquidity; the joint part still goes in.
   if (plan.rowsWait)
     log('left the added liquidity of', slug, 'pending:', plan.rowsWait)
-  // A run with nothing to put in may still clear rows of dust.
+  // A run with nothing to put in may still clear rows of dust, or bring
+  // rows down to their part of a bucket that holds less than they say.
   if (!(plan.amount > 0) && plan.rows.length === 0) return undefined
   // Nothing is written that can't be stored as it is: a number past what a
   // double holds, a pool side at 0, a bucket below 0.
@@ -575,37 +596,42 @@ const drizzleUnitsMarket = async (
 
   // The pools, as worked out under the lock, and what each bucket gave,
   // taken off its stored balance in SQL as the exact decimal the deposit
-  // is (or the balance set to 0 where it all went): written back as a
-  // double, the balance would be rounded on its own, and pending would
-  // come down by more or less than the pools went up. On a multiple choice
-  // market, only the answers whose pool the run changes are written, each
-  // with the same fields, as one bulk update needs.
+  // is (or the balance set to 0 where it all went), and never below 0
+  // (takeOffPending): written back as a double, the balance would be
+  // rounded on its own, and pending would come down by more or less than
+  // the pools went up. On a multiple choice market, only the answers whose
+  // pool the run changes are written, each with the same fields, as one
+  // bulk update needs.
   const gaveFrom = (answerId?: string) => {
     const bucket = plan.buckets.find((b) => b.answerId === answerId)
     if (!bucket) return undefined
-    const gave = exactSum([bucket.joint, bucket.own])
-    return gave > 0 ? { gave, all: bucket.after === 0 } : undefined
+    const taken = exactSum([bucket.joint, bucket.own])
+    return taken > 0
+      ? { taken, read: bucket.before, all: bucket.after === 0 }
+      : undefined
   }
   const marketGave = gaveFrom(undefined)
   const marketPending = marketGave
     ? {
-        subsidyPool: marketGave.all
-          ? 0
-          : FieldVal.incrementFromZero(-marketGave.gave),
+        subsidyPool: await takeOffPending(
+          tx,
+          contractId,
+          undefined,
+          marketGave
+        ),
       }
     : {}
   if (pools.kind === 'binary') {
     const after = plan.pools[0]?.after
-    if (after || marketGave)
+    if (after)
       await updateContractAndAnnounce(
         tx,
         contractId,
-        {
-          ...(after ? { pool: after.pool, p: after.p } : {}),
-          ...marketPending,
-        },
-        announce
+        { pool: after.pool, p: after.p },
+        announce,
+        marketPending
       )
+    else if (marketGave) announceContract(announce, contract, marketPending)
   } else if (isMultiCpmm(contract)) {
     const poolAfter = Object.fromEntries(
       plan.pools.map((x) => [x.answerId as string, x.after])
@@ -628,15 +654,8 @@ const drizzleUnitsMarket = async (
     for (const a of contract.answers) {
       const gave = gaveFrom(a.id)
       if (!gave) continue
-      const { subsidy_pool } = await tx.one<{ subsidy_pool: number }>(
-        `update answers
-        set subsidy_pool = case when $3 then 0
-          else coalesce(subsidy_pool, 0) - $2::numeric end
-        where id = $1 and contract_id = $4
-        returning subsidy_pool::float8 as subsidy_pool`,
-        [a.id, gave.gave, gave.all, contractId]
-      )
-      pendingUpdates.push({ id: a.id, subsidyPool: subsidy_pool })
+      const subsidyPool = await takeOffPending(tx, contractId, a.id, gave)
+      pendingUpdates.push({ id: a.id, subsidyPool })
     }
     const announced = [
       ...answerUpdates.map((u) => ({
@@ -649,8 +668,7 @@ const drizzleUnitsMarket = async (
     ]
     if (announced.length > 0)
       announce.push(() => broadcastUpdatedAnswers(contractId, announced))
-    if (marketGave)
-      await updateContractAndAnnounce(tx, contractId, marketPending, announce)
+    if (marketGave) announceContract(announce, contract, marketPending)
   }
 
   // The rows of amount 0 due first, then each row's part: its pending
