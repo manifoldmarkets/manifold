@@ -392,9 +392,9 @@ describe('the amount, the house alone', () => {
     const { plan, result } = resultOf(m)
     expect(plan.snapshot.worstCasePayout).toBeCloseTo(1809.07, 2)
     expect(plan.amountPlanned).toBeCloseTo(809.07, 2)
-    // The plan names the most rounded down to the cent: 1,609.06 where the
-    // design's simulation, unrounded, says 1,609.07.
-    expect(plan.mostWithdrawable).toBe(1609.06)
+    // The plan names the most exactly (#4415 no longer rounds it down to the
+    // cent): the design's simulation says 1,609.07.
+    expect(plan.mostWithdrawable).toBeCloseTo(1609.07, 2)
     expect(result.worstCase.after).toBeCloseTo(1000, 6)
     expect(result.capped).toBe(false)
   })
