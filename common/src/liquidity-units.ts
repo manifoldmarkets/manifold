@@ -272,7 +272,9 @@ export const LP_SMALLEST_PART = 0.01
 // LP_SMALLEST_PART. So an add of Ṁ0.04 or more goes in four parts, a smaller
 // one whole, and no row is left with a remainder of the threshold or less.
 // What an add puts in is its amount, or what has gone in of it
-// (`deployed`) and what is left, where that is less: a row brought down to
+// (`deployed`) and what is left, added up as the decimals they are kept as,
+// wherever that is less by more than the rounding of the row's writes (4
+// ulps of the amount: a cent less of Ṁ1e7 is less): a row brought down to
 // its part of a bucket that held less than it said, or withdrawn from.
 // Quarters of the amount would put such a row in in fewer, larger parts
 // (one brought down to half in two of half of it), each at one run's
@@ -286,8 +288,9 @@ export const getRowDeployAmount = (row: {
   const putsIn =
     row.deployed === undefined
       ? row.amount
-      : sumExactlyIfPossible([row.pending, row.deployed])
-  const size = putsIn < row.amount * (1 - 1e-9) ? putsIn : row.amount
+      : exactDecimalSum([row.pending, row.deployed])
+  const size =
+    putsIn < row.amount - 4 * ulpAtMost(row.amount) ? putsIn : row.amount
   const part = size / LP_DEPLOY_PARTS
   return !(part >= LP_SMALLEST_PART) ||
     row.pending <= part * (1 + 1e-9) ||
@@ -519,7 +522,7 @@ export function getLiquidityDeployPlan(args: {
         const part = getRowDeployAmount({
           amount: rowsById[row.id].amount,
           pending: row.pending,
-          deployed: sumExactlyIfPossible(
+          deployed: exactDecimalSum(
             (rowsById[row.id].deploys ?? []).map((d) => d.amount)
           ),
         })

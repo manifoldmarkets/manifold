@@ -822,3 +822,28 @@ describe('the review of cbf5b5cd4', () => {
     )
   })
 })
+
+describe('the review of 575ccaa97', () => {
+  it('takes quarters of what is there however little less it is than the amount (the GPT reviewer: 2,500,000 three times)', () => {
+    // A Ṁ10,000,000 add backed by Ṁ9,999,999.99 of its bucket.
+    expect(
+      getRowDeployAmount({ amount: 1e7, pending: 9999999.99, deployed: 0 })
+    ).toBe(2499999.9975)
+    let state: State = {
+      pools: binary(1e7, 1e7),
+      buckets: { market: 9999999.99, answers: {} },
+      rows: [{ ...par('h', 1e7), shares: 1e7 }, add('u', 1e7, 'u1')],
+    }
+    const parts: number[] = []
+    for (let i = 0; i < 4; i++) {
+      const plan = run(state)
+      parts.push(plan.amount)
+      state = apply(state, plan)
+    }
+    // Each a quarter of the 9,999,999.99, to the rounding of what is left.
+    for (const part of parts) expect(part).toBeCloseTo(2499999.9975, 6)
+    expect(sum(parts)).toBeCloseTo(9999999.99, 6)
+    expect(state.rows.find((l) => l.id === 'u1')!.pending).toBe(0)
+    expect(state.buckets.market).toBe(0)
+  })
+})
