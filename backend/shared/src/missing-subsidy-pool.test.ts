@@ -24,10 +24,27 @@ jest.mock('shared/utils', () => ({
     debug: jest.fn(),
   }),
 }))
+// One attempt, on the in-memory database the client below stands for: the
+// drizzle locks a market's rows in its transaction before it reads anything.
 jest.mock('shared/transact-with-retries', () => ({
   runTransactionWithRetries: jest.fn(
-    async (fn: (tx: unknown) => Promise<unknown>) => fn({})
+    async (fn: (tx: unknown) => Promise<unknown>) =>
+      fn(
+        jest
+          .requireMock<typeof import('shared/supabase/init')>(
+            'shared/supabase/init'
+          )
+          .createSupabaseDirectClient()
+      )
   ),
+}))
+// The drizzle reads a market's recent prices before its contract. A stand-in
+// here, so the selection query alone decides which markets it goes on to.
+jest.mock('shared/drizzle-price-snapshot', () => ({
+  ...jest.requireActual<typeof import('shared/drizzle-price-snapshot')>(
+    'shared/drizzle-price-snapshot'
+  ),
+  getDrizzlePriceSnapshot: jest.fn(),
 }))
 jest.mock('shared/supabase/answers', () => ({
   getAnswerForUpdate: jest.fn(),
@@ -62,6 +79,11 @@ const client = {
     const result = await rows(sql, params)
     if (result.length !== 1) throw new Error('One row was expected.')
     return map ? map(result[0]) : result[0]
+  },
+  oneOrNone: async (sql: string, params?: unknown) => {
+    const result = await rows(sql, params)
+    if (result.length > 1) throw new Error('One row or none was expected.')
+    return result[0] ?? null
   },
   many: async (sql: string, params?: unknown) => {
     const result = await rows(sql, params)
