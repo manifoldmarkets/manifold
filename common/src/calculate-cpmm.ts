@@ -61,16 +61,8 @@ export const isDrainedPool = (pool: { [outcome: string]: number }) =>
 // would follow an answer to 1e-6 or 0.999, and at such a p the pool has next to
 // no depth on one side: a trade the size of the pool leaves a side below what a
 // double can hold. The subsidy waits instead; resolution pays it out.
-// A price within BAND_ROUNDING of 1% or 99% counts as on it: an add rounds a
-// price by an ulp or so, and an answer at 1% deepened by the drizzle came
-// back at 0.009999999999999998, out of the band until a trade moved it, with
-// the rest of its pending liquidity waiting on it.
 export const isDeepenableProb = (prob: number) =>
-  prob >= MIN_CPMM_PROB - BAND_ROUNDING && prob <= MAX_CPMM_PROB + BAND_ROUNDING
-
-// How far past 1% or 99% rounding can put a price that is on it: the
-// allowance the conversion of markets to cpmm-multi-2 screens with too.
-export const BAND_ROUNDING = 1e-12
+  prob >= MIN_CPMM_PROB && prob <= MAX_CPMM_PROB
 
 export type CpmmState = {
   pool: { [outcome: string]: number }
@@ -2666,16 +2658,14 @@ export function removeCpmmMulti2SumToOneLiquidity(
       return { error: 'Remaining liquidity too low' }
     let newP = pForProbability(newPool, prob)
     // Re-solving p can put a price a few ulps on the other side of 1% or 99%
-    // from where it was (an answer at exactly 1% to 0.0099999999999999998).
-    // Move p back by ulps until it is on the same side, exactly; the check
-    // below allows rounding (isDeepenableProb), as adds and the drizzle do.
-    const inBandExactly = (x: number) =>
-      x >= MIN_CPMM_PROB && x <= MAX_CPMM_PROB
+    // from where it was (an answer at exactly 1% to 0.0099999999999999998),
+    // and adds and the drizzle would then stop deepening it
+    // (isDeepenableProb). Move p back by ulps until it is on the same side.
     for (
       let tries = 0;
       tries < 64 &&
-      inBandExactly(prob) &&
-      !inBandExactly(getCpmmProbability(newPool, newP));
+      isDeepenableProb(prob) &&
+      !isDeepenableProb(getCpmmProbability(newPool, newP));
       tries++
     ) {
       const step = Math.max(Number.EPSILON * newP, Number.MIN_VALUE)

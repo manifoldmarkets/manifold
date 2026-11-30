@@ -1,6 +1,5 @@
 import { sum } from 'lodash'
 import {
-  canDeployCpmmMulti2Liquidity,
   cpmmMulti2SumToOneCreationPools,
   getCpmmLiquidityPoolWeights,
   getCpmmPoolAtProb,
@@ -8,7 +7,6 @@ import {
   getLiquidityIssues,
   getLiquiditySharesByUser,
   getLiquiditySharesTotal,
-  isDeepenableProb,
   MultiPools,
 } from './calculate-cpmm'
 import { Answer } from './answer'
@@ -808,24 +806,6 @@ describe('the review of cbf5b5cd4', () => {
     expect(parts).toEqual([763.75, 763.75, 763.75, 763.75])
     expect(state.rows.find((l) => l.id === 'u1')!.pending).toBe(0)
     expect(state.buckets.answers.a).toBe(0)
-  })
-
-  it('counts a price a rounding off 1% or 99% as on it', () => {
-    expect(isDeepenableProb(0.009999999999999998)).toBe(true)
-    expect(isDeepenableProb(0.99 + 2e-16)).toBe(true)
-    expect(isDeepenableProb(0.01 - 1e-11)).toBe(false)
-    expect(isDeepenableProb(0.99 + 1e-11)).toBe(false)
-    // An answer that a run left a rounding under 1% still takes the rest.
-    const state = quiet(0.009999999999999998)
-    if (state.pools.kind !== 'linked') throw new Error('linked')
-    const { pool, p } = state.pools.answers.a
-    expect(getCpmmProbability(pool, p)).toBeLessThan(0.01)
-    expect(canDeployCpmmMulti2Liquidity({ a: state.pools.answers.a })).toBe(
-      true
-    )
-    const plan = run(state)
-    expect(plan.buckets.find((b) => b.answerId === 'a')?.waits).toBe(undefined)
-    expect(plan.amount).toBe(763.75)
   })
 
   it('takes quarters of what an add puts in, where its row says less than its amount', () => {

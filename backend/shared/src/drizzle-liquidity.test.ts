@@ -581,27 +581,6 @@ describe("the drizzle of an answer's own pending liquidity", () => {
     expect(getDrizzlePriceSnapshot).not.toHaveBeenCalled()
   })
 
-  it('drizzles an answer a rounding under 1%, as on it', async () => {
-    // An add left it at 0.009999999999999998, which rounding alone put
-    // under 1%: it takes its liquidity as it would at 1%.
-    const pool = { YES: 100, NO: 100 }
-    const p = 0.009999999999999998
-    const prob = getCpmmProbability(pool, p)
-    expect(prob).toBeLessThan(0.01)
-    pendingAnswers = [
-      {
-        ...answer('a1', 'm', prob, 40),
-        poolYes: pool.YES,
-        poolNo: pool.NO,
-        p,
-      } as Answer,
-    ]
-    markets.m = multi('m', false, pendingAnswers, 0)
-    snapshots.m = snapshot({ answers: { a1: at(prob) } })
-    await drizzleLiquidity()
-    expect(updateAnswer).toHaveBeenCalledTimes(1)
-  })
-
   it('checks an answer of the first multiple choice kind the same way', async () => {
     pendingAnswers = [answer('a1', 'v1', 0.3, 40), answer('a2', 'v1', 0.7, 40)]
     markets.v1 = multi('v1', false, pendingAnswers, 0, 'cpmm-multi-1')
