@@ -204,7 +204,9 @@ it("runs the caller's check on the transaction's read and writes nothing when it
       check
     )
   ).rejects.toBe(refusal)
-  expect(check).toHaveBeenCalledWith(fresh, { multi })
+  // The check gets the resolution's own transaction (the sports correction
+  // reads through it); the mock carries whatever methods the merge needs.
+  expect(check).toHaveBeenCalledWith(fresh, expect.objectContaining({ multi }))
   expect(multi).not.toHaveBeenCalled()
   expect(commit).not.toHaveBeenCalled()
   expect(broadcastUpdatedContract).not.toHaveBeenCalled()
