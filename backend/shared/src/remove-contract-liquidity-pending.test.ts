@@ -909,4 +909,43 @@ describe('a pending balance taken down by what was read of it', () => {
       expect(await takeOffRowPending(tx, 'm', 'r1', taken)).toBe(false)
     expect(await rowPending('r1')).toBe('5')
   })
+  it('refuses a full debit of more than a rounding over what is stored (the GPT reviewer: Ṁ5.01 off Ṁ5 stored 0)', async () => {
+    await insertMarket(binary(5), [own('r1', 'alice', 5)], { a1: 5 })
+    const over = { taken: 5.01, read: 5, all: true }
+    await expect(takeOffPending(tx, 'm', undefined, over)).rejects.toThrow(
+      'is not what was read'
+    )
+    await expect(takeOffPending(tx, 'm', 'a1', over)).rejects.toThrow(
+      'is not what was read'
+    )
+    expect(await takeOffRowPending(tx, 'm', 'r1', over)).toBe(false)
+    expect(await marketPending()).toBe('5')
+    expect(await answerPending('a1')).toBe('5')
+    expect(await rowPending('r1')).toBe('5')
+    // All of it, to within a rounding: 0.
+    const all = { taken: 5, read: 5, all: true }
+    expect(await takeOffPending(tx, 'm', undefined, all)).toBe(0)
+    expect(await takeOffPending(tx, 'm', 'a1', all)).toBe(0)
+    expect(await takeOffRowPending(tx, 'm', 'r1', all)).toBe(true)
+    expect(await rowPending('r1')).toBe('0')
+  })
+
+  it('never sets a balance stored below 0 to 0 without taking off what covers it (the GPT reviewer: a -2e-10 residue cleared)', async () => {
+    // A market without LP shares, its pending a residue of -2e-10 that an
+    // older write left: read as none.
+    await insertMarket({ ...binary(0), pool: { YES: 1000, NO: 1000 } }, [
+      par('a', 'alice', 1000),
+    ])
+    await db.query(
+      `update contracts set data = jsonb_set(data, '{subsidyPool}',
+        to_jsonb(-0.0000000002::numeric))`
+    )
+    await expect(
+      takeOffPending(tx, 'm', undefined, { taken: 0, read: 0, all: true })
+    ).rejects.toThrow('is not what was read')
+    // A withdrawal of Ṁ1 from the pools takes none of it, and leaves it.
+    await withdraw(1)
+    expect(credits).toEqual({ alice: 1 })
+    expect(Number(await marketPending())).toBe(-2e-10)
+  })
 })

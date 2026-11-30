@@ -116,17 +116,26 @@ const tx = {
         mechanism: market.mechanism,
         sums_to_one: market.shouldAnswersSumToOne ?? null,
       }
-    // The market's pending, or an answer's, lowered by what it gave (never
-    // below 0), or set to 0.
+    // The market's pending, or an answer's, lowered by what it gave, as
+    // takeOffPending writes it: never below 0, 0 within a rounding where
+    // all of it went, and nothing more than a rounding below 0.
+    const takenOff = (stored: number) => {
+      const [, gave, all, slack] = params as [string, number, boolean, number]
+      const left = stored - gave
+      if (left < -slack) return undefined
+      return all && left <= slack ? 0 : Math.max(0, left)
+    }
     if (/update contracts/.test(sql)) {
-      const [, gave, all] = params as [string, number, boolean]
-      market.subsidyPool = all ? 0 : Math.max(0, market.subsidyPool - gave)
+      const after = takenOff(market.subsidyPool)
+      if (after === undefined) return null
+      market.subsidyPool = after
       return { subsidy_pool: market.subsidyPool }
     }
     if (/update answers/.test(sql)) {
-      const [id, gave, all] = params as [string, number, boolean]
-      const a = market.answers!.find((x) => x.id === id)!
-      a.subsidyPool = all ? 0 : Math.max(0, (a.subsidyPool ?? 0) - gave)
+      const a = market.answers!.find((x) => x.id === params[0])!
+      const after = takenOff(a.subsidyPool ?? 0)
+      if (after === undefined) return null
+      a.subsidyPool = after
       return { subsidy_pool: a.subsidyPool }
     }
     return {}

@@ -259,7 +259,7 @@ export const removeContractLiquidityInTx = async (
           broadcast: false,
         })
       const subsidyPools: { [answerId: string]: number } = {}
-      for (const b of lowered)
+      for (const b of lowered.filter((b) => takenFrom(b) > 0))
         subsidyPools[b.answerId] = await takeOffPending(
           tx,
           contractId,
@@ -274,7 +274,7 @@ export const removeContractLiquidityInTx = async (
 
   // The market's own pending liquidity, and a binary market's pool.
   const marketBucket = plan.buckets.find((b) => b.answerId === undefined)
-  if (marketBucket)
+  if (marketBucket && takenFrom(marketBucket) > 0)
     await takeOffPending(tx, contractId, undefined, {
       taken: takenFrom(marketBucket),
       read: marketBucket.before,
