@@ -640,6 +640,57 @@ export const convertsToCpmmMulti2 = (contract: Contract) =>
 // provision has been recorded.
 export const INDEPENDENT_LIQUIDITY_EARMARK_ENABLED = true
 
+// Withdrawing liquidity from the answers' pools of a linked (sum-to-one)
+// cpmm-multi-2 market (removeCpmmMulti2SumToOneLiquidity, remove-liquidity).
+// Off, such a market gives back only its pending liquidity. It goes on in a
+// commit of its own, for the kickoff withdrawals on sports markets. The
+// pools give anything back only on a market that keeps LP shares
+// (marketUsesLpUnits). Nothing else reads it, so it can go off again at any
+// time.
+export const LINKED_MULTI_POOL_WITHDRAWAL_ENABLED = false
+
+// LP shares: ownership units of a market's liquidity (the `shares` of its
+// contract_liquidity rows; not YES or NO shares). With this on, liquidity
+// added to a market that keeps them (usesLpUnits) is first its provider's
+// own pending liquidity (the row's `pending`), and is issued LP shares part
+// by part as the drizzle puts it into the pools, at what the pools are worth
+// then (common/src/liquidity-units.ts). Off, an add to a market that keeps
+// no LP shares yet is recorded as it always was: a row of its amount, counted
+// at par, in pending liquidity that belongs to every provider. An add to a
+// market that already keeps them (a row carries `shares`) is its provider's
+// own pending liquidity either way (marketKeepsLpUnits), as a par row there
+// would take a share of what the earlier providers' LP shares are worth.
+//
+// It only decides how NEW adds are recorded. Whatever reads the rows (the
+// drizzle, a withdrawal, resolution, cancellation, the site) goes by the
+// `shares` and `pending` they carry, so it can go off again at any time.
+// Deploy the scheduler before the API whenever this or the code behind it
+// changes: a scheduler from before it would put a row's pending liquidity
+// into the pools without issuing its LP shares.
+export const LP_UNITS_ENABLED = false
+
+// The markets that keep LP shares: binary markets, and cpmm-multi-2 markets
+// whose answers sum to one. Independent answers are paid out answer by
+// answer, and cpmm-multi-1 markets take liquidity at a loss, so both keep
+// counting each row's amount. Never write `shares` on their rows: a row
+// with shares counts those and not its amount.
+export const usesLpUnits = (contract: {
+  mechanism: string
+  shouldAnswersSumToOne?: boolean
+}) =>
+  contract.mechanism === 'cpmm-1' ||
+  (contract.mechanism === 'cpmm-multi-2' && !!contract.shouldAnswersSumToOne)
+
+// Whether a market's liquidity is accounted in LP shares now: one that keeps
+// them, once the switch is on or any of its rows carries shares.
+export const marketUsesLpUnits = (
+  contract: { mechanism: string; shouldAnswersSumToOne?: boolean },
+  liquidities: { shares?: number }[],
+  lpUnitsEnabled: boolean = LP_UNITS_ENABLED
+) =>
+  usesLpUnits(contract) &&
+  (lpUnitsEnabled || liquidities.some((l) => l.shares !== undefined))
+
 export type Visibility = 'public' | 'unlisted'
 export const VISIBILITIES = ['public', 'unlisted'] as const
 

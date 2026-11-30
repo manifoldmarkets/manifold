@@ -59,6 +59,11 @@ jest.mock('shared/update-user-portfolio-histories-core', () => ({
   updateUserPortfolioHistoriesCore: jest.fn(),
 }))
 jest.mock('shared/supabase/liquidity', () => ({ insertLiquidity: jest.fn() }))
+// No bets table here: the drizzle's check of the prices finds nothing.
+jest.mock('shared/drizzle-price-snapshot', () => ({
+  ...jest.requireActual('shared/drizzle-price-snapshot'),
+  getDrizzlePriceSnapshot: jest.fn(async () => undefined),
+}))
 
 import { drizzleLiquidity } from 'scheduler/jobs/drizzle-liquidity'
 import { addHouseSubsidyToAnswer } from 'shared/helpers/add-house-subsidy'
@@ -66,6 +71,15 @@ import { getManaSupply } from 'shared/mana-supply'
 import { createSupabaseDirectClient, pgp } from 'shared/supabase/init'
 import { FieldVal, updateDataQuery } from 'shared/supabase/utils'
 import { getContract, getContractSupabase } from 'shared/utils'
+import { CPMMContract } from 'common/contract'
+import { LiquidityProvision } from 'common/liquidity-provision'
+import {
+  getAddLiquidityFields,
+  getPendingBucketSplit,
+} from 'common/liquidity-units'
+import { getLiquidityWithdrawalPlan } from 'common/liquidity-withdrawal'
+import { getLiquidityPoolPayouts } from 'common/payouts-fixed'
+import { runTransactionWithRetries } from 'shared/transact-with-retries'
 
 type Row = { [column: string]: unknown }
 let db: PGlite
@@ -91,6 +105,10 @@ const client = {
     return result
   },
   manyOrNone: rows,
+  oneOrNone: async (sql: string, params?: unknown) => {
+    const result = await rows(sql, params)
+    return result[0] ?? null
+  },
   map: async (sql: string, params: unknown, map: (row: Row) => unknown) =>
     (await rows(sql, params)).map((row) => map(row)),
   none: async (sql: string, params?: unknown) => {
@@ -130,13 +148,20 @@ beforeEach(async () => {
   jest.clearAllMocks()
   ;(createSupabaseDirectClient as jest.Mock).mockReturnValue(pg)
   await db.exec(`
-    drop table if exists contracts, answers, users, user_portfolio_history_latest;
+    drop table if exists contracts, answers, users, user_portfolio_history_latest,
+      contract_liquidity;
     create table contracts (
       id text primary key,
       data jsonb not null,
       mechanism text,
       resolution text,
+      resolution_time timestamptz,
       token text not null default 'MANA'
+    );
+    create table contract_liquidity (
+      contract_id text not null,
+      liquidity_id text not null,
+      data jsonb not null
     );
     create table answers (
       id text primary key,
@@ -146,7 +171,8 @@ beforeEach(async () => {
       pool_no numeric,
       subsidy_pool numeric,
       resolution text,
-      total_liquidity numeric
+      total_liquidity numeric,
+      resolution_time timestamptz
     );
     create table users (
       id text primary key,
@@ -237,13 +263,26 @@ describe('the drizzle', () => {
     await insertContract('json-null', { subsidyPool: null })
     await insertContract('none', { subsidyPool: 0 })
     await insertContract('dust', { subsidyPool: 1e-8 })
+    // A row's own pending however little, on a market that keeps LP
+    // shares: selected. One with nothing pending: not.
+    await insertContract('own-dust', { subsidyPool: 5e-8 })
+    await insertContract('own-none', { subsidyPool: 5e-8 })
+    await db.query(
+      `insert into contract_liquidity (contract_id, liquidity_id, data) values
+        ('own-dust', 'l1', '{"shares": 0, "pending": 5e-8}'),
+        ('own-none', 'l2', '{"shares": 0, "pending": 0}')`
+    )
     // The contract reads are stand-ins (each market is then skipped), so the
-    // query alone decides which markets are drizzled.
+    // query alone decides which markets are drizzled. Each market's
+    // transaction runs on the database, which takes its locks.
+    ;(runTransactionWithRetries as jest.Mock).mockImplementation(
+      async (fn: (tx: unknown) => Promise<unknown>) => fn(client)
+    )
     ;(getContract as jest.Mock).mockResolvedValue(undefined)
     await drizzleLiquidity()
-    expect((getContract as jest.Mock).mock.calls.map(([, id]) => id)).toEqual([
-      'pending',
-    ])
+    expect(
+      (getContract as jest.Mock).mock.calls.map(([, id]) => id).sort()
+    ).toEqual(['own-dust', 'pending'])
   })
 })
 
@@ -254,12 +293,14 @@ describe("the house's subsidy to one answer", () => {
       insert into answers (id, contract_id, prob, pool_yes, pool_no, subsidy_pool)
         values ('a', 'm', 0.5, 100, 100, null);
     `)
-    ;(getContractSupabase as jest.Mock).mockResolvedValue({
+    const market = {
       id: 'm',
       mechanism: 'cpmm-multi-2',
       shouldAnswersSumToOne: true,
       answers: [],
-    })
+    }
+    ;(getContractSupabase as jest.Mock).mockResolvedValue(market)
+    ;(getContract as jest.Mock).mockResolvedValue(market)
     await addHouseSubsidyToAnswer('m', 'a', 40)
     const [row] = await rows(
       `select subsidy_pool, total_liquidity from answers where id = 'a'`
@@ -297,5 +338,74 @@ describe('the mana supply', () => {
     const supply = await getManaSupply(pg)
     expect(supply.ammManaLiquidity).toBeCloseTo(344, 9)
     expect(supply.totalManaValue).toBeCloseTo(1344, 9)
+  })
+})
+
+describe('an add on a market that keeps LP shares, made before pending subsidy was on record', () => {
+  it('keeps the deposit: the bucket holds it, the row owns it, and it comes back to its provider', async () => {
+    // A binary market whose data has no subsidyPool, the house's 1,000 at par.
+    await insertContract('m', {
+      id: 'm',
+      mechanism: 'cpmm-1',
+      outcomeType: 'BINARY',
+      creatorId: 'house',
+      token: 'MANA',
+      pool: { YES: 1000, NO: 1000 },
+      p: 0.5,
+      totalLiquidity: 1000,
+    })
+    // What the add writes to the market (backend/api/src/add-liquidity.ts),
+    // and the row it records with the switch on.
+    await db.exec(
+      updateDataQuery('contracts', 'id', {
+        id: 'm',
+        subsidyPool: FieldVal.incrementFromZero(100),
+        totalLiquidity: FieldVal.increment(100),
+      })
+    )
+    const [{ data }] = await rows(`select data from contracts where id = 'm'`)
+    const contract = data as unknown as CPMMContract
+    expect(contract.subsidyPool).toBe(100)
+    const liquidities: LiquidityProvision[] = [
+      {
+        id: 'h',
+        userId: 'house',
+        contractId: 'm',
+        createdTime: 1,
+        amount: 1000,
+      },
+      {
+        id: 'b',
+        userId: 'bob',
+        contractId: 'm',
+        createdTime: 2,
+        amount: 100,
+        ...getAddLiquidityFields(contract, 100, true),
+      },
+    ]
+    expect(liquidities[1]).toMatchObject({ shares: 0, pending: 100 })
+    // The bucket holds all of what the row owns.
+    const [bucket] = getPendingBucketSplit(
+      { market: contract.subsidyPool, answers: {} },
+      liquidities
+    )
+    expect(bucket).toMatchObject({ total: 100, own: 100, joint: 0, scale: 1 })
+    // Resolution pays it back whole, whichever way.
+    for (const outcome of ['YES', 'NO'])
+      expect(
+        getLiquidityPoolPayouts(contract, outcome, liquidities).find(
+          (p) => p.userId === 'bob'
+        )?.payout
+      ).toBe(100)
+    // And so does a withdrawal of it.
+    const plan = getLiquidityWithdrawalPlan(
+      { contract, liquidities, userId: 'house' },
+      { amount: 100 },
+      { lpUnitsEnabled: true, linkedPoolWithdrawalEnabled: false }
+    )
+    if (!plan.ok) throw new Error(plan.message)
+    expect(plan.providers).toEqual([
+      expect.objectContaining({ userId: 'bob', credit: 100, ownPending: 100 }),
+    ])
   })
 })

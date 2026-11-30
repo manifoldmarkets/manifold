@@ -187,6 +187,7 @@ import { addOrRemoveReaction } from './reaction'
 import { refreshAllClients } from './refresh-all-clients'
 import { removeBoost } from './remove-boost'
 import { removeLiquidity } from './remove-liquidity'
+import { getLiquidityWithdrawalPreview } from './get-liquidity-withdrawal-preview'
 import { resolveMarket } from './resolve-market'
 import { savePredicleResult } from './save-predictle-result'
 import { saveTwitchCredentials } from './save-twitch-credentials'
@@ -417,6 +418,8 @@ export const handlers: { [k in APIPath]: APIHandler<k> } = {
   'market/:contractId/resolve': resolveMarket,
   'market/:contractId/add-liquidity': addLiquidity,
   'market/:contractId/remove-liquidity': removeLiquidity,
+  'market/:contractId/liquidity-withdrawal-preview':
+    getLiquidityWithdrawalPreview,
   'market/:contractId/add-bounty': addBounty,
   'market/:contractId/award-bounty': awardBounty,
   'market/:contractId/answer': createAnswerCPMM,

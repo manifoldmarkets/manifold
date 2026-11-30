@@ -23,6 +23,7 @@ jest.mock('shared/supabase/answers', () => ({
 jest.mock('shared/supabase/contracts', () => ({ updateContract: jest.fn() }))
 jest.mock('shared/websockets/helpers', () => ({
   broadcastUpdatedAnswers: jest.fn(),
+  broadcastUpdatedContract: jest.fn(),
 }))
 // The price check's query is replaced; what the drizzle does with its answer
 // is the real code.
@@ -48,6 +49,7 @@ import { updateContract } from 'shared/supabase/contracts'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
 import { runTransactionWithRetries } from 'shared/transact-with-retries'
 import { getContract, log } from 'shared/utils'
+import { broadcastUpdatedContract } from 'shared/websockets/helpers'
 
 const mocked = <T extends (...args: never[]) => unknown>(fn: T) =>
   fn as unknown as jest.MockedFunction<T>
@@ -115,11 +117,18 @@ let markets: { [id: string]: Market }
 let pendingAnswers: Answer[]
 let snapshots: { [contractId: string]: DrizzlePriceSnapshot | Error }
 
+// Whether each market's rows carry LP shares (none, unless a case says so).
+let unitsRows: { [contractId: string]: boolean } = {}
 const tx = {
   oneOrNone: jest.fn(async (sql: string, params: unknown[]) => {
     if (sql.includes('select mechanism'))
       return { mechanism: markets[params[0] as string]?.mechanism }
     return { subsidy_pool: 0 }
+  }),
+  one: jest.fn(async (sql: string, params: unknown[]) => {
+    if (sql.includes('as units'))
+      return { units: !!unitsRows[params[0] as string] }
+    throw new Error(`unexpected: ${sql}`)
   }),
   manyOrNone: jest.fn(async (_sql: string, _params: unknown[]) => []),
 }
@@ -137,6 +146,7 @@ beforeEach(() => {
   jest.clearAllMocks()
   jest.spyOn(Math, 'random').mockReturnValue(0.5)
   markets = {}
+  unitsRows = {}
   pendingAnswers = []
   snapshots = {}
   mocked(createSupabaseDirectClient).mockReturnValue(pg as never)
@@ -146,6 +156,12 @@ beforeEach(() => {
   mocked(getContract).mockImplementation(
     (async (_pg: unknown, id: string) => markets[id]) as never
   )
+  // A write returns the market as written.
+  mocked(updateContract).mockImplementation((async (
+    _tx: unknown,
+    id: string,
+    update: object
+  ) => ({ ...markets[id], ...update, visibility: 'public' })) as never)
   mocked(getAnswerForUpdate).mockImplementation((async (
     _tx: unknown,
     id: string
@@ -634,5 +650,120 @@ describe("the drizzle of an answer's own pending liquidity", () => {
     await drizzleLiquidity()
     expect(updateAnswer).not.toHaveBeenCalled()
     expect(logged('answer added')).toBe(true)
+  })
+})
+
+describe("the drizzle of a market's pending liquidity, past the magnitude limit and after its commit", () => {
+  it('leaves a market past the magnitude limit pending, writing nothing (2d4149c4c)', async () => {
+    markets.b = { ...binary('b', 0.4, 100), subsidyPool: 2e15 }
+    snapshots.b = snapshot({ market: at(0.4) })
+    await drizzleLiquidity()
+    expect(updateContract).not.toHaveBeenCalled()
+    expect(logged('too large')).toBe(true)
+    // An answer past it waits too.
+    markets.b = binary('b', 0.4, 0)
+    pendingAnswers = [{ ...answer('a', 'b', 0.4, 2e15) }]
+    snapshots.b = snapshot({ answers: { a: at(0.4) } })
+    jest.clearAllMocks()
+    await drizzleLiquidity()
+    expect(updateAnswer).not.toHaveBeenCalled()
+    expect(logged('too large')).toBe(true)
+  })
+
+  it('announces the market only once its transaction has committed (finding 10)', async () => {
+    markets.b = binary('b', 0.4, 100)
+    snapshots.b = snapshot({ market: at(0.4) })
+    const committed = jest.fn()
+    mocked(runTransactionWithRetries).mockImplementation((async (
+      fn: (t: typeof tx) => unknown
+    ) => {
+      const result = await fn(tx)
+      committed()
+      return result
+    }) as never)
+    await drizzleLiquidity()
+    expect(mocked(updateContract).mock.calls[0][3]).toEqual({
+      broadcast: false,
+    })
+    expect(broadcastUpdatedContract).toHaveBeenCalledTimes(1)
+    expect(callOrder(committed)[0]).toBeLessThan(
+      callOrder(broadcastUpdatedContract)[0]
+    )
+    expect(mocked(broadcastUpdatedContract).mock.calls[0][1]).toMatchObject({
+      id: 'b',
+      subsidyPool: expect.closeTo(85, 9),
+    })
+  })
+})
+
+describe("the drizzle of a market's pending liquidity, at the magnitude limit", () => {
+  it('leaves a run that would take a pool past the limit pending, writing nothing', async () => {
+    // Sides of 9.9e8 and 2e8 pending: the run's 3e7 would take them past
+    // 1e9. The pending stays, to be withdrawn or paid out at resolution.
+    markets.b = { ...binary('b', 0.5, 2e8), pool: { YES: 9.9e8, NO: 9.9e8 } }
+    snapshots.b = snapshot({ market: at(0.5) })
+    await drizzleLiquidity()
+    expect(updateContract).not.toHaveBeenCalled()
+    expect(logged('too large')).toBe(true)
+    // An answer's pool, the same.
+    markets.b = binary('b', 0.5, 0)
+    pendingAnswers = [
+      { ...answer('a', 'b', 0.5, 1e8), poolYes: 9.95e8, poolNo: 9.95e8 },
+    ]
+    snapshots.b = snapshot({ answers: { a: at(0.5) } })
+    jest.clearAllMocks()
+    await drizzleLiquidity()
+    expect(updateAnswer).not.toHaveBeenCalled()
+    expect(logged('too large')).toBe(true)
+  })
+})
+
+describe("the drizzle of an independent market's pending liquidity, at the magnitude limit", () => {
+  it("leaves the run pending where an answer's own pending would pass the limit (the GPT reviewer: 999,999,999)", async () => {
+    // Ṁ100 pending on the market, one answer in band and one at 99.5% with
+    // Ṁ999,999,999 of its own: the run would put its share there as
+    // pending, past the limit, which that answer's own drizzle would then
+    // refuse for ever.
+    markets.m = multi(
+      'm',
+      false,
+      [answer('a', 'm', 0.5), answer('b', 'm', 0.995, 999999999)],
+      100
+    )
+    snapshots.m = snapshot({ answers: { a: at(0.5), b: at(0.995) } })
+    await drizzleLiquidity()
+    expect(updateAnswers).not.toHaveBeenCalled()
+    expect(updateContract).not.toHaveBeenCalled()
+    expect(logged('too large')).toBe(true)
+    // Within it, the run goes as before.
+    markets.m = multi(
+      'm',
+      false,
+      [answer('a', 'm', 0.5), answer('b', 'm', 0.995, 1000)],
+      100
+    )
+    jest.clearAllMocks()
+    await drizzleLiquidity()
+    expect(updateContract).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe("the drizzle of an independent market's pending liquidity, a hair under the limit", () => {
+  it("leaves the run pending where an answer's pending would round to the limit and be stored past it (the GPT reviewer)", async () => {
+    // 999,999,999.9999999 and the 0.00000017 share make exactly 1e9 as
+    // doubles, and 1,000,000,000.00000007 as numerics: past the limit as
+    // stored. Writes are kept a hair under it.
+    expect(999999999.9999999 + 0.00000017).toBe(1e9)
+    markets.m = multi(
+      'm',
+      false,
+      [answer('a', 'm', 0.5), answer('b', 'm', 0.995, 999999999.9999999)],
+      0.00000034
+    )
+    snapshots.m = snapshot({ answers: { a: at(0.5), b: at(0.995) } })
+    await drizzleLiquidity()
+    expect(updateAnswers).not.toHaveBeenCalled()
+    expect(updateContract).not.toHaveBeenCalled()
+    expect(logged('too large')).toBe(true)
   })
 })

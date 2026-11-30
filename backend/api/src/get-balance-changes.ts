@@ -327,6 +327,7 @@ const getLiquidityBalanceChanges = async (
   //   creation. As in JS, a JSON null market time counts as 0, and a missing
   //   one (NaN in JS, null here) never matches, hence `is not true`. Both
   //   tables' triggers cast createdTime to bigint, so the casts cannot fail.
+  // - a row of amount 0, which only moves LP shares: no mana moved.
   // Plain `desc` (nulls first) matches the contract_liquidity_user_id index,
   // so the scan stops at the limit; a null created_time already fails the
   // `>=` above. The primary key (liquidity_id is unique only per market)
@@ -346,6 +347,7 @@ const getLiquidityBalanceChanges = async (
           else (c.data->>'createdTime')::numeric
         end
     ) < 100) is not true
+    and ((cl.data->>'amount')::numeric = 0) is not true
     order by cl.created_time desc, cl.liquidity_id desc, cl.contract_id desc
     limit $4`,
     [userId, after, before ?? null, maxRows],
@@ -375,6 +377,7 @@ const getLiquidityBalanceChanges = async (
     if (!contract) continue
     // We just used the ante txns in the balance log, no need to duplicate them
     if (Math.abs(doc.createdTime - contract.createdTime) < 100) continue
+    if (doc.amount === 0) continue
     const balanceChange: TxnBalanceChange = {
       key: doc.id,
       type: 'ADD_SUBSIDY',

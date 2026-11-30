@@ -8,12 +8,18 @@ import { SupabaseTransaction } from 'shared/supabase/init'
 import { getContract, getUser } from 'shared/utils'
 import { onCreateLiquidityProvision } from './on-update-liquidity-provision'
 import { insertLiquidity } from 'shared/supabase/liquidity'
+import { getAddLiquidityFields } from 'common/liquidity-units'
 import { convertLiquidity } from 'common/supabase/liquidity'
 import {
   convertsToCpmmMulti2,
   INDEPENDENT_LIQUIDITY_EARMARK_ENABLED,
   isMultiCpmm,
+  usesLpUnits,
 } from 'common/contract'
+import {
+  marketKeepsLpUnits,
+  reconcileOwnPending,
+} from 'shared/helpers/liquidity-shares'
 import { FieldVal } from 'shared/supabase/utils'
 import { updateContract } from 'shared/supabase/contracts'
 import { addSubsidyToOpenAnswers, getAnswer } from 'shared/supabase/answers'
@@ -38,12 +44,11 @@ export const addContractLiquidity = async (
   answerId?: string
 ) => {
   // One transaction, so nothing can interleave with the balance check and the
-  // writes. Retried on a deadlock: resolution locks answer rows before the
-  // contract row, the reverse of bets, answer creation, the market drizzle
-  // (drizzleMarket takes the contract row first) and the per-answer branch
-  // below. Those retry the same way (runTransactionWithRetries); resolution
-  // doesn't, so a resolution that loses a deadlock to one of them fails with
-  // an error and has to be run again, as against a bet. At Postgres's
+  // writes. The contract row is locked before any answer row, as bets,
+  // answer creation, the market drizzle and resolution lock them. Retried on a
+  // deadlock (runTransactionWithRetries); resolution isn't, so a resolution
+  // that loses one (on a user's row, say) fails with an error and has to be
+  // run again, as against a bet. At Postgres's
   // default READ COMMITTED level, as before, not the helper's SERIALIZABLE:
   // this transaction's snapshot starts before it waits in the bets queue, so
   // under SERIALIZABLE every bet committing meanwhile would abort it, where
@@ -136,6 +141,31 @@ export const addContractLiquidity = async (
     // that switches reads/bets/drizzle to the v2 (lossless + reversible-fill) path. Gated behind its
     // own kill switch, separate from v2 creation, so it stays inert until deliberately enabled.
     const shouldConvertToV2 = convertsToCpmmMulti2(contract)
+    // The market as this add leaves it.
+    const kind = {
+      mechanism: shouldConvertToV2 ? 'cpmm-multi-2' : contract.mechanism,
+      shouldAnswersSumToOne:
+        'shouldAnswersSumToOne' in contract
+          ? contract.shouldAnswersSumToOne
+          : undefined,
+    }
+
+    // On a market that can keep LP shares, the market's row now, in a
+    // statement of its own and after the debit above (taken before it, the
+    // lock would wait on a bet that holds the bets queue's slot for the
+    // market while waiting for the row). Under it, before anything of this
+    // add is counted: pending the rows say they own beyond what a bucket
+    // holds is brought down to it, so this deposit is its provider's own
+    // whole (reconcileOwnPending); and whether the market keeps LP shares,
+    // which decides how the add is recorded.
+    let keepsUnits = false
+    if (usesLpUnits(kind)) {
+      await tx.oneOrNone(`select 1 from contracts where id = $1 for update`, [
+        contractId,
+      ])
+      await reconcileOwnPending(tx, contractId)
+      keepsUnits = await marketKeepsLpUnits(tx, contractId)
+    }
 
     // A resolution that committed after this transaction read the market has
     // already paid out its pools and pending subsidy, and would strand this
@@ -159,10 +189,8 @@ export const addContractLiquidity = async (
     if (answerId !== undefined) {
       // contract-level totalLiquidity still tracks the whole market's subsidy; the conversion
       // trigger applies just as for a whole-market add. Update the contract row before the
-      // answer row, the order bets, answer creation and the drizzle (drizzleMarket) lock them
-      // in. Resolution locks in the other order, so this can deadlock with it, as a bet can.
-      // If this side loses, its transaction is rolled back and retried
-      // (runTransactionWithRetries); a resolution that loses isn't retried and fails with an error.
+      // answer row, the order bets, answer creation, the drizzle (drizzleMarket) and resolution
+      // lock them in.
       await updateContract(tx, contractId, {
         totalLiquidity: FieldVal.increment(subsidyAmount),
         ...(shouldConvertToV2 ? { mechanism: 'cpmm-multi-2' as const } : {}),
@@ -217,13 +245,21 @@ export const addContractLiquidity = async (
       await refuseIfResolved()
     }
 
-    const newLiquidityProvision = getNewLiquidityProvision(
-      userId,
-      subsidyAmount,
-      contract,
-      answerId,
-      answerIds
-    )
+    // On a market that keeps LP shares, the add is the provider's own
+    // pending liquidity, with no shares yet: the drizzle issues them part by
+    // part as it deploys it, at what the pools are worth then
+    // (getAddLiquidityFields). Nothing is priced now. Otherwise main's row,
+    // counted at par.
+    const newLiquidityProvision = {
+      ...getNewLiquidityProvision(
+        userId,
+        subsidyAmount,
+        contract,
+        answerId,
+        answerIds
+      ),
+      ...getAddLiquidityFields(kind, subsidyAmount, keepsUnits),
+    }
 
     const liquidityRow = await insertLiquidity(tx, newLiquidityProvision)
     const liquidity = convertLiquidity(liquidityRow)

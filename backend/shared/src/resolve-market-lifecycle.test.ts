@@ -50,6 +50,7 @@ import {
   revalidateStaticProps,
 } from './utils'
 import { broadcastUpdatedContract } from './websockets/helpers'
+import { createContractResolvedNotifications } from './create-notification'
 import { resolveMarketHelper } from './resolve-market-helpers'
 
 const contract = {
@@ -69,13 +70,18 @@ const contract = {
 } as unknown as MarketContract
 const user = { id: 'sports' } as User
 const multi = jest.fn().mockResolvedValue([[], [], [], []])
+// The market's row lock.
+const lock = jest.fn().mockResolvedValue({})
 const commit = jest.fn().mockResolvedValue(undefined)
 const tx = jest.fn(
   async (
     _options: unknown,
     work: (task: SupabaseTransaction) => Promise<unknown>
   ) => {
-    const result = await work({ multi } as unknown as SupabaseTransaction)
+    const result = await work({
+      multi,
+      oneOrNone: lock,
+    } as unknown as SupabaseTransaction)
     await commit()
     return result
   }
@@ -202,4 +208,49 @@ it("runs the caller's check on the transaction's read and writes nothing when it
   expect(multi).not.toHaveBeenCalled()
   expect(commit).not.toHaveBeenCalled()
   expect(broadcastUpdatedContract).not.toHaveBeenCalled()
+})
+
+it("locks the market's row as the first statement of its transaction, before it reads or writes anything", async () => {
+  await resolveMarketHelper(contract, user, user, { outcome: 'YES' })
+  expect(lock).toHaveBeenCalledTimes(1)
+  expect(lock.mock.calls[0]).toEqual([
+    'select 1 from contracts where id = $1 for update',
+    ['game'],
+  ])
+  const locked = lock.mock.invocationCallOrder[0]
+  expect(locked).toBeLessThan(
+    jest.mocked(getContractAndMetricsAndLiquidities).mock.invocationCallOrder[0]
+  )
+  expect(locked).toBeLessThan(multi.mock.invocationCallOrder[0])
+})
+
+it('tells a provider of their liquidity payout only where it is Ṁ0.001 or more, on a binary market too', async () => {
+  // The house and a provider of a millionth: on YES, the pool's 100 pays
+  // the house 99.9999 and the other Ṁ0.0001, which is paid but not told of.
+  jest.mocked(getContractAndMetricsAndLiquidities).mockResolvedValueOnce({
+    contract,
+    liquidities: [
+      {
+        id: 'h',
+        userId: 'house',
+        amount: 999999,
+        contractId: 'game',
+        createdTime: 1,
+      },
+      {
+        id: 't',
+        userId: 'tiny',
+        amount: 1,
+        contractId: 'game',
+        createdTime: 2,
+      },
+    ],
+    contractMetrics: [],
+  })
+  await resolveMarketHelper(contract, user, user, { outcome: 'YES' })
+  const [[, , , , , , , data]] = jest.mocked(
+    createContractResolvedNotifications
+  ).mock.calls
+  expect(Object.keys(data.userPayouts)).toEqual(['house'])
+  expect(data.userPayouts.house).toBeCloseTo(99.9999, 9)
 })
