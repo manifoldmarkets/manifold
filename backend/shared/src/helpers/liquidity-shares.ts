@@ -18,6 +18,7 @@ import {
   getLiquidityPoolsAndBuckets,
   getPendingBucketSplit,
   getPendingReconciliation,
+  getPendingWriteSlack,
 } from 'common/liquidity-units'
 import { convertLiquidity } from 'common/supabase/liquidity'
 import { SupabaseTransaction } from 'shared/supabase/init'
@@ -160,6 +161,99 @@ export const getNewAnswerLiquidityIssue = async (
     )
   return issue
 }
+
+// Takes `taken` off the market's own pending liquidity, or an answer's, in
+// SQL, from the exact decimal the balance is stored as. The balance can be
+// stored with more digits than the double `read` it was read as (an exact
+// decrement left 0.89999999999999998, read as 0.9), so what is left can
+// come out a rounding either side of 0 (getPendingWriteSlack). A rounding
+// below is kept as 0: no balance is ever written below 0. Where all of it
+// goes (`all`), a rounding above is 0 too. Anything else is kept exactly.
+// Where taking `taken` off would leave more than a rounding below 0, all of
+// it going or not, the balance isn't what was read: nothing is written,
+// and this throws, so the transaction rolls back. So a balance stored
+// below 0, the residue of an older write, is never set to 0 unless what is
+// taken off covers it: callers write only a balance that gives something.
+// Returns the balance as written.
+export const takeOffPending = async (
+  tx: SupabaseTransaction,
+  contractId: string,
+  answerId: string | undefined,
+  taken: { taken: number; read: number; all: boolean }
+) => {
+  const slack = getPendingWriteSlack(taken.read, taken.taken)
+  const row =
+    answerId === undefined
+      ? await tx.oneOrNone<{ subsidy_pool: number }>(
+          `update contracts
+          set data = data || jsonb_build_object('subsidyPool',
+            case
+              when $3 and coalesce((data->>'subsidyPool')::numeric, 0)
+                - $2::numeric <= $4::numeric then 0
+              else greatest(0,
+                coalesce((data->>'subsidyPool')::numeric, 0) - $2::numeric)
+            end)
+          where id = $1
+            and coalesce((data->>'subsidyPool')::numeric, 0) - $2::numeric
+              >= -$4::numeric
+          returning (data->>'subsidyPool')::float8 as subsidy_pool`,
+          [contractId, taken.taken, taken.all, slack]
+        )
+      : await tx.oneOrNone<{ subsidy_pool: number }>(
+          `update answers
+          set subsidy_pool = case
+            when $3 and coalesce(subsidy_pool, 0) - $2::numeric <= $4::numeric
+              then 0
+            else greatest(0, coalesce(subsidy_pool, 0) - $2::numeric) end
+          where id = $1 and contract_id = $5
+            and coalesce(subsidy_pool, 0) - $2::numeric >= -$4::numeric
+          returning subsidy_pool::float8 as subsidy_pool`,
+          [answerId, taken.taken, taken.all, slack, contractId]
+        )
+  if (!row)
+    throw new APIError(
+      500,
+      `The pending liquidity of ${
+        answerId === undefined ? `market ${contractId}` : `answer ${answerId}`
+      } is not what was read`
+    )
+  return row.subsidy_pool
+}
+
+// Takes `taken` off a row's own pending liquidity in SQL, the same way
+// (takeOffPending), from the value it was read as: under the market's lock
+// nothing else writes the row, so one that isn't within 1e-12 of it, or that
+// taking `taken` off would leave more than a rounding below 0 (all of it
+// going or not), has been written outside the lock. Nothing is written
+// then, and this returns false.
+export const takeOffRowPending = async (
+  tx: SupabaseTransaction,
+  contractId: string,
+  rowId: string,
+  taken: { taken: number; read: number; all: boolean }
+) =>
+  !!(await tx.oneOrNone(
+    `update contract_liquidity
+    set data = jsonb_set(data, '{pending}', to_jsonb(
+      case
+        when $5 and (data->>'pending')::numeric - $3::numeric <= $6::numeric
+          then 0::numeric
+        else greatest(0::numeric, (data->>'pending')::numeric - $3::numeric)
+      end))
+    where contract_id = $1 and liquidity_id = $2
+      and abs((data->>'pending')::numeric - $4::numeric)
+        <= 1e-12 * greatest(1, abs($4::numeric))
+      and (data->>'pending')::numeric - $3::numeric >= -$6::numeric
+    returning liquidity_id`,
+    [
+      contractId,
+      rowId,
+      taken.taken,
+      taken.read,
+      taken.all,
+      getPendingWriteSlack(taken.read, taken.taken),
+    ]
+  ))
 
 // Whether a market that can keep LP shares (usesLpUnits) does now: once the
 // switch is on, or once any of its rows carries them. Read it under the

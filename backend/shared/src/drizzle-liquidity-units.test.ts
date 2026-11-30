@@ -21,17 +21,6 @@ jest.mock('shared/supabase/answers', () => ({
   updateAnswers: jest.fn(),
 }))
 jest.mock('shared/supabase/contracts', () => ({ updateContract: jest.fn() }))
-// A decrement of a pending balance, as the fake market below applies it.
-jest.mock('shared/supabase/utils', () => {
-  const actual = jest.requireActual('shared/supabase/utils')
-  return {
-    ...actual,
-    FieldVal: {
-      ...actual.FieldVal,
-      incrementFromZero: (n: number) => ({ incrementFromZero: n }),
-    },
-  }
-})
 jest.mock('shared/supabase/liquidity', () => ({ insertLiquidity: jest.fn() }))
 jest.mock('shared/websockets/helpers', () => ({
   broadcastUpdatedAnswers: jest.fn(),
@@ -127,18 +116,33 @@ const tx = {
         mechanism: market.mechanism,
         sums_to_one: market.shouldAnswersSumToOne ?? null,
       }
-    return {}
-  }),
-  one: jest.fn(async (sql: string, params?: unknown[]) => {
-    if (sql.includes('as units'))
-      return { units: rows.some((l) => l.shares !== undefined) }
-    // An answer's pending lowered by what it gave, or set to 0.
+    // The market's pending, or an answer's, lowered by what it gave, as
+    // takeOffPending writes it: never below 0, 0 within a rounding where
+    // all of it went, and nothing more than a rounding below 0.
+    const takenOff = (stored: number) => {
+      const [, gave, all, slack] = params as [string, number, boolean, number]
+      const left = stored - gave
+      if (left < -slack) return undefined
+      return all && left <= slack ? 0 : Math.max(0, left)
+    }
+    if (/update contracts/.test(sql)) {
+      const after = takenOff(market.subsidyPool)
+      if (after === undefined) return null
+      market.subsidyPool = after
+      return { subsidy_pool: market.subsidyPool }
+    }
     if (/update answers/.test(sql)) {
-      const [id, gave, all] = params as [string, number, boolean]
-      const a = market.answers!.find((x) => x.id === id)!
-      a.subsidyPool = all ? 0 : (a.subsidyPool ?? 0) - gave
+      const a = market.answers!.find((x) => x.id === params[0])!
+      const after = takenOff(a.subsidyPool ?? 0)
+      if (after === undefined) return null
+      a.subsidyPool = after
       return { subsidy_pool: a.subsidyPool }
     }
+    return {}
+  }),
+  one: jest.fn(async (sql: string, _params?: unknown[]) => {
+    if (sql.includes('as units'))
+      return { units: rows.some((l) => l.shares !== undefined) }
     throw new Error(`unexpected: ${sql}`)
   }),
   map: jest.fn(async (sql: string) => {
@@ -214,10 +218,6 @@ beforeEach(() => {
     const { subsidyPool, ...rest } = update
     Object.assign(market, rest)
     if (typeof subsidyPool === 'number') market.subsidyPool = subsidyPool
-    else if (subsidyPool !== undefined)
-      market.subsidyPool += (
-        subsidyPool as { incrementFromZero: number }
-      ).incrementFromZero
     return market
   }) as never)
   mocked(updateAnswers).mockImplementation((async (

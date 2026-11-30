@@ -1,4 +1,5 @@
 import { sum } from 'lodash'
+import { Answer } from './answer'
 import {
   addAnswerToCpmmMulti2Pools,
   addCpmmMultiLiquidityAnswersSumToOneV2,
@@ -17,6 +18,7 @@ import {
   DRIZZLE_PENDING_THRESHOLD,
   getAddLiquidityFields,
   getLiquidityDeployPlan,
+  getPendingBucketSplit,
   getPendingReconciliation,
   getRowDeployAmount,
   isWritableDeployPlan,
@@ -29,7 +31,10 @@ import {
   LiquidityWithdrawalRefusal,
   LiquidityWithdrawalRequest,
 } from './liquidity-withdrawal'
-import { getLiquidityPoolPayouts } from './payouts-fixed'
+import {
+  getLiquidityPoolPayouts,
+  getMultiLiquidityPoolPayouts,
+} from './payouts-fixed'
 import { exactDecimalSum } from './util/math'
 
 const ON = { lpUnitsEnabled: true, linkedPoolWithdrawalEnabled: true }
@@ -1072,6 +1077,132 @@ describe('the review of 1411cd2e5', () => {
     expect(bucket).toBe(0)
   })
 
+  it('leaves dust it clears joint where a bucket holds less than its rows say, in the drizzle, a withdrawal and resolution (the GPT reviewer: Bob was paid Ṁ1)', () => {
+    // 25 answers with sides of Ṁ9M. One, at 0.5%, outside the band, holds
+    // Ṁ1 against rows that say 2^16 times that (an old scheduler put the
+    // rest in as if it were joint): Alice's 128 rows of 0.015625 and Bob's
+    // 65,534. Each of Alice's is backed by 2^-22, dust on these pools
+    // (3.7e-7); Bob's by 0.999969482421875. Clearing Alice's rows used to
+    // scale Bob's up to the whole Ṁ1.
+    const answers: MultiPools = Object.fromEntries(
+      Array.from({ length: 25 }, (_, i) => [
+        'a' + i,
+        { pool: { YES: 9e6, NO: 9e6 }, p: i === 0 ? 0.005 : 0.995 / 24 },
+      ])
+    )
+    const buckets = {
+      market: 0,
+      answers: Object.fromEntries(
+        Object.keys(answers).map((id) => [id, id === 'a0' ? 1 : 0])
+      ),
+    }
+    let rows: LiquidityProvision[] = [
+      { ...par('house', 9e6), shares: 9e6 },
+      ...Array.from({ length: 128 }, (_, i) => ({
+        ...add('alice', 0.015625, 'alice' + i),
+        answerId: 'a0',
+      })),
+      { ...add('bob', 65534, 'b1'), answerId: 'a0' },
+    ]
+    const plan = run({ kind: 'linked', answers }, buckets, rows)
+    // Bob's row comes down to what the bucket holds for it, Alice's are
+    // cleared, and the bucket keeps its Ṁ1: 2^-15 of it now joint.
+    expect(plan.amount).toBe(0)
+    const written = Object.fromEntries(plan.rows.map((r) => [r.id, r]))
+    expect(written.b1).toMatchObject({ pending: 0.999969482421875, issued: 0 })
+    for (let i = 0; i < 128; i++)
+      expect(written['alice' + i]).toMatchObject({ pending: 0, issued: 0 })
+    expect(plan.buckets.find((b) => b.answerId === 'a0')).toMatchObject({
+      before: 1,
+      after: 1,
+    })
+    rows = rows.map((l) =>
+      written[l.id] ? { ...l, pending: written[l.id].pending } : l
+    )
+    // The next run of the drizzle finds nothing to bring down or clear.
+    expect(run({ kind: 'linked', answers }, buckets, rows).rows).toEqual([])
+    // A withdrawal of all of it gives Bob what the bucket held for him, and
+    // the 2^-15 to the holder of the LP shares.
+    const contract = {
+      ...(linkedMarket(answers) as unknown as Record<string, unknown>),
+      answers: (
+        linkedMarket(answers) as unknown as { answers: object[] }
+      ).answers.map((a, i) => ({ ...a, subsidyPool: i === 0 ? 1 : 0 })),
+    } as unknown as Contract
+    const withdrawal = accepted(planFor(contract, rows, { amount: 1 }))
+    expect(
+      Object.fromEntries(withdrawal.providers.map((p) => [p.userId, p.credit]))
+    ).toEqual({ bob: 0.999969482421875, house: 2 ** -15 })
+    // Resolution pays the same: Bob his part, the LP shares the 2^-15 with
+    // the pools.
+    const resolved = getMultiLiquidityPoolPayouts(
+      (contract as unknown as { answers: Answer[] }).answers,
+      { a1: 1 },
+      rows,
+      0
+    )
+    const paid = Object.fromEntries(resolved.map((p) => [p.userId, p.payout]))
+    expect(paid.bob).toBe(0.999969482421875)
+    expect(paid.house - 25 * 9e6).toBeCloseTo(2 ** -15, 7)
+    expect(exactDecimalSum(resolved.map((p) => p.payout))).toBe(25 * 9e6 + 1)
+  })
+
+  it("keeps what a bucket doesn't put in, however little (the GPT reviewer: three buckets emptied, 2.8e-9 lost)", () => {
+    // Two answers at Ṁ100 a side. The market's bucket and each answer's
+    // hold Ṁ0.03125, for the last part of an add of 2^21 (524,287.984375
+    // left of it) and an add of 0.015625: the rows say 2^24 times what
+    // the bucket holds. The larger row's part is all of the bucket but
+    // 2^-30, and the smaller's, 2^-30, is dust, which stays.
+    const answers: MultiPools = {
+      a: { pool: { YES: 100, NO: 100 }, p: 0.5 },
+      b: { pool: { YES: 100, NO: 100 }, p: 0.5 },
+    }
+    const left = 2 ** 19 - 2 ** -6
+    const inBucket = (answerId: string | undefined) =>
+      answerId === undefined ? {} : { answerId }
+    const rows: LiquidityProvision[] = [
+      { ...par('h', 200), shares: 200 },
+      ...[undefined, 'a', 'b'].flatMap((answerId, i) => [
+        { ...add('big', 2 ** 21, 'big' + i, left), ...inBucket(answerId) },
+        { ...add('small', 0.015625, 'small' + i), ...inBucket(answerId) },
+      ]),
+    ]
+    const plan = run(
+      { kind: 'linked', answers },
+      { market: 0.03125, answers: { a: 0.03125, b: 0.03125 } },
+      rows
+    )
+    expect(plan.buckets.map((b) => [b.own, b.after])).toEqual([
+      [2 ** -5 - 2 ** -30, 2 ** -30],
+      [2 ** -5 - 2 ** -30, 2 ** -30],
+      [2 ** -5 - 2 ** -30, 2 ** -30],
+    ])
+    // What comes off pending as the drizzle takes it (taken down by what
+    // went in, or set to 0 where the bucket is emptied) is what every
+    // outcome gains, to within the bound (Ṁ1e-9 on these pools).
+    const debit = exactDecimalSum(
+      plan.buckets.map((b) =>
+        b.after === 0 ? b.before : exactDecimalSum([b.joint, b.own])
+      )
+    )
+    expect(debit).toBe(0.09375 - 3 * 2 ** -30)
+    const after = Object.fromEntries(
+      plan.pools.map((x) => [x.answerId!, x.after.pool])
+    )
+    for (const [wins, loses] of [
+      ['a', 'b'],
+      ['b', 'a'],
+    ]) {
+      const gain = exactDecimalSum([
+        after[wins].YES,
+        -answers[wins].pool.YES,
+        after[loses].NO,
+        -answers[loses].pool.NO,
+      ])
+      expect(Math.abs(gain - debit)).toBeLessThanOrEqual(1e-9)
+    }
+  })
+
   it('names exactly the limit as the most of an intent that reaches it (it named 1,000,000,000.0000001)', () => {
     const contract = binaryMarket({ YES: 9e8, NO: 9e8 }, 9e8)
     const rows = [
@@ -1116,5 +1247,111 @@ describe('the review of 1411cd2e5', () => {
       123.456
     )
     expect(planFor(pending, units, { amount: 123.456 }).ok).toBe(true)
+  })
+})
+
+describe('rows that say more than the limit, in a bucket that holds less', () => {
+  const run = (subsidyPool: number, rows: LiquidityProvision[]) =>
+    getLiquidityDeployPlan({
+      pools: { kind: 'binary', pool: { YES: 1000, NO: 1000 }, p: 0.5 },
+      buckets: { market: subsidyPool, answers: {} },
+      liquidities: rows,
+      jointPace: { market: 0.5, answer: 0.5 },
+      now: 1,
+    })
+  const house = { ...par('house', 1000), shares: 1000 }
+
+  it('hold the run, as recorded, whatever they are brought down to (the GPT reviewer: it went in)', () => {
+    // Ṁ1 against two rows of Ṁ1,000,000,001: brought down, each would be
+    // 0.5, under the limit; as recorded they are past it.
+    const plan = run(1, [
+      house,
+      add('a', 1000000001, 'a1'),
+      add('b', 1000000001, 'b1'),
+    ])
+    expect(plan).toMatchObject({
+      amount: 0,
+      rows: [],
+      rowsWait: 'the market is too large to add liquidity to exactly',
+    })
+    expect(plan.buckets[0].after).toBe(1)
+  })
+
+  it('keep their parts of the bucket past what a double holds (the GPT reviewer: at 1e308 each, all of it went in as joint)', () => {
+    const rows = [house, add('a', 1e308, 'a1'), add('b', 1e308, 'b1')]
+    const [bucket] = getPendingBucketSplit({ market: 1, answers: {} }, rows)
+    expect(bucket.rows.map((r) => r.own)).toEqual([0.5, 0.5])
+    expect(bucket).toMatchObject({ own: 1, joint: 0 })
+    expect(bucket.scale).toBeGreaterThan(0)
+    // The drizzle holds it, and resolution pays each row its half.
+    expect(run(1, rows)).toMatchObject({ amount: 0, rows: [] })
+    const paid = Object.fromEntries(
+      getLiquidityPoolPayouts(
+        {
+          pool: { YES: 1000, NO: 1000 },
+          subsidyPool: 1,
+        } as unknown as CPMMContract,
+        'YES',
+        rows
+      ).map((p) => [p.userId, p.payout])
+    )
+    expect(paid).toEqual({ house: 1000, a: 0.5, b: 0.5 })
+  })
+})
+
+describe('the review of 575ccaa97', () => {
+  const house = { ...par('house', 1000), shares: 1000 }
+  const resolve = (subsidyPool: number, rows: LiquidityProvision[]) =>
+    Object.fromEntries(
+      getLiquidityPoolPayouts(
+        {
+          pool: { YES: 1000, NO: 1000 },
+          subsidyPool,
+        } as unknown as CPMMContract,
+        'YES',
+        rows
+      ).map((p) => [p.userId, p.payout])
+    )
+
+  it('splits a bucket past what a double holds among every claim on it (the GPT reviewer: 272 rows of 1e308 got nothing)', () => {
+    const rows = [
+      house,
+      ...Array.from({ length: 272 }, (_, i) => add('u' + i, 1e308, 'r' + i)),
+    ]
+    const [bucket] = getPendingBucketSplit({ market: 1e308, answers: {} }, rows)
+    expect(bucket.rows).toHaveLength(272)
+    // Each its 272nd, the largest giving up what rounding leaves over.
+    for (const row of bucket.rows)
+      expect(row.own / (1e308 / 272)).toBeCloseTo(1, 9)
+    expect(bucket.own).toBeLessThanOrEqual(1e308)
+    // Resolution pays each claim its part, and the house the pool.
+    const paid = resolve(1e308, rows)
+    expect(paid.house).toBeCloseTo(1000, 6)
+    for (let i = 0; i < 272; i++)
+      expect(paid['u' + i] / (1e308 / 272)).toBeCloseTo(1, 9)
+  })
+
+  it('takes the largest claim of 150,000 without a call per claim (the GPT reviewer: the stack overflowed)', () => {
+    const rows = [
+      house,
+      add('a', 1e308, 'a1'),
+      add('b', 1e308, 'b1'),
+      ...Array.from({ length: 149998 }, (_, i) => add('c', 0.01, 'c' + i)),
+    ]
+    const plan = getLiquidityDeployPlan({
+      pools: { kind: 'binary', pool: { YES: 1000, NO: 1000 }, p: 0.5 },
+      buckets: { market: 1, answers: {} },
+      liquidities: rows,
+      jointPace: { market: 0.5, answer: 0.5 },
+      now: 1,
+    })
+    expect(plan).toMatchObject({
+      amount: 0,
+      rowsWait: 'the market is too large to add liquidity to exactly',
+    })
+    // Resolution: the two large claims half the bucket each, to rounding.
+    const paid = resolve(1, rows)
+    expect(paid.a).toBeCloseTo(0.5, 9)
+    expect(paid.b).toBeCloseTo(0.5, 9)
   })
 })

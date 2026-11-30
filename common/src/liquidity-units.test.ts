@@ -371,20 +371,20 @@ describe('LP shares issued as the drizzle puts liquidity in', () => {
       expect(run(state).amount).toBe(0)
     }
 
-    // After a withdrawal returned part of it, fewer parts are left: 6 of
-    // 10 goes in as 2.5, 2.5 and 1.
+    // After a withdrawal returned part of it, what is left goes in in four
+    // parts of it: 6 of 10 as 1.5 four times, not as 2.5, 2.5 and 1.
     let state: State = {
       pools: binary(1000, 1000),
       buckets: { market: 6, answers: {} },
       rows: [par('a', 1000), { ...add('b', 10), pending: 6 }],
     }
     const parts: number[] = []
-    for (let i = 0; i < 3; i++) {
+    for (let i = 0; i < 4; i++) {
       const plan = run(state)
       parts.push(plan.rows[0].amount)
       state = apply(state, plan)
     }
-    expect(parts).toEqual([2.5, 2.5, 1])
+    expect(parts).toEqual([1.5, 1.5, 1.5, 1.5])
     expect(state.rows.find((l) => l.id === 'b')!.pending).toBe(0)
   })
 
@@ -627,9 +627,9 @@ describe('LP shares issued as the drizzle puts liquidity in', () => {
       rows: [par('a', 1000), add('b', 80)],
     }
     const plan = run(state)
-    // A quarter of the add comes off the row, and half of that is there to
-    // go in and be issued shares.
-    expect(plan.rows[0]).toMatchObject({ amount: 10, pending: 60 })
+    // The row comes down to the 40 the bucket holds for it, and a quarter
+    // of that goes in and is issued shares.
+    expect(plan.rows[0]).toMatchObject({ amount: 10, pending: 30 })
     expect(plan.amount).toBe(10)
     expect(plan.buckets[0].after).toBe(30)
     for (let i = 0; i < 4; i++) state = apply(state, run(state))
@@ -774,5 +774,76 @@ describe('what resolution pays the providers with pending liquidity of their own
     ]
     const { liquidityPayouts } = getMarketCancelPayouts([], rows)
     expect(byUser(liquidityPayouts)).toEqual({ a: 400, b: 50 })
+  })
+})
+
+describe('the review of cbf5b5cd4', () => {
+  // A quiet answer at 1%, Ṁ100 a side, with Ṁ3,055 in its bucket for a row
+  // that says 6,110 (an old scheduler put the rest in as if it were joint).
+  const quiet = (p = 0.01): State => ({
+    pools: {
+      kind: 'linked',
+      answers: {
+        a: { pool: { YES: 100, NO: 100 }, p },
+        b: { pool: { YES: 100, NO: 100 }, p: 0.99 },
+      },
+    },
+    buckets: { market: 0, answers: { a: 3055, b: 0 } },
+    rows: [{ ...par('h', 200), shares: 200 }, add('u', 6110, 'u1', 'a')],
+  })
+
+  it('puts a row brought down to its part of its bucket in in four parts of that (the GPT reviewer: 1,527.50 once, then stuck)', () => {
+    let state = quiet()
+    const parts: number[] = []
+    for (let i = 0; i < 4; i++) {
+      const plan = run(state)
+      expect(plan.buckets.find((b) => b.answerId === 'a')?.waits).toBe(
+        undefined
+      )
+      parts.push(plan.amount)
+      state = apply(state, plan)
+    }
+    expect(parts).toEqual([763.75, 763.75, 763.75, 763.75])
+    expect(state.rows.find((l) => l.id === 'u1')!.pending).toBe(0)
+    expect(state.buckets.answers.a).toBe(0)
+  })
+
+  it('takes quarters of what an add puts in, where its row says less than its amount', () => {
+    // Brought down to half, nothing in yet: quarters of the half.
+    expect(
+      getRowDeployAmount({ amount: 6110, pending: 3055, deployed: 0 })
+    ).toBe(763.75)
+    // A row whose pending and parts in make up its amount: quarters of it.
+    expect(getRowDeployAmount({ amount: 100, pending: 75, deployed: 25 })).toBe(
+      25
+    )
+    expect(getRowDeployAmount({ amount: 100, pending: 100, deployed: 0 })).toBe(
+      25
+    )
+  })
+})
+
+describe('the review of 575ccaa97', () => {
+  it('takes quarters of what is there however little less it is than the amount (the GPT reviewer: 2,500,000 three times)', () => {
+    // A Ṁ10,000,000 add backed by Ṁ9,999,999.99 of its bucket.
+    expect(
+      getRowDeployAmount({ amount: 1e7, pending: 9999999.99, deployed: 0 })
+    ).toBe(2499999.9975)
+    let state: State = {
+      pools: binary(1e7, 1e7),
+      buckets: { market: 9999999.99, answers: {} },
+      rows: [{ ...par('h', 1e7), shares: 1e7 }, add('u', 1e7, 'u1')],
+    }
+    const parts: number[] = []
+    for (let i = 0; i < 4; i++) {
+      const plan = run(state)
+      parts.push(plan.amount)
+      state = apply(state, plan)
+    }
+    // Each a quarter of the 9,999,999.99, to the rounding of what is left.
+    for (const part of parts) expect(part).toBeCloseTo(2499999.9975, 6)
+    expect(sum(parts)).toBeCloseTo(9999999.99, 6)
+    expect(state.rows.find((l) => l.id === 'u1')!.pending).toBe(0)
+    expect(state.buckets.market).toBe(0)
   })
 })

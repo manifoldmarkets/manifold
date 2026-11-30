@@ -57,6 +57,8 @@ import { getDrizzlePriceSnapshot } from 'shared/drizzle-price-snapshot'
 import {
   getNewAnswerLiquidityIssue,
   reconcileOwnPending,
+  takeOffPending,
+  takeOffRowPending,
 } from 'shared/helpers/liquidity-shares'
 import {
   readLiquidityWithdrawalPlan,
@@ -74,6 +76,7 @@ import {
 import { insertLiquidity } from 'shared/supabase/liquidity'
 import { runTransactionWithRetries } from 'shared/transact-with-retries'
 import { runTxnOutsideBetQueue } from 'shared/txn/run-txn'
+import { updateAnswers } from 'shared/supabase/answers'
 import { getContract, getUser, log } from 'shared/utils'
 
 type Row = { [column: string]: unknown }
@@ -652,5 +655,297 @@ describe("a run of the drizzle, as PostgreSQL stores it (the GPT reviewer's bina
     // sides there (2^-22 at most below the limit).
     expect(Math.abs(yes - debit)).toBeLessThanOrEqual(2 ** -22)
     expect(Math.abs(no - debit)).toBeLessThanOrEqual(2 ** -22)
+  })
+})
+
+describe('a run of the drizzle that leaves a little in its buckets, as PostgreSQL stores it', () => {
+  it('takes off each bucket only what goes in (the GPT reviewer: three emptied, Ṁ0.09375 off, 0.09374999720604 in)', async () => {
+    // Two answers at Ṁ100 a side. The market's bucket and each answer's
+    // hold Ṁ0.03125, for the last part of an add of 2^21 (524,287.984375
+    // left of it) and an add of 0.015625: the rows say 2^24 times what the
+    // bucket holds. The larger row's part is all of the bucket but 2^-30;
+    // the smaller's, 2^-30, is dust, and stays.
+    const answer = (id: string) => ({
+      id,
+      contractId: 'm',
+      text: id,
+      poolYes: 100,
+      poolNo: 100,
+      p: 0.5,
+      prob: 0.5,
+      subsidyPool: 0.03125,
+    })
+    const contract = {
+      ...binary(0.03125),
+      mechanism: 'cpmm-multi-2',
+      outcomeType: 'MULTIPLE_CHOICE',
+      shouldAnswersSumToOne: true,
+      answers: [answer('a'), answer('b')],
+    }
+    const left = 2 ** 19 - 2 ** -6
+    const inBucket = (answerId: string | undefined) =>
+      answerId === undefined ? {} : { answerId }
+    await insertMarket(
+      contract,
+      [
+        { ...par('h', 'bob', 200), shares: 200 },
+        ...[undefined, 'a', 'b'].flatMap((answerId, i) => [
+          {
+            ...own('big' + i, 'alice', left),
+            amount: 2 ** 21,
+            ...inBucket(answerId),
+          },
+          own('small' + i, 'alice', 0.015625, answerId),
+        ]),
+      ],
+      { a: 0.03125, b: 0.03125 }
+    )
+    const at = {
+      probNow: 0.5,
+      timeWeightedProb: 0.5,
+      unbroken: true,
+      referenceProbs: [0.5],
+    }
+    jest.mocked(getDrizzlePriceSnapshot).mockResolvedValue({
+      answers: { a: at, b: at },
+      answerAddedInWindow: false,
+    })
+    await drizzleLiquidity()
+    expect(log.error).not.toHaveBeenCalled()
+    expect(updateAnswers).toHaveBeenCalledTimes(1)
+    const pools = Object.fromEntries(
+      jest
+        .mocked(updateAnswers)
+        .mock.calls[0][2].map((u) => [u.id, { YES: u.poolYes, NO: u.poolNo }])
+    )
+    // Each bucket keeps its 2^-30: 0.03125 less the 0.031249999068677425
+    // that went in, as the decimals they are kept as.
+    const kept = 9.31322575e-10
+    expect(Number(await marketPending())).toBe(kept)
+    expect(Number(await answerPending('a'))).toBe(kept)
+    expect(Number(await answerPending('b'))).toBe(kept)
+    const [moved] = await rows(
+      `select 0.09375 - (select (data->>'subsidyPool')::numeric from contracts)
+          - (select sum(subsidy_pool) from answers) as debit,
+        $1::numeric - 100 + $2::numeric - 100 as a,
+        $3::numeric - 100 + $4::numeric - 100 as b`,
+      [pools.a.YES, pools.b.NO, pools.b.YES, pools.a.NO]
+    )
+    const { debit, a, b } = moved as { debit: number; a: number; b: number }
+    expect(debit).toBeCloseTo(0.09375 - 3 * 2 ** -30, 15)
+    // Either answer winning pays what came off pending, to within the
+    // bound on these pools (Ṁ1e-9).
+    expect(Math.abs(a - debit)).toBeLessThanOrEqual(1e-9)
+    expect(Math.abs(b - debit)).toBeLessThanOrEqual(1e-9)
+  })
+})
+
+describe('a run of the drizzle on a bucket that holds less than its rows say, as PostgreSQL stores it', () => {
+  it('writes the rows down to their part of it, so the dust it clears stays joint (the GPT reviewer: Bob was paid Ṁ1)', async () => {
+    // 25 answers with sides of Ṁ9M. One, at 0.5%, outside the band, holds
+    // Ṁ1 against Alice's 128 rows of 0.015625 and Bob's of 65,534, 2^16
+    // times that. Alice's are backed by 2^-22 each, dust on these pools.
+    const prob = (i: number) => (i === 0 ? 0.005 : 0.995 / 24)
+    const answers = Array.from({ length: 25 }, (_, i) => ({
+      id: 'a' + i,
+      contractId: 'm',
+      text: 'a' + i,
+      poolYes: 9e6,
+      poolNo: 9e6,
+      p: prob(i),
+      prob: prob(i),
+      subsidyPool: i === 0 ? 1 : 0,
+    }))
+    await insertMarket(
+      {
+        ...binary(0),
+        mechanism: 'cpmm-multi-2',
+        outcomeType: 'MULTIPLE_CHOICE',
+        shouldAnswersSumToOne: true,
+        answers,
+      },
+      [
+        { ...par('h', 'house', 9e6), shares: 9e6 },
+        ...Array.from({ length: 128 }, (_, i) =>
+          own('alice' + i, 'alice', 0.015625, 'a0')
+        ),
+        own('b1', 'bob', 65534, 'a0'),
+      ],
+      Object.fromEntries(answers.map((a) => [a.id, a.subsidyPool]))
+    )
+    const at = (p: number) => ({
+      probNow: p,
+      timeWeightedProb: p,
+      unbroken: true,
+      referenceProbs: [p],
+    })
+    jest.mocked(getDrizzlePriceSnapshot).mockResolvedValue({
+      answers: Object.fromEntries(answers.map((a) => [a.id, at(a.prob)])),
+      answerAddedInWindow: false,
+    })
+    await drizzleLiquidity()
+    expect(log.error).not.toHaveBeenCalled()
+    // Bob's row says what the bucket holds for it; Alice's are cleared; the
+    // bucket keeps its Ṁ1, of which 2^-15 is now joint.
+    expect(Number(await rowPending('b1'))).toBe(0.999969482421875)
+    for (let i = 0; i < 128; i++)
+      expect(Number(await rowPending('alice' + i))).toBe(0)
+    expect(Number(await answerPending('a0'))).toBe(1)
+    expect(updateAnswers).not.toHaveBeenCalled()
+  })
+})
+
+describe('a pending balance taken down by what was read of it', () => {
+  const at = {
+    probNow: 0.5,
+    timeWeightedProb: 0.5,
+    unbroken: true,
+    referenceProbs: [0.5],
+  }
+
+  it('is never written below 0 (the GPT reviewer: a drizzle from Ṁ1.04 and an add of Ṁ0.01 left it at -0.00000000000000002)', async () => {
+    // Ṁ1.04 joint and Bob's add of Ṁ0.01. A run puts in 0.14 of the joint
+    // part and Bob's 0.01, 0.15000000000000002 as a double, which leaves
+    // 0.89999999999999998, read as 0.9.
+    await insertMarket({ ...binary(1.05), pool: { YES: 1000, NO: 1000 } }, [
+      { ...par('h', 'alice', 1000), shares: 1000 },
+      own('b1', 'bob', 0.01),
+    ])
+    jest.mocked(getDrizzlePriceSnapshot).mockResolvedValue({
+      market: at,
+      answers: {},
+      answerAddedInWindow: false,
+    })
+    const random = jest
+      .spyOn(Math, 'random')
+      .mockReturnValue(0.4487179487179488)
+    await drizzleLiquidity()
+    expect(await marketPending()).toBe('0.89999999999999998')
+    // Bob adds Ṁ0.01 more.
+    await db.query(
+      `update contracts set data = data || jsonb_build_object('subsidyPool',
+        (data->>'subsidyPool')::numeric + 0.01)`
+    )
+    await db.query(
+      `insert into contract_liquidity (contract_id, liquidity_id, data)
+      values ('m', 'b2', $1)`,
+      [JSON.stringify(own('b2', 'bob', 0.01))]
+    )
+    // All of it goes in: 0.9 of joint and Bob's 0.01, which as a double is
+    // the 0.91 read, a rounding more than the 0.90999999999999998 stored.
+    // Taken off as it is, that left -0.00000000000000002.
+    await drizzleLiquidity()
+    random.mockRestore()
+    expect(log.error).not.toHaveBeenCalled()
+    expect(await marketPending()).toBe('0')
+    expect(Number(await rowPending('b2'))).toBe(0)
+    // And a withdrawal of Ṁ1 still reads the market as it is: Alice and
+    // Bob, who now holds shares too, are paid it between them.
+    await withdraw(1)
+    expect(credits.alice + credits.bob).toBeCloseTo(1, 9)
+  })
+
+  it('keeps a balance stored a rounding under what was read at 0, refuses one further under, and leaves it as it was', async () => {
+    // Ṁ9,550,000.01 read from a decimal 9e-10 under it, all taken off.
+    const read = 9550000.01
+    await insertMarket(
+      { ...binary(read), pool: { YES: 9.55e6, NO: 9.55e6 } },
+      [{ ...par('h', 'alice', 1e7), shares: 1e7 }],
+      { a1: read }
+    )
+    const stored = `${read} - 0.0000000009`
+    await db.query(
+      `update contracts set data = jsonb_set(data, '{subsidyPool}',
+        to_jsonb(${stored}::numeric))`
+    )
+    await db.query(`update answers set subsidy_pool = ${stored}`)
+    expect(Number(await marketPending())).toBe(read)
+    const taken = { taken: read, read, all: false }
+    expect(await takeOffPending(tx, 'm', undefined, taken)).toBe(0)
+    expect(await takeOffPending(tx, 'm', 'a1', taken)).toBe(0)
+    expect(await marketPending()).toBe('0')
+    expect(await answerPending('a1')).toBe('0')
+    // A later withdrawal of Ṁ1 goes through.
+    await withdraw(1)
+    expect(credits.alice).toBeCloseTo(1, 9)
+    // Further under than a rounding, the balance isn't what was read:
+    // nothing is written.
+    await db.query(
+      `update contracts set data = jsonb_set(data, '{subsidyPool}',
+        to_jsonb(5::numeric))`
+    )
+    await expect(
+      takeOffPending(tx, 'm', undefined, {
+        taken: 5.000001,
+        read: 5,
+        all: false,
+      })
+    ).rejects.toThrow('is not what was read')
+    expect(await marketPending()).toBe('5')
+  })
+  it("takes a row's own pending down the same way", async () => {
+    // A row stored as 0.89999999999999998, read as 0.9, all of that taken.
+    await insertMarket(binary(0), [own('r1', 'alice', 5)])
+    const seed = (stored: string) =>
+      db.query(
+        `update contract_liquidity set data = jsonb_set(data, '{pending}',
+          to_jsonb(${stored}::numeric))`
+      )
+    await seed('0.89999999999999998')
+    expect(
+      await takeOffRowPending(tx, 'm', 'r1', {
+        taken: 0.9,
+        read: 0.9,
+        all: false,
+      })
+    ).toBe(true)
+    expect(await rowPending('r1')).toBe('0')
+    // Further under than a rounding, or not what was read: nothing written.
+    await seed('5')
+    for (const taken of [
+      { taken: 5.000001, read: 5, all: false },
+      { taken: 1, read: 6, all: false },
+    ])
+      expect(await takeOffRowPending(tx, 'm', 'r1', taken)).toBe(false)
+    expect(await rowPending('r1')).toBe('5')
+  })
+  it('refuses a full debit of more than a rounding over what is stored (the GPT reviewer: Ṁ5.01 off Ṁ5 stored 0)', async () => {
+    await insertMarket(binary(5), [own('r1', 'alice', 5)], { a1: 5 })
+    const over = { taken: 5.01, read: 5, all: true }
+    await expect(takeOffPending(tx, 'm', undefined, over)).rejects.toThrow(
+      'is not what was read'
+    )
+    await expect(takeOffPending(tx, 'm', 'a1', over)).rejects.toThrow(
+      'is not what was read'
+    )
+    expect(await takeOffRowPending(tx, 'm', 'r1', over)).toBe(false)
+    expect(await marketPending()).toBe('5')
+    expect(await answerPending('a1')).toBe('5')
+    expect(await rowPending('r1')).toBe('5')
+    // All of it, to within a rounding: 0.
+    const all = { taken: 5, read: 5, all: true }
+    expect(await takeOffPending(tx, 'm', undefined, all)).toBe(0)
+    expect(await takeOffPending(tx, 'm', 'a1', all)).toBe(0)
+    expect(await takeOffRowPending(tx, 'm', 'r1', all)).toBe(true)
+    expect(await rowPending('r1')).toBe('0')
+  })
+
+  it('never sets a balance stored below 0 to 0 without taking off what covers it (the GPT reviewer: a -2e-10 residue cleared)', async () => {
+    // A market without LP shares, its pending a residue of -2e-10 that an
+    // older write left: read as none.
+    await insertMarket({ ...binary(0), pool: { YES: 1000, NO: 1000 } }, [
+      par('a', 'alice', 1000),
+    ])
+    await db.query(
+      `update contracts set data = jsonb_set(data, '{subsidyPool}',
+        to_jsonb(-0.0000000002::numeric))`
+    )
+    await expect(
+      takeOffPending(tx, 'm', undefined, { taken: 0, read: 0, all: true })
+    ).rejects.toThrow('is not what was read')
+    // A withdrawal of Ṁ1 from the pools takes none of it, and leaves it.
+    await withdraw(1)
+    expect(credits).toEqual({ alice: 1 })
+    expect(Number(await marketPending())).toBe(-2e-10)
   })
 })

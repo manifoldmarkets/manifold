@@ -554,9 +554,11 @@ const REFUSED: [
 ]
 
 // The reviewer's case: when 0.25 / 0.75 wins the pools pay 6 / 2; at 50/50,
-// 4. Twenty providers of 0.02% each are paid Ṁ0.0012 if the first wins,
-// Ṁ0.0004 (nothing) if the second does, Ṁ0.0008 (nothing) at 50/50: Ṁ0.016
-// unpaid, though no single winner leaves more than Ṁ0.008.
+// 4. Twenty providers of 0.02% each have Ṁ0.0012 due if the first wins,
+// Ṁ0.0004 if the second does and Ṁ0.0008 at 50/50. Before #4415,
+// resolution paid no share under Ṁ0.001, which left Ṁ0.016 unpaid at 50/50
+// though no single winner left more than Ṁ0.008; the screen's bound still
+// models that cutoff.
 const twentySmallProviders = () =>
   market({
     answers: answersAt([0.25, 0.75]).map((a, i) => ({

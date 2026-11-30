@@ -21,6 +21,10 @@ import { LOAN_DAILY_INTEREST_RATE } from 'common/loans'
 import { convertLiquidity } from 'common/supabase/liquidity'
 import { formatMoneyWithDecimals } from 'common/util/format'
 import { sumExactlyIfPossible } from 'common/util/math'
+import {
+  takeOffPending,
+  takeOffRowPending,
+} from 'shared/helpers/liquidity-shares'
 import { createLiquidityReturnedNotifications } from 'shared/notifications/create-liquidity-returned-notifications'
 import { updateAnswers } from 'shared/supabase/answers'
 import { updateContract } from 'shared/supabase/contracts'
@@ -178,7 +182,11 @@ export const removeContractLiquidityInTx = async (
   // Every pending balance below is lowered in SQL, as the exact decimal it
   // is kept as less what leaves it, or set to 0 where all of it goes, as
   // branch A (#4391) wrote the market's: written back from a double, Ṁ1e16
-  // less Ṁ1 is Ṁ1e16 again, and 0.3 less 0.1 is 0.19999999999999998.
+  // less Ṁ1 is Ṁ1e16 again, and 0.3 less 0.1 is 0.19999999999999998. Never
+  // below 0: what is taken off is worked out from the double a balance was
+  // read as, which can be a rounding more than the decimal stored
+  // (0.89999999999999998 is read as 0.9), and that comes out as 0
+  // (takeOffPending, getPendingWriteSlack).
   // What leaves a bucket: finite for every finite part, a single part
   // being itself, and the plain sum where the parts are past what an exact
   // sum adds up (2^1000 and up).
@@ -195,17 +203,11 @@ export const removeContractLiquidityInTx = async (
   // 99.66666666666667): the two are the same to within 1e-12 of it, where
   // any write that changed it moves it by far more.
   for (const row of plan.pendingRows) {
-    const updated = await tx.oneOrNone(
-      `update contract_liquidity
-      set data = jsonb_set(data, '{pending}', to_jsonb(
-        case when $5 then 0::numeric
-        else (data->>'pending')::numeric - $3::numeric end))
-      where contract_id = $1 and liquidity_id = $2
-        and abs((data->>'pending')::numeric - $4::numeric)
-          <= 1e-12 * greatest(1, abs($4::numeric))
-      returning liquidity_id`,
-      [contractId, row.id, row.taken, row.before, row.after === 0]
-    )
+    const updated = await takeOffRowPending(tx, contractId, row.id, {
+      taken: row.taken,
+      read: row.before,
+      all: row.after === 0,
+    })
     if (!updated)
       throw new APIError(
         500,
@@ -257,17 +259,13 @@ export const removeContractLiquidityInTx = async (
           broadcast: false,
         })
       const subsidyPools: { [answerId: string]: number } = {}
-      for (const b of lowered) {
-        const { subsidyPool } = await tx.one<{ subsidyPool: number }>(
-          `update answers
-          set subsidy_pool = case when $3 then 0
-            else coalesce(subsidy_pool, 0) - $2::numeric end
-          where id = $1 and contract_id = $4
-          returning subsidy_pool::float8 as "subsidyPool"`,
-          [b.answerId, takenFrom(b), b.after === 0, contractId]
+      for (const b of lowered.filter((b) => takenFrom(b) > 0))
+        subsidyPools[b.answerId] = await takeOffPending(
+          tx,
+          contractId,
+          b.answerId,
+          { taken: takenFrom(b), read: b.before, all: b.after === 0 }
         )
-        subsidyPools[b.answerId] = subsidyPool
-      }
       answerUpdates = answerUpdates.map((u) =>
         u.id in subsidyPools ? { ...u, subsidyPool: subsidyPools[u.id] } : u
       )
@@ -276,18 +274,16 @@ export const removeContractLiquidityInTx = async (
 
   // The market's own pending liquidity, and a binary market's pool.
   const marketBucket = plan.buckets.find((b) => b.answerId === undefined)
+  if (marketBucket && takenFrom(marketBucket) > 0)
+    await takeOffPending(tx, contractId, undefined, {
+      taken: takenFrom(marketBucket),
+      read: marketBucket.before,
+      all: marketBucket.after === 0,
+    })
   const updated = await updateContract(
     tx,
     contractId,
     {
-      ...(marketBucket
-        ? {
-            subsidyPool:
-              marketBucket.after === 0
-                ? 0
-                : FieldVal.incrementFromZero(-takenFrom(marketBucket)),
-          }
-        : {}),
       totalLiquidity: FieldVal.increment(-plan.amountPlanned),
       ...(plan.after.pool && contract.mechanism === 'cpmm-1'
         ? { pool: plan.after.pool, p: plan.after.p }

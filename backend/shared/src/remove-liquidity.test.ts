@@ -56,7 +56,6 @@ jest.mock('shared/supabase/liquidity', () => ({ insertLiquidity: jest.fn() }))
 jest.mock('shared/supabase/utils', () => ({
   FieldVal: {
     increment: (delta: number) => () => String(delta),
-    incrementFromZero: (delta: number) => () => String(delta),
   },
 }))
 jest.mock('shared/txn/run-txn', () => ({ runTxnOutsideBetQueue: jest.fn() }))
@@ -105,6 +104,19 @@ let existingUsers: (ids: string[]) => string[]
 let largestPosition = 0
 // The add rows a withdrawal lowered the pending liquidity of, as written.
 let pendingWrites: { id: string; after: number; before: number }[]
+// A pending balance less what is taken off it, as the SQL writes it: never
+// below 0, 0 within a rounding where all of it goes, and nothing written
+// (undefined) more than a rounding below 0.
+const takenOff = (
+  stored: number,
+  taken: number,
+  all: boolean,
+  slack: number
+) => {
+  const left = stored - taken
+  if (left < -slack) return undefined
+  return all && left <= slack ? 0 : Math.max(0, left)
+}
 const transaction = {
   // The market's lock, the check for a caller's key, and each add row's
   // pending liquidity lowered from what it was read as.
@@ -116,42 +128,58 @@ const transaction = {
         ? {}
         : null
     if (/update contract_liquidity/.test(sql)) {
-      // Lowered by what comes off it, or to 0 where all of it does.
-      const [, id, taken, before, all] = values as [
+      // Lowered by what comes off it (takeOffRowPending).
+      const [, id, taken, before, all, slack] = values as [
         string,
         string,
         number,
         number,
-        boolean
+        boolean,
+        number
       ]
       const l = liquidities.find((x) => x.id === id)
       if (!l || l.pending !== before) return null
-      l.pending = all ? 0 : before - taken
+      const after = takenOff(before, taken, all, slack)
+      if (after === undefined) return null
+      l.pending = after
       pendingWrites.push({ id, after: l.pending, before })
       return { liquidity_id: id }
+    }
+    // The market's own pending liquidity, and an answer's, lowered the same
+    // way (takeOffPending).
+    if (/update contracts/.test(sql)) {
+      const [, taken, all, slack] = values as [string, number, boolean, number]
+      const after = takenOff(contract.subsidyPool ?? 0, taken, all, slack)
+      if (after === undefined) return null
+      contract.subsidyPool = after
+      return { subsidy_pool: contract.subsidyPool }
+    }
+    if (/update answers/.test(sql)) {
+      const [id, taken, all, slack] = values as [
+        string,
+        number,
+        boolean,
+        number
+      ]
+      const answer = (
+        contract as unknown as { answers: Answer[] }
+      ).answers.find((a) => a.id === id)!
+      const after = takenOff(answer.subsidyPool ?? 0, taken, all, slack)
+      if (after === undefined) return null
+      answer.subsidyPool = after
+      return { subsidy_pool: answer.subsidyPool }
     }
     return {}
   }),
   // The answers' locks.
   manyOrNone: jest.fn(async () => []),
-  // The providers' largest position; and an answer's own pending
-  // liquidity lowered by what leaves it, or set to 0 where all of it does.
+  // The providers' largest position.
   one: jest.fn(
     async (
-      sql: string,
-      values: unknown[],
+      _sql: string,
+      _values: unknown[],
       cb?: (row: { scale: number }) => number
-    ) => {
-      if (/update answers/.test(sql)) {
-        const [id, taken, all] = values as [string, number, boolean]
-        const answer = (
-          contract as unknown as { answers: Answer[] }
-        ).answers.find((a) => a.id === id)!
-        answer.subsidyPool = all ? 0 : (answer.subsidyPool ?? 0) - taken
-        return { subsidyPool: answer.subsidyPool }
-      }
-      return cb!({ scale: largestPosition })
-    }
+    ) => cb!({ scale: largestPosition })
   ),
   map: jest.fn(
     async (
@@ -486,17 +514,25 @@ it('refuses the whole withdrawal, before writing anything, if a provider account
   expect(broadcastUserUpdates).not.toHaveBeenCalled()
 })
 
-it('counts a rounding residue in pending liquidity as none, and empties it outright when it takes it all', async () => {
-  // What taking a float's worth out of an exact decimal can leave.
+it('counts a rounding residue in pending liquidity as none, leaves it as it is, and empties pending outright when it takes it all', async () => {
+  // What taking a float's worth out of an exact decimal could leave. The
+  // withdrawal takes none of it, so nothing is written to it: no balance
+  // below 0 is set to 0 unless what is taken off covers it.
   contract.subsidyPool = -3.3e-15
   await invoke(300)
-  expect(contract.subsidyPool).toBe(0)
+  expect(contract.subsidyPool).toBe(-3.3e-15)
   expect(contract.pool.YES + contract.pool.NO).toBeLessThan(900 + 2100)
   contract.subsidyPool = 99.66666666666667
   await invoke(99.66666666666667)
-  expect(jest.mocked(updateContract).mock.calls.at(-1)?.[2]).toMatchObject({
-    subsidyPool: 0,
-  })
+  // Set to 0 outright, not lowered by what it was read as.
+  const marketWrites = (
+    transaction.oneOrNone as unknown as jest.Mock
+  ).mock.calls.filter(([sql]) => /update contracts/.test(sql))
+  expect(marketWrites.at(-1)?.[1].slice(0, 3)).toEqual([
+    'market',
+    99.66666666666667,
+    true,
+  ])
   expect(contract.subsidyPool).toBe(0)
 })
 
