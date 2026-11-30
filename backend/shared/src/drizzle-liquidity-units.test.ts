@@ -21,6 +21,17 @@ jest.mock('shared/supabase/answers', () => ({
   updateAnswers: jest.fn(),
 }))
 jest.mock('shared/supabase/contracts', () => ({ updateContract: jest.fn() }))
+// A decrement of a pending balance, as the fake market below applies it.
+jest.mock('shared/supabase/utils', () => {
+  const actual = jest.requireActual('shared/supabase/utils')
+  return {
+    ...actual,
+    FieldVal: {
+      ...actual.FieldVal,
+      incrementFromZero: (n: number) => ({ incrementFromZero: n }),
+    },
+  }
+})
 jest.mock('shared/supabase/liquidity', () => ({ insertLiquidity: jest.fn() }))
 jest.mock('shared/websockets/helpers', () => ({
   broadcastUpdatedAnswers: jest.fn(),
@@ -118,9 +129,16 @@ const tx = {
       }
     return {}
   }),
-  one: jest.fn(async (sql: string) => {
+  one: jest.fn(async (sql: string, params?: unknown[]) => {
     if (sql.includes('as units'))
       return { units: rows.some((l) => l.shares !== undefined) }
+    // An answer's pending lowered by what it gave, or set to 0.
+    if (/update answers/.test(sql)) {
+      const [id, gave, all] = params as [string, number, boolean]
+      const a = market.answers!.find((x) => x.id === id)!
+      a.subsidyPool = all ? 0 : (a.subsidyPool ?? 0) - gave
+      return { subsidy_pool: a.subsidyPool }
+    }
     throw new Error(`unexpected: ${sql}`)
   }),
   map: jest.fn(async (sql: string) => {
@@ -191,8 +209,17 @@ beforeEach(() => {
   mocked(updateContract).mockImplementation((async (
     _tx: unknown,
     _id: string,
-    update: Partial<Market>
-  ) => Object.assign(market, update)) as never)
+    update: Partial<Market> & { subsidyPool?: unknown }
+  ) => {
+    const { subsidyPool, ...rest } = update
+    Object.assign(market, rest)
+    if (typeof subsidyPool === 'number') market.subsidyPool = subsidyPool
+    else if (subsidyPool !== undefined)
+      market.subsidyPool += (
+        subsidyPool as { incrementFromZero: number }
+      ).incrementFromZero
+    return market
+  }) as never)
   mocked(updateAnswers).mockImplementation((async (
     _tx: unknown,
     _id: string,
@@ -418,15 +445,16 @@ describe('the drizzle on a market that keeps LP shares', () => {
       expect(bob.pending).toBe(75)
       expect(bob.deploys).toHaveLength(1)
       expect(bob.shares).toBeGreaterThan(0)
-      // The prices held, and every answer was written with the same fields.
+      // The prices held, and every answer was written with the same fields
+      // (its pending is taken off in SQL, apart).
       for (const a of market.answers!)
         expect(
           getCpmmProbability({ YES: a.poolYes, NO: a.poolNo }, a.p)
         ).toBeCloseTo(0.5, 12)
       const [, , updates] = mocked(updateAnswers).mock.calls[0]
       expect(updates.map((u) => Object.keys(u).sort())).toEqual([
-        ['id', 'p', 'poolNo', 'poolYes', 'prob', 'subsidyPool'],
-        ['id', 'p', 'poolNo', 'poolYes', 'prob', 'subsidyPool'],
+        ['id', 'p', 'poolNo', 'poolYes', 'prob'],
+        ['id', 'p', 'poolNo', 'poolYes', 'prob'],
       ])
       // Nothing of the second phase's.
       expect(getAnswerForUpdate).not.toHaveBeenCalled()

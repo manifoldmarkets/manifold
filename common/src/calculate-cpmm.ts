@@ -1297,6 +1297,10 @@ export function cpmmMulti2BalancedPools(
   return q.map((qi) => ({ poolYes: amount, poolNo: amount, p: qi, prob: qi }))
 }
 
+// The most doublings the scale's first bound gets in cpmmMulti2MaxDepthPools:
+// from the smallest positive double to the largest takes about 2,100.
+const SCALE_DOUBLINGS = 2200
+
 // cpmm-multi-2: the √variance shape solved exactly, for odds the closed form above
 // can't open (cpmmMulti2SumToOneCreationPools). Every answer gets depth
 // c·√(q_i(1 − q_i)), every winning scenario pays back exactly the ante, and c is
@@ -1320,9 +1324,14 @@ export function cpmmMulti2MaxDepthPools(
   const fundingAt = (c: number, D: number) =>
     D + sum(q.map((qi, i) => noAt(c * shape[i], qi, D)))
   // Funding rises with c, so bisect for the c that spends exactly the ante.
+  // It ends on every input: an ante too small for a double to scale (its
+  // first bound rounds to 0) or too large, or funding that never reaches
+  // it, gives NaN, which no caller writes (pools of NaN aren't valid).
   const scaleAt = (D: number) => {
     let hi = ante / sum(shape)
-    while (fundingAt(hi, D) < ante) hi *= 2
+    if (!(hi > 0 && Number.isFinite(hi))) return NaN
+    for (let i = 0; i < SCALE_DOUBLINGS && fundingAt(hi, D) < ante; i++) hi *= 2
+    if (!(fundingAt(hi, D) >= ante && Number.isFinite(hi))) return NaN
     return binarySearch(0, hi, (c) => fundingAt(c, D) - ante)
   }
   // c rises with D while the shared D deepens answers more cheaply than their

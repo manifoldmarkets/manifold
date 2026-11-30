@@ -1051,15 +1051,12 @@ describe('asking for all pending and the pools down to a worst-case payout', () 
     expect(plan.binds).toEqual([{ check: 'floor' }])
     expect(plan.mostWithdrawable).toBeCloseTo(plan.amountPlanned, 1)
     expectSound(lopsided, plan)
-    // An amount over that is refused, naming the most that passes (to the
-    // cent: the intent's own amount, a fraction of a cent more, goes
-    // through), which then goes through.
+    // An amount over that is refused, naming the most that passes, the
+    // same as the intent names, which then goes through.
     const over = refused(planFor(lopsided, { amount: 1000 }))
     expect(over.code).toBe('floor')
     expect(over.message).toContain('at most')
-    expect(over.mostWithdrawable).toBe(
-      Math.floor(plan.mostWithdrawable * 100) / 100
-    )
+    expect(over.mostWithdrawable).toBe(plan.mostWithdrawable)
     const most = accepted(planFor(lopsided, { amount: over.mostWithdrawable! }))
     expect(most.amountPlanned).toBe(over.mostWithdrawable)
     // With the pool switch off: the pending alone, and what holds the rest.

@@ -334,13 +334,18 @@ describe('LP shares issued as the drizzle puts liquidity in', () => {
     // An amount that isn't a positive number: all of it at once.
     expect(getRowDeployAmount({ amount: 0, pending: 3 })).toBe(3)
 
+    // An add of less than Ṁ0.04 goes in whole: its quarters would be under
+    // LP_SMALLEST_PART.
+    expect(getRowDeployAmount({ amount: 1e-3, pending: 1e-3 })).toBe(1e-3)
+    expect(getRowDeployAmount({ amount: 0.04, pending: 0.04 })).toBe(0.01)
+
     // Amounts whose quarters don't add back up exactly still end at 0 in
     // four runs, with nothing left in the bucket.
     for (const amount of [
       0.1,
       1 / 3,
       7.77,
-      1e-3,
+      0.04,
       123456.789,
       0.30000000000000004,
     ]) {

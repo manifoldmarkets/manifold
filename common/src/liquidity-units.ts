@@ -248,17 +248,23 @@ export const LP_DEPLOY_PARTS = 4
 // never keeps this little: its last part takes it (getRowDeployAmount).
 export const DRIZZLE_PENDING_THRESHOLD = 1e-7
 
+// The least a part of an add is: an add of less than four of these goes
+// in whole. A part too small for the pools to take as it is would be
+// proposed again on every run of a quiet market.
+export const LP_SMALLEST_PART = 0.01
+
 // What one run of the drizzle takes from a row's pending liquidity: a
 // quarter of the amount that was added, or all that is left once that is no
 // more than a quarter (the last part takes any residue with it), or would
-// leave DRIZZLE_PENDING_THRESHOLD or less. So an add of that or less goes
-// in whole, and no row is left with a remainder that small.
+// leave DRIZZLE_PENDING_THRESHOLD or less, or where a quarter is under
+// LP_SMALLEST_PART. So an add of Ṁ0.04 or more goes in four parts, a smaller
+// one whole, and no row is left with a remainder of the threshold or less.
 export const getRowDeployAmount = (row: {
   amount: number
   pending: number
 }) => {
   const part = row.amount / LP_DEPLOY_PARTS
-  return !(part > 0) ||
+  return !(part >= LP_SMALLEST_PART) ||
     row.pending <= part * (1 + 1e-9) ||
     row.pending - part <= DRIZZLE_PENDING_THRESHOLD
     ? row.pending
@@ -273,8 +279,18 @@ export const getRowDeployAmount = (row: {
 // drizzle leaves the liquidity pending.
 export const LIQUIDITY_MAGNITUDE_LIMIT = 1e9
 
-// A row's own pending liquidity this small or smaller is dust: it goes in
-// whole, with no LP shares, as an issue of it could round to 0 shares.
+// What a run may leave a pool side, a bucket or an answer's pending at: a
+// hair under the limit. A sum worked out as a double can round down to the
+// limit itself and still be stored above it, as the decimals it is kept as
+// (999,999,999.9999999 and 0.00000017 make exactly 1e9 as doubles, and
+// 1,000,000,000.00000007 as numerics), which every later read would then
+// find past it. What is read is held to the limit itself.
+export const LIQUIDITY_MAGNITUDE_WRITE_LIMIT =
+  LIQUIDITY_MAGNITUDE_LIMIT * (1 - 1e-12)
+
+// A row's own pending liquidity this small or smaller is dust, on any pools;
+// on large ones, what the pools can't hold to their precision is dust too
+// (getLiquidityDeployPlan).
 const LP_PENDING_DUST = 1e-9
 
 // Whether every pool side, bucket and row's pending liquidity, and every one
@@ -422,6 +438,25 @@ export function getLiquidityDeployPlan(args: {
       : 'the answer is outside 1%-99%'
   }
 
+  // Dust: own pending, or a row's part as its bucket funds it, that the
+  // pools couldn't take to their precision: Ṁ1e-9 or less, or no more than
+  // 4 ulps of their largest side for each side an outcome is paid from.
+  // Dust is issued no LP shares and never goes into the pools as a row's
+  // part: its row's claim is cleared, and what its bucket funds it with
+  // joins the bucket's joint part on this run if that goes in, or stays in
+  // the bucket as joint pending, to go in with a later joint part or be paid
+  // out at resolution.
+  const sidesNow =
+    pools.kind === 'binary'
+      ? [pools.pool.YES, pools.pool.NO]
+      : Object.values(pools.answers).flatMap((a) => [a.pool.YES, a.pool.NO])
+  const sidesPerOutcome =
+    pools.kind === 'binary' ? 1 : Object.keys(pools.answers).length
+  const dustLimit = Math.max(
+    LP_PENDING_DUST,
+    4 * sidesPerOutcome * ulpAtMost(Math.max(...sidesNow))
+  )
+
   // The parts on offer: each bucket's joint part, and each row's.
   const offers = split.map((bucket) => {
     const pace =
@@ -436,30 +471,36 @@ export function getLiquidityDeployPlan(args: {
           pending: row.pending,
         })
         const funded = bucket.scale === 1 ? part : part * bucket.scale
-        // Dust as funded, after the bucket's scale: a part the bucket backs
-        // with a subnormal is as untrustworthy an issue as a tiny row. All
-        // of the row goes, with all the bucket backs it with.
+        // Dust as funded, after the bucket's scale too: a part the bucket
+        // backs with a subnormal is as untrustworthy an issue as a tiny row.
         const dust =
-          row.pending <= LP_PENDING_DUST ||
-          (funded > 0 && funded <= LP_PENDING_DUST)
+          row.pending <= dustLimit || (funded > 0 && funded <= dustLimit)
         return {
           ...row,
           taken: dust ? row.pending : part,
+          // What of the bucket goes with it: all it funds the row with,
+          // for dust.
           amount: dust ? row.own : funded,
           dust,
         }
       })
       .filter((r) => r.taken > 0)
     const waits: string | undefined = waitReason(bucket.answerId)
-    return { bucket, joint, rows, waits }
+    return {
+      bucket,
+      joint,
+      rows: rows.filter((r) => !r.dust),
+      dust: rows.filter((r) => r.dust),
+      waits,
+    }
   })
 
   // The LP shares every part on offer would be issued, all at the price a
   // share has before the run, whichever of them then goes in.
-  // Dust is issued none: one row's issue rounding to 0 shares would
-  // otherwise make the whole run's price untrustworthy.
+  // Dust is issued none (it isn't on offer): one row's issue rounding to
+  // 0 shares would otherwise make the whole run's price untrustworthy.
   const funded = offers.flatMap((offer) =>
-    offer.waits ? [] : offer.rows.filter((r) => r.amount > 0 && !r.dust)
+    offer.waits ? [] : offer.rows.filter((r) => r.amount > 0)
   )
   const issue = getLiquidityIssues(
     liquidities,
@@ -477,8 +518,8 @@ export function getLiquidityDeployPlan(args: {
   // A row goes in with its shares; one of a bucket that holds nothing for
   // it (it says more than the bucket has) only has its part taken off what
   // it says, so that it comes back in step with its bucket.
-  const canGoIn = (r: { id: string; amount: number; dust: boolean }) =>
-    r.amount > 0 && !r.dust ? Number.isFinite(issuedById[r.id]) : true
+  const canGoIn = (r: { id: string; amount: number }) =>
+    r.amount > 0 ? Number.isFinite(issuedById[r.id]) : true
   let rowsWait: string | undefined =
     issue.deferred.length > 0
       ? `the old rows of ${issue.deferred.join(
@@ -486,15 +527,24 @@ export function getLiquidityDeployPlan(args: {
         )} can't be brought to exactly 0 LP shares`
       : undefined
 
-  // Each bucket's deposit, into the pools in turn, checked.
+  // Each bucket's deposit, into the pools in turn, checked. Its dust goes
+  // with its joint part, where there is one.
   const deposits = offers.map((offer) => {
     const rows = offer.waits ? [] : offer.rows.filter(canGoIn)
     const own = exactSum(rows.map((r) => r.amount).filter((a) => a > 0))
+    const dustFunded = exactSum(
+      offer.dust.map((r) => r.amount).filter((a) => a > 0)
+    )
+    const joint =
+      offer.joint > 0 && dustFunded > 0
+        ? exactSum([offer.joint, dustFunded])
+        : offer.joint
     return {
       ...offer,
+      joint,
       rows,
       own,
-      amount: offer.waits ? 0 : exactSum([offer.joint, own]),
+      amount: offer.waits ? 0 : exactSum([joint, own]),
     }
   })
   const isValid = (x: { pool: { YES: number; NO: number }; p: number }) =>
@@ -577,6 +627,22 @@ export function getLiquidityDeployPlan(args: {
     offers.some((offer) => offer.rows.length > 0)
   )
     rowsWait = 'their pools cannot take liquidity now'
+  // Dust rows: their claim cleared, no shares, no part recorded.
+  const cleared = offers.flatMap((offer) =>
+    offer.dust.map((row) => {
+      const l = rowsById[row.id]
+      return {
+        id: row.id,
+        userId: row.userId,
+        ...(l.answerId === undefined ? {} : { answerId: l.answerId }),
+        amount: 0,
+        issued: 0,
+        pending: 0,
+        shares: l.shares ?? 0,
+        deploys: l.deploys ?? [],
+      }
+    })
+  )
   const rows = deployed.map((row) => {
     const l = rowsById[row.id]
     const left = row.taken >= row.pending ? 0 : row.pending - row.taken
@@ -603,10 +669,10 @@ export function getLiquidityDeployPlan(args: {
   // paid out at resolution.
   const amount = exactSum(deposits.map((d) => d.amount))
   if (
-    !(Math.abs(amount) <= LIQUIDITY_MAGNITUDE_LIMIT) ||
+    !(Math.abs(amount) <= LIQUIDITY_MAGNITUDE_WRITE_LIMIT) ||
     !changed.every(({ after }) =>
       [after.pool.YES, after.pool.NO].every(
-        (x) => Math.abs(x) <= LIQUIDITY_MAGNITUDE_LIMIT
+        (x) => Math.abs(x) <= LIQUIDITY_MAGNITUDE_WRITE_LIMIT
       )
     )
   )
@@ -631,27 +697,33 @@ export function getLiquidityDeployPlan(args: {
     }),
     pools: changed,
     adjustments: issue.adjustments,
-    rows,
+    rows: [...rows, ...cleared],
     poolValue,
     shares: issue.totalShares,
     ...(rowsWait ? { rowsWait } : {}),
   }
 }
 
-// How close a deposit has to come to paying every outcome its amount more:
-// within DEPOSIT_TOLERANCE of it, DEPOSIT_ROUNDING of a mana, or the pools'
-// own rounding of the sides that outcome is paid from, whichever is most,
-// and never off by half of it or more (a deposit too small for the pools to
-// hold at all). The pools' rounding is an ulp of the largest side after, for
-// each side the outcome's sum rounds: 1 for a binary side, the number of
-// answers for a linked outcome (its own NO cancels). The magnitude limit is
-// what makes that safe: below Ṁ1e9 an ulp, its exponent rounded up, is at
-// most 2^-22 (2.4e-7), so a run moves no more than 2.4e-7 of a mana on a
-// binary market and 4.8e-5 on a linked one of 200 answers, at the limit.
-// Without it, a pool side of 2^52 took 1.25 as 1. On ordinary pools the
-// rounding is what decides: an outcome of a 50/30/20 market with a side of
-// 5,209,761.21 gains 0.9999999988 on Ṁ1, which 1e-9 alone refused forever.
-const DEPOSIT_TOLERANCE = 1e-9
+// How close a deposit has to come to paying every outcome its amount more,
+// with k the number of sides that outcome's sum rounds (1 for a binary
+// side, the number of answers for a linked outcome, whose own NO cancels):
+// within the pools' own rounding of those sides, k ulps of the largest side
+// after; or 2k epsilons of the amount (the arithmetic on it); or Ṁ1e-9,
+// whichever is most; and never off by half of it or more (a deposit too
+// small for the pools to hold at all). What comes off pending is exactly
+// the amount: the drizzle takes it off the stored balance as a decimal
+// (drizzleUnitsMarket), so the pools are all a run can be off by.
+//
+// The magnitude limit is what bounds that: below Ṁ1e9 (an ulp, its
+// exponent rounded up, at most 2^-22), a run that puts in a whole Ṁ1e9 can
+// pay an outcome at most 2 × 2^-52 × 1e9 = 4.4e-7 more or less than it
+// took from pending on a binary market, and 200 times that, 8.9e-5, on a
+// linked one of 200 answers; on sides at the limit, with an ordinary
+// amount, k × 2^-22: 2.4e-7, and 4.8e-5 for 200 answers. Without the
+// limit, a side of 2^52 took 1.25 as 1. On ordinary pools the rounding is
+// what decides: an outcome of a 50/30/20 market with a side of
+// 5,209,761.21 gains 0.9999999988 on Ṁ1, which a fixed 1e-9 refused
+// forever.
 const DEPOSIT_ROUNDING = 1e-9
 
 // An ulp of x or more: 2^(e - 52) for the power of two 2^e at or above it.
@@ -663,7 +735,7 @@ const ulpAtMost = (x: number) =>
 // more, added up exactly. A binary pool pays its YES side if YES wins and
 // its NO side if NO; answers that sum to one pay, if answer j wins, its YES
 // side and every other answer's NO side.
-const depositsExactly = (
+export const depositsExactly = (
   before: { YES: number; NO: number }[],
   after: { YES: number; NO: number }[],
   amount: number
@@ -673,7 +745,7 @@ const depositsExactly = (
     Number.isFinite(gain) &&
     Math.abs(gain - amount) <=
       Math.max(
-        DEPOSIT_TOLERANCE * amount,
+        2 * sides * Number.EPSILON * amount,
         DEPOSIT_ROUNDING,
         sides * ulpAtMost(largest)
       ) &&
