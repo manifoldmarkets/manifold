@@ -1296,7 +1296,6 @@ export async function createSportsContract(
     [proposedSlug]
   )
   const slug = slugExists ? `${proposedSlug}-${randomString(4)}` : proposedSlug
-  const id = randomString()
 
   const providerId = creatorUser.id
   function buildRows(decision?: SportsAnteDecision) {
@@ -1511,11 +1510,15 @@ export async function createSportsContract(
     )
       throw new Error('Invalid sports ante decision')
     if (guardFunding) checkLead()
-    let rows = legacyRows ?? buildRows(decision)
+    let chosenRows = legacyRows ?? buildRows(decision)
     // The kickoff liquidity job's larger opening ante on a good line (legacy
     // Odds markets only). The creator's row lock comes first, so every such
     // ante serializes on it and reads the balance its debit will see.
-    if (legacyRows && opts.fundedAnte && opts.fundedAnte.amount > legacyRows.ante) {
+    if (
+      legacyRows &&
+      opts.fundedAnte &&
+      opts.fundedAnte.amount > legacyRows.ante
+    ) {
       const row = await tx.oneOrNone<{ balance: number }>(
         `select balance from users where id = $1 for update`,
         [providerId]
@@ -1537,7 +1540,7 @@ export async function createSportsContract(
           opts.fundedAnte.reserve
         )
       )
-        rows = buildRows({
+        chosenRows = buildRows({
           ante: opts.fundedAnte.amount,
           reason: 'kickoff liquidity opening ante',
         })
@@ -1546,7 +1549,8 @@ export async function createSportsContract(
           `[sports-kickoff-liquidity] @ManifoldSports has Ṁ${balance}: a Ṁ${opts.fundedAnte.amount} ante would take it under the Ṁ${opts.fundedAnte.reserve} reserve, so "${params.question}" opens at Ṁ${legacyRows.ante}`
         )
     }
-    const { contract, multi, contractQuery, insertAnswersQuery, ante } = rows
+    const { contract, multi, contractQuery, insertAnswersQuery, ante } =
+      chosenRows
     if (insertAnswersQuery) {
       const rows = await tx.multi(`${contractQuery}; ${insertAnswersQuery};`)
       if (rows[1]?.length > 0) multi.answers = rows[1].map(convertAnswer)
@@ -1560,7 +1564,7 @@ export async function createSportsContract(
       fromType: 'USER',
       toId: contract.id,
       toType: 'CONTRACT',
-      amount: chosen.ante,
+      amount: ante,
       token: 'M$',
       category: 'CREATE_CONTRACT_ANTE',
     } as const

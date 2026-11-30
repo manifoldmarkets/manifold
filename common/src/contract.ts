@@ -431,6 +431,11 @@ export type SportsMarketType =
 export type Sports = {
   sportsProvider?: import('./sports-provider').SportsProvider
   sportsLeagueKey?: import('./bdl/leagues').BdlLeagueKey
+  /**
+   * The calendar competition the market was created for. The kickoff
+   * liquidity job reads it for every later plan: phases on one feed can
+   * overlap (the CFP and the bowls), so a date and a sport key don't name one.
+   */
   sportsCompetitionId?: string
   /** Calendar phase selected when funding this provider game. */
   readonly sportsCompetitionPhase?: string
@@ -438,6 +443,7 @@ export type Sports = {
   sportsAwayTeamId?: string
   openingLineSource?: import('./sports-kickoff-interface').OpeningLineSource
   openingProbs?: number[]
+  /** Bookmakers the opening line was averaged over; kickoff funding needs a good line. */
   openingBookCount?: number
   openingLineVendors?: string[]
   openingSampledTime?: number
@@ -479,20 +485,6 @@ export type Sports = {
   sportsAwayTeam?: string
   /** What the market is about the game; the sports page files it by this. */
   sportsMarketType?: SportsMarketType
-  /**
-   * A pipeline game market: how many bookmakers its opening line was
-   * averaged over. The kickoff liquidity job funds only a good line
-   * (common/src/sports-kickoff-liquidity.ts); markets made before it have
-   * none and count as thin.
-   */
-  openingBookCount?: number
-  /**
-   * A pipeline game market: the calendar competition it was created for,
-   * whose kickoff liquidity switch chose its ante. The job reads it for every
-   * later plan of the market: phases on one feed can overlap (the CFP and
-   * the bowls), so a date and a sport key don't name one competition.
-   */
-  sportsCompetitionId?: string
   /**
    * A field event's entrants by answer index: the provider's id of the
    * driver each answer stands for, null for the stand-in answer. The
