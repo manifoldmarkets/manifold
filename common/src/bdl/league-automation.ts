@@ -35,11 +35,16 @@ export const AUTOMATION_SCOPES = [
   ...AUTOMATION_SHARED_SCOPES,
 ]
 
+// Withdraw at kickoff: the whole-percent share of a market's opening house ante
+// taken back 2 minutes before kickoff. 0 is off; shared scopes always keep 0.
+export const MAX_KICKOFF_WITHDRAW_PCT = 100
+
 export type LeagueAutomationRow = {
   scope: string
   enabled: boolean
   baseAnte: number | null
   cap: number | null
+  kickoffWithdrawPct: number
   esportsTournaments?: string[]
 }
 export type LeagueAutomationChange = {

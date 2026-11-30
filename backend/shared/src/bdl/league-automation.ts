@@ -9,6 +9,7 @@ import {
   isAutomationLeague,
   LeagueAutomationChange,
   LeagueAutomationRow,
+  MAX_KICKOFF_WITHDRAW_PCT,
 } from 'common/bdl/league-automation'
 import { isSportsBdlEnabled } from 'common/bdl/rollout'
 import { isEqual } from 'lodash'
@@ -22,7 +23,8 @@ export async function readLeagueAutomation(
   const rows = await pg.manyOrNone<
     LeagueAutomationRow & { tournaments: string[] | null }
   >(
-    `select scope, enabled, base_ante as "baseAnte", ante_cap as cap, esports_tournaments as tournaments
+    `select scope, enabled, base_ante as "baseAnte", ante_cap as cap,
+       kickoff_withdraw_pct as "kickoffWithdrawPct", esports_tournaments as tournaments
      from sports_creation_settings where scope = any($1::text[]) order by scope`,
     [scopes]
   )
@@ -45,6 +47,18 @@ export async function saveLeagueAutomation(
 ) {
   const scopes = new Set(changes.map((change) => change.expected.scope))
   for (const { expected, next } of changes) {
+    const pct = next.kickoffWithdrawPct
+    if (
+      !Number.isInteger(pct) ||
+      pct < 0 ||
+      pct > MAX_KICKOFF_WITHDRAW_PCT ||
+      (pct !== 0 && !isAutomationLeague(next.scope))
+    ) {
+      throw new APIError(
+        400,
+        'Withdraw at kickoff must be a whole percent from 0 to 100, and 0 outside a league.'
+      )
+    }
     if (
       !expected.enabled &&
       next.enabled &&
@@ -83,8 +97,9 @@ export async function saveLeagueAutomation(
     await tx.none(
       `update sports_creation_settings s set
         enabled = n.enabled, ante_cap = n.cap, base_ante = n."baseAnte",
+        kickoff_withdraw_pct = n."kickoffWithdrawPct",
         esports_tournaments = n."esportsTournaments", updated_by = $2, updated_at = now()
-      from jsonb_to_recordset($1::jsonb) as n(scope text, enabled boolean, cap integer, "baseAnte" integer, "esportsTournaments" text[])
+      from jsonb_to_recordset($1::jsonb) as n(scope text, enabled boolean, cap integer, "baseAnte" integer, "kickoffWithdrawPct" integer, "esportsTournaments" text[])
       where s.scope = n.scope`,
       [
         JSON.stringify(

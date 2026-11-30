@@ -1,3 +1,4 @@
+import { omit } from 'lodash'
 import { API } from 'common/api/schema'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
 import {
@@ -20,7 +21,13 @@ jest.mock('shared/bdl/league-automation', () => ({
   saveLeagueAutomation: jest.fn(),
 }))
 jest.mock('shared/utils', () => ({ LOCAL_ONLY: true }))
-const setting = { scope: 'mma', enabled: false, baseAnte: 100, cap: null }
+const setting = {
+  scope: 'mma',
+  enabled: false,
+  baseAnte: 100,
+  cap: null,
+  kickoffWithdrawPct: 0,
+}
 const schema = API['admin-set-sports-league-automation'].props
 const changes = [
   { expected: setting, next: { ...setting, enabled: true, cap: 0 } },
@@ -45,6 +52,7 @@ it('accepts the full range of supported caps and rejects stale-scope substitutio
     enabled: false,
     baseAnte: null,
     cap: 2147483647,
+    kickoffWithdrawPct: 0,
   }
   expect(
     schema.safeParse({
@@ -107,4 +115,22 @@ it('accepts an empty esports list and prevents omitting or injecting settings fo
   expect(accepts(row, { ...row, esportsTournaments: ['IEM', 'iem'] })).toBe(
     false
   )
+})
+
+it('accepts a whole-percent withdraw at kickoff from 0 to 100 on a league and only 0 on a shared budget', () => {
+  const accepts = (expected: unknown, next: unknown) =>
+    schema.safeParse({ changes: [{ expected, next }] }).success
+  for (const kickoffWithdrawPct of [0, 1, 50, 100])
+    expect(accepts(setting, { ...setting, kickoffWithdrawPct })).toBe(true)
+  for (const kickoffWithdrawPct of [101, -1, 1.5, NaN, '50', null])
+    expect(accepts(setting, { ...setting, kickoffWithdrawPct })).toBe(false)
+  const missing = omit(setting, 'kickoffWithdrawPct')
+  expect(accepts(setting, missing)).toBe(false)
+  expect(accepts(missing, setting)).toBe(false)
+  for (const scope of ['global', 'wave:2']) {
+    const shared = { ...setting, scope, baseAnte: null }
+    expect(accepts(shared, shared)).toBe(true)
+    expect(accepts(shared, { ...shared, kickoffWithdrawPct: 10 })).toBe(false)
+    expect(accepts({ ...shared, kickoffWithdrawPct: 10 }, shared)).toBe(false)
+  }
 })

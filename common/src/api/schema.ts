@@ -88,6 +88,7 @@ import {
   AUTOMATION_SCOPES,
   isAutomationLeague,
   LeagueAutomationRow,
+  MAX_KICKOFF_WITHDRAW_PCT,
 } from 'common/bdl/league-automation'
 import { isBdlLeagueKey } from 'common/bdl/leagues'
 import {
@@ -202,6 +203,7 @@ const leagueAutomationRow = z
     enabled: z.boolean(),
     baseAnte: creationAmount.min(1).max(MAX_SPORTS_BASE_ANTE).nullable(),
     cap: creationAmount.nullable(),
+    kickoffWithdrawPct: z.number().int().min(0).max(MAX_KICKOFF_WITHDRAW_PCT),
     esportsTournaments: z
       .array(
         z
@@ -215,6 +217,9 @@ const leagueAutomationRow = z
       .optional(),
   })
   .strict()
+  .refine(
+    (row) => isAutomationLeague(row.scope) || row.kickoffWithdrawPct === 0
+  )
   .refine(
     (row) =>
       isEsportsLeague(row.scope) === (row.esportsTournaments !== undefined)

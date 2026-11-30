@@ -4,6 +4,7 @@ import {
   AUTOMATION_WAVES,
   LeagueAutomationRow,
   LeagueAutomationChange,
+  MAX_KICKOFF_WITHDRAW_PCT,
 } from 'common/bdl/league-automation'
 import { isEqual } from 'lodash'
 import {
@@ -103,6 +104,7 @@ function LeagueEditor(props: {
               ...esports,
               baseAnte: amount('ante'),
               cap: amount('daily'),
+              kickoffWithdrawPct: Number(fields.get('kickoffPct')),
             },
           },
           { expected: budget, next: { ...budget, cap: amount('wave') } },
@@ -133,6 +135,33 @@ function LeagueEditor(props: {
             defaultValue={league.baseAnte ?? ''}
           />
         </label>
+        <div className="grid content-start gap-1">
+          <label
+            htmlFor={league.scope + '-kickoff-pct'}
+            className="text-ink-700 font-medium"
+          >
+            Withdraw at kickoff (%)
+          </label>
+          <Input
+            id={league.scope + '-kickoff-pct'}
+            type="number"
+            required
+            step={1}
+            min={0}
+            max={MAX_KICKOFF_WITHDRAW_PCT}
+            className="w-full min-w-0"
+            name="kickoffPct"
+            aria-describedby={league.scope + '-kickoff-pct-help'}
+            defaultValue={league.kickoffWithdrawPct}
+          />
+          <span
+            id={league.scope + '-kickoff-pct-help'}
+            className="text-ink-600 text-xs"
+          >
+            Share of the market&apos;s opening ante taken back 2 minutes before
+            kickoff. 0 is off.
+          </span>
+        </div>
         <CapInput label="League daily cap" name="daily" cap={league.cap} />
         <CapInput
           label={'Wave ' + wave + ' monthly cap'}
@@ -295,6 +324,12 @@ export function AdminLeagueAutomation({
               'Ante',
               league.baseAnte === null ? 'Unavailable' : money(league.baseAnte),
             ],
+            [
+              'Kickoff withdraw',
+              league.kickoffWithdrawPct === 0
+                ? 'Off'
+                : league.kickoffWithdrawPct + '%',
+            ],
             ['Daily cap', money(league.cap)],
             ['Wave ' + waveNumber + ' cap', money(wave.cap)],
             ['Global open cap', money(global.cap)],
@@ -321,7 +356,7 @@ export function AdminLeagueAutomation({
                   />
                   <span className="font-semibold">{label}</span>
                 </div>
-                <dl className="order-3 col-span-2 grid grid-cols-2 gap-x-2 gap-y-1 text-sm sm:grid-cols-4 md:order-none md:col-span-1">
+                <dl className="order-3 col-span-2 grid grid-cols-2 gap-x-2 gap-y-1 text-sm sm:grid-cols-3 md:order-none md:col-span-1">
                   {details.map(([name, value]) => (
                     <div key={name}>
                       <dt className="text-ink-500 text-xs">{name}</dt>

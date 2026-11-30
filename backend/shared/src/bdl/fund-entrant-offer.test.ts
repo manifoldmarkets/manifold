@@ -54,11 +54,15 @@ beforeEach(() => {
   jest.resetAllMocks()
   process.env = { ...original, NEXT_PUBLIC_SPORTS_BDL_ENABLED: 'true' }
   delete process.env.BDL_FIXTURE_DIR
-  jest
-    .mocked(readLeagueAutomation)
-    .mockResolvedValue([
-      { scope: 'atp', enabled: true, baseAnte: 100, cap: null },
-    ])
+  jest.mocked(readLeagueAutomation).mockResolvedValue([
+    {
+      scope: 'atp',
+      enabled: true,
+      baseAnte: 100,
+      cap: null,
+      kickoffWithdrawPct: 0,
+    },
+  ])
   jest.mocked(existingMajorGroups).mockResolvedValue(['g'])
   jest.mocked(getMajorSettings).mockResolvedValue({
     league: 'atp',
@@ -115,10 +119,22 @@ it('never funds disabled, changed, stale, unpriced or misbound games', async () 
   jest
     .mocked(readLeagueAutomation)
     .mockResolvedValueOnce([
-      { scope: 'atp', enabled: true, baseAnte: 100, cap: null },
+      {
+        scope: 'atp',
+        enabled: true,
+        baseAnte: 100,
+        cap: null,
+        kickoffWithdrawPct: 0,
+      },
     ])
     .mockResolvedValueOnce([
-      { scope: 'atp', enabled: false, baseAnte: 100, cap: null },
+      {
+        scope: 'atp',
+        enabled: false,
+        baseAnte: 100,
+        cap: null,
+        kickoffWithdrawPct: 0,
+      },
     ])
   expect((await fundEntrantOffer(conn, offer, creator, clock)).status).toBe(
     'skipped'

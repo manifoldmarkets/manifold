@@ -33,6 +33,7 @@ const cs = {
   enabled: true,
   cap: null,
   baseAnte: 100,
+  kickoffWithdrawPct: 0,
   esportsTournaments: ['PGL'],
 }
 beforeEach(() => {

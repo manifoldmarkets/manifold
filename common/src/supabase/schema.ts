@@ -3508,6 +3508,7 @@ export type Database = {
           base_ante: number | null
           esports_tournaments: string[] | null
           group_slugs: string[] | null
+          kickoff_withdraw_pct: number
           scope: string
           starts_on: string | null
           updated_at: string
@@ -3519,6 +3520,7 @@ export type Database = {
           base_ante?: number | null
           esports_tournaments?: string[] | null
           group_slugs?: string[] | null
+          kickoff_withdraw_pct?: number
           scope: string
           starts_on?: string | null
           updated_at?: string
@@ -3530,6 +3532,7 @@ export type Database = {
           base_ante?: number | null
           esports_tournaments?: string[] | null
           group_slugs?: string[] | null
+          kickoff_withdraw_pct?: number
           scope?: string
           starts_on?: string | null
           updated_at?: string

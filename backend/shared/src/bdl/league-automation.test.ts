@@ -43,6 +43,7 @@ beforeAll(async () => {
     insert into sports_creation_settings(scope,ante_cap,updated_by) values('global',0,'previous');`)
   await db.exec(ddl('migrations/2026112903_sports_league_automation.sql'))
   await db.exec(ddl('migrations/2026112906_esports_tournament_allowlists.sql'))
+  await db.exec(ddl('migrations/2026113005_sports_kickoff_withdraw_pct.sql'))
 })
 beforeEach(() => {
   process.env.NEXT_PUBLIC_SPORTS_BDL_ENABLED = 'true'
@@ -69,6 +70,20 @@ it('loads all automatic leagues, defaults newly provisioned leagues off and unca
         cap: null,
       })
   }
+})
+it('defaults withdraw at kickoff to off on every scope, and reapplying the migration keeps saved values', async () => {
+  const settings = await readLeagueAutomation(pg)
+  expect(settings).toHaveLength(AUTOMATION_SCOPES.length)
+  expect(settings.every((row) => row.kickoffWithdrawPct === 0)).toBe(true)
+  await db.exec(
+    "update sports_creation_settings set kickoff_withdraw_pct = 40 where scope = 'nhl'"
+  )
+  await db.exec(ddl('migrations/2026113005_sports_kickoff_withdraw_pct.sql'))
+  const [nhl] = await readLeagueAutomation(pg, ['nhl'])
+  expect(nhl.kickoffWithdrawPct).toBe(40)
+  await db.exec(
+    "update sports_creation_settings set kickoff_withdraw_pct = 0 where scope = 'nhl'"
+  )
 })
 it('saves settings together and rejects a stale multi-scope edit or a disabled master before any row changes', async () => {
   const [global] = await readLeagueAutomation(pg, ['global'])
@@ -180,4 +195,114 @@ it('retains an explicit empty tournament list and rejects stale changes to it', 
       'stale'
     )
   ).rejects.toMatchObject({ code: 409 })
+})
+
+const kickoffPct = async (scope: string) =>
+  (
+    await rows(
+      'select kickoff_withdraw_pct as pct, updated_by from sports_creation_settings where scope = $1',
+      [scope]
+    )
+  )[0] as { pct: number; updated_by: string }
+
+it('saves a league withdraw at kickoff share and reads it back', async () => {
+  const [epl] = await readLeagueAutomation(pg, ['epl'])
+  const half = { ...epl, kickoffWithdrawPct: 50 }
+  await saveLeagueAutomation(pg, [{ expected: epl, next: half }], 'pct-admin')
+  expect(await readLeagueAutomation(pg, ['epl'])).toEqual([half])
+  expect(await kickoffPct('epl')).toEqual({ pct: 50, updated_by: 'pct-admin' })
+  const full = { ...half, kickoffWithdrawPct: 100 }
+  await saveLeagueAutomation(pg, [{ expected: half, next: full }], 'pct-admin')
+  await saveLeagueAutomation(pg, [{ expected: full, next: epl }], 'pct-admin')
+  expect(await readLeagueAutomation(pg, ['epl'])).toEqual([epl])
+})
+
+it('rejects a stale withdraw at kickoff share and writes nothing', async () => {
+  const [epl, laliga] = await readLeagueAutomation(pg, ['epl', 'laliga'])
+  await db.exec(
+    "update sports_creation_settings set kickoff_withdraw_pct = 75, updated_by = 'other' where scope = 'epl'"
+  )
+  await expect(
+    saveLeagueAutomation(
+      pg,
+      [
+        { expected: laliga, next: { ...laliga, kickoffWithdrawPct: 20 } },
+        { expected: epl, next: { ...epl, kickoffWithdrawPct: 10 } },
+      ],
+      'stale'
+    )
+  ).rejects.toMatchObject({ code: 409 })
+  expect(await kickoffPct('epl')).toEqual({ pct: 75, updated_by: 'other' })
+  expect(await readLeagueAutomation(pg, ['laliga'])).toEqual([laliga])
+  await db.exec(
+    "update sports_creation_settings set kickoff_withdraw_pct = 0 where scope = 'epl'"
+  )
+})
+
+it('rejects a withdraw at kickoff share outside 0 to 100 or on a shared budget in the database', async () => {
+  const violates = /violates check constraint/
+  for (const pct of [101, -1])
+    await expect(
+      db.query(
+        "update sports_creation_settings set kickoff_withdraw_pct = $1 where scope = 'nba'",
+        [pct]
+      )
+    ).rejects.toThrow(violates)
+  await expect(
+    db.query(
+      "update sports_creation_settings set kickoff_withdraw_pct = null where scope = 'nba'"
+    )
+  ).rejects.toThrow(/null/)
+  for (const pct of [101, -1])
+    await expect(
+      db.query(
+        `insert into sports_creation_settings(scope,base_ante,ante_cap,group_slugs,starts_on,kickoff_withdraw_pct,updated_by)
+         values ('xfl',100,null,array['sports'],'2027-01-01',$1,'direct')`,
+        [pct]
+      )
+    ).rejects.toThrow(violates)
+  for (const scope of ['global', 'wave:2'])
+    await expect(
+      db.query(
+        'update sports_creation_settings set kickoff_withdraw_pct = 1 where scope = $1',
+        [scope]
+      )
+    ).rejects.toThrow(violates)
+  expect(
+    await rows(
+      "select count(*)::int as n from sports_creation_settings where kickoff_withdraw_pct <> 0 or scope = 'xfl'"
+    )
+  ).toEqual([{ n: 0 }])
+})
+
+it('rejects a non-zero share on a shared budget or an invalid share before reading or writing', async () => {
+  const [epl, global, wave] = await readLeagueAutomation(pg, [
+    'global',
+    'wave:2',
+    'epl',
+  ])
+  expect([epl.scope, global.scope, wave.scope]).toEqual([
+    'epl',
+    'global',
+    'wave:2',
+  ])
+  const before = await rows(
+    'select scope, kickoff_withdraw_pct, updated_by, updated_at from sports_creation_settings order by scope'
+  )
+  for (const change of [
+    { expected: global, next: { ...global, kickoffWithdrawPct: 5 } },
+    { expected: wave, next: { ...wave, kickoffWithdrawPct: 100 } },
+    { expected: epl, next: { ...epl, kickoffWithdrawPct: 101 } },
+    { expected: epl, next: { ...epl, kickoffWithdrawPct: -1 } },
+    { expected: epl, next: { ...epl, kickoffWithdrawPct: 12.5 } },
+    { expected: epl, next: { ...epl, kickoffWithdrawPct: NaN } },
+  ])
+    await expect(
+      saveLeagueAutomation(pg, [change], 'bad-pct')
+    ).rejects.toMatchObject({ code: 400 })
+  expect(
+    await rows(
+      'select scope, kickoff_withdraw_pct, updated_by, updated_at from sports_creation_settings order by scope'
+    )
+  ).toEqual(before)
 })
