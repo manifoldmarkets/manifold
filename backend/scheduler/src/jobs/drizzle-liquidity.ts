@@ -241,9 +241,10 @@ const drizzleMarket = async (
 
     if ((subsidyPool ?? 0) < 1e-7) return
     // Past the magnitude limit a double's rounding of a pool side can move
-    // mana: what went in could differ from what came off pending. The pools
-    // the run would leave are checked against it too, below; a market that
-    // waits keeps its pending, to be withdrawn or paid out at resolution.
+    // mana: what went in could differ from what came off pending. A market
+    // past it keeps its pending, paid out at resolution (it can't be
+    // withdrawn from either). The pools and answers' pending the run would
+    // leave are checked against it too, below.
     const sides = isMultiCpmm(contract)
       ? contract.answers.flatMap((a) => [a.poolYes, a.poolNo])
       : [contract.pool.YES, contract.pool.NO]
@@ -353,6 +354,26 @@ const drizzleMarket = async (
       // been.
       const added = amount - sumBy(pendingByAnswer, ([, pending]) => pending)
       if (waits(tooLargeAfter(drizzledPools))) return
+      // An answer outside 1%-99% takes its share as its own pending, which
+      // the limit holds too: past it, that answer's own drizzle would never
+      // take it.
+      const pendingOf = Object.fromEntries(
+        answers.map((a) => [a.id, a.subsidyPool ?? 0])
+      )
+      if (
+        pendingByAnswer.some(
+          ([answerId, pending]) =>
+            !(
+              Math.abs((pendingOf[answerId] ?? 0) + pending) <=
+              LIQUIDITY_MAGNITUDE_LIMIT
+            )
+        )
+      ) {
+        waits(
+          "an answer's pending liquidity would be too large to keep exactly"
+        )
+        return
+      }
       if (waits(getDrizzleLossWaitReason(snapshot, drizzledPools, added)))
         return
       if (waits(tookTooLong(checkedAt))) return
@@ -784,8 +805,9 @@ const drizzleAnswer = async (pg: SupabaseDirectClient, answerId: string) => {
 }
 
 // Why a run waits, where a pool it would leave is past the magnitude
-// limit: its pending liquidity stays pending, to be withdrawn or paid out
-// at resolution, so nothing of it is lost.
+// limit: its pending liquidity stays pending, to be withdrawn (the market
+// itself is under the limit) or paid out at resolution, so nothing of it is
+// lost.
 const tooLargeAfter = (
   pools: { after: { pool: { YES: number; NO: number } } }[]
 ) =>

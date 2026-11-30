@@ -717,3 +717,33 @@ describe("the drizzle of a market's pending liquidity, at the magnitude limit", 
     expect(logged('too large')).toBe(true)
   })
 })
+
+describe("the drizzle of an independent market's pending liquidity, at the magnitude limit", () => {
+  it("leaves the run pending where an answer's own pending would pass the limit (the GPT reviewer: 999,999,999)", async () => {
+    // Ṁ100 pending on the market, one answer in band and one at 99.5% with
+    // Ṁ999,999,999 of its own: the run would put its share there as
+    // pending, past the limit, which that answer's own drizzle would then
+    // refuse for ever.
+    markets.m = multi(
+      'm',
+      false,
+      [answer('a', 'm', 0.5), answer('b', 'm', 0.995, 999999999)],
+      100
+    )
+    snapshots.m = snapshot({ answers: { a: at(0.5), b: at(0.995) } })
+    await drizzleLiquidity()
+    expect(updateAnswers).not.toHaveBeenCalled()
+    expect(updateContract).not.toHaveBeenCalled()
+    expect(logged('too large')).toBe(true)
+    // Within it, the run goes as before.
+    markets.m = multi(
+      'm',
+      false,
+      [answer('a', 'm', 0.5), answer('b', 'm', 0.995, 1000)],
+      100
+    )
+    jest.clearAllMocks()
+    await drizzleLiquidity()
+    expect(updateContract).toHaveBeenCalledTimes(1)
+  })
+})
