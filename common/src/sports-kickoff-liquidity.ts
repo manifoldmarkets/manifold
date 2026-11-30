@@ -136,25 +136,32 @@ export const isKickoffModeTarget = (target: string) =>
   /^game:[A-Za-z0-9]{1,40}$/.test(target)
 
 // A row's mode for a kickoff: 'live' holds only inside [liveFrom, liveUntil)
-// where those are set, and reads as 'dry-run' outside.
-const rowModeAt = (row: KickoffModeRow, kickoffTime: number): KickoffMode => {
+// where those are set, and reads as 'dry-run' outside. Given several
+// kickoffs (the one seeded and the one a withdrawal follows now), 'live'
+// holds only if every one of them is inside.
+const rowModeAt = (
+  row: KickoffModeRow,
+  kickoffTime: number | number[]
+): KickoffMode => {
   if (row.mode !== 'live') return row.mode
-  if (row.liveFrom !== undefined && !(kickoffTime >= row.liveFrom))
-    return 'dry-run'
-  if (row.liveUntil !== undefined && !(kickoffTime < row.liveUntil))
-    return 'dry-run'
+  const times = Array.isArray(kickoffTime) ? kickoffTime : [kickoffTime]
+  if (times.length === 0) return 'dry-run'
+  for (const t of times) {
+    if (row.liveFrom !== undefined && !(t >= row.liveFrom)) return 'dry-run'
+    if (row.liveUntil !== undefined && !(t < row.liveUntil)) return 'dry-run'
+  }
   return 'live'
 }
 
 // A game's mode: the lowest of the code's cap and its rows. A missing global
 // or competition row is 'off', as is a game with no competition; a game row
-// only ever lowers it.
+// only ever lowers it. A withdrawal passes every kickoff it has followed.
 export function getKickoffGameMode(args: {
   cap: KickoffMode
   rows: KickoffModeRow[]
   competitionId: string | undefined
   contractId?: string
-  kickoffTime: number
+  kickoffTime: number | number[]
 }): KickoffMode {
   const { cap, rows, competitionId, contractId, kickoffTime } = args
   const byTarget = new Map(rows.map((r) => [r.target, r]))
@@ -356,14 +363,15 @@ export const isKickoffIncident = (kickoffTime: number, now: number) =>
 
 // The earliest the game is known to start: the seeded kickoff, the one the
 // market stores if creation moved it earlier, a start the provider listed
-// earlier, or, for a game the provider showed as started, when that was
-// seen.
+// earlier, for a game the provider showed as started, when that was seen,
+// and for a follow-up, the earliest known to the withdrawals before it.
 export const getEarliestKnownKickoff = (args: {
   seededKickoff: number
   storedKickoff?: number
   emergencyReason?: string
   emergencyObservedTime?: number
   providerListedStart?: number
+  knownStart?: number
 }) =>
   Math.min(
     args.seededKickoff,
@@ -373,6 +381,7 @@ export const getEarliestKnownKickoff = (args: {
         ? args.emergencyObservedTime
         : undefined,
       args.providerListedStart,
+      args.knownStart,
     ].filter((t): t is number => typeof t === 'number' && Number.isFinite(t))
   )
 // A payment that completed after the earliest known start is late.
@@ -388,18 +397,31 @@ export type KickoffDueWork = {
   id: number
   action: KickoffAction
   dueTime: number
+  // When it last failed, for a row whose last attempt failed.
+  lastFailedTime?: number
 }
 
-// Funded withdrawals first, most overdue first; then dry-run withdrawals;
-// then hypothetical antes. Nothing is cut here: the limits count only work
-// an action actually did (kickoffWorkCounts), so held, waiting or failing
-// rows can't take the places of eligible ones. Antes run only while enough
-// of the run is left (kickoffAnteMayStart).
+// Funded withdrawals first; then dry-run withdrawals; then hypothetical
+// antes. Within each, rows not yet tried (or only held) first, most overdue
+// first, then rows that failed, the one that failed longest ago first: a
+// row that keeps failing goes behind the rest on the next run, so rows that
+// fail every time (a lock that times out) can't use up every run ahead of
+// one that would pass. Nothing is cut here: the limits count only work an
+// action actually did (kickoffWorkCounts), so held, waiting or failing rows
+// can't take the places of eligible ones. Antes run only while enough of the
+// run is left (kickoffAnteMayStart).
 export function orderKickoffWork(due: KickoffDueWork[]): KickoffDueWork[] {
+  const failed = (w: KickoffDueWork) => w.lastFailedTime !== undefined
   const by = (kind: KickoffPlanKind, action: KickoffAction) =>
     due
       .filter((w) => w.kind === kind && w.action === action)
-      .sort((a, b) => a.dueTime - b.dueTime || a.id - b.id)
+      .sort(
+        (a, b) =>
+          Number(failed(a)) - Number(failed(b)) ||
+          (failed(a) ? (a.lastFailedTime ?? 0) - (b.lastFailedTime ?? 0) : 0) ||
+          a.dueTime - b.dueTime ||
+          a.id - b.id
+      )
   return [
     ...by('live', 'withdraw'),
     ...by('dry-run', 'withdraw'),
@@ -463,6 +485,7 @@ const SKIP_REFUSALS: Partial<
 }
 const ATTENTION_REFUSALS: LiquidityWithdrawalRefusal['code'][] = [
   'settlement',
+  'too-large',
   'not-permitted',
   'no-liquidity',
   'invalid-pending',
@@ -716,14 +739,41 @@ export function checkKickoffCircuitBreakers(
       ])} in the best`
     )
 
+  // What leaves the buckets, as the writer debits them
+  // (removeContractLiquidityInTx): each bucket the plan lists by its own and
+  // joint parts taken, or all of it where it is left empty. Each must hold
+  // what the market's bucket holds, once.
   const before = bucketsOf(contract)
-  const fromBuckets = exactSum([
-    before.market,
-    -plan.after.subsidyPool,
-    ...Object.entries(before.answers).map(([id, x]) =>
-      exactSum([x, -(plan.after.answerSubsidyPools[id] ?? x)])
-    ),
-  ])
+  const seen = new Set<string>()
+  const debits: number[] = []
+  for (const b of plan.buckets) {
+    const key = b.answerId ?? ''
+    const stored =
+      b.answerId === undefined ? before.market : before.answers[b.answerId]
+    if (seen.has(key)) breaches.push(`bucket ${key || 'market'} listed twice`)
+    seen.add(key)
+    if (stored === undefined) {
+      breaches.push(`bucket ${key} is not one of the market's`)
+      continue
+    }
+    const taken = exactSum([b.ownTaken, b.jointTaken])
+    if (
+      !(
+        Number.isFinite(taken) &&
+        taken >= 0 &&
+        Math.abs(b.before - stored) <= 1e-9 &&
+        b.after >= 0 &&
+        Math.abs(exactSum([b.before, -taken, -b.after])) <= 0.001
+      )
+    )
+      breaches.push(
+        `bucket ${key || 'market'} holds ${stored}, planned ${
+          b.before
+        } less ${taken} to ${b.after}`
+      )
+    debits.push(b.after === 0 ? stored : taken)
+  }
+  const fromBuckets = exactSum(debits)
   const credits = exactSum(plan.providers.map((p) => p.credit))
   const left = exactSum([fromBuckets, fromPools])
   if (!(Number.isFinite(left) && Math.abs(credits - left) <= 0.001))

@@ -42,13 +42,23 @@ jest.mock(
   'shared/notifications/create-liquidity-returned-notifications',
   () => ({ createLiquidityReturnedNotifications: jest.fn() })
 )
+// The withdrawal's own plan, as it is, unless a test makes it refuse once.
+jest.mock('common/liquidity-withdrawal', () => {
+  const actual = jest.requireActual('common/liquidity-withdrawal')
+  return {
+    ...actual,
+    getLiquidityWithdrawalPlan: jest.fn(actual.getLiquidityWithdrawalPlan),
+  }
+})
 
 import * as pgPromise from 'pg-promise'
 import { cpmmMulti2SumToOneCreationPools } from 'common/calculate-cpmm'
 import { Contract } from 'common/contract'
+import { getLiquidityWithdrawalPlan } from 'common/liquidity-withdrawal'
 import {
   KICKOFF_BUDGET,
   kickoffGameTarget,
+  WITHDRAW_LEAD_MS,
 } from 'common/sports-kickoff-liquidity'
 import { convertAnswer } from 'common/supabase/contracts'
 import { Row } from 'common/supabase/utils'
@@ -59,6 +69,7 @@ import {
   KickoffContext,
   planKickoffActions,
   runKickoffLiquidity,
+  setKickoffEmergency,
   setKickoffMode,
 } from 'shared/sports-kickoff-liquidity'
 import { SupabaseDirectClient, SupabaseTransaction } from 'shared/supabase/init'
@@ -70,9 +81,10 @@ jest.setTimeout(300_000)
 
 const ROOT = path.join(__dirname, '..', '..')
 const read = (f: string) => fs.readFileSync(path.join(ROOT, f), 'utf8')
-const MIGRATION = read(
-  'supabase/migrations/2026113001_sports_kickoff_liquidity.sql'
-)
+const MIGRATIONS = [
+  'supabase/migrations/2026113001_sports_kickoff_liquidity.sql',
+  'supabase/migrations/2026113004_sports_kickoff_liquidity_heartbeat.sql',
+].map(read)
 const QUERY = (name: string) =>
   read(`scripts/sports-kickoff-liquidity-queries/${name}.sql`)
 
@@ -209,7 +221,7 @@ type Payment = {
 beforeAll(async () => {
   db = new PGlite({ parsers: { 1700: parseFloat, 20: Number } })
   await db.exec(SCHEMA)
-  await db.exec(MIGRATION)
+  for (const migration of MIGRATIONS) await db.exec(migration)
 })
 afterAll(async () => {
   await db.close()
@@ -704,5 +716,331 @@ describe('the dry run of a market funded for real (P2-11)', () => {
     expect(await balance(HOUSE)).toBe(before)
     expect(await keyed('dr1')).toEqual({ provisions: [], txns: [] })
     expect(await keyed('dr2')).toEqual({ provisions: [], txns: [] })
+  })
+
+  it('stores a refusal that may pass next time as failed, and runs it again', async () => {
+    await game('dr3')
+    jest.mocked(getLiquidityWithdrawalPlan).mockImplementationOnce(
+      () =>
+        ({
+          ok: false,
+          code: 'share-shift',
+          status: 500,
+          message: 'the rows written would move a share',
+          mostWithdrawable: 900,
+        } as never)
+    )
+    const first = await dryWithdraw('dr3')
+    expect(first.outcome.state).toBe('failed')
+    expect(first.row.state).toBe('failed')
+    expect(first.row.lastError).toMatch(/share-shift/)
+    const again = await executeKickoffAction(pg, ctx(), {
+      kind: 'dry-run',
+      id: first.row.id,
+      action: 'withdraw',
+    })
+    expect(again.state).toBe('done')
+  })
+})
+
+// Everything that would show mana moving: balances, every txn, the keyed
+// ledger rows and the market itself.
+const manaSnapshot = async (contractId: string) => ({
+  house: await balance(HOUSE),
+  bot: await balance('bot'),
+  txns: (await rows(`select count(*)::int as n from txns`))[0].n,
+  provisions: (
+    await rows(`select count(*)::int as n from contract_liquidity`)
+  )[0].n,
+  keyed: await keyed(contractId),
+  market: await marketState(contractId),
+})
+const moveKickoff = (contractId: string, kickoff: number) =>
+  rows(
+    `update contracts set data = data
+       || jsonb_build_object('sportsStartTimestamp', $2::text)
+     where id = $1`,
+    [contractId, new Date(kickoff).toISOString()]
+  )
+
+describe('authorizing a withdrawal against the kickoff it follows (P1-1)', () => {
+  it('moves no mana when the kickoff moved earlier, outside its live window, in either plan', async () => {
+    const { kickoff } = await game('mv1')
+    await setKickoffMode(
+      pg,
+      {
+        target: `competition:${NBA}`,
+        mode: 'live',
+        liveFrom: kickoff - 10 * MIN,
+        liveUntil: kickoff + 10 * MIN,
+      },
+      HOUSE
+    )
+    await planKickoffActions(pg, ctx())
+    // Thirty minutes earlier: outside the window the competition is live in.
+    const moved = kickoff - 30 * MIN
+    await moveKickoff('mv1', moved)
+    await planKickoffActions(pg, ctx())
+    const [row] = await live('mv1')
+    expect(row.dueTime).toBe(moved - WITHDRAW_LEAD_MS)
+    offset = row.dueTime - Date.now() + 1000
+    const before = await manaSnapshot('mv1')
+    const outcome = await executeKickoffAction(pg, ctx(), {
+      kind: 'live',
+      id: row.id,
+      action: 'withdraw',
+    })
+    expect(outcome.state).toBe('held')
+    expect(outcome.detail).toMatch(/dry-run: only live or drain moves mana/)
+    expect((await live('mv1'))[0].state).toBe('planned')
+    // The dry run of the same game reads and records; it moves nothing.
+    const w = (await dry('mv1')).find((r) => r.action === 'withdraw')!
+    const read = await executeKickoffAction(pg, ctx(), {
+      kind: 'dry-run',
+      id: w.id,
+      action: 'withdraw',
+    })
+    expect(read.state).toBe('done')
+    expect(await manaSnapshot('mv1')).toEqual(before)
+  })
+})
+
+describe('the switch and a withdrawal in flight (P1, snapshot)', () => {
+  it('locks the switch table before its snapshot, so a change commits first or waits for it', async () => {
+    await game('snap1')
+    const { work } = await dueWithdrawal('snap1')
+    const query = jest.spyOn(db, 'query')
+    const exec = jest.spyOn(db, 'exec')
+    try {
+      expect((await executeKickoffAction(pg, ctx(), work)).state).toBe('done')
+      const sent = [
+        ...query.mock.calls.map((c, i) => ({
+          at: query.mock.invocationCallOrder[i],
+          sql: String(c[0]),
+        })),
+        ...exec.mock.calls.map((c, i) => ({
+          at: exec.mock.invocationCallOrder[i],
+          sql: String(c[0]),
+        })),
+      ]
+        .sort((a, b) => a.at - b.at)
+        .map((s) => s.sql.trim().toLowerCase())
+      const begin = sent.findIndex((s) =>
+        s.startsWith('begin isolation level serializable')
+      )
+      expect(begin).toBeGreaterThanOrEqual(0)
+      // The first statement after BEGIN that is not a SET takes the
+      // snapshot: it is the lock on the switch's table.
+      const first = sent.slice(begin + 1).find((s) => !s.startsWith('set '))
+      expect(first).toMatch(
+        /^lock table sports_kickoff_liquidity_modes\b.* in share mode/
+      )
+    } finally {
+      query.mockRestore()
+      exec.mockRestore()
+    }
+  })
+})
+
+describe('a run whose oldest work keeps failing (P1-3)', () => {
+  it('reaches a funded withdrawal behind nine that wait out their lock timeouts, on the next run', async () => {
+    for (let i = 0; i < 9; i++) await game(`slow${i}`)
+    await game('behind', { inMinutes: 61 })
+    await planKickoffActions(pg, ctx())
+    const slow = new Set<number>()
+    for (let i = 0; i < 9; i++) slow.add((await live(`slow${i}`))[0].id)
+    const [row] = await live('behind')
+    offset = row.dueTime - Date.now() + 1000
+    // Each of the nine waits 5 s for a lock and gives up.
+    const c = ctx({
+      hooks: {
+        afterLocks: async (kind, id) => {
+          if (kind === 'live' && slow.has(id)) {
+            offset += 5000
+            throw new Error('canceling statement due to lock timeout')
+          }
+        },
+      },
+    })
+    await runKickoffLiquidity(pg, c)
+    expect((await live('behind'))[0].state).toBe('planned')
+    await runKickoffLiquidity(pg, c)
+    expect((await live('behind'))[0].state).toBe('done')
+  })
+})
+
+describe('the run deadline (P2-5)', () => {
+  const nothingWritten = async (contractId: string) => {
+    expect(await live(contractId)).toEqual([])
+    expect(await dry(contractId)).toEqual([])
+    expect(
+      await rows(`select * from sports_kickoff_liquidity_heartbeat`)
+    ).toEqual([])
+  }
+
+  it('plans nothing and saves no heartbeat once abandoned', async () => {
+    await game('ab1')
+    const run = await runKickoffLiquidity(pg, ctx(), { isCurrent: () => false })
+    expect(run.heartbeat).toBe('')
+    await nothingWritten('ab1')
+  })
+
+  it('plans nothing, sweeps nothing and saves no heartbeat past its deadline', async () => {
+    await game('ab2')
+    const run = await runKickoffLiquidity(pg, ctx({ deadline: Date.now() - 1 }))
+    expect(run.heartbeat).toBe('')
+    await nothingWritten('ab2')
+  })
+
+  it('rolls back what its planner wrote once the run was abandoned meanwhile', async () => {
+    await game('ab3')
+    let current = true
+    const original = db.query.bind(db)
+    const query = jest.spyOn(db, 'query').mockImplementation((async (
+      sql: string,
+      ...rest: unknown[]
+    ) => {
+      // The planner is released after the run was given up.
+      if (/^\s*insert into sports_kickoff_liquidity_/.test(sql)) current = false
+      return (original as (...a: unknown[]) => unknown)(sql, ...rest)
+    }) as never)
+    try {
+      await runKickoffLiquidity(pg, ctx(), { isCurrent: () => current })
+    } finally {
+      query.mockRestore()
+    }
+    await nothingWritten('ab3')
+  })
+})
+
+describe('lateness across follow-ups (P2-6)', () => {
+  it('carries a start the provider confirmed to a follow-up, whose payment is an incident too', async () => {
+    const { kickoff } = await game('lt1')
+    await planKickoffActions(pg, ctx())
+    // The provider showed the game started 20 minutes early.
+    const observed = kickoff - 20 * MIN
+    await setKickoffEmergency(pg, {
+      contractId: 'lt1',
+      reason: 'started',
+      observedTime: observed,
+      kinds: ['live'],
+    })
+    offset = observed + MIN - Date.now()
+    const [first] = await live('lt1')
+    expect(
+      (
+        await executeKickoffAction(pg, ctx(), {
+          kind: 'live',
+          id: first.id,
+          action: 'withdraw',
+        })
+      ).state
+    ).toBe('done')
+    expect((await live('lt1'))[0].result).toMatchObject({ incident: true })
+    // A bot's Ṁ300 add afterwards, which the follow-up returns.
+    await insertLiquidity(pg, {
+      userId: 'bot',
+      contractId: 'lt1',
+      createdTime: ctx().now(),
+      amount: 300,
+      shares: 0,
+      pending: 300,
+    })
+    await rows(
+      `update contracts set data = data || '{"subsidyPool": 300}'::jsonb
+         || jsonb_build_object('totalLiquidity', (data ->> 'totalLiquidity')::numeric + 300)
+       where id = 'lt1'`
+    )
+    await addKickoffFollowUp(pg, 'lt1', 1, ctx().now())
+    offset += MIN
+    const second = (await live('lt1')).find((r) => r.seq === 2)!
+    expect(
+      (
+        await executeKickoffAction(pg, ctx(), {
+          kind: 'live',
+          id: second.id,
+          action: 'withdraw',
+        })
+      ).state
+    ).toBe('done')
+    const result = (await live('lt1')).find((r) => r.seq === 2)!.result
+    expect(result).toMatchObject({ incident: true, credits: { bot: 300 } })
+  })
+
+  it('pages a withdrawal still out five minutes after the kickoff it follows', async () => {
+    const { kickoff } = await game('lt2')
+    await setKickoffMode(
+      pg,
+      { target: kickoffGameTarget('lt2'), mode: 'off' },
+      HOUSE
+    )
+    await planKickoffActions(pg, ctx())
+    const moved = kickoff - 30 * MIN
+    await moveKickoff('lt2', moved)
+    offset = moved + 6 * MIN - Date.now()
+    const run = await runKickoffLiquidity(pg, ctx())
+    expect(run.counts.incidents).toBe(1)
+    expect(jest.mocked(log.error).mock.calls.map((c) => String(c[0]))).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(/withdrawal missed kickoff on lt2/),
+      ])
+    )
+  })
+})
+
+describe('the give-up sweep (P3-21)', () => {
+  it('records the build’s switches on what it finishes, as every other outcome does', async () => {
+    await game('gu1')
+    await setKickoffMode(
+      pg,
+      { target: kickoffGameTarget('gu1'), mode: 'off' },
+      HOUSE
+    )
+    const off = { lpUnitsEnabled: false, linkedPoolWithdrawalEnabled: false }
+    await planKickoffActions(pg, ctx({ switches: off }))
+    const w = (await dry('gu1')).find((r) => r.action === 'withdraw')!
+    offset = w.giveUpTime - Date.now() + MIN
+    await runKickoffLiquidity(pg, ctx({ switches: off }))
+    const finished = (await dry('gu1')).find((r) => r.action === 'withdraw')!
+    expect(finished.state).toBe('needs_attention')
+    expect(finished.result).toMatchObject({
+      reason: 'past give-up time',
+      switchesOff: ['LP_UNITS_ENABLED', 'LINKED_MULTI_POOL_WITHDRAWAL_ENABLED'],
+    })
+  })
+})
+
+describe('a reply lost after the commit (P2-18)', () => {
+  it('reports the stored outcome; a replay is not runnable and pays nothing more', async () => {
+    await game('lost1')
+    const { work } = await dueWithdrawal('lost1')
+    const before = await balance(HOUSE)
+    // The COMMIT goes through; its reply never comes back.
+    let lose = true
+    const lossy = {
+      ...client,
+      tx: async (...args: Parameters<typeof client.tx>) => {
+        const result = await client.tx(...args)
+        if (lose) {
+          lose = false
+          throw new Error('Connection terminated unexpectedly')
+        }
+        return result
+      },
+    } as unknown as SupabaseDirectClient
+    const outcome = await executeKickoffAction(lossy, ctx(), work)
+    const [row] = await live('lost1')
+    expect(row.state).toBe('done')
+    expect(outcome.state).toBe('done')
+    expect(outcome.detail).toMatch(/reply/)
+    const result = row.result as { amount: number; provisionIds: string[] }
+    expect(await balance(HOUSE)).toBeCloseTo(before + result.amount, 6)
+    const replay = await executeKickoffAction(pg, ctx(), work)
+    expect(replay.state).toBe('not-runnable')
+    expect(await balance(HOUSE)).toBeCloseTo(before + result.amount, 6)
+    expect((await keyed('lost1')).provisions).toHaveLength(
+      result.provisionIds.length
+    )
+    expect(await findings()).toEqual(NONE)
   })
 })

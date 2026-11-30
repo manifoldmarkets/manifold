@@ -5,7 +5,9 @@
 -- own pending (a row that keeps LP shares) made before it is a finding if it
 -- still holds pending and the withdrawal asked for all of it (an intent, or
 -- a result that doesn't say), the result doesn't list the row, or the row
--- holds more than the result says it was left with. The five seconds allow
+-- holds more than it was left with: what the result says it held less what
+-- it says it returned, never the `after` the result records, which a named
+-- amount's row can't be checked by. The five seconds allow
 -- for an add stamped just before the withdrawal that took the market's lock
 -- just after it. Expect none.
 select a.id, a.idempotency_key, cl.liquidity_id, cl.user_id,
@@ -23,13 +25,14 @@ join contract_liquidity cl
   on cl.contract_id = a.contract_id
  and cl.created_time < w.withdrawn_time - interval '5 seconds'
 left join lateral (
-  select (x ->> 'after')::numeric as after
+  select (x ->> 'before')::numeric - (x ->> 'returned')::numeric as after
   from jsonb_array_elements(
     case when jsonb_typeof(a.result -> 'pendingRows') = 'array'
          then a.result -> 'pendingRows' else '[]'::jsonb end
   ) x
   where x ->> 'id' = cl.liquidity_id
-    and jsonb_typeof(x -> 'after') = 'number'
+    and jsonb_typeof(x -> 'before') = 'number'
+    and jsonb_typeof(x -> 'returned') = 'number'
   limit 1
 ) listed on true
 where a.action = 'withdraw'

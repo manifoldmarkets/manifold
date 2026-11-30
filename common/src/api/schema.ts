@@ -5665,9 +5665,10 @@ export const API = (_apiTypeCheck = {
       .object({
         target: z.string().max(150),
         mode: z.enum(['off', 'dry-run', 'drain', 'live']),
-        // Milliseconds a JavaScript Date can hold.
-        liveFrom: z.number().int().positive().max(8.64e15).optional(),
-        liveUntil: z.number().int().positive().max(8.64e15).optional(),
+        // Milliseconds before the year 10000: a later Date writes an
+        // expanded year (+010000-...) that PostgreSQL can't read.
+        liveFrom: z.number().int().positive().max(253402300799999).optional(),
+        liveUntil: z.number().int().positive().max(253402300799999).optional(),
         clearWindow: z.boolean().optional(),
       })
       .strict(),

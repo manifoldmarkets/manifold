@@ -1,4 +1,5 @@
 import { Answer } from './answer'
+import { API } from './api/schema'
 import { HOUSE_LIQUIDITY_PROVIDER_ID } from './antes'
 import {
   cpmmMulti2SumToOneCreationPools,
@@ -760,6 +761,53 @@ describe('the circuit breakers', () => {
     expect(breaches.some((b) => b.startsWith('credits of'))).toBe(true)
   })
 
+  it('check what the writer debits from the buckets, not the plan’s summary of them (P2-10)', () => {
+    // A bot's Ṁ300 of the market's own pending, all of it returned.
+    const m = withAdd(game([0.5, 0.5]), 'bot', 300)
+    const { plan } = withdraws(decide(m))
+    const bucket = plan.buckets.find((b) => b.answerId === undefined)!
+    expect(bucket.ownTaken + bucket.jointTaken).toBeCloseTo(300, 9)
+    expect(
+      checkKickoffCircuitBreakers(plan, {
+        contract: m.contract,
+        liquidities: m.rows,
+        houseId: HOUSE,
+      })
+    ).toEqual([])
+    // The buckets the writer debits say nothing leaves the market's bucket,
+    // while the plan's summary still says it is emptied: the writer would
+    // pay the Ṁ300 and leave it in the bucket.
+    const disagreeing = {
+      ...plan,
+      buckets: plan.buckets.map((b) =>
+        b.answerId === undefined
+          ? { ...b, ownTaken: 0, jointTaken: 0, after: b.before }
+          : b
+      ),
+    }
+    expect(disagreeing.after.subsidyPool).toBe(0)
+    const breaches = checkKickoffCircuitBreakers(disagreeing, {
+      contract: m.contract,
+      liquidities: m.rows,
+      houseId: HOUSE,
+    })
+    expect(breaches.some((b) => b.startsWith('credits of'))).toBe(true)
+    // A bucket that says it held other than the market does.
+    const misread = {
+      ...plan,
+      buckets: plan.buckets.map((b) =>
+        b.answerId === undefined ? { ...b, before: b.before + 1 } : b
+      ),
+    }
+    expect(
+      checkKickoffCircuitBreakers(misread, {
+        contract: m.contract,
+        liquidities: m.rows,
+        houseId: HOUSE,
+      }).some((b) => b.includes('bucket'))
+    ).toBe(true)
+  })
+
   it('leave to the plan a house that took mana out by hand: its own net caps it, recorded as a cap', () => {
     // The house added Ṁ1,000 by hand, then took Ṁ2,000 out: its net is under
     // what its units are worth.
@@ -1470,5 +1518,31 @@ describe('the book count', () => {
       fairLine(ev([quote('a'), quote('b'), quote('c')]), ['Away', 'Home'])
         ?.books
     ).toBe(3)
+  })
+})
+
+describe('refusals of the withdrawal', () => {
+  it('need a person for a market too large to withdraw from exactly (too-large)', () => {
+    const d = decide(game([0.5, 0.5], 4e16))
+    expect(d.kind).toBe('attention')
+    if (d.kind === 'attention') expect(d.refusal.code).toBe('too-large')
+  })
+
+  it('count the house’s ante as its holding, with nothing else of its own in the market', () => {
+    // The house holds only its ante's units; a bot's pending sits beside it.
+    const m = withAdd(game([0.5, 0.5]), 'bot', 500)
+    const { plan } = withdraws(decide(m))
+    expect(credit(plan, HOUSE)).toBeGreaterThan(MIN_WITHDRAWAL)
+    expect(credit(plan, 'bot')).toBeCloseTo(500, 9)
+  })
+})
+
+describe('the admin switch’s bounds', () => {
+  const props = API['admin-sports-set-kickoff-liquidity-mode'].props
+  it('refuses a window bound PostgreSQL cannot store as written', () => {
+    const at = (liveFrom: number) =>
+      props.safeParse({ target: 'global', mode: 'live', liveFrom }).success
+    expect(at(Date.UTC(9999, 11, 31, 23, 59))).toBe(true)
+    expect(at(Date.UTC(10000, 0, 1))).toBe(false)
   })
 })

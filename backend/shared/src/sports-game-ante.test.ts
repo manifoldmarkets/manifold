@@ -51,7 +51,11 @@ import { broadcastUserUpdates, UserUpdate } from './supabase/users'
 import { insertLiquidity } from './supabase/liquidity'
 import * as queries from './supabase/utils'
 import { runTxnOutsideBetQueue } from './txn/run-txn'
-import { createSportsContract, SportsContractParams } from './sports-markets'
+import {
+  createSportsContract,
+  SportsContractParams,
+  SportsGameStartedError,
+} from './sports-markets'
 import { resolveSportsGameAnte } from './sports-game-ante'
 
 // Written when the BALLDONTLIE code was off unless switched on. Tests that
@@ -270,6 +274,29 @@ it('creates a TBD game with its immutable earliest possible start and only the c
       line,
     })
   ).resolves.toMatchObject({ ante: 100 })
+})
+
+it('pays a kickoff ante only while the game is still far enough off once its switch has been read (P1-2)', async () => {
+  const { tx, pg } = database()
+  // The funding account's row, read under its lock.
+  tx.oneOrNone.mockResolvedValue({ balance: 1_000_000 })
+  // 310 s to kickoff against a 300 s minimum; reading the switch waits 20 s
+  // behind a change to it.
+  let clock = start - 310_000
+  const authorize = jest.fn(async () => {
+    clock += 20_000
+    return { ok: true, reason: 'good line' }
+  })
+  await expect(
+    createSportsContract(pg, creator, legacy, {
+      minLeadMs: 300_000,
+      now: () => clock,
+      fundedAnte: { amount: 2000, reserve: 100_000, authorize },
+    })
+  ).rejects.toBeInstanceOf(SportsGameStartedError)
+  expect(authorize).toHaveBeenCalledTimes(1)
+  expect(runTxnOutsideBetQueue).not.toHaveBeenCalled()
+  expect(insertLiquidity).not.toHaveBeenCalled()
 })
 
 describe('enabled major funding', () => {

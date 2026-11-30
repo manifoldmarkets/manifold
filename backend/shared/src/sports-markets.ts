@@ -1529,6 +1529,9 @@ export async function createSportsContract(
       const authorized = opts.fundedAnte.authorize
         ? await opts.fundedAnte.authorize(tx)
         : { ok: true, reason: '' }
+      // And again once the switch is read: its rows' share lock can wait
+      // behind a change to them.
+      checkLead()
       if (!authorized.ok)
         logger(
           `[sports-kickoff-liquidity] "${params.question}" opens at Ṁ${legacyRows.ante}: ${authorized.reason}`

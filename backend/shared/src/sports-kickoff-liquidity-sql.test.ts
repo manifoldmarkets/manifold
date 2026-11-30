@@ -251,6 +251,28 @@ describe('the migration', () => {
       'txns_kickoff_action_key',
     ])
   })
+
+  it('creates the heartbeat table in a migration of its own, after a database that ran the first one without it', async () => {
+    expect(MIGRATION).not.toMatch(
+      /create table if not exists\s+sports_kickoff_liquidity_heartbeat/
+    )
+    const heartbeat = fs.readFileSync(
+      path.join(
+        ROOT,
+        'supabase/migrations/2026113004_sports_kickoff_liquidity_heartbeat.sql'
+      ),
+      'utf8'
+    )
+    await db.exec(heartbeat)
+    await db.exec(heartbeat)
+    await run(
+      `insert into sports_kickoff_liquidity_heartbeat (id, line, switches, mode)
+       values ('scheduler', 'x', '{}'::jsonb, 'off')`
+    )
+    expect(
+      await run(`select id, mode from sports_kickoff_liquidity_heartbeat`)
+    ).toEqual([{ id: 'scheduler', mode: 'off' }])
+  })
 })
 
 describe('the reconciliation queries', () => {
@@ -290,6 +312,8 @@ describe('the reconciliation queries', () => {
         twice?: boolean
         leavePending?: boolean
         pendingRows?: 'took' | 'unlisted'
+        // A named amount, its row recorded as left with `after`.
+        named?: { after: number }
       } = {}
     ) => {
       await market(contractId, { kickoff: NOW - HOUR })
@@ -359,11 +383,13 @@ describe('the reconciliation queries', () => {
                       id: add,
                       userId: 'bot',
                       before: 300,
-                      after: 0,
+                      after: o.named?.after ?? 0,
                       returned: 300,
                     },
                   ],
-            request: { allPendingThenPoolsDownTo: 1000 },
+            request: o.named
+              ? { amount: 1300 }
+              : { allPendingThenPoolsDownTo: 1000 },
             cappedBy: [],
             credits: { [HOUSE]: 1000, bot: 300 },
             burns: { [HOUSE]: 1000, bot: 0 },
@@ -387,6 +413,15 @@ describe('the reconciliation queries', () => {
       leavePending: true,
       pendingRows: 'unlisted',
     })
+    // A named amount that paid the row's 300 back, whose row kept the 300 and
+    // whose result says it was left with 300: arithmetic no row can have
+    // (Q3b), and a row holding more than it gave up leaves (Q3c).
+    const namedAdd = await write('named1', {
+      leavePending: true,
+      named: { after: 300 },
+    })
+    // The same amount written as it was: nothing to find.
+    await write('named-ok1', { named: { after: 0 } })
     const q3 = await run(query('q3-reconcile'))
     expect(
       q3.map((r) => `${r.contract_id}/${r.user_id}: ${r.finding}`).sort()
@@ -397,11 +432,63 @@ describe('the reconciliation queries', () => {
     const q3b = await run(query('q3b-done-results'))
     expect(q3b.map((r) => r.idempotency_key).sort()).toEqual([
       'kickoff:left1:withdraw:1:1',
+      'kickoff:named1:withdraw:1:1',
       'kickoff:twice1:withdraw:1:1',
     ])
     const q3c = await run(query('q3c-pending-left'))
     expect(q3c.map((r) => `${r.liquidity_id}`).sort()).toEqual(
-      [leftAdd, hiddenAdd].sort()
+      [leftAdd, hiddenAdd, namedAdd].sort()
+    )
+  })
+
+  it('Q4 reads lateness from the withdrawal that made the first payment, whatever its seq', async () => {
+    await market('q4late', { kickoff: NOW - HOUR })
+    const action = (seq: number, state: string, result: object) =>
+      run(
+        `insert into sports_kickoff_liquidity_actions (contract_id, action,
+           seq, state, kickoff_time, due_time, give_up_time, idempotency_key,
+           result, finished_time, created_time)
+         values ('q4late', 'withdraw', $1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+        [
+          seq,
+          state,
+          new Date(NOW - HOUR).toISOString(),
+          new Date(NOW - HOUR - 2 * MIN).toISOString(),
+          new Date(NOW + 2 * HOUR).toISOString(),
+          `kickoff:q4late:withdraw:1:${seq}`,
+          JSON.stringify(result),
+          new Date(NOW - HOUR - MIN).toISOString(),
+          new Date(Date.now() - HOUR).toISOString(),
+        ]
+      )
+    // Sequence 1 finished without paying; sequence 2 paid before the seeded
+    // kickoff but after a start the provider confirmed earlier.
+    await action(1, 'needs_attention', { reason: 'circuit breaker' })
+    const at = NOW - HOUR - MIN
+    const key = 'kickoff:q4late:withdraw:1:2'
+    const provision = await liq('q4late', {
+      userId: HOUSE,
+      amount: -1000,
+      shares: -1000,
+      kickoffActionKey: key,
+      createdTime: at,
+    })
+    await action(2, 'done', {
+      amount: 1000,
+      pendingTaken: 0,
+      poolAmount: 1000,
+      planned: 1000,
+      capped: false,
+      shortfall: 0,
+      cappedBy: [],
+      credits: { [HOUSE]: 1000 },
+      provisionIds: [provision],
+      incident: true,
+      secondsLate: 600,
+    })
+    const q4 = await run(query('q4-funded-markets'), [HOUSE])
+    expect(q4.find((r) => r.contract_id === 'q4late')?.finding).toBe(
+      'withdrawal late'
     )
   })
 })
@@ -667,6 +754,32 @@ describe('the admin switch', () => {
       'admin'
     )
     expect(await read()).toEqual({ target, mode: 'live' })
+  })
+
+  it('refuses a one-sided edit that would leave the window ending before it starts', async () => {
+    const target = 'competition:nhl-2026-27'
+    const read = async () =>
+      (await readKickoffModes(pg)).find((m) => m.target === target)
+    await setKickoffMode(
+      pg,
+      { target, mode: 'live', liveFrom: NOW, liveUntil: NOW + HOUR },
+      'admin'
+    )
+    await expect(
+      setKickoffMode(
+        pg,
+        { target, mode: 'live', liveFrom: NOW + 2 * HOUR },
+        'admin'
+      )
+    ).rejects.toThrow(/before/)
+    await expect(
+      setKickoffMode(pg, { target, mode: 'live', liveUntil: NOW }, 'admin')
+    ).rejects.toThrow(/before/)
+    expect(await read()).toMatchObject({
+      mode: 'live',
+      liveFrom: NOW,
+      liveUntil: NOW + HOUR,
+    })
   })
 
   it('gives the creation its mode from the global and competition rows', async () => {

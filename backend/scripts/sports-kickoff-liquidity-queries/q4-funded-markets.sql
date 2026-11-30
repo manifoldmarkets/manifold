@@ -14,7 +14,10 @@
 -- seeded on the withdrawal row. house_net_now is what @ManifoldSports still
 -- has in the market. The pool column is context only, since in-play trading
 -- moves it; it is the pools' worst-case payout plus pending liquidity.
--- Punctuality goes by the first outcome; a market resolved before its
+-- Punctuality goes by the first outcome, and so does the incident flag: the
+-- one recorded by the withdrawal that made it, whatever its seq (a
+-- follow-up that made the first payment after a start known earlier is
+-- late); a market resolved before its
 -- kickoff is told apart from one settled later (resolved), which keeps its
 -- other findings; and liquidity added since is measured from the latest
 -- completed withdrawal, so one a follow-up returned isn't listed.
@@ -52,7 +55,7 @@ checked as (
            -- incident (paid after a start known earlier): late, as the
            -- result's incident flag has it.
            when least(w.withdrawn_time, r.retained_time) > a1.kickoff_time
-                or a1.result -> 'incident' = 'true'::jsonb then 'withdrawal late'
+                or fo.result -> 'incident' = 'true'::jsonb then 'withdrawal late'
            when al.state = 'retained' then 'retained (nothing to move)'
            when (al.result ->> 'capped')::boolean then 'capped (recorded shortfall)'
            when (al.result ->> 'poolAmount')::numeric = 0 then 'pending returned only (pools at the target)'
@@ -72,6 +75,21 @@ checked as (
     order by a.seq desc
     limit 1
   ) al on true
+  -- The withdrawal whose outcome came first: a done one by its first
+  -- provision, a retained one by when it finished.
+  left join lateral (
+    select a.result
+    from sports_kickoff_liquidity_actions a
+    where a.contract_id = f.contract_id and a.cycle = f.cycle
+      and a.action = 'withdraw' and a.state in ('done', 'retained')
+    order by coalesce((
+      select min(cl.created_time) from contract_liquidity cl
+      where cl.contract_id = a.contract_id
+        and cl.data ? 'kickoffActionKey'
+        and cl.data ->> 'kickoffActionKey' = a.idempotency_key
+    ), a.finished_time), a.seq
+    limit 1
+  ) fo on true
   cross join lateral (
     select min(cl.created_time) as withdrawn_time,
            max(cl.created_time) as last_withdrawn_time,

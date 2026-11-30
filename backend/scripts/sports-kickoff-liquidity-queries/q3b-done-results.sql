@@ -70,8 +70,9 @@ from (
                                 - (a.result ->> 'amount')::numeric) <= 0.001
                   end, false) as capped_ok,
          -- pendingLeft, a number from 0, and pendingRows, an array whose
-         -- entries are complete, never return more than they held, and name
-         -- rows that hold no more pending now than the result says it left.
+         -- entries are complete, never return more than they held, leave
+         -- what they held less what they returned (before - returned =
+         -- after), and name rows that hold no more pending now than that.
          coalesce(case when jsonb_typeof(a.result -> 'pendingLeft') = 'number'
                         and jsonb_typeof(a.result -> 'pendingRows') = 'array'
                        then (a.result ->> 'pendingLeft')::numeric >= 0
@@ -83,6 +84,9 @@ from (
                                     then (x ->> 'after')::numeric >= 0
                                      and (x ->> 'returned')::numeric
                                          <= (x ->> 'before')::numeric + 0.000001
+                                     and abs((x ->> 'before')::numeric
+                                             - (x ->> 'returned')::numeric
+                                             - (x ->> 'after')::numeric) <= 0.000001
                                      and exists (
                                        select 1 from contract_liquidity cl
                                        where cl.contract_id = a.contract_id
