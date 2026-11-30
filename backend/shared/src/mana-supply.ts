@@ -6,6 +6,7 @@ import { chunk } from 'lodash'
 import { log } from 'shared/utils'
 import { DAY_MS } from 'common/util/time'
 import { millisToTs } from 'common/supabase/utils'
+import { MULTI_CPMM_MECHANISMS_SQL } from 'common/contract'
 import { updateUserPortfolioHistoriesCore } from './update-user-portfolio-histories-core'
 
 export const recalculateAllUserPortfolios = async (
@@ -211,31 +212,39 @@ export const getManaSupply = async (pg: SupabaseDirectClient) => {
 
 const getAMMLiquidity = async () => {
   const pg = createSupabaseDirectClient()
-  const [binaryLiquidity, multiLiquidity] = await Promise.all([
-    pg.many<{ sum: number; token: 'MANA' | 'CASH' }>(
-      `select
+  const [binaryLiquidity, multiLiquidity, multiMarketPending] =
+    await Promise.all([
+      pg.many<{ sum: number; token: 'MANA' | 'CASH' }>(
+        `select
         sum((data->>'prob')::numeric * (data->'pool'->>'YES')::numeric + (1-(data->>'prob')::numeric) *(data->'pool'->>'NO')::numeric + coalesce((data->>'subsidyPool')::numeric, 0)),
         token
       from contracts
       where resolution is null and mechanism = 'cpmm-1'
       group by token`,
-      []
-    ),
-    pg.many<{ sum: number; token: 'MANA' | 'CASH' }>(
-      `select sum(prob * pool_yes + (1-prob) * pool_no + coalesce(subsidy_pool, 0)), contracts.token
+        []
+      ),
+      pg.many<{ sum: number; token: 'MANA' | 'CASH' }>(
+        `select sum(prob * pool_yes + (1-prob) * pool_no + coalesce(subsidy_pool, 0)), contracts.token
         from answers join contracts on contract_id = contracts.id
         where contracts.resolution is null
         group by contracts.token`,
-      []
-    ),
-  ])
+        []
+      ),
+      // A multiple choice market's own pending liquidity, not yet in any
+      // answer's pool. Answers' pending is counted above.
+      pg.manyOrNone<{ sum: number; token: 'MANA' | 'CASH' }>(
+        `select sum(coalesce((data->>'subsidyPool')::numeric, 0)), token
+        from contracts
+        where resolution is null and mechanism in ${MULTI_CPMM_MECHANISMS_SQL}
+        group by token`,
+        []
+      ),
+    ])
 
-  return {
-    mana:
-      (binaryLiquidity.find((l) => l.token === 'MANA')?.sum || 0) +
-      (multiLiquidity.find((l) => l.token === 'MANA')?.sum || 0),
-    cash:
-      (binaryLiquidity.find((l) => l.token === 'CASH')?.sum || 0) +
-      (multiLiquidity.find((l) => l.token === 'CASH')?.sum || 0),
-  }
+  const total = (token: 'MANA' | 'CASH') =>
+    [binaryLiquidity, multiLiquidity, multiMarketPending].reduce(
+      (acc, rows) => acc + (rows.find((l) => l.token === token)?.sum || 0),
+      0
+    )
+  return { mana: total('MANA'), cash: total('CASH') }
 }

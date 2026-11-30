@@ -320,15 +320,19 @@ describe('the mana supply', () => {
       subsidyPool: null,
     })
     // Multiple choice: 0.6 × 50 + 0.4 × 100 + 4 = 74; 0.4 × 100 + 0.6 × 50
-    // = 70 with no pending on record. 144 in all.
+    // = 70 with no pending on record. 144 in all. A second market's own
+    // pending, not yet in any answer's pool, counts too: 25 (and a JSON null
+    // counts as none).
     await insertContract('m', {}, 'cpmm-multi-1')
+    await insertContract('m2', { subsidyPool: 25 }, 'cpmm-multi-2')
+    await insertContract('m3', { subsidyPool: null }, 'cpmm-multi-2')
     await db.exec(`
       insert into answers values ('m1', 'm', 0.6, 50, 100, 4, null);
       insert into answers values ('m2', 'm', 0.4, 100, 50, null, null);
     `)
     const supply = await getManaSupply(pg)
-    expect(supply.ammManaLiquidity).toBeCloseTo(344, 9)
-    expect(supply.totalManaValue).toBeCloseTo(1344, 9)
+    expect(supply.ammManaLiquidity).toBeCloseTo(369, 9)
+    expect(supply.totalManaValue).toBeCloseTo(1369, 9)
   })
 })
 
