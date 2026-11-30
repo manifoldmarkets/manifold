@@ -12,6 +12,7 @@ import { getAddLiquidityFields } from 'common/liquidity-units'
 import { convertLiquidity } from 'common/supabase/liquidity'
 import {
   convertsToCpmmMulti2,
+  CPMM_MULTI_2_CONVERSION_UPDATE,
   INDEPENDENT_LIQUIDITY_EARMARK_ENABLED,
   isMultiCpmm,
   usesLpUnits,
@@ -193,7 +194,7 @@ export const addContractLiquidity = async (
       // lock them in.
       await updateContract(tx, contractId, {
         totalLiquidity: FieldVal.increment(subsidyAmount),
-        ...(shouldConvertToV2 ? { mechanism: 'cpmm-multi-2' as const } : {}),
+        ...(shouldConvertToV2 ? CPMM_MULTI_2_CONVERSION_UPDATE : {}),
       })
       await refuseIfResolved()
       // Per-answer: the subsidy lands in THAT answer's subsidyPool (drizzleAnswer deepens it
@@ -224,7 +225,7 @@ export const addContractLiquidity = async (
       // Contract row first, as above.
       await updateContract(tx, contractId, {
         totalLiquidity: FieldVal.increment(subsidyAmount),
-        ...(shouldConvertToV2 ? { mechanism: 'cpmm-multi-2' as const } : {}),
+        ...(shouldConvertToV2 ? CPMM_MULTI_2_CONVERSION_UPDATE : {}),
       })
       await refuseIfResolved()
       updatedAnswers = await addSubsidyToOpenAnswers(
@@ -240,7 +241,7 @@ export const addContractLiquidity = async (
       await updateContract(tx, contractId, {
         subsidyPool: FieldVal.incrementFromZero(subsidyAmount),
         totalLiquidity: FieldVal.increment(subsidyAmount),
-        ...(shouldConvertToV2 ? { mechanism: 'cpmm-multi-2' as const } : {}),
+        ...(shouldConvertToV2 ? CPMM_MULTI_2_CONVERSION_UPDATE : {}),
       })
       await refuseIfResolved()
     }
