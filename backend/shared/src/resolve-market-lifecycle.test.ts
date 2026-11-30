@@ -224,7 +224,7 @@ it("locks the market's row as the first statement of its transaction, before it 
   expect(locked).toBeLessThan(multi.mock.invocationCallOrder[0])
 })
 
-it('tells a provider of their liquidity payout only where it is Ṁ0.001 or more, as before such payouts were paid', async () => {
+it('tells a provider of their liquidity payout only where it is Ṁ0.001 or more, on a binary market too', async () => {
   // The house and a provider of a millionth: on YES, the pool's 100 pays
   // the house 99.9999 and the other Ṁ0.0001, which is paid but not told of.
   jest.mocked(getContractAndMetricsAndLiquidities).mockResolvedValueOnce({
