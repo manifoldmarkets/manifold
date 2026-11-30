@@ -8,6 +8,9 @@ set lock_timeout = '5s';
 -- their share back). Null is off, the default; 0 takes as much as the pools
 -- allow. Only league rows may set it; the shared wave and global budget
 -- rows stay null. Idempotent.
+-- Rewritten in place before any real database ran it: one that ran its
+-- earlier draft keeps that draft's kickoff_withdraw_pct column, which
+-- nothing reads.
 alter table public.sports_creation_settings
 add column if not exists kickoff_keep_amount integer;
 

@@ -8,7 +8,7 @@ import {
   KICKOFF_MODES,
   KickoffAdminRow,
   KickoffAdminView,
-  kickoffCompetitionSave,
+  kickoffCompetitionEditorSave,
   KickoffCompetitionDraft,
   KickoffMode,
   MAX_KICKOFF_ADD_ANTE,
@@ -191,8 +191,9 @@ export function AdminKickoffLiquidity() {
 }
 
 // A legacy Odds competition's controls, one at a time: its mode, auto-add
-// with the ante a good line opens at, and auto-withdraw with the share of
-// the opening ante taken back at kickoff.
+// with the ante a good line opens at, and auto-withdraw with the amount
+// left at kickoff. The editor keeps the row as it opened it, and saves
+// against that.
 function CompetitionControls(props: {
   data: KickoffAdminView
   onSaved: () => Promise<void> | void
@@ -204,9 +205,12 @@ function CompetitionControls(props: {
   const set = data.competitions.filter((c) => rows.has(`competition:${c.id}`))
   const current = id ? rows.get(`competition:${id}`) : undefined
   const [draft, setDraft] = useState<KickoffCompetitionDraft>()
+  // The row as the editor opened it, with its updated time.
+  const [opened, setOpened] = useState<typeof current>()
   const pick = (next: string) => {
     setId(next)
     const row = rows.get(`competition:${next}`)
+    setOpened(row)
     setDraft({
       mode: row?.mode ?? 'off',
       autoAdd: row?.autoAdd ?? false,
@@ -225,8 +229,17 @@ function CompetitionControls(props: {
     draft.withdrawTo <= MAX_KICKOFF_WITHDRAW_TO
   const save = async () => {
     if (!draft || !valid) return
-    // Only what changed, against the row as loaded: a stale save is refused.
-    const change = kickoffCompetitionSave(current, draft)
+    // Only what changed, against the row as the editor opened it; a row
+    // changed since is shown again as it is now, and nothing is sent.
+    const attempt = kickoffCompetitionEditorSave({ opened, current, draft })
+    if (attempt.stale) {
+      toast.error(
+        'This competition changed since you opened it. Its current values are shown.'
+      )
+      pick(id)
+      return
+    }
+    const { change } = attempt
     if (Object.keys(change).length === 1) {
       toast('Nothing changed')
       return
@@ -238,6 +251,9 @@ function CompetitionControls(props: {
         ...change,
       })
       toast.success('Competition saved')
+      setId('')
+      setDraft(undefined)
+      setOpened(undefined)
       await onSaved()
     } catch (e) {
       toast.error(e instanceof Error ? e.message : String(e))
@@ -397,6 +413,7 @@ function CompetitionControls(props: {
               onClick={() => {
                 setId('')
                 setDraft(undefined)
+                setOpened(undefined)
               }}
             >
               Cancel

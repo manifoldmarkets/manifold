@@ -242,6 +242,26 @@ export function kickoffCompetitionSave(
   }
 }
 
+// A competition editor's save: what changed against the row as it was when
+// the editor opened (its snapshot, never the row as reloaded since), with
+// that snapshot's updated time. A row that changed since the editor opened
+// (another admin, or this one's Switch section) sends nothing: the editor
+// shows the row as it is now instead, so a stale editor never sends a
+// field it didn't change, nor a newer expected time.
+type KickoffModeRowSeen = KickoffModeRow & { updatedTime: number }
+export function kickoffCompetitionEditorSave(args: {
+  opened: KickoffModeRowSeen | undefined
+  current: KickoffModeRowSeen | undefined
+  draft: KickoffCompetitionDraft
+}):
+  | { stale: true }
+  | { stale: false; change: ReturnType<typeof kickoffCompetitionSave> } {
+  const { opened, current, draft } = args
+  if ((opened?.updatedTime ?? 0) !== (current?.updatedTime ?? 0))
+    return { stale: true }
+  return { stale: false, change: kickoffCompetitionSave(opened, draft) }
+}
+
 // ─── A market's controls ────────────────────────────────────────────────────
 
 export type KickoffProvider = 'odds' | 'bdl'
@@ -591,6 +611,7 @@ export type KickoffDueWork = {
   dueTime: number
   // When it last failed, for a row whose last attempt failed.
   lastFailedTime?: number
+  contractId?: string
 }
 
 // Funded withdrawals first; then dry-run withdrawals; then hypothetical

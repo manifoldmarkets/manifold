@@ -143,7 +143,8 @@ create table user_contract_metrics (contract_id text, user_id text,
 create table user_contract_loans (contract_id text, user_id text,
   loan_day_integral numeric);
 create table sports_creation_settings (scope text primary key,
-  kickoff_keep_amount integer);
+  kickoff_keep_amount integer,
+  updated_at timestamptz not null default now());
 `
 
 type Rec = Record<string, unknown>
@@ -1044,13 +1045,14 @@ describe('a reply lost after the commit (P2-18)', () => {
     await game('lost1')
     const { work } = await dueWithdrawal('lost1')
     const before = await balance(HOUSE)
-    // The COMMIT goes through; its reply never comes back.
+    // The withdrawal's COMMIT goes through; its reply never comes back.
     let lose = true
     const lossy = {
       ...client,
       tx: async (...args: Parameters<typeof client.tx>) => {
         const result = await client.tx(...args)
-        if (lose) {
+        // Its SERIALIZABLE transaction's, not the hold check's.
+        if (lose && typeof args[0] !== 'function') {
           lose = false
           throw new Error('Connection terminated unexpectedly')
         }
@@ -1502,5 +1504,143 @@ describe('the provider checks (second review, P3: unreadable kickoffs)', () => {
         expect.stringMatching(/pc3's stored kickoff can't be read/),
       ])
     )
+  })
+})
+
+// ─── The third review (54e580634) ────────────────────────────────────────────
+
+describe('the planner on a steady tick (third review, P2-1)', () => {
+  it('writes nothing, a market that takes no part any more included', async () => {
+    await leagueKeep('nba', 500)
+    await game('st1', { ante: 1000, bdlLeague: 'nba' })
+    await planKickoffActions(pg, ctx())
+    // The league is switched off: one tick records it on the rows.
+    await leagueKeep('nba', null)
+    await planKickoffActions(pg, ctx())
+    expect((await live('st1'))[0].plan.withdrawTo).toBeUndefined()
+    const sent = await statementsDuring(() => planKickoffActions(pg, ctx()))
+    expect(
+      sent.filter((s) =>
+        /^(insert into|update) sports_kickoff_liquidity_/.test(s)
+      )
+    ).toEqual([])
+  })
+})
+
+describe('a hold and a switch change (third review, P2-2)', () => {
+  it('keeps a row runnable when the switch changes between its hold’s read and its backoff', async () => {
+    await game('race1')
+    await setKickoffMode(
+      pg,
+      { target: kickoffGameTarget('race1'), mode: 'off' },
+      HOUSE
+    )
+    const { work } = await dueWithdrawal('race1')
+    // The admin switches the game on after the job read it as held.
+    const c = ctx({
+      hooks: {
+        afterHeldRead: async () => {
+          await setKickoffMode(
+            pg,
+            { target: kickoffGameTarget('race1'), mode: 'live' },
+            HOUSE
+          )
+        },
+      },
+    })
+    expect((await executeKickoffAction(pg, c, work)).state).toBe('held')
+    expect((await live('race1'))[0].nextAttemptTime).toBeUndefined()
+    expect((await runKickoffLiquidity(pg, ctx())).counts.done).toBe(1)
+  })
+
+  it('retries next run, without a backoff, a withdrawal whose switch can’t be read', async () => {
+    await game('race2')
+    const { work } = await dueWithdrawal('race2')
+    const original = db.query.bind(db)
+    const query = jest.spyOn(db, 'query').mockImplementation((async (
+      sql: string,
+      ...rest: unknown[]
+    ) => {
+      if (/^\s*select [^;]* from sports_kickoff_liquidity_modes/i.test(sql))
+        throw new Error('relation is being rebuilt')
+      return (original as (...a: unknown[]) => unknown)(sql, ...rest)
+    }) as never)
+    let outcome: Awaited<ReturnType<typeof executeKickoffAction>> | undefined
+    try {
+      outcome = await executeKickoffAction(pg, ctx(), work)
+    } finally {
+      query.mockRestore()
+    }
+    expect(outcome).toMatchObject({
+      state: 'held',
+      detail: "the switch can't be read",
+    })
+    expect((await live('race2'))[0].nextAttemptTime).toBeUndefined()
+  })
+})
+
+describe('one row’s failing hold check (third review, P2-3)', () => {
+  it('doesn’t stop the run: the row runs as ever, and so do the rest', async () => {
+    await game('hc1')
+    await game('hc2')
+    await planKickoffActions(pg, ctx())
+    const due = Math.max(
+      ...[...(await live('hc1')), ...(await live('hc2'))].map((r) => r.dueTime)
+    )
+    offset = due - Date.now() + 1000
+    const read = jest.mocked(getContract).getMockImplementation()!
+    jest
+      .mocked(getContract)
+      .mockImplementationOnce(async () => {
+        throw new Error('connection reset')
+      })
+      .mockImplementation(read)
+    const run = await runKickoffLiquidity(pg, ctx())
+    expect(run.counts.done).toBe(2)
+    expect((await live('hc1'))[0].state).toBe('done')
+    expect((await live('hc2'))[0].state).toBe('done')
+  })
+})
+
+describe('one market’s failing write while planning (third review, P2-4)', () => {
+  it('plans the rest, and logs the one', async () => {
+    await leagueKeep('nba', 500)
+    await game('pf1', { ante: 1000, bdlLeague: 'nba' })
+    await game('pf2', { ante: 1000, bdlLeague: 'nba' })
+    const original = db.query.bind(db)
+    const query = jest.spyOn(db, 'query').mockImplementation((async (
+      sql: string,
+      ...rest: unknown[]
+    ) => {
+      if (
+        /^\s*insert into sports_kickoff_liquidity_actions/.test(sql) &&
+        sql.includes("'pf1'")
+      )
+        throw new Error('could not obtain lock on row')
+      return (original as (...a: unknown[]) => unknown)(sql, ...rest)
+    }) as never)
+    try {
+      await runKickoffLiquidity(pg, ctx())
+    } finally {
+      query.mockRestore()
+    }
+    expect(await live('pf1')).toEqual([])
+    expect((await live('pf2')).map((r) => r.action)).toEqual(['withdraw'])
+    expect(jest.mocked(log.warn).mock.calls.map((c) => String(c[0]))).toEqual(
+      expect.arrayContaining([expect.stringMatching(/planning pf1 failed/)])
+    )
+  })
+})
+
+describe('a hold by the build’s switches (third review, P2-7)', () => {
+  it('names its market', async () => {
+    await game('nm1')
+    const off = { lpUnitsEnabled: false, linkedPoolWithdrawalEnabled: false }
+    await dueWithdrawal('nm1', ctx({ switches: off }))
+    const run = await runKickoffLiquidity(pg, ctx({ switches: off }))
+    const held = run.outcomes.filter(
+      (o) => o.kind === 'live' && o.state === 'held'
+    )
+    expect(held.map((o) => o.contractId)).toEqual(['nm1'])
   })
 })

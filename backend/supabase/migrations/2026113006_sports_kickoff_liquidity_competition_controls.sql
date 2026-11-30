@@ -14,6 +14,9 @@ set lock_timeout = '5s';
 --     keeps its pools.
 -- Both are off unless set. A BALLDONTLIE league's amount is its
 -- sports_creation_settings.kickoff_keep_amount (2026113005). Idempotent.
+-- Rewritten in place before any real database ran it: one that ran its
+-- earlier draft keeps that draft's withdraw_pct column, which nothing
+-- reads.
 alter table sports_kickoff_liquidity_modes
 add column if not exists auto_add boolean not null default false,
 add column if not exists add_ante integer not null default 2000,

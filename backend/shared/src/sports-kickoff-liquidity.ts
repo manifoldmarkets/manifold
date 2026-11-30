@@ -126,6 +126,9 @@ export type KickoffContext = {
     afterLocks?: (kind: KickoffPlanKind, id: number) => Promise<void>
     beforeCommit?: (kind: KickoffPlanKind, id: number) => Promise<void>
     afterCommit?: (kind: KickoffPlanKind, id: number) => Promise<void>
+    // Called once a held action's controls are read, before its backoff is
+    // written (a race with the admin setter).
+    afterHeldRead?: (kind: KickoffPlanKind, id: number) => Promise<void>
   }
 }
 
@@ -741,42 +744,54 @@ export async function planKickoffActions(
     plans.set(m.id, plan)
     // Not once the game is under way, or about to be.
     const beforeKickoff = m.kickoffTime - now > WITHDRAW_LEAD_MS
-    for (const kind of ['live', 'dry-run'] as const) {
-      const rows = existing[kind][m.id] ?? []
-      if (
-        target !== undefined &&
-        beforeKickoff &&
-        !rows.some((r) => r.action === 'withdraw')
-      )
-        inserted += await write((tx) =>
-          insertKickoffRow(tx, kind, {
-            contractId: m.id,
-            action: 'withdraw',
-            seq: 1,
-            kickoffTime: m.kickoffTime,
-            schedule: initialKickoffSchedule('withdraw', market, now),
-            plan,
-          })
+    // One market's failed write is logged and the rest are planned: with
+    // no plan made inside WITHDRAW_LEAD_MS of kickoff, a market skipped
+    // until then would never be.
+    try {
+      for (const kind of ['live', 'dry-run'] as const) {
+        const rows = existing[kind][m.id] ?? []
+        if (
+          target !== undefined &&
+          beforeKickoff &&
+          !rows.some((r) => r.action === 'withdraw')
         )
-      if (
-        kind === 'dry-run' &&
-        policy.provider === 'odds' &&
-        policy.autoAdd &&
-        m.openingAnte < policy.addAnte &&
-        isGoodLine(m.openingBookCount) &&
-        beforeKickoff &&
-        !rows.some((r) => r.action === 'ante')
-      )
-        inserted += await write((tx) =>
-          insertKickoffRow(tx, kind, {
-            contractId: m.id,
-            action: 'ante',
-            seq: 1,
-            kickoffTime: m.kickoffTime,
-            schedule: initialKickoffSchedule('ante', market, now),
-            plan: { ...plan, addAnte: policy.addAnte },
-          })
+          inserted += await write((tx) =>
+            insertKickoffRow(tx, kind, {
+              contractId: m.id,
+              action: 'withdraw',
+              seq: 1,
+              kickoffTime: m.kickoffTime,
+              schedule: initialKickoffSchedule('withdraw', market, now),
+              plan,
+            })
+          )
+        if (
+          kind === 'dry-run' &&
+          policy.provider === 'odds' &&
+          policy.autoAdd &&
+          m.openingAnte < policy.addAnte &&
+          isGoodLine(m.openingBookCount) &&
+          beforeKickoff &&
+          !rows.some((r) => r.action === 'ante')
         )
+          inserted += await write((tx) =>
+            insertKickoffRow(tx, kind, {
+              contractId: m.id,
+              action: 'ante',
+              seq: 1,
+              kickoffTime: m.kickoffTime,
+              schedule: initialKickoffSchedule('ante', market, now),
+              plan: { ...plan, addAnte: policy.addAnte },
+            })
+          )
+      }
+    } catch (err) {
+      if (err instanceof KickoffRunStopped) throw err
+      log.warn(
+        `${KICKOFF_LOG_PREFIX} planning ${m.id} failed; the rest are planned: ${
+          err instanceof Error ? err.message : String(err)
+        }`
+      )
     }
   }
   // Reschedule what can still run, from the rows as they are now.
@@ -785,50 +800,71 @@ export async function planKickoffActions(
       await getKickoffRows(pg, kind, { contractIds: ids, runnable: true })
     )
     for (const m of valid) {
-      const market = { kickoffTime: m.kickoffTime, closeTime: m.closeTime }
-      const list = rows[m.id] ?? []
-      const withdrawals = list.filter((r) => r.action === 'withdraw')
-      const current = plans.get(m.id)
-      for (const r of withdrawals) {
-        const s = scheduleFor('withdraw', r, market)
-        if (!sameKickoffSchedule(s, r))
-          rescheduled += await write((tx) =>
-            rescheduleKickoffRow(tx, kind, r.id, s)
-          )
-        // The controls as they are now, for the reports.
-        if (
-          current &&
-          (r.plan.withdrawTo !== current.withdrawTo ||
-            r.plan.target !== current.target ||
-            r.plan.openingAnte !== current.openingAnte)
-        )
-          await write((tx) =>
-            tx.none(
-              `update ${KICKOFF_TABLES[kind]}
-               set plan = plan || $2::jsonb, updated_time = now()
-               where id = $1 and state in ('planned', 'failed')`,
-              [
-                r.id,
-                JSON.stringify({
-                  withdrawTo: current.withdrawTo ?? null,
-                  openingAnte: current.openingAnte,
-                  target: current.target ?? null,
-                }),
-              ]
+      try {
+        const market = { kickoffTime: m.kickoffTime, closeTime: m.closeTime }
+        const list = rows[m.id] ?? []
+        const withdrawals = list.filter((r) => r.action === 'withdraw')
+        const current = plans.get(m.id)
+        for (const r of withdrawals) {
+          const s = scheduleFor('withdraw', r, market)
+          if (!sameKickoffSchedule(s, r))
+            rescheduled += await write((tx) =>
+              rescheduleKickoffRow(tx, kind, r.id, s)
+            )
+          // The controls as they are now, for the reports: written only when
+          // they differ, a market that takes no part keeping no amount (no
+          // key, never a null that would differ from none every tick).
+          const same = (a: unknown, b: unknown) =>
+            (a ?? undefined) === (b ?? undefined)
+          if (
+            current &&
+            !(
+              same(r.plan.withdrawTo, current.withdrawTo) &&
+              same(r.plan.target, current.target) &&
+              same(r.plan.openingAnte, current.openingAnte)
             )
           )
-      }
-      // A hypothetical ante's give-up follows its withdrawal's due time.
-      const first = withdrawals.find((r) => r.seq === 1)
-      const withdrawalDue = first
-        ? scheduleFor('withdraw', first, market).dueTime
-        : undefined
-      for (const r of list.filter((x) => x.action === 'ante')) {
-        const s = scheduleFor('ante', r, market, withdrawalDue)
-        if (!sameKickoffSchedule(s, r))
-          rescheduled += await write((tx) =>
-            rescheduleKickoffRow(tx, kind, r.id, s)
-          )
+            await write((tx) =>
+              tx.none(
+                `update ${KICKOFF_TABLES[kind]}
+               set plan = (plan - 'withdrawTo' - 'target' - 'openingAnte')
+                 || $2::jsonb,
+                 updated_time = now()
+               where id = $1 and state in ('planned', 'failed')`,
+                [
+                  r.id,
+                  JSON.stringify({
+                    openingAnte: current.openingAnte,
+                    ...(current.withdrawTo === undefined
+                      ? {}
+                      : {
+                          withdrawTo: current.withdrawTo,
+                          target: current.target,
+                        }),
+                  }),
+                ]
+              )
+            )
+        }
+        // A hypothetical ante's give-up follows its withdrawal's due time.
+        const first = withdrawals.find((r) => r.seq === 1)
+        const withdrawalDue = first
+          ? scheduleFor('withdraw', first, market).dueTime
+          : undefined
+        for (const r of list.filter((x) => x.action === 'ante')) {
+          const s = scheduleFor('ante', r, market, withdrawalDue)
+          if (!sameKickoffSchedule(s, r))
+            rescheduled += await write((tx) =>
+              rescheduleKickoffRow(tx, kind, r.id, s)
+            )
+        }
+      } catch (err) {
+        if (err instanceof KickoffRunStopped) throw err
+        log.warn(
+          `${KICKOFF_LOG_PREFIX} rescheduling ${m.id} failed; the rest go on: ${
+            err instanceof Error ? err.message : String(err)
+          }`
+        )
       }
     }
   }
@@ -845,7 +881,7 @@ export async function findDueKickoffWork(
   for (const kind of ['live', 'dry-run'] as const)
     due.push(
       ...(await pg.map(
-        `select id, action, due_time, state, updated_time
+        `select id, contract_id, action, due_time, state, updated_time
          from ${KICKOFF_TABLES[kind]}
          where state in ('planned', 'failed')
            and due_time <= $1
@@ -855,6 +891,7 @@ export async function findDueKickoffWork(
         [iso(now)],
         (r: {
           id: number
+          contract_id: string
           action: string
           due_time: string
           state: string
@@ -862,6 +899,7 @@ export async function findDueKickoffWork(
         }): KickoffDueWork => ({
           kind,
           id: Number(r.id),
+          contractId: r.contract_id,
           action: r.action as KickoffAction,
           dueTime: new Date(r.due_time).getTime(),
           ...(r.state === 'failed'
@@ -2165,74 +2203,108 @@ const getOpeningProbs = async (
 // How long a held row waits before it is tried again: a hold (a code switch
 // off in the build, a mode that moves nothing) lasts, and a row tried every
 // minute would take its market's locks and the runs' first places for
-// nothing. A change to the switch clears it (setKickoffMode).
+// nothing. A change to the switch through the admin setter clears it
+// (clearKickoffHeldBackoffs); a switch-on by deploy (the build's code
+// switches) doesn't, so a row held by the build waits out its backoff.
 export const KICKOFF_HELD_BACKOFF_MS = 10 * 60 * 1000
 const HELD_PREFIX = 'held: '
 
-// Whether an action is held, from its row, its market and its controls as
-// they are, without a lock or a transaction: a live withdrawal while either
-// code switch is off in this build (no read at all), or a mode in which the
-// action does nothing. Undefined: run it (the action decides again under
-// its locks).
-async function kickoffHeldBeforeLocks(
-  pg: SupabaseDirectClient,
-  ctx: KickoffContext,
-  work: { kind: KickoffPlanKind; id: number; action: KickoffAction }
-): Promise<{ detail: string; contractId?: string } | undefined> {
-  if (work.kind === 'live') {
-    const byBuild = kickoffLiveWithdrawalHeldBy('live', ctx.switches)
-    if (byBuild) return { detail: byBuild }
-  }
-  const row = (await getKickoffRows(pg, work.kind, { ids: [work.id] }))[0]
-  if (!row || !RUNNABLE_KICKOFF_STATES.includes(row.state)) return undefined
-  const contract = await getContract(pg, row.contractId)
-  if (!contract || unwithdrawable(contract)) return undefined
-  const policy = await readKickoffPolicy(
-    pg,
-    ctx,
-    row,
-    contract,
-    row.action === 'withdraw'
-      ? rowEarliestKickoff({
-          ...row,
-          storedKickoff: marketTimes(contract).kickoffTime,
-        })
-      : undefined
-  )
-  if (!policy) return undefined
-  const base = { contractId: row.contractId }
-  if (row.action === 'ante') {
-    if (policy.provider !== 'odds' || !policy.autoAdd)
-      return { ...base, detail: 'auto-add is off' }
-    if (!kickoffHypotheticalAnteAllowed(policy.mode))
-      return { ...base, detail: 'the game is not in dry-run' }
-    return undefined
-  }
-  // A market that takes no part any more is skipped under the locks.
-  if (policy.withdrawTo === undefined) return undefined
-  const held =
-    work.kind === 'live'
-      ? kickoffLiveWithdrawalHeldBy(policy.mode, ctx.switches)
-      : kickoffDryRunWithdrawalAllowed(policy.mode)
-      ? undefined
-      : 'the admin switch is off'
-  return held ? { ...base, detail: held } : undefined
-}
-
-// A held row waits KICKOFF_HELD_BACKOFF_MS, as can still run.
+// A held row waits KICKOFF_HELD_BACKOFF_MS, as can still run. A hold read
+// from the switch is written only where no row of the switch (or of the
+// BALLDONTLIE leagues' settings) changed since this transaction began: a
+// change the admin saved after the read keeps the row runnable.
 const backOffHeldRow = (
   pg: SupabaseDirectClient,
   kind: KickoffPlanKind,
   id: number,
   detail: string,
-  until: number
+  until: number,
+  unlessSwitchChanged: boolean
 ) =>
   pg.none(
     `update ${KICKOFF_TABLES[kind]}
      set next_attempt_time = $2, last_error = $3, updated_time = now()
-     where id = $1 and state in ('planned', 'failed')`,
-    [id, iso(until), (HELD_PREFIX + detail).slice(0, 2000)]
+     where id = $1 and state in ('planned', 'failed')
+       and (not $4 or (
+         not exists (select 1 from sports_kickoff_liquidity_modes
+                     where updated_time >= now())
+         and not exists (select 1 from sports_creation_settings
+                         where updated_at >= now())))`,
+    [id, iso(until), (HELD_PREFIX + detail).slice(0, 2000), unlessSwitchChanged]
   )
+
+// Whether an action is held, decided before its market's locks or its
+// SERIALIZABLE transaction, and its backoff written:
+// - a live withdrawal while either code switch is off in this build, with
+//   no read of the switch;
+// - else a mode in which the action does nothing, read in a short
+//   transaction holding the switch's tables in share mode (as the executor
+//   takes them), with the backoff written in it: an admin's change either
+//   commits before the read, or waits, and clears the backoff after.
+// Undefined: run it (the action decides again under its locks).
+async function kickoffHeldBeforeLocks(
+  pg: SupabaseDirectClient,
+  ctx: KickoffContext,
+  work: {
+    kind: KickoffPlanKind
+    id: number
+    action: KickoffAction
+    contractId?: string
+  }
+): Promise<{ detail: string; contractId?: string } | undefined> {
+  const until = ctx.now() + KICKOFF_HELD_BACKOFF_MS
+  if (work.kind === 'live') {
+    const byBuild = kickoffLiveWithdrawalHeldBy('live', ctx.switches)
+    if (byBuild) {
+      const contractId =
+        work.contractId ??
+        (await getKickoffRows(pg, work.kind, { ids: [work.id] }))[0]?.contractId
+      await backOffHeldRow(pg, work.kind, work.id, byBuild, until, false)
+      return { detail: byBuild, contractId }
+    }
+  }
+  return pg.tx(async (tx) => {
+    await lockTimeouts(tx, ctx)
+    await tx.none(KICKOFF_SWITCH_LOCK_SQL)
+    const row = (await getKickoffRows(tx, work.kind, { ids: [work.id] }))[0]
+    if (!row || !RUNNABLE_KICKOFF_STATES.includes(row.state)) return undefined
+    const contract = await getContract(tx, row.contractId)
+    if (!contract || unwithdrawable(contract)) return undefined
+    const policy = await readKickoffPolicy(
+      tx,
+      ctx,
+      row,
+      contract,
+      row.action === 'withdraw'
+        ? rowEarliestKickoff({
+            ...row,
+            storedKickoff: marketTimes(contract).kickoffTime,
+          })
+        : undefined
+    )
+    if (!policy) return undefined
+    let detail: string | undefined
+    if (row.action === 'ante')
+      detail =
+        policy.provider !== 'odds' || !policy.autoAdd
+          ? 'auto-add is off'
+          : !kickoffHypotheticalAnteAllowed(policy.mode)
+          ? 'the game is not in dry-run'
+          : undefined
+    // A market that takes no part any more is skipped under the locks.
+    else if (policy.withdrawTo !== undefined)
+      detail =
+        work.kind === 'live'
+          ? kickoffLiveWithdrawalHeldBy(policy.mode, ctx.switches)
+          : kickoffDryRunWithdrawalAllowed(policy.mode)
+          ? undefined
+          : 'the admin switch is off'
+    if (!detail) return undefined
+    await ctx.hooks?.afterHeldRead?.(work.kind, work.id)
+    await backOffHeldRow(tx, work.kind, work.id, detail, until, true)
+    return { detail, contractId: row.contractId }
+  })
+}
 
 // A change to the switch lets every held row run on the next tick.
 export const clearKickoffHeldBackoffs = async (pg: SupabaseDirectClient) => {
@@ -2250,20 +2322,38 @@ export const clearKickoffHeldBackoffs = async (pg: SupabaseDirectClient) => {
 export async function executeKickoffAction(
   pg: SupabaseDirectClient,
   ctx: KickoffContext,
-  work: { kind: KickoffPlanKind; id: number; action: KickoffAction }
+  work: {
+    kind: KickoffPlanKind
+    id: number
+    action: KickoffAction
+    contractId?: string
+  }
 ): Promise<KickoffOutcome> {
-  const heldFirst = await kickoffHeldBeforeLocks(pg, ctx, work)
-  const outcome: KickoffOutcome = heldFirst
-    ? { ...work, ...heldFirst, state: 'held' }
-    : await executeKickoffActionOnce(pg, ctx, work)
-  if (outcome.state === 'held')
-    await backOffHeldRow(
-      pg,
-      work.kind,
-      work.id,
-      outcome.detail ?? 'held',
-      ctx.now() + KICKOFF_HELD_BACKOFF_MS
+  // A row the check can't decide on (an error reading it) runs as ever,
+  // under its locks: one row's error never stops the run.
+  let heldFirst: { detail: string; contractId?: string } | undefined
+  try {
+    heldFirst = await kickoffHeldBeforeLocks(pg, ctx, work)
+  } catch (err) {
+    log.warn(
+      `${KICKOFF_LOG_PREFIX} ${work.kind} ${work.action} ${
+        work.id
+      }: the hold check failed; running it: ${
+        err instanceof Error ? err.message : String(err)
+      }`
     )
+  }
+  // A hold found under the locks (the switch unreadable there, or changed
+  // since the check) backs nothing off: the row is tried again next run.
+  const outcome: KickoffOutcome = heldFirst
+    ? {
+        kind: work.kind,
+        id: work.id,
+        action: work.action,
+        ...heldFirst,
+        state: 'held',
+      }
+    : await executeKickoffActionOnce(pg, ctx, work)
   const result = (outcome.result ?? {}) as {
     incident?: boolean
     secondsLate?: number

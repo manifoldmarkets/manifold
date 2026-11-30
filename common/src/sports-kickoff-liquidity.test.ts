@@ -30,6 +30,7 @@ import {
   DEFAULT_KICKOFF_ADD_ANTE,
   DEFAULT_KICKOFF_WITHDRAW_TO,
   kickoffCompetitionSave,
+  kickoffCompetitionEditorSave,
   getKickoffOpeningAnte,
   getKickoffPolicy,
   getKickoffWithdrawalTerms,
@@ -1874,5 +1875,57 @@ describe('the withdrawal down to the amount left at kickoff', () => {
         budget: 1000,
       }).some((b) => b.includes('over the budget of 1000'))
     ).toBe(true)
+  })
+})
+
+describe('the competition editor (third review, F1)', () => {
+  // NFL opened live with auto-withdraw on at Ṁ1,000 (v1); then switched off
+  // (v2), from this admin's Switch section or another admin's.
+  const v1 = {
+    target: 'competition:nfl',
+    mode: 'live' as const,
+    autoAdd: false,
+    addAnte: 2000,
+    autoWithdraw: true,
+    withdrawTo: 1000,
+    updatedTime: 1,
+  }
+  const v2 = { ...v1, mode: 'off' as const, updatedTime: 2 }
+  const edited = {
+    mode: 'live' as const,
+    autoAdd: false,
+    addAnte: 2000,
+    autoWithdraw: true,
+    withdrawTo: 800,
+  }
+
+  it('sends nothing from an editor opened before the row changed, and never the newer time', () => {
+    // What diffing against the reloaded row sent: the mode it never changed,
+    // with the newer time, which passed the server's check.
+    expect(kickoffCompetitionSave(v2, edited)).toEqual({
+      mode: 'live',
+      withdrawTo: 800,
+      expectedUpdatedTime: 2,
+    })
+    expect(
+      kickoffCompetitionEditorSave({ opened: v1, current: v2, draft: edited })
+    ).toEqual({ stale: true })
+  })
+
+  it('sends only the field changed, at the time it was opened at, when the row is as it was', () => {
+    expect(
+      kickoffCompetitionEditorSave({ opened: v1, current: v1, draft: edited })
+    ).toEqual({
+      stale: false,
+      change: { withdrawTo: 800, expectedUpdatedTime: 1 },
+    })
+    // A row created since an editor opened with none is a change too.
+    expect(
+      kickoffCompetitionEditorSave({
+        opened: undefined,
+        current: v1,
+        draft: edited,
+      })
+    ).toEqual({ stale: true })
   })
 })
