@@ -101,34 +101,52 @@ const getPendingBucket = (
   const owners = liquidities.filter(
     (l) => hasOwnPending(l) && l.answerId === answerId
   ) as (LiquidityProvision & { pending: number })[]
-  // Added up exactly, or plainly past what that adds up (2^1000 and up);
-  // past what a double holds (rows of 1e308), as parts of the largest, in
-  // which the rows' claims are worked out too, so that they don't come to
-  // Infinity and the bucket to nobody's but the LP shares'.
   const pendings = owners.map((l) => l.pending)
-  let unit = 1
-  let said = sumExactlyIfPossible(pendings)
-  if (!Number.isFinite(said)) {
-    unit = Math.max(...pendings)
-    said = sumExactlyIfPossible(pendings.map((x) => x / unit))
+  // The largest claim, found in a loop: a market can have more rows than a
+  // call takes arguments.
+  let largestAt = -1
+  for (let i = 0; i < pendings.length; i++)
+    if (largestAt < 0 || pendings[i] > pendings[largestAt]) largestAt = i
+  // Added up exactly, or plainly past what that adds up (2^1000 and up).
+  const said = sumExactlyIfPossible(pendings)
+  let scale = 1
+  let parts = pendings
+  if (said > total) {
+    if (Number.isFinite(said)) {
+      scale = total / said
+      const scaled = () => pendings.map((x) => x * scale)
+      parts = scaled()
+      // Rounding can leave the scaled parts a hair over what the bucket
+      // holds.
+      for (let i = 0; i < 8 && sumExactlyIfPossible(parts) > total; i++) {
+        scale *= 1 - 2 ** -50
+        parts = scaled()
+      }
+    } else {
+      // Past what a double holds (rows of 1e308): each claim as a part of
+      // the largest, at most 1 each and the number of rows at most
+      // together, and the bucket split by those parts.
+      const largest = pendings[largestAt]
+      const fractions = pendings.map((x) => x / largest)
+      const whole = sumExactlyIfPossible(fractions)
+      parts = fractions.map((f) => total * (f / whole))
+      scale = total / whole / largest
+    }
   }
-  // What a unit of a row's claim is worth of the bucket: a unit, or less
-  // where it holds less than its rows say.
-  let worth = said > total / unit ? total / said : unit
-  const scaled = () =>
-    pendings.map((x) => (worth === unit ? x : (x / unit) * worth))
-  let own = sumExactlyIfPossible(scaled())
-  // Rounding can leave the scaled parts a hair over what the bucket holds.
-  for (let i = 0; i < 8 && own > total; i++) {
-    worth *= 1 - 2 ** -50
-    own = sumExactlyIfPossible(scaled())
+  // Whatever rounding still leaves over what the bucket holds comes off the
+  // largest claim's part: no claim is ever dropped for it, nor the bucket
+  // handed to the LP shares.
+  let own = sumExactlyIfPossible(parts)
+  for (let i = 0; i < 64 && own > total && largestAt >= 0; i++) {
+    const over = Math.max(
+      sumExactlyIfPossible([own, -total]),
+      ulpAtMost(parts[largestAt])
+    )
+    parts = parts.map((x, j) =>
+      j === largestAt ? Math.max(0, sumExactlyIfPossible([x, -over])) : x
+    )
+    own = sumExactlyIfPossible(parts)
   }
-  if (!(own <= total)) {
-    worth = 0
-    own = 0
-  }
-  const scale = worth / unit
-  const parts = scaled()
   return {
     ...(answerId === undefined ? {} : { answerId }),
     total,

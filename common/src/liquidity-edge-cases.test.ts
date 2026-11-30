@@ -1298,3 +1298,60 @@ describe('rows that say more than the limit, in a bucket that holds less', () =>
     expect(paid).toEqual({ house: 1000, a: 0.5, b: 0.5 })
   })
 })
+
+describe('the review of 575ccaa97', () => {
+  const house = { ...par('house', 1000), shares: 1000 }
+  const resolve = (subsidyPool: number, rows: LiquidityProvision[]) =>
+    Object.fromEntries(
+      getLiquidityPoolPayouts(
+        {
+          pool: { YES: 1000, NO: 1000 },
+          subsidyPool,
+        } as unknown as CPMMContract,
+        'YES',
+        rows
+      ).map((p) => [p.userId, p.payout])
+    )
+
+  it('splits a bucket past what a double holds among every claim on it (the GPT reviewer: 272 rows of 1e308 got nothing)', () => {
+    const rows = [
+      house,
+      ...Array.from({ length: 272 }, (_, i) => add('u' + i, 1e308, 'r' + i)),
+    ]
+    const [bucket] = getPendingBucketSplit({ market: 1e308, answers: {} }, rows)
+    expect(bucket.rows).toHaveLength(272)
+    // Each its 272nd, the largest giving up what rounding leaves over.
+    for (const row of bucket.rows)
+      expect(row.own / (1e308 / 272)).toBeCloseTo(1, 9)
+    expect(bucket.own).toBeLessThanOrEqual(1e308)
+    // Resolution pays each claim its part, and the house the pool.
+    const paid = resolve(1e308, rows)
+    expect(paid.house).toBeCloseTo(1000, 6)
+    for (let i = 0; i < 272; i++)
+      expect(paid['u' + i] / (1e308 / 272)).toBeCloseTo(1, 9)
+  })
+
+  it('takes the largest claim of 150,000 without a call per claim (the GPT reviewer: the stack overflowed)', () => {
+    const rows = [
+      house,
+      add('a', 1e308, 'a1'),
+      add('b', 1e308, 'b1'),
+      ...Array.from({ length: 149998 }, (_, i) => add('c', 0.01, 'c' + i)),
+    ]
+    const plan = getLiquidityDeployPlan({
+      pools: { kind: 'binary', pool: { YES: 1000, NO: 1000 }, p: 0.5 },
+      buckets: { market: 1, answers: {} },
+      liquidities: rows,
+      jointPace: { market: 0.5, answer: 0.5 },
+      now: 1,
+    })
+    expect(plan).toMatchObject({
+      amount: 0,
+      rowsWait: 'the market is too large to add liquidity to exactly',
+    })
+    // Resolution: the two large claims half the bucket each, to rounding.
+    const paid = resolve(1, rows)
+    expect(paid.a).toBeCloseTo(0.5, 9)
+    expect(paid.b).toBeCloseTo(0.5, 9)
+  })
+})
