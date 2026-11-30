@@ -17,12 +17,14 @@ import {
   LiquidityWithdrawalRequest,
   LiquidityWithdrawalSwitches,
 } from 'common/liquidity-withdrawal'
-import { getPendingWriteSlack } from 'common/liquidity-units'
 import { LOAN_DAILY_INTEREST_RATE } from 'common/loans'
 import { convertLiquidity } from 'common/supabase/liquidity'
 import { formatMoneyWithDecimals } from 'common/util/format'
 import { sumExactlyIfPossible } from 'common/util/math'
-import { takeOffPending } from 'shared/helpers/liquidity-shares'
+import {
+  takeOffPending,
+  takeOffRowPending,
+} from 'shared/helpers/liquidity-shares'
 import { createLiquidityReturnedNotifications } from 'shared/notifications/create-liquidity-returned-notifications'
 import { updateAnswers } from 'shared/supabase/answers'
 import { updateContract } from 'shared/supabase/contracts'
@@ -201,26 +203,11 @@ export const removeContractLiquidityInTx = async (
   // 99.66666666666667): the two are the same to within 1e-12 of it, where
   // any write that changed it moves it by far more.
   for (const row of plan.pendingRows) {
-    const updated = await tx.oneOrNone(
-      `update contract_liquidity
-      set data = jsonb_set(data, '{pending}', to_jsonb(
-        case when $5 then 0::numeric
-        else greatest(0::numeric,
-          (data->>'pending')::numeric - $3::numeric) end))
-      where contract_id = $1 and liquidity_id = $2
-        and abs((data->>'pending')::numeric - $4::numeric)
-          <= 1e-12 * greatest(1, abs($4::numeric))
-        and ($5 or (data->>'pending')::numeric - $3::numeric >= -$6::numeric)
-      returning liquidity_id`,
-      [
-        contractId,
-        row.id,
-        row.taken,
-        row.before,
-        row.after === 0,
-        getPendingWriteSlack(row.before, row.taken),
-      ]
-    )
+    const updated = await takeOffRowPending(tx, contractId, row.id, {
+      taken: row.taken,
+      read: row.before,
+      all: row.after === 0,
+    })
     if (!updated)
       throw new APIError(
         500,

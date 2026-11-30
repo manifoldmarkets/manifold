@@ -210,6 +210,38 @@ export const takeOffPending = async (
   return row.subsidy_pool
 }
 
+// Takes `taken` off a row's own pending liquidity in SQL, the same way
+// (takeOffPending), from the value it was read as: under the market's lock
+// nothing else writes the row, so one that isn't within 1e-12 of it, or that
+// taking `taken` off would leave more than a rounding below 0, has been
+// written outside the lock. Nothing is written then, and this returns false.
+export const takeOffRowPending = async (
+  tx: SupabaseTransaction,
+  contractId: string,
+  rowId: string,
+  taken: { taken: number; read: number; all: boolean }
+) =>
+  !!(await tx.oneOrNone(
+    `update contract_liquidity
+    set data = jsonb_set(data, '{pending}', to_jsonb(
+      case when $5 then 0::numeric
+      else greatest(0::numeric,
+        (data->>'pending')::numeric - $3::numeric) end))
+    where contract_id = $1 and liquidity_id = $2
+      and abs((data->>'pending')::numeric - $4::numeric)
+        <= 1e-12 * greatest(1, abs($4::numeric))
+      and ($5 or (data->>'pending')::numeric - $3::numeric >= -$6::numeric)
+    returning liquidity_id`,
+    [
+      contractId,
+      rowId,
+      taken.taken,
+      taken.read,
+      taken.all,
+      getPendingWriteSlack(taken.read, taken.taken),
+    ]
+  ))
+
 // Whether a market that can keep LP shares (usesLpUnits) does now: once the
 // switch is on, or once any of its rows carries them. Read it under the
 // market's lock.

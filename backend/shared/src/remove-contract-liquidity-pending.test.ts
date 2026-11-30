@@ -58,6 +58,7 @@ import {
   getNewAnswerLiquidityIssue,
   reconcileOwnPending,
   takeOffPending,
+  takeOffRowPending,
 } from 'shared/helpers/liquidity-shares'
 import {
   readLiquidityWithdrawalPlan,
@@ -881,5 +882,31 @@ describe('a pending balance taken down by what was read of it', () => {
       })
     ).rejects.toThrow('is not what was read')
     expect(await marketPending()).toBe('5')
+  })
+  it("takes a row's own pending down the same way", async () => {
+    // A row stored as 0.89999999999999998, read as 0.9, all of that taken.
+    await insertMarket(binary(0), [own('r1', 'alice', 5)])
+    const seed = (stored: string) =>
+      db.query(
+        `update contract_liquidity set data = jsonb_set(data, '{pending}',
+          to_jsonb(${stored}::numeric))`
+      )
+    await seed('0.89999999999999998')
+    expect(
+      await takeOffRowPending(tx, 'm', 'r1', {
+        taken: 0.9,
+        read: 0.9,
+        all: false,
+      })
+    ).toBe(true)
+    expect(await rowPending('r1')).toBe('0')
+    // Further under than a rounding, or not what was read: nothing written.
+    await seed('5')
+    for (const taken of [
+      { taken: 5.000001, read: 5, all: false },
+      { taken: 1, read: 6, all: false },
+    ])
+      expect(await takeOffRowPending(tx, 'm', 'r1', taken)).toBe(false)
+    expect(await rowPending('r1')).toBe('5')
   })
 })
