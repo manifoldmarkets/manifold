@@ -10,9 +10,11 @@ import {
 import { formatWithCommas } from 'common/util/format'
 import { floatingEqual } from 'common/util/math'
 import { sum, sumBy } from 'lodash'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import toast from 'react-hot-toast'
 import { FeedLiquidity } from 'web/components/feed/feed-liquidity'
+import { clearAPIGetterCache } from 'client-common/hooks/use-api-getter'
+import { useApiSubscription } from 'client-common/hooks/use-api-subscription'
 import { useAPIGetter } from 'web/hooks/use-api-getter'
 import { useLiquidity } from 'web/hooks/use-liquidity'
 import { useUser } from 'web/hooks/use-user'
@@ -248,13 +250,24 @@ export function AddLiquidityControl(props: {
         }
       : undefined
   )
-  // Asked again whenever the pools or pending liquidity change: they are
-  // announced once whatever wrote them (a bet, an add, the drizzle) has
-  // committed, with the providers' rows.
-  const revision = getLiquidityRevision(contract)
-  useEffect(() => {
+  // Asked again, for every amount, whenever the pools or pending liquidity
+  // change, and on a new subsidy, which is announced once the add has
+  // committed (the add's own update of the market can arrive before).
+  const askAgain = () => {
+    clearAPIGetterCache('market/:contractId/liquidity-withdrawal-preview')
     refresh()
+  }
+  const revision = getLiquidityRevision(contract)
+  const seen = useRef(revision)
+  useEffect(() => {
+    if (seen.current === revision) return
+    seen.current = revision
+    askAgain()
   }, [revision])
+  useApiSubscription({
+    topics: [`contract/${contractId}/new-subsidy`],
+    onBroadcast: askAgain,
+  })
   const canWithdraw =
     !!withdrawal && (withdrawal.ok || withdrawal.mostWithdrawable !== undefined)
   // The house withdrawing from a sweepcash market.
