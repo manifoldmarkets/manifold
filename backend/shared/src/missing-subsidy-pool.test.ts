@@ -106,7 +106,9 @@ const client = {
     await rows(sql, params)
     return null
   },
-  tx: async (fn: (tx: unknown) => Promise<unknown>) => fn(client),
+  // With or without options (getManaSupply asks for a read-only snapshot).
+  tx: async (...args: unknown[]) =>
+    (args[args.length - 1] as (tx: unknown) => Promise<unknown>)(client),
 }
 const pg = client as unknown as ReturnType<typeof createSupabaseDirectClient>
 

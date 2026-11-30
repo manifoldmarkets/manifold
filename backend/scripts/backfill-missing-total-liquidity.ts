@@ -40,6 +40,7 @@ type Candidate = {
   provisions: number
   ante_rows: number
   ante_with_market: number
+  amounts_not_numbers: number
   provisions_total: number | null
 }
 
@@ -71,6 +72,10 @@ const totalFor = (c: Candidate): { total: number } | { leave: string } => {
   if (c.mechanism !== 'cpmm-1')
     return { leave: `${c.mechanism}: set by hand if needed` }
   if (c.provisions === 0) return { leave: 'no liquidity provisions on record' }
+  if (c.amounts_not_numbers > 0)
+    return {
+      leave: `${c.amounts_not_numbers} provisions have no numeric amount`,
+    }
   if (c.ante_rows !== 1 || c.ante_with_market !== 1)
     return {
       leave: `${c.ante_rows} ante rows, ${c.ante_with_market} made with the market`,
@@ -117,6 +122,9 @@ runScript(async ({ pg }) => {
         filter (where (l.data->>'isAnte')::boolean
           and abs(extract(epoch from l.created_time - c.created_time)) < 60
         )::int as ante_with_market,
+      count(l.liquidity_id)
+        filter (where jsonb_typeof(l.data->'amount') is distinct from 'number')
+        ::int as amounts_not_numbers,
       sum((l.data->>'amount')::numeric)::float8 as provisions_total
     from contracts c
     left join contract_liquidity l on l.contract_id = c.id

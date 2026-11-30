@@ -1,6 +1,6 @@
 import {
+  READ_ONLY_REPEATABLE_MODE,
   SupabaseDirectClient,
-  createSupabaseDirectClient,
 } from 'shared/supabase/init'
 import { chunk } from 'lodash'
 import { log } from 'shared/utils'
@@ -159,7 +159,12 @@ export const getManaSupplyEachDayBetweeen = async (
   return results
 }
 
-export const getManaSupply = async (pg: SupabaseDirectClient) => {
+// Users' holdings and the pools', read in one snapshot: a transfer between a
+// user and a pool while it reads is counted once, on one side.
+export const getManaSupply = async (pg: SupabaseDirectClient) =>
+  pg.tx({ mode: READ_ONLY_REPEATABLE_MODE }, (tx) => readManaSupply(tx))
+
+const readManaSupply = async (pg: SupabaseDirectClient) => {
   const positiveFilter = `filter (where (u.balance + u.spice_balance + uphl.investment_value) > 0.0)`
 
   const userPortfolio = await pg.one(
@@ -197,7 +202,7 @@ export const getManaSupply = async (pg: SupabaseDirectClient) => {
     })
   )
 
-  const liquidity = await getAMMLiquidity()
+  const liquidity = await getAMMLiquidity(pg)
 
   const totalManaValue = userPortfolio.totalManaValue + liquidity.mana
   const totalCashValue = userPortfolio.totalCashValue + liquidity.cash
@@ -216,8 +221,7 @@ export const getManaSupply = async (pg: SupabaseDirectClient) => {
 // choice market's own pending, not yet in any answer's pool. Deleted markets
 // hold nothing. One statement, so a drizzle that moves pending into an
 // answer's pool meanwhile is counted once, on one side.
-const getAMMLiquidity = async () => {
-  const pg = createSupabaseDirectClient()
+const getAMMLiquidity = async (pg: SupabaseDirectClient) => {
   const totals = await pg.manyOrNone<{ sum: number; token: 'MANA' | 'CASH' }>(
     `with binary_pools as (
       select token,
