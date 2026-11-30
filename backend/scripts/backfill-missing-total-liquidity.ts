@@ -1,18 +1,22 @@
-// One-off: set totalLiquidity on open markets that have none on record.
+// One-off: set totalLiquidity on open binary markets that have none on record,
+// where their liquidity history makes the value clear.
 //
 // Some markets from 2022 and 2023 have no totalLiquidity in their data (or a
 // JSON null there). Adding liquidity, a house subsidy or an answer to one
 // fails, because a counter of money must exist before it is incremented
-// (FieldVal.increment). This sets it to what totalLiquidity counts:
-// - the sum of the market's liquidity provisions (contract_liquidity: antes,
-//   adds, house subsidies and answer costs, less withdrawals);
-// - or, for a multiple choice market with no provisions on record, the sum of
-//   its answers' own total_liquidity.
-// A market with neither is left alone and listed.
+// (FieldVal.increment). totalLiquidity counts the ante, adds, house subsidies
+// and answer costs, less withdrawals: what contract_liquidity records. So this
+// sets it to the sum of a market's provisions, but only for a binary market
+// whose provisions include exactly one ante, made with the market. Without
+// that, a missing ante row would make the sum too small, and a multiple choice
+// market's answers don't add up to its ante. Every other market is listed for
+// a decision by hand. On markets from before bet fees went into the pools
+// through provisions, the sum can be lower than what the counter would have
+// been; it only has to be a number for adds to work.
 //
-// Dry run by default: it lists every market it would change and why it would
-// leave the others. With --apply it writes, and only where the field is still
-// missing or null, so running it again changes nothing more.
+// Dry run by default: it lists every market it would change and why it leaves
+// the others. With --apply it writes, and only to a market that is still open
+// and still has no totalLiquidity, so running it again changes nothing more.
 //
 //   cd backend/scripts
 //   firebase use dev
@@ -21,11 +25,12 @@
 //
 // For prod: `firebase use prod`, NEXT_PUBLIC_FIREBASE_ENV=PROD and --env prod.
 // --env must name the database the script is connected to, and the Firebase
-// project must agree, or it stops before reading anything.
+// project it initialized must be the same environment's, or it stops before
+// reading anything. It refuses to run under LOCAL_ONLY.
+import * as admin from 'firebase-admin'
 import { runScript } from 'run-script'
 import { DEV_CONFIG } from 'common/envs/dev'
 import { PROD_CONFIG } from 'common/envs/prod'
-import { getLocalEnv } from 'shared/init-admin'
 import { getInstanceId } from 'shared/supabase/init'
 
 type Candidate = {
@@ -33,38 +38,47 @@ type Candidate = {
   slug: string
   mechanism: string
   provisions: number
+  ante_rows: number
+  ante_with_market: number
   provisions_total: number | null
-  answers: number
-  answers_missing_total: number
-  answers_total: number | null
 }
 
-const connectedTo = () => {
-  const id = getInstanceId()
-  return id === PROD_CONFIG.supabaseInstanceId
-    ? 'prod'
-    : id === DEV_CONFIG.supabaseInstanceId
-    ? 'dev'
-    : `instance ${id}`
+// A market that is open: not resolved, not closed, not deleted.
+const OPEN = `c.resolution is null and c.resolution_time is null
+  and (c.close_time is null or c.close_time > now())
+  and not coalesce(c.deleted, false)`
+const MISSING = `(not (c.data ? 'totalLiquidity')
+  or jsonb_typeof(c.data->'totalLiquidity') = 'null')`
+
+const environmentOf = (instanceId: string, projectId: string | undefined) => {
+  const database =
+    instanceId === PROD_CONFIG.supabaseInstanceId
+      ? 'prod'
+      : instanceId === DEV_CONFIG.supabaseInstanceId
+      ? 'dev'
+      : `instance ${instanceId}`
+  const firebase =
+    projectId === PROD_CONFIG.firebaseConfig.projectId
+      ? 'prod'
+      : projectId === DEV_CONFIG.firebaseConfig.projectId
+      ? 'dev'
+      : `project ${projectId}`
+  return { database, firebase }
 }
 
 // The value to set, or why there is none.
-const totalFor = (c: Candidate): { total: number } | { skip: string } => {
-  if (c.provisions > 0) {
-    const total = c.provisions_total ?? NaN
-    return Number.isFinite(total) && total > 0
-      ? { total }
-      : { skip: `provisions sum to ${c.provisions_total}` }
-  }
-  if (c.mechanism.startsWith('cpmm-multi') && c.answers > 0) {
-    if (c.answers_missing_total > 0)
-      return { skip: `${c.answers_missing_total} answers have no total` }
-    const total = c.answers_total ?? NaN
-    return Number.isFinite(total) && total > 0
-      ? { total }
-      : { skip: `answers' totals sum to ${c.answers_total}` }
-  }
-  return { skip: 'no liquidity provisions on record' }
+const totalFor = (c: Candidate): { total: number } | { leave: string } => {
+  if (c.mechanism !== 'cpmm-1')
+    return { leave: `${c.mechanism}: set by hand if needed` }
+  if (c.provisions === 0) return { leave: 'no liquidity provisions on record' }
+  if (c.ante_rows !== 1 || c.ante_with_market !== 1)
+    return {
+      leave: `${c.ante_rows} ante rows, ${c.ante_with_market} made with the market`,
+    }
+  const total = c.provisions_total ?? NaN
+  return Number.isFinite(total) && total > 0
+    ? { total }
+    : { leave: `provisions sum to ${c.provisions_total}` }
 }
 
 runScript(async ({ pg }) => {
@@ -72,16 +86,23 @@ runScript(async ({ pg }) => {
   const apply = args.includes('--apply')
   const envIndex = args.indexOf('--env')
   const envArg = envIndex >= 0 ? args[envIndex + 1] : undefined
-  const target = connectedTo()
-  const firebaseProject = getLocalEnv().toLowerCase()
+  if (process.env.LOCAL_ONLY) {
+    console.error('Stopping: this script does not run under LOCAL_ONLY.')
+    process.exitCode = 1
+    return
+  }
+  const { database, firebase } = environmentOf(
+    getInstanceId(),
+    admin.app().options.projectId
+  )
   console.log(
-    `Connected to: ${target} (Firebase project: ${firebaseProject})${
+    `Connected to: ${database} (Firebase: ${firebase})${
       apply ? '' : ', dry run'
     }`
   )
-  if (envArg !== target || firebaseProject !== target) {
+  if (envArg !== database || firebase !== database) {
     console.error(
-      `Stopping: --env must be ${target}, and the Firebase project must match it.`
+      `Stopping: --env must be ${database}, and the Firebase project must be the same environment's.`
     )
     process.exitCode = 1
     return
@@ -89,26 +110,18 @@ runScript(async ({ pg }) => {
 
   const candidates = await pg.manyOrNone<Candidate>(
     `select c.id, c.slug, c.mechanism,
-      coalesce(l.n, 0)::int as provisions,
-      l.total::float8 as provisions_total,
-      coalesce(a.n, 0)::int as answers,
-      coalesce(a.missing, 0)::int as answers_missing_total,
-      a.total::float8 as answers_total
+      count(l.liquidity_id)::int as provisions,
+      count(l.liquidity_id)
+        filter (where (l.data->>'isAnte')::boolean)::int as ante_rows,
+      count(l.liquidity_id)
+        filter (where (l.data->>'isAnte')::boolean
+          and abs(extract(epoch from l.created_time - c.created_time)) < 60
+        )::int as ante_with_market,
+      sum((l.data->>'amount')::numeric)::float8 as provisions_total
     from contracts c
-    left join (
-      select contract_id, count(*) as n, sum((data->>'amount')::numeric) as total
-      from contract_liquidity group by contract_id
-    ) l on l.contract_id = c.id
-    left join (
-      select contract_id, count(*) as n,
-        count(*) filter (where total_liquidity is null) as missing,
-        sum(total_liquidity) as total
-      from answers group by contract_id
-    ) a on a.contract_id = c.id
-    where c.mechanism like 'cpmm%'
-      and c.resolution is null
-      and (not (c.data ? 'totalLiquidity')
-        or jsonb_typeof(c.data->'totalLiquidity') = 'null')
+    left join contract_liquidity l on l.contract_id = c.id
+    where c.mechanism like 'cpmm%' and ${OPEN} and ${MISSING}
+    group by c.id, c.slug, c.mechanism, c.created_time
     order by c.created_time`
   )
   console.log(`${candidates.length} open markets have no totalLiquidity.`)
@@ -117,31 +130,39 @@ runScript(async ({ pg }) => {
   let left = 0
   for (const c of candidates) {
     const result = totalFor(c)
-    if ('skip' in result) {
+    if ('leave' in result) {
       left++
-      console.log(`LEAVE  ${c.id} ${c.slug} (${c.mechanism}): ${result.skip}`)
+      console.log(`LEAVE      ${c.id} ${c.slug}: ${result.leave}`)
       continue
     }
-    console.log(
-      `${apply ? 'SET   ' : 'WOULD SET'} ${c.id} ${c.slug} (${
-        c.mechanism
-      }): totalLiquidity = ${result.total}`
-    )
-    if (apply) {
-      const updated = await pg.result(
-        `update contracts
-        set data = data || jsonb_build_object('totalLiquidity', $2::numeric)
-        where id = $1
-          and (not (data ? 'totalLiquidity')
-            or jsonb_typeof(data->'totalLiquidity') = 'null')`,
-        [c.id, result.total]
+    if (!apply) {
+      set++
+      console.log(
+        `WOULD SET  ${c.id} ${c.slug}: totalLiquidity = ${result.total}`
       )
-      if (updated.rowCount === 1) set++
-    } else set++
+      continue
+    }
+    const updated = await pg.result(
+      `update contracts c
+      set data = c.data || jsonb_build_object('totalLiquidity', $2::numeric)
+      where c.id = $1 and ${OPEN} and ${MISSING}`,
+      [c.id, result.total]
+    )
+    if (updated.rowCount === 1) {
+      set++
+      console.log(
+        `SET        ${c.id} ${c.slug}: totalLiquidity = ${result.total}`
+      )
+    } else {
+      left++
+      console.log(
+        `SKIPPED    ${c.id} ${c.slug}: no longer open or no longer missing`
+      )
+    }
   }
   console.log(
-    `${apply ? 'Set' : 'Would set'} ${set}; left ${left}. ${
-      apply ? '' : 'Nothing was written: add --apply to write.'
+    `${apply ? 'Set' : 'Would set'} ${set}; left ${left}.${
+      apply ? '' : ' Nothing was written: add --apply to write.'
     }`
   )
 })
