@@ -357,7 +357,11 @@ const getLiquidityPayoutsWithOwnPending = (
 // off (three equal holders of 100 are each paid 33.33333333333333): the
 // largest payout, then the first by user id, takes the difference, where it
 // is within rounding of that payout and leaves it positive. Otherwise, or
-// where no double makes the sum exact, they are as they were.
+// where no double makes the sum exact, they are as they were. The sum is
+// exact as each payout's shortest decimal form; added up as PostgreSQL
+// numerics, the credits can still be about 1e-14 off the total (200 paid to
+// three holders comes to 200.00000000000001), as every payout on the site
+// is a double. That is left as it is.
 const withExactTotal = (
   payouts: { userId: string; payout: number }[],
   total: number
