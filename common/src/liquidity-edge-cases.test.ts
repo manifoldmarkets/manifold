@@ -1072,6 +1072,62 @@ describe('the review of 1411cd2e5', () => {
     expect(bucket).toBe(0)
   })
 
+  it("keeps what a bucket doesn't put in, however little (the GPT reviewer: three buckets emptied, 2.8e-9 lost)", () => {
+    // Two answers at Ṁ100 a side. The market's bucket and each answer's
+    // hold Ṁ0.03125, for the last part of an add of 2^21 (524,287.984375
+    // left of it) and an add of 0.015625: the rows say 2^24 times what
+    // the bucket holds. The larger row's part is all of the bucket but
+    // 2^-30, and the smaller's, 2^-30, is dust, which stays.
+    const answers: MultiPools = {
+      a: { pool: { YES: 100, NO: 100 }, p: 0.5 },
+      b: { pool: { YES: 100, NO: 100 }, p: 0.5 },
+    }
+    const left = 2 ** 19 - 2 ** -6
+    const inBucket = (answerId: string | undefined) =>
+      answerId === undefined ? {} : { answerId }
+    const rows: LiquidityProvision[] = [
+      { ...par('h', 200), shares: 200 },
+      ...[undefined, 'a', 'b'].flatMap((answerId, i) => [
+        { ...add('big', 2 ** 21, 'big' + i, left), ...inBucket(answerId) },
+        { ...add('small', 0.015625, 'small' + i), ...inBucket(answerId) },
+      ]),
+    ]
+    const plan = run(
+      { kind: 'linked', answers },
+      { market: 0.03125, answers: { a: 0.03125, b: 0.03125 } },
+      rows
+    )
+    expect(plan.buckets.map((b) => [b.own, b.after])).toEqual([
+      [2 ** -5 - 2 ** -30, 2 ** -30],
+      [2 ** -5 - 2 ** -30, 2 ** -30],
+      [2 ** -5 - 2 ** -30, 2 ** -30],
+    ])
+    // What comes off pending as the drizzle takes it (taken down by what
+    // went in, or set to 0 where the bucket is emptied) is what every
+    // outcome gains, to within the bound (Ṁ1e-9 on these pools).
+    const debit = exactDecimalSum(
+      plan.buckets.map((b) =>
+        b.after === 0 ? b.before : exactDecimalSum([b.joint, b.own])
+      )
+    )
+    expect(debit).toBe(0.09375 - 3 * 2 ** -30)
+    const after = Object.fromEntries(
+      plan.pools.map((x) => [x.answerId!, x.after.pool])
+    )
+    for (const [wins, loses] of [
+      ['a', 'b'],
+      ['b', 'a'],
+    ]) {
+      const gain = exactDecimalSum([
+        after[wins].YES,
+        -answers[wins].pool.YES,
+        after[loses].NO,
+        -answers[loses].pool.NO,
+      ])
+      expect(Math.abs(gain - debit)).toBeLessThanOrEqual(1e-9)
+    }
+  })
+
   it('names exactly the limit as the most of an intent that reaches it (it named 1,000,000,000.0000001)', () => {
     const contract = binaryMarket({ YES: 9e8, NO: 9e8 }, 9e8)
     const rows = [

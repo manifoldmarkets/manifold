@@ -74,6 +74,7 @@ import {
 import { insertLiquidity } from 'shared/supabase/liquidity'
 import { runTransactionWithRetries } from 'shared/transact-with-retries'
 import { runTxnOutsideBetQueue } from 'shared/txn/run-txn'
+import { updateAnswers } from 'shared/supabase/answers'
 import { getContract, getUser, log } from 'shared/utils'
 
 type Row = { [column: string]: unknown }
@@ -652,5 +653,87 @@ describe("a run of the drizzle, as PostgreSQL stores it (the GPT reviewer's bina
     // sides there (2^-22 at most below the limit).
     expect(Math.abs(yes - debit)).toBeLessThanOrEqual(2 ** -22)
     expect(Math.abs(no - debit)).toBeLessThanOrEqual(2 ** -22)
+  })
+})
+
+describe('a run of the drizzle that leaves a little in its buckets, as PostgreSQL stores it', () => {
+  it('takes off each bucket only what goes in (the GPT reviewer: three emptied, Ṁ0.09375 off, 0.09374999720604 in)', async () => {
+    // Two answers at Ṁ100 a side. The market's bucket and each answer's
+    // hold Ṁ0.03125, for the last part of an add of 2^21 (524,287.984375
+    // left of it) and an add of 0.015625: the rows say 2^24 times what the
+    // bucket holds. The larger row's part is all of the bucket but 2^-30;
+    // the smaller's, 2^-30, is dust, and stays.
+    const answer = (id: string) => ({
+      id,
+      contractId: 'm',
+      text: id,
+      poolYes: 100,
+      poolNo: 100,
+      p: 0.5,
+      prob: 0.5,
+      subsidyPool: 0.03125,
+    })
+    const contract = {
+      ...binary(0.03125),
+      mechanism: 'cpmm-multi-2',
+      outcomeType: 'MULTIPLE_CHOICE',
+      shouldAnswersSumToOne: true,
+      answers: [answer('a'), answer('b')],
+    }
+    const left = 2 ** 19 - 2 ** -6
+    const inBucket = (answerId: string | undefined) =>
+      answerId === undefined ? {} : { answerId }
+    await insertMarket(
+      contract,
+      [
+        { ...par('h', 'bob', 200), shares: 200 },
+        ...[undefined, 'a', 'b'].flatMap((answerId, i) => [
+          {
+            ...own('big' + i, 'alice', left),
+            amount: 2 ** 21,
+            ...inBucket(answerId),
+          },
+          own('small' + i, 'alice', 0.015625, answerId),
+        ]),
+      ],
+      { a: 0.03125, b: 0.03125 }
+    )
+    const at = {
+      probNow: 0.5,
+      timeWeightedProb: 0.5,
+      unbroken: true,
+      referenceProbs: [0.5],
+    }
+    jest.mocked(getDrizzlePriceSnapshot).mockResolvedValue({
+      answers: { a: at, b: at },
+      answerAddedInWindow: false,
+    })
+    await drizzleLiquidity()
+    expect(log.error).not.toHaveBeenCalled()
+    expect(updateAnswers).toHaveBeenCalledTimes(1)
+    const pools = Object.fromEntries(
+      jest
+        .mocked(updateAnswers)
+        .mock.calls[0][2].map((u) => [u.id, { YES: u.poolYes, NO: u.poolNo }])
+    )
+    // Each bucket keeps its 2^-30: 0.03125 less the 0.031249999068677425
+    // that went in, as the decimals they are kept as.
+    const kept = 9.31322575e-10
+    expect(Number(await marketPending())).toBe(kept)
+    expect(Number(await answerPending('a'))).toBe(kept)
+    expect(Number(await answerPending('b'))).toBe(kept)
+    const [moved] = await rows(
+      `select 0.09375 - (select (data->>'subsidyPool')::numeric from contracts)
+          - (select sum(subsidy_pool) from answers) as debit,
+        $1::numeric - 100 + $2::numeric - 100 as a,
+        $3::numeric - 100 + $4::numeric - 100 as b`,
+      [pools.a.YES, pools.b.NO, pools.b.YES, pools.a.NO]
+    )
+    const { debit, a, b } = moved as { debit: number; a: number; b: number }
+    expect(debit).toBeCloseTo(0.09375 - 3 * 2 ** -30, 15)
+    // Either answer winning pays what came off pending, to within the
+    // bound on these pools (Ṁ1e-9).
+    expect(Math.abs(a - debit)).toBeLessThanOrEqual(1e-9)
+    expect(Math.abs(b - debit)).toBeLessThanOrEqual(1e-9)
   })
 })

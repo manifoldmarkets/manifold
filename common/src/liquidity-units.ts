@@ -690,8 +690,12 @@ export function getLiquidityDeployPlan(args: {
         before,
         joint: gives ? d.joint : 0,
         own: gives ? d.own : 0,
-        // A bucket that gives nothing keeps exactly what it holds.
-        after: !gives ? before : left < PENDING_RESIDUE ? 0 : left,
+        // A bucket that gives nothing keeps exactly what it holds, and one
+        // that gives keeps all of it that doesn't go in, however little:
+        // emptied, its balance is set to 0 rather than taken down by what
+        // went in (drizzleUnitsMarket), so it is emptied only where all of
+        // it goes in.
+        after: !gives ? before : left > 0 ? left : 0,
         ...(d.waits ? { waits: d.waits } : {}),
       }
     }),
