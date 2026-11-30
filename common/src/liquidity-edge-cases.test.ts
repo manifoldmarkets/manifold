@@ -986,6 +986,13 @@ describe('the review of 1411cd2e5', () => {
       const pools = cpmmMulti2MaxDepthPools([0.55, 0.3, 0.15], ante)
       expect(pools).toHaveLength(3)
     }
+    // At 40 answers the scale's first bound, ante / Σ√(q(1 − q)), rounds
+    // to 0 for these, and doubling 0 never reaches the ante.
+    const forty = Array.from({ length: 40 }, () => 1 / 40)
+    for (const ante of [5e-324, 1e-323]) {
+      const pools = cpmmMulti2MaxDepthPools(forty, ante)
+      expect(pools).toHaveLength(40)
+    }
     const answers = linkedPools([0.55, 0.3, 0.15], 3000)
     addCpmmMultiLiquidityAnswersSumToOneV2(answers, 1e-323)
     expect(Date.now() - started).toBeLessThan(1000)
@@ -1087,6 +1094,13 @@ describe('the review of 1411cd2e5', () => {
     const rows = [{ ...par('house', 1e8), shares: 1e8 }]
     const most = planFor(contract, rows, { amount: 0.01 }).mostWithdrawable!
     expect(most).toBe(9993564.24)
+    // 9,993,564.2403 passes the checks and is in the most's cent: only the
+    // most refuses it.
+    expect(planFor(contract, rows, { amount: most + 0.0003 })).toMatchObject({
+      ok: false,
+      code: 'over-most',
+      mostWithdrawable: most,
+    })
     for (const amount of [most + 0.001, 9999899.44])
       expect(planFor(contract, rows, { amount })).toMatchObject({
         ok: false,
