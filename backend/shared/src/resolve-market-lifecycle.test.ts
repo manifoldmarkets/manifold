@@ -69,13 +69,18 @@ const contract = {
 } as unknown as MarketContract
 const user = { id: 'sports' } as User
 const multi = jest.fn().mockResolvedValue([[], [], [], []])
+// The market's row lock.
+const lock = jest.fn().mockResolvedValue({})
 const commit = jest.fn().mockResolvedValue(undefined)
 const tx = jest.fn(
   async (
     _options: unknown,
     work: (task: SupabaseTransaction) => Promise<unknown>
   ) => {
-    const result = await work({ multi } as unknown as SupabaseTransaction)
+    const result = await work({
+      multi,
+      oneOrNone: lock,
+    } as unknown as SupabaseTransaction)
     await commit()
     return result
   }
@@ -235,4 +240,18 @@ it('awaits an asynchronous refusal on the native transaction before any payout w
   expect(multi).not.toHaveBeenCalled()
   expect(commit).not.toHaveBeenCalled()
   expect(broadcastUpdatedContract).not.toHaveBeenCalled()
+})
+
+it("locks the market's row as the first statement of its transaction, before it reads or writes anything", async () => {
+  await resolveMarketHelper(contract, user, user, { outcome: 'YES' })
+  expect(lock).toHaveBeenCalledTimes(1)
+  expect(lock.mock.calls[0]).toEqual([
+    'select 1 from contracts where id = $1 for update',
+    ['game'],
+  ])
+  const locked = lock.mock.invocationCallOrder[0]
+  expect(locked).toBeLessThan(
+    jest.mocked(getContractAndMetricsAndLiquidities).mock.invocationCallOrder[0]
+  )
+  expect(locked).toBeLessThan(multi.mock.invocationCallOrder[0])
 })

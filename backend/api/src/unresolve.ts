@@ -690,7 +690,7 @@ const undoResolution = async (
   const subsidyPoolUpdate = {
     lastUpdatedTime: Date.now(),
     ...(marketPoolRestored > 0
-      ? { subsidyPool: FieldVal.increment(marketPoolRestored) }
+      ? { subsidyPool: FieldVal.incrementFromZero(marketPoolRestored) }
       : {}),
   }
   // What an update left of the fields it wrote, to tell open pages once

@@ -11,7 +11,13 @@
 
 import { groupBy, uniq } from 'lodash'
 import { SupabaseDirectClient } from 'shared/supabase/init'
-import { contractColumnsToSelect, getUser, isProd, log } from 'shared/utils'
+import {
+  contractColumnsToSelect,
+  getUser,
+  isProd,
+  LOCAL_ONLY,
+  log,
+} from 'shared/utils'
 import { anythingToRichText } from 'shared/tiptap'
 import { convertAnswer, convertContract } from 'common/supabase/contracts'
 import { resolveMarketHelper } from 'shared/resolve-market-helpers'
@@ -70,6 +76,22 @@ import {
 } from 'common/contract'
 import { User } from 'common/user'
 import { HOUR_MS, MINUTE_MS, sleep } from 'common/util/time'
+import { ENV } from 'common/envs/constants'
+import {
+  getCommittedLiquidityWithdrawalSwitches,
+  LiquidityWithdrawalSwitches,
+} from 'common/liquidity-withdrawal'
+import {
+  ANTE_RESERVE,
+  chooseKickoffAnte,
+  getKickoffMaxMode,
+  KICKOFF_BUDGET,
+  KickoffMode,
+} from 'common/sports-kickoff-liquidity'
+import {
+  getKickoffCreationMode,
+  readKickoffCreationModeLocked,
+} from 'shared/sports-kickoff-liquidity'
 
 class OddsCutoverHold extends Error {}
 
@@ -147,8 +169,16 @@ export async function createOddsMarketsForCompetition(
      * minute's wait on a throttled provider.
      */
     retryDelaysMs?: number[]
+    /**
+     * The kickoff liquidity job's cap and the build's liquidity code
+     * switches, which choose a game's ante: the code's own unless given.
+     */
+    kickoff?: { cap?: KickoffMode; switches?: LiquidityWithdrawalSwitches }
   } = {}
 ): Promise<OddsCreateResult> {
+  const kickoffCap = opts.kickoff?.cap ?? getKickoffMaxMode(ENV, LOCAL_ONLY)
+  const kickoffSwitches =
+    opts.kickoff?.switches ?? getCommittedLiquidityWithdrawalSwitches()
   const phases = calendarEntriesFor(competitionId)
   const entry = phases[0]
   if (!entry) throw new Error(`No sports calendar entry for ${competitionId}`)
@@ -295,6 +325,19 @@ export async function createOddsMarketsForCompetition(
         continue
       }
       planned++
+      // The ante: Ṁ2,000 when the game's kickoff liquidity mode is live,
+      // the line is good and both liquidity code switches are on, and the
+      // funding account stays above its reserve (checked under its lock
+      // when the ante is paid); today's otherwise.
+      const anteChoice = chooseKickoffAnte({
+        mode: await getKickoffCreationMode(
+          pg,
+          { cap: kickoffCap },
+          { competitionId, kickoffTime: start }
+        ),
+        bookCount: params.openingBookCount,
+        switches: kickoffSwitches,
+      })
       if (opts.dryRun) {
         result.log.push({
           eventId: event.id,
@@ -302,7 +345,11 @@ export async function createOddsMarketsForCompetition(
           status: 'dry-run',
           reason: `would open at ${params.answers
             .map((a, i) => `${a} ${Math.round(answerProbs[i])}%`)
-            .join(', ')}`,
+            .join(', ')}${
+            anteChoice.fund
+              ? `, with Ṁ${KICKOFF_BUDGET} (${anteChoice.reason})`
+              : ''
+          }`,
         })
         continue
       }
@@ -349,6 +396,8 @@ export async function createOddsMarketsForCompetition(
           sportsHomeTeam: params.sportsHomeTeam,
           sportsAwayTeam: params.sportsAwayTeam,
           sportsMarketType: params.sportsMarketType,
+          openingBookCount: params.openingBookCount,
+          sportsCompetitionId: competitionId,
           groupIds,
         },
         {
@@ -378,6 +427,28 @@ export async function createOddsMarketsForCompetition(
                   )
               }
             : undefined,
+          ...(anteChoice.fund
+            ? {
+                fundedAnte: {
+                  amount: KICKOFF_BUDGET,
+                  reserve: ANTE_RESERVE,
+                  // Asked again under the funding lock: the switch may have
+                  // changed since it was read above.
+                  authorize: async (tx) => {
+                    const again = chooseKickoffAnte({
+                      mode: await readKickoffCreationModeLocked(
+                        tx,
+                        { cap: kickoffCap },
+                        { competitionId, kickoffTime: start }
+                      ),
+                      bookCount: params.openingBookCount,
+                      switches: kickoffSwitches,
+                    })
+                    return { ok: again.fund, reason: again.reason }
+                  },
+                },
+              }
+            : {}),
         }
       )
       result.created++
@@ -385,7 +456,9 @@ export async function createOddsMarketsForCompetition(
         eventId: event.id,
         question: params.question,
         status: 'created',
-        reason: contract.id,
+        reason: `${contract.id} (Ṁ${
+          (contract as CPMMMultiContract).totalLiquidity
+        })`,
       })
     } catch (e) {
       // Both are expected races, not failures: another run made the market,

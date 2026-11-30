@@ -53,6 +53,7 @@ import {
   resetWeeklyQuestStatsInternal,
 } from './reset-quests-stats'
 import { resetWeeklyEmailsFlags } from './reset-weekly-emails-flags'
+import { resumeAnnouncementDeliveries } from './resume-announcement-deliveries'
 import { scoreContracts } from './score-contracts'
 import { sendMarketCloseEmails } from './send-market-close-emails'
 import { sendPrizeEndingSoonNotifications } from './send-prize-ending-soon-notifications'
@@ -81,6 +82,7 @@ import { createEsportsMarkets } from 'shared/bdl/create-esports-markets'
 import { createMajorSportsMarkets } from './sports-bdl-create'
 import { createOddsSportsMarkets } from './sports-odds-create'
 import { resolveOddsSportsMarkets } from './sports-odds-resolve'
+import { runSportsKickoffLiquidity } from './sports-kickoff-liquidity'
 import { createF1SportsMarkets } from './sports-f1-create'
 import { resolveF1SportsMarkets } from './sports-f1-resolve'
 import { updateSportsLeaderboards } from './update-sports-leaderboards'
@@ -241,6 +243,11 @@ export function createJobs(jobSet: SchedulerJobSet) {
       'apply-pending-clarifications',
       '0 */5 * * * *', // every 5 minutes
       applyPendingClarifications
+    ),
+    createJob(
+      'resume-announcement-deliveries',
+      '30 */5 * * * *', // every 5 minutes
+      resumeAnnouncementDeliveries
     ),
     createJob(
       'update-perps',
@@ -541,6 +548,16 @@ export function createJobs(jobSet: SchedulerJobSet) {
       'sports-odds-resolve',
       '*/10 * * * * *', // every 10 seconds
       resolveOddsSportsMarkets
+    ),
+    // Kickoff liquidity for the game markets: withdraw the house's extra
+    // liquidity two minutes before each funded kickoff, checking the
+    // provider every 5 minutes from 30 minutes before it. Off the minute's
+    // crowd of jobs. Dry run on prod by the code's cap; nothing is funded
+    // while either liquidity code switch is off. Main instance, not perps.
+    createJob(
+      'sports-kickoff-liquidity',
+      '15 * * * * *', // every minute at :15
+      runSportsKickoffLiquidity
     ),
     // F1 from BALLDONTLIE: the coming two weeks' session markets for the F1
     // phases switched on in /admin/sports (all off by default)...

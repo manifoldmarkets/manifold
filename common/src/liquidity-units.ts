@@ -1,0 +1,613 @@
+import { answerP } from './answer'
+import {
+  addCpmmLiquidity,
+  addCpmmMultiLiquidityAnswersSumToOneV2,
+  canDeployCpmmMulti2Liquidity,
+  getCpmmMultiSumToOnePoolValue,
+  getCpmmPoolValue,
+  getCpmmProbability,
+  getLiquidityIssues,
+  isDeepenableProb,
+  MultiPools,
+} from './calculate-cpmm'
+import { Contract, isMultiCpmm, usesLpUnits } from './contract'
+import { LiquidityProvision } from './liquidity-provision'
+import { exactSum, sumExactlyIfPossible } from './util/math'
+
+// The accounting of a market's liquidity in LP shares (see the note above
+// getLiquiditySharesByUser in calculate-cpmm.ts, and LP_UNITS_ENABLED in
+// contract.ts).
+//
+// Liquidity that has not gone into the pools yet waits in buckets: the
+// market's own (contract.subsidyPool) and, on a multiple choice market whose
+// answers sum to one, one for each answer somebody subsidized on its own
+// (answers.subsidy_pool). A row that carries `pending` owns that much of its
+// bucket: it is its provider's own money until the drizzle has put it in,
+// and comes back to them whole. Whatever else a bucket holds is joint: it
+// belongs to every holder of LP shares, as all pending liquidity did before
+// rows carried `pending`.
+
+// What the buckets hold, as stored.
+export type PendingBuckets = {
+  // The market's own pending liquidity.
+  market: number
+  // Each open answer's own, by answer id.
+  answers: { [answerId: string]: number }
+}
+
+export type OwnPendingRow = {
+  id: string
+  userId: string
+  // The pending liquidity the row carries.
+  pending: number
+  // What of its bucket that stands for: the same, unless the bucket holds
+  // less than its rows say (PendingBucket.scale).
+  own: number
+}
+
+export type PendingBucket = {
+  // Undefined for the market's own bucket.
+  answerId?: string
+  // What the bucket holds: its stored amount, or 0 for one that isn't a
+  // positive number.
+  total: number
+  // The rows that own part of it.
+  rows: OwnPendingRow[]
+  // 1, or less where the rows say more than the bucket holds: every row's
+  // part is scaled down by it, so that no more is ever paid out or put into
+  // the pools than the bucket has.
+  scale: number
+  // The rows' parts added up, and the rest, which is joint.
+  own: number
+  joint: number
+}
+
+// The fields an add's row carries beyond main's: on a market that keeps LP
+// shares (`keepsUnits`: marketUsesLpUnits, read under the market's lock),
+// the add holds no shares and is all its provider's own pending liquidity
+// until the drizzle deploys it. That holds once a row carries shares, with
+// the switch off too: a row of its amount, counted at par, would buy shares
+// at 1 whatever one is worth, from or to everyone already in. Otherwise
+// none, and the row counts its amount at par, as it always has. For a
+// user's add (to the market or to one answer) and the house's subsidies;
+// `contract` as it is once the add has written it (an add can convert a
+// market to cpmm-multi-2).
+export const getAddLiquidityFields = (
+  contract: { mechanism: string; shouldAnswersSumToOne?: boolean },
+  amount: number,
+  keepsUnits: boolean
+): { shares?: number; pending?: number } =>
+  keepsUnits && usesLpUnits(contract) && amount > 0
+    ? { shares: 0, pending: amount }
+    : {}
+
+// Whether a row owns part of a bucket. Only rows that keep LP shares do: one
+// without `shares` counts its amount at par, pending or not.
+export const hasOwnPending = (
+  l: LiquidityProvision
+): l is LiquidityProvision & { pending: number; shares: number } =>
+  l.shares !== undefined &&
+  typeof l.pending === 'number' &&
+  Number.isFinite(l.pending) &&
+  l.pending > 0
+
+const getPendingBucket = (
+  answerId: string | undefined,
+  stored: number,
+  liquidities: LiquidityProvision[]
+): PendingBucket => {
+  const total = Number.isFinite(stored) && stored > 0 ? stored : 0
+  const owners = liquidities.filter(
+    (l) => hasOwnPending(l) && l.answerId === answerId
+  ) as (LiquidityProvision & { pending: number })[]
+  // Added up exactly, or plainly past what that adds up (2^1000 and up).
+  const said = sumExactlyIfPossible(owners.map((l) => l.pending))
+  let scale = said > total ? total / said : 1
+  const scaled = () =>
+    owners.map((l) => (scale === 1 ? l.pending : l.pending * scale))
+  let own = sumExactlyIfPossible(scaled())
+  // Rounding can leave the scaled parts a hair over what the bucket holds.
+  for (let i = 0; i < 8 && own > total; i++) {
+    scale *= 1 - 2 ** -50
+    own = sumExactlyIfPossible(scaled())
+  }
+  if (!(own <= total)) {
+    scale = 0
+    own = 0
+  }
+  const parts = scaled()
+  return {
+    ...(answerId === undefined ? {} : { answerId }),
+    total,
+    rows: owners.map((l, i) => ({
+      id: l.id,
+      userId: l.userId,
+      pending: l.pending,
+      own: parts[i],
+    })),
+    scale,
+    own,
+    joint: Math.max(0, sumExactlyIfPossible([total, -own])),
+  }
+}
+
+// Every bucket of a market, the market's own first, split between the rows
+// that own part of it and what is joint. A row that names an answer with no
+// bucket here (none on an open market) owns nothing and is left out.
+export const getPendingBucketSplit = (
+  buckets: PendingBuckets,
+  liquidities: LiquidityProvision[]
+): PendingBucket[] => [
+  getPendingBucket(undefined, buckets.market, liquidities),
+  ...Object.entries(buckets.answers).map(([answerId, stored]) =>
+    getPendingBucket(answerId, stored, liquidities)
+  ),
+]
+
+// Each provider's own pending liquidity, over every bucket.
+export const getOwnPendingByUser = (split: PendingBucket[]) => {
+  const parts: { [userId: string]: number[] } = {}
+  for (const bucket of split)
+    for (const row of bucket.rows) (parts[row.userId] ??= []).push(row.own)
+  return Object.fromEntries(
+    Object.entries(parts).map(([userId, own]) => [
+      userId,
+      sumExactlyIfPossible(own),
+    ])
+  )
+}
+
+// The pending liquidity that belongs to every holder of LP shares.
+export const getJointPending = (split: PendingBucket[]) =>
+  sumExactlyIfPossible(split.map((b) => b.joint))
+
+// Where a bucket's rows say they own more than it holds (a scheduler from
+// before LP shares drizzled it as if it were joint), the pending each row is
+// brought down to: its part of what the bucket holds (PendingBucket.own).
+// Written under the market's lock before an add is counted in, so the new
+// deposit is its provider's own whole, and no earlier claim takes part of
+// it. Rows of a bucket that holds what they say aren't listed.
+export const getPendingReconciliation = (
+  buckets: PendingBuckets,
+  liquidities: LiquidityProvision[]
+) =>
+  getPendingBucketSplit(buckets, liquidities).flatMap((bucket) =>
+    bucket.scale < 1
+      ? bucket.rows.map((row) => ({
+          id: row.id,
+          ...(bucket.answerId === undefined
+            ? {}
+            : { answerId: bucket.answerId }),
+          before: row.pending,
+          after: row.own,
+        }))
+      : []
+  )
+
+// The pools of a market that keeps LP shares.
+export type LiquidityPools =
+  | { kind: 'binary'; pool: { YES: number; NO: number }; p: number }
+  | { kind: 'linked'; answers: MultiPools }
+
+// The pools and buckets of a market that keeps LP shares (usesLpUnits), as
+// its contract and answers hold them; undefined for any other market. On a
+// multiple choice market every answer is taken: an open one whose answers
+// sum to one has none resolved.
+export const getLiquidityPoolsAndBuckets = (
+  contract: Contract
+): { pools: LiquidityPools; buckets: PendingBuckets } | undefined => {
+  if (!usesLpUnits(contract)) return undefined
+  if (contract.mechanism === 'cpmm-1')
+    return {
+      pools: {
+        kind: 'binary',
+        pool: { YES: contract.pool.YES, NO: contract.pool.NO },
+        p: contract.p,
+      },
+      buckets: { market: contract.subsidyPool ?? 0, answers: {} },
+    }
+  if (!isMultiCpmm(contract)) return undefined
+  return {
+    pools: {
+      kind: 'linked',
+      answers: Object.fromEntries(
+        contract.answers.map((a) => [
+          a.id,
+          { pool: { YES: a.poolYes, NO: a.poolNo }, p: answerP(a) },
+        ])
+      ),
+    },
+    buckets: {
+      market: contract.subsidyPool ?? 0,
+      answers: Object.fromEntries(
+        contract.answers.map((a) => [a.id, a.subsidyPool ?? 0])
+      ),
+    },
+  }
+}
+
+// What the pools are worth at their prices now, with `jointPending`: what
+// the holders of LP shares own between them. A share is worth this over the
+// shares out (getLiquiditySharesTotal).
+export const getLiquidityPoolsValue = (
+  pools: LiquidityPools,
+  jointPending: number
+) =>
+  pools.kind === 'binary'
+    ? getCpmmPoolValue(pools.pool, pools.p, jointPending)
+    : getCpmmMultiSumToOnePoolValue(pools.answers, jointPending)
+
+// An add goes into the pools in this many equal parts, one on each run of
+// the drizzle that passes its check of the prices.
+export const LP_DEPLOY_PARTS = 4
+
+// Pending liquidity under this, in a bucket, is not worth a run of the
+// drizzle: the drizzle doesn't select a market for it.
+export const DRIZZLE_PENDING_THRESHOLD = 1e-7
+
+// What one run of the drizzle takes from a row's pending liquidity: a
+// quarter of the amount that was added, or all that is left once that is no
+// more than a quarter (the last part takes any residue with it), or would
+// leave less than the drizzle would ever come back for.
+export const getRowDeployAmount = (row: {
+  amount: number
+  pending: number
+}) => {
+  const part = row.amount / LP_DEPLOY_PARTS
+  return !(part > 0) ||
+    row.pending <= part * (1 + 1e-9) ||
+    row.pending - part < DRIZZLE_PENDING_THRESHOLD
+    ? row.pending
+    : part
+}
+
+// Pending liquidity under this is no longer worth keeping count of.
+const PENDING_RESIDUE = 1e-9
+
+export type LiquidityDeployPlan = {
+  // The mana that goes into the pools on this run, from every bucket.
+  amount: number
+  buckets: {
+    answerId?: string
+    before: number
+    // What goes in from it: of its joint part, and from the rows that own
+    // part of it.
+    joint: number
+    own: number
+    after: number
+    // Why it keeps everything on this run, if it does.
+    waits?: string
+  }[]
+  // Each pool the run changes, as it is and as it would be: what the
+  // drizzle's check of the prices looks at (getDrizzleLossWaitReason).
+  pools: {
+    answerId?: string
+    before: { pool: { YES: number; NO: number }; p: number }
+    after: { pool: { YES: number; NO: number }; p: number }
+  }[]
+  // Rows of amount 0 to write before the rows below are issued their shares
+  // (getLiquidityIssues).
+  adjustments: { userId: string; shares: number }[]
+  // The rows part of whose pending liquidity goes in, as they are to be
+  // kept afterwards.
+  rows: {
+    id: string
+    userId: string
+    answerId?: string
+    // The mana of this part, and the LP shares it is issued.
+    amount: number
+    issued: number
+    // The row's fields after it.
+    pending: number
+    shares: number
+    deploys: { time: number; amount: number; shares: number }[]
+  }[]
+  // What the pools and joint pending liquidity were worth, and the shares
+  // out, before the run (after the adjustments): the one price every row of
+  // the run is issued shares at.
+  poolValue: number
+  shares: number
+  // Why no row's liquidity goes in on this run, if rows have any pending
+  // and none does.
+  rowsWait?: string
+}
+
+// What one run of the drizzle does to a market that keeps LP shares: for
+// every bucket, part of its joint pending liquidity (`jointPace` of it: the
+// drizzle's own random pace; all of it at Ṁ1 or less) and a quarter of each
+// row's add, into the pools at their prices; and for each row's part, LP
+// shares at what a share is worth before any of the run goes in, so every
+// row of a run gets one price. The joint part is issued none: it belongs to
+// the shares already.
+//
+// The market's bucket goes into every answer's pool
+// (addCpmmMultiLiquidityAnswersSumToOneV2), or the one pool of a binary
+// market; an answer's bucket into that answer's pool. A bucket keeps
+// everything for a later run where its pools can't take liquidity now (no
+// answer inside 1%-99%, or that answer outside it), or where the pools as
+// they would be don't pay its deposit more in every outcome, to within
+// DEPOSIT_TOLERANCE of it (a deposit too small for the pools' precision
+// would be taken off pending and found nowhere). A bucket that gives
+// nothing keeps exactly what it holds. Where the rows can't be issued
+// shares at all (shares out but pools with no value, or numbers a double
+// can't hold), only the joint parts go in; where one provider's old rows
+// can't be offset exactly (getLiquidityIssues), only theirs wait.
+//
+// Pure: the caller checks the prices (the pools it changes, against where
+// they have been) and that the plan can be stored (isWritableDeployPlan),
+// and writes it, or leaves everything as it is.
+export function getLiquidityDeployPlan(args: {
+  pools: LiquidityPools
+  buckets: PendingBuckets
+  liquidities: LiquidityProvision[]
+  // The share of a bucket's joint pending liquidity that goes in.
+  jointPace: { market: number; answer: number }
+  now: number
+}): LiquidityDeployPlan {
+  const { pools, buckets, liquidities, jointPace, now } = args
+  const split = getPendingBucketSplit(buckets, liquidities)
+  const poolValue = getLiquidityPoolsValue(pools, getJointPending(split))
+  const rowsById = Object.fromEntries(liquidities.map((l) => [l.id, l]))
+
+  // Whether each bucket's pools can take liquidity now.
+  const waitReason = (answerId: string | undefined) => {
+    if (pools.kind === 'binary')
+      return answerId === undefined ? undefined : 'no such answer'
+    if (answerId === undefined)
+      return canDeployCpmmMulti2Liquidity(pools.answers)
+        ? undefined
+        : 'no answer inside 1%-99%'
+    const answer = pools.answers[answerId]
+    if (!answer) return 'no such answer'
+    return isDeepenableProb(getCpmmProbability(answer.pool, answer.p))
+      ? undefined
+      : 'the answer is outside 1%-99%'
+  }
+
+  // The parts on offer: each bucket's joint part, and each row's.
+  const offers = split.map((bucket) => {
+    const pace =
+      bucket.answerId === undefined ? jointPace.market : jointPace.answer
+    const joint = bucket.joint <= 1 ? bucket.joint : pace * bucket.joint
+    const rows = bucket.rows
+      .map((row) => {
+        const taken = getRowDeployAmount({
+          amount: rowsById[row.id].amount,
+          pending: row.pending,
+        })
+        return {
+          ...row,
+          // Off the row's pending, and the mana that is of the bucket.
+          taken,
+          amount: bucket.scale === 1 ? taken : taken * bucket.scale,
+        }
+      })
+      .filter((r) => r.taken > 0)
+    const waits: string | undefined = waitReason(bucket.answerId)
+    return { bucket, joint, rows, waits }
+  })
+
+  // The LP shares every part on offer would be issued, all at the price a
+  // share has before the run, whichever of them then goes in.
+  const funded = offers.flatMap((offer) =>
+    offer.waits ? [] : offer.rows.filter((r) => r.amount > 0)
+  )
+  const issue = getLiquidityIssues(
+    liquidities,
+    funded.map((r) => ({ userId: r.userId, amount: r.amount })),
+    poolValue
+  )
+  const issuedById = Object.fromEntries(
+    funded.map((r, i) => [r.id, issue.shares[i]])
+  )
+  // A row goes in with its shares; one of a bucket that holds nothing for
+  // it (it says more than the bucket has) only has its part taken off what
+  // it says, so that it comes back in step with its bucket.
+  const canGoIn = (r: { id: string; amount: number }) =>
+    issue.valid && (r.amount > 0 ? Number.isFinite(issuedById[r.id]) : true)
+  let rowsWait: string | undefined = !issue.valid
+    ? `LP shares can't be issued at a pool value of ${poolValue}`
+    : issue.deferred.length > 0
+    ? `the old rows of ${issue.deferred.join(
+        ', '
+      )} can't be brought to exactly 0 LP shares`
+    : undefined
+
+  // Each bucket's deposit, into the pools in turn, checked.
+  const deposits = offers.map((offer) => {
+    const rows = offer.waits ? [] : offer.rows.filter(canGoIn)
+    const own = exactSum(rows.map((r) => r.amount).filter((a) => a > 0))
+    return {
+      ...offer,
+      rows,
+      own,
+      amount: offer.waits ? 0 : exactSum([offer.joint, own]),
+    }
+  })
+  const isValid = (x: { pool: { YES: number; NO: number }; p: number }) =>
+    Number.isFinite(x.pool.YES) &&
+    Number.isFinite(x.pool.NO) &&
+    x.pool.YES > 0 &&
+    x.pool.NO > 0 &&
+    x.p > 0 &&
+    x.p < 1
+  // A deposit that doesn't go in keeps all of its bucket.
+  const hold = (deposit: (typeof deposits)[number], reason: string) => {
+    deposit.waits = reason
+    deposit.rows = []
+    deposit.own = 0
+    deposit.amount = 0
+  }
+  const changed: LiquidityDeployPlan['pools'] = []
+  if (pools.kind === 'binary') {
+    const market = deposits[0]
+    if (market.amount > 0) {
+      const { newPool, newP } = addCpmmLiquidity(
+        pools.pool,
+        pools.p,
+        market.amount
+      )
+      const after = { pool: { YES: newPool.YES, NO: newPool.NO }, p: newP }
+      if (!isValid(after)) hold(market, 'the pool cannot take it')
+      else if (!depositsExactly([pools.pool], [after.pool], market.amount))
+        hold(market, 'the pool cannot take so little exactly')
+      else changed.push({ before: { pool: pools.pool, p: pools.p }, after })
+    }
+  } else {
+    let current = pools.answers
+    const ids = Object.keys(current)
+    const sidesOf = (answers: MultiPools) => ids.map((id) => answers[id].pool)
+    const market = deposits[0]
+    if (market.amount > 0) {
+      const added = addCpmmMultiLiquidityAnswersSumToOneV2(
+        current,
+        market.amount
+      )
+      const next: MultiPools = Object.fromEntries(
+        Object.entries(added).map(([id, { pool, p }]) => [id, { pool, p }])
+      )
+      if (!Object.values(next).every(isValid))
+        hold(market, 'the pools cannot take it')
+      else if (!depositsExactly(sidesOf(current), sidesOf(next), market.amount))
+        hold(market, 'the pools cannot take so little exactly')
+      else current = next
+    }
+    for (const deposit of deposits.slice(1)) {
+      const answerId = deposit.bucket.answerId
+      if (!(deposit.amount > 0) || answerId === undefined) continue
+      const { pool, p } = current[answerId]
+      const { newPool, newP } = addCpmmLiquidity(pool, p, deposit.amount)
+      const after = { pool: { YES: newPool.YES, NO: newPool.NO }, p: newP }
+      const next = { ...current, [answerId]: after }
+      if (!isValid(after)) hold(deposit, 'the pool cannot take it')
+      else if (
+        !depositsExactly(sidesOf(current), sidesOf(next), deposit.amount)
+      )
+        hold(deposit, 'the pool cannot take so little exactly')
+      else current = next
+    }
+    for (const [answerId, after] of Object.entries(current)) {
+      const before = pools.answers[answerId]
+      if (
+        after.pool.YES !== before.pool.YES ||
+        after.pool.NO !== before.pool.NO ||
+        after.p !== before.p
+      )
+        changed.push({ answerId, before, after })
+    }
+  }
+
+  const deployed = deposits.flatMap((d) => d.rows)
+  if (
+    !rowsWait &&
+    deployed.length === 0 &&
+    offers.some((offer) => offer.rows.length > 0)
+  )
+    rowsWait = 'their pools cannot take liquidity now'
+  const rows = deployed.map((row) => {
+    const l = rowsById[row.id]
+    const left = row.taken >= row.pending ? 0 : row.pending - row.taken
+    const issued = row.amount > 0 ? issuedById[row.id] : 0
+    return {
+      id: row.id,
+      userId: row.userId,
+      ...(l.answerId === undefined ? {} : { answerId: l.answerId }),
+      amount: row.amount,
+      issued,
+      pending: left < PENDING_RESIDUE ? 0 : left,
+      shares: (l.shares ?? 0) + issued,
+      deploys: [
+        ...(l.deploys ?? []),
+        { time: now, amount: row.amount, shares: issued },
+      ],
+    }
+  })
+  return {
+    amount: exactSum(deposits.map((d) => d.amount)),
+    buckets: deposits.map((d) => {
+      const before = d.bucket.total
+      const gives = d.amount > 0
+      const left = gives ? sumExactlyIfPossible([before, -d.joint, -d.own]) : 0
+      return {
+        ...(d.bucket.answerId === undefined
+          ? {}
+          : { answerId: d.bucket.answerId }),
+        before,
+        joint: gives ? d.joint : 0,
+        own: gives ? d.own : 0,
+        // A bucket that gives nothing keeps exactly what it holds.
+        after: !gives ? before : left < PENDING_RESIDUE ? 0 : left,
+        ...(d.waits ? { waits: d.waits } : {}),
+      }
+    }),
+    pools: changed,
+    adjustments: issue.adjustments,
+    rows,
+    poolValue,
+    shares: issue.totalShares,
+    ...(rowsWait ? { rowsWait } : {}),
+  }
+}
+
+// How close a deposit has to come to paying every outcome its amount more:
+// within DEPOSIT_TOLERANCE of it, or of the pools' own rounding (a few ulps
+// of their largest side per answer), and never off by half of it or more,
+// which is a deposit too small for the pools to hold at all (a pool side of
+// 2^55 can't take 1: it moves by 0 or 8).
+const DEPOSIT_TOLERANCE = 1e-9
+
+// Whether pools that went from `before` to `after` (each answer's sides, in
+// the same order; one pool for a binary market) pay every outcome `amount`
+// more, added up exactly. A binary pool pays its YES side if YES wins and
+// its NO side if NO; answers that sum to one pay, if answer j wins, its YES
+// side and every other answer's NO side.
+const depositsExactly = (
+  before: { YES: number; NO: number }[],
+  after: { YES: number; NO: number }[],
+  amount: number
+) => {
+  const largest = Math.max(
+    ...before.flatMap((b) => [b.YES, b.NO]),
+    ...after.flatMap((a) => [a.YES, a.NO])
+  )
+  const rounding = 8 * before.length * Number.EPSILON * largest
+  const close = (gain: number) =>
+    Number.isFinite(gain) &&
+    Math.abs(gain - amount) <= Math.max(DEPOSIT_TOLERANCE * amount, rounding) &&
+    Math.abs(gain - amount) < amount / 2
+  if (before.length === 1)
+    return (
+      close(exactSum([after[0].YES, -before[0].YES])) &&
+      close(exactSum([after[0].NO, -before[0].NO]))
+    )
+  const noGains = before.flatMap((b, i) => [after[i].NO, -b.NO])
+  return before.every((b, j) =>
+    close(exactSum([...noGains, after[j].YES, -b.YES, -after[j].NO, b.NO]))
+  )
+}
+
+// Whether every number a plan would write can be stored: finite, pools with
+// both sides above 0 and p strictly between 0 and 1, no bucket or row's
+// pending below 0. The drizzle writes nothing for a plan that fails it.
+export const isWritableDeployPlan = (plan: LiquidityDeployPlan) =>
+  Number.isFinite(plan.amount) &&
+  plan.buckets.every((b) => Number.isFinite(b.after) && b.after >= 0) &&
+  plan.pools.every(
+    ({ after }) =>
+      Number.isFinite(after.pool.YES) &&
+      Number.isFinite(after.pool.NO) &&
+      after.pool.YES > 0 &&
+      after.pool.NO > 0 &&
+      after.p > 0 &&
+      after.p < 1
+  ) &&
+  plan.adjustments.every((a) => Number.isFinite(a.shares)) &&
+  plan.rows.every(
+    (r) =>
+      Number.isFinite(r.pending) &&
+      r.pending >= 0 &&
+      Number.isFinite(r.shares) &&
+      r.deploys.every(
+        (d) => Number.isFinite(d.amount) && Number.isFinite(d.shares)
+      )
+  )

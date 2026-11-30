@@ -58,6 +58,10 @@ import {
 } from 'shared/supabase/init'
 import { insertLiquidity } from 'shared/supabase/liquidity'
 import {
+  getNewAnswerLiquidityIssue,
+  insertLiquidityAdjustments,
+} from 'shared/helpers/liquidity-shares'
+import {
   broadcastUserUpdates,
   bulkIncrementBalancesQuery,
   incrementBalance,
@@ -196,11 +200,6 @@ const createAnswerCpmmMain = async (
 ) => {
   const { shouldAnswersSumToOne } = contract
 
-  const answerCost = getAnswerCostFromLiquidity(
-    contract.totalLiquidity,
-    contract.answers.length
-  )
-
   // Chosen once, so a retried attempt inserts the same answer rather than a
   // second one under another id.
   const id = randomString()
@@ -222,16 +221,23 @@ const createAnswerCpmmMain = async (
       // below, and a liquidity add can convert a cpmm-multi-1 market to
       // cpmm-multi-2 after `contract` was read, so it's read here, under the
       // lock.
-      const { mechanism, resolved, closeTime } = await pgTrans.one<
+      const {
+        mechanism,
+        resolved,
+        closeTime,
+        totalLiquidity: lockedLiquidity,
+      } = await pgTrans.one<
         Pick<CPMMMultiContract, 'mechanism'> & {
           resolved: boolean
           closeTime: number | null
+          totalLiquidity: number | null
         }
       >(
         `select mechanism,
-          (resolution is not null or resolution_time is not null) as resolved,
-          (extract(epoch from close_time) * 1000)::float8 as "closeTime"
-        from contracts where id = $1 for update`,
+            (resolution is not null or resolution_time is not null) as resolved,
+            (extract(epoch from close_time) * 1000)::float8 as "closeTime",
+            (data->>'totalLiquidity')::float8 as "totalLiquidity"
+          from contracts where id = $1 for update`,
         [contract.id]
       )
       // verifyContract read the market before this transaction waited for
@@ -268,6 +274,16 @@ const createAnswerCpmmMain = async (
       if (closeTime != null && Date.now() > closeTime)
         throw new APIError(403, 'Trading is closed')
 
+      // The answer's cost, from the market and its answers as they are under
+      // the locks: a withdrawal or another answer committed since the market
+      // was first read changes it, and the cost is what goes into the pools
+      // and what the answer's LP shares are priced for.
+      const answers = await getAnswersForContract(pgTrans, contract.id)
+      const answerCost = getAnswerCostFromLiquidity(
+        lockedLiquidity ?? contract.totalLiquidity,
+        answers.length
+      )
+
       const user = await getUser(creatorId, pgTrans)
       if (!user) throw new APIError(401, 'Your account was not found')
 
@@ -280,8 +296,6 @@ const createAnswerCpmmMain = async (
         { balance: -answerCost, totalDeposits: -answerCost },
         { broadcast: false }
       )
-
-      const answers = await getAnswersForContract(pgTrans, contract.id)
 
       const unresolvedAnswers = answers.filter((a) => !a.resolution)
       const maxAnswers = getMaximumAnswers(shouldAnswersSumToOne)
@@ -378,7 +392,25 @@ const createAnswerCpmmMain = async (
         newAnswer.id
       )
 
-      await insertLiquidity(pgTrans, lp)
+      // On a market that keeps LP shares, the LP shares the answer's
+      // liquidity is issued, under the locks taken above, once the answer is
+      // in: at what the pools are worth now less the answer's own riskless
+      // Ṁ(answerCost) in every outcome, i.e. the old pools at the prices the
+      // split left (getNewAnswerLiquidityIssue). Priced before the split, the
+      // split's own repricing of the old pools would go to the answer's
+      // creator. Elsewhere main's row, at par.
+      const priced = await getNewAnswerLiquidityIssue(
+        pgTrans,
+        contract.id,
+        user.id,
+        answerCost,
+        newAnswer.id
+      )
+      await insertLiquidityAdjustments(pgTrans, currentContract, priced)
+      await insertLiquidity(pgTrans, {
+        ...lp,
+        ...(priced ? { shares: priced.shares } : {}),
+      })
 
       return { newAnswer, updatedAnswers, user, pending }
     },

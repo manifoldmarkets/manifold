@@ -100,6 +100,7 @@ import {
 import { parseSportsKickoffMs } from 'common/sports-kickoff-interface'
 import { parseBdlEventId } from 'common/sports-ids'
 import type { BdlOperatorPanel } from 'common/bdl/operator-panel'
+import { KickoffAdminView, KickoffMode } from 'common/sports-kickoff-liquidity'
 import { ScorePollingPanel } from 'common/sports-score-polling'
 import { Row } from 'common/supabase/utils'
 import type { ManaPayTxn, Txn } from 'common/txn'
@@ -5622,6 +5623,35 @@ export const API = (_apiTypeCheck = {
       })
       .strict(),
     returns: {} as { on: boolean },
+  },
+  // Kickoff liquidity for the game markets: the switch, the next day's and
+  // the last two days' actions of both plans, what needs a person, totals.
+  'admin-sports-kickoff-liquidity': {
+    method: 'GET',
+    visibility: 'undocumented',
+    authed: true,
+    props: z.object({}).strict(),
+    returns: {} as KickoffAdminView,
+  },
+  // Sets the switch for everything, a competition or one game. live_from and
+  // live_until bound where 'live' holds; outside them it reads as dry-run. A
+  // bound left out keeps the one already set; clearWindow removes both
+  // before any given here are set.
+  'admin-sports-set-kickoff-liquidity-mode': {
+    method: 'POST',
+    visibility: 'undocumented',
+    authed: true,
+    props: z
+      .object({
+        target: z.string().max(150),
+        mode: z.enum(['off', 'dry-run', 'drain', 'live']),
+        // Milliseconds a JavaScript Date can hold.
+        liveFrom: z.number().int().positive().max(8.64e15).optional(),
+        liveUntil: z.number().int().positive().max(8.64e15).optional(),
+        clearWindow: z.boolean().optional(),
+      })
+      .strict(),
+    returns: {} as { target: string; mode: KickoffMode },
   },
   // How often the sports resolver asks for scores, and the credits it spends.
   'admin-sports-score-polling': {

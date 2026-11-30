@@ -39,6 +39,7 @@ import { AdminLeagueAutomation } from 'web/components/sports/admin-league-automa
 import { AdminCompetitionSwitches } from 'web/components/sports/admin-competition-switches'
 import { AdminSportsAttention } from 'web/components/sports/admin-sports-attention'
 import { AdminScorePolling } from 'web/components/sports/admin-score-polling'
+import { AdminKickoffLiquidity } from 'web/components/sports/admin-kickoff-liquidity'
 import clsx from 'clsx'
 import {
   calendarEntriesFor,
@@ -946,6 +947,10 @@ function SportsAdmin({
           defaultOpen
         >
           <AdminCompetitionSwitches otherProvidersOnly={isSportsBdlEnabled()} />
+        </Section>
+
+        <Section title="Kickoff liquidity">
+          <AdminKickoffLiquidity />
         </Section>
 
         <Section

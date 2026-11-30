@@ -59,6 +59,11 @@ jest.mock('api/helpers/bets', () => ({
 }))
 jest.mock('shared/supabase/contracts', () => ({ updateContract: jest.fn() }))
 jest.mock('shared/supabase/liquidity', () => ({ insertLiquidity: jest.fn() }))
+// The LP shares the answer's liquidity is issued (tested in common).
+jest.mock('shared/helpers/liquidity-shares', () => ({
+  getNewAnswerLiquidityIssue: jest.fn(async () => undefined),
+  insertLiquidityAdjustments: jest.fn(async () => undefined),
+}))
 jest.mock('shared/supabase/users', () => ({
   incrementBalance: jest.fn(),
   broadcastUserUpdates: jest.fn(),
@@ -97,7 +102,13 @@ import { cancelLimitOrders, insertBet } from 'shared/supabase/bets'
 import { updateContract } from 'shared/supabase/contracts'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
 import { broadcastUserUpdates, incrementBalance } from 'shared/supabase/users'
+import { getAnswerCostFromLiquidity } from 'common/tier'
 import { getContractSupabase, getUser } from 'shared/utils'
+import {
+  getNewAnswerLiquidityIssue,
+  insertLiquidityAdjustments,
+} from 'shared/helpers/liquidity-shares'
+import { insertLiquidity } from 'shared/supabase/liquidity'
 import {
   broadcastNewAnswer,
   broadcastOrders,
@@ -181,6 +192,7 @@ type LockedContract = {
   mechanism: string
   resolved?: boolean
   closeTime?: number | null
+  totalLiquidity?: number | null
 }
 const trans = {
   one: jest.fn(
@@ -313,6 +325,32 @@ const createAnswer = async () => {
 }
 
 describe('createAnswerCPMM', () => {
+  it("prices the answer's liquidity once the split has reshaped the pools, less its own riskless cost", async () => {
+    // Both reviewers': priced before the split, its repricing of the old
+    // pools went to the answer's creator.
+    jest.mocked(getNewAnswerLiquidityIssue).mockResolvedValueOnce({
+      shares: 77,
+      adjustments: [],
+    })
+    await createAnswer()
+    expect(getNewAnswerLiquidityIssue).toHaveBeenCalledTimes(1)
+    const [, contractId, userId, cost] = jest.mocked(getNewAnswerLiquidityIssue)
+      .mock.calls[0]
+    expect([contractId, userId]).toEqual(['c1', 'u1'])
+    expect(cost).toBeGreaterThan(0)
+    const priced = callOrder(getNewAnswerLiquidityIssue)[0]
+    expect(callOrder(insertAnswer)[0]).toBeLessThan(priced)
+    expect(callOrder(updateAnswers).at(-1)!).toBeLessThan(priced)
+    expect(priced).toBeLessThan(callOrder(insertLiquidityAdjustments)[0])
+    expect(callOrder(insertLiquidityAdjustments)[0]).toBeLessThan(
+      callOrder(insertLiquidity).at(-1)!
+    )
+    expect(mocked(insertLiquidity).mock.calls.at(-1)![1]).toMatchObject({
+      userId: 'u1',
+      shares: 77,
+    })
+  })
+
   it('announces one answer, after the transaction commits, when an attempt fails to serialize', async () => {
     commitsToFail = 1
     unfilledBets = [order('o1', 'other', 'YES', 0.5)]
@@ -605,6 +643,31 @@ describe('createAnswerCPMM', () => {
     expect(lockRows).toBeLessThan(callOrder(getUnfilledBets)[0])
     expect(lockRows).toBeLessThan(trans.map.mock.invocationCallOrder[0])
     expect(callOrder(getUser)[0]).toBeLessThan(callOrder(incrementBalance)[0])
+  })
+
+  it("charges the answer's cost from the market and its answers as they are under the locks (the GPT reviewer)", async () => {
+    // The market was read with more liquidity than it has once locked: a
+    // withdrawal committed in between.
+    const n = initialAnswers().length
+    expect(getAnswerCostFromLiquidity(10, n)).not.toBe(
+      getAnswerCostFromLiquidity(1000, n)
+    )
+    trans.one.mockResolvedValueOnce({
+      mechanism: 'cpmm-multi-2',
+      totalLiquidity: 10,
+    })
+    await createAnswer()
+    const [, , deltas] = mocked(incrementBalance).mock.calls[0] as unknown as [
+      unknown,
+      string,
+      { balance: number }
+    ]
+    expect(-deltas.balance).toBe(getAnswerCostFromLiquidity(10, n))
+    // Worked out from the answers read under the locks, before the balance
+    // is checked and debited.
+    expect(callOrder(getAnswersForContract)[0]).toBeLessThan(
+      callOrder(getUser)[0]
+    )
   })
 
   const expectNothingWritten = () => {

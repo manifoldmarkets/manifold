@@ -43,6 +43,7 @@ import { isMajorOddsEvent } from './bdl/major-moneyline-identity'
 import { SPORTS_CREATION_BUDGET_LOCK_SQL } from './bdl/major-settings'
 import { broadcastUserUpdates, UserUpdate } from './supabase/users'
 import { generateAntes } from 'shared/create-contract-helpers'
+import { kickoffAnteKeepsReserve } from 'common/sports-kickoff-liquidity'
 import { runTxnOutsideBetQueue } from 'shared/txn/run-txn'
 import { addGroupToContract } from 'shared/update-group-contracts-internal'
 import { broadcastNewComment } from 'shared/websockets/helpers'
@@ -1180,6 +1181,10 @@ export interface SportsContractParams
    * answers added later have none.
    */
   sportsEntrantIds?: (number | null)[]
+  /** A game market: how many bookmakers its opening line is averaged over. */
+  openingBookCount?: number
+  /** A game market: the calendar competition it is created for. */
+  sportsCompetitionId?: string
   groupIds: string[]
 }
 
@@ -1239,6 +1244,24 @@ export async function createSportsContract(
      */
     minLeadMs?: number
     now?: () => number
+    /**
+     * Open with this ante instead of the tier's, if the creator's balance
+     * stays at or above `reserve` once it is paid: the kickoff liquidity
+     * job's Ṁ2,000 on a good line (common/sports-kickoff-liquidity.ts).
+     * The balance is read under the creator's row lock, in the transaction
+     * that debits it, so two antes in flight can't both pass. Under the
+     * reserve the market opens at the tier's ante, as without it.
+     */
+    fundedAnte?: {
+      amount: number
+      reserve: number
+      // Asked again under the funding lock, in the transaction that pays the
+      // ante: whether the ante is still allowed (the kickoff liquidity
+      // switch, read so that a change to it waits for this ante to commit).
+      authorize?: (
+        tx: SupabaseTransaction
+      ) => Promise<{ ok: boolean; reason: string }>
+    }
   } = {}
 ): Promise<Contract> {
   const answers = params.answers ?? []
@@ -1273,6 +1296,7 @@ export async function createSportsContract(
     [proposedSlug]
   )
   const slug = slugExists ? `${proposedSlug}-${randomString(4)}` : proposedSlug
+  const id = randomString()
 
   const providerId = creatorUser.id
   function buildRows(decision?: SportsAnteDecision) {
@@ -1487,8 +1511,42 @@ export async function createSportsContract(
     )
       throw new Error('Invalid sports ante decision')
     if (guardFunding) checkLead()
-    const { contract, multi, contractQuery, insertAnswersQuery, ante } =
-      legacyRows ?? buildRows(decision)
+    let rows = legacyRows ?? buildRows(decision)
+    // The kickoff liquidity job's larger opening ante on a good line (legacy
+    // Odds markets only). The creator's row lock comes first, so every such
+    // ante serializes on it and reads the balance its debit will see.
+    if (legacyRows && opts.fundedAnte && opts.fundedAnte.amount > legacyRows.ante) {
+      const row = await tx.oneOrNone<{ balance: number }>(
+        `select balance from users where id = $1 for update`,
+        [providerId]
+      )
+      const balance = Number(row?.balance ?? NaN)
+      // The game may have come too close while this waited for the lock.
+      checkLead()
+      const authorized = opts.fundedAnte.authorize
+        ? await opts.fundedAnte.authorize(tx)
+        : { ok: true, reason: '' }
+      if (!authorized.ok)
+        logger(
+          `[sports-kickoff-liquidity] "${params.question}" opens at Ṁ${legacyRows.ante}: ${authorized.reason}`
+        )
+      else if (
+        kickoffAnteKeepsReserve(
+          balance,
+          opts.fundedAnte.amount,
+          opts.fundedAnte.reserve
+        )
+      )
+        rows = buildRows({
+          ante: opts.fundedAnte.amount,
+          reason: 'kickoff liquidity opening ante',
+        })
+      else
+        logger.error(
+          `[sports-kickoff-liquidity] @ManifoldSports has Ṁ${balance}: a Ṁ${opts.fundedAnte.amount} ante would take it under the Ṁ${opts.fundedAnte.reserve} reserve, so "${params.question}" opens at Ṁ${legacyRows.ante}`
+        )
+    }
+    const { contract, multi, contractQuery, insertAnswersQuery, ante } = rows
     if (insertAnswersQuery) {
       const rows = await tx.multi(`${contractQuery}; ${insertAnswersQuery};`)
       if (rows[1]?.length > 0) multi.answers = rows[1].map(convertAnswer)
@@ -1502,7 +1560,7 @@ export async function createSportsContract(
       fromType: 'USER',
       toId: contract.id,
       toType: 'CONTRACT',
-      amount: ante,
+      amount: chosen.ante,
       token: 'M$',
       category: 'CREATE_CONTRACT_ANTE',
     } as const

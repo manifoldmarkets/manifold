@@ -1,13 +1,18 @@
-import { groupBy, mapValues, minBy, omitBy, sortBy, sum, sumBy } from 'lodash'
+import { groupBy, mapValues, omitBy, sortBy, sum, sumBy, uniq } from 'lodash'
 import { fill, LimitBet } from './bet'
 import { Fees, getFeesSplit, getTakerFee, noFees } from './fees'
 import { LiquidityProvision } from './liquidity-provision'
 import { BINARY_SEARCH_NAN_ERROR, binarySearch } from './util/algos'
 import {
   EPSILON,
+  exactDecimalSum,
+  exactPartials,
+  exactSum,
   floatingEqual,
+  sumExactlyIfPossible,
   floatingGreaterEqual,
   floatingLesserEqual,
+  logSigmoid,
 } from './util/math'
 import {
   calculateCpmmMultiArbitrageSellNo,
@@ -940,6 +945,157 @@ export function addCpmmLiquidityFixedP(
   return { newPool, liquidity, sharesThrownAway }
 }
 
+// w * s * (1 - e^z), from the logs of w and s: by expm1 where z is small,
+// where the two terms nearly cancel, and otherwise term by term in logs, so
+// neither factor of a large product overflows on its own.
+const valueLeft = (logW: number, logS: number, z: number) => {
+  if (Math.abs(z) <= 1) return -Math.exp(logW + logS) * Math.expm1(z)
+  return Math.exp(logW + logS) - Math.exp(logW + logS + z)
+}
+
+// What a pool's liquidity gives up if trading takes its price to the one
+// whose log-odds are `logOdds`, in two parts: its YES shares valued at that
+// price as they are, less the YES shares the trading leaves it, valued the
+// same; and its NO shares likewise. Trades keep Y^p * N^(1-p), so a move that
+// multiplies the odds by r leaves Y * r^-(1-p) and N * r^p: one part is a
+// gain, the other a larger loss, and their sum is what the pool gives up.
+// Everything is taken in logs, so a pool, or a price, too close to 0 or 1
+// for a float still has its odds. At log-odds of minus or plus infinity (a
+// price of 0 or 1) the trading leaves the pool only YES or only NO shares,
+// worth nothing there, so it gives up its NO or its YES shares. Not numbers
+// for a pool without shares on both sides or a weight outside 0 to 1.
+export function getCpmmLossPartsAtLogOdds(
+  pool: { [outcome: string]: number },
+  p: number,
+  logOdds: number
+): [number, number] {
+  const { YES: y, NO: n } = pool
+  const usable =
+    Number.isFinite(y) &&
+    Number.isFinite(n) &&
+    y > 0 &&
+    n > 0 &&
+    p > 0 &&
+    p < 1 &&
+    !Number.isNaN(logOdds)
+  if (!usable) return [NaN, NaN]
+  if (logOdds === -Infinity) return [0, n]
+  if (logOdds === Infinity) return [y, 0]
+  // The pool's own log-odds: its odds are pN / ((1 - p)Y).
+  const poolLogOdds = Math.log(p) - Math.log1p(-p) + Math.log(n) - Math.log(y)
+  const move = logOdds - poolLogOdds
+  return [
+    valueLeft(logSigmoid(logOdds), Math.log(y), -(1 - p) * move),
+    valueLeft(logSigmoid(-logOdds), Math.log(n), p * move),
+  ]
+}
+
+// The same at the price `prob`. Not numbers for a price outside 0 to 1.
+export function getCpmmLossPartsAtProb(
+  pool: { [outcome: string]: number },
+  p: number,
+  prob: number
+): [number, number] {
+  if (!(prob >= 0 && prob <= 1)) return [NaN, NaN]
+  return getCpmmLossPartsAtLogOdds(pool, p, Math.log(prob) - Math.log1p(-prob))
+}
+
+// What a pool's liquidity gives up if trading takes its price to `prob`: its
+// shares valued at that price as they are, less the shares the trading
+// leaves it, valued the same. Zero at the pool's own price and more the
+// further `prob` is from it on either side, up to the pool's NO shares at a
+// price of 0 and its YES shares at 1; the traders who move the price gain
+// it.
+export function getCpmmLossAtProb(
+  pool: { [outcome: string]: number },
+  p: number,
+  prob: number
+) {
+  const [yesPart, noPart] = getCpmmLossPartsAtProb(pool, p, prob)
+  return yesPart + noPart
+}
+
+// The log of C in a pool's value at price q once trading has taken it there,
+// C * q^p * (1 - q)^(1 - p), with C = Y^p N^(1-p) / (p^p (1-p)^(1-p)).
+export function getCpmmLogValueScale(
+  pool: { [outcome: string]: number },
+  p: number
+) {
+  return (
+    p * Math.log(pool.YES) +
+    (1 - p) * Math.log(pool.NO) -
+    p * Math.log(p) -
+    (1 - p) * Math.log1p(-p)
+  )
+}
+
+type PricedCpmmPool = { pool: { [outcome: string]: number }; p: number }
+
+// For one pool before and after liquidity goes in: where the difference of
+// their losses (getCpmmLossAtProb, after less before) is convex in the price
+// and where it is concave. A pool's loss at price q is
+// qY + (1 - q)N - C q^p (1 - q)^(1 - p), whose second derivative in q is
+// C p (1 - p) q^(p - 2) (1 - q)^(-1 - p). So the difference is convex where
+// constant + slope * x > 0, x being the price's log-odds, and concave where
+// that is below 0: one of each side of x = -constant / slope at most.
+export function getCpmmLossDifferenceCurvature(
+  before: PricedCpmmPool,
+  after: PricedCpmmPool
+) {
+  return {
+    constant:
+      getCpmmLogValueScale(after.pool, after.p) +
+      Math.log(after.p) +
+      Math.log1p(-after.p) -
+      getCpmmLogValueScale(before.pool, before.p) -
+      Math.log(before.p) -
+      Math.log1p(-before.p),
+    slope: after.p - before.p,
+  }
+}
+
+// The sign of the slope, in the price, of that difference at the price whose
+// log-odds are `logOdds`: the sign of q(1 - q) times the slope, which is
+// (dY - dN) q(1 - q) - C' q^p' (1 - q)^(1 - p') (p' - q)
+//   + C q^p (1 - q)^(1 - p) (p - q),
+// each term taken in logs, so that none overflows or vanishes on its own.
+export function getCpmmLossDifferenceSlopeSign(
+  before: PricedCpmmPool,
+  after: PricedCpmmPool,
+  logOdds: number
+) {
+  const logQ = logSigmoid(logOdds)
+  const logNotQ = logSigmoid(-logOdds)
+  const q = Math.exp(logQ)
+  // Each term as [its sign, the log of its size].
+  const terms: [number, number][] = []
+  const shift =
+    after.pool.YES - before.pool.YES - (after.pool.NO - before.pool.NO)
+  if (shift !== 0)
+    terms.push([Math.sign(shift), Math.log(Math.abs(shift)) + logQ + logNotQ])
+  const pools: [PricedCpmmPool, number][] = [
+    [after, -1],
+    [before, 1],
+  ]
+  for (const [{ pool, p }, sign] of pools) {
+    const gap = p - q
+    if (gap === 0) continue
+    terms.push([
+      sign * Math.sign(gap),
+      getCpmmLogValueScale(pool, p) +
+        p * logQ +
+        (1 - p) * logNotQ +
+        Math.log(Math.abs(gap)),
+    ])
+  }
+  if (terms.length === 0) return 0
+  const top = Math.max(...terms.map(([, size]) => size))
+  if (!Number.isFinite(top)) return NaN
+  return Math.sign(
+    terms.reduce((sum, [sign, size]) => sum + sign * Math.exp(size - top), 0)
+  )
+}
+
 export function addCpmmMultiLiquidityToAnswersIndependently(
   pools: { [answerId: string]: { YES: number; NO: number } },
   amount: number
@@ -1669,36 +1825,615 @@ export function maximumRemovableLiquidity(pool: { [outcome: string]: number }) {
   return Math.max(Math.min(y, n) - MINIMUM_LIQUIDITY, 0)
 }
 
-// What each provider has put in, net of what they've taken out. We don't claw
-// back from users that took more liquidity than they gave; instead we count
-// their contribution as 0 and split the rest.
-const getNetLiquidityByUser = (liquidities: LiquidityProvision[]) =>
-  mapValues(groupBy(liquidities, 'userId'), (liquidities) =>
-    Math.max(0, sumBy(liquidities, 'amount'))
+// cpmm-multi-2, answers that sum to one: taking liquidity back out of the
+// answers' pools.
+//
+// The pools pay their providers, if answer j wins, the YES shares in j's pool
+// and the NO shares in every other's: Y_j + Σ_{i≠j} N_i, which is ΣN + c_j with
+// c_i = Y_i − N_i. A resolution split between answers pays the same mix of
+// these, its weights summing to one. Withdrawing has to take the same amount
+// off every one of these outcomes, or it would move value between providers
+// and traders' counterparties: what each provider gets back now, plus what
+// the pools then pay them, has to be what the pools would have paid them.
+//
+// The worst outcome for the pools pays P = ΣN + min c. Taking δ·N_i of NO out
+// of every answer's pool and δ·(N_i + min c) of YES takes δ·P off every
+// outcome, split ones included, for any 0 ≤ δ < 1. So withdrawing an amount A
+// takes δ = A / P: every NO side shrinks by that fraction, and every YES side
+// by that fraction of N_i + min c, which leaves an answer the pools would pay
+// more on (c_i above min c) all of the extra. Every answer's p is then set to
+// hold its probability, as an add does (pForProbability), so no price moves
+// and the answers still sum to one. On a market that hasn't traded since it
+// opened, every c_i is the same and every pool shrinks by δ: the reverse of
+// adding liquidity at its prices (addCpmmMultiLiquidityAnswersSumToOneV2).
+//
+// What it can't do: a withdrawal of P or more would leave the worst outcome
+// unfunded. Every pool side keeps at least `floor` shares (MINIMUM_LIQUIDITY,
+// as on a binary market), as stored: a pool it leaves is one the next
+// withdrawal accepts. No answer's p is pushed past 1%-99%, with one
+// exception: an answer whose p is already outside it (from before adds kept
+// to the band) may stay there, provided the withdrawal moves it no further
+// out, so that one old answer does not stop every withdrawal from the
+// market.
+export type MultiPools = {
+  [answerId: string]: { pool: { YES: number; NO: number }; p: number }
+}
+
+const MULTI_REMOVAL_TOLERANCE = 1e-9
+// The most, in mana, that a withdrawal may change what any provider ends
+// with in any outcome: what it gives them now plus what resolution then pays
+// them, against what resolution would have paid them without it. It is
+// split between what can move that: half for their share of the pools
+// moving (the share check of getLiquidityWithdrawalPlan in
+// common/src/liquidity-withdrawal.ts), a quarter for the pools giving up
+// more or less than the amount (removeCpmmMulti2SumToOneLiquidity), and a
+// quarter for the rounding of the credit and of the payouts themselves.
+// Markets too large to be held to it (pool sides around 1e10 shares and up,
+// or paying out around 3e10) give nothing back.
+export const LIQUIDITY_WITHDRAWAL_MAX_ERROR = 1e-4
+export const LIQUIDITY_SHARE_MOVE_MAX_ERROR = LIQUIDITY_WITHDRAWAL_MAX_ERROR / 2
+const POOL_REMOVAL_ERROR = LIQUIDITY_WITHDRAWAL_MAX_ERROR / 4
+export const LIQUIDITY_PAYOUT_ROUNDING_MAX_ERROR =
+  LIQUIDITY_WITHDRAWAL_MAX_ERROR / 4
+const PAYOUT_ROUNDING_ERROR = LIQUIDITY_PAYOUT_ROUNDING_MAX_ERROR
+
+// The worst outcome's payout P, and each answer's N_i + min c, each added up
+// exactly (exactSum): P is the YES side of the answer with the lowest c plus
+// every other NO side, and that answer's N + min c is its YES side. (Picking
+// that answer by c as rounded can pick one a hair above the lowest: the
+// removal still takes the same amount off every outcome, which holds for
+// any answer picked, and the floors keep the worst outcome funded.)
+const getMultiRemovalBasis = (answers: MultiPools[string][]) => {
+  const c = answers.map(({ pool }) => pool.YES - pool.NO)
+  const k = c.indexOf(Math.min(...c))
+  const worst = exactSum([
+    answers[k].pool.YES,
+    ...answers.filter((_, i) => i !== k).map(({ pool }) => pool.NO),
+  ])
+  const base = answers.map(({ pool }, i) =>
+    i === k
+      ? pool.YES
+      : exactSum([pool.NO, -answers[k].pool.NO, answers[k].pool.YES])
+  )
+  return { worst, base }
+}
+
+// The least these pools pay their providers in any outcome, a split one
+// included: P = ΣN + min c, as a withdrawal works it out. A withdrawal of W
+// takes exactly W off it (removeCpmmMulti2SumToOneLiquidity). NaN for pools
+// that aren't valid.
+export function getCpmmMulti2SumToOneWorstPayout(poolsByAnswer: MultiPools) {
+  const answers = Object.values(poolsByAnswer)
+  if (answers.length === 0) return 0
+  if (!answers.every(isValidMultiPool)) return NaN
+  return getMultiRemovalBasis(answers).worst
+}
+
+// The most these pools pay their providers in any outcome, a split one
+// included: ΣN + max c, added up exactly.
+export function getCpmmMulti2SumToOneMaxPayout(poolsByAnswer: MultiPools) {
+  const answers = Object.values(poolsByAnswer)
+  if (answers.length === 0) return 0
+  const c = answers.map(({ pool }) => pool.YES - pool.NO)
+  const j = c.indexOf(Math.max(...c))
+  if (j < 0) return NaN
+  return exactSum([
+    answers[j].pool.YES,
+    ...answers.filter((_, i) => i !== j).map(({ pool }) => pool.NO),
+  ])
+}
+
+const isValidMultiPool = ({ pool, p }: MultiPools[string]) =>
+  Number.isFinite(pool.YES) &&
+  Number.isFinite(pool.NO) &&
+  pool.YES > 0 &&
+  pool.NO > 0 &&
+  p > 0 &&
+  p < 1
+
+// The most removeCpmmMulti2SumToOneLiquidity will take out of these pools,
+// found by searching what it accepts, so the two can't disagree. The amounts
+// it accepts run from 0 up to this, which is what lets a bisection find it.
+// Its checks that depend on the amount are each monotone in it: the amount
+// must stay below P; every NO side, and every YES side that shrinks, is a
+// rounded product and difference of δ = A / P, so it only moves towards the
+// floor as A grows (rounding is monotone); and the p of an answer that keeps
+// extra only rises (towards 99%), the others' staying put. The rest can't
+// refuse pools that pass the size rule: what the pools give up is within
+// about 2.25 × noise of the amount (see the check), three quarters of what
+// is allowed; a price is recomputed to within about 1e-13, against 1e-9;
+// and an answer at 1% or 99% needs a few of the 64 ulp steps the nudge
+// allows. Only p's own rounding isn't monotone: where the 99% bound is what
+// limits a withdrawal, amounts within a few ulps below the limit can be
+// refused too, a window far narrower than a cent. The figure a refusal
+// names is rounded down to the cent and checked (removeContractLiquidity).
+export function getCpmmMulti2SumToOneRemovalLimit(
+  poolsByAnswer: MultiPools,
+  floor = MINIMUM_LIQUIDITY
+) {
+  const answers = Object.values(poolsByAnswer)
+  if (answers.length < 2 || !answers.every(isValidMultiPool)) return 0
+  const { worst } = getMultiRemovalBasis(answers)
+  if (!(Number.isFinite(worst) && worst > 0)) return 0
+  const accepts = (amount: number) =>
+    !removeCpmmMulti2SumToOneLiquidity(poolsByAnswer, amount, floor).error
+  let [lo, hi] = [0, worst * (1 - 1e-12)]
+  if (accepts(hi)) return hi
+  for (let i = 0; i < 80; i++) {
+    const mid = (lo + hi) / 2
+    if (accepts(mid)) lo = mid
+    else hi = mid
+  }
+  return lo
+}
+
+export function removeCpmmMulti2SumToOneLiquidity(
+  poolsByAnswer: MultiPools,
+  amount: number,
+  floor = MINIMUM_LIQUIDITY
+):
+  | { newPoolsByAnswer: MultiPools; error?: undefined }
+  | { newPoolsByAnswer?: undefined; error: string } {
+  const ids = Object.keys(poolsByAnswer)
+  if (!(Number.isFinite(amount) && amount > 0))
+    return { error: 'The amount must be a positive number' }
+  if (ids.length < 2) return { error: 'The market needs at least two answers' }
+  const answers = ids.map((id) => poolsByAnswer[id])
+  if (!answers.every(isValidMultiPool))
+    return { error: 'An answer pool is not valid' }
+  // A pool already below the floor gives nothing back, as on a binary market.
+  if (!answers.every(({ pool }) => pool.YES >= floor && pool.NO >= floor))
+    return { error: 'Remaining liquidity too low' }
+  const { worst, base } = getMultiRemovalBasis(answers)
+  if (!(Number.isFinite(worst) && worst > 0) || !(amount < worst))
+    return { error: 'Remaining liquidity too low' }
+  // What any write to these pools can be off by: a few ulps of the largest
+  // side per answer. Where that could come near POOL_REMOVAL_ERROR, the
+  // pools can't be trusted to give up what is paid out (a pool of 2^54
+  // shares can't lose half a share), so nothing comes out.
+  const noise =
+    answers.length *
+    Number.EPSILON *
+    Math.max(...answers.flatMap(({ pool }) => [pool.YES, pool.NO]))
+  if (!(3 * noise <= POOL_REMOVAL_ERROR))
+    return { error: 'The pools are too large to withdraw from exactly' }
+  const delta = amount / worst
+
+  const newPoolsByAnswer: MultiPools = {}
+  const newAnswers: MultiPools[string][] = []
+  for (let i = 0; i < ids.length; i++) {
+    const { pool, p } = answers[i]
+    const prob = getCpmmProbability(pool, p)
+    const newPool = {
+      YES: pool.YES - delta * base[i],
+      NO: pool.NO - delta * pool.NO,
+    }
+    if (!Number.isFinite(newPool.YES) || !Number.isFinite(newPool.NO))
+      return { error: 'An answer pool is not valid' }
+    if (!(newPool.YES >= floor) || !(newPool.NO >= floor))
+      return { error: 'Remaining liquidity too low' }
+    let newP = pForProbability(newPool, prob)
+    // Re-solving p can put a price a few ulps on the other side of 1% or 99%
+    // from where it was (an answer at exactly 1% to 0.0099999999999999998),
+    // and adds and the drizzle would then stop deepening it
+    // (isDeepenableProb). Move p back by ulps until it is on the same side.
+    for (
+      let tries = 0;
+      tries < 64 &&
+      isDeepenableProb(prob) &&
+      !isDeepenableProb(getCpmmProbability(newPool, newP));
+      tries++
+    ) {
+      const step = Math.max(Number.EPSILON * newP, Number.MIN_VALUE)
+      newP += getCpmmProbability(newPool, newP) < MIN_CPMM_PROB ? step : -step
+    }
+    if (
+      isDeepenableProb(prob) &&
+      !isDeepenableProb(getCpmmProbability(newPool, newP))
+    )
+      return { error: 'Withdrawing this would move a price' }
+    const inBand =
+      newP >= MIN_CPMM_PROB * (1 - MULTI_REMOVAL_TOLERANCE) &&
+      newP <= MAX_CPMM_PROB * (1 + MULTI_REMOVAL_TOLERANCE)
+    const notFurtherOut =
+      Math.abs(newP - 0.5) <= Math.abs(p - 0.5) + MULTI_REMOVAL_TOLERANCE
+    if (!(newP > 0 && newP < 1) || !(inBand || notFurtherOut))
+      return { error: 'Remaining liquidity too low at these prices' }
+    const newProb = getCpmmProbability(newPool, newP)
+    if (!(Math.abs(newProb - prob) <= MULTI_REMOVAL_TOLERANCE))
+      return { error: 'Withdrawing this would move a price' }
+    newPoolsByAnswer[ids[i]] = { pool: newPool, p: newP }
+    newAnswers.push({ pool: newPool, p: newP })
+  }
+
+  // What the pools as stored will really pay less if answer j wins,
+  // (Y_j − Y'_j) + Σ_{i≠j} (N_i − N'_i), less the amount, added up exactly
+  // (the NO sides' partials once, then j's own terms), so that no withdrawal
+  // pays out more than POOL_REMOVAL_ERROR beyond what the pools give up, or
+  // less. A split resolution pays a mix of these. With P and the bases
+  // summed exactly, this comes to at most ε·A + (n + 3)·ε·M / 2, M the
+  // largest side: 2.25 × noise, as A < P ≤ n·M. So pools that pass the size
+  // rule above always pass it.
+  const noPartials = exactPartials(
+    answers.flatMap(({ pool }, i) => [pool.NO, -newAnswers[i].pool.NO])
+  )
+  for (let j = 0; j < ids.length; j++) {
+    const error = exactSum([
+      ...noPartials,
+      answers[j].pool.YES,
+      -newAnswers[j].pool.YES,
+      -answers[j].pool.NO,
+      newAnswers[j].pool.NO,
+      -amount,
+    ])
+    if (!(Math.abs(error) <= POOL_REMOVAL_ERROR))
+      return { error: 'The pools are too large to withdraw this exactly' }
+  }
+  return { newPoolsByAnswer }
+}
+
+// Every provider holds LP shares in a market's pools: ownership units of its
+// liquidity (the `shares` of its provision rows; not YES or NO shares).
+// Liquidity that is added is first its provider's own pending liquidity and
+// holds no shares. As the drizzle puts each part of it into the pools, that
+// part is issued shares at what the pools, and the pending liquidity that
+// belongs to every provider, are worth at that moment (getLiquidityIssues,
+// from common/src/liquidity-units.ts): it buys in at the price a share has
+// then, so its provider neither takes part of what earlier providers gained
+// from traders nor pays for what they lost, whenever anybody else added.
+// Resolution pays the pools out by shares. A withdrawal pays every provider
+// their part of the amount and burns the shares that part is worth
+// (common/src/liquidity-withdrawal.ts), so a share keeps its value. Rows
+// from before shares were kept count their amount: an add at par, a
+// withdrawal taking its share off, as they were paid then.
+//
+// Shares are added up as the decimals the rows are kept as, exactly
+// (exactDecimalSum, what Postgres gives adding them up), so the order the
+// rows are read in can't change them, and a withdrawal works out every
+// share as the resolution after it will. A provider whose shares come to 0
+// or less holds none: we don't claw back from users that took out more than
+// they had.
+export const getLiquiditySharesByUser = (liquidities: LiquidityProvision[]) =>
+  mapValues(groupBy(liquidities, 'userId'), (rows) =>
+    Math.max(0, exactDecimalSum(rows.map((l) => l.shares ?? l.amount)))
   )
 
 export function getCpmmLiquidityPoolWeights(liquidities: LiquidityProvision[]) {
   if (liquidities.length === 0) return {} // this should never happen
 
-  const userAmounts = getNetLiquidityByUser(liquidities)
-  const totalAmount = sum(Object.values(userAmounts))
-  // ... unless they are all net liquidity leeches, in which case remaining liquidity goes to the first liquidizer (persumably the creator)
-  if (totalAmount === 0) {
-    const firstUser = minBy(liquidities, 'createdTime')!.userId
+  const userShares = getLiquiditySharesByUser(liquidities)
+  const totalShares = sumExactlyIfPossible(Object.values(userShares))
+  // ... unless nobody holds any, in which case remaining liquidity goes to
+  // the first liquidizer (presumably the creator): the earliest row, then
+  // the smallest id, whatever order they come in.
+  if (totalShares === 0) {
+    const firstUser = sortBy(liquidities, ['createdTime', 'id'])[0].userId
     return { [firstUser]: 1 }
   }
-  const weights = mapValues(userAmounts, (amount) => amount / totalAmount)
+  const weights = mapValues(userShares, (shares) => shares / totalShares)
   return omitBy(weights, (w) => w === 0)
 }
 
-// Withdrawn liquidity goes back to every provider in proportion to their share
-// of the pool. Each provider's net contribution then shrinks by the same
-// fraction, so nobody's share of what's left changes: what each is paid at
-// resolution, plus what they got back now, is what they'd have been paid
-// without the withdrawal, whichever way the market resolves. Withdrawing the
-// providers' whole net contribution would leave every share at 0 (and the
-// fallback above would give the rest to the first provider), so the amount
-// must stay below getLiquidityProvidersNetTotal.
+// The shares outstanding.
+export function getLiquiditySharesTotal(liquidities: LiquidityProvision[]) {
+  return sumExactlyIfPossible(
+    Object.values(getLiquiditySharesByUser(liquidities))
+  )
+}
+
+// What each provider has put in, net of what they've taken out, in mana:
+// what a cancellation refunds them (getMarketCancelPayouts). Exact, as the
+// decimals the rows are kept as, and not floored at 0.
+export const getLiquidityNetByUser = (liquidities: LiquidityProvision[]) =>
+  mapValues(groupBy(liquidities, 'userId'), (rows) =>
+    exactDecimalSum(rows.map((l) => l.amount))
+  )
+
+export function getLiquidityProvidersNetTotal(
+  liquidities: LiquidityProvision[]
+) {
+  return sumExactlyIfPossible(
+    Object.values(getLiquidityNetByUser(liquidities)).map((net) =>
+      Math.max(0, net)
+    )
+  )
+}
+
+// What a binary market's pool and pending liquidity are worth at its price:
+// the pool pays its YES shares if it resolves YES and its NO shares if NO,
+// and pending liquidity is paid either way.
+export function getCpmmPoolValue(
+  pool: { [outcome: string]: number },
+  p: number,
+  pending: number
+) {
+  const prob = getCpmmProbability(pool, p)
+  return exactSum([prob * pool.YES, (1 - prob) * pool.NO, pending])
+}
+
+// What a multiple choice market's pools and pending liquidity are worth at
+// its prices, where the answers sum to one: answer j winning pays
+// Y_j + Σ_{i≠j} N_i, so Σ_j q_j·(Y_j − N_j) + ΣN, with the answers'
+// probabilities q_j scaled to sum to exactly 1. Pending liquidity, the
+// market's and every answer's, is paid whichever answer wins.
+export function getCpmmMultiSumToOnePoolValue(
+  poolsByAnswer: MultiPools,
+  pending: number
+) {
+  const answers = Object.values(poolsByAnswer)
+  return getSumToOneValueAtProbs(
+    answers.map(({ pool }) => pool),
+    answers.map(({ pool, p }) => getCpmmProbability(pool, p)),
+    pending
+  )
+}
+
+const getSumToOneValueAtProbs = (
+  pools: { YES: number; NO: number }[],
+  probs: number[],
+  pending: number
+) => {
+  const totalProb = exactSum(probs)
+  return exactSum([
+    ...pools.flatMap((pool, i) => [
+      (probs[i] / totalProb) * pool.YES,
+      -(probs[i] / totalProb) * pool.NO,
+      pool.NO,
+    ]),
+    pending,
+  ])
+}
+
+// The pool a trade to probability `prob` would leave: trades keep
+// Y^p · N^(1−p), and at `prob` Y/N = p(1 − prob) / ((1 − p) prob).
+export function getCpmmPoolAtProb(
+  pool: { [outcome: string]: number },
+  p: number,
+  prob: number
+) {
+  const ratio = (p * (1 - prob)) / ((1 - p) * prob)
+  const NO = pool.NO * (pool.YES / (pool.NO * ratio)) ** p
+  return { YES: ratio * NO, NO }
+}
+
+// What a pool is worth, on its curve as it is, at price `prob`: the pool a
+// trade there would leave, valued at that price. Greatest at prob = p,
+// where YES = NO, and falling the further the price is from p on either
+// side, so the most over any set of prices is at the one nearest p from
+// below or from above.
+export function getCpmmPoolValueAtProb(
+  pool: { [outcome: string]: number },
+  p: number,
+  prob: number
+) {
+  const q = clampReferenceProb(prob)
+  const at = getCpmmPoolAtProb(pool, p, q)
+  return exactSum([q * at.YES, (1 - q) * at.NO])
+}
+
+// A price a trade can reach: strictly between 0 and 1.
+const clampReferenceProb = (prob: number) =>
+  Math.min(1 - 1e-12, Math.max(1e-12, prob))
+
+// What a new answer's liquidity is issued shares at, on a multiple choice
+// market whose answers sum to one. An answer's cost goes straight into the
+// pools, with no wait for the drizzle and its check of the prices
+// (common/src/liquidity-drizzle.ts), so it is priced here instead: each
+// answer's pool at the most it is worth at its price now or at any of the
+// prices its bets started or ended at over the drizzle's window
+// (`visitedByAnswer`), added up, plus pending liquidity, if that is more
+// than the pools at their prices now.
+//
+// Trades have no fees, so a price can be moved far and moved back for
+// nothing, and a pool moved away from where it sat is worth little at the
+// moved price: shares issued at that would buy the earlier providers'
+// liquidity for a fraction of what it is worth once the price is back.
+// Every price the window's bets passed through counts, the trade moving the
+// price back included. So the answer's liquidity pays the higher price, and
+// is never issued more than the price now gives.
+//
+// With the answers' prices summing to one, the pools are worth what each
+// is worth at its own price added up (getCpmmMultiSumToOnePoolValue), so
+// this is at least what they were worth at any moment of the window, if
+// more where answers' best prices came at different moments.
+export function getCpmmMultiSumToOneShareIssueValue(
+  poolsByAnswer: MultiPools,
+  pending: number,
+  visitedByAnswer: { [answerId: string]: number[] }
+) {
+  const now = getCpmmMultiSumToOnePoolValue(poolsByAnswer, pending)
+  const most = Object.entries(poolsByAnswer).map(([id, { pool, p }]) =>
+    Math.max(
+      ...[getCpmmProbability(pool, p), ...(visitedByAnswer[id] ?? [])].map(
+        (prob) => getCpmmPoolValueAtProb(pool, p, prob)
+      )
+    )
+  )
+  const ref = exactSum([...most, pending])
+  return Number.isNaN(ref) || Number.isNaN(now) ? NaN : Math.max(now, ref)
+}
+
+// The shares liquidity of `amount` is issued as it goes into pools that,
+// with the pending liquidity that belongs to every provider, are worth
+// `poolValue` just before it: amount × (shares out / poolValue), the price a
+// share has then. Where nobody holds shares yet (a new market), at par. NaN
+// where shares are out but the pools have no value to price at.
+export function getNewLiquidityShares(
+  liquidities: LiquidityProvision[],
+  amount: number,
+  poolValue: number
+) {
+  const totalShares = getLiquiditySharesTotal(liquidities)
+  if (!(totalShares > 0)) return amount
+  if (!(poolValue > 0)) return NaN
+  return (amount * totalShares) / poolValue
+}
+
+// Where nobody holds shares but the pools are worth something (every
+// provider has taken out at least what they had), resolution pays them to
+// the first provider (getCpmmLiquidityPoolWeights). Liquidity issued shares
+// then would hold every share and take all of it, so the first provider is
+// first granted shares worth the pools, at par: a row with amount 0, after
+// an offset bringing them to 0 if their rows come to less
+// (getLiquiditySharesOffset; kept apart, so a hole far larger than the
+// pools can't round the grant away). None is due where someone holds
+// shares, or there are no rows or no value.
+export function getLiquiditySharesGrant(
+  liquidities: LiquidityProvision[],
+  poolValue: number
+) {
+  if (liquidities.length === 0 || !(poolValue > 0)) return undefined
+  if (getLiquiditySharesTotal(liquidities) > 0) return undefined
+  const userId = sortBy(liquidities, ['createdTime', 'id'])[0].userId
+  return { userId, shares: poolValue }
+}
+
+// A provider's rows added up, before the floor at 0.
+const getRawShares = (liquidities: LiquidityProvision[], userId: string) =>
+  exactDecimalSum(
+    liquidities
+      .filter((l) => l.userId === userId)
+      .map((l) => l.shares ?? l.amount)
+  )
+
+// A provider whose rows come to fewer than 0 shares (from before shares were
+// kept: they took out more than they had) holds none, and shares issued to
+// them would only fill that hole: an issue to them first brings them back
+// to 0, with a row of amount 0 and these shares. Nobody's share moves.
+export function getLiquiditySharesOffset(
+  liquidities: LiquidityProvision[],
+  userId: string
+) {
+  const raw = getRawShares(liquidities, userId)
+  return raw < 0 ? -raw : undefined
+}
+
+// How many rows of amount 0 an offset may take. The first brings its
+// provider's rows to the double nearest 0 shares; the next take off what the
+// decimals the rows are kept as still leave (rows of +10.000000000000002 and
+// -110 need 99.999999999999998, which no single double is).
+const MAX_OFFSET_ROWS = 4
+
+// The shares each of `adds` is issued going into pools valued at
+// `poolValue`, all at the one price a share has before any of them, and the
+// rows of amount 0 due before them: the first provider's offset and grant
+// (getLiquiditySharesGrant), then the offset of each provider issued to
+// whose rows come to less than 0. An offset is as many rows as bring its
+// provider to exactly 0 as decimals, up to MAX_OFFSET_ROWS.
+//
+// `valid` is false, and every issue NaN, where the price itself can't be
+// trusted: shares that aren't a positive finite number, a grant that
+// doesn't leave the first provider holding the pools' value, or a first
+// provider no offset brings to 0. A provider whose own offset can't be made
+// exact is `deferred`: their issues are NaN and their liquidity waits, and
+// everyone else is issued at the same price (an offset only brings its
+// provider to 0, so it moves nobody's shares and not the price).
+export function getLiquidityIssues(
+  liquidities: LiquidityProvision[],
+  adds: { userId: string; amount: number }[],
+  poolValue: number
+) {
+  const adjustments: { userId: string; shares: number }[] = []
+  if (adds.length === 0)
+    return {
+      adjustments,
+      shares: [] as number[],
+      totalShares: getLiquiditySharesTotal(liquidities),
+      valid: true,
+      deferred: [] as string[],
+    }
+  // The rows that bring `id` to exactly 0 shares, if their rows come to
+  // less; undefined if MAX_OFFSET_ROWS rows can't.
+  const offsetFor = (rows: LiquidityProvision[], id: string) => {
+    const added: { userId: string; shares: number }[] = []
+    if (!(getRawShares(rows, id) < 0)) return added
+    for (let i = 0; i <= MAX_OFFSET_ROWS; i++) {
+      const raw = getRawShares([...rows, ...added.map(adjustmentRow)], id)
+      if (raw === 0) return added
+      if (!Number.isFinite(raw) || i === MAX_OFFSET_ROWS) return undefined
+      added.push({ userId: id, shares: -raw })
+    }
+    return undefined
+  }
+  let invalid = false
+  const grant = getLiquiditySharesGrant(liquidities, poolValue)
+  if (grant) {
+    const offset = offsetFor(liquidities, grant.userId)
+    if (offset) adjustments.push(...offset)
+    else invalid = true
+    adjustments.push(grant)
+  }
+  const deferred = new Set<string>()
+  for (const userId of uniq(adds.map((a) => a.userId))) {
+    const offset = offsetFor(
+      [...liquidities, ...adjustments.map(adjustmentRow)],
+      userId
+    )
+    if (offset) adjustments.push(...offset)
+    else deferred.add(userId)
+  }
+  const rows = [...liquidities, ...adjustments.map(adjustmentRow)]
+  // One price for every add: the shares out and the value before them.
+  const totalShares = getLiquiditySharesTotal(rows)
+  const shares = adds.map(({ userId, amount }) =>
+    deferred.has(userId)
+      ? NaN
+      : !(totalShares > 0)
+      ? amount
+      : !(poolValue > 0)
+      ? NaN
+      : (amount * totalShares) / poolValue
+  )
+  const issued = shares.filter((_, i) => !deferred.has(adds[i].userId))
+  const total = totalShares + sum(issued)
+  const granted = grant ? getLiquiditySharesByUser(rows)[grant.userId] ?? 0 : 0
+  const valid =
+    !invalid &&
+    issued.every((s) => Number.isFinite(s) && s > 0) &&
+    Number.isFinite(total) &&
+    adjustments.every((a) => Number.isFinite(a.shares)) &&
+    (!grant || Math.abs(granted - poolValue) <= 1e-9 * poolValue)
+  return {
+    adjustments,
+    shares: valid ? shares : shares.map(() => NaN),
+    // The shares out before the adds, the adjustments counted.
+    totalShares,
+    valid,
+    deferred: [...deferred],
+  }
+}
+
+// The same for one add: the rows of amount 0 due first, and its shares
+// (NaN where nothing can be issued).
+export function getLiquidityIssue(
+  liquidities: LiquidityProvision[],
+  userId: string,
+  amount: number,
+  poolValue: number
+) {
+  const { adjustments, shares } = getLiquidityIssues(
+    liquidities,
+    [{ userId, amount }],
+    poolValue
+  )
+  return { adjustments, shares: shares[0] }
+}
+
+const adjustmentRow = (a: { userId: string; shares: number }) =>
+  ({
+    userId: a.userId,
+    contractId: '',
+    amount: 0,
+    shares: a.shares,
+    createdTime: Infinity,
+  } as LiquidityProvision)
+
+// On a market that keeps no LP shares yet, withdrawn liquidity goes back to
+// every provider in proportion to what they have put in, net: what each is
+// paid at resolution, plus what they got back now, is what they'd have been
+// paid without the withdrawal, whichever way the market resolves. (Once a
+// market keeps LP shares, getLiquidityWithdrawalPlan in
+// common/src/liquidity-withdrawal.ts works the amounts out.)
 export function getLiquidityWithdrawalShares(
   liquidities: LiquidityProvision[],
   amount: number
@@ -1707,10 +2442,24 @@ export function getLiquidityWithdrawalShares(
   return mapValues(weights, (weight) => weight * amount)
 }
 
-export function getLiquidityProvidersNetTotal(
-  liquidities: LiquidityProvision[]
+// Whether a market's settlement rounds within PAYOUT_ROUNDING_ERROR: 16 ulps
+// of `settlementScale`, which bounds any amount resolution or a cancellation
+// can credit a provider, or add up on the way: the most the pools and
+// pending liquidity pay the providers in any outcome (`maxPayout`), plus the
+// providers' net total (a cancellation refunds each one's net), plus the
+// largest of their own trading positions, sales and loans on the market,
+// which settlement adds to their liquidity payout in one sum. It refuses
+// markets whose providers could be credited around 1.4e10 and up.
+export function liquiditySettlementRoundsExactly(
+  maxPayout: number,
+  settlementScale = maxPayout
 ) {
-  return sum(Object.values(getNetLiquidityByUser(liquidities)))
+  const u = Number.EPSILON / 2
+  return (
+    maxPayout >= 0 &&
+    settlementScale >= maxPayout &&
+    16 * u * settlementScale <= PAYOUT_ROUNDING_ERROR
+  )
 }
 
 const getK = (pool: { [outcome: string]: number }) => {

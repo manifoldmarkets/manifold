@@ -3537,6 +3537,249 @@ export type Database = {
         }
         Relationships: []
       }
+      sports_kickoff_liquidity_actions: {
+        Row: {
+          action: string
+          attempts: number
+          contract_id: string
+          created_time: string
+          cycle: number
+          due_time: string
+          emergency_detail: Json | null
+          emergency_observed_time: string | null
+          emergency_reason: string | null
+          finished_time: string | null
+          give_up_time: string
+          id: number
+          idempotency_key: string
+          kickoff_time: string
+          last_error: string | null
+          next_attempt_time: string | null
+          plan: Json
+          planned_amount: number | null
+          result: Json | null
+          seq: number
+          state: string
+          updated_time: string
+        }
+        Insert: {
+          action: string
+          attempts?: number
+          contract_id: string
+          created_time?: string
+          cycle?: number
+          due_time: string
+          emergency_detail?: Json | null
+          emergency_observed_time?: string | null
+          emergency_reason?: string | null
+          finished_time?: string | null
+          give_up_time: string
+          id?: number
+          idempotency_key: string
+          kickoff_time: string
+          last_error?: string | null
+          next_attempt_time?: string | null
+          plan?: Json
+          planned_amount?: number | null
+          result?: Json | null
+          seq?: number
+          state?: string
+          updated_time?: string
+        }
+        Update: {
+          action?: string
+          attempts?: number
+          contract_id?: string
+          created_time?: string
+          cycle?: number
+          due_time?: string
+          emergency_detail?: Json | null
+          emergency_observed_time?: string | null
+          emergency_reason?: string | null
+          finished_time?: string | null
+          give_up_time?: string
+          id?: number
+          idempotency_key?: string
+          kickoff_time?: string
+          last_error?: string | null
+          next_attempt_time?: string | null
+          plan?: Json
+          planned_amount?: number | null
+          result?: Json | null
+          seq?: number
+          state?: string
+          updated_time?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: 'sports_kickoff_liquidity_actions_contract_id_fkey'
+            columns: ['contract_id']
+            isOneToOne: false
+            referencedRelation: 'contracts'
+            referencedColumns: ['id']
+          }
+        ]
+      }
+      sports_kickoff_liquidity_carried: {
+        Row: {
+          contract_id: string
+          hypothetical: Json
+          updated_time: string
+        }
+        Insert: {
+          contract_id: string
+          hypothetical: Json
+          updated_time?: string
+        }
+        Update: {
+          contract_id?: string
+          hypothetical?: Json
+          updated_time?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: 'sports_kickoff_liquidity_carried_contract_id_fkey'
+            columns: ['contract_id']
+            isOneToOne: true
+            referencedRelation: 'contracts'
+            referencedColumns: ['id']
+          }
+        ]
+      }
+      sports_kickoff_liquidity_dry_runs: {
+        Row: {
+          action: string
+          attempts: number
+          contract_id: string
+          created_time: string
+          cycle: number
+          due_time: string
+          emergency_detail: Json | null
+          emergency_observed_time: string | null
+          emergency_reason: string | null
+          finished_time: string | null
+          give_up_time: string
+          id: number
+          idempotency_key: string
+          kickoff_time: string
+          last_error: string | null
+          next_attempt_time: string | null
+          plan: Json
+          planned_amount: number | null
+          result: Json | null
+          seq: number
+          state: string
+          updated_time: string
+        }
+        Insert: {
+          action: string
+          attempts?: number
+          contract_id: string
+          created_time?: string
+          cycle?: number
+          due_time: string
+          emergency_detail?: Json | null
+          emergency_observed_time?: string | null
+          emergency_reason?: string | null
+          finished_time?: string | null
+          give_up_time: string
+          id?: number
+          idempotency_key: string
+          kickoff_time: string
+          last_error?: string | null
+          next_attempt_time?: string | null
+          plan?: Json
+          planned_amount?: number | null
+          result?: Json | null
+          seq?: number
+          state?: string
+          updated_time?: string
+        }
+        Update: {
+          action?: string
+          attempts?: number
+          contract_id?: string
+          created_time?: string
+          cycle?: number
+          due_time?: string
+          emergency_detail?: Json | null
+          emergency_observed_time?: string | null
+          emergency_reason?: string | null
+          finished_time?: string | null
+          give_up_time?: string
+          id?: number
+          idempotency_key?: string
+          kickoff_time?: string
+          last_error?: string | null
+          next_attempt_time?: string | null
+          plan?: Json
+          planned_amount?: number | null
+          result?: Json | null
+          seq?: number
+          state?: string
+          updated_time?: string
+        }
+        Relationships: []
+      }
+      sports_kickoff_liquidity_heartbeat: {
+        Row: {
+          id: string
+          line: string
+          mode: string
+          switches: Json
+          updated_time: string
+        }
+        Insert: {
+          id: string
+          line: string
+          mode: string
+          switches: Json
+          updated_time?: string
+        }
+        Update: {
+          id?: string
+          line?: string
+          mode?: string
+          switches?: Json
+          updated_time?: string
+        }
+        Relationships: []
+      }
+      sports_kickoff_liquidity_modes: {
+        Row: {
+          live_from: string | null
+          live_until: string | null
+          mode: string
+          target: string
+          updated_by: string
+          updated_time: string
+        }
+        Insert: {
+          live_from?: string | null
+          live_until?: string | null
+          mode: string
+          target: string
+          updated_by: string
+          updated_time?: string
+        }
+        Update: {
+          live_from?: string | null
+          live_until?: string | null
+          mode?: string
+          target?: string
+          updated_by?: string
+          updated_time?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: 'sports_kickoff_liquidity_modes_updated_by_fkey'
+            columns: ['updated_by']
+            isOneToOne: false
+            referencedRelation: 'users'
+            referencedColumns: ['id']
+          }
+        ]
+      }
       sports_leaderboards: {
         Row: {
           entries: Json

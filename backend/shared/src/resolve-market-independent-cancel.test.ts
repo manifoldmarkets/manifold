@@ -149,7 +149,11 @@ beforeEach(() => {
     tx: async (
       _options: unknown,
       work: (task: SupabaseTransaction) => Promise<unknown>
-    ) => work({ multi } as unknown as SupabaseTransaction),
+    ) =>
+      work({
+        multi,
+        oneOrNone: jest.fn().mockResolvedValue({}),
+      } as unknown as SupabaseTransaction),
   } as unknown as ReturnType<typeof createSupabaseDirectClient>)
   // Each resolution reads the market as the last one's writes left it.
   jest

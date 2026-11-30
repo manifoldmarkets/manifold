@@ -1,0 +1,469 @@
+import { sum } from 'lodash'
+import {
+  cpmmMulti2SumToOneCreationPools,
+  getCpmmPoolValue,
+  getCpmmProbability,
+  MultiPools,
+} from './calculate-cpmm'
+import { Contract, CPMMContract } from './contract'
+import { LiquidityProvision } from './liquidity-provision'
+import {
+  getAddLiquidityFields,
+  getLiquidityDeployPlan,
+  getPendingReconciliation,
+  getRowDeployAmount,
+  isWritableDeployPlan,
+  LiquidityDeployPlan,
+} from './liquidity-units'
+import {
+  getLiquidityWithdrawalPlan,
+  largestThatFits,
+  LiquidityWithdrawalPlan,
+  LiquidityWithdrawalRefusal,
+  LiquidityWithdrawalRequest,
+} from './liquidity-withdrawal'
+import { getLiquidityPoolPayouts } from './payouts-fixed'
+import { exactDecimalSum } from './util/math'
+
+const ON = { lpUnitsEnabled: true, linkedPoolWithdrawalEnabled: true }
+const OFF = { lpUnitsEnabled: false, linkedPoolWithdrawalEnabled: false }
+
+let nextTime = 1
+const par = (userId: string, amount: number, id = userId) =>
+  ({
+    id,
+    userId,
+    amount,
+    contractId: 'm',
+    createdTime: nextTime++,
+  } as LiquidityProvision)
+const add = (userId: string, amount: number, id: string, pending = amount) =>
+  ({ ...par(userId, amount, id), shares: 0, pending } as LiquidityProvision)
+
+const binaryMarket = (
+  pool: { YES: number; NO: number },
+  subsidyPool = 0,
+  p = 0.5
+) =>
+  ({
+    id: 'm',
+    mechanism: 'cpmm-1',
+    outcomeType: 'BINARY',
+    creatorId: 'house',
+    token: 'MANA',
+    isResolved: false,
+    pool,
+    p,
+    subsidyPool,
+    totalLiquidity: 0,
+  } as unknown as Contract)
+const linkedMarket = (pools: MultiPools, subsidyPool = 0) =>
+  ({
+    id: 'm',
+    mechanism: 'cpmm-multi-2',
+    outcomeType: 'MULTIPLE_CHOICE',
+    shouldAnswersSumToOne: true,
+    creatorId: 'house',
+    token: 'MANA',
+    isResolved: false,
+    subsidyPool,
+    totalLiquidity: 0,
+    answers: Object.entries(pools).map(([id, { pool, p }]) => ({
+      id,
+      poolYes: pool.YES,
+      poolNo: pool.NO,
+      p,
+      prob: getCpmmProbability(pool, p),
+      subsidyPool: 0,
+    })),
+  } as unknown as Contract)
+
+const planFor = (
+  contract: Contract,
+  rows: LiquidityProvision[],
+  request: LiquidityWithdrawalRequest,
+  switches = ON,
+  userId = 'house'
+) =>
+  getLiquidityWithdrawalPlan(
+    { contract, liquidities: rows, userId },
+    request,
+    switches
+  )
+const accepted = (r: LiquidityWithdrawalPlan | LiquidityWithdrawalRefusal) => {
+  if (!r.ok) throw new Error(`refused: ${r.code}: ${r.message}`)
+  return r
+}
+
+describe('the most a withdrawal names', () => {
+  it('is never a cent under an amount that passes (the GPT reviewer: 1.15, not 1.14)', () => {
+    // A pool at its floor: only the 1.15 pending can come out.
+    const contract = binaryMarket({ YES: 100, NO: 100 }, 1.15)
+    const rows = [par('house', 1000)]
+    const plan = accepted(planFor(contract, rows, { amount: 1.15 }))
+    expect(plan.mostWithdrawable).toBe(1.15)
+    for (const amount of [0.07, 0.29, 0.57, 1.13, 1.14])
+      expect(
+        accepted(
+          planFor(binaryMarket({ YES: 100, NO: 100 }, amount), rows, { amount })
+        ).mostWithdrawable
+      ).toBe(amount)
+  })
+})
+
+describe('the search for the most that passes', () => {
+  it('ends past 2^53 cents, where a double cannot hold every cent (the GPT reviewer: 1e14 pending)', () => {
+    // Everything to Ṁ1e14 passes, and nothing above it: the search comes
+    // down to two neighbouring doubles 2 cents apart, with none between.
+    let calls = 0
+    const most = largestThatFits(1e14 + 100, (amount) => {
+      if (++calls > 1200) throw new Error('the search did not end')
+      return amount <= 1e14
+    })
+    expect(most).toBe(1e14)
+    expect(calls).toBeLessThan(80)
+  })
+
+  it('takes no more steps than the largest finite amount needs', () => {
+    let calls = 0
+    const most = largestThatFits(Number.MAX_VALUE / 200, (amount) => {
+      calls++
+      return amount <= 1
+    })
+    expect(most).toBe(1)
+    expect(calls).toBeLessThanOrEqual(1102)
+  })
+
+  it('answers a small request on a market at its floor with 1e14 pending (the GPT reviewer)', () => {
+    const contract = binaryMarket({ YES: 100, NO: 100 }, 1e14)
+    const rows = [par('house', 1e14 + 100)]
+    const plan = accepted(planFor(contract, rows, { amount: 5 }, OFF))
+    expect(plan.snapshot.mode).toBe('legacy')
+    expect(plan.amountPlanned).toBe(5)
+    expect(plan.mostWithdrawable).toBe(1e14)
+  })
+})
+
+describe('a market that keeps no LP shares', () => {
+  it('takes the most up to the target before falling back to the pending alone (the GPT reviewer)', () => {
+    // A sole provider at par, a pool of 200 a side and 20 pending: 170 is
+    // wanted, the floor allows 120.
+    const contract = binaryMarket({ YES: 200, NO: 200 }, 20)
+    const plan = accepted(
+      planFor(
+        contract,
+        [par('house', 220)],
+        { allPendingThenPoolsDownTo: 50 },
+        OFF
+      )
+    )
+    expect(plan.snapshot.mode).toBe('legacy')
+    expect(plan.amountPlanned).toBe(120)
+    expect(plan.after.pool).toEqual({ YES: 100, NO: 100 })
+  })
+
+  it('takes a lopsided pool down to its floor, as branch A did (the GPT reviewer: 1e8 / 1e7 at p 0.9)', () => {
+    // Its price and value as stored come back a hair off, which a market
+    // that keeps LP shares refuses (below); branch A paid it, and so does
+    // this. Every amount up to the floor passes, so the most is the floor.
+    const contract = binaryMarket({ YES: 1e8, NO: 1e7 }, 0, 0.9)
+    const rows = [par('house', 1e8)]
+    const plan = accepted(planFor(contract, rows, { amount: 9999900 }, OFF))
+    expect(plan.snapshot.mode).toBe('legacy')
+    expect(plan.after.pool).toEqual({ YES: 90000100, NO: 100 })
+    expect(plan.mostWithdrawable).toBe(9999900)
+    for (const amount of [1, 5e6, 9999000, 9999899.99, 9999900]) {
+      const each = accepted(planFor(contract, rows, { amount }, OFF))
+      expect(each.mostWithdrawable).toBe(9999900)
+    }
+    expect(planFor(contract, rows, { amount: 9999900.01 }, OFF)).toMatchObject({
+      ok: false,
+      code: 'floor',
+      mostWithdrawable: 9999900,
+    })
+    // Lopsided enough that the price comes back 1.04e-9 off: branch A paid
+    // it (the branch A cases), and a market that keeps LP shares refuses it.
+    const off = binaryMarket({ YES: 1e9, NO: 1e8 }, 0, 0.999)
+    const big = [par('house', 1e9)]
+    expect(accepted(planFor(off, big, { amount: 99999900 }, OFF)).after.p).toBe(
+      0.9999999988877769
+    )
+    expect(planFor(off, big, { amount: 99999900 }, ON)).toMatchObject({
+      ok: false,
+      code: 'price',
+    })
+  })
+
+  it('never names a most below an amount it accepts, where rounding near everything refuses less (the GPT reviewer)', () => {
+    // Pending only, so no pool limit binds: near the providers' whole net,
+    // the share-shift check's rounding refuses some amounts just under ones
+    // it passes. A plan names at least what it plans.
+    const contract = binaryMarket({ YES: 1000, NO: 1000 }, 9e9)
+    const rows = [par('house', 4e9), par('bob', 2.9e9)]
+    const searched = accepted(
+      planFor(contract, rows, { amount: 1 }, OFF)
+    ).mostWithdrawable
+    const amount = 6894954074.95
+    expect(amount).toBeGreaterThan(searched)
+    const plan = accepted(planFor(contract, rows, { amount }, OFF))
+    expect(plan.amountPlanned).toBe(amount)
+    expect(plan.mostWithdrawable).toBeGreaterThanOrEqual(amount)
+    // What it names passes.
+    accepted(planFor(contract, rows, { amount: plan.mostWithdrawable }, OFF))
+  })
+
+  it('names at least what a request down to a target plans, there too', () => {
+    // 6e9 pending and a pool of 1e9 a side, down to a target that asks
+    // for an amount the share-shift check passes above the searched most.
+    const contract = binaryMarket({ YES: 1e9, NO: 1e9 }, 6e9)
+    const rows = [par('house', 4e9), par('bob', 2.9e9)]
+    const searched = accepted(
+      planFor(contract, rows, { amount: 1 }, OFF)
+    ).mostWithdrawable
+    const plan = accepted(
+      planFor(contract, rows, { allPendingThenPoolsDownTo: 105052499.63 }, OFF)
+    )
+    expect(plan.amountPlanned).toBe(plan.amountAsked)
+    expect(plan.amountPlanned).toBeGreaterThan(searched)
+    expect(plan.mostWithdrawable).toBeGreaterThanOrEqual(plan.amountPlanned)
+  })
+
+  it('withdraws from pools too large for the settlement bound, as branch A did (#4391)', () => {
+    const contract = binaryMarket({ YES: 1e10, NO: 1e10 })
+    const plan = accepted(
+      planFor(contract, [par('house', 1e10)], { amount: 1 }, OFF)
+    )
+    expect(plan.after.pool).toEqual({ YES: 1e10 - 1, NO: 1e10 - 1 })
+    // On a market that keeps LP shares the bound holds, and the refusal
+    // says nothing can be withdrawn.
+    const refused = planFor(contract, [par('house', 1e10)], { amount: 1 }, ON)
+    expect(refused).toMatchObject({
+      ok: false,
+      code: 'settlement',
+      mostWithdrawable: 0,
+    })
+  })
+})
+
+describe('what a withdrawal leaves in the pools', () => {
+  it('keeps every side at 100 as stored, not a hair under (the GPT reviewer)', () => {
+    const pools: MultiPools = {
+      a: { pool: { YES: 100, NO: 100 }, p: 0.5 },
+      b: { pool: { YES: 100, NO: 100 }, p: 0.5 },
+    }
+    const refused = planFor(linkedMarket(pools), [par('house', 200)], {
+      amount: 1e-7,
+    })
+    expect(refused).toMatchObject({ ok: false, code: 'floor' })
+  })
+
+  it("refuses a binary removal whose pools as stored aren't worth exactly the credit less (the GPT reviewer)", () => {
+    // YES 1e8, NO 1e7, p 0.9: the price comes back a hair off, and the
+    // pool would be worth 0.0019 more or less than what was paid out.
+    const contract = binaryMarket({ YES: 1e8, NO: 1e7 }, 0, 0.9)
+    const result = planFor(contract, [par('house', 1e8)], { amount: 9999900 })
+    expect(result.ok).toBe(false)
+    // An ordinary removal passes, and the pool is worth exactly the
+    // credit less, at the same price.
+    const ok = accepted(
+      planFor(
+        binaryMarket({ YES: 3000, NO: 2000 }, 0, 0.5),
+        [par('house', 3000)],
+        {
+          amount: 700,
+        }
+      )
+    )
+    const before = getCpmmPoolValue({ YES: 3000, NO: 2000 }, 0.5, 0)
+    const after = getCpmmPoolValue(ok.after.pool!, ok.after.p!, 0)
+    expect(Math.abs(before - after - 700)).toBeLessThanOrEqual(2.5e-5)
+  })
+})
+
+describe('the drizzle', () => {
+  const run = (
+    pools: Parameters<typeof getLiquidityDeployPlan>[0]['pools'],
+    buckets: Parameters<typeof getLiquidityDeployPlan>[0]['buckets'],
+    liquidities: LiquidityProvision[]
+  ) =>
+    getLiquidityDeployPlan({
+      pools,
+      buckets,
+      liquidities,
+      jointPace: { market: 0.5, answer: 0.5 },
+      now: 1,
+    })
+
+  it('puts a tiny add in whole rather than leave a remainder it never comes back for (the GPT reviewer)', () => {
+    expect(getRowDeployAmount({ amount: 1.2e-7, pending: 1.2e-7 })).toBe(1.2e-7)
+    const plan = run(
+      { kind: 'binary', pool: { YES: 1000, NO: 1000 }, p: 0.5 },
+      { market: 1.2e-7, answers: {} },
+      [par('a', 1000), add('b', 1.2e-7, 'b1')]
+    )
+    expect(plan.rows).toEqual([
+      expect.objectContaining({ id: 'b1', amount: 1.2e-7, pending: 0 }),
+    ])
+    // A larger add still goes in a quarter at a time.
+    expect(getRowDeployAmount({ amount: 100, pending: 100 })).toBe(25)
+  })
+
+  it("takes nothing off pending that the pools can't hold (the GPT reviewer: 2^55)", () => {
+    const plan = run(
+      { kind: 'binary', pool: { YES: 2 ** 55, NO: 2 ** 55 }, p: 0.5 },
+      { market: 4, answers: {} },
+      [par('a', 2 ** 55), add('b', 4, 'b1')]
+    )
+    // A quarter of 4 is under a pool side's ulp: no side would move.
+    expect(plan.rows).toEqual([])
+    expect(plan.amount).toBe(0)
+    expect(plan.buckets[0]).toMatchObject({ after: 4, own: 0, joint: 0 })
+    expect(plan.buckets[0].waits).toMatch(/so little/)
+  })
+
+  it('leaves a bucket that gives nothing exactly as it was, however large (the GPT reviewer)', () => {
+    const answers = Object.fromEntries(
+      cpmmMulti2SumToOneCreationPools([0.5, 0.3, 0.2], 3000).map((x, i) => [
+        'a' + i,
+        { pool: { YES: x.poolYes, NO: x.poolNo }, p: x.p },
+      ])
+    )
+    // Answer a2's bucket holds a huge add of its provider's own, but its
+    // pool is moved out of band, so it waits; a0's add goes in.
+    answers.a2 = {
+      pool: { YES: answers.a2.pool.YES * 1e6, NO: answers.a2.pool.NO },
+      p: answers.a2.p,
+    }
+    const plan = run(
+      { kind: 'linked', answers },
+      { market: 0, answers: { a0: 20, a1: 0, a2: 2 ** 1020 } },
+      [
+        par('a', 3000),
+        { ...add('b', 20, 'b1'), answerId: 'a0' },
+        { ...add('z', 2 ** 1020, 'z1'), answerId: 'a2' },
+      ]
+    )
+    const a2 = plan.buckets.find((b) => b.answerId === 'a2')!
+    expect(a2.after).toBe(2 ** 1020)
+    expect(plan.rows.map((r) => r.id)).toEqual(['b1'])
+    expect(isWritableDeployPlan(plan)).toBe(true)
+  })
+
+  it('says a plan with a number that cannot be stored is not to be written', () => {
+    const plan = run(
+      { kind: 'binary', pool: { YES: 1000, NO: 1000 }, p: 0.5 },
+      { market: 100, answers: {} },
+      [par('a', 1000), add('b', 100, 'b1')]
+    )
+    expect(isWritableDeployPlan(plan)).toBe(true)
+    const broken = (change: (p: LiquidityDeployPlan) => void) => {
+      const copy = structuredClone(plan)
+      change(copy)
+      return isWritableDeployPlan(copy)
+    }
+    expect(broken((p) => (p.buckets[0].after = NaN))).toBe(false)
+    expect(broken((p) => (p.buckets[0].after = -1))).toBe(false)
+    expect(broken((p) => (p.pools[0].after.pool.YES = Infinity))).toBe(false)
+    expect(broken((p) => (p.pools[0].after.p = 1))).toBe(false)
+    expect(broken((p) => (p.rows[0].shares = NaN))).toBe(false)
+    expect(broken((p) => (p.rows[0].pending = -0.5))).toBe(false)
+  })
+})
+
+describe('resolution', () => {
+  it('pays out exactly what the pool holds, as the decimals it is credited as (the GPT reviewer)', () => {
+    const contract = {
+      pool: { YES: 100, NO: 50 },
+      subsidyPool: 0,
+    } as unknown as CPMMContract
+    const rows = [par('a', 10, 'a'), par('b', 10, 'b'), par('c', 10, 'c')]
+    const payouts = getLiquidityPoolPayouts(contract, 'YES', rows)
+    expect(payouts).toHaveLength(3)
+    expect(exactDecimalSum(payouts.map((p) => p.payout))).toBe(100)
+    // Off by no more than rounding for anyone.
+    for (const p of payouts) expect(p.payout).toBeCloseTo(100 / 3, 12)
+    // The same with pending of a provider's own.
+    const own = getLiquidityPoolPayouts(
+      {
+        pool: { YES: 100, NO: 50 },
+        subsidyPool: 30,
+      } as unknown as CPMMContract,
+      'YES',
+      [...rows, add('d', 30, 'd')]
+    )
+    expect(exactDecimalSum(own.map((p) => p.payout))).toBe(130)
+    expect(sum(own.map((p) => p.payout))).toBeCloseTo(130, 9)
+  })
+})
+
+describe('pending of a scheduler from before LP shares', () => {
+  it('is brought down to what its bucket holds before an add is counted in (the GPT reviewer)', () => {
+    // B added 100, an old scheduler put it all in as if it were joint, and
+    // the bucket is empty: B's row still says 100.
+    const rows = [par('a', 1000), add('b', 100, 'b1')]
+    expect(getPendingReconciliation({ market: 0, answers: {} }, rows)).toEqual([
+      { id: 'b1', before: 100, after: 0 },
+    ])
+    // Half of it put in: B's row says 100, the bucket holds 50.
+    expect(getPendingReconciliation({ market: 50, answers: {} }, rows)).toEqual(
+      [{ id: 'b1', before: 100, after: 50 }]
+    )
+    // A bucket that holds what its rows say needs nothing.
+    expect(
+      getPendingReconciliation({ market: 100, answers: {} }, rows)
+    ).toEqual([])
+    // C then adds 100: once B's row is down to 0, C owns all of it, and
+    // resolution pays it back to C whole.
+    const reconciled = [
+      par('a', 1000),
+      add('b', 100, 'b1', 0),
+      add('c', 100, 'c1'),
+    ]
+    const contract = {
+      pool: { YES: 1100, NO: 1100 },
+      subsidyPool: 100,
+    } as unknown as CPMMContract
+    const paid = Object.fromEntries(
+      getLiquidityPoolPayouts(contract, 'YES', reconciled).map((p) => [
+        p.userId,
+        p.payout,
+      ])
+    )
+    expect(paid.c).toBe(100)
+    expect(paid.a).toBe(1100)
+    expect(paid.b).toBeUndefined()
+  })
+
+  it('lets nobody withdraw on the strength of a row whose bucket is empty', () => {
+    const contract = binaryMarket({ YES: 1000, NO: 1000 }, 0)
+    // Bob is the creator here; his only stake is an emptied row.
+    const result = planFor(
+      { ...contract, creatorId: 'bob' } as Contract,
+      [par('a', 1000), add('bob', 100, 'b1')],
+      { amount: 10 },
+      ON,
+      'bob'
+    )
+    expect(result).toMatchObject({ ok: false, code: 'no-liquidity' })
+  })
+})
+
+describe('an add on a market that keeps LP shares', () => {
+  it('is its provider’s own pending once a row carries shares, with the switch off (the GPT reviewer)', () => {
+    const binary = { mechanism: 'cpmm-1' }
+    // keepsUnits is marketUsesLpUnits: the switch, or a row with shares.
+    expect(getAddLiquidityFields(binary, 100, true)).toEqual({
+      shares: 0,
+      pending: 100,
+    })
+    expect(getAddLiquidityFields(binary, 100, false)).toEqual({})
+    // Never on a market that keeps none.
+    expect(
+      getAddLiquidityFields(
+        { mechanism: 'cpmm-multi-2', shouldAnswersSumToOne: false },
+        100,
+        true
+      )
+    ).toEqual({})
+  })
+})
