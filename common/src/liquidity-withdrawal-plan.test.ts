@@ -1203,11 +1203,12 @@ describe('refusals, as data', () => {
   })
 
   it('refuse markets whose payouts are too large to settle to within the bound', () => {
+    // Pools that large are past the magnitude limit first.
     const huge: Market = {
       contract: binaryMarket({ YES: 3e10, NO: 3e10 }, 100),
       rows: [par('house', 3e10)],
     }
-    expect(refused(planFor(huge, { amount: 50 })).code).toBe('settlement')
+    expect(refused(planFor(huge, { amount: 50 })).code).toBe('too-large')
     // A provider's own position counts toward it.
     const big = getLiquidityWithdrawalPlan(
       {

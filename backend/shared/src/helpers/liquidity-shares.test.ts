@@ -127,13 +127,15 @@ describe("a new answer's liquidity", () => {
     expect(issue!.shares).toBeCloseTo((25 * 3000) / value, 9)
   })
 
-  it('is issued LP shares at the pools as they are where another answer was added in the window and no bets since, with only the joint pending, less its own cost (finding 3)', async () => {
+  it('is issued LP shares at the pools as they are where another answer was added in the window and nobody has bet in it, with only the joint pending, less its own cost (finding 3)', async () => {
     flags.LP_UNITS_ENABLED = true
     jest.mocked(getContract).mockResolvedValue(market() as never)
     const tx = fakeTx(rows)
     // a2 was added in the window by someone else (the answer priced here
-    // is another), and nobody has bet since: its stamp says nothing of the
-    // prices, so every pool is priced where it is now.
+    // is another), and nobody has bet in the window: its stamp says nothing
+    // of the prices, so every pool is priced where it is now. (An answer
+    // with a bet in the window that no split has moved since keeps that
+    // bet's prices, the highest value of the window.)
     const issue = await getNewAnswerLiquidityIssue(
       tx as never,
       'M',

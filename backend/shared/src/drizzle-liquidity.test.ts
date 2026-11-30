@@ -695,3 +695,55 @@ describe("the drizzle of a market's pending liquidity, past the magnitude limit 
     })
   })
 })
+
+describe("the drizzle of a market's pending liquidity, at the magnitude limit", () => {
+  it('leaves a run that would take a pool past the limit pending, writing nothing', async () => {
+    // Sides of 9.9e8 and 2e8 pending: the run's 3e7 would take them past
+    // 1e9. The pending stays, to be withdrawn or paid out at resolution.
+    markets.b = { ...binary('b', 0.5, 2e8), pool: { YES: 9.9e8, NO: 9.9e8 } }
+    snapshots.b = snapshot({ market: at(0.5) })
+    await drizzleLiquidity()
+    expect(updateContract).not.toHaveBeenCalled()
+    expect(logged('too large')).toBe(true)
+    // An answer's pool, the same.
+    markets.b = binary('b', 0.5, 0)
+    pendingAnswers = [
+      { ...answer('a', 'b', 0.5, 1e8), poolYes: 9.95e8, poolNo: 9.95e8 },
+    ]
+    snapshots.b = snapshot({ answers: { a: at(0.5) } })
+    jest.clearAllMocks()
+    await drizzleLiquidity()
+    expect(updateAnswer).not.toHaveBeenCalled()
+    expect(logged('too large')).toBe(true)
+  })
+})
+
+describe("the drizzle of an independent market's pending liquidity, at the magnitude limit", () => {
+  it("leaves the run pending where an answer's own pending would pass the limit (the GPT reviewer: 999,999,999)", async () => {
+    // Ṁ100 pending on the market, one answer in band and one at 99.5% with
+    // Ṁ999,999,999 of its own: the run would put its share there as
+    // pending, past the limit, which that answer's own drizzle would then
+    // refuse for ever.
+    markets.m = multi(
+      'm',
+      false,
+      [answer('a', 'm', 0.5), answer('b', 'm', 0.995, 999999999)],
+      100
+    )
+    snapshots.m = snapshot({ answers: { a: at(0.5), b: at(0.995) } })
+    await drizzleLiquidity()
+    expect(updateAnswers).not.toHaveBeenCalled()
+    expect(updateContract).not.toHaveBeenCalled()
+    expect(logged('too large')).toBe(true)
+    // Within it, the run goes as before.
+    markets.m = multi(
+      'm',
+      false,
+      [answer('a', 'm', 0.5), answer('b', 'm', 0.995, 1000)],
+      100
+    )
+    jest.clearAllMocks()
+    await drizzleLiquidity()
+    expect(updateContract).toHaveBeenCalledTimes(1)
+  })
+})

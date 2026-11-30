@@ -37,6 +37,7 @@ import {
   getPendingBucketSplit,
   hasOwnPending,
   isWithinLiquidityMagnitude,
+  LIQUIDITY_MAGNITUDE_LIMIT,
   LiquidityPools,
   PendingBucket,
 } from './liquidity-units'
@@ -398,6 +399,17 @@ const toCents = (amount: number) =>
   Math.floor(amount * 100 * (1 + 1e-12) + 1e-9)
 const cents = (amount: number) => toCents(amount) / 100
 
+// A market, or an amount, past LIQUIDITY_MAGNITUDE_LIMIT.
+const tooLarge = (): LiquidityWithdrawalRefusal => ({
+  ...refusal(
+    'too-large',
+    `This market's liquidity is too large to withdraw from exactly: ${atMost(
+      0
+    )}`
+  ),
+  mostWithdrawable: 0,
+})
+
 const atMost = (most: number) =>
   `at most ${formatMoneyWithDecimals(
     most
@@ -648,15 +660,7 @@ export function getLiquidityWithdrawalPlan(
       asked,
     ])
   )
-    return {
-      ...refusal(
-        'too-large',
-        `This market's liquidity is too large to withdraw from exactly: ${atMost(
-          0
-        )}`
-      ),
-      mostWithdrawable: 0,
-    }
+    return tooLarge()
 
   const args = { state, request, switches, pools: market.pools, linked }
   return marketUsesLpUnits(contract, liquidities, switches.lpUnitsEnabled)
@@ -1109,7 +1113,7 @@ const planByShares = (
         }
       : { fraction: amount / totalPending, poolAsked: 0 }
   const fits = (amount: number) => {
-    if (!(amount > 0)) return false
+    if (!(amount > 0 && amount <= LIQUIDITY_MAGNITUDE_LIMIT)) return false
     const { fraction, poolAsked } = partsOf(amount)
     return evaluate(fraction, poolAsked).ok
   }
@@ -1120,7 +1124,11 @@ const planByShares = (
   // larger one, so a search can't find the largest that passes; this makes
   // what it finds the largest.
   const poolLimit = getPoolLimit(pools, switches.linkedPoolWithdrawalEnabled)
-  const most = largestThatFits(exactSum([totalPending, poolLimit]), fits)
+  // Within the limit, as an amount asked for is.
+  const most = largestThatFits(
+    Math.min(exactSum([totalPending, poolLimit]), LIQUIDITY_MAGNITUDE_LIMIT),
+    fits
+  )
   const overMost = (amount: number) => toCents(amount) > toCents(most)
   const overMostRefusal = () =>
     refuse(
@@ -1168,6 +1176,8 @@ const planByShares = (
     ? Math.max(0, exactSum([worstBefore, -target]))
     : 0
   const amountAsked = exactSum([totalPending, wanted])
+  if (!(amountAsked <= LIQUIDITY_MAGNITUDE_LIMIT))
+    return { ...tooLarge(), snapshot }
   const binds: LiquidityWithdrawalPlan['binds'] = []
   let poolAsked = wanted
   let result = evaluate(fraction, poolAsked)
@@ -1451,8 +1461,9 @@ const planBeforeShares = (
   const poolLimit = linked ? 0 : getPoolLimit(pools, false)
   const mostWithdrawable = () =>
     largestThatFits(
-      Math.min(pending + poolLimit, netTotal),
-      (amount) => amount > 0 && evaluate(amount).ok
+      Math.min(pending + poolLimit, netTotal, LIQUIDITY_MAGNITUDE_LIMIT),
+      (amount) =>
+        amount > 0 && amount <= LIQUIDITY_MAGNITUDE_LIMIT && evaluate(amount).ok
     )
 
   if ('amount' in request) {
@@ -1477,6 +1488,13 @@ const planBeforeShares = (
     ? Math.max(0, worstBefore - request.allPendingThenPoolsDownTo)
     : 0
   const amountAsked = pending + wantedFromPool
+  // The amount the intent comes to, within the limit as an amount asked
+  // for is.
+  if (!(amountAsked <= LIQUIDITY_MAGNITUDE_LIMIT))
+    return {
+      ...tooLarge(),
+      snapshot,
+    }
   const most = mostWithdrawable()
   const binds: LiquidityWithdrawalPlan['binds'] = []
   let result = amountAsked > 0 ? evaluate(amountAsked) : undefined

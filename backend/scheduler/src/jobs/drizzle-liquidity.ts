@@ -240,8 +240,11 @@ const drizzleMarket = async (
     }
 
     if ((subsidyPool ?? 0) < 1e-7) return
-    // Past the magnitude limit a pool side's step is an eighth of a mana or
-    // more: what went in could differ from what came off pending.
+    // Past the magnitude limit a double's rounding of a pool side can move
+    // mana: what went in could differ from what came off pending. A market
+    // past it keeps its pending, paid out at resolution (it can't be
+    // withdrawn from either). The pools and answers' pending the run would
+    // leave are checked against it too, below.
     const sides = isMultiCpmm(contract)
       ? contract.answers.flatMap((a) => [a.poolYes, a.poolNo])
       : [contract.pool.YES, contract.pool.NO]
@@ -350,6 +353,27 @@ const drizzleMarket = async (
       // The part that goes into pools now, against where their prices have
       // been.
       const added = amount - sumBy(pendingByAnswer, ([, pending]) => pending)
+      if (waits(tooLargeAfter(drizzledPools))) return
+      // An answer outside 1%-99% takes its share as its own pending, which
+      // the limit holds too: past it, that answer's own drizzle would never
+      // take it.
+      const pendingOf = Object.fromEntries(
+        answers.map((a) => [a.id, a.subsidyPool ?? 0])
+      )
+      if (
+        pendingByAnswer.some(
+          ([answerId, pending]) =>
+            !(
+              Math.abs((pendingOf[answerId] ?? 0) + pending) <=
+              LIQUIDITY_MAGNITUDE_LIMIT
+            )
+        )
+      ) {
+        waits(
+          "an answer's pending liquidity would be too large to keep exactly"
+        )
+        return
+      }
       if (waits(getDrizzleLossWaitReason(snapshot, drizzledPools, added)))
         return
       if (waits(tookTooLong(checkedAt))) return
@@ -406,6 +430,7 @@ const drizzleMarket = async (
         before: { pool: { YES: pool.YES, NO: pool.NO }, p },
         after: { pool: { YES: newPool.YES, NO: newPool.NO }, p: newP },
       }
+      if (waits(tooLargeAfter([drizzledPool]))) return
       if (waits(getDrizzleLossWaitReason(snapshot, [drizzledPool], amount)))
         return
       if (waits(tookTooLong(checkedAt))) return
@@ -712,6 +737,13 @@ const drizzleAnswer = async (pg: SupabaseDirectClient, answerId: string) => {
         'Liquidity injection rejected due to overflow error.'
       )
     }
+    // A pool the run would take past the limit: the answer keeps its pending.
+    const tooLarge = tooLargeAfter([{ after: { pool: newPool } }])
+    if (tooLarge) {
+      waitReason = tooLarge
+      waitingText = answer.text
+      return
+    }
 
     // Only while the price going back to where it has been would cost the
     // liquidity little. Where it has been is read now that the row is
@@ -771,6 +803,21 @@ const drizzleAnswer = async (pg: SupabaseDirectClient, answerId: string) => {
     log('left the subsidy of answer', waitingText, 'pending:', waitReason)
   return waitReason !== undefined
 }
+
+// Why a run waits, where a pool it would leave is past the magnitude
+// limit: its pending liquidity stays pending, to be withdrawn (the market
+// itself is under the limit) or paid out at resolution, so nothing of it is
+// lost.
+const tooLargeAfter = (
+  pools: { after: { pool: { YES: number; NO: number } } }[]
+) =>
+  pools.every(({ after }) =>
+    [after.pool.YES, after.pool.NO].every(
+      (x) => Math.abs(x) <= LIQUIDITY_MAGNITUDE_LIMIT
+    )
+  )
+    ? undefined
+    : 'the pools would be too large to add liquidity to exactly'
 
 // A check of the prices that is older than the check allows for, by the
 // scheduler's own clock (common/src/liquidity-drizzle.ts).
