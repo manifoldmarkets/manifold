@@ -10,7 +10,7 @@ import { getLiquidity } from './calculate-cpmm'
 import { MultiBase64Points } from './chart'
 import { ContractComment } from './comment'
 import { ContractMetric } from './contract-metric'
-import { ENV_CONFIG } from './envs/constants'
+import { ENV, ENV_CONFIG } from './envs/constants'
 import { Fees } from './fees'
 import { PollOption } from './poll-option'
 import { formatMoney, formatPercent } from './util/format'
@@ -696,7 +696,10 @@ export const INDEPENDENT_LIQUIDITY_EARMARK_ENABLED = true
 // pools give anything back only on a market that keeps LP shares
 // (marketUsesLpUnits). Nothing else reads it, so it can go off again at any
 // time.
-export const LINKED_MULTI_POOL_WITHDRAWAL_ENABLED = false
+// On for dev only, to stage the sports launch (agreed with the liquidity
+// rollout, 30 Nov 2026). Prod turns on in its own commit after #4415's dark
+// prod deploy. ENV is PROD when NEXT_PUBLIC_FIREBASE_ENV is unset (tests, scripts).
+export const LINKED_MULTI_POOL_WITHDRAWAL_ENABLED = ENV === 'DEV'
 
 // LP shares: ownership units of a market's liquidity (the `shares` of its
 // contract_liquidity rows; not YES or NO shares). With this on, liquidity
@@ -716,7 +719,9 @@ export const LINKED_MULTI_POOL_WITHDRAWAL_ENABLED = false
 // Deploy the scheduler before the API whenever this or the code behind it
 // changes: a scheduler from before it would put a row's pending liquidity
 // into the pools without issuing its LP shares.
-export const LP_UNITS_ENABLED = false
+// On for dev only (see LINKED_MULTI_POOL_WITHDRAWAL_ENABLED). On dev, deploy
+// the main scheduler before the API, then web.
+export const LP_UNITS_ENABLED = ENV === 'DEV'
 
 // The markets that keep LP shares: binary markets, and cpmm-multi-2 markets
 // whose answers sum to one. Independent answers are paid out answer by
