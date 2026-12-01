@@ -8,6 +8,7 @@ import toast from 'react-hot-toast'
 import { ENV } from 'common/envs/constants'
 import { SPORT_LEAGUE_LABEL, SPORTS_CALENDAR } from 'common/sports-calendar'
 import {
+  BDL_LIVE_INTERVALS,
   creditsPerDay,
   FINALS_INTERVALS,
   LIVE_INTERVALS,
@@ -340,9 +341,11 @@ function GamesNow(props: {
       )}
       {data.games.map((g) => {
         const target = pollingTarget.game(g.contractId)
-        const follows = g.leagueKey
+        const league = g.leagueKey
           ? data.leagues?.find((row) => row.leagueKey === g.leagueKey)
-              ?.intervalSeconds
+          : undefined
+        const follows = g.leagueKey
+          ? league?.intervalSeconds
           : g.sport
           ? sportSeconds[g.sport]
           : undefined
@@ -383,9 +386,13 @@ function GamesNow(props: {
             >
               <option value="">
                 {g.leagueKey ? 'Same as BDL league' : 'Same as sport'}
-                {follows !== undefined ? ` (${intervalLabel(follows)})` : ''}
+                {follows !== undefined
+                  ? ` (${league?.isDefault ? 'Auto, ' : ''}${intervalLabel(
+                      follows
+                    )})`
+                  : ''}
               </option>
-              {LIVE_INTERVALS.map((i) => (
+              {(g.leagueKey ? BDL_LIVE_INTERVALS : LIVE_INTERVALS).map((i) => (
                 <option key={i} value={i}>
                   {intervalLabel(i)}
                 </option>

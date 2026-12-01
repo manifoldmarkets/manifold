@@ -11,7 +11,8 @@ import {
   isBdlLeagueKey,
 } from 'common/bdl/leagues'
 import {
-  LIVE_INTERVALS,
+  BDL_AUTO_LIVE_INTERVAL,
+  BDL_LIVE_INTERVALS,
   pollingTarget,
   ScorePollingPanel,
 } from 'common/sports-score-polling'
@@ -47,7 +48,18 @@ export function AdminBdlPolling({
   const setting = leagues?.find((row) => row.leagueKey === key)
   const target = setting && pollingTarget.league(setting.leagueKey)
   const busy = target !== undefined && target in pending
-  const value = busy ? pending[target] ?? 0 : setting?.intervalSeconds ?? 0
+  // '' is Auto: no row, so the league follows the default.
+  const chosen = busy
+    ? pending[target]
+    : setting && !setting.isDefault
+    ? setting.intervalSeconds
+    : null
+  const value = chosen === null || chosen === undefined ? '' : String(chosen)
+  // The server's own default, so an API that predates Auto shows it as off.
+  const auto =
+    setting?.isDefault && setting.intervalSeconds !== BDL_AUTO_LIVE_INTERVAL
+      ? setting.intervalSeconds
+      : BDL_AUTO_LIVE_INTERVAL
   const keys = data?.leagues?.map((row) => row.league) ?? BDL_LEAGUE_KEYS
   // API versions predating provider-neutral telemetry returned BDL rows only.
   const requestsByProvider = groupBy(
@@ -89,34 +101,29 @@ export function AdminBdlPolling({
               aria-label="BDL live score interval"
               value={value}
               disabled={busy}
-              onChange={(e) => void save(target, Number(e.target.value))}
+              onChange={(e) =>
+                void save(
+                  target,
+                  e.target.value === '' ? null : Number(e.target.value)
+                )
+              }
             >
-              {LIVE_INTERVALS.map((seconds) => (
+              <option value="">Auto ({bdlSpeedLabel(auto)})</option>
+              {BDL_LIVE_INTERVALS.map((seconds) => (
                 <option key={seconds} value={seconds}>
-                  {seconds === 0
-                    ? 'Off'
-                    : seconds < 60
-                    ? seconds + ' s'
-                    : seconds / 60 + ' min'}
+                  {bdlSpeedLabel(seconds)}
                 </option>
               ))}
             </select>
           </label>
         )}
-        {target && setting && !setting.isDefault && (
-          <button
-            type="button"
-            className="text-primary-700 min-h-[40px] underline"
-            disabled={busy}
-            onClick={() => void save(target, null)}
-          >
-            Reset league to off
-          </button>
-        )}
       </div>
       {setting ? (
         <p className="text-ink-600 text-xs">
-          The default is off. A game override takes precedence over its league.
+          Auto reads live scores every {BDL_AUTO_LIVE_INTERVAL} s while one of
+          the league&apos;s games is on. The scheduler ticks every 10 s, so 15 s
+          reads about every 20 s and 10 s on every tick. A game override takes
+          precedence over its league.
         </p>
       ) : isBdlLeagueKey(key) ? (
         <p className="text-ink-600">BDL polling controls unavailable.</p>
@@ -260,3 +267,6 @@ export function AdminBdlPolling({
     </section>
   )
 }
+
+const bdlSpeedLabel = (seconds: number) =>
+  seconds === 0 ? 'Off' : seconds < 60 ? seconds + ' s' : seconds / 60 + ' min'

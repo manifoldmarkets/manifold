@@ -371,7 +371,8 @@ it('per-game cadence overrides the league and continues after creation is stoppe
   jest.mocked(hasOddsApiKey).mockReturnValue(false)
   await resolveOddsSportsMarkets()
   expect(requests).toHaveLength(2)
-  now += 29_999
+  // A live read is due 2 s early, for a tick that starts a moment late.
+  now += 27_999
   await resolveOddsSportsMarkets()
   expect(requests).toHaveLength(2)
   now++
@@ -381,6 +382,64 @@ it('per-game cadence overrides the league and continues after creation is stoppe
   now += 60_000
   await resolveOddsSportsMarkets()
   expect(requests).toHaveLength(3)
+})
+
+describe('live score cadence on the 10-second tick', () => {
+  // When each tick that read the slate ran, relative to the first tick.
+  async function readTicks(ticks: number[]) {
+    const attempts: nbaScores.NbaPollAttempts = new Map()
+    const start = now
+    const read: number[] = []
+    for (const tick of ticks) {
+      now = start + tick
+      const before = requests.length
+      await nbaScores.pollNbaScores(pg, attempts)
+      if (requests.length > before) read.push(tick)
+    }
+    return read
+  }
+  const everyTenSeconds = [0, 10, 20, 30, 40, 50, 60].map((s) => s * 1000)
+
+  it('reads a live game at Auto (15 s) with no league row: every second tick', async () => {
+    await db.exec('delete from sports_score_polling')
+    const id = await market()
+    expect(await readTicks(everyTenSeconds)).toEqual([
+      0, 20_000, 40_000, 60_000,
+    ])
+    expect((await stored(id)).sportsLiveStatus).toBe('IN_PLAY')
+  })
+
+  it('reads at 10 s on every tick, even one that starts early', async () => {
+    await db.exec('update sports_score_polling set interval_seconds=10')
+    await market()
+    const ticks = [0, 10_000, 18_500, 30_000, 40_000]
+    expect(await readTicks(ticks)).toEqual(ticks)
+  })
+
+  it('keeps a 15 s league to every second tick when a tick runs late', async () => {
+    await db.exec('update sports_score_polling set interval_seconds=15')
+    await market()
+    expect(await readTicks([0, 10_000, 21_000, 30_000, 40_000])).toEqual([
+      0, 21_000, 40_000,
+    ])
+  })
+
+  it('a game override beats Auto, and an explicit 0 turns live reads off', async () => {
+    await db.exec('delete from sports_score_polling')
+    const fast = await market()
+    await db.query(
+      'insert into sports_score_polling values ($1,10,null,null)',
+      ['game:' + fast]
+    )
+    expect(await readTicks([0, 10_000, 20_000])).toEqual([0, 10_000, 20_000])
+    await db.exec('truncate contracts')
+    await db.exec(
+      "insert into sports_score_polling values ('league:nba',0,null,null)"
+    )
+    await market()
+    // Before the game is due to end, only live reads would call.
+    expect(await readTicks(everyTenSeconds)).toEqual([])
+  })
 })
 
 it('keeps an authorized Odds tick independent of a slow NBA read and coalesces concurrent NBA ticks', async () => {

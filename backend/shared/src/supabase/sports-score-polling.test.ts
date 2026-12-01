@@ -4,6 +4,7 @@ import { MANIFOLD_SPORTS_USER_IDS } from 'common/sports'
 import {
   getScorePollingGames,
   getScorePollingSettings,
+  isBdlScoreGame,
   setScorePolling,
 } from './sports-score-polling'
 
@@ -20,6 +21,8 @@ it('lists official BDL and Odds games independently and round-trips league contr
     map: async (q: string, args: unknown[], map: (row: unknown) => unknown) =>
       (await rows(q, args)).map(map),
     none: rows,
+    oneOrNone: async (q: string, args: unknown[] = []) =>
+      (await rows(q, args))[0] ?? null,
   } as unknown as Parameters<typeof getScorePollingSettings>[0]
   try {
     await db.exec(`create table contracts(id text, creator_id text, token text, visibility text, deleted boolean,
@@ -112,6 +115,15 @@ it('lists official BDL and Odds games independently and round-trips league contr
     expect(
       games.find((g) => g.contractId === 'odds')?.leagueKey
     ).toBeUndefined()
+    // Only a BALLDONTLIE game takes the 10 and 15 s game overrides.
+    for (const [id, bdl] of [
+      ['bdl', true],
+      ['worldcup', true],
+      ['odds', false],
+      ['stampedOdds', false],
+      ['missing', false],
+    ] as const)
+      expect(await isBdlScoreGame(pg, id)).toBe(bdl)
     await rows(`insert into contracts select 'batch'||i, c.creator_id,c.token,c.visibility,false,null,c.close_time,
       c.data || jsonb_build_object('sportsEventId','bdl:nba:'||(100+i)) from contracts c,generate_series(1,115) i where c.id='bdl'`)
     const busy = await getScorePollingGames(pg)

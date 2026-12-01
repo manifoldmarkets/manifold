@@ -43,6 +43,12 @@ const majorMoneyline = {
 const easternDay = new Intl.DateTimeFormat('en-CA', {
   timeZone: 'America/New_York',
 })
+// The job ticks every 10 seconds and a tick can start a moment late, which
+// would push a 10 s setting to every other tick. A live read counts as due
+// this much early: 10 s reads on every tick, 15 s on every second tick (20 s),
+// 30 s on every third. Under 5 s, so 15 s never collapses to every tick.
+// Finals checks and the paid-game correction reads keep exact intervals.
+const LIVE_DUE_SLACK_MS = 2_000
 type Market = {
   id: string
   event: string
@@ -271,7 +277,9 @@ export async function pollMajorScores(
       return []
     const { live, finals } = interval(market)
     const last = lastAttempts.get(market.id)
-    const liveDue = live > 0 && now - (last?.live ?? -Infinity) >= live * 1000
+    const liveDue =
+      live > 0 &&
+      now - (last?.live ?? -Infinity) + LIVE_DUE_SLACK_MS >= live * 1000
     const finalsDue =
       finals > 0 && now - (last?.finals ?? -Infinity) >= finals * 1000
     if (!live && !finals) return []

@@ -67,6 +67,18 @@ export async function setScorePolling(
   )
 }
 
+/** Whether a game override's market reads scores from BALLDONTLIE. */
+export async function isBdlScoreGame(
+  pg: Pick<SupabaseDirectClient, 'oneOrNone'>,
+  contractId: string
+) {
+  const row = await pg.oneOrNone<{ provider: string }>(
+    `select ${sportsProviderSql()} as provider from contracts c where c.id = $1`,
+    [contractId]
+  )
+  return row?.provider === 'bdl'
+}
+
 /** Pollable official games in the same time window as the legacy Odds panel.
  * A busy provider cannot displace the other's game overrides. */
 export function getScorePollingGames(

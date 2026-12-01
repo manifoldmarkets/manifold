@@ -11,6 +11,7 @@ import {
   getScorePollingRows,
   getLegacyScorePollingGames,
   getScorePollingGames,
+  isBdlScoreGame,
   setScorePolling,
 } from 'shared/supabase/sports-score-polling'
 import { getOddsApiUsageSummary } from 'shared/supabase/odds-api-usage'
@@ -78,6 +79,14 @@ export const adminSportsSetScorePolling: APIHandler<
   const error = pollingSettingError(target, intervalSeconds)
   if (error) throw new APIError(400, error)
   const pg = createSupabaseDirectClient()
+  // A game override takes its own provider's speeds: 10 and 15 s are for
+  // BALLDONTLIE games only, never an Odds API game that pays per call.
+  const [kind, contractId] = target.split(':')
+  if (kind === 'game' && intervalSeconds !== null) {
+    const bdlGame = await isBdlScoreGame(pg, contractId)
+    const gameError = pollingSettingError(target, intervalSeconds, { bdlGame })
+    if (gameError) throw new APIError(400, gameError)
+  }
   await setScorePolling(pg, { target, intervalSeconds, userId: auth.uid })
   log(
     `[sports] ${auth.uid} set ${target} polling to ${
