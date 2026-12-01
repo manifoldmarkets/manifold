@@ -10,6 +10,7 @@ import {
   BDL_LEAGUE_KEYS,
   isBdlLeagueKey,
 } from 'common/bdl/leagues'
+import { isMoneylineLeague } from 'common/bdl/major-leagues'
 import {
   BDL_AUTO_LIVE_INTERVAL,
   BDL_LIVE_INTERVALS,
@@ -45,7 +46,11 @@ export function AdminBdlPolling({
     {}
   )
   const summary = data?.leagues?.find((row) => row.league === key)
-  const setting = leagues?.find((row) => row.leagueKey === key)
+  // Only team-game moneyline leagues read live scores. Tournaments, fights,
+  // esports and F1 check results on their own schedules.
+  const setting = isMoneylineLeague(key)
+    ? leagues?.find((row) => row.leagueKey === key)
+    : undefined
   const target = setting && pollingTarget.league(setting.leagueKey)
   const busy = target !== undefined && target in pending
   // '' is Auto: no row, so the league follows the default.
@@ -124,6 +129,11 @@ export function AdminBdlPolling({
           the league&apos;s games is on. The scheduler ticks every 10 s, so 15 s
           reads about every 20 s and 10 s on every tick. A game override takes
           precedence over its league.
+        </p>
+      ) : isBdlLeagueKey(key) && !isMoneylineLeague(key) ? (
+        <p className="text-ink-600 text-xs">
+          No live scores for this league: its results are checked on their own
+          schedule.
         </p>
       ) : isBdlLeagueKey(key) ? (
         <p className="text-ink-600">BDL polling controls unavailable.</p>

@@ -157,6 +157,11 @@ export async function recordSportsProviderResponse(
   const success = Number(status >= 200 && status < 300)
   const unauthorized = Number(status === 401)
   const throttled = Number(status === 429)
+  // Both counts go out together, each in its own statement, so the response
+  // waits on one round of accounting, not two, and a database without the
+  // minute table still keeps the lifetime totals.
+  const minute = recordRequestMinute(pg, route, role, attempt.at, status)
+  minute.catch(() => undefined)
   await pg.none(
     `insert into sports_provider_request_stats as s
       (provider,league_key,endpoint_template,process_role,success_count,unauthorized_count,rate_limited_count,other_count,
@@ -186,7 +191,7 @@ export async function recordSportsProviderResponse(
       quota(attempt.rateLimit.remaining),
     ]
   )
-  await recordRequestMinute(pg, route, role, attempt.at, status)
+  await minute
 }
 
 // Per-minute rows are kept about 15 days: the admin panel reads 14.
@@ -196,8 +201,7 @@ let nextMinutePrune = 0
 /**
  * Adds one response to its minute's row in sports_provider_request_minutes,
  * the minute (UTC) the request was sent in, and once an hour per process
- * deletes rows past their 15 days. Runs after the lifetime totals, so a
- * failure here (a database without the table yet) loses only this count.
+ * deletes rows past their 15 days.
  */
 async function recordRequestMinute(
   pg: Pick<SupabaseDirectClient, 'none'>,

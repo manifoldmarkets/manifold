@@ -1,6 +1,6 @@
--- Rerunning this alters a table every provider request writes to (enabling
--- row level security takes its strongest lock). Fail fast rather than queue
--- those writes behind it.
+-- Every provider request writes to this table. A rerun takes no strong lock
+-- on it (see row level security below), but should anything wait on a lock,
+-- fail fast rather than queue those writes behind it.
 set
   lock_timeout = '5s';
 
@@ -40,8 +40,18 @@ create table if not exists
 
 -- Service-owned counters. Supabase can grant table privileges by default,
 -- including TRUNCATE, which PostgreSQL row-level policies do not govern.
--- DELETE is granted for the 15-day prune.
-alter table public.sports_provider_request_minutes enable row level security;
+-- DELETE is granted for the 15-day prune. Enabling row level security takes
+-- the table's strongest lock, so a rerun skips it once it is on.
+do $$
+begin
+  if not (
+    select relrowsecurity from pg_class
+    where oid = 'public.sports_provider_request_minutes'::regclass
+  ) then
+    alter table public.sports_provider_request_minutes enable row level security;
+  end if;
+end
+$$;
 
 revoke all on public.sports_provider_request_minutes
 from

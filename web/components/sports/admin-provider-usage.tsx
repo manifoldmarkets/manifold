@@ -24,7 +24,11 @@ export function AdminProviderUsage() {
     'admin-sports-provider-usage',
     {}
   )
-  const reload = useEvent(() => void refresh())
+  // A newer refresh drops an older one's response, so a slow read must finish
+  // before the timer asks again.
+  const reload = useEvent(() => {
+    if (!loading) void refresh()
+  })
   const visible = useIsPageVisible()
   const wasVisible = useRef(visible)
   useEffect(() => {

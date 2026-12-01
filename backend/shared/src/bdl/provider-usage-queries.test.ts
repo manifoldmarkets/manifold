@@ -312,6 +312,26 @@ describe('2026120101_sports_provider_request_minutes.sql', () => {
     expect(await rows('show lock_timeout')).toEqual([{ lock_timeout: '0' }])
   })
 
+  it('takes no exclusive lock on the busy table when rerun, and keeps row level security on', async () => {
+    await db.exec('begin')
+    try {
+      await db.exec(migration)
+      expect(
+        await rows(
+          `select mode from pg_locks
+            where relation = '${table}'::regclass and mode = 'AccessExclusiveLock'`
+        )
+      ).toEqual([])
+    } finally {
+      await db.exec('rollback')
+    }
+    expect(
+      await rows(
+        `select relrowsecurity as enabled from pg_class where oid = '${table}'::regclass`
+      )
+    ).toEqual([{ enabled: true }])
+  })
+
   it('serves the last-hour and by-day range reads from its primary key', async () => {
     expect(
       await rows(
