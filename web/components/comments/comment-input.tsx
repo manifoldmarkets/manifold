@@ -1,6 +1,12 @@
+import {
+  commentToSocialRichContent,
+  SocialRichContent,
+  socialRichContentToText,
+} from 'common/social-rich-content'
 import { richTextToString } from 'common/util/parse'
 import { RepostModal } from './repost-modal'
 import { PaperAirplaneIcon, ShieldCheckIcon } from '@heroicons/react/solid'
+import { ShieldCheckIcon as ShieldCheckOutlineIcon } from '@heroicons/react/outline'
 import { Editor } from '@tiptap/react'
 import { useEvent } from 'client-common/hooks/use-event'
 import clsx from 'clsx'
@@ -8,30 +14,21 @@ import { Answer } from 'common/answer'
 import { Bet } from 'common/bet'
 import { ContractComment, MAX_COMMENT_LENGTH } from 'common/comment'
 import { Contract } from 'common/contract'
-import { STARTING_BALANCE } from 'common/economy'
-import {
-  canCommentOnMarket,
-  hasAccountTrustSignal,
-  NEW_USER_COMMENT_GATE_MS,
-  User,
-} from 'common/user'
-import { formatMoney } from 'common/util/format'
-import Link from 'next/link'
+import { canPostSocially, User } from 'common/user'
 import { useEffect, useState } from 'react'
 import toast from 'react-hot-toast'
 import { BiRepost } from 'react-icons/bi'
-import { Button } from 'web/components/buttons/button'
+import { NewAccountGateNotice } from 'web/components/user/new-account-gate-notice'
+import { useAdminOrMod } from 'web/hooks/use-admin'
 import { Tooltip } from 'web/components/widgets/tooltip'
 import { useAnswer } from 'web/hooks/use-answers'
 import { isBlocked, usePrivateUser, useUser } from 'web/hooks/use-user'
 import { useDisplayUserById } from 'web/hooks/use-user-supabase'
-import { useIsClient } from 'web/hooks/use-is-client'
 import { api, APIError } from 'web/lib/api/api'
 import { firebaseLogin } from 'web/lib/firebase/users'
 import { track } from 'web/lib/service/analytics'
 import { safeLocalStorage } from 'web/lib/util/local'
 import { CommentOnAnswer } from '../feed/comment-on-answer'
-import { Col } from '../layout/col'
 import { Row } from '../layout/row'
 import { Avatar } from '../widgets/avatar'
 import { TextEditor, useTextEditor } from '../widgets/editor'
@@ -46,7 +43,8 @@ export function CommentInput(props: {
   onSubmitComment: (
     editor: Editor,
     type: CommentType,
-    clearInput: () => void
+    clearInput: () => void,
+    isModComment: boolean
   ) => Promise<void>
   // unique id for autosave
   pageId: string
@@ -57,9 +55,11 @@ export function CommentInput(props: {
   autoFocus: boolean
   onClearInput?: () => void
   priorityUserIds?: string[] // user IDs to prioritize in mention suggestions (e.g., contract creator first, then commenters)
-  // When true (market comments), also allows the age-based market-comment
-  // fallback. Post comments use the narrower account-trust gate.
-  allowPurchasedMana?: boolean
+  // Market creators can always comment on their own markets (create-comment
+  // exempts them from the new-account gate too).
+  skipNewAccountGate?: boolean
+  // Mods and admins can mark a comment as a mod comment before sending it
+  canPostAsMod?: boolean
 }) {
   const {
     parentCommentId,
@@ -73,12 +73,14 @@ export function CommentInput(props: {
     commentTypes,
     onClearInput,
     priorityUserIds,
-    allowPurchasedMana,
+    skipNewAccountGate,
+    canPostAsMod,
   } = props
   const user = useUser()
 
   const key = `comment ${pageId} ${parentCommentId ?? ''}`
   const [isSubmitting, setIsSubmitting] = useState(false)
+  const [isModComment, setIsModComment] = useState(false)
 
   const editor = useTextEditor({
     key,
@@ -91,6 +93,7 @@ export function CommentInput(props: {
 
   const submitComment = useEvent(async (type: CommentType) => {
     if (!editor || editor.isEmpty || isSubmitting) return
+    if (type === 'repost' && canPostAsMod && isModComment) return
     setIsSubmitting(true)
     if (!user) {
       track('sign in to comment')
@@ -112,8 +115,15 @@ export function CommentInput(props: {
         // Force clear save, because it can fail if the editor unmounts.
         safeLocalStorage?.removeItem(`text ${key}`)
         onClearInput?.()
+        // Mod comments are opt-in for each market comment.
+        setIsModComment(false)
       }
-      await onSubmitComment?.(editor, type, clearInput)
+      await onSubmitComment?.(
+        editor,
+        type,
+        clearInput,
+        !!canPostAsMod && isModComment
+      )
       // Sharing opens a second composer; keep the original draft until published.
       if (type === 'repost') return
       clearInput()
@@ -129,20 +139,12 @@ export function CommentInput(props: {
 
   if (user?.isBannedFromPosting) return <></>
 
-  const canComment = user
-    ? allowPurchasedMana
-      ? canCommentOnMarket(user)
-      : hasAccountTrustSignal(user)
-    : true
-  const showVerifyPrompt =
-    user &&
-    !canComment &&
-    (allowPurchasedMana || user.bonusEligibility !== 'ineligible')
-  if (showVerifyPrompt)
+  // Market and post comments share the new-account social gate.
+  if (user && !skipNewAccountGate && !canPostSocially(user))
     return (
-      <VerifyToCommentPrompt
+      <NewAccountGateNotice
         user={user}
-        allowPurchasedMana={allowPurchasedMana}
+        action="Commenting"
         className={className}
       />
     )
@@ -164,12 +166,18 @@ export function CommentInput(props: {
       </div>
       <CommentInputTextArea
         editor={editor}
+        // eslint-disable-next-line jsx-a11y/no-autofocus
         autoFocus={autoFocus}
         replyTo={replyToUserInfo}
         user={user}
         submit={submitComment}
         isSubmitting={isSubmitting}
         commentTypes={commentTypes}
+        modComment={
+          canPostAsMod
+            ? { on: isModComment, setOn: setIsModComment }
+            : undefined
+        }
       />
     </Row>
   )
@@ -199,6 +207,7 @@ export function CommentInputTextArea(props: {
   autoFocus: boolean
   hideToolbar?: boolean
   commentTypes?: CommentType[]
+  modComment?: { on: boolean; setOn: (on: boolean) => void }
 }) {
   const {
     user,
@@ -210,7 +219,9 @@ export function CommentInputTextArea(props: {
     autoFocus,
     replyTo,
     commentTypes = ['comment'],
+    modComment,
   } = props
+  const modCommentOn = !!modComment?.on
   useEffect(() => {
     editor?.setEditable(!isSubmitting)
   }, [isSubmitting, editor])
@@ -262,17 +273,60 @@ export function CommentInputTextArea(props: {
   }, [editor, autoFocus])
 
   return (
-    <TextEditor editor={editor} simple hideToolbar={hideToolbar}>
+    <TextEditor
+      editor={editor}
+      simple
+      hideToolbar={hideToolbar}
+      className={clsx(
+        modCommentOn &&
+          '!border-purple-400 focus-within:!border-purple-500 focus-within:!ring-purple-500'
+      )}
+    >
       <Row className={''}>
         {user && !isSubmitting && submit && commentTypes.includes('repost') && (
-          <Tooltip text={'Post to Yap'} className={'mt-2'}>
+          <Tooltip
+            text={
+              modCommentOn
+                ? 'Turn off mod comment to post to Yap'
+                : 'Post to Yap'
+            }
+            className={'mt-2'}
+          >
             <button
               aria-label="Post to Yap"
-              disabled={!editor || editor.isEmpty}
+              disabled={!editor || editor.isEmpty || modCommentOn}
               className="text-ink-500 hover:text-ink-700 active:bg-ink-300 disabled:text-ink-300 px-2 transition-colors"
               onClick={() => submit('repost')}
             >
               <BiRepost className="h-7 w-7" />
+            </button>
+          </Tooltip>
+        )}
+        {modComment && !isSubmitting && submit && (
+          <Tooltip
+            text={
+              modCommentOn
+                ? 'Posting as a mod comment'
+                : 'Post as a mod comment'
+            }
+            className="flex"
+          >
+            <button
+              aria-label="Post as a mod comment"
+              aria-pressed={modCommentOn}
+              className={clsx(
+                'px-2 transition-colors',
+                modCommentOn
+                  ? 'text-purple-600 hover:text-purple-800 dark:text-purple-400 dark:hover:text-purple-300'
+                  : 'text-ink-500 hover:text-ink-700'
+              )}
+              onClick={() => modComment.setOn(!modCommentOn)}
+            >
+              {modCommentOn ? (
+                <ShieldCheckIcon className="h-6 w-6" />
+              ) : (
+                <ShieldCheckOutlineIcon className="h-6 w-6" />
+              )}
             </button>
           </Tooltip>
         )}
@@ -281,7 +335,12 @@ export function CommentInputTextArea(props: {
           (commentTypes[0] === 'comment' ||
             commentTypes[0] === 'top-level-post') && (
             <button
-              className="text-ink-500 hover:text-ink-700 active:bg-ink-300 disabled:text-ink-300 px-4 transition-colors"
+              className={clsx(
+                'active:bg-ink-300 disabled:text-ink-300 px-4 transition-colors',
+                modCommentOn
+                  ? 'text-purple-600 hover:text-purple-800 dark:text-purple-400 dark:hover:text-purple-300'
+                  : 'text-ink-500 hover:text-ink-700'
+              )}
               disabled={!editor || editor.isEmpty}
               onClick={() => submit(commentTypes[0])}
             >
@@ -299,171 +358,6 @@ export function CommentInputTextArea(props: {
       </Row>
     </TextEditor>
   )
-}
-
-function VerifyToCommentPrompt(props: {
-  user: User
-  allowPurchasedMana?: boolean
-  className?: string
-}) {
-  const { user, allowPurchasedMana, className } = props
-  const [loading, setLoading] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-
-  const handleVerify = async () => {
-    setLoading(true)
-    setError(null)
-    try {
-      track('comment verification prompt: clicked')
-      const response = await api('create-idenfy-session', {})
-      window.location.href = response.redirectUrl
-    } catch (e) {
-      console.error('Failed to start verification:', e)
-      setError(
-        e instanceof APIError && e.code === 503
-          ? e.message
-          : 'Failed to start verification. Please try again.'
-      )
-    } finally {
-      setLoading(false)
-    }
-  }
-
-  // Denied (failed KYC) — verification path is closed, surface that explicitly
-  // and point to support so the user has a path forward.
-  if (user.bonusEligibility === 'ineligible') {
-    return (
-      <Col
-        className={clsx(
-          className,
-          'border-scarlet-300 bg-scarlet-50 mb-2 w-full rounded-lg border p-3'
-        )}
-      >
-        <Row className="items-start gap-2">
-          <ShieldCheckIcon className="text-scarlet-500 mt-0.5 h-5 w-5 shrink-0" />
-          <span className="text-ink-700 flex-1 text-sm">
-            Identity verification was unsuccessful, so commenting on other
-            users' markets is unavailable. Email{' '}
-            <a
-              href="mailto:info@manifold.markets"
-              className="text-primary-700 font-semibold hover:underline"
-            >
-              info@manifold.markets
-            </a>{' '}
-            if you think this is a mistake.
-          </span>
-        </Row>
-      </Col>
-    )
-  }
-
-  // Market comments (allowPurchasedMana) show the 3-CTA prompt with a countdown.
-  // Post-comment prompts keep the simpler verify-only flow.
-  if (!allowPurchasedMana) {
-    return (
-      <Col
-        className={clsx(
-          className,
-          'border-primary-300 bg-primary-50 mb-2 w-full rounded-lg border p-3'
-        )}
-      >
-        <Row className="items-center gap-2">
-          <ShieldCheckIcon className="text-primary-500 h-5 w-5 shrink-0" />
-          <span className="text-ink-700 flex-1 text-sm">
-            Verify your identity to comment and get{' '}
-            <span className="font-semibold">
-              {formatMoney(STARTING_BALANCE, 'MANA')}
-            </span>
-          </span>
-          <Button
-            size="xs"
-            onClick={handleVerify}
-            loading={loading}
-            className="shrink-0"
-          >
-            Verify now
-          </Button>
-        </Row>
-        {error && <div className="text-scarlet-500 mt-1 text-xs">{error}</div>}
-      </Col>
-    )
-  }
-
-  const unlocksAt = user.createdTime + NEW_USER_COMMENT_GATE_MS
-  const countdown = useCountdown(unlocksAt)
-
-  return (
-    <Col
-      className={clsx(
-        className,
-        'border-primary-300 bg-primary-50 mb-2 w-full gap-2 rounded-lg border p-3'
-      )}
-    >
-      <Row className="items-center gap-2">
-        <ShieldCheckIcon className="text-primary-500 h-5 w-5 shrink-0" />
-        <Col className="flex-1 text-sm">
-          <span className="text-ink-700">
-            Commenting unlocks in{' '}
-            <span className="font-semibold tabular-nums">{countdown}</span>.
-          </span>
-          <span className="text-ink-600">
-            Unlock now:{' '}
-            <button
-              onClick={handleVerify}
-              disabled={loading}
-              className="text-primary-700 font-semibold hover:underline disabled:opacity-50"
-            >
-              verify
-            </button>
-            ,{' '}
-            <Link
-              href="/add-funds"
-              className="text-primary-700 font-semibold hover:underline"
-              onClick={() => track('comment gate: buy mana clicked')}
-            >
-              buy any amount of mana
-            </Link>
-            , or{' '}
-            <Link
-              href="/membership"
-              className="text-primary-700 font-semibold hover:underline"
-              onClick={() => track('comment gate: subscribe clicked')}
-            >
-              subscribe
-            </Link>
-            .
-          </span>
-        </Col>
-      </Row>
-      {error && <div className="text-scarlet-500 mt-1 text-xs">{error}</div>}
-    </Col>
-  )
-}
-
-function useCountdown(targetMs: number): string {
-  const isClient = useIsClient()
-  const [now, setNow] = useState(targetMs)
-  useEffect(() => {
-    setNow(Date.now())
-    const id = setInterval(() => setNow(Date.now()), 1000)
-    return () => clearInterval(id)
-  }, [])
-  // Date.now() differs between the server render and the first client render,
-  // so reading it during hydration trips a mismatch. Render a stable
-  // placeholder until mounted, then swap in the live countdown.
-  if (!isClient) return 'a moment'
-  const remaining = Math.max(0, targetMs - now)
-  if (remaining <= 0) return 'a moment'
-  const days = Math.floor(remaining / (24 * 60 * 60 * 1000))
-  const hours = Math.floor(
-    (remaining % (24 * 60 * 60 * 1000)) / (60 * 60 * 1000)
-  )
-  const mins = Math.floor((remaining % (60 * 60 * 1000)) / (60 * 1000))
-  const secs = Math.floor((remaining % (60 * 1000)) / 1000)
-  if (days > 0) return `${days}d ${hours}h`
-  if (hours > 0) return `${hours}h ${mins}m`
-  if (mins > 0) return `${mins}m ${secs}s`
-  return `${secs}s`
 }
 
 export function ContractCommentInput(props: {
@@ -495,16 +389,23 @@ export function ContractCommentInput(props: {
   } = props
   const user = useUser()
   const privateUser = usePrivateUser()
+  const isAdminOrMod = useAdminOrMod()
   const isReplyToBet = replyTo && 'amount' in replyTo
   const isReplyToAnswer = replyTo && !isReplyToBet
   const replyToUserInfo =
     useDisplayUserById(replyTo?.userId) ?? props.replyToUserInfo
   const [socialDraft, setSocialDraft] = useState<{
     text: string
+    richContent: SocialRichContent | null
     onPosted: () => void
   }>()
   const onSubmitComment = useEvent(
-    async (editor: Editor, type: CommentType, clearInput: () => void) => {
+    async (
+      editor: Editor,
+      type: CommentType,
+      clearInput: () => void,
+      isModComment: boolean
+    ) => {
       if (!user) return
 
       let comment: ContractComment | undefined
@@ -515,10 +416,16 @@ export function ContractCommentInput(props: {
           replyToAnswerId: isReplyToAnswer ? replyTo.id : undefined,
           replyToCommentId: parentCommentId,
           replyToBetId: isReplyToBet ? replyTo.id : undefined,
+          isModComment: isModComment || undefined,
         })
       } else {
+        const json = editor.getJSON()
+        const richContent = commentToSocialRichContent(json)
         setSocialDraft({
-          text: richTextToString(editor.getJSON()),
+          text: richContent
+            ? socialRichContentToText(richContent)
+            : richTextToString(json),
+          richContent,
           onPosted: () => {
             clearInput()
             clearReply?.()
@@ -569,7 +476,9 @@ export function ContractCommentInput(props: {
         <RepostModal
           playContract={playContract}
           bet={isReplyToBet ? replyTo : undefined}
+          replyToCommentId={parentCommentId}
           initialText={socialDraft.text}
+          initialRichContent={socialDraft.richContent}
           onPosted={socialDraft.onPosted}
           open
           setOpen={(open) => {
@@ -578,6 +487,7 @@ export function ContractCommentInput(props: {
         />
       )}
       <CommentInput
+        // eslint-disable-next-line jsx-a11y/no-autofocus
         autoFocus={autoFocus}
         replyToUserInfo={replyToUserInfo}
         parentCommentId={parentCommentId}
@@ -595,7 +505,8 @@ export function ContractCommentInput(props: {
         commentTypes={commentTypes}
         onClearInput={onClearInput}
         priorityUserIds={[playContract.creatorId, ...(commenterUserIds ?? [])]}
-        allowPurchasedMana
+        skipNewAccountGate={user?.id === playContract.creatorId}
+        canPostAsMod={isAdminOrMod}
       />
     </>
   )

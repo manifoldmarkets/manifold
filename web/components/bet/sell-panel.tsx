@@ -8,6 +8,7 @@ import {
   CPMMContract,
   CPMMMultiContract,
   CPMMNumericContract,
+  isMultiCpmm,
   MultiContract,
 } from 'common/contract'
 import { ContractMetric } from 'common/contract-metric'
@@ -73,7 +74,7 @@ export function SellPanel(props: {
   const isPseudoNumeric = outcomeType === 'PSEUDO_NUMERIC'
   const isStonk = outcomeType === 'STONK'
   const isMultiSumsToOne =
-    contract.mechanism === 'cpmm-multi-1' && contract.shouldAnswersSumToOne
+    isMultiCpmm(contract) && contract.shouldAnswersSumToOne
   const answer =
     answerId && 'answers' in contract
       ? contract.answers.find((a) => a.id === answerId)
@@ -162,6 +163,14 @@ export function SellPanel(props: {
       sellForUserId,
     })
       .then(() => {
+        // Only on success: page funnels count this event as a trade.
+        track('sell shares', {
+          outcomeType: contract.outcomeType,
+          slug: contract.slug,
+          contractId: contract.id,
+          shares: sellQuantity,
+          outcome: sharesOutcome,
+        })
         setIsSubmitting(false)
         setWasSubmitted(true)
         setAmount(undefined)
@@ -181,14 +190,6 @@ export function SellPanel(props: {
         }
         setIsSubmitting(false)
       })
-
-    track('sell shares', {
-      outcomeType: contract.outcomeType,
-      slug: contract.slug,
-      contractId: contract.id,
-      shares: sellQuantity,
-      outcome: sharesOutcome,
-    })
   }
 
   let initialProb: number, saleValue: number

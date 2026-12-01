@@ -75,7 +75,13 @@ export async function autoLeaguesCycle() {
         `Updating season ${currentSeason} status to 'processing' within transaction.`,
         { season: currentSeason }
       )
-      await updateSeasonStatus(tx, currentSeason, 'processing')
+      const claimed = await tx.oneOrNone(
+        `update leagues_season_end_times set status = 'processing'
+         where season = $1 and status = 'active' and end_time <= clock_timestamp()
+         returning season`,
+        [currentSeason]
+      )
+      if (!claimed) return
 
       // 2. Run final league updates for the season
       log(
@@ -138,6 +144,7 @@ export async function autoLeaguesCycle() {
       await updateSeasonStatus(tx, currentSeason, 'complete')
     })
 
+    if (nextSeason === undefined) return
     // If the transaction succeeded:
     log(
       `Season ${currentSeason} rollover transaction complete. Season ${

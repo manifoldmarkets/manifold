@@ -293,13 +293,12 @@ const reverseEvent = (
 }
 
 const reverseToCutoff = (
-  currentPositions: PerpPosition[],
+  currentPositions: ReverseState['positions'],
   events: PerpEvent[],
   cutoff: number
 ): ReverseState | undefined => {
   if (!Number.isFinite(cutoff)) return undefined
-  const positions = initialPositions(currentPositions)
-  if (!positions) return undefined
+  const positions = { ...currentPositions }
 
   const state: ReverseState = {
     positions,
@@ -367,15 +366,15 @@ type ReplayArgs = {
 }
 
 type PreparedReplay = {
-  /** Raw rows: every reversal starts from its own fresh copy of them. */
-  currentPositions: PerpPosition[]
+  currentPositions: ReverseState['positions']
   events: PerpEvent[]
   currentValue: number
 }
 
 const prepareReplay = (
   args: ReplayArgs,
-  recordFailure: (reason: string) => void
+  recordFailure: (reason: string) => void,
+  until?: PerpMetricPeriodCutoff
 ): PreparedReplay | undefined => {
   const firstPosition = args.currentPositions[0]
   const firstEvent = args.events[0]
@@ -402,15 +401,27 @@ const prepareReplay = (
     return undefined
   }
 
-  const currentValue = valuePositions(currentPositions, args.currentPrice)
+  // A rollover can run after trades for the next season have already filled.
+  // Undo them before valuing the ending position or counting its cash flows.
+  const endPositions = until
+    ? reverseToCutoff(currentPositions, events, until.cutoff)?.positions
+    : currentPositions
+  if (!endPositions) {
+    recordFailure('could not replay events back to season end')
+    return undefined
+  }
+  const mark = until ? until.price : args.currentPrice
+  const currentValue = valuePositions(endPositions, mark)
   if (currentValue === undefined) {
-    recordFailure(
-      `no usable current price (got ${args.currentPrice}) for an open position`
-    )
+    recordFailure(`no usable current price (got ${mark}) for an open position`)
     return undefined
   }
 
-  return { currentPositions: args.currentPositions, events, currentValue }
+  return {
+    currentPositions: endPositions,
+    events: until ? events.filter((e) => e.appliedTime < until.cutoff) : events,
+    currentValue,
+  }
 }
 
 const profitSinceCutoff = (
@@ -497,9 +508,12 @@ export const calculatePerpMetricPeriods = (
  * horizon of its own.
  */
 export const calculatePerpProfitSince = (
-  args: ReplayArgs & { since: PerpMetricPeriodCutoff }
+  args: ReplayArgs & {
+    since: PerpMetricPeriodCutoff
+    until?: PerpMetricPeriodCutoff
+  }
 ): PeriodMetric | undefined => {
   const recordFailure = (reason: string) => args.failures?.push(reason)
-  const replay = prepareReplay(args, recordFailure)
+  const replay = prepareReplay(args, recordFailure, args.until)
   return replay && profitSinceCutoff(replay, args.since, recordFailure)
 }

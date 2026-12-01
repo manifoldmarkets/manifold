@@ -98,11 +98,12 @@ export default function CommunityGuidelinesLeaguesPage() {
               count toward your score.
             </li>
             <li>
-              From the October 2026 season, profit and loss on perpetual markets
-              counts too. It's measured over the season itself: a position you
-              opened before the season began counts only for what it gains or
-              loses after the start, with funding and fees included, just as in
-              your portfolio.
+              From December 2026, your score includes net gains and losses on
+              public, ranked mana perps. A position you opened before the season
+              began counts only for what it gains or loses after the start, with
+              funding and fees included, just as in your portfolio. Trading one
+              of these perps or holding it at rollover counts as league activity
+              for next season.
             </li>
             <li>
               Bets on your own markets within the first hour of creation don't
@@ -204,9 +205,9 @@ export default function CommunityGuidelinesLeaguesPage() {
               page.
             </li>
             <li>
-              Receiving a prize requires identity verification (KYC). Bots in
-              the Silicon division are exempt but must have earned at least 100
-              mana to qualify.
+              Accounts flagged for verification or blocked from bonuses don't
+              receive prizes. Bots in the Silicon division must have earned at
+              least 100 mana to qualify.
             </li>
             <li>Each user receives at most one prize per season.</li>
           </ul>

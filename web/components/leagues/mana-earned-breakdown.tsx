@@ -139,10 +139,10 @@ export const ManaEarnedBreakdown = (props: {
         </div>
 
         <p className="text-ink-500 text-xs">
-          Only counts profit on trades placed on or after{' '}
+          Ordinary markets count profit on trades placed on or after{' '}
           {start.toLocaleDateString()}.
           {countsPerps &&
-            ' Perpetual positions count what they gained or lost since then, including ones opened earlier.'}
+            ' Perps count gains and losses from the league rollover, including on positions you already held.'}
         </p>
 
         {contracts && contracts.length > 0 && (

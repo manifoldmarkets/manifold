@@ -3,15 +3,12 @@ import { noFees } from './fees'
 import {
   excludeSelfTrades,
   FIRST_SEASON_WITH_PERP_PROFIT,
-  getApproximateSeasonDates,
   seasonCountsPerpProfit,
 } from './leagues'
 
 describe('seasonCountsPerpProfit', () => {
-  it('starts with the October 2026 season and never reaches back', () => {
-    expect(
-      getApproximateSeasonDates(FIRST_SEASON_WITH_PERP_PROFIT).start
-    ).toEqual(new Date('2026-10-01T00:00:00-07:00'))
+  it('starts with the December 2026 season and never reaches back', () => {
+    expect(FIRST_SEASON_WITH_PERP_PROFIT).toBe(44)
     expect(seasonCountsPerpProfit(FIRST_SEASON_WITH_PERP_PROFIT - 1)).toBe(
       false
     )

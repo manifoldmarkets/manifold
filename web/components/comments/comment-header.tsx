@@ -14,8 +14,10 @@ import { Bet } from 'common/bet'
 import { ContractComment } from 'common/comment'
 import { Contract } from 'common/contract'
 import { isAdminId } from 'common/envs/constants'
+import { socialPostPath } from 'common/social-post'
 import { buildArray } from 'common/util/array'
 import { formatPercent, formatWithToken } from 'common/util/format'
+import Link from 'next/link'
 import { useState } from 'react'
 import toast from 'react-hot-toast'
 import { BiRepost } from 'react-icons/bi'
@@ -79,6 +81,7 @@ export function FeedCommentHeader(props: {
     isApi,
     bountyAwarded,
     isRepost,
+    socialPostId,
     betOrderAmount,
     betLimitProb,
     betToken,
@@ -113,6 +116,7 @@ export function FeedCommentHeader(props: {
               className={'font-semibold'}
             />
           </UserHovercard>
+          {comment.isModComment && <ModCommentLabel />}
           {!commenterIsBettor || !isReplyToBet ? null : isLimitBet ? (
             <span className={'ml-1'}>
               {betAmount === betOrderAmount ? 'filled' : 'opened'} a{' '}
@@ -141,14 +145,21 @@ export function FeedCommentHeader(props: {
               />
             </span>
           )}
-          {isRepost && !inTimeline && (
+          {!inTimeline && socialPostId ? (
+            <Link
+              href={socialPostPath(socialPostId)}
+              className="text-ink-500 hover:text-primary-700 ml-1 whitespace-nowrap"
+            >
+              <BiRepost className="inline h-4 w-4" /> on Yap
+            </Link>
+          ) : isRepost && !inTimeline ? (
             <span>
               <Tooltip text={'Reposted to followers'}>
                 <BiRepost className=" inline h-4 w-4" />
                 {commenterIsBettor ? '' : ' reposted'}
               </Tooltip>
             </span>
-          )}
+          ) : null}
           {/* Hide my status if replying to a bet, it's too much clutter*/}
           {!isReplyToBet && !inTimeline && (
             <span className="text-ink-500">
@@ -476,7 +487,7 @@ function DotMenu(props: {
         label={'Comment'}
       />
       <DropdownMenu
-        menuWidth={'w-36'}
+        menuWidth={isMod ? 'w-44' : 'w-36'}
         buttonContent={
           <DotsHorizontalIcon
             className="mt-[0.12rem] h-4 w-4"
@@ -534,6 +545,7 @@ function DotMenu(props: {
               name: 'Edit',
               icon: <PencilIcon className="h-5 w-5" />,
               onClick: () => setEditingComment(true),
+              adminAction: comment.userId !== user.id,
             },
           isContractCreator && {
             name: 'Add to chart',
@@ -542,7 +554,12 @@ function DotMenu(props: {
           },
           (isMod || isContractCreator) && {
             name: comment.hidden ? 'Unhide' : 'Hide',
-            icon: <EyeOffIcon className="h-5 w-5 text-red-500" />,
+            icon: (
+              <EyeOffIcon
+                className={clsx('h-5 w-5', isContractCreator && 'text-red-500')}
+              />
+            ),
+            modAction: !isContractCreator,
             onClick: async () => {
               const commentPath = `contracts/${playContract.id}/comments/${comment.id}`
               const wasHidden = comment.hidden
@@ -565,7 +582,15 @@ function DotMenu(props: {
           },
           (isMod || isContractCreator) && {
             name: comment.pinned ? 'Unpin' : 'Pin',
-            icon: <PiPushPinBold className="text-primary-500 h-5 w-5" />,
+            icon: (
+              <PiPushPinBold
+                className={clsx(
+                  'h-5 w-5',
+                  isContractCreator && 'text-primary-500'
+                )}
+              />
+            ),
+            modAction: !isContractCreator,
             onClick: async () => {
               const commentPath = `contracts/${playContract.id}/comments/${comment.id}`
               const wasPinned = comment.pinned
@@ -585,8 +610,9 @@ function DotMenu(props: {
           },
           isMod &&
             !comment.deleted && {
-              name: 'Delete',
-              icon: <TrashIcon className="h-5 w-5 text-red-600" />,
+              name: 'Delete spam',
+              icon: <TrashIcon className="h-5 w-5" />,
+              modAction: true,
               onClick: async () => {
                 const commentPath = `contracts/${playContract.id}/comments/${comment.id}`
                 const wasDeleted = comment.deleted
@@ -646,5 +672,13 @@ function DotMenu(props: {
         />
       )}
     </>
+  )
+}
+
+function ModCommentLabel() {
+  return (
+    <span className="ml-1.5 mr-1 whitespace-nowrap rounded-full bg-purple-100 px-2 py-0.5 text-xs font-medium text-purple-800 dark:bg-purple-900 dark:text-purple-200">
+      Mod comment
+    </span>
   )
 }

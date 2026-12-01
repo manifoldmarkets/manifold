@@ -11,11 +11,12 @@ import { useEvent } from 'client-common/hooks/use-event'
 import { usePersistentInMemoryState } from 'client-common/hooks/use-persistent-in-memory-state'
 import clsx from 'clsx'
 import { LimitBet } from 'common/bet'
-import { getContractBetNullMetrics } from 'common/calculate'
+import { getContractBetNullMetrics, getProbability } from 'common/calculate'
 import {
   Contract,
   contractPath,
   CPMMContract,
+  isMultiCpmm,
   MarketContract,
 } from 'common/contract'
 import { ContractMetric, getMaxSharesOutcome } from 'common/contract-metric'
@@ -26,7 +27,6 @@ import {
 } from 'common/perps/format'
 import { getUserFacingPnl } from 'common/perps/pnl'
 import { PerpPosition } from 'common/perps/position'
-import { buildArray } from 'common/util/array'
 import {
   formatMoney,
   formatMoneyPrecise,
@@ -34,7 +34,7 @@ import {
 } from 'common/util/format'
 import { floatingEqual } from 'common/util/math'
 import { searchInAny } from 'common/util/parse'
-import { Dictionary, mapValues, sortBy, sum, uniqBy } from 'lodash'
+import { Dictionary, mapValues, partition, sortBy, sum } from 'lodash'
 import Link from 'next/link'
 import { useEffect, useMemo, useState } from 'react'
 import { ContractBetsTable } from 'web/components/bet/contract-bets-table'
@@ -42,7 +42,7 @@ import { OrderTable } from 'web/components/bet/order-book'
 import { BetsSummary } from 'web/components/bet/user-bet-summary'
 import { PillButton } from 'web/components/buttons/pill-button'
 import { Input } from 'web/components/widgets/input'
-import { PerpMarketBadge } from 'web/components/perps/perp-market-badge'
+import { MarketTitleLabel } from 'web/components/contract/market-title-label'
 import { useIsMobile } from 'web/hooks/use-is-mobile'
 import { useIsPageVisible } from 'web/hooks/use-page-visible'
 import { usePersistentLocalState } from 'web/hooks/use-persistent-local-state'
@@ -79,6 +79,7 @@ type BetSort =
   | 'liquidity'
   | 'priceDiff'
   | 'loan'
+  | 'prob'
 export type BetFilter =
   | 'open'
   | 'sold'
@@ -88,6 +89,14 @@ export type BetFilter =
   | 'limit_bet'
 
 const JUNE_1_2022 = new Date('2022-06-01T00:00:00.000Z').valueOf()
+
+const getSortProb = (c: MarketContract) => {
+  if (c.mechanism !== 'cpmm-1' || c.outcomeType !== 'BINARY') return undefined
+  // The pool retains the final trading price after resolution overwrites c.prob.
+  const prob = getProbability(c)
+  return Number.isFinite(prob) ? prob : undefined
+}
+
 export function UserBetsTable(props: { user: User }) {
   const { user } = props
 
@@ -124,29 +133,26 @@ export function UserBetsTable(props: { user: User }) {
     setOrderFilter(orderFilter === newFilter ? 'active' : newFilter)
   }
 
-  const getMetrics = useEvent(() =>
+  useEffect(() => {
+    if (isAuth === undefined) return
+    let cancelled = false
     // NOTE: this only returns the currently used contract props to save on bandwidth
     api('get-user-contract-metrics-with-contracts', {
       userId: user.id,
       offset: 0,
       // Hack for Ziddletwix
       limit: user.id === 'Iua2KQvL6KYcfGLGNI6PVeGkseo1' ? 10000 : 5000,
-    }).then((res) => {
-      const { contracts, metricsByContract } = res
+    }).then(({ contracts, metricsByContract }) => {
+      if (cancelled) return
       setMetricsByContract(
         mapValues(metricsByContract, (metrics) => metrics[0])
       )
-      setContracts((c) =>
-        uniqBy(buildArray([...(c ?? []), ...contracts]), 'id')
-      )
+      setContracts(contracts)
     })
-  )
-
-  useEffect(() => {
-    if (isAuth !== undefined) {
-      getMetrics()
+    return () => {
+      cancelled = true
     }
-  }, [getMetrics, user.id, isAuth])
+  }, [user.id, isAuth, setMetricsByContract, setContracts])
 
   const [filter, setFilter] = usePersistentLocalState<BetFilter>(
     'open',
@@ -272,6 +278,8 @@ export function UserBetsTable(props: { user: User }) {
     { label: 'Lowest Position', field: 'position', direction: 'asc' },
     { label: 'Highest Profit', field: 'profit', direction: 'desc' },
     { label: 'Lowest Profit', field: 'profit', direction: 'asc' },
+    { label: 'Highest Probability', field: 'prob', direction: 'desc' },
+    { label: 'Lowest Probability', field: 'prob', direction: 'asc' },
     { label: 'Highest 1d Change', field: 'day', direction: 'desc' },
     { label: 'Lowest 1d Change', field: 'day', direction: 'asc' },
     { label: 'Highest 1w Change', field: 'week', direction: 'desc' },
@@ -602,6 +610,7 @@ function BetsTable(props: {
       -(metricsByContractId[c.id].from?.day.profitPercent ?? 0),
     costBasis: (c) => -(metricsByContractId[c.id].invested ?? 0),
     loan: (c) => -(metricsByContractId[c.id].loan ?? 0),
+    prob: (c) => -(getSortProb(c) ?? 0),
     dayPriceChange: (c) => -(c.mechanism === 'cpmm-1' ? c.probChanges.day : 0),
     volume24h: (c) => -c.volume24Hours,
     liquidity: (c) => -c.totalLiquidity,
@@ -633,10 +642,16 @@ function BetsTable(props: {
   }
 
   const sortFunction = SORTS[sortOption.field]
-  const contracts =
+  const sortedContracts =
     sortOption.direction === 'desc'
       ? sortBy(allContracts, sortFunction)
       : sortBy(allContracts, sortFunction).reverse()
+  // Keep markets without a single probability (multiple choice, numeric, etc.)
+  // at the bottom in both directions, so the extremes show up first.
+  const contracts =
+    sortOption.field === 'prob'
+      ? partition(sortedContracts, (c) => getSortProb(c) !== undefined).flat()
+      : sortedContracts
 
   const visibleContracts = contracts.slice(0, displayCount)
 
@@ -728,14 +743,13 @@ function BetsTable(props: {
             {visibleContracts.map((contract) => {
               const metric = metricsByContractId[contract.id]
               const closeDate = contract.resolutionTime ?? contract.closeTime
-              const resolvedAnswer =
-                contract.mechanism === 'cpmm-multi-1'
-                  ? contract.answers.find(
-                      (a) =>
-                        a.id === contract.resolution ||
-                        (contract.resolutions?.[a.id] ?? 0) >= 99
-                    )
-                  : undefined
+              const resolvedAnswer = isMultiCpmm(contract)
+                ? contract.answers.find(
+                    (a) =>
+                      a.id === contract.resolution ||
+                      (contract.resolutions?.[a.id] ?? 0) >= 99
+                  )
+                : undefined
 
               const maxOutcome =
                 metricsByContractId[contract.id].maxSharesOutcome
@@ -784,12 +798,10 @@ function BetsTable(props: {
                             : 'sm:line-clamp-1 sm:text-base'
                         )}
                       >
-                        {(contract as Contract).outcomeType === 'PERP' && (
-                          <PerpMarketBadge
-                            contract={contract as Contract}
-                            className="mr-1"
-                          />
-                        )}
+                        <MarketTitleLabel
+                          contract={contract as Contract}
+                          className="mr-1"
+                        />
                         {contract.question}
                       </Link>
                       <div className="text-ink-500 mt-1 truncate text-sm">

@@ -189,9 +189,21 @@ export const NO_CLOSE_TIME_TYPES: OutcomeType[] = NON_BETTING_OUTCOMES.concat([
  * Implemented as a set of cpmm-1 binary contracts, one for each answer.
  * The mechanism is stored among the contract's answers, which each
  * reference this contract id.
+ *
+ * Reserved cpmm-multi-2 semantics (declared now, not yet reachable): a
+ * shouldAnswersSumToOne=true answer MAY in the future be individually
+ * resolved NO while the market stays open (that answer's
+ * `Answer.resolution` set, siblings still unresolved), with probabilities
+ * summing to 1 over the *unresolved* answers. No code path creates this
+ * state today — resolution of linked markets remains whole-market-only —
+ * but integrators adding cpmm-multi-2 support should not assume
+ * "shouldAnswersSumToOne ⇒ answers are never individually resolved".
+ * (`Answer.resolution` already exists and is populated today for
+ * independent markets.) cpmm-multi-1 keeps the whole-market-only
+ * guarantee unchanged.
  */
 export type CPMMMulti = {
-  mechanism: 'cpmm-multi-1'
+  mechanism: 'cpmm-multi-1' | 'cpmm-multi-2'
   outcomeType: 'MULTIPLE_CHOICE'
   shouldAnswersSumToOne: boolean
   addAnswersMode?: add_answers_mode
@@ -214,7 +226,7 @@ export type CPMMMulti = {
 }
 
 export type CPMMNumber = {
-  mechanism: 'cpmm-multi-1'
+  mechanism: 'cpmm-multi-1' | 'cpmm-multi-2'
   outcomeType: 'NUMBER'
   shouldAnswersSumToOne: true
   addAnswersMode: 'DISABLED'
@@ -277,7 +289,7 @@ export type Number = {
 }
 
 export type MultiNumeric = {
-  mechanism: 'cpmm-multi-1'
+  mechanism: 'cpmm-multi-1' | 'cpmm-multi-2'
   outcomeType: 'MULTI_NUMERIC'
   unit: string
   answers: Answer[]
@@ -401,10 +413,52 @@ export type Poll = {
   maxSelections?: number // For multi-select: max options user can pick (defaults to all)
 }
 
+/**
+ * moneyline, spread, total, prop: markets about a game between two teams.
+ * winner, podium: markets about one session of a field event (a Grand Prix),
+ * whose answers are the entrants (see common/f1-markets.ts).
+ * title: a season's championship, whose answers are the drivers or teams.
+ */
+export type SportsMarketType =
+  | 'moneyline'
+  | 'spread'
+  | 'total'
+  | 'prop'
+  | 'winner'
+  | 'podium'
+  | 'title'
+
 export type Sports = {
   sportsStartTimestamp: string
   sportsEventId: string
   sportsLeague: string
+  /**
+   * A pipeline game market's teams, as the provider named them. The resolver
+   * reads scores by these names, whichever way round a score feed lists them.
+   */
+  sportsHomeTeam?: string
+  sportsAwayTeam?: string
+  /** What the market is about the game; the sports page files it by this. */
+  sportsMarketType?: SportsMarketType
+  /**
+   * A field event's entrants by answer index: the provider's id of the
+   * driver each answer stands for, null for the stand-in answer. The
+   * resolver matches results by id, never by name.
+   */
+  sportsEntrantIds?: (number | null)[]
+  /**
+   * A field event's session: when the pipeline first saw the provider mark
+   * it cancelled, cleared once it's seen otherwise. N/A waits for this to be
+   * old enough (common/f1-markets.ts F1_CANCEL_CONFIRM_HOURS).
+   */
+  sportsCanceledSince?: number
+  /**
+   * A field event's session: when the pipeline first saw it final, cleared
+   * once it's seen otherwise. A payout waits F1_RESOLVE_DELAY_HOURS from
+   * this as well as from the session's own time, so a stale or rewritten
+   * date can't bring it forward.
+   */
+  sportsFinalSince?: number
 }
 
 export type MultiContract =
@@ -479,7 +533,7 @@ export function contractUrl(contract: Contract) {
 export function contractPool(contract: Contract) {
   return contract.mechanism === 'cpmm-1'
     ? formatMoney(contract.totalLiquidity)
-    : contract.mechanism === 'cpmm-multi-1'
+    : isMultiCpmm(contract)
     ? formatMoney(
         sum(
           contract.answers.map((a) =>
@@ -490,8 +544,21 @@ export function contractPool(contract: Contract) {
     : 'Empty pool'
 }
 
+// True for any multi-answer CPMM market, v1 or v2. The mechanism is the AMM engine and is
+// orthogonal to outcomeType, so this covers MULTIPLE_CHOICE / NUMBER / MULTI_NUMERIC / DATE
+// alike (they are all cpmm-multi markets). Type guard → MultiContract.
+export const isMultiCpmm = (contract: Contract): contract is MultiContract =>
+  contract.mechanism === 'cpmm-multi-1' || contract.mechanism === 'cpmm-multi-2'
+
+// For sites that only have the mechanism string (destructured, raw, or compound `|| 'cpmm-1'`).
+export const isMultiCpmmMechanism = (mechanism: string): boolean =>
+  mechanism === 'cpmm-multi-1' || mechanism === 'cpmm-multi-2'
+
+// Raw-SQL fragment for the same predicate (the TS helpers can't reach SQL string literals).
+export const MULTI_CPMM_MECHANISMS_SQL = `('cpmm-multi-1', 'cpmm-multi-2')`
+
 export const isBinaryMulti = (contract: Contract) =>
-  contract.mechanism === 'cpmm-multi-1' &&
+  isMultiCpmm(contract) &&
   contract.outcomeType !== 'NUMBER' &&
   contract.outcomeType !== 'MULTI_NUMERIC' &&
   contract.outcomeType !== 'DATE' &&
@@ -510,7 +577,7 @@ export const isSportsContract = (
  * common/versus to work out which side a bet, order or position backs.
  */
 export const getMainBinaryMCAnswer = (contract: Contract) =>
-  isBinaryMulti(contract) && contract.mechanism === 'cpmm-multi-1'
+  isBinaryMulti(contract) && isMultiCpmm(contract)
     ? contract.answers[0]
     : undefined
 
@@ -540,6 +607,109 @@ export const MAX_DESCRIPTION_LENGTH = 16000
 export const CPMM_MIN_POOL_QTY = 0.01
 export const NUMBER_BUCKETS_MAX = 50
 export const NUMBER_CREATION_ENABLED = false
+// cpmm-multi-2 kill-switch: with it on, every new multiple choice market opens
+// as cpmm-multi-2 (opensAsCpmmMulti2), with or without starting probabilities;
+// numeric and date markets stay cpmm-multi-1. Reads are always safe (p ?? 0.5),
+// so only the creation path is flagged. Turning it off makes new markets
+// cpmm-multi-1 again; markets already open keep the mechanism they have.
+export const CPMM_MULTI_2_CREATION_ENABLED = true
+// Separately gates converting an existing cpmm-multi-1 market to cpmm-multi-2
+// the first time a user adds liquidity to it. Unlike creation, that changes how
+// a live market trades (limit-order fills, liquidity adds) under positions and
+// orders placed against v1, so it stays off until v2 has run on new markets.
+export const CPMM_MULTI_2_CONVERSION_ENABLED = false
+// Whether a market is of the kind that can convert to cpmm-multi-2: a
+// cpmm-multi-1 multiple choice market. Not numeric or date markets, which take
+// bets across several answers at once (multi-bet), which cpmm-multi-2 refuses
+// for now.
+//
+// Conversion is the one thing that has to tell the two mechanisms apart, so
+// this is the one place that compares against 'cpmm-multi-1' on purpose.
+// Everything else asks isMultiCpmm, which covers both. Takes the two fields
+// alone so it can also be asked of a row read under a lock.
+export const isCpmmMulti1MultipleChoice = (contract: {
+  mechanism: string
+  outcomeType: string
+}) =>
+  contract.mechanism === 'cpmm-multi-1' &&
+  contract.outcomeType === 'MULTIPLE_CHOICE'
+// Whether adding liquidity converts this market to cpmm-multi-2.
+export const convertsToCpmmMulti2 = (contract: Contract) =>
+  CPMM_MULTI_2_CONVERSION_ENABLED && isCpmmMulti1MultipleChoice(contract)
+// What converting a market to cpmm-multi-2 writes to its row: the mechanism
+// and nothing else. A cpmm-multi-1 answer is a cpmm-multi-2 answer with p =
+// 0.5, which answers.p already holds, so pools, p and probabilities stay as
+// they are. Both ways of converting write this: a user's liquidity add (when
+// the switch above is on) and the admin tool
+// (backend/shared/src/cpmm-multi-2-conversion).
+export const CPMM_MULTI_2_CONVERSION_UPDATE = {
+  mechanism: 'cpmm-multi-2',
+} as const
+
+// Whole-market liquidity on an independent multiple choice market (a user's
+// add, a house subsidy, the extra at creation) goes at once to the answers
+// open at the time, as their own pending subsidy, and the provision records
+// them (answerIds). Off, it goes to the market's pending pool with a provision
+// that names no answer, as it did before. Payouts read both kinds either way.
+//
+// Code from before this flag reads a recorded provision as amount / all
+// answers, in every answer. So this goes on only once no instance of such
+// code is serving (API and scheduler): deploy with it off, check every
+// instance runs that deploy, then turn it on and deploy again. To roll back,
+// turn it off and deploy. Never go back to code from before this flag once a
+// provision has been recorded.
+export const INDEPENDENT_LIQUIDITY_EARMARK_ENABLED = true
+
+// Withdrawing liquidity from the answers' pools of a linked (sum-to-one)
+// cpmm-multi-2 market (removeCpmmMulti2SumToOneLiquidity, remove-liquidity).
+// Off, such a market gives back only its pending liquidity. It goes on in a
+// commit of its own, for the kickoff withdrawals on sports markets. The
+// pools give anything back only on a market that keeps LP shares
+// (marketUsesLpUnits). Nothing else reads it, so it can go off again at any
+// time.
+export const LINKED_MULTI_POOL_WITHDRAWAL_ENABLED = false
+
+// LP shares: ownership units of a market's liquidity (the `shares` of its
+// contract_liquidity rows; not YES or NO shares). With this on, liquidity
+// added to a market that keeps them (usesLpUnits) is first its provider's
+// own pending liquidity (the row's `pending`), and is issued LP shares part
+// by part as the drizzle puts it into the pools, at what the pools are worth
+// then (common/src/liquidity-units.ts). Off, an add to a market that keeps
+// no LP shares yet is recorded as it always was: a row of its amount, counted
+// at par, in pending liquidity that belongs to every provider. An add to a
+// market that already keeps them (a row carries `shares`) is its provider's
+// own pending liquidity either way (marketKeepsLpUnits), as a par row there
+// would take a share of what the earlier providers' LP shares are worth.
+//
+// It only decides how NEW adds are recorded. Whatever reads the rows (the
+// drizzle, a withdrawal, resolution, cancellation, the site) goes by the
+// `shares` and `pending` they carry, so it can go off again at any time.
+// Deploy the scheduler before the API whenever this or the code behind it
+// changes: a scheduler from before it would put a row's pending liquidity
+// into the pools without issuing its LP shares.
+export const LP_UNITS_ENABLED = false
+
+// The markets that keep LP shares: binary markets, and cpmm-multi-2 markets
+// whose answers sum to one. Independent answers are paid out answer by
+// answer, and cpmm-multi-1 markets take liquidity at a loss, so both keep
+// counting each row's amount. Never write `shares` on their rows: a row
+// with shares counts those and not its amount.
+export const usesLpUnits = (contract: {
+  mechanism: string
+  shouldAnswersSumToOne?: boolean
+}) =>
+  contract.mechanism === 'cpmm-1' ||
+  (contract.mechanism === 'cpmm-multi-2' && !!contract.shouldAnswersSumToOne)
+
+// Whether a market's liquidity is accounted in LP shares now: one that keeps
+// them, once the switch is on or any of its rows carries shares.
+export const marketUsesLpUnits = (
+  contract: { mechanism: string; shouldAnswersSumToOne?: boolean },
+  liquidities: { shares?: number }[],
+  lpUnitsEnabled: boolean = LP_UNITS_ENABLED
+) =>
+  usesLpUnits(contract) &&
+  (lpUnitsEnabled || liquidities.some((l) => l.shares !== undefined))
 
 export type Visibility = 'public' | 'unlisted'
 export const VISIBILITIES = ['public', 'unlisted'] as const
@@ -581,10 +751,14 @@ export type ContractParams = {
   /** Social preview card props, built before answers are truncated for the page */
   ogCardProps?: OgCardProps
   multiPointsString?: MultiBase64Points
+  /** The time of the latest bet among the rows pointsString / multiPointsString were made from. The points say nothing about the market after it */
+  pointsLatestBetTime?: number
   comments: ContractComment[]
   totalComments: number
   totalPositions: number
   totalBets: number
+  /** How many answers the market has. A big market's contract holds only its top answers until the live contract loads */
+  totalAnswers?: number
   topContractMetrics: ContractMetric[]
   relatedContracts: Contract[]
   chartAnnotations: ChartAnnotation[]
@@ -620,7 +794,7 @@ export const getAdjustedProfit = (
   answers: Answer[] | undefined,
   answerId: string | null
 ) => {
-  if (contract.mechanism === 'cpmm-multi-1') {
+  if (isMultiCpmm(contract)) {
     // Null answerId stands for the summary of all answer metrics
     if (!answerId) {
       return isMarketRanked(contract) &&

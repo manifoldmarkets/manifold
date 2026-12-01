@@ -7,6 +7,7 @@ import {
   CPMMMultiContract,
   getMainBinaryMCAnswer,
   isBinaryMulti,
+  isMultiCpmm,
 } from 'common/contract'
 import { ContractMetric, getMaxSharesOutcome } from 'common/contract-metric'
 import { TRADE_TERM } from 'common/envs/constants'
@@ -33,6 +34,7 @@ import { Row } from '../layout/row'
 import { NoLabel, YesLabel } from '../outcome-label'
 import { ProfitBadge } from '../profit-badge'
 import { InfoTooltip } from '../widgets/info-tooltip'
+import { ModActionBadge } from '../moderation/mod-action'
 import { MoneyDisplay } from './money-display'
 import { SellSharesModal } from './sell-row'
 import { ShareBetModal } from './share-bet'
@@ -258,8 +260,7 @@ export function BetsSummary(props: {
             contract.creatorBannedFromBetting &&
             includeSellButton.id === contract.creatorId
           ) &&
-          (contract.mechanism !== 'cpmm-multi-1' ||
-            isBinaryMulti(contract)) && (
+          (!isMultiCpmm(contract) || isBinaryMulti(contract)) && (
             <Row className="items-center gap-2">
               <SellRow
                 contract={contract as CPMMContract}
@@ -336,6 +337,7 @@ export function BetsSummary(props: {
                 color={'red-outline'}
                 onClick={() => setShowAdminSellModal(true)}
               >
+                <ModActionBadge admin className="mr-1" />
                 Admin Sell
               </Button>
               {showAdminSellModal && (

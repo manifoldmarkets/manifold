@@ -1,4 +1,4 @@
-import { APIError } from 'common//api/utils'
+import { APIError } from 'common/api/utils'
 import { Answer } from 'common/answer'
 import {
   DEV_HOUSE_LIQUIDITY_PROVIDER_ID,
@@ -10,6 +10,7 @@ import {
   contractPath,
   ContractToken,
   CPMMMultiContract,
+  isMultiCpmm,
   MarketContract,
 } from 'common/contract'
 import { ContractMetric } from 'common/contract-metric'
@@ -22,10 +23,12 @@ import { getLoanTrackingForContract } from './helpers/user-contract-loans'
 import { convertTxn } from 'common/supabase/txns'
 import { CancelUniqueBettorBonusTxn, Txn } from 'common/txn'
 import { User } from 'common/user'
+import { sumExactlyIfPossible } from 'common/util/math'
 import { removeUndefinedProps } from 'common/util/object'
 import { groupBy, keyBy, mapValues, sum, sumBy, uniqBy } from 'lodash'
 import { trackPublicEvent } from 'shared/analytics'
 import { recordContractEdit } from 'shared/record-contract-edit'
+import { getResolutionEditKey } from 'shared/resolution-edit-key'
 import { createContractResolvedNotifications } from './create-notification'
 import { bulkUpdateContractMetricsQuery } from './helpers/user-contract-metrics'
 import { updateAnswer, updateAnswers } from './supabase/answers'
@@ -60,11 +63,21 @@ export type ResolutionParams = {
   resolutions?: { [key: string]: number }
 }
 
+// The least liquidity payout a resolution notice tells its provider of.
+export const LIQUIDITY_PAYOUT_NOTICE_MIN = 0.001
+
 export const resolveMarketHelper = async (
   unresolvedContract: MarketContract,
   resolver: User,
   creator: User,
-  { value, resolutions, probabilityInt, outcome, answerId }: ResolutionParams
+  { value, resolutions, probabilityInt, outcome, answerId }: ResolutionParams,
+  // Synchronous diagnostic observer for acquisition, transaction and post-commit
+  // stages. It does not control reservation release or retries.
+  onTransactionState?: (state: 'started' | 'committed') => void,
+  // The caller's last check, on this transaction's read of the contract and
+  // before anything is written: throw to resolve nothing. The F1 resolver uses
+  // it so another answer resolved after its snapshot stops a podium payout.
+  assertResolvable?: (contract: MarketContract) => void
 ) => {
   const pg = createSupabaseDirectClient()
 
@@ -72,11 +85,21 @@ export const resolveMarketHelper = async (
   const {
     resolvedContract,
     updatedContractMetrics,
-    payoutsWithoutLoans,
+    notifiedPayouts,
     updatedContractAttrs,
     userUpdates,
   } = await pg.tx({ mode: SERIAL_MODE }, async (tx) => {
+    onTransactionState?.('started')
     const { closeTime, id: contractId } = unresolvedContract
+    // The market's row first, in a statement of its own, as bets, adds, the
+    // drizzle and a withdrawal take it before they write the answers: a
+    // resolution that wrote an answer first could hold it while one of them
+    // waits for it, holding the market's row this then waits for. Taken
+    // first, the other waits, or this fails to serialize, but neither is
+    // stuck on the other.
+    await tx.oneOrNone(`select 1 from contracts where id = $1 for update`, [
+      contractId,
+    ])
     const {
       contract: c,
       liquidities,
@@ -86,12 +109,22 @@ export const resolveMarketHelper = async (
       unresolvedContract,
       answerId
     )
-    const isIndieMC = c.mechanism === 'cpmm-multi-1' && !c.shouldAnswersSumToOne
+    const isIndieMC = isMultiCpmm(c) && !c.shouldAnswersSumToOne
 
     unresolvedContract = c as MarketContract
     if (unresolvedContract.isResolved) {
       throw new APIError(403, 'Contract is already resolved')
     }
+    // Re-check the answer against this transaction's read of the contract:
+    // the caller validated it against a snapshot taken outside the transaction.
+    if (answerId && isIndieMC) {
+      const answer = c.answers.find((a) => a.id === answerId)
+      if (!answer)
+        throw new APIError(403, `${answerId} is not a valid answer ID`)
+      if (answer.resolution || answer.resolutionTime)
+        throw new APIError(403, `${answerId} answer is already resolved`)
+    }
+    assertResolvable?.(unresolvedContract)
 
     const resolutionTime = Date.now()
     const newCloseTime = closeTime
@@ -108,8 +141,9 @@ export const resolveMarketHelper = async (
     const {
       resolutionProbability,
       payouts: basePayouts,
-      payoutsWithoutLoans,
       traderPayouts,
+      liquidityPayouts,
+      withheldLiquidityRefund,
     } = getPayoutInfo(
       outcome,
       unresolvedContract,
@@ -120,6 +154,18 @@ export const resolveMarketHelper = async (
       liquidities,
       loanTracking
     )
+    // Expected now and then: an answer listed after a subsidy had drizzled
+    // into the older ones is cancelled. A large amount, or many in a row on
+    // one market, is someone trying to be refunded a subsidy that the other
+    // answers also pay out.
+    if (withheldLiquidityRefund) {
+      log.warn('Cancelled answer held less than its liquidity refunds', {
+        contractId,
+        answerId,
+        resolverId: resolver.id,
+        withheldLiquidityRefund,
+      })
+    }
 
     const payouts = basePayouts.filter((p) => p.payout !== 0)
     // Keep MKT resolution prob for consistency's sake
@@ -148,7 +194,7 @@ export const resolveMarketHelper = async (
       })
     let updateAnswerAttrs: Partial<Answer> | undefined
 
-    if (unresolvedContract.mechanism === 'cpmm-multi-1' && answerId) {
+    if (isMultiCpmm(unresolvedContract) && answerId) {
       // Only resolve the contract if all other answers are resolved.
       const allOtherAnswers = unresolvedContract.answers.filter(
         (a) => a.id !== answerId
@@ -200,7 +246,7 @@ export const resolveMarketHelper = async (
         ),
       } as Partial<CPMMMultiContract> & { id: string }
     } else if (
-      unresolvedContract.mechanism === 'cpmm-multi-1' &&
+      isMultiCpmm(unresolvedContract) &&
       updatedContractAttrs.isResolved
     ) {
       updateAnswerAttrs = removeUndefinedProps({
@@ -243,10 +289,7 @@ export const resolveMarketHelper = async (
         subsidyPool: 0,
       })
       await updateAnswer(tx, answerId, props)
-    } else if (
-      updateAnswerAttrs &&
-      resolvedContract.mechanism === 'cpmm-multi-1'
-    ) {
+    } else if (updateAnswerAttrs && isMultiCpmm(resolvedContract)) {
       const answerUpdates = resolvedContract.answers.map((a) =>
         removeUndefinedProps({
           id: a.id,
@@ -273,11 +316,32 @@ export const resolveMarketHelper = async (
         : []
 
     const { balanceUpdatesQuery, insertTxnsQuery, balanceUpdates } =
-      getPayUsersQueries(payouts, contractId, answerId, token, payoutFees)
+      getPayUsersQueries(
+        payouts,
+        contractId,
+        answerId,
+        token,
+        payoutFees,
+        resolutionTime
+      )
     const contractUpdateQuery = updateDataQuery(
       'contracts',
       'id',
       updatedContractAttrs
+    )
+
+    // The market as this resolution found it, under this resolution's key and
+    // in its transaction, so the record exists exactly when the resolution
+    // does. It holds the pending subsidy the resolution took (the market's
+    // pool and the answers open to share it, each answer's own), which is
+    // what unresolving it puts back. Before anything is paid: it fails if
+    // another resolution holds the key.
+    await recordContractEdit(
+      unresolvedContract,
+      resolver.id,
+      Object.keys(updatedContractAttrs ?? {}),
+      getResolutionEditKey(answerId, resolutionTime),
+      tx
     )
 
     log('updating contract & processing payouts', { updatedContractAttrs })
@@ -301,29 +365,37 @@ export const resolveMarketHelper = async (
       await undoUniqueBettorRewardsIfCancelResolution(tx, resolvedContract)
     }
 
+    // Who is told of their payout: everyone paid, but a provider whose
+    // liquidity payout is under Ṁ0.001 is told of none of it, on any market,
+    // binary ones included (as the owner wants: before LP shares, a binary
+    // market left out only a whole winning pool under Ṁ0.001, and told a
+    // provider of a smaller part of a larger one). Payouts that small are
+    // paid now, and left out of the notice.
+    const notifiedPayouts = [
+      ...liquidityPayouts
+        .filter((p) => p.payout >= LIQUIDITY_PAYOUT_NOTICE_MIN)
+        .map((p) => ({ ...p, deposit: p.payout })),
+      ...traderPayouts,
+    ]
+
     return {
       resolvedContract,
-      payoutsWithoutLoans,
+      notifiedPayouts,
       updatedContractAttrs,
       userUpdates,
       updatedContractMetrics,
     }
   })
 
+  onTransactionState?.('committed')
   broadcastUpdatedContract(resolvedContract.visibility, updatedContractAttrs)
   broadcastUpdatedMetrics(updatedContractMetrics)
-  const userPayoutsWithoutLoans = groupPayoutsByUser(payoutsWithoutLoans)
+  const userPayoutsWithoutLoans = groupPayoutsByUser(notifiedPayouts)
 
   await trackPublicEvent(resolver.id, 'resolve market', {
     resolution: outcome,
     contractId: resolvedContract.id,
   })
-
-  await recordContractEdit(
-    unresolvedContract,
-    resolver.id,
-    Object.keys(updatedContractAttrs ?? {})
-  )
 
   await revalidateStaticProps(contractPath(resolvedContract))
   const userIdToContractMetric = keyBy(
@@ -386,15 +458,16 @@ export const getPayoutInfo = (
   )
 
   // Calculate payouts using contract metrics instead of bets
-  const { traderPayouts, liquidityPayouts } = getPayouts(
-    outcome,
-    unresolvedContract,
-    contractMetrics,
-    liquidities,
-    resolutionProbs,
-    resolutionProbability,
-    answerId
-  )
+  const { traderPayouts, liquidityPayouts, withheldLiquidityRefund } =
+    getPayouts(
+      outcome,
+      unresolvedContract,
+      contractMetrics,
+      liquidities,
+      resolutionProbs,
+      resolutionProbability,
+      answerId
+    )
 
   const payoutsWithoutLoans = [
     ...liquidityPayouts.map((p) => ({ ...p, deposit: p.payout })),
@@ -422,6 +495,8 @@ export const getPayoutInfo = (
     resolutionProbability,
     payouts,
     traderPayouts,
+    liquidityPayouts,
+    withheldLiquidityRefund,
   }
 }
 
@@ -533,7 +608,10 @@ export const getPayUsersQueries = (
   contractId: string,
   answerId: string | undefined,
   token: ContractToken,
-  payoutFees: Payout[]
+  payoutFees: Payout[],
+  // Of the resolution paying out, recorded on each payout so that unresolving
+  // it takes back these payouts and no others.
+  resolutionTime?: number
 ) => {
   const payoutCash = token === 'CASH'
   const payoutToken = token === 'CASH' ? 'CASH' : 'M$'
@@ -576,6 +654,7 @@ export const getPayUsersQueries = (
         deposit: deposit ?? 0,
         payoutStartTime,
         answerId,
+        resolutionTime,
       }),
       description: 'Contract payout for resolution: ' + contractId,
     })
@@ -624,12 +703,16 @@ const checkAndMergePayouts = (payouts: Payout[]) => {
     }
   }
 
+  // Each user's payouts added up exactly (sumExactlyIfPossible), so that a
+  // large trading payout or loan, or a cancellation's large rows, can't
+  // round away a small change in what else they are paid: the sum is off
+  // by half an ulp of itself at most.
   const groupedPayouts = groupBy(payouts, 'userId')
   return Object.values(
     mapValues(groupedPayouts, (payouts, userId) => ({
       userId,
-      payout: sumBy(payouts, 'payout'),
-      deposit: sumBy(payouts, (p) => p.deposit ?? 0),
+      payout: sumExactlyIfPossible(payouts.map((p) => p.payout)),
+      deposit: sumExactlyIfPossible(payouts.map((p) => p.deposit ?? 0)),
     }))
   ).filter((p) => p!.payout !== 0 || p!.deposit !== 0)
 }

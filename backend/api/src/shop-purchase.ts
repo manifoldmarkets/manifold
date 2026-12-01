@@ -19,11 +19,18 @@ import {
 } from 'common/shop/items'
 import { convertEntitlement, UserEntitlement } from 'common/shop/types'
 import {
+  applyShopDiscount,
+  getActiveHolidaySale,
+  getShopDiscount,
+  HOLIDAY_SALE_CHARGE_GRACE_MS,
+} from 'common/holiday-sale'
+import {
   SUPPORTER_ENTITLEMENT_IDS,
   getBenefit,
   getMaxStreakFreezes,
 } from 'common/supporter-config'
 import { getActiveSupporterEntitlements } from 'shared/supabase/entitlements'
+import { broadcastUpdatedUser } from 'shared/websockets/helpers'
 import { DAY_MS } from 'common/util/time'
 
 // Runs large read-only aggregate queries OUTSIDE the write transaction to avoid
@@ -270,6 +277,19 @@ export const shopPurchase: APIHandler<'shop-purchase'> = async (
       const supporterEntitlements = await getActiveSupporterEntitlements(tx, auth.uid)
       existingSupporter = supporterEntitlements[0] ?? null
 
+      // Buying the tier you already have on auto-renew would charge for a
+      // month the renewal covers anyway. Only a stale page offers it (e.g. a
+      // second confirm while the first purchase was still in flight).
+      if (
+        existingSupporter?.entitlementId === entitlementId &&
+        existingSupporter.autoRenew
+      ) {
+        throw new APIError(
+          409,
+          `You're already a ${item.name} member, and it renews automatically.`
+        )
+      }
+
       // Calculate prorated credit from remaining time on existing tier
       if (existingSupporter?.expiresTime) {
         const msRemaining = existingSupporter.expiresTime - Date.now()
@@ -294,12 +314,23 @@ export const shopPurchase: APIHandler<'shop-purchase'> = async (
       currentEntitlements = await getActiveSupporterEntitlements(tx, auth.uid)
     }
 
-    // Get discount from supporter benefits (0 for non-supporters)
-    const shopDiscount = getBenefit(currentEntitlements, 'shopDiscount', 0)
-    const basePrice =
-      shopDiscount > 0
-        ? Math.floor(item.price * (1 - shopDiscount))
-        : item.price
+    // Discount: the supporter benefit (0 for non-supporters), or a Black
+    // Friday / Cyber Monday sale's if bigger; they don't stack. Memberships
+    // get neither: tier changes credit unused time at the full tier price.
+    // The grace keeps a buy button opened just before a sale ended (or a fast
+    // device clock just before it started) at the price it showed.
+    const supporterDiscount = getBenefit(
+      currentEntitlements,
+      'shopDiscount',
+      0
+    )
+    const { fraction: shopDiscount, sale } = getShopDiscount(
+      supporterDiscount,
+      isSupporterTierPurchase
+        ? undefined
+        : getActiveHolidaySale(Date.now(), HOLIDAY_SALE_CHARGE_GRACE_MS)
+    )
+    const basePrice = applyShopDiscount(item.price, shopDiscount)
 
     // Apply upgrade credit (for supporter tier upgrades)
     const price = Math.max(0, basePrice - upgradeCredit)
@@ -315,7 +346,9 @@ export const shopPurchase: APIHandler<'shop-purchase'> = async (
       const discountPercent = Math.round(shopDiscount * 100)
       const descriptionParts = [`Purchased ${item.name}`]
       if (discountPercent > 0) {
-        descriptionParts.push(`(${discountPercent}% supporter discount)`)
+        descriptionParts.push(
+          `(${discountPercent}% ${sale ? sale.name : 'supporter'} discount)`
+        )
       }
       if (upgradeCredit > 0) {
         descriptionParts.push(`(M$${upgradeCredit} credit from previous tier)`)
@@ -343,7 +376,14 @@ export const shopPurchase: APIHandler<'shop-purchase'> = async (
             amount: price,
             token: 'M$',
             description: descriptionParts.join(' '),
-            data: { itemId, supporterDiscount: shopDiscount },
+            data: {
+              itemId,
+              // The discount actually applied, under the key it was named for.
+              supporterDiscount: sale ? 0 : shopDiscount,
+              ...(sale
+                ? { holidaySaleId: sale.id, holidaySaleDiscount: shopDiscount }
+                : {}),
+            },
           }
 
       const txn = await runTxnOutsideBetQueue(tx, txnData)
@@ -483,6 +523,10 @@ export const shopPurchase: APIHandler<'shop-purchase'> = async (
   }),
     [auth.uid]
   )
+
+  // Entitlements live outside the users row, so nothing else tells the
+  // user's open pages (e.g. Yap's member check) that they changed.
+  broadcastUpdatedUser({ id: auth.uid, entitlements: result.entitlements })
 
   return result
 }

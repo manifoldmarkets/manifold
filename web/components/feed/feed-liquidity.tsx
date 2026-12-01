@@ -32,6 +32,9 @@ export function FeedLiquidity(props: {
   const user = useUser()
   const isSelf = user?.id === userId
 
+  // A row of amount 0 only moves LP shares: nobody added or got back mana.
+  if (liquidity.amount === 0) return null
+
   return (
     <Row className={clsx('items-stretch gap-2', className)}>
       {isSelf ? (
@@ -74,7 +77,7 @@ function LiquidityStatusText(props: {
   isCashContract: boolean
 }) {
   const { liquidity, bettor, isSelf, isCashContract } = props
-  const { amount, createdTime, isAnte } = liquidity
+  const { amount, createdTime, isAnte, withdrawnBy } = liquidity
 
   return (
     <div className="text-ink-1000 flex flex-wrap items-center gap-x-1 pr-4 text-sm">
@@ -86,7 +89,14 @@ function LiquidityStatusText(props: {
         <span>{isSelf ? 'You' : `A ${BETTOR}`}</span>
       )}
       <span>
-        {isAnte ? 'created question with' : amount >= 0 ? 'added' : 'withdrew'}
+        {isAnte
+          ? 'created question with'
+          : amount >= 0
+          ? 'added'
+          : withdrawnBy
+          ? // Their share of someone else's withdrawal
+            'got back'
+          : 'withdrew'}
       </span>
       <MoneyDisplay amount={Math.abs(amount)} isCashContract={isCashContract} />
       <span>subsidy</span>

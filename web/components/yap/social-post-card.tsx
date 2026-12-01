@@ -15,11 +15,11 @@ import Link from 'next/link'
 import { useRouter } from 'next/router'
 import { ChatAltIcon, HeartIcon } from '@heroicons/react/outline'
 import { HeartIcon as HeartSolid } from '@heroicons/react/solid'
-import { contractPath, getBinaryProbPercent } from 'common/contract'
 import {
   SocialPost,
   SocialLikerPage,
   socialPostPath,
+  socialPostMarkets,
   SOCIAL_POST_MAX_MARKETS,
   isSocialPostEditable,
 } from 'common/social-post'
@@ -27,8 +27,9 @@ import { api } from 'web/lib/api/api'
 import { socialRichContentToText } from 'common/social-rich-content'
 import { firebaseLogin } from 'web/lib/firebase/users'
 import { useUser } from 'web/hooks/use-user'
-import { useAdminOrMod } from 'web/hooks/use-admin'
+import { useAdmin, useAdminOrMod } from 'web/hooks/use-admin'
 import { SocialAvatar } from './social-avatar'
+import { SocialMarketCard } from './social-market-card'
 import { SocialUserLink } from './social-user-link'
 import { RelativeTimestamp } from '../relative-timestamp'
 import { Button } from '../buttons/button'
@@ -78,6 +79,7 @@ function SocialPostCardContent({
   const router = useRouter()
   const user = useUser()
   const mod = useAdminOrMod()
+  const admin = useAdmin()
   const replyDraft = useReplyDraftContext()?.drafts[post.id]
   const [replying, setReplying] = useState(
     () =>
@@ -92,6 +94,7 @@ function SocialPostCardContent({
   const [reposting, setReposting] = useState(false)
   const [editing, setEditing] = useState<SocialPost>()
   const [loadingEdit, setLoadingEdit] = useState(false)
+  const [editOnMarket, setEditOnMarket] = useState<string>()
   const [deleting, setDeleting] = useState(false)
   const [reporting, setReporting] = useState(false)
   const [expanded, setExpanded] = useState(false)
@@ -130,23 +133,58 @@ function SocialPostCardContent({
       setBusy(false)
     }
   }
+  const [localVersion, setLocalVersion] = useState(0)
+  const refresh = () => {
+    setLocalVersion((v) => v + 1)
+    onChanged()
+  }
   const changed = () => {
     setEditing(undefined)
     setReplying(false)
-    onChanged()
+    refresh()
   }
-  const own = user?.id === post.author.id
-  const canEdit = useSocialEditWindow(own ? post.createdTimeMs : undefined)
+  const isSourceCard = !!post.canonicalKey?.match(/^(market|bet):/)
+  const markets = socialPostMarkets(post)
+  const own = user?.id === post.author.id && !isSourceCard
+  const withinEditWindow = useSocialEditWindow(
+    own ? post.createdTimeMs : undefined
+  )
+  const canEdit = post.marketCommentId ? own || admin : own && withinEditWindow
+  async function reYap(remove = false) {
+    if (!user) {
+      await firebaseLogin()
+      return
+    }
+    if (busy) return
+    setBusy(true)
+    setError(undefined)
+    try {
+      await api('repost-social-post', { source: { postId: post.id }, remove })
+      onChanged()
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
   async function beginEdit() {
-    if (loadingEdit || !isSocialPostEditable(post.createdTimeMs)) return
+    if (loadingEdit || !canEdit) return
     setLoadingEdit(true)
+    setEditOnMarket(undefined)
     setError(undefined)
     try {
       // Feed content is redacted for display. Fetch the author's editable
       // document so an unrelated edit cannot replace mentions with placeholders.
       const result = await api('get-social-post', { id: post.id })
-      if (!isSocialPostEditable(result.post.createdTimeMs))
+      if (
+        !result.post.marketCommentId &&
+        !isSocialPostEditable(result.post.createdTimeMs)
+      )
         throw new Error('The 30-minute editing window has ended.')
+      if (result.editOnMarket) {
+        setEditOnMarket(result.editOnMarket)
+        return
+      }
       if (result.post.removed || result.editContent === undefined)
         throw new Error(
           'This post is not available to edit. Please refresh and try again.'
@@ -192,6 +230,20 @@ function SocialPostCardContent({
       }
       aria-label={`Post by ${post.author.name}`}
     >
+      {!!post.repostCount && !!post.repostedBy?.length && (
+        <div className="text-ink-500 flex items-center gap-2 px-4 pt-3 text-xs">
+          <BiRepost className="h-4 w-4" />
+          <span>
+            {post.repostedBy[0].name}
+            {post.repostCount > 1
+              ? ` and ${post.repostCount - 1} other${
+                  post.repostCount === 2 ? '' : 's'
+                }`
+              : ''}{' '}
+            re-yapped
+          </span>
+        </div>
+      )}
       <div
         className="hover:bg-canvas-50/50 grid cursor-pointer grid-cols-[2rem_minmax(0,1fr)] gap-x-3 px-4 py-3 transition-colors"
         role="link"
@@ -205,8 +257,11 @@ function SocialPostCardContent({
         }}
         onClick={(e) => {
           if (
+            // Dialogs opened from the post, such as a market's bet dialog,
+            // render in portals, but their clicks still bubble here.
+            e.currentTarget.contains(e.target as Node) &&
             !(e.target as HTMLElement).closest(
-              'a,button,input,textarea,select,[data-social-composer],[data-social-images]'
+              'a,button,input,textarea,select,[data-social-composer],[data-social-images],[data-social-market]'
             ) &&
             !window.getSelection()?.toString()
           )
@@ -266,12 +321,31 @@ function SocialPostCardContent({
                 <DropdownMenu
                   closeOnClick
                   items={[
+                    {
+                      name: post.threadMuted
+                        ? 'Unmute discussion'
+                        : post.threadFollowing
+                        ? 'Mute discussion'
+                        : 'Follow discussion',
+                      onClick: async () => {
+                        try {
+                          await api('set-social-thread-subscription', {
+                            id: post.id,
+                            muted: !!post.threadFollowing,
+                          })
+                          onChanged()
+                        } catch (e) {
+                          setError((e as Error).message)
+                        }
+                      },
+                    },
                     ...(canEdit ? [{ name: 'Edit', onClick: beginEdit }] : []),
                     ...(own || mod
                       ? [
                           {
                             name: own ? 'Delete' : 'Remove',
                             onClick: () => setDeleting(true),
+                            modAction: !own,
                           },
                         ]
                       : []),
@@ -343,57 +417,21 @@ function SocialPostCardContent({
               )}
               <SocialLinkPreview text={post.text} />
               {post.source && <SocialQuoteCard quote={post.source} />}
-              <div className={post.markets.length ? 'mt-3 space-y-2' : ''}>
-                {post.markets
+              <div className={markets.length ? 'mt-3 space-y-2' : ''}>
+                {markets
                   .slice(0, allMarkets ? SOCIAL_POST_MAX_MARKETS : 3)
                   .map((market) => (
-                    <Link
-                      key={market.id}
-                      href={contractPath(market)}
-                      className="border-ink-200 dark:border-ink-300 hover:border-primary-400 hover:bg-canvas-50 flex items-center justify-between gap-3 rounded-xl border px-3 py-3 transition-colors"
-                    >
-                      <span className="min-w-0 flex-1">
-                        <span className="text-ink-900 block break-words text-sm font-medium leading-snug [overflow-wrap:anywhere]">
-                          {market.question}
-                        </span>
-                        <span className="text-ink-600 mt-1.5 flex min-w-0 items-center gap-1.5 text-xs">
-                          <SocialAvatar
-                            user={{
-                              id: market.creatorId,
-                              username: market.creatorUsername,
-                              avatarUrl: market.creatorAvatarUrl,
-                            }}
-                            size="2xs"
-                            noLink
-                          />
-                          <span className="truncate">{market.creatorName}</span>
-                        </span>
-                      </span>
-                      <span className="bg-primary-500/10 text-primary-700 shrink-0 rounded-md px-2 py-1 text-sm font-semibold tabular-nums">
-                        {market.isResolved && market.resolution && (
-                          <span className="sr-only">Resolved: </span>
-                        )}
-                        {market.isResolved
-                          ? market.resolution ?? 'Resolved'
-                          : market.outcomeType === 'BINARY'
-                          ? getBinaryProbPercent(market)
-                          : 'View market'}
-                        {market.outcomeType === 'BINARY' &&
-                          !market.isResolved && (
-                            <span className="sr-only"> chance</span>
-                          )}
-                      </span>
-                    </Link>
+                    <SocialMarketCard key={market.id} market={market} />
                   ))}
               </div>
-              {post.markets.length > 3 && (
+              {markets.length > 3 && (
                 <button
                   className="text-primary-700 mt-2 text-sm"
                   onClick={() => setAllMarkets(!allMarkets)}
                 >
                   {allMarkets
                     ? 'Show fewer markets'
-                    : `Show all ${post.markets.length} markets`}
+                    : `Show all ${markets.length} markets`}
                 </button>
               )}
               {post.unavailableMarketCount > 0 && (
@@ -419,14 +457,40 @@ function SocialPostCardContent({
                     {replyCountButton}
                   </div>
                 )}
-                <button
-                  aria-label="Repost to Yap"
-                  title="Repost to Yap"
-                  className="hover:text-primary-700 hover:bg-primary-500/10 rounded-full p-2 transition-colors"
-                  onClick={() => setReposting(true)}
-                >
-                  <BiRepost className="h-5 w-5" />
-                </button>
+                <div className={post.reposted ? 'text-teal-600' : ''}>
+                  <DropdownMenu
+                    closeOnClick
+                    buttonContent={
+                      <span
+                        className="flex items-center gap-1 p-2"
+                        aria-label={
+                          post.reposted
+                            ? 'Re-yapped: share options'
+                            : 'Re-Yap or quote'
+                        }
+                      >
+                        <BiRepost className="h-5 w-5" />
+                        {!!post.repostCount && (
+                          <span className="text-xs">{post.repostCount}</span>
+                        )}
+                      </span>
+                    }
+                    items={
+                      busy
+                        ? []
+                        : [
+                            {
+                              name: post.reposted ? 'Undo re-Yap' : 'Re-Yap',
+                              onClick: () => void reYap(!!post.reposted),
+                            },
+                            {
+                              name: 'Quote',
+                              onClick: () => setReposting(true),
+                            },
+                          ]
+                    }
+                  />
+                </div>
                 <Tooltip
                   text={
                     likeCount > 0 ? (
@@ -472,6 +536,14 @@ function SocialPostCardContent({
               </div>
             </>
           )}
+          {editOnMarket && (
+            <p className="mt-2 text-sm">
+              This comment uses formatting Yap can’t edit.{' '}
+              <Link className="text-primary-700 underline" href={editOnMarket}>
+                Edit on the market
+              </Link>
+            </p>
+          )}
           {error && (
             <p role="alert" className="mt-2 text-sm text-red-600">
               {error}
@@ -482,6 +554,7 @@ function SocialPostCardContent({
       {replying && !post.removed && (
         <SocialComposer
           parentId={post.id}
+          parentPost={post}
           onPosted={changed}
           onCancel={() => setReplying(false)}
           focusOnMount
@@ -492,8 +565,8 @@ function SocialPostCardContent({
           <SocialPostList
             parentId={post.id}
             depth={depth + 1}
-            refreshKey={refreshKey}
-            onChanged={onChanged}
+            refreshKey={refreshKey + localVersion}
+            onChanged={refresh}
           />
         </div>
       ) : (
@@ -503,10 +576,10 @@ function SocialPostCardContent({
               <SocialPostCard
                 key={reply.id}
                 post={reply}
-                onChanged={onChanged}
+                onChanged={refresh}
                 previews={false}
                 depth={depth + 1}
-                refreshKey={refreshKey}
+                refreshKey={refreshKey + localVersion}
                 connectedAbove
                 continueThread={index < post.replyPreviews.length - 1}
               />
@@ -525,9 +598,10 @@ function SocialPostCardContent({
       {reposting && (
         <RepostModal
           post={post}
+          quoteMode
           open={reposting}
           setOpen={setReposting}
-          onPosted={onChanged}
+          onPosted={refresh}
         />
       )}
       <ReportModal
@@ -549,6 +623,10 @@ function SocialPostCardContent({
             {own ? 'Delete this post?' : 'Remove this post?'}
           </h2>
           <p className="text-ink-500 my-3 text-sm">
+            {post.marketCommentId &&
+              (own
+                ? 'Your comment stays on its market. '
+                : 'This also removes the same comment from the market. ')}
             Existing replies remain visible. Removing a top-level post closes
             the discussion to new replies.
           </p>

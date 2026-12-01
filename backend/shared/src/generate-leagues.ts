@@ -1,6 +1,7 @@
 import { OPTED_OUT_OF_LEAGUES } from 'common/envs/constants'
 import {
   getCohortSize,
+  seasonCountsPerpProfit,
   getDemotionAndPromotionCount,
   getDivisionChange,
   getDivisionNumber,
@@ -11,6 +12,7 @@ import {
 import { genNewAdjectiveAnimal } from 'common/util/adjective-animal'
 import { groupBy, shuffle } from 'lodash'
 import { createLeagueChangedNotifications } from 'shared/create-notification'
+import { getPerpLeagueParticipants } from './perps/league-participation'
 import { getCurrentPortfolio } from './helpers/portfolio'
 import { pgp, SupabaseDirectClient } from './supabase/init'
 import {
@@ -32,7 +34,6 @@ export async function generateNextSeason(
     return
   }
   const startDate = new Date(prevBoundaries.seasonStart)
-  // const startDate = new Date('2025-01-01')
   const rows = await pg.manyOrNone<league_user_info>(
     `select * from user_league_info
     where season = $1
@@ -40,26 +41,19 @@ export async function generateNextSeason(
     [prevSeason]
   )
 
+  const perpParticipants = seasonCountsPerpProfit(season)
+    ? await getPerpLeagueParticipants(
+        pg,
+        startDate,
+        new Date(prevBoundaries.seasonEnd)
+      )
+    : []
   const activeUserIds = await pg.manyOrNone<{ user_id: string }>(
     `with active_user_ids as (
       select distinct user_id
       from contract_bets
       where contract_bets.created_time > $1
-      union
-      -- PERP trades aren't bets, but their profit counts toward leagues, so a
-      -- PERP-only trader keeps the division they earned. Same predicate as
-      -- the contract_perp_events_participation_ts index.
-      select user_id
-      from contract_perp_events
-      where ts > $1
-        and user_id is not null
-        and event_type in ('open', 'add', 'close')
-        and data->>'reason' is distinct from 'flip'
-        and data->>'reason' is distinct from 'resolve-market'
-      union
-      -- Holding a PERP position is scored exposure even without a trade.
-      select user_id
-      from contract_perp_positions
+      union select unnest($2::text[])
     )
     select user_id from active_user_ids
     join users on users.id = user_id
@@ -67,11 +61,26 @@ export async function generateNextSeason(
     and coalesce(users.data->>'userDeleted', 'false') = 'false'
     and users.is_bot = false
     `,
-    [startDate]
+    [startDate, perpParticipants]
   )
   const activeUserIdsSet = new Set(activeUserIds.map((u) => u.user_id))
 
   const usersByDivision = generateDivisions(rows, activeUserIdsSet)
+  // A passive holder can have dropped out under the old rules. Re-enter
+  // those traders at the same portfolio-based division as a returning bettor.
+  const previousMembers = new Set(rows.map((r) => r.user_id))
+  for (const id of perpParticipants) {
+    if (
+      !activeUserIdsSet.has(id) ||
+      previousMembers.has(id) ||
+      OPTED_OUT_OF_LEAGUES.includes(id)
+    )
+      continue
+    const portfolio = await getCurrentPortfolio(pg, id)
+    const division = portfolio ? portfolioToDivision(portfolio) : 1
+    if (!usersByDivision[division]) usersByDivision[division] = []
+    usersByDivision[division].push(id)
+  }
   log(`usersByDivision`, { usersByDivision })
 
   const userCohorts = generateCohorts(usersByDivision)
@@ -239,18 +248,26 @@ export const insertBots = async (pg: SupabaseDirectClient, season: number) => {
     return
   }
   const startDate = new Date(prevBoundaries.seasonStart)
+  const perpParticipants = seasonCountsPerpProfit(season)
+    ? await getPerpLeagueParticipants(
+        pg,
+        startDate,
+        new Date(prevBoundaries.seasonEnd)
+      )
+    : []
   const botIds = await pg.map(
     `with active_user_ids as (
         select distinct user_id
         from contract_bets
         where contract_bets.created_time > $1
+        union select unnest($2::text[])
       )
       select id from users
       where users.is_bot = true
       and users.username != 'acc'
       and id in (select user_id from active_user_ids)
     `,
-    [startDate],
+    [startDate, perpParticipants],
     (r) => r.id
   )
 

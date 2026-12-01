@@ -11,10 +11,11 @@ import { PerpContract } from 'common/contract'
 import { calculatePerpProfitSince } from 'common/perps/metric-periods'
 import { PerpEvent, PerpPosition } from 'common/perps/position'
 import { Row } from 'common/supabase/utils'
-import { keyBy, uniq } from 'lodash'
+import { chunk, keyBy, uniq } from 'lodash'
 import {
   READ_ONLY_REPEATABLE_MODE,
-  SupabaseDirectClient,
+  createSupabaseDirectClient,
+  SupabaseDirectClientTimeout,
   SupabaseTransaction,
 } from 'shared/supabase/init'
 import { PerpEventRow, rowToPerpEvent, rowToPosition } from './queries'
@@ -34,7 +35,7 @@ export type PerpSeasonProfitFailure = {
 const pairKey = (userId: string, contractId: string) =>
   `${userId}\u0000${contractId}`
 
-// The same eligibility update-league applies to ordinary markets.
+// Trading P&L is limited to public, ranked mana perps.
 const loadLeagueContracts = (tx: SupabaseTransaction) =>
   tx.map(
     `select data
@@ -77,12 +78,13 @@ const loadSeasonEvents = (
   contractIds: string[],
   userIds: string[],
   seasonStart: number,
-  asOf: number
+  seasonEnd: number
 ) =>
   tx.map(
     `with windowed as (
        select e.id, e.contract_id, e.user_id, e.event_type, e.applied_ts,
               e.ts, e.oracle_price, e.size_delta, e.cost_basis_delta,
+              (e.applied_ts >= $4) as after_end,
               e.original_cost_basis_delta, e.direction, e.leverage,
               count(*) filter (where e.event_type <> 'funding') over (
                 partition by e.user_id, e.contract_id
@@ -92,17 +94,17 @@ const loadSeasonEvents = (
         where e.contract_id = any($1)
           and e.user_id = any($2)
           and e.applied_ts >= $3
-          and e.applied_ts < $4
+          and e.user_id is not null
      ),
      runs as (
-       select user_id, contract_id, direction, later_actions,
+       select user_id, contract_id, direction, later_actions, after_end,
               max(id) as id,
               sum(size_delta) as size_delta,
               sum(cost_basis_delta) as cost_basis_delta,
               sum(original_cost_basis_delta) as original_cost_basis_delta
          from windowed
         where event_type = 'funding'
-        group by user_id, contract_id, direction, later_actions
+        group by user_id, contract_id, direction, later_actions, after_end
      )
      select w.id, w.contract_id, w.user_id, w.event_type, w.applied_ts, w.ts,
             w.oracle_price, w.size_delta, w.cost_basis_delta,
@@ -127,6 +129,7 @@ const loadSeasonEvents = (
          on w.user_id = r.user_id
         and w.contract_id = r.contract_id
         and w.later_actions = r.later_actions
+        and w.after_end = r.after_end
         and w.direction is not distinct from r.direction
       where w.event_type = 'funding'
         and sign(r.size_delta) <> sign(r.cost_basis_delta)`,
@@ -134,7 +137,7 @@ const loadSeasonEvents = (
       contractIds,
       userIds,
       new Date(seasonStart).toISOString(),
-      new Date(asOf).toISOString(),
+      new Date(seasonEnd).toISOString(),
     ],
     (row: PerpEventRow) => rowToPerpEvent(row)
   )
@@ -180,77 +183,73 @@ const loadBoundaryPrices = async (
 const calculateSnapshot = async (
   tx: SupabaseTransaction,
   userIds: string[],
-  seasonStart: number
+  seasonStart: number,
+  seasonEnd: number
 ) => {
-  // First statement, so it is the snapshot's own instant: events are cut at
-  // `applied_ts < asOf` while positions are read as of the snapshot, and the
-  // two must agree (see calculateSnapshot in user-contract-metric-periods).
-  const asOfRow = await tx.one<{ as_of: string }>(
-    'select statement_timestamp() as as_of'
+  const snapshot = await tx.one<{ ended: boolean }>(
+    'select statement_timestamp() >= $1::timestamptz as ended',
+    [new Date(seasonEnd).toISOString()]
   )
-  const asOf = new Date(asOfRow.as_of).getTime()
-  if (!Number.isFinite(asOf)) {
-    throw new Error('Invalid PERP season snapshot timestamp')
-  }
-
+  const contractsById = keyBy(await loadLeagueContracts(tx), 'id')
+  const contractIds = Object.keys(contractsById)
+  if (!contractIds.length) return { profits: [], failures: [] }
+  const feedIds = uniq(Object.values(contractsById).map((c) => c.oracleFeedId))
+  const startPrices = await loadBoundaryPrices(tx, feedIds, seasonStart)
+  const endPrices = snapshot.ended
+    ? await loadBoundaryPrices(tx, feedIds, seasonEnd)
+    : undefined
   const profits: PerpSeasonProfit[] = []
   const failures: PerpSeasonProfitFailure[] = []
 
-  const contractsById = keyBy(await loadLeagueContracts(tx), 'id')
-  const contractIds = Object.keys(contractsById)
-  if (contractIds.length === 0) return { profits, failures }
+  // Bound the position and event rows retained by a single scoring pass.
+  for (const members of chunk(userIds, 200)) {
+    const [positions, events] = await Promise.all([
+      loadPositions(tx, contractIds, members),
+      loadSeasonEvents(tx, contractIds, members, seasonStart, seasonEnd),
+    ])
 
-  const [positions, events] = await Promise.all([
-    loadPositions(tx, contractIds, userIds),
-    loadSeasonEvents(tx, contractIds, userIds, seasonStart, asOf),
-  ])
+    // A pair with neither an open position nor an event since the boundary
+    // held nothing during the season.
+    const targets: Record<string, { userId: string; contractId: string }> = {}
+    const positionsByPair: Record<string, PerpPosition[]> = {}
+    const eventsByPair: Record<string, PerpEvent[]> = {}
+    for (const position of positions) {
+      const key = pairKey(position.userId, position.contractId)
+      targets[key] = {
+        userId: position.userId,
+        contractId: position.contractId,
+      }
+      if (!positionsByPair[key]) positionsByPair[key] = []
+      positionsByPair[key].push(position)
+    }
+    for (const event of events) {
+      if (event.userId === null) continue
+      const key = pairKey(event.userId, event.contractId)
+      targets[key] = { userId: event.userId, contractId: event.contractId }
+      if (!eventsByPair[key]) eventsByPair[key] = []
+      eventsByPair[key].push(event)
+    }
 
-  // A pair with neither an open position nor an event since the boundary
-  // held nothing during the season.
-  const targets: Record<string, { userId: string; contractId: string }> = {}
-  const positionsByPair: Record<string, PerpPosition[]> = {}
-  const eventsByPair: Record<string, PerpEvent[]> = {}
-  for (const position of positions) {
-    const key = pairKey(position.userId, position.contractId)
-    targets[key] = { userId: position.userId, contractId: position.contractId }
-    if (!positionsByPair[key]) positionsByPair[key] = []
-    positionsByPair[key].push(position)
+    for (const [key, { userId, contractId }] of Object.entries(targets)) {
+      const contract = contractsById[contractId]
+      const reasons: string[] = []
+      const result = calculatePerpProfitSince({
+        currentPositions: positionsByPair[key] ?? [],
+        events: eventsByPair[key] ?? [],
+        currentPrice: contract.oraclePrice,
+        since: {
+          cutoff: seasonStart,
+          price: startPrices[contract.oracleFeedId],
+        },
+        until: endPrices
+          ? { cutoff: seasonEnd, price: endPrices[contract.oracleFeedId] }
+          : undefined,
+        failures: reasons,
+      })
+      if (result) profits.push({ userId, contractId, profit: result.profit })
+      else failures.push({ userId, contractId, reasons })
+    }
   }
-  for (const event of events) {
-    if (event.userId === null) continue
-    const key = pairKey(event.userId, event.contractId)
-    targets[key] = { userId: event.userId, contractId: event.contractId }
-    if (!eventsByPair[key]) eventsByPair[key] = []
-    eventsByPair[key].push(event)
-  }
-
-  const boundaryPrices = await loadBoundaryPrices(
-    tx,
-    uniq(
-      Object.values(targets).map(
-        ({ contractId }) => contractsById[contractId].oracleFeedId
-      )
-    ),
-    seasonStart
-  )
-
-  for (const [key, { userId, contractId }] of Object.entries(targets)) {
-    const contract = contractsById[contractId]
-    const reasons: string[] = []
-    const result = calculatePerpProfitSince({
-      currentPositions: positionsByPair[key] ?? [],
-      events: eventsByPair[key] ?? [],
-      currentPrice: contract.oraclePrice,
-      since: {
-        cutoff: seasonStart,
-        price: boundaryPrices[contract.oracleFeedId],
-      },
-      failures: reasons,
-    })
-    if (result) profits.push({ userId, contractId, profit: result.profit })
-    else failures.push({ userId, contractId, reasons })
-  }
-
   return { profits, failures }
 }
 
@@ -261,18 +260,17 @@ const calculateSnapshot = async (
  * than guessed at.
  */
 export const calculatePerpSeasonProfits = async (
-  pg: SupabaseDirectClient,
-  args: { userIds: string[]; seasonStart: number }
+  args: { userIds: string[]; seasonStart: number; seasonEnd: number },
+  pg: SupabaseDirectClientTimeout = createSupabaseDirectClient()
 ): Promise<{
   profits: PerpSeasonProfit[]
   failures: PerpSeasonProfitFailure[]
 }> => {
-  const { userIds, seasonStart } = args
-  if (userIds.length === 0) return { profits: [], failures: [] }
-  // Inside the season rollover's own transaction pg-promise nests this as a
-  // savepoint and drops the mode, so that one run reads through the rollover
-  // (on a season minutes old); every scheduled run gets a clean snapshot.
+  const { userIds, seasonStart, seasonEnd } = args
+  if (!userIds.length) return { profits: [], failures: [] }
+  // Use a dedicated repeatable read even when the caller is writing league
+  // rows in the rollover transaction. Membership is supplied by the caller.
   return pg.tx({ mode: READ_ONLY_REPEATABLE_MODE }, (tx) =>
-    calculateSnapshot(tx, userIds, seasonStart)
+    calculateSnapshot(tx, userIds, seasonStart, seasonEnd)
   )
 }

@@ -47,10 +47,14 @@ import { BlockedUser } from 'web/components/profile/blocked-user'
 import { RedeemSweepsButtons } from 'web/components/profile/redeem-sweeps-buttons'
 import { UserContractsList } from 'web/components/profile/user-contracts-list'
 import { UserLikedContractsButton } from 'web/components/profile/user-liked-contracts-button'
+import {
+  MOD_ACTION_TEXT_CLASS,
+  ModActionTag,
+} from 'web/components/moderation/mod-action'
 import { UserWatchedContractsButton } from 'web/components/notifications/watched-markets'
 import { SEO } from 'web/components/SEO'
 import { UserHandles } from 'web/components/user/user-handles'
-import { VerifyPhoneNumberBanner } from 'web/components/user/verify-phone-number-banner'
+import { FlaggedAccountBanner } from 'web/components/user/flagged-account-banner'
 import { Avatar } from 'web/components/widgets/avatar'
 import { FullscreenConfetti } from 'web/components/widgets/fullscreen-confetti'
 import ImageWithBlurredShadow from 'web/components/widgets/image-with-blurred-shadow'
@@ -71,7 +75,6 @@ import { User } from 'web/lib/firebase/users'
 import { buildPersonProfile } from 'web/lib/json-ld'
 import TrophyIcon from 'web/lib/icons/trophy-icon.svg'
 import { db } from 'web/lib/supabase/db'
-import { api } from 'web/lib/api/api'
 import { getAverageUserRating, getUserRating } from 'web/lib/supabase/reviews'
 import Custom404 from 'web/pages/404'
 import { UserPayments } from 'web/pages/payments'
@@ -294,7 +297,17 @@ function UserProfile(props: {
                   'self-center opacity-0 transition-opacity first:ml-4',
                   headerStuck && 'opacity-100'
                 )}
+                role="button"
+                // Only reachable while shown (it fades in once the header sticks).
+                tabIndex={headerStuck ? 0 : -1}
+                aria-hidden={!headerStuck}
                 onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault()
+                    window.scrollTo({ top: 0, behavior: 'smooth' })
+                  }
+                }}
               >
                 <UserLink user={user} noLink />
               </div>
@@ -383,6 +396,17 @@ function UserProfile(props: {
             {!isMobile && <UserSettingButton user={user} />}
           </Row>
         </Row>
+        {user.userDeleted && (
+          <Row
+            className={clsx(
+              'mx-4 items-center gap-2 text-sm',
+              MOD_ACTION_TEXT_CLASS
+            )}
+          >
+            <ModActionTag />
+            This account has been deleted. Only mods can see this profile.
+          </Row>
+        )}
         {expandProfileInfo && (
           <Col className={'mx-4 mt-1 gap-2'}>
             <ProfilePublicStats user={user} currentUser={currentUser} />
@@ -409,9 +433,7 @@ function UserProfile(props: {
         )}
 
         {isCurrentUser && (
-          <Col className="mx-4 mt-2">
-            <VerifyPhoneNumberBanner user={currentUser} />
-          </Col>
+          <FlaggedAccountBanner user={currentUser} className="mx-4 mt-2" />
         )}
 
         <Col className="mx-4">
@@ -724,7 +746,7 @@ function AchievementsSection(props: { userId: string }) {
     {
       id: 'numberOfComments',
       title: 'Chatterbox',
-      desc: 'Number of comments you’ve posted with at least 1 like.',
+      desc: 'Number of comments you’ve posted.',
       fmt: () => formatWithCommas(data.numberOfComments),
     },
     {
@@ -736,7 +758,7 @@ function AchievementsSection(props: { userId: string }) {
     {
       id: 'totalMarketsCreated',
       title: 'Doing The Hard Part',
-      desc: 'Number of markets you’ve created.',
+      desc: 'Public markets you’ve created (not unlisted or deleted).',
       fmt: () => formatWithCommas(data.totalMarketsCreated),
     },
     {

@@ -74,6 +74,8 @@ type AnyTxnType =
   | ShopRefund
   | MembershipPayment
   | PreKycBonus
+  | PerpOrderReserve
+  | PerpOrderRelease
   | PerpOpenMargin
   | PerpClosePayout
   | PerpTakerFee
@@ -153,8 +155,8 @@ type UniqueBettorBonus = {
     uniqueBettorIds?: string[]
     isPartner: boolean
     // Creator's effective tier at award time + multiplier applied. Used by
-    // the income notification to render the upsell line when the creator is
-    // unverified (and the amount is therefore reduced).
+    // the income notification to render the flagged line when the creator is
+    // flagged for verification.
     effectiveTier?: string
     uniqueTraderMultiplier?: number
   }
@@ -168,7 +170,7 @@ type BettingStreakBonus = {
     currentBettingStreak?: number
     contractId?: string
     // Effective tier at time of award + multiplier applied. Used by notifications
-    // to render the upsell line when the recipient is unverified.
+    // to render the flagged line when the recipient is flagged for verification.
     effectiveTier?: string
     streakMultiplier?: number
     supporterBonus?: boolean
@@ -212,7 +214,10 @@ type ManaPurchase = {
         type: 'stripe'
         // Stripe historically stored priceInDollars in paidInCents (i.e. dollars, not cents).
         // Some historical rows are missing this; use getPaidDollarsFromManaPurchase.
+        // Holiday sale rows store the dollars Stripe charged (e.g. 18.75).
         paidInCents?: number
+        // Set when the Black Friday / Cyber Monday coupon was applied.
+        holidaySaleId?: string
       }
     | {
         transactionId: string
@@ -325,6 +330,11 @@ type ContractOldResolutionPayout = {
     deposit?: number
     payoutStartTime?: number
     answerId?: string
+    // The resolutionTime the resolution that paid this wrote to its answer or
+    // market: which resolution's payout it is. Unresolving takes back the
+    // payouts of the resolution it undoes by this. Payouts from before it was
+    // recorded don't have it.
+    resolutionTime?: number
   }
 }
 
@@ -474,6 +484,9 @@ type QuestReward = {
   data: {
     questType: QuestType
     questCount: number
+    // Start (epoch ms) of the day or week this reward pays for. Each quest
+    // pays once per period. Missing on rewards paid before Nov 2026.
+    periodStart?: number
     // See BettingStreakBonus.data for usage of these fields.
     effectiveTier?: string
     questMultiplier?: number
@@ -895,3 +908,18 @@ export type SweepstakesTicketTxn = Txn & SweepstakesTicket
 export type ShopPurchaseTxn = Txn & ShopPurchase
 export type MembershipPaymentTxn = Txn & MembershipPayment
 export type PreKycBonusTxn = Txn & PreKycBonus
+
+type PerpOrderReserve = {
+  category: 'PERP_ORDER_RESERVE'
+  fromType: 'USER'
+  toType: 'BANK'
+  token: 'M$'
+  data: { orderId: string; contractId: string }
+}
+type PerpOrderRelease = {
+  category: 'PERP_ORDER_RELEASE'
+  fromType: 'BANK'
+  toType: 'USER'
+  token: 'M$'
+  data: { orderId: string; contractId: string }
+}

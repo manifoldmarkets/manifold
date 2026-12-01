@@ -13,30 +13,37 @@ let localOnlyUserId: string | null =
 export function setLocalOnlyUserId(userId: string | null) {
   localOnlyUserId = userId
 }
+export function getLocalOnlyUserId() {
+  return localOnlyUserId
+}
 
 export function unauthedApi<P extends APIPath>(path: P, params: APIParams<P>) {
-  return baseApiCall(
-    formatApiUrlWithParams(path, params),
-    API[path].method,
-    params,
-    null
-  ) as Promise<APIResponse<P>>
+  const { url, rest } = formatApiCall(path, params)
+  return baseApiCall(url, API[path].method, rest, null) as Promise<
+    APIResponse<P>
+  >
+}
+
+// The URL of a call, with the params that are part of its path (like
+// market/:id) put in, and the params that are left to send. The caller's
+// params are left as they are: a caller that sends the same object again
+// (a refresh) gets the same URL.
+export const formatApiCall = (path: APIPath, params: APIParams<APIPath>) => {
+  let url = getApiUrl(path)
+  const rest: Record<string, unknown> = { ...params }
+  forEach(params, (v, k) => {
+    if (url.includes(`:${k}`)) {
+      url = url.replace(`:${k}`, v + '')
+      delete rest[k]
+    }
+  })
+  return { url, rest }
 }
 
 export const formatApiUrlWithParams = (
   path: APIPath,
   params: APIParams<APIPath>
-) => {
-  // parse any params that should part of the path (like market/:id)
-  let url = getApiUrl(path)
-  forEach(params, (v, k) => {
-    if (url.includes(`:${k}`)) {
-      url = url.replace(`:${k}`, v + '')
-      delete (params as any)[k]
-    }
-  })
-  return url
-}
+) => formatApiCall(path, params).url
 
 function appendQuery(url: string, props: Record<string, any>) {
   const [base, query] = url.split(/\?(.+)/)

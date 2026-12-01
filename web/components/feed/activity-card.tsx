@@ -14,6 +14,7 @@ import {
   contractPath,
   CPMMMultiContract,
   CPMMNumericContract,
+  isMultiCpmm,
   PollContract,
 } from 'common/contract'
 import { ENV_CONFIG } from 'common/envs/constants'
@@ -49,7 +50,7 @@ import { TradesButton } from 'web/components/contract/trades-button'
 import { ReactButton } from 'web/components/contract/react-button'
 import { RepostButton } from 'web/components/comments/repost-modal'
 import { FeedPerpPriceSparkline } from 'web/components/perps/feed-perp-price-sparkline'
-import { PerpMarketBadge } from 'web/components/perps/perp-market-badge'
+import { MarketTitleLabel } from 'web/components/contract/market-title-label'
 import { LiquidityTooltip } from 'web/components/tiers/liquidity-tooltip'
 
 type ActivityItemBase = {
@@ -171,9 +172,7 @@ export const ActivityCard = memo(function ActivityCard(props: {
           }}
         >
           <VisibilityIcon contract={contract} />{' '}
-          {contract.outcomeType === 'PERP' && (
-            <PerpMarketBadge contract={contract} className="mr-1" />
-          )}
+          <MarketTitleLabel contract={contract} className="mr-1" />
           {removeEmojis(contract.question)}
         </Link>
 
@@ -201,7 +200,7 @@ export const ActivityCard = memo(function ActivityCard(props: {
 
         {/* Answer bars for multiple choice markets */}
         {contract.outcomeType === 'MULTIPLE_CHOICE' &&
-          contract.mechanism === 'cpmm-multi-1' && (
+          isMultiCpmm(contract) && (
             <div className="stop-prop mt-2">
               <SimpleAnswerBars
                 contract={contract as CPMMMultiContract}
@@ -409,10 +408,9 @@ const BetLog = memo(function BetLog(props: { bet: Bet; contract: Contract }) {
   const bought = amount >= 0 ? 'bought' : 'sold'
   const absAmount = Math.abs(amount)
 
-  const answer =
-    contract.mechanism === 'cpmm-multi-1'
-      ? contract.answers?.find((a) => a.id === answerId)
-      : undefined
+  const answer = isMultiCpmm(contract)
+    ? contract.answers?.find((a) => a.id === answerId)
+    : undefined
 
   const fromProb = `${(probBefore * 100).toFixed(0)}%`
   const toProb = `${(probAfter * 100).toFixed(0)}%`

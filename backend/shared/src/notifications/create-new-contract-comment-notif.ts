@@ -1,3 +1,4 @@
+import { getSocialRow, notifySocial } from 'shared/social-posts'
 import {
   CommentNotificationData,
   Notification,
@@ -66,6 +67,19 @@ export const createCommentOnContractNotification = async (
     [sourceContract.id],
     (r) => r.follow_id
   )
+  // People following the comment's Yap thread. Those who have not muted it
+  // get Yap's one grouped in-app alert. Muting the thread turns that alert off
+  // and nothing else: the market's alerts are the market's, and a muted
+  // follower gets them as any other follower of the market does.
+  const threadSubscribers = await pg.manyOrNone<{
+    user_id: string
+    muted: boolean
+    reply_id: string
+    parent_id: string
+  }>(
+    'select sub.user_id,sub.muted,s.id as reply_id,s.parent_id from social_thread_subscriptions sub join social_posts s on s.root_id=sub.root_id where s.market_comment_id=$1 and s.parent_id is not null and s.deleted_time is null and s.hidden_time is null',
+    [sourceId]
+  )
   const isReply = Object.keys(repliedUsersInfo).length > 0
   const buildNotification = (userId: string, reason: NotificationReason) => {
     return removeUndefinedProps({
@@ -97,8 +111,11 @@ export const createCommentOnContractNotification = async (
     }) as Notification
   }
 
-  const needNotFollowContractReasons = ['tagged_user']
+  const needNotFollowContractReasons = ['tagged_user', 'tagged_all_traders']
 
+  // Users reached only through @traders get their own preference, so they can
+  // keep these pings without the push alerts they want for direct tags.
+  let allTradersTaggedUserIds: string[] = []
   if (
     taggedUserIds?.includes(ALL_TRADERS_ID) &&
     (sourceUser.id === sourceContract.creatorId ||
@@ -107,8 +124,9 @@ export const createCommentOnContractNotification = async (
   ) {
     const allBettors = await getUniqueBettorIds(sourceContract.id, pg)
     const allVoters = await getUniqueVoterIds(sourceContract.id, pg)
-    const allUsers = uniq(allBettors.concat(allVoters))
-    taggedUserIds.push(...allUsers)
+    allTradersTaggedUserIds = uniq(allBettors.concat(allVoters)).filter(
+      (id) => !taggedUserIds.includes(id)
+    )
   }
   const bettorIds = await getUniqueBettorIds(sourceContract.id, pg)
 
@@ -116,6 +134,7 @@ export const createCommentOnContractNotification = async (
     ...followerIds,
     sourceContract.creatorId,
     ...(taggedUserIds ?? []),
+    ...allTradersTaggedUserIds,
     ...(repliedUsersInfo ? Object.keys(repliedUsersInfo) : []),
     ...bettorIds,
   ])
@@ -195,6 +214,19 @@ export const createCommentOnContractNotification = async (
     usersToReceivedNotifications[userId] = receivedNotifications
   }
 
+  log('notifying tagged users')
+  if (taggedUserIds && taggedUserIds.length > 0) {
+    await Promise.all(
+      uniq(taggedUserIds).map(async (userId) =>
+        sendNotificationsIfSettingsPermit(userId, 'tagged_user')
+      )
+    )
+  }
+  await Promise.all(
+    allTradersTaggedUserIds.map(async (userId) =>
+      sendNotificationsIfSettingsPermit(userId, 'tagged_all_traders')
+    )
+  )
   log('notifying replies')
   if (repliedUsersInfo) {
     await Promise.all(
@@ -205,14 +237,6 @@ export const createCommentOnContractNotification = async (
             ? 'reply_to_users_answer'
             : 'reply_to_users_comment'
         )
-      )
-    )
-  }
-  log('notifying tagged users')
-  if (taggedUserIds && taggedUserIds.length > 0) {
-    await Promise.all(
-      uniq(taggedUserIds).map(async (userId) =>
-        sendNotificationsIfSettingsPermit(userId, 'tagged_user')
       )
     )
   }
@@ -239,8 +263,45 @@ export const createCommentOnContractNotification = async (
       )
     )
   )
+  // Someone who gets the grouped Yap alert would be told twice by the market's
+  // in-app alert, so that one is dropped, and only once the Yap alert is
+  // stored. Creator and explicit tag alerts stay on the market, email and push
+  // always follow the market preference, and a muted thread stores no Yap
+  // alert, so its followers keep everything the market sends.
+  const delivered = new Set<string>()
+  const thread = threadSubscribers.find((s) => !s.muted)
+  if (thread) {
+    const keepMarketAlert = new Set(
+      bulkNotifications
+        .filter(
+          (n) =>
+            n.userId === sourceContract.creatorId ||
+            needNotFollowContractReasons.includes(n.reason)
+        )
+        .map((n) => n.userId)
+    )
+    try {
+      await notifySocial(
+        pg,
+        await getSocialRow(pg, thread.parent_id),
+        sourceUser,
+        'reply',
+        thread.reply_id,
+        keepMarketAlert,
+        delivered
+      )
+    } catch (error) {
+      log.error('Failed to group market comment notifications on Yap', {
+        sourceId,
+        error,
+      })
+    }
+  }
   await createPushNotifications(bulkPushNotifications)
-  await bulkInsertNotifications(bulkNotifications, pg)
+  await bulkInsertNotifications(
+    bulkNotifications.filter((n) => !delivered.has(n.userId)),
+    pg
+  )
   await sendBulkEmails(
     `Comment on ${sourceContract.question}`,
     'market-comment-bulk',
