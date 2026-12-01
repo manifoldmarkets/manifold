@@ -1,6 +1,7 @@
 import clsx from 'clsx'
 import { useEffect, useRef } from 'react'
 
+import { BDL_KEY_REQUESTS_PER_MINUTE } from 'common/bdl/constants'
 import { BDL_LEAGUES, isBdlLeagueKey } from 'common/bdl/leagues'
 import type {
   ProviderPeakMinute,
@@ -9,6 +10,7 @@ import type {
   SportsProviderUsage,
 } from 'common/sports-provider-usage'
 import { useEvent } from 'client-common/hooks/use-event'
+import { InfoTooltip } from 'web/components/widgets/info-tooltip'
 import { Table } from 'web/components/widgets/table'
 import { useAPIGetter } from 'web/hooks/use-api-getter'
 import { useIsPageVisible } from 'web/hooks/use-page-visible'
@@ -46,7 +48,13 @@ export function AdminProviderUsage() {
       className="border-ink-200 bg-canvas-0 min-w-0 space-y-4 rounded-lg border p-3 text-sm sm:p-4"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="text-ink-900 font-semibold">BALLDONTLIE requests</h3>
+        <h3 className="text-ink-900 font-semibold">
+          BALLDONTLIE requests{' '}
+          <InfoTooltip
+            text={`This environment's calls to BALLDONTLIE; the key allows ${BDL_KEY_REQUESTS_PER_MINUTE} a minute.`}
+            size="sm"
+          />
+        </h3>
         <div className="text-ink-500 flex items-center gap-3 text-xs">
           {data && <span>Updated {clock(data.asOf)}</span>}
           <button

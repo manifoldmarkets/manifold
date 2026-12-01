@@ -17,6 +17,7 @@ import {
   pollingTarget,
   ScorePollingPanel,
 } from 'common/sports-score-polling'
+import { InfoTooltip } from 'web/components/widgets/info-tooltip'
 import { useAPIGetter } from 'web/hooks/use-api-getter'
 
 type Props = {
@@ -139,7 +140,13 @@ export function AdminBdlPolling({
         <p className="text-ink-600">BDL polling controls unavailable.</p>
       ) : null}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h4 className="text-ink-800 font-medium">League status</h4>
+        <h4 className="text-ink-800 font-medium">
+          League status{' '}
+          <InfoTooltip
+            text="The Odds counts are this league's unresolved moneylines from The Odds API."
+            size="sm"
+          />
+        </h4>
         <button
           type="button"
           className="text-primary-700 min-h-[40px] underline"

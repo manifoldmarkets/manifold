@@ -18,6 +18,7 @@ import {
 import { MAX_CREATION_GAME_KEYS } from 'common/bdl/major-leagues'
 import { Button } from 'web/components/buttons/button'
 import { MODAL_CLASS, Modal } from 'web/components/layout/modal'
+import { InfoTooltip } from 'web/components/widgets/info-tooltip'
 import { LoadingIndicator } from 'web/components/widgets/loading-indicator'
 import { api } from 'web/lib/api/api'
 
@@ -332,14 +333,20 @@ export function LeagueCreation(props: {
           {preview ? 'Preview again' : 'Preview'}
         </Button>
         {enabled && (
-          <Button
-            size="xs"
-            color="indigo-outline"
-            disabled={disabled || loading}
-            onClick={() => go(createNowRequest(league))}
-          >
-            Create now
-          </Button>
+          <span className="inline-flex items-center gap-1">
+            <Button
+              size="xs"
+              color="indigo-outline"
+              disabled={disabled || loading}
+              onClick={() => go(createNowRequest(league))}
+            >
+              Create now
+            </Button>
+            <InfoTooltip
+              text="Runs this league's hourly creation right now, with the same checks and caps."
+              size="sm"
+            />
+          </span>
         )}
         {result && (
           <CreationSummary
@@ -393,15 +400,21 @@ export function LeagueCreation(props: {
               >
                 {ticked.length ? 'Untick all' : 'Tick all'}
               </Button>
-              <Button
-                size="xs"
-                color="green"
-                disabled={disabled || !selection}
-                onClick={() => go(selection)}
-              >
-                Create selected ({ticked.length})
-                {ticked.length > 0 && ' · ' + money(selectedAnte)}
-              </Button>
+              <span className="inline-flex items-center gap-1">
+                <Button
+                  size="xs"
+                  color="green"
+                  disabled={disabled || !selection}
+                  onClick={() => go(selection)}
+                >
+                  Create selected ({ticked.length})
+                  {ticked.length > 0 && ' · ' + money(selectedAnte)}
+                </Button>
+                <InfoTooltip
+                  text="Creates only the ticked games, even while the league is off."
+                  size="sm"
+                />
+              </span>
               {!enabled && (
                 <span className="text-ink-600 text-xs">
                   Creates just these. The league stays off.

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import type { SportsAttentionPage } from 'common/bdl/attention'
 import type { SportsMarket } from 'common/sports'
 import { SPORTS_DATA_PROVIDER_LABELS } from 'common/sports-provider'
+import { InfoTooltip } from 'web/components/widgets/info-tooltip'
 import { api, APIError } from 'web/lib/api/api'
 import { useAdmin } from 'web/hooks/use-admin'
 import { useIsAuthorized, useUser } from 'web/hooks/use-user'
@@ -102,7 +103,11 @@ function AttentionQueue({ overdue, providerGroup }: QueueProps) {
             ? 'BALLDONTLIE'
             : providerGroup === 'other'
             ? 'Other providers'
-            : 'All providers'}
+            : 'All providers'}{' '}
+          <InfoTooltip
+            text="Flagged or overdue game markets, oldest first."
+            size="sm"
+          />
         </h3>
         <button
           type="button"

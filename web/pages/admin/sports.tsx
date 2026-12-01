@@ -41,6 +41,7 @@ import { AdminSportsAttention } from 'web/components/sports/admin-sports-attenti
 import { AdminProviderUsage } from 'web/components/sports/admin-provider-usage'
 import { AdminScorePolling } from 'web/components/sports/admin-score-polling'
 import { AdminKickoffLiquidity } from 'web/components/sports/admin-kickoff-liquidity'
+import { AdminHowItWorks } from 'web/components/sports/admin-how-it-works'
 import clsx from 'clsx'
 import {
   calendarEntriesFor,
@@ -322,6 +323,7 @@ function ProviderAdmin() {
           Sports Admin <ModActionTag admin className="ml-2 align-middle" />
         </Title>
         <ProviderNav section={section} choose={setSection} disabled={busy} />
+        <AdminHowItWorks provider="bdl" />
         <AdminProviderUsage />
         <AdminLeagueFilter value={league} choose={setLeague} disabled={busy} />
         <AdminLeagueAutomation
@@ -916,32 +918,7 @@ function SportsAdmin({
           />
         )}
 
-        <div
-          hidden={allSports}
-          className="border-ink-200 bg-ink-50 text-ink-600 mb-6 rounded-lg border p-4 text-sm"
-        >
-          <p className="text-ink-800 mb-1 font-medium">How this works</p>
-          <ul className="ml-4 list-disc space-y-1">
-            <li>
-              Game markets are created <strong>automatically</strong> by the{' '}
-              <code>sports-odds-create</code> job at 6:07&nbsp;AM and
-              12:07&nbsp;PM&nbsp;LA, two weeks ahead, for the phases switched on
-              below, owned by <strong>@ManifoldSports</strong>. Use the Odds API
-              section to <strong>preview</strong> (dry run) or create on demand.
-            </li>
-            <li>
-              <code>sports-odds-resolve</code> writes live scores as often as
-              set below and <strong>auto-resolves</strong> games from the final,
-              whether or not their competition is switched on. The football-data
-              pipeline (the World Cup) runs separately.
-            </li>
-            <li>
-              Each market is tagged into the official group + any extra topics
-              you set below, with all native columns populated (feed ranking,
-              search, personalized feeds all work).
-            </li>
-          </ul>
-        </div>
+        <AdminHowItWorks provider="other" className="mb-6" />
 
         <Section
           title="Scheduler switches"
