@@ -13,18 +13,37 @@ import {
   KickoffMode,
   MAX_KICKOFF_ADD_ANTE,
   MAX_KICKOFF_WITHDRAW_TO,
+  MIN_BOOKS,
 } from 'common/sports-kickoff-liquidity'
 import { formatMoney } from 'common/util/format'
 import { Button } from 'web/components/buttons/button'
 import { Col } from 'web/components/layout/col'
 import { Row } from 'web/components/layout/row'
 import { ChoicesToggleGroup } from 'web/components/widgets/choices-toggle-group'
+import { InfoTooltip } from 'web/components/widgets/info-tooltip'
 import { Input } from 'web/components/widgets/input'
 import { LoadingIndicator } from 'web/components/widgets/loading-indicator'
 import { Select } from 'web/components/widgets/select'
 import ShortToggle from 'web/components/widgets/short-toggle'
 import { useAPIGetter } from 'web/hooks/use-api-getter'
 import { api } from 'web/lib/api/api'
+
+// One-line definitions; "How this works" at the top of the tab has the rest.
+const HELP = {
+  outstanding:
+    'House mana in unresolved game markets above what each keeps at kickoff.',
+  switch:
+    'Off, dry run (records only), drain (withdraws only) or live, per target; the lowest applies.',
+  window:
+    'Live applies only to kickoffs in this window; the rest run as dry run.',
+  competitions:
+    'Odds API competitions; BALLDONTLIE leagues set this in League automation.',
+  mode: 'Dry run only records; drain only withdraws; live withdraws and adds antes.',
+  autoAdd: `In live mode, a game quoted by ${MIN_BOOKS}+ bookmakers opens at this ante.`,
+  autoWithdraw:
+    'Two minutes before start, withdraws liquidity down to the amount left at kickoff.',
+  needsAttention: "Actions the job couldn't finish or flagged; check each one.",
+}
 
 // Kickoff liquidity for the game markets: the switch, and what the live and
 // dry-run plans did and are about to do.
@@ -92,6 +111,7 @@ export function AdminKickoffLiquidity() {
       <Row className="flex-wrap gap-4 text-sm">
         <Stat
           label="Outstanding"
+          help={HELP.outstanding}
           value={formatMoney(data.totals.outstanding)}
         />
         <Stat
@@ -107,10 +127,12 @@ export function AdminKickoffLiquidity() {
       <CompetitionControls data={data} onSaved={refresh} />
 
       <Col className="gap-2">
-        <div className="text-ink-600 text-xs font-medium">Switch</div>
+        <div className="text-ink-600 text-xs font-medium">
+          Switch <InfoTooltip text={HELP.switch} size="sm" />
+        </div>
         {data.modes.length === 0 ? (
           <div className="text-ink-500 text-sm">
-            Nothing set: every game is off.
+            Nothing set: every legacy Odds game is off.
           </div>
         ) : (
           <ul className="text-sm">
@@ -152,7 +174,9 @@ export function AdminKickoffLiquidity() {
           </Button>
         </Row>
         <Row className="flex-wrap items-center gap-2 text-sm">
-          <span className="text-ink-500">Live for kickoffs from</span>
+          <span className="text-ink-500">
+            Live for kickoffs from <InfoTooltip text={HELP.window} size="sm" />
+          </span>
           <Input
             type="datetime-local"
             value={from}
@@ -183,7 +207,11 @@ export function AdminKickoffLiquidity() {
         </Row>
       </Col>
 
-      <ActionTable title="Needs attention" rows={data.needsAttention} />
+      <ActionTable
+        title="Needs attention"
+        help={HELP.needsAttention}
+        rows={data.needsAttention}
+      />
       <ActionTable title="Next 24 hours" rows={data.next24h} />
       <ActionTable title="Last 48 hours" rows={data.last48h} />
     </Col>
@@ -265,7 +293,8 @@ function CompetitionControls(props: {
   return (
     <Col className="gap-2">
       <div className="text-ink-600 text-xs font-medium">
-        Legacy Odds competitions
+        Legacy Odds competitions{' '}
+        <InfoTooltip text={HELP.competitions} size="sm" />
       </div>
       {set.length > 0 && (
         <div className="overflow-x-auto">
@@ -323,7 +352,9 @@ function CompetitionControls(props: {
       {draft && id && (
         <Col className="bg-canvas-50 border-ink-200 gap-3 rounded-md border p-3 text-sm">
           <Row className="flex-wrap items-center gap-2">
-            <span className="text-ink-600">Mode</span>
+            <span className="text-ink-600">
+              Mode <InfoTooltip text={HELP.mode} size="sm" />
+            </span>
             <ChoicesToggleGroup
               currentChoice={draft.mode}
               choicesMap={Object.fromEntries(KICKOFF_MODES.map((m) => [m, m]))}
@@ -339,7 +370,9 @@ function CompetitionControls(props: {
                   on={draft.autoAdd}
                   setOn={(autoAdd) => setDraft({ ...draft, autoAdd })}
                 />
-                <span className="text-ink-700 font-medium">Auto-add</span>
+                <span className="text-ink-700 font-medium">
+                  Auto-add <InfoTooltip text={HELP.autoAdd} size="sm" />
+                </span>
               </Row>
               <label
                 htmlFor="kickoff-add-ante"
@@ -369,7 +402,10 @@ function CompetitionControls(props: {
                   on={draft.autoWithdraw}
                   setOn={(autoWithdraw) => setDraft({ ...draft, autoWithdraw })}
                 />
-                <span className="text-ink-700 font-medium">Auto-withdraw</span>
+                <span className="text-ink-700 font-medium">
+                  Auto-withdraw{' '}
+                  <InfoTooltip text={HELP.autoWithdraw} size="sm" />
+                </span>
               </Row>
               <label
                 htmlFor="kickoff-withdraw-to"
@@ -425,10 +461,18 @@ function CompetitionControls(props: {
   )
 }
 
-function Stat(props: { label: string; value: string }) {
+function Stat(props: { label: string; value: string; help?: string }) {
   return (
     <Col className="bg-canvas-50 rounded px-3 py-2">
-      <span className="text-ink-500 text-xs">{props.label}</span>
+      <span className="text-ink-500 text-xs">
+        {props.label}
+        {props.help && (
+          <>
+            {' '}
+            <InfoTooltip text={props.help} size="sm" />
+          </>
+        )}
+      </span>
       <span className="text-ink-900 font-semibold">{props.value}</span>
     </Col>
   )
@@ -436,12 +480,22 @@ function Stat(props: { label: string; value: string }) {
 
 const money = (x: number | undefined) => (x === undefined ? '' : formatMoney(x))
 
-function ActionTable(props: { title: string; rows: KickoffAdminRow[] }) {
-  const { title, rows } = props
+function ActionTable(props: {
+  title: string
+  rows: KickoffAdminRow[]
+  help?: string
+}) {
+  const { title, rows, help } = props
   return (
     <Col className="gap-1">
       <div className="text-ink-600 text-xs font-medium">
         {title} ({rows.length})
+        {help && (
+          <>
+            {' '}
+            <InfoTooltip text={help} size="sm" />
+          </>
+        )}
       </div>
       {rows.length > 0 && (
         <div className="overflow-x-auto">

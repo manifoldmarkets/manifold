@@ -14,6 +14,7 @@ import {
 } from 'common/bdl/major-leagues'
 import { Button } from 'web/components/buttons/button'
 import { Input } from 'web/components/widgets/input'
+import { InfoTooltip } from 'web/components/widgets/info-tooltip'
 import { LoadingIndicator } from 'web/components/widgets/loading-indicator'
 import ShortToggle from 'web/components/widgets/short-toggle'
 import {
@@ -26,18 +27,49 @@ import { api } from 'web/lib/api/api'
 const waves: Partial<Record<BdlLeagueKey, number>> = AUTOMATION_WAVES
 const money = (n: number | null) =>
   n === null ? 'No cap' : 'Ṁ' + n.toLocaleString()
+
+/** The leagues that share a wave's monthly budget, in AUTOMATION_WAVES order. */
+export const waveLeagues = (wave: number) =>
+  Object.keys(AUTOMATION_WAVES)
+    .filter(isAutomationLeague)
+    .filter((key) => AUTOMATION_WAVES[key] === wave)
+
+// One-line definitions; "How this works" at the top of the tab has the rest.
+const HELP = {
+  ante: 'Mana @ManifoldSports puts into each new market as its starting liquidity.',
+  daily: 'Most this league can spend on new market antes per UTC day.',
+  wave: (wave: number) =>
+    `Monthly ante budget shared by wave ${wave}: ${waveLeagues(wave)
+      .map((key) => BDL_LEAGUES[key].shortLabel)
+      .join(', ')}.`,
+  global:
+    'Most ante that can sit in unresolved sports markets at once, across all leagues and providers.',
+  kickoff:
+    'Worst-case payout each market is withdrawn down to, two minutes before start.',
+  kickoffBlank: 'Blank is off; 0 withdraws as much as the pools allow.',
+  tournaments: 'Only matches in these esports tournament families get markets.',
+  statusOnly: 'This league has no automatic creation yet.',
+}
+
 type Settings = {
   league: LeagueAutomationRow
   wave: LeagueAutomationRow
   global: LeagueAutomationRow
 }
 
-function CapInput(props: { name: string; label: string; cap: number | null }) {
-  const { name, label, cap } = props
+function CapInput(props: {
+  name: string
+  label: string
+  help: string
+  cap: number | null
+}) {
+  const { name, label, help, cap } = props
   const [limited, setLimited] = useState(cap !== null)
   return (
     <fieldset className="grid content-start gap-1">
-      <legend className="text-ink-700 mb-1 font-medium">{label}</legend>
+      <legend className="text-ink-700 mb-1 font-medium">
+        {label} <InfoTooltip text={help} size="sm" />
+      </legend>
       <select
         className="border-ink-300 bg-canvas-0 min-h-[40px] rounded border px-2"
         aria-label={label + ' mode'}
@@ -128,7 +160,9 @@ function LeagueEditor(props: {
           htmlFor={league.scope + '-base-ante'}
           className="text-ink-700 grid content-start gap-1 font-medium"
         >
-          Ante per market (Ṁ)
+          <span>
+            Ante per market (Ṁ) <InfoTooltip text={HELP.ante} size="sm" />
+          </span>
           <Input
             id={league.scope + '-base-ante'}
             type="number"
@@ -142,12 +176,12 @@ function LeagueEditor(props: {
           />
         </label>
         <div className="grid content-start gap-1">
-          <label
-            htmlFor={league.scope + '-kickoff-keep'}
-            className="text-ink-700 font-medium"
-          >
-            Left at kickoff (Ṁ)
-          </label>
+          <span className="text-ink-700 font-medium">
+            <label htmlFor={league.scope + '-kickoff-keep'}>
+              Left at kickoff (Ṁ)
+            </label>{' '}
+            <InfoTooltip text={HELP.kickoffBlank} size="sm" />
+          </span>
           <Input
             id={league.scope + '-kickoff-keep'}
             type="number"
@@ -168,21 +202,32 @@ function LeagueEditor(props: {
             gets their share back.
           </span>
         </div>
-        <CapInput label="League daily cap" name="daily" cap={league.cap} />
+        <CapInput
+          label="League daily cap"
+          name="daily"
+          help={HELP.daily}
+          cap={league.cap}
+        />
         <CapInput
           label={'Wave ' + wave + ' monthly cap'}
           name="wave"
+          help={HELP.wave(wave)}
           cap={budget.cap}
         />
-        <CapInput label="Global open cap" name="global" cap={global.cap} />
+        <CapInput
+          label="Global open cap"
+          name="global"
+          help={HELP.global}
+          cap={global.cap}
+        />
         {league.esportsTournaments && (
           <div className="grid gap-1 sm:col-span-2">
-            <label
-              htmlFor="league-tournaments"
-              className="text-ink-700 font-medium"
-            >
-              Eligible tournament families
-            </label>
+            <span className="text-ink-700 font-medium">
+              <label htmlFor="league-tournaments">
+                Eligible tournament families
+              </label>{' '}
+              <InfoTooltip text={HELP.tournaments} size="sm" />
+            </span>
             <textarea
               id="league-tournaments"
               name="tournaments"
@@ -198,8 +243,11 @@ function LeagueEditor(props: {
         )}
       </fieldset>
       <p className="text-ink-600 text-xs">
-        The wave cap covers every league in wave {wave}. The global cap covers
-        open market funding across all leagues.
+        The wave {wave} cap is shared each month by{' '}
+        {waveLeagues(wave)
+          .map((key) => BDL_LEAGUES[key].label)
+          .join(', ')}
+        . The global cap covers open market funding across all leagues.
       </p>
       <div className="flex gap-2">
         <Button type="submit" color="indigo" size="sm" disabled={busy}>
@@ -336,7 +384,7 @@ export function AdminLeagueAutomation({
                 className="text-ink-600 flex justify-between gap-2 p-3 text-sm"
               >
                 <span>{label}</span>
-                <span>Status only</span>
+                <InfoTooltip text={HELP.statusOnly}>Status only</InfoTooltip>
               </li>
             )
           const league = rows.get(key),
@@ -350,13 +398,25 @@ export function AdminLeagueAutomation({
             )
           const open = editing?.league.scope === key
           const details = [
-            [
-              'Ante',
-              league.baseAnte === null ? 'Unavailable' : money(league.baseAnte),
-            ],
-            ['Daily cap', money(league.cap)],
-            ['Wave ' + waveNumber + ' cap', money(wave.cap)],
-            ['Global open cap', money(global.cap)],
+            {
+              name: 'Ante',
+              help: HELP.ante,
+              value:
+                league.baseAnte === null
+                  ? 'Unavailable'
+                  : money(league.baseAnte),
+            },
+            { name: 'Daily cap', help: HELP.daily, value: money(league.cap) },
+            {
+              name: 'Wave ' + waveNumber + ' cap',
+              help: HELP.wave(waveNumber),
+              value: money(wave.cap),
+            },
+            {
+              name: 'Global open cap',
+              help: HELP.global,
+              value: money(global.cap),
+            },
           ]
           return (
             <li key={key} className="grid gap-3 p-3">
@@ -383,18 +443,21 @@ export function AdminLeagueAutomation({
                   <span className="font-semibold">{label}</span>
                 </div>
                 <dl className="order-3 col-span-2 grid grid-cols-2 gap-x-2 gap-y-1 text-sm sm:grid-cols-3 md:order-none md:col-span-1">
-                  {details.map(([name, value]) => (
+                  {details.map(({ name, help, value }) => (
                     <div key={name}>
-                      <dt className="text-ink-500 text-xs">{name}</dt>
+                      <dt className="text-ink-500 text-xs">
+                        <InfoTooltip text={help}>{name}</InfoTooltip>
+                      </dt>
                       <dd className="text-ink-800 tabular-nums">{value}</dd>
                     </div>
                   ))}
                   <div className="col-span-2 sm:col-span-3">
                     <dt className="sr-only">Kickoff</dt>
                     <dd className="text-ink-600 text-xs">
+                      <InfoTooltip text={HELP.kickoff}>Kickoff</InfoTooltip>
                       {league.kickoffKeepAmount === null
-                        ? 'Kickoff: off'
-                        : 'Kickoff: leaves ' + money(league.kickoffKeepAmount)}
+                        ? ': off'
+                        : ': leaves ' + money(league.kickoffKeepAmount)}
                     </dd>
                   </div>
                 </dl>
