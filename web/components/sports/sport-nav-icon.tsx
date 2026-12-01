@@ -36,14 +36,21 @@ const icons = new Map<string, IconType>([
   ['tennis', TbBallTennis],
 ])
 
-export function SportNavIcon({ sport }: { sport: string }) {
+export function SportNavIcon({
+  sport,
+  className = 'h-4 w-4 shrink-0 sm:h-[18px] sm:w-[18px]',
+}: {
+  /** A navigation family ('basketball', 'racing'…), or 'all'. */
+  sport: string
+  className?: string
+}) {
   const Icon = icons.get(sport) ?? TbTrophy
   return (
     <Icon
       aria-hidden="true"
       focusable="false"
       strokeWidth={1.7}
-      className="h-4 w-4 shrink-0 sm:h-[18px] sm:w-[18px]"
+      className={className}
     />
   )
 }

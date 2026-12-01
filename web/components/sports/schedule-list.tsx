@@ -10,6 +10,7 @@ import {
   RaceWeekend,
 } from 'common/race-weekends'
 import { ScheduleGame } from 'common/sports-schedule'
+import { selectSpotlight } from 'common/sports-spotlight'
 import { formatMoney } from 'common/util/format'
 import { Col } from 'web/components/layout/col'
 import { Row } from 'web/components/layout/row'
@@ -19,6 +20,7 @@ import {
   RaceSessionCard,
 } from 'web/components/sports/race-session-card'
 import { RaceWeekendHero } from 'web/components/sports/race-weekend-hero'
+import { SportsSpotlight } from 'web/components/sports/sports-spotlight'
 import { LoadMoreUntilNotVisible } from 'web/components/widgets/visibility-observer'
 import { usePersistentLocalState } from 'web/hooks/use-persistent-local-state'
 import { firebaseLogin } from 'web/lib/firebase/users'
@@ -74,6 +76,11 @@ export function GameFeed(props: {
    * moves. Elsewhere it's compact, about the size of a featured game.
    */
   fullRaceHero?: boolean
+  /**
+   * Instead of one featured card, the spotlight: the most traded event of
+   * each of the three busiest sports, taking turns (the All sports page).
+   */
+  spotlight?: boolean
   /** Under the featured card while no filter is on: F1's title fight. */
   belowFeatured?: ReactNode
   /** Shown when there is nothing live or upcoming. */
@@ -92,6 +99,7 @@ export function GameFeed(props: {
     showLeague,
     featureNext,
     fullRaceHero,
+    spotlight,
     belowFeatured,
     empty,
   } = props
@@ -103,6 +111,7 @@ export function GameFeed(props: {
   const [date, setDate] = useState('all')
   const [sort, setSort] = useState('time')
   const [featuredId, setFeaturedId] = useState<string>()
+  const [spotlightIds, setSpotlightIds] = useState<string[]>([])
   const [view, setView] = usePersistentLocalState<'cards' | 'compact'>(
     'cards',
     'sports-game-view'
@@ -144,16 +153,34 @@ export function GameFeed(props: {
   const normalized = query.trim().toLowerCase()
   const hasFilters = filter !== 'all' || date !== 'all' || !!normalized
   const everything: FeedItem[] = [...active, ...sessions]
-  const selectedFeatured = selectFeaturedGame(
-    everything,
-    featuredId,
-    featureNext ? 'start' : 'volume'
-  )
+  const selectedFeatured = spotlight
+    ? undefined
+    : selectFeaturedGame(
+        everything,
+        featuredId,
+        featureNext ? 'start' : 'volume'
+      )
   useEffect(() => {
     if (selectedFeatured) setFeaturedId(selectedFeatured.id)
   }, [selectedFeatured?.id])
-  const featured =
-    view === 'cards' && !hasFilters ? selectedFeatured : undefined
+  // Kept across refreshes like the featured id: see selectSpotlight.
+  const selectedSpotlight = spotlight
+    ? selectSpotlight(everything, spotlightIds)
+    : []
+  const spotlightKey = selectedSpotlight.map((item) => item.id).join(',')
+  useEffect(() => {
+    if (spotlight) setSpotlightIds(selectedSpotlight.map((item) => item.id))
+  }, [spotlightKey])
+  // What leads the board: the spotlight, or the one featured card.
+  const featuredItems: FeedItem[] =
+    view === 'cards' && !hasFilters
+      ? spotlight
+        ? selectedSpotlight
+        : selectedFeatured
+        ? [selectedFeatured]
+        : []
+      : []
+  const featured = featuredItems[0]
   const onSelectedDay = (item: FeedItem) =>
     date === 'all' || scheduleDayKey(item) === date
   const filteredGames = active.filter(
@@ -184,11 +211,13 @@ export function GameFeed(props: {
   )
   // A featured session brings its whole weekend: the featured card's pills
   // cover the other sessions, so they aren't listed again below.
-  const featuredWeekendId =
-    featured && isSession(featured) ? featured.weekend.id : undefined
+  const featuredIds = new Set(featuredItems.map((item) => item.id))
+  const featuredWeekendIds = new Set(
+    featuredItems.filter(isSession).map((item) => item.weekend.id)
+  )
   const listed = (item: FeedItem) =>
-    item.id !== featured?.id &&
-    !(isSession(item) && item.weekend.id === featuredWeekendId)
+    !featuredIds.has(item.id) &&
+    !(isSession(item) && featuredWeekendIds.has(item.weekend.id))
   // Live games always run in kickoff order, including in the Live filter.
   const live = filtered
     .filter((g) => g.status === 'live' && listed(g))
@@ -298,6 +327,32 @@ export function GameFeed(props: {
     </div>
   )
 
+  // The featured card: an F1 weekend, or a game's scoreboard. In the
+  // spotlight it fills the height of the tallest.
+  const renderHero = (item: FeedItem, fill = false) =>
+    isSession(item) ? (
+      <RaceWeekendHero
+        key={item.id}
+        event={item}
+        compact={!fullRaceHero}
+        likeFor={likeFor}
+        fill={fill}
+      />
+    ) : (
+      <GameRow
+        key={item.id}
+        variant="featured"
+        game={item}
+        showLeague={showLeague}
+        liked={likes.liked.has(item.id)}
+        likeDisabled={likes.disabled(item.id)}
+        onToggleLike={() => void likes.toggle(item.id)}
+        stake={stakes[item.id]}
+        onPositionsChange={() => void positions.refreshGame(item.id)}
+        fill={fill}
+      />
+    )
+
   if (loading && games.length === 0 && sessions.length === 0) {
     return (
       <Col className="gap-2">
@@ -371,27 +426,14 @@ export function GameFeed(props: {
             </p>
           )}
         </div>
-        {featured &&
-          (isSession(featured) ? (
-            <RaceWeekendHero
-              key={featured.id}
-              event={featured}
-              compact={!fullRaceHero}
-              likeFor={likeFor}
-            />
-          ) : (
-            <GameRow
-              key={featured.id}
-              variant="featured"
-              game={featured}
-              showLeague={showLeague}
-              liked={likes.liked.has(featured.id)}
-              likeDisabled={likes.disabled(featured.id)}
-              onToggleLike={() => void likes.toggle(featured.id)}
-              stake={stakes[featured.id]}
-              onPositionsChange={() => void positions.refreshGame(featured.id)}
-            />
-          ))}
+        {spotlight
+          ? featuredItems.length > 0 && (
+              <SportsSpotlight
+                items={featuredItems}
+                renderHero={(item) => renderHero(item, true)}
+              />
+            )
+          : featured && renderHero(featured)}
         {!hasFilters && belowFeatured}
         {filtered.length === 0 && (
           <div className="border-ink-200 rounded-xl border border-dashed px-5 py-8 text-center">
