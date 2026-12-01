@@ -22,6 +22,49 @@ export type EntrantOffer = {
   line: SportsOpeningLine
 }
 
+/** How one participant or esports league's creation run is asked for. */
+export type EntrantRunOptions = {
+  /**
+   * Sports Admin's preview, or its creation of selected events: runs while
+   * the league is switched off. A real manual run needs keys. The hourly
+   * jobs never set it.
+   */
+  manual?: true
+  /** Check every event as funding would, and write nothing. */
+  dryRun?: boolean
+  /** Only these events. */
+  keys?: readonly string[]
+  /** The provider budget the requests count against. */
+  role?: 'api' | 'scheduler' | 'dev'
+}
+
+/** One event's outcome in such a run. */
+export type EntrantRunRow = {
+  eventId: string | null
+  question: string | null
+  status: 'created' | 'dry-run' | 'skipped' | 'error'
+  reason: string | null
+  startTime?: number
+  ante?: number
+  contractId?: string
+}
+
+/** The rows for selected events the provider no longer lists. */
+export function missingSelections(
+  keys: readonly string[] | undefined,
+  offered: readonly { eventId: string }[]
+): EntrantRunRow[] {
+  const present = new Set(offered.map((offer) => offer.eventId))
+  return (keys ?? [])
+    .filter((key) => !present.has(key))
+    .map((eventId) => ({
+      eventId,
+      question: null,
+      status: 'skipped',
+      reason: 'selected event missing from current slate',
+    }))
+}
+
 export type EntrantObservation =
   | { kind: 'winner'; id: number | 'draw'; score?: string }
   | { kind: 'cancel' }

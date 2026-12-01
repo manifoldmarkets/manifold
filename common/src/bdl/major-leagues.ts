@@ -104,10 +104,8 @@ export interface MajorCreationDecision {
   confirmation?: MajorCreationConfirmation
   line?: SportsOpeningLine
   ante?: number
-}
-
-export type AdminMajorCreationResult = Omit<MajorCreationResult, 'log'> & {
-  log: Omit<MajorCreationDecision, 'line'>[]
+  /** Scheduled start (ms), once the game has a confirmed kickoff. */
+  startTime?: number
 }
 
 export interface MajorCreationResult {

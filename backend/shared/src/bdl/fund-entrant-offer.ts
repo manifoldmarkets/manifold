@@ -13,14 +13,18 @@ import type {
   SupabaseDirectClient,
   SupabaseTransaction,
 } from '../supabase/init'
+import { findLockedSportsMarket } from '../sports-market-dedupe'
 import {
   createSportsContract,
+  SportsContractParams,
   SportsGameStartedError,
   SportsMarketAlreadyExistsError,
 } from '../sports-markets'
 import { anythingToRichText } from '../tiptap'
 import {
+  BdlBudgetInput,
   BdlCreationBudgetError,
+  inspectBdlCreationBudget,
   requireBdlCreationBudget,
 } from './creation-budget'
 import type { EntrantOffer } from './entrant-markets'
@@ -38,13 +42,29 @@ type Guard = (
 const positiveId = (id: unknown): id is number =>
   typeof id === 'number' && Number.isSafeInteger(id) && id > 0
 
+export type EntrantFundingOptions = {
+  /**
+   * Sports Admin's preview of the league, or its creation of selected
+   * events: proceed while the league's switch is off. The scheduler never
+   * sets it.
+   */
+  manual?: boolean
+  /**
+   * Check everything funding checks and write nothing. plannedAnte is what
+   * the earlier events of the same preview would spend, counted against the
+   * same caps the way the team-game dry run counts them.
+   */
+  preview?: { plannedAnte: number }
+}
+
 /** Use native issuance, native antes and the same serialized budgets as team games. */
 export async function fundEntrantOffer(
   pg: SupabaseDirectClient,
   offer: EntrantOffer,
   creator: User,
   now = Date.now,
-  admit?: Guard
+  admit?: Guard,
+  options: EntrantFundingOptions = {}
 ) {
   const { league, eventId, parentId, season, line, entrants, start, close } =
     offer
@@ -122,10 +142,29 @@ export async function fundEntrantOffer(
     )
       throw new FundingHold('Opening offer expired')
   }
+  // A voided matchup may be replaced only by a genuinely different opponent.
+  async function refusePriorMatchup(
+    tx: Pick<SupabaseTransaction, 'oneOrNone'>
+  ) {
+    if (league !== 'atp' && !neutral) return
+    const previous = await tx.oneOrNone<{ id: string }>(
+      `select id from contracts where creator_id=any($1) and token='MANA'
+       and data->>'sportsLeagueKey'=$2 and data->>'sportsProvider'='bdl'
+       and split_part(data->>'sportsEventId', ':', 3)=$3 and data->>'sportsMarketType'='moneyline'
+       and (resolution is distinct from 'CANCEL'
+         or nullif(trim(data->>'sportsAwayTeam'),'') is null or nullif(trim(data->>'sportsHomeTeam'),'') is null
+         or array[lower(trim(data->>'sportsAwayTeam')), lower(trim(data->>'sportsHomeTeam'))] @> $4::text[])
+       limit 1`,
+      [MANIFOLD_SPORTS_USER_IDS, league, String(eventKey), names.slice(0, 2)]
+    )
+    if (previous) throw new SportsMarketAlreadyExistsError(previous.id)
+  }
   try {
     checkSample()
-    const [controls] = await readLeagueAutomation(pg, [league])
-    if (!controls?.enabled) return hold('League disabled')
+    if (!options.manual) {
+      const [controls] = await readLeagueAutomation(pg, [league])
+      if (!controls?.enabled) return hold('League disabled')
+    }
     const settings = await getMajorSettings(pg, league)
     if (
       !settings ||
@@ -135,98 +174,107 @@ export async function fundEntrantOffer(
     const groups = await existingMajorGroups(pg, settings.groupSlugs)
     if (!groups?.length) return hold('Configured sports topics unavailable')
     const h2h = !field
-    const contract = await createSportsContract(
-      pg,
-      creator,
-      {
-        question: offer.question,
-        outcomeType: 'MULTIPLE_CHOICE',
-        liquidityTier: BDL_DEFAULT_STARTING_LIQUIDITY,
-        description: anythingToRichText({
-          raw:
-            RULES +
-            (neutral ? ' A draw or no contest pays the third answer.' : '') +
-            (h2h ? pairRule : ' Other covers the rest of the field.'),
-        })!,
-        answers: native.map((e) => e.name),
-        answerProbs: probs,
-        addAnswersMode: field ? 'ONLY_CREATOR' : 'DISABLED',
-        closeTime: close,
-        sportsStartTimestamp: new Date(start).toISOString(),
-        sportsMarketType: field ? 'winner' : 'moneyline',
-        sportsProvider: 'bdl',
-        sportsLeagueKey: league,
-        sportsLeague: BDL_LEAGUES[league].shortLabel,
-        sportsCompetitionId: league + '-' + season,
-        sportsEventId: eventId,
-        sportsStartKnown: true,
-        sportsEntrantEvent: { parentId, season },
-        sportsEntrantIds: ids,
-        sportsHomeTeam: h2h ? entrants[1].name : undefined,
-        sportsAwayTeam: h2h ? entrants[0].name : undefined,
-        sportsHomeTeamId: h2h ? String(ids[1]) : undefined,
-        sportsAwayTeamId: h2h ? String(ids[0]) : undefined,
-        openingLineSource: line.source,
-        openingProbs: line.probs,
-        openingBookCount: line.bookCount,
-        openingLineVendors: line.vendors,
-        openingSampledTime: line.sampledTime,
-        groupIds: groups,
-      },
-      {
-        minLeadMs: BDL_MIN_CREATION_LEAD_MS,
-        now,
-        assertFundingEnabled: checkSample,
-        chooseAnte: async (tx) => {
-          const expected = settings.baseAnte
-          await requireBdlCreationBudget(tx, {
-            creatorId: creator.id,
-            leagueKey: league,
-            expectedBaseAnte: expected,
-            waveLeagueKeys: settings.waveLeagueKeys,
-            limits: settings.limits,
-            ante: expected,
-          })
+    const marketType = field ? 'winner' : 'moneyline'
+    const params: SportsContractParams = {
+      question: offer.question,
+      outcomeType: 'MULTIPLE_CHOICE',
+      liquidityTier: BDL_DEFAULT_STARTING_LIQUIDITY,
+      description: anythingToRichText({
+        raw:
+          RULES +
+          (neutral ? ' A draw or no contest pays the third answer.' : '') +
+          (h2h ? pairRule : ' Other covers the rest of the field.'),
+      })!,
+      answers: native.map((e) => e.name),
+      answerProbs: probs,
+      addAnswersMode: field ? 'ONLY_CREATOR' : 'DISABLED',
+      closeTime: close,
+      sportsStartTimestamp: new Date(start).toISOString(),
+      sportsMarketType: marketType,
+      sportsProvider: 'bdl',
+      sportsLeagueKey: league,
+      sportsLeague: BDL_LEAGUES[league].shortLabel,
+      sportsCompetitionId: league + '-' + season,
+      sportsEventId: eventId,
+      sportsStartKnown: true,
+      sportsEntrantEvent: { parentId, season },
+      sportsEntrantIds: ids,
+      sportsHomeTeam: h2h ? entrants[1].name : undefined,
+      sportsAwayTeam: h2h ? entrants[0].name : undefined,
+      sportsHomeTeamId: h2h ? String(ids[1]) : undefined,
+      sportsAwayTeamId: h2h ? String(ids[0]) : undefined,
+      openingLineSource: line.source,
+      openingProbs: line.probs,
+      openingBookCount: line.bookCount,
+      openingLineVendors: line.vendors,
+      openingSampledTime: line.sampledTime,
+      groupIds: groups,
+    }
+    const expected = settings.baseAnte
+    const budget: BdlBudgetInput = {
+      creatorId: creator.id,
+      leagueKey: league,
+      expectedBaseAnte: expected,
+      waveLeagueKeys: settings.waveLeagueKeys,
+      limits: settings.limits,
+      ante: expected,
+    }
+    if (options.preview) {
+      // The same checks as below, in the same order, with nothing written:
+      // the duplicate lookups only read, and the budget is inspected.
+      await pg.tx(async (tx) => {
+        const existing = await findLockedSportsMarket(tx, params, marketType)
+        if (existing) throw new SportsMarketAlreadyExistsError(existing.id)
+        await refusePriorMatchup(tx)
+      })
+      if (admit && !(await admit(pg)))
+        throw new FundingHold('Event no longer eligible')
+      const planned = options.preview.plannedAnte
+      if (!Number.isFinite(planned) || planned < 0)
+        throw new Error('Invalid planned ante')
+      const status = await inspectBdlCreationBudget(pg, budget, {
+        dailyAnte: planned,
+        waveAnte: planned,
+        openAnte: planned,
+        balanceDebits: planned,
+      })
+      if (status.reason) throw new BdlCreationBudgetError(status)
+      checkSample()
+      return { status: 'dry-run', ante: expected } as const
+    }
+    const contract = await createSportsContract(pg, creator, params, {
+      minLeadMs: BDL_MIN_CREATION_LEAD_MS,
+      now,
+      assertFundingEnabled: checkSample,
+      chooseAnte: async (tx) => {
+        await requireBdlCreationBudget(tx, budget)
+        if (!options.manual) {
           const [latest] = await readLeagueAutomation(tx, [league])
           if (!latest?.enabled) throw new FundingHold('League disabled')
-          const fresh = await getMajorSettings(tx, league)
-          const groupIds =
-            fresh && (await existingMajorGroups(tx, fresh.groupSlugs, true))
-          if (
-            !fresh ||
-            fresh.startsOn !== settings.startsOn ||
-            !groupIds ||
-            groups.length !== groupIds.length ||
-            groups.some((id, i) => groupIds[i] !== id)
-          )
-            throw new FundingHold('League settings changed')
-          if (admit && !(await admit(tx)))
-            throw new FundingHold('Event no longer eligible')
-          if (league === 'atp' || neutral) {
-            // A voided matchup may be replaced only by a genuinely different opponent.
-            const previous = await tx.oneOrNone<{ id: string }>(
-              `select id from contracts where creator_id=any($1) and token='MANA'
-               and data->>'sportsLeagueKey'=$2 and data->>'sportsProvider'='bdl'
-               and split_part(data->>'sportsEventId', ':', 3)=$3 and data->>'sportsMarketType'='moneyline'
-               and (resolution is distinct from 'CANCEL'
-                 or nullif(trim(data->>'sportsAwayTeam'),'') is null or nullif(trim(data->>'sportsHomeTeam'),'') is null
-                 or array[lower(trim(data->>'sportsAwayTeam')), lower(trim(data->>'sportsHomeTeam'))] @> $4::text[])
-               limit 1`,
-              [
-                MANIFOLD_SPORTS_USER_IDS,
-                league,
-                String(eventKey),
-                names.slice(0, 2),
-              ]
-            )
-            if (previous) throw new SportsMarketAlreadyExistsError(previous.id)
-          }
-          checkSample()
-          return { ante: expected, reason: 'Automated ' + league + ' winner' }
-        },
-      }
-    )
-    return { status: 'created', contractId: contract.id } as const
+        }
+        const fresh = await getMajorSettings(tx, league)
+        const groupIds =
+          fresh && (await existingMajorGroups(tx, fresh.groupSlugs, true))
+        if (
+          !fresh ||
+          fresh.startsOn !== settings.startsOn ||
+          !groupIds ||
+          groups.length !== groupIds.length ||
+          groups.some((id, i) => groupIds[i] !== id)
+        )
+          throw new FundingHold('League settings changed')
+        if (admit && !(await admit(tx)))
+          throw new FundingHold('Event no longer eligible')
+        await refusePriorMatchup(tx)
+        checkSample()
+        return { ante: expected, reason: 'Automated ' + league + ' winner' }
+      },
+    })
+    return {
+      status: 'created',
+      contractId: contract.id,
+      ante: expected,
+    } as const
   } catch (error) {
     if (
       error instanceof FundingHold ||
