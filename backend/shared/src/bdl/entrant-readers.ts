@@ -12,12 +12,15 @@ export const ENTRANT_READERS = {
 }
 export type ParticipantLeague = keyof typeof ENTRANT_READERS
 export const participantLeagues = ['atp', 'pga', 'mma'] as const
+export const isParticipantLeague = (key: string): key is ParticipantLeague =>
+  participantLeagues.some((league) => league === key)
 export function entrantClient(
   league: EntrantLeague,
-  active: () => Promise<boolean>
+  active: () => Promise<boolean>,
+  role?: 'api' | 'scheduler' | 'dev'
 ) {
   return createBdlClient({
-    role: isProd() ? 'scheduler' : 'dev',
+    role: role ?? (isProd() ? 'scheduler' : 'dev'),
     key: process.env.BALLDONTLIE_API_KEY,
     clock: bdlClock(),
     enabledLeagues: new Set([league]),

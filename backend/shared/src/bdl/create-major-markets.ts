@@ -21,7 +21,9 @@ import {
 import {
   autoCreates,
   calendarEntriesOverlapping,
+  calendarPhaseKey,
   CompetitionSwitches,
+  getSportsCalendar,
   SPORT_LEAGUE_LABEL,
   SportsCalendarEntry,
 } from 'common/sports-calendar'
@@ -81,6 +83,14 @@ export type MajorCreationOptions = {
   maxAntes?: Readonly<Record<string, number>>
   confirmations?: Readonly<Record<string, MajorCreationConfirmation>>
   operator?: true
+  /**
+   * Sports Admin's preview of one league, or its creation of selected games:
+   * the league's BDL phases count as switched on, exactly as turning the
+   * league on would make them, so it works while the league is off. It needs
+   * a league, and a real run needs keys. The scheduler never sets it, so the
+   * hourly job still creates nothing for a league that is off.
+   */
+  manual?: true
   dryRun?: boolean
   force?: boolean
   role?: 'api' | 'scheduler' | 'dev' | 'codex'
@@ -218,6 +228,10 @@ export async function runMajorCreation(
     throw Error('A forced run requires a selected league and competition')
   if (options.keys && options.keys.length > MAX_CREATION_GAME_KEYS)
     throw Error('Select at most 200 games')
+  if (options.manual && !options.league)
+    throw Error('A manual run selects one league')
+  if (options.manual && !options.dryRun && !options.keys?.length)
+    throw Error('A manual run creates only selected games')
   const result: MajorCreationResult = {
     created: 0,
     wouldCreate: 0,
@@ -229,7 +243,17 @@ export async function runMajorCreation(
   const pg = deps.pg ?? createSupabaseDirectClient()
   const clock = deps.clock ?? bdlClock()
   const role = options.role ?? 'dev'
-  const switches = await getCreationSwitches(pg)
+  const readSwitches = async (
+    db: Parameters<typeof getCreationSwitches>[0]
+  ): Promise<CompetitionSwitches> => {
+    const current = { ...(await getCreationSwitches(db)) }
+    if (options.manual)
+      for (const phase of getSportsCalendar())
+        if (phase.provider === 'bdl' && phase.bdlLeagueKey === options.league)
+          current[calendarPhaseKey(phase)] = true
+    return current
+  }
+  const switches = await readSwitches(pg)
   const selected = options.keys && new Set(options.keys)
   const batch = new Set<string>(),
     planned = new Map<BdlLeagueKey, number>()
@@ -275,6 +299,9 @@ export async function runMajorCreation(
             .length
         ) {
           if (selected) reportLeague(league, 'skipped', 'phase disabled')
+          // The league counts as on here, so it has no season in range.
+          else if (options.manual)
+            reportLeague(league, 'skipped', 'no season in the creation window')
           continue
         }
         const settings = await getMajorSettings(pg, league)
@@ -302,7 +329,7 @@ export async function runMajorCreation(
                 league,
                 began,
                 began + maxLead,
-                await getCreationSwitches(pg),
+                await readSwitches(pg),
                 options
               ).length > 0,
           })
@@ -373,6 +400,7 @@ export async function runMajorCreation(
             question: null,
             status: 'skipped',
             reason: null,
+            ...(Number.isFinite(start) ? { startTime: start } : {}),
           }
           try {
             if (!game.eligible || game.status !== 'scheduled')
@@ -546,7 +574,7 @@ export async function runMajorCreation(
                   }
                   reportLow(status.lowBalance)
                   const [latest, current] = await Promise.all([
-                    getCreationSwitches(tx),
+                    readSwitches(tx),
                     getMajorSettings(tx, league),
                   ])
                   if (

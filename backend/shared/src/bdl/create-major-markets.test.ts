@@ -1,18 +1,25 @@
 import type { AutomationLeague } from 'common/bdl/league-automation'
 import { BDL_MIN_CREATION_LEAD_MS } from 'common/bdl/constants'
+import { BDL_LEAGUES } from 'common/bdl/leagues'
 import {
   MajorLeague,
+  MONEYLINE_LEAGUES,
   MoneylineLeague,
   MajorSettings,
 } from 'common/bdl/major-leagues'
 import { bdlEventId } from 'common/sports-ids'
 import { ProviderOdds } from 'common/sports-provider'
-import { calendarPhaseKey, SPORTS_CALENDAR } from 'common/sports-calendar'
+import {
+  calendarEntriesOverlapping,
+  calendarPhaseKey,
+  SPORTS_CALENDAR,
+} from 'common/sports-calendar'
 import { DAY_MS } from 'common/util/time'
 import { createBdlClient } from '../balldontlie-client'
 import {
   createSportsContract,
   flushSportsGroupEmbeddings,
+  SportsMarketAlreadyExistsError,
 } from '../sports-markets'
 import { log } from '../utils'
 import { findLockedSportsMarket } from '../sports-market-dedupe'
@@ -971,4 +978,154 @@ it('one missing selected game has one receipt even when an unrelated odds read f
     ],
   })
   expect(save).not.toHaveBeenCalled()
+})
+
+describe('Sports Admin manual runs', () => {
+  const nbaOff = () => ({ [calendarPhaseKey(firstPhase('nba'))]: false })
+  it('previews a switched-off league as switching it on would, without funding', async () => {
+    const off = nbaOff()
+    switches.mockResolvedValue(off)
+    const preview = await run({ manual: true, dryRun: true, role: 'api' })
+    expect(preview).toMatchObject({ wouldCreate: 1, created: 0, errors: 0 })
+    expect(preview.log[0]).toMatchObject({
+      eventId: bdlEventId('nba', 1),
+      status: 'dry-run',
+      ante: 175,
+      startTime: initial + DAY_MS + 1000,
+    })
+    expect(save).not.toHaveBeenCalled()
+    expect(requireBdlCreationBudget).not.toHaveBeenCalled()
+    expect(jest.mocked(inspectBdlCreationBudget)).toHaveBeenCalledTimes(1)
+    // The provider gate allows this league for this request only.
+    const options = jest.mocked(createBdlClient).mock.calls[0][0]!
+    expect(options.role).toBe('api')
+    expect(await options.isLeagueEnabled!('nba')).toBe(true)
+    expect(await options.isLeagueEnabled!('mlb')).toBe(false)
+    // The switch rows read are never changed, so the job still sees it off.
+    expect(off).toEqual(nbaOff())
+    schedule.mockClear()
+    expect((await run({ dryRun: true })).log).toEqual([])
+    expect((await run()).log).toEqual([])
+    expect((await runMajorCreation({}, { pg: db, clock })).log).toEqual([])
+    expect(schedule).not.toHaveBeenCalled()
+    expect(save).not.toHaveBeenCalled()
+  })
+  it('creates selected games of a switched-off league through the same funding transaction, once', async () => {
+    switches.mockResolvedValue(nbaOff())
+    schedule.mockResolvedValue([game(1), game(2)])
+    const created = new Set<string>()
+    save.mockImplementation(async (_, __, params, opts) => {
+      // createSportsContract refuses a second market for the event in its own
+      // transaction, under the same locks, before choosing an ante.
+      if (created.has(params.sportsEventId))
+        throw new SportsMarketAlreadyExistsError('c-' + params.sportsEventId)
+      await opts!.chooseAnte!(
+        {} as Parameters<NonNullable<NonNullable<typeof opts>['chooseAnte']>>[0]
+      )
+      created.add(params.sportsEventId)
+      return { id: 'c-' + params.sportsEventId } as Awaited<
+        ReturnType<typeof save>
+      >
+    })
+    const key = bdlEventId('nba', 1)
+    const first = await run({ manual: true, keys: [key], role: 'api' })
+    expect(first).toMatchObject({ created: 1, skipped: 0, errors: 0 })
+    expect(first.log).toEqual([
+      expect.objectContaining({
+        eventId: key,
+        status: 'created',
+        contractId: 'c-' + key,
+        ante: 175,
+      }),
+    ])
+    // Same ante, budgets, opening line rules and lead window as the job.
+    expect(requireBdlCreationBudget).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        leagueKey: 'nba',
+        expectedBaseAnte: 175,
+        ante: 175,
+        limits: settings('nba').limits,
+      })
+    )
+    expect(save.mock.calls[0][3]).toMatchObject({
+      minLeadMs: BDL_MIN_CREATION_LEAD_MS,
+    })
+    expect(save.mock.calls[0][2]).toMatchObject({
+      sportsEventId: key,
+      openingLineSource: expect.any(String),
+      liquidityTier: expect.any(Number),
+    })
+    const again = await run({ manual: true, keys: [key], role: 'api' })
+    expect(again).toMatchObject({ created: 0, skipped: 1 })
+    expect(again.log[0]).toMatchObject({
+      status: 'skipped',
+      reason: 'market already exists',
+      contractId: 'c-' + key,
+    })
+    expect(created).toEqual(new Set([key]))
+    expect(save).toHaveBeenCalledTimes(2)
+  })
+  it('holds a selected game whose ante rose above the previewed ceiling', async () => {
+    switches.mockResolvedValue(nbaOff())
+    const key = bdlEventId('nba', 1)
+    const select = (max: number) =>
+      run({ manual: true, keys: [key], maxAntes: { [key]: max } })
+    expect((await select(174)).log[0]).toMatchObject({
+      status: 'skipped',
+      reason: 'ante exceeds confirmed maximum; preview again',
+    })
+    expect((await select(175)).log[0]).toMatchObject({
+      status: 'created',
+      ante: 175,
+    })
+  })
+  it('holds a selected game exactly as the job would', async () => {
+    switches.mockResolvedValue(nbaOff())
+    const key = bdlEventId('nba', 1)
+    existing.mockResolvedValueOnce({ id: 'odds-locked' })
+    expect(
+      (await run({ manual: true, dryRun: true, keys: [key] })).log[0]
+    ).toMatchObject({ status: 'skipped', reason: 'market already exists' })
+    jest
+      .mocked(inspectBdlCreationBudget)
+      .mockResolvedValueOnce({ ...healthy, reason: 'league-daily-cap' })
+    expect(
+      (await run({ manual: true, dryRun: true, keys: [key] })).log[0]
+    ).toMatchObject({ status: 'skipped', reason: 'league-daily-cap' })
+    clock.now.mockReturnValue(initial + DAY_MS)
+    expect(
+      (await run({ manual: true, dryRun: true, keys: [key] })).log[0]
+    ).toMatchObject({ status: 'skipped', reason: 'outside creation window' })
+    expect(save).not.toHaveBeenCalled()
+  })
+  it('needs one league, and a real manual run needs selected games', async () => {
+    await expect(
+      runMajorCreation({ manual: true, dryRun: true }, { pg: db, clock })
+    ).rejects.toThrow('one league')
+    await expect(run({ manual: true })).rejects.toThrow('only selected')
+    await expect(run({ manual: true, keys: [] })).rejects.toThrow(
+      'only selected'
+    )
+    expect(switches).not.toHaveBeenCalled()
+    expect(createBdlClient).not.toHaveBeenCalled()
+  })
+  it('says when a league has no season in the creation window', async () => {
+    const league = MONEYLINE_LEAGUES.find(
+      (key) =>
+        !calendarEntriesOverlapping(
+          initial,
+          initial + BDL_LEAGUES[key].maxLeadDays * DAY_MS
+        ).some((p) => p.provider === 'bdl' && p.bdlLeagueKey === key)
+    )!
+    expect(league).toBeDefined()
+    expect((await run({ league, manual: true, dryRun: true })).log).toEqual([
+      expect.objectContaining({
+        eventId: null,
+        status: 'skipped',
+        reason: 'no season in the creation window',
+      }),
+    ])
+    expect(createBdlClient).not.toHaveBeenCalled()
+  })
 })

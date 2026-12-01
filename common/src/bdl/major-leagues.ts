@@ -8,6 +8,18 @@ export const MAX_SPORTS_CREATION_AMOUNT = 2_147_483_647
 export const MAX_SPORTS_BASE_ANTE = 10_000
 export const MAX_CREATION_GAME_KEYS = 200
 
+/**
+ * The budget holds that a preview reports for games only because the games
+ * before them would use the cap up. Sports Admin lets those be ticked.
+ */
+export const CAP_HOLD_REASONS = [
+  'league-daily-cap',
+  'wave-monthly-cap',
+  'global-open-cap',
+] as const
+export const isCapHold = (reason: string | null | undefined) =>
+  CAP_HOLD_REASONS.some((cap) => cap === reason)
+
 export const MAJOR_LEAGUES = ['nba', 'nhl', 'wnba', 'mlb', 'nfl'] as const
 export type MajorLeague = (typeof MAJOR_LEAGUES)[number]
 export const isMajorLeague = (key: string): key is MajorLeague =>
@@ -104,10 +116,8 @@ export interface MajorCreationDecision {
   confirmation?: MajorCreationConfirmation
   line?: SportsOpeningLine
   ante?: number
-}
-
-export type AdminMajorCreationResult = Omit<MajorCreationResult, 'log'> & {
-  log: Omit<MajorCreationDecision, 'line'>[]
+  /** Scheduled start (ms), once the game has a confirmed kickoff. */
+  startTime?: number
 }
 
 export interface MajorCreationResult {

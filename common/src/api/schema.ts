@@ -92,13 +92,12 @@ import {
 } from 'common/bdl/league-automation'
 import { isBdlLeagueKey } from 'common/bdl/leagues'
 import {
-  MAJOR_LEAGUES,
   MAX_SPORTS_CREATION_AMOUNT,
   MAX_SPORTS_BASE_ANTE,
   MAX_CREATION_GAME_KEYS,
-  AdminMajorCreationResult,
   StoredMajorSettingRow,
 } from 'common/bdl/major-leagues'
+import type { BdlCreationResult } from 'common/bdl/major-creation-selection'
 import { parseSportsKickoffMs } from 'common/sports-kickoff-interface'
 import { parseBdlEventId } from 'common/sports-ids'
 import type { BdlOperatorPanel } from 'common/bdl/operator-panel'
@@ -240,20 +239,6 @@ const leagueAutomationRow = z
       ? row.baseAnte !== null
       : row.baseAnte === null && !row.enabled
   )
-const positiveId = z.number().int().positive().max(Number.MAX_SAFE_INTEGER)
-const creationConfirmation = z
-  .object({
-    awayId: positiveId,
-    homeId: positiveId,
-    startTime: positiveId,
-    canceledContractIds: z
-      .array(z.string().min(1).max(128))
-      .min(1)
-      .max(MAX_CREATION_GAME_KEYS)
-      .optional(),
-  })
-  .strict()
-  .refine((v) => v.homeId !== v.awayId)
 const expectedCreationSetting = z
   .object({
     scope: z.string().max(100),
@@ -5553,51 +5538,41 @@ export const API = (_apiTypeCheck = {
     ]),
     returns: {} as { saved: true },
   },
+  // Sports Admin, one automatic BDL league at a time. A dry run (preview)
+  // works while the league is off and writes no market, ante or setting. A
+  // real run with keys creates just those games, on or off, at no more than
+  // maxAnte each (the ante the preview showed); without keys it is the
+  // league's own automatic run, refused while the league is off.
   'admin-sports-create-bdl-markets': {
     method: 'POST',
     visibility: 'undocumented',
     authed: true,
     props: z
       .object({
-        league: z.enum(MAJOR_LEAGUES),
-        competitionId: z.string().min(1).max(100),
+        league: z.string().refine(isAutomationLeague, 'Unknown league'),
         dryRun: z.boolean(),
         keys: z
           .array(z.string().min(1).max(100))
           .min(1)
           .max(MAX_CREATION_GAME_KEYS)
           .optional(),
-        force: z.boolean().optional(),
-        maxAntes: z.record(creationAmount).optional(),
-        confirmations: z.record(creationConfirmation).optional(),
+        maxAnte: z.number().int().min(1).max(MAX_SPORTS_BASE_ANTE).optional(),
       })
       .strict()
       .refine(
         (p) =>
-          ((p.dryRun && !p.force) || !!p.keys?.length) &&
           new Set(p.keys).size === (p.keys?.length ?? 0) &&
           (p.keys ?? []).every((key) => {
             const game = parseBdlEventId(key)
             return game?.league === p.league && !('suffix' in game)
           }),
-        'Select game IDs from the chosen league before creating or forcing a run'
+        'Select game IDs from the chosen league'
       )
       .refine(
-        (p) =>
-          [p.maxAntes, p.confirmations].every(
-            (map) =>
-              !map ||
-              (p.keys?.length === Object.keys(map).length &&
-                p.keys.every((id) =>
-                  Object.prototype.hasOwnProperty.call(map, id)
-                ))
-          ) &&
-          Object.values(p.confirmations ?? {}).every(
-            (row) => (row.canceledContractIds !== undefined) === !!p.force
-          ),
-        'Confirm the selected games, force mode and maximum antes from the preview'
+        (p) => (p.maxAnte !== undefined) === (!p.dryRun && !!p.keys?.length),
+        'Creating selected games needs the most ante per market, from the preview'
       ),
-    returns: {} as AdminMajorCreationResult,
+    returns: {} as BdlCreationResult,
   },
   'admin-sports-bdl-competitions': {
     method: 'GET',
