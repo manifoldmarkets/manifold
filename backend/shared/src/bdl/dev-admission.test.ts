@@ -53,20 +53,28 @@ beforeEach(async () => {
 afterAll(async () => db.close())
 
 it('serializes dev API and scheduler admissions against the same total and league balances', async () => {
-  expect(BDL_REQUESTS_PER_MINUTE.dev).toBe(2)
-  expect(BDL_DEV_LEAGUE_REQUESTS_PER_MINUTE).toBe(2)
+  expect(BDL_REQUESTS_PER_MINUTE.dev).toBe(60)
+  expect(BDL_DEV_LEAGUE_REQUESTS_PER_MINUTE).toBe(30)
   const [first, second, third] = await Promise.all([
     reserveDevBdlSlot(pg, 'nba'),
     reserveDevBdlSlot(pg, 'nba'),
     reserveDevBdlSlot(pg, 'nhl'),
   ])
   expect([first, second, third].filter((delay) => delay === 0)).toHaveLength(1)
-  expect(Math.max(first, second, third)).toBeGreaterThan(30_000)
-  expect(Math.max(first, second, third)).toBeLessThanOrEqual(32_001)
+  const admitted = third === 0 ? 'nhl' : 'nba'
+  // A second between any two dev requests and two within one league, with no
+  // permit margin added to either gap.
+  const otherLeague = admitted === 'nhl' ? Math.max(first, second) : third
+  expect(otherLeague).toBeGreaterThan(0)
+  expect(otherLeague).toBeLessThanOrEqual(1_000)
+  if (admitted === 'nba') {
+    const sameLeague = first === 0 ? second : first
+    expect(sameLeague).toBeGreaterThan(1_000)
+    expect(sameLeague).toBeLessThanOrEqual(2_000)
+  }
   await db.exec(
     "update sports_bdl_dev_request_slots set next_request_at=clock_timestamp()-interval '1 second' where scope='global'"
   )
-  const admitted = third === 0 ? 'nhl' : 'nba'
   expect(await reserveDevBdlSlot(pg, admitted)).toBeGreaterThan(0)
   expect(await reserveDevBdlSlot(pg, admitted === 'nhl' ? 'nba' : 'nhl')).toBe(
     0

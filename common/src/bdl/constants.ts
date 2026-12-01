@@ -58,15 +58,22 @@ export const BDL_ESPORTS_FINALS_FROM_MINUTES = {
   5: 200,
 } as const
 
-// Process budgets and fractions of the vendor quota remaining.
+// The ALL-ACCESS key allows this many requests a minute (x-ratelimit-limit),
+// with no daily cap. Sports Admin uses it until a response reports the limit.
+export const BDL_KEY_REQUESTS_PER_MINUTE = 600
+
+// Process budgets and fractions of the vendor quota remaining. Dev and prod
+// may share one key: the prod scheduler (300), an API process (60) and all of
+// dev together (60, at most 30 for one league) come to 420 of the 600.
+// recorder and codex are manual tools, not services.
 export const BDL_REQUESTS_PER_MINUTE = {
   scheduler: 300,
-  api: 30,
-  dev: 2,
+  api: 60,
+  dev: 60,
   recorder: 60,
   codex: 60,
 } as const
-export const BDL_DEV_LEAGUE_REQUESTS_PER_MINUTE = 2
+export const BDL_DEV_LEAGUE_REQUESTS_PER_MINUTE = 30
 export const BDL_QUOTA_SLOW_FRACTION = 0.2
 export const BDL_QUOTA_PAUSE_FRACTION = 0.05
 export const BDL_WEBHOOK_TIMESTAMP_TOLERANCE_MS = 5 * MINUTE_MS

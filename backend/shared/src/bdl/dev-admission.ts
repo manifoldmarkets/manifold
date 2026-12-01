@@ -8,7 +8,11 @@ import { performance } from 'perf_hooks'
 import type { SupabaseDirectClient } from '../supabase/init'
 
 // A grant must be used promptly, even if the worker was paused waiting for SQL
-// or a league switch. The same margin is included in the next worker's gap.
+// or a league switch. Grants are spaced by the budget alone: one used late
+// moves its request by at most this much, so a minute can hold a request or
+// two over the budget, which the key's 600 a minute absorbs. (Adding this
+// margin to every gap, as the 5-a-minute trial key needed, held a 60-a-minute
+// budget to 20.)
 const PERMIT_MS = 2_000
 
 export async function reserveDevBdlSlot(
@@ -35,8 +39,8 @@ export async function reserveDevBdlSlot(
        on conflict (scope) do update set next_request_at = excluded.next_request_at`,
       [
         league,
-        PERMIT_MS + Math.ceil(MINUTE_MS / BDL_REQUESTS_PER_MINUTE.dev),
-        PERMIT_MS + Math.ceil(MINUTE_MS / BDL_DEV_LEAGUE_REQUESTS_PER_MINUTE),
+        Math.ceil(MINUTE_MS / BDL_REQUESTS_PER_MINUTE.dev),
+        Math.ceil(MINUTE_MS / BDL_DEV_LEAGUE_REQUESTS_PER_MINUTE),
       ]
     )
     return 0

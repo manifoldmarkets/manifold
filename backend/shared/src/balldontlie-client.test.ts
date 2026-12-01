@@ -203,8 +203,8 @@ it('shares the manual rate between concurrent recorder clients and honors its la
 
 it.each([
   ['scheduler', 200],
-  ['api', 2000],
-  ['dev', 30000],
+  ['api', 1000],
+  ['dev', 1000],
   ['recorder', 1000],
 ] as const)(
   'enforces the %s budget across clients and league slugs',
