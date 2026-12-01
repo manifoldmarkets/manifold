@@ -16,7 +16,6 @@ import {
   type TrophyRank,
   type TrophyRankPeak,
   type TrophyRankTier,
-  MAX_TROPHY_RANK,
   formatLeagueRemaining,
   getPeakRankTier,
   getRankMilestone,
@@ -39,10 +38,12 @@ import { TrophyBadgeImage } from 'web/components/trophies/trophy-badge-image'
 import { TrophyRankChip, TrophyRankRing } from './trophy-rank'
 import {
   PrizeChipParts,
+  PrizeExplanation,
   TrophyPrizeChip,
   formatPrizeText,
   getPrizeChipParts,
 } from './trophy-prize-chip'
+import { TrophyInfoModal } from './trophy-info-modal'
 import { TROPHY_TIER_STYLES } from 'web/components/trophies/trophy-styles'
 import { useIsVisible } from 'web/hooks/use-is-visible'
 
@@ -186,6 +187,7 @@ export function TrophyCard(props: {
         : highestMilestone ?? milestones[0]
       : undefined)
   const [hasBeenVisible, setHasBeenVisible] = useState(false)
+  const [infoOpen, setInfoOpen] = useState(false)
   const { ref } = useIsVisible(
     () => setHasBeenVisible(true),
     true,
@@ -269,6 +271,26 @@ export function TrophyCard(props: {
       </span>
     </TrophyRankRing>
   )
+  // Click the badge or the name to see what the trophy is for.
+  const openInfo = () => setInfoOpen(true)
+  const info = (
+    <TrophyInfoModal
+      definition={definition}
+      milestone={viewing}
+      open={infoOpen}
+      setOpen={setInfoOpen}
+    />
+  )
+  const badgeButton = (
+    <button
+      type="button"
+      className="rounded-full"
+      onClick={openInfo}
+      aria-label={`About ${definition.label}`}
+    >
+      {badge}
+    </button>
+  )
   const rankLabel =
     heldTier && rank ? (
       <TrophyRankChip
@@ -284,7 +306,8 @@ export function TrophyCard(props: {
   if (rankOnly)
     return (
       <Col className="bg-canvas-0 items-center gap-2 rounded-2xl px-3 pb-3 pt-5">
-        {badge}
+        {info}
+        {badgeButton}
         {rankLabel}
         <span className="text-ink-500 text-center text-xs">
           {definition.label}
@@ -295,9 +318,10 @@ export function TrophyCard(props: {
 
   return (
     <Col ref={ref} className="bg-canvas-0 relative overflow-hidden rounded-2xl">
+      {info}
       <div className="relative">
         <div className="flex items-center justify-center px-6 pb-2 pt-5">
-          {badge}
+          {badgeButton}
         </div>
 
         <button
@@ -330,20 +354,25 @@ export function TrophyCard(props: {
 
       <Col className="items-center gap-1.5 px-3 pb-3 pt-1">
         {rankLabel}
-        <span
+        <button
+          type="button"
+          onClick={openInfo}
           className={clsx(
-            'text-base font-bold',
+            'text-base font-bold hover:underline',
             earned ? style.textColor : 'text-ink-400'
           )}
         >
           {viewing.name}
-        </span>
+        </button>
 
         <span className="text-ink-500 text-center text-xs">
           {definition.label}
           {' · '}
           {formatStat(definition, currentValue, accountCreatedTime)}
           {best && ` · Best: ${best.name}`}
+        </span>
+        <span className="text-ink-600 text-center text-[11px] leading-snug">
+          {definition.description}
         </span>
 
         {!isClaimed && <TrophyPrizeChip prize={chipPrize} />}
@@ -354,12 +383,6 @@ export function TrophyCard(props: {
           viewingIndex={viewingIdx}
           onSelect={setViewingIdx}
         />
-
-        {definition.ranked && isOwnProfile && !heldTier && !peakTier && (
-          <span className="text-ink-500 text-center text-[11px]">
-            Top {MAX_TROPHY_RANK} each night get a Super title
-          </span>
-        )}
 
         <div className="bg-ink-200 h-1 w-full overflow-hidden rounded-full">
           <div
@@ -393,26 +416,34 @@ export function TrophyCard(props: {
           unpaidPrize &&
           (!isNetWorth || isReached) &&
           onClaim ? (
-            <button
-              className={clsx(
-                'mt-1 flex w-full flex-wrap justify-center gap-x-1 rounded-lg bg-gradient-to-r px-2 py-1.5 text-xs font-semibold leading-tight transition-all',
-                claimingId ? 'cursor-wait opacity-75' : 'hover:brightness-110',
-                style.gradient,
-                style.buttonText
-              )}
-              onClick={() => onClaim(definition.id, viewing.id)}
-              disabled={!!claimingId}
-              aria-label={`Collect ${formatPrizeText(claimPrize).join(', ')}`}
+            <Tooltip
+              text={<PrizeExplanation prize={claimPrize} />}
+              className="mt-1 block w-full"
+              tooltipClassName="text-left"
             >
-              {claiming ? (
-                'Collecting...'
-              ) : (
-                <>
-                  <span>Collect</span>
-                  <PrizeChipParts parts={getPrizeChipParts(claimPrize)} />
-                </>
-              )}
-            </button>
+              <button
+                className={clsx(
+                  'flex w-full flex-wrap justify-center gap-x-1 rounded-lg bg-gradient-to-r px-2 py-1.5 text-xs font-semibold leading-tight transition-all',
+                  claimingId
+                    ? 'cursor-wait opacity-75'
+                    : 'hover:brightness-110',
+                  style.gradient,
+                  style.buttonText
+                )}
+                onClick={() => onClaim(definition.id, viewing.id)}
+                disabled={!!claimingId}
+                aria-label={`Collect ${formatPrizeText(claimPrize).join(', ')}`}
+              >
+                {claiming ? (
+                  'Collecting...'
+                ) : (
+                  <>
+                    <span>Collect</span>
+                    <PrizeChipParts parts={getPrizeChipParts(claimPrize)} />
+                  </>
+                )}
+              </button>
+            </Tooltip>
           ) : justClaimed && onPinToProfile ? (
             <button
               className={clsx(

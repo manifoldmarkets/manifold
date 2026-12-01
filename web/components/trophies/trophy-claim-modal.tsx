@@ -17,7 +17,7 @@ import { FullscreenConfetti } from 'web/components/widgets/fullscreen-confetti'
 import { useUser } from 'web/hooks/use-user'
 import { ShowcaseBadge, getTrophyShowcaseBadge } from './profile-showcase'
 import { TrophyBadgeImage } from './trophy-badge-image'
-import { formatTrophyMana } from './trophy-prize-chip'
+import { formatTrophyMana, getPrizeNotes } from './trophy-prize-chip'
 import { TROPHY_TIER_STYLES } from './trophy-styles'
 
 export function TrophyClaimModal(props: {
@@ -109,22 +109,38 @@ function ClaimPrizeList(props: { prize: TrophyClaimPrize }) {
     })),
   ]
   if (!lines.length) return null
+  // What a streak freeze or a membership is, for whatever this added.
+  const notes = getPrizeNotes(
+    freezes,
+    membership
+      .filter((result) => ADDED_OUTCOMES.includes(result.outcome))
+      .map((result) => result.tier)
+  )
   return (
-    <ul className="flex flex-col items-center gap-1.5">
-      {lines.map(({ text, muted }) => (
-        <li
-          key={text}
-          className={clsx(
-            'rounded-xl px-3 py-1 text-sm',
-            muted
-              ? 'bg-ink-100 text-ink-600 font-medium'
-              : 'bg-teal-100 font-semibold text-teal-700'
-          )}
-        >
-          {text}
-        </li>
-      ))}
-    </ul>
+    <>
+      <ul className="flex flex-col items-center gap-1.5">
+        {lines.map(({ text, muted }) => (
+          <li
+            key={text}
+            className={clsx(
+              'rounded-xl px-3 py-1 text-sm',
+              muted
+                ? 'bg-ink-100 text-ink-600 font-medium'
+                : 'bg-teal-100 font-semibold text-teal-700'
+            )}
+          >
+            {text}
+          </li>
+        ))}
+      </ul>
+      {notes.length > 0 && (
+        <div className="text-ink-500 flex flex-col gap-0.5 text-xs">
+          {notes.map((note) => (
+            <p key={note}>{note}</p>
+          ))}
+        </div>
+      )}
+    </>
   )
 }
 
@@ -134,20 +150,14 @@ function TrophyExplainer(props: { showPrizes: boolean; onClose: () => void }) {
     <div className="flex flex-col gap-3 [text-wrap:pretty]">
       <ExplainerBadges />
       <h2 className="text-xl font-bold">How trophies work</h2>
-      <p>
-        Trophies mark what you do on Manifold: trades, markets you create,
-        comments, streaks and more.
-      </p>
+      <p>You earn trophies by doing things on Manifold.</p>
       {showPrizes && (
         <p>
-          Each milestone pays a prize once when you claim it: mana, streak
-          freezes or free membership days.
+          Claim one to get its reward: mana, streak freezes or free membership
+          days.
         </p>
       )}
-      <p>
-        Claim each one here, then pin your favourites to your profile, like
-        this:
-      </p>
+      <p>Pin your favourites to your profile:</p>
       <ExampleProfile />
       <Button size="sm" className="mt-2 self-end" onClick={onClose}>
         Got it
@@ -206,7 +216,7 @@ function ExampleProfile() {
         ))}
       </div>
       <p className="text-ink-600 mt-2 text-xs">
-        More pin slots unlock as you claim more trophies.
+        Claim more trophies to unlock more pins.
       </p>
       <span className="via-primary-400/20 motion-safe:animate-trophy-shine absolute inset-0 -translate-x-full bg-gradient-to-r from-transparent to-transparent" />
     </div>

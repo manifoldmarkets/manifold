@@ -1,6 +1,6 @@
 # Trophies
 
-The 13 main trophies have 116 milestones. The ten-step Spectrum runs from green through teal, blue, indigo, purple, pink, crimson, orange and gold to prismatic. Net Worth has nine steps and skips teal. Legacy Charity keeps six colours (green, blue, purple, crimson, gold and prismatic). Close Call has one step. The 11 Getting Started trophies have 23 additional milestones.
+The 13 main trophies have 116 milestones. The ten-step Spectrum runs from green through teal, blue, indigo, purple, pink, crimson, orange and gold to prismatic. Net Worth has nine steps and skips teal. Legacy Charity keeps six colours (green, blue, purple, crimson, gold and prismatic). Close Call has one step. The 12 Getting Started trophies have 27 additional milestones.
 
 `common/src/trophies.ts` defines thresholds, titles, claim eligibility and pin rules. Claiming records the selected milestone and all lower ones in `user_trophy_milestones`. The records last. Each milestone pays its prize once (see [Prizes](#prizes)). Retired IDs are ignored. Keep IDs stable after launch. Milestone IDs use lower-case letters, digits and hyphens only.
 
@@ -83,6 +83,7 @@ Every account can earn Getting Started trophies after launch. Accounts created b
 | ---------------- | --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
 | First Trades     | First Trade 1, Hat Trick 3, High Five 5, Getting Going 10, In the Groove 25 | Market-days whose buys add up to M10 or more                                                                 |
 | Markets Explored | Curious 3, Explorer 10, Globetrotter 25, Cartographer 50                    | Distinct markets among those market-days                                                                     |
+| Markets Viewed   | Look Around 3, Window Shopper 10, Sightseer 25, Well Read 50                | Markets whose page the account has opened (`user_contract_views.last_page_view_ts`), including before signup |
 | Days Active      | Back Again 2, Three Days 3, Five Days 5, Full Week 7, Ten Days 10           | Distinct Pacific days among them                                                                             |
 | Wins             | Called It 1, Hot Hand 3                                                     | Resolved mana markets with a profit: the Profitable Markets rule, less markets the account created           |
 | Topics           | Pick Your Topics 3                                                          | Topics followed                                                                                              |
@@ -99,7 +100,13 @@ From launch, `set-push-token` stops paying the automatic M1,000 bonus for everyo
 
 Newcomer remains separate. Everyone can claim it. Accounts created at or after the launch timestamp get M50, and earlier accounts get one freeze.
 
-Navigation and the Trophies tab share claim counts and unlock notifications. Missing badge art falls back to the milestone emoji.
+Navigation and the Trophies tab share claim counts and unlock notifications. Missing badge art falls back to the milestone emoji. Markets Viewed has no art yet (`ART_PENDING` in `trophies-art.test.ts`).
+
+Markets Viewed pays M10, M10, M25 and M50. It is easy to farm, and that's fine (Tod, 1 Dec): opening markets is what new accounts should do. A promoted market's page view is recorded as promoted and doesn't count. Opening a market triggers no bet, so while a Markets Viewed step is left, the nudge provider reads the Getting Started stats again 3 seconds after each page change, at most every 30 seconds, so its unlock toast shows without a bet.
+
+The "Next trophy" box follows `ONBOARDING_ORDER` in `common/src/trophies.ts` (Tod, 1 Dec): First Trade, Look Around, Pick Your Topics, First Sale, Limit Order, Window Shopper, Called It, then the rest. The Days Active steps come last, so the box never tells someone to come back tomorrow. "Ready to claim" lists in the same order.
+
+Every trophy card shows a short line saying what to do (`description`). Clicking the badge or the name opens the trophy's explanation (`about`, and `link` where there is one), for anyone viewing. Hovering or tapping a prize chip, or a Collect button, says the prize in words and what a streak freeze or a membership is.
 
 `get-user-trophies` is public. It returns `pushEnabled` and `paidMembership` as they are only to the account's owner (`preferAuth`, so the page waits for sign-in). Anyone else gets what the account's claims already show: 1 once Stay in the Loop or Member is claimed, otherwise 0 (`getPublicStarterStats`). The page keeps what it was sent per profile and per viewer (`web/hooks/user-trophies-store.ts`), so a sign-in, a sign-out or an account switch reads the profile again as the new viewer.
 

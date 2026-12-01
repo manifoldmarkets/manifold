@@ -4,6 +4,7 @@ import {
   LEAGUE_SHOWCASE_PIN,
   MAX_SHOWCASE_PINS,
   ONBOARDING_MILESTONES,
+  ONBOARDING_ORDER,
   STARTER_STAT_KEYS,
   StarterStats,
   getStarterMilestoneHint,
@@ -171,15 +172,15 @@ describe('trophy definitions', () => {
     }
   })
 
-  it('counts 13 lifetime trophies and 11 getting started trophies', () => {
+  it('counts 13 lifetime trophies and 12 getting started trophies', () => {
     const count = (defs: typeof TROPHY_DEFINITIONS) => [
       defs.length,
       defs.reduce((sum, d) => sum + d.milestones.length, 0),
     ]
     expect(count(getTrophyDefinitionsFor(false))).toEqual([13, 116])
-    expect(count(TROPHY_DEFINITIONS.filter(isStarterTrophy))).toEqual([11, 23])
-    expect(count(TROPHY_DEFINITIONS)).toEqual([24, 139])
-    expect(ONBOARDING_MILESTONES).toHaveLength(24)
+    expect(count(TROPHY_DEFINITIONS.filter(isStarterTrophy))).toEqual([12, 27])
+    expect(count(TROPHY_DEFINITIONS)).toEqual([25, 143])
+    expect(ONBOARDING_MILESTONES).toHaveLength(28)
   })
 
   it('only measure known stats', () => {
@@ -847,6 +848,7 @@ describe('getting started trophies', () => {
       starterTrades: 25,
       starterMarkets: 50,
       starterDays: 10,
+      starterViews: 50,
       starterWins: 3,
       topicsFollowed: 3,
       starterSells: 1,
@@ -1411,7 +1413,7 @@ describe('onboarding milestones', () => {
   const toClaim = (m: (typeof ONBOARDING_MILESTONES)[number]) =>
     claim(m.definition.id, m.milestone.id)
 
-  it('starts with Newcomer and lists only unclaimed reached milestones in definition order', () => {
+  it('starts with Newcomer and lists only unclaimed reached milestones in the onboarding order', () => {
     const ids = (stats: StarterStats | null, claims: TrophyClaim[]) =>
       getClaimableOnboardingMilestones(stats, claims).map((m) => m.milestone.id)
     expect(ids(null, [])).toEqual([])
@@ -1432,35 +1434,53 @@ describe('onboarding milestones', () => {
     expect(
       ids(stats, [newcomer, claim('starter-trades', 'first-trade')])
     ).toEqual(['hat-trick', 'curious', 'back-again'])
-    // Newcomer and the three ladders (14 milestones) come first.
-    expect(ids(all, ONBOARDING_MILESTONES.slice(0, 15).map(toClaim))).toEqual([
-      'called-it',
-      'hot-hand',
-      'pick-your-topics',
-      'first-sale',
-      'limit-order',
-      'stay-in-the-loop',
-      'first-question',
-      'bring-a-friend',
-      'member',
-    ])
+    const order = ONBOARDING_ORDER.map(([, milestoneId]) => milestoneId)
+    expect(ids(all, [])).toEqual(order)
+    expect(ids(all, ONBOARDING_MILESTONES.slice(0, 15).map(toClaim))).toEqual(
+      order.slice(15)
+    )
   })
 
-  it('selects the smallest remaining gap, breaking ties in definition order', () => {
-    expect(getNextOnboardingMilestone(zero, [newcomer])?.milestone.id).toBe(
-      'first-trade'
+  it('lists every starter milestone once, after Newcomer, with the days last', () => {
+    const keys = ONBOARDING_ORDER.map(([t, m]) => `${t}/${m}`)
+    const starter = TROPHY_DEFINITIONS.filter(isStarterTrophy).flatMap((d) =>
+      d.milestones.map((m) => `${d.id}/${m.id}`)
     )
-    const stats = {
-      ...zero,
-      starterTrades: 1,
-      starterMarkets: 2,
-      starterDays: 1,
-    }
-    expect(getNextOnboardingMilestone(stats, [])?.milestone.id).toBe('curious')
+    expect(new Set(keys).size).toBe(keys.length)
+    expect(keys[0]).toBe('account-age/newcomer')
+    expect(keys.slice(1).sort()).toEqual([...starter].sort())
+    expect(ONBOARDING_MILESTONES.map((m) => m.milestone.id)).toEqual(
+      ONBOARDING_ORDER.map(([, m]) => m)
+    )
+    const days = keys.filter((k) => k.startsWith('starter-days/'))
+    expect(keys.slice(-days.length)).toEqual(days)
+  })
+
+  it('suggests the next milestone in the set order, not the closest one', () => {
+    const next = (stats: StarterStats, claims: TrophyClaim[] = []) =>
+      getNextOnboardingMilestone(stats, claims)?.milestone.id
+    expect(next(zero, [newcomer])).toBe('first-trade')
+    const traded = { ...zero, starterTrades: 1 }
+    expect(next(traded)).toBe('look-around')
+    // One day short of Back Again, but days come last.
+    expect(next({ ...traded, starterDays: 1, starterMarkets: 2 })).toBe(
+      'look-around'
+    )
+    const looked = { ...traded, starterViews: 3 }
+    expect(next(looked)).toBe('pick-your-topics')
+    expect(next({ ...looked, topicsFollowed: 3 })).toBe('first-sale')
+    expect(next({ ...looked, topicsFollowed: 3, starterSells: 1 })).toBe(
+      'limit-order'
+    )
     expect(
-      getNextOnboardingMilestone({ ...stats, starterMarkets: 1 }, [])?.milestone
-        .id
-    ).toBe('back-again')
+      next({
+        ...looked,
+        topicsFollowed: 3,
+        starterSells: 1,
+        starterLimitOrders: 1,
+      })
+    ).toBe('window-shopper')
+    expect(next({ ...all, starterDays: 1 })).toBe('back-again')
   })
 
   it('skips earned milestones even after a stat drops, and finishes when all are reached', () => {
@@ -1500,6 +1520,13 @@ describe('onboarding milestones', () => {
     )
     expect(hint('starter-days', 'back-again', 1).text).toBe(
       `Trade ${min} on another day`
+    )
+    expect(hint('starter-views', 'look-around', 0)).toEqual({
+      ...market,
+      text: 'Open 3 more markets',
+    })
+    expect(hint('starter-views', 'window-shopper', 9).text).toBe(
+      'Open one more market'
     )
     expect(hint('starter-wins', 'called-it', 0)).toEqual({
       ...market,

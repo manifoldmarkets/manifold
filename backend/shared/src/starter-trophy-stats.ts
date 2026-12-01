@@ -96,6 +96,7 @@ const STARTER_BET_STATS_QUERY = `
   from market_days`
 
 type StarterAccountStatsRow = {
+  views: number
   wins: number
   topics: number
   push_enabled: boolean
@@ -106,6 +107,9 @@ type StarterAccountStatsRow = {
 
 // From the account. Each count stops at its top milestone (the limits), and
 // every part reads only this user's rows through an index:
+// - views: markets whose page it opened. user_contract_views_user_contract_ts
+//   holds last_page_view_ts, so this reads the index only. A promoted
+//   market's page view is recorded as promoted, and doesn't count.
 // - wins: unique_user_contract_answer (the user's summary rows), then
 //   contracts_pkey. The same rule as resolvedProfitableMarkets in
 //   get-user-achievements, less the account's own markets (and any market
@@ -120,6 +124,13 @@ type StarterAccountStatsRow = {
 //   membership pays the bank; free days (membership_grants) write no txn.
 const STARTER_ACCOUNT_STATS_QUERY = `
   select
+    (
+      select count(*) from (
+        select 1 from user_contract_views ucv
+        where ucv.user_id = $[userId] and ucv.last_page_view_ts is not null
+        limit $[maxViews]
+      ) viewed
+    )::int as views,
     (
       select count(*) from (
         select 1
@@ -210,6 +221,7 @@ export async function getStarterStats(
       epsilon: EPSILON,
       bannedTradingIds: BANNED_TRADING_USER_IDS,
       minQuestionTraders: STARTER_QUESTION_MIN_TRADERS,
+      maxViews: getStarterStatCap('starterViews'),
       maxWins: getStarterStatCap('starterWins'),
       maxTopics: getStarterStatCap('topicsFollowed'),
       maxPopularMarkets: getStarterStatCap('starterPopularMarkets'),
@@ -220,6 +232,7 @@ export async function getStarterStats(
     starterTrades: toCount(bets.trades),
     starterMarkets: toCount(bets.markets),
     starterDays: toCount(bets.days),
+    starterViews: toCount(account.views),
     starterWins: toCount(account.wins),
     topicsFollowed: toCount(account.topics),
     starterSells: toCount(bets.sells),

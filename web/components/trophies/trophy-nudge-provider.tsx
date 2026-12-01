@@ -1,8 +1,13 @@
 import Link from 'next/link'
+import { useRouter } from 'next/router'
 import { createContext, ReactNode, useContext, useEffect } from 'react'
 import toast from 'react-hot-toast'
 
-import { getTrophyClaimPrize, selectTrophyUnlockToasts } from 'common/trophies'
+import {
+  getStarterStatCap,
+  getTrophyClaimPrize,
+  selectTrophyUnlockToasts,
+} from 'common/trophies'
 import { useClaimableTrophies } from 'web/hooks/use-claimable-trophies'
 import { useIsPageVisible } from 'web/hooks/use-page-visible'
 import { useTrophyPrizeAccount } from 'web/hooks/use-trophy-prize-account'
@@ -11,6 +16,8 @@ import { formatPrizeText } from './trophy-prize-chip'
 
 const NAV_FRESH_MS = 5 * 60_000
 const BET_REFRESH_MS = 30_000
+// A market page records its view as it loads.
+const VIEW_RECORD_DELAY_MS = 3_000
 
 export function TrophyNudgeProvider(props: { children: ReactNode }) {
   const { user, achievements, trophies, ready, loading, refreshAchievements } =
@@ -21,6 +28,10 @@ export function TrophyNudgeProvider(props: { children: ReactNode }) {
   const hasStarterStats = !!trophies?.starter
   const prizeAccount = useTrophyPrizeAccount()
   const visible = useIsPageVisible()
+  const { asPath } = useRouter()
+  const viewsPending =
+    !!trophies?.starter &&
+    trophies.starter.starterViews < getStarterStatCap('starterViews')
 
   useEffect(() => {
     if (!userId) {
@@ -51,6 +62,20 @@ export function TrophyNudgeProvider(props: { children: ReactNode }) {
     const timer = setTimeout(refresh, delay)
     return () => clearTimeout(timer)
   }, [userId, lastBetTime, loading, refreshAchievements, hasStarterStats])
+
+  // Opening markets counts for Markets Viewed, and no bet follows to trigger
+  // a read. So while a Markets Viewed milestone is left, read the Getting
+  // Started stats again shortly after each page change, at most every 30 s.
+  useEffect(() => {
+    if (!userId || !viewsPending || session?.userId !== userId) return
+    const current = session
+    if (Date.now() < (current.nextViewRefreshAt ?? 0)) return
+    const timer = setTimeout(() => {
+      current.nextViewRefreshAt = Date.now() + BET_REFRESH_MS
+      void refreshUserTrophies(userId)
+    }, VIEW_RECORD_DELAY_MS)
+    return () => clearTimeout(timer)
+  }, [userId, viewsPending, asPath])
 
   useEffect(() => {
     if (
@@ -142,6 +167,7 @@ let session:
       userId: string
       lastBetTime: number
       nextRefreshAt: number
+      nextViewRefreshAt?: number
       seen?: Set<string>
     }
   | undefined

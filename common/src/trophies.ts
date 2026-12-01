@@ -11,7 +11,7 @@
 // At launch, pre-existing accounts receive claims for reached starter milestones
 // with zero prizes. Later milestones pay their usual prizes (trophy-prizes.ts).
 
-import { groupBy, minBy, sortBy, sumBy } from 'lodash'
+import { groupBy, sortBy, sumBy } from 'lodash'
 import { ENV } from 'common/envs/constants'
 import { UserEntitlement } from 'common/shop/types'
 import {
@@ -103,6 +103,9 @@ export const CATEGORY_ORDER: TrophyCategory[] = [
 //   (slippage protection)
 //
 // From the account, each counted only as far as its top milestone:
+// - starterViews: markets whose page it has opened (user_contract_views),
+//   including those opened before signup. Easy to farm, and meant to be: it
+//   pays a little mana for looking around (Tod, 1 Dec)
 // - starterWins: resolved mana markets, not cancelled and not its own, where
 //   it made a profit (the Profitable Markets rule)
 // - topicsFollowed: topics followed
@@ -115,6 +118,7 @@ export const STARTER_STAT_KEYS = [
   'starterTrades',
   'starterMarkets',
   'starterDays',
+  'starterViews',
   'starterWins',
   'topicsFollowed',
   'starterSells',
@@ -130,6 +134,7 @@ export const EMPTY_STARTER_STATS: StarterStats = {
   starterTrades: 0,
   starterMarkets: 0,
   starterDays: 0,
+  starterViews: 0,
   starterWins: 0,
   topicsFollowed: 0,
   starterSells: 0,
@@ -195,7 +200,11 @@ export type TrophyDefinition = {
   // Stored in user_trophy_milestones.trophy_id. Never change once shipped.
   id: string
   label: string
+  // What to do, in a few words. Shown on the card.
   description: string
+  // Anything else worth knowing, shown when the card is opened.
+  about?: string
+  link?: { text: string; href: string }
   category: TrophyCategory
   statKey: TrophyStatKey
   unit: string
@@ -203,6 +212,9 @@ export type TrophyDefinition = {
   milestones: TrophyMilestone[] // ascending thresholds
   ranked?: boolean // nightly top-25 ranks with Super, Mega and #1 titles
 }
+
+// The smallest trade the starter trophies count, as the cards say it.
+const MIN_TRADE = formatMoney(STARTER_MIN_TRADE_AMOUNT)
 
 // Compact milestone constructor so each milestone fits on one line. Prizes
 // are not set here: see getMilestonePrize in trophy-prizes.ts.
@@ -216,10 +228,12 @@ const m = (
 
 export const TROPHY_DEFINITIONS: TrophyDefinition[] = [
   // --- Getting started ---
+  // Cards show in this order. The "Next trophy" order is ONBOARDING_ORDER.
   {
     id: 'starter-trades',
     label: 'First Trades',
-    description: 'Trades of M10 or more, counting each market once a day',
+    description: `Bet ${MIN_TRADE} or more on a market`,
+    about: 'Each market counts once a day.',
     category: 'starter',
     statKey: 'starterTrades',
     unit: 'trades',
@@ -232,9 +246,54 @@ export const TROPHY_DEFINITIONS: TrophyDefinition[] = [
     ],
   },
   {
+    id: 'starter-views',
+    label: 'Markets Viewed',
+    description: 'Open markets and have a look',
+    category: 'starter',
+    statKey: 'starterViews',
+    unit: 'markets',
+    milestones: [
+      m('look-around', 'Look Around', '\u{1F440}', 3, 'green'),
+      m('window-shopper', 'Window Shopper', '\u{1F6CD}', 10, 'teal'),
+      m('sightseer', 'Sightseer', '\u{1F52D}', 25, 'blue'),
+      m('well-read', 'Well Read', '\u{1F4DA}', 50, 'indigo'),
+    ],
+  },
+  {
+    id: 'starter-topics',
+    label: 'Topics',
+    description: 'Follow topics you like',
+    category: 'starter',
+    statKey: 'topicsFollowed',
+    unit: 'topics',
+    milestones: [
+      m('pick-your-topics', 'Pick Your Topics', '\u{1F9E9}', 3, 'green'),
+    ],
+  },
+  {
+    id: 'starter-sells',
+    label: 'First Sale',
+    description: `Sell ${MIN_TRADE} or more of your shares`,
+    category: 'starter',
+    statKey: 'starterSells',
+    unit: 'sales',
+    milestones: [m('first-sale', 'First Sale', '\u{1F4B0}', 1, 'teal')],
+  },
+  {
+    id: 'starter-limit-orders',
+    label: 'Limit Order',
+    description: 'Place a limit order that gets filled',
+    about:
+      "A limit order waits until the market reaches the odds you picked. Orders that never fill don't count.",
+    category: 'starter',
+    statKey: 'starterLimitOrders',
+    unit: 'limit orders',
+    milestones: [m('limit-order', 'Limit Order', '\u{1F3A3}', 1, 'blue')],
+  },
+  {
     id: 'starter-markets',
     label: 'Markets Explored',
-    description: 'Different markets you have traded M10 or more in on a day',
+    description: `Bet ${MIN_TRADE} or more on different markets`,
     category: 'starter',
     statKey: 'starterMarkets',
     unit: 'markets',
@@ -246,9 +305,64 @@ export const TROPHY_DEFINITIONS: TrophyDefinition[] = [
     ],
   },
   {
+    id: 'starter-wins',
+    label: 'Wins',
+    description: 'Make a profit on a market when it resolves',
+    about: "Markets you made, and cancelled markets, don't count.",
+    category: 'starter',
+    statKey: 'starterWins',
+    unit: 'wins',
+    milestones: [
+      m('called-it', 'Called It', '\u{2705}', 1, 'blue'),
+      m('hot-hand', 'Hot Hand', '\u{1F3C0}', 3, 'purple'),
+    ],
+  },
+  {
+    id: 'starter-push',
+    label: 'Stay in the Loop',
+    description: 'Turn on notifications in the Manifold app',
+    category: 'starter',
+    statKey: 'pushEnabled',
+    unit: 'devices',
+    milestones: [
+      m('stay-in-the-loop', 'Stay in the Loop', '\u{1F514}', 1, 'indigo'),
+    ],
+  },
+  {
+    id: 'starter-questions',
+    label: 'First Question',
+    description: `Ask a question that ${STARTER_QUESTION_MIN_TRADERS} people bet on`,
+    about: "Polls and bounties don't count.",
+    category: 'starter',
+    statKey: 'starterPopularMarkets',
+    unit: 'questions',
+    milestones: [
+      m('first-question', 'First Question', '\u{2753}', 1, 'purple'),
+    ],
+  },
+  {
+    id: 'starter-referrals',
+    label: 'Bring a Friend',
+    description: 'Invite a friend who signs up',
+    category: 'starter',
+    statKey: 'starterReferrals',
+    unit: 'friends',
+    milestones: [m('bring-a-friend', 'Bring a Friend', '\u{1F48C}', 1, 'pink')],
+  },
+  {
+    id: 'starter-membership',
+    label: 'Member',
+    description: 'Buy a Manifold membership',
+    about: "Free membership days don't count.",
+    category: 'starter',
+    statKey: 'paidMembership',
+    unit: 'memberships',
+    milestones: [m('member', 'Member', '\u{1F4B3}', 1, 'gold')],
+  },
+  {
     id: 'starter-days',
     label: 'Days Active',
-    description: 'Days you traded M10 or more in a market',
+    description: `Bet ${MIN_TRADE} or more on different days`,
     category: 'starter',
     statKey: 'starterDays',
     unit: 'days',
@@ -260,94 +374,13 @@ export const TROPHY_DEFINITIONS: TrophyDefinition[] = [
       m('ten-days', 'Ten Days', '\u{1F51F}', 10, 'purple'),
     ],
   },
-  {
-    id: 'starter-wins',
-    label: 'Wins',
-    description:
-      "Resolved markets where you made a profit. Your own and cancelled markets don't count",
-    category: 'starter',
-    statKey: 'starterWins',
-    unit: 'wins',
-    milestones: [
-      m('called-it', 'Called It', '\u{2705}', 1, 'blue'),
-      m('hot-hand', 'Hot Hand', '\u{1F3C0}', 3, 'purple'),
-    ],
-  },
-  {
-    id: 'starter-topics',
-    label: 'Topics',
-    description: 'Topics you follow',
-    category: 'starter',
-    statKey: 'topicsFollowed',
-    unit: 'topics',
-    milestones: [
-      m('pick-your-topics', 'Pick Your Topics', '\u{1F9E9}', 3, 'green'),
-    ],
-  },
-  {
-    id: 'starter-sells',
-    label: 'First Sale',
-    description: 'Sales of M10 or more, counting each market once a day',
-    category: 'starter',
-    statKey: 'starterSells',
-    unit: 'sales',
-    milestones: [m('first-sale', 'First Sale', '\u{1F4B0}', 1, 'teal')],
-  },
-  {
-    id: 'starter-limit-orders',
-    label: 'Limit Order',
-    description: 'Limit orders that have filled',
-    category: 'starter',
-    statKey: 'starterLimitOrders',
-    unit: 'limit orders',
-    milestones: [m('limit-order', 'Limit Order', '\u{1F3A3}', 1, 'blue')],
-  },
-  {
-    id: 'starter-push',
-    label: 'Stay in the Loop',
-    description: 'Push notifications turned on in the app',
-    category: 'starter',
-    statKey: 'pushEnabled',
-    unit: 'devices',
-    milestones: [
-      m('stay-in-the-loop', 'Stay in the Loop', '\u{1F514}', 1, 'indigo'),
-    ],
-  },
-  {
-    id: 'starter-questions',
-    label: 'First Question',
-    description: `Public questions you asked that reached ${STARTER_QUESTION_MIN_TRADERS} traders`,
-    category: 'starter',
-    statKey: 'starterPopularMarkets',
-    unit: 'questions',
-    milestones: [
-      m('first-question', 'First Question', '\u{2753}', 1, 'purple'),
-    ],
-  },
-  {
-    id: 'starter-referrals',
-    label: 'Bring a Friend',
-    description: 'People who signed up with your invite',
-    category: 'starter',
-    statKey: 'starterReferrals',
-    unit: 'friends',
-    milestones: [m('bring-a-friend', 'Bring a Friend', '\u{1F48C}', 1, 'pink')],
-  },
-  {
-    id: 'starter-membership',
-    label: 'Member',
-    description: "Memberships you paid for. Free days don't count",
-    category: 'starter',
-    statKey: 'paidMembership',
-    unit: 'memberships',
-    milestones: [m('member', 'Member', '\u{1F4B3}', 1, 'gold')],
-  },
 
   {
     id: 'net-worth',
     label: 'Net Worth',
-    description:
-      'Your net worth right now (mana plus open positions, from the latest nightly snapshot). If you drop below a tier, your badge drops with you. Your best tier is kept as history.',
+    description: 'Your mana plus the value of your bets',
+    about:
+      'This one can go down. If your net worth drops below a tier, your badge drops too. Your best tier is kept.',
     category: 'trading',
     statKey: 'netWorth',
     unit: 'mana',
@@ -367,8 +400,9 @@ export const TROPHY_DEFINITIONS: TrophyDefinition[] = [
   {
     id: 'total-trades',
     label: 'Trades Placed',
-    description:
-      "Trades you've placed. A limit order counts once, when it first fills; API trades don't count",
+    description: 'Every trade you make',
+    about:
+      "A limit order counts once, when it first fills. Trades made through the API don't count.",
     category: 'trading',
     statKey: 'totalTradesCount',
     unit: 'trades',
@@ -388,8 +422,9 @@ export const TROPHY_DEFINITIONS: TrophyDefinition[] = [
   {
     id: 'prediction-streak',
     label: 'Prediction Streak',
-    description:
-      'Your longest-ever streak of consecutive days placing a bet. You keep it after the streak ends.',
+    description: 'Bet every day to build a streak',
+    about:
+      'This counts your longest streak ever, so you keep it after a streak ends.',
     category: 'trading',
     statKey: 'longestBettingStreak',
     unit: 'days',
@@ -411,7 +446,10 @@ export const TROPHY_DEFINITIONS: TrophyDefinition[] = [
     id: 'streak-saves',
     label: 'Close Call',
     // Counted by reset-betting-streaks from the deploy that added it.
-    description: 'Times a streak freeze saved your streak',
+    description: 'A streak freeze saves your streak',
+    about:
+      'If you miss a day, a streak freeze gets used up and your streak carries on. Get them from trophies or the shop.',
+    link: { text: 'Get streak freezes', href: '/shop' },
     category: 'trading',
     statKey: 'streakFreezesUsed',
     unit: 'saves',
@@ -421,8 +459,8 @@ export const TROPHY_DEFINITIONS: TrophyDefinition[] = [
   {
     id: 'profitable-markets',
     label: 'Profitable Markets',
-    description:
-      "Resolved markets where you made a profit. Cancelled markets don't count",
+    description: 'Make a profit on markets when they resolve',
+    about: "Cancelled markets don't count.",
     category: 'trading',
     statKey: 'resolvedProfitableMarkets',
     unit: 'markets',
@@ -443,8 +481,8 @@ export const TROPHY_DEFINITIONS: TrophyDefinition[] = [
   {
     id: 'markets-created',
     label: 'Markets Created',
-    description:
-      "Public markets you created with at least 10 traders (polls and bounties don't count)",
+    description: `Make markets that ${MARKET_CREATED_MIN_TRADERS} or more people bet on`,
+    about: "Only public markets count. Polls and bounties don't.",
     category: 'creating',
     statKey: 'marketsCreatedWithTraders',
     unit: 'markets',
@@ -467,7 +505,8 @@ export const TROPHY_DEFINITIONS: TrophyDefinition[] = [
     label: 'Creator Popularity',
     // creatorTraders adds up each market's unique bettors, so someone who
     // trades on three of your markets counts three times.
-    description: 'Traders on your markets, counted once per market',
+    description: 'Get people betting on your markets',
+    about: 'Each person counts once on each of your markets.',
     category: 'creating',
     statKey: 'creatorTraders',
     unit: 'traders',
@@ -488,7 +527,8 @@ export const TROPHY_DEFINITIONS: TrophyDefinition[] = [
   {
     id: 'liked-comments',
     label: 'Liked Comments',
-    description: 'Your comments that someone else liked',
+    description: 'Write comments other people like',
+    about: 'Each comment counts once, however many likes it gets.',
     category: 'social',
     statKey: 'likedComments',
     unit: 'comments',
@@ -509,8 +549,9 @@ export const TROPHY_DEFINITIONS: TrophyDefinition[] = [
   {
     id: 'leagues',
     label: 'Leagues',
-    description:
-      'Reach Silver or higher in a league season, then Gold, Platinum and Diamond. Each season in Masters counts.',
+    description: 'Move up the leagues',
+    about:
+      'Get into Silver, Gold, Platinum and Diamond. After that, every season you spend in Masters counts.',
     category: 'prestige',
     statKey: 'leagueLevel',
     unit: 'league',
@@ -531,7 +572,7 @@ export const TROPHY_DEFINITIONS: TrophyDefinition[] = [
   {
     id: 'referrals',
     label: 'Referrals',
-    description: 'People you invited who went on to make 10 or more trades',
+    description: `Invite people who go on to make ${REFERRAL_MIN_TRADES} trades`,
     category: 'social',
     statKey: 'referredTraders',
     unit: 'referrals',
@@ -552,7 +593,7 @@ export const TROPHY_DEFINITIONS: TrophyDefinition[] = [
   {
     id: 'account-age',
     label: 'Account Age',
-    description: "How long you've been a member of Manifold",
+    description: "How long you've been on Manifold",
     category: 'prestige',
     statKey: 'accountAgeYears',
     unit: 'years',
@@ -572,7 +613,7 @@ export const TROPHY_DEFINITIONS: TrophyDefinition[] = [
   {
     id: 'charity-giveaways',
     label: 'Charity Giveaways',
-    description: 'Mana you spent on charity giveaway entries',
+    description: 'Spend mana on charity giveaway entries',
     category: 'social',
     statKey: 'charityGiveawayMana',
     unit: 'mana',
@@ -596,8 +637,8 @@ export const TROPHY_DEFINITIONS: TrophyDefinition[] = [
   {
     id: 'charity-donated',
     label: 'Legacy Charity',
-    description:
-      'Dollars donated through the original Manifold for Charity program',
+    description: 'Donations from the old Manifold for Charity program',
+    about: "That program has ended, so this one can't grow.",
     category: 'social',
     statKey: 'charityDonatedMana',
     unit: 'donated',
@@ -1274,12 +1315,49 @@ export type OnboardingMilestone = TrophyMilestonePair
 
 const starterDefinitions = TROPHY_DEFINITIONS.filter(isStarterTrophy)
 const accountAge = DEFINITIONS_BY_ID.get('account-age')!
-export const ONBOARDING_MILESTONES: OnboardingMilestone[] = [
-  { definition: accountAge, milestone: getMilestone(accountAge, 'newcomer')! },
-  ...starterDefinitions.flatMap((definition) =>
-    definition.milestones.map((milestone) => ({ definition, milestone }))
-  ),
+// The order new accounts are walked through, easiest first (Tod, 1 Dec). The
+// "come back another day" ones go last: we don't want to tell people to leave.
+// Every starter milestone appears once (trophies.test.ts checks).
+export const ONBOARDING_ORDER: readonly (readonly [string, string])[] = [
+  ['account-age', 'newcomer'],
+  ['starter-trades', 'first-trade'],
+  ['starter-views', 'look-around'],
+  ['starter-topics', 'pick-your-topics'],
+  ['starter-sells', 'first-sale'],
+  ['starter-limit-orders', 'limit-order'],
+  ['starter-views', 'window-shopper'],
+  ['starter-wins', 'called-it'],
+  ['starter-trades', 'hat-trick'],
+  ['starter-markets', 'curious'],
+  ['starter-trades', 'high-five'],
+  ['starter-views', 'sightseer'],
+  ['starter-trades', 'getting-going'],
+  ['starter-markets', 'explorer'],
+  ['starter-push', 'stay-in-the-loop'],
+  ['starter-questions', 'first-question'],
+  ['starter-referrals', 'bring-a-friend'],
+  ['starter-wins', 'hot-hand'],
+  ['starter-views', 'well-read'],
+  ['starter-markets', 'globetrotter'],
+  ['starter-trades', 'in-the-groove'],
+  ['starter-markets', 'cartographer'],
+  ['starter-membership', 'member'],
+  ['starter-days', 'back-again'],
+  ['starter-days', 'three-days'],
+  ['starter-days', 'five-days'],
+  ['starter-days', 'full-week'],
+  ['starter-days', 'ten-days'],
 ]
+
+export const ONBOARDING_MILESTONES: OnboardingMilestone[] =
+  ONBOARDING_ORDER.flatMap(([trophyId, milestoneId]) => {
+    const definition =
+      trophyId === accountAge.id
+        ? accountAge
+        : starterDefinitions.find((d) => d.id === trophyId)
+    const milestone = definition && getMilestone(definition, milestoneId)
+    return definition && milestone ? [{ definition, milestone }] : []
+  })
 
 export function getClaimableOnboardingMilestones(
   starterStats: StarterStats | null,
@@ -1303,18 +1381,15 @@ export function getNextOnboardingMilestone(
   claims: TrophyClaim[]
 ) {
   if (!starterStats) return null
-  const candidates = starterDefinitions.flatMap((definition) => {
+  for (const { definition, milestone } of ONBOARDING_MILESTONES) {
     const value = getTrophyStatValue(definition, starterStats)
-    const claimed = getClaimedMilestoneIds(claims, definition.id)
-    const milestone = definition.milestones.find(
-      (m) => !isMilestoneReached(m, value) && !claimed.has(m.id)
+    const claimed = claims.some(
+      (c) => c.trophyId === definition.id && c.milestoneId === milestone.id
     )
-    return milestone ? [{ definition, milestone, value }] : []
-  })
-  return (
-    minBy(candidates, ({ milestone, value }) => milestone.threshold - value) ??
-    null
-  )
+    if (!claimed && !isMilestoneReached(milestone, value))
+      return { definition, milestone, value }
+  }
+  return null
 }
 
 // What to do for the next "Getting started" milestone, and where.
@@ -1346,6 +1421,14 @@ export function getStarterMilestoneHint(next: {
           remaining === 1
             ? `Trade ${minimum} in one more market`
             : `Trade ${minimum} in ${remaining} more markets`,
+      }
+    case 'starterViews':
+      return {
+        ...market,
+        text:
+          remaining === 1
+            ? 'Open one more market'
+            : `Open ${remaining} more markets`,
       }
     case 'starterWins':
       return {

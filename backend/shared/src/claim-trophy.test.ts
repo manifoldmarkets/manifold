@@ -193,6 +193,11 @@ beforeAll(async () => {
     );
     create table perp_orders (user_id text not null, created_time timestamptz not null);
     create table group_members (group_id text not null, member_id text not null);
+    create table user_contract_views (
+      user_id text, contract_id text not null,
+      last_page_view_ts timestamptz, last_promoted_view_ts timestamptz,
+      last_card_view_ts timestamptz
+    );
     create table private_users (id text primary key, data jsonb not null);
     create table system_trading_status (token text primary key, status boolean not null);
     insert into system_trading_status values ('MANA', true), ('CASH', false);

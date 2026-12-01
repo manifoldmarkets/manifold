@@ -301,8 +301,8 @@ export function TrophiesTab(props: {
         </Row>
         {isOwnProfile && (
           <div className="text-ink-500 text-sm">
-            Earn trophies by trading, creating markets and being active. Claim
-            them to pin them to your profile.{' '}
+            Earn trophies by trading, making markets and being active. Pin your
+            favourites to your profile.{' '}
             <button
               type="button"
               className="text-primary-600 hover:underline"

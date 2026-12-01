@@ -94,6 +94,11 @@ beforeAll(async () => {
       group_id text not null, member_id text not null,
       primary key (group_id, member_id)
     );
+    create table user_contract_views (
+      user_id text, contract_id text not null,
+      last_page_view_ts timestamptz, last_promoted_view_ts timestamptz,
+      last_card_view_ts timestamptz
+    );
     create table txns (
       id text primary key default md5(random()::text),
       category text not null, from_id text not null, to_id text not null,
@@ -122,6 +127,7 @@ beforeEach(async () => {
     delete from user_contract_metrics;
     delete from contracts where id not in ('m1', 'm2', 'cash1');
     delete from group_members;
+    delete from user_contract_views;
     delete from private_users;
     delete from user_bans;
     delete from txns;
@@ -418,6 +424,24 @@ describe('starter bet stats', () => {
 })
 
 describe('starter account stats', () => {
+  it('count markets whose page was opened, up to fifty', async () => {
+    await addUser('u')
+    const view = (userId: string, contractId: string, kind: string) =>
+      rows(
+        `insert into user_contract_views (user_id, contract_id, ${kind}) values ($1, $2, now())`,
+        [userId, contractId]
+      )
+    await view('u', 'a', 'last_page_view_ts')
+    await view('u', 'b', 'last_page_view_ts')
+    // Seen in a feed, or opened as a promoted market: not counted.
+    await view('u', 'c', 'last_card_view_ts')
+    await view('u', 'd', 'last_promoted_view_ts')
+    await view('someone-else', 'e', 'last_page_view_ts')
+    await expectStats('u', { starterViews: 2 })
+    for (let i = 0; i < 60; i++) await view('u', `m-${i}`, 'last_page_view_ts')
+    await expectStats('u', { starterViews: 50 })
+  })
+
   it('count resolved mana markets with a profit that the account did not create, up to three', async () => {
     await addUser('u')
     await market('won', { resolution: 'YES' })

@@ -115,6 +115,7 @@ beforeAll(async () => {
       user_id text, contract_id text, answer_id text, profit numeric
     );
     create table group_members (group_id text, member_id text);
+    create table user_contract_views (user_id text, contract_id text, last_page_view_ts timestamptz);
   `)
   jest
     .mocked(createSupabaseDirectClient)

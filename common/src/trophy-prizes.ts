@@ -81,6 +81,14 @@ export const MILESTONE_PRIZES: Record<string, Record<string, TrophyPrize>> = {
     'getting-going': { mana: 100 },
     'in-the-groove': { membership: proDays(3) },
   },
+  // Small on purpose: opening markets is what we want new people to do, and
+  // farming it is fine (Tod, 1 Dec).
+  'starter-views': {
+    'look-around': { mana: 10 },
+    'window-shopper': { mana: 10 },
+    sightseer: { mana: 25 },
+    'well-read': { mana: 50 },
+  },
   'starter-markets': {
     curious: { mana: 50 },
     explorer: { mana: 100 },

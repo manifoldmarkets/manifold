@@ -15,7 +15,12 @@ const publicFile = (path: string) =>
 // Art pending: milestones that show their emoji until badge art is made. Add
 // a new milestone here until its WebP lands; the last test below fails if an
 // entry is left behind.
-const ART_PENDING: readonly string[] = []
+const ART_PENDING: readonly string[] = [
+  'starter-views/look-around',
+  'starter-views/window-shopper',
+  'starter-views/sightseer',
+  'starter-views/well-read',
+]
 
 // Every milestone has badge art (dev-docs/trophies/art-guide.md). The page
 // falls back to the emoji, so a missing image would otherwise go unnoticed.
