@@ -847,9 +847,10 @@ export function getPublicStarterStats(
   return shown
 }
 
-/** Paid milestones other callers may see. A zero-prize receipt from the
- * launch backfill marks Stay in the Loop or Member as reached without a
- * public claim, so for those only claimed milestones are shown. */
+/** Paid milestones other callers may see. A receipt can outlive its claim
+ * (the launch backfill writes Stay in the Loop and Member receipts without
+ * one; an admin unclaim keeps receipts), so for the trophies whose counts are
+ * hidden, only claimed milestones are shown. */
 export function getPublicRewarded(
   rewarded: TrophyMilestoneRef[],
   claims: TrophyMilestoneRef[]
@@ -858,7 +859,7 @@ export function getPublicRewarded(
     TROPHY_DEFINITIONS.filter(
       (d) =>
         isStarterTrophy(d) &&
-        PRIVATE_STARTER_STAT_KEYS.some((key) => key === d.statKey)
+        HIDDEN_STARTER_STAT_KEYS.some((key) => key === d.statKey)
     ).map((d) => d.id)
   )
   return rewarded.filter(

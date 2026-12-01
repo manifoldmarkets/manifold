@@ -1186,6 +1186,8 @@ describe('starter stats other people can see', () => {
       { trophyId: 'starter-membership', milestoneId: 'member' },
       { trophyId: 'starter-push', milestoneId: 'stay-in-the-loop' },
       { trophyId: 'starter-trades', milestoneId: 'first-trade' },
+      // Left behind by an admin unclaim.
+      { trophyId: 'starter-views', milestoneId: 'window-shopper' },
     ]
     expect(getPublicRewarded(rewarded, [])).toEqual([rewarded[2]])
     expect(
