@@ -5,8 +5,10 @@ import {
 } from 'common/bdl/leagues'
 import {
   isSportsDataProvider,
+  SPORTS_DATA_PROVIDERS,
   type SportsDataProvider,
 } from 'common/sports-provider'
+import { DAY_MS, HOUR_MS, MINUTE_MS } from 'common/util/time'
 import { matchBdlEndpoint } from '../balldontlie-request'
 import { log } from '../monitoring/log'
 import type { SupabaseDirectClient } from '../supabase/init'
@@ -183,6 +185,56 @@ export async function recordSportsProviderResponse(
       quota(attempt.rateLimit.limit),
       quota(attempt.rateLimit.remaining),
     ]
+  )
+  await recordRequestMinute(pg, route, role, attempt.at, status)
+}
+
+// Per-minute rows are kept about 15 days: the admin panel reads 14.
+const MINUTE_ROWS_KEPT_MS = 15 * DAY_MS
+let nextMinutePrune = 0
+
+/**
+ * Adds one response to its minute's row in sports_provider_request_minutes,
+ * the minute (UTC) the request was sent in, and once an hour per process
+ * deletes rows past their 15 days. Runs after the lifetime totals, so a
+ * failure here (a database without the table yet) loses only this count.
+ */
+async function recordRequestMinute(
+  pg: Pick<SupabaseDirectClient, 'none'>,
+  route: StatsKey,
+  role: BdlServiceRole,
+  at: string,
+  status: number
+) {
+  const sent = Date.parse(at)
+  if (!Number.isFinite(sent)) throw new Error('Invalid sports request time')
+  const throttled = Number(status === 429)
+  const failed = Number(status !== 429 && (status < 200 || status >= 300))
+  await pg.none(
+    `insert into sports_provider_request_minutes as m
+      (provider,minute,league_key,process_role,request_count,rate_limited_count,failure_count)
+     values ($1,$2,$3,$4,1,$5,$6)
+     on conflict (provider,minute,league_key,process_role) do update set
+       request_count=m.request_count+1,
+       rate_limited_count=m.rate_limited_count+excluded.rate_limited_count,
+       failure_count=m.failure_count+excluded.failure_count`,
+    [
+      route.provider,
+      new Date(Math.floor(sent / MINUTE_MS) * MINUTE_MS).toISOString(),
+      route.league,
+      role,
+      throttled,
+      failed,
+    ]
+  )
+  const now = Date.now()
+  if (now < nextMinutePrune) return
+  // Set first: a failed delete waits an hour like a successful one.
+  nextMinutePrune = now + HOUR_MS
+  await pg.none(
+    `delete from sports_provider_request_minutes
+      where provider = any($1) and minute < $2`,
+    [SPORTS_DATA_PROVIDERS, new Date(now - MINUTE_ROWS_KEPT_MS).toISOString()]
   )
 }
 

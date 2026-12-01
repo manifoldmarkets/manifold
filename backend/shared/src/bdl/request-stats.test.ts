@@ -25,16 +25,23 @@ beforeAll(async () => {
   await db.exec(
     'create role anon; create role authenticated; create role service_role bypassrls'
   )
-  await db.exec(
-    readFileSync(
-      resolve(__dirname, '../../../supabase/sports_provider_request_stats.sql'),
-      'utf8'
+  for (const table of [
+    'sports_provider_request_stats',
+    'sports_provider_request_minutes',
+  ])
+    await db.exec(
+      readFileSync(
+        resolve(__dirname, '../../../supabase', table + '.sql'),
+        'utf8'
+      )
     )
-  )
 })
 beforeEach(async () => {
-  await db.exec('truncate sports_provider_request_stats')
+  await db.exec(
+    'truncate sports_provider_request_stats, sports_provider_request_minutes'
+  )
 })
+afterEach(() => jest.restoreAllMocks())
 afterAll(async () => db.close())
 
 function attempt(
@@ -366,3 +373,160 @@ it.each([0x00a0, 0x2007, 0x202f, 0xfeff])(
     )
   }
 )
+
+describe('requests per minute', () => {
+  const sent = (path: string, status: number, at: string) => ({
+    request: { path, at, params: {} },
+    status,
+    rateLimit: { limit: 600, remaining: 590 },
+    body: null,
+  })
+  const minuteRows = async () =>
+    (
+      await db.query(
+        `select provider, to_char(minute at time zone 'UTC', 'YYYY-MM-DD HH24:MI') as minute,
+           league_key as league, process_role as role, request_count as requests,
+           rate_limited_count as throttled, failure_count as failed
+         from sports_provider_request_minutes order by 1, 2, 3, 4`
+      )
+    ).rows
+
+  it('counts every response in the minute it was sent, with 429s and other failures apart', async () => {
+    jest.spyOn(Date, 'now').mockReturnValue(Date.UTC(2026, 5, 1, 12, 30))
+    for (const [path, status, at] of [
+      ['/nba/v1/games/1', 200, '2026-06-01T12:01:00.000Z'],
+      ['/nba/v1/games', 429, '2026-06-01T12:01:30.000Z'],
+      ['/nba/v2/odds', 503, '2026-06-01T12:01:40.000Z'],
+      ['/nba/v1/games', 200, '2026-06-01T12:01:59.999Z'],
+      ['/nba/v1/games', 401, '2026-06-01T12:02:00.000Z'],
+      ['/nhl/v1/games', 200, '2026-06-01T12:01:10.000Z'],
+      ['/account/v1/keys', 200, '2026-06-01T12:01:10.000Z'],
+    ] as const)
+      await recordBdlAttempt(pg, 'scheduler', sent(path, status, at))
+    await recordBdlAttempt(
+      pg,
+      'api',
+      sent('/nba/v1/games', 200, '2026-06-01T12:01:20.000Z')
+    )
+    await recordSportsProviderResponse(
+      pg,
+      { provider: 'odds', league: 'nba', template: 'scores' },
+      'dev',
+      {
+        status: 200,
+        at: '2026-06-01T12:01:20.000Z',
+        rateLimit: { limit: null, remaining: null },
+      }
+    )
+    expect(await minuteRows()).toEqual([
+      {
+        provider: 'bdl',
+        minute: '2026-06-01 12:01',
+        league: 'nba',
+        role: 'api',
+        requests: 1,
+        throttled: 0,
+        failed: 0,
+      },
+      {
+        provider: 'bdl',
+        minute: '2026-06-01 12:01',
+        league: 'nba',
+        role: 'scheduler',
+        requests: 4,
+        throttled: 1,
+        failed: 1,
+      },
+      {
+        provider: 'bdl',
+        minute: '2026-06-01 12:01',
+        league: 'nhl',
+        role: 'scheduler',
+        requests: 1,
+        throttled: 0,
+        failed: 0,
+      },
+      {
+        provider: 'bdl',
+        minute: '2026-06-01 12:02',
+        league: 'nba',
+        role: 'scheduler',
+        requests: 1,
+        throttled: 0,
+        failed: 1,
+      },
+      {
+        provider: 'odds',
+        minute: '2026-06-01 12:01',
+        league: 'nba',
+        role: 'dev',
+        requests: 1,
+        throttled: 0,
+        failed: 0,
+      },
+    ])
+  })
+
+  it('keeps the lifetime totals when the minute table is missing', async () => {
+    const withoutMinutes = {
+      none: async (sql: string, params?: unknown[]) => {
+        if (sql.includes('sports_provider_request_minutes'))
+          throw new Error('relation does not exist')
+        return direct.none(sql, params)
+      },
+    } as unknown as SupabaseDirectClient
+    await expect(
+      recordBdlAttempt(
+        withoutMinutes,
+        'scheduler',
+        sent('/nba/v1/games', 200, '2026-06-01T12:01:00.000Z')
+      )
+    ).rejects.toThrow('relation does not exist')
+    expect(
+      (
+        await db.query(
+          'select success_count::int as ok from sports_provider_request_stats'
+        )
+      ).rows
+    ).toEqual([{ ok: 1 }])
+  })
+
+  it('deletes rows past 15 days, at most once an hour per process', async () => {
+    // Later than any clock an earlier test in this process pruned at.
+    const start = Math.floor((Date.now() + 30 * 86_400_000) / 60_000) * 60_000
+    const ago = (days: number) =>
+      new Date(start - days * 86_400_000).toISOString()
+    const insertOld = (days: number) =>
+      db.query(
+        `insert into sports_provider_request_minutes (provider, minute, league_key, process_role, request_count)
+         values ('bdl', $1, 'nba', 'scheduler', 1)`,
+        [ago(days)]
+      )
+    const minutes = async () =>
+      (
+        await db.query<{ age: number }>(
+          `select round(extract(epoch from ($1::timestamptz - minute)) / 86400)::int as age
+             from sports_provider_request_minutes order by minute`,
+          [new Date(start).toISOString()]
+        )
+      ).rows.map((row) => row.age)
+    const now = jest.spyOn(Date, 'now')
+    const record = async (at: number) => {
+      now.mockReturnValue(at)
+      await recordBdlAttempt(
+        pg,
+        'scheduler',
+        sent('/nba/v1/games', 200, new Date(at).toISOString())
+      )
+    }
+    await insertOld(16)
+    await insertOld(14)
+    await record(start)
+    expect(await minutes()).toEqual([14, 0])
+    await insertOld(20)
+    await record(start + 59 * 60_000)
+    expect(await minutes()).toEqual([20, 14, 0, 0])
+    await record(start + 61 * 60_000)
+    expect(await minutes()).toEqual([14, 0, 0, 0])
+  })
+})

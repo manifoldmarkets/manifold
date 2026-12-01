@@ -110,9 +110,25 @@ it('accounts each retry before returning one successful HTTP response and keeps 
     ['bdl', 'nba', 'v1/games/{id}', 'scheduler', 0, 0, 1, 0, 429, 100, 80],
     ['bdl', 'nba', 'v1/games/{id}', 'scheduler', 1, 0, 0, 0, 200, 100, 80],
   ])
+  // The same attempts count in their minute: 503 as a failure, then a 429.
   expect(
-    none.mock.calls.filter(([q]) => q === "set local statement_timeout = '2s'")
-  ).toHaveLength(3)
+    none.mock.calls
+      .filter(([q]) =>
+        q.startsWith('insert into sports_provider_request_minutes')
+      )
+      .map(([, p]) => [p![0], p![2], p![3], p![4], p![5]])
+  ).toEqual([
+    ['bdl', 'nba', 'scheduler', 0, 1],
+    ['bdl', 'nba', 'scheduler', 1, 0],
+    ['bdl', 'nba', 'scheduler', 0, 0],
+  ])
+  // Every statement runs in its own transaction under the 2-second timeout.
+  const timeout = "set local statement_timeout = '2s'"
+  const statements = none.mock.calls.filter(([q]) => q !== timeout)
+  expect(statements.length).toBeGreaterThanOrEqual(6)
+  expect(none.mock.calls.filter(([q]) => q === timeout)).toHaveLength(
+    statements.length
+  )
   expect(callback).toHaveBeenCalledTimes(3)
   expect(JSON.stringify(none.mock.calls)).not.toContain('private-query-value')
   expect(JSON.stringify(none.mock.calls)).not.toContain(secret)
@@ -191,8 +207,9 @@ it('awaits a slow accounting attempt without delaying body decoding', async () =
     bodyStarted = new Promise<void>((r) => {
       decoded = r
     })
+  // The per-minute count is the last write the read waits for.
   none.mockImplementation(async (query) => {
-    if (query.startsWith('insert')) {
+    if (query.startsWith('insert into sports_provider_request_minutes')) {
       started()
       await new Promise<void>((r) => {
         release = r

@@ -41,6 +41,7 @@ beforeAll(async () => {
     create table contracts(id text primary key, creator_id text, token text, visibility text,
       resolution text, deleted boolean, close_time timestamptz, mechanism text, data jsonb);`)
   await db.exec(ddl('sports_provider_request_stats.sql'))
+  await db.exec(ddl('sports_provider_request_minutes.sql'))
   await db.exec(ddl('sports_competition_switches.sql'))
   await db.exec(ddl('sports_creation_settings.sql'))
 })

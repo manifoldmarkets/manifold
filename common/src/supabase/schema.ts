@@ -3846,6 +3846,36 @@ export type Database = {
         }
         Relationships: []
       }
+      sports_provider_request_minutes: {
+        Row: {
+          failure_count: number
+          league_key: string
+          minute: string
+          process_role: string
+          provider: string
+          rate_limited_count: number
+          request_count: number
+        }
+        Insert: {
+          failure_count?: number
+          league_key: string
+          minute: string
+          process_role: string
+          provider: string
+          rate_limited_count?: number
+          request_count: number
+        }
+        Update: {
+          failure_count?: number
+          league_key?: string
+          minute?: string
+          process_role?: string
+          provider?: string
+          rate_limited_count?: number
+          request_count?: number
+        }
+        Relationships: []
+      }
       sports_provider_request_stats: {
         Row: {
           endpoint_template: string
