@@ -68,6 +68,17 @@ describe('trophy prizes', () => {
     }
   })
 
+  it('pays Best Season in membership days only, on every step', () => {
+    const def = TROPHY_DEFINITIONS.find((d) => d.id === 'best-season')!
+    for (const m of def.milestones) {
+      const total = totalPrizes([
+        getMilestonePrize(def.id, m, { isStarterAccount: false }),
+      ])
+      expect([m.id, total.mana, total.freezes]).toEqual([m.id, 0, 0])
+      expect(total.membership.length).toBeGreaterThan(0)
+    }
+  })
+
   it('pays something for every lifetime milestone, for new and old accounts', () => {
     for (const def of TROPHY_DEFINITIONS.filter((d) => !isStarterTrophy(d))) {
       for (const m of def.milestones) {

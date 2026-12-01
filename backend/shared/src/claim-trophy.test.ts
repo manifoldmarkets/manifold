@@ -1106,9 +1106,12 @@ describe('other trophies', () => {
   it('claims Best Season from finished seasons only, paying membership days', async () => {
     await addUser('u', { createdTime: START - 1 })
     // Season 11 is finished; season 12 is still running and doesn't count.
+    // A NaN in a finished season doesn't hide the real best.
+    await rows(`insert into leagues_season_end_times values (10, 'complete')
+      on conflict do nothing`)
     await rows(
       `insert into leagues (season, division, cohort, user_id, mana_earned) values
-        (11, 2, 'c1', 'u', 999.9), (12, 3, 'c1', 'u', 50000)`
+        (10, 2, 'c1', 'u', 'NaN'), (11, 2, 'c1', 'u', 999.9), (12, 3, 'c1', 'u', 50000)`
     )
     expect((await loadLive('u')).bestSeasonEarnings).toBe(999)
     jest.mocked(loadUserAchievements).mockImplementationOnce(loadLive)

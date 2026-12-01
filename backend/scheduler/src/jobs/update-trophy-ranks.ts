@@ -133,7 +133,7 @@ const valueQueries: Record<string, string> = {
   'best-season': `select l.user_id, floor(max(l.mana_earned)) as value
     from leagues l
     join leagues_season_end_times e on e.season = l.season and e.status = 'complete'
-    where l.mana_earned is not null
+    where l.mana_earned > '-Infinity'::numeric and l.mana_earned < 'Infinity'::numeric
     group by l.user_id`,
 }
 

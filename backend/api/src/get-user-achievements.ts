@@ -306,6 +306,8 @@ const STATS_QUERY = `with
     from leagues l
     join leagues_season_end_times e on e.season = l.season and e.status = 'complete'
     where l.user_id = $[userId]
+      -- NaN sorts above every number, so max() would pick it.
+      and l.mana_earned > '-Infinity'::numeric and l.mana_earned < 'Infinity'::numeric
   ),
   comments as (
     select

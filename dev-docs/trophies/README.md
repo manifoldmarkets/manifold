@@ -76,7 +76,7 @@ values
 - A flagged or bonus-blocked account's prizes stay unrecorded and pay in full once its standing clears. Membership days already pending when an account is flagged or bonus-blocked wait too, and are granted once it clears.
 - Net Worth is claimed against the current snapshot, also when collecting: a flagged account that claimed a tier and has since dropped below it collects that prize once it's back at the tier.
 - Rank title prizes arrive with no notification of their own.
-- During a web deploy, a tab still running the older bundle doesn't know Markets Viewed. Saving pins there drops a Markets Viewed pin made in a newer tab. Accepted: rare, and the pin can be added again.
+- During a web deploy, a tab still running the older bundle doesn't know a newly added trophy (Markets Viewed, Best Season). Saving pins there drops such a pin made in a newer tab. Accepted: rare, and the pin can be added again.
 - The scheduler's freeze and balance changes reach an open browser through the membership relay, which doesn't carry the freeze count. Rank title prizes pay no freezes today.
 
 ## Onboarding
