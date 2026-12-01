@@ -262,6 +262,7 @@ import { adminSportsCreateMarkets } from './admin-sports-create-markets'
 import { adminSportsCreateOddsMarkets } from './admin-sports-create-odds-markets'
 import { adminSportsCreateF1Markets } from './admin-sports-create-f1-markets'
 import { adminSportsBdlAttention } from './admin-sports-bdl-attention'
+import { adminSportsProviderUsage } from './admin-sports-provider-usage'
 import { linkMarket, unlinkMarket } from './link-market'
 import { getMarketLinksHandler } from './get-market-links'
 import {
@@ -683,6 +684,7 @@ export const handlers: { [k in APIPath]: APIHandler<k> } = {
   'admin-sports-create-odds-markets': adminSportsCreateOddsMarkets,
   'admin-sports-create-f1-markets': adminSportsCreateF1Markets,
   'admin-sports-bdl-attention': adminSportsBdlAttention,
+  'admin-sports-provider-usage': adminSportsProviderUsage,
   'link-market': linkMarket,
   'unlink-market': unlinkMarket,
   'get-market-links': getMarketLinksHandler,

@@ -104,6 +104,7 @@ import { parseBdlEventId } from 'common/sports-ids'
 import type { BdlOperatorPanel } from 'common/bdl/operator-panel'
 import { KickoffAdminView, KickoffMode } from 'common/sports-kickoff-liquidity'
 import { ScorePollingPanel } from 'common/sports-score-polling'
+import type { SportsProviderUsage } from 'common/sports-provider-usage'
 import { Row } from 'common/supabase/utils'
 import type { ManaPayTxn, Txn } from 'common/txn'
 import { z } from 'zod'
@@ -5636,6 +5637,16 @@ export const API = (_apiTypeCheck = {
       })
       .strict(),
     returns: {} as SportsAttentionPage,
+  },
+  // BALLDONTLIE requests against the key's per-minute limit: the last hour by
+  // minute, 14 days by day, peaks, 429s, and the split by league and process.
+  'admin-sports-provider-usage': {
+    method: 'GET',
+    visibility: 'undocumented',
+    authed: true,
+    cache: 'private, no-store',
+    props: z.object({}).strict(),
+    returns: {} as SportsProviderUsage,
   },
   'admin-sports-set-competition-switch': {
     method: 'POST',
