@@ -62,7 +62,9 @@ it('lets a game held only by a cap be ticked instead, with its own ante as the c
     keys: [second],
     maxAnte: 160,
   })
-  expect(selectedCreationRequest(result, [key, second])?.maxAnte).toBe(160)
+  // Mixed antes mean the ante changed mid-preview: bind to the lowest, so no
+  // game funds above the ante its own row showed.
+  expect(selectedCreationRequest(result, [key, second])?.maxAnte).toBe(140)
   // Without a whole positive ante nothing can be bound, so nothing is offered.
   for (const ante of [undefined, NaN, 0, 1.5])
     expect(creatableKeys(preview([{ ...game, ante }]))).toEqual([])

@@ -103,7 +103,10 @@ export function selectedCreationRequest(
     .filter((row) => row.eventId && keys.includes(row.eventId))
     .map((row) => row.ante)
     .filter(finite)
-  const maxAnte = max(antes)
+  // One ceiling binds every ticked game, so take the lowest ante the preview
+  // showed: if the ante rose while the preview ran, no game funds above its
+  // own row, and the server holds the rest with "preview again".
+  const maxAnte = min(antes)
   if (maxAnte === undefined || antes.length !== keys.length) return undefined
   return valid({ league: result.league, dryRun: false, keys, maxAnte })
 }
