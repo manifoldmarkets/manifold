@@ -1,3 +1,4 @@
+import { API } from '../api/schema'
 import {
   BdlCreationResult,
   BdlCreationRow,
@@ -31,7 +32,7 @@ it('previews and creates now by league alone, for every automatic league', () =>
   expect(creationPreviewRequest('cs')).toEqual({ league: 'cs', dryRun: true })
   expect(createNowRequest('pga')).toEqual({ league: 'pga', dryRun: false })
 })
-it('submits only ticked games the preview would create, once each', () => {
+it('submits only ticked games the preview would create, once each, at no more than their previewed ante', () => {
   const skipped = { ...game, eventId: second, status: 'skipped' as const }
   const result = preview([game, skipped])
   expect(creatableKeys(result)).toEqual([key])
@@ -41,7 +42,44 @@ it('submits only ticked games the preview would create, once each', () => {
     league: 'nba',
     dryRun: false,
     keys: [key],
+    maxAnte: 140,
   })
+})
+it('lets a game held only by a cap be ticked instead, with its own ante as the ceiling', () => {
+  const capped: BdlCreationRow = {
+    ...game,
+    eventId: second,
+    status: 'skipped',
+    reason: 'league-daily-cap',
+    capped: true,
+    ante: 160,
+  }
+  const result = preview([game, capped])
+  expect(creatableKeys(result)).toEqual([key, second])
+  expect(selectedCreationRequest(result, [second])).toEqual({
+    league: 'nba',
+    dryRun: false,
+    keys: [second],
+    maxAnte: 160,
+  })
+  expect(selectedCreationRequest(result, [key, second])?.maxAnte).toBe(160)
+  // Without a whole positive ante nothing can be bound, so nothing is offered.
+  for (const ante of [undefined, NaN, 0, 1.5])
+    expect(creatableKeys(preview([{ ...game, ante }]))).toEqual([])
+  expect(creatableKeys(preview([{ ...capped, capped: undefined }]))).toEqual([])
+})
+it('needs a ceiling exactly when creating selected games', () => {
+  const schema = API['admin-sports-create-bdl-markets'].props
+  const selected = { league: 'nba', dryRun: false, keys: [key] }
+  expect(schema.safeParse(selected).success).toBe(false)
+  expect(schema.safeParse({ ...selected, maxAnte: 140 }).success).toBe(true)
+  for (const maxAnte of [0, 1.5, 10_001])
+    expect(schema.safeParse({ ...selected, maxAnte }).success).toBe(false)
+  for (const other of [
+    { league: 'nba', dryRun: true, maxAnte: 140 },
+    { league: 'nba', dryRun: false, maxAnte: 140 },
+  ])
+    expect(schema.safeParse(other).success).toBe(false)
 })
 it('refuses a game listed twice, from another league, or more than 200 games', () => {
   expect(creatableKeys(preview([game, { ...game, ante: 150 }]))).toEqual([])

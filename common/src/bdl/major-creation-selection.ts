@@ -15,6 +15,12 @@ export type BdlCreationRow = {
   /** The ante it would open with (preview), or opened with (created). */
   ante?: number
   contractId?: string
+  /**
+   * In a preview: skipped only because the games before it would use up a
+   * spending cap. It can be ticked instead of them; the caps are checked
+   * again, under the funding lock, when the selection is created.
+   */
+  capped?: boolean
 }
 
 export type BdlCreationResult = {
@@ -30,11 +36,18 @@ export type BdlCreationRequest = {
   league: AutomationLeague
   dryRun: boolean
   keys?: string[]
+  /**
+   * A selected creation's ceiling per market: the ante the preview showed.
+   * A market whose ante has risen since is held, not created.
+   */
+  maxAnte?: number
 }
 
 const requestSchema = API['admin-sports-create-bdl-markets'].props
 const valid = (request: BdlCreationRequest) =>
   requestSchema.safeParse(request).success ? request : undefined
+const finite = (n: number | undefined): n is number =>
+  n !== undefined && Number.isFinite(n)
 
 /** What the league's next automatic run would create. It works while the league is off. */
 export function creationPreviewRequest(league: AutomationLeague) {
@@ -46,7 +59,10 @@ export function createNowRequest(league: AutomationLeague) {
   return valid({ league, dryRun: false })
 }
 
-/** Games a preview would create, each listed once. Only these can be ticked. */
+/**
+ * Games a preview would create, or that only a cap held back, each listed
+ * once and with a whole ante. Only these can be ticked.
+ */
 export function creatableKeys(result: BdlCreationResult): string[] {
   const rows = result.log.filter(
     (row) => row.league === result.league && row.eventId
@@ -54,12 +70,23 @@ export function creatableKeys(result: BdlCreationResult): string[] {
   const counts = countBy(rows, (row) => row.eventId)
   return uniq(
     rows
-      .filter((row) => row.status === 'dry-run' && counts[row.eventId!] === 1)
+      .filter(
+        (row) =>
+          (row.status === 'dry-run' ||
+            (row.status === 'skipped' && row.capped)) &&
+          counts[row.eventId!] === 1 &&
+          finite(row.ante) &&
+          Number.isSafeInteger(row.ante) &&
+          row.ante > 0
+      )
       .map((row) => row.eventId!)
   )
 }
 
-/** Real creation of just the ticked games, whether or not the league is on. */
+/**
+ * Real creation of just the ticked games, whether or not the league is on,
+ * at no more than the ante the preview showed for them.
+ */
 export function selectedCreationRequest(
   result: BdlCreationResult,
   ticked: readonly string[]
@@ -72,7 +99,13 @@ export function selectedCreationRequest(
     keys.some((key) => !creatable.has(key))
   )
     return undefined
-  return valid({ league: result.league, dryRun: false, keys })
+  const antes = result.log
+    .filter((row) => row.eventId && keys.includes(row.eventId))
+    .map((row) => row.ante)
+    .filter(finite)
+  const maxAnte = max(antes)
+  if (maxAnte === undefined || antes.length !== keys.length) return undefined
+  return valid({ league: result.league, dryRun: false, keys, maxAnte })
 }
 
 export type BdlCreationSummary = {
@@ -87,9 +120,6 @@ export type BdlCreationSummary = {
   skipped: number
   errors: number
 }
-
-const finite = (n: number | undefined): n is number =>
-  n !== undefined && Number.isFinite(n)
 
 export function summarizeCreation(
   log: readonly BdlCreationRow[]

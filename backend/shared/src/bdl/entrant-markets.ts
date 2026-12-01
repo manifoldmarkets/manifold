@@ -34,6 +34,8 @@ export type EntrantRunOptions = {
   dryRun?: boolean
   /** Only these events. */
   keys?: readonly string[]
+  /** A selected creation's most ante per market, as previewed. */
+  maxAnte?: number
   /** The provider budget the requests count against. */
   role?: 'api' | 'scheduler' | 'dev'
 }
@@ -47,7 +49,44 @@ export type EntrantRunRow = {
   startTime?: number
   ante?: number
   contractId?: string
+  /** A preview skipped it only for a cap the events before it would use up. */
+  capped?: boolean
 }
+
+/** What funding one offer decided (fundEntrantOffer's answer). */
+export type EntrantDecision =
+  | { status: 'skipped'; reason: string; ante?: number; capped?: boolean }
+  | { status: 'dry-run'; ante: number }
+  | { status: 'created'; contractId: string; ante: number }
+
+/** Copy a funding decision onto its row; returns the ante a preview plans. */
+export function applyEntrantDecision(
+  row: EntrantRunRow,
+  decision: EntrantDecision
+) {
+  row.status = decision.status
+  if (decision.status === 'skipped') {
+    row.reason = decision.reason
+    if (decision.capped) {
+      row.capped = true
+      row.ante = decision.ante
+    }
+    return 0
+  }
+  row.ante = decision.ante
+  if (decision.status === 'created') row.contractId = decision.contractId
+  return decision.status === 'dry-run' ? decision.ante : 0
+}
+
+/** fundEntrantOffer's options for a run. The hourly jobs pass neither. */
+export const entrantFunding = (
+  options: EntrantRunOptions,
+  planned: number
+) => ({
+  manual: options.manual,
+  preview: options.dryRun ? { plannedAnte: planned } : undefined,
+  ...(options.maxAnte !== undefined ? { maxAnte: options.maxAnte } : {}),
+})
 
 /** The rows for selected events the provider no longer lists. */
 export function missingSelections(

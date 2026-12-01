@@ -300,6 +300,7 @@ describe('Sports Admin preview and manual creation', () => {
     expect(
       await fundEntrantOffer(db, offer, creator, clock, undefined, preview)
     ).toEqual({ status: 'skipped', reason: 'market old-pair already exists' })
+    // A cap the earlier previewed events use up: tickable, with its ante.
     jest.mocked(inspectBdlCreationBudget).mockResolvedValueOnce({
       ...budget,
       reason: 'league-daily-cap',
@@ -309,12 +310,41 @@ describe('Sports Admin preview and manual creation', () => {
     ).toEqual({
       status: 'skipped',
       reason: 'BDL creation budget: league-daily-cap',
+      ante: 100,
+      capped: true,
     })
+    // Not enough mana is not a cap: no other selection would fund it.
+    jest.mocked(inspectBdlCreationBudget).mockResolvedValueOnce({
+      ...budget,
+      reason: 'low-balance',
+    })
+    expect(
+      await fundEntrantOffer(db, offer, creator, clock, undefined, preview)
+    ).toEqual({ status: 'skipped', reason: 'BDL creation budget: low-balance' })
     const check = jest.fn(async () => false)
     expect(
       await fundEntrantOffer(db, offer, creator, clock, check, preview)
     ).toEqual({ status: 'skipped', reason: 'Event no longer eligible' })
     expect(issue).not.toHaveBeenCalled()
+  })
+  it('holds a selected event whose ante rose above the previewed amount, under the funding lock', async () => {
+    expect(
+      await fundEntrantOffer(db, offer, creator, clock, undefined, {
+        manual: true,
+        maxAnte: 99,
+      })
+    ).toEqual({
+      status: 'skipped',
+      reason: 'ante exceeds the previewed amount; preview again',
+    })
+    // The ceiling is read after the budget lock and its settings check.
+    expect(requireBdlCreationBudget).toHaveBeenCalledTimes(1)
+    expect(
+      await fundEntrantOffer(db, offer, creator, clock, undefined, {
+        manual: true,
+        maxAnte: 100,
+      })
+    ).toEqual({ status: 'created', contractId: 'c', ante: 100 })
   })
   it('creates a selected event of a switched-off league through the same budget, ante and settings checks', async () => {
     expect(

@@ -128,6 +128,8 @@ it('previews a switched-off league through the same reader and funding, counting
     .mockResolvedValueOnce({
       status: 'skipped',
       reason: 'BDL creation budget: league-daily-cap',
+      ante: 250,
+      capped: true,
     })
   const rows = await runParticipantLeague(
     {} as Parameters<typeof runParticipantLeague>[0],
@@ -150,6 +152,8 @@ it('previews a switched-off league through the same reader and funding, counting
       status: 'skipped',
       reason: 'BDL creation budget: league-daily-cap',
       startTime: 2,
+      ante: 250,
+      capped: true,
     },
   ])
   const options = jest.mocked(fundEntrantOffer).mock.calls.map((c) => c[5])
@@ -175,7 +179,7 @@ it('creates only the selected events and reports a selected event the provider n
   const rows = await runParticipantLeague(
     {} as Parameters<typeof runParticipantLeague>[0],
     'mma',
-    { manual: true, keys: ['bdl:mma:1:2-3', 'bdl:mma:9:1-2'] },
+    { manual: true, keys: ['bdl:mma:1:2-3', 'bdl:mma:9:1-2'], maxAnte: 100 },
     async () => ({ id: 'house' } as User)
   )
   expect(rows).toEqual([
@@ -195,6 +199,7 @@ it('creates only the selected events and reports a selected event the provider n
   expect(jest.mocked(fundEntrantOffer).mock.calls[0][5]).toEqual({
     manual: true,
     preview: undefined,
+    maxAnte: 100,
   })
   await expect(
     runParticipantLeague(
@@ -203,4 +208,33 @@ it('creates only the selected events and reports a selected event the provider n
       { manual: true }
     )
   ).rejects.toThrow('only selected')
+})
+it('stops the whole hourly job when the master switch goes off mid-slate', async () => {
+  jest.mocked(readLeagueAutomation).mockResolvedValue(
+    ['atp', 'pga', 'mma'].map((scope) => ({
+      scope,
+      enabled: true,
+      baseAnte: 100,
+      cap: null,
+      kickoffKeepAmount: null,
+    }))
+  )
+  jest
+    .mocked(readAtpOffers)
+    .mockResolvedValue([
+      { eventId: 'bdl:atp:1:2-3' },
+      { eventId: 'bdl:atp:4:5-6' },
+    ] as EntrantOffer[])
+  jest.mocked(fundEntrantOffer).mockImplementation(async () => {
+    process.env.NEXT_PUBLIC_SPORTS_BDL_ENABLED = 'false'
+    return { status: 'created', contractId: 'c', ante: 100 }
+  })
+  expect(await createScheduledEntrantMarkets()).toEqual({
+    created: 1,
+    skipped: 0,
+    errors: 0,
+  })
+  expect(fundEntrantOffer).toHaveBeenCalledTimes(1)
+  expect(readPgaOffers).not.toHaveBeenCalled()
+  expect(readUfcOffers).not.toHaveBeenCalled()
 })

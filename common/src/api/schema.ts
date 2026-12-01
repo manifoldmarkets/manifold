@@ -5538,9 +5538,10 @@ export const API = (_apiTypeCheck = {
     returns: {} as { saved: true },
   },
   // Sports Admin, one automatic BDL league at a time. A dry run (preview)
-  // works while the league is off and writes nothing. A real run with keys
-  // creates just those games, on or off; without keys it is the league's
-  // own automatic run, refused while the league is off.
+  // works while the league is off and writes no market, ante or setting. A
+  // real run with keys creates just those games, on or off, at no more than
+  // maxAnte each (the ante the preview showed); without keys it is the
+  // league's own automatic run, refused while the league is off.
   'admin-sports-create-bdl-markets': {
     method: 'POST',
     visibility: 'undocumented',
@@ -5554,6 +5555,7 @@ export const API = (_apiTypeCheck = {
           .min(1)
           .max(MAX_CREATION_GAME_KEYS)
           .optional(),
+        maxAnte: z.number().int().min(1).max(MAX_SPORTS_BASE_ANTE).optional(),
       })
       .strict()
       .refine(
@@ -5564,6 +5566,10 @@ export const API = (_apiTypeCheck = {
             return game?.league === p.league && !('suffix' in game)
           }),
         'Select game IDs from the chosen league'
+      )
+      .refine(
+        (p) => (p.maxAnte !== undefined) === (!p.dryRun && !!p.keys?.length),
+        'Creating selected games needs the most ante per market, from the preview'
       ),
     returns: {} as BdlCreationResult,
   },

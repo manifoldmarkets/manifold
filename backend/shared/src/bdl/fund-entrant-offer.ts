@@ -4,6 +4,7 @@ import {
   BDL_VENDOR_FEED_STALE_MS,
 } from 'common/bdl/constants'
 import { BDL_LEAGUES } from 'common/bdl/leagues'
+import { isCapHold } from 'common/bdl/major-leagues'
 import { isSportsBdlEnabled } from 'common/bdl/rollout'
 import { getAnswerProbsError } from 'common/new-contract'
 import { parseBdlEventId } from 'common/sports-ids'
@@ -55,6 +56,11 @@ export type EntrantFundingOptions = {
    * same caps the way the team-game dry run counts them.
    */
   preview?: { plannedAnte: number }
+  /**
+   * A selected creation's ceiling: the ante the operator saw in the preview.
+   * Checked under the funding lock; a higher ante holds the event.
+   */
+  maxAnte?: number
 }
 
 /** Use native issuance, native antes and the same serialized budgets as team games. */
@@ -238,6 +244,15 @@ export async function fundEntrantOffer(
         openAnte: planned,
         balanceDebits: planned,
       })
+      // Held only by what earlier events in this preview would spend: the
+      // operator may tick it instead of them.
+      if (isCapHold(status.reason))
+        return {
+          status: 'skipped',
+          reason: 'BDL creation budget: ' + status.reason,
+          ante: expected,
+          capped: true,
+        } as const
       if (status.reason) throw new BdlCreationBudgetError(status)
       checkSample()
       return { status: 'dry-run', ante: expected } as const
@@ -247,7 +262,12 @@ export async function fundEntrantOffer(
       now,
       assertFundingEnabled: checkSample,
       chooseAnte: async (tx) => {
+        // Takes the funding lock and confirms the ante is still `expected`.
         await requireBdlCreationBudget(tx, budget)
+        if (options.maxAnte !== undefined && !(expected <= options.maxAnte))
+          throw new FundingHold(
+            'ante exceeds the previewed amount; preview again'
+          )
         if (!options.manual) {
           const [latest] = await readLeagueAutomation(tx, [league])
           if (!latest?.enabled) throw new FundingHold('League disabled')

@@ -14,6 +14,8 @@ import {
 } from '../supabase/init'
 import { isProd, log } from '../utils'
 import {
+  applyEntrantDecision,
+  entrantFunding,
   missingSelections,
   type EntrantRunOptions,
   type EntrantRunRow,
@@ -128,18 +130,9 @@ export async function runEsportsLeague(
               admitsEsportsTournament(match, current.esportsTournaments)
             )
           },
-          {
-            manual: options.manual,
-            preview: options.dryRun ? { plannedAnte: planned } : undefined,
-          }
+          entrantFunding(options, planned)
         )
-        row.status = decision.status
-        if (decision.status === 'skipped') row.reason = decision.reason
-        else {
-          row.ante = decision.ante
-          if (decision.status === 'dry-run') planned += decision.ante
-          else row.contractId = decision.contractId
-        }
+        planned += applyEntrantDecision(row, decision)
       } catch (error) {
         row.reason = 'creation failed'
         log.error('[sports-bdl-esports] ' + offer.eventId + ' funding failed', {

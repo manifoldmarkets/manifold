@@ -163,7 +163,7 @@ export function CreationRows(props: {
             </span>
             <span className="text-ink-600 break-words text-xs">
               <span className={clsx('font-medium', statusStyle[row.status])}>
-                {statusText[row.status]}
+                {row.capped ? 'Held by a cap' : statusText[row.status]}
               </span>
               {details.length > 0 && ' · ' + details.join(' · ')}
             </span>
@@ -204,6 +204,10 @@ export function SwitchOnDialog(props: {
   useEffect(() => {
     void start(creationPreviewRequest(league))
   }, [])
+  // The schedule or lines could not be read: the preview is not the answer.
+  const unread =
+    run.status === 'done' &&
+    run.result.log.some((row) => row.status === 'error' && !row.eventId)
   return (
     <Modal
       open
@@ -247,6 +251,20 @@ export function SwitchOnDialog(props: {
               preview
               className="font-medium"
             />
+            {unread && (
+              <div role="alert" className="flex flex-wrap items-center gap-2">
+                <span className="text-scarlet-600">
+                  BALLDONTLIE could not be read, so this preview is incomplete.
+                </span>
+                <Button
+                  size="xs"
+                  color="gray-white"
+                  onClick={() => void start(creationPreviewRequest(league))}
+                >
+                  Try again
+                </Button>
+              </div>
+            )}
             <CreationRows result={run.result} />
           </>
         )}
@@ -257,7 +275,7 @@ export function SwitchOnDialog(props: {
           <Button
             color="indigo"
             size="sm"
-            disabled={run.status !== 'done'}
+            disabled={run.status !== 'done' || unread}
             onClick={onConfirm}
           >
             Switch on {label(league)}
@@ -287,6 +305,10 @@ export function LeagueCreation(props: {
   const result = run.status === 'done' ? run.result : undefined
   const preview = run.status === 'done' && run.request.dryRun
   const creatable = result ? creatableKeys(result) : []
+  // The games the run itself would create; "Tick all" ticks these.
+  const planned = creatable.filter((key) =>
+    result?.log.some((row) => row.eventId === key && row.status === 'dry-run')
+  )
   const selection =
     result && preview ? selectedCreationRequest(result, ticked) : undefined
   const selectedAnte = sumBy(
@@ -365,7 +387,7 @@ export function LeagueCreation(props: {
                   setTicked(
                     ticked.length
                       ? []
-                      : creatable.slice(0, MAX_CREATION_GAME_KEYS)
+                      : planned.slice(0, MAX_CREATION_GAME_KEYS)
                   )
                 }
               >
@@ -383,6 +405,12 @@ export function LeagueCreation(props: {
               {!enabled && (
                 <span className="text-ink-600 text-xs">
                   Creates just these. The league stays off.
+                </span>
+              )}
+              {planned.length < creatable.length && (
+                <span className="text-ink-600 text-xs">
+                  Games held by a cap can be ticked instead of others; caps are
+                  checked again when you create.
                 </span>
               )}
             </div>

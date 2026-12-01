@@ -1066,6 +1066,20 @@ describe('Sports Admin manual runs', () => {
     expect(created).toEqual(new Set([key]))
     expect(save).toHaveBeenCalledTimes(2)
   })
+  it('holds a selected game whose ante rose above the previewed ceiling', async () => {
+    switches.mockResolvedValue(nbaOff())
+    const key = bdlEventId('nba', 1)
+    const select = (max: number) =>
+      run({ manual: true, keys: [key], maxAntes: { [key]: max } })
+    expect((await select(174)).log[0]).toMatchObject({
+      status: 'skipped',
+      reason: 'ante exceeds confirmed maximum; preview again',
+    })
+    expect((await select(175)).log[0]).toMatchObject({
+      status: 'created',
+      ante: 175,
+    })
+  })
   it('holds a selected game exactly as the job would', async () => {
     switches.mockResolvedValue(nbaOff())
     const key = bdlEventId('nba', 1)

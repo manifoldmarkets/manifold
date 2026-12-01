@@ -7,6 +7,8 @@ import {
 } from '../supabase/init'
 import { log } from '../utils'
 import {
+  applyEntrantDecision,
+  entrantFunding,
   missingSelections,
   type EntrantOffer,
   type EntrantRunOptions,
@@ -36,6 +38,8 @@ export async function createScheduledEntrantMarkets(pg?: SupabaseDirectClient) {
       else if (row.status === 'skipped') counts.skipped++
       else if (row.status === 'error') counts.errors++
     }
+    // The master switch went off mid-slate: stop the whole job, as before.
+    if (!isSportsBdlEnabled()) return counts
   }
   return counts
 }
@@ -99,18 +103,9 @@ export async function runParticipantLeague(
         await owner(),
         Date.now,
         undefined,
-        {
-          manual: options.manual,
-          preview: options.dryRun ? { plannedAnte: planned } : undefined,
-        }
+        entrantFunding(options, planned)
       )
-      row.status = decision.status
-      if (decision.status === 'skipped') row.reason = decision.reason
-      else {
-        row.ante = decision.ante
-        if (decision.status === 'dry-run') planned += decision.ante
-        else row.contractId = decision.contractId
-      }
+      planned += applyEntrantDecision(row, decision)
     } catch {
       row.reason = 'creation failed'
       log.error('[sports-bdl-create] participant market failed', {

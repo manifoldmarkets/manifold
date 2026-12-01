@@ -127,16 +127,46 @@ it('previews any league while it is off, through its own creation path, and retu
 it('creates selected games of an off league, and runs the job itself for a league that is on', async () => {
   jest.mocked(readLeagueAutomation).mockResolvedValue([row('pga', false)])
   const selected = await runManualCreation(
-    { league: 'pga', dryRun: false, keys: ['bdl:pga:1'], role: 'dev' },
+    {
+      league: 'pga',
+      dryRun: false,
+      keys: ['bdl:pga:1'],
+      maxAnte: 300,
+      role: 'dev',
+    },
     { pg }
   )
   expect(runParticipantLeague).toHaveBeenLastCalledWith(pg, 'pga', {
     manual: true,
     dryRun: false,
     keys: ['bdl:pga:1'],
+    maxAnte: 300,
     role: 'dev',
   })
   expect(selected).toMatchObject({ created: 1, wouldCreate: 0 })
+  jest.mocked(readLeagueAutomation).mockResolvedValue([row('nba', false)])
+  await runManualCreation(
+    {
+      league: 'nba',
+      dryRun: false,
+      keys: ['bdl:nba:1', 'bdl:nba:2'],
+      maxAnte: 175,
+      role: 'api',
+    },
+    { pg }
+  )
+  // The team-game path enforces the ceiling per game under the funding lock.
+  expect(runMajorCreation).toHaveBeenLastCalledWith(
+    {
+      league: 'nba',
+      dryRun: false,
+      keys: ['bdl:nba:1', 'bdl:nba:2'],
+      manual: true,
+      role: 'api',
+      maxAntes: { 'bdl:nba:1': 175, 'bdl:nba:2': 175 },
+    },
+    { pg }
+  )
   jest.mocked(readLeagueAutomation).mockResolvedValue([row('pga', true)])
   await runManualCreation({ league: 'pga', dryRun: false, role: 'api' }, { pg })
   expect(runParticipantLeague).toHaveBeenLastCalledWith(pg, 'pga', {
@@ -194,6 +224,62 @@ it('previews an esports title with its stored tournament families', async () => 
     keys: undefined,
     role: 'api',
   })
+})
+
+it('needs the previewed ceiling to create selected games', async () => {
+  jest.mocked(readLeagueAutomation).mockResolvedValue([row('nba', true)])
+  for (const maxAnte of [undefined, 0, 1.5, 10_001])
+    await expect(
+      runManualCreation(
+        {
+          league: 'nba',
+          dryRun: false,
+          keys: ['bdl:nba:1'],
+          maxAnte,
+          role: 'api',
+        },
+        { pg }
+      )
+    ).rejects.toThrow('previewed maximum ante')
+  expect(runMajorCreation).not.toHaveBeenCalled()
+})
+
+it('marks preview rows held only by a cap, so they can be ticked instead', async () => {
+  jest.mocked(readLeagueAutomation).mockResolvedValue([row('nba', true)])
+  const decision = {
+    league: 'nba' as const,
+    eventId: 'bdl:nba:3',
+    question: 'Away at Home',
+    status: 'skipped' as const,
+    reason: 'league-daily-cap',
+    ante: 175,
+  }
+  jest.mocked(runMajorCreation).mockResolvedValue({
+    created: 0,
+    wouldCreate: 0,
+    skipped: 2,
+    errors: 0,
+    log: [
+      decision,
+      { ...decision, eventId: 'bdl:nba:4', reason: 'low-balance' },
+    ],
+  })
+  const preview = await runManualCreation(
+    { league: 'nba', dryRun: true, role: 'api' },
+    { pg }
+  )
+  expect(preview.log.map((r) => r.capped)).toEqual([true, undefined])
+  const receipt = await runManualCreation(
+    {
+      league: 'nba',
+      dryRun: false,
+      keys: ['bdl:nba:3'],
+      maxAnte: 175,
+      role: 'api',
+    },
+    { pg }
+  )
+  expect(receipt.log.map((r) => r.capped)).toEqual([undefined, undefined])
 })
 
 it('caps a selection at 200 games and needs the rollout and the league row', async () => {

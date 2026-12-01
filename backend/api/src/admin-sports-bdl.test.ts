@@ -162,17 +162,19 @@ it('previews and creates through the shared league runner on the API provider bu
     league: 'mma',
     dryRun: false,
     keys: ['bdl:mma:7:1-2'],
+    maxAnte: 100,
   })
   await create(selected, admin)
   expect(runManualCreation).toHaveBeenLastCalledWith({
     league: 'mma',
     dryRun: false,
     keys: ['bdl:mma:7:1-2'],
+    maxAnte: 100,
     role: 'dev',
   })
   expect(log).toHaveBeenCalledWith(
     '[sports-bdl-admin] manual creation',
-    expect.objectContaining({ league: 'mma', userId: 'admin' })
+    expect.objectContaining({ league: 'mma', maxAnte: 100, userId: 'admin' })
   )
 })
 it('answers 409 when "create now" is asked of a league that is off', async () => {
@@ -236,13 +238,27 @@ it('accepts a zero spending cap and rejects more than 200 event selections', () 
     }).success
   ).toBe(true)
   const many = Array.from({ length: 201 }, (_, i) => 'bdl:nba:' + (i + 1))
-  expect(
-    schema.safeParse({ league: 'nba', dryRun: false, keys: many }).success
-  ).toBe(false)
-  expect(
-    schema.safeParse({ league: 'nba', dryRun: false, keys: many.slice(1) })
-      .success
-  ).toBe(true)
+  const selected = { league: 'nba', dryRun: false, maxAnte: 100 }
+  expect(schema.safeParse({ ...selected, keys: many }).success).toBe(false)
+  expect(schema.safeParse({ ...selected, keys: many.slice(1) }).success).toBe(
+    true
+  )
+})
+it('binds a selected creation to the previewed ante, and nothing else to one', () => {
+  const keys = ['bdl:nba:7']
+  expect(schema.safeParse({ league: 'nba', dryRun: false, keys }).success).toBe(
+    false
+  )
+  for (const maxAnte of [0, 1.5, 10_001])
+    expect(
+      schema.safeParse({ league: 'nba', dryRun: false, keys, maxAnte }).success
+    ).toBe(false)
+  for (const props of [
+    { league: 'nba', dryRun: true, maxAnte: 100 },
+    { league: 'nba', dryRun: false, maxAnte: 100 },
+    { league: 'nba', dryRun: true, keys, maxAnte: 100 },
+  ])
+    expect(schema.safeParse(props).success).toBe(false)
 })
 
 it.each([read, create, save])(
@@ -257,7 +273,7 @@ it.each([read, create, save])(
   }
 )
 it('takes exact, distinct game keys from the chosen league and nothing else', () => {
-  const base = { league: 'nba', dryRun: false }
+  const base = { league: 'nba', dryRun: false, maxAnte: 100 }
   for (const keys of [
     [],
     ['bdl:nhl:7'],
@@ -268,8 +284,8 @@ it('takes exact, distinct game keys from the chosen league and nothing else', ()
   ])
     expect(schema.safeParse({ ...base, keys }).success).toBe(false)
   expect(schema.safeParse({ ...base, keys: ['bdl:nba:7'] }).success).toBe(true)
-  expect(schema.safeParse(base).success).toBe(true)
-  expect(schema.safeParse({ ...base, dryRun: true }).success).toBe(true)
+  expect(schema.safeParse({ league: 'nba', dryRun: false }).success).toBe(true)
+  expect(schema.safeParse({ league: 'nba', dryRun: true }).success).toBe(true)
   // The retired per-game confirmations and force mode are refused.
   for (const extra of [
     { force: true },
@@ -289,6 +305,7 @@ it('covers every automatic league, and no other', () => {
       league: 'atp',
       dryRun: false,
       keys: ['bdl:atp:15451:2-5'],
+      maxAnte: 100,
     }).success
   ).toBe(true)
   for (const league of ['f1', 'wta', 'ucl', 'imaginary', 'wave:1', 'global'])
