@@ -38,6 +38,7 @@ import {
 import { AdminLeagueAutomation } from 'web/components/sports/admin-league-automation'
 import { AdminCompetitionSwitches } from 'web/components/sports/admin-competition-switches'
 import { AdminSportsAttention } from 'web/components/sports/admin-sports-attention'
+import { AdminProviderUsage } from 'web/components/sports/admin-provider-usage'
 import { AdminScorePolling } from 'web/components/sports/admin-score-polling'
 import { AdminKickoffLiquidity } from 'web/components/sports/admin-kickoff-liquidity'
 import clsx from 'clsx'
@@ -321,6 +322,7 @@ function ProviderAdmin() {
           Sports Admin <ModActionTag admin className="ml-2 align-middle" />
         </Title>
         <ProviderNav section={section} choose={setSection} disabled={busy} />
+        <AdminProviderUsage />
         <AdminLeagueFilter value={league} choose={setLeague} disabled={busy} />
         <AdminLeagueAutomation
           key={league}
