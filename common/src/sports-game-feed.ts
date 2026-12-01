@@ -36,7 +36,8 @@ export function scheduleFeedTime({
   return startTime
 }
 
-type GameOrder = Pick<ScheduleGame, 'id' | 'status' | 'volume'> & FeedTime
+export type GameOrder = Pick<ScheduleGame, 'id' | 'status' | 'volume'> &
+  FeedTime
 
 /** Keep each team's score and bet target together when changing display order. */
 export function getGameDisplayTeams<Team>(game: {
@@ -68,7 +69,8 @@ export const compareGameStartTime = (a: GameOrder, b: GameOrder) =>
       : 0
     : a.id.localeCompare(b.id))
 
-const safeVolume = (game: GameOrder) =>
+/** Mana traded, with a missing or broken figure counted as none. */
+export const safeVolume = (game: Pick<GameOrder, 'volume'>) =>
   Number.isFinite(game.volume) ? Math.max(0, game.volume) : 0
 
 export const compareGameVolume = (a: GameOrder, b: GameOrder) =>

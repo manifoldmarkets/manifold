@@ -117,6 +117,12 @@ export function GameRow(props: {
   stake?: GameStake
   /** Called when a bet dialog closes, so the caller can re-read positions. */
   onPositionsChange?: () => void
+  /**
+   * Featured only: stretch to the height it's given, the scoreboard centred
+   * and the props at the bottom (the spotlight sizes its heroes to the
+   * tallest).
+   */
+  fill?: boolean
 }) {
   const {
     game,
@@ -128,6 +134,7 @@ export function GameRow(props: {
     onToggleLike,
     stake,
     onPositionsChange,
+    fill = false,
   } = props
   const [betOutcome, setBetOutcome] = useState<MatchOutcome | null>(null)
   const user = useUser()
@@ -373,13 +380,20 @@ export function GameRow(props: {
         id={gameAnchor(game)}
         className={clsx(
           'border-primary-200 bg-primary-50 scroll-mt-32 overflow-hidden rounded-2xl border',
+          fill && 'flex flex-1 flex-col',
           className
         )}
       >
         <GameLinkedMarkets
           game={game}
+          fill={fill}
           matchup={
-            <div className="relative isolate flex min-w-0 flex-col overflow-hidden">
+            <div
+              className={clsx(
+                'relative isolate flex min-w-0 flex-col overflow-hidden',
+                fill && 'flex-1'
+              )}
+            >
               <SportHeroBackground sport={game.sport} scoreboard />
               <div className="flex items-center gap-2 px-4 py-2 sm:px-5">
                 <div className="@container flex min-w-[1rem] flex-1 items-center gap-2">

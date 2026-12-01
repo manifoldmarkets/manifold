@@ -155,6 +155,11 @@ export function SportsPageTabs(props: {
         {...feed}
         toolsSlot={toolsSlot}
         navigationView={view === 'live' ? 'live' : 'schedule'}
+        // All sports leads with a rotating spotlight, one event per sport;
+        // a sport's page (or a league picked here) keeps one featured card.
+        spotlight={
+          sport === 'all' && view === 'schedule' && league === undefined
+        }
         games={games}
         raceWeekends={weekends}
         belowFeatured={
