@@ -9,6 +9,7 @@ import {
   RANKED_TROPHY_DEFINITIONS,
   type TrophyRank,
   type TrophyRankPeak,
+  getPublicRewarded,
   getPublicStarterStats,
 } from 'common/trophies'
 import type { League } from 'common/leagues'
@@ -45,8 +46,13 @@ export const getUserTrophies: APIHandler<'get-user-trophies'> = async (
       stats && auth?.uid !== userId
         ? getPublicStarterStats(stats, claims)
         : stats
-    // Every account's milestones pay a prize once.
-    const rewarded = await getRewardedMilestones(tx, userId)
+    // Every account's milestones pay a prize once. Others don't see a
+    // receipt that would show push or a paid membership without a claim.
+    const allRewarded = await getRewardedMilestones(tx, userId)
+    const rewarded =
+      auth?.uid !== userId
+        ? getPublicRewarded(allRewarded, claims)
+        : allRewarded
     const rankedIds = RANKED_TROPHY_DEFINITIONS.map((def) => def.id)
     const ranks = await tx.manyOrNone<TrophyRank>(
       `select trophy_id as "trophyId", rank, value from trophy_ranks

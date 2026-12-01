@@ -16,6 +16,7 @@ import {
   getNetWorthStatus,
   getPaidEntitlements,
   getPublicStarterStats,
+  getPublicRewarded,
   getClaimedMilestonesUpTo,
   getTrophyCollectPrize,
   PRIVATE_STARTER_STAT_KEYS,
@@ -1180,6 +1181,18 @@ describe('starter stats other people can see', () => {
     ).toMatchObject({ starterTrades: 7, pushEnabled: 0, paidMembership: 0 })
   })
 
+  it('hide a private receipt that has no claim', () => {
+    const rewarded = [
+      { trophyId: 'starter-membership', milestoneId: 'member' },
+      { trophyId: 'starter-push', milestoneId: 'stay-in-the-loop' },
+      { trophyId: 'starter-trades', milestoneId: 'first-trade' },
+    ]
+    expect(getPublicRewarded(rewarded, [])).toEqual([rewarded[2]])
+    expect(
+      getPublicRewarded(rewarded, [claim('starter-push', 'stay-in-the-loop')])
+    ).toEqual([rewarded[1], rewarded[2]])
+  })
+
   it('show the views count only as far as the claims go', () => {
     const viewed = { ...stats, starterViews: 37 }
     expect(getPublicStarterStats(viewed, []).starterViews).toBe(0)
@@ -1573,7 +1586,7 @@ describe('onboarding milestones', () => {
     expect(hint('starter-questions', 'first-question', 0)).toEqual({
       cta: 'Ask a question',
       href: '/create',
-      text: 'Ask a question that gets 5 traders',
+      text: 'Ask a public question that gets 5 traders',
     })
     expect(hint('starter-referrals', 'bring-a-friend', 0)).toEqual({
       cta: 'Invite a friend',

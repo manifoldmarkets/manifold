@@ -40,8 +40,8 @@ import {
   PrizeChipParts,
   PrizeExplanation,
   TrophyPrizeChip,
-  formatPrizeText,
   getPrizeChipParts,
+  getPrizeScreenReaderText,
 } from './trophy-prize-chip'
 import { TrophyInfoModal } from './trophy-info-modal'
 import { TROPHY_TIER_STYLES } from 'web/components/trophies/trophy-styles'
@@ -435,7 +435,7 @@ export function TrophyCard(props: {
                 )}
                 onClick={() => onClaim(definition.id, viewing.id)}
                 disabled={!!claimingId}
-                aria-label={`Collect ${formatPrizeText(claimPrize).join(', ')}`}
+                aria-label={`Collect. ${getPrizeScreenReaderText(claimPrize)}`}
               >
                 {claiming ? (
                   'Collecting...'

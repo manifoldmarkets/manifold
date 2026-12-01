@@ -30,9 +30,7 @@ export function TrophyPrizeChip(props: {
         type="button"
         className="inline-flex w-fit max-w-full cursor-help flex-wrap justify-center gap-x-1 rounded-xl bg-teal-100 px-2 py-0.5 text-center text-[11px] font-semibold text-teal-700"
       >
-        <span className="sr-only">
-          Prize: {formatPrizeText(prize).join(', ')}
-        </span>
+        <span className="sr-only">{getPrizeScreenReaderText(prize)}</span>
         <span aria-hidden className="contents">
           <PrizeChipParts parts={parts} />
         </span>
@@ -60,6 +58,16 @@ export function PrizeExplanation(props: { prize: TrophyPrizeTotal }) {
       ))}
     </div>
   )
+}
+
+/** The prize and what it means, for screen readers: the hover text is on
+ * the wrapper, not the focused button. */
+export function getPrizeScreenReaderText(prize: TrophyPrizeTotal) {
+  const notes = getPrizeNotes(
+    prize.freezes,
+    prize.membership.map((m) => m.tier)
+  )
+  return [`Prize: ${formatPrizeText(prize).join(', ')}.`, ...notes].join(' ')
 }
 
 /** What a streak freeze and each membership in a prize is, one line each. */

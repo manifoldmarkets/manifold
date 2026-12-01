@@ -339,8 +339,8 @@ export const TROPHY_DEFINITIONS: TrophyDefinition[] = [
   {
     id: 'starter-questions',
     label: 'First Question',
-    description: `Ask a question that ${STARTER_QUESTION_MIN_TRADERS} people bet on`,
-    about: "Only public questions count. Polls and bounties don't.",
+    description: `Ask a public question that ${STARTER_QUESTION_MIN_TRADERS} people bet on`,
+    about: "Polls and bounties don't count.",
     category: 'starter',
     statKey: 'starterPopularMarkets',
     unit: 'questions',
@@ -845,6 +845,29 @@ export function getPublicStarterStats(
     shown[key] = Math.max(0, ...claimed.filter((t) => Number.isFinite(t)))
   }
   return shown
+}
+
+/** Paid milestones other callers may see. A zero-prize receipt from the
+ * launch backfill marks Stay in the Loop or Member as reached without a
+ * public claim, so for those only claimed milestones are shown. */
+export function getPublicRewarded(
+  rewarded: TrophyMilestoneRef[],
+  claims: TrophyMilestoneRef[]
+): TrophyMilestoneRef[] {
+  const privateIds = new Set(
+    TROPHY_DEFINITIONS.filter(
+      (d) =>
+        isStarterTrophy(d) &&
+        PRIVATE_STARTER_STAT_KEYS.some((key) => key === d.statKey)
+    ).map((d) => d.id)
+  )
+  return rewarded.filter(
+    (r) =>
+      !privateIds.has(r.trophyId) ||
+      claims.some(
+        (c) => c.trophyId === r.trophyId && c.milestoneId === r.milestoneId
+      )
+  )
 }
 
 /** The top milestone threshold of a starter stat: counting past it changes
@@ -1479,7 +1502,7 @@ export function getStarterMilestoneHint(next: {
       return {
         cta: 'Ask a question',
         href: '/create',
-        text: `Ask a question that gets ${STARTER_QUESTION_MIN_TRADERS} traders`,
+        text: `Ask a public question that gets ${STARTER_QUESTION_MIN_TRADERS} traders`,
       }
     case 'starterReferrals':
       return {

@@ -16,8 +16,9 @@ import { formatPrizeText } from './trophy-prize-chip'
 
 const NAV_FRESH_MS = 5 * 60_000
 const BET_REFRESH_MS = 30_000
-// A market page records its view as it loads.
-const VIEW_RECORD_DELAY_MS = 3_000
+// A market page records its view as it loads; the API queues the write.
+// If it lands later still, the next page change reads it.
+const VIEW_RECORD_DELAY_MS = 5_000
 
 export function TrophyNudgeProvider(props: { children: ReactNode }) {
   const { user, achievements, trophies, ready, loading, refreshAchievements } =

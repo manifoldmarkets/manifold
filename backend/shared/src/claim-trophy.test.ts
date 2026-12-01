@@ -450,8 +450,14 @@ describe('the starter launch backfill', () => {
     expect(profile.claims.map((c) => c.trophyId)).not.toContain(
       'starter-membership'
     )
-    expect(profile.rewarded).toHaveLength(5)
-    expect(profile.rewarded).toEqual(expect.arrayContaining(preview!))
+    // Visitors don't see the Member receipt either; the owner does.
+    expect(profile.rewarded).toHaveLength(4)
+    expect(profile.rewarded.map((r) => r.trophyId)).not.toContain(
+      'starter-membership'
+    )
+    const own = await trophiesOf('old', 'old')
+    expect(own.rewarded).toHaveLength(5)
+    expect(own.rewarded).toEqual(expect.arrayContaining(preview!))
     expect(
       await rows(`select distinct mana, freezes, membership_tier, membership_days, membership_status, txn_id
       from user_trophy_rewards where user_id = 'old'`)
