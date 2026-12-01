@@ -173,14 +173,14 @@ describe('trophy definitions', () => {
     }
   })
 
-  it('counts 13 lifetime trophies and 12 getting started trophies', () => {
+  it('counts 14 lifetime trophies and 12 getting started trophies', () => {
     const count = (defs: typeof TROPHY_DEFINITIONS) => [
       defs.length,
       defs.reduce((sum, d) => sum + d.milestones.length, 0),
     ]
-    expect(count(getTrophyDefinitionsFor(false))).toEqual([13, 116])
+    expect(count(getTrophyDefinitionsFor(false))).toEqual([14, 126])
     expect(count(TROPHY_DEFINITIONS.filter(isStarterTrophy))).toEqual([12, 27])
-    expect(count(TROPHY_DEFINITIONS)).toEqual([25, 143])
+    expect(count(TROPHY_DEFINITIONS)).toEqual([26, 153])
     expect(ONBOARDING_MILESTONES).toHaveLength(28)
   })
 
@@ -192,7 +192,7 @@ describe('trophy definitions', () => {
 })
 
 describe('nightly ranks', () => {
-  it('ranks exactly the eight ranked trophies', () => {
+  it('ranks exactly the nine ranked trophies', () => {
     expect(RANKED_TROPHY_DEFINITIONS.map((d) => d.id)).toEqual([
       'net-worth',
       'prediction-streak',
@@ -201,6 +201,7 @@ describe('nightly ranks', () => {
       'creator-traders',
       'liked-comments',
       'leagues',
+      'best-season',
       'charity-giveaways',
     ])
     // Legacy Charity can't grow any more, so it has no ranks.

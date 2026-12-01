@@ -3319,6 +3319,8 @@ export const API = (_apiTypeCheck = {
       charityDonatedMana: number
       // All-time mana spent on charity giveaway entries.
       charityGiveawayMana: number
+      // Most mana earned in one finished league season, in whole mana.
+      bestSeasonEarnings: number
       ranks: RanksType
     },
     props: z

@@ -1,6 +1,6 @@
 # Trophies
 
-The 13 main trophies have 116 milestones. The ten-step Spectrum runs from green through teal, blue, indigo, purple, pink, crimson, orange and gold to prismatic. Net Worth has nine steps and skips teal. Legacy Charity keeps six colours (green, blue, purple, crimson, gold and prismatic). Close Call has one step. The 12 Getting Started trophies have 27 additional milestones.
+The 14 main trophies have 126 milestones. The ten-step Spectrum runs from green through teal, blue, indigo, purple, pink, crimson, orange and gold to prismatic. Net Worth has nine steps and skips teal. Legacy Charity keeps six colours (green, blue, purple, crimson, gold and prismatic). Close Call has one step. The 12 Getting Started trophies have 27 additional milestones.
 
 `common/src/trophies.ts` defines thresholds, titles, claim eligibility and pin rules. Claiming records the selected milestone and all lower ones in `user_trophy_milestones`. The records last. Each milestone pays its prize once (see [Prizes](#prizes)). Retired IDs are ignored. Keep IDs stable after launch. Milestone IDs use lower-case letters, digits and hyphens only.
 
@@ -13,6 +13,8 @@ A drop lowers the displayed Net Worth tier. A higher previous tier appears as hi
 **Close Call** has one milestone: a streak freeze saved your streak. The nightly `reset-betting-streaks` job adds one to `users.data.streakFreezesUsed` in the same update that uses the freeze, so saves from before that job's deploy don't count. The trophy has no nightly title.
 
 **Charity Giveaways** adds up the mana an account has spent on charity giveaway entries (`charity_giveaway_tickets.mana_spent`), from Entry Holder (M100) to Saint (M100,000). Entries are paid from the balance and never refunded, so the total only rises. Entry Holder pays its M100 back, with green's freeze; the other steps pay by colour. It is ranked; **Legacy Charity**, which counts the old program's donations and can't grow, is not. Use sweepstakes wording for it: "entries".
+
+**Best Season** is the most mana an account earned in one league season (`leagues.mana_earned`), counting finished seasons only (`leagues_season_end_times.status = 'complete'`; Tod, 1 Dec): a running season's earnings move both ways until it ends. Payday (M250) to All-Time Great (M250,000). It is ranked, and pays membership days only (Tod, 1 Dec), since leagues already pay mana prizes: a day of Plus for each of the first two steps, rising to 14 days of Pro at the top. Its badge art, and its Super, Mega and #1 art, are still to come (`ART_PENDING` and `RANK_ART_PENDING` in `trophies-art.test.ts`).
 
 **Profitable Markets** runs from Lucky (10), Steady (25), Savvy (50), Shrewd (100), Tactician (250), Sage (400), Seer (500) and Sharpe (750) to Clairvoyant (1,000) and Oracle (2,000). Talent Scout requires 25 qualifying referrals.
 
@@ -32,6 +34,7 @@ The main scheduler runs `update-trophy-ranks` at 4:10 AM Los Angeles time after 
 | Liked Comments     | Distinct visible market or legacy post comments by the holder that another eligible person liked                             |
 | Leagues            | Silver, Gold, Platinum and Diamond score 1–4. Each Masters season adds one to 4. GOAT requires 8 Masters seasons (level 12). |
 | Charity Giveaways  | All-time mana spent on charity giveaway entries                                                                              |
+| Best Season        | Most mana earned in one finished league season, in whole mana                                                                |
 
 For Net Worth, an active trader has placed a trade or order in the last 90 days, or has an open order that can still fill. The 90-day window runs from placement and includes perpetuals orders and maker orders that have since filled. To qualify through an older open order, the holder needs at least M1 in spendable mana and trading must be enabled for the market's token. The order must have remaining quantity, be uncancelled and unexpired, and be on a market that is still trading with an unresolved answer if it specifies one.
 

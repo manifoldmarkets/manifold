@@ -199,6 +199,7 @@ export const TROPHY_STAT_KEYS = [
   'charityDonatedMana',
   'charityGiveawayMana',
   'leagueLevel',
+  'bestSeasonEarnings',
   'accountAgeYears',
 ] as const
 export type TrophyStatKey = (typeof TROPHY_STAT_KEYS)[number]
@@ -575,6 +576,31 @@ export const TROPHY_DEFINITIONS: TrophyDefinition[] = [
       m('dynasty', 'Dynasty', '🏛', 9, 'orange'),
       m('legend', 'Legend', '🌟', 10, 'gold'),
       m('goat', 'GOAT', '🐐', 12, 'prismatic'),
+    ],
+  },
+  {
+    id: 'best-season',
+    label: 'Best Season',
+    description: 'Earn mana in a single league season',
+    // Finished seasons only (Tod, 1 Dec): a running season's earnings move
+    // both ways until it ends, so a claim could be for mana gone by then.
+    about:
+      'Your best finished season counts. The season in progress counts once it ends.',
+    category: 'prestige',
+    statKey: 'bestSeasonEarnings',
+    unit: 'mana',
+    ranked: true,
+    milestones: [
+      m('payday', 'Payday', '💵', 250, 'green'),
+      m('solid-season', 'Solid Season', '📈', 500, 'teal'),
+      m('good-month', 'Good Month', '🗓', 1_000, 'blue'),
+      m('big-month', 'Big Month', '💰', 2_500, 'indigo'),
+      m('breakout', 'Breakout', '🚀', 5_000, 'purple'),
+      m('top-form', 'Top Form', '🏅', 10_000, 'pink'),
+      m('banner-season', 'Banner Season', '🏁', 25_000, 'crimson'),
+      m('season-to-remember', 'Season to Remember', '🌟', 50_000, 'orange'),
+      m('record-breaker', 'Record Breaker', '📣', 100_000, 'gold'),
+      m('all-time-great', 'All-Time Great', '👑', 250_000, 'prismatic'),
     ],
   },
   {

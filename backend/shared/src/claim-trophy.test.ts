@@ -1103,6 +1103,43 @@ describe('other trophies', () => {
     ])
   })
 
+  it('claims Best Season from finished seasons only, paying membership days', async () => {
+    await addUser('u', { createdTime: START - 1 })
+    // Season 11 is finished; season 12 is still running and doesn't count.
+    await rows(
+      `insert into leagues (season, division, cohort, user_id, mana_earned) values
+        (11, 2, 'c1', 'u', 999.9), (12, 3, 'c1', 'u', 50000)`
+    )
+    expect((await loadLive('u')).bestSeasonEarnings).toBe(999)
+    jest.mocked(loadUserAchievements).mockImplementationOnce(loadLive)
+    await expect(claim('u', 'best-season', 'good-month')).rejects.toMatchObject(
+      { code: 403 }
+    )
+
+    jest.mocked(loadUserAchievements).mockImplementationOnce(loadLive)
+    const result = await claim('u', 'best-season', 'solid-season')
+    expect(result.newlyClaimed.map((c) => c.milestoneId)).toEqual([
+      'payday',
+      'solid-season',
+    ])
+    // Membership days only: a day of Plus for each.
+    expect(result.prize.mana).toBe(0)
+    expect(result.prize.freezes).toBe(0)
+    expect(result.prize.membership.map((m) => m.tier)).toEqual(
+      result.prize.membership.map(() => 'basic')
+    )
+    expect(result.prize.membership.reduce((sum, m) => sum + m.days, 0)).toBe(2)
+    // No freezes paid: the account still has none set.
+    expect(await freezesOf('u')).toBeNull()
+
+    await updateTrophyRanks()
+    expect((await trophiesOf('u')).ranks).toContainEqual({
+      trophyId: 'best-season',
+      rank: 1,
+      value: 999,
+    })
+  })
+
   it('crosses Account Age thresholds on the UTC calendar anniversary', async () => {
     await addUser('u')
     // now() is fixed within a transaction. PostgreSQL interval addition
@@ -1649,8 +1686,15 @@ describe('nightly trophy ranks', () => {
         ('maker', 'comment-1', 'comment', 'like', 'second-liker'),
         ('maker', 'banned-like', 'comment', 'like', 'maker');
 
-      insert into leagues (season, division, cohort, user_id)
-        select i, 6, 'c1', 'maker' from generate_series(1, 8) i;
+      -- Eight finished Masters seasons; the best earned M300k. The running
+      -- season's bigger number doesn't count for Best Season.
+      insert into leagues_season_end_times
+        select i, 'complete' from generate_series(1, 8) i on conflict do nothing;
+      insert into leagues (season, division, cohort, user_id, mana_earned)
+        select i, 6, 'c1', 'maker', case when i = 3 then 300000.7 else 1000 end
+        from generate_series(1, 8) i;
+      insert into leagues (season, division, cohort, user_id, mana_earned)
+        values (12, 6, 'c1', 'maker', 900000);
       -- Two giveaways add up past the top tier; below it, no rank.
       insert into charity_giveaway_tickets (giveaway_num, charity_id, user_id, num_tickets, mana_spent)
         values (1, 'c', 'maker', 10, 60000), (2, 'c', 'maker', 10, 40000.5),
@@ -1680,8 +1724,9 @@ describe('nightly trophy ranks', () => {
       profitableMarketsCount: 2004,
       likedComments: 1000,
       referredTraders: 1,
-      leagueLevel: 12,
+      leagueLevel: 13,
       charityGiveawayMana: 100000,
+      bestSeasonEarnings: 300000,
     })
     expect((await loadLive('liker')).charityGiveawayMana).toBe(99999)
     const { ranks } = await trophiesOf('maker')

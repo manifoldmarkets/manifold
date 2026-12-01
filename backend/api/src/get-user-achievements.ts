@@ -113,6 +113,7 @@ export async function loadUserAchievements(
     modTicketsResolved: Number(result?.mod_tickets_resolved ?? 0),
     charityDonatedMana: Number(result?.charity_donated_mana ?? 0),
     charityGiveawayMana: Number(result?.charity_giveaway_mana ?? 0),
+    bestSeasonEarnings: Number(result?.best_season_earnings ?? 0),
     ranks,
   }
 }
@@ -210,6 +211,7 @@ type StatsRow = {
   mod_tickets_resolved: number | null
   charity_donated_mana: number | null
   charity_giveaway_mana: number | null
+  best_season_earnings: number | null
   ranks_json: Partial<Record<RankKey, number | null>> | null
 }
 
@@ -296,6 +298,14 @@ const STATS_QUERY = `with
       max(mana_earned) as largest_league_season_earnings
     from leagues
     where user_id = $[userId]
+  ),
+  -- Best Season: finished seasons only, since a running season's earnings
+  -- move both ways until it ends. Whole mana, as in update-trophy-ranks.
+  best_season as (
+    select floor(coalesce(max(l.mana_earned), 0)) as best_season_earnings
+    from leagues l
+    join leagues_season_end_times e on e.season = l.season and e.status = 'complete'
+    where l.user_id = $[userId]
   ),
   comments as (
     select
@@ -388,6 +398,7 @@ const STATS_QUERY = `with
     mod_tickets.mod_tickets_resolved,
     charity.charity_donated_mana,
     giveaway.charity_giveaway_mana,
+    best_season.best_season_earnings,
     json_build_object(
       'creatorTraders', (select creator_traders_rank from mv_ach_creator_traders where user_id = $[userId]),
       'totalReferrals', (select total_referrals_rank from mv_ach_referrals where user_id = $[userId]),
@@ -422,6 +433,7 @@ const STATS_QUERY = `with
   left join charity on true
   left join giveaway on true
   left join leagues_cte on true
+  left join best_season on true
   left join comments on true
   left join created on true
   left join account_age on true

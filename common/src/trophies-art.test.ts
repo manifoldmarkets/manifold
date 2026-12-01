@@ -20,18 +20,35 @@ const ART_PENDING: readonly string[] = [
   'starter-views/window-shopper',
   'starter-views/sightseer',
   'starter-views/well-read',
+  ...[
+    'payday',
+    'solid-season',
+    'good-month',
+    'big-month',
+    'breakout',
+    'top-form',
+    'banner-season',
+    'season-to-remember',
+    'record-breaker',
+    'all-time-great',
+  ].map((id) => `best-season/${id}`),
 ]
+// Ranked trophies whose Super, Mega and #1 art is still to come. The page
+// falls back to the milestone emoji.
+const RANK_ART_PENDING: readonly string[] = ['best-season']
 
 // Every milestone has badge art (dev-docs/trophies/art-guide.md). The page
 // falls back to the emoji, so a missing image would otherwise go unnoticed.
 describe('trophy badge art', () => {
-  it('exists for every rank tier of every ranked trophy', () => {
+  it('exists for every rank tier of every ranked trophy except those pending', () => {
     const missing = RANKED_TROPHY_DEFINITIONS.flatMap((def) =>
       TROPHY_RANK_TIERS.map(({ tier }) =>
         getTrophyRankBadgeImagePath(def.id, tier)
-      ).filter((path) => !publicFile(path))
+      )
+        .filter((path) => !publicFile(path))
+        .map(() => def.id)
     )
-    expect(missing).toEqual([])
+    expect([...new Set(missing)].sort()).toEqual([...RANK_ART_PENDING].sort())
   })
 
   it('never uses a rank tier name as a milestone id', () => {

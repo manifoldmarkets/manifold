@@ -129,6 +129,12 @@ const valueQueries: Record<string, string> = {
   // Same whole-mana sum as get-user-achievements.
   'charity-giveaways': `select user_id, floor(sum(mana_spent)) as value
     from charity_giveaway_tickets group by user_id`,
+  // Same as get-user-achievements: the best finished season, in whole mana.
+  'best-season': `select l.user_id, floor(max(l.mana_earned)) as value
+    from leagues l
+    join leagues_season_end_times e on e.season = l.season and e.status = 'complete'
+    where l.mana_earned is not null
+    group by l.user_id`,
 }
 
 // PostgreSQL numeric sorts NaN above Infinity.

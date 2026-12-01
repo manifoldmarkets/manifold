@@ -134,6 +134,20 @@ export const MILESTONE_PRIZES: Record<string, Record<string, TrophyPrize>> = {
   // A first M100 entry pays its M100 back (Tod, 29 Nov), with green's
   // freeze. The other steps pay by colour.
   'charity-giveaways': { 'entry-holder': { mana: 100, freezes: 1 } },
+  // Membership days only (Tod, 1 Dec): leagues already pay mana prizes. A
+  // little more than the colour's days, as there's no mana or freeze.
+  'best-season': {
+    payday: { membership: plusDays(1) },
+    'solid-season': { membership: plusDays(1) },
+    'good-month': { membership: plusDays(2) },
+    'big-month': { membership: plusDays(3) },
+    breakout: { membership: plusDays(5) },
+    'top-form': { membership: plusDays(7) },
+    'banner-season': { membership: proDays(3) },
+    'season-to-remember': { membership: proDays(5) },
+    'record-breaker': { membership: proDays(7) },
+    'all-time-great': { membership: proDays(14) },
+  },
 }
 
 // Newcomer (Account Age, day one): starter accounts get mana to start with,
