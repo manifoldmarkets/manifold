@@ -136,7 +136,8 @@ it.each([
   { sportsFixture: true },
   { sportsLeagueKey: 'nhl' },
   { creatorId: 'ordinary-user' },
-  { sportsEventId: 'bdl:atp:123:1-2', sportsLeagueKey: 'atp' },
+  // A field market (a tournament winner) is not a game.
+  { sportsEventId: 'bdl:pga:123', sportsLeagueKey: 'pga' },
 ])('excludes unrelated or unofficial BDL markets %o', (fields) =>
   expect(project(fields)).toBeNull()
 )
@@ -223,3 +224,63 @@ it.each(['FINISHED', 'FINAL', 'AWARDED'])(
     expect(row({ sportsLiveStatus: 'IN_PLAY' }, true)?.finalScore).toBeNull()
   }
 )
+
+it('gives a UFC fight a game row, with "Draw or no contest" as its third outcome', () => {
+  const fight = [
+    { id: 'lopes', text: 'Diego Lopes', index: 0, prob: 0.42 },
+    { id: 'oliveira', text: 'Charles Oliveira', index: 1, prob: 0.56 },
+    { id: 'nc', text: 'Draw or no contest', index: 2, prob: 0.02 },
+  ] as Answer[]
+  const game = project(
+    {
+      sportsEventId: 'bdl:mma:20426187:5106-11357',
+      sportsLeagueKey: 'mma',
+      sportsLeague: 'MMA',
+      sportsHomeTeam: 'Charles Oliveira',
+      sportsAwayTeam: 'Diego Lopes',
+      sportsHomeTeamId: '5106',
+      sportsAwayTeamId: '11357',
+    },
+    fight
+  )
+  expect(game).toMatchObject({
+    sportsLeagueKey: 'mma',
+    sport: 'mma',
+    home: { answerId: 'oliveira', name: 'Charles Oliveira' },
+    away: { answerId: 'lopes', name: 'Diego Lopes' },
+    draw: { answerId: 'nc', prob: 0.02, label: 'Draw/NC' },
+  })
+  // Only UFC reads that answer as the third outcome.
+  expect(
+    project({}, [...answers, { ...fight[2], index: 2 }] as Answer[])
+  ).toBeNull()
+})
+
+it('gives an ATP match a two-player game row with no draw', () => {
+  const match = [
+    { id: 'sinner', text: 'Jannik Sinner', index: 0, prob: 0.7 },
+    { id: 'alcaraz', text: 'Carlos Alcaraz', index: 1, prob: 0.3 },
+  ] as Answer[]
+  const game = project(
+    {
+      sportsEventId: 'bdl:atp:555:1-2',
+      sportsLeagueKey: 'atp',
+      sportsLeague: 'ATP',
+      sportsHomeTeam: 'Jannik Sinner',
+      sportsAwayTeam: 'Carlos Alcaraz',
+      sportsHomeTeamId: '1',
+      sportsAwayTeamId: '2',
+    },
+    match
+  )
+  expect(game).toMatchObject({
+    sportsLeagueKey: 'atp',
+    home: { answerId: 'sinner' },
+    away: { answerId: 'alcaraz' },
+    draw: null,
+  })
+  // A field market (PGA) is still not a game.
+  expect(
+    project({ sportsEventId: 'bdl:pga:1', sportsLeagueKey: 'pga' }, match)
+  ).toBeNull()
+})

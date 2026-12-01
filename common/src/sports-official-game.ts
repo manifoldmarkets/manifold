@@ -24,8 +24,13 @@ import {
 import { teamCodeForLeague } from './sports-team-codes'
 import { HOUR_MS } from './util/time'
 
-// A game market is multiple choice: home, away, and Draw for soccer. Binary
-// game markets from an early build (dev only) don't get a row.
+// A game market is multiple choice: home, away, and Draw for soccer (or
+// "Draw or no contest" for a UFC fight). Team games, esports series and
+// one-on-one matches (UFC, ATP) get a row. Binary game markets from an early
+// build (dev only) don't.
+const GAME_ARCHETYPES = ['team-2way', 'team-3way', 'series', 'h2h']
+const isNoContestAnswer = (text: string) =>
+  text.trim().toLowerCase() === 'draw or no contest'
 export function toOfficialGame(
   c: Contract,
   answers: Answer[],
@@ -46,7 +51,7 @@ export function toOfficialGame(
     bdlEnabled &&
     (provider === 'bdl' || parseBdlEventId(sportsEventId)) &&
     (!league ||
-      !['team-2way', 'team-3way', 'series'].includes(league.archetype) ||
+      !GAME_ARCHETYPES.includes(league.archetype) ||
       d.sportsMarketType !== 'moneyline')
   )
     return null
@@ -64,7 +69,11 @@ export function toOfficialGame(
     : undefined
 
   const ordered = sortBy(answers, 'index')
-  const drawAnswer = ordered.find((a) => isDrawAnswer(a.text))
+  const noContest =
+    league?.tieRule === 'draw-or-no-contest-answer'
+      ? ordered.find((a) => isNoContestAnswer(a.text))
+      : undefined
+  const drawAnswer = noContest ?? ordered.find((a) => isDrawAnswer(a.text))
   const teams = ordered.filter((a) => a !== drawAnswer)
   if (teams.length !== 2) return null
   const [homeAnswer, awayAnswer] = homeAndAway(
@@ -76,7 +85,11 @@ export function toOfficialGame(
   const home = toTeam(homeAnswer, label, leagueKey, d.sportsHomeTeamId)
   const away = toTeam(awayAnswer, label, leagueKey, d.sportsAwayTeamId)
   const draw = drawAnswer
-    ? { answerId: drawAnswer.id, prob: drawAnswer.prob }
+    ? {
+        answerId: drawAnswer.id,
+        prob: drawAnswer.prob,
+        ...(noContest && { label: 'Draw/NC' }),
+      }
     : null
   const winnerAnswerId =
     isResolved && !isCanceled

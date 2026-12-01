@@ -85,6 +85,7 @@ export function toSportsMatch(g: ScheduleGame): SportsMatch {
     teamAAnswerId: g.home.answerId,
     teamBAnswerId: g.away.answerId,
     drawAnswerId: g.draw?.answerId,
+    ...(g.draw?.label && { drawLabel: g.draw.label }),
     liveScore: g.liveScore
       ? {
           home: g.liveScore.home,
@@ -154,6 +155,7 @@ export function GameRow(props: {
 
   const drawWon = !!game.draw && game.winnerAnswerId === game.draw.answerId
   const displayTeams = getGameDisplayTeams(game)
+  const drawLabel = game.draw?.label ?? 'Draw'
   const matchupLabel = game.draw
     ? `${game.home.name} vs ${game.away.name}`
     : `${game.away.name} at ${game.home.name}`
@@ -275,7 +277,8 @@ export function GameRow(props: {
                   drawWon ? 'text-ink-900 font-semibold' : 'text-ink-500'
                 )}
               >
-                Draw{drawWon && ' ✓'}
+                {drawLabel}
+                {drawWon && ' ✓'}
               </span>
               <StakeLine stake={stakeOn(game.draw.answerId)} />
             </Col>
@@ -288,7 +291,7 @@ export function GameRow(props: {
                 e.stopPropagation()
                 onBet('draw')
               }}
-              label="Bet on a draw"
+              label={`Bet on ${drawLabel}`}
             />
           </Row>
         )}
@@ -480,7 +483,7 @@ export function GameRow(props: {
                       type="button"
                       disabled={!canBet}
                       onClick={() => onBet('draw')}
-                      aria-label={`Bet on a draw (${formatFeedPrice(
+                      aria-label={`Bet on ${drawLabel} (${formatFeedPrice(
                         game.draw.prob
                       )})${
                         backsOutcome(stakeOn(game.draw.answerId))
@@ -493,7 +496,7 @@ export function GameRow(props: {
                           '!bg-teal-500 !text-white hover:!bg-teal-600'
                       )}
                     >
-                      Draw
+                      {drawLabel}
                       <br />
                       {formatFeedPrice(game.draw.prob)}
                     </button>
@@ -784,7 +787,7 @@ function ThreeWayStrip(props: {
       {draw && (
         <StripCell
           prob={draw.prob}
-          betLabel="Bet on a draw"
+          betLabel={`Bet on ${draw.label ?? 'Draw'}`}
           muted
           won={drawWon}
           lost={finished && game.isResolved && !drawWon}
@@ -794,7 +797,7 @@ function ThreeWayStrip(props: {
           stake={stake?.byAnswer[draw.answerId]}
           reserveStake={!!stake}
         >
-          Draw
+          {draw.label ?? 'Draw'}
         </StripCell>
       )}
       {second}

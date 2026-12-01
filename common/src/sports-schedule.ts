@@ -1267,7 +1267,8 @@ export interface ScheduleGame extends ScheduleScoreFields {
   resolutionTime: number | null
   home: ScheduleTeam
   away: ScheduleTeam
-  draw: { answerId: string; prob: number } | null
+  /** The third outcome. `label` names it where it isn't a plain draw (UFC: "Draw/NC"). */
+  draw: { answerId: string; prob: number; label?: string } | null
   volume: number
   uniqueBettorCount: number
   liveScore: {
