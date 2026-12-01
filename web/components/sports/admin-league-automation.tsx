@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { BDL_LEAGUES, BdlLeagueKey } from 'common/bdl/leagues'
 import {
   AUTOMATION_WAVES,
+  isAutomationLeague,
   LeagueAutomationRow,
   LeagueAutomationChange,
   MAX_KICKOFF_KEEP_AMOUNT,
@@ -19,6 +20,7 @@ import {
   AdminLeagueGroups,
   type AdminLeagueSelection,
 } from './admin-league-filter'
+import { LeagueCreation, SwitchOnDialog } from './admin-bdl-creation'
 import { api } from 'web/lib/api/api'
 
 const waves: Partial<Record<BdlLeagueKey, number>> = AUTOMATION_WAVES
@@ -231,7 +233,10 @@ export function AdminLeagueAutomation({
     revision: number
     rows: LeagueAutomationRow[] | null
   }>()
-  const data = response?.revision === revision ? response.rows : undefined
+  // The last rows stay up while a refresh runs, so previews and receipts in
+  // the rows survive a save. Their controls wait for the fresh rows.
+  const fresh = response?.revision === revision
+  const data = response?.rows
   const refresh = () => setRevision((n) => n + 1)
   useEffect(() => {
     const controller = new AbortController()
@@ -249,6 +254,8 @@ export function AdminLeagueAutomation({
     return () => controller.abort()
   }, [revision])
   const [editing, setEditing] = useState<Settings>()
+  // A league being switched on waits here while its preview shows.
+  const [switching, setSwitching] = useState<Settings>()
   const writing = useRef(false)
   const [message, setMessage] = useState('')
   const save = async (changes: LeagueAutomationChange[]) => {
@@ -271,7 +278,7 @@ export function AdminLeagueAutomation({
       setBusy(false)
     }
   }
-  if (data === null)
+  if (fresh && data === null)
     return (
       <div role="alert" className="flex items-center gap-3">
         Could not load league settings.{' '}
@@ -281,15 +288,18 @@ export function AdminLeagueAutomation({
       </div>
     )
   if (!data) return <LoadingIndicator />
+  const locked = busy || !fresh
   const rows = new Map(data.map((row) => [row.scope, row]))
   return (
     <section aria-label="BALLDONTLIE league automation" className="grid gap-4">
       <div>
         <h2 className="text-lg font-semibold">League automation</h2>
         <p className="text-ink-600 text-sm">
-          Switch on a league to create eligible markets. Switching it off stops
-          new funding. Existing markets continue to settle and receive
-          corrections.
+          Switch on a league to create eligible markets every hour (at :11,
+          esports at :15); you see what it would create first. Switching it off
+          stops new funding. Existing markets continue to settle and receive
+          corrections. Preview any league, and create ticked games even while it
+          is off.
         </p>
       </div>
       <p
@@ -299,6 +309,22 @@ export function AdminLeagueAutomation({
       >
         {message}
       </p>
+      {switching && isAutomationLeague(switching.league.scope) && (
+        <SwitchOnDialog
+          league={switching.league.scope}
+          onCancel={() => setSwitching(undefined)}
+          onConfirm={() => {
+            const { league, wave, global } = switching
+            setSwitching(undefined)
+            // Only enable against the full set of caps shown to the operator.
+            void save([
+              { expected: league, next: { ...league, enabled: true } },
+              { expected: wave, next: wave },
+              { expected: global, next: global },
+            ])
+          }}
+        />
+      )}
       <AdminLeagueGroups selected={selectedLeague}>
         {(key) => {
           const label = BDL_LEAGUES[key].label
@@ -340,16 +366,18 @@ export function AdminLeagueAutomation({
                     ariaLabel={'Automatic creation for ' + label}
                     on={league.enabled}
                     size="sm"
-                    disabled={busy || !!editing}
+                    disabled={locked || !!editing || !!switching}
                     setOn={(enabled) => {
-                      const changes = [
-                        { expected: league, next: { ...league, enabled } },
-                      ]
-                      // Only enable against the full set of caps shown to the operator.
-                      if (enabled)
-                        for (const shared of [wave, global])
-                          changes.push({ expected: shared, next: shared })
-                      void save(changes)
+                      setMessage('')
+                      // On waits for the preview; off needs none.
+                      if (enabled) setSwitching({ league, wave, global })
+                      else
+                        void save([
+                          {
+                            expected: league,
+                            next: { ...league, enabled: false },
+                          },
+                        ])
                     }}
                   />
                   <span className="font-semibold">{label}</span>
@@ -376,7 +404,7 @@ export function AdminLeagueAutomation({
                   color="gray-white"
                   aria-label={'Edit ' + label + ' settings'}
                   aria-expanded={open}
-                  disabled={busy || (!!editing && !open)}
+                  disabled={locked || (!!editing && !open)}
                   onClick={() => {
                     setMessage('')
                     setEditing(open ? undefined : { league, wave, global })
@@ -389,9 +417,17 @@ export function AdminLeagueAutomation({
                 <LeagueEditor
                   settings={editing}
                   wave={waveNumber}
-                  busy={busy}
+                  busy={locked}
                   save={(changes) => void save(changes)}
                   close={() => setEditing(undefined)}
+                />
+              )}
+              {isAutomationLeague(key) && (
+                <LeagueCreation
+                  league={key}
+                  enabled={league.enabled}
+                  expanded={selectedLeague !== 'all'}
+                  disabled={locked}
                 />
               )}
             </li>
