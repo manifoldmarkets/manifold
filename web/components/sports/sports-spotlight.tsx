@@ -68,12 +68,19 @@ export function SportsSpotlight<T extends SpotlightItem>(props: {
     'sports-spotlight-paused'
   )
   const hovered = useMouseOver(rootRef)
+  const inView = useInView(rootRef)
   const [focused, setFocused] = useState(false)
   const [held, setHeld] = useState(false)
   const holdTimer = useRef<ReturnType<typeof setTimeout>>()
   useEffect(() => () => clearTimeout(holdTimer.current), [])
   const rotates = many && !reducedMotion
-  const running = rotates && !paused && !hovered && !focused && !held && visible
+  // Scrolled out of view it waits, so the page never changes under a reader.
+  const running =
+    rotates && !paused && !hovered && !focused && !held && visible && inView
+  // On a phone a short hero padded to the tallest one wastes a screen of
+  // space, so the box takes the shown hero's height and eases between them.
+  const phone = useIsPhone()
+  const [phoneHeight, setPhoneHeight] = useState<number>()
 
   // An element removed while focused takes the focus with it, without a blur.
   const itemsKey = items.map((item) => item.id).join(',')
@@ -182,13 +189,27 @@ export function SportsSpotlight<T extends SpotlightItem>(props: {
           )}
         </div>
       )}
-      <div className="grid min-w-0">
+      <div
+        className={clsx(
+          'grid min-w-0',
+          phone && many && 'items-start overflow-hidden'
+        )}
+        style={
+          phone && many && phoneHeight !== undefined
+            ? {
+                height: phoneHeight,
+                transition: reducedMotion ? undefined : 'height 300ms ease-out',
+              }
+            : undefined
+        }
+      >
         {items.map((item, index) => (
           <SpotlightSlide
             key={item.id}
             id={panelId(index)}
             labelledBy={many ? tabId(index) : undefined}
             active={index === activeIndex}
+            onHeight={phone && many ? setPhoneHeight : undefined}
           >
             {renderHero(item)}
           </SpotlightSlide>
@@ -271,16 +292,29 @@ function SpotlightSlide(props: {
   id: string
   labelledBy?: string
   active: boolean
+  /** While shown, reports its own height as it changes (the phone layout). */
+  onHeight?: (height: number) => void
   children: ReactNode
 }) {
-  const { active, labelledBy } = props
+  const { active, labelledBy, onHeight } = props
+  const node = useRef<HTMLDivElement | null>(null)
   // The installed React types predate `inert`; set it on the element.
   const setInert = useCallback(
     (el: HTMLDivElement | null) => {
+      node.current = el
       el?.toggleAttribute('inert', !active)
     },
     [active]
   )
+  useEffect(() => {
+    const el = node.current
+    if (!el || !active || !onHeight) return
+    onHeight(el.offsetHeight)
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(() => onHeight(el.offsetHeight))
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [active, onHeight])
   return (
     <div
       ref={setInert}
@@ -306,6 +340,36 @@ function isFocusVisible(el: Element) {
     // Without :focus-visible, count it: holding is the safe side.
     return true
   }
+}
+
+/** Below Tailwind's sm breakpoint. */
+function useIsPhone() {
+  const [phone, setPhone] = useState(false)
+  useEffect(() => {
+    if (typeof window.matchMedia !== 'function') return
+    const query = window.matchMedia('(max-width: 639px)')
+    const update = () => setPhone(query.matches)
+    update()
+    query.addEventListener('change', update)
+    return () => query.removeEventListener('change', update)
+  }, [])
+  return phone
+}
+
+/** Whether at least a quarter of the element is on screen. */
+function useInView(ref: { current: HTMLElement | null }) {
+  const [inView, setInView] = useState(true)
+  useEffect(() => {
+    const el = ref.current
+    if (!el || typeof IntersectionObserver === 'undefined') return
+    const observer = new IntersectionObserver(
+      ([entry]) => setInView(entry.isIntersecting),
+      { threshold: 0.25 }
+    )
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [])
+  return inView
 }
 
 function usePrefersReducedMotion() {
