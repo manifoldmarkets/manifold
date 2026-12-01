@@ -193,6 +193,41 @@ const STARTER_ACCOUNT_STATS_QUERY = `
         and t.from_id = $[userId] and t.amount > 0
     ) as paid_membership`
 
+// Every table the starter stats read.
+export const STARTER_STATS_TABLES = [
+  'contract_bets',
+  'contracts',
+  'user_contract_views',
+  'user_contract_metrics',
+  'group_members',
+  'private_users',
+  'txns',
+  'users',
+  'user_bans',
+] as const
+
+// The launch backfill marks an account done whatever the stats say, so a
+// connection that row security filters (user_contract_views, for one, shows a
+// reader only its own rows) would see nothing, record nothing, and leave every
+// later prize payable. Refuse it before anything is written.
+export async function assertStarterStatsReadable(
+  pg: Pick<SupabaseDirectClient, 'manyOrNone'>
+) {
+  const filtered = await pg.manyOrNone<{ name: string }>(
+    `select t as name from unnest($1::text[]) t
+     where to_regclass(t) is not null and row_security_active(t)`,
+    [STARTER_STATS_TABLES]
+  )
+  if (filtered.length)
+    throw new Error(
+      `Row security hides rows of ${filtered
+        .map((r) => r.name)
+        .join(
+          ', '
+        )} from this connection. Use a role that sees every row (the table owner, or one with bypassrls).`
+    )
+}
+
 // A count from the database, or 0 if it is missing or not a finite number.
 const toCount = (value: number | null | undefined) => {
   const count = Number(value ?? 0)

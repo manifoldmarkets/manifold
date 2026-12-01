@@ -23,16 +23,20 @@ export function TrophyPrizeChip(props: {
     <Tooltip
       text={<PrizeExplanation prize={prize} />}
       className={clsx('inline-flex max-w-full', className)}
-      tooltipClassName="text-left"
+      showOnFocus
     >
-      <span className="inline-flex w-fit max-w-full cursor-help flex-wrap justify-center gap-x-1 rounded-xl bg-teal-100 px-2 py-0.5 text-center text-[11px] font-semibold text-teal-700">
+      {/* A button, so the explanation opens from the keyboard too. */}
+      <button
+        type="button"
+        className="inline-flex w-fit max-w-full cursor-help flex-wrap justify-center gap-x-1 rounded-xl bg-teal-100 px-2 py-0.5 text-center text-[11px] font-semibold text-teal-700"
+      >
         <span className="sr-only">
           Prize: {formatPrizeText(prize).join(', ')}
         </span>
         <span aria-hidden className="contents">
           <PrizeChipParts parts={parts} />
         </span>
-      </span>
+      </button>
     </Tooltip>
   )
 }

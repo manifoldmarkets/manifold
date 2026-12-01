@@ -313,6 +313,9 @@ export function TrophyCard(props: {
           {definition.label}
           {best && ` · Best: ${best.name}`}
         </span>
+        <span className="text-ink-600 text-center text-[11px] leading-snug">
+          {definition.description}
+        </span>
       </Col>
     )
 
@@ -419,7 +422,7 @@ export function TrophyCard(props: {
             <Tooltip
               text={<PrizeExplanation prize={claimPrize} />}
               className="mt-1 block w-full"
-              tooltipClassName="text-left"
+              showOnFocus
             >
               <button
                 className={clsx(

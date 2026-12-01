@@ -21,6 +21,7 @@ jest.mock('shared/create-notification', () => ({
 import {
   STARTER_STATS_BET_LIMIT,
   STARTER_STATS_ROW_LIMIT,
+  assertStarterStatsReadable,
   getStarterStats,
 } from 'shared/starter-trophy-stats'
 import { EMPTY_STARTER_STATS, StarterStats } from 'common/trophies'
@@ -420,6 +421,33 @@ describe('starter bet stats', () => {
       starterMarkets: 1,
       starterDays: 1,
     })
+  })
+})
+
+describe('the launch backfill source', () => {
+  const source = client as unknown as Parameters<
+    typeof assertStarterStatsReadable
+  >[0]
+  it('is refused when row security hides rows from it', async () => {
+    await expect(assertStarterStatsReadable(source)).resolves.toBeUndefined()
+    await db.exec(`
+      alter table user_contract_views enable row level security;
+      create policy own_rows on user_contract_views for select using (false);
+      create role copy_reader;
+      grant select on all tables in schema public to copy_reader;
+      set role copy_reader;
+    `)
+    try {
+      await expect(assertStarterStatsReadable(source)).rejects.toThrow(
+        /Row security hides rows of user_contract_views/
+      )
+    } finally {
+      await db.exec(`
+        reset role;
+        drop policy own_rows on user_contract_views;
+        alter table user_contract_views disable row level security;
+      `)
+    }
   })
 })
 

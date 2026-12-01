@@ -66,14 +66,19 @@ export function TrophyNudgeProvider(props: { children: ReactNode }) {
   // Opening markets counts for Markets Viewed, and no bet follows to trigger
   // a read. So while a Markets Viewed milestone is left, read the Getting
   // Started stats again shortly after each page change, at most every 30 s.
+  // A change inside those 30 s waits for the end of them rather than being
+  // dropped, so the last market opened still shows its toast.
   useEffect(() => {
     if (!userId || !viewsPending || session?.userId !== userId) return
     const current = session
-    if (Date.now() < (current.nextViewRefreshAt ?? 0)) return
+    const delay = Math.max(
+      VIEW_RECORD_DELAY_MS,
+      (current.nextViewRefreshAt ?? 0) - Date.now()
+    )
     const timer = setTimeout(() => {
       current.nextViewRefreshAt = Date.now() + BET_REFRESH_MS
       void refreshUserTrophies(userId)
-    }, VIEW_RECORD_DELAY_MS)
+    }, delay)
     return () => clearTimeout(timer)
   }, [userId, viewsPending, asPath])
 

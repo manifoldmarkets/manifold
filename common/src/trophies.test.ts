@@ -1180,6 +1180,17 @@ describe('starter stats other people can see', () => {
     ).toMatchObject({ starterTrades: 7, pushEnabled: 0, paidMembership: 0 })
   })
 
+  it('show the views count only as far as the claims go', () => {
+    const viewed = { ...stats, starterViews: 37 }
+    expect(getPublicStarterStats(viewed, []).starterViews).toBe(0)
+    expect(
+      getPublicStarterStats(viewed, [
+        claim('starter-views', 'look-around'),
+        claim('starter-views', 'window-shopper'),
+      ]).starterViews
+    ).toBe(10)
+  })
+
   it('show what a claim has already made public, and no more', () => {
     expect(
       getPublicStarterStats(stats, [claim('starter-push', 'stay-in-the-loop')])
@@ -1481,6 +1492,9 @@ describe('onboarding milestones', () => {
       })
     ).toBe('window-shopper')
     expect(next({ ...all, starterDays: 1 })).toBe('back-again')
+    // An API from before Markets Viewed sends no views count: skip it.
+    const { starterViews: _, ...before } = traded
+    expect(next(before as StarterStats)).toBe('pick-your-topics')
   })
 
   it('skips earned milestones even after a stat drops, and finishes when all are reached', () => {

@@ -7,6 +7,7 @@ import {
 } from 'common/trophies'
 import { backfillStarterTrophies } from 'shared/backfill-starter-trophies'
 import { getLocalEnv } from 'shared/init-admin'
+import { assertStarterStatsReadable } from 'shared/starter-trophy-stats'
 import { pgp } from 'shared/supabase/init'
 import { runScript } from './run-script'
 
@@ -66,6 +67,7 @@ runScript(async ({ pg }) => {
         'Reading live stats (--live), recently active accounts first.'
       )
     }
+    await assertStarterStatsReadable(source)
     const passes = [
       // numeric: lastBetTime can hold fractional milliseconds.
       `(u.data->>'lastBetTime')::numeric >= extract(epoch from now() - interval '30 days') * 1000`,

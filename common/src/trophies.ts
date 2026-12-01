@@ -151,6 +151,14 @@ export const PRIVATE_STARTER_STAT_KEYS: readonly StarterStatKey[] = [
   'pushEnabled',
   'paidMembership',
 ]
+// Counts other callers see only as far as the account's claims show. Market
+// views are private (user_contract_views is readable only by its owner), so
+// the live count would show each new market opened. A claim of a views
+// milestone is fine to show, so unlike the keys above its claims stay public.
+const HIDDEN_STARTER_STAT_KEYS: readonly StarterStatKey[] = [
+  ...PRIVATE_STARTER_STAT_KEYS,
+  'starterViews',
+]
 export const STARTER_MIN_TRADE_AMOUNT = 10
 export const STARTER_QUESTION_MIN_TRADERS = 5
 
@@ -332,7 +340,7 @@ export const TROPHY_DEFINITIONS: TrophyDefinition[] = [
     id: 'starter-questions',
     label: 'First Question',
     description: `Ask a question that ${STARTER_QUESTION_MIN_TRADERS} people bet on`,
-    about: "Polls and bounties don't count.",
+    about: "Only public questions count. Polls and bounties don't.",
     category: 'starter',
     statKey: 'starterPopularMarkets',
     unit: 'questions',
@@ -827,7 +835,7 @@ export function getPublicStarterStats(
   claims: TrophyMilestoneRef[]
 ): StarterStats {
   const shown = { ...stats }
-  for (const key of PRIVATE_STARTER_STAT_KEYS) {
+  for (const key of HIDDEN_STARTER_STAT_KEYS) {
     const claimed = TROPHY_DEFINITIONS.filter(
       (d) => isStarterTrophy(d) && d.statKey === key
     ).flatMap((d) => {
@@ -1376,12 +1384,19 @@ export function getClaimableOnboardingMilestones(
   )
 }
 
+// An API from before a starter stat existed (mid-deploy) leaves it out. Its
+// milestones can't be reached through that API, so don't suggest them.
+const sendsStat = (definition: TrophyDefinition, stats: StarterStats) =>
+  !isStarterTrophy(definition) ||
+  (stats as TrophyStats)[definition.statKey] !== undefined
+
 export function getNextOnboardingMilestone(
   starterStats: StarterStats | null,
   claims: TrophyClaim[]
 ) {
   if (!starterStats) return null
   for (const { definition, milestone } of ONBOARDING_MILESTONES) {
+    if (!sendsStat(definition, starterStats)) continue
     const value = getTrophyStatValue(definition, starterStats)
     const claimed = claims.some(
       (c) => c.trophyId === definition.id && c.milestoneId === milestone.id
