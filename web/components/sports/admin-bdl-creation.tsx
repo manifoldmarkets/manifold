@@ -1,369 +1,399 @@
-import { sum, uniqBy, xor } from 'lodash'
+import clsx from 'clsx'
+import { sumBy, xor } from 'lodash'
 import { useEffect, useRef, useState } from 'react'
-import {
-  AdminMajorCreationResult,
-  MajorLeague,
-  StoredMajorSettingRow,
-  MAX_CREATION_GAME_KEYS,
-  isMajorLeague,
-} from 'common/bdl/major-leagues'
-import {
-  confirmedCreationSelection,
-  CreationRow,
-  creationPreviewRequest,
-  CreationScope,
-} from 'common/bdl/major-creation-selection'
-import { SPORTS_CALENDAR } from 'common/sports-calendar'
-import { Button } from 'web/components/buttons/button'
-import { Input } from 'web/components/widgets/input'
-import { Select } from 'web/components/widgets/select'
-import { useIsAuthorized } from 'web/hooks/use-user'
-import { useQuery } from 'web/hooks/use-query'
-import { api } from 'web/lib/api/api'
-import {
-  budgetLabel,
-  BudgetForm,
-  BudgetScope,
-  scopes,
-} from './admin-bdl-budgets'
 
-const eastern = new Intl.DateTimeFormat('en-US', {
-  timeZone: 'America/New_York',
-  dateStyle: 'medium',
-  timeStyle: 'long',
+import { isEsportsLeague } from 'common/bdl/esports-tournaments'
+import type { AutomationLeague } from 'common/bdl/league-automation'
+import { BDL_LEAGUES } from 'common/bdl/leagues'
+import {
+  BdlCreationRequest,
+  BdlCreationResult,
+  BdlCreationRow,
+  creatableKeys,
+  createNowRequest,
+  creationPreviewRequest,
+  selectedCreationRequest,
+  summarizeCreation,
+} from 'common/bdl/major-creation-selection'
+import { MAX_CREATION_GAME_KEYS } from 'common/bdl/major-leagues'
+import { Button } from 'web/components/buttons/button'
+import { MODAL_CLASS, Modal } from 'web/components/layout/modal'
+import { LoadingIndicator } from 'web/components/widgets/loading-indicator'
+import { api } from 'web/lib/api/api'
+
+// Sports Admin's view of what a BALLDONTLIE league creates: a preview (dry
+// run) before the switch goes on or on demand, "Create selected" for ticked
+// games whether or not the league is on, and "Create now" for a league that
+// is on. All of them run the league's own creation code on the server.
+
+const money = (n: number) => 'Ṁ' + n.toLocaleString()
+const day = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric' })
+const kickoff = new Intl.DateTimeFormat('en-US', {
+  month: 'short',
+  day: 'numeric',
+  hour: 'numeric',
+  minute: '2-digit',
 })
-type Selection = NonNullable<ReturnType<typeof confirmedCreationSelection>>
-type Receipt = {
-  selection: Selection
-  pending: boolean
-  result?: AdminMajorCreationResult
-  error?: string
-}
-function describe(row: CreationRow) {
-  const names = row.answerLabels?.join(' at ') || row.question
-  const time = row.confirmation?.startTime
-  const predecessors = row.confirmation?.canceledContractIds
-  return [
-    names,
-    time && Number.isFinite(new Date(time).getTime())
-      ? eastern.format(time)
-      : undefined,
-    row.ante != null && 'Ṁ' + row.ante.toLocaleString(),
-    row.reason,
-    row.contractId && 'Market ID ' + row.contractId,
-    predecessors?.length && 'Replaces ' + predecessors.join(', '),
-  ]
-    .filter(Boolean)
-    .join(' · ')
-}
-function selector(
-  label: string,
-  value: string,
-  options: [string, string][],
-  change: (s: string) => void,
-  disabled = false
-) {
-  return (
-    <label className="grid w-fit max-w-full gap-1">
-      {label}
-      <Select
-        className="min-w-0 max-w-full"
-        aria-label={label}
-        value={value}
-        disabled={disabled}
-        onChange={(e) => change(e.target.value)}
-      >
-        {options.map(([id, name]) => (
-          <option value={id} key={id}>
-            {name}
-          </option>
-        ))}
-      </Select>
-    </label>
-  )
-}
-type GameProps = {
-  league: MajorLeague
-  submitting: boolean
-  onCreate: (s: Selection) => void
-}
-function GameCreation({ league, submitting, onCreate }: GameProps) {
-  const competitions = uniqBy(
-    SPORTS_CALENDAR.filter(
-      (p) => p.provider === 'bdl' && p.bdlLeagueKey === league
-    ),
-    'competitionId'
-  )
-  const [competitionId, setCompetition] = useState(
-    competitions[0]?.competitionId ?? ''
-  )
-  const [force, setForce] = useState(false)
-  const [keys, setKeys] = useState('')
-  const [preview, setPreview] = useState<CreationScope>()
+const label = (league: AutomationLeague) => BDL_LEAGUES[league].label
+const leadDays = (league: AutomationLeague) => BDL_LEAGUES[league].maxLeadDays
+// The hourly jobs: esports at :15, every other league at :11.
+const runMinute = (league: AutomationLeague) =>
+  isEsportsLeague(league) ? ':15' : ':11'
+const validAnte = (row: BdlCreationRow) =>
+  row.ante !== undefined && Number.isFinite(row.ante) ? row.ante : 0
+
+type Run =
+  | { status: 'idle' }
+  | { status: 'loading'; request: BdlCreationRequest }
+  | { status: 'done'; request: BdlCreationRequest; result: BdlCreationResult }
+  | { status: 'error'; request: BdlCreationRequest; message: string }
+
+/** One request at a time per caller; a stale or unmounted answer is dropped. */
+function useCreationRun() {
+  const [run, setRun] = useState<Run>({ status: 'idle' })
   const generation = useRef(0)
-  const requested = Array.from(new Set(keys.split(/[\s,]+/).filter(Boolean)))
-  const request = { league, competitionId, force, keys: requested }
-  const valid = creationPreviewRequest(request)
+  useEffect(
+    () => () => {
+      generation.current++
+    },
+    []
+  )
+  const start = async (request: BdlCreationRequest | undefined) => {
+    if (!request) return
+    const id = ++generation.current
+    setRun({ status: 'loading', request })
+    try {
+      const result = await api('admin-sports-create-bdl-markets', request)
+      if (id === generation.current) setRun({ status: 'done', request, result })
+    } catch (error) {
+      if (id === generation.current)
+        setRun({
+          status: 'error',
+          request,
+          message: error instanceof Error ? error.message : String(error),
+        })
+    }
+  }
+  return { run, start }
+}
+
+function waitingText(request: BdlCreationRequest) {
+  return request.dryRun
+    ? 'Asking BALLDONTLIE for the schedule… this can take a minute or two.'
+    : 'Creating markets… keep this page open.'
+}
+
+export function CreationSummary(props: {
+  result: BdlCreationResult
+  /** A preview says what would happen; a receipt what did. */
+  preview: boolean
+  className?: string
+}) {
+  const { result, preview, className } = props
+  const s = summarizeCreation(result.log)
+  const verb = preview ? 'Would create' : 'Created'
+  const range =
+    s.firstStart === undefined || s.lastStart === undefined
+      ? undefined
+      : day.format(s.firstStart) === day.format(s.lastStart)
+      ? day.format(s.firstStart)
+      : day.format(s.firstStart) + ' – ' + day.format(s.lastStart)
+  const parts = [
+    `${verb} ${s.markets.toLocaleString()} ${
+      s.markets === 1 ? 'market' : 'markets'
+    }`,
+    money(s.totalAnte) + ' total ante',
+    range,
+    s.unpriced > 0 && `${s.unpriced} without an ante`,
+    s.skipped > 0 && `${s.skipped} skipped`,
+    s.errors > 0 && `${s.errors} ${s.errors === 1 ? 'error' : 'errors'}`,
+  ].filter(Boolean)
   return (
-    <section
-      aria-label="Create game markets"
-      className="border-ink-200 grid min-w-0 gap-3 border-t pt-4"
-    >
-      <h3 className="font-semibold">Create game markets</h3>
-      <fieldset
-        disabled={submitting}
-        className="grid min-w-0 gap-3"
-        onChange={() => setPreview(undefined)}
-      >
-        {selector(
-          'Competition',
-          competitionId,
-          competitions.map((c) => [c.competitionId, c.competition]),
-          setCompetition
-        )}
-        <label>
-          <input
-            type="checkbox"
-            checked={force}
-            onChange={(e) => setForce(e.target.checked)}
-          />{' '}
-          Replace canceled markets (Force)
-        </label>
-        <label>
-          Game IDs{force ? ' (required)' : ' (optional)'}
-          <Input
-            className="w-full"
-            placeholder={'bdl:' + league + ':123'}
-            value={keys}
-            onChange={(e) => setKeys(e.target.value)}
-          />
-        </label>
-      </fieldset>
-      {!valid && <p>Use up to {MAX_CREATION_GAME_KEYS} exact game IDs.</p>}
-      <Button
-        size="sm"
-        disabled={!valid || !competitionId || submitting}
-        onClick={() => {
-          generation.current++
-          setPreview(request)
-        }}
-      >
-        Preview markets
-      </Button>
-      {preview && (
-        <Preview
-          key={generation.current}
-          request={preview}
-          submit={(selection) => {
-            setPreview(undefined)
-            onCreate(selection)
-          }}
-        />
-      )}
-    </section>
+    <p className={clsx('text-ink-800 text-sm tabular-nums', className)}>
+      {parts.join(' · ')}
+    </p>
   )
 }
-function Preview({
-  request,
-  submit,
-}: {
-  request: CreationScope
-  submit?: (s: Selection) => void
+
+const statusStyle: Record<BdlCreationRow['status'], string> = {
+  'dry-run': 'text-primary-700',
+  created: 'text-teal-600',
+  skipped: 'text-ink-500',
+  error: 'text-scarlet-600',
+}
+const statusText: Record<BdlCreationRow['status'], string> = {
+  'dry-run': 'Would create',
+  created: 'Created',
+  skipped: 'Skipped',
+  error: 'Error',
+}
+
+export function CreationRows(props: {
+  result: BdlCreationResult
+  ticked?: string[]
+  setTicked?: (keys: string[]) => void
+  disabled?: boolean
 }) {
-  const [chosen, setChosen] = useState<string[]>([])
-  const { data: result, error } = useQuery(() =>
-    api('admin-sports-create-bdl-markets', creationPreviewRequest(request)!)
-  )
-  const waiting = error
-    ? 'Preview unavailable. Run a fresh preview.'
-    : 'Loading preview…'
-  if (!result) return <p role="status">{waiting}</p>
-  const selection = confirmedCreationSelection(result.log, request, chosen)
-  const maximum = sum(Object.values(selection?.maxAntes ?? {}))
-  return (
-    <>
-      <p role="status">
-        {result.log.length
-          ? submit
-            ? 'Select eligible games.'
-            : 'Current market status'
-          : 'No games in this preview.'}
+  const { result, ticked, setTicked, disabled } = props
+  const creatable = new Set(creatableKeys(result))
+  if (!result.log.length)
+    return (
+      <p className="text-ink-600 text-sm">
+        No games in the next {leadDays(result.league)} days.
       </p>
-      <ul className="grid min-w-0 gap-2">
-        {result.log.map((row, i) => {
-          const id = row.eventId
-          const eligible =
-            submit &&
-            id &&
-            confirmedCreationSelection(result.log, request, [id])
-          const reason =
-            submit && !eligible && row.status === 'dry-run'
-              ? 'Confirmation unavailable'
-              : row.status
-          const text = [describe(row), id, reason].filter(Boolean).join(' · ')
-          if (!id || !eligible) return <li key={i}>{text}</li>
-          const toggle = () => setChosen((prev) => xor(prev, [id]))
-          return (
-            <li key={id} className="break-words">
-              <label>
+    )
+  return (
+    <ul className="border-ink-200 divide-ink-200 bg-canvas-0 max-h-80 divide-y overflow-y-auto rounded-md border text-sm">
+      {result.log.map((row, i) => {
+        const key = row.eventId
+        const details = [
+          row.startTime !== undefined && Number.isFinite(row.startTime)
+            ? kickoff.format(row.startTime)
+            : undefined,
+          row.ante !== undefined && Number.isFinite(row.ante)
+            ? money(row.ante)
+            : undefined,
+          row.reason,
+          row.contractId && 'Market ID ' + row.contractId,
+        ].filter(Boolean)
+        const body = (
+          <span className="grid min-w-0 gap-0.5">
+            <span className="text-ink-900 break-words">
+              {row.question ?? key ?? label(result.league)}
+            </span>
+            <span className="text-ink-600 break-words text-xs">
+              <span className={clsx('font-medium', statusStyle[row.status])}>
+                {statusText[row.status]}
+              </span>
+              {details.length > 0 && ' · ' + details.join(' · ')}
+            </span>
+          </span>
+        )
+        return (
+          <li key={(key ?? 'league') + ':' + i} className="px-3 py-2">
+            {setTicked && key && creatable.has(key) ? (
+              <label className="flex items-start gap-2">
                 <input
                   type="checkbox"
-                  checked={chosen.includes(id)}
-                  onChange={toggle}
-                />{' '}
-                {text}
+                  className="mt-1"
+                  disabled={disabled}
+                  checked={ticked?.includes(key) ?? false}
+                  onChange={() => setTicked(xor(ticked ?? [], [key]))}
+                />
+                {body}
               </label>
-            </li>
-          )
-        })}
-      </ul>
-      {submit && (
-        <Button
-          size="sm"
-          disabled={!selection}
-          onClick={() => selection && submit(selection)}
-        >
-          Create selected ({chosen.length})
-          {selection && ' · Ṁ' + maximum.toLocaleString() + ' maximum'}
-        </Button>
-      )}
-    </>
+            ) : (
+              <div className={clsx(setTicked && 'pl-6')}>{body}</div>
+            )}
+          </li>
+        )
+      })}
+    </ul>
   )
 }
 
-export function AdminBdlCreation() {
-  return useIsAuthorized() ? <OperatorControls /> : null
-}
-function OperatorControls() {
-  const [scope, setScope] = useState<BudgetScope>('nba')
-  const [revision, setRevision] = useState(0),
-    [notice, setNotice] = useState('')
-  const [dirty, setDirty] = useState(false),
-    [saving, setSaving] = useState(false)
-  const [rows, setRows] = useState<
-    StoredMajorSettingRow[] | 'loading' | 'error'
-  >('loading')
+/** Shown when a league is switched on: what it would create, then one click. */
+export function SwitchOnDialog(props: {
+  league: AutomationLeague
+  onConfirm: () => void
+  onCancel: () => void
+}) {
+  const { league, onConfirm, onCancel } = props
+  const { run, start } = useCreationRun()
+  // One fresh preview each time the dialog mounts.
   useEffect(() => {
-    const c = new AbortController()
-    const options = { cache: 'no-store' as const, signal: c.signal }
-    const accept = (value: typeof rows) => {
-      if (!c.signal.aborted) setRows(value)
-    }
-    api('admin-sports-creation-settings', {}, options).then(
-      (r) => accept(r.settings),
-      () => accept('error')
-    )
-    return () => c.abort()
-  }, [revision])
-  function reload() {
-    setRows('loading')
-    setDirty(false)
-    setRevision((n) => n + 1)
-  }
-  const [receipt, setReceipt] = useState<Receipt>()
-  const [checking, setChecking] = useState(false)
-  const pending = useRef(false)
-  async function submit(selection: Selection) {
-    if (pending.current) return
-    pending.current = true
-    setChecking(false)
-    setReceipt({ selection, pending: true })
-    try {
-      const result = await api('admin-sports-create-bdl-markets', selection)
-      setReceipt({ selection, pending: false, result })
-    } catch (err) {
-      setReceipt({
-        selection,
-        pending: false,
-        error: err instanceof Error ? err.message : 'Request failed.',
-      })
-    } finally {
-      pending.current = false
-    }
-  }
-  function changeScope(value: string) {
-    setScope(scopes.find((s) => s === value) ?? scope)
-    setNotice('')
-    setDirty(false)
+    void start(creationPreviewRequest(league))
+  }, [])
+  return (
+    <Modal
+      open
+      setOpen={(next) => {
+        if (!next) onCancel()
+      }}
+      size="lg"
+      ariaLabel={'Switch on ' + label(league)}
+    >
+      <div className={clsx(MODAL_CLASS, 'grid min-w-0 gap-3 text-sm')}>
+        <h2 className="text-lg font-semibold">Switch on {label(league)}?</h2>
+        <p className="text-ink-600">
+          This is what the next automatic run (every hour at {runMinute(league)}
+          ) would create now, for games in the next {leadDays(league)} days.
+          Later runs add games as they come into range, within the caps. Nothing
+          has been created yet.
+        </p>
+        {run.status === 'loading' && (
+          <div role="status" className="flex items-center gap-2">
+            <LoadingIndicator size="sm" /> {waitingText(run.request)}
+          </div>
+        )}
+        {run.status === 'error' && (
+          <div role="alert" className="flex flex-wrap items-center gap-2">
+            <span className="text-scarlet-600">
+              Preview failed: {run.message}
+            </span>
+            <Button
+              size="xs"
+              color="gray-white"
+              onClick={() => void start(creationPreviewRequest(league))}
+            >
+              Try again
+            </Button>
+          </div>
+        )}
+        {run.status === 'done' && (
+          <>
+            <CreationSummary
+              result={run.result}
+              preview
+              className="font-medium"
+            />
+            <CreationRows result={run.result} />
+          </>
+        )}
+        <div className="flex flex-wrap justify-end gap-2">
+          <Button color="gray-white" size="sm" onClick={onCancel}>
+            Cancel
+          </Button>
+          <Button
+            color="indigo"
+            size="sm"
+            disabled={run.status !== 'done'}
+            onClick={onConfirm}
+          >
+            Switch on {label(league)}
+          </Button>
+        </div>
+      </div>
+    </Modal>
+  )
+}
+
+/**
+ * A league row's preview and manual creation. Nothing is requested until a
+ * button is pressed, so the All view makes no provider calls on load.
+ */
+export function LeagueCreation(props: {
+  league: AutomationLeague
+  enabled: boolean
+  /** Show the game list as soon as a preview arrives (single league view). */
+  expanded: boolean
+  disabled: boolean
+}) {
+  const { league, enabled, expanded, disabled } = props
+  const { run, start } = useCreationRun()
+  const [open, setOpen] = useState(expanded)
+  const [ticked, setTicked] = useState<string[]>([])
+  const loading = run.status === 'loading'
+  const result = run.status === 'done' ? run.result : undefined
+  const preview = run.status === 'done' && run.request.dryRun
+  const creatable = result ? creatableKeys(result) : []
+  const selection =
+    result && preview ? selectedCreationRequest(result, ticked) : undefined
+  const selectedAnte = sumBy(
+    result?.log.filter((row) => !!row.eventId && ticked.includes(row.eventId)),
+    validAnte
+  )
+  const go = (request: BdlCreationRequest | undefined) => {
+    setTicked([])
+    setOpen(expanded)
+    void start(request)
   }
   return (
-    <div className="grid min-w-0 gap-4 text-sm">
-      <div role="status">{notice}</div>
-      {rows === 'loading' ? (
-        <p role="status">Loading creation settings…</p>
-      ) : rows === 'error' ? (
-        <Button onClick={reload}>
-          Creation settings unavailable · Reload settings
-        </Button>
-      ) : (
-        <>
-          {selector(
-            'Budget scope',
-            scope,
-            scopes.map((s) => [s, budgetLabel(s)]),
-            changeScope,
-            saving
-          )}
-          <BudgetForm
-            key={'budget-' + scope + revision}
-            {...{ scope, dirty, saving }}
-            onMessage={setNotice}
-            row={rows.find((r) => r.scope === scope)}
-            onEdit={() => setDirty(true)}
-            onSaving={setSaving}
-            onReload={reload}
-          />
-          {isMajorLeague(scope) &&
-            (dirty ? (
-              <p>Save or discard budget edits before previewing games.</p>
-            ) : (
-              <GameCreation
-                key={'games-' + scope + revision}
-                league={scope}
-                onCreate={submit}
-                submitting={!!receipt?.pending}
-              />
-            ))}
-        </>
-      )}
-      {receipt && (
-        <section
-          aria-label="Creation receipt"
-          aria-live="polite"
-          className="border-ink-200 grid gap-2 border-t pt-3"
+    <div className="grid min-w-0 gap-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <Button
+          size="xs"
+          color="gray-white"
+          disabled={disabled || loading}
+          onClick={() => go(creationPreviewRequest(league))}
         >
-          <h3>Creation receipt · {receipt.selection.league.toUpperCase()}</h3>
-          {receipt.error && (
-            <p>
-              Outcome unconfirmed. Check current markets before submitting
-              again. {receipt.error}
-            </p>
+          {preview ? 'Preview again' : 'Preview'}
+        </Button>
+        {enabled && (
+          <Button
+            size="xs"
+            color="indigo-outline"
+            disabled={disabled || loading}
+            onClick={() => go(createNowRequest(league))}
+          >
+            Create now
+          </Button>
+        )}
+        {result && (
+          <CreationSummary
+            result={result}
+            preview={preview}
+            className="min-w-0"
+          />
+        )}
+        {result && result.log.length > 0 && (
+          <Button
+            size="2xs"
+            color="gray-white"
+            aria-expanded={open}
+            onClick={() => setOpen(!open)}
+          >
+            {open ? 'Hide games' : 'Show games'}
+          </Button>
+        )}
+      </div>
+      {run.status === 'loading' && (
+        <div
+          role="status"
+          className="text-ink-600 flex items-center gap-2 text-sm"
+        >
+          <LoadingIndicator size="sm" /> {waitingText(run.request)}
+        </div>
+      )}
+      {run.status === 'error' && (
+        <p role="alert" className="text-scarlet-600 text-sm">
+          {run.request.dryRun ? 'Preview failed' : 'Creation failed'}:{' '}
+          {run.message}
+          {!run.request.dryRun &&
+            ' Some markets may have been created. Preview again to see which.'}
+        </p>
+      )}
+      {result && open && (
+        <div className="grid min-w-0 gap-2">
+          {preview && creatable.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2 text-sm">
+              <Button
+                size="2xs"
+                color="gray-white"
+                disabled={disabled}
+                onClick={() =>
+                  setTicked(
+                    ticked.length
+                      ? []
+                      : creatable.slice(0, MAX_CREATION_GAME_KEYS)
+                  )
+                }
+              >
+                {ticked.length ? 'Untick all' : 'Tick all'}
+              </Button>
+              <Button
+                size="xs"
+                color="green"
+                disabled={disabled || !selection}
+                onClick={() => go(selection)}
+              >
+                Create selected ({ticked.length})
+                {ticked.length > 0 && ' · ' + money(selectedAnte)}
+              </Button>
+              {!enabled && (
+                <span className="text-ink-600 text-xs">
+                  Creates just these. The league stays off.
+                </span>
+              )}
+            </div>
           )}
-          <ul>
-            {receipt.selection.keys.map((id) => {
-              const matches = receipt.result?.log.filter(
-                (r) => r.eventId === id
-              )
-              const status =
-                matches?.length === 1
-                  ? matches[0].status + ' · ' + describe(matches[0])
-                  : receipt.pending
-                  ? 'Pending'
-                  : 'Unconfirmed · check existing markets'
-              return (
-                <li key={id} className="break-words">
-                  {id} · {status}
-                </li>
-              )
-            })}
-          </ul>
-          {!receipt.pending && !checking && (
-            <Button onClick={() => setChecking(true)}>
-              Check current markets
-            </Button>
-          )}
-          {checking && <Preview request={receipt.selection} />}
-        </section>
+          <CreationRows
+            result={result}
+            ticked={preview ? ticked : undefined}
+            setTicked={preview ? setTicked : undefined}
+            disabled={disabled}
+          />
+        </div>
       )}
     </div>
   )
