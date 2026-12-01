@@ -251,7 +251,9 @@ export function SportsPageTabs(props: {
         {feedTab && (
           <div
             ref={setToolsSlot}
-            className="bg-canvas-0 absolute bottom-px right-0 top-0 z-20 flex items-center pl-1"
+            // Tab-row height only: the tabs component renders its panels
+            // inside this wrapper too, so the slot must not span them.
+            className="bg-canvas-0 absolute right-0 top-0 z-20 flex h-11 items-center pl-1"
           />
         )}
       </div>
