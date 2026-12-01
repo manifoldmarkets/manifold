@@ -2,8 +2,9 @@ import { isSportsBdlEnabled } from 'common/bdl/rollout'
 import { ScheduleGame, UpcomingMarketRef } from 'common/sports-schedule'
 import Link from 'next/link'
 import { useRouter } from 'next/router'
+import clsx from 'clsx'
 import { uniqBy } from 'lodash'
-import { ComponentProps } from 'react'
+import { ComponentProps, useState } from 'react'
 import {
   ControlledTabs,
   QueryUncontrolledTabs,
@@ -38,6 +39,8 @@ export function SportsPageTabs(props: {
   const { feed, markets, topicTabs, trackingName } = props
   const router = useRouter()
   const hides = useHidesBlocked()
+  // The end of the tab row, where the game board puts its search and Filters.
+  const [toolsSlot, setToolsSlot] = useState<HTMLDivElement | null>(null)
   const sport = props.sportKey
   if (!isSportsBdlEnabled()) {
     const all = sport === 'all'
@@ -150,6 +153,7 @@ export function SportsPageTabs(props: {
       <GameFeed
         key={`${sport}:${league}:${view}`}
         {...feed}
+        toolsSlot={toolsSlot}
         navigationView={view === 'live' ? 'live' : 'schedule'}
         games={games}
         raceWeekends={weekends}
@@ -213,23 +217,44 @@ export function SportsPageTabs(props: {
     tabs[active].content = (
       <div className="text-ink-700 grid min-w-0 gap-3 pt-3">{content()}</div>
     )
+  // Schedule and Live show the game board, whose tools sit at the row's end.
+  const feedTab =
+    !extra &&
+    league !== null &&
+    view !== 'results' &&
+    view !== 'picks' &&
+    view !== 'markets'
   return (
     <>
-      <ControlledTabs
-        trackingName={trackingName}
-        activeIndex={active}
-        className={`${styles.views} -mt-3`}
-        labelsParentClassName="gap-3 overscroll-x-contain sm:gap-[22px]"
-        onClick={(key) => {
-          const next = sportsView(key)
-          if (view !== next)
-            void router.push(tabHref(next), undefined, {
-              shallow: true,
-              scroll: false,
-            })
-        }}
-        tabs={tabs}
-      />
+      <div className="relative -mt-3">
+        <ControlledTabs
+          trackingName={trackingName}
+          activeIndex={active}
+          className={styles.views}
+          // On a phone the tabs scroll; the spacer lets the last one clear
+          // the tools instead of ending under them.
+          labelsParentClassName={clsx(
+            'gap-3 overscroll-x-contain sm:gap-[22px]',
+            feedTab &&
+              "after:block after:w-20 after:shrink-0 after:content-[''] sm:after:w-36"
+          )}
+          onClick={(key) => {
+            const next = sportsView(key)
+            if (view !== next)
+              void router.push(tabHref(next), undefined, {
+                shallow: true,
+                scroll: false,
+              })
+          }}
+          tabs={tabs}
+        />
+        {feedTab && (
+          <div
+            ref={setToolsSlot}
+            className="bg-canvas-0 absolute bottom-px right-0 top-0 z-20 flex items-center pl-1"
+          />
+        )}
+      </div>
       {topicTabs.length > 0 && (
         <nav
           aria-label="Sport topic tools"
