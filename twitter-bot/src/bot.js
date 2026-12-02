@@ -51,6 +51,12 @@ async function reply(text, tweetId) {
   return res.data.id;
 }
 
+// Posts over 280 characters (Premium) come with only the first part in `text`; X sends the
+// whole post in note_tweet when it's asked for.
+function fullText(t) {
+  return t.note_tweet?.text ?? t.text;
+}
+
 function stripHandles(text) {
   return text.replace(/@\w+/g, '').replace(/https:\/\/t\.co\/\w+/g, '').trim();
 }
@@ -72,7 +78,7 @@ async function handleMention(state, m, includes, users) {
   if (author?.username?.toLowerCase() !== ALLOWED_USERNAME.toLowerCase()) return; // ignore everyone else
 
   const parentRef = m.referenced_tweets?.find(r => r.type === 'replied_to');
-  const text = stripHandles(m.text);
+  const text = stripHandles(fullText(m));
 
   // 1. He's replying to one of our proposals or questions.
   const pending = parentRef && state.pending[parentRef.id];
@@ -124,7 +130,7 @@ async function handleMention(state, m, includes, users) {
     postedAt: source.created_at?.slice(0, 10) ?? '',
   };
   const tweetUrl = `https://x.com/${who.author}/status/${source.id}`;
-  const sourceText = stripHandles(source.text);
+  const sourceText = stripHandles(fullText(source));
 
   let d;
   try { d = await draftMarket(sourceText, tweetUrl, [], who); }
@@ -142,7 +148,7 @@ async function poll(me, state) {
     ...(state.sinceId ? { since_id: state.sinceId } : {}),
     max_results: 20,
     expansions: ['author_id', 'referenced_tweets.id', 'referenced_tweets.id.author_id'],
-    'tweet.fields': ['author_id', 'referenced_tweets', 'created_at'],
+    'tweet.fields': ['author_id', 'referenced_tweets', 'created_at', 'note_tweet'],
     'user.fields': ['username'],
   });
   const tweets = res.tweets ?? [];
