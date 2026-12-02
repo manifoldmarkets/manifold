@@ -185,7 +185,7 @@ The existing trophy migrations, live trade counters and completed trade backfill
 
 For prizes, free membership days must be live first: `2026112503_membership_grants.sql` applied and every API instance grant-aware (see `dev-docs/membership-grants.md`). Then:
 
-1. Run `2026112801_trophy_prizes.sql`. It adds nullable columns, two check constraints and a small partial index, under a five-second lock timeout. Rerun it if the lock times out.
+1. Run `2026112801_trophy_prizes.sql`, then `2026120210_trophy_starter_backfill.sql`. The first adds nullable columns, two check constraints and a small partial index; the second adds the Getting Started launch marker table, which this API reads even before a launch time is set. Both use a five-second lock timeout; rerun one if its lock times out.
 2. Deploy the API. Until then the old API keeps working and pays no prizes.
 3. Deploy the main scheduler (`settle-trophy-prizes` and the rank title prizes).
 4. Merge web. Web deploys on merge, so the API must be live first: the new page asks every account to collect, and an older API would pay nothing.
@@ -200,7 +200,7 @@ If the result is false, run `drop index concurrently user_reactions_comment_like
 
 ### Getting Started launch
 
-1. Apply `backend/supabase/migrations/2026120210_trophy_starter_backfill.sql` after the prize migrations. (Dev ran the same SQL as `2026112901_trophy_starter_backfill.sql`; it was renumbered because a sports migration on main has the same number.)
+1. The marker table (`2026120210_trophy_starter_backfill.sql`) is already in from the prize rollout above. (Dev ran the same SQL as `2026112901_trophy_starter_backfill.sql`; it was renumbered because a sports migration on main has the same number.)
 2. Set `STARTER_TROPHIES_START_TIME` for the environment in `common/src/trophies.ts` and deploy the API before that instant. Deploy web with the same value. Production currently has no launch time and dev uses 1 November 2026 at 00:00 UTC. At launch, new accounts can claim immediately. Older accounts see no starter stats and starter claims return HTTP 409 until their backfill transaction commits. Lifetime trophies stay available.
 3. Either point `TROPHY_STARTER_LAUNCH_DATABASE_URL` at a read-only, point-in-time copy of this environment's database at the launch instant (kept unchanged across retries; the script refuses a copy whose newest account is after launch or more than an hour before it), or pass `--live`. Mutable values such as follows, push tokens and order fills can't be reconstructed from their current rows, so only a copy keeps the boundary exact. With `--live`, what an older account does between launch and its turn counts as done before launch and pays nothing, and a mutable stat changed in that window (unfollowing a topic, removing a push token) can be collected later: at most M25, or M500 and a freeze for push where the account never had the old push bonus. The script does accounts that bet in the last 30 days first, then everyone, with 8 workers, to keep that window short (prod: about 209k accounts). Run it right at launch.
 4. Select the live destination with Firebase and set `NEXT_PUBLIC_FIREBASE_ENV` to its environment (`DEV` or `PROD`). Preview with `yarn --cwd=backend/scripts ts-node trophies-launch-starter-backfill.ts`, then run `yarn --cwd=backend/scripts ts-node trophies-launch-starter-backfill.ts --apply`.
