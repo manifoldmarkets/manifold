@@ -6,7 +6,7 @@ export const SPORTS_VIEWS = [
   ['schedule', 'Schedule'],
   ['live', 'Live'],
   ['results', 'Results'],
-  ['markets', 'All markets'],
+  ['futures', 'Futures'],
   ['picks', 'My picks'],
 ] as const
 

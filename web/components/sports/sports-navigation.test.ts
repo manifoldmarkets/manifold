@@ -16,7 +16,7 @@ import {
 test('every view and league round-trips through a shareable sports URL', () => {
   assert.deepEqual(
     SPORTS_VIEWS.map(([, title]) => title),
-    ['Schedule', 'Live', 'Results', 'All markets', 'My picks']
+    ['Schedule', 'Live', 'Results', 'Futures', 'My picks']
   )
   for (const league of BDL_LEAGUE_KEYS) {
     const family = sportsFamily(BDL_LEAGUES[league].sportKey, league)

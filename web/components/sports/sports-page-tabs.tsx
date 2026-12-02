@@ -1,18 +1,21 @@
-import { isSportsBdlEnabled } from 'common/bdl/rollout'
-import { ScheduleGame, UpcomingMarketRef } from 'common/sports-schedule'
-import Link from 'next/link'
-import { useRouter } from 'next/router'
 import clsx from 'clsx'
 import { uniqBy } from 'lodash'
-import { ComponentProps, useState } from 'react'
+import Link from 'next/link'
+import { useRouter } from 'next/router'
+import { ComponentProps, CSSProperties, useEffect, useState } from 'react'
+import { BDL_LEAGUES } from 'common/bdl/leagues'
+import { isSportsBdlEnabled } from 'common/bdl/rollout'
+import { raceSessionEvent } from 'common/race-weekends'
+import { ScheduleGame, UpcomingMarketRef } from 'common/sports-schedule'
 import {
   ControlledTabs,
   QueryUncontrolledTabs,
   Tab,
 } from 'web/components/layout/tabs'
+import TrophyIcon from 'web/lib/icons/trophy-icon.svg'
 import { useHidesBlocked } from './blocked-topics'
-import { GameRow } from './game-row'
 import { GameFeed } from './schedule-list'
+import { SportFutures } from './sports-market-sections'
 import {
   hasSportsResult,
   matchesGameLeague,
@@ -21,12 +24,17 @@ import {
   sportsViewHref,
   SPORTS_VIEWS,
 } from './sports-navigation'
-import { MoreGames, SportsPicks } from './sports-picks'
+import { pluralNoun, sportNoun } from './sports-nouns'
+import { SportsPicks } from './sports-picks'
+import { SportsResults } from './sports-results'
 import { SportMarkets } from './sports-shell'
 import styles from './sports-navigation.module.css'
 
 type Feed = ComponentProps<typeof GameFeed>
 type Markets = ComponentProps<typeof SportMarkets>
+
+/** The Futures tab was "All markets" (`tab=markets`) until December 2026. */
+const LEGACY_FUTURES_TAB = 'markets'
 
 export function SportsPageTabs(props: {
   feed: Feed
@@ -39,8 +47,19 @@ export function SportsPageTabs(props: {
   const { feed, markets, topicTabs, trackingName } = props
   const router = useRouter()
   const hides = useHidesBlocked()
-  // The end of the tab row, where the game board puts its search and Filters.
+  // The end of the tab row: the open tab's search and Filters go in the
+  // slot, then the Leaderboards button.
   const [toolsSlot, setToolsSlot] = useState<HTMLDivElement | null>(null)
+  const [toolbar, setToolbar] = useState<HTMLDivElement | null>(null)
+  const toolsWidth = useElementWidth(toolbar)
+  const legacyTab = router.query.tab === LEGACY_FUTURES_TAB
+  useEffect(() => {
+    if (isSportsBdlEnabled() && router.isReady && legacyTab)
+      void router.replace(withTab(router.asPath, 'futures'), undefined, {
+        shallow: true,
+        scroll: false,
+      })
+  }, [router.isReady, legacyTab])
   const sport = props.sportKey
   if (!isSportsBdlEnabled()) {
     const all = sport === 'all'
@@ -71,7 +90,10 @@ export function SportsPageTabs(props: {
       />
     )
   }
-  const view = sportsView(router.query.tab, router.query.sport)
+  const view = sportsView(
+    legacyTab ? 'futures' : router.query.tab,
+    router.query.sport
+  )
   const league = sportsLeague(router.query.league)
   const tabHref = (next: typeof view) =>
     sportsViewHref(sport, next, router.query.league)
@@ -86,6 +108,15 @@ export function SportsPageTabs(props: {
     (g) =>
       hasSportsResult(g) && matchesGameLeague(g, league) && !hides(g.groupSlugs)
   )
+  // An F1 session that's over goes with the results, while its weekend is
+  // still on.
+  const finishedSessions = weekends.flatMap((w) =>
+    w.sessions
+      .filter((s) => s.status === 'finished')
+      .map((s) => raceSessionEvent(w, s))
+  )
+  // Fights for MMA, races for F1; a league picked says which.
+  const noun = sportNoun(league ? BDL_LEAGUES[league].sportKey : sport)
   const scopedMarkets = (
     <SportMarkets {...markets} upcoming={refs} league={league} />
   )
@@ -100,27 +131,28 @@ export function SportsPageTabs(props: {
     )
   )
   const allRefs = uniqBy([...refs, ...raceRefs], 'id')
-  const extra = topicTabs.find((t) => t.queryString === view)
+  const leaderboards = topicTabs.find((t) => t.queryString === 'leaderboards')
+  const onLeaderboards = view === 'leaderboards'
+  // Mods' Topic tab joins the row while it's open.
+  const extra =
+    view === 'topic'
+      ? topicTabs.find((t) => t.queryString === 'topic')
+      : undefined
   const content = () => {
     if (league === null)
       return <p>Unknown league. Select All leagues to see this sport.</p>
-    if (view === 'results') {
-      if (feed.loading) return <p role="status">Loading results…</p>
-      return results.length ? (
-        results.map((g) => (
-          <div key={g.id}>
-            <p className="text-ink-600 mb-1 text-xs">
-              {g.isResolved
-                ? 'Market settled'
-                : 'Final reported · Awaiting settlement'}
-            </p>
-            <GameRow game={g} variant="compact" showLeague />
-          </div>
-        ))
-      ) : (
-        <p>No recent results for this selection.</p>
+    if (view === 'results')
+      return (
+        <SportsResults
+          key={`${sport}:${league}`}
+          games={results}
+          sessions={finishedSessions}
+          loading={feed.loading}
+          sport={markets.sport}
+          noun={noun}
+          toolsSlot={toolsSlot}
+        />
       )
-    }
     if (view === 'picks')
       return (
         <SportsPicks
@@ -131,23 +163,22 @@ export function SportsPageTabs(props: {
           loadMore={feed.loadMore}
         />
       )
-    if (view === 'markets')
+    if (view === 'futures')
       return (
-        <>
-          {games.map((g) => (
-            <GameRow key={g.id} game={g} variant="compact" showLeague />
-          ))}
-          {feed.loading ? (
-            <p role="status">Loading markets…</p>
-          ) : (
-            games.length === 0 &&
-            allRefs.length === 0 &&
-            league !== undefined && <p>No upcoming markets for this league.</p>
-          )}
-          {feed.belowFeatured}
-          <SportMarkets {...markets} upcoming={allRefs} league={league} />
-          {feed.hasMore && <MoreGames load={feed.loadMore} />}
-        </>
+        <SportFutures
+          key={`${sport}:${league}`}
+          sport={markets.sport}
+          refs={refs}
+          league={league}
+          sportsByKey={markets.sportsByKey}
+          enabled={markets.enabled}
+          pinned={
+            league === undefined || league === 'f1'
+              ? feed.belowFeatured
+              : undefined
+          }
+          toolsSlot={toolsSlot}
+        />
       )
     return (
       <GameFeed
@@ -155,6 +186,8 @@ export function SportsPageTabs(props: {
         {...feed}
         toolsSlot={toolsSlot}
         navigationView={view === 'live' ? 'live' : 'schedule'}
+        searchScope={markets.sport}
+        noun={noun}
         // All sports leads with a rotating spotlight, one event per sport;
         // a sport's page (or a league picked here) keeps one featured card.
         spotlight={
@@ -173,10 +206,10 @@ export function SportsPageTabs(props: {
         }
         empty={
           view === 'live' ? (
-            <p>No live events for this selection.</p>
+            <p>No {pluralNoun(noun)} live right now.</p>
           ) : league !== undefined ? (
             <>
-              <p>No scheduled games for this league.</p>
+              <p>No {pluralNoun(noun)} scheduled in this league.</p>
               {scopedMarkets}
             </>
           ) : (
@@ -213,40 +246,44 @@ export function SportsPageTabs(props: {
             </span>
           )}
         </span>
+      ) : key === 'picks' ? (
+        // The row's tightest fit is a phone's, beside the tools.
+        <span>
+          <span className="sm:hidden">Picks</span>
+          <span className="hidden sm:inline">{title}</span>
+        </span>
       ) : undefined,
     queryString: key,
     content: null,
   }))
   if (extra) tabs.push(extra)
-  const active = Math.max(
-    0,
-    tabs.findIndex((t) => t.queryString === view)
-  )
-  if (!extra)
+  // On Leaderboards no tab is selected: the trophy says where you are.
+  const active = onLeaderboards
+    ? -1
+    : Math.max(
+        0,
+        tabs.findIndex((t) => t.queryString === view)
+      )
+  if (!extra && !onLeaderboards)
     tabs[active].content = (
       <div className="text-ink-700 grid min-w-0 gap-3 pt-3">{content()}</div>
     )
-  // Schedule and Live show the game board, whose tools sit at the row's end.
-  const feedTab =
-    !extra &&
-    league !== null &&
-    view !== 'results' &&
-    view !== 'picks' &&
-    view !== 'markets'
+  const modTabs = topicTabs.filter(
+    (t) => t !== extra && t.queryString !== 'leaderboards'
+  )
   return (
     <>
-      <div className="relative -mt-3">
+      <div
+        className="relative -mt-3"
+        style={{ '--sports-tools': `${toolsWidth}px` } as CSSProperties}
+      >
         <ControlledTabs
           trackingName={trackingName}
           activeIndex={active}
-          className={styles.views}
-          // On a phone the tabs scroll; the spacer lets the last one clear
-          // the tools instead of ending under them.
-          labelsParentClassName={clsx(
-            'gap-3 overscroll-x-contain sm:gap-[22px]',
-            feedTab &&
-              "after:block after:w-20 after:shrink-0 after:content-[''] sm:after:w-36"
-          )}
+          // The tabs end where the tools begin, so on a phone the last one
+          // and the scroll arrow are never under them.
+          className={clsx(styles.views, 'mr-[var(--sports-tools)]')}
+          labelsParentClassName="gap-2.5 overscroll-x-contain sm:gap-[22px]"
           onClick={(key) => {
             const next = sportsView(key)
             if (view !== next)
@@ -257,38 +294,87 @@ export function SportsPageTabs(props: {
           }}
           tabs={tabs}
         />
-        {feedTab && (
-          <div
-            ref={setToolsSlot}
-            role="toolbar"
-            aria-label="Search and filter games"
-            // Tab-row height only: the tabs component renders its panels
-            // inside this wrapper too, so the slot must not span them. It sits
-            // over the tab labels but under the sticky sports header (z-20).
-            className="bg-canvas-0 absolute right-0 top-0 z-10 flex h-11 items-center pl-1"
-          />
-        )}
+        <div
+          ref={setToolbar}
+          role="toolbar"
+          aria-label="Search, filters and leaderboards"
+          // Tab-row height only: the tabs component renders its panels
+          // inside this wrapper too, so the toolbar must not span them. It
+          // sits under the sticky sports header (z-20).
+          className="bg-canvas-0 border-ink-200 absolute right-0 top-0 z-10 flex h-[45px] items-center gap-0.5 border-b pl-1"
+        >
+          <div ref={setToolsSlot} className="flex items-center" />
+          <Link
+            href={tabHref('leaderboards')}
+            shallow
+            scroll={false}
+            aria-label="Leaderboards"
+            aria-current={onLeaderboards ? 'page' : undefined}
+            title="Leaderboards"
+            className={clsx(
+              'focus-visible:ring-primary-500 flex h-9 w-9 items-center justify-center rounded-lg outline-none focus-visible:ring-2',
+              onLeaderboards
+                ? 'bg-primary-50 text-primary-700'
+                : 'text-ink-600 hover:bg-canvas-100'
+            )}
+          >
+            <TrophyIcon className="h-[18px] w-[18px]" aria-hidden />
+          </Link>
+        </div>
       </div>
-      {topicTabs.length > 0 && (
+      {onLeaderboards &&
+        (leaderboards ? (
+          <div className="min-w-0">{leaderboards.content}</div>
+        ) : (
+          <p role="status" className="text-ink-500 pt-3 text-sm">
+            Loading leaderboards…
+          </p>
+        ))}
+      {modTabs.length > 0 && (
         <nav
           aria-label="Sport topic tools"
           className="flex flex-wrap gap-x-4 px-1"
         >
-          {topicTabs
-            .filter((t) => t !== extra)
-            .map((t) => (
-              <Link
-                key={t.queryString}
-                href={tabHref(sportsView(t.queryString))}
-                shallow
-                scroll={false}
-                className="text-primary-700 flex min-h-[44px] items-center text-sm"
-              >
-                {t.title}
-              </Link>
-            ))}
+          {modTabs.map((t) => (
+            <Link
+              key={t.queryString}
+              href={tabHref(sportsView(t.queryString))}
+              shallow
+              scroll={false}
+              className="text-primary-700 flex min-h-[44px] items-center text-sm"
+            >
+              {t.title}
+            </Link>
+          ))}
         </nav>
       )}
     </>
   )
+}
+
+/** The URL with its `tab` set to `tab`; the rest of it as it was. */
+function withTab(asPath: string, tab: string) {
+  const hashAt = asPath.indexOf('#')
+  const hash = hashAt < 0 ? '' : asPath.slice(hashAt)
+  const url = new URL(
+    hashAt < 0 ? asPath : asPath.slice(0, hashAt),
+    'http://localhost'
+  )
+  url.searchParams.set('tab', tab)
+  return url.pathname + url.search + hash
+}
+
+/** An element's rendered width, kept current as it changes. */
+function useElementWidth(element: HTMLElement | null) {
+  const [width, setWidth] = useState(0)
+  useEffect(() => {
+    if (!element) return
+    const measure = () =>
+      setWidth(Math.ceil(element.getBoundingClientRect().width))
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [element])
+  return width
 }
