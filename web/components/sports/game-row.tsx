@@ -1,10 +1,15 @@
 import { isSportsBdlEnabled } from 'common/bdl/rollout'
-import { ChevronRightIcon, HeartIcon, UsersIcon } from '@heroicons/react/solid'
+import {
+  ChevronRightIcon,
+  HeartIcon,
+  PlusIcon,
+  UsersIcon,
+} from '@heroicons/react/solid'
 import { HeartIcon as OutlineHeartIcon } from '@heroicons/react/outline'
 import clsx from 'clsx'
 import dayjs from 'dayjs'
 import Link from 'next/link'
-import { ReactNode, useEffect, useRef, useState } from 'react'
+import { ReactNode, useEffect, useId, useRef, useState } from 'react'
 import { formatJustTime } from 'client-common/lib/time'
 import {
   ScheduleGame,
@@ -17,7 +22,10 @@ import { readableTextColor } from 'common/sports-team-colors'
 import { formatMoney, shortFormatNumber } from 'common/util/format'
 import { Col } from 'web/components/layout/col'
 import { Row } from 'web/components/layout/row'
-import { GameLinkedMarkets } from 'web/components/sports/game-related-markets'
+import {
+  GameLinkedMarkets,
+  RelatedHost,
+} from 'web/components/sports/game-related-markets'
 import { canBetOnScheduledGame } from 'common/sports-game-feed'
 import { ScoreFreshness } from './score-freshness'
 import { SportsMarketBadge } from './sports-market-badge'
@@ -799,9 +807,9 @@ function GameListRow(props: GameRowProps) {
   const matchupLabel = game.draw
     ? `${game.home.name} vs ${game.away.name}`
     : `${game.away.name} at ${game.home.name}`
-  const propsCount = game.related.length
+  const trayId = useId()
   const held = (answerId: string) => backsOutcome(stake?.byAnswer[answerId])
-  const outcome = (
+  const outcomeCell = (
     { team, side, outcome }: typeof first,
     cellClassName?: string
   ) => (
@@ -853,9 +861,10 @@ function GameListRow(props: GameRowProps) {
             draw ? 'grid-cols-3' : 'grid-cols-2'
           )}
         >
-          {outcome(first)}
+          {outcomeCell(first)}
           {draw && (
             <div className="@container/cell flex min-w-0 items-center justify-center gap-1.5">
+              <span className="@[6rem]/cell:hidden sr-only">{drawLabel}</span>
               <span
                 className={clsx(
                   '@[6rem]/cell:inline hidden min-w-0 truncate text-xs',
@@ -880,29 +889,20 @@ function GameListRow(props: GameRowProps) {
               )}
             </div>
           )}
-          {outcome(second, draw ? undefined : '@[52rem]/row:col-start-3')}
+          {outcomeCell(second, draw ? undefined : '@[52rem]/row:col-start-3')}
         </div>
         <div
           role="group"
           aria-label="Game activity and actions"
           className={LIST_ROW.actions}
         >
-          {propsCount > 0 && (
-            <button
-              type="button"
-              aria-expanded={propsOpen}
-              aria-label={`Props & more for ${matchupLabel}`}
-              title="Props & more"
-              onClick={() => setPropsOpen((open) => !open)}
-              className={clsx(
-                LIST_CONTROL_CLASS,
-                'px-1.5',
-                propsOpen && 'bg-primary-100 text-primary-700'
-              )}
-            >
-              +{propsCount}
-            </button>
-          )}
+          <ListPropsToggle
+            count={game.related.length}
+            open={propsOpen}
+            onToggle={() => setPropsOpen((open) => !open)}
+            label={matchupLabel}
+            trayId={trayId}
+          />
           {onToggleLike && (
             <button
               type="button"
@@ -938,15 +938,117 @@ function GameListRow(props: GameRowProps) {
         </div>
       </div>
       {stake && (
-        <PositionSummary
-          stake={stake}
-          href={gamePath(game)}
-          className="border-ink-100 border-t px-3 py-1.5"
+        <div className="border-ink-100 flex flex-col gap-0.5 border-t px-3 py-1.5">
+          <ListStakes
+            stake={stake}
+            outcomes={[
+              { id: first.team.answerId, label: mobileTeamName(first.team) },
+              ...(draw ? [{ id: draw.answerId, label: drawLabel }] : []),
+              { id: second.team.answerId, label: mobileTeamName(second.team) },
+            ]}
+          />
+          <PositionSummary stake={stake} href={gamePath(game)} />
+        </div>
+      )}
+      {propsOpen && (
+        <ListPropsTray
+          id={trayId}
+          host={game}
+          onClose={() => setPropsOpen(false)}
         />
       )}
-      {propsOpen && <GameLinkedMarkets game={game} defaultExpanded />}
       {dialog}
     </section>
+  )
+}
+
+/**
+ * In a list row, what the account is paid and its open orders on each
+ * outcome, named, since the row has no room under each one.
+ */
+function ListStakes(props: {
+  stake: GameStake
+  outcomes: { id: string; label: string }[]
+}) {
+  const { stake, outcomes } = props
+  const held = outcomes.filter(({ id }) => {
+    const outcome = stake.byAnswer[id]
+    return !!outcome && hasOutcomeStake(outcome)
+  })
+  if (held.length === 0) return null
+  return (
+    <div className="flex min-w-0 flex-wrap gap-x-4 gap-y-0.5">
+      {held.map(({ id, label }) => (
+        <div key={id} className="flex min-w-0 items-center gap-1.5">
+          <span className="text-ink-700 text-[11px] font-semibold">
+            {label}
+          </span>
+          <StakeLine stake={stake.byAnswer[id]} />
+        </div>
+      ))}
+    </div>
+  )
+}
+
+/**
+ * A list row's way to the markets on it: "+n", or a plus when there are none
+ * yet (the tray has "Add a market").
+ */
+export function ListPropsToggle(props: {
+  count: number
+  open: boolean
+  onToggle: () => void
+  /** What the markets are about, for screen readers. */
+  label: string
+  trayId: string
+}) {
+  const { count, open, onToggle, label, trayId } = props
+  return (
+    <button
+      type="button"
+      aria-expanded={open}
+      aria-controls={trayId}
+      aria-label={`Props & more for ${label}${count > 0 ? `, ${count}` : ''}`}
+      title="Props & more"
+      onClick={onToggle}
+      className={clsx(
+        LIST_CONTROL_CLASS,
+        'min-w-[2rem] px-1.5',
+        open && 'bg-primary-100 text-primary-700'
+      )}
+    >
+      {count > 0 ? `+${count}` : <PlusIcon className="h-4 w-4" aria-hidden />}
+    </button>
+  )
+}
+
+/**
+ * The tray under a list row: its linked markets, open. The tray's own header
+ * closes the whole tray, so it and the row's toggle never disagree.
+ */
+export function ListPropsTray(props: {
+  id: string
+  host: RelatedHost
+  label?: string
+  onClose: () => void
+}) {
+  const { id, host, label, onClose } = props
+  return (
+    <div
+      id={id}
+      // Clicks (and Enter or Space) on the tray's own Props & more button.
+      onClickCapture={(e) => {
+        const target = e.target as Element
+        if (
+          target.closest?.(
+            'button[aria-controls][aria-label^="Props & more for"]'
+          )
+        )
+          onClose()
+      }}
+    >
+      <GameLinkedMarkets game={host} label={label} defaultExpanded />
+    </div>
   )
 }
 
@@ -958,19 +1060,20 @@ function GameListRow(props: GameRowProps) {
  * into the grid when it's one line.
  */
 export const LIST_ROW = {
-  grid: '@[52rem]/row:grid-cols-[6.5rem_minmax(0,1fr)_4rem_8.5rem] @[52rem]/row:py-1.5 grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 px-3 py-2',
+  grid: '@[52rem]/row:grid-cols-[6.5rem_minmax(0,1fr)_4rem_9rem] @[52rem]/row:py-1.5 grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 px-3 py-2',
   meta: '@[52rem]/row:contents col-start-1 row-start-1 flex min-w-0 items-center gap-x-2',
   when: '@[52rem]/row:col-start-1 @[52rem]/row:row-start-1 @[52rem]/row:flex-col @[52rem]/row:items-start @[52rem]/row:gap-0',
   league:
     '@[52rem]/row:col-start-3 @[52rem]/row:row-start-1 flex min-w-0 items-center gap-1.5',
   body: '@[52rem]/row:col-span-1 @[52rem]/row:col-start-2 @[52rem]/row:row-start-1 col-span-2 row-start-2 min-w-0',
   actions:
-    '@[52rem]/row:col-start-4 col-start-2 row-start-1 flex shrink-0 items-center justify-end gap-1',
+    '@[52rem]/row:col-start-4 col-start-2 row-start-1 flex shrink-0 items-center justify-end gap-2',
 }
 
 /**
- * A 32px control's 40px tap area, reaching into the padding around it, so a
- * list row needn't be taller than its price buttons.
+ * A 32px control's 40px tap area, reaching 4px into the padding around it, so
+ * a list row needn't be taller than its price buttons. Keep 8px between two
+ * of them so the areas don't overlap.
  */
 export const TAP_AREA_CLASS =
   "relative after:absolute after:-inset-1 after:content-['']"
@@ -998,16 +1101,18 @@ function ListOutcome(props: {
 }) {
   const { team, score, won, lost, live, finished, canBet, held, onBet } = props
   return (
+    // Too narrow for the badge, score and price on a line (a three-way game
+    // on a small phone), the price goes under them.
     <div
       className={clsx(
-        '@container/cell flex min-w-0 items-center gap-2',
+        '@container/cell @[6.5rem]/cell:flex-nowrap @[6.5rem]/cell:justify-start flex min-w-0 flex-wrap items-center justify-center gap-x-2 gap-y-1',
         props.className
       )}
     >
       <TeamBadge team={team} list />
       <span
         className={clsx(
-          'min-w-0 flex-1 truncate text-sm',
+          '@[6.5rem]/cell:flex-1 min-w-0 flex-none truncate text-sm',
           won
             ? 'text-ink-1000 font-semibold'
             : lost
@@ -1015,6 +1120,8 @@ function ListOutcome(props: {
             : 'text-ink-900 font-medium'
         )}
       >
+        {/* No room to show a name: still read one out. */}
+        <span className="@[8.5rem]/cell:hidden sr-only">{team.name}</span>
         <span className="@[8.5rem]/cell:inline @[14rem]/cell:hidden hidden">
           {mobileTeamName(team)}
         </span>

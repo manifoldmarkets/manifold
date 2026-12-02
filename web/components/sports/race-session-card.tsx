@@ -2,7 +2,7 @@ import { ChevronRightIcon, HeartIcon, UsersIcon } from '@heroicons/react/solid'
 import { HeartIcon as OutlineHeartIcon } from '@heroicons/react/outline'
 import clsx from 'clsx'
 import Link from 'next/link'
-import { ReactNode, useState } from 'react'
+import { ReactNode, useId, useState } from 'react'
 import { formatJustTime } from 'client-common/lib/time'
 import {
   driverCode,
@@ -23,6 +23,8 @@ import {
 } from 'web/components/sports/game-related-markets'
 import {
   LIST_ROW,
+  ListPropsToggle,
+  ListPropsTray,
   PriceChip,
   TAP_AREA_CLASS,
 } from 'web/components/sports/game-row'
@@ -118,6 +120,7 @@ export function RaceSessionCard(props: {
   const [main, ...others] = session.markets
   // The compact row's props, opened from its "+n".
   const [propsOpen, setPropsOpen] = useState(false)
+  const trayId = useId()
   // What it's traded and ranked by, and where its link goes.
   const top = topRaceMarket(session)
   const host = relatedHost(event)
@@ -174,7 +177,6 @@ export function RaceSessionCard(props: {
   )
 
   if (variant === 'compact') {
-    const propsCount = host?.related.length ?? 0
     // A row of the board's compact list, which draws the borders: as a game's
     // row, with the session's name over its two favourites and a line for
     // each other market (the podium is nowhere else in this view).
@@ -196,16 +198,18 @@ export function RaceSessionCard(props: {
           </div>
           {main && (
             <div className={clsx(LIST_ROW.body, 'flex flex-col gap-1')}>
-              <Link
-                href={marketPath(main)}
-                className="text-ink-900 hover:text-primary-700 truncate text-sm font-semibold leading-snug"
-              >
-                {name}
-                <span className="text-ink-500 font-normal">
-                  {' '}
-                  · {main.label}
-                </span>
-              </Link>
+              <h3 className="text-ink-900 truncate text-sm font-semibold leading-snug">
+                <Link
+                  href={marketPath(main)}
+                  className="hover:text-primary-700"
+                >
+                  {name}
+                  <span className="text-ink-500 font-normal">
+                    {' '}
+                    · {main.label}
+                  </span>
+                </Link>
+              </h3>
               <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1">
                 <div className="grid min-w-0 flex-[1_1_18rem] grid-cols-2 gap-2">
                   {main.leaders.slice(0, 2).map((l) => (
@@ -233,23 +237,14 @@ export function RaceSessionCard(props: {
             aria-label="Session activity and actions"
             className={clsx(LIST_ROW.actions, '@[52rem]/row:self-start')}
           >
-            {propsCount > 0 && (
-              <button
-                type="button"
-                aria-expanded={propsOpen}
-                aria-label={`Props & more for ${title}`}
-                title="Props & more"
-                onClick={() => setPropsOpen((open) => !open)}
-                className={clsx(
-                  CONTROL_CLASS,
-                  ACTION_CLASS,
-                  TAP_AREA_CLASS,
-                  'px-1.5',
-                  propsOpen && 'bg-primary-100 text-primary-700'
-                )}
-              >
-                +{propsCount}
-              </button>
+            {host && (
+              <ListPropsToggle
+                count={host.related.length}
+                open={propsOpen}
+                onToggle={() => setPropsOpen((open) => !open)}
+                label={title}
+                trayId={trayId}
+              />
             )}
             {like && (
               <LikeButton
@@ -279,7 +274,12 @@ export function RaceSessionCard(props: {
           </div>
         </div>
         {propsOpen && host && (
-          <GameLinkedMarkets game={host} label={title} defaultExpanded />
+          <ListPropsTray
+            id={trayId}
+            host={host}
+            label={title}
+            onClose={() => setPropsOpen(false)}
+          />
         )}
         {bet.dialog}
       </section>
@@ -521,6 +521,8 @@ function DriverCell(props: {
       >
         {!leader.other && driverCode(leader.name)}
       </span>
+      {/* No room to show the name: still read it out. */}
+      <span className="@[8.5rem]/cell:hidden sr-only">{leader.name}</span>
       <span
         className={clsx(
           '@[8.5rem]/cell:inline hidden min-w-0 flex-1 truncate text-sm',
