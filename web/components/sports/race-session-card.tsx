@@ -21,7 +21,11 @@ import {
   GameLinkedMarkets,
   RelatedHost,
 } from 'web/components/sports/game-related-markets'
-import { PriceChip } from 'web/components/sports/game-row'
+import {
+  LIST_ROW,
+  PriceChip,
+  TAP_AREA_CLASS,
+} from 'web/components/sports/game-row'
 import { SportsAnswerBetDialog } from './sports-bet-panel'
 import { SportsMarketBadge } from './sports-market-badge'
 import { useUser } from 'web/hooks/use-user'
@@ -112,6 +116,8 @@ export function RaceSessionCard(props: {
   const { event, variant = 'card', showLeague, likeFor } = props
   const { session, weekend } = event
   const [main, ...others] = session.markets
+  // The compact row's props, opened from its "+n".
+  const [propsOpen, setPropsOpen] = useState(false)
   // What it's traded and ranked by, and where its link goes.
   const top = topRaceMarket(session)
   const host = relatedHost(event)
@@ -175,27 +181,103 @@ export function RaceSessionCard(props: {
   )
 
   if (variant === 'compact') {
+    const propsCount = host?.related.length ?? 0
+    // A row of the board's compact list, which draws the borders: as a game's
+    // row, with the session's name over its two favourites and a line for
+    // each other market (the podium is nowhere else in this view).
     return (
       <section
         id={raceSessionAnchor(event.id)}
-        className="bg-canvas-0 border-ink-200 scroll-mt-32 overflow-hidden rounded-xl border"
+        className="@container/row scroll-mt-32"
       >
-        <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 p-3 sm:grid-cols-[7rem_minmax(0,1fr)_auto]">
-          <div className="col-span-2 mb-2 flex flex-wrap items-center gap-2 sm:col-span-1 sm:mb-0 sm:flex-col sm:items-start">
-            <div className="flex flex-wrap items-center gap-1.5 sm:items-start">
+        <div className={LIST_ROW.grid}>
+          <div className={LIST_ROW.meta}>
+            <SessionWhen
+              event={event}
+              className={clsx(LIST_ROW.when, TOP_ALIGNED)}
+            />
+            <span className={clsx(LIST_ROW.league, TOP_ALIGNED)}>
               {main && <SportsMarketBadge market={main} />}
-              <SessionWhen event={event} stackOnWide />
-            </div>
-            {league}
+              {league}
+            </span>
           </div>
-          <Col className="min-w-0 gap-1.5">{body}</Col>
-          <div className="flex flex-col items-end gap-2 self-start">
-            {like && <LikeButton like={like} title={title} />}
+          {main && (
+            <div className={clsx(LIST_ROW.body, 'flex flex-col gap-1')}>
+              <Link
+                href={marketPath(main)}
+                className="text-ink-900 hover:text-primary-700 truncate text-sm font-semibold leading-snug"
+              >
+                {name}
+                <span className="text-ink-500 font-normal">
+                  {' '}
+                  · {main.label}
+                </span>
+              </Link>
+              <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1">
+                <div className="grid min-w-0 flex-[1_1_18rem] grid-cols-2 gap-2">
+                  {main.leaders.slice(0, 2).map((l) => (
+                    <DriverCell
+                      key={l.answerId}
+                      market={main}
+                      leader={l}
+                      onBet={bet.open}
+                    />
+                  ))}
+                </div>
+                {others.map((m) => (
+                  <MarketLine
+                    key={m.id}
+                    market={m}
+                    leaders={m.leaders.slice(0, RACE_CARD_LEADERS)}
+                    onBet={bet.open}
+                  />
+                ))}
+              </div>
+            </div>
+          )}
+          <div
+            role="group"
+            aria-label="Session activity and actions"
+            className={clsx(LIST_ROW.actions, '@[52rem]/row:self-start')}
+          >
+            {propsCount > 0 && (
+              <button
+                type="button"
+                aria-expanded={propsOpen}
+                aria-label={`Props & more for ${title}`}
+                title="Props & more"
+                onClick={() => setPropsOpen((open) => !open)}
+                className={clsx(
+                  CONTROL_CLASS,
+                  ACTION_CLASS,
+                  TAP_AREA_CLASS,
+                  'px-1.5',
+                  propsOpen && 'bg-primary-100 text-primary-700'
+                )}
+              >
+                +{propsCount}
+              </button>
+            )}
+            {like && (
+              <LikeButton
+                like={like}
+                title={title}
+                className={TAP_AREA_CLASS}
+              />
+            )}
             {top && (
               <Link
                 href={marketPath(top)}
-                aria-label={`Open ${title}`}
-                className={clsx(CONTROL_CLASS, ACTION_CLASS)}
+                aria-label={`Open ${title}, Ṁ${shortFormatNumber(
+                  event.volume
+                )} traded`}
+                title={`Ṁ${shortFormatNumber(event.volume)} traded`}
+                className={clsx(
+                  CONTROL_CLASS,
+                  ACTION_CLASS,
+                  TAP_AREA_CLASS,
+                  'gap-0.5 pl-1.5 pr-0.5'
+                )}
               >
                 Ṁ{shortFormatNumber(event.volume)}
                 <ChevronRightIcon className="h-4 w-4" aria-hidden />
@@ -203,7 +285,9 @@ export function RaceSessionCard(props: {
             )}
           </div>
         </div>
-        {host && <GameLinkedMarkets game={host} label={title} />}
+        {propsOpen && host && (
+          <GameLinkedMarkets game={host} label={title} defaultExpanded />
+        )}
         {bet.dialog}
       </section>
     )
@@ -234,6 +318,9 @@ export function RaceSessionCard(props: {
     </div>
   )
 }
+
+// A session's row is taller than a game's: when and league sit by its title.
+const TOP_ALIGNED = '@[52rem]/row:self-start @[52rem]/row:pt-0.5'
 
 export const CONTROL_CLASS =
   'text-ink-500 inline-flex h-8 min-w-[2rem] shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-lg border px-2 text-xs font-medium tabular-nums'
@@ -286,8 +373,12 @@ export function SessionControls(props: {
 }
 
 /** A game card's heart, for a session's markets. */
-function LikeButton(props: { like: MarketLike; title: string }) {
-  const { like, title } = props
+function LikeButton(props: {
+  like: MarketLike
+  title: string
+  className?: string
+}) {
+  const { like, title, className } = props
   const Icon = like.liked ? HeartIcon : OutlineHeartIcon
   return (
     <button
@@ -301,7 +392,8 @@ function LikeButton(props: { like: MarketLike; title: string }) {
         CONTROL_CLASS,
         ACTION_CLASS,
         'w-8 !px-0 disabled:opacity-50',
-        like.liked && '!text-primary-600'
+        like.liked && '!text-primary-600',
+        className
       )}
     >
       <Icon className="h-4 w-4" aria-hidden />
@@ -310,11 +402,8 @@ function LikeButton(props: { like: MarketLike; title: string }) {
 }
 
 /** When a session is: its start (and how soon), in progress, or over. */
-function SessionWhen(props: {
-  event: RaceSessionEvent
-  stackOnWide?: boolean
-}) {
-  const { event, stackOnWide } = props
+function SessionWhen(props: { event: RaceSessionEvent; className?: string }) {
+  const { event, className } = props
   const time = formatJustTime(event.startTime).replace(':00', '')
   const primary: ReactNode =
     event.status === 'live' ? (
@@ -340,12 +429,7 @@ function SessionWhen(props: {
       ? null
       : startsSoon(event.startTime)
   return (
-    <Row
-      className={clsx(
-        'min-w-0 items-baseline gap-2',
-        stackOnWide && 'sm:flex-col sm:items-start sm:gap-0'
-      )}
-    >
+    <Row className={clsx('min-w-0 items-baseline gap-2', className)}>
       {primary}
       {secondary && (
         <div className="text-ink-500 text-xs tabular-nums">{secondary}</div>
@@ -410,6 +494,64 @@ function DriverLine(props: {
         />
       )}
     </Row>
+  )
+}
+
+/**
+ * A favourite in a compact list row, as a team is there: the driver's code in
+ * the team colour, the short name as there's room for it, and the price.
+ */
+function DriverCell(props: {
+  market: RaceMarketRef
+  leader: RaceMarketRef['leaders'][number]
+  onBet: OnBet
+}) {
+  const { market, leader, onBet } = props
+  const color = leader.other ? null : leader.color
+  return (
+    <div className="@container/cell flex min-w-0 items-center gap-2">
+      <span
+        aria-hidden
+        className={clsx(
+          'flex h-6 w-6 shrink-0 items-center justify-center rounded-lg text-[9px] font-bold',
+          !color && 'bg-ink-100 text-ink-600'
+        )}
+        style={
+          color
+            ? { backgroundColor: color, color: readableTextColor(color) }
+            : undefined
+        }
+      >
+        {!leader.other && driverCode(leader.name)}
+      </span>
+      <span
+        className={clsx(
+          '@[8.5rem]/cell:inline hidden min-w-0 flex-1 truncate text-sm',
+          leader.won
+            ? 'text-ink-1000 font-semibold'
+            : 'text-ink-900 font-medium'
+        )}
+      >
+        {leader.shortName ?? leader.name}
+      </span>
+      {market.isResolved ? (
+        <span className="text-ink-500 ml-auto w-12 shrink-0 text-right text-xs tabular-nums">
+          {leader.won ? (
+            <span className="font-semibold text-teal-700">✓ Won</span>
+          ) : (
+            `${Math.round(leader.prob * 100)}%`
+          )}
+        </span>
+      ) : (
+        <PriceChip
+          prob={leader.prob}
+          size="sm"
+          className="ml-auto"
+          onClick={() => onBet(market.id, leader.answerId)}
+          label={`Bet on ${leader.name}, ${market.label.toLowerCase()}`}
+        />
+      )}
+    </div>
   )
 }
 
