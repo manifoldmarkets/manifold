@@ -1,5 +1,13 @@
 import { uniq } from 'lodash'
 import type { BdlLeagueKey } from './bdl/leagues'
+import { isSportsBdlEnabled } from './bdl/rollout'
+import {
+  leagueFamily,
+  leaguePageSport,
+  sportsFamily,
+  sportsFamilyForTopic,
+  sportsPageKey,
+} from './sports-navigation-family'
 import type {
   ScheduleScoreFields,
   SportsFinalQualifier,
@@ -57,9 +65,14 @@ export type SportSelection = AnySportKey | 'all'
 // API knows it by ('racing'), and its pages are /sports/motorsport.
 const SPORT_SLUGS = new Map<string, string>([['racing', 'motorsport']])
 
-/** The URL segment for a sport. */
-export const sportSlug = (sport: SportSelection) =>
-  SPORT_SLUGS.get(sport) ?? sport
+/**
+ * The URL segment for a sport: the page it opens (sportsPageKey), so a family
+ * member with no page of its own (Motorsports) gets its family's.
+ */
+export const sportSlug = (sport: SportSelection) => {
+  const page = sportsPageKey(sport)
+  return SPORT_SLUGS.get(page) ?? page
+}
 
 /** The sport a URL segment names: the reverse of `sportSlug`. */
 export const sportFromSlug = (slug: string): AnySportKey =>
@@ -73,6 +86,20 @@ export const sportTopicPath = (sport: SportSelection, slug: string) =>
   sport === 'f1' && slug === 'f1'
     ? sportPath('f1')
     : `/sports/${sportSlug(sport)}/${slug}`
+
+/**
+ * The page a league's links open, on a view (`tab`, Schedule when absent): a
+ * single-league sport's own page (/sports/nba), or its family's page filtered
+ * to it (/sports/soccer?league=epl).
+ */
+export function leagueHref(league: BdlLeagueKey, tab?: string) {
+  const own = leaguePageSport(league)
+  const query = new URLSearchParams()
+  if (tab && tab !== 'schedule') query.set('tab', tab)
+  if (!own) query.set('league', league)
+  const search = query.toString()
+  return sportPath(own ?? leagueFamily(league)) + (search ? '?' + search : '')
+}
 
 export interface SportCategory {
   key: SportKey
@@ -779,7 +806,8 @@ export function buildSportsIndex(
 export function sportsPathForTopic(
   topic: { id: string; slug: string },
   index: {
-    sports: readonly Pick<SportInfo, 'key' | 'slug'>[]
+    sports: readonly (Pick<SportInfo, 'key' | 'slug'> &
+      Partial<Pick<SportInfo, 'groupIds'>>)[]
     /** Absent from an API that predates it: only sports' topics move then. */
     topics?: readonly Pick<SportsSubtopic, 'id' | 'sport'>[]
   }
@@ -789,12 +817,43 @@ export function sportsPathForTopic(
     topic.id === GENERIC_SPORTS_TOPIC_ID
   )
     return sportPath('all')
+  // A family's own topic (Basketball) opens the family's page.
+  const family = sportsFamilyForTopic(topic.slug)
+  if (family) return sportPath(family)
   const sport = index.sports.find(
     (s) => s.key !== 'other' && s.slug === topic.slug
   )
   if (sport) return sportPath(sport.key)
   const sub = index.topics?.find((t) => t.id === topic.id)
-  return sub ? sportTopicPath(sub.sport, topic.slug) : undefined
+  if (!sub) return undefined
+  // A topic that groups sports opens under All, unless the sports whose
+  // markets it holds are all one family's (Hockey holds the NHL's): then that
+  // family's page, which lists its markets.
+  if (sub.sport === 'all' && isSportsBdlEnabled()) {
+    const families = uniq(
+      index.sports
+        .filter((s) => s.key !== 'other' && s.groupIds?.includes(topic.id))
+        .map((s) => sportsFamily(s.key))
+    )
+    if (families.length === 1) return sportPath(families[0])
+  }
+  return sportTopicPath(sub.sport, topic.slug)
+}
+
+/**
+ * The sport a /sports/<segment> URL names, before redirecting it to its page:
+ * a family's URL ('motorsport' is 'racing'), or a sport's main topic slug
+ * ('formula-1' is F1's), or the key itself. With the new navigation off, a
+ * family key no plain sport has is its main member (sportsPageKey). Undefined
+ * for a segment no sport key could be.
+ */
+export function sportForSegment(segment: string): SportSelection | undefined {
+  const slug = segment.toLowerCase()
+  if (!SPORT_KEY_RE.test(slug)) return undefined
+  const key =
+    SPORT_CATEGORIES.find((c) => c.slug === slug && c.key !== slug)?.key ??
+    sportFromSlug(slug)
+  return isSportsBdlEnabled() ? key : sportsPageKey(key)
 }
 
 // ─── Kickoff time ─────────────────────────────────────────────────────────────
