@@ -89,9 +89,18 @@ let linkedElsewhere: { id: string }[] = []
 let linksMissing = false
 let failedLinkRead: 'children' | 'parents' | undefined
 let championshipRows: Record<string, unknown>[] = []
-// The week's results read (getRecentResults), and what it was asked.
-let recentRows: { data: Record<string, unknown>; f1_verified?: boolean }[] = []
+// The week's results reads (getRecentResults): by close time, and by
+// settlement time for games that closed before the week; what they were
+// asked; and whether the first fails.
+let recentRows: { data: Record<string, unknown> }[] = []
+let lateRows: { data: Record<string, unknown> }[] = []
 let recentReads: { sql: string; params: unknown[] }[] = []
+let recentFails = false
+// What F1_METADATA computes in SQL.
+const f1Verified = (data: Record<string, unknown>) =>
+  (data.sportsProvider ?? 'bdl') === 'bdl' &&
+  (data.sportsLeagueKey ?? 'f1') === 'f1' &&
+  String(data.sportsFixture ?? 'false') === 'false'
 
 // Each game's two answers, home first, unless a test sets answerRows.
 const gameAnswers = (data: Record<string, unknown>) =>
@@ -119,7 +128,9 @@ beforeEach(() => {
   failedLinkRead = undefined
   championshipRows = []
   recentRows = []
+  lateRows = []
   recentReads = []
+  recentFails = false
   jest.mocked(createSupabaseDirectClient).mockReturnValue({
     tx: async (
       _opts: unknown,
@@ -141,9 +152,17 @@ beforeEach(() => {
     manyOrNone: async (sql: string, params: unknown[]) => {
       if (sql.includes('league_rank')) {
         recentReads.push({ sql, params })
-        return recentRows.map(({ data, f1_verified }) => ({
+        if (recentFails) throw new Error('statement timeout')
+        return recentRows.map(({ data }) => ({
           data,
-          f1_verified: f1_verified ?? false,
+          f1_verified: f1Verified(data),
+        }))
+      }
+      if (sql.includes('resolution_time > $1')) {
+        recentReads.push({ sql, params })
+        return lateRows.map(({ data }) => ({
+          data,
+          f1_verified: f1Verified(data),
         }))
       }
       if (linksMissing && sql.includes('market_links'))
@@ -189,7 +208,7 @@ beforeEach(() => {
           ? answerRows
           : // A game in both reads has one set of answers.
             uniqBy(
-              [...officialRows, ...resumedRows, ...recentRows],
+              [...officialRows, ...resumedRows, ...recentRows, ...lateRows],
               ({ data }) => String(data.id)
             ).flatMap(({ data }) => gameAnswers(data))
       if (sql.includes('select c.id, c.question')) return marketRows
@@ -1006,6 +1025,17 @@ describe('F1 race weekends', () => {
     // Still verified sessions only.
     officialRows[3].data.sportsFixture = true
     expect(await ids({ sport: 'all', league: 'f1' })).toEqual(['bdl-f1:374'])
+
+    // With only the race three weeks out, All sports shows no weekend but
+    // still offers F1 to pick, which then shows it.
+    officialRows = [
+      { data: { ...vegas.data, creatorId: MANIFOLD_SPORTS_USER_IDS[0] } },
+    ]
+    const response = await getSchedule({ sport: 'all' })
+    const all = 'result' in response ? response.result : response
+    expect(all.raceWeekends).toEqual([])
+    expect(all.availableLeagues).toContain('f1')
+    expect(await ids({ sport: 'all', league: 'f1' })).toEqual(['bdl-f1:380'])
   })
 
   it("keeps a market under a weekend /sports doesn't show on its week list (F4213-11)", async () => {
@@ -1397,10 +1427,48 @@ describe('results', () => {
     expect(to.getTime() - from.getTime()).toBe(7 * DAY)
     expect(Math.abs(to.getTime() - now)).toBeLessThan(60_000)
     expect(perLeague).toBe(60)
-    const reads = recentReads.length
+    // Both pages used the same read (and the late read beside it).
+    expect(recentReads).toHaveLength(2)
     const later = await get({ sport: 'all', cursor: '1_abc' })
     expect(later.results).toBeUndefined()
-    expect(recentReads).toHaveLength(reads)
+    expect(recentReads).toHaveLength(2)
+  })
+
+  it('adds a game that closed before the week and settled in it', async () => {
+    // Suspended past its close, finished yesterday.
+    lateRows = [
+      finished('resumed', 'nfl', 9 * DAY, { resolutionTime: now - DAY }),
+    ]
+    recentRows = [finished('sunday', 'nfl', 3 * DAY)]
+    const nfl = await get({ sport: 'nfl' })
+    expect(nfl.results?.map((g) => g.id)).toEqual(['resumed', 'sunday'])
+    const late = recentReads.find((r) => r.sql.includes('resolution_time'))
+    expect(late?.sql).toContain('close_time <= $1')
+  })
+
+  it('keeps 60 results per league, counting the ones the schedule read has', async () => {
+    officialRows = [...official, finished('last-night', 'nfl', 5 * HOUR)]
+    recentRows = Array.from({ length: 62 }, (_, i) =>
+      finished(`nfl-${String(i).padStart(2, '0')}`, 'nfl', DAY + i * HOUR)
+    )
+    const all = await get({ sport: 'all' })
+    const results = all.results ?? []
+    expect(results).toHaveLength(60)
+    expect(results[0].id).toBe('last-night')
+    expect(results[59].id).toBe('nfl-58')
+  })
+
+  it('serves the page without the week when its read fails', async () => {
+    officialRows = [...official, finished('last-night', 'nfl', 5 * HOUR)]
+    recentRows = [finished('sunday', 'nfl', 3 * DAY)]
+    recentFails = true
+    const all = await get({ sport: 'all' })
+    expect(all.results?.map((g) => g.id)).toEqual(['last-night'])
+    expect(all.games.map((g) => g.id)).toEqual(['nfl', 'soccer'])
+    // The next request reads again.
+    recentFails = false
+    const again = await get({ sport: 'all' })
+    expect(again.results?.map((g) => g.id)).toEqual(['last-night', 'sunday'])
   })
 
   const drivers = (contractId: string) =>
@@ -1443,21 +1511,26 @@ describe('results', () => {
 
   it("lists the week's finished F1 sessions where the page shows F1", async () => {
     recentRows = [
-      {
-        ...session('pole', 1884, 'pole position', 'winner', 4 * DAY, {
-          resolution: 'pole-0',
-          resolutionTime: now - 4 * DAY + 2 * HOUR,
-        }),
-        f1_verified: true,
-      },
+      session('pole', 1884, 'pole position', 'winner', 4 * DAY, {
+        resolution: 'pole-0',
+        resolutionTime: now - 4 * DAY + 2 * HOUR,
+      }),
+      // Unverified: another provider's metadata.
       session('race', 1885, 'race winner', 'winner', 3 * DAY, {
         resolution: 'race-0',
         resolutionTime: now - 3 * DAY + 3 * HOUR,
+        sportsProvider: 'odds',
       }),
-      // Still to settle.
-      session('podium', 1885, 'podium', 'podium', 3 * DAY),
+      // Still to settle, and a fixture.
+      session('podium', 1885, 'podium', 'podium', 3 * DAY, {
+        sportsFixture: true,
+      }),
+      // Seen cancelled, its N/A still to come.
+      session('sprint', 1883, 'sprint winner', 'winner', 5 * DAY, {
+        sportsCanceledSince: now - 5 * DAY,
+      }),
     ]
-    answerRows = ['pole', 'race', 'podium'].flatMap(drivers)
+    answerRows = ['pole', 'race', 'podium', 'sprint'].flatMap(drivers)
     const all = await get({ sport: 'all' })
     expect(all.results).toEqual([])
     expect(all.raceResults).toHaveLength(1)
@@ -1483,6 +1556,26 @@ describe('results', () => {
     const verified = await get({ sport: 'all', league: 'f1' })
     expect(
       verified.raceResults?.flatMap((r) => r.sessions.map((s) => s.label))
+    ).toEqual(['Qualifying'])
+  })
+
+  it('leaves out a session the schedule read still has on', async () => {
+    recentRows = [
+      session('pole', 1884, 'pole position', 'winner', 4 * DAY, {
+        resolution: 'pole-0',
+        resolutionTime: now - 4 * DAY + 2 * HOUR,
+      }),
+      session('race', 1885, 'race winner', 'winner', 3 * DAY, {
+        resolution: 'race-0',
+        resolutionTime: now - 3 * DAY + 3 * HOUR,
+      }),
+    ]
+    // The same race's podium closes later, so the race is still on.
+    officialRows = [session('podium', 1885, 'podium', 'podium', -2 * HOUR)]
+    answerRows = ['pole', 'race', 'podium'].flatMap(drivers)
+    const all = await get({ sport: 'all' })
+    expect(
+      all.raceResults?.flatMap((r) => r.sessions.map((s) => s.label))
     ).toEqual(['Qualifying'])
   })
 })
