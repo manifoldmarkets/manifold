@@ -23,6 +23,7 @@ jest.mock('./social-posts', () => ({
   // The real statements, so the removal's writes are the ones it sends.
   deleteSocialPostAlerts:
     jest.requireActual('./social-posts').deleteSocialPostAlerts,
+  withdrawLockedPost: jest.requireActual('./social-posts').withdrawLockedPost,
 }))
 jest.mock('./social-mentions', () => ({ notifySocialMentions: jest.fn() }))
 

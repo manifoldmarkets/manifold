@@ -7,6 +7,7 @@ import { BanType, MANIFOLD_USER_USERNAME } from 'common/user'
 import { WEEK_MS } from 'common/util/time'
 import { trackPublicEvent } from 'shared/analytics'
 import { resolveMarketHelper } from 'shared/resolve-market-helpers'
+import { lockSocialThread, withdrawLockedPost } from 'shared/social-posts'
 import { updateContract } from 'shared/supabase/contracts'
 import {
   createSupabaseDirectClient,
@@ -248,6 +249,50 @@ export async function superBanUserCore(
     }
   } catch (error) {
     log.error('Error bulk hiding post comments:', { error })
+  }
+
+  try {
+    // The user's posts and replies on Yap, and the Yap copies of their market
+    // comments. Not the cards of markets and trades ('market:' and 'bet:'
+    // keys): those are the market's or trade's place on Yap, and everyone's
+    // discussion of it hangs off them.
+    const yapIds = await pg.map(
+      `select id from social_posts
+       where user_id = $1
+         and deleted_time is null
+         and (canonical_key is null or canonical_key like 'comment:%')`,
+      [userId],
+      (r: { id: string }) => r.id
+    )
+
+    const yapLimit = isNewUser ? 200 : 30
+    if (yapIds.length > yapLimit) {
+      log(`Not deleting Yaps (>${yapLimit}).`)
+    } else {
+      let deleted = 0
+      for (const id of yapIds) {
+        try {
+          await pg.tx(async (tx) => {
+            const post = await lockSocialThread(tx, id)
+            if (post.deleted_time) return
+            await withdrawLockedPost(tx, post, bannedByUserId)
+            deleted++
+          })
+        } catch (error) {
+          log.error('Error deleting Yap:', { error, id })
+        }
+      }
+      const { rowCount: undoneReposts } = await pg.result(
+        `update social_reposts set active = false
+         where user_id = $1 and active`,
+        [userId]
+      )
+      log(
+        `Deleted ${deleted} Yaps and undid ${undoneReposts} re-Yaps for user ${userId}.`
+      )
+    }
+  } catch (error) {
+    log.error('Error deleting Yaps:', { error })
   }
 
   if (!alreadyBanned && !skippedMarketCleanup) {

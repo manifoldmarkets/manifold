@@ -85,6 +85,13 @@ is run by the application or by the development tests.
   counts, so surviving reply branches can still be opened.
   Deleting a root closes the discussion to new replies. Reports reference current
   content; no edit history or report snapshot is retained.
+- A superban removes the user's posts, replies and the Yap copies of their
+  market comments, one at a time under each thread's lock, as a moderator
+  removal would (`withdrawLockedPost`), and undoes their re-Yaps. Market and
+  trade cards are left, since other people's discussion hangs off them. Like
+  comment deletion, it is skipped when the user has more than 30 Yaps (200 for
+  accounts under a week old). The market comments themselves are left to the
+  superban's comment step.
 - Sources and attachments are checked against current visibility on reads.
   Unavailable markets render a placeholder without exposing their details.
 - Replies notify the immediate parent author using the new Yap reply preference.

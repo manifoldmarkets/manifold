@@ -40,6 +40,7 @@ jest.mock('./social-posts', () => ({
   // The real statements, so the removal's writes are the ones it sends.
   deleteSocialPostAlerts:
     jest.requireActual('./social-posts').deleteSocialPostAlerts,
+  withdrawLockedPost: jest.requireActual('./social-posts').withdrawLockedPost,
 }))
 jest.mock('./social-discussion', () => ({
   // No id in these cases is a comment's own, so nothing is looked up first.

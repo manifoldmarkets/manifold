@@ -1222,3 +1222,27 @@ export async function deleteSocialPostAlerts(
     `social-mention-${post.id}`,
   ])
 }
+
+// Takes a post off Yap. The caller holds its thread lock (lockSocialThread)
+// and has already authorized the removal in this transaction.
+export async function withdrawLockedPost(
+  tx: SupabaseTransaction,
+  post: SocialRow,
+  actorId: string
+) {
+  const id = post.id
+  await tx.none(
+    `update social_posts set text='', rich_content=null, image_urls='{}', deleted_time=clock_timestamp(), deleted_by=$2, removed_by_moderator=$3,
+      source_contract_id=null, source_comment_id=null, source_bet_id=null, source_post_id=null where id=$1`,
+    [id, actorId, post.user_id !== actorId]
+  )
+  await tx.none('delete from social_post_markets where post_id=$1', [id])
+  await tx.none(
+    "delete from user_reactions where content_type='social_post' and content_id=$1",
+    [id]
+  )
+  await deleteSocialPostAlerts(tx, post)
+  // Deleting a Yap withdraws its repost from followers' feeds.
+  await tx.none('delete from posts where social_post_id=$1', [id])
+  await tx.none('update social_reposts set active=false where post_id=$1', [id])
+}

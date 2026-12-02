@@ -66,7 +66,6 @@ import { updateData } from 'shared/supabase/utils'
 import { getContract, log, revalidateContractStaticProps } from 'shared/utils'
 import {
   assertSocialInteraction,
-  deleteSocialPostAlerts,
   visibleMarketComment,
   getSocialEditContent,
   getSocialViewer,
@@ -81,9 +80,13 @@ import {
   validateSocialRichContent,
   validateSocialSource,
   withCurrentBlocks,
+  withdrawLockedPost,
   withoutRepeatedMarket,
   writeSocialMarkets,
 } from 'shared/social-posts'
+
+// hide-comment imports it from here.
+export { withdrawLockedPost }
 
 // A Yap that also comments on its market is refused when its author has a
 // block with the market's creator.
@@ -606,29 +609,6 @@ async function removeLockedPost(
   return contract
     ? { contract, commentId: post.market_comment_id, deleted: false }
     : null
-}
-
-// The native endpoint has already authorized the market action in this transaction.
-export async function withdrawLockedPost(
-  tx: SupabaseTransaction,
-  post: SocialRow,
-  actorId: string
-) {
-  const id = post.id
-  await tx.none(
-    `update social_posts set text='', rich_content=null, image_urls='{}', deleted_time=clock_timestamp(), deleted_by=$2, removed_by_moderator=$3,
-      source_contract_id=null, source_comment_id=null, source_bet_id=null, source_post_id=null where id=$1`,
-    [id, actorId, post.user_id !== actorId]
-  )
-  await tx.none('delete from social_post_markets where post_id=$1', [id])
-  await tx.none(
-    "delete from user_reactions where content_type='social_post' and content_id=$1",
-    [id]
-  )
-  await deleteSocialPostAlerts(tx, post)
-  // Deleting a Yap withdraws its repost from followers' feeds.
-  await tx.none('delete from posts where social_post_id=$1', [id])
-  await tx.none('update social_reposts set active=false where post_id=$1', [id])
 }
 
 // Deletes a moderated Yap's market comment as hide-comment's delete action
