@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { createPortal } from 'react-dom'
 import { RaceSessionEvent, raceSessionSearchText } from 'common/race-weekends'
 import { ScheduleGame, SportInfo } from 'common/sports-schedule'
@@ -5,7 +6,7 @@ import { Col } from 'web/components/layout/col'
 import { GameRow, GameRowSkeleton } from './game-row'
 import { SearchToggle } from './game-feed-tools'
 import { RaceSessionCard } from './race-session-card'
-import { groupResultDays } from './results-days'
+import { groupResultDays, resultTime } from './results-days'
 import { GameList, SectionHeader } from './schedule-list'
 import { SearchAllMarkets } from './sports-market-sections'
 import { EventNoun, itemsNoun, pluralNoun } from './sports-nouns'
@@ -13,18 +14,24 @@ import { useBoardQuery, useSearchText } from './sports-url-state'
 
 /** How far back the schedule's results go. */
 export const RESULTS_DAYS = 7
+// Rows drawn at first; a week of a busy sport is about 150.
+const FIRST_ROWS = 50
 
 type ResultItem = ScheduleGame | RaceSessionEvent
 const isSession = (item: ResultItem): item is RaceSessionEvent =>
   'session' in item
 
 /**
- * Finished games (and F1 sessions) by day, newest first: Today, Last night,
- * then each date. A search by team (or driver) narrows them; one that finds
- * nothing offers the sport's market search.
+ * Finished games (and F1 sessions) by the day they were played, newest
+ * first: Today, Last night, then each date. A search by team (or driver)
+ * narrows them; one that finds nothing offers the sport's market search.
  */
 export function SportsResults(props: {
   games: ScheduleGame[]
+  /**
+   * Finished F1 sessions, listed among the games by their start
+   * (raceSessionEvent for each session of a finished weekend).
+   */
   sessions: RaceSessionEvent[]
   loading: boolean
   /** The sport (or All) the market search covers. */
@@ -36,6 +43,7 @@ export function SportsResults(props: {
   const { games, sessions, loading, sport, toolsSlot } = props
   const { state, update } = useBoardQuery()
   const [query, setQuery] = useSearchText(state.q, (q) => update({ q }))
+  const [limit, setLimit] = useState(FIRST_ROWS)
   const all: ResultItem[] = [...games, ...sessions]
   const noun = itemsNoun(all, props.noun)
   const plural = pluralNoun(noun)
@@ -48,7 +56,17 @@ export function SportsResults(props: {
         ).includes(normalized)
       )
     : all
-  const days = groupResultDays(shown, (item) => item.startTime)
+  // Each day counts all its results; the rows are drawn a page at a time.
+  let budget = limit
+  const days = groupResultDays(shown, (item) => resultTime(item)).flatMap(
+    (day) => {
+      if (budget <= 0) return []
+      const rows = day.items.slice(0, budget)
+      budget -= rows.length
+      return [{ ...day, rows }]
+    }
+  )
+  const more = shown.length - Math.min(limit, shown.length)
   const label = sport === 'all' ? '' : `${sport.label} `
 
   const search = (
@@ -101,37 +119,48 @@ export function SportsResults(props: {
           <SearchAllMarkets query={query} sport={sport} />
         </Col>
       ) : (
-        days.map((day) => (
-          <Col key={day.key} className="gap-2">
-            <SectionHeader
-              label={day.label}
-              sublabel={day.sublabel}
-              count={day.items.length}
-              unit={itemsNoun(day.items, noun)}
-              plural={pluralNoun(itemsNoun(day.items, noun))}
-            />
-            <GameList>
-              {day.items.map((item) =>
-                isSession(item) ? (
-                  <RaceSessionCard
-                    key={item.id}
-                    event={item}
-                    variant="compact"
-                    showLeague
-                  />
-                ) : (
-                  <GameRow
-                    key={item.id}
-                    game={item}
-                    variant="compact"
-                    grouped
-                    showLeague
-                  />
-                )
-              )}
-            </GameList>
-          </Col>
-        ))
+        <>
+          {days.map((day) => (
+            <Col key={day.key} className="gap-2">
+              <SectionHeader
+                label={day.label}
+                sublabel={day.sublabel}
+                count={day.items.length}
+                unit={itemsNoun(day.items, noun)}
+                plural={pluralNoun(itemsNoun(day.items, noun))}
+              />
+              <GameList>
+                {day.rows.map((item) =>
+                  isSession(item) ? (
+                    <RaceSessionCard
+                      key={item.id}
+                      event={item}
+                      variant="compact"
+                      showLeague
+                    />
+                  ) : (
+                    <GameRow
+                      key={item.id}
+                      game={item}
+                      variant="compact"
+                      grouped
+                      showLeague
+                    />
+                  )
+                )}
+              </GameList>
+            </Col>
+          ))}
+          {more > 0 && (
+            <button
+              type="button"
+              onClick={() => setLimit((n) => n + FIRST_ROWS * 2)}
+              className="border-ink-200 text-primary-700 hover:bg-canvas-50 min-h-[44px] rounded-lg border px-3 text-sm font-semibold"
+            >
+              Show {Math.min(more, FIRST_ROWS * 2)} more results
+            </button>
+          )}
+        </>
       )}
     </Col>
   )

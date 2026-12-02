@@ -14,6 +14,20 @@ export type ResultDay<T> = {
 const EVENING_HOUR = 17
 
 /**
+ * When a result happened, for its day: the kickoff, or for a game whose
+ * kickoff was never known (its start is only its close) when it settled.
+ * An F1 session has its start.
+ */
+export const resultTime = (item: {
+  startTime: number
+  kickoffKnown?: boolean
+  resolutionTime?: number | null
+}) =>
+  item.kickoffKnown === false && item.resolutionTime != null
+    ? item.resolutionTime
+    : item.startTime
+
+/**
  * Finished games by the local date they started, newest day first and the
  * latest game first within a day. Today and yesterday are named; older days
  * get their date.

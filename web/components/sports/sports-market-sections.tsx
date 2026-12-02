@@ -18,6 +18,7 @@ import {
   sportGroupIds,
   UpcomingMarketRef,
 } from 'common/sports-schedule'
+import { WEEK_MS } from 'common/util/time'
 import { Col } from 'web/components/layout/col'
 import { Row } from 'web/components/layout/row'
 import { useAPIGetter } from 'web/hooks/use-api-getter'
@@ -56,15 +57,16 @@ export function useSportMarketFilter(sport: SportInfo | 'all') {
 
 /**
  * The topic to search a sport's markets in and file new ones under: its own,
- * or for a family that has none (Basketball), the topic of the same name.
+ * or for a family that has none, the topic of the same name (Basketball,
+ * Baseball; Motorsports for Motorsport).
  */
 export function useSportTopicSlug(sport: SportInfo | 'all') {
   const { index } = useSportsIndex()
   if (sport === 'all') return 'sports-default'
   if (sport.slug) return sport.slug
-  const label = sport.label.toLowerCase()
+  const names = [sport.label.toLowerCase(), `${sport.label.toLowerCase()}s`]
   return index?.topics.find(
-    (t) => t.slug === sport.key || t.label.toLowerCase() === label
+    (t) => t.slug === sport.key || names.includes(t.label.toLowerCase())
   )?.slug
 }
 
@@ -140,7 +142,11 @@ export function SportsMarketSections(props: {
   const now = Date.now()
   const shown = (c: Contract) =>
     !isSportsContract(c) && !hides(c.groupSlugs) && !!fits?.(c)
-  const trendingMarkets = (trending.data ?? []).filter(shown).slice(0, 8)
+  // What closes within the week is already in Closing this week above (the
+  // schedule's list, which these sections sit under), or on a game's card.
+  const trendingMarkets = (trending.data ?? [])
+    .filter((c) => shown(c) && (c.closeTime ?? Infinity) - now > WEEK_MS)
+    .slice(0, 8)
   const trendingIds = new Set(trendingMarkets.map((c) => c.id))
   const futuresMarkets = (futures.data ?? [])
     .filter(
