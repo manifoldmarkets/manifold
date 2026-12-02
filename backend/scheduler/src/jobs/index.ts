@@ -1,4 +1,5 @@
 import { compact } from 'lodash'
+import { isSportsBdlEnabled } from 'common/bdl/rollout'
 
 import { calculateUserTopicInterests } from 'shared/calculate-user-topic-interests'
 import { checkPushNotificationReceipts } from 'shared/check-push-receipts'
@@ -77,8 +78,11 @@ import { updateFearGreed } from './update-fear-greed'
 import { resolveSportsMarkets } from './sports-resolve'
 import { createUpcomingSportsMarkets } from './sports-create-markets'
 import { pollSportsLiveScores } from './sports-live'
+import { createEsportsMarkets } from 'shared/bdl/create-esports-markets'
+import { createMajorSportsMarkets } from './sports-bdl-create'
 import { createOddsSportsMarkets } from './sports-odds-create'
 import { resolveOddsSportsMarkets } from './sports-odds-resolve'
+import { runSportsKickoffLiquidity } from './sports-kickoff-liquidity'
 import { createF1SportsMarkets } from './sports-f1-create'
 import { resolveF1SportsMarkets } from './sports-f1-resolve'
 import { updateSportsLeaderboards } from './update-sports-leaderboards'
@@ -510,6 +514,14 @@ export function createJobs(jobSet: SchedulerJobSet) {
       '0 0 7 * * *', // daily at 7:00 AM LA
       createUpcomingSportsMarkets
     ),
+    isSportsBdlEnabled() &&
+      createJob(
+        'sports-bdl-esports-create',
+        '0 15 * * * *',
+        createEsportsMarkets
+      ),
+    isSportsBdlEnabled() &&
+      createJob('sports-bdl-create', '0 11 * * * *', createMajorSportsMarkets),
     // The Odds API sports (NFL, college football, MLB, NBA, WNBA, EPL, MLS):
     // create the coming two weeks' game markets, twice a day. Lines for a
     // day's games are often posted only that morning, so one failed morning
@@ -536,6 +548,16 @@ export function createJobs(jobSet: SchedulerJobSet) {
       'sports-odds-resolve',
       '*/10 * * * * *', // every 10 seconds
       resolveOddsSportsMarkets
+    ),
+    // Kickoff liquidity for the game markets: withdraw the house's extra
+    // liquidity two minutes before each funded kickoff, checking the
+    // provider every 5 minutes from 30 minutes before it. Off the minute's
+    // crowd of jobs. Dry run on prod by the code's cap; nothing is funded
+    // while either liquidity code switch is off. Main instance, not perps.
+    createJob(
+      'sports-kickoff-liquidity',
+      '15 * * * * *', // every minute at :15
+      runSportsKickoffLiquidity
     ),
     // F1 from BALLDONTLIE: the coming two weeks' session markets for the F1
     // phases switched on in /admin/sports (all off by default)...

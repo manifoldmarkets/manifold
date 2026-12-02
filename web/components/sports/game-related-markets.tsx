@@ -72,8 +72,13 @@ export function GameLinkedMarkets(props: {
   matchup?: ReactNode
   /** Open the list on first render (the featured F1 weekend's props). */
   defaultExpanded?: boolean
+  /**
+   * Fill a taller hero: the matchup takes the extra height and the props stay
+   * at the bottom.
+   */
+  fill?: boolean
 }) {
-  const { game, matchup } = props
+  const { game, matchup, fill = false } = props
   const label =
     props.label ??
     (game.home && game.away
@@ -173,8 +178,14 @@ export function GameLinkedMarkets(props: {
         ref={disclosureRef}
         onPointerEnter={() => setNearby(true)}
         onFocusCapture={() => setNearby(true)}
+        className={clsx(fill && 'flex flex-1 flex-col')}
       >
-        <div className="grid lg:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)]">
+        <div
+          className={clsx(
+            'grid lg:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)]',
+            fill && 'flex-1 grid-rows-[1fr_auto] lg:grid-rows-1'
+          )}
+        >
           {matchup}
           <div
             className={clsx(
@@ -318,7 +329,11 @@ export function GameLinkedMarkets(props: {
       ref={disclosureRef}
       onPointerEnter={() => setNearby(true)}
       onFocusCapture={() => setNearby(true)}
-      className={clsx('border-ink-100 rounded-b-xl', !matchup && 'border-t')}
+      className={clsx(
+        'border-ink-100 rounded-b-xl',
+        !matchup && 'border-t',
+        fill && 'flex flex-1 flex-col'
+      )}
     >
       {matchup}
       <Row

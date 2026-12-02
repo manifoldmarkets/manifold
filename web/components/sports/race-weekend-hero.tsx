@@ -136,8 +136,13 @@ export function RaceWeekendHero(props: {
    */
   compact?: boolean
   likeFor?: LikeFor
+  /**
+   * Stretch to the height it's given, the weekend centred in it: the
+   * spotlight sizes its heroes to the tallest.
+   */
+  fill?: boolean
 }) {
-  const { event, compact = false, likeFor } = props
+  const { event, compact = false, likeFor, fill = false } = props
   const { weekend } = event
   const choices = raceWeekendMarkets(weekend)
   const [pickedId, setPickedId] = useState<string>()
@@ -262,12 +267,20 @@ export function RaceWeekendHero(props: {
     <section
       id={raceSessionAnchor(event.id)}
       aria-label={`${name}, featured`}
-      className="border-primary-200 bg-primary-50 scroll-mt-32 overflow-hidden rounded-2xl border"
+      className={clsx(
+        'border-primary-200 bg-primary-50 scroll-mt-32 overflow-hidden rounded-2xl border',
+        fill && 'flex flex-1 flex-col'
+      )}
     >
       <CheckeredStrip />
       {compact ? (
         // Side by side once there's room, as tall as a featured game.
-        <div className="@container/board">
+        <div
+          className={clsx(
+            '@container/board',
+            fill && 'flex flex-1 flex-col justify-center'
+          )}
+        >
           <div className="@[40rem]/board:grid-cols-2 @[40rem]/board:items-center grid">
             {header}
             <div

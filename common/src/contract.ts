@@ -10,7 +10,7 @@ import { getLiquidity } from './calculate-cpmm'
 import { MultiBase64Points } from './chart'
 import { ContractComment } from './comment'
 import { ContractMetric } from './contract-metric'
-import { ENV_CONFIG } from './envs/constants'
+import { ENV, ENV_CONFIG } from './envs/constants'
 import { Fees } from './fees'
 import { PollOption } from './poll-option'
 import { formatMoney, formatPercent } from './util/format'
@@ -429,9 +429,54 @@ export type SportsMarketType =
   | 'title'
 
 export type Sports = {
+  sportsProvider?: import('./sports-provider').SportsProvider
+  sportsLeagueKey?: import('./bdl/leagues').BdlLeagueKey
+  /**
+   * The calendar competition the market was created for. The kickoff
+   * liquidity job reads it for every later plan: phases on one feed can
+   * overlap (the CFP and the bowls), so a date and a sport key don't name one.
+   */
+  sportsCompetitionId?: string
+  /** Calendar phase selected when funding this provider game. */
+  readonly sportsCompetitionPhase?: string
+  sportsHomeTeamId?: string
+  sportsAwayTeamId?: string
+  openingLineSource?: import('./sports-kickoff-interface').OpeningLineSource
+  openingProbs?: number[]
+  /** Bookmakers the opening line was averaged over; kickoff funding needs a good line. */
+  openingBookCount?: number
+  openingLineVendors?: string[]
+  openingSampledTime?: number
+  /** Kickoff as known at creation. Schedule changes only update sportsStartTimestamp. */
+  readonly sportsSeededStartTimestamp?: string
+  /** Latest provider trading deadline for participant markets. A separately edited native deadline remains authoritative. */
+  sportsScheduledCloseTime?: number
+  sportsStartKnown?: boolean
+  sportsKickoffBudget?: number
+  sportsObservedStartTime?: number
+  sportsFixture?: true
+  sportsLivePeriod?: number | string
+  sportsLiveClock?: string
+  sportsResumptionTime?: number
+  sportsFinalQualifier?: import('./sports-scoreboard').SportsFinalQualifier
+  sportsLiveDetail?: Record<string, import('./supabase/schema').Json>
+  sportsResultHash?: string
+  sportsVerification?: {
+    source: string
+    crossCheck: string | null
+    verifiedTime: number
+  }
+  sportsAttentionReason?: string
+  sportsAttentionSince?: number
   sportsStartTimestamp: string
   sportsEventId: string
   sportsLeague: string
+  /**
+   * An esports series market's tournament facts, as the provider sent them:
+   * stage, round, teams and result. Tournament pages take their layout from
+   * these (common/esports/structure.ts).
+   */
+  esportsSeries?: import('./esports/types').EsportsSeriesFacts
   /**
    * A pipeline game market's teams, as the provider named them. The resolver
    * reads scores by these names, whichever way round a score feed lists them.
@@ -446,6 +491,10 @@ export type Sports = {
    * resolver matches results by id, never by name.
    */
   sportsEntrantIds?: (number | null)[]
+  /** Tournament/card and season identifying a participant market's official result feed. */
+  readonly sportsEntrantEvent?: { parentId: number; season: number }
+  /** Native answers issued to the original entrants at initial funding, by index. */
+  readonly sportsFundedAnswerIds?: string[]
   /**
    * A field event's session: when the pipeline first saw the provider mark
    * it cancelled, cleared once it's seen otherwise. N/A waits for this to be
@@ -667,7 +716,10 @@ export const INDEPENDENT_LIQUIDITY_EARMARK_ENABLED = true
 // pools give anything back only on a market that keeps LP shares
 // (marketUsesLpUnits). Nothing else reads it, so it can go off again at any
 // time.
-export const LINKED_MULTI_POOL_WITHDRAWAL_ENABLED = false
+// On for dev only, to stage the sports launch (agreed with the liquidity
+// rollout, 30 Nov 2026). Prod turns on in its own commit after #4415's dark
+// prod deploy. ENV is PROD when NEXT_PUBLIC_FIREBASE_ENV is unset (tests, scripts).
+export const LINKED_MULTI_POOL_WITHDRAWAL_ENABLED = ENV === 'DEV'
 
 // LP shares: ownership units of a market's liquidity (the `shares` of its
 // contract_liquidity rows; not YES or NO shares). With this on, liquidity
@@ -687,7 +739,9 @@ export const LINKED_MULTI_POOL_WITHDRAWAL_ENABLED = false
 // Deploy the scheduler before the API whenever this or the code behind it
 // changes: a scheduler from before it would put a row's pending liquidity
 // into the pools without issuing its LP shares.
-export const LP_UNITS_ENABLED = false
+// On for dev only (see LINKED_MULTI_POOL_WITHDRAWAL_ENABLED). On dev, deploy
+// the main scheduler before the API, then web.
+export const LP_UNITS_ENABLED = ENV === 'DEV'
 
 // The markets that keep LP shares: binary markets, and cpmm-multi-2 markets
 // whose answers sum to one. Independent answers are paid out answer by

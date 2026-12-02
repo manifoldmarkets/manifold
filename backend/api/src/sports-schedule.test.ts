@@ -1,3 +1,7 @@
+jest.mock('common/bdl/rollout', () => ({
+  isSportsBdlEnabled: jest.fn(() => true),
+}))
+import { isSportsBdlEnabled } from 'common/bdl/rollout'
 jest.mock('shared/supabase/init', () => ({
   createSupabaseDirectClient: jest.fn(),
 }))
@@ -68,6 +72,8 @@ const tree = [
 }))
 type MarketRow = (typeof props)[number] & { sports_league?: string | null }
 let marketRows: MarketRow[] = props
+let resumedRows: { data: Record<string, unknown> }[] = []
+let officialPages: number[] = []
 let officialRows: { data: Record<string, unknown> }[] = official
 let answerRows: Record<string, unknown>[] = []
 // The official games' topics, unless a test sets gameGroups.
@@ -98,6 +104,8 @@ const gameAnswers = (data: Record<string, unknown>) =>
 beforeEach(() => {
   marketRows = props
   officialRows = official
+  officialPages = []
+  resumedRows = []
   answerRows = []
   gameGroups = defaultGameGroups
   linkRows = []
@@ -106,6 +114,12 @@ beforeEach(() => {
   failedLinkRead = undefined
   championshipRows = []
   jest.mocked(createSupabaseDirectClient).mockReturnValue({
+    tx: async (
+      _opts: unknown,
+      work: (
+        tx: ReturnType<typeof createSupabaseDirectClient>
+      ) => Promise<unknown>
+    ) => work(createSupabaseDirectClient()),
     one: async (sql: string, params: [string[], ...unknown[]]) => {
       expect(sql).toContain('with eligible_links')
       expect(sql).toContain('as with_parents')
@@ -117,7 +131,7 @@ beforeEach(() => {
         with_parents: linkedElsewhere.map((l) => l.id),
       }
     },
-    manyOrNone: async (sql: string) => {
+    manyOrNone: async (sql: string, params: unknown[]) => {
       if (linksMissing && sql.includes('market_links'))
         throw new Error('relation "market_links" does not exist')
       if (sql.includes('from market_links l')) {
@@ -128,12 +142,40 @@ beforeEach(() => {
         if (failedLinkRead === 'parents') throw new Error('Link read failed')
         return linkedElsewhere
       }
+      if (sql.includes("where data->>'sportsEventId' is not null")) {
+        const resuming = sql.includes('jsonb_typeof')
+        const rows = (resuming ? resumedRows : officialRows)
+          .map(({ data }) => ({
+            data,
+            id: String(data.id),
+            page_time: resuming
+              ? String(data.sportsResumptionTime)
+              : new Date(Number(data.closeTime)).toISOString(),
+          }))
+          .sort(
+            (a, b) =>
+              a.page_time.localeCompare(b.page_time) ||
+              (a.id < b.id ? -1 : Number(a.id !== b.id))
+          )
+        const size = Number(sql.match(/limit\s+(\d+)/i)?.[1])
+        const start = params[2]
+          ? rows.findIndex(
+              (r) => r.page_time === params[0] && r.id === params[2]
+            ) + 1
+          : 0
+        if (params[2]) expect(start).toBeGreaterThan(0)
+        const batch = rows.slice(start, start + size)
+        if (!resuming) officialPages.push(batch.length)
+        return batch
+      }
       if (sql.includes("where data->>'sportsEventId'")) return officialRows
       if (sql.includes('as bettors')) return championshipRows
       if (sql.includes('from answers'))
         return answerRows.length > 0
           ? answerRows
-          : officialRows.flatMap(({ data }) => gameAnswers(data))
+          : [...officialRows, ...resumedRows].flatMap(({ data }) =>
+              gameAnswers(data)
+            )
       if (sql.includes('select c.id, c.question')) return marketRows
       if (sql.includes('from group_groups')) return tree
       if (sql.includes('from group_contracts')) return gameGroups
@@ -793,6 +835,51 @@ describe('F1 race weekends', () => {
     expect(week).toEqual(expect.arrayContaining(['japan', 'race']))
   })
 
+  it('limits an explicit F1 league to verified session and current title identities', async () => {
+    officialRows = f1Rows.map(({ data }, i) => ({
+      data: {
+        ...data,
+        creatorId: MANIFOLD_SPORTS_USER_IDS[0],
+        ...(i === 1
+          ? { sportsFixture: true }
+          : i === 2
+          ? { sportsProvider: 'odds' }
+          : {}),
+      },
+    }))
+    const season = f1Season(Date.now())
+    championshipRows = [
+      {
+        id: 'drivers',
+        question: 'F1 Drivers Championship',
+        official_event_id: 'bdl-f1-title:' + season + ':drivers',
+        verified: true,
+      },
+      {
+        id: 'constructors',
+        question: 'F1 Constructors Championship',
+        official_event_id: 'bdl-f1-title:' + season + ':constructors',
+        verified: false,
+      },
+    ]
+    const read = async (props: Parameters<typeof getSchedule>[0]) => {
+      const res = await getSchedule(props)
+      return 'result' in res ? res.result : res
+    }
+    const official = await read({ sport: 'racing', league: 'f1' })
+    expect(
+      official.raceWeekends?.flatMap((w) =>
+        w.sessions.flatMap((s) => s.markets.map((m) => m.id))
+      )
+    ).toEqual(['pole'])
+    expect(official.raceChampionships?.map((m) => m.id)).toEqual(['drivers'])
+    const legacy = await read({ sport: 'f1' })
+    expect(legacy.raceWeekends?.[0].sessions).toHaveLength(2)
+    expect(legacy.raceChampionships).toHaveLength(2)
+    expect(
+      (await read({ sport: 'football', league: 'f1' })).availableLeagues
+    ).not.toContain('f1')
+  })
   it("sends the season's title markets to the F1 page only", async () => {
     const season = f1Season(Date.now())
     championshipRows = [
@@ -917,4 +1004,254 @@ describe('F1 race weekends', () => {
     const later = 'result' in next ? next.result : next
     expect(later.raceWeekends).toEqual([])
   })
+})
+
+it('paginates the full market-backed slate across identical close times', async () => {
+  const base = official[0].data
+  officialRows = Array.from({ length: 425 }, (_, i) => {
+    const id = 'g' + String(i).padStart(4, '0')
+    return {
+      data: {
+        ...base,
+        id,
+        creatorId: MANIFOLD_SPORTS_USER_IDS[0],
+        sportsEventId: 'bdl:nfl:' + (i + 1),
+        sportsLeagueKey: 'nfl',
+        sportsMarketType: 'moneyline',
+        sportsHomeTeamId: '17',
+        sportsAwayTeamId: '9',
+      },
+    }
+  }).reverse()
+  const get = sportsSchedule as (
+    props: Parameters<typeof sportsSchedule>[0]
+  ) => ReturnType<typeof sportsSchedule>
+  const response = await get({
+    sport: 'nfl',
+    limit: 400,
+    includeRelated: false,
+  })
+  const page = 'result' in response ? response.result : response
+  expect(page.counts.nfl).toBe(425)
+  expect(page.games[0]).toMatchObject({
+    id: 'g0000',
+    sportsEventId: 'bdl:nfl:1',
+    sportsLeagueKey: 'nfl',
+    home: { answerId: 'g0000-home', entrantId: '17' },
+    away: { answerId: 'g0000-away', entrantId: '9' },
+  })
+  expect(officialPages).toEqual([200, 200, 25])
+  expect(page.games).toHaveLength(400)
+  const next = await get({ sport: 'nfl', limit: 400, cursor: page.nextCursor! })
+  const tail = 'result' in next ? next.result : next
+  expect(tail.counts.nfl).toBe(425)
+  expect(tail.nextCursor).toBeNull()
+  expect([...page.games, ...tail.games].map((game) => game.id)).toEqual(
+    Array.from({ length: 425 }, (_, i) => 'g' + String(i).padStart(4, '0'))
+  )
+})
+
+it('uses the resumption time to order and page an old suspended market', async () => {
+  const resumption = kickoff + 60000
+  const base = official[0].data
+  officialRows = [
+    { data: { ...base, id: 'soon' } },
+    {
+      data: {
+        ...base,
+        id: 'later',
+        sportsStartTimestamp: new Date(resumption + 60000).toISOString(),
+      },
+    },
+  ]
+  resumedRows = [
+    {
+      data: {
+        ...base,
+        id: 'resumed',
+        creatorId: MANIFOLD_SPORTS_USER_IDS[0],
+        sportsProvider: 'bdl',
+        sportsLeagueKey: 'nfl',
+        sportsEventId: 'bdl:nfl:43',
+        sportsMarketType: 'moneyline',
+        sportsLiveStatus: 'SUSPENDED',
+        sportsStartTimestamp: '2020-01-01T00:00:00Z',
+        closeTime: Date.parse('2020-01-02T00:00:00Z'),
+        sportsResumptionTime: resumption,
+      },
+    },
+  ]
+  officialRows.push({
+    data: {
+      ...resumedRows[0].data,
+      id: 'expired',
+      sportsEventId: 'bdl:nfl:44',
+      closeTime: Date.now() - 60000,
+      sportsResumptionTime: Date.now() - 1000,
+    },
+  })
+  const get = sportsSchedule as (
+    props: Parameters<typeof sportsSchedule>[0]
+  ) => ReturnType<typeof sportsSchedule>
+  const query = async (cursor?: string) => {
+    const response = await get({ sport: 'nfl', limit: 1, cursor })
+    return 'result' in response ? response.result : response
+  }
+  const first = await query(),
+    second = await query(first.nextCursor!),
+    third = await query(second.nextCursor!)
+  expect(first.counts.nfl).toBe(3)
+  expect(first.games.map((g) => g.id)).toEqual(['soon'])
+  expect(second.games[0]).toMatchObject({
+    id: 'resumed',
+    gameState: 'suspended',
+    resumptionTime: resumption,
+  })
+  expect(second.nextCursor).toBe(String(resumption) + '_resumed')
+  expect(third.games.map((g) => g.id)).toEqual(['later'])
+  expect(third.nextCursor).toBeNull()
+})
+
+it('uses the legacy single capped close-time scan and original scores when rollout is off', async () => {
+  jest.mocked(isSportsBdlEnabled).mockReturnValue(false)
+  try {
+    const now = Date.now()
+    const odds = {
+      ...official[0].data,
+      creatorId: MANIFOLD_SPORTS_USER_IDS[0],
+      sportsEventId: 'odds:americanfootball_nfl:game',
+      sportsStartTimestamp: new Date(now - 60000).toISOString(),
+      sportsStartKnown: false,
+      sportsLiveStatus: 'IN_PLAY',
+      sportsLiveMinute: '45',
+      sportsHomeScore: 7,
+      sportsAwayScore: 3,
+      sportsLiveUpdatedTime: now,
+      sportsLivePeriod: 1,
+    }
+    officialRows = [{ data: odds }]
+    const pg = createSupabaseDirectClient()
+    const read = jest.spyOn(pg, 'manyOrNone')
+    const transaction = jest.spyOn(pg, 'tx')
+    const getSchedule = sportsSchedule as (
+      props: Parameters<typeof sportsSchedule>[0]
+    ) => ReturnType<typeof sportsSchedule>
+    const response = await getSchedule({ sport: 'all', includeRelated: false })
+    const result = 'result' in response ? response.result : response
+    const queries = read.mock.calls
+      .map(([sql]) => String(sql))
+      .filter((sql) => sql.includes("where data->>'sportsEventId' is not null"))
+    expect(queries).toHaveLength(1)
+    expect(queries[0]).toContain('order by close_time asc')
+    expect(queries[0]).toContain('limit 400')
+    expect(transaction).not.toHaveBeenCalled()
+    expect(result.games[0]).toMatchObject({
+      sportsEventId: odds.sportsEventId,
+      kickoffKnown: true,
+      status: 'live',
+      liveScore: { home: 7, away: 3, minute: '45', status: 'IN_PLAY' },
+    })
+    expect(result.games[0]).not.toHaveProperty('gameState')
+    expect(result.games[0].liveScore).not.toHaveProperty('period')
+  } finally {
+    jest.mocked(isSportsBdlEnabled).mockReturnValue(true)
+  }
+})
+
+it('serves an official esports moneyline with native answer IDs on the ordinary sport schedule without an esports topic', async () => {
+  officialRows = [
+    {
+      data: {
+        ...official[0].data,
+        id: 'esports-series',
+        creatorId: MANIFOLD_SPORTS_USER_IDS[0],
+        sportsEventId: 'bdl:cs:11074817',
+        sportsProvider: 'bdl',
+        sportsLeagueKey: 'cs',
+        sportsMarketType: 'moneyline',
+        sportsLeague: 'CS2',
+        sportsHomeTeam: 'Spirit',
+        sportsAwayTeam: 'Aurora',
+      },
+    },
+  ]
+  const endpoint = sportsSchedule as (
+    props: Parameters<typeof sportsSchedule>[0]
+  ) => ReturnType<typeof sportsSchedule>
+  const response = await endpoint({ sport: 'esports' })
+  const schedule = 'result' in response ? response.result : response
+  expect(schedule.sports.filter((s) => s.key === 'esports')).toHaveLength(1)
+  expect(schedule.games).toHaveLength(1)
+  expect(schedule.games[0]).toMatchObject({
+    sport: 'esports',
+    sportsLeagueKey: 'cs',
+    sportsEventId: 'bdl:cs:11074817',
+    home: { name: 'Spirit' },
+    away: { name: 'Aurora' },
+  })
+  expect(schedule.games[0].home.answerId).toBeTruthy()
+  expect(schedule.games[0].away.answerId).not.toBe(
+    schedule.games[0].home.answerId
+  )
+})
+
+it('finds verified open fields beyond the first 300 general markets before applying a league limit', async () => {
+  const day = 24 * 60 * 60 * 1000
+  const field = (id: string, overrides: Record<string, unknown> = {}) => ({
+    data: {
+      ...official[0].data,
+      id,
+      creatorId: MANIFOLD_SPORTS_USER_IDS[0],
+      sportsEventId: 'bdl:pga:101',
+      sportsProvider: 'bdl',
+      sportsLeagueKey: 'pga',
+      sportsMarketType: 'winner',
+      closeTime: kickoff + 2 * day,
+      ...overrides,
+    },
+  })
+  officialRows = [
+    field('later', { closeTime: kickoff + 4 * day }),
+    field('first'),
+    field('unfiled'),
+    field('fixture', { sportsFixture: true }),
+    field('other-provider', { sportsProvider: 'odds' }),
+    field('settled', { resolution: 'MKT' }),
+    field('closed', { closeTime: kickoff - day }),
+    field('too-far', { closeTime: kickoff + 8 * day }),
+  ]
+  gameGroups = officialRows
+    .filter((r) => r.data.id !== 'unfiled')
+    .map((r) => ({ contract_id: String(r.data.id), group_id: groupId('golf') }))
+  marketRows = Array.from({ length: 300 }, (_, i) => ({
+    ...props[0],
+    id: 'community-' + i,
+    creator_id: 'member',
+    question: 'Season prop',
+    sports_event_id: '',
+    group_ids: [groupId('golf')],
+    close_time: new Date(kickoff + i * 1000).toISOString(),
+  }))
+  const get = sportsSchedule as (
+    props: Parameters<typeof sportsSchedule>[0]
+  ) => ReturnType<typeof sportsSchedule>
+  const read = async (props: Parameters<typeof get>[0]) => {
+    const res = await get(props)
+    return 'result' in res ? res.result : res
+  }
+  const all = await read({ sport: 'all', daysAhead: 1 })
+  expect(all.upcoming).toHaveLength(100)
+  expect(all.availableLeagues).toContain('pga')
+  expect(
+    (await read({ sport: 'golf', league: 'pga', daysAhead: 1 })).upcoming.map(
+      (m) => m.id
+    )
+  ).toEqual(['first', 'later'])
+  expect((await read({ sport: 'tennis', league: 'pga' })).upcoming).toEqual([])
+  marketRows.push({ ...marketRows[0], id: 'first' })
+  expect(
+    (await read({ sport: 'golf', league: 'pga' })).upcoming.map(
+      (m) => m.closeTime
+    )
+  ).toEqual([kickoff + 2 * day, kickoff + 4 * day])
 })
