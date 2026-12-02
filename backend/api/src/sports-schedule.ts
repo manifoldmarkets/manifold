@@ -9,11 +9,15 @@ import { contractColumnsToSelect, log } from 'shared/utils'
 import { getMarketLinksForFeed } from 'shared/supabase/market-links'
 import { getSportsIndex } from 'shared/supabase/sports-index'
 import { convertAnswer, convertContract } from 'common/supabase/contracts'
-import { OutcomeType } from 'common/contract'
+import { Contract, isSportsContract, OutcomeType } from 'common/contract'
 import { Answer } from 'common/answer'
 import { tsToMillis } from 'common/supabase/utils'
 import { MANIFOLD_SPORTS_USER_IDS } from 'common/sports'
-import { F1_DAYS_AHEAD, parseF1TitleEventId } from 'common/f1-markets'
+import {
+  F1_DAYS_AHEAD,
+  parseF1EventId,
+  parseF1TitleEventId,
+} from 'common/f1-markets'
 import {
   buildRaceWeekends,
   f1Season,
@@ -60,6 +64,12 @@ const MAX_UPCOMING = 300
 // The page loads these through markets-by-ids, which takes 100 ids at most.
 const MAX_UPCOMING_RETURNED = 100
 const MAX_CHAMPIONSHIP_CANDIDATES = 40
+// The Results tab: finished games and F1 sessions from the last week, at most
+// so many per league, so a busy league can't crowd a quiet one's week out.
+const RESULTS_DAYS = 7
+const MAX_RESULTS_PER_LEAGUE = 60
+const MAX_RESULT_ROWS = 600
+const MAX_RESULTS_RETURNED = 150
 
 const MARKET_OUTCOME_TYPES: OutcomeType[] = [
   'BINARY',
@@ -146,6 +156,7 @@ export const sportsSchedule: APIHandler<'sports-schedule'> = async (props) => {
       verified: verifiedRaceIds,
     },
     { championships, hasOfficialTitle },
+    recent,
   ] = await Promise.all([
     isSportsBdlEnabled()
       ? getOfficialGames(pg, index, daysAhead, now)
@@ -155,6 +166,9 @@ export const sportsSchedule: APIHandler<'sports-schedule'> = async (props) => {
     (racing || (navigation && sport === 'all')) && !cursor && !topicIds
       ? getRaceChampionships(pg, index, now, league === 'f1')
       : Promise.resolve({ championships: [], hasOfficialTitle: false }),
+    navigation && !cursor
+      ? getRecentResults(pg, index, now)
+      : Promise.resolve(NO_RECENT_RESULTS),
   ])
   const games = official.filter((g) => {
     if (
@@ -429,18 +443,52 @@ export const sportsSchedule: APIHandler<'sports-schedule'> = async (props) => {
   const page = later.slice(0, limit)
   const last = page[page.length - 1]
 
+  // Results: the finished games read above (they carry their related
+  // markets), then the rest of the week's.
+  const resultGroupIds = (id: string) =>
+    gameGroupIds[id] ?? recent.groupIds[id] ?? []
+  const resultPool = uniqBy([...ordered, ...recent.games], (g) => g.id).filter(
+    isScheduleResult
+  )
+  const results = sortBy(
+    resultPool.filter(
+      (g) =>
+        inScope(g, resultGroupIds(g.id)) &&
+        (!league || g.navigationLeagueKey === league)
+    ),
+    (g) => -(g.resolutionTime ?? g.startTime),
+    (g) => g.id
+  ).slice(0, MAX_RESULTS_RETURNED)
+  // Finished F1 sessions, where the page shows F1's weekends (sportWeekends).
+  const raceResultScope = (ws: RaceWeekend[]) =>
+    cursor
+      ? []
+      : topicIds
+      ? ws.filter((w) =>
+          inTopic(
+            w.sessions.flatMap((s) =>
+              s.markets.flatMap((m) => recent.groupIds[m.id] ?? [])
+            )
+          )
+        )
+      : sport === 'all' || racing
+      ? ws
+      : []
+  const verifiedRaceResults = raceResultScope(recent.verifiedWeekends)
+  const raceResults =
+    league === 'f1'
+      ? verifiedRaceResults
+      : league
+      ? []
+      : raceResultScope(recent.weekends)
+  const hasVerifiedResult = verifiedRaceResults.length > 0
+
   const response: SportsScheduleResponse = {
     snapshotTime: now,
     ...(navigation &&
       !cursor && {
-        results: leagueGames
-          .filter((g) => !g.isCanceled && (g.isResolved || g.reportedFinal))
-          .sort(
-            (a, b) =>
-              (b.resolutionTime ?? b.startTime) -
-              (a.resolutionTime ?? a.startTime)
-          )
-          .slice(0, MAX_UPCOMING_RETURNED),
+        results,
+        raceResults,
         availableLeagues: uniq(
           [
             ...ordered
@@ -452,10 +500,15 @@ export const sportsSchedule: APIHandler<'sports-schedule'> = async (props) => {
                   inFamilyScope(g, gameGroupIds[g.id] ?? [])
               )
               .map((g) => g.navigationLeagueKey),
+            ...recent.games
+              .filter((g) => inFamilyScope(g, resultGroupIds(g.id)))
+              .map((g) => g.navigationLeagueKey),
             ...upcoming
               .filter((m) => inFamilyScope(m, m.groupIds))
               .map((m) => m.sportsLeagueKey),
-            ...(hasVerifiedSession || hasOfficialTitle ? ['f1' as const] : []),
+            ...(hasVerifiedSession || hasOfficialTitle || hasVerifiedResult
+              ? ['f1' as const]
+              : []),
           ].filter((key): key is BdlLeagueKey => key !== undefined)
         ),
       }),
@@ -513,6 +566,173 @@ const railCountKey = (g: ScheduleGame): AnySportKey =>
   g.sport === 'other'
     ? sportsFamily(g.sport, g.navigationLeagueKey ?? g.sportsLeagueKey)
     : g.sport
+
+const isScheduleResult = (g: ScheduleGame) =>
+  !g.isCanceled && (g.isResolved || g.reportedFinal === true)
+
+// ─── Results ──────────────────────────────────────────────────────────────────
+
+type RecentResults = {
+  games: ScheduleGame[]
+  /** The topics of each game and F1 market read. */
+  groupIds: Record<string, string[]>
+  /** Weekends with an F1 session that finished in the window: those only. */
+  weekends: RaceWeekend[]
+  /** The same from verified F1 markets alone, for the F1 league. */
+  verifiedWeekends: RaceWeekend[]
+}
+
+const NO_RECENT_RESULTS: RecentResults = {
+  games: [],
+  groupIds: {},
+  weekends: [],
+  verifiedWeekends: [],
+}
+
+// The week's finished official games and F1 sessions, for the Results tab:
+// the schedule read looks back only FINISHED_GRACE_HOURS. The inner select
+// repeats the predicate of contracts_sports_schedule_idx, so it walks that
+// index by close time, and keeps the latest MAX_RESULTS_PER_LEAGUE per stored
+// league. A game counts once it settled or its final was reported; an F1
+// session once it closed, settled or not.
+async function getRecentResults(
+  pg: Pg,
+  index: SportsIndex,
+  now: number
+): Promise<RecentResults> {
+  type Row = Parameters<typeof convertContract>[0] & {
+    f1_verified: boolean | null
+  }
+  const rows = await pg.manyOrNone<Row>(
+    `select ${contractColumnsToSelect}, (${F1_METADATA}) as f1_verified
+     from contracts
+     where id in (
+       select id from (
+         select id, row_number() over (
+             partition by coalesce(data->>'sportsLeagueKey', data->>'sportsLeague', '')
+             order by close_time desc, id desc
+           ) as league_rank
+         from contracts
+         where close_time > $1 and close_time <= $2
+           and data->>'sportsEventId' is not null
+           and visibility = 'public'
+           and token = 'MANA'
+           and coalesce(deleted, false) = false
+           and resolution is distinct from 'CANCEL'
+           and creator_id = any($3)
+           and (
+             data->>'sportsEventId' like 'bdl-f1:%'
+             or (
+               coalesce(data->>'sportsMarketType', 'moneyline') = 'moneyline'
+               and (
+                 resolution is not null
+                 or upper(data->>'sportsLiveStatus') in ('FINAL', 'FINISHED', 'AWARDED')
+               )
+             )
+           )
+       ) ranked
+       where league_rank <= $4
+     )
+     order by close_time desc, id desc
+     limit $5`,
+    [
+      new Date(now - RESULTS_DAYS * DAY_MS),
+      new Date(now),
+      MANIFOLD_SPORTS_USER_IDS,
+      MAX_RESULTS_PER_LEAGUE,
+      MAX_RESULT_ROWS,
+    ]
+  )
+  if (rows.length === MAX_RESULT_ROWS)
+    log.warn(
+      `[sports-schedule] ${MAX_RESULT_ROWS} results in the window; older ones are cut off`
+    )
+  const contracts = rows.map((r) => convertContract(r))
+  const ids = contracts.map((c) => c.id)
+  const [answers, groupIds] = await Promise.all([
+    getAnswers(pg, ids),
+    getGroupIds(pg, ids),
+  ])
+  const leagueTopics = sportsLeagueTopics(index)
+  const games: ScheduleGame[] = []
+  const race: Contract[] = []
+  const verifiedRace: Contract[] = []
+  contracts.forEach((c, i) => {
+    const topics = groupIds[c.id] ?? []
+    if (isSportsContract(c) && parseF1EventId(c.sportsEventId)) {
+      race.push(c)
+      if (rows[i].f1_verified && sportsNavigationLeague(c) === 'f1')
+        verifiedRace.push(c)
+      return
+    }
+    const game = toOfficialGame(c, answers[c.id] ?? [], topics, index, now)
+    if (!game || !isScheduleResult(game)) return
+    game.navigationLeagueKey =
+      game.navigationLeagueKey ??
+      sportsNavigationLeague(
+        c,
+        topics.map((id) => leagueTopics.get(id))
+      )
+    games.push(game)
+  })
+  return {
+    games,
+    groupIds,
+    weekends: finishedRaceWeekends(race, answers, now),
+    verifiedWeekends: finishedRaceWeekends(verifiedRace, answers, now),
+  }
+}
+
+// The finished sessions of `contracts`' weekends, latest first, each with
+// when it settled.
+function finishedRaceWeekends(
+  contracts: Contract[],
+  answers: Record<string, Answer[]>,
+  now: number
+): RaceWeekend[] {
+  const byId = new Map(contracts.map((c) => [c.id, c]))
+  const weekends = buildRaceWeekends(
+    contracts.map((c) => c as RaceContract),
+    answers,
+    now
+  ).flatMap((w) => {
+    const sessions = w.sessions
+      .filter((s) => s.status === 'finished')
+      .map((s) => ({
+        ...s,
+        resolutionTime: settledTime(
+          s.markets.map((m) => byId.get(m.id)?.resolutionTime)
+        ),
+      }))
+    if (sessions.length === 0) return []
+    return [
+      {
+        ...w,
+        sessions,
+        groupSlugs: uniq(
+          sessions.flatMap((s) =>
+            s.markets.flatMap((m) => byId.get(m.id)?.groupSlugs ?? [])
+          )
+        ),
+      },
+    ]
+  })
+  return sortBy(
+    weekends,
+    (w) => -Math.max(...w.sessions.map((s) => s.closeTime)),
+    (w) => w.id
+  )
+}
+
+// When the last of a session's markets settled; null while one hasn't.
+function settledTime(times: (number | undefined)[]): number | null {
+  const settled = times.filter(
+    (t): t is number => t !== undefined && Number.isFinite(t)
+  )
+  return settled.length > 0 && settled.length === times.length
+    ? Math.max(...settled)
+    : null
+}
 
 // ─── Paging ───────────────────────────────────────────────────────────────────
 

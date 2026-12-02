@@ -10,6 +10,7 @@ jest.mock('shared/utils', () => ({
   log: Object.assign(jest.fn(), { warn: jest.fn() }),
 }))
 
+import { uniqBy } from 'lodash'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
 import {
   SPORT_CATEGORIES,
@@ -88,6 +89,9 @@ let linkedElsewhere: { id: string }[] = []
 let linksMissing = false
 let failedLinkRead: 'children' | 'parents' | undefined
 let championshipRows: Record<string, unknown>[] = []
+// The week's results read (getRecentResults), and what it was asked.
+let recentRows: { data: Record<string, unknown>; f1_verified?: boolean }[] = []
+let recentReads: { sql: string; params: unknown[] }[] = []
 
 // Each game's two answers, home first, unless a test sets answerRows.
 const gameAnswers = (data: Record<string, unknown>) =>
@@ -114,6 +118,8 @@ beforeEach(() => {
   linksMissing = false
   failedLinkRead = undefined
   championshipRows = []
+  recentRows = []
+  recentReads = []
   jest.mocked(createSupabaseDirectClient).mockReturnValue({
     tx: async (
       _opts: unknown,
@@ -133,6 +139,13 @@ beforeEach(() => {
       }
     },
     manyOrNone: async (sql: string, params: unknown[]) => {
+      if (sql.includes('league_rank')) {
+        recentReads.push({ sql, params })
+        return recentRows.map(({ data, f1_verified }) => ({
+          data,
+          f1_verified: f1_verified ?? false,
+        }))
+      }
       if (linksMissing && sql.includes('market_links'))
         throw new Error('relation "market_links" does not exist')
       if (sql.includes('from market_links l')) {
@@ -174,9 +187,11 @@ beforeEach(() => {
       if (sql.includes('from answers'))
         return answerRows.length > 0
           ? answerRows
-          : [...officialRows, ...resumedRows].flatMap(({ data }) =>
-              gameAnswers(data)
-            )
+          : // A game in both reads has one set of answers.
+            uniqBy(
+              [...officialRows, ...resumedRows, ...recentRows],
+              ({ data }) => String(data.id)
+            ).flatMap(({ data }) => gameAnswers(data))
       if (sql.includes('select c.id, c.question')) return marketRows
       if (sql.includes('from group_groups')) return tree
       if (sql.includes('from group_contracts')) return gameGroups
@@ -1291,6 +1306,187 @@ it('finds verified open fields beyond the first 300 general markets before apply
   ).toEqual([kickoff + 2 * day, kickoff + 4 * day])
 })
 
+describe('results', () => {
+  const HOUR = 60 * 60 * 1000
+  const DAY = 24 * HOUR
+  const now = Date.now()
+  const get = async (props: Parameters<typeof sportsSchedule>[0]) => {
+    const endpoint = sportsSchedule as (
+      props: Parameters<typeof sportsSchedule>[0]
+    ) => ReturnType<typeof sportsSchedule>
+    const response = await endpoint(props)
+    return 'result' in response ? response.result : response
+  }
+  // A game whose market closed `ago` ago and settled an hour later.
+  const finished = (
+    id: string,
+    sport: 'nfl' | 'soccer',
+    ago: number,
+    extra: Record<string, unknown> = {}
+  ) => ({
+    data: {
+      ...official[sport === 'nfl' ? 0 : 1].data,
+      id,
+      slug: id,
+      sportsEventId: `event-${id}`,
+      sportsStartTimestamp: new Date(now - ago - 3 * HOUR).toISOString(),
+      closeTime: now - ago,
+      resolution: `${id}-home`,
+      resolutionTime: now - ago + HOUR,
+      ...extra,
+    } as Record<string, unknown>,
+  })
+
+  it('reaches back a week, newest settlement first, with kickoff and settlement times', async () => {
+    officialRows = [...official, finished('last-night', 'nfl', 5 * HOUR)]
+    recentRows = [
+      // The schedule read has this one too.
+      finished('last-night', 'nfl', 5 * HOUR),
+      finished('sunday', 'nfl', 3 * DAY),
+      finished('saturday', 'soccer', 4 * DAY),
+      // Its final is in; it hasn't settled.
+      finished('awaiting', 'soccer', 2 * DAY, {
+        resolution: undefined,
+        resolutionTime: undefined,
+        sportsLiveStatus: 'FINISHED',
+      }),
+    ]
+    const all = await get({ sport: 'all' })
+    expect(all.results?.map((g) => g.id)).toEqual([
+      'last-night',
+      'awaiting',
+      'sunday',
+      'saturday',
+    ])
+    const sunday = all.results?.find((g) => g.id === 'sunday')
+    expect(sunday).toMatchObject({
+      startTime: now - 3 * DAY - 3 * HOUR,
+      kickoffKnown: true,
+      resolutionTime: now - 3 * DAY + HOUR,
+      isResolved: true,
+    })
+    expect(all.results?.find((g) => g.id === 'awaiting')).toMatchObject({
+      resolutionTime: null,
+      reportedFinal: true,
+    })
+    // The finished games stay out of the feed and the rail.
+    expect(all.games.map((g) => g.id)).toEqual(['nfl', 'soccer'])
+    expect(all.counts).toEqual({ nfl: 1, soccer: 1 })
+    const nfl = await get({ sport: 'nfl' })
+    expect(nfl.results?.map((g) => g.id)).toEqual(['last-night', 'sunday'])
+
+    // One read per first page, on contracts_sports_schedule_idx's predicate,
+    // a week back, capped per league.
+    const read = recentReads[0]
+    for (const part of [
+      "data->>'sportsEventId' is not null",
+      "visibility = 'public'",
+      "token = 'MANA'",
+      'coalesce(deleted, false) = false',
+      "resolution is distinct from 'CANCEL'",
+      'close_time > $1 and close_time <= $2',
+      'league_rank <= $4',
+    ])
+      expect(read.sql).toContain(part)
+    const [from, to, , perLeague] = read.params as [
+      Date,
+      Date,
+      string[],
+      number
+    ]
+    expect(to.getTime() - from.getTime()).toBe(7 * DAY)
+    expect(Math.abs(to.getTime() - now)).toBeLessThan(60_000)
+    expect(perLeague).toBe(60)
+    const reads = recentReads.length
+    const later = await get({ sport: 'all', cursor: '1_abc' })
+    expect(later.results).toBeUndefined()
+    expect(recentReads).toHaveLength(reads)
+  })
+
+  const drivers = (contractId: string) =>
+    ['Max Verstappen', 'Lando Norris', 'Oscar Piastri'].map((text, index) => ({
+      id: `${contractId}-${index}`,
+      index,
+      contract_id: contractId,
+      text,
+      prob: 0.5 - index * 0.1,
+      pool_yes: 1000,
+      pool_no: 1000,
+      p: 0.5,
+    }))
+  const session = (
+    id: string,
+    sessionId: number,
+    tail: string,
+    marketType: 'winner' | 'podium',
+    ago: number,
+    extra: Record<string, unknown> = {}
+  ) => ({
+    data: {
+      id,
+      slug: id,
+      creatorUsername: 'ManifoldSports',
+      creatorId: MANIFOLD_SPORTS_USER_IDS[0],
+      question: `2026 Qatar Grand Prix: ${tail}`,
+      sportsEventId: `bdl-f1:377:${sessionId}`,
+      sportsMarketType: marketType,
+      sportsLeague: 'Formula 1',
+      mechanism: 'cpmm-multi-2',
+      outcomeType: 'MULTIPLE_CHOICE',
+      shouldAnswersSumToOne: marketType === 'winner',
+      closeTime: now - ago,
+      sportsStartTimestamp: new Date(now - ago - 2 * HOUR).toISOString(),
+      groupSlugs: ['sports-default', 'formula-1'],
+      ...extra,
+    } as Record<string, unknown>,
+  })
+
+  it("lists the week's finished F1 sessions where the page shows F1", async () => {
+    recentRows = [
+      {
+        ...session('pole', 1884, 'pole position', 'winner', 4 * DAY, {
+          resolution: 'pole-0',
+          resolutionTime: now - 4 * DAY + 2 * HOUR,
+        }),
+        f1_verified: true,
+      },
+      session('race', 1885, 'race winner', 'winner', 3 * DAY, {
+        resolution: 'race-0',
+        resolutionTime: now - 3 * DAY + 3 * HOUR,
+      }),
+      // Still to settle.
+      session('podium', 1885, 'podium', 'podium', 3 * DAY),
+    ]
+    answerRows = ['pole', 'race', 'podium'].flatMap(drivers)
+    const all = await get({ sport: 'all' })
+    expect(all.results).toEqual([])
+    expect(all.raceResults).toHaveLength(1)
+    const [w] = all.raceResults ?? []
+    expect(w.id).toBe('bdl-f1:377')
+    expect(w.groupSlugs).toEqual(['sports-default', 'formula-1'])
+    expect(
+      w.sessions.map((s) => [s.label, s.status, s.resolutionTime])
+    ).toEqual([
+      ['Qualifying', 'finished', now - 4 * DAY + 2 * HOUR],
+      // The podium hasn't settled.
+      ['Race', 'finished', null],
+    ])
+    expect(w.sessions[1].markets.map((m) => m.id)).toEqual(['race', 'podium'])
+    // The verified session makes F1 a league to pick.
+    expect(all.availableLeagues).toContain('f1')
+
+    for (const sport of ['f1', 'racing'])
+      expect((await get({ sport })).raceResults).toHaveLength(1)
+    expect((await get({ sport: 'nfl' })).raceResults).toEqual([])
+    expect((await get({ sport: 'all', league: 'nba' })).raceResults).toEqual([])
+    // The F1 league: verified markets only.
+    const verified = await get({ sport: 'all', league: 'f1' })
+    expect(
+      verified.raceResults?.flatMap((r) => r.sessions.map((s) => s.label))
+    ).toEqual(['Qualifying'])
+  })
+})
+
 describe('sport families', () => {
   const get = async (props: Parameters<typeof sportsSchedule>[0]) => {
     const endpoint = sportsSchedule as (
@@ -1370,5 +1566,28 @@ describe('sport families', () => {
     const baseball = await get({ sport: 'baseball' })
     expect(baseball.games.map((g) => g.id)).toEqual(['cbb-game'])
     expect(leagues(baseball)).toEqual(['cbb'])
+  })
+
+  it("serves a sibling league's results, and lists a league with only results", async () => {
+    const hour = 60 * 60 * 1000
+    const final = (id: string, league: BdlLeagueKey) =>
+      bdlGame(id, league, {
+        closeTime: Date.now() - 48 * hour,
+        sportsStartTimestamp: new Date(Date.now() - 51 * hour).toISOString(),
+        resolution: `${id}-home`,
+        resolutionTime: Date.now() - 47 * hour,
+      })
+    recentRows = [
+      final('nba-final', 'nba'),
+      final('wnba-final', 'wnba'),
+      final('mlb-final', 'mlb'),
+    ]
+    expect((await get({ sport: 'nba' })).results?.map((g) => g.id)).toEqual([
+      'nba-final',
+    ])
+    expect(
+      (await get({ sport: 'nba', league: 'wnba' })).results?.map((g) => g.id)
+    ).toEqual(['wnba-final'])
+    expect(leagues(await get({ sport: 'baseball' }))).toEqual(['cbb', 'mlb'])
   })
 })

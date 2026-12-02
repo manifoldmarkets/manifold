@@ -1313,8 +1313,18 @@ export interface SportsScheduleResponse {
    * games by kickoff. Finished games are never included.
    */
   games: ScheduleGame[]
-  /** Recent reported finals and resolved games from the first schedule read. */
+  /**
+   * Reported finals and settled games from about the last week, newest
+   * settlement first. Each has its kickoff (`startTime`, `kickoffKnown`) and
+   * `resolutionTime` (null until it settles) for grouping by day.
+   */
   results?: ScheduleGame[]
+  /**
+   * F1 sessions that finished in about the last week, by weekend: each
+   * weekend carries only those sessions, each with its `resolutionTime`.
+   * Scoped like `raceWeekends`. Absent from an API that predates it.
+   */
+  raceResults?: RaceWeekend[]
   /**
    * Public leagues represented in this scope, before league filtering and
    * paging. On one sport of a family (/sports/nba), the whole family's
