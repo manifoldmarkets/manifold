@@ -1,17 +1,48 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { BDL_LEAGUE_KEYS, BDL_LEAGUES } from 'common/bdl/leagues'
-import { sportsFamilies, sportsFamily } from 'common/sports-navigation-family'
-import { SportInfo, sportFromSlug, sportSlug } from 'common/sports-schedule'
+import {
+  leaguePageSport,
+  sportsFamilies,
+  sportsFamily,
+} from 'common/sports-navigation-family'
+import {
+  CURATED_SPORTS,
+  SportInfo,
+  sportFromSlug,
+  sportSlug,
+} from 'common/sports-schedule'
 import {
   hasSportsResult,
+  isFamilyLeagueList,
+  leagueHref,
   leagueRailChoices,
   matchesGameLeague,
   sportsLeague,
+  sportsRailOrder,
+  sportsRedirect,
   sportsView,
   sportsViewHref,
   SPORTS_VIEWS,
 } from './sports-navigation'
+
+/** Runs `body` with the new sports navigation switched off, as a rollback. */
+function withNavigationOff(body: () => void) {
+  const before = process.env.NEXT_PUBLIC_SPORTS_BDL_ENABLED
+  process.env.NEXT_PUBLIC_SPORTS_BDL_ENABLED = 'false'
+  try {
+    body()
+  } finally {
+    if (before === undefined) delete process.env.NEXT_PUBLIC_SPORTS_BDL_ENABLED
+    else process.env.NEXT_PUBLIC_SPORTS_BDL_ENABLED = before
+  }
+}
+
+/** Where a sports URL redirects, as its page works it out. */
+const go = (path: string) => {
+  const url = new URL(path, 'http://localhost')
+  return sportsRedirect(url.pathname.split('/')[2], path)
+}
 
 test('every view and league round-trips through a shareable sports URL', () => {
   assert.deepEqual(
@@ -125,4 +156,248 @@ test('results require actual provider final or native settlement', () => {
   )
   assert.equal(hasSportsResult({ isResolved: true }), true)
   assert.equal(hasSportsResult({ isResolved: true, isCanceled: true }), false)
+})
+
+test('every league has one URL: its own page, or its family page filtered to it', () => {
+  // The single-league sports keep their page.
+  const own = Object.fromEntries(
+    BDL_LEAGUE_KEYS.flatMap((l) => {
+      const sport = leaguePageSport(l)
+      return sport ? [[l, sport]] : []
+    })
+  )
+  assert.deepEqual(own, {
+    nba: 'nba',
+    nfl: 'nfl',
+    nhl: 'nhl',
+    wnba: 'wnba',
+    mlb: 'mlb',
+    ncaaf: 'ncaaf',
+    ncaab: 'ncaab',
+    ncaaw: 'wncaab',
+    f1: 'f1',
+  })
+  assert.equal(leagueHref('nba'), '/sports/nba')
+  assert.equal(leagueHref('ncaaw'), '/sports/wncaab')
+  assert.equal(leagueHref('f1'), '/sports/f1')
+  assert.equal(leagueHref('nba', 'live'), '/sports/nba?tab=live')
+  assert.equal(leagueHref('nba', 'schedule'), '/sports/nba')
+  assert.equal(leagueHref('epl'), '/sports/soccer?league=epl')
+  assert.equal(
+    leagueHref('epl', 'results'),
+    '/sports/soccer?tab=results&league=epl'
+  )
+  assert.equal(leagueHref('euroleague'), '/sports/basketball?league=euroleague')
+  assert.equal(leagueHref('cbb'), '/sports/baseball?league=cbb')
+  assert.equal(leagueHref('mma'), '/sports/mma?league=mma')
+  assert.equal(leagueHref('cs'), '/sports/esports?league=cs')
+  assert.equal(leagueHref('atp'), '/sports/tennis?league=atp')
+  // Every league's URL is already where it belongs.
+  for (const league of BDL_LEAGUE_KEYS)
+    for (const [view] of SPORTS_VIEWS) {
+      const href = leagueHref(league, view)
+      assert.equal(go(href), undefined, href)
+      const param = new URL(href, 'http://localhost').searchParams.get('league')
+      assert.equal(sportsLeague(param ?? league), league)
+    }
+})
+
+test('league aliases and names read as the league', () => {
+  assert.equal(sportsLeague('ufc'), 'mma')
+  assert.equal(sportsLeague('UFC'), 'mma')
+  assert.equal(sportsLeague('cs2'), 'cs')
+  assert.equal(sportsLeague('NBA'), 'nba')
+  assert.equal(sportsLeague('wncaab'), 'ncaaw')
+  assert.equal(sportsLeague('premier-league'), 'epl')
+  assert.equal(sportsLeague('constructor'), null)
+  assert.equal(sportsLeague('__proto__'), null)
+})
+
+test('duplicate league URLs go to the league URL, keeping the rest', () => {
+  assert.equal(go('/sports/basketball?league=nba'), '/sports/nba')
+  assert.equal(go('/sports?league=nba'), '/sports/nba')
+  assert.equal(
+    go('/sports?league=nba&tab=live&r=abc#top'),
+    '/sports/nba?tab=live&r=abc#top'
+  )
+  assert.equal(go('/sports/basketball?league=ncaaw'), '/sports/wncaab')
+  assert.equal(go('/sports/motorsport?league=f1'), '/sports/f1')
+  assert.equal(go('/sports?league=f1'), '/sports/f1')
+  assert.equal(go('/sports/nba?league=nba'), '/sports/nba')
+  assert.equal(go('/sports/nba?league=wnba'), '/sports/wnba')
+  assert.equal(
+    go('/sports/nba?league=euroleague'),
+    '/sports/basketball?league=euroleague'
+  )
+  assert.equal(go('/sports?league=epl&r=x'), '/sports/soccer?league=epl&r=x')
+  assert.equal(go('/sports/soccer?league=epl'), undefined)
+  assert.equal(go('/sports/soccer?tab=live&league=epl'), undefined)
+  // Aliases and names.
+  assert.equal(go('/sports?league=ufc'), '/sports/mma?league=mma')
+  assert.equal(go('/sports/mma?league=ufc'), '/sports/mma?league=mma')
+  assert.equal(go('/sports/esports?league=cs2'), '/sports/esports?league=cs')
+  assert.equal(go('/sports/soccer?league=EPL'), '/sports/soccer?league=epl')
+  // Not a league, another sport's league, or several: dropped.
+  assert.equal(go('/sports/soccer?league=nope&r=x'), '/sports/soccer?r=x')
+  assert.equal(go('/sports/soccer?league=nba'), '/sports/soccer')
+  assert.equal(go('/sports/nba?league=epl&tab=live'), '/sports/nba?tab=live')
+  assert.equal(go('/sports/soccer?league=epl&league=ucl'), '/sports/soccer')
+  assert.equal(go('/sports/soccer?league=all'), '/sports/soccer')
+  assert.equal(go('/sports?league=nope'), '/sports')
+})
+
+test('merged sports, topic slugs and legacy URLs open their page', () => {
+  assert.equal(go('/sports/motorsports'), '/sports/motorsport')
+  assert.equal(go('/sports/combat-sports?tab=live'), '/sports/mma?tab=live')
+  assert.equal(go('/sports/racing'), '/sports/motorsport')
+  assert.equal(go('/sports/formula-1'), '/sports/f1')
+  assert.equal(go('/sports/ice-hockey'), '/sports/hockey')
+  assert.equal(go('/sports/american-football'), '/sports/football')
+  assert.equal(go('/sports/college-basketball'), '/sports/ncaab')
+  assert.equal(go('/sports/NBA?r=x#a'), '/sports/nba?r=x#a')
+  assert.equal(go('/sports/all?r=x'), '/sports?r=x')
+  assert.equal(go('/sports/all?sport=nba'), '/sports')
+  assert.equal(go('/sports/nba'), undefined)
+  assert.equal(go('/sports/motorsport'), undefined)
+  assert.equal(go('/sports/basketball'), undefined)
+  assert.equal(go('/sports/road-bicycle-racing'), undefined)
+  // Prototype names are just unknown sports.
+  assert.equal(go('/sports/constructor'), undefined)
+  assert.equal(go('/sports/__proto__'), undefined)
+  // The old pickers on /sports keep the referrer, league and anchor.
+  assert.equal(go('/sports?sport=nba&r=x#a'), '/sports/nba?r=x#a')
+  assert.equal(
+    go('/sports?sport=soccer&league=epl&r=x'),
+    '/sports/soccer?league=epl&r=x'
+  )
+  assert.equal(go('/sports?sport=live'), '/sports?tab=live')
+  assert.equal(go('/sports?sport=all&r=x'), '/sports?r=x')
+  assert.equal(go('/sports?tab=epl&r=x'), '/sports/soccer?r=x&league=epl')
+  assert.equal(go('/sports?tab=nfl'), '/sports/nfl')
+  assert.equal(go('/sports?tab=live'), undefined)
+  assert.equal(go('/sports'), undefined)
+})
+
+test('with the new navigation off, family URLs open a plain sport and leagues stay put', () => {
+  withNavigationOff(() => {
+    assert.equal(go('/sports/motorsport?r=x'), '/sports/f1?r=x')
+    assert.equal(go('/sports/baseball'), '/sports/mlb')
+    assert.equal(go('/sports/basketball'), undefined)
+    // Motorsports and Combat Sports keep their own pages.
+    assert.equal(go('/sports/motorsports'), undefined)
+    assert.equal(go('/sports/combat-sports'), undefined)
+    assert.equal(go('/sports/soccer?league=nope'), undefined)
+    assert.equal(go('/sports?tab=epl&r=x'), '/sports/soccer?r=x')
+    assert.equal(go('/sports?sport=nba'), '/sports/nba')
+    assert.equal(go('/sports?sport=live'), undefined)
+    assert.equal(sportSlug('motorsports'), 'motorsports')
+  })
+})
+
+test('a single-league page offers its family until the API lists it', () => {
+  // The API before family lists: only the page's own league.
+  assert.deepEqual(leagueRailChoices('nba', ['nba'], undefined), [
+    'nba',
+    'wnba',
+    'ncaab',
+    'ncaaw',
+  ])
+  assert.deepEqual(leagueRailChoices('f1', ['f1'], undefined), ['f1'])
+  // The family's list seen on its page wins over the fallback.
+  assert.deepEqual(
+    leagueRailChoices('nba', ['nba'], undefined, ['euroleague', 'nba']),
+    ['nba', 'euroleague']
+  )
+  // An API with family lists.
+  assert.deepEqual(
+    leagueRailChoices('nba', ['wnba', 'nba', 'euroleague'], undefined),
+    ['nba', 'wnba', 'euroleague']
+  )
+  // While a league view loads, the last list holds the row in place.
+  assert.deepEqual(
+    leagueRailChoices('soccer', [], 'ucl', ['ucl', 'epl', 'laliga']),
+    ['epl', 'laliga', 'ucl']
+  )
+  assert.equal(isFamilyLeagueList('nba', ['nba']), false)
+  assert.equal(isFamilyLeagueList('nba', ['nba', 'wnba']), true)
+  assert.equal(isFamilyLeagueList('basketball', ['nba']), true)
+  assert.equal(isFamilyLeagueList('soccer', []), false)
+})
+
+test('Motorsports and Combat Sports join their families: one chip each', () => {
+  const topicSports = ['motorsports', 'combat-sports', 'road-bicycle-racing']
+  const families = sportsFamilies([
+    ...CURATED_SPORTS,
+    ...topicSports.map((key) => ({
+      key,
+      label: key,
+      longLabel: key,
+      emoji: '',
+      groupIds: [key + '-topic'],
+      slug: key,
+    })),
+  ])
+  const byKey = new Map(families.map((f) => [f.key, f]))
+  for (const gone of ['motorsports', 'combat-sports', 'f1', 'nba'])
+    assert.equal(byKey.get(gone), undefined)
+  assert.equal(byKey.get('racing')?.label, 'Motorsport')
+  assert.equal(byKey.get('racing')?.slug, 'motorsports')
+  assert.ok(byKey.get('racing')?.groupIds.includes('motorsports-topic'))
+  assert.equal(byKey.get('mma')?.label, 'MMA')
+  assert.equal(byKey.get('mma')?.slug, 'mma')
+  assert.ok(byKey.get('mma')?.groupIds.includes('combat-sports-topic'))
+  assert.equal(byKey.get('basketball')?.slug, 'basketball')
+  assert.equal(byKey.get('baseball')?.slug, 'baseball')
+  assert.equal(byKey.get('football')?.slug, 'american-football')
+  assert.equal(byKey.get('hockey')?.slug, 'ice-hockey')
+  assert.equal(families.filter((f) => f.label === 'Motorsport').length, 1)
+  assert.equal(families.filter((f) => f.label === 'MMA').length, 1)
+  assert.equal(sportSlug('motorsports'), 'motorsport')
+  assert.equal(sportSlug('combat-sports'), 'mma')
+  assert.equal(sportFromSlug('motorsport'), 'racing')
+  assert.equal(sportsFamily('combat-sports'), 'mma')
+})
+
+test('the rail keeps its order for the visit; quiet sports wait in More', () => {
+  const sports = ['basketball', 'football', 'baseball', 'hockey', 'soccer']
+  // First data: games first (Basketball, Soccer), then community markets
+  // (Hockey). Baseball and Football have neither.
+  const first = sportsRailOrder({
+    sports,
+    active: ['basketball', 'soccer', 'hockey'],
+    shown: undefined,
+    selected: 'all',
+  })
+  assert.deepEqual(first.rail, ['basketball', 'soccer', 'hockey'])
+  assert.deepEqual(first.more, [
+    'basketball',
+    'soccer',
+    'hockey',
+    'football',
+    'baseball',
+  ])
+  // Later, Football's games start and Hockey's markets close: Football
+  // joins at the end and nothing moves.
+  const later = sportsRailOrder({
+    sports,
+    active: ['basketball', 'football', 'soccer'],
+    shown: first.shown,
+    selected: 'all',
+  })
+  assert.deepEqual(later.rail, ['basketball', 'soccer', 'hockey', 'football'])
+  // A quiet sport, open, gets a chip at the end for as long as it's open.
+  const open = sportsRailOrder({
+    sports,
+    active: [],
+    shown: later.shown,
+    selected: 'baseball',
+  })
+  assert.deepEqual(open.rail, [
+    'basketball',
+    'soccer',
+    'hockey',
+    'football',
+    'baseball',
+  ])
+  assert.deepEqual(open.shown, later.shown)
 })
