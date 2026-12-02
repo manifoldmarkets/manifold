@@ -197,21 +197,28 @@ describe('family boards', () => {
         sportsLeagueKey: 'ncaaw',
       })
     ).toEqual(['all', 'wncaab', 'basketball'])
+    // College Baseball's league sport is Other, whatever topic it's in.
+    expect(
+      boardsOf({ groupIds: [topic('mlb')], sportsLeagueKey: 'cbb' })
+    ).toEqual(['all', 'baseball'])
   })
 
-  it('leaves the family boards out while the sports navigation is off', () => {
-    const market = { groupIds: [topic('nba')] }
+  it('files markets as the older schedule does while the sports navigation is off', () => {
+    const off = (market: Parameters<typeof leaderboardBoardsForMarket>[0]) =>
+      leaderboardBoardsForMarket(market, index, undefined, {
+        navigation: false,
+      })
+    // No family boards.
+    expect(off({ groupIds: [topic('nba')] })).toEqual(['all', 'nba'])
+    expect(off({ groupIds: [topic('football')] })).toEqual(['all', 'football'])
+    // No league sports: a Sports-only CS2 series has no sport there.
     expect(
-      leaderboardBoardsForMarket(market, index, undefined, { families: false })
-    ).toEqual(['all', 'nba'])
-    expect(
-      leaderboardBoardsForMarket(
-        { groupIds: [topic('football')] },
-        index,
-        undefined,
-        { families: false }
-      )
-    ).toEqual(['all', 'football'])
+      off({
+        groupIds: [SPORTS_DEFAULT_GROUP_ID],
+        sportsLeague: 'CS2',
+        sportsLeagueKey: 'cs',
+      })
+    ).toEqual(['all'])
   })
 
   it('accepts the family keys in the leaderboards request', () => {

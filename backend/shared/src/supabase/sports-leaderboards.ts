@@ -119,7 +119,7 @@ export async function rebuildSportsLeaderboards(
 
   // A row per market and board it counts toward.
   const byGroupId = topicBoardsByGroupId(index)
-  const families = isSportsBdlEnabled()
+  const navigation = isSportsBdlEnabled()
   const profit = { ids: [] as string[], boards: [] as string[] }
   const creator = { ids: [] as string[], boards: [] as string[] }
   for (const m of markets) {
@@ -131,7 +131,7 @@ export async function rebuildSportsLeaderboards(
       },
       index,
       byGroupId,
-      { families }
+      { navigation }
     )
     // Like the topic leaderboards: polls and bounties don't count for creators.
     const forCreators = m.outcome_type !== 'POLL' && m.outcome_type !== 'BOUNTY'

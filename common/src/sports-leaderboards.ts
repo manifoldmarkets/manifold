@@ -60,14 +60,17 @@ const leagueOf = (market: LeaderboardMarket): BdlLeagueKey | undefined =>
     ? market.sportsLeagueKey
     : undefined
 
-// The sport a market's games show under: its pipeline league's, as on the
-// game cards, else what sportForMarket makes of its league name and topics.
-function nativeSport(market: LeaderboardMarket, index: SportsIndex) {
-  const league = leagueOf(market)
-  const byLeague = league ? BDL_LEAGUES[league].sportKey : undefined
-  return byLeague && byLeague !== 'other'
-    ? byLeague
-    : sportForMarket(market, index)
+// The sport a market's games show under: with the sports navigation on, its
+// pipeline league's (College Baseball's is Other), as on the game cards; else
+// what sportForMarket makes of its league name and topics, as the older
+// schedule does.
+function nativeSport(
+  market: LeaderboardMarket,
+  index: SportsIndex,
+  navigation: boolean
+) {
+  const league = navigation ? leagueOf(market) : undefined
+  return league ? BDL_LEAGUES[league].sportKey : sportForMarket(market, index)
 }
 
 /**
@@ -78,9 +81,10 @@ function nativeSport(market: LeaderboardMarket, index: SportsIndex) {
  */
 export function leaderboardSportForMarket(
   market: LeaderboardMarket,
-  index: SportsIndex
+  index: SportsIndex,
+  navigation = true
 ): AnySportKey | undefined {
-  const sport = nativeSport(market, index)
+  const sport = nativeSport(market, index, navigation)
   return sport === 'other' ? undefined : sport
 }
 
@@ -110,7 +114,10 @@ export function leaderboardFamilyForMarket(
   market: LeaderboardMarket,
   index: SportsIndex
 ): string | undefined {
-  const family = sportsFamily(nativeSport(market, index), leagueOf(market))
+  const family = sportsFamily(
+    nativeSport(market, index, true),
+    leagueOf(market)
+  )
   return family === 'other' ? undefined : family
 }
 
@@ -121,21 +128,22 @@ export function leaderboardFamilyForMarket(
  * So a Premier League market counts toward Premier League, Soccer and All, and
  * an NBA market toward NBA, Basketball and All.
  *
- * Pass `families: false` while the sports navigation is off: its pages are
- * the sports themselves, so /sports/football is the generic Football sport
- * again and its board must not hold the NFL's.
+ * Pass `navigation: false` while the sports navigation is off: its pages are
+ * the sports themselves, so there are no family boards (/sports/football is
+ * the generic Football sport again and its board must not hold the NFL's),
+ * and markets are filed as the older schedule files them.
  */
 export function leaderboardBoardsForMarket(
   market: LeaderboardMarket,
   index: SportsIndex,
   byGroupId = topicBoardsByGroupId(index),
-  opts: { families?: boolean } = {}
+  opts: { navigation?: boolean } = {}
 ): string[] {
-  const sport = leaderboardSportForMarket(market, index)
-  const family =
-    opts.families === false
-      ? undefined
-      : leaderboardFamilyForMarket(market, index)
+  const navigation = opts.navigation !== false
+  const sport = leaderboardSportForMarket(market, index, navigation)
+  const family = navigation
+    ? leaderboardFamilyForMarket(market, index)
+    : undefined
   return uniq([
     'all',
     ...(sport ? [sport] : []),
