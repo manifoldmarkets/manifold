@@ -70,7 +70,7 @@ export async function draftMarket(tweetText, tweetUrl, history = [], who = {}) {
   for (let attempt = 1; ; attempt++) {
     const res = await claude.messages.create({
       model: MODEL,
-      max_tokens: 2500,
+      max_tokens: 8000, // Claude thinks before answering and that counts too; unused room costs nothing
       tools: [draftTool],
       tool_choice: { type: 'auto' },
       messages,
@@ -100,9 +100,10 @@ export function formatReply(d) {
   }
   // When space runs out, the summary is dropped first. The question and the note (how
   // something was interpreted) are what he most needs to see, so they're never cut.
-  const tail = `\nCloses ${d.close_label ?? d.close_date}\nReply "yes" to create it, or tell me what to change.`;
+  // The close label and note are capped too, so a long one can't push the reply past X's limit.
+  const tail = `\nCloses ${clip(d.close_label ?? d.close_date ?? '', 40)}\nReply "yes" to create it, or tell me what to change.`;
   const question = `Proposed: ${d.question}`;
-  const note = d.note ? `\n${d.note}` : '';
+  const note = d.note ? `\n${clip(d.note, 90)}` : '';
   const room = 280 - tail.length - question.length - note.length - 1; // 1 = newline before summary
   // Show the summary only if it fits whole; a cut-off summary is worse than none.
   const summary = d.summary && d.summary.length <= room ? `\n${d.summary}` : '';
@@ -118,7 +119,15 @@ export function parseConfirmation(text) {
   return 'revise';
 }
 
-export async function createMarket(d, tweetUrl) {
+// A 10-character key, from the same characters Manifold's API accepts (common/src/util/random.ts).
+// One is made per proposal and sent with "create", so if the same proposal is confirmed twice,
+// or a retry goes through after a timeout, Manifold returns the existing market instead of a second one.
+const KEY_CHARS = 'useandom26T198340PX75pxJACKVERYMINDBUSHWOLFGQZbfghjklqvwyzrict';
+export function newIdempotencyKey() {
+  return Array.from(crypto.getRandomValues(new Uint8Array(10)), n => KEY_CHARS[n & 61]).join('');
+}
+
+export async function createMarket(d, tweetUrl, idempotencyKey) {
   // Close exactly at the deadline Claude wrote in the description. Fallback: 23:59 Eastern.
   const closeTime = new Date(d.close_time ?? `${d.close_date}T23:59:00-05:00`).getTime();
   if (Number.isNaN(closeTime)) throw new Error(`couldn't read the close time: ${d.close_time}`);
@@ -131,6 +140,7 @@ export async function createMarket(d, tweetUrl) {
     closeTime,
     initialProb: d.initial_prob ?? 50,
     liquidityTier: Number(LIQUIDITY_TIER),
+    ...(idempotencyKey ? { idempotencyKey } : {}),
   };
   if (dryRun) { console.log('[dry run] would create:', body); return `${siteUrl}/(dry-run)`; }
   const r = await fetch(`${MANIFOLD_API_URL}/v0/market`, {
@@ -139,6 +149,9 @@ export async function createMarket(d, tweetUrl) {
     body: JSON.stringify(body),
   });
   const json = await r.json();
+  // Already created with this key (e.g. a retry): Manifold says so and gives the link.
+  const already = !r.ok && String(json.message ?? '').match(/already been created at (\S+)/);
+  if (already) return already[1];
   if (!r.ok) throw new Error(`Manifold ${r.status}: ${JSON.stringify(json)}`);
   const url = json.url ?? `${siteUrl}/${json.creatorUsername}/${json.slug}`;
   // Add the creator's referral code, in the same format as Manifold's own share button

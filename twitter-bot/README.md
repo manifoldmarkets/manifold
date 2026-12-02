@@ -32,29 +32,34 @@ npm start                                             # run the bot on X
 ```
 `npm run try` accepts `--author handle`, `--note "what the requester wrote"` and `--posted YYYY-MM-DD`.
 
-## Deploying (Cloud Run, same setup as `backend/discord-bot`)
-Runs as one always-on instance (`min-instances 1`, `max-instances 1`, no CPU throttling). It answers HTTP on `$PORT` only so Cloud Run sees it as healthy.
+## Deploying (Cloud Run, in its own Google Cloud project)
+Runs in the `askmanifold-bot` project, separate from Manifold's main projects, as the service account `askmanifold-bot@askmanifold-bot.iam.gserviceaccount.com`. One always-on instance (`min-instances 1`, `max-instances 1`, no CPU throttling). It answers HTTP on `$PORT` only so Cloud Run sees it as healthy; that check says OK even when X is failing, so read the logs to see whether it's working. Dev and prod are two services in the same project (`askmanifold-dev`, `askmanifold-prod`).
 
-**One-time setup per GCP project:** create these secrets in Secret Manager:
+**One-time setup** (signed in as moderation@manifold.markets): create these secrets in the `askmanifold-bot` project's Secret Manager:
 
 | Secret | Value |
 |---|---|
-| `TWITTER_BOT_X_API_KEY` | X app API key (consumer key) |
-| `TWITTER_BOT_X_API_SECRET` | X app API key secret |
-| `TWITTER_BOT_X_ACCESS_TOKEN` | Access token generated as @AskManifold (Read and write) |
-| `TWITTER_BOT_X_ACCESS_SECRET` | Access token secret |
-| `TWITTER_BOT_ANTHROPIC_API_KEY` | Anthropic API key (drafting) |
-| `TWITTER_BOT_MANIFOLD_API_KEY` | Manifold API key of the account that creates the markets |
+| `X_API_KEY` | X app API key (consumer key) |
+| `X_API_SECRET` | X app API key secret |
+| `X_ACCESS_TOKEN` | Access token generated as @AskManifold (Read and write) |
+| `X_ACCESS_SECRET` | Access token secret |
+| `MANIFOLD_API_KEY_DEV` | Manifold API key (on dev.manifold.markets) of the account that creates the markets |
+| `MANIFOLD_API_KEY_PROD` | Same, on manifold.markets. Only needed for prod. |
 
-**Deploy:**
+The Anthropic key is Manifold's shared `ANTHROPIC_API_KEY` secret in `dev-mantic-markets`; the bot's service account can read that one secret.
+
+**Deploy** (commit first; the script refuses to build uncommitted changes):
 ```
-cd twitter-bot
+gcloud auth login                                 # as moderation@manifold.markets
 ./deploy.sh dev                                   # markets on dev.manifold.markets, answers @TestManifold
 ALLOWED_USERNAME=someone ./deploy.sh prod         # markets on manifold.markets
 ```
+`criteria-guide.md` is built into the image, so a change to it needs a redeploy (locally it applies straight away).
 
 **Known limits of this first version:**
-- Conversation state (open proposals, last mention seen) is kept in a local file, so it's lost when the container restarts or is redeployed. Open proposals are then forgotten, and the bot skips mentions that arrived while it was down. Fine for testing; moving it to Supabase would fix it.
+- Conversation state (open proposals, last mention seen) is kept in a file inside the container, so it's lost on restart or redeploy: open proposals are forgotten, and mentions that arrived while it was down are skipped. Fix: mount a Cloud Storage bucket and point `STATE_FILE` at it.
+- During a redeploy two copies can overlap briefly, so a mention could occasionally get two replies.
+- Mentions are read 20 at a time; if more than 20 arrive between checks, the oldest are skipped.
 - One allowed X account, and one Manifold API key for all markets.
 
 ## Ideas for later

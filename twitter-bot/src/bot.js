@@ -4,7 +4,7 @@ import 'dotenv/config';
 import fs from 'node:fs';
 import http from 'node:http';
 import { TwitterApi } from 'twitter-api-v2';
-import { draftMarket, createMarket, formatReply, parseConfirmation, dryRun, manifoldIsDev } from './core.js';
+import { draftMarket, createMarket, formatReply, parseConfirmation, newIdempotencyKey, dryRun, manifoldIsDev } from './core.js';
 
 const {
   X_API_KEY, X_API_SECRET, X_ACCESS_TOKEN, X_ACCESS_SECRET,
@@ -59,9 +59,11 @@ const PENDING_DAYS = 7;
 
 // Post the bot's response (proposal, question or decline). All three wait for his reply
 // (a decline can be challenged), so we remember them, keyed by the id of the tweet we just posted.
+// Each proposal gets its own idempotency key, so confirming it twice can't make two markets.
 async function respond(state, d, convo, replyToId) {
   const postedId = await reply(formatReply(d), replyToId);
-  state.pending[postedId] = { ...convo, last: d, at: Date.now() };
+  const key = d.action === 'propose' ? newIdempotencyKey() : undefined;
+  state.pending[postedId] = { ...convo, last: d, key, at: Date.now() };
 }
 
 async function handleMention(state, m, includes, users) {
@@ -76,23 +78,33 @@ async function handleMention(state, m, includes, users) {
   if (pending) {
     if (m.author_id !== pending.requesterId) return; // only whoever started the conversation can answer it
     if (!text) return; // just a tag with no answer; keep waiting
-    delete state.pending[parentRef.id];
-    const { sourceText, tweetUrl, last, requesterId, who } = pending;
+    const { sourceText, tweetUrl, last, requesterId, who, key } = pending;
+    // The proposal stays open until this step has worked, so after a failure "yes" can be sent again.
     if (last.action === 'propose') {
       const answer = parseConfirmation(text);
       if (answer === 'yes') {
-        const url = await createMarket(last, tweetUrl);
+        let url;
+        try { url = await createMarket(last, tweetUrl, key); }
+        catch (e) { throw new Failed(e, `Couldn't create the market: ${e.message}`.slice(0, 200) + ' Reply "yes" to try again.'); }
+        delete state.pending[parentRef.id];
         console.log(`created: ${last.question} -> ${url}`);
         await reply(`Market's up: ${url}`, m.id);
         return;
       }
-      if (answer === 'cancel') { await reply('Scrapped it.', m.id); return; }
+      if (answer === 'cancel') {
+        delete state.pending[parentRef.id];
+        await reply('Scrapped it.', m.id);
+        return;
+      }
     }
     // A change to the proposal, an answer to our question, or a challenge to a decline:
     // redraft with the whole conversation.
     const history = [...pending.history, { bot: last, author: text }];
-    const d = await draftMarket(sourceText, tweetUrl, history, who);
+    let d;
+    try { d = await draftMarket(sourceText, tweetUrl, history, who); }
+    catch (e) { throw new Failed(e, "Something went wrong on my end drafting that. Send your reply again and I'll retry."); }
     await respond(state, d, { sourceText, tweetUrl, history, requesterId, who }, m.id);
+    delete state.pending[parentRef.id];
     return;
   }
 
@@ -113,8 +125,15 @@ async function handleMention(state, m, includes, users) {
   const tweetUrl = `https://x.com/${who.author}/status/${source.id}`;
   const sourceText = stripHandles(source.text);
 
-  const d = await draftMarket(sourceText, tweetUrl, [], who);
+  let d;
+  try { d = await draftMarket(sourceText, tweetUrl, [], who); }
+  catch (e) { throw new Failed(e, "Something went wrong on my end drafting that. Tag me again and I'll retry."); }
   await respond(state, d, { sourceText, tweetUrl, history: [], requesterId: m.author_id, who }, m.id);
+}
+
+// An error worth telling the requester about, with the message to post.
+class Failed extends Error {
+  constructor(cause, tellThem) { super(cause.message); this.tellThem = tellThem; }
 }
 
 async function poll(me, state) {
@@ -141,7 +160,11 @@ async function poll(me, state) {
   for (const m of [...tweets].reverse()) { // oldest first
     if (state.done.includes(m.id)) continue;
     try { await handleMention(state, m, included, users); }
-    catch (e) { console.error(`mention ${m.id} failed:`, e.message); }
+    catch (e) {
+      console.error(`mention ${m.id} failed:`, e.message);
+      // Tell them, so a failure isn't silence. If even that reply fails, it's only logged.
+      if (e.tellThem) await reply(e.tellThem, m.id).catch(e2 => console.error('failure reply failed too:', e2.message));
+    }
     state.done.push(m.id);
     state.sinceId = m.id;
     saveState(state);
