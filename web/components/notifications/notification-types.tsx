@@ -23,6 +23,7 @@ import {
   MANIFOLD_USER_USERNAME,
 } from 'common/user'
 import { formatMoney, formatMoneyUSD } from 'common/util/format'
+import { OFFER_MAX_DISCOUNT_PCT } from 'common/personalized-mana-offer'
 import { floatingEqual } from 'common/util/math'
 import { removeUndefinedProps } from 'common/util/object'
 import { WeeklyPortfolioUpdate } from 'common/weekly-portfolio-update'
@@ -1354,9 +1355,10 @@ function CommentNotification(props: {
   } = notification
 
   const reasonText =
-    reason === 'social_replies' ||
-    reason === 'reply_to_users_answer' ||
-    reason === 'reply_to_users_comment'
+    reason === 'social_replies'
+      ? 'replied in '
+      : reason === 'reply_to_users_answer' ||
+        reason === 'reply_to_users_comment'
       ? 'replied to you '
       : `commented `
 
@@ -1627,10 +1629,14 @@ function UserLikeNotification(props: {
   const { sourceUserName, sourceType, sourceText } = notification
   const relatedNotifications: Notification[] = notification.data
     ?.relatedNotifications ?? [notification]
+  const reactorCount =
+    sourceType === 'social_repost'
+      ? notification.data?.repostCount ?? 1
+      : relatedNotifications.length
   const reactorsText =
-    relatedNotifications.length > 1
-      ? `${sourceUserName} & ${relatedNotifications.length - 1} other${
-          relatedNotifications.length > 2 ? 's' : ''
+    reactorCount > 1
+      ? `${sourceUserName} & ${reactorCount - 1} other${
+          reactorCount > 2 ? 's' : ''
         }`
       : sourceUserName
   return (
@@ -1640,15 +1646,20 @@ function UserLikeNotification(props: {
       highlighted={highlighted}
       setHighlighted={setHighlighted}
       icon={
-        <MultipleAvatarIcons
-          notification={notification}
-          symbol={'💖'}
-          setOpen={setOpen}
-        />
+        sourceType === 'social_repost' ? (
+          <AvatarNotificationIcon notification={notification} symbol={'🔁'} />
+        ) : (
+          <MultipleAvatarIcons
+            notification={notification}
+            symbol={'💖'}
+            setOpen={setOpen}
+          />
+        )
       }
       link={getSourceUrl(notification)}
       subtitle={
         sourceType === 'social_post_like' ||
+        sourceType === 'social_repost' ||
         sourceType === 'comment_like' ||
         sourceType === 'post_comment_like' ? (
           <Linkify text={sourceText} />
@@ -1657,11 +1668,13 @@ function UserLikeNotification(props: {
         )
       }
     >
-      {reactorsText && <PrimaryNotificationLink text={reactorsText} />} liked
-      your
+      {reactorsText && <PrimaryNotificationLink text={reactorsText} />}{' '}
+      {sourceType === 'social_repost' ? 're-yapped' : 'liked'} your
       {sourceType === 'comment_like' || sourceType === 'post_comment_like'
         ? ' comment ' + (isChildOfGroup ? '' : 'on ')
-        : sourceType === 'post_like' || sourceType === 'social_post_like'
+        : sourceType === 'post_like' ||
+          sourceType === 'social_post_like' ||
+          sourceType === 'social_repost'
         ? ' post '
         : ' question '}
       {!isChildOfGroup && <QuestionOrGroupLink notification={notification} />}
@@ -2480,6 +2493,14 @@ function PersonalizedManaOfferNotification(props: {
   setHighlighted: (highlighted: boolean) => void
 }) {
   const { notification, highlighted, setHighlighted } = props
+  // The stored text bakes in the discount on offer at send time ("up to 30%
+  // off" while crypto was on). Show today's best discount instead: an offer
+  // stays redeemable until 72h after it's opened, so an old notification
+  // could otherwise promise a price checkout no longer has.
+  const text = (notification.sourceText ?? '').replace(
+    /up to \d+% off/,
+    `up to ${OFFER_MAX_DISCOUNT_PCT}% off`
+  )
   return (
     <NotificationFrame
       notification={notification}
@@ -2496,7 +2517,7 @@ function PersonalizedManaOfferNotification(props: {
         </span>
       }
     >
-      <span>{notification.sourceText}</span>
+      <span>{text}</span>
     </NotificationFrame>
   )
 }

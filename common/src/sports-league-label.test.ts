@@ -1,12 +1,96 @@
+import { isSportsBdlEnabled } from './bdl/rollout'
+jest.mock('./bdl/rollout', () => ({ isSportsBdlEnabled: jest.fn(() => true) }))
 import { SPORTS_CALENDAR } from './sports-calendar'
 import { SPORT_CATEGORIES } from './sports-schedule'
 import { MANIFOLD_SPORTS_USER_IDS } from './sports'
 import {
   getSportsLeagueLabel,
+  sportsLeagueForSlug,
+  sportsNavigationLeague,
+  sportsLeagueHref,
   LEAGUE_LABEL_ODDS_KEYS,
 } from './sports-league-label'
 
 const sports = MANIFOLD_SPORTS_USER_IDS[0]
+
+it('scopes official games across feeds without trusting an unverified league field', () => {
+  const odds = { creatorId: sports, sportsEventId: 'odds:basketball_nba:one' }
+  expect(sportsNavigationLeague(odds)).toBe('nba')
+  expect(
+    sportsNavigationLeague({ ...odds, sportsProvider: 'bdl' })
+  ).toBeUndefined()
+  expect(
+    sportsNavigationLeague({ ...odds, sportsLeagueKey: 'nhl' })
+  ).toBeUndefined()
+  expect(
+    sportsNavigationLeague({ ...odds, sportsFixture: true })
+  ).toBeUndefined()
+  expect(sportsNavigationLeague({ ...odds, creatorId: 'fan' })).toBeUndefined()
+  const exhibition = {
+    creatorId: sports,
+    sportsEventId: 'exhibition-1',
+    sportsLeague: 'ATP',
+    sportsLeagueKey: 'atp' as const,
+  }
+  expect(sportsNavigationLeague(exhibition, ['atp'])).toBe('atp')
+  expect(sportsNavigationLeague(exhibition, [])).toBeUndefined()
+  expect(sportsNavigationLeague(exhibition, ['atp', 'wta'])).toBeUndefined()
+  expect(
+    sportsNavigationLeague({ ...exhibition, sportsLeague: 'WTA' }, ['atp'])
+  ).toBeUndefined()
+})
+
+it.each([
+  ['UEFA Champions League', 'ucl'],
+  ['Premier League', 'epl'],
+  ['FIFA World Cup', 'fifa/worldcup'],
+])('reads canonical football-data matches in %s', (name, key) => {
+  const market = {
+    creatorId: sports,
+    sportsEventId: 'fd-537327',
+    sportsLeague: name,
+  }
+  expect(sportsNavigationLeague(market)).toBe(key)
+  expect(
+    sportsNavigationLeague({ ...market, sportsLeagueKey: 'nba' })
+  ).toBeUndefined()
+  expect(
+    sportsNavigationLeague({ ...market, sportsProvider: 'odds' })
+  ).toBeUndefined()
+  expect(
+    sportsNavigationLeague({ ...market, creatorId: 'fan' })
+  ).toBeUndefined()
+  expect(
+    sportsNavigationLeague({ ...market, sportsEventId: 'fd-00' })
+  ).toBeUndefined()
+  expect(
+    sportsNavigationLeague({ ...market, sportsEventId: 'unknown:1' })
+  ).toBeUndefined()
+  expect(
+    sportsNavigationLeague({ ...market, sportsLeague: 'Unverified league' })
+  ).toBeUndefined()
+  expect(sportsNavigationLeague({ ...market, sportsEventId: '537327' })).toBe(
+    key === 'fifa/worldcup' ? key : undefined
+  )
+})
+
+it('revalidates a verified optional league against the hydrated public topic slugs', () => {
+  const market = {
+    creatorId: sports,
+    sportsEventId: 'exhibition-2',
+    sportsLeague: 'CBB',
+    sportsLeagueKey: 'cbb' as const,
+  }
+  const league = (...slugs: string[]) =>
+    sportsNavigationLeague(market, slugs.map(sportsLeagueForSlug))
+  expect(league('sports-default', 'college-baseball')).toBe('cbb')
+  expect(league('sports-default')).toBeUndefined()
+  expect(league('college-baseball', 'nba')).toBeUndefined()
+  expect(league('nba')).toBeUndefined()
+  expect(
+    sportsNavigationLeague({ ...market, creatorId: 'fan' }, ['cbb'])
+  ).toBeUndefined()
+})
 
 describe('getSportsLeagueLabel', () => {
   it('labels an @ManifoldSports game market by its sport key', () => {
@@ -91,8 +175,70 @@ describe('getSportsLeagueLabel', () => {
     ).toBeUndefined()
   })
 
+  it.each(['nba', 'wnba', 'mlb', 'nhl', 'nfl'] as const)(
+    'links %s games by event identity',
+    (league) => {
+      const game = {
+        creatorId: sports,
+        sportsEventId: 'bdl:' + league + ':22',
+        sportsLeagueKey: league,
+        sportsLeague: 'Other',
+      }
+      expect(getSportsLeagueLabel(game)).toBe(league.toUpperCase())
+      expect(sportsLeagueHref(game)).toBe('/sports/' + league)
+      expect(
+        getSportsLeagueLabel({ ...game, sportsProvider: 'odds' })
+      ).toBeUndefined()
+      expect(
+        getSportsLeagueLabel({ ...game, sportsFixture: true })
+      ).toBeUndefined()
+      expect(
+        getSportsLeagueLabel({ ...game, creatorId: 'visitor' })
+      ).toBeUndefined()
+    }
+  )
+
+  it('rejects conflicting league identities and keeps legacy dashboard links', () => {
+    expect(
+      getSportsLeagueLabel({
+        creatorId: sports,
+        sportsEventId: 'bdl:nhl:22',
+        sportsLeagueKey: 'nba',
+      })
+    ).toBeUndefined()
+    for (const sportsEventId of ['fd-537327', 'legacy-1'])
+      expect(
+        sportsLeagueHref({
+          creatorId: sports,
+          sportsLeague: 'FIFA World Cup',
+          sportsEventId,
+        })
+      ).toBe('/sports/world-cup-2026')
+  })
+
   it('has a label for every sport key on the calendar', () => {
     const keys = SPORTS_CALENDAR.flatMap((e) => (e.oddsKey ? [e.oddsKey] : []))
     expect(keys.filter((k) => !LEAGUE_LABEL_ODDS_KEYS.includes(k))).toEqual([])
   })
+})
+
+it('uses the original Odds, World Cup and F1 badges and destinations with rollout off', () => {
+  jest.mocked(isSportsBdlEnabled).mockReturnValue(false)
+  try {
+    const owner = { creatorId: MANIFOLD_SPORTS_USER_IDS[0] }
+    for (const [sportsEventId, sportsLeague, label, href] of [
+      ['odds:americanfootball_nfl:abc', 'NFL', 'NFL', '/sports/nfl'],
+      ['fd-537327', 'FIFA World Cup', 'WC26', '/sports/world-cup-2026'],
+      ['bdl-f1:17:22', 'Formula 1', 'F1', '/sports/f1'],
+    ]) {
+      const contract = { ...owner, sportsEventId, sportsLeague }
+      expect(getSportsLeagueLabel(contract)).toBe(label)
+      expect(sportsLeagueHref(contract)).toBe(href)
+    }
+    expect(
+      getSportsLeagueLabel({ ...owner, sportsEventId: 'bdl:nba:22' })
+    ).toBeUndefined()
+  } finally {
+    jest.mocked(isSportsBdlEnabled).mockReturnValue(true)
+  }
 })

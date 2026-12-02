@@ -8,11 +8,22 @@ import { SupabaseTransaction } from 'shared/supabase/init'
 import { getContract, getUser } from 'shared/utils'
 import { onCreateLiquidityProvision } from './on-update-liquidity-provision'
 import { insertLiquidity } from 'shared/supabase/liquidity'
+import { getAddLiquidityFields } from 'common/liquidity-units'
 import { convertLiquidity } from 'common/supabase/liquidity'
-import { convertsToCpmmMulti2, isMultiCpmm } from 'common/contract'
+import {
+  convertsToCpmmMulti2,
+  CPMM_MULTI_2_CONVERSION_UPDATE,
+  INDEPENDENT_LIQUIDITY_EARMARK_ENABLED,
+  isMultiCpmm,
+  usesLpUnits,
+} from 'common/contract'
+import {
+  marketKeepsLpUnits,
+  reconcileOwnPending,
+} from 'shared/helpers/liquidity-shares'
 import { FieldVal } from 'shared/supabase/utils'
 import { updateContract } from 'shared/supabase/contracts'
-import { getAnswer } from 'shared/supabase/answers'
+import { addSubsidyToOpenAnswers, getAnswer } from 'shared/supabase/answers'
 import { broadcastUpdatedAnswers } from 'shared/websockets/helpers'
 import { convertAnswer } from 'common/supabase/contracts'
 import { Row } from 'common/supabase/utils'
@@ -34,9 +45,11 @@ export const addContractLiquidity = async (
   answerId?: string
 ) => {
   // One transaction, so nothing can interleave with the balance check and the
-  // writes. Retried on a deadlock: the drizzle, resolution and answer creation
-  // lock answer rows before the contract row, the reverse of bets and of the
-  // per-answer branch below, and all of them retry the same way. At Postgres's
+  // writes. The contract row is locked before any answer row, as bets,
+  // answer creation, the market drizzle and resolution lock them. Retried on a
+  // deadlock (runTransactionWithRetries); resolution isn't, so a resolution
+  // that loses one (on a user's row, say) fails with an error and has to be
+  // run again, as against a bet. At Postgres's
   // default READ COMMITTED level, as before, not the helper's SERIALIZABLE:
   // this transaction's snapshot starts before it waits in the bets queue, so
   // under SERIALIZABLE every bet committing meanwhile would abort it, where
@@ -58,8 +71,9 @@ export const addContractLiquidity = async (
     }
 
     // isMultiCpmm covers both cpmm-multi-1 and cpmm-multi-2; the subsidy lands in
-    // subsidyPool + an LP-provision row, and the drizzle job injects it into the
-    // pools (losslessly via the V2 float-p add for cpmm-multi-2; see 2b.6).
+    // subsidyPool (on an independent market, its open answers') + an LP-provision
+    // row, and the drizzle job injects it into the pools (losslessly via the V2
+    // float-p add for cpmm-multi-2; see 2b.6).
     // Only markets of neither kind reach this, so the message needn't name cpmm-multi-2.
     if (contract.mechanism !== 'cpmm-1' && !isMultiCpmm(contract))
       throw new APIError(403, 'Only cpmm-1 and cpmm-multi-1 are supported')
@@ -119,16 +133,6 @@ export const addContractLiquidity = async (
 
     const subsidyAmount = (1 - SUBSIDY_FEE) * amount
 
-    const newLiquidityProvision = getNewLiquidityProvision(
-      userId,
-      subsidyAmount,
-      contract,
-      answerId
-    )
-
-    const liquidityRow = await insertLiquidity(tx, newLiquidityProvision)
-    const liquidity = convertLiquidity(liquidityRow)
-
     // Lazy v1 -> v2 conversion: an explicit user addLiquidity is THE conversion trigger for a
     // cpmm-multi-1 market (the scheduler drizzle never converts — it must not flip fill semantics
     // under resting orders; see migration policy). Conversion is lossless in state: a cpmm-multi-1
@@ -138,6 +142,31 @@ export const addContractLiquidity = async (
     // that switches reads/bets/drizzle to the v2 (lossless + reversible-fill) path. Gated behind its
     // own kill switch, separate from v2 creation, so it stays inert until deliberately enabled.
     const shouldConvertToV2 = convertsToCpmmMulti2(contract)
+    // The market as this add leaves it.
+    const kind = {
+      mechanism: shouldConvertToV2 ? 'cpmm-multi-2' : contract.mechanism,
+      shouldAnswersSumToOne:
+        'shouldAnswersSumToOne' in contract
+          ? contract.shouldAnswersSumToOne
+          : undefined,
+    }
+
+    // On a market that can keep LP shares, the market's row now, in a
+    // statement of its own and after the debit above (taken before it, the
+    // lock would wait on a bet that holds the bets queue's slot for the
+    // market while waiting for the row). Under it, before anything of this
+    // add is counted: pending the rows say they own beyond what a bucket
+    // holds is brought down to it, so this deposit is its provider's own
+    // whole (reconcileOwnPending); and whether the market keeps LP shares,
+    // which decides how the add is recorded.
+    let keepsUnits = false
+    if (usesLpUnits(kind)) {
+      await tx.oneOrNone(`select 1 from contracts where id = $1 for update`, [
+        contractId,
+      ])
+      await reconcileOwnPending(tx, contractId)
+      keepsUnits = await marketKeepsLpUnits(tx, contractId)
+    }
 
     // A resolution that committed after this transaction read the market has
     // already paid out its pools and pending subsidy, and would strand this
@@ -155,50 +184,104 @@ export const addContractLiquidity = async (
       if (resolved) throw new APIError(403, 'This market has already resolved')
     }
 
-    let updatedAnswer: Answer | undefined
+    let updatedAnswers: Answer[] = []
+    // The answers a whole-market add on an independent market went to.
+    let answerIds: string[] | undefined
     if (answerId !== undefined) {
       // contract-level totalLiquidity still tracks the whole market's subsidy; the conversion
       // trigger applies just as for a whole-market add. Update the contract row before the
-      // answer row, the order bets lock them in. The drizzle (drizzleMarket), resolution and
-      // answer creation lock in the other order, so this can deadlock with one of them, as a
-      // bet can; the loser's transaction is rolled back and retried (runTransactionWithRetries).
+      // answer row, the order bets, answer creation, the drizzle (drizzleMarket) and resolution
+      // lock them in.
       await updateContract(tx, contractId, {
         totalLiquidity: FieldVal.increment(subsidyAmount),
-        ...(shouldConvertToV2 ? { mechanism: 'cpmm-multi-2' as const } : {}),
+        ...(shouldConvertToV2 ? CPMM_MULTI_2_CONVERSION_UPDATE : {}),
       })
       await refuseIfResolved()
       // Per-answer: the subsidy lands in THAT answer's subsidyPool (drizzleAnswer deepens it
       // losslessly), and in its totalLiquidity, as addHouseSubsidyToAnswer does. An atomic
       // increment, so it can't interleave with the scheduler's drizzleAnswer, which
       // read-modify-writes subsidyPool under a row lock in another process. The resolution
-      // check here also covers an answer resolved on its own since the check above.
+      // check here also covers an answer resolved on its own since the check above. Both
+      // columns are nullable: a null counts as 0, or the sum would be null and the add lost.
       const updated = await tx.oneOrNone<Row<'answers'>>(
         `update answers
         set
-          total_liquidity = total_liquidity + $1,
-          subsidy_pool = subsidy_pool + $1
+          total_liquidity = coalesce(total_liquidity, 0) + $1,
+          subsidy_pool = coalesce(subsidy_pool, 0) + $1
         where id = $2 and resolution is null
         returning *`,
         [subsidyAmount, answerId]
       )
       if (!updated) throw new APIError(403, 'This answer is already resolved')
-      updatedAnswer = convertAnswer(updated)
+      updatedAnswers = [convertAnswer(updated)]
+    } else if (
+      INDEPENDENT_LIQUIDITY_EARMARK_ENABLED &&
+      isMultiCpmm(contract) &&
+      !contract.shouldAnswersSumToOne
+    ) {
+      // An independent market's answers take the subsidy now, in equal shares
+      // among those open, as their own pending subsidy: an answer added later
+      // gets none of it, and a cancelled answer refunds exactly its share.
+      // Contract row first, as above.
+      await updateContract(tx, contractId, {
+        totalLiquidity: FieldVal.increment(subsidyAmount),
+        ...(shouldConvertToV2 ? CPMM_MULTI_2_CONVERSION_UPDATE : {}),
+      })
+      await refuseIfResolved()
+      updatedAnswers = await addSubsidyToOpenAnswers(
+        tx,
+        contractId,
+        subsidyAmount
+      )
+      // Resolving the last open answer resolves the market.
+      if (updatedAnswers.length === 0)
+        throw new APIError(403, 'This market has already resolved')
+      answerIds = updatedAnswers.map((a) => a.id)
     } else {
       await updateContract(tx, contractId, {
-        subsidyPool: FieldVal.increment(subsidyAmount),
+        subsidyPool: FieldVal.incrementFromZero(subsidyAmount),
         totalLiquidity: FieldVal.increment(subsidyAmount),
-        ...(shouldConvertToV2 ? { mechanism: 'cpmm-multi-2' as const } : {}),
+        ...(shouldConvertToV2 ? CPMM_MULTI_2_CONVERSION_UPDATE : {}),
       })
       await refuseIfResolved()
     }
 
+    // On a market that keeps LP shares, the add is the provider's own
+    // pending liquidity, with no shares yet: the drizzle issues them part by
+    // part as it deploys it, at what the pools are worth then
+    // (getAddLiquidityFields). Nothing is priced now. Otherwise main's row,
+    // counted at par.
+    const newLiquidityProvision = {
+      ...getNewLiquidityProvision(
+        userId,
+        subsidyAmount,
+        contract,
+        answerId,
+        answerIds
+      ),
+      ...getAddLiquidityFields(kind, subsidyAmount, keepsUnits),
+    }
+
+    const liquidityRow = await insertLiquidity(tx, newLiquidityProvision)
+    const liquidity = convertLiquidity(liquidityRow)
+
     return {
       result: liquidity,
       continue: async () => {
-        // The increment above skips updateAnswer, and with it the broadcast,
-        // so send the answer's new pending subsidy here, once it's committed.
+        // The increments above skip updateAnswer, and with it the broadcast,
+        // so send the answers' new pending subsidy here, once it's committed.
         // Without it, open pages count the subsidy as active until a reload.
-        if (updatedAnswer) broadcastUpdatedAnswers(contractId, [updatedAnswer])
+        // Only what the add changed: a bet or the drizzle can have changed
+        // and announced the rest of the row since it was read here.
+        if (updatedAnswers.length > 0)
+          broadcastUpdatedAnswers(
+            contractId,
+            updatedAnswers.map(({ id, subsidyPool, totalLiquidity }) => ({
+              id,
+              subsidyPool,
+              totalLiquidity,
+            }))
+          )
         await onCreateLiquidityProvision(liquidity)
       },
     }

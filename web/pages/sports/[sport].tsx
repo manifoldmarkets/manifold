@@ -3,11 +3,23 @@ import Link from 'next/link'
 import { useRouter } from 'next/router'
 import { useEffect, useMemo } from 'react'
 import { withoutRaceMarkets } from 'common/race-weekends'
-import { CURATED_SPORTS, SPORT_KEY_RE, sportPath } from 'common/sports-schedule'
+import {
+  CURATED_SPORTS,
+  SPORT_KEY_RE,
+  sportFromSlug,
+  sportPath,
+  sportSlug,
+} from 'common/sports-schedule'
 import { Col } from 'web/components/layout/col'
-import { QueryUncontrolledTabs } from 'web/components/layout/tabs'
+import { isSportsBdlEnabled } from 'common/bdl/rollout'
+import { sportsFamilies } from 'common/sports-navigation-family'
+import { SportsPageTabs } from 'web/components/sports/sports-page-tabs'
+import {
+  sportsLeague,
+  sportsView,
+  sportsViewHref,
+} from 'web/components/sports/sports-navigation'
 import { RaceChampionships } from 'web/components/sports/race-championships'
-import { GameFeed } from 'web/components/sports/schedule-list'
 import {
   NoGames,
   SportMarkets,
@@ -38,23 +50,57 @@ export default function SportPage() {
   const raw = Array.isArray(router.query.sport)
     ? router.query.sport[0]
     : router.query.sport
-  const key =
+  const slug =
     raw && SPORT_KEY_RE.test(raw.toLowerCase()) ? raw.toLowerCase() : undefined
+  // /sports/motorsport is the 'racing' family, which only exists with the
+  // new navigation: without it, F1's own page.
+  const family = slug && sportFromSlug(slug)
+  const key = family === 'racing' && !isSportsBdlEnabled() ? 'f1' : family
   useSaveScroll(`sports-${key ?? ''}`, true)
-  // One URL per sport, and All is /sports.
+  // One URL per sport, and All is /sports. /sports/racing moves to
+  // /sports/motorsport.
   useEffect(() => {
-    if (key === 'all') router.replace(sportPath('all'))
-    else if (raw && key && raw !== key) router.replace(sportPath(key))
+    if (!key || (key !== 'all' && raw === sportSlug(key))) return
+    const bdl = isSportsBdlEnabled()
+    const target = new URL(
+      bdl
+        ? sportsViewHref(key, sportsView(router.query.tab), router.query.league)
+        : sportPath(key),
+      'http://localhost'
+    )
+    // Keep the rest of the query (a referrer, campaign tags) and the anchor,
+    // read from the URL itself: router.query also holds the route's `sport`.
+    const hashAt = router.asPath.indexOf('#')
+    const path = hashAt < 0 ? router.asPath : router.asPath.slice(0, hashAt)
+    const hash = hashAt < 0 ? '' : router.asPath.slice(hashAt)
+    const current = new URL(path, 'http://localhost').searchParams
+    current.forEach((value, name) => {
+      // On /sports a `sport` param is the legacy sport picker: /sports/all
+      // has already said which.
+      if (key === 'all' && name === 'sport') return
+      if (!bdl || (name !== 'tab' && name !== 'league'))
+        target.searchParams.append(name, value)
+    })
+    void router.replace(target.pathname + target.search + hash)
   }, [raw, key])
 
   const ready = router.isReady && !!key && key !== 'all'
+  const selectedLeague = isSportsBdlEnabled()
+    ? sportsLeague(router.query.league)
+    : undefined
   const { schedule, rail, loading, loadMore, hasMore } = useSportsSchedule(
     key ?? 'all',
-    ready
+    ready,
+    undefined,
+    selectedLeague ?? undefined
   )
   const sports = rail?.sports ?? CURATED_SPORTS
   const sportsByKey = useMemo(() => keyBy(sports, 'key'), [sports])
-  const sport = key ? sportsByKey[key] : undefined
+  const families = useMemo(
+    () => (isSportsBdlEnabled() ? keyBy(sportsFamilies(sports), 'key') : {}),
+    [sports]
+  )
+  const sport = key ? families[key] ?? sportsByKey[key] : undefined
   const scope = useMemo(() => sport && { sport }, [sport])
   const topic = useSportTopicExtras(scope)
   const { index } = useSportsIndex()
@@ -83,7 +129,7 @@ export default function SportPage() {
   const showLeague = uniq(games.map((g) => g.league)).length > 1
   // F1's weekends (the API sends them only for F1): each session in the feed,
   // the next one featured, and the title fight under it.
-  const isF1 = key === 'f1'
+  const isF1 = key === 'f1' || (isSportsBdlEnabled() && key === 'racing')
   const championships = schedule?.raceChampionships ?? []
   const titleFight = championships.length > 0 && (
     <RaceChampionships championships={championships} />
@@ -95,7 +141,6 @@ export default function SportPage() {
         selected="all"
         rail={rail}
         heading="Sport not found"
-        subheading="Pick a sport below, or see every game."
         seo={{ title: 'Sports', description: '', url: '/sports' }}
         trackPageView="/sports/unknown"
       >
@@ -111,14 +156,12 @@ export default function SportPage() {
     )
   }
 
-  const markets = (
-    <SportMarkets
-      sport={sport ?? 'all'}
-      upcoming={withoutRaceMarkets(schedule?.upcoming ?? [], weekends)}
-      sportsByKey={sportsByKey}
-      enabled={ready && !!sport}
-    />
-  )
+  const markets = {
+    sport: sport ?? ('all' as const),
+    upcoming: withoutRaceMarkets(schedule?.upcoming ?? [], weekends),
+    sportsByKey,
+    enabled: ready && !!sport,
+  }
 
   return (
     <SportsShell
@@ -136,13 +179,9 @@ export default function SportPage() {
           <span className="bg-ink-100 inline-block h-7 w-40 animate-pulse rounded align-middle" />
         )
       }
-      subheading={
-        topic.notice ||
-        (sport
-          ? `Every ${sport.label} game, plus props and futures.`
-          : undefined)
+      leagues={
+        isSportsBdlEnabled() ? schedule?.availableLeagues ?? [] : undefined
       }
-      actions={topic.follow}
       hides={hides}
       seo={{
         title: sport ? `${sport.longLabel} games and markets` : 'Sports',
@@ -151,55 +190,42 @@ export default function SportPage() {
           : '',
         url: key ? sportPath(key) : '/sports',
       }}
-      trackPageView={`/sports/${key ?? ''}`}
+      trackPageView={key ? sportPath(key) : '/sports/'}
     >
-      <QueryUncontrolledTabs
+      <SportsPageTabs
+        sportKey={key ?? ''}
         trackingName="sport tabs"
-        tabs={[
-          {
-            title: 'Games',
-            queryString: 'games',
-            content: (
-              <div className="pt-3">
-                <GameFeed
-                  key={key}
-                  games={games}
-                  raceWeekends={weekends}
-                  featureNext={isF1}
-                  fullRaceHero={isF1}
-                  belowFeatured={titleFight}
-                  loading={loading || !schedule || lookingPastBlocked}
-                  hasMore={hasMore}
-                  loadMore={loadMore}
-                  showLeague={showLeague}
-                  empty={
-                    <div className="flex flex-col gap-6">
-                      {titleFight}
-                      <NoGames
-                        sport={sport}
-                        sports={sports}
-                        counts={rail?.counts ?? {}}
-                        allBlocked={
-                          shownCount(
-                            schedule?.games ?? [],
-                            schedule?.raceWeekends ?? []
-                          ) > 0
-                        }
-                      />
-                      {markets}
-                    </div>
-                  }
-                />
-              </div>
-            ),
-          },
-          {
-            title: 'Markets',
-            queryString: 'markets',
-            content: <div className="pt-3">{markets}</div>,
-          },
-          ...topic.tabs,
-        ]}
+        topicTabs={topic.tabs}
+        markets={markets}
+        results={schedule?.results}
+        feed={{
+          games,
+          raceWeekends: weekends,
+          loading: loading || !schedule || lookingPastBlocked,
+          hasMore,
+          loadMore,
+          showLeague,
+          featureNext: isF1,
+          fullRaceHero: isF1,
+          belowFeatured: titleFight,
+          empty: (
+            <div className="flex flex-col gap-6">
+              {titleFight}
+              <NoGames
+                sport={sport}
+                sports={sports}
+                counts={rail?.counts ?? {}}
+                allBlocked={
+                  shownCount(
+                    schedule?.games ?? [],
+                    schedule?.raceWeekends ?? []
+                  ) > 0
+                }
+              />
+              <SportMarkets {...markets} />
+            </div>
+          ),
+        }}
       />
     </SportsShell>
   )

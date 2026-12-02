@@ -6,6 +6,7 @@ import { withoutRaceMarkets } from 'common/race-weekends'
 import {
   SportInfo,
   sportPath,
+  sportSlug,
   SportsSubtopic,
   sportTopicPath,
 } from 'common/sports-schedule'
@@ -70,7 +71,10 @@ export default function SportTopicPage() {
     if (!router.isReady) return
     const tab = first(router.query.tab)
     const query = tab ? `?tab=${encodeURIComponent(tab)}` : ''
-    if (topic && (rawSport !== topic.sport || rawTopic !== topic.slug))
+    if (
+      topic &&
+      (rawSport !== sportSlug(topic.sport) || rawTopic !== topic.slug)
+    )
       router.replace(sportTopicPath(topic.sport, topic.slug) + query)
     else if (!topic && mainOf) router.replace(sportPath(mainOf.key) + query)
   }, [router.isReady, topic, mainOf, rawSport, rawTopic])
@@ -123,7 +127,6 @@ export default function SportTopicPage() {
         selected="all"
         rail={rail}
         heading="Topic not found"
-        subheading="Pick a sport below, or see every game."
         seo={{ title: 'Sports', description: '', url: '/sports' }}
         trackPageView="/sports/unknown-topic"
       >
@@ -158,7 +161,6 @@ export default function SportTopicPage() {
   return (
     <SportsShell
       selected={topic?.sport ?? rawSport ?? 'all'}
-      selectedTopic={topic?.slug}
       rail={rail}
       heading={
         topic ? (
@@ -170,11 +172,6 @@ export default function SportTopicPage() {
           <span className="bg-ink-100 inline-block h-7 w-40 animate-pulse rounded align-middle" />
         )
       }
-      subheading={
-        extras.notice ||
-        (topic && sport ? <PartOf topic={topic} sport={sport} /> : undefined)
-      }
-      actions={extras.follow}
       hides={hides}
       seo={{
         title: topic?.label ?? 'Sports',
@@ -241,29 +238,3 @@ function topicInfo(
     slug: topic.slug,
   }
 }
-
-// "Part of ⚽ Soccer", or for a topic that groups sports, the sports in it.
-function PartOf(props: { topic: SportsSubtopic; sport: SportInfo | 'all' }) {
-  const { topic, sport } = props
-  const { index } = useSportsIndex()
-  if (sport !== 'all')
-    return (
-      <>
-        Part of{' '}
-        <Link href={sportPath(sport.key)} className="hover:text-primary-700">
-          {sport.emoji} {sport.label}
-        </Link>
-      </>
-    )
-  const ids = new Set(topic.groupIds)
-  const inside = (index?.sports ?? []).filter((s) =>
-    s.groupIds.some((id) => ids.has(id))
-  )
-  if (inside.length === 0) return <>Part of Sports</>
-  return <>Covers {listNames(inside.map((s) => s.label))}</>
-}
-
-const listNames = (names: string[]) =>
-  names.length <= 1
-    ? names.join('')
-    : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`

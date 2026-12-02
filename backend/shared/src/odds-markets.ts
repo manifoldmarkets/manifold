@@ -11,12 +11,19 @@
 
 import { groupBy, uniq } from 'lodash'
 import { SupabaseDirectClient } from 'shared/supabase/init'
-import { contractColumnsToSelect, getUser, isProd, log } from 'shared/utils'
+import {
+  contractColumnsToSelect,
+  getUser,
+  isProd,
+  LOCAL_ONLY,
+  log,
+} from 'shared/utils'
 import { anythingToRichText } from 'shared/tiptap'
 import { convertAnswer, convertContract } from 'common/supabase/contracts'
 import { resolveMarketHelper } from 'shared/resolve-market-helpers'
 import { scoreUpdatedTime } from 'common/sports-score-freshness'
 import { publishSportsLiveScore } from 'shared/publish-sports-live-score'
+import { updateSportsScore } from './update-sports-score'
 import {
   createSportsContract,
   ensureOfficialGroup,
@@ -26,7 +33,12 @@ import {
 } from 'shared/sports-markets'
 import { getScores, getUpcomingOdds } from 'shared/the-odds-api-client'
 import { manifoldSportsUserId, MANIFOLD_SPORTS_USER_IDS } from 'common/sports'
-import { getCompetitionSwitches } from 'shared/supabase/sports-competition-switches'
+import { getCreationSwitches } from 'shared/supabase/sports-competition-switches'
+import { isMajorOddsEvent } from './bdl/major-moneyline-identity'
+import { UnidentifiedSportsMoneyline } from './sports-market-dedupe'
+import { moneylineLeagueForOdds } from 'common/bdl/major-leagues'
+import { isSportsBdlEnabled } from 'common/bdl/rollout'
+import { SPORTS_CREATION_BUDGET_LOCK_SQL } from 'shared/bdl/major-settings'
 import { getScorePollingSettings } from 'shared/supabase/sports-score-polling'
 import { LEGACY_OFFICIAL_SUFFIX } from 'common/sports-league-label'
 import {
@@ -63,7 +75,24 @@ import {
   MULTI_CPMM_MECHANISMS_SQL,
 } from 'common/contract'
 import { User } from 'common/user'
-import { HOUR_MS, MINUTE_MS } from 'common/util/time'
+import { HOUR_MS, MINUTE_MS, sleep } from 'common/util/time'
+import { ENV } from 'common/envs/constants'
+import {
+  getCommittedLiquidityWithdrawalSwitches,
+  LiquidityWithdrawalSwitches,
+} from 'common/liquidity-withdrawal'
+import {
+  ANTE_RESERVE,
+  chooseKickoffAnte,
+  getKickoffMaxMode,
+  KickoffMode,
+} from 'common/sports-kickoff-liquidity'
+import {
+  getKickoffCreationPolicy,
+  readKickoffCreationPolicyLocked,
+} from 'shared/sports-kickoff-liquidity'
+
+class OddsCutoverHold extends Error {}
 
 const ROLLING_WINDOW_DAYS = 14
 /** The most the Odds API will look back for completed games. */
@@ -84,6 +113,11 @@ const ATTENTION_AFTER_MS = 3 * HOUR_MS
  * takes and clock drift between us and the provider.
  */
 const MIN_CREATE_LEAD_MS = 5 * MINUTE_MS
+/**
+ * Between one competition's odds call and the next in the scheduled run. The
+ * provider throttles bursts (429), and the run is in no hurry.
+ */
+const COMPETITION_SPACING_MS = 3_000
 
 // ─── Creating markets ─────────────────────────────────────────────────────────
 
@@ -128,8 +162,22 @@ export async function createOddsMarketsForCompetition(
     creator?: User
     eventIds?: string[]
     switches?: CompetitionSwitches
+    /**
+     * The waits before each retry of the odds call, the client's default if
+     * unset. An admin's click passes a short one: a quick answer beats a
+     * minute's wait on a throttled provider.
+     */
+    retryDelaysMs?: number[]
+    /**
+     * The kickoff liquidity job's cap and the build's liquidity code
+     * switches, which choose a game's ante: the code's own unless given.
+     */
+    kickoff?: { cap?: KickoffMode; switches?: LiquidityWithdrawalSwitches }
   } = {}
 ): Promise<OddsCreateResult> {
+  const kickoffCap = opts.kickoff?.cap ?? getKickoffMaxMode(ENV, LOCAL_ONLY)
+  const kickoffSwitches =
+    opts.kickoff?.switches ?? getCommittedLiquidityWithdrawalSwitches()
   const phases = calendarEntriesFor(competitionId)
   const entry = phases[0]
   if (!entry) throw new Error(`No sports calendar entry for ${competitionId}`)
@@ -138,6 +186,8 @@ export async function createOddsMarketsForCompetition(
       `${competitionId} has no Odds API sport key; create by hand`
     )
   }
+  const league = moneylineLeagueForOdds(entry.sport, entry.oddsKey)
+  const guardMajor = isSportsBdlEnabled() && !!league
   const switches = opts.switches ?? {}
   // Every phase a market could have been made in: a market that exists is
   // re-synced to the provider's kickoff even after its phase is switched off,
@@ -167,7 +217,9 @@ export async function createOddsMarketsForCompetition(
   // the provider moved earlier; the lead only stops new markets, checked
   // before each game is created and again inside its transaction.
   const picked = opts.eventIds ? new Set(opts.eventIds) : undefined
-  const fetched = await getUpcomingOdds(entry.oddsKey, ROLLING_WINDOW_DAYS)
+  const fetched = await getUpcomingOdds(entry.oddsKey, ROLLING_WINDOW_DAYS, {
+    retryDelaysMs: opts.retryDelaysMs,
+  })
   const now = Date.now()
   const inWindow = (t: number, w: { from: number; to: number }) =>
     t >= w.from && t <= w.to
@@ -191,10 +243,17 @@ export async function createOddsMarketsForCompetition(
     try {
       const params = buildOddsMarketParams(event, entry)
       question = params.question
+      if (
+        guardMajor &&
+        (event.sport_key !== entry.oddsKey ||
+          !isMajorOddsEvent(params.sportsEventId))
+      )
+        throw new OddsCutoverHold('Unverified Odds moneyline event identity')
       const existing = await findSportsMoneyline(pg, params.sportsEventId)
       if (existing) {
         const moved = await resyncKickoff(pg, existing.id, params, {
           dryRun: opts.dryRun,
+          guardMajor,
           titleFor: (start) =>
             buildOddsMarketParams({ ...event, commence_time: start }, entry)
               .question,
@@ -265,6 +324,23 @@ export async function createOddsMarketsForCompetition(
         continue
       }
       planned++
+      // The ante: the competition's auto-add ante (Ṁ2,000 unless set) when
+      // auto-add is on, the game's kickoff liquidity mode is live, the line
+      // is good and both liquidity code switches are on, and the funding
+      // account stays above its reserve (checked under its lock when the
+      // ante is paid); the tier's otherwise.
+      const kickoffPolicy = await getKickoffCreationPolicy(
+        pg,
+        { cap: kickoffCap },
+        { competitionId, kickoffTime: start }
+      )
+      const anteChoice = chooseKickoffAnte({
+        mode: kickoffPolicy.mode,
+        autoAdd: kickoffPolicy.autoAdd,
+        bookCount: params.openingBookCount,
+        switches: kickoffSwitches,
+      })
+      const addAnte = kickoffPolicy.addAnte
       if (opts.dryRun) {
         result.log.push({
           eventId: event.id,
@@ -272,7 +348,9 @@ export async function createOddsMarketsForCompetition(
           status: 'dry-run',
           reason: `would open at ${params.answers
             .map((a, i) => `${a} ${Math.round(answerProbs[i])}%`)
-            .join(', ')}`,
+            .join(', ')}${
+            anteChoice.fund ? `, with Ṁ${addAnte} (${anteChoice.reason})` : ''
+          }`,
         })
         continue
       }
@@ -292,6 +370,12 @@ export async function createOddsMarketsForCompetition(
           ...sportTagIds(SPORT_ID_TO_SPORT_KEY[entry.sport]),
         ])
       }
+      const atKickoff = isSportsBdlEnabled()
+        ? calendarEntriesOverlapping(start, start)
+        : []
+      const competing = atKickoff.filter(
+        (p) => p.provider === 'bdl' && p.bdlLeagueKey === league
+      )
       const contract = await createSportsContract(
         pg,
         creator,
@@ -313,23 +397,85 @@ export async function createOddsMarketsForCompetition(
           sportsHomeTeam: params.sportsHomeTeam,
           sportsAwayTeam: params.sportsAwayTeam,
           sportsMarketType: params.sportsMarketType,
+          openingBookCount: params.openingBookCount,
+          sportsCompetitionId: competitionId,
           groupIds,
         },
-        { deduplicateMoneyline: true, minLeadMs: MIN_CREATE_LEAD_MS }
+        {
+          deduplicateMoneyline: true,
+          minLeadMs: MIN_CREATE_LEAD_MS,
+          checkOddsCutover: guardMajor
+            ? async (tx) => {
+                const latest = await getCreationSwitches(tx)
+                if (competing.some((p) => autoCreates(p, latest)))
+                  throw new OddsCutoverHold(
+                    'BDL creation is enabled for this game'
+                  )
+                if (
+                  !atKickoff.some(
+                    (p) =>
+                      p.competitionId === competitionId &&
+                      p.oddsKey === entry.oddsKey &&
+                      autoCreates(p, latest)
+                  ) ||
+                  atKickoff.some(
+                    (p) =>
+                      p.oddsKey === entry.oddsKey && !autoCreates(p, latest)
+                  )
+                )
+                  throw new OddsCutoverHold(
+                    'Odds creation was switched off before the game was created'
+                  )
+              }
+            : undefined,
+          ...(anteChoice.fund
+            ? {
+                fundedAnte: {
+                  amount: addAnte,
+                  reserve: ANTE_RESERVE,
+                  // Asked again under the funding lock: the switch, auto-add
+                  // or its ante may have changed since they were read above.
+                  authorize: async (tx) => {
+                    const locked = await readKickoffCreationPolicyLocked(
+                      tx,
+                      { cap: kickoffCap },
+                      { competitionId, kickoffTime: start }
+                    )
+                    const again = chooseKickoffAnte({
+                      mode: locked.mode,
+                      autoAdd: locked.autoAdd,
+                      bookCount: params.openingBookCount,
+                      switches: kickoffSwitches,
+                    })
+                    if (again.fund && locked.addAnte !== addAnte)
+                      return {
+                        ok: false,
+                        reason: `the auto-add ante changed to Ṁ${locked.addAnte}`,
+                      }
+                    return { ok: again.fund, reason: again.reason }
+                  },
+                },
+              }
+            : {}),
+        }
       )
       result.created++
       result.log.push({
         eventId: event.id,
         question: params.question,
         status: 'created',
-        reason: contract.id,
+        reason: `${contract.id} (Ṁ${
+          (contract as CPMMMultiContract).totalLiquidity
+        })`,
       })
     } catch (e) {
       // Both are expected races, not failures: another run made the market,
       // or the game kicked off while this one was getting to it.
       const skipped =
         e instanceof SportsMarketAlreadyExistsError ||
-        e instanceof SportsGameStartedError
+        e instanceof SportsGameStartedError ||
+        e instanceof UnidentifiedSportsMoneyline ||
+        e instanceof OddsCutoverHold
       if (skipped) result.skipped++
       else result.errors++
       result.log.push({
@@ -354,6 +500,7 @@ async function resyncKickoff(
   params: OddsMarketParams,
   opts: {
     dryRun?: boolean
+    guardMajor: boolean
     /** The title the pipeline gives this game at a given kickoff. */
     titleFor: (start: string) => string
   }
@@ -381,18 +528,27 @@ async function resyncKickoff(
       row.question === pipelineTitle + LEGACY_OFFICIAL_SUFFIX) &&
     params.question !== row.question
   if (!opts.dryRun) {
-    await pg.none(
-      `update contracts set data = data || $1::jsonb
-       where id = $2 and resolution is null`,
-      [
-        JSON.stringify({
-          sportsStartTimestamp: params.sportsStartTimestamp,
-          closeTime: params.closeTime,
-          ...(retitle ? { question: params.question } : {}),
-        }),
-        contractId,
-      ]
-    )
+    const update =
+      'update contracts set data = data || $1::jsonb where id = $2 and resolution is null'
+    const patch = JSON.stringify({
+      sportsStartTimestamp: params.sportsStartTimestamp,
+      closeTime: params.closeTime,
+      ...(retitle ? { question: params.question } : {}),
+    })
+    if (opts.guardMajor) {
+      // Serialize only changed, real major kickoffs with the opposite provider's funding decision.
+      const updated = await pg.tx(async (tx) => {
+        await tx.one(SPORTS_CREATION_BUDGET_LOCK_SQL)
+        return tx.oneOrNone(
+          update +
+            " and data->>'sportsStartTimestamp' is not distinct from $3 and data->>'sportsEventId' = $4 returning id",
+          [patch, contractId, row.start, params.sportsEventId]
+        )
+      })
+      if (!updated) return false
+    } else {
+      await pg.none(update, [patch, contractId])
+    }
     log(
       `[sports-odds-create] ${contractId}: kickoff moved from ${row.start} to ${params.sportsStartTimestamp}`
     )
@@ -400,21 +556,40 @@ async function resyncKickoff(
   return true
 }
 
-/** The daily job. */
+/** What one scheduled run did, by competition. */
+export interface OddsCalendarRun {
+  /** The competitions that ran, with what each created and skipped. */
+  results: Record<string, OddsCreateResult>
+  /**
+   * The competitions whose odds call failed, after the client's retries,
+   * with the error. Nothing was created or re-synced for them this run. The
+   * job decides how loudly to say so: the day's last run is the one that
+   * leaves a day's games without markets.
+   */
+  failed: Record<string, string>
+}
+
+/**
+ * The scheduled job: every competition with a switched-on phase, or open
+ * markets, inside the rolling window, one after another and `spacingMs`
+ * apart (COMPETITION_SPACING_MS unless given).
+ */
 export async function createOddsMarketsForActiveCalendar(
-  pg: SupabaseDirectClient
-): Promise<Record<string, OddsCreateResult>> {
+  pg: SupabaseDirectClient,
+  opts: { spacingMs?: number } = {}
+): Promise<OddsCalendarRun> {
+  const run: OddsCalendarRun = { results: {}, failed: {} }
   // The admin switches are the off switch for spending, so a run that can't
   // read them creates nothing: falling back to the calendar's defaults would
   // create games an admin switched off.
   let switches: CompetitionSwitches
   try {
-    switches = await getCompetitionSwitches(pg)
+    switches = await getCreationSwitches(pg)
   } catch (e) {
     log.error(
       `[sports-odds-create] couldn't read the switches, so this run creates nothing: ${e}`
     )
-    return {}
+    return run
   }
   // Feeds with a market the resolver still watches: their games are kept in
   // sync with the provider's kickoffs whether or not the phase is still on.
@@ -455,21 +630,24 @@ export async function createOddsMarketsForActiveCalendar(
       .map((e) => e.competitionId)
   )
   const creator = await sportsCreator()
-  const out: Record<string, OddsCreateResult> = {}
-  for (const competitionId of competitionIds) {
+  const spacingMs = opts.spacingMs ?? COMPETITION_SPACING_MS
+  for (let i = 0; i < competitionIds.length; i++) {
+    const competitionId = competitionIds[i]
+    if (i > 0 && spacingMs > 0) await sleep(spacingMs)
     try {
-      out[competitionId] = await createOddsMarketsForCompetition(
+      run.results[competitionId] = await createOddsMarketsForCompetition(
         pg,
         competitionId,
         { creator, switches }
       )
     } catch (e) {
-      // An exhausted quota or a provider outage stops a whole competition:
-      // an error, so it alerts.
-      log.error(`[sports-odds-create] ${competitionId} didn't run: ${e}`)
+      // An exhausted quota, a throttle that outlasted the retries or a
+      // provider outage stops a whole competition. Reported to the job,
+      // which warns in the morning and alerts after the day's last run.
+      run.failed[competitionId] = e instanceof Error ? e.message : String(e)
     }
   }
-  return out
+  return run
 }
 
 // ─── Live scores and resolution ───────────────────────────────────────────────
@@ -873,25 +1051,12 @@ async function writeScorePatch(
   patch: Record<string, unknown>,
   run: ScoreGameRun
 ): Promise<boolean> {
-  const updatedTime = patch.sportsLiveUpdatedTime
-  if (typeof updatedTime !== 'number' || !Number.isFinite(updatedTime))
-    throw new Error('Score update time must be finite')
   run.setStage('score-connection')
   return run.mutate(() =>
     pg.task(async (task) => {
       if (!run.isCurrent()) return false
       run.setStage('score-write')
-      // PostgreSQL rechecks these predicates after a concurrent row update.
-      // An old statement that outlives its client cannot undo newer/final state.
-      const written = await task.oneOrNone<{ id: string }>(
-        `update contracts set data = data || $1::jsonb
-         where id = $2 and resolution is null
-           and not coalesce((data->>'isResolved')::boolean, false)
-           and coalesce((data->>'sportsLiveUpdatedTime')::numeric, 0) < $3::numeric
-         returning id`,
-        [JSON.stringify(patch), id, updatedTime]
-      )
-      return written !== null
+      return updateSportsScore(task, id, patch)
     })
   )
 }

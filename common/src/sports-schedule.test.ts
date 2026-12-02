@@ -13,7 +13,11 @@ import {
   relatedGroupFor,
   splitFlag,
   sportForMarket,
+  sportFromSlug,
+  sportPath,
+  sportSlug,
   sportsPathForTopic,
+  sportTopicPath,
   SPORTS_DEFAULT_GROUP_ID,
   SportsTopic,
   SportsTopicLink,
@@ -661,6 +665,12 @@ describe('sports from the topic tree', () => {
     )
     expect(page(nfl, 'nfl')).toBe('/sports/nfl')
     expect(page(formula1, 'formula-1')).toBe('/sports/f1')
+    expect(
+      sportsPathForTopic(
+        { id: 'f1-topic', slug: 'f1' },
+        { sports: index.sports, topics: [{ id: 'f1-topic', sport: 'f1' }] }
+      )
+    ).toBe('/sports/f1')
     expect(page(collegeBasketball, 'college-basketball')).toBe('/sports/ncaab')
     expect(page('cycling', 'road-bicycle-racing')).toBe(
       '/sports/road-bicycle-racing'
@@ -772,5 +782,24 @@ describe('sports from the topic tree', () => {
       'polo',
     ])
     expect(sportForMarket({ groupIds: ['c'] }, odd)).toBe('polo')
+  })
+})
+
+describe('sport URLs', () => {
+  it('serves the racing family at /sports/motorsport and reads it back', () => {
+    expect(sportPath('racing')).toBe('/sports/motorsport')
+    expect(sportTopicPath('racing', 'nascar')).toBe('/sports/motorsport/nascar')
+    expect(sportSlug('racing')).toBe('motorsport')
+    expect(sportFromSlug('motorsport')).toBe('racing')
+  })
+
+  it('leaves every other sport at its key', () => {
+    expect(sportPath('all')).toBe('/sports')
+    expect(sportPath('basketball')).toBe('/sports/basketball')
+    expect(sportPath('f1')).toBe('/sports/f1')
+    expect(sportFromSlug('nba')).toBe('nba')
+    // The old Racing URL is a slug of its own, so the page can redirect it.
+    expect(sportFromSlug('racing')).toBe('racing')
+    expect(sportSlug('motorsports')).toBe('motorsports')
   })
 })

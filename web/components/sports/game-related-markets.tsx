@@ -72,8 +72,13 @@ export function GameLinkedMarkets(props: {
   matchup?: ReactNode
   /** Open the list on first render (the featured F1 weekend's props). */
   defaultExpanded?: boolean
+  /**
+   * Fill a taller hero: the matchup takes the extra height and the props stay
+   * at the bottom.
+   */
+  fill?: boolean
 }) {
-  const { game, matchup } = props
+  const { game, matchup, fill = false } = props
   const label =
     props.label ??
     (game.home && game.away
@@ -173,8 +178,14 @@ export function GameLinkedMarkets(props: {
         ref={disclosureRef}
         onPointerEnter={() => setNearby(true)}
         onFocusCapture={() => setNearby(true)}
+        className={clsx(fill && 'flex flex-1 flex-col')}
       >
-        <div className="grid lg:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)]">
+        <div
+          className={clsx(
+            'grid lg:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)]',
+            fill && 'flex-1 grid-rows-[1fr_auto] lg:grid-rows-1'
+          )}
+        >
           {matchup}
           <div
             className={clsx(
@@ -318,11 +329,20 @@ export function GameLinkedMarkets(props: {
       ref={disclosureRef}
       onPointerEnter={() => setNearby(true)}
       onFocusCapture={() => setNearby(true)}
-      className={clsx('border-ink-100 rounded-b-xl', !matchup && 'border-t')}
+      className={clsx(
+        'border-ink-100 rounded-b-xl',
+        !matchup && 'border-t',
+        fill && 'flex flex-1 flex-col'
+      )}
     >
       {matchup}
       <Row
-        className={clsx('items-center', matchup && 'border-ink-100 border-t')}
+        className={clsx(
+          'items-center',
+          matchup && 'border-ink-100 border-t',
+          // Open, the header and the list are one tray: square where they meet.
+          expanded && 'bg-canvas-50'
+        )}
       >
         <button
           type="button"
@@ -330,7 +350,10 @@ export function GameLinkedMarkets(props: {
           aria-controls={panelId}
           aria-label={`Props & more for ${label}`}
           onClick={() => setExpanded((value) => !value)}
-          className="text-ink-600 hover:bg-canvas-50 focus-visible:ring-primary-500 flex min-h-[44px] min-w-0 flex-1 items-center gap-2 rounded-b-xl px-4 text-left text-xs font-semibold focus-visible:ring-2"
+          className={clsx(
+            'text-ink-600 focus-visible:ring-primary-500 flex min-h-[44px] min-w-0 flex-1 items-center gap-2 px-4 text-left text-xs font-semibold focus-visible:ring-2',
+            expanded ? 'hover:bg-canvas-100' : 'hover:bg-canvas-50 rounded-b-xl'
+          )}
         >
           <ChevronDownIcon
             className={clsx(

@@ -1,3 +1,4 @@
+import { isSportsBdlEnabled } from 'common/bdl/rollout'
 import { ChevronRightIcon, HeartIcon, UsersIcon } from '@heroicons/react/solid'
 import { HeartIcon as OutlineHeartIcon } from '@heroicons/react/outline'
 import clsx from 'clsx'
@@ -10,11 +11,14 @@ import {
   ScheduleTeam,
   teamDisplayName,
 } from 'common/sports-schedule'
+import { gameScoreLabel, scoreboardDetailLines } from 'common/sports-scoreboard'
+import { formatFeedPrice } from 'common/sports-price'
 import { readableTextColor } from 'common/sports-team-colors'
 import { formatMoney, shortFormatNumber } from 'common/util/format'
 import { Col } from 'web/components/layout/col'
 import { Row } from 'web/components/layout/row'
 import { GameLinkedMarkets } from 'web/components/sports/game-related-markets'
+import { canBetOnScheduledGame } from 'common/sports-game-feed'
 import { ScoreFreshness } from './score-freshness'
 import { SportsMarketBadge } from './sports-market-badge'
 import { SportHeroBackground } from './sport-hero-background'
@@ -81,6 +85,7 @@ export function toSportsMatch(g: ScheduleGame): SportsMatch {
     teamAAnswerId: g.home.answerId,
     teamBAnswerId: g.away.answerId,
     drawAnswerId: g.draw?.answerId,
+    ...(g.draw?.label && { drawLabel: g.draw.label }),
     liveScore: g.liveScore
       ? {
           home: g.liveScore.home,
@@ -112,6 +117,12 @@ export function GameRow(props: {
   stake?: GameStake
   /** Called when a bet dialog closes, so the caller can re-read positions. */
   onPositionsChange?: () => void
+  /**
+   * Featured only: stretch to the height it's given, the scoreboard centred
+   * and the props at the bottom (the spotlight sizes its heroes to the
+   * tallest).
+   */
+  fill?: boolean
 }) {
   const {
     game,
@@ -123,6 +134,7 @@ export function GameRow(props: {
     onToggleLike,
     stake,
     onPositionsChange,
+    fill = false,
   } = props
   const [betOutcome, setBetOutcome] = useState<MatchOutcome | null>(null)
   const user = useUser()
@@ -136,7 +148,9 @@ export function GameRow(props: {
 
   const live = game.status === 'live'
   const finished = game.status === 'finished'
-  const canBet = !finished
+  const canBet = isSportsBdlEnabled()
+    ? canBetOnScheduledGame(game, Date.now())
+    : !finished
 
   const score =
     game.finalScore ??
@@ -148,6 +162,7 @@ export function GameRow(props: {
 
   const drawWon = !!game.draw && game.winnerAnswerId === game.draw.answerId
   const displayTeams = getGameDisplayTeams(game)
+  const drawLabel = game.draw?.label ?? 'Draw'
   const matchupLabel = game.draw
     ? `${game.home.name} vs ${game.away.name}`
     : `${game.away.name} at ${game.home.name}`
@@ -269,7 +284,8 @@ export function GameRow(props: {
                   drawWon ? 'text-ink-900 font-semibold' : 'text-ink-500'
                 )}
               >
-                Draw{drawWon && ' ✓'}
+                {drawLabel}
+                {drawWon && ' ✓'}
               </span>
               <StakeLine stake={stakeOn(game.draw.answerId)} />
             </Col>
@@ -282,7 +298,7 @@ export function GameRow(props: {
                 e.stopPropagation()
                 onBet('draw')
               }}
-              label="Bet on a draw"
+              label={`Bet on ${drawLabel}`}
             />
           </Row>
         )}
@@ -358,18 +374,26 @@ export function GameRow(props: {
   }
 
   if (variant === 'featured') {
+    const details = isSportsBdlEnabled() ? scoreboardDetailLines(game) : []
     return (
       <section
         id={gameAnchor(game)}
         className={clsx(
           'border-primary-200 bg-primary-50 scroll-mt-32 overflow-hidden rounded-2xl border',
+          fill && 'flex flex-1 flex-col',
           className
         )}
       >
         <GameLinkedMarkets
           game={game}
+          fill={fill}
           matchup={
-            <div className="relative isolate flex min-w-0 flex-col overflow-hidden">
+            <div
+              className={clsx(
+                'relative isolate flex min-w-0 flex-col overflow-hidden',
+                fill && 'flex-1'
+              )}
+            >
               <SportHeroBackground sport={game.sport} scoreboard />
               <div className="flex items-center gap-2 px-4 py-2 sm:px-5">
                 <div className="@container flex min-w-[1rem] flex-1 items-center gap-2">
@@ -387,6 +411,13 @@ export function GameRow(props: {
                   </span>
                   <GameWhen game={game} />
                 </div>
+                {details.length > 0 && (
+                  <ul className="text-ink-600 mb-3 flex flex-wrap justify-center gap-x-3 gap-y-1 text-xs tabular-nums">
+                    {details.map((detail) => (
+                      <li key={detail}>{detail}</li>
+                    ))}
+                  </ul>
+                )}
                 <div className="grid grid-cols-2 items-center gap-x-6 gap-y-2 text-center">
                   {displayTeams.map(({ team }, index) => (
                     <div
@@ -466,9 +497,9 @@ export function GameRow(props: {
                       type="button"
                       disabled={!canBet}
                       onClick={() => onBet('draw')}
-                      aria-label={`Bet on a draw (${Math.round(
-                        game.draw.prob * 100
-                      )}%)${
+                      aria-label={`Bet on ${drawLabel} (${formatFeedPrice(
+                        game.draw.prob
+                      )})${
                         backsOutcome(stakeOn(game.draw.answerId))
                           ? ', your pick'
                           : ''
@@ -479,9 +510,9 @@ export function GameRow(props: {
                           '!bg-teal-500 !text-white hover:!bg-teal-600'
                       )}
                     >
-                      Draw
+                      {drawLabel}
                       <br />
-                      {Math.round(game.draw.prob * 100)}%
+                      {formatFeedPrice(game.draw.prob)}
                     </button>
                   )}
                   {displayTeams.map(({ team }, index) => (
@@ -570,7 +601,34 @@ function GameWhen(props: {
 
   let primary: ReactNode
   let secondary: ReactNode
-  if (hasFeed) {
+  const observed =
+    isSportsBdlEnabled() &&
+    (game.gameState ||
+      game.period != null ||
+      game.clock ||
+      game.liveScore?.minute)
+      ? gameScoreLabel(game, (at) => dayjs(at).format('MMM D'))
+      : null
+  if (observed) {
+    primary = (
+      <span
+        className="text-ink-900 text-xs font-semibold"
+        title={
+          game.gameState === 'settling'
+            ? 'The result is checked before payout.'
+            : undefined
+        }
+      >
+        {observed}
+      </span>
+    )
+    const heldScore =
+      (game.gameState === 'suspended' || game.gameState === 'settling') &&
+      (game.liveScore != null || game.finalScore != null)
+    secondary = (hasFeed || heldScore) && (
+      <ScoreFreshness updatedTime={game.scoreUpdatedTime} />
+    )
+  } else if (hasFeed) {
     primary = (
       <Row className="items-center gap-1 whitespace-nowrap text-[11px] font-semibold text-red-600">
         In progress
@@ -666,7 +724,7 @@ function TeamLine(props: {
       )}
       {finished ? (
         <span className="text-ink-500 w-14 text-right text-xs tabular-nums sm:w-16">
-          {Math.round(team.prob * 100)}%
+          {formatFeedPrice(team.prob)}
         </span>
       ) : (
         <PriceChip
@@ -743,7 +801,7 @@ function ThreeWayStrip(props: {
       {draw && (
         <StripCell
           prob={draw.prob}
-          betLabel="Bet on a draw"
+          betLabel={`Bet on ${draw.label ?? 'Draw'}`}
           muted
           won={drawWon}
           lost={finished && game.isResolved && !drawWon}
@@ -753,7 +811,7 @@ function ThreeWayStrip(props: {
           stake={stake?.byAnswer[draw.answerId]}
           reserveStake={!!stake}
         >
-          Draw
+          {draw.label ?? 'Draw'}
         </StripCell>
       )}
       {second}
@@ -808,7 +866,7 @@ function StripCell(props: {
       </Row>
       {finished ? (
         <span className="text-ink-500 flex min-h-[40px] items-center justify-center text-xs tabular-nums">
-          {Math.round(prob * 100)}%
+          {formatFeedPrice(prob)}
         </span>
       ) : (
         <PriceChip
@@ -884,7 +942,9 @@ function TeamBadge({
           : undefined
       }
     >
-      {team.shortName.slice(0, 3).toUpperCase()}
+      {team.shortName
+        .slice(0, isSportsBdlEnabled() && team.entrantId ? 4 : 3)
+        .toUpperCase()}
     </span>
   )
 }
@@ -903,12 +963,12 @@ export function PriceChip(props: {
   className?: string
 }) {
   const { prob, onClick, label, disabled, muted, held, className } = props
-  const pct = Math.round(prob * 100)
-  const flash = useProbFlash(pct)
+  const price = formatFeedPrice(prob)
+  const flash = useProbFlash(Math.round(prob * 100))
   return (
     <button
       type="button"
-      aria-label={`${label} (${pct}%)${held ? ', your pick' : ''}`}
+      aria-label={`${label} (${price})${held ? ', your pick' : ''}`}
       disabled={disabled}
       onClick={onClick}
       className={clsx(
@@ -928,7 +988,7 @@ export function PriceChip(props: {
           'hover:bg-teal-500/15 cursor-default opacity-60 hover:text-teal-700'
       )}
     >
-      {pct}%
+      {price}
     </button>
   )
 }
@@ -981,7 +1041,7 @@ function StakeLine(props: {
             {order.against ? 'No' : 'Order'}{' '}
           </span>
           {order.against && compact ? 'No ' : ''}
-          {formatMoney(order.amount)} at {Math.round(order.prob * 100)}%
+          {formatMoney(order.amount)} at {formatFeedPrice(order.prob)}
         </span>
       ))}
     </div>

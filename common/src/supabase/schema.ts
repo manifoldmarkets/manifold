@@ -29,6 +29,10 @@ export type Database = {
           source_contract_id: string | null
           source_comment_id: string | null
           source_bet_id: string | null
+          canonical_key: string | null
+          feed_visible: boolean
+          hidden_time: string | null
+          market_comment_id: string | null
           deleted_time: string | null
           deleted_by: string | null
           removed_by_moderator: boolean
@@ -47,6 +51,10 @@ export type Database = {
           source_contract_id?: string | null
           source_comment_id?: string | null
           source_bet_id?: string | null
+          canonical_key?: string | null
+          feed_visible?: boolean
+          hidden_time?: string | null
+          market_comment_id?: string | null
           deleted_time?: string | null
           deleted_by?: string | null
           removed_by_moderator?: boolean
@@ -65,6 +73,10 @@ export type Database = {
           source_contract_id?: string | null
           source_comment_id?: string | null
           source_bet_id?: string | null
+          canonical_key?: string | null
+          feed_visible?: boolean
+          hidden_time?: string | null
+          market_comment_id?: string | null
           deleted_time?: string | null
           deleted_by?: string | null
           removed_by_moderator?: boolean
@@ -108,6 +120,81 @@ export type Database = {
           {
             foreignKeyName: 'social_posts_deleted_by_fkey'
             columns: ['deleted_by']
+            isOneToOne: false
+            referencedRelation: 'users'
+            referencedColumns: ['id']
+          }
+        ]
+      }
+      social_reposts: {
+        Row: {
+          post_id: string
+          user_id: string
+          active: boolean
+          created_time: string
+          bumped_time: string
+        }
+        Insert: {
+          post_id: string
+          user_id: string
+          active?: boolean
+          created_time?: string
+          bumped_time?: string
+        }
+        Update: {
+          post_id?: string
+          user_id?: string
+          active?: boolean
+          created_time?: string
+          bumped_time?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: 'social_reposts_post_id_fkey'
+            columns: ['post_id']
+            isOneToOne: false
+            referencedRelation: 'social_posts'
+            referencedColumns: ['id']
+          },
+          {
+            foreignKeyName: 'social_reposts_user_id_fkey'
+            columns: ['user_id']
+            isOneToOne: false
+            referencedRelation: 'users'
+            referencedColumns: ['id']
+          }
+        ]
+      }
+      social_thread_subscriptions: {
+        Row: {
+          root_id: string
+          user_id: string
+          muted: boolean
+          created_time: string
+        }
+        Insert: {
+          root_id: string
+          user_id: string
+          muted?: boolean
+          created_time?: string
+        }
+        Update: {
+          root_id?: string
+          user_id?: string
+          muted?: boolean
+          created_time?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: 'social_thread_subscriptions_root_id_fkey'
+            columns: ['root_id']
+            isOneToOne: false
+            referencedRelation: 'social_posts'
+            referencedColumns: ['id']
+          },
+          {
+            foreignKeyName: 'social_thread_subscriptions_user_id_fkey'
+            columns: ['user_id']
             isOneToOne: false
             referencedRelation: 'users'
             referencedColumns: ['id']
@@ -2859,6 +2946,7 @@ export type Database = {
           contract_id: string | null
           created_time: string
           id: number
+          social_post_id: string | null
           user_avatar_url: string
           user_id: string
           user_name: string
@@ -2870,6 +2958,7 @@ export type Database = {
           contract_id?: string | null
           created_time?: string
           id?: never
+          social_post_id?: string | null
           user_avatar_url: string
           user_id: string
           user_name: string
@@ -2881,6 +2970,7 @@ export type Database = {
           contract_id?: string | null
           created_time?: string
           id?: never
+          social_post_id?: string | null
           user_avatar_url?: string
           user_id?: string
           user_name?: string
@@ -3373,6 +3463,12 @@ export type Database = {
         }
         Relationships: []
       }
+      sports_bdl_dev_request_slots: {
+        Row: { scope: string; next_request_at: string }
+        Insert: { scope: string; next_request_at: string }
+        Update: { scope?: string; next_request_at?: string }
+        Relationships: []
+      }
       sports_competition_switches: {
         Row: {
           competition_id: string
@@ -3398,6 +3494,300 @@ export type Database = {
         Relationships: [
           {
             foreignKeyName: 'sports_competition_switches_updated_by_fkey'
+            columns: ['updated_by']
+            isOneToOne: false
+            referencedRelation: 'users'
+            referencedColumns: ['id']
+          }
+        ]
+      }
+      sports_creation_settings: {
+        Row: {
+          enabled: boolean
+          ante_cap: number | null
+          base_ante: number | null
+          esports_tournaments: string[] | null
+          group_slugs: string[] | null
+          kickoff_keep_amount: number | null
+          scope: string
+          starts_on: string | null
+          updated_at: string
+          updated_by: string
+        }
+        Insert: {
+          enabled?: boolean
+          ante_cap?: number | null
+          base_ante?: number | null
+          esports_tournaments?: string[] | null
+          group_slugs?: string[] | null
+          kickoff_keep_amount?: number | null
+          scope: string
+          starts_on?: string | null
+          updated_at?: string
+          updated_by: string
+        }
+        Update: {
+          enabled?: boolean
+          ante_cap?: number | null
+          base_ante?: number | null
+          esports_tournaments?: string[] | null
+          group_slugs?: string[] | null
+          kickoff_keep_amount?: number | null
+          scope?: string
+          starts_on?: string | null
+          updated_at?: string
+          updated_by?: string
+        }
+        Relationships: []
+      }
+      sports_kickoff_liquidity_actions: {
+        Row: {
+          action: string
+          attempts: number
+          contract_id: string
+          created_time: string
+          cycle: number
+          due_time: string
+          emergency_detail: Json | null
+          emergency_observed_time: string | null
+          emergency_reason: string | null
+          finished_time: string | null
+          give_up_time: string
+          id: number
+          idempotency_key: string
+          kickoff_time: string
+          last_error: string | null
+          next_attempt_time: string | null
+          plan: Json
+          planned_amount: number | null
+          result: Json | null
+          seq: number
+          state: string
+          updated_time: string
+        }
+        Insert: {
+          action: string
+          attempts?: number
+          contract_id: string
+          created_time?: string
+          cycle?: number
+          due_time: string
+          emergency_detail?: Json | null
+          emergency_observed_time?: string | null
+          emergency_reason?: string | null
+          finished_time?: string | null
+          give_up_time: string
+          id?: number
+          idempotency_key: string
+          kickoff_time: string
+          last_error?: string | null
+          next_attempt_time?: string | null
+          plan?: Json
+          planned_amount?: number | null
+          result?: Json | null
+          seq?: number
+          state?: string
+          updated_time?: string
+        }
+        Update: {
+          action?: string
+          attempts?: number
+          contract_id?: string
+          created_time?: string
+          cycle?: number
+          due_time?: string
+          emergency_detail?: Json | null
+          emergency_observed_time?: string | null
+          emergency_reason?: string | null
+          finished_time?: string | null
+          give_up_time?: string
+          id?: number
+          idempotency_key?: string
+          kickoff_time?: string
+          last_error?: string | null
+          next_attempt_time?: string | null
+          plan?: Json
+          planned_amount?: number | null
+          result?: Json | null
+          seq?: number
+          state?: string
+          updated_time?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: 'sports_kickoff_liquidity_actions_contract_id_fkey'
+            columns: ['contract_id']
+            isOneToOne: false
+            referencedRelation: 'contracts'
+            referencedColumns: ['id']
+          }
+        ]
+      }
+      sports_kickoff_liquidity_carried: {
+        Row: {
+          contract_id: string
+          hypothetical: Json
+          updated_time: string
+        }
+        Insert: {
+          contract_id: string
+          hypothetical: Json
+          updated_time?: string
+        }
+        Update: {
+          contract_id?: string
+          hypothetical?: Json
+          updated_time?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: 'sports_kickoff_liquidity_carried_contract_id_fkey'
+            columns: ['contract_id']
+            isOneToOne: true
+            referencedRelation: 'contracts'
+            referencedColumns: ['id']
+          }
+        ]
+      }
+      sports_kickoff_liquidity_dry_runs: {
+        Row: {
+          action: string
+          attempts: number
+          contract_id: string
+          created_time: string
+          cycle: number
+          due_time: string
+          emergency_detail: Json | null
+          emergency_observed_time: string | null
+          emergency_reason: string | null
+          finished_time: string | null
+          give_up_time: string
+          id: number
+          idempotency_key: string
+          kickoff_time: string
+          last_error: string | null
+          next_attempt_time: string | null
+          plan: Json
+          planned_amount: number | null
+          result: Json | null
+          seq: number
+          state: string
+          updated_time: string
+        }
+        Insert: {
+          action: string
+          attempts?: number
+          contract_id: string
+          created_time?: string
+          cycle?: number
+          due_time: string
+          emergency_detail?: Json | null
+          emergency_observed_time?: string | null
+          emergency_reason?: string | null
+          finished_time?: string | null
+          give_up_time: string
+          id?: number
+          idempotency_key: string
+          kickoff_time: string
+          last_error?: string | null
+          next_attempt_time?: string | null
+          plan?: Json
+          planned_amount?: number | null
+          result?: Json | null
+          seq?: number
+          state?: string
+          updated_time?: string
+        }
+        Update: {
+          action?: string
+          attempts?: number
+          contract_id?: string
+          created_time?: string
+          cycle?: number
+          due_time?: string
+          emergency_detail?: Json | null
+          emergency_observed_time?: string | null
+          emergency_reason?: string | null
+          finished_time?: string | null
+          give_up_time?: string
+          id?: number
+          idempotency_key?: string
+          kickoff_time?: string
+          last_error?: string | null
+          next_attempt_time?: string | null
+          plan?: Json
+          planned_amount?: number | null
+          result?: Json | null
+          seq?: number
+          state?: string
+          updated_time?: string
+        }
+        Relationships: []
+      }
+      sports_kickoff_liquidity_heartbeat: {
+        Row: {
+          id: string
+          line: string
+          mode: string
+          switches: Json
+          updated_time: string
+        }
+        Insert: {
+          id: string
+          line: string
+          mode: string
+          switches: Json
+          updated_time?: string
+        }
+        Update: {
+          id?: string
+          line?: string
+          mode?: string
+          switches?: Json
+          updated_time?: string
+        }
+        Relationships: []
+      }
+      sports_kickoff_liquidity_modes: {
+        Row: {
+          add_ante: number
+          auto_add: boolean
+          auto_withdraw: boolean
+          live_from: string | null
+          live_until: string | null
+          mode: string
+          target: string
+          updated_by: string
+          updated_time: string
+          withdraw_to: number
+        }
+        Insert: {
+          add_ante?: number
+          auto_add?: boolean
+          auto_withdraw?: boolean
+          live_from?: string | null
+          live_until?: string | null
+          mode: string
+          target: string
+          updated_by: string
+          updated_time?: string
+          withdraw_to?: number
+        }
+        Update: {
+          add_ante?: number
+          auto_add?: boolean
+          auto_withdraw?: boolean
+          live_from?: string | null
+          live_until?: string | null
+          mode?: string
+          target?: string
+          updated_by?: string
+          updated_time?: string
+          withdraw_to?: number
+        }
+        Relationships: [
+          {
+            foreignKeyName: 'sports_kickoff_liquidity_modes_updated_by_fkey'
             columns: ['updated_by']
             isOneToOne: false
             referencedRelation: 'users'
@@ -3455,6 +3845,119 @@ export type Database = {
           used_after?: number | null
         }
         Relationships: []
+      }
+      sports_provider_request_minutes: {
+        Row: {
+          failure_count: number
+          league_key: string
+          minute: string
+          process_role: string
+          provider: string
+          rate_limited_count: number
+          request_count: number
+        }
+        Insert: {
+          failure_count?: number
+          league_key: string
+          minute: string
+          process_role: string
+          provider: string
+          rate_limited_count?: number
+          request_count: number
+        }
+        Update: {
+          failure_count?: number
+          league_key?: string
+          minute?: string
+          process_role?: string
+          provider?: string
+          rate_limited_count?: number
+          request_count?: number
+        }
+        Relationships: []
+      }
+      sports_provider_request_stats: {
+        Row: {
+          endpoint_template: string
+          last_request_at: string
+          last_status: number
+          last_success_at: string | null
+          league_key: string
+          other_count: number
+          process_role: string
+          provider: string
+          quota_limit: number | null
+          quota_remaining: number | null
+          rate_limited_count: number
+          success_count: number
+          unauthorized_count: number
+        }
+        Insert: {
+          endpoint_template: string
+          last_request_at: string
+          last_status: number
+          last_success_at?: string | null
+          league_key: string
+          other_count?: number
+          process_role: string
+          provider: string
+          quota_limit?: number | null
+          quota_remaining?: number | null
+          rate_limited_count?: number
+          success_count?: number
+          unauthorized_count?: number
+        }
+        Update: {
+          endpoint_template?: string
+          last_request_at?: string
+          last_status?: number
+          last_success_at?: string | null
+          league_key?: string
+          other_count?: number
+          process_role?: string
+          provider?: string
+          quota_limit?: number | null
+          quota_remaining?: number | null
+          rate_limited_count?: number
+          success_count?: number
+          unauthorized_count?: number
+        }
+        Relationships: []
+      }
+      sports_resolution_notices: {
+        Row: {
+          claim_id: string | null
+          claimed_until: string | null
+          comment_id: string
+          contract_id: string
+          created_time: string
+          payload: Json
+        }
+        Insert: {
+          claim_id?: string | null
+          claimed_until?: string | null
+          comment_id: string
+          contract_id: string
+          created_time?: string
+          payload: Json
+        }
+        Update: {
+          claim_id?: string | null
+          claimed_until?: string | null
+          comment_id?: string
+          contract_id?: string
+          created_time?: string
+          payload?: Json
+        }
+        Relationships: [
+          {
+            foreignKeyName: 'sports_resolution_notices_contract_id_fkey'
+            columns: ['contract_id']
+            isOneToOne: false
+            referencedRelation: 'contracts'
+            referencedColumns: ['id']
+          }
+        ]
       }
       sports_score_polling: {
         Row: {

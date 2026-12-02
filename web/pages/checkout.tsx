@@ -15,6 +15,9 @@ import { useEffect, useRef, useState } from 'react'
 import { usePersonalizedManaOffers } from 'web/hooks/use-personalized-mana-offers'
 import { PersonalizedOfferCard } from 'web/components/checkout/personalized-offer-card'
 import { HiddenOfferChip } from 'web/components/checkout/hidden-offer-chip'
+import { HolidaySaleNote } from 'web/components/checkout/holiday-sale-note'
+import { useActiveHolidaySale } from 'web/hooks/use-holiday-sale'
+import { getActiveHolidaySale } from 'common/holiday-sale'
 import { checkoutURL } from 'web/lib/service/stripe'
 import { Row } from 'web/components/layout/row'
 import { LoadingIndicator } from 'web/components/widgets/loading-indicator'
@@ -38,6 +41,7 @@ import {
   CRYPTO_BULK_THRESHOLD_DISPLAY,
   CRYPTO_FIRST_PURCHASE_BONUS_PCT,
   CRYPTO_MANA_PER_DOLLAR,
+  CRYPTO_PURCHASES_ENABLED,
 } from 'common/economy'
 import { formatMoney } from 'common/util/format'
 import { api } from 'web/lib/api/api'
@@ -187,7 +191,10 @@ function CheckoutContent() {
   const [creditCardModalOpen, setCreditCardModalOpen] = useState(false)
 
   // Check if user has made a crypto purchase before
-  const { data: cryptoStatus } = useAPIGetter('get-crypto-purchase-status', {})
+  const { data: cryptoStatus } = useAPIGetter(
+    'get-crypto-purchase-status',
+    CRYPTO_PURCHASES_ENABLED ? {} : undefined
+  )
   const isFirstCryptoPurchase = cryptoStatus
     ? !cryptoStatus.hasCryptoPurchase
     : true // Default to true while loading
@@ -212,16 +219,26 @@ function CheckoutContent() {
   const overrideShowOffer =
     router.query.showOffer === '1' && offers.dismissedCount > 0
 
+  // During a Black Friday / Cyber Monday sale every card pack is cheaper than
+  // the personalized offer, so /checkout shows the standard buy screen and
+  // leaves offers alone until the sale ends.
+  const holidaySale = useActiveHolidaySale()
+
   const activatedRef = useRef(false)
   useEffect(() => {
     if (!user?.id || activatedRef.current) return
+    // Don't start an offer's clock during a holiday sale: the offer card is
+    // hidden then, so it would run out unseen. The clock is read directly
+    // because the hook is still unset on first paint; re-runs when the sale
+    // ends, so an open tab picks the offer up then.
+    if (holidaySale || getActiveHolidaySale(Date.now())) return
     if (offers.pendingCount > 0) {
       activatedRef.current = true
       api('activate-personalized-mana-offers', {})
         .then(() => offers.refresh())
         .catch((e) => console.error('Offer activation failed:', e))
     }
-  }, [user?.id, offers.pendingCount])
+  }, [user?.id, offers.pendingCount, holidaySale?.id])
 
   // Two ways the card can be visible: (1) the user has non-dismissed active
   // offers, (2) override path from the notification when they only have
@@ -355,10 +372,18 @@ function CheckoutContent() {
   // renders nothing, leaving the page blank.
   const offerRemaining =
     effectiveNextExpiresAt != null ? effectiveNextExpiresAt - now : 0
+  // Holiday sale: show the standard buy screen instead of the offer card
+  // (unless a payment for the offer is already in flight). The offer itself
+  // is untouched and shows again after the sale if it hasn't expired.
   const showOfferCard =
-    effectiveActiveCount > 0 && (offerRemaining > 0 || cryptoLoading)
+    effectiveActiveCount > 0 &&
+    (offerRemaining > 0 || cryptoLoading) &&
+    (!holidaySale || cryptoLoading)
   const showHiddenChip =
-    !showOfferCard && offers.dismissedCount > 0 && offers.activeCount === 0
+    !holidaySale &&
+    !showOfferCard &&
+    offers.dismissedCount > 0 &&
+    offers.activeCount === 0
 
   return (
     <Col className="mx-auto w-full max-w-xl gap-4 px-4 py-6 sm:py-8">
@@ -428,6 +453,7 @@ function CheckoutContent() {
                 priceUsdStripe={offers.priceUsdStripe}
                 priceUsdCrypto={offers.priceUsdCrypto}
                 cryptoLoading={cryptoLoading}
+                cryptoAvailable={CRYPTO_PURCHASES_ENABLED}
                 cryptoDisabled={!canPay}
                 creditCardDisabled={!canPay}
                 onBuyWithCrypto={() =>
@@ -468,6 +494,8 @@ function CheckoutContent() {
                 still renders below. */}
             {!showOfferCard && (
               <>
+                <HolidaySaleNote />
+
                 {/* Mana Image */}
                 <div className="flex justify-center">
                   <Image
@@ -480,7 +508,9 @@ function CheckoutContent() {
                 </div>
 
                 <p className="text-ink-600 text-center text-sm">
-                  Pay with USDC from any wallet or chain, or use a credit card
+                  {CRYPTO_PURCHASES_ENABLED
+                    ? 'Pay with USDC from any wallet or chain, or use a credit card'
+                    : 'Crypto payments are temporarily unavailable. You can still buy mana with a credit card.'}
                 </p>
 
                 {/* Payment Buttons */}
@@ -517,7 +547,7 @@ function CheckoutContent() {
                     <>
                       <button
                         onClick={() => handleBuyManaClick()}
-                        disabled={cryptoLoading}
+                        disabled={cryptoLoading || !CRYPTO_PURCHASES_ENABLED}
                         className={clsx(
                           'group relative w-full overflow-hidden rounded-xl border-2 border-transparent',
                           'bg-gradient-to-r from-indigo-600 via-purple-600 to-indigo-600 bg-[length:200%_100%]',
@@ -539,7 +569,11 @@ function CheckoutContent() {
                           ) : (
                             <>
                               <CurrencyDollarIcon className="h-6 w-6 transition-transform group-hover:scale-110" />
-                              <span>Buy with crypto</span>
+                              <span>
+                                {CRYPTO_PURCHASES_ENABLED
+                                  ? 'Buy with crypto'
+                                  : 'Crypto temporarily unavailable'}
+                              </span>
                             </>
                           )}
                         </Row>
@@ -585,8 +619,10 @@ function CheckoutContent() {
             </div>
 
             {/* Hide the bonus banner + rewards table when the personalized
-                offer is showing — keeps the offer block as the focal point. */}
-            {!showOfferCard && (
+                offer is showing — keeps the offer block as the focal point.
+                Both describe crypto-only bonuses, so they're also hidden
+                while crypto is switched off. */}
+            {!showOfferCard && CRYPTO_PURCHASES_ENABLED && (
               <>
                 {/* Promotional Banner */}
                 {isFirstCryptoPurchase ? (
@@ -653,6 +689,7 @@ function CheckoutContent() {
           <h2 className="text-primary-700 text-xl font-semibold sm:text-2xl">
             Buy mana with credit card
           </h2>
+          <HolidaySaleNote />
           <CreditCardPurchaseGrid />
         </Col>
       </Modal>
