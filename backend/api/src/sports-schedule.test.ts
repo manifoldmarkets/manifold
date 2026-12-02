@@ -1561,6 +1561,23 @@ describe('results', () => {
     expect(topic.results?.map((g) => g.id)).toEqual(['epl-final'])
   })
 
+  it('caps each Odds API soccer feed on its own, not every feed as Soccer', async () => {
+    recentRows = [
+      ...Array.from({ length: 62 }, (_, i) =>
+        oddsFinal(
+          `uel-${String(i).padStart(2, '0')}`,
+          'soccer_uefa_europa_league',
+          DAY + i * HOUR
+        )
+      ),
+      oddsFinal('uecl-final', 'soccer_uefa_europa_conference_league', 6 * DAY),
+    ]
+    const soccer = await get({ sport: 'soccer' })
+    const ids = soccer.results?.map((g) => g.id) ?? []
+    expect(ids).toHaveLength(61)
+    expect(ids).toContain('uecl-final')
+  })
+
   it('keeps a late settlement behind a backlog from another league', async () => {
     // 120 college games settled this week, long after they closed, and one
     // NFL game settled before them.

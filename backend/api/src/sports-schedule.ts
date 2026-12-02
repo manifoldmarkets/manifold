@@ -508,7 +508,11 @@ export const sportsSchedule: APIHandler<'sports-schedule'> = async (props) => {
         ...resultGames.map((g) => ({
           id: g.id,
           at: g.resolutionTime ?? g.startTime,
-          league: g.navigationLeagueKey ?? g.sportsLeagueKey ?? g.league,
+          league:
+            g.navigationLeagueKey ??
+            g.sportsLeagueKey ??
+            oddsFeed(g) ??
+            g.league,
         })),
         ...raceResultsInScope.flatMap((w) =>
           w.sessions.map((s) => ({
@@ -662,6 +666,12 @@ const STORED_LEAGUE = `coalesce(
   data->>'sportsLeague',
   ''
 )`
+
+/** An Odds API market's feed ('soccer_epl' from 'odds:soccer_epl:…'), as above. */
+const oddsFeed = (game: Pick<ScheduleGame, 'sportsEventId'>) =>
+  game.sportsEventId.startsWith('odds:')
+    ? game.sportsEventId.split(':')[1] || undefined
+    : undefined
 
 // ─── Results ──────────────────────────────────────────────────────────────────
 
