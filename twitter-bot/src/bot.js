@@ -56,6 +56,7 @@ function stripHandles(text) {
 }
 
 const PENDING_DAYS = 7;
+const startedAt = Date.now();
 
 // Post the bot's response (proposal, question or decline). All three wait for his reply
 // (a decline can be challenged), so we remember them, keyed by the id of the tweet we just posted.
@@ -149,16 +150,17 @@ async function poll(me, state) {
   const users = new Map((res.includes?.users ?? []).map(u => [u.id, u]));
   const included = res.includes?.tweets ?? [];
 
-  // First run with no saved state: mark existing mentions as seen instead of replaying them.
-  if (!state.sinceId) {
-    state.sinceId = tweets[0].id;
-    saveState(state);
-    console.log(`first run: skipping ${tweets.length} older mention(s)`);
-    return;
+  // First run with no saved state: skip mentions posted before the bot started, instead of
+  // replaying them. Anything posted after it started is handled as normal.
+  const firstRun = !state.sinceId;
+  if (firstRun) {
+    const old = tweets.filter(t => Date.parse(t.created_at) < startedAt).length;
+    if (old) console.log(`first run: skipping ${old} mention(s) from before the bot started`);
   }
 
   for (const m of [...tweets].reverse()) { // oldest first
     if (state.done.includes(m.id)) continue;
+    if (firstRun && Date.parse(m.created_at) < startedAt) { state.sinceId = m.id; saveState(state); continue; }
     try { await handleMention(state, m, included, users); }
     catch (e) {
       console.error(`mention ${m.id} failed:`, e.message);
