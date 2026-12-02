@@ -21,6 +21,11 @@
 // Don't claim on the account while it resets. A prize paid in the last two
 // minutes, or one still being granted, makes it wait: a worker may still be
 // holding it.
+//
+// Accepted for dev: a prize sweep that read a receipt and reaches it more than
+// two minutes later can still grant those days again after the reset (prod
+// never deletes grants, so there it can't). The final counts show it as
+// trophy_grants > 0; running the reset again clears it.
 import { ENV } from 'common/envs/constants'
 import { DEV_CONFIG } from 'common/envs/dev'
 import { getServiceAccountCredentials, loadSecretsToEnv } from 'common/secrets'
@@ -55,7 +60,7 @@ const COUNTS_SQL = `select
    (select count(*)::int from user_trophy_rewards where user_id = $1) as receipts,
    (select count(*)::int from user_trophy_rewards where user_id = $1 and membership_status = 'pending') as pending,
    (select count(*)::int from user_trophy_rewards where user_id = $1
-      and greatest(created_time, coalesce(membership_settled_time, created_time)) > now() - interval '2 minutes') as recent,
+      and greatest(created_time, coalesce(membership_settled_time, created_time)) > statement_timestamp() - interval '2 minutes') as recent,
    (select count(*)::int from membership_grants where user_id = $1 and source = any($2)
       and status = 'active' and paused_paid is not null) as holding,
    (select coalesce(sum(freezes), 0)::int from user_trophy_rewards where user_id = $1) as freezes_paid,
