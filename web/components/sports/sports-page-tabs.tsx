@@ -160,6 +160,8 @@ export function SportsPageTabs(props: {
         spotlight={
           sport === 'all' && view === 'schedule' && league === undefined
         }
+        // F1 picked under All sports shows the weekend as Motorsport does.
+        fullRaceHero={feed.fullRaceHero || league === 'f1'}
         games={games}
         raceWeekends={weekends}
         belowFeatured={
@@ -259,8 +261,9 @@ export function SportsPageTabs(props: {
             role="toolbar"
             aria-label="Search and filter games"
             // Tab-row height only: the tabs component renders its panels
-            // inside this wrapper too, so the slot must not span them.
-            className="bg-canvas-0 absolute right-0 top-0 z-20 flex h-11 items-center pl-1"
+            // inside this wrapper too, so the slot must not span them. It sits
+            // over the tab labels but under the sticky sports header (z-20).
+            className="bg-canvas-0 absolute right-0 top-0 z-10 flex h-11 items-center pl-1"
           />
         )}
       </div>

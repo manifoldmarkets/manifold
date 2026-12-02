@@ -31,9 +31,10 @@ export const LIVE_INTERVALS = [0, 300, 120, 60, 30] as const
 export const BDL_LIVE_INTERVALS = [10, 15, 30, 60, 120, 300, 0] as const
 /**
  * Auto: how often a BDL league with no setting reads live scores while one of
- * its games is on, on dev and prod alike.
+ * its games is on, on dev and prod alike: every tick. BALLDONTLIE refreshes
+ * live scores about every 15 s, so a 10 s read shows each change within 10 s.
  */
-export const BDL_AUTO_LIVE_INTERVAL = 15
+export const BDL_AUTO_LIVE_INTERVAL = 10
 /** A stored game override may belong to either provider. */
 const GAME_INTERVALS: readonly number[] = uniq([
   ...LIVE_INTERVALS,

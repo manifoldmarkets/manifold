@@ -17,6 +17,7 @@ import {
   raceWeekendMarkets,
   topRaceMarket,
 } from 'common/race-weekends'
+import { isSportsBdlEnabled } from 'common/bdl/rollout'
 import { sportPath } from 'common/sports-schedule'
 import { readableTextColor } from 'common/sports-team-colors'
 import { GameLinkedMarkets } from 'web/components/sports/game-related-markets'
@@ -32,6 +33,7 @@ import {
   useDriverBet,
 } from './race-session-card'
 import { SportsMarketBadge } from './sports-market-badge'
+import { sportsViewHref } from './sports-navigation'
 
 type Choice = ReturnType<typeof raceWeekendMarkets>[number]
 
@@ -289,7 +291,12 @@ export function RaceWeekendHero(props: {
             >
               {board}
               <Link
-                href={sportPath('f1')}
+                href={
+                  // Motorsport, F1 picked: the full weekend.
+                  isSportsBdlEnabled()
+                    ? sportsViewHref('racing', 'schedule', 'f1')
+                    : sportPath('f1')
+                }
                 className="text-primary-700 hover:bg-primary-100 focus-visible:ring-primary-500 mt-1 flex min-h-[44px] items-center justify-center gap-1 rounded-lg text-sm font-semibold transition-colors focus-visible:ring-2"
               >
                 Every driver, every market

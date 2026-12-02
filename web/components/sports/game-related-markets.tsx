@@ -337,7 +337,12 @@ export function GameLinkedMarkets(props: {
     >
       {matchup}
       <Row
-        className={clsx('items-center', matchup && 'border-ink-100 border-t')}
+        className={clsx(
+          'items-center',
+          matchup && 'border-ink-100 border-t',
+          // Open, the header and the list are one tray: square where they meet.
+          expanded && 'bg-canvas-50'
+        )}
       >
         <button
           type="button"
@@ -345,7 +350,10 @@ export function GameLinkedMarkets(props: {
           aria-controls={panelId}
           aria-label={`Props & more for ${label}`}
           onClick={() => setExpanded((value) => !value)}
-          className="text-ink-600 hover:bg-canvas-50 focus-visible:ring-primary-500 flex min-h-[44px] min-w-0 flex-1 items-center gap-2 rounded-b-xl px-4 text-left text-xs font-semibold focus-visible:ring-2"
+          className={clsx(
+            'text-ink-600 focus-visible:ring-primary-500 flex min-h-[44px] min-w-0 flex-1 items-center gap-2 px-4 text-left text-xs font-semibold focus-visible:ring-2',
+            expanded ? 'hover:bg-canvas-100' : 'hover:bg-canvas-50 rounded-b-xl'
+          )}
         >
           <ChevronDownIcon
             className={clsx(

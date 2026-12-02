@@ -3,7 +3,13 @@ import Link from 'next/link'
 import { useRouter } from 'next/router'
 import { useEffect, useMemo } from 'react'
 import { withoutRaceMarkets } from 'common/race-weekends'
-import { CURATED_SPORTS, SPORT_KEY_RE, sportPath } from 'common/sports-schedule'
+import {
+  CURATED_SPORTS,
+  SPORT_KEY_RE,
+  sportFromSlug,
+  sportPath,
+  sportSlug,
+} from 'common/sports-schedule'
 import { Col } from 'web/components/layout/col'
 import { isSportsBdlEnabled } from 'common/bdl/rollout'
 import { sportsFamilies } from 'common/sports-navigation-family'
@@ -44,12 +50,15 @@ export default function SportPage() {
   const raw = Array.isArray(router.query.sport)
     ? router.query.sport[0]
     : router.query.sport
-  const key =
+  const slug =
     raw && SPORT_KEY_RE.test(raw.toLowerCase()) ? raw.toLowerCase() : undefined
+  // /sports/motorsport is the 'racing' family.
+  const key = slug && sportFromSlug(slug)
   useSaveScroll(`sports-${key ?? ''}`, true)
-  // One URL per sport, and All is /sports.
+  // One URL per sport, and All is /sports. /sports/racing moves to
+  // /sports/motorsport.
   useEffect(() => {
-    if (key && (key === 'all' || raw !== key))
+    if (key && (key === 'all' || raw !== sportSlug(key)))
       void router.replace(
         isSportsBdlEnabled()
           ? sportsViewHref(
