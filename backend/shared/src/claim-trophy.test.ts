@@ -141,7 +141,7 @@ const MIGRATIONS = [
   '2026112502_trophy_ladders_v2.sql',
   '2026112503_membership_grants.sql',
   '2026112801_trophy_prizes.sql',
-  '2026112901_trophy_starter_backfill.sql',
+  '2026120210_trophy_starter_backfill.sql',
 ]
 
 beforeAll(async () => {
