@@ -16,8 +16,6 @@ import { ENV } from 'common/envs/constants'
 import { UserEntitlement } from 'common/shop/types'
 import {
   EffectiveTier,
-  SupporterTier,
-  TIER_ORDER,
   getEffectiveBonusMultiplier,
   resolveEffectiveTier,
 } from 'common/supporter-config'
