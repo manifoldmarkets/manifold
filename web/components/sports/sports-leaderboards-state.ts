@@ -1,3 +1,10 @@
+import { isSportsBdlEnabled } from 'common/bdl/rollout'
+import {
+  isSportsFamily,
+  sportsFamilies,
+  sportsFamilyMembers,
+  sportsPageKey,
+} from 'common/sports-navigation-family'
 import {
   SportInfo,
   sportPath,
@@ -69,7 +76,11 @@ export interface BoardScopeChild {
 
 /**
  * What's under a leaderboard's scope, for the arrow after its breadcrumb:
- * - under All sports, every sport, then the topics that group sports;
+ * - under All sports, every sport (with the new navigation, every family),
+ *   then the topics that group sports;
+ * - under a family (Basketball), its sports with a page of their own (NBA,
+ *   WNBA…), then the topics of the family and of the members that open its
+ *   page (Motorsports' Auto Racing);
  * - under a sport, its topics;
  * - under a topic, the sports whose main topic is inside it (Basketball holds
  *   the NBA), then the topics inside it filed under the same sport.
@@ -80,7 +91,8 @@ export function boardScopeChildren(
   index: {
     sports: readonly SportInfo[]
     topics: readonly SportsSubtopic[]
-  }
+  },
+  families = isSportsBdlEnabled()
 ): BoardScopeChild[] {
   const tab = '?tab=leaderboards'
   const ofSport = (s: SportInfo): BoardScopeChild => ({
@@ -100,6 +112,29 @@ export function boardScopeChildren(
   )
   if (!topic) {
     const key = sport === 'all' ? 'all' : sport.key
+    if (families && sport === 'all')
+      return [
+        ...sportsFamilies([...sports]).map(ofSport),
+        ...index.topics.filter((t) => t.sport === 'all').map(ofTopic),
+      ]
+    if (families && isSportsFamily(key)) {
+      const members = sportsFamilyMembers(key)
+      // The members whose URL is the family's own page show here.
+      const onThisPage = (k: string) => sportsPageKey(k) === key
+      return [
+        ...sports
+          .filter((s) => s.key !== key && members.includes(s.key))
+          .filter((s) => !onThisPage(s.key))
+          .map(ofSport),
+        ...index.topics
+          .filter(
+            (t) =>
+              t.sport === key ||
+              (members.includes(t.sport) && onThisPage(t.sport))
+          )
+          .map(ofTopic),
+      ]
+    }
     return [
       ...(sport === 'all' ? sports.map(ofSport) : []),
       ...index.topics.filter((t) => t.sport === key).map(ofTopic),
