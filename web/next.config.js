@@ -228,6 +228,18 @@ module.exports = {
         destination: '/sports/world-cup-2026',
         permanent: false,
       },
+      // The racing family's pages moved to /sports/motorsport (its key, the
+      // API's, is still 'racing'). The query string carries over.
+      {
+        source: '/sports/racing',
+        destination: '/sports/motorsport',
+        permanent: true,
+      },
+      {
+        source: '/sports/racing/:topic',
+        destination: '/sports/motorsport/:topic',
+        permanent: true,
+      },
       {
         source: '/home/:newsSlug*',
         has: [

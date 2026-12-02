@@ -55,14 +55,15 @@ export type SportSelection = AnySportKey | 'all'
 
 // A navigation family whose URL isn't its key: Motorsport keeps the key the
 // API knows it by ('racing'), and its pages are /sports/motorsport.
-const SPORT_SLUGS: Record<string, string> = { racing: 'motorsport' }
+const SPORT_SLUGS = new Map<string, string>([['racing', 'motorsport']])
 
 /** The URL segment for a sport. */
-export const sportSlug = (sport: SportSelection) => SPORT_SLUGS[sport] ?? sport
+export const sportSlug = (sport: SportSelection) =>
+  SPORT_SLUGS.get(sport) ?? sport
 
 /** The sport a URL segment names: the reverse of `sportSlug`. */
 export const sportFromSlug = (slug: string): AnySportKey =>
-  Object.entries(SPORT_SLUGS).find(([, s]) => s === slug)?.[0] ?? slug
+  Array.from(SPORT_SLUGS).find(([, s]) => s === slug)?.[0] ?? slug
 
 export const sportPath = (sport: SportSelection) =>
   sport === 'all' ? '/sports' : `/sports/${sportSlug(sport)}`
@@ -576,12 +577,14 @@ export const CURATED_SPORTS: SportInfo[] = SPORT_CATEGORIES.map((cat) =>
 /** What a sport key (or 'all' / 'live') looks like in a URL or request. */
 export const SPORT_KEY_RE = /^[a-z0-9_-]{1,100}$/
 
-// A topic sport's key is its slug, unless that is already taken.
+// A topic sport's key is its slug, unless that is already taken, including
+// by a family's URL ('motorsport').
 const RESERVED_SPORT_KEYS = new Set<string>([
   'all',
   'live',
   'other',
   ...SPORT_CATEGORIES.map((s) => s.key),
+  ...Array.from(SPORT_SLUGS.values()),
 ])
 
 /**

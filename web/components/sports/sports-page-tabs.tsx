@@ -160,8 +160,10 @@ export function SportsPageTabs(props: {
         spotlight={
           sport === 'all' && view === 'schedule' && league === undefined
         }
-        // F1 picked under All sports shows the weekend as Motorsport does.
+        // F1 picked under All sports shows the weekend as Motorsport does:
+        // the next one, in full.
         fullRaceHero={feed.fullRaceHero || league === 'f1'}
+        featureNext={feed.featureNext || league === 'f1'}
         games={games}
         raceWeekends={weekends}
         belowFeatured={

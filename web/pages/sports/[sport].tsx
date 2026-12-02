@@ -58,16 +58,25 @@ export default function SportPage() {
   // One URL per sport, and All is /sports. /sports/racing moves to
   // /sports/motorsport.
   useEffect(() => {
-    if (key && (key === 'all' || raw !== sportSlug(key)))
-      void router.replace(
-        isSportsBdlEnabled()
-          ? sportsViewHref(
-              key,
-              sportsView(router.query.tab),
-              router.query.league
-            )
-          : sportPath(key)
-      )
+    if (!key || (key !== 'all' && raw === sportSlug(key))) return
+    const bdl = isSportsBdlEnabled()
+    const target = new URL(
+      bdl
+        ? sportsViewHref(key, sportsView(router.query.tab), router.query.league)
+        : sportPath(key),
+      'http://localhost'
+    )
+    // Keep the rest of the query (a referrer, campaign tags) and the anchor.
+    for (const [name, value] of Object.entries(router.query)) {
+      if (name === 'sport' || (bdl && (name === 'tab' || name === 'league')))
+        continue
+      for (const v of Array.isArray(value) ? value : [value])
+        if (v !== undefined) target.searchParams.append(name, v)
+    }
+    const hash = router.asPath.split('#')[1]
+    void router.replace(
+      target.pathname + target.search + (hash ? '#' + hash : '')
+    )
   }, [raw, key])
 
   const ready = router.isReady && !!key && key !== 'all'
@@ -176,7 +185,7 @@ export default function SportPage() {
           : '',
         url: key ? sportPath(key) : '/sports',
       }}
-      trackPageView={`/sports/${key ?? ''}`}
+      trackPageView={key ? sportPath(key) : '/sports/'}
     >
       <SportsPageTabs
         sportKey={key ?? ''}

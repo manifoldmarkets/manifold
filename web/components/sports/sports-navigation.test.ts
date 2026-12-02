@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { BDL_LEAGUE_KEYS, BDL_LEAGUES } from 'common/bdl/leagues'
 import { sportsFamilies, sportsFamily } from 'common/sports-navigation-family'
-import { SportInfo } from 'common/sports-schedule'
+import { SportInfo, sportFromSlug, sportSlug } from 'common/sports-schedule'
 import {
   hasSportsResult,
   leagueRailChoices,
@@ -25,7 +25,8 @@ test('every view and league round-trips through a shareable sports URL', () => {
         sportsViewHref(family, view, league),
         'http://localhost'
       )
-      assert.equal(url.pathname, '/sports/' + family)
+      assert.equal(url.pathname, '/sports/' + sportSlug(family))
+      assert.equal(sportFromSlug(url.pathname.split('/')[2]), family)
       assert.equal(
         sportsLeague(url.searchParams.get('league') ?? undefined),
         league

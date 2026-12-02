@@ -33,7 +33,6 @@ import {
   useDriverBet,
 } from './race-session-card'
 import { SportsMarketBadge } from './sports-market-badge'
-import { sportsViewHref } from './sports-navigation'
 
 type Choice = ReturnType<typeof raceWeekendMarkets>[number]
 
@@ -292,10 +291,9 @@ export function RaceWeekendHero(props: {
               {board}
               <Link
                 href={
-                  // Motorsport, F1 picked: the full weekend.
-                  isSportsBdlEnabled()
-                    ? sportsViewHref('racing', 'schedule', 'f1')
-                    : sportPath('f1')
+                  // Motorsport: the full weekend. No league filter, which
+                  // could hide the market this card previews.
+                  sportPath(isSportsBdlEnabled() ? 'racing' : 'f1')
                 }
                 className="text-primary-700 hover:bg-primary-100 focus-visible:ring-primary-500 mt-1 flex min-h-[44px] items-center justify-center gap-1 rounded-lg text-sm font-semibold transition-colors focus-visible:ring-2"
               >
