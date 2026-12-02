@@ -1,0 +1,378 @@
+import { DOMAIN } from 'common/envs/constants'
+import {
+  JOB_ALERT_NO_REGION,
+  JobAlertAudience,
+  JobAlertChannelCounts,
+  JobAlertChannels,
+  jobAlertEmailText,
+  JobAlertMessage,
+  JobAlertRecipient,
+  JobAlertSend,
+} from 'common/job-alerts'
+import { Notification } from 'common/notification'
+import { getNotificationDestinationsForUser } from 'common/user-notification-preferences'
+import {
+  MANIFOLD_AVATAR_URL,
+  MANIFOLD_USER_NAME,
+  MANIFOLD_USER_USERNAME,
+  PrivateUser,
+} from 'common/user'
+import { nanoid } from 'common/util/random'
+import { createPushNotifications } from 'shared/create-push-notifications'
+import { throwErrorIfNotAdmin } from 'shared/helpers/auth'
+import { log } from 'shared/monitoring/log'
+import { sendTextEmail } from 'shared/send-email'
+import {
+  createSupabaseDirectClient,
+  SupabaseDirectClient,
+} from 'shared/supabase/init'
+import { bulkInsertNotifications } from 'shared/supabase/notifications'
+import { getUnsubscribeUrl } from 'shared/unsubscribe-links'
+import { APIError, type APIHandler } from './helpers/endpoint'
+
+// The page lists at most this many matches; the counts cover everyone.
+const SAMPLE_SIZE = 500
+// Emails go out this many at a time.
+const EMAIL_CONCURRENCY = 5
+const REASON = 'job_alerts'
+
+type Match = {
+  privateUser: PrivateUser
+  user: JobAlertRecipient
+}
+
+// Previews or sends a job alert to the people who registered interest on
+// /jobs. See common/src/job-alerts.ts. Sends are recorded in job_alert_sends
+// (migrations/2026120201_job_alert_sends.sql) under an id the admin page
+// makes, so pressing Send twice sends once.
+export const adminJobAlert: APIHandler<'admin-job-alert'> = async (
+  props,
+  auth
+) => {
+  throwErrorIfNotAdmin(auth.uid)
+  const { audience, message, channels, mode } = props
+  if (!channels.notification && !channels.push && !channels.email)
+    throw new APIError(400, 'Choose at least one channel.')
+
+  const pg = createSupabaseDirectClient()
+  const url = `https://${DOMAIN}${message.path}`
+
+  if (mode === 'test') {
+    const me = await getMatches(pg, { onlyUserId: auth.uid })
+    if (me.length === 0) throw new APIError(404, 'Your account was not found.')
+    // A test goes to you on every selected channel you can receive, whether
+    // or not you registered interest or turned job alerts off.
+    const { privateUser } = me[0]
+    const test = {
+      ...me[0],
+      user: {
+        ...me[0].user,
+        channels: {
+          notification: channels.notification,
+          push: channels.push && !!privateUser.pushToken,
+          email: channels.email && !!privateUser.email,
+        },
+      },
+    }
+    const testMessage = {
+      ...message,
+      title: `[Test] ${message.title}`,
+      emailSubject: `[Test] ${message.emailSubject}`,
+    }
+    const sent = await sendJobAlert(
+      pg,
+      [test],
+      testMessage,
+      url,
+      `test-${nanoid(8)}`
+    )
+    return {
+      recipients: 1,
+      reach: countReach([test]),
+      sample: [test.user],
+      emailPreview: emailPreview(test, testMessage, url),
+      sent,
+      history: await getHistory(pg),
+    }
+  }
+
+  const matches = (await getMatches(pg, { audience })).map((m) => ({
+    ...m,
+    user: {
+      ...m.user,
+      channels: reachableChannels(m.privateUser, channels),
+    },
+  }))
+
+  // Show the email as someone who'll actually get it would.
+  const emailExample = matches.find((m) => m.user.channels.email) ?? matches[0]
+  const result = {
+    recipients: matches.length,
+    reach: countReach(matches),
+    sample: matches.slice(0, SAMPLE_SIZE).map((m) => m.user),
+    emailPreview: emailExample
+      ? emailPreview(emailExample, message, url)
+      : null,
+  }
+
+  if (mode === 'preview') return { ...result, history: await getHistory(pg) }
+
+  const { alertId, expectedRecipients } = props
+  if (!alertId) throw new APIError(400, 'Missing alertId.')
+  if (expectedRecipients !== matches.length)
+    throw new APIError(
+      409,
+      `${matches.length} people match now, not the ${expectedRecipients} previewed. Check the preview and send again.`
+    )
+  if (matches.length === 0) throw new APIError(400, 'No one matches.')
+
+  const claimed = await pg.oneOrNone(
+    `insert into job_alert_sends
+       (id, created_by, audience, message, channels, recipient_count)
+     values ($1, $2, $3, $4, $5, $6)
+     on conflict (id) do nothing
+     returning id`,
+    [
+      alertId,
+      auth.uid,
+      JSON.stringify(audience),
+      JSON.stringify(message),
+      JSON.stringify(channels),
+      matches.length,
+    ]
+  )
+  if (!claimed) throw new APIError(409, 'This alert has already been sent.')
+
+  log(`Sending job alert ${alertId} to ${matches.length} people`, {
+    alertId,
+    channels,
+  })
+  const sent = await sendJobAlert(pg, matches, message, url, alertId)
+  await pg.none(
+    `update job_alert_sends
+     set sent_counts = $2, finished_time = now()
+     where id = $1`,
+    [alertId, JSON.stringify(sent)]
+  )
+
+  return { ...result, sent, history: await getHistory(pg) }
+}
+
+// Registered job seekers (open to contact) matching the audience, most
+// recently registered first. Deleted and banned accounts are left out.
+export async function getMatches(
+  pg: SupabaseDirectClient,
+  params: { audience: JobAlertAudience } | { onlyUserId: string }
+): Promise<Match[]> {
+  const rows = await pg.manyOrNone<{
+    private_user: PrivateUser
+    id: string
+    username: string
+    name: string
+    skills: string[] | null
+    interests: string[] | null
+    region: string | null
+  }>(
+    'onlyUserId' in params
+      ? `select pu.data as private_user, u.id, u.username, u.name,
+           i.skills, i.interests, i.region
+         from users u
+         join private_users pu on pu.id = u.id
+         left join job_seeker_interest i on i.user_id = u.id
+         where u.id = $1`
+      : `select pu.data as private_user, u.id, u.username, u.name,
+           i.skills, i.interests, i.region
+         from job_seeker_interest i
+         join users u on u.id = i.user_id
+         join private_users pu on pu.id = i.user_id
+         where i.open_to_contact
+           and coalesce((u.data->>'userDeleted')::boolean, false) = false
+           and coalesce((u.data->>'isBannedFromPosting')::boolean, false) = false
+           and (cardinality($1::text[]) = 0 or i.skills && $1::text[])
+           and (cardinality($2::text[]) = 0 or i.interests && $2::text[])
+           and (
+             not $6
+             or i.region = any($3::text[])
+             or ($4 and i.region is null)
+           )
+           and not exists (
+             select 1 from job_board_applications a
+             where a.user_id = i.user_id and a.employer = any($5::text[])
+           )
+         order by i.updated_time desc, i.user_id`,
+    'onlyUserId' in params
+      ? [params.onlyUserId]
+      : [
+          params.audience.skills,
+          params.audience.interests,
+          params.audience.regions.filter((r) => r !== JOB_ALERT_NO_REGION),
+          params.audience.regions.includes(JOB_ALERT_NO_REGION),
+          params.audience.excludeAppliedTo,
+          params.audience.regions.length > 0,
+        ]
+  )
+  return rows.map((r) => ({
+    privateUser: r.private_user,
+    user: {
+      userId: r.id,
+      username: r.username,
+      name: r.name,
+      skills: r.skills ?? [],
+      interests: r.interests ?? [],
+      region: r.region,
+      channels: { notification: false, push: false, email: false },
+    },
+  }))
+}
+
+// The selected channels this person would get the alert on: their
+// job_alerts preference (and opt-out-of-all) allows it, and they have a
+// push token or an email address for those channels.
+function reachableChannels(
+  privateUser: PrivateUser,
+  channels: JobAlertChannels
+): JobAlertChannels {
+  const { sendToBrowser, sendToMobile, sendToEmail } =
+    getNotificationDestinationsForUser(privateUser, REASON)
+  return {
+    notification: channels.notification && sendToBrowser,
+    push: channels.push && sendToMobile,
+    email: channels.email && sendToEmail && !!privateUser.email,
+  }
+}
+
+function countReach(matches: Match[]): JobAlertChannelCounts {
+  return {
+    notification: matches.filter((m) => m.user.channels.notification).length,
+    push: matches.filter((m) => m.user.channels.push).length,
+    email: matches.filter((m) => m.user.channels.email).length,
+  }
+}
+
+export async function sendJobAlert(
+  pg: SupabaseDirectClient,
+  matches: Match[],
+  message: JobAlertMessage,
+  url: string,
+  alertId: string
+): Promise<JobAlertChannelCounts & { failedEmails: number }> {
+  const notifications = new Map(
+    matches.map((m) => [m.user.userId, buildNotification(m, message, alertId)])
+  )
+
+  const inApp = matches.filter((m) => m.user.channels.notification)
+  if (inApp.length > 0) {
+    await bulkInsertNotifications(
+      inApp.map((m) => notifications.get(m.user.userId)!),
+      pg
+    )
+  }
+
+  // createPushNotifications checks each person's preference and push token
+  // again, so a test push to someone who turned job alert pushes off is
+  // skipped there.
+  const push = matches.filter((m) => m.user.channels.push)
+  if (push.length > 0) {
+    await createPushNotifications(
+      push.map((m) => [
+        m.privateUser,
+        notifications.get(m.user.userId)!,
+        message.title,
+        message.body,
+      ])
+    )
+  }
+
+  const email = matches.filter((m) => m.user.channels.email)
+  let failedEmails = 0
+  for (let i = 0; i < email.length; i += EMAIL_CONCURRENCY) {
+    const results = await Promise.all(
+      email.slice(i, i + EMAIL_CONCURRENCY).map(async (m) => {
+        const { to, subject, text } = emailPreview(m, message, url)
+        const result = await sendTextEmail(to, subject, text)
+        return result != null
+      })
+    )
+    failedEmails += results.filter((ok) => !ok).length
+  }
+
+  return {
+    notification: inApp.length,
+    push: push.length,
+    email: email.length - failedEmails,
+    failedEmails,
+  }
+}
+
+function buildNotification(
+  match: Match,
+  message: JobAlertMessage,
+  alertId: string
+): Notification {
+  return {
+    id: nanoid(6),
+    userId: match.user.userId,
+    reason: REASON,
+    createdTime: Date.now(),
+    isSeen: false,
+    sourceId: alertId,
+    sourceType: 'admin_message',
+    sourceUpdateType: 'created',
+    sourceUserName: MANIFOLD_USER_NAME,
+    sourceUserUsername: MANIFOLD_USER_USERNAME,
+    sourceUserAvatarUrl: MANIFOLD_AVATAR_URL,
+    sourceTitle: message.title,
+    sourceText: message.body,
+    sourceSlug: message.path,
+  }
+}
+
+function emailPreview(match: Match, message: JobAlertMessage, url: string) {
+  const firstName = (match.user.name ?? '').trim().split(/\s+/)[0] ?? ''
+  return {
+    to: match.privateUser.email ?? '',
+    subject: message.emailSubject,
+    text: jobAlertEmailText({
+      firstName,
+      body: message.emailBody,
+      url,
+      preferencesUrl: `https://${DOMAIN}/jobs#job-interest`,
+      unsubscribeUrl: getUnsubscribeUrl(match.user.userId, REASON),
+    }),
+  }
+}
+
+// Recent sends. Empty, rather than an error, until the job_alert_sends
+// migration is applied, so previews and tests still work; sending needs it.
+export async function getHistory(
+  pg: SupabaseDirectClient
+): Promise<JobAlertSend[]> {
+  return await pg
+    .map(
+      `select id, created_time, message->>'title' as title, recipient_count,
+       sent_counts, finished_time is not null as finished
+     from job_alert_sends
+     order by created_time desc
+     limit 10`,
+      [],
+      (r: {
+        id: string
+        created_time: string
+        title: string
+        recipient_count: number
+        sent_counts: JobAlertChannelCounts | null
+        finished: boolean
+      }) => ({
+        id: r.id,
+        createdTime: new Date(r.created_time).getTime(),
+        title: r.title,
+        recipients: r.recipient_count,
+        sent: r.sent_counts,
+        finished: r.finished,
+      })
+    )
+    .catch((e) => {
+      log.warn('Could not read job_alert_sends', { error: String(e) })
+      return []
+    })
+}

@@ -59,6 +59,12 @@ import {
   JOB_EMPLOYERS,
   JobEmployer,
 } from 'common/job-seeker'
+import {
+  jobAlertAudienceSchema,
+  jobAlertChannelsSchema,
+  jobAlertMessageSchema,
+  JobAlertResult,
+} from 'common/job-alerts'
 import { League } from 'common/leagues'
 import { type LinkPreview } from 'common/link-preview'
 import { LiquidityProvision } from 'common/liquidity-provision'
@@ -2271,6 +2277,32 @@ export const API = (_apiTypeCheck = {
     visibility: 'undocumented',
     authed: true,
     props: z.object({ employer: z.enum(JOB_EMPLOYERS) }).strict(),
+  },
+  // Admin-only. Previews or sends a job alert to the people who registered
+  // interest on /jobs; see common/src/job-alerts.ts.
+  'admin-job-alert': {
+    method: 'POST',
+    visibility: 'undocumented',
+    authed: true,
+    props: z
+      .object({
+        audience: jobAlertAudienceSchema,
+        message: jobAlertMessageSchema,
+        channels: jobAlertChannelsSchema,
+        // preview: count and list who it would reach, send nothing.
+        // test: send it to you only. send: send it to everyone it matches.
+        mode: z.enum(['preview', 'test', 'send']),
+        // send only: an id the page makes for this alert, so a second press
+        // of Send can't send it twice, and the count the page showed, so it
+        // isn't sent to a different audience than the one previewed.
+        alertId: z
+          .string()
+          .regex(/^[A-Za-z0-9_-]{8,40}$/)
+          .optional(),
+        expectedRecipients: z.number().int().min(0).optional(),
+      })
+      .strict(),
+    returns: {} as JobAlertResult,
   },
   'get-mnx-invite-link': {
     method: 'POST',
