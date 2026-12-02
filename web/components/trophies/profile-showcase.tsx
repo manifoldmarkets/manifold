@@ -53,8 +53,9 @@ import {
 export function ProfileShowcase(props: {
   userId: string
   isOwnProfile: boolean
+  className?: string
 }) {
-  const { userId, isOwnProfile } = props
+  const { userId, isOwnProfile, className } = props
 
   const { achievements } = useUserAchievements(userId)
   const { trophies } = useUserTrophies(userId)
@@ -157,7 +158,7 @@ export function ProfileShowcase(props: {
     return null
 
   return (
-    <>
+    <Col className={className}>
       {held.length > 0 && (
         <Row className="mb-1.5 flex-wrap items-center gap-1.5">
           {held.map(({ definition, tier, rank, value }) => (
@@ -238,7 +239,7 @@ export function ProfileShowcase(props: {
           )}
         </Col>
       )}
-    </>
+    </Col>
   )
 }
 
