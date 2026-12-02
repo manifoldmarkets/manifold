@@ -849,7 +849,7 @@ function GameListRow(props: GameRowProps) {
         <div
           className={clsx(
             LIST_ROW.body,
-            '@[52rem]/row:grid-cols-[minmax(0,1fr)_7rem_minmax(0,1fr)] @[52rem]/row:gap-x-4 grid items-center gap-2',
+            '@[52rem]/row:grid-cols-[minmax(0,1fr)_7.5rem_minmax(0,1fr)] @[52rem]/row:gap-x-4 grid items-center gap-2',
             draw ? 'grid-cols-3' : 'grid-cols-2'
           )}
         >

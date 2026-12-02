@@ -571,7 +571,7 @@ function MyBetsSummary(props: { stakes: GameStake[] }) {
 /** The compact view's rows, in one box with a line between each. */
 function GameList(props: { children: ReactNode }) {
   return (
-    <div className="bg-canvas-0 border-ink-200 divide-ink-100 min-w-0 divide-y rounded-xl border">
+    <div className="bg-canvas-0 border-ink-200 divide-ink-200 min-w-0 divide-y rounded-xl border">
       {props.children}
     </div>
   )

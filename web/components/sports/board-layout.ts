@@ -36,7 +36,9 @@ export const TILE_SPANS: Record<TileKind, Record<BoardColumns, TileSpan>> = {
  * doesn't fit, the row's spare columns go one at a time to its narrowest
  * tile that can still widen. The last row is filled the same way only if no
  * tile has to grow by more than half; otherwise it ends short, as a grid's
- * last row does. Pure: the same tiles always get the same spans.
+ * last row does. A section that's a single row always fills it, so one game
+ * on its own isn't a third of the board beside empty space. Pure: the same
+ * tiles always get the same spans.
  */
 export function packBoardRows(
   kinds: readonly TileKind[],
@@ -45,12 +47,14 @@ export function packBoardRows(
   const spans: number[] = []
   let row: number[] = []
   let used = 0
+  let rows = 0
   const fill = (last: boolean) => {
     const spare = columns - used
     if (spare <= 0 || row.length === 0) return
     const limit = (i: number) => {
       const { span, max } = TILE_SPANS[kinds[i]][columns]
-      return last ? Math.min(max, Math.floor(span * 1.5)) : max
+      if (!last) return max
+      return rows === 0 ? columns : Math.min(max, Math.floor(span * 1.5))
     }
     if (last && sumBy(row, (i) => limit(i) - spans[i]) < spare) return
     for (let left = spare; left > 0; left--) {
@@ -68,6 +72,7 @@ export function packBoardRows(
       fill(false)
       row = []
       used = 0
+      rows++
     }
     spans[i] = span
     row.push(i)

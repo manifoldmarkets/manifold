@@ -37,6 +37,14 @@ test('a last row of two games fills the row; a lone one ends short', () => {
   assert.deepEqual(packBoardRows([g, g, g], 4), [2, 2, 2])
 })
 
+test('a section of one row fills it', () => {
+  assert.deepEqual(packBoardRows([g], 6), [6])
+  assert.deepEqual(packBoardRows([g], 4), [4])
+  assert.deepEqual(packBoardRows([g, g], 6), [3, 3])
+  assert.deepEqual(packBoardRows([t], 6), [6])
+  assert.deepEqual(packBoardRows([g, t], 6), [3, 3])
+})
+
 test('three-way games pair up on a wide board, two across on a medium one', () => {
   assert.deepEqual(packBoardRows([t, t, t, t], 6), [3, 3, 3, 3])
   assert.deepEqual(packBoardRows([t, t, t], 4), [2, 2, 2])
@@ -80,9 +88,18 @@ test('every row but the last is full, and no tile leaves its span range', () => 
           `${tiles.join(',')} @${columns}`
         )
       )
+      // A section of one row may widen a tile past its usual most.
+      if (laid.length === 1)
+        assert.equal(
+          spans.reduce((a, b) => a + b, 0),
+          columns
+        )
       spans.forEach((span, i) => {
         const { span: natural, max } = TILE_SPANS[tiles[i]][columns]
-        assert.ok(span >= Math.min(natural, columns) && span <= max)
+        assert.ok(
+          span >= Math.min(natural, columns) &&
+            span <= (laid.length === 1 ? columns : max)
+        )
       })
     }
   }
