@@ -115,7 +115,7 @@ export async function generateAntes(
       await insertLiquidity(tx, newLiquidityProvision)
 
       await updateContract(tx, contract.id, {
-        subsidyPool: FieldVal.increment(drizzledAmount),
+        subsidyPool: FieldVal.incrementFromZero(drizzledAmount),
         totalLiquidity: FieldVal.increment(drizzledAmount),
       })
     })

@@ -46,6 +46,8 @@ export const runTransactionWithRetries = async <T>(
   return transactWithRetries(pg, maxAttempts, callback, options)
 }
 
+// On a given client: the sports kickoff job runs it on the client it was
+// handed, so its tests can give it one.
 export async function transactWithRetries<T>(
   pg: SupabaseDirectClient,
   maxAttempts = 5,

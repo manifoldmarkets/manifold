@@ -167,4 +167,5 @@ export const BALANCE_CHANGE_TYPE_LABELS: Record<
   CASH_OUT: 'Sweepcash redemption',
   SWEEPSTAKES_ENTRIES_VOIDED: 'Sweepstakes entries voided',
   CANCEL_UNIQUE_BETTOR_BONUS: 'Undo unique trader bonus',
+  RESTORE_UNIQUE_BETTOR_BONUS: 'Restore unique trader bonus',
 }

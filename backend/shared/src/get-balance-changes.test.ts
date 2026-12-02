@@ -280,6 +280,13 @@ beforeAll(async () => {
       answerId: 'x',
     })
     await liquidity(`market-level-${round}`, { contractId: 'mc' })
+    // A row of amount 0 moves only LP shares.
+    await liquidity(`shares-only-${round}`, {
+      contractId: 'mc',
+      answerId: 'mc-a0',
+      amount: 0,
+      shares: 12,
+    })
     await liquidity(`someone-else-${round}`, {
       contractId: 'mc',
       answerId: 'mc-a0',
@@ -464,6 +471,7 @@ describe('get-balance-changes', () => {
         'no-contract-id',
         'gone-market',
         'market-level',
+        'shares-only',
         'someone-else',
         'unrelated',
       ])

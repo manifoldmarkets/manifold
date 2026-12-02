@@ -105,6 +105,7 @@ import { getPerpQuote } from './get-perp-quote'
 import { internalPerpBroadcast } from './internal-perp-broadcast'
 import { internalMembershipBroadcast } from './internal-membership-broadcast'
 import { internalSportsBroadcast } from './internal-sports-broadcast'
+import { internalSportsCorrection } from './internal-sports-correction'
 import { getPerpFundingEvents } from './get-perp-funding-events'
 import { getPerpEvents } from './get-perp-events'
 import {
@@ -188,6 +189,7 @@ import { addOrRemoveReaction } from './reaction'
 import { refreshAllClients } from './refresh-all-clients'
 import { removeBoost } from './remove-boost'
 import { removeLiquidity } from './remove-liquidity'
+import { getLiquidityWithdrawalPreview } from './get-liquidity-withdrawal-preview'
 import { resolveMarket } from './resolve-market'
 import { savePredicleResult } from './save-predictle-result'
 import { saveTwitchCredentials } from './save-twitch-credentials'
@@ -246,16 +248,32 @@ import { adminDeletePrizeClaim } from './admin-delete-prize-claim'
 import { adminGetManaSales } from './admin-get-mana-sales'
 import { adminGetTopWhaleUsers } from './admin-get-top-whale-users'
 import { adminGetNewUsers } from './admin-get-new-users'
+import {
+  adminSportsLeagueAutomation,
+  adminSetSportsLeagueAutomation,
+} from './admin-sports-league-automation'
+import {
+  adminSportsCreationSettings,
+  adminSetSportsCreationBudget,
+  adminCreateBdlMarkets,
+} from './admin-sports-bdl'
+import { adminSportsBdlCompetitions } from './admin-sports-bdl-competitions'
 import { adminSportsFixtures } from './admin-sports-fixtures'
 import { adminSportsCreateMarkets } from './admin-sports-create-markets'
 import { adminSportsCreateOddsMarkets } from './admin-sports-create-odds-markets'
 import { adminSportsCreateF1Markets } from './admin-sports-create-f1-markets'
+import { adminSportsBdlAttention } from './admin-sports-bdl-attention'
+import { adminSportsProviderUsage } from './admin-sports-provider-usage'
 import { linkMarket, unlinkMarket } from './link-market'
 import { getMarketLinksHandler } from './get-market-links'
 import {
   adminSportsCompetitionSwitches,
   adminSportsSetCompetitionSwitch,
 } from './admin-sports-competition-switches'
+import {
+  adminSportsKickoffLiquidity,
+  adminSportsSetKickoffLiquidityMode,
+} from './admin-sports-kickoff-liquidity'
 import {
   adminSportsScorePolling,
   adminSportsSetScorePolling,
@@ -424,6 +442,8 @@ export const handlers: { [k in APIPath]: APIHandler<k> } = {
   'market/:contractId/resolve': resolveMarket,
   'market/:contractId/add-liquidity': addLiquidity,
   'market/:contractId/remove-liquidity': removeLiquidity,
+  'market/:contractId/liquidity-withdrawal-preview':
+    getLiquidityWithdrawalPreview,
   'market/:contractId/add-bounty': addBounty,
   'market/:contractId/award-bounty': awardBounty,
   'market/:contractId/answer': createAnswerCPMM,
@@ -517,6 +537,7 @@ export const handlers: { [k in APIPath]: APIHandler<k> } = {
   'internal-perp-broadcast': internalPerpBroadcast,
   'internal-membership-broadcast': internalMembershipBroadcast,
   'internal-sports-broadcast': internalSportsBroadcast,
+  'internal-sports-correction': internalSportsCorrection,
   'get-perp-funding-events': getPerpFundingEvents,
   'get-perp-events': getPerpEvents,
   'get-perp-suggestions': getPerpSuggestions,
@@ -674,11 +695,21 @@ export const handlers: { [k in APIPath]: APIHandler<k> } = {
   'admin-sports-create-markets': adminSportsCreateMarkets,
   'admin-sports-create-odds-markets': adminSportsCreateOddsMarkets,
   'admin-sports-create-f1-markets': adminSportsCreateF1Markets,
+  'admin-sports-bdl-attention': adminSportsBdlAttention,
+  'admin-sports-provider-usage': adminSportsProviderUsage,
   'link-market': linkMarket,
   'unlink-market': unlinkMarket,
   'get-market-links': getMarketLinksHandler,
+  'admin-sports-league-automation': adminSportsLeagueAutomation,
+  'admin-set-sports-league-automation': adminSetSportsLeagueAutomation,
+  'admin-sports-creation-settings': adminSportsCreationSettings,
+  'admin-sports-set-creation-budget': adminSetSportsCreationBudget,
+  'admin-sports-create-bdl-markets': adminCreateBdlMarkets,
+  'admin-sports-bdl-competitions': adminSportsBdlCompetitions,
   'admin-sports-competition-switches': adminSportsCompetitionSwitches,
   'admin-sports-set-competition-switch': adminSportsSetCompetitionSwitch,
+  'admin-sports-kickoff-liquidity': adminSportsKickoffLiquidity,
+  'admin-sports-set-kickoff-liquidity-mode': adminSportsSetKickoffLiquidityMode,
   'admin-sports-score-polling': adminSportsScorePolling,
   'admin-sports-set-score-polling': adminSportsSetScorePolling,
   'sports-markets': sportsMarkets,

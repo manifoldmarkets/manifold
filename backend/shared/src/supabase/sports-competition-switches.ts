@@ -1,5 +1,11 @@
 import { SupabaseDirectClient } from 'shared/supabase/init'
-import { calendarPhaseKey, CompetitionSwitches } from 'common/sports-calendar'
+import { isSportsBdlEnabled } from 'common/bdl/rollout'
+import { readLeagueAutomation } from '../bdl/league-automation'
+import {
+  calendarPhaseKey,
+  CompetitionSwitches,
+  getSportsCalendar,
+} from 'common/sports-calendar'
 
 // The scheduler switches admins set on /admin/sports, one row per calendar
 // phase. A phase without a row runs on its `autoCreate` default.
@@ -34,6 +40,23 @@ export async function getCompetitionSwitches(
 ): Promise<CompetitionSwitches> {
   const rows = await getCompetitionSwitchRows(pg)
   return Object.fromEntries(rows.map((r) => [calendarPhaseKey(r), r.on]))
+}
+
+/** Funding uses one authoritative BDL switch across the league's calendar windows. */
+export async function getCreationSwitches(
+  pg: SupabaseDirectClient
+): Promise<CompetitionSwitches> {
+  const switches = await getCompetitionSwitches(pg)
+  if (!isSportsBdlEnabled()) return switches
+  const rows = await readLeagueAutomation(pg)
+  const leagues = new Map(rows.map((r) => [r.scope, r.enabled]))
+  for (const phase of getSportsCalendar()) {
+    if (phase.provider === 'bdl' && phase.bdlLeagueKey) {
+      switches[calendarPhaseKey(phase)] =
+        leagues.get(phase.bdlLeagueKey) === true
+    }
+  }
+  return switches
 }
 
 export async function setCompetitionSwitch(
