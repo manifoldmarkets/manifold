@@ -14,7 +14,8 @@ const families = {
     members: ['baseball', 'mlb', 'college-baseball'],
   },
   hockey: { label: 'Hockey', members: ['hockey', 'nhl'] },
-  racing: { label: 'Racing', members: ['racing', 'f1'] },
+  // Its pages are /sports/motorsport (sportSlug); the key is the API's.
+  racing: { label: 'Motorsport', members: ['racing', 'f1'] },
 }
 
 const familyByKey = new Map(

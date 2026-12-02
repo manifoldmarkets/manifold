@@ -61,11 +61,12 @@ export function AdminBdlPolling({
     ? setting.intervalSeconds
     : null
   const value = chosen === null || chosen === undefined ? '' : String(chosen)
-  // The server's own default, so an API that predates Auto shows it as off.
+  // The server's own default, read from any league still on it (not only the
+  // selected one, which may be overridden), so an API that predates Auto
+  // shows it as off, and one still on 15 s shows 15 s.
   const auto =
-    setting?.isDefault && setting.intervalSeconds !== BDL_AUTO_LIVE_INTERVAL
-      ? setting.intervalSeconds
-      : BDL_AUTO_LIVE_INTERVAL
+    leagues?.find((row) => row.isDefault)?.intervalSeconds ??
+    BDL_AUTO_LIVE_INTERVAL
   const keys = data?.leagues?.map((row) => row.league) ?? BDL_LEAGUE_KEYS
   // API versions predating provider-neutral telemetry returned BDL rows only.
   const requestsByProvider = groupBy(
@@ -126,10 +127,12 @@ export function AdminBdlPolling({
       </div>
       {setting ? (
         <p className="text-ink-600 text-xs">
-          Auto reads live scores every {BDL_AUTO_LIVE_INTERVAL} s while one of
-          the league&apos;s games is on. The scheduler ticks every 10 s, so 15 s
-          reads about every 20 s and 10 s on every tick. A game override takes
-          precedence over its league.
+          {auto === 0
+            ? 'Auto leaves live scores off. '
+            : `Auto reads live scores every ${auto} s while one of the league's games is on, within the request budget. `}
+          The scheduler ticks every 10 s, so 10 s reads on every tick and 15 s
+          about every 20 s. BALLDONTLIE refreshes scores about every 15 s. A
+          game override takes precedence over its league.
         </p>
       ) : isBdlLeagueKey(key) && !isMoneylineLeague(key) ? (
         <p className="text-ink-600 text-xs">

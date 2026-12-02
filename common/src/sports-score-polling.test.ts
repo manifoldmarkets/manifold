@@ -455,20 +455,20 @@ describe('BDL league polling', () => {
     ).toBeUndefined()
   })
 
-  it('runs a league with no setting at Auto (15 s) on dev and prod, while an explicit 0 stays off', () => {
-    expect(BDL_AUTO_LIVE_INTERVAL).toBe(15)
+  it('runs a league with no setting at Auto (10 s) on dev and prod, while an explicit 0 stays off', () => {
+    expect(BDL_AUTO_LIVE_INTERVAL).toBe(10)
     const none = parsePollingRows([])
     for (const league of BDL_LEAGUE_KEYS)
-      expect(bdlLiveInterval(league, null, none)).toBe(15)
+      expect(bdlLiveInterval(league, null, none)).toBe(10)
     // The Odds adaptive switch and Odds sport rows never reach a BDL league.
     const odds = parsePollingRows([
       { target: 'adaptive', intervalSeconds: 1 },
       { target: 'sport:nba', intervalSeconds: 0 },
       { target: 'league:nhl', intervalSeconds: 0 },
     ])
-    expect(bdlLiveInterval('nba', 'game', odds)).toBe(15)
+    expect(bdlLiveInterval('nba', 'game', odds)).toBe(10)
     expect(bdlLiveInterval('nhl', 'game', odds)).toBe(0)
-    expect(bdlLiveInterval('wnba', null, settings({ leagues: {} }))).toBe(15)
+    expect(bdlLiveInterval('wnba', null, settings({ leagues: {} }))).toBe(10)
     const prev = process.env.NEXT_PUBLIC_FIREBASE_ENV
     process.env.NEXT_PUBLIC_FIREBASE_ENV = 'DEV'
     try {
@@ -479,7 +479,7 @@ describe('BDL league polling', () => {
         /* eslint-enable @typescript-eslint/no-require-imports */
         expect(
           polling.bdlLiveInterval('nba', null, polling.parsePollingRows([]))
-        ).toBe(15)
+        ).toBe(10)
       })
     } finally {
       if (prev === undefined) delete process.env.NEXT_PUBLIC_FIREBASE_ENV
@@ -494,7 +494,7 @@ describe('BDL league polling', () => {
     ])
     expect(bdlLiveInterval('nba', 'fast', rows)).toBe(10)
     expect(bdlLiveInterval('nba', 'off', rows)).toBe(0)
-    expect(bdlLiveInterval('nba', 'other', rows)).toBe(15)
+    expect(bdlLiveInterval('nba', 'other', rows)).toBe(10)
     const fallback = finalsOnlySettings()
     for (const league of BDL_LEAGUE_KEYS)
       expect(bdlLiveInterval(league, 'constructor', fallback)).toBe(0)

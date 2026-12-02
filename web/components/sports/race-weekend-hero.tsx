@@ -17,6 +17,7 @@ import {
   raceWeekendMarkets,
   topRaceMarket,
 } from 'common/race-weekends'
+import { isSportsBdlEnabled } from 'common/bdl/rollout'
 import { sportPath } from 'common/sports-schedule'
 import { readableTextColor } from 'common/sports-team-colors'
 import { GameLinkedMarkets } from 'web/components/sports/game-related-markets'
@@ -289,7 +290,11 @@ export function RaceWeekendHero(props: {
             >
               {board}
               <Link
-                href={sportPath('f1')}
+                href={
+                  // Motorsport: the full weekend. No league filter, which
+                  // could hide the market this card previews.
+                  sportPath(isSportsBdlEnabled() ? 'racing' : 'f1')
+                }
                 className="text-primary-700 hover:bg-primary-100 focus-visible:ring-primary-500 mt-1 flex min-h-[44px] items-center justify-center gap-1 rounded-lg text-sm font-semibold transition-colors focus-visible:ring-2"
               >
                 Every driver, every market

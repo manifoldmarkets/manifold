@@ -226,6 +226,8 @@ export const REDIRECT_SOURCES = [
   '/dashboard/:slug',
   '/sports/f1/f1',
   '/sports/world-cup',
+  '/sports/racing',
+  '/sports/racing/:topic',
   '/home/:newsSlug*',
   '/news/:newsSlug*',
   '/:username/portfolio',
