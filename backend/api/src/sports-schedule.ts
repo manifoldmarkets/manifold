@@ -65,12 +65,16 @@ const MAX_UPCOMING = 300
 const MAX_UPCOMING_RETURNED = 100
 const MAX_CHAMPIONSHIP_CANDIDATES = 40
 // The Results tab: finished games and F1 sessions from the last week, at most
-// so many per league, so a busy league can't crowd a quiet one's week out.
+// so many per league on a page, so a busy league can't crowd a quiet one's
+// week out, and so many in all.
 const RESULTS_DAYS = 7
 const MAX_RESULTS_PER_LEAGUE = 60
-const MAX_RESULT_ROWS = 1500
-const MAX_LATE_RESULT_ROWS = 100
 const MAX_RESULTS_RETURNED = 150
+// Bounds on the week's reads only, well above what a page shows: per league
+// as stored, and in all. The page's own limits apply after its scope.
+const MAX_STORED_LEAGUE_ROWS = 300
+const MAX_RESULT_ROWS = 2000
+const MAX_LATE_RESULT_ROWS = 1000
 // Every page reads the same week, which changes only as games settle, so
 // each API process reads it at most this often.
 const RECENT_RESULTS_TTL_MS = 60 * 1000
@@ -452,27 +456,18 @@ export const sportsSchedule: APIHandler<'sports-schedule'> = async (props) => {
   const last = page[page.length - 1]
 
   // Results: the finished games read above (they carry their related
-  // markets), then the rest of the week's.
+  // markets), then the rest of the week's, and the week's finished F1
+  // sessions, where the page shows F1's weekends (sportWeekends). A session
+  // the schedule read still has on (one of its markets closes later) isn't a
+  // result yet.
   const resultGroupIds = (id: string) =>
     gameGroupIds[id] ?? recent.groupIds[id] ?? []
-  const resultPool = uniqBy([...ordered, ...recent.games], (g) => g.id).filter(
-    isScheduleResult
+  const resultGames = uniqBy([...ordered, ...recent.games], (g) => g.id).filter(
+    (g) =>
+      isScheduleResult(g) &&
+      inScope(g, resultGroupIds(g.id)) &&
+      (!league || g.navigationLeagueKey === league)
   )
-  const results = perLeague(
-    sortBy(
-      resultPool.filter(
-        (g) =>
-          inScope(g, resultGroupIds(g.id)) &&
-          (!league || g.navigationLeagueKey === league)
-      ),
-      (g) => -(g.resolutionTime ?? g.startTime),
-      (g) => g.id
-    ),
-    MAX_RESULTS_PER_LEAGUE
-  ).slice(0, MAX_RESULTS_RETURNED)
-  // Finished F1 sessions, where the page shows F1's weekends (sportWeekends).
-  // A session the schedule read still has on (one of its markets closes
-  // later) isn't a result yet.
   const onSessions = new Set(
     allWeekends.flatMap((w) =>
       w.sessions
@@ -480,42 +475,68 @@ export const sportsSchedule: APIHandler<'sports-schedule'> = async (props) => {
         .map((s) => raceSessionId(w, s))
     )
   )
-  const settledSessions = (ws: RaceWeekend[]) =>
-    ws.flatMap((w) => {
-      const sessions = w.sessions.filter(
-        (s) => !onSessions.has(raceSessionId(w, s))
-      )
-      if (sessions.length === 0) return []
-      const markets = sessions.flatMap((s) => s.markets)
-      return [
-        {
-          weekend: {
-            ...w,
-            sessions,
-            groupSlugs: uniq(
-              markets.flatMap((m) => recent.groupSlugs[m.id] ?? [])
-            ),
-          },
-          groupIds: markets.flatMap((m) => recent.groupIds[m.id] ?? []),
-        },
-      ]
-    })
   const raceResultScope = (ws: RaceWeekend[]) =>
     cursor
       ? []
-      : settledSessions(ws)
-          .filter(({ groupIds }) =>
-            topicIds ? inTopic(groupIds) : sport === 'all' || racing
+      : ws.flatMap((w) => {
+          const weekend = withSessions(
+            w,
+            w.sessions.filter((s) => !onSessions.has(raceSessionId(w, s))),
+            recent.groupSlugs
           )
-          .map(({ weekend }) => weekend)
+          if (!weekend) return []
+          const groupIds = weekend.sessions.flatMap((s) =>
+            s.markets.flatMap((m) => recent.groupIds[m.id] ?? [])
+          )
+          return (topicIds ? inTopic(groupIds) : sport === 'all' || racing)
+            ? [weekend]
+            : []
+        })
   const verifiedRaceResults = raceResultScope(recent.verifiedWeekends)
-  const raceResults =
+  const hasVerifiedResult = verifiedRaceResults.length > 0
+  const raceResultsInScope =
     league === 'f1'
       ? verifiedRaceResults
       : league
       ? []
       : raceResultScope(recent.weekends)
-  const hasVerifiedResult = verifiedRaceResults.length > 0
+  // Games and sessions are ranked together, newest settlement first, each
+  // league capped, then split back into the two lists.
+  const ranked = perLeague(
+    sortBy(
+      [
+        ...resultGames.map((g) => ({
+          id: g.id,
+          at: g.resolutionTime ?? g.startTime,
+          league: g.navigationLeagueKey ?? g.sportsLeagueKey ?? g.league,
+        })),
+        ...raceResultsInScope.flatMap((w) =>
+          w.sessions.map((s) => ({
+            id: raceSessionId(w, s),
+            at: s.resolutionTime ?? s.startTime,
+            league: 'f1',
+          }))
+        ),
+      ],
+      (r) => -r.at,
+      (r) => r.id
+    ),
+    MAX_RESULTS_PER_LEAGUE
+  ).slice(0, MAX_RESULTS_RETURNED)
+  const rankedIds = new Set(ranked.map((r) => r.id))
+  const results = sortBy(
+    resultGames.filter((g) => rankedIds.has(g.id)),
+    (g) => -(g.resolutionTime ?? g.startTime),
+    (g) => g.id
+  )
+  const raceResults = raceResultsInScope.flatMap((w) => {
+    const weekend = withSessions(
+      w,
+      w.sessions.filter((s) => rankedIds.has(raceSessionId(w, s))),
+      recent.groupSlugs
+    )
+    return weekend ? [weekend] : []
+  })
 
   const response: SportsScheduleResponse = {
     snapshotTime: now,
@@ -605,15 +626,42 @@ const isScheduleResult = (g: ScheduleGame) =>
   !g.isCanceled && (g.isResolved || g.reportedFinal === true)
 
 // The first `max` of each league, in the order given.
-function perLeague(games: ScheduleGame[], max: number) {
+function perLeague<T extends { league: string }>(items: T[], max: number) {
   const seen = new Map<string, number>()
-  return games.filter((g) => {
-    const key = g.navigationLeagueKey ?? g.sportsLeagueKey ?? g.league
-    const n = (seen.get(key) ?? 0) + 1
-    seen.set(key, n)
+  return items.filter((item) => {
+    const n = (seen.get(item.league) ?? 0) + 1
+    seen.set(item.league, n)
     return n <= max
   })
 }
+
+// A weekend with only `sessions`, and its sessions' markets' topic slugs;
+// undefined without any.
+function withSessions(
+  w: RaceWeekend,
+  sessions: RaceWeekend['sessions'],
+  groupSlugs: Record<string, string[]>
+): RaceWeekend | undefined {
+  if (sessions.length === 0) return undefined
+  return {
+    ...w,
+    sessions,
+    groupSlugs: uniq(
+      sessions.flatMap((s) => s.markets.flatMap((m) => groupSlugs[m.id] ?? []))
+    ),
+  }
+}
+
+// The league a result is stored under, for bounding the week's reads: the
+// pipeline's key, else the Odds API feed (its soccer markets all say
+// 'Soccer'), else the league's name.
+const STORED_LEAGUE = `coalesce(
+  data->>'sportsLeagueKey',
+  case when data->>'sportsEventId' like 'odds:%'
+    then split_part(data->>'sportsEventId', ':', 2) end,
+  data->>'sportsLeague',
+  ''
+)`
 
 // ─── Results ──────────────────────────────────────────────────────────────────
 
@@ -678,15 +726,17 @@ type ResultRow = Parameters<typeof convertContract>[0] & {
 }
 
 // The week's finished official games and F1 sessions, for the Results tab:
-// the schedule read looks back only FINISHED_GRACE_HOURS. The inner select
-// repeats the predicate of contracts_sports_schedule_idx, so it walks that
-// index by close time, and keeps the latest MAX_RESULTS_PER_LEAGUE per stored
-// league. A game counts once it settled or its final was reported; an F1
-// session once it closed, settled or not. Each league's latest go by when
-// they settled, as the page orders them. A second, small read by settlement
-// time adds games that closed before the week and settled in it (one
-// suspended past its close, say); F1 sessions come from the first alone, so
-// a session's markets arrive together.
+// the schedule read looks back only FINISHED_GRACE_HOURS.
+// - Games that closed in the week, once settled or with their final
+//   reported. The inner select repeats the predicate of
+//   contracts_sports_schedule_idx, so it walks that index by close time.
+// - Games that closed before the week and settled in it (one suspended past
+//   its close, say), by contracts_resolution_time.
+// - Every eligible market of each F1 session with a market that closed in
+//   the week, by contracts_sports_event_id_idx, so a session's status and
+//   settlement time come from all of its markets.
+// The first two are bounded per league as stored and in all, well above
+// what a page shows; the page applies its own limits after its scope.
 async function getRecentResults(
   pg: Pg,
   index: SportsIndex,
@@ -701,7 +751,7 @@ async function getRecentResults(
        where id in (
          select id from (
            select id, row_number() over (
-               partition by coalesce(data->>'sportsLeagueKey', data->>'sportsLeague', '')
+               partition by ${STORED_LEAGUE}
                order by coalesce(resolution_time, close_time) desc, id desc
              ) as league_rank
            from contracts
@@ -731,38 +781,85 @@ async function getRecentResults(
         from,
         to,
         MANIFOLD_SPORTS_USER_IDS,
-        MAX_RESULTS_PER_LEAGUE,
+        MAX_STORED_LEAGUE_ROWS,
         MAX_RESULT_ROWS,
       ]
     ),
-    // By contracts_resolution_time and contracts_creator_id.
     pg.manyOrNone<ResultRow>(
       `select ${contractColumnsToSelect}, (${F1_METADATA}) as f1_verified
        from contracts
-       where resolution_time > $1 and resolution_time <= $2
-         and close_time <= $1
-         and creator_id = any($3)
-         and data->>'sportsEventId' is not null
-         and data->>'sportsEventId' not like 'bdl-f1:%'
-         and coalesce(data->>'sportsMarketType', 'moneyline') = 'moneyline'
-         and visibility = 'public'
-         and token = 'MANA'
-         and coalesce(deleted, false) = false
-         and resolution is distinct from 'CANCEL'
+       where id in (
+         select id from (
+           select id, row_number() over (
+               partition by ${STORED_LEAGUE}
+               order by resolution_time desc, id desc
+             ) as league_rank
+           from contracts
+           where resolution_time > $1 and resolution_time <= $2
+             and close_time <= $1
+             and creator_id = any($3)
+             and data->>'sportsEventId' is not null
+             and data->>'sportsEventId' not like 'bdl-f1:%'
+             and coalesce(data->>'sportsMarketType', 'moneyline') = 'moneyline'
+             and visibility = 'public'
+             and token = 'MANA'
+             and coalesce(deleted, false) = false
+             and resolution is distinct from 'CANCEL'
+         ) ranked
+         where league_rank <= $4
+       )
        order by resolution_time desc, id desc
-       limit $4`,
-      [from, to, MANIFOLD_SPORTS_USER_IDS, MAX_LATE_RESULT_ROWS]
+       limit $5`,
+      [
+        from,
+        to,
+        MANIFOLD_SPORTS_USER_IDS,
+        MAX_STORED_LEAGUE_ROWS,
+        MAX_LATE_RESULT_ROWS,
+      ]
     ),
   ])
-  if (closed.length === MAX_RESULT_ROWS)
-    log.warn(
-      `[sports-schedule] ${MAX_RESULT_ROWS} results in the window; older ones are cut off`
+  if (closed.length === MAX_RESULT_ROWS || late.length === MAX_LATE_RESULT_ROWS)
+    log.warn('[sports-schedule] the week of results hit its read bound', {
+      closed: closed.length,
+      late: late.length,
+    })
+  const withContract = (row: ResultRow) => ({
+    row,
+    contract: convertContract(row),
+  })
+  const closedRead = closed.map(withContract)
+  const sessionIds = uniq(
+    closedRead.flatMap(({ contract: c }) =>
+      isSportsContract(c) && parseF1EventId(c.sportsEventId)
+        ? [c.sportsEventId]
+        : []
     )
+  )
+  // Materialized, so the planner looks the sessions up by event id rather
+  // than walking every market of the sports account.
+  const sessionRows =
+    sessionIds.length === 0
+      ? []
+      : await pg.manyOrNone<ResultRow>(
+          `with session_markets as materialized (
+             select * from contracts where data->>'sportsEventId' = any($1)
+           )
+           select ${contractColumnsToSelect}, (${F1_METADATA}) as f1_verified
+           from session_markets
+           where creator_id = any($2)
+             and visibility = 'public'
+             and token = 'MANA'
+             and coalesce(deleted, false) = false
+             and resolution is distinct from 'CANCEL'`,
+          [sessionIds, MANIFOLD_SPORTS_USER_IDS]
+        )
   const read = uniqBy(
-    [...closed, ...late].map((row) => ({
-      row,
-      contract: convertContract(row),
-    })),
+    [
+      ...sessionRows.map(withContract),
+      ...closedRead,
+      ...late.map(withContract),
+    ],
     (r) => r.contract.id
   )
   const contracts = read.map((r) => r.contract)
@@ -771,18 +868,27 @@ async function getRecentResults(
     getAnswers(pg, ids),
     getGroupIds(pg, ids),
   ])
+  // A session seen cancelled and waiting out the confirmation before its
+  // N/A isn't a result.
+  const cancelling = new Set(
+    contracts.flatMap((c) =>
+      isSportsContract(c) &&
+      !c.resolution &&
+      Number.isFinite(c.sportsCanceledSince)
+        ? [c.sportsEventId]
+        : []
+    )
+  )
   const leagueTopics = sportsLeagueTopics(index)
   const games: ScheduleGame[] = []
   const race: Contract[] = []
   const verifiedRace: Contract[] = []
-  contracts.forEach((c, i) => {
+  read.forEach(({ row, contract: c }) => {
     const topics = groupIds[c.id] ?? []
     if (isSportsContract(c) && parseF1EventId(c.sportsEventId)) {
-      // Seen cancelled and waiting out the confirmation before its N/A:
-      // not a result.
-      if (!c.resolution && Number.isFinite(c.sportsCanceledSince)) return
+      if (cancelling.has(c.sportsEventId)) return
       race.push(c)
-      if (read[i].row.f1_verified && sportsNavigationLeague(c) === 'f1')
+      if (row.f1_verified && sportsNavigationLeague(c) === 'f1')
         verifiedRace.push(c)
       return
     }

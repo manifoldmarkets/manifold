@@ -94,6 +94,8 @@ let championshipRows: Record<string, unknown>[] = []
 // asked; and whether the first fails.
 let recentRows: { data: Record<string, unknown> }[] = []
 let lateRows: { data: Record<string, unknown> }[] = []
+// Markets only the F1 session lookup reaches (closed before the week).
+let olderRows: { data: Record<string, unknown> }[] = []
 let recentReads: { sql: string; params: unknown[] }[] = []
 let recentFails = false
 // What F1_METADATA computes in SQL.
@@ -101,6 +103,40 @@ const f1Verified = (data: Record<string, unknown>) =>
   (data.sportsProvider ?? 'bdl') === 'bdl' &&
   (data.sportsLeagueKey ?? 'f1') === 'f1' &&
   String(data.sportsFixture ?? 'false') === 'false'
+// What the week's reads keep, as their SQL does: newest first, at most $4
+// per league as stored, then at most $5 in all. The stored league splits
+// Odds API feeds out only where the SQL does (STORED_LEAGUE).
+const boundedRead = (
+  sql: string,
+  rows: { data: Record<string, unknown> }[],
+  params: unknown[],
+  time: (data: Record<string, unknown>) => number
+) => {
+  const byFeed = sql.includes("split_part(data->>'sportsEventId', ':', 2)")
+  const stored = (d: Record<string, unknown>) => {
+    const id = String(d.sportsEventId ?? '')
+    return String(
+      d.sportsLeagueKey ??
+        (byFeed && id.startsWith('odds:') ? id.split(':')[1] : undefined) ??
+        d.sportsLeague ??
+        ''
+    )
+  }
+  const newest = [...rows].sort(
+    (a, b) =>
+      time(b.data) - time(a.data) ||
+      String(b.data.id).localeCompare(String(a.data.id))
+  )
+  const seen = new Map<string, number>()
+  return newest
+    .filter(({ data }) => {
+      const n = (seen.get(stored(data)) ?? 0) + 1
+      seen.set(stored(data), n)
+      return n <= Number(params[3])
+    })
+    .slice(0, Number(params[4]))
+    .map(({ data }) => ({ data, f1_verified: f1Verified(data) }))
+}
 
 // Each game's two answers, home first, unless a test sets answerRows.
 const gameAnswers = (data: Record<string, unknown>) =>
@@ -129,6 +165,7 @@ beforeEach(() => {
   championshipRows = []
   recentRows = []
   lateRows = []
+  olderRows = []
   recentReads = []
   recentFails = false
   jest.mocked(createSupabaseDirectClient).mockReturnValue({
@@ -150,20 +187,28 @@ beforeEach(() => {
       }
     },
     manyOrNone: async (sql: string, params: unknown[]) => {
-      if (sql.includes('league_rank')) {
+      if (sql.includes('session_markets')) {
         recentReads.push({ sql, params })
-        if (recentFails) throw new Error('statement timeout')
-        return recentRows.map(({ data }) => ({
-          data,
-          f1_verified: f1Verified(data),
-        }))
+        const wanted = new Set(params[0] as string[])
+        return uniqBy(
+          [...recentRows, ...lateRows, ...olderRows, ...officialRows],
+          ({ data }) => String(data.id)
+        )
+          .filter(({ data }) => wanted.has(String(data.sportsEventId)))
+          .map(({ data }) => ({ data, f1_verified: f1Verified(data) }))
       }
       if (sql.includes('resolution_time > $1')) {
         recentReads.push({ sql, params })
-        return lateRows.map(({ data }) => ({
-          data,
-          f1_verified: f1Verified(data),
-        }))
+        return boundedRead(sql, lateRows, params, (d) =>
+          Number(d.resolutionTime)
+        )
+      }
+      if (sql.includes('league_rank')) {
+        recentReads.push({ sql, params })
+        if (recentFails) throw new Error('statement timeout')
+        return boundedRead(sql, recentRows, params, (d) =>
+          Number(d.resolutionTime ?? d.closeTime)
+        )
       }
       if (linksMissing && sql.includes('market_links'))
         throw new Error('relation "market_links" does not exist')
@@ -208,7 +253,13 @@ beforeEach(() => {
           ? answerRows
           : // A game in both reads has one set of answers.
             uniqBy(
-              [...officialRows, ...resumedRows, ...recentRows, ...lateRows],
+              [
+                ...officialRows,
+                ...resumedRows,
+                ...recentRows,
+                ...lateRows,
+                ...olderRows,
+              ],
               ({ data }) => String(data.id)
             ).flatMap(({ data }) => gameAnswers(data))
       if (sql.includes('select c.id, c.question')) return marketRows
@@ -1420,15 +1471,21 @@ describe('results', () => {
       'order by coalesce(resolution_time, close_time) desc, id desc',
     ])
       expect(read.sql).toContain(part)
-    const [from, to, , perLeague] = read.params as [
+    const [from, to, , perStoredLeague, rows] = read.params as [
       Date,
       Date,
       string[],
+      number,
       number
     ]
     expect(to.getTime() - from.getTime()).toBe(7 * DAY)
     expect(Math.abs(to.getTime() - now)).toBeLessThan(60_000)
-    expect(perLeague).toBe(60)
+    // Bounds on the read only, well above the 60 a page shows per league.
+    expect(perStoredLeague).toBe(300)
+    expect(rows).toBe(2000)
+    // An Odds API feed is its own league there, though its soccer markets
+    // all say 'Soccer'.
+    expect(read.sql).toContain("split_part(data->>'sportsEventId', ':', 2)")
     // Both pages used the same read (and the late read beside it).
     expect(recentReads).toHaveLength(2)
     const later = await get({ sport: 'all', cursor: '1_abc' })
@@ -1470,6 +1527,57 @@ describe('results', () => {
     expect(results[0].id).toBe('last-night')
     expect(results[59].id).toBe('nfl-58')
     expect(results[60].id).toBe('derby')
+  })
+
+  // An Odds API soccer final: stored as 'Soccer', its league in the event id.
+  const oddsFinal = (id: string, sportKey: string, ago: number) =>
+    finished(id, 'soccer', ago, {
+      creatorId: MANIFOLD_SPORTS_USER_IDS[0],
+      sportsEventId: `odds:${sportKey}:${id}`,
+      sportsLeague: 'Soccer',
+    })
+
+  it("keeps a league's or a topic's only result behind newer ones in its stored league", async () => {
+    recentRows = [
+      ...Array.from({ length: 70 }, (_, i) =>
+        oddsFinal(
+          `mls-${String(i).padStart(2, '0')}`,
+          'soccer_usa_mls',
+          DAY + i * HOUR
+        )
+      ),
+      oddsFinal('epl-final', 'soccer_epl', 5 * DAY),
+    ]
+    gameGroups = [{ contract_id: 'epl-final', group_id: 'laliga' }]
+    const epl = await get({ sport: 'soccer', league: 'epl' })
+    expect(epl.results?.map((g) => g.id)).toEqual(['epl-final'])
+    // The soccer page: MLS's 60 newest, and EPL's one.
+    const soccer = await get({ sport: 'soccer' })
+    const ids = soccer.results?.map((g) => g.id) ?? []
+    expect(ids).toHaveLength(61)
+    expect(ids).toContain('epl-final')
+    // A topic's only game, behind 70 newer ones of the same sport.
+    const topic = await get({ sport: 'soccer', topic: 'laliga' })
+    expect(topic.results?.map((g) => g.id)).toEqual(['epl-final'])
+  })
+
+  it('keeps a late settlement behind a backlog from another league', async () => {
+    // 120 college games settled this week, long after they closed, and one
+    // NFL game settled before them.
+    lateRows = [
+      ...Array.from({ length: 120 }, (_, i) =>
+        finished(`cbk-${String(i).padStart(3, '0')}`, 'nfl', 10 * DAY, {
+          sportsLeague: 'NCAAB',
+          resolutionTime: now - DAY + i * 60_000,
+        })
+      ),
+      finished('nfl-late', 'nfl', 9 * DAY, { resolutionTime: now - 2 * DAY }),
+    ]
+    const nfl = await get({ sport: 'nfl' })
+    expect(nfl.results?.map((g) => g.id)).toEqual(['nfl-late'])
+    const late = recentReads.find((r) => r.sql.includes('resolution_time > $1'))
+    expect(late?.sql).toContain('league_rank <= $4')
+    expect(late?.params.slice(3)).toEqual([300, 1000])
   })
 
   it('serves the page without the week when its read fails', async () => {
@@ -1571,6 +1679,58 @@ describe('results', () => {
     expect(
       verified.raceResults?.flatMap((r) => r.sessions.map((s) => s.label))
     ).toEqual(['Qualifying'])
+  })
+
+  it("reads all of a session's markets, also those that closed before the week", async () => {
+    // The podium closed in the week and settled; the race winner closed just
+    // before it and hasn't.
+    recentRows = [
+      session('podium', 1885, 'podium', 'podium', 6 * DAY, {
+        resolution: 'MKT',
+        resolutionTime: now - 6 * DAY + HOUR,
+      }),
+    ]
+    olderRows = [session('race', 1885, 'race winner', 'winner', 7 * DAY + HOUR)]
+    answerRows = ['race', 'podium'].flatMap(drivers)
+    const all = await get({ sport: 'all' })
+    const [w] = all.raceResults ?? []
+    expect(w.sessions.map((s) => [s.label, s.resolutionTime])).toEqual([
+      ['Race', null],
+    ])
+    expect(w.sessions[0].markets.map((m) => m.id)).toEqual(['race', 'podium'])
+    const lookup = recentReads.find((r) => r.sql.includes('session_markets'))
+    expect(lookup?.sql).toContain('as materialized')
+    expect(lookup?.params[0]).toEqual(['bdl-f1:377:1885'])
+  })
+
+  it('ranks games and sessions together for the 150 it sends', async () => {
+    recentRows = [
+      ...(['NFL', 'NBA', 'MLB'] as const).flatMap((label) =>
+        Array.from({ length: 55 }, (_, i) =>
+          finished(
+            `${label}-${String(i).padStart(2, '0')}`,
+            'nfl',
+            DAY + i * HOUR,
+            {
+              sportsLeague: label,
+            }
+          )
+        )
+      ),
+      // Settled after every game.
+      session('pole', 1884, 'pole position', 'winner', 3 * HOUR, {
+        resolution: 'pole-0',
+        resolutionTime: now - 2 * HOUR,
+      }),
+    ]
+    answerRows = [
+      ...recentRows.slice(0, -1).flatMap(({ data }) => gameAnswers(data)),
+      ...drivers('pole'),
+    ]
+    const all = await get({ sport: 'all' })
+    const sessions = (all.raceResults ?? []).flatMap((w) => w.sessions)
+    expect(sessions.map((s) => s.label)).toEqual(['Qualifying'])
+    expect((all.results ?? []).length + sessions.length).toBe(150)
   })
 
   it("keeps a topic's page to the finished sessions in it", async () => {
