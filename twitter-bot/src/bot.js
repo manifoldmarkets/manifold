@@ -78,12 +78,19 @@ async function handleMention(state, m, includes, users) {
   if (author?.username?.toLowerCase() !== ALLOWED_USERNAME.toLowerCase()) return; // ignore everyone else
 
   const parentRef = m.referenced_tweets?.find(r => r.type === 'replied_to');
-  const text = stripHandles(fullText(m));
+  let text = stripHandles(fullText(m));
 
   // 1. He's replying to one of our proposals or questions.
   const pending = parentRef && state.pending[parentRef.id];
   if (pending) {
     if (m.author_id !== pending.requesterId) return; // only whoever started the conversation can answer it
+    // If the reply quotes another tweet (e.g. "more context here:"), read that tweet as part of it.
+    const quoted = m.referenced_tweets?.find(r => r.type === 'quoted');
+    const quotedTweet = quoted && includes.find(t => t.id === quoted.id);
+    if (quotedTweet) {
+      const by = users.get(quotedTweet.author_id)?.username ?? 'unknown';
+      text = `${text}\n[Quoted tweet by @${by}, posted ${quotedTweet.created_at?.slice(0, 10) ?? 'unknown date'}: "${stripHandles(fullText(quotedTweet))}"]`.trim();
+    }
     if (!text) return; // just a tag with no answer; keep waiting
     const { sourceText, tweetUrl, last, requesterId, who, key } = pending;
     // The proposal stays open until this step has worked, so after a failure "yes" can be sent again.
