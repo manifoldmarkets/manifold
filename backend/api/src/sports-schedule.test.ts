@@ -1416,6 +1416,8 @@ describe('results', () => {
       "resolution is distinct from 'CANCEL'",
       'close_time > $1 and close_time <= $2',
       'league_rank <= $4',
+      // Each league's latest by when they settled, as the page orders them.
+      'order by coalesce(resolution_time, close_time) desc, id desc',
     ])
       expect(read.sql).toContain(part)
     const [from, to, , perLeague] = read.params as [
@@ -1442,20 +1444,32 @@ describe('results', () => {
     recentRows = [finished('sunday', 'nfl', 3 * DAY)]
     const nfl = await get({ sport: 'nfl' })
     expect(nfl.results?.map((g) => g.id)).toEqual(['resumed', 'sunday'])
-    const late = recentReads.find((r) => r.sql.includes('resolution_time'))
-    expect(late?.sql).toContain('close_time <= $1')
+    const late = recentReads.find((r) => r.sql.includes('resolution_time > $1'))
+    // Game markets only, so props can't fill its rows; F1 sessions come
+    // whole from the close-time read.
+    for (const part of [
+      'close_time <= $1',
+      "coalesce(data->>'sportsMarketType', 'moneyline') = 'moneyline'",
+      "data->>'sportsEventId' not like 'bdl-f1:%'",
+    ])
+      expect(late?.sql).toContain(part)
   })
 
   it('keeps 60 results per league, counting the ones the schedule read has', async () => {
     officialRows = [...official, finished('last-night', 'nfl', 5 * HOUR)]
-    recentRows = Array.from({ length: 62 }, (_, i) =>
-      finished(`nfl-${String(i).padStart(2, '0')}`, 'nfl', DAY + i * HOUR)
-    )
+    recentRows = [
+      ...Array.from({ length: 62 }, (_, i) =>
+        finished(`nfl-${String(i).padStart(2, '0')}`, 'nfl', DAY + i * HOUR)
+      ),
+      // Older than every NFL game, and another league's.
+      finished('derby', 'soccer', 6 * DAY),
+    ]
     const all = await get({ sport: 'all' })
     const results = all.results ?? []
-    expect(results).toHaveLength(60)
+    expect(results).toHaveLength(61)
     expect(results[0].id).toBe('last-night')
     expect(results[59].id).toBe('nfl-58')
+    expect(results[60].id).toBe('derby')
   })
 
   it('serves the page without the week when its read fails', async () => {
@@ -1557,6 +1571,46 @@ describe('results', () => {
     expect(
       verified.raceResults?.flatMap((r) => r.sessions.map((s) => s.label))
     ).toEqual(['Qualifying'])
+  })
+
+  it("keeps a topic's page to the finished sessions in it", async () => {
+    recentRows = [
+      session('pole', 1884, 'pole position', 'winner', 4 * DAY, {
+        resolution: 'pole-0',
+        resolutionTime: now - 4 * DAY + 2 * HOUR,
+      }),
+      session('race', 1885, 'race winner', 'winner', 3 * DAY, {
+        resolution: 'race-0',
+        resolutionTime: now - 3 * DAY + 3 * HOUR,
+      }),
+    ]
+    answerRows = ['pole', 'race', 'podium'].flatMap(drivers)
+    // Only the race is in the topic.
+    gameGroups = [{ contract_id: 'race', group_id: 'gp-mexico' }]
+    const labels = async () =>
+      (await get({ sport: 'f1', topic: 'gp-mexico' })).raceResults?.flatMap(
+        (r) => r.sessions.map((s) => s.label)
+      )
+    expect(await labels()).toEqual(['Qualifying', 'Race'])
+  })
+
+  it("doesn't put a weekend on a topic's page by a session still on", async () => {
+    recentRows = [
+      session('pole', 1884, 'pole position', 'winner', 4 * DAY, {
+        resolution: 'pole-0',
+        resolutionTime: now - 4 * DAY + 2 * HOUR,
+      }),
+      session('race', 1885, 'race winner', 'winner', 3 * DAY, {
+        resolution: 'race-0',
+        resolutionTime: now - 3 * DAY + 3 * HOUR,
+      }),
+    ]
+    // The race's podium closes later, and only the race is in the topic.
+    officialRows = [session('podium', 1885, 'podium', 'podium', -2 * HOUR)]
+    answerRows = ['pole', 'race', 'podium'].flatMap(drivers)
+    gameGroups = [{ contract_id: 'race', group_id: 'gp-mexico' }]
+    const topic = await get({ sport: 'f1', topic: 'gp-mexico' })
+    expect(topic.raceResults).toEqual([])
   })
 
   it('leaves out a session the schedule read still has on', async () => {
