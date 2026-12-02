@@ -244,6 +244,7 @@ export function RaceSessionCard(props: {
                 onToggle={() => setPropsOpen((open) => !open)}
                 label={title}
                 trayId={trayId}
+                host={host}
               />
             )}
             {like && (

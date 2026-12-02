@@ -23,6 +23,8 @@ import { formatMoney, shortFormatNumber } from 'common/util/format'
 import { Col } from 'web/components/layout/col'
 import { Row } from 'web/components/layout/row'
 import {
+  canLinkTo,
+  createMarketHref,
   GameLinkedMarkets,
   RelatedHost,
 } from 'web/components/sports/game-related-markets'
@@ -902,6 +904,7 @@ function GameListRow(props: GameRowProps) {
             onToggle={() => setPropsOpen((open) => !open)}
             label={matchupLabel}
             trayId={trayId}
+            host={game}
           />
           {onToggleLike && (
             <button
@@ -991,8 +994,9 @@ function ListStakes(props: {
 }
 
 /**
- * A list row's way to the markets on it: "+n", or a plus when there are none
- * yet (the tray has "Add a market").
+ * A list row's way to the markets on it: "+n" opens them under the row. With
+ * none yet it's a plus that goes straight to making one for `host`, while
+ * `host` is open.
  */
 export function ListPropsToggle(props: {
   count: number
@@ -1001,14 +1005,31 @@ export function ListPropsToggle(props: {
   /** What the markets are about, for screen readers. */
   label: string
   trayId: string
+  /** What a new market links to. */
+  host: RelatedHost
 }) {
-  const { count, open, onToggle, label, trayId } = props
+  const { count, open, onToggle, label, trayId, host } = props
+  if (count === 0)
+    // A closed game takes no new linked markets.
+    return !canLinkTo(host) ? null : (
+      <Link
+        href={createMarketHref(host)}
+        onClick={() =>
+          track('sports create related market', { contractId: host.id })
+        }
+        aria-label={`Add a market on ${label}`}
+        title="Add a market"
+        className={clsx(LIST_CONTROL_CLASS, 'min-w-[2rem] px-1.5')}
+      >
+        <PlusIcon className="h-4 w-4" aria-hidden />
+      </Link>
+    )
   return (
     <button
       type="button"
       aria-expanded={open}
       aria-controls={trayId}
-      aria-label={`Props & more for ${label}${count > 0 ? `, ${count}` : ''}`}
+      aria-label={`Props & more for ${label}, ${count}`}
       title="Props & more"
       onClick={onToggle}
       className={clsx(
@@ -1017,7 +1038,7 @@ export function ListPropsToggle(props: {
         open && 'bg-primary-100 text-primary-700'
       )}
     >
-      {count > 0 ? `+${count}` : <PlusIcon className="h-4 w-4" aria-hidden />}
+      +{count}
     </button>
   )
 }
