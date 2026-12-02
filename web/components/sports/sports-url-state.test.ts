@@ -20,6 +20,9 @@ test('an empty or unknown query is the default view', () => {
   )
   assert.equal(parseBoardQuery({ day: '2026-13-01' }).day, 'all')
   assert.equal(parseBoardQuery({ day: '2026-12-32' }).day, 'all')
+  assert.equal(parseBoardQuery({ day: '2026-02-31' }).day, 'all')
+  assert.equal(parseBoardQuery({ day: '2027-02-29' }).day, 'all')
+  assert.equal(parseBoardQuery({ day: '2028-02-29' }).day, '2028-02-29')
 })
 
 test('a shared link reads back the view it was made from', () => {

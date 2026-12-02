@@ -1,10 +1,17 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { SportInfo, SportsSubtopic } from 'common/sports-schedule'
+import {
+  SPORT_CATEGORIES,
+  sportForMarket,
+  SportInfo,
+  SportsSubtopic,
+} from 'common/sports-schedule'
 import { DAY_MS } from 'common/util/time'
 import {
   futuresSections,
   marketFitsSport,
+  marketInLeague,
+  marketSport,
   sportsIndexBySlug,
 } from './sports-market-filter'
 
@@ -76,6 +83,44 @@ test("a sport's own topics file markets the way the server's ids do", () => {
   )
 })
 
+test('a market in a narrow and a broad sport files under the narrow one, as on the server', () => {
+  // Each curated sport's first topic id stands in for its slug.
+  const curated = sportsIndexBySlug({
+    sports: SPORT_CATEGORIES.filter((c) => c.groupIds.length > 0).map((c) =>
+      sport(c.key, c.groupIds[0], [c.groupIds[0]])
+    ),
+    topics: [],
+  })
+  const firsts = SPORT_CATEGORIES.filter((c) => c.groupIds.length > 0)
+  for (const a of firsts)
+    for (const b of firsts) {
+      const groupIds = [a.groupIds[0], b.groupIds[0]]
+      assert.equal(
+        marketSport({ groupSlugs: groupIds }, curated),
+        sportForMarket({ groupIds }),
+        `${a.key} + ${b.key}`
+      )
+    }
+  // The NBA and WNBA together: the WNBA's, on either page.
+  const both = { groupSlugs: ['nba', 'wnba'] }
+  assert.equal(marketSport(both, index), 'wnba')
+  assert.ok(!marketFitsSport(both, 'nba', index))
+  assert.ok(marketFitsSport(both, 'basketball', index))
+})
+
+test("a league picked keeps community markets in its topic or its sport's only league", () => {
+  assert.ok(marketInLeague({ groupSlugs: ['f1-constructors'] }, 'f1', index))
+  assert.ok(marketInLeague({ groupSlugs: ['lakers'] }, 'nba', index))
+  assert.ok(!marketInLeague({ groupSlugs: ['lakers'] }, 'wnba', index))
+  assert.ok(marketInLeague({ groupSlugs: ['epl'] }, 'epl', index))
+  // Soccer has many leagues: its sport alone doesn't say which.
+  const soccer = sportsIndexBySlug({
+    sports: [sport('soccer', 'soccer', ['soccer-id'])],
+    topics: [],
+  })
+  assert.ok(!marketInLeague({ groupSlugs: ['soccer'] }, 'epl', soccer))
+})
+
 test('markets with no sport, or only grouping topics, show on no sport', () => {
   assert.ok(!marketFitsSport({ groupSlugs: [] }, 'nba', index))
   assert.ok(!marketFitsSport({}, 'basketball', index))
@@ -109,24 +154,30 @@ test('futures: headline ones first, then by volume; each market once', () => {
   const trending = [
     market('soon', 'Lakers win tonight?', 9000, 1),
     market('trade', 'Will LeBron be traded?', 5000, 60),
-    market('other', 'Who wins the dunk contest?', 10, 40),
-    market('other', 'Who wins the dunk contest?', 10, 40),
+    market('dunk', 'Who wins the dunk contest?', 10, 40),
+    market('dunk', 'Who wins the dunk contest?', 10, 40),
     market('closing', 'Closes this week', 10, 3),
+    market('week2', 'Lakers over .500 by Dec 12?', 30, 10),
   ]
   const { futures: shown, rest } = futuresSections(
-    { futures, trending, fits: (c) => c.id !== 'closing' },
+    {
+      futures: [...futures, market('week3', 'Knicks streak?', 40, 12)],
+      trending,
+      fits: (c) => c.id !== 'closing',
+    },
     NOW
   )
-  // Three headline futures pinned, most traded first; then the rest by
-  // volume, the other headline ones included.
+  // Three headline futures pinned, most traded first; then every other
+  // long-dated one by volume, whichever search found it.
   assert.deepEqual(
     shown.map((c) => c.id),
-    ['champ', 'mvp', 'finals', 'trade', 'title', 'rookie']
+    ['champ', 'mvp', 'finals', 'trade', 'title', 'rookie', 'dunk']
   )
-  // Trending leaves out the futures, the closing-this-week one, repeats.
+  // The rest: what's left, trending first, then the popular ones; no
+  // repeats, nothing the page leaves out.
   assert.deepEqual(
     rest.map((c) => c.id),
-    ['soon', 'other']
+    ['soon', 'week2', 'week3']
   )
   for (const c of rest) assert.ok(!shown.some((f) => f.id === c.id))
 })

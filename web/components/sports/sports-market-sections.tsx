@@ -31,6 +31,7 @@ import {
   FUTURE_MIN_MS,
   futuresSections,
   marketFitsSport,
+  marketInLeague,
   sportsIndexBySlug,
 } from './sports-market-filter'
 import { useBoardQuery, useSearchText } from './sports-url-state'
@@ -39,19 +40,27 @@ import { useSportsIndex } from './use-sports-index'
 const PREVIEW = 8
 const CLOSING_PREVIEW = 6
 
+/** The sports index keyed by topic slug, once it's in (sportsIndexBySlug). */
+function useSportsBySlug() {
+  const { index, failed } = useSportsIndex()
+  const bySlug = useMemo(() => index && sportsIndexBySlug(index), [index])
+  return { bySlug, failed }
+}
+
 /**
  * The filter for a sport page's market lists: undefined until the sports
  * index is in (so off-topic markets never flash up); everything on All, on a
  * topic's page and when the index fails to load.
  */
 export function useSportMarketFilter(sport: SportInfo | 'all') {
-  const { index, failed } = useSportsIndex()
-  const bySlug = useMemo(() => index && sportsIndexBySlug(index), [index])
+  const { bySlug, failed } = useSportsBySlug()
   if (sport === 'all' || failed) return () => true
   if (!bySlug) return undefined
   // A topic's page (or a sport the index doesn't have) keeps its topic's.
-  if (!bySlug.sports.some((s) => sportsFamily(s.key) === sport.key))
-    return () => true
+  const known = bySlug.sports.some(
+    (s) => s.key === sport.key || sportsFamily(s.key) === sport.key
+  )
+  if (!known) return () => true
   return (market: FiledMarket) => marketFitsSport(market, sport.key, bySlug)
 }
 
@@ -198,6 +207,7 @@ export function SportFutures(props: {
   const { sport, refs, league, sportsByKey, enabled, pinned } = props
   const hides = useHidesBlocked()
   const fits = useSportMarketFilter(sport)
+  const { bySlug } = useSportsBySlug()
   const { state, update } = useBoardQuery()
   const [query, setQuery] = useSearchText(state.q, (q) => update({ q }))
   const key = sport === 'all' ? 'all' : sport.key
@@ -233,11 +243,11 @@ export function SportFutures(props: {
     !normalized || c.question.toLowerCase().includes(normalized)
   const visible = (c: Contract) =>
     !c.deleted && c.visibility === 'public' && !hides(c.groupSlugs)
-  // A league picked: a community market is in it when it carries its topic.
+  // A league picked: a community market is in it when it carries the
+  // league's topic, or files under a sport whose only league it is.
   const inLeague = (c: Contract) =>
     league === undefined ||
-    (league !== null &&
-      (c.groupSlugs ?? []).some((s) => sportsLeagueForSlug(s) === league))
+    (league !== null && !!bySlug && marketInLeague(c, league, bySlug))
   const now = Date.now()
 
   const closeTimes = new Map(refs.map((r) => [r.id, r.closeTime] as const))
@@ -268,10 +278,14 @@ export function SportFutures(props: {
   const shownFutures = futureMarkets.filter(matches)
   const shownClosing = closingMarkets.filter(matches)
   const shownRest = restMarkets.filter(matches)
-  const futuresLoading = (futures.loading && !futures.data) || !fits
-  const restLoading = (trending.loading && !trending.data) || !fits
+  // Futures and the rest come from both searches.
+  const listsLoading =
+    (futures.loading && !futures.data) ||
+    (trending.loading && !trending.data) ||
+    !fits ||
+    (league !== undefined && !bySlug)
   const closingLoading = refs.length > 0 && !closing.data && !closing.error
-  const loading = futuresLoading || restLoading || closingLoading
+  const loading = listsLoading || closingLoading
   const nothingMatches =
     !!normalized &&
     !loading &&
@@ -306,7 +320,7 @@ export function SportFutures(props: {
           <MarketSection
             title="Futures"
             contracts={shownFutures}
-            loading={futuresLoading}
+            loading={listsLoading}
             seeAllHref={seeAllHref}
             preview={PREVIEW}
             empty={
@@ -327,7 +341,7 @@ export function SportFutures(props: {
           <MarketSection
             title={sport === 'all' ? 'Trending across sports' : `More ${label}`}
             contracts={shownRest}
-            loading={restLoading}
+            loading={listsLoading}
             seeAllHref={seeAllHref}
             preview={PREVIEW}
           />

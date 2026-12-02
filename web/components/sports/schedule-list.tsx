@@ -404,22 +404,40 @@ export function GameFeed(props: {
       </Col>
     )
   }
+  const placedTools =
+    props.toolsSlot === undefined ? (
+      <div className="flex justify-end">{tools}</div>
+    ) : (
+      props.toolsSlot && createPortal(tools, props.toolsSlot)
+    )
   if (
     everything.length === 0 ||
     (props.navigationView === 'live' &&
       !everything.some((item) => item.status === 'live'))
   )
-    return <>{empty}</>
+    // Nothing to search here; a search from a shared link can still be
+    // cleared, or taken to the sport's markets.
+    return normalized ? (
+      <Col className="gap-3">
+        {placedTools}
+        {searchScope && (
+          <SearchAllMarkets
+            query={query}
+            sport={searchScope}
+            className="px-1"
+          />
+        )}
+        {empty}
+      </Col>
+    ) : (
+      <>{empty}</>
+    )
 
   return (
     <div className="min-w-0">
       <Col className="min-w-0 gap-5">
         <div className="space-y-2">
-          {props.toolsSlot === undefined ? (
-            <div className="flex justify-end">{tools}</div>
-          ) : (
-            props.toolsSlot && createPortal(tools, props.toolsSlot)
-          )}
+          {placedTools}
           {narrowed && (
             <div
               className="text-ink-500 flex items-center justify-between gap-2 text-xs"

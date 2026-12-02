@@ -26,11 +26,24 @@ export const BOARD_DEFAULTS: BoardQuery = {
 }
 
 const KEYS = ['day', 'sort', 'show', 'q'] as const
-const DAY_RE = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/
+const DAY_RE = /^(\d{4})-(\d{2})-(\d{2})$/
 export const MAX_BOARD_QUERY = 100
 
 type QueryValue = string | string[] | undefined
 const first = (value: QueryValue) => (Array.isArray(value) ? value[0] : value)
+
+/** A real calendar date in YYYY-MM-DD: not 2026-02-31. */
+const isCalendarDay = (day: string) => {
+  const match = DAY_RE.exec(day)
+  if (!match) return false
+  const [y, m, d] = match.slice(1).map(Number)
+  const date = new Date(Date.UTC(y, m - 1, d))
+  return (
+    date.getUTCFullYear() === y &&
+    date.getUTCMonth() === m - 1 &&
+    date.getUTCDate() === d
+  )
+}
 
 /** Reads the filters from a URL query; anything unknown is the default. */
 export function parseBoardQuery(
@@ -41,7 +54,7 @@ export function parseBoardQuery(
   const show = first(query.show)
   const q = first(query.q)
   return {
-    day: day && DAY_RE.test(day) ? day : BOARD_DEFAULTS.day,
+    day: day && isCalendarDay(day) ? day : BOARD_DEFAULTS.day,
     sort: sort === 'volume' ? 'volume' : BOARD_DEFAULTS.sort,
     show:
       show === 'live' || show === 'liked' || show === 'mine'
@@ -75,6 +88,11 @@ export function boardHref(asPath: string, patch: Partial<BoardQuery>): string {
   return url.pathname + (search ? '?' + search : '') + hash
 }
 
+// The URL the last replace asked for, until the router has it: a second
+// filter set in the meantime builds on it rather than on the URL it's
+// replacing (or it would undo the first).
+let requested: string | undefined
+
 /**
  * The tab's filters from the URL, and a setter that writes them back with a
  * shallow replace: no new history entry, no refetch, no scroll.
@@ -86,27 +104,40 @@ export function useBoardQuery() {
     if (!router.isReady) return
     // The router singleton's path is current even when this runs late (the
     // search's debounce): another filter may have changed it since.
-    const current = Router.asPath
+    const current = requested ?? Router.asPath
     const href = boardHref(current, patch)
-    if (href !== current)
-      void Router.replace(href, undefined, { shallow: true, scroll: false })
+    if (href === current) return
+    requested = href
+    void Router.replace(href, undefined, { shallow: true, scroll: false })
+      .catch(() => undefined)
+      .finally(() => {
+        if (requested === href) requested = undefined
+      })
   }
   return { state, update, ready: router.isReady }
 }
 
+/** The search text as the URL keeps it (boardHref). */
+const asSaved = (query: string) => query.trim().slice(0, MAX_BOARD_QUERY)
+
 /**
- * A search box's text: it changes as it's typed, reaches the URL (`save`) a
- * moment later, and follows the URL when that changes on its own (Back, or a
- * shared link once the router is ready). Text typed ahead of the URL is kept.
+ * A search box's text: it changes as it's typed and reaches the URL (`save`)
+ * a moment later. When the URL changes on its own (Back, or a shared link
+ * once the router is ready), the box follows it and drops what was about to
+ * be saved; the URL catching up with the box's own save changes nothing.
  */
 export function useSearchText(fromUrl: string, save: (query: string) => void) {
   const [text, setText] = useState(fromUrl)
   const pending = useRef<ReturnType<typeof setTimeout>>()
+  const lastSaved = useRef(fromUrl)
   const latestSave = useRef(save)
   latestSave.current = save
   useEffect(() => {
-    if (!pending.current)
-      setText((typed) => (typed.trim() === fromUrl.trim() ? typed : fromUrl))
+    if (fromUrl === lastSaved.current) return
+    lastSaved.current = fromUrl
+    clearTimeout(pending.current)
+    pending.current = undefined
+    setText(fromUrl)
   }, [fromUrl])
   useEffect(() => () => clearTimeout(pending.current), [])
   const onChange = (next: string) => {
@@ -114,6 +145,7 @@ export function useSearchText(fromUrl: string, save: (query: string) => void) {
     clearTimeout(pending.current)
     pending.current = setTimeout(() => {
       pending.current = undefined
+      lastSaved.current = asSaved(next)
       latestSave.current(next)
     }, 300)
   }

@@ -2,7 +2,6 @@ import { useMemo, useState } from 'react'
 import { useApiSubscription } from 'client-common/hooks/use-api-subscription'
 import { isSportsBdlEnabled } from 'common/bdl/rollout'
 import { Contract, isMultiCpmm, isSportsContract } from 'common/contract'
-import { SPORTS_SCHEDULE_PAGE_SIZE } from 'common/sports-game-feed'
 import { toOfficialGame } from 'common/sports-official-game'
 import { relatedGroupForLink, RelatedRef } from 'common/sports-schedule'
 import {
@@ -15,6 +14,10 @@ import { GameLinkedMarkets } from 'web/components/sports/game-related-markets'
 import { GameScoreSummary } from 'web/components/sports/game-row'
 import { isOfficialSportsMarket } from 'web/components/sports/sports-market-badge'
 import { useAPIGetter } from 'web/hooks/use-api-getter'
+import { useIsClient } from 'web/hooks/use-is-client'
+
+// About a week of a busy sport's games after the live ones.
+const GAME_PAGE_GAMES = 60
 
 /**
  * An official (@ManifoldSports) game market's score and status, kept live,
@@ -37,12 +40,13 @@ export function SportsGameSummary(props: { contract: Contract }) {
     },
   })
   // The game's props are the schedule's matching (official lines, linked
-  // markets, community markets naming both teams). Its first page has every
-  // live game, the next ones and recent results: the same request, and
-  // cache, as the sport's own page. Further out, the markets linked to it.
+  // markets, community markets naming both teams). One request per sport,
+  // the same for each of its games (so it's shared in the cache): every live
+  // game, the next GAME_PAGE_GAMES and the recent results. Further out, the
+  // markets linked to it.
   const schedule = useAPIGetter(
     'sports-schedule',
-    base ? { sport: base.sport, limit: SPORTS_SCHEDULE_PAGE_SIZE } : undefined,
+    base ? { sport: base.sport, limit: GAME_PAGE_GAMES } : undefined,
     undefined,
     `sports-game-page-${base?.sport ?? ''}`,
     !!base
@@ -59,7 +63,16 @@ export function SportsGameSummary(props: { contract: Contract }) {
     `sports-game-links-${contract.id}`,
     !!base && !listed && (!!schedule.data || !!schedule.error)
   )
+  // Times and "in 3h" are the visitor's: the server's HTML holds the space.
+  const isClient = useIsClient()
   if (!base) return null
+  if (!isClient)
+    return (
+      <div
+        aria-hidden
+        className="border-ink-200 bg-canvas-0 h-[7.25rem] rounded-xl border"
+      />
+    )
   const game = applySportsLive(
     base,
     tick ? { liveScore: tick } : undefined,

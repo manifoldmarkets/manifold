@@ -52,6 +52,18 @@ export function SportsPageTabs(props: {
   const [toolsSlot, setToolsSlot] = useState<HTMLDivElement | null>(null)
   const [toolbar, setToolbar] = useState<HTMLDivElement | null>(null)
   const toolsWidth = useElementWidth(toolbar)
+  // On Leaderboards no tab is selected, which leaves the row no focus stop:
+  // the first tab keeps one, so Tab still reaches the row.
+  const [tabRow, setTabRow] = useState<HTMLDivElement | null>(null)
+  const noTabSelected = router.query.tab === 'leaderboards'
+  useEffect(() => {
+    const first = tabRow?.querySelector<HTMLElement>('[role="tab"]')
+    if (!noTabSelected || !first) return
+    first.tabIndex = 0
+    return () => {
+      first.tabIndex = first.getAttribute('aria-selected') === 'true' ? 0 : -1
+    }
+  }, [noTabSelected, tabRow])
   const legacyTab = router.query.tab === LEGACY_FUTURES_TAB
   useEffect(() => {
     if (isSportsBdlEnabled() && router.isReady && legacyTab)
@@ -108,11 +120,13 @@ export function SportsPageTabs(props: {
     (g) =>
       hasSportsResult(g) && matchesGameLeague(g, league) && !hides(g.groupSlugs)
   )
-  // An F1 session that's over goes with the results, while its weekend is
-  // still on.
+  // An F1 session with a result goes with the results, while its weekend is
+  // still on. (One that's only closed has none yet.)
   const finishedSessions = weekends.flatMap((w) =>
     w.sessions
-      .filter((s) => s.status === 'finished')
+      .filter(
+        (s) => s.status === 'finished' && s.markets.some((m) => m.isResolved)
+      )
       .map((s) => raceSessionEvent(w, s))
   )
   // Fights for MMA, races for F1; a league picked says which.
@@ -274,6 +288,7 @@ export function SportsPageTabs(props: {
   return (
     <>
       <div
+        ref={setTabRow}
         className="relative -mt-3"
         style={
           toolsWidth

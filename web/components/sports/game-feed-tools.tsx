@@ -215,7 +215,7 @@ export function SearchToggle(props: {
       </button>
     )
   return (
-    <div className="border-ink-200 bg-canvas-0 focus-within:border-primary-400 focus-within:ring-primary-200 flex h-9 w-[min(13rem,calc(100vw-7rem))] items-center gap-1.5 rounded-lg border pl-2 focus-within:ring-2">
+    <div className="border-ink-200 bg-canvas-0 focus-within:border-primary-400 focus-within:ring-primary-200 flex h-9 w-[min(13rem,calc(100vw-15rem))] items-center gap-1.5 rounded-lg border pl-2 focus-within:ring-2">
       <SearchIcon className="text-ink-400 h-3.5 w-3.5 shrink-0" />
       <input
         ref={input}
