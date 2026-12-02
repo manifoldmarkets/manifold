@@ -24,6 +24,8 @@ import { SportsSpotlight } from 'web/components/sports/sports-spotlight'
 import { LoadMoreUntilNotVisible } from 'web/components/widgets/visibility-observer'
 import { usePersistentLocalState } from 'web/hooks/use-persistent-local-state'
 import { firebaseLogin } from 'web/lib/firebase/users'
+import { BoardGrid } from './board-grid'
+import { TileKind } from './board-layout'
 import { GameFeedTools } from './game-feed-tools'
 import { useGameLikes } from './use-game-likes'
 import { useGamePositions } from './use-game-positions'
@@ -294,38 +296,41 @@ export function GameFeed(props: {
       onReset={reset}
     />
   )
-  const renderItems = (items: FeedItem[]) => (
-    <div
-      className={clsx(
-        'grid items-start gap-3',
-        view === 'cards' && items.length > 1 && 'sm:grid-cols-2'
-      )}
-    >
-      {items.map((item) =>
-        isSession(item) ? (
-          <RaceSessionCard
-            key={item.id}
-            event={item}
-            variant={view === 'compact' ? 'compact' : 'card'}
-            showLeague={showLeague}
-            likeFor={likeFor}
-          />
-        ) : (
-          <GameRow
-            key={item.id}
-            game={item}
-            variant={view === 'compact' ? 'compact' : 'card'}
-            showLeague={showLeague}
-            liked={likes.liked.has(item.id)}
-            likeDisabled={likes.disabled(item.id)}
-            onToggleLike={() => void likes.toggle(item.id)}
-            stake={stakes[item.id]}
-            onPositionsChange={() => void positions.refreshGame(item.id)}
-          />
-        )
-      )}
-    </div>
-  )
+  const renderItem = (item: FeedItem) =>
+    isSession(item) ? (
+      <RaceSessionCard
+        key={item.id}
+        event={item}
+        variant={view === 'compact' ? 'compact' : 'card'}
+        showLeague={showLeague}
+        likeFor={likeFor}
+      />
+    ) : (
+      <GameRow
+        key={item.id}
+        game={item}
+        variant={view === 'compact' ? 'compact' : 'card'}
+        grouped={view === 'compact'}
+        showLeague={showLeague}
+        liked={likes.liked.has(item.id)}
+        likeDisabled={likes.disabled(item.id)}
+        onToggleLike={() => void likes.toggle(item.id)}
+        stake={stakes[item.id]}
+        onPositionsChange={() => void positions.refreshGame(item.id)}
+      />
+    )
+  const renderItems = (items: FeedItem[]) =>
+    view === 'compact' ? (
+      <GameList>{items.map(renderItem)}</GameList>
+    ) : (
+      <BoardGrid
+        tiles={items.map((item) => ({
+          key: item.id,
+          kind: tileKind(item),
+          node: renderItem(item),
+        }))}
+      />
+    )
 
   // The featured card: an F1 weekend, or a game's scoreboard. In the
   // spotlight it fills the height of the tallest.
@@ -563,17 +568,32 @@ function MyBetsSummary(props: { stakes: GameStake[] }) {
   )
 }
 
+/** The compact view's rows, in one box with a line between each. */
+function GameList(props: { children: ReactNode }) {
+  return (
+    <div className="bg-canvas-0 border-ink-200 divide-ink-200 min-w-0 divide-y rounded-xl border">
+      {props.children}
+    </div>
+  )
+}
+
 function FeedSkeleton(props: { view: 'cards' | 'compact'; rows: number }) {
   const { view, rows } = props
   const items = Array.from({ length: rows }, (_, i) => (
     <GameRowSkeleton key={i} variant={view === 'cards' ? 'card' : 'compact'} />
   ))
-  return (
-    <div className={clsx('grid gap-3', view === 'cards' && 'sm:grid-cols-2')}>
-      {items}
-    </div>
+  return view === 'compact' ? (
+    <GameList>{items}</GameList>
+  ) : (
+    <BoardGrid
+      tiles={items.map((node, i) => ({ key: String(i), kind: 'game', node }))}
+    />
   )
 }
+
+/** A feed item's tile on the card board. */
+const tileKind = (item: FeedItem): TileKind =>
+  isSession(item) ? 'session' : item.draw ? 'three-way' : 'game'
 
 export function SectionHeader(props: {
   label: string
