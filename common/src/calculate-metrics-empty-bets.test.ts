@@ -213,16 +213,22 @@ const compute = (contracts: Contract[], rows: Row[]) =>
 // - lastBetTime;
 // - an outcome key holding 0 shares in totalShares (readers treat a missing
 //   key as 0);
-// - maxSharesOutcome when no outcome holds positive shares: the unfilled
-//   order's outcome, at 0 shares, could beat a negative holding. Seen on prod
-//   for multiple choice answers, whose redemptions this query leaves out.
+// - maxSharesOutcome unless one outcome alone holds the most positive shares:
+//   the unfilled order's outcome, at 0 shares, could beat a negative holding
+//   (seen on prod for multiple choice answers, whose redemptions this query
+//   leaves out), and it can come first in an exact tie, which maxBy breaks by
+//   key order.
+const maxSharesLeader = (m: ContractMetric) => {
+  const positive = Object.values(m.totalShares).filter((shares) => shares > 0)
+  const top = Math.max(...positive)
+  return positive.filter((shares) => shares === top).length === 1
+    ? m.maxSharesOutcome
+    : 'no single positive leader'
+}
 const comparable = (m: ContractMetric) => ({
   ...omit(m, 'lastBetTime'),
   totalShares: omitBy(m.totalShares, (shares) => shares === 0),
-  maxSharesOutcome:
-    (m.totalShares[m.maxSharesOutcome ?? ''] ?? 0) > 0
-      ? m.maxSharesOutcome
-      : 'no positive holding',
+  maxSharesOutcome: maxSharesLeader(m),
 })
 
 const byKey = (metrics: ContractMetric[]) =>
@@ -344,6 +350,118 @@ describe('update-user-metric-periods: skipping unfilled orders', () => {
     expect(skipped.maxSharesOutcome).toBe('YES')
     expect(skipped.totalShares.YES).toBeCloseTo(-44.1)
     expect(differences(comparable(all), comparable(skipped))).toEqual([])
+  })
+
+  it('gives the same metrics for young, one-sided, tied and resolved positions', () => {
+    const HOUR = 60 * 60 * 1000
+    const binaryWith = (id: string, extra: Record<string, unknown>) =>
+      ({ ...binary(id), ...extra } as unknown as Contract)
+    const row = (
+      contractId: string,
+      id: string,
+      outcome: 'YES' | 'NO',
+      amount: number,
+      shares: number,
+      createdTime: number
+    ): Row => ({
+      id: `${contractId}-${id}`,
+      userId: USER,
+      contractId,
+      answerId: undefined,
+      outcome,
+      amount,
+      shares,
+      createdTime,
+      isRedemption: false,
+      loanAmount: 0,
+    })
+
+    // First fill inside the day: without the unfilled orders nothing comes
+    // before any period start. YES fills only, so NO exists only as an
+    // unfilled order.
+    const young = binaryWith('young', {})
+    const youngRows = [
+      row('young', 'u1', 'NO', 0, 0, NOW - 40 * DAY_MS),
+      row('young', 'u2', 'NO', 0, 0, NOW - 3 * DAY_MS),
+      row('young', 'b1', 'YES', 20, 45, NOW - 6 * HOUR),
+      row('young', 'b2', 'YES', 15, 30, NOW - 3 * HOUR),
+      row('young', 'u3', 'NO', 0, 0, NOW - HOUR),
+    ]
+    // An exact YES/NO tie, with an unfilled NO order as the first row.
+    const tie = binaryWith('tie', {})
+    const tieRows = [
+      row('tie', 'u1', 'NO', 0, 0, NOW - 5 * DAY_MS),
+      row('tie', 'yes', 'YES', 10, 25, NOW - 4 * DAY_MS),
+      row('tie', 'no', 'NO', 10, 25, NOW - 3 * DAY_MS),
+    ]
+    const resolvedAt = { resolutionTime: NOW - HOUR }
+    const baseMulti = multi('resolved-multi', 'cpmm-multi-2') as unknown as {
+      answers: Record<string, unknown>[]
+    }
+    const resolvedMulti = {
+      ...baseMulti,
+      answers: baseMulti.answers.map((a) =>
+        String(a.id).endsWith('-a1')
+          ? { ...a, ...resolvedAt, resolution: 'NO' }
+          : String(a.id).endsWith('-a2')
+          ? {
+              ...a,
+              ...resolvedAt,
+              resolution: 'MKT',
+              resolutionProbability: 0.3,
+            }
+          : a
+      ),
+    }
+    const resolved = [
+      binaryWith('resolved-yes', { ...resolvedAt, resolution: 'YES' }),
+      binaryWith('resolved-mkt', {
+        ...resolvedAt,
+        resolution: 'MKT',
+        resolutionProbability: 0.7,
+      }),
+      binaryWith('resolved-cancel', { ...resolvedAt, resolution: 'CANCEL' }),
+      resolvedMulti as unknown as Contract,
+    ]
+
+    const contracts = [young, tie, ...resolved]
+    const rows = sortBy(
+      [
+        ...youngRows,
+        ...tieRows,
+        ...resolved.flatMap((c, i) => makeRows(20 + i, c, 500, 0.9)),
+      ],
+      (b) => b.createdTime
+    )
+    const filled = rows.filter((b) => !isEmptyRow(b))
+    const all = byKey(compute(contracts, rows))
+    const skipped = byKey(compute(contracts, filled))
+
+    const skippedKeys = new Set(
+      skipped.map((m) => `${m.contractId}:${m.answerId}`)
+    )
+    const dropped = all.filter(
+      (m) => !skippedKeys.has(`${m.contractId}:${m.answerId}`)
+    )
+    expect(dropped.map((m) => m.answerId)).toEqual([
+      'resolved-multi-only-empty',
+    ])
+    expect(dropped.every(isEmptyMetric)).toBe(true)
+    const kept = all.filter((m) =>
+      skippedKeys.has(`${m.contractId}:${m.answerId}`)
+    )
+    expect(differences(kept.map(comparable), skipped.map(comparable))).toEqual(
+      []
+    )
+
+    // The fixtures reach the cases they're for.
+    const find = (metrics: ContractMetric[], contractId: string) =>
+      metrics.find((m) => m.contractId === contractId)!
+    expect(find(skipped, 'young').from?.day.profit).not.toBeCloseTo(0)
+    expect(find(all, 'young').totalShares.NO).toBe(0)
+    expect(find(skipped, 'young').totalShares.NO).toBeUndefined()
+    expect(find(all, 'tie').maxSharesOutcome).toBe('NO')
+    expect(find(skipped, 'tie').maxSharesOutcome).toBe('YES')
   })
 
   it('only differs in lastBetTime when the latest row is an unfilled order', () => {
