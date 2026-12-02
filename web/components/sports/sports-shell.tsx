@@ -27,7 +27,10 @@ import { UpcomingMarkets } from './upcoming-markets'
 /**
  * The frame every sports page shares: the sport navigation is the header
  * (sticky), with a responsive game board or market columns under it. The page
- * title is for screen readers and search engines only.
+ * title is for screen readers and search engines only. Beside the sidebar it
+ * takes the right margin too (10 of the site's 12 columns, as a market page
+ * does from xl): there's no right column here, and the board fits three games
+ * across from about 1200px.
  */
 export function SportsShell(props: {
   selected: SportSelection
@@ -59,7 +62,7 @@ export function SportsShell(props: {
     children,
   } = props
   return (
-    <Page trackPageView={trackPageView} className="min-w-0">
+    <Page trackPageView={trackPageView} className="min-w-0 lg:col-span-10">
       <SEO {...seo} />
       <Col className="w-full min-w-0 gap-3 px-3 sm:px-6">
         <h1 className="sr-only">{heading}</h1>
