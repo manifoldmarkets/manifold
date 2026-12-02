@@ -1,6 +1,7 @@
 import { groupBy } from 'lodash'
 import { SupabaseDirectClient } from 'shared/supabase/init'
 import { loadSportsIndex } from 'shared/supabase/sports-index'
+import { isSportsBdlEnabled } from 'common/bdl/rollout'
 import { HIDE_FROM_LEADERBOARD_USER_IDS } from 'common/envs/constants'
 import { MANIFOLD_SPORTS_USER_IDS } from 'common/sports'
 import {
@@ -15,8 +16,9 @@ import {
 
 // The boards cover every MANA market in a topic under Sports, ranked markets
 // only, like the topic leaderboards. Each market counts toward All, its
-// sport, its sport's family (Basketball for the NBA), and each other topic
-// under Sports whose page covers it.
+// sport, its sport's family (Basketball for the NBA; only while the sports
+// navigation that has those pages is on), and each other topic under Sports
+// whose page covers it.
 
 // Ranks everyone in `scores` (board, user_id, score) on each board, best
 // first, leaving out banned users and the accounts in $3, and writes them to
@@ -117,6 +119,7 @@ export async function rebuildSportsLeaderboards(
 
   // A row per market and board it counts toward.
   const byGroupId = topicBoardsByGroupId(index)
+  const families = isSportsBdlEnabled()
   const profit = { ids: [] as string[], boards: [] as string[] }
   const creator = { ids: [] as string[], boards: [] as string[] }
   for (const m of markets) {
@@ -127,7 +130,8 @@ export async function rebuildSportsLeaderboards(
         groupIds: m.group_ids,
       },
       index,
-      byGroupId
+      byGroupId,
+      { families }
     )
     // Like the topic leaderboards: polls and bounties don't count for creators.
     const forCreators = m.outcome_type !== 'POLL' && m.outcome_type !== 'BOUNTY'

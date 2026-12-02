@@ -397,6 +397,22 @@ describe('sports leaderboards', () => {
     }
   })
 
+  it('builds no family boards while the sports navigation is off', async () => {
+    process.env.NEXT_PUBLIC_SPORTS_BDL_ENABLED = 'false'
+    try {
+      // The twelve less Football's two: the NFL keeps its own.
+      expect(await rebuildSportsLeaderboards(pg, NOW + 700)).toBe(10)
+      expect(await board('football')).toEqual({ profit: [], creator: [] })
+      expect((await board('nfl')).profit).toEqual([
+        ['bob', 200],
+        ['alice', 100],
+        ['dave', 30],
+      ])
+    } finally {
+      delete process.env.NEXT_PUBLIC_SPORTS_BDL_ENABLED
+    }
+  })
+
   it('replaces every board, so a sport that empties out loses its board', async () => {
     await db.exec(`delete from group_contracts where group_id = '${CYCLING}'`)
     expect(await rebuildSportsLeaderboards(pg, NOW + 1000)).toBe(10)

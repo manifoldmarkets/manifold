@@ -1,5 +1,5 @@
 import { uniq } from 'lodash'
-import { isBdlLeagueKey } from 'common/bdl/leagues'
+import { BDL_LEAGUES, BdlLeagueKey, isBdlLeagueKey } from 'common/bdl/leagues'
 import { sportsFamily } from 'common/sports-navigation-family'
 import {
   AnySportKey,
@@ -48,16 +48,39 @@ export type SportsLeaderboards = Record<
   you?: Record<SportsLeaderboardKind, SportsLeaderboardPosition | null>
 }
 
+type LeaderboardMarket = {
+  sportsLeague?: string | null
+  /** The pipeline's league (common/bdl/leagues), when it has one. */
+  sportsLeagueKey?: string | null
+  groupIds: readonly string[]
+}
+
+const leagueOf = (market: LeaderboardMarket): BdlLeagueKey | undefined =>
+  market.sportsLeagueKey && isBdlLeagueKey(market.sportsLeagueKey)
+    ? market.sportsLeagueKey
+    : undefined
+
+// The sport a market's games show under: its pipeline league's, as on the
+// game cards, else what sportForMarket makes of its league name and topics.
+function nativeSport(market: LeaderboardMarket, index: SportsIndex) {
+  const league = leagueOf(market)
+  const byLeague = league ? BDL_LEAGUES[league].sportKey : undefined
+  return byLeague && byLeague !== 'other'
+    ? byLeague
+    : sportForMarket(market, index)
+}
+
 /**
  * The sport whose boards a market counts toward, besides All: the one its
- * games and markets show under (see sportForMarket). Markets that sit under
- * Sports without a sport of their own count toward All only.
+ * games and markets show under (its pipeline league's, else see
+ * sportForMarket). Markets that sit under Sports without a sport of their own
+ * count toward All only.
  */
 export function leaderboardSportForMarket(
-  market: { sportsLeague?: string | null; groupIds: readonly string[] },
+  market: LeaderboardMarket,
   index: SportsIndex
 ): AnySportKey | undefined {
-  const sport = sportForMarket(market, index)
+  const sport = nativeSport(market, index)
   return sport === 'other' ? undefined : sport
 }
 
@@ -84,18 +107,10 @@ export function topicBoardsByGroupId(
  * a sport in no family, and undefined for a market with no sport.
  */
 export function leaderboardFamilyForMarket(
-  market: {
-    sportsLeague?: string | null
-    sportsLeagueKey?: string | null
-    groupIds: readonly string[]
-  },
+  market: LeaderboardMarket,
   index: SportsIndex
 ): string | undefined {
-  const league =
-    market.sportsLeagueKey && isBdlLeagueKey(market.sportsLeagueKey)
-      ? market.sportsLeagueKey
-      : undefined
-  const family = sportsFamily(sportForMarket(market, index), league)
+  const family = sportsFamily(nativeSport(market, index), leagueOf(market))
   return family === 'other' ? undefined : family
 }
 
@@ -105,18 +120,22 @@ export function leaderboardFamilyForMarket(
  * topic under Sports whose page covers it (the topic and the ones under it).
  * So a Premier League market counts toward Premier League, Soccer and All, and
  * an NBA market toward NBA, Basketball and All.
+ *
+ * Pass `families: false` while the sports navigation is off: its pages are
+ * the sports themselves, so /sports/football is the generic Football sport
+ * again and its board must not hold the NFL's.
  */
 export function leaderboardBoardsForMarket(
-  market: {
-    sportsLeague?: string | null
-    sportsLeagueKey?: string | null
-    groupIds: readonly string[]
-  },
+  market: LeaderboardMarket,
   index: SportsIndex,
-  byGroupId = topicBoardsByGroupId(index)
+  byGroupId = topicBoardsByGroupId(index),
+  opts: { families?: boolean } = {}
 ): string[] {
   const sport = leaderboardSportForMarket(market, index)
-  const family = leaderboardFamilyForMarket(market, index)
+  const family =
+    opts.families === false
+      ? undefined
+      : leaderboardFamilyForMarket(market, index)
   return uniq([
     'all',
     ...(sport ? [sport] : []),

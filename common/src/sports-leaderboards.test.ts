@@ -182,7 +182,39 @@ describe('family boards', () => {
     ).toEqual(['all'])
   })
 
-  it('serves the family boards from the leaderboards endpoint', () => {
+  it("goes by a pipeline market's league before its topics", () => {
+    // A CS2 series tagged with Sports alone: Esports, as on its game card.
+    expect(
+      boardsOf({
+        groupIds: [SPORTS_DEFAULT_GROUP_ID],
+        sportsLeague: 'CS2',
+        sportsLeagueKey: 'cs',
+      })
+    ).toEqual(['all', 'esports'])
+    expect(
+      boardsOf({
+        groupIds: [SPORTS_DEFAULT_GROUP_ID],
+        sportsLeagueKey: 'ncaaw',
+      })
+    ).toEqual(['all', 'wncaab', 'basketball'])
+  })
+
+  it('leaves the family boards out while the sports navigation is off', () => {
+    const market = { groupIds: [topic('nba')] }
+    expect(
+      leaderboardBoardsForMarket(market, index, undefined, { families: false })
+    ).toEqual(['all', 'nba'])
+    expect(
+      leaderboardBoardsForMarket(
+        { groupIds: [topic('football')] },
+        index,
+        undefined,
+        { families: false }
+      )
+    ).toEqual(['all', 'football'])
+  })
+
+  it('accepts the family keys in the leaderboards request', () => {
     for (const sport of [
       'basketball',
       'football',
