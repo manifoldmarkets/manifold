@@ -23,6 +23,8 @@ import { formatMoney, shortFormatNumber } from 'common/util/format'
 import { Col } from 'web/components/layout/col'
 import { Row } from 'web/components/layout/row'
 import {
+  canLinkTo,
+  createMarketHref,
   GameLinkedMarkets,
   RelatedHost,
 } from 'web/components/sports/game-related-markets'
@@ -906,6 +908,7 @@ function GameListRow(props: GameRowProps) {
             onToggle={() => setPropsOpen((open) => !open)}
             label={matchupLabel}
             trayId={trayId}
+            host={game}
           />
           {onToggleLike && (
             <button
@@ -995,8 +998,9 @@ function ListStakes(props: {
 }
 
 /**
- * A list row's way to the markets on it: "+n", or a plus when there are none
- * yet (the tray has "Add a market").
+ * A list row's way to the markets on it: "+n" opens them under the row. With
+ * none yet it's a plus that goes straight to making one for `host`, while
+ * `host` is open.
  */
 export function ListPropsToggle(props: {
   count: number
@@ -1005,14 +1009,31 @@ export function ListPropsToggle(props: {
   /** What the markets are about, for screen readers. */
   label: string
   trayId: string
+  /** What a new market links to. */
+  host: RelatedHost
 }) {
-  const { count, open, onToggle, label, trayId } = props
+  const { count, open, onToggle, label, trayId, host } = props
+  if (count === 0)
+    // A closed game takes no new linked markets.
+    return !canLinkTo(host) ? null : (
+      <Link
+        href={createMarketHref(host)}
+        onClick={() =>
+          track('sports create related market', { contractId: host.id })
+        }
+        aria-label={`Add a market on ${label}`}
+        title="Add a market"
+        className={clsx(LIST_CONTROL_CLASS, 'min-w-[2rem] px-1.5')}
+      >
+        <PlusIcon className="h-4 w-4" aria-hidden />
+      </Link>
+    )
   return (
     <button
       type="button"
       aria-expanded={open}
       aria-controls={trayId}
-      aria-label={`Props & more for ${label}${count > 0 ? `, ${count}` : ''}`}
+      aria-label={`Props & more for ${label}, ${count}`}
       title="Props & more"
       onClick={onToggle}
       className={clsx(
@@ -1021,7 +1042,7 @@ export function ListPropsToggle(props: {
         open && 'bg-primary-100 text-primary-700'
       )}
     >
-      {count > 0 ? `+${count}` : <PlusIcon className="h-4 w-4" aria-hidden />}
+      +{count}
     </button>
   )
 }
@@ -1466,6 +1487,91 @@ export function useProbFlash(pct: number): 'up' | 'down' | null {
     return () => clearTimeout(t)
   }, [pct])
   return flash
+}
+
+/**
+ * A game's status and score, compact, with whatever goes under it (its
+ * props): the top of the game's own market page, where the bets are the
+ * page's.
+ */
+export function GameScoreSummary(props: {
+  game: ScheduleGame
+  children?: ReactNode
+}) {
+  const { game, children } = props
+  const score = gameScore(game)
+  const teams = getGameDisplayTeams(game)
+  const details = isSportsBdlEnabled() ? scoreboardDetailLines(game) : []
+  const live = game.status === 'live'
+  return (
+    <section
+      aria-label={`${teams[0].team.name} vs ${teams[1].team.name}`}
+      className="border-ink-200 bg-canvas-0 overflow-hidden rounded-xl border"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-3 pt-2">
+        <GameWhen game={game} />
+        <span className="text-ink-500 text-xs">
+          {game.league} · {dayjs(game.startTime).format('ddd, MMM D')}
+        </span>
+      </div>
+      <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-3 px-3 py-2.5">
+        {teams.map(({ team }, index) => (
+          <div
+            key={team.answerId}
+            className={clsx(
+              'flex min-w-0 items-center gap-2',
+              index === 0 ? 'col-start-1' : 'col-start-3 flex-row-reverse'
+            )}
+          >
+            <TeamBadge team={team} />
+            <span
+              className={clsx(
+                'text-ink-1000 min-w-0 text-sm font-semibold leading-tight [text-wrap:balance]',
+                index === 1 && 'text-right',
+                game.winnerAnswerId &&
+                  game.winnerAnswerId !== team.answerId &&
+                  'text-ink-500'
+              )}
+            >
+              {team.name}
+              {game.winnerAnswerId === team.answerId && (
+                <span className="text-ink-600 ml-1" aria-label="winner">
+                  ✓
+                </span>
+              )}
+            </span>
+          </div>
+        ))}
+        <div className="col-start-2 row-start-1 text-center">
+          {score ? (
+            <span
+              className={clsx(
+                'whitespace-nowrap text-xl font-bold tabular-nums',
+                live ? 'text-scarlet-600' : 'text-ink-1000'
+              )}
+              aria-label={teams
+                .map(({ team, side }) => `${team.name} ${score[side]}`)
+                .join(', ')}
+            >
+              {score[teams[0].side]}
+              <span className="text-ink-400 mx-1.5 font-normal">–</span>
+              {score[teams[1].side]}
+            </span>
+          ) : (
+            <span className="text-ink-400 text-sm font-medium">vs</span>
+          )}
+        </div>
+      </div>
+      {details.length > 0 && (
+        <ul className="text-ink-500 flex flex-wrap gap-x-3 gap-y-1 px-3 pb-2 text-xs tabular-nums">
+          {details.map((detail) => (
+            <li key={detail}>{detail}</li>
+          ))}
+        </ul>
+      )}
+      {children}
+    </section>
+  )
 }
 
 export function GameRowSkeleton(props: { variant?: 'compact' | 'card' }) {

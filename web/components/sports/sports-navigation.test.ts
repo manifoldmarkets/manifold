@@ -47,7 +47,7 @@ const go = (path: string) => {
 test('every view and league round-trips through a shareable sports URL', () => {
   assert.deepEqual(
     SPORTS_VIEWS.map(([, title]) => title),
-    ['Schedule', 'Live', 'Results', 'All markets', 'My picks']
+    ['Schedule', 'Live', 'Results', 'Futures', 'My picks']
   )
   for (const league of BDL_LEAGUE_KEYS) {
     const family = sportsFamily(BDL_LEAGUES[league].sportKey, league)
@@ -107,6 +107,7 @@ test('legacy games, tools and live links remain usable', () => {
   assert.equal(sportsView(undefined, 'live'), 'live')
   assert.equal(sportsView('picks', 'live'), 'picks')
   assert.equal(sportsView('leaderboards'), 'leaderboards')
+  assert.equal(sportsView('markets'), 'futures')
   assert.equal(sportsView('topic'), 'topic')
 })
 

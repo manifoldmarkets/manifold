@@ -15,6 +15,7 @@ import {
   ScheduleGame,
   SPORT_BY_KEY,
 } from 'common/sports-schedule'
+import { formatSportsPrice } from 'common/sports-price'
 import { removeEmojis } from 'common/util/string'
 import {
   getCustomYesButtonText,
@@ -153,7 +154,8 @@ export function GameLinkedMarkets(props: {
     !rest.data &&
     !rest.error
 
-  const addMarket = (
+  // A market can only be linked to one that's still open.
+  const addMarket = canLinkTo(game) && (
     <Link
       href={createMarketHref(game)}
       onClick={() =>
@@ -165,6 +167,35 @@ export function GameLinkedMarkets(props: {
       Add a market
     </Link>
   )
+
+  // No markets on it yet: a slim way to make one, not an empty tray; and
+  // nothing once it's closed.
+  if (ids.length === 0)
+    return !addMarket ? (
+      <div className={clsx(fill && 'flex flex-1 flex-col')}>{matchup}</div>
+    ) : (
+      <div className={clsx(fill && 'flex flex-1 flex-col')}>
+        {matchup}
+        <div
+          className={clsx(
+            'flex justify-end border-t',
+            matchup ? 'border-primary-200' : 'border-ink-100'
+          )}
+        >
+          <Link
+            href={createMarketHref(game)}
+            onClick={() =>
+              track('sports create related market', { contractId: game.id })
+            }
+            aria-label={`Add a market on ${label}`}
+            className="text-ink-500 hover:text-primary-700 focus-visible:ring-primary-500 flex h-8 items-center gap-1 rounded-lg px-3 text-xs font-medium focus-visible:ring-2"
+          >
+            <PlusIcon className="h-3.5 w-3.5" aria-hidden />
+            Add a market
+          </Link>
+        </div>
+      </div>
+    )
 
   if (featured) {
     const sidebarIds = ids.slice(0, HERO_PREVIEW_ROWS)
@@ -462,7 +493,11 @@ function PropsSkeleton({ count }: { count: number }) {
 // slugs (the same as duplicating a market). The new market is linked to the
 // game, so it lists here. Its deadline defaults to the game's current deadline;
 // the creator can override it, and later game updates do not change it.
-function createMarketHref(game: RelatedHost) {
+/** Whether a new market can still be linked to it: it hasn't closed. */
+export const canLinkTo = (game: Pick<RelatedHost, 'closeTime'>) =>
+  game.closeTime > Date.now()
+
+export function createMarketHref(game: RelatedHost) {
   const slug = SPORT_BY_KEY[game.sport]?.slug
   const params = {
     q: `${game.question.replace(/\s*\[official\]\s*$/i, '')}: `,
@@ -643,7 +678,7 @@ export function RelatedMarketRow(props: {
             <span key={a.id} className="text-ink-500 text-xs">
               <span className={clsx('text-ink-700')}>{a.text}</span>{' '}
               <span className="font-semibold tabular-nums">
-                {Math.round(a.prob * 100)}%
+                {formatSportsPrice(a.prob)}
               </span>
             </span>
           ))}

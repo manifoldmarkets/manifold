@@ -23,6 +23,10 @@ export type FeedView = 'cards' | 'compact'
 export function GameFeedTools(props: {
   query: string
   onQuery: (query: string) => void
+  /** "Search fights": what the search looks through. */
+  searchLabel: string
+  /** "Search teams", "Search fighters". */
+  searchPlaceholder: string
   /** The Show choices this view offers; none or one means no Show group. */
   filters: { value: FeedFilter; label: string; count?: number }[]
   filter: FeedFilter
@@ -45,7 +49,12 @@ export function GameFeedTools(props: {
     (!sortDisabled && sort !== 'time' ? 1 : 0)
   return (
     <div className="flex items-center gap-1">
-      <SearchToggle query={props.query} onQuery={props.onQuery} />
+      <SearchToggle
+        query={props.query}
+        onQuery={props.onQuery}
+        label={props.searchLabel}
+        placeholder={props.searchPlaceholder}
+      />
       <Popover className="relative">
         <PopoverButton
           aria-label={active > 0 ? `Filters, ${active} on` : 'Filters'}
@@ -123,7 +132,7 @@ export function GameFeedTools(props: {
               onChange={props.onSort}
               disabled={sortDisabled}
               note={
-                sortDisabled ? 'Live games run in start-time order.' : undefined
+                sortDisabled ? 'Live now runs in start-time order.' : undefined
               }
               options={[
                 { key: 'time', label: 'Start time' },
@@ -171,11 +180,18 @@ export function GameFeedTools(props: {
   )
 }
 
-function SearchToggle(props: {
+/**
+ * A search icon that opens into a field, and folds back once it's emptied and
+ * left. It opens on its own when there's a search already (a shared link).
+ */
+export function SearchToggle(props: {
   query: string
   onQuery: (query: string) => void
+  /** What's searched, for the button and the field: "Search games". */
+  label: string
+  placeholder: string
 }) {
-  const { query, onQuery } = props
+  const { query, onQuery, label, placeholder } = props
   const [open, setOpen] = useState(false)
   const input = useRef<HTMLInputElement>(null)
   // Opening the search is the click that asks for the field, so it takes focus.
@@ -190,8 +206,8 @@ function SearchToggle(props: {
     return (
       <button
         type="button"
-        aria-label="Search games"
-        title="Search games"
+        aria-label={label}
+        title={label}
         onClick={() => setOpen(true)}
         className="text-ink-600 hover:bg-canvas-100 focus-visible:ring-primary-500 flex h-9 w-9 items-center justify-center rounded-lg outline-none focus-visible:ring-2"
       >
@@ -199,12 +215,13 @@ function SearchToggle(props: {
       </button>
     )
   return (
-    <div className="border-ink-200 bg-canvas-0 focus-within:border-primary-400 focus-within:ring-primary-200 flex h-9 w-[min(13rem,calc(100vw-7rem))] items-center gap-1.5 rounded-lg border pl-2 focus-within:ring-2">
+    <div className="border-ink-200 bg-canvas-0 focus-within:border-primary-400 focus-within:ring-primary-200 flex h-9 w-[min(13rem,calc(100vw-15rem))] items-center gap-1.5 rounded-lg border pl-2 focus-within:ring-2">
       <SearchIcon className="text-ink-400 h-3.5 w-3.5 shrink-0" />
       <input
         ref={input}
-        aria-label="Search loaded games"
-        placeholder="Search teams"
+        aria-label={label}
+        placeholder={placeholder}
+        enterKeyHint="search"
         value={query}
         onChange={(event) => onQuery(event.target.value)}
         onKeyDown={(event) => event.key === 'Escape' && close()}
@@ -214,7 +231,7 @@ function SearchToggle(props: {
       <button
         type="button"
         onClick={close}
-        aria-label="Close game search"
+        aria-label="Clear search"
         className="text-ink-500 flex h-9 w-8 shrink-0 items-center justify-center"
       >
         <XIcon className="h-3.5 w-3.5" />

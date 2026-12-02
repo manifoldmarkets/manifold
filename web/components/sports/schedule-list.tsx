@@ -9,7 +9,7 @@ import {
   raceSessionSearchText,
   RaceWeekend,
 } from 'common/race-weekends'
-import { ScheduleGame } from 'common/sports-schedule'
+import { ScheduleGame, SportInfo } from 'common/sports-schedule'
 import { selectSpotlight } from 'common/sports-spotlight'
 import { formatMoney } from 'common/util/format'
 import { Col } from 'web/components/layout/col'
@@ -26,7 +26,16 @@ import { usePersistentLocalState } from 'web/hooks/use-persistent-local-state'
 import { firebaseLogin } from 'web/lib/firebase/users'
 import { BoardGrid } from './board-grid'
 import { TileKind } from './board-layout'
-import { GameFeedTools } from './game-feed-tools'
+import { FeedFilter, GameFeedTools } from './game-feed-tools'
+import { SearchAllMarkets } from './sports-market-sections'
+import {
+  countNoun,
+  EventNoun,
+  itemsNoun,
+  pluralNoun,
+  searchPlaceholder,
+} from './sports-nouns'
+import { useBoardQuery, useSearchText } from './sports-url-state'
 import { useGameLikes } from './use-game-likes'
 import { useGamePositions } from './use-game-positions'
 import {
@@ -92,6 +101,13 @@ export function GameFeed(props: {
    * Null while that slot mounts; left out, they sit above the board.
    */
   toolsSlot?: HTMLElement | null
+  /**
+   * The sport a search that finds no loaded game offers to search every
+   * market of. Left out, there's no such link.
+   */
+  searchScope?: SportInfo | 'all'
+  /** What this page's events are called when there are none to go by. */
+  noun?: EventNoun
 }) {
   const {
     games,
@@ -104,14 +120,28 @@ export function GameFeed(props: {
     spotlight,
     belowFeatured,
     empty,
+    searchScope,
   } = props
-  const [query, setQuery] = useState('')
-  const [localFilter, setFilter] = useState<'all' | 'live' | 'liked' | 'mine'>(
-    'all'
-  )
-  const filter = props.navigationView === 'live' ? 'live' : localFilter
-  const [date, setDate] = useState('all')
-  const [sort, setSort] = useState('time')
+  // The filters live in the URL (day, sort, show, q): a shared link opens
+  // the same board, and Back comes back to it.
+  const { state: board, update: setBoard } = useBoardQuery()
+  const [query, setQuery] = useSearchText(board.q, (q) => setBoard({ q }))
+  // The Show choices this view has: none on Live (it is the filter), Liked on
+  // Schedule (My picks is its own tab), all of them without the tabs.
+  const offered: FeedFilter[] =
+    props.navigationView === 'live'
+      ? []
+      : props.navigationView === 'schedule'
+      ? ['all', 'liked']
+      : ['all', 'live', 'liked', 'mine']
+  const filter: FeedFilter =
+    props.navigationView === 'live'
+      ? 'live'
+      : offered.includes(board.show)
+      ? board.show
+      : 'all'
+  const date = filter === 'live' ? 'all' : board.day
+  const sort = board.sort
   const [featuredId, setFeaturedId] = useState<string>()
   const [spotlightIds, setSpotlightIds] = useState<string[]>([])
   const [view, setView] = usePersistentLocalState<'cards' | 'compact'>(
@@ -221,15 +251,29 @@ export function GameFeed(props: {
     !featuredIds.has(item.id) &&
     !(isSession(item) && featuredWeekendIds.has(item.weekend.id))
   // Live games always run in kickoff order, including in the Live filter.
-  const live = filtered
-    .filter((g) => g.status === 'live' && listed(g))
+  // Each section counts what's on it, the featured card's games included, so
+  // Live now says what the Live tab does.
+  const liveAll = filtered
+    .filter((g) => g.status === 'live')
     .sort(compareGameStartTime)
-  const upcoming = filtered.filter((g) => g.status === 'upcoming' && listed(g))
-  const days = groupScheduleDays(upcoming)
+  const live = liveAll.filter(listed)
+  const days = groupScheduleDays(
+    filtered.filter((g) => g.status === 'upcoming')
+  ).map((day) => ({ ...day, listed: day.items.filter(listed) }))
   const allDays = groupScheduleDays(everything)
-  // A section with a session in it counts events, not games.
-  const unitFor = (items: FeedItem[]) =>
-    items.some(isSession) ? 'event' : 'game'
+  // A day picked from a shared link that isn't loaded yet keeps its chip.
+  const dayChoices = allDays.map((day) => ({ key: day.key, label: day.label }))
+  if (date !== 'all' && !dayChoices.some((day) => day.key === date))
+    dayChoices.push({ key: date, label: dayjs(date).format('dddd') })
+  // Games, fights, races: a section of several kinds counts events.
+  const pageNoun = itemsNoun(everything, props.noun)
+  const plural = pluralNoun(pageNoun)
+  const sectionNoun = (items: FeedItem[]) => itemsNoun(items, pageNoun)
+  // Filters the visitor chose (the Live tab's own filter isn't one).
+  const narrowed =
+    (filter !== 'all' && props.navigationView !== 'live') ||
+    date !== 'all' ||
+    !!normalized
   // What the My bets filter adds up: the stake on each game it shows.
   const myStakes: GameStake[] =
     filter === 'mine'
@@ -242,13 +286,11 @@ export function GameFeed(props: {
     (filter === 'liked' || filter === 'mine') && likes.user === null
   const reset = () => {
     setQuery('')
-    setDate('all')
-    setFilter('all')
-    setSort('time')
+    setBoard({ q: '', day: 'all', show: 'all', sort: 'time' })
   }
   const filterOptions = (
     [
-      { value: 'all', label: 'All games', count: everything.length },
+      { value: 'all', label: `All ${plural}`, count: everything.length },
       {
         value: 'live',
         label: 'Live',
@@ -268,28 +310,24 @@ export function GameFeed(props: {
         count: positions.loading ? undefined : stakedCount,
       },
     ] as const
-  ).filter(
-    (item) =>
-      !props.navigationView ||
-      (props.navigationView === 'schedule' &&
-        (item.value === 'all' || item.value === 'liked'))
-  )
+  ).filter((item) => offered.includes(item.value))
   const tools = (
     <GameFeedTools
       query={query}
       onQuery={setQuery}
+      searchLabel={`Search ${plural}`}
+      searchPlaceholder={searchPlaceholder(pageNoun)}
       filters={[...filterOptions]}
       filter={filter}
-      onFilter={(next) => {
-        setFilter(next)
-        setDate('all')
-      }}
-      days={allDays.map((day) => ({ key: day.key, label: day.label }))}
+      onFilter={(next) => setBoard({ show: next, day: 'all' })}
+      days={dayChoices}
       date={date}
-      onDate={setDate}
+      onDate={(day) => setBoard({ day })}
       showDates={filter !== 'live'}
       sort={sort}
-      onSort={setSort}
+      onSort={(next) =>
+        setBoard({ sort: next === 'volume' ? 'volume' : 'time' })
+      }
       sortDisabled={filter === 'live'}
       view={view}
       onView={setView}
@@ -366,23 +404,41 @@ export function GameFeed(props: {
       </Col>
     )
   }
+  const placedTools =
+    props.toolsSlot === undefined ? (
+      <div className="flex justify-end">{tools}</div>
+    ) : (
+      props.toolsSlot && createPortal(tools, props.toolsSlot)
+    )
   if (
     everything.length === 0 ||
     (props.navigationView === 'live' &&
       !everything.some((item) => item.status === 'live'))
   )
-    return <>{empty}</>
+    // Nothing to search here; a search from a shared link can still be
+    // cleared, or taken to the sport's markets.
+    return normalized ? (
+      <Col className="gap-3">
+        {placedTools}
+        {searchScope && (
+          <SearchAllMarkets
+            query={query}
+            sport={searchScope}
+            className="px-1"
+          />
+        )}
+        {empty}
+      </Col>
+    ) : (
+      <>{empty}</>
+    )
 
   return (
     <div className="min-w-0">
       <Col className="min-w-0 gap-5">
         <div className="space-y-2">
-          {props.toolsSlot === undefined ? (
-            <div className="flex justify-end">{tools}</div>
-          ) : (
-            props.toolsSlot && createPortal(tools, props.toolsSlot)
-          )}
-          {hasFilters && (
+          {placedTools}
+          {narrowed && (
             <div
               className="text-ink-500 flex items-center justify-between gap-2 text-xs"
               role="status"
@@ -391,8 +447,8 @@ export function GameFeed(props: {
                 <MyBetsSummary stakes={myStakes} />
               ) : (
                 <span>
-                  {filtered.length} of {everything.length} loaded{' '}
-                  {sessions.length > 0 ? 'events' : 'games'}
+                  {filtered.length > 0 &&
+                    countNoun(filtered.length, sectionNoun(filtered))}
                 </span>
               )}
               {(props.navigationView !== 'live' || !!query) && (
@@ -445,12 +501,12 @@ export function GameFeed(props: {
             <h3 className="text-ink-900 font-semibold">
               {filter === 'liked'
                 ? !likes.user && !likes.loading
-                  ? 'Sign in to see your liked games'
+                  ? `Sign in to see your liked ${plural}`
                   : likes.error
                   ? 'Your likes are unavailable'
                   : likes.loading
-                  ? 'Loading your liked games…'
-                  : 'No liked games here yet'
+                  ? `Loading your liked ${plural}…`
+                  : `No liked ${plural} here yet`
                 : filter === 'mine'
                 ? needsSignIn
                   ? 'Sign in to see your bets'
@@ -458,30 +514,39 @@ export function GameFeed(props: {
                   ? 'Your bets are unavailable'
                   : positions.loading
                   ? 'Loading your bets…'
-                  : 'No bets on these games yet'
+                  : `No bets on these ${plural} yet`
+                : normalized
+                ? `No ${plural} match "${query.trim()}"`
                 : filter === 'live'
-                ? sessions.length > 0
-                  ? 'Nothing live right now'
-                  : 'No games live right now'
-                : sessions.length > 0
-                ? 'Nothing matches'
-                : 'No matching games'}
+                ? 'Nothing live right now'
+                : 'Nothing matches'}
             </h3>
             <p className="text-ink-500 mt-1 text-sm">
               {filter === 'liked'
-                ? 'Heart a game to add it to your Manifold likes.'
+                ? `Heart a ${pageNoun} to add it to your Manifold likes.`
                 : filter === 'mine'
                 ? 'Tap a price to back a team. Your picks and open orders show up here.'
-                : 'Try another date, team, or filter.'}
+                : normalized && hasMore
+                ? `Only the ${plural} loaded so far are searched.`
+                : 'Try another date, name, or filter.'}
             </p>
+            {normalized && searchScope && (
+              <SearchAllMarkets
+                query={query}
+                sport={searchScope}
+                className="mt-2"
+              />
+            )}
             {(props.navigationView !== 'live' || !!query) && (
-              <button
-                type="button"
-                onClick={needsSignIn ? firebaseLogin : reset}
-                className="text-primary-700 mt-3 min-h-[40px] text-sm font-bold"
-              >
-                {needsSignIn ? 'Sign in' : 'Show all games'}
-              </button>
+              <div>
+                <button
+                  type="button"
+                  onClick={needsSignIn ? firebaseLogin : reset}
+                  className="text-primary-700 mt-1 min-h-[40px] text-sm font-bold"
+                >
+                  {needsSignIn ? 'Sign in' : `Show all ${plural}`}
+                </button>
+              </div>
             )}
           </div>
         )}
@@ -489,24 +554,29 @@ export function GameFeed(props: {
           <Col className="gap-2">
             <SectionHeader
               label="Live now"
-              count={live.length}
-              unit={unitFor(live)}
+              count={liveAll.length}
+              unit={sectionNoun(liveAll)}
+              plural={pluralNoun(sectionNoun(liveAll))}
               accent
             />
             {renderItems(live)}
           </Col>
         )}
-        {days.map((day) => (
-          <Col key={day.key} className="gap-2">
-            <SectionHeader
-              label={day.label}
-              sublabel={dayjs(day.key).format('MMM D')}
-              count={day.items.length}
-              unit={unitFor(day.items)}
-            />
-            {renderItems(day.items)}
-          </Col>
-        ))}
+        {days.map(
+          (day) =>
+            day.listed.length > 0 && (
+              <Col key={day.key} className="gap-2">
+                <SectionHeader
+                  label={day.label}
+                  sublabel={dayjs(day.key).format('MMM D')}
+                  count={day.items.length}
+                  unit={sectionNoun(day.items)}
+                  plural={pluralNoun(sectionNoun(day.items))}
+                />
+                {renderItems(day.listed)}
+              </Col>
+            )
+        )}
         {hasMore && filter !== 'live' ? (
           <>
             {hasFilters ? (
@@ -515,7 +585,7 @@ export function GameFeed(props: {
                 onClick={() => void loadMore()}
                 className="text-primary-700 border-ink-200 rounded-lg border p-3 text-sm font-semibold"
               >
-                Load more games to search
+                Load more {plural} to search
               </button>
             ) : (
               <>
@@ -526,8 +596,10 @@ export function GameFeed(props: {
           </>
         ) : (
           <p className="text-ink-400 px-1 text-center text-xs">
-            {filter === 'live' ? 'All live games' : 'All available games'} ·
-            Times shown in your local time zone
+            {filter === 'live'
+              ? `All live ${plural}`
+              : `All upcoming ${plural}`}{' '}
+            · Times shown in your local time zone
           </p>
         )}
       </Col>
@@ -569,7 +641,7 @@ function MyBetsSummary(props: { stakes: GameStake[] }) {
 }
 
 /** The compact view's rows, in one box with a line between each. */
-function GameList(props: { children: ReactNode }) {
+export function GameList(props: { children: ReactNode }) {
   return (
     <div className="bg-canvas-0 border-ink-200 divide-ink-200 min-w-0 divide-y rounded-xl border">
       {props.children}
@@ -601,9 +673,12 @@ export function SectionHeader(props: {
   count?: number
   /** Noun for the count: "game" (default) or "market". */
   unit?: string
+  /** The noun's plural, when it isn't the noun and an s ("matches"). */
+  plural?: string
   accent?: boolean
 }) {
   const { label, sublabel, count, accent, unit = 'game' } = props
+  const plural = props.plural ?? `${unit}s`
   return (
     <Row className="flex-wrap items-baseline gap-x-2 gap-y-1 px-1">
       {accent && (
@@ -620,7 +695,7 @@ export function SectionHeader(props: {
       {sublabel && <span className="text-ink-500 text-xs">{sublabel}</span>}
       {count !== undefined && (
         <span className="text-ink-500 ml-auto whitespace-nowrap text-xs">
-          {count} {count === 1 ? unit : `${unit}s`}
+          {count} {count === 1 ? unit : plural}
         </span>
       )}
     </Row>
