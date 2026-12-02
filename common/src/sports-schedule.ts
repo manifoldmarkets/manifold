@@ -578,12 +578,13 @@ export const CURATED_SPORTS: SportInfo[] = SPORT_CATEGORIES.map((cat) =>
 export const SPORT_KEY_RE = /^[a-z0-9_-]{1,100}$/
 
 // A topic sport's key is its slug, unless that is already taken, including
-// by a family's URL ('motorsport').
+// by a family with its own URL: its key ('racing') and URL ('motorsport').
 const RESERVED_SPORT_KEYS = new Set<string>([
   'all',
   'live',
   'other',
   ...SPORT_CATEGORIES.map((s) => s.key),
+  ...Array.from(SPORT_SLUGS.keys()),
   ...Array.from(SPORT_SLUGS.values()),
 ])
 

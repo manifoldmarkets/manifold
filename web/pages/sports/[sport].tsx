@@ -52,8 +52,10 @@ export default function SportPage() {
     : router.query.sport
   const slug =
     raw && SPORT_KEY_RE.test(raw.toLowerCase()) ? raw.toLowerCase() : undefined
-  // /sports/motorsport is the 'racing' family.
-  const key = slug && sportFromSlug(slug)
+  // /sports/motorsport is the 'racing' family, which only exists with the
+  // new navigation: without it, F1's own page.
+  const family = slug && sportFromSlug(slug)
+  const key = family === 'racing' && !isSportsBdlEnabled() ? 'f1' : family
   useSaveScroll(`sports-${key ?? ''}`, true)
   // One URL per sport, and All is /sports. /sports/racing moves to
   // /sports/motorsport.
@@ -66,17 +68,17 @@ export default function SportPage() {
         : sportPath(key),
       'http://localhost'
     )
-    // Keep the rest of the query (a referrer, campaign tags) and the anchor.
-    for (const [name, value] of Object.entries(router.query)) {
-      if (name === 'sport' || (bdl && (name === 'tab' || name === 'league')))
-        continue
-      for (const v of Array.isArray(value) ? value : [value])
-        if (v !== undefined) target.searchParams.append(name, v)
-    }
-    const hash = router.asPath.split('#')[1]
-    void router.replace(
-      target.pathname + target.search + (hash ? '#' + hash : '')
-    )
+    // Keep the rest of the query (a referrer, campaign tags) and the anchor,
+    // read from the URL itself: router.query also holds the route's `sport`.
+    const hashAt = router.asPath.indexOf('#')
+    const path = hashAt < 0 ? router.asPath : router.asPath.slice(0, hashAt)
+    const hash = hashAt < 0 ? '' : router.asPath.slice(hashAt)
+    const current = new URL(path, 'http://localhost').searchParams
+    current.forEach((value, name) => {
+      if (!bdl || (name !== 'tab' && name !== 'league'))
+        target.searchParams.append(name, value)
+    })
+    void router.replace(target.pathname + target.search + hash)
   }, [raw, key])
 
   const ready = router.isReady && !!key && key !== 'all'
