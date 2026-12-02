@@ -1315,7 +1315,11 @@ export interface SportsScheduleResponse {
   games: ScheduleGame[]
   /** Recent reported finals and resolved games from the first schedule read. */
   results?: ScheduleGame[]
-  /** Public leagues represented in this scope, before league filtering and paging. */
+  /**
+   * Public leagues represented in this scope, before league filtering and
+   * paging. On one sport of a family (/sports/nba), the whole family's
+   * (Basketball's), which can each be picked there with `league`.
+   */
   availableLeagues?: BdlLeagueKey[]
   /** Pass as `cursor` for the next page of upcoming games; null at the end. */
   nextCursor: string | null

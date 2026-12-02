@@ -109,6 +109,33 @@ export const sportsSchedule: APIHandler<'sports-schedule'> = async (props) => {
         (navigation &&
           sportsFamily(m.sport, m.navigationLeagueKey ?? m.sportsLeagueKey) ===
             sport)
+  // One sport of a family (/sports/nba) lists the whole family's leagues
+  // (Basketball's), and any of them can be picked there: with one of those
+  // leagues the page reads like the family's.
+  const pageFamily =
+    !navigation || sport === 'all' || topicIds ? undefined : sportsFamily(sport)
+  const inPageFamily = (m: {
+    sport: AnySportKey
+    sportsLeagueKey?: BdlLeagueKey
+    navigationLeagueKey?: BdlLeagueKey
+  }) =>
+    pageFamily !== undefined &&
+    sportsFamily(m.sport, m.navigationLeagueKey ?? m.sportsLeagueKey) ===
+      pageFamily
+  const leagueInFamily =
+    league !== undefined &&
+    inPageFamily({
+      sport: BDL_LEAGUES[league].sportKey,
+      sportsLeagueKey: league,
+    })
+  const inScope = (
+    m: Parameters<typeof inPageFamily>[0],
+    groupIds: readonly string[]
+  ) => shows(m, groupIds) || (leagueInFamily && inPageFamily(m))
+  const inFamilyScope = (
+    m: Parameters<typeof inPageFamily>[0],
+    groupIds: readonly string[]
+  ) => inScope(m, groupIds) || inPageFamily(m)
   const racing = sport === 'f1' || (navigation && sport === 'racing')
   const [
     { games: official, groupIds: gameGroupIds, week: officialWeek },
@@ -305,16 +332,16 @@ export const sportsSchedule: APIHandler<'sports-schedule'> = async (props) => {
     w.sessions.flatMap((s) =>
       s.markets.flatMap((m) => raceGroupIds[m.id] ?? [])
     )
-  // The weekends this page shows: all of F1's on /sports/f1; on /sports,
-  // those within the games' horizon; on a topic's page, those with a market
-  // in the topic.
+  // The weekends this page shows: all of F1's on /sports/f1, and on /sports
+  // with the F1 league picked; otherwise on /sports, those within the games'
+  // horizon; on a topic's page, those with a market in the topic.
   const sportWeekends = cursor
     ? []
     : topicIds
     ? weekends.filter((w) => inTopic(weekendGroupIds(w)))
     : sport !== 'all' && !racing
     ? []
-    : racing
+    : racing || league === 'f1'
     ? weekends
     : weekends.filter(onBefore(horizon))
   const verifiedWeekend = (w: RaceWeekend) =>
@@ -369,7 +396,8 @@ export const sportsSchedule: APIHandler<'sports-schedule'> = async (props) => {
   let liveCount = 0
   for (const g of ordered) {
     if (g.status === 'finished') continue
-    counts[g.sport] = (counts[g.sport] ?? 0) + 1
+    const key = railCountKey(g)
+    counts[key] = (counts[key] ?? 0) + 1
     if (g.status === 'live') liveCount++
   }
   // An F1 session counts like a game: the rail shows how many are on.
@@ -381,14 +409,16 @@ export const sportsSchedule: APIHandler<'sports-schedule'> = async (props) => {
   // The feed: every live game on the first page, then upcoming games by
   // kickoff, `limit` at a time. A cursor continues after the last game the
   // client has.
-  const scopedGames = ordered.filter((g) => shows(g, gameGroupIds[g.id] ?? []))
+  const scopedGames = ordered.filter((g) =>
+    inScope(g, gameGroupIds[g.id] ?? [])
+  )
   const leagueGames = league
     ? scopedGames.filter((g) => g.navigationLeagueKey === league)
     : scopedGames
   const feed = leagueGames.filter((g) => g.status !== 'finished')
   const sportMarkets = cursor
     ? []
-    : upcoming.filter((m) => shows(m, m.groupIds))
+    : upcoming.filter((m) => inScope(m, m.groupIds))
   const leagueMarkets = league
     ? sportMarkets.filter((m) => m.sportsLeagueKey === league)
     : sportMarkets
@@ -413,13 +443,18 @@ export const sportsSchedule: APIHandler<'sports-schedule'> = async (props) => {
           .slice(0, MAX_UPCOMING_RETURNED),
         availableLeagues: uniq(
           [
-            ...scopedGames
+            ...ordered
               .filter(
                 (g) =>
-                  g.status !== 'finished' || g.isResolved || g.reportedFinal
+                  (g.status !== 'finished' ||
+                    g.isResolved ||
+                    g.reportedFinal) &&
+                  inFamilyScope(g, gameGroupIds[g.id] ?? [])
               )
               .map((g) => g.navigationLeagueKey),
-            ...sportMarkets.map((m) => m.sportsLeagueKey),
+            ...upcoming
+              .filter((m) => inFamilyScope(m, m.groupIds))
+              .map((m) => m.sportsLeagueKey),
             ...(hasVerifiedSession || hasOfficialTitle ? ['f1' as const] : []),
           ].filter((key): key is BdlLeagueKey => key !== undefined)
         ),
@@ -470,6 +505,14 @@ async function orWithoutLinks<T>(read: () => Promise<T>, fallback: T) {
     return fallback
   }
 }
+
+// A game the rail would count under Other goes under its league's family:
+// College Baseball's under Baseball. Every other game keeps its own sport,
+// which the rail groups into families itself.
+const railCountKey = (g: ScheduleGame): AnySportKey =>
+  g.sport === 'other'
+    ? sportsFamily(g.sport, g.navigationLeagueKey ?? g.sportsLeagueKey)
+    : g.sport
 
 // ─── Paging ───────────────────────────────────────────────────────────────────
 

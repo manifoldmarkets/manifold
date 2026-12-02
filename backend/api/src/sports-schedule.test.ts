@@ -19,6 +19,7 @@ import {
 import { sportsSchedule } from './sports-schedule'
 import { MANIFOLD_SPORTS_USER_IDS } from 'common/sports'
 import { f1Season } from 'common/race-weekends'
+import { BDL_LEAGUES, BdlLeagueKey } from 'common/bdl/leagues'
 
 const kickoff = Date.now() + 60 * 60 * 1000
 const groupId = (sport: string) =>
@@ -958,6 +959,40 @@ describe('F1 race weekends', () => {
     expect(await ids('all')).toEqual(['bdl-f1:374'])
   })
 
+  it('looks five weeks ahead on all sports too once the F1 league is picked', async () => {
+    const vegas = f1(
+      'vegas',
+      1900,
+      'race winner',
+      'winner',
+      Date.now() + 21 * 24 * HOUR
+    )
+    vegas.data.sportsEventId = 'bdl-f1:380:1900'
+    vegas.data.question = '2026 Las Vegas Grand Prix: race winner'
+    // Verified: the sports account's own sessions.
+    officialRows = [...f1Rows, vegas].map(({ data }) => ({
+      data: { ...data, creatorId: MANIFOLD_SPORTS_USER_IDS[0] },
+    }))
+    answerRows = [...answerRows, ...driverAnswers('vegas')]
+    const ids = async (props: Parameters<typeof getSchedule>[0]) => {
+      const response = await getSchedule(props)
+      const result = 'result' in response ? response.result : response
+      return (result.raceWeekends ?? []).map((w) => w.id)
+    }
+    expect(await ids({ sport: 'all', league: 'f1' })).toEqual([
+      'bdl-f1:374',
+      'bdl-f1:380',
+    ])
+    expect(await ids({ sport: 'f1', league: 'f1' })).toEqual([
+      'bdl-f1:374',
+      'bdl-f1:380',
+    ])
+    expect(await ids({ sport: 'all' })).toEqual(['bdl-f1:374'])
+    // Still verified sessions only.
+    officialRows[3].data.sportsFixture = true
+    expect(await ids({ sport: 'all', league: 'f1' })).toEqual(['bdl-f1:374'])
+  })
+
   it("keeps a market under a weekend /sports doesn't show on its week list (F4213-11)", async () => {
     const vegas = f1(
       'vegas',
@@ -1254,4 +1289,86 @@ it('finds verified open fields beyond the first 300 general markets before apply
       (m) => m.closeTime
     )
   ).toEqual([kickoff + 2 * day, kickoff + 4 * day])
+})
+
+describe('sport families', () => {
+  const get = async (props: Parameters<typeof sportsSchedule>[0]) => {
+    const endpoint = sportsSchedule as (
+      props: Parameters<typeof sportsSchedule>[0]
+    ) => ReturnType<typeof sportsSchedule>
+    const response = await endpoint(props)
+    return 'result' in response ? response.result : response
+  }
+  let eventId = 1000
+  const bdlGame = (
+    id: string,
+    league: BdlLeagueKey,
+    extra: Record<string, unknown> = {}
+  ) => ({
+    data: {
+      ...official[0].data,
+      id,
+      slug: id,
+      creatorId: MANIFOLD_SPORTS_USER_IDS[0],
+      sportsEventId: `bdl:${league}:${++eventId}`,
+      sportsProvider: 'bdl',
+      sportsLeagueKey: league,
+      sportsMarketType: 'moneyline',
+      sportsLeague: BDL_LEAGUES[league].shortLabel,
+      ...extra,
+    } as Record<string, unknown>,
+  })
+  const leagues = (result: { availableLeagues?: string[] }) =>
+    [...(result.availableLeagues ?? [])].sort()
+
+  beforeEach(() => {
+    officialRows = [
+      bdlGame('nba-game', 'nba'),
+      bdlGame('wnba-game', 'wnba'),
+      bdlGame('ncaab-game', 'ncaab'),
+      bdlGame('nfl-game', 'nfl'),
+      bdlGame('cbb-game', 'cbb'),
+    ]
+    gameGroups = []
+  })
+
+  it("lists the family's leagues on one sport's page, and serves each there", async () => {
+    const nba = await get({ sport: 'nba' })
+    expect(nba.games.map((g) => g.id)).toEqual(['nba-game'])
+    expect(leagues(nba)).toEqual(['nba', 'ncaab', 'wnba'])
+    const family = await get({ sport: 'basketball' })
+    expect(leagues(family)).toEqual(['nba', 'ncaab', 'wnba'])
+    expect(family.games.map((g) => g.id).sort()).toEqual([
+      'nba-game',
+      'ncaab-game',
+      'wnba-game',
+    ])
+    // A sibling league picked on /sports/nba.
+    const wnba = await get({ sport: 'nba', league: 'wnba' })
+    expect(wnba.games.map((g) => g.id)).toEqual(['wnba-game'])
+    // Another family's league still shows nothing there.
+    expect((await get({ sport: 'nba', league: 'nfl' })).games).toEqual([])
+    expect(leagues(await get({ sport: 'nfl' }))).toEqual(['nfl'])
+    expect(leagues(await get({ sport: 'all' }))).toEqual([
+      'cbb',
+      'nba',
+      'ncaab',
+      'nfl',
+      'wnba',
+    ])
+  })
+
+  it('counts College Baseball under Baseball, not Other', async () => {
+    const all = await get({ sport: 'all' })
+    expect(all.counts).toEqual({
+      nba: 1,
+      wnba: 1,
+      ncaab: 1,
+      nfl: 1,
+      baseball: 1,
+    })
+    const baseball = await get({ sport: 'baseball' })
+    expect(baseball.games.map((g) => g.id)).toEqual(['cbb-game'])
+    expect(leagues(baseball)).toEqual(['cbb'])
+  })
 })
