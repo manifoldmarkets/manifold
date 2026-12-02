@@ -1456,6 +1456,91 @@ export function useProbFlash(pct: number): 'up' | 'down' | null {
   return flash
 }
 
+/**
+ * A game's status and score, compact, with whatever goes under it (its
+ * props): the top of the game's own market page, where the bets are the
+ * page's.
+ */
+export function GameScoreSummary(props: {
+  game: ScheduleGame
+  children?: ReactNode
+}) {
+  const { game, children } = props
+  const score = gameScore(game)
+  const teams = getGameDisplayTeams(game)
+  const details = isSportsBdlEnabled() ? scoreboardDetailLines(game) : []
+  const live = game.status === 'live'
+  return (
+    <section
+      aria-label={`${teams[0].team.name} vs ${teams[1].team.name}`}
+      className="border-ink-200 bg-canvas-0 overflow-hidden rounded-xl border"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-3 pt-2">
+        <GameWhen game={game} />
+        <span className="text-ink-500 text-xs">
+          {game.league} · {dayjs(game.startTime).format('ddd, MMM D')}
+        </span>
+      </div>
+      <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-3 px-3 py-2.5">
+        {teams.map(({ team }, index) => (
+          <div
+            key={team.answerId}
+            className={clsx(
+              'flex min-w-0 items-center gap-2',
+              index === 0 ? 'col-start-1' : 'col-start-3 flex-row-reverse'
+            )}
+          >
+            <TeamBadge team={team} />
+            <span
+              className={clsx(
+                'text-ink-1000 min-w-0 text-sm font-semibold leading-tight [text-wrap:balance]',
+                index === 1 && 'text-right',
+                game.winnerAnswerId &&
+                  game.winnerAnswerId !== team.answerId &&
+                  'text-ink-500'
+              )}
+            >
+              {team.name}
+              {game.winnerAnswerId === team.answerId && (
+                <span className="text-ink-600 ml-1" aria-label="winner">
+                  ✓
+                </span>
+              )}
+            </span>
+          </div>
+        ))}
+        <div className="col-start-2 row-start-1 text-center">
+          {score ? (
+            <span
+              className={clsx(
+                'whitespace-nowrap text-xl font-bold tabular-nums',
+                live ? 'text-scarlet-600' : 'text-ink-1000'
+              )}
+              aria-label={teams
+                .map(({ team, side }) => `${team.name} ${score[side]}`)
+                .join(', ')}
+            >
+              {score[teams[0].side]}
+              <span className="text-ink-400 mx-1.5 font-normal">–</span>
+              {score[teams[1].side]}
+            </span>
+          ) : (
+            <span className="text-ink-400 text-sm font-medium">vs</span>
+          )}
+        </div>
+      </div>
+      {details.length > 0 && (
+        <ul className="text-ink-500 flex flex-wrap gap-x-3 gap-y-1 px-3 pb-2 text-xs tabular-nums">
+          {details.map((detail) => (
+            <li key={detail}>{detail}</li>
+          ))}
+        </ul>
+      )}
+      {children}
+    </section>
+  )
+}
+
 export function GameRowSkeleton(props: { variant?: 'compact' | 'card' }) {
   const { variant = 'card' } = props
   const teams = (
