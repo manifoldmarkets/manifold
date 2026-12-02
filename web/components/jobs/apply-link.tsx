@@ -42,7 +42,9 @@ export function ApplyLink(props: {
       role: job?.title ?? null,
       requisition: job?.team ?? null,
     })
-    if (user) {
+    // user is undefined while sign-in loads: record anyway, so an early click
+    // still counts (a signed-out call just fails). null means signed out.
+    if (user !== null) {
       api('set-job-applied', { employer: employer.id }).catch(() => {})
     }
     onApply?.()
@@ -54,6 +56,11 @@ export function ApplyLink(props: {
       target={isExternalUrl(href) ? '_blank' : undefined}
       rel={isExternalUrl(href) ? 'noopener noreferrer' : undefined}
       onClick={onClick}
+      // A middle click opens a background tab and fires auxclick, not click.
+      // Middle button only: right-click fires auxclick too.
+      onAuxClick={(e) => {
+        if (e.button === 1) onClick()
+      }}
       className={className}
     >
       {children}

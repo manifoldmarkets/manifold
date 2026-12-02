@@ -14,6 +14,12 @@
 --       select 1 from job_board_applications a
 --       where a.user_id = i.user_id and a.employer = 'upstart'
 --     );
+begin;
+
+-- The foreign key briefly locks users; give up rather than queue writes
+-- behind a long transaction.
+set local lock_timeout = '5s';
+
 create table if not exists
   job_board_applications (
     user_id text not null references users (id),
@@ -32,3 +38,5 @@ drop policy if exists "own read" on job_board_applications;
 create policy "own read" on job_board_applications for
 select
   using (firebase_uid () = user_id);
+
+commit;
