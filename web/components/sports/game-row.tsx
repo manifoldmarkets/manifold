@@ -779,9 +779,9 @@ function TeamLine(props: {
 
 /**
  * A game as a row of the compact list. From 52rem wide it's one line: when,
- * the outcomes with their prices (home, Draw, away in the same columns on
- * every row), and what's traded. Narrower it's two: when and the actions,
- * then the outcomes.
+ * the outcomes, and what's traded. Narrower it's two: when and the actions,
+ * then the outcomes. The outcomes read "A 55% | Draw 20% | 25% B", the prices
+ * together in the middle of every row, the names outside them.
  */
 function GameListRow(props: GameRowProps) {
   const {
@@ -813,7 +813,7 @@ function GameListRow(props: GameRowProps) {
   const held = (answerId: string) => backsOutcome(stake?.byAnswer[answerId])
   const outcomeCell = (
     { team, side, outcome }: typeof first,
-    cellClassName?: string
+    mirror = false
   ) => (
     <ListOutcome
       key={team.answerId}
@@ -828,7 +828,7 @@ function GameListRow(props: GameRowProps) {
       canBet={canBet}
       held={held(team.answerId)}
       onBet={() => onBet(outcome)}
-      className={cellClassName}
+      mirror={mirror}
     />
   )
   const draw = game.draw
@@ -856,42 +856,46 @@ function GameListRow(props: GameRowProps) {
             )}
           </span>
         </div>
+        {/* Name, price | Draw | price, name: the prices meet in the middle. */}
         <div
           className={clsx(
             LIST_ROW.body,
-            '@[52rem]/row:grid-cols-[minmax(0,1fr)_7.5rem_minmax(0,1fr)] @[52rem]/row:gap-x-4 grid items-center gap-2',
-            draw ? 'grid-cols-3' : 'grid-cols-2'
+            'grid items-center gap-x-2',
+            draw
+              ? 'grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]'
+              : 'grid-cols-2'
           )}
         >
           {outcomeCell(first)}
-          {draw && (
-            <div className="@container/cell flex min-w-0 items-center justify-center gap-1.5">
-              <span className="@[6rem]/cell:hidden sr-only">{drawLabel}</span>
+          {draw &&
+            (finished ? (
               <span
                 className={clsx(
-                  '@[6rem]/cell:inline hidden min-w-0 truncate text-xs',
+                  'whitespace-nowrap text-center text-xs tabular-nums',
                   drawWon ? 'text-ink-1000 font-semibold' : 'text-ink-500'
                 )}
               >
-                {drawLabel}
-                {drawWon && ' ✓'}
+                <span className="@[36rem]/row:inline hidden">
+                  {drawLabel}
+                  {drawWon && ' ✓'}{' '}
+                </span>
+                <span className="@[36rem]/row:hidden sr-only">{drawLabel}</span>
+                {formatFeedPrice(draw.prob)}
               </span>
-              {finished ? (
-                <FinishedPrice prob={draw.prob} />
-              ) : (
-                <PriceChip
-                  prob={draw.prob}
-                  muted
-                  size="sm"
-                  disabled={!canBet}
-                  held={held(draw.answerId)}
-                  onClick={() => onBet('draw')}
-                  label={`Bet on ${drawLabel}`}
-                />
-              )}
-            </div>
-          )}
-          {outcomeCell(second, draw ? undefined : '@[52rem]/row:col-start-3')}
+            ) : (
+              <PriceChip
+                prob={draw.prob}
+                muted
+                size="sm"
+                disabled={!canBet}
+                held={held(draw.answerId)}
+                onClick={() => onBet('draw')}
+                label={`Bet on ${drawLabel}`}
+                prefix={drawLabel}
+                className="@[36rem]/row:w-auto @[36rem]/row:min-w-[4.75rem] @[36rem]/row:px-2"
+              />
+            ))}
+          {outcomeCell(second, true)}
         </div>
         <div
           role="group"
@@ -1075,8 +1079,9 @@ export function ListPropsTray(props: {
 
 /**
  * The compact list's row: when, the outcomes, the league and the actions, in
- * columns of the same width on every row from 52rem (so the prices line up),
- * and two lines below that (when, league and actions, then the outcomes).
+ * columns of the same width on every row from 52rem (so the outcomes share a
+ * middle), and two lines below that (when, league and actions, then the
+ * outcomes).
  * The meta wrapper holds when and league on the first line, and dissolves
  * into the grid when it's one line.
  */
@@ -1106,7 +1111,9 @@ const LIST_CONTROL_CLASS = clsx(
 
 /**
  * One side of a list row: the badge, the name as the cell has room for it
- * (full, short, or none), the score, and the price to bet on.
+ * (full, short, or none), the score, and the price to bet on, packed against
+ * the middle of the row. The second side is the mirror image (price, score,
+ * name, badge), so the row reads "A 55% | 45% B" with the prices together.
  */
 function ListOutcome(props: {
   team: ScheduleTeam
@@ -1118,71 +1125,85 @@ function ListOutcome(props: {
   canBet: boolean
   held: boolean
   onBet: () => void
-  className?: string
+  /** The row's second side: laid out right to left. */
+  mirror?: boolean
 }) {
   const { team, score, won, lost, live, finished, canBet, held, onBet } = props
+  const mirror = props.mirror ?? false
   return (
     // Too narrow for the badge, score and price on a line (a three-way game
-    // on a small phone), the price goes under them.
-    <div
-      className={clsx(
-        '@container/cell @[6.5rem]/cell:flex-nowrap @[6.5rem]/cell:justify-start flex min-w-0 flex-wrap items-center justify-center gap-x-2 gap-y-1',
-        props.className
-      )}
-    >
-      <TeamBadge team={team} list />
-      <span
+    // on a small phone), the price goes under them. Otherwise the line packs
+    // against the middle: flex-end is the left edge of a reversed row. (The
+    // wrapper is the container: a container query can't style its own box.)
+    <div className="@container/cell min-w-0">
+      <div
         className={clsx(
-          '@[6.5rem]/cell:flex-1 min-w-0 flex-none truncate text-sm',
-          won
-            ? 'text-ink-1000 font-semibold'
-            : lost
-            ? 'text-ink-500'
-            : 'text-ink-900 font-medium'
+          '@[6.5rem]/cell:flex-nowrap @[6.5rem]/cell:justify-end flex min-w-0 flex-wrap items-center justify-center gap-x-2 gap-y-1',
+          mirror && 'flex-row-reverse'
         )}
       >
-        {/* No room to show a name: still read one out. */}
-        <span className="@[8.5rem]/cell:hidden sr-only">{team.name}</span>
-        <span className="@[8.5rem]/cell:inline @[14rem]/cell:hidden hidden">
-          {mobileTeamName(team)}
-        </span>
-        <span className="@[14rem]/cell:inline hidden">{team.name}</span>
-        {won && (
-          <span className="text-ink-600 ml-1 text-xs" aria-label="winner">
-            ✓
-          </span>
-        )}
-      </span>
-      {score != null && (
+        <TeamBadge team={team} list />
         <span
           className={clsx(
-            'shrink-0 text-right text-sm font-semibold tabular-nums',
-            live ? 'text-scarlet-600' : won ? 'text-ink-1000' : 'text-ink-500'
+            'min-w-0 truncate text-sm',
+            won
+              ? 'text-ink-1000 font-semibold'
+              : lost
+              ? 'text-ink-500'
+              : 'text-ink-900 font-medium'
           )}
         >
-          {score}
+          {/* No room to show a name: still read one out. */}
+          <span className="@[8.5rem]/cell:hidden sr-only">{team.name}</span>
+          <span className="@[8.5rem]/cell:inline @[14rem]/cell:hidden hidden">
+            {mobileTeamName(team)}
+          </span>
+          <span className="@[14rem]/cell:inline hidden">{team.name}</span>
+          {won && (
+            <span className="text-ink-600 ml-1 text-xs" aria-label="winner">
+              ✓
+            </span>
+          )}
         </span>
-      )}
-      {finished ? (
-        <FinishedPrice prob={team.prob} />
-      ) : (
-        <PriceChip
-          prob={team.prob}
-          size="sm"
-          disabled={!canBet}
-          held={held}
-          onClick={onBet}
-          label={`Bet on ${team.name}`}
-        />
-      )}
+        {score != null && (
+          <span
+            className={clsx(
+              'shrink-0 text-sm font-semibold tabular-nums',
+              live ? 'text-scarlet-600' : won ? 'text-ink-1000' : 'text-ink-500'
+            )}
+          >
+            {score}
+          </span>
+        )}
+        {finished ? (
+          <FinishedPrice
+            prob={team.prob}
+            className={mirror ? 'text-left' : 'text-right'}
+          />
+        ) : (
+          <PriceChip
+            prob={team.prob}
+            size="sm"
+            disabled={!canBet}
+            held={held}
+            onClick={onBet}
+            label={`Bet on ${team.name}`}
+          />
+        )}
+      </div>
     </div>
   )
 }
 
 /** A settled or finished outcome's last price, in place of its bet button. */
-function FinishedPrice(props: { prob: number }) {
+function FinishedPrice(props: { prob: number; className?: string }) {
   return (
-    <span className="text-ink-500 w-12 shrink-0 text-right text-xs tabular-nums">
+    <span
+      className={clsx(
+        'text-ink-500 w-12 shrink-0 text-xs tabular-nums',
+        props.className
+      )}
+    >
       {formatFeedPrice(props.prob)}
     </span>
   )
@@ -1272,9 +1293,16 @@ export function PriceChip(props: {
    * tap target, on touch).
    */
   size?: 'sm'
+  /**
+   * A compact row's draw: its name before the price once the row is 36rem
+   * wide (the className widens the chip to match). Narrower, only the label
+   * says it.
+   */
+  prefix?: string
   className?: string
 }) {
   const { prob, onClick, label, disabled, muted, held, size, className } = props
+  const { prefix } = props
   const price = formatFeedPrice(prob)
   const flash = useProbFlash(Math.round(prob * 100))
   return (
@@ -1303,6 +1331,11 @@ export function PriceChip(props: {
           'hover:bg-teal-500/15 cursor-default opacity-60 hover:text-teal-700'
       )}
     >
+      {prefix && (
+        <span className="@[36rem]/row:inline mr-1 hidden font-medium">
+          {prefix}
+        </span>
+      )}
       {price}
     </button>
   )
