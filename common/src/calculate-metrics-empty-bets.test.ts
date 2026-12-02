@@ -172,9 +172,9 @@ const makeRows = (
   }
 
   // Edge rows: an unfilled order is the latest row; one shares a timestamp
-  // with a fill; one is on an outcome the answer otherwise never traded; and
-  // a multiple choice answer has only unfilled orders, including the
-  // contract's earliest row (so it would be the first answer group).
+  // with a fill; and a multiple choice answer has only unfilled orders,
+  // including the contract's earliest row (so it would be the first answer
+  // group). An outcome held only as unfilled orders is the `young` case below.
   const latest = sortBy(rows, (b) => -b.createdTime)[0]
   const edge = (answerId: string | undefined, createdTime: number) =>
     push({
