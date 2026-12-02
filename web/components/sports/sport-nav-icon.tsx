@@ -61,11 +61,21 @@ const RugbyBall: IconType = (props) => (
   />
 )
 
-/** Australian football's four posts: two goal posts between two shorter. */
+/**
+ * Australian football's four posts, two goal posts between two shorter, and
+ * a ball through the middle.
+ */
 const AflPosts: IconType = (props) => (
   <TablerStyle
     {...props}
-    paths={['M3 21h18', 'M5 21v-10', 'M10 21v-17', 'M14 21v-17', 'M19 21v-10']}
+    paths={[
+      'M3 21h18',
+      'M4.5 21v-9',
+      'M9 21v-17',
+      'M15 21v-17',
+      'M19.5 21v-9',
+      'M12 6.5c1 0 1.5 1.1 1.5 2.5s-.5 2.5 -1.5 2.5s-1.5 -1.1 -1.5 -2.5s.5 -2.5 1.5 -2.5',
+    ]}
   />
 )
 
