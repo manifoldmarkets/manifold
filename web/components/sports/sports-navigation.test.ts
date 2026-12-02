@@ -76,6 +76,7 @@ test('legacy games, tools and live links remain usable', () => {
   assert.equal(sportsView(undefined, 'live'), 'live')
   assert.equal(sportsView('picks', 'live'), 'picks')
   assert.equal(sportsView('leaderboards'), 'leaderboards')
+  assert.equal(sportsView('markets'), 'futures')
   assert.equal(sportsView('topic'), 'topic')
 })
 

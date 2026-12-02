@@ -15,6 +15,8 @@ type QueryValue = string | string[] | undefined
 export function sportsView(tab: QueryValue, legacySport?: QueryValue) {
   if (tab === 'topic' || tab === 'leaderboards') return tab
   if (!tab && legacySport === 'live') return 'live'
+  // "All markets" was renamed Futures: old links keep working.
+  if (tab === 'markets') return 'futures'
   return SPORTS_VIEWS.find(([key]) => key === tab)?.[0] ?? 'schedule'
 }
 
