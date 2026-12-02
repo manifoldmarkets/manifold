@@ -1,15 +1,10 @@
 import { isSportsBdlEnabled } from 'common/bdl/rollout'
-import {
-  ChevronRightIcon,
-  HeartIcon,
-  PlusIcon,
-  UsersIcon,
-} from '@heroicons/react/solid'
+import { ChevronRightIcon, HeartIcon, UsersIcon } from '@heroicons/react/solid'
 import { HeartIcon as OutlineHeartIcon } from '@heroicons/react/outline'
 import clsx from 'clsx'
 import dayjs from 'dayjs'
 import Link from 'next/link'
-import { ReactNode, useEffect, useId, useRef, useState } from 'react'
+import { ReactNode, useEffect, useRef, useState } from 'react'
 import { formatJustTime } from 'client-common/lib/time'
 import {
   ScheduleGame,
@@ -22,10 +17,7 @@ import { readableTextColor } from 'common/sports-team-colors'
 import { formatMoney, shortFormatNumber } from 'common/util/format'
 import { Col } from 'web/components/layout/col'
 import { Row } from 'web/components/layout/row'
-import {
-  GameLinkedMarkets,
-  RelatedHost,
-} from 'web/components/sports/game-related-markets'
+import { GameLinkedMarkets } from 'web/components/sports/game-related-markets'
 import { canBetOnScheduledGame } from 'common/sports-game-feed'
 import { ScoreFreshness } from './score-freshness'
 import { SportsMarketBadge } from './sports-market-badge'
@@ -108,7 +100,12 @@ export function toSportsMatch(g: ScheduleGame): SportsMatch {
 /** Anchor for a game's card on its sport page. */
 const gameAnchor = (game: Pick<ScheduleGame, 'id'>) => `game-${game.id}`
 
-type GameRowProps = {
+/**
+ * One game: when it starts (or the live score), the two teams with their
+ * prices as the bet buttons, and the draw for soccer.
+ * Card, compact row, or featured scoreboard, with related markets below.
+ */
+export function GameRow(props: {
   game: ScheduleGame
   variant?: 'card' | 'featured' | 'compact'
   showLeague?: boolean
@@ -126,88 +123,7 @@ type GameRowProps = {
    * tallest).
    */
   fill?: boolean
-  /**
-   * Compact only: one row of a list that draws the borders between rows, so
-   * the row draws none of its own.
-   */
-  grouped?: boolean
-}
-
-/**
- * One game: when it starts (or the live score), the two teams with their
- * prices as the bet buttons, and the draw for soccer.
- * A board tile, a row of the compact list, or the featured scoreboard.
- */
-export function GameRow(props: GameRowProps) {
-  return props.variant === 'compact' ? (
-    <GameListRow {...props} />
-  ) : (
-    <GameCard {...props} />
-  )
-}
-
-/** The live or final score, once both sides have one. */
-function gameScore(game: ScheduleGame) {
-  return (
-    game.finalScore ??
-    (game.liveScore &&
-    game.liveScore.home != null &&
-    game.liveScore.away != null
-      ? { home: game.liveScore.home, away: game.liveScore.away }
-      : null)
-  )
-}
-
-const canBetOnGame = (game: ScheduleGame) =>
-  isSportsBdlEnabled()
-    ? canBetOnScheduledGame(game, Date.now())
-    : game.status !== 'finished'
-
-/**
- * Opening a game's bet dialog on an outcome (sign-in first when signed out),
- * and the dialog itself. Render the dialog outside anything clickable: clicks
- * in a portal still bubble up the React tree.
- */
-function useGameBet(
-  game: ScheduleGame,
-  location: string,
-  onPositionsChange?: () => void
-) {
-  const [betOutcome, setBetOutcome] = useState<MatchOutcome | null>(null)
-  const user = useUser()
-  const onBet = (outcome: MatchOutcome) => {
-    if (!user) {
-      firebaseLogin()
-      return
-    }
-    track('bet intent', { location, outcome })
-    setBetOutcome(outcome)
-  }
-  const closeDialog = () => {
-    setBetOutcome(null)
-    onPositionsChange?.()
-  }
-  const dialog =
-    betOutcome &&
-    (game.draw ? (
-      <SportsThreeWayBetDialog
-        match={toSportsMatch(game)}
-        initialOutcome={betOutcome}
-        onClose={closeDialog}
-      />
-    ) : (
-      <SportsVersusBetDialog
-        contractId={game.id}
-        initialAnswerId={
-          betOutcome === 'teamB' ? game.away.answerId : game.home.answerId
-        }
-        onClose={closeDialog}
-      />
-    ))
-  return { onBet, dialog }
-}
-
-function GameCard(props: GameRowProps) {
+}) {
   const {
     game,
     variant = 'card',
@@ -220,19 +136,29 @@ function GameCard(props: GameRowProps) {
     onPositionsChange,
     fill = false,
   } = props
-  const { onBet, dialog } = useGameBet(
-    game,
-    `sports ${variant}`,
-    onPositionsChange
-  )
+  const [betOutcome, setBetOutcome] = useState<MatchOutcome | null>(null)
+  const user = useUser()
   const stakeOn = (answerId: string | undefined) =>
     answerId ? stake?.byAnswer[answerId] : undefined
+  const closeDialog = () => {
+    setBetOutcome(null)
+    onPositionsChange?.()
+  }
   const LikeIcon = liked ? HeartIcon : OutlineHeartIcon
 
   const live = game.status === 'live'
   const finished = game.status === 'finished'
-  const canBet = canBetOnGame(game)
-  const score = gameScore(game)
+  const canBet = isSportsBdlEnabled()
+    ? canBetOnScheduledGame(game, Date.now())
+    : !finished
+
+  const score =
+    game.finalScore ??
+    (game.liveScore &&
+    game.liveScore.home != null &&
+    game.liveScore.away != null
+      ? { home: game.liveScore.home, away: game.liveScore.away }
+      : null)
 
   const drawWon = !!game.draw && game.winnerAnswerId === game.draw.answerId
   const displayTeams = getGameDisplayTeams(game)
@@ -287,12 +213,7 @@ function GameCard(props: GameRowProps) {
         <span className="sr-only">traded</span>
       </span>
       <span
-        className={clsx(
-          gameControlClassName,
-          'border-transparent',
-          // A narrow tile keeps its header to one line.
-          variant === 'card' && '@[22rem]/tile:inline-flex hidden'
-        )}
+        className={clsx(gameControlClassName, 'border-transparent')}
         title={`${game.uniqueBettorCount} traders`}
       >
         <UsersIcon className="h-4 w-4" aria-hidden />
@@ -303,6 +224,15 @@ function GameCard(props: GameRowProps) {
       {gameLink}
     </div>
   )
+
+  const onBet = (outcome: MatchOutcome) => {
+    if (!user) {
+      firebaseLogin()
+      return
+    }
+    track('bet intent', { location: `sports ${variant}`, outcome })
+    setBetOutcome(outcome)
+  }
 
   const [firstTeam, secondTeam] = displayTeams.map(
     ({ team, side, outcome }) => (
@@ -319,60 +249,129 @@ function GameCard(props: GameRowProps) {
         canBet={canBet}
         onBet={() => onBet(outcome)}
         stake={stakeOn(team.answerId)}
-        strip={!!game.draw}
       />
     )
   )
-  // Home, Draw, away: the order of the three-way ticket's picker. A tile
-  // 30rem wide puts them side by side, names over prices; a two-way tile
-  // 40rem wide puts its teams side by side.
-  const teams = (
-    <div
-      className={clsx(
-        'grid min-w-0 gap-1.5 sm:gap-1',
-        game.draw
-          ? '@[30rem]/tile:grid-cols-3 @[30rem]/tile:items-end @[30rem]/tile:gap-3'
-          : '@[40rem]/tile:grid-cols-2 @[40rem]/tile:gap-x-6'
-      )}
-    >
-      {firstTeam}
-      {game.draw && (
-        <Row className={clsx('items-center gap-2 pl-10', STRIP.cell)}>
-          <Col
-            className={clsx(
-              'min-w-0 flex-1 gap-0.5',
-              STRIP.line,
-              '@[30rem]/tile:items-center'
+  // Home, Draw, away: the order of the three-way ticket's picker.
+  const teams =
+    variant === 'compact' && game.draw ? (
+      <ThreeWayStrip
+        game={game}
+        teams={displayTeams}
+        score={score}
+        live={live}
+        finished={finished}
+        canBet={canBet}
+        onBet={onBet}
+        stake={stake}
+      />
+    ) : (
+      <div
+        className={clsx(
+          'min-w-0',
+          variant === 'compact'
+            ? 'grid gap-x-5 gap-y-2 sm:grid-cols-2'
+            : 'flex flex-col gap-1.5 sm:gap-1'
+        )}
+      >
+        {firstTeam}
+        {game.draw && (
+          <Row className="items-center gap-2 pl-10">
+            <Col className="min-w-0 flex-1 gap-0.5">
+              <span
+                className={clsx(
+                  'text-xs',
+                  drawWon ? 'text-ink-900 font-semibold' : 'text-ink-500'
+                )}
+              >
+                {drawLabel}
+                {drawWon && ' ✓'}
+              </span>
+              <StakeLine stake={stakeOn(game.draw.answerId)} />
+            </Col>
+            <PriceChip
+              prob={game.draw.prob}
+              muted
+              disabled={!canBet}
+              held={backsOutcome(stakeOn(game.draw.answerId))}
+              onClick={(e) => {
+                e.stopPropagation()
+                onBet('draw')
+              }}
+              label={`Bet on ${drawLabel}`}
+            />
+          </Row>
+        )}
+        {secondTeam}
+      </div>
+    )
+
+  // Kept outside the clickable row: clicks in a portal still bubble up the
+  // React tree, and would open the game.
+  const dialog =
+    betOutcome &&
+    (game.draw ? (
+      <SportsThreeWayBetDialog
+        match={toSportsMatch(game)}
+        initialOutcome={betOutcome}
+        onClose={closeDialog}
+      />
+    ) : (
+      <SportsVersusBetDialog
+        contractId={game.id}
+        initialAnswerId={
+          betOutcome === 'teamB' ? game.away.answerId : game.home.answerId
+        }
+        onClose={closeDialog}
+      />
+    ))
+
+  if (variant === 'compact') {
+    return (
+      <section
+        id={gameAnchor(game)}
+        className={clsx(
+          'bg-canvas-0 border-ink-200 scroll-mt-32 overflow-hidden rounded-xl border',
+          className
+        )}
+      >
+        <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 p-3 sm:grid-cols-[7rem_minmax(0,1fr)_auto]">
+          <div className="col-span-2 mb-2 flex flex-wrap items-center gap-2 sm:col-span-1 sm:mb-0 sm:flex-col sm:items-start">
+            <div className="flex flex-wrap items-center gap-1.5 sm:items-start">
+              <SportsMarketBadge market={game} />
+              <GameWhen game={game} stackOnWide />
+            </div>
+            {showLeague && (
+              <span className="text-ink-400 text-[10px] font-semibold">
+                {game.league}
+              </span>
             )}
-          >
-            <span
-              className={clsx(
-                'text-xs',
-                drawWon ? 'text-ink-900 font-semibold' : 'text-ink-500'
-              )}
+          </div>
+          {teams}
+          <div className="flex flex-col items-end gap-2">
+            {likeButton}
+            <Link
+              href={gamePath(game)}
+              aria-label={`Open ${matchupLabel}`}
+              className={clsx(gameControlClassName, gameActionClassName)}
             >
-              {drawLabel}
-              {drawWon && ' ✓'}
-            </span>
-            <StakeLine stake={stakeOn(game.draw.answerId)} />
-          </Col>
-          <PriceChip
-            prob={game.draw.prob}
-            muted
-            disabled={!canBet}
-            held={backsOutcome(stakeOn(game.draw.answerId))}
-            onClick={(e) => {
-              e.stopPropagation()
-              onBet('draw')
-            }}
-            label={`Bet on ${drawLabel}`}
-            className={STRIP.chip}
-          />
-        </Row>
-      )}
-      {secondTeam}
-    </div>
-  )
+              Ṁ{shortFormatNumber(game.volume)}
+              <ChevronRightIcon className="h-4 w-4" aria-hidden />
+            </Link>
+          </div>
+          {stake && (
+            <PositionSummary
+              stake={stake}
+              href={gamePath(game)}
+              className="border-ink-100 col-span-2 mt-2 border-t pt-2 sm:col-span-3"
+            />
+          )}
+        </div>
+        <GameLinkedMarkets game={game} />
+        {dialog}
+      </section>
+    )
+  }
 
   if (variant === 'featured') {
     const details = isSportsBdlEnabled() ? scoreboardDetailLines(game) : []
@@ -553,12 +552,11 @@ function GameCard(props: GameRowProps) {
     <div
       id={gameAnchor(game)}
       className={clsx(
-        // A board tile: as tall as its row, the props at the bottom.
-        '@container/tile bg-canvas-0 border-ink-200 hover:border-primary-300 flex min-w-0 scroll-mt-32 flex-col overflow-hidden rounded-xl border transition-colors',
+        'bg-canvas-0 border-ink-200 hover:border-primary-300 scroll-mt-32 overflow-hidden rounded-xl border transition-colors',
         className
       )}
     >
-      <Row className="min-h-[2.5rem] flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1.5">
+      <Row className="min-h-[3rem] flex-wrap items-center gap-x-2 gap-y-1 px-3 py-2">
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
           <GameWhen game={game} />
           <SportsMarketBadge market={game} />
@@ -570,39 +568,30 @@ function GameCard(props: GameRowProps) {
         </div>
         {gameControls}
       </Row>
-      <div className="px-3 pb-2.5">{teams}</div>
+      <div className="px-4 pb-3">{teams}</div>
       {stake && (
         <PositionSummary
           stake={stake}
           href={gamePath(game)}
-          className="border-ink-100 border-t px-3 py-1.5"
+          className="border-ink-100 border-t px-4 py-2"
         />
       )}
-      <div className="mt-auto">
-        <GameLinkedMarkets game={game} />
-      </div>
+      <GameLinkedMarkets game={game} />
       {dialog}
     </div>
   )
 }
 
 /**
- * A three-way tile's outcome from 30rem wide: badge, name and score on a
- * line (as tall as a badge, so the three lines match) over a full-width
- * price, the three side by side.
- */
-const STRIP = {
-  cell: '@[30rem]/tile:flex-col @[30rem]/tile:items-stretch @[30rem]/tile:gap-1 @[30rem]/tile:pl-0',
-  line: '@[30rem]/tile:min-h-[2rem] @[30rem]/tile:justify-center',
-  chip: '@[30rem]/tile:!w-full',
-}
-
-/**
  * When a game is: the kickoff time (and how soon), "In progress" with the score age, or
  * the final, displayed inline in a card header.
  */
-function GameWhen(props: { game: ScheduleGame; className?: string }) {
-  const { game, className } = props
+function GameWhen(props: {
+  game: ScheduleGame
+  /** From sm up, put "in 1h 45m" under the time (the compact row's column). */
+  stackOnWide?: boolean
+}) {
+  const { game, stackOnWide } = props
   const live = game.status === 'live'
   // A live feed (score / clock) is only available for some leagues; without
   // it the game says "In progress" rather than pretending to have a clock.
@@ -676,7 +665,12 @@ function GameWhen(props: { game: ScheduleGame; className?: string }) {
   }
 
   return (
-    <Row className={clsx('min-w-0 items-baseline gap-2', className)}>
+    <Row
+      className={clsx(
+        'min-w-0 items-baseline gap-2',
+        stackOnWide && 'sm:flex-col sm:items-start sm:gap-0'
+      )}
+    >
       {primary}
       {secondary && (
         <div className="text-ink-500 text-xs tabular-nums">{secondary}</div>
@@ -695,67 +689,41 @@ function TeamLine(props: {
   canBet: boolean
   onBet: () => void
   stake?: OutcomeStake
-  /** A three-way tile's: names over prices once the tile is 30rem wide. */
-  strip?: boolean
 }) {
   const { team, score, won, lost, live, finished, canBet, onBet, stake } = props
-  const strip = props.strip ?? false
   return (
-    <Row
-      className={clsx(
-        '@container/cell min-w-0 items-center gap-2',
-        strip && STRIP.cell
-      )}
-    >
-      <Row
-        className={clsx(
-          'min-w-0 flex-1 items-center gap-2',
-          strip && STRIP.line
-        )}
-      >
-        <TeamBadge team={team} />
-        <Col
-          className={clsx(
-            'min-w-0 flex-1 gap-0.5',
-            strip && '@[30rem]/tile:flex-initial'
-          )}
-        >
-          <span
-            className={clsx(
-              'truncate text-sm',
-              won ? 'text-ink-1000 font-semibold' : 'text-ink-900 font-medium',
-              lost && 'text-ink-500 line-through decoration-transparent'
-            )}
-          >
-            {/* The full name where the line has room for it. */}
-            <span className="@[18rem]/cell:hidden">{mobileTeamName(team)}</span>
-            <span className="@[18rem]/cell:inline hidden">{team.name}</span>
-          </span>
-          <StakeLine stake={stake} />
-        </Col>
-        {won && (
-          <span className="text-ink-600 shrink-0 text-xs" aria-label="winner">
-            ✓
-          </span>
-        )}
-        {score != null && (
-          <span
-            className={clsx(
-              'w-6 shrink-0 text-right text-sm font-semibold tabular-nums',
-              live ? 'text-red-600' : won ? 'text-ink-1000' : 'text-ink-500'
-            )}
-          >
-            {score}
-          </span>
-        )}
-      </Row>
-      {finished ? (
+    <Row className="min-w-0 items-center gap-2">
+      <TeamBadge team={team} />
+      <Col className="min-w-0 flex-1 gap-0.5">
         <span
           className={clsx(
-            'text-ink-500 w-14 text-right text-xs tabular-nums sm:w-16',
-            strip && clsx(STRIP.chip, '@[30rem]/tile:text-center')
+            'truncate text-sm',
+            won ? 'text-ink-1000 font-semibold' : 'text-ink-900 font-medium',
+            lost && 'text-ink-500 line-through decoration-transparent'
           )}
         >
+          <span className="sm:hidden">{mobileTeamName(team)}</span>
+          <span className="hidden sm:inline">{team.name}</span>
+        </span>
+        <StakeLine stake={stake} />
+      </Col>
+      {won && (
+        <span className="text-ink-600 shrink-0 text-xs" aria-label="winner">
+          ✓
+        </span>
+      )}
+      {score != null && (
+        <span
+          className={clsx(
+            'w-6 text-right text-sm font-semibold tabular-nums',
+            live ? 'text-red-600' : won ? 'text-ink-1000' : 'text-ink-500'
+          )}
+        >
+          {score}
+        </span>
+      )}
+      {finished ? (
+        <span className="text-ink-500 w-14 text-right text-xs tabular-nums sm:w-16">
           {formatFeedPrice(team.prob)}
         </span>
       ) : (
@@ -768,7 +736,6 @@ function TeamLine(props: {
             onBet()
           }}
           label={`Bet on ${team.name}`}
-          className={strip ? STRIP.chip : undefined}
         />
       )}
     </Row>
@@ -776,394 +743,152 @@ function TeamLine(props: {
 }
 
 /**
- * A game as a row of the compact list. From 52rem wide it's one line: when,
- * the outcomes with their prices (home, Draw, away in the same columns on
- * every row), and what's traded. Narrower it's two: when and the actions,
- * then the outcomes.
+ * A three-way game's compact row: home, Draw and away side by side, each a
+ * name over its price, so the Draw sits between the teams at any width.
  */
-function GameListRow(props: GameRowProps) {
-  const {
-    game,
-    showLeague,
-    className,
-    liked,
-    likeDisabled,
-    onToggleLike,
-    stake,
-    onPositionsChange,
-    grouped,
-  } = props
-  const { onBet, dialog } = useGameBet(
-    game,
-    'sports compact',
-    onPositionsChange
-  )
-  const [propsOpen, setPropsOpen] = useState(false)
-  const live = game.status === 'live'
-  const finished = game.status === 'finished'
-  const canBet = canBetOnGame(game)
-  const score = gameScore(game)
-  const [first, second] = getGameDisplayTeams(game)
-  const matchupLabel = game.draw
-    ? `${game.home.name} vs ${game.away.name}`
-    : `${game.away.name} at ${game.home.name}`
-  const trayId = useId()
-  const held = (answerId: string) => backsOutcome(stake?.byAnswer[answerId])
-  const outcomeCell = (
-    { team, side, outcome }: typeof first,
-    cellClassName?: string
-  ) => (
-    <ListOutcome
-      key={team.answerId}
-      team={team}
-      score={score?.[side] ?? null}
-      won={game.winnerAnswerId === team.answerId}
-      lost={
-        finished && game.isResolved && game.winnerAnswerId !== team.answerId
-      }
-      live={live}
-      finished={finished}
-      canBet={canBet}
-      held={held(team.answerId)}
-      onBet={() => onBet(outcome)}
-      className={cellClassName}
-    />
-  )
-  const draw = game.draw
-  const drawLabel = draw?.label ?? 'Draw'
-  const drawWon = !!draw && game.winnerAnswerId === draw.answerId
-
-  return (
-    <section
-      id={gameAnchor(game)}
-      className={clsx(
-        '@container/row scroll-mt-32',
-        !grouped && 'bg-canvas-0 border-ink-200 rounded-xl border',
-        className
-      )}
-    >
-      <div className={LIST_ROW.grid}>
-        <div className={LIST_ROW.meta}>
-          <GameWhen game={game} className={LIST_ROW.when} />
-          <span className={LIST_ROW.league}>
-            <SportsMarketBadge market={game} />
-            {showLeague && (
-              <span className="text-ink-400 truncate text-[10px] font-semibold uppercase tracking-wide">
-                {game.league}
-              </span>
-            )}
-          </span>
-        </div>
-        <div
-          className={clsx(
-            LIST_ROW.body,
-            '@[52rem]/row:grid-cols-[minmax(0,1fr)_7.5rem_minmax(0,1fr)] @[52rem]/row:gap-x-4 grid items-center gap-2',
-            draw ? 'grid-cols-3' : 'grid-cols-2'
-          )}
-        >
-          {outcomeCell(first)}
-          {draw && (
-            <div className="@container/cell flex min-w-0 items-center justify-center gap-1.5">
-              <span className="@[6rem]/cell:hidden sr-only">{drawLabel}</span>
-              <span
-                className={clsx(
-                  '@[6rem]/cell:inline hidden min-w-0 truncate text-xs',
-                  drawWon ? 'text-ink-1000 font-semibold' : 'text-ink-500'
-                )}
-              >
-                {drawLabel}
-                {drawWon && ' ✓'}
-              </span>
-              {finished ? (
-                <FinishedPrice prob={draw.prob} />
-              ) : (
-                <PriceChip
-                  prob={draw.prob}
-                  muted
-                  size="sm"
-                  disabled={!canBet}
-                  held={held(draw.answerId)}
-                  onClick={() => onBet('draw')}
-                  label={`Bet on ${drawLabel}`}
-                />
-              )}
-            </div>
-          )}
-          {outcomeCell(second, draw ? undefined : '@[52rem]/row:col-start-3')}
-        </div>
-        <div
-          role="group"
-          aria-label="Game activity and actions"
-          className={LIST_ROW.actions}
-        >
-          <ListPropsToggle
-            count={game.related.length}
-            open={propsOpen}
-            onToggle={() => setPropsOpen((open) => !open)}
-            label={matchupLabel}
-            trayId={trayId}
-          />
-          {onToggleLike && (
-            <button
-              type="button"
-              onClick={onToggleLike}
-              disabled={likeDisabled}
-              aria-pressed={!!liked}
-              aria-label={`${liked ? 'Unlike' : 'Like'} ${matchupLabel}`}
-              title={liked ? 'Unlike' : 'Like'}
-              className={clsx(
-                LIST_CONTROL_CLASS,
-                'w-8 disabled:opacity-50',
-                liked && '!text-primary-600'
-              )}
-            >
-              {liked ? (
-                <HeartIcon className="h-4 w-4" aria-hidden />
-              ) : (
-                <OutlineHeartIcon className="h-4 w-4" aria-hidden />
-              )}
-            </button>
-          )}
-          <Link
-            href={gamePath(game)}
-            aria-label={`Open ${matchupLabel}, Ṁ${shortFormatNumber(
-              game.volume
-            )} traded`}
-            title={`Ṁ${shortFormatNumber(game.volume)} traded`}
-            className={clsx(LIST_CONTROL_CLASS, 'gap-0.5 pl-1.5 pr-0.5')}
-          >
-            Ṁ{shortFormatNumber(game.volume)}
-            <ChevronRightIcon className="h-4 w-4" aria-hidden />
-          </Link>
-        </div>
-      </div>
-      {stake && (
-        <div className="border-ink-100 flex flex-col gap-0.5 border-t px-3 py-1.5">
-          <ListStakes
-            stake={stake}
-            outcomes={[
-              { id: first.team.answerId, label: mobileTeamName(first.team) },
-              ...(draw ? [{ id: draw.answerId, label: drawLabel }] : []),
-              { id: second.team.answerId, label: mobileTeamName(second.team) },
-            ]}
-          />
-          <PositionSummary stake={stake} href={gamePath(game)} />
-        </div>
-      )}
-      {propsOpen && (
-        <ListPropsTray
-          id={trayId}
-          host={game}
-          onClose={() => setPropsOpen(false)}
-        />
-      )}
-      {dialog}
-    </section>
-  )
-}
-
-/**
- * In a list row, what the account is paid and its open orders on each
- * outcome, named, since the row has no room under each one.
- */
-function ListStakes(props: {
-  stake: GameStake
-  outcomes: { id: string; label: string }[]
-}) {
-  const { stake, outcomes } = props
-  const held = outcomes.filter(({ id }) => {
-    const outcome = stake.byAnswer[id]
-    return !!outcome && hasOutcomeStake(outcome)
-  })
-  if (held.length === 0) return null
-  return (
-    <div className="flex min-w-0 flex-wrap gap-x-4 gap-y-0.5">
-      {held.map(({ id, label }) => (
-        <div key={id} className="flex min-w-0 items-center gap-1.5">
-          <span className="text-ink-700 text-[11px] font-semibold">
-            {label}
-          </span>
-          <StakeLine stake={stake.byAnswer[id]} />
-        </div>
-      ))}
-    </div>
-  )
-}
-
-/**
- * A list row's way to the markets on it: "+n", or a plus when there are none
- * yet (the tray has "Add a market").
- */
-export function ListPropsToggle(props: {
-  count: number
-  open: boolean
-  onToggle: () => void
-  /** What the markets are about, for screen readers. */
-  label: string
-  trayId: string
-}) {
-  const { count, open, onToggle, label, trayId } = props
-  return (
-    <button
-      type="button"
-      aria-expanded={open}
-      aria-controls={trayId}
-      aria-label={`Props & more for ${label}${count > 0 ? `, ${count}` : ''}`}
-      title="Props & more"
-      onClick={onToggle}
-      className={clsx(
-        LIST_CONTROL_CLASS,
-        'min-w-[2rem] px-1.5',
-        open && 'bg-primary-100 text-primary-700'
-      )}
-    >
-      {count > 0 ? `+${count}` : <PlusIcon className="h-4 w-4" aria-hidden />}
-    </button>
-  )
-}
-
-/**
- * The tray under a list row: its linked markets, open. The tray's own header
- * closes the whole tray, so it and the row's toggle never disagree.
- */
-export function ListPropsTray(props: {
-  id: string
-  host: RelatedHost
-  label?: string
-  onClose: () => void
-}) {
-  const { id, host, label, onClose } = props
-  return (
-    <div
-      id={id}
-      // Clicks (and Enter or Space) on the tray's own Props & more button.
-      onClickCapture={(e) => {
-        const target = e.target as Element
-        if (
-          target.closest?.(
-            'button[aria-controls][aria-label^="Props & more for"]'
-          )
-        )
-          onClose()
-      }}
-    >
-      <GameLinkedMarkets game={host} label={label} defaultExpanded />
-    </div>
-  )
-}
-
-/**
- * The compact list's row: when, the outcomes, the league and the actions, in
- * columns of the same width on every row from 52rem (so the prices line up),
- * and two lines below that (when, league and actions, then the outcomes).
- * The meta wrapper holds when and league on the first line, and dissolves
- * into the grid when it's one line.
- */
-export const LIST_ROW = {
-  grid: '@[52rem]/row:grid-cols-[6.5rem_minmax(0,1fr)_4rem_9rem] @[52rem]/row:py-1.5 grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 px-3 py-2',
-  meta: '@[52rem]/row:contents col-start-1 row-start-1 flex min-w-0 items-center gap-x-2',
-  when: '@[52rem]/row:col-start-1 @[52rem]/row:row-start-1 @[52rem]/row:flex-col @[52rem]/row:items-start @[52rem]/row:gap-0',
-  league:
-    '@[52rem]/row:col-start-3 @[52rem]/row:row-start-1 flex min-w-0 items-center gap-1.5',
-  body: '@[52rem]/row:col-span-1 @[52rem]/row:col-start-2 @[52rem]/row:row-start-1 col-span-2 row-start-2 min-w-0',
-  actions:
-    '@[52rem]/row:col-start-4 col-start-2 row-start-1 flex shrink-0 items-center justify-end gap-2',
-}
-
-/**
- * A 32px control's 40px tap area, reaching 4px into the padding around it, so
- * a list row needn't be taller than its price buttons. Keep 8px between two
- * of them so the areas don't overlap.
- */
-export const TAP_AREA_CLASS =
-  "relative after:absolute after:-inset-1 after:content-['']"
-
-const LIST_CONTROL_CLASS = clsx(
-  'text-ink-500 hover:bg-primary-100 hover:text-primary-700 focus-visible:ring-primary-500 inline-flex h-8 shrink-0 items-center justify-center whitespace-nowrap rounded-lg text-xs font-medium tabular-nums transition-colors focus-visible:ring-2',
-  TAP_AREA_CLASS
-)
-
-/**
- * One side of a list row: the badge, the name as the cell has room for it
- * (full, short, or none), the score, and the price to bet on.
- */
-function ListOutcome(props: {
-  team: ScheduleTeam
-  score: number | null
-  won: boolean
-  lost: boolean
+function ThreeWayStrip(props: {
+  game: ScheduleGame
+  teams: ReturnType<typeof getGameDisplayTeams>
+  score: { home: number; away: number } | null
   live: boolean
   finished: boolean
   canBet: boolean
-  held: boolean
-  onBet: () => void
-  className?: string
+  onBet: (outcome: MatchOutcome) => void
+  stake?: GameStake
 }) {
-  const { team, score, won, lost, live, finished, canBet, held, onBet } = props
+  const { game, teams, score, live, finished, canBet, onBet, stake } = props
+  const [first, second] = teams.map(({ team, side, outcome }) => {
+    const won = game.winnerAnswerId === team.answerId
+    const teamScore = score?.[side]
+    return (
+      <StripCell
+        key={team.answerId}
+        prob={team.prob}
+        betLabel={`Bet on ${team.name}`}
+        won={won}
+        lost={finished && game.isResolved && !won}
+        finished={finished}
+        canBet={canBet}
+        onBet={() => onBet(outcome)}
+        stake={stake?.byAnswer[team.answerId]}
+        reserveStake={!!stake}
+      >
+        <span className="@[7rem]:inline-flex hidden shrink-0">
+          <TeamBadge team={team} small />
+        </span>
+        <span className="min-w-0 truncate">
+          <span className="@[12rem]:hidden">{mobileTeamName(team)}</span>
+          <span className="@[12rem]:inline hidden">{team.name}</span>
+        </span>
+        {teamScore != null && (
+          <span
+            className={clsx(
+              'shrink-0 font-semibold tabular-nums',
+              live && 'text-red-600'
+            )}
+          >
+            {teamScore}
+          </span>
+        )}
+      </StripCell>
+    )
+  })
+  const draw = game.draw
+  const drawWon = !!draw && game.winnerAnswerId === draw.answerId
   return (
-    // Too narrow for the badge, score and price on a line (a three-way game
-    // on a small phone), the price goes under them.
-    <div
-      className={clsx(
-        '@container/cell @[6.5rem]/cell:flex-nowrap @[6.5rem]/cell:justify-start flex min-w-0 flex-wrap items-center justify-center gap-x-2 gap-y-1',
-        props.className
+    <div className="grid min-w-0 grid-cols-3 gap-2">
+      {first}
+      {draw && (
+        <StripCell
+          prob={draw.prob}
+          betLabel={`Bet on ${draw.label ?? 'Draw'}`}
+          muted
+          won={drawWon}
+          lost={finished && game.isResolved && !drawWon}
+          finished={finished}
+          canBet={canBet}
+          onBet={() => onBet('draw')}
+          stake={stake?.byAnswer[draw.answerId]}
+          reserveStake={!!stake}
+        >
+          {draw.label ?? 'Draw'}
+        </StripCell>
       )}
-    >
-      <TeamBadge team={team} list />
-      <span
+      {second}
+    </div>
+  )
+}
+
+function StripCell(props: {
+  prob: number
+  betLabel: string
+  muted?: boolean
+  won: boolean
+  lost: boolean
+  finished: boolean
+  canBet: boolean
+  onBet: () => void
+  children: ReactNode
+  stake?: OutcomeStake
+  /** Keep the cells level when another cell in the strip shows a stake. */
+  reserveStake?: boolean
+}) {
+  const {
+    prob,
+    betLabel,
+    muted,
+    won,
+    lost,
+    finished,
+    canBet,
+    onBet,
+    stake,
+    reserveStake,
+  } = props
+  return (
+    <div className="@container flex min-w-0 flex-col gap-1">
+      <Row
         className={clsx(
-          '@[6.5rem]/cell:flex-1 min-w-0 flex-none truncate text-sm',
+          'h-5 min-w-0 items-center justify-center gap-1.5 text-xs',
           won
             ? 'text-ink-1000 font-semibold'
-            : lost
+            : lost || muted
             ? 'text-ink-500'
             : 'text-ink-900 font-medium'
         )}
       >
-        {/* No room to show a name: still read one out. */}
-        <span className="@[8.5rem]/cell:hidden sr-only">{team.name}</span>
-        <span className="@[8.5rem]/cell:inline @[14rem]/cell:hidden hidden">
-          {mobileTeamName(team)}
-        </span>
-        <span className="@[14rem]/cell:inline hidden">{team.name}</span>
+        {props.children}
         {won && (
-          <span className="text-ink-600 ml-1 text-xs" aria-label="winner">
+          <span className="shrink-0" aria-label="winner">
             ✓
           </span>
         )}
-      </span>
-      {score != null && (
-        <span
-          className={clsx(
-            'shrink-0 text-right text-sm font-semibold tabular-nums',
-            live ? 'text-scarlet-600' : won ? 'text-ink-1000' : 'text-ink-500'
-          )}
-        >
-          {score}
-        </span>
-      )}
+      </Row>
       {finished ? (
-        <FinishedPrice prob={team.prob} />
+        <span className="text-ink-500 flex min-h-[40px] items-center justify-center text-xs tabular-nums">
+          {formatFeedPrice(prob)}
+        </span>
       ) : (
         <PriceChip
-          prob={team.prob}
-          size="sm"
+          prob={prob}
+          muted={muted}
           disabled={!canBet}
-          held={held}
-          onClick={onBet}
-          label={`Bet on ${team.name}`}
+          held={backsOutcome(stake)}
+          onClick={(e) => {
+            e.stopPropagation()
+            onBet()
+          }}
+          label={betLabel}
+          className="!w-full"
         />
       )}
+      <StakeLine
+        stake={stake}
+        placeholder={reserveStake}
+        compact
+        className="justify-center"
+      />
     </div>
-  )
-}
-
-/** A settled or finished outcome's last price, in place of its bet button. */
-function FinishedPrice(props: { prob: number }) {
-  return (
-    <span className="text-ink-500 w-12 shrink-0 text-right text-xs tabular-nums">
-      {formatFeedPrice(props.prob)}
-    </span>
   )
 }
 
@@ -1171,21 +896,16 @@ function TeamBadge({
   team,
   featured = false,
   small = false,
-  list = false,
 }: {
   team: ScheduleTeam
   featured?: boolean
   small?: boolean
-  /** A compact list row's: between the card's and the small one. */
-  list?: boolean
 }) {
   const [failed, setFailed] = useState(false)
   const size = featured
     ? 'h-8 w-8 @[18rem]/scoreboard:h-10 @[18rem]/scoreboard:w-10'
     : small
     ? 'h-5 w-5'
-    : list
-    ? 'h-6 w-7'
     : 'h-8 w-8'
   if (team.imageUrl && !failed) {
     return (
@@ -1213,13 +933,7 @@ function TeamBadge({
       className={clsx(
         size,
         'flex flex-shrink-0 items-center justify-center rounded-lg font-bold',
-        featured
-          ? 'text-xs'
-          : small
-          ? 'text-[7px]'
-          : list
-          ? 'text-[9px]'
-          : 'text-[10px]',
+        featured ? 'text-xs' : small ? 'text-[7px]' : 'text-[10px]',
         !color && 'bg-ink-100 text-ink-600'
       )}
       style={
@@ -1246,14 +960,9 @@ export function PriceChip(props: {
   disabled?: boolean
   muted?: boolean
   held?: boolean
-  /**
-   * A compact list row's: narrower, and 36px tall under a mouse (40px, the
-   * tap target, on touch).
-   */
-  size?: 'sm'
   className?: string
 }) {
-  const { prob, onClick, label, disabled, muted, held, size, className } = props
+  const { prob, onClick, label, disabled, muted, held, className } = props
   const price = formatFeedPrice(prob)
   const flash = useProbFlash(Math.round(prob * 100))
   return (
@@ -1263,10 +972,7 @@ export function PriceChip(props: {
       disabled={disabled}
       onClick={onClick}
       className={clsx(
-        'focus-visible:ring-primary-500 min-h-[40px] shrink-0 rounded-lg text-center font-bold tabular-nums transition-colors focus-visible:ring-2',
-        size === 'sm'
-          ? 'w-14 py-1.5 text-sm [@media(pointer:fine)]:min-h-[36px]'
-          : 'w-16 py-2 text-base sm:w-20',
+        'focus-visible:ring-primary-500 min-h-[40px] w-16 shrink-0 rounded-lg py-2 text-center text-base font-bold tabular-nums transition-colors focus-visible:ring-2 sm:w-20',
         className,
         flash === 'up' && '!bg-teal-500/40 !text-teal-700',
         flash === 'down' && '!bg-scarlet-500/30 !text-scarlet-700',
@@ -1456,25 +1162,12 @@ export function GameRowSkeleton(props: { variant?: 'compact' | 'card' }) {
       </div>
     )
   }
-  // A list row's shape: when, two outcomes with their prices, the actions.
   return (
-    <div className="@container/row animate-pulse" aria-hidden>
-      <div className={LIST_ROW.grid}>
-        <div className={LIST_ROW.meta}>
-          <div className={clsx(LIST_ROW.when, 'bg-ink-100 h-4 w-14 rounded')} />
-        </div>
-        <div className={clsx(LIST_ROW.body, 'grid grid-cols-2 gap-4')}>
-          {[0, 1].map((i) => (
-            <div key={i} className="flex items-center gap-2">
-              <div className="bg-ink-100 h-6 w-6 shrink-0 rounded-lg" />
-              <div className="bg-ink-100 h-4 flex-1 rounded" />
-              <div className="bg-ink-100 h-9 w-14 shrink-0 rounded-lg" />
-            </div>
-          ))}
-        </div>
-        <div className={LIST_ROW.actions}>
-          <div className="bg-ink-100 h-4 w-12 rounded" />
-        </div>
+    <div className="border-ink-200 bg-canvas-0 animate-pulse rounded-xl border px-3 py-2.5">
+      <div className="grid grid-cols-[4.5rem_minmax(0,1fr)_4.5rem] gap-3">
+        <div className="bg-ink-100 h-4 w-12 rounded" />
+        {teams}
+        <div className="bg-ink-100 ml-auto h-4 w-8 rounded" />
       </div>
     </div>
   )
