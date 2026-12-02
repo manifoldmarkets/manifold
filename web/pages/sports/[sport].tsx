@@ -2,8 +2,10 @@ import { keyBy, uniq } from 'lodash'
 import Link from 'next/link'
 import { useRouter } from 'next/router'
 import { useEffect, useMemo } from 'react'
+import { BDL_LEAGUES, BdlLeagueKey } from 'common/bdl/leagues'
 import { withoutRaceMarkets } from 'common/race-weekends'
 import {
+  leagueHref,
   CURATED_SPORTS,
   SPORT_CATEGORIES,
   SportInfo,
@@ -48,22 +50,30 @@ type SportSeo = { title: string; description: string; url: string }
 
 const sportSeo = (
   page: string,
-  sport: Pick<SportInfo, 'label' | 'longLabel'>
-): SportSeo => ({
-  title: `${sport.longLabel} games and markets`,
-  description: `Live odds on every ${sport.label} game, plus props, futures and side-bets.`,
-  url: sportPath(page),
-})
+  sport: Pick<SportInfo, 'label' | 'longLabel'>,
+  // A league picked on the family's page is a page of its own.
+  league?: BdlLeagueKey
+): SportSeo => {
+  const name = league ? BDL_LEAGUES[league].shortLabel : sport.label
+  return {
+    title: `${
+      league ? BDL_LEAGUES[league].label : sport.longLabel
+    } games and markets`,
+    description: `Live odds on every ${name} game, plus props, futures and side-bets.`,
+    url: league ? leagueHref(league) : sportPath(page),
+  }
+}
 
 // The page's title and canonical URL in its server HTML, for crawlers and
 // link previews: the sport its URL opens, by name. Null when that takes the
 // sports list and it's unavailable, or no sport has that key; the page works
-// it out once it loads.
+// it out once it loads. A segment no sport key could be is a 404.
 export async function getStaticProps(ctx: { params: { sport: string } }) {
   const key = sportForSegment(ctx.params.sport)
-  const page = key && sportsPageKey(key)
+  if (!key) return { notFound: true, revalidate: 12 * 3600 }
+  const page = sportsPageKey(key)
   let seo: SportSeo | null = null
-  if (page && page !== 'all') {
+  if (page !== 'all') {
     const family = isSportsBdlEnabled() ? sportsFamilyLabel(page) : undefined
     const curated = SPORT_CATEGORIES.find((c) => c.key === page)
     if (family) seo = sportSeo(page, { label: family, longLabel: family })
@@ -156,8 +166,12 @@ export default function SportPage(props: { seo: SportSeo | null }) {
     loadMore,
   })
   // Only judge once this sport's own response is in.
+  // In the browser only: the server HTML can't know (its router isn't ready).
   const unknown =
-    router.isReady && key !== 'all' && (!key || (!!schedule && !sport))
+    isClient &&
+    router.isReady &&
+    key !== 'all' &&
+    (!key || (!!schedule && !sport))
 
   // On its way to its URL (or to /sports, for /sports/all): nothing to show
   // or count as a view here.
@@ -225,7 +239,7 @@ export default function SportPage(props: { seo: SportSeo | null }) {
       hides={hides}
       seo={
         sport && key
-          ? sportSeo(key, sport)
+          ? sportSeo(key, sport, selectedLeague ?? undefined)
           : props.seo ?? { title: 'Sports', description: '' }
       }
       trackPageView={key ? sportPath(key) : '/sports/'}

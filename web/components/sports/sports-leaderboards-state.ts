@@ -1,7 +1,7 @@
 import { isSportsBdlEnabled } from 'common/bdl/rollout'
+import { uniqBy } from 'lodash'
 import {
   isSportsFamily,
-  sportsFamilies,
   sportsFamilyMembers,
   sportsPageKey,
 } from 'common/sports-navigation-family'
@@ -76,8 +76,8 @@ export interface BoardScopeChild {
 
 /**
  * What's under a leaderboard's scope, for the arrow after its breadcrumb:
- * - under All sports, every sport (with the new navigation, every family),
- *   then the topics that group sports;
+ * - under All sports, every sport with a page of its own, then the topics
+ *   that group sports;
  * - under a family (Basketball), its sports with a page of their own (NBA,
  *   WNBA…), then the topics of the family and of the members that open its
  *   page (Motorsports' Auto Racing);
@@ -112,11 +112,16 @@ export function boardScopeChildren(
   )
   if (!topic) {
     const key = sport === 'all' ? 'all' : sport.key
+    // Boards are kept per sport, not per family: each sport with a page of
+    // its own, not the members that open their family's (no page to open).
     if (families && sport === 'all')
-      return [
-        ...sportsFamilies([...sports]).map(ofSport),
-        ...index.topics.filter((t) => t.sport === 'all').map(ofTopic),
-      ]
+      return uniqBy(
+        [
+          ...sports.filter((s) => sportsPageKey(s.key) === s.key).map(ofSport),
+          ...index.topics.filter((t) => t.sport === 'all').map(ofTopic),
+        ],
+        'href'
+      )
     if (families && isSportsFamily(key)) {
       const members = sportsFamilyMembers(key)
       // The members whose URL is the family's own page show here.

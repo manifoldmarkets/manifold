@@ -240,9 +240,11 @@ module.exports = {
         destination: '/sports/motorsport/:topic',
         permanent: true,
       },
-      // All sports is /sports.
+      // All sports is /sports. With an old ?sport= picker, the page drops
+      // it instead: /sports/all has already said which.
       {
         source: '/sports/all',
+        missing: [{ type: 'query', key: 'sport' }],
         destination: '/sports',
         permanent: true,
       },

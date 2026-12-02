@@ -164,15 +164,29 @@ test('a topic lists the sports inside it, and its own topics under the same spor
   assert.deepEqual(keys('all', byId('sports-betting'), index), [])
 })
 
-test('with the new navigation, All sports lists families, and a family its sports', () => {
-  assert.deepEqual(keys('all', undefined, index, true), [
-    'sport-football',
-    'sport-basketball',
-    'sport-soccer',
-    'topic-basketball',
-    'topic-football',
-    'topic-sports-betting',
-  ])
+test('with the new navigation, All sports lists sports with a board, and a family its sports', () => {
+  // Boards are per sport: a member that opens its family's page has none to
+  // go to.
+  assert.deepEqual(
+    keys(
+      'all',
+      undefined,
+      {
+        sports: [...index.sports, sport('combat-sports', ['cs-main'], 'cs')],
+        topics: index.topics,
+      },
+      true
+    ),
+    [
+      'sport-nfl',
+      'sport-nba',
+      'sport-ncaab',
+      'sport-soccer',
+      'topic-basketball',
+      'topic-football',
+      'topic-sports-betting',
+    ]
+  )
   assert.deepEqual(keys({ key: 'basketball' }, undefined, index, true), [
     'sport-nba',
     'sport-ncaab',

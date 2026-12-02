@@ -75,7 +75,19 @@ export async function getStaticProps(ctx: {
     const index = await api('sports-index', {})
     const topics = index.topics ?? []
     const topic = findBySlug(topics, ctx.params.topic)
+    // A sport's main topic opens the sport's page (/sports/all/nba).
+    const mainOf = topic
+      ? undefined
+      : findBySlug(index.sports, ctx.params.topic)
     if (topic) seo = topicSeo(topic, { sports: index.sports, topics })
+    else if (mainOf?.slug)
+      seo = {
+        ...topicSeo(
+          { id: '', slug: mainOf.slug, label: mainOf.longLabel },
+          { sports: index.sports, topics }
+        ),
+        title: `${mainOf.longLabel} games and markets`,
+      }
   } catch (e) {
     console.error('Could not load the sports index', e)
   }
