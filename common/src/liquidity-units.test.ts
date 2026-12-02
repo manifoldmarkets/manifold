@@ -162,8 +162,8 @@ describe('which markets keep LP shares', () => {
     expect(marketUsesLpUnits(binaryMarket, legacy, false)).toBe(false)
     expect(marketUsesLpUnits(binaryMarket, legacy, true)).toBe(true)
     expect(marketUsesLpUnits(binaryMarket, withShares, false)).toBe(true)
-    // The switch is committed off.
-    expect(marketUsesLpUnits(binaryMarket, legacy)).toBe(false)
+    // The switch is committed on.
+    expect(marketUsesLpUnits(binaryMarket, legacy)).toBe(true)
     for (const on of [true, false]) {
       expect(marketUsesLpUnits(independent, withShares, on)).toBe(false)
       expect(marketUsesLpUnits(independent, legacy, on)).toBe(false)

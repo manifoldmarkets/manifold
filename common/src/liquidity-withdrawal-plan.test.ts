@@ -508,10 +508,10 @@ const rng = (seed: number) => () => {
 }
 
 describe('the switches', () => {
-  it('are both committed off, and are what the plan goes by unless told otherwise', () => {
-    expect(LP_UNITS_ENABLED).toBe(false)
-    expect(LINKED_MULTI_POOL_WITHDRAWAL_ENABLED).toBe(false)
-    expect(getCommittedLiquidityWithdrawalSwitches()).toEqual(OFF)
+  it('are both committed on, and are what the plan goes by unless told otherwise', () => {
+    expect(LP_UNITS_ENABLED).toBe(true)
+    expect(LINKED_MULTI_POOL_WITHDRAWAL_ENABLED).toBe(true)
+    expect(getCommittedLiquidityWithdrawalSwitches()).toEqual(ON)
     const market: Market = {
       contract: binaryMarket({ YES: 1000, NO: 1000 }, 100),
       rows: [par('house', 1000), par('bob', 100)],
@@ -520,8 +520,8 @@ describe('the switches', () => {
       { contract: market.contract, liquidities: market.rows, userId: 'house' },
       { amount: 50 }
     )
-    expect(byDefault).toEqual(planFor(market, { amount: 50 }, OFF))
-    expect(accepted(byDefault).snapshot.mode).toBe('legacy')
+    expect(byDefault).toEqual(planFor(market, { amount: 50 }, ON))
+    expect(byDefault).not.toEqual(planFor(market, { amount: 50 }, OFF))
   })
 
   it('decide, with the rows, how a linked market is withdrawn from', () => {
