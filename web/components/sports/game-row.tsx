@@ -279,7 +279,12 @@ function GameCard(props: GameRowProps) {
         <span className="sr-only">traded</span>
       </span>
       <span
-        className={clsx(gameControlClassName, 'border-transparent')}
+        className={clsx(
+          gameControlClassName,
+          'border-transparent',
+          // A narrow tile keeps its header to one line.
+          variant === 'card' && '@[22rem]/tile:inline-flex hidden'
+        )}
         title={`${game.uniqueBettorCount} traders`}
       >
         <UsersIcon className="h-4 w-4" aria-hidden />
@@ -306,16 +311,32 @@ function GameCard(props: GameRowProps) {
         canBet={canBet}
         onBet={() => onBet(outcome)}
         stake={stakeOn(team.answerId)}
+        strip={!!game.draw}
       />
     )
   )
-  // Home, Draw, away: the order of the three-way ticket's picker.
+  // Home, Draw, away: the order of the three-way ticket's picker. A tile
+  // 30rem wide puts them side by side, names over prices; a two-way tile
+  // 40rem wide puts its teams side by side.
   const teams = (
-    <div className="flex min-w-0 flex-col gap-1.5 sm:gap-1">
+    <div
+      className={clsx(
+        'grid min-w-0 gap-1.5 sm:gap-1',
+        game.draw
+          ? '@[30rem]/tile:grid-cols-3 @[30rem]/tile:items-end @[30rem]/tile:gap-3'
+          : '@[40rem]/tile:grid-cols-2 @[40rem]/tile:gap-x-6'
+      )}
+    >
       {firstTeam}
       {game.draw && (
-        <Row className="items-center gap-2 pl-10">
-          <Col className="min-w-0 flex-1 gap-0.5">
+        <Row className={clsx('items-center gap-2 pl-10', STRIP.cell)}>
+          <Col
+            className={clsx(
+              'min-w-0 flex-1 gap-0.5',
+              STRIP.line,
+              '@[30rem]/tile:items-center'
+            )}
+          >
             <span
               className={clsx(
                 'text-xs',
@@ -337,6 +358,7 @@ function GameCard(props: GameRowProps) {
               onBet('draw')
             }}
             label={`Bet on ${drawLabel}`}
+            className={STRIP.chip}
           />
         </Row>
       )}
@@ -523,11 +545,12 @@ function GameCard(props: GameRowProps) {
     <div
       id={gameAnchor(game)}
       className={clsx(
-        'bg-canvas-0 border-ink-200 hover:border-primary-300 scroll-mt-32 overflow-hidden rounded-xl border transition-colors',
+        // A board tile: as tall as its row, the props at the bottom.
+        '@container/tile bg-canvas-0 border-ink-200 hover:border-primary-300 flex min-w-0 scroll-mt-32 flex-col overflow-hidden rounded-xl border transition-colors',
         className
       )}
     >
-      <Row className="min-h-[3rem] flex-wrap items-center gap-x-2 gap-y-1 px-3 py-2">
+      <Row className="min-h-[2.5rem] flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1.5">
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
           <GameWhen game={game} />
           <SportsMarketBadge market={game} />
@@ -539,18 +562,31 @@ function GameCard(props: GameRowProps) {
         </div>
         {gameControls}
       </Row>
-      <div className="px-4 pb-3">{teams}</div>
+      <div className="px-3 pb-2.5">{teams}</div>
       {stake && (
         <PositionSummary
           stake={stake}
           href={gamePath(game)}
-          className="border-ink-100 border-t px-4 py-2"
+          className="border-ink-100 border-t px-3 py-1.5"
         />
       )}
-      <GameLinkedMarkets game={game} />
+      <div className="mt-auto">
+        <GameLinkedMarkets game={game} />
+      </div>
       {dialog}
     </div>
   )
+}
+
+/**
+ * A three-way tile's outcome from 30rem wide: badge, name and score on a
+ * line (as tall as a badge, so the three lines match) over a full-width
+ * price, the three side by side.
+ */
+const STRIP = {
+  cell: '@[30rem]/tile:flex-col @[30rem]/tile:items-stretch @[30rem]/tile:gap-1 @[30rem]/tile:pl-0',
+  line: '@[30rem]/tile:min-h-[2rem] @[30rem]/tile:justify-center',
+  chip: '@[30rem]/tile:!w-full',
 }
 
 /**
@@ -651,41 +687,67 @@ function TeamLine(props: {
   canBet: boolean
   onBet: () => void
   stake?: OutcomeStake
+  /** A three-way tile's: names over prices once the tile is 30rem wide. */
+  strip?: boolean
 }) {
   const { team, score, won, lost, live, finished, canBet, onBet, stake } = props
+  const strip = props.strip ?? false
   return (
-    <Row className="min-w-0 items-center gap-2">
-      <TeamBadge team={team} />
-      <Col className="min-w-0 flex-1 gap-0.5">
-        <span
+    <Row
+      className={clsx(
+        '@container/cell min-w-0 items-center gap-2',
+        strip && STRIP.cell
+      )}
+    >
+      <Row
+        className={clsx(
+          'min-w-0 flex-1 items-center gap-2',
+          strip && STRIP.line
+        )}
+      >
+        <TeamBadge team={team} />
+        <Col
           className={clsx(
-            'truncate text-sm',
-            won ? 'text-ink-1000 font-semibold' : 'text-ink-900 font-medium',
-            lost && 'text-ink-500 line-through decoration-transparent'
+            'min-w-0 flex-1 gap-0.5',
+            strip && '@[30rem]/tile:flex-initial'
           )}
         >
-          <span className="sm:hidden">{mobileTeamName(team)}</span>
-          <span className="hidden sm:inline">{team.name}</span>
-        </span>
-        <StakeLine stake={stake} />
-      </Col>
-      {won && (
-        <span className="text-ink-600 shrink-0 text-xs" aria-label="winner">
-          ✓
-        </span>
-      )}
-      {score != null && (
-        <span
-          className={clsx(
-            'w-6 text-right text-sm font-semibold tabular-nums',
-            live ? 'text-red-600' : won ? 'text-ink-1000' : 'text-ink-500'
-          )}
-        >
-          {score}
-        </span>
-      )}
+          <span
+            className={clsx(
+              'truncate text-sm',
+              won ? 'text-ink-1000 font-semibold' : 'text-ink-900 font-medium',
+              lost && 'text-ink-500 line-through decoration-transparent'
+            )}
+          >
+            {/* The full name where the line has room for it. */}
+            <span className="@[18rem]/cell:hidden">{mobileTeamName(team)}</span>
+            <span className="@[18rem]/cell:inline hidden">{team.name}</span>
+          </span>
+          <StakeLine stake={stake} />
+        </Col>
+        {won && (
+          <span className="text-ink-600 shrink-0 text-xs" aria-label="winner">
+            ✓
+          </span>
+        )}
+        {score != null && (
+          <span
+            className={clsx(
+              'w-6 shrink-0 text-right text-sm font-semibold tabular-nums',
+              live ? 'text-red-600' : won ? 'text-ink-1000' : 'text-ink-500'
+            )}
+          >
+            {score}
+          </span>
+        )}
+      </Row>
       {finished ? (
-        <span className="text-ink-500 w-14 text-right text-xs tabular-nums sm:w-16">
+        <span
+          className={clsx(
+            'text-ink-500 w-14 text-right text-xs tabular-nums sm:w-16',
+            strip && clsx(STRIP.chip, '@[30rem]/tile:text-center')
+          )}
+        >
           {formatFeedPrice(team.prob)}
         </span>
       ) : (
@@ -698,6 +760,7 @@ function TeamLine(props: {
             onBet()
           }}
           label={`Bet on ${team.name}`}
+          className={strip ? STRIP.chip : undefined}
         />
       )}
     </Row>
@@ -705,7 +768,7 @@ function TeamLine(props: {
 }
 
 /**
- * A game as a row of the compact list. From 40rem wide it's one line: when,
+ * A game as a row of the compact list. From 52rem wide it's one line: when,
  * the outcomes with their prices (home, Draw, away in the same columns on
  * every row), and what's traded. Narrower it's two: when and the actions,
  * then the outcomes.

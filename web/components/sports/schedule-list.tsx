@@ -24,6 +24,8 @@ import { SportsSpotlight } from 'web/components/sports/sports-spotlight'
 import { LoadMoreUntilNotVisible } from 'web/components/widgets/visibility-observer'
 import { usePersistentLocalState } from 'web/hooks/use-persistent-local-state'
 import { firebaseLogin } from 'web/lib/firebase/users'
+import { BoardGrid } from './board-grid'
+import { TileKind } from './board-layout'
 import { GameFeedTools } from './game-feed-tools'
 import { useGameLikes } from './use-game-likes'
 import { useGamePositions } from './use-game-positions'
@@ -321,14 +323,13 @@ export function GameFeed(props: {
     view === 'compact' ? (
       <GameList>{items.map(renderItem)}</GameList>
     ) : (
-      <div
-        className={clsx(
-          'grid items-start gap-3',
-          items.length > 1 && 'sm:grid-cols-2'
-        )}
-      >
-        {items.map(renderItem)}
-      </div>
+      <BoardGrid
+        tiles={items.map((item) => ({
+          key: item.id,
+          kind: tileKind(item),
+          node: renderItem(item),
+        }))}
+      />
     )
 
   // The featured card: an F1 weekend, or a game's scoreboard. In the
@@ -584,9 +585,15 @@ function FeedSkeleton(props: { view: 'cards' | 'compact'; rows: number }) {
   return view === 'compact' ? (
     <GameList>{items}</GameList>
   ) : (
-    <div className="grid gap-3 sm:grid-cols-2">{items}</div>
+    <BoardGrid
+      tiles={items.map((node, i) => ({ key: String(i), kind: 'game', node }))}
+    />
   )
 }
+
+/** A feed item's tile on the card board. */
+const tileKind = (item: FeedItem): TileKind =>
+  isSession(item) ? 'session' : item.draw ? 'three-way' : 'game'
 
 export function SectionHeader(props: {
   label: string

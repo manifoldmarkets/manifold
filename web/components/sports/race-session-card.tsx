@@ -140,10 +140,10 @@ export function RaceSessionCard(props: {
       F1
     </span>
   )
-  // Two drivers, as a game has two teams, so it's about a game's size. Every
-  // other market gets a line: in the compact view, with no featured card, the
-  // podium is nowhere else (F4213-12). The heading opens the first market,
-  // which the chevron doesn't when another is more traded (F4222-08).
+  // The board tile: two drivers, as a game has two teams (side by side once
+  // the tile is 34rem wide), and a line for every other market. The heading
+  // opens the first market, which the chevron doesn't when another is more
+  // traded (F4222-08).
   const body = main && (
     <>
       <h3 className="text-ink-900 truncate text-sm font-semibold leading-snug">
@@ -152,14 +152,7 @@ export function RaceSessionCard(props: {
           <span className="text-ink-500 font-normal"> · {main.label}</span>
         </Link>
       </h3>
-      <div
-        className={clsx(
-          'min-w-0',
-          variant === 'compact'
-            ? 'grid gap-x-5 gap-y-2 sm:grid-cols-2'
-            : 'flex flex-col gap-1.5 sm:gap-1'
-        )}
-      >
+      <div className="@[34rem]/tile:grid-cols-2 @[34rem]/tile:gap-x-6 grid min-w-0 gap-1.5 sm:gap-1">
         {main.leaders.slice(0, 2).map((l) => (
           <DriverLine
             key={l.answerId}
@@ -296,9 +289,9 @@ export function RaceSessionCard(props: {
   return (
     <div
       id={raceSessionAnchor(event.id)}
-      className="bg-canvas-0 border-ink-200 hover:border-primary-300 scroll-mt-32 overflow-hidden rounded-xl border transition-colors"
+      className="@container/tile bg-canvas-0 border-ink-200 hover:border-primary-300 flex min-w-0 scroll-mt-32 flex-col overflow-hidden rounded-xl border transition-colors"
     >
-      <Row className="min-h-[3rem] flex-wrap items-center gap-x-2 gap-y-1 px-3 py-2">
+      <Row className="min-h-[2.5rem] flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1.5">
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
           <SessionWhen event={event} />
           {main && <SportsMarketBadge market={main} />}
@@ -312,8 +305,12 @@ export function RaceSessionCard(props: {
           like={like}
         />
       </Row>
-      {body && <Col className="gap-1.5 px-4 pb-3 sm:gap-1">{body}</Col>}
-      {host && <GameLinkedMarkets game={host} label={title} />}
+      {body && <Col className="gap-1.5 px-3 pb-2.5 sm:gap-1">{body}</Col>}
+      {host && (
+        <div className="mt-auto">
+          <GameLinkedMarkets game={host} label={title} />
+        </div>
+      )}
       {bet.dialog}
     </div>
   )
