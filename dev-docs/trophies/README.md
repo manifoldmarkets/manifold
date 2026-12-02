@@ -181,7 +181,7 @@ The first run after deploy pays every best rank already recorded. A failure whil
 
 ## Deploy
 
-The existing trophy migrations, live trade counters and completed trade backfill are prerequisites. Run `backend/supabase/migrations/2026112501_user_reactions_comment_likes_idx.sql` (a concurrent index, outside a transaction), then `2026112502_trophy_ladders_v2.sql`. Deploy the API and main scheduler, then web. Held ranks first populate on a successful nightly run.
+The existing trophy migrations, live trade counters and completed trade backfill are prerequisites. Run `backend/supabase/migrations/2026112501_user_reactions_comment_likes_idx.sql` (a concurrent index, outside a transaction), then `2026112502_trophy_ladders_v2.sql`. Don't deploy yet: this API revision also reads the tables from the prize migrations below, so run those first, then deploy the API and main scheduler, then web. Held ranks first populate on a successful nightly run.
 
 For prizes, free membership days must be live first: `2026112503_membership_grants.sql` applied and every API instance grant-aware (see `dev-docs/membership-grants.md`). Then:
 
