@@ -75,6 +75,9 @@ export default function SportPage() {
     const hash = hashAt < 0 ? '' : router.asPath.slice(hashAt)
     const current = new URL(path, 'http://localhost').searchParams
     current.forEach((value, name) => {
+      // On /sports a `sport` param is the legacy sport picker: /sports/all
+      // has already said which.
+      if (key === 'all' && name === 'sport') return
       if (!bdl || (name !== 'tab' && name !== 'league'))
         target.searchParams.append(name, value)
     })

@@ -127,11 +127,12 @@ export function AdminBdlPolling({
       </div>
       {setting ? (
         <p className="text-ink-600 text-xs">
-          Auto reads live scores every {auto} s while one of the league&apos;s
-          games is on, within the request budget. The scheduler ticks every 10
-          s, so 10 s reads on every tick and 15 s about every 20 s. BALLDONTLIE
-          refreshes scores about every 15 s. A game override takes precedence
-          over its league.
+          {auto === 0
+            ? 'Auto leaves live scores off. '
+            : `Auto reads live scores every ${auto} s while one of the league's games is on, within the request budget. `}
+          The scheduler ticks every 10 s, so 10 s reads on every tick and 15 s
+          about every 20 s. BALLDONTLIE refreshes scores about every 15 s. A
+          game override takes precedence over its league.
         </p>
       ) : isBdlLeagueKey(key) && !isMoneylineLeague(key) ? (
         <p className="text-ink-600 text-xs">
