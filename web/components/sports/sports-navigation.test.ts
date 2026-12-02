@@ -19,6 +19,7 @@ import {
   leagueRailChoices,
   matchesGameLeague,
   sportsLeague,
+  sportsRailOrder,
   sportsRedirect,
   sportsView,
   sportsViewHref,
@@ -355,4 +356,48 @@ test('Motorsports and Combat Sports join their families: one chip each', () => {
   assert.equal(sportSlug('combat-sports'), 'mma')
   assert.equal(sportFromSlug('motorsport'), 'racing')
   assert.equal(sportsFamily('combat-sports'), 'mma')
+})
+
+test('the rail keeps its order for the visit; quiet sports wait in More', () => {
+  const sports = ['basketball', 'football', 'baseball', 'hockey', 'soccer']
+  // First data: games first (Basketball, Soccer), then community markets
+  // (Hockey). Baseball and Football have neither.
+  const first = sportsRailOrder({
+    sports,
+    active: ['basketball', 'soccer', 'hockey'],
+    shown: undefined,
+    selected: 'all',
+  })
+  assert.deepEqual(first.rail, ['basketball', 'soccer', 'hockey'])
+  assert.deepEqual(first.more, [
+    'basketball',
+    'soccer',
+    'hockey',
+    'football',
+    'baseball',
+  ])
+  // Later, Football's games start and Hockey's markets close: Football
+  // joins at the end and nothing moves.
+  const later = sportsRailOrder({
+    sports,
+    active: ['basketball', 'football', 'soccer'],
+    shown: first.shown,
+    selected: 'all',
+  })
+  assert.deepEqual(later.rail, ['basketball', 'soccer', 'hockey', 'football'])
+  // A quiet sport, open, gets a chip at the end for as long as it's open.
+  const open = sportsRailOrder({
+    sports,
+    active: [],
+    shown: later.shown,
+    selected: 'baseball',
+  })
+  assert.deepEqual(open.rail, [
+    'basketball',
+    'soccer',
+    'hockey',
+    'football',
+    'baseball',
+  ])
+  assert.deepEqual(open.shown, later.shown)
 })

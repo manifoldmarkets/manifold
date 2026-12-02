@@ -117,6 +117,38 @@ export function isFamilyLeagueList(
   return leagues.length > 0 && (!own || leagues.some((l) => l !== own))
 }
 
+/**
+ * The sports rail's chips, which never reorder within a visit:
+ * - `active`: the sports with official games on, then those with community
+ *   markets closing soon, each in the sports list's order;
+ * - `shown`: the chips this visit has shown so far. A sport that turns
+ *   active later is added after them, never between them.
+ * The open sport gets a chip at the end when it has none. `more` is every
+ * sport: the rail's, then the rest, in the sports list's order.
+ */
+export function sportsRailOrder(props: {
+  sports: readonly string[]
+  active: readonly string[]
+  shown: readonly string[] | undefined
+  selected: SportSelection
+}) {
+  const { sports, active, selected } = props
+  const before = props.shown ?? []
+  const shown = [...before, ...active.filter((key) => !before.includes(key))]
+  const rail = shown.filter((key) => sports.includes(key))
+  if (
+    selected !== 'all' &&
+    sports.includes(selected) &&
+    !rail.includes(selected)
+  )
+    rail.push(selected)
+  return {
+    shown,
+    rail,
+    more: [...rail, ...sports.filter((key) => !rail.includes(key))],
+  }
+}
+
 export function matchesGameLeague(
   game: Pick<ScheduleGame, 'sportsLeagueKey' | 'navigationLeagueKey'>,
   league: BdlLeagueKey | null | undefined
