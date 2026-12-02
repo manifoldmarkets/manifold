@@ -240,6 +240,52 @@ module.exports = {
         destination: '/sports/motorsport/:topic',
         permanent: true,
       },
+      // All sports is /sports. With an old ?sport= picker, the page drops
+      // it instead: /sports/all has already said which.
+      {
+        source: '/sports/all',
+        missing: [{ type: 'query', key: 'sport' }],
+        destination: '/sports',
+        permanent: true,
+      },
+      // Old football-data dashboard links: their league on Soccer.
+      {
+        source: '/sports/cl-2026',
+        destination: '/sports/soccer?league=ucl',
+        permanent: false,
+      },
+      {
+        source: '/sports/pl-2526',
+        destination: '/sports/soccer?league=epl',
+        permanent: false,
+      },
+      // With the new sports navigation, Motorsports and Combat Sports are in
+      // the Motorsport and MMA families, whose pages are theirs. Its flag is
+      // read at build time, so a build with it off keeps their own pages.
+      ...(process.env.NEXT_PUBLIC_SPORTS_BDL_ENABLED !== 'false'
+        ? [
+            {
+              source: '/sports/motorsports',
+              destination: '/sports/motorsport',
+              permanent: false,
+            },
+            {
+              source: '/sports/motorsports/:topic',
+              destination: '/sports/motorsport/:topic',
+              permanent: false,
+            },
+            {
+              source: '/sports/combat-sports',
+              destination: '/sports/mma',
+              permanent: false,
+            },
+            {
+              source: '/sports/combat-sports/:topic',
+              destination: '/sports/mma/:topic',
+              permanent: false,
+            },
+          ]
+        : []),
       {
         source: '/home/:newsSlug*',
         has: [

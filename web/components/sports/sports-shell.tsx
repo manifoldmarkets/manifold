@@ -3,9 +3,12 @@ import { sortBy } from 'lodash'
 import Link from 'next/link'
 import { ComponentProps, ReactNode } from 'react'
 import type { BdlLeagueKey } from 'common/bdl/leagues'
+import { isSportsBdlEnabled } from 'common/bdl/rollout'
+import { sportLeague, sportsFamily } from 'common/sports-navigation-family'
 import {
   AnySportKey,
   CURATED_SPORTS,
+  leagueHref,
   SportInfo,
   sportPath,
   SportSelection,
@@ -33,14 +36,31 @@ export function SportsShell(props: {
   selected: SportSelection
   rail: SportsRailData | undefined
   leagues?: BdlLeagueKey[]
+  /** This week's community markets: their sports join the rail. */
+  upcoming?: UpcomingMarketRef[]
   heading: ReactNode
+  /** The page topic's Follow / Block menu (useSportTopicExtras). */
+  actions?: ReactNode
+  /** Under the header, when the visitor blocked the page's topic. */
+  notice?: ReactNode
   /** Leaves blocked topics' markets out of the lists (useBlockedTopicFilter). */
   hides?: HidesBlocked
   seo: ComponentProps<typeof SEO>
   trackPageView: string
   children: ReactNode
 }) {
-  const { selected, rail, heading, hides, seo, trackPageView, children } = props
+  const {
+    selected,
+    rail,
+    leagues,
+    heading,
+    actions,
+    notice,
+    hides,
+    seo,
+    trackPageView,
+    children,
+  } = props
   return (
     <Page trackPageView={trackPageView} className="min-w-0 lg:col-span-10">
       <SEO {...seo} />
@@ -51,11 +71,23 @@ export function SportsShell(props: {
             sports={rail?.sports ?? CURATED_SPORTS}
             selected={selected}
             counts={rail?.counts ?? {}}
+            loaded={!!rail}
+            upcoming={props.upcoming}
           />
-          {props.leagues && (
-            <LeagueRail sport={selected} leagues={props.leagues} />
+          {(leagues || actions) && (
+            <Row className="min-w-0 items-center gap-2">
+              {leagues ? (
+                <LeagueRail sport={selected} leagues={leagues} />
+              ) : (
+                <div className="flex-1" />
+              )}
+              {actions && (
+                <div className="ml-auto shrink-0 py-0.5">{actions}</div>
+              )}
+            </Row>
           )}
         </div>
+        {notice && <p className="text-ink-600 px-1 text-sm">{notice}</p>}
 
         {hides ? (
           <HideBlockedTopics hides={hides}>{children}</HideBlockedTopics>
@@ -144,33 +176,47 @@ function MakeAMarket(props: { sport: SportInfo | 'all' }) {
   )
 }
 
-/** Nothing live or upcoming: say so, and point at sports that do have games. */
+/**
+ * No official games live or coming up: say so honestly (community markets on
+ * the sport are below when it has any), and point at sports that do have
+ * games.
+ */
 export function NoGames(props: {
   sport?: SportInfo
   sports: SportInfo[]
   counts: Partial<Record<AnySportKey, number>>
+  /** Community markets on the sport close soon; they're listed below. */
+  communityMarkets?: boolean
   /** Games are on, but every one is in a topic the visitor blocked. */
   allBlocked?: boolean
 }) {
-  const { sport, sports, counts, allBlocked } = props
+  const { sport, sports, counts, communityMarkets, allBlocked } = props
+  // Not this sport, nor one in its family (Basketball's NBA).
+  const family = (key: AnySportKey) =>
+    isSportsBdlEnabled() ? sportsFamily(key) : key
   const others = sortBy(
-    sports.filter((s) => s.key !== sport?.key && (counts[s.key] ?? 0) > 0),
+    sports.filter(
+      (s) =>
+        (!sport || family(s.key) !== family(sport.key)) &&
+        (counts[s.key] ?? 0) > 0
+    ),
     (s) => -(counts[s.key] ?? 0)
   ).slice(0, 4)
+  const name = sport ? `${sport.label} ` : ''
   return (
     <Col className="border-ink-200 bg-canvas-0 gap-1.5 rounded-lg border px-4 py-4">
       <span className="text-ink-900 text-sm font-semibold">
         {allBlocked
-          ? sport
-            ? `Every ${sport.label} game coming up is in a topic you blocked`
-            : 'Every game coming up is in a topic you blocked'
-          : sport
-          ? `No ${sport.label} games in the next two weeks`
-          : 'No games in the next two weeks'}
+          ? `Every ${name}game coming up is in a topic you blocked`
+          : communityMarkets
+          ? `No official ${name}games yet`
+          : `No ${name}games in the next two weeks`}
       </span>
       <span className="text-ink-500 text-xs">
         {allBlocked
-          ? 'Unblock a topic from its page to see its games. Other markets are below.'
+          ? 'Unblock it from the Blocked button on its page. Other markets are below.'
+          : communityMarkets
+          ? 'Community markets are below.'
           : 'Game markets show up here automatically for connected leagues. Other markets are below.'}
       </span>
       {others.length > 0 && (
@@ -178,7 +224,7 @@ export function NoGames(props: {
           {others.map((s) => (
             <Link
               key={s.key}
-              href={sportPath(s.key)}
+              href={sportHref(s.key)}
               className="border-ink-200 text-ink-600 hover:bg-canvas-50 rounded-full border px-2.5 py-1"
             >
               {s.emoji} {s.label}
@@ -191,4 +237,10 @@ export function NoGames(props: {
       )}
     </Col>
   )
+}
+
+/** A sport's page: a single-league sport's is its league's (leagueHref). */
+function sportHref(key: AnySportKey) {
+  const league = isSportsBdlEnabled() ? sportLeague(key) : undefined
+  return league ? leagueHref(league) : sportPath(key)
 }

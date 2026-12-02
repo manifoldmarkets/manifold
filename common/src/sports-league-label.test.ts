@@ -5,6 +5,7 @@ import { SPORT_CATEGORIES } from './sports-schedule'
 import { MANIFOLD_SPORTS_USER_IDS } from './sports'
 import {
   getSportsLeagueLabel,
+  leagueForParam,
   sportsLeagueForSlug,
   sportsNavigationLeague,
   sportsLeagueHref,
@@ -214,6 +215,34 @@ describe('getSportsLeagueLabel', () => {
           sportsEventId,
         })
       ).toBe('/sports/world-cup-2026')
+  })
+
+  it("links a badge to the league's one URL, as the league rows do", () => {
+    const link = (sportsEventId: string, rest = {}) =>
+      sportsLeagueHref({ creatorId: sports, sportsEventId, ...rest })
+    // College baseball lists under Baseball, not under no sport at all.
+    expect(link('bdl:cbb:22', { sportsLeagueKey: 'cbb' })).toBe(
+      '/sports/baseball?league=cbb'
+    )
+    expect(link('odds:soccer_epl:abc')).toBe('/sports/soccer?league=epl')
+    expect(link('odds:soccer_uefa_champs_league:abc')).toBe(
+      '/sports/soccer?league=ucl'
+    )
+    expect(link('bdl:ncaaw:22', { sportsLeagueKey: 'ncaaw' })).toBe(
+      '/sports/wncaab'
+    )
+    expect(link('bdl-f1:17:22')).toBe('/sports/f1')
+    expect(link('odds:basketball_nba:abc')).toBe('/sports/nba')
+  })
+
+  it('reads a league from its key, a name or an alias', () => {
+    expect(leagueForParam('ufc')).toBe('mma')
+    expect(leagueForParam('CS2')).toBe('cs')
+    expect(leagueForParam('Premier League')).toBe('epl')
+    expect(leagueForParam('wncaab')).toBe('ncaaw')
+    expect(leagueForParam('fifa/worldcup')).toBe('fifa/worldcup')
+    expect(leagueForParam('constructor')).toBeUndefined()
+    expect(leagueForParam('toString')).toBeUndefined()
   })
 
   it('has a label for every sport key on the calendar', () => {

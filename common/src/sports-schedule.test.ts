@@ -13,6 +13,7 @@ import {
   relatedGroupFor,
   splitFlag,
   sportForMarket,
+  sportForSegment,
   sportFromSlug,
   sportPath,
   sportSlug,
@@ -675,8 +676,41 @@ describe('sports from the topic tree', () => {
     expect(page('cycling', 'road-bicycle-racing')).toBe(
       '/sports/road-bicycle-racing'
     )
-    expect(page('combat', 'combat-sports')).toBe('/sports/combat-sports')
+    // Members with no page of their own open their family's.
+    expect(page('combat', 'combat-sports')).toBe('/sports/mma')
+    expect(page('motorsports', 'motorsports')).toBe('/sports/motorsport')
+    expect(page(mma, 'mma')).toBe('/sports/mma')
     expect(page('elsewhere', 'politics-default')).toBeUndefined()
+  })
+
+  it("opens a family's own topic on the family's page", () => {
+    const page = (id: string, slug: string) =>
+      sportsPathForTopic({ id, slug }, index)
+    expect(page(basketball, 'basketball')).toBe('/sports/basketball')
+    // A topic held by one family's sports (Hockey holds the NHL's markets).
+    const hockey = 'tYP9jmPPjoX29KfzE4l5'
+    const withHockey = {
+      sports: index.sports.map((s) =>
+        s.key === 'nhl' ? { ...s, groupIds: [hockey] } : s
+      ),
+      topics: [{ id: hockey, sport: 'all' as const }],
+    }
+    expect(sportsPathForTopic({ id: hockey, slug: 'hockey' }, withHockey)).toBe(
+      '/sports/hockey'
+    )
+    // Football holds soccer and the NFL: it stays under All.
+    expect(page(football, 'football')).toBe('/sports/all/football')
+    // With the new navigation off, as before.
+    process.env.NEXT_PUBLIC_SPORTS_BDL_ENABLED = 'false'
+    try {
+      expect(page(basketball, 'basketball')).toBe('/sports/all/basketball')
+      expect(page('combat', 'combat-sports')).toBe('/sports/combat-sports')
+      expect(
+        sportsPathForTopic({ id: hockey, slug: 'hockey' }, withHockey)
+      ).toBe('/sports/all/hockey')
+    } finally {
+      delete process.env.NEXT_PUBLIC_SPORTS_BDL_ENABLED
+    }
   })
 
   it('gives every other topic under Sports a page under its sport', () => {
@@ -686,13 +720,14 @@ describe('sports from the topic tree', () => {
     expect(page('tdf', 'tour-de-france')).toBe(
       '/sports/road-bicycle-racing/tour-de-france'
     )
-    // Sumo sits under Sports too, but Combat Sports holds it.
-    expect(page('sumo', 'sumo')).toBe('/sports/combat-sports/sumo')
+    // Sumo sits under Sports too, but Combat Sports holds it, and Combat
+    // Sports' pages are MMA's.
+    expect(page('sumo', 'sumo')).toBe('/sports/mma/sumo')
     expect(page('womens', 'peloton-discord-65dd39510b70')).toBe(
       '/sports/road-bicycle-racing/peloton-discord-65dd39510b70'
     )
-    // Topics that group sports open under All.
-    expect(page(basketball, 'basketball')).toBe('/sports/all/basketball')
+    // Topics that group sports open under All, or on their family's page.
+    expect(page(basketball, 'basketball')).toBe('/sports/basketball')
     expect(page(football, 'football')).toBe('/sports/all/football')
     expect(page(sportsBetting, 'sports-betting')).toBe(
       '/sports/all/sports-betting'
@@ -800,6 +835,32 @@ describe('sport URLs', () => {
     expect(sportFromSlug('nba')).toBe('nba')
     // The old Racing URL is a slug of its own, so the page can redirect it.
     expect(sportFromSlug('racing')).toBe('racing')
-    expect(sportSlug('motorsports')).toBe('motorsports')
+  })
+
+  it("gives a family member with no page of its own its family's URL", () => {
+    expect(sportSlug('motorsports')).toBe('motorsport')
+    expect(sportPath('combat-sports')).toBe('/sports/mma')
+    expect(sportTopicPath('motorsports', 'nascar')).toBe(
+      '/sports/motorsport/nascar'
+    )
+    expect(sportPath('nba')).toBe('/sports/nba')
+    expect(sportForSegment('Formula-1')).toBe('f1')
+    expect(sportForSegment('motorsport')).toBe('racing')
+    expect(sportForSegment('motorsports')).toBe('motorsports')
+    expect(sportForSegment('baseball')).toBe('baseball')
+    expect(sportForSegment('no such')).toBeUndefined()
+  })
+
+  it('opens a plain sport for a family URL with the new navigation off', () => {
+    process.env.NEXT_PUBLIC_SPORTS_BDL_ENABLED = 'false'
+    try {
+      expect(sportSlug('motorsports')).toBe('motorsports')
+      expect(sportPath('racing')).toBe('/sports/f1')
+      expect(sportForSegment('motorsport')).toBe('f1')
+      expect(sportForSegment('baseball')).toBe('mlb')
+      expect(sportForSegment('basketball')).toBe('basketball')
+    } finally {
+      delete process.env.NEXT_PUBLIC_SPORTS_BDL_ENABLED
+    }
   })
 })
