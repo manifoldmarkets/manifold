@@ -75,6 +75,7 @@ type Market = {
   outcomeType?: string
   isRanked?: boolean
   sportsLeague?: string
+  sportsLeagueKey?: string
 }
 
 async function addMarkets(markets: Market[]) {
@@ -83,6 +84,7 @@ async function addMarkets(markets: Market[]) {
       uniqueBettorCount: m.traders,
       ...(m.isRanked === false ? { isRanked: false } : {}),
       ...(m.sportsLeague ? { sportsLeague: m.sportsLeague } : {}),
+      ...(m.sportsLeagueKey ? { sportsLeagueKey: m.sportsLeagueKey } : {}),
     }
     await db.query(
       `insert into contracts (id, token, outcome_type, creator_id, data)
@@ -268,9 +270,9 @@ describe('sports leaderboards', () => {
   })
 
   it("ranks each sport's traders and creators, and All across them", async () => {
-    // nfl, road-bicycle-racing, all, Super Bowl and Football, each with both
-    // kinds.
-    expect(await rebuildSportsLeaderboards(pg, NOW)).toBe(10)
+    // nfl, its family football, road-bicycle-racing, all, Super Bowl and
+    // Football, each with both kinds.
+    expect(await rebuildSportsLeaderboards(pg, NOW)).toBe(12)
 
     // Super Bowl markets count toward the NFL.
     expect(await board('nfl')).toEqual({
@@ -302,6 +304,8 @@ describe('sports leaderboards', () => {
     })
     // A market with no sport of its own makes no board of its own.
     expect(await board('other')).toEqual({ profit: [], creator: [] })
+    // The NFL's family page: every football market, here the NFL's alone.
+    expect(await board('football')).toEqual(await board('nfl'))
   })
 
   it('ranks each other topic under Sports on what its page covers', async () => {
@@ -368,9 +372,35 @@ describe('sports leaderboards', () => {
     })
   })
 
+  it("ranks a College Baseball game on Baseball's board by its league", async () => {
+    await db.query(`insert into users (id, data) values ('slugger', '{}')`)
+    await addMarkets([
+      {
+        id: 'cbb1',
+        topics: [SPORTS_DEFAULT_GROUP_ID],
+        creator: 'carol',
+        traders: 6,
+        sportsLeagueKey: 'cbb',
+      },
+    ])
+    await addProfits([['slugger', 'cbb1', 25]])
+    try {
+      // Baseball's two kinds join the twelve.
+      expect(await rebuildSportsLeaderboards(pg, NOW + 500)).toBe(14)
+      expect(await board('baseball')).toEqual({
+        profit: [['slugger', 25]],
+        creator: [['carol', 6]],
+      })
+      expect(await board('other')).toEqual({ profit: [], creator: [] })
+    } finally {
+      await db.exec(`delete from group_contracts where contract_id = 'cbb1'`)
+    }
+  })
+
   it('replaces every board, so a sport that empties out loses its board', async () => {
     await db.exec(`delete from group_contracts where group_id = '${CYCLING}'`)
-    expect(await rebuildSportsLeaderboards(pg, NOW + 1000)).toBe(8)
+    expect(await rebuildSportsLeaderboards(pg, NOW + 1000)).toBe(10)
+    expect(await board('baseball')).toEqual({ profit: [], creator: [] })
     expect(await board('road-bicycle-racing')).toEqual({
       profit: [],
       creator: [],

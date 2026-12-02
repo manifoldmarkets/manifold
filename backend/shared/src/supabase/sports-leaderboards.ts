@@ -15,7 +15,8 @@ import {
 
 // The boards cover every MANA market in a topic under Sports, ranked markets
 // only, like the topic leaderboards. Each market counts toward All, its
-// sport, and each other topic under Sports whose page covers it.
+// sport, its sport's family (Basketball for the NBA), and each other topic
+// under Sports whose page covers it.
 
 // Ranks everyone in `scores` (board, user_id, score) on each board, best
 // first, leaving out banned users and the accounts in $3, and writes them to
@@ -98,10 +99,12 @@ export async function rebuildSportsLeaderboards(
   const markets = await pg.manyOrNone<{
     id: string
     sports_league: string | null
+    sports_league_key: string | null
     outcome_type: string
     group_ids: string[]
   }>(
-    `select c.id, c.data->>'sportsLeague' as sports_league, c.outcome_type,
+    `select c.id, c.data->>'sportsLeague' as sports_league,
+       c.data->>'sportsLeagueKey' as sports_league_key, c.outcome_type,
        array_agg(gc.group_id) as group_ids
      from group_contracts gc
      join contracts c on c.id = gc.contract_id
@@ -118,7 +121,11 @@ export async function rebuildSportsLeaderboards(
   const creator = { ids: [] as string[], boards: [] as string[] }
   for (const m of markets) {
     const boards = leaderboardBoardsForMarket(
-      { sportsLeague: m.sports_league, groupIds: m.group_ids },
+      {
+        sportsLeague: m.sports_league,
+        sportsLeagueKey: m.sports_league_key,
+        groupIds: m.group_ids,
+      },
       index,
       byGroupId
     )

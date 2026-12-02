@@ -1,4 +1,6 @@
 import { uniq } from 'lodash'
+import { isBdlLeagueKey } from 'common/bdl/leagues'
+import { sportsFamily } from 'common/sports-navigation-family'
 import {
   AnySportKey,
   sportForMarket,
@@ -8,8 +10,9 @@ import {
 // Leaderboards for the sports pages. A full pass over every sports market's
 // positions takes too long to run per request, so the scheduler rebuilds them
 // (backend/shared/src/supabase/sports-leaderboards.ts) and the API serves the
-// stored boards: one per sport ('all' for every sport), and one per other
-// topic under Sports (topicBoardKey).
+// stored boards: one per sport ('all' for every sport), one per family of
+// sports the navigation groups (Basketball, Racing: see sportsFamily), and
+// one per other topic under Sports (topicBoardKey).
 
 export const SPORTS_LEADERBOARD_KINDS = ['profit', 'creator'] as const
 export type SportsLeaderboardKind = (typeof SPORTS_LEADERBOARD_KINDS)[number]
@@ -75,20 +78,49 @@ export function topicBoardsByGroupId(
 }
 
 /**
- * Every board a market counts toward: All, its sport's, and the board of
- * each other topic under Sports whose page covers it (the topic and the ones
- * under it), so a Premier League market counts toward Premier League, Soccer
- * and All.
+ * The family board a market counts toward, when its sport is in a family the
+ * navigation groups: an NBA market's is Basketball, and a College Baseball
+ * game's (sport Other, league cbb) is Baseball. It is the sport's own key for
+ * a sport in no family, and undefined for a market with no sport.
+ */
+export function leaderboardFamilyForMarket(
+  market: {
+    sportsLeague?: string | null
+    sportsLeagueKey?: string | null
+    groupIds: readonly string[]
+  },
+  index: SportsIndex
+): string | undefined {
+  const league =
+    market.sportsLeagueKey && isBdlLeagueKey(market.sportsLeagueKey)
+      ? market.sportsLeagueKey
+      : undefined
+  const family = sportsFamily(sportForMarket(market, index), league)
+  return family === 'other' ? undefined : family
+}
+
+/**
+ * Every board a market counts toward: All, its sport's, its sport's family's
+ * (the same board when the family is the sport), and the board of each other
+ * topic under Sports whose page covers it (the topic and the ones under it).
+ * So a Premier League market counts toward Premier League, Soccer and All, and
+ * an NBA market toward NBA, Basketball and All.
  */
 export function leaderboardBoardsForMarket(
-  market: { sportsLeague?: string | null; groupIds: readonly string[] },
+  market: {
+    sportsLeague?: string | null
+    sportsLeagueKey?: string | null
+    groupIds: readonly string[]
+  },
   index: SportsIndex,
   byGroupId = topicBoardsByGroupId(index)
 ): string[] {
   const sport = leaderboardSportForMarket(market, index)
+  const family = leaderboardFamilyForMarket(market, index)
   return uniq([
     'all',
     ...(sport ? [sport] : []),
+    ...(family ? [family] : []),
     ...market.groupIds.flatMap((id) => byGroupId.get(id) ?? []),
   ])
 }
