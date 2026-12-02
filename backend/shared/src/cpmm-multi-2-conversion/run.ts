@@ -230,6 +230,9 @@ export const REDIRECT_SOURCES = [
   '/news/:newsSlug*',
   '/:username/portfolio',
   '/browse',
+  // A cache header, not a redirect, but the check reads every source: and
+  // /trophy-badges/ serves badge art, so it is no market's page either.
+  '/trophy-badges/:path*',
 ]
 const redirectParts = REDIRECT_SOURCES.map((source) =>
   source.split('/').filter((part) => part.length > 0)
