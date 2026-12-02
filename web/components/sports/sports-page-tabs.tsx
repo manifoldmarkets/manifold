@@ -275,14 +275,19 @@ export function SportsPageTabs(props: {
     <>
       <div
         className="relative -mt-3"
-        style={{ '--sports-tools': `${toolsWidth}px` } as CSSProperties}
+        style={
+          toolsWidth
+            ? ({ '--sports-tools': `${toolsWidth}px` } as CSSProperties)
+            : undefined
+        }
       >
         <ControlledTabs
           trackingName={trackingName}
           activeIndex={active}
           // The tabs end where the tools begin, so on a phone the last one
-          // and the scroll arrow are never under them.
-          className={clsx(styles.views, 'mr-[var(--sports-tools)]')}
+          // and the scroll arrow are never under them. Until the tools are
+          // measured, about their usual width.
+          className={clsx(styles.views, 'mr-[var(--sports-tools,7.5rem)]')}
           labelsParentClassName="gap-2.5 overscroll-x-contain sm:gap-[22px]"
           onClick={(key) => {
             const next = sportsView(key)
