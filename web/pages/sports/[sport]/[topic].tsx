@@ -6,6 +6,7 @@ import { withoutRaceMarkets } from 'common/race-weekends'
 import {
   SportInfo,
   sportPath,
+  sportSlug,
   SportsSubtopic,
   sportTopicPath,
 } from 'common/sports-schedule'
@@ -70,7 +71,10 @@ export default function SportTopicPage() {
     if (!router.isReady) return
     const tab = first(router.query.tab)
     const query = tab ? `?tab=${encodeURIComponent(tab)}` : ''
-    if (topic && (rawSport !== topic.sport || rawTopic !== topic.slug))
+    if (
+      topic &&
+      (rawSport !== sportSlug(topic.sport) || rawTopic !== topic.slug)
+    )
       router.replace(sportTopicPath(topic.sport, topic.slug) + query)
     else if (!topic && mainOf) router.replace(sportPath(mainOf.key) + query)
   }, [router.isReady, topic, mainOf, rawSport, rawTopic])

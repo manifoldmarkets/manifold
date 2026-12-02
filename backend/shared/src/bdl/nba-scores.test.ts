@@ -400,12 +400,10 @@ describe('live score cadence on the 10-second tick', () => {
   }
   const everyTenSeconds = [0, 10, 20, 30, 40, 50, 60].map((s) => s * 1000)
 
-  it('reads a live game at Auto (15 s) with no league row: every second tick', async () => {
+  it('reads a live game at Auto (10 s) with no league row: every tick', async () => {
     await db.exec('delete from sports_score_polling')
     const id = await market()
-    expect(await readTicks(everyTenSeconds)).toEqual([
-      0, 20_000, 40_000, 60_000,
-    ])
+    expect(await readTicks(everyTenSeconds)).toEqual(everyTenSeconds)
     expect((await stored(id)).sportsLiveStatus).toBe('IN_PLAY')
   })
 
