@@ -28,6 +28,7 @@ import { Fragment, useState } from 'react'
 import { FaSearch as SearchIconSolid } from 'react-icons/fa'
 import { NotificationsIcon } from 'web/components/notifications-icon'
 import { useIsIframe } from 'web/hooks/use-is-iframe'
+import { useJobsNewBadge } from 'web/hooks/use-jobs-new-badge'
 import {
   mergeEntitlements,
   useOptimisticEntitlements,
@@ -117,6 +118,9 @@ export function BottomNavBar() {
 
   const user = useUser()
 
+  // Jobs is in the "More" drawer on mobile; flag it there while it's new.
+  const showJobsNewBadge = useJobsNewBadge(currentPage)
+
   const isIframe = useIsIframe()
   if (isIframe) {
     return null
@@ -158,6 +162,12 @@ export function BottomNavBar() {
             >
               <MenuAlt3Icon className={iconClassName} aria-hidden="true" />
               More
+              {showJobsNewBadge && (
+                <span
+                  className="absolute right-1/4 top-1 h-2 w-2 rounded-full bg-amber-400"
+                  aria-label="New in menu"
+                />
+              )}
             </button>
           </li>
         )}

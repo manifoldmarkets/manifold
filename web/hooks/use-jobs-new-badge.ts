@@ -1,0 +1,42 @@
+import { DAY_MS } from 'common/util/time'
+import { useEffect } from 'react'
+import { usePersistentLocalState } from 'web/hooks/use-persistent-local-state'
+
+// When the job board's roles last changed. Bump it when roles are added to
+// /jobs (web/lib/jobs.ts): Jobs then moves out of "More" into the main
+// sidebar with a NEW badge for each visitor, until they open /jobs, and goes
+// back under "More" after that.
+export const JOBS_BOARD_UPDATED_TIME = Date.parse('2026-12-02T00:00:00Z')
+
+// The badge also stops this long after the update, for visitors who never
+// open /jobs, so Jobs doesn't stay in the main sidebar indefinitely.
+export const JOBS_NEW_BADGE_DAYS = 14
+
+const LAST_VISIT_KEY = 'jobs-board-last-visit'
+
+export const isJobsPage = (path: string | undefined) =>
+  !!path && (path === '/jobs' || path.startsWith('/jobs/'))
+
+// True while this browser hasn't opened /jobs since the board last changed.
+// Stored per browser, not per account, so it works signed out too. False
+// until local storage has been read, so it never flashes on for someone who
+// has already seen the board.
+export function useJobsNewBadge(currentPage: string | undefined) {
+  const [lastVisit, setLastVisit, ready] = usePersistentLocalState<number>(
+    0,
+    LAST_VISIT_KEY
+  )
+  const onJobsPage = isJobsPage(currentPage)
+
+  useEffect(() => {
+    if (ready && onJobsPage) setLastVisit(Date.now())
+  }, [ready, onJobsPage])
+
+  if (!ready || onJobsPage) return false
+  const now = Date.now()
+  return (
+    lastVisit < JOBS_BOARD_UPDATED_TIME &&
+    now >= JOBS_BOARD_UPDATED_TIME &&
+    now < JOBS_BOARD_UPDATED_TIME + JOBS_NEW_BADGE_DAYS * DAY_MS
+  )
+}
