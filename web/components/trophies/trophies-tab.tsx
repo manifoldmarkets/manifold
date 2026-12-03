@@ -117,8 +117,9 @@ export function TrophiesTab(props: {
       const paid = !isEmptyClaimPrize(prize)
       addTrophyClaims(userId, claims)
       addTrophyRewards(userId, rewarded)
-      // A read picks up what the claim paid, for the card's "claimed" line.
-      if (trophyId === 'net-worth' || paid) void refreshUserTrophies(userId)
+      // A read picks up what the claim paid, for the card's "claimed" line,
+      // even when another tab collected it first.
+      void refreshUserTrophies(userId)
       const first =
         trophies.claims.length === 0 &&
         newlyClaimed.length > 0 &&

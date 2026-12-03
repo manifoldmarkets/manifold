@@ -248,7 +248,7 @@ export function TrophyCard(props: {
       : undefined
   const chipPrize = isReached ? claimPrize : ownPrize ?? EMPTY_PRIZE_TOTAL
   // What this milestone paid when it was claimed. Only the owner gets these.
-  const paidPrize = paidPrizes?.find(
+  const paidPrize = (isOwnProfile ? paidPrizes : undefined)?.find(
     (p) => p.trophyId === definition.id && p.milestoneId === viewing.id
   )?.prize
   const showCollect =
@@ -494,7 +494,7 @@ function ClaimedLine(props: {
     <Row
       className={clsx(
         'items-center justify-center gap-1 text-center text-xs font-semibold',
-        parts.length ? 'text-teal-600' : textColor
+        parts.length ? 'text-teal-700' : textColor
       )}
     >
       <CheckCircleIcon className="h-3.5 w-3.5 shrink-0" />
@@ -586,9 +586,11 @@ function formatProgress(
         ? getAccountAnniversaryTime(accountCreatedTime, target)
         : undefined
     )
-    return def.unit === 'league'
-      ? `${now} now, needs ${remaining}`
-      : `${now}, ${remaining} to go`
+    if (def.unit === 'years') return `${now}, ${remaining} to go`
+    // The league stat is the best division reached, not the current one.
+    return current >= 1
+      ? `Best: ${now} · needs ${remaining}`
+      : `Needs ${remaining}`
   }
   const unit = def.formatPrefix ? '' : ` ${def.unit}`
   const shown = done ? target : Math.min(current, target)

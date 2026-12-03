@@ -12,6 +12,7 @@
 
 import type { EffectiveTier, SupporterTier } from 'common/supporter-config'
 import type { TrophyTier } from 'common/trophies'
+import { DAY_MS } from 'common/util/time'
 
 export type TrophyMembershipPrize = {
   // SupporterTier ids: 'basic' is Plus, 'plus' is Pro, 'premium' is Premium.
@@ -213,8 +214,9 @@ export const isEmptyPrizeTotal = (t: TrophyPrizeTotal) =>
 const SUPPORTER_TIER_IDS: SupporterTier[] = ['basic', 'plus', 'premium']
 
 /**
- * What a user_trophy_rewards row paid. Membership days count once granted or
- * while still owed; days recorded as skipped were never given.
+ * What a user_trophy_rewards row paid. Membership days count while still
+ * owed, and once granted as what the grant held (the old holding cap could
+ * cut it). Days recorded as skipped were never given.
  */
 export function getRecordedPrize(row: {
   mana: number | string
@@ -222,13 +224,25 @@ export function getRecordedPrize(row: {
   membershipTier: string | null
   membershipDays: number | null
   membershipStatus: string
+  membershipOutcome: string | null
+  membershipGrantedMs: number | string | null
 }): TrophyPrizeTotal {
   const mana = Number(row.mana)
   const freezes = Number(row.freezes ?? 0)
-  const days = Number(row.membershipDays ?? 0)
   const tier = SUPPORTER_TIER_IDS.find((t) => t === row.membershipTier)
-  const owed =
-    row.membershipStatus === 'pending' || row.membershipStatus === 'granted'
+  const grantedMs =
+    row.membershipGrantedMs === null ? NaN : Number(row.membershipGrantedMs)
+  const days =
+    row.membershipStatus === 'pending'
+      ? Number(row.membershipDays ?? 0)
+      : row.membershipStatus !== 'granted'
+      ? 0
+      : Number.isFinite(grantedMs)
+      ? Math.round((grantedMs / DAY_MS) * 10) / 10
+      : row.membershipOutcome === 'capped'
+      ? 0
+      : Number(row.membershipDays ?? 0)
+  const owed = isPositive(days)
   return {
     mana: isPositive(mana) ? Math.round(mana * 100) / 100 : 0,
     freezes: isPositive(freezes) ? Math.floor(freezes) : 0,
