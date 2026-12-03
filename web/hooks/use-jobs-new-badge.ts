@@ -58,22 +58,23 @@ export function useJobsNewBadge(currentPage: string | undefined) {
 
   // Re-render when the badge window opens or closes, so a tab left open
   // across either time updates without waiting for something else to render.
+  // The next boundary comes from this render's clock: if it has passed by the
+  // time the effect runs, the timer fires at once.
+  const now = Date.now()
+  const nextBoundary = [JOBS_BOARD_UPDATED_TIME, JOBS_NEW_BADGE_END_TIME].find(
+    (time) => time > now
+  )
   const [windowTick, setWindowTick] = useState(0)
   useEffect(() => {
-    const now = Date.now()
-    const next = [JOBS_BOARD_UPDATED_TIME, JOBS_NEW_BADGE_END_TIME].find(
-      (time) => time > now
-    )
-    if (next === undefined) return
+    if (nextBoundary === undefined) return
     const timer = setTimeout(
       () => setWindowTick((tick) => tick + 1),
-      Math.min(next - now, MAX_TIMEOUT_MS)
+      Math.min(Math.max(nextBoundary - Date.now(), 0), MAX_TIMEOUT_MS)
     )
     return () => clearTimeout(timer)
-  }, [windowTick])
+  }, [nextBoundary, windowTick])
 
   if (!ready || onJobsPage) return false
-  const now = Date.now()
   return (
     Math.max(lastVisit, otherTabVisit) < JOBS_BOARD_UPDATED_TIME &&
     now >= JOBS_BOARD_UPDATED_TIME &&
