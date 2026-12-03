@@ -24,6 +24,9 @@ const { CloseOrResolveTime } = require('./contract-details') as {
 // that formats the date shows US readers the wrong day.
 const CLOSE_TIME = Date.UTC(2026, 11, 6, 0, 57)
 const DAY_TEXT = /\b(Dec|Nov) \d{1,2}\b|\b2026\b|\bin \d+ (hours|minutes)\b/
+// Text a reader would see. Checking it exactly also catches same-day labels
+// like "in 2 hours", whatever the clock says when the test runs.
+const visibleText = (html: string) => html.replace(/<[^>]*>/g, '').trim()
 
 const baseContract = {
   id: 'c1',
@@ -39,6 +42,7 @@ test('server markup has no close date: the viewer timezone decides the day', () 
   const html = renderToStaticMarkup(
     <CloseOrResolveTime contract={baseContract} />
   )
+  assert.equal(visibleText(html), '')
   assert.doesNotMatch(html, DAY_TEXT)
 })
 
@@ -50,7 +54,7 @@ test('server markup has no resolve date either', () => {
     resolutionTime: CLOSE_TIME,
   } as unknown as Contract
   const html = renderToStaticMarkup(<CloseOrResolveTime contract={resolved} />)
-  assert.match(html, /resolved/)
+  assert.equal(visibleText(html), 'resolved')
   assert.doesNotMatch(html, DAY_TEXT)
 })
 
