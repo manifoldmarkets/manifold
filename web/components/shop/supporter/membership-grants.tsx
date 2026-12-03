@@ -1,4 +1,5 @@
 import { useEffect } from 'react'
+import { uniq } from 'lodash'
 import { useEvent } from 'client-common/hooks/use-event'
 import {
   formatMembershipDate,
@@ -6,7 +7,11 @@ import {
   membershipGrantLockMessage,
   nextMembershipMessage,
 } from 'common/membership-grants'
-import { SUPPORTER_TIERS, TIER_ORDER } from 'common/supporter-config'
+import {
+  SUPPORTER_TIERS,
+  SupporterTier,
+  TIER_ORDER,
+} from 'common/supporter-config'
 import { User } from 'common/user'
 import { Button } from 'web/components/buttons/button'
 import { getUserSafe } from 'web/lib/supabase/users'
@@ -79,6 +84,10 @@ export function MembershipGrantsPanel({
 }) {
   if (!view || (!view.active && !view.banked.length)) return null
   const { active, paid } = view
+  const banked = groupBankedDays(view.banked)
+  // One shared reason is said once, under the list.
+  const reasons = uniq(banked.map((b) => b.reason))
+  const sharedReason = reasons.length === 1 ? reasons[0] : undefined
   const source =
     active?.source === 'trophy'
       ? 'a trophy reward'
@@ -119,20 +128,37 @@ export function MembershipGrantsPanel({
           Turn off renewal
         </Button>
       )}
-      {view.banked.length > 0 && (
-        <>
+      {banked.length > 0 && (
+        <div>
           <h3 className="font-semibold">Banked free days</h3>
-          <ul className="space-y-1">
-            {view.banked.map((g) => (
-              <li key={g.id}>
-                {g.days.toLocaleString(undefined, { maximumFractionDigits: 3 })}{' '}
-                {g.days === 1 ? 'day' : 'days'} of{' '}
-                {SUPPORTER_TIERS[g.tier].name}. {g.reason}
+          <ul>
+            {banked.map((b) => (
+              <li key={`${b.tier}/${b.reason}`}>
+                {formatDays(b.days)} of {SUPPORTER_TIERS[b.tier].name}
+                {sharedReason === undefined && `. ${b.reason}`}
               </li>
             ))}
           </ul>
-        </>
+          {sharedReason && <p className="text-ink-500">{sharedReason}</p>}
+        </div>
       )}
     </section>
   )
 }
+
+// Banked grants of one tier that wait for the same reason read as one line:
+// "24 days of Plus" rather than eight rows of a few days each.
+function groupBankedDays(banked: MembershipGrantView['banked']) {
+  const groups: { tier: SupporterTier; reason: string; days: number }[] = []
+  for (const g of banked) {
+    const same = groups.find((b) => b.tier === g.tier && b.reason === g.reason)
+    if (same) same.days += g.days
+    else groups.push({ tier: g.tier, reason: g.reason, days: g.days })
+  }
+  return groups
+}
+
+const formatDays = (days: number) =>
+  `${days.toLocaleString(undefined, { maximumFractionDigits: 3 })} ${
+    days === 1 ? 'day' : 'days'
+  }`

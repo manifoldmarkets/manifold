@@ -174,6 +174,7 @@ export function TrophiesTab(props: {
   const starterStats = isOwnProfile ? trophies?.starter ?? null : null
   const onboarding = starterStats && trophies && (
     <TrophyOnboardingSection
+      userId={userId}
       starter={starterStats}
       claims={trophies.claims}
       rewarded={trophies.rewarded}
@@ -439,6 +440,8 @@ function ShowcaseSlotTracker(props: {
   const nextUnlock = SHOWCASE_SLOT_UNLOCKS.find(
     (needed) => claimedCount < needed
   )
+  // Every pin unlocked: nothing left to track.
+  if (nextUnlock === undefined) return null
 
   return (
     <Col className="gap-2.5 rounded-xl border border-amber-400/40 bg-amber-50/50 px-4 py-3 dark:border-amber-500/20 dark:bg-amber-950/10">
@@ -450,16 +453,10 @@ function ShowcaseSlotTracker(props: {
           <span className="text-ink-900 text-sm font-semibold">
             {unlockedCount} / {SHOWCASE_SLOT_UNLOCKS.length} profile pins
           </span>
-          {nextUnlock !== undefined ? (
-            <span className="text-ink-500 text-xs">
-              Claim {nextUnlock - claimedCount} more milestones to unlock pin{' '}
-              {unlockedCount + 1}
-            </span>
-          ) : (
-            <span className="text-xs font-medium text-amber-600 dark:text-amber-400">
-              All pins unlocked
-            </span>
-          )}
+          <span className="text-ink-500 text-xs">
+            Claim {nextUnlock - claimedCount} more milestones to unlock pin{' '}
+            {unlockedCount + 1}
+          </span>
         </Col>
       </Row>
 

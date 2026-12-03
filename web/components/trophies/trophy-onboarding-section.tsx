@@ -1,4 +1,5 @@
 import Link from 'next/link'
+import { useState } from 'react'
 
 import {
   StarterStats,
@@ -12,10 +13,12 @@ import {
 } from 'common/trophies'
 import { Button, buttonClass } from 'web/components/buttons/button'
 import { track } from 'web/lib/service/analytics'
+import { FollowTopicsModal } from './follow-topics-modal'
 import { TrophyBadgeImage } from './trophy-badge-image'
 import { TrophyPrizeChip } from './trophy-prize-chip'
 
 export function TrophyOnboardingSection(props: {
+  userId: string
   starter: StarterStats
   claims: TrophyClaim[]
   rewarded: TrophyMilestoneRef[]
@@ -24,7 +27,16 @@ export function TrophyOnboardingSection(props: {
   claimingId: string | null
   onClaim: (trophyId: string, milestoneId: string) => void
 }) {
-  const { starter, claims, rewarded, prizeAccount, claimingId, onClaim } = props
+  const {
+    userId,
+    starter,
+    claims,
+    rewarded,
+    prizeAccount,
+    claimingId,
+    onClaim,
+  } = props
+  const [topicsOpen, setTopicsOpen] = useState(false)
   const ready = getClaimableOnboardingMilestones(starter, claims)
   const next = ready.length ? null : getNextOnboardingMilestone(starter, claims)
   if (!ready.length && !next) return null
@@ -66,7 +78,21 @@ export function TrophyOnboardingSection(props: {
                 />
               )}
             </div>
-            {hint ? (
+            {hint && definition.statKey === 'topicsFollowed' ? (
+              <Button
+                size="sm"
+                color="indigo"
+                onClick={() => {
+                  setTopicsOpen(true)
+                  track('trophies follow topics clicked', {
+                    source: 'next trophy',
+                    trophyId: definition.id,
+                  })
+                }}
+              >
+                {hint.cta}
+              </Button>
+            ) : hint ? (
               <Link
                 href={hint.href}
                 className={buttonClass('sm', 'indigo')}
@@ -104,6 +130,13 @@ export function TrophyOnboardingSection(props: {
           </li>
         ))}
       </ul>
+      {topicsOpen && (
+        <FollowTopicsModal
+          userId={userId}
+          open={topicsOpen}
+          setOpen={setTopicsOpen}
+        />
+      )}
     </section>
   )
 }

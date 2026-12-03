@@ -1574,7 +1574,7 @@ describe('onboarding milestones', () => {
       text: 'Place a limit order that fills',
     })
     expect(hint('starter-topics', 'pick-your-topics', 0)).toEqual({
-      cta: 'Browse topics',
+      cta: 'Follow topics',
       href: '/browse',
       text: 'Follow 3 more topics',
     })

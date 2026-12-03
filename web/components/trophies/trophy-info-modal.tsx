@@ -43,6 +43,9 @@ export function TrophyInfoModal(props: {
         </div>
         <h2 className="text-xl font-bold">{definition.label}</h2>
         <p>{definition.description}.</p>
+        {definition.howTo && (
+          <p className="text-ink-700 text-sm">{definition.howTo}</p>
+        )}
         {definition.about && (
           <p className="text-ink-600 text-sm">{definition.about}</p>
         )}
