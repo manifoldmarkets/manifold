@@ -133,6 +133,8 @@ export function BottomNavBar() {
       aria-label="Bottom navigation"
       className="border-ink-100/30 dark:border-ink-300 text-ink-700 bg-canvas-0 fixed inset-x-0 bottom-0 z-50 flex select-none items-center justify-between border-t text-xs lg:hidden"
     >
+      {/* role="list" is kept: Safari drops list semantics from list-none lists. */}
+      {/* eslint-disable-next-line jsx-a11y/no-redundant-roles */}
       <ul
         role="list"
         className="m-0 flex w-full list-none items-center justify-between p-0"
@@ -151,7 +153,9 @@ export function BottomNavBar() {
           <li className="flex-1">
             <button
               type="button"
-              aria-label="More menu"
+              aria-label={
+                showJobsNewBadge ? 'More menu, new jobs' : 'More menu'
+              }
               aria-expanded={sidebarOpen}
               className={clsx(
                 itemClass,
@@ -164,8 +168,8 @@ export function BottomNavBar() {
               More
               {showJobsNewBadge && (
                 <span
-                  className="absolute right-1/4 top-1 h-2 w-2 rounded-full bg-amber-400"
-                  aria-label="New in menu"
+                  className="absolute right-1/4 top-1 h-2 w-2 rounded-full bg-amber-600 dark:bg-amber-400"
+                  aria-hidden="true"
                 />
               )}
             </button>
