@@ -1,4 +1,5 @@
 import { createHash } from 'crypto'
+import { Expo } from 'expo-server-sdk'
 import { getApiUrl } from 'common/api/utils'
 import { DOMAIN } from 'common/envs/constants'
 import {
@@ -67,17 +68,13 @@ export const adminJobAlert: APIHandler<'admin-job-alert'> = async (
     // your job alert push setting and device allow it, since the push sender
     // checks that again.
     const { privateUser } = me[0]
-    const { sendToMobile } = getNotificationDestinationsForUser(
-      privateUser,
-      REASON
-    )
     const test = {
       ...me[0],
       user: {
         ...me[0].user,
         channels: {
           notification: channels.notification,
-          push: channels.push && sendToMobile,
+          push: channels.push && canPush(privateUser),
           email: channels.email && !!privateUser.email,
         },
       },
@@ -152,13 +149,50 @@ export const adminJobAlert: APIHandler<'admin-job-alert'> = async (
 
   // Claim the send. The lock makes the checks and the insert one step, so
   // sends pressed at the same moment (two tabs, two admins) can't both pass.
+  // Each refusal carries a reason the page acts on.
+  const content = [
+    JSON.stringify(audience),
+    JSON.stringify(message),
+    JSON.stringify(channels),
+  ]
   await pg.tx(async (tx) => {
     await tx.none(`select pg_advisory_xact_lock(hashtext('job_alert_sends'))`)
-    const existing = await tx.oneOrNone(
-      `select id from job_alert_sends where id = $1`,
-      [alertId]
+    // This id was used before: by this same alert (an earlier press whose
+    // response was lost), or by one that has since been edited.
+    const existing = await tx.oneOrNone<{ same: boolean }>(
+      `select (audience = $2::jsonb and message = $3::jsonb
+               and channels = $4::jsonb) as same
+       from job_alert_sends where id = $1`,
+      [alertId, ...content]
     )
-    if (existing) throw new APIError(409, 'This alert has already been sent.')
+    if (existing?.same)
+      throw new APIError(409, 'This alert has already been sent.', {
+        reason: 'already_sent',
+      })
+    if (existing)
+      throw new APIError(
+        409,
+        'That send was for an earlier version of this alert. Press Send again.',
+        { reason: 'id_reused' }
+      )
+    // The same alert sent recently under another id, e.g. after a reload
+    // that followed a lost response.
+    const duplicate = await tx.oneOrNone<{ sent_at: string }>(
+      `select to_char(created_time at time zone 'UTC', 'HH24:MI "UTC"') as sent_at
+       from job_alert_sends
+       where audience = $1::jsonb and message = $2::jsonb
+         and channels = $3::jsonb
+         and created_time > now() - interval '24 hours'
+       order by created_time desc
+       limit 1`,
+      content
+    )
+    if (duplicate)
+      throw new APIError(
+        409,
+        `This alert has already been sent (at ${duplicate.sent_at}). Change it to send another.`,
+        { reason: 'already_sent' }
+      )
     // One send at a time: a send whose request timed out on the page may
     // still be going out, and sending another now could reach the same
     // people twice.
@@ -171,20 +205,14 @@ export const adminJobAlert: APIHandler<'admin-job-alert'> = async (
     if (inProgress)
       throw new APIError(
         409,
-        'Another job alert is still sending. Check Recent sends and try again when it has finished.'
+        'Another job alert is still sending. Check Recent sends and try again when it has finished.',
+        { reason: 'still_sending' }
       )
     await tx.none(
       `insert into job_alert_sends
          (id, created_by, audience, message, channels, recipient_count)
        values ($1, $2, $3, $4, $5, $6)`,
-      [
-        alertId,
-        auth.uid,
-        JSON.stringify(audience),
-        JSON.stringify(message),
-        JSON.stringify(channels),
-        matches.length,
-      ]
+      [alertId, auth.uid, ...content, matches.length]
     )
   })
 
@@ -291,13 +319,29 @@ function reachableChannels(
   privateUser: PrivateUser,
   channels: JobAlertChannels
 ): JobAlertChannels {
-  const { sendToBrowser, sendToMobile, sendToEmail } =
-    getNotificationDestinationsForUser(privateUser, REASON)
+  const { sendToBrowser, sendToEmail } = getNotificationDestinationsForUser(
+    privateUser,
+    REASON
+  )
   return {
     notification: channels.notification && sendToBrowser,
-    push: channels.push && sendToMobile,
+    push: channels.push && canPush(privateUser),
     email: channels.email && sendToEmail && !!privateUser.email,
   }
+}
+
+// The same rule the push sender (createPushNotifications) applies: their
+// job_alerts push setting allows it and they have a valid Expo token.
+function canPush(privateUser: PrivateUser) {
+  const { sendToMobile } = getNotificationDestinationsForUser(
+    privateUser,
+    REASON
+  )
+  return (
+    sendToMobile &&
+    !!privateUser.pushToken &&
+    Expo.isExpoPushToken(privateUser.pushToken)
+  )
 }
 
 // Who the alert reaches and on which channels, as a short hash. The page
@@ -462,7 +506,9 @@ export async function getHistory(
   return await pg
     .map(
       `select id, created_time, message->>'title' as title, recipient_count,
-       sent_counts, finished_time is not null as finished
+       sent_counts, finished_time is not null as finished,
+       (finished_time is null
+        and created_time > now() - interval '30 minutes') as in_progress
      from job_alert_sends
      order by created_time desc
      limit 10`,
@@ -472,8 +518,9 @@ export async function getHistory(
         created_time: string
         title: string
         recipient_count: number
-        sent_counts: JobAlertChannelCounts | null
+        sent_counts: JobAlertSend['sent']
         finished: boolean
+        in_progress: boolean
       }) => ({
         id: r.id,
         createdTime: new Date(r.created_time).getTime(),
@@ -481,6 +528,7 @@ export async function getHistory(
         recipients: r.recipient_count,
         sent: r.sent_counts,
         finished: r.finished,
+        inProgress: r.in_progress,
       })
     )
     .catch((e) => {

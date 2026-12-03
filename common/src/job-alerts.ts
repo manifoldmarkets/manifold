@@ -91,8 +91,10 @@ export type JobAlertSend = {
   createdTime: number
   title: string
   recipients: number
-  sent: JobAlertChannelCounts | null
+  sent: (JobAlertChannelCounts & { failedEmails?: number }) | null
   finished: boolean
+  // Not finished and started in the last 30 minutes: probably still going.
+  inProgress: boolean
 }
 
 export type JobAlertResult = {

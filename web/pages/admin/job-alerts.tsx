@@ -204,22 +204,23 @@ function JobAlerts() {
       return true
     } catch (e) {
       setRefresh((r) => r + 1)
-      // This alert's id was already used by an earlier press whose response
-      // didn't arrive (e.g. a timeout): it went out then. Treat it as sent.
-      if (
-        e instanceof APIError &&
-        e.code === 409 &&
-        e.message.includes('already been sent')
-      ) {
-        toast.error('This alert was already sent. See Recent sends.')
+      const reason = refusalReason(e)
+      // This exact alert already went out (an earlier press whose response
+      // was lost, or a reload after one): treat it as sent.
+      if (reason === 'already_sent') {
+        toast.error(errorMessage(e))
         setLastSent({ key: requestKey, time: Date.now() })
         setAlertId(nanoid(16))
         return true
       }
       toast.error(errorMessage(e))
-      // Refused because the audience changed (or another send is running):
-      // close the dialog so the refreshed preview is checked first.
-      return e instanceof APIError && e.code === 409
+      // A refusal means this id sent nothing, so the next press gets a new
+      // one. After any other error the id is kept: if the request did go
+      // through, pressing Send again is recognised as the same send.
+      if (reason) setAlertId(nanoid(16))
+      // Close the dialog on every error, so the refreshed preview is checked
+      // before sending again.
+      return true
     } finally {
       sending.current = false
       setIsSending(false)
@@ -483,9 +484,14 @@ function JobAlerts() {
                   <td className="py-1 pr-4">{h.recipients}</td>
                   <td className="py-1">
                     {h.sent
-                      ? describeCounts(h.sent)
+                      ? describeCounts(h.sent) +
+                        (h.sent.failedEmails
+                          ? `, ${h.sent.failedEmails} emails failed`
+                          : '')
                       : h.finished
                       ? '—'
+                      : h.inProgress
+                      ? 'Sending…'
                       : 'Did not finish'}
                   </td>
                 </tr>
@@ -672,6 +678,18 @@ function describeCounts(c: {
   email: number
 }) {
   return `${c.notification} notifications, ${c.push} pushes, ${c.email} emails`
+}
+
+// Why the server refused a send without sending anything ('already_sent',
+// 'id_reused', 'still_sending'), from the error's details. Undefined for
+// other errors, including ones where the send may have gone through.
+function refusalReason(e: unknown): string | undefined {
+  if (!(e instanceof APIError) || e.code !== 409) return undefined
+  const details = e.details
+  if (details && typeof details === 'object' && 'reason' in details)
+    return String(details.reason)
+  // The stale-audience refusals carry no reason but also sent nothing.
+  return 'refused'
 }
 
 // The API's message, plus the first validation issue when there is one
