@@ -2,6 +2,7 @@ import { sum } from 'lodash'
 
 import { average } from 'common/util/math'
 import { formatLargeNumber, formatWithCommas } from 'common/util/format'
+import { DAY_MS } from 'common/util/time'
 import { StatsPageRow } from 'web/lib/supabase/stats'
 
 // The columns /stats loads (web/lib/supabase/stats.ts).
@@ -41,6 +42,20 @@ export const rollingAvg = (arr: Point[], period: number) =>
     const end = i + 1
     const values = arr.slice(start, end).map((d) => d.y ?? 0)
     return { x, y: values.length ? average(values) : 0 }
+  })
+
+// rollingAvg for a series that can skip days: a point only where the last
+// `period` points are consecutive days, so no average spans a gap or covers
+// fewer days than it says. Date-only strings parse as UTC midnight, so the
+// day difference is exact.
+export const rollingAvgOfDays = (arr: Point[], period: number) =>
+  arr.flatMap(({ x }, i) => {
+    if (i < period - 1) return []
+    const window = arr.slice(i - period + 1, i + 1)
+    const days = (Date.parse(x) - Date.parse(window[0].x)) / DAY_MS
+    return days === period - 1
+      ? [{ x, y: average(window.map((d) => d.y)) }]
+      : []
   })
 
 export const rollingSum = (arr: Point[], period: number) =>

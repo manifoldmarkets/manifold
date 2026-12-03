@@ -15,6 +15,7 @@ import {
   dataForStats,
   ratioSeries,
   rollingAvg,
+  rollingAvgOfDays,
   rollingSum,
   round,
 } from './stats-series'
@@ -38,7 +39,7 @@ export type IdVerificationDay = {
 }
 
 // The first day orders recorded whether they came from the API; the figures
-// without API trades start here.
+// without API trades start here (FIRST_API_BET_DAY in update-stats).
 const FIRST_API_DAY_TEXT = 'May 19, 2023'
 
 export function getActivityMetrics(props: {
@@ -56,7 +57,7 @@ export function getActivityMetrics(props: {
   const apiNote = excludeApi ? (
     <p>
       We only know which {TRADE_TERM}s came from the API since{' '}
-      {FIRST_API_DAY_TEXT}, so this line starts there.
+      {FIRST_API_DAY_TEXT}, so this line doesn't go back further.
     </p>
   ) : undefined
   // Cohort columns give each day's signups 24 hours to bet before they count
@@ -296,7 +297,16 @@ export function getActivityMetrics(props: {
         pct: true,
         views: [
           daily(activationKey, cohortFor),
-          avg7(activationKey, 7, false, cohortFor),
+          excludeApi
+            ? {
+                key: '7d',
+                label: '7d avg',
+                // Over seven consecutive days only: a few old days have no
+                // figure without API trades.
+                values: rollingAvgOfDays(cohortFor(activationKey), 7),
+                smoothed: true,
+              }
+            : avg7(activationKey, 7, false, cohortFor),
         ],
         defaultView: '7d',
         note: apiNote,
@@ -311,11 +321,11 @@ export function getActivityMetrics(props: {
           {
             key: '3d',
             label: '3d avg',
-            // The job stores the 3-day average only with API trades in; the
-            // one without is the same average of the daily figures, dropping
-            // the first two days, which have fewer than three.
+            // The job stores the 3-day average only with API trades in. The
+            // one without is averaged here, over three consecutive days only:
+            // a few old days have no figure without API trades.
             values: excludeApi
-              ? rollingAvg(cohortFor(d1TradesKey), 3).slice(2)
+              ? rollingAvgOfDays(cohortFor(d1TradesKey), 3)
               : cohortFor('d1_bet_3_day_average').slice(1),
             smoothed: true,
           },

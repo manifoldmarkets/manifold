@@ -342,12 +342,13 @@ export async function getDailyNewUsers(
               and e.data->>'reason' is distinct from 'resolve-market'
               and e.data->>'isApi' = 'true'
           ) as api_bet_count_within_24h,
-        count(d.id) filter (where d.id is not null) as dashboard_count,
+        -- A subquery, not a join: joining dashboards repeated each bet row
+        -- once per dashboard, multiplying the user's trade counts.
+        (select count(*) from dashboards d where d.creator_id = u.id) as dashboard_count,
         u.data->>'referredByUserId' as referrer_id
       from users u
         left join contract_bets cb on u.id = cb.user_id and cb.is_redemption = false
         and (cb.created_time >= u.created_time and cb.created_time <= u.created_time + interval '24 hours')
-      left join dashboards d on u.id = d.creator_id
     where
       u.created_time >= date_to_midnight_pt($1)
       and u.created_time < date_to_midnight_pt($2)
@@ -924,10 +925,15 @@ export const updateActivityStats = async (
         activation: average(users.map((u) => (u.d1BetCount > 0 ? 1 : 0))),
         d1_bet_average: average(users.map((u) => u.d1BetCount)),
         // The same cohort, counting only trades not placed through the API.
-        activation_no_api: average(
-          users.map((u) => (d1NonApiBetCount(u) > 0 ? 1 : 0))
-        ),
-        d1_bet_average_no_api: average(users.map(d1NonApiBetCount)),
+        // Left empty before orders recorded which ones came from the API.
+        ...(day >= FIRST_API_BET_DAY
+          ? {
+              activation_no_api: average(
+                users.map((u) => (d1NonApiBetCount(u) > 0 ? 1 : 0))
+              ),
+              d1_bet_average_no_api: average(users.map(d1NonApiBetCount)),
+            }
+          : { activation_no_api: null, d1_bet_average_no_api: null }),
         d1_bet_3_day_average: average(
           dailyNewRealUsers
             .slice(i - 2, i + 1)
@@ -975,6 +981,10 @@ export const isUserLikelySpammer = (user: StatUser) =>
 // A new user's first-day trades, leaving out those placed through the API.
 export const d1NonApiBetCount = (user: StatUser) =>
   user.d1BetCount - user.d1ApiBetCount
+
+// The first day orders recorded whether they came from the API (is_api). The
+// new-user figures without API trades start here.
+export const FIRST_API_BET_DAY = '2023-05-19'
 
 async function updateDailySales(
   pg: SupabaseDirectClient,
