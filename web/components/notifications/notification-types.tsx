@@ -46,6 +46,7 @@ import {
 import { Col } from 'web/components/layout/col'
 import { Row } from 'web/components/layout/row'
 import { MultiUserReactionModal } from 'web/components/multi-user-reaction-link'
+import { JobAlertText } from 'web/components/notifications/job-alert-text'
 import {
   BettingStreakBonusIncomeNotification,
   BettingStreakExpiringNotification,
@@ -2469,8 +2470,7 @@ function JobAlertNotification(props: {
 }) {
   const { notification, highlighted, setHighlighted } = props
   const { sourceTitle: title, sourceText: text } = notification
-  // "Title: text", without doubling punctuation the title ends with.
-  const separator = title && /[.!?:]$/.test(title.trim()) ? ' ' : ': '
+  const formattedBody = notification.data?.formattedBody
   return (
     <NotificationFrame
       notification={notification}
@@ -2480,15 +2480,11 @@ function JobAlertNotification(props: {
       link={getSourceUrl(notification)}
       subtitle={<></>}
     >
-      <span>
-        {title && (
-          <>
-            <b>{title}</b>
-            {separator}
-          </>
-        )}
-        {text}
-      </span>
+      <JobAlertText
+        title={title}
+        text={formattedBody ?? text}
+        formatted={typeof formattedBody === 'string'}
+      />
     </NotificationFrame>
   )
 }

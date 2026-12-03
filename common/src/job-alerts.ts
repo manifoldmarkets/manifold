@@ -1,3 +1,4 @@
+import { escape } from 'lodash'
 import { z } from 'zod'
 import {
   JOB_EMPLOYERS,
@@ -50,8 +51,7 @@ export const jobAlertMessageSchema = z
         'Use a Manifold path such as /jobs'
       ),
     emailSubject: z.string().trim().min(1).max(150),
-    // Plain text. The greeting, the link and the unsubscribe footer are
-    // added around it (jobAlertEmailText).
+    // Both bodies accept **bold**. The email adds a greeting, link and footer.
     emailBody: z.string().trim().min(1).max(5000),
   })
   .strict()
@@ -118,16 +118,80 @@ export type JobAlertResult = {
   sample: JobAlertRecipient[]
   // The email as the first match who gets email (or you, for a test) would
   // get it.
-  emailPreview: { to: string; subject: string; text: string } | null
+  emailPreview: {
+    to: string
+    subject: string
+    text: string
+    html?: string
+  } | null
   // Set when something was sent.
   sent?: JobAlertSentCounts
   // Recent sends, newest first.
   history: JobAlertSend[]
 }
 
-// The plain-text email: greeting, the admin's text, the link, and a footer
-// saying why they got it and how to stop.
-export function jobAlertEmailText(params: {
+// Only paired ** delimiters have meaning. Everything else is literal text.
+export function jobAlertTextParts(body: string) {
+  return body.split(/\*\*([\s\S]+?)\*\*/g).map((text, i) => ({
+    text,
+    bold: i % 2 === 1,
+  }))
+}
+
+export function plainJobAlertText(body: string) {
+  return jobAlertTextParts(body)
+    .map((part) => part.text)
+    .join('')
+}
+
+export function plainJobAlertMessage(
+  message: JobAlertMessage
+): JobAlertMessage {
+  return {
+    ...message,
+    body: plainJobAlertText(message.body),
+    emailBody: plainJobAlertText(message.emailBody),
+  }
+}
+
+// Map a textarea selection (which includes the ** markers) onto the visible
+// text, so toggling part of a bold phrase preserves the emphasis around it.
+export function toggleJobAlertBold(value: string, start: number, end: number) {
+  const parts = jobAlertTextParts(value)
+  const before: typeof parts = []
+  const selected: typeof parts = []
+  const after: typeof parts = []
+  let offset = 0
+  for (const { text, bold } of parts) {
+    const textStart = offset + (bold ? 2 : 0)
+    const left = Math.max(0, Math.min(text.length, start - textStart))
+    const right = Math.max(0, Math.min(text.length, end - textStart))
+    if (left > 0) before.push({ text: text.slice(0, left), bold })
+    if (left < right) selected.push({ text: text.slice(left, right), bold })
+    if (right < text.length) after.push({ text: text.slice(right), bold })
+    offset = textStart + text.length + (bold ? 2 : 0)
+  }
+
+  let result = ''
+  let inBold = false
+  const append = (part: (typeof parts)[number]) => {
+    if (part.bold !== inBold) result += '**'
+    inBold = part.bold
+    result += part.text
+  }
+  before.forEach(append)
+  const text = selected.map((part) => part.text).join('') || 'bold text'
+  append({
+    text,
+    bold: !selected.length || selected.some((part) => !part.bold),
+  })
+  const selectionEnd = result.length
+  after.forEach(append)
+  if (inBold) result += '**'
+  return { value: result, start: selectionEnd - text.length, end: selectionEnd }
+}
+
+export function jobAlertEmail(params: {
   firstName: string
   body: string
   url: string
@@ -135,15 +199,41 @@ export function jobAlertEmailText(params: {
   unsubscribeUrl: string
 }) {
   const { firstName, body, url, preferencesUrl, unsubscribeUrl } = params
-  return `Hi ${firstName || 'there'},
+  const greeting = `Hi ${firstName || 'there'},`
+  const reason =
+    "You're getting this because you registered interest in roles on the Manifold job board."
+  const content = body.trim()
+  const htmlBody = jobAlertTextParts(content)
+    .map(({ text, bold }) => {
+      const escaped = escape(text).replace(/\r\n?|\n/g, '<br>')
+      return bold ? `<strong>${escaped}</strong>` : escaped
+    })
+    .join('')
+  const text = `${greeting}
 
-${body.trim()}
+${plainJobAlertText(content)}
 
 ${url}
 
 --
-You're getting this because you registered interest in roles on the Manifold job board.
-Update your job preferences: ${preferencesUrl}
-Stop job board emails: ${unsubscribeUrl}
+${reason}
+unsubscribe: ${unsubscribeUrl}
+update preferences: ${preferencesUrl}
 `
+  const linkLabel =
+    new URL(url).pathname === '/jobs' ? 'View the job board' : 'Learn more'
+  const html = `<div style="font:16px/1.5 Arial,sans-serif;color:#202124">
+  <p>${escape(greeting)}</p>
+  <p>${htmlBody}</p>
+  <p><a href="${escape(url)}">${linkLabel}</a></p>
+  <div style="border-top:1px solid #ddd;padding-top:12px;font-size:13px;color:#555">
+    ${escape(reason)}<br>
+    <a href="${escape(
+      unsubscribeUrl
+    )}">unsubscribe</a> &middot; <a href="${escape(
+    preferencesUrl
+  )}">update preferences</a>
+  </div>
+</div>`
+  return { text, html }
 }

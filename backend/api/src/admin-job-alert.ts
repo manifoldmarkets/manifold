@@ -1,5 +1,6 @@
 import { createHash } from 'crypto'
 import { Expo } from 'expo-server-sdk'
+import { isEqual } from 'lodash'
 import { getApiUrl } from 'common/api/utils'
 import { DOMAIN } from 'common/envs/constants'
 import {
@@ -7,7 +8,9 @@ import {
   JobAlertAudience,
   JobAlertChannelCounts,
   JobAlertChannels,
-  jobAlertEmailText,
+  jobAlertEmail,
+  plainJobAlertMessage,
+  plainJobAlertText,
   JobAlertMessage,
   JobAlertRecipient,
   JobAlertSend,
@@ -189,16 +192,24 @@ export const adminJobAlert: APIHandler<'admin-job-alert'> = async (
       )
     // The same alert sent recently under another id, e.g. after a reload
     // that followed a lost response.
-    const duplicate = await tx.oneOrNone<PriorSend>(
-      `select ${PRIOR_SEND_COLUMNS}
+    // Compare the visible wording so an emphasis-only edit cannot resend it.
+    // Keep the original formatted message in the send record.
+    const recent = await tx.manyOrNone<
+      PriorSend & { message: JobAlertMessage }
+    >(
+      `select ${PRIOR_SEND_COLUMNS}, message
        from job_alert_sends
-       where audience = $1::jsonb and message = $2::jsonb
+       where audience = $1::jsonb
+         and message @> ($2::jsonb - 'body' - 'emailBody')
          and channels = $3::jsonb
          and created_time > now() - interval '24 hours'
          and not (${DELIVERED_NOTHING_SQL})
-       order by created_time desc
-       limit 1`,
+       order by created_time desc`,
       content
+    )
+    const wording = plainJobAlertMessage(message)
+    const duplicate = recent.find((r) =>
+      isEqual(plainJobAlertMessage(r.message), wording)
     )
     if (duplicate) refusePriorSend(duplicate)
     // One send at a time: a send whose request timed out on the page may
@@ -456,8 +467,12 @@ export async function sendJobAlert(
   // a push step that threw (some pushes may have been accepted). Such a send
   // is never treated as having reached nobody, so it can't be resent.
   let uncertain = false
+  const plainBody = plainJobAlertText(message.body)
   const notifications = new Map(
-    matches.map((m) => [m.user.userId, buildNotification(m, message, alertId)])
+    matches.map((m) => [
+      m.user.userId,
+      buildNotification(m, message, alertId, plainBody),
+    ])
   )
 
   // Each channel is sent on its own: a failure in one is logged and counted
@@ -493,9 +508,11 @@ export async function sendJobAlert(
       pushCount = await createPushNotifications(
         push.map((m) => [
           m.privateUser,
-          notifications.get(m.user.userId)!,
+          // The mobile tap handler needs the destination. Keep the extra
+          // formatted inbox body out of the size-limited Expo payload.
+          { ...notifications.get(m.user.userId)!, data: undefined },
           message.title,
-          message.body,
+          plainBody,
         ])
       )
     } catch (error) {
@@ -511,7 +528,7 @@ export async function sendJobAlert(
   for (let i = 0; i < email.length; i += EMAIL_CONCURRENCY) {
     const results = await Promise.all(
       email.slice(i, i + EMAIL_CONCURRENCY).map(async (m) => {
-        const { to, subject, text } = emailPreview(m, message, url)
+        const { to, subject, text, html } = emailPreview(m, message, url)
         // With a signed link, mail clients can offer one-click unsubscribe
         // (RFC 8058; the unsubscribe endpoint accepts the POST).
         const unsubscribeUrl = getUnsubscribeUrl(m.user.userId, REASON)
@@ -522,7 +539,11 @@ export async function sendJobAlert(
             }
           : undefined
         try {
-          const result = await sendTextEmail(to, subject, text, headers)
+          const result = await sendTextEmail(to, subject, text, {
+            ...headers,
+            html,
+            'o:tracking-clicks': 'no',
+          })
           return result != null
         } catch (error) {
           log.error(`Job alert ${alertId}: email failed`, {
@@ -549,7 +570,8 @@ export async function sendJobAlert(
 function buildNotification(
   match: Match,
   message: JobAlertMessage,
-  alertId: string
+  alertId: string,
+  plainBody: string
 ): Notification {
   return {
     id: nanoid(6),
@@ -564,7 +586,10 @@ function buildNotification(
     sourceUserUsername: MANIFOLD_USER_USERNAME,
     sourceUserAvatarUrl: MANIFOLD_AVATAR_URL,
     sourceTitle: message.title,
-    sourceText: message.body,
+    sourceText: plainBody,
+    ...(plainBody !== message.body && {
+      data: { formattedBody: message.body },
+    }),
     sourceSlug: message.path,
   }
 }
@@ -574,7 +599,7 @@ function emailPreview(match: Match, message: JobAlertMessage, url: string) {
   return {
     to: match.privateUser.email ?? '',
     subject: message.emailSubject,
-    text: jobAlertEmailText({
+    ...jobAlertEmail({
       firstName,
       body: message.emailBody,
       url,
