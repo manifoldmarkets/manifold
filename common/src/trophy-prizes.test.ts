@@ -18,7 +18,6 @@ import {
   getPrizeStanding,
   getRecordedPrize,
   isEmptyPrizeTotal,
-  paysOnlyStarterAccounts,
   totalPrizes,
 } from 'common/trophy-prizes'
 
@@ -87,10 +86,8 @@ describe('trophy prizes', () => {
       (d) => !isStarterTrophy(d) && !NO_PRIZE_TROPHY_IDS.includes(d.id)
     )) {
       for (const m of def.milestones) {
-        // Account Age pays only new accounts (next test).
-        const accounts = paysOnlyStarterAccounts(def.id)
-          ? [true]
-          : [true, false]
+        // Older accounts hold Newcomer automatically (getAutomaticClaims).
+        const accounts = m.id === 'newcomer' ? [true] : [true, false]
         for (const isStarterAccount of accounts) {
           const total = totalPrizes([
             getMilestonePrize(def.id, m, { isStarterAccount }),
@@ -195,42 +192,30 @@ describe('trophy prizes', () => {
     ).toEqual({})
   })
 
-  // Tod, 4 Dec: accounts from before launch have had other bonuses.
-  it('pays accounts from before launch nothing for Getting Started or Account Age', () => {
-    const only = TROPHY_DEFINITIONS.filter((d) => paysOnlyStarterAccounts(d.id))
-    expect(only.map((d) => d.id).sort()).toEqual(
-      [
-        'account-age',
-        ...TROPHY_DEFINITIONS.filter(isStarterTrophy).map((d) => d.id),
-      ].sort()
+  // Tod, 4 Dec: an account from before launch is paid for what it does after
+  // launch. What it had done by then pays nothing: the launch backfill records
+  // its Getting Started receipts, and it holds those Account Age milestones
+  // automatically (getAutomaticClaims).
+  it('pays accounts from before launch for Getting Started and Account Age, Newcomer aside', () => {
+    const defs = TROPHY_DEFINITIONS.filter(
+      (d) => isStarterTrophy(d) || d.id === 'account-age'
     )
-    for (const def of only) {
+    for (const def of defs) {
       for (const m of def.milestones) {
-        expect([
+        const old = getMilestonePrize(def.id, m, { isStarterAccount: false })
+        const fresh = getMilestonePrize(def.id, m, { isStarterAccount: true })
+        if (m.id === 'newcomer') {
+          expect(old).toEqual({})
+          continue
+        }
+        expect([def.id, m.id, old]).toEqual([def.id, m.id, fresh])
+        expect([def.id, m.id, isEmptyPrizeTotal(totalPrizes([old]))]).toEqual([
           def.id,
           m.id,
-          getMilestonePrize(def.id, m, { isStarterAccount: false }),
-        ]).toEqual([def.id, m.id, {}])
-        // New accounts still collect them.
-        expect([
-          def.id,
-          m.id,
-          isEmptyPrizeTotal(
-            totalPrizes([
-              getMilestonePrize(def.id, m, { isStarterAccount: true }),
-            ])
-          ),
-        ]).toEqual([def.id, m.id, false])
+          false,
+        ])
       }
     }
-    // Every other trophy pays older accounts as before.
-    expect(
-      getMilestonePrize(
-        'total-trades',
-        { id: 'rookie', tier: 'green' },
-        { isStarterAccount: false }
-      )
-    ).toEqual({ freezes: 1 })
   })
 
   it('gives unknown starter milestones nothing rather than a colour prize', () => {

@@ -29,8 +29,8 @@ export function TrophyNudgeProvider(props: { children: ReactNode }) {
   const userId = user?.id
   const username = user?.username
   const lastBetTime = user?.lastBetTime ?? 0
-  // Getting Started trophies with a milestone left to claim. An account from
-  // before launch holds them all already, so there's nothing to read again for.
+  // Getting Started trophies with a milestone left to claim. Once every one is
+  // claimed, there's nothing to read again for.
   const starterLeft = trophies?.starter
     ? TROPHY_DEFINITIONS.filter((d) => {
         if (!isStarterTrophy(d)) return false

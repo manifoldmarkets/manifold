@@ -152,16 +152,12 @@ export const MILESTONE_PRIZES: Record<string, Record<string, TrophyPrize>> = {
 }
 
 // Newcomer (Account Age, day one): mana to start with, instead of the colour's
-// freeze.
+// freeze, for accounts created at or after Getting Started launched. Older
+// accounts hold it automatically, with the other Account Age milestones they
+// reached before launch, and are paid nothing for those (getAutomaticClaims).
 export const NEWCOMER_TROPHY_ID = 'account-age'
 export const NEWCOMER_MILESTONE_ID = 'newcomer'
 export const NEWCOMER_PRIZE: TrophyPrize = { mana: 50 }
-
-// Accounts from before Getting Started launched have had other bonuses over
-// the years (Tod, 4 Dec). They hold Getting Started and Account Age without
-// claiming them (getAutomaticClaims), and these pay them nothing.
-export const paysOnlyStarterAccounts = (trophyId: string) =>
-  trophyId.startsWith('starter-') || trophyId === NEWCOMER_TROPHY_ID
 
 // Rank titles pay once each, the first time the account's peak reaches them.
 // The #1 crown is the prize itself.
@@ -177,9 +173,8 @@ export function getMilestonePrize(
   opts: { isStarterAccount: boolean }
 ): TrophyPrize {
   if (NO_PRIZE_TROPHY_IDS.includes(trophyId)) return {}
-  if (!opts.isStarterAccount && paysOnlyStarterAccounts(trophyId)) return {}
   if (trophyId === NEWCOMER_TROPHY_ID && milestone.id === NEWCOMER_MILESTONE_ID)
-    return NEWCOMER_PRIZE
+    return opts.isStarterAccount ? NEWCOMER_PRIZE : {}
   const own = MILESTONE_PRIZES[trophyId]?.[milestone.id]
   if (own) return own
   if (trophyId.startsWith('starter-')) return {}

@@ -35,6 +35,9 @@ runScript(async ({ pg }) => {
         ) as has_bets
      from users u
      where u.created_time >= now() - interval '${LOOKBACK_HOURS} hours'
+       -- Accounts since the full signup bonus have it recorded, and start
+       -- with an amount this heuristic could mistake for the legacy one.
+       and coalesce((u.data->>'signupBonusPaid')::numeric, 0) = 0
      order by u.created_time asc`
   )
 
