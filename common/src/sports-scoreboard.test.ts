@@ -293,6 +293,19 @@ it('labels distinct sports periods, clock, zero, and the old soccer minute', () 
     gameScoreLabel({ ...game, gameState: 'scheduled', kickoffKnown: false })
   ).toBeNull()
 })
+it('names the game in play in an esports series: a map in shooters, a game otherwise', () => {
+  const series = { ...game, sport: 'esports', period: 2 }
+  expect(gameScoreLabel({ ...series, sportsLeagueKey: 'dota' })).toBe('Game 2')
+  expect(gameScoreLabel({ ...series, sportsLeagueKey: 'lol' })).toBe('Game 2')
+  expect(gameScoreLabel({ ...series, sportsLeagueKey: 'cs' })).toBe('Map 2')
+  expect(gameScoreLabel({ ...series, sportsLeagueKey: 'valorant' })).toBe(
+    'Map 2'
+  )
+  // Format unknown: the game isn't named.
+  expect(
+    gameScoreLabel({ ...series, period: undefined, sportsLeagueKey: 'dota' })
+  ).toBe('In progress')
+})
 it('renders only present, sport-appropriate detail with the correct team identity and zero', () => {
   const scoreboard = {
     periodScores: [{ home: 0, away: null }],
