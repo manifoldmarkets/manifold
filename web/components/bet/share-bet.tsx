@@ -29,9 +29,6 @@ type ShareBetCardProps = {
   orderAmount?: number
 }
 
-// Simple in-memory cache for avatar data URIs
-const avatarDataUriCache: { [url: string]: string } = {}
-
 export const ShareBetCard = (props: ShareBetCardProps) => {
   const {
     questionText,
@@ -174,6 +171,73 @@ export const ShareBetCard = (props: ShareBetCardProps) => {
   )
 }
 
+// In-memory cache of the avatar and font files we embed in the image, by URL
+const dataUriCache: { [url: string]: Promise<string> } = {}
+
+const fetchDataUri = (url: string) =>
+  (dataUriCache[url] ??= (async () => {
+    const response = await fetch(url)
+    if (!response.ok) {
+      throw new Error(`Failed to fetch ${url}: ${response.statusText}`)
+    }
+    const blob = await response.blob()
+    return new Promise<string>((resolve, reject) => {
+      const reader = new FileReader()
+      reader.onloadend = () => resolve(reader.result as string)
+      reader.onerror = reject
+      reader.readAsDataURL(blob)
+    })
+  })().catch((error) => {
+    delete dataUriCache[url] // don't cache failures
+    throw error
+  }))
+
+// html-to-image draws the card as an SVG image, which can't see the page's
+// @font-face rules. Without them (e.g. with skipFonts), text falls through our
+// font stack to the system font named "emoji" (Noto Color Emoji on Linux),
+// whose wide gray glyphs for digits and spaces garble the card. So embed the
+// @font-face rules for the card's fonts, with their files inlined. Rules with
+// no url(), like emoji's local() one, come along as is, unicode-range intact.
+const getFontFaceCSS = async (node: HTMLElement) => {
+  const normalize = (family: string) => family.trim().replace(/["']/g, '')
+  const families = new Set(
+    [node, ...Array.from(node.querySelectorAll('*'))].flatMap((el) =>
+      getComputedStyle(el).fontFamily.split(',').map(normalize)
+    )
+  )
+  const rules = Array.from(document.styleSheets)
+    .flatMap((sheet) => {
+      try {
+        return Array.from(sheet.cssRules)
+      } catch {
+        return [] // cross-origin stylesheet
+      }
+    })
+    .filter(
+      (rule): rule is CSSFontFaceRule =>
+        rule instanceof CSSFontFaceRule &&
+        families.has(normalize(rule.style.getPropertyValue('font-family')))
+    )
+  const cssTexts = await Promise.all(
+    rules.map(async (rule) => {
+      let cssText = rule.cssText
+      const baseUrl = rule.parentStyleSheet?.href ?? document.baseURI
+      const urls = rule.cssText.matchAll(/url\(["']?([^"')]+)["']?\)/g)
+      for (const [match, url] of urls) {
+        if (url.startsWith('data:')) continue
+        try {
+          const dataUri = await fetchDataUri(new URL(url, baseUrl).href)
+          cssText = cssText.replace(match, `url("${dataUri}")`)
+        } catch (error) {
+          console.error('Failed to embed font in share image:', error)
+        }
+      }
+      return cssText
+    })
+  )
+  return cssTexts.join('\n')
+}
+
 const generateBase64ImageData = async (
   cardRef: React.RefObject<HTMLDivElement>
 ): Promise<string | null> => {
@@ -186,46 +250,20 @@ const generateBase64ImageData = async (
     ) as HTMLImageElement | null
 
     if (avatarImg && avatarImg.src && !avatarImg.src.startsWith('data:')) {
-      const originalUrl = avatarImg.src
-
-      // Check cache first
-      if (avatarDataUriCache[originalUrl]) {
-        console.log('Using cached data URI for avatar:', originalUrl)
-        avatarImg.src = avatarDataUriCache[originalUrl]
-      } else {
-        // Only fetch if src is a URL and not in cache
-        console.log('Pre-fetching avatar image:', originalUrl)
-        try {
-          const response = await fetch(originalUrl)
-          if (!response.ok) {
-            throw new Error(`Failed to fetch avatar: ${response.statusText}`)
-          }
-          const blob = await response.blob()
-          const dataUri = await new Promise<string>((resolve, reject) => {
-            const reader = new FileReader()
-            reader.onloadend = () => resolve(reader.result as string)
-            reader.onerror = reject
-            reader.readAsDataURL(blob)
-          })
-          // Embed the fetched image data directly
-          console.log('Embedding data URI for avatar')
-          avatarImg.src = dataUri
-          // Store in cache
-          avatarDataUriCache[originalUrl] = dataUri
-        } catch (error) {
-          console.error('Failed to pre-fetch and embed avatar image:', error)
-          // Set src to a transparent placeholder on error
-          avatarImg.src =
-            'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII='
-          // Don't cache the error/placeholder
-        }
+      try {
+        avatarImg.src = await fetchDataUri(avatarImg.src)
+      } catch (error) {
+        console.error('Failed to pre-fetch and embed avatar image:', error)
+        // Set src to a transparent placeholder on error
+        avatarImg.src =
+          'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII='
       }
     }
     // Now generate the image
     const dataUrl = await toPng(cardRef.current, {
       quality: 1.0,
       pixelRatio: 2,
-      skipFonts: true,
+      fontEmbedCSS: await getFontFaceCSS(cardRef.current),
       imagePlaceholder:
         'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
       style: {
