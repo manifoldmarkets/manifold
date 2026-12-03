@@ -432,9 +432,10 @@ export const TROPHY_DEFINITIONS: TrophyDefinition[] = [
   {
     id: 'total-trades',
     label: 'Trades Placed',
-    description: 'Every trade you make',
-    about:
-      "A limit order counts once, when it first fills. Trades made through the API don't count.",
+    description: 'Make trades of any size on any market',
+    howTo:
+      'Every bet counts, whatever the amount, and so does every sale. A limit order counts once, when it first fills.',
+    about: "Trades made through the API don't count.",
     category: 'trading',
     statKey: 'totalTradesCount',
     unit: 'trades',
@@ -1386,6 +1387,9 @@ export type TrophyClaim = {
 }
 
 export type TrophyMilestoneRef = { trophyId: string; milestoneId: string }
+
+/** What a paid milestone gave its owner, as recorded when it was paid. */
+export type TrophyPaidPrize = TrophyMilestoneRef & { prize: TrophyPrizeTotal }
 
 type TrophyMilestonePair = {
   definition: TrophyDefinition

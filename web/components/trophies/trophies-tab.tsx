@@ -117,7 +117,8 @@ export function TrophiesTab(props: {
       const paid = !isEmptyClaimPrize(prize)
       addTrophyClaims(userId, claims)
       addTrophyRewards(userId, rewarded)
-      if (trophyId === 'net-worth') void refreshUserTrophies(userId)
+      // A read picks up what the claim paid, for the card's "claimed" line.
+      if (trophyId === 'net-worth' || paid) void refreshUserTrophies(userId)
       const first =
         trophies.claims.length === 0 &&
         newlyClaimed.length > 0 &&
@@ -344,6 +345,7 @@ export function TrophiesTab(props: {
               definitions={defs}
               claimedIdsByTrophy={claimedIdsByTrophy}
               rewarded={trophies.rewarded}
+              paidPrizes={trophies.paidPrizes}
               isOwnProfile={isOwnProfile}
               prizeAccount={prizeAccount}
               onClaim={handleClaim}

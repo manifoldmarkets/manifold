@@ -2,9 +2,11 @@ import { APIError, AuthedUser } from 'api/helpers/endpoint'
 import {
   TrophyClaim,
   TrophyMilestoneRef,
+  TrophyPaidPrize,
   isRankPrizeRewardId,
   starterTrophiesLaunched,
 } from 'common/trophies'
+import { getRecordedPrize } from 'common/trophy-prizes'
 import { SupabaseDirectClient } from 'shared/supabase/init'
 
 // The page sends the profile it is changing. A session that switched accounts
@@ -68,6 +70,42 @@ export async function getRewardedMilestones(
   return rows
     .filter((r) => !isRankPrizeRewardId(r.milestone_id))
     .map((r) => ({ trophyId: r.trophy_id, milestoneId: r.milestone_id }))
+}
+
+// What each paid milestone gave, for its owner's cards. Rows from before
+// prizes were recorded (starter mana on dev) have no amounts and are left out.
+export async function getPaidMilestonePrizes(
+  pg: SupabaseDirectClient,
+  userId: string
+): Promise<TrophyPaidPrize[]> {
+  const rows = await pg.manyOrNone<{
+    trophy_id: string
+    milestone_id: string
+    mana: string
+    freezes: number | null
+    membership_tier: string | null
+    membership_days: number | null
+    membership_status: string
+  }>(
+    `select trophy_id, milestone_id, mana, freezes, membership_tier,
+       membership_days, membership_status
+     from user_trophy_rewards
+     where user_id = $1 and mana is not null`,
+    [userId]
+  )
+  return rows
+    .filter((r) => !isRankPrizeRewardId(r.milestone_id))
+    .map((r) => ({
+      trophyId: r.trophy_id,
+      milestoneId: r.milestone_id,
+      prize: getRecordedPrize({
+        mana: r.mana,
+        freezes: r.freezes,
+        membershipTier: r.membership_tier,
+        membershipDays: r.membership_days,
+        membershipStatus: r.membership_status,
+      }),
+    }))
 }
 
 // The marker commits with the historical claims and zero-prize rows, so a

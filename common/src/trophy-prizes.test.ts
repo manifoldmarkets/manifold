@@ -15,6 +15,7 @@ import {
   formatPrizeParts,
   getMilestonePrize,
   getPrizeStanding,
+  getRecordedPrize,
   isEmptyPrizeTotal,
   totalPrizes,
 } from 'common/trophy-prizes'
@@ -237,6 +238,39 @@ describe('trophy prizes', () => {
         { tier: 'plus', days: 1 },
       ],
     })
+  })
+
+  it('reads what a reward row paid, leaving out days never given', () => {
+    const row = {
+      mana: '12.345',
+      freezes: 2,
+      membershipTier: 'plus',
+      membershipDays: 3,
+      membershipStatus: 'granted',
+    }
+    expect(getRecordedPrize(row)).toEqual({
+      mana: 12.35,
+      freezes: 2,
+      membership: [{ tier: 'plus', days: 3 }],
+    })
+    expect(getRecordedPrize({ ...row, membershipStatus: 'pending' })).toEqual(
+      getRecordedPrize(row)
+    )
+    expect(
+      getRecordedPrize({ ...row, membershipStatus: 'skipped' }).membership
+    ).toEqual([])
+    expect(
+      getRecordedPrize({ ...row, membershipTier: 'paid-tier' }).membership
+    ).toEqual([])
+    expect(
+      getRecordedPrize({
+        mana: 'NaN',
+        freezes: null,
+        membershipTier: null,
+        membershipDays: null,
+        membershipStatus: 'none',
+      })
+    ).toEqual({ mana: 0, freezes: 0, membership: [] })
   })
 
   it('formats prizes for display', () => {

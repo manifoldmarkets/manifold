@@ -142,6 +142,7 @@ export function createUserTrophiesStore(deps: UserTrophiesStoreDeps) {
           storedPeakNetWorth: response.storedPeakNetWorth ?? null,
           starter: response.starter ?? null,
           rewarded: response.rewarded ?? [],
+          paidPrizes: response.paidPrizes ?? [],
         }
         const current = getEntry(key)
         const newerLocalClaims = current.localClaims.filter(
