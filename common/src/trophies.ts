@@ -229,7 +229,7 @@ export type TrophyDefinition = {
 const MIN_TRADE = formatMoney(STARTER_MIN_TRADE_AMOUNT)
 
 // Where to go to work on a trophy: the button on its card and on Next trophy.
-const FIND_MARKET = { text: 'Find a market', href: '/home' }
+export const FIND_MARKET = { text: 'Find a market', href: '/home' }
 const ASK_A_QUESTION = { text: 'Ask a question', href: '/create' }
 const INVITE_LINK = { text: 'Get your invite link', href: '/referrals' }
 const SEE_LEAGUES = { text: 'See leagues', href: '/leagues' }
@@ -359,7 +359,10 @@ export const TROPHY_DEFINITIONS: TrophyDefinition[] = [
     description: 'Turn on notifications in the Manifold app',
     howTo:
       "Get the Manifold app for iPhone or Android, sign in and allow notifications. If you said no before, turn them on in your phone's settings.",
-    link: { text: 'Turn on notifications', href: '/notifications' },
+    link: {
+      text: 'Turn on notifications',
+      href: '/notifications?tab=settings',
+    },
     category: 'starter',
     statKey: 'pushEnabled',
     unit: 'devices',
