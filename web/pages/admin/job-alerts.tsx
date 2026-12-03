@@ -209,7 +209,7 @@ function JobAlerts() {
       // was lost, or a reload after one): treat it as sent.
       if (reason === 'already_sent') {
         toast.error(errorMessage(e))
-        setLastSent({ key: requestKey, time: Date.now() })
+        setLastSent({ key: requestKey, time: sentTimeOf(e) ?? Date.now() })
         setAlertId(nanoid(16))
         return true
       }
@@ -457,7 +457,7 @@ function JobAlerts() {
         </ConfirmationButton>
         {alreadySent && lastSent && (
           <span className="text-ink-600 text-sm">
-            Sent at {new Date(lastSent.time).toLocaleTimeString()}. Change the
+            Sent {new Date(lastSent.time).toLocaleString()}. Change the
             audience, channels or text to send another.
           </span>
         )}
@@ -681,7 +681,7 @@ function describeCounts(c: {
 }
 
 // Why the server refused a send without sending anything ('already_sent',
-// 'id_reused', 'still_sending'), from the error's details. Undefined for
+// 'id_reused', 'still_sending', 'unfinished'), from the error's details. Undefined for
 // other errors, including ones where the send may have gone through.
 function refusalReason(e: unknown): string | undefined {
   if (!(e instanceof APIError) || e.code !== 409) return undefined
@@ -690,6 +690,17 @@ function refusalReason(e: unknown): string | undefined {
     return String(details.reason)
   // The stale-audience refusals carry no reason but also sent nothing.
   return 'refused'
+}
+
+// When an "already sent" alert actually went out, from the error's details.
+function sentTimeOf(e: unknown): number | undefined {
+  if (!(e instanceof APIError)) return undefined
+  const details = e.details
+  if (details && typeof details === 'object' && 'sentTime' in details) {
+    const time = Number(details.sentTime)
+    return Number.isFinite(time) ? time : undefined
+  }
+  return undefined
 }
 
 // The API's message, plus the first validation issue when there is one

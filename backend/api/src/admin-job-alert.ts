@@ -149,26 +149,26 @@ export const adminJobAlert: APIHandler<'admin-job-alert'> = async (
 
   // Claim the send. The lock makes the checks and the insert one step, so
   // sends pressed at the same moment (two tabs, two admins) can't both pass.
-  // Each refusal carries a reason the page acts on.
+  // Each refusal carries a reason the page acts on. Filters are sets, so
+  // they're stored sorted: the same chips picked in another order are the
+  // same alert.
   const content = [
-    JSON.stringify(audience),
+    JSON.stringify(sortedAudience(audience)),
     JSON.stringify(message),
     JSON.stringify(channels),
   ]
   await pg.tx(async (tx) => {
-    await tx.none(`select pg_advisory_xact_lock(hashtext('job_alert_sends'))`)
+    // Returns one (void) row, so one() rather than none().
+    await tx.one(`select pg_advisory_xact_lock(hashtext('job_alert_sends'))`)
     // This id was used before: by this same alert (an earlier press whose
     // response was lost), or by one that has since been edited.
-    const existing = await tx.oneOrNone<{ same: boolean }>(
+    const existing = await tx.oneOrNone<PriorSend & { same: boolean }>(
       `select (audience = $2::jsonb and message = $3::jsonb
-               and channels = $4::jsonb) as same
+               and channels = $4::jsonb) as same, ${PRIOR_SEND_COLUMNS}
        from job_alert_sends where id = $1`,
       [alertId, ...content]
     )
-    if (existing?.same)
-      throw new APIError(409, 'This alert has already been sent.', {
-        reason: 'already_sent',
-      })
+    if (existing?.same) refusePriorSend(existing)
     if (existing)
       throw new APIError(
         409,
@@ -177,8 +177,8 @@ export const adminJobAlert: APIHandler<'admin-job-alert'> = async (
       )
     // The same alert sent recently under another id, e.g. after a reload
     // that followed a lost response.
-    const duplicate = await tx.oneOrNone<{ sent_at: string }>(
-      `select to_char(created_time at time zone 'UTC', 'HH24:MI "UTC"') as sent_at
+    const duplicate = await tx.oneOrNone<PriorSend>(
+      `select ${PRIOR_SEND_COLUMNS}
        from job_alert_sends
        where audience = $1::jsonb and message = $2::jsonb
          and channels = $3::jsonb
@@ -187,12 +187,7 @@ export const adminJobAlert: APIHandler<'admin-job-alert'> = async (
        limit 1`,
       content
     )
-    if (duplicate)
-      throw new APIError(
-        409,
-        `This alert has already been sent (at ${duplicate.sent_at}). Change it to send another.`,
-        { reason: 'already_sent' }
-      )
+    if (duplicate) refusePriorSend(duplicate)
     // One send at a time: a send whose request timed out on the page may
     // still be going out, and sending another now could reach the same
     // people twice.
@@ -342,6 +337,49 @@ function canPush(privateUser: PrivateUser) {
     !!privateUser.pushToken &&
     Expo.isExpoPushToken(privateUser.pushToken)
   )
+}
+
+type PriorSend = {
+  finished: boolean
+  recent: boolean
+  sent_at: string
+  sent_time: string
+}
+
+const PRIOR_SEND_COLUMNS = `finished_time is not null as finished,
+  created_time > now() - interval '30 minutes' as recent,
+  to_char(created_time at time zone 'UTC', 'DD Mon HH24:MI "UTC"') as sent_at,
+  (extract(epoch from created_time) * 1000)::bigint as sent_time`
+
+// Refuses a send because the same alert was claimed before: it went out, is
+// still going out, or started and never finished (some people may have it).
+function refusePriorSend(prior: PriorSend): never {
+  if (prior.finished)
+    throw new APIError(
+      409,
+      `This alert was already sent (${prior.sent_at}). Change it to send another.`,
+      { reason: 'already_sent', sentTime: Number(prior.sent_time) }
+    )
+  if (prior.recent)
+    throw new APIError(
+      409,
+      `This alert is still sending (started ${prior.sent_at}). Check Recent sends.`,
+      { reason: 'still_sending' }
+    )
+  throw new APIError(
+    409,
+    `An earlier send of this alert (started ${prior.sent_at}) didn't finish, so some people may have it. Check Recent sends, then change the alert to send it again.`,
+    { reason: 'unfinished' }
+  )
+}
+
+function sortedAudience(audience: JobAlertAudience): JobAlertAudience {
+  return {
+    skills: [...audience.skills].sort(),
+    interests: [...audience.interests].sort(),
+    regions: [...audience.regions].sort(),
+    excludeAppliedTo: [...audience.excludeAppliedTo].sort(),
+  }
 }
 
 // Who the alert reaches and on which channels, as a short hash. The page
