@@ -6,7 +6,9 @@ import { createSupabaseDirectClient } from 'shared/supabase/init'
 
 // Admin testing tool: removes every claimed milestone of one trophy for a
 // user, and the trophy's profile pin. Paid rewards are recorded separately in
-// user_trophy_rewards and stay, so claiming again cannot pay twice.
+// user_trophy_rewards and stay, so claiming again cannot pay twice. Account
+// Age milestones an older account holds automatically (getAutomaticClaims)
+// stay held, and so does the pin while any are.
 export const unclaimTrophy: APIHandler<'unclaim-trophy'> = async (
   { trophyId, userId },
   auth
@@ -24,18 +26,12 @@ export const unclaimTrophy: APIHandler<'unclaim-trophy'> = async (
       [userId]
     )
     if (!user) throw new APIError(404, 'User not found')
-    // Unclaiming would leave the trophy held but unpin it.
-    const { automatic } = await readTrophyClaims(tx, userId)
-    if (automatic.some((c) => c.trophyId === trophyId)) {
-      throw new APIError(
-        400,
-        'This account reached these milestones before Getting Started launched, so it holds them automatically. They can’t be unclaimed.'
-      )
-    }
     await tx.none(
       `delete from user_trophy_milestones where user_id = $1 and trophy_id = $2`,
       [userId, trophyId]
     )
+    const { automatic } = await readTrophyClaims(tx, userId)
+    if (automatic.some((c) => c.trophyId === trophyId)) return
     await tx.none(
       `update user_showcase
        set pins = array_remove(pins, $2), updated_at = now()

@@ -284,16 +284,16 @@ export function TrophiesTab(props: {
   )
   for (const def of visibleDefs) byCategory.get(def.category)?.push(def)
 
-  // Admin unclaim leaves out what an older account holds automatically: the
-  // API refuses those.
-  const automaticIds = new Set(
+  // Admin unclaim lists a trophy only if it has a claim beyond what an older
+  // account holds automatically: unclaiming leaves those held.
+  const automatic =
     accountCreatedTime === undefined
       ? []
-      : getAutomaticClaims(accountCreatedTime).map((c) => c.trophyId)
-  )
-  const claimedTrophyIds = TROPHY_DEFINITIONS.filter(
-    (d) => claimedIdsByTrophy.get(d.id)?.size && !automaticIds.has(d.id)
-  ).map((d) => d.id)
+      : getAutomaticClaims(accountCreatedTime)
+  const claimedTrophyIds = TROPHY_DEFINITIONS.filter((d) => {
+    const held = getClaimedMilestoneIds(automatic, d.id)
+    return [...(claimedIdsByTrophy.get(d.id) ?? [])].some((m) => !held.has(m))
+  }).map((d) => d.id)
 
   return (
     <Col className="gap-6 pt-4">
