@@ -50,8 +50,10 @@ type DailyBetStats = {
   totalAmount: number
   userCounts: { userId: string; betCount: number }[]
 }
-type StatUser = StatEvent & {
+export type StatUser = StatEvent & {
   d1BetCount: number
+  // How many of d1BetCount were placed through the API.
+  d1ApiBetCount: number
   freeQuestionsCreated: number | undefined
   bioIsLong: boolean | undefined
   dashboardCount: number
@@ -303,7 +305,7 @@ async function getDailyContracts(
   return contracts as { day: string; values: StatEvent[] }[]
 }
 
-async function getDailyNewUsers(
+export async function getDailyNewUsers(
   pg: SupabaseDirectClient,
   start: string,
   end: string
@@ -326,6 +328,20 @@ async function getDailyNewUsers(
               and e.data->>'reason' is distinct from 'flip'
               and e.data->>'reason' is distinct from 'resolve-market'
           ) as bet_count_within_24h,
+        -- The part of bet_count_within_24h placed through the API, for the
+        -- "Exclude API trades" figures. Perp events record it in data.
+        count(cb.bet_id) filter (where cb.is_api)
+          + (
+            select count(*)
+            from contract_perp_events e
+            where e.user_id = u.id
+              and e.ts >= u.created_time
+              and e.ts <= u.created_time + interval '24 hours'
+              and e.event_type in ('open', 'add', 'close')
+              and e.data->>'reason' is distinct from 'flip'
+              and e.data->>'reason' is distinct from 'resolve-market'
+              and e.data->>'isApi' = 'true'
+          ) as api_bet_count_within_24h,
         count(d.id) filter (where d.id is not null) as dashboard_count,
         u.data->>'referredByUserId' as referrer_id
       from users u
@@ -345,8 +361,9 @@ async function getDailyNewUsers(
         'userId', id,
         'id', id,
         'bioIsLong', length(bio) > 10,
-        'freeQuestionsCeated', free_questions_created,
+        'freeQuestionsCreated', free_questions_created,
         'd1BetCount', bet_count_within_24h,
+        'd1ApiBetCount', api_bet_count_within_24h,
         'dashboardCount', dashboard_count,
         'referrerId', referrer_id
       )) as values
@@ -906,6 +923,11 @@ export const updateActivityStats = async (
         start_date: day,
         activation: average(users.map((u) => (u.d1BetCount > 0 ? 1 : 0))),
         d1_bet_average: average(users.map((u) => u.d1BetCount)),
+        // The same cohort, counting only trades not placed through the API.
+        activation_no_api: average(
+          users.map((u) => (d1NonApiBetCount(u) > 0 ? 1 : 0))
+        ),
+        d1_bet_average_no_api: average(users.map(d1NonApiBetCount)),
         d1_bet_3_day_average: average(
           dailyNewRealUsers
             .slice(i - 2, i + 1)
@@ -944,9 +966,15 @@ export const updateActivityStats = async (
   )
 }
 
-const isUserLikelySpammer = (user: StatUser) =>
+// Spam is judged on all of a user's first-day trades, API ones included, so
+// the cohort is the same with or without them.
+export const isUserLikelySpammer = (user: StatUser) =>
   !user.d1BetCount &&
   (user.bioIsLong || !!user.freeQuestionsCreated || !!user.dashboardCount)
+
+// A new user's first-day trades, leaving out those placed through the API.
+export const d1NonApiBetCount = (user: StatUser) =>
+  user.d1BetCount - user.d1ApiBetCount
 
 async function updateDailySales(
   pg: SupabaseDirectClient,

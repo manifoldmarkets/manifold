@@ -37,13 +37,28 @@ export type IdVerificationDay = {
   denials: number
 }
 
+// The first day orders recorded whether they came from the API; the figures
+// without API trades start here.
+const FIRST_API_DAY_TEXT = 'May 19, 2023'
+
 export function getActivityMetrics(props: {
   stats: DailyStatsRow[]
   idVerifications?: IdVerificationDay[]
   isAdmin: boolean
+  // The new-user trade metrics leave out trades placed through the API.
+  excludeApi?: boolean
 }): Record<ActivitySection, StatMetric[]> {
-  const { stats, idVerifications = [], isAdmin } = props
+  const { stats, idVerifications = [], isAdmin, excludeApi = false } = props
   const dataFor = dataForStats(stats)
+  const activationKey = excludeApi ? 'activation_no_api' : 'activation'
+  const d1TradesKey = excludeApi ? 'd1_bet_average_no_api' : 'd1_bet_average'
+  const withoutApi = excludeApi ? `, not counting API ${TRADE_TERM}s` : ''
+  const apiNote = excludeApi ? (
+    <p>
+      We only know which {TRADE_TERM}s came from the API since{' '}
+      {FIRST_API_DAY_TEXT}, so this line starts there.
+    </p>
+  ) : undefined
   // Cohort columns give each day's signups 24 hours to bet before they count
   // (activation, D1 bets) or are told apart from spam (signups). The stats
   // job computes "yesterday" a few hours after midnight, so the newest day it
@@ -277,37 +292,51 @@ export function getActivityMetrics(props: {
       {
         key: 'activation',
         label: 'Activation rate',
-        description: `Out of all new users, how many placed at least one ${TRADE_TERM}?`,
+        description: `Out of all new users, how many placed at least one ${TRADE_TERM}${withoutApi}?`,
         pct: true,
         views: [
-          daily('activation', cohortFor),
-          avg7('activation', 7, false, cohortFor),
+          daily(activationKey, cohortFor),
+          avg7(activationKey, 7, false, cohortFor),
         ],
         defaultView: '7d',
+        note: apiNote,
+        canExcludeApi: true,
       },
       {
         key: 'd1-trades',
         label: `D1 ${TRADE_TERM}s per new user`,
-        description: `On average, how many ${TRADE_TERM}s new users placed in their first 24 hours.`,
+        description: `On average, how many ${TRADE_TERM}s new users placed in their first 24 hours${withoutApi}.`,
         views: [
-          daily('d1_bet_average', cohortFor),
+          daily(d1TradesKey, cohortFor),
           {
             key: '3d',
             label: '3d avg',
-            values: cohortFor('d1_bet_3_day_average').slice(1),
+            // The job stores the 3-day average only with API trades in; the
+            // one without is the same average of the daily figures, dropping
+            // the first two days, which have fewer than three.
+            values: excludeApi
+              ? rollingAvg(cohortFor(d1TradesKey), 3).slice(2)
+              : cohortFor('d1_bet_3_day_average').slice(1),
             smoothed: true,
           },
         ],
         defaultView: '3d',
-        note: isAdmin ? (
-          <Link
-            className={clsx(linkClass, MOD_ACTION_TEXT_CLASS)}
-            href={'/admin/journeys'}
-          >
-            <ModActionBadge admin className="mr-1 align-middle" />
-            See what new users did on the journeys page.
-          </Link>
-        ) : undefined,
+        note:
+          apiNote || isAdmin ? (
+            <>
+              {apiNote}
+              {isAdmin && (
+                <Link
+                  className={clsx(linkClass, MOD_ACTION_TEXT_CLASS)}
+                  href={'/admin/journeys'}
+                >
+                  <ModActionBadge admin className="mr-1 align-middle" />
+                  See what new users did on the journeys page.
+                </Link>
+              )}
+            </>
+          ) : undefined,
+        canExcludeApi: true,
       },
       {
         key: 'feed-conversion',

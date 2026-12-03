@@ -1,5 +1,7 @@
+import clsx from 'clsx'
 import { ReactNode, useMemo } from 'react'
 
+import { TRADE_TERM } from 'common/envs/constants'
 import { Col } from 'web/components/layout/col'
 import { Row } from 'web/components/layout/row'
 import { ChoicesToggleGroup } from 'web/components/widgets/choices-toggle-group'
@@ -42,6 +44,9 @@ export function MetricChartPanel(props: {
   overlay?: string
   setOverlay?: (key: string) => void
   overlaySeries?: OverlaySeries[]
+  // The "Exclude API trades" checkbox, on metrics that have it.
+  excludeApi?: boolean
+  setExcludeApi?: (excludeApi: boolean) => void
   children?: ReactNode
 }) {
   const {
@@ -53,8 +58,11 @@ export function MetricChartPanel(props: {
     overlay = 'none',
     setOverlay,
     overlaySeries = [],
+    excludeApi = false,
+    setExcludeApi,
     children,
   } = props
+  const showApiCheckbox = !!metric.canExcludeApi && !!setExcludeApi
   const { range, compare } = useStatsTime()
   const view = getView(metric, viewKey)
   const series = buildChartSeries({
@@ -106,6 +114,22 @@ export function MetricChartPanel(props: {
             toggleClassName="whitespace-nowrap !px-2.5 !py-1 text-xs"
           />
         </div>
+        {showApiCheckbox && (
+          <label
+            className="text-ink-600 flex shrink-0 cursor-pointer items-center gap-1.5 text-xs"
+            title={`Leave out ${TRADE_TERM}s placed through the API`}
+          >
+            <input
+              type="checkbox"
+              className="border-ink-300 bg-canvas-0 dark:border-ink-500 text-primary-600 focus:ring-primary-500 h-4 w-4 rounded"
+              checked={excludeApi}
+              onChange={(e) => setExcludeApi?.(e.target.checked)}
+            />
+            {/* Phones have room for the short label only. */}
+            <span className="sm:hidden">Exclude API</span>
+            <span className="hidden sm:inline">Exclude API {TRADE_TERM}s</span>
+          </label>
+        )}
         <Select
           aria-label="Overlay"
           title={
@@ -116,7 +140,11 @@ export function MetricChartPanel(props: {
           onChange={(e) => setOverlay?.(e.target.value)}
           // @tailwindcss/forms pads selects vertically; at this height that
           // pushes the text out of the bottom.
-          className="!h-8 w-36 shrink-0 !py-0 !pl-3 !pr-8 !text-xs disabled:opacity-50 sm:w-48"
+          className={clsx(
+            '!h-8 shrink-0 !py-0 !pl-3 !pr-8 !text-xs disabled:opacity-50 sm:w-48',
+            // Narrower on phones when the checkbox needs the room.
+            showApiCheckbox ? 'w-28' : 'w-36'
+          )}
         >
           <option value="none">No overlay</option>
           {overlayChoices.map((c) => (
