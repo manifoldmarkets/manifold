@@ -9,9 +9,8 @@ import {
 import { formatMoney, formatMoneyPrecise } from 'common/util/format'
 import { Tooltip } from 'web/components/widgets/tooltip'
 
-// What a milestone pays: mana, streak freezes and free membership days, e.g.
-// "Ṁ50 · 1 🧊 · 3d Plus". Hover or tap it for the prize in words. Renders
-// nothing for an empty prize.
+// What a milestone pays, as green text: "Reward: Ṁ50 · 1 🧊 · 3d Plus". Hover
+// or tap it for the prize in words. Renders nothing for an empty prize.
 export function TrophyPrizeChip(props: {
   prize: TrophyPrizeTotal
   className?: string
@@ -28,10 +27,11 @@ export function TrophyPrizeChip(props: {
       {/* A button, so the explanation opens from the keyboard too. */}
       <button
         type="button"
-        className="inline-flex w-fit max-w-full cursor-help flex-wrap justify-center gap-x-1 rounded-xl bg-teal-100 px-2 py-0.5 text-center text-[11px] font-semibold text-teal-700"
+        className="inline-flex w-fit max-w-full cursor-help flex-wrap justify-center gap-x-1 text-center text-xs font-semibold text-teal-600"
       >
         <span className="sr-only">{getPrizeScreenReaderText(prize)}</span>
         <span aria-hidden className="contents">
+          <span>Reward:</span>
           <PrizeChipParts parts={parts} />
         </span>
       </button>

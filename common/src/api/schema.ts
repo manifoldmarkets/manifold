@@ -68,6 +68,7 @@ import {
   type TrophyClaim,
   type TrophyClaimPrize,
   type TrophyMilestoneRef,
+  type TrophyPaidPrize,
   type TrophyRank,
   type TrophyRankPeak,
 } from 'common/trophies'
@@ -3459,6 +3460,8 @@ export const API = (_apiTypeCheck = {
       starter: StarterStats | null
       // Milestones whose prize has been paid. A milestone pays once.
       rewarded: TrophyMilestoneRef[]
+      // What each paid milestone gave. The owner's only: [] for anyone else.
+      paidPrizes: TrophyPaidPrize[]
     },
     props: z
       .object({

@@ -210,6 +210,32 @@ export function totalPrizes(prizes: TrophyPrize[]): TrophyPrizeTotal {
 export const isEmptyPrizeTotal = (t: TrophyPrizeTotal) =>
   !(t.mana > 0) && !(t.freezes > 0) && t.membership.length === 0
 
+const SUPPORTER_TIER_IDS: SupporterTier[] = ['basic', 'plus', 'premium']
+
+/**
+ * What a user_trophy_rewards row paid. Membership days count once granted or
+ * while still owed; days recorded as skipped were never given.
+ */
+export function getRecordedPrize(row: {
+  mana: number | string
+  freezes: number | null
+  membershipTier: string | null
+  membershipDays: number | null
+  membershipStatus: string
+}): TrophyPrizeTotal {
+  const mana = Number(row.mana)
+  const freezes = Number(row.freezes ?? 0)
+  const days = Number(row.membershipDays ?? 0)
+  const tier = SUPPORTER_TIER_IDS.find((t) => t === row.membershipTier)
+  const owed =
+    row.membershipStatus === 'pending' || row.membershipStatus === 'granted'
+  return {
+    mana: isPositive(mana) ? Math.round(mana * 100) / 100 : 0,
+    freezes: isPositive(freezes) ? Math.floor(freezes) : 0,
+    membership: owed && tier && isPositive(days) ? [{ tier, days }] : [],
+  }
+}
+
 /** Adds totals, e.g. one per milestone of a claim. Mana rounds to 0.01. */
 export function addPrizeTotals(totals: TrophyPrizeTotal[]): TrophyPrizeTotal {
   const mana =

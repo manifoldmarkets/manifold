@@ -1,6 +1,7 @@
 import { APIHandler } from 'api/helpers/endpoint'
 import {
   getStarterTrophyAccess,
+  getPaidMilestonePrizes,
   getRewardedMilestones,
   getShowcasePins,
   getTrophyClaims,
@@ -53,6 +54,9 @@ export const getUserTrophies: APIHandler<'get-user-trophies'> = async (
       auth?.uid !== userId
         ? getPublicRewarded(allRewarded, claims)
         : allRewarded
+    // Only the owner sees prizes, so only the owner gets what each one paid.
+    const paidPrizes =
+      auth?.uid === userId ? await getPaidMilestonePrizes(tx, userId) : []
     const rankedIds = RANKED_TROPHY_DEFINITIONS.map((def) => def.id)
     const ranks = await tx.manyOrNone<TrophyRank>(
       `select trophy_id as "trophyId", rank, value from trophy_ranks
@@ -80,6 +84,7 @@ export const getUserTrophies: APIHandler<'get-user-trophies'> = async (
       season,
       starter,
       rewarded,
+      paidPrizes,
       ranks,
       rankPeaks,
       ranksComputedTime: computed_time
