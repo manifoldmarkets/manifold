@@ -209,6 +209,8 @@ export type TrophyDefinition = {
   label: string
   // What to do, in a few words. Shown on the card.
   description: string
+  // Where to go and what to press, shown when the card is opened.
+  howTo?: string
   // Anything else worth knowing, shown when the card is opened.
   about?: string
   link?: { text: string; href: string }
@@ -240,6 +242,8 @@ export const TROPHY_DEFINITIONS: TrophyDefinition[] = [
     id: 'starter-trades',
     label: 'First Trades',
     description: `Bet ${MIN_TRADE} or more on a market`,
+    howTo:
+      'Open any market from Home or Browse, pick an answer, enter an amount and place your bet.',
     about: 'Each market counts once a day.',
     category: 'starter',
     statKey: 'starterTrades',
@@ -256,6 +260,8 @@ export const TROPHY_DEFINITIONS: TrophyDefinition[] = [
     id: 'starter-views',
     label: 'Markets Viewed',
     description: 'Open markets and have a look',
+    howTo:
+      'Open markets from Home, Browse or search. Each market counts once.',
     category: 'starter',
     statKey: 'starterViews',
     unit: 'markets',
@@ -270,6 +276,8 @@ export const TROPHY_DEFINITIONS: TrophyDefinition[] = [
     id: 'starter-topics',
     label: 'Topics',
     description: 'Follow topics you like',
+    howTo:
+      "Every market lists its topics. Tap one to open its page and press Follow, or search for a topic by name. On your Trophies tab, Follow topics lets you do it in one place.",
     category: 'starter',
     statKey: 'topicsFollowed',
     unit: 'topics',
@@ -281,6 +289,8 @@ export const TROPHY_DEFINITIONS: TrophyDefinition[] = [
     id: 'starter-sells',
     label: 'First Sale',
     description: `Sell ${MIN_TRADE} or more of your shares`,
+    howTo:
+      "Open a market you've bet on, find your position and press Sell.",
     category: 'starter',
     statKey: 'starterSells',
     unit: 'sales',
@@ -290,6 +300,8 @@ export const TROPHY_DEFINITIONS: TrophyDefinition[] = [
     id: 'starter-limit-orders',
     label: 'Limit Order',
     description: 'Place a limit order that gets filled',
+    howTo:
+      'When you bet on a market, switch the bet panel from Quick to Limit, then pick your odds and amount.',
     about:
       "A limit order waits until the market reaches the odds you picked. Orders that never fill don't count.",
     category: 'starter',
@@ -301,6 +313,7 @@ export const TROPHY_DEFINITIONS: TrophyDefinition[] = [
     id: 'starter-markets',
     label: 'Markets Explored',
     description: `Bet ${MIN_TRADE} or more on different markets`,
+    howTo: 'Each market you bet on counts once. Home and Browse have plenty.',
     category: 'starter',
     statKey: 'starterMarkets',
     unit: 'markets',
@@ -315,6 +328,8 @@ export const TROPHY_DEFINITIONS: TrophyDefinition[] = [
     id: 'starter-wins',
     label: 'Wins',
     description: 'Make a profit on a market when it resolves',
+    howTo:
+      'Bet on markets you think you can call. When one resolves and your bet made money, it counts. Markets closing soon get you there fastest.',
     about: "Markets you made, and cancelled markets, don't count.",
     category: 'starter',
     statKey: 'starterWins',
@@ -328,6 +343,8 @@ export const TROPHY_DEFINITIONS: TrophyDefinition[] = [
     id: 'starter-push',
     label: 'Stay in the Loop',
     description: 'Turn on notifications in the Manifold app',
+    howTo:
+      "Get the Manifold app for iPhone or Android, sign in and allow notifications. If you said no before, turn them on in your phone's settings.",
     category: 'starter',
     statKey: 'pushEnabled',
     unit: 'devices',
@@ -339,6 +356,8 @@ export const TROPHY_DEFINITIONS: TrophyDefinition[] = [
     id: 'starter-questions',
     label: 'First Question',
     description: `Ask a public question that ${STARTER_QUESTION_MIN_TRADERS} people bet on`,
+    howTo: `Press Create a market, ask your question, then share it. It counts once ${STARTER_QUESTION_MIN_TRADERS} people have bet on it.`,
+    link: { text: 'Ask a question', href: '/create' },
     about: "Polls and bounties don't count.",
     category: 'starter',
     statKey: 'starterPopularMarkets',
@@ -351,6 +370,9 @@ export const TROPHY_DEFINITIONS: TrophyDefinition[] = [
     id: 'starter-referrals',
     label: 'Bring a Friend',
     description: 'Invite a friend who signs up',
+    howTo:
+      'Send a friend your invite link from the Referrals page. It counts when they sign up with it.',
+    link: { text: 'Get your invite link', href: '/referrals' },
     category: 'starter',
     statKey: 'starterReferrals',
     unit: 'friends',
@@ -360,6 +382,8 @@ export const TROPHY_DEFINITIONS: TrophyDefinition[] = [
     id: 'starter-membership',
     label: 'Member',
     description: 'Buy a Manifold membership',
+    howTo: 'Pick Plus, Pro or Premium on the Membership page.',
+    link: { text: 'See memberships', href: '/membership' },
     about: "Free membership days don't count.",
     category: 'starter',
     statKey: 'paidMembership',
@@ -370,6 +394,7 @@ export const TROPHY_DEFINITIONS: TrophyDefinition[] = [
     id: 'starter-days',
     label: 'Days Active',
     description: `Bet ${MIN_TRADE} or more on different days`,
+    howTo: `Come back on another day and bet ${MIN_TRADE} or more on any market.`,
     category: 'starter',
     statKey: 'starterDays',
     unit: 'days',
@@ -1510,7 +1535,7 @@ export function getStarterMilestoneHint(next: {
       }
     case 'topicsFollowed':
       return {
-        cta: 'Browse topics',
+        cta: 'Follow topics',
         href: '/browse',
         text:
           remaining === 1
