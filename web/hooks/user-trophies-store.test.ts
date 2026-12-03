@@ -25,6 +25,7 @@ const answerFor = (userId: string, viewerId: string): UserTrophies => ({
     paidMembership: viewerId === userId ? 1 : 0,
   },
   rewarded: [],
+  paidPrizes: [],
   ranks: [],
   rankPeaks: [],
   ranksComputedTime: null,

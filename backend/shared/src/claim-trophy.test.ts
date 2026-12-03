@@ -715,6 +715,12 @@ describe('claiming a starter milestone', () => {
     expect((await trophiesOf('u')).rewarded).toEqual(
       expect.arrayContaining(paidRefs)
     )
+    // What each milestone paid goes to the owner only, for the cards.
+    const fifty = { mana: 50, freezes: 0, membership: [] }
+    expect((await trophiesOf('u', 'u')).paidPrizes).toEqual(
+      expect.arrayContaining(paidRefs.map((r) => ({ ...r, prize: fifty })))
+    )
+    expect((await trophiesOf('u')).paidPrizes).toEqual([])
 
     // Claiming again records and pays nothing.
     const again = await claim('u', 'starter-trades', 'hat-trick')

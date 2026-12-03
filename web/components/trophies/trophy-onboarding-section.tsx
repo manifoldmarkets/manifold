@@ -65,7 +65,6 @@ export function TrophyOnboardingSection(props: {
               <div className="text-ink-900 text-sm font-semibold">
                 {milestone.name}
               </div>
-              <div className="text-ink-500 text-xs">{definition.label}</div>
               {prizeAccount && (
                 <TrophyPrizeChip
                   className="mt-0.5"

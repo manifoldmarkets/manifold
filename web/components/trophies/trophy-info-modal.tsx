@@ -21,7 +21,7 @@ export function TrophyInfoModal(props: {
       setOpen={setOpen}
       size="sm"
       closeButtonPosition="inside"
-      ariaLabel={definition.label}
+      ariaLabel={milestone.name}
       className="bg-canvas-0 text-ink-900 rounded-t-2xl px-5 py-6 sm:rounded-2xl"
     >
       <div className="flex flex-col items-center gap-3 text-center [text-wrap:pretty]">
@@ -41,7 +41,7 @@ export function TrophyInfoModal(props: {
             />
           </div>
         </div>
-        <h2 className="text-xl font-bold">{definition.label}</h2>
+        <h2 className="text-xl font-bold">{milestone.name}</h2>
         <p>{definition.description}.</p>
         {definition.howTo && (
           <p className="text-ink-700 text-sm">{definition.howTo}</p>
