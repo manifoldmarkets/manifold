@@ -29,7 +29,7 @@ export const unclaimTrophy: APIHandler<'unclaim-trophy'> = async (
     if (automatic.some((c) => c.trophyId === trophyId)) {
       throw new APIError(
         400,
-        'This account was made before Getting Started launched, so it holds this trophy automatically. It can’t be unclaimed.'
+        'This account reached these milestones before Getting Started launched, so it holds them automatically. They can’t be unclaimed.'
       )
     }
     await tx.none(

@@ -24,6 +24,7 @@ import {
   getTrophyDefinition,
   getTrophyStatValue,
   isStarterTrophy,
+  starterTrophiesLaunched,
 } from 'common/trophies'
 import { isEmptyPrizeTotal } from 'common/trophy-prizes'
 import { getBanTypesForAction, isUserBanned } from 'common/ban-utils'
@@ -66,15 +67,21 @@ export const claimTrophy: APIHandler<'claim-trophy'> =
       const pg = createSupabaseDirectClient()
       const access = await getStarterTrophyAccess(pg, auth.uid)
       if (!access) throw new APIError(404, 'User not found')
-      const { isStarterAccount, starterReady } = access
-      if (isStarterTrophy(def) && !starterReady)
+      const { isStarterAccount, noPrize, starterReady } = access
+      if (isStarterTrophy(def) && !starterReady) {
+        if (!starterTrophiesLaunched())
+          throw new APIError(
+            403,
+            'Getting Started trophies have not launched yet.'
+          )
         throw new APIError(
-          403,
-          'Getting Started trophies have not launched yet.'
+          409,
+          'Getting Started trophies are being set up for your account. Try again in a few minutes.'
         )
+      }
 
-      // An account from before Getting Started launched holds it, and the
-      // Account Age milestones it has reached, without claiming them
+      // An account from before Getting Started launched holds the Account
+      // Age milestones it reached before launch without claiming them
       // (getAutomaticClaims). Claiming one again records and pays nothing,
       // though like any claim it retries membership days left pending.
       const held = await readTrophyClaims(pg, auth.uid)
@@ -193,11 +200,17 @@ export const claimTrophy: APIHandler<'claim-trophy'> =
         // A milestone that would pay this account nothing is left out: it
         // stays unpaid rather than used up, so claiming again (directly, or
         // via a higher milestone) pays it if the account's standing changes.
+        // An older account's Account Age anniversaries before launch never
+        // pay: a later claim records them, and pays only for those since.
         const prizes = await withoutRepeatedPushBonus(
           tx,
           auth.uid,
           def,
-          getMilestonePrizesFor(def, toClaim, { isStarterAccount, standing })
+          getMilestonePrizesFor(def, toClaim, {
+            isStarterAccount,
+            noPrize,
+            standing,
+          })
         )
         if (!prizes.length) return { inserted, paid: NO_TROPHY_PRIZES_PAID }
 

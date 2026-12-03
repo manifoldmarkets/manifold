@@ -4,6 +4,7 @@ import {
   TrophyMilestoneRef,
   TrophyPaidPrize,
   getAutomaticClaims,
+  getNoPrizeMilestones,
   isRankPrizeRewardId,
   mergeTrophyClaims,
   starterTrophiesLaunched,
@@ -42,8 +43,9 @@ export async function getTrophyClaims(
   return (await readTrophyClaims(pg, userId)).claims
 }
 
-// Stored claims are the account's own doing. Automatic ones only show that it
-// predates Getting Started, so they are no evidence of a private stat.
+// Stored claims are the account's own doing. Automatic ones are the Account
+// Age milestones an older account reached before launch: no evidence of a
+// private stat, and paid nothing.
 export async function readTrophyClaims(
   pg: SupabaseDirectClient,
   userId: string
@@ -144,22 +146,26 @@ export async function getPaidMilestonePrizes(
     }))
 }
 
-// Getting Started opens to every account at launch. Accounts from before it
-// hold all of it automatically and are paid nothing for it, so they need no
-// launch backfill first.
+// The marker commits with the historical claims and zero-prize rows, so a
+// request that sees it can safely offer all the remaining starter prizes.
 export async function getStarterTrophyAccess(
   pg: SupabaseDirectClient,
   userId: string
 ) {
-  const user = await pg.oneOrNone<{ created_time: Date }>(
-    `select created_time from users where id = $1`,
+  const user = await pg.oneOrNone<{ created_time: Date; processed: boolean }>(
+    `select u.created_time,
+       exists (select 1 from trophy_starter_backfill b where b.user_id = u.id) as processed
+     from users u where u.id = $1`,
     [userId]
   )
   if (!user) return null
+  const isStarterAccount = starterTrophiesLaunched(
+    new Date(user.created_time).valueOf()
+  )
   return {
-    isStarterAccount: starterTrophiesLaunched(
-      new Date(user.created_time).valueOf()
-    ),
-    starterReady: starterTrophiesLaunched(),
+    isStarterAccount,
+    noPrize: getNoPrizeMilestones(new Date(user.created_time).valueOf()),
+    starterReady:
+      starterTrophiesLaunched() && (isStarterAccount || user.processed),
   }
 }
