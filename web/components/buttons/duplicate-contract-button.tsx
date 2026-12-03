@@ -111,6 +111,13 @@ export function duplicateContractHref(
 
   if (isMultiCpmm(contract)) {
     params.addAnswersMode = contract.addAnswersMode
+    if (
+      contract.outcomeType === 'MULTIPLE_CHOICE' &&
+      contract.answersNeedApproval
+    ) {
+      params.answersNeedApproval = true
+      params.answerAutoApproveMs = contract.answerAutoApproveMs ?? undefined
+    }
     params.shouldAnswersSumToOne = contract.shouldAnswersSumToOne
     // cpmm-multi-2: carry the answers' CURRENT probabilities as the duplicate's
     // starting probabilities (a duplicate should start where the original stands,

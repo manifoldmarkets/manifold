@@ -4,6 +4,7 @@ import {
   SparklesIcon,
   StarIcon,
 } from '@heroicons/react/solid'
+import { fromNow } from 'client-common/lib/time'
 import clsx from 'clsx'
 import { TRADED_TERM } from 'common/envs/constants'
 import {
@@ -28,6 +29,7 @@ import {
   MANIFOLD_USER_USERNAME,
 } from 'common/user'
 import { formatMoney, formatMoneyUSD } from 'common/util/format'
+import { PendingAnswerNotificationData } from 'common/pending-answer'
 import { OFFER_MAX_DISCOUNT_PCT } from 'common/personalized-mana-offer'
 import { floatingEqual } from 'common/util/math'
 import { removeUndefinedProps } from 'common/util/object'
@@ -1488,6 +1490,20 @@ function AnswerNotification(props: {
     sourceText,
     sourceContractTitle,
   } = notification
+  // An answer held for the creator's approval, rather than one that was added.
+  const pendingAnswer = notification.data?.pendingAnswer as
+    | PendingAnswerNotificationData
+    | undefined
+  if (pendingAnswer)
+    return (
+      <PendingAnswerNotification
+        notification={notification}
+        pendingAnswer={pendingAnswer}
+        isChildOfGroup={isChildOfGroup}
+        highlighted={highlighted}
+        setHighlighted={setHighlighted}
+      />
+    )
   return (
     <NotificationFrame
       notification={notification}
@@ -1513,6 +1529,104 @@ function AnswerNotification(props: {
           </span>
         )}
       </div>
+    </NotificationFrame>
+  )
+}
+
+// About an answer held for a market creator's approval
+// (common/pending-answer.ts): to the creator when someone submits one, with
+// the submitter as its source user, and to the submitter when it's approved,
+// declined or couldn't be added, with whoever reviewed it.
+function PendingAnswerNotification(props: {
+  notification: Notification
+  pendingAnswer: PendingAnswerNotificationData
+  highlighted: boolean
+  setHighlighted: (highlighted: boolean) => void
+  isChildOfGroup?: boolean
+}) {
+  const {
+    notification,
+    pendingAnswer,
+    isChildOfGroup,
+    highlighted,
+    setHighlighted,
+  } = props
+  const {
+    sourceUserName,
+    sourceUserUsername,
+    sourceText,
+    sourceContractTitle,
+  } = notification
+  const { status, autoApproveTime, automatic, cost, failureReason } =
+    pendingAnswer
+
+  const sourceUser = (
+    <NotificationUserLink name={sourceUserName} username={sourceUserUsername} />
+  )
+  // On a line of its own: the sentence above it ends in the question's title.
+  const detail =
+    status === 'pending'
+      ? !!autoApproveTime &&
+        autoApproveTime > Date.now() &&
+        `Added automatically ${fromNow(autoApproveTime)} unless you decline it.`
+      : status === 'approved'
+      ? cost !== undefined && `It cost you ${formatMoney(cost)}.`
+      : status === 'failed' && failureReason
+  const question = (preposition: string) =>
+    !isChildOfGroup && (
+      <span>
+        {' '}
+        {preposition} <PrimaryNotificationLink text={sourceContractTitle} />
+      </span>
+    )
+
+  return (
+    <NotificationFrame
+      notification={notification}
+      isChildOfGroup={isChildOfGroup}
+      highlighted={highlighted}
+      setHighlighted={setHighlighted}
+      icon={
+        <AvatarNotificationIcon
+          notification={notification}
+          symbol={
+            status === 'pending'
+              ? '⏳'
+              : status === 'approved'
+              ? '✅'
+              : status === 'denied'
+              ? '🚫'
+              : '⚠️'
+          }
+        />
+      }
+      subtitle={<div className="line-clamp-2">{sourceText}</div>}
+      link={getSourceUrl(notification)}
+    >
+      <div className="line-clamp-3">
+        {status === 'pending' ? (
+          <>
+            {sourceUser} submitted an answer for your approval
+            {question('on')}
+          </>
+        ) : status === 'approved' ? (
+          <>
+            {automatic ? (
+              'Your answer was approved automatically'
+            ) : (
+              <>{sourceUser} approved your answer</>
+            )}
+            {question('on')}
+          </>
+        ) : status === 'denied' ? (
+          <>
+            {sourceUser} declined your answer{question('on')}
+          </>
+        ) : (
+          <>Your answer couldn't be added{question('to')}</>
+        )}
+      </div>
+      {detail && <div className="text-ink-600 text-sm">{detail}</div>}
     </NotificationFrame>
   )
 }

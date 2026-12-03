@@ -68,6 +68,11 @@ export function getNewContract(
     // Multi-choice
     answers: string[]
     addAnswersMode?: add_answers_mode | undefined
+    // Hold answers from anyone but the creator for the creator's approval,
+    // and optionally approve them automatically after this long. Kept only
+    // where addAnswersMode is 'ANYONE' (common/pending-answer.ts).
+    answersNeedApproval?: boolean | undefined
+    answerAutoApproveMs?: number | undefined
     shouldAnswersSumToOne?: boolean | undefined
     answerShortTexts?: string[]
     answerImageUrls?: string[]
@@ -120,6 +125,8 @@ export function getNewContract(
     isLogScale,
     answers,
     addAnswersMode,
+    answersNeedApproval,
+    answerAutoApproveMs,
     shouldAnswersSumToOne,
     coverImageUrl,
     isAutoBounty,
@@ -151,8 +158,8 @@ export function getNewContract(
     BINARY: () => getBinaryCpmmProps(initialProb, ante),
     PSEUDO_NUMERIC: () =>
       getPseudoNumericCpmmProps(initialProb, ante, min, max, isLogScale),
-    MULTIPLE_CHOICE: () =>
-      getMultipleChoiceProps(
+    MULTIPLE_CHOICE: () => ({
+      ...getMultipleChoiceProps(
         id,
         creator.id,
         answers,
@@ -165,6 +172,10 @@ export function getNewContract(
         answerColors,
         cpmmMulti2Enabled
       ),
+      ...(addAnswersMode === 'ANYONE' && answersNeedApproval
+        ? { answersNeedApproval: true, answerAutoApproveMs }
+        : {}),
+    }),
     STONK: () => getStonkCpmmProps(initialProb, ante),
     BOUNTIED_QUESTION: () => getBountiedQuestionProps(ante, isAutoBounty),
     POLL: () => getPollProps(answers, voterVisibility, pollType, maxSelections),

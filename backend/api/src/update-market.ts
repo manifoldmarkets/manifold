@@ -4,7 +4,7 @@ import {
   APIHandler,
   requireSignedInSession,
 } from 'api/helpers/endpoint'
-import { Contract } from 'common/contract'
+import { Contract, isMultiCpmm } from 'common/contract'
 import { ENV, isAdminId, isModId } from 'common/envs/constants'
 import { isMnxOwnedPerp } from 'common/perps/creator-accounts'
 import { getPerpFeedTicker } from 'common/perps/ticker'
@@ -36,6 +36,8 @@ export const updateMarket: APIHandler<'market/:contractId/update'> =
     const {
       visibility,
       addAnswersMode,
+      answersNeedApproval,
+      answerAutoApproveMs,
       closeTime,
       sort,
       question,
@@ -168,6 +170,29 @@ export const updateMarket: APIHandler<'market/:contractId/update'> =
       throw new APIError(403, 'Cannot update closeTime for resolved contracts')
     }
 
+    // Holding answers for the creator's approval (common/pending-answer.ts).
+    // Turning it off doesn't touch answers already held: they stay with the
+    // creator to approve or decline, and keep any automatic approval they
+    // were promised.
+    if (
+      answersNeedApproval !== undefined ||
+      answerAutoApproveMs !== undefined
+    ) {
+      if (contract.outcomeType !== 'MULTIPLE_CHOICE' || !isMultiCpmm(contract))
+        throw new APIError(
+          400,
+          'Only multiple choice markets can hold answers for approval'
+        )
+      if (
+        typeof answerAutoApproveMs === 'number' &&
+        !(answersNeedApproval ?? contract.answersNeedApproval)
+      )
+        throw new APIError(
+          400,
+          'Answers are only approved automatically where they need approval'
+        )
+    }
+
     if (
       contract.siblingContractId &&
       (description != undefined || question != undefined) &&
@@ -187,6 +212,8 @@ export const updateMarket: APIHandler<'market/:contractId/update'> =
       visibility,
       unlistedById: visibility === 'unlisted' ? auth.uid : undefined,
       addAnswersMode,
+      answersNeedApproval,
+      answerAutoApproveMs: answerAutoApproveMs ?? undefined,
       sort,
       description,
       display,
@@ -200,6 +227,10 @@ export const updateMarket: APIHandler<'market/:contractId/update'> =
         coverImageUrl === null
           ? FieldVal.delete()
           : update.coverImageUrl || undefined,
+      // No wait is kept once it's turned off, or approval is.
+      ...(answerAutoApproveMs === null || answersNeedApproval === false
+        ? { answerAutoApproveMs: FieldVal.delete() }
+        : {}),
     })
     const homePageScoreAdjustmentExpiresAt =
       homePageScoreAdjustment != null && homePageScoreAdjustmentDays != null

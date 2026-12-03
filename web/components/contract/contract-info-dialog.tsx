@@ -47,6 +47,7 @@ import { useEffect, useState } from 'react'
 import { toast } from 'react-hot-toast'
 import { useAdmin, useDev, useTrusted } from 'web/hooks/use-admin'
 import { api, updateMarket } from 'web/lib/api/api'
+import { AnswerAutoApproveSelect } from '../answers/answer-auto-approve-select'
 import { MoneyDisplay } from '../bet/money-display'
 import { CopyLinkOrShareButton } from '../buttons/copy-link-button'
 import { ShareEmbedButton, ShareIRLButton } from '../buttons/share-embed-button'
@@ -78,6 +79,14 @@ export const Stats = (props: {
   const addAnswersMode = isMultiCpmm(contract)
     ? contract.addAnswersMode
     : 'DISABLED'
+  // Whether answers from anyone but the creator wait for approval, and for
+  // how long before they're approved automatically (common/pending-answer.ts).
+  const answersNeedApproval =
+    contract.outcomeType === 'MULTIPLE_CHOICE' && !!contract.answersNeedApproval
+  const answerAutoApproveMs =
+    contract.outcomeType === 'MULTIPLE_CHOICE'
+      ? contract.answerAutoApproveMs
+      : undefined
   const isCashContract = contract.token === 'CASH'
 
   const hideAdvanced = !user
@@ -440,6 +449,48 @@ export const Stats = (props: {
             </td>
           </tr>
         )}
+
+        {addAnswersPossible &&
+          addAnswersMode === 'ANYONE' &&
+          contract.outcomeType === 'MULTIPLE_CHOICE' &&
+          (isCreator || isMod) && (
+            <tr className={clsx(modOverridesCreator && 'bg-purple-500/30')}>
+              <td
+                className={clsx(modOverridesCreator && MOD_ACTION_TEXT_CLASS)}
+              >
+                {modOverridesCreator && (
+                  <ModActionBadge className="mr-1 inline align-middle" />
+                )}
+                Approve new answers{' '}
+                <InfoTooltip text="Answers from other users wait for the creator to approve them before they're added. Nobody pays for an answer until it's approved." />
+              </td>
+              <td>
+                <Row className="flex-wrap items-center gap-2">
+                  <ShortToggle
+                    ariaLabel="Approve new answers"
+                    on={answersNeedApproval}
+                    setOn={(on) =>
+                      updateMarket({
+                        contractId: contract.id,
+                        answersNeedApproval: on,
+                      })
+                    }
+                  />
+                  {answersNeedApproval && (
+                    <AnswerAutoApproveSelect
+                      value={answerAutoApproveMs}
+                      onChange={(ms) =>
+                        updateMarket({
+                          contractId: contract.id,
+                          answerAutoApproveMs: ms ?? null,
+                        })
+                      }
+                    />
+                  )}
+                </Row>
+              </td>
+            </tr>
+          )}
 
         {!hideAdvanced && (
           <tr className={clsx(modOverridesCreator && 'bg-purple-500/30')}>

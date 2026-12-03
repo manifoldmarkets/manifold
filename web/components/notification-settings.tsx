@@ -117,7 +117,7 @@ export type NotificationSectionData = {
 
 const answers: NotificationSectionData = {
   label: 'New Answers',
-  subscriptionTypes: ['all_answers_on_watched_markets'],
+  subscriptionTypes: ['all_answers_on_watched_markets', 'answer_approvals'],
 }
 
 const comments: NotificationSectionData = {
