@@ -3,7 +3,9 @@ import {
   TrophyClaim,
   TrophyMilestoneRef,
   TrophyPaidPrize,
+  getAutomaticClaims,
   isRankPrizeRewardId,
+  mergeTrophyClaims,
   starterTrophiesLaunched,
 } from 'common/trophies'
 import { getRecordedPrize } from 'common/trophy-prizes'
@@ -32,6 +34,7 @@ export const convertTrophyClaim = (row: TrophyClaimRow): TrophyClaim => ({
   claimedTime: new Date(row.claimed_time).valueOf(),
 })
 
+// The stored claims and the automatic ones (getAutomaticClaims).
 export async function getTrophyClaims(
   pg: SupabaseDirectClient,
   userId: string
@@ -43,7 +46,16 @@ export async function getTrophyClaims(
      order by claimed_time, trophy_id, milestone_id`,
     [userId]
   )
-  return rows.map(convertTrophyClaim)
+  const user = await pg.oneOrNone<{ created_time: Date }>(
+    `select created_time from users where id = $1`,
+    [userId]
+  )
+  const stored = rows.map(convertTrophyClaim)
+  if (!user) return stored
+  return mergeTrophyClaims(
+    stored,
+    getAutomaticClaims(new Date(user.created_time).valueOf())
+  )
 }
 
 export async function getShowcasePins(
@@ -113,25 +125,22 @@ export async function getPaidMilestonePrizes(
     }))
 }
 
-// The marker commits with the historical claims and zero-prize rows, so a
-// request that sees it can safely offer all the remaining starter prizes.
+// Getting Started opens to every account at launch. Accounts from before it
+// hold all of it automatically and are paid nothing for it, so they need no
+// launch backfill first.
 export async function getStarterTrophyAccess(
   pg: SupabaseDirectClient,
   userId: string
 ) {
-  const user = await pg.oneOrNone<{ created_time: Date; processed: boolean }>(
-    `select u.created_time,
-       exists (select 1 from trophy_starter_backfill b where b.user_id = u.id) as processed
-     from users u where u.id = $1`,
+  const user = await pg.oneOrNone<{ created_time: Date }>(
+    `select created_time from users where id = $1`,
     [userId]
   )
   if (!user) return null
-  const isStarterAccount = starterTrophiesLaunched(
-    new Date(user.created_time).valueOf()
-  )
   return {
-    isStarterAccount,
-    starterReady:
-      starterTrophiesLaunched() && (isStarterAccount || user.processed),
+    isStarterAccount: starterTrophiesLaunched(
+      new Date(user.created_time).valueOf()
+    ),
+    starterReady: starterTrophiesLaunched(),
   }
 }

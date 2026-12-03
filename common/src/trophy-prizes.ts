@@ -7,8 +7,8 @@
 //
 // Defaults Claude chose for Tod to change (27 Nov 2026): the colour schedule
 // below (option B from the v2 page, spread over the 10 colours), mana swapped
-// for a freeze on Leagues / Account Age / Legacy Charity, and the standing
-// rules in getPrizeStanding.
+// for a freeze on Leagues / Account Age, and the standing rules in
+// getPrizeStanding. Legacy Charity pays nothing (Tod, 3 Dec).
 
 import type { EffectiveTier, SupporterTier } from 'common/supporter-config'
 import type { TrophyTier } from 'common/trophies'
@@ -62,14 +62,14 @@ export const LIFETIME_PRIZES_BY_TIER: Record<TrophyTier, TrophyPrize> = {
   prismatic: { mana: 1_000, membership: proDays(7) },
 }
 
-// Leagues already pay mana prizes (Tod, 26 Nov). Account Age and Legacy
-// Charity are held by huge numbers of mostly dormant accounts. These swap the
-// colour's mana for one extra streak freeze.
-export const NO_MANA_TROPHY_IDS: readonly string[] = [
-  'leagues',
-  'account-age',
-  'charity-donated',
-]
+// Leagues already pay mana prizes (Tod, 26 Nov). Account Age is held by huge
+// numbers of mostly dormant accounts. These swap the colour's mana for one
+// extra streak freeze.
+export const NO_MANA_TROPHY_IDS: readonly string[] = ['leagues', 'account-age']
+
+// Legacy Charity counts donations from a program that has ended, so only
+// existing accounts can hold it. It pays nothing (Tod, 3 Dec).
+export const NO_PRIZE_TROPHY_IDS: readonly string[] = ['charity-donated']
 
 // Milestones with their own prize, by trophy id then milestone id. Every
 // starter milestone needs an entry (trophy-prizes.test.ts checks).
@@ -151,15 +151,17 @@ export const MILESTONE_PRIZES: Record<string, Record<string, TrophyPrize>> = {
   },
 }
 
-// Newcomer (Account Age, day one): starter accounts get mana to start with,
-// everyone else a freeze, so every trophy has a prize for everyone.
+// Newcomer (Account Age, day one): mana to start with, instead of the colour's
+// freeze.
 export const NEWCOMER_TROPHY_ID = 'account-age'
 export const NEWCOMER_MILESTONE_ID = 'newcomer'
-export const NEWCOMER_PRIZES: { starter: TrophyPrize; existing: TrophyPrize } =
-  {
-    starter: { mana: 50 },
-    existing: { freezes: 1 },
-  }
+export const NEWCOMER_PRIZE: TrophyPrize = { mana: 50 }
+
+// Accounts from before Getting Started launched have had other bonuses over
+// the years (Tod, 4 Dec). They hold Getting Started and Account Age without
+// claiming them (getAutomaticClaims), and these pay them nothing.
+export const paysOnlyStarterAccounts = (trophyId: string) =>
+  trophyId.startsWith('starter-') || trophyId === NEWCOMER_TROPHY_ID
 
 // Rank titles pay once each, the first time the account's peak reaches them.
 // The #1 crown is the prize itself.
@@ -174,10 +176,10 @@ export function getMilestonePrize(
   milestone: { id: string; tier: TrophyTier },
   opts: { isStarterAccount: boolean }
 ): TrophyPrize {
+  if (NO_PRIZE_TROPHY_IDS.includes(trophyId)) return {}
+  if (!opts.isStarterAccount && paysOnlyStarterAccounts(trophyId)) return {}
   if (trophyId === NEWCOMER_TROPHY_ID && milestone.id === NEWCOMER_MILESTONE_ID)
-    return opts.isStarterAccount
-      ? NEWCOMER_PRIZES.starter
-      : NEWCOMER_PRIZES.existing
+    return NEWCOMER_PRIZE
   const own = MILESTONE_PRIZES[trophyId]?.[milestone.id]
   if (own) return own
   if (trophyId.startsWith('starter-')) return {}

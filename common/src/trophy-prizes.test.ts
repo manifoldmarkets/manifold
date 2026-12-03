@@ -8,6 +8,7 @@ import {
   LIFETIME_PRIZES_BY_TIER,
   MILESTONE_PRIZES,
   NO_MANA_TROPHY_IDS,
+  NO_PRIZE_TROPHY_IDS,
   RANK_TIER_PRIZES,
   TrophyPrize,
   addPrizeTotals,
@@ -17,6 +18,7 @@ import {
   getPrizeStanding,
   getRecordedPrize,
   isEmptyPrizeTotal,
+  paysOnlyStarterAccounts,
   totalPrizes,
 } from 'common/trophy-prizes'
 
@@ -81,9 +83,15 @@ describe('trophy prizes', () => {
   })
 
   it('pays something for every lifetime milestone, for new and old accounts', () => {
-    for (const def of TROPHY_DEFINITIONS.filter((d) => !isStarterTrophy(d))) {
+    for (const def of TROPHY_DEFINITIONS.filter(
+      (d) => !isStarterTrophy(d) && !NO_PRIZE_TROPHY_IDS.includes(d.id)
+    )) {
       for (const m of def.milestones) {
-        for (const isStarterAccount of [true, false]) {
+        // Account Age pays only new accounts (next test).
+        const accounts = paysOnlyStarterAccounts(def.id)
+          ? [true]
+          : [true, false]
+        for (const isStarterAccount of accounts) {
           const total = totalPrizes([
             getMilestonePrize(def.id, m, { isStarterAccount }),
           ])
@@ -125,7 +133,23 @@ describe('trophy prizes', () => {
     }
   })
 
-  it('pays no mana on Leagues, Account Age or Legacy Charity, except Newcomer for new accounts', () => {
+  it('pays nothing for Legacy Charity, to any account', () => {
+    expect(NO_PRIZE_TROPHY_IDS).toEqual(['charity-donated'])
+    expect(NO_MANA_TROPHY_IDS).not.toContain('charity-donated')
+    expect(MILESTONE_PRIZES['charity-donated']).toBeUndefined()
+    const def = TROPHY_DEFINITIONS.find((d) => d.id === 'charity-donated')!
+    expect(def.milestones.length).toBeGreaterThan(0)
+    for (const m of def.milestones) {
+      for (const isStarterAccount of [true, false]) {
+        expect([
+          m.id,
+          getMilestonePrize(def.id, m, { isStarterAccount }),
+        ]).toEqual([m.id, {}])
+      }
+    }
+  })
+
+  it('pays no mana on Leagues or Account Age, except Newcomer for new accounts', () => {
     for (const def of TROPHY_DEFINITIONS.filter((d) =>
       NO_MANA_TROPHY_IDS.includes(d.id)
     )) {
@@ -161,13 +185,51 @@ describe('trophy prizes', () => {
     expect(totalPrizes(prizes).mana).toBe(2_500)
   })
 
-  it('pays Newcomer as mana to new accounts and a freeze to everyone else', () => {
+  it('pays Newcomer as mana to new accounts and nothing to older ones', () => {
     const newcomer = { id: 'newcomer', tier: 'green' as const }
     expect(
       getMilestonePrize('account-age', newcomer, { isStarterAccount: true })
     ).toEqual({ mana: 50 })
     expect(
       getMilestonePrize('account-age', newcomer, { isStarterAccount: false })
+    ).toEqual({})
+  })
+
+  // Tod, 4 Dec: accounts from before launch have had other bonuses.
+  it('pays accounts from before launch nothing for Getting Started or Account Age', () => {
+    const only = TROPHY_DEFINITIONS.filter((d) => paysOnlyStarterAccounts(d.id))
+    expect(only.map((d) => d.id).sort()).toEqual(
+      [
+        'account-age',
+        ...TROPHY_DEFINITIONS.filter(isStarterTrophy).map((d) => d.id),
+      ].sort()
+    )
+    for (const def of only) {
+      for (const m of def.milestones) {
+        expect([
+          def.id,
+          m.id,
+          getMilestonePrize(def.id, m, { isStarterAccount: false }),
+        ]).toEqual([def.id, m.id, {}])
+        // New accounts still collect them.
+        expect([
+          def.id,
+          m.id,
+          isEmptyPrizeTotal(
+            totalPrizes([
+              getMilestonePrize(def.id, m, { isStarterAccount: true }),
+            ])
+          ),
+        ]).toEqual([def.id, m.id, false])
+      }
+    }
+    // Every other trophy pays older accounts as before.
+    expect(
+      getMilestonePrize(
+        'total-trades',
+        { id: 'rookie', tier: 'green' },
+        { isStarterAccount: false }
+      )
     ).toEqual({ freezes: 1 })
   })
 

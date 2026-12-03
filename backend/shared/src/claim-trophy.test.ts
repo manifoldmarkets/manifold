@@ -53,6 +53,8 @@ jest.mock('common/trophies', () => {
     STARTER_TROPHIES_START_TIME: start,
     starterTrophiesLaunched: (at = start) =>
       actual.starterTrophiesLaunched(at, start),
+    getAutomaticClaims: (createdTime: number, now = start) =>
+      actual.getAutomaticClaims(createdTime, now, start),
   }
 })
 
@@ -70,7 +72,6 @@ import {
   getHeldTrophyTitles,
   getTrophyStatValue,
 } from 'common/trophies'
-import { backfillStarterTrophies } from 'shared/backfill-starter-trophies'
 import * as membershipGrants from 'shared/membership-grants'
 import { relayMembershipBroadcast } from 'shared/relay-membership-broadcast'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
@@ -141,7 +142,6 @@ const MIGRATIONS = [
   '2026112502_trophy_ladders_v2.sql',
   '2026112503_membership_grants.sql',
   '2026112801_trophy_prizes.sql',
-  '2026120210_trophy_starter_backfill.sql',
 ]
 
 beforeAll(async () => {
@@ -428,161 +428,91 @@ const pg = () =>
     typeof membershipGrants.grantMembershipDays
   >[0]
 
-describe('the starter launch backfill', () => {
+// Tod, 4 Dec: accounts from before launch have had other bonuses over the
+// years. They hold Getting Started and Account Age, and are paid nothing.
+describe('accounts from before launch', () => {
   const nothing = { mana: 0, freezes: 0, membership: [] }
+  const starterIds = trophies.TROPHY_DEFINITIONS.filter(
+    trophies.isStarterTrophy
+  ).flatMap((d) => d.milestones.map((m) => `${d.id}/${m.id}`))
+  const ids = (claims: { trophyId: string; milestoneId: string }[]) =>
+    claims.map((c) => `${c.trophyId}/${c.milestoneId}`)
 
-  it('records reached steps without paying and never consumes later progress on a retry', async () => {
+  it('hold every Getting Started milestone and Newcomer, without stored claims', async () => {
     await addUser('old', { createdTime: START - 10 * DAY })
-    for (const day of [-3, -2, -1]) await bet('old', 'm1', 10, day)
-    await rows(`insert into txns (amount, category, from_id, from_type, to_id, to_type, token)
-      values (500, 'MEMBERSHIP_PAYMENT', 'old', 'USER', 'BANK', 'BANK', 'M$')`)
-    const run = (apply: boolean) =>
-      backfillStarterTrophies(pg(), 'old', pg(), apply)
-    const preview = await run(false)
-    expect(preview).toHaveLength(5)
+    await bet('old', 'm1', 10, -1)
+    for (const viewer of [undefined, 'old']) {
+      const profile = await trophiesOf('old', viewer)
+      expect(ids(profile.claims).sort()).toEqual(
+        [...starterIds, 'account-age/newcomer'].sort()
+      )
+      expect(profile.starter).not.toBeNull()
+      expect(profile.rewarded).toEqual([])
+    }
     expect(await claimRows('old')).toEqual([])
     expect(await rewardRows('old')).toEqual([])
-    expect((await trophiesOf('old')).starter).toBeNull()
-    expect(new Set(await run(true))).toEqual(new Set(preview))
-    const profile = await trophiesOf('old')
-    // Member reads a private stat: a receipt, but no public claim.
-    expect(profile.claims).toHaveLength(4)
-    expect(profile.claims.map((c) => c.trophyId)).not.toContain(
-      'starter-membership'
-    )
-    // Visitors don't see the Member receipt either; the owner does.
-    expect(profile.rewarded).toHaveLength(4)
-    expect(profile.rewarded.map((r) => r.trophyId)).not.toContain(
-      'starter-membership'
-    )
-    const own = await trophiesOf('old', 'old')
-    expect(own.rewarded).toHaveLength(5)
-    expect(own.rewarded).toEqual(expect.arrayContaining(preview!))
-    expect(
-      await rows(`select distinct mana, freezes, membership_tier, membership_days, membership_status, txn_id
-      from user_trophy_rewards where user_id = 'old'`)
-    ).toEqual([
-      {
-        mana: 0,
-        freezes: 0,
-        membership_tier: null,
-        membership_days: null,
-        membership_status: 'none',
-        txn_id: null,
-      },
+  })
+
+  it('are paid nothing for a Getting Started or Account Age claim', async () => {
+    jest
+      .mocked(loadUserAchievements)
+      .mockResolvedValue({ accountAgeYears: 2 } as never)
+    await addUser('old', { createdTime: START - 10 * DAY })
+    await rows(`insert into txns (amount, category, from_id, from_type, to_id, to_type, token)
+      values (500, 'MEMBERSHIP_PAYMENT', 'old', 'USER', 'BANK', 'BANK', 'M$')`)
+    for (const day of [-3, -2, -1, 0, 1]) await bet('old', 'm1', 10, day)
+    const trades = await claim('old', 'starter-trades', 'high-five')
+    expect(trades.newlyClaimed.map((c) => c.milestoneId)).toEqual([
+      'first-trade',
+      'hat-trick',
+      'high-five',
     ])
-    expect((await claim('old', 'starter-days', 'three-days')).prize).toEqual(
-      nothing
-    )
+    expect(trades.prize).toEqual(nothing)
     expect((await claim('old', 'starter-membership', 'member')).prize).toEqual(
       nothing
     )
+    expect((await claim('old', 'account-age', 'veteran')).prize).toEqual(
+      nothing
+    )
+    expect(await rewardRows('old')).toEqual([])
+    expect(await rewardTxns('old')).toEqual([])
     expect(await balance('old')).toEqual({ balance: 0, total_deposits: 0 })
     expect(await freezesOf('old')).toBeNull()
     expect(await grantRows('old')).toEqual([])
-    expect(await rewardTxns('old')).toEqual([])
-    await bet('old', 'm1', 10, 0)
-    await bet('old', 'm1', 10, 1)
-    expect(await run(true)).toBeNull()
-    expect((await claim('old', 'starter-trades', 'high-five')).prize).toEqual({
-      mana: 50,
-      freezes: 0,
-      membership: [],
-    })
-    expect((await claim('old', 'starter-trades', 'high-five')).prize).toEqual(
-      nothing
-    )
-  })
-
-  it('rolls back claims and leaves the account gated if a receipt cannot be written', async () => {
-    await addUser('old', { createdTime: START - DAY })
-    await bet('old', 'm1', 10, -1)
-    await rows(
-      `alter table user_trophy_rewards add constraint fail_receipt check (user_id <> 'old')`
-    )
-    try {
-      await expect(
-        backfillStarterTrophies(pg(), 'old', pg(), true)
-      ).rejects.toThrow('fail_receipt')
-    } finally {
-      await rows(`alter table user_trophy_rewards drop constraint fail_receipt`)
-    }
-    expect(await claimRows('old')).toEqual([])
-    expect(await rewardRows('old')).toEqual([])
-    expect((await trophiesOf('old')).starter).toBeNull()
-    expect(await backfillStarterTrophies(pg(), 'old', pg(), true)).toHaveLength(
-      1
-    )
-  })
-
-  it('keeps an existing prize and skips accounts created at the launch instant', async () => {
-    await addUser('old', { createdTime: START - DAY })
-    await bet('old', 'm1', 10, -1)
-    await rows(`insert into user_trophy_rewards (user_id, trophy_id, milestone_id, mana, freezes, txn_id)
-      values ('old', 'starter-trades', 'first-trade', 50, 1, 'prior-txn')`)
-    expect(await backfillStarterTrophies(pg(), 'old', pg(), false)).toEqual([])
-    expect(await backfillStarterTrophies(pg(), 'old', pg(), true)).toEqual([])
-    expect(await claimRows('old')).toHaveLength(1)
+    // A stored claim stands in for the automatic one, once.
+    const claims = (await trophiesOf('old')).claims
     expect(
-      await rows(`select mana, freezes, txn_id from user_trophy_rewards`)
-    ).toEqual([{ mana: 50, freezes: 1, txn_id: 'prior-txn' }])
+      ids(claims).filter((id) => id === 'starter-trades/first-trade')
+    ).toHaveLength(1)
+  })
+
+  it('get neither the old push bonus nor Stay in the Loop for turning push on', async () => {
+    await addUser('old', { createdTime: START - DAY })
+    await rows(`insert into private_users values ('old', '{}')`)
+    await setPushToken(
+      { pushToken: 'after-launch' },
+      { uid: 'old' } as never,
+      {} as never
+    )
+    expect(
+      await rows(
+        `select 1 from txns where category = 'PUSH_NOTIFICATION_BONUS' and to_id = 'old'`
+      )
+    ).toEqual([])
+    expect(
+      (await claim('old', 'starter-push', 'stay-in-the-loop')).prize
+    ).toEqual(nothing)
+    expect(await rewardTxns('old')).toEqual([])
+    expect(await freezesOf('old')).toBeNull()
+  })
+
+  it('leaves an account created at the launch instant to claim and be paid', async () => {
     await addUser('new', { createdTime: START })
     await bet('new', 'm1', 10, 0)
-    expect(await backfillStarterTrophies(pg(), 'new', pg(), true)).toBeNull()
-    expect(await rows(`select user_id from trophy_starter_backfill`)).toEqual([
-      { user_id: 'old' },
-    ])
+    expect((await trophiesOf('new')).claims).toEqual([])
     expect(
       (await claim('new', 'starter-trades', 'first-trade')).rewardAmount
     ).toBe(50)
-  })
-
-  it('pays for push enabled between launch and processing, and waives an old push bonus', async () => {
-    for (const id of ['old', 'already-paid'])
-      await addUser(id, { createdTime: START - DAY })
-    await rows(`insert into txns (amount, category, from_id, from_type, to_id, to_type, token)
-      values (1000, 'PUSH_NOTIFICATION_BONUS', 'BANK', 'BANK', 'already-paid', 'USER', 'M$')`)
-    const snapshot = await db.clone()
-    const read = async (sql: string, params?: unknown) =>
-      (await snapshot.query(pgp.as.format(sql, params))).rows[0] ?? null
-    const source = { one: read } as Parameters<
-      typeof backfillStarterTrophies
-    >[2]
-    try {
-      await rows(`insert into private_users values ('old', '{}')`)
-      await setPushToken(
-        { pushToken: 'after-launch' },
-        { uid: 'old' } as never,
-        {} as never
-      )
-      expect(
-        await rows(
-          `select 1 from txns where category = 'PUSH_NOTIFICATION_BONUS' and to_id = 'old'`
-        )
-      ).toEqual([])
-      await backfillStarterTrophies(pg(), 'old', source, true)
-      await backfillStarterTrophies(pg(), 'already-paid', source, true)
-      await addUser('finishing-signup', { createdTime: START - 1 })
-      expect(
-        await backfillStarterTrophies(pg(), 'finishing-signup', source, true)
-      ).toEqual([])
-      expect((await trophiesOf('finishing-signup')).starter).toEqual(
-        trophies.EMPTY_STARTER_STATS
-      )
-    } finally {
-      await snapshot.close()
-    }
-    const push = (id: string) => claim(id, 'starter-push', 'stay-in-the-loop')
-    expect((await push('old')).prize).toEqual({
-      mana: 500,
-      freezes: 1,
-      membership: [],
-    })
-    expect((await push('old')).prize).toEqual(nothing)
-    expect((await push('already-paid')).prize).toEqual(nothing)
-    expect(await rewardTxns('old')).toHaveLength(1)
-    expect(await rewardTxns('already-paid')).toEqual([])
-    expect(await freezesOf('already-paid')).toBeNull()
   })
 })
 
@@ -627,11 +557,9 @@ describe('starter stats', () => {
     expect((await trophiesOf('u')).starter?.starterTrades).toBe(1)
   })
 
-  it('are hidden for a pre-launch account until its backfill commits', async () => {
+  it('are shown to an account from before launch', async () => {
     await addUser('old', { createdTime: START - 1 })
     await bet('old', 'm1', 100, 0)
-    expect((await trophiesOf('old')).starter).toBeNull()
-    await backfillStarterTrophies(pg(), 'old', pg(), true)
     expect((await trophiesOf('old')).starter?.starterTrades).toBe(1)
   })
 
@@ -767,16 +695,15 @@ describe('claiming a starter milestone', () => {
     expect(await rewardTxns('u')).toHaveLength(0)
   })
 
-  it('refuses starter claims while a pre-launch account awaits processing', async () => {
+  it('records a starter claim from an account from before launch without paying', async () => {
     await addUser('old', { createdTime: START - 1 })
     await bet('old', 'm1', 10, -1)
-    await expect(
-      claim('old', 'starter-trades', 'first-trade')
-    ).rejects.toMatchObject({
-      code: 409,
-      message: expect.stringContaining('being set up'),
-    })
-    expect(await claimRows('old')).toEqual([])
+    const result = await claim('old', 'starter-trades', 'first-trade')
+    expect(result.newlyClaimed.map((c) => c.milestoneId)).toEqual([
+      'first-trade',
+    ])
+    expect(result.rewardAmount).toBe(0)
+    expect(await claimRows('old')).toHaveLength(1)
     expect(await rewardRows('old')).toEqual([])
   })
 
@@ -1005,7 +932,7 @@ describe('Newcomer rewards', () => {
   })
 
   it.each(['newcomer', 'veteran'])(
-    'pays an older account a freeze, never mana, for Newcomer when it claims %s',
+    'pays an older account nothing for Account Age when it claims %s',
     async (milestoneId) => {
       await addUser('old', { createdTime: START - 1 })
       const result = await claim('old', 'account-age', milestoneId)
@@ -1013,15 +940,11 @@ describe('Newcomer rewards', () => {
         'newcomer'
       )
       expect(result.rewardAmount).toBe(0)
-      expect((await prizeRows('old', 'account-age')).newcomer).toMatchObject({
-        mana: 0,
-        freezes: 1,
-        status: 'none',
-      })
-      // Account Age pays no mana at any tier.
+      expect(result.prize).toEqual({ mana: 0, freezes: 0, membership: [] })
+      expect(await prizeRows('old', 'account-age')).toEqual({})
       expect(await rewardTxns('old')).toEqual([])
       expect((await balance('old')).balance).toBe(0)
-      expect(await freezesOf('old')).toBe(result.prize.freezes)
+      expect(await freezesOf('old')).toBeNull()
     }
   )
 
@@ -2601,8 +2524,9 @@ describe('trophy prizes', () => {
       expect(result.rewarded).toHaveLength(3)
 
       // Any later claim retries what is pending before it answers.
+      // (Account Age pays an account from before launch nothing.)
       const next = await claim('old', 'account-age', 'newcomer')
-      expect(next.prize).toEqual({ mana: 0, freezes: 1, membership: [] })
+      expect(next.prize).toEqual({ mana: 0, freezes: 0, membership: [] })
       expect(grant).toHaveBeenCalledTimes(2)
       expect((await prizeRows('old', 'total-trades')).regular).toMatchObject({
         status: 'granted',
