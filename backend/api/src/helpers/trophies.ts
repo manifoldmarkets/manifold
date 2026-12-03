@@ -39,6 +39,19 @@ export async function getTrophyClaims(
   pg: SupabaseDirectClient,
   userId: string
 ): Promise<TrophyClaim[]> {
+  return (await readTrophyClaims(pg, userId)).claims
+}
+
+// Stored claims are the account's own doing. Automatic ones only show that it
+// predates Getting Started, so they are no evidence of a private stat.
+export async function readTrophyClaims(
+  pg: SupabaseDirectClient,
+  userId: string
+): Promise<{
+  stored: TrophyClaim[]
+  automatic: TrophyClaim[]
+  claims: TrophyClaim[]
+}> {
   const rows = await pg.manyOrNone<TrophyClaimRow>(
     `select trophy_id, milestone_id, claimed_time
      from user_trophy_milestones
@@ -51,12 +64,18 @@ export async function getTrophyClaims(
     [userId]
   )
   const stored = rows.map(convertTrophyClaim)
-  if (!user) return stored
-  return mergeTrophyClaims(
-    stored,
-    getAutomaticClaims(new Date(user.created_time).valueOf())
-  )
+  const automatic = user
+    ? getAutomaticClaims(new Date(user.created_time).valueOf())
+    : []
+  return { stored, automatic, claims: mergeTrophyClaims(stored, automatic) }
 }
+
+export const holdsMilestone = (
+  claims: TrophyMilestoneRef[],
+  trophyId: string,
+  milestoneId: string
+) =>
+  claims.some((c) => c.trophyId === trophyId && c.milestoneId === milestoneId)
 
 export async function getShowcasePins(
   pg: SupabaseDirectClient,

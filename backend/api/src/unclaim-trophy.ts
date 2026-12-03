@@ -1,5 +1,5 @@
 import { APIError, APIHandler } from 'api/helpers/endpoint'
-import { getTrophyClaims } from 'api/helpers/trophies'
+import { getTrophyClaims, readTrophyClaims } from 'api/helpers/trophies'
 import { isAdminId } from 'common/envs/constants'
 import { getTrophyPinId } from 'common/trophies'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
@@ -24,6 +24,14 @@ export const unclaimTrophy: APIHandler<'unclaim-trophy'> = async (
       [userId]
     )
     if (!user) throw new APIError(404, 'User not found')
+    // Unclaiming would leave the trophy held but unpin it.
+    const { automatic } = await readTrophyClaims(tx, userId)
+    if (automatic.some((c) => c.trophyId === trophyId)) {
+      throw new APIError(
+        400,
+        'This account was made before Getting Started launched, so it holds this trophy automatically. It can’t be unclaimed.'
+      )
+    }
     await tx.none(
       `delete from user_trophy_milestones where user_id = $1 and trophy_id = $2`,
       [userId, trophyId]

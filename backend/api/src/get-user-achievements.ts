@@ -332,8 +332,11 @@ const STATS_QUERY = `with
     -- Count whole UTC calendar months from signup, clamping month-end dates.
     -- Interpolate only between adjacent monthly anniversaries. A threshold
     -- of n/12 years is crossed exactly on the nth monthly anniversary.
+    -- Signup to the millisecond, as the API's automatic Account Age claims
+    -- read it, so both reach a milestone at the same moment.
     with signup as (
-      select now() at time zone 'UTC' as today, created_time at time zone 'UTC' as created
+      select now() at time zone 'UTC' as today,
+        date_trunc('milliseconds', created_time) at time zone 'UTC' as created
       from users where id = $[userId]
     ), calendar as (
       select *, ((extract(year from today) - extract(year from created)) * 12
