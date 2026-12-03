@@ -265,6 +265,10 @@ function BrowseV2Inner() {
   const exhausted = !loading && !hasMore && error === undefined
   const visible =
     capSports && filtered ? capSportsMarkets(filtered, exhausted) : filtered
+  // Say nothing matches only once the feed has ended or failed: with Hide on,
+  // a first page can hold only hidden markets while more are still coming.
+  const noneShown =
+    !!visible && visible.length === 0 && (!hasMore || error !== undefined)
 
   const lensLabel =
     MAIN_LENSES.find((l) => l.key === lens)?.label ??
@@ -403,7 +407,7 @@ function BrowseV2Inner() {
 
       <section
         aria-labelledby="browse-results"
-        className="flex flex-col gap-2 px-3 lg:px-0"
+        className="flex flex-col gap-2 px-2 lg:px-0"
       >
         <h2
           id="browse-results"
@@ -450,7 +454,7 @@ function BrowseV2Inner() {
                 </button>
               </p>
             )}
-            {searching && visible && visible.length === 0 ? (
+            {searching && noneShown ? (
               <p className="text-ink-500 py-2 text-sm">
                 {error
                   ? 'Markets failed to load.'
@@ -476,8 +480,7 @@ function BrowseV2Inner() {
                 </button>
               </p>
             ) : (
-              visible &&
-              visible.length === 0 && (
+              noneShown && (
                 <EmptyState
                   message={
                     error
@@ -531,7 +534,7 @@ function Results(props: {
     <div
       className={
         list
-          ? 'bg-canvas-0 -mx-3 flex flex-col lg:mx-0'
+          ? 'bg-canvas-0 -mx-2 flex flex-col lg:mx-0'
           : 'grid grid-cols-1 gap-3 sm:grid-cols-2'
       }
     >

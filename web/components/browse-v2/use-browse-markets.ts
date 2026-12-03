@@ -1,6 +1,7 @@
 import { isSportsBdlEnabled } from 'common/bdl/rollout'
 import { useEvent } from 'client-common/hooks/use-event'
 import { APIParams } from 'common/api/schema'
+import { MAX_MARKET_SEARCH_OFFSET } from 'common/api/market-search-types'
 import { Contract } from 'common/contract'
 import { uniqBy } from 'lodash'
 import { useEffect, useRef, useState } from 'react'
@@ -91,9 +92,17 @@ export function useBrowseMarkets(
       )
       if (requestId !== requestRef.current) return false
       const contracts = uniqBy([...previous, ...page], 'id')
+      // The API refuses offsets past MAX_MARKET_SEARCH_OFFSET, so the feed
+      // ends there rather than failing on every retry. New's time cursor
+      // doesn't use an offset.
+      const pastOffsetLimit =
+        query.sort !== 'newest' &&
+        offset + page.length > MAX_MARKET_SEARCH_OFFSET
       // A full page that adds nothing new would repeat forever; stop.
       const hasMore =
-        page.length >= pageSize && contracts.length > previous.length
+        page.length >= pageSize &&
+        contracts.length > previous.length &&
+        !pastOffsetLimit
       setState({
         key,
         contracts,

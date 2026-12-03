@@ -323,6 +323,7 @@ function markets(api) {
       'next/router': { useRouter: () => ({ pathname: '/browse' }) },
       'client-common/hooks/use-event': useEvent,
       'web/lib/api/discovery-markets': discovery,
+      'common/api/market-search-types': marketSearchTypes,
       'common/bdl/rollout': rollout,
     },
     { AbortController }
@@ -966,6 +967,52 @@ test('a failed page and its pending retry hold the queue until a successful fina
       ...sports.slice(6),
     ])
   )
+})
+
+test('the feed ends at the API offset limit instead of failing, so held sports markets are placed', async () => {
+  // The API refuses offsets past 1,000. Every row here is a capped sports
+  // market, so only three show until the feed is known to have ended.
+  const page = browsePageFixture({}, ({ offset }) => {
+    if (offset > 1000) throw Error('offset must be <= 1000')
+    return numberedMarkets({ ...sportsMarket, id: `sports-${offset}` }, 40)
+  })
+  await page.mount()
+  assert.equal(marketsShown().length, 3)
+  const loadMore = () =>
+    [...document.querySelectorAll('button')].find(
+      (b) => b.textContent.trim() === 'Load more'
+    )
+  for (let i = 0; i < 40 && loadMore(); i++) await press('Load more')
+  assert.equal(Math.max(...page.calls.map((p) => p.offset)), 1000)
+  assert.equal(loadMore(), undefined)
+  assert.equal(document.querySelector('[role=alert]'), null)
+  assert.equal(marketsShown().length, 1040)
+})
+
+test('with sports hidden, nothing-matches only shows once the feed has ended', async () => {
+  const local = deviceStorage()
+  local.setItem(storageKey('sports'), 'true')
+  const sports = numberedMarkets(sportsMarket, 40)
+  const ordinary = numberedMarkets(plainMarket, 5)
+  const page = browsePageFixture(
+    {},
+    ({ offset }) => (offset === 0 ? sports : ordinary),
+    local
+  )
+  await page.mount()
+  // The first page is all hidden markets, but more are coming.
+  assert.deepEqual(marketsShown(), [])
+  assert.ok(!document.body.textContent.includes('No markets match'))
+  assert.ok(!document.body.textContent.includes('Clear search and filters'))
+  await press('Load more')
+  assert.deepEqual(marketsShown(), ids(ordinary))
+  await leavePage()
+
+  // A feed that ends with nothing to show does say so.
+  const empty = browsePageFixture({}, () => sports.slice(0, 10), local)
+  await empty.mount()
+  assert.deepEqual(marketsShown(), [])
+  assert.ok(document.body.textContent.includes('No markets match'))
 })
 
 test('every screen opens on the list, and a chosen layout is kept', async () => {

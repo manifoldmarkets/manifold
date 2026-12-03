@@ -390,39 +390,47 @@ export function TopicPills(props: {
   topic: TopicChoice
   onTopic: (topic: TopicChoice) => void
 }) {
+  // Scrolls like the sort row: no scrollbar, arrows for mouse users.
   return (
-    <div
-      role="group"
-      aria-label="Browse hubs and topics"
-      className="flex gap-1 overflow-x-auto px-2 py-0.5 lg:px-0"
-    >
-      {HUB_LINKS.map(({ destination, label }) => (
-        <Link
-          key={destination}
-          href={`/${destination}`}
-          className={topicPillClass(false)}
-          onClick={() =>
-            track('click browse hub card', { destination, placement: 'pill' })
-          }
+    <div className="flex px-2 lg:px-0">
+      <ScrollableFilters>
+        <div
+          role="group"
+          aria-label="Browse hubs and topics"
+          className="flex gap-1"
         >
-          {label}
-        </Link>
-      ))}
-      {CATEGORY_TOPICS.map((topic) => {
-        const selected = topic.key === props.topic.key
-        return (
-          <button
-            type="button"
-            key={topic.key}
-            aria-pressed={selected}
-            className={topicPillClass(selected)}
-            onClick={() => props.onTopic(selected ? ALL_TOPICS : topic)}
-          >
-            {/* The Sports hub link sits in the same row, as on Classic. */}
-            {topic.label === 'Sports' ? 'Sports topics' : topic.label}
-          </button>
-        )
-      })}
+          {HUB_LINKS.map(({ destination, label }) => (
+            <Link
+              key={destination}
+              href={`/${destination}`}
+              className={topicPillClass(false)}
+              onClick={() =>
+                track('click browse hub card', {
+                  destination,
+                  placement: 'pill',
+                })
+              }
+            >
+              {label}
+            </Link>
+          ))}
+          {CATEGORY_TOPICS.map((topic) => {
+            const selected = topic.key === props.topic.key
+            return (
+              <button
+                type="button"
+                key={topic.key}
+                aria-pressed={selected}
+                className={topicPillClass(selected)}
+                onClick={() => props.onTopic(selected ? ALL_TOPICS : topic)}
+              >
+                {/* The Sports hub link sits in the same row, as on Classic. */}
+                {topic.label === 'Sports' ? 'Sports topics' : topic.label}
+              </button>
+            )
+          })}
+        </div>
+      </ScrollableFilters>
     </div>
   )
 }
