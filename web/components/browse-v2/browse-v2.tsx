@@ -266,9 +266,10 @@ function BrowseV2Inner() {
   const visible =
     capSports && filtered ? capSportsMarkets(filtered, exhausted) : filtered
   // Say nothing matches only once the feed has ended or failed: with Hide on,
-  // a first page can hold only hidden markets while more are still coming.
+  // a first page can hold only hidden markets while more are still coming,
+  // and a retry is still loading.
   const noneShown =
-    !!visible && visible.length === 0 && (!hasMore || error !== undefined)
+    !!visible && visible.length === 0 && (exhausted || error !== undefined)
 
   const lensLabel =
     MAIN_LENSES.find((l) => l.key === lens)?.label ??

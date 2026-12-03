@@ -94,9 +94,11 @@ export function useBrowseMarkets(
       const contracts = uniqBy([...previous, ...page], 'id')
       // The API refuses offsets past MAX_MARKET_SEARCH_OFFSET, so the feed
       // ends there rather than failing on every retry. New's time cursor
-      // doesn't use an offset.
+      // doesn't use an offset, and with an older API the discovery helper
+      // pages on its own and keeps its requests within the limit.
       const pastOffsetLimit =
         query.sort !== 'newest' &&
+        !compatibility.current.legacy &&
         offset + page.length > MAX_MARKET_SEARCH_OFFSET
       // A full page that adds nothing new would repeat forever; stop.
       const hasMore =

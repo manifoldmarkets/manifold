@@ -1015,6 +1015,36 @@ test('with sports hidden, nothing-matches only shows once the feed has ended', a
   assert.ok(document.body.textContent.includes('No markets match'))
 })
 
+test('with sports hidden, a retry in flight does not offer to clear the filters', async () => {
+  const local = deviceStorage()
+  local.setItem(storageKey('sports'), 'true')
+  const sports = numberedMarkets(sportsMarket, 40)
+  const ordinary = numberedMarkets(plainMarket, 5)
+  const retry = deferred()
+  let attempts = 0
+  const page = browsePageFixture(
+    {},
+    ({ offset }) => {
+      if (offset === 0) return sports
+      if (++attempts === 1) throw Error('offline')
+      return retry.promise
+    },
+    local
+  )
+  await page.mount()
+  await press('Load more')
+  // Nothing is shown and the next page failed: say so, and offer a retry.
+  assert.ok(document.body.textContent.includes('Markets failed to load'))
+  await press('Try again')
+  // While the retry is loading, don't claim nothing matches, and don't offer
+  // a reset that would undo Hide.
+  assert.ok(!document.body.textContent.includes('No markets match'))
+  assert.ok(!document.body.textContent.includes('Clear search and filters'))
+  await act(async () => retry.resolve(ordinary))
+  assert.deepEqual(marketsShown(), ids(ordinary))
+  assert.equal(local.getItem(storageKey('sports')), 'true')
+})
+
 test('every screen opens on the list, and a chosen layout is kept', async () => {
   const local = deviceStorage()
   local.setItem('browse-v2-layout', JSON.stringify('cards'))
