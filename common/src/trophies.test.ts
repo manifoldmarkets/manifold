@@ -1638,7 +1638,7 @@ describe('onboarding milestones', () => {
     )
     expect(hint('starter-push', 'stay-in-the-loop', 0)).toEqual({
       cta: 'Turn on notifications',
-      href: '/notifications',
+      href: '/notifications?tab=settings',
       text: 'Turn on push notifications in the app',
     })
     expect(hint('starter-questions', 'first-question', 0)).toEqual({

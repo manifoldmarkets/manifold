@@ -14,6 +14,7 @@ import {
 import { usePersistentInMemoryState } from 'client-common/hooks/use-persistent-in-memory-state'
 import { Button, buttonClass } from 'web/components/buttons/button'
 import { track } from 'web/lib/service/analytics'
+import { FollowTopicsModal } from './follow-topics-modal'
 import { TrophyBadgeImage } from './trophy-badge-image'
 import { TrophyCtaButton } from './trophy-cta-button'
 import { getTrophyHowTo } from './trophy-how-tos'
@@ -46,6 +47,8 @@ export function TrophyOnboardingSection(props: {
     `trophies-next-trophy-${userId}`
   )
   const [howToOpen, setHowToOpen] = useState(false)
+  // Kept here, not in the button: the row becomes Claim on the last follow.
+  const [topicsOpen, setTopicsOpen] = useState(false)
   const ready = getClaimableOnboardingMilestones(starter, claims)
   const remaining = ready.length
     ? []
@@ -94,7 +97,7 @@ export function TrophyOnboardingSection(props: {
           </div>
         )}
       </div>
-      <ul className="divide-ink-100 divide-y">
+      <ul className="divide-ink-100 divide-y" aria-live="polite">
         {(next ? [next] : ready).map(({ definition, milestone }) => (
           <li
             key={`${definition.id}/${milestone.id}`}
@@ -126,7 +129,11 @@ export function TrophyOnboardingSection(props: {
             </div>
             {next ? (
               <div className="flex flex-col items-stretch gap-0.5">
-                <TrophyCtaButton definition={definition} source="next trophy" />
+                <TrophyCtaButton
+                  definition={definition}
+                  source="next trophy"
+                  onFollowTopics={() => setTopicsOpen(true)}
+                />
                 {getTrophyHowTo(definition.id) && (
                   <button
                     type="button"
@@ -168,6 +175,13 @@ export function TrophyOnboardingSection(props: {
           open={howToOpen}
           setOpen={setHowToOpen}
           focusHowTo
+        />
+      )}
+      {topicsOpen && (
+        <FollowTopicsModal
+          userId={userId}
+          open={topicsOpen}
+          setOpen={setTopicsOpen}
         />
       )}
     </section>

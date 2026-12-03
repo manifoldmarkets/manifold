@@ -3,7 +3,7 @@ import Link from 'next/link'
 import { useEffect, useState } from 'react'
 
 import { APPLE_APP_URL, GOOGLE_PLAY_APP_URL } from 'common/envs/constants'
-import { TrophyDefinition } from 'common/trophies'
+import { FIND_MARKET, TrophyDefinition } from 'common/trophies'
 import { Button, SizeType, buttonClass } from 'web/components/buttons/button'
 import { MobileAppsQRCodeDialog } from 'web/components/buttons/mobile-apps-qr-code-button'
 import { useNativeInfo } from 'web/components/native-message-provider'
@@ -20,14 +20,21 @@ export function TrophyCtaButton(props: {
   source: 'next trophy' | 'trophy modal'
   size?: SizeType
   className?: string
+  // Opens a topic picker the caller keeps open, when this button can unmount
+  // mid-pick (Next trophy turns into Claim on the last follow needed).
+  onFollowTopics?: () => void
 }) {
-  const { definition, source, size = 'sm', className } = props
+  const { definition, source, size = 'sm', className, onFollowTopics } = props
   const user = useUser()
   const { isNative } = useNativeInfo()
   const storeUrl = useAppStoreUrl()
   const [topicsOpen, setTopicsOpen] = useState(false)
   const [qrOpen, setQrOpen] = useState(false)
-  const { link } = definition
+  // No trades yet means no Trades tab to sell from: find a market first.
+  const link =
+    definition.statKey === 'starterSells' && !user?.lastBetTime
+      ? FIND_MARKET
+      : definition.link
   if (!link) return null
 
   const classes = clsx(buttonClass(size, 'indigo'), className)
@@ -46,7 +53,8 @@ export function TrophyCtaButton(props: {
           color="indigo"
           className={className}
           onClick={() => {
-            setTopicsOpen(true)
+            if (onFollowTopics) onFollowTopics()
+            else setTopicsOpen(true)
             track('trophies follow topics clicked', {
               source,
               trophyId: definition.id,
