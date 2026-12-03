@@ -74,7 +74,8 @@ const TROPHY_HOW_TOS: Record<string, TrophyHowToContent> = {
         tap: { x: 50, y: 91.3 },
       },
     ],
-    action: findMarket,
+    // A sale needs a position, so go to the markets you've bet on.
+    action: { label: 'See your trades', href: '/me?tab=trades' },
   },
   'starter-limit-orders': {
     title: 'How to place a limit order',
@@ -93,11 +94,6 @@ const TROPHY_HOW_TOS: Record<string, TrophyHowToContent> = {
         caption: 'Press Buy to place your order.',
         image: img('limit-2'),
         tap: { x: 50, y: 92.1 },
-      },
-      {
-        caption: 'Your order fills when the market reaches that probability.',
-        image: img('limit-3'),
-        tap: { x: 36.7, y: 76.3 },
       },
     ],
     action: findMarket,
