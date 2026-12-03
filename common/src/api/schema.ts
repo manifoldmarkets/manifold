@@ -4325,6 +4325,35 @@ export const API = (_apiTypeCheck = {
       }[]
     },
   },
+  'get-charity-giveaway-backers': {
+    method: 'GET',
+    visibility: 'undocumented',
+    authed: false,
+    props: z
+      .object({
+        giveawayNum: z.coerce.number(),
+        charityId: z.string(),
+        limit: z.coerce.number().min(1).max(200).default(100),
+      })
+      .strict(),
+    cache: LIGHT_CACHE_STRATEGY,
+    returns: {} as {
+      // One row per person, their entries for this charity added up, biggest
+      // giver first.
+      backers: {
+        userId: string
+        username: string
+        name: string
+        avatarUrl: string
+        totalTickets: number
+        totalManaSpent: number
+        numEntries: number
+        lastEntryTime: number
+      }[]
+      // How many people backed the charity, including any past `limit`.
+      totalBackers: number
+    },
+  },
   'select-charity-giveaway-winner': {
     method: 'POST',
     visibility: 'undocumented',

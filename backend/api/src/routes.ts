@@ -315,6 +315,7 @@ import {
 import { generateConciseTitle } from './generate-concise-title'
 import { getCharityGiveaway } from './get-charity-giveaway'
 import { getCharityGiveawaySales } from './get-charity-giveaway-sales'
+import { getCharityGiveawayBackers } from './get-charity-giveaway-backers'
 import { getCloseDateEndpoint } from './get-close-date'
 import {
   getContractOptionVoters,
@@ -658,6 +659,7 @@ export const handlers: { [k in APIPath]: APIHandler<k> } = {
   'dismiss-personalized-mana-offer': dismissPersonalizedManaOffer,
   'buy-charity-giveaway-tickets': buyCharityGiveawayTickets,
   'get-charity-giveaway-sales': getCharityGiveawaySales,
+  'get-charity-giveaway-backers': getCharityGiveawayBackers,
   'select-charity-giveaway-winner': selectCharityGiveawayWinner,
   'get-sweepstakes': getSweepstakes,
   'buy-sweepstakes-tickets': buySweepstakesTickets,

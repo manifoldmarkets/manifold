@@ -5,7 +5,7 @@ import {
   formatMoneyWithDecimals,
 } from 'common/util/format'
 import { sortBy } from 'lodash'
-import { useEffect, useMemo, useState } from 'react'
+import { ReactNode, useEffect, useMemo, useState } from 'react'
 import { useRouter } from 'next/router'
 import { Col } from 'web/components/layout/col'
 import { Page } from 'web/components/layout/page'
@@ -28,6 +28,8 @@ import { ManaCoin } from 'web/public/custom-components/manaCoin'
 import { InfoTooltip } from 'web/components/widgets/info-tooltip'
 import { Modal, MODAL_CLASS } from 'web/components/layout/modal'
 import { SpinningWheel } from 'web/components/charity/spinning-wheel'
+import { CharityBackers } from 'web/components/charity/charity-backers'
+import { clearAPIGetterCache } from 'client-common/hooks/use-api-getter'
 import { FullscreenConfetti } from 'web/components/widgets/fullscreen-confetti'
 import toast from 'react-hot-toast'
 import clsx from 'clsx'
@@ -70,6 +72,15 @@ const EXCLUDED_CHARITY_IDS = [
   'grayson-jockey-club-research-foundation',
   'mareworthy',
 ]
+
+const ENTRY_DISTRIBUTION_ID = 'entry-distribution'
+const GET_ENTRIES_ID = 'get-entries'
+
+function scrollToId(id: string) {
+  document
+    .getElementById(id)
+    ?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+}
 
 // Color palette for the pie chart
 const COLORS = [
@@ -115,6 +126,8 @@ function CharityGiveaway(props: { giveawayNum?: number }) {
 
   const [selectedCharityId, setSelectedCharityId] = useState<string>('')
   const [hoveredCharityId, setHoveredCharityId] = useState<string | null>(null)
+  // The charity whose backers are open under the pie chart.
+  const [viewedCharityId, setViewedCharityId] = useState<string | null>(null)
   const [manaAmount, setManaAmount] = useState<number>(100)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [salesRefreshKey, setSalesRefreshKey] = useState(0)
@@ -197,6 +210,8 @@ function CharityGiveaway(props: { giveawayNum?: number }) {
   )
   const isClosed = giveaway && giveaway.closeTime <= Date.now()
   const hasWinner = !!giveaway?.winningTicketId
+
+  const canEnter = !isClosed && !!user && !isAdmin
 
   const giveawayList = giveawayListData?.giveaways ?? []
   const activeGiveaway = giveawayList.find((g) => g.closeTime > Date.now())
@@ -366,6 +381,10 @@ function CharityGiveaway(props: { giveawayNum?: number }) {
         ticketId: result.ticketId,
       })
       refresh()
+      clearAPIGetterCache(
+        'get-charity-giveaway-backers',
+        (p) => p.giveawayNum === giveaway.giveawayNum
+      )
       setSalesRefreshKey((k) => k + 1)
     } catch (e) {
       const msg =
@@ -548,13 +567,41 @@ function CharityGiveaway(props: { giveawayNum?: number }) {
             totalTickets={totalTickets}
             hoveredCharityId={hoveredCharityId}
             onHoverCharity={setHoveredCharityId}
-            onSelectCharity={setSelectedCharityId}
+            selectedCharityId={viewedCharityId}
+            onSelectCharity={(id) =>
+              setViewedCharityId((current) => (current === id ? null : id))
+            }
             myEntries={yourEntry?.totalTickets}
+            renderSelected={(segment) => (
+              <CharityBackers
+                key={segment.charityId}
+                giveawayNum={giveaway.giveawayNum}
+                charityId={segment.charityId}
+                color={segment.color}
+                charityTickets={segment.value}
+                charityManaSpent={segment.manaSpent}
+                totalTickets={totalTickets}
+                currentUserId={user?.id}
+                refreshKey={salesRefreshKey}
+                onClose={() => {
+                  setViewedCharityId(null)
+                  setHoveredCharityId(null)
+                }}
+                onGetEntries={
+                  canEnter && !EXCLUDED_CHARITY_IDS.includes(segment.charityId)
+                    ? () => {
+                        setSelectedCharityId(segment.charityId)
+                        scrollToId(GET_ENTRIES_ID)
+                      }
+                    : undefined
+                }
+              />
+            )}
           />
         )}
 
         {/* Purchase Form */}
-        {!isClosed && user && !isAdmin && (
+        {canEnter && (
           <PurchaseForm
             selectedCharityId={selectedCharityId}
             setSelectedCharityId={setSelectedCharityId}
@@ -684,6 +731,14 @@ function CharityGiveaway(props: { giveawayNum?: number }) {
         <SalesHistory
           giveawayNum={giveaway.giveawayNum}
           refreshKey={salesRefreshKey}
+          onViewCharity={
+            hasWinner
+              ? undefined
+              : (id) => {
+                  setViewedCharityId(id)
+                  scrollToId(ENTRY_DISTRIBUTION_ID)
+                }
+          }
         />
 
         {/* Provably Fair Banner */}
@@ -862,7 +917,10 @@ function PurchaseForm(props: {
   const isHovering = hoveredCharityId === previewCharityId && !selectedCharityId
 
   return (
-    <div className="bg-canvas-0 border-canvas-50 overflow-hidden rounded-xl border shadow-sm">
+    <div
+      id={GET_ENTRIES_ID}
+      className="bg-canvas-0 border-canvas-50 scroll-mt-4 overflow-hidden rounded-xl border shadow-sm"
+    >
       <div className="border-canvas-50 bg-canvas-50 border-b px-5 py-4">
         <h3 className="text-ink-900 font-semibold">Get Entries</h3>
         <p className="text-ink-500 mt-0.5 text-sm">
@@ -1043,6 +1101,16 @@ function SignInPrompt(props: { previewCharityId: string }) {
   )
 }
 
+type PieSegment = {
+  charityId: string
+  label: string
+  value: number
+  manaSpent: number
+  color: string
+}
+
+const LEGEND_LIMIT = 8
+
 function GiveawayPieChart(props: {
   charityStats: {
     charityId: string
@@ -1052,17 +1120,23 @@ function GiveawayPieChart(props: {
   totalTickets: number
   hoveredCharityId: string | null
   onHoverCharity: (charityId: string | null) => void
+  selectedCharityId: string | null
   onSelectCharity: (charityId: string) => void
   myEntries?: number
+  // Shown under the chart for the selected charity.
+  renderSelected?: (segment: PieSegment) => ReactNode
 }) {
   const {
     charityStats,
     totalTickets,
     hoveredCharityId,
     onHoverCharity,
+    selectedCharityId,
     onSelectCharity,
     myEntries,
+    renderSelected,
   } = props
+  const [showAllCharities, setShowAllCharities] = useState(false)
 
   if (charityStats.length === 0) {
     return (
@@ -1077,15 +1151,24 @@ function GiveawayPieChart(props: {
   }
 
   const sortedStats = sortBy(charityStats, (s) => -s.totalTickets)
-  const segments = sortedStats.map((stat, i) => {
+  const segments: PieSegment[] = sortedStats.map((stat, i) => {
     const charity = charities.find((c) => c.id === stat.charityId)
     return {
       charityId: stat.charityId,
       label: charity?.name ?? stat.charityId,
       value: stat.totalTickets,
+      manaSpent: stat.totalManaSpent,
       color: COLORS[i % COLORS.length],
     }
   })
+  const selectedSegment = segments.find(
+    (s) => s.charityId === selectedCharityId
+  )
+  // Hovering previews a charity; otherwise the open one stays highlighted.
+  const activeCharityId = hoveredCharityId ?? selectedSegment?.charityId
+  const legendSegments = showAllCharities
+    ? segments
+    : segments.slice(0, LEGEND_LIMIT)
 
   const radius = 15
   const circumference = 2 * Math.PI * radius
@@ -1135,12 +1218,17 @@ function GiveawayPieChart(props: {
   }
 
   return (
-    <div className="bg-canvas-0 border-canvas-50 overflow-hidden rounded-xl border shadow-sm">
+    <div
+      id={ENTRY_DISTRIBUTION_ID}
+      className="bg-canvas-0 border-canvas-50 scroll-mt-4 overflow-hidden rounded-xl border shadow-sm"
+    >
       <div className="border-canvas-50 border-b px-5 py-4">
-        <Row className="items-start justify-between">
+        <Row className="items-start justify-between gap-3">
           <div>
             <h3 className="text-ink-900 font-semibold">Entry Distribution</h3>
-            <p className="text-ink-500 mt-0.5 text-sm">Breakdown by charity</p>
+            <p className="text-ink-500 mt-0.5 text-sm">
+              Click a charity to see who's backing it
+            </p>
           </div>
           {myEntries != null && myEntries > 0 && (
             <div className="bg-primary-50 text-primary-700 rounded-full px-3 py-1 text-sm font-medium">
@@ -1175,7 +1263,7 @@ function GiveawayPieChart(props: {
               {(() => {
                 let accumulatedOffset = 0
                 return segments.map((segment, index) => {
-                  const isHovered = hoveredCharityId === segment.charityId
+                  const isActive = activeCharityId === segment.charityId
                   const strokeDasharray = `${
                     (segment.value / totalTickets) * circumference
                   } ${circumference}`
@@ -1191,13 +1279,13 @@ function GiveawayPieChart(props: {
                       r={radius}
                       fill="transparent"
                       stroke={segment.color}
-                      strokeWidth={isHovered ? 7 : 5}
+                      strokeWidth={isActive ? 7 : 5}
                       strokeDasharray={strokeDasharray}
                       strokeDashoffset={strokeDashoffset}
                       className="cursor-pointer transition-all duration-200"
                       style={{
-                        opacity: hoveredCharityId && !isHovered ? 0.3 : 1,
-                        filter: isHovered
+                        opacity: activeCharityId && !isActive ? 0.3 : 1,
+                        filter: isActive
                           ? 'drop-shadow(0 4px 6px rgba(0,0,0,0.15))'
                           : 'none',
                       }}
@@ -1219,17 +1307,22 @@ function GiveawayPieChart(props: {
 
           {/* Legend */}
           <Col className="gap-1">
-            {segments.slice(0, 8).map((segment, index) => {
+            {legendSegments.map((segment) => {
               const percentage = ((segment.value / totalTickets) * 100).toFixed(
                 1
               )
-              const isHovered = hoveredCharityId === segment.charityId
+              const isActive = activeCharityId === segment.charityId
+              const isSelected =
+                selectedSegment?.charityId === segment.charityId
               return (
-                <Row
-                  key={index}
+                <button
+                  key={segment.charityId}
+                  type="button"
+                  aria-pressed={isSelected}
                   className={clsx(
-                    'cursor-pointer items-center gap-2.5 rounded-lg px-3 py-1.5 transition-all duration-150',
-                    isHovered ? 'bg-canvas-100 shadow-sm' : 'hover:bg-canvas-50'
+                    'flex items-center gap-2.5 rounded-lg px-3 py-1.5 text-left transition-all duration-150',
+                    isSelected && 'ring-primary-300 ring-1',
+                    isActive ? 'bg-canvas-100 shadow-sm' : 'hover:bg-canvas-50'
                   )}
                   onMouseEnter={() => onHoverCharity(segment.charityId)}
                   onMouseLeave={() => onHoverCharity(null)}
@@ -1238,14 +1331,14 @@ function GiveawayPieChart(props: {
                   <span
                     className={clsx(
                       'flex-shrink-0 rounded-full transition-all duration-150',
-                      isHovered ? 'h-3 w-3' : 'h-2.5 w-2.5'
+                      isActive ? 'h-3 w-3' : 'h-2.5 w-2.5'
                     )}
                     style={{ backgroundColor: segment.color }}
                   />
                   <span
                     className={clsx(
                       'max-w-[160px] truncate text-sm transition-all duration-150',
-                      isHovered ? 'text-ink-900 font-medium' : 'text-ink-700'
+                      isActive ? 'text-ink-900 font-medium' : 'text-ink-700'
                     )}
                   >
                     {segment.label}
@@ -1253,28 +1346,44 @@ function GiveawayPieChart(props: {
                   <span
                     className={clsx(
                       'ml-auto whitespace-nowrap text-sm tabular-nums transition-all duration-150',
-                      isHovered ? 'text-ink-700' : 'text-ink-400'
+                      isActive ? 'text-ink-700' : 'text-ink-400'
                     )}
                   >
                     {percentage}%
                   </span>
-                </Row>
+                </button>
               )
             })}
-            {segments.length > 8 && (
-              <div className="text-ink-400 px-3 py-1 text-xs">
-                +{segments.length - 8} more
-              </div>
+            {segments.length > LEGEND_LIMIT && (
+              <button
+                type="button"
+                onClick={() => setShowAllCharities((v) => !v)}
+                className="text-ink-500 hover:text-ink-700 self-start px-3 py-1 text-xs transition-colors"
+              >
+                {showAllCharities
+                  ? 'Show fewer'
+                  : `+${segments.length - LEGEND_LIMIT} more`}
+              </button>
             )}
           </Col>
         </Row>
       </div>
+
+      {selectedSegment && renderSelected && (
+        <div className="border-canvas-50 border-t px-5 py-4">
+          {renderSelected(selectedSegment)}
+        </div>
+      )}
     </div>
   )
 }
 
-function SalesHistory(props: { giveawayNum: number; refreshKey: number }) {
-  const { giveawayNum, refreshKey } = props
+function SalesHistory(props: {
+  giveawayNum: number
+  refreshKey: number
+  onViewCharity?: (charityId: string) => void
+}) {
+  const { giveawayNum, refreshKey, onViewCharity } = props
   const { data, refresh } = useAPIGetter(
     'get-charity-giveaway-sales',
     { giveawayNum, limit: 50 },
@@ -1331,6 +1440,7 @@ function SalesHistory(props: { giveawayNum: number; refreshKey: number }) {
                   key={sale.id}
                   sale={sale}
                   charityName={charity?.name ?? sale.charityId}
+                  onViewCharity={onViewCharity}
                 />
               )
             })}
@@ -1351,8 +1461,9 @@ function SaleRow(props: {
     createdTime: number
   }
   charityName: string
+  onViewCharity?: (charityId: string) => void
 }) {
-  const { sale, charityName } = props
+  const { sale, charityName, onViewCharity } = props
   const { data: userData } = useAPIGetter('user/by-id/:id', { id: sale.userId })
 
   return (
@@ -1372,7 +1483,18 @@ function SaleRow(props: {
         )}
       </td>
       <td className="text-ink-600 max-w-[180px] truncate px-5 py-4 text-sm">
-        {charityName}
+        {onViewCharity ? (
+          <button
+            type="button"
+            onClick={() => onViewCharity(sale.charityId)}
+            title={`See who's backing ${charityName}`}
+            className="hover:text-primary-700 max-w-full truncate text-left hover:underline"
+          >
+            {charityName}
+          </button>
+        ) : (
+          charityName
+        )}
       </td>
       <td className="text-ink-900 px-5 py-4 text-right text-sm font-medium tabular-nums">
         {formatEntries(sale.numTickets)}
