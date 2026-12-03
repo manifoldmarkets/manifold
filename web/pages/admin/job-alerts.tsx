@@ -151,10 +151,20 @@ function JobAlerts() {
     try {
       const result = await api('admin-job-alert', { ...request, mode: 'test' })
       const sent = result.sent
-      toast.success(
-        sent ? `Test sent to you: ${describeCounts(sent)}` : 'Test sent to you.'
-      )
-      if (sent?.failedEmails) toast.error('The test email failed to send.')
+      if (sent && sent.notification + sent.push + sent.email === 0)
+        toast.error(
+          sent.failedEmails
+            ? 'The test email failed to send.'
+            : 'Nothing was sent to you. Check your job alert notification settings, push device and email address.'
+        )
+      else {
+        toast.success(
+          sent
+            ? `Test sent to you: ${describeCounts(sent)}`
+            : 'Test sent to you.'
+        )
+        if (sent?.failedEmails) toast.error('The test email failed to send.')
+      }
     } catch (e) {
       toast.error(errorMessage(e))
     } finally {
@@ -164,6 +174,8 @@ function JobAlerts() {
 
   const send = async () => {
     if (sending.current) return false
+    // A late click on "Send now" after this alert went out: just close.
+    if (alreadySent) return true
     // The preview is refreshing (or failed) since the dialog opened: close
     // it so the new preview is checked before sending.
     if (stale || !preview) {

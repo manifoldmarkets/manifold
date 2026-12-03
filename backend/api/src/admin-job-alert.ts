@@ -150,36 +150,43 @@ export const adminJobAlert: APIHandler<'admin-job-alert'> = async (
       'No one in this audience gets any of the selected channels.'
     )
 
-  // One send at a time: a send whose request timed out on the page may still
-  // be going out, and sending another now could reach the same people twice.
-  const inProgress = await pg.oneOrNone<{ id: string }>(
-    `select id from job_alert_sends
-     where finished_time is null
-       and created_time > now() - interval '30 minutes'
-     limit 1`
-  )
-  if (inProgress)
-    throw new APIError(
-      409,
-      'Another job alert is still sending. Check Recent sends and try again when it has finished.'
+  // Claim the send. The lock makes the checks and the insert one step, so
+  // sends pressed at the same moment (two tabs, two admins) can't both pass.
+  await pg.tx(async (tx) => {
+    await tx.none(`select pg_advisory_xact_lock(hashtext('job_alert_sends'))`)
+    const existing = await tx.oneOrNone(
+      `select id from job_alert_sends where id = $1`,
+      [alertId]
     )
-
-  const claimed = await pg.oneOrNone(
-    `insert into job_alert_sends
-       (id, created_by, audience, message, channels, recipient_count)
-     values ($1, $2, $3, $4, $5, $6)
-     on conflict (id) do nothing
-     returning id`,
-    [
-      alertId,
-      auth.uid,
-      JSON.stringify(audience),
-      JSON.stringify(message),
-      JSON.stringify(channels),
-      matches.length,
-    ]
-  )
-  if (!claimed) throw new APIError(409, 'This alert has already been sent.')
+    if (existing) throw new APIError(409, 'This alert has already been sent.')
+    // One send at a time: a send whose request timed out on the page may
+    // still be going out, and sending another now could reach the same
+    // people twice.
+    const inProgress = await tx.oneOrNone(
+      `select id from job_alert_sends
+       where finished_time is null
+         and created_time > now() - interval '30 minutes'
+       limit 1`
+    )
+    if (inProgress)
+      throw new APIError(
+        409,
+        'Another job alert is still sending. Check Recent sends and try again when it has finished.'
+      )
+    await tx.none(
+      `insert into job_alert_sends
+         (id, created_by, audience, message, channels, recipient_count)
+       values ($1, $2, $3, $4, $5, $6)`,
+      [
+        alertId,
+        auth.uid,
+        JSON.stringify(audience),
+        JSON.stringify(message),
+        JSON.stringify(channels),
+        matches.length,
+      ]
+    )
+  })
 
   log(`Sending job alert ${alertId} to ${matches.length} people`, {
     alertId,
