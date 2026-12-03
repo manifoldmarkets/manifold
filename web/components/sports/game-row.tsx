@@ -603,8 +603,13 @@ const STRIP = {
  * When a game is: the kickoff time (and how soon), "In progress" with the score age, or
  * the final, displayed inline in a card header.
  */
-function GameWhen(props: { game: ScheduleGame; className?: string }) {
-  const { game, className } = props
+function GameWhen(props: {
+  game: ScheduleGame
+  className?: string
+  /** Where the score's age goes when there's no room for it. */
+  freshnessClassName?: string
+}) {
+  const { game, className, freshnessClassName } = props
   const live = game.status === 'live'
   // A live feed (score / clock) is only available for some leagues; without
   // it the game says "In progress" rather than pretending to have a clock.
@@ -639,7 +644,10 @@ function GameWhen(props: { game: ScheduleGame; className?: string }) {
       (game.gameState === 'suspended' || game.gameState === 'settling') &&
       (game.liveScore != null || game.finalScore != null)
     secondary = (hasFeed || heldScore) && (
-      <ScoreFreshness updatedTime={game.scoreUpdatedTime} />
+      <ScoreFreshness
+        updatedTime={game.scoreUpdatedTime}
+        className={freshnessClassName}
+      />
     )
   } else if (hasFeed) {
     primary = (
@@ -647,7 +655,12 @@ function GameWhen(props: { game: ScheduleGame; className?: string }) {
         In progress
       </Row>
     )
-    secondary = <ScoreFreshness updatedTime={game.scoreUpdatedTime} />
+    secondary = (
+      <ScoreFreshness
+        updatedTime={game.scoreUpdatedTime}
+        className={freshnessClassName}
+      />
+    )
   } else if (live) {
     primary = (
       <span className="whitespace-nowrap text-[11px] font-semibold text-red-600">
@@ -780,8 +793,8 @@ function TeamLine(props: {
 /**
  * A game as a row of the compact list. From 52rem wide it's one line: when,
  * the outcomes, and what's traded. Narrower it's two: when and the actions,
- * then the outcomes. The outcomes read "A 55% | Draw 20% | 25% B", the prices
- * together in the middle of every row, the names outside them.
+ * then the outcomes. The outcomes read "A 55% 2 | Draw 20% | 1 25% B": the
+ * scores innermost, then the prices, the names outside them.
  */
 function GameListRow(props: GameRowProps) {
   const {
@@ -846,7 +859,11 @@ function GameListRow(props: GameRowProps) {
     >
       <div className={LIST_ROW.grid}>
         <div className={LIST_ROW.meta}>
-          <GameWhen game={game} className={LIST_ROW.when} />
+          <GameWhen
+            game={game}
+            className={LIST_ROW.when}
+            freshnessClassName={LIST_ROW.freshness}
+          />
           <span className={LIST_ROW.league}>
             <SportsMarketBadge market={game} />
             {showLeague && (
@@ -856,7 +873,7 @@ function GameListRow(props: GameRowProps) {
             )}
           </span>
         </div>
-        {/* Name, price | Draw | price, name: the prices meet in the middle. */}
+        {/* Name, price, score | Draw | score, price, name. */}
         <div
           className={clsx(
             LIST_ROW.body,
@@ -1094,6 +1111,8 @@ export const LIST_ROW = {
   body: '@[52rem]/row:col-span-1 @[52rem]/row:col-start-2 @[52rem]/row:row-start-1 col-span-2 row-start-2 min-w-0',
   actions:
     '@[52rem]/row:col-start-4 col-start-2 row-start-1 flex shrink-0 items-center justify-end gap-2',
+  /** The score's age: left out where the first line has no room for it. */
+  freshness: '@[22rem]/row:block hidden',
 }
 
 /**
@@ -1111,9 +1130,9 @@ const LIST_CONTROL_CLASS = clsx(
 
 /**
  * One side of a list row: the badge, the name as the cell has room for it
- * (full, short, or none), the score, and the price to bet on, packed against
- * the middle of the row. The second side is the mirror image (price, score,
- * name, badge), so the row reads "A 55% | 45% B" with the prices together.
+ * (full, short, or none), the price to bet on, and the score, packed against
+ * the middle of the row. The second side is the mirror image (score, price,
+ * name, badge), so the row reads "A 55% 2 | 1 45% B" with the scores together.
  */
 function ListOutcome(props: {
   team: ScheduleTeam
@@ -1131,7 +1150,7 @@ function ListOutcome(props: {
   const { team, score, won, lost, live, finished, canBet, held, onBet } = props
   const mirror = props.mirror ?? false
   return (
-    // Too narrow for the badge, score and price on a line (a three-way game
+    // Too narrow for the badge, price and score on a line (a three-way game
     // on a small phone), the price goes under them. Otherwise the line packs
     // against the middle: flex-end is the left edge of a reversed row. (The
     // wrapper is the container: a container query can't style its own box.)
@@ -1165,20 +1184,14 @@ function ListOutcome(props: {
             </span>
           )}
         </span>
-        {score != null && (
-          <span
-            className={clsx(
-              'shrink-0 text-sm font-semibold tabular-nums',
-              live ? 'text-scarlet-600' : won ? 'text-ink-1000' : 'text-ink-500'
-            )}
-          >
-            {score}
-          </span>
-        )}
+        {/* Too narrow for one line, the price goes under the score. */}
         {finished ? (
           <FinishedPrice
             prob={team.prob}
-            className={mirror ? 'text-left' : 'text-right'}
+            className={clsx(
+              '@[6.5rem]/cell:order-none order-last',
+              mirror ? 'text-left' : 'text-right'
+            )}
           />
         ) : (
           <PriceChip
@@ -1188,7 +1201,18 @@ function ListOutcome(props: {
             held={held}
             onClick={onBet}
             label={`Bet on ${team.name}`}
+            className="@[6.5rem]/cell:order-none order-last"
           />
+        )}
+        {score != null && (
+          <span
+            className={clsx(
+              'shrink-0 text-sm font-semibold tabular-nums',
+              live ? 'text-scarlet-600' : won ? 'text-ink-1000' : 'text-ink-500'
+            )}
+          >
+            {score}
+          </span>
         )}
       </div>
     </div>
