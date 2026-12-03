@@ -38,10 +38,6 @@ export type IdVerificationDay = {
   denials: number
 }
 
-// The first day orders recorded whether they came from the API; the figures
-// without API trades start here (FIRST_API_BET_DAY in update-stats).
-const FIRST_API_DAY_TEXT = 'May 19, 2023'
-
 export function getActivityMetrics(props: {
   stats: DailyStatsRow[]
   idVerifications?: IdVerificationDay[]
@@ -54,10 +50,14 @@ export function getActivityMetrics(props: {
   const activationKey = excludeApi ? 'activation_no_api' : 'activation'
   const d1TradesKey = excludeApi ? 'd1_bet_average_no_api' : 'd1_bet_average'
   const withoutApi = excludeApi ? `, not counting API ${TRADE_TERM}s` : ''
+  // In the labels too, so overlays and At a glance say which figures they show.
+  const noApiLabel = excludeApi ? ' (no API)' : ''
+  // Days start May 21, 2023 (FIRST_API_BET_DAY in update-stats); the backfill
+  // leaves out days it can't check.
   const apiNote = excludeApi ? (
     <p>
-      We only know which {TRADE_TERM}s came from the API since{' '}
-      {FIRST_API_DAY_TEXT}, so this line doesn't go back further.
+      We only know which {TRADE_TERM}s came from the API since May 2023. Days we
+      can't check, mostly in 2023, are left out.
     </p>
   ) : undefined
   // Cohort columns give each day's signups 24 hours to bet before they count
@@ -292,7 +292,7 @@ export function getActivityMetrics(props: {
     conversion: [
       {
         key: 'activation',
-        label: 'Activation rate',
+        label: `Activation rate${noApiLabel}`,
         description: `Out of all new users, how many placed at least one ${TRADE_TERM}${withoutApi}?`,
         pct: true,
         views: [
@@ -301,7 +301,7 @@ export function getActivityMetrics(props: {
             ? {
                 key: '7d',
                 label: '7d avg',
-                // Over seven consecutive days only: a few old days have no
+                // Over seven consecutive days only: some old days have no
                 // figure without API trades.
                 values: rollingAvgOfDays(cohortFor(activationKey), 7),
                 smoothed: true,
@@ -314,7 +314,7 @@ export function getActivityMetrics(props: {
       },
       {
         key: 'd1-trades',
-        label: `D1 ${TRADE_TERM}s per new user`,
+        label: `D1 ${TRADE_TERM}s per new user${noApiLabel}`,
         description: `On average, how many ${TRADE_TERM}s new users placed in their first 24 hours${withoutApi}.`,
         views: [
           daily(d1TradesKey, cohortFor),
@@ -323,7 +323,7 @@ export function getActivityMetrics(props: {
             label: '3d avg',
             // The job stores the 3-day average only with API trades in. The
             // one without is averaged here, over three consecutive days only:
-            // a few old days have no figure without API trades.
+            // some old days have no figure without API trades.
             values: excludeApi
               ? rollingAvgOfDays(cohortFor(d1TradesKey), 3)
               : cohortFor('d1_bet_3_day_average').slice(1),

@@ -54,11 +54,26 @@ export type StatUser = StatEvent & {
   d1BetCount: number
   // How many of d1BetCount were placed through the API.
   d1ApiBetCount: number
+  // How many of d1BetCount have no record of whether they were.
+  d1UnknownApiBetCount: number
   freeQuestionsCreated: number | undefined
   bioIsLong: boolean | undefined
   dashboardCount: number
   referrerId: string | undefined
 }
+
+// Orders recorded whether they came from the API (is_api) from 19 May 2023
+// for buys and 20 May for sells. New users from the 21st on are the first
+// whose first 24 hours are all after both.
+export const FIRST_API_BET_DAY = '2023-05-21'
+// Perp events record isApi since #3986 (10 Aug 2026; the first flagged event
+// is at this time). Earlier ones can't be told apart.
+const PERP_API_FLAG_SINCE = '2026-08-10T14:11:27Z'
+
+// Whether every first-day trade of a day's new users recorded if it came
+// through the API, so their figures without API trades can be computed.
+export const hasApiRecords = (day: string, users: StatUser[]) =>
+  day >= FIRST_API_BET_DAY && users.every((u) => u.d1UnknownApiBetCount === 0)
 
 export const updateStatsCore = async (daysAgo: number) => {
   // We run the script at 4am, but we want data from the start of each day up until last midnight.
@@ -342,6 +357,20 @@ export async function getDailyNewUsers(
               and e.data->>'reason' is distinct from 'resolve-market'
               and e.data->>'isApi' = 'true'
           ) as api_bet_count_within_24h,
+        -- The part with no record of whether it came through the API: orders
+        -- without is_api, and perp events from before they recorded isApi.
+        count(cb.bet_id) filter (where cb.is_api is null)
+          + (
+            select count(*)
+            from contract_perp_events e
+            where e.user_id = u.id
+              and e.ts >= u.created_time
+              and e.ts <= u.created_time + interval '24 hours'
+              and e.event_type in ('open', 'add', 'close')
+              and e.data->>'reason' is distinct from 'flip'
+              and e.data->>'reason' is distinct from 'resolve-market'
+              and e.ts < $3
+          ) as unknown_api_bet_count_within_24h,
         -- A subquery, not a join: joining dashboards repeated each bet row
         -- once per dashboard, multiplying the user's trade counts.
         (select count(*) from dashboards d where d.creator_id = u.id) as dashboard_count,
@@ -365,13 +394,14 @@ export async function getDailyNewUsers(
         'freeQuestionsCreated', free_questions_created,
         'd1BetCount', bet_count_within_24h,
         'd1ApiBetCount', api_bet_count_within_24h,
+        'd1UnknownApiBetCount', unknown_api_bet_count_within_24h,
         'dashboardCount', dashboard_count,
         'referrerId', referrer_id
       )) as values
     from all_new_users
     group by day
     order by day asc`,
-    [start, end]
+    [start, end, PERP_API_FLAG_SINCE]
   )
 
   return users as { day: string; values: StatUser[] }[]
@@ -925,8 +955,9 @@ export const updateActivityStats = async (
         activation: average(users.map((u) => (u.d1BetCount > 0 ? 1 : 0))),
         d1_bet_average: average(users.map((u) => u.d1BetCount)),
         // The same cohort, counting only trades not placed through the API.
-        // Left empty before orders recorded which ones came from the API.
-        ...(day >= FIRST_API_BET_DAY
+        // Left empty if any of its trades has no record of where it came
+        // from.
+        ...(hasApiRecords(day, users)
           ? {
               activation_no_api: average(
                 users.map((u) => (d1NonApiBetCount(u) > 0 ? 1 : 0))
@@ -981,10 +1012,6 @@ export const isUserLikelySpammer = (user: StatUser) =>
 // A new user's first-day trades, leaving out those placed through the API.
 export const d1NonApiBetCount = (user: StatUser) =>
   user.d1BetCount - user.d1ApiBetCount
-
-// The first day orders recorded whether they came from the API (is_api). The
-// new-user figures without API trades start here.
-export const FIRST_API_BET_DAY = '2023-05-19'
 
 async function updateDailySales(
   pg: SupabaseDirectClient,
