@@ -102,34 +102,38 @@ export function MetricChartPanel(props: {
       </Col>
       <QuickFigures metric={metric} glance={glance} />
       <Row className="items-center justify-between gap-2">
-        <div className="scrollbar-hide -my-1 min-w-0 overflow-x-auto py-1">
-          <ChoicesToggleGroup
-            ariaLabel={`${metric.label} view`}
-            currentChoice={view.key}
-            choicesMap={Object.fromEntries(
-              metric.views.map((v) => [v.label, v.key])
-            )}
-            setChoice={(key) => setViewKey(String(key))}
-            color="gray"
-            toggleClassName="whitespace-nowrap !px-2.5 !py-1 text-xs"
-          />
-        </div>
-        {showApiCheckbox && (
-          <label
-            className="text-ink-600 flex shrink-0 cursor-pointer items-center gap-1.5 text-xs"
-            title={`Leave out ${TRADE_TERM}s placed through the API`}
-          >
-            <input
-              type="checkbox"
-              className="border-ink-300 bg-canvas-0 dark:border-ink-500 text-primary-600 focus:ring-primary-500 h-4 w-4 rounded"
-              checked={excludeApi}
-              onChange={(e) => setExcludeApi?.(e.target.checked)}
+        <Row className="min-w-0 items-center gap-2 sm:gap-3">
+          <div className="scrollbar-hide -my-1 min-w-0 overflow-x-auto py-1">
+            <ChoicesToggleGroup
+              ariaLabel={`${metric.label} view`}
+              currentChoice={view.key}
+              choicesMap={Object.fromEntries(
+                metric.views.map((v) => [v.label, v.key])
+              )}
+              setChoice={(key) => setViewKey(String(key))}
+              color="gray"
+              toggleClassName="whitespace-nowrap !px-2.5 !py-1 text-xs"
             />
-            {/* Phones have room for the short label only. */}
-            <span className="sm:hidden">Exclude API</span>
-            <span className="hidden sm:inline">Exclude API {TRADE_TERM}s</span>
-          </label>
-        )}
+          </div>
+          {showApiCheckbox && (
+            <label
+              className="text-ink-600 flex shrink-0 cursor-pointer items-center gap-1.5 text-xs"
+              title={`Leave out ${TRADE_TERM}s placed through the API`}
+            >
+              <input
+                type="checkbox"
+                className="border-ink-300 bg-canvas-0 dark:border-ink-500 text-primary-600 focus:ring-primary-500 h-4 w-4 rounded"
+                checked={excludeApi}
+                onChange={(e) => setExcludeApi?.(e.target.checked)}
+              />
+              {/* Phones have room for the short label only. */}
+              <span className="sm:hidden">Exclude API</span>
+              <span className="hidden sm:inline">
+                Exclude API {TRADE_TERM}s
+              </span>
+            </label>
+          )}
+        </Row>
         <Select
           aria-label="Overlay"
           title={
