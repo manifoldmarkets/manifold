@@ -147,13 +147,20 @@ export const adminJobAlert: APIHandler<'admin-job-alert'> = async (
     alertId,
     channels,
   })
-  const sent = await sendJobAlert(pg, matches, message, url, alertId)
-  await pg.none(
-    `update job_alert_sends
-     set sent_counts = $2, finished_time = now()
-     where id = $1`,
-    [alertId, JSON.stringify(sent)]
-  )
+  let sent: Awaited<ReturnType<typeof sendJobAlert>> | undefined
+  try {
+    sent = await sendJobAlert(pg, matches, message, url, alertId)
+  } finally {
+    // Close the record even if sending threw partway, so it shows as finished
+    // (with no counts) rather than in progress. Its id stays claimed, so it
+    // can't be sent again.
+    await pg.none(
+      `update job_alert_sends
+       set sent_counts = $2, finished_time = now()
+       where id = $1`,
+      [alertId, sent ? JSON.stringify(sent) : null]
+    )
+  }
 
   return { ...result, sent, history: await getHistory(pg) }
 }
@@ -260,27 +267,46 @@ export async function sendJobAlert(
     matches.map((m) => [m.user.userId, buildNotification(m, message, alertId)])
   )
 
+  // Each channel is sent on its own: a failure in one is logged and counted
+  // as zero, and doesn't stop the others.
   const inApp = matches.filter((m) => m.user.channels.notification)
+  let notificationCount = 0
   if (inApp.length > 0) {
-    await bulkInsertNotifications(
-      inApp.map((m) => notifications.get(m.user.userId)!),
-      pg
-    )
+    try {
+      await bulkInsertNotifications(
+        inApp.map((m) => notifications.get(m.user.userId)!),
+        pg
+      )
+      notificationCount = inApp.length
+    } catch (error) {
+      log.error(`Job alert ${alertId}: in-app notifications failed`, {
+        error: String(error),
+      })
+    }
   }
 
   // createPushNotifications checks each person's preference and push token
   // again, so a test push to someone who turned job alert pushes off is
-  // skipped there.
+  // skipped there. The count is pushes handed to the push service, not
+  // confirmed deliveries.
   const push = matches.filter((m) => m.user.channels.push)
+  let pushCount = 0
   if (push.length > 0) {
-    await createPushNotifications(
-      push.map((m) => [
-        m.privateUser,
-        notifications.get(m.user.userId)!,
-        message.title,
-        message.body,
-      ])
-    )
+    try {
+      await createPushNotifications(
+        push.map((m) => [
+          m.privateUser,
+          notifications.get(m.user.userId)!,
+          message.title,
+          message.body,
+        ])
+      )
+      pushCount = push.length
+    } catch (error) {
+      log.error(`Job alert ${alertId}: push notifications failed`, {
+        error: String(error),
+      })
+    }
   }
 
   const email = matches.filter((m) => m.user.channels.email)
@@ -289,16 +315,24 @@ export async function sendJobAlert(
     const results = await Promise.all(
       email.slice(i, i + EMAIL_CONCURRENCY).map(async (m) => {
         const { to, subject, text } = emailPreview(m, message, url)
-        const result = await sendTextEmail(to, subject, text)
-        return result != null
+        try {
+          const result = await sendTextEmail(to, subject, text)
+          return result != null
+        } catch (error) {
+          log.error(`Job alert ${alertId}: email failed`, {
+            userId: m.user.userId,
+            error: String(error),
+          })
+          return false
+        }
       })
     )
     failedEmails += results.filter((ok) => !ok).length
   }
 
   return {
-    notification: inApp.length,
-    push: push.length,
+    notification: notificationCount,
+    push: pushCount,
     email: email.length - failedEmails,
     failedEmails,
   }

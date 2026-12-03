@@ -19,7 +19,7 @@ import {
 } from 'common/job-seeker'
 import { nanoid } from 'common/util/random'
 import Link from 'next/link'
-import { ReactNode, useEffect, useState } from 'react'
+import { ReactNode, useEffect, useRef, useState } from 'react'
 import toast from 'react-hot-toast'
 import { Button } from 'web/components/buttons/button'
 import { ConfirmationButton } from 'web/components/buttons/confirmation-button'
@@ -100,9 +100,19 @@ function JobAlerts() {
   const [loading, setLoading] = useState(false)
   const [testing, setTesting] = useState(false)
   const [refresh, setRefresh] = useState(0)
+  // A send in flight: a second press of "Send now" does nothing.
+  const sending = useRef(false)
+  const [isSending, setIsSending] = useState(false)
+  // The last alert sent from this page, so the same alert can't be sent
+  // again by accident. Changing the audience, channels or text clears it.
+  const [lastSent, setLastSent] = useState<{
+    key: string
+    time: number
+  } | null>(null)
 
   const request = { audience, channels, message }
   const requestKey = JSON.stringify(request)
+  const alreadySent = lastSent?.key === requestKey
 
   // Re-preview (debounced) whenever the filters, channels or text change.
   useEffect(() => {
@@ -149,6 +159,9 @@ function JobAlerts() {
   }
 
   const send = async () => {
+    if (sending.current) return false
+    sending.current = true
+    setIsSending(true)
     try {
       const result = await api('admin-job-alert', {
         ...request,
@@ -162,13 +175,29 @@ function JobAlerts() {
       })
       if (sent?.failedEmails)
         toast.error(`${sent.failedEmails} emails failed to send.`)
+      setLastSent({ key: requestKey, time: Date.now() })
       setAlertId(nanoid(16))
       setRefresh((r) => r + 1)
       return true
     } catch (e) {
-      toast.error(errorMessage(e))
       setRefresh((r) => r + 1)
+      // This alert's id was already used by an earlier press whose response
+      // didn't arrive (e.g. a timeout): it went out then. Treat it as sent.
+      if (
+        e instanceof APIError &&
+        e.code === 409 &&
+        e.message.includes('already been sent')
+      ) {
+        toast.error('This alert was already sent. See Recent sends.')
+        setLastSent({ key: requestKey, time: Date.now() })
+        setAlertId(nanoid(16))
+        return true
+      }
+      toast.error(errorMessage(e))
       return false
+    } finally {
+      sending.current = false
+      setIsSending(false)
     }
   }
 
@@ -248,6 +277,7 @@ function JobAlerts() {
       <Section title="Message">
         <Field label="Title (notification and push)">
           <Input
+            className="w-full"
             value={message.title}
             maxLength={120}
             onChange={(e) => setMessage({ ...message, title: e.target.value })}
@@ -263,6 +293,7 @@ function JobAlerts() {
         </Field>
         <Field label="Links to (a Manifold path)">
           <Input
+            className="w-full"
             value={message.path}
             maxLength={200}
             onChange={(e) => setMessage({ ...message, path: e.target.value })}
@@ -270,6 +301,7 @@ function JobAlerts() {
         </Field>
         <Field label="Email subject">
           <Input
+            className="w-full"
             value={message.emailSubject}
             maxLength={150}
             onChange={(e) =>
@@ -365,9 +397,13 @@ function JobAlerts() {
               recipients === 1 ? 'person' : 'people'
             }`,
             color: 'indigo',
-            disabled: stale || noChannel || recipients === 0,
+            disabled: stale || noChannel || recipients === 0 || alreadySent,
           }}
-          submitBtn={{ label: 'Send now', color: 'indigo' }}
+          submitBtn={{
+            label: 'Send now',
+            color: 'indigo',
+            isSubmitting: isSending,
+          }}
           onSubmitWithSuccess={send}
         >
           <Col className="gap-2">
@@ -383,6 +419,12 @@ function JobAlerts() {
             )}
           </Col>
         </ConfirmationButton>
+        {alreadySent && lastSent && (
+          <span className="text-ink-600 text-sm">
+            Sent at {new Date(lastSent.time).toLocaleTimeString()}. Change the
+            audience, channels or text to send another.
+          </span>
+        )}
       </Row>
 
       {preview && preview.history.length > 0 && (
@@ -597,8 +639,17 @@ function describeCounts(c: {
   return `${c.notification} notifications, ${c.push} pushes, ${c.email} emails`
 }
 
+// The API's message, plus the first validation issue when there is one
+// (e.g. "Use a Manifold path such as /jobs").
 function errorMessage(e: unknown) {
-  if (e instanceof APIError) return e.message
+  if (e instanceof APIError) {
+    const issue = Array.isArray(e.details) ? e.details[0] : undefined
+    const detail =
+      issue && typeof issue === 'object' && 'error' in issue
+        ? String(issue.error)
+        : ''
+    return detail ? `${e.message} ${detail}` : e.message
+  }
   if (e instanceof Error) return e.message
   return String(e)
 }
