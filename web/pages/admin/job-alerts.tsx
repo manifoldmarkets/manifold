@@ -193,12 +193,23 @@ function JobAlerts() {
         expectedAudienceKey: preview.audienceKey,
       })
       const sent = result.sent
-      toast.success(sent ? `Sent: ${describeCounts(sent)}` : 'Sent.', {
-        duration: 8000,
-      })
-      if (sent?.failedEmails)
-        toast.error(`${sent.failedEmails} emails failed to send.`)
-      setLastSent({ key: requestKey, time: Date.now() })
+      const delivered = sent ? sent.notification + sent.push + sent.email : 0
+      if (sent && delivered === 0) {
+        // Nothing reached anyone: not marked as sent, so it can be retried.
+        toast.error(
+          `Nothing was delivered: ${describeCounts(sent)}${
+            sent.failedEmails ? `, ${sent.failedEmails} emails failed` : ''
+          }. Try again later.`,
+          { duration: 8000 }
+        )
+      } else {
+        toast.success(sent ? `Sent: ${describeCounts(sent)}` : 'Sent.', {
+          duration: 8000,
+        })
+        if (sent?.failedEmails)
+          toast.error(`${sent.failedEmails} emails failed to send.`)
+        setLastSent({ key: requestKey, time: Date.now() })
+      }
       setAlertId(nanoid(16))
       setRefresh((r) => r + 1)
       return true
@@ -681,7 +692,7 @@ function describeCounts(c: {
 }
 
 // Why the server refused a send without sending anything ('already_sent',
-// 'id_reused', 'still_sending', 'unfinished'), from the error's details. Undefined for
+// 'id_reused', 'still_sending', 'unfinished', 'not_delivered'), from the error's details. Undefined for
 // other errors, including ones where the send may have gone through.
 function refusalReason(e: unknown): string | undefined {
   if (!(e instanceof APIError) || e.code !== 409) return undefined

@@ -162,12 +162,23 @@ export const adminJobAlert: APIHandler<'admin-job-alert'> = async (
     await tx.one(`select pg_advisory_xact_lock(hashtext('job_alert_sends'))`)
     // This id was used before: by this same alert (an earlier press whose
     // response was lost), or by one that has since been edited.
-    const existing = await tx.oneOrNone<PriorSend & { same: boolean }>(
+    const existing = await tx.oneOrNone<
+      PriorSend & { same: boolean; delivered_nothing: boolean }
+    >(
       `select (audience = $2::jsonb and message = $3::jsonb
-               and channels = $4::jsonb) as same, ${PRIOR_SEND_COLUMNS}
+               and channels = $4::jsonb) as same,
+              (${DELIVERED_NOTHING_SQL}) as delivered_nothing,
+              ${PRIOR_SEND_COLUMNS}
        from job_alert_sends where id = $1`,
       [alertId, ...content]
     )
+    // It went out but reached nobody: let the page retry under a new id.
+    if (existing?.same && existing.delivered_nothing)
+      throw new APIError(
+        409,
+        'That send reached nobody. Press Send again to retry.',
+        { reason: 'not_delivered' }
+      )
     if (existing?.same) refusePriorSend(existing)
     if (existing)
       throw new APIError(
@@ -183,6 +194,7 @@ export const adminJobAlert: APIHandler<'admin-job-alert'> = async (
        where audience = $1::jsonb and message = $2::jsonb
          and channels = $3::jsonb
          and created_time > now() - interval '24 hours'
+         and not (${DELIVERED_NOTHING_SQL})
        order by created_time desc
        limit 1`,
       content
@@ -343,29 +355,40 @@ type PriorSend = {
   finished: boolean
   recent: boolean
   sent_at: string
-  sent_time: string
+  sent_time: number | string
+  sent_counts: JobAlertChannelCounts | null
 }
 
 const PRIOR_SEND_COLUMNS = `finished_time is not null as finished,
   created_time > now() - interval '30 minutes' as recent,
   to_char(created_time at time zone 'UTC', 'DD Mon HH24:MI "UTC"') as sent_at,
-  (extract(epoch from created_time) * 1000)::bigint as sent_time`
+  (extract(epoch from created_time) * 1000)::bigint as sent_time,
+  sent_counts`
+
+// A finished send that delivered nothing on any channel. Such a send doesn't
+// block sending the same alert again.
+const DELIVERED_NOTHING_SQL = `finished_time is not null
+  and sent_counts is not null
+  and coalesce((sent_counts->>'notification')::int, 0)
+    + coalesce((sent_counts->>'push')::int, 0)
+    + coalesce((sent_counts->>'email')::int, 0) = 0`
 
 // Refuses a send because the same alert was claimed before: it went out, is
 // still going out, or started and never finished (some people may have it).
 function refusePriorSend(prior: PriorSend): never {
-  if (prior.finished)
+  if (prior.finished && prior.sent_counts)
     throw new APIError(
       409,
       `This alert was already sent (${prior.sent_at}). Change it to send another.`,
       { reason: 'already_sent', sentTime: Number(prior.sent_time) }
     )
-  if (prior.recent)
+  if (!prior.finished && prior.recent)
     throw new APIError(
       409,
       `This alert is still sending (started ${prior.sent_at}). Check Recent sends.`,
       { reason: 'still_sending' }
     )
+  // Never finished, or finished without counts after an error: unknown.
   throw new APIError(
     409,
     `An earlier send of this alert (started ${prior.sent_at}) didn't finish, so some people may have it. Check Recent sends, then change the alert to send it again.`,
@@ -373,12 +396,14 @@ function refusePriorSend(prior: PriorSend): never {
   )
 }
 
+// Filters are sets: sorted, with repeats removed.
 function sortedAudience(audience: JobAlertAudience): JobAlertAudience {
+  const set = <T extends string>(values: T[]) => [...new Set(values)].sort()
   return {
-    skills: [...audience.skills].sort(),
-    interests: [...audience.interests].sort(),
-    regions: [...audience.regions].sort(),
-    excludeAppliedTo: [...audience.excludeAppliedTo].sort(),
+    skills: set(audience.skills),
+    interests: set(audience.interests),
+    regions: set(audience.regions),
+    excludeAppliedTo: set(audience.excludeAppliedTo),
   }
 }
 
@@ -444,7 +469,9 @@ export async function sendJobAlert(
   let pushCount = 0
   if (push.length > 0) {
     try {
-      await createPushNotifications(
+      // Pushes the push service accepted. Up to 100 go in one request; if a
+      // later batch throws, this records zero for the whole channel.
+      pushCount = await createPushNotifications(
         push.map((m) => [
           m.privateUser,
           notifications.get(m.user.userId)!,
@@ -452,7 +479,6 @@ export async function sendJobAlert(
           message.body,
         ])
       )
-      pushCount = push.length
     } catch (error) {
       log.error(`Job alert ${alertId}: push notifications failed`, {
         error: String(error),
