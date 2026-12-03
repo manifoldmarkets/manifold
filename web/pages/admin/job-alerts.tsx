@@ -153,8 +153,8 @@ function JobAlerts() {
       const sent = result.sent
       if (sent && sent.notification + sent.push + sent.email === 0)
         toast.error(
-          sent.failedEmails
-            ? 'The test email failed to send.'
+          sent.uncertain
+            ? "The test couldn't be confirmed (the email or push may still arrive)."
             : 'Nothing was sent to you. Check your job alert notification settings, push device and email address.'
         )
       else {
@@ -163,7 +163,8 @@ function JobAlerts() {
             ? `Test sent to you: ${describeCounts(sent)}`
             : 'Test sent to you.'
         )
-        if (sent?.failedEmails) toast.error('The test email failed to send.')
+        if (sent?.failedEmails)
+          toast.error("The test email couldn't be confirmed sent.")
       }
     } catch (e) {
       toast.error(errorMessage(e))

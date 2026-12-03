@@ -370,7 +370,7 @@ const PRIOR_SEND_COLUMNS = `finished_time is not null as finished,
 // block sending the same alert again.
 const DELIVERED_NOTHING_SQL = `finished_time is not null
   and sent_counts is not null
-  and coalesce((sent_counts->>'uncertain')::boolean, false) = false
+  and sent_counts->>'uncertain' = 'false'
   and coalesce((sent_counts->>'notification')::int, 0)
     + coalesce((sent_counts->>'push')::int, 0)
     + coalesce((sent_counts->>'email')::int, 0) = 0`
@@ -472,6 +472,8 @@ export async function sendJobAlert(
       )
       notificationCount = inApp.length
     } catch (error) {
+      // The insert may have committed before its response was lost.
+      uncertain = true
       log.error(`Job alert ${alertId}: in-app notifications failed`, {
         error: String(error),
       })
@@ -584,8 +586,8 @@ function emailPreview(match: Match, message: JobAlertMessage, url: string) {
 
 // Recent sends. Empty, rather than an error, until the job_alert_sends
 // migration is applied, so previews and tests still work; sending needs it.
-// Unfinished sends from the last day come first, so one that a refusal
-// points to ("Check Recent sends") is always listed.
+// Unfinished or unconfirmed sends from the last day come first, so one that a
+// refusal points to ("Check Recent sends") is listed.
 export async function getHistory(
   pg: SupabaseDirectClient
 ): Promise<JobAlertSend[]> {
@@ -596,8 +598,10 @@ export async function getHistory(
        (finished_time is null
         and created_time > now() - interval '30 minutes') as in_progress
      from job_alert_sends
-     order by (finished_time is null
-               and created_time > now() - interval '24 hours') desc,
+     order by (created_time > now() - interval '24 hours'
+               and (finished_time is null
+                    or sent_counts is null
+                    or sent_counts->>'uncertain' is distinct from 'false')) desc,
               created_time desc
      limit 10`,
       [],
