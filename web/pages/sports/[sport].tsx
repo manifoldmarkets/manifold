@@ -146,7 +146,12 @@ export default function SportPage(props: { seo: SportSeo | null }) {
     )
   }, [sports, key])
   const scope = useMemo(() => sport && { sport }, [sport])
-  const topic = useSportTopicExtras(scope)
+  // The Follow / Block menu is in the toolbar under the header, beside
+  // search and filters.
+  const topic = useSportTopicExtras(
+    scope,
+    isSportsBdlEnabled() ? 'toolbar' : 'button'
+  )
   const { index } = useSportsIndex()
   // Topics the visitor blocked stay out of the feed, unless it's this sport's.
   const hides = useBlockedTopicFilter(
@@ -234,7 +239,7 @@ export default function SportPage(props: { seo: SportSeo | null }) {
         isSportsBdlEnabled() ? schedule?.availableLeagues ?? [] : undefined
       }
       upcoming={schedule?.upcoming}
-      actions={topic.follow}
+      actions={isSportsBdlEnabled() ? undefined : topic.follow}
       notice={topic.notice}
       hides={hides}
       seo={
@@ -250,6 +255,7 @@ export default function SportPage(props: { seo: SportSeo | null }) {
         sportKey={key ?? ''}
         trackingName="sport tabs"
         topicTabs={topic.tabs}
+        follow={topic.follow}
         markets={markets}
         results={schedule?.results}
         feed={{

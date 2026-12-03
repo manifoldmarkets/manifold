@@ -77,7 +77,11 @@ export function SportsShell(props: {
           {(leagues || actions) && (
             <Row className="min-w-0 items-center gap-2">
               {leagues ? (
-                <LeagueRail sport={selected} leagues={leagues} />
+                <LeagueRail
+                  sport={selected}
+                  leagues={leagues}
+                  seed={rail?.railLeagues}
+                />
               ) : (
                 <div className="flex-1" />
               )}

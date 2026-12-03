@@ -72,6 +72,8 @@ export function sportsViewHref(
  * - `leagues`: what the API lists for this page;
  * - `lastSeen`: the family's list from an earlier read, shown while a league
  *   loads, and on a single-league page until the API lists the family there;
+ * - else `seed`, every sport's leagues with games on (the rail's), so a sport
+ *   opened for the first time has its row before its own response;
  * - the page's own league and the one picked, so neither drops off.
  * A single-league page with neither list falls back to the family's leagues
  * that have their own page (Basketball's NBA, WNBA, NCAAB and NCAAW).
@@ -80,16 +82,21 @@ export function leagueRailChoices(
   sport: SportSelection,
   leagues: readonly BdlLeagueKey[],
   active: BdlLeagueKey | null | undefined,
-  lastSeen: readonly BdlLeagueKey[] = []
+  lastSeen: readonly BdlLeagueKey[] = [],
+  /** Every sport's leagues with games on (railLeagues), until the page's own. */
+  seed: readonly BdlLeagueKey[] = []
 ) {
   const family = sportsFamily(sport)
   const own = sportLeague(sport)
   const inScope = (league: BdlLeagueKey) =>
     sport === 'all' || leagueFamily(league) === family
   const listed = leagues.filter(isBdlLeagueKey)
+  const seeded = seed.filter((l) => isBdlLeagueKey(l) && inScope(l))
   const fallback =
     lastSeen.length > 0
       ? lastSeen
+      : seeded.length > 0
+      ? seeded
       : own
       ? familyLeagues(family).filter((l) => leaguePageSport(l))
       : []

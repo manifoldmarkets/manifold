@@ -6,6 +6,7 @@ import { useRouter } from 'next/router'
 import { useEffect } from 'react'
 import { BDL_LEAGUES, BdlLeagueKey } from 'common/bdl/leagues'
 import {
+  familyLeagues,
   sportLeague,
   sportsFamilies,
   sportsFamily,
@@ -61,8 +62,10 @@ export function useSportHref() {
 export function LeagueRail(props: {
   sport: SportSelection
   leagues: BdlLeagueKey[]
+  /** Every sport's leagues with games on (railLeagues), until the page's own. */
+  seed?: BdlLeagueKey[]
 }) {
-  const { sport, leagues } = props
+  const { sport, leagues, seed } = props
   const { query } = useRouter()
   const family = sportsFamily(sport)
   const own = sportLeague(sport)
@@ -76,8 +79,15 @@ export function LeagueRail(props: {
   useEffect(() => {
     if (complete && !isEqual(leagues, lastSeen)) setLastSeen(leagues)
   }, [complete, leagues.join()])
-  const choices = leagueRailChoices(sport, leagues, active, lastSeen)
-  if (choices.length === 0) return null
+  const choices = leagueRailChoices(sport, leagues, active, lastSeen, seed)
+  // A sport with leagues keeps its row while they load ("All leagues" alone,
+  // then the rest beside it), so the page under it doesn't jump.
+  if (
+    choices.length === 0 &&
+    sport !== 'all' &&
+    familyLeagues(family).length === 0
+  )
+    return null
   return (
     <nav aria-label="Leagues" className="min-w-0 flex-1">
       <Carousel
