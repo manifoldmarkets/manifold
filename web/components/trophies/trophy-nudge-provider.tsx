@@ -4,8 +4,11 @@ import { createContext, ReactNode, useContext, useEffect } from 'react'
 import toast from 'react-hot-toast'
 
 import {
+  TROPHY_DEFINITIONS,
+  getClaimedMilestoneIds,
   getStarterStatCap,
   getTrophyClaimPrize,
+  isStarterTrophy,
   selectTrophyUnlockToasts,
 } from 'common/trophies'
 import { useClaimableTrophies } from 'web/hooks/use-claimable-trophies'
@@ -26,12 +29,22 @@ export function TrophyNudgeProvider(props: { children: ReactNode }) {
   const userId = user?.id
   const username = user?.username
   const lastBetTime = user?.lastBetTime ?? 0
-  const hasStarterStats = !!trophies?.starter
+  // Getting Started trophies with a milestone left to claim. An account from
+  // before launch holds them all already, so there's nothing to read again for.
+  const starterLeft = trophies?.starter
+    ? TROPHY_DEFINITIONS.filter((d) => {
+        if (!isStarterTrophy(d)) return false
+        const ids = getClaimedMilestoneIds(trophies.claims, d.id)
+        return d.milestones.some((m) => !ids.has(m.id))
+      })
+    : []
+  const hasStarterStats = starterLeft.length > 0
   const prizeAccount = useTrophyPrizeAccount()
   const visible = useIsPageVisible()
   const { asPath } = useRouter()
   const viewsPending =
     !!trophies?.starter &&
+    starterLeft.some((d) => d.statKey === 'starterViews') &&
     trophies.starter.starterViews < getStarterStatCap('starterViews')
 
   useEffect(() => {

@@ -19,6 +19,7 @@ import {
   countClaimedMilestones,
   countEarnedMilestones,
   countUnclaimedReachedMilestones,
+  getAutomaticClaims,
   getClaimedMilestoneIds,
   getHighestClaimedMilestone,
   getNetWorthStatus,
@@ -283,8 +284,15 @@ export function TrophiesTab(props: {
   )
   for (const def of visibleDefs) byCategory.get(def.category)?.push(def)
 
+  // Admin unclaim leaves out what an older account holds automatically: the
+  // API refuses those.
+  const automaticIds = new Set(
+    accountCreatedTime === undefined
+      ? []
+      : getAutomaticClaims(accountCreatedTime).map((c) => c.trophyId)
+  )
   const claimedTrophyIds = TROPHY_DEFINITIONS.filter(
-    (d) => claimedIdsByTrophy.get(d.id)?.size
+    (d) => claimedIdsByTrophy.get(d.id)?.size && !automaticIds.has(d.id)
   ).map((d) => d.id)
 
   return (

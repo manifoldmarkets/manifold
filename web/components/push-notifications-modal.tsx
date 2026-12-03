@@ -98,9 +98,12 @@ export function PushNotificationsModal(props: {
     }
   }, [open])
 
-  const getsTrophy = starterTrophiesLaunched()
+  // Once Getting Started launches, the bonus ends. Accounts made since earn
+  // Stay in the Loop instead; older ones already hold it.
+  const launched = starterTrophiesLaunched()
+  const getsTrophy = launched && starterTrophiesLaunched(user.createdTime)
   const bonusEligible =
-    hasFullBonusAccess(user) && !getsTrophy && !privateUser.pushToken
+    hasFullBonusAccess(user) && !launched && !privateUser.pushToken
 
   return (
     <Modal open={open} setOpen={setOpen}>

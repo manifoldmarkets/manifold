@@ -453,6 +453,26 @@ describe('accounts from before launch', () => {
     expect(await rewardRows('old')).toEqual([])
   })
 
+  // Holding Stay in the Loop and Member says only that the account is old.
+  it('show visitors no push, membership or views their own claims don’t show', async () => {
+    await addUser('old', { createdTime: START - 10 * DAY })
+    // As dev's old launch backfill wrote for a step done: no claim, no prize.
+    await rows(
+      `insert into user_trophy_rewards (user_id, trophy_id, milestone_id, mana, freezes)
+       values ('old', 'starter-membership', 'member', 0, 0)`
+    )
+    const visitor = await trophiesOf('old')
+    expect(visitor.starter).toMatchObject({
+      pushEnabled: 0,
+      paidMembership: 0,
+      starterViews: 0,
+    })
+    expect(visitor.rewarded).toEqual([])
+    expect((await trophiesOf('old', 'old')).rewarded).toEqual([
+      { trophyId: 'starter-membership', milestoneId: 'member' },
+    ])
+  })
+
   it('are paid nothing for a Getting Started or Account Age claim', async () => {
     jest
       .mocked(loadUserAchievements)
@@ -462,28 +482,53 @@ describe('accounts from before launch', () => {
       values (500, 'MEMBERSHIP_PAYMENT', 'old', 'USER', 'BANK', 'BANK', 'M$')`)
     for (const day of [-3, -2, -1, 0, 1]) await bet('old', 'm1', 10, day)
     const trades = await claim('old', 'starter-trades', 'high-five')
-    expect(trades.newlyClaimed.map((c) => c.milestoneId)).toEqual([
-      'first-trade',
-      'hat-trick',
-      'high-five',
-    ])
+    // Already held: nothing is recorded, and its claim time stays.
+    expect(trades.newlyClaimed).toEqual([])
     expect(trades.prize).toEqual(nothing)
+    expect(
+      trades.claims.find((c) => c.milestoneId === 'high-five')?.claimedTime
+    ).toBe(START)
     expect((await claim('old', 'starter-membership', 'member')).prize).toEqual(
       nothing
     )
     expect((await claim('old', 'account-age', 'veteran')).prize).toEqual(
       nothing
     )
+    expect(
+      (await claimRows('old')).filter((r) => r.trophy_id !== 'account-age')
+    ).toEqual([])
     expect(await rewardRows('old')).toEqual([])
     expect(await rewardTxns('old')).toEqual([])
     expect(await balance('old')).toEqual({ balance: 0, total_deposits: 0 })
     expect(await freezesOf('old')).toBeNull()
     expect(await grantRows('old')).toEqual([])
-    // A stored claim stands in for the automatic one, once.
+    // Veteran's claim stored Newcomer too. It stands in for the automatic one.
     const claims = (await trophiesOf('old')).claims
     expect(
-      ids(claims).filter((id) => id === 'starter-trades/first-trade')
+      ids(claims).filter((id) => id === 'account-age/newcomer')
     ).toHaveLength(1)
+  })
+
+  it('claim a held milestone without its stat, recording nothing', async () => {
+    await addUser('old', { createdTime: START - DAY })
+    const result = await claim('old', 'starter-trades', 'first-trade')
+    expect(result.newlyClaimed).toEqual([])
+    expect(result.prize).toEqual(nothing)
+    expect(await claimRows('old')).toEqual([])
+  })
+
+  it('can’t have a held trophy unclaimed, and keep its pin', async () => {
+    await addUser('old', { createdTime: START - DAY })
+    await rows(
+      `insert into user_showcase (user_id, pins) values ('old', array['trophy-starter-trades'])`
+    )
+    await expect(
+      unclaim(ENV_CONFIG.adminIds[0], 'old', 'starter-trades')
+    ).rejects.toMatchObject({ code: 400 })
+    expect(
+      (await rows(`select pins from user_showcase where user_id = 'old'`))[0]
+        .pins
+    ).toEqual(['trophy-starter-trades'])
   })
 
   it('get neither the old push bonus nor Stay in the Loop for turning push on', async () => {
@@ -695,15 +740,13 @@ describe('claiming a starter milestone', () => {
     expect(await rewardTxns('u')).toHaveLength(0)
   })
 
-  it('records a starter claim from an account from before launch without paying', async () => {
+  it('records nothing for a starter claim from an account from before launch', async () => {
     await addUser('old', { createdTime: START - 1 })
     await bet('old', 'm1', 10, -1)
     const result = await claim('old', 'starter-trades', 'first-trade')
-    expect(result.newlyClaimed.map((c) => c.milestoneId)).toEqual([
-      'first-trade',
-    ])
+    expect(result.newlyClaimed).toEqual([])
     expect(result.rewardAmount).toBe(0)
-    expect(await claimRows('old')).toHaveLength(1)
+    expect(await claimRows('old')).toEqual([])
     expect(await rewardRows('old')).toEqual([])
   })
 
@@ -936,9 +979,7 @@ describe('Newcomer rewards', () => {
     async (milestoneId) => {
       await addUser('old', { createdTime: START - 1 })
       const result = await claim('old', 'account-age', milestoneId)
-      expect(result.newlyClaimed.map((c) => c.milestoneId)).toContain(
-        'newcomer'
-      )
+      expect(result.claims.map((c) => c.milestoneId)).toContain('newcomer')
       expect(result.rewardAmount).toBe(0)
       expect(result.prize).toEqual({ mana: 0, freezes: 0, membership: [] })
       expect(await prizeRows('old', 'account-age')).toEqual({})

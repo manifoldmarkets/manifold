@@ -6,6 +6,8 @@ import {
   getRewardedMilestones,
   getStarterTrophyAccess,
   getTrophyClaims,
+  holdsMilestone,
+  readTrophyClaims,
 } from 'api/helpers/trophies'
 import {
   PUSH_BONUS_MILESTONE,
@@ -70,6 +72,22 @@ export const claimTrophy: APIHandler<'claim-trophy'> =
           403,
           'Getting Started trophies have not launched yet.'
         )
+
+      // An account from before Getting Started launched holds it, and the
+      // Account Age milestones it has reached, without claiming them
+      // (getAutomaticClaims). Claiming one again records and pays nothing,
+      // though like any claim it retries membership days left pending.
+      const held = await readTrophyClaims(pg, auth.uid)
+      if (holdsMilestone(held.automatic, def.id, milestoneId)) {
+        await settleTrophyMembershipPrizes(pg, { userId: auth.uid })
+        return {
+          newlyClaimed: [],
+          claims: held.claims,
+          rewardAmount: 0,
+          prize: { mana: 0, freezes: 0, membership: [] },
+          rewarded: await getRewardedMilestones(pg, auth.uid),
+        }
+      }
 
       const milestonesForValue = (value: number) => {
         const toClaim = getMilestonesToClaim(def, milestoneId, value)
