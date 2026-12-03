@@ -1,4 +1,5 @@
 import { ChevronLeftIcon, ChevronRightIcon } from '@heroicons/react/solid'
+import { useState } from 'react'
 
 import {
   StarterStats,
@@ -13,6 +14,7 @@ import {
 import { usePersistentInMemoryState } from 'client-common/hooks/use-persistent-in-memory-state'
 import { Button } from 'web/components/buttons/button'
 import { track } from 'web/lib/service/analytics'
+import { FollowTopicsModal } from './follow-topics-modal'
 import { TrophyBadgeImage } from './trophy-badge-image'
 import { TrophyCtaButton } from './trophy-cta-button'
 import { TrophyPrizeChip } from './trophy-prize-chip'
@@ -42,6 +44,8 @@ export function TrophyOnboardingSection(props: {
     null,
     `trophies-next-trophy-${userId}`
   )
+  // Kept here, not in the button: the row becomes Claim on the last follow.
+  const [topicsOpen, setTopicsOpen] = useState(false)
   const ready = getClaimableOnboardingMilestones(starter, claims)
   const remaining = ready.length
     ? []
@@ -90,7 +94,7 @@ export function TrophyOnboardingSection(props: {
           </div>
         )}
       </div>
-      <ul className="divide-ink-100 divide-y">
+      <ul className="divide-ink-100 divide-y" aria-live="polite">
         {(next ? [next] : ready).map(({ definition, milestone }) => (
           <li
             key={`${definition.id}/${milestone.id}`}
@@ -121,7 +125,11 @@ export function TrophyOnboardingSection(props: {
               )}
             </div>
             {next ? (
-              <TrophyCtaButton definition={definition} source="next trophy" />
+              <TrophyCtaButton
+                definition={definition}
+                source="next trophy"
+                onFollowTopics={() => setTopicsOpen(true)}
+              />
             ) : (
               <Button
                 size="sm"
@@ -146,6 +154,13 @@ export function TrophyOnboardingSection(props: {
           </li>
         ))}
       </ul>
+      {topicsOpen && (
+        <FollowTopicsModal
+          userId={userId}
+          open={topicsOpen}
+          setOpen={setTopicsOpen}
+        />
+      )}
     </section>
   )
 }
