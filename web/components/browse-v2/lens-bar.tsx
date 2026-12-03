@@ -14,7 +14,11 @@ import clsx from 'clsx'
 import { APIParams } from 'common/api/schema'
 import { SEARCH_TOPICS_TO_SUBTOPICS } from 'common/topics'
 import { removeEmojis } from 'common/util/string'
+import Link from 'next/link'
 import { ReactNode, useEffect, useRef, useState } from 'react'
+
+import { track } from 'web/lib/service/analytics'
+import type { HouseMarketFilters } from './house-markets'
 
 type Params = APIParams<'search-markets-full'>
 export type Sort = NonNullable<Params['sort']>
@@ -22,18 +26,16 @@ export type Filter = NonNullable<Params['filter']>
 export type ContractType = NonNullable<Params['contractType']>
 export type BrowseLayout = 'cards' | 'list'
 
-// Sorts on screen follow what people picked on the old page: Hot, New and
-// Best were used far more than any other sort, so the rest live under More.
-// Daily change was rarely picked; the Moving today strip covers it instead.
-export type Lens = 'for-you' | 'best' | 'hot' | 'new' | MoreSort
+export type Lens = 'for-you' | 'best' | 'hot' | 'new' | 'close-date' | MoreSort
 type MoreSort =
-  | 'most-popular'
+  | 'random'
+  | 'least-active'
   | 'liquidity'
-  | 'close-date'
+  | 'most-popular'
   | '24-hour-vol'
   | 'daily-score'
-  | 'random'
 
+// For you leads when signed in, followed by Best, Hot, New and Closing soon.
 export const MAIN_LENSES: {
   key: Lens
   label: string
@@ -44,16 +46,17 @@ export const MAIN_LENSES: {
   { key: 'best', label: 'Best', sort: 'score' },
   { key: 'hot', label: 'Hot', sort: 'freshness-score' },
   { key: 'new', label: 'New', sort: 'newest' },
+  { key: 'close-date', label: 'Closing soon', sort: 'close-date' },
 ]
 
-// Roughly ordered by how often each was picked on the old page.
+// More starts with Random and Least active, then liquidity, traders, volume and movement.
 export const MORE_SORTS: { key: MoreSort; label: string }[] = [
-  { key: 'most-popular', label: 'Most traders' },
-  { key: 'liquidity', label: 'Most liquidity' },
-  { key: 'close-date', label: 'Closing soonest' },
-  { key: '24-hour-vol', label: '24h volume' },
   { key: 'random', label: 'Random' },
-  { key: 'daily-score', label: 'Biggest daily move' },
+  { key: 'least-active', label: 'Least active' },
+  { key: 'liquidity', label: 'Liquidity' },
+  { key: 'most-popular', label: 'Most traders' },
+  { key: '24-hour-vol', label: '24h volume' },
+  { key: 'daily-score', label: 'Moving today' },
 ]
 
 export const sortForLens = (lens: Lens): Sort =>
@@ -86,24 +89,26 @@ export const CONTRACT_TYPES: { key: ContractType; label: string }[] = [
   { key: 'POLL', label: 'Polls' },
 ]
 
-export type BrowseFilters = {
+export type BrowseFilters = HouseMarketFilters & {
   status: Filter
   liquidity: number | undefined
   contractType: ContractType
-  // Small house sports and race markets are folded into their hubs unless
-  // this is on (see hub-fold.ts).
-  showHubMarkets?: boolean
 }
+
 export const DEFAULT_FILTERS: BrowseFilters = {
   status: 'open',
   liquidity: undefined,
   contractType: 'ALL',
-  showHubMarkets: false,
+  hideManifoldSports: false,
+  hideManifoldPolitics: false,
 }
 
-const HUB_MARKET_OPTIONS = [
-  { key: false, label: 'In their hubs' },
-  { key: true, label: 'Show in this list' },
+// Only a direct choice or a reset writes the device preferences.
+export type FilterChoice = keyof HouseMarketFilters | 'reset'
+type OnFilters = (filters: BrowseFilters, choice?: FilterChoice) => void
+const VISIBILITY_OPTIONS = [
+  { key: false, label: 'Show' },
+  { key: true, label: 'Hide' },
 ]
 
 // Many people follow dozens of topics; the menu shows the first dozen and
@@ -138,10 +143,7 @@ export function LensBar(props: {
   followedTopics: TopicChoice[]
   onTopic: (topic: TopicChoice) => void
   filters: BrowseFilters
-  // `choseHubMarkets` says the person chose the hub-markets setting
-  // themselves: by resetting every filter, or with its own chips. Other
-  // filter changes carry it along without choosing it.
-  onFilters: (filters: BrowseFilters, choseHubMarkets?: boolean) => void
+  onFilters: OnFilters
   layout: BrowseLayout
   onLayout: (layout: BrowseLayout) => void
   onYourTopics: () => void
@@ -369,6 +371,62 @@ export function LensBar(props: {
   )
 }
 
+const HUB_LINKS = [
+  { destination: 'sports', label: 'Sports' },
+  { destination: 'election', label: 'Elections' },
+  { destination: 'perps', label: 'Perps' },
+  { destination: 'explore', label: 'Explore' },
+]
+
+const topicPillClass = (selected: boolean) =>
+  clsx(
+    'shrink-0 whitespace-nowrap rounded-full border px-2 py-1 text-xs font-medium',
+    selected
+      ? 'border-primary-400 bg-primary-50 text-primary-700'
+      : 'border-ink-300 text-ink-700 hover:border-ink-400'
+  )
+
+export function TopicPills(props: {
+  topic: TopicChoice
+  onTopic: (topic: TopicChoice) => void
+}) {
+  return (
+    <div
+      role="group"
+      aria-label="Browse hubs and topics"
+      className="flex gap-1 overflow-x-auto px-2 py-0.5 lg:px-0"
+    >
+      {HUB_LINKS.map(({ destination, label }) => (
+        <Link
+          key={destination}
+          href={`/${destination}`}
+          className={topicPillClass(false)}
+          onClick={() =>
+            track('click browse hub card', { destination, placement: 'pill' })
+          }
+        >
+          {label}
+        </Link>
+      ))}
+      {CATEGORY_TOPICS.map((topic) => {
+        const selected = topic.key === props.topic.key
+        return (
+          <button
+            type="button"
+            key={topic.key}
+            aria-pressed={selected}
+            className={topicPillClass(selected)}
+            onClick={() => props.onTopic(selected ? ALL_TOPICS : topic)}
+          >
+            {/* The Sports hub link sits in the same row, as on Classic. */}
+            {topic.label === 'Sports' ? 'Sports topics' : topic.label}
+          </button>
+        )
+      })}
+    </div>
+  )
+}
+
 function ScrollableFilters(props: { children: ReactNode }) {
   const scrollRef = useRef<HTMLDivElement>(null)
   const contentRef = useRef<HTMLDivElement>(null)
@@ -440,14 +498,15 @@ function ScrollableFilters(props: { children: ReactNode }) {
 
 function FiltersPopover(props: {
   filters: BrowseFilters
-  onFilters: (filters: BrowseFilters, choseHubMarkets?: boolean) => void
+  onFilters: OnFilters
 }) {
   const { filters, onFilters } = props
   const active =
     (filters.status !== DEFAULT_FILTERS.status ? 1 : 0) +
     (filters.liquidity !== undefined ? 1 : 0) +
     (filters.contractType !== 'ALL' ? 1 : 0) +
-    (filters.showHubMarkets ? 1 : 0)
+    Number(filters.hideManifoldSports) +
+    Number(filters.hideManifoldPolitics)
   const statusLabel =
     STATUSES.find((s) => s.key === filters.status)?.label ?? 'Open'
   return (
@@ -484,19 +543,31 @@ function FiltersPopover(props: {
             onChange={(contractType) => onFilters({ ...filters, contractType })}
           />
           <ChipGroup
-            title="Small sports and race markets"
-            options={HUB_MARKET_OPTIONS}
-            value={!!filters.showHubMarkets}
-            // Pressing the chip already shown as chosen still chooses it:
-            // another tab may have changed the setting since.
-            onChange={(showHubMarkets) =>
-              onFilters({ ...filters, showHubMarkets }, true)
+            title="Manifold sports markets"
+            options={VISIBILITY_OPTIONS}
+            value={filters.hideManifoldSports}
+            onChange={(hideManifoldSports) =>
+              onFilters(
+                { ...filters, hideManifoldSports },
+                'hideManifoldSports'
+              )
+            }
+          />
+          <ChipGroup
+            title="Manifold politics markets"
+            options={VISIBILITY_OPTIONS}
+            value={filters.hideManifoldPolitics}
+            onChange={(hideManifoldPolitics) =>
+              onFilters(
+                { ...filters, hideManifoldPolitics },
+                'hideManifoldPolitics'
+              )
             }
           />
           {active > 0 && (
             <button
               type="button"
-              onClick={() => onFilters(DEFAULT_FILTERS, true)}
+              onClick={() => onFilters(DEFAULT_FILTERS, 'reset')}
               className="text-primary-700 self-start text-sm font-medium"
             >
               Reset filters

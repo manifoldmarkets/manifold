@@ -12,6 +12,8 @@ global.window = dom.window
 global.document = dom.window.document
 global.IS_REACT_ACT_ENVIRONMENT = true
 window.scrollTo = () => {}
+// Autofocus would dispatch a native event before React DOM has a usable input event plugin.
+window.HTMLInputElement.prototype.focus = () => {}
 const globals = { window, document, process, AbortController }
 const useEvent = load('client-common/src/hooks/use-event.ts', {
   react: React,
@@ -33,7 +35,20 @@ const persistentWith = (safeLocalStorage) =>
   })
 // Storage blocked, unless a test brings a device's own.
 const persistent = persistentWith(undefined)
-const hubFold = load('web/components/browse-v2/hub-fold.ts', {})
+const sports = load('common/src/sports.ts', {
+  'common/economy': {},
+  'common/envs/constants': {},
+  'common/group': {},
+  lodash: require('lodash'),
+})
+const house = load('web/components/browse-v2/house-markets.ts', {
+  'common/sports': sports,
+})
+const strings = load('common/src/util/string.ts', {})
+const topics = load('common/src/topics.ts', {
+  'common/envs/constants': { HIDE_FROM_NEW_USER_SLUGS: [] },
+  './util/string': strings,
+})
 const random = load('common/src/util/random.ts', {})
 const ab = load('common/src/ab-test.ts', { './util/random': random })
 const rules = load('common/src/browse-rollout.ts', { './ab-test': ab })
@@ -328,6 +343,9 @@ function browsePageFixture(
 ) {
   const empty = () => null
   const tracked = []
+  const analytics = {
+    track: (name, properties) => tracked.push({ name, ...properties }),
+  }
   const shared = {
     react: React,
     'react/jsx-runtime': require('react/jsx-runtime'),
@@ -356,8 +374,10 @@ function browsePageFixture(
         PopoverPanel: ({ children }) =>
           React.createElement('div', null, children),
       },
-      'common/topics': { SEARCH_TOPICS_TO_SUBTOPICS: {} },
-      'common/util/string': { removeEmojis: (value) => value },
+      'common/topics': topics,
+      'common/util/string': strings,
+      'next/link': { default: 'a' },
+      'web/lib/service/analytics': analytics,
     },
     {
       ...globals,
@@ -391,16 +411,15 @@ function browsePageFixture(
       },
       'next/router': { useRouter: () => ({ isReady: true, query }) },
       'web/components/widgets/visibility-observer': {
-        LoadMoreUntilNotVisible: empty,
+        LoadMoreUntilNotVisible: ({ loadMore }) =>
+          React.createElement('button', { onClick: loadMore }, 'Load more'),
       },
       'web/hooks/use-persistent-local-state':
         options.persistent ?? (local ? persistentWith(local) : persistent),
       'web/hooks/use-is-mobile': { useIsMobile: () => !!options.mobile },
-      'web/hooks/use-user': { useUser: () => null },
+      'web/hooks/use-user': { useUser: () => options.user ?? null },
       'web/lib/firebase/users': { firebaseLogin: empty },
-      'web/lib/service/analytics': {
-        track: (name, properties) => tracked.push({ name, ...properties }),
-      },
+      'web/lib/service/analytics': analytics,
       'web/lib/supabase/groups': { listGroupsBySlug: async () => [] },
       'web/lib/util/local': { safeLocalStorage: local },
       './browse-topics': {
@@ -408,11 +427,10 @@ function browsePageFixture(
         useBrowseTopics: () => ({
           version: 0,
           followed: [],
-          isExcluded: () => false,
+          isExcluded: options.isExcluded ?? (() => false),
         }),
       },
-      './hub-cards': { HubCards: empty },
-      './hub-fold': hubFold,
+      './house-markets': house,
       './lens-bar': {
         ...lenses,
         LensBar: (props) => {
@@ -426,16 +444,11 @@ function browsePageFixture(
         MarketCardSkeleton: empty,
         MarketRowSkeleton: empty,
       },
-      './market-shelves': {
-        ClosingSoonList: empty,
-        MoversStrip: empty,
-        NewMarketsList: empty,
-      },
       './use-browse-markets': {
         useBrowseMarkets: markets(async (endpoint, params) => {
           assert.equal(endpoint, 'search-markets-full')
           calls.push(params)
-          return results
+          return typeof results === 'function' ? results(params) : results
         }),
       },
       './your-topics-modal': { YourTopicsModal: empty },
@@ -447,7 +460,6 @@ function browsePageFixture(
   return {
     calls,
     tracked,
-    defaults: lenses.DEFAULT_FILTERS,
     get controls() {
       return controls
     },
@@ -463,9 +475,8 @@ function deviceStorage() {
     removeItem: (key) => values.delete(key),
   }
 }
-// One small house market that belongs in a hub, and one that does not.
-const hubMarket = {
-  id: 'hub',
+const sportsMarket = {
+  id: 'sports',
   outcomeType: 'BINARY',
   creatorUsername: 'ManifoldSports',
   uniqueBettorCount: 3,
@@ -476,7 +487,6 @@ const plainMarket = {
   creatorUsername: 'someone',
   uniqueBettorCount: 3,
 }
-// A perp. Perps were folded at first; they stay in the feed now.
 const perpMarket = {
   id: 'perp',
   outcomeType: 'PERP',
@@ -491,15 +501,31 @@ const marketsShown = (scope = document) =>
   [...scope.querySelectorAll('[data-market-id]')].map((element) =>
     element.getAttribute('data-market-id')
   )
-// Press a real button by its label, on the whole page or in one tab of it.
+// React DOM loads before jsdom's window, so call the rendered element's handlers.
+const reactProps = (element) =>
+  element[Object.keys(element).find((key) => key.startsWith('__reactProps$'))]
+const click = (element) => {
+  assert.ok(element, 'expected a rendered control')
+  return act(async () => {
+    reactProps(element).onClick()
+  })
+}
 const press = (label, scope = document) =>
-  act(async () =>
-    [...scope.querySelectorAll('button')]
-      .find((button) => button.textContent.trim() === label)
-      .click()
+  click(
+    [...scope.querySelectorAll('button')].find(
+      (b) => b.textContent.trim() === label
+    )
   )
-const SHOW = 'Show in this list'
-const FOLD = 'In their hubs'
+const settings = ['sports', 'politics']
+const storageKey = (account) => `browse-v2-hide-manifold-${account}`
+const fieldset = (account, scope = document) =>
+  [...scope.querySelectorAll('fieldset')].find(
+    (field) =>
+      field.querySelector('legend').textContent ===
+      `Manifold ${account} markets`
+  )
+const choose = (account, label, scope) => press(label, fieldset(account, scope))
+
 // A page load ends: what was in memory is gone, what is on the device stays.
 const leavePage = async () => {
   await act(async () => mounted.splice(0).forEach((root) => root.unmount()))
@@ -513,274 +539,439 @@ const visitMemory = () =>
     'client-common/hooks/use-event': useEvent,
   })
 
-test('the hub-markets choice is remembered on the device, and nothing else is', async () => {
+const politicsMarket = {
+  ...plainMarket,
+  id: 'politics',
+  creatorUsername: 'ManifoldPolitics',
+}
+const houseExamples = [
+  sportsMarket,
+  {
+    ...sportsMarket,
+    id: 'mid',
+    creatorId: sports.MANIFOLD_SPORTS_USER_IDS[0],
+    creatorUsername: 'renamed',
+    uniqueBettorCount: 20,
+  },
+  {
+    ...sportsMarket,
+    id: 'popular',
+    creatorId: sports.MANIFOLD_SPORTS_USER_IDS[1],
+    uniqueBettorCount: 200,
+  },
+  politicsMarket,
+  { ...politicsMarket, id: 'large-race', uniqueBettorCount: 500 },
+  { ...sportsMarket, id: 'different-creator', creatorId: 'someone-else' },
+  perpMarket,
+  plainMarket,
+]
+const ordinaryIds = ['different-creator', 'perp', 'plain']
+const ids = (rows) => Array.from(rows, (c) => c.id)
+
+test('house settings start on Show, hide all sizes independently and survive reload', async () => {
   const local = deviceStorage()
-  const remembered = () => local.getItem(hubFold.SHOW_HUB_MARKETS_KEY)
-  const first = browsePageFixture({}, [hubMarket, plainMarket], local)
-  await first.mount()
-  assert.deepEqual(marketsShown(), ['plain'])
-  assert.equal(first.controls.filters.showHubMarkets, false)
-
-  await press('Show them here')
-  assert.deepEqual(marketsShown(), ['hub', 'plain'])
-  assert.equal(first.controls.filters.showHubMarkets, true)
-  assert.equal(remembered(), 'true')
-  // A filter for this visit only.
-  await act(async () =>
-    first.controls.onFilters({ ...first.controls.filters, status: 'closed' })
-  )
-  assert.equal(first.calls.at(-1).filter, 'closed')
-  assert.equal(first.controls.filters.showHubMarkets, true)
+  const open = async () => {
+    const page = browsePageFixture({}, houseExamples, local)
+    await page.mount()
+    return page
+  }
+  await open()
+  assert.deepEqual(marketsShown(), ids(houseExamples))
+  for (const account of settings) {
+    assert.equal(
+      fieldset(account).querySelector('[aria-pressed=true]').textContent,
+      'Show'
+    )
+    assert.equal(local.getItem(storageKey(account)), null)
+  }
+  await choose('sports', 'Hide')
+  assert.deepEqual(marketsShown(), ['politics', 'large-race', ...ordinaryIds])
+  assert.match(document.body.textContent, /Filters · 1/)
+  await choose('politics', 'Hide')
+  assert.deepEqual(marketsShown(), ordinaryIds)
+  assert.match(document.body.textContent, /Filters · 2/)
+  await press('Closed')
   await leavePage()
-
-  const second = browsePageFixture({}, [hubMarket, plainMarket], local)
-  await second.mount()
-  assert.deepEqual(marketsShown(), ['hub', 'plain'])
-  assert.equal(second.controls.filters.showHubMarkets, true)
-  assert.equal(second.controls.filters.status, 'open')
-  assert.equal(second.calls.at(-1).filter, 'open')
-
-  // Turning it off in the filter panel is remembered too.
-  await press(FOLD)
-  assert.deepEqual(marketsShown(), ['plain'])
-  assert.equal(remembered(), 'false')
+  const again = await open()
+  assert.deepEqual(marketsShown(), ordinaryIds)
+  assert.equal(again.calls.at(-1).filter, 'open')
+  for (const account of settings)
+    assert.equal(local.getItem(storageKey(account)), 'true')
+  await choose('sports', 'Show')
+  assert.deepEqual(marketsShown(), ['sports', 'mid', 'popular', ...ordinaryIds])
+  await choose('politics', 'Show')
   await leavePage()
-  const third = browsePageFixture({}, [hubMarket, plainMarket], local)
-  await third.mount()
-  assert.deepEqual(marketsShown(), ['plain'])
-  // And on again there.
-  await press(SHOW)
-  assert.deepEqual(marketsShown(), ['hub', 'plain'])
-  assert.equal(remembered(), 'true')
+  await open()
+  assert.deepEqual(marketsShown(), ids(houseExamples))
 })
 
-test('every reset of the filters also forgets the hub-markets choice', async () => {
+for (const reset of ['Reset filters', 'Clear search and filters']) {
+  test(`${reset} writes Show for both choices even from a stale tab`, async () => {
+    const local = deviceStorage()
+    const first = browsePageFixture({ f: 'closed' }, [], local)
+    const a = (await first.mount()).element
+    const b = (await browsePageFixture({}, houseExamples, local).mount())
+      .element
+    for (const account of settings) await choose(account, 'Hide', b)
+    await press(reset, a)
+    assert.equal(first.calls.at(-1).filter, 'open')
+    for (const account of settings)
+      assert.equal(local.getItem(storageKey(account)), 'false')
+    await leavePage()
+    await browsePageFixture({}, houseExamples, local).mount()
+    assert.deepEqual(marketsShown(), ids(houseExamples))
+  })
+}
+
+test('a stale tab writes only the setting pressed, even if it is already selected', async () => {
   const local = deviceStorage()
-  const remember = () => local.setItem(hubFold.SHOW_HUB_MARKETS_KEY, 'true')
-  const remembered = () => local.getItem(hubFold.SHOW_HUB_MARKETS_KEY)
-
-  // "Reset filters" in the filter panel.
-  remember()
-  let page = browsePageFixture({}, [hubMarket, plainMarket], local)
-  await page.mount()
-  assert.deepEqual(marketsShown(), ['hub', 'plain'])
-  await press('Reset filters')
-  assert.deepEqual(marketsShown(), ['plain'])
-  assert.equal(remembered(), 'false')
-  await leavePage()
-
-  // "Clear search and filters" on an empty result.
-  remember()
-  page = browsePageFixture({ f: 'closed' }, [], local)
-  await page.mount()
-  assert.equal(page.controls.filters.status, 'closed')
-  assert.equal(page.controls.filters.showHubMarkets, true)
-  await press('Clear search and filters')
-  assert.equal(page.controls.filters.status, 'open')
-  assert.equal(page.controls.filters.showHubMarkets, false)
-  assert.equal(remembered(), 'false')
-  await leavePage()
-  page = browsePageFixture({}, [hubMarket, plainMarket], local)
-  await page.mount()
-  assert.deepEqual(marketsShown(), ['plain'])
+  const a = (await browsePageFixture({}, [], local).mount()).element
+  const b = (await browsePageFixture({}, [], local).mount()).element
+  for (const account of settings) await choose(account, 'Hide', b)
+  for (const label of ['Closed', 'Open', 'Polls']) {
+    await press(label, a)
+    for (const account of settings)
+      assert.equal(local.getItem(storageKey(account)), 'true')
+  }
+  for (const account of settings) {
+    await choose(account, 'Show', a)
+    assert.equal(local.getItem(storageKey(account)), 'false')
+    const other = settings.find((key) => key !== account)
+    assert.equal(local.getItem(storageKey(other)), 'true')
+    await choose(account, 'Hide', b)
+    assert.equal(local.getItem(storageKey(account)), 'true')
+  }
+  for (const account of settings) await choose(account, 'Show', a)
+  await press('Closed', b)
+  for (const account of settings)
+    assert.equal(local.getItem(storageKey(account)), 'false')
 })
 
-test('filters set by a link or by widening a search leave the hub-markets choice alone', async () => {
-  const local = deviceStorage()
-  local.setItem(hubFold.SHOW_HUB_MARKETS_KEY, 'true')
+for (const blocked of [false, true]) {
+  test(`links and wider searches preserve house choices with storage ${
+    blocked ? 'blocked' : 'available'
+  }`, async () => {
+    const memory = visitMemory()
+    const local = blocked ? undefined : deviceStorage()
+    const search = browsePageFixture(
+      { q: 'missing', f: 'closed' },
+      [],
+      local,
+      memory
+    )
+    await search.mount()
+    for (const account of settings) await choose(account, 'Hide')
+    await press('Search all markets')
+    assert.equal(search.calls.at(-1).filter, 'all')
+    await leavePage()
+    for (const query of [
+      { q: 'match' },
+      { q: '', tf: 'sport' },
+      { ct: 'BINARY' },
+    ]) {
+      await browsePageFixture(query, houseExamples, local, memory).mount()
+      assert.deepEqual(marketsShown(), ids(houseExamples))
+      for (const account of settings)
+        assert.equal(
+          fieldset(account).querySelector('[aria-pressed=true]').textContent,
+          'Hide'
+        )
+      if (query.tf) {
+        await press('All topics')
+        assert.deepEqual(marketsShown(), ordinaryIds)
+      }
+      await leavePage()
+    }
+    await browsePageFixture({ ct: 'ALL' }, houseExamples, local, memory).mount()
+    assert.deepEqual(marketsShown(), ordinaryIds)
+    await leavePage()
+    await browsePageFixture({}, houseExamples, local).mount()
+    assert.deepEqual(marketsShown(), blocked ? ids(houseExamples) : ordinaryIds)
+    for (const account of settings) await choose(account, 'Hide')
+    await press('Reset filters')
+    assert.deepEqual(marketsShown(), ids(houseExamples))
+  })
+}
 
-  // A link that sets a filter.
-  let page = browsePageFixture(
-    { ct: 'BINARY' },
-    [hubMarket, plainMarket],
-    local
-  )
+const numberedMarkets = (base, count) =>
+  Array.from({ length: count }, (_, i) => ({ ...base, id: `${base.id}-${i}` }))
+const user = { id: 'reader' }
+
+test('the pill row links to the four hubs, then toggles categories, and hides on search', async () => {
+  const page = browsePageFixture()
   await page.mount()
-  assert.equal(page.controls.filters.contractType, 'BINARY')
-  assert.equal(page.controls.filters.showHubMarkets, true)
-  assert.equal(local.getItem(hubFold.SHOW_HUB_MARKETS_KEY), 'true')
-  await leavePage()
-
-  // "Search all markets" on a search with no results.
-  page = browsePageFixture({ q: 'nothing like this', f: 'closed' }, [], local)
-  await page.mount()
-  assert.equal(page.calls.at(-1).filter, 'closed')
-  await press('Search all markets')
-  assert.equal(page.calls.at(-1).filter, 'all')
-  assert.equal(local.getItem(hubFold.SHOW_HUB_MARKETS_KEY), 'true')
-  await leavePage()
-  page = browsePageFixture({}, [hubMarket, plainMarket], local)
-  await page.mount()
-  assert.deepEqual(marketsShown(), ['hub', 'plain'])
-})
-
-test('a tab that never touched the hub-markets choice cannot undo another tab, except by a reset', async () => {
-  const local = deviceStorage()
-  const remembered = () => local.getItem(hubFold.SHOW_HUB_MARKETS_KEY)
-  // Two tabs open on the same device, both folded.
-  const tabA = browsePageFixture({}, [hubMarket, plainMarket], local)
-  const a = (await tabA.mount()).element
-  const tabB = browsePageFixture({}, [hubMarket, plainMarket], local)
-  const b = (await tabB.mount()).element
-  await press(SHOW, b)
-  assert.equal(remembered(), 'true')
-  assert.deepEqual(marketsShown(a), ['plain'])
-
-  // The first tab still thinks the choice is off. Changing another filter
-  // there, putting it back, and changing a different one are not choices
-  // about hub markets, even when every filter ends up at its default.
-  await act(async () =>
-    tabA.controls.onFilters({ ...tabA.controls.filters, status: 'closed' })
+  const pillRow = () =>
+    document.querySelector('[aria-label="Browse hubs and topics"]')
+  const elements = [...pillRow().children]
+  const categories = Object.keys(topics.SEARCH_TOPICS_TO_SUBTOPICS)
+  assert.deepEqual(
+    elements.map((el) => el.textContent),
+    [
+      'Sports',
+      'Elections',
+      'Perps',
+      'Explore',
+      // The Sports category reads "Sports topics", so it isn't confused
+      // with the Sports hub link in the same row.
+      ...categories.map((name) => {
+        const label = strings.removeEmojis(name).trim()
+        return label === 'Sports' ? 'Sports topics' : label
+      }),
+    ]
   )
-  assert.equal(tabA.calls.at(-1).filter, 'closed')
-  assert.equal(remembered(), 'true')
-  await act(async () =>
-    tabA.controls.onFilters({ ...tabA.controls.filters, status: 'open' })
-  )
-  assert.equal(remembered(), 'true')
-  await press('Polls', a)
-  assert.equal(tabA.calls.at(-1).contractType, 'POLL')
-  assert.equal(remembered(), 'true')
-
-  // "Reset filters" there is the person saying so, and is written.
-  await press('Reset filters', a)
-  assert.equal(tabA.controls.filters.contractType, 'ALL')
-  assert.equal(remembered(), 'false')
-
-  // So is choosing it there, either way.
-  await press(SHOW, a)
-  assert.equal(remembered(), 'true')
-  await press(FOLD, a)
-  assert.equal(remembered(), 'false')
-})
-
-test('a tab that still shows hub markets cannot turn them back on for another tab', async () => {
-  const local = deviceStorage()
-  local.setItem(hubFold.SHOW_HUB_MARKETS_KEY, 'true')
-  const tabA = browsePageFixture({}, [hubMarket, plainMarket], local)
-  await tabA.mount()
-  const tabB = browsePageFixture({}, [hubMarket, plainMarket], local)
-  const b = (await tabB.mount()).element
-  await press(FOLD, b)
-  assert.equal(local.getItem(hubFold.SHOW_HUB_MARKETS_KEY), 'false')
-
-  // The first tab still shows them. Changing its other filters, and putting
-  // them back, is not a choice about hub markets.
-  assert.equal(tabA.controls.filters.showHubMarkets, true)
-  await act(async () =>
-    tabA.controls.onFilters({ ...tabA.controls.filters, status: 'closed' })
-  )
-  await act(async () =>
-    tabA.controls.onFilters({ ...tabA.controls.filters, status: 'open' })
-  )
-  assert.equal(local.getItem(hubFold.SHOW_HUB_MARKETS_KEY), 'false')
-})
-
-test('"Clear search and filters" in a tab that never touched the choice still clears it', async () => {
-  const local = deviceStorage()
-  // An empty result in the first tab, folded. The second tab turns hub
-  // markets on.
-  const tabA = browsePageFixture({ f: 'closed' }, [], local)
-  const a = (await tabA.mount()).element
-  const tabB = browsePageFixture({}, [hubMarket, plainMarket], local)
-  const b = (await tabB.mount()).element
-  await press(SHOW, b)
-  assert.equal(local.getItem(hubFold.SHOW_HUB_MARKETS_KEY), 'true')
-  assert.equal(tabA.controls.filters.showHubMarkets, false)
-
-  await press('Clear search and filters', a)
-  assert.equal(tabA.controls.filters.status, 'open')
-  assert.equal(local.getItem(hubFold.SHOW_HUB_MARKETS_KEY), 'false')
-})
-
-test('with storage blocked the hub-markets choice lasts for the visit, like the other filters', async () => {
-  const memory = visitMemory()
-  const page = browsePageFixture(
-    {},
-    [hubMarket, plainMarket],
-    undefined,
-    memory
-  )
-  await page.mount()
-  assert.deepEqual(marketsShown(), ['plain'])
-  await press('Show them here')
-  assert.deepEqual(marketsShown(), ['hub', 'plain'])
-  await leavePage()
-
-  // Back on Browse in the same visit: still shown.
-  const again = browsePageFixture(
-    {},
-    [hubMarket, plainMarket],
-    undefined,
-    memory
-  )
-  await again.mount()
-  assert.deepEqual(marketsShown(), ['hub', 'plain'])
-  assert.equal(again.controls.filters.showHubMarkets, true)
-  await press('Reset filters')
-  assert.deepEqual(marketsShown(), ['plain'])
-  await leavePage()
-
-  // A new page load has nothing to remember it by.
-  const reloaded = browsePageFixture({}, [hubMarket, plainMarket])
-  await reloaded.mount()
-  assert.deepEqual(marketsShown(), ['plain'])
-  await press(SHOW)
-  assert.deepEqual(marketsShown(), ['hub', 'plain'])
-})
-
-test('with storage blocked, filters set by a link or a wider search still leave the choice alone', async () => {
-  const memory = visitMemory()
-  // Turned on during a search that finds nothing, then the search is widened.
-  const search = browsePageFixture(
-    { q: 'nothing like this', f: 'closed' },
-    [],
-    undefined,
-    memory
-  )
-  await search.mount()
-  await press(SHOW)
-  assert.equal(search.controls.filters.showHubMarkets, true)
-  await press('Search all markets')
-  assert.equal(search.calls.at(-1).filter, 'all')
-  assert.equal(search.controls.filters.showHubMarkets, true)
-  await leavePage()
-
-  // Back on Browse in the same visit, through a link that sets a filter.
-  const linked = browsePageFixture(
-    { ct: 'BINARY' },
-    [hubMarket, plainMarket],
-    undefined,
-    memory
-  )
-  await linked.mount()
-  assert.equal(linked.controls.filters.contractType, 'BINARY')
-  assert.equal(linked.controls.filters.showHubMarkets, true)
-  assert.deepEqual(marketsShown(), ['hub', 'plain'])
-})
-
-test('perps stay in the general list; small house sports and race markets fold', async () => {
-  const page = browsePageFixture({}, [perpMarket, hubMarket, plainMarket])
-  await page.mount()
-  assert.deepEqual(marketsShown(), ['perp', 'plain'])
-  assert.ok(document.body.textContent.includes('1 market in hubs'))
-  await press('Show them here')
-  assert.deepEqual(marketsShown(), ['perp', 'hub', 'plain'])
-  // Popular house markets were never folded.
+  for (const [i, destination] of [
+    'sports',
+    'election',
+    'perps',
+    'explore',
+  ].entries()) {
+    assert.equal(elements[i].tagName, 'A')
+    assert.equal(elements[i].getAttribute('href'), `/${destination}`)
+    await click(elements[i])
+    assert.deepEqual(page.tracked.at(-1), {
+      name: 'click browse hub card',
+      destination,
+      placement: 'pill',
+    })
+  }
+  const category = elements[4]
+  await click(category)
+  assert.equal(category.getAttribute('aria-pressed'), 'true')
   assert.equal(
-    hubFold.isHubMarket({ ...hubMarket, uniqueBettorCount: 20 }),
-    false
+    page.calls.at(-1).gids,
+    topics.SEARCH_TOPICS_TO_SUBTOPICS[categories[0]]
+      .flatMap((t) => t.groupIds)
+      .join(',')
   )
-  assert.equal(hubFold.isHubMarket(perpMarket), false)
-  assert.equal(
-    hubFold.isHubMarket({ ...hubMarket, creatorUsername: 'ManifoldPolitics' }),
-    true
+  assert.deepEqual(page.tracked.at(-1), {
+    name: 'browse v2 topic',
+    topic: `cat:${category.textContent}`,
+  })
+  await click(category)
+  assert.equal(category.getAttribute('aria-pressed'), 'false')
+  assert.equal(page.calls.at(-1).gids, undefined)
+  assert.deepEqual(page.tracked.at(-1), {
+    name: 'browse v2 topic',
+    topic: 'all',
+  })
+  await act(async () =>
+    reactProps(document.querySelector('input[type=search]')).onChange({
+      target: { value: 'weather' },
+    })
+  )
+  assert.equal(pillRow(), null)
+})
+
+test('sort chips and More follow the specified order, with For you only when signed in', async () => {
+  for (const signedIn of [true, false]) {
+    const page = browsePageFixture({}, [], undefined, undefined, {
+      user: signedIn ? user : null,
+    })
+    await page.mount()
+    const bar = document.querySelector('[aria-label="Sort markets"]')
+    assert.deepEqual(
+      [...bar.querySelectorAll(':scope > button')].map((b) => b.textContent),
+      [...(signedIn ? ['For you'] : []), 'Best', 'Hot', 'New', 'Closing soon']
+    )
+    const more = bar.lastElementChild
+    assert.deepEqual(
+      [...more.querySelectorAll('button')].map((b) => b.textContent),
+      [
+        'More',
+        'Random',
+        'Least active',
+        'Liquidity',
+        'Most traders',
+        '24h volume',
+        'Moving today',
+      ]
+    )
+    await press('Least active', more)
+    assert.equal(page.calls.at(-1).sort, 'least-active')
+    await leavePage()
+  }
+})
+
+test('sort links select their chip or More option and reach the search API', async () => {
+  for (const [sort, label] of [
+    ['score', 'Best'],
+    ['freshness-score', 'Hot'],
+    ['newest', 'New'],
+    ['close-date', 'Closing soon'],
+    ['random', 'Random'],
+    ['least-active', 'Least active'],
+    ['liquidity', 'Liquidity'],
+    ['most-popular', 'Most traders'],
+    ['24-hour-vol', '24h volume'],
+    ['daily-score', 'Moving today'],
+  ]) {
+    const page = browsePageFixture({ s: sort })
+    await page.mount()
+    assert.equal(marketSearchTypes.searchProps.parse({ sort }).sort, sort)
+    assert.equal(page.calls.at(-1).sort, sort)
+    assert.equal(
+      document.querySelector(
+        '[aria-label="Sort markets"] [aria-pressed="true"]'
+      ).textContent,
+      label
+    )
+    await leavePage()
+  }
+})
+
+test('For you, Best and Hot have one feed with no shelves on desktop or phone', async () => {
+  const rows = numberedMarkets(plainMarket, 12)
+  for (const mobile of [false, true]) {
+    const page = browsePageFixture({}, rows, undefined, undefined, {
+      user,
+      mobile,
+    })
+    await page.mount()
+    for (const lens of ['For you', 'Best', 'Hot']) {
+      const before = page.calls.length
+      await press(lens, document.querySelector('[aria-label="Sort markets"]'))
+      assert.equal(page.calls.length, before + 1)
+      assert.deepEqual(marketsShown(), ids(rows))
+      assert.equal(document.querySelector('aside'), null)
+      assert.deepEqual(
+        [...document.querySelectorAll('h2, h3')].map((h) => h.textContent),
+        [lens]
+      )
+    }
+    await leavePage()
+  }
+})
+
+test('the cap fills the earliest available rows in order and exempts markets with 200 traders', () => {
+  const sports = numberedMarkets(
+    { ...sportsMarket, uniqueBettorCount: 199 },
+    12
+  )
+  const exempt = { ...sportsMarket, id: 'exempt', uniqueBettorCount: 200 }
+  const ordinary = numberedMarkets(plainMarket, 65)
+  const input = [...sports.slice(0, 5), exempt, ...sports.slice(5), ...ordinary]
+  const rows = Array.from(house.capSportsMarkets(input, false))
+  const capped = new Set(sports)
+  assert.equal(rows.length, input.length)
+  assert.deepEqual(
+    rows.filter((c) => capped.has(c)),
+    sports
+  )
+  assert.deepEqual(
+    rows.filter((c) => !capped.has(c)),
+    [exempt, ...ordinary]
+  )
+  assert.deepEqual(rows.slice(0, 4), [...sports.slice(0, 3), exempt])
+  assert.deepEqual(
+    rows.flatMap((c, i) => (capped.has(c) ? [i] : [])),
+    [0, 1, 2, 20, 21, 22, 40, 41, 42, 60, 61, 62]
+  )
+  for (let i = 0; i < rows.length; i++)
+    assert.ok(rows.slice(i, i + 20).filter((c) => capped.has(c)).length <= 3)
+})
+
+test('only the exhausted tail may exceed the cap, and every held market returns in order', () => {
+  const sports = numberedMarkets(sportsMarket, 8)
+  const ordinary = numberedMarkets(plainMarket, 5)
+  const input = [...sports, ...ordinary]
+  const prefix = [...sports.slice(0, 3), ...ordinary]
+  assert.deepEqual(ids(house.capSportsMarkets(input, false)), ids(prefix))
+  assert.deepEqual(
+    ids(house.capSportsMarkets(input, true)),
+    ids([...prefix, ...sports.slice(3)])
+  )
+})
+
+test('only the general For you, Best and Hot feeds cap sports, after exclusions and house settings', async () => {
+  const sports = numberedMarkets(sportsMarket, 6)
+  const ordinary = numberedMarkets(plainMarket, 33)
+  const input = [...sports, politicsMarket, ...ordinary]
+  const page = browsePageFixture({}, input, undefined, undefined, {
+    user,
+    isExcluded: (c) => c.id === ordinary[0].id,
+  })
+  await page.mount()
+  await choose('politics', 'Hide')
+  const eligible = [...sports, ...ordinary.slice(1)]
+  for (const lens of ['For you', 'Best', 'Hot']) {
+    await press(lens, document.querySelector('[aria-label="Sort markets"]'))
+    assert.deepEqual(
+      marketsShown(),
+      ids([
+        ...sports.slice(0, 3),
+        ...ordinary.slice(1, 18),
+        ...sports.slice(3),
+        ...ordinary.slice(18),
+      ])
+    )
+  }
+  await choose('sports', 'Hide')
+  assert.deepEqual(marketsShown(), ids(ordinary.slice(1)))
+  await choose('sports', 'Show')
+  for (const label of [
+    'New',
+    'Closing soon',
+    'Random',
+    'Least active',
+    'Liquidity',
+    'Most traders',
+    '24h volume',
+    'Moving today',
+  ]) {
+    await press(label, document.querySelector('[aria-label="Sort markets"]'))
+    assert.deepEqual(marketsShown(), ids(eligible), label)
+  }
+  await leavePage()
+  for (const query of [{ q: 'weather' }, { tf: 'sports' }, { ct: 'BINARY' }]) {
+    await browsePageFixture(query, input).mount()
+    assert.deepEqual(marketsShown(), ids(input))
+    await leavePage()
+  }
+})
+
+test('a failed page and its pending retry hold the queue until a successful final page', async () => {
+  const sports = numberedMarkets(sportsMarket, 40)
+  const ordinary = numberedMarkets(plainMarket, 18)
+  const retry = deferred()
+  let attempts = 0
+  const page = browsePageFixture({}, ({ offset }) => {
+    if (offset === 0) return sports
+    if (++attempts === 1) throw Error('offline')
+    return retry.promise
+  })
+  await page.mount()
+  const first = ids(sports.slice(0, 3))
+  assert.deepEqual(marketsShown(), first)
+  await press('Load more')
+  assert.match(
+    document.querySelector('[role=alert]').textContent,
+    /More markets failed/
+  )
+  assert.deepEqual(marketsShown(), first)
+  await press('Try again')
+  assert.equal(attempts, 2)
+  assert.deepEqual(marketsShown(), first)
+  await act(async () => retry.resolve(ordinary))
+  assert.deepEqual(
+    page.calls.map((p) => p.offset),
+    [0, 40, 40]
+  )
+  assert.deepEqual(
+    marketsShown(),
+    ids([
+      ...sports.slice(0, 3),
+      ...ordinary.slice(0, 17),
+      ...sports.slice(3, 6),
+      ordinary[17],
+      ...sports.slice(6),
+    ])
   )
 })
 
 test('every screen opens on the list, and a chosen layout is kept', async () => {
   const local = deviceStorage()
-  // Desktop and phone, with no choice made: the list.
+  local.setItem('browse-v2-layout', JSON.stringify('cards'))
+  // A choice from the previous layout key is ignored on every screen.
   for (const mobile of [false, true]) {
     const page = browsePageFixture({}, [plainMarket], local, undefined, {
       mobile,
@@ -792,7 +983,8 @@ test('every screen opens on the list, and a chosen layout is kept', async () => 
   // Choosing cards is remembered, on both.
   const page = browsePageFixture({}, [plainMarket], local)
   await page.mount()
-  await act(async () => page.controls.onLayout('cards'))
+  await click(document.querySelector('[aria-label="Card view"]'))
+  assert.equal(local.getItem('browse-v2-layout-v3'), JSON.stringify('cards'))
   assert.deepEqual(layoutsShown(), ['cards'])
   await leavePage()
   for (const mobile of [false, true]) {
@@ -805,42 +997,9 @@ test('every screen opens on the list, and a chosen layout is kept', async () => 
   }
 })
 
-test('pressing the hub chip a stale tab already shows as chosen still chooses it', async () => {
+test('hydration restores both house settings without writing either', async () => {
   const local = deviceStorage()
-  const remembered = () => local.getItem(hubFold.SHOW_HUB_MARKETS_KEY)
-  // Both tabs folded; the second turns hub markets on.
-  const tabA = browsePageFixture({}, [hubMarket, plainMarket], local)
-  const a = (await tabA.mount()).element
-  const tabB = browsePageFixture({}, [hubMarket, plainMarket], local)
-  const b = (await tabB.mount()).element
-  await press(SHOW, b)
-  assert.equal(remembered(), 'true')
-
-  // The first tab still shows "In their hubs" as chosen. Pressing it is the
-  // person choosing it, and is written.
-  assert.equal(tabA.controls.filters.showHubMarkets, false)
-  await press(FOLD, a)
-  assert.equal(remembered(), 'false')
-
-  // The same the other way round: the second tab still shows "Show in this
-  // list" as chosen, and pressing it is written.
-  assert.equal(tabB.controls.filters.showHubMarkets, true)
-  await press(SHOW, b)
-  assert.equal(remembered(), 'true')
-  await press(FOLD, b)
-  await press(SHOW, a)
-  assert.equal(remembered(), 'true')
-  await press(FOLD, b)
-  assert.equal(remembered(), 'false')
-  // "Show them here" in a tab that already shows them is not offered, and a
-  // tab that is folded offers it and writes it.
-  await press('Show them here', b)
-  assert.equal(remembered(), 'true')
-})
-
-test('on a full page load the remembered hub choice comes back after the first render, and loading writes nothing', async () => {
-  const local = deviceStorage()
-  local.setItem(hubFold.SHOW_HUB_MARKETS_KEY, 'true')
+  for (const account of settings) local.setItem(storageKey(account), 'true')
   const writes = []
   const watched = {
     getItem: local.getItem,
@@ -875,23 +1034,13 @@ test('on a full page load the remembered hub choice comes back after the first r
       },
     },
   })
-  const page = browsePageFixture(
-    {},
-    [hubMarket, plainMarket],
-    watched,
-    undefined,
-    {
-      persistent: hook,
-    }
-  )
+  const page = browsePageFixture({}, houseExamples, watched, undefined, {
+    persistent: hook,
+  })
   await page.mount()
   assert.equal(firstRenders[0], false)
-  assert.deepEqual(marketsShown(), ['hub', 'plain'])
-  assert.equal(page.controls.filters.showHubMarkets, true)
-  assert.deepEqual(
-    writes.filter(([key]) => key === hubFold.SHOW_HUB_MARKETS_KEY),
-    []
-  )
+  assert.deepEqual(marketsShown(), ordinaryIds)
+  assert.deepEqual(writes, [])
 })
 
 test('the new search box sends the Classic search event once for each query typed, not for a restored or linked one', async () => {
@@ -900,8 +1049,7 @@ test('the new search box sends the Classic search event once for each query type
   // as React would.
   const box = () => {
     const input = document.querySelector('input[type="search"]')
-    const key = Object.keys(input).find((k) => k.startsWith('__reactProps'))
-    return { input, props: input[key] }
+    return { input, props: reactProps(input) }
   }
   const type = (value) =>
     act(async () => box().props.onChange({ target: { value } }))
@@ -943,7 +1091,7 @@ test('the new search box sends the Classic search event once for each query type
   assert.deepEqual(searches(back), [sent('climate change')])
 })
 
-test('Closing soonest preserves closing-week and substitutes open for all', async () => {
+test('Closing soon preserves closing-week and substitutes open for all', async () => {
   const f = browsePageFixture({ s: 'close-date', f: 'closing-week' })
   await f.mount()
   assert.equal(f.calls.at(-1).sort, 'close-date')

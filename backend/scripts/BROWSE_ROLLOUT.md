@@ -103,6 +103,16 @@ query the person only clicked into; `user_events` stores no path. So compare
 search between the arms per browser, counting distinct non-empty queries
 (trimmed, ignoring case) from any page, and only from that deploy on.
 
+The next New layout starts everyone on the list once and remembers later
+choices. Hub links and categories share a pill row. Closing soon moves to the
+main chips, and the three shelves are gone. Two Show/Hide settings replace the
+house-market fold. On For you, Best and Hot, the general list shows up to three
+Manifold sports markets per 20 rows. Markets with 200 or more traders are
+exempt, and any queue left after the final page appears at the end. Phone
+margins match Classic. More includes Least active, oldest activity first.
+Deploy the API before the web app. Note the production deploy time and read
+before and after it separately.
+
 ## Regression checks
 
 ```sh
