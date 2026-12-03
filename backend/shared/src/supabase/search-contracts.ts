@@ -825,6 +825,11 @@ export const sortFields: SortFields = {
     sortCallback: (c: Contract) => c.lastUpdatedTime,
     order: 'DESC',
   },
+  'least-active': {
+    sql: 'last_updated_time',
+    sortCallback: (c: Contract) => c.lastUpdatedTime,
+    order: 'ASC',
+  },
   'most-popular': {
     sql: 'unique_bettor_count',
     sortCallback: (c: Contract) => c.uniqueBettorCount,
