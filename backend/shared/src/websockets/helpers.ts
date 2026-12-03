@@ -200,3 +200,11 @@ export function broadcastNewPendingClarification(
 ) {
   broadcast(`contract/${contractId}/pending-clarification`, { clarification })
 }
+
+// The answers awaiting approval on a market changed (common/pending-answer.ts).
+// Carries nothing: a pending answer is for its submitter and the market's
+// reviewers only, and anyone can listen, so each client fetches what it's
+// allowed to see.
+export function broadcastPendingAnswersChanged(contractId: string) {
+  broadcast(`contract/${contractId}/pending-answers`, {})
+}

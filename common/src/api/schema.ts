@@ -70,6 +70,7 @@ import { type LinkPreview } from 'common/link-preview'
 import { LiquidityProvision } from 'common/liquidity-provision'
 import type { LiquidityWithdrawalPreview } from 'common/liquidity-withdrawal'
 import { CandidateBet } from 'common/new-bet'
+import type { PendingAnswer, PendingAnswerStatus } from 'common/pending-answer'
 import { Headline } from 'common/news'
 import { PERIODS } from 'common/period'
 import type { PerpTradeActivity } from 'common/perps/activity'
@@ -1193,7 +1194,10 @@ export const API = (_apiTypeCheck = {
     method: 'POST',
     visibility: 'public',
     authed: true,
-    returns: {} as { newAnswerId: string },
+    // Where the market's creator reviews new answers (answersNeedApproval)
+    // and the caller isn't the creator, the answer is held as a pending
+    // answer instead: nothing is added or charged until it's approved.
+    returns: {} as { newAnswerId: string } | { pendingAnswer: PendingAnswer },
     props: z
       .object({
         contractId: z.string().max(MAX_ANSWER_LENGTH),
@@ -4100,6 +4104,61 @@ export const API = (_apiTypeCheck = {
       })
       .strict(),
     returns: {} as { success: boolean },
+  },
+  // Answers held for a market creator's approval (common/pending-answer.ts).
+  // The creator and mods get every pending answer on the market; anyone else
+  // gets only their own.
+  'get-pending-answers': {
+    method: 'GET',
+    authed: true,
+    visibility: 'undocumented',
+    props: z
+      .object({
+        contractId: z.string(),
+      })
+      .strict(),
+    returns: [] as PendingAnswer[],
+  },
+  // By the creator or a mod. Adds the answer and charges its submitter.
+  'approve-pending-answer': {
+    method: 'POST',
+    authed: true,
+    visibility: 'undocumented',
+    props: z
+      .object({
+        pendingAnswerId: z.number(),
+      })
+      .strict(),
+    returns: {} as { newAnswerId: string },
+  },
+  // By the creator or a mod, to turn it down; by its submitter, to withdraw it.
+  'cancel-pending-answer': {
+    method: 'POST',
+    authed: true,
+    visibility: 'undocumented',
+    props: z
+      .object({
+        pendingAnswerId: z.number(),
+      })
+      .strict(),
+    returns: {} as { success: true },
+  },
+  // Scheduler -> API: approve a pending answer whose wait for the creator
+  // has run out. Not called by clients. The scheduler can't add the answer
+  // itself: that code lives in the API, and so does the websocket server its
+  // broadcasts go out on, so this must stay off the read-replica allowlist in
+  // url-map-config.yaml.
+  'internal-approve-pending-answer': {
+    method: 'POST',
+    visibility: 'private',
+    authed: false,
+    props: z
+      .object({
+        apiSecret: z.string().min(1),
+        pendingAnswerId: z.number(),
+      })
+      .strict(),
+    returns: {} as { status: PendingAnswerStatus },
   },
   'get-predictle-markets': {
     method: 'GET',

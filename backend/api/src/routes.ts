@@ -348,6 +348,12 @@ import {
   saveMarketDraft,
 } from './market-drafts'
 import {
+  approvePendingAnswer,
+  cancelPendingAnswer,
+  getPendingAnswers,
+  internalApprovePendingAnswer,
+} from './pending-answers'
+import {
   applyPendingClarification,
   cancelPendingClarification,
   getPendingClarifications,
@@ -649,6 +655,10 @@ export const handlers: { [k in APIPath]: APIHandler<k> } = {
   'get-pending-clarifications': getPendingClarifications,
   'apply-pending-clarification': applyPendingClarification,
   'cancel-pending-clarification': cancelPendingClarification,
+  'get-pending-answers': getPendingAnswers,
+  'approve-pending-answer': approvePendingAnswer,
+  'cancel-pending-answer': cancelPendingAnswer,
+  'internal-approve-pending-answer': internalApprovePendingAnswer,
   'get-predictle-markets': getPredictle,
   'save-predictle-result': savePredicleResult,
   'get-predictle-result': getPredictleResult,

@@ -6,6 +6,7 @@ import {
 } from 'api/helpers/bets'
 import { Answer, getMaximumAnswers } from 'common/answer'
 import { getCpmmInitialLiquidity } from 'common/antes'
+import { getBanTypesForAction, isUserBanned } from 'common/ban-utils'
 import { Bet, getNewBetId, LimitBet, maker } from 'common/bet'
 import {
   AddAnswerRefusal,
@@ -24,6 +25,7 @@ import { ContractMetric } from 'common/contract-metric'
 import { isAdminId } from 'common/envs/constants'
 import { noFees } from 'common/fees'
 import { getBetDownToOneMultiBetInfo } from 'common/new-bet'
+import { answerNeedsApproval, PendingAnswer } from 'common/pending-answer'
 import { canStaffAddSportsAnswers } from 'common/sports'
 import { convertBet } from 'common/supabase/bets'
 import { getAnswerCostFromLiquidity } from 'common/tier'
@@ -35,6 +37,8 @@ import { randomString } from 'common/util/random'
 import { groupBy, partition, sumBy, uniq } from 'lodash'
 import { createNewAnswerOnContractNotification } from 'shared/create-notification'
 import { betsQueue } from 'shared/helpers/fn-queue'
+import { createPendingAnswerNotification } from 'shared/notifications/create-pending-answer-notifications'
+import { submitPendingAnswer } from 'shared/pending-answers'
 import {
   bulkUpdateContractMetricsQuery,
   getContractMetrics,
@@ -74,13 +78,17 @@ import { getContractSupabase, getUser, log } from 'shared/utils'
 import {
   broadcastNewAnswer,
   broadcastOrders,
+  broadcastPendingAnswersChanged,
   broadcastUpdatedAnswers,
   broadcastUpdatedContract,
   broadcastUpdatedMetrics,
   broadcastUpdatedUser,
 } from 'shared/websockets/helpers'
 import { APIError, APIHandler } from './helpers/endpoint'
-import { onlyUsersWhoCanPerformAction } from './helpers/rate-limit'
+import {
+  getActiveUserBans,
+  onlyUsersWhoCanPerformAction,
+} from './helpers/rate-limit'
 import { redeemShares } from './redeem-shares'
 
 // (GPnn labels cite machine-checked proofs: https://github.com/evand/manifold-math/tree/main/cpmm-multi-2/proofs)
@@ -99,10 +107,106 @@ const createAnswerCpmmFull = async (
 ) => {
   log('Received ' + contractId + ' ' + text)
   const contract = await verifyContract(contractId, userId)
-  return await createAnswerCpmmMain(contract, text, userId)
+  if (
+    contract.outcomeType === 'MULTIPLE_CHOICE' &&
+    answerNeedsApproval(contract, userId)
+  )
+    return await holdAnswerForApproval(contract, text, userId)
+  const { newAnswerId, continuation } = await createAnswerCpmmMain(
+    contract,
+    text,
+    userId
+  )
+  return { result: { newAnswerId }, continue: continuation }
 }
 
-const verifyContract = async (contractId: string, creatorId: string) => {
+// Where the market's creator reviews new answers, anyone else's is kept as a
+// pending answer (common/pending-answer.ts) instead of being added: nothing
+// is charged and no pool changes until it's approved, which comes back
+// through createApprovedAnswer below.
+const holdAnswerForApproval = async (
+  contract: CPMMMultiContract,
+  text: string,
+  userId: string
+) => {
+  const pg = createSupabaseDirectClient()
+  const { pendingAnswer, submitter } = await submitPendingAnswer(
+    pg,
+    contract,
+    text,
+    userId
+  )
+  broadcastPendingAnswersChanged(contract.id)
+  const continuation = async () => {
+    await createPendingAnswerNotification(contract, submitter, pendingAnswer)
+  }
+  return { result: { pendingAnswer }, continue: continuation }
+}
+
+// A pending answer being approved, for createAnswerCpmmMain.
+type PendingAnswerApproval = {
+  pendingAnswerId: number
+  // The most its submitter agreed to pay for it (PendingAnswer.maxCost).
+  maxCost: number
+  // The creator or mod approving it; null when the wait they gave it ran out
+  // and it's approved automatically.
+  reviewerId: string | null
+}
+
+// Adds an answer that was held for approval, now that it has it, charging
+// its submitter what adding it costs today. Throws, changing nothing, if the
+// answer can't be added as things stand, or if it has been reviewed already.
+export const createApprovedAnswer = async (
+  pendingAnswer: PendingAnswer,
+  reviewerId: string | null
+) => {
+  const { id, contractId, userId, text, maxCost } = pendingAnswer
+  return await betsQueue.enqueueFn(async () => {
+    log('Approving pending answer ' + id + ' on ' + contractId)
+    // The checks adding an answer starts with (onlyUsersWhoCanPerformAction),
+    // made of its submitter as they are now: someone banned since they
+    // submitted it doesn't get an answer added. Worded for whoever is told.
+    const submitter = await getUser(userId)
+    if (!submitter || submitter.userDeleted)
+      throw new APIError(
+        403,
+        reviewerId
+          ? 'The user who submitted this answer no longer has an account'
+          : 'Your account has been deleted'
+      )
+    const bans = await getActiveUserBans(userId)
+    if (
+      getBanTypesForAction('createAnswer').some((type) =>
+        isUserBanned(bans, type)
+      )
+    )
+      throw new APIError(
+        403,
+        reviewerId
+          ? 'The user who submitted this answer is banned from creating answers'
+          : 'You are banned from creating answers'
+      )
+    // A reviewer's approval covers a market that has since been made
+    // creator-only. An automatic one doesn't: it adds the answer only where
+    // its submitter could add it themselves.
+    const contract = await verifyContract(
+      contractId,
+      userId,
+      reviewerId !== null
+    )
+    return await createAnswerCpmmMain(contract, text, userId, {
+      pendingAnswerId: id,
+      maxCost,
+      reviewerId,
+    })
+  }, [contractId, userId])
+}
+
+const verifyContract = async (
+  contractId: string,
+  creatorId: string,
+  approvedByReviewer = false
+) => {
   const contract = await getContractSupabase(contractId)
   if (!contract) throw new APIError(404, 'Contract not found')
   if (contract.token !== 'MANA') {
@@ -127,7 +231,8 @@ const verifyContract = async (contractId: string, creatorId: string) => {
     contract.addAnswersMode === 'ONLY_CREATOR' &&
     contract.creatorId !== creatorId &&
     !isAdminId(creatorId) &&
-    !canStaffAddSportsAnswers(contract, creatorId)
+    !canStaffAddSportsAnswers(contract, creatorId) &&
+    !approvedByReviewer
   ) {
     throw new APIError(403, 'Only the creator or an admin can create an answer')
   }
@@ -197,9 +302,15 @@ const sendPendingBroadcasts = (
 const createAnswerCpmmMain = async (
   contract: Awaited<ReturnType<typeof verifyContract>>,
   text: string,
-  creatorId: string
+  creatorId: string,
+  // Set when this is a pending answer being approved: `creatorId` is then
+  // its submitter, who may not be the one making the request.
+  approval?: PendingAnswerApproval
 ) => {
   const { shouldAnswersSumToOne } = contract
+  // Errors about the answer's creator are worded for whoever sees them: the
+  // creator themself, unless someone else is approving their pending answer.
+  const forReviewer = !!approval?.reviewerId
 
   // Chosen once, so a retried attempt inserts the same answer rather than a
   // second one under another id.
@@ -212,7 +323,7 @@ const createAnswerCpmmMain = async (
   // site meanwhile aborts it: at ~10 bets a second, every attempt failed. The
   // row locks below order it against the writers it actually overlaps with
   // instead.
-  const { newAnswer, user, pending } = await runTransactionWithRetries(
+  const { newAnswer, user, pending, cost } = await runTransactionWithRetries(
     async (pgTrans) => {
       const pending = newPendingBroadcasts()
       // Taken first, as bets take it (lockContractAndGetBetData): bets and
@@ -246,6 +357,28 @@ const createAnswerCpmmMain = async (
       // is about to change.
       if (resolved) throw new APIError(403, 'This market has already resolved')
       const currentContract = { ...contract, mechanism }
+
+      // An approval claims its pending answer here, in the transaction that
+      // adds the answer, so the two commit or roll back together: an answer
+      // that can't be added stays pending. Two approvals of one pending
+      // answer (a double click, or the creator's and the automatic one) queue
+      // on the contract lock above, and the second finds it's no longer
+      // pending. So does one that lost to a denial or a withdrawal, which
+      // change the same row in a single statement.
+      if (approval) {
+        const claimed = await pgTrans.oneOrNone(
+          `update pending_answers
+           set status = 'approved',
+             reviewed_time = now(),
+             reviewer_id = $2,
+             answer_id = $3
+           where id = $1 and status = 'pending'
+           returning id`,
+          [approval.pendingAnswerId, approval.reviewerId, id]
+        )
+        if (!claimed)
+          throw new APIError(409, 'This answer has already been reviewed')
+      }
 
       // Every row this transaction overwrites with values computed from what
       // it read (the answers' pools, the open orders' fills, the positions)
@@ -285,11 +418,31 @@ const createAnswerCpmmMain = async (
         answers.length
       )
 
+      // The submitter of a pending answer agreed to what an answer cost when
+      // they submitted it. The cost steps up with the market's liquidity, as
+      // much as tenfold, so an approval never charges them more than that.
+      if (approval && answerCost > approval.maxCost)
+        throw new APIError(
+          403,
+          `Adding an answer now costs M${answerCost}, more than the M${approval.maxCost} it cost when this one was submitted. It can be submitted again at the new cost.`
+        )
+
       const user = await getUser(creatorId, pgTrans)
-      if (!user) throw new APIError(401, 'Your account was not found')
+      if (!user)
+        throw new APIError(
+          401,
+          forReviewer
+            ? "The submitter's account was not found"
+            : 'Your account was not found'
+        )
 
       if (user.balance < answerCost)
-        throw new APIError(403, 'Insufficient balance, need M' + answerCost)
+        throw new APIError(
+          403,
+          forReviewer
+            ? `${user.name} doesn't have the M${answerCost} it costs to add this answer`
+            : 'Insufficient balance, need M' + answerCost
+        )
 
       pending.creator = await incrementBalance(
         pgTrans,
@@ -413,24 +566,27 @@ const createAnswerCpmmMain = async (
         ...(priced ? { shares: priced.shares } : {}),
       })
 
-      return { newAnswer, updatedAnswers, user, pending }
+      return { newAnswer, updatedAnswers, user, pending, cost: answerCost }
     },
     3,
     { mode: 'default' }
   )
   sendPendingBroadcasts(contract.id, pending)
+  if (approval) broadcastPendingAnswersChanged(contract.id)
 
   const continuation = async () => {
     await createNewAnswerOnContractNotification(
       newAnswer.id,
       user,
       text,
-      contract
+      contract,
+      // Whoever just approved it knows.
+      approval?.reviewerId ?? undefined
     )
     const pg = createSupabaseDirectClient()
     await followContractInternal(pg, contract.id, true, creatorId)
   }
-  return { result: { newAnswerId: newAnswer.id }, continue: continuation }
+  return { newAnswerId: newAnswer.id, cost, continuation }
 }
 
 async function createAnswerAndSumAnswersToOne(

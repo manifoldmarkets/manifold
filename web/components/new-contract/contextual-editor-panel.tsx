@@ -35,6 +35,10 @@ export type FormState = {
   liquidityTier: number
   shouldAnswersSumToOne?: boolean
   addAnswersMode?: 'DISABLED' | 'ONLY_CREATOR' | 'ANYONE'
+  // With 'ANYONE': hold other users' answers for the creator's approval, and
+  // optionally approve them automatically after this long.
+  answersNeedApproval?: boolean
+  answerAutoApproveMs?: number
   // Starting probability of each answer, in percent. Undefined means an even split.
   answerProbs?: number[]
   probability?: number

@@ -36,6 +36,7 @@ import {
 } from 'common/contract'
 import { ContractMetric, isSummary } from 'common/contract-metric'
 import { isAdminId, isModId } from 'common/envs/constants'
+import { answerNeedsApproval } from 'common/pending-answer'
 import { canStaffAddSportsAnswers } from 'common/sports'
 import { User } from 'common/user'
 import { buildArray } from 'common/util/array'
@@ -63,6 +64,7 @@ import { LoadingIndicator } from 'web/components/widgets/loading-indicator'
 import { useIsAdvancedTrader } from 'web/hooks/use-is-advanced-trader'
 import { useIsClient } from 'web/hooks/use-is-client'
 import { useIsPageVisible } from 'web/hooks/use-page-visible'
+import { usePendingAnswers } from 'web/hooks/use-pending-answers'
 import { useAllSavedContractMetrics } from 'web/hooks/use-saved-contract-metrics'
 import { usePrivateUser, useUser } from 'web/hooks/use-user'
 import { useDisplayUserByIdOrAnswer } from 'web/hooks/use-user-supabase'
@@ -89,6 +91,7 @@ import {
   CreatorAndAnswerLabel,
 } from './answer-components'
 import { SearchCreateAnswerPanel } from './create-answer-panel'
+import { PendingAnswers } from './pending-answers'
 
 // the offset in which the top of answers is visible
 const SCROLL_OFFSET = 100
@@ -234,6 +237,21 @@ export const AnswersPanel = memo(function AnswersPanel(props: {
       unresolvedAnswers.length < getMaximumAnswers(shouldAnswersSumToOne)
   )
 
+  // Answers held for the creator's approval (common/pending-answer.ts): the
+  // user's own, or all of them for someone who can review them. Looked for
+  // where the creator reviews answers, and by the creator wherever answers
+  // can be added, as theirs to deal with after turning the reviews off.
+  const answersNeedApproval =
+    'answersNeedApproval' in contract && !!contract.answersNeedApproval
+  const { pendingAnswers, refresh: refreshPendingAnswers } = usePendingAnswers(
+    contract.id,
+    user?.id,
+    !hideSearch &&
+      !contract.isResolved &&
+      addAnswersMode !== 'DISABLED' &&
+      (answersNeedApproval || user?.id === contract.creatorId)
+  )
+
   const answersContainerRef = useRef<HTMLDivElement>(null)
   const previousQueryRef = useRef(query)
 
@@ -267,6 +285,8 @@ export const AnswersPanel = memo(function AnswersPanel(props: {
         <SearchCreateAnswerPanel
           contract={contract}
           canAddAnswer={canAddAnswer}
+          needsApproval={answerNeedsApproval(contract, user?.id)}
+          onAnswerHeld={refreshPendingAnswers}
           text={query}
           setText={setQuery}
           className={clsx(
@@ -280,6 +300,11 @@ export const AnswersPanel = memo(function AnswersPanel(props: {
           defaultSortModAction={!!user && user.id !== contract.creatorId}
         />
       )}
+      <PendingAnswers
+        contract={contract}
+        pendingAnswers={pendingAnswers}
+        refresh={refreshPendingAnswers}
+      />
       <Col ref={answersContainerRef}>
         {showNoAnswers ? (
           <div className="text-ink-500 p-4 pt-20 text-center">

@@ -45,6 +45,11 @@ function MultiSortDropdown(props: {
 export function SearchCreateAnswerPanel(props: {
   contract: MultiContract
   canAddAnswer: boolean
+  // The creator reviews new answers, and this user's would be held for
+  // their approval rather than added (common/pending-answer.ts).
+  needsApproval?: boolean
+  // An answer this user submitted is being held for approval.
+  onAnswerHeld?: () => void
   text: string
   setText: (text: string) => void
   setIsSearchOpen?: (isSearchOpen: boolean) => void
@@ -67,6 +72,8 @@ export function SearchCreateAnswerPanel(props: {
     showDefaultSort,
     setDefaultSort,
     defaultSortModAction,
+    needsApproval,
+    onAnswerHeld,
   } = props
 
   const canAddAnswer = props.canAddAnswer
@@ -82,18 +89,28 @@ export function SearchCreateAnswerPanel(props: {
     if (canSubmit) {
       setIsSubmitting(true)
 
+      let held = false
       try {
-        await api('market/:contractId/answer', {
+        const result = await api('market/:contractId/answer', {
           contractId: contract.id,
           text,
         })
         setText('')
+        if ('pendingAnswer' in result) {
+          held = true
+          toast.success(
+            "Sent to the creator for approval. You only pay if it's approved."
+          )
+          onAnswerHeld?.()
+        }
       } catch (e: any) {
         toast.error(e?.message || 'Error adding answer')
       }
 
       setIsSubmitting(false)
-      setSort('new')
+      // To the top of the list, where the new answer is. A held one isn't in
+      // the list yet.
+      if (!held) setSort('new')
     }
   }
 
@@ -107,6 +124,10 @@ export function SearchCreateAnswerPanel(props: {
   }
 
   const isCashContract = contract.token === 'CASH'
+  const answerCost = getAnswerCostFromLiquidity(
+    contract.totalLiquidity,
+    contract.answers.length
+  )
 
   const inputRef = useRef<HTMLInputElement>(null)
   const buttonsRef = useRef<HTMLDivElement>(null)
@@ -116,7 +137,7 @@ export function SearchCreateAnswerPanel(props: {
       const buttonsWidth = buttonsRef.current.offsetWidth
       inputRef.current.style.paddingRight = `${buttonsWidth + 8}px`
     }
-  }, [text, canAddAnswer])
+  }, [text, canAddAnswer, needsApproval])
 
   return (
     <Col className={clsx(className)}>
@@ -140,7 +161,9 @@ export function SearchCreateAnswerPanel(props: {
               isAddingAnswer
                 ? 'Enter new answer'
                 : canAddAnswer
-                ? 'Search or add answer'
+                ? needsApproval
+                  ? 'Search or suggest answer'
+                  : 'Search or add answer'
                 : 'Search answers'
             }
             onBlur={() => {
@@ -176,14 +199,11 @@ export function SearchCreateAnswerPanel(props: {
                   loading={isSubmitting}
                   onClick={withTracking(handleAddAnswerClick, 'submit answer')}
                 >
-                  <span className="">Add</span>
+                  <span className="">{needsApproval ? 'Suggest' : 'Add'}</span>
                   {text ? (
                     <span className="text-ink-200 dark:text-ink-800 ml-1">
                       <MoneyDisplay
-                        amount={getAnswerCostFromLiquidity(
-                          contract.totalLiquidity,
-                          contract.answers.length
-                        )}
+                        amount={answerCost}
                         isCashContract={isCashContract}
                       />
                     </span>
@@ -204,6 +224,13 @@ export function SearchCreateAnswerPanel(props: {
           <MultiSortDropdown sort={sort} setSort={setSort} />
         </div>
       </Row>
+      {canAddAnswer && needsApproval && (text || isAddingAnswer) && (
+        <div className="text-ink-500 px-2 pb-1 text-xs">
+          The creator reviews new answers. You pay{' '}
+          <MoneyDisplay amount={answerCost} isCashContract={isCashContract} />{' '}
+          only if yours is approved.
+        </div>
+      )}
       {showDefaultSort && (
         <Row
           className={clsx(

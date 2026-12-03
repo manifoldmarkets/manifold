@@ -16,6 +16,10 @@ import { MAX_ID_LENGTH } from 'common/group'
 import { MARKET_LINK_RELATIONS } from 'common/market-links'
 import { MAX_MULTI_NUMERIC_ANSWERS } from 'common/multi-numeric'
 import { MAX_ANSWER_PROB, MIN_ANSWER_PROB } from 'common/new-contract'
+import {
+  MAX_ANSWER_AUTO_APPROVE_MS,
+  MIN_ANSWER_AUTO_APPROVE_MS,
+} from 'common/pending-answer'
 import { MIN_PERP_LEVERAGE, PERP_MIN_CLOSE_FRACTION } from 'common/perps/amm'
 import { PERP_CREATOR_ACCOUNTS } from 'common/perps/creator-accounts'
 import {
@@ -137,6 +141,11 @@ export type FullMarket = LiteMarket & {
   answers?: ApiAnswer[]
   shouldAnswersSumToOne?: boolean
   addAnswersMode?: 'ANYONE' | 'ONLY_CREATOR' | 'DISABLED'
+  // Set where answers from anyone but the creator wait for the creator's
+  // approval, with how long they wait before they're approved automatically
+  // (unset: until the creator decides). See common/pending-answer.ts.
+  answersNeedApproval?: boolean
+  answerAutoApproveMs?: number
 
   // poll only
   options?: { text: string; votes: number }[]
@@ -296,6 +305,13 @@ export function toFullMarket(contract: Contract): FullMarket {
     multiValues = {
       shouldAnswersSumToOne: contract.shouldAnswersSumToOne,
       addAnswersMode: contract.addAnswersMode,
+      ...(contract.outcomeType === 'MULTIPLE_CHOICE' &&
+      contract.answersNeedApproval
+        ? {
+            answersNeedApproval: true,
+            answerAutoApproveMs: contract.answerAutoApproveMs,
+          }
+        : {}),
     }
   } else if (outcomeType === 'MULTIPLE_CHOICE') {
     multiValues = {
@@ -497,6 +513,14 @@ export const createNumericSchema = z.object({
   isLogScale: z.boolean().optional(),
 })
 
+// How long submitted answers wait for the creator before they're approved
+// automatically, where the creator reviews them.
+const answerAutoApproveMsSchema = z
+  .number()
+  .int()
+  .gte(MIN_ANSWER_AUTO_APPROVE_MS)
+  .lte(MAX_ANSWER_AUTO_APPROVE_MS)
+
 export const createMultiSchema = z.object({
   outcomeType: z.enum(['MULTIPLE_CHOICE']),
   answers: z.array(z.string().trim().min(1)).max(MAX_ANSWERS),
@@ -511,6 +535,11 @@ export const createMultiSchema = z.object({
   addAnswersMode: z
     .enum(['DISABLED', 'ONLY_CREATOR', 'ANYONE'])
     .default('DISABLED'),
+  // With addAnswersMode 'ANYONE': hold answers from anyone but the creator for
+  // the creator's approval, and optionally approve them automatically after
+  // this long (common/pending-answer.ts).
+  answersNeedApproval: z.boolean().optional(),
+  answerAutoApproveMs: answerAutoApproveMsSchema.optional(),
   shouldAnswersSumToOne: z.boolean().optional(),
   // Starting probability of each answer, in percent, in the same order as
   // `answers`. Defaults to an even split. For answers that sum to one these
@@ -634,6 +663,10 @@ export const updateMarketProps = z
     visibility: z.enum(['unlisted', 'public']).optional(),
     closeTime: z.number().optional(),
     addAnswersMode: z.enum(['ONLY_CREATOR', 'ANYONE']).optional(),
+    // Multiple choice markets only (common/pending-answer.ts). A null
+    // answerAutoApproveMs turns automatic approval off.
+    answersNeedApproval: z.boolean().optional(),
+    answerAutoApproveMs: answerAutoApproveMsSchema.nullable().optional(),
     coverImageUrl: z.string().or(z.null()).optional(),
     sort: z.string().optional(),
     description: z.string().optional(),

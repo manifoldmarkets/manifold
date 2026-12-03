@@ -29,6 +29,7 @@ import {
   validateContractForm,
   ValidationErrors,
 } from 'web/lib/validation/contract-validation'
+import { AnswerAutoApproveSelect } from '../answers/answer-auto-approve-select'
 import { POLL_SEE_RESULTS_ANSWER } from '../answers/answer-constants'
 import { Button } from '../buttons/button'
 import { BackButton } from '../contract/back-button'
@@ -122,6 +123,8 @@ export function NewContractPanel(props: {
     liquidityTier: 100, // Default to tier 0 (100 mana)
     shouldAnswersSumToOne: params?.shouldAnswersSumToOne ?? true,
     addAnswersMode: params?.addAnswersMode || 'DISABLED',
+    answersNeedApproval: params?.answersNeedApproval,
+    answerAutoApproveMs: params?.answerAutoApproveMs,
     answerProbs: params?.answerProbs,
     probability: 50,
     min: params?.min,
@@ -967,6 +970,14 @@ export function NewContractPanel(props: {
         payload.answers = filteredAnswers.map(({ text }) => text)
         payload.shouldAnswersSumToOne = formState.shouldAnswersSumToOne
         payload.addAnswersMode = formState.addAnswersMode
+        if (
+          formState.addAnswersMode === 'ANYONE' &&
+          formState.answersNeedApproval
+        ) {
+          payload.answersNeedApproval = true
+          if (formState.answerAutoApproveMs)
+            payload.answerAutoApproveMs = formState.answerAutoApproveMs
+        }
         if (formState.answerProbs)
           payload.answerProbs = filteredAnswers.map(
             ({ index }) => formState.answerProbs?.[index] ?? 0
@@ -1179,6 +1190,30 @@ export function NewContractPanel(props: {
                   }
                   className="w-fit"
                 />
+                {formState.addAnswersMode === 'ANYONE' && (
+                  <Row className="flex-wrap items-center gap-2">
+                    <ShortToggle
+                      size="sm"
+                      on={!!formState.answersNeedApproval}
+                      setOn={(value) =>
+                        updateField('answersNeedApproval', value)
+                      }
+                      ariaLabel="Approve new answers before they're added"
+                    />
+                    <span className="text-ink-600 text-xs">
+                      Approve new answers before they're added
+                    </span>
+                    <InfoTooltip text="Answers from other users wait for you to approve them. Nobody pays for an answer until it's approved. You can have them approved automatically after a while, in case you don't get to them." />
+                    {formState.answersNeedApproval && (
+                      <AnswerAutoApproveSelect
+                        value={formState.answerAutoApproveMs}
+                        onChange={(ms) =>
+                          updateField('answerAutoApproveMs', ms)
+                        }
+                      />
+                    )}
+                  </Row>
+                )}
               </Col>
             </Row>
           </Col>

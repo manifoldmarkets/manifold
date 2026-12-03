@@ -21,6 +21,7 @@ jest.mock('shared/helpers/fn-queue', () => ({
 }))
 jest.mock('api/helpers/rate-limit', () => ({
   onlyUsersWhoCanPerformAction: (_action: string, handler: unknown) => handler,
+  getActiveUserBans: jest.fn(),
 }))
 jest.mock('api/follow-contract', () => ({ followContractInternal: jest.fn() }))
 jest.mock('api/redeem-shares', () => ({
@@ -33,6 +34,10 @@ jest.mock('api/redeem-shares', () => ({
 jest.mock('shared/create-notification', () => ({
   createNewAnswerOnContractNotification: jest.fn(),
 }))
+jest.mock('shared/notifications/create-pending-answer-notifications', () => ({
+  createPendingAnswerNotification: jest.fn(),
+}))
+jest.mock('shared/pending-answers', () => ({ submitPendingAnswer: jest.fn() }))
 jest.mock('shared/helpers/user-contract-metrics', () => ({
   bulkUpdateContractMetricsQuery: jest.fn(() => 'select 1'),
   getContractMetrics: jest.fn(async () => []),
@@ -72,6 +77,7 @@ jest.mock('shared/supabase/users', () => ({
 jest.mock('shared/websockets/helpers', () => ({
   broadcastNewAnswer: jest.fn(),
   broadcastOrders: jest.fn(),
+  broadcastPendingAnswersChanged: jest.fn(),
   broadcastUpdatedAnswers: jest.fn(),
   broadcastUpdatedContract: jest.fn(),
   broadcastUpdatedMetrics: jest.fn(),
@@ -83,17 +89,20 @@ import { Answer } from 'common/answer'
 import { Bet, LimitBet } from 'common/bet'
 import { CPMMMultiContract } from 'common/contract'
 import { ContractMetric } from 'common/contract-metric'
-import { User } from 'common/user'
+import { PendingAnswer } from 'common/pending-answer'
+import { User, UserBan } from 'common/user'
 import { AuthedUser } from 'api/helpers/endpoint'
 import {
   addAnswerRefusalMessage,
   createAnswerCPMM,
+  createApprovedAnswer,
 } from 'api/create-answer-cpmm'
 import {
   getUnfilledBets,
   getUnfilledBetsAndUserBalances,
   updateMakers,
 } from 'api/helpers/bets'
+import { getActiveUserBans } from 'api/helpers/rate-limit'
 import { redeemShares } from 'api/redeem-shares'
 import {
   getAnswersForContract,
@@ -101,6 +110,9 @@ import {
   updateAnswer,
   updateAnswers,
 } from 'shared/supabase/answers'
+import { createNewAnswerOnContractNotification } from 'shared/create-notification'
+import { createPendingAnswerNotification } from 'shared/notifications/create-pending-answer-notifications'
+import { submitPendingAnswer } from 'shared/pending-answers'
 import { cancelLimitOrders, insertBet } from 'shared/supabase/bets'
 import { updateContract } from 'shared/supabase/contracts'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
@@ -115,6 +127,7 @@ import { insertLiquidity } from 'shared/supabase/liquidity'
 import {
   broadcastNewAnswer,
   broadcastOrders,
+  broadcastPendingAnswersChanged,
   broadcastUpdatedAnswers,
   broadcastUpdatedContract,
   broadcastUpdatedMetrics,
@@ -201,6 +214,8 @@ const trans = {
   one: jest.fn(
     async (): Promise<LockedContract> => ({ mechanism: 'cpmm-multi-2' })
   ),
+  // An approval's claim on its pending answer: the row, while it's pending.
+  oneOrNone: jest.fn(async (): Promise<{ id: number } | null> => ({ id: 7 })),
   map: jest.fn(async () => []),
   none: jest.fn(),
   multi: jest.fn(
@@ -248,6 +263,7 @@ beforeEach(() => {
   } as unknown as CPMMMultiContract
   mocked(getContractSupabase).mockResolvedValue(contract)
   mocked(getUser).mockResolvedValue(user)
+  mocked(getActiveUserBans).mockResolvedValue([])
 
   mocked(createSupabaseDirectClient).mockReturnValue({
     tx: async (opts: unknown, fn: (t: typeof trans) => Promise<unknown>) => {
@@ -324,6 +340,8 @@ const createAnswer = async () => {
     req
   )
   if (!('result' in response)) throw new Error('expected a result')
+  if (!('newAnswerId' in response.result))
+    throw new Error('expected the answer to be added')
   return response.result
 }
 
@@ -771,6 +789,292 @@ describe('createAnswerCPMM', () => {
     await expectRefusedWith(
       `Can't add an answer while Other is at 0.5%. It needs about 1.1%: the listed answers can't give up enough of their prices to make room for a new one.`
     )
+  })
+})
+
+// A market whose creator reviews new answers, or the default market with
+// other fields changed.
+const useMarket = async (fields: Partial<CPMMMultiContract>) =>
+  mocked(getContractSupabase).mockResolvedValue({
+    ...(await getContractSupabase('c1')),
+    ...fields,
+  } as CPMMMultiContract)
+
+const addAnswerAs = (uid: string) =>
+  createAnswerCPMM(
+    { contractId: 'c1', text: 'New answer' },
+    { uid } as AuthedUser,
+    req
+  )
+
+describe('an answer on a market whose creator reviews new answers', () => {
+  const pendingAnswer: PendingAnswer = {
+    id: 7,
+    contractId: 'c1',
+    userId: 'u1',
+    text: 'New answer',
+    createdTime: 1,
+    maxCost: 100,
+    status: 'pending',
+  }
+
+  beforeEach(async () => {
+    await useMarket({ answersNeedApproval: true })
+    mocked(submitPendingAnswer).mockResolvedValue({
+      pendingAnswer,
+      submitter: user,
+    })
+  })
+
+  it('is held for approval, charging and adding nothing, and the creator is told', async () => {
+    const response = await addAnswerAs('u1')
+    if (!('result' in response)) throw new Error('expected a result')
+    expect(response.result).toEqual({ pendingAnswer })
+
+    const [, contract, text, userId] = mocked(submitPendingAnswer).mock.calls[0]
+    expect([contract.id, text, userId]).toEqual(['c1', 'New answer', 'u1'])
+    // No transaction: nothing about the market or the user changes.
+    expect(txOptions).toHaveLength(0)
+    expect(incrementBalance).not.toHaveBeenCalled()
+    expect(insertAnswer).not.toHaveBeenCalled()
+    expect(broadcastCount()).toBe(0)
+    expect(broadcastPendingAnswersChanged).toHaveBeenCalledWith('c1')
+
+    expect(createPendingAnswerNotification).not.toHaveBeenCalled()
+    await response.continue()
+    expect(createPendingAnswerNotification).toHaveBeenCalledWith(
+      contract,
+      user,
+      pendingAnswer
+    )
+    expect(createNewAnswerOnContractNotification).not.toHaveBeenCalled()
+  })
+
+  it("goes straight in when it's the creator's own", async () => {
+    const response = await addAnswerAs('creator')
+    if (!('result' in response)) throw new Error('expected a result')
+    expect(response.result).toHaveProperty('newAnswerId')
+    expect(submitPendingAnswer).not.toHaveBeenCalled()
+    expect(insertAnswer).toHaveBeenCalledTimes(1)
+    // Nothing was pending, so there's no claim and no news of one.
+    expect(trans.oneOrNone).not.toHaveBeenCalled()
+    expect(broadcastPendingAnswersChanged).not.toHaveBeenCalled()
+  })
+
+  it('goes straight in where only the creator may add answers, as before', async () => {
+    // The flag does nothing without addAnswersMode 'ANYONE'.
+    await useMarket({
+      answersNeedApproval: true,
+      addAnswersMode: 'ONLY_CREATOR',
+    })
+    await expect(addAnswerAs('u1')).rejects.toMatchObject({
+      code: 403,
+      message: 'Only the creator or an admin can create an answer',
+    })
+    await addAnswerAs('creator')
+    expect(submitPendingAnswer).not.toHaveBeenCalled()
+    expect(insertAnswer).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('createApprovedAnswer', () => {
+  // What an answer costs on the default market, which is what gets charged.
+  const cost = getAnswerCostFromLiquidity(1000, initialAnswers().length)
+  const pendingAnswer: PendingAnswer = {
+    id: 7,
+    contractId: 'c1',
+    userId: 'u1',
+    text: 'Held answer',
+    createdTime: 1,
+    maxCost: cost,
+    status: 'pending',
+  }
+  const ban = (ban_type: UserBan['ban_type']) =>
+    ({ ban_type, end_time: null, ended_at: null } as UserBan)
+
+  const expectNothingWritten = () => {
+    expect(incrementBalance).not.toHaveBeenCalled()
+    expect(insertAnswer).not.toHaveBeenCalled()
+    expect(updateContract).not.toHaveBeenCalled()
+    expect(broadcastCount()).toBe(0)
+    expect(broadcastPendingAnswersChanged).not.toHaveBeenCalled()
+  }
+
+  it("claims the pending answer in the answer's own transaction, under the contract lock", async () => {
+    // The market is read needing approval, and the answer is the submitter's.
+    await useMarket({ answersNeedApproval: true })
+    const { newAnswerId } = await createApprovedAnswer(pendingAnswer, 'creator')
+
+    expect(submitPendingAnswer).not.toHaveBeenCalled()
+    expect(txOptions).toHaveLength(1)
+    expect(trans.oneOrNone).toHaveBeenCalledTimes(1)
+    const [sql, args] = trans.oneOrNone.mock.calls[0] as unknown as [
+      string,
+      unknown[]
+    ]
+    expect(sql.replace(/\s+/g, ' ')).toMatch(
+      /update pending_answers set status = 'approved', reviewed_time = now\(\), reviewer_id = \$2, answer_id = \$3 where id = \$1 and status = 'pending' returning id/
+    )
+    expect(args).toEqual([7, 'creator', newAnswerId])
+
+    // After the contract lock, which orders two approvals of one pending
+    // answer, and before anything is read or charged.
+    const claim = trans.oneOrNone.mock.invocationCallOrder[0]
+    expect(trans.one.mock.invocationCallOrder[0]).toBeLessThan(claim)
+    expect(claim).toBeLessThan(trans.multi.mock.invocationCallOrder[0])
+    expect(claim).toBeLessThan(callOrder(incrementBalance)[0])
+
+    const inserted = mocked(insertAnswer).mock.calls[0][1] as Answer
+    expect(inserted).toMatchObject({
+      id: newAnswerId,
+      userId: 'u1',
+      text: 'Held answer',
+    })
+  })
+
+  it('charges its submitter what an answer costs now, and says how much', async () => {
+    // Cheaper than when it was submitted: they pay the lower cost.
+    const { cost: charged } = await createApprovedAnswer(
+      { ...pendingAnswer, maxCost: cost * 10 },
+      'creator'
+    )
+    expect(charged).toBe(cost)
+    const [, userId, deltas] = mocked(incrementBalance).mock.calls[0]
+    expect(userId).toBe('u1')
+    expect(deltas).toEqual({ balance: -cost, totalDeposits: -cost })
+  })
+
+  it('announces the change to the pending answers once the answer has committed', async () => {
+    commitsToFail = 1
+    await createApprovedAnswer(pendingAnswer, 'creator')
+    // The failed attempt claimed it too, and rolled that back with the rest.
+    expect(trans.oneOrNone).toHaveBeenCalledTimes(2)
+    expect(trans.oneOrNone.mock.calls[0]).toEqual(trans.oneOrNone.mock.calls[1])
+    expect(broadcastPendingAnswersChanged).toHaveBeenCalledTimes(1)
+    expect(broadcastPendingAnswersChanged).toHaveBeenCalledWith('c1')
+    expect(broadcastNewAnswer).toHaveBeenCalledTimes(1)
+  })
+
+  it('tells the followers about the new answer, but not the reviewer who approved it', async () => {
+    const approved = await createApprovedAnswer(pendingAnswer, 'creator')
+    await approved.continuation()
+    expect(mocked(createNewAnswerOnContractNotification).mock.calls[0]).toEqual(
+      [approved.newAnswerId, user, 'Held answer', expect.anything(), 'creator']
+    )
+
+    // Nobody approved an automatic one, so nobody is left out.
+    const automatic = await createApprovedAnswer(pendingAnswer, null)
+    await automatic.continuation()
+    expect(
+      mocked(createNewAnswerOnContractNotification).mock.calls[1][4]
+    ).toBeUndefined()
+    expect(trans.oneOrNone.mock.calls[1]).toEqual([
+      expect.any(String),
+      [7, null, automatic.newAnswerId],
+    ])
+  })
+
+  it('refuses, writing nothing, when it has already been reviewed', async () => {
+    // Approved, declined or withdrawn while this waited for the market.
+    trans.oneOrNone.mockResolvedValueOnce(null)
+    await expect(
+      createApprovedAnswer(pendingAnswer, 'creator')
+    ).rejects.toMatchObject({
+      code: 409,
+      message: 'This answer has already been reviewed',
+    })
+    expect(txOptions).toHaveLength(1)
+    expect(getAnswersForContract).not.toHaveBeenCalled()
+    expectNothingWritten()
+  })
+
+  it('never charges more than an answer cost when it was submitted', async () => {
+    // Liquidity added since has stepped the cost up.
+    expect(cost).toBeGreaterThan(25)
+    await expect(
+      createApprovedAnswer({ ...pendingAnswer, maxCost: 25 }, 'creator')
+    ).rejects.toMatchObject({
+      code: 403,
+      message: `Adding an answer now costs M${cost}, more than the M25 it cost when this one was submitted. It can be submitted again at the new cost.`,
+    })
+    expectNothingWritten()
+  })
+
+  it("says whose balance is short to a reviewer, and 'yours' to the submitter", async () => {
+    const poor = { ...user, name: 'Ada', balance: cost - 1 } as User
+    mocked(getUser).mockResolvedValue(poor)
+    await expect(
+      createApprovedAnswer(pendingAnswer, 'creator')
+    ).rejects.toMatchObject({
+      code: 403,
+      message: `Ada doesn't have the M${cost} it costs to add this answer`,
+    })
+    // An automatic approval's failure is read by the submitter.
+    await expect(
+      createApprovedAnswer(pendingAnswer, null)
+    ).rejects.toMatchObject({
+      code: 403,
+      message: `Insufficient balance, need M${cost}`,
+    })
+    expectNothingWritten()
+  })
+
+  it('adds it to a market since made creator-only when a reviewer approves, not automatically', async () => {
+    await useMarket({ addAnswersMode: 'ONLY_CREATOR' })
+    await expect(
+      createApprovedAnswer(pendingAnswer, null)
+    ).rejects.toMatchObject({
+      code: 403,
+      message: 'Only the creator or an admin can create an answer',
+    })
+    expect(txOptions).toHaveLength(0)
+
+    await createApprovedAnswer(pendingAnswer, 'creator')
+    expect(insertAnswer).toHaveBeenCalledTimes(1)
+  })
+
+  it('refuses a market that has closed, whoever approves', async () => {
+    await useMarket({ closeTime: Date.now() - 1 })
+    for (const reviewerId of ['creator', null])
+      await expect(
+        createApprovedAnswer(pendingAnswer, reviewerId)
+      ).rejects.toMatchObject({ code: 403, message: 'Trading is closed' })
+    expect(txOptions).toHaveLength(0)
+  })
+
+  it('refuses a submitter who has been banned or deleted since', async () => {
+    // Each of the bans that stops someone adding an answer themselves.
+    for (const type of ['posting', 'marketControl', 'trading'] as const) {
+      mocked(getActiveUserBans).mockResolvedValueOnce([ban(type)])
+      await expect(
+        createApprovedAnswer(pendingAnswer, 'creator')
+      ).rejects.toMatchObject({
+        code: 403,
+        message:
+          'The user who submitted this answer is banned from creating answers',
+      })
+    }
+    mocked(getActiveUserBans).mockResolvedValueOnce([ban('trading')])
+    await expect(
+      createApprovedAnswer(pendingAnswer, null)
+    ).rejects.toMatchObject({
+      code: 403,
+      message: 'You are banned from creating answers',
+    })
+    // A ban that blocks nothing doesn't block this.
+    mocked(getActiveUserBans).mockResolvedValueOnce([ban('modAlert')])
+    await createApprovedAnswer(pendingAnswer, 'creator')
+    expect(txOptions).toHaveLength(1)
+
+    mocked(getUser).mockResolvedValue({ ...user, userDeleted: true } as User)
+    await expect(
+      createApprovedAnswer(pendingAnswer, 'creator')
+    ).rejects.toMatchObject({
+      code: 403,
+      message: 'The user who submitted this answer no longer has an account',
+    })
+    expect(txOptions).toHaveLength(1)
+    expect(getActiveUserBans).toHaveBeenCalledWith('u1')
   })
 })
 
