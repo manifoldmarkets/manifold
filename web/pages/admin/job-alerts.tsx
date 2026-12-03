@@ -142,6 +142,9 @@ function JobAlerts() {
   const noChannel = !channels.notification && !channels.push && !channels.email
   const stale = loading || !!previewError || !preview
   const recipients = preview?.recipients ?? 0
+  const totalReach = preview
+    ? preview.reach.notification + preview.reach.push + preview.reach.email
+    : 0
 
   const sendTest = async () => {
     setTesting(true)
@@ -151,6 +154,7 @@ function JobAlerts() {
       toast.success(
         sent ? `Test sent to you: ${describeCounts(sent)}` : 'Test sent to you.'
       )
+      if (sent?.failedEmails) toast.error('The test email failed to send.')
     } catch (e) {
       toast.error(errorMessage(e))
     } finally {
@@ -160,6 +164,12 @@ function JobAlerts() {
 
   const send = async () => {
     if (sending.current) return false
+    // The preview is refreshing (or failed) since the dialog opened: close
+    // it so the new preview is checked before sending.
+    if (stale || !preview) {
+      toast.error('The preview changed. Check it and send again.')
+      return true
+    }
     sending.current = true
     setIsSending(true)
     try {
@@ -168,6 +178,7 @@ function JobAlerts() {
         mode: 'send',
         alertId,
         expectedRecipients: recipients,
+        expectedAudienceKey: preview.audienceKey,
       })
       const sent = result.sent
       toast.success(sent ? `Sent: ${describeCounts(sent)}` : 'Sent.', {
@@ -194,7 +205,9 @@ function JobAlerts() {
         return true
       }
       toast.error(errorMessage(e))
-      return false
+      // Refused because the audience changed (or another send is running):
+      // close the dialog so the refreshed preview is checked first.
+      return e instanceof APIError && e.code === 409
     } finally {
       sending.current = false
       setIsSending(false)
@@ -362,6 +375,11 @@ function JobAlerts() {
                 </PreviewCard>
               )}
             </Row>
+            {channels.email && !preview.emailPreview && (
+              <p className="text-ink-600 text-sm">
+                No one in this audience gets email. Send a test to see it.
+              </p>
+            )}
             {channels.email && preview.emailPreview && (
               <PreviewCard label="Email" className="w-full">
                 <div className="text-ink-600 text-xs">
@@ -397,7 +415,12 @@ function JobAlerts() {
               recipients === 1 ? 'person' : 'people'
             }`,
             color: 'indigo',
-            disabled: stale || noChannel || recipients === 0 || alreadySent,
+            disabled:
+              stale ||
+              noChannel ||
+              recipients === 0 ||
+              totalReach === 0 ||
+              alreadySent,
           }}
           submitBtn={{
             label: 'Send now',

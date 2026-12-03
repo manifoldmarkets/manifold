@@ -1,3 +1,5 @@
+import { createHash } from 'crypto'
+import { getApiUrl } from 'common/api/utils'
 import { DOMAIN } from 'common/envs/constants'
 import {
   JOB_ALERT_NO_REGION,
@@ -60,16 +62,22 @@ export const adminJobAlert: APIHandler<'admin-job-alert'> = async (
   if (mode === 'test') {
     const me = await getMatches(pg, { onlyUserId: auth.uid })
     if (me.length === 0) throw new APIError(404, 'Your account was not found.')
-    // A test goes to you on every selected channel you can receive, whether
-    // or not you registered interest or turned job alerts off.
+    // A test goes to you whether or not you registered interest: in-app and
+    // email whenever selected (and you have an email address), push only if
+    // your job alert push setting and device allow it, since the push sender
+    // checks that again.
     const { privateUser } = me[0]
+    const { sendToMobile } = getNotificationDestinationsForUser(
+      privateUser,
+      REASON
+    )
     const test = {
       ...me[0],
       user: {
         ...me[0].user,
         channels: {
           notification: channels.notification,
-          push: channels.push && !!privateUser.pushToken,
+          push: channels.push && sendToMobile,
           email: channels.email && !!privateUser.email,
         },
       },
@@ -89,6 +97,7 @@ export const adminJobAlert: APIHandler<'admin-job-alert'> = async (
     return {
       recipients: 1,
       reach: countReach([test]),
+      audienceKey: getAudienceKey([test]),
       sample: [test.user],
       emailPreview: emailPreview(test, testMessage, url),
       sent,
@@ -104,11 +113,15 @@ export const adminJobAlert: APIHandler<'admin-job-alert'> = async (
     },
   }))
 
-  // Show the email as someone who'll actually get it would.
-  const emailExample = matches.find((m) => m.user.channels.email) ?? matches[0]
+  // Show the email as someone who'll actually get it would; none if nobody
+  // in this audience gets email.
+  const emailExample = matches.find((m) => m.user.channels.email)
+  const reach = countReach(matches)
+  const audienceKey = getAudienceKey(matches)
   const result = {
     recipients: matches.length,
-    reach: countReach(matches),
+    reach,
+    audienceKey,
     sample: matches.slice(0, SAMPLE_SIZE).map((m) => m.user),
     emailPreview: emailExample
       ? emailPreview(emailExample, message, url)
@@ -117,14 +130,39 @@ export const adminJobAlert: APIHandler<'admin-job-alert'> = async (
 
   if (mode === 'preview') return { ...result, history: await getHistory(pg) }
 
-  const { alertId, expectedRecipients } = props
+  const { alertId, expectedRecipients, expectedAudienceKey } = props
   if (!alertId) throw new APIError(400, 'Missing alertId.')
   if (expectedRecipients !== matches.length)
     throw new APIError(
       409,
       `${matches.length} people match now, not the ${expectedRecipients} previewed. Check the preview and send again.`
     )
+  // Same count but different people or channels than the preview showed.
+  if (expectedAudienceKey !== audienceKey)
+    throw new APIError(
+      409,
+      'Who this reaches has changed since the preview. Check the preview and send again.'
+    )
   if (matches.length === 0) throw new APIError(400, 'No one matches.')
+  if (reach.notification + reach.push + reach.email === 0)
+    throw new APIError(
+      400,
+      'No one in this audience gets any of the selected channels.'
+    )
+
+  // One send at a time: a send whose request timed out on the page may still
+  // be going out, and sending another now could reach the same people twice.
+  const inProgress = await pg.oneOrNone<{ id: string }>(
+    `select id from job_alert_sends
+     where finished_time is null
+       and created_time > now() - interval '30 minutes'
+     limit 1`
+  )
+  if (inProgress)
+    throw new APIError(
+      409,
+      'Another job alert is still sending. Check Recent sends and try again when it has finished.'
+    )
 
   const claimed = await pg.oneOrNone(
     `insert into job_alert_sends
@@ -195,6 +233,13 @@ export async function getMatches(
          where i.open_to_contact
            and coalesce((u.data->>'userDeleted')::boolean, false) = false
            and coalesce((u.data->>'isBannedFromPosting')::boolean, false) = false
+           and not exists (
+             select 1 from user_bans b
+             where b.user_id = i.user_id
+               and b.ban_type <> 'modAlert'
+               and b.ended_at is null
+               and (b.end_time is null or b.end_time > now())
+           )
            and (cardinality($1::text[]) = 0 or i.skills && $1::text[])
            and (cardinality($2::text[]) = 0 or i.interests && $2::text[])
            and (
@@ -246,6 +291,23 @@ function reachableChannels(
     push: channels.push && sendToMobile,
     email: channels.email && sendToEmail && !!privateUser.email,
   }
+}
+
+// Who the alert reaches and on which channels, as a short hash. The page
+// sends back the key it previewed, so a send can't reach different people
+// than the preview showed, even when the count is the same.
+function getAudienceKey(matches: Match[]) {
+  const entries = matches
+    .map(
+      (m) =>
+        `${m.user.userId}:${+m.user.channels.notification}${+m.user.channels
+          .push}${+m.user.channels.email}`
+    )
+    .sort()
+  return createHash('sha256')
+    .update(entries.join(','))
+    .digest('hex')
+    .slice(0, 32)
 }
 
 function countReach(matches: Match[]): JobAlertChannelCounts {
@@ -315,8 +377,17 @@ export async function sendJobAlert(
     const results = await Promise.all(
       email.slice(i, i + EMAIL_CONCURRENCY).map(async (m) => {
         const { to, subject, text } = emailPreview(m, message, url)
+        // With a signed link, mail clients can offer one-click unsubscribe
+        // (RFC 8058; the unsubscribe endpoint accepts the POST).
+        const unsubscribeUrl = getUnsubscribeUrl(m.user.userId, REASON)
+        const headers = unsubscribeUrl.startsWith(getApiUrl('unsubscribe'))
+          ? {
+              'h:List-Unsubscribe': `<${unsubscribeUrl}>`,
+              'h:List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+            }
+          : undefined
         try {
-          const result = await sendTextEmail(to, subject, text)
+          const result = await sendTextEmail(to, subject, text, headers)
           return result != null
         } catch (error) {
           log.error(`Job alert ${alertId}: email failed`, {

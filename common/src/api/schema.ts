@@ -2300,6 +2300,8 @@ export const API = (_apiTypeCheck = {
           .regex(/^[A-Za-z0-9_-]{8,40}$/)
           .optional(),
         expectedRecipients: z.number().int().min(0).optional(),
+        // send only: the preview's audienceKey (who it reaches, by channel).
+        expectedAudienceKey: z.string().max(100).optional(),
       })
       .strict(),
     returns: {} as JobAlertResult,

@@ -39,11 +39,16 @@ export const jobAlertMessageSchema = z
     body: z.string().trim().min(1).max(400),
     // A page on Manifold, e.g. /jobs. The notification, push and email all
     // link to it.
+    // One leading slash: "//host" would leave Manifold. No spaces, control
+    // characters or backslashes.
     path: z
       .string()
       .trim()
       .max(200)
-      .regex(/^\/[^\s]*$/, 'Use a Manifold path such as /jobs'),
+      .regex(
+        /^\/(?![/\\])[^\s\\\p{Cc}]*$/u,
+        'Use a Manifold path such as /jobs'
+      ),
     emailSubject: z.string().trim().min(1).max(150),
     // Plain text. The greeting, the link and the unsubscribe footer are
     // added around it (jobAlertEmailText).
@@ -95,6 +100,9 @@ export type JobAlertResult = {
   recipients: number
   // How many of them each selected channel reaches.
   reach: JobAlertChannelCounts
+  // Who it reaches and on which channels, hashed. Sending requires the key
+  // from the preview, so a send can't reach different people than previewed.
+  audienceKey: string
   // The matches, most recently registered first (capped for the page).
   sample: JobAlertRecipient[]
   // The email as the first match who gets email (or you, for a test) would
