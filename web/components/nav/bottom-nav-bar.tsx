@@ -168,7 +168,7 @@ export function BottomNavBar() {
               More
               {showJobsNewBadge && (
                 <span
-                  className="absolute right-1/4 top-1 h-2 w-2 rounded-full bg-amber-600 dark:bg-amber-400"
+                  className="absolute right-1/4 top-1 h-2 w-2 rounded-full bg-amber-700 dark:bg-amber-400"
                   aria-hidden="true"
                 />
               )}

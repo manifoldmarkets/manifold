@@ -1,6 +1,6 @@
 import { safeJsonParse } from 'common/util/json'
 import { DAY_MS } from 'common/util/time'
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import { usePersistentLocalState } from 'web/hooks/use-persistent-local-state'
 
 // When the job board's roles last changed. Bump it when roles are added to
@@ -16,8 +16,9 @@ export const JOBS_NEW_BADGE_DAYS = 14
 
 const LAST_VISIT_KEY = 'jobs-board-last-visit'
 
+// Only the board itself: /jobs/<slug> can be a market, not a jobs page.
 export const isJobsPage = (path: string | undefined) =>
-  !!path && (path === '/jobs' || path.startsWith('/jobs/'))
+  path === '/jobs' || path === '/jobs/'
 
 // True while this browser hasn't opened /jobs since the board last changed.
 // Stored per browser, not per account, so it works signed out too. False
@@ -28,6 +29,9 @@ export function useJobsNewBadge(currentPage: string | undefined) {
     0,
     LAST_VISIT_KEY
   )
+  // A visit recorded by another tab. Kept in memory only: writing it back to
+  // storage would fire storage events in the other tabs again.
+  const [otherTabVisit, setOtherTabVisit] = useState(0)
   const onJobsPage = isJobsPage(currentPage)
 
   useEffect(() => {
@@ -39,7 +43,8 @@ export function useJobsNewBadge(currentPage: string | undefined) {
     const onStorage = (e: StorageEvent) => {
       if (e.key !== LAST_VISIT_KEY) return
       const visit = safeJsonParse(e.newValue)
-      if (typeof visit === 'number') setLastVisit(visit)
+      if (typeof visit === 'number')
+        setOtherTabVisit((prev) => Math.max(prev, visit))
     }
     window.addEventListener('storage', onStorage)
     return () => window.removeEventListener('storage', onStorage)
@@ -48,7 +53,7 @@ export function useJobsNewBadge(currentPage: string | undefined) {
   if (!ready || onJobsPage) return false
   const now = Date.now()
   return (
-    lastVisit < JOBS_BOARD_UPDATED_TIME &&
+    Math.max(lastVisit, otherTabVisit) < JOBS_BOARD_UPDATED_TIME &&
     now >= JOBS_BOARD_UPDATED_TIME &&
     now < JOBS_BOARD_UPDATED_TIME + JOBS_NEW_BADGE_DAYS * DAY_MS
   )
