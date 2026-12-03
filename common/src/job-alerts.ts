@@ -74,6 +74,14 @@ export type JobAlertChannelCounts = {
   email: number
 }
 
+// What a send delivered. uncertain: some deliveries can't be confirmed
+// either way (a failed email may still have been accepted, a push step
+// threw), so the alert must not be resent.
+export type JobAlertSentCounts = JobAlertChannelCounts & {
+  failedEmails: number
+  uncertain?: boolean
+}
+
 export type JobAlertRecipient = {
   userId: string
   username: string
@@ -91,7 +99,8 @@ export type JobAlertSend = {
   createdTime: number
   title: string
   recipients: number
-  sent: (JobAlertChannelCounts & { failedEmails?: number }) | null
+  // Older rows may lack failedEmails; null when the send didn't record counts.
+  sent: (JobAlertChannelCounts & Partial<JobAlertSentCounts>) | null
   finished: boolean
   // Not finished and started in the last 30 minutes: probably still going.
   inProgress: boolean
@@ -111,7 +120,7 @@ export type JobAlertResult = {
   // get it.
   emailPreview: { to: string; subject: string; text: string } | null
   // Set when something was sent.
-  sent?: JobAlertChannelCounts & { failedEmails: number }
+  sent?: JobAlertSentCounts
   // Recent sends, newest first.
   history: JobAlertSend[]
 }

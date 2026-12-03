@@ -11,6 +11,7 @@ import {
   JobAlertMessage,
   JobAlertRecipient,
   JobAlertSend,
+  JobAlertSentCounts,
 } from 'common/job-alerts'
 import { Notification } from 'common/notification'
 import { getNotificationDestinationsForUser } from 'common/user-notification-preferences'
@@ -369,6 +370,7 @@ const PRIOR_SEND_COLUMNS = `finished_time is not null as finished,
 // block sending the same alert again.
 const DELIVERED_NOTHING_SQL = `finished_time is not null
   and sent_counts is not null
+  and coalesce((sent_counts->>'uncertain')::boolean, false) = false
   and coalesce((sent_counts->>'notification')::int, 0)
     + coalesce((sent_counts->>'push')::int, 0)
     + coalesce((sent_counts->>'email')::int, 0) = 0`
@@ -376,11 +378,21 @@ const DELIVERED_NOTHING_SQL = `finished_time is not null
 // Refuses a send because the same alert was claimed before: it went out, is
 // still going out, or started and never finished (some people may have it).
 function refusePriorSend(prior: PriorSend): never {
-  if (prior.finished && prior.sent_counts)
+  const counts = prior.sent_counts
+  const delivered = counts
+    ? counts.notification + counts.push + counts.email
+    : 0
+  if (prior.finished && counts && delivered > 0)
     throw new APIError(
       409,
       `This alert was already sent (${prior.sent_at}). Change it to send another.`,
       { reason: 'already_sent', sentTime: Number(prior.sent_time) }
+    )
+  if (prior.finished && counts)
+    throw new APIError(
+      409,
+      `An earlier send of this alert (${prior.sent_at}) couldn't confirm any deliveries, so some people may have it. Check Recent sends, then change the alert to send it again.`,
+      { reason: 'unfinished' }
     )
   if (!prior.finished && prior.recent)
     throw new APIError(
@@ -438,7 +450,12 @@ export async function sendJobAlert(
   message: JobAlertMessage,
   url: string,
   alertId: string
-): Promise<JobAlertChannelCounts & { failedEmails: number }> {
+): Promise<JobAlertSentCounts> {
+  // Set when some deliveries can't be confirmed either way: a failed email
+  // (the mail service may have accepted it before the response was lost) or
+  // a push step that threw (some pushes may have been accepted). Such a send
+  // is never treated as having reached nobody, so it can't be resent.
+  let uncertain = false
   const notifications = new Map(
     matches.map((m) => [m.user.userId, buildNotification(m, message, alertId)])
   )
@@ -480,6 +497,7 @@ export async function sendJobAlert(
         ])
       )
     } catch (error) {
+      uncertain = true
       log.error(`Job alert ${alertId}: push notifications failed`, {
         error: String(error),
       })
@@ -515,12 +533,14 @@ export async function sendJobAlert(
     )
     failedEmails += results.filter((ok) => !ok).length
   }
+  if (failedEmails > 0) uncertain = true
 
   return {
     notification: notificationCount,
     push: pushCount,
     email: email.length - failedEmails,
     failedEmails,
+    uncertain,
   }
 }
 
@@ -564,6 +584,8 @@ function emailPreview(match: Match, message: JobAlertMessage, url: string) {
 
 // Recent sends. Empty, rather than an error, until the job_alert_sends
 // migration is applied, so previews and tests still work; sending needs it.
+// Unfinished sends from the last day come first, so one that a refusal
+// points to ("Check Recent sends") is always listed.
 export async function getHistory(
   pg: SupabaseDirectClient
 ): Promise<JobAlertSend[]> {
@@ -574,7 +596,9 @@ export async function getHistory(
        (finished_time is null
         and created_time > now() - interval '30 minutes') as in_progress
      from job_alert_sends
-     order by created_time desc
+     order by (finished_time is null
+               and created_time > now() - interval '24 hours') desc,
+              created_time desc
      limit 10`,
       [],
       (r: {

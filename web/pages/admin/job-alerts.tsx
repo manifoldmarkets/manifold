@@ -195,12 +195,18 @@ function JobAlerts() {
       const sent = result.sent
       const delivered = sent ? sent.notification + sent.push + sent.email : 0
       if (sent && delivered === 0) {
-        // Nothing reached anyone: not marked as sent, so it can be retried.
+        // Nothing confirmed: not marked as sent. If some deliveries are
+        // unconfirmed the server won't resend this alert; otherwise it can
+        // be retried as is.
         toast.error(
-          `Nothing was delivered: ${describeCounts(sent)}${
-            sent.failedEmails ? `, ${sent.failedEmails} emails failed` : ''
-          }. Try again later.`,
-          { duration: 8000 }
+          sent.uncertain
+            ? `Nothing was confirmed delivered${
+                sent.failedEmails ? ` (${sent.failedEmails} emails failed)` : ''
+              }, but some people may still get it, so this alert won't be sent again. Change it to send another.`
+            : `Nothing was delivered: ${describeCounts(
+                sent
+              )}. Try again later.`,
+          { duration: 10000 }
         )
       } else {
         toast.success(sent ? `Sent: ${describeCounts(sent)}` : 'Sent.', {
@@ -498,9 +504,10 @@ function JobAlerts() {
                       ? describeCounts(h.sent) +
                         (h.sent.failedEmails
                           ? `, ${h.sent.failedEmails} emails failed`
-                          : '')
+                          : '') +
+                        (h.sent.uncertain ? ' (some unconfirmed)' : '')
                       : h.finished
-                      ? '—'
+                      ? 'Delivery unknown: some people may have it'
                       : h.inProgress
                       ? 'Sending…'
                       : 'Did not finish'}
