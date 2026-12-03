@@ -41,9 +41,13 @@ export type SportsPageScope = {
  * What a sports page has from its topic: the Follow / Block menu, a notice
  * for the heading when the visitor blocked it, and the tabs after its own
  * (Leaderboards for everyone, Topic for mods). Nothing until the page knows
- * what it shows.
+ * what it shows. The menu is a bordered button for the header, or styled for
+ * the page's toolbar.
  */
-export function useSportTopicExtras(scope: SportsPageScope | undefined): {
+export function useSportTopicExtras(
+  scope: SportsPageScope | undefined,
+  followVariant: 'button' | 'toolbar' = 'button'
+): {
   follow: React.ReactNode
   notice: React.ReactNode
   tabs: Tab[]
@@ -64,7 +68,9 @@ export function useSportTopicExtras(scope: SportsPageScope | undefined): {
   const blockedHere = useBlockedFoldedTopics(family?.folded ?? [])
   return {
     // Keyed by topic: its state is that topic's.
-    follow: topic && <SportTopicMenu key={topic.id} topic={topic} />,
+    follow: topic && (
+      <SportTopicMenu key={topic.id} topic={topic} variant={followVariant} />
+    ),
     notice: (blocked || blockedHere.length > 0) && (
       <span className="flex flex-col gap-1">
         {blocked && <BlockedTopicNotice />}

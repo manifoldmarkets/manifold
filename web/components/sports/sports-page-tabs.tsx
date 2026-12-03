@@ -2,7 +2,13 @@ import clsx from 'clsx'
 import { uniqBy } from 'lodash'
 import Link from 'next/link'
 import { useRouter } from 'next/router'
-import { ComponentProps, CSSProperties, useEffect, useState } from 'react'
+import {
+  ComponentProps,
+  CSSProperties,
+  ReactNode,
+  useEffect,
+  useState,
+} from 'react'
 import { BDL_LEAGUES } from 'common/bdl/leagues'
 import { isSportsBdlEnabled } from 'common/bdl/rollout'
 import { raceSessionEvent } from 'common/race-weekends'
@@ -43,12 +49,15 @@ export function SportsPageTabs(props: {
   topicTabs: Tab[]
   trackingName: string
   sportKey: string
+  /** The page topic's Follow / Block menu, at the end of the toolbar. */
+  follow?: ReactNode
 }) {
   const { feed, markets, topicTabs, trackingName } = props
   const router = useRouter()
   const hides = useHidesBlocked()
-  // The end of the tab row: the open tab's search and Filters go in the
-  // slot, then the Leaderboards button.
+  // The toolbar: the open tab's search, Filters and layout go in the slot,
+  // then the Leaderboards button and the Follow / Block menu. From 768px
+  // it's the end of the tab row; narrower it's a row of its own under it.
   const [toolsSlot, setToolsSlot] = useState<HTMLDivElement | null>(null)
   const [toolbar, setToolbar] = useState<HTMLDivElement | null>(null)
   const toolsWidth = useElementWidth(toolbar)
@@ -299,10 +308,14 @@ export function SportsPageTabs(props: {
         <ControlledTabs
           trackingName={trackingName}
           activeIndex={active}
-          // The tabs end where the tools begin, so on a phone the last one
-          // and the scroll arrow are never under them. Until the tools are
-          // measured, about their usual width.
-          className={clsx(styles.views, 'mr-[var(--sports-tools,7.5rem)]')}
+          // In one row, the tabs end where the tools begin, so the last one
+          // and the scroll arrow are never under them (until the tools are
+          // measured, about their usual width). On a phone the tools' row
+          // goes in the space under the tabs.
+          className={clsx(
+            styles.views,
+            'mb-11 md:mb-0 md:mr-[var(--sports-tools,17rem)]'
+          )}
           labelsParentClassName="gap-2.5 overscroll-x-contain sm:gap-[22px]"
           onClick={(key) => {
             const next = sportsView(key)
@@ -317,13 +330,14 @@ export function SportsPageTabs(props: {
         <div
           ref={setToolbar}
           role="toolbar"
-          aria-label="Search, filters and leaderboards"
-          // Tab-row height only: the tabs component renders its panels
+          aria-label="Search, filters, leaderboards and follow"
+          // One row's height only: the tabs component renders its panels
           // inside this wrapper too, so the toolbar must not span them. It
           // sits under the sticky sports header (z-20).
-          className="bg-canvas-0 border-ink-200 absolute right-0 top-0 z-10 flex h-[45px] items-center gap-0.5 border-b pl-1"
+          className="bg-canvas-0 md:border-ink-200 absolute inset-x-0 top-[45px] z-10 flex h-11 items-center gap-1 md:left-auto md:top-0 md:h-[45px] md:gap-0.5 md:border-b md:pl-1"
         >
-          <div ref={setToolsSlot} className="flex items-center" />
+          <div ref={setToolsSlot} className="flex min-w-0 items-center" />
+          <div className="flex-1 md:hidden" />
           <Link
             href={tabHref('leaderboards')}
             shallow
@@ -340,6 +354,7 @@ export function SportsPageTabs(props: {
           >
             <TrophyIcon className="h-[18px] w-[18px]" aria-hidden />
           </Link>
+          {props.follow}
         </div>
       </div>
       {onLeaderboards &&

@@ -1427,6 +1427,13 @@ export interface SportsScheduleResponse {
   raceChampionships?: RaceChampionship[]
   /** Live and upcoming games per sport, for the rail badges. */
   counts: Partial<Record<AnySportKey, number>>
+  /**
+   * The leagues with live or upcoming official games, across every sport (the
+   * rail's scope, not the page's): a sport's league row shows its own from
+   * these until its response, with its `availableLeagues`, arrives. Absent
+   * from an API that predates it.
+   */
+  railLeagues?: BdlLeagueKey[]
   liveCount: number
   /** Every sport on the page, curated first; see buildSportsIndex. */
   sports: SportInfo[]

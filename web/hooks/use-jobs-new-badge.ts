@@ -8,7 +8,7 @@ import { usePersistentLocalState } from 'web/hooks/use-persistent-local-state'
 // for each visitor, until they open /jobs, and goes back under "More" after
 // that. Set it to when the new roles go live, no earlier: opening /jobs
 // before then dismisses the badge for roles the visitor hasn't seen.
-export const JOBS_BOARD_UPDATED_TIME = Date.parse('2026-12-03T00:00:00Z')
+export const JOBS_BOARD_UPDATED_TIME = Date.parse('2026-12-03T15:30:00Z')
 
 // The badge also stops this long after the update, for visitors who never
 // open /jobs, so Jobs doesn't stay in the main sidebar indefinitely.

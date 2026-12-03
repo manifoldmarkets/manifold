@@ -1275,6 +1275,7 @@ export type Database = {
       daily_stats: {
         Row: {
           activation: number | null
+          activation_no_api: number | null
           active_d1_to_d3: number | null
           avg_user_actions: number | null
           bet_amount: number | null
@@ -1296,6 +1297,7 @@ export type Database = {
           d1: number | null
           d1_bet_3_day_average: number | null
           d1_bet_average: number | null
+          d1_bet_average_no_api: number | null
           dau: number | null
           dav: number | null
           engaged_users: number | null
@@ -1316,6 +1318,7 @@ export type Database = {
         }
         Insert: {
           activation?: number | null
+          activation_no_api?: number | null
           active_d1_to_d3?: number | null
           avg_user_actions?: number | null
           bet_amount?: number | null
@@ -1337,6 +1340,7 @@ export type Database = {
           d1?: number | null
           d1_bet_3_day_average?: number | null
           d1_bet_average?: number | null
+          d1_bet_average_no_api?: number | null
           dau?: number | null
           dav?: number | null
           engaged_users?: number | null
@@ -1357,6 +1361,7 @@ export type Database = {
         }
         Update: {
           activation?: number | null
+          activation_no_api?: number | null
           active_d1_to_d3?: number | null
           avg_user_actions?: number | null
           bet_amount?: number | null
@@ -1378,6 +1383,7 @@ export type Database = {
           d1?: number | null
           d1_bet_3_day_average?: number | null
           d1_bet_average?: number | null
+          d1_bet_average_no_api?: number | null
           dau?: number | null
           dav?: number | null
           engaged_users?: number | null
