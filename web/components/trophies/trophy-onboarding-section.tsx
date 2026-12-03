@@ -1,4 +1,5 @@
 import { ChevronLeftIcon, ChevronRightIcon } from '@heroicons/react/solid'
+import clsx from 'clsx'
 import { useState } from 'react'
 
 import {
@@ -28,6 +29,7 @@ export function TrophyOnboardingSection(props: {
   prizeAccount: TrophyPrizeAccount | undefined
   claimingId: string | null
   onClaim: (trophyId: string, milestoneId: string) => void
+  className?: string
 }) {
   const {
     userId,
@@ -37,6 +39,7 @@ export function TrophyOnboardingSection(props: {
     prizeAccount,
     claimingId,
     onClaim,
+    className,
   } = props
   // The trophy picked with the arrows. It stays picked as its milestones are
   // claimed; once it's done, Next trophy goes back to the first one left.
@@ -70,7 +73,12 @@ export function TrophyOnboardingSection(props: {
   }
 
   return (
-    <section className="border-ink-200 bg-canvas-0 rounded-xl border px-3 py-3 sm:px-4">
+    <section
+      className={clsx(
+        'border-ink-200 bg-canvas-0 rounded-xl border px-3 py-3 sm:px-4',
+        className
+      )}
+    >
       <div className="flex items-center justify-between gap-2">
         <h2 className="text-ink-900 text-base font-bold">
           {next ? 'Next trophy' : 'Ready to claim'}

@@ -175,17 +175,21 @@ export function TrophiesTab(props: {
   }
 
   const starterStats = isOwnProfile ? trophies?.starter ?? null : null
-  const onboarding = starterStats && trophies && (
-    <TrophyOnboardingSection
-      userId={userId}
-      starter={starterStats}
-      claims={trophies.claims}
-      rewarded={trophies.rewarded}
-      prizeAccount={prizeAccount}
-      claimingId={claimingId}
-      onClaim={handleClaim}
-    />
-  )
+  // A function: the side-by-side sizing only works inside the top row.
+  const onboarding = (className?: string) =>
+    starterStats &&
+    trophies && (
+      <TrophyOnboardingSection
+        userId={userId}
+        starter={starterStats}
+        claims={trophies.claims}
+        rewarded={trophies.rewarded}
+        prizeAccount={prizeAccount}
+        claimingId={claimingId}
+        onClaim={handleClaim}
+        className={className}
+      />
+    )
   const modal = dialog && isOwnProfile && trophies && (
     <TrophyClaimModal
       dialog={dialog}
@@ -204,7 +208,7 @@ export function TrophiesTab(props: {
   if (!achievements) {
     return (
       <Col className="gap-6 pt-4">
-        {onboarding}
+        {onboarding()}
         {modal}
         <Col className="items-center gap-2 py-8">
           {achievementsError && !achievementsLoading ? (
@@ -285,54 +289,64 @@ export function TrophiesTab(props: {
 
   return (
     <Col className="gap-6 pt-4">
-      {onboarding}
       {modal}
-      <Col className="gap-1">
-        <Row className="items-center gap-2">
-          <span className="text-2xl" aria-hidden>
-            {'\u{1F3C6}'}
-          </span>
-          <Col className="gap-0">
-            <span className="text-ink-900 text-lg font-bold">
-              {isOwnProfile
-                ? `${reached} of ${total} trophies earned`
-                : `${claimedCount} ${
-                    claimedCount === 1 ? 'trophy' : 'trophies'
-                  } claimed`}
+      {/* On wider screens Next trophy and the pin tracker share the top row
+          and the count drops below them. Phones keep this order. */}
+      <div className="flex flex-col gap-6 md:flex-row md:flex-wrap md:gap-x-4">
+        {onboarding(TOP_CARD)}
+        <Col className="gap-1 md:order-2 md:basis-full">
+          <Row className="items-center gap-2">
+            <span className="text-2xl" aria-hidden>
+              {'\u{1F3C6}'}
             </span>
-            {isOwnProfile && unclaimedCount > 0 && (
-              <span className="text-sm font-medium text-amber-600 dark:text-amber-400">
-                {unclaimedCount} ready to claim
+            <Col className="gap-0">
+              <span className="text-ink-900 text-lg font-bold">
+                {isOwnProfile
+                  ? `${reached} of ${total} trophies earned`
+                  : `${claimedCount} ${
+                      claimedCount === 1 ? 'trophy' : 'trophies'
+                    } claimed`}
               </span>
-            )}
-          </Col>
-        </Row>
-        {isOwnProfile && (
-          <div className="text-ink-500 text-sm">
-            Earn trophies by trading, making markets and being active. Pin your
-            favourites to your profile.{' '}
-            <button
-              type="button"
-              className="text-primary-600 hover:underline"
-              onClick={() => {
-                setDialog({ step: 'explainer' })
-                track('trophy explainer shown', { source: 'tab' })
-              }}
-            >
-              How trophies work
-            </button>
-          </div>
+              {isOwnProfile && unclaimedCount > 0 && (
+                <span className="text-sm font-medium text-amber-600 dark:text-amber-400">
+                  {unclaimedCount} ready to claim
+                </span>
+              )}
+            </Col>
+          </Row>
+          {isOwnProfile && (
+            <div className="text-ink-500 text-sm">
+              Earn trophies by trading, making markets and being active. Pin
+              your favourites to your profile.{' '}
+              <button
+                type="button"
+                className="text-primary-600 hover:underline"
+                onClick={() => {
+                  setDialog({ step: 'explainer' })
+                  track('trophy explainer shown', { source: 'tab' })
+                }}
+              >
+                How trophies work
+              </button>
+            </div>
+          )}
+        </Col>
+
+        {refreshFailed && (
+          <StatsRefreshNotice
+            className="md:order-2 md:basis-full"
+            onRetry={retryAchievements}
+          />
         )}
-      </Col>
 
-      {refreshFailed && <StatsRefreshNotice onRetry={retryAchievements} />}
-
-      {isOwnProfile && (
-        <ShowcaseSlotTracker
-          claimedCount={claimedCount}
-          reachedCount={claimedCount + unclaimedCount}
-        />
-      )}
+        {isOwnProfile && (
+          <ShowcaseSlotTracker
+            className={clsx(TOP_CARD, 'md:order-1 md:justify-center')}
+            claimedCount={claimedCount}
+            reachedCount={claimedCount + unclaimedCount}
+          />
+        )}
+      </div>
 
       {CATEGORY_ORDER.map((category) => {
         const defs = byCategory.get(category)
@@ -429,9 +443,21 @@ const formatUpdatedTime = (ms: number) =>
     timeZoneName: 'short',
   })
 
-function StatsRefreshNotice(props: { onRetry: () => void }) {
+// The two cards at the top: side by side when both fit, each at least 21rem
+// so Next trophy's button stays on its row; one alone takes the full width.
+const TOP_CARD = 'md:min-w-0 md:flex-[1_1_21rem]'
+
+function StatsRefreshNotice(props: {
+  onRetry: () => void
+  className?: string
+}) {
   return (
-    <Row className="text-ink-500 items-center gap-2 text-sm">
+    <Row
+      className={clsx(
+        'text-ink-500 items-center gap-2 text-sm',
+        props.className
+      )}
+    >
       <span>Couldn't refresh these stats.</span>
       <button
         className="text-primary-600 font-medium hover:underline"
@@ -446,8 +472,9 @@ function StatsRefreshNotice(props: { onRetry: () => void }) {
 function ShowcaseSlotTracker(props: {
   claimedCount: number
   reachedCount: number // permanent claims plus currently claimable milestones
+  className?: string
 }) {
-  const { claimedCount, reachedCount } = props
+  const { claimedCount, reachedCount, className } = props
   const maxClaims = SHOWCASE_SLOT_UNLOCKS[SHOWCASE_SLOT_UNLOCKS.length - 1]
   const claimedPct = Math.min(claimedCount / maxClaims, 1) * 100
   const ghostPct = Math.min(reachedCount / maxClaims, 1) * 100
@@ -462,7 +489,12 @@ function ShowcaseSlotTracker(props: {
   if (nextUnlock === undefined) return null
 
   return (
-    <Col className="gap-2.5 rounded-xl border border-amber-400/40 bg-amber-50/50 px-4 py-3 dark:border-amber-500/20 dark:bg-amber-950/10">
+    <Col
+      className={clsx(
+        'gap-2.5 rounded-xl border border-amber-400/40 bg-amber-50/50 px-4 py-3 dark:border-amber-500/20 dark:bg-amber-950/10',
+        className
+      )}
+    >
       <Row className="items-center gap-2">
         <span className="text-base" aria-hidden>
           {'\u{1F3C6}'}
