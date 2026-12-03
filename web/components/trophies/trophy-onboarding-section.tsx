@@ -15,6 +15,8 @@ import { Button, buttonClass } from 'web/components/buttons/button'
 import { track } from 'web/lib/service/analytics'
 import { FollowTopicsModal } from './follow-topics-modal'
 import { TrophyBadgeImage } from './trophy-badge-image'
+import { getTrophyHowTo } from './trophy-how-tos'
+import { TrophyInfoModal } from './trophy-info-modal'
 import { TrophyPrizeChip } from './trophy-prize-chip'
 
 export function TrophyOnboardingSection(props: {
@@ -37,6 +39,7 @@ export function TrophyOnboardingSection(props: {
     onClaim,
   } = props
   const [topicsOpen, setTopicsOpen] = useState(false)
+  const [howToOpen, setHowToOpen] = useState(false)
   const ready = getClaimableOnboardingMilestones(starter, claims)
   const next = ready.length ? null : getNextOnboardingMilestone(starter, claims)
   if (!ready.length && !next) return null
@@ -92,19 +95,30 @@ export function TrophyOnboardingSection(props: {
                 {hint.cta}
               </Button>
             ) : hint ? (
-              <Link
-                href={hint.href}
-                className={buttonClass('sm', 'indigo')}
-                onClick={() =>
-                  track('trophies find a market clicked', {
-                    source: 'next trophy',
-                    trophyId: definition.id,
-                    href: hint.href,
-                  })
-                }
-              >
-                {hint.cta}
-              </Link>
+              <div className="flex flex-col items-stretch gap-0.5">
+                <Link
+                  href={hint.href}
+                  className={buttonClass('sm', 'indigo')}
+                  onClick={() =>
+                    track('trophies find a market clicked', {
+                      source: 'next trophy',
+                      trophyId: definition.id,
+                      href: hint.href,
+                    })
+                  }
+                >
+                  {hint.cta}
+                </Link>
+                {getTrophyHowTo(definition.id) && (
+                  <button
+                    type="button"
+                    className={buttonClass('2xs', 'gray-white')}
+                    onClick={() => setHowToOpen(true)}
+                  >
+                    How?
+                  </button>
+                )}
+              </div>
             ) : (
               <Button
                 size="sm"
@@ -134,6 +148,15 @@ export function TrophyOnboardingSection(props: {
           userId={userId}
           open={topicsOpen}
           setOpen={setTopicsOpen}
+        />
+      )}
+      {next && (
+        <TrophyInfoModal
+          definition={next.definition}
+          milestone={next.milestone}
+          open={howToOpen}
+          setOpen={setHowToOpen}
+          focusHowTo
         />
       )}
     </section>
