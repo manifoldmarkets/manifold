@@ -11,7 +11,10 @@ export const sendTextEmail = async (
   to: string,
   subject: string,
   text: string,
-  options?: Partial<mailgun.messages.SendData>
+  // Mailgun options, plus any extra "h:" headers (e.g. List-Unsubscribe).
+  options?: Partial<mailgun.messages.SendData> & {
+    [header: `h:${string}`]: string
+  }
 ) => {
   const data: mailgun.messages.SendData = {
     ...options,

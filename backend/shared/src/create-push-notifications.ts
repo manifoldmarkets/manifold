@@ -47,6 +47,8 @@ export const createPushNotifications = async (
   // came from. The previous code indexed into post-partition/post-filter arrays,
   // which misattributed tickets and could delete the wrong user's push token.
   let messageOffset = 0
+  // Pushes Expo accepted (ok tickets), returned for callers that report it.
+  let accepted = 0
   for (const chunk of chunks) {
     const tickets = await expo.sendPushNotificationsAsync(chunk)
 
@@ -62,6 +64,7 @@ export const createPushNotifications = async (
       tickets.map(async (ticket, i) => {
         const message = messages[messageOffset + i]
         if (ticket.status === 'ok') {
+          accepted++
           values.push({
             id: ticket.id,
             receipt_status: 'not-checked',
@@ -88,4 +91,5 @@ export const createPushNotifications = async (
 
     messageOffset += chunk.length
   }
+  return accepted
 }

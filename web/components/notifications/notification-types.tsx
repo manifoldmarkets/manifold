@@ -1,4 +1,9 @@
-import { GiftIcon, SparklesIcon, StarIcon } from '@heroicons/react/solid'
+import {
+  BriefcaseIcon,
+  GiftIcon,
+  SparklesIcon,
+  StarIcon,
+} from '@heroicons/react/solid'
 import clsx from 'clsx'
 import { TRADED_TERM } from 'common/envs/constants'
 import {
@@ -202,6 +207,14 @@ export function NotificationItem(props: {
   } else if (reason === 'prize_drawings') {
     return (
       <PrizeDrawingCampaignNotification
+        notification={notification}
+        highlighted={highlighted}
+        setHighlighted={setHighlighted}
+      />
+    )
+  } else if (reason === 'job_alerts') {
+    return (
+      <JobAlertNotification
         notification={notification}
         highlighted={highlighted}
         setHighlighted={setHighlighted}
@@ -2443,6 +2456,39 @@ function PrizeDrawingCampaignNotification(props: {
           <b>{prizeAmount}</b> in prizes.
         </span>
       )}
+    </NotificationFrame>
+  )
+}
+
+// A job alert from /admin/job-alerts: its title and text, linking to the
+// page it was sent for (usually /jobs).
+function JobAlertNotification(props: {
+  notification: Notification
+  highlighted: boolean
+  setHighlighted: (highlighted: boolean) => void
+}) {
+  const { notification, highlighted, setHighlighted } = props
+  const { sourceTitle: title, sourceText: text } = notification
+  // "Title: text", without doubling punctuation the title ends with.
+  const separator = title && /[.!?:]$/.test(title.trim()) ? ' ' : ': '
+  return (
+    <NotificationFrame
+      notification={notification}
+      highlighted={highlighted}
+      setHighlighted={setHighlighted}
+      icon={<BriefcaseIcon className="text-primary-500 h-8 w-8" />}
+      link={getSourceUrl(notification)}
+      subtitle={<></>}
+    >
+      <span>
+        {title && (
+          <>
+            <b>{title}</b>
+            {separator}
+          </>
+        )}
+        {text}
+      </span>
     </NotificationFrame>
   )
 }
