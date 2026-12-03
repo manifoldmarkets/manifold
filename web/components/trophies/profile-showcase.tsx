@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import clsx from 'clsx'
+import { partition, sortBy } from 'lodash'
 
 import {
   DIVISION_NAMES,
@@ -25,6 +26,7 @@ import {
   getTrophyDisplayStats,
   getTrophyPinId,
   hasRankPinArt,
+  isStarterTrophy,
 } from 'common/trophies'
 import { Col } from 'web/components/layout/col'
 import { Row } from 'web/components/layout/row'
@@ -216,17 +218,31 @@ export function ProfileShowcase(props: {
               Claim a trophy on the Trophies tab to pin it here.
             </span>
           ) : (
-            <div className="flex flex-wrap gap-2">
-              {badges.map((b) => (
-                <ShowcaseBadge
-                  key={b.id}
-                  badge={b}
-                  size="lg"
-                  onClick={() => togglePin(b.id)}
-                  selected={pins.includes(b.id)}
-                />
-              ))}
-            </div>
+            <Col className="gap-2">
+              {partition(badges, (b) => !b.starter).map(
+                (group, i) =>
+                  group.length > 0 && (
+                    <Col key={i} className="gap-1.5">
+                      {i === 1 && (
+                        <span className="text-ink-500 text-xs font-medium">
+                          Getting started
+                        </span>
+                      )}
+                      <div className="flex flex-wrap gap-2">
+                        {group.map((b) => (
+                          <ShowcaseBadge
+                            key={b.id}
+                            badge={b}
+                            size="lg"
+                            onClick={() => togglePin(b.id)}
+                            selected={pins.includes(b.id)}
+                          />
+                        ))}
+                      </div>
+                    </Col>
+                  )
+              )}
+            </Col>
           )}
           {pickerMessage ? (
             <span className="text-sm font-medium text-amber-600">
@@ -258,6 +274,8 @@ type ShowcaseBadgeData = {
   // A trophy's art, shown instead of the emoji.
   art?: { trophyId: string; milestone: TrophyMilestone }
   tier: BadgeTier
+  // A Getting started trophy: easy to earn, so it sorts after the rest.
+  starter?: boolean
   rankTier?: TrophyRankTier // the ring
   artRankTier?: TrophyRankTier // the pin art, only at the top milestone
 }
@@ -277,13 +295,13 @@ const BADGE_STYLES = {
   },
 }
 
+// Best first, so an account that never chose pins shows its best. A Getting
+// started tier is worth less than its colour says, so those go last.
 const sortBadges = (badges: ShowcaseBadgeData[]) =>
-  badges
-    .slice()
-    .sort(
-      (a, b) =>
-        BADGE_TIER_ORDER.indexOf(a.tier) - BADGE_TIER_ORDER.indexOf(b.tier)
-    )
+  sortBy(badges, [
+    (b) => (b.starter ? 1 : 0),
+    (b) => BADGE_TIER_ORDER.indexOf(b.tier),
+  ])
 
 // A claim unlocks pinning. Net Worth then follows the latest snapshot.
 function getTrophyBadges(
@@ -352,6 +370,7 @@ export function getTrophyShowcaseBadge(
     emoji: shown.emoji,
     art: { trophyId: def.id, milestone: shown },
     tier: historic ? 'gray' : shown.tier,
+    starter: isStarterTrophy(def),
   }
 }
 

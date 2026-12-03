@@ -20,10 +20,9 @@ export type HowToStep = {
 
 export type TrophyHowToContent = {
   title: string
+  // The button to go do it is the trophy's own link (definition.link),
+  // shown under this in the info modal.
   steps: HowToStep[]
-  // A button to go do it. Leave it out when the trophy has its own link
-  // (definition.link): the info modal already shows that one.
-  action?: { label: string; href: string }
 }
 
 export const HOW_TO_IMAGE_WIDTH = 780
@@ -31,7 +30,6 @@ export const HOW_TO_IMAGE_HEIGHT = 960
 
 const img = (name: string) => `/trophies/how-to/${name}.webp`
 const MIN_TRADE = formatMoney(STARTER_MIN_TRADE_AMOUNT)
-const findMarket = { label: 'Find a market', href: '/home' }
 
 const TROPHY_HOW_TOS: Record<string, TrophyHowToContent> = {
   'starter-trades': {
@@ -53,7 +51,6 @@ const TROPHY_HOW_TOS: Record<string, TrophyHowToContent> = {
         tap: { x: 50, y: 81.3 },
       },
     ],
-    action: findMarket,
   },
   'starter-sells': {
     title: 'How to sell a position',
@@ -75,7 +72,6 @@ const TROPHY_HOW_TOS: Record<string, TrophyHowToContent> = {
       },
     ],
     // A sale needs a position, so go to the markets you've bet on.
-    action: { label: 'See your trades', href: '/me?tab=trades' },
   },
   'starter-limit-orders': {
     title: 'How to place a limit order',
@@ -96,7 +92,6 @@ const TROPHY_HOW_TOS: Record<string, TrophyHowToContent> = {
         tap: { x: 50, y: 92.1 },
       },
     ],
-    action: findMarket,
   },
   'starter-membership': {
     title: 'How to become a member',

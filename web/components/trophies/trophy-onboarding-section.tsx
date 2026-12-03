@@ -1,4 +1,4 @@
-import Link from 'next/link'
+import { ChevronLeftIcon, ChevronRightIcon } from '@heroicons/react/solid'
 import { useState } from 'react'
 
 import {
@@ -7,14 +7,15 @@ import {
   TrophyMilestoneRef,
   TrophyPrizeAccount,
   getClaimableOnboardingMilestones,
-  getNextOnboardingMilestone,
   getOwnMilestonePrize,
+  getRemainingOnboardingMilestones,
   getStarterMilestoneHint,
 } from 'common/trophies'
+import { usePersistentInMemoryState } from 'client-common/hooks/use-persistent-in-memory-state'
 import { Button, buttonClass } from 'web/components/buttons/button'
 import { track } from 'web/lib/service/analytics'
-import { FollowTopicsModal } from './follow-topics-modal'
 import { TrophyBadgeImage } from './trophy-badge-image'
+import { TrophyCtaButton } from './trophy-cta-button'
 import { getTrophyHowTo } from './trophy-how-tos'
 import { TrophyInfoModal } from './trophy-info-modal'
 import { TrophyPrizeChip } from './trophy-prize-chip'
@@ -38,18 +39,61 @@ export function TrophyOnboardingSection(props: {
     claimingId,
     onClaim,
   } = props
-  const [topicsOpen, setTopicsOpen] = useState(false)
+  // The trophy picked with the arrows. It stays picked as its milestones are
+  // claimed; once it's done, Next trophy goes back to the first one left.
+  const [pickedId, setPickedId] = usePersistentInMemoryState<string | null>(
+    null,
+    `trophies-next-trophy-${userId}`
+  )
   const [howToOpen, setHowToOpen] = useState(false)
   const ready = getClaimableOnboardingMilestones(starter, claims)
-  const next = ready.length ? null : getNextOnboardingMilestone(starter, claims)
+  const remaining = ready.length
+    ? []
+    : getRemainingOnboardingMilestones(starter, claims)
+  const index = Math.max(
+    0,
+    remaining.findIndex((r) => r.definition.id === pickedId)
+  )
+  const next = remaining[index] ?? null
   if (!ready.length && !next) return null
   const hint = next && getStarterMilestoneHint(next)
 
+  const step = (by: 1 | -1) => {
+    const to = remaining[index + by]
+    if (!to || !next) return
+    setPickedId(to.definition.id)
+    track('trophies next trophy skipped', {
+      from: next.definition.id,
+      to: to.definition.id,
+      direction: by === 1 ? 'forward' : 'back',
+    })
+  }
+
   return (
     <section className="border-ink-200 bg-canvas-0 rounded-xl border px-3 py-3 sm:px-4">
-      <h2 className="text-ink-900 text-base font-bold">
-        {next ? 'Next trophy' : 'Ready to claim'}
-      </h2>
+      <div className="flex items-center justify-between gap-2">
+        <h2 className="text-ink-900 text-base font-bold">
+          {next ? 'Next trophy' : 'Ready to claim'}
+        </h2>
+        {next && remaining.length > 1 && (
+          <div className="-mr-1 flex items-center">
+            <SkipButton
+              label="Previous trophy"
+              disabled={index === 0}
+              onClick={() => step(-1)}
+            >
+              <ChevronLeftIcon className="h-4 w-4" />
+            </SkipButton>
+            <SkipButton
+              label="Skip to the next trophy"
+              disabled={index === remaining.length - 1}
+              onClick={() => step(1)}
+            >
+              <ChevronRightIcon className="h-4 w-4" />
+            </SkipButton>
+          </div>
+        )}
+      </div>
       <ul className="divide-ink-100 divide-y">
         {(next ? [next] : ready).map(({ definition, milestone }) => (
           <li
@@ -80,35 +124,9 @@ export function TrophyOnboardingSection(props: {
                 />
               )}
             </div>
-            {hint && definition.statKey === 'topicsFollowed' ? (
-              <Button
-                size="sm"
-                color="indigo"
-                onClick={() => {
-                  setTopicsOpen(true)
-                  track('trophies follow topics clicked', {
-                    source: 'next trophy',
-                    trophyId: definition.id,
-                  })
-                }}
-              >
-                {hint.cta}
-              </Button>
-            ) : hint ? (
+            {next ? (
               <div className="flex flex-col items-stretch gap-0.5">
-                <Link
-                  href={hint.href}
-                  className={buttonClass('sm', 'indigo')}
-                  onClick={() =>
-                    track('trophies find a market clicked', {
-                      source: 'next trophy',
-                      trophyId: definition.id,
-                      href: hint.href,
-                    })
-                  }
-                >
-                  {hint.cta}
-                </Link>
+                <TrophyCtaButton definition={definition} source="next trophy" />
                 {getTrophyHowTo(definition.id) && (
                   <button
                     type="button"
@@ -143,13 +161,6 @@ export function TrophyOnboardingSection(props: {
           </li>
         ))}
       </ul>
-      {topicsOpen && (
-        <FollowTopicsModal
-          userId={userId}
-          open={topicsOpen}
-          setOpen={setTopicsOpen}
-        />
-      )}
       {next && (
         <TrophyInfoModal
           definition={next.definition}
@@ -160,5 +171,27 @@ export function TrophyOnboardingSection(props: {
         />
       )}
     </section>
+  )
+}
+
+// Small on purpose: for skipping one you can't or won't do, not for browsing.
+function SkipButton(props: {
+  label: string
+  disabled: boolean
+  onClick: () => void
+  children: React.ReactNode
+}) {
+  const { label, disabled, onClick, children } = props
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      title={label}
+      disabled={disabled}
+      onClick={onClick}
+      className="text-ink-400 hover:text-ink-700 rounded p-1 transition-colors disabled:pointer-events-none disabled:opacity-30"
+    >
+      {children}
+    </button>
   )
 }
