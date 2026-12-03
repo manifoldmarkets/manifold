@@ -14,6 +14,12 @@ export const JOBS_BOARD_UPDATED_TIME = Date.parse('2026-12-03T00:00:00Z')
 // open /jobs, so Jobs doesn't stay in the main sidebar indefinitely.
 export const JOBS_NEW_BADGE_DAYS = 14
 
+const JOBS_NEW_BADGE_END_TIME =
+  JOBS_BOARD_UPDATED_TIME + JOBS_NEW_BADGE_DAYS * DAY_MS
+
+// setTimeout's longest delay; longer waits are re-armed in steps.
+const MAX_TIMEOUT_MS = 2 ** 31 - 1
+
 const LAST_VISIT_KEY = 'jobs-board-last-visit'
 
 // Only the board itself: /jobs/<slug> can be a market, not a jobs page.
@@ -50,11 +56,27 @@ export function useJobsNewBadge(currentPage: string | undefined) {
     return () => window.removeEventListener('storage', onStorage)
   }, [])
 
+  // Re-render when the badge window opens or closes, so a tab left open
+  // across either time updates without waiting for something else to render.
+  const [windowTick, setWindowTick] = useState(0)
+  useEffect(() => {
+    const now = Date.now()
+    const next = [JOBS_BOARD_UPDATED_TIME, JOBS_NEW_BADGE_END_TIME].find(
+      (time) => time > now
+    )
+    if (next === undefined) return
+    const timer = setTimeout(
+      () => setWindowTick((tick) => tick + 1),
+      Math.min(next - now, MAX_TIMEOUT_MS)
+    )
+    return () => clearTimeout(timer)
+  }, [windowTick])
+
   if (!ready || onJobsPage) return false
   const now = Date.now()
   return (
     Math.max(lastVisit, otherTabVisit) < JOBS_BOARD_UPDATED_TIME &&
     now >= JOBS_BOARD_UPDATED_TIME &&
-    now < JOBS_BOARD_UPDATED_TIME + JOBS_NEW_BADGE_DAYS * DAY_MS
+    now < JOBS_NEW_BADGE_END_TIME
   )
 }
