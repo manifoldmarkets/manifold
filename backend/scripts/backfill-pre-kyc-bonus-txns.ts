@@ -1,5 +1,8 @@
 import { runScript } from 'run-script'
-import { LEGACY_PRE_KYC_STARTING_BALANCE } from 'common/economy'
+import {
+  LEGACY_PRE_KYC_STARTING_BALANCE,
+  SIGNUP_BONUS_DESCRIPTION,
+} from 'common/economy'
 import { insertTxns, TxnData } from 'shared/txn/run-txn'
 
 const dryRun = process.argv.includes('--dry-run')
@@ -35,10 +38,18 @@ runScript(async ({ pg }) => {
         ) as has_bets
      from users u
      where u.created_time >= now() - interval '${LOOKBACK_HOURS} hours'
-       -- Accounts since the full signup bonus have it recorded, and start
-       -- with an amount this heuristic could mistake for the legacy one.
-       and coalesce((u.data->>'signupBonusPaid')::numeric, 0) = 0
-     order by u.created_time asc`
+       -- Accounts since the full signup bonus were paid it at signup, and
+       -- start with an amount this heuristic could mistake for the legacy
+       -- one. A legacy top-up on verification has its own description.
+       and not exists(
+         select 1
+         from txns t
+         where t.to_id = u.id
+           and t.category = 'SIGNUP_BONUS'
+           and t.data->>'description' = $1
+       )
+     order by u.created_time asc`,
+    [SIGNUP_BONUS_DESCRIPTION]
   )
 
   const inactiveUsers = recentUsers.filter((u) => !u.has_bets)

@@ -1058,11 +1058,8 @@ describe('Newcomer rewards', () => {
     // Newcomer and Settling In fall before launch; Committed after it.
     await addUser('old', { createdTime: START - 40 * DAY })
     const result = await claim('old', 'account-age', 'committed')
-    expect(result.newlyClaimed.map((c) => c.milestoneId)).toEqual([
-      'newcomer',
-      'settling-in',
-      'committed',
-    ])
+    // It already held the two below, so only Committed is new to it.
+    expect(result.newlyClaimed.map((c) => c.milestoneId)).toEqual(['committed'])
     // Account Age pays a freeze at every tier, and no mana.
     expect(result.prize.mana).toBe(0)
     expect(result.prize.freezes).toBe(1)
@@ -1092,18 +1089,30 @@ describe('Newcomer rewards', () => {
     expect(await claimRows('old')).toEqual([])
   })
 
-  it('can’t have held Account Age unclaimed, and keeps its pin', async () => {
-    await addUser('old', { createdTime: START - 1 })
+  it('unclaims only what came after launch, keeping held Account Age and its pin', async () => {
+    await addUser('old', { createdTime: START - 40 * DAY })
+    await claim('old', 'account-age', 'committed')
     await rows(
       `insert into user_showcase (user_id, pins) values ('old', array['trophy-account-age'])`
     )
-    await expect(
-      unclaim(ENV_CONFIG.adminIds[0], 'old', 'account-age')
-    ).rejects.toMatchObject({ code: 400 })
+    const { claims } = await unclaim(
+      ENV_CONFIG.adminIds[0],
+      'old',
+      'account-age'
+    )
+    expect(claims.map((c) => c.milestoneId).sort()).toEqual([
+      'newcomer',
+      'settling-in',
+    ])
+    expect(await claimRows('old')).toEqual([])
     expect(
       (await rows(`select pins from user_showcase where user_id = 'old'`))[0]
         .pins
     ).toEqual(['trophy-account-age'])
+    // The receipt stays, so claiming again pays nothing.
+    expect((await claim('old', 'account-age', 'committed')).prize.freezes).toBe(
+      0
+    )
   })
 
   it('records Newcomer without payment for a starter bot', async () => {

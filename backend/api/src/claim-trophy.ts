@@ -253,8 +253,12 @@ export const claimTrophy: APIHandler<'claim-trophy'> =
         membership: await getMembershipResults(def.id, auth.uid, paid),
       }
 
+      // Claiming a later anniversary also records the held ones below it.
+      // The account already had those, so the celebration doesn't count them.
       return {
-        newlyClaimed: inserted.map(convertTrophyClaim),
+        newlyClaimed: inserted
+          .map(convertTrophyClaim)
+          .filter((c) => !holdsMilestone(noPrize, c.trophyId, c.milestoneId)),
         claims: await getTrophyClaims(pg, auth.uid),
         rewardAmount: prize.mana,
         prize,
