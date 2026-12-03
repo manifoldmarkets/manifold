@@ -8,15 +8,13 @@
 //
 // It undoes what claiming did: claims, profile pins, prize receipts, the
 // streak freezes trophies paid (never below zero), the free membership days
-// trophies granted (and the membership those days started), rank peaks and
-// the Getting Started launch marker. Mana stays, and so do net worth peaks
-// and old "membership ending" notices: claiming again pays the mana again.
+// trophies granted (and the membership those days started) and rank peaks.
+// Mana stays, and so do net worth peaks and old "membership ending" notices:
+// claiming again pays the mana again.
 //
-// An account made before Getting Started launched on dev (1 Nov 2026) is then
-// run through the launch backfill with live stats, as older accounts will be
-// at launch: Getting Started steps it has done are marked claimed with no
-// prize. Pass --no-backfill to leave Getting Started hidden for it instead.
-// If the backfill fails, run the same command again.
+// An account made before Getting Started launched on dev (1 Nov 2026) still
+// holds all of Getting Started and its Account Age steps after a reset: the
+// API adds those claims (getAutomaticClaims), and they pay it nothing.
 //
 // Don't claim on the account while it resets. A prize paid in the last two
 // minutes, or one still being granted, makes it wait: a worker may still be
@@ -30,7 +28,6 @@ import { ENV } from 'common/envs/constants'
 import { DEV_CONFIG } from 'common/envs/dev'
 import { getServiceAccountCredentials, loadSecretsToEnv } from 'common/secrets'
 import { STARTER_TROPHIES_START_TIME } from 'common/trophies'
-import { backfillStarterTrophies } from 'shared/backfill-starter-trophies'
 import { getLocalEnv } from 'shared/init-admin'
 import { createSupabaseDirectClient, getInstanceId } from 'shared/supabase/init'
 
@@ -49,7 +46,6 @@ type Counts = {
   freezes_paid: number
   pins: number
   rank_peaks: number
-  marker: boolean
   trophy_grants: number
   entitlements: number
   freezes_held: number
@@ -66,7 +62,6 @@ const COUNTS_SQL = `select
    (select coalesce(sum(freezes), 0)::int from user_trophy_rewards where user_id = $1) as freezes_paid,
    (select coalesce(cardinality(pins), 0) from user_showcase where user_id = $1) as pins,
    (select count(*)::int from user_trophy_rank_peaks where user_id = $1) as rank_peaks,
-   exists (select 1 from trophy_starter_backfill where user_id = $1) as marker,
    (select count(*)::int from membership_grants where user_id = $1 and source = any($2)) as trophy_grants,
    (select count(*)::int from user_entitlements e join membership_grants g
       on e.metadata->>'membershipGrantId' = g.id::text
@@ -113,7 +108,6 @@ async function main() {
 
   const args = process.argv.slice(2)
   const apply = args.includes('--apply')
-  const backfill = !args.includes('--no-backfill')
   const usernames = args.filter((a) => !a.startsWith('--'))
   if (!usernames.length)
     throw new Error('Usage: dev-trophies-reset.ts <username>... [--apply]')
@@ -141,7 +135,7 @@ async function main() {
       username,
       userId,
       account: preLaunch
-        ? 'made before Getting Started launched (veteran)'
+        ? 'made before Getting Started launched: holds it and Account Age, no prize'
         : 'made after launch (new user)',
       ...before,
       ...(blocked.length ? { wouldWait: blocked } : {}),
@@ -194,7 +188,6 @@ async function main() {
           'user_trophy_milestones',
           'user_showcase',
           'user_trophy_rank_peaks',
-          'trophy_starter_backfill',
         ])
           await tx.none(`delete from ${table} where user_id = $1`, [userId])
       })
@@ -226,14 +219,6 @@ async function main() {
       await removeWithRetry(true)
     }
 
-    if (preLaunch && backfill) {
-      const recorded = await backfillStarterTrophies(pg, userId, pg, true)
-      console.log(
-        `Launch backfill for @${username}: ${
-          recorded?.length ?? 0
-        } Getting Started steps marked done with no prize`
-      )
-    }
     const after = await pg.one<Counts>(COUNTS_SQL, [
       userId,
       TROPHY_GRANT_SOURCES,
