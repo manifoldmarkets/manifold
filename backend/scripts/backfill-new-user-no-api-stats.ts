@@ -31,8 +31,10 @@
 // out a change that leaves both unchanged, such as an API trade since swapped
 // for a manual one by the same user.
 //
-// Each day is read and written in one transaction that locks its daily_stats
-// row, so if update-stats writes the day meanwhile, its figures win.
+// With --commit each day is read and written in one transaction that locks
+// its daily_stats row, so if update-stats writes the day meanwhile, its
+// figures win. A dry run reads each day in a read-only snapshot and locks
+// nothing.
 //
 // Each figure is written only if still empty, so rerunning is safe and a
 // figure the job writes meanwhile is kept.
@@ -48,6 +50,7 @@ import { sumBy, uniq } from 'lodash'
 
 import { runScript } from './run-script'
 import { log } from 'shared/utils'
+import { READ_ONLY_REPEATABLE_MODE } from 'shared/supabase/init'
 import {
   FIRST_API_BET_DAY,
   StatUser,
@@ -155,9 +158,11 @@ if (require.main === module)
       const date = day.format('YYYY-MM-DD')
       const next = day.add(1, 'day').format('YYYY-MM-DD')
 
-      // One transaction per day, holding a lock on its row: if update-stats
-      // writes the day meanwhile, it waits for this and its figures win.
-      await pg.tx(async (tx) => {
+      // One transaction per day. With --commit it holds a lock on the row: if
+      // update-stats writes the day meanwhile, it waits for this and its
+      // figures win. A dry run only reads, from one snapshot.
+      const mode = COMMIT ? undefined : READ_ONLY_REPEATABLE_MODE
+      await pg.tx({ mode }, async (tx) => {
         const row = await tx.oneOrNone<{
           d1: number | null
           activation: number | null
@@ -172,10 +177,12 @@ if (require.main === module)
              signups_real::float8 as signups_real,
              d1_bet_average_no_api::float8 as d1_no_api,
              activation_no_api::float8 as activation_no_api,
-             extract(epoch from date_to_midnight_pt(start_date + 1)
-               - date_to_midnight_pt(start_date))::float8 / 3600 as day_hours
-           from daily_stats where start_date = $1
-           for update`,
+             extract(epoch from
+               (start_date + 1)::timestamp at time zone 'America/Los_Angeles'
+               - start_date::timestamp at time zone 'America/Los_Angeles'
+             )::float8 / 3600 as day_hours
+           from daily_stats where start_date = $1` +
+            (COMMIT ? ' for update' : ''),
           [date]
         )
         if (row?.d1 == null || row.activation == null) {
