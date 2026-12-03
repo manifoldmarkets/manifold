@@ -4,7 +4,7 @@ import {
   getPaidMilestonePrizes,
   getRewardedMilestones,
   getShowcasePins,
-  getTrophyClaims,
+  readTrophyClaims,
 } from 'api/helpers/trophies'
 import {
   RANKED_TROPHY_DEFINITIONS,
@@ -30,7 +30,7 @@ export const getUserTrophies: APIHandler<'get-user-trophies'> = async (
   // season and the membership that made the pin eligible.
   return pg.tx({ mode: READ_ONLY_REPEATABLE_MODE }, async (tx) => {
     const season = await getEffectiveCurrentSeason(tx)
-    const claims = await getTrophyClaims(tx, userId)
+    const { stored, claims } = await readTrophyClaims(tx, userId)
     const pins = await getShowcasePins(tx, userId)
     const league = await tx.oneOrNone<Pick<League, 'season' | 'division'>>(
       `select season, division from leagues where user_id = $1 and season = $2`,
@@ -42,17 +42,18 @@ export const getUserTrophies: APIHandler<'get-user-trophies'> = async (
       : null
     // The endpoint is public. Whether push is on, and whether the account
     // has paid for a membership, are for its owner: anyone else sees only
-    // what its claims already show.
+    // what its own claims already show. An older account holds Getting
+    // Started without claiming it, which shows neither.
     const starter =
       stats && auth?.uid !== userId
-        ? getPublicStarterStats(stats, claims)
+        ? getPublicStarterStats(stats, stored)
         : stats
     // Every account's milestones pay a prize once. Others don't see a
     // receipt that would show push or a paid membership without a claim.
     const allRewarded = await getRewardedMilestones(tx, userId)
     const rewarded =
       auth?.uid !== userId
-        ? getPublicRewarded(allRewarded, claims)
+        ? getPublicRewarded(allRewarded, stored)
         : allRewarded
     // Only the owner sees prizes, so only the owner gets what each one paid.
     const paidPrizes =
