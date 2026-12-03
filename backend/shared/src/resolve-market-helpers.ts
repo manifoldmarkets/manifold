@@ -23,6 +23,7 @@ import { getLoanTrackingForContract } from './helpers/user-contract-loans'
 import { convertTxn } from 'common/supabase/txns'
 import { CancelUniqueBettorBonusTxn, Txn } from 'common/txn'
 import { User } from 'common/user'
+import { sumExactlyIfPossible } from 'common/util/math'
 import { removeUndefinedProps } from 'common/util/object'
 import { groupBy, keyBy, mapValues, sum, sumBy, uniqBy } from 'lodash'
 import { trackPublicEvent } from 'shared/analytics'
@@ -62,6 +63,9 @@ export type ResolutionParams = {
   resolutions?: { [key: string]: number }
 }
 
+// The least liquidity payout a resolution notice tells its provider of.
+export const LIQUIDITY_PAYOUT_NOTICE_MIN = 0.001
+
 export const resolveMarketHelper = async (
   unresolvedContract: MarketContract,
   resolver: User,
@@ -73,7 +77,10 @@ export const resolveMarketHelper = async (
   // The caller's last check, on this transaction's read of the contract and
   // before anything is written: throw to resolve nothing. The F1 resolver uses
   // it so another answer resolved after its snapshot stops a podium payout.
-  assertResolvable?: (contract: MarketContract) => void
+  assertResolvable?: (
+    contract: MarketContract,
+    tx: SupabaseTransaction
+  ) => void | Promise<void>
 ) => {
   const pg = createSupabaseDirectClient()
 
@@ -81,12 +88,21 @@ export const resolveMarketHelper = async (
   const {
     resolvedContract,
     updatedContractMetrics,
-    payoutsWithoutLoans,
+    notifiedPayouts,
     updatedContractAttrs,
     userUpdates,
   } = await pg.tx({ mode: SERIAL_MODE }, async (tx) => {
     onTransactionState?.('started')
     const { closeTime, id: contractId } = unresolvedContract
+    // The market's row first, in a statement of its own, as bets, adds, the
+    // drizzle and a withdrawal take it before they write the answers: a
+    // resolution that wrote an answer first could hold it while one of them
+    // waits for it, holding the market's row this then waits for. Taken
+    // first, the other waits, or this fails to serialize, but neither is
+    // stuck on the other.
+    await tx.oneOrNone(`select 1 from contracts where id = $1 for update`, [
+      contractId,
+    ])
     const {
       contract: c,
       liquidities,
@@ -111,7 +127,7 @@ export const resolveMarketHelper = async (
       if (answer.resolution || answer.resolutionTime)
         throw new APIError(403, `${answerId} answer is already resolved`)
     }
-    assertResolvable?.(unresolvedContract)
+    await assertResolvable?.(unresolvedContract, tx)
 
     const resolutionTime = Date.now()
     const newCloseTime = closeTime
@@ -128,8 +144,8 @@ export const resolveMarketHelper = async (
     const {
       resolutionProbability,
       payouts: basePayouts,
-      payoutsWithoutLoans,
       traderPayouts,
+      liquidityPayouts,
       withheldLiquidityRefund,
     } = getPayoutInfo(
       outcome,
@@ -352,9 +368,22 @@ export const resolveMarketHelper = async (
       await undoUniqueBettorRewardsIfCancelResolution(tx, resolvedContract)
     }
 
+    // Who is told of their payout: everyone paid, but a provider whose
+    // liquidity payout is under Ṁ0.001 is told of none of it, on any market,
+    // binary ones included (as the owner wants: before LP shares, a binary
+    // market left out only a whole winning pool under Ṁ0.001, and told a
+    // provider of a smaller part of a larger one). Payouts that small are
+    // paid now, and left out of the notice.
+    const notifiedPayouts = [
+      ...liquidityPayouts
+        .filter((p) => p.payout >= LIQUIDITY_PAYOUT_NOTICE_MIN)
+        .map((p) => ({ ...p, deposit: p.payout })),
+      ...traderPayouts,
+    ]
+
     return {
       resolvedContract,
-      payoutsWithoutLoans,
+      notifiedPayouts,
       updatedContractAttrs,
       userUpdates,
       updatedContractMetrics,
@@ -364,7 +393,7 @@ export const resolveMarketHelper = async (
   onTransactionState?.('committed')
   broadcastUpdatedContract(resolvedContract.visibility, updatedContractAttrs)
   broadcastUpdatedMetrics(updatedContractMetrics)
-  const userPayoutsWithoutLoans = groupPayoutsByUser(payoutsWithoutLoans)
+  const userPayoutsWithoutLoans = groupPayoutsByUser(notifiedPayouts)
 
   await trackPublicEvent(resolver.id, 'resolve market', {
     resolution: outcome,
@@ -469,6 +498,7 @@ export const getPayoutInfo = (
     resolutionProbability,
     payouts,
     traderPayouts,
+    liquidityPayouts,
     withheldLiquidityRefund,
   }
 }
@@ -676,12 +706,16 @@ const checkAndMergePayouts = (payouts: Payout[]) => {
     }
   }
 
+  // Each user's payouts added up exactly (sumExactlyIfPossible), so that a
+  // large trading payout or loan, or a cancellation's large rows, can't
+  // round away a small change in what else they are paid: the sum is off
+  // by half an ulp of itself at most.
   const groupedPayouts = groupBy(payouts, 'userId')
   return Object.values(
     mapValues(groupedPayouts, (payouts, userId) => ({
       userId,
-      payout: sumBy(payouts, 'payout'),
-      deposit: sumBy(payouts, (p) => p.deposit ?? 0),
+      payout: sumExactlyIfPossible(payouts.map((p) => p.payout)),
+      deposit: sumExactlyIfPossible(payouts.map((p) => p.deposit ?? 0)),
     }))
   ).filter((p) => p!.payout !== 0 || p!.deposit !== 0)
 }

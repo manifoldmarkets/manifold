@@ -9,6 +9,7 @@ import {
   SocialPostDetail,
   SocialLikerPage,
 } from '../social-post'
+import { isEsportsLeague } from '../bdl/esports-tournaments'
 import { PerpOrder } from '../perps/orders'
 import { PerpSuggestion } from '../perps/suggestion'
 import { MNX_LINK_LOCATIONS } from 'common/perps/mnx-cta'
@@ -18,6 +19,11 @@ import type { BrowsePersonalization } from 'common/browse-personalization'
 import { MAX_ANSWER_LENGTH, type Answer } from 'common/answer'
 import { coerceBoolean, contentSchema } from 'common/api/zod-types'
 import { AnyBalanceChangeType } from 'common/balance-change'
+import {
+  parseSportsAttentionCursor,
+  SPORTS_ATTENTION_MAX_LIMIT,
+  type SportsAttentionPage,
+} from 'common/bdl/attention'
 import type { Bet, LimitBet } from 'common/bet'
 import { ChatMessage, PrivateChatMessage } from 'common/chat-message'
 import {
@@ -54,6 +60,7 @@ import {
 import { League } from 'common/leagues'
 import { type LinkPreview } from 'common/link-preview'
 import { LiquidityProvision } from 'common/liquidity-provision'
+import type { LiquidityWithdrawalPreview } from 'common/liquidity-withdrawal'
 import { CandidateBet } from 'common/new-bet'
 import { Headline } from 'common/news'
 import { PERIODS } from 'common/period'
@@ -74,9 +81,29 @@ import {
   SportsSubtopic,
 } from 'common/sports-schedule'
 import { SportsLeaderboards } from 'common/sports-leaderboards'
+import { rolloutSportsScoreSchema } from 'common/sports-scoreboard'
 import { ElectionLeaderboards } from 'common/election-leaderboards'
 import { CompetitionSwitchState } from 'common/sports-calendar'
+import {
+  AUTOMATION_SCOPES,
+  isAutomationLeague,
+  LeagueAutomationRow,
+  MAX_KICKOFF_KEEP_AMOUNT,
+} from 'common/bdl/league-automation'
+import { isBdlLeagueKey } from 'common/bdl/leagues'
+import {
+  MAX_SPORTS_CREATION_AMOUNT,
+  MAX_SPORTS_BASE_ANTE,
+  MAX_CREATION_GAME_KEYS,
+  StoredMajorSettingRow,
+} from 'common/bdl/major-leagues'
+import type { BdlCreationResult } from 'common/bdl/major-creation-selection'
+import { parseSportsKickoffMs } from 'common/sports-kickoff-interface'
+import { parseBdlEventId } from 'common/sports-ids'
+import type { BdlOperatorPanel } from 'common/bdl/operator-panel'
+import { KickoffAdminView, KickoffMode } from 'common/sports-kickoff-liquidity'
 import { ScorePollingPanel } from 'common/sports-score-polling'
+import type { SportsProviderUsage } from 'common/sports-provider-usage'
 import { Row } from 'common/supabase/utils'
 import type { ManaPayTxn, Txn } from 'common/txn'
 import { z } from 'zod'
@@ -85,6 +112,7 @@ import { PrivateUser, User, UserBan } from '../user'
 import {
   FIRESTORE_DOC_REF_ID_REGEX,
   type FullMarketSearchResult,
+  fullSearchProps,
   searchProps,
 } from './market-search-types'
 import {
@@ -164,6 +192,70 @@ type APIGenericSchema = {
 }
 
 let _apiTypeCheck: { [x: string]: APIGenericSchema }
+const creationAmount = z
+  .number()
+  .int()
+  .nonnegative()
+  .max(MAX_SPORTS_CREATION_AMOUNT)
+const leagueAutomationRow = z
+  .object({
+    scope: z.string().refine((scope) => AUTOMATION_SCOPES.includes(scope)),
+    enabled: z.boolean(),
+    baseAnte: creationAmount.min(1).max(MAX_SPORTS_BASE_ANTE).nullable(),
+    cap: creationAmount.nullable(),
+    kickoffKeepAmount: z
+      .number()
+      .int()
+      .min(0)
+      .max(MAX_KICKOFF_KEEP_AMOUNT)
+      .nullable(),
+    esportsTournaments: z
+      .array(
+        z
+          .string()
+          .trim()
+          .min(1)
+          .max(80)
+          .regex(/[\p{L}\p{N}]/u)
+      )
+      .max(32)
+      .optional(),
+  })
+  .strict()
+  .refine(
+    (row) => isAutomationLeague(row.scope) || row.kickoffKeepAmount === null
+  )
+  .refine(
+    (row) =>
+      isEsportsLeague(row.scope) === (row.esportsTournaments !== undefined)
+  )
+  .refine(
+    (row) =>
+      new Set(row.esportsTournaments?.map((s) => s.toLowerCase())).size ===
+      (row.esportsTournaments?.length ?? 0)
+  )
+  .refine((row) =>
+    isAutomationLeague(row.scope)
+      ? row.baseAnte !== null
+      : row.baseAnte === null && !row.enabled
+  )
+const expectedCreationSetting = z
+  .object({
+    scope: z.string().max(100),
+    cap: creationAmount.nullable(),
+    baseAnte: z
+      .number()
+      .int()
+      .nonnegative()
+      .max(MAX_SPORTS_CREATION_AMOUNT)
+      .nullable(),
+    startsOn: z.string().length(10).nullable(),
+    groupSlugs: z.array(z.string().max(100)).max(8).nullable(),
+  })
+  .strict()
+  .nullable()
+  .optional()
+
 export const API = (_apiTypeCheck = {
   'refresh-all-clients': {
     method: 'POST',
@@ -361,6 +453,8 @@ export const API = (_apiTypeCheck = {
         replyToCommentId: z.string().optional(),
         replyToAnswerId: z.string().optional(),
         replyToBetId: z.string().optional(),
+        // Mods and admins only
+        isModComment: z.boolean().optional(),
       })
       .strict(),
   },
@@ -1027,6 +1121,20 @@ export const API = (_apiTypeCheck = {
       })
       .strict(),
   },
+  // What a withdrawal of `amount` by the caller would do now, as the
+  // withdrawal itself works it out: for the liquidity modal.
+  'market/:contractId/liquidity-withdrawal-preview': {
+    method: 'GET',
+    visibility: 'undocumented',
+    authed: true,
+    returns: {} as LiquidityWithdrawalPreview,
+    props: z
+      .object({
+        contractId: z.string(),
+        amount: z.coerce.number().gt(0).finite(),
+      })
+      .strict(),
+  },
   'market/:contractId/add-bounty': {
     method: 'POST',
     visibility: 'public',
@@ -1509,20 +1617,17 @@ export const API = (_apiTypeCheck = {
       .object({
         apiSecret: z.string().min(1),
         contractId: z.string().min(1),
-        score: z.object({
-          sportsHomeScore: z.number().finite().nonnegative().nullable(),
-          sportsAwayScore: z.number().finite().nonnegative().nullable(),
-          sportsLiveStatus: z.enum([
-            'IN_PLAY',
-            'PAUSED',
-            'FINISHED',
-            'AWARDED',
-          ]),
-          sportsLiveMinute: z.string().nullable(),
-          sportsLiveUpdatedTime: z.number().finite(),
-          sportsScoreUpdatedTime: z.number().finite().nullable().optional(),
-        }),
+        score: rolloutSportsScoreSchema,
       })
+      .strict(),
+  },
+  'internal-sports-correction': {
+    method: 'POST',
+    visibility: 'private',
+    authed: false,
+    returns: {} as { success: boolean },
+    props: z
+      .object({ apiSecret: z.string().min(1), contractId: z.string().min(1) })
       .strict(),
   },
   'get-perp-positions': {
@@ -1750,7 +1855,7 @@ export const API = (_apiTypeCheck = {
     preferAuth: true,
     cache: 'private, no-store',
     returns: [] as FullMarketSearchResult[],
-    props: searchProps,
+    props: fullSearchProps,
   },
   'recent-markets': {
     method: 'GET',
@@ -3368,7 +3473,7 @@ export const API = (_apiTypeCheck = {
     method: 'GET',
     visibility: 'undocumented',
     authed: false,
-    cache: LIGHT_CACHE_STRATEGY,
+    cache: 'private, no-store',
     returns: {} as {
       // Personalized feed data
       contracts: Contract[]
@@ -3384,12 +3489,19 @@ export const API = (_apiTypeCheck = {
       activityComments: CommentWithTotalReplies[]
       activityNewContracts: Contract[]
       activityRelatedContracts: Contract[]
+      socialPosts: SocialPost[]
+      nextSocialCursor: string | null
     },
     props: z
       .object({
         userId: z.string().optional(),
         feedLimit: z.coerce.number().gt(0).lte(50).default(3),
         feedOffset: z.coerce.number().gte(0).default(0),
+        socialCursor: socialCursorSchema.optional(),
+        includeSocial: z
+          .enum(['true', 'false'])
+          .transform((v) => v === 'true')
+          .default('true'),
         activityLimit: z.coerce.number().gt(0).lte(50).default(5),
         activityOffset: z.coerce.number().gte(0).default(0),
         ignoreContractIds: z.array(z.string()).optional(),
@@ -5136,6 +5248,10 @@ export const API = (_apiTypeCheck = {
         content: socialPostDraftSchema,
         parentId: z.string().optional(),
         source: socialPostSourceSchema.optional(),
+        // Also post the text and images as a comment on the source market, in
+        // the same transaction. Rejected unless the post is top-level, shared
+        // from a market, and has text or an image.
+        alsoComment: z.boolean().optional(),
       })
       .strict()
       .refine(
@@ -5162,7 +5278,7 @@ export const API = (_apiTypeCheck = {
   'get-social-posts': {
     method: 'GET',
     visibility: 'undocumented',
-    authed: true,
+    authed: false,
     cache: 'no-store',
     props: z
       .object({
@@ -5194,7 +5310,7 @@ export const API = (_apiTypeCheck = {
   'get-social-post': {
     method: 'GET',
     visibility: 'undocumented',
-    authed: true,
+    authed: false,
     cache: 'no-store',
     props: z.object({ id: z.string() }).strict(),
     returns: {} as SocialPostDetail,
@@ -5202,7 +5318,7 @@ export const API = (_apiTypeCheck = {
   'get-social-likers': {
     method: 'GET',
     visibility: 'undocumented',
-    authed: true,
+    authed: false,
     cache: 'no-store',
     props: z
       .object({
@@ -5212,6 +5328,25 @@ export const API = (_apiTypeCheck = {
       })
       .strict(),
     returns: {} as SocialLikerPage,
+  },
+  'repost-social-post': {
+    method: 'POST',
+    visibility: 'undocumented',
+    authed: true,
+    props: z
+      .object({
+        source: socialPostSourceSchema,
+        remove: z.boolean().default(false),
+      })
+      .strict(),
+    returns: {} as SocialPost,
+  },
+  'set-social-thread-subscription': {
+    method: 'POST',
+    visibility: 'undocumented',
+    authed: true,
+    props: z.object({ id: z.string(), muted: z.boolean() }).strict(),
+    returns: {} as { success: true },
   },
   // Upcoming, live and just-finished games across every sport, each with the
   // ids of its related markets (props, totals, community side-bets). Powers the
@@ -5226,6 +5361,7 @@ export const API = (_apiTypeCheck = {
       .object({
         // 'all', a curated sport key, or a sport from a Sports subtopic.
         sport: z.string().regex(SPORT_KEY_RE).optional(),
+        league: z.string().refine(isBdlLeagueKey, 'Unknown league').optional(),
         daysAhead: z.coerce.number().int().min(1).max(60).optional(),
         limit: z.coerce.number().int().min(1).max(400).optional(),
         // nextCursor from the previous page.
@@ -5324,6 +5460,127 @@ export const API = (_apiTypeCheck = {
     returns: {} as MarketLinks,
   },
 
+  'admin-sports-league-automation': {
+    method: 'GET',
+    visibility: 'undocumented',
+    authed: true,
+    cache: 'private, no-store',
+    props: z.object({}).strict(),
+    returns: {} as { rows: LeagueAutomationRow[] },
+  },
+  'admin-set-sports-league-automation': {
+    method: 'POST',
+    visibility: 'undocumented',
+    authed: true,
+    props: z
+      .object({
+        changes: z
+          .array(
+            z
+              .object({
+                expected: leagueAutomationRow,
+                next: leagueAutomationRow,
+              })
+              .strict()
+              .refine(({ expected, next }) => expected.scope === next.scope)
+          )
+          .min(1)
+          .max(AUTOMATION_SCOPES.length)
+          .refine(
+            (changes) =>
+              new Set(changes.map(({ expected }) => expected.scope)).size ===
+              changes.length
+          ),
+      })
+      .strict(),
+    returns: {} as { saved: true },
+  },
+  'admin-sports-creation-settings': {
+    method: 'GET',
+    visibility: 'undocumented',
+    authed: true,
+    cache: 'private, no-store',
+    props: z.object({}).strict(),
+    returns: {} as { settings: StoredMajorSettingRow[] },
+  },
+  'admin-sports-set-creation-budget': {
+    method: 'POST',
+    visibility: 'undocumented',
+    authed: true,
+    props: z.union([
+      z
+        .object({
+          expected: expectedCreationSetting,
+          league: z.string().refine(isBdlLeagueKey, 'Unknown league'),
+          baseAnte: creationAmount.min(1).max(MAX_SPORTS_BASE_ANTE),
+          startsOn: z
+            .string()
+            .length(10)
+            .refine(
+              (date) =>
+                Number.isFinite(parseSportsKickoffMs(date + 'T00:00:00Z')),
+              'Invalid start date'
+            ),
+          groupSlugs: z
+            .array(z.string().regex(/^[a-z0-9-]{1,100}$/))
+            .min(1)
+            .max(8),
+          cap: creationAmount.nullable(),
+        })
+        .strict(),
+      z
+        .object({
+          expected: expectedCreationSetting,
+          scope: z.enum(['wave:1', 'wave:2', 'wave:3', 'global']),
+          cap: creationAmount.nullable(),
+        })
+        .strict(),
+    ]),
+    returns: {} as { saved: true },
+  },
+  // Sports Admin, one automatic BDL league at a time. A dry run (preview)
+  // works while the league is off and writes no market, ante or setting. A
+  // real run with keys creates just those games, on or off, at no more than
+  // maxAnte each (the ante the preview showed); without keys it is the
+  // league's own automatic run, refused while the league is off.
+  'admin-sports-create-bdl-markets': {
+    method: 'POST',
+    visibility: 'undocumented',
+    authed: true,
+    props: z
+      .object({
+        league: z.string().refine(isAutomationLeague, 'Unknown league'),
+        dryRun: z.boolean(),
+        keys: z
+          .array(z.string().min(1).max(100))
+          .min(1)
+          .max(MAX_CREATION_GAME_KEYS)
+          .optional(),
+        maxAnte: z.number().int().min(1).max(MAX_SPORTS_BASE_ANTE).optional(),
+      })
+      .strict()
+      .refine(
+        (p) =>
+          new Set(p.keys).size === (p.keys?.length ?? 0) &&
+          (p.keys ?? []).every((key) => {
+            const game = parseBdlEventId(key)
+            return game?.league === p.league && !('suffix' in game)
+          }),
+        'Select game IDs from the chosen league'
+      )
+      .refine(
+        (p) => (p.maxAnte !== undefined) === (!p.dryRun && !!p.keys?.length),
+        'Creating selected games needs the most ante per market, from the preview'
+      ),
+    returns: {} as BdlCreationResult,
+  },
+  'admin-sports-bdl-competitions': {
+    method: 'GET',
+    visibility: 'undocumented',
+    authed: true,
+    props: z.object({}).strict(),
+    returns: {} as BdlOperatorPanel,
+  },
   // The scheduler switches on /admin/sports: one per Odds API calendar phase.
   'admin-sports-competition-switches': {
     method: 'GET',
@@ -5331,6 +5588,40 @@ export const API = (_apiTypeCheck = {
     authed: true,
     props: z.object({}).strict(),
     returns: {} as { switches: CompetitionSwitchState[] },
+  },
+  'admin-sports-bdl-attention': {
+    method: 'GET',
+    visibility: 'undocumented',
+    authed: true,
+    cache: 'private, no-store',
+    props: z
+      .object({
+        providerGroup: z.enum(['bdl', 'other']).optional(),
+        limit: z
+          .union([z.number(), z.string().regex(/^[1-9]\d{0,2}$/)])
+          .pipe(z.coerce.number().int().min(1).max(SPORTS_ATTENTION_MAX_LIMIT))
+          .optional(),
+        cursor: z
+          .string()
+          .max(256)
+          .refine((value) => {
+            const cursor = parseSportsAttentionCursor(value)
+            return cursor !== null && cursor.asOf <= Date.now()
+          })
+          .optional(),
+      })
+      .strict(),
+    returns: {} as SportsAttentionPage,
+  },
+  // BALLDONTLIE requests against the key's per-minute limit: the last hour by
+  // minute, 14 days by day, peaks, 429s, and the split by league and process.
+  'admin-sports-provider-usage': {
+    method: 'GET',
+    visibility: 'undocumented',
+    authed: true,
+    cache: 'private, no-store',
+    props: z.object({}).strict(),
+    returns: {} as SportsProviderUsage,
   },
   'admin-sports-set-competition-switch': {
     method: 'POST',
@@ -5344,6 +5635,50 @@ export const API = (_apiTypeCheck = {
       })
       .strict(),
     returns: {} as { on: boolean },
+  },
+  // Kickoff liquidity for the game markets: the switch, the next day's and
+  // the last two days' actions of both plans, what needs a person, totals.
+  'admin-sports-kickoff-liquidity': {
+    method: 'GET',
+    visibility: 'undocumented',
+    authed: true,
+    props: z.object({}).strict(),
+    returns: {} as KickoffAdminView,
+  },
+  // Sets the switch for everything, a legacy Odds competition (with its
+  // auto-add and auto-withdraw) or one game. live_from and live_until bound
+  // where 'live' holds; outside them it reads as dry-run. A bound left out
+  // keeps the one already set; clearWindow removes both before any given
+  // here are set.
+  'admin-sports-set-kickoff-liquidity-mode': {
+    method: 'POST',
+    visibility: 'undocumented',
+    authed: true,
+    props: z
+      .object({
+        target: z.string().max(150),
+        // Left out: the mode stays as set (a new row starts off), so a save
+        // of a competition's controls never touches it.
+        mode: z.enum(['off', 'dry-run', 'drain', 'live']).optional(),
+        // Milliseconds before the year 10000: a later Date writes an
+        // expanded year (+010000-...) that PostgreSQL can't read.
+        liveFrom: z.number().int().positive().max(253402300799999).optional(),
+        liveUntil: z.number().int().positive().max(253402300799999).optional(),
+        clearWindow: z.boolean().optional(),
+        // A legacy Odds competition's controls (competition:<id> only): a
+        // market on a good line opens at addAnte, and at kickoff the job
+        // withdraws it down to a worst case of withdrawTo. Left out: kept as
+        // set (a new row starts off, at Ṁ2,000 and Ṁ1,000 left).
+        autoAdd: z.boolean().optional(),
+        addAnte: z.number().int().min(1).max(10_000).optional(),
+        autoWithdraw: z.boolean().optional(),
+        withdrawTo: z.number().int().min(0).max(2147483647).optional(),
+        // The row's updated time as loaded (ms; 0 for no row yet): a save
+        // made from a stale view is refused with 409.
+        expectedUpdatedTime: z.number().int().min(0).max(8.64e15).optional(),
+      })
+      .strict(),
+    returns: {} as { target: string; mode?: KickoffMode },
   },
   // How often the sports resolver asks for scores, and the credits it spends.
   'admin-sports-score-polling': {
