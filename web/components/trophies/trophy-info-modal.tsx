@@ -1,9 +1,9 @@
 import clsx from 'clsx'
-import Link from 'next/link'
 
 import { TrophyDefinition, TrophyMilestone } from 'common/trophies'
 import { Modal } from 'web/components/layout/modal'
 import { TrophyBadgeImage } from './trophy-badge-image'
+import { TrophyCtaButton } from './trophy-cta-button'
 import { TrophyHowTo } from './trophy-how-to'
 import { getTrophyHowTo } from './trophy-how-tos'
 import { TROPHY_TIER_STYLES } from './trophy-styles'
@@ -57,14 +57,12 @@ export function TrophyInfoModal(props: {
         {definition.about && (
           <p className="text-ink-600 text-sm">{definition.about}</p>
         )}
-        {definition.link && (
-          <Link
-            href={definition.link.href}
-            className="text-primary-600 text-sm font-medium hover:underline"
-          >
-            {definition.link.text}
-          </Link>
-        )}
+        <TrophyCtaButton
+          definition={definition}
+          source="trophy modal"
+          size="md"
+          className="mt-1 w-full"
+        />
       </div>
     </Modal>
   )

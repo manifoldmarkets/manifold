@@ -26,6 +26,7 @@ import {
   getTrophyDefinition,
   getTotalPossibleMilestones,
   getTrophyDefinitionsFor,
+  withoutUnstartedRetired,
   getTrophyDisplayStats,
   getTrophyPinId,
   isEmptyClaimPrize,
@@ -240,8 +241,12 @@ export function TrophiesTab(props: {
   }
 
   const { claims, starter, ranks, rankPeaks, ranksComputedTime } = trophies
-  const earnableDefs = getTrophyDefinitionsFor(!!starter)
   const stats = getTrophyDisplayStats(achievements, trophies)
+  const earnableDefs = withoutUnstartedRetired(
+    getTrophyDefinitionsFor(!!starter),
+    stats,
+    claims
+  )
   const netWorth = getNetWorthStatus(stats, claims)
   const progressList = computeAllTrophyProgress(stats, earnableDefs)
   const reached = countEarnedMilestones(stats, claims, earnableDefs)
@@ -407,12 +412,22 @@ function AboutTrophies(props: { ranksComputedTime: number | null }) {
       <p>
         Calculations for ranks occur nightly
         {ranksComputedTime != null &&
-          `, last updated ${new Date(ranksComputedTime).toLocaleString()}`}
+          `, last updated ${formatUpdatedTime(ranksComputedTime)}`}
         .
       </p>
     </Col>
   )
 }
+
+// In the reader's own time zone, named: "Dec 3, 12:04 AM PST".
+const formatUpdatedTime = (ms: number) =>
+  new Date(ms).toLocaleString(undefined, {
+    month: 'short',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+    timeZoneName: 'short',
+  })
 
 function StatsRefreshNotice(props: { onRetry: () => void }) {
   return (

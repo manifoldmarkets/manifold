@@ -1,8 +1,6 @@
 import clsx from 'clsx'
-import Link from 'next/link'
 import { useEffect, useRef, useState } from 'react'
 
-import { buttonClass } from 'web/components/buttons/button'
 import { usePrefersReducedMotion } from 'web/hooks/use-prefers-reduced-motion'
 import { track } from 'web/lib/service/analytics'
 import { HowToSlideshow } from './how-to-slideshow'
@@ -56,14 +54,6 @@ export function TrophyHowTo(props: {
       </h3>
       <HowToSlideshow steps={howTo.steps} step={step} setStep={setStep} />
       <HowToStepList steps={howTo.steps} step={step} setStep={setStep} />
-      {howTo.action && (
-        <Link
-          href={howTo.action.href}
-          className={clsx(buttonClass('md', 'indigo'), 'w-full')}
-        >
-          {howTo.action.label}
-        </Link>
-      )}
     </section>
   )
 }
