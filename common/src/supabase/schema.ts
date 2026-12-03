@@ -4376,6 +4376,29 @@ export type Database = {
           }
         ]
       }
+      trophy_starter_backfill: {
+        Row: {
+          processed_time: string
+          user_id: string
+        }
+        Insert: {
+          processed_time?: string
+          user_id: string
+        }
+        Update: {
+          processed_time?: string
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: 'trophy_starter_backfill_user_id_fkey'
+            columns: ['user_id']
+            isOneToOne: true
+            referencedRelation: 'users'
+            referencedColumns: ['id']
+          }
+        ]
+      }
       txns: {
         Row: {
           amount: number

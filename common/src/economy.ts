@@ -39,8 +39,9 @@ export const BETTING_STREAK_SWEEPS_BONUS_MAX = 0.25
 
 /* Mana bonuses */
 // Every new account gets the full starting balance at signup. Identity
-// verification is optional and pays nothing extra.
-export const STARTING_BALANCE = 1000
+// verification is optional and pays nothing extra. M500 since trophies pay new
+// accounts more as they get going (Tod, 4 Dec); it was M1,000.
+export const STARTING_BALANCE = 500
 export const SIGNUP_BONUS_DESCRIPTION = 'Signup bonus'
 // Accounts created before signup paid STARTING_BALANCE up front got
 // LEGACY_PRE_KYC_STARTING_BALANCE at signup and were promised the

@@ -8,9 +8,10 @@
 // the authority on what can be claimed (claim-trophy recomputes the stat); the
 // helpers here are shared so the web shows the same answer.
 //
-// Accounts from before Getting Started launched hold every Getting Started
-// milestone, and Account Age, without claiming them (getAutomaticClaims). These
-// pay them nothing (trophy-prizes.ts).
+// At launch, pre-existing accounts receive claims for reached starter milestones
+// with zero prizes. Later milestones pay their usual prizes (trophy-prizes.ts).
+// They hold the Account Age milestones reached before launch without claiming
+// them (getAutomaticClaims), and are paid nothing for those (Tod, 4 Dec).
 
 import { groupBy, sortBy, sumBy, uniqBy } from 'lodash'
 import { ENV } from 'common/envs/constants'
@@ -154,7 +155,7 @@ export const PRIVATE_STARTER_STAT_KEYS: readonly StarterStatKey[] = [
 // views are private (user_contract_views is readable only by its owner), so
 // the live count would show each new market opened. A claim of a views
 // milestone is fine to show, so unlike the keys above its claims stay public.
-const HIDDEN_STARTER_STAT_KEYS: readonly StarterStatKey[] = [
+export const HIDDEN_STARTER_STAT_KEYS: readonly StarterStatKey[] = [
   ...PRIVATE_STARTER_STAT_KEYS,
   'starterViews',
 ]
@@ -898,7 +899,7 @@ export function formatLeagueRemaining(current: number, target: number) {
 export const isStarterTrophy = (def: TrophyDefinition) =>
   def.category === 'starter'
 
-/** Getting Started shows once it has launched (get-user-trophies' starter). */
+/** Starter progress is available once the launch backfill has cleared the account. */
 export function getTrophyDefinitionsFor(
   starterReady: boolean
 ): TrophyDefinition[] {
@@ -908,44 +909,59 @@ export function getTrophyDefinitionsFor(
 }
 
 /**
- * Claims an account holds without claiming them. An account from before
- * Getting Started launched holds every Getting Started milestone once it
- * launches, and each Account Age milestone from the day it's reached. They pay
- * it nothing (getMilestonePrize). Not stored: the API adds them to the stored
- * claims whenever it reads them (mergeTrophyClaims).
+ * The Account Age milestones that pay an account from before Getting Started
+ * launched nothing: those whose anniversary falls before launch, reached yet
+ * or not. Until a launch time is set, all of them. None for an account created
+ * at or after launch. A fixed list, so a claim that crosses an anniversary
+ * can't pay one, and the page never offers a prize for one.
  */
-export function getAutomaticClaims(
+function getPrelaunchAccountAge(
   createdTime: number,
-  now: number = Date.now(),
-  startTime: number | null = STARTER_TROPHIES_START_TIME
+  startTime: number | null
 ): TrophyClaim[] {
-  if (!Number.isFinite(createdTime) || !Number.isFinite(now)) return []
+  if (!Number.isFinite(createdTime)) return []
   if (starterTrophiesLaunched(createdTime, startTime)) return []
   const accountAge = getTrophyDefinition(ACCOUNT_AGE_TROPHY_ID)
-  const ageClaims = (accountAge?.milestones ?? []).flatMap((m) => {
+  return (accountAge?.milestones ?? []).flatMap((m) => {
     // Reached on the anniversary, as get-user-achievements counts it.
     const reachedTime = getAccountAnniversaryTime(createdTime, m.threshold)
-    return reachedTime <= now
-      ? [
+    return starterTrophiesLaunched(reachedTime, startTime)
+      ? []
+      : [
           {
             trophyId: ACCOUNT_AGE_TROPHY_ID,
             milestoneId: m.id,
             claimedTime: reachedTime,
           },
         ]
-      : []
   })
-  const starterClaims =
-    startTime !== null && starterTrophiesLaunched(now, startTime)
-      ? TROPHY_DEFINITIONS.filter(isStarterTrophy).flatMap((d) =>
-          d.milestones.map((m) => ({
-            trophyId: d.id,
-            milestoneId: m.id,
-            claimedTime: startTime,
-          }))
-        )
-      : []
-  return [...ageClaims, ...starterClaims]
+}
+
+/** Milestones that pay this account nothing (getPrelaunchAccountAge). */
+export const getNoPrizeMilestones = (
+  createdTime: number,
+  startTime: number | null = STARTER_TROPHIES_START_TIME
+): TrophyMilestoneRef[] =>
+  getPrelaunchAccountAge(createdTime, startTime).map(
+    ({ trophyId, milestoneId }) => ({ trophyId, milestoneId })
+  )
+
+/**
+ * Claims an account holds without claiming them: the Account Age milestones it
+ * reached before Getting Started launched (getPrelaunchAccountAge), each from
+ * its anniversary. Later anniversaries are claimed and paid as usual. Not
+ * stored: the API adds them to the stored claims whenever it reads them
+ * (mergeTrophyClaims).
+ */
+export function getAutomaticClaims(
+  createdTime: number,
+  now: number = Date.now(),
+  startTime: number | null = STARTER_TROPHIES_START_TIME
+): TrophyClaim[] {
+  if (!Number.isFinite(now)) return []
+  return getPrelaunchAccountAge(createdTime, startTime).filter(
+    (c) => c.claimedTime <= now
+  )
 }
 
 const ACCOUNT_AGE_TROPHY_ID = 'account-age'
@@ -1004,8 +1020,8 @@ export function getPublicStarterStats(
 }
 
 /** Paid milestones other callers may see. A receipt can outlive its claim
- * (dev's old launch backfill wrote Stay in the Loop and Member receipts
- * without one; an admin unclaim keeps receipts), so for the trophies whose counts are
+ * (the launch backfill writes Stay in the Loop and Member receipts without
+ * one; an admin unclaim keeps receipts), so for the trophies whose counts are
  * hidden, only claimed milestones are shown. */
 export function getPublicRewarded(
   rewarded: TrophyMilestoneRef[],
@@ -1089,6 +1105,9 @@ export const getPaidEntitlements = (
 export type TrophyPrizeAccount = {
   // Only Newcomer uses the signup date to decide the prize.
   isStarterAccount: boolean
+  // Milestones that pay it nothing (getNoPrizeMilestones), even when a
+  // higher claim records them.
+  noPrize: TrophyMilestoneRef[]
   standing: PrizeStanding
   // Freezes the account can still take before TROPHY_FREEZE_LIMIT. Left
   // out, no limit is applied here (claim-trophy applies it when paying).
@@ -1133,7 +1152,9 @@ export function getMilestonePrizesFor(
       : Number.isFinite(freezeRoom)
       ? Math.max(Math.floor(freezeRoom), 0)
       : 0
+  const noPrize = getClaimedMilestoneIds(account.noPrize, definition.id)
   return milestones
+    .filter((milestone) => !noPrize.has(milestone.id))
     .map((milestone) => {
       const base = totalPrizes([
         getMilestonePrize(definition.id, milestone, {

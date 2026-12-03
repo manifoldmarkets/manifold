@@ -36,6 +36,8 @@ import {
   getTrophyRankTier,
   getTrophyRankTitle,
   TrophyClaim,
+  TrophyMilestone,
+  TrophyMilestoneRef,
   TrophyPrizeAccount,
   countClaimedMilestones,
   formatMembershipResult,
@@ -60,6 +62,7 @@ import {
   countReachedMilestones,
   getAccountAnniversaryTime,
   getAutomaticClaims,
+  getNoPrizeMilestones,
   mergeTrophyClaims,
   countUnclaimedReachedMilestones,
   formatTrophyValue,
@@ -737,6 +740,7 @@ describe('formatTrophyValue', () => {
 describe('freeze limit in prize previews', () => {
   const account = (freezeRoom?: number) => ({
     isStarterAccount: true,
+    noPrize: [],
     standing: getTrophyPrizeStanding('free'),
     freezeRoom,
   })
@@ -886,6 +890,7 @@ describe('getting started trophies', () => {
     const hatTrick = trades.milestones.find((m) => m.id === 'hat-trick')!
     const account = (tier: 'free' | 'reduced'): TrophyPrizeAccount => ({
       isStarterAccount: true,
+      noPrize: [],
       standing: getTrophyPrizeStanding(tier),
     })
     const toClaim = getMilestonesToClaim(trades, 'getting-going', 10)
@@ -922,6 +927,7 @@ describe('trophy claim prizes', () => {
     isStarterAccount = false
   ): TrophyPrizeAccount => ({
     isStarterAccount,
+    noPrize: [],
     standing: getTrophyPrizeStanding(tier),
   })
   const trades = getTrophyDefinition('total-trades')!
@@ -1082,20 +1088,49 @@ describe('trophy claim prizes', () => {
     expect(
       getTrophyClaimPrize(age, newcomer, [], account('free', false))
     ).toEqual({ mana: 0, freezes: 0, membership: [] })
-    // Nor any higher Account Age milestone, or Getting Started.
-    const top = age.milestones[age.milestones.length - 1]
-    expect(getTrophyClaimPrize(age, top, [], account('free', false))).toEqual(
+  })
+
+  // Tod, 4 Dec: what an older account reached before launch pays nothing;
+  // what it reaches after pays as usual.
+  it('pays nothing for milestones on the no-prize list, even through a higher claim', () => {
+    const age = getTrophyDefinition('account-age')!
+    const [newcomer, settling, committed] = age.milestones
+    const old = (noPrize: TrophyMilestoneRef[]): TrophyPrizeAccount => ({
+      ...account('free', false),
+      noPrize,
+      freezeRoom: 1,
+    })
+    const ref = (m: TrophyMilestone) => ({
+      trophyId: age.id,
+      milestoneId: m.id,
+    })
+    const own = (m: TrophyMilestone) =>
+      totalPrizes([getMilestonePrize(age.id, m, { isStarterAccount: false })])
+    expect(own(settling).freezes).toBe(1)
+    // Settling In falls after launch: it pays, Newcomer doesn't.
+    expect(
+      getTrophyClaimPrize(age, settling, [], old([ref(newcomer)]))
+    ).toEqual(own(settling))
+    // Both before launch: nothing, and the one freeze of room goes to
+    // Committed.
+    const held = old([ref(newcomer), ref(settling)])
+    expect(getTrophyClaimPrize(age, settling, [], held)).toEqual(
       EMPTY_PRIZE_TOTAL
     )
-    const days = getTrophyDefinition('starter-days')!
+    expect(
+      getMilestonePrizesFor(age, [newcomer, settling, committed], held).map(
+        (p) => [p.milestone.id, p.prize.freezes]
+      )
+    ).toEqual([['committed', 1]])
+    // Another trophy's entries change nothing here.
     expect(
       getTrophyClaimPrize(
-        days,
-        days.milestones[days.milestones.length - 1],
+        trades,
+        milestone('rookie'),
         [],
-        account('free', false)
+        old([{ trophyId: trades.id, milestoneId: 'not-rookie' }])
       )
-    ).toEqual(EMPTY_PRIZE_TOTAL)
+    ).toEqual(getTrophyClaimPrize(trades, milestone('rookie'), [], old([])))
   })
 
   it('collects exactly the milestones a Net Worth claim records', () => {
@@ -1692,12 +1727,11 @@ describe('onboarding milestones', () => {
   })
 })
 
-// Tod, 4 Dec: accounts from before Getting Started hold it and Account Age.
+// Tod, 4 Dec: an account from before Getting Started holds the Account Age
+// milestones it reached before launch. Its Getting Started steps done by then
+// are recorded by the launch backfill instead.
 describe('automatic claims', () => {
   const start = Date.UTC(2026, 10, 1)
-  const starterCount = TROPHY_DEFINITIONS.filter(isStarterTrophy).flatMap(
-    (d) => d.milestones
-  ).length
   const ids = (claims: TrophyClaim[]) =>
     claims.map((c) => `${c.trophyId}/${c.milestoneId}`)
 
@@ -1708,20 +1742,21 @@ describe('automatic claims', () => {
     ).toEqual([])
   })
 
-  it('gives an older account every Getting Started milestone once launched', () => {
-    const created = start - DAY_MS
-    const before = getAutomaticClaims(created, start - 1, start)
-    expect(before.some((c) => c.trophyId.startsWith('starter-'))).toBe(false)
-    const after = getAutomaticClaims(created, start, start)
-    const starter = after.filter((c) => c.trophyId.startsWith('starter-'))
-    expect(starterCount).toBeGreaterThan(0)
-    expect(starter).toHaveLength(starterCount)
-    expect(starter.every((c) => c.claimedTime === start)).toBe(true)
-    expect(ids(starter)).toEqual(
-      TROPHY_DEFINITIONS.filter(isStarterTrophy).flatMap((d) =>
-        d.milestones.map((m) => `${d.id}/${m.id}`)
-      )
-    )
+  it('gives no Getting Started milestones', () => {
+    const claims = getAutomaticClaims(start - DAY_MS, start + DAY_MS, start)
+    expect(claims.length).toBeGreaterThan(0)
+    expect(claims.every((c) => c.trophyId === 'account-age')).toBe(true)
+  })
+
+  it('stops at launch: later anniversaries are claimed and paid as usual', () => {
+    const created = Date.UTC(2026, 8, 15)
+    expect(
+      ids(getAutomaticClaims(created, start + 800 * DAY_MS, start))
+    ).toEqual(['account-age/newcomer', 'account-age/settling-in'])
+    // An anniversary at the launch instant is after launch.
+    expect(
+      ids(getAutomaticClaims(Date.UTC(2026, 9, 1), start + DAY_MS, start))
+    ).toEqual(['account-age/newcomer'])
   })
 
   it('gives Account Age milestones on their UTC anniversaries', () => {
@@ -1747,17 +1782,41 @@ describe('automatic claims', () => {
   })
 
   it('treats every account as older while the launch time is unset', () => {
-    const claims = getAutomaticClaims(
-      Date.UTC(2026, 11, 1),
-      Date.UTC(2026, 11, 2),
-      null
-    )
-    expect(ids(claims)).toEqual(['account-age/newcomer'])
+    const created = Date.UTC(2026, 11, 1)
+    expect(
+      ids(getAutomaticClaims(created, Date.UTC(2026, 11, 2), null))
+    ).toEqual(['account-age/newcomer'])
+    expect(
+      ids(getAutomaticClaims(created, Date.UTC(2027, 0, 2), null))
+    ).toEqual(['account-age/newcomer', 'account-age/settling-in'])
   })
 
   it('gives nothing for a bad time', () => {
     expect(getAutomaticClaims(NaN, start, start)).toEqual([])
     expect(getAutomaticClaims(start - DAY_MS, NaN, start)).toEqual([])
+    expect(getNoPrizeMilestones(NaN, start)).toEqual([])
+  })
+
+  // A claim can cross an anniversary between its reads, so what pays can't
+  // depend on the time of the claim.
+  it('lists the anniversaries before launch as paying nothing, reached yet or not', () => {
+    const refIds = (refs: TrophyMilestoneRef[]) =>
+      refs.map((r) => `${r.trophyId}/${r.milestoneId}`)
+    const age = getTrophyDefinition('account-age')!
+    const created = Date.UTC(2026, 8, 15)
+    expect(refIds(getNoPrizeMilestones(created, start))).toEqual([
+      'account-age/newcomer',
+      'account-age/settling-in',
+    ])
+    // Before Settling In is reached, it is already on the list.
+    expect(ids(getAutomaticClaims(created, created + DAY_MS, start))).toEqual([
+      'account-age/newcomer',
+    ])
+    // No launch time: every anniversary, even years ahead.
+    expect(refIds(getNoPrizeMilestones(created, null))).toEqual(
+      age.milestones.map((m) => `account-age/${m.id}`)
+    )
+    expect(getNoPrizeMilestones(start, start)).toEqual([])
   })
 
   it('merges with stored claims, keeping the stored one, oldest first', () => {

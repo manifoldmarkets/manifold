@@ -42,8 +42,7 @@ export const getUserTrophies: APIHandler<'get-user-trophies'> = async (
       : null
     // The endpoint is public. Whether push is on, and whether the account
     // has paid for a membership, are for its owner: anyone else sees only
-    // what its own claims already show. An older account holds Getting
-    // Started without claiming it, which shows neither.
+    // what its own claims already show.
     const starter =
       stats && auth?.uid !== userId
         ? getPublicStarterStats(stats, stored)

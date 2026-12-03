@@ -3,6 +3,7 @@ import { useMemo } from 'react'
 import { BANNED_TRADING_USER_IDS } from 'common/envs/constants'
 import {
   TrophyPrizeAccount,
+  getNoPrizeMilestones,
   getTrophyFreezeRoom,
   getTrophyPrizeStanding,
   starterTrophiesLaunched,
@@ -28,6 +29,7 @@ export function useTrophyPrizeAccount(): TrophyPrizeAccount | undefined {
     const tier = resolveTrophyPrizeTier({ entitlements, bonusEligibility })
     return {
       isStarterAccount: starterTrophiesLaunched(createdTime),
+      noPrize: getNoPrizeMilestones(createdTime),
       standing: getTrophyPrizeStanding(tier),
       freezeRoom: getTrophyFreezeRoom(heldFreezes),
     }
