@@ -4,9 +4,9 @@
 -- with is_api and perp events with data->>'isApi' = 'true'.
 --
 -- The update-stats job writes them for the days it computes. Older days come
--- from backend/scripts/backfill-new-user-no-api-stats.ts, from 2023-05-19, the
--- first day orders record whether they came from the API. Days before that
--- stay null, because their API trades can't be told apart.
+-- from backend/scripts/backfill-new-user-no-api-stats.ts, from 2023-05-21, the
+-- first day whose new users' trades all record whether they came from the
+-- API. Days before that, and days with trades that don't, stay null.
 --
 -- Run before deploying the scheduler, which writes these, and before the web
 -- deploy, because /stats selects them.

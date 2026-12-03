@@ -1,4 +1,4 @@
-import { capitalize } from 'lodash'
+import { capitalize, last } from 'lodash'
 import Link from 'next/link'
 import clsx from 'clsx'
 
@@ -38,6 +38,12 @@ export type IdVerificationDay = {
   denials: number
 }
 
+// Each figure without API trades and the figure it is written with.
+const NO_API_PAIRS: Partial<Record<NumericStatsColumn, NumericStatsColumn>> = {
+  d1_bet_average_no_api: 'd1_bet_average',
+  activation_no_api: 'activation',
+}
+
 export function getActivityMetrics(props: {
   stats: DailyStatsRow[]
   idVerifications?: IdVerificationDay[]
@@ -65,8 +71,13 @@ export function getActivityMetrics(props: {
   // job computes "yesterday" a few hours after midnight, so the newest day it
   // has computed is still open until its next run recomputes it. Leave out
   // each column's own newest day: even after a run that failed partway, the
-  // day still open is the newest one the column has.
-  const cohortFor = (key: NumericStatsColumn) => dataFor(key).slice(0, -1)
+  // day still open is the newest one the column has. The figures without API
+  // trades are written with the ones they pair with but can be empty on that
+  // day, so they're cut at the paired column's newest day.
+  const cohortFor = (key: NumericStatsColumn) => {
+    const open = last(dataFor(NO_API_PAIRS[key] ?? key))?.x
+    return dataFor(key).filter((p) => open !== undefined && p.x < open)
+  }
   const daily = (key: NumericStatsColumn, data = dataFor) => ({
     key: 'daily',
     label: 'Daily',
