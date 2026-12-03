@@ -1,5 +1,6 @@
 import {
   jobAlertEmail,
+  plainJobAlertMessage,
   plainJobAlertText,
   toggleJobAlertBold,
 } from './job-alerts'
@@ -54,6 +55,26 @@ describe('job alert formatting', () => {
     expect(html.replace(/<[^>]*>/g, '')).not.toContain('https://')
     expect(text).toContain(params.unsubscribeUrl)
     expect(text).toContain(params.preferencesUrl)
+  })
+
+  it('ignores emphasis in both bodies when identifying repeat sends', () => {
+    const message = {
+      title: 'New roles',
+      body: 'Apply today.',
+      path: '/jobs',
+      emailSubject: 'New roles',
+      emailBody: 'Explore open roles.',
+    }
+    expect(
+      plainJobAlertMessage({
+        ...message,
+        body: '**Apply** today.',
+        emailBody: 'Explore **open roles**.',
+      })
+    ).toEqual(message)
+    expect(
+      plainJobAlertMessage({ ...message, emailBody: 'Explore other roles.' })
+    ).not.toEqual(message)
   })
 
   it('escapes the greeting and literal markup in the message', () => {

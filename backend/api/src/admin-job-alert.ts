@@ -1,5 +1,6 @@
 import { createHash } from 'crypto'
 import { Expo } from 'expo-server-sdk'
+import { isEqual } from 'lodash'
 import { getApiUrl } from 'common/api/utils'
 import { DOMAIN } from 'common/envs/constants'
 import {
@@ -8,6 +9,7 @@ import {
   JobAlertChannelCounts,
   JobAlertChannels,
   jobAlertEmail,
+  plainJobAlertMessage,
   plainJobAlertText,
   JobAlertMessage,
   JobAlertRecipient,
@@ -190,16 +192,24 @@ export const adminJobAlert: APIHandler<'admin-job-alert'> = async (
       )
     // The same alert sent recently under another id, e.g. after a reload
     // that followed a lost response.
-    const duplicate = await tx.oneOrNone<PriorSend>(
-      `select ${PRIOR_SEND_COLUMNS}
+    // Compare the visible wording so an emphasis-only edit cannot resend it.
+    // Keep the original formatted message in the send record.
+    const recent = await tx.manyOrNone<
+      PriorSend & { message: JobAlertMessage }
+    >(
+      `select ${PRIOR_SEND_COLUMNS}, message
        from job_alert_sends
-       where audience = $1::jsonb and message = $2::jsonb
+       where audience = $1::jsonb
+         and message @> ($2::jsonb - 'body' - 'emailBody')
          and channels = $3::jsonb
          and created_time > now() - interval '24 hours'
          and not (${DELIVERED_NOTHING_SQL})
-       order by created_time desc
-       limit 1`,
+       order by created_time desc`,
       content
+    )
+    const wording = plainJobAlertMessage(message)
+    const duplicate = recent.find((r) =>
+      isEqual(plainJobAlertMessage(r.message), wording)
     )
     if (duplicate) refusePriorSend(duplicate)
     // One send at a time: a send whose request timed out on the page may

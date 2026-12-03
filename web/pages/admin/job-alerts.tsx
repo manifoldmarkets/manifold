@@ -7,6 +7,7 @@ import {
   JobAlertChannels,
   JobAlertMessage,
   JobAlertResult,
+  plainJobAlertMessage,
   plainJobAlertText,
   toggleJobAlertBold,
 } from 'common/job-alerts'
@@ -115,7 +116,11 @@ function JobAlerts() {
 
   const request = { audience, channels, message }
   const requestKey = JSON.stringify(request)
-  const alreadySent = lastSent?.key === requestKey
+  const sendKey = JSON.stringify({
+    ...request,
+    message: plainJobAlertMessage(message),
+  })
+  const alreadySent = lastSent?.key === sendKey
 
   // Re-preview (debounced) whenever the filters, channels or text change.
   useEffect(() => {
@@ -220,7 +225,7 @@ function JobAlerts() {
         })
         if (sent?.failedEmails)
           toast.error(`${sent.failedEmails} emails couldn’t be confirmed sent.`)
-        setLastSent({ key: requestKey, time: Date.now() })
+        setLastSent({ key: sendKey, time: Date.now() })
       }
       setAlertId(nanoid(16))
       setRefresh((r) => r + 1)
@@ -232,7 +237,7 @@ function JobAlerts() {
       // was lost, or a reload after one): treat it as sent.
       if (reason === 'already_sent') {
         toast.error(errorMessage(e))
-        setLastSent({ key: requestKey, time: sentTimeOf(e) ?? Date.now() })
+        setLastSent({ key: sendKey, time: sentTimeOf(e) ?? Date.now() })
         setAlertId(nanoid(16))
         return true
       }

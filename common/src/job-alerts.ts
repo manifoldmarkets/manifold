@@ -144,6 +144,16 @@ export function plainJobAlertText(body: string) {
     .join('')
 }
 
+export function plainJobAlertMessage(
+  message: JobAlertMessage
+): JobAlertMessage {
+  return {
+    ...message,
+    body: plainJobAlertText(message.body),
+    emailBody: plainJobAlertText(message.emailBody),
+  }
+}
+
 // Map a textarea selection (which includes the ** markers) onto the visible
 // text, so toggling part of a bold phrase preserves the emphasis around it.
 export function toggleJobAlertBold(value: string, start: number, end: number) {
