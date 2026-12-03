@@ -7,6 +7,8 @@ import {
   JobAlertChannels,
   JobAlertMessage,
   JobAlertResult,
+  plainJobAlertText,
+  toggleJobAlertBold,
 } from 'common/job-alerts'
 import {
   JOB_EMPLOYERS,
@@ -27,6 +29,7 @@ import { Col } from 'web/components/layout/col'
 import { Page } from 'web/components/layout/page'
 import { Row } from 'web/components/layout/row'
 import { ModActionTag } from 'web/components/moderation/mod-action'
+import { JobAlertText } from 'web/components/notifications/job-alert-text'
 import { NoSEO } from 'web/components/NoSEO'
 import { ExpandingInput } from 'web/components/widgets/expanding-input'
 import { Input } from 'web/components/widgets/input'
@@ -329,14 +332,14 @@ function JobAlerts() {
             onChange={(e) => setMessage({ ...message, title: e.target.value })}
           />
         </Field>
-        <Field label="Text (notification and push)">
-          <ExpandingInput
-            value={message.body}
-            maxLength={400}
-            rows={2}
-            onChange={(e) => setMessage({ ...message, body: e.target.value })}
-          />
-        </Field>
+        <MessageBodyField
+          id="notification-body"
+          label="Text (notification and push)"
+          value={message.body}
+          maxLength={400}
+          rows={2}
+          onChange={(body) => setMessage({ ...message, body })}
+        />
         <Field label="Links to (a Manifold path)">
           <Input
             className="w-full"
@@ -355,16 +358,14 @@ function JobAlerts() {
             }
           />
         </Field>
-        <Field label="Email text (the greeting, link and unsubscribe footer are added)">
-          <ExpandingInput
-            value={message.emailBody}
-            maxLength={5000}
-            rows={4}
-            onChange={(e) =>
-              setMessage({ ...message, emailBody: e.target.value })
-            }
-          />
-        </Field>
+        <MessageBodyField
+          id="email-body"
+          label="Email text (the greeting, link and footer are added)"
+          value={message.emailBody}
+          maxLength={5000}
+          rows={4}
+          onChange={(emailBody) => setMessage({ ...message, emailBody })}
+        />
       </Section>
 
       <Section
@@ -394,9 +395,11 @@ function JobAlerts() {
                   <Row className="items-start gap-3">
                     <BriefcaseIcon className="text-primary-500 h-8 w-8 shrink-0" />
                     <span className="text-sm">
-                      <b>{message.title}</b>
-                      {/[.!?:]$/.test(message.title.trim()) ? ' ' : ': '}
-                      {message.body}
+                      <JobAlertText
+                        title={message.title.trim()}
+                        text={message.body.trim()}
+                        formatted
+                      />
                     </span>
                   </Row>
                 </PreviewCard>
@@ -404,7 +407,9 @@ function JobAlerts() {
               {channels.push && (
                 <PreviewCard label="Push">
                   <div className="text-sm font-semibold">{message.title}</div>
-                  <div className="text-ink-700 text-sm">{message.body}</div>
+                  <div className="text-ink-700 whitespace-pre-wrap text-sm">
+                    {plainJobAlertText(message.body.trim())}
+                  </div>
                 </PreviewCard>
               )}
             </Row>
@@ -421,9 +426,20 @@ function JobAlerts() {
                 <div className="mb-2 text-sm font-semibold">
                   {preview.emailPreview.subject}
                 </div>
-                <pre className="text-ink-800 whitespace-pre-wrap break-words font-sans text-sm">
-                  {preview.emailPreview.text}
-                </pre>
+                {preview.emailPreview.html ? (
+                  <iframe
+                    title="Job alert email preview"
+                    className="h-80 w-full rounded bg-white"
+                    sandbox=""
+                    srcDoc={
+                      '<base target="_blank">' + preview.emailPreview.html
+                    }
+                  />
+                ) : (
+                  <pre className="text-ink-800 whitespace-pre-wrap break-words font-sans text-sm">
+                    {preview.emailPreview.text}
+                  </pre>
+                )}
               </PreviewCard>
             )}
             <RecipientTable preview={preview} />
@@ -649,6 +665,67 @@ function Section(props: {
         {aside}
       </Row>
       {children}
+    </Col>
+  )
+}
+
+function MessageBodyField(props: {
+  id: string
+  label: string
+  value: string
+  rows: number
+  maxLength: number
+  onChange: (text: string) => void
+}) {
+  const { id, label, value, rows, maxLength, onChange } = props
+  const toggleBold = () => {
+    const input = document.getElementById(id)
+    if (!(input instanceof HTMLTextAreaElement)) return
+    const next = toggleJobAlertBold(
+      value,
+      input.selectionStart,
+      input.selectionEnd
+    )
+    if (next.value.length > maxLength) {
+      toast.error(`Formatting must fit within ${maxLength} characters.`)
+      return
+    }
+    onChange(next.value)
+    input.focus()
+    requestAnimationFrame(() => {
+      input.setSelectionRange(next.start, next.end)
+    })
+  }
+  return (
+    <Col className="gap-1">
+      <Row className="items-center justify-between gap-2">
+        <label htmlFor={id} className="text-ink-600 text-xs font-medium">
+          {label}
+        </label>
+        <button
+          type="button"
+          aria-controls={id}
+          title="Bold (Ctrl+B or ⌘B)"
+          className="border-ink-300 hover:bg-ink-100 rounded border px-2 py-0.5 text-sm font-bold"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={toggleBold}
+        >
+          Bold
+        </button>
+      </Row>
+      <ExpandingInput
+        id={id}
+        value={value}
+        maxLength={maxLength}
+        rows={rows}
+        onChange={(e) => onChange(e.target.value)}
+        onKeyDown={(e) => {
+          if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'b') {
+            e.preventDefault()
+            toggleBold()
+          }
+        }}
+      />
     </Col>
   )
 }

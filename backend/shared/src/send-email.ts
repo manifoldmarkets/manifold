@@ -17,13 +17,12 @@ export const sendTextEmail = async (
   }
 ) => {
   const data: mailgun.messages.SendData = {
+    'o:tracking-clicks': 'htmlonly',
     ...options,
     from: options?.from ?? 'Manifold <info@manifold.markets>',
     to,
     subject,
     text,
-    // Don't rewrite urls in plaintext emails
-    'o:tracking-clicks': 'htmlonly',
   }
   const mg = initMailgun().messages()
   const result = await tryOrLogError(mg.send(data))

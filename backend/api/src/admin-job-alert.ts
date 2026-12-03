@@ -7,7 +7,8 @@ import {
   JobAlertAudience,
   JobAlertChannelCounts,
   JobAlertChannels,
-  jobAlertEmailText,
+  jobAlertEmail,
+  plainJobAlertText,
   JobAlertMessage,
   JobAlertRecipient,
   JobAlertSend,
@@ -456,8 +457,12 @@ export async function sendJobAlert(
   // a push step that threw (some pushes may have been accepted). Such a send
   // is never treated as having reached nobody, so it can't be resent.
   let uncertain = false
+  const plainBody = plainJobAlertText(message.body)
   const notifications = new Map(
-    matches.map((m) => [m.user.userId, buildNotification(m, message, alertId)])
+    matches.map((m) => [
+      m.user.userId,
+      buildNotification(m, message, alertId, plainBody),
+    ])
   )
 
   // Each channel is sent on its own: a failure in one is logged and counted
@@ -493,9 +498,11 @@ export async function sendJobAlert(
       pushCount = await createPushNotifications(
         push.map((m) => [
           m.privateUser,
-          notifications.get(m.user.userId)!,
+          // The mobile tap handler needs the destination. Keep the extra
+          // formatted inbox body out of the size-limited Expo payload.
+          { ...notifications.get(m.user.userId)!, data: undefined },
           message.title,
-          message.body,
+          plainBody,
         ])
       )
     } catch (error) {
@@ -511,7 +518,7 @@ export async function sendJobAlert(
   for (let i = 0; i < email.length; i += EMAIL_CONCURRENCY) {
     const results = await Promise.all(
       email.slice(i, i + EMAIL_CONCURRENCY).map(async (m) => {
-        const { to, subject, text } = emailPreview(m, message, url)
+        const { to, subject, text, html } = emailPreview(m, message, url)
         // With a signed link, mail clients can offer one-click unsubscribe
         // (RFC 8058; the unsubscribe endpoint accepts the POST).
         const unsubscribeUrl = getUnsubscribeUrl(m.user.userId, REASON)
@@ -522,7 +529,11 @@ export async function sendJobAlert(
             }
           : undefined
         try {
-          const result = await sendTextEmail(to, subject, text, headers)
+          const result = await sendTextEmail(to, subject, text, {
+            ...headers,
+            html,
+            'o:tracking-clicks': 'no',
+          })
           return result != null
         } catch (error) {
           log.error(`Job alert ${alertId}: email failed`, {
@@ -549,7 +560,8 @@ export async function sendJobAlert(
 function buildNotification(
   match: Match,
   message: JobAlertMessage,
-  alertId: string
+  alertId: string,
+  plainBody: string
 ): Notification {
   return {
     id: nanoid(6),
@@ -564,7 +576,10 @@ function buildNotification(
     sourceUserUsername: MANIFOLD_USER_USERNAME,
     sourceUserAvatarUrl: MANIFOLD_AVATAR_URL,
     sourceTitle: message.title,
-    sourceText: message.body,
+    sourceText: plainBody,
+    ...(plainBody !== message.body && {
+      data: { formattedBody: message.body },
+    }),
     sourceSlug: message.path,
   }
 }
@@ -574,7 +589,7 @@ function emailPreview(match: Match, message: JobAlertMessage, url: string) {
   return {
     to: match.privateUser.email ?? '',
     subject: message.emailSubject,
-    text: jobAlertEmailText({
+    ...jobAlertEmail({
       firstName,
       body: message.emailBody,
       url,
