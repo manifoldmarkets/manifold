@@ -1,4 +1,4 @@
-import { capitalize } from 'lodash'
+import { capitalize, last } from 'lodash'
 import Link from 'next/link'
 import clsx from 'clsx'
 
@@ -15,6 +15,7 @@ import {
   dataForStats,
   ratioSeries,
   rollingAvg,
+  rollingAvgOfDays,
   rollingSum,
   round,
 } from './stats-series'
@@ -37,20 +38,46 @@ export type IdVerificationDay = {
   denials: number
 }
 
+// Each figure without API trades and the figure it is written with.
+const NO_API_PAIRS: Partial<Record<NumericStatsColumn, NumericStatsColumn>> = {
+  d1_bet_average_no_api: 'd1_bet_average',
+  activation_no_api: 'activation',
+}
+
 export function getActivityMetrics(props: {
   stats: DailyStatsRow[]
   idVerifications?: IdVerificationDay[]
   isAdmin: boolean
+  // The new-user trade metrics leave out trades placed through the API.
+  excludeApi?: boolean
 }): Record<ActivitySection, StatMetric[]> {
-  const { stats, idVerifications = [], isAdmin } = props
+  const { stats, idVerifications = [], isAdmin, excludeApi = false } = props
   const dataFor = dataForStats(stats)
+  const activationKey = excludeApi ? 'activation_no_api' : 'activation'
+  const d1TradesKey = excludeApi ? 'd1_bet_average_no_api' : 'd1_bet_average'
+  const withoutApi = excludeApi ? `, not counting API ${TRADE_TERM}s` : ''
+  // In the labels too, so overlays and At a glance say which figures they show.
+  const noApiLabel = excludeApi ? ' (no API)' : ''
+  // Days start May 21, 2023 (FIRST_API_BET_DAY in update-stats); the backfill
+  // leaves out days it can't check.
+  const apiNote = excludeApi ? (
+    <p>
+      We only know which {TRADE_TERM}s came from the API since May 2023. Days we
+      can't check, mostly in 2023, are left out.
+    </p>
+  ) : undefined
   // Cohort columns give each day's signups 24 hours to bet before they count
   // (activation, D1 bets) or are told apart from spam (signups). The stats
   // job computes "yesterday" a few hours after midnight, so the newest day it
   // has computed is still open until its next run recomputes it. Leave out
   // each column's own newest day: even after a run that failed partway, the
-  // day still open is the newest one the column has.
-  const cohortFor = (key: NumericStatsColumn) => dataFor(key).slice(0, -1)
+  // day still open is the newest one the column has. The figures without API
+  // trades are written with the ones they pair with but can be empty on that
+  // day, so they're cut at the paired column's newest day.
+  const cohortFor = (key: NumericStatsColumn) => {
+    const open = last(dataFor(NO_API_PAIRS[key] ?? key))?.x
+    return dataFor(key).filter((p) => open !== undefined && p.x < open)
+  }
   const daily = (key: NumericStatsColumn, data = dataFor) => ({
     key: 'daily',
     label: 'Daily',
@@ -276,38 +303,61 @@ export function getActivityMetrics(props: {
     conversion: [
       {
         key: 'activation',
-        label: 'Activation rate',
-        description: `Out of all new users, how many placed at least one ${TRADE_TERM}?`,
+        label: `Activation rate${noApiLabel}`,
+        description: `Out of all new users, how many placed at least one ${TRADE_TERM}${withoutApi}?`,
         pct: true,
         views: [
-          daily('activation', cohortFor),
-          avg7('activation', 7, false, cohortFor),
+          daily(activationKey, cohortFor),
+          excludeApi
+            ? {
+                key: '7d',
+                label: '7d avg',
+                // Over seven consecutive days only: some old days have no
+                // figure without API trades.
+                values: rollingAvgOfDays(cohortFor(activationKey), 7),
+                smoothed: true,
+              }
+            : avg7(activationKey, 7, false, cohortFor),
         ],
         defaultView: '7d',
+        note: apiNote,
+        canExcludeApi: true,
       },
       {
         key: 'd1-trades',
-        label: `D1 ${TRADE_TERM}s per new user`,
-        description: `On average, how many ${TRADE_TERM}s new users placed in their first 24 hours.`,
+        label: `D1 ${TRADE_TERM}s per new user${noApiLabel}`,
+        description: `On average, how many ${TRADE_TERM}s new users placed in their first 24 hours${withoutApi}.`,
         views: [
-          daily('d1_bet_average', cohortFor),
+          daily(d1TradesKey, cohortFor),
           {
             key: '3d',
             label: '3d avg',
-            values: cohortFor('d1_bet_3_day_average').slice(1),
+            // The job stores the 3-day average only with API trades in. The
+            // one without is averaged here, over three consecutive days only:
+            // some old days have no figure without API trades.
+            values: excludeApi
+              ? rollingAvgOfDays(cohortFor(d1TradesKey), 3)
+              : cohortFor('d1_bet_3_day_average').slice(1),
             smoothed: true,
           },
         ],
         defaultView: '3d',
-        note: isAdmin ? (
-          <Link
-            className={clsx(linkClass, MOD_ACTION_TEXT_CLASS)}
-            href={'/admin/journeys'}
-          >
-            <ModActionBadge admin className="mr-1 align-middle" />
-            See what new users did on the journeys page.
-          </Link>
-        ) : undefined,
+        note:
+          apiNote || isAdmin ? (
+            <>
+              {apiNote}
+              {isAdmin && (
+                <Link
+                  className={clsx(linkClass, MOD_ACTION_TEXT_CLASS)}
+                  href={'/admin/journeys'}
+                >
+                  <ModActionBadge admin className="mr-1 align-middle" />
+                  See what new users did on the journeys page.
+                </Link>
+              )}
+            </>
+          ) : undefined,
+        canExcludeApi: true,
       },
       {
         key: 'feed-conversion',

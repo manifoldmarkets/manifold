@@ -58,6 +58,8 @@ export type StatMetric = {
     | { kind: StatsSummaryKind; view?: string }
     | ((window: StatsWindow) => WindowSummary | undefined)
   note?: ReactNode
+  // Its chart has the "Exclude API trades" checkbox.
+  canExcludeApi?: boolean
 }
 
 export type MetricChange = {

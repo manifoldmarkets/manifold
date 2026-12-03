@@ -93,9 +93,15 @@ export function StatsExplorer(props: {
     canSeeFunnels && section === 'pages'
   )
 
+  // The "Exclude API trades" checkbox on the new-user trade charts. Off by
+  // default; like the time range, it holds across charts and resets on reload.
+  const [excludeApi, setExcludeApi] = usePersistentInMemoryState(
+    false,
+    'stats-exclude-api'
+  )
   const activityMetrics = useMemo(
-    () => getActivityMetrics({ stats, idVerifications, isAdmin }),
-    [stats, idVerifications, isAdmin]
+    () => getActivityMetrics({ stats, idVerifications, isAdmin, excludeApi }),
+    [stats, idVerifications, isAdmin, excludeApi]
   )
   const funnelDays = useMemo(
     () => getFunnelDays(funnelData?.days ?? [], surface),
@@ -295,6 +301,8 @@ export function StatsExplorer(props: {
                 setOverlayState({ scope: scopeFor(key), with: key })
               }
               overlaySeries={overlaySeries}
+              excludeApi={excludeApi}
+              setExcludeApi={setExcludeApi}
             />
             {section === 'pages' && <SurfaceFunnelTable days={funnelDays} />}
           </>
