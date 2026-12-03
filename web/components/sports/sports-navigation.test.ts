@@ -319,6 +319,30 @@ test('a single-league page offers its family until the API lists it', () => {
     leagueRailChoices('soccer', [], 'ucl', ['ucl', 'epl', 'laliga']),
     ['epl', 'laliga', 'ucl']
   )
+  // A sport opened for the first time: its leagues from the rail's list,
+  // until its own response; a list seen on its page wins.
+  const rail = ['nfl', 'nba', 'epl', 'laliga', 'mma'] as const
+  assert.deepEqual(leagueRailChoices('soccer', [], null, [], [...rail]), [
+    'epl',
+    'laliga',
+  ])
+  assert.deepEqual(leagueRailChoices('basketball', [], null, [], [...rail]), [
+    'nba',
+  ])
+  assert.deepEqual(
+    leagueRailChoices('soccer', [], null, ['seriea'], [...rail]),
+    ['seriea']
+  )
+  assert.deepEqual(
+    leagueRailChoices('soccer', ['epl', 'ucl'], null, [], [...rail]),
+    ['epl', 'ucl']
+  )
+  assert.deepEqual(
+    leagueRailChoices('all', [], null, [], [...rail]),
+    [...rail].sort(
+      (a, b) => BDL_LEAGUE_KEYS.indexOf(a) - BDL_LEAGUE_KEYS.indexOf(b)
+    )
+  )
   assert.equal(isFamilyLeagueList('nba', ['nba']), false)
   assert.equal(isFamilyLeagueList('nba', ['nba', 'wnba']), true)
   assert.equal(isFamilyLeagueList('basketball', ['nba']), true)

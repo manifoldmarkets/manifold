@@ -30,7 +30,11 @@ import {
 } from 'web/components/sports/game-related-markets'
 import { canBetOnScheduledGame } from 'common/sports-game-feed'
 import { ScoreFreshness } from './score-freshness'
-import { SportsMarketBadge } from './sports-market-badge'
+import {
+  isOfficialSportsMarket,
+  SportsMarketBadge,
+} from './sports-market-badge'
+import { GameLeagueLink } from './league-link'
 import { SportHeroBackground } from './sport-hero-background'
 import { getGameDisplayTeams } from './game-feed-utils'
 import {
@@ -409,8 +413,10 @@ function GameCard(props: GameRowProps) {
               </div>
               <div className="@container/scoreboard mx-auto my-auto w-full max-w-md px-4 pb-5 pt-3 sm:px-5">
                 <div className="text-ink-500 mb-4 flex flex-wrap items-center justify-center gap-x-2 gap-y-1 text-xs">
-                  <span>
-                    {game.league} · {dayjs(game.startTime).format('ddd, MMM D')}
+                  <span className="flex items-baseline gap-1.5">
+                    <GameLeagueLink game={game} className="text-sm" />
+                    <span aria-hidden>·</span>
+                    {dayjs(game.startTime).format('ddd, MMM D')}
                   </span>
                   <GameWhen game={game} />
                 </div>
@@ -563,12 +569,8 @@ function GameCard(props: GameRowProps) {
       <Row className="min-h-[2.5rem] flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1.5">
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
           <GameWhen game={game} />
+          {showLeague && <GameLeagueLink game={game} className="text-sm" />}
           <SportsMarketBadge market={game} />
-          {showLeague && (
-            <span className="text-ink-400 truncate text-[10px] font-semibold uppercase tracking-wide">
-              {game.league}
-            </span>
-          )}
         </div>
         {gameControls}
       </Row>
@@ -606,10 +608,10 @@ const STRIP = {
 function GameWhen(props: {
   game: ScheduleGame
   className?: string
-  /** Where the score's age goes when there's no room for it. */
-  freshnessClassName?: string
+  /** The score's age (or the start) under the status, not beside it. */
+  stacked?: boolean
 }) {
-  const { game, className, freshnessClassName } = props
+  const { game, className, stacked } = props
   const live = game.status === 'live'
   // A live feed (score / clock) is only available for some leagues; without
   // it the game says "In progress" rather than pretending to have a clock.
@@ -644,10 +646,7 @@ function GameWhen(props: {
       (game.gameState === 'suspended' || game.gameState === 'settling') &&
       (game.liveScore != null || game.finalScore != null)
     secondary = (hasFeed || heldScore) && (
-      <ScoreFreshness
-        updatedTime={game.scoreUpdatedTime}
-        className={freshnessClassName}
-      />
+      <ScoreFreshness updatedTime={game.scoreUpdatedTime} />
     )
   } else if (hasFeed) {
     primary = (
@@ -655,12 +654,7 @@ function GameWhen(props: {
         In progress
       </Row>
     )
-    secondary = (
-      <ScoreFreshness
-        updatedTime={game.scoreUpdatedTime}
-        className={freshnessClassName}
-      />
-    )
+    secondary = <ScoreFreshness updatedTime={game.scoreUpdatedTime} />
   } else if (live) {
     primary = (
       <span className="whitespace-nowrap text-[11px] font-semibold text-red-600">
@@ -691,12 +685,20 @@ function GameWhen(props: {
   }
 
   return (
-    <Row className={clsx('min-w-0 items-baseline gap-2', className)}>
+    <div
+      className={clsx(
+        'flex min-w-0',
+        stacked
+          ? 'flex-col items-start leading-tight'
+          : 'flex-row items-baseline gap-2',
+        className
+      )}
+    >
       {primary}
       {secondary && (
         <div className="text-ink-500 text-xs tabular-nums">{secondary}</div>
       )}
-    </Row>
+    </div>
   )
 }
 
@@ -859,19 +861,17 @@ function GameListRow(props: GameRowProps) {
     >
       <div className={LIST_ROW.grid}>
         <div className={LIST_ROW.meta}>
-          <GameWhen
-            game={game}
-            className={LIST_ROW.when}
-            freshnessClassName={LIST_ROW.freshness}
-          />
-          <span className={LIST_ROW.league}>
-            <SportsMarketBadge market={game} />
-            {showLeague && (
-              <span className="text-ink-400 truncate text-[10px] font-semibold uppercase tracking-wide">
-                {game.league}
-              </span>
-            )}
-          </span>
+          <GameWhen game={game} stacked className={LIST_ROW.when} />
+          {/* The league in a title's letters says it's official, as a
+              market's title does; only a community game needs a badge. */}
+          {(showLeague || !isOfficialSportsMarket(game)) && (
+            <span className={LIST_ROW.league}>
+              {showLeague && <GameLeagueLink game={game} className="text-sm" />}
+              {!isOfficialSportsMarket(game) && (
+                <SportsMarketBadge market={game} />
+              )}
+            </span>
+          )}
         </div>
         {/* Name, price, score | Draw | score, price, name. */}
         <div
@@ -919,46 +919,54 @@ function GameListRow(props: GameRowProps) {
           aria-label="Game activity and actions"
           className={LIST_ROW.actions}
         >
-          <ListPropsToggle
-            count={game.related.length}
-            open={propsOpen}
-            onToggle={() => setPropsOpen((open) => !open)}
-            label={matchupLabel}
-            trayId={trayId}
-            host={game}
-          />
-          {onToggleLike && (
-            <button
-              type="button"
-              onClick={onToggleLike}
-              disabled={likeDisabled}
-              aria-pressed={!!liked}
-              aria-label={`${liked ? 'Unlike' : 'Like'} ${matchupLabel}`}
-              title={liked ? 'Unlike' : 'Like'}
-              className={clsx(
-                LIST_CONTROL_CLASS,
-                'w-8 disabled:opacity-50',
-                liked && '!text-primary-600'
-              )}
+          <span className={LIST_ROW.slot}>
+            <ListPropsToggle
+              count={game.related.length}
+              open={propsOpen}
+              onToggle={() => setPropsOpen((open) => !open)}
+              label={matchupLabel}
+              trayId={trayId}
+              host={game}
+            />
+          </span>
+          <span className={LIST_ROW.slot}>
+            {onToggleLike && (
+              <button
+                type="button"
+                onClick={onToggleLike}
+                disabled={likeDisabled}
+                aria-pressed={!!liked}
+                aria-label={`${liked ? 'Unlike' : 'Like'} ${matchupLabel}`}
+                title={liked ? 'Unlike' : 'Like'}
+                className={clsx(
+                  LIST_CONTROL_CLASS,
+                  'w-8 disabled:opacity-50',
+                  liked && '!text-primary-600'
+                )}
+              >
+                {liked ? (
+                  <HeartIcon className="h-4 w-4" aria-hidden />
+                ) : (
+                  <OutlineHeartIcon className="h-4 w-4" aria-hidden />
+                )}
+              </button>
+            )}
+          </span>
+          <span className={LIST_ROW.volumeSlot}>
+            <Link
+              href={gamePath(game)}
+              aria-label={`Open ${matchupLabel}, Ṁ${shortFormatNumber(
+                game.volume
+              )} traded`}
+              title={`Ṁ${shortFormatNumber(game.volume)} traded`}
+              className={clsx(LIST_CONTROL_CLASS, LIST_ROW.volume)}
             >
-              {liked ? (
-                <HeartIcon className="h-4 w-4" aria-hidden />
-              ) : (
-                <OutlineHeartIcon className="h-4 w-4" aria-hidden />
-              )}
-            </button>
-          )}
-          <Link
-            href={gamePath(game)}
-            aria-label={`Open ${matchupLabel}, Ṁ${shortFormatNumber(
-              game.volume
-            )} traded`}
-            title={`Ṁ${shortFormatNumber(game.volume)} traded`}
-            className={clsx(LIST_CONTROL_CLASS, 'gap-0.5 pl-1.5 pr-0.5')}
-          >
-            Ṁ{shortFormatNumber(game.volume)}
-            <ChevronRightIcon className="h-4 w-4" aria-hidden />
-          </Link>
+              <span className={LIST_ROW.volumeAmount}>
+                Ṁ{shortFormatNumber(game.volume)}
+              </span>
+              <ChevronRightIcon className="h-4 w-4" aria-hidden />
+            </Link>
+          </span>
         </div>
       </div>
       {stake && (
@@ -1095,24 +1103,30 @@ export function ListPropsTray(props: {
 }
 
 /**
- * The compact list's row: when, the outcomes, the league and the actions, in
+ * The compact list's row: when, the league, the outcomes and the actions, in
  * columns of the same width on every row from 52rem (so the outcomes share a
  * middle), and two lines below that (when, league and actions, then the
  * outcomes).
  * The meta wrapper holds when and league on the first line, and dissolves
- * into the grid when it's one line.
+ * into the grid when it's one line. The league's column is as wide as its
+ * cell, which is fixed, so it's none where a page leaves the league out.
+ * Each action has a slot of its own width, so they line up row to row, a
+ * missing one leaving its gap; under 22rem the volume is just its chevron.
  */
 export const LIST_ROW = {
-  grid: '@[52rem]/row:grid-cols-[6.5rem_minmax(0,1fr)_4rem_9rem] @[52rem]/row:py-1.5 grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 px-3 py-2',
-  meta: '@[52rem]/row:contents col-start-1 row-start-1 flex min-w-0 items-center gap-x-2',
-  when: '@[52rem]/row:col-start-1 @[52rem]/row:row-start-1 @[52rem]/row:flex-col @[52rem]/row:items-start @[52rem]/row:gap-0',
+  grid: '@[52rem]/row:grid-cols-[6.5rem_auto_minmax(0,1fr)_auto] @[52rem]/row:py-1.5 grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 px-3 py-1.5',
+  meta: '@[52rem]/row:contents col-start-1 row-start-1 flex min-w-0 items-center gap-x-2.5',
+  when: '@[52rem]/row:col-start-1 @[52rem]/row:row-start-1 min-w-[4.25rem]',
   league:
-    '@[52rem]/row:col-start-3 @[52rem]/row:row-start-1 flex min-w-0 items-center gap-1.5',
-  body: '@[52rem]/row:col-span-1 @[52rem]/row:col-start-2 @[52rem]/row:row-start-1 col-span-2 row-start-2 min-w-0',
+    '@[52rem]/row:col-start-2 @[52rem]/row:row-start-1 @[52rem]/row:w-[6.5rem] flex min-w-0 flex-wrap items-center gap-1.5',
+  body: '@[52rem]/row:col-span-1 @[52rem]/row:col-start-3 @[52rem]/row:row-start-1 col-span-2 row-start-2 min-w-0',
   actions:
     '@[52rem]/row:col-start-4 col-start-2 row-start-1 flex shrink-0 items-center justify-end gap-2',
-  /** The score's age: left out where the first line has no room for it. */
-  freshness: '@[22rem]/row:block hidden',
+  slot: 'flex w-8 shrink-0 justify-center',
+  volumeSlot: '@[22rem]/row:w-[4.5rem] flex w-8 shrink-0 justify-end',
+  volume:
+    '@[22rem]/row:pl-1.5 @[22rem]/row:pr-0.5 w-full gap-0.5 @[22rem]/row:justify-end',
+  volumeAmount: '@[22rem]/row:inline hidden',
 }
 
 /**
@@ -1172,12 +1186,13 @@ function ListOutcome(props: {
               : 'text-ink-900 font-medium'
           )}
         >
-          {/* No room to show a name: still read one out. */}
-          <span className="@[8.5rem]/cell:hidden sr-only">{team.name}</span>
-          <span className="@[8.5rem]/cell:inline @[14rem]/cell:hidden hidden">
+          {/* A name only where it fits whole (the badge has the
+              abbreviation); none still reads one out. */}
+          <span className="@[13.5rem]/cell:hidden sr-only">{team.name}</span>
+          <span className="@[13.5rem]/cell:inline @[18rem]/cell:hidden hidden">
             {mobileTeamName(team)}
           </span>
-          <span className="@[14rem]/cell:inline hidden">{team.name}</span>
+          <span className="@[18rem]/cell:inline hidden">{team.name}</span>
           {won && (
             <span className="text-ink-600 ml-1 text-xs" aria-label="winner">
               ✓

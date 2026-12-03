@@ -30,10 +30,13 @@ const ACTIVE_REFRESH_MS = 2 * 60_000
 /** …and while nothing is: still needed to pick up kickoffs, closes and new markets. */
 const IDLE_REFRESH_MS = 5 * 60_000
 
-/** What the sport rail shows: the same in every response, whatever the sport. */
+/**
+ * What the sport and league rails show: the same in every response, whatever
+ * the sport.
+ */
 export type SportsRailData = Pick<
   SportsScheduleResponse,
-  'sports' | 'counts' | 'liveCount'
+  'sports' | 'counts' | 'liveCount' | 'railLeagues'
 >
 
 /**
@@ -168,6 +171,7 @@ export function useSportsSchedule(
       sports: response.sports,
       counts: response.counts,
       liveCount: response.liveCount,
+      railLeagues: response.railLeagues,
     })
   }, [response])
   const rail: SportsRailData | undefined = response
@@ -175,6 +179,7 @@ export function useSportsSchedule(
         sports: response.sports,
         counts: response.counts,
         liveCount: response.liveCount,
+        railLeagues: response.railLeagues,
       }
     : lastRail
 

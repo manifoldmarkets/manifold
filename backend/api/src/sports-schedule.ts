@@ -419,17 +419,21 @@ export const sportsSchedule: APIHandler<'sports-schedule'> = async (props) => {
 
   // Rail badges: live and upcoming games per sport, the rows its feed shows.
   const counts: Partial<Record<AnySportKey, number>> = {}
+  // And their leagues, so a sport's league row is there before its response.
+  const railLeagues = new Set<BdlLeagueKey>()
   let liveCount = 0
   for (const g of ordered) {
     if (g.status === 'finished') continue
     const key = railCountKey(g)
     counts[key] = (counts[key] ?? 0) + 1
     if (g.status === 'live') liveCount++
+    if (g.navigationLeagueKey) railLeagues.add(g.navigationLeagueKey)
   }
   // An F1 session counts like a game: the rail shows how many are on.
   for (const w of weekends) {
     const on = w.sessions.filter((s) => s.status !== 'finished').length
     if (on > 0) counts[w.sport] = (counts[w.sport] ?? 0) + on
+    if (on > 0 && navigation) railLeagues.add('f1')
   }
 
   // The feed: every live game on the first page, then upcoming games by
@@ -587,6 +591,7 @@ export const sportsSchedule: APIHandler<'sports-schedule'> = async (props) => {
     raceChampionships:
       (!league && racing) || league === 'f1' ? championships : [],
     counts,
+    ...(navigation && { railLeagues: Array.from(railLeagues) }),
     liveCount,
     sports:
       isSportsBdlEnabled() &&
