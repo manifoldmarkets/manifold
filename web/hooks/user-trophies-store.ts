@@ -142,7 +142,9 @@ export function createUserTrophiesStore(deps: UserTrophiesStoreDeps) {
           storedPeakNetWorth: response.storedPeakNetWorth ?? null,
           starter: response.starter ?? null,
           rewarded: response.rewarded ?? [],
-          paidPrizes: response.paidPrizes ?? [],
+          // What claims paid is the owner's: never kept for another viewer.
+          paidPrizes:
+            key === keyOf(userId, userId) ? response.paidPrizes ?? [] : [],
         }
         const current = getEntry(key)
         const newerLocalClaims = current.localClaims.filter(
@@ -167,6 +169,11 @@ export function createUserTrophiesStore(deps: UserTrophiesStoreDeps) {
                   newerLocalClaims.map((l) => l.claim)
                 ),
             pins: pinsBusy && current.data ? current.data.pins : fresh.pins,
+            // An older API instance (mid-deploy) leaves them out: keep ours.
+            paidPrizes:
+              response.paidPrizes === undefined
+                ? current.data?.paidPrizes ?? []
+                : fresh.paidPrizes,
             // Paid rewards are never removed; keep any this page added.
             rewarded: mergeRefs(fresh.rewarded, [
               ...(current.data?.rewarded ?? []),

@@ -247,15 +247,37 @@ describe('trophy prizes', () => {
       membershipTier: 'plus',
       membershipDays: 3,
       membershipStatus: 'granted',
+      membershipOutcome: 'started',
+      membershipGrantedMs: String(3 * 24 * 60 * 60 * 1000),
     }
     expect(getRecordedPrize(row)).toEqual({
       mana: 12.35,
       freezes: 2,
       membership: [{ tier: 'plus', days: 3 }],
     })
-    expect(getRecordedPrize({ ...row, membershipStatus: 'pending' })).toEqual(
-      getRecordedPrize(row)
-    )
+    expect(
+      getRecordedPrize({
+        ...row,
+        membershipStatus: 'pending',
+        membershipOutcome: null,
+        membershipGrantedMs: null,
+      })
+    ).toEqual(getRecordedPrize(row))
+    // A grant the old holding cap cut shows what it held.
+    expect(
+      getRecordedPrize({
+        ...row,
+        membershipOutcome: 'capped',
+        membershipGrantedMs: 1.5 * 24 * 60 * 60 * 1000,
+      }).membership
+    ).toEqual([{ tier: 'plus', days: 1.5 }])
+    expect(
+      getRecordedPrize({
+        ...row,
+        membershipOutcome: 'capped',
+        membershipGrantedMs: null,
+      }).membership
+    ).toEqual([])
     expect(
       getRecordedPrize({ ...row, membershipStatus: 'skipped' }).membership
     ).toEqual([])
@@ -269,6 +291,8 @@ describe('trophy prizes', () => {
         membershipTier: null,
         membershipDays: null,
         membershipStatus: 'none',
+        membershipOutcome: null,
+        membershipGrantedMs: null,
       })
     ).toEqual({ mana: 0, freezes: 0, membership: [] })
   })

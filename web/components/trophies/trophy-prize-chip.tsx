@@ -27,7 +27,7 @@ export function TrophyPrizeChip(props: {
       {/* A button, so the explanation opens from the keyboard too. */}
       <button
         type="button"
-        className="inline-flex w-fit max-w-full cursor-help flex-wrap justify-center gap-x-1 text-center text-xs font-semibold text-teal-600"
+        className="inline-flex w-fit max-w-full cursor-help flex-wrap justify-center gap-x-1 text-center text-xs font-semibold text-teal-700"
       >
         <span className="sr-only">{getPrizeScreenReaderText(prize)}</span>
         <span aria-hidden className="contents">

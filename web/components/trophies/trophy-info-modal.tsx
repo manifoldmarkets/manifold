@@ -4,6 +4,8 @@ import Link from 'next/link'
 import { TrophyDefinition, TrophyMilestone } from 'common/trophies'
 import { Modal } from 'web/components/layout/modal'
 import { TrophyBadgeImage } from './trophy-badge-image'
+import { TrophyHowTo } from './trophy-how-to'
+import { getTrophyHowTo } from './trophy-how-tos'
 import { TROPHY_TIER_STYLES } from './trophy-styles'
 
 // What a trophy is for. Opens from any trophy card, for anyone.
@@ -12,8 +14,10 @@ export function TrophyInfoModal(props: {
   milestone: TrophyMilestone
   open: boolean
   setOpen: (open: boolean) => void
+  // Scroll to the picture how-to on open.
+  focusHowTo?: boolean
 }) {
-  const { definition, milestone, open, setOpen } = props
+  const { definition, milestone, open, setOpen, focusHowTo } = props
   const style = TROPHY_TIER_STYLES[milestone.tier]
   return (
     <Modal
@@ -43,8 +47,12 @@ export function TrophyInfoModal(props: {
         </div>
         <h2 className="text-xl font-bold">{milestone.name}</h2>
         <p>{definition.description}.</p>
-        {definition.howTo && (
-          <p className="text-ink-700 text-sm">{definition.howTo}</p>
+        {getTrophyHowTo(definition.id) ? (
+          <TrophyHowTo trophyId={definition.id} focus={focusHowTo} />
+        ) : (
+          definition.howTo && (
+            <p className="text-ink-700 text-sm">{definition.howTo}</p>
+          )
         )}
         {definition.about && (
           <p className="text-ink-600 text-sm">{definition.about}</p>

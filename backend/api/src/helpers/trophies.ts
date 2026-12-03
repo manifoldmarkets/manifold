@@ -86,9 +86,12 @@ export async function getPaidMilestonePrizes(
     membership_tier: string | null
     membership_days: number | null
     membership_status: string
+    membership_outcome: string | null
+    membership_granted_ms: string | null
   }>(
     `select trophy_id, milestone_id, mana, freezes, membership_tier,
-       membership_days, membership_status
+       membership_days, membership_status, membership_outcome,
+       membership_granted_ms
      from user_trophy_rewards
      where user_id = $1 and mana is not null`,
     [userId]
@@ -104,6 +107,8 @@ export async function getPaidMilestonePrizes(
         membershipTier: r.membership_tier,
         membershipDays: r.membership_days,
         membershipStatus: r.membership_status,
+        membershipOutcome: r.membership_outcome,
+        membershipGrantedMs: r.membership_granted_ms,
       }),
     }))
 }
