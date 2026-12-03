@@ -11,7 +11,7 @@
 // At launch, pre-existing accounts receive claims for reached starter milestones
 // with zero prizes. Later milestones pay their usual prizes (trophy-prizes.ts).
 
-import { groupBy, sortBy, sumBy } from 'lodash'
+import { groupBy, sortBy, sumBy, uniqBy } from 'lodash'
 import { ENV } from 'common/envs/constants'
 import { UserEntitlement } from 'common/shop/types'
 import {
@@ -213,7 +213,10 @@ export type TrophyDefinition = {
   howTo?: string
   // Anything else worth knowing, shown when the card is opened.
   about?: string
+  // Where to go to work on it: the button in its card and on Next trophy.
   link?: { text: string; href: string }
+  // Can't be earned any more: shown only to accounts that have some.
+  retired?: boolean
   category: TrophyCategory
   statKey: TrophyStatKey
   unit: string
@@ -224,6 +227,12 @@ export type TrophyDefinition = {
 
 // The smallest trade the starter trophies count, as the cards say it.
 const MIN_TRADE = formatMoney(STARTER_MIN_TRADE_AMOUNT)
+
+// Where to go to work on a trophy: the button on its card and on Next trophy.
+const FIND_MARKET = { text: 'Find a market', href: '/home' }
+const ASK_A_QUESTION = { text: 'Ask a question', href: '/create' }
+const INVITE_LINK = { text: 'Get your invite link', href: '/referrals' }
+const SEE_LEAGUES = { text: 'See leagues', href: '/leagues' }
 
 // Compact milestone constructor so each milestone fits on one line. Prizes
 // are not set here: see getMilestonePrize in trophy-prizes.ts.
@@ -245,6 +254,7 @@ export const TROPHY_DEFINITIONS: TrophyDefinition[] = [
     howTo:
       'Open any market from Home or Browse, pick an answer, enter an amount and place your bet.',
     about: 'Each market counts once a day.',
+    link: FIND_MARKET,
     category: 'starter',
     statKey: 'starterTrades',
     unit: 'trades',
@@ -261,6 +271,7 @@ export const TROPHY_DEFINITIONS: TrophyDefinition[] = [
     label: 'Markets Viewed',
     description: 'Open markets and have a look',
     howTo: 'Open markets from Home, Browse or search. Each market counts once.',
+    link: FIND_MARKET,
     category: 'starter',
     statKey: 'starterViews',
     unit: 'markets',
@@ -277,6 +288,7 @@ export const TROPHY_DEFINITIONS: TrophyDefinition[] = [
     description: 'Follow topics you like',
     howTo:
       'Every market lists its topics. Tap one to open its page and press Follow, or search for a topic by name. On your Trophies tab, Follow topics lets you do it in one place.',
+    link: { text: 'Follow topics', href: '/browse' },
     category: 'starter',
     statKey: 'topicsFollowed',
     unit: 'topics',
@@ -289,6 +301,7 @@ export const TROPHY_DEFINITIONS: TrophyDefinition[] = [
     label: 'First Sale',
     description: `Sell ${MIN_TRADE} or more of your shares`,
     howTo: "Open a market you've bet on, find your position and press Sell.",
+    link: { text: 'See your trades', href: '/me?tab=trades' },
     category: 'starter',
     statKey: 'starterSells',
     unit: 'sales',
@@ -302,6 +315,7 @@ export const TROPHY_DEFINITIONS: TrophyDefinition[] = [
       'When you bet on a market, switch the bet panel from Quick to Limit, then pick your odds and amount.',
     about:
       "A limit order waits until the market reaches the odds you picked. Orders that never fill don't count.",
+    link: FIND_MARKET,
     category: 'starter',
     statKey: 'starterLimitOrders',
     unit: 'limit orders',
@@ -312,6 +326,7 @@ export const TROPHY_DEFINITIONS: TrophyDefinition[] = [
     label: 'Markets Explored',
     description: `Bet ${MIN_TRADE} or more on different markets`,
     howTo: 'Each market you bet on counts once. Home and Browse have plenty.',
+    link: FIND_MARKET,
     category: 'starter',
     statKey: 'starterMarkets',
     unit: 'markets',
@@ -329,6 +344,7 @@ export const TROPHY_DEFINITIONS: TrophyDefinition[] = [
     howTo:
       'Bet on markets you think you can call. When one resolves and your bet made money, it counts. Markets closing soon get you there fastest.',
     about: "Markets you made, and cancelled markets, don't count.",
+    link: FIND_MARKET,
     category: 'starter',
     statKey: 'starterWins',
     unit: 'wins',
@@ -343,6 +359,7 @@ export const TROPHY_DEFINITIONS: TrophyDefinition[] = [
     description: 'Turn on notifications in the Manifold app',
     howTo:
       "Get the Manifold app for iPhone or Android, sign in and allow notifications. If you said no before, turn them on in your phone's settings.",
+    link: { text: 'Turn on notifications', href: '/notifications' },
     category: 'starter',
     statKey: 'pushEnabled',
     unit: 'devices',
@@ -355,7 +372,7 @@ export const TROPHY_DEFINITIONS: TrophyDefinition[] = [
     label: 'First Question',
     description: `Ask a public question that ${STARTER_QUESTION_MIN_TRADERS} people bet on`,
     howTo: `Press Create a market, ask your question, then share it. It counts once ${STARTER_QUESTION_MIN_TRADERS} people have bet on it.`,
-    link: { text: 'Ask a question', href: '/create' },
+    link: ASK_A_QUESTION,
     about: "Polls and bounties don't count.",
     category: 'starter',
     statKey: 'starterPopularMarkets',
@@ -370,7 +387,7 @@ export const TROPHY_DEFINITIONS: TrophyDefinition[] = [
     description: 'Invite a friend who signs up',
     howTo:
       'Send a friend your invite link from the Referrals page. It counts when they sign up with it.',
-    link: { text: 'Get your invite link', href: '/referrals' },
+    link: INVITE_LINK,
     category: 'starter',
     statKey: 'starterReferrals',
     unit: 'friends',
@@ -393,6 +410,7 @@ export const TROPHY_DEFINITIONS: TrophyDefinition[] = [
     label: 'Days Active',
     description: `Bet ${MIN_TRADE} or more on different days`,
     howTo: `Come back on another day and bet ${MIN_TRADE} or more on any market.`,
+    link: FIND_MARKET,
     category: 'starter',
     statKey: 'starterDays',
     unit: 'days',
@@ -411,6 +429,7 @@ export const TROPHY_DEFINITIONS: TrophyDefinition[] = [
     description: 'Your mana plus the value of your bets',
     about:
       'This one can go down. If your net worth drops below a tier, your badge drops too. Your best tier is kept.',
+    link: FIND_MARKET,
     category: 'trading',
     statKey: 'netWorth',
     unit: 'mana',
@@ -434,6 +453,7 @@ export const TROPHY_DEFINITIONS: TrophyDefinition[] = [
     howTo:
       'Every bet counts, whatever the amount, and so does every sale. A limit order counts once, when it first fills.',
     about: "Trades made through the API don't count.",
+    link: FIND_MARKET,
     category: 'trading',
     statKey: 'totalTradesCount',
     unit: 'trades',
@@ -456,6 +476,7 @@ export const TROPHY_DEFINITIONS: TrophyDefinition[] = [
     description: 'Bet every day to build a streak',
     about:
       'This counts your longest streak ever, so you keep it after a streak ends.',
+    link: FIND_MARKET,
     category: 'trading',
     statKey: 'longestBettingStreak',
     unit: 'days',
@@ -492,6 +513,7 @@ export const TROPHY_DEFINITIONS: TrophyDefinition[] = [
     label: 'Profitable Markets',
     description: 'Make a profit on markets when they resolve',
     about: "Cancelled markets don't count.",
+    link: FIND_MARKET,
     category: 'trading',
     statKey: 'resolvedProfitableMarkets',
     unit: 'markets',
@@ -514,6 +536,7 @@ export const TROPHY_DEFINITIONS: TrophyDefinition[] = [
     label: 'Markets Created',
     description: `Make markets that ${MARKET_CREATED_MIN_TRADERS} or more people bet on`,
     about: "Only public markets count. Polls and bounties don't.",
+    link: ASK_A_QUESTION,
     category: 'creating',
     statKey: 'marketsCreatedWithTraders',
     unit: 'markets',
@@ -538,6 +561,7 @@ export const TROPHY_DEFINITIONS: TrophyDefinition[] = [
     // trades on three of your markets counts three times.
     description: 'Get people betting on your markets',
     about: 'Each person counts once on each of your markets.',
+    link: ASK_A_QUESTION,
     category: 'creating',
     statKey: 'creatorTraders',
     unit: 'traders',
@@ -560,6 +584,7 @@ export const TROPHY_DEFINITIONS: TrophyDefinition[] = [
     label: 'Liked Comments',
     description: 'Write comments other people like',
     about: 'Each comment counts once, however many likes it gets.',
+    link: FIND_MARKET,
     category: 'social',
     statKey: 'likedComments',
     unit: 'comments',
@@ -583,6 +608,7 @@ export const TROPHY_DEFINITIONS: TrophyDefinition[] = [
     description: 'Move up the leagues',
     about:
       'Get into Silver, Gold, Platinum and Diamond. After that, every season you spend in Masters counts.',
+    link: SEE_LEAGUES,
     category: 'prestige',
     statKey: 'leagueLevel',
     unit: 'league',
@@ -608,6 +634,7 @@ export const TROPHY_DEFINITIONS: TrophyDefinition[] = [
     // both ways until it ends, so a claim could be for mana gone by then.
     about:
       'Your best finished season counts. The season in progress counts once it ends.',
+    link: SEE_LEAGUES,
     category: 'prestige',
     statKey: 'bestSeasonEarnings',
     unit: 'mana',
@@ -629,6 +656,7 @@ export const TROPHY_DEFINITIONS: TrophyDefinition[] = [
     id: 'referrals',
     label: 'Referrals',
     description: `Invite people who go on to make ${REFERRAL_MIN_TRADES} trades`,
+    link: INVITE_LINK,
     category: 'social',
     statKey: 'referredTraders',
     unit: 'referrals',
@@ -670,6 +698,7 @@ export const TROPHY_DEFINITIONS: TrophyDefinition[] = [
     id: 'charity-giveaways',
     label: 'Charity Giveaways',
     description: 'Spend mana on charity giveaway entries',
+    link: { text: 'See the giveaway', href: '/charity' },
     category: 'social',
     statKey: 'charityGiveawayMana',
     unit: 'mana',
@@ -695,6 +724,7 @@ export const TROPHY_DEFINITIONS: TrophyDefinition[] = [
     label: 'Legacy Charity',
     description: 'Donations from the old Manifold for Charity program',
     about: "That program has ended, so this one can't grow.",
+    retired: true,
     category: 'social',
     statKey: 'charityDonatedMana',
     unit: 'donated',
@@ -871,6 +901,22 @@ export function getTrophyDefinitionsFor(
   return starterReady
     ? TROPHY_DEFINITIONS
     : TROPHY_DEFINITIONS.filter((d) => !isStarterTrophy(d))
+}
+
+/** Drops a retired trophy the account has none of: it can't be started now. */
+export function withoutUnstartedRetired(
+  defs: TrophyDefinition[],
+  stats: TrophyStats,
+  claims: TrophyMilestoneRef[]
+): TrophyDefinition[] {
+  return defs.filter((d) => {
+    if (!d.retired) return true
+    const value = stats[d.statKey]
+    return (
+      (value !== undefined && Number.isFinite(value) && value > 0) ||
+      claims.some((c) => c.trophyId === d.id)
+    )
+  })
 }
 
 /**
@@ -1465,21 +1511,37 @@ const sendsStat = (definition: TrophyDefinition, stats: StarterStats) =>
   !isStarterTrophy(definition) ||
   (stats as TrophyStats)[definition.statKey] !== undefined
 
+export type RemainingOnboardingMilestone = OnboardingMilestone & {
+  value: number
+}
+
+/** Starter milestones still to do, in the set order, one per trophy (its
+ * lowest). Next trophy shows the first; its arrows skip through the rest. */
+export function getRemainingOnboardingMilestones(
+  starterStats: StarterStats | null,
+  claims: TrophyClaim[]
+): RemainingOnboardingMilestone[] {
+  if (!starterStats) return []
+  const remaining = ONBOARDING_MILESTONES.flatMap(
+    ({ definition, milestone }) => {
+      if (!sendsStat(definition, starterStats)) return []
+      const value = getTrophyStatValue(definition, starterStats)
+      const claimed = claims.some(
+        (c) => c.trophyId === definition.id && c.milestoneId === milestone.id
+      )
+      return claimed || isMilestoneReached(milestone, value)
+        ? []
+        : [{ definition, milestone, value }]
+    }
+  )
+  return uniqBy(remaining, (r) => r.definition.id)
+}
+
 export function getNextOnboardingMilestone(
   starterStats: StarterStats | null,
   claims: TrophyClaim[]
-) {
-  if (!starterStats) return null
-  for (const { definition, milestone } of ONBOARDING_MILESTONES) {
-    if (!sendsStat(definition, starterStats)) continue
-    const value = getTrophyStatValue(definition, starterStats)
-    const claimed = claims.some(
-      (c) => c.trophyId === definition.id && c.milestoneId === milestone.id
-    )
-    if (!claimed && !isMilestoneReached(milestone, value))
-      return { definition, milestone, value }
-  }
-  return null
+): RemainingOnboardingMilestone | null {
+  return getRemainingOnboardingMilestones(starterStats, claims)[0] ?? null
 }
 
 // What to do for the next "Getting started" milestone, and where.
@@ -1490,94 +1552,59 @@ export function getStarterMilestoneHint(next: {
   milestone: TrophyMilestone
   value: number
 }): StarterMilestoneHint {
+  const { definition } = next
+  const { text: cta, href } = definition.link ?? FIND_MARKET
+  return { cta, href, text: getStarterHintText(next) }
+}
+
+function getStarterHintText(next: {
+  definition: TrophyDefinition
+  milestone: TrophyMilestone
+  value: number
+}): string {
   const { definition, milestone, value } = next
   const gap = milestone.threshold - value
   const remaining = Number.isFinite(gap) ? Math.max(1, Math.ceil(gap)) : 1
   const minimum = `${formatMoney(STARTER_MIN_TRADE_AMOUNT)} or more`
-  const market = { cta: 'Find a market', href: '/home' }
   switch (definition.statKey) {
     case 'starterDays':
-      return {
-        ...market,
-        text:
-          remaining === 1
-            ? `Trade ${minimum} on another day`
-            : `Trade ${minimum} on ${remaining} more days`,
-      }
+      return remaining === 1
+        ? `Trade ${minimum} on another day`
+        : `Trade ${minimum} on ${remaining} more days`
     case 'starterMarkets':
-      return {
-        ...market,
-        text:
-          remaining === 1
-            ? `Trade ${minimum} in one more market`
-            : `Trade ${minimum} in ${remaining} more markets`,
-      }
+      return remaining === 1
+        ? `Trade ${minimum} in one more market`
+        : `Trade ${minimum} in ${remaining} more markets`
     case 'starterViews':
-      return {
-        ...market,
-        text:
-          remaining === 1
-            ? 'Open one more market'
-            : `Open ${remaining} more markets`,
-      }
+      return remaining === 1
+        ? 'Open one more market'
+        : `Open ${remaining} more markets`
     case 'starterWins':
-      return {
-        ...market,
-        text:
-          remaining === 1
-            ? 'Make a profit on a market that resolves'
-            : `Make a profit on ${remaining} more markets that resolve`,
-      }
+      return remaining === 1
+        ? 'Make a profit on a market that resolves'
+        : `Make a profit on ${remaining} more markets that resolve`
     case 'starterSells':
-      return { ...market, text: `Sell ${minimum} of a position` }
+      return `Sell ${minimum} of a position`
     case 'starterLimitOrders':
-      return {
-        ...market,
-        text: 'Place a limit order that fills',
-      }
+      return 'Place a limit order that fills'
     case 'topicsFollowed':
-      return {
-        cta: 'Follow topics',
-        href: '/browse',
-        text:
-          remaining === 1
-            ? 'Follow one more topic'
-            : `Follow ${remaining} more topics`,
-      }
+      return remaining === 1
+        ? 'Follow one more topic'
+        : `Follow ${remaining} more topics`
     case 'pushEnabled':
-      return {
-        cta: 'Notifications',
-        href: '/notifications',
-        text: 'Turn on push notifications in the app',
-      }
+      return 'Turn on push notifications in the app'
     case 'starterPopularMarkets':
-      return {
-        cta: 'Ask a question',
-        href: '/create',
-        text: `Ask a public question that gets ${STARTER_QUESTION_MIN_TRADERS} traders`,
-      }
+      return `Ask a public question that gets ${STARTER_QUESTION_MIN_TRADERS} traders`
     case 'starterReferrals':
-      return {
-        cta: 'Invite a friend',
-        href: '/referrals',
-        text: 'Invite a friend who signs up',
-      }
+      return 'Invite a friend who signs up'
     case 'paidMembership':
-      return {
-        cta: 'See memberships',
-        href: '/membership',
-        text: 'Become a member',
-      }
+      return 'Become a member'
     default:
-      return {
-        ...market,
-        text:
-          milestone.threshold === 1
-            ? `Make a trade of ${minimum}`
-            : `Make ${remaining} more ${
-                remaining === 1 ? 'trade' : 'trades'
-              } of ${minimum}, one per market per day`,
-      }
+      return milestone.threshold === 1
+        ? `Make a trade of ${minimum}`
+        : `Make ${remaining} more ${
+            remaining === 1 ? 'trade' : 'trades'
+          } of ${minimum}, one per market per day`
   }
 }
 

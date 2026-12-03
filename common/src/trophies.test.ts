@@ -8,6 +8,8 @@ import {
   STARTER_STAT_KEYS,
   StarterStats,
   getStarterMilestoneHint,
+  getRemainingOnboardingMilestones,
+  withoutUnstartedRetired,
   getStarterStatCap,
   TROPHY_DEFINITIONS,
   TROPHY_STAT_KEYS,
@@ -1521,6 +1523,58 @@ describe('onboarding milestones', () => {
     expect(getNextOnboardingMilestone(null, [])).toBeNull()
   })
 
+  it('lists what is left to do, one milestone per trophy, for skipping', () => {
+    const left = (stats: StarterStats, claims: TrophyClaim[] = []) =>
+      getRemainingOnboardingMilestones(stats, claims).map(
+        (r) => `${r.definition.id}/${r.milestone.id}`
+      )
+    const fresh = left(zero, [newcomer])
+    expect(fresh[0]).toBe('starter-trades/first-trade')
+    expect(fresh).toContain('starter-push/stay-in-the-loop')
+    expect(fresh.at(-1)).toBe('starter-days/back-again')
+    const trophyIds = fresh.map((k) => k.split('/')[0])
+    expect(new Set(trophyIds).size).toBe(trophyIds.length)
+    expect(trophyIds.sort()).toEqual(
+      TROPHY_DEFINITIONS.filter(isStarterTrophy)
+        .map((d) => d.id)
+        .sort()
+    )
+    // A trophy moves on to its next milestone, in place.
+    const traded = left({ ...zero, starterTrades: 1 }, [newcomer])
+    expect(traded[0]).toBe('starter-views/look-around')
+    expect(traded).toContain('starter-trades/hat-trick')
+    expect(
+      getNextOnboardingMilestone({ ...zero, starterTrades: 1 }, [newcomer])
+        ?.milestone.id
+    ).toBe('look-around')
+    expect(getRemainingOnboardingMilestones(all, [])).toEqual([])
+    expect(getRemainingOnboardingMilestones(null, [])).toEqual([])
+  })
+
+  it('every trophy that can still be earned says where to go', () => {
+    for (const d of TROPHY_DEFINITIONS) {
+      if (d.retired || d.id === 'account-age') continue
+      expect(d.link?.href).toMatch(/^\//)
+    }
+  })
+
+  it('hides Legacy Charity from accounts that never donated', () => {
+    const legacy = getTrophyDefinition('charity-donated')!
+    expect(legacy.retired).toBe(true)
+    const shown = (stats: Record<string, number>, claims: TrophyClaim[] = []) =>
+      withoutUnstartedRetired(TROPHY_DEFINITIONS, stats, claims).some(
+        (d) => d.id === legacy.id
+      )
+    expect(shown({})).toBe(false)
+    expect(shown({ charityDonatedMana: 0 })).toBe(false)
+    expect(shown({ charityDonatedMana: NaN })).toBe(false)
+    expect(shown({ charityDonatedMana: 5 })).toBe(true)
+    expect(shown({}, [claim('charity-donated', 'donor')])).toBe(true)
+    expect(withoutUnstartedRetired(TROPHY_DEFINITIONS, {}, []).length).toBe(
+      TROPHY_DEFINITIONS.length - 1
+    )
+  })
+
   it('tells the account what to do for the next milestone of every starter stat', () => {
     const hint = (trophyId: string, milestoneId: string, value: number) => {
       const definition = getTrophyDefinition(trophyId)!
@@ -1566,7 +1620,8 @@ describe('onboarding milestones', () => {
       'Make a profit on 2 more markets that resolve'
     )
     expect(hint('starter-sells', 'first-sale', 0)).toEqual({
-      ...market,
+      cta: 'See your trades',
+      href: '/me?tab=trades',
       text: `Sell ${min} of a position`,
     })
     expect(hint('starter-limit-orders', 'limit-order', 0)).toEqual({
@@ -1582,7 +1637,7 @@ describe('onboarding milestones', () => {
       'Follow one more topic'
     )
     expect(hint('starter-push', 'stay-in-the-loop', 0)).toEqual({
-      cta: 'Notifications',
+      cta: 'Turn on notifications',
       href: '/notifications',
       text: 'Turn on push notifications in the app',
     })
@@ -1592,7 +1647,7 @@ describe('onboarding milestones', () => {
       text: 'Ask a public question that gets 5 traders',
     })
     expect(hint('starter-referrals', 'bring-a-friend', 0)).toEqual({
-      cta: 'Invite a friend',
+      cta: 'Get your invite link',
       href: '/referrals',
       text: 'Invite a friend who signs up',
     })
