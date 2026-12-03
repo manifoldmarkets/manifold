@@ -8,8 +8,9 @@
 // the authority on what can be claimed (claim-trophy recomputes the stat); the
 // helpers here are shared so the web shows the same answer.
 //
-// At launch, pre-existing accounts receive claims for reached starter milestones
-// with zero prizes. Later milestones pay their usual prizes (trophy-prizes.ts).
+// Accounts from before Getting Started launched hold every Getting Started
+// milestone, and Account Age, without claiming them (getAutomaticClaims). These
+// pay them nothing (trophy-prizes.ts).
 
 import { groupBy, sortBy, sumBy, uniqBy } from 'lodash'
 import { ENV } from 'common/envs/constants'
@@ -897,13 +898,71 @@ export function formatLeagueRemaining(current: number, target: number) {
 export const isStarterTrophy = (def: TrophyDefinition) =>
   def.category === 'starter'
 
-/** Starter progress is available once the launch backfill has cleared the account. */
+/** Getting Started shows once it has launched (get-user-trophies' starter). */
 export function getTrophyDefinitionsFor(
   starterReady: boolean
 ): TrophyDefinition[] {
   return starterReady
     ? TROPHY_DEFINITIONS
     : TROPHY_DEFINITIONS.filter((d) => !isStarterTrophy(d))
+}
+
+/**
+ * Claims an account holds without claiming them. An account from before
+ * Getting Started launched holds every Getting Started milestone once it
+ * launches, and each Account Age milestone from the day it's reached. They pay
+ * it nothing (getMilestonePrize). Not stored: the API adds them to the stored
+ * claims whenever it reads them (mergeTrophyClaims).
+ */
+export function getAutomaticClaims(
+  createdTime: number,
+  now: number = Date.now(),
+  startTime: number | null = STARTER_TROPHIES_START_TIME
+): TrophyClaim[] {
+  if (!Number.isFinite(createdTime) || !Number.isFinite(now)) return []
+  if (starterTrophiesLaunched(createdTime, startTime)) return []
+  const accountAge = getTrophyDefinition(ACCOUNT_AGE_TROPHY_ID)
+  const ageClaims = (accountAge?.milestones ?? []).flatMap((m) => {
+    // Reached on the anniversary, as get-user-achievements counts it.
+    const reachedTime = getAccountAnniversaryTime(createdTime, m.threshold)
+    return reachedTime <= now
+      ? [
+          {
+            trophyId: ACCOUNT_AGE_TROPHY_ID,
+            milestoneId: m.id,
+            claimedTime: reachedTime,
+          },
+        ]
+      : []
+  })
+  const starterClaims =
+    startTime !== null && starterTrophiesLaunched(now, startTime)
+      ? TROPHY_DEFINITIONS.filter(isStarterTrophy).flatMap((d) =>
+          d.milestones.map((m) => ({
+            trophyId: d.id,
+            milestoneId: m.id,
+            claimedTime: startTime,
+          }))
+        )
+      : []
+  return [...ageClaims, ...starterClaims]
+}
+
+const ACCOUNT_AGE_TROPHY_ID = 'account-age'
+
+/** Stored claims plus the automatic ones not stored, oldest first. */
+export function mergeTrophyClaims(
+  stored: TrophyClaim[],
+  automatic: TrophyClaim[]
+): TrophyClaim[] {
+  const key = (c: TrophyClaim) => `${c.trophyId}/${c.milestoneId}`
+  const storedKeys = new Set(stored.map(key))
+  return sortBy(
+    [...stored, ...automatic.filter((c) => !storedKeys.has(key(c)))],
+    'claimedTime',
+    'trophyId',
+    'milestoneId'
+  )
 }
 
 /** Drops a retired trophy the account has none of: it can't be started now. */
@@ -945,8 +1004,8 @@ export function getPublicStarterStats(
 }
 
 /** Paid milestones other callers may see. A receipt can outlive its claim
- * (the launch backfill writes Stay in the Loop and Member receipts without
- * one; an admin unclaim keeps receipts), so for the trophies whose counts are
+ * (dev's old launch backfill wrote Stay in the Loop and Member receipts
+ * without one; an admin unclaim keeps receipts), so for the trophies whose counts are
  * hidden, only claimed milestones are shown. */
 export function getPublicRewarded(
   rewarded: TrophyMilestoneRef[],

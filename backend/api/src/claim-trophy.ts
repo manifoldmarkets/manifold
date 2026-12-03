@@ -22,7 +22,6 @@ import {
   getTrophyDefinition,
   getTrophyStatValue,
   isStarterTrophy,
-  starterTrophiesLaunched,
 } from 'common/trophies'
 import { isEmptyPrizeTotal } from 'common/trophy-prizes'
 import { getBanTypesForAction, isUserBanned } from 'common/ban-utils'
@@ -66,17 +65,11 @@ export const claimTrophy: APIHandler<'claim-trophy'> =
       const access = await getStarterTrophyAccess(pg, auth.uid)
       if (!access) throw new APIError(404, 'User not found')
       const { isStarterAccount, starterReady } = access
-      if (isStarterTrophy(def) && !starterReady) {
-        if (!starterTrophiesLaunched())
-          throw new APIError(
-            403,
-            'Getting Started trophies have not launched yet.'
-          )
+      if (isStarterTrophy(def) && !starterReady)
         throw new APIError(
-          409,
-          'Getting Started trophies are being set up for your account. Try again in a few minutes.'
+          403,
+          'Getting Started trophies have not launched yet.'
         )
-      }
 
       const milestonesForValue = (value: number) => {
         const toClaim = getMilestonesToClaim(def, milestoneId, value)
