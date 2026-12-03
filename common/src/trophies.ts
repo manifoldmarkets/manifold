@@ -260,8 +260,7 @@ export const TROPHY_DEFINITIONS: TrophyDefinition[] = [
     id: 'starter-views',
     label: 'Markets Viewed',
     description: 'Open markets and have a look',
-    howTo:
-      'Open markets from Home, Browse or search. Each market counts once.',
+    howTo: 'Open markets from Home, Browse or search. Each market counts once.',
     category: 'starter',
     statKey: 'starterViews',
     unit: 'markets',
@@ -277,7 +276,7 @@ export const TROPHY_DEFINITIONS: TrophyDefinition[] = [
     label: 'Topics',
     description: 'Follow topics you like',
     howTo:
-      "Every market lists its topics. Tap one to open its page and press Follow, or search for a topic by name. On your Trophies tab, Follow topics lets you do it in one place.",
+      'Every market lists its topics. Tap one to open its page and press Follow, or search for a topic by name. On your Trophies tab, Follow topics lets you do it in one place.',
     category: 'starter',
     statKey: 'topicsFollowed',
     unit: 'topics',
@@ -289,8 +288,7 @@ export const TROPHY_DEFINITIONS: TrophyDefinition[] = [
     id: 'starter-sells',
     label: 'First Sale',
     description: `Sell ${MIN_TRADE} or more of your shares`,
-    howTo:
-      "Open a market you've bet on, find your position and press Sell.",
+    howTo: "Open a market you've bet on, find your position and press Sell.",
     category: 'starter',
     statKey: 'starterSells',
     unit: 'sales',
