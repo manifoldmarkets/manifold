@@ -370,7 +370,7 @@ const PRIOR_SEND_COLUMNS = `finished_time is not null as finished,
 // block sending the same alert again.
 const DELIVERED_NOTHING_SQL = `finished_time is not null
   and sent_counts is not null
-  and sent_counts->>'uncertain' = 'false'
+  and sent_counts->>'uncertain' is not distinct from 'false'
   and coalesce((sent_counts->>'notification')::int, 0)
     + coalesce((sent_counts->>'push')::int, 0)
     + coalesce((sent_counts->>'email')::int, 0) = 0`

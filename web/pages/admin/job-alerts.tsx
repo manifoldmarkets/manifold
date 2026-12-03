@@ -154,7 +154,7 @@ function JobAlerts() {
       if (sent && sent.notification + sent.push + sent.email === 0)
         toast.error(
           sent.uncertain
-            ? "The test couldn't be confirmed (the email or push may still arrive)."
+            ? 'The test may still reach you, but it couldn’t be confirmed.'
             : 'Nothing was sent to you. Check your job alert notification settings, push device and email address.'
         )
       else {
@@ -202,7 +202,9 @@ function JobAlerts() {
         toast.error(
           sent.uncertain
             ? `Nothing was confirmed delivered${
-                sent.failedEmails ? ` (${sent.failedEmails} emails failed)` : ''
+                sent.failedEmails
+                  ? ` (${sent.failedEmails} emails not confirmed)`
+                  : ''
               }, but some people may still get it, so this alert won't be sent again. Change it to send another.`
             : `Nothing was delivered: ${describeCounts(
                 sent
@@ -214,7 +216,7 @@ function JobAlerts() {
           duration: 8000,
         })
         if (sent?.failedEmails)
-          toast.error(`${sent.failedEmails} emails failed to send.`)
+          toast.error(`${sent.failedEmails} emails couldn’t be confirmed sent.`)
         setLastSent({ key: requestKey, time: Date.now() })
       }
       setAlertId(nanoid(16))
@@ -504,7 +506,7 @@ function JobAlerts() {
                     {h.sent
                       ? describeCounts(h.sent) +
                         (h.sent.failedEmails
-                          ? `, ${h.sent.failedEmails} emails failed`
+                          ? `, ${h.sent.failedEmails} emails not confirmed`
                           : '') +
                         (h.sent.uncertain ? ' (some unconfirmed)' : '')
                       : h.finished
