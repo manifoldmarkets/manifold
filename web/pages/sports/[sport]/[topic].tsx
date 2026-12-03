@@ -5,9 +5,10 @@ import { useEffect, useMemo, useState } from 'react'
 import { withoutRaceMarkets } from 'common/race-weekends'
 import {
   SportInfo,
-  sportPath,
+  sportFromSlug,
+  SportsIndex,
+  sportsPathForTopic,
   SportsSubtopic,
-  sportTopicPath,
 } from 'common/sports-schedule'
 import { Col } from 'web/components/layout/col'
 import { QueryUncontrolledTabs } from 'web/components/layout/tabs'
@@ -22,38 +23,99 @@ import {
 } from 'web/components/sports/blocked-topics'
 import { useSportsIndex } from 'web/components/sports/use-sports-index'
 import { useSportTopicExtras } from 'web/components/sports/use-sport-topic'
+import { useIsClient } from 'web/hooks/use-is-client'
 import { useSaveReferral } from 'web/hooks/use-save-referral'
 import { useSaveScroll } from 'web/hooks/use-save-scroll'
 import { useSportsSchedule } from 'web/hooks/use-sports-schedule'
 import { useUser } from 'web/hooks/use-user'
+import { api } from 'web/lib/api/api'
+
+type TopicSeo = { title: string; description: string; url: string }
 
 const first = (v: string | string[] | undefined) =>
   Array.isArray(v) ? v[0] : v
+
+// Slugs can hold capitals (a clash gets a random suffix), so the exact slug
+// first, then any case.
+const findBySlug = <T extends { slug?: string }>(
+  list: readonly T[] | undefined,
+  slug: string | undefined
+) =>
+  slug === undefined
+    ? undefined
+    : list?.find((t) => t.slug === slug) ??
+      list?.find((t) => t.slug?.toLowerCase() === slug.toLowerCase())
+
+// The path as the slugs read: an encoded one never matches the slug it is.
+const decodedPath = (path: string) => {
+  try {
+    return decodeURIComponent(path)
+  } catch {
+    return path
+  }
+}
+
+const topicSeo = (
+  topic: Pick<SportsSubtopic, 'id' | 'slug' | 'label'>,
+  index: Pick<SportsIndex, 'sports' | 'topics'>
+): TopicSeo => ({
+  title: topic.label,
+  description: `${topic.label} odds on Manifold`,
+  url: sportsPathForTopic(topic, index) ?? '/sports',
+})
+
+// The page's title and canonical URL in its server HTML, for crawlers and
+// link previews. Null when the sports list is unavailable or has no such
+// topic; the page works it out once it loads.
+export async function getStaticProps(ctx: {
+  params: { sport: string; topic: string }
+}) {
+  let seo: TopicSeo | null = null
+  try {
+    const index = await api('sports-index', {})
+    const topics = index.topics ?? []
+    const topic = findBySlug(topics, ctx.params.topic)
+    // A sport's main topic opens the sport's page (/sports/all/nba).
+    const mainOf = topic
+      ? undefined
+      : findBySlug(index.sports, ctx.params.topic)
+    if (topic) seo = topicSeo(topic, { sports: index.sports, topics })
+    else if (mainOf?.slug)
+      seo = {
+        ...topicSeo(
+          { id: '', slug: mainOf.slug, label: mainOf.longLabel },
+          { sports: index.sports, topics }
+        ),
+        title: `${mainOf.longLabel} games and markets`,
+      }
+  } catch (e) {
+    console.error('Could not load the sports index', e)
+  }
+  return { props: { seo }, revalidate: seo ? 12 * 3600 : 600 }
+}
+
+export async function getStaticPaths() {
+  return { paths: [], fallback: 'blocking' }
+}
 
 /**
  * A topic under Sports that isn't a sport (a league, a season, a side topic,
  * or a topic that groups sports), under its sport: its games, its markets and
  * its leaderboards. /topic/<slug> opens this page for every such topic.
  */
-export default function SportTopicPage() {
+export default function SportTopicPage(props: { seo: TopicSeo | null }) {
   const user = useUser()
   useSaveReferral(user)
   const router = useRouter()
+  const isClient = useIsClient()
   const rawSport = first(router.query.sport)
   const rawTopic = first(router.query.topic)
   useSaveScroll(`sports-${rawSport ?? ''}-${rawTopic ?? ''}`, true)
 
   const index = useSportsIndex()
-  // Slugs can hold capitals (a clash gets a random suffix), so the exact
-  // slug first, then any case.
-  const bySlug = <T extends { slug?: string }>(list: T[] | undefined) =>
-    rawTopic === undefined
-      ? undefined
-      : list?.find((t) => t.slug === rawTopic) ??
-        list?.find((t) => t.slug?.toLowerCase() === rawTopic.toLowerCase())
-  const topic = bySlug(index.index?.topics)
+  const topic = findBySlug(index.index?.topics, rawTopic)
   // A sport's main topic has the sport's page.
-  const mainOf = topic ? undefined : bySlug(index.index?.sports)
+  const mainOf = topic ? undefined : findBySlug(index.index?.sports, rawTopic)
   // The index is kept for the session, so a topic filed under Sports since
   // it loaded isn't in it: ask again once before saying there's no such topic.
   const missing = !!index.index && !!rawTopic && !topic && !mainOf
@@ -65,17 +127,31 @@ export default function SportTopicPage() {
       index.refresh()
     }
   }, [missing, rechecked])
-  // One URL per topic: under the sport it's filed under, keeping the tab.
+  // One URL per topic: under the sport it's filed under, or its sport's or
+  // family's page (sportsPathForTopic). The query (the tab, a referrer) and
+  // the anchor carry over.
+  const redirect = useMemo(() => {
+    if (!isClient || !router.isReady || !index.index) return undefined
+    const path =
+      topic || mainOf
+        ? sportsPathForTopic(
+            topic ?? { id: '', slug: mainOf?.slug ?? '' },
+            index.index
+          )
+        : undefined
+    const hashAt = router.asPath.indexOf('#')
+    const rest = hashAt < 0 ? router.asPath : router.asPath.slice(0, hashAt)
+    const queryAt = rest.indexOf('?')
+    const current = queryAt < 0 ? rest : rest.slice(0, queryAt)
+    return path && path !== decodedPath(current)
+      ? path + rest.slice(current.length) + router.asPath.slice(rest.length)
+      : undefined
+  }, [isClient, router.isReady, router.asPath, index.index, topic, mainOf])
   useEffect(() => {
-    if (!router.isReady) return
-    const tab = first(router.query.tab)
-    const query = tab ? `?tab=${encodeURIComponent(tab)}` : ''
-    if (topic && (rawSport !== topic.sport || rawTopic !== topic.slug))
-      router.replace(sportTopicPath(topic.sport, topic.slug) + query)
-    else if (!topic && mainOf) router.replace(sportPath(mainOf.key) + query)
-  }, [router.isReady, topic, mainOf, rawSport, rawTopic])
+    if (redirect) void router.replace(redirect)
+  }, [redirect])
 
-  const ready = router.isReady && !!topic
+  const ready = router.isReady && !!topic && !redirect
   const { schedule, rail, loading, loadMore, hasMore } = useSportsSchedule(
     topic?.sport ?? 'all',
     ready,
@@ -88,7 +164,7 @@ export default function SportTopicPage() {
   const sport: SportInfo | 'all' | undefined = topic
     ? topic.sport === 'all'
       ? 'all'
-      : sportsByKey[topic.sport]
+      : index.index?.sports.find((s) => s.key === topic.sport)
     : undefined
   const scope = useMemo(
     () => (sport && topic ? { sport, topic } : undefined),
@@ -116,6 +192,9 @@ export default function SportTopicPage() {
   })
   const unknown =
     (missing && rechecked && !index.loading) || (index.failed && !topic)
+
+  // On its way to its URL: nothing to show or count as a view here.
+  if (redirect) return null
 
   if (unknown || (topic && !sport)) {
     return (
@@ -156,8 +235,15 @@ export default function SportTopicPage() {
 
   return (
     <SportsShell
-      selected={topic?.sport ?? rawSport ?? 'all'}
+      // While the topic loads, the sport its URL names.
+      selected={
+        topic?.sport ??
+        (rawSport ? sportFromSlug(rawSport.toLowerCase()) : 'all')
+      }
       rail={rail}
+      upcoming={schedule?.upcoming}
+      actions={extras.follow}
+      notice={extras.notice}
       heading={
         topic ? (
           <>
@@ -169,13 +255,11 @@ export default function SportTopicPage() {
         )
       }
       hides={hides}
-      seo={{
-        title: topic?.label ?? 'Sports',
-        description: topic ? `${topic.label} odds on Manifold` : '',
-        url: topic
-          ? sportTopicPath(topic.sport, topic.slug)
-          : `/sports/${rawSport ?? ''}/${rawTopic ?? ''}`,
-      }}
+      seo={
+        topic && index.index
+          ? topicSeo(topic, index.index)
+          : props.seo ?? { title: 'Sports', description: '' }
+      }
       trackPageView={`/sports/${rawSport ?? ''}/${rawTopic ?? ''}`}
     >
       {topic && (

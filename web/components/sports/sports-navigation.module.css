@@ -25,3 +25,21 @@
 .views [role='tab'][aria-selected='true'] {
   @apply border-primary-700 font-bold;
 }
+
+/* A phone's tab row scrolls: its arrows sit on the canvas, faded in from
+   the tab they cover, so the label beside them still reads. */
+.views > button {
+  @apply bg-canvas-0 bottom-px w-7 rounded-none;
+}
+
+.views > button[aria-label='Scroll right'] {
+  box-shadow: -10px 0 8px rgb(var(--color-canvas-0));
+}
+
+.views > button[aria-label='Scroll left'] {
+  box-shadow: 10px 0 8px rgb(var(--color-canvas-0));
+}
+
+.views > button svg {
+  @apply text-ink-600 h-5 w-5;
+}

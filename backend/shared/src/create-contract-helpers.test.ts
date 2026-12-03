@@ -59,6 +59,9 @@ const fakePg = (answers: AnswerRow[]) => {
         throw new Error(`unexpected: ${sql}`)
       }
     ),
+    // marketKeepsLpUnits with the switch off: a new market's rows carry no
+    // LP shares.
+    one: jest.fn(async () => ({ units: false })),
   }
   return { ...tx, txIf: (fn: (t: typeof tx) => unknown) => fn(tx) }
 }
@@ -80,12 +83,17 @@ const insertedProvisions = () =>
 // case, so the cases hold whichever way the constant is committed.
 const flags = contractFlags as {
   INDEPENDENT_LIQUIDITY_EARMARK_ENABLED: boolean
+  LP_UNITS_ENABLED: boolean
 }
 const committedEarmark = flags.INDEPENDENT_LIQUIDITY_EARMARK_ENABLED
+const committedUnits = flags.LP_UNITS_ENABLED
 const setEarmark = (on: boolean) => {
   flags.INDEPENDENT_LIQUIDITY_EARMARK_ENABLED = on
 }
-afterAll(() => setEarmark(committedEarmark))
+afterAll(() => {
+  setEarmark(committedEarmark)
+  flags.LP_UNITS_ENABLED = committedUnits
+})
 
 beforeEach(() => {
   jest.clearAllMocks()
@@ -176,5 +184,51 @@ describe('extra liquidity on a new multiple choice market', () => {
       'subsidyPool',
       'totalLiquidity',
     ])
+  })
+})
+
+describe('extra liquidity on a new market that keeps LP shares', () => {
+  const binary = () =>
+    ({
+      id: 'M',
+      mechanism: 'cpmm-1',
+      outcomeType: 'BINARY',
+      createdTime: Date.now(),
+      pool: { YES: 100, NO: 100 },
+      p: 0.5,
+    } as unknown as Contract)
+  const linked = () =>
+    ({
+      ...market(true, ['A', 'B']),
+      mechanism: 'cpmm-multi-2',
+    } as unknown as Contract)
+
+  // At par in the joint pending, an LP who joined before it drizzled would
+  // be paid part of it.
+  it("is the creator's own pending liquidity with the switch on", async () => {
+    flags.LP_UNITS_ENABLED = true
+    for (const contract of [binary(), linked()]) {
+      jest.clearAllMocks()
+      await generateAntes(fakePg([]) as any, 'creator', contract, 100, 400)
+      const extra = insertedProvisions().slice(-1)[0]
+      expect(extra).toMatchObject({ amount: 300, shares: 0, pending: 300 })
+      const [, , update] = (updateContract as jest.Mock).mock.calls[0]
+      expect(Object.keys(update).sort()).toEqual([
+        'subsidyPool',
+        'totalLiquidity',
+      ])
+    }
+  })
+
+  it('is a row at par with the switch off, as before', async () => {
+    flags.LP_UNITS_ENABLED = false
+    for (const contract of [binary(), linked()]) {
+      jest.clearAllMocks()
+      await generateAntes(fakePg([]) as any, 'creator', contract, 100, 400)
+      const extra = insertedProvisions().slice(-1)[0]
+      expect(extra).toMatchObject({ amount: 300 })
+      expect(extra.shares).toBeUndefined()
+      expect(extra.pending).toBeUndefined()
+    }
   })
 })

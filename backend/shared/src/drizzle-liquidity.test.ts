@@ -34,6 +34,7 @@ jest.mock('shared/drizzle-price-snapshot', () => ({
 
 import { Answer } from 'common/answer'
 import { getCpmmProbability } from 'common/calculate-cpmm'
+import * as contractFlags from 'common/contract'
 import { drizzleLiquidity } from 'scheduler/jobs/drizzle-liquidity'
 import {
   DrizzlePriceCheck,
@@ -50,6 +51,19 @@ import { createSupabaseDirectClient } from 'shared/supabase/init'
 import { runTransactionWithRetries } from 'shared/transact-with-retries'
 import { getContract, log } from 'shared/utils'
 import { broadcastUpdatedContract } from 'shared/websockets/helpers'
+
+// These are the drizzle's checks on a market that keeps no LP shares, with
+// the switch off: the path a market takes while LP_UNITS_ENABLED is off
+// (it can go off again at any time). The same checks with the switch on are
+// in drizzle-liquidity-units.test.ts.
+const flags = contractFlags as { LP_UNITS_ENABLED: boolean }
+const committedUnits = flags.LP_UNITS_ENABLED
+beforeAll(() => {
+  flags.LP_UNITS_ENABLED = false
+})
+afterAll(() => {
+  flags.LP_UNITS_ENABLED = committedUnits
+})
 
 const mocked = <T extends (...args: never[]) => unknown>(fn: T) =>
   fn as unknown as jest.MockedFunction<T>

@@ -112,7 +112,8 @@ const keys = (...args: Parameters<typeof boardScopeChildren>) =>
 const byId = (id: string) => index.topics.find((t) => t.id === id)
 
 test('All sports lists every sport with a topic, then the topics grouping sports', () => {
-  assert.deepEqual(keys('all', undefined, index), [
+  // Without the new navigation's families.
+  assert.deepEqual(keys('all', undefined, index, false), [
     'sport-nfl',
     'sport-nba',
     'sport-ncaab',
@@ -161,4 +162,59 @@ test('a topic lists the sports inside it, and its own topics under the same spor
   ])
   assert.deepEqual(keys(index.sports[3], byId('pl-2024'), index), [])
   assert.deepEqual(keys('all', byId('sports-betting'), index), [])
+})
+
+test('with the new navigation, All sports lists sports with a board, and a family its sports', () => {
+  // Boards are per sport: a member that opens its family's page has none to
+  // go to.
+  assert.deepEqual(
+    keys(
+      'all',
+      undefined,
+      {
+        sports: [...index.sports, sport('combat-sports', ['cs-main'], 'cs')],
+        topics: index.topics,
+      },
+      true
+    ),
+    [
+      'sport-nfl',
+      'sport-nba',
+      'sport-ncaab',
+      'sport-soccer',
+      'topic-basketball',
+      'topic-football',
+      'topic-sports-betting',
+    ]
+  )
+  assert.deepEqual(keys({ key: 'basketball' }, undefined, index, true), [
+    'sport-nba',
+    'sport-ncaab',
+  ])
+  // Motorsports opens Motorsport's page: its topics are listed there, F1
+  // has a page of its own.
+  const racing = {
+    sports: [
+      sport('f1', ['f1-main'], 'formula-1'),
+      sport('motorsports', ['motorsports-main'], 'motorsports'),
+    ],
+    topics: [
+      topic('auto-racing', 'motorsports', []),
+      topic('f1-silly-season', 'f1', []),
+    ],
+  }
+  assert.deepEqual(
+    boardScopeChildren({ key: 'racing' }, undefined, racing, true).map((c) => [
+      c.key,
+      c.href,
+    ]),
+    [
+      ['sport-f1', '/sports/f1?tab=leaderboards'],
+      ['topic-auto-racing', '/sports/motorsport/auto-racing?tab=leaderboards'],
+    ]
+  )
+  // A single-league sport keeps its own topics.
+  assert.deepEqual(keys({ key: 'f1' }, undefined, racing, true), [
+    'topic-f1-silly-season',
+  ])
 })

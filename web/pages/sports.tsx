@@ -4,19 +4,10 @@ import { useEffect, useMemo } from 'react'
 import { OG_CARD_HEIGHT, OG_CARD_WIDTH } from 'common/edge/og'
 import { withoutRaceMarkets } from 'common/race-weekends'
 import { SportsOgMarket, sportsOgImageAlt } from 'common/sports-og'
-import {
-  AnySportKey,
-  CURATED_SPORTS,
-  SPORT_KEY_RE,
-  sportPath,
-} from 'common/sports-schedule'
+import { CURATED_SPORTS } from 'common/sports-schedule'
 import { isSportsBdlEnabled } from 'common/bdl/rollout'
 import { SportsPageTabs } from 'web/components/sports/sports-page-tabs'
-import {
-  sportsLeague,
-  sportsView,
-  sportsViewHref,
-} from 'web/components/sports/sports-navigation'
+import { sportsRedirect } from 'web/components/sports/sports-navigation'
 import {
   NoGames,
   SportMarkets,
@@ -30,6 +21,7 @@ import {
   useUnblockedSchedule,
 } from 'web/components/sports/blocked-topics'
 import { useSportTopicExtras } from 'web/components/sports/use-sport-topic'
+import { useIsClient } from 'web/hooks/use-is-client'
 import { useSaveReferral } from 'web/hooks/use-save-referral'
 import { useSaveScroll } from 'web/hooks/use-save-scroll'
 import { useSportsSchedule } from 'web/hooks/use-sports-schedule'
@@ -43,20 +35,7 @@ export async function getStaticProps() {
   }
 }
 
-// Sports were filters on this page (?sport=nfl, and ?tab=NFL before that).
-// Each has its own page now; keep the old links working.
-const LEGACY_TAB_TO_SPORT: Record<string, AnySportKey> = {
-  nfl: 'nfl',
-  nba: 'nba',
-  epl: 'soccer',
-  nhl: 'nhl',
-  mlb: 'mlb',
-}
-
 const ALL = { sport: 'all' } as const
-
-const first = (v: string | string[] | undefined) =>
-  (Array.isArray(v) ? v[0] : v)?.toLowerCase()
 
 export default function SportsPage({
   ogMarket,
@@ -67,44 +46,23 @@ export default function SportsPage({
   useSaveReferral(user)
   useSaveScroll('sports', true)
   const router = useRouter()
+  const isClient = useIsClient()
 
-  const legacySport = useMemo((): AnySportKey | undefined => {
-    if (!router.isReady) return undefined
-    const sport = first(router.query.sport)
-    if (
-      sport &&
-      sport !== 'all' &&
-      sport !== 'live' &&
-      SPORT_KEY_RE.test(sport)
-    )
-      return sport
-    const tab = first(router.query.tab)
-    return tab && Object.prototype.hasOwnProperty.call(LEGACY_TAB_TO_SPORT, tab)
-      ? LEGACY_TAB_TO_SPORT[tab]
+  // Sports were filters on this page (?sport=nfl, and ?tab=NFL before that),
+  // and so were leagues (?league=nba): each opens its own page now, keeping
+  // the rest of the query and the anchor (sportsRedirect).
+  const redirect =
+    isClient && router.isReady
+      ? sportsRedirect(undefined, router.asPath)
       : undefined
-  }, [router.isReady, router.query.sport, router.query.tab])
   useEffect(() => {
-    if (legacySport)
-      void router.replace(
-        isSportsBdlEnabled()
-          ? sportsViewHref(
-              legacySport,
-              sportsView(router.query.tab),
-              router.query.league
-            )
-          : sportPath(legacySport)
-      )
-  }, [legacySport])
+    if (redirect) void router.replace(redirect)
+  }, [redirect])
 
-  const ready = router.isReady && !legacySport
-  const selectedLeague = isSportsBdlEnabled()
-    ? sportsLeague(router.query.league)
-    : undefined
+  const ready = router.isReady && !redirect
   const { schedule, rail, loading, loadMore, hasMore } = useSportsSchedule(
     'all',
-    ready,
-    undefined,
-    selectedLeague ?? undefined
+    ready
   )
   const sports = rail?.sports ?? CURATED_SPORTS
   const sportsByKey = useMemo(() => keyBy(sports, 'key'), [sports])
@@ -134,6 +92,9 @@ export default function SportsPage({
     enabled: ready,
   }
 
+  // On its way to another page: nothing to show or count as a view here.
+  if (redirect) return null
+
   return (
     <SportsShell
       selected="all"
@@ -142,6 +103,9 @@ export default function SportsPage({
       leagues={
         isSportsBdlEnabled() ? schedule?.availableLeagues ?? [] : undefined
       }
+      upcoming={schedule?.upcoming}
+      actions={topic.follow}
+      notice={topic.notice}
       hides={hides}
       seo={{
         title: 'Sports',
@@ -177,6 +141,7 @@ export default function SportsPage({
               <NoGames
                 sports={sports}
                 counts={rail?.counts ?? {}}
+                communityMarkets={markets.upcoming.length > 0}
                 allBlocked={
                   shownCount(
                     schedule?.games ?? [],

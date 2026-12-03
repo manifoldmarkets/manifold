@@ -69,10 +69,10 @@ it('publishes league defaults and permits an admin to reset one target', async (
     intervalSeconds: 120,
     isDefault: false,
   })
-  // No row: Auto, 15 s.
+  // No row: Auto, 10 s.
   expect(result.leagues?.find((s) => s.leagueKey === 'wnba')).toEqual({
     leagueKey: 'wnba',
-    intervalSeconds: 15,
+    intervalSeconds: 10,
     isDefault: true,
   })
   expect(result.games).toEqual([

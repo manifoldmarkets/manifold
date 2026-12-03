@@ -8,7 +8,12 @@ import {
 import type { Sports } from './contract'
 import { parseBdlEventId } from './sports-ids'
 import { providerOf } from './sports-provider'
-import { sportForMarket, sportPath, SportsIndex } from './sports-schedule'
+import {
+  leagueHref,
+  sportForMarket,
+  sportPath,
+  SportsIndex,
+} from './sports-schedule'
 import { ADDITIONAL_SPORTS_FEEDS } from './sports-feeds'
 import { parseF1EventId, parseF1TitleEventId } from './f1-markets'
 import { parseOddsEventId } from './odds-markets'
@@ -97,6 +102,37 @@ for (const key of BDL_LEAGUE_KEYS) {
     leagueByLabel.set(name.toLowerCase(), key)
 }
 leagueByLabel.set('wncaab', 'ncaaw')
+
+// Names people and older links use for a league that aren't its key or label.
+const LEAGUE_ALIASES = new Map<string, BdlLeagueKey>([
+  ['ufc', 'mma'],
+  ['cs2', 'cs'],
+  ['csgo', 'cs'],
+  ['counter-strike', 'cs'],
+  ['dota2', 'dota'],
+  ['league-of-legends', 'lol'],
+  ['formula-1', 'f1'],
+  ['formula1', 'f1'],
+  ['premier-league', 'epl'],
+  ['pl', 'epl'],
+  ['champions-league', 'ucl'],
+  ['cl', 'ucl'],
+  ['la-liga', 'laliga'],
+  ['serie-a', 'seriea'],
+  ['ligue-1', 'ligue1'],
+  ['world-cup', 'fifa/worldcup'],
+  ['worldcup', 'fifa/worldcup'],
+])
+
+/**
+ * The league a `?league=` value names: its key, a label or short label (any
+ * case), or an alias (ufc is MMA, cs2 is CS). Undefined for anything else.
+ */
+export function leagueForParam(value: string): BdlLeagueKey | undefined {
+  const name = value.trim().toLowerCase()
+  if (isBdlLeagueKey(name)) return name
+  return LEAGUE_ALIASES.get(name) ?? leagueByLabel.get(name)
+}
 
 export const sportsLeagueForSlug = (slug?: string) =>
   slug === 'college-baseball'
@@ -217,14 +253,16 @@ export function sportsLeagueHref(contract: SportsTitle): string {
     })
     return sport === 'other' ? '/sports' : sportPath(sport)
   }
-  const bdl = officialBdlLeague(contract)
-  if (bdl) return sportPath(bdl.sportKey)
   const provider = providerOf(contract)
   if (
     (provider === 'football-data' || provider === 'legacy') &&
     contract.sportsLeague === WORLD_CUP_2026.sportsLeague
   )
     return WORLD_CUP_2026.dashboardPath
+  // The league's own page or its sport's filtered to it, as the league rows
+  // link it.
+  const league = sportsNavigationLeague(contract)
+  if (league) return leagueHref(league)
   const odds =
     provider === 'odds' ? parseOddsEventId(contract.sportsEventId) : null
   const sport = sportForMarket({
