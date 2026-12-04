@@ -23,7 +23,8 @@
 -- cpmm-multi-2 way holds every price and loses nothing. Its bounds are a
 -- little wider than the script's (by 1e-12), as it works in exact decimals
 -- and the script in doubles: it may list a market the script refuses, never
--- the other way round.
+-- the other way round. (A number too small for a double, such as 1e-400,
+-- reads as 0 there: so a bound at 0 is taken 1e-300 wide here.)
 --
 -- Quietest markets first (fewest traders, longest since a bet), so the first
 -- rows are the safest to start with. The id column is what goes in the
@@ -84,7 +85,13 @@ with
         c.close_time is null
         or c.close_time > now()
       )
-      and coalesce((c.data ->> 'shouldAnswersSumToOne')::boolean, false)
+      -- A JSON boolean true. Anything else but a boolean reads as one kind
+      -- here and the other in the app, and isn't cast: a string that names
+      -- no boolean would fail the query.
+      and case
+        when jsonb_typeof(c.data -> 'shouldAnswersSumToOne') = 'boolean' then (c.data ->> 'shouldAnswersSumToOne')::boolean
+        else false
+      end
   )
 select
   m.id,
@@ -147,7 +154,7 @@ from
       -- Pending liquidity of an answer's own, which wave 1 doesn't take.
       count(*) filter (
         where
-          a.subsidy_pool > 0
+          a.subsidy_pool > 1e-300
       ) as answers_with_pending,
       -- At p = 0.5 an answer's probability is NO / (YES + NO).
       min(a.pool_no / nullif(a.pool_yes + a.pool_no, 0)) as min_prob,
@@ -191,16 +198,16 @@ where
   and s.answers_taking_liquidity > 0
   and abs(s.prob_sum - 1) <= 0.000001 + 1e-12
   and s.max_stored_prob_error <= 0.000001 + 1e-12
-  and m.pending_liquidity >= 0
+  and m.pending_liquidity >= -1e-300
   -- Dust the drizzle can't add soundly (CONVERSION_MIN_PENDING).
   and not (
-    m.pending_liquidity > 0
+    m.pending_liquidity > 1e-300
     and m.pending_liquidity < 0.01 - 1e-12
   )
   -- More pending than the pools can take without rounding
   -- (CONVERSION_MAX_POOL_SIDE).
   and m.pending_liquidity <= 10000000 * (1 + 1e-12)
-  and s.min_answer_pending_liquidity >= 0
+  and s.min_answer_pending_liquidity >= -1e-300
   and s.answers_with_pending = 0
   and s.max_pool_side <= 10000000 * (1 + 1e-12)
   and (

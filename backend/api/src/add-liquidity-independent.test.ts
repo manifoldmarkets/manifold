@@ -155,21 +155,28 @@ const fakeTx = (answers: AnswerRow[]) => ({
 const run = async (
   contract: Record<string, unknown>,
   answers: AnswerRow[],
-  answerId?: string
+  answerId?: string,
+  // The market as every read after the first finds it: changed (converted,
+  // say) between the add's first read and its lock.
+  underLock?: Record<string, unknown>
 ) => {
   const tx = fakeTx(answers)
   ;(runTransactionWithRetries as jest.Mock).mockImplementation(
     (fn: (t: typeof tx) => unknown) => fn(tx)
   )
-  ;(getContract as jest.Mock).mockResolvedValue({
-    id: 'M',
-    creatorId: 'creator',
-    mechanism: 'cpmm-multi-1',
-    outcomeType: 'MULTIPLE_CHOICE',
-    token: 'MANA',
-    visibility: 'public',
-    answers: [],
-    ...contract,
+  let reads = 0
+  ;(getContract as jest.Mock).mockImplementation(async () => {
+    events.push('read')
+    return {
+      id: 'M',
+      creatorId: 'creator',
+      mechanism: 'cpmm-multi-1',
+      outcomeType: 'MULTIPLE_CHOICE',
+      token: 'MANA',
+      visibility: 'public',
+      answers: [],
+      ...(reads++ > 0 && underLock ? underLock : contract),
+    }
   })
   ;(insertLiquidity as jest.Mock).mockImplementation(
     async (_: unknown, lp: Omit<LiquidityProvision, 'id'>) => ({
@@ -326,6 +333,26 @@ describe('adding liquidity to a market that keeps LP shares', () => {
     expect(Object.keys(contractUpdate()[0])).not.toContain('subsidyPool')
   })
 
+  it('is recorded as the market reads under its lock, when it was converted after the add first read it (the GPT reviewer)', async () => {
+    setUnits(true)
+    const answers = [answerRow('A', 0, null), answerRow('B', 1, null)]
+    // Read as cpmm-multi-1 before the debit; converted to cpmm-multi-2 (by
+    // the admin tool) by the time the add holds the market's row.
+    const liquidity = await run(
+      { mechanism: 'cpmm-multi-1', shouldAnswersSumToOne: true },
+      answers,
+      undefined,
+      linked
+    )
+    // The add is its provider's own pending liquidity, as on any market that
+    // keeps LP shares, not a row at par beside rows that hold shares.
+    expect(liquidity).toMatchObject({ amount: 90, shares: 0, pending: 90 })
+    // Read again only once the row is locked.
+    expect(events).toEqual(['read', 'lock', 'read', 'deposit'])
+    // The add didn't write the mechanism: it was cpmm-multi-2 already.
+    expect(Object.keys(contractUpdate()[0])).not.toContain('mechanism')
+  })
+
   it("writes main's row, with no new field, with the switch off or on a market that keeps none", async () => {
     for (const contract of [binary, linked]) {
       jest.clearAllMocks()
@@ -376,11 +403,13 @@ describe('an add on a market whose rows say more pending than its bucket holds',
     expect(lowered).toEqual([['M', 'b1', 0, 100]])
     // The new deposit is the whale's own, whole.
     expect(liquidity).toMatchObject({ amount: 90, shares: 0, pending: 90 })
-    // In order: the market's lock, the reconciliation, then the deposit.
-    // In order: the market's lock, the answers' (before their buckets are
-    // read), the reconciliation, then the deposit.
-    expect(events.slice(0, 5)).toEqual([
+    // In order: the market read, its lock and the read under it, the
+    // answers' lock (before their buckets are read), the reconciliation,
+    // then the deposit.
+    expect(events.slice(0, 7)).toEqual([
+      'read',
       'lock',
+      'read',
       'answers',
       'buckets',
       'lower',

@@ -21,8 +21,17 @@ market:
 
 - liquidity (the drizzle, adds) goes in without loss and floats each answer's
   `p`; liquidity can be added to a single answer;
+- on a linked market, liquidity is kept in LP shares: an add is its
+  provider's own pending liquidity until the drizzle puts it in, and is
+  issued shares at what the pools are worth then (on `cpmm-multi-1` every
+  provision counts at its amount);
+- on a linked market, the creator can withdraw liquidity, which pays every
+  provider back their part (`cpmm-multi-1` allows no withdrawal), and the
+  sports kickoff job can take liquidity out of a game it made
+  (`kickoff_candidate` below);
 - an added answer splits Other the `cpmm-multi-2` way;
-- buying several answers at once (`multi-bet`, API only) is refused with a 400;
+- buying several answers at once on a linked market (`multi-bet`, API only)
+  is refused with a 400;
 - a trade or multi-sell that would leave the answers more than 1e-6 from
   summing to one is refused with a 403;
 - undoing a resolution restores probabilities from the pools rather than from
@@ -72,7 +81,10 @@ report, `CONVERSION_REFUSALS` in `screens.ts`):
 - open: not deleted, not resolved, not closed; MANA, with no sweepstakes twin
   (any `siblingContractId`, an empty one too); `MULTIPLE_CHOICE` (numeric,
   date and multi-numeric never convert); `cpmm-multi-1`, the same in the
-  column and the data;
+  column and the data; `shouldAnswersSumToOne` a JSON boolean, or unset
+  (`sums_to_one_not_boolean`: a string "false" reads as false in SQL and as
+  true in the app, so the market would be screened as one kind and trade as
+  the other);
 - answers sum to one (`shouldAnswersSumToOne`), 2 answers or more, none
   resolved; the market's data has its `answers` array (getContract only gives
   the handlers the answers then), every id in it a JSON string naming a live
@@ -130,8 +142,8 @@ The bound on each answer's price is 1e-6. While every `p` is 0.5, a converted
 market prices trades as before but still refuses one that would leave the
 answers more than 1e-6 from summing to one (403). In the simulation, only big
 buys of answers below about 2.4e-7 hit that, so 1e-6 leaves a margin of 4. The
-bound can widen further once the fix that re-solves a converted market's
-prices by its mechanism (a separate PR) is deployed.
+bound stays at 1e-6: the fix that would have re-solved such trades by the
+mechanism (#4450) is shelved.
 
 ## Wave 2: markets with resting limit orders
 
@@ -241,12 +253,22 @@ must hold, and each refusal has a code:
 - not summing to one, and no `specialLiquidityPerAnswer` (`special_liquidity`);
 - 2 answers or more and at least one open (`no_open_answer`); no Other answer
   (`other_answer_present`); no null answer balances;
+- every answer's resolution and resolution time both set or both unset, and
+  no resolution the empty string (`answer_resolution_inconsistent`): payouts
+  count an answer open by its resolution, the settlement of the market's
+  pending liquidity by its resolution time, and the drizzle and whole-market
+  adds by a null resolution, so a row where they disagree could be paid the
+  market's pending liquidity twice;
 - `subsidyPool` on record, between 0 and 1e7; no answer's own pending
   liquidity negative, and no open answer's above 1e7;
-- every open answer's pool positive on both sides and no side above 1e7; a
-  resolved answer's pool on record (unresolving restores its probability from
-  it); every `p` exactly 0.5; every open answer's stored probability within
-  1e-6 of its pool's;
+- every answer's pool, open or resolved, at least 1e-300 a side
+  (`CONVERSION_MIN_POOL_SIDE`, `pool_not_positive`): unresolving prices an
+  answer from its pool, and fails on one of nothing; below 1e-300 a double
+  loses precision. An open answer no deeper than 1e7 a side; a resolved one
+  no deeper than 1e9 (`LIQUIDITY_MAGNITUDE_LIMIT`), past which the market
+  drizzle holds the market's pending liquidity, on either mechanism. Every
+  `p` exactly 0.5; every open answer's stored probability within 1e-6 of its
+  pool's;
 - every payout a finite number, with no answer's price changed by converting;
 - the liquidity checks, all sound:
 
@@ -256,11 +278,19 @@ must hold, and each refusal has a code:
     (`addCpmmLiquidity` where `isDeepenableProb`): Ṁ1 to each, Ṁ1,000 to each,
     and each answer's own pending liquidity.
 
-  An answer within 1%-99% must keep its price to 1e-9, and each side of its
-  pool must rise by the amount added, to a millionth. An answer outside the
-  band must keep its pool as it was and hold the amount as pending. In all,
-  what went in must equal the amount, with pending amounts counted on both
-  sides.
+  What each answer must do is decided from its price, not from what the add
+  returns: an answer within 1%-99% must take its share into its pool, keep
+  its price to 1e-9, and each side must rise by the share, to a millionth
+  (and by more than half of it: a share smaller than the side's rounding
+  fails). An answer outside the band must keep its pool as it was and hold
+  its share as pending. In all, what went in must equal the amount, with
+  pending amounts counted on both sides. No pending amount the drizzle
+  wouldn't move (1e-7 or less) is tried.
+
+  These check the arithmetic of an add made now. They don't say when the
+  drizzle makes it: on `cpmm-multi-2` it also waits while prices haven't
+  settled (`getDrizzleLossWaitReason`), where `cpmm-multi-1` added anyway.
+  The drizzle's partial ticks round the same way on both mechanisms.
 
 Reported, not refused (`~` lines in the output, `notes` in the report and on
 the audit event):
@@ -269,7 +299,9 @@ the audit event):
 - `no_liquidity_providers`: resolution pays the pools to no one, as it would
   have before;
 - `providers_underpaid`: resolution drops payouts under Ṁ0.001 until #4448 is
-  deployed, on both mechanisms alike;
+  deployed, on both mechanisms alike. Checked for YES, NO and any probability
+  between: the detail is a bound (`independentShortfallBound`), not the exact
+  worst case;
 - `no_answer_takes_liquidity`: no open answer is within 1%-99%, so the
   market's pending liquidity waits, as the detail says, until one is, or until
   resolution pays it out.
@@ -279,8 +311,12 @@ added to it waits as pending until it is back within 1%-99%.
 
 The snapshot behind "unchanged" holds, for each open answer, what its pool pays
 if it resolves YES and if NO, with and without the pending liquidity, and what
-the providers are paid for YES, NO, a probability (at the answer's price) and
-N/A. The conversion rolls back unless every one is identical after the write.
+the providers are paid for YES, NO and a probability (the answer's stored
+probability, which resolution uses unless given another). Not N/A: a
+cancelled answer refunds its traders first, out of the same pool, so what its
+providers get back depends on every position, which the snapshot doesn't
+read (converting changes none). The conversion rolls back unless every one is
+identical after the write. The tests check N/A on real positions.
 
 ### What users see change on a converted independent market
 
@@ -290,12 +326,24 @@ N/A. The conversion rolls back unless every one is identical after the write.
   Now it deepens the pool and floats the answer's `p`. An answer outside
   1%-99% keeps its share pending until it is back in the band, or until
   resolution pays it out.
+- An add to one answer counts at its amount beside the answer's earlier
+  provisions, from the moment it is made, as whole-market adds already do:
+  an independent market keeps no LP shares. Say the creator's Ṁ75 opened an
+  answer whose pool is now 50 YES and 200 NO (80%). A Ṁ75 add makes it 125
+  and 275, split evenly: Ṁ62.50 each if YES (the creator was due Ṁ50),
+  Ṁ137.50 each if NO (the creator was due Ṁ200). At 80% that moves Ṁ2.50 of
+  expected value from the creator to the adder.
 - Undoing a resolution restores an answer's probability from its pool, not
   from its last bet.
 - A trade that would drain a pool side gets a 403 instead of a 500.
-- A bet on several answers at once (`multi-bet`, API only) gets a 400.
-- Duplicating the market copies the current odds.
+- Duplicating the market copies the current odds, fitted into the range bets
+  trade in, when no answer is resolved and the market records
+  `shouldAnswersSumToOne` as false (one that leaves it unset copies none, as
+  before).
 - The "To win" box is unchanged while the answer's `p` is 0.5.
+
+A bet on several answers at once (`multi-bet`, API only) gets a 400 on both
+mechanisms.
 
 ## Before any production wave
 
@@ -317,6 +365,12 @@ N/A. The conversion rolls back unless every one is identical after the write.
   price a converted market.
 - `CPMM_MULTI_2_CONVERSION_ENABLED` stays `false`. This script is the only way
   markets convert.
+- The API runs a revision with the add-liquidity fix that came with wave 3
+  (`backend/api/src/add-liquidity.ts` reads the market again under its lock).
+  Before it, an add that read a linked market before a conversion and waited
+  behind it recorded its deposit at its amount, beside rows that keep LP
+  shares: the other providers' share of the pools moved to it. Waves 1 and 2
+  were exposed to this; deploy the fix before any further linked wave.
 - Run from a clean checkout of `main` that includes this tool (for example a
   detached worktree at `origin/main`), never a dirty one.
 - Do a dev wave first, end to end, and look at a few converted markets on the
@@ -405,9 +459,10 @@ N/A. The conversion rolls back unless every one is identical after the write.
   `resting_orders` is the usual one in wave 1, and the market can go in wave
   2 (`--allow-resting-orders`).
 - `noteCounts`: what the run reports about markets it didn't refuse (wave 3's
-  notes, and `kickoff_candidate` on a linked market that becomes a sports
-  kickoff candidate once converted: the kickoff withdrawal can then take
-  liquidity out of it). A note is not a refusal.
+  notes, and `kickoff_candidate` on a linked market the sports kickoff
+  withdrawal job selects once converted, by the same test as its own query,
+  `findKickoffMarketsInScope`: the job can then take liquidity out of it at
+  kickoff). A note is not a refusal.
 - `busy`: something held the market three times running. Nothing was
   written; run the list again later.
 - `announcement.error` means the request to rebuild the market's page wasn't
@@ -473,8 +528,16 @@ positions and orders placed since were priced as `cpmm-multi-2`.
   N/A on every open answer, with traders and providers paid; the same fills
   of resting orders; a rerun that does nothing; a busy market; the liquidity
   checks with each add replaced by a broken one (a side short, an answer's
-  pending amount halved, a pool moved that should have waited), each of which
-  is refused; and the independent eligibility query against the screens.
+  pending amount halved, a pool moved that should have waited, an add that
+  never deploys), each of which is refused, and a share that rounds away on
+  a deep pool; the shortfall bound against resolution's own payouts at
+  probabilities from 0 to 1; the kickoff note against the kickoff job's own
+  query on converted markets; and the independent eligibility query against
+  the screens, amounts too small for a double included.
+- `backend/api/src/add-liquidity-independent.test.ts` (run by hand: CI
+  doesn't run the API's tests): an add that first read a market as
+  `cpmm-multi-1` and finds it converted once it holds the lock is recorded
+  as its provider's own pending liquidity.
 - Against a real PostgreSQL with the repo's schema (outside CI): the
   conversion waits for a transaction holding the market and is refused for
   the limit order it placed; a bet waiting behind the conversion then trades

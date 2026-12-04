@@ -14,7 +14,9 @@ import { exactDecimalSum } from 'common/util/math'
 import { range, sum } from 'lodash'
 import {
   checkConservation,
+  CONVERSION_DRIZZLE_MIN_PENDING,
   CONVERSION_MAX_POOL_SIDE,
+  CONVERSION_PAYOUT_SHORTFALL_TOLERANCE,
   CONVERSION_NOTES,
   CONVERSION_MIN_ANSWER_PROB,
   CONVERSION_PROBE_AMOUNT,
@@ -25,6 +27,7 @@ import {
   independentAnswerProbeAmounts,
   independentPayoutIfResolves,
   independentPayoutKey,
+  independentShortfallBound,
   isAlreadyCpmmMulti2,
   liquidityProbeAmounts,
   probeIndependentLiquidityAdd,
@@ -80,6 +83,7 @@ const market = (
   resolved: false,
   closeTime: NOW + 30 * DAY,
   shouldAnswersSumToOne: true,
+  sumsToOneNotBoolean: false,
   addAnswersMode: 'DISABLED',
   hasSpecialLiquidity: false,
   kickoffCandidateOnceConverted: false,
@@ -647,10 +651,71 @@ const INDEPENDENT_REFUSED: [
     ['pool_not_positive'],
   ],
   [
+    'pool_not_positive',
+    "a resolved answer's empty pool, which unresolving can't price",
+    (() => {
+      const state = independentMarket()
+      state.answers[1] = {
+        ...resolvedYes(state.answers[1]),
+        poolYes: 0,
+        poolNo: 0,
+      }
+      return state
+    })(),
+    ['pool_not_positive'],
+  ],
+  [
+    'pool_not_positive',
+    'an open pool side below 1e-300',
+    withIndependentAnswer(1, { poolNo: 1e-301 }),
+    ['pool_not_positive'],
+  ],
+  [
     'pool_too_deep',
     'an open answer 2^51 a side',
     withIndependentAnswer(0, { poolYes: 2 ** 51, poolNo: 2 ** 51, prob: 0.5 }),
     ['pool_too_deep'],
+  ],
+  [
+    'pool_too_deep',
+    "a resolved answer 2e9 a side, past the drizzle's limit",
+    (() => {
+      const state = independentMarket()
+      state.answers[1] = {
+        ...resolvedYes(state.answers[1]),
+        poolYes: 2e9,
+        poolNo: 2e9,
+      }
+      return state
+    })(),
+    ['pool_too_deep'],
+  ],
+  [
+    'answer_resolution_inconsistent',
+    'a resolution with no resolution time',
+    withIndependentAnswer(1, { resolution: 'NO', prob: 0 }),
+    ['answer_resolution_inconsistent'],
+  ],
+  [
+    'answer_resolution_inconsistent',
+    'a resolution time with no resolution',
+    withIndependentAnswer(1, { resolutionTime: NOW - DAY }),
+    ['answer_resolution_inconsistent'],
+  ],
+  [
+    'answer_resolution_inconsistent',
+    'a resolution that is the empty string',
+    withIndependentAnswer(1, {
+      resolution: '' as Answer['resolution'],
+      resolutionTime: NOW - DAY,
+    }),
+    ['answer_resolution_inconsistent'],
+  ],
+  [
+    'sums_to_one_not_boolean',
+    'shouldAnswersSumToOne held as a string',
+    independentMarket({ sumsToOneNotBoolean: true }),
+    ['sums_to_one_not_boolean'],
   ],
   [
     'pending_liquidity_too_large',
@@ -1618,9 +1683,7 @@ describe('the snapshot of an independent market', () => {
     })
     expect(Object.keys(snapshot.providersPaidIfWins).sort()).toEqual(
       ['answer0', 'answer2']
-        .flatMap((id) =>
-          ['YES', 'NO', 'MKT', 'CANCEL'].map((o) => `${id}:${o}`)
-        )
+        .flatMap((id) => ['YES', 'NO', 'MKT'].map((o) => `${id}:${o}`))
         .sort()
     )
     // One provider standing for all is paid what is owed.
@@ -1668,7 +1731,7 @@ describe('the snapshot of an independent market', () => {
     )
     const contract = { answers, subsidyPool } as unknown as CPMMMultiContract
     for (const a of [answers[0], answers[2]])
-      for (const outcome of ['YES', 'NO', 'MKT', 'CANCEL'] as const)
+      for (const outcome of ['YES', 'NO', 'MKT'] as const)
         expect(
           snapshot.providersPaidIfWins[independentPayoutKey(a.id, outcome)]
         ).toBe(
@@ -1723,7 +1786,7 @@ describe('the snapshot of an independent market', () => {
       // An answer resolved since: its payouts are gone.
       [
         take(changed(0, { resolution: 'NO', resolutionTime: NOW })),
-        /providers are paid \S+ -> undefined if answer answer0 resolves CANCEL/,
+        /providers are paid \S+ -> undefined if answer answer0 resolves MKT/,
       ],
       [
         takeConversionSnapshot(answers, subsidyPool, 'once-converted'),
@@ -1747,7 +1810,7 @@ describe('the snapshot of an independent market', () => {
     )
     expect(reopened.conserved).toBe(false)
     expect(reopened.differences.join('\n')).toMatch(
-      /providers are paid undefined -> \S+ if answer answer0 resolves CANCEL/
+      /providers are paid undefined -> \S+ if answer answer0 resolves MKT/
     )
   })
 
@@ -1866,7 +1929,9 @@ describe('the cpmm-multi-2 liquidity adds on an independent market about to conv
         INDEPENDENT
       )
       expect(refusal.code).toBe('liquidity_add_unsound')
-      expect(refusal.detail).toMatch(/answer2\)? would hold .* pending, from/)
+      expect(refusal.detail).toMatch(
+        /answer2\), outside 1%-99%, would hold .* pending, from/
+      )
 
       add.mockImplementation((poolsByAnswer, amount) => {
         const result = real(poolsByAnswer, amount)
@@ -1949,5 +2014,313 @@ describe('the cpmm-multi-2 liquidity adds on an independent market about to conv
     })
     expect(pastAdd.sound).toBe(false)
     expect(pastAdd.problems.join('\n')).toMatch(/side would rise by 0\.0100097/)
+  })
+})
+
+// The review's cases (the GPT reviewer, round 1).
+describe('what resolving an independent answer could leave its providers unpaid', () => {
+  // Answer 0's pool pays 1000 if YES and 2 if NO. Fifty providers of Ṁ0.1
+  // to it, beside a third of the Ṁ1,000 ante: each is due about Ṁ0.0006 if
+  // NO, which resolution drops (under Ṁ0.001, until #4448), and about Ṁ0.3
+  // if YES.
+  const withTinyProviders = () =>
+    independentMarket({
+      answers: independentMarket().answers.map((a, i) =>
+        i === 0 ? { ...a, poolYes: 1000, poolNo: 2, prob: 2 / 1002 } : a
+      ),
+      liquidities: [
+        {
+          id: 'ante',
+          userId: 'creator',
+          contractId: 'market',
+          createdTime: 0,
+          amount: 1000,
+          isAnte: true,
+        },
+        ...range(50).map((n) => ({
+          id: `tiny${n}`,
+          userId: `tiny${n}`,
+          contractId: 'market',
+          createdTime: n + 1,
+          amount: 0.1,
+          answerId: 'answer0',
+        })),
+      ],
+    })
+
+  it('bounds what any probability leaves unpaid, by resolution’s own payout function', () => {
+    const state = withTinyProviders()
+    const snapshot = takeConversionSnapshot(
+      state.answers,
+      state.subsidyPool,
+      'before-converting',
+      state.liquidities,
+      'independent'
+    )
+    const contract = {
+      answers: state.answers,
+      subsidyPool: state.subsidyPool,
+    } as unknown as CPMMMultiContract
+    const a = state.answers[0]
+    const at = (outcome: 'YES' | 'NO') => ({
+      owed: snapshot.payoutIfWins[independentPayoutKey(a.id, outcome)],
+      paid: snapshot.providersPaidIfWins[independentPayoutKey(a.id, outcome)],
+    })
+    const bound = independentShortfallBound(at('YES'), at('NO'))
+    let worst = 0
+    for (const q of [
+      0, 1e-4, 5e-4, 1e-3, 1.2e-3, 1.5e-3, 2e-3, 5e-3, 0.01, 0.1, 0.5, 1,
+    ]) {
+      const owed = q * at('YES').owed + (1 - q) * at('NO').owed
+      const paid = sum(
+        payouts
+          .getIndependentMultiFixedPayouts(
+            a,
+            'MKT',
+            contract,
+            [],
+            state.liquidities,
+            q
+          )
+          .liquidityPayouts.map((p) => p.payout)
+      )
+      worst = Math.max(worst, owed - paid)
+      expect(owed - paid).toBeLessThanOrEqual(bound + 1e-9)
+    }
+    // Something is dropped, past the tolerance: the run reports it.
+    expect(worst).toBeGreaterThan(CONVERSION_PAYOUT_SHORTFALL_TOLERANCE)
+    expect(noteCodes(state)).toContain('providers_underpaid')
+  })
+
+  it('reports a probability between YES and NO that leaves more unpaid than either', () => {
+    // Twenty providers of about 0.02% of answer 0 each: dropped if NO (due
+    // Ṁ0.0004 each, Ṁ0.008 in all, within the tolerance), paid if YES, and
+    // dropped up to a probability where the pool pays about Ṁ5, where they
+    // are due nearly Ṁ0.02 in all.
+    const state = independentMarket({
+      answers: independentMarket().answers.map((a, i) =>
+        i === 0 ? { ...a, poolYes: 1000, poolNo: 2, prob: 2 / 1002 } : a
+      ),
+      liquidities: [
+        {
+          id: 'ante',
+          userId: 'creator',
+          contractId: 'market',
+          createdTime: 0,
+          amount: 1000,
+          isAnte: true,
+        },
+        ...range(20).map((n) => ({
+          id: `tiny${n}`,
+          userId: `tiny${n}`,
+          contractId: 'market',
+          createdTime: n + 1,
+          amount: 0.0667,
+          answerId: 'answer0',
+        })),
+      ],
+    })
+    const contract = {
+      answers: state.answers,
+      subsidyPool: state.subsidyPool,
+    } as unknown as CPMMMultiContract
+    const a = state.answers[0]
+    const unpaidAt = (q: number) =>
+      q * 1000 +
+      (1 - q) * 2 -
+      sum(
+        payouts
+          .getIndependentMultiFixedPayouts(
+            a,
+            'MKT',
+            contract,
+            [],
+            state.liquidities,
+            q
+          )
+          .liquidityPayouts.map((p) => p.payout)
+      )
+    expect(unpaidAt(0)).toBeLessThan(CONVERSION_PAYOUT_SHORTFALL_TOLERANCE)
+    expect(unpaidAt(0)).toBeGreaterThan(0)
+    expect(unpaidAt(1)).toBeLessThan(1e-9)
+    expect(unpaidAt(0.0029)).toBeGreaterThan(
+      CONVERSION_PAYOUT_SHORTFALL_TOLERANCE
+    )
+    expect(noteCodes(state)).toContain('providers_underpaid')
+  })
+
+  it('is what YES or NO leaves when nobody is dropped', () => {
+    expect(
+      independentShortfallBound(
+        { owed: 100, paid: 100 },
+        { owed: 10, paid: 10 }
+      )
+    ).toBe(0)
+    expect(
+      independentShortfallBound({ owed: 100, paid: 99 }, { owed: 10, paid: 10 })
+    ).toBe(1)
+    // Dropped at the lower end: up to that share of the higher end.
+    expect(
+      independentShortfallBound({ owed: 100, paid: 100 }, { owed: 10, paid: 9 })
+    ).toBe(10)
+    expect(
+      independentShortfallBound({ owed: 100, paid: NaN }, { owed: 10, paid: 9 })
+    ).toBeNaN()
+    expect(noteCodes(independentMarket())).not.toContain('providers_underpaid')
+  })
+})
+
+describe('the liquidity check on an independent market decides what the add must do from the price', () => {
+  it('refuses an add that leaves an answer within 1%-99% pending, as if outside it', () => {
+    const add = jest.spyOn(
+      cpmm,
+      'addCpmmMultiLiquidityToAnswersIndependentlyV2'
+    )
+    try {
+      // Never deploys: every answer keeps its pool and holds its share.
+      add.mockImplementation((poolsByAnswer, amount) =>
+        Object.fromEntries(
+          Object.entries(poolsByAnswer).map(([id, { pool, p }]) => [
+            id,
+            {
+              pool: { YES: pool.YES, NO: pool.NO },
+              p,
+              liquidity: 0,
+              pendingSubsidy: amount / Object.keys(poolsByAnswer).length,
+            },
+          ])
+        )
+      )
+      const refusals = screenMarketForConversion(
+        independentMarket(),
+        NOW,
+        INDEPENDENT
+      )
+      expect(refusals.map((r) => r.code)).toEqual(['liquidity_add_unsound'])
+      expect(refusals[0].detail).toMatch(/within 1%-99%, would leave/)
+    } finally {
+      add.mockRestore()
+    }
+  })
+
+  it('refuses an add to an answer’s own pool outside 1%-99%, which the drizzle never makes', () => {
+    const open = answersAt([0.6, 0.3, 0.005], 1000, false)
+    const probe = probeIndependentLiquidityAdd(open, {
+      scope: 'each answer',
+      amounts: { answer2: 1 },
+    })
+    expect(probe.sound).toBe(false)
+    expect(probe.problems.join('\n')).toMatch(
+      /outside 1%-99%, where the drizzle adds none/
+    )
+  })
+
+  it('refuses a share that rounds away on a deep pool', () => {
+    // 200 answers 1e7 a side: Ṁ1.1e-7 split among them is 5.5e-10 each,
+    // under a third of a side's spacing there, so none of it lands.
+    const deep = range(200).map((index) => ({
+      ...answersAt([0.5], 1000, false)[0],
+      id: `answer${index}`,
+      index,
+      poolYes: CONVERSION_MAX_POOL_SIDE,
+      poolNo: CONVERSION_MAX_POOL_SIDE,
+      prob: 0.5,
+    }))
+    const probe = probeIndependentLiquidityAdd(deep, {
+      scope: 'whole market',
+      amount: 1.1e-7,
+    })
+    expect(probe.sound).toBe(false)
+    expect(probe.problems.join('\n')).toMatch(
+      /side would round 5\.5\d*e-10 to 0/
+    )
+    // Ṁ1 among them lands whole.
+    expect(
+      probeIndependentLiquidityAdd(deep, { scope: 'whole market', amount: 1 })
+        .problems
+    ).toEqual([])
+  })
+
+  it("adds no pending the drizzle wouldn't move", () => {
+    expect(
+      liquidityProbeAmounts(
+        independentMarket({ subsidyPool: CONVERSION_DRIZZLE_MIN_PENDING })
+      )
+    ).toEqual([CONVERSION_SMALL_PROBE_AMOUNT, CONVERSION_PROBE_AMOUNT])
+    expect(
+      liquidityProbeAmounts(independentMarket({ subsidyPool: 1.1e-7 }))
+    ).toEqual([1.1e-7, CONVERSION_SMALL_PROBE_AMOUNT, CONVERSION_PROBE_AMOUNT])
+    const open = answersAt([0.6, 0.3], 1000, false).map((a, i) => ({
+      ...a,
+      subsidyPool: [CONVERSION_DRIZZLE_MIN_PENDING, 2e-7][i],
+    }))
+    expect(independentAnswerProbeAmounts(open)[2]).toEqual({ answer1: 2e-7 })
+  })
+})
+
+describe('the snapshot of an independent answer resolved to a probability', () => {
+  it('pays out at the stored probability, as resolution does by default', () => {
+    const answers = answersAt([0.6, 0.3], 1000, false)
+    // Within the 1e-6 the stored probability may be off its pool's.
+    answers[0] = { ...answers[0], prob: answers[0].prob + 5e-7 }
+    const providers = [
+      {
+        id: 'ante',
+        userId: 'creator',
+        contractId: 'market',
+        createdTime: 0,
+        amount: 1000,
+        isAnte: true,
+      },
+    ]
+    const snapshot = takeConversionSnapshot(
+      answers,
+      0,
+      'before-converting',
+      providers,
+      'independent'
+    )
+    const contract = { answers, subsidyPool: 0 } as unknown as CPMMMultiContract
+    const paidAt = (prob: number) =>
+      exactDecimalSum(
+        payouts
+          .getIndependentMultiFixedPayouts(
+            answers[0],
+            'MKT',
+            contract,
+            [],
+            providers,
+            prob
+          )
+          .liquidityPayouts.map((p) => p.payout)
+      )
+    const mkt =
+      snapshot.providersPaidIfWins[independentPayoutKey('answer0', 'MKT')]
+    expect(mkt).toBe(paidAt(answers[0].prob))
+    expect(mkt).not.toBe(
+      paidAt(
+        getCpmmProbability(
+          { YES: answers[0].poolYes, NO: answers[0].poolNo },
+          0.5
+        )
+      )
+    )
+  })
+})
+
+describe('a market of very many answers', () => {
+  it('is added up without spreading its amounts into one call', () => {
+    const many = 200_000
+    expect(
+      maxProviderShortfall(new Array(many).fill(1), new Array(many).fill(1))
+    ).toBe(0)
+    const answers = range(100_000).map((index) => ({
+      ...answersAt([0.5], 1000, false)[0],
+      id: `answer${index}`,
+      index,
+    }))
+    const paid = resolutionPayoutsIfWins(answers, 0)
+    expect(paid).toHaveLength(100_000)
+    expect(paid.every(Number.isFinite)).toBe(true)
   })
 })

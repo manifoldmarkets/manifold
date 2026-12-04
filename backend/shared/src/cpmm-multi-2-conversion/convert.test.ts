@@ -72,6 +72,7 @@ import {
   runConversionWave,
 } from './run'
 import { ConversionRefusalCode } from './screens'
+import { findKickoffMarketsInScope } from 'shared/sports-kickoff-liquidity'
 
 jest.setTimeout(120_000)
 
@@ -882,6 +883,11 @@ const REFUSED_ROWS: [
     'not_sum_to_one',
     'a market of independent answers',
     (id) => seedMarket(id, { data: { shouldAnswersSumToOne: false } }),
+  ],
+  [
+    'sums_to_one_not_boolean',
+    'shouldAnswersSumToOne held as the string "true"',
+    (id) => seedMarket(id, { data: { shouldAnswersSumToOne: 'true' } }),
   ],
   [
     'not_sum_to_one',
@@ -2864,6 +2870,18 @@ describe('the eligibility query', () => {
     expect((await dryRun('orders')).status).toBe('refused')
   })
 
+  it('lists a market whose answers hold pending too small for a double, which reads it as 0', async () => {
+    await seedMarket('tiny')
+    await db.query(
+      `update answers set subsidy_pool = 1e-400 where id = 'tiny-1'`
+    )
+    await db.query(
+      `update answers set subsidy_pool = -1e-400 where id = 'tiny-2'`
+    )
+    expect((await dryRun('tiny')).status).toBe('eligible')
+    expect(await listed()).toEqual(['tiny'])
+  })
+
   it("lists a market at the screens' exact bounds, which exact decimals put a hair outside", async () => {
     // 999999.00000000001 is 999999 as a double: the screens price the
     // answer at exactly 1e-6, the query just under it.
@@ -2985,12 +3003,95 @@ const INDEPENDENT_REFUSED_ROWS: [
       }),
   ],
   [
+    'pool_not_positive',
+    'a resolved answer whose pool is empty',
+    (id) =>
+      seedIndependentMarket(id, {
+        answers: {
+          3: {
+            resolution: 'NO',
+            resolution_time: '2026-11-01',
+            prob: 0,
+            pool_yes: 0,
+            pool_no: 0,
+          },
+        },
+      }),
+  ],
+  [
+    'pool_not_positive',
+    'an open answer with a side of 1e-301',
+    (id) => seedIndependentMarket(id, { answers: { 0: { pool_no: 1e-301 } } }),
+  ],
+  // Its stored probability isn't checked, so only the floor refuses it.
+  [
+    'pool_not_positive',
+    'a resolved answer with a side of 1e-301',
+    (id) =>
+      seedIndependentMarket(id, {
+        answers: {
+          3: {
+            resolution: 'NO',
+            resolution_time: '2026-11-01',
+            prob: 0,
+            pool_yes: 1e-301,
+          },
+        },
+      }),
+  ],
+  [
     'pool_too_deep',
     'an open answer 2^25 a side',
     (id) =>
       seedIndependentMarket(id, {
         answers: { 0: { pool_yes: 2 ** 25, pool_no: 2 ** 25, prob: 0.5 } },
       }),
+  ],
+  [
+    'pool_too_deep',
+    'a resolved answer 2e9 a side',
+    (id) =>
+      seedIndependentMarket(id, {
+        answers: {
+          3: {
+            resolution: 'NO',
+            resolution_time: '2026-11-01',
+            prob: 0,
+            pool_yes: 2e9,
+            pool_no: 2e9,
+          },
+        },
+      }),
+  ],
+  [
+    'answer_resolution_inconsistent',
+    'a resolution with no resolution time',
+    (id) =>
+      seedIndependentMarket(id, {
+        answers: { 3: { resolution: 'NO', prob: 0 } },
+      }),
+  ],
+  [
+    'answer_resolution_inconsistent',
+    'a resolution time with no resolution',
+    (id) =>
+      seedIndependentMarket(id, {
+        answers: { 0: { resolution_time: '2026-11-01' } },
+      }),
+  ],
+  [
+    'answer_resolution_inconsistent',
+    'a resolution that is the empty string',
+    (id) =>
+      seedIndependentMarket(id, {
+        answers: { 3: { resolution: '', resolution_time: '2026-11-01' } },
+      }),
+  ],
+  [
+    'sums_to_one_not_boolean',
+    'shouldAnswersSumToOne held as the string "false"',
+    (id) =>
+      seedIndependentMarket(id, { data: { shouldAnswersSumToOne: 'false' } }),
   ],
   [
     'pending_liquidity_too_large',
@@ -3398,11 +3499,100 @@ describe('wave 3: a market whose answers do not sum to one', () => {
 })
 
 describe('a market that would become a sports kickoff candidate once converted', () => {
+  it('is noted exactly when the kickoff withdrawal job selects it once converted', async () => {
+    const sports = (data: Record<string, unknown>) => ({
+      creatorId: MANIFOLD_SPORTS_USER_IDS[0],
+      sportsMarketType: 'moneyline',
+      sportsStartTimestamp: new Date(NOW + 30 * DAY).toISOString(),
+      ...data,
+    })
+    const three = [0.4, 0.35, 0.25]
+    const seeds: [string, Seed][] = [
+      // The legacy feed, its provider written out and its start time not
+      // marked known: the job takes it, though the rule for funding a new
+      // market wouldn't.
+      [
+        'odds',
+        {
+          probs: [0.55, 0.45],
+          data: sports({
+            sportsEventId: 'odds:basketball_nba:e1',
+            sportsProvider: 'odds',
+          }),
+        },
+      ],
+      [
+        'bdl3',
+        {
+          probs: three,
+          data: sports({ sportsEventId: 'bdl:nba:1', sportsProvider: 'bdl' }),
+        },
+      ],
+      // Funded as a game at creation, but not one the job withdraws from.
+      [
+        'football',
+        {
+          probs: three,
+          data: sports({
+            sportsEventId: 'fd:1',
+            sportsProvider: 'football-data',
+            sportsStartKnown: true,
+          }),
+        },
+      ],
+      // A field: answers can be added, under Other.
+      [
+        'field',
+        {
+          probs: three,
+          data: sports({
+            sportsEventId: 'bdl:nba:2',
+            sportsProvider: 'bdl',
+            addAnswersMode: 'ANYONE',
+          }),
+          answers: { 2: { is_other: true } },
+        },
+      ],
+      [
+        'bdl4',
+        {
+          probs: [0.4, 0.3, 0.2, 0.1],
+          data: sports({ sportsEventId: 'bdl:nba:3', sportsProvider: 'bdl' }),
+        },
+      ],
+      ['plain', { probs: [0.55, 0.45] }],
+    ]
+    for (const [id, seed] of seeds) await seedMarket(id, seed)
+    const report = await runConversionWave(
+      client,
+      seeds.map(([id]) => id),
+      {
+        apply: true,
+        operatorId: OPERATOR,
+        announce: async () => ({ revalidationRequested: true }),
+      }
+    )
+    expect(report.markets.map((m) => m.status)).toEqual(
+      seeds.map(() => 'converted')
+    )
+    const noted = report.markets
+      .filter((m) =>
+        (m.notes ?? []).some((n) => n.code === 'kickoff_candidate')
+      )
+      .map((m) => m.contractId)
+    const selected = (
+      await findKickoffMarketsInScope(client, MANIFOLD_SPORTS_USER_IDS[0], NOW)
+    ).map((m) => m.id)
+    expect(noted.sort()).toEqual(['bdl3', 'odds'])
+    expect(selected.sort()).toEqual(noted.sort())
+  })
+
   it('is converted, and the run says so', async () => {
     await seedMarket('game', {
       probs: [0.55, 0.45],
       data: {
         creatorId: MANIFOLD_SPORTS_USER_IDS[0],
+        sportsEventId: 'bdl:nba:9',
         sportsProvider: 'bdl',
         sportsMarketType: 'moneyline',
         sportsStartKnown: true,
@@ -3491,6 +3681,17 @@ describe('the eligibility query for independent markets', () => {
       (id) =>
         seedIndependentMarket(id, {
           data: { specialLiquidityPerAnswer: null },
+        }),
+    ],
+    // Pending of 1e-400 and -1e-400, which a double reads as 0 and -0.
+    [
+      'ig8',
+      (id) =>
+        seedIndependentMarket(id, {
+          answers: {
+            0: { subsidy_pool: '1e-400' },
+            2: { subsidy_pool: '-1e-400' },
+          },
         }),
     ],
   ]

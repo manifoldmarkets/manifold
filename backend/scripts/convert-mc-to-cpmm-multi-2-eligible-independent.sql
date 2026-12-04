@@ -1,13 +1,16 @@
 -- The markets wave 3 of the cpmm-multi-2 conversion can take (the script run
 -- with --independent): open cpmm-multi-1 multiple choice mana markets whose
--- answers don't sum to one, with at least 2 answers and at least one of them
--- open, no Other answer, no special liquidity per answer, p 0.5 as a double on
--- every answer, every open answer's pool positive on both sides and no side
--- above 1e7, every resolved answer's pool on record, no sweepstakes twin, a
--- subsidyPool on record between 0 and 1e7, no answer's pending liquidity
--- negative and no open answer's above 1e7, every open answer's stored
--- probability its pool's, a cached answers array of string ids naming only
--- live answers, and no null answer balances. See
+-- answers don't sum to one (shouldAnswersSumToOne false, null or unset: any
+-- other value than a JSON boolean is refused), with at least 2 answers and
+-- at least one of them open, every answer's resolution and resolution time
+-- both set or both unset and no resolution the empty string, no Other answer,
+-- no special liquidity per answer, p 0.5 as a double on every answer, every
+-- answer's pool at least 1e-300 on both sides (CONVERSION_MIN_POOL_SIDE), an
+-- open answer's no deeper than 1e7 a side and a resolved one's than 1e9, no
+-- sweepstakes twin, a subsidyPool on record between 0 and 1e7, no answer's
+-- pending liquidity negative and no open answer's above 1e7, every open
+-- answer's stored probability its pool's, a cached answers array of string
+-- ids naming only live answers, and no null answer balances. See
 -- dev-docs/cpmm-multi-2-conversion.md.
 --
 -- Unlike wave 1 and 2 it lists markets with resolved answers, answers' own
@@ -25,7 +28,8 @@
 -- answer, holds every price and loses nothing. Its bounds are a little wider
 -- than the script's (by 1e-12), as it works in exact decimals and the script
 -- in doubles: it may list a market the script refuses, never the other way
--- round.
+-- round. (A number too small for a double, such as 1e-400, reads as 0 there:
+-- so a bound at 0 is taken 1e-300 wide here.)
 --
 -- Quietest markets first (fewest traders, longest since a bet). The id
 -- column is what goes in the allowlist file, one id a line.
@@ -74,8 +78,16 @@ with
         c.close_time is null
         or c.close_time > now()
       )
-      -- Unset reads as independent, as the app reads it.
-      and not coalesce((c.data ->> 'shouldAnswersSumToOne')::boolean, false)
+      -- A JSON boolean, or unset or null, which read as independent, as the
+      -- app reads them. Anything else reads as one kind here and the other
+      -- in the app (a string "false" casts to false, and is true to the
+      -- app), and isn't cast: a string that names no boolean would fail the
+      -- query.
+      and coalesce(jsonb_typeof(c.data -> 'shouldAnswersSumToOne'), 'null') in ('boolean', 'null')
+      and not case
+        when jsonb_typeof(c.data -> 'shouldAnswersSumToOne') = 'boolean' then (c.data ->> 'shouldAnswersSumToOne')::boolean
+        else false
+      end
   )
 select
   m.id,
@@ -114,19 +126,23 @@ from
         where
           a.is_other
       ) as others,
-      -- An open answer's pool side that is missing, zero or negative; a
-      -- resolved answer's that is missing.
+      -- A resolution and a resolution time that don't agree, or a
+      -- resolution that is the empty string: payouts, settlement and the
+      -- drizzle would count different answers open.
       count(*) filter (
         where
-          case
-            when coalesce(a.resolution, '') = '' then not coalesce(
-              a.pool_yes > 0
-              and a.pool_no > 0,
-              false
-            )
-            else a.pool_yes is null
-            or a.pool_no is null
-          end
+          a.resolution = ''
+          or (a.resolution is null) <> (a.resolution_time is null)
+      ) as inconsistent_resolutions,
+      -- A pool side, open or resolved, that is missing or below
+      -- CONVERSION_MIN_POOL_SIDE: an unresolved answer is priced from it.
+      count(*) filter (
+        where
+          not coalesce(
+            a.pool_yes >= 1e-300 * (1 - 1e-12)
+            and a.pool_no >= 1e-300 * (1 - 1e-12),
+            false
+          )
       ) as unsound_pools,
       -- An increment of a null balance stays null, so liquidity added to
       -- such an answer would be lost.
@@ -151,6 +167,15 @@ from
         ),
         0
       ) as max_pool_side,
+      -- A resolved answer's, past which the market drizzle holds the
+      -- market's pending liquidity (LIQUIDITY_MAGNITUDE_LIMIT).
+      coalesce(
+        max(greatest(a.pool_yes, a.pool_no)) filter (
+          where
+            coalesce(a.resolution, '') <> ''
+        ),
+        0
+      ) as max_resolved_pool_side,
       coalesce(min(a.subsidy_pool), 0) as min_answer_pending_liquidity,
       coalesce(
         max(a.subsidy_pool) filter (
@@ -225,14 +250,16 @@ where
   s.answers >= 2
   and s.open_answers >= 1
   and s.others = 0
+  and s.inconsistent_resolutions = 0
   and s.unsound_pools = 0
   and s.null_balances = 0
   and s.answers_not_at_half_p = 0
   and s.max_pool_side <= 10000000 * (1 + 1e-12)
-  and s.min_answer_pending_liquidity >= 0
+  and s.max_resolved_pool_side <= 1000000000 * (1 + 1e-12)
+  and s.min_answer_pending_liquidity >= -1e-300
   and s.max_open_pending_liquidity <= 10000000 * (1 + 1e-12)
   and s.stored_prob_mismatches = 0
-  and m.pending_liquidity >= 0
+  and m.pending_liquidity >= -1e-300
   and m.pending_liquidity <= 10000000 * (1 + 1e-12)
   -- Every answer the cached copy names has a string id, and is a live one.
   and not exists (
