@@ -274,15 +274,30 @@ export function calculateCpmmAmountToBuySharesFixedP(
   const { YES: y, NO: n } = state.pool
 
   if (floatingEqual(state.p, 0.5)) {
-    if (outcome === 'YES') {
-      // https://www.wolframalpha.com/input?i=%28y%2Bb-s%29%5E0.5+*+%28n%2Bb%29%5E0.5+%3D+y+%5E+0.5+*+n+%5E+0.5%2C+solve+b
-      return (
-        (shares - y - n + Math.sqrt(4 * n * shares + (y + n - shares) ** 2)) / 2
-      )
-    }
-    return (
-      (shares - y - n + Math.sqrt(4 * y * shares + (y + n - shares) ** 2)) / 2
-    )
+    // Buying s YES shares for a mana leaves the pool at (y + a - s, n + a),
+    // and p = 0.5 keeps YES * NO fixed:
+    //   (y + a - s)(n + a) = y n  <=>  a^2 + b a - d / 4 = 0,
+    // with b = y + n - s and d = 4 n s. For NO the sides swap: the pool goes
+    // to (y + a, n + a - s), and d = 4 y s.
+    // https://www.wolframalpha.com/input?i=%28y%2Bb-s%29%5E0.5+*+%28n%2Bb%29%5E0.5+%3D+y+%5E+0.5+*+n+%5E+0.5%2C+solve+b
+    // The cost is the positive root, (r - b) / 2 with r = sqrt(b^2 + d). Written
+    // that way, a b large and positive next to d (shares of a long shot priced
+    // against its deep side, or a few shares from a big pool) cancels almost
+    // every digit of r - b: the cost came out wrong by as much as the pool's
+    // size times 1e-16, so a trade could be credited shares it never paid
+    // for. Multiplying through by (r + b) gives the same root as
+    // d / (2 (b + r)), a sum of positives; each form is used where it doesn't
+    // subtract. b itself takes the shares off the side they come out of before
+    // adding the other side: when that side holds about the shares, the
+    // subtraction is exact, and the other side, a long shot's shallow one, isn't
+    // rounded away first. Both together keep the cost within a few ulps of the
+    // exact root (calculate-cpmm-fixed-p-precision.test.ts).
+    const own = outcome === 'YES' ? y : n
+    const other = outcome === 'YES' ? n : y
+    const b = own - shares + other
+    const d = 4 * other * shares
+    const r = Math.sqrt(b * b + d)
+    return b > 0 ? d / (2 * (b + r)) : (r - b) / 2
   }
 
   // A NaN p only comes from a degenerate pool. Fail the way this always has
