@@ -1,9 +1,13 @@
-import { mapValues, sum } from 'lodash'
+import { mapValues, sum, sumBy } from 'lodash'
+import { Answer } from './answer'
+import { LimitBet } from './bet'
 import {
   addCpmmLiquidity,
   addCpmmLiquidityFixedP,
   addCpmmMultiLiquidityAnswersSumToOneV2,
   addCpmmMultiLiquidityToAnswersIndependentlyV2,
+  calculateAmountToBuyShares,
+  calculateCpmmAmountToBuyShares,
   calculateCpmmAmountToBuySharesFixedP,
   calculateCpmmPurchase,
   calculateCpmmSale,
@@ -19,6 +23,7 @@ import {
   isDrainedPool,
   removeCpmmLiquidity,
 } from './calculate-cpmm'
+import { MarketContract } from './contract'
 import { noFees } from './fees'
 import { binarySearch } from './util/algos'
 
@@ -1182,5 +1187,126 @@ describe('pricing at extreme states', () => {
     const { YES, NO } = cpmmState.pool
     expect(YES - state.pool.YES - shares + saleValue).toBeCloseTo(0, 12)
     expect(NO - state.pool.NO + saleValue).toBeCloseTo(0, 12)
+  })
+})
+
+// The trade panel's "To win" box: the amount that buys a number of shares.
+describe('calculateCpmmAmountToBuyShares', () => {
+  const answerAt = (p?: number) =>
+    ({
+      id: 'a',
+      contractId: 'c',
+      poolYes: 100,
+      poolNo: 100,
+      ...(p === undefined ? {} : { p }),
+    } as unknown as Answer)
+  const contract = (mechanism: 'cpmm-multi-1' | 'cpmm-multi-2') =>
+    ({ mechanism, collectedFees: noFees } as unknown as MarketContract)
+  // A NO order resting at 40% on an answer at 50%: a book left crossed (an
+  // answer added the cpmm-multi-2 way can leave one). Its maker sells YES at
+  // 40%, under the pool's price, for up to Ṁ90 of NO: 150 shares.
+  const crossed: LimitBet = {
+    id: 'order',
+    userId: 'maker',
+    contractId: 'c',
+    answerId: 'a',
+    createdTime: 1,
+    amount: 0,
+    loanAmount: 0,
+    outcome: 'NO',
+    shares: 0,
+    probBefore: 0.5,
+    probAfter: 0.5,
+    fees: noFees,
+    isRedemption: false,
+    orderAmount: 90,
+    limitProb: 0.4,
+    isFilled: false,
+    isCancelled: false,
+    fills: [],
+  } as LimitBet
+  const balances = { maker: 1000 }
+  const sharesFor = (answer: Answer, amount: number, orders: LimitBet[]) =>
+    sumBy(
+      computeFills(
+        {
+          pool: { YES: answer.poolYes, NO: answer.poolNo },
+          p: answer.p ?? 0.5,
+          collectedFees: noFees,
+        },
+        'YES',
+        amount,
+        undefined,
+        orders,
+        balances
+      ).takers,
+      (t) => t.shares
+    )
+
+  it.each([
+    ['a crossed book', [crossed]],
+    ['an empty book', []],
+  ])(
+    'gives a converted market (cpmm-multi-2, p = 0.5) what cpmm-multi-1 gives, on %s',
+    (_, orders) => {
+      for (const answer of [answerAt(), answerAt(0.5)]) {
+        const v1 = calculateCpmmAmountToBuyShares(
+          contract('cpmm-multi-1'),
+          100,
+          'YES',
+          orders,
+          balances,
+          answer
+        )
+        const v2 = calculateCpmmAmountToBuyShares(
+          contract('cpmm-multi-2'),
+          100,
+          'YES',
+          orders,
+          balances,
+          answer
+        )
+        expect(v2).toBe(v1)
+        expect(sharesFor(answer, v2, orders)).toBeCloseTo(100, 9)
+      }
+    }
+  )
+
+  it('buys 100 shares from the crossed order for Ṁ40, not Ṁ50', () => {
+    const amount = calculateCpmmAmountToBuyShares(
+      contract('cpmm-multi-2'),
+      100,
+      'YES',
+      [crossed],
+      balances,
+      answerAt()
+    )
+    expect(amount).toBeCloseTo(40, 9)
+  })
+
+  it('keeps the general-p search for an answer whose p is off 0.5', () => {
+    const answer = answerAt(0.3)
+    const amount = calculateCpmmAmountToBuyShares(
+      contract('cpmm-multi-2'),
+      20,
+      'YES',
+      [],
+      balances,
+      answer
+    )
+    expect(amount).toBe(
+      calculateAmountToBuyShares(
+        {
+          pool: { YES: answer.poolYes, NO: answer.poolNo },
+          p: 0.3,
+          collectedFees: noFees,
+        },
+        20,
+        'YES',
+        [],
+        balances
+      )
+    )
+    expect(sharesFor(answer, amount, [])).toBeCloseTo(20, 6)
   })
 })

@@ -31,7 +31,12 @@ import {
   calculateCpmmMultiArbitrageSellYes,
 } from './calculate-cpmm-arbitrage'
 import { Answer, answerP } from './answer'
-import { MarketContract, MAX_CPMM_PROB, MIN_CPMM_PROB } from 'common/contract'
+import {
+  isMultiCpmm,
+  MarketContract,
+  MAX_CPMM_PROB,
+  MIN_CPMM_PROB,
+} from 'common/contract'
 import { addObjects } from 'common/util/object'
 
 // (GPnn labels cite machine-checked proofs: https://github.com/evand/manifold-math/tree/main/cpmm-multi-2/proofs)
@@ -832,12 +837,17 @@ export function calculateCpmmAmountToBuyShares(
     ? allUnfilledBets.filter((b) => b.answerId === answer.id)
     : allUnfilledBets
 
-  // cpmm-multi-2 answers carry a general (non-0.5) p, so they take the same
-  // general-p inverse as cpmm-1 (the startCpmmState above already supplies
-  // answer.p). cpmm-multi-1 stays on the p=0.5 FixedP path (byte-identical).
+  // A cpmm-multi-2 answer whose p is off 0.5 takes the same general-p inverse
+  // as cpmm-1 (the startCpmmState above already supplies answer.p). Every
+  // answer at p = 0.5 takes the FixedP walk through the fills, as cpmm-multi-1
+  // always has: trades fill a market converted to cpmm-multi-2 exactly as
+  // before until a p moves (hasGeneralP), so its preview mustn't change
+  // either. The general-p search starts at the pool's price, so it can't find
+  // the cheaper amount a book left crossed sells the shares for.
   if (
     contract.mechanism === 'cpmm-1' ||
-    contract.mechanism === 'cpmm-multi-2'
+    (contract.mechanism === 'cpmm-multi-2' &&
+      !floatingEqual(startCpmmState.p, 0.5))
   ) {
     return calculateAmountToBuyShares(
       startCpmmState,
@@ -846,7 +856,7 @@ export function calculateCpmmAmountToBuyShares(
       unfilledBets,
       balanceByUserId
     )
-  } else if (contract.mechanism === 'cpmm-multi-1') {
+  } else if (isMultiCpmm(contract)) {
     return calculateAmountToBuySharesFixedP(
       startCpmmState,
       shares,

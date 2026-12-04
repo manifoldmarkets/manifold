@@ -139,11 +139,15 @@ Why the orders need nothing done to them:
   that, it fills it as every new multiple choice market fills its own orders.
 - What does read the mechanism only refuses trades, as on any `cpmm-multi-2`
   market: a trade that drains a pool side, a single-answer trade or
-  multi-sell more than 1e-6 from summing to one, and a basket buy of several
-  answers (`multi-bet`, which can't place resting orders on a converted
-  market either). The one other place is the trade panel's preview of buying
-  a number of shares. It switches between two inverses that agree at
-  `p = 0.5`.
+  multi-sell more than 1e-6 from summing to one, and a basket buy of two or
+  more answers (`multi-bet`). A refused trade fills nothing, and an order
+  holds no mana until it fills, so nothing is stuck: the order waits for a
+  trade that passes. The trade panel's "To win" box (the amount that buys a
+  number of shares, `calculateCpmmAmountToBuyShares`) takes the same walk
+  through the fills for every answer at `p = 0.5`, whichever the mechanism.
+  It used to give `cpmm-multi-2` a search that starts at the pool's price,
+  which overpriced shares that an order resting below that price (a crossed
+  book) sells cheaper.
 - Expiry (`expireLimitOrders`), cancelling and the order book read orders by
   market, whatever the mechanism.
 - Bets and sales lock the market's row before reading its orders
