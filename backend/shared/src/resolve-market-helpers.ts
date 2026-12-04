@@ -268,6 +268,26 @@ export const resolveMarketHelper = async (
       } as Partial<CPMMMultiContract> & { id: string }
     }
 
+    // A market nobody but its creator traded has nothing to show once it is
+    // resolved N/A. Its resolver is the one who unlisted it, so a creator who
+    // resolved it can list it again.
+    if (
+      isUnlistableResolution({
+        ...unresolvedContract,
+        ...updatedContractAttrs,
+      }) &&
+      !(await hasBetsFromOthers(tx, unresolvedContract))
+    ) {
+      log('Unlisting a market nobody else traded, resolved N/A', {
+        contractId,
+      })
+      updatedContractAttrs = {
+        ...updatedContractAttrs,
+        visibility: 'unlisted',
+        unlistedById: resolver.id,
+      }
+    }
+
     const resolvedContract = {
       ...unresolvedContract,
       ...updatedContractAttrs,
@@ -391,7 +411,9 @@ export const resolveMarketHelper = async (
   })
 
   onTransactionState?.('committed')
-  broadcastUpdatedContract(resolvedContract.visibility, updatedContractAttrs)
+  // To where it was listed until now, so a page showing it among listed
+  // markets hears that this resolution unlisted it.
+  broadcastUpdatedContract(unresolvedContract.visibility, updatedContractAttrs)
   broadcastUpdatedMetrics(updatedContractMetrics)
   const userPayoutsWithoutLoans = groupPayoutsByUser(notifiedPayouts)
 
@@ -425,6 +447,36 @@ export const resolveMarketHelper = async (
   )
 
   return { contract: resolvedContract, userUpdates }
+}
+
+// A resolution that unlists the market if nobody but its creator traded it:
+// the whole market resolved N/A, while it was listed. A sweepcash market and
+// its mana twin share a page, so they keep the listing they have.
+export const isUnlistableResolution = (
+  contract: Pick<
+    Contract,
+    'isResolved' | 'resolution' | 'visibility' | 'siblingContractId'
+  >
+) =>
+  contract.isResolved &&
+  contract.resolution === 'CANCEL' &&
+  contract.visibility === 'public' &&
+  !contract.siblingContractId
+
+// From the bets themselves, not uniqueBettorCount: the count can leave the
+// creator out, and reads 0 on some markets other people traded. Any bet
+// counts, an unfilled limit order too.
+const hasBetsFromOthers = async (
+  tx: SupabaseTransaction,
+  contract: Pick<Contract, 'id' | 'creatorId'>
+) => {
+  const { traded } = await tx.one<{ traded: boolean }>(
+    `select exists (
+      select 1 from contract_bets where contract_id = $1 and user_id <> $2
+    ) as traded`,
+    [contract.id, contract.creatorId]
+  )
+  return traded
 }
 
 export const getPayoutInfo = (
