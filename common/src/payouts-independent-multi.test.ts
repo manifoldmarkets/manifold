@@ -520,14 +520,17 @@ describe('resolving an answer of an independent multiple choice market', () => {
 describe.each(['cpmm-multi-1', 'cpmm-multi-2'])(
   'tiny liquidity payouts on an independent %s market',
   (mechanism) => {
-    // Answer A pays out Ṁ0.15 whichever way it resolves: its pools hold 0.1
-    // YES and 0.1 NO shares, and Ṁ0.05 of its own is pending. A provider
-    // with 1 of the 200 put into it holds 0.5% and is owed Ṁ0.00075.
+    // Answer A's pools hold 0.08 YES and 0.12 NO shares, Ṁ0.03 of its own
+    // is pending, and so is Ṁ0.04 of the market's: its share of Ṁ0.08 with
+    // two answers open. It pays out 0.08 + 0.07 = Ṁ0.15 on YES,
+    // 0.12 + 0.07 = Ṁ0.19 on NO, and 0.3 × 0.08 + 0.7 × 0.12 + 0.07 = Ṁ0.178
+    // on MKT at 30%. A provider with 1 of the 200 put into it holds 0.5%:
+    // Ṁ0.00075, Ṁ0.00095 and Ṁ0.00089.
     const tinyAnswer = {
       ...answer('A', 0, T0),
-      poolYes: 0.1,
-      poolNo: 0.1,
-      subsidyPool: 0.05,
+      poolYes: 0.08,
+      poolNo: 0.12,
+      subsidyPool: 0.03,
     }
     const answers = [tinyAnswer, answer('B', 1, T0)]
     const liquidities = [
@@ -537,6 +540,7 @@ describe.each(['cpmm-multi-1', 'cpmm-multi-2'])(
     const contract = {
       ...market(answers),
       mechanism,
+      subsidyPool: 0.08,
     } as unknown as CPMMMultiContract
     const payoutsOf = (
       outcome: string,
@@ -556,16 +560,17 @@ describe.each(['cpmm-multi-1', 'cpmm-multi-2'])(
       )
 
     it.each([
-      ['YES', undefined],
-      ['NO', undefined],
-      ['MKT', 0.3],
+      ['YES', undefined, 0.15],
+      ['NO', undefined, 0.19],
+      ['MKT', 0.3, 0.178],
     ] as const)(
-      'pays a 0.5%% provider their Ṁ0.00075 on %s, and everything owed in all',
-      (outcome, prob) => {
+      'pays a 0.5%% provider their share under Ṁ0.001 on %s, and everything owed in all',
+      (outcome, prob, owed) => {
         const paid = payoutsOf(outcome, liquidities, prob)
-        expect(paid.tiny).toBeCloseTo(0.00075, 15)
-        expect(paid.big).toBeCloseTo(0.14925, 15)
-        expect(paid.tiny + paid.big).toBeCloseTo(0.15, 15)
+        expect(paid.tiny).toBeLessThan(0.001)
+        expect(paid.tiny).toBeCloseTo(owed * 0.005, 15)
+        expect(paid.big).toBeCloseTo(owed * 0.995, 15)
+        expect(paid.tiny + paid.big).toBeCloseTo(owed, 15)
       }
     )
 
