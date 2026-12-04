@@ -115,19 +115,19 @@ export function useSportsSchedule(
     }
   }, [view, enabled])
 
-  const loadingMore = useRef(false)
+  // The generation whose next page is being read. A read from before a
+  // refresh is dropped when it lands (below), so it doesn't hold up the next.
+  const loadingMore = useRef<number | undefined>(undefined)
   const loadMore = useEvent(async () => {
     const current = feedRef.current
     const cursor = current?.cursor
-    if (
-      !current ||
-      !cursor ||
-      loadingMore.current ||
-      (isSportsBdlEnabled() && refreshing.current)
-    )
-      return false
-    loadingMore.current = true
     const gen = generation.current
+    if (!current || !cursor || loadingMore.current === gen) return false
+    // A refresh is re-reading the feed and its cursor. There's more, but not
+    // until it's done: the caller asks again (the scroll marker on its timer;
+    // useLoadPastBlocked when the refresh ends).
+    if (isSportsBdlEnabled() && refreshing.current) return true
+    loadingMore.current = gen
     try {
       const page = await api('sports-schedule', {
         sport,
@@ -153,7 +153,7 @@ export function useSportsSchedule(
       console.error('Failed to load more sports games', e)
       return false
     } finally {
-      loadingMore.current = false
+      if (loadingMore.current === gen) loadingMore.current = undefined
     }
   })
 

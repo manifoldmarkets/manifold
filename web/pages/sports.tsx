@@ -28,7 +28,6 @@ import {
   alsoHidesEsports,
   esportsTopicSlugs,
   isEsportsLeague,
-  listsEsports,
   withoutEsports,
 } from 'web/components/sports/esports-switch-state'
 import { useSportTopicExtras } from 'web/components/sports/use-sport-topic'
@@ -110,12 +109,11 @@ export default function SportsPage({
     }),
     [esportsOff, schedule?.games, schedule?.results, schedule?.upcoming]
   )
-  // The switch is there while esports is one of the sports, and whenever
-  // it's off.
+  // The switch is always there once the saved choice is read. It doesn't go
+  // by what's loaded: an esports market can be in Futures with no match on,
+  // and with the schedule not loaded at all.
   const esportsSwitch =
-    isSportsBdlEnabled() &&
-    esportsRead &&
-    (esportsOff || listsEsports(sports)) ? (
+    isSportsBdlEnabled() && esportsRead ? (
       <EsportsSwitch on={showEsports} setOn={setShowEsports} />
     ) : undefined
   // F1 sessions go in the feed among the games, each on its own day.

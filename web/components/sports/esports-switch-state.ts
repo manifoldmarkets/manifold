@@ -74,11 +74,3 @@ export function alsoHidesEsports(
 /** A list without its esports games or markets. */
 export const withoutEsports = <T extends Filed>(items: readonly T[]) =>
   items.filter((item) => !isEsports(item))
-
-/**
- * Whether esports is one of the sports on Manifold (the rail's list). Its
- * switch goes by this, not by what's on today: an esports market can turn up
- * in Futures or Trending with no match scheduled.
- */
-export const listsEsports = (sports: readonly Pick<SportInfo, 'key'>[]) =>
-  sports.some((s) => s.key === ESPORTS_SPORT)

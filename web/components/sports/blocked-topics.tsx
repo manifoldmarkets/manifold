@@ -75,9 +75,9 @@ export function useLoadPastBlocked(props: {
   hasMore: boolean
   loadMore: () => Promise<boolean>
   /**
-   * The feed is being re-read (a refresh), so loadMore would refuse: wait for
-   * it, then look again. For a page whose filter the visitor can change while
-   * it's open (All sports' Esports switch).
+   * The feed is being re-read (a refresh), and loadMore reads nothing until
+   * that's done: wait for it, then look again. For a page whose filter the
+   * visitor can change while it's open (All sports' Esports switch).
    */
   busy?: boolean
 }) {

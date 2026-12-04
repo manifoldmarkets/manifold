@@ -7,7 +7,6 @@ import {
   esportsTopicSlugs,
   isEsports,
   isEsportsLeague,
-  listsEsports,
   withoutEsports,
 } from './esports-switch-state'
 
@@ -170,13 +169,5 @@ describe('alsoHidesEsports', () => {
     assert.equal(hides(['league-of-legends', 'sports-default']), true)
     assert.equal(hides(['valorant']), true)
     assert.equal(hides(['sports-default', 'nba']), false)
-  })
-})
-
-describe('listsEsports', () => {
-  it('goes by the sports the rail lists, not by what is on', () => {
-    assert.equal(listsEsports([{ key: 'nba' }, { key: 'esports' }]), true)
-    assert.equal(listsEsports([{ key: 'nba' }, { key: 'soccer' }]), false)
-    assert.equal(listsEsports([]), false)
   })
 })

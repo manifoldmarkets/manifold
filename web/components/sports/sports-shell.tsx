@@ -196,7 +196,10 @@ export function NoGames(props: {
   communityMarkets?: boolean
   /** Games are on, but every one is in a topic the visitor blocked. */
   allBlocked?: boolean
-  /** Only esports is on, and All sports' Esports switch is off. */
+  /**
+   * All sports' Esports switch is off, and switching it on would show games:
+   * esports is all that's on, or all the visitor's blocks leave.
+   */
   esportsOff?: boolean
 }) {
   const { sport, sports, counts, communityMarkets, allBlocked, esportsOff } =
@@ -217,7 +220,7 @@ export function NoGames(props: {
     <Col className="border-ink-200 bg-canvas-0 gap-1.5 rounded-lg border px-4 py-4">
       <span className="text-ink-900 text-sm font-semibold">
         {esportsOff
-          ? 'Only esports is coming up'
+          ? 'No games to show with Esports off'
           : allBlocked
           ? `Every ${name}game coming up is in a topic you blocked`
           : communityMarkets
@@ -226,7 +229,7 @@ export function NoGames(props: {
       </span>
       <span className="text-ink-500 text-xs">
         {esportsOff
-          ? 'Switch Esports on above to see it. Other markets are below.'
+          ? 'Switch Esports on above to see its matches. Other markets are below.'
           : allBlocked
           ? 'Unblock it from the Blocked button on its page. Other markets are below.'
           : communityMarkets
