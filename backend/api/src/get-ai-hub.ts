@@ -193,18 +193,24 @@ export async function buildAiHub(
           // row it is, and the person whose resting order it matched (found
           // by that order's id, however old the order is). A limit order
           // nobody has filled is not a trade, and bots are left out.
+          //
+          // A row counts for its own trader when it is a real bet: not a
+          // redemption, and not empty. Buying one answer of a multiple choice
+          // market also trades the other answers, and those legs are stored
+          // as empty redemption rows. They add nobody on their own (the
+          // buyer's real bet is already a row), but a resting order they
+          // fill did trade, so their fills are still read for the other side.
           pg.manyOrNone<TraderCountRow>(
             `with fills as materialized (
-               select r.contract_id, r.user_id, e.at, e.matched_bet_id
+               select r.contract_id, r.user_id, r.counts, e.at, e.matched_bet_id
                from (
                  select contract_id, user_id, created_time,
+                        (not is_redemption and amount <> 0) as counts,
                         case when jsonb_typeof(data->'fills') = 'array'
                              then data->'fills' else '[]'::jsonb end as fills
                  from contract_bets
                  where contract_id = any($1)
                    and created_time > now() - interval '8 days'
-                   and not is_redemption
-                   and amount <> 0
                ) r
                cross join lateral (
                  select to_timestamp((f->>'timestamp')::numeric / 1000) as at,
@@ -214,19 +220,22 @@ export async function buildAiHub(
                  union all
                  -- A bet stored without its fills traded when it was placed.
                  select r.created_time, null
-                 where not exists (
-                   select 1 from jsonb_array_elements(r.fills) f
-                   where jsonb_typeof(f->'timestamp') = 'number'
-                 )
+                 where r.counts
+                   and not exists (
+                     select 1 from jsonb_array_elements(r.fills) f
+                     where jsonb_typeof(f->'timestamp') = 'number'
+                   )
                ) e
              ),
              events as (
-               select contract_id, user_id, at from fills
+               select contract_id, user_id, at from fills where counts
                union all
                select f.contract_id, m.user_id, f.at
                from fills f
                join contract_bets m on m.bet_id = f.matched_bet_id
                where f.matched_bet_id is not null
+                 and not m.is_redemption
+                 and m.amount <> 0
              ),
              traded as materialized (
                select t.contract_id, t.user_id, t.days_ago

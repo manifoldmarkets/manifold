@@ -724,6 +724,68 @@ describe('clipYearDistribution', () => {
     expect(early.buckets[0]).toEqual({ from: present, to: 2027, prob: 0.2 })
   })
 
+  it('reads one dated answer next to "never"', () => {
+    const present = toCalendarYear(NOW)
+    const dist = getYearDistribution({
+      outcomeType: 'DATE',
+      shouldAnswersSumToOne: true,
+      answers: answers([
+        ['Before 2030', 0.8],
+        ['Never', 0.2],
+      ]),
+    })!
+    expect(dist.buckets).toEqual([
+      { from: 2029, to: 2030, prob: 0.8, openStart: true },
+    ])
+    expect(dist.never).toBeCloseTo(0.2, 10)
+    const clipped = clipYearDistribution(dist, NOW)
+    expect(clipped.buckets).toEqual([{ from: present, to: 2030, prob: 0.8 }])
+    expect(clipped.never).toBeCloseTo(0.2, 10)
+    // Nothing is lost or counted twice: the dated share and "never" make one.
+    expect(yearMass(clipped, -Infinity, Infinity) + clipped.never).toBeCloseTo(
+      1,
+      10
+    )
+    expect(yearCdf(clipped, 2030)).toBeCloseTo(0.8, 10)
+    expect(yearCdf(clipped, 2100)).toBeCloseTo(0.8, 10)
+    // The year with even odds sits inside the answer, and the chance by that
+    // year is a half.
+    const median = yearQuantile(clipped, 0.5)!
+    expect(median).toBeCloseTo(present + (0.5 / 0.8) * (2030 - present), 10)
+    expect(yearCdf(clipped, median)).toBeCloseTo(0.5, 10)
+    // 9 in 10 is never reached: the last 20% is "never".
+    expect(yearQuantile(clipped, 0.9)).toBeUndefined()
+    const summary = summarizeYearMarket(clipped, [2027, 2029])
+    expect(summary.never).toBeCloseTo(0.2, 10)
+    expect(summary.high).toBeUndefined()
+    expect(summary.byYear[1].prob).toBeCloseTo(0.8, 10)
+
+    // A plain year next to "never" is read the same way.
+    const plain = getYearDistribution({
+      outcomeType: 'DATE',
+      shouldAnswersSumToOne: true,
+      answers: answers([
+        ['2028', 0.3],
+        ['Never', 0.7],
+      ]),
+    })!
+    expect(plain.buckets).toEqual([{ from: 2028, to: 2029, prob: 0.3 }])
+    expect(plain.never).toBeCloseTo(0.7, 10)
+    expect(yearQuantile(plain, 0.5)).toBeUndefined()
+
+    // Answers that name no time at all are still not a timeline.
+    expect(
+      getYearDistribution({
+        outcomeType: 'DATE',
+        shouldAnswersSumToOne: true,
+        answers: answers([
+          ['Never', 0.6],
+          ['Not in my lifetime', 0.4],
+        ]),
+      })
+    ).toBeUndefined()
+  })
+
   it('keeps a month that has ended out of today', () => {
     const dist = getYearDistribution({
       outcomeType: 'DATE',

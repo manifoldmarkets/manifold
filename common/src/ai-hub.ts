@@ -604,7 +604,9 @@ export function getYearDistribution(
   const last = buckets[buckets.length - 1]
   if (isNumber && last) last.to = Infinity
 
-  if (buckets.length < 2) return undefined
+  // At least one answer has to name a time. One is enough: with two or more
+  // answers, a lone dated answer sits next to "never" ("Before 2030", "Never").
+  if (buckets.length === 0) return undefined
   if (!buckets.every((b) => isYear(b.from) && b.to > b.from)) return undefined
   // Buckets must not overlap, or the shares would be counted twice.
   for (let i = 1; i < buckets.length; i++) {
