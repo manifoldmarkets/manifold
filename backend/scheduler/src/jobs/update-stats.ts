@@ -1097,10 +1097,13 @@ async function updateConversionScores(
 // run without widening the rest of the stats run. A row stored under an older
 // SURFACE_FUNNELS_VERSION counts as missing, so the first run after the
 // funnels gain a field redoes the window once (about 30 days) and older days
-// keep null for that field. To recompute any other day, delete its row first.
-// Today is never computed, even if `end` (from the manual script) is later,
-// since a stored partial day would never be redone. One day per query and per
-// upsert, so a timeout keeps the days already written.
+// keep null for that field. Days with no row go first, newest first, so a
+// stored day that keeps timing out can't hold up yesterday's. To recompute
+// any other day, delete its row first. Today is never computed, even if `end`
+// (from the manual script) is later, since a stored partial day would never
+// be redone. One day per query and per upsert, so a timeout keeps the days
+// already written. The upsert never replaces a row stored under a newer
+// version, in case an older build of this job is still running.
 async function updateSurfaceFunnels(
   pg: SupabaseDirectClient,
   start: string,
@@ -1113,13 +1116,11 @@ async function updateSurfaceFunnels(
     from generate_series(
       least($1::date, $2::date - $3::int), $2::date - 1, interval '1 day'
     ) d
-    where not exists (
-      select 1 from daily_surface_funnels f
-      where
-        f.start_date = d::date
-        and coalesce((f.funnels->>$4)::int, 1) >= $5
-    )
-    order by 1`,
+    left join daily_surface_funnels f on f.start_date = d::date
+    where
+      f.start_date is null
+      or coalesce((f.funnels->>$4)::int, 1) < $5
+    order by (f.start_date is not null), d desc`,
     [
       start,
       end,
@@ -1139,10 +1140,13 @@ async function updateSurfaceFunnels(
       `insert into daily_surface_funnels (start_date, funnels)
       values ($1, $2)
       on conflict (start_date) do update
-        set funnels = excluded.funnels, updated_time = now()`,
+        set funnels = excluded.funnels, updated_time = now()
+        where coalesce((daily_surface_funnels.funnels->>$3)::int, 1) <= $4`,
       [
         day,
         { ...funnels, [SURFACE_FUNNELS_VERSION_KEY]: SURFACE_FUNNELS_VERSION },
+        SURFACE_FUNNELS_VERSION_KEY,
+        SURFACE_FUNNELS_VERSION,
       ]
     )
   }

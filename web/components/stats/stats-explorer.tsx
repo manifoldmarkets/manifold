@@ -38,9 +38,10 @@ import {
 import { StatsOverview } from './stats-overview'
 import { TopicActivity } from './topic-activity'
 
-// The most tiles any section has (Retention, Pages): the grid always holds
-// this many slots.
-const TILE_SLOTS = 6
+// The tile grid is always two rows, padded with empty slots, so the chart
+// below it stays put from section to section. Three columns hold the most
+// tiles any public section has (Retention, 6); Pages has 8, so it gets four.
+const TILE_ROWS = 2
 
 // Site activity as a picker instead of a column of charts: choose a section,
 // then a metric tile, and the chart below shows that metric. The selection
@@ -114,6 +115,7 @@ export function StatsExplorer(props: {
       ? []
       : activityMetrics[section]
   const metric = metrics.find((m) => m.key === query.metric) ?? metrics[0]
+  const tileColumns = section === 'pages' ? 4 : 3
   const viewKey = metric ? getView(metric, query.view).key : undefined
 
   // "All pages" belongs to the Pages section and follows you across its
@@ -258,13 +260,16 @@ export function StatsExplorer(props: {
       ) : (
         metric && (
           <>
-            {/* Phones: one swipeable row. Wider: a 3×2 grid padded to six
-                slots, so every section's tiles take the same room and the
-                chart below doesn't jump when you switch sections. */}
+            {/* Phones: one swipeable row. Wider: a two-row grid padded with
+                empty slots, so every section's tiles take the same room and
+                the chart below doesn't jump when you switch sections. */}
             <div
               // A new section's strip starts scrolled to its first tile.
               key={section}
-              className="scrollbar-hide -mx-4 flex snap-x snap-mandatory gap-2 overflow-x-auto px-4 py-1 sm:mx-0 sm:grid sm:grid-cols-3 sm:overflow-visible sm:p-0"
+              className={clsx(
+                'scrollbar-hide -mx-4 flex snap-x snap-mandatory gap-2 overflow-x-auto px-4 py-1 sm:mx-0 sm:grid sm:overflow-visible sm:p-0',
+                tileColumns === 4 ? 'sm:grid-cols-4' : 'sm:grid-cols-3'
+              )}
             >
               {metrics.map((m) => (
                 <MetricTile
@@ -276,7 +281,9 @@ export function StatsExplorer(props: {
                 />
               ))}
               {Array.from(
-                { length: Math.max(0, TILE_SLOTS - metrics.length) },
+                {
+                  length: Math.max(0, tileColumns * TILE_ROWS - metrics.length),
+                },
                 (_, i) => (
                   <div
                     key={`slot-${i}`}

@@ -15,7 +15,7 @@ import { Button } from 'web/components/buttons/button'
 import { Col } from 'web/components/layout/col'
 import { StatMetric, WindowSummary } from './stat-metric'
 import { useStatsTime } from './stats-time'
-import { Point, rollingAvg, rollingRatio } from './stats-series'
+import { Point, rollingAvgWithinDays, rollingRatio } from './stats-series'
 
 export type FunnelDay = SurfaceFunnelDay & { date: string }
 
@@ -47,7 +47,9 @@ const countViews = (days: FunnelDay[], key: CountKey) => {
     {
       key: '7d',
       label: '7d avg',
-      values: rollingAvg(values, 7),
+      // A count can be unknown on a day (sidebar clicks on a day stored
+      // before they were counted), so the average is bounded by the calendar.
+      values: rollingAvgWithinDays(values, 7),
       smoothed: true,
     },
   ]
@@ -109,6 +111,11 @@ export function getSurfaceFunnelMetrics(
   surface: StatSurface
 ): StatMetric[] {
   const { label, sidebarNote } = STAT_SURFACE_DEFINITIONS[surface]
+  // Every tile and chart ends on the latest day there is a funnel for, like
+  // the By day table. A rate has no point on a day with nobody to convert,
+  // and a link that has gone (Midterms' sidebar link) has none since, so its
+  // own last point can be weeks old.
+  const lastDay = days[days.length - 1]?.date
   const firstTracked = days.find((d) => d.trades != null)?.date
   const trackingNote = firstTracked
     ? `Trades on ${label} pages are counted from ${dayjs(firstTracked).format(
@@ -116,7 +123,7 @@ export function getSurfaceFunnelMetrics(
       )}; that first day is partial.`
     : `Trades on ${label} pages aren't counted yet.`
 
-  return [
+  const metrics: StatMetric[] = [
     {
       key: 'pill-clicks',
       label: 'Pill clicks',
@@ -189,6 +196,7 @@ export function getSurfaceFunnelMetrics(
       summary: rateSummary(days, 'tradedAnywhere', 'visitors'),
     },
   ]
+  return metrics.map((m) => ({ ...m, lastDay }))
 }
 
 const TABLE_DAYS = 14

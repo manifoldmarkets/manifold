@@ -58,6 +58,11 @@ export type StatMetric = {
     | { kind: StatsSummaryKind; view?: string }
     | ((window: StatsWindow) => WindowSummary | undefined)
   note?: ReactNode
+  // The last day the metric's data covers, when its views can stop short of
+  // it: a rate has no point on a day nobody could convert. Tile and chart
+  // ranges end here, so a "7D" figure is never an older week's. Defaults to
+  // the summary view's last point.
+  lastDay?: string
   // Its chart has the "Exclude API trades" checkbox.
   canExcludeApi?: boolean
 }
@@ -161,7 +166,7 @@ export const getMetricSummary = (
       : metric.pct
       ? 'avg'
       : 'avg/day'
-  const lastDay = base.values[base.values.length - 1]?.x
+  const lastDay = metric.lastDay ?? base.values[base.values.length - 1]?.x
   if (!lastDay)
     return {
       label: '',
@@ -352,6 +357,8 @@ export const describeSignal = (signal: StatSignal) => {
 export const buildChartSeries = (props: {
   label: string
   values: Point[]
+  // The metric's lastDay, if it has one: the range ends no earlier.
+  lastDay?: string
   range: StatsRangeKey
   compare: StatsCompareKey
   overlays?: {
@@ -363,8 +370,12 @@ export const buildChartSeries = (props: {
   }[]
 }): StatsChartSeries[] => {
   const { label, values, range, compare, overlays = [] } = props
-  const lastDay = [values, ...overlays.map((o) => o.values)]
-    .map((v) => v[v.length - 1]?.x)
+  const lastDay = [
+    props.lastDay,
+    ...[values, ...overlays.map((o) => o.values)].map(
+      (v) => v[v.length - 1]?.x
+    ),
+  ]
     .filter((x): x is string => !!x)
     .sort()
     .pop()

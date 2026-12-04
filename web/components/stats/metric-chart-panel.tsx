@@ -68,6 +68,7 @@ export function MetricChartPanel(props: {
   const series = buildChartSeries({
     label: primaryLabel ?? metric.label,
     values: view.values,
+    lastDay: metric.lastDay,
     range,
     compare,
     overlays: overlaySeries,
