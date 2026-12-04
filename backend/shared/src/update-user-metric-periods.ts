@@ -483,6 +483,17 @@ const getUnresolvedOrRecentlyResolvedBets = async (
     return {}
   }
 
+  // Skip rows with zero amount and zero shares: limit orders that never
+  // filled. They add nothing to any metric computed from these bets
+  // (calculateTotalSpentAndShares already skips them; see
+  // common/src/calculate-metrics-empty-bets.test.ts). They did give an answer
+  // holding only such rows an all-zero metric, which hid its stored metric:
+  // e.g. a multiple choice holding from redemptions, which this query leaves
+  // out. That stored metric now stands, as it does without such an order.
+  // Null amounts or shares are kept, as update-league does. A market-making
+  // bot's rows are mostly unfilled orders (1.69M of the 1.72M this query
+  // loaded for one account), and converting them blocked an API read worker
+  // for about a minute per call (2026-11-30).
   const bets = await pg.map(
     `
     select cb.amount, cb.shares, cb.outcome, cb.loan_amount, cb.user_id, cb.answer_id, cb.contract_id, cb.created_time, cb.is_redemption
@@ -492,6 +503,7 @@ const getUnresolvedOrRecentlyResolvedBets = async (
     where
       cb.user_id in ($1:list)
       and cb.contract_id in ($3:list)
+      and (cb.amount is distinct from 0 or cb.shares is distinct from 0)
       and (c.mechanism not in ${MULTI_CPMM_MECHANISMS_SQL} or not cb.is_redemption)
       and (c.resolution_time is null or c.resolution_time > $2)
       and (a is null or a.resolution_time is null or a.resolution_time > $2)
