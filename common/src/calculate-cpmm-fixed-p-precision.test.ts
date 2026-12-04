@@ -62,14 +62,18 @@ const dd = (v: number): DD => [v, 0]
 const ddValue = (x: DD) => x[0] + x[1]
 
 // The exact cost a of `shares` s of `outcome` from the pool (y, n) at p = 0.5:
-// the positive root of a^2 + b a - other * s = 0, b = y + n - s, in its
-// cancellation-free form, each step in double-double.
+// the larger root of a^2 + b a - other * s = 0, b = y + n - s, each step in
+// double-double. The discriminant b^2 + 4 other s is taken as
+// (own - s - other)^2 + 4 own other, the same number and a sum of positives
+// for either sign of s (and not the form the code uses), and the root in the
+// form that doesn't subtract.
 const exactCost = (y: number, n: number, s: number, outcome: 'YES' | 'NO') => {
   const own = outcome === 'YES' ? y : n
   const other = outcome === 'YES' ? n : y
   const b = ddAdd(ddAdd(dd(own), dd(-s)), dd(other))
   const quarterD = twoProd(other, s)
-  const r = ddSqrt(ddAdd(ddMul(b, b), ddMul(dd(4), quarterD)))
+  const c = ddAdd(ddAdd(dd(own), dd(-s)), dd(-other))
+  const r = ddSqrt(ddAdd(ddMul(c, c), ddMul(dd(4), twoProd(own, other))))
   return b[0] > 0
     ? ddDiv(ddMul(dd(2), quarterD), ddAdd(b, r))
     : ddMul(ddAdd(r, ddNeg(b)), dd(0.5))
@@ -104,13 +108,15 @@ const relError = (value: number, exact: DD) =>
   Math.abs(value - exact[0] - exact[1]) / Math.abs(ddValue(exact))
 
 const U = 2 ** -53 // unit roundoff
-// Measured worst over the sweep below: 3.2 U on the cost and on the shares.
-// Asserted with margin: 8 U = 2^-50, about 8.9e-16.
+// Relative error bounds, in units of U. Measured worst over the sweep below:
+// 4.3 U on the cost, and 4.3 U on the shares a purchase buys. Asserted with
+// margin: 8 U = 2^-50, about 8.9e-16 relative.
 const BOUND = 8 * U
 
-// A seeded generator, so a failure replays.
+// A seeded generator, so a failure replays. Math.imul keeps the product exact
+// (a plain * past 2^53 rounds, and the sequence repeats early).
 const seeded = (seed: number) => () => {
-  seed = (seed * 1103515245 + 12345) % 2147483648
+  seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff
   return seed / 2147483648
 }
 
@@ -121,7 +127,7 @@ const poolAt = (q: number, k: number) => ({
 })
 
 describe('calculateCpmmAmountToBuySharesFixedP at p = 0.5: precision', () => {
-  it('prices every state within 8 ulps of the exact root, and buys the shares asked within 8 ulps', () => {
+  it('prices every state within 8 U (relative) of the exact root, and buys the shares asked within 8 U', () => {
     const rand = seeded(4450)
     const logUniform = (lo: number, hi: number) =>
       Math.exp(Math.log(lo) + rand() * (Math.log(hi) - Math.log(lo)))
@@ -134,18 +140,27 @@ describe('calculateCpmmAmountToBuySharesFixedP at p = 0.5: precision', () => {
       const { y, n } = poolAt(q, logUniform(1e-12, 1e26))
       if (!(y >= 1e-6 && n >= 1e-6 && y <= 1e13 && n <= 1e13)) continue
       // A fifth of the trades ask for about the whole pool, where the old
-      // formula's b = y + n - s cancels.
+      // formula's b = y + n - s cancels. A fifth are negative (a sale priced
+      // as a negative purchase), where b^2 + 4 other s cancels instead.
+      const kind = rand()
       const s =
-        rand() < 0.2
+        kind < 0.2
           ? (y + n) * (1 + (rand() - 0.5) * 1e-3)
+          : kind < 0.4
+          ? -logUniform(1e-6, 1e9)
           : logUniform(1e-6, 1e9)
       const outcome = rand() < 0.5 ? 'YES' : 'NO'
       const a = cost(y, n, s, outcome)
       worstCost = Math.max(worstCost, relError(a, exactCost(y, n, s, outcome)))
-      worstShares = Math.max(
-        worstShares,
-        Math.abs(ddValue(ddAdd(exactShares(y, n, a, outcome), dd(-s)))) / s
-      )
+      // Buying, the shares move less than the cost does (relatively), so the
+      // cost's bound carries over to the shares it buys. Selling near the
+      // other side's whole pool, other + a nearly cancels and the shares turn
+      // on the cost's last digits: no check on the root there.
+      if (s > 0)
+        worstShares = Math.max(
+          worstShares,
+          Math.abs(ddValue(ddAdd(exactShares(y, n, a, outcome), dd(-s)))) / s
+        )
       checked++
     }
     expect(worstCost).toBeLessThanOrEqual(BOUND)
@@ -160,8 +175,12 @@ describe('calculateCpmmAmountToBuySharesFixedP at p = 0.5: precision', () => {
     [1e-3, 1e10, 1, 'NO'],
     [1e6, 1e6, 0.01, 'YES'],
     [1e12, 1e-6, 5, 'YES'],
+    // Negative shares against a deep side, where b^2 + 4 other s rounded
+    // below zero: the square root of that was NaN.
+    [2 ** -13, 2 ** 40 + 2 ** -12, -(2 ** 40), 'YES'],
+    [2 ** 40 + 2 ** -12, 2 ** -13, -(2 ** 40), 'NO'],
   ] as const)(
-    'prices pool %p / %p, %p %p shares, within 8 ulps',
+    'prices pool %p / %p, %p %p shares, within 8 U',
     (y, n, s, outcome) => {
       const a = cost(y, n, s, outcome)
       const exact = exactCost(y, n, s, outcome)
@@ -173,9 +192,16 @@ describe('calculateCpmmAmountToBuySharesFixedP at p = 0.5: precision', () => {
     }
   )
 
+  it('fails as the old formula did, not at a price of 0, when the pool overflows', () => {
+    // 1e200 squared is Infinity. The old formula gave Infinity here, and NaN
+    // for an infinite pool; 0 would read as a free trade.
+    expect(cost(1e200, 1e200, 1, 'YES')).toBe(Infinity)
+    expect(cost(Infinity, 1, 1, 'YES')).toBeNaN()
+  })
+
   it('moves an everyday state by no more than the old formula was off', () => {
     // Pools from Ṁ10 to Ṁ1,000,000 at 1%-99%, trades of 0.1 to 100,000
-    // shares: the new cost is within 8 ulps of the exact one, and it moves
+    // shares: the new cost is within 8 U of the exact one, and it moves
     // from the old cost by at most the old cost's own error plus that.
     for (const q of [0.01, 0.1, 0.3, 0.5, 0.7, 0.9, 0.99]) {
       for (const k of [1e2, 1e6, 1e12]) {
@@ -273,7 +299,10 @@ describe('linked trades at p = 0.5 keep the books (GPT fixtures from #4450)', ()
     }
     // In each outcome w (answer w wins): what the pools pay their providers
     // (YES shares of w, NO shares of the rest) plus what the trader's shares
-    // pay, against what the trader paid in.
+    // pay, against what the trader paid in. The worst case over w is mana
+    // created. This checks one side only: a trade that leaves less owed than
+    // was paid in burns a sliver of the trader's mana instead (the tiny-pools
+    // sale burns 3.5e-9, before this change and after it).
     const minted =
       Math.max(
         ...answers.map((_, w) =>
@@ -328,14 +357,14 @@ describe('linked trades at p = 0.5 keep the books (GPT fixtures from #4450)', ()
       trade: { kind: 'sell', answerId: 'B', outcome: 'YES', shares: 100000 },
     },
   ] as { name: string; qs: number[]; ks: number[]; trade: Trade }[])(
-    '$name: mints nothing and sells no more than asked',
+    '$name: fills, mints nothing and sells no more than asked',
     ({ qs, ks, trade }) => {
       const answers = answersAt(qs, ks)
       const result = run(answers, trade)
       // A pool side is a double, so it can't record a change finer than its
-      // own spacing (2 U times its size: Ṁ0.002 at Ṁ1e13). The books balance
-      // to 8 U of the largest pool side or amount in the trade; below about
-      // Ṁ1e7 that is under 1e-9.
+      // own spacing (up to 2 U times its size: Ṁ0.002 at Ṁ1e13). The books
+      // balance to 8 U of the largest pool side or amount in the trade; below
+      // about Ṁ1.1e6 that is under 1e-9.
       const tolerance =
         8 *
         U *
@@ -347,8 +376,18 @@ describe('linked trades at p = 0.5 keep the books (GPT fixtures from #4450)', ()
         )
       expect(result.minted).toBeLessThanOrEqual(tolerance)
       if (trade.kind === 'sell') {
-        // Shares come back negative on a sale.
+        // Shares come back negative on a sale. All of them sell (to the
+        // books' resolution), and never more than asked, to the request's own
+        // scale.
+        expect(trade.shares + result.sharesBooked).toBeLessThanOrEqual(
+          tolerance
+        )
         expect(-result.sharesBooked - trade.shares).toBeLessThanOrEqual(
+          8 * U * trade.shares
+        )
+      } else {
+        // The whole amount goes in.
+        expect(Math.abs(result.moneyIn - trade.amount)).toBeLessThanOrEqual(
           tolerance
         )
       }
