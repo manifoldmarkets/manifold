@@ -135,10 +135,11 @@ Why the orders need nothing done to them:
   includes the arbitrage legs on the other answers, and orders cancelled
   because their maker can't pay (#4274). None of them is given the
   mechanism. Every branch in them that a new market behaves differently on
-  asks whether some answer's `p` is off 0.5 (`hasGeneralP`). So until a liquidity add floats a `p`, a
-  converted market fills an order placed before the conversion with exactly
-  the amounts, shares and maker balances `cpmm-multi-1` would have. After
-  that, it fills it as every new multiple choice market fills its own orders.
+  asks whether some answer's `p` is off 0.5 (`hasGeneralP`). So until a
+  liquidity add or an added answer floats a `p`, a converted market fills an
+  order placed before the conversion with exactly the amounts, shares and
+  maker balances `cpmm-multi-1` would have. After that, it fills it as every
+  new multiple choice market fills its own orders.
 - What does read the mechanism only refuses trades, as on any `cpmm-multi-2`
   market: a trade that drains a pool side, a single-answer trade or
   multi-sell more than 1e-6 from summing to one, and a basket buy of two or
@@ -150,6 +151,22 @@ Why the orders need nothing done to them:
   It used to give `cpmm-multi-2` a search that starts at the pool's price,
   which overpriced shares that an order resting below that price (a crossed
   book) sells cheaper.
+- Writing a fill (the maker's debit, positions, redemptions: `updateMakers`
+  and `redeemShares`, and the bet rows) asks only whether the market is a
+  multiple choice one (`isMultiCpmm`), never which mechanism. The tests
+  compare the fills computed before and after converting; the writes take
+  those as they are.
+- Adding an answer, where the market allows it, goes the `cpmm-multi-2` way,
+  and that treats orders differently. `cpmm-multi-1` buys NO across the
+  answers to make room for the new one, which fills listed answers' YES orders
+  that price passes. `cpmm-multi-2` takes the new answer's price out of Other
+  while Other can spare it, so listed answers keep their prices and their
+  orders; where it does lower a listed answer's price, it cancels the YES
+  orders the new price has passed instead of filling them. Both cancel
+  Other's orders. No mana moves either way that the maker didn't agree to,
+  but an order that the answer would have filled before is cancelled or
+  left waiting. The eligibility query's `add_answers_mode` and `has_other`
+  columns show which markets take new answers, to hold them back if wanted.
 - Expiry (`expireLimitOrders`), cancelling and the order book read orders by
   market, whatever the mechanism.
 - Bets and sales lock the market's row before reading its orders
@@ -157,7 +174,9 @@ Why the orders need nothing done to them:
   commits. A trade that waited for it re-reads the market as `cpmm-multi-2`
   and fills the same orders the same way. Cancelling and expiry don't take
   the market's lock. The conversion neither reads nor writes what they
-  change.
+  change. So the audit event's `restingOrders` is the count when the market
+  was screened: orders cancelled or expired after that, before the commit,
+  still count.
 
 ## Before any production wave
 
