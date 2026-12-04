@@ -158,7 +158,9 @@ export function useSportsSchedule(
         return !!next.cursor
       } catch (e) {
         console.error('Failed to load more sports games', e)
-        return false
+        // A read a refresh has overtaken says nothing about the feed now: as
+        // above, there's more if the refreshed feed has a cursor.
+        return gen === generation.current ? false : !!feedRef.current?.cursor
       } finally {
         if (loadingMore.current === mine) loadingMore.current = undefined
       }

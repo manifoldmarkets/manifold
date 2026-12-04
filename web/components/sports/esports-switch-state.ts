@@ -17,15 +17,6 @@ export const isEsportsLeague = (league: string | undefined) =>
   isBdlLeagueKey(league) &&
   BDL_LEAGUES[league].adapter === 'esports'
 
-type Filed = Pick<UpcomingMarketRef, 'sport' | 'sportsLeagueKey'> &
-  Pick<Partial<ScheduleGame>, 'navigationLeagueKey'>
-
-/** Whether a game, or a market on the week's list, is esports. */
-export const isEsports = (item: Filed) =>
-  item.sport === ESPORTS_SPORT ||
-  isEsportsLeague(item.sportsLeagueKey) ||
-  isEsportsLeague(item.navigationLeagueKey)
-
 /**
  * Esports' own topics: Esports, and one per game. A market can be in a
  * game's topic without being in Esports, and the sports index doesn't file
@@ -39,6 +30,21 @@ export const ESPORTS_TOPIC_SLUGS: readonly string[] = [
   'valorant',
 ]
 
+// A game's topic that sits straight under Sports is a sport of its own in the
+// index, keyed by its slug: still esports.
+const ESPORTS_SPORT_KEYS = new Set(ESPORTS_TOPIC_SLUGS)
+const isEsportsSport = (sport: string | undefined) =>
+  !!sport && ESPORTS_SPORT_KEYS.has(sport)
+
+type Filed = Pick<UpcomingMarketRef, 'sport' | 'sportsLeagueKey'> &
+  Pick<Partial<ScheduleGame>, 'navigationLeagueKey'>
+
+/** Whether a game, or a market on the week's list, is esports. */
+export const isEsports = (item: Filed) =>
+  isEsportsSport(item.sport) ||
+  isEsportsLeague(item.sportsLeagueKey) ||
+  isEsportsLeague(item.navigationLeagueKey)
+
 /**
  * The topics esports markets are in: its own (ESPORTS_TOPIC_SLUGS), and any
  * the sports index files under it once that loads.
@@ -51,12 +57,13 @@ export function esportsTopicSlugs(
       }
     | undefined
 ): string[] {
-  const sport = index?.sports.find((s) => s.key === ESPORTS_SPORT)
   return uniq([
     ...ESPORTS_TOPIC_SLUGS,
-    ...(sport?.slug ? [sport.slug] : []),
+    ...(index?.sports ?? [])
+      .filter((s) => isEsportsSport(s.key))
+      .flatMap((s) => (s.slug ? [s.slug] : [])),
     ...(index?.topics ?? [])
-      .filter((t) => t.sport === ESPORTS_SPORT)
+      .filter((t) => isEsportsSport(t.sport))
       .map((t) => t.slug),
   ])
 }

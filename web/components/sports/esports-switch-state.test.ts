@@ -51,6 +51,12 @@ describe('isEsports', () => {
     assert.equal(isEsports({ sport: 'soccer' }), false)
   })
 
+  it('counts a game’s topic that is a sport of its own', () => {
+    for (const sport of ['cs2', 'dota-2', 'league-of-legends', 'valorant'])
+      assert.equal(isEsports({ sport }), true, sport)
+    assert.equal(isEsports({ sport: 'other' }), false)
+  })
+
   it('goes by either league key when the sport says otherwise', () => {
     assert.equal(isEsports({ sport: 'other', sportsLeagueKey: 'dota' }), true)
     assert.equal(
@@ -122,6 +128,26 @@ describe('esportsTopicSlugs', () => {
       'e-sports',
       'counter-strike',
     ])
+  })
+
+  it('adds the topics under a game’s topic that is a sport of its own', () => {
+    // Sports → CS2 → BLAST Premier: the index keys the sport by CS2's slug.
+    const index = {
+      sports: [
+        { key: 'esports', slug: 'esports' },
+        { key: 'cs2', slug: 'cs2' },
+        { key: 'nba', slug: 'nba' },
+      ],
+      topics: [
+        { slug: 'blast-premier', sport: 'cs2' },
+        { slug: 'nba-finals', sport: 'nba' },
+      ],
+    }
+    const slugs = esportsTopicSlugs(index)
+    assert.deepEqual(slugs, [...ESPORTS_TOPIC_SLUGS, 'blast-premier'])
+    const hides = alsoHidesEsports(blockedTopicFilter(undefined, []), slugs)
+    assert.equal(hides(['sports-default', 'blast-premier']), true)
+    assert.equal(hides(['sports-default', 'nba-finals']), false)
   })
 
   it('does not repeat a slug', () => {
