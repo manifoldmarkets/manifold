@@ -87,7 +87,9 @@ report, `CONVERSION_REFUSALS` in `screens.ts`):
   column and the data; `shouldAnswersSumToOne` a JSON boolean, or unset
   (`sums_to_one_not_boolean`: a string "false" reads as false in SQL and as
   true in the app, so the market would be screened as one kind and trade as
-  the other);
+  the other); `data.deleted` a JSON boolean or unset, `isResolved` a JSON
+  boolean, null or unset (either held as a string counts as deleted or
+  resolved, as the app reads it);
 - answers sum to one (`shouldAnswersSumToOne`), 2 answers or more, none
   resolved; the market's data has its `answers` array (getContract only gives
   the handlers the answers then), every id in it a JSON string naming a live
@@ -96,8 +98,8 @@ report, `CONVERSION_REFUSALS` in `screens.ts`):
 - every pool side a positive finite number no deeper than 1e7, every `p`
   exactly 0.5 as a double, every answer within 0.0001%-99.9999%
   (`CONVERSION_MIN_ANSWER_PROB`, 1e-6), the probabilities summing to one
-  within 1e-6, every stored probability within
-  1e-6 of its pool's. The depth bound: below 2^24 (16,777,216) a double's
+  within 1e-6, every stored probability between 0 and 1
+  (`stored_prob_out_of_range`) and within 1e-6 of its pool's. The depth bound: below 2^24 (16,777,216) a double's
   spacing is at most 2^(23-52) = 2^-29, about 1.9e-9, so even Ṁ0.01 added to
   a side changes it by Ṁ0.01 to within 1e-9 of a mana; at 2^51 the spacing
   is 0.5, and a Ṁ0.24 drizzle leaves the side as it was;
@@ -256,12 +258,13 @@ must hold, and each refusal has a code:
 - not summing to one, and no `specialLiquidityPerAnswer` (`special_liquidity`);
 - 2 answers or more and at least one open (`no_open_answer`); no Other answer
   (`other_answer_present`); no null answer balances;
-- every answer's resolution and resolution time both set or both unset, and
+- every answer's resolution and resolution time both set or both unset (set
+  meaning not null, the epoch included), no resolution time at the epoch, and
   no resolution the empty string (`answer_resolution_inconsistent`): payouts
   count an answer open by its resolution, the settlement of the market's
   pending liquidity by its resolution time, and the drizzle and whole-market
   adds by a null resolution, so a row where they disagree could be paid the
-  market's pending liquidity twice;
+  market's pending liquidity twice (settlement reads a time of 0 as unset);
 - `subsidyPool` on record, between 0 and 1e7; no answer's own pending
   liquidity negative, and no open answer's above 1e7;
 - every answer's pool, open or resolved, at least 1e-300 a side
@@ -270,8 +273,8 @@ must hold, and each refusal has a code:
   loses precision. An open answer no deeper than 1e7 a side; a resolved one
   no deeper than 1e9 (`LIQUIDITY_MAGNITUDE_LIMIT`), past which the market
   drizzle holds the market's pending liquidity, on either mechanism. Every
-  `p` exactly 0.5; every open answer's stored probability within 1e-6 of its
-  pool's;
+  `p` exactly 0.5; every open answer's stored probability between 0 and 1
+  (resolution to MKT pays at it) and within 1e-6 of its pool's;
 - every payout a finite number, with no answer's price changed by converting;
 - the liquidity checks, all sound:
 
