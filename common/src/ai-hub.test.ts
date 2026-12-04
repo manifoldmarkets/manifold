@@ -796,17 +796,22 @@ describe('clipYearDistribution', () => {
           [text, 0.8],
         ]),
       })
-    // It does not happen at all.
+    // The whole answer says it does not happen at all.
     for (const text of [
       'Never',
       'never',
+      '  Never!  ',
+      'Never happens',
       'It never happens',
+      'It will never happen',
       "It won't happen",
       'It won’t happen',
+      "Won't happen.",
       'Will not happen',
-      'Not going to happen',
       'Does not happen',
-      'No',
+      'Cannot happen',
+      'Not going to happen',
+      "It's not going to happen",
       'No AI bubble.',
     ]) {
       const dist = withAnswer(text)
@@ -814,8 +819,8 @@ describe('clipYearDistribution', () => {
       expect(dist?.never).toBeCloseTo(0.8, 10)
     }
     // A "no" for a stretch of time is not "never": 80% on "Not this decade"
-    // must not show as an 80% chance it never happens. Nor is an answer that
-    // could mean some other time. The market is left out instead.
+    // must not show as an 80% chance it never happens. The market is left out
+    // instead.
     for (const text of [
       'Not this decade',
       'Not in my lifetime',
@@ -824,13 +829,29 @@ describe('clipYearDistribution', () => {
       'Not by then',
       'Not anytime soon',
       'It will not happen this century',
+      "It won't happen this summer",
+      "It won't happen before the election",
       'Never in the next ten years',
+      'Never under this administration',
       'No sooner than a decade from now',
+    ]) {
+      expect(withAnswer(text)).toBeUndefined()
+    }
+    // Nor is an answer that says nothing about when, even with a "no" in it.
+    for (const text of [
+      'No',
+      'No idea',
+      'No comment',
+      'Cannot predict',
+      "Can't say",
+      'Never say never',
       'None of the above',
       'None',
       'Not sure',
+      'Not applicable',
       'Nobody knows',
       'Unknown',
+      'Something else never listed here',
     ]) {
       expect(withAnswer(text)).toBeUndefined()
     }

@@ -4,7 +4,7 @@
 // Everything here is pure so it can be tested without a database: the API
 // handler (backend/api/src/get-ai-hub.ts) gathers the numbers, these functions
 // rank and summarise them, and the page (web/components/ai-hub) draws them.
-import { orderBy, sortBy, sum } from 'lodash'
+import { orderBy, sortBy, sum, trimEnd } from 'lodash'
 import { Contract } from './contract'
 import { ENV } from './envs/constants'
 import { DAY_MS, HOUR_MS } from './util/time'
@@ -382,16 +382,32 @@ const OR_EARLIER = /\b(?:or|and) (?:earlier|before|sooner)\s*$/i
 const AFTER = /^(?:after|later than)\b/i
 const BEFORE = /^(?:before|earlier than|prior to)\b/i
 const BY = /^by\b/i
-// An answer that names no year is "never" only when it plainly says the thing
-// does not happen at all: "Never", "It won't happen", "No AI bubble.". A "no"
-// tied to a stretch of time ("Not this decade", "Not in my lifetime", "Not
-// yet") only rules that stretch out, and "None of the above" may mean some
-// other time. Those are not read, which leaves the whole market out.
-const NEVER =
-  /^no\b|\b(?:never|won[’']?t|will not|cannot|can[’']?t|does not|doesn[’']?t|not (?:going to|happen\w*|occur\w*|possible))\b/i
-const SOME_TIME =
-  /\b(?:decades?|centur(?:y|ies)|millenni(?:um|a)|years?|months?|weeks?|days?|quarters?|lifetimes?|generations?|terms?|soon|yet|now|today|tomorrow|currently|still|before|after|until|till|by|within|during|next|later|earlier|long|longer|time|while)\b/i
-const saysNever = (text: string) => NEVER.test(text) && !SOME_TIME.test(text)
+// An answer that names no year is "never" only when the whole answer is one of
+// a few plain ways of saying the thing does not happen at all: "Never", "It
+// won't happen", "Not going to happen". Any other wording is not read, which
+// leaves the whole market out. "Not this decade" and "It won't happen this
+// summer" only rule a stretch of time out, and "No idea", "Cannot predict"
+// and "None of the above" say nothing about when.
+const IT = '(?:(?:it|this|that) )?'
+const NEVER = new RegExp(
+  '^(?:' +
+    [
+      `${IT}(?:will )?never(?: (?:happens?|occurs?))?`,
+      `${IT}(?:won'?t|will not|doesn'?t|does not|cannot|can'?t) (?:happen|occur)`,
+      `(?:(?:it|this|that)(?: is|'s) )?not going to happen`,
+      // The one answer of its kind on the site, in "When will the AI bubble
+      // pop?". A general "No ..." rule would also read "No idea".
+      'no ai bubble',
+    ].join('|') +
+    ')$'
+)
+const saysNever = (text: string) =>
+  NEVER.test(
+    trimEnd(
+      text.toLowerCase().replace(/[’‘]/g, "'").replace(/\s+/g, ' '),
+      '.! '
+    )
+  )
 
 // The stretch of time an answer covers. openStart marks an answer with no
 // early edge of its own ("2026 or earlier", "Before 2027"): the edge given is
