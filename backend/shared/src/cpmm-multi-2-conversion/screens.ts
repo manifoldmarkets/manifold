@@ -188,7 +188,8 @@ export const CONVERSION_REFUSALS = {
     "The liquidity providers' shares of the pools are not finite or don't add up to the whole",
   payout_not_finite:
     'What the pools and pending liquidity pay in some outcome is not a finite number',
-  resting_orders: 'The market has limit orders neither filled nor cancelled',
+  resting_orders:
+    'The market has limit orders neither filled nor cancelled (wave 2 takes these: --allow-resting-orders)',
   no_answer_takes_liquidity:
     'No answer is within 1%-99%, so cpmm-multi-2 could not deploy liquidity',
   liquidity_add_unsound:
@@ -561,6 +562,19 @@ export type ScreenResult = {
   liquidityProbes?: LiquidityProbe[]
 }
 
+export type ScreenOptions = {
+  // Wave 2: take a market with limit orders neither filled nor cancelled.
+  // Converting leaves every answer at p = 0.5 and every pool as it was, and
+  // at p = 0.5 everywhere cpmm-multi-2 matches and fills limit orders with the
+  // very code cpmm-multi-1 does (calculateCpmmMultiArbitrageBet and
+  // computeFills tell the two apart by p, never by mechanism), so an order
+  // placed before the conversion fills after it exactly as it would have
+  // before. Nothing about an order is the mechanism's: its price, amount,
+  // fills, expiry and maker are read the same way by both. See
+  // dev-docs/cpmm-multi-2-conversion.md.
+  allowRestingOrders?: boolean
+}
+
 // Every reason this market can't be converted now (none means it can), and
 // the liquidity check where the market got as far as it.
 //
@@ -568,7 +582,8 @@ export type ScreenResult = {
 // isAlreadyCpmmMulti2 first.
 export const screenMarket = (
   state: ConversionMarketState,
-  now: number
+  now: number,
+  options: ScreenOptions = {}
 ): ScreenResult => {
   const refusals: ConversionRefusal[] = []
   const refuse = (code: ConversionRefusalCode, detail?: string) =>
@@ -610,7 +625,7 @@ export const screenMarket = (
     refuse('subsidy_not_finite', `pending ${state.subsidyPool}`)
   if (!isFiniteNumber(state.totalLiquidity))
     refuse('subsidy_not_finite', `total ${state.totalLiquidity}`)
-  if (state.restingOrders > 0)
+  if (state.restingOrders > 0 && !options.allowRestingOrders)
     refuse(
       'resting_orders',
       `${state.restingOrders} (${state.expiredRestingOrders} of them expired, not yet cancelled)`
@@ -816,5 +831,6 @@ export const screenMarket = (
 // The refusals alone.
 export const screenMarketForConversion = (
   state: ConversionMarketState,
-  now: number
-) => screenMarket(state, now).refusals
+  now: number,
+  options: ScreenOptions = {}
+) => screenMarket(state, now, options).refusals

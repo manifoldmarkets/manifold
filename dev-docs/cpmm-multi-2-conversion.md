@@ -103,11 +103,55 @@ report, `CONVERSION_REFUSALS` in `screens.ts`):
   is what is checked. (Before, it paid no provider due under Ṁ0.001, and this
   screen refused a market split among many tiny providers.);
 - no limit order neither filled nor cancelled (an expired one counts until the
-  scheduler cancels it, so the market stays out until then);
+  scheduler cancels it, so the market stays out until then). Wave 2 drops
+  this screen alone: see below;
 - `cpmm-multi-2` can take liquidity: an answer within 1%-99%, and the drizzle's
   add (`addCpmmMultiLiquidityAnswersSumToOneV2`) of what is pending, of Ṁ1 and
   of Ṁ1,000 holds every price to 1e-9 and raises the pools' payout in every
   outcome by the amount, to a millionth of it.
+
+## Wave 2: markets with resting limit orders
+
+`--allow-resting-orders` drops the one screen above about limit orders, and
+nothing else: a market with orders neither filled nor cancelled converts if
+it passes every other wave 1 screen. In the eligibility query, set
+`with_resting_orders` to true to list them; its `resting_orders` column
+counts each market's orders. The audit event records the count and
+`allowRestingOrders`.
+
+Why the orders need nothing done to them:
+
+- Converting changes no pool, no `p` and no probability (every answer it
+  takes holds `p = 0.5`), and writes nothing to `contract_bets`.
+- Nothing about an order belongs to the mechanism. A limit order is a bet row
+  with its answer, outcome, `limitProb`, `orderAmount`, fills, expiry and
+  maker. Both mechanisms read those fields the same way.
+- A single-answer buy or sale on a market whose answers sum to one fills
+  orders through the arbitrage in `calculate-cpmm-arbitrage.ts`
+  (`calculateCpmmMultiArbitrageBet` for buys, `calculateCpmmMultiArbitrageSellYes`
+  and `calculateCpmmMultiArbitrageSellNo` for sales) and `computeFills`. That
+  includes the arbitrage legs on the other answers, and orders cancelled
+  because their maker can't pay (#4274). None of them is given the
+  mechanism. Every branch in them that a new market behaves differently on
+  asks whether some answer's `p` is off 0.5 (`hasGeneralP`). So until a liquidity add floats a `p`, a
+  converted market fills an order placed before the conversion with exactly
+  the amounts, shares and maker balances `cpmm-multi-1` would have. After
+  that, it fills it as every new multiple choice market fills its own orders.
+- What does read the mechanism only refuses trades, as on any `cpmm-multi-2`
+  market: a trade that drains a pool side, a single-answer trade or
+  multi-sell more than 1e-6 from summing to one, and a basket buy of several
+  answers (`multi-bet`, which can't place resting orders on a converted
+  market either). The one other place is the trade panel's preview of buying
+  a number of shares. It switches between two inverses that agree at
+  `p = 0.5`.
+- Expiry (`expireLimitOrders`), cancelling and the order book read orders by
+  market, whatever the mechanism.
+- Bets and sales lock the market's row before reading its orders
+  (`lockContractAndGetBetData`), and the conversion holds that lock until it
+  commits. A trade that waited for it re-reads the market as `cpmm-multi-2`
+  and fills the same orders the same way. Cancelling and expiry don't take
+  the market's lock. The conversion neither reads nor writes what they
+  change.
 
 ## Before any production wave
 
@@ -209,8 +253,8 @@ report, `CONVERSION_REFUSALS` in `screens.ts`):
   inside the transaction; a market where anything else changed is rolled back
   and reported as an `error`, never converted.
 - `refusalCounts`: why markets were refused. A refusal is not a failure;
-  `resting_orders` is the usual one, and the market can go in a later wave
-  once its orders are filled or cancelled.
+  `resting_orders` is the usual one in wave 1, and the market can go in wave
+  2 (`--allow-resting-orders`).
 - `busy`: something held the market three times running. Nothing was
   written; run the list again later.
 - `announcement.error` means the request to rebuild the market's page wasn't

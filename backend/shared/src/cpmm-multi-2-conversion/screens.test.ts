@@ -615,6 +615,47 @@ const twoThousandTinyProviders = () =>
     })),
   })
 
+describe('wave 2: a market with resting limit orders', () => {
+  it.each([
+    ['one resting limit order', market({ restingOrders: 1 })],
+    [
+      'a limit order that has expired and not been cancelled yet',
+      market({ restingOrders: 1, expiredRestingOrders: 1 }),
+    ],
+    ['200 resting limit orders', market({ restingOrders: 200 })],
+  ])('passes with --allow-resting-orders: %s', (_what, state) => {
+    expect(codes(state)).toEqual(['resting_orders'])
+    expect(
+      screenMarketForConversion(state, NOW, { allowRestingOrders: true })
+    ).toEqual([])
+    // It reaches the liquidity check as wave 1 does.
+    expect(
+      screenMarket(state, NOW, { allowRestingOrders: true }).liquidityProbes
+    ).toEqual(screenMarket(market(), NOW).liquidityProbes)
+  })
+
+  it.each(
+    REFUSED.filter(([code]) => code !== 'resting_orders').map(
+      ([code, what, state, expected]) =>
+        [
+          code,
+          what,
+          state,
+          expected.filter((c) => c !== 'resting_orders'),
+        ] as const
+    )
+  )(
+    'is refused with --allow-resting-orders for everything else (%s: %s)',
+    (_code, _what, state, expected) => {
+      expect(
+        screenMarketForConversion(state, NOW, { allowRestingOrders: true })
+          .map((r) => r.code)
+          .sort()
+      ).toEqual([...expected].sort())
+    }
+  )
+})
+
 describe('what resolution could leave the providers unpaid', () => {
   it('is nothing, over splits too, now that every share is paid however small', () => {
     const state = twentySmallProviders()
@@ -775,6 +816,21 @@ describe('a market that is refused', () => {
         'resting_orders',
       ].sort()
     )
+  })
+
+  it('lists every reason but resting orders with --allow-resting-orders', () => {
+    const state = market({
+      token: 'CASH',
+      resolved: true,
+      restingOrders: 3,
+      closeTime: NOW - DAY,
+    })
+    state.answers[0] = { ...state.answers[0], resolution: 'YES' }
+    expect(
+      screenMarketForConversion(state, NOW, { allowRestingOrders: true })
+        .map((r) => r.code)
+        .sort()
+    ).toEqual(['answer_resolved', 'closed', 'not_mana', 'resolved'].sort())
   })
 
   it('says which answers, and what they hold', () => {

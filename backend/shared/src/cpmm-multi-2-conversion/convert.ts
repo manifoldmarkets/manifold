@@ -334,6 +334,9 @@ export type ConvertOptions = {
   // Where the run came from (the script's OS user and host), recorded beside
   // the operator.
   runner?: { [key: string]: string }
+  // Wave 2: convert a market with resting limit orders too (see
+  // ScreenOptions). Recorded on the audit event.
+  allowRestingOrders?: boolean
   now?: number
 }
 
@@ -371,7 +374,9 @@ export const convertMarketToCpmmMulti2 = async (
         mechanismAfter: state.mechanism,
       }
 
-    const { refusals, liquidityProbes } = screenMarket(state, now)
+    const { refusals, liquidityProbes } = screenMarket(state, now, {
+      allowRestingOrders: options.allowRestingOrders,
+    })
     const before = takeConversionSnapshot(
       state.answers,
       state.subsidyPool,
@@ -453,6 +458,7 @@ export const convertMarketToCpmmMulti2 = async (
           mechanismBefore: state.mechanism,
           mechanismAfter: stateAfter.mechanism,
           restingOrders: state.restingOrders,
+          allowRestingOrders: options.allowRestingOrders === true,
           liquidityProviders: state.liquidities.length,
           // What the market held, which is also what it holds now: see
           // conservation.
