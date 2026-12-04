@@ -849,9 +849,11 @@ export function calculateCpmmAmountToBuyShares(
   // general-p search starts at the pool's price, so it can't find the cheaper
   // amount an order resting below that price sells the shares for.) Both are
   // one answer's book only: a linked market's trade also fills through the
-  // other answers, which this doesn't follow.
-  const marketAnswers =
-    answers ?? (isMultiCpmm(contract) ? contract.answers : undefined) ?? []
+  // other answers, which this doesn't follow. An independent market's trade
+  // is priced on its own answer alone, so only that answer's p decides; a
+  // sibling's (a resolved one's, say) doesn't.
+  const isLinked = isMultiCpmm(contract) && !!contract.shouldAnswersSumToOne
+  const marketAnswers = isLinked ? answers ?? contract.answers ?? [] : []
   const allAtHalf = [...(answer ? [answer] : []), ...marketAnswers].every((a) =>
     floatingEqual(answerP(a), 0.5)
   )

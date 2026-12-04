@@ -1200,8 +1200,15 @@ describe('calculateCpmmAmountToBuyShares', () => {
       poolNo: 100,
       ...(p === undefined ? {} : { p }),
     } as unknown as Answer)
-  const contract = (mechanism: 'cpmm-multi-1' | 'cpmm-multi-2') =>
-    ({ mechanism, collectedFees: noFees } as unknown as MarketContract)
+  const contract = (
+    mechanism: 'cpmm-multi-1' | 'cpmm-multi-2',
+    shouldAnswersSumToOne = true
+  ) =>
+    ({
+      mechanism,
+      shouldAnswersSumToOne,
+      collectedFees: noFees,
+    } as unknown as MarketContract)
   // A NO order resting at 40% on an answer at 50%: a book left crossed (an
   // answer added the cpmm-multi-2 way can leave one). Its maker sells YES at
   // 40%, under the pool's price, for up to Ṁ90 of NO: 150 shares.
@@ -1310,6 +1317,26 @@ describe('calculateCpmmAmountToBuyShares', () => {
       )
     )
     expect(amount).toBeCloseTo(50, 6)
+  })
+
+  it("prices an independent market's answer on its own p, not a sibling's", () => {
+    // Independent: the trade is priced on this answer alone, so a resolved
+    // sibling at p = 0.25 doesn't move the box off the walk through the fills.
+    const answer = answerAt()
+    const sibling = { ...answerAt(0.25), id: 'b', poolNo: 300 } as Answer
+    for (const mechanism of ['cpmm-multi-1', 'cpmm-multi-2'] as const) {
+      const amount = calculateCpmmAmountToBuyShares(
+        contract(mechanism, false),
+        100,
+        'YES',
+        [crossed],
+        balances,
+        answer,
+        [answer, sibling]
+      )
+      expect(amount).toBeCloseTo(40, 9)
+      expect(sharesFor(answer, amount, [crossed])).toBeCloseTo(100, 9)
+    }
   })
 
   it('keeps the general-p search for an answer whose p is off 0.5', () => {
