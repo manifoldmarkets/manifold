@@ -92,6 +92,8 @@ export function useLoadPastBlocked(props: {
   // a row count as a failure.
   const [finished, setFinished] = useState(0)
   const inFlight = useRef(false)
+  // Which try is under way: one a refresh has overtaken no longer counts.
+  const attempt = useRef(0)
   const latest = useRef({ feed, loaded })
   latest.current = { feed, loaded }
   const idle = useRef(0)
@@ -99,10 +101,15 @@ export function useLoadPastBlocked(props: {
   useEffect(() => {
     idle.current = 0
   }, [feed, loaded])
-  // So does a refresh that has finished: it re-read the feed and its cursor,
-  // so a load that failed before or during it gets one more try.
+  // A refresh re-reads the feed and its cursor. When it starts, the try under
+  // way is for the feed before it: let it go. When it ends, start the count
+  // again and forget where loading failed, so the page gets one more try.
   useEffect(() => {
-    if (busy) return
+    if (busy) {
+      attempt.current++
+      inFlight.current = false
+      return
+    }
     idle.current = 0
     setStuck(undefined)
   }, [busy])
@@ -113,12 +120,17 @@ export function useLoadPastBlocked(props: {
       return
     }
     inFlight.current = true
+    const mine = ++attempt.current
+    const counts = () => mine === attempt.current
     loadMore()
       .then((more) => {
-        if (!more) setStuck({ feed, at: loaded })
+        if (!more && counts()) setStuck({ feed, at: loaded })
       })
-      .catch(() => setStuck({ feed, at: loaded }))
+      .catch(() => {
+        if (counts()) setStuck({ feed, at: loaded })
+      })
       .finally(() => {
+        if (!counts()) return
         inFlight.current = false
         // If the page took what it loaded, the render that follows resets
         // this (the effect above).
