@@ -85,10 +85,11 @@ report, `CONVERSION_REFUSALS` in `screens.ts`):
   spacing is at most 2^(23-52) = 2^-29, about 1.9e-9, so even Ṁ0.01 added to
   a side changes it by Ṁ0.01 to within 1e-9 of a mana; at 2^51 the spacing
   is 0.5, and a Ṁ0.24 drizzle leaves the side as it was;
-- `subsidyPool` on record, finite and not negative (a market whose data lacks
-  it pays its liquidity providers nothing when it resolves, converted or not:
-  `getMultiFixedPayouts` adds it as it is; 2 of the 3,317 unresolved
-  sum-to-one `cpmm-multi-1` markets on dev), and none of it pending below
+- `subsidyPool` on record, finite and not negative (before #4414, a market
+  whose data lacked it paid its liquidity providers nothing when it
+  resolved; resolution now reads it as none pending, and the waves still
+  leave such markets out: 2 of the 3,317 unresolved sum-to-one
+  `cpmm-multi-1` markets on dev), and none of it pending below
   Ṁ0.01 (dust the drizzle can't add soundly; it never picks up 1e-7 or less);
   no answer with pending liquidity of its own, and none whose `subsidy_pool`
   or `total_liquidity` is null (an increment of null stays null, so a
@@ -96,8 +97,8 @@ report, `CONVERSION_REFUSALS` in `screens.ts`):
 - liquidity provisions on record whose shares of the pools are finite and add
   up to the whole; every payout, pending amounts included, a finite number;
   and in every outcome, resolution's own `getMultiLiquidityPoolPayouts`, run
-  on the market's real provisions, pays them in all within Ṁ0.01 of what the
-  pools and pending liquidity hold. What they hold is added up from the
+  on the market's real provisions, pays them in all no more than Ṁ0.01 less
+  than the pools and pending liquidity hold. What they hold is added up from the
   answers' rows, not by that function, so a payout that left something out
   can't agree with itself. Since #4415 it pays every provider's
   share, however small, so each payout is linear in the resolution's
@@ -135,11 +136,13 @@ Why the orders need nothing done to them:
   includes the arbitrage legs on the other answers, and orders cancelled
   because their maker can't pay (#4274). None of them is given the
   mechanism. Every branch in them that a new market behaves differently on
-  asks whether some answer's `p` is off 0.5 (`hasGeneralP`). So until a
-  liquidity add or an added answer floats a `p`, a converted market fills an
-  order placed before the conversion with exactly the amounts, shares and
-  maker balances `cpmm-multi-1` would have. After that, it fills it as every
-  new multiple choice market fills its own orders.
+  asks whether some answer's `p` is off 0.5 (`hasGeneralP`). So given the
+  same pools, orders and balances, a converted market fills an order placed
+  before the conversion with exactly the amounts, shares and maker balances
+  `cpmm-multi-1` would have. That lasts until the first liquidity add or
+  added answer: those go the `cpmm-multi-2` way, and leave the pools (and
+  then the `p`s) other than `cpmm-multi-1` would have. After that, it fills
+  orders as every new multiple choice market fills its own.
 - What does read the mechanism only refuses trades, as on any `cpmm-multi-2`
   market: a trade that drains a pool side, a single-answer trade or
   multi-sell more than 1e-6 from summing to one, and a basket buy of two or
@@ -171,14 +174,16 @@ Why the orders need nothing done to them:
   columns show which markets take new answers, to hold them back if wanted.
 - Expiry (`expireLimitOrders`), cancelling and the order book read orders by
   market, whatever the mechanism.
-- Bets and sales lock the market's row before reading its orders
+- Bets, sales and multi-bets lock the market's row before reading its orders
   (`lockContractAndGetBetData`), and the conversion holds that lock until it
   commits. A trade that waited for it re-reads the market as `cpmm-multi-2`
-  and fills the same orders the same way. Cancelling and expiry don't take
-  the market's lock. The conversion neither reads nor writes what they
-  change. So the audit event's `restingOrders` is the count when the market
-  was screened: orders cancelled or expired after that, before the commit,
-  still count.
+  and fills the same orders the same way. `multi-sell` reads the market
+  without that lock; its writes are serializable and retried on a conflict.
+  Cancelling and expiry don't take the market's lock either. The conversion
+  reads the orders' `is_filled` and `is_cancelled`, to count them, and writes
+  no order. So the audit event's `restingOrders` is the count when the market
+  was screened: an order cancelled or expired after that, before the commit,
+  still counts.
 
 ## Before any production wave
 

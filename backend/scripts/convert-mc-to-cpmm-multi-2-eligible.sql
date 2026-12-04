@@ -67,8 +67,8 @@ with
       and c.token = 'MANA'
       -- Any value counts as a twin, an empty one too.
       and c.data ->> 'siblingContractId' is null
-      -- Resolution reads a missing subsidyPool as it is, and pays the
-      -- market's liquidity providers nothing; the script refuses these.
+      -- Before #4414, resolution paid the liquidity providers of a market
+      -- with no subsidyPool nothing; the script still refuses these.
       and jsonb_typeof(c.data -> 'subsidyPool') = 'number'
       -- getContract only gives the handlers the market's answers when its
       -- data has this array.

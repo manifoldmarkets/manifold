@@ -180,7 +180,7 @@ export const CONVERSION_REFUSALS = {
     "An answer's stored probability differs from what its pool prices it at",
   subsidy_not_finite: 'Pending or total liquidity is not a finite number',
   subsidy_pool_missing:
-    "The market's data has no subsidyPool; resolving a market like this pays its liquidity providers nothing (getMultiFixedPayouts adds it as it is)",
+    "The market's data has no subsidyPool. Before #4414, resolving a market like this paid its liquidity providers nothing; the waves leave these out",
   answer_balance_missing:
     "An answer's subsidy_pool or total_liquidity is null, so liquidity added to it would be lost",
   no_liquidity_providers:
