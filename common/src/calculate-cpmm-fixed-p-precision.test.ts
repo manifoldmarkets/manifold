@@ -2,6 +2,7 @@ import { sum } from 'lodash'
 import { Answer } from './answer'
 import {
   calculateCpmmAmountToBuySharesFixedP,
+  calculateCpmmShares,
   calculateCpmmMultiSumsToOneSale,
   getCpmmProbability,
 } from './calculate-cpmm'
@@ -199,6 +200,35 @@ describe('calculateCpmmAmountToBuySharesFixedP at p = 0.5: precision', () => {
     expect(cost(Infinity, 1, 1, 'YES')).toBeNaN()
   })
 
+  it('buys, at p = 0.5, the shares a mana takes within 8 U', () => {
+    // The forward function (calculateCpmmShares) the trades book shares with.
+    // Its general form subtracts two numbers the size of the pool, so it was
+    // off by up to a spacing of the pool, whatever the amount.
+    const rand = seeded(4452)
+    const logUniform = (lo: number, hi: number) =>
+      Math.exp(Math.log(lo) + rand() * (Math.log(hi) - Math.log(lo)))
+    let worst = 0
+    for (let i = 0; i < 20000; i++) {
+      const y = logUniform(1e-6, 1e13)
+      const n = logUniform(1e-6, 1e13)
+      const a = logUniform(1e-6, 1e9)
+      const outcome = rand() < 0.5 ? 'YES' : 'NO'
+      const shares = calculateCpmmShares({ YES: y, NO: n }, 0.5, a, outcome)
+      worst = Math.max(worst, relError(shares, exactShares(y, n, a, outcome)))
+    }
+    expect(worst).toBeLessThanOrEqual(BOUND)
+    // 0.001 shares' worth from a pool of 1e13 a side: the general form gives
+    // 0 or a multiple of 0.00195.
+    const y = 1e13
+    const a = cost(y, y, 0.001, 'YES')
+    expect(
+      relError(
+        calculateCpmmShares({ YES: y, NO: y }, 0.5, a, 'YES'),
+        exactShares(y, y, a, 'YES')
+      )
+    ).toBeLessThanOrEqual(BOUND)
+  })
+
   it('moves an everyday state by no more than the old formula was off', () => {
     // Pools from Ṁ10 to Ṁ1,000,000 at 1%-99%, trades of 0.1 to 100,000
     // shares: the new cost is within 8 U of the exact one, and it moves
@@ -230,9 +260,11 @@ describe('calculateCpmmAmountToBuySharesFixedP at p = 0.5: precision', () => {
 // leaves the answers off summing to one (placeBet's 403), but cpmm-multi-1 takes
 // every one of these, so the trade itself must keep the books.
 describe('linked trades at p = 0.5 keep the books (GPT fixtures from #4450)', () => {
-  const answersAt = (qs: number[], ks: number[]) =>
+  const answersAt = (qs: number[], ks: number[], pools?: number[][]) =>
     qs.map((q, i) => {
-      const { y, n } = poolAt(q, ks[i])
+      const { y, n } = pools
+        ? { y: pools[i][0], n: pools[i][1] }
+        : poolAt(q, ks[i])
       const pool = { YES: y, NO: n }
       return {
         id: 'ABC'[i],
@@ -356,10 +388,39 @@ describe('linked trades at p = 0.5 keep the books (GPT fixtures from #4450)', ()
       ks: [1e-5, 1e-6, 1e-18],
       trade: { kind: 'sell', answerId: 'B', outcome: 'YES', shares: 100000 },
     },
-  ] as { name: string; qs: number[]; ks: number[]; trade: Trade }[])(
+    {
+      // Found in review of this change: the exact cost, booked through the
+      // general forward form, sold a third more shares than asked.
+      name: 'sale of 0.0029296875 YES from two pools of 2.56e12 a side',
+      qs: [0.5, 0.5],
+      ks: [],
+      pools: [
+        [2.56e12, 2.56e12],
+        [2.56e12, 2.56e12],
+      ],
+      trade: {
+        kind: 'sell',
+        answerId: 'A',
+        outcome: 'YES',
+        shares: 0.0029296875,
+      },
+    },
+    {
+      name: 'sale of 0.001 NO next to a deep 1e-12 long shot',
+      qs: [1e-12, 0.6 - 1e-12, 0.4],
+      ks: [1e14, 1, 1e-6],
+      trade: { kind: 'sell', answerId: 'A', outcome: 'NO', shares: 0.001 },
+    },
+  ] as {
+    name: string
+    qs: number[]
+    ks: number[]
+    pools?: number[][]
+    trade: Trade
+  }[])(
     '$name: fills, mints nothing and sells no more than asked',
-    ({ qs, ks, trade }) => {
-      const answers = answersAt(qs, ks)
+    ({ qs, ks, pools, trade }) => {
+      const answers = answersAt(qs, ks, pools)
       const result = run(answers, trade)
       // A pool side is a double, so it can't record a change finer than its
       // own spacing (up to 2 U times its size: Ṁ0.002 at Ṁ1e13). The books
@@ -386,10 +447,12 @@ describe('linked trades at p = 0.5 keep the books (GPT fixtures from #4450)', ()
           8 * U * trade.shares
         )
       } else {
-        // The whole amount goes in.
+        // The whole amount goes in, and buys shares.
+        expect(Number.isFinite(result.moneyIn)).toBe(true)
         expect(Math.abs(result.moneyIn - trade.amount)).toBeLessThanOrEqual(
           tolerance
         )
+        expect(result.sharesBooked).toBeGreaterThan(trade.amount)
       }
     }
   )

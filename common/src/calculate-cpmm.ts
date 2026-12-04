@@ -117,6 +117,22 @@ export function calculateCpmmShares(
   if (betAmount === 0) return 0
 
   const { YES: y, NO: n } = pool
+
+  // At p = 0.5, YES * NO stays fixed, and a mana of the outcome buys
+  // a + own * a / (other + a) shares (own is the outcome's side). The general
+  // form below takes the difference of two numbers the size of the pool, so
+  // it is off by up to one spacing of the pool (Ṁ0.002 at Ṁ1e13), however few
+  // shares are bought; this form has no subtraction. It is the same function,
+  // so it is used only where the pool stays valid (other + a > 0, finite
+  // sides); elsewhere the general form fails as it always has.
+  // calculateCpmmAmountToBuySharesFixedP is its inverse.
+  if (p === 0.5) {
+    const own = betChoice === 'YES' ? y : n
+    const other = betChoice === 'YES' ? n : y
+    if (other + betAmount > 0 && isFinite(own) && isFinite(other))
+      return betAmount + (own * betAmount) / (other + betAmount)
+  }
+
   const k = y ** p * n ** (1 - p)
 
   return betChoice === 'YES'
