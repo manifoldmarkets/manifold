@@ -56,30 +56,29 @@ export const CONVERSION_MAX_POOL_SIDE = 1e7
 // cpmm-multi-1 market whose answers sum to one takes none).
 export const CONVERSION_MIN_PENDING = 0.01
 // How much less than the pools pay the providers may be paid in all, in any
-// resolution: resolution pays no provider whose share is under Ṁ0.001.
+// resolution.
 export const CONVERSION_PAYOUT_SHORTFALL_TOLERANCE = 0.01
-export const CONVERSION_MIN_PROVIDER_PAYOUT = 0.001
 
-// The most resolution can leave unpaid, over every resolution, single winners
-// and splits alike. A resolution's total is a weighted average of the
-// single-winner totals, so it lies between the least and the greatest of them
-// (pMin, pMax). A provider of share w is paid nothing when w times the total
-// is under Ṁ0.001, so it can lose at most min(w * pMax, Ṁ0.001), and nothing
-// at all when even w * pMin reaches Ṁ0.001.
+// The most resolution can leave the providers unpaid, over every resolution,
+// single winners and splits alike, from what each single winner owes them in
+// all (`owedIfWins`) and what resolution's own payout function pays them in
+// all (`paidIfWins`, in the same order). Resolution pays every provider its
+// share, however small (getMultiLiquidityPoolPayouts, since #4415; before, it
+// paid none under Ṁ0.001), so each provider's payout is linear in the
+// resolution's weights, to rounding: a split pays the weighted average of
+// what its single winners pay, and leaves unpaid the weighted average of what
+// they leave. So no resolution leaves more than the worst single winner.
+// NaN where any amount is.
 export const maxProviderShortfall = (
-  weights: number[],
-  singleWinnerPayouts: number[]
-) => {
-  const pMax = Math.max(...singleWinnerPayouts)
-  const pMin = Math.min(...singleWinnerPayouts)
-  return sum(
-    weights.map((w) =>
-      w * pMin >= CONVERSION_MIN_PROVIDER_PAYOUT * (1 + 1e-9)
-        ? 0
-        : Math.min(w * pMax, CONVERSION_MIN_PROVIDER_PAYOUT)
+  owedIfWins: number[],
+  paidIfWins: number[]
+) =>
+  Math.max(
+    0,
+    ...owedIfWins.map((owed, i) =>
+      paidIfWins[i] === undefined ? NaN : owed - paidIfWins[i]
     )
   )
-}
 
 // Outcome types that are cpmm-multi-1 and never convert: they take bets across
 // several answers at once, which cpmm-multi-2 refuses.
@@ -278,8 +277,7 @@ export type ConversionSnapshot = {
   // The same with the pending liquidity, which resolution pays out too: what
   // the providers are owed in all.
   payoutIfWins: { [answerId: string]: number }
-  // What resolution's payout function pays the market's own providers in all,
-  // each provider under Ṁ0.001 left out as it leaves them out.
+  // What resolution's payout function pays the market's own providers in all.
   providersPaidIfWins: { [answerId: string]: number }
   pendingSubsidy: { market: number; answers: number; total: number }
 }
@@ -735,8 +733,8 @@ export const screenMarket = (
   if (nonFinite.length > 0) refuse('payout_not_finite', nonFinite.join('; '))
   else if (sharesSound) {
     const shortfall = maxProviderShortfall(
-      Object.values(getCpmmLiquidityPoolWeights(state.liquidities)),
-      Object.values(snapshot.payoutIfWins)
+      answers.map((a) => snapshot.payoutIfWins[a.id]),
+      answers.map((a) => snapshot.providersPaidIfWins[a.id])
     )
     if (!(shortfall <= CONVERSION_PAYOUT_SHORTFALL_TOLERANCE))
       refuse('providers_underpaid', `up to ${shortfall} unpaid`)

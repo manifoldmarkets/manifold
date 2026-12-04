@@ -97,8 +97,11 @@ report, `CONVERSION_REFUSALS` in `screens.ts`):
   up to the whole; every payout, pending amounts included, a finite number;
   and in every outcome, resolution's own `getMultiLiquidityPoolPayouts`, run
   on the market's real provisions, pays them in all within Ṁ0.01 of what the
-  pools and pending liquidity hold (it pays no provider due under Ṁ0.001, so
-  a market split among many tiny providers would leave money unpaid);
+  pools and pending liquidity hold. Since #4415 it pays every provider's
+  share, however small, so each payout is linear in the resolution's
+  weights: a split leaves no more unpaid than its worst single winner, which
+  is what is checked. (Before, it paid no provider due under Ṁ0.001, and this
+  screen refused a market split among many tiny providers.);
 - no limit order neither filled nor cancelled (an expired one counts until the
   scheduler cancels it, so the market stays out until then);
 - `cpmm-multi-2` can take liquidity: an answer within 1%-99%, and the drizzle's

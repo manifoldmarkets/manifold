@@ -6,6 +6,7 @@ import {
   getCpmmProbability,
   getInitialAnswerPools,
 } from 'common/calculate-cpmm'
+import * as payoutsFixed from 'common/payouts-fixed'
 import { getMultiFixedPayouts } from 'common/payouts-fixed'
 import { range, sum } from 'lodash'
 import {
@@ -512,26 +513,6 @@ const REFUSED: [
     ['answer_pending_liquidity'],
   ],
   [
-    'providers_underpaid',
-    '2,000 providers each due less than Ṁ0.001',
-    market({
-      answers: answersAt([0.5, 0.5]).map((a) => ({
-        ...a,
-        poolYes: 0.5,
-        poolNo: 0.5,
-        prob: 0.5,
-      })),
-      liquidities: range(2000).map((n) => ({
-        id: `lp${n}`,
-        userId: `lp${n}`,
-        contractId: 'market',
-        createdTime: n,
-        amount: 1,
-      })),
-    }),
-    ['providers_underpaid'],
-  ],
-  [
     'answers_cache_malformed',
     'a cached answer whose id is not a string',
     market({ cachedAnswersMalformed: true }),
@@ -557,8 +538,8 @@ const REFUSED: [
 // 4. Twenty providers of 0.02% each have Ṁ0.0012 due if the first wins,
 // Ṁ0.0004 if the second does and Ṁ0.0008 at 50/50. Before #4415,
 // resolution paid no share under Ṁ0.001, which left Ṁ0.016 unpaid at 50/50
-// though no single winner left more than Ṁ0.008; the screen's bound still
-// models that cutoff.
+// though no single winner left more than Ṁ0.008, and the screen refused it.
+// Resolution now pays every share, and the screen passes it.
 const twentySmallProviders = () =>
   market({
     answers: answersAt([0.25, 0.75]).map((a, i) => ({
@@ -585,33 +566,75 @@ const twentySmallProviders = () =>
     ],
   })
 
+// What resolution pays a market's providers in all, by its own payout
+// function, for these resolution weights.
+const paidInAll = (
+  state: ConversionMarketState,
+  resolutions: { [id: string]: number }
+) =>
+  sum(
+    getMultiFixedPayouts(
+      state.answers,
+      resolutions,
+      [],
+      state.liquidities,
+      state.subsidyPool
+    ).liquidityPayouts.map((p) => p.payout)
+  )
+
+// What the screen bounds the shortfall by, from the market's snapshot.
+const shortfallOf = (state: ConversionMarketState) => {
+  const snapshot = takeConversionSnapshot(
+    state.answers,
+    state.subsidyPool,
+    'before-converting',
+    state.liquidities
+  )
+  return maxProviderShortfall(
+    state.answers.map((a) => snapshot.payoutIfWins[a.id]),
+    state.answers.map((a) => snapshot.providersPaidIfWins[a.id])
+  )
+}
+
+// 2,000 providers of Ṁ1 each, beside pools of Ṁ0.5 a side: each is due
+// Ṁ0.0005 whichever answer wins.
+const twoThousandTinyProviders = () =>
+  market({
+    answers: answersAt([0.5, 0.5]).map((a) => ({
+      ...a,
+      poolYes: 0.5,
+      poolNo: 0.5,
+      prob: 0.5,
+    })),
+    liquidities: range(2000).map((n) => ({
+      id: `lp${n}`,
+      userId: `lp${n}`,
+      contractId: 'market',
+      createdTime: n,
+      amount: 1,
+    })),
+  })
+
 describe('what resolution could leave the providers unpaid', () => {
-  it('is bounded over splits, not only single winners', () => {
+  it('is nothing, over splits too, now that every share is paid however small', () => {
     const state = twentySmallProviders()
     // Resolution's own payouts. Before #4415 it paid no provider a share
     // under Ṁ0.001, so these single winners left up to 0.008 unpaid and a
-    // 50/50 split 0.016. It now pays every share, however small.
-    const paid = (resolutions: { [id: string]: number }) =>
-      sum(
-        getMultiFixedPayouts(
-          state.answers,
-          resolutions,
-          [],
-          state.liquidities,
-          0
-        ).liquidityPayouts.map((p) => p.payout)
-      )
-    expect(Math.abs(6 - paid({ answer0: 1 }))).toBeLessThan(1e-9)
-    expect(Math.abs(2 - paid({ answer1: 1 }))).toBeLessThan(1e-9)
-    expect(Math.abs(4 - paid({ answer0: 0.5, answer1: 0.5 }))).toBeLessThan(
-      1e-9
-    )
-    // The screen's bound still models that cutoff, so it stays conservative:
-    // it covers the split, and the market is refused.
-    const weights = state.liquidities.map((l) => l.amount / 1000)
-    const bound = maxProviderShortfall(weights, [6, 2])
-    expect(bound).toBeGreaterThanOrEqual(0.016)
-    expect(codes(state)).toEqual(['providers_underpaid'])
+    // 50/50 split 0.016.
+    expect(Math.abs(6 - paidInAll(state, { answer0: 1 }))).toBeLessThan(1e-9)
+    expect(Math.abs(2 - paidInAll(state, { answer1: 1 }))).toBeLessThan(1e-9)
+    expect(
+      Math.abs(4 - paidInAll(state, { answer0: 0.5, answer1: 0.5 }))
+    ).toBeLessThan(1e-9)
+    expect(shortfallOf(state)).toBeLessThan(1e-9)
+    expect(codes(state)).toEqual([])
+  })
+
+  it('passes 2,000 providers each due less than Ṁ0.001, which the old cutoff left unpaid', () => {
+    const state = twoThousandTinyProviders()
+    expect(Math.abs(1 - paidInAll(state, { answer0: 1 }))).toBeLessThan(1e-9)
+    expect(shortfallOf(state)).toBeLessThan(1e-9)
+    expect(codes(state)).toEqual([])
   })
 
   it('passes a market whose providers are paid in every resolution', () => {
@@ -625,16 +648,57 @@ describe('what resolution could leave the providers unpaid', () => {
       })),
     })
     expect(codes(state)).toEqual([])
-    // Each provider's share of the least an outcome pays is over Ṁ0.001.
-    expect(
-      maxProviderShortfall(
-        range(5).map(() => 0.2),
-        Object.values(
-          takeConversionSnapshot(state.answers, 0, 'before-converting')
-            .payoutIfWins
+    expect(shortfallOf(state)).toBeLessThan(1e-9)
+  })
+
+  it("bounds a split by its worst single winner, as each provider's payout is linear in the weights", () => {
+    const state = twentySmallProviders()
+    const owed = (r: { [id: string]: number }) =>
+      sum(
+        state.answers.map(
+          (a) => (r[a.id] ?? 0) * a.poolYes + (1 - (r[a.id] ?? 0)) * a.poolNo
         )
       )
-    ).toBe(0)
+    for (const weight of [0, 0.1, 0.25, 0.5, 0.9, 1]) {
+      const r = { answer0: weight, answer1: 1 - weight }
+      expect(owed(r) - paidInAll(state, r)).toBeLessThanOrEqual(
+        shortfallOf(state) + 1e-9
+      )
+    }
+  })
+
+  it('is the worst single winner, measured with what resolution actually pays', () => {
+    expect(maxProviderShortfall([6, 2], [6, 2])).toBe(0)
+    expect(maxProviderShortfall([6, 2], [5.99, 2])).toBeCloseTo(0.01, 12)
+    expect(maxProviderShortfall([6, 2], [6, 1.5])).toBe(0.5)
+    // Paid more than owed is no shortfall.
+    expect(maxProviderShortfall([6, 2], [7, 3])).toBe(0)
+    expect(maxProviderShortfall([6, NaN], [6, 2])).toBeNaN()
+    expect(maxProviderShortfall([6, 2], [6])).toBeNaN()
+  })
+
+  it('refuses a market that resolution would pay its providers less than the pools hold', () => {
+    const real = payoutsFixed.getMultiLiquidityPoolPayouts
+    const pay = jest.spyOn(payoutsFixed, 'getMultiLiquidityPoolPayouts')
+    try {
+      // Resolution leaving one of the market's own providers out.
+      pay.mockImplementation((...args) => {
+        const payouts = real(...args)
+        return payouts.length > 1 ? payouts.slice(1) : payouts
+      })
+      const state = market({
+        liquidities: range(2).map((n) => ({
+          id: `lp${n}`,
+          userId: `lp${n}`,
+          contractId: 'market',
+          createdTime: n,
+          amount: 500,
+        })),
+      })
+      expect(codes(state)).toEqual(['providers_underpaid'])
+    } finally {
+      pay.mockRestore()
+    }
   })
 })
 
@@ -689,6 +753,7 @@ describe('a market that is refused', () => {
     const covered = new Set<string>([
       ...REFUSED.flatMap(([code, , , expected]) => [code, ...expected]),
       'liquidity_add_unsound',
+      'providers_underpaid',
     ])
     expect([...covered].sort()).toEqual(Object.keys(CONVERSION_REFUSALS).sort())
   })

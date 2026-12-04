@@ -1050,23 +1050,6 @@ const REFUSED_ROWS: [
     (id) => seedMarket(id, { answers: { 1: { subsidy_pool: 1.1e-7 } } }),
   ],
   [
-    'providers_underpaid',
-    '2,000 providers each due less than the Ṁ0.001 resolution pays at least',
-    (id) =>
-      seedMarket(id, {
-        probs: [0.5, 0.5],
-        answers: {
-          0: { pool_yes: 0.5, pool_no: 0.5, prob: 0.5 },
-          1: { pool_yes: 0.5, pool_no: 0.5, prob: 0.5 },
-        },
-        liquidities: range(2000).map((n) => ({
-          userId: `lp${n}`,
-          amount: 1,
-          createdTime: n,
-        })),
-      }),
-  ],
-  [
     'answers_cache_malformed',
     'a cached answer id that is the number 123, beside a live "123"',
     async (id) => {
@@ -1092,26 +1075,6 @@ const REFUSED_ROWS: [
         },
       }),
   ],
-  [
-    'providers_underpaid',
-    '20 small providers paid when one answer wins, none at 50/50',
-    (id) =>
-      seedMarket(id, {
-        probs: [0.25, 0.75],
-        answers: {
-          0: { pool_yes: 3, pool_no: 1, prob: 0.25 },
-          1: { pool_yes: 1, pool_no: 3, prob: 0.75 },
-        },
-        liquidities: [
-          { userId: 'big', amount: 996, createdTime: 0 },
-          ...range(20).map((n) => ({
-            userId: `small${n}`,
-            amount: 0.2,
-            createdTime: n + 1,
-          })),
-        ],
-      }),
-  ],
 ]
 
 describe('a market that fails a screen', () => {
@@ -1128,6 +1091,54 @@ describe('a market that fails a screen', () => {
         expect(await stored('m1')).toEqual(before)
       }
       expect(statements.some((s) => /^\s*(update|insert)/i.test(s))).toBe(false)
+    }
+  )
+
+  // Resolution pays every provider's share, however small, since #4415.
+  // Before, it paid none under Ṁ0.001, and the screen refused these.
+  it.each<[string, (id: string) => Promise<void>]>([
+    [
+      '2,000 providers each due less than Ṁ0.001',
+      (id) =>
+        seedMarket(id, {
+          probs: [0.5, 0.5],
+          answers: {
+            0: { pool_yes: 0.5, pool_no: 0.5, prob: 0.5 },
+            1: { pool_yes: 0.5, pool_no: 0.5, prob: 0.5 },
+          },
+          liquidities: range(2000).map((n) => ({
+            userId: `lp${n}`,
+            amount: 1,
+            createdTime: n,
+          })),
+        }),
+    ],
+    [
+      '20 small providers due less than Ṁ0.001 at 50/50',
+      (id) =>
+        seedMarket(id, {
+          probs: [0.25, 0.75],
+          answers: {
+            0: { pool_yes: 3, pool_no: 1, prob: 0.25 },
+            1: { pool_yes: 1, pool_no: 3, prob: 0.75 },
+          },
+          liquidities: [
+            { userId: 'big', amount: 996, createdTime: 0 },
+            ...range(20).map((n) => ({
+              userId: `small${n}`,
+              amount: 0.2,
+              createdTime: n + 1,
+            })),
+          ],
+        }),
+    ],
+  ])(
+    'passes a market whose providers the old cutoff left unpaid (%s)',
+    async (_what, seed) => {
+      await seed('m1')
+      const report = await dryRun('m1')
+      expect(report.refusals).toEqual([])
+      expect(report.status).toBe('eligible')
     }
   )
 
