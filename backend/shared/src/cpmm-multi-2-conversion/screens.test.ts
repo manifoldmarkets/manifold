@@ -716,6 +716,21 @@ const INDEPENDENT_REFUSED: [
     withIndependentAnswer(1, { resolutionTime: NOW - DAY }),
     ['answer_resolution_inconsistent'],
   ],
+  // Set, as the eligibility query reads it: not null.
+  [
+    'answer_resolution_inconsistent',
+    'a resolution time of 0 with no resolution',
+    withIndependentAnswer(1, { resolutionTime: 0 }),
+    ['answer_resolution_inconsistent'],
+  ],
+  // Within the tolerance of its pool's price, but resolution to MKT would pay
+  // a negative amount.
+  [
+    'stored_prob_out_of_range',
+    'an open answer stored at -5e-7',
+    withIndependentAnswer(1, { poolYes: 1e7, poolNo: 1, prob: -5e-7 }),
+    ['stored_prob_out_of_range'],
+  ],
   [
     'answer_resolution_inconsistent',
     'a resolution that is the empty string',

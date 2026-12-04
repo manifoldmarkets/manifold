@@ -895,6 +895,12 @@ const REFUSED_ROWS: [
     'isResolved held as the string "false"',
     (id) => seedMarket(id, { data: { isResolved: 'false' } }),
   ],
+  // And as deleted.
+  [
+    'deleted',
+    'data.deleted held as the string "false"',
+    (id) => seedMarket(id, { data: { deleted: 'false' } }),
+  ],
   [
     'not_sum_to_one',
     'a market that does not say',
@@ -3098,6 +3104,41 @@ const INDEPENDENT_REFUSED_ROWS: [
     'shouldAnswersSumToOne held as the string "false"',
     (id) =>
       seedIndependentMarket(id, { data: { shouldAnswersSumToOne: 'false' } }),
+  ],
+  [
+    'deleted',
+    'data.deleted held as the string "false"',
+    (id) => seedIndependentMarket(id, { data: { deleted: 'false' } }),
+  ],
+  [
+    'stored_prob_out_of_range',
+    'an open answer stored at -5e-7',
+    (id) =>
+      seedIndependentMarket(id, {
+        answers: { 0: { pool_yes: 1e7, pool_no: 1, prob: -5e-7 } },
+      }),
+  ],
+  [
+    'answer_resolution_inconsistent',
+    'an open answer with a resolution time at the epoch',
+    (id) =>
+      seedIndependentMarket(id, {
+        answers: { 0: { resolution_time: '1970-01-01T00:00:00Z' } },
+      }),
+  ],
+  [
+    'answer_resolution_inconsistent',
+    'an answer resolved at the epoch',
+    (id) =>
+      seedIndependentMarket(id, {
+        answers: {
+          3: {
+            resolution: 'NO',
+            resolution_time: '1970-01-01T00:00:00Z',
+            prob: 0,
+          },
+        },
+      }),
   ],
   // A cast of it to a double would fail the eligibility query.
   [

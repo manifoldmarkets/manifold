@@ -78,6 +78,9 @@ with
       -- data has this array.
       and jsonb_typeof(c.data -> 'answers') = 'array'
       and coalesce(c.deleted, false) = false
+      -- data.deleted a JSON boolean or unset: the app reads a string "false"
+      -- as true.
+      and coalesce(jsonb_typeof(c.data -> 'deleted'), 'boolean') = 'boolean'
       and c.resolution_time is null
       and c.resolution is null
       -- isResolved false or unset: the app reads a string "false" as true.
@@ -165,6 +168,11 @@ from
       max(
         abs(a.prob - a.pool_no / nullif(a.pool_yes + a.pool_no, 0))
       ) as max_stored_prob_error,
+      -- Stored probabilities below 0 or above 1 (stored_prob_out_of_range).
+      count(*) filter (
+        where
+          not coalesce(a.prob >= 0 and a.prob <= 1, false)
+      ) as stored_probs_out_of_range,
       -- Answers cpmm-multi-2 can add liquidity to: those within 1%-99%.
       count(*) filter (
         where
@@ -200,6 +208,7 @@ where
   and s.answers_taking_liquidity > 0
   and abs(s.prob_sum - 1) <= 0.000001 + 1e-12
   and s.max_stored_prob_error <= 0.000001 + 1e-12
+  and s.stored_probs_out_of_range = 0
   and m.pending_liquidity >= -1e-300
   -- Dust the drizzle can't add soundly (CONVERSION_MIN_PENDING).
   and not (

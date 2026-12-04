@@ -71,6 +71,9 @@ with
       -- data has this array.
       and jsonb_typeof(c.data -> 'answers') = 'array'
       and coalesce(c.deleted, false) = false
+      -- data.deleted a JSON boolean or unset: the app reads a string "false"
+      -- as true.
+      and coalesce(jsonb_typeof(c.data -> 'deleted'), 'boolean') = 'boolean'
       and c.resolution_time is null
       and c.resolution is null
       -- isResolved false or unset: the app reads a string "false" as true.
@@ -129,11 +132,13 @@ from
       ) as others,
       -- A resolution and a resolution time that don't agree, or a
       -- resolution that is the empty string: payouts, settlement and the
-      -- drizzle would count different answers open.
+      -- drizzle would count different answers open. A resolution time at
+      -- the epoch too: settlement reads it as unset.
       count(*) filter (
         where
           a.resolution = ''
           or (a.resolution is null) <> (a.resolution_time is null)
+          or a.resolution_time = to_timestamp(0)
       ) as inconsistent_resolutions,
       -- A pool side, open or resolved, that is missing or below
       -- CONVERSION_MIN_POOL_SIDE: an unresolved answer is priced from it.
@@ -199,14 +204,17 @@ from
           and a.subsidy_pool > 0
       ) as answers_with_pending,
       -- An open answer whose stored probability is not its pool's (a
-      -- resolved one's is its resolution's). At p = 0.5 an answer's
-      -- probability is NO / (YES + NO).
+      -- resolved one's is its resolution's), or is below 0 or above 1. At
+      -- p = 0.5 an answer's probability is NO / (YES + NO).
       count(*) filter (
         where
           coalesce(a.resolution, '') = ''
-          and not coalesce(
-            abs(a.prob - a.pool_no / nullif(a.pool_yes + a.pool_no, 0)) <= 0.000001 + 1e-12,
-            false
+          and (
+            not coalesce(
+              abs(a.prob - a.pool_no / nullif(a.pool_yes + a.pool_no, 0)) <= 0.000001 + 1e-12,
+              false
+            )
+            or not coalesce(a.prob >= 0 and a.prob <= 1, false)
           )
       ) as stored_prob_mismatches,
       min(a.pool_no / nullif(a.pool_yes + a.pool_no, 0)) filter (

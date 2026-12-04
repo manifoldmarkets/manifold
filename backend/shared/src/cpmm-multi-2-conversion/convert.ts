@@ -189,7 +189,11 @@ const readMarketState = async (
 ): Promise<ConversionMarketState | undefined> => {
   const row = await tx.oneOrNone<MarketRow>(
     `select id, slug, question, mechanism, outcome_type, token, visibility,
-      coalesce(deleted, false) as deleted,
+      -- A data.deleted that isn't a JSON boolean counts as deleted: the app
+      -- reads a string "false" as true.
+      (coalesce(deleted, false)
+        or coalesce(jsonb_typeof(data->'deleted'), 'boolean') <> 'boolean')
+        as deleted,
       -- An isResolved that isn't a JSON boolean or null counts as resolved:
       -- the app reads a string "false" as true.
       (resolution is not null or resolution_time is not null

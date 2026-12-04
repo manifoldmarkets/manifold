@@ -261,6 +261,8 @@ export const CONVERSION_REFUSALS = {
   probabilities_do_not_sum_to_one: `The probabilities are more than ${CONVERSION_SUM_TO_ONE_TOLERANCE} from summing to one`,
   stored_prob_mismatch:
     "An answer's stored probability differs from what its pool prices it at",
+  stored_prob_out_of_range:
+    "An open answer's stored probability is below 0 or above 1 (resolution to MKT pays at it)",
   subsidy_not_finite: 'Pending or total liquidity is not a finite number',
   subsidy_pool_missing:
     "The market's data has no subsidyPool. Before #4414, resolving a market like this paid its liquidity providers nothing; the waves leave these out",
@@ -1381,11 +1383,13 @@ const screenIndependentAnswers = (
   // market's pending liquidity by its resolution time, and the earmarking of
   // a whole-market add and the drizzle by a null resolution in SQL: only rows
   // where all three agree count the same open answers everywhere.
-  // (A resolution time of 0, the epoch, counts as none.)
+  // Set means not null, here and in the eligibility query. A resolution time
+  // of 0, the epoch, is refused as well: settlement reads it as unset.
   const inconsistent = answers.filter(
     (a) =>
       (a.resolution != null && !a.resolution) ||
-      (a.resolution != null) !== !!a.resolutionTime
+      (a.resolution != null) !== (a.resolutionTime != null) ||
+      a.resolutionTime === 0
   )
   if (inconsistent.length > 0)
     refuse(
@@ -1526,6 +1530,12 @@ const screenIndependentAnswers = (
 }
 
 const checkStoredProbs = (answers: Answer[], refuse: Refuse) => {
+  const outside = answers.filter((a) => !(a.prob >= 0 && a.prob <= 1))
+  if (outside.length > 0)
+    refuse(
+      'stored_prob_out_of_range',
+      outside.map((a) => `${label(a)}: ${a.prob}`).join('; ')
+    )
   const mismatched = answers.filter(
     (a) =>
       !(
