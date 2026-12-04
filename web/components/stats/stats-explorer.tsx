@@ -1,4 +1,5 @@
 import clsx from 'clsx'
+import { max } from 'lodash'
 import { useMemo, useRef } from 'react'
 
 import {
@@ -108,9 +109,10 @@ export function StatsExplorer(props: {
     () => getFunnelDays(funnelData?.days ?? [], surface),
     [funnelData, surface]
   )
+  const lastFunnelDay = max(funnelData?.days.map((d) => d.date))
   const metrics: StatMetric[] =
     section === 'pages'
-      ? getSurfaceFunnelMetrics(funnelDays, surface)
+      ? getSurfaceFunnelMetrics(funnelDays, surface, lastFunnelDay)
       : section === 'topics'
       ? []
       : activityMetrics[section]
@@ -158,7 +160,8 @@ export function StatsExplorer(props: {
       ? STAT_SURFACES.filter((s) => s !== surface).flatMap((s) => {
           const other = getSurfaceFunnelMetrics(
             getFunnelDays(funnelData?.days ?? [], s),
-            s
+            s,
+            lastFunnelDay
           ).find((m) => m.key === metric.key)
           const values = other && viewValues(other)
           return values

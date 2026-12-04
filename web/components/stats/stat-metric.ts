@@ -15,6 +15,7 @@ import {
   StatsSummaryKind,
   StatsWindow,
   summarizePoints,
+  toDayNumber,
 } from 'common/stats-window'
 import { formatPercent } from 'common/util/format'
 import {
@@ -60,8 +61,9 @@ export type StatMetric = {
   note?: ReactNode
   // The last day the metric's data covers, when its views can stop short of
   // it: a rate has no point on a day nobody could convert. Tile and chart
-  // ranges end here, so a "7D" figure is never an older week's. Defaults to
-  // the summary view's last point.
+  // ranges end here, so a "7D" figure is never an older week's, and the
+  // "unusual week" signal is about the weeks to this day. Defaults to the
+  // summary view's last point.
   lastDay?: string
   // Its chart has the "Exclude API trades" checkbox.
   canExcludeApi?: boolean
@@ -131,6 +133,19 @@ export const getSummaryView = (metric: StatMetric) =>
         metric.views.some((v) => v.key === 'daily') ? 'daily' : undefined
       )
 
+// One value per calendar day from the first point to `to`, NaN where there is
+// none, so a sparkline can leave those days empty.
+const valuesByDay = (points: Point[], to: string) => {
+  const start = toDayNumber(points[0]?.x ?? '')
+  const end = toDayNumber(to)
+  if (!Number.isFinite(start) || !Number.isFinite(end)) return []
+  const byDay = new Map(points.map((p) => [toDayNumber(p.x), p.y]))
+  return Array.from(
+    { length: Math.max(0, end - start + 1) },
+    (_, i) => byDay.get(start + i) ?? NaN
+  )
+}
+
 const meanOver = (values: Point[], window: StatsWindow) => {
   const points = sliceWindow(values, window).filter((p) => Number.isFinite(p.y))
   const value = summarizePoints(points, 'mean')
@@ -143,7 +158,9 @@ export const missingDaysText = (missing: number) =>
 
 // What a tile shows for the selected range: the range's total or average,
 // its change against the comparison window (the previous period when no
-// comparison is picked), and the range's values for the sparkline.
+// comparison is picked), and the range's values for the sparkline. For a
+// metric with a lastDay the sparkline values are one per calendar day up to
+// it (see valuesByDay), to be drawn with gaps.
 //
 // The figure never claims more than its data covers. When the metric's data
 // starts inside the window, and always for All, the label says where it
@@ -243,7 +260,9 @@ export const getMetricSummary = (
     value: current?.value,
     change,
     missingDays,
-    spark: sliceWindow(base.values, window).map((p) => p.y),
+    spark: metric.lastDay
+      ? valuesByDay(sliceWindow(base.values, window), window.to)
+      : sliceWindow(base.values, window).map((p) => p.y),
   }
 }
 
@@ -277,7 +296,9 @@ export const getMetricGlance = (metric: StatMetric, viewKey?: string) => {
           : undefined,
     }
   }
-  const weeks = weeklyMeans(base.values, latest.x)
+  // The dated figures describe the latest day with data; the signal is about
+  // now, so a metric that stops short of its lastDay has none.
+  const weeks = weeklyMeans(base.values, metric.lastDay ?? latest.x)
   const lastYear = compareTo('year')
   return {
     latest,

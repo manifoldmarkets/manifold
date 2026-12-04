@@ -49,8 +49,7 @@ export const STAT_SURFACE_DEFINITIONS: Record<
     paths: ['/election'],
     pillTopic: 'midterms-2026',
     sidebarEvents: ['sidebar: Election'],
-    sidebarNote:
-      'The sidebar linked to this page, as "US Elections", from Oct 13 to Nov 9, 2026.',
+    sidebarNote: 'The sidebar linked to this page from Oct 13 to Nov 9, 2026.',
     legacyViewEvents: ['view us midterms page 2026'],
     legacyViewEventPrefixes: [],
   },

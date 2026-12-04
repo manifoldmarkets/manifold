@@ -106,16 +106,18 @@ const rateSummary =
       : undefined
   }
 
+// lastDay: the latest day there is a funnel row for. Passed in so every
+// page's metrics end on the same day, even if a row lacks one page.
 export function getSurfaceFunnelMetrics(
   days: FunnelDay[],
-  surface: StatSurface
+  surface: StatSurface,
+  lastDay: string | undefined = days[days.length - 1]?.date
 ): StatMetric[] {
   const { label, sidebarNote } = STAT_SURFACE_DEFINITIONS[surface]
-  // Every tile and chart ends on the latest day there is a funnel for, like
-  // the By day table. A rate has no point on a day with nobody to convert,
-  // and a link that has gone (Midterms' sidebar link) has none since, so its
-  // own last point can be weeks old.
-  const lastDay = days[days.length - 1]?.date
+  // Every tile and chart ends on lastDay, like the By day table. A rate has
+  // no point on a day with nobody to convert, and a link that has gone
+  // (Midterms' sidebar link) has none since, so its own last point can be
+  // weeks old.
   const firstTracked = days.find((d) => d.trades != null)?.date
   const trackingNote = firstTracked
     ? `Trades on ${label} pages are counted from ${dayjs(firstTracked).format(
