@@ -12,6 +12,7 @@ import {
   calculateCpmmMultiArbitrageSellYesEqually,
   calculateCpmmMultiArbitrageYesBets,
   CpmmMulti2InvariantError,
+  MultiCpmmMechanism,
   verifyCpmmMulti2BetResult,
 } from './calculate-cpmm-arbitrage'
 import { getFeeTotal, getTakerFee, noFees } from './fees'
@@ -33,7 +34,8 @@ describe('calculateCpmmMultiArbitrageBet', () => {
       undefined,
       [],
       { user1: 100, user2: 100, user3: 100 },
-      noFees
+      noFees,
+      'cpmm-multi-1'
     )
     const { newBetResult, otherBetResults } = result
     const pools = [
@@ -61,7 +63,8 @@ describe('calculateCpmmMultiArbitrageBet', () => {
       undefined,
       [],
       { user1: 100, user2: 100, user3: 100 },
-      noFees
+      noFees,
+      'cpmm-multi-1'
     )
     const { newBetResult, otherBetResults } = result
 
@@ -106,7 +109,8 @@ describe('calculateCpmmMultiArbitrageBet', () => {
       undefined,
       unfilledBets,
       { maker: makerBalance },
-      noFees
+      noFees,
+      'cpmm-multi-1'
     )
 
     const totalMakerSpent = getMakerSpent(result, 'maker')
@@ -133,7 +137,8 @@ describe('calculateCpmmMultiArbitrageBet', () => {
       undefined,
       unfilledBets,
       { maker: makerBalance },
-      noFees
+      noFees,
+      'cpmm-multi-1'
     )
 
     const totalMakerSpent = getMakerSpent(result, 'maker')
@@ -162,7 +167,8 @@ describe('calculateCpmmMultiSumsToOneSale', () => {
       undefined,
       [],
       {},
-      noFees
+      noFees,
+      'cpmm-multi-1'
     )
     const { newBetResult, otherBetResults } = result
 
@@ -208,7 +214,8 @@ describe('calculateCpmmMultiSumsToOneSale', () => {
       undefined,
       [],
       {},
-      noFees
+      noFees,
+      'cpmm-multi-1'
     )
     const { newBetResult, otherBetResults } = result
 
@@ -251,7 +258,8 @@ describe('calculateCpmmMultiSumsToOneSale', () => {
       undefined,
       [],
       {},
-      noFees
+      noFees,
+      'cpmm-multi-1'
     )
     const { newBetResult, otherBetResults, buyAmount } = result
     const sellFee =
@@ -282,7 +290,8 @@ describe('calculateCpmmMultiSumsToOneSale', () => {
       undefined,
       [],
       {},
-      noFees
+      noFees,
+      'cpmm-multi-1'
     )
     const { newBetResult, otherBetResults, buyAmount } = result
     const sellFee =
@@ -796,7 +805,8 @@ describe('calculateCpmmMultiArbitrageBet — per-answer p (cpmm-multi-2)', () =>
         undefined,
         [],
         {},
-        noFees
+        noFees,
+        'cpmm-multi-2'
       )
       const probs = probsAfterBet(result, answers)
       expect(sumBy(probs, (p) => p)).toBeCloseTo(1, 6)
@@ -830,7 +840,8 @@ describe('calculateCpmmMultiArbitrageBet — per-answer p (cpmm-multi-2)', () =>
         undefined,
         [],
         {},
-        noFees
+        noFees,
+        'cpmm-multi-2'
       )
       const probs = probsAfterBet(result, answers)
       expected.forEach((e, i) => expect(probs[i]).toBeCloseTo(e, 6))
@@ -1145,7 +1156,8 @@ describe('calculateCpmmMultiArbitrageBet — degenerate cpmm-multi-1 pools', () 
         undefined,
         [],
         {},
-        noFees
+        noFees,
+        'cpmm-multi-1'
       )
     } catch (e) {
       caught = e
@@ -1189,7 +1201,8 @@ describe('calculateCpmmMultiSumsToOneSale — cpmm-multi-2 next to a resting lim
       undefined,
       [resting],
       {},
-      noFees
+      noFees,
+      'cpmm-multi-2'
     )
     expect(saleValue).toBeGreaterThan(0)
     expect(saleValue).toBeLessThan(6.522611723549393 * 0.61)
@@ -1228,7 +1241,8 @@ describe('calculateCpmmMultiSumsToOneSale — cpmm-multi-2 next to a resting lim
       undefined,
       [resting],
       {},
-      noFees
+      noFees,
+      'cpmm-multi-2'
     )
     expect(saleValue).toBeGreaterThan(0)
     expect(saleValue).toBeLessThan(0.5 * 0.61)
@@ -1265,7 +1279,8 @@ describe('calculateCpmmMultiSumsToOneSale — cpmm-multi-2 next to a resting lim
         undefined,
         [resting],
         {},
-        noFees
+        noFees,
+        'cpmm-multi-2'
       )
       expect(saleValue / shares).toBeCloseTo(0.69, 6)
     }
@@ -1309,7 +1324,8 @@ describe('calculateCpmmMultiSumsToOneSale — cpmm-multi-2 next to a resting lim
         undefined,
         resting,
         {},
-        noFees
+        noFees,
+        'cpmm-multi-2'
       )
     const pools = new Map(
       [
@@ -1400,7 +1416,8 @@ describe('calculateCpmmMultiArbitrageBet — a maker short of balance across leg
     answers: Answer[],
     outcome: 'YES' | 'NO',
     unfilled: LimitBet[],
-    betAmount: number
+    betAmount: number,
+    mechanism: MultiCpmmMechanism
   ) => {
     const makerBalance = 60
     const result = calculateCpmmMultiArbitrageBet(
@@ -1411,7 +1428,8 @@ describe('calculateCpmmMultiArbitrageBet — a maker short of balance across leg
       undefined,
       unfilled,
       { maker: makerBalance },
-      noFees
+      noFees,
+      mechanism
     )
     const { newBetResult, otherBetResults } = result
     // Positive control: the maker fills the first leg and runs out before
@@ -1451,21 +1469,21 @@ describe('calculateCpmmMultiArbitrageBet — a maker short of balance across leg
 
   it('cpmm-multi-1: a YES buy redeems only the NO the legs bought', () => {
     const answers = multi1()
-    check(answers, 'YES', restingYes(answers), 200)
+    check(answers, 'YES', restingYes(answers), 200, 'cpmm-multi-1')
   })
 
   it('cpmm-multi-1: a NO buy redeems only the YES the legs bought', () => {
     const answers = multi1()
-    check(answers, 'NO', restingNo(answers), 200)
+    check(answers, 'NO', restingNo(answers), 200, 'cpmm-multi-1')
   })
 
   it('cpmm-multi-2: a YES buy redeems only the NO the legs bought', () => {
     const answers = multi2()
-    check(answers, 'YES', restingYes(answers), 200)
+    check(answers, 'YES', restingYes(answers), 200, 'cpmm-multi-2')
   })
 
   it('cpmm-multi-2: a NO buy redeems only the YES the legs bought', () => {
     const answers = multi2()
-    check(answers, 'NO', restingNo(answers), 200)
+    check(answers, 'NO', restingNo(answers), 200, 'cpmm-multi-2')
   })
 })

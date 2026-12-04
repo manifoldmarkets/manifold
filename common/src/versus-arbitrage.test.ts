@@ -61,7 +61,8 @@ describe('versus market: NO on the first answer equals YES on the second', () =>
         undefined,
         [],
         {},
-        noFees
+        noFees,
+        'cpmm-multi-2'
       )
       const yesOnB = calculateCpmmMultiArbitrageBet(
         make(),
@@ -71,7 +72,8 @@ describe('versus market: NO on the first answer equals YES on the second', () =>
         undefined,
         [],
         {},
-        noFees
+        noFees,
+        'cpmm-multi-2'
       )
 
       const poolsNoOnA = poolsOf(noOnA)

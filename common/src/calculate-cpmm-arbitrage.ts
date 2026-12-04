@@ -48,14 +48,17 @@ const isArbitrageZero = (amount: number, scale: number, generalP: boolean) =>
 // way on a small bet, and it cancels to 0 or below once the answer being bought
 // is lost in the rounding of the others' probabilities. cpmm-multi-2 starts from
 // the bet amount instead and doubles until the comparator turns positive, so the
-// search bisects an interval within a factor of two of the answer.
+// search bisects an interval within a factor of two of the answer. `generalP`
+// picks the second: hasGeneralP for a trade's first solve, always for the
+// solve again (priceLedArbitrage), which can need far more shares than the bet
+// (an answer bought from 1e-9 at once).
 const shareSearchBounds = (
-  answers: Answer[],
+  generalP: boolean,
   betAmount: number,
   priceBound: number,
   comparator: (shares: number) => number
 ) => {
-  if (!hasGeneralP(answers)) return { min: 0, max: priceBound }
+  if (!generalP) return { min: 0, max: priceBound }
   if (!(betAmount > 0)) return { min: 0, max: 0 }
   let min = 0
   let max = betAmount
@@ -74,8 +77,9 @@ const shareSearchBounds = (
 
 // The searches leave a cpmm-multi-2 market's probabilities within about 1e-13
 // of summing to one. A single-answer buy or sale that misses by more than
-// SUM_TO_ONE_TOLERANCE is solved again (priceLedArbitrage, splitSaleExactly),
-// and placeBet refuses one that still misses by more than SUM_TO_ONE_REFUSAL
+// SUM_TO_ONE_TOLERANCE (at p = 0.5, by more than placeBet takes: see
+// resolveBound) is solved again (priceLedArbitrage, splitSaleExactly), and
+// placeBet refuses one that still misses by more than SUM_TO_ONE_REFUSAL
 // (cpmmMultiTradeMissesSumToOne). Multi-sell and multi-bet aren't solved again;
 // they're refused on the same test, over all their results (poolsAfterResults).
 const SUM_TO_ONE_TOLERANCE = 1e-9
@@ -85,26 +89,63 @@ export const CPMM_MULTI_2_UNPRICED_ERROR =
 const sumToOneError = (legs: Parameters<typeof probAfterFill>[0][]) =>
   Math.abs(1 - sumBy(legs, probAfterFill))
 
+// The sum of a sum-to-one market's unresolved probabilities, each answer
+// priced at `poolOf(answer)`. Only unresolved answers count, as cpmm-multi-2
+// reserves resolving linked answers NO one at a time (see CPMMMulti in
+// contract.ts).
+const unresolvedProbSum = (
+  answers: Answer[],
+  poolOf: (a: Answer) => { [outcome: string]: number }
+) =>
+  sumBy(
+    answers.filter((a) => !a.resolution),
+    (a) => getCpmmProbability(poolOf(a), answerP(a))
+  )
+
+// How far from summing to one placeBet lets a trade leave a market:
+// SUM_TO_ONE_REFUSAL, or as far as the trade found it if that's further.
+const refusalBound = (answers: Answer[]) =>
+  Math.max(
+    SUM_TO_ONE_REFUSAL,
+    Math.abs(
+      unresolvedProbSum(answers, (a) => ({ YES: a.poolYes, NO: a.poolNo })) - 1
+    )
+  )
+
 // Whether a trade leaves a sum-to-one market's probabilities further from
-// summing to one than SUM_TO_ONE_REFUSAL and than it found them. `poolsAfter`
-// holds the pools of the answers it traded, by id; the rest keep theirs. Only
-// unresolved answers count, as cpmm-multi-2 reserves resolving linked answers
-// NO one at a time (see CPMMMulti in contract.ts).
+// summing to one than refusalBound. `poolsAfter` holds the pools of the
+// answers it traded, by id; the rest keep theirs.
 export const cpmmMultiTradeMissesSumToOne = (
   answers: Answer[],
   poolsAfter: { [answerId: string]: { [outcome: string]: number } }
 ) => {
-  const unresolved = answers.filter((a) => !a.resolution)
-  const sumOf = (poolOf: (a: Answer) => { [outcome: string]: number }) =>
-    sumBy(unresolved, (a) => getCpmmProbability(poolOf(a), answerP(a)))
-  const before = sumOf((a) => ({ YES: a.poolYes, NO: a.poolNo }))
-  const after = sumOf(
+  const after = unresolvedProbSum(
+    answers,
     (a) => poolsAfter[a.id] ?? { YES: a.poolYes, NO: a.poolNo }
   )
-  return (
-    Math.abs(after - 1) > Math.max(SUM_TO_ONE_REFUSAL, Math.abs(before - 1))
-  )
+  return Math.abs(after - 1) > refusalBound(answers)
 }
+
+// The mechanisms a linked (sum-to-one) market trades on.
+export type MultiCpmmMechanism = 'cpmm-multi-1' | 'cpmm-multi-2'
+
+// How far from summing to one a single-answer trade's first solve may leave
+// the market before it's solved again (checkSumsToOne, splitSaleExactly), or
+// undefined if it never is:
+// - at a general p (hasGeneralP), SUM_TO_ONE_TOLERANCE;
+// - on cpmm-multi-2 with every answer still at p = 0.5 (a new market until
+//   liquidity floats a p, and one converted from cpmm-multi-1), only past
+//   refusalBound. Its first solve is cpmm-multi-1's, as hasGeneralP picks, so
+//   every trade placeBet takes is exactly what cpmm-multi-1 gives. Only one
+//   placeBet would refuse, as a big buy of a long shot, is solved again, with
+//   the searches a general p uses;
+// - on cpmm-multi-1, never: it trades exactly as it always has.
+const resolveBound = (answers: Answer[], mechanism: MultiCpmmMechanism) =>
+  hasGeneralP(answers)
+    ? SUM_TO_ONE_TOLERANCE
+    : mechanism === 'cpmm-multi-2'
+    ? refusalBound(answers)
+    : undefined
 
 // The pools a trade written as several bet results leaves, by answer id, in
 // the order executeNewBetResult writes them: each result's other answers, then
@@ -204,7 +245,6 @@ const buyToPrice = (
 // leg buys it to exactly that (`legsAt`). The search is then for the most
 // shares the bet affords, and the cost of that moves smoothly with `shares`.
 const priceLedArbitrage = <T>(
-  answers: Answer[],
   betAmount: number,
   legsAt: (shares: number) => T | undefined
 ) => {
@@ -218,12 +258,7 @@ const priceLedArbitrage = <T>(
     }
     return -1
   }
-  const { min, max } = shareSearchBounds(
-    answers,
-    betAmount,
-    betAmount,
-    comparator
-  )
+  const { min, max } = shareSearchBounds(true, betAmount, betAmount, comparator)
   // Down to adjacent floats: a leg priced by a sliver of its pool can make the
   // last few halvings worth a noticeable part of the bet.
   binarySearch(min, max, comparator, 200)
@@ -231,18 +266,21 @@ const priceLedArbitrage = <T>(
 }
 
 // cpmm-multi-2: keep a single-answer buy's result while its probabilities sum
-// to one; otherwise solve it price-led, and keep whichever is closer.
+// to one to within resolveBound; otherwise solve it price-led, and keep
+// whichever is closer.
 const checkSumsToOne = <T>(
   answers: Answer[],
+  mechanism: MultiCpmmMechanism,
   betAmount: number,
   result: T,
   legsOf: (result: T) => Parameters<typeof probAfterFill>[0][],
   priceLedLegsAt: (shares: number) => T | undefined
 ) => {
-  if (!hasGeneralP(answers)) return result
+  const bound = resolveBound(answers, mechanism)
+  if (bound === undefined) return result
   const error = sumToOneError(legsOf(result))
-  if (error <= SUM_TO_ONE_TOLERANCE) return result
-  const priceLed = priceLedArbitrage(answers, betAmount, priceLedLegsAt)
+  if (error <= bound) return result
+  const priceLed = priceLedArbitrage(betAmount, priceLedLegsAt)
   return priceLed && sumToOneError(legsOf(priceLed)) < error ? priceLed : result
 }
 
@@ -252,17 +290,31 @@ const checkSumsToOne = <T>(
 // total - own. Once an answer in the sale has an all-but-empty pool, as one
 // split off a tiny Other has after it's bought up, the last bits of its leg's
 // shares move it a long way, and the probabilities miss summing to one. Past
-// SUM_TO_ONE_TOLERANCE, search each leg's shares directly, down to adjacent
-// floats, and keep the closest. `sumErrorAt` is signed, and positive while
-// `own` is too many.
-const splitSaleExactly = (
+// resolveBound, search each leg's shares directly, down to adjacent floats,
+// and keep the closest. `sumErrorAt` is signed, and positive while `own` is
+// too many.
+const saleSplit = (
+  answers: Answer[],
+  mechanism: MultiCpmmMechanism,
   total: number,
   own: number,
   sumErrorAt: (own: number, others: number) => number
 ) => {
+  const bound = resolveBound(answers, mechanism)
+  return bound === undefined
+    ? { own, others: total - own }
+    : splitSaleExactly(total, own, sumErrorAt, bound)
+}
+
+const splitSaleExactly = (
+  total: number,
+  own: number,
+  sumErrorAt: (own: number, others: number) => number,
+  bound: number
+) => {
   let best = { own, others: total - own }
   let error = Math.abs(sumErrorAt(own, total - own))
-  if (error <= SUM_TO_ONE_TOLERANCE) return best
+  if (error <= bound) return best
   const ownSearched = binarySearch(
     0,
     total,
@@ -316,7 +368,11 @@ export function calculateCpmmMultiArbitrageBet(
   initialLimitProb: number | undefined,
   unfilledBets: LimitBet[],
   balanceByUserId: { [userId: string]: number },
-  collectedFees: Fees
+  collectedFees: Fees,
+  // The market's mechanism: pass contract.mechanism. Required, as for
+  // calculateCpmmMultiArbitrageYesBets, so a preview can't price a
+  // cpmm-multi-2 market as cpmm-multi-1 (see resolveBound).
+  mechanism: MultiCpmmMechanism
 ) {
   const limitProb =
     initialLimitProb !== undefined
@@ -342,7 +398,8 @@ export function calculateCpmmMultiArbitrageBet(
           limitProb,
           unfilledBets,
           balanceByUserId,
-          collectedFees
+          collectedFees,
+          mechanism
         )
       : calculateCpmmMultiArbitrageBetNo(
           answers,
@@ -351,7 +408,8 @@ export function calculateCpmmMultiArbitrageBet(
           limitProb,
           unfilledBets,
           balanceByUserId,
-          collectedFees
+          collectedFees,
+          mechanism
         )
   if (floatingEqual(sumBy(result.newBetResult.takers, 'amount'), 0)) {
     // No trades matched.
@@ -1211,7 +1269,8 @@ function calculateCpmmMultiArbitrageBetYes(
   limitProb: number | undefined,
   unfilledBets: LimitBet[],
   balanceByUserId: { [userId: string]: number },
-  collectedFees: Fees
+  collectedFees: Fees,
+  mechanism: MultiCpmmMechanism
 ) {
   const startTime = Date.now()
   const unfilledBetsByAnswer = groupBy(unfilledBets, (bet) => bet.answerId)
@@ -1249,7 +1308,7 @@ function calculateCpmmMultiArbitrageBetYes(
     return diff
   }
   const { min, max } = shareSearchBounds(
-    answers,
+    hasGeneralP(answers),
     betAmount,
     maxNoShares,
     comparator
@@ -1283,6 +1342,7 @@ function calculateCpmmMultiArbitrageBetYes(
 
   const { noBetResults, yesBetResult } = checkSumsToOne(
     answers,
+    mechanism,
     betAmount,
     result,
     (r) => [...r.noBetResults, r.yesBetResult],
@@ -1485,7 +1545,8 @@ function calculateCpmmMultiArbitrageBetNo(
   limitProb: number | undefined,
   unfilledBets: LimitBet[],
   balanceByUserId: { [userId: string]: number },
-  collectedFees: Fees
+  collectedFees: Fees,
+  mechanism: MultiCpmmMechanism
 ) {
   const startTime = Date.now()
   const unfilledBetsByAnswer = groupBy(unfilledBets, (bet) => bet.answerId)
@@ -1522,7 +1583,7 @@ function calculateCpmmMultiArbitrageBetNo(
     return diff
   }
   const { min, max } = shareSearchBounds(
-    answers,
+    hasGeneralP(answers),
     betAmount,
     maxYesShares,
     comparator
@@ -1552,6 +1613,7 @@ function calculateCpmmMultiArbitrageBetNo(
   }
   const { yesBetResults, noBetResult } = checkSumsToOne(
     answers,
+    mechanism,
     betAmount,
     result,
     (r) => [...r.yesBetResults, r.noBetResult],
@@ -1869,7 +1931,8 @@ export function calculateCpmmMultiArbitrageSellNo(
   limitProb: number | undefined,
   unfilledBets: LimitBet[],
   balanceByUserId: { [userId: string]: number },
-  collectedFees: Fees
+  collectedFees: Fees,
+  mechanism: MultiCpmmMechanism
 ) {
   const startTime = Date.now()
   const unfilledBetsByAnswer = groupBy(unfilledBets, (bet) => bet.answerId)
@@ -1940,11 +2003,13 @@ export function calculateCpmmMultiArbitrageSellNo(
   const searched = binarySearch(0, noShares, (yesShares) =>
     sumErrorAt(yesShares, noShares - yesShares)
   )
-  const { own: yesShares, others: noSharesInOtherAnswers } = hasGeneralP(
-    answers
+  const { own: yesShares, others: noSharesInOtherAnswers } = saleSplit(
+    answers,
+    mechanism,
+    noShares,
+    searched,
+    sumErrorAt
   )
-    ? splitSaleExactly(noShares, searched, sumErrorAt)
-    : { own: searched, others: noShares - searched }
   const yesAmount = calculateAmountToBuySharesFixedP(
     { pool, p: answerP(answerToSell), collectedFees },
     yesShares,
@@ -2074,7 +2139,8 @@ export function calculateCpmmMultiArbitrageSellYes(
   limitProb: number | undefined,
   unfilledBets: LimitBet[],
   balanceByUserId: { [userId: string]: number },
-  collectedFees: Fees
+  collectedFees: Fees,
+  mechanism: MultiCpmmMechanism
 ) {
   const startTime = Date.now()
   const unfilledBetsByAnswer = groupBy(unfilledBets, (bet) => bet.answerId)
@@ -2141,11 +2207,13 @@ export function calculateCpmmMultiArbitrageSellYes(
   const searched = binarySearch(0, yesShares, (noShares) =>
     sumErrorAt(noShares, yesShares - noShares)
   )
-  const { own: noShares, others: yesSharesInOtherAnswers } = hasGeneralP(
-    answers
+  const { own: noShares, others: yesSharesInOtherAnswers } = saleSplit(
+    answers,
+    mechanism,
+    yesShares,
+    searched,
+    sumErrorAt
   )
-    ? splitSaleExactly(yesShares, searched, sumErrorAt)
-    : { own: searched, others: yesShares - searched }
   const noAmount = calculateAmountToBuySharesFixedP(
     { pool, p: answerP(answerToSell), collectedFees },
     noShares,

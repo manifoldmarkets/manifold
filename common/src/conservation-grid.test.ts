@@ -346,7 +346,8 @@ class Sim {
       undefined,
       this.unfilled,
       {},
-      noFees
+      noFees,
+      'cpmm-multi-2'
     )
     this.guardPools([
       res.newBetResult.cpmmState.pool,
@@ -470,7 +471,8 @@ class Sim {
         undefined,
         this.unfilled,
         {},
-        noFees
+        noFees,
+        'cpmm-multi-2'
       )
     this.guardPools([
       newBetResult.cpmmState.pool,

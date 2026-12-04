@@ -29,6 +29,7 @@ import {
 import {
   calculateCpmmMultiArbitrageSellNo,
   calculateCpmmMultiArbitrageSellYes,
+  MultiCpmmMechanism,
 } from './calculate-cpmm-arbitrage'
 import { Answer, answerP } from './answer'
 import { MarketContract, MAX_CPMM_PROB, MIN_CPMM_PROB } from 'common/contract'
@@ -702,7 +703,10 @@ export function calculateCpmmMultiSumsToOneSale(
   limitProb: number | undefined,
   unfilledBets: LimitBet[],
   balanceByUserId: { [userId: string]: number },
-  collectedFees: Fees
+  collectedFees: Fees,
+  // The market's mechanism: pass contract.mechanism (see
+  // calculateCpmmMultiArbitrageBet).
+  mechanism: MultiCpmmMechanism
 ) {
   // Snap floating-point dust (e.g. -4.44e-16) to an exact zero no-op so it
   // can't invert the arbitrage binary search into NaN. Zero must stay legal:
@@ -722,7 +726,8 @@ export function calculateCpmmMultiSumsToOneSale(
           limitProb,
           unfilledBets,
           balanceByUserId,
-          collectedFees
+          collectedFees,
+          mechanism
         )
       : calculateCpmmMultiArbitrageSellNo(
           answers,
@@ -731,7 +736,8 @@ export function calculateCpmmMultiSumsToOneSale(
           limitProb,
           unfilledBets,
           balanceByUserId,
-          collectedFees
+          collectedFees,
+          mechanism
         )
 
   const buyAmount = sumBy(newBetResult.takers, (taker) => taker.amount)
