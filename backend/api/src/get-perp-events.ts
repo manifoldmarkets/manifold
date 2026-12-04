@@ -6,6 +6,13 @@ import { APIError, APIHandler } from './helpers/endpoint'
 // neither is a user trade, and showing their null user as "anon" spams and
 // misrepresents the public Trades tab. Funding is surfaced by its chart, while
 // each affected ADL position already has its own user-attributed event.
+//
+// Public tapes (no userId: a market's Trades tab, the /perps hub) also drop
+// partial ADL trims. While price sits on the ADL boundary every oracle tick
+// shaves each winning position by a sliver, writing one row per holder per
+// tick ("0.0% position reduced"), which buries the real trades. They aren't
+// trades: the owner is notified and still sees them in their own history
+// (userId set). Full ADL closes carry a payout and stay, like liquidations.
 // Used by the Trades tab and user position history.
 export const getPerpEvents: APIHandler<'get-perp-events'> = async (body) => {
   const { contractId, userId, beforeId, limit = 50, excludeApi } = body
@@ -44,6 +51,9 @@ export const getPerpEvents: APIHandler<'get-perp-events'> = async (body) => {
         and e.event_type <> 'funding'
         and e.user_id is not null
         and ($2::text is null or e.user_id = $2::text)
+        and ($2::text is not null
+             or e.event_type <> 'adl'
+             or e.data->>'payout' is not null)
         and ($3::bigint is null or e.id < $3::bigint)
         and ($5::boolean is not true or e.data->>'isApi' is distinct from 'true')
       order by e.id desc

@@ -302,8 +302,13 @@ const EventRow = (props: {
               : `${formatMoneyPrecise(liquidationMarginLost)} margin lost`}
           </span>
         ) : partialAdlReduction != null ? (
+          // The API leaves trims out of public tapes; this covers an API that
+          // predates that. A real cut never reads as "0.0%".
           <span className="font-medium text-amber-600">
-            {(partialAdlReduction * 100).toFixed(1)}% position reduced
+            {partialAdlReduction > 0 && partialAdlReduction < 0.0005
+              ? '<0.1%'
+              : `${(partialAdlReduction * 100).toFixed(1)}%`}{' '}
+            position reduced
           </span>
         ) : marginOrPayout != null ? (
           // Payouts and PnL are fractional and match the position history

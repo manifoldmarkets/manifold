@@ -1772,12 +1772,15 @@ export const API = (_apiTypeCheck = {
         // the /perps hub's activity feed. Exactly one of contractId /
         // contractIds.
         contractIds: z.array(z.string().min(1)).min(1).max(50).optional(),
+        // One user's history. Without it the tape leaves out partial ADL
+        // trims (adl rows with no payout): one per winning holder per tick
+        // while price sits on the ADL boundary. Full ADL closes always stay.
         userId: z.string().min(1).optional(),
         beforeId: z.coerce.number().int().optional(),
         limit: z.coerce.number().int().positive().max(200).optional(),
-        // Drops trades placed with an API key. Liquidations and ADL stay:
-        // they aren't anyone's order. Events written before the flag shipped
-        // carry no marker and read as manual.
+        // Drops trades placed with an API key. Liquidations and ADL closes
+        // stay: they aren't anyone's order. Events written before the flag
+        // shipped carry no marker and read as manual.
         excludeApi: coerceBoolean.optional(),
       })
       .strict()
