@@ -440,13 +440,14 @@ describe('cpmm-multi-2 at p = 0.5 on a market already off summing to one', () =>
 })
 
 describe('cpmm-multi-2 at p = 0.5: seeded trades against cpmm-multi-1', () => {
-  it('keeps every trade placeBet takes today, and prices the ones it refuses', () => {
+  it('keeps every trade placeBet takes today, and prices most it refuses', () => {
     const r = mulberry32(20261204)
     const changed: object[] = []
     const unpriced: object[] = []
     let taken = 0
     let takenOffByMoreThan1e9 = 0
     let refused = 0
+    let rescued = 0
     let failed = 0
     for (let i = 0; i < 300; i++) {
       const t = randomTrade(r)
@@ -469,13 +470,21 @@ describe('cpmm-multi-2 at p = 0.5: seeded trades against cpmm-multi-1', () => {
         }
       } else {
         refused++
+        // Priced to sum to one within 1e-9, or left exactly as cpmm-multi-1
+        // leaves it, for placeBet to refuse as it does today.
         const after = v2.result && poolsAfter(v2.result, t.answer.id)
         if (
-          !after ||
-          cpmmMultiTradeMissesSumToOne(t.answers, after) ||
-          sumToOneError(t.answers, after) > 1e-9
+          after &&
+          !cpmmMultiTradeMissesSumToOne(t.answers, after) &&
+          sumToOneError(t.answers, after) <= 1e-9
         )
-          unpriced.push({ i, amount: t.amount, prob: t.answer.prob })
+          rescued++
+        else
+          try {
+            expect(v2.result).toEqual(v1.result)
+          } catch {
+            unpriced.push({ i, amount: t.amount, prob: t.answer.prob })
+          }
       }
     }
     expect(changed).toEqual([])
@@ -486,6 +495,7 @@ describe('cpmm-multi-2 at p = 0.5: seeded trades against cpmm-multi-1', () => {
     expect(taken).toBeGreaterThan(200)
     expect(takenOffByMoreThan1e9).toBeGreaterThan(0)
     expect(refused).toBeGreaterThan(3)
+    expect(rescued).toBeGreaterThan(refused / 2)
     expect(failed).toBeLessThan(30)
   })
 })
@@ -640,5 +650,145 @@ describe('cpmm-multi-2 at p = 0.5 next to a resting order below the pool price',
     expect(server('cpmm-multi-2').newBet.fills).toEqual(
       preview('cpmm-multi-2').newBetResult.takers
     )
+  })
+})
+
+describe('cpmm-multi-2 at p = 0.5: a second solve that is unsound is not taken', () => {
+  // Markets whose pools are next to empty on one side. A second solve that
+  // would credit shares its legs didn't buy, sell more than was asked, spend a
+  // maker's balance twice, drain a pool, or stop short of the bet is dropped
+  // for cpmm-multi-1's first solve, which placeBet refuses as it does today.
+  // A trade placeBet takes is cpmm-multi-1's whatever the answers' order.
+  const market = (probs: number[], ks: number[]) =>
+    probs.map((prob, i) => {
+      const a = getAnswer(i, prob, ks[i])
+      return {
+        ...a,
+        prob: getCpmmProbability({ YES: a.poolYes, NO: a.poolNo }, 0.5),
+      }
+    })
+  const base = {
+    isSale: false,
+    limitProb: undefined,
+    book: [] as LimitBet[],
+    balances: {} as { [userId: string]: number },
+  }
+  const cases: [string, () => Trade, boolean][] = [
+    [
+      'a sale of more shares than asked',
+      () => {
+        const answers = market(
+          [1e-13, 0.34999999999996495, 0.6499999999999351],
+          [10000, 1e-10, 100]
+        )
+        const answer = answers[0]
+        return {
+          ...base,
+          answers,
+          answer,
+          outcome: 'NO',
+          isSale: true,
+          amount: 100_000,
+        }
+      },
+      true,
+    ],
+    [
+      'a buy crediting shares its legs did not buy',
+      () => {
+        const answers = market([1e-12, 0.6 - 1e-12, 0.4], [100, 1, 1e-6])
+        return {
+          ...base,
+          answers,
+          answer: answers[2],
+          outcome: 'NO',
+          amount: 1,
+        }
+      },
+      true,
+    ],
+    [
+      'a buy placeBet takes, summed in another order',
+      () => {
+        const answers = market(
+          [1e-9, 0.4, 0.599999999],
+          [18856518.053438775, 100, 100]
+        )
+        return {
+          ...base,
+          answers,
+          answer: answers[0],
+          outcome: 'YES',
+          amount: 100,
+        }
+      },
+      false,
+    ],
+    [
+      'a buy that stops short of a resting order it can afford',
+      () => {
+        const answers = longShotMarket()
+        return {
+          ...base,
+          answers,
+          answer: answers[0],
+          outcome: 'YES',
+          amount: 100,
+          book: [getOrder('o', 'maker', answers[0], 'NO', 1000, 0.3)],
+          balances: { maker: 1000 },
+        }
+      },
+      true,
+    ],
+    [
+      "a sale spending a maker's balance on three legs",
+      () => {
+        const answers = market([0.3, 0.4, 0.3], [1e-14, 100, 100])
+        return {
+          ...base,
+          answers,
+          answer: answers[1],
+          outcome: 'YES',
+          isSale: true,
+          amount: 10_000,
+          book: [
+            getOrder('o1', 'm', answers[0], 'NO', 10_000, 0.31),
+            getOrder('o2', 'm', answers[1], 'YES', 10_000, 0.4),
+            getOrder('o3', 'm', answers[2], 'NO', 10_000, 0.3),
+          ],
+          balances: { m: 1 },
+        }
+      },
+      true,
+    ],
+    [
+      'a buy that leaves a pool drained',
+      () => {
+        const answers = market([0.01, 0.2, 0.79], [1e-20, 1e-12, 1e7])
+        return {
+          ...base,
+          answers,
+          answer: answers[0],
+          outcome: 'YES',
+          amount: 1,
+          book: [
+            getOrder('o1', 'maker', answers[1], 'YES', 1000, 0.4),
+            getOrder('o2', 'maker', answers[0], 'NO', 2000, 0.25),
+          ],
+          balances: { maker: 1000 },
+        }
+      },
+      true,
+    ],
+  ]
+
+  it.each(cases)('%s', (_, tradeOf, refused) => {
+    const t = tradeOf()
+    const v1 = trade(t, 'cpmm-multi-1') as TradeResult
+    const v2 = trade(t, 'cpmm-multi-2') as TradeResult
+    expect(v2).toEqual(v1)
+    expect(
+      cpmmMultiTradeMissesSumToOne(t.answers, poolsAfter(v2, t.answer.id))
+    ).toBe(refused)
   })
 })

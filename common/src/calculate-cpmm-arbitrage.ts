@@ -7,6 +7,7 @@ import {
   calculateCpmmAmountToProbIncludingFees,
   computeFills,
   getCpmmProbability,
+  isDrainedPool,
 } from './calculate-cpmm'
 import { Fees, getFeesSplit, getTakerFee, noFees, sumAllFees } from './fees'
 import { BINARY_SEARCH_NAN_ERROR, binarySearch, findRoot } from './util/algos'
@@ -128,6 +129,114 @@ export const cpmmMultiTradeMissesSumToOne = (
 
 // The mechanisms a linked (sum-to-one) market trades on.
 export type MultiCpmmMechanism = 'cpmm-multi-1' | 'cpmm-multi-2'
+
+// A leg of a single-answer trade's result: its fills and the pool it leaves.
+type TradeLeg = {
+  outcome: string
+  cpmmState: { pool: { [outcome: string]: number } }
+  takers: { amount: number; shares: number }[]
+  makers: { bet: LimitBet; amount: number; shares: number }[]
+}
+type SingleAnswerTrade = {
+  newBetResult: TradeLeg
+  otherBetResults: (TradeLeg & { answer: Answer })[]
+}
+
+// The pools a single-answer trade in `answerId` leaves, by answer id, as
+// placeBet reads them.
+const tradePools = (answerId: string, result: SingleAnswerTrade) => ({
+  ...Object.fromEntries(
+    result.otherBetResults.map((r) => [r.answer.id, r.cpmmState.pool])
+  ),
+  [answerId]: result.newBetResult.cpmmState.pool,
+})
+
+// Whether a single-answer trade's result can be written as it stands: no
+// pool side drained, no maker filled past their balance, and however the
+// market resolves, the pools, the taker and the makers together pay out
+// exactly what the trade put in, so no share is credited that its legs
+// didn't buy.
+const isSoundTrade = (
+  answers: Answer[],
+  answerId: string,
+  result: SingleAnswerTrade,
+  balanceByUserId: { [userId: string]: number }
+) => {
+  const legs = [
+    { ...result.newBetResult, answerId },
+    ...result.otherBetResults.map((r) => ({ ...r, answerId: r.answer.id })),
+  ]
+  if (legs.some((leg) => isDrainedPool(leg.cpmmState.pool))) return false
+  const makers = legs.flatMap((leg) => leg.makers)
+  const makerSpend = mapValues(
+    groupBy(makers, (m) => m.bet.userId),
+    (fills) => sumBy(fills, 'amount')
+  )
+  if (
+    Object.entries(makerSpend).some(
+      ([userId, spent]) =>
+        !(spent <= (balanceByUserId[userId] ?? 0) * (1 + 1e-9) + 1e-9)
+    )
+  )
+    return false
+  const poolsBefore = Object.fromEntries(
+    answers.map((a) => [a.id, { YES: a.poolYes, NO: a.poolNo }])
+  )
+  const paidIn =
+    sumBy(legs, (leg) => sumBy(leg.takers, 'amount')) + sumBy(makers, 'amount')
+  const poolScale = sumBy(legs, (leg) => sum(Object.values(leg.cpmmState.pool)))
+  const tolerance = 1e-6 * (1 + Math.abs(paidIn)) + 1e-12 * poolScale
+  return answers
+    .filter((a) => !a.resolution)
+    .every(({ id: winner }) => {
+      const pays = (outcome: string, answerId: string) =>
+        (outcome === 'YES') === (answerId === winner)
+      const poolPays = (
+        pool: { [outcome: string]: number } | undefined,
+        answerId: string
+      ) => (answerId === winner ? pool?.YES : pool?.NO) ?? NaN
+      const paidOut = sumBy(
+        legs,
+        (leg) =>
+          poolPays(leg.cpmmState.pool, leg.answerId) -
+          poolPays(poolsBefore[leg.answerId], leg.answerId) +
+          (pays(leg.outcome, leg.answerId) ? sumBy(leg.takers, 'shares') : 0) +
+          sumBy(leg.makers, (m) =>
+            pays(m.bet.outcome, m.bet.answerId ?? leg.answerId) ? m.shares : 0
+          )
+      )
+      return Math.abs(paidOut - paidIn) <= tolerance
+    })
+}
+
+// Solves a single-answer trade in a sum-to-one market. On cpmm-multi-2 while
+// every answer is at p = 0.5, the first solve is cpmm-multi-1's (hasGeneralP),
+// and placeBet refuses one that misses summing to one by more than
+// refusalBound. Only such a trade is solved again (resolveBound), and the
+// second solve is kept only if placeBet would take it, it's sound
+// (isSoundTrade) and `isComplete`; otherwise the first, which placeBet
+// refuses as before. So a trade placeBet takes today is exactly
+// cpmm-multi-1's, whatever the answers' order or rounding.
+export const solveSingleAnswerTrade = <T extends SingleAnswerTrade>(
+  answers: Answer[],
+  answerId: string,
+  mechanism: MultiCpmmMechanism,
+  balanceByUserId: { [userId: string]: number },
+  solve: (mechanism: MultiCpmmMechanism) => T,
+  isComplete: (result: T) => boolean
+): T => {
+  if (mechanism !== 'cpmm-multi-2' || hasGeneralP(answers))
+    return solve(mechanism)
+  const first = solve('cpmm-multi-1')
+  if (!cpmmMultiTradeMissesSumToOne(answers, tradePools(answerId, first)))
+    return first
+  const second = solve('cpmm-multi-2')
+  return !cpmmMultiTradeMissesSumToOne(answers, tradePools(answerId, second)) &&
+    isSoundTrade(answers, answerId, second, balanceByUserId) &&
+    isComplete(second)
+    ? second
+    : first
+}
 
 // How far from summing to one a single-answer trade's first solve may leave
 // the market before it's solved again (checkSumsToOne, splitSaleExactly), or
@@ -389,28 +498,48 @@ export function calculateCpmmMultiArbitrageBet(
   ) {
     return noFillsReturn(outcome, answerToBuy, collectedFees)
   }
-  const result =
-    outcome === 'YES'
-      ? calculateCpmmMultiArbitrageBetYes(
-          answers,
-          answerToBuy,
-          betAmount,
-          limitProb,
-          unfilledBets,
-          balanceByUserId,
-          collectedFees,
-          mechanism
-        )
-      : calculateCpmmMultiArbitrageBetNo(
-          answers,
-          answerToBuy,
-          betAmount,
-          limitProb,
-          unfilledBets,
-          balanceByUserId,
-          collectedFees,
-          mechanism
-        )
+  const result = solveSingleAnswerTrade(
+    answers,
+    answerToBuy.id,
+    mechanism,
+    balanceByUserId,
+    (mechanism) =>
+      outcome === 'YES'
+        ? calculateCpmmMultiArbitrageBetYes(
+            answers,
+            answerToBuy,
+            betAmount,
+            limitProb,
+            unfilledBets,
+            balanceByUserId,
+            collectedFees,
+            mechanism
+          )
+        : calculateCpmmMultiArbitrageBetNo(
+            answers,
+            answerToBuy,
+            betAmount,
+            limitProb,
+            unfilledBets,
+            balanceByUserId,
+            collectedFees,
+            mechanism
+          ),
+    // A buy solved again spends the bet, or as much as takes the answer to
+    // its limit; never more.
+    (result) => {
+      const paid = sumBy(
+        [result.newBetResult, ...result.otherBetResults],
+        (r) => sumBy(r.takers, 'amount')
+      )
+      if (!(paid <= betAmount * (1 + 1e-9))) return false
+      if (paid >= betAmount * (1 - 1e-9)) return true
+      const prob = getCpmmProbability(result.newBetResult.cpmmState.pool, 0.5)
+      return outcome === 'YES'
+        ? prob >= limitProb * (1 - 1e-9)
+        : prob <= limitProb * (1 + 1e-9)
+    }
+  )
   if (floatingEqual(sumBy(result.newBetResult.takers, 'amount'), 0)) {
     // No trades matched.
     const { outcome, answer } = result.newBetResult
