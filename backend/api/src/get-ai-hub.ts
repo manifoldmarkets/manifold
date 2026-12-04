@@ -5,6 +5,7 @@ import {
   AI_CURVE_HUMAN_LEVEL,
   AI_HUB_RULES,
   AI_HUB_TOPIC_SLUGS,
+  AI_WORLD_LINES,
   AiHubData,
   AiHubDeadlineMarket,
   AiHubDeadlineYear,
@@ -12,7 +13,9 @@ import {
   AiHubMarketLink,
   AiHubMilestone,
   AiHubSignals,
+  AiHubWorldLine,
   YearDistribution,
+  YearMarket,
   aiCurveGroups,
   aiDeadlineYear,
   aiPriorDays,
@@ -20,12 +23,14 @@ import {
   getYearDistribution,
   isAiHubEligible,
   pickAiStories,
+  pickAiWorldLines,
   scoreAiMarket,
   summarizeYearMarket,
 } from 'common/ai-hub'
 import {
   Contract,
   MULTI_CPMM_MECHANISMS_SQL,
+  MultiContract,
   isMultiCpmm,
 } from 'common/contract'
 import { HIDE_FROM_NEW_USER_SLUGS } from 'common/envs/constants'
@@ -62,6 +67,13 @@ const DEADLINE_YEARS = 6
 const MAX_DEADLINES_PER_YEAR = 5
 // Odds by year are given this many years out.
 const BY_YEAR_SPAN = 15
+
+// Markets the page names in code: the "what year AGI" ones, and those that
+// can draw a line of "What changes, and when?".
+const NAMED_MARKET_IDS = uniq([
+  ...AI_AGI_MARKET_IDS,
+  ...AI_WORLD_LINES.flatMap((l) => l.marketIds),
+])
 
 let cached: { data: AiHubData; time: number } | undefined
 let building: Promise<AiHubData> | undefined
@@ -357,7 +369,7 @@ export async function buildAiHub(
   const ranked = orderBy(scored, (m) => m.score, 'desc')
 
   // The timelines half: date markets, and yes/no markets by the year they end.
-  const [yearMarketIds, agiMarketIds, deadlineRows] = await Promise.all([
+  const [yearMarketIds, namedMarketIds, deadlineRows] = await Promise.all([
     pg.map(
       `select id from contracts
        where ${IN_AI_TOPICS}
@@ -372,10 +384,11 @@ export async function buildAiHub(
       [...topics, YEAR_MARKET_MIN_TRADERS, YEAR_MARKET_POOL],
       (r: { id: string }) => r.id
     ),
-    // The "what year AGI" markets are named in code, not found by topic, so
-    // each is checked here: one that has since been made private, deleted,
-    // resolved, closed or pushed down by a moderator drops off the page.
-    AI_AGI_MARKET_IDS.length === 0
+    // These markets are named in code, not found by topic, so each is
+    // checked here: one that has since been made private, deleted, resolved,
+    // closed or pushed down by a moderator drops off the page. So does one
+    // that does not exist yet.
+    NAMED_MARKET_IDS.length === 0
       ? []
       : pg.map(
           `select id from contracts
@@ -383,7 +396,7 @@ export async function buildAiHub(
              and ${OPEN_PUBLIC_MANA}
              and ${NOT_PUSHED_DOWN}
              and ${NOT_CLOSING}`,
-          [AI_AGI_MARKET_IDS],
+          [NAMED_MARKET_IDS],
           (r: { id: string }) => r.id
         ),
     pg.manyOrNone<{
@@ -426,7 +439,7 @@ export async function buildAiHub(
     uniq([
       ...storyPool.map((m) => m.contractId),
       ...yearMarketIds,
-      ...agiMarketIds,
+      ...namedMarketIds,
       ...deadlineRows.map((r) => r.id),
     ])
   )
@@ -471,7 +484,7 @@ export async function buildAiHub(
 
   const [shownContracts, yearContracts] = await Promise.all([
     getContractsDirect(shownIds, pg),
-    getContractsDirect(uniq([...yearMarketIds, ...agiMarketIds]), pg),
+    getContractsDirect(uniq([...yearMarketIds, ...namedMarketIds]), pg),
   ])
 
   // Date markets, read as odds by year.
@@ -479,20 +492,11 @@ export async function buildAiHub(
     { length: BY_YEAR_SPAN },
     (_, i) => new Date(now).getUTCFullYear() + i
   )
-  const yearMarkets = yearContracts.flatMap((contract) => {
-    if (!isShowable(contract) || !isMultiCpmm(contract)) return []
-    const dist = getYearDistribution({
-      outcomeType: contract.outcomeType,
-      shouldAnswersSumToOne: contract.shouldAnswersSumToOne,
-      answers: contract.answers.map((a) => ({
-        id: a.id,
-        text: a.text,
-        prob: a.prob,
-        index: a.index,
-        midpoint: a.midpoint,
-        isOther: a.isOther,
-      })),
-    })
+  const openYearContracts = yearContracts.flatMap((contract) =>
+    isShowable(contract) && isMultiCpmm(contract) ? [contract] : []
+  )
+  const yearMarkets = openYearContracts.flatMap((contract) => {
+    const dist = getYearDistribution(toYearMarket(contract))
     return dist ? [{ contract, dist: clipYearDistribution(dist, now) }] : []
   })
   const yearMarketById = keyBy(yearMarkets, (m) => m.contract.id)
@@ -521,10 +525,34 @@ export async function buildAiHub(
     return m ? [toMilestone(m)] : []
   })
 
-  // Every other date market, most traded first, one per story.
+  // "What changes, and when?": each line from the first of its markets that
+  // is open, readable and traded enough.
+  const world = pickAiWorldLines(
+    openYearContracts.map((contract) => ({
+      ...toYearMarket(contract),
+      id: contract.id,
+      creatorId: contract.creatorId,
+      traders: contract.uniqueBettorCount,
+      contract,
+    })),
+    { now, minTraders: YEAR_MARKET_MIN_TRADERS }
+  ).map(
+    ({ key, label, market, byYear }): AiHubWorldLine => ({
+      key,
+      label,
+      ...toLink(market.contract),
+      byYear,
+      contract: { ...market.contract, description: '' },
+    })
+  )
+
+  // Every other date market on the AI topics, most traded first, one per
+  // story. A market that is here only because a line above names it (it may
+  // sit outside those topics) is not a milestone of this page.
+  const topicYearIds = new Set(yearMarketIds)
   const milestoneMarkets: typeof yearMarkets = []
   for (const m of orderBy(
-    yearMarkets,
+    yearMarkets.filter((y) => topicYearIds.has(y.contract.id)),
     (y) => y.contract.uniqueBettorCount,
     'desc'
   )) {
@@ -593,11 +621,28 @@ export async function buildAiHub(
       .filter(isShowable)
       .map((c) => ({ ...c, description: '' })),
     curve,
+    world,
     agi,
     milestones,
     deadlines,
   }
 }
+
+// The parts of a market its answers are read as years from.
+const toYearMarket = (contract: MultiContract): YearMarket => ({
+  outcomeType: contract.outcomeType,
+  shouldAnswersSumToOne: contract.shouldAnswersSumToOne,
+  answers: contract.answers.map((a) => ({
+    id: a.id,
+    text: a.text,
+    prob: a.prob,
+    index: a.index,
+    midpoint: a.midpoint,
+    isOther: a.isOther,
+    resolution: a.resolution,
+    resolutionProbability: a.resolutionProbability,
+  })),
+})
 
 const toLink = (contract: Contract): AiHubMarketLink => ({
   contractId: contract.id,

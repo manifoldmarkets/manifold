@@ -275,14 +275,13 @@ export function AiAgiChart(props: { markets: AiHubMilestone[] }) {
         </svg>
         {hover !== undefined && (
           <div
-            className={clsx(
-              'bg-canvas-0 border-ink-200 dark:border-ink-300 pointer-events-none absolute top-0 z-10 w-56 rounded-lg border p-2 text-xs shadow-md',
-              hover > years.length / 2 ? '-translate-x-full' : ''
-            )}
+            className="bg-canvas-0 border-ink-200 dark:border-ink-300 pointer-events-none absolute top-0 z-10 w-56 rounded-lg border p-2 text-xs shadow-md"
             style={{
-              left: `calc(${(sx(hover) / W) * 100}% + ${
-                hover > years.length / 2 ? -8 : 8
-              }px)`,
+              // Beside the year, on the side with more room, and never off
+              // the chart. 14rem is the box's width (w-56).
+              left: `min(max(0px, calc(${(sx(hover) / W) * 100}% ${
+                hover > years.length / 2 ? '- 8px - 14rem' : '+ 8px'
+              })), calc(100% - 14rem))`,
             }}
           >
             <div className="text-ink-600 pb-1">

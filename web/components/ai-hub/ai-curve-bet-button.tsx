@@ -1,7 +1,7 @@
 import clsx from 'clsx'
 import { capitalize } from 'lodash'
 import Link from 'next/link'
-import { useState } from 'react'
+import { ReactNode, useState } from 'react'
 
 import { AiCurveGroup } from 'common/ai-hub'
 import {
@@ -17,24 +17,25 @@ import { MultiBetDialog } from 'web/components/bet/bet-dialog'
 import { isClosed } from 'web/components/contract/contracts-table'
 import { Col } from 'web/components/layout/col'
 import { MODAL_CLASS, Modal } from 'web/components/layout/modal'
+import { useLiveContract } from 'web/hooks/use-contract'
 import { useUser } from 'web/hooks/use-user'
 import { track } from 'web/lib/service/analytics'
 import { onSignedOutBetPress } from 'web/lib/util/signed-out-bet'
 
 const LOCATION = 'ai hub'
 
-// Bets on one line of the chart: on the market's answers that price it. A
-// number market's ticket opens with those answers picked. Any other market
-// opens its usual ticket, where the answers are picked by hand.
-export function AiCurveBetButton(props: {
+// The Bet button on a row of the page. `dialog` is the ticket it opens for
+// someone signed in; a signed-out press goes to sign-in like every other bet
+// button.
+function AiBetButton(props: {
   contract: MultiContract
-  group: AiCurveGroup
-  // "O(n!)"
+  // What is being bet on, for a screen reader.
+  ariaLabel: string
+  // The row's name, for tracking.
   line: string
-  // When the line gets to human-level AI, to end a sentence: "before 2029".
-  years: string
+  dialog: (setOpen: (open: boolean) => void) => ReactNode
 }) {
-  const { contract, group, line, years } = props
+  const { contract, ariaLabel, line, dialog } = props
   const user = useUser()
   const [open, setOpen] = useState(false)
   if (isClosed(contract) || contract.isResolved) return null
@@ -44,9 +45,7 @@ export function AiCurveBetButton(props: {
       <button
         type="button"
         aria-haspopup="dialog"
-        aria-label={`${capitalize(
-          TRADE_TERM
-        )} on ${line}: human-level AI ${years}`}
+        aria-label={ariaLabel}
         onClick={() => {
           track('bet intent', {
             location: LOCATION,
@@ -65,12 +64,36 @@ export function AiCurveBetButton(props: {
           }
           setOpen(true)
         }}
-        className="bg-primary-600/10 text-primary-700 hover:bg-primary-600 dark:text-primary-300 shrink-0 rounded-md px-3 py-1 text-sm font-semibold transition-colors hover:text-white"
+        className="bg-primary-600/10 text-primary-700 hover:bg-primary-600 shrink-0 rounded-md px-3 py-1 text-sm font-semibold transition-colors hover:text-white"
       >
         {capitalize(TRADE_TERM)}
       </button>
-      {open &&
-        (contract.outcomeType === 'NUMBER' ? (
+      {open && dialog(setOpen)}
+    </>
+  )
+}
+
+// Bets on one line of the chart: on the market's answers that price it. A
+// number market's ticket opens with those answers picked. Any other market
+// opens its usual ticket, where the answers are picked by hand.
+export function AiCurveBetButton(props: {
+  contract: MultiContract
+  group: AiCurveGroup
+  // "O(n!)"
+  line: string
+  // When the line gets to human-level AI, to end a sentence: "before 2029".
+  years: string
+}) {
+  const { contract, group, line, years } = props
+  return (
+    <AiBetButton
+      contract={contract}
+      ariaLabel={`${capitalize(
+        TRADE_TERM
+      )} on ${line}: human-level AI ${years}`}
+      line={line}
+      dialog={(setOpen) =>
+        contract.outcomeType === 'NUMBER' ? (
           <RangeBetDialog
             contract={contract as CPMMNumericContract}
             group={group}
@@ -81,12 +104,50 @@ export function AiCurveBetButton(props: {
         ) : (
           <MultiBetDialog
             contract={contract as CPMMMultiContract}
-            open={open}
+            open
             setOpen={setOpen}
             trackingLocation={LOCATION}
           />
-        ))}
-    </>
+        )
+      }
+    />
+  )
+}
+
+// Bets on the market behind a row: its own ticket, whatever kind of market
+// it is.
+export function AiMarketBetButton(props: {
+  contract: MultiContract
+  // The row's name: "Encryption breaks".
+  line: string
+}) {
+  const { contract, line } = props
+  return (
+    <AiBetButton
+      contract={contract}
+      ariaLabel={`${capitalize(TRADE_TERM)} on ${line}: ${contract.question}`}
+      line={line}
+      dialog={(setOpen) => (
+        <LiveBetDialog contract={contract} setOpen={setOpen} />
+      )}
+    />
+  )
+}
+
+// The page's copy of a market can be a few minutes old. The ticket follows
+// the market itself.
+function LiveBetDialog(props: {
+  contract: MultiContract
+  setOpen: (open: boolean) => void
+}) {
+  const contract = useLiveContract(props.contract)
+  return (
+    <MultiBetDialog
+      contract={contract as CPMMMultiContract | CPMMNumericContract}
+      open
+      setOpen={props.setOpen}
+      trackingLocation={LOCATION}
+    />
   )
 }
 

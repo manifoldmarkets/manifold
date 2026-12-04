@@ -22,6 +22,7 @@ import {
   AiStoryCard,
 } from './ai-story'
 import { AiAgiChart, AiDeadlines, AiMilestones } from './ai-timelines'
+import { AiWorldSection } from './ai-world-chart'
 
 // The server rebuilds the page's data every two minutes.
 const REFRESH_MS = 2 * MINUTE_MS
@@ -94,7 +95,10 @@ function Sections(props: { data: AiHubData }) {
   const movers = toItems(data.movers)
   const fresh = toItems(data.fresh)
   const startYear = new Date(data.updatedTime).getUTCFullYear()
+  // Missing when the API is a version behind the page.
+  const world = data.world ?? []
   const hasTimelines =
+    world.length > 0 ||
     !!data.curve ||
     data.agi.length > 0 ||
     data.milestones.length > 0 ||
@@ -182,6 +186,15 @@ function Sections(props: { data: AiHubData }) {
             How fast this is going, read from markets that ask when.
           </p>
         </div>
+      )}
+
+      {world.length > 0 && (
+        <section className="flex flex-col gap-3" aria-labelledby="world">
+          <Heading id="world" title="What changes, and when?">
+            Big changes people tie to AI, each priced by its own market.
+          </Heading>
+          <AiWorldSection lines={world} updatedTime={data.updatedTime} />
+        </section>
       )}
 
       {data.curve && (

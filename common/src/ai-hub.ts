@@ -5,6 +5,10 @@
 // handler (backend/api/src/get-ai-hub.ts) gathers the numbers, these functions
 // rank and summarise them, and the page (web/components/ai-hub) draws them.
 import { maxBy, omit, orderBy, range, sortBy, sum, trimEnd } from 'lodash'
+import {
+  DEV_HOUSE_LIQUIDITY_PROVIDER_ID,
+  HOUSE_LIQUIDITY_PROVIDER_ID,
+} from './antes'
 import { Contract, MultiContract } from './contract'
 import { ENV } from './envs/constants'
 import { filterDefined } from './util/array'
@@ -363,6 +367,9 @@ export type YearMarketAnswer = {
   index: number
   midpoint?: number
   isOther?: boolean
+  // Set once an answer of a set has resolved on its own.
+  resolution?: string
+  resolutionProbability?: number
 }
 
 export type YearMarket = {
@@ -1017,6 +1024,254 @@ export const AI_AGI_MARKET_IDS =
   ENV === 'DEV' ? DEV_AI_AGI_MARKET_IDS : PROD_AI_AGI_MARKET_IDS
 
 // ---------------------------------------------------------------------------
+// "What changes, and when?"
+//
+// The same idea as the lines above, turned around. Each line there is a growth
+// rate someone made up; each line here is something in the world that would
+// change, priced by its own market. A line is the chance the thing has
+// happened by the end of each year, so its shape is the market's prices and
+// nothing else: a steep one is traders saying "soon", a flat one is "nothing
+// ever happens".
+// ---------------------------------------------------------------------------
+
+export type AiSeriesKey =
+  | 'smoking'
+  | 'encryption'
+  | 'college'
+  | 'economy'
+  | 'jobs'
+  | 'climate'
+  | 'hunger'
+
+export type AiWorldKey = 'agi' | AiSeriesKey
+
+// The years every market in the series asks about, and the years the chart
+// shows. A market of the series is a set of yes/no answers, one per year:
+// "has it happened by the end of this year?". So each point on its line is
+// one answer's price, and a bet on the point is a bet on that answer.
+export const AI_SERIES_YEARS = [
+  2027, 2028, 2029, 2030, 2032, 2035, 2040, 2045, 2050,
+]
+
+// The chart's years: those of the series that are not over yet.
+export const aiWorldYears = (now: number) => {
+  const thisYear = new Date(now).getUTCFullYear()
+  return AI_SERIES_YEARS.filter((year) => year >= thisYear)
+}
+
+// A market is created with the id it is given, so the series' ids are fixed
+// here before the markets exist and the page finds each one the day it opens.
+// backend/scripts/ai-series creates them.
+export const AI_SERIES_MARKET_IDS: Record<AiSeriesKey, string> = {
+  smoking: 'shJSzQEGoZ',
+  encryption: 'JRIix3cagj',
+  college: 'UDaefSjQ4u',
+  economy: 'zRjPJUVkd8',
+  jobs: 'vgh4FBvNxC',
+  climate: 'm8WSoDncTv',
+  hunger: 'sztcBUe3kr',
+}
+
+// Those ids are public, so anyone could open a market under one first. Only a
+// market opened by one of these accounts is the series' own.
+export const aiSeriesCreatorIds = (env: 'PROD' | 'DEV') =>
+  env === 'DEV'
+    ? [DEV_HOUSE_LIQUIDITY_PROVIDER_ID]
+    : [
+        '8lZo8X5lewh4hnCoreI7iSc0GxK2', // ManifoldAI
+        HOUSE_LIQUIDITY_PROVIDER_ID,
+      ]
+export const AI_SERIES_CREATOR_IDS = aiSeriesCreatorIds(ENV)
+
+// Markets already on the site that ask something close to a line. One stands
+// in until the series' own market is open and traded. A stand-in that asks
+// about less than the line's name says draws under a name of its own, so the
+// chart never claims more than its market does.
+type AiWorldStandIn = { id: string; label?: string }
+const PROD_AI_WORLD_STAND_INS: { [key in AiSeriesKey]?: AiWorldStandIn[] } = {
+  // In what year will a quantum computer factor the RSA-2048 challenge number?
+  encryption: [{ id: 'U05RZRLn0I' }],
+  // When will the median software engineer working today be unemployable due
+  // to AI?
+  jobs: [{ id: 'cm1L8bWn9BjCNrxqOWXv', label: 'Software jobs dry up' }],
+}
+const AI_WORLD_STAND_INS: { [key in AiSeriesKey]?: AiWorldStandIn[] } =
+  ENV === 'DEV' ? {} : PROD_AI_WORLD_STAND_INS
+
+// In the order the page lists them. The chart's colours are checked in this
+// order (web/components/ai-hub/ai-world-chart.tsx), so a new line goes at the
+// end.
+const AI_SERIES_LABELS: { key: AiSeriesKey; label: string }[] = [
+  { key: 'encryption', label: 'Encryption breaks' },
+  { key: 'jobs', label: 'Work dries up' },
+  { key: 'economy', label: 'The economy takes off' },
+  { key: 'college', label: 'College empties out' },
+  { key: 'smoking', label: 'Smoking stops mattering' },
+  { key: 'climate', label: 'Carbon starts falling' },
+  { key: 'hunger', label: 'Hunger halves' },
+]
+
+export type AiWorldLineConfig = {
+  key: AiWorldKey
+  label: string
+  // The markets that can draw the line, best first.
+  marketIds: string[]
+  // The line's name when one of those markets draws it, where that market
+  // asks about less than `label` says.
+  labelByMarketId?: { [marketId: string]: string }
+}
+
+export const AI_WORLD_LINES: AiWorldLineConfig[] = [
+  { key: 'agi', label: 'AGI arrives', marketIds: AI_AGI_MARKET_IDS },
+  ...AI_SERIES_LABELS.map(({ key, label }): AiWorldLineConfig => {
+    const standIns = AI_WORLD_STAND_INS[key] ?? []
+    return {
+      key,
+      label,
+      marketIds: [AI_SERIES_MARKET_IDS[key], ...standIns.map((s) => s.id)],
+      labelByMarketId: Object.fromEntries(
+        standIns.flatMap((s) => (s.label ? [[s.id, s.label]] : []))
+      ),
+    }
+  }),
+]
+
+const AI_SERIES_ID_SET = new Set(Object.values(AI_SERIES_MARKET_IDS))
+
+// The chance something has happened by the end of each year.
+export type AiYearOdds = { year: number; prob: number }[]
+
+// What an answer says while it is open is its price. Once it has resolved it
+// says what happened: yes is certain and no is ruled out. A cancelled answer
+// says nothing.
+const answerChance = (answer: YearMarketAnswer) => {
+  const { resolution, resolutionProbability } = answer
+  const prob =
+    resolution === undefined
+      ? answer.prob
+      : resolution === 'YES'
+      ? 1
+      : resolution === 'NO'
+      ? 0
+      : resolution === 'MKT'
+      ? resolutionProbability
+      : undefined
+  return prob !== undefined && Number.isFinite(prob)
+    ? Math.max(0, Math.min(1, prob))
+    : undefined
+}
+
+// A market of the series, read by its answers: the answer named for a year is
+// the chance by the end of that year. Undefined unless the market is a set of
+// separate yes/no answers with exactly one for every year asked for, so a
+// year is never filled in from its neighbours.
+export function aiSeriesOdds(
+  market: YearMarket,
+  years: number[]
+): AiYearOdds | undefined {
+  const { outcomeType, shouldAnswersSumToOne, answers = [] } = market
+  if (outcomeType !== 'MULTIPLE_CHOICE' || shouldAnswersSumToOne !== false)
+    return undefined
+  if (years.length === 0) return undefined
+  const odds = years.flatMap((year) => {
+    const named = answers.filter((a) => a.text.trim() === String(year))
+    const prob = named.length === 1 ? answerChance(named[0]) : undefined
+    return prob === undefined ? [] : [{ year, prob }]
+  })
+  return odds.length === years.length ? odds : undefined
+}
+
+// Any other "what year" market, read by adding its answers up to the end of
+// each year.
+const yearMarketOdds = (
+  market: YearMarket,
+  years: number[],
+  now: number
+): AiYearOdds | undefined => {
+  if (years.length === 0) return undefined
+  const dist = getYearDistribution(market)
+  return (
+    dist && summarizeYearMarket(clipYearDistribution(dist, now), years).byYear
+  )
+}
+
+// The odds behind a line, from whichever kind of market draws it.
+export const aiWorldLineOdds = (
+  market: YearMarket,
+  years: number[],
+  now: number
+) => aiSeriesOdds(market, years) ?? yearMarketOdds(market, years, now)
+
+export type AiWorldMarket = YearMarket & {
+  id: string
+  creatorId: string
+  traders: number
+}
+
+// Which market draws each line, and the line it draws: the first of the
+// line's markets that is in `markets` (the caller passes only those that are
+// open), has enough traders for its prices to mean something, and can be read
+// as odds by year. A line with no such market is left off.
+//
+// A set of year answers is only read as "by the end of each year" when it is
+// the series' own market, opened by the series' own account: any other set
+// with years for answers could mean something else by them.
+export function pickAiWorldLines<M extends AiWorldMarket>(
+  markets: M[],
+  opts: { now: number; minTraders: number }
+) {
+  const { now, minTraders } = opts
+  const years = aiWorldYears(now)
+  return AI_WORLD_LINES.flatMap((config) => {
+    const { key, marketIds, labelByMarketId } = config
+    const [line] = marketIds.flatMap((id) => {
+      const market = markets.find((m) => m.id === id)
+      if (!market || !(finite(market.traders) >= minTraders)) return []
+      const own = AI_SERIES_ID_SET.has(id)
+      if (own && !AI_SERIES_CREATOR_IDS.includes(market.creatorId)) return []
+      const byYear = own
+        ? aiWorldLineOdds(market, years, now)
+        : yearMarketOdds(market, years, now)
+      const label = labelByMarketId?.[id] ?? config.label
+      return byYear ? [{ key, label, market, byYear }] : []
+    })
+    return line ? [line] : []
+  })
+}
+
+// The first year by whose end the chance is at least one half. Between two of
+// the chart's years it is read off the straight line joining them, as a year
+// inside one answer of a date market is. Undefined when the chance is still
+// under one half at the chart's last year.
+export function aiEvenOddsYear(byYear: AiYearOdds) {
+  const i = byYear.findIndex((p) => finite(p.prob) >= 0.5)
+  if (i < 0) return undefined
+  const here = byYear[i]
+  if (i === 0) return here.year
+  const before = byYear[i - 1]
+  const rise = finite(here.prob) - finite(before.prob)
+  if (!(rise > 0)) return here.year
+  const at =
+    before.year +
+    ((0.5 - finite(before.prob)) / rise) * (here.year - before.year)
+  // 2033.2 on a scale of year ends is some way into 2034.
+  return Math.min(here.year, Math.max(before.year + 1, Math.ceil(at - 1e-9)))
+}
+
+// The lines taken together: how many of them traders expect to have happened
+// by the end of each year. Each line's chance is the expected count of one
+// thing, so the expected count of all of them is the chances added up,
+// whether or not the things depend on each other.
+export function aiWorldExpectedCount(lines: { byYear: AiYearOdds }[]) {
+  const [first] = lines
+  if (!first) return []
+  return first.byYear.map(({ year }, i) => ({
+    year,
+    count: sum(lines.map((l) => nonNegative(l.byYear.at(i)?.prob))),
+  }))
+}
+
+// ---------------------------------------------------------------------------
 // Year by year: which year a yes/no question is about
 // ---------------------------------------------------------------------------
 
@@ -1091,6 +1346,15 @@ export type AiHubMarketLink = {
 
 export type AiHubMilestone = AiHubMarketLink & AiTimelineSummary
 
+// One line of "What changes, and when?", with its market (less the
+// description) so the line can follow live prices and be bet on.
+export type AiHubWorldLine = AiHubMarketLink & {
+  key: AiWorldKey
+  label: string
+  byYear: AiYearOdds
+  contract: MultiContract
+}
+
 export type AiHubDeadlineMarket = AiHubMarketLink & {
   prob: number
   // Change over the last week, as a share.
@@ -1118,6 +1382,9 @@ export type AiHubData = {
   // The market that prices the lines, without its description, and its
   // answers cut into a group per line.
   curve: { contract: MultiContract; groups: AiCurveGroup[] } | null
+  // "What changes, and when?": one line per thing that would change, each
+  // from its own market, as odds by the end of each of the chart's years.
+  world: AiHubWorldLine[]
   // The "what year AGI" markets, as odds by year.
   agi: AiHubMilestone[]
   milestones: AiHubMilestone[]

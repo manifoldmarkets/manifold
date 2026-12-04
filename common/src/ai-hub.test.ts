@@ -1,9 +1,16 @@
-import { range, sum } from 'lodash'
+import { range, sortBy, sum, uniq } from 'lodash'
 import {
+  AI_AGI_MARKET_IDS,
   AI_CURVES,
   AI_CURVE_EPOCH,
   AI_HUB_RULES,
+  AI_SERIES_CREATOR_IDS,
+  AI_SERIES_MARKET_IDS,
+  AI_SERIES_YEARS,
+  AI_WORLD_LINES,
   AiHubSignals,
+  AiSeriesKey,
+  AiWorldMarket,
   YearMarket,
   aiCurveBands,
   aiCurveCrossing,
@@ -11,12 +18,18 @@ import {
   aiCurveGroups,
   aiCurveLevel,
   aiDeadlineYear,
+  aiEvenOddsYear,
   aiPriorDays,
+  aiSeriesOdds,
+  aiWorldExpectedCount,
+  aiWorldLineOdds,
+  aiWorldYears,
   clipYearDistribution,
   formatAiOdds,
   getYearDistribution,
   isAiHubEligible,
   pickAiStories,
+  pickAiWorldLines,
   scoreAiMarket,
   summarizeYearMarket,
   toCalendarYear,
@@ -24,6 +37,7 @@ import {
   yearMass,
   yearQuantile,
 } from './ai-hub'
+import { randomStringRegex } from './util/random'
 import { DAY_MS, HOUR_MS } from './util/time'
 
 const NOW = Date.UTC(2026, 11, 4)
@@ -1426,5 +1440,447 @@ describe('aiDeadlineYear', () => {
     ).toBeUndefined()
     // No close date.
     expect(aiDeadlineYear('AGI in 2027?', NaN)).toBeUndefined()
+  })
+})
+
+describe('what changes, and when', () => {
+  // A market of the series: a set of yes/no answers, one per year.
+  const seriesMarket = (
+    probs: number[],
+    years: number[] = AI_SERIES_YEARS
+  ): YearMarket => ({
+    outcomeType: 'MULTIPLE_CHOICE',
+    shouldAnswersSumToOne: false,
+    answers: years.map((year, index) => ({
+      id: `a${index}`,
+      text: String(year),
+      prob: probs[index],
+      index,
+    })),
+  })
+  const OPENING = [0.01, 0.02, 0.03, 0.05, 0.08, 0.13, 0.2, 0.26, 0.31]
+  const probsOf = (odds: { prob: number }[] | undefined) =>
+    odds?.map((p) => p.prob)
+
+  describe('aiWorldYears', () => {
+    it('is the years of the series that are not over', () => {
+      expect(aiWorldYears(NOW)).toEqual(AI_SERIES_YEARS)
+      // The year under way still counts: its answer is still open.
+      expect(aiWorldYears(Date.UTC(2030, 6, 1))).toEqual([
+        2030, 2032, 2035, 2040, 2045, 2050,
+      ])
+      expect(aiWorldYears(Date.UTC(2031, 0, 1))).toEqual([
+        2032, 2035, 2040, 2045, 2050,
+      ])
+      expect(aiWorldYears(Date.UTC(2051, 0, 1))).toEqual([])
+      expect(aiWorldYears(NaN)).toEqual([])
+    })
+
+    it('keeps the years in order, none twice', () => {
+      expect(AI_SERIES_YEARS).toEqual(sortBy(uniq(AI_SERIES_YEARS)))
+      expect(AI_SERIES_YEARS.every((y) => Number.isInteger(y))).toBe(true)
+    })
+  })
+
+  describe('aiSeriesOdds', () => {
+    it("reads each year's answer as the chance by the end of that year", () => {
+      const odds = aiSeriesOdds(seriesMarket(OPENING), AI_SERIES_YEARS)
+      expect(odds).toEqual(
+        AI_SERIES_YEARS.map((year, i) => ({ year, prob: OPENING[i] }))
+      )
+      // Only the years asked for, whatever order the answers are in.
+      const shuffled = seriesMarket(OPENING)
+      shuffled.answers = [...(shuffled.answers ?? [])].reverse()
+      expect(aiSeriesOdds(shuffled, [2030, 2040])).toEqual([
+        { year: 2030, prob: 0.05 },
+        { year: 2040, prob: 0.2 },
+      ])
+    })
+
+    it('reads the answer by its own words only', () => {
+      const market = seriesMarket([0.1, 0.4], [2030, 2040])
+      market.answers?.forEach((a) => (a.text = ` ${a.text} `))
+      expect(probsOf(aiSeriesOdds(market, [2030, 2040]))).toEqual([0.1, 0.4])
+      // "2040 or later" is not the answer for 2040.
+      const later = seriesMarket([0.1, 0.4], [2030, 2040])
+      later.answers?.forEach((a) => {
+        if (a.text === '2040') a.text = '2040 or later'
+      })
+      expect(aiSeriesOdds(later, [2030, 2040])).toBeUndefined()
+    })
+
+    it('never fills a year in from its neighbours', () => {
+      const market = seriesMarket([0.1, 0.4], [2030, 2040])
+      expect(aiSeriesOdds(market, [2030, 2035, 2040])).toBeUndefined()
+      expect(aiSeriesOdds(market, [2030, 2040])).toBeDefined()
+      expect(aiSeriesOdds(market, [])).toBeUndefined()
+    })
+
+    it('does not guess between two answers for one year', () => {
+      const market = seriesMarket([0.1, 0.4, 0.6], [2030, 2040, 2040])
+      expect(aiSeriesOdds(market, [2030, 2040])).toBeUndefined()
+      // The year with one answer can still be read on its own.
+      expect(probsOf(aiSeriesOdds(market, [2030]))).toEqual([0.1])
+    })
+
+    it('reads only a set of separate yes/no answers', () => {
+      const market = seriesMarket([0.1, 0.4], [2030, 2040])
+      const years = [2030, 2040]
+      expect(
+        aiSeriesOdds({ ...market, shouldAnswersSumToOne: true }, years)
+      ).toBeUndefined()
+      expect(
+        aiSeriesOdds({ ...market, shouldAnswersSumToOne: undefined }, years)
+      ).toBeUndefined()
+      expect(
+        aiSeriesOdds({ ...market, outcomeType: 'DATE' }, years)
+      ).toBeUndefined()
+      expect(
+        aiSeriesOdds({ ...market, answers: undefined }, years)
+      ).toBeUndefined()
+    })
+
+    it('reads a resolved answer as what happened, not as a price', () => {
+      const market = seriesMarket(
+        [0.3, 0.3, 0.3, 0.3],
+        [2027, 2028, 2029, 2030]
+      )
+      const [a, b, c, d] = market.answers ?? []
+      a.resolution = 'NO'
+      b.resolution = 'YES'
+      c.resolution = 'MKT'
+      c.resolutionProbability = 0.25
+      expect(probsOf(aiSeriesOdds(market, [2027, 2028, 2029, 2030]))).toEqual([
+        0, 1, 0.25, 0.3,
+      ])
+      // A cancelled answer says nothing, so the line can't be drawn.
+      d.resolution = 'CANCEL'
+      expect(aiSeriesOdds(market, [2027, 2028, 2029, 2030])).toBeUndefined()
+      expect(aiSeriesOdds(market, [2027, 2028, 2029])).toBeDefined()
+    })
+
+    it('keeps every chance between 0 and 1, and drops a broken one', () => {
+      expect(
+        probsOf(
+          aiSeriesOdds(seriesMarket([-0.2, 1.4], [2030, 2040]), [2030, 2040])
+        )
+      ).toEqual([0, 1])
+      expect(
+        aiSeriesOdds(seriesMarket([0.2, NaN], [2030, 2040]), [2030, 2040])
+      ).toBeUndefined()
+      expect(
+        aiSeriesOdds(seriesMarket([0.2, Infinity], [2030, 2040]), [2030, 2040])
+      ).toBeUndefined()
+    })
+  })
+
+  describe('aiWorldLineOdds', () => {
+    it('reads a market of the series by its answers', () => {
+      expect(
+        aiWorldLineOdds(seriesMarket(OPENING), AI_SERIES_YEARS, NOW)
+      ).toEqual(AI_SERIES_YEARS.map((year, i) => ({ year, prob: OPENING[i] })))
+    })
+
+    it('reads any other "what year" market by adding its answers up', () => {
+      // 10% in 2027, 20% in 2028, 30% in 2029 and 2030 together, 40% later.
+      const market: YearMarket = {
+        outcomeType: 'DATE',
+        shouldAnswersSumToOne: true,
+        answers: [
+          { text: '2027', prob: 0.1, index: 0 },
+          { text: '2028', prob: 0.2, index: 1 },
+          { text: '2029-2030', prob: 0.3, index: 2 },
+          { text: '2031 or later', prob: 0.4, index: 3 },
+        ],
+      }
+      const odds = aiWorldLineOdds(market, [2027, 2028, 2029, 2030], NOW)
+      expect(odds?.map((p) => p.year)).toEqual([2027, 2028, 2029, 2030])
+      const probs = probsOf(odds) ?? []
+      expect(probs[0]).toBeCloseTo(0.1, 9)
+      expect(probs[1]).toBeCloseTo(0.3, 9)
+      // Half of the two-year answer by the end of its first year.
+      expect(probs[2]).toBeCloseTo(0.45, 9)
+      expect(probs[3]).toBeCloseTo(0.6, 9)
+    })
+
+    it('reads nothing else', () => {
+      expect(
+        aiWorldLineOdds({ outcomeType: 'BINARY' }, AI_SERIES_YEARS, NOW)
+      ).toBeUndefined()
+      expect(aiWorldLineOdds(seriesMarket(OPENING), [], NOW)).toBeUndefined()
+    })
+  })
+
+  describe('pickAiWorldLines', () => {
+    const [OFFICIAL] = AI_SERIES_CREATOR_IDS
+    const opts = { now: NOW, minTraders: 15 }
+    const own = (key: AiSeriesKey, overrides: Partial<AiWorldMarket> = {}) => ({
+      ...seriesMarket(OPENING),
+      id: AI_SERIES_MARKET_IDS[key],
+      creatorId: OFFICIAL,
+      traders: 40,
+      ...overrides,
+    })
+    // A date market that can stand in for a line.
+    const dateMarket = (
+      id: string,
+      overrides: Partial<AiWorldMarket> = {}
+    ) => ({
+      outcomeType: 'DATE' as const,
+      shouldAnswersSumToOne: true,
+      answers: [
+        { text: '2027-2030', prob: 0.2, index: 0 },
+        { text: '2031-2040', prob: 0.3, index: 1 },
+        { text: '2041 or later', prob: 0.5, index: 2 },
+      ],
+      id,
+      creatorId: 'someone',
+      traders: 40,
+      ...overrides,
+    })
+    const standInFor = (key: AiSeriesKey) =>
+      AI_WORLD_LINES.find((l) => l.key === key)?.marketIds.find(
+        (id) => id !== AI_SERIES_MARKET_IDS[key]
+      )
+
+    it('draws a line from its own market, by that market’s answers', () => {
+      const lines = pickAiWorldLines([own('hunger')], opts)
+      expect(lines.map((l) => l.key)).toEqual(['hunger'])
+      expect(lines[0].label).toBe('Hunger halves')
+      expect(lines[0].market.id).toBe(AI_SERIES_MARKET_IDS.hunger)
+      expect(probsOf(lines[0].byYear)).toEqual(OPENING)
+    })
+
+    it('leaves a line off until its market has enough traders', () => {
+      expect(pickAiWorldLines([own('hunger', { traders: 14 })], opts)).toEqual(
+        []
+      )
+      expect(
+        pickAiWorldLines([own('hunger', { traders: 15 })], opts)
+      ).toHaveLength(1)
+      expect(pickAiWorldLines([own('hunger', { traders: NaN })], opts)).toEqual(
+        []
+      )
+    })
+
+    it('ignores a market someone else opened under a series id', () => {
+      expect(
+        pickAiWorldLines([own('hunger', { creatorId: 'squatter' })], opts)
+      ).toEqual([])
+    })
+
+    it('leaves a line off when its market cannot be read', () => {
+      // An answer is missing.
+      const short = own('hunger')
+      short.answers = short.answers?.slice(1)
+      expect(pickAiWorldLines([short], opts)).toEqual([])
+      // Not a set.
+      expect(
+        pickAiWorldLines([own('hunger', { shouldAnswersSumToOne: true })], opts)
+      ).toEqual([])
+    })
+
+    it('lists the lines in the page’s order, each once', () => {
+      const keys: AiSeriesKey[] = ['hunger', 'smoking', 'economy', 'climate']
+      const lines = pickAiWorldLines(
+        keys.map((key) => own(key)),
+        opts
+      )
+      expect(lines.map((l) => l.key)).toEqual(
+        AI_WORLD_LINES.map((l) => l.key).filter((k) =>
+          (keys as string[]).includes(k)
+        )
+      )
+      expect(pickAiWorldLines([], opts)).toEqual([])
+    })
+
+    it('uses a stand-in until the series’ own market is ready', () => {
+      const standIn = standInFor('encryption')
+      // Only the live site has stand-ins.
+      if (standIn === undefined) return
+      const ownMarket = own('encryption')
+      const other = dateMarket(standIn)
+
+      const before = pickAiWorldLines([other], opts)
+      expect(before.map((l) => l.market.id)).toEqual([standIn])
+      expect(before[0].key).toBe('encryption')
+      // 20% over 2027 to 2030: a quarter of it a year.
+      expect(before[0].byYear[0]).toEqual({ year: 2027, prob: 0.05 })
+
+      // Own market open but thin, or opened by someone else: still the stand-in.
+      for (const thin of [
+        { ...ownMarket, traders: 3 },
+        { ...ownMarket, creatorId: 'squatter' },
+      ]) {
+        expect(
+          pickAiWorldLines([thin, other], opts).map((l) => l.market.id)
+        ).toEqual([standIn])
+      }
+      // Ready: the series' own market takes over.
+      expect(
+        pickAiWorldLines([other, ownMarket], opts).map((l) => l.market.id)
+      ).toEqual([AI_SERIES_MARKET_IDS.encryption])
+    })
+
+    it('names a line after its stand-in when the stand-in asks about less', () => {
+      for (const { key, label, marketIds, labelByMarketId } of AI_WORLD_LINES) {
+        for (const id of marketIds) {
+          const [line] = pickAiWorldLines([dateMarket(id)], opts)
+          // A series id is only read as the series' own set of years.
+          if (key !== 'agi' && id === AI_SERIES_MARKET_IDS[key]) {
+            expect(line).toBeUndefined()
+            expect(labelByMarketId?.[id]).toBeUndefined()
+            continue
+          }
+          expect(line.key).toBe(key)
+          expect(line.label).toBe(labelByMarketId?.[id] ?? label)
+        }
+      }
+      // The series' own market always draws under the line's own name.
+      expect(pickAiWorldLines([own('jobs')], opts)[0].label).toBe(
+        'Work dries up'
+      )
+      const standIn = standInFor('jobs')
+      // Only the live site has stand-ins.
+      if (standIn === undefined) return
+      // A market about software engineers is not a market about all work.
+      expect(pickAiWorldLines([dateMarket(standIn)], opts)[0].label).toBe(
+        'Software jobs dry up'
+      )
+    })
+
+    it('never reads a stand-in as a set of year answers', () => {
+      const standIn = standInFor('encryption')
+      if (standIn === undefined) return
+      const set = { ...own('encryption'), id: standIn, creatorId: OFFICIAL }
+      expect(pickAiWorldLines([set], opts)).toEqual([])
+    })
+
+    it('draws AGI from the first "what year AGI" market there is', () => {
+      const [first, second] = AI_AGI_MARKET_IDS
+      if (first === undefined || second === undefined) return
+      const lines = pickAiWorldLines(
+        [dateMarket(second), dateMarket(first)],
+        opts
+      )
+      expect(lines.map((l) => [l.key, l.market.id])).toEqual([['agi', first]])
+      expect(
+        pickAiWorldLines([dateMarket(second)], opts).map((l) => l.market.id)
+      ).toEqual([second])
+    })
+  })
+
+  describe('the series ids', () => {
+    const ids = Object.values(AI_SERIES_MARKET_IDS)
+
+    it('are ids a market can be created with', () => {
+      for (const id of ids) {
+        expect(id).toHaveLength(10)
+        expect(randomStringRegex.test(id)).toBe(true)
+      }
+      expect(uniq(ids)).toHaveLength(ids.length)
+    })
+
+    it('belong to one line each', () => {
+      const all = AI_WORLD_LINES.flatMap((l) => l.marketIds)
+      expect(uniq(all)).toHaveLength(all.length)
+      expect(uniq(AI_WORLD_LINES.map((l) => l.key))).toHaveLength(
+        AI_WORLD_LINES.length
+      )
+      // Eight colours, eight lines.
+      expect(AI_WORLD_LINES.length).toBeLessThanOrEqual(8)
+    })
+  })
+
+  describe('aiEvenOddsYear', () => {
+    const odds = (...points: [number, number][]) =>
+      points.map(([year, prob]) => ({ year, prob }))
+
+    it('is the first year by whose end the chance is one half', () => {
+      // 20% by 2030 and 60% by 2035: 8 points a year, so 50% comes 3.75 years
+      // after the end of 2030, which is some way into 2034.
+      expect(aiEvenOddsYear(odds([2030, 0.2], [2035, 0.6]))).toBe(2034)
+      // 25% by 2030 and 75% by 2032: exactly at the end of 2031.
+      expect(aiEvenOddsYear(odds([2030, 0.25], [2032, 0.75]))).toBe(2031)
+      // Reached exactly at one of the chart's years.
+      expect(aiEvenOddsYear(odds([2030, 0.2], [2035, 0.5]))).toBe(2035)
+      expect(aiEvenOddsYear(odds([2030, 0.5], [2035, 0.9]))).toBe(2030)
+      expect(aiEvenOddsYear(odds([2030, 0.7], [2035, 0.9]))).toBe(2030)
+    })
+
+    it('says nothing when even odds are not reached', () => {
+      expect(aiEvenOddsYear(odds([2030, 0.2], [2050, 0.49]))).toBeUndefined()
+      expect(aiEvenOddsYear([])).toBeUndefined()
+      expect(aiEvenOddsYear(odds([2030, NaN], [2050, NaN]))).toBeUndefined()
+    })
+
+    it('always lands after the year before and no later than the year reached', () => {
+      for (const before of range(0, 50, 7)) {
+        for (const here of range(50, 101, 7)) {
+          for (const gap of [1, 2, 3, 5]) {
+            const year = aiEvenOddsYear(
+              odds([2030, before / 100], [2030 + gap, here / 100])
+            )
+            expect(year).toBeGreaterThan(2030)
+            expect(year).toBeLessThanOrEqual(2030 + gap)
+          }
+        }
+      }
+    })
+
+    it('takes the first crossing when prices are out of order', () => {
+      expect(aiEvenOddsYear(odds([2027, 0.6], [2028, 0.4], [2029, 0.8]))).toBe(
+        2027
+      )
+    })
+  })
+
+  describe('aiWorldExpectedCount', () => {
+    it('adds the chances up, year by year', () => {
+      const a = {
+        byYear: [
+          { year: 2030, prob: 0.2 },
+          { year: 2040, prob: 0.5 },
+        ],
+      }
+      const b = {
+        byYear: [
+          { year: 2030, prob: 0.1 },
+          { year: 2040, prob: 0.9 },
+        ],
+      }
+      const counts = aiWorldExpectedCount([a, b])
+      expect(counts.map((c) => c.year)).toEqual([2030, 2040])
+      expect(counts[0].count).toBeCloseTo(0.3, 9)
+      expect(counts[1].count).toBeCloseTo(1.4, 9)
+    })
+
+    it('counts a missing or broken chance as nothing', () => {
+      const a = {
+        byYear: [
+          { year: 2030, prob: 0.2 },
+          { year: 2040, prob: NaN },
+        ],
+      }
+      const b = { byYear: [{ year: 2030, prob: -1 }] }
+      expect(aiWorldExpectedCount([a, b])).toEqual([
+        { year: 2030, count: 0.2 },
+        { year: 2040, count: 0 },
+      ])
+      expect(aiWorldExpectedCount([])).toEqual([])
+    })
+
+    it('is never more than the number of lines', () => {
+      const lines = range(5).map((n) => ({
+        byYear: AI_SERIES_YEARS.map((year, i) => ({
+          year,
+          prob: Math.min(1, (n + 1) * 0.03 * (i + 1)),
+        })),
+      }))
+      for (const { count } of aiWorldExpectedCount(lines)) {
+        expect(count).toBeGreaterThanOrEqual(0)
+        expect(count).toBeLessThanOrEqual(lines.length)
+      }
+    })
   })
 })
