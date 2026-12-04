@@ -1,0 +1,949 @@
+import { sum } from 'lodash'
+import {
+  AI_CURVES,
+  AI_CURVE_EPOCH,
+  AI_HUB_RULES,
+  AiHubSignals,
+  YearMarket,
+  aiCurveBands,
+  aiCurveCrossing,
+  aiCurveLevel,
+  aiCurveOdds,
+  aiDeadlineYear,
+  aiPriorDays,
+  blendAiCurveOdds,
+  clipYearDistribution,
+  formatAiOdds,
+  getYearDistribution,
+  isAiHubEligible,
+  pickAiStories,
+  scoreAiMarket,
+  summarizeYearMarket,
+  toCalendarYear,
+  yearCdf,
+  yearMass,
+  yearQuantile,
+} from './ai-hub'
+import { DAY_MS, HOUR_MS } from './util/time'
+
+const NOW = Date.UTC(2026, 11, 4)
+
+const signals = (overrides: Partial<AiHubSignals> = {}): AiHubSignals => ({
+  contractId: 'c',
+  createdTime: NOW - 200 * DAY_MS,
+  traders: 50,
+  tradersWeek: 0,
+  tradersDay: 0,
+  tradersPriorDaily: 0,
+  viewsDay: 0,
+  viewsPriorDaily: 0,
+  clicksDay: 0,
+  clicksPriorDaily: 0,
+  probChangeDay: 0,
+  modAdjustment: 0,
+  ...overrides,
+})
+
+const kinds = (s: AiHubSignals) =>
+  scoreAiMarket(s, NOW).reasons.map((r) => r.kind)
+
+describe('scoreAiMarket', () => {
+  it('calls a new market with a crowd breaking, and an old one not', () => {
+    const fresh = signals({
+      createdTime: NOW - 6 * HOUR_MS,
+      traders: 24,
+      tradersWeek: 24,
+    })
+    const old = signals({
+      createdTime: NOW - 30 * DAY_MS,
+      traders: 400,
+      tradersWeek: 90,
+    })
+    expect(kinds(fresh)).toEqual(['breaking'])
+    expect(kinds(old)).toEqual([])
+    expect(scoreAiMarket(fresh, NOW).reasons[0].text).toBe(
+      'Opened 6 hours ago · 24 traders'
+    )
+  })
+
+  it('needs 20 traders and at most a week for breaking', () => {
+    expect(
+      kinds(
+        signals({ createdTime: NOW - HOUR_MS, traders: 19, tradersWeek: 19 })
+      )
+    ).toEqual([])
+    expect(
+      kinds(
+        signals({ createdTime: NOW - 8 * DAY_MS, traders: 90, tradersWeek: 90 })
+      )
+    ).toEqual([])
+  })
+
+  it('does not count bots toward the crowd', () => {
+    // The site's count is 26, and 8 of those are bots.
+    const padded = signals({
+      createdTime: NOW - 6 * HOUR_MS,
+      traders: 26,
+      tradersWeek: 18,
+    })
+    expect(kinds(padded)).toEqual([])
+    // With 22 people the market is breaking, and its line shows the count
+    // the market itself shows.
+    const crowd = { ...padded, tradersWeek: 22 }
+    expect(scoreAiMarket(crowd, NOW).reasons[0].text).toBe(
+      'Opened 6 hours ago · 26 traders'
+    )
+    // The size of the crowd is the people, not the people and the bots.
+    const noBots = { ...crowd, traders: 22 }
+    expect(scoreAiMarket(crowd, NOW).score).toBe(
+      scoreAiMarket(noBots, NOW).score
+    )
+  })
+
+  it('ranks a newer breaking market above an equal older one', () => {
+    const today = scoreAiMarket(
+      signals({ createdTime: NOW - 2 * HOUR_MS, tradersWeek: 40 }),
+      NOW
+    )
+    const lastWeek = scoreAiMarket(
+      signals({ createdTime: NOW - 6 * DAY_MS, tradersWeek: 40 }),
+      NOW
+    )
+    expect(today.score).toBeGreaterThan(lastWeek.score)
+  })
+
+  it('reads a trader influx against the market’s own week', () => {
+    const surging = signals({ tradersDay: 30, tradersPriorDaily: 6 })
+    const steady = signals({ tradersDay: 30, tradersPriorDaily: 25 })
+    expect(kinds(surging)).toEqual(['traders'])
+    expect(scoreAiMarket(surging, NOW).reasons[0].text).toBe(
+      '30 traders today, 5x the usual'
+    )
+    expect(kinds(steady)).toEqual([])
+    expect(scoreAiMarket(surging, NOW).score).toBeGreaterThan(
+      scoreAiMarket(steady, NOW).score
+    )
+  })
+
+  it('averages a young market over the days it had before today', () => {
+    expect(aiPriorDays(30 * DAY_MS)).toBe(7)
+    expect(aiPriorDays(8 * DAY_MS)).toBe(7)
+    // Two days old: one day before the last 24 hours, not two.
+    expect(aiPriorDays(2 * DAY_MS)).toBe(1)
+    expect(aiPriorDays(2.5 * DAY_MS)).toBe(1.5)
+    // Under a day old there is nothing before today; the floor only keeps the
+    // division defined.
+    expect(aiPriorDays(6 * HOUR_MS)).toBe(0.25)
+    expect(aiPriorDays(NaN)).toBe(0.25)
+
+    // 20 traders yesterday and 20 today is steady, not "2x the usual".
+    const age = 2 * DAY_MS
+    const steady = signals({
+      createdTime: NOW - age,
+      tradersDay: 20,
+      tradersPriorDaily: 20 / aiPriorDays(age),
+    })
+    expect(kinds(steady)).toEqual([])
+  })
+
+  it('ignores a ratio on tiny counts', () => {
+    // 1 -> 5 traders is 5x, and still not news.
+    expect(kinds(signals({ tradersDay: 5, tradersPriorDaily: 1 }))).toEqual([])
+    expect(kinds(signals({ viewsDay: 12, viewsPriorDaily: 1 }))).toEqual([])
+    expect(kinds(signals({ clicksDay: 3, clicksPriorDaily: 0 }))).toEqual([])
+  })
+
+  it('counts views and search/browse opens', () => {
+    const s = signals({
+      viewsDay: 300,
+      viewsPriorDaily: 50,
+      clicksDay: 14,
+      clicksPriorDaily: 2,
+    })
+    expect(kinds(s).sort()).toEqual(['clicks', 'views'])
+    const reasons = scoreAiMarket(s, NOW).reasons
+    expect(reasons.map((r) => r.text)).toContain('6x the usual views today')
+    expect(reasons.map((r) => r.text)).toContain(
+      'Opened 14 times from search and Browse today'
+    )
+  })
+
+  it('counts a price move only when several people made it', () => {
+    expect(kinds(signals({ probChangeDay: 0.3, tradersDay: 1 }))).toEqual([])
+    const moved = signals({ probChangeDay: -0.12, tradersDay: 6 })
+    expect(kinds(moved)).toEqual(['move'])
+    expect(scoreAiMarket(moved, NOW).reasons[0].text).toBe(
+      'Down 12 points today'
+    )
+    const multi = signals({
+      probChangeDay: 0.09,
+      tradersDay: 6,
+      moverLabel: 'Anthropic',
+    })
+    expect(scoreAiMarket(multi, NOW).reasons[0].text).toBe(
+      '“Anthropic” up 9 points today'
+    )
+  })
+
+  it('cuts a long answer name short', () => {
+    const long = signals({
+      probChangeDay: -0.36,
+      tradersDay: 6,
+      moverLabel:
+        'Elliptic curve broken: a full-strength private key is recovered from its public key',
+    })
+    const text = scoreAiMarket(long, NOW).reasons[0].text
+    expect(text).toBe(
+      '“Elliptic curve broken: a full-strength…” down 36 points today'
+    )
+  })
+
+  it('puts the strongest reason first', () => {
+    const s = signals({
+      createdTime: NOW - 3 * HOUR_MS,
+      traders: 160,
+      tradersWeek: 160,
+      tradersDay: 160,
+      probChangeDay: 0.09,
+    })
+    expect(kinds(s)[0]).toBe('breaking')
+  })
+
+  it('rises with more traders today, all else equal', () => {
+    const scores = [0, 3, 10, 40].map(
+      (tradersDay) => scoreAiMarket(signals({ tradersDay }), NOW).score
+    )
+    expect(scores).toEqual([...scores].sort((a, b) => a - b))
+    expect(new Set(scores).size).toBe(scores.length)
+  })
+
+  it('stays finite on missing or broken numbers', () => {
+    const broken = signals({
+      tradersDay: NaN,
+      tradersPriorDaily: Infinity,
+      viewsDay: NaN,
+      probChangeDay: NaN,
+      traders: NaN,
+      tradersWeek: NaN,
+    })
+    const scored = scoreAiMarket(broken, NOW)
+    expect(Number.isFinite(scored.score)).toBe(true)
+    expect(scored.reasons).toEqual([])
+  })
+
+  it('features a market a moderator pushed up', () => {
+    const pinned = scoreAiMarket(signals({ modAdjustment: 0.5 }), NOW)
+    expect(pinned.reasons[0]).toMatchObject({ kind: 'pinned' })
+    expect(pinned.score).toBeGreaterThan(scoreAiMarket(signals(), NOW).score)
+  })
+})
+
+describe('isAiHubEligible', () => {
+  it('drops markets a moderator pushed down', () => {
+    expect(isAiHubEligible(signals({ modAdjustment: -0.2 }), NOW)).toBe(false)
+    expect(isAiHubEligible(signals(), NOW)).toBe(true)
+  })
+
+  it('drops markets closing within 12 hours', () => {
+    const lead = AI_HUB_RULES.minCloseLeadMs
+    expect(
+      isAiHubEligible(signals({ closeTime: NOW + lead - 1000 }), NOW)
+    ).toBe(false)
+    expect(
+      isAiHubEligible(signals({ closeTime: NOW + lead + 1000 }), NOW)
+    ).toBe(true)
+  })
+})
+
+describe('pickAiStories', () => {
+  const ranked = ['a', 'b', 'c', 'd', 'e', 'f'].map((contractId) => ({
+    contractId,
+  }))
+  // a, b, d and e are one story; c and f stand alone.
+  const group = new Set(['a', 'b', 'd', 'e'])
+  const similarity = (x: string, y: string) =>
+    group.has(x) && group.has(y) ? 0.85 : 0.4
+
+  it('files same-story markets under the first one', () => {
+    const stories = pickAiStories(ranked, similarity, {
+      maxStories: 5,
+      maxRelated: 2,
+    })
+    expect(stories.map((s) => s.lead.contractId)).toEqual(['a', 'c', 'f'])
+    // Only two related markets are kept; the third is dropped, not promoted.
+    expect(stories[0].related.map((m) => m.contractId)).toEqual(['b', 'd'])
+  })
+
+  it('stops opening stories at the limit but still files related ones', () => {
+    const stories = pickAiStories(ranked, similarity, {
+      maxStories: 1,
+      maxRelated: 5,
+    })
+    expect(stories).toHaveLength(1)
+    expect(stories[0].related.map((m) => m.contractId)).toEqual(['b', 'd', 'e'])
+  })
+
+  it('treats a missing similarity as unrelated', () => {
+    const stories = pickAiStories(ranked, () => undefined, {
+      maxStories: 3,
+      maxRelated: 2,
+    })
+    expect(stories.map((s) => s.lead.contractId)).toEqual(['a', 'b', 'c'])
+  })
+})
+
+describe('formatAiOdds', () => {
+  it('never prints a decimal at the tails', () => {
+    expect(formatAiOdds(0.006)).toBe('<1%')
+    expect(formatAiOdds(0.994)).toBe('>99%')
+    expect(formatAiOdds(0.01)).toBe('1%')
+    expect(formatAiOdds(0.424)).toBe('42%')
+    expect(formatAiOdds(NaN)).toBe('<1%')
+  })
+})
+
+const answers = (rows: [string, number, number?][]) =>
+  rows.map(([text, prob, midpoint], index) => ({ text, prob, index, midpoint }))
+
+// The shape of the site's largest AGI market: yearly buckets, top one open.
+const numberMarket: YearMarket = {
+  outcomeType: 'NUMBER',
+  shouldAnswersSumToOne: true,
+  answers: answers([
+    ['2026-2027', 0.1],
+    ['2027-2028', 0.2],
+    ['2028-2029', 0.3],
+    ['2029-2030', 0.4],
+  ]),
+}
+
+describe('getYearDistribution', () => {
+  it('reads a NUMBER market: each bucket is one year, the top one open', () => {
+    const dist = getYearDistribution(numberMarket)
+    expect(dist?.buckets).toEqual([
+      { from: 2026, to: 2027, prob: 0.1 },
+      { from: 2027, to: 2028, prob: 0.2 },
+      { from: 2028, to: 2029, prob: 0.3 },
+      { from: 2029, to: Infinity, prob: 0.4 },
+    ])
+    expect(dist?.never).toBe(0)
+  })
+
+  it('reads single years and "2035+"', () => {
+    const dist = getYearDistribution({
+      outcomeType: 'MULTI_NUMERIC',
+      shouldAnswersSumToOne: true,
+      answers: answers([
+        ['2027', 0.5],
+        ['2028', 0.25],
+        ['2035+', 0.25],
+      ]),
+    })
+    expect(dist?.buckets).toEqual([
+      { from: 2027, to: 2028, prob: 0.5 },
+      { from: 2028, to: 2029, prob: 0.25 },
+      { from: 2035, to: Infinity, prob: 0.25 },
+    ])
+  })
+
+  it('reads a DATE market: ranges include both years, and "never" is kept apart', () => {
+    const dist = getYearDistribution({
+      outcomeType: 'DATE',
+      shouldAnswersSumToOne: true,
+      answers: answers([
+        ['2026', 0.1],
+        ['2027', 0.3],
+        ['2030-2035', 0.2],
+        ['No AI bubble.', 0.4],
+      ]),
+    })
+    expect(dist?.buckets).toEqual([
+      { from: 2026, to: 2027, prob: 0.1 },
+      { from: 2027, to: 2028, prob: 0.3 },
+      { from: 2030, to: 2036, prob: 0.2 },
+    ])
+    expect(dist?.never).toBeCloseTo(0.4)
+  })
+
+  it('renormalises when the answers do not sum to exactly one', () => {
+    const dist = getYearDistribution({
+      outcomeType: 'DATE',
+      shouldAnswersSumToOne: true,
+      answers: answers([
+        ['2027', 0.6],
+        ['2028 or later', 0.6],
+      ]),
+    })
+    expect(sum(dist?.buckets.map((b) => b.prob))).toBeCloseTo(1)
+  })
+
+  const day = (y: number, month: number, d: number) => Date.UTC(y, month - 1, d)
+
+  it('gives quarters and years their own calendar edges when they are mixed', () => {
+    // "When will the AI bubble crash?", as it stood on 4 Dec 2026: four
+    // quarters, then whole years, each with its stored midpoint.
+    const dist = getYearDistribution({
+      outcomeType: 'DATE',
+      shouldAnswersSumToOne: true,
+      answers: answers([
+        ['Jan-Mar 2026', 0.0091, day(2026, 2, 14)],
+        ['Apr-Jun 2026', 0.0147, day(2026, 5, 14)],
+        ['Jul-Sep 2026', 0.0138, day(2026, 8, 14)],
+        ['Oct-Dec 2026', 0.0458, day(2026, 11, 14)],
+        ['2027', 0.5417, day(2027, 7, 2)],
+        ['2028', 0.184, day(2028, 7, 2)],
+        ['2029', 0.1015, day(2029, 7, 2)],
+        ['2030', 0.089, day(2030, 7, 2)],
+      ]),
+    })!
+    expect(dist.buckets.map((b) => [b.from, b.to])).toEqual([
+      [2026, 2026.25],
+      [2026.25, 2026.5],
+      [2026.5, 2026.75],
+      // The last quarter ends with the year, not half way to the middle of
+      // the next one.
+      [2026.75, 2027],
+      [2027, 2028],
+      [2028, 2029],
+      [2029, 2030],
+      [2030, 2031],
+    ])
+    const total = 0.9996
+    // By the end of 2026: the four quarters and nothing of 2027.
+    expect(yearCdf(dist, 2027)).toBeCloseTo(0.0834 / total, 10)
+    expect(yearCdf(dist, 2028)).toBeCloseTo((0.0834 + 0.5417) / total, 10)
+    expect(yearMass(dist, -Infinity, Infinity)).toBeCloseTo(1, 10)
+  })
+
+  it('reads months, with "or earlier" and "or later" at the ends', () => {
+    // "When will OpenAI hold its IPO?", shortened.
+    const dist = getYearDistribution({
+      outcomeType: 'DATE',
+      shouldAnswersSumToOne: true,
+      answers: answers([
+        ['September 2026 or earlier', 0.1, day(2026, 6, 15)],
+        ['October 2026', 0.1, day(2026, 10, 16)],
+        ['November 2026', 0.1, day(2026, 11, 15)],
+        ['December 2026', 0.1, day(2026, 12, 16)],
+        ['January 2027', 0.1, day(2027, 1, 16)],
+        ['February 2027 or later', 0.5, day(2027, 6, 15)],
+      ]),
+    })!
+    expect(dist.buckets[0].to).toBe(2026.75)
+    expect(dist.buckets[3]).toEqual({
+      from: 2026 + 11 / 12,
+      to: 2027,
+      prob: 0.1,
+    })
+    expect(dist.buckets[4].from).toBe(2027)
+    expect(dist.buckets[5]).toEqual({
+      from: 2027 + 1 / 12,
+      to: Infinity,
+      prob: 0.5,
+    })
+    // All of 2026 and none of January.
+    expect(yearCdf(dist, 2027)).toBeCloseTo(0.4, 10)
+  })
+
+  it('reads the other ways of writing a month or a quarter', () => {
+    const span = (text: string, other = '2031') =>
+      getYearDistribution({
+        outcomeType: 'DATE',
+        shouldAnswersSumToOne: true,
+        answers: answers([
+          [text, 0.5],
+          [other, 0.5],
+        ]),
+      })?.buckets.find((b) => b.from < 2031)
+    expect(span('Oct. 2026')).toMatchObject({ from: 2026.75 })
+    expect(span('Sept 2026')).toMatchObject({ to: 2026.75 })
+    expect(span('Q3 2026')).toMatchObject({ from: 2026.5, to: 2026.75 })
+    expect(span('2026 Q4')).toMatchObject({ from: 2026.75, to: 2027 })
+    expect(span('Q1-Q2 2027')).toMatchObject({ from: 2027, to: 2027.5 })
+    expect(span('H2 2026')).toMatchObject({ from: 2026.5, to: 2027 })
+    expect(span('Nov 2026 to Feb 2027')).toMatchObject({
+      from: 2026 + 10 / 12,
+      to: 2027 + 2 / 12,
+    })
+    expect(span('January – March 2027')).toMatchObject({
+      from: 2027,
+      to: 2027.25,
+    })
+    expect(span('Before October 2026')).toMatchObject({ to: 2026.75 })
+    expect(
+      getYearDistribution({
+        outcomeType: 'DATE',
+        shouldAnswersSumToOne: true,
+        answers: answers([
+          ['2026', 0.5],
+          ['After Q2 2027', 0.5],
+        ]),
+      })?.buckets[1]
+    ).toEqual({ from: 2027.5, to: Infinity, prob: 0.5 })
+  })
+
+  it('leaves out a date market it cannot place on the calendar', () => {
+    const market = (rows: [string, number, number?][]) =>
+      getYearDistribution({
+        outcomeType: 'DATE',
+        shouldAnswersSumToOne: true,
+        answers: answers(rows),
+      })
+    // A day of the month: finer than this reads.
+    expect(
+      market([
+        ['Before June 17 2026', 0.5, day(2026, 6, 1)],
+        ['After June 17 2026', 0.5, day(2026, 9, 1)],
+      ])
+    ).toBeUndefined()
+    // A season is not a month.
+    expect(
+      market([
+        ['Early 2027', 0.5],
+        ['Late 2027', 0.5],
+      ])
+    ).toBeUndefined()
+    // One answer in ten that can't be read still leaves the market out.
+    expect(
+      market([
+        ['October 2026', 0.3],
+        ['November 2026', 0.3],
+        ['Sometime after that', 0.4],
+      ])
+    ).toBeUndefined()
+    // The words say October and the stored midpoint says March: the words
+    // mean something else.
+    expect(
+      market([
+        ['October 2026', 0.5, day(2027, 3, 15)],
+        ['November 2026', 0.5, day(2026, 11, 15)],
+      ])
+    ).toBeUndefined()
+    // Month names only count for date markets.
+    expect(
+      getYearDistribution({
+        outcomeType: 'MULTI_NUMERIC',
+        shouldAnswersSumToOne: true,
+        answers: answers([
+          ['October 2026', 0.5],
+          ['November 2026', 0.5],
+        ]),
+      })
+    ).toBeUndefined()
+  })
+
+  it('leaves out markets that are not about a year', () => {
+    // A score, not a date.
+    expect(
+      getYearDistribution({
+        outcomeType: 'MULTI_NUMERIC',
+        shouldAnswersSumToOne: true,
+        answers: answers([
+          ['80-85', 0.5],
+          ['85-90', 0.5],
+        ]),
+      })
+    ).toBeUndefined()
+    // Threshold-style: each answer is its own yes/no.
+    expect(
+      getYearDistribution({
+        outcomeType: 'DATE',
+        shouldAnswersSumToOne: false,
+        answers: answers([
+          ['Before July 1st, 2027', 0.3, Date.UTC(2027, 3, 1)],
+          ['Before January 1st, 2028', 0.5, Date.UTC(2027, 9, 1)],
+        ]),
+      })
+    ).toBeUndefined()
+    expect(
+      getYearDistribution({ outcomeType: 'BINARY', answers: [] })
+    ).toBeUndefined()
+    // Overlapping ranges would count the same year twice.
+    expect(
+      getYearDistribution({
+        outcomeType: 'DATE',
+        shouldAnswersSumToOne: true,
+        answers: answers([
+          ['2027-2029', 0.5],
+          ['2028-2030', 0.5],
+        ]),
+      })
+    ).toBeUndefined()
+  })
+})
+
+describe('clipYearDistribution', () => {
+  it('reads a moment as a calendar year', () => {
+    expect(toCalendarYear(Date.UTC(2027, 0, 1))).toBe(2027)
+    expect(toCalendarYear(Date.UTC(2027, 6, 2, 12))).toBe(2027.5)
+    // A leap year is longer, and its middle is half a day earlier.
+    expect(toCalendarYear(Date.UTC(2028, 6, 2))).toBe(2028.5)
+  })
+
+  it('spreads an answer that began in the past over what is left of it', () => {
+    // 4 Dec 2026: 27 days of 2026 to go.
+    const present = toCalendarYear(NOW)
+    expect(present).toBeCloseTo(2026.923, 3)
+    const wide = getYearDistribution({
+      outcomeType: 'DATE',
+      shouldAnswersSumToOne: true,
+      answers: answers([
+        ['2025-2029', 0.98],
+        ['2030-2034', 0.02],
+      ]),
+    })!
+    // Unclipped, two of the answer's five years are "by the end of 2026".
+    expect(yearCdf(wide, 2027)).toBeCloseTo(0.98 * (2 / 5), 10)
+    const clipped = clipYearDistribution(wide, NOW)
+    expect(clipped.buckets).toEqual([
+      { from: present, to: 2030, prob: 0.98 },
+      { from: 2030, to: 2035, prob: 0.02 },
+    ])
+    // Clipped, only the 27 days left of it are.
+    expect(yearCdf(clipped, 2027)).toBeCloseTo(
+      (0.98 * (2027 - present)) / (2030 - present),
+      10
+    )
+    expect(yearCdf(clipped, 2027)).toBeLessThan(0.03)
+    expect(yearQuantile(clipped, 0.1)).toBeGreaterThan(present)
+    expect(yearMass(clipped, -Infinity, Infinity)).toBeCloseTo(1, 10)
+  })
+
+  it('leaves past and future answers as they are', () => {
+    const dist = getYearDistribution({
+      outcomeType: 'MULTI_NUMERIC',
+      shouldAnswersSumToOne: true,
+      answers: answers([
+        ['2025', 0.1],
+        ['2026', 0.2],
+        ['2027', 0.3],
+        ['2028+', 0.4],
+      ]),
+    })!
+    const clipped = clipYearDistribution(dist, NOW)
+    expect(clipped.buckets[0]).toEqual({ from: 2025, to: 2026, prob: 0.1 })
+    expect(clipped.buckets[1].to).toBe(2027)
+    expect(clipped.buckets[1].from).toBeCloseTo(2026.923, 3)
+    expect(clipped.buckets.slice(2)).toEqual(dist.buckets.slice(2))
+    // A year's own answer counts in full by the end of that year either way.
+    expect(yearCdf(clipped, 2027)).toBeCloseTo(yearCdf(dist, 2027), 10)
+    expect(clipYearDistribution(dist, NaN)).toEqual(dist)
+  })
+
+  it('starts an open-ended answer today when it began before today', () => {
+    const dist = getYearDistribution({
+      outcomeType: 'MULTI_NUMERIC',
+      shouldAnswersSumToOne: true,
+      answers: answers([
+        ['2024', 0.5],
+        ['2025+', 0.5],
+      ]),
+    })!
+    const clipped = clipYearDistribution(dist, NOW)
+    expect(clipped.buckets[1].from).toBeCloseTo(2026.923, 3)
+    expect(clipped.buckets[1].to).toBe(Infinity)
+    // None of the open-ended half is placed before today.
+    expect(yearCdf(clipped, toCalendarYear(NOW))).toBeCloseTo(0.5, 10)
+  })
+})
+
+describe('year maths', () => {
+  const dist = getYearDistribution(numberMarket)!
+
+  it('accounts for all of the odds', () => {
+    expect(yearMass(dist, -Infinity, Infinity)).toBeCloseTo(1)
+    expect(yearCdf(dist, 2026)).toBe(0)
+    expect(yearCdf(dist, 2028)).toBeCloseTo(0.3)
+    // Half way through a bucket takes half of it.
+    expect(yearCdf(dist, 2028.5)).toBeCloseTo(0.45)
+  })
+
+  it('spreads "or later" forward with a fixed half-life', () => {
+    // Eight years after the open bucket starts, half of its 40% has arrived.
+    expect(yearMass(dist, 2029, 2037)).toBeCloseTo(0.2)
+    expect(yearMass(dist, 2037, Infinity)).toBeCloseTo(0.2)
+  })
+
+  it('gives no date for a quantile that falls in "or later"', () => {
+    expect(yearQuantile(dist, 0.5)).toBeCloseTo(2028 + 2 / 3)
+    expect(yearQuantile(dist, 0.1)).toBeCloseTo(2027)
+    expect(yearQuantile(dist, 0.9)).toBeUndefined()
+    const summary = summarizeYearMarket(dist, [2027, 2028])
+    expect(summary.laterFrom).toBe(2029)
+    expect(summary.high).toBeUndefined()
+    // "By 2027" means by the end of 2027.
+    expect(summary.byYear).toEqual([
+      { year: 2027, prob: expect.closeTo(0.3) },
+      { year: 2028, prob: expect.closeTo(0.6) },
+    ])
+  })
+})
+
+describe('the lines', () => {
+  it('reach human level when the drawing says they do', () => {
+    expect(aiCurveCrossing('factorial', 1)).toBeCloseTo(1.5, 2)
+    expect(aiCurveCrossing('exponential', 1)).toBeCloseTo(3.3, 2)
+    expect(aiCurveCrossing('quadratic', 1)).toBeCloseTo(5.6, 2)
+    expect(aiCurveCrossing('nlogn', 1)).toBeCloseTo(8.6, 2)
+    expect(aiCurveCrossing('linear', 1)).toBeCloseTo(16, 2)
+    expect(aiCurveCrossing('log', 1)).toBe(Infinity)
+    expect(aiCurveCrossing('constant', 1)).toBe(Infinity)
+  })
+
+  it('never fall, and stay finite across the chart', () => {
+    for (const { key } of AI_CURVES) {
+      let previous = -Infinity
+      for (let x = 0; x <= 40; x += 0.25) {
+        const level = aiCurveLevel(key, x)
+        expect(Number.isFinite(level)).toBe(true)
+        expect(level).toBeGreaterThanOrEqual(previous)
+        previous = level
+      }
+    }
+  })
+
+  it('split the time axis with no gaps or overlaps, at any level', () => {
+    for (const level of [0.1, 0.17, 0.3, 0.6, 1, 2]) {
+      const bands = aiCurveBands(level)
+      expect(bands[0].from).toBe(-Infinity)
+      expect(bands[bands.length - 1].to).toBe(Infinity)
+      for (let i = 1; i < bands.length; i++) {
+        expect(bands[i].from).toBe(bands[i - 1].to)
+        expect(bands[i].to).toBeGreaterThanOrEqual(bands[i].from)
+      }
+      expect(bands.flatMap((b) => b.keys).sort()).toEqual(
+        AI_CURVES.map((c) => c.key).sort()
+      )
+    }
+  })
+
+  it('give each line the years nearest its own date', () => {
+    const bands = aiCurveBands(1)
+    expect(bands.map((b) => b.keys)).toEqual([
+      ['factorial'],
+      ['exponential'],
+      ['quadratic'],
+      ['nlogn'],
+      ['linear'],
+      ['log', 'constant'],
+    ])
+    // Half way between 1.5 and 3.3 years after the start of 2027.
+    expect(bands[0].to).toBeCloseTo(AI_CURVE_EPOCH + 2.4, 2)
+    // Half again past the slowest line that gets there (16 years).
+    expect(bands[4].to).toBeCloseTo(AI_CURVE_EPOCH + 24, 2)
+  })
+
+  it('turn a date market into odds that sum to one', () => {
+    const odds = aiCurveOdds(getYearDistribution(numberMarket)!, 1)
+    expect(sum(Object.values(odds))).toBeCloseTo(1)
+    // 2026 to 2029.4 is the fastest line's stretch: 60% plus a little of the
+    // open-ended 40%.
+    expect(odds.factorial).toBeGreaterThan(0.6)
+    expect(odds.factorial).toBeLessThan(0.63)
+    // The next two lines only get slices of the open-ended 40%, which arrives
+    // with an eight-year half-life from 2029:
+    // 2029.4 to 2031.45, then 2031.45 to 2034.1.
+    const left = (year: number) => Math.pow(0.5, (year - 2029) / 8)
+    expect(odds.exponential).toBeCloseTo(0.4 * (left(2029.4) - left(2031.45)))
+    expect(odds.quadratic).toBeCloseTo(0.4 * (left(2031.45) - left(2034.1)))
+  })
+
+  it('send a market that is sure of 2027 to the fastest line', () => {
+    const sure = getYearDistribution({
+      outcomeType: 'MULTI_NUMERIC',
+      shouldAnswersSumToOne: true,
+      answers: answers([
+        ['2027', 1],
+        ['2028', 0],
+      ]),
+    })!
+    expect(aiCurveOdds(sure, 1).factorial).toBeCloseTo(1)
+  })
+
+  it('split "never" between the lines that never get there', () => {
+    const never = getYearDistribution({
+      outcomeType: 'DATE',
+      shouldAnswersSumToOne: true,
+      answers: answers([
+        ['2027', 0],
+        ['2028', 0],
+        ['Never', 1],
+      ]),
+    })!
+    const odds = aiCurveOdds(never, 1)
+    expect(odds.log).toBeCloseTo(0.5)
+    expect(odds.constant).toBeCloseTo(0.5)
+  })
+
+  it('blend markets by weight', () => {
+    const fast = aiCurveOdds(
+      getYearDistribution({
+        outcomeType: 'MULTI_NUMERIC',
+        shouldAnswersSumToOne: true,
+        answers: answers([
+          ['2027', 1],
+          ['2028', 0],
+        ]),
+      })!,
+      1
+    )
+    const slow = aiCurveOdds(
+      getYearDistribution({
+        outcomeType: 'MULTI_NUMERIC',
+        shouldAnswersSumToOne: true,
+        answers: answers([
+          ['2030', 1],
+          ['2031', 0],
+        ]),
+      })!,
+      1
+    )
+    const blended = blendAiCurveOdds([
+      { odds: fast, weight: 300 },
+      { odds: slow, weight: 100 },
+    ])!
+    expect(blended.factorial).toBeCloseTo(0.75)
+    expect(blended.exponential).toBeCloseTo(0.25)
+    expect(sum(Object.values(blended))).toBeCloseTo(1)
+    expect(blendAiCurveOdds([])).toBeUndefined()
+    expect(blendAiCurveOdds([{ odds: fast, weight: 0 }])).toBeUndefined()
+  })
+})
+
+describe('aiDeadlineYear', () => {
+  const endOf = (year: number) => Date.UTC(year, 11, 31, 23, 59)
+  const startOf = (year: number) => Date.UTC(year, 0, 1, 8)
+
+  it('reads the year a question names', () => {
+    expect(aiDeadlineYear('Will the AI bubble pop in 2026?', endOf(2026))).toBe(
+      2026
+    )
+    expect(
+      aiDeadlineYear(
+        'Will LLM hallucinations be a fixed problem by the end of 2028?',
+        endOf(2028)
+      )
+    ).toBe(2028)
+    expect(
+      aiDeadlineYear('Will an LLM beat a grandmaster by EOY 2028?', endOf(2028))
+    ).toBe(2028)
+  })
+
+  it('puts "before" a year in the year before', () => {
+    expect(aiDeadlineYear('Will we get AGI before 2030?', startOf(2030))).toBe(
+      2029
+    )
+    expect(
+      aiDeadlineYear(
+        'Will a household robot be developed before January 1st, 2030?',
+        startOf(2030)
+      )
+    ).toBe(2029)
+    expect(aiDeadlineYear('AGI by the start of 2031?', startOf(2031))).toBe(
+      2030
+    )
+    expect(
+      aiDeadlineYear('An AI-made cure this decade (<2030)', startOf(2030))
+    ).toBe(2029)
+    // "Before the end of" a year is still that year.
+    expect(aiDeadlineYear('AGI before the end of 2030?', endOf(2030))).toBe(
+      2030
+    )
+  })
+
+  it('reads the other ways of saying "before the year starts"', () => {
+    expect(
+      aiDeadlineYear('Will we get AGI before the year 2030?', startOf(2030))
+    ).toBe(2029)
+    expect(
+      aiDeadlineYear('New frontier model before January 2027?', startOf(2027))
+    ).toBe(2026)
+    expect(
+      aiDeadlineYear('New frontier model before Jan. 2027?', startOf(2027))
+    ).toBe(2026)
+    expect(
+      aiDeadlineYear('New frontier model before 2027-01-01?', startOf(2027))
+    ).toBe(2026)
+    expect(
+      aiDeadlineYear('New frontier model by 2027/1/1?', startOf(2027))
+    ).toBe(2026)
+    expect(
+      aiDeadlineYear('New frontier model before 1/1/2027?', startOf(2027))
+    ).toBe(2026)
+    // Any later month or day is still the year it names.
+    expect(
+      aiDeadlineYear(
+        'New frontier model before February 2027?',
+        Date.UTC(2027, 1, 1)
+      )
+    ).toBe(2027)
+    expect(
+      aiDeadlineYear(
+        'New frontier model before 2027-01-15?',
+        Date.UTC(2027, 0, 20)
+      )
+    ).toBe(2027)
+    expect(
+      aiDeadlineYear(
+        'New frontier model before 2027-11-01?',
+        Date.UTC(2027, 10, 1)
+      )
+    ).toBe(2027)
+  })
+
+  it('settles "by January 2030" with the close date, like "by 2030"', () => {
+    const question = 'Will there be a one-person unicorn by January 2030?'
+    expect(aiDeadlineYear(question, startOf(2030))).toBe(2029)
+    expect(aiDeadlineYear(question, Date.UTC(2030, 0, 31, 23))).toBe(2030)
+  })
+
+  it('settles a bare "by 2030" with the close date', () => {
+    const question = 'Will there be a one-person unicorn by 2030?'
+    expect(aiDeadlineYear(question, startOf(2030))).toBe(2029)
+    expect(aiDeadlineYear(question, endOf(2030))).toBe(2030)
+  })
+
+  it('keeps the year of a full date', () => {
+    expect(
+      aiDeadlineYear(
+        'New frontier model before 2027-06-30?',
+        Date.UTC(2027, 5, 30)
+      )
+    ).toBe(2027)
+    expect(
+      aiDeadlineYear(
+        'New frontier model before June 30, 2027?',
+        Date.UTC(2027, 5, 30)
+      )
+    ).toBe(2027)
+  })
+
+  it('accepts a second mention that agrees', () => {
+    expect(
+      aiDeadlineYear(
+        '[ACX 2026] Will an AI-made song reach the top 20 before 2027?',
+        startOf(2027)
+      )
+    ).toBe(2026)
+  })
+
+  it('leaves out questions it cannot place', () => {
+    // No year.
+    expect(
+      aiDeadlineYear('Will ChatGPT be seen as an "iPhone moment"?', endOf(2028))
+    ).toBeUndefined()
+    // Two different years.
+    expect(
+      aiDeadlineYear(
+        'Will superintelligence exist by 2030? [resolves N/A in 2027]',
+        endOf(2026)
+      )
+    ).toBeUndefined()
+    // Closes long before the year it names.
+    expect(
+      aiDeadlineYear('Will superintelligence exist by 2030?', endOf(2026))
+    ).toBeUndefined()
+    // No close date.
+    expect(aiDeadlineYear('AGI in 2027?', NaN)).toBeUndefined()
+  })
+})
