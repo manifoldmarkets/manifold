@@ -16,6 +16,7 @@ import { MNX_LINK_LOCATIONS } from 'common/perps/mnx-cta'
 import { MnxDashboard, perpConfigFields } from 'common/perps/management'
 import { randomStringRegex } from 'common/util/random'
 import type { BrowsePersonalization } from 'common/browse-personalization'
+import type { AiHubData } from 'common/ai-hub'
 import { MAX_ANSWER_LENGTH, type Answer } from 'common/answer'
 import { coerceBoolean, contentSchema } from 'common/api/zod-types'
 import { AnyBalanceChangeType } from 'common/balance-change'
@@ -5015,6 +5016,15 @@ export const API = (_apiTypeCheck = {
         viewsYesterday: number
       }[]
     },
+  },
+  // The AI page (/ai): the same for everyone, built every couple of minutes.
+  'get-ai-hub': {
+    method: 'GET',
+    visibility: 'undocumented',
+    authed: false,
+    cache: 'public, max-age=60, stale-while-revalidate=60',
+    props: z.object({}).strict(),
+    returns: {} as AiHubData,
   },
   'get-shop-stats': {
     method: 'GET',

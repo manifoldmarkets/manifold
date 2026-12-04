@@ -10,6 +10,7 @@ import { repostSocialPost, setSocialThreadSubscription } from './social-sharing'
 import { createPublicChatMessage } from 'api/create-public-chat-message'
 import { createuser } from 'api/create-user'
 import { getActiveUserManaStats } from 'api/get-active-user-mana-stats'
+import { getAiHub } from 'api/get-ai-hub'
 import { getBalanceChanges } from 'api/get-balance-changes'
 import { getBestComments } from 'api/get-best-comments'
 import { getBoostAnalytics } from 'api/get-boost-analytics'
@@ -561,6 +562,7 @@ export const handlers: { [k in APIPath]: APIHandler<k> } = {
   'get-mana-summary-stats': getManaSummaryStats,
   'get-active-user-mana-stats': getActiveUserManaStats,
   'get-top-markets-yesterday': getTopMarketsYesterday,
+  'get-ai-hub': getAiHub,
   'register-gidx': register,
   'get-checkout-session-gidx': getCheckoutSession,
   'complete-checkout-session-gidx': completeCheckoutSession,
