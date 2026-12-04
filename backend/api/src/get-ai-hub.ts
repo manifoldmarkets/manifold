@@ -1,11 +1,10 @@
 import { groupBy, keyBy, orderBy, sortBy, sumBy, uniq } from 'lodash'
 import { APIHandler } from 'api/helpers/endpoint'
 import {
+  AI_AGI_MARKET_IDS,
   AI_CURVE_HUMAN_LEVEL,
-  AI_CURVE_SLICES,
   AI_HUB_RULES,
   AI_HUB_TOPIC_SLUGS,
-  AiHubCurveSlice,
   AiHubData,
   AiHubDeadlineMarket,
   AiHubDeadlineYear,
@@ -14,10 +13,9 @@ import {
   AiHubMilestone,
   AiHubSignals,
   YearDistribution,
-  aiCurveOdds,
+  aiCurveGroups,
   aiDeadlineYear,
   aiPriorDays,
-  blendAiCurveOdds,
   clipYearDistribution,
   getYearDistribution,
   isAiHubEligible,
@@ -359,8 +357,7 @@ export async function buildAiHub(
   const ranked = orderBy(scored, (m) => m.score, 'desc')
 
   // The timelines half: date markets, and yes/no markets by the year they end.
-  const configuredSliceIds = AI_CURVE_SLICES.map((s) => s.contractId)
-  const [yearMarketIds, sliceIds, deadlineRows] = await Promise.all([
+  const [yearMarketIds, agiMarketIds, deadlineRows] = await Promise.all([
     pg.map(
       `select id from contracts
        where ${IN_AI_TOPICS}
@@ -375,10 +372,10 @@ export async function buildAiHub(
       [...topics, YEAR_MARKET_MIN_TRADERS, YEAR_MARKET_POOL],
       (r: { id: string }) => r.id
     ),
-    // The markets behind the lines are named in code, not found by topic, so
+    // The "what year AGI" markets are named in code, not found by topic, so
     // each is checked here: one that has since been made private, deleted,
     // resolved, closed or pushed down by a moderator drops off the page.
-    configuredSliceIds.length === 0
+    AI_AGI_MARKET_IDS.length === 0
       ? []
       : pg.map(
           `select id from contracts
@@ -386,7 +383,7 @@ export async function buildAiHub(
              and ${OPEN_PUBLIC_MANA}
              and ${NOT_PUSHED_DOWN}
              and ${NOT_CLOSING}`,
-          [configuredSliceIds],
+          [AI_AGI_MARKET_IDS],
           (r: { id: string }) => r.id
         ),
     pg.manyOrNone<{
@@ -429,7 +426,7 @@ export async function buildAiHub(
     uniq([
       ...storyPool.map((m) => m.contractId),
       ...yearMarketIds,
-      ...sliceIds,
+      ...agiMarketIds,
       ...deadlineRows.map((r) => r.id),
     ])
   )
@@ -474,7 +471,7 @@ export async function buildAiHub(
 
   const [shownContracts, yearContracts] = await Promise.all([
     getContractsDirect(shownIds, pg),
-    getContractsDirect(uniq([...yearMarketIds, ...sliceIds]), pg),
+    getContractsDirect(uniq([...yearMarketIds, ...agiMarketIds]), pg),
   ])
 
   // Date markets, read as odds by year.
@@ -488,6 +485,7 @@ export async function buildAiHub(
       outcomeType: contract.outcomeType,
       shouldAnswersSumToOne: contract.shouldAnswersSumToOne,
       answers: contract.answers.map((a) => ({
+        id: a.id,
         text: a.text,
         prob: a.prob,
         index: a.index,
@@ -506,28 +504,19 @@ export async function buildAiHub(
     ...summarizeYearMarket(m.dist, years),
   })
 
-  // The lines: every configured market that is still open and still reads as a
-  // date, weighted by its traders.
-  const slices: AiHubCurveSlice[] = AI_CURVE_SLICES.flatMap((s) => {
-    const m = yearMarketById[s.contractId]
-    if (!m) return []
-    return [
-      {
-        ...toLink(m.contract),
-        level: s.level,
-        odds: aiCurveOdds(m.dist, s.level),
-      },
-    ]
+  // The lines are priced by one market, so that each line's odds are answers
+  // anyone can buy: the first "what year AGI" market, in the order they are
+  // listed, that is still open and whose answers reach every line.
+  const [curve = null] = AI_AGI_MARKET_IDS.flatMap((id) => {
+    const m = yearMarketById[id]
+    const groups = m && aiCurveGroups(m.dist, AI_CURVE_HUMAN_LEVEL, now)
+    // Descriptions are the bulk of a market and the page shows none of them.
+    return m && groups
+      ? [{ contract: { ...m.contract, description: '' }, groups }]
+      : []
   })
-  const blended = blendAiCurveOdds(
-    slices.map((s) => ({ odds: s.odds, weight: s.traders }))
-  )
-  // The human-level markets get a chart of their own; markets about any other
-  // level are milestones like the rest.
-  const agiIds = AI_CURVE_SLICES.filter(
-    (s) => s.level === AI_CURVE_HUMAN_LEVEL
-  ).map((s) => s.contractId)
-  const agi = agiIds.flatMap((id) => {
+  // Those markets also get a chart of their own, as odds by year.
+  const agi = AI_AGI_MARKET_IDS.flatMap((id) => {
     const m = yearMarketById[id]
     return m ? [toMilestone(m)] : []
   })
@@ -540,7 +529,7 @@ export async function buildAiHub(
     'desc'
   )) {
     const id = m.contract.id
-    if (agiIds.some((a) => a === id || sameStory(a, id))) continue
+    if (AI_AGI_MARKET_IDS.some((a) => a === id || sameStory(a, id))) continue
     if (milestoneMarkets.some((k) => sameStory(k.contract.id, id))) continue
     milestoneMarkets.push(m)
     if (milestoneMarkets.length >= MAX_MILESTONES) break
@@ -603,7 +592,7 @@ export async function buildAiHub(
     contracts: shownContracts
       .filter(isShowable)
       .map((c) => ({ ...c, description: '' })),
-    curve: blended ? { odds: blended, slices } : null,
+    curve,
     agi,
     milestones,
     deadlines,

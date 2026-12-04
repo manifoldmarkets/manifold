@@ -190,7 +190,10 @@ function Sections(props: { data: AiHubData }) {
             Seven ways the next ten years of AI could go, and the odds traders
             give each.
           </Heading>
-          <AiCurveSection odds={data.curve.odds} slices={data.curve.slices} />
+          <AiCurveSection
+            contract={data.curve.contract}
+            groups={data.curve.groups}
+          />
         </section>
       )}
 

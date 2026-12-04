@@ -1,4 +1,4 @@
-import { sum } from 'lodash'
+import { range, sum } from 'lodash'
 import {
   AI_CURVES,
   AI_CURVE_EPOCH,
@@ -7,11 +7,11 @@ import {
   YearMarket,
   aiCurveBands,
   aiCurveCrossing,
+  aiCurveGroupOdds,
+  aiCurveGroups,
   aiCurveLevel,
-  aiCurveOdds,
   aiDeadlineYear,
   aiPriorDays,
-  blendAiCurveOdds,
   clipYearDistribution,
   formatAiOdds,
   getYearDistribution,
@@ -604,6 +604,47 @@ describe('getYearDistribution', () => {
   })
 })
 
+describe('answer ids', () => {
+  const market: YearMarket = {
+    outcomeType: 'MULTI_NUMERIC',
+    shouldAnswersSumToOne: true,
+    answers: [
+      { id: 'early', text: 'Before 2027', prob: 0.1, index: 0 },
+      { id: 'mid', text: 'Before 2030', prob: 0.4, index: 1 },
+      { id: 'late', text: '2030 or later', prob: 0.3, index: 2 },
+      { id: 'no', text: 'Never', prob: 0.2, index: 3 },
+    ],
+  }
+
+  it('stay with each answer through reading and clipping', () => {
+    const dist = getYearDistribution(market)!
+    expect(dist.buckets).toEqual([
+      { from: 2026, to: 2027, prob: 0.1, openStart: true, answerId: 'early' },
+      // No early edge of its own: it starts where the answer before it ends.
+      { from: 2027, to: 2030, prob: 0.4, answerId: 'mid' },
+      { from: 2030, to: Infinity, prob: 0.3, answerId: 'late' },
+    ])
+    expect(dist.neverAnswerIds).toEqual(['no'])
+    const clipped = clipYearDistribution(dist, NOW)
+    expect(clipped.buckets.map((b) => b.answerId)).toEqual([
+      'early',
+      'mid',
+      'late',
+    ])
+    expect(clipped.buckets[0].from).toBeCloseTo(toCalendarYear(NOW))
+    expect(clipped.neverAnswerIds).toEqual(['no'])
+  })
+
+  it('are left off when the market gave none', () => {
+    const dist = getYearDistribution({
+      ...market,
+      answers: market.answers?.map((a) => ({ ...a, id: undefined })),
+    })!
+    expect(dist.buckets.every((b) => !('answerId' in b))).toBe(true)
+    expect(dist.neverAnswerIds).toBeUndefined()
+  })
+})
+
 describe('clipYearDistribution', () => {
   it('reads a moment as a calendar year', () => {
     expect(toCalendarYear(Date.UTC(2027, 0, 1))).toBe(2027)
@@ -993,80 +1034,260 @@ describe('the lines', () => {
     expect(bands[4].to).toBeCloseTo(AI_CURVE_EPOCH + 24, 2)
   })
 
-  it('turn a date market into odds that sum to one', () => {
-    const odds = aiCurveOdds(getYearDistribution(numberMarket)!, 1)
-    expect(sum(Object.values(odds))).toBeCloseTo(1)
-    // 2026 to 2029.4 is the fastest line's stretch: 60% plus a little of the
-    // open-ended 40%.
-    expect(odds.factorial).toBeGreaterThan(0.6)
-    expect(odds.factorial).toBeLessThan(0.63)
-    // The next two lines only get slices of the open-ended 40%, which arrives
-    // with an eight-year half-life from 2029:
-    // 2029.4 to 2031.45, then 2031.45 to 2034.1.
-    const left = (year: number) => Math.pow(0.5, (year - 2029) / 8)
-    expect(odds.exponential).toBeCloseTo(0.4 * (left(2029.4) - left(2031.45)))
-    expect(odds.quadratic).toBeCloseTo(0.4 * (left(2031.45) - left(2034.1)))
+  // The site's largest AGI market on 4 December 2026: a NUMBER market with an
+  // answer a year from "2024-2025" to "2049-2050", ids a2024 to a2049.
+  const BIG_ODDS = [
+    0, 0, 0.01, 0.15, 0.184, 0.2, 0.101, 0.088, 0.042, 0.037, 0.029, 0.024,
+    0.019, 0.017, 0.014, 0.01, 0.009, 0.006, 0.005, 0.004, 0.004, 0.004, 0.003,
+    0.003, 0.003, 0.033,
+  ]
+  const bigAnswers = range(2024, 2050).map((year, index) => ({
+    id: `a${year}`,
+    text: `${year}-${year + 1}`,
+    prob: BIG_ODDS[index],
+    index,
+  }))
+  const bigMarket: YearMarket = {
+    outcomeType: 'NUMBER',
+    shouldAnswersSumToOne: true,
+    answers: bigAnswers,
+  }
+  const withIds = (
+    outcomeType: YearMarket['outcomeType'],
+    rows: [string, number][]
+  ): YearMarket => ({
+    outcomeType,
+    shouldAnswersSumToOne: true,
+    answers: rows.map(([text, prob], index) => ({
+      id: text,
+      text,
+      prob,
+      index,
+    })),
+  })
+  const groupsOf = (market: YearMarket) =>
+    aiCurveGroups(getYearDistribution(market)!, 1, NOW)
+  const ids = (from: number, to: number) => range(from, to).map((y) => `a${y}`)
+
+  it('cut a market into whole answers for each line', () => {
+    const groups = groupsOf(bigMarket)!
+    expect(groups).toEqual([
+      // 2026 is under way, so the first group runs from today.
+      {
+        keys: ['factorial'],
+        answerIds: ids(2026, 2029),
+        to: 2029,
+        never: false,
+      },
+      // The 2029 answer straddles the edge at 2029.4. Most of it is past the
+      // edge, so all of it goes to the second line.
+      {
+        keys: ['exponential'],
+        answerIds: ids(2029, 2031),
+        from: 2029,
+        to: 2031,
+        never: false,
+      },
+      {
+        keys: ['quadratic'],
+        answerIds: ids(2031, 2034),
+        from: 2031,
+        to: 2034,
+        never: false,
+      },
+      {
+        keys: ['nlogn'],
+        answerIds: ids(2034, 2039),
+        from: 2034,
+        to: 2039,
+        never: false,
+      },
+      {
+        keys: ['linear'],
+        answerIds: ids(2039, 2049),
+        from: 2039,
+        to: 2049,
+        never: false,
+      },
+      // A NUMBER market's top answer also holds "later than this".
+      {
+        keys: ['log', 'constant'],
+        answerIds: ['a2049'],
+        from: 2049,
+        never: false,
+      },
+    ])
   })
 
-  it('send a market that is sure of 2027 to the fastest line', () => {
-    const sure = getYearDistribution({
-      outcomeType: 'MULTI_NUMERIC',
-      shouldAnswersSumToOne: true,
-      answers: answers([
-        ['2027', 1],
-        ['2028', 0],
-      ]),
-    })!
-    expect(aiCurveOdds(sure, 1).factorial).toBeCloseTo(1)
-  })
-
-  it('split "never" between the lines that never get there', () => {
-    const never = getYearDistribution({
-      outcomeType: 'DATE',
-      shouldAnswersSumToOne: true,
-      answers: answers([
-        ['2027', 0],
-        ['2028', 0],
-        ['Never', 1],
-      ]),
-    })!
-    const odds = aiCurveOdds(never, 1)
-    expect(odds.log).toBeCloseTo(0.5)
-    expect(odds.constant).toBeCloseTo(0.5)
-  })
-
-  it('blend markets by weight', () => {
-    const fast = aiCurveOdds(
-      getYearDistribution({
-        outcomeType: 'MULTI_NUMERIC',
-        shouldAnswersSumToOne: true,
-        answers: answers([
-          ['2027', 1],
-          ['2028', 0],
-        ]),
-      })!,
-      1
+  it('price a line as its answers added up, as the market shows them', () => {
+    const odds = groupsOf(bigMarket)!.map((g) =>
+      aiCurveGroupOdds(g, bigAnswers)
     )
-    const slow = aiCurveOdds(
-      getYearDistribution({
-        outcomeType: 'MULTI_NUMERIC',
-        shouldAnswersSumToOne: true,
-        answers: answers([
-          ['2030', 1],
-          ['2031', 0],
-        ]),
-      })!,
-      1
-    )
-    const blended = blendAiCurveOdds([
-      { odds: fast, weight: 300 },
-      { odds: slow, weight: 100 },
-    ])!
-    expect(blended.factorial).toBeCloseTo(0.75)
-    expect(blended.exponential).toBeCloseTo(0.25)
-    expect(sum(Object.values(blended))).toBeCloseTo(1)
-    expect(blendAiCurveOdds([])).toBeUndefined()
-    expect(blendAiCurveOdds([{ odds: fast, weight: 0 }])).toBeUndefined()
+    expect(odds[0]).toBeCloseTo(0.01 + 0.15 + 0.184)
+    expect(odds[1]).toBeCloseTo(0.2 + 0.101)
+    expect(odds[2]).toBeCloseTo(0.088 + 0.042 + 0.037)
+    expect(odds[3]).toBeCloseTo(0.029 + 0.024 + 0.019 + 0.017 + 0.014)
+    expect(odds[4]).toBeCloseTo(0.051)
+    expect(odds[5]).toBeCloseTo(0.033)
+    // Nothing is rescaled: together they are every answer still to come.
+    expect(sum(odds)).toBeCloseTo(sum(BIG_ODDS))
+    // Answers the group does not name, and odds that are not numbers, add
+    // nothing.
+    const group = { keys: [], answerIds: ['a', 'b'], never: false }
+    expect(
+      aiCurveGroupOdds(group, [
+        { id: 'a', prob: 0.25 },
+        { id: 'b', prob: NaN },
+        { id: 'c', prob: 0.5 },
+      ])
+    ).toBe(0.25)
+  })
+
+  it('put every answer still to come in one group, and every line in one', () => {
+    const markets = [
+      bigMarket,
+      withIds('MULTI_NUMERIC', [
+        ...range(2025, 2035).map((y): [string, number] => [`${y}`, 0.08]),
+        ['2035+', 0.2],
+      ]),
+      withIds(
+        'NUMBER',
+        range(2025, 2050, 5).map((y): [string, number] => [
+          `${y}-${y + 5}`,
+          0.2,
+        ])
+      ),
+      withIds('MULTI_NUMERIC', [
+        ['Before 2030', 0.5],
+        ['2030 or later', 0.4],
+        ['Never', 0.1],
+      ]),
+    ]
+    for (const market of markets) {
+      const dist = clipYearDistribution(getYearDistribution(market)!, NOW)
+      const toCome = dist.buckets
+        .filter((b) => b.to > toCalendarYear(NOW))
+        .map((b) => b.answerId)
+        .concat(dist.neverAnswerIds ?? [])
+      const groups = aiCurveGroups(dist, 1, NOW)!
+      expect(groups.flatMap((g) => g.answerIds).sort()).toEqual(toCome.sort())
+      expect(groups.flatMap((g) => g.keys)).toEqual(AI_CURVES.map((c) => c.key))
+      for (const g of groups) expect(g.answerIds.length).toBeGreaterThan(0)
+    }
+  })
+
+  it('group lines the answers cannot tell apart', () => {
+    // No answer past "2035+", so the three slowest lines share it.
+    const yearly = groupsOf(
+      withIds('MULTI_NUMERIC', [
+        ...range(2025, 2035).map((y): [string, number] => [`${y}`, 0.08]),
+        ['2035+', 0.2],
+      ])
+    )!
+    expect(yearly.map((g) => g.keys)).toEqual([
+      ['factorial'],
+      ['exponential'],
+      ['quadratic'],
+      ['nlogn'],
+      ['linear', 'log', 'constant'],
+    ])
+    expect(yearly[3]).toEqual({
+      keys: ['nlogn'],
+      answerIds: ['2034'],
+      from: 2034,
+      to: 2035,
+      never: false,
+    })
+    expect(yearly[4]).toMatchObject({ answerIds: ['2035+'], from: 2035 })
+    expect(yearly[4].to).toBeUndefined()
+
+    // Five-year answers: "2030-2035" is mostly the third line's years and
+    // covers all of the second line's, so those two share it.
+    const fiveYearly = groupsOf(
+      withIds(
+        'NUMBER',
+        range(2025, 2050, 5).map((y): [string, number] => [
+          `${y}-${y + 5}`,
+          0.2,
+        ])
+      )
+    )!
+    expect(fiveYearly.map((g) => [g.keys, g.answerIds])).toEqual([
+      [['factorial'], ['2025-2030']],
+      [['exponential', 'quadratic'], ['2030-2035']],
+      [['nlogn'], ['2035-2040']],
+      [['linear'], ['2040-2045']],
+      [['log', 'constant'], ['2045-2050']],
+    ])
+  })
+
+  it('give "never" to the lines that never get there', () => {
+    const groups = groupsOf(
+      withIds('MULTI_NUMERIC', [
+        ['Before 2030', 0.5],
+        ['2030 or later', 0.4],
+        ['Never', 0.1],
+      ])
+    )!
+    expect(groups).toEqual([
+      {
+        keys: ['factorial'],
+        answerIds: ['Before 2030'],
+        to: 2030,
+        never: false,
+      },
+      {
+        keys: ['exponential', 'quadratic', 'nlogn', 'linear'],
+        answerIds: ['2030 or later'],
+        from: 2030,
+        never: false,
+      },
+      { keys: ['log', 'constant'], answerIds: ['Never'], never: true },
+    ])
+  })
+
+  it('leave out a market that cannot price the lines', () => {
+    // Answers without ids can't be bought.
+    expect(groupsOf(numberMarket)).toBeUndefined()
+    // No answer reaches the years of the slower lines.
+    expect(
+      groupsOf(
+        withIds('MULTI_NUMERIC', [
+          ['2027', 0.5],
+          ['2028', 0.5],
+        ])
+      )
+    ).toBeUndefined()
+    expect(
+      groupsOf(
+        withIds('DATE', [
+          ['2027', 0.4],
+          ['2028', 0.4],
+          ['Never', 0.2],
+        ])
+      )
+    ).toBeUndefined()
+    // One answer for everything says nothing about which line.
+    expect(
+      groupsOf(
+        withIds('MULTI_NUMERIC', [
+          ['2025', 0],
+          ['2026 or later', 1],
+        ])
+      )
+    ).toBeUndefined()
+    // A "never" answer that came without its id.
+    const dist = getYearDistribution(
+      withIds('MULTI_NUMERIC', [
+        ['Before 2030', 0.5],
+        ['2030 or later', 0.4],
+        ['Never', 0.1],
+      ])
+    )!
+    expect(
+      aiCurveGroups({ ...dist, neverAnswerIds: undefined }, 1, NOW)
+    ).toBeUndefined()
+    expect(aiCurveGroups(dist, 1, NaN)).toBeUndefined()
   })
 })
 

@@ -4,9 +4,10 @@
 // Everything here is pure so it can be tested without a database: the API
 // handler (backend/api/src/get-ai-hub.ts) gathers the numbers, these functions
 // rank and summarise them, and the page (web/components/ai-hub) draws them.
-import { orderBy, sortBy, sum, trimEnd } from 'lodash'
-import { Contract } from './contract'
+import { maxBy, omit, orderBy, range, sortBy, sum, trimEnd } from 'lodash'
+import { Contract, MultiContract } from './contract'
 import { ENV } from './envs/constants'
+import { filterDefined } from './util/array'
 import { DAY_MS, HOUR_MS } from './util/time'
 
 // A market is on the page when it carries any of these topics.
@@ -342,6 +343,8 @@ export type YearBucket = {
   // ("Before 2030"). Its `from` is a stand-in one period back, until
   // clipYearDistribution starts it today.
   openStart?: boolean
+  // The answer it was read from, when the market gave its answers' ids.
+  answerId?: string
 }
 
 export type YearDistribution = {
@@ -349,9 +352,12 @@ export type YearDistribution = {
   buckets: YearBucket[]
   // An explicit "never" answer ("No AI bubble.").
   never: number
+  // The answers that say so, when the market gave every one of them an id.
+  neverAnswerIds?: string[]
 }
 
 export type YearMarketAnswer = {
+  id?: string
   text: string
   prob: number
   index: number
@@ -598,6 +604,7 @@ export function getYearDistribution(
   const isDate = outcomeType === 'DATE'
   let buckets: YearBucket[] = []
   let never = 0
+  const neverIds: (string | undefined)[] = []
   // Every answer has to be placed on the calendar by its own words. One that
   // can't be leaves the whole market out, rather than guess at its edges.
   for (const answer of answers) {
@@ -608,22 +615,23 @@ export function getYearDistribution(
     const prob = nonNegative(answer.prob)
     if (period === 'never') {
       never += prob
+      neverIds.push(answer.id)
       continue
     }
     if (isDate && !holdsMidpoint(period, answer.midpoint)) return undefined
     const bucket: YearBucket = { from: period.from, to: period.to, prob }
     if (period.openStart) bucket.openStart = true
+    if (answer.id !== undefined) bucket.answerId = answer.id
     buckets.push(bucket)
   }
   buckets = sortBy(buckets, (b) => b.from)
   // An answer with no early edge of its own ("Before 2030", "By 2028") covers
   // everything since the answer before it ended. The first answer has nothing
   // before it: it keeps its mark, and clipYearDistribution starts it today.
-  buckets = buckets.map((b, i) =>
-    b.openStart && i > 0
-      ? { from: buckets[i - 1].to, to: b.to, prob: b.prob }
-      : b
-  )
+  buckets = buckets.map((b, i) => {
+    if (!b.openStart || i === 0) return b
+    return { ...omit(b, 'openStart'), from: buckets[i - 1].to }
+  })
   // A NUMBER market can't answer past its top bucket, so that bucket also
   // holds "later than this".
   const last = buckets[buckets.length - 1]
@@ -639,10 +647,14 @@ export function getYearDistribution(
   }
   const total = sum(buckets.map((b) => b.prob)) + never
   if (!(total > 0)) return undefined
-  return {
+  const dist: YearDistribution = {
     buckets: buckets.map((b) => ({ ...b, prob: b.prob / total })),
     never: never / total,
   }
+  const knownNeverIds = filterDefined(neverIds)
+  if (knownNeverIds.length > 0 && knownNeverIds.length === neverIds.length)
+    dist.neverAnswerIds = knownNeverIds
+  return dist
 }
 
 // A market that is still open has not had its event yet. So an answer that
@@ -659,11 +671,10 @@ export function clipYearDistribution(
   if (!Number.isFinite(present)) return dist
   return {
     ...dist,
-    buckets: dist.buckets.map((b) =>
-      b.to > present && (b.openStart || b.from < present)
-        ? { from: present, to: b.to, prob: b.prob }
-        : b
-    ),
+    buckets: dist.buckets.map((b) => {
+      if (!(b.to > present && (b.openStart || b.from < present))) return b
+      return { ...omit(b, 'openStart'), from: present }
+    }),
   }
 }
 
@@ -748,7 +759,8 @@ export function summarizeYearMarket(
 // The chart everyone has in their head: AI capability against time, one line
 // per growth rate. Each line reaches a given level of capability at a
 // different time, so a market on WHEN a level is reached prices the lines:
-// the share of the market's odds nearest each line's date is that line's odds.
+// the answers nearest each line's date are that line's odds, and a bet on the
+// line is a bet on those answers.
 // ---------------------------------------------------------------------------
 
 export type AiCurveKey =
@@ -888,68 +900,121 @@ export function aiCurveBands(level: number): AiCurveBand[] {
   return bands
 }
 
-export type AiCurveOdds = Record<AiCurveKey, number>
+export type AiCurveGroup = {
+  // The lines these answers price, fastest first. More than one when the
+  // market's answers can't tell them apart.
+  keys: AiCurveKey[]
+  // What a bet on these lines buys: the market's answers for their years.
+  answerIds: string[]
+  // The calendar years those answers cover. No `from` when they run from
+  // today, no `to` when the last of them has no end ("2049 or later").
+  from?: number
+  to?: number
+  // Also holds the market's "never" answer.
+  never: boolean
+}
 
-const emptyCurveOdds = (): AiCurveOdds => ({
-  factorial: 0,
-  exponential: 0,
-  quadratic: 0,
-  nlogn: 0,
-  linear: 0,
-  log: 0,
-  constant: 0,
-})
-
-// The odds one "when is `level` reached?" market gives each line.
-export function aiCurveOdds(
+// Cuts one "when is `level` reached?" market's answers into a group per line,
+// so that a line's odds are whole answers added up and can be bought as they
+// stand. Each answer goes to the line that owns most of its time. A line left
+// with no answer of its own joins the line holding the answer that covers most
+// of its stretch: the market can't tell those two apart.
+//
+// Undefined when the market can't price the lines: an answer came without its
+// id, no answer reaches some line's stretch, or everything lands in one group.
+export function aiCurveGroups(
   dist: YearDistribution,
-  level: number
-): AiCurveOdds {
-  const odds = emptyCurveOdds()
+  level: number,
+  now: number
+): AiCurveGroup[] | undefined {
+  const present = toCalendarYear(now)
+  if (!Number.isFinite(present)) return undefined
+  // An answer whose time has passed can't come true while the market is open,
+  // so no line takes it.
+  const answers = clipYearDistribution(dist, now).buckets.filter(
+    (b) => b.to > present
+  )
+  if (answers.some((a) => a.answerId === undefined)) return undefined
+  if (dist.never > 0 && !dist.neverAnswerIds) return undefined
+  const neverIds = dist.neverAnswerIds ?? []
+
   const bands = aiCurveBands(level)
-  bands.forEach((band, i) => {
-    let mass = yearMass(dist, band.from, band.to)
-    if (i === bands.length - 1) mass += dist.never
-    for (const key of band.keys) odds[key] += mass / band.keys.length
+  const bandIds = range(bands.length)
+  const last = bands.length - 1
+  // The share of one answer's own odds that falls in a band, by the same rule
+  // that spreads an "or later" answer forward.
+  const shareIn = (a: YearBucket, band: AiCurveBand) =>
+    yearMass({ buckets: [{ ...a, prob: 1 }], never: 0 }, band.from, band.to)
+  const yearsIn = (a: YearBucket, band: AiCurveBand) =>
+    Math.max(0, Math.min(a.to, band.to) - Math.max(a.from, band.from))
+
+  // The band each answer belongs to. On a tie, the earlier one.
+  const home = answers.map(
+    (a) => maxBy(bandIds, (i) => shareIn(a, bands[i])) ?? 0
+  )
+  const owned = bandIds.map((i) => answers.filter((_, j) => home[j] === i))
+  // The band each band is grouped with: itself when it has an answer, or else
+  // the band that owns the answer covering most of its years.
+  const groupOf = bandIds.map((i) => {
+    if (owned[i].length > 0 || (i === last && neverIds.length > 0)) return i
+    const j = maxBy(range(answers.length), (k) => yearsIn(answers[k], bands[i]))
+    return j !== undefined && yearsIn(answers[j], bands[i]) > 0
+      ? home[j]
+      : undefined
   })
-  const total = sum(Object.values(odds))
-  if (!(total > 0)) return odds
-  for (const c of AI_CURVES) odds[c.key] = odds[c.key] / total
-  return odds
+  if (groupOf.some((g) => g === undefined)) return undefined
+
+  const groups = bandIds.flatMap((i): AiCurveGroup[] => {
+    if (groupOf[i] !== i) return []
+    const dated = owned[i]
+    const first = dated[0]
+    const final = dated[dated.length - 1]
+    const never = i === last && neverIds.length > 0
+    return [
+      {
+        keys: bandIds.flatMap((k) => (groupOf[k] === i ? bands[k].keys : [])),
+        answerIds: [
+          ...filterDefined(dated.map((a) => a.answerId)),
+          ...(never ? neverIds : []),
+        ],
+        from: first && first.from > present ? first.from : undefined,
+        to: final && Number.isFinite(final.to) ? final.to : undefined,
+        never,
+      },
+    ]
+  })
+  return groups.length < 2 ? undefined : groups
 }
 
-// Several markets, one answer: a plain average weighted by traders.
-export function blendAiCurveOdds(
-  slices: { odds: AiCurveOdds; weight: number }[]
-): AiCurveOdds | undefined {
-  const usable = slices.filter((s) => nonNegative(s.weight) > 0)
-  const total = sum(usable.map((s) => s.weight))
-  if (!(total > 0)) return undefined
-  const odds = emptyCurveOdds()
-  for (const s of usable)
-    for (const c of AI_CURVES)
-      odds[c.key] += (finite(s.odds[c.key]) * s.weight) / total
-  return odds
+// A group's odds: its answers' own odds, added up. Nothing is rescaled, so the
+// figure is the price of a bet on those answers.
+export const aiCurveGroupOdds = (
+  group: AiCurveGroup,
+  answers: { id: string; prob: number }[]
+) => {
+  const ids = new Set(group.answerIds)
+  return sum(
+    answers.filter((a) => ids.has(a.id)).map((a) => nonNegative(a.prob))
+  )
 }
 
-// The markets that price the lines, with the level each asks about. The three
-// here are the site's most-traded "what year AGI" markets, all at human level.
-// A market on when some other level is reached can be added with its level.
-export type AiCurveSliceConfig = { contractId: string; level: number }
-
-const PROD_AI_CURVE_SLICES: AiCurveSliceConfig[] = [
+// The site's most-traded "what year AGI" markets, all asking when AI reaches
+// human level. The first that is open and can price the lines does so: one
+// market, so that a line's odds are answers anyone can buy. All of them are
+// charted under "When does AGI arrive?".
+const PROD_AI_AGI_MARKET_IDS = [
   // AGI When? [High Quality Turing Test]
-  { contractId: 'Gtv5mhjKaiLD6Bkvfhcv', level: AI_CURVE_HUMAN_LEVEL },
+  'Gtv5mhjKaiLD6Bkvfhcv',
   // In what specific year will we hit AGI?
-  { contractId: '2chAASdEUs', level: AI_CURVE_HUMAN_LEVEL },
+  '2chAASdEUs',
   // In what year will we achieve AGI?
-  { contractId: 'NmeTIKnTGJKJPhIN4yOL', level: AI_CURVE_HUMAN_LEVEL },
+  'NmeTIKnTGJKJPhIN4yOL',
 ]
 
-const DEV_AI_CURVE_SLICES: AiCurveSliceConfig[] = []
+const DEV_AI_AGI_MARKET_IDS: string[] = []
 
-export const AI_CURVE_SLICES =
-  ENV === 'DEV' ? DEV_AI_CURVE_SLICES : PROD_AI_CURVE_SLICES
+export const AI_AGI_MARKET_IDS =
+  ENV === 'DEV' ? DEV_AI_AGI_MARKET_IDS : PROD_AI_AGI_MARKET_IDS
 
 // ---------------------------------------------------------------------------
 // Year by year: which year a yes/no question is about
@@ -1024,11 +1089,6 @@ export type AiHubMarketLink = {
   traders: number
 }
 
-export type AiHubCurveSlice = AiHubMarketLink & {
-  level: number
-  odds: AiCurveOdds
-}
-
 export type AiHubMilestone = AiHubMarketLink & AiTimelineSummary
 
 export type AiHubDeadlineMarket = AiHubMarketLink & {
@@ -1055,8 +1115,10 @@ export type AiHubData = {
   fresh: AiHubMarket[]
   // Every market named in stories, movers and fresh, without descriptions.
   contracts: Contract[]
-  curve: { odds: AiCurveOdds; slices: AiHubCurveSlice[] } | null
-  // The markets behind the curve, as odds by year.
+  // The market that prices the lines, without its description, and its
+  // answers cut into a group per line.
+  curve: { contract: MultiContract; groups: AiCurveGroup[] } | null
+  // The "what year AGI" markets, as odds by year.
   agi: AiHubMilestone[]
   milestones: AiHubMilestone[]
   deadlines: AiHubDeadlineYear[]
