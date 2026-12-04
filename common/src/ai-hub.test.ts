@@ -1575,15 +1575,20 @@ describe('what changes, and when', () => {
   })
 
   describe('aiWorldLineOdds', () => {
+    const SERIES_ID = AI_SERIES_MARKET_IDS.hunger
+    // The same answers under a series id and under any other id.
+    const setUnder = (id: string) => ({ ...seriesMarket(OPENING), id })
+
     it('reads a market of the series by its answers', () => {
       expect(
-        aiWorldLineOdds(seriesMarket(OPENING), AI_SERIES_YEARS, NOW)
+        aiWorldLineOdds(setUnder(SERIES_ID), AI_SERIES_YEARS, NOW)
       ).toEqual(AI_SERIES_YEARS.map((year, i) => ({ year, prob: OPENING[i] })))
     })
 
     it('reads any other "what year" market by adding its answers up', () => {
       // 10% in 2027, 20% in 2028, 30% in 2029 and 2030 together, 40% later.
-      const market: YearMarket = {
+      const market: YearMarket & { id: string } = {
+        id: 'aDateMarket',
         outcomeType: 'DATE',
         shouldAnswersSumToOne: true,
         answers: [
@@ -1603,11 +1608,37 @@ describe('what changes, and when', () => {
       expect(probs[3]).toBeCloseTo(0.6, 9)
     })
 
-    it('reads nothing else', () => {
+    it('goes by which market it is, not by what it looks like', () => {
+      const years = [2027, 2028, 2029, 2030]
+      // A date market reads fine under any other id...
+      const dated: YearMarket = {
+        outcomeType: 'DATE',
+        shouldAnswersSumToOne: true,
+        answers: [
+          { text: '2027-2030', prob: 0.2, index: 0 },
+          { text: '2031-2040', prob: 0.3, index: 1 },
+          { text: '2041 or later', prob: 0.5, index: 2 },
+        ],
+      }
       expect(
-        aiWorldLineOdds({ outcomeType: 'BINARY' }, AI_SERIES_YEARS, NOW)
+        aiWorldLineOdds({ ...dated, id: 'aDateMarket' }, years, NOW)
+      ).toBeDefined()
+      // ...and not at all under a series id: 20% over four years is not what
+      // "by the end of 2027" would mean there.
+      for (const id of Object.values(AI_SERIES_MARKET_IDS))
+        expect(aiWorldLineOdds({ ...dated, id }, years, NOW)).toBeUndefined()
+      // A set of year answers under any other id is not the series' either.
+      expect(
+        aiWorldLineOdds(setUnder('someOtherSet'), AI_SERIES_YEARS, NOW)
       ).toBeUndefined()
-      expect(aiWorldLineOdds(seriesMarket(OPENING), [], NOW)).toBeUndefined()
+    })
+
+    it('reads nothing else', () => {
+      for (const id of [SERIES_ID, 'aBinaryMarket'])
+        expect(
+          aiWorldLineOdds({ outcomeType: 'BINARY', id }, AI_SERIES_YEARS, NOW)
+        ).toBeUndefined()
+      expect(aiWorldLineOdds(setUnder(SERIES_ID), [], NOW)).toBeUndefined()
     })
   })
 
@@ -1680,6 +1711,24 @@ describe('what changes, and when', () => {
       ).toEqual([])
     })
 
+    it('reads a market under a series id as a set of year answers or not at all', () => {
+      // Opened by the series' own account, well traded, and a date market
+      // that would read fine anywhere else: 20% spread over 2027 to 2030.
+      for (const key of Object.keys(AI_SERIES_MARKET_IDS) as AiSeriesKey[]) {
+        const dated = dateMarket(AI_SERIES_MARKET_IDS[key], {
+          creatorId: OFFICIAL,
+        })
+        expect(pickAiWorldLines([dated], opts)).toEqual([])
+      }
+      // The same market under a stand-in's id does draw, so it is the id that
+      // decides and not something else about the market.
+      const standIn = standInFor('encryption')
+      if (standIn === undefined) return
+      expect(
+        pickAiWorldLines([dateMarket(standIn, { creatorId: OFFICIAL })], opts)
+      ).toHaveLength(1)
+    })
+
     it('lists the lines in the page’s order, each once', () => {
       const keys: AiSeriesKey[] = ['hunger', 'smoking', 'economy', 'climate']
       const lines = pickAiWorldLines(
@@ -1725,7 +1774,12 @@ describe('what changes, and when', () => {
     it('names a line after its stand-in when the stand-in asks about less', () => {
       for (const { key, label, marketIds, labelByMarketId } of AI_WORLD_LINES) {
         for (const id of marketIds) {
-          const [line] = pickAiWorldLines([dateMarket(id)], opts)
+          // Opened by the series' own account, so that nothing but the
+          // market's shape can keep it off.
+          const [line] = pickAiWorldLines(
+            [dateMarket(id, { creatorId: OFFICIAL })],
+            opts
+          )
           // A series id is only read as the series' own set of years.
           if (key !== 'agi' && id === AI_SERIES_MARKET_IDS[key]) {
             expect(line).toBeUndefined()

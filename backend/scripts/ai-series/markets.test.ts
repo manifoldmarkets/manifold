@@ -16,7 +16,9 @@ import {
 import { createMarketProps } from 'common/api/market-types'
 import { MAX_QUESTION_LENGTH } from 'common/contract'
 import { getAnswerProbsError } from 'common/new-contract'
+import { richTextToString } from 'common/util/parse'
 import { randomStringRegex } from 'common/util/random'
+import { anythingToRichText } from 'shared/tiptap'
 import { reservedIdFor } from '../elections-2028/seeds'
 import {
   answersOf,
@@ -24,6 +26,7 @@ import {
   CLOSE_TIME,
   costOf,
   descriptionOf,
+  descriptionTextOf,
   ENTRIES,
   idOf,
   labelOf,
@@ -37,6 +40,12 @@ import {
 const CREATORS = aiSeriesCreatorIds('PROD')
 const [first] = ENTRIES
 
+// What the site stores and hands back for a markdown description: the create
+// endpoint's own conversion (anythingToRichText), then the market API's
+// (textDescription = richTextToString).
+const storedText = (markdown: string) =>
+  richTextToString(anythingToRichText({ markdown }))
+
 // The market the site would hand back for an entry, right after creating it.
 const siteMarket = (entry: SeriesEntry): SiteMarket => ({
   id: idOf(entry),
@@ -47,6 +56,7 @@ const siteMarket = (entry: SeriesEntry): SiteMarket => ({
   closeTime: Date.parse(CLOSE_TIME),
   addAnswersMode: 'DISABLED',
   shouldAnswersSumToOne: false,
+  textDescription: storedText(descriptionOf(entry)),
   answers: answersOf().map((text, i) => ({
     text,
     probability: entry.openingOdds[i] / 100,
@@ -160,6 +170,48 @@ test('questions and descriptions read as one sentence with each answer', () => {
   }
 })
 
+test('the description the site stores is the one mismatches expects', () => {
+  for (const entry of ENTRIES) {
+    const stored = storedText(descriptionOf(entry))
+    // The site keeps the words and drops the markdown.
+    assert.ok(stored.includes('resolves YES if '), entry.key)
+    assert.ok(!stored.includes('**'), entry.key)
+    assert.ok(!stored.includes(']('), entry.key)
+    assert.ok(stored.includes('manifold.markets/ai'), entry.key)
+    const squash = (text: string) => text.replace(/\s+/g, '')
+    assert.equal(squash(stored), squash(descriptionTextOf(entry)), entry.key)
+  }
+})
+
+test('no answer can resolve before the figure it resolves on is settled', () => {
+  const byKey = (key: string) => {
+    const entry = ENTRIES.find((e) => e.key === key)
+    assert.ok(entry, key)
+    return descriptionTextOf(entry)
+  }
+  // GDP is estimated three times before the end of March. Both ways an answer
+  // can resolve wait for that date.
+  const economy = byKey('economy')
+  assert.match(economy, /resolves NO at the end of March of the year after/)
+  assert.match(economy, /No answer resolves YES or NO on an earlier estimate/)
+  // Nothing in the rules says "straight away" beside a date to wait for.
+  assert.ok(!economy.includes('straight away'))
+  assert.ok(!economy.includes("once that year's figure is published"))
+  // Enrollment has a preliminary count each fall. Only the final one counts.
+  const college = byKey('college')
+  assert.match(college, /resolves NO once that fall's final count is published/)
+  assert.match(college, /A preliminary count .* doesn't resolve an answer/)
+  assert.ok(!college.includes('The first figure published'))
+  // Deaths are counted provisionally first. Only the final data counts.
+  const smoking = byKey('smoking')
+  assert.match(
+    smoking,
+    /resolves NO once that year's final figure is published/
+  )
+  assert.match(smoking, /A provisional figure doesn't resolve an answer/)
+  assert.ok(!smoking.includes('The first figure published'))
+})
+
 test('validateEntries says what is wrong with a list', () => {
   const broken = (change: Partial<SeriesEntry>) =>
     validateEntries(
@@ -219,6 +271,31 @@ test('mismatches passes the market the site hands back for an entry', () => {
   }
 })
 
+test('a market made under earlier rules is not this one, traded or not', () => {
+  // A run stops after creating a market unlisted. The rules in the list are
+  // then changed. The next run must not publish the market as it is.
+  const earlier = siteMarket(first)
+  const edited: SeriesEntry = {
+    ...first,
+    happens: `${first.happens}, and confirmed by two independent groups`,
+  }
+  for (const fresh of [true, false]) {
+    assert.deepEqual(
+      mismatches(first, earlier, { creatorIds: CREATORS, fresh }),
+      []
+    )
+    assert.match(
+      mismatches(edited, earlier, { creatorIds: CREATORS, fresh }).join(' | '),
+      /description is not the one in this list/
+    )
+    // Made again from the edited list, it matches again.
+    assert.deepEqual(
+      mismatches(edited, siteMarket(edited), { creatorIds: CREATORS, fresh }),
+      []
+    )
+  }
+})
+
 test('mismatches names each way a market can differ', () => {
   const check = (change: Partial<SiteMarket>, fresh = true) =>
     mismatches(
@@ -235,6 +312,28 @@ test('mismatches names each way a market can differ', () => {
   assert.match(check({ creatorId: undefined }), /an unknown account/)
   assert.match(check({ isResolved: true }), /already resolved/)
   assert.match(check({ question: 'Something else?' }), /question is/)
+  // The rules, word for word. Spacing is the site's to choose.
+  assert.match(
+    check({
+      textDescription: 'Resolve all years NO even if RSA-2048 is factored.',
+    }),
+    /description is not the one in this list/
+  )
+  const stored = siteMarket(first).textDescription ?? ''
+  assert.match(
+    check({ textDescription: stored.replace('by any method', 'by a person') }),
+    /description is not/
+  )
+  assert.match(
+    check({ textDescription: stored.replace('617-digit', '616-digit') }),
+    /description is not/
+  )
+  assert.match(check({ textDescription: undefined }), /no description/)
+  assert.match(check({ textDescription: '' }), /description is not/)
+  assert.equal(
+    check({ textDescription: `  ${stored.replace(/\n\n/g, '\n')}\n` }),
+    ''
+  )
   assert.match(check({ outcomeType: 'DATE' }), /type is DATE/)
   assert.match(
     check({ shouldAnswersSumToOne: true }),

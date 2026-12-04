@@ -77,8 +77,8 @@ export const ENTRIES: SeriesEntry[] = [
     question:
       'Will the US economy grow 10% or more in a single year by the end of...?',
     happens: `US real GDP grew 10% or more over the year before ${anyYear}`,
-    otherwise: onceOut,
-    source: `the Bureau of Economic Analysis' annual real GDP, percent change from the year before, as it stands at the end of March of the next year. Later revisions don't change an answer.`,
+    otherwise: `at the end of March of the year after, on that year's figure as it then stands`,
+    source: `the Bureau of Economic Analysis' annual real GDP, percent change from the year before. The figure that counts for a year is the one the Bureau shows at the end of March of the year after. No answer resolves YES or NO on an earlier estimate, and later revisions don't change an answer.`,
     openingOdds: [1, 1, 2, 3, 5, 9, 15, 20, 25],
     topics: ['ai-impacts', 'economics-default'],
   },
@@ -87,8 +87,8 @@ export const ENTRIES: SeriesEntry[] = [
     question:
       'Will US undergraduate enrollment fall below 8 million by the end of...?',
     happens: `fewer than 8 million undergraduates were enrolled in the US in the fall term of any year from ${FIRST_YEAR} up to and including that year`,
-    otherwise: onceOut,
-    source: `the National Student Clearinghouse Research Center's final fall count of undergraduates (16.2 million in fall 2025). ${firstFigure}`,
+    otherwise: "once that fall's final count is published",
+    source: `the National Student Clearinghouse Research Center's final count of undergraduates for the fall term (16.2 million in fall 2025). A preliminary count published earlier in the term doesn't resolve an answer, and later revisions don't change one.`,
     openingOdds: [1, 1, 1, 1, 2, 4, 9, 14, 19],
     topics: ['ai-impacts', 'education'],
   },
@@ -97,8 +97,8 @@ export const ENTRIES: SeriesEntry[] = [
     question:
       'Will the US lung cancer death rate fall below 5 per 100,000 by the end of...?',
     happens: `the US death rate from lung cancer was below 5 per 100,000 people ${anyYear}`,
-    otherwise: onceOut,
-    source: `the age-adjusted death rate for cancer of the lung and bronchus from the CDC and the National Cancer Institute (29.5 per 100,000 in 2023). ${firstFigure}`,
+    otherwise: "once that year's final figure is published",
+    source: `the age-adjusted death rate for cancer of the lung and bronchus in the CDC's final death data for the year, as the CDC or the National Cancer Institute reports it (29.5 per 100,000 in 2023). A provisional figure doesn't resolve an answer, and later revisions don't change one.`,
     openingOdds: [1, 1, 1, 1, 2, 3, 7, 12, 18],
     topics: ['ai-impacts', 'health'],
   },
@@ -135,13 +135,23 @@ export function descriptionOf(entry: SeriesEntry) {
   return [
     'Each answer is a year, and each resolves on its own.',
     `An answer resolves **YES** if ${entry.happens}. Otherwise it resolves **NO** ${entry.otherwise}.`,
-    'If it happens, the answer for that year and every later answer resolve YES straight away.',
+    'Once it has happened, the answer for that year and every later answer resolve YES. They do not wait for their own years.',
     `Source: ${entry.source}`,
     `This market draws the "${labelOf(
       entry.key
     )}" line on [manifold.markets/ai](https://manifold.markets/ai).`,
   ].join('\n\n')
 }
+
+// The description as the site hands it back: plain text, so without the
+// markdown's bold marks and with a link as its words alone.
+export const descriptionTextOf = (entry: SeriesEntry) =>
+  descriptionOf(entry)
+    .replace(/\*\*/g, '')
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+
+// Two texts say the same thing when only their spacing differs.
+const spaceless = (text: string) => text.normalize('NFKC').replace(/\s+/g, '')
 
 // What one market costs to open: the liquidity it starts with.
 export const costOf = (liquidityTier: number) =>
@@ -237,6 +247,8 @@ export type SiteMarket = {
   closeTime?: number
   addAnswersMode?: string
   shouldAnswersSumToOne?: boolean
+  // The description as plain text. Only a read of one market has it.
+  textDescription?: string
   answers?: { text: string; probability: number }[]
 }
 
@@ -245,8 +257,9 @@ export type SiteMarket = {
 const PRICE_SLACK = 0.005
 
 // What about a market on the site does not match its entry, as sentences.
-// Empty when it is the market this file describes. `fresh` also checks the
-// prices, which only a market nobody has traded yet still has.
+// Empty when it is the market this file describes: the same question, the
+// same rules, the same answers. `fresh` also checks the prices, which only a
+// market nobody has traded yet still has.
 export function mismatches(
   entry: SeriesEntry,
   market: SiteMarket,
@@ -263,6 +276,14 @@ export function mismatches(
   if (market.isResolved) problems.push('already resolved')
   if (market.question !== entry.question)
     problems.push(`question is "${market.question}"`)
+  // The rules people trade on. A market left unlisted by an earlier run must
+  // not go public with rules this file no longer has.
+  if (market.textDescription === undefined)
+    problems.push('the site gave no description to compare')
+  else if (
+    spaceless(market.textDescription) !== spaceless(descriptionTextOf(entry))
+  )
+    problems.push('its description is not the one in this list')
   if (market.outcomeType !== 'MULTIPLE_CHOICE')
     problems.push(`type is ${market.outcomeType}`)
   if (market.shouldAnswersSumToOne !== false)

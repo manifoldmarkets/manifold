@@ -1195,12 +1195,18 @@ const yearMarketOdds = (
   )
 }
 
-// The odds behind a line, from whichever kind of market draws it.
+// The odds behind a line. Which way a market is read goes by which market it
+// is, never by what it looks like: a market under one of the series' ids is
+// read as a set of year answers and draws nothing if it is not one, and any
+// other market is read as a date market.
 export const aiWorldLineOdds = (
-  market: YearMarket,
+  market: YearMarket & { id: string },
   years: number[],
   now: number
-) => aiSeriesOdds(market, years) ?? yearMarketOdds(market, years, now)
+) =>
+  AI_SERIES_ID_SET.has(market.id)
+    ? aiSeriesOdds(market, years)
+    : yearMarketOdds(market, years, now)
 
 export type AiWorldMarket = YearMarket & {
   id: string
@@ -1229,9 +1235,7 @@ export function pickAiWorldLines<M extends AiWorldMarket>(
       if (!market || !(finite(market.traders) >= minTraders)) return []
       const own = AI_SERIES_ID_SET.has(id)
       if (own && !AI_SERIES_CREATOR_IDS.includes(market.creatorId)) return []
-      const byYear = own
-        ? aiWorldLineOdds(market, years, now)
-        : yearMarketOdds(market, years, now)
+      const byYear = aiWorldLineOdds(market, years, now)
       const label = labelByMarketId?.[id] ?? config.label
       return byYear ? [{ key, label, market, byYear }] : []
     })

@@ -55,10 +55,12 @@ For each market:
 
 1. Looks under the market's id. If a matching market is already there it is left alone (and made public if it was not yet).
 2. Creates the market **unlisted**.
-3. Reads it back and checks the question, the answers, the opening prices, the close time and the creator against `markets.ts`.
+3. Reads it back and checks the question, the description (the rules, word for word), the answers, the opening prices, the close time and the creator against `markets.ts`.
 4. Makes it public.
 
 If a check fails it stops there: the market stays unlisted, nothing after it is created, and the message says what did not match. Running it again never creates a market twice, because the id is the create request's key.
+
+The same checks run on a market that is already there, apart from the opening prices. So if a run stops after creating a market unlisted and the rules in `markets.ts` are then changed, the next run stops at that market: its description is no longer the one in the list. Make the two say the same thing (edit the description on the site, or the list) and run again. The same happens if a description is edited on the site and the list is not.
 
 It refuses to start if the key's account is not `--creator-username`, if that account is not one the page reads, or if the run would cost more than `--max-mana` or more than the account holds.
 
@@ -66,7 +68,7 @@ It refuses to start if the key's account is not `--creator-username`, if that ac
 
 A line appears on /ai once its market has 15 traders, a few minutes after the fifteenth. Until then two older markets stand in. One asks when a quantum computer factors RSA-2048 and draws "Encryption breaks". The other asks when the median software engineer becomes unemployable, which is narrower than "Work dries up", so its line is named "Software jobs dry up" until the series' own market takes over.
 
-Each answer needs resolving by hand when its year's figure comes out. If the thing happens early, resolve that year's answer and every later one YES.
+Each answer needs resolving by hand when its year's figure comes out. Three have a figure that is not the first one published: GDP resolves on the figure as it stands at the end of March of the year after, never on an earlier estimate, college enrollment resolves on the final fall count, never the preliminary one, and the lung cancer rate resolves on final death data, never provisional. If the thing happens early, resolve that year's answer and every later one YES.
 
 ## Tests
 
@@ -78,6 +80,6 @@ node --no-experimental-strip-types -r ts-node/register -r tsconfig-paths/registe
   --test backend/scripts/ai-series/markets.test.ts
 ```
 
-They check every payload against the create endpoint's own schema, and that the page reads a market created from this list as the odds it was opened at. `npx tsc --noEmit -p backend/scripts` typechecks the scripts (CI doesn't).
+They check every payload against the create endpoint's own schema, that the page reads a market created from this list as the odds it was opened at, and that a description comes back from the site's own text conversion as the one the script expects. `npx tsc --noEmit -p backend/scripts` typechecks the scripts (CI doesn't).
 
 `--apply` has not been run anywhere: there was no API key to test it with. The first real run should be `--only "^encryption$"` on dev or prod, then a look at the market before the rest.
