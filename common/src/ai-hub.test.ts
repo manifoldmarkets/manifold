@@ -396,13 +396,14 @@ describe('getYearDistribution', () => {
         ['2030', 0.089, day(2030, 7, 2)],
       ]),
     })!
+    // Edges sit on the calendar by days gone by: 1 April is day 90 of 365.
     expect(dist.buckets.map((b) => [b.from, b.to])).toEqual([
-      [2026, 2026.25],
-      [2026.25, 2026.5],
-      [2026.5, 2026.75],
+      [2026, 2026 + 90 / 365],
+      [2026 + 90 / 365, 2026 + 181 / 365],
+      [2026 + 181 / 365, 2026 + 273 / 365],
       // The last quarter ends with the year, not half way to the middle of
       // the next one.
-      [2026.75, 2027],
+      [2026 + 273 / 365, 2027],
       [2027, 2028],
       [2028, 2029],
       [2029, 2030],
@@ -429,15 +430,19 @@ describe('getYearDistribution', () => {
         ['February 2027 or later', 0.5, day(2027, 6, 15)],
       ]),
     })!
-    expect(dist.buckets[0].to).toBe(2026.75)
+    // 1 October is day 273 of 365. "Or earlier" has no early edge of its own.
+    expect(dist.buckets[0]).toMatchObject({
+      to: 2026 + 273 / 365,
+      openStart: true,
+    })
     expect(dist.buckets[3]).toEqual({
-      from: 2026 + 11 / 12,
+      from: 2026 + 334 / 365,
       to: 2027,
       prob: 0.1,
     })
     expect(dist.buckets[4].from).toBe(2027)
     expect(dist.buckets[5]).toEqual({
-      from: 2027 + 1 / 12,
+      from: 2027 + 31 / 365,
       to: Infinity,
       prob: 0.5,
     })
@@ -455,21 +460,29 @@ describe('getYearDistribution', () => {
           [other, 0.5],
         ]),
       })?.buckets.find((b) => b.from < 2031)
-    expect(span('Oct. 2026')).toMatchObject({ from: 2026.75 })
-    expect(span('Sept 2026')).toMatchObject({ to: 2026.75 })
-    expect(span('Q3 2026')).toMatchObject({ from: 2026.5, to: 2026.75 })
-    expect(span('2026 Q4')).toMatchObject({ from: 2026.75, to: 2027 })
-    expect(span('Q1-Q2 2027')).toMatchObject({ from: 2027, to: 2027.5 })
-    expect(span('H2 2026')).toMatchObject({ from: 2026.5, to: 2027 })
+    // Days gone by at the start of each month of a 365-day year.
+    const jul = 181 / 365
+    const oct = 273 / 365
+    expect(span('Oct. 2026')).toMatchObject({ from: 2026 + oct })
+    expect(span('Sept 2026')).toMatchObject({ to: 2026 + oct })
+    expect(span('Q3 2026')).toMatchObject({ from: 2026 + jul, to: 2026 + oct })
+    expect(span('2026 Q4')).toMatchObject({ from: 2026 + oct, to: 2027 })
+    expect(span('Q1-Q2 2027')).toMatchObject({ from: 2027, to: 2027 + jul })
+    expect(span('H2 2026')).toMatchObject({ from: 2026 + jul, to: 2027 })
     expect(span('Nov 2026 to Feb 2027')).toMatchObject({
-      from: 2026 + 10 / 12,
-      to: 2027 + 2 / 12,
+      from: 2026 + 304 / 365,
+      to: 2027 + 59 / 365,
     })
     expect(span('January – March 2027')).toMatchObject({
       from: 2027,
-      to: 2027.25,
+      to: 2027 + 90 / 365,
     })
-    expect(span('Before October 2026')).toMatchObject({ to: 2026.75 })
+    expect(span('Before October 2026')).toMatchObject({ to: 2026 + oct })
+    // February is a day longer in a leap year.
+    expect(span('February 2028', '2031')).toMatchObject({
+      from: 2028 + 31 / 366,
+      to: 2028 + 60 / 366,
+    })
     expect(
       getYearDistribution({
         outcomeType: 'DATE',
@@ -479,7 +492,26 @@ describe('getYearDistribution', () => {
           ['After Q2 2027', 0.5],
         ]),
       })?.buckets[1]
-    ).toEqual({ from: 2027.5, to: Infinity, prob: 0.5 })
+    ).toEqual({ from: 2027 + 181 / 365, to: Infinity, prob: 0.5 })
+  })
+
+  it('starts an answer with no early edge where the one before it ends', () => {
+    const dist = getYearDistribution({
+      outcomeType: 'MULTI_NUMERIC',
+      shouldAnswersSumToOne: true,
+      answers: answers([
+        ['2026', 0.1],
+        ['By 2029', 0.6],
+        ['2030 or later', 0.3],
+      ]),
+    })!
+    // "By 2029" after "2026" is 2027, 2028 and 2029, not 2029 alone.
+    expect(dist.buckets).toEqual([
+      { from: 2026, to: 2027, prob: 0.1 },
+      { from: 2027, to: 2030, prob: 0.6 },
+      { from: 2030, to: Infinity, prob: 0.3 },
+    ])
+    expect(yearCdf(dist, 2029)).toBeCloseTo(0.1 + 0.4, 10)
   })
 
   it('leaves out a date market it cannot place on the calendar', () => {
@@ -644,6 +676,101 @@ describe('clipYearDistribution', () => {
     expect(clipped.buckets[1].to).toBe(Infinity)
     // None of the open-ended half is placed before today.
     expect(yearCdf(clipped, toCalendarYear(NOW))).toBeCloseTo(0.5, 10)
+  })
+
+  it('runs a first answer with no early edge from today to its end', () => {
+    const present = toCalendarYear(NOW)
+    const dist = getYearDistribution({
+      outcomeType: 'MULTI_NUMERIC',
+      shouldAnswersSumToOne: true,
+      answers: answers([
+        ['Before 2030', 0.8],
+        ['2030 or later', 0.2],
+      ]),
+    })!
+    // On its own the answer only says "before 2030".
+    expect(dist.buckets[0]).toEqual({
+      from: 2029,
+      to: 2030,
+      prob: 0.8,
+      openStart: true,
+    })
+    const clipped = clipYearDistribution(dist, NOW)
+    expect(clipped.buckets[0]).toEqual({ from: present, to: 2030, prob: 0.8 })
+    // Read on 4 Dec 2026, "before 2030" is the three years and a month left,
+    // not 2029 alone: about half of it has arrived by the end of 2028.
+    expect(yearCdf(clipped, 2029)).toBeCloseTo(
+      (0.8 * (2029 - present)) / (2030 - present),
+      10
+    )
+    expect(yearCdf(clipped, 2029)).toBeGreaterThan(0.5)
+    expect(yearCdf(clipped, 2030)).toBeCloseTo(0.8, 10)
+    expect(yearMass(clipped, -Infinity, Infinity)).toBeCloseTo(1, 10)
+    // Once 2030 has begun the answer is in the past, and is left as it is.
+    const later = clipYearDistribution(dist, Date.UTC(2030, 5, 1))
+    expect(later.buckets[0]).toEqual(dist.buckets[0])
+    // "2026 or earlier" on 4 Dec 2026 is what is left of 2026.
+    const early = clipYearDistribution(
+      getYearDistribution({
+        outcomeType: 'MULTI_NUMERIC',
+        shouldAnswersSumToOne: true,
+        answers: answers([
+          ['2026 or earlier', 0.2],
+          ['2027', 0.8],
+        ]),
+      })!,
+      NOW
+    )
+    expect(early.buckets[0]).toEqual({ from: present, to: 2027, prob: 0.2 })
+  })
+
+  it('keeps a month that has ended out of today', () => {
+    const dist = getYearDistribution({
+      outcomeType: 'DATE',
+      shouldAnswersSumToOne: true,
+      answers: answers([
+        ['February 2027', 0.8],
+        ['March 2027', 0.2],
+      ]),
+    })!
+    // February ends where March begins, on day 59 of 365.
+    expect(dist.buckets[0].to).toBe(2027 + 59 / 365)
+    expect(dist.buckets[1].from).toBe(2027 + 59 / 365)
+    // At midnight on 1 March, February is over: its odds stay in February.
+    const first = Date.UTC(2027, 2, 1)
+    expect(toCalendarYear(first)).toBe(2027 + 59 / 365)
+    const onTheFirst = clipYearDistribution(dist, first)
+    expect(onTheFirst.buckets).toEqual(dist.buckets)
+    expect(yearCdf(onTheFirst, toCalendarYear(first))).toBeCloseTo(0.8, 10)
+    // Half way through 10 March, March is cut to what is left of it.
+    const tenth = Date.UTC(2027, 2, 10, 12)
+    const midMarch = clipYearDistribution(dist, tenth)
+    expect(midMarch.buckets[0]).toEqual(dist.buckets[0])
+    expect(midMarch.buckets[1]).toEqual({
+      from: toCalendarYear(tenth),
+      to: 2027 + 90 / 365,
+      prob: 0.2,
+    })
+    // The last day of February is still February.
+    const lastDay = clipYearDistribution(dist, Date.UTC(2027, 1, 28, 12))
+    expect(lastDay.buckets[0].from).toBe(2027 + 58.5 / 365)
+    expect(lastDay.buckets[0].to).toBe(2027 + 59 / 365)
+    // In a leap year February ends on day 60 of 366.
+    const leap = getYearDistribution({
+      outcomeType: 'DATE',
+      shouldAnswersSumToOne: true,
+      answers: answers([
+        ['February 2028', 0.5],
+        ['March 2028', 0.5],
+      ]),
+    })!
+    expect(leap.buckets[0].to).toBe(toCalendarYear(Date.UTC(2028, 2, 1)))
+    expect(leap.buckets[0].to).toBe(2028 + 60 / 366)
+    const leapDay = clipYearDistribution(leap, Date.UTC(2028, 1, 29, 12))
+    expect(leapDay.buckets[0].from).toBe(2028 + 59.5 / 366)
+    expect(clipYearDistribution(leap, Date.UTC(2028, 2, 1)).buckets).toEqual(
+      leap.buckets
+    )
   })
 })
 

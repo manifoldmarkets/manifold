@@ -334,7 +334,15 @@ export function formatAiOdds(prob: number) {
 
 // Probability that it happens in [from, to), in calendar years (2027.5 is the
 // middle of 2027). The last bucket may run to Infinity: "2035 or later".
-export type YearBucket = { from: number; to: number; prob: number }
+export type YearBucket = {
+  from: number
+  to: number
+  prob: number
+  // Only ever on the first bucket: an answer with no early edge of its own
+  // ("Before 2030"). Its `from` is a stand-in one period back, until
+  // clipYearDistribution starts it today.
+  openStart?: boolean
+}
 
 export type YearDistribution = {
   // Sorted by time. Only the last may be open-ended.
@@ -430,20 +438,22 @@ const MONTHS = [
 const monthIndex = (word: string) =>
   word.length < 3 ? -1 : MONTHS.findIndex((m) => m.startsWith(word))
 
-// Calendar months as fractions of a year: October 2026 runs from 2026.75 to
-// 2026 + 10/12, and December ends on the whole number 2027, so that "by the
-// end of 2026" takes all of the year and none of the next.
+// Calendar months on the same scale as toCalendarYear, by the days gone by:
+// October 2026 runs from 2026 + 273/365 to 2026 + 304/365, and December ends
+// on the whole number 2027, so that "by the end of 2026" takes all of the
+// year and none of the next. Equal twelfths would not line up with "today":
+// on 1 March, February (which ends at 59/365) would still seem to be running.
 const monthSpan = (
   fromYear: number,
   fromMonth: number,
   toYear: number,
   toMonth: number
 ): Period | undefined => {
-  const from = fromYear + fromMonth / 12
-  const to = toYear + (toMonth + 1) / 12
-  return isYear(fromYear) && isYear(toYear) && to > from
-    ? { from, to }
-    : undefined
+  if (!isYear(fromYear) || !isYear(toYear)) return undefined
+  const from = toCalendarYear(Date.UTC(fromYear, fromMonth, 1))
+  // Month 12 is January of the next year.
+  const to = toCalendarYear(Date.UTC(toYear, toMonth + 1, 1))
+  return to > from ? { from, to } : undefined
 }
 
 // A period finer than a year, from its words: "October 2026", "Oct. 2026",
@@ -576,9 +586,19 @@ export function getYearDistribution(
       continue
     }
     if (isDate && !holdsMidpoint(period, answer.midpoint)) return undefined
-    buckets.push({ from: period.from, to: period.to, prob })
+    const bucket: YearBucket = { from: period.from, to: period.to, prob }
+    if (period.openStart) bucket.openStart = true
+    buckets.push(bucket)
   }
   buckets = sortBy(buckets, (b) => b.from)
+  // An answer with no early edge of its own ("Before 2030", "By 2028") covers
+  // everything since the answer before it ended. The first answer has nothing
+  // before it: it keeps its mark, and clipYearDistribution starts it today.
+  buckets = buckets.map((b, i) =>
+    b.openStart && i > 0
+      ? { from: buckets[i - 1].to, to: b.to, prob: b.prob }
+      : b
+  )
   // A NUMBER market can't answer past its top bucket, so that bucket also
   // holds "later than this".
   const last = buckets[buckets.length - 1]
@@ -601,8 +621,9 @@ export function getYearDistribution(
 // A market that is still open has not had its event yet. So an answer that
 // began before today ("2025-2029", read in December 2026) can only come true
 // in what is left of it, and its odds are spread over that, not over years
-// already gone. Answers wholly in the past are left alone: whatever odds they
-// still carry are the market's own.
+// already gone. The same goes for a first answer with no early edge ("Before
+// 2030"): it runs from today to its end. Answers wholly in the past are left
+// alone: whatever odds they still carry are the market's own.
 export function clipYearDistribution(
   dist: YearDistribution,
   now: number
@@ -612,7 +633,9 @@ export function clipYearDistribution(
   return {
     ...dist,
     buckets: dist.buckets.map((b) =>
-      b.from < present && b.to > present ? { ...b, from: present } : b
+      b.to > present && (b.openStart || b.from < present)
+        ? { from: present, to: b.to, prob: b.prob }
+        : b
     ),
   }
 }

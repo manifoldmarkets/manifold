@@ -186,19 +186,60 @@ export async function buildAiHub(
     ids.length === 0
       ? [[], [], [], []]
       : await Promise.all([
-          // Who traded each market on each of the last 8 days. A limit order
+          // Who traded each market on each of the last 8 days, by when the
+          // trade happened. A bet row keeps the time it was placed, but a
+          // limit order can trade days later, so the time comes from the
+          // row's fills. Each fill counts for both sides: the person whose
+          // row it is, and the person whose resting order it matched (found
+          // by that order's id, however old the order is). A limit order
           // nobody has filled is not a trade, and bots are left out.
           pg.manyOrNone<TraderCountRow>(
-            `with traded as materialized (
-               select t.contract_id, t.user_id, t.days_ago
+            `with fills as materialized (
+               select r.contract_id, r.user_id, e.at, e.matched_bet_id
                from (
-                 select contract_id, user_id,
-                        floor(extract(epoch from (now() - created_time)) / 86400)::int as days_ago
+                 select contract_id, user_id, created_time,
+                        case when jsonb_typeof(data->'fills') = 'array'
+                             then data->'fills' else '[]'::jsonb end as fills
                  from contract_bets
                  where contract_id = any($1)
                    and created_time > now() - interval '8 days'
                    and not is_redemption
                    and amount <> 0
+               ) r
+               cross join lateral (
+                 select to_timestamp((f->>'timestamp')::numeric / 1000) as at,
+                        f->>'matchedBetId' as matched_bet_id
+                 from jsonb_array_elements(r.fills) f
+                 where jsonb_typeof(f->'timestamp') = 'number'
+                 union all
+                 -- A bet stored without its fills traded when it was placed.
+                 select r.created_time, null
+                 where not exists (
+                   select 1 from jsonb_array_elements(r.fills) f
+                   where jsonb_typeof(f->'timestamp') = 'number'
+                 )
+               ) e
+             ),
+             events as (
+               select contract_id, user_id, at from fills
+               union all
+               select f.contract_id, m.user_id, f.at
+               from fills f
+               join contract_bets m on m.bet_id = f.matched_bet_id
+               where f.matched_bet_id is not null
+             ),
+             traded as materialized (
+               select t.contract_id, t.user_id, t.days_ago
+               from (
+                 -- The API server stamps fills with its own clock, so one
+                 -- from this instant can read as a moment ahead: it is today.
+                 select contract_id, user_id,
+                        greatest(
+                          0,
+                          floor(extract(epoch from (now() - at)) / 86400)
+                        )::int as days_ago
+                 from events
+                 where at > now() - interval '8 days'
                  group by 1, 2, 3
                ) t
                where not exists (
