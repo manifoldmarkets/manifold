@@ -780,10 +780,60 @@ describe('clipYearDistribution', () => {
         shouldAnswersSumToOne: true,
         answers: answers([
           ['Never', 0.6],
-          ['Not in my lifetime', 0.4],
+          ['It will not happen', 0.4],
         ]),
       })
     ).toBeUndefined()
+  })
+
+  it('reads "never" only from an answer that rules the thing out for good', () => {
+    const withAnswer = (text: string) =>
+      getYearDistribution({
+        outcomeType: 'DATE',
+        shouldAnswersSumToOne: true,
+        answers: answers([
+          ['2028', 0.2],
+          [text, 0.8],
+        ]),
+      })
+    // It does not happen at all.
+    for (const text of [
+      'Never',
+      'never',
+      'It never happens',
+      "It won't happen",
+      'It won’t happen',
+      'Will not happen',
+      'Not going to happen',
+      'Does not happen',
+      'No',
+      'No AI bubble.',
+    ]) {
+      const dist = withAnswer(text)
+      expect(dist?.buckets).toEqual([{ from: 2028, to: 2029, prob: 0.2 }])
+      expect(dist?.never).toBeCloseTo(0.8, 10)
+    }
+    // A "no" for a stretch of time is not "never": 80% on "Not this decade"
+    // must not show as an 80% chance it never happens. Nor is an answer that
+    // could mean some other time. The market is left out instead.
+    for (const text of [
+      'Not this decade',
+      'Not in my lifetime',
+      'Not yet',
+      'Not before the end of the decade',
+      'Not by then',
+      'Not anytime soon',
+      'It will not happen this century',
+      'Never in the next ten years',
+      'No sooner than a decade from now',
+      'None of the above',
+      'None',
+      'Not sure',
+      'Nobody knows',
+      'Unknown',
+    ]) {
+      expect(withAnswer(text)).toBeUndefined()
+    }
   })
 
   it('keeps a month that has ended out of today', () => {

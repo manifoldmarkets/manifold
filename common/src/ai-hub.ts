@@ -382,7 +382,16 @@ const OR_EARLIER = /\b(?:or|and) (?:earlier|before|sooner)\s*$/i
 const AFTER = /^(?:after|later than)\b/i
 const BEFORE = /^(?:before|earlier than|prior to)\b/i
 const BY = /^by\b/i
-const NEVER = /\b(never|no |not |none|won't|will not)\b/i
+// An answer that names no year is "never" only when it plainly says the thing
+// does not happen at all: "Never", "It won't happen", "No AI bubble.". A "no"
+// tied to a stretch of time ("Not this decade", "Not in my lifetime", "Not
+// yet") only rules that stretch out, and "None of the above" may mean some
+// other time. Those are not read, which leaves the whole market out.
+const NEVER =
+  /^no\b|\b(?:never|won[’']?t|will not|cannot|can[’']?t|does not|doesn[’']?t|not (?:going to|happen\w*|occur\w*|possible))\b/i
+const SOME_TIME =
+  /\b(?:decades?|centur(?:y|ies)|millenni(?:um|a)|years?|months?|weeks?|days?|quarters?|lifetimes?|generations?|terms?|soon|yet|now|today|tomorrow|currently|still|before|after|until|till|by|within|during|next|later|earlier|long|longer|time|while)\b/i
+const saysNever = (text: string) => NEVER.test(text) && !SOME_TIME.test(text)
 
 // The stretch of time an answer covers. openStart marks an answer with no
 // early edge of its own ("2026 or earlier", "Before 2027"): the edge given is
@@ -397,7 +406,7 @@ function parseYearAnswer(
 ): Period | 'never' | undefined {
   const t = text.trim()
   const years = (t.match(/\b\d{4}\b/g) ?? []).map(Number).filter(isYear)
-  if (years.length === 0) return NEVER.test(t) ? 'never' : undefined
+  if (years.length === 0) return saysNever(t) ? 'never' : undefined
   // Only bare years: "2027", "2027-2028", "2035+", "2030 or later",
   // "Before 2027", "After 2040". A month or a quarter in the text means the
   // answer is finer than a year: parseMonthAnswer reads those.
