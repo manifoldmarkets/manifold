@@ -4,6 +4,8 @@ import {
   STAT_SURFACES,
   STAT_SURFACE_DEFINITIONS,
   STAT_SURFACE_EVENT_KEY,
+  SURFACE_PILL_EVENT,
+  SURFACE_SIDEBAR_EVENTS,
   SURFACE_TRADE_EVENT,
   computeSurfaceFunnels,
   getSurfaceVisitorIds,
@@ -39,7 +41,7 @@ export const getSurfaceFunnelsForDay = async (
       and user_id is not null
       and user_id not in ($3:list)
       and (
-        name in ('select search topic', $4)
+        name in ($4:list)
         or (
           name like 'view %'
           and (
@@ -53,7 +55,7 @@ export const getSurfaceFunnelsForDay = async (
       day,
       next,
       adminIds,
-      SURFACE_TRADE_EVENT,
+      [SURFACE_PILL_EVENT, SURFACE_TRADE_EVENT, ...SURFACE_SIDEBAR_EVENTS],
       legacyViewEvents,
       legacyViewPatterns,
       STAT_SURFACE_EVENT_KEY,

@@ -32,6 +32,10 @@ import {
 } from 'shared/calculate-mana-stats'
 import { getFeedConversionScores } from 'shared/feed-analytics'
 import { getSurfaceFunnelsForDay } from 'shared/surface-funnel-analytics'
+import {
+  SURFACE_FUNNELS_VERSION,
+  SURFACE_FUNNELS_VERSION_KEY,
+} from 'common/stat-surfaces'
 import { buildArray } from 'common/util/array'
 import { type Tables } from 'common/supabase/utils'
 import { recalculateAllUserPortfolios } from 'shared/mana-supply'
@@ -1090,10 +1094,13 @@ async function updateConversionScores(
 // (~6s, ~80MB from disk on prod in 2026-10), so only days with no row yet are
 // computed: normally just yesterday. The window covers [start, end) and the
 // last MAX_RECOVERY_DAYS, so a timeout or a missed run is repaired by the next
-// run without widening the rest of the stats run. To recompute a day, delete
-// its row first. Today is never computed, even if `end` (from the manual
-// script) is later, since a stored partial day would never be redone. One day
-// per query and per upsert, so a timeout keeps the days already written.
+// run without widening the rest of the stats run. A row stored under an older
+// SURFACE_FUNNELS_VERSION counts as missing, so the first run after the
+// funnels gain a field redoes the window once (about 30 days) and older days
+// keep null for that field. To recompute any other day, delete its row first.
+// Today is never computed, even if `end` (from the manual script) is later,
+// since a stored partial day would never be redone. One day per query and per
+// upsert, so a timeout keeps the days already written.
 async function updateSurfaceFunnels(
   pg: SupabaseDirectClient,
   start: string,
@@ -1107,10 +1114,19 @@ async function updateSurfaceFunnels(
       least($1::date, $2::date - $3::int), $2::date - 1, interval '1 day'
     ) d
     where not exists (
-      select 1 from daily_surface_funnels f where f.start_date = d::date
+      select 1 from daily_surface_funnels f
+      where
+        f.start_date = d::date
+        and coalesce((f.funnels->>$4)::int, 1) >= $5
     )
     order by 1`,
-    [start, end, MAX_RECOVERY_DAYS],
+    [
+      start,
+      end,
+      MAX_RECOVERY_DAYS,
+      SURFACE_FUNNELS_VERSION_KEY,
+      SURFACE_FUNNELS_VERSION,
+    ],
     (r) => r.day as string
   )
   log(`calculate page funnels for ${days.length} day(s)`)
@@ -1124,7 +1140,10 @@ async function updateSurfaceFunnels(
       values ($1, $2)
       on conflict (start_date) do update
         set funnels = excluded.funnels, updated_time = now()`,
-      [day, funnels]
+      [
+        day,
+        { ...funnels, [SURFACE_FUNNELS_VERSION_KEY]: SURFACE_FUNNELS_VERSION },
+      ]
     )
   }
 }

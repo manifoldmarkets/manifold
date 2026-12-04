@@ -229,8 +229,8 @@ export function StatsExplorer(props: {
           <p className="text-ink-500 text-sm">
             <ModActionBadge admin className="mr-1 align-middle" />
             How many signed-in users reach each page, from its pill on the home
-            page or anywhere else, and how many of them trade there. Only admins
-            can see this section.
+            page, its link in the sidebar or anywhere else, and how many of them
+            trade there. Only admins can see this section.
           </p>
           <ChoicesToggleGroup
             ariaLabel="Page"

@@ -19,8 +19,11 @@ import { Point, rollingAvg, rollingRatio } from './stats-series'
 
 export type FunnelDay = SurfaceFunnelDay & { date: string }
 
-type CountKey = 'pillUsers' | 'visitors' | 'trades'
-type RateKey = 'tradedHere' | 'pillTraded' | 'tradedAnywhere'
+type CountKey = 'pillUsers' | 'sidebarUsers' | 'visitors' | 'trades'
+type RateKey = 'tradedHere' | 'pillTraded' | 'sidebarTraded' | 'tradedAnywhere'
+// What a rate is out of. Sidebar clicks are null on days stored before they
+// were counted, and a rate skips those days.
+type BaseKey = 'visitors' | 'pillUsers' | 'sidebarUsers'
 
 // Rows from the admin-only get-surface-funnels endpoint.
 export const getFunnelDays = (
@@ -50,14 +53,19 @@ const countViews = (days: FunnelDay[], key: CountKey) => {
   ]
 }
 
-const rateViews = (
-  days: FunnelDay[],
-  num: RateKey,
-  den: 'visitors' | 'pillUsers'
-) => {
+// A day's numerator and denominator, or null for both if either is unknown.
+const rateParts = (d: FunnelDay, num: RateKey, den: BaseKey) => {
+  const n = d[num]
+  const base = d[den]
+  return n == null || base == null ? null : { num: n, den: base }
+}
+
+const rateViews = (days: FunnelDay[], num: RateKey, den: BaseKey) => {
   const daily: Point[] = days.flatMap((d) => {
-    const n = d[num]
-    return n == null || d[den] <= 0 ? [] : [{ x: d.date, y: n / d[den] }]
+    const parts = rateParts(d, num, den)
+    return !parts || parts.den <= 0
+      ? []
+      : [{ x: d.date, y: parts.num / parts.den }]
   })
   return [
     { key: 'daily', label: 'Daily', values: daily },
@@ -65,7 +73,10 @@ const rateViews = (
       key: '7d',
       label: '7d',
       values: rollingRatio(
-        days.map((d) => ({ x: d.date, num: d[num], den: d[den] })),
+        days.map((d) => {
+          const parts = rateParts(d, num, den)
+          return { x: d.date, num: parts?.num ?? null, den: parts?.den ?? 0 }
+        }),
         7
       ),
       smoothed: true,
@@ -76,15 +87,18 @@ const rateViews = (
 // A rate over a range: the summed numerators over the summed denominators of
 // its tracked days, so busy days weigh more than quiet ones.
 const rateSummary =
-  (days: FunnelDay[], num: RateKey, den: 'visitors' | 'pillUsers') =>
+  (days: FunnelDay[], num: RateKey, den: BaseKey) =>
   (window: StatsWindow): WindowSummary | undefined => {
     const inRange = sliceWindow(
-      days.map((d) => ({ ...d, x: d.date })),
+      days.flatMap((d) => {
+        const parts = rateParts(d, num, den)
+        return parts ? [{ x: d.date, ...parts }] : []
+      }),
       window
-    ).filter((d) => d[num] != null)
-    const denominator = sumBy(inRange, (d) => d[den])
+    )
+    const denominator = sumBy(inRange, (d) => d.den)
     if (denominator <= 0) return undefined
-    const value = sumBy(inRange, (d) => d[num] ?? 0) / denominator
+    const value = sumBy(inRange, (d) => d.num) / denominator
     return Number.isFinite(value)
       ? { value, days: inRange.length, firstDay: inRange[0]?.x }
       : undefined
@@ -94,7 +108,7 @@ export function getSurfaceFunnelMetrics(
   days: FunnelDay[],
   surface: StatSurface
 ): StatMetric[] {
-  const { label } = STAT_SURFACE_DEFINITIONS[surface]
+  const { label, sidebarNote } = STAT_SURFACE_DEFINITIONS[surface]
   const firstTracked = days.find((d) => d.trades != null)?.date
   const trackingNote = firstTracked
     ? `Trades on ${label} pages are counted from ${dayjs(firstTracked).format(
@@ -109,6 +123,14 @@ export function getSurfaceFunnelMetrics(
       description: `Signed-in users who clicked the ${label} pill on the home page.`,
       views: countViews(days, 'pillUsers'),
       defaultView: '7d',
+    },
+    {
+      key: 'sidebar-clicks',
+      label: 'Sidebar clicks',
+      description: `Signed-in users who clicked the link to ${label} in the sidebar, or in the menu on phones.`,
+      views: countViews(days, 'sidebarUsers'),
+      defaultView: '7d',
+      note: sidebarNote,
     },
     {
       key: 'visitors',
@@ -138,6 +160,16 @@ export function getSurfaceFunnelMetrics(
       note: trackingNote,
     },
     {
+      key: 'sidebar-traded',
+      label: 'Sidebar → trade',
+      description: `Share of sidebar clickers who then traded on a ${label} page.`,
+      pct: true,
+      views: rateViews(days, 'sidebarTraded', 'sidebarUsers'),
+      defaultView: '7d',
+      summary: rateSummary(days, 'sidebarTraded', 'sidebarUsers'),
+      note: `${sidebarNote} ${trackingNote}`,
+    },
+    {
       key: 'trades',
       label: 'Trades on page',
       description: `Bets, sells, limit orders and perp orders placed on ${label} pages.`,
@@ -161,8 +193,8 @@ export function getSurfaceFunnelMetrics(
 
 const TABLE_DAYS = 14
 
-const rate = (num: number | null, den: number) =>
-  num == null || den <= 0 ? '—' : formatPercent(num / den)
+const rate = (num: number | null, den: number | null) =>
+  num == null || den == null || den <= 0 ? '—' : formatPercent(num / den)
 const count = (n: number | null) => (n == null ? '—' : formatWithCommas(n))
 
 // The selected range's days, newest first.
@@ -180,11 +212,13 @@ export function SurfaceFunnelTable(props: { days: FunnelDay[] }) {
   const headers = [
     'Day',
     'Pill clicks',
+    'Sidebar clicks',
     'Visitors',
     'Traded here',
     'Rate',
     'Trades',
     'Pill → trade',
+    'Sidebar → trade',
     'Traded anywhere',
   ]
 
@@ -192,7 +226,7 @@ export function SurfaceFunnelTable(props: { days: FunnelDay[] }) {
     <Col className="bg-canvas-0 ring-ink-200 gap-2 rounded-lg p-4 ring-1">
       <h2 className="text-ink-900 text-lg font-semibold">By day</h2>
       <div className="-mx-4 overflow-x-auto px-4">
-        <table className="w-full min-w-[40rem] text-sm tabular-nums">
+        <table className="w-full min-w-[52rem] text-sm tabular-nums">
           <thead>
             <tr className="border-ink-200 text-ink-600 border-b">
               {headers.map((h, i) => (
@@ -219,6 +253,9 @@ export function SurfaceFunnelTable(props: { days: FunnelDay[] }) {
                   {dayjs(d.date).format('ddd MMM D')}
                 </td>
                 <td className="px-3 py-2 text-right">{count(d.pillUsers)}</td>
+                <td className="px-3 py-2 text-right">
+                  {count(d.sidebarUsers)}
+                </td>
                 <td className="px-3 py-2 text-right">{count(d.visitors)}</td>
                 <td className="px-3 py-2 text-right">{count(d.tradedHere)}</td>
                 <td className="px-3 py-2 text-right font-medium">
@@ -227,6 +264,9 @@ export function SurfaceFunnelTable(props: { days: FunnelDay[] }) {
                 <td className="px-3 py-2 text-right">{count(d.trades)}</td>
                 <td className="px-3 py-2 text-right">
                   {rate(d.pillTraded, d.pillUsers)}
+                </td>
+                <td className="px-3 py-2 text-right">
+                  {rate(d.sidebarTraded, d.sidebarUsers)}
                 </td>
                 <td className="px-3 py-2 text-right">
                   {rate(d.tradedAnywhere, d.visitors)}

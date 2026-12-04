@@ -359,7 +359,9 @@ const jobsNavItem = (showNewBadge: boolean): NavItem => ({
 
 // The hub pages, beside Browse in every nav. Sports, which the sidebar never
 // linked, is where new visitors go on to bet most often. Elections stays out
-// of the sidebar for now.
+// of the sidebar for now. /stats counts clicks on these by their event name
+// ('sidebar: Sports'), so a renamed item needs its new name added to
+// sidebarEvents in common/src/stat-surfaces.ts.
 const HUB_NAV_ITEMS: NavItem[] = [
   { name: 'Sports', href: '/sports', icon: TbBallBasketball },
   { name: 'Perps', href: '/perps', icon: TrendingUpIcon },
