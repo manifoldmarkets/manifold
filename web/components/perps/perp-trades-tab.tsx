@@ -1,5 +1,6 @@
 import { formatOraclePrice } from 'common/perps/oracle-display'
 import clsx from 'clsx'
+import { orderBy, uniqBy } from 'lodash'
 import { useEffect, useRef, useState } from 'react'
 import { PerpContract } from 'common/contract'
 import { formatPerpClosePercent, inferPriceDecimals } from 'common/perps/format'
@@ -40,6 +41,14 @@ type Event = {
 }
 
 const PAGE_SIZE = 50
+
+// Newest first, one row per id. A poll normally only brings newer rows, but
+// when the server's filter changes under an open tab (an API deploy that
+// starts hiding rows) it can return older rows not yet listed. Sorting keeps
+// the last row the oldest, which pagination's beforeId relies on, and the
+// dedupe keeps a page that overlaps the list from showing trades twice.
+const mergeEvents = (a: Event[], b: Event[]) =>
+  orderBy(uniqBy([...a, ...b], 'id'), 'id', 'desc')
 
 export const PerpTradesTab = (props: {
   contract: PerpContract
@@ -91,7 +100,7 @@ export const PerpTradesTab = (props: {
             if (!prev) return rows
             const known = new Set(prev.map((e) => e.id))
             const unseen = rows.filter((r) => !known.has(r.id))
-            return unseen.length ? [...unseen, ...prev] : prev
+            return unseen.length ? mergeEvents(unseen, prev) : prev
           })
         })
         .catch(() => {})
@@ -127,7 +136,7 @@ export const PerpTradesTab = (props: {
         setHasMore(false)
         return false
       }
-      setEvents((prev) => (prev ? [...prev, ...more] : more))
+      setEvents((prev) => (prev ? mergeEvents(prev, more) : more))
       setHasMore(more.length === PAGE_SIZE)
       return true
     } finally {
