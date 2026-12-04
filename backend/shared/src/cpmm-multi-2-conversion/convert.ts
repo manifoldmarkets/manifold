@@ -27,7 +27,8 @@
 //   open. Anything else rolls the conversion back.
 //
 // There is no way back: nothing converts a market to cpmm-multi-1.
-import { CPMM_MULTI_2_CONVERSION_UPDATE } from 'common/contract'
+import { Contract, CPMM_MULTI_2_CONVERSION_UPDATE } from 'common/contract'
+import { isKickoffLiquidityCandidate } from 'common/sports-kickoff-interface'
 import { convertAnswer } from 'common/supabase/contracts'
 import { convertLiquidity } from 'common/supabase/liquidity'
 import { Row } from 'common/supabase/utils'
@@ -42,7 +43,9 @@ import { transactWithRetries } from 'shared/transact-with-retries'
 import {
   checkConservation,
   ConservationCheck,
+  ConversionKind,
   ConversionMarketState,
+  ConversionNote,
   ConversionRefusal,
   ConversionSnapshot,
   CONVERSION_REFUSALS,
@@ -88,7 +91,11 @@ export type ConversionReport = {
   // Whether this was a real run (the market is written if it passes) or a
   // dry run (nothing is locked or written).
   apply: boolean
+  // Which markets the run converts (--independent).
+  kind: ConversionKind
   refusals: ConversionRefusal[]
+  // What the run reports without refusing the market.
+  notes?: ConversionNote[]
   // What held the market, when it was busy.
   busy?: string
   market?: {
@@ -165,6 +172,8 @@ type MarketRow = {
   last_bet_time: number | null
   cached_answer_ids: string[] | null
   cached_answers_malformed: boolean
+  // The market's data without its cached answers and its description.
+  data_fields: { [key: string]: unknown } | null
 }
 
 // The market's row, then its answers' rows, then its resting orders and its
@@ -200,7 +209,8 @@ const readMarketState = async (
       case when jsonb_typeof(data->'answers') = 'array' then exists (
         select 1 from jsonb_array_elements(data->'answers') e
         where jsonb_typeof(e->'id') is distinct from 'string'
-      ) else false end as cached_answers_malformed
+      ) else false end as cached_answers_malformed,
+      data - 'answers' - 'description' as data_fields
     from contracts
     where id = $1
     ${lock ? 'for update' : ''}`,
@@ -247,6 +257,23 @@ const readMarketState = async (
     (r: Row<'contract_liquidity'>) => convertLiquidity(r)
   )
 
+  const fields = row.data_fields ?? {}
+  // The market as it would read once converted, with the columns and the
+  // answers read above in place of their copies in the data.
+  const onceConverted = {
+    ...fields,
+    id: row.id,
+    mechanism: CPMM_MULTI_2_CONVERSION_UPDATE.mechanism,
+    outcomeType: row.outcome_type ?? '',
+    token: row.token ?? '',
+    deleted: row.deleted,
+    isResolved: row.resolved,
+    closeTime: row.close_time ?? undefined,
+    shouldAnswersSumToOne: row.sums_to_one,
+    addAnswersMode: row.add_answers_mode ?? undefined,
+    answers,
+  } as unknown as Contract
+
   return {
     id: row.id,
     slug: row.slug ?? '',
@@ -263,6 +290,8 @@ const readMarketState = async (
     closeTime: row.close_time ?? undefined,
     shouldAnswersSumToOne: row.sums_to_one,
     addAnswersMode: row.add_answers_mode ?? undefined,
+    hasSpecialLiquidity: fields.specialLiquidityPerAnswer != null,
+    kickoffCandidateOnceConverted: isKickoffLiquidityCandidate(onceConverted),
     // Absent on a few old markets, which have none pending (and are refused).
     subsidyPool: row.subsidy_pool ?? 0,
     hasSubsidyPool: row.has_subsidy_pool,
@@ -337,6 +366,9 @@ export type ConvertOptions = {
   // Wave 2: convert a market with resting limit orders too (see
   // ScreenOptions). Recorded on the audit event.
   allowRestingOrders?: boolean
+  // Wave 3: convert an independent market (answers that don't sum to one)
+  // rather than a linked one. Recorded on the audit event.
+  independent?: boolean
   now?: number
 }
 
@@ -352,6 +384,7 @@ export const convertMarketToCpmmMulti2 = async (
   options: ConvertOptions
 ): Promise<ConversionReport> => {
   const { apply, operatorId } = options
+  const kind: ConversionKind = options.independent ? 'independent' : 'linked'
   if (apply && !operatorId)
     throw new Error('Converting a market needs the id of the admin doing it.')
 
@@ -359,7 +392,8 @@ export const convertMarketToCpmmMulti2 = async (
     if (apply)
       await tx.none(`set local lock_timeout = $1`, [CONVERSION_LOCK_TIMEOUT])
     const state = await readMarketState(tx, contractId, apply)
-    if (!state) return { contractId, status: 'not_found', apply, refusals: [] }
+    if (!state)
+      return { contractId, status: 'not_found', apply, kind, refusals: [] }
     // When the locked rows were read, not when this started waiting for them.
     const now = options.now ?? state.readAt
 
@@ -369,26 +403,35 @@ export const convertMarketToCpmmMulti2 = async (
         contractId,
         status: 'already_converted',
         apply,
+        kind,
         refusals: [],
         market,
         mechanismAfter: state.mechanism,
       }
 
-    const { refusals, liquidityProbes } = screenMarket(state, now, {
+    const screened = screenMarket(state, now, {
+      kind,
       allowRestingOrders: options.allowRestingOrders,
     })
-    const before = takeConversionSnapshot(
-      state.answers,
-      state.subsidyPool,
-      'before-converting',
-      state.liquidities
-    )
+    const { refusals, notes, liquidityProbes } = screened
+    // The screens' own, where they got as far as taking it.
+    const before =
+      screened.before ??
+      takeConversionSnapshot(
+        state.answers,
+        state.subsidyPool,
+        'before-converting',
+        state.liquidities,
+        kind
+      )
     if (refusals.length > 0)
       return {
         contractId,
         status: 'refused',
         apply,
+        kind,
         refusals,
+        notes,
         market,
         before,
         liquidityProbes,
@@ -399,13 +442,16 @@ export const convertMarketToCpmmMulti2 = async (
         state.answers,
         state.subsidyPool,
         'once-converted',
-        state.liquidities
+        state.liquidities,
+        kind
       )
       return {
         contractId,
         status: 'eligible',
         apply,
+        kind,
         refusals,
+        notes,
         market,
         before,
         after,
@@ -431,7 +477,8 @@ export const convertMarketToCpmmMulti2 = async (
       stateAfter.answers,
       stateAfter.subsidyPool,
       'once-converted',
-      stateAfter.liquidities
+      stateAfter.liquidities,
+      kind
     )
     const conservation = checkConservation(before, after)
     const problems = [...conservation.differences]
@@ -457,9 +504,11 @@ export const convertMarketToCpmmMulti2 = async (
         {
           mechanismBefore: state.mechanism,
           mechanismAfter: stateAfter.mechanism,
+          kind,
           restingOrders: state.restingOrders,
           allowRestingOrders: options.allowRestingOrders === true,
           liquidityProviders: state.liquidities.length,
+          notes,
           // What the market held, which is also what it holds now: see
           // conservation.
           before,
@@ -485,6 +534,7 @@ export const convertMarketToCpmmMulti2 = async (
         contractId,
         status: 'refused',
         apply,
+        kind,
         refusals: [
           {
             code: 'closed',
@@ -501,7 +551,9 @@ export const convertMarketToCpmmMulti2 = async (
       contractId,
       status: 'converted',
       apply,
+      kind,
       refusals,
+      notes,
       market,
       before,
       after,
@@ -528,6 +580,7 @@ export const convertMarketToCpmmMulti2 = async (
         contractId,
         status: 'busy',
         apply,
+        kind,
         refusals: [],
         busy: e instanceof Error ? e.message : String(e),
       }

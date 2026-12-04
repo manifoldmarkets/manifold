@@ -73,14 +73,15 @@ report, `CONVERSION_REFUSALS` in `screens.ts`):
   (any `siblingContractId`, an empty one too); `MULTIPLE_CHOICE` (numeric,
   date and multi-numeric never convert); `cpmm-multi-1`, the same in the
   column and the data;
-- answers sum to one (`shouldAnswersSumToOne`), 2 to 50 answers, none
+- answers sum to one (`shouldAnswersSumToOne`), 2 answers or more, none
   resolved; the market's data has its `answers` array (getContract only gives
   the handlers the answers then), every id in it a JSON string naming a live
   answer; exactly one Other where answers can be added (an unset or empty
   `addAnswersMode` counts as disabled, as answer creation reads it);
 - every pool side a positive finite number no deeper than 1e7, every `p`
-  exactly 0.5 as a double, every answer within 0.01%-99.99%, the
-  probabilities summing to one within 1e-6, every stored probability within
+  exactly 0.5 as a double, every answer within 0.0001%-99.9999%
+  (`CONVERSION_MIN_ANSWER_PROB`, 1e-6), the probabilities summing to one
+  within 1e-6, every stored probability within
   1e-6 of its pool's. The depth bound: below 2^24 (16,777,216) a double's
   spacing is at most 2^(23-52) = 2^-29, about 1.9e-9, so even Ṁ0.01 added to
   a side changes it by Ṁ0.01 to within 1e-9 of a mana; at 2^51 the spacing
@@ -112,6 +113,25 @@ report, `CONVERSION_REFUSALS` in `screens.ts`):
   add (`addCpmmMultiLiquidityAnswersSumToOneV2`) of what is pending, of Ṁ1 and
   of Ṁ1,000 holds every price to 1e-9 and raises the pools' payout in every
   outcome by the amount, to a millionth of it.
+
+### Any number of answers, and the price bound
+
+There is no upper limit on answers. A simulation on 98 sample production
+markets, up to 900 answers (the largest open market), ran the same trades on
+each market as it is and converted: every trade took as long on both. The
+conversion's own checks are the slow part of a big market. At 900 answers they
+take about 2 s, nearly all of it resolution's payout function
+(`getMultiLiquidityPoolPayouts`) run once for each possible winner. A real run
+does that twice under the market's lock, before and after the write, so bets on
+that market wait about 4 s, as they wait for one another. At 300 answers it is
+about 0.2 s each time.
+
+The bound on each answer's price is 1e-6. While every `p` is 0.5, a converted
+market prices trades as before but still refuses one that would leave the
+answers more than 1e-6 from summing to one (403). In the simulation, only big
+buys of answers below about 2.4e-7 hit that, so 1e-6 leaves a margin of 4. The
+bound can widen further once the fix that re-solves a converted market's
+prices by its mechanism (a separate PR) is deployed.
 
 ## Wave 2: markets with resting limit orders
 
@@ -189,6 +209,94 @@ Why the orders need nothing done to them:
   was screened: an order cancelled or expired after that, before the commit,
   still counts.
 
+## Wave 3: markets whose answers don't sum to one
+
+`--independent` converts markets whose answers are independent (each its own
+yes/no market, `shouldAnswersSumToOne` false or unset), and only those. A run
+without it refuses them (`not_sum_to_one`), and a run with it refuses linked
+markets (`sums_to_one`). The audit event records `kind: 'independent'`. List
+the candidates with `backend/scripts/convert-mc-to-cpmm-multi-2-eligible-independent.sql`.
+
+On an independent market with every `p` at 0.5, trades, limit-order fills and
+resolution run the same code on both mechanisms:
+
+- a buy prices and fills on the answer's own pool at `answerP`, which is 0.5
+  either way (`getNewMultiCpmmBetInfo`);
+- resolution of an answer YES, NO, to a probability or N/A goes through
+  `getIndependentMultiFixedPayouts`, chosen by `isMultiCpmm` and
+  `shouldAnswersSumToOne`, never by the mechanism. Each answer pays out its own
+  pool, its own pending liquidity, and its share of the market's pending
+  liquidity, split evenly among the answers still open.
+
+So wave 3 takes what wave 1 refuses for linked markets: resolved answers,
+answers with pending liquidity of their own, resting limit orders, and answers
+at any price.
+
+### Wave 3 screens
+
+The market must pass wave 1's checks on the market itself (open, MANA, no
+twin, multiple choice, `cpmm-multi-1`, the answers cache). Then all of these
+must hold, and each refusal has a code:
+
+- not summing to one, and no `specialLiquidityPerAnswer` (`special_liquidity`);
+- 2 answers or more and at least one open (`no_open_answer`); no Other answer
+  (`other_answer_present`); no null answer balances;
+- `subsidyPool` on record, between 0 and 1e7; no answer's own pending
+  liquidity negative, and no open answer's above 1e7;
+- every open answer's pool positive on both sides and no side above 1e7; a
+  resolved answer's pool on record (unresolving restores its probability from
+  it); every `p` exactly 0.5; every open answer's stored probability within
+  1e-6 of its pool's;
+- every payout a finite number, with no answer's price changed by converting;
+- the liquidity checks, all sound:
+
+  - added to the whole market (`addCpmmMultiLiquidityToAnswersIndependentlyV2`)
+    when an open answer is within 1%-99%: what is pending, Ṁ1 and Ṁ1,000;
+  - added answer by answer, as the drizzle adds each answer's own pending
+    (`addCpmmLiquidity` where `isDeepenableProb`): Ṁ1 to each, Ṁ1,000 to each,
+    and each answer's own pending liquidity.
+
+  An answer within 1%-99% must keep its price to 1e-9, and each side of its
+  pool must rise by the amount added, to a millionth. An answer outside the
+  band must keep its pool as it was and hold the amount as pending. In all,
+  what went in must equal the amount, with pending amounts counted on both
+  sides.
+
+Reported, not refused (`~` lines in the output, `notes` in the report and on
+the audit event):
+
+- `resting_orders`: the orders fill the same before and after;
+- `no_liquidity_providers`: resolution pays the pools to no one, as it would
+  have before;
+- `providers_underpaid`: resolution drops payouts under Ṁ0.001 until #4448 is
+  deployed, on both mechanisms alike;
+- `no_answer_takes_liquidity`: no open answer is within 1%-99%, so the
+  market's pending liquidity waits, as the detail says, until one is, or until
+  resolution pays it out.
+
+There is no price bound. An answer near 0% or 100% trades as before. Liquidity
+added to it waits as pending until it is back within 1%-99%.
+
+The snapshot behind "unchanged" holds, for each open answer, what its pool pays
+if it resolves YES and if NO, with and without the pending liquidity, and what
+the providers are paid for YES, NO, a probability (at the answer's price) and
+N/A. The conversion rolls back unless every one is identical after the write.
+
+### What users see change on a converted independent market
+
+- An add-liquidity button on each answer.
+- Liquidity goes in without loss. On `cpmm-multi-1`, an add to an answer at
+  probability q lost A·|1−2q| of the amount A to the fixed `p = 0.5` merge.
+  Now it deepens the pool and floats the answer's `p`. An answer outside
+  1%-99% keeps its share pending until it is back in the band, or until
+  resolution pays it out.
+- Undoing a resolution restores an answer's probability from its pool, not
+  from its last bet.
+- A trade that would drain a pool side gets a 403 instead of a 500.
+- A bet on several answers at once (`multi-bet`, API only) gets a 400.
+- Duplicating the market copies the current odds.
+- The "To win" box is unchanged while the answer's `p` is 0.5.
+
 ## Before any production wave
 
 - PR #4124 (cpmm-multi-2 follow-ups: solver band, Newton fallback, added-answer
@@ -228,6 +336,9 @@ Why the orders need nothing done to them:
    separated by commas or spaces; a key that starts with `#` starts a comment
    to the end of the line (`first,#hold,second` lists only `first`). Slugs and
    bare market URLs work too. Start with a short list, e.g. the first 10.
+   For wave 3, use `convert-mc-to-cpmm-multi-2-eligible-independent.sql`
+   instead. Its columns count each market's resolved answers, answers with
+   pending liquidity, answers outside 1%-99%, resting orders and providers.
 
 2. Dry run (locks and writes nothing):
 
@@ -248,6 +359,8 @@ Why the orders need nothing done to them:
    ```shell
    npx ts-node convert-mc-to-cpmm-multi-2.ts wave-1.txt --apply --env prod --operator <your admin user id> --limit 10 --stop-on-error
    ```
+
+   For wave 3, add `--independent` to both the dry run and the real run.
 
    `--env` must name the database the script is connected to, worked out from
    the connection, not the Firebase project. `local` is only for a rehearsal
@@ -291,6 +404,10 @@ Why the orders need nothing done to them:
 - `refusalCounts`: why markets were refused. A refusal is not a failure;
   `resting_orders` is the usual one in wave 1, and the market can go in wave
   2 (`--allow-resting-orders`).
+- `noteCounts`: what the run reports about markets it didn't refuse (wave 3's
+  notes, and `kickoff_candidate` on a linked market that becomes a sports
+  kickoff candidate once converted: the kickoff withdrawal can then take
+  liquidity out of it). A note is not a refusal.
 - `busy`: something held the market three times running. Nothing was
   written; run the list again later.
 - `announcement.error` means the request to rebuild the market's page wasn't
@@ -349,6 +466,15 @@ positions and orders placed since were priced as `cpmm-multi-2`.
   allowlist, URLs, ambiguous keys, the environment and operator checks, and
   the report when printing or the page cache fails; and the eligibility
   query, run on the same rows, listing every market the screens pass.
+  Wave 3 adds: each independent screen, on its own and against the rows;
+  an independent market with a resolved answer, pending liquidity, resting
+  orders and an answer under 1% converting with nothing but its mechanism
+  changed; the same payouts before and after for YES, NO, a probability and
+  N/A on every open answer, with traders and providers paid; the same fills
+  of resting orders; a rerun that does nothing; a busy market; the liquidity
+  checks with each add replaced by a broken one (a side short, an answer's
+  pending amount halved, a pool moved that should have waited), each of which
+  is refused; and the independent eligibility query against the screens.
 - Against a real PostgreSQL with the repo's schema (outside CI): the
   conversion waits for a transaction holding the market and is refused for
   the limit order it placed; a bet waiting behind the conversion then trades

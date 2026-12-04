@@ -1,7 +1,7 @@
 -- The markets wave 1 of the cpmm-multi-2 conversion can take: open cpmm-multi-1
--- multiple choice mana markets whose answers sum to one, with 2 to 50 answers,
--- none of them resolved or outside 0.01%-99.99%, no pool side above 1e7, p 0.5
--- as a double, no resting limit orders, no sweepstakes twin, a subsidyPool on
+-- multiple choice mana markets whose answers sum to one, with 2 answers or
+-- more, none of them resolved or outside 0.0001%-99.9999%
+-- (CONVERSION_MIN_ANSWER_PROB), no pool side above 1e7, p 0.5 as a double, no resting limit orders, no sweepstakes twin, a subsidyPool on
 -- record and not dust (under 0.01), no answer pending of its own, liquidity
 -- provisions on record, a cached answers array of string ids naming only live
 -- answers, no null answer balances, and one Other answer where answers can be
@@ -10,6 +10,9 @@
 -- Wave 2 takes markets with resting limit orders too (the script run with
 -- --allow-resting-orders): set with_resting_orders below to true, and the
 -- query lists them as well, with how many orders each has in resting_orders.
+--
+-- Wave 3, markets whose answers don't sum to one, has its own query:
+-- convert-mc-to-cpmm-multi-2-eligible-independent.sql.
 --
 -- Read-only. It lists candidates for an allowlist; it decides nothing. The
 -- script (backend/scripts/convert-mc-to-cpmm-multi-2.ts) checks every market
@@ -178,13 +181,13 @@ from
       and b.is_cancelled = false
   ) o
 where
-  s.answers between 2 and 50
+  s.answers >= 2
   and s.resolved_answers = 0
   and s.unsound_pools = 0
   and s.null_balances = 0
   and s.answers_not_at_half_p = 0
-  and s.min_prob >= 0.0001 - 1e-12
-  and s.max_prob <= 0.9999 + 1e-12
+  and s.min_prob >= 0.000001 - 1e-12
+  and s.max_prob <= 0.999999 + 1e-12
   and s.answers_taking_liquidity > 0
   and abs(s.prob_sum - 1) <= 0.000001 + 1e-12
   and s.max_stored_prob_error <= 0.000001 + 1e-12
