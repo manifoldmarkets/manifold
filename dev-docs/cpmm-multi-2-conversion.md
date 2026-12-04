@@ -147,10 +147,12 @@ Why the orders need nothing done to them:
   holds no mana until it fills, so nothing is stuck: the order waits for a
   trade that passes. The trade panel's "To win" box (the amount that buys a
   number of shares, `calculateCpmmAmountToBuyShares`) takes the same walk
-  through the fills for every answer at `p = 0.5`, whichever the mechanism.
-  It used to give `cpmm-multi-2` a search that starts at the pool's price,
-  which overpriced shares that an order resting below that price (a crossed
-  book) sells cheaper.
+  through the fills on a market whose answers are all at `p = 0.5`, whichever
+  the mechanism. It used to give `cpmm-multi-2` a search that starts at the
+  pool's price, which overpriced shares that an order resting below that
+  price (a crossed book) sells cheaper. Either way it follows only the chosen
+  answer's book, not the other answers a linked market's trade also fills
+  through, as it always has.
 - Writing a fill (the maker's debit, positions, redemptions: `updateMakers`
   and `redeemShares`, and the bet rows) asks only whether the market is a
   multiple choice one (`isMultiCpmm`), never which mechanism. The tests

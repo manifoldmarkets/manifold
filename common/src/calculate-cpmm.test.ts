@@ -1250,13 +1250,15 @@ describe('calculateCpmmAmountToBuyShares', () => {
     'gives a converted market (cpmm-multi-2, p = 0.5) what cpmm-multi-1 gives, on %s',
     (_, orders) => {
       for (const answer of [answerAt(), answerAt(0.5)]) {
+        const answers = [answer, { ...answerAt(0.5), id: 'b' } as Answer]
         const v1 = calculateCpmmAmountToBuyShares(
           contract('cpmm-multi-1'),
           100,
           'YES',
           orders,
           balances,
-          answer
+          answer,
+          answers
         )
         const v2 = calculateCpmmAmountToBuyShares(
           contract('cpmm-multi-2'),
@@ -1264,7 +1266,8 @@ describe('calculateCpmmAmountToBuyShares', () => {
           'YES',
           orders,
           balances,
-          answer
+          answer,
+          answers
         )
         expect(v2).toBe(v1)
         expect(sharesFor(answer, v2, orders)).toBeCloseTo(100, 9)
@@ -1282,6 +1285,31 @@ describe('calculateCpmmAmountToBuyShares', () => {
       answerAt()
     )
     expect(amount).toBeCloseTo(40, 9)
+  })
+
+  it("keeps the general-p search on a market where another answer's p is off 0.5", () => {
+    // A native cpmm-multi-2 market: this answer at p = 0.5, another not.
+    const answer = answerAt()
+    const other = { ...answerAt(0.25), id: 'b', poolNo: 300 } as Answer
+    const amount = calculateCpmmAmountToBuyShares(
+      contract('cpmm-multi-2'),
+      100,
+      'YES',
+      [crossed],
+      balances,
+      answer,
+      [answer, other]
+    )
+    expect(amount).toBe(
+      calculateAmountToBuyShares(
+        { pool: { YES: 100, NO: 100 }, p: 0.5, collectedFees: noFees },
+        100,
+        'YES',
+        [crossed],
+        balances
+      )
+    )
+    expect(amount).toBeCloseTo(50, 6)
   })
 
   it('keeps the general-p search for an answer whose p is off 0.5', () => {

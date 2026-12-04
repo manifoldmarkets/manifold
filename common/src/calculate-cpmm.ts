@@ -822,7 +822,10 @@ export function calculateCpmmAmountToBuyShares(
   outcome: 'YES' | 'NO',
   allUnfilledBets: LimitBet[],
   balanceByUserId: { [userId: string]: number },
-  answer?: Answer
+  answer?: Answer,
+  // The market's answers, as the trade's own preview prices them. The
+  // contract's are used if not given.
+  answers?: Answer[]
 ) {
   const startCpmmState =
     contract.mechanism === 'cpmm-1'
@@ -837,17 +840,24 @@ export function calculateCpmmAmountToBuyShares(
     ? allUnfilledBets.filter((b) => b.answerId === answer.id)
     : allUnfilledBets
 
-  // A cpmm-multi-2 answer whose p is off 0.5 takes the same general-p inverse
-  // as cpmm-1 (the startCpmmState above already supplies answer.p). Every
-  // answer at p = 0.5 takes the FixedP walk through the fills, as cpmm-multi-1
-  // always has: trades fill a market converted to cpmm-multi-2 exactly as
-  // before until a p moves (hasGeneralP), so its preview mustn't change
-  // either. The general-p search starts at the pool's price, so it can't find
-  // the cheaper amount a book left crossed sells the shares for.
+  // A cpmm-multi-2 market with any answer's p off 0.5 takes the same
+  // general-p inverse as cpmm-1 (the startCpmmState above already supplies
+  // answer.p). One whose answers are all at p = 0.5 takes the FixedP walk
+  // through the fills, as cpmm-multi-1 always has: trades fill such a market,
+  // one converted from cpmm-multi-1 included, exactly as they would on
+  // cpmm-multi-1 (hasGeneralP), so its preview mustn't differ either. (The
+  // general-p search starts at the pool's price, so it can't find the cheaper
+  // amount an order resting below that price sells the shares for.) Both are
+  // one answer's book only: a linked market's trade also fills through the
+  // other answers, which this doesn't follow.
+  const marketAnswers =
+    answers ?? (isMultiCpmm(contract) ? contract.answers : undefined) ?? []
+  const allAtHalf = [...(answer ? [answer] : []), ...marketAnswers].every((a) =>
+    floatingEqual(answerP(a), 0.5)
+  )
   if (
     contract.mechanism === 'cpmm-1' ||
-    (contract.mechanism === 'cpmm-multi-2' &&
-      !floatingEqual(startCpmmState.p, 0.5))
+    (contract.mechanism === 'cpmm-multi-2' && !allAtHalf)
   ) {
     return calculateAmountToBuyShares(
       startCpmmState,
