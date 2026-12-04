@@ -27,8 +27,21 @@ export const isEsports = (item: Filed) =>
   isEsportsLeague(item.navigationLeagueKey)
 
 /**
- * The topics esports markets are in: Esports, and any topic that files under
- * it. Esports alone until the sports index loads.
+ * Esports' own topics: Esports, and one per game. A market can be in a
+ * game's topic without being in Esports, and the sports index doesn't file
+ * the games' topics under it.
+ */
+export const ESPORTS_TOPIC_SLUGS: readonly string[] = [
+  ESPORTS_SPORT,
+  'cs2',
+  'dota-2',
+  'league-of-legends',
+  'valorant',
+]
+
+/**
+ * The topics esports markets are in: its own (ESPORTS_TOPIC_SLUGS), and any
+ * the sports index files under it once that loads.
  */
 export function esportsTopicSlugs(
   index:
@@ -40,7 +53,7 @@ export function esportsTopicSlugs(
 ): string[] {
   const sport = index?.sports.find((s) => s.key === ESPORTS_SPORT)
   return uniq([
-    ESPORTS_SPORT,
+    ...ESPORTS_TOPIC_SLUGS,
     ...(sport?.slug ? [sport.slug] : []),
     ...(index?.topics ?? [])
       .filter((t) => t.sport === ESPORTS_SPORT)
@@ -63,22 +76,9 @@ export const withoutEsports = <T extends Filed>(items: readonly T[]) =>
   items.filter((item) => !isEsports(item))
 
 /**
- * Whether All sports has any esports to switch off: matches on or just
- * finished, markets closing this week, or a league with either.
+ * Whether esports is one of the sports on Manifold (the rail's list). Its
+ * switch goes by this, not by what's on today: an esports market can turn up
+ * in Futures or Trending with no match scheduled.
  */
-export function hasEsports(state: {
-  counts?: Partial<Record<string, number>>
-  games?: readonly Filed[]
-  results?: readonly Filed[]
-  upcoming?: readonly Filed[]
-  leagues?: readonly string[]
-}) {
-  const { counts, games, results, upcoming, leagues } = state
-  return (
-    (counts?.[ESPORTS_SPORT] ?? 0) > 0 ||
-    !!games?.some(isEsports) ||
-    !!results?.some(isEsports) ||
-    !!upcoming?.some(isEsports) ||
-    !!leagues?.some(isEsportsLeague)
-  )
-}
+export const listsEsports = (sports: readonly Pick<SportInfo, 'key'>[]) =>
+  sports.some((s) => s.key === ESPORTS_SPORT)

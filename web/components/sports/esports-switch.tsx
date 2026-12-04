@@ -1,6 +1,7 @@
 import { Field, Label } from '@headlessui/react'
 
 import ShortToggle from 'web/components/widgets/short-toggle'
+import { useIsClient } from 'web/hooks/use-is-client'
 import { usePersistentLocalState } from 'web/hooks/use-persistent-local-state'
 import { track } from 'web/lib/service/analytics'
 import { ESPORTS_SPORT } from './esports-switch-state'
@@ -12,15 +13,19 @@ import { SportNavIcon } from './sport-nav-icon'
  * has been read yet.
  */
 export function useShowEsports() {
-  const [show, setShow, read] = usePersistentLocalState<boolean>(
-    true,
-    'sports-show-esports'
+  // Saved as "hidden", so a saved choice is there on the first render after
+  // the page's first load: the saved-state hook's first read keeps a `true`
+  // and takes a `false` for nothing saved.
+  const [hidden, setHidden, ready] = usePersistentLocalState<boolean>(
+    false,
+    'sports-hide-esports'
   )
+  const isClient = useIsClient()
   const set = (on: boolean) => {
-    setShow(on)
+    setHidden(!on)
     track('sports esports switch', { on })
   }
-  return [show, set, read] as const
+  return [!hidden, set, ready || isClient] as const
 }
 
 /** The Esports switch at the end of All sports' league row. */

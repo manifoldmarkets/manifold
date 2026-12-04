@@ -81,15 +81,13 @@ export function LeagueRail(props: {
   useEffect(() => {
     if (complete && !isEqual(leagues, lastSeen)) setLastSeen(leagues)
   }, [complete, leagues.join()])
-  // The kept list stays whole, so the row is back at once when they return.
-  const shown = (list: readonly BdlLeagueKey[] = []) =>
-    hide ? list.filter((league) => !hide(league)) : list
   const choices = leagueRailChoices(
     sport,
-    shown(leagues),
+    leagues,
     active,
-    shown(lastSeen),
-    shown(seed)
+    lastSeen,
+    seed,
+    hide
   )
   // A sport with leagues keeps its row while they load ("All leagues" alone,
   // then the rest beside it), so the page under it doesn't jump.

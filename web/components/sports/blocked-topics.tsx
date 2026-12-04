@@ -74,8 +74,14 @@ export function useLoadPastBlocked(props: {
   loaded: number
   hasMore: boolean
   loadMore: () => Promise<boolean>
+  /**
+   * The feed is being re-read (a refresh), so loadMore would refuse: wait for
+   * it, then look again. For a page whose filter the visitor can change while
+   * it's open (All sports' Esports switch).
+   */
+  busy?: boolean
 }) {
-  const { feed, shown, loaded, hasMore, loadMore } = props
+  const { feed, shown, loaded, hasMore, loadMore, busy } = props
   // Where loading failed in this feed: don't retry until more has loaded
   // some other way.
   const [stuck, setStuck] = useState<{ feed: string; at: number }>()
@@ -93,8 +99,15 @@ export function useLoadPastBlocked(props: {
   useEffect(() => {
     idle.current = 0
   }, [feed, loaded])
+  // So does a refresh that has finished: it re-read the feed and its cursor,
+  // so a load that failed before or during it gets one more try.
   useEffect(() => {
-    if (!looking || inFlight.current) return
+    if (busy) return
+    idle.current = 0
+    setStuck(undefined)
+  }, [busy])
+  useEffect(() => {
+    if (!looking || inFlight.current || busy) return
     if (idle.current >= 3) {
       setStuck({ feed, at: loaded })
       return
@@ -113,6 +126,6 @@ export function useLoadPastBlocked(props: {
         if (now.feed === feed && now.loaded === loaded) idle.current++
         setFinished((n) => n + 1)
       })
-  }, [looking, loaded, feed, finished])
+  }, [looking, loaded, feed, finished, busy])
   return looking
 }

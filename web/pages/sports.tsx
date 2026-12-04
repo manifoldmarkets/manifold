@@ -27,8 +27,8 @@ import {
 import {
   alsoHidesEsports,
   esportsTopicSlugs,
-  hasEsports,
   isEsportsLeague,
+  listsEsports,
   withoutEsports,
 } from 'web/components/sports/esports-switch-state'
 import { useSportTopicExtras } from 'web/components/sports/use-sport-topic'
@@ -72,10 +72,8 @@ export default function SportsPage({
   }, [redirect])
 
   const ready = router.isReady && !redirect
-  const { schedule, rail, loading, loadMore, hasMore } = useSportsSchedule(
-    'all',
-    ready
-  )
+  const { schedule, rail, loading, refreshing, loadMore, hasMore } =
+    useSportsSchedule('all', ready)
   const sports = rail?.sports ?? CURATED_SPORTS
   const sportsByKey = useMemo(() => keyBy(sports, 'key'), [sports])
   // The Follow / Block menu is in the toolbar under the header, beside
@@ -112,19 +110,12 @@ export default function SportsPage({
     }),
     [esportsOff, schedule?.games, schedule?.results, schedule?.upcoming]
   )
-  // The switch is there while there's esports to hide, and whenever it's off.
-  const anyEsports = hasEsports({
-    counts: rail?.counts,
-    games: schedule?.games,
-    results: schedule?.results,
-    upcoming: schedule?.upcoming,
-    leagues: [
-      ...(schedule?.availableLeagues ?? []),
-      ...(rail?.railLeagues ?? []),
-    ],
-  })
+  // The switch is there while esports is one of the sports, and whenever
+  // it's off.
   const esportsSwitch =
-    isSportsBdlEnabled() && esportsRead && (esportsOff || anyEsports) ? (
+    isSportsBdlEnabled() &&
+    esportsRead &&
+    (esportsOff || listsEsports(sports)) ? (
       <EsportsSwitch on={showEsports} setOn={setShowEsports} />
     ) : undefined
   // F1 sessions go in the feed among the games, each on its own day.
@@ -140,13 +131,21 @@ export default function SportsPage({
     loaded: schedule?.games.length ?? 0,
     hasMore,
     loadMore,
+    // The switch can change what's shown while a refresh is under way.
+    busy: refreshing,
   })
-  // What's on that the page leaves out, for the empty feed to say why.
+  // For the empty feed to say why: whether anything is on at all, and whether
+  // the Esports switch alone would bring some of it back (not if the visitor
+  // blocked esports as well).
   const on = shownCount(schedule?.games ?? [], schedule?.raceWeekends ?? [])
-  const onWithoutEsports = shownCount(
-    listed.games ?? [],
-    schedule?.raceWeekends ?? []
+  const withEsports = useUnblockedSchedule(
+    schedule?.games,
+    schedule?.raceWeekends,
+    hidesBlocked,
+    sportsByKey
   )
+  const onlyEsportsLeft =
+    esportsOff && shownCount(withEsports.games, withEsports.weekends) > 0
   const markets = {
     sport: 'all' as const,
     upcoming: withoutRaceMarkets(listed.upcoming, weekends),
@@ -206,8 +205,8 @@ export default function SportsPage({
                 sports={sports}
                 counts={rail?.counts ?? {}}
                 communityMarkets={markets.upcoming.length > 0}
-                allBlocked={onWithoutEsports > 0}
-                esportsOff={esportsOff && onWithoutEsports === 0 && on > 0}
+                allBlocked={on > 0}
+                esportsOff={onlyEsportsLeft}
               />
               <SportMarkets {...markets} />
             </div>

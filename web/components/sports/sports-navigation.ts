@@ -77,6 +77,9 @@ export function sportsViewHref(
  * - the page's own league and the one picked, so neither drops off.
  * A single-league page with neither list falls back to the family's leagues
  * that have their own page (Basketball's NBA, WNBA, NCAAB and NCAAW).
+ * `hide` takes leagues off the finished row (esports, with All sports'
+ * switch off): the lists are read whole, so a hidden league's place isn't
+ * filled from an earlier read.
  */
 export function leagueRailChoices(
   sport: SportSelection,
@@ -84,7 +87,8 @@ export function leagueRailChoices(
   active: BdlLeagueKey | null | undefined,
   lastSeen: readonly BdlLeagueKey[] = [],
   /** Every sport's leagues with games on (railLeagues), until the page's own. */
-  seed: readonly BdlLeagueKey[] = []
+  seed: readonly BdlLeagueKey[] = [],
+  hide?: (league: BdlLeagueKey) => boolean
 ) {
   const family = sportsFamily(sport)
   const own = sportLeague(sport)
@@ -109,7 +113,9 @@ export function leagueRailChoices(
       : []),
     ...(own ? [own] : []),
     ...(active ? [active] : []),
-  ]).filter((league) => isBdlLeagueKey(league) && inScope(league))
+  ]).filter(
+    (league) => isBdlLeagueKey(league) && inScope(league) && !hide?.(league)
+  )
   return sortBy(choices, (league) => BDL_LEAGUE_KEYS.indexOf(league))
 }
 

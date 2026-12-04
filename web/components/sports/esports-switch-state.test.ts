@@ -3,10 +3,11 @@ import { describe, it } from 'node:test'
 import { blockedTopicFilter, unblockedSchedule } from './blocked-topics-state'
 import {
   alsoHidesEsports,
+  ESPORTS_TOPIC_SLUGS,
   esportsTopicSlugs,
-  hasEsports,
   isEsports,
   isEsportsLeague,
+  listsEsports,
   withoutEsports,
 } from './esports-switch-state'
 
@@ -87,8 +88,22 @@ describe('withoutEsports', () => {
 })
 
 describe('esportsTopicSlugs', () => {
-  it('is Esports alone before the index loads', () => {
-    assert.deepEqual(esportsTopicSlugs(undefined), ['esports'])
+  it('is Esports and its games’ topics before the index loads', () => {
+    assert.deepEqual(esportsTopicSlugs(undefined), [
+      'esports',
+      'cs2',
+      'dota-2',
+      'league-of-legends',
+      'valorant',
+    ])
+  })
+
+  it('is the same when the index files nothing under esports', () => {
+    const index = {
+      sports: [{ key: 'esports', slug: 'esports' }],
+      topics: [{ slug: 'premier-league', sport: 'soccer' }],
+    }
+    assert.deepEqual(esportsTopicSlugs(index), [...ESPORTS_TOPIC_SLUGS])
   })
 
   it('adds the sport’s own topic and the topics filed under it', () => {
@@ -104,7 +119,7 @@ describe('esportsTopicSlugs', () => {
       ],
     }
     assert.deepEqual(esportsTopicSlugs(index), [
-      'esports',
+      ...ESPORTS_TOPIC_SLUGS,
       'e-sports',
       'counter-strike',
     ])
@@ -113,9 +128,12 @@ describe('esportsTopicSlugs', () => {
   it('does not repeat a slug', () => {
     const index = {
       sports: [{ key: 'esports', slug: 'esports' }],
-      topics: [{ slug: 'esports', sport: 'esports' }],
+      topics: [
+        { slug: 'esports', sport: 'esports' },
+        { slug: 'cs2', sport: 'esports' },
+      ],
     }
-    assert.deepEqual(esportsTopicSlugs(index), ['esports'])
+    assert.deepEqual(esportsTopicSlugs(index), [...ESPORTS_TOPIC_SLUGS])
   })
 })
 
@@ -143,28 +161,22 @@ describe('alsoHidesEsports', () => {
     const { games } = unblockedSchedule([cs2, nba, epl], [], hides, {})
     assert.deepEqual(games, [nba, epl])
   })
+
+  it('hides a market in a game’s topic alone, before the index loads', () => {
+    const hides = alsoHidesEsports(none, esportsTopicSlugs(undefined))
+    // A community market in CS2 and Sports, but not in Esports.
+    assert.equal(hides(['sports-default', 'cs2']), true)
+    assert.equal(hides(['dota-2']), true)
+    assert.equal(hides(['league-of-legends', 'sports-default']), true)
+    assert.equal(hides(['valorant']), true)
+    assert.equal(hides(['sports-default', 'nba']), false)
+  })
 })
 
-describe('hasEsports', () => {
-  it('is false with nothing loaded, or no esports anywhere', () => {
-    assert.equal(hasEsports({}), false)
-    assert.equal(
-      hasEsports({
-        counts: { nba: 3, esports: 0 },
-        games: [nba],
-        results: [epl],
-        upcoming: [{ sport: 'nfl' }],
-        leagues: ['nba', 'epl'],
-      }),
-      false
-    )
-  })
-
-  it('is true for a match on, a result, a market or a league', () => {
-    assert.equal(hasEsports({ counts: { esports: 19 } }), true)
-    assert.equal(hasEsports({ games: [nba, cs2] }), true)
-    assert.equal(hasEsports({ results: [cs2] }), true)
-    assert.equal(hasEsports({ upcoming: [{ sport: 'esports' }] }), true)
-    assert.equal(hasEsports({ leagues: ['nba', 'dota'] }), true)
+describe('listsEsports', () => {
+  it('goes by the sports the rail lists, not by what is on', () => {
+    assert.equal(listsEsports([{ key: 'nba' }, { key: 'esports' }]), true)
+    assert.equal(listsEsports([{ key: 'nba' }, { key: 'soccer' }]), false)
+    assert.equal(listsEsports([]), false)
   })
 })

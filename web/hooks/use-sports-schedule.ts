@@ -285,6 +285,8 @@ export function useSportsSchedule(
     schedule: merged,
     rail,
     loading: loading && !feed,
+    /** A read of the feed is in flight: the first, or a refresh (loadMore waits for it). */
+    refreshing: loading,
     refresh,
     loadMore,
     hasMore: !!feed?.cursor,
