@@ -8,6 +8,7 @@ import {
 } from 'common/calculate-cpmm'
 import * as payoutsFixed from 'common/payouts-fixed'
 import { getMultiFixedPayouts } from 'common/payouts-fixed'
+import { exactDecimalSum } from 'common/util/math'
 import { range, sum } from 'lodash'
 import {
   checkConservation,
@@ -25,6 +26,7 @@ import {
   nonFiniteAmounts,
   screenMarket,
   probeCpmmMulti2LiquidityAdd,
+  resolutionPayoutIfWins,
   screenMarketForConversion,
   takeConversionSnapshot,
 } from './screens'
@@ -740,6 +742,47 @@ describe('what resolution could leave the providers unpaid', () => {
     } finally {
       pay.mockRestore()
     }
+  })
+
+  it("refuses a market whose payout would leave out its pending liquidity, as what's owed isn't worked out by that payout", () => {
+    const real = payoutsFixed.getMultiLiquidityPoolPayouts
+    const pay = jest.spyOn(payoutsFixed, 'getMultiLiquidityPoolPayouts')
+    try {
+      const state = market({ subsidyPool: 250.5 })
+      expect(codes(state)).toEqual([])
+      // Resolution paying the pools but not the market's pending liquidity.
+      // Were what's owed worked out by the same function, it would leave it
+      // out too, and the two would agree.
+      pay.mockImplementation((answers, resolutions, liquidities) =>
+        real(answers, resolutions, liquidities, 0)
+      )
+      expect(codes(state)).toEqual(['providers_underpaid'])
+      expect(shortfallOf(state)).toBeCloseTo(250.5, 9)
+    } finally {
+      pay.mockRestore()
+    }
+  })
+
+  it('owes the pools and all the pending liquidity, added up exactly', () => {
+    const answers = answersAt([0.5, 0.3, 0.2]).map((a, i) => ({
+      ...a,
+      subsidyPool: [0.1, 0.2, 0][i],
+    }))
+    const [a0, a1, a2] = answers
+    expect(resolutionPayoutIfWins(answers, a0.id, 0.3)).toBe(
+      exactDecimalSum([a0.poolYes, a1.poolNo, a2.poolNo, 0.3, 0.1, 0.2])
+    )
+    expect(resolutionPayoutIfWins(answers, a2.id, 0)).toBe(
+      exactDecimalSum([a0.poolNo, a1.poolNo, a2.poolYes, 0.1, 0.2])
+    )
+    // Nothing owed reads as NaN, as no payout did before.
+    const empty = answers.map((a) => ({
+      ...a,
+      poolYes: 0,
+      poolNo: 0,
+      subsidyPool: 0,
+    }))
+    expect(resolutionPayoutIfWins(empty, a0.id, 0)).toBeNaN()
   })
 })
 

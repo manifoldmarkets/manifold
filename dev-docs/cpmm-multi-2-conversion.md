@@ -97,7 +97,9 @@ report, `CONVERSION_REFUSALS` in `screens.ts`):
   up to the whole; every payout, pending amounts included, a finite number;
   and in every outcome, resolution's own `getMultiLiquidityPoolPayouts`, run
   on the market's real provisions, pays them in all within Ṁ0.01 of what the
-  pools and pending liquidity hold. Since #4415 it pays every provider's
+  pools and pending liquidity hold. What they hold is added up from the
+  answers' rows, not by that function, so a payout that left something out
+  can't agree with itself. Since #4415 it pays every provider's
   share, however small, so each payout is linear in the resolution's
   weights: a split leaves no more unpaid than its worst single winner, which
   is what is checked. (Before, it paid no provider due under Ṁ0.001, and this

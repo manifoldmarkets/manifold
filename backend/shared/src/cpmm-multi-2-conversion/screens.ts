@@ -23,6 +23,7 @@ import {
 } from 'common/contract'
 import { LiquidityProvision } from 'common/liquidity-provision'
 import { getMultiLiquidityPoolPayouts } from 'common/payouts-fixed'
+import { exactDecimalSum, sumExactlyIfPossible } from 'common/util/math'
 import { sortBy, sum, sumBy, uniq } from 'lodash'
 
 // Wave 1 limits.
@@ -230,28 +231,30 @@ const probAsCpmmMulti1 = (a: Answer) => getCpmmProbability(poolOf(a), 0.5)
 const probAsCpmmMulti2 = (a: Answer) =>
   getCpmmProbability(poolOf(a), answerP(a))
 
-// One provider standing for them all, so that resolution's own payout
-// function gives what the providers are paid in all.
+// One provider standing for them all, where no provisions are given.
 const ALL_PROVIDERS: LiquidityProvision[] = [
   { id: 'all', userId: 'all', contractId: '', createdTime: 0, amount: 1 },
 ]
 
-// What resolution pays the market's liquidity providers in all if this
-// answer wins (getMultiLiquidityPoolPayouts, which resolveMarketHelper uses
-// for a market whose answers sum to one): its YES side, every other answer's
-// NO side, and the pending liquidity it is given. NaN where it would pay them
-// nothing (under 1e-3).
+// What the market's liquidity providers are owed in all if this answer wins:
+// its YES side, every other answer's NO side, and the pending liquidity (the
+// market's and each answer's), which resolution pays out too. Added up here
+// from the rows, exactly, as getMultiLiquidityPoolPayouts adds up the same
+// terms, but not by that function: what it pays (providersPaidIfWins) is
+// checked against this, so a payout that left a term out shows as a
+// shortfall rather than on both sides. NaN where it comes to nothing.
 export const resolutionPayoutIfWins = (
   answers: Answer[],
   answerId: string,
   marketSubsidyPool: number
-) =>
-  getMultiLiquidityPoolPayouts(
-    answers,
-    { [answerId]: 1 },
-    ALL_PROVIDERS,
-    marketSubsidyPool
-  )[0]?.payout ?? NaN
+) => {
+  const total = sumExactlyIfPossible([
+    ...answers.map((a) => (a.id === answerId ? a.poolYes : a.poolNo)),
+    marketSubsidyPool,
+    ...answers.map((a) => a.subsidyPool ?? 0),
+  ])
+  return total > 0 ? total : NaN
+}
 
 const withoutSubsidy = (answers: Answer[]) =>
   answers.map((a) => ({ ...a, subsidyPool: 0 }))
@@ -278,7 +281,8 @@ export type ConversionSnapshot = {
   // The same with the pending liquidity, which resolution pays out too: what
   // the providers are owed in all.
   payoutIfWins: { [answerId: string]: number }
-  // What resolution's payout function pays the market's own providers in all.
+  // What resolution's payout function pays the market's own providers in all,
+  // added up as the decimals they are credited as.
   providersPaidIfWins: { [answerId: string]: number }
   pendingSubsidy: { market: number; answers: number; total: number }
 }
@@ -324,14 +328,13 @@ export const takeConversionSnapshot = (
     providersPaidIfWins: Object.fromEntries(
       answers.map((a) => [
         a.id,
-        sumBy(
+        exactDecimalSum(
           getMultiLiquidityPoolPayouts(
             answers,
             { [a.id]: 1 },
             liquidities,
             marketSubsidyPool
-          ),
-          (p) => p.payout
+          ).map((p) => p.payout)
         ),
       ])
     ),
