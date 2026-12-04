@@ -513,3 +513,91 @@ describe('resolving an answer of an independent multiple choice market', () => {
     })
   })
 })
+
+// Liquidity payouts under Ṁ0.001 used to be left out on independent markets
+// (getIndependentMultiLiquidityPoolPayouts) and paid to nobody. They are
+// paid now, as on every other market, on both mechanisms.
+describe.each(['cpmm-multi-1', 'cpmm-multi-2'])(
+  'tiny liquidity payouts on an independent %s market',
+  (mechanism) => {
+    // Answer A pays out Ṁ0.15 whichever way it resolves: its pools hold 0.1
+    // YES and 0.1 NO shares, and Ṁ0.05 of its own is pending. A provider
+    // with 1 of the 200 put into it holds 0.5% and is owed Ṁ0.00075.
+    const tinyAnswer = {
+      ...answer('A', 0, T0),
+      poolYes: 0.1,
+      poolNo: 0.1,
+      subsidyPool: 0.05,
+    }
+    const answers = [tinyAnswer, answer('B', 1, T0)]
+    const liquidities = [
+      provision('big', 'big', 199, T0, { answerId: 'A', isAnte: true }),
+      provision('tiny', 'tiny', 1, T0 + HOUR, { answerId: 'A' }),
+    ]
+    const contract = {
+      ...market(answers),
+      mechanism,
+    } as unknown as CPMMMultiContract
+    const payoutsOf = (
+      outcome: string,
+      rows: LiquidityProvision[],
+      resolutionProbability?: number
+    ) =>
+      groupPayoutsByUser(
+        getPayouts(
+          outcome,
+          contract,
+          [],
+          rows,
+          undefined,
+          resolutionProbability,
+          'A'
+        ).liquidityPayouts
+      )
+
+    it.each([
+      ['YES', undefined],
+      ['NO', undefined],
+      ['MKT', 0.3],
+    ] as const)(
+      'pays a 0.5%% provider their Ṁ0.00075 on %s, and everything owed in all',
+      (outcome, prob) => {
+        const paid = payoutsOf(outcome, liquidities, prob)
+        expect(paid.tiny).toBeCloseTo(0.00075, 15)
+        expect(paid.big).toBeCloseTo(0.14925, 15)
+        expect(paid.tiny + paid.big).toBeCloseTo(0.15, 15)
+      }
+    )
+
+    it('refunds a provision under Ṁ0.001 on CANCEL', () => {
+      const rows = [
+        provision('big', 'big', 50, T0, { answerId: 'A', isAnte: true }),
+        provision('tiny', 'tiny', 0.00075, T0 + HOUR, { answerId: 'A' }),
+      ]
+      expect(payoutsOf('CANCEL', rows)).toEqual({ big: 50, tiny: 0.00075 })
+    })
+
+    it('pays payouts of Ṁ0.001 and up as before', () => {
+      // 2 of 200 is 1%: Ṁ0.0015 of the Ṁ0.15.
+      const rows = [
+        provision('big', 'big', 198, T0, { answerId: 'A', isAnte: true }),
+        provision('small', 'small', 2, T0 + HOUR, { answerId: 'A' }),
+      ]
+      const paid = payoutsOf('YES', rows)
+      expect(paid.small).toBeCloseTo(0.0015, 15)
+      expect(paid.big).toBeCloseTo(0.1485, 15)
+    })
+
+    it('pays nobody whose share is nothing', () => {
+      const rows = [
+        ...liquidities,
+        provision('out', 'out', 5, T0, { answerId: 'A' }),
+        provision('out-2', 'out', -5, T0 + DAY, { answerId: 'A' }),
+      ]
+      expect(Object.keys(payoutsOf('YES', rows)).sort()).toEqual([
+        'big',
+        'tiny',
+      ])
+    })
+  }
+)
