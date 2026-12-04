@@ -76,10 +76,11 @@ export const CONVERSION_MAX_POOL_SIDE = 1e7
 // (subnormals, under about 2.2e-308): there, half a side rounds to nothing and
 // the price this tool reads from a pool isn't the one the database computes.
 export const CONVERSION_MIN_POOL_SIDE = 1e-300
-// The drizzle moves no pending liquidity of this or less, the market's or an
+// The drizzle moves no pending liquidity below this, the market's or an
 // answer's (drizzle-liquidity.ts, which selects pending above 1e-7), so the
 // liquidity check doesn't add such an amount: it stays pending, and
-// resolution pays it out.
+// resolution pays it out. It does add this amount itself: the drizzle's query
+// compares exact decimals, and selects some that a double reads as 1e-7.
 export const CONVERSION_DRIZZLE_MIN_PENDING = 1e-7
 // Pending liquidity below this, on a linked market, is dust: the drizzle
 // moves none of it at or below 1e-7, and moves amounts so small that the
@@ -124,8 +125,8 @@ export const maxProviderShortfall = (
 // which is what `low` leaves unpaid as a share of what it owes; and nothing is
 // owed more than `high`. So this, a bound and not the exact worst, is never
 // less than what any resolution leaves unpaid. With nothing dropped at `low`
-// (every provider paid; a few billionths of rounding aside), it is what YES or
-// NO leaves. NaN where any amount is.
+// (every provider paid, to a billionth of what it owes), it is what YES or NO
+// leaves. NaN where any amount is.
 export const independentShortfallBound = (
   ifYes: { owed: number; paid: number },
   ifNo: { owed: number; paid: number }
@@ -133,7 +134,7 @@ export const independentShortfallBound = (
   const [low, high] = ifYes.owed <= ifNo.owed ? [ifYes, ifNo] : [ifNo, ifYes]
   const atEnds = Math.max(ifYes.owed - ifYes.paid, ifNo.owed - ifNo.paid)
   const unpaidAtLow = low.owed - low.paid
-  if (!(unpaidAtLow > 1e-9 * Math.max(1, low.owed))) return atEnds
+  if (!(unpaidAtLow > 1e-9 * low.owed)) return atEnds
   return Math.max(atEnds, (high.owed * unpaidAtLow) / low.owed)
 }
 
@@ -1014,13 +1015,13 @@ export const probeIndependentLiquidityAdd = (
 
 // The amounts the liquidity check adds: what the market has pending, which
 // the drizzle adds once it converts (all of it when it is 1 or less, a part
-// otherwise; none at all at CONVERSION_DRIZZLE_MIN_PENDING or less), a single
+// otherwise; none at all below CONVERSION_DRIZZLE_MIN_PENDING), a single
 // mana, and a round amount.
 export const liquidityProbeAmounts = (state: ConversionMarketState) =>
   sortBy(
     uniq([
       ...(isFiniteNumber(state.subsidyPool) &&
-      state.subsidyPool > CONVERSION_DRIZZLE_MIN_PENDING
+      state.subsidyPool >= CONVERSION_DRIZZLE_MIN_PENDING
         ? [state.subsidyPool]
         : []),
       CONVERSION_SMALL_PROBE_AMOUNT,
@@ -1042,7 +1043,7 @@ export const independentAnswerProbeAmounts = (openAnswers: Answer[]) => {
   const pending = deepenable.filter(
     (a) =>
       isFiniteNumber(a.subsidyPool) &&
-      a.subsidyPool > CONVERSION_DRIZZLE_MIN_PENDING
+      a.subsidyPool >= CONVERSION_DRIZZLE_MIN_PENDING
   )
   return [
     each(CONVERSION_SMALL_PROBE_AMOUNT),
@@ -1243,11 +1244,15 @@ const screenLinkedAnswers = (
     refuse('no_liquidity_providers')
   )
 
+  // Sides under CONVERSION_MIN_POOL_SIDE price differently here and in the
+  // eligibility query.
   const badPools = answers.filter(
     (a) =>
       !isFiniteNumber(a.poolYes) ||
       !isFiniteNumber(a.poolNo) ||
-      isDrainedPool(poolOf(a))
+      isDrainedPool(poolOf(a)) ||
+      !(a.poolYes >= CONVERSION_MIN_POOL_SIDE) ||
+      !(a.poolNo >= CONVERSION_MIN_POOL_SIDE)
   )
   if (badPools.length > 0) refuse('pool_not_positive', describePools(badPools))
   const badSubsidy = answers.filter(
@@ -1376,10 +1381,11 @@ const screenIndependentAnswers = (
   // market's pending liquidity by its resolution time, and the earmarking of
   // a whole-market add and the drizzle by a null resolution in SQL: only rows
   // where all three agree count the same open answers everywhere.
+  // (A resolution time of 0, the epoch, counts as none.)
   const inconsistent = answers.filter(
     (a) =>
       (a.resolution != null && !a.resolution) ||
-      (a.resolution == null) !== (a.resolutionTime == null)
+      (a.resolution != null) !== !!a.resolutionTime
   )
   if (inconsistent.length > 0)
     refuse(

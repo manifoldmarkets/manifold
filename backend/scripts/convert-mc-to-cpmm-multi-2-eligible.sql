@@ -80,7 +80,8 @@ with
       and coalesce(c.deleted, false) = false
       and c.resolution_time is null
       and c.resolution is null
-      and coalesce((c.data ->> 'isResolved')::boolean, false) = false
+      -- isResolved false or unset: the app reads a string "false" as true.
+      and coalesce(c.data -> 'isResolved', 'null'::jsonb) in ('false'::jsonb, 'null'::jsonb)
       and (
         c.close_time is null
         or c.close_time > now()
@@ -143,10 +144,11 @@ from
       ) as null_balances,
       -- cpmm-multi-1 prices every answer at p = 0.5 whatever this holds;
       -- cpmm-multi-2 would price it at this, read as the app reads it, as a
-      -- double.
+      -- double: anything a double reads as 0.5 is within 1e-16 of it. Compared
+      -- as a decimal, since a cast of 1e-400 to a double fails the query.
       count(*) filter (
         where
-          a.p::float8 <> 0.5
+          abs(a.p - 0.5) > 1e-15
       ) as answers_not_at_half_p,
       -- Pool sides so deep that small liquidity adds wouldn't change them
       -- (CONVERSION_MAX_POOL_SIDE).

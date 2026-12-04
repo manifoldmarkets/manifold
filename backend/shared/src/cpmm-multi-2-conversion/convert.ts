@@ -190,8 +190,13 @@ const readMarketState = async (
   const row = await tx.oneOrNone<MarketRow>(
     `select id, slug, question, mechanism, outcome_type, token, visibility,
       coalesce(deleted, false) as deleted,
+      -- An isResolved that isn't a JSON boolean or null counts as resolved:
+      -- the app reads a string "false" as true.
       (resolution is not null or resolution_time is not null
-        or coalesce((data->>'isResolved')::boolean, false)) as resolved,
+        or case when jsonb_typeof(data->'isResolved') = 'boolean'
+          then (data->>'isResolved')::boolean
+          else coalesce(jsonb_typeof(data->'isResolved'), 'null') <> 'null'
+        end) as resolved,
       data->>'mechanism' as data_mechanism,
       data->>'siblingContractId' as sibling_contract_id,
       creator_id,
@@ -205,7 +210,9 @@ const readMarketState = async (
       coalesce(jsonb_typeof(data->'shouldAnswersSumToOne'), 'null')
         not in ('boolean', 'null') as sums_to_one_not_boolean,
       data->>'addAnswersMode' as add_answers_mode,
-      (data->>'subsidyPool')::float8 as subsidy_pool,
+      -- As a decimal: one under a double's range (1e-400) reads as 0, where
+      -- a cast to a double would fail the read.
+      (data->>'subsidyPool')::numeric as subsidy_pool,
       coalesce(jsonb_typeof(data->'subsidyPool') = 'number', false)
         as has_subsidy_pool,
       (data->>'totalLiquidity')::float8 as total_liquidity,

@@ -889,6 +889,12 @@ const REFUSED_ROWS: [
     'shouldAnswersSumToOne held as the string "true"',
     (id) => seedMarket(id, { data: { shouldAnswersSumToOne: 'true' } }),
   ],
+  // The app reads the string as true: resolved.
+  [
+    'resolved',
+    'isResolved held as the string "false"',
+    (id) => seedMarket(id, { data: { isResolved: 'false' } }),
+  ],
   [
     'not_sum_to_one',
     'a market that does not say',
@@ -3093,6 +3099,12 @@ const INDEPENDENT_REFUSED_ROWS: [
     (id) =>
       seedIndependentMarket(id, { data: { shouldAnswersSumToOne: 'false' } }),
   ],
+  // A cast of it to a double would fail the eligibility query.
+  [
+    'answer_p_not_half',
+    'an answer at p 1e-400',
+    (id) => seedIndependentMarket(id, { answers: { 0: { p: '1e-400' } } }),
+  ],
   [
     'pending_liquidity_too_large',
     '2e7 pending on an open answer',
@@ -3682,6 +3694,18 @@ describe('the eligibility query for independent markets', () => {
         seedIndependentMarket(id, {
           data: { specialLiquidityPerAnswer: null },
         }),
+    ],
+    // Market pending of 1e-400, which a double reads as 0.
+    [
+      'ig9',
+      async (id) => {
+        await seedIndependentMarket(id)
+        await rows(
+          `update contracts
+          set data = jsonb_set(data, '{subsidyPool}', '1e-400'::jsonb)
+          where id = '${id}'`
+        )
+      },
     ],
     // Pending of 1e-400 and -1e-400, which a double reads as 0 and -0.
     [

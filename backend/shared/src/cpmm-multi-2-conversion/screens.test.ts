@@ -338,6 +338,13 @@ const REFUSED: [
     withAnswer(1, { poolYes: -5 }),
     ['pool_not_positive'],
   ],
+  // The database prices this pool at 4/7; a double, at 0.5.
+  [
+    'pool_not_positive',
+    'subnormal pool sides',
+    withAnswer(1, { poolYes: 1.5e-323, poolNo: 2e-323 }),
+    ['pool_not_positive'],
+  ],
   [
     'pool_not_positive',
     'a pool side that is not a number',
@@ -694,6 +701,13 @@ const INDEPENDENT_REFUSED: [
     'answer_resolution_inconsistent',
     'a resolution with no resolution time',
     withIndependentAnswer(1, { resolution: 'NO', prob: 0 }),
+    ['answer_resolution_inconsistent'],
+  ],
+  // Settlement counts it open: it tests the time for being falsy.
+  [
+    'answer_resolution_inconsistent',
+    'a resolution at time 0, the epoch',
+    withIndependentAnswer(1, { resolution: 'NO', prob: 0, resolutionTime: 0 }),
     ['answer_resolution_inconsistent'],
   ],
   [
@@ -2166,6 +2180,14 @@ describe('what resolving an independent answer could leave its providers unpaid'
     expect(
       independentShortfallBound({ owed: 100, paid: NaN }, { owed: 10, paid: 9 })
     ).toBeNaN()
+    // A low end that owes almost nothing, all of it dropped: every provider
+    // could be dropped in between (at 1%, 20 providers of 1.8 leave 0.018).
+    expect(
+      independentShortfallBound(
+        { owed: 1.8, paid: 1.8 },
+        { owed: 1e-10, paid: 0 }
+      )
+    ).toBeCloseTo(1.8, 12)
     expect(noteCodes(independentMarket())).not.toContain('providers_underpaid')
   })
 })
@@ -2243,16 +2265,24 @@ describe('the liquidity check on an independent market decides what the add must
 
   it("adds no pending the drizzle wouldn't move", () => {
     expect(
+      liquidityProbeAmounts(independentMarket({ subsidyPool: 9.9e-8 }))
+    ).toEqual([CONVERSION_SMALL_PROBE_AMOUNT, CONVERSION_PROBE_AMOUNT])
+    // The drizzle's query selects some decimals a double reads as 1e-7.
+    expect(
       liquidityProbeAmounts(
         independentMarket({ subsidyPool: CONVERSION_DRIZZLE_MIN_PENDING })
       )
-    ).toEqual([CONVERSION_SMALL_PROBE_AMOUNT, CONVERSION_PROBE_AMOUNT])
+    ).toEqual([
+      CONVERSION_DRIZZLE_MIN_PENDING,
+      CONVERSION_SMALL_PROBE_AMOUNT,
+      CONVERSION_PROBE_AMOUNT,
+    ])
     expect(
       liquidityProbeAmounts(independentMarket({ subsidyPool: 1.1e-7 }))
     ).toEqual([1.1e-7, CONVERSION_SMALL_PROBE_AMOUNT, CONVERSION_PROBE_AMOUNT])
     const open = answersAt([0.6, 0.3], 1000, false).map((a, i) => ({
       ...a,
-      subsidyPool: [CONVERSION_DRIZZLE_MIN_PENDING, 2e-7][i],
+      subsidyPool: [9.9e-8, 2e-7][i],
     }))
     expect(independentAnswerProbeAmounts(open)[2]).toEqual({ answer1: 2e-7 })
   })

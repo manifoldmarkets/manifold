@@ -35,7 +35,10 @@ market:
 - a trade or multi-sell that would leave the answers more than 1e-6 from
   summing to one is refused with a 403;
 - undoing a resolution restores probabilities from the pools rather than from
-  the last bets.
+  the last bets;
+- duplicating the market copies its current odds, linked or independent
+  (below), when no answer is resolved and the page has loaded every answer
+  (`getCopiedAnswerProbs`).
 
 Single-answer buys, sales and limit-order fills price the same until a `p`
 moves.
@@ -285,11 +288,14 @@ must hold, and each refusal has a code:
   fails). An answer outside the band must keep its pool as it was and hold
   its share as pending. In all, what went in must equal the amount, with
   pending amounts counted on both sides. No pending amount the drizzle
-  wouldn't move (1e-7 or less) is tried.
+  wouldn't move (under 1e-7) is tried; 1e-7 itself is, as the drizzle's query
+  compares exact decimals and selects some a double reads as 1e-7.
 
   These check the arithmetic of an add made now. They don't say when the
-  drizzle makes it: on `cpmm-multi-2` it also waits while prices haven't
-  settled (`getDrizzleLossWaitReason`), where `cpmm-multi-1` added anyway.
+  drizzle makes it: on both mechanisms it waits while prices haven't settled
+  (`getDrizzleLossWaitReason`), estimating the loss of the add that mechanism
+  would make. The two adds differ off 1%-99% (`cpmm-multi-2` holds the share
+  as pending), so a tick one mechanism makes the other may hold.
   The drizzle's partial ticks round the same way on both mechanisms.
 
 Reported, not refused (`~` lines in the output, `notes` in the report and on
@@ -337,9 +343,9 @@ identical after the write. The tests check N/A on real positions.
   from its last bet.
 - A trade that would drain a pool side gets a 403 instead of a 500.
 - Duplicating the market copies the current odds, fitted into the range bets
-  trade in, when no answer is resolved and the market records
+  trade in, when no answer is resolved, the market records
   `shouldAnswersSumToOne` as false (one that leaves it unset copies none, as
-  before).
+  before) and the page has loaded every answer.
 - The "To win" box is unchanged while the answer's `p` is 0.5.
 
 A bet on several answers at once (`multi-bet`, API only) gets a 400 on both
