@@ -1306,7 +1306,7 @@ Features that were considered but intentionally not implemented. Documented here
 
 | Date | Change | Modified By |
 |------|--------|-------------|
-| 2026-12-04 | Santa Hat: about 30% larger and moved onto the avatar's upper right. The live avatar and the shop preview share one layout (`SantaHatOnAvatar` in `avatar.tsx`) | Claude |
+| 2026-12-04 | Santa Hat: now about two thirds of the avatar's width (26px on a 40px avatar, was 20px) and moved onto the avatar's upper right. The live avatar and the shop preview share one layout (`SantaHatOnAvatar` in `avatar.tsx`) | Claude |
 | 2026-02-24 | Round 3 holistic re-audit fixes | Claude |
 | | - **Security**: Earned/hidden-free items blocked from `shop-purchase` API (charity champion bypass) | |
 | | - **Merch flow**: Shipping cost verification now always runs + fails closed on Printful API error | |

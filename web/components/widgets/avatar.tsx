@@ -2122,6 +2122,7 @@ function AvatarOverlay(props: {
             size={size}
             animateOnHover={animateHatOnHover}
             animate={animateHat}
+            scale={hatScale}
           />
         )
       case 'avatar-bunny-ears': {
@@ -2189,7 +2190,14 @@ function AvatarOverlay(props: {
     }
   })()
 
-  if (!content || hatScale === 1 || overlay === 'avatar-halo') return content
+  // The halo never scales, and the Santa hat scales itself from its brim.
+  if (
+    !content ||
+    hatScale === 1 ||
+    overlay === 'avatar-halo' ||
+    overlay === 'avatar-santa-hat'
+  )
+    return content
   // Scale hat visuals at full hatScale. The zoom provides a partial (40%)
   // position correction — pulling hats back toward the avatar without
   // fully overcorrecting.
@@ -2243,10 +2251,12 @@ export function DisguiseOnAvatar({ size }: { size?: AvatarSizeType }) {
   )
 }
 
-// Santa hat width and box position for each avatar size. `left` and `top` are
-// measured from the avatar's top-left corner, before the tilt. The hat is
-// about two thirds of the avatar's width, and its brim crosses the avatar's
-// edge a little right of the top, sitting slightly inside it.
+// Santa hat width and box position for each avatar size, in px at the default
+// font size. `left` and `top` are measured from the avatar's top-left corner,
+// before the tilt. The hat is about two thirds of the avatar's width, and its
+// brim crosses the avatar's edge a little right of the top, sitting slightly
+// inside it. The smallest avatar gets a 13px hat, wider than two thirds, so it
+// is still readable and no smaller than the hat it replaces.
 const SANTA_HAT_GEOMETRY: Record<
   AvatarSizeType,
   { width: number; left: number; top: number }
@@ -2259,31 +2269,55 @@ const SANTA_HAT_GEOMETRY: Record<
   xl: { width: 63, left: 44, top: -25.5 },
 }
 
+// The middle of the hat's brim, as a share of the hat's box after the tilt.
+// The brim is centred on (13, 18) in the 28 by 24 art, and the 22deg tilt
+// turns it about the middle of the box.
+const SANTA_HAT_BRIM_ORIGIN = '38.7% 71.6%'
+
+// Avatars are sized in rem, so the hat is too.
+const pxToRem = (px: number) => `${px / 16}rem`
+
 /** Renders the Santa hat positioned over an avatar of the given size.
  *  Exported so the shop preview and live-avatar rendering share one source of
- *  truth. `animateOnHover` needs the `group` class on a parent element. */
+ *  truth. `animateOnHover` needs the `group` class on a parent element.
+ *  `scale` above 1 (April Fools) grows the hat out from the middle of its
+ *  brim, so a bigger hat stays on the head. */
 export function SantaHatOnAvatar(props: {
   size?: AvatarSizeType
   animateOnHover?: boolean
   animate?: boolean
+  scale?: number
 }) {
-  const { size, animateOnHover, animate } = props
+  const { size, animateOnHover, animate, scale = 1 } = props
   // An avatar with no size is 40px, the same as md.
   const { width, left, top } = SANTA_HAT_GEOMETRY[size ?? 'md']
   return (
     <div
-      className={clsx(
-        'absolute rotate-[22deg] transition-transform duration-300',
-        animateOnHover && 'group-hover:-translate-y-0.5 group-hover:scale-110',
-        animate && '-translate-y-0.5 scale-110'
-      )}
-      // The art is 28 by 24.
-      style={{ left, top, width, height: (width * 24) / 28 }}
+      // Clicks on the hat go through to the avatar under it.
+      className="pointer-events-none absolute"
+      style={{
+        left: pxToRem(left),
+        top: pxToRem(top),
+        width: pxToRem(width),
+        // The art is 28 by 24.
+        height: pxToRem((width * 24) / 28),
+        transform: scale === 1 ? undefined : `scale(${scale})`,
+        transformOrigin: SANTA_HAT_BRIM_ORIGIN,
+      }}
     >
-      <SantaHatSvg
-        className="h-full w-full"
-        style={{ filter: 'drop-shadow(0 1px 2px rgba(0,0,0,0.3))' }}
-      />
+      <div
+        className={clsx(
+          'h-full w-full rotate-[22deg] transition-transform duration-300',
+          animateOnHover &&
+            'group-hover:-translate-y-0.5 group-hover:scale-110',
+          animate && '-translate-y-0.5 scale-110'
+        )}
+      >
+        <SantaHatSvg
+          className="h-full w-full"
+          style={{ filter: 'drop-shadow(0 1px 2px rgba(0,0,0,0.3))' }}
+        />
+      </div>
     </div>
   )
 }
