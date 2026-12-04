@@ -36,6 +36,8 @@ export function SportsShell(props: {
   selected: SportSelection
   rail: SportsRailData | undefined
   leagues?: BdlLeagueKey[]
+  /** Leagues the league row leaves out (esports, with its switch off). */
+  hideLeague?: (league: BdlLeagueKey) => boolean
   /** This week's community markets: their sports join the rail. */
   upcoming?: UpcomingMarketRef[]
   heading: ReactNode
@@ -81,6 +83,7 @@ export function SportsShell(props: {
                   sport={selected}
                   leagues={leagues}
                   seed={rail?.railLeagues}
+                  hide={props.hideLeague}
                 />
               ) : (
                 <div className="flex-1" />
@@ -193,8 +196,11 @@ export function NoGames(props: {
   communityMarkets?: boolean
   /** Games are on, but every one is in a topic the visitor blocked. */
   allBlocked?: boolean
+  /** Only esports is on, and All sports' Esports switch is off. */
+  esportsOff?: boolean
 }) {
-  const { sport, sports, counts, communityMarkets, allBlocked } = props
+  const { sport, sports, counts, communityMarkets, allBlocked, esportsOff } =
+    props
   // Not this sport, nor one in its family (Basketball's NBA).
   const family = (key: AnySportKey) =>
     isSportsBdlEnabled() ? sportsFamily(key) : key
@@ -210,14 +216,18 @@ export function NoGames(props: {
   return (
     <Col className="border-ink-200 bg-canvas-0 gap-1.5 rounded-lg border px-4 py-4">
       <span className="text-ink-900 text-sm font-semibold">
-        {allBlocked
+        {esportsOff
+          ? 'Only esports is coming up'
+          : allBlocked
           ? `Every ${name}game coming up is in a topic you blocked`
           : communityMarkets
           ? `No official ${name}games yet`
           : `No ${name}games in the next two weeks`}
       </span>
       <span className="text-ink-500 text-xs">
-        {allBlocked
+        {esportsOff
+          ? 'Switch Esports on above to see it. Other markets are below.'
+          : allBlocked
           ? 'Unblock it from the Blocked button on its page. Other markets are below.'
           : communityMarkets
           ? 'Community markets are below.'

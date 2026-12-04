@@ -64,8 +64,10 @@ export function LeagueRail(props: {
   leagues: BdlLeagueKey[]
   /** Every sport's leagues with games on (railLeagues), until the page's own. */
   seed?: BdlLeagueKey[]
+  /** Leagues the row leaves out (esports, with All sports' switch off). */
+  hide?: (league: BdlLeagueKey) => boolean
 }) {
-  const { sport, leagues, seed } = props
+  const { sport, leagues, seed, hide } = props
   const { query } = useRouter()
   const family = sportsFamily(sport)
   const own = sportLeague(sport)
@@ -79,7 +81,16 @@ export function LeagueRail(props: {
   useEffect(() => {
     if (complete && !isEqual(leagues, lastSeen)) setLastSeen(leagues)
   }, [complete, leagues.join()])
-  const choices = leagueRailChoices(sport, leagues, active, lastSeen, seed)
+  // The kept list stays whole, so the row is back at once when they return.
+  const shown = (list: readonly BdlLeagueKey[] = []) =>
+    hide ? list.filter((league) => !hide(league)) : list
+  const choices = leagueRailChoices(
+    sport,
+    shown(leagues),
+    active,
+    shown(lastSeen),
+    shown(seed)
+  )
   // A sport with leagues keeps its row while they load ("All leagues" alone,
   // then the rest beside it), so the page under it doesn't jump.
   if (
