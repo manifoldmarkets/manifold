@@ -3,6 +3,7 @@ import {
   flip,
   FloatingPortal,
   offset,
+  safePolygon,
   shift,
   useDismiss,
   useFloating,
@@ -12,7 +13,7 @@ import {
 } from '@floating-ui/react'
 import { CheckIcon } from '@heroicons/react/solid'
 import clsx from 'clsx'
-import { useEffect, useState } from 'react'
+import { PointerEvent, useEffect, useRef, useState } from 'react'
 
 import { useIsClient } from 'web/hooks/use-is-client'
 import { usePersistentLocalState } from 'web/hooks/use-persistent-local-state'
@@ -20,11 +21,14 @@ import { track } from 'web/lib/service/analytics'
 import { ESPORTS_SPORT } from './esports-switch-state'
 import { SportNavIcon } from './sport-nav-icon'
 
-/** All sports' Esports choice, as each of its controls takes it. */
-export type EsportsChoice = { on: boolean; setOn: (on: boolean) => void }
+/** Where the choice was made: the toolbar's button, Filters, the empty feed. */
+export type EsportsControl = 'button' | 'filters' | 'empty'
 
-/** Where the choice was made: the league row, Filters, or the empty feed. */
-type EsportsControl = 'button' | 'filters' | 'empty'
+/** All sports' Esports choice, as its controls take it. */
+export type EsportsChoice = {
+  on: boolean
+  setOn: (on: boolean, from: EsportsControl) => void
+}
 
 /**
  * Whether All sports shows esports: on until the visitor switches it off,
@@ -48,97 +52,117 @@ export function useShowEsports() {
   return [!hidden, set, ready || isClient] as const
 }
 
-/** How long the words stay up after a tap, which has no hover to end them. */
-const SHOWN_AFTER_TAP_MS = 2500
+/** How long the words stay up after a touch, which has no hover to end them. */
+const SHOWN_AFTER_TOUCH_MS = 2500
 
 /**
- * The Esports switch at the end of All sports' league row, small enough for
- * a phone: the esports icon with a tick while esports shows, and crossed out
- * while it's hidden. Hovering says which; so does a tap, as it flips it.
- * Filters has the same choice (GameFeedTools).
+ * The Esports switch in All sports' toolbar, beside Filters and the size of
+ * its neighbours: the esports icon with a tick while esports shows, and
+ * crossed out while it's hidden. Hovering says which; so does a tap, as it
+ * flips it. Filters has the same choice (GameFeedTools).
  */
-export function EsportsSwitch(props: EsportsChoice) {
-  const { on, setOn } = props
+export function EsportsSwitch(props: EsportsChoice & { className?: string }) {
+  const { on, setOn, className } = props
   const [open, setOpen] = useState(false)
-  // Counts the taps: each starts the wait to take the words down again.
-  const [taps, setTaps] = useState(0)
-  useEffect(() => {
-    if (!taps) return
-    const timer = setTimeout(() => setOpen(false), SHOWN_AFTER_TAP_MS)
-    return () => clearTimeout(timer)
-  }, [taps])
+  // Whether a hover or keyboard focus is holding the words up. They stay as
+  // long as it does; a touch's timer takes them down only when neither is.
+  const held = useRef(false)
+  // What pressed the button, for the click that follows: none for a key.
+  const pressedWith = useRef<string>()
+  const timer = useRef<ReturnType<typeof setTimeout>>()
+  useEffect(() => () => clearTimeout(timer.current), [])
   const { refs, floatingStyles, context } = useFloating({
     open,
-    onOpenChange: setOpen,
-    placement: 'bottom-end',
+    onOpenChange: (next, _event, reason) => {
+      if (reason === 'hover' || reason === 'focus') held.current = next
+      else if (!next) held.current = false
+      setOpen(next)
+    },
+    // Above the button, where the site's other tooltips go and clear of the
+    // thumb that pressed it.
+    placement: 'top',
     whileElementsMounted: autoUpdate,
     middleware: [offset(2), flip(), shift({ padding: 8 })],
   })
   const { getReferenceProps, getFloatingProps } = useInteractions([
-    useHover(context, { mouseOnly: true }),
+    // The pointer can go on to the words without losing them.
+    useHover(context, { mouseOnly: true, handleClose: safePolygon() }),
     useFocus(context),
     useDismiss(context),
   ])
+  const flipIt = () => {
+    const touched =
+      pressedWith.current === 'touch' || pressedWith.current === 'pen'
+    pressedWith.current = undefined
+    setOn(!on, 'button')
+    setOpen(true)
+    clearTimeout(timer.current)
+    if (touched)
+      timer.current = setTimeout(() => {
+        if (!held.current) setOpen(false)
+      }, SHOWN_AFTER_TOUCH_MS)
+  }
   return (
-    // The row is as tall as its league links: this takes the slot's padding.
-    <div className="border-ink-200 -my-0.5 border-l pl-1">
+    <>
       <button
         ref={refs.setReference}
         type="button"
         role="switch"
         aria-checked={on}
         aria-label="Show esports"
-        className="group flex min-h-[44px] items-center rounded-md focus-visible:outline-offset-[-2px]"
+        // A thumb's size, in no more of the row than its neighbours take: the
+        // press area is the row's height and runs into the gaps either side.
+        className={clsx(
+          'group -mx-1 flex h-11 shrink-0 items-center px-1 outline-none md:-mx-0.5 md:px-0.5',
+          className
+        )}
         {...getReferenceProps({
-          onClick: () => {
-            setOn(!on)
-            setOpen(true)
-            setTaps((n) => n + 1)
+          onPointerDown: (e: PointerEvent) => {
+            pressedWith.current = e.pointerType
           },
+          onClick: flipIt,
         })}
       >
-        <span
-          className={clsx(
-            // On a phone it's the icon alone, a thumb wide.
-            'group-hover:bg-ink-50 flex h-[34px] items-center gap-2 rounded-[5px] px-3 text-xs font-medium sm:px-2',
-            on
-              ? 'text-ink-600 group-hover:text-ink-1000'
-              : 'text-ink-400 group-hover:text-ink-600'
-          )}
-        >
+        {/* The icon alone until there's a desktop's room: from 768px the
+            toolbar shares the tab row. Both states keep the toolbar's text
+            colour: the tick and the lines through say which. */}
+        <span className="text-ink-600 group-hover:bg-canvas-100 group-focus-visible:ring-primary-500 flex h-9 min-w-[2.25rem] items-center justify-center gap-1.5 rounded-lg px-2 text-xs font-semibold group-focus-visible:ring-2">
           <span className="relative flex">
             <SportNavIcon sport={ESPORTS_SPORT} className="h-5 w-5 shrink-0" />
             {on ? (
               <span
                 aria-hidden
-                className="ring-canvas-0 group-hover:ring-ink-50 absolute -bottom-1 -right-1.5 flex h-3 w-3 items-center justify-center rounded-full bg-teal-500 text-white ring-2"
+                className="text-canvas-0 ring-canvas-0 group-hover:ring-canvas-100 absolute -bottom-1 -right-1.5 flex h-3 w-3 items-center justify-center rounded-full bg-teal-700 ring-2"
               >
                 <CheckIcon className="h-2.5 w-2.5" />
               </span>
             ) : (
               <span
                 aria-hidden
-                className="bg-ink-600 absolute left-1/2 top-1/2 h-[1.5px] w-[26px] -translate-x-1/2 -translate-y-1/2 rotate-45 rounded-full"
+                className="absolute left-1/2 top-1/2 h-[1.5px] w-[26px] -translate-x-1/2 -translate-y-1/2 rotate-45 rounded-full bg-current"
               />
             )}
           </span>
-          <span className={clsx('hidden sm:inline', !on && 'line-through')}>
+          <span className={clsx('hidden lg:inline', !on && 'line-through')}>
             Esports
           </span>
         </span>
       </button>
       {open && (
         <FloatingPortal>
+          {/* For the eye only: the switch itself tells a screen reader. */}
           <div
             ref={refs.setFloating}
             style={floatingStyles}
             className="text-ink-0 bg-ink-700 z-[70] w-max rounded px-2 py-1 text-sm font-medium"
             {...getFloatingProps()}
+            tabIndex={undefined}
+            aria-hidden
           >
             {on ? 'Showing esports' : 'Hiding esports'}
           </div>
         </FloatingPortal>
       )}
-    </div>
+    </>
   )
 }

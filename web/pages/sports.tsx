@@ -20,10 +20,7 @@ import {
   useLoadPastBlocked,
   useUnblockedSchedule,
 } from 'web/components/sports/blocked-topics'
-import {
-  EsportsSwitch,
-  useShowEsports,
-} from 'web/components/sports/esports-switch'
+import { useShowEsports } from 'web/components/sports/esports-switch'
 import {
   alsoHidesEsports,
   esportsTopicSlugs,
@@ -109,17 +106,11 @@ export default function SportsPage({
     }),
     [esportsOff, schedule?.games, schedule?.results, schedule?.upcoming]
   )
-  // The choice has two controls, always in step: the button at the end of the
-  // league row and a group in Filters. Both are there once the saved choice
-  // is read. They don't go by what's loaded: an esports market can be in
-  // Futures with no match on, and with the schedule not loaded at all.
+  // The choice has two controls, always in step: the button beside Filters
+  // in the toolbar and a group inside Filters. Both are there once the saved
+  // choice is read. They don't go by what's loaded: an esports market can be
+  // in Futures with no match on, and with the schedule not loaded at all.
   const esportsControls = isSportsBdlEnabled() && esportsRead
-  const esportsSwitch = esportsControls ? (
-    <EsportsSwitch
-      on={showEsports}
-      setOn={(on) => setShowEsports(on, 'button')}
-    />
-  ) : undefined
   // F1 sessions go in the feed among the games, each on its own day.
   const { games, weekends } = useUnblockedSchedule(
     listed.games,
@@ -168,7 +159,7 @@ export default function SportsPage({
       }
       hideLeague={esportsOff ? isEsportsLeague : undefined}
       upcoming={schedule?.upcoming}
-      actions={isSportsBdlEnabled() ? esportsSwitch : topic.follow}
+      actions={isSportsBdlEnabled() ? undefined : topic.follow}
       notice={topic.notice}
       hides={hides}
       seo={{
@@ -202,10 +193,7 @@ export default function SportsPage({
           loadMore,
           showLeague: true,
           esports: esportsControls
-            ? {
-                on: showEsports,
-                setOn: (on) => setShowEsports(on, 'filters'),
-              }
+            ? { on: showEsports, setOn: setShowEsports }
             : undefined,
           empty: (
             <div className="flex flex-col gap-6">

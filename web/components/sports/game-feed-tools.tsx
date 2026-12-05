@@ -12,7 +12,7 @@ import clsx from 'clsx'
 import dayjs from 'dayjs'
 import { ReactNode, useEffect, useRef, useState } from 'react'
 
-import type { EsportsChoice } from './esports-switch'
+import { EsportsChoice, EsportsSwitch } from './esports-switch'
 
 export type FeedFilter = 'all' | 'live' | 'liked' | 'mine'
 export type FeedView = 'cards' | 'compact'
@@ -21,7 +21,7 @@ export type FeedView = 'cards' | 'compact'
  * The game board's search, filters and layout, small enough to sit at the end
  * of the tab row: a search icon that opens a field, one Filters button whose
  * popover holds what to show, the day, the sort and (on All sports) esports,
- * and the Cards / Compact switch.
+ * that page's Esports button, and the Cards / Compact switch.
  */
 export function GameFeedTools(props: {
   query: string
@@ -45,9 +45,10 @@ export function GameFeedTools(props: {
   onView: (view: FeedView) => void
   onReset: () => void
   /**
-   * All sports' Esports choice, the same one as the button in its league row
-   * (useShowEsports). It's saved on the device, not in the link, so it isn't
-   * counted on the Filters button and Reset leaves it alone.
+   * All sports' Esports choice (useShowEsports), which gets two controls
+   * here: a button after Filters and a group inside it. It's saved on the
+   * device, not in the link, so it isn't counted on the Filters button and
+   * Reset leaves it alone.
    */
   esports?: EsportsChoice
 }) {
@@ -153,7 +154,7 @@ export function GameFeedTools(props: {
               <ChipGroup
                 title="Esports"
                 value={esports.on ? 'show' : 'hide'}
-                onChange={(next) => esports.setOn(next === 'show')}
+                onChange={(next) => esports.setOn(next === 'show', 'filters')}
                 options={[
                   { key: 'show', label: 'Show' },
                   { key: 'hide', label: 'Hide' },
@@ -172,6 +173,14 @@ export function GameFeedTools(props: {
           </div>
         </PopoverPanel>
       </Popover>
+      {esports && (
+        // A phone's open search field needs the room: the button steps aside
+        // for it, and Filters still has the choice.
+        <EsportsSwitch
+          {...esports}
+          className="max-sm:peer-data-[search-open]:hidden"
+        />
+      )}
       <ViewSwitch view={props.view} onView={props.onView} />
     </div>
   )
@@ -250,7 +259,11 @@ export function SearchToggle(props: {
       </button>
     )
   return (
-    <div className="border-ink-200 bg-canvas-0 focus-within:border-primary-400 focus-within:ring-primary-200 flex h-9 w-[min(13rem,calc(100vw-15rem))] items-center gap-1.5 rounded-lg border pl-2 focus-within:ring-2">
+    // A peer, marked open, for what comes after it in a tight row to go by.
+    <div
+      data-search-open
+      className="border-ink-200 bg-canvas-0 focus-within:border-primary-400 focus-within:ring-primary-200 peer flex h-9 w-[min(13rem,calc(100vw-15rem))] items-center gap-1.5 rounded-lg border pl-2 focus-within:ring-2"
+    >
       <SearchIcon className="text-ink-400 h-3.5 w-3.5 shrink-0" />
       <input
         ref={input}

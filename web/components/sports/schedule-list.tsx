@@ -109,7 +109,7 @@ export function GameFeed(props: {
   searchScope?: SportInfo | 'all'
   /** What this page's events are called when there are none to go by. */
   noun?: EventNoun
-  /** All sports' Esports choice, for Filters (useShowEsports). */
+  /** All sports' Esports choice, for the tools' button and Filters group. */
   esports?: EsportsChoice
 }) {
   const {
@@ -400,20 +400,31 @@ export function GameFeed(props: {
       />
     )
 
+  // The tools go in the page's slot (nothing while it mounts), or above the
+  // board without one. In the slot they're the first thing every branch
+  // below returns, so an open Filters stays open from one to the next.
+  const slotTools = props.toolsSlot
+    ? createPortal(tools, props.toolsSlot, 'tools')
+    : null
+  const inlineTools = props.toolsSlot === undefined && (
+    <div className="flex justify-end">{tools}</div>
+  )
+  // All sports' tools can empty the board by themselves (hiding esports), so
+  // there they stay while more loads and when nothing is left: the choice can
+  // be undone where it was made.
+  const keepTools = !!props.esports
+
   if (loading && games.length === 0 && sessions.length === 0) {
     return (
-      <Col className="gap-2">
-        <SectionHeader label="Up next" />
-        <FeedSkeleton view={view} rows={4} />
-      </Col>
+      <>
+        {keepTools && slotTools}
+        <Col className="gap-2">
+          <SectionHeader label="Up next" />
+          <FeedSkeleton view={view} rows={4} />
+        </Col>
+      </>
     )
   }
-  const placedTools =
-    props.toolsSlot === undefined ? (
-      <div className="flex justify-end">{tools}</div>
-    ) : (
-      props.toolsSlot && createPortal(tools, props.toolsSlot)
-    )
   if (
     everything.length === 0 ||
     (props.navigationView === 'live' &&
@@ -421,27 +432,32 @@ export function GameFeed(props: {
   )
     // Nothing to search here; a search from a shared link can still be
     // cleared, or taken to the sport's markets.
-    return normalized ? (
-      <Col className="gap-3">
-        {placedTools}
-        {searchScope && (
-          <SearchAllMarkets
-            query={query}
-            sport={searchScope}
-            className="px-1"
-          />
+    return (
+      <>
+        {(normalized || keepTools) && slotTools}
+        {normalized ? (
+          <Col className="gap-3">
+            {inlineTools}
+            {searchScope && (
+              <SearchAllMarkets
+                query={query}
+                sport={searchScope}
+                className="px-1"
+              />
+            )}
+            {empty}
+          </Col>
+        ) : (
+          empty
         )}
-        {empty}
-      </Col>
-    ) : (
-      <>{empty}</>
+      </>
     )
 
-  return (
+  const content = (
     <div className="min-w-0">
       <Col className="min-w-0 gap-5">
         <div className="space-y-2">
-          {placedTools}
+          {inlineTools}
           {narrowed && (
             <div
               className="text-ink-500 flex items-center justify-between gap-2 text-xs"
@@ -608,6 +624,12 @@ export function GameFeed(props: {
         )}
       </Col>
     </div>
+  )
+  return (
+    <>
+      {slotTools}
+      {content}
+    </>
   )
 }
 
