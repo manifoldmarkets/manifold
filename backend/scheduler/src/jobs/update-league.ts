@@ -183,7 +183,7 @@ export async function updateLeague(
     await pg.tx(async (writeTx) => {
       const active = await writeTx.oneOrNone(
         `select 1 from leagues_season_end_times
-         where season = $1 and status = 'active' and end_time > clock_timestamp()
+         where season = $1 and status = 'active'
          for update`,
         [season]
       )

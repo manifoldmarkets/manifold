@@ -35,6 +35,26 @@ export type PerpSeasonProfitFailure = {
 const pairKey = (userId: string, contractId: string) =>
   `${userId}\u0000${contractId}`
 
+// Event application and oracle publication are stamped at statement start.
+// An older transaction can still commit either one. Check before opening the
+// scoring snapshot, including transactions that have yet to write a row.
+export const isPerpLeagueCutoffSettled = async (
+  pg: SupabaseDirectClientTimeout,
+  cutoff: number
+) => {
+  const { settled } = await pg.one<{ settled: boolean }>(
+    `select statement_timestamp() > $1::timestamptz
+        and not exists (
+          select 1 from pg_stat_activity
+           where datname = current_database() and pid <> pg_backend_pid()
+             and coalesce(backend_type, 'client backend') = 'client backend'
+             and (xact_start <= $1 or state is null or state = 'disabled')
+        ) as settled`,
+    [new Date(cutoff)]
+  )
+  return settled
+}
+
 // Trading P&L is limited to public, ranked mana perps.
 const loadLeagueContracts = (tx: SupabaseTransaction) =>
   tx.map(
@@ -144,10 +164,8 @@ const loadSeasonEvents = (
 
 // Boundary valuation uses the newest feed-effective point Manifold had
 // published by the season start — the same index-mark convention as the
-// rolling periods. A point is never published before its effective time, so
-// also bounding `ts` excludes nothing and lets the scan start at the boundary
-// instead of walking back through every point published since (~1.3M a month
-// on a 2-second feed) on each run.
+// rolling periods. An already published tick may have a feed timestamp ahead
+// of the cutoff. Publication determines availability and feed time orders it.
 const loadBoundaryPrices = async (
   tx: SupabaseTransaction,
   feedIds: string[],
@@ -164,14 +182,13 @@ const loadBoundaryPrices = async (
          select price
            from oracle_prices
           where feed_id = feeds.feed_id
-            and ts <= $2
             and published_at <= $2
           order by ts desc
           limit 1
        ) latest on true`,
     [feedIds, cutoff]
   )
-  const pricesByFeed: Record<string, number> = {}
+  const pricesByFeed: Record<string, number> = Object.create(null)
   for (const row of rows) {
     const price = Number(row.price)
     if (row.price != null && Number.isFinite(price) && price > 0)
@@ -184,7 +201,8 @@ const calculateSnapshot = async (
   tx: SupabaseTransaction,
   userIds: string[],
   seasonStart: number,
-  seasonEnd: number
+  seasonEnd: number,
+  openingMarks?: Record<string, number>
 ) => {
   const snapshot = await tx.one<{ ended: boolean }>(
     'select statement_timestamp() >= $1::timestamptz as ended',
@@ -194,7 +212,16 @@ const calculateSnapshot = async (
   const contractIds = Object.keys(contractsById)
   if (!contractIds.length) return { profits: [], failures: [] }
   const feedIds = uniq(Object.values(contractsById).map((c) => c.oracleFeedId))
-  const startPrices = await loadBoundaryPrices(tx, feedIds, seasonStart)
+  // Always reread both boundaries for payout. Live runs reuse immutable
+  // opening marks and still look up newly eligible feeds and missing prices.
+  const startPrices: Record<string, number> =
+    (!snapshot.ended && openingMarks) || Object.create(null)
+  const missingFeeds = feedIds.filter((id) => startPrices[id] === undefined)
+  if (missingFeeds.length)
+    Object.assign(
+      startPrices,
+      await loadBoundaryPrices(tx, missingFeeds, seasonStart)
+    )
   const endPrices = snapshot.ended
     ? await loadBoundaryPrices(tx, feedIds, seasonEnd)
     : undefined
@@ -253,6 +280,14 @@ const calculateSnapshot = async (
   return { profits, failures }
 }
 
+// A month-old exact mark can require traversing a month of newer feed ticks.
+// Keep at most one opening boundary per database client. Only cache after all
+// transactions that could still publish by that boundary have finished.
+const settledOpeningMarks = new WeakMap<
+  SupabaseDirectClientTimeout,
+  { cutoff: number; prices: Record<string, number> }
+>()
+
 /**
  * PERP profit and loss since `seasonStart` for each (user, league-eligible
  * PERP) pair the users held during the season, from one repeatable snapshot.
@@ -268,9 +303,20 @@ export const calculatePerpSeasonProfits = async (
 }> => {
   const { userIds, seasonStart, seasonEnd } = args
   if (!userIds.length) return { profits: [], failures: [] }
+  let opening = settledOpeningMarks.get(pg)
+  if (opening?.cutoff !== seasonStart) {
+    opening = undefined
+    if (
+      seasonEnd > Date.now() &&
+      (await isPerpLeagueCutoffSettled(pg, seasonStart))
+    ) {
+      opening = { cutoff: seasonStart, prices: Object.create(null) }
+      settledOpeningMarks.set(pg, opening)
+    }
+  }
   // Use a dedicated repeatable read even when the caller is writing league
   // rows in the rollover transaction. Membership is supplied by the caller.
   return pg.tx({ mode: READ_ONLY_REPEATABLE_MODE }, (tx) =>
-    calculateSnapshot(tx, userIds, seasonStart, seasonEnd)
+    calculateSnapshot(tx, userIds, seasonStart, seasonEnd, opening?.prices)
   )
 }
