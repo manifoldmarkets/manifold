@@ -20,7 +20,15 @@ import {
   useLoadPastBlocked,
   useUnblockedSchedule,
 } from 'web/components/sports/blocked-topics'
+import { useShowEsports } from 'web/components/sports/esports-switch'
+import {
+  alsoHidesEsports,
+  esportsTopicSlugs,
+  isEsportsLeague,
+  withoutEsports,
+} from 'web/components/sports/esports-switch-state'
 import { useSportTopicExtras } from 'web/components/sports/use-sport-topic'
+import { useSportsIndex } from 'web/components/sports/use-sports-index'
 import { useIsClient } from 'web/hooks/use-is-client'
 import { useSaveReferral } from 'web/hooks/use-save-referral'
 import { useSaveScroll } from 'web/hooks/use-save-scroll'
@@ -60,10 +68,8 @@ export default function SportsPage({
   }, [redirect])
 
   const ready = router.isReady && !redirect
-  const { schedule, rail, loading, loadMore, hasMore } = useSportsSchedule(
-    'all',
-    ready
-  )
+  const { schedule, rail, loading, refreshing, loadMore, hasMore } =
+    useSportsSchedule('all', ready)
   const sports = rail?.sports ?? CURATED_SPORTS
   const sportsByKey = useMemo(() => keyBy(sports, 'key'), [sports])
   // The Follow / Block menu is in the toolbar under the header, beside
@@ -73,12 +79,41 @@ export default function SportsPage({
     isSportsBdlEnabled() ? 'toolbar' : 'button'
   )
   // Topics the visitor blocked stay out of the feed.
-  const hides = useBlockedTopicFilter(
+  const hidesBlocked = useBlockedTopicFilter(
     ownTopicSlugs('all', undefined, undefined)
   )
+  // So does esports, once the visitor hides it: its matches, results, leagues
+  // and markets leave this page (the Esports page keeps them all).
+  const [showEsports, setShowEsports, esportsRead] = useShowEsports()
+  const esportsOff = isSportsBdlEnabled() && !showEsports
+  const esportsSlugs = esportsTopicSlugs(useSportsIndex().index)
+  const hides = useMemo(
+    () =>
+      esportsOff ? alsoHidesEsports(hidesBlocked, esportsSlugs) : hidesBlocked,
+    [esportsOff, hidesBlocked, esportsSlugs.join()]
+  )
+  const listed = useMemo(
+    () => ({
+      games: esportsOff
+        ? withoutEsports(schedule?.games ?? [])
+        : schedule?.games,
+      results: esportsOff
+        ? withoutEsports(schedule?.results ?? [])
+        : schedule?.results,
+      upcoming: esportsOff
+        ? withoutEsports(schedule?.upcoming ?? [])
+        : schedule?.upcoming ?? [],
+    }),
+    [esportsOff, schedule?.games, schedule?.results, schedule?.upcoming]
+  )
+  // The choice has two controls, always in step: the button beside Filters
+  // in the toolbar and a group inside Filters. Both are there once the saved
+  // choice is read. They don't go by what's loaded: an esports market can be
+  // in Futures with no match on, and with the schedule not loaded at all.
+  const esportsControls = isSportsBdlEnabled() && esportsRead
   // F1 sessions go in the feed among the games, each on its own day.
   const { games, weekends } = useUnblockedSchedule(
-    schedule?.games,
+    listed.games,
     schedule?.raceWeekends,
     hides,
     sportsByKey
@@ -89,10 +124,24 @@ export default function SportsPage({
     loaded: schedule?.games.length ?? 0,
     hasMore,
     loadMore,
+    // The switch can change what's shown while a refresh is under way.
+    busy: refreshing,
   })
+  // For the empty feed to say why: whether anything is on at all, and whether
+  // showing esports alone would bring some of it back (not if the visitor
+  // blocked esports as well).
+  const on = shownCount(schedule?.games ?? [], schedule?.raceWeekends ?? [])
+  const withEsports = useUnblockedSchedule(
+    schedule?.games,
+    schedule?.raceWeekends,
+    hidesBlocked,
+    sportsByKey
+  )
+  const onlyEsportsLeft =
+    esportsOff && shownCount(withEsports.games, withEsports.weekends) > 0
   const markets = {
     sport: 'all' as const,
-    upcoming: withoutRaceMarkets(schedule?.upcoming ?? [], weekends),
+    upcoming: withoutRaceMarkets(listed.upcoming, weekends),
     sportsByKey,
     enabled: ready,
   }
@@ -108,6 +157,7 @@ export default function SportsPage({
       leagues={
         isSportsBdlEnabled() ? schedule?.availableLeagues ?? [] : undefined
       }
+      hideLeague={esportsOff ? isEsportsLeague : undefined}
       upcoming={schedule?.upcoming}
       actions={isSportsBdlEnabled() ? undefined : topic.follow}
       notice={topic.notice}
@@ -134,7 +184,7 @@ export default function SportsPage({
         topicTabs={topic.tabs}
         follow={topic.follow}
         markets={markets}
-        results={schedule?.results}
+        results={listed.results}
         feed={{
           games,
           raceWeekends: weekends,
@@ -142,17 +192,20 @@ export default function SportsPage({
           hasMore,
           loadMore,
           showLeague: true,
+          esports: esportsControls
+            ? { on: showEsports, setOn: setShowEsports }
+            : undefined,
           empty: (
             <div className="flex flex-col gap-6">
               <NoGames
                 sports={sports}
                 counts={rail?.counts ?? {}}
                 communityMarkets={markets.upcoming.length > 0}
-                allBlocked={
-                  shownCount(
-                    schedule?.games ?? [],
-                    schedule?.raceWeekends ?? []
-                  ) > 0
+                allBlocked={on > 0}
+                showEsports={
+                  onlyEsportsLeft
+                    ? () => setShowEsports(true, 'empty')
+                    : undefined
                 }
               />
               <SportMarkets {...markets} />

@@ -36,6 +36,8 @@ export function SportsShell(props: {
   selected: SportSelection
   rail: SportsRailData | undefined
   leagues?: BdlLeagueKey[]
+  /** Leagues the league row leaves out (esports, while it's hidden). */
+  hideLeague?: (league: BdlLeagueKey) => boolean
   /** This week's community markets: their sports join the rail. */
   upcoming?: UpcomingMarketRef[]
   heading: ReactNode
@@ -81,6 +83,7 @@ export function SportsShell(props: {
                   sport={selected}
                   leagues={leagues}
                   seed={rail?.railLeagues}
+                  hide={props.hideLeague}
                 />
               ) : (
                 <div className="flex-1" />
@@ -193,8 +196,15 @@ export function NoGames(props: {
   communityMarkets?: boolean
   /** Games are on, but every one is in a topic the visitor blocked. */
   allBlocked?: boolean
+  /**
+   * All sports is hiding esports, and showing it would bring games back
+   * (esports is all that's on, or all the visitor's blocks leave): what the
+   * empty feed's "Show esports" does.
+   */
+  showEsports?: () => void
 }) {
-  const { sport, sports, counts, communityMarkets, allBlocked } = props
+  const { sport, sports, counts, communityMarkets, allBlocked, showEsports } =
+    props
   // Not this sport, nor one in its family (Basketball's NBA).
   const family = (key: AnySportKey) =>
     isSportsBdlEnabled() ? sportsFamily(key) : key
@@ -210,19 +220,32 @@ export function NoGames(props: {
   return (
     <Col className="border-ink-200 bg-canvas-0 gap-1.5 rounded-lg border px-4 py-4">
       <span className="text-ink-900 text-sm font-semibold">
-        {allBlocked
+        {showEsports
+          ? 'No games to show with esports hidden'
+          : allBlocked
           ? `Every ${name}game coming up is in a topic you blocked`
           : communityMarkets
           ? `No official ${name}games yet`
           : `No ${name}games in the next two weeks`}
       </span>
       <span className="text-ink-500 text-xs">
-        {allBlocked
+        {showEsports
+          ? 'Other markets are below.'
+          : allBlocked
           ? 'Unblock it from the Blocked button on its page. Other markets are below.'
           : communityMarkets
           ? 'Community markets are below.'
           : 'Game markets show up here automatically for connected leagues. Other markets are below.'}
       </span>
+      {showEsports && (
+        <button
+          type="button"
+          onClick={showEsports}
+          className="text-primary-700 min-h-[32px] self-start text-sm font-medium"
+        >
+          Show esports
+        </button>
+      )}
       {others.length > 0 && (
         <Row className="mt-1 flex-wrap gap-1.5 text-xs">
           {others.map((s) => (
