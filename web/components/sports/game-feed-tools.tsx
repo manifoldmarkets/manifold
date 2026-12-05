@@ -257,6 +257,11 @@ export function SearchToggle(props: {
       if (field && !field.value && document.activeElement !== field)
         setOpen(false)
     }
+    // Which pointer is pressing: another's move isn't its release.
+    let presser: number | undefined
+    const pointerDown = (event: globalThis.PointerEvent) => {
+      presser = event.pointerId
+    }
     const down = () => {
       pressing.current = true
     }
@@ -270,19 +275,26 @@ export function SearchToggle(props: {
     }
     // A press doesn't always end in a mouseup: it can turn into a drag, open
     // a context menu, or be let go in another window. And should none of
-    // those say so, the next move of a mouse with no button down does.
+    // those say so, that pointer's next move with no button down does.
     const ends = ['mouseup', 'dragend', 'contextmenu']
-    const moved = (event: globalThis.MouseEvent) => {
-      if (pressing.current && event.buttons === 0) end()
+    const moved = (event: globalThis.PointerEvent) => {
+      if (
+        pressing.current &&
+        event.pointerId === presser &&
+        event.buttons === 0
+      )
+        end()
     }
+    document.addEventListener('pointerdown', pointerDown, true)
     document.addEventListener('mousedown', down, true)
-    document.addEventListener('mousemove', moved, true)
+    document.addEventListener('pointermove', moved, true)
     ends.forEach((type) => document.addEventListener(type, end, true))
     window.addEventListener('blur', end)
     return () => {
       clearTimeout(timer)
+      document.removeEventListener('pointerdown', pointerDown, true)
       document.removeEventListener('mousedown', down, true)
-      document.removeEventListener('mousemove', moved, true)
+      document.removeEventListener('pointermove', moved, true)
       ends.forEach((type) => document.removeEventListener(type, end, true))
       window.removeEventListener('blur', end)
     }

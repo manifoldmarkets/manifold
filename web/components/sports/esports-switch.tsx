@@ -81,8 +81,9 @@ export function EsportsSwitch(props: EsportsChoice & { className?: string }) {
   // What pressed the button, for a click that doesn't say (not every
   // browser's does).
   const pressedWith = useRef<string>()
-  // After a finger or a pen, a browser can report the mouse arriving where
-  // that was, though no mouse moved. Until one does, it isn't over the button.
+  // After a finger or a pen, a browser can report the mouse arriving at the
+  // button or leaving it though no mouse moved. Until one does, what it says
+  // of the mouse isn't taken.
   const mouseUnmoved = useRef(false)
   // Escape took the words down: with the focus still here, only the switch's
   // own keys bring them back.
@@ -117,6 +118,8 @@ export function EsportsSwitch(props: EsportsChoice & { className?: string }) {
     const onKey = (event: globalThis.KeyboardEvent) => {
       if (event.key !== 'Escape') return
       escaped.current = true
+      // A mouse still over the button has to leave and come back.
+      mouseUnmoved.current = false
       close()
     }
     const onPress = (event: Event) => {
@@ -157,17 +160,29 @@ export function EsportsSwitch(props: EsportsChoice & { className?: string }) {
     clearTimeout(leaving.current)
     setHovered(true)
   }
-  const move = (event: PointerEvent) => {
-    if (event.pointerType !== 'mouse' || !mouseUnmoved.current) return
-    mouseUnmoved.current = false
-    clearTimeout(leaving.current)
-    setHovered(true)
-  }
   const unhover = (event: PointerEvent) => {
-    if (event.pointerType !== 'mouse') return
+    if (event.pointerType !== 'mouse' || mouseUnmoved.current) return
     clearTimeout(leaving.current)
     leaving.current = setTimeout(() => setHovered(false), HOVER_GRACE_MS)
   }
+  // The mouse's next real move, wherever it is, settles whether it's over
+  // the button or the words.
+  useEffect(() => {
+    const onMove = (event: globalThis.PointerEvent) => {
+      if (event.pointerType !== 'mouse' || !mouseUnmoved.current) return
+      mouseUnmoved.current = false
+      const target = event.target as Node | null
+      clearTimeout(leaving.current)
+      if (
+        refs.domReference.current?.contains(target) ||
+        refs.floating.current?.contains(target)
+      )
+        setHovered(true)
+      else leaving.current = setTimeout(() => setHovered(false), HOVER_GRACE_MS)
+    }
+    document.addEventListener('pointermove', onMove, true)
+    return () => document.removeEventListener('pointermove', onMove, true)
+  }, [refs])
   const flipIt = (event: MouseEvent<HTMLButtonElement>) => {
     // A key's click has no press behind it.
     const native = event.nativeEvent as Partial<globalThis.PointerEvent>
@@ -215,7 +230,6 @@ export function EsportsSwitch(props: EsportsChoice & { className?: string }) {
           pressedWith.current = undefined
         }}
         onPointerEnter={hover}
-        onPointerMove={move}
         onPointerLeave={unhover}
         onFocus={(event) => {
           escaped.current = false
@@ -273,7 +287,6 @@ export function EsportsSwitch(props: EsportsChoice & { className?: string }) {
             className="text-ink-0 bg-ink-700 z-[70] w-max rounded px-2 py-1 text-sm font-medium"
             aria-hidden
             onPointerEnter={hover}
-            onPointerMove={move}
             onPointerLeave={unhover}
           >
             {on ? 'Showing esports' : 'Hiding esports'}
