@@ -1,11 +1,15 @@
+import { seasonCountsPerpProfit } from 'common/leagues'
 import { SupabaseDirectClient } from 'shared/supabase/init'
 
-export const getPerpLeagueParticipants = (
+export const getPerpParticipantsForPlacement = async (
   pg: SupabaseDirectClient,
+  placementSeason: number,
   start: Date,
   end: Date
-): Promise<string[]> =>
-  pg.map(
+): Promise<string[]> => {
+  // Placement uses activity from the season that just ended.
+  if (!seasonCountsPerpProfit(placementSeason - 1)) return []
+  return pg.map(
     `with eligible as (
        select id from contracts
         where mechanism = 'perp' and token = 'MANA' and visibility = 'public'
@@ -33,3 +37,4 @@ export const getPerpLeagueParticipants = (
     [start, end],
     (row) => row.user_id as string
   )
+}

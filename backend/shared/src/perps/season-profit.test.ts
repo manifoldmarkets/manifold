@@ -4,7 +4,7 @@ import {
   createSupabaseDirectClient,
   SupabaseDirectClientTimeout,
 } from 'shared/supabase/init'
-import { getPerpLeagueParticipants } from './league-participation'
+import { getPerpParticipantsForPlacement } from './league-participation'
 import {
   calculatePerpSeasonProfits,
   isPerpLeagueCutoffSettled,
@@ -167,8 +167,21 @@ it('scores actual cash flows and positions at the published cutoff across fundin
   })
 })
 
-it('qualifies executed trades and positions held at rollover on eligible perps only', async () => {
-  expect((await getPerpLeagueParticipants(client, start, end)).sort()).toEqual([
+it('excludes November perp activity from December placement', async () => {
+  const novemberStart = new Date('2020-11-01T12:00:00Z')
+  await expect(
+    getPerpParticipantsForPlacement(client, 44, novemberStart, start)
+  ).resolves.toEqual([])
+})
+
+it('qualifies December trades and positions held at rollover for January placement on eligible perps only', async () => {
+  const participants = await getPerpParticipantsForPlacement(
+    client,
+    45,
+    start,
+    end
+  )
+  expect(participants.sort()).toEqual([
     'funded',
     'partial',
     'passive',

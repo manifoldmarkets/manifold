@@ -1,7 +1,6 @@
 import { OPTED_OUT_OF_LEAGUES } from 'common/envs/constants'
 import {
   getCohortSize,
-  seasonCountsPerpProfit,
   getDemotionAndPromotionCount,
   getDivisionChange,
   getDivisionNumber,
@@ -12,7 +11,7 @@ import {
 import { genNewAdjectiveAnimal } from 'common/util/adjective-animal'
 import { groupBy, shuffle } from 'lodash'
 import { createLeagueChangedNotifications } from 'shared/create-notification'
-import { getPerpLeagueParticipants } from './perps/league-participation'
+import { getPerpParticipantsForPlacement } from './perps/league-participation'
 import { getCurrentPortfolio } from './helpers/portfolio'
 import { pgp, SupabaseDirectClient } from './supabase/init'
 import {
@@ -41,13 +40,12 @@ export async function generateNextSeason(
     [prevSeason]
   )
 
-  const perpParticipants = seasonCountsPerpProfit(season)
-    ? await getPerpLeagueParticipants(
-        pg,
-        startDate,
-        new Date(prevBoundaries.seasonEnd)
-      )
-    : []
+  const perpParticipants = await getPerpParticipantsForPlacement(
+    pg,
+    season,
+    startDate,
+    new Date(prevBoundaries.seasonEnd)
+  )
   const activeUserIds = await pg.manyOrNone<{ user_id: string }>(
     `with active_user_ids as (
       select distinct user_id
@@ -248,13 +246,12 @@ export const insertBots = async (pg: SupabaseDirectClient, season: number) => {
     return
   }
   const startDate = new Date(prevBoundaries.seasonStart)
-  const perpParticipants = seasonCountsPerpProfit(season)
-    ? await getPerpLeagueParticipants(
-        pg,
-        startDate,
-        new Date(prevBoundaries.seasonEnd)
-      )
-    : []
+  const perpParticipants = await getPerpParticipantsForPlacement(
+    pg,
+    season,
+    startDate,
+    new Date(prevBoundaries.seasonEnd)
+  )
   const botIds = await pg.map(
     `with active_user_ids as (
         select distinct user_id

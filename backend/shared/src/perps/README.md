@@ -942,9 +942,9 @@ while the season is active. At rollover the scorer reverses any later
 events and values the closing position at the published boundary mark. An
 incomplete final replay stops payout so the rollover can be retried.
 
-Since PERP P&L scores, `generateNextSeason` counts PERP trades and open
-positions as league activity, so a PERP-only trader keeps the division they
-earned at rollover. Eligible bots participate in Silicon.
+Trading an eligible PERP during December or holding one at the December close
+counts as activity for January 2027 placement. Each later rollover uses the
+same rule for the season that just ended. Eligible bots participate in Silicon.
 
 ## Integration points (grep for these to find everything)
 
