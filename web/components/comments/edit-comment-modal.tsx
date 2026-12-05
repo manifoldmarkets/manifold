@@ -1,4 +1,4 @@
-import { type Editor, type JSONContent } from '@tiptap/react'
+import { type EditorEvents, type JSONContent } from '@tiptap/react'
 import { useEvent } from 'client-common/hooks/use-event'
 import { Contract } from 'common/contract'
 import { Comment } from 'common/comment'
@@ -6,9 +6,10 @@ import { useTextEditor } from 'web/components/widgets/editor'
 import { MAX_COMMENT_LENGTH } from 'common/comment'
 import { Col } from 'web/components/layout/col'
 import { CommentInputTextArea } from 'web/components/comments/comment-input'
+import { AUTO_LINK_EDIT } from 'web/components/editor/insert-manifold-mention'
 import { Modal } from 'web/components/layout/modal'
 import { isEqual } from 'lodash'
-import { createContext, useContext, useEffect, useState } from 'react'
+import { createContext, useContext, useEffect, useRef, useState } from 'react'
 import toast from 'react-hot-toast'
 import { User } from 'common/user'
 import { safeLocalStorage } from 'web/lib/util/local'
@@ -51,27 +52,58 @@ export const EditCommentModal = (props: {
   useEffect(() => {
     editor?.commands.focus('end')
   }, [editor])
+  // What the box opened with, and whether the user has changed it since. The
+  // editor also changes links by itself (a title, a market mention, a preview
+  // card): those don't count.
+  const [openedWith, setOpenedWith] = useState<JSONContent>()
+  const userEdited = useRef(false)
+  useEffect(() => {
+    if (!editor) return
+    setOpenedWith(editor.getJSON())
+    const onUpdate = ({ transaction }: EditorEvents['update']) => {
+      if (!transaction.getMeta(AUTO_LINK_EDIT)) userEdited.current = true
+    }
+    editor.on('update', onUpdate)
+    return () => {
+      editor.off('update', onUpdate)
+    }
+  }, [editor])
+  const modCommentChanged = canSetModComment && isModComment !== wasModComment
+  // A comment the box can't show (one with a heading, posted through the API)
+  // opens empty. Its label can still be changed.
+  const canSaveEmpty =
+    modCommentChanged &&
+    !!editor?.isEmpty &&
+    isEqual(editor.getJSON(), openedWith)
+
   // useEvent: the editor keeps the first submit it is given for its keyboard
   // shortcut, and that one has to see the toggle as it is now.
   const submitComment = useEvent(async () => {
-    if (!editor || editor.isEmpty || isSubmitting) return
-    setIsSubmitting(true)
-    editor.commands.focus('end')
-    // if last item is text, try to linkify it by adding and deleting a space
-    if (editor.state.selection.empty) {
-      editor.commands.insertContent(' ')
-      const endPos = editor.state.selection.from
-      editor.commands.deleteRange({ from: endPos - 1, to: endPos })
-    }
-
-    const content = editor.getJSON()
-    const modCommentChanged = canSetModComment && isModComment !== wasModComment
-
+    if (!editor || isSubmitting) return
     // A label change with the wording untouched sends only the label. This
     // page may hold an older copy of the comment, and sending its wording
     // would put that back over a newer edit.
-    const sendContent =
-      !modCommentChanged || !hasSameWording(editor, comment.content)
+    const wordingChanged =
+      userEdited.current && !isEqual(editor.getJSON(), openedWith)
+    const sendContent = !modCommentChanged || wordingChanged
+    if (editor.isEmpty && sendContent) return
+    setIsSubmitting(true)
+    if (sendContent) {
+      editor.commands.focus('end')
+      // if last item is text, try to linkify it by adding and deleting a space
+      if (editor.state.selection.empty) {
+        const size = editor.state.doc.content.size
+        editor.commands.insertContent(' ')
+        // At the length limit the space is refused, and deleting it would
+        // take the last character instead.
+        if (editor.state.doc.content.size > size) {
+          const endPos = editor.state.selection.from
+          editor.commands.deleteRange({ from: endPos - 1, to: endPos })
+        }
+      }
+    }
+
+    const content = editor.getJSON()
 
     try {
       await api('edit-comment', {
@@ -119,22 +151,11 @@ export const EditCommentModal = (props: {
               ? { on: isModComment, setOn: setIsModComment, editing: true }
               : undefined
           }
+          canSubmitEmpty={canSaveEmpty}
         />
       </Col>
     </Modal>
   )
-}
-
-// Whether the editor holds the wording the comment already has.
-const hasSameWording = (editor: Editor, stored: JSONContent) => {
-  try {
-    return isEqual(
-      editor.getJSON(),
-      editor.schema.nodeFromJSON(stored).toJSON()
-    )
-  } catch {
-    return false
-  }
 }
 
 // A list of comments can provide this to keep the edits saved here, by

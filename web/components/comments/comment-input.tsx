@@ -209,6 +209,8 @@ export function CommentInputTextArea(props: {
   commentTypes?: CommentType[]
   // editing: the comment is already posted, so the toggle marks it.
   modComment?: { on: boolean; setOn: (on: boolean) => void; editing?: boolean }
+  // Lets the send button through while the box is empty.
+  canSubmitEmpty?: boolean
 }) {
   const {
     user,
@@ -221,6 +223,7 @@ export function CommentInputTextArea(props: {
     replyTo,
     commentTypes = ['comment'],
     modComment,
+    canSubmitEmpty,
   } = props
   const modCommentOn = !!modComment?.on
   const modCommentLabel = modComment?.editing
@@ -347,7 +350,7 @@ export function CommentInputTextArea(props: {
                   ? 'text-purple-600 hover:text-purple-800 dark:text-purple-400 dark:hover:text-purple-300'
                   : 'text-ink-500 hover:text-ink-700'
               )}
-              disabled={!editor || editor.isEmpty}
+              disabled={!editor || (editor.isEmpty && !canSubmitEmpty)}
               onClick={() => submit(commentTypes[0])}
             >
               <PaperAirplaneIcon className="m-0 h-[25px] w-[22px] rotate-90 p-0" />
