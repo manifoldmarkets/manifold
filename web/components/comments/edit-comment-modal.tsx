@@ -1,4 +1,4 @@
-import { type EditorEvents, type JSONContent } from '@tiptap/react'
+import { type Editor, type EditorEvents } from '@tiptap/react'
 import { useEvent } from 'client-common/hooks/use-event'
 import { Contract } from 'common/contract'
 import { Comment } from 'common/comment'
@@ -7,8 +7,8 @@ import { MAX_COMMENT_LENGTH } from 'common/comment'
 import { Col } from 'web/components/layout/col'
 import { CommentInputTextArea } from 'web/components/comments/comment-input'
 import { AUTO_LINK_EDIT } from 'web/components/editor/insert-manifold-mention'
+import { withEditorChange } from 'web/components/editor/same-change'
 import { Modal } from 'web/components/layout/modal'
-import { isEqual } from 'lodash'
 import { createContext, useContext, useEffect, useRef, useState } from 'react'
 import toast from 'react-hot-toast'
 import { User } from 'common/user'
@@ -52,16 +52,24 @@ export const EditCommentModal = (props: {
   useEffect(() => {
     editor?.commands.focus('end')
   }, [editor])
-  // What the box opened with, and whether the user has changed it since. The
-  // editor also changes links by itself (a title, a market mention, a preview
-  // card): those don't count.
-  const [openedWith, setOpenedWith] = useState<JSONContent>()
-  const userEdited = useRef(false)
+  // What the box holds when the user hasn't changed the wording: the comment
+  // as it opened, and that after each change the editor makes to links by
+  // itself (a title, a market mention, a preview card). All of them are kept,
+  // since undoing one of those changes goes back to an earlier one. The
+  // wording has changed when the box matches none.
+  const untouched = useRef<Editor['state']['doc'][]>([])
+  const [openedEmpty, setOpenedEmpty] = useState(false)
   useEffect(() => {
     if (!editor) return
-    setOpenedWith(editor.getJSON())
+    untouched.current = [editor.state.doc]
+    setOpenedEmpty(editor.isEmpty)
     const onUpdate = ({ transaction }: EditorEvents['update']) => {
-      if (!transaction.getMeta(AUTO_LINK_EDIT)) userEdited.current = true
+      if (!transaction.getMeta(AUTO_LINK_EDIT)) return
+      untouched.current = withEditorChange(
+        untouched.current,
+        transaction.before,
+        editor.state.doc
+      )
     }
     editor.on('update', onUpdate)
     return () => {
@@ -71,10 +79,7 @@ export const EditCommentModal = (props: {
   const modCommentChanged = canSetModComment && isModComment !== wasModComment
   // A comment the box can't show (one with a heading, posted through the API)
   // opens empty. Its label can still be changed.
-  const canSaveEmpty =
-    modCommentChanged &&
-    !!editor?.isEmpty &&
-    isEqual(editor.getJSON(), openedWith)
+  const canSaveEmpty = modCommentChanged && openedEmpty && !!editor?.isEmpty
 
   // useEvent: the editor keeps the first submit it is given for its keyboard
   // shortcut, and that one has to see the toggle as it is now.
@@ -83,8 +88,8 @@ export const EditCommentModal = (props: {
     // A label change with the wording untouched sends only the label. This
     // page may hold an older copy of the comment, and sending its wording
     // would put that back over a newer edit.
-    const wordingChanged =
-      userEdited.current && !isEqual(editor.getJSON(), openedWith)
+    const doc = editor.state.doc
+    const wordingChanged = !untouched.current.some((state) => state.eq(doc))
     const sendContent = !modCommentChanged || wordingChanged
     if (editor.isEmpty && sendContent) return
     setIsSubmitting(true)
@@ -101,6 +106,13 @@ export const EditCommentModal = (props: {
           editor.commands.deleteRange({ from: endPos - 1, to: endPos })
         }
       }
+      // A link made here is the editor's change too: if the save fails, it
+      // mustn't count as the user's edit on the next try.
+      untouched.current = withEditorChange(
+        untouched.current,
+        doc,
+        editor.state.doc
+      )
     }
 
     const content = editor.getJSON()
