@@ -11,7 +11,18 @@ import { Contract } from 'common/contract'
 import { TRADE_TERM } from 'common/envs/constants'
 import { buildArray } from 'common/util/array'
 import { MINUTE_MS } from 'common/util/time'
-import { groupBy, keyBy, mapValues, sortBy, sumBy, uniq, uniqBy } from 'lodash'
+import {
+  groupBy,
+  isEmpty,
+  keyBy,
+  mapValues,
+  maxBy,
+  pickBy,
+  sortBy,
+  sumBy,
+  uniq,
+  uniqBy,
+} from 'lodash'
 import { memo, useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { Button } from 'web/components/buttons/button'
 import { ParentFeedComment } from 'web/components/comments/comment'
@@ -121,14 +132,15 @@ export const CommentsTabContent = memo(function CommentsTabContent(props: {
   >([])
 
   // Only while that sort is picked: under the others they would sit outside
-  // the pages loaded so far.
+  // the pages loaded so far. A thread in both comes from the mod threads,
+  // which have it whole, as it is now.
   const modComments = useMemo(
     () =>
       sort === 'Mod comments'
-        ? [...(modThreads ?? []), ...labelledThreads].flatMap((t) => [
-            t.parent,
-            ...t.replies,
-          ])
+        ? uniqBy(
+            [...(modThreads ?? []), ...labelledThreads],
+            (t) => t.parent.id
+          ).flatMap((t) => [t.parent, ...t.replies])
         : [],
     [modThreads, labelledThreads, sort]
   )
@@ -183,29 +195,45 @@ export const CommentsTabContent = memo(function CommentsTabContent(props: {
     [loadedComments, modComments]
   )
 
-  // The mod threads are a newer read than the copies the page already had.
-  // Where the two disagree on a comment's label, the newer one is kept here,
-  // by comment id, and shown: on every copy of the comment, and in the sort.
+  // The page can hold a comment more than once: the copy that came with its
+  // page, a pinned copy, the copy in the mod threads. They can be from before
+  // and after a label change made somewhere else, and they can arrive in any
+  // order. A label change is an edit, so the copy edited last has the label to
+  // show, on every copy and in the sort. It is kept here by comment id, for
+  // the comments whose copies have disagreed, because each read of the mod
+  // threads replaces the one before.
   const [readLabels, setReadLabels] = useState<{
-    [commentId: string]: boolean
+    [commentId: string]: { editedTime: number; isModComment: boolean }
   }>({})
   useEffect(() => {
-    if (!modThreads) return
-    const read = keyBy(
-      modThreads.flatMap((t) => [t.parent, ...t.replies]),
+    const editedTime = (c: ContractComment) => c.editedTime ?? 0
+    const copies = groupBy(
+      [...loadedComments, ...staticPinnedComments, ...modComments],
       'id'
     )
-    const onPage = keyBy([...staticPinnedComments, ...loadedComments], 'id')
-    const changed = [...loadedComments, ...staticPinnedComments].filter(
-      (c) => read[c.id] && !!read[c.id].isModComment !== !!c.isModComment
-    )
-    setReadLabels((labels) => ({
-      // A comment an earlier read differed on follows this read, or goes back
-      // to the page's copy when this read doesn't have it.
-      ...mapValues(labels, (_, id) => !!(read[id] ?? onPage[id])?.isModComment),
-      ...mapValues(keyBy(changed, 'id'), (c) => !!read[c.id].isModComment),
-    }))
-  }, [modThreads])
+    setReadLabels((known) => {
+      const newer = pickBy(
+        mapValues(copies, (cs) => maxBy(cs, editedTime) as ContractComment),
+        (newest, id) =>
+          known[id]
+            ? editedTime(newest) > known[id].editedTime
+            : copies[id].some(
+                (c) =>
+                  !!c.isModComment !== !!newest.isModComment &&
+                  editedTime(c) < editedTime(newest)
+              )
+      )
+      return isEmpty(newer)
+        ? known
+        : {
+            ...known,
+            ...mapValues(newer, (c) => ({
+              editedTime: editedTime(c),
+              isModComment: !!c.isModComment,
+            })),
+          }
+    })
+  }, [loadedComments, staticPinnedComments, modComments])
 
   const commentExistsLocally = useMemo(
     () => allComments.some((c) => c.id === highlightCommentId),
@@ -287,7 +315,8 @@ export const CommentsTabContent = memo(function CommentsTabContent(props: {
       return
     api('comment-thread', { contractId: staticContract.id, commentId })
       .then(({ parentComment, replyComments }) => {
-        if (parentComment)
+        // As in the mod threads: not under a deleted or hidden comment.
+        if (parentComment && !parentComment.deleted && !parentComment.hidden)
           setLabelledThreads((threads) =>
             uniqBy(
               [{ parent: parentComment, replies: replyComments }, ...threads],
@@ -299,21 +328,20 @@ export const CommentsTabContent = memo(function CommentsTabContent(props: {
       .catch((e) => console.error(e))
   })
 
-  // What each comment shows on top of its loaded copy: a newer label from the
-  // mod threads, then what was saved from this page, which wins.
+  // What each comment shows on top of its loaded copy: the label of its
+  // newest copy, then what was saved from this page, which wins. A read made
+  // right after a save can come from the cache, from before it.
   const shownEdits = useMemo(
     () => ({
       ...mapValues(
         readLabels,
-        (isModComment): CommentEdit => ({
-          isModComment,
-        })
+        ({ isModComment }): CommentEdit => ({ isModComment })
       ),
       ...mapValues(
         commentEdits,
         (edit, commentId): CommentEdit =>
           commentId in readLabels
-            ? { isModComment: readLabels[commentId], ...edit }
+            ? { isModComment: readLabels[commentId].isModComment, ...edit }
             : edit
       ),
     }),
