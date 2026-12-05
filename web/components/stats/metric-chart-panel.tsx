@@ -68,6 +68,7 @@ export function MetricChartPanel(props: {
   const series = buildChartSeries({
     label: primaryLabel ?? metric.label,
     values: view.values,
+    lastDay: metric.lastDay,
     range,
     compare,
     overlays: overlaySeries,
@@ -161,6 +162,7 @@ export function MetricChartPanel(props: {
       <StatsChart
         series={series}
         pct={metric.pct}
+        endDay={metric.lastDay}
         ariaLabel={`${metric.label}, ${view.label}`}
       />
       <ChartLegend series={series}>
