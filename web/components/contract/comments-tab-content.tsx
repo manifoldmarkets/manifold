@@ -227,32 +227,9 @@ export const CommentsTabContent = memo(function CommentsTabContent(props: {
   // is kept by comment id and only replaced by a copy edited later, so it
   // still counts once that copy is gone (another sort, a later read of the
   // mod threads). A comment never edited has the label it was posted with.
-  const [readLabels, setReadLabels] = useState<{
-    [commentId: string]: { editedTime: number; isModComment: boolean }
-  }>({})
+  const [readLabels, setReadLabels] = useState<NewestLabels>({})
   useEffect(() => {
-    const edited = groupBy(
-      receivedComments.filter((c) => c.editedTime),
-      'id'
-    )
-    setReadLabels((known) => {
-      const newer = pickBy(
-        mapValues(
-          edited,
-          (copies) => maxBy(copies, 'editedTime') as ContractComment
-        ),
-        (c, id) => !known[id] || (c.editedTime ?? 0) > known[id].editedTime
-      )
-      return isEmpty(newer)
-        ? known
-        : {
-            ...known,
-            ...mapValues(newer, (c) => ({
-              editedTime: c.editedTime ?? 0,
-              isModComment: !!c.isModComment,
-            })),
-          }
-    })
+    setReadLabels((known) => withNewerLabels(known, receivedComments))
   }, [receivedComments])
 
   const commentExistsLocally = useMemo(
@@ -334,7 +311,22 @@ export const CommentsTabContent = memo(function CommentsTabContent(props: {
     if (comment && (!parentId || allComments.some((c) => c.id === parentId)))
       return
     api('comment-thread', { contractId: staticContract.id, commentId })
-      .then(({ parentComment, replyComments }) => {
+      .then((read) => {
+        const { parentComment, replyComments } = read
+        // Everything this read returns counts for the labels, whether or not
+        // its thread goes on the page.
+        setReadLabels((known) =>
+          withNewerLabels(
+            known,
+            buildArray<ContractComment>(
+              parentComment,
+              replyComments,
+              read.parentComments,
+              read.nextParentComments,
+              read.nextReplyComments
+            )
+          )
+        )
         // As in the mod threads: not under a deleted or hidden comment.
         if (parentComment && !parentComment.deleted && !parentComment.hidden)
           setLabelledThreads((threads) =>
@@ -660,3 +652,33 @@ export const CommentsTabContent = memo(function CommentsTabContent(props: {
     </Col>
   )
 })
+
+// By comment id: the label on the copy of the comment that was edited last.
+type NewestLabels = {
+  [commentId: string]: { editedTime: number; isModComment: boolean }
+}
+
+// `known`, brought up to date with these copies. A copy only counts when it
+// was edited later than the one known. A copy that was never edited doesn't:
+// it has the label the comment was posted with, and any edit is newer.
+const withNewerLabels = (known: NewestLabels, comments: ContractComment[]) => {
+  const newer = pickBy(
+    mapValues(
+      groupBy(
+        comments.filter((c) => c.editedTime),
+        'id'
+      ),
+      (copies) => maxBy(copies, 'editedTime') as ContractComment
+    ),
+    (c, id) => !known[id] || (c.editedTime ?? 0) > known[id].editedTime
+  )
+  return isEmpty(newer)
+    ? known
+    : {
+        ...known,
+        ...mapValues(newer, (c) => ({
+          editedTime: c.editedTime ?? 0,
+          isModComment: !!c.isModComment,
+        })),
+      }
+}
