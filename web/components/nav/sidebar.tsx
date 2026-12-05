@@ -224,7 +224,11 @@ export default function Sidebar(props: {
   return (
     <nav
       aria-label="Sidebar"
-      className={clsx('flex h-screen flex-col', className)}
+      className={clsx(
+        'flex h-screen flex-col',
+        isMobile && 'sidebar-scroll overscroll-contain',
+        className
+      )}
     >
       <ManifoldLogo className="pb-3 pt-6" />
 
@@ -244,7 +248,7 @@ export default function Sidebar(props: {
           // matching scroll padding keep a focus outline (2px, 2px out)
           // inside the scroll box.
           !isMobile &&
-            '-mx-1 -mt-1 min-h-0 scroll-p-1 overflow-y-auto overflow-x-hidden p-1'
+            'sidebar-scroll -mx-1 -mt-1 min-h-0 scroll-p-1 overflow-y-auto overflow-x-hidden overscroll-contain p-1'
         )}
       >
         {navOptions.map((item) => (
