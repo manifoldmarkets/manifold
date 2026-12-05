@@ -195,45 +195,65 @@ export const CommentsTabContent = memo(function CommentsTabContent(props: {
     [loadedComments, modComments]
   )
 
-  // The page can hold a comment more than once: the copy that came with its
-  // page, a pinned copy, the copy in the mod threads. They can be from before
-  // and after a label change made somewhere else, and they can arrive in any
-  // order. A label change is an edit, so the copy edited last has the label to
-  // show, on every copy and in the sort. It is kept here by comment id, for
-  // the comments whose copies have disagreed, because each read of the mod
-  // threads replaces the one before.
+  // Every copy of a comment that has reached the page: the one that came with
+  // its page of comments, a live one, a pinned one, the one in the mod threads.
+  // The list shows one copy of each, so this is where the others still count.
+  const receivedComments = useMemo(
+    () => [
+      ...(newComments ?? []),
+      ...staticComments,
+      ...staticPinnedComments,
+      ...[
+        ...threads,
+        ...highlightedThreads,
+        ...(modThreads ?? []),
+        ...labelledThreads,
+      ].flatMap((t) => [t.parent, ...t.replies]),
+    ],
+    [
+      newComments,
+      staticComments,
+      staticPinnedComments,
+      threads,
+      highlightedThreads,
+      modThreads,
+      labelledThreads,
+    ]
+  )
+
+  // Those copies can be from before and after a label change made somewhere
+  // else, and they can arrive in any order. A label change is an edit, so the
+  // copy edited last has the label to show, on every copy and in the sort. It
+  // is kept by comment id and only replaced by a copy edited later, so it
+  // still counts once that copy is gone (another sort, a later read of the
+  // mod threads). A comment never edited has the label it was posted with.
   const [readLabels, setReadLabels] = useState<{
     [commentId: string]: { editedTime: number; isModComment: boolean }
   }>({})
   useEffect(() => {
-    const editedTime = (c: ContractComment) => c.editedTime ?? 0
-    const copies = groupBy(
-      [...loadedComments, ...staticPinnedComments, ...modComments],
+    const edited = groupBy(
+      receivedComments.filter((c) => c.editedTime),
       'id'
     )
     setReadLabels((known) => {
       const newer = pickBy(
-        mapValues(copies, (cs) => maxBy(cs, editedTime) as ContractComment),
-        (newest, id) =>
-          known[id]
-            ? editedTime(newest) > known[id].editedTime
-            : copies[id].some(
-                (c) =>
-                  !!c.isModComment !== !!newest.isModComment &&
-                  editedTime(c) < editedTime(newest)
-              )
+        mapValues(
+          edited,
+          (copies) => maxBy(copies, 'editedTime') as ContractComment
+        ),
+        (c, id) => !known[id] || (c.editedTime ?? 0) > known[id].editedTime
       )
       return isEmpty(newer)
         ? known
         : {
             ...known,
             ...mapValues(newer, (c) => ({
-              editedTime: editedTime(c),
+              editedTime: c.editedTime ?? 0,
               isModComment: !!c.isModComment,
             })),
           }
     })
-  }, [loadedComments, staticPinnedComments, modComments])
+  }, [receivedComments])
 
   const commentExistsLocally = useMemo(
     () => allComments.some((c) => c.id === highlightCommentId),
