@@ -1,4 +1,5 @@
 import clsx from 'clsx'
+import { max } from 'lodash'
 import { useMemo, useRef } from 'react'
 
 import {
@@ -38,9 +39,10 @@ import {
 import { StatsOverview } from './stats-overview'
 import { TopicActivity } from './topic-activity'
 
-// The most tiles any section has (Retention, Pages): the grid always holds
-// this many slots.
-const TILE_SLOTS = 6
+// The tile grid is always two rows, padded with empty slots, so the chart
+// below it stays put from section to section. Three columns hold the most
+// tiles any public section has (Retention, 6); Pages has 8, so it gets four.
+const TILE_ROWS = 2
 
 // Site activity as a picker instead of a column of charts: choose a section,
 // then a metric tile, and the chart below shows that metric. The selection
@@ -107,13 +109,15 @@ export function StatsExplorer(props: {
     () => getFunnelDays(funnelData?.days ?? [], surface),
     [funnelData, surface]
   )
+  const lastFunnelDay = max(funnelData?.days.map((d) => d.date))
   const metrics: StatMetric[] =
     section === 'pages'
-      ? getSurfaceFunnelMetrics(funnelDays, surface)
+      ? getSurfaceFunnelMetrics(funnelDays, surface, lastFunnelDay)
       : section === 'topics'
       ? []
       : activityMetrics[section]
   const metric = metrics.find((m) => m.key === query.metric) ?? metrics[0]
+  const tileColumns = section === 'pages' ? 4 : 3
   const viewKey = metric ? getView(metric, query.view).key : undefined
 
   // "All pages" belongs to the Pages section and follows you across its
@@ -156,7 +160,8 @@ export function StatsExplorer(props: {
       ? STAT_SURFACES.filter((s) => s !== surface).flatMap((s) => {
           const other = getSurfaceFunnelMetrics(
             getFunnelDays(funnelData?.days ?? [], s),
-            s
+            s,
+            lastFunnelDay
           ).find((m) => m.key === metric.key)
           const values = other && viewValues(other)
           return values
@@ -229,8 +234,8 @@ export function StatsExplorer(props: {
           <p className="text-ink-500 text-sm">
             <ModActionBadge admin className="mr-1 align-middle" />
             How many signed-in users reach each page, from its pill on the home
-            page or anywhere else, and how many of them trade there. Only admins
-            can see this section.
+            page, its link in the sidebar or anywhere else, and how many of them
+            trade there. Only admins can see this section.
           </p>
           <ChoicesToggleGroup
             ariaLabel="Page"
@@ -258,13 +263,16 @@ export function StatsExplorer(props: {
       ) : (
         metric && (
           <>
-            {/* Phones: one swipeable row. Wider: a 3×2 grid padded to six
-                slots, so every section's tiles take the same room and the
-                chart below doesn't jump when you switch sections. */}
+            {/* Phones: one swipeable row. Wider: a two-row grid padded with
+                empty slots, so every section's tiles take the same room and
+                the chart below doesn't jump when you switch sections. */}
             <div
               // A new section's strip starts scrolled to its first tile.
               key={section}
-              className="scrollbar-hide -mx-4 flex snap-x snap-mandatory gap-2 overflow-x-auto px-4 py-1 sm:mx-0 sm:grid sm:grid-cols-3 sm:overflow-visible sm:p-0"
+              className={clsx(
+                'scrollbar-hide -mx-4 flex snap-x snap-mandatory gap-2 overflow-x-auto px-4 py-1 sm:mx-0 sm:grid sm:overflow-visible sm:p-0',
+                tileColumns === 4 ? 'sm:grid-cols-4' : 'sm:grid-cols-3'
+              )}
             >
               {metrics.map((m) => (
                 <MetricTile
@@ -276,7 +284,9 @@ export function StatsExplorer(props: {
                 />
               ))}
               {Array.from(
-                { length: Math.max(0, TILE_SLOTS - metrics.length) },
+                {
+                  length: Math.max(0, tileColumns * TILE_ROWS - metrics.length),
+                },
                 (_, i) => (
                   <div
                     key={`slot-${i}`}
