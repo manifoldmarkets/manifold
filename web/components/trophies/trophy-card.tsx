@@ -6,6 +6,7 @@ import {
   ChevronLeftIcon,
   ChevronRightIcon,
 } from '@heroicons/react/solid'
+import { QuestionMarkCircleIcon } from '@heroicons/react/outline'
 
 import {
   type ComputedTrophyProgress,
@@ -303,11 +304,22 @@ export function TrophyCard(props: {
   const badgeButton = (
     <button
       type="button"
-      className="rounded-full"
+      className="rounded-full transition-transform hover:scale-105 motion-reduce:transition-none motion-reduce:hover:scale-100"
       onClick={openInfo}
       aria-label={`About ${definition.label}`}
     >
       {badge}
+    </button>
+  )
+  // A visible cue that the card opens help; the badge and name do the same.
+  const helpButton = (
+    <button
+      type="button"
+      className="text-ink-400 hover:text-ink-700 hover:bg-ink-100 absolute right-1.5 top-1.5 z-10 rounded-full p-1 transition-colors"
+      onClick={openInfo}
+      aria-label={`Help: ${definition.label}`}
+    >
+      <QuestionMarkCircleIcon className="h-5 w-5" />
     </button>
   )
   const rankLabel =
@@ -324,8 +336,9 @@ export function TrophyCard(props: {
     ) : null
   if (rankOnly)
     return (
-      <Col className="bg-canvas-0 items-center gap-2 rounded-2xl px-3 pb-3 pt-5">
+      <Col className="bg-canvas-0 relative items-center gap-2 rounded-2xl px-3 pb-3 pt-5">
         {info}
+        {helpButton}
         {badgeButton}
         {rankLabel}
         <span className="text-ink-700 text-center text-xs leading-snug">
@@ -342,6 +355,7 @@ export function TrophyCard(props: {
   return (
     <Col ref={ref} className="bg-canvas-0 relative overflow-hidden rounded-2xl">
       {info}
+      {helpButton}
       <div className="relative">
         <div className="flex items-center justify-center px-6 pb-2 pt-5">
           {badgeButton}
