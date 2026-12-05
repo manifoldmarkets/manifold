@@ -34,7 +34,6 @@ export function CreateMarketHowToModal(props: {
         <Link
           href="/create"
           className={clsx(buttonClass('md', 'indigo'), 'w-full')}
-          onClick={() => setOpen(false)}
         >
           Create a market
         </Link>
