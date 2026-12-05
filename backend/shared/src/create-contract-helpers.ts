@@ -9,6 +9,8 @@ import {
   isMultiCpmm,
 } from 'common/contract'
 import { APIError } from 'common/api/utils'
+import { getAddLiquidityFields } from 'common/liquidity-units'
+import { marketKeepsLpUnits } from './helpers/liquidity-shares'
 import { addSubsidyToOpenAnswers } from './supabase/answers'
 import { updateContract } from './supabase/contracts'
 import { SupabaseDirectClient } from './supabase/init'
@@ -112,7 +114,18 @@ export async function generateAntes(
         contract
       )
 
-      await insertLiquidity(tx, newLiquidityProvision)
+      // On a market that keeps LP shares, the creator's own pending
+      // liquidity, as a later add is (add-liquidity, addHouseSubsidy): at par
+      // in the joint pending, an LP who joined before it drizzled would be
+      // paid part of it.
+      await insertLiquidity(tx, {
+        ...newLiquidityProvision,
+        ...getAddLiquidityFields(
+          contract,
+          drizzledAmount,
+          await marketKeepsLpUnits(tx, contract.id)
+        ),
+      })
 
       await updateContract(tx, contract.id, {
         subsidyPool: FieldVal.incrementFromZero(drizzledAmount),
