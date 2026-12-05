@@ -140,6 +140,60 @@ test('with it, only threads holding a mod comment, each with all of its replies'
   })
 })
 
+test('a hidden mod comment, or a hidden comment on top, keeps its thread out', async () => {
+  await insertComment('hidden-mod', { isModComment: true, hidden: true })
+  await insertComment('hidden-mod-reply-only')
+  await insertComment('hidden-mod-reply', {
+    replyToCommentId: 'hidden-mod-reply-only',
+    isModComment: true,
+    hidden: true,
+  })
+  await insertComment('hidden-parent', { hidden: true })
+  await insertComment('mod-reply-under-hidden', {
+    replyToCommentId: 'hidden-parent',
+    isModComment: true,
+  })
+  // One mod reply hidden and one not: the thread counts.
+  await insertComment('half-hidden')
+  await insertComment('half-hidden-mod-reply', {
+    replyToCommentId: 'half-hidden',
+    isModComment: true,
+    hidden: true,
+  })
+  await insertComment('half-shown-mod-reply', {
+    replyToCommentId: 'half-hidden',
+    isModComment: true,
+  })
+  // A comment shown again is stored with hidden: false.
+  await insertComment('shown-again-mod', { isModComment: true, hidden: false })
+
+  expect(await read({ modOnly: true })).toEqual({
+    parents: ['shown-again-mod', 'half-hidden', 'answered', 'mod'],
+    // A thread that counts still comes with every reply, hidden ones too.
+    replies: [
+      'answered-mod-reply',
+      'answered-reply',
+      'half-hidden-mod-reply',
+      'half-shown-mod-reply',
+      'mod-reply',
+    ],
+  })
+  // The threads kept out don't use up the limit.
+  expect((await read({ modOnly: true, limit: 3 })).parents).toEqual([
+    'shown-again-mod',
+    'half-hidden',
+    'answered',
+  ])
+  // The full read still has them.
+  expect((await read({ limit: 20 })).parents).toEqual(
+    expect.arrayContaining([
+      'hidden-mod',
+      'hidden-mod-reply-only',
+      'hidden-parent',
+    ])
+  )
+})
+
 test('the filtered read pages like the full one', async () => {
   expect(await read({ modOnly: true, limit: 1 })).toEqual({
     parents: ['answered'],

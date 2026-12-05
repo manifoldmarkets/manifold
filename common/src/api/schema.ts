@@ -2023,7 +2023,7 @@ export const API = (_apiTypeCheck = {
         limit: z.coerce.number().gte(0).lte(100).default(10),
         page: z.coerce.number().gte(0).default(0),
         // Only threads with a mod comment in them, as the top-level comment
-        // or as a reply.
+        // or as a reply. Hidden comments don't count.
         modOnly: coerceBoolean.optional(),
       })
       .strict(),

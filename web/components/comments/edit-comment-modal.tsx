@@ -1,3 +1,4 @@
+import { useEvent } from 'client-common/hooks/use-event'
 import { Contract } from 'common/contract'
 import { Comment } from 'common/comment'
 import { useTextEditor } from 'web/components/widgets/editor'
@@ -13,7 +14,7 @@ import { api } from 'web/lib/api/api'
 import { useAdminOrMod } from 'web/hooks/use-admin'
 import { Title } from 'web/components/widgets/title'
 
-type CommentEdit = Pick<Comment, 'content' | 'isModComment'>
+export type CommentEdit = Pick<Comment, 'content' | 'isModComment'>
 
 export const EditCommentModal = (props: {
   comment: Comment
@@ -25,7 +26,7 @@ export const EditCommentModal = (props: {
 }) => {
   const key = `edit comment ${props.comment.id}`
   const { comment, user, contract, onEdited, open, setOpen } = props
-  const onListEdited = useContext(CommentEditedContext)
+  const onListEdited = useContext(CommentEditsContext)?.onEdited
   const [isSubmitting, setIsSubmitting] = useState(false)
   // Mods and admins can turn the "Mod comment" label on or off on their own
   // comments.
@@ -47,7 +48,9 @@ export const EditCommentModal = (props: {
   useEffect(() => {
     editor?.commands.focus('end')
   }, [editor])
-  const submitComment = async () => {
+  // useEvent: the editor keeps the first submit it is given for its keyboard
+  // shortcut, and that one has to see the toggle as it is now.
+  const submitComment = useEvent(async () => {
     if (!editor || editor.isEmpty || isSubmitting) return
     setIsSubmitting(true)
     editor.commands.focus('end')
@@ -87,7 +90,7 @@ export const EditCommentModal = (props: {
     // force clear save, because it can fail if editor unrenders
     safeLocalStorage?.removeItem(`text ${key}`)
     setOpen(false)
-  }
+  })
 
   return (
     <Modal open={open} setOpen={setOpen}>
@@ -111,8 +114,13 @@ export const EditCommentModal = (props: {
   )
 }
 
-// A list of comments can provide this to hear when one of them is edited
-// here. Each comment keeps its own copy, so the list would not otherwise know.
-export const CommentEditedContext = createContext<
-  ((commentId: string, edit: CommentEdit) => void) | undefined
+// A list of comments can provide this to keep the edits saved here, by
+// comment id. Each comment on the page holds its own copy, so without it the
+// list, and any other copy of the same comment, would not know about an edit.
+export const CommentEditsContext = createContext<
+  | {
+      edits: { [commentId: string]: CommentEdit }
+      onEdited: (commentId: string, edit: CommentEdit) => void
+    }
+  | undefined
 >(undefined)

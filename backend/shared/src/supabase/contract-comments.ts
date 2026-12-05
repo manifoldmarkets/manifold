@@ -39,8 +39,10 @@ export async function getCommentThreads(
     contractId: string
     limit: number
     page: number
-    // Only threads with a mod comment in them: the top-level comment or one
-    // of its replies. Each thread still comes with all of its replies.
+    // Only the threads the mod sort puts first: a mod comment that isn't
+    // hidden, as the top-level comment or one of its replies, and a top-level
+    // comment that isn't hidden. Each thread still comes with all of its
+    // replies.
     modOnly?: boolean
   }
 ) {
@@ -55,13 +57,17 @@ export async function getCommentThreads(
       and $4
       and coalesce((mc.data->>'isModComment')::boolean, false)
       and (mc.data->>'deleted' is null or mc.data->>'deleted' = 'false')
+      and (mc.data->>'hidden' is null or mc.data->>'hidden' = 'false')
     ),
     parent_comments as (
       select cc.data, cc.likes, cc.comment_id from contract_comments cc
       where cc.contract_id = $1
       and (cc.data->>'replyToCommentId' is null)
       and (cc.data->>'deleted' is null or cc.data->>'deleted' = 'false')
-      and (not $4 or cc.comment_id in (select comment_id from mod_threads))
+      and (not $4 or (
+        cc.comment_id in (select comment_id from mod_threads)
+        and (cc.data->>'hidden' is null or cc.data->>'hidden' = 'false')
+      ))
       order by cc.created_time desc
       limit $2
       offset $3

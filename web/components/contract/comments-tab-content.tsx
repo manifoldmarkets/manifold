@@ -11,21 +11,15 @@ import { Contract } from 'common/contract'
 import { TRADE_TERM } from 'common/envs/constants'
 import { buildArray } from 'common/util/array'
 import { MINUTE_MS } from 'common/util/time'
-import {
-  groupBy,
-  keyBy,
-  mapValues,
-  partition,
-  sortBy,
-  sumBy,
-  uniq,
-  uniqBy,
-} from 'lodash'
+import { groupBy, keyBy, mapValues, sortBy, sumBy, uniq, uniqBy } from 'lodash'
 import { memo, useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { Button } from 'web/components/buttons/button'
 import { ParentFeedComment } from 'web/components/comments/comment'
 import { ContractCommentInput } from 'web/components/comments/comment-input'
-import { CommentEditedContext } from 'web/components/comments/edit-comment-modal'
+import {
+  CommentEdit,
+  CommentEditsContext,
+} from 'web/components/comments/edit-comment-modal'
 import { FeedCommentThread } from 'web/components/comments/comment-thread'
 import { Col } from 'web/components/layout/col'
 import { Row } from 'web/components/layout/row'
@@ -242,21 +236,33 @@ export const CommentsTabContent = memo(function CommentsTabContent(props: {
   // replied to answers/comments are NOT newest, otherwise newest first
   const isReply = (c: ContractComment) => c.replyToCommentId !== undefined
 
-  // Labels turned on or off from this page since it loaded, by comment id.
-  // The comments here keep the copies they were loaded with, so the mod sort
-  // reads those changes from this.
-  const [modLabelEdits, setModLabelEdits] = useState<{
-    [commentId: string]: boolean
+  // Edits saved from this page since it loaded, by comment id. The comments
+  // here keep the copies they were loaded with; every copy of an edited
+  // comment shows its edit on top, and the mod sort reads the labels.
+  const [commentEdits, setCommentEdits] = useState<{
+    [commentId: string]: CommentEdit
   }>({})
+  const commentEditsContext = useMemo(
+    () => ({
+      edits: commentEdits,
+      onEdited: (commentId: string, edit: CommentEdit) =>
+        setCommentEdits((edits) => ({ ...edits, [commentId]: edit })),
+    }),
+    [commentEdits]
+  )
 
   // The mod sort goes by the labels the page shows.
   const modThreadIds = useMemo(
-    () => getModCommentThreadIds(allComments, modLabelEdits),
-    [allComments, modLabelEdits]
+    () =>
+      getModCommentThreadIds(
+        allComments,
+        mapValues(commentEdits, (edit) => !!edit.isModComment)
+      ),
+    [allComments, commentEdits]
   )
 
   // Threads with a mod comment go first under the mod sort. Both groups then
-  // run newest first, so with no mod comments this is the Newest order.
+  // run newest first, so with no mod comments this is how Newest sorts.
   const isInModThread = (c: ContractComment) =>
     modThreadIds.has(c.id) && !c.hidden
 
@@ -304,50 +310,26 @@ export const CommentsTabContent = memo(function CommentsTabContent(props: {
   useEffect(() => {
     if (user) refreezeIds()
   }, [user?.id])
-  // The mod threads arrive after the sort is picked: put them in their places.
-  useEffect(() => {
-    if (modThreads) refreezeIds()
-  }, [modThreads])
-  // A label turned on or off from a comment's edit box. Under the mod sort
-  // the thread moves to its new place at once.
-  const onCommentEdited = useEvent(
-    (commentId: string, edit: Pick<ContractComment, 'isModComment'>) => {
-      const isModComment = !!edit.isModComment
-      const wasModComment =
-        modLabelEdits[commentId] ?? !!commentById[commentId]?.isModComment
-      if (isModComment === wasModComment) return
-      setModLabelEdits((edits) => ({ ...edits, [commentId]: isModComment }))
-      if (sort === 'Mod comments') refreezeIds()
-    }
+
+  const firstOldCommentIndex = strictlySortedComments.findIndex((c) =>
+    frozenCommentIds.includes(c.id)
   )
 
-  // Lump the original comments in a contiguous chunk so they don't jump
-  // around. A later comment goes above the chunk if it sorts above all of
-  // it, and under it otherwise.
-  const lumpFrozen = (sorted: ContractComment[]) => {
-    const isFrozen = (c: ContractComment) => frozenCommentIds.includes(c.id)
-    const firstOldCommentIndex = sorted.findIndex(isFrozen)
-    if (firstOldCommentIndex < 0) return sorted
-    const ids = new Set(sorted.map((c) => c.id))
-    return [
-      ...sorted.slice(0, firstOldCommentIndex),
-      ...frozenCommentIds
-        .filter((id) => ids.has(id))
-        .map((id) => commentById[id]),
-      ...sorted.slice(firstOldCommentIndex).filter((c) => !isFrozen(c)),
-    ]
-  }
-
-  // The mod sort lumps its two groups apart. A comment that arrives while
-  // the page is open then lands where the newest sit, under the mod threads,
-  // and not under everything.
+  // The mod sort is never lumped. What it sorts by, a thread's mod comments
+  // and then its age, only changes when a label does or a mod comment
+  // arrives, and then the thread should move: up among the mod threads, or
+  // back to its place by age.
   const sortedComments =
     sort === 'Mod comments'
-      ? partition(
-          strictlySortedComments,
-          (c) => !isReply(c) && isInModThread(c)
-        ).flatMap(lumpFrozen)
-      : lumpFrozen(strictlySortedComments)
+      ? strictlySortedComments
+      : [
+          ...strictlySortedComments.slice(0, firstOldCommentIndex),
+          // Lump the original comments in a contiguous chunk so they don't jump around.
+          ...frozenCommentIds.map((id) => commentById[id]).filter(Boolean),
+          ...strictlySortedComments
+            .slice(firstOldCommentIndex)
+            .filter((c) => !frozenCommentIds.includes(c.id)),
+        ]
 
   const parentComments = sortedComments.filter(
     (c) => c.replyToCommentId === undefined
@@ -491,7 +473,7 @@ export const CommentsTabContent = memo(function CommentsTabContent(props: {
         </Row>
       )}
 
-      <CommentEditedContext.Provider value={onCommentEdited}>
+      <CommentEditsContext.Provider value={commentEditsContext}>
         {pinnedComments.map((comment) => (
           <div key={comment.id} className={'pt-3'}>
             <ParentFeedComment
@@ -542,7 +524,7 @@ export const CommentsTabContent = memo(function CommentsTabContent(props: {
             />
           ))
         )}
-      </CommentEditedContext.Provider>
+      </CommentEditsContext.Provider>
       <div className="relative w-full">
         <VisibilityObserver
           onVisibilityUpdated={onVisibilityUpdated}
