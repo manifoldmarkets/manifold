@@ -187,7 +187,7 @@ export function QuestsModal(props: {
               QUEST_DETAILS.SHARES.rewardAmount * questMultiplier
             )}
             info={
-              'Share a question by clicking the "share" button on any page. This copies the URL with your referral tracking info.'
+              'Share a question by clicking the "share" button on its page. This copies the URL with your referral tracking info.'
             }
           />
           <Row className={'text-primary-700'}>Weekly</Row>

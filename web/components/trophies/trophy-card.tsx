@@ -315,7 +315,7 @@ export function TrophyCard(props: {
   const helpButton = (
     <button
       type="button"
-      className="text-ink-400 hover:text-ink-700 hover:bg-ink-100 absolute right-1.5 top-1.5 z-10 rounded-full p-1 transition-colors"
+      className="text-ink-500 hover:text-ink-700 hover:bg-ink-100 absolute right-1.5 top-1.5 z-10 rounded-full p-1 transition-colors"
       onClick={openInfo}
       aria-label={`Help: ${definition.label}`}
     >

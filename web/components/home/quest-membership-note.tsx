@@ -35,7 +35,7 @@ export function QuestMembershipNote(props: {
       <TierBadge tier={tier} size="sm" />
       <span>
         Your{' '}
-        <Link href="/membership" className={linkClass}>
+        <Link href="/membership" className={clsx(linkClass, 'underline')}>
           {SUPPORTER_TIERS[tier].name} membership
         </Link>{' '}
         gives you {reward}.

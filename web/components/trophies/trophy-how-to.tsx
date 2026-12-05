@@ -1,7 +1,6 @@
 import clsx from 'clsx'
 import { useEffect, useRef, useState } from 'react'
 
-import { usePrefersReducedMotion } from 'web/hooks/use-prefers-reduced-motion'
 import { track } from 'web/lib/service/analytics'
 import { HowToSlideshow } from './how-to-slideshow'
 import { HowToStep, TrophyHowToContent, getTrophyHowTo } from './trophy-how-tos'
@@ -46,12 +45,15 @@ export function HowToGuide(props: {
   const { howTo, focus, className } = props
   const [step, setStep] = useState(0)
   const ref = useRef<HTMLElement>(null)
-  const reducedMotion = usePrefersReducedMotion()
 
   useEffect(() => {
     if (!focus) return
-    // Wait a frame for the modal panel to lay out.
+    // Wait a frame for the modal panel to lay out. Read the motion setting
+    // here: usePrefersReducedMotion starts false on mount.
     const frame = requestAnimationFrame(() => {
+      const reducedMotion = window.matchMedia(
+        '(prefers-reduced-motion: reduce)'
+      ).matches
       ref.current?.scrollIntoView({
         block: 'start',
         behavior: reducedMotion ? 'auto' : 'smooth',
