@@ -311,8 +311,8 @@ const EventRow = (props: {
               : `${formatMoneyPrecise(liquidationMarginLost)} margin lost`}
           </span>
         ) : partialAdlReduction != null ? (
-          // The API leaves trims out of public tapes; this covers an API that
-          // predates that. A real cut never reads as "0.0%".
+          // Shown unless "Hide API trades" is on. A real cut never reads as
+          // "0.0%".
           <span className="font-medium text-amber-600">
             {partialAdlReduction > 0 && partialAdlReduction < 0.0005
               ? '<0.1%'

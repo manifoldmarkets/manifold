@@ -1760,21 +1760,19 @@ Paginated trade history for a perp market: opens, adds, closes, liquidations,
 and ADL (auto-deleverage) events. Funding events are excluded — use
 `get-perp-funding-events` for those.
 
-Without `userId`, partial ADL trims (an `adl` event with no `payout`: the
-position was shrunk and stays open) are left out, since one tick can trim every
-winning position. ADL events that close a position carry a `payout` and are
-always returned. Pass `userId` to get a user's full history, trims included.
-
 Requires no auth.
 
 Parameters:
 
 - `contractId`: Required.
-- `userId`: Optional. Only return this user's events, including partial ADL
-  trims.
+- `userId`: Optional. Only return this user's events.
 - `beforeId`: Optional. Return events with `id` lower than this — pass the
   smallest `id` from the previous page to paginate backward.
 - `limit`: Optional. Default `50`, max `200`.
+- `excludeApi`: Optional. Leave out trades placed with an API key, and partial
+  ADL trims (an `adl` event with no `payout`: the position was shrunk and stays
+  open; one tick can trim every winning position). Liquidations and ADL events
+  that close a position (they carry a `payout`) are still returned.
 
 Response is an array of:
 
