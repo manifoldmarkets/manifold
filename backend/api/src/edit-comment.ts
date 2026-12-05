@@ -4,7 +4,7 @@ import { onlyUsersWhoCanPerformAction } from 'api/helpers/rate-limit'
 import { JSONContent } from '@tiptap/core'
 import { ContractComment } from 'common/comment'
 import { Contract, contractPath } from 'common/contract'
-import { isAdminId } from 'common/envs/constants'
+import { isAdminId, isModId } from 'common/envs/constants'
 import { getComment } from 'shared/supabase/contract-comments'
 import {
   createSupabaseDirectClient,
@@ -17,7 +17,8 @@ import { lockSocialThread } from 'shared/social-posts'
 
 export const editComment: APIHandler<'edit-comment'> =
   onlyUsersWhoCanPerformAction('comment', async (props, auth) => {
-    const { commentId, contractId, content, html, markdown } = props
+    const { commentId, contractId, content, html, markdown, isModComment } =
+      props
     const {
       you: editor,
       contract,
@@ -40,13 +41,38 @@ export const editComment: APIHandler<'edit-comment'> =
         'select id from social_posts where market_comment_id=$1 and deleted_time is null',
         [commentId]
       )
+      // The "Mod comment" label is the author's to turn on or off, while
+      // they are a mod or admin. An edit that leaves it out, or sends it as
+      // it already is, keeps it.
+      const modCommentChange =
+        isModComment !== undefined && isModComment !== !!comment.isModComment
+          ? isModComment
+          : undefined
+      if (modCommentChange !== undefined) {
+        if (
+          editor.id !== comment.userId ||
+          (!isModId(editor.id) && !isAdminId(editor.id))
+        )
+          throw new APIError(
+            403,
+            'Only a moderator can change the mod comment label, and only on their own comment'
+          )
+        // Mod comments stay on their market, so one that already has a copy
+        // on Yap can't become one.
+        if (modCommentChange && linked)
+          throw new APIError(
+            400,
+            "This comment is on Yap, so it can't become a mod comment. Post a new mod comment instead."
+          )
+      }
       if (linked) await lockSocialThread(tx, linked.id)
       await editCommentContentInternal(
         tx,
         contract,
         comment,
         editor.id,
-        contentJson
+        contentJson,
+        modCommentChange
       )
       if (linked) await syncSocialPostFromComment(tx, linked.id, contentJson)
     })
@@ -57,17 +83,21 @@ export const editComment: APIHandler<'edit-comment'> =
 
 // Replaces a comment's content and logs the previous version. Callers
 // revalidate the market page, after any enclosing transaction commits.
+// isModComment sets the "Mod comment" label in the same write; left out, the
+// label stays as it is. The caller checks who may set it.
 export const editCommentContentInternal = async (
   pg: SupabaseDirectClient,
   contract: Contract,
   comment: ContractComment,
   editorId: string,
-  content: JSONContent
+  content: JSONContent,
+  isModComment?: boolean
 ) => {
   await updateData(pg, 'contract_comments', 'comment_id', {
     comment_id: comment.id,
     content,
     editedTime: Date.now(),
+    ...(isModComment === undefined ? {} : { isModComment }),
   })
   await pg.none(
     `

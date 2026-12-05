@@ -6,24 +6,35 @@ import { Col } from 'web/components/layout/col'
 import { CommentInputTextArea } from 'web/components/comments/comment-input'
 import { Modal } from 'web/components/layout/modal'
 import { useEffect, useState } from 'react'
+import toast from 'react-hot-toast'
 import { User } from 'common/user'
 import { safeLocalStorage } from 'web/lib/util/local'
-import { getApiUrl } from 'common/api/utils'
-import { call } from 'web/lib/api/api'
+import { api } from 'web/lib/api/api'
+import { useAdminOrMod } from 'web/hooks/use-admin'
 import { Title } from 'web/components/widgets/title'
-import { JSONContent } from '@tiptap/core'
 
 export const EditCommentModal = (props: {
   comment: Comment
-  setContent: (content: JSONContent) => void
+  onEdited: (update: Pick<Comment, 'content' | 'isModComment'>) => void
   contract: Contract
   open: boolean
   setOpen: (open: boolean) => void
   user: User
 }) => {
   const key = `edit comment ${props.comment.id}`
-  const { comment, user, contract, setContent, open, setOpen } = props
+  const { comment, user, contract, onEdited, open, setOpen } = props
   const [isSubmitting, setIsSubmitting] = useState(false)
+  // Mods and admins can turn the "Mod comment" label on or off on their own
+  // comments.
+  const isAdminOrMod = useAdminOrMod()
+  const canSetModComment = isAdminOrMod && comment.userId === user.id
+  const wasModComment = !!comment.isModComment
+  const [isModComment, setIsModComment] = useState(wasModComment)
+  // Each time the box opens the toggle starts from the comment as it is, so
+  // a change left unsaved last time isn't saved by a later edit.
+  useEffect(() => {
+    if (open) setIsModComment(wasModComment)
+  }, [open, wasModComment])
   const editor = useTextEditor({
     key,
     size: 'sm',
@@ -45,14 +56,26 @@ export const EditCommentModal = (props: {
     }
 
     const content = editor.getJSON()
+    const modCommentChanged = canSetModComment && isModComment !== wasModComment
 
-    await call(getApiUrl('edit-comment'), 'POST', {
-      commentId: comment.id,
-      content: content,
-      contractId: contract.id,
+    try {
+      await api('edit-comment', {
+        commentId: comment.id,
+        content: content,
+        contractId: contract.id,
+        // Sent only when it changes, so an ordinary edit stays as it was.
+        isModComment: modCommentChanged ? isModComment : undefined,
+      })
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : String(error))
+      setIsSubmitting(false)
+      return
+    }
+
+    onEdited({
+      content,
+      isModComment: modCommentChanged ? isModComment : comment.isModComment,
     })
-
-    setContent(content)
 
     setIsSubmitting(false)
     editor.commands.clearContent(true)
@@ -66,11 +89,17 @@ export const EditCommentModal = (props: {
       <Col className={'bg-canvas-50 rounded-md p-4'}>
         <Title>Edit Comment</Title>
         <CommentInputTextArea
+          // eslint-disable-next-line jsx-a11y/no-autofocus
           autoFocus
           editor={editor}
           user={user}
           submit={submitComment}
           isSubmitting={isSubmitting}
+          modComment={
+            canSetModComment
+              ? { on: isModComment, setOn: setIsModComment, editing: true }
+              : undefined
+          }
         />
       </Col>
     </Modal>

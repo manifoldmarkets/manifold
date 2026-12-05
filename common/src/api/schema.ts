@@ -534,6 +534,9 @@ export const API = (_apiTypeCheck = {
         content: contentSchema.optional(),
         html: z.string().optional(),
         markdown: z.string().optional(),
+        // Mods and admins only, on their own comment: turns the "Mod comment"
+        // label on or off. Leave it out to keep the label as it is.
+        isModComment: z.boolean().optional(),
       })
       .strict(),
   },
@@ -2019,6 +2022,9 @@ export const API = (_apiTypeCheck = {
         contractId: z.string(),
         limit: z.coerce.number().gte(0).lte(100).default(10),
         page: z.coerce.number().gte(0).default(0),
+        // Only threads with a mod comment in them, as the top-level comment
+        // or as a reply.
+        modOnly: coerceBoolean.optional(),
       })
       .strict(),
     cache: DEFAULT_CACHE_STRATEGY,

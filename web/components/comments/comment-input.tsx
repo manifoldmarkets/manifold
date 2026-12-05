@@ -207,7 +207,8 @@ export function CommentInputTextArea(props: {
   autoFocus: boolean
   hideToolbar?: boolean
   commentTypes?: CommentType[]
-  modComment?: { on: boolean; setOn: (on: boolean) => void }
+  // editing: the comment is already posted, so the toggle marks it.
+  modComment?: { on: boolean; setOn: (on: boolean) => void; editing?: boolean }
 }) {
   const {
     user,
@@ -222,6 +223,9 @@ export function CommentInputTextArea(props: {
     modComment,
   } = props
   const modCommentOn = !!modComment?.on
+  const modCommentLabel = modComment?.editing
+    ? 'Mark as a mod comment'
+    : 'Post as a mod comment'
   useEffect(() => {
     editor?.setEditable(!isSubmitting)
   }, [isSubmitting, editor])
@@ -305,14 +309,16 @@ export function CommentInputTextArea(props: {
         {modComment && !isSubmitting && submit && (
           <Tooltip
             text={
-              modCommentOn
-                ? 'Posting as a mod comment'
-                : 'Post as a mod comment'
+              !modCommentOn
+                ? modCommentLabel
+                : modComment.editing
+                ? 'Marked as a mod comment'
+                : 'Posting as a mod comment'
             }
             className="flex"
           >
             <button
-              aria-label="Post as a mod comment"
+              aria-label={modCommentLabel}
               aria-pressed={modCommentOn}
               className={clsx(
                 'px-2 transition-colors',

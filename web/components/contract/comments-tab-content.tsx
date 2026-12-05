@@ -6,12 +6,21 @@ import { usePersistentInMemoryState } from 'client-common/hooks/use-persistent-i
 import clsx from 'clsx'
 import { Answer } from 'common/answer'
 import { Bet } from 'common/bet'
-import { ContractComment } from 'common/comment'
+import { ContractComment, getModCommentThreadIds } from 'common/comment'
 import { Contract } from 'common/contract'
 import { TRADE_TERM } from 'common/envs/constants'
 import { buildArray } from 'common/util/array'
 import { MINUTE_MS } from 'common/util/time'
-import { groupBy, keyBy, mapValues, sortBy, sumBy, uniq, uniqBy } from 'lodash'
+import {
+  groupBy,
+  keyBy,
+  mapValues,
+  partition,
+  sortBy,
+  sumBy,
+  uniq,
+  uniqBy,
+} from 'lodash'
 import { memo, useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { Button } from 'web/components/buttons/button'
 import { ParentFeedComment } from 'web/components/comments/comment'
@@ -24,7 +33,7 @@ import DropdownMenu from 'web/components/widgets/dropdown-menu'
 import { LoadingIndicator } from 'web/components/widgets/loading-indicator'
 import { Tooltip } from 'web/components/widgets/tooltip'
 import { VisibilityObserver } from 'web/components/widgets/visibility-observer'
-import { useCommentThreads } from 'web/hooks/use-comments'
+import { useCommentThreads, useModCommentThreads } from 'web/hooks/use-comments'
 import { useIsPageVisible } from 'web/hooks/use-page-visible'
 import { useUser } from 'web/hooks/use-user'
 import { api } from 'web/lib/api/api'
@@ -81,6 +90,44 @@ export const CommentsTabContent = memo(function CommentsTabContent(props: {
 
   const newComments = useSubscribeNewComments(staticContract.id)
 
+  const isBinary = staticContract.outcomeType === 'BINARY'
+  const isBountiedQuestion = staticContract.outcomeType == 'BOUNTIED_QUESTION'
+  const bestFirst =
+    isBountiedQuestion &&
+    (!user || user.id !== staticContract.creatorId) &&
+    !staticContract.isAutoBounty
+
+  const sorts = buildArray(
+    bestFirst ? 'Best' : 'Newest',
+    bestFirst ? 'Newest' : 'Best',
+    'Mod comments',
+    isBinary && `Yes bets`,
+    isBinary && 'No bets'
+  )
+
+  const [sortIndex, setSortIndex] = usePersistentInMemoryState(
+    0,
+    `comments-sort-${staticContract.id}`
+  )
+  const sort = sorts[sortIndex]
+
+  // Comments load a page at a time, newest first, so a mod comment further
+  // back isn't on the page yet. Sorting by mod comments reads those threads.
+  const modThreads = useModCommentThreads(
+    staticContract.id,
+    sort === 'Mod comments'
+  )
+
+  // Only while that sort is picked: under the others they would sit outside
+  // the pages loaded so far.
+  const modComments = useMemo(
+    () =>
+      sort === 'Mod comments'
+        ? (modThreads ?? []).flatMap((t) => [t.parent, ...t.replies])
+        : [],
+    [modThreads, sort]
+  )
+
   const allComments = useMemo(() => {
     const dynamicComments = threads.flatMap((t) => [t.parent, ...t.replies])
     const highlightedComments = highlightedThreads.flatMap((t) => [
@@ -117,11 +164,19 @@ export const CommentsTabContent = memo(function CommentsTabContent(props: {
         ...(newComments ?? []),
         ...dynamicComments,
         ...highlightedComments,
+        ...modComments,
         ...freshStaticComments,
       ],
       'id'
     )
-  }, [newComments, staticComments, threads, highlightedThreads, page])
+  }, [
+    newComments,
+    staticComments,
+    threads,
+    highlightedThreads,
+    modComments,
+    page,
+  ])
 
   const commentExistsLocally = useMemo(
     () => allComments.some((c) => c.id === highlightCommentId),
@@ -171,43 +226,44 @@ export const CommentsTabContent = memo(function CommentsTabContent(props: {
     }
   }, [highlightCommentId, commentExistsLocally, loading])
 
-  const isBinary = staticContract.outcomeType === 'BINARY'
-  const isBountiedQuestion = staticContract.outcomeType == 'BOUNTIED_QUESTION'
-  const bestFirst =
-    isBountiedQuestion &&
-    (!user || user.id !== staticContract.creatorId) &&
-    !staticContract.isAutoBounty
-
-  const sorts = buildArray(
-    bestFirst ? 'Best' : 'Newest',
-    bestFirst ? 'Newest' : 'Best',
-    isBinary && `Yes bets`,
-    isBinary && 'No bets'
-  )
-
-  const [sortIndex, setSortIndex] = usePersistentInMemoryState(
-    0,
-    `comments-sort-${staticContract.id}`
-  )
-  const sort = sorts[sortIndex]
-
   const sortTooltip =
     sort === 'Best'
       ? isBountiedQuestion
         ? 'Highest bounty, then most likes'
         : 'Most likes first'
+      : sort === 'Mod comments'
+      ? 'Mod comments first, then newest'
       : null
 
   // replied to answers/comments are NOT newest, otherwise newest first
   const isReply = (c: ContractComment) => c.replyToCommentId !== undefined
 
+  // A comment already on the page keeps the copy it was loaded with, so the
+  // threads just read count too: they know of a label added since.
+  const modThreadIds = useMemo(
+    () => getModCommentThreadIds([...modComments, ...allComments]),
+    [modComments, allComments]
+  )
+
+  const isOwnRecent = (c: ContractComment) =>
+    c.createdTime > Date.now() - 10 * MINUTE_MS && c.userId === user?.id
+
+  // Where a top-level comment goes under the mod sort: threads with a mod
+  // comment first. Both groups then run newest first, so with no mod
+  // comments this is the Newest order.
+  const modSortRank = (c: ContractComment) =>
+    // The comment you just posted stays in view, as under Best.
+    isOwnRecent(c) ? -1 : modThreadIds.has(c.id) && !c.hidden ? 0 : 1
+
   const strictlySortedComments = sortBy(allComments, [
-    sort === 'Best'
+    sort === 'Mod comments'
+      ? (c) => (isReply(c) ? c.createdTime : modSortRank(c))
+      : sort === 'Best'
       ? (c) =>
           isReply(c)
             ? c.createdTime
             : // For your own recent comments, show first.
-            c.createdTime > Date.now() - 10 * MINUTE_MS && c.userId === user?.id
+            isOwnRecent(c)
             ? -Infinity
             : c.hidden
             ? Infinity
@@ -240,19 +296,38 @@ export const CommentsTabContent = memo(function CommentsTabContent(props: {
   useEffect(() => {
     if (user) refreezeIds()
   }, [user?.id])
+  // The mod threads arrive after the sort is picked: put them in their places.
+  useEffect(() => {
+    if (modThreads) refreezeIds()
+  }, [modThreads])
 
-  const firstOldCommentIndex = strictlySortedComments.findIndex((c) =>
-    frozenCommentIds.includes(c.id)
-  )
+  // Lump the original comments in a contiguous chunk so they don't jump
+  // around. A later comment goes above the chunk if it sorts above all of
+  // it, and under it otherwise.
+  const lumpFrozen = (sorted: ContractComment[]) => {
+    const isFrozen = (c: ContractComment) => frozenCommentIds.includes(c.id)
+    const firstOldCommentIndex = sorted.findIndex(isFrozen)
+    if (firstOldCommentIndex < 0) return sorted
+    const ids = new Set(sorted.map((c) => c.id))
+    return [
+      ...sorted.slice(0, firstOldCommentIndex),
+      ...frozenCommentIds
+        .filter((id) => ids.has(id))
+        .map((id) => commentById[id]),
+      ...sorted.slice(firstOldCommentIndex).filter((c) => !isFrozen(c)),
+    ]
+  }
 
-  const sortedComments = [
-    ...strictlySortedComments.slice(0, firstOldCommentIndex),
-    // Lump the original comments in a contiguous chunk so they don't jump around.
-    ...frozenCommentIds.map((id) => commentById[id]).filter(Boolean),
-    ...strictlySortedComments
-      .slice(firstOldCommentIndex)
-      .filter((c) => !frozenCommentIds.includes(c.id)),
-  ]
+  // The mod sort lumps its two groups apart. A comment that arrives while
+  // the page is open then lands where the newest sit, under the mod threads,
+  // and not under everything.
+  const sortedComments =
+    sort === 'Mod comments'
+      ? partition(
+          strictlySortedComments,
+          (c) => !isReply(c) && modSortRank(c) < 1
+        ).flatMap(lumpFrozen)
+      : lumpFrozen(strictlySortedComments)
 
   const parentComments = sortedComments.filter(
     (c) => c.replyToCommentId === undefined
@@ -315,6 +390,7 @@ export const CommentsTabContent = memo(function CommentsTabContent(props: {
     <Col className={clsx(className, scrollToEnd && 'flex-col-reverse')}>
       <div ref={endOfMessagesRef} />
       <ContractCommentInput
+        // eslint-disable-next-line jsx-a11y/no-autofocus
         autoFocus={false}
         replyTo={replyTo}
         className="mb-4 mr-px mt-px"
@@ -370,6 +446,7 @@ export const CommentsTabContent = memo(function CommentsTabContent(props: {
                     console.log(i)
                     refreezeIds()
                     track('change-comments-sort', {
+                      sort: sorts[i],
                       contractSlug: staticContract.slug,
                       contractName: staticContract.question,
                       totalComments: allComments.length,
@@ -378,14 +455,14 @@ export const CommentsTabContent = memo(function CommentsTabContent(props: {
                   }
                 )}
                 buttonContent={
-                  <Row className="text-ink-600 w-20 items-center text-sm">
+                  <Row className="text-ink-600 min-w-[5rem] items-center text-sm">
                     <span className="whitespace-nowrap">
                       {getSortLabel(sort)}
                     </span>
                     <ChevronDownIcon className="h-4 w-4" />
                   </Row>
                 }
-                menuWidth={'w-28'}
+                menuWidth={'w-36'}
                 selectedItemName={sort}
                 closeOnClick
               />

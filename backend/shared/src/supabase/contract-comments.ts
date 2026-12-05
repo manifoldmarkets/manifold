@@ -39,17 +39,29 @@ export async function getCommentThreads(
     contractId: string
     limit: number
     page: number
+    // Only threads with a mod comment in them: the top-level comment or one
+    // of its replies. Each thread still comes with all of its replies.
+    modOnly?: boolean
   }
 ) {
-  const { contractId, limit, page } = filters
+  const { contractId, limit, page, modOnly = false } = filters
 
   const allComments = await pg.map(
     `
-    with parent_comments as (
+    with mod_threads as (
+      select coalesce(mc.data->>'replyToCommentId', mc.comment_id) as comment_id
+      from contract_comments mc
+      where mc.contract_id = $1
+      and $4
+      and coalesce((mc.data->>'isModComment')::boolean, false)
+      and (mc.data->>'deleted' is null or mc.data->>'deleted' = 'false')
+    ),
+    parent_comments as (
       select cc.data, cc.likes, cc.comment_id from contract_comments cc
       where cc.contract_id = $1
       and (cc.data->>'replyToCommentId' is null)
       and (cc.data->>'deleted' is null or cc.data->>'deleted' = 'false')
+      and (not $4 or cc.comment_id in (select comment_id from mod_threads))
       order by cc.created_time desc
       limit $2
       offset $3
@@ -61,7 +73,7 @@ export async function getCommentThreads(
     and (cc.data->>'replyToCommentId' in (select comment_id from parent_comments))
     and (cc.data->>'deleted' is null or cc.data->>'deleted' = 'false')
     `,
-    [contractId, limit, page * limit],
+    [contractId, limit, page * limit, modOnly],
     convertContractComment
   )
 
