@@ -15,7 +15,13 @@ import {
   ConversionStatus,
   convertMarketToCpmmMulti2,
 } from './convert'
-import { ConversionRefusalCode, ConversionSnapshot } from './screens'
+import {
+  ConversionKind,
+  ConversionNoteCode,
+  ConversionRefusalCode,
+  ConversionSnapshot,
+  independentPayoutKey,
+} from './screens'
 
 export type ConversionArgs = {
   apply: boolean
@@ -25,6 +31,11 @@ export type ConversionArgs = {
   ids: string[]
   limit?: number
   stopOnError: boolean
+  // Wave 2: convert markets with resting limit orders too.
+  allowRestingOrders: boolean
+  // Wave 3: convert independent markets (answers that don't sum to one), and
+  // only those.
+  independent: boolean
   out?: string
   // The environment the operator means to convert in, checked against the
   // one the script is connected to before anything is written.
@@ -46,6 +57,15 @@ A dry run unless --apply is given. See dev-docs/cpmm-multi-2-conversion.md.
                        script is connected to another.
   --limit <n>          Stop after the first n markets of the list.
   --stop-on-error      Stop at the first market that fails unexpectedly.
+  --allow-resting-orders
+                       Wave 2: convert markets with limit orders neither
+                       filled nor cancelled too. Without it they are refused
+                       (resting_orders).
+  --independent        Wave 3: convert independent markets (answers that
+                       don't sum to one), and refuse linked ones (sums_to_one).
+                       Without it, the reverse (not_sum_to_one). Takes markets
+                       with resting limit orders, resolved answers and answers'
+                       own pending liquidity.
   --out <path>         Where to write the JSON report (default: a new file in
                        the current directory).`
 
@@ -55,6 +75,8 @@ export const parseConversionArgs = (argv: string[]): ConversionArgs => {
     files: [],
     ids: [],
     stopOnError: false,
+    allowRestingOrders: false,
+    independent: false,
   }
   const valueOf = (flag: string, i: number) => {
     const value = argv[i + 1]
@@ -66,6 +88,8 @@ export const parseConversionArgs = (argv: string[]): ConversionArgs => {
     const arg = argv[i]
     if (arg === '--apply') args.apply = true
     else if (arg === '--stop-on-error') args.stopOnError = true
+    else if (arg === '--allow-resting-orders') args.allowRestingOrders = true
+    else if (arg === '--independent') args.independent = true
     else if (arg === '--operator') args.operatorId = valueOf(arg, i++)
     else if (arg === '--env') args.env = valueOf(arg, i++)
     else if (arg === '--out') args.out = valueOf(arg, i++)
@@ -460,8 +484,14 @@ export type ConversionWaveReport = {
   listed: number
   processed: number
   stoppedOnError: boolean
+  // Whether markets with resting limit orders were taken (wave 2).
+  allowRestingOrders: boolean
+  // Which markets the run converts (wave 3: --independent).
+  kind: ConversionKind
   counts: { [status in MarketOutcome['status']]: number }
   refusalCounts: { [code in ConversionRefusalCode]?: number }
+  // How many markets not refused have each note.
+  noteCounts: { [code in ConversionNoteCode]?: number }
   // True when any market failed unexpectedly, or any key named no one
   // market. A market still busy after its retries isn't a failure: run the
   // list again.
@@ -478,6 +508,10 @@ export type ConversionWaveOptions = {
   environment?: string
   limit?: number
   stopOnError?: boolean
+  // Wave 2: take markets with resting limit orders too (ScreenOptions).
+  allowRestingOrders?: boolean
+  // Wave 3: convert independent markets, and only those.
+  independent?: boolean
   // How long to wait before each new try of a busy market (ms).
   busyRetryDelaysMs?: number[]
   // Takes each line of the report as it is made. Silent if not given.
@@ -497,6 +531,9 @@ export const runConversionWave = async (
   options: ConversionWaveOptions
 ): Promise<ConversionWaveReport> => {
   const { apply, operatorId, runner, environment, limit, stopOnError } = options
+  const allowRestingOrders = options.allowRestingOrders === true
+  const independent = options.independent === true
+  const kind: ConversionKind = independent ? 'independent' : 'linked'
   // Printing never stops the run: after a commit above all, the report must
   // still be made and returned.
   let printFailures = 0
@@ -534,7 +571,13 @@ export const runConversionWave = async (
   print(
     `${apply ? 'CONVERTING' : 'DRY RUN'}: ${todo.length} of ${
       resolved.length
-    } listed markets${environment ? ` on ${environment}` : ''}`
+    } listed markets${environment ? ` on ${environment}` : ''}, ${
+      independent ? 'independent markets only' : 'linked markets only'
+    }${
+      allowRestingOrders && !independent
+        ? ', markets with resting limit orders too'
+        : ''
+    }`
   )
 
   const markets: MarketOutcome[] = []
@@ -548,6 +591,7 @@ export const runConversionWave = async (
         contractId: key,
         status: ambiguous ? 'ambiguous' : 'invalid',
         apply,
+        kind,
         refusals: [],
         error: ambiguous ? `could be any of ${ambiguous.join(', ')}` : invalid,
         durationMs: 0,
@@ -558,6 +602,7 @@ export const runConversionWave = async (
         contractId: key,
         status: 'not_found',
         apply,
+        kind,
         refusals: [],
         durationMs: 0,
       }
@@ -567,6 +612,8 @@ export const runConversionWave = async (
           apply,
           operatorId,
           runner,
+          allowRestingOrders,
+          independent,
         })
         let busyRetries = 0
         while (
@@ -581,6 +628,8 @@ export const runConversionWave = async (
             apply,
             operatorId,
             runner,
+            allowRestingOrders,
+            independent,
           })
         }
         outcome = {
@@ -595,6 +644,7 @@ export const runConversionWave = async (
           contractId,
           status: 'error',
           apply,
+          kind,
           refusals: [],
           error: errorMessage(e),
           durationMs: Date.now() - started,
@@ -643,10 +693,14 @@ export const runConversionWave = async (
     error: 0,
   }
   const refusalCounts: ConversionWaveReport['refusalCounts'] = {}
+  const noteCounts: ConversionWaveReport['noteCounts'] = {}
   for (const market of markets) {
     counts[market.status]++
     for (const code of uniq(market.refusals.map((r) => r.code)))
       refusalCounts[code] = (refusalCounts[code] ?? 0) + 1
+    if (market.refusals.length === 0)
+      for (const code of uniq((market.notes ?? []).map((n) => n.code)))
+        noteCounts[code] = (noteCounts[code] ?? 0) + 1
   }
   const report: ConversionWaveReport = {
     tool: 'convert-mc-to-cpmm-multi-2',
@@ -659,8 +713,11 @@ export const runConversionWave = async (
     listed: resolved.length,
     processed: markets.length,
     stoppedOnError,
+    allowRestingOrders,
+    kind,
     counts,
     refusalCounts,
+    noteCounts,
     failed:
       counts.error > 0 ||
       counts.ambiguous > 0 ||
@@ -703,11 +760,14 @@ const table = (rows: string[][]) => {
 const MAX_TABLE_ROWS = 60
 
 // Each answer's pool, p and price, and what the pools pay if it wins, before
-// and (where there is one) after.
+// and (where there is one) after. On an independent market, what the pools
+// pay if it resolves YES and if it resolves NO.
 export const formatSnapshots = (
   before: ConversionSnapshot,
   after: ConversionSnapshot | undefined
 ) => {
+  if (before.kind === 'independent')
+    return formatIndependentSnapshots(before, after)
   const afterById = new Map((after?.answers ?? []).map((a) => [a.id, a]))
   const rows = [
     [
@@ -745,6 +805,68 @@ export const formatSnapshots = (
     `  probabilities sum to ${fixed(before.probSum, 12)}` +
       (after ? ` -> ${fixed(after.probSum, 12)}` : '')
   )
+  lines.push(
+    `  pending liquidity ${fixed(before.pendingSubsidy.total, 6)}` +
+      (after ? ` -> ${fixed(after.pendingSubsidy.total, 6)}` : '') +
+      ` (market ${fixed(before.pendingSubsidy.market, 6)}, answers ${fixed(
+        before.pendingSubsidy.answers,
+        6
+      )})`
+  )
+  return lines
+}
+
+const formatIndependentSnapshots = (
+  before: ConversionSnapshot,
+  after: ConversionSnapshot | undefined
+) => {
+  const afterById = new Map((after?.answers ?? []).map((a) => [a.id, a]))
+  const pays = (
+    snapshot: ConversionSnapshot,
+    id: string,
+    outcome: 'YES' | 'NO'
+  ) => {
+    const x = snapshot.poolPayoutIfWins[independentPayoutKey(id, outcome)]
+    return x === undefined ? 'resolved' : fixed(x, 6)
+  }
+  const rows = [
+    [
+      '#',
+      'answer',
+      'pool YES',
+      'pool NO',
+      'p',
+      'prob before',
+      ...(after ? ['prob after'] : []),
+      'pending',
+      'pools pay if YES',
+      ...(after ? ['after'] : []),
+      'if NO',
+      ...(after ? ['after'] : []),
+    ],
+    ...before.answers.slice(0, MAX_TABLE_ROWS).map((b) => {
+      const a = afterById.get(b.id)
+      const text = String(b.text ?? '')
+      const shown = text.length > 28 ? text.slice(0, 27) + '…' : text
+      return [
+        String(b.index),
+        `${shown} (${b.id})`,
+        fixed(b.poolYes, 6),
+        fixed(b.poolNo, 6),
+        after ? `${b.p} -> ${a?.p}` : String(b.p),
+        fixed(b.prob, 12),
+        ...(after ? [fixed(a?.prob, 12)] : []),
+        fixed(b.subsidyPool, 6),
+        pays(before, b.id, 'YES'),
+        ...(after ? [pays(after, b.id, 'YES')] : []),
+        pays(before, b.id, 'NO'),
+        ...(after ? [pays(after, b.id, 'NO')] : []),
+      ]
+    }),
+  ]
+  const lines = table(rows)
+  if (before.answers.length > MAX_TABLE_ROWS)
+    lines.push(`  … and ${before.answers.length - MAX_TABLE_ROWS} more answers`)
   lines.push(
     `  pending liquidity ${fixed(before.pendingSubsidy.total, 6)}` +
       (after ? ` -> ${fixed(after.pendingSubsidy.total, 6)}` : '') +
@@ -810,6 +932,8 @@ export const formatMarketOutcome = (
     )
   for (const { code, reason, detail } of outcome.refusals)
     lines.push(`  x ${code}: ${reason}${detail ? ` [${detail}]` : ''}`)
+  for (const { code, note, detail } of outcome.notes ?? [])
+    lines.push(`  ~ ${code}: ${note}${detail ? ` [${detail}]` : ''}`)
   if (before) lines.push(...formatSnapshots(before, after))
   if (conservation)
     lines.push(
@@ -819,13 +943,19 @@ export const formatMarketOutcome = (
     )
   for (const probe of liquidityProbes ?? [])
     lines.push(
-      `  liquidity check: ${fixed(probe.amount, 2)} added the ` +
-        `cpmm-multi-2 way moves no probability by more than ${probe.maxProbDrift.toExponential(
-          1
-        )} and adds ${fixed(probe.minPayoutIncrease, 6)} to ${fixed(
-          probe.maxPayoutIncrease,
-          6
-        )} to what the pools pay in every outcome`
+      `  liquidity check${probe.scope ? ` (${probe.scope})` : ''}: ${fixed(
+        probe.amount,
+        2
+      )} added the cpmm-multi-2 way moves no probability by more than ${probe.maxProbDrift.toExponential(
+        1
+      )} and adds ${fixed(probe.minPayoutIncrease, 6)} to ${fixed(
+        probe.maxPayoutIncrease,
+        6
+      )} to ${
+        probe.scope
+          ? 'the pools and pending liquidity'
+          : 'what the pools pay in every outcome'
+      }`
     )
   if (outcome.status === 'converted')
     lines.push(
@@ -842,7 +972,11 @@ export const formatWaveSummary = (report: ConversionWaveReport) => {
   const lines = [
     `${report.mode === 'apply' ? 'CONVERTED' : 'DRY RUN'}: looked at ${
       report.processed
-    } of ${report.listed} listed markets`,
+    } of ${report.listed} listed markets, ${report.kind} markets only${
+      report.allowRestingOrders && report.kind === 'linked'
+        ? ' (resting limit orders allowed)'
+        : ''
+    }`,
     report.mode === 'apply'
       ? `  converted            ${counts.converted}`
       : `  would convert        ${counts.eligible}`,
@@ -858,6 +992,11 @@ export const formatWaveSummary = (report: ConversionWaveReport) => {
   if (codes.length > 0) {
     lines.push('  refusals by reason (a market can have several):')
     for (const [code, n] of codes) lines.push(`    ${code}: ${n}`)
+  }
+  const notes = Object.entries(report.noteCounts)
+  if (notes.length > 0) {
+    lines.push('  notes on markets not refused (a market can have several):')
+    for (const [code, n] of notes) lines.push(`    ${code}: ${n}`)
   }
   if (report.stoppedOnError)
     lines.push('  Stopped at the first failure (--stop-on-error).')
@@ -1027,6 +1166,8 @@ export const runConversionCommand = async (
       environment: target,
       limit: args.limit,
       stopOnError: args.stopOnError,
+      allowRestingOrders: args.allowRestingOrders,
+      independent: args.independent,
       busyRetryDelaysMs: io.busyRetryDelaysMs,
       print: io.print,
       announce: io.announce,
