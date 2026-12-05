@@ -246,20 +246,45 @@ export function SearchToggle(props: {
     onQuery('')
     setOpen(false)
   }
-  // Whether a press is under way anywhere on the page.
+  // Whether a press is under way anywhere on the page, and whether the field
+  // is waiting for it to end before it folds.
   const pressing = useRef(false)
+  const folding = useRef(false)
   useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const fold = () => {
+      const field = input.current
+      if (field && !field.value && document.activeElement !== field)
+        setOpen(false)
+    }
     const down = () => {
       pressing.current = true
     }
-    const up = () => {
+    // After the click the press ends in, so that lands first.
+    const end = () => {
       pressing.current = false
+      if (!folding.current) return
+      folding.current = false
+      clearTimeout(timer)
+      timer = setTimeout(fold)
+    }
+    // A press doesn't always end in a mouseup: it can turn into a drag, open
+    // a context menu, or be let go in another window. And should none of
+    // those say so, the next move of a mouse with no button down does.
+    const ends = ['mouseup', 'dragend', 'contextmenu']
+    const moved = (event: globalThis.MouseEvent) => {
+      if (pressing.current && event.buttons === 0) end()
     }
     document.addEventListener('mousedown', down, true)
-    document.addEventListener('mouseup', up, true)
+    document.addEventListener('mousemove', moved, true)
+    ends.forEach((type) => document.addEventListener(type, end, true))
+    window.addEventListener('blur', end)
     return () => {
+      clearTimeout(timer)
       document.removeEventListener('mousedown', down, true)
-      document.removeEventListener('mouseup', up, true)
+      document.removeEventListener('mousemove', moved, true)
+      ends.forEach((type) => document.removeEventListener(type, end, true))
+      window.removeEventListener('blur', end)
     }
   }, [])
   // Emptied and left, the field folds back. That moves whatever comes after
@@ -269,15 +294,7 @@ export function SearchToggle(props: {
   const leave = () => {
     if (query) return
     if (!pressing.current) return setOpen(false)
-    const fold = () => {
-      const field = input.current
-      if (field && !field.value && document.activeElement !== field)
-        setOpen(false)
-    }
-    document.addEventListener('mouseup', () => setTimeout(fold), {
-      once: true,
-      capture: true,
-    })
+    folding.current = true
   }
   if (!open && !query)
     return (

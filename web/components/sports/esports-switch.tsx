@@ -81,6 +81,12 @@ export function EsportsSwitch(props: EsportsChoice & { className?: string }) {
   // What pressed the button, for a click that doesn't say (not every
   // browser's does).
   const pressedWith = useRef<string>()
+  // After a finger or a pen, a browser can report the mouse arriving where
+  // that was, though no mouse moved. Until one does, it isn't over the button.
+  const mouseUnmoved = useRef(false)
+  // Escape took the words down: with the focus still here, only the switch's
+  // own keys bring them back.
+  const escaped = useRef(false)
   useEffect(
     () => () => {
       clearTimeout(leaving.current)
@@ -96,15 +102,22 @@ export function EsportsSwitch(props: EsportsChoice & { className?: string }) {
     whileElementsMounted: autoUpdate,
     middleware: [offset(2), flip(), shift({ padding: 8 })],
   })
-  // Escape takes the words down wherever the focus is, and a press anywhere
-  // else ends a touch's turn early.
+  // Escape takes the words down wherever the focus is, a press anywhere else
+  // ends a touch's turn early, and the words go with the button when it
+  // leaves the layout (a phone's open search field hides it).
   useEffect(() => {
     if (!open) return
-    const onKey = (event: globalThis.KeyboardEvent) => {
-      if (event.key !== 'Escape') return
+    const close = () => {
+      clearTimeout(leaving.current)
+      clearTimeout(touchTimer.current)
       setHovered(false)
       setFocused(false)
       setTouched(false)
+    }
+    const onKey = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      escaped.current = true
+      close()
     }
     const onPress = (event: Event) => {
       const target = event.target as Node | null
@@ -116,16 +129,37 @@ export function EsportsSwitch(props: EsportsChoice & { className?: string }) {
       clearTimeout(touchTimer.current)
       setTouched(false)
     }
-    document.addEventListener('keydown', onKey)
+    const button = refs.domReference.current
+    const gone =
+      button instanceof Element && typeof ResizeObserver !== 'undefined'
+        ? new ResizeObserver(() => {
+            if (button.getClientRects().length === 0) close()
+          })
+        : undefined
+    if (button instanceof Element) gone?.observe(button)
+    // Both as the event goes down the page: an open menu (Filters) keeps its
+    // Escape from coming back up.
+    document.addEventListener('keydown', onKey, true)
     document.addEventListener('pointerdown', onPress, true)
     return () => {
-      document.removeEventListener('keydown', onKey)
+      gone?.disconnect()
+      document.removeEventListener('keydown', onKey, true)
       document.removeEventListener('pointerdown', onPress, true)
     }
   }, [open, refs])
   // A mouse only: a touch has no hover, and what it leaves behind isn't one.
   const hover = (event: PointerEvent) => {
-    if (event.pointerType !== 'mouse') return
+    if (event.pointerType !== 'mouse') {
+      mouseUnmoved.current = true
+      return
+    }
+    if (mouseUnmoved.current) return
+    clearTimeout(leaving.current)
+    setHovered(true)
+  }
+  const move = (event: PointerEvent) => {
+    if (event.pointerType !== 'mouse' || !mouseUnmoved.current) return
+    mouseUnmoved.current = false
     clearTimeout(leaving.current)
     setHovered(true)
   }
@@ -140,14 +174,17 @@ export function EsportsSwitch(props: EsportsChoice & { className?: string }) {
     const type =
       event.detail === 0 ? '' : native.pointerType || pressedWith.current
     pressedWith.current = undefined
+    escaped.current = false
     setOn(!on, 'button')
     // A key that flips it shows the words, whatever first put the focus here.
     setFocused(keyboardFocused(event.currentTarget))
     if (type === 'mouse') {
+      mouseUnmoved.current = false
       clearTimeout(leaving.current)
       setHovered(true)
     }
     if (type === 'touch' || type === 'pen') {
+      mouseUnmoved.current = true
       setTouched(true)
       clearTimeout(touchTimer.current)
       touchTimer.current = setTimeout(
@@ -172,14 +209,33 @@ export function EsportsSwitch(props: EsportsChoice & { className?: string }) {
         )}
         onPointerDown={(event) => {
           pressedWith.current = event.pointerType
+          if (event.pointerType !== 'mouse') mouseUnmoved.current = true
         }}
         onPointerCancel={() => {
           pressedWith.current = undefined
         }}
         onPointerEnter={hover}
+        onPointerMove={move}
         onPointerLeave={unhover}
-        onFocus={(event) => setFocused(keyboardFocused(event.currentTarget))}
-        onBlur={() => setFocused(false)}
+        onFocus={(event) => {
+          escaped.current = false
+          setFocused(keyboardFocused(event.currentTarget))
+        }}
+        onBlur={() => {
+          escaped.current = false
+          setFocused(false)
+        }}
+        // A key pressed with the focus already here (after a tap, say) brings
+        // the focus ring, and the ring holds the words. Read once the browser
+        // has drawn it.
+        onKeyDown={(event) => {
+          if (event.key === 'Escape' || escaped.current) return
+          const button = event.currentTarget
+          setTimeout(() => {
+            if (document.activeElement === button && !escaped.current)
+              setFocused(keyboardFocused(button))
+          })
+        }}
         onClick={flipIt}
       >
         {/* The icon alone until there's a desktop's room: from 768px the
@@ -217,6 +273,7 @@ export function EsportsSwitch(props: EsportsChoice & { className?: string }) {
             className="text-ink-0 bg-ink-700 z-[70] w-max rounded px-2 py-1 text-sm font-medium"
             aria-hidden
             onPointerEnter={hover}
+            onPointerMove={move}
             onPointerLeave={unhover}
           >
             {on ? 'Showing esports' : 'Hiding esports'}
