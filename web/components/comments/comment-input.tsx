@@ -207,10 +207,7 @@ export function CommentInputTextArea(props: {
   autoFocus: boolean
   hideToolbar?: boolean
   commentTypes?: CommentType[]
-  // editing: the comment is already posted, so the toggle marks it.
-  modComment?: { on: boolean; setOn: (on: boolean) => void; editing?: boolean }
-  // Lets the send button through while the box is empty.
-  canSubmitEmpty?: boolean
+  modComment?: { on: boolean; setOn: (on: boolean) => void }
 }) {
   const {
     user,
@@ -223,12 +220,8 @@ export function CommentInputTextArea(props: {
     replyTo,
     commentTypes = ['comment'],
     modComment,
-    canSubmitEmpty,
   } = props
   const modCommentOn = !!modComment?.on
-  const modCommentLabel = modComment?.editing
-    ? 'Mark as a mod comment'
-    : 'Post as a mod comment'
   useEffect(() => {
     editor?.setEditable(!isSubmitting)
   }, [isSubmitting, editor])
@@ -312,16 +305,14 @@ export function CommentInputTextArea(props: {
         {modComment && !isSubmitting && submit && (
           <Tooltip
             text={
-              !modCommentOn
-                ? modCommentLabel
-                : modComment.editing
-                ? 'Marked as a mod comment'
-                : 'Posting as a mod comment'
+              modCommentOn
+                ? 'Posting as a mod comment'
+                : 'Post as a mod comment'
             }
             className="flex"
           >
             <button
-              aria-label={modCommentLabel}
+              aria-label="Post as a mod comment"
               aria-pressed={modCommentOn}
               className={clsx(
                 'px-2 transition-colors',
@@ -350,7 +341,7 @@ export function CommentInputTextArea(props: {
                   ? 'text-purple-600 hover:text-purple-800 dark:text-purple-400 dark:hover:text-purple-300'
                   : 'text-ink-500 hover:text-ink-700'
               )}
-              disabled={!editor || (editor.isEmpty && !canSubmitEmpty)}
+              disabled={!editor || editor.isEmpty}
               onClick={() => submit(commentTypes[0])}
             >
               <PaperAirplaneIcon className="m-0 h-[25px] w-[22px] rotate-90 p-0" />

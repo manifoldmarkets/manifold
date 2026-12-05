@@ -5,6 +5,7 @@ import {
   LinkIcon,
   PencilIcon,
   PlusCircleIcon,
+  ShieldCheckIcon,
   TrashIcon,
   XCircleIcon,
 } from '@heroicons/react/solid'
@@ -18,7 +19,7 @@ import { socialPostPath } from 'common/social-post'
 import { buildArray } from 'common/util/array'
 import { formatPercent, formatWithToken } from 'common/util/format'
 import Link from 'next/link'
-import { useState } from 'react'
+import { useContext, useState } from 'react'
 import toast from 'react-hot-toast'
 import { BiRepost } from 'react-icons/bi'
 import { PiPushPinBold } from 'react-icons/pi'
@@ -50,7 +51,7 @@ import { commenterAndBettorMatch, roundThreadColor } from './comment'
 import { AiCommentLabel } from './ai-comment-label'
 import { CommentEditHistoryButton } from './comment-edit-history-button'
 import DropdownMenu from '../widgets/dropdown-menu'
-import { EditCommentModal } from './edit-comment-modal'
+import { CommentEditsContext, EditCommentModal } from './edit-comment-modal'
 import { type Answer } from 'common/answer'
 import { useAnswer, useLiveAnswer } from 'web/hooks/use-answers'
 
@@ -471,6 +472,10 @@ function DotMenu(props: {
   const privateUser = usePrivateUser()
   const isMod = useAdminOrMod()
   const isContractCreator = privateUser?.id === playContract.creatorId
+  // Mods and admins can turn the "Mod comment" label on or off on their own
+  // comments.
+  const canSetModLabel = isMod && !!user && comment.userId === user.id
+  const onListEdited = useContext(CommentEditsContext)?.onEdited
   const [editingComment, setEditingComment] = useState(false)
   const [tipping, setTipping] = useState(false)
   const [annotating, setAnnotating] = useState(false)
@@ -489,7 +494,7 @@ function DotMenu(props: {
         label={'Comment'}
       />
       <DropdownMenu
-        menuWidth={isMod ? 'w-44' : 'w-36'}
+        menuWidth={canSetModLabel ? 'w-52' : isMod ? 'w-44' : 'w-36'}
         buttonContent={
           <DotsHorizontalIcon
             className="mt-[0.12rem] h-4 w-4"
@@ -549,6 +554,30 @@ function DotMenu(props: {
               onClick: () => setEditingComment(true),
               adminAction: comment.userId !== user.id,
             },
+          canSetModLabel && {
+            name: comment.isModComment ? 'Remove mod label' : 'Add mod label',
+            icon: <ShieldCheckIcon className="h-5 w-5" />,
+            modAction: true,
+            closeOnClick: true,
+            onClick: async () => {
+              const isModComment = !comment.isModComment
+              try {
+                // Only the label is sent. The wording stays as it is stored.
+                await api('edit-comment', {
+                  commentId: comment.id,
+                  contractId: playContract.id,
+                  isModComment,
+                })
+              } catch (error) {
+                toast.error(
+                  error instanceof Error ? error.message : String(error)
+                )
+                return
+              }
+              updateComment({ isModComment })
+              onListEdited?.(comment.id, { isModComment })
+            },
+          },
           isContractCreator && {
             name: 'Add to chart',
             icon: <PlusCircleIcon className="h-5 w-5 text-green-500" />,
@@ -646,7 +675,7 @@ function DotMenu(props: {
         <EditCommentModal
           user={user}
           comment={comment}
-          onEdited={updateComment}
+          setContent={(content) => updateComment({ content })}
           contract={playContract}
           open={editingComment}
           setOpen={setEditingComment}

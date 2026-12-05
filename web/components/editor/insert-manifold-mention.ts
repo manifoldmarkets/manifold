@@ -4,10 +4,6 @@ import { api } from 'web/lib/api/api'
 
 export { matchManifoldMarketUrl } from 'common/util/manifold-url'
 
-// Set on the transactions that turn a URL into a title link, a market mention
-// or a preview card, so they can be told from what the user typed.
-export const AUTO_LINK_EDIT = 'autoLinkEdit'
-
 // Find the [from, to] document range of `target` text inside the editor.
 // Matches whether or not the text is wrapped in a link mark (TipTap auto-
 // linkifies pasted URLs, so the URL we want to replace is usually already
@@ -45,7 +41,6 @@ export const replaceUrlWithTitleLink = (
   if (!range) return
   editor
     .chain()
-    .setMeta(AUTO_LINK_EDIT, true)
     .focus()
     .deleteRange(range)
     .insertContentAt(range.from, [
@@ -78,7 +73,6 @@ export const replaceManifoldUrlWithMention = async (
     if (!range) return
     editor
       .chain()
-      .setMeta(AUTO_LINK_EDIT, true)
       .focus()
       .deleteRange(range)
       .insertContentAt(range.from, [

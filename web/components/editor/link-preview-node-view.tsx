@@ -6,7 +6,6 @@ import { JSONContent } from '@tiptap/core'
 import { filterDefined } from 'common/util/array'
 import { api } from 'web/lib/api/api'
 import {
-  AUTO_LINK_EDIT,
   matchManifoldMarketUrl,
   replaceManifoldUrlWithMention,
   replaceUrlWithTitleLink,
@@ -132,7 +131,6 @@ export const insertLinkPreviews = async (
           const docLength = editor.state.doc.content.size
           editor
             .chain()
-            .setMeta(AUTO_LINK_EDIT, true)
             .focus()
             .insertContentAt(docLength ?? 0, linkPreviewNodeJSON)
             .run()
