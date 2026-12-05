@@ -40,7 +40,6 @@ import { convertTxn } from 'common/supabase/txns'
 import { UniqueBettorBonusTxn } from 'common/txn'
 import { User } from 'common/user'
 import { filterDefined } from 'common/util/array'
-import { formatMoney } from 'common/util/format'
 import { EPSILON, floatingEqual } from 'common/util/math'
 import { removeUndefinedProps } from 'common/util/object'
 import { first, isEqual, maxBy, sumBy } from 'lodash'
@@ -680,27 +679,29 @@ export const executeNewBetResult = async (
   log(`placeBet bulk insert/update took ${Date.now() - startTime}ms`)
   const userUpdates = results[0] as UserUpdate[]
   if (userUpdates.length) {
-    // if negative balances, make sure the balance is higher than when they started
+    // A sale repays the loan on the shares it sells, which leaves the seller
+    // short where those shares are now worth less than that loan.
+    const loanAmount = newBet.loanAmount ?? 0
+    const loanRepaid = Number.isFinite(loanAmount)
+      ? Math.max(-loanAmount, 0)
+      : 0
     for (const userUpdate of userUpdates) {
       const startBalance = balanceByUserId[userUpdate.id]
-      if (userUpdate.balance < -EPSILON && userUpdate.balance < startBalance) {
-        // A sale repays the sold share of the position's loan, which can be
-        // more than the sale brings in. That's the seller's own shortfall,
-        // not a maker's.
-        const loanRepaid = -(newBet.loanAmount ?? 0)
-        if (userUpdate.id === user.id && loanRepaid > 0) {
-          throw new APIError(
-            403,
-            `This sale can't cover this position's loan: it repays ${formatMoney(
-              loanRepaid,
-              contract.token
-            )} of loan from ${formatMoney(
-              Math.max(0, -newBet.amount),
-              contract.token
-            )} of sale proceeds, and your balance can't make up the difference. Sell fewer shares or add to your balance first.`
-          )
-        }
-        throw new APIError(403, 'Maker has insufficient balance.')
+      // if negative balances, make sure the balance is higher than when they started
+      const isShort = (balance: number) =>
+        balance < -EPSILON && balance < startBalance
+      if (isShort(userUpdate.balance)) {
+        // The loan is why only if the trader would not be short without
+        // repaying it. A trader can also be short as the maker of their own
+        // orders.
+        const shortForLoan =
+          userUpdate.id === user.id && !isShort(userUpdate.balance + loanRepaid)
+        throw new APIError(
+          403,
+          shortForLoan
+            ? 'Insufficient balance to cover loans'
+            : 'Maker has insufficient balance.'
+        )
       }
     }
   }
