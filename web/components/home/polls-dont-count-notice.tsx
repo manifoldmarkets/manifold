@@ -4,7 +4,7 @@ import { InformationCircleIcon } from '@heroicons/react/solid'
 import { Row } from 'web/components/layout/row'
 
 // Polls don't count toward the weekly market creation quests (the backend
-// skips them), so say so wherever people see those quests or make a poll.
+// skips them), so the create form says so when someone makes a poll.
 export function PollsDontCountNotice(props: { className?: string }) {
   return (
     <Row
@@ -14,9 +14,7 @@ export function PollsDontCountNotice(props: { className?: string }) {
       )}
     >
       <InformationCircleIcon className="text-ink-500 mt-0.5 h-4 w-4 shrink-0" />
-      <span>
-        Polls no longer count toward the weekly market creation quests.
-      </span>
+      <span>Polls don't count toward the weekly market creation quests.</span>
     </Row>
   )
 }
