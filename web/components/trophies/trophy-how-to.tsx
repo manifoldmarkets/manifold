@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import { usePrefersReducedMotion } from 'web/hooks/use-prefers-reduced-motion'
 import { track } from 'web/lib/service/analytics'
 import { HowToSlideshow } from './how-to-slideshow'
-import { HowToStep, getTrophyHowTo } from './trophy-how-tos'
+import { HowToStep, TrophyHowToContent, getTrophyHowTo } from './trophy-how-tos'
 
 // A short picture guide to earning a starter trophy, for the trophy info
 // modal. Renders nothing for trophies without one. With `focus`, it scrolls
@@ -16,9 +16,6 @@ export function TrophyHowTo(props: {
 }) {
   const { trophyId, focus, className } = props
   const howTo = getTrophyHowTo(trophyId)
-  const [step, setStep] = useState(0)
-  const ref = useRef<HTMLElement>(null)
-  const reducedMotion = usePrefersReducedMotion()
 
   useEffect(() => {
     if (!howTo) return
@@ -26,6 +23,32 @@ export function TrophyHowTo(props: {
       trophyId,
       source: focus ? 'next trophy' : 'trophy info',
     })
+  }, [trophyId])
+
+  if (!howTo) return null
+  return (
+    <HowToGuide
+      key={trophyId}
+      howTo={howTo}
+      focus={focus}
+      className={className}
+    />
+  )
+}
+
+// The picture guide itself: title, slideshow and step list. Also used outside
+// trophies (the create-a-market quest).
+export function HowToGuide(props: {
+  howTo: TrophyHowToContent
+  focus?: boolean
+  className?: string
+}) {
+  const { howTo, focus, className } = props
+  const [step, setStep] = useState(0)
+  const ref = useRef<HTMLElement>(null)
+  const reducedMotion = usePrefersReducedMotion()
+
+  useEffect(() => {
     if (!focus) return
     // Wait a frame for the modal panel to lay out.
     const frame = requestAnimationFrame(() => {
@@ -36,9 +59,8 @@ export function TrophyHowTo(props: {
       ref.current?.focus({ preventScroll: true })
     })
     return () => cancelAnimationFrame(frame)
-  }, [trophyId])
+  }, [])
 
-  if (!howTo) return null
   return (
     <section
       ref={ref}

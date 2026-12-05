@@ -151,6 +151,7 @@ function TrophyExplainer(props: { showPrizes: boolean; onClose: () => void }) {
       <ExplainerBadges />
       <h2 className="text-xl font-bold">How trophies work</h2>
       <p>You earn trophies by doing things on Manifold.</p>
+      <p>Click on any trophy for help.</p>
       {showPrizes && (
         <p>
           Claim one to get its reward: mana, streak freezes or free membership
