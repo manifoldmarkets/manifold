@@ -31,6 +31,35 @@ export const HOW_TO_IMAGE_HEIGHT = 960
 const img = (name: string) => `/trophies/how-to/${name}.webp`
 const MIN_TRADE = formatMoney(STARTER_MIN_TRADE_AMOUNT)
 
+// Making a market, shared by the First Question trophy and the weekly
+// create-a-market quest.
+const CREATE_STEPS: HowToStep[] = [
+  {
+    caption: 'Type your question.',
+    image: img('create-1'),
+    tap: { x: 50, y: 67.3 },
+  },
+  {
+    caption: 'Press Create.',
+    image: img('create-2'),
+    tap: { x: 50, y: 95 },
+  },
+]
+const SHARE_TAP = { x: 40, y: 84.2 }
+
+// The quest counts a market when it's made, so no trader rule here.
+export const CREATE_MARKET_HOW_TO: TrophyHowToContent = {
+  title: 'How to create a market',
+  steps: [
+    ...CREATE_STEPS,
+    {
+      caption: 'Press Link to copy it, then share it.',
+      image: img('create-3'),
+      tap: SHARE_TAP,
+    },
+  ],
+}
+
 const TROPHY_HOW_TOS: Record<string, TrophyHowToContent> = {
   'starter-trades': {
     title: 'How to make a trade',
@@ -116,20 +145,11 @@ const TROPHY_HOW_TOS: Record<string, TrophyHowToContent> = {
   'starter-questions': {
     title: 'How to ask a question',
     steps: [
-      {
-        caption: 'Type your question.',
-        image: img('create-1'),
-        tap: { x: 50, y: 67.3 },
-      },
-      {
-        caption: 'Press Create.',
-        image: img('create-2'),
-        tap: { x: 50, y: 95 },
-      },
+      ...CREATE_STEPS,
       {
         caption: `Press Link to copy it, then share it. It counts once ${STARTER_QUESTION_MIN_TRADERS} people bet on it.`,
         image: img('create-3'),
-        tap: { x: 40, y: 84.2 },
+        tap: SHARE_TAP,
       },
     ],
   },
