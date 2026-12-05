@@ -94,10 +94,17 @@ export type CommentWithTotalReplies = ContractComment & {
 // The threads that go first when a market's comments are sorted by mod
 // comments: the id of each top-level comment that is a mod comment or has one
 // among its replies. A hidden mod comment doesn't lift its thread.
-export const getModCommentThreadIds = (comments: ContractComment[]) =>
+// labelEdits holds labels changed since the comments were loaded, by comment
+// id: true for turned on, false for turned off.
+export const getModCommentThreadIds = (
+  comments: ContractComment[],
+  labelEdits: { [commentId: string]: boolean } = {}
+) =>
   new Set(
     comments
-      .filter((c) => c.isModComment && !c.hidden && !c.deleted)
+      .filter(
+        (c) => (labelEdits[c.id] ?? !!c.isModComment) && !c.hidden && !c.deleted
+      )
       .map((c) => c.replyToCommentId ?? c.id)
   )
 export type OnPost = {

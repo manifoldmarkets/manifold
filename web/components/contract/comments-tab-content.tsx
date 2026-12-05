@@ -25,6 +25,7 @@ import { memo, useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { Button } from 'web/components/buttons/button'
 import { ParentFeedComment } from 'web/components/comments/comment'
 import { ContractCommentInput } from 'web/components/comments/comment-input'
+import { CommentEditedContext } from 'web/components/comments/edit-comment-modal'
 import { FeedCommentThread } from 'web/components/comments/comment-thread'
 import { Col } from 'web/components/layout/col'
 import { Row } from 'web/components/layout/row'
@@ -159,13 +160,16 @@ export const CommentsTabContent = memo(function CommentsTabContent(props: {
       return true
     })
 
+    // A comment already on the page keeps the copy it has: each comment
+    // holds its own changes on top of that copy, and a swap would undo them
+    // on screen. So the mod threads only add what isn't here yet.
     return uniqBy(
       [
         ...(newComments ?? []),
         ...dynamicComments,
         ...highlightedComments,
-        ...modComments,
         ...freshStaticComments,
+        ...modComments,
       ],
       'id'
     )
@@ -238,26 +242,30 @@ export const CommentsTabContent = memo(function CommentsTabContent(props: {
   // replied to answers/comments are NOT newest, otherwise newest first
   const isReply = (c: ContractComment) => c.replyToCommentId !== undefined
 
-  // A comment already on the page keeps the copy it was loaded with, so the
-  // threads just read count too: they know of a label added since.
+  // Labels turned on or off from this page since it loaded, by comment id.
+  // The comments here keep the copies they were loaded with, so the mod sort
+  // reads those changes from this.
+  const [modLabelEdits, setModLabelEdits] = useState<{
+    [commentId: string]: boolean
+  }>({})
+
+  // The mod sort goes by the labels the page shows.
   const modThreadIds = useMemo(
-    () => getModCommentThreadIds([...modComments, ...allComments]),
-    [modComments, allComments]
+    () => getModCommentThreadIds(allComments, modLabelEdits),
+    [allComments, modLabelEdits]
   )
+
+  // Threads with a mod comment go first under the mod sort. Both groups then
+  // run newest first, so with no mod comments this is the Newest order.
+  const isInModThread = (c: ContractComment) =>
+    modThreadIds.has(c.id) && !c.hidden
 
   const isOwnRecent = (c: ContractComment) =>
     c.createdTime > Date.now() - 10 * MINUTE_MS && c.userId === user?.id
 
-  // Where a top-level comment goes under the mod sort: threads with a mod
-  // comment first. Both groups then run newest first, so with no mod
-  // comments this is the Newest order.
-  const modSortRank = (c: ContractComment) =>
-    // The comment you just posted stays in view, as under Best.
-    isOwnRecent(c) ? -1 : modThreadIds.has(c.id) && !c.hidden ? 0 : 1
-
   const strictlySortedComments = sortBy(allComments, [
     sort === 'Mod comments'
-      ? (c) => (isReply(c) ? c.createdTime : modSortRank(c))
+      ? (c) => (isReply(c) ? c.createdTime : isInModThread(c) ? 0 : 1)
       : sort === 'Best'
       ? (c) =>
           isReply(c)
@@ -300,6 +308,18 @@ export const CommentsTabContent = memo(function CommentsTabContent(props: {
   useEffect(() => {
     if (modThreads) refreezeIds()
   }, [modThreads])
+  // A label turned on or off from a comment's edit box. Under the mod sort
+  // the thread moves to its new place at once.
+  const onCommentEdited = useEvent(
+    (commentId: string, edit: Pick<ContractComment, 'isModComment'>) => {
+      const isModComment = !!edit.isModComment
+      const wasModComment =
+        modLabelEdits[commentId] ?? !!commentById[commentId]?.isModComment
+      if (isModComment === wasModComment) return
+      setModLabelEdits((edits) => ({ ...edits, [commentId]: isModComment }))
+      if (sort === 'Mod comments') refreezeIds()
+    }
+  )
 
   // Lump the original comments in a contiguous chunk so they don't jump
   // around. A later comment goes above the chunk if it sorts above all of
@@ -325,7 +345,7 @@ export const CommentsTabContent = memo(function CommentsTabContent(props: {
     sort === 'Mod comments'
       ? partition(
           strictlySortedComments,
-          (c) => !isReply(c) && modSortRank(c) < 1
+          (c) => !isReply(c) && isInModThread(c)
         ).flatMap(lumpFrozen)
       : lumpFrozen(strictlySortedComments)
 
@@ -471,56 +491,58 @@ export const CommentsTabContent = memo(function CommentsTabContent(props: {
         </Row>
       )}
 
-      {pinnedComments.map((comment) => (
-        <div key={comment.id} className={'pt-3'}>
-          <ParentFeedComment
-            comment={comment}
-            playContract={staticContract}
-            liveContract={liveContract}
-            trackingLocation={'contract page'}
-            seeReplies={false}
-            numReplies={0}
-            isPinned
-            blockedUserIds={blockedUserIds}
-          />
-        </div>
-      ))}
+      <CommentEditedContext.Provider value={onCommentEdited}>
+        {pinnedComments.map((comment) => (
+          <div key={comment.id} className={'pt-3'}>
+            <ParentFeedComment
+              comment={comment}
+              playContract={staticContract}
+              liveContract={liveContract}
+              trackingLocation={'contract page'}
+              seeReplies={false}
+              numReplies={0}
+              isPinned
+              blockedUserIds={blockedUserIds}
+            />
+          </div>
+        ))}
 
-      {isLoadingHighlightedComment ? (
-        <Col className="h-32 items-center justify-center">
-          <LoadingIndicator />
-        </Col>
-      ) : (
-        parentComments.map((parent) => (
-          <FeedCommentThread
-            key={parent.id}
-            playContract={staticContract}
-            liveContract={liveContract}
-            parentComment={parent}
-            threadComments={commentsByParent[parent.id] ?? []}
-            trackingLocation={'contract page'}
-            idInUrl={highlightCommentId}
-            showReplies={
-              !isBountiedQuestion ||
-              (!!user && user.id === staticContract.creatorId)
-            }
-            childrenBountyTotal={
-              staticContract.outcomeType == 'BOUNTIED_QUESTION'
-                ? childrensBounties[parent.id]
-                : undefined
-            }
-            bets={bets?.filter(
-              (b: Bet) =>
-                b.replyToCommentId &&
-                [parent]
-                  .concat(commentsByParent[parent.id] ?? [])
-                  .map((c) => c.id)
-                  .includes(b.replyToCommentId)
-            )}
-            blockedUserIds={blockedUserIds}
-          />
-        ))
-      )}
+        {isLoadingHighlightedComment ? (
+          <Col className="h-32 items-center justify-center">
+            <LoadingIndicator />
+          </Col>
+        ) : (
+          parentComments.map((parent) => (
+            <FeedCommentThread
+              key={parent.id}
+              playContract={staticContract}
+              liveContract={liveContract}
+              parentComment={parent}
+              threadComments={commentsByParent[parent.id] ?? []}
+              trackingLocation={'contract page'}
+              idInUrl={highlightCommentId}
+              showReplies={
+                !isBountiedQuestion ||
+                (!!user && user.id === staticContract.creatorId)
+              }
+              childrenBountyTotal={
+                staticContract.outcomeType == 'BOUNTIED_QUESTION'
+                  ? childrensBounties[parent.id]
+                  : undefined
+              }
+              bets={bets?.filter(
+                (b: Bet) =>
+                  b.replyToCommentId &&
+                  [parent]
+                    .concat(commentsByParent[parent.id] ?? [])
+                    .map((c) => c.id)
+                    .includes(b.replyToCommentId)
+              )}
+              blockedUserIds={blockedUserIds}
+            />
+          ))
+        )}
+      </CommentEditedContext.Provider>
       <div className="relative w-full">
         <VisibilityObserver
           onVisibilityUpdated={onVisibilityUpdated}

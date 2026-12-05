@@ -46,4 +46,31 @@ describe('getModCommentThreadIds', () => {
     ])
     expect([...ids]).toEqual(['kept'])
   })
+
+  it('goes by a label changed since the comments were loaded', () => {
+    const comments = [
+      comment('marked-later'),
+      comment('unmarked-later', { isModComment: true }),
+      comment('answered'),
+      comment('answered1', { replyToCommentId: 'answered' }),
+      comment('still-on', { isModComment: true }),
+      comment('hidden', { hidden: true }),
+    ]
+    const ids = getModCommentThreadIds(comments, {
+      'marked-later': true,
+      'unmarked-later': false,
+      // A reply marked later lifts its thread.
+      answered1: true,
+      // Turning the label on doesn't lift a hidden comment.
+      hidden: true,
+      // A comment that isn't loaded changes nothing.
+      elsewhere: true,
+    })
+    expect([...ids].sort()).toEqual(['answered', 'marked-later', 'still-on'])
+    // Without the changes, the comments' own labels decide.
+    expect([...getModCommentThreadIds(comments)].sort()).toEqual([
+      'still-on',
+      'unmarked-later',
+    ])
+  })
 })

@@ -5,7 +5,7 @@ import { MAX_COMMENT_LENGTH } from 'common/comment'
 import { Col } from 'web/components/layout/col'
 import { CommentInputTextArea } from 'web/components/comments/comment-input'
 import { Modal } from 'web/components/layout/modal'
-import { useEffect, useState } from 'react'
+import { createContext, useContext, useEffect, useState } from 'react'
 import toast from 'react-hot-toast'
 import { User } from 'common/user'
 import { safeLocalStorage } from 'web/lib/util/local'
@@ -13,9 +13,11 @@ import { api } from 'web/lib/api/api'
 import { useAdminOrMod } from 'web/hooks/use-admin'
 import { Title } from 'web/components/widgets/title'
 
+type CommentEdit = Pick<Comment, 'content' | 'isModComment'>
+
 export const EditCommentModal = (props: {
   comment: Comment
-  onEdited: (update: Pick<Comment, 'content' | 'isModComment'>) => void
+  onEdited: (edit: CommentEdit) => void
   contract: Contract
   open: boolean
   setOpen: (open: boolean) => void
@@ -23,6 +25,7 @@ export const EditCommentModal = (props: {
 }) => {
   const key = `edit comment ${props.comment.id}`
   const { comment, user, contract, onEdited, open, setOpen } = props
+  const onListEdited = useContext(CommentEditedContext)
   const [isSubmitting, setIsSubmitting] = useState(false)
   // Mods and admins can turn the "Mod comment" label on or off on their own
   // comments.
@@ -72,10 +75,12 @@ export const EditCommentModal = (props: {
       return
     }
 
-    onEdited({
+    const edit = {
       content,
       isModComment: modCommentChanged ? isModComment : comment.isModComment,
-    })
+    }
+    onEdited(edit)
+    onListEdited?.(comment.id, edit)
 
     setIsSubmitting(false)
     editor.commands.clearContent(true)
@@ -105,3 +110,9 @@ export const EditCommentModal = (props: {
     </Modal>
   )
 }
+
+// A list of comments can provide this to hear when one of them is edited
+// here. Each comment keeps its own copy, so the list would not otherwise know.
+export const CommentEditedContext = createContext<
+  ((commentId: string, edit: CommentEdit) => void) | undefined
+>(undefined)
