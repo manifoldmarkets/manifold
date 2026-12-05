@@ -719,7 +719,8 @@ describe('whether liquidity can go in', () => {
         undefined,
         [],
         {},
-        noFees
+        noFees,
+        'cpmm-multi-2'
       )
       const states = Object.fromEntries(
         [newBetResult, ...otherBetResults].map((r) => [

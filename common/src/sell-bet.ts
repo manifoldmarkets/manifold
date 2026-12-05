@@ -123,7 +123,8 @@ export const getCpmmMultiSellBetInfo = (
     limitProb,
     unfilledBets,
     balanceByUserId,
-    contract.collectedFees
+    contract.collectedFees,
+    contract.mechanism
   )
 
   const { cpmmState, makers, takers, ordersToCancel, totalFees } = newBetResult!
@@ -354,7 +355,8 @@ export const getSaleResultMultiSumsToOne = (
       undefined,
       unfilledBets,
       balanceByUserId,
-      contract.collectedFees
+      contract.collectedFees,
+      contract.mechanism
     )
   const { cpmmState, totalFees } = newBetResult
   const resultProb = getCpmmProbability(cpmmState.pool, cpmmState.p)
