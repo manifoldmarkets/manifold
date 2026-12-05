@@ -113,17 +113,27 @@ export const CommentsTabContent = memo(function CommentsTabContent(props: {
     sort === 'Mod comments'
   )
 
+  // A thread read on its own, because a comment in it was given the label from
+  // a copy whose thread isn't on the page (an old pinned comment). The read
+  // above was made before the label, so it doesn't have this thread.
+  const [labelledThreads, setLabelledThreads] = useState<
+    { parent: ContractComment; replies: ContractComment[] }[]
+  >([])
+
   // Only while that sort is picked: under the others they would sit outside
   // the pages loaded so far.
   const modComments = useMemo(
     () =>
       sort === 'Mod comments'
-        ? (modThreads ?? []).flatMap((t) => [t.parent, ...t.replies])
+        ? [...(modThreads ?? []), ...labelledThreads].flatMap((t) => [
+            t.parent,
+            ...t.replies,
+          ])
         : [],
-    [modThreads, sort]
+    [modThreads, labelledThreads, sort]
   )
 
-  const allComments = useMemo(() => {
+  const loadedComments = useMemo(() => {
     const dynamicComments = threads.flatMap((t) => [t.parent, ...t.replies])
     const highlightedComments = highlightedThreads.flatMap((t) => [
       t.parent,
@@ -154,27 +164,48 @@ export const CommentsTabContent = memo(function CommentsTabContent(props: {
       return true
     })
 
-    // A comment already on the page keeps the copy it has: each comment
-    // holds its own changes on top of that copy, and a swap would undo them
-    // on screen. So the mod threads only add what isn't here yet.
     return uniqBy(
       [
         ...(newComments ?? []),
         ...dynamicComments,
         ...highlightedComments,
         ...freshStaticComments,
-        ...modComments,
       ],
       'id'
     )
-  }, [
-    newComments,
-    staticComments,
-    threads,
-    highlightedThreads,
-    modComments,
-    page,
-  ])
+  }, [newComments, staticComments, threads, highlightedThreads, page])
+
+  // A comment already on the page keeps the copy it has: each comment
+  // holds its own changes on top of that copy, and a swap would undo them
+  // on screen. So the mod threads only add what isn't here yet.
+  const allComments = useMemo(
+    () => uniqBy([...loadedComments, ...modComments], 'id'),
+    [loadedComments, modComments]
+  )
+
+  // The mod threads are a newer read than the copies the page already had.
+  // Where the two disagree on a comment's label, the newer one is kept here,
+  // by comment id, and shown: on every copy of the comment, and in the sort.
+  const [readLabels, setReadLabels] = useState<{
+    [commentId: string]: boolean
+  }>({})
+  useEffect(() => {
+    if (!modThreads) return
+    const read = keyBy(
+      modThreads.flatMap((t) => [t.parent, ...t.replies]),
+      'id'
+    )
+    const onPage = keyBy([...staticPinnedComments, ...loadedComments], 'id')
+    const changed = [...loadedComments, ...staticPinnedComments].filter(
+      (c) => read[c.id] && !!read[c.id].isModComment !== !!c.isModComment
+    )
+    setReadLabels((labels) => ({
+      // A comment an earlier read differed on follows this read, or goes back
+      // to the page's copy when this read doesn't have it.
+      ...mapValues(labels, (_, id) => !!(read[id] ?? onPage[id])?.isModComment),
+      ...mapValues(keyBy(changed, 'id'), (c) => !!read[c.id].isModComment),
+    }))
+  }, [modThreads])
 
   const commentExistsLocally = useMemo(
     () => allComments.some((c) => c.id === highlightCommentId),
@@ -238,20 +269,59 @@ export const CommentsTabContent = memo(function CommentsTabContent(props: {
 
   // Edits saved from this page since it loaded, by comment id. The comments
   // here keep the copies they were loaded with; every copy of an edited
-  // comment shows its edit on top, and the mod sort reads the labels.
+  // comment shows its edit on top.
   const [commentEdits, setCommentEdits] = useState<{
     [commentId: string]: CommentEdit
   }>({})
-  const commentEditsContext = useMemo(
+  const onEdited = useEvent((commentId: string, edit: CommentEdit) => {
+    setCommentEdits((edits) => ({
+      ...edits,
+      [commentId]: { ...edits[commentId], ...edit },
+    }))
+    if (!edit.isModComment) return
+    // The label was added. If the comment's thread isn't on the page, read
+    // it, so the mod sort has the thread to show.
+    const comment = allComments.find((c) => c.id === commentId)
+    const parentId = comment?.replyToCommentId
+    if (comment && (!parentId || allComments.some((c) => c.id === parentId)))
+      return
+    api('comment-thread', { contractId: staticContract.id, commentId })
+      .then(({ parentComment, replyComments }) => {
+        if (parentComment)
+          setLabelledThreads((threads) =>
+            uniqBy(
+              [{ parent: parentComment, replies: replyComments }, ...threads],
+              (t) => t.parent.id
+            )
+          )
+      })
+      // The label is saved and shows on the comment. The sort lacks the thread.
+      .catch((e) => console.error(e))
+  })
+
+  // What each comment shows on top of its loaded copy: a newer label from the
+  // mod threads, then what was saved from this page, which wins.
+  const shownEdits = useMemo(
     () => ({
-      edits: commentEdits,
-      onEdited: (commentId: string, edit: CommentEdit) =>
-        setCommentEdits((edits) => ({
-          ...edits,
-          [commentId]: { ...edits[commentId], ...edit },
-        })),
+      ...mapValues(
+        readLabels,
+        (isModComment): CommentEdit => ({
+          isModComment,
+        })
+      ),
+      ...mapValues(
+        commentEdits,
+        (edit, commentId): CommentEdit =>
+          commentId in readLabels
+            ? { isModComment: readLabels[commentId], ...edit }
+            : edit
+      ),
     }),
-    [commentEdits]
+    [readLabels, commentEdits]
+  )
+  const commentEditsContext = useMemo(
+    () => ({ edits: shownEdits, onEdited }),
+    [shownEdits, onEdited]
   )
 
   // The mod sort goes by the labels the page shows.
@@ -259,9 +329,9 @@ export const CommentsTabContent = memo(function CommentsTabContent(props: {
     () =>
       getModCommentThreadIds(
         allComments,
-        mapValues(commentEdits, (edit) => edit.isModComment)
+        mapValues(shownEdits, (edit) => edit.isModComment)
       ),
-    [allComments, commentEdits]
+    [allComments, shownEdits]
   )
 
   // Threads with a mod comment go first under the mod sort. Both groups then

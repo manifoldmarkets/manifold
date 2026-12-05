@@ -460,6 +460,10 @@ function CommentStatus(props: {
   return <span />
 }
 
+// Comments with a label change on its way to the API, by id. A comment can be
+// on the page twice (pinned, and in its thread), so this is shared.
+const labelChangesInFlight = new Set<string>()
+
 function DotMenu(props: {
   comment: ContractComment
   updateComment: (update: Partial<ContractComment>) => void
@@ -560,6 +564,11 @@ function DotMenu(props: {
             modAction: true,
             closeOnClick: true,
             onClick: async () => {
+              // One change at a time for a comment, whichever copy asks. A
+              // late answer to an earlier click would otherwise show over
+              // a later one.
+              if (labelChangesInFlight.has(comment.id)) return
+              labelChangesInFlight.add(comment.id)
               const isModComment = !comment.isModComment
               try {
                 // Only the label is sent. The wording stays as it is stored.
@@ -573,6 +582,8 @@ function DotMenu(props: {
                   error instanceof Error ? error.message : String(error)
                 )
                 return
+              } finally {
+                labelChangesInFlight.delete(comment.id)
               }
               updateComment({ isModComment })
               onListEdited?.(comment.id, { isModComment })
