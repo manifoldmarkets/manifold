@@ -1,12 +1,24 @@
+import { groupBy } from 'lodash'
+
 import { BANNED_TRADING_USER_IDS } from 'common/envs/constants'
 import {
   MARKET_CREATED_MIN_TRADERS,
   MAX_TROPHY_RANK,
   NET_WORTH_RANK_ACTIVE_DAYS,
   RANKED_TROPHY_DEFINITIONS,
+  RANK_PRIZE_TIERS,
   REFERRAL_MIN_TRADES,
-  getTopMilestone,
+  getRankPrizeRewardId,
+  getRankPrizeTiers,
+  getRankTierPrize,
+  getRankThreshold,
+  getTrophyRankTitle,
 } from 'common/trophies'
+import {
+  RANK_TIER_PRIZES,
+  isEmptyPrizeTotal,
+  totalPrizes,
+} from 'common/trophy-prizes'
 import { EPSILON } from 'common/util/math'
 import {
   createSupabaseDirectClient,
@@ -22,13 +34,35 @@ import {
   trophyLikedCommentsQuery,
 } from 'shared/supabase/trophy-eligibility'
 import { transactWithRetries } from 'shared/transact-with-retries'
+import {
+  getAccountPrizeStanding,
+  payTrophyPrizes,
+  settleTrophyMembershipPrizes,
+} from 'shared/trophy-prizes'
 import { log } from 'shared/utils'
+import { relayTrophyPrizeBroadcasts } from './settle-trophy-prizes'
 
 const valueQueries: Record<string, string> = {
-  // Restrict the indexed bet and order lookups to Whale candidates.
-  'net-worth': `with candidates as materialized (
-      select * from trophy_net_worth_sample
-      where value >= $[threshold] and value < 'Infinity'::numeric
+  // Every Minnow can rank, but only the 25 richest active traders do. A
+  // recent lastBetTime proves activity without a lookup. Below the 25th such
+  // eligible score nobody can make the top 25, so only accounts at or above
+  // it need the indexed bet and order lookups (prod, 29 Nov: ~8,000 fresh
+  // snapshots above Minnow, ~6,000 of them without a recent lastBetTime).
+  'net-worth': `with eligible as materialized (
+      select sample.* from trophy_net_worth_sample sample
+      join users person on person.id = sample.user_id
+      where sample.value >= $[threshold] and sample.value < 'Infinity'::numeric
+        and ${TROPHY_PERSON_FILTER}
+        and not exists (select 1 from trophy_rank_exclusions e where e.user_id = sample.user_id)
+    ), candidates as materialized (
+      select * from eligible
+      where value >= coalesce((
+        select recent.value from eligible recent
+        where recent.last_bet_time between
+          extract(epoch from (now() - make_interval(days => $[activeDays]))) * 1000
+          and extract(epoch from now()) * 1000
+        order by recent.value desc offset ($[maxRank] - 1) limit 1
+      ), $[threshold])
     )
     select n.user_id, n.value from candidates n
     where n.last_bet_time between
@@ -92,6 +126,15 @@ const valueQueries: Record<string, string> = {
       when max(division) >= 2 then 1
       else 0 end as value
     from leagues group by user_id`,
+  // Same whole-mana sum as get-user-achievements.
+  'charity-giveaways': `select user_id, floor(sum(mana_spent)) as value
+    from charity_giveaway_tickets group by user_id`,
+  // Same as get-user-achievements: the best finished season, in whole mana.
+  'best-season': `select l.user_id, floor(max(l.mana_earned)) as value
+    from leagues l
+    join leagues_season_end_times e on e.season = l.season and e.status = 'complete'
+    where l.mana_earned > '-Infinity'::numeric and l.mana_earned < 'Infinity'::numeric
+    group by l.user_id`,
 }
 
 // PostgreSQL numeric sorts NaN above Infinity.
@@ -123,6 +166,13 @@ export async function updateTrophyRanks() {
       log(
         `Raised ${updatedPeaks} net worth peaks from ${snapshot.peakCandidates.length} candidates`
       )
+      // The ranks are published. A prize that fails here is still owed, and
+      // tomorrow's run pays it: best ranks are kept, and a prize pays once.
+      try {
+        await payRankTitlePrizes()
+      } catch (error) {
+        log.error('Failed to pay trophy rank title prizes', { error })
+      }
     } finally {
       await session.one(
         "select pg_advisory_unlock(hashtext('update-trophy-ranks'))"
@@ -130,6 +180,150 @@ export async function updateTrophyRanks() {
     }
   })
   log(`Updated trophy ranks in ${Date.now() - started}ms`)
+}
+
+/**
+ * Pays RANK_TIER_PRIZES to every account whose best rank on a ranked trophy
+ * has reached Super or Mega and hasn't been paid for it: once per account,
+ * trophy and title, the first run after the best rank gets there. Mega also
+ * pays Super. Like a claim, each account is paid in its own transaction with
+ * its row locked, and what its standing leaves empty stays unpaid.
+ */
+export async function payRankTitlePrizes() {
+  const pg = createSupabaseDirectClient()
+  const params = {
+    rankedIds: RANKED_TROPHY_DEFINITIONS.map((def) => def.id),
+    maxRank: MAX_TROPHY_RANK,
+    bannedTradingIds: BANNED_TRADING_USER_IDS,
+  }
+  const peaks = await pg.manyOrNone<{
+    user_id: string
+    trophy_id: string
+    best_rank: number
+    paid_ids: string[]
+    // Tonight's score, which names the title; null once out of the ranks.
+    value: string | null
+  }>(
+    `select peak.user_id, peak.trophy_id, peak.best_rank,
+       array(select r.milestone_id from user_trophy_rewards r
+         where r.user_id = peak.user_id and r.trophy_id = peak.trophy_id) as paid_ids,
+       (select tr.value::text from trophy_ranks tr
+         where tr.user_id = peak.user_id and tr.trophy_id = peak.trophy_id) as value
+     from user_trophy_rank_peaks peak
+     join users person on person.id = peak.user_id
+     where peak.trophy_id in ($[rankedIds:csv]) and peak.best_rank <= $[maxRank]
+       and ${TROPHY_PERSON_FILTER}
+       and not exists (select 1 from trophy_rank_exclusions e where e.user_id = peak.user_id)
+     order by peak.user_id, peak.trophy_id`,
+    params
+  )
+  const owed = peaks.flatMap(
+    ({ user_id, trophy_id, best_rank, paid_ids, value }) => {
+      const definition = RANKED_TROPHY_DEFINITIONS.find(
+        (d) => d.id === trophy_id
+      )
+      const tiers = getRankPrizeTiers(best_rank).filter(
+        (tier) => !paid_ids.includes(getRankPrizeRewardId(tier))
+      )
+      const score = value === null ? undefined : Number(value)
+      return definition && tiers.length
+        ? [{ user_id, definition, tiers, score }]
+        : []
+    }
+  )
+
+  let accounts = 0
+  let prizes = 0
+  let failed = 0
+  const settledUserIds = new Set<string>()
+  for (const [userId, trophies] of Object.entries(groupBy(owed, 'user_id'))) {
+    try {
+      const paid = await pg.tx(async (tx) => {
+        // The same person and exclusion rules as the ranks, checked again
+        // under the lock.
+        const person = await tx.oneOrNone<{ bonus_eligibility: string | null }>(
+          `select person.data->>'bonusEligibility' as bonus_eligibility
+           from users person
+           where person.id = $[userId] and ${TROPHY_PERSON_FILTER}
+             and not exists (select 1 from trophy_rank_exclusions e where e.user_id = person.id)
+           for no key update of person`,
+          { ...params, userId }
+        )
+        if (!person) return []
+        const { effectiveTier, standing } = await getAccountPrizeStanding(
+          tx,
+          userId,
+          person.bonus_eligibility
+        )
+        const paid: string[] = []
+        for (const { definition, tiers, score } of trophies) {
+          const due = tiers
+            .map((tier) => ({
+              rewardId: getRankPrizeRewardId(tier),
+              name: getTrophyRankTitle(definition, tier, score),
+              baseMana: totalPrizes([RANK_TIER_PRIZES[tier]]).mana,
+              prize: getRankTierPrize(tier, standing),
+            }))
+            .filter(({ prize }) => !isEmptyPrizeTotal(prize))
+          if (!due.length) continue
+          const result = await payTrophyPrizes(tx, {
+            userId,
+            trophyId: definition.id,
+            prizes: due,
+            effectiveTier,
+            multiplier: standing.manaMultiplier,
+            // Title prizes pay no freezes.
+            freezeLimit: null,
+            describe: (names) => `Trophy title prize: ${names.join(', ')}`,
+            // The scheduler has no browser sockets: see the relay below.
+            onUserUpdates: () => {},
+          })
+          paid.push(...result.paidRewardIds)
+        }
+        return paid
+      })
+      if (!paid.length) continue
+      accounts++
+      prizes += paid.length
+      // After commit, outside the transaction: grantMembershipDays opens its
+      // own. A part that fails stays pending for settle-trophy-prizes.
+      settledUserIds.add(userId)
+      const { failed: pending } = await settleTrophyMembershipPrizes(pg, {
+        userId,
+      })
+      failed += pending
+      await relayTrophyPrizeBroadcasts([userId])
+    } catch (error) {
+      failed++
+      log.error('Failed to pay trophy rank title prizes to an account', {
+        userId,
+        error: error instanceof Error ? error.message : String(error),
+      })
+    }
+  }
+
+  // A holder whose title prize was recorded on an earlier night, with its
+  // days still pending, is owed nothing new and was passed over above. Its
+  // days are owed all the same.
+  const waiting = await pg.manyOrNone<{ user_id: string }>(
+    `select distinct user_id from user_trophy_rewards
+     where membership_status = 'pending' and milestone_id = any($1::text[])
+     order by user_id`,
+    [RANK_PRIZE_TIERS.map(getRankPrizeRewardId)]
+  )
+  let retried = 0
+  for (const { user_id: userId } of waiting) {
+    if (settledUserIds.has(userId)) continue
+    retried++
+    const result = await settleTrophyMembershipPrizes(pg, { userId })
+    failed += result.failed
+    if (result.settled.some((s) => s.outcome === 'started')) {
+      await relayTrophyPrizeBroadcasts([userId])
+    }
+  }
+  log(
+    `Rank title prizes: paid ${prizes} to ${accounts} accounts, retried ${retried} with days pending, ${failed} failed`
+  )
 }
 
 // Read the portfolio once for both consumers. A null rank identifies a peak
@@ -168,7 +362,7 @@ async function readTrophyRanks(tx: SupabaseTransaction) {
     const rows = await tx.manyOrNone<Score & { rank: number | null }>(
       def.id === 'net-worth' ? withNetWorthPeaks(holders) : holders,
       {
-        threshold: getTopMilestone(def).threshold,
+        threshold: getRankThreshold(def),
         maxRank: MAX_TROPHY_RANK,
         activeDays: NET_WORTH_RANK_ACTIVE_DAYS,
         bannedTradingIds: BANNED_TRADING_USER_IDS,

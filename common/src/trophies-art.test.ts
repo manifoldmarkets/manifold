@@ -12,16 +12,43 @@ import {
 const publicFile = (path: string) =>
   existsSync(resolve(__dirname, '../../web/public' + path))
 
+// Art pending: milestones that show their emoji until badge art is made. Add
+// a new milestone here until its WebP lands; the last test below fails if an
+// entry is left behind.
+const ART_PENDING: readonly string[] = [
+  'starter-views/look-around',
+  'starter-views/window-shopper',
+  'starter-views/sightseer',
+  'starter-views/well-read',
+  ...[
+    'payday',
+    'solid-season',
+    'good-month',
+    'big-month',
+    'breakout',
+    'top-form',
+    'banner-season',
+    'season-to-remember',
+    'record-breaker',
+    'all-time-great',
+  ].map((id) => `best-season/${id}`),
+]
+// Ranked trophies whose Super, Mega and #1 art is still to come. The page
+// falls back to the milestone emoji.
+const RANK_ART_PENDING: readonly string[] = ['best-season']
+
 // Every milestone has badge art (dev-docs/trophies/art-guide.md). The page
 // falls back to the emoji, so a missing image would otherwise go unnoticed.
 describe('trophy badge art', () => {
-  it('exists for every rank tier of every ranked trophy', () => {
+  it('exists for every rank tier of every ranked trophy except those pending', () => {
     const missing = RANKED_TROPHY_DEFINITIONS.flatMap((def) =>
       TROPHY_RANK_TIERS.map(({ tier }) =>
         getTrophyRankBadgeImagePath(def.id, tier)
-      ).filter((path) => !publicFile(path))
+      )
+        .filter((path) => !publicFile(path))
+        .map(() => def.id)
     )
-    expect(missing).toEqual([])
+    expect([...new Set(missing)].sort()).toEqual([...RANK_ART_PENDING].sort())
   })
 
   it('never uses a rank tier name as a milestone id', () => {
@@ -32,12 +59,14 @@ describe('trophy badge art', () => {
     expect(clashes).toEqual([])
   })
 
-  it('exists for every milestone', () => {
-    const missing = TROPHY_DEFINITIONS.flatMap((def) =>
+  // Both ways: a milestone without art must be listed as pending, and a
+  // pending entry must be a defined milestone that still has no art.
+  it('exists for every milestone except those listed as art pending', () => {
+    const withoutArt = TROPHY_DEFINITIONS.flatMap((def) =>
       def.milestones
-        .map((m) => getTrophyBadgeImagePath(def.id, m.id))
-        .filter((path) => !publicFile(path))
+        .filter((m) => !publicFile(getTrophyBadgeImagePath(def.id, m.id)))
+        .map((m) => `${def.id}/${m.id}`)
     )
-    expect(missing).toEqual([])
+    expect(withoutArt.sort()).toEqual([...ART_PENDING].sort())
   })
 })

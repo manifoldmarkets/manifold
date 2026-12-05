@@ -1,12 +1,16 @@
 import { APIError, AuthedUser } from 'api/helpers/endpoint'
 import {
-  STARTER_MIN_TRADE_AMOUNT,
-  StarterStats,
   TrophyClaim,
   TrophyMilestoneRef,
-  isStarterTrophyAccount,
+  TrophyPaidPrize,
+  getAutomaticClaims,
+  getNoPrizeMilestones,
+  isRankPrizeRewardId,
+  mergeTrophyClaims,
+  starterTrophiesLaunched,
 } from 'common/trophies'
-import { SupabaseDirectClient, SupabaseTransaction } from 'shared/supabase/init'
+import { getRecordedPrize } from 'common/trophy-prizes'
+import { SupabaseDirectClient } from 'shared/supabase/init'
 
 // The page sends the profile it is changing. A session that switched accounts
 // after the page loaded must not change the other account's trophies.
@@ -31,12 +35,25 @@ export const convertTrophyClaim = (row: TrophyClaimRow): TrophyClaim => ({
   claimedTime: new Date(row.claimed_time).valueOf(),
 })
 
-type Pg = SupabaseDirectClient | SupabaseTransaction
-
+// The stored claims and the automatic ones (getAutomaticClaims).
 export async function getTrophyClaims(
-  pg: Pg,
+  pg: SupabaseDirectClient,
   userId: string
 ): Promise<TrophyClaim[]> {
+  return (await readTrophyClaims(pg, userId)).claims
+}
+
+// Stored claims are the account's own doing. Automatic ones are the Account
+// Age milestones an older account reached before launch: no evidence of a
+// private stat, and paid nothing.
+export async function readTrophyClaims(
+  pg: SupabaseDirectClient,
+  userId: string
+): Promise<{
+  stored: TrophyClaim[]
+  automatic: TrophyClaim[]
+  claims: TrophyClaim[]
+}> {
   const rows = await pg.manyOrNone<TrophyClaimRow>(
     `select trophy_id, milestone_id, claimed_time
      from user_trophy_milestones
@@ -44,11 +61,26 @@ export async function getTrophyClaims(
      order by claimed_time, trophy_id, milestone_id`,
     [userId]
   )
-  return rows.map(convertTrophyClaim)
+  const user = await pg.oneOrNone<{ created_time: Date }>(
+    `select created_time from users where id = $1`,
+    [userId]
+  )
+  const stored = rows.map(convertTrophyClaim)
+  const automatic = user
+    ? getAutomaticClaims(new Date(user.created_time).valueOf())
+    : []
+  return { stored, automatic, claims: mergeTrophyClaims(stored, automatic) }
 }
 
+export const holdsMilestone = (
+  claims: TrophyMilestoneRef[],
+  trophyId: string,
+  milestoneId: string
+) =>
+  claims.some((c) => c.trophyId === trophyId && c.milestoneId === milestoneId)
+
 export async function getShowcasePins(
-  pg: Pg,
+  pg: SupabaseDirectClient,
   userId: string
 ): Promise<string[] | null> {
   const row = await pg.oneOrNone<{ pins: string[] }>(
@@ -58,82 +90,82 @@ export async function getShowcasePins(
   return row ? row.pins : null
 }
 
-// Paid onboarding milestones, including Newcomer in the Account Age trophy.
+// Milestones whose prize has been paid. The table also holds rank title
+// prizes, which aren't milestones.
 export async function getRewardedMilestones(
-  pg: Pg,
+  pg: SupabaseDirectClient,
   userId: string
 ): Promise<TrophyMilestoneRef[]> {
   const rows = await pg.manyOrNone<{ trophy_id: string; milestone_id: string }>(
     `select trophy_id, milestone_id from user_trophy_rewards where user_id = $1`,
     [userId]
   )
-  return rows.map((r) => ({
-    trophyId: r.trophy_id,
-    milestoneId: r.milestone_id,
-  }))
+  return rows
+    .filter((r) => !isRankPrizeRewardId(r.milestone_id))
+    .map((r) => ({ trophyId: r.trophy_id, milestoneId: r.milestone_id }))
 }
 
-// Whether the account gets onboarding rewards, or null if there is no such user.
-export async function getIsStarterTrophyAccount(
-  pg: Pg,
+// What each paid milestone gave, for its owner's cards. Rows from before
+// prizes were recorded (starter mana on dev) have no amounts and are left out.
+export async function getPaidMilestonePrizes(
+  pg: SupabaseDirectClient,
   userId: string
-): Promise<boolean | null> {
-  const row = await pg.oneOrNone<{ created_time: Date }>(
-    `select created_time from users where id = $1`,
+): Promise<TrophyPaidPrize[]> {
+  const rows = await pg.manyOrNone<{
+    trophy_id: string
+    milestone_id: string
+    mana: string
+    freezes: number | null
+    membership_tier: string | null
+    membership_days: number | null
+    membership_status: string
+    membership_outcome: string | null
+    membership_granted_ms: string | null
+  }>(
+    `select trophy_id, milestone_id, mana, freezes, membership_tier,
+       membership_days, membership_status, membership_outcome,
+       membership_granted_ms
+     from user_trophy_rewards
+     where user_id = $1 and mana is not null`,
     [userId]
   )
-  if (!row) return null
-  return isStarterTrophyAccount(new Date(row.created_time).valueOf())
+  return rows
+    .filter((r) => !isRankPrizeRewardId(r.milestone_id))
+    .map((r) => ({
+      trophyId: r.trophy_id,
+      milestoneId: r.milestone_id,
+      prize: getRecordedPrize({
+        mana: r.mana,
+        freezes: r.freezes,
+        membershipTier: r.membership_tier,
+        membershipDays: r.membership_days,
+        membershipStatus: r.membership_status,
+        membershipOutcome: r.membership_outcome,
+        membershipGrantedMs: r.membership_granted_ms,
+      }),
+    }))
 }
 
-// The highest starter threshold is 25, so the account's first bets are enough.
-// The cap keeps the cost flat for an account with a long history: each bet is
-// a heap read, and 5,000 cold reads took 6 s on prod (22 Nov 2026).
-const STARTER_STATS_BET_LIMIT = 500
-
-// Counts for the "Getting started" trophies (see STARTER_STAT_KEYS), from
-// the account's first bets: a market-day counts when the account's buys in
-// that market that Pacific day, not via the API and in a mana market, add up
-// to M10 or more. A purchase split across answers adds up; sells (negative
-// amounts) and redemptions don't count. A limit order counts on the day it
-// was placed, once its fills reach M10.
-export async function getStarterStats(
-  pg: Pg,
+// The marker commits with the historical claims and zero-prize rows, so a
+// request that sees it can safely offer all the remaining starter prizes.
+export async function getStarterTrophyAccess(
+  pg: SupabaseDirectClient,
   userId: string
-): Promise<StarterStats> {
-  const row = await pg.one<{ trades: number; markets: number; days: number }>(
-    `with first_bets as (
-       select b.contract_id, b.amount, b.created_time, b.is_redemption, b.is_api
-       from contract_bets b
-       where b.user_id = $1
-       order by b.created_time, b.bet_id
-       limit $2
-     ),
-     market_days as (
-       select
-         fb.contract_id,
-         (fb.created_time at time zone 'America/Los_Angeles')::date as day
-       from first_bets fb
-       join contracts c on c.id = fb.contract_id
-       where fb.amount > 0
-         and not coalesce(fb.is_redemption, false)
-         and not coalesce(fb.is_api, false)
-         and c.token = 'MANA'
-       group by 1, 2
-       -- Amounts are floats: legs of a split M10 purchase can sum to
-       -- 9.99999999999999.
-       having sum(fb.amount) >= $3 - 1e-6
-     )
-     select
-       count(*)::int as trades,
-       count(distinct contract_id)::int as markets,
-       count(distinct day)::int as days
-     from market_days`,
-    [userId, STARTER_STATS_BET_LIMIT, STARTER_MIN_TRADE_AMOUNT]
+) {
+  const user = await pg.oneOrNone<{ created_time: Date; processed: boolean }>(
+    `select u.created_time,
+       exists (select 1 from trophy_starter_backfill b where b.user_id = u.id) as processed
+     from users u where u.id = $1`,
+    [userId]
+  )
+  if (!user) return null
+  const isStarterAccount = starterTrophiesLaunched(
+    new Date(user.created_time).valueOf()
   )
   return {
-    starterTrades: row.trades,
-    starterMarkets: row.markets,
-    starterDays: row.days,
+    isStarterAccount,
+    noPrize: getNoPrizeMilestones(new Date(user.created_time).valueOf()),
+    starterReady:
+      starterTrophiesLaunched() && (isStarterAccount || user.processed),
   }
 }

@@ -1,7 +1,8 @@
 // The Trophies tab and the profile showcase sit in different parts of the
-// profile page, and the showcase is only mounted while the profile header is
-// expanded. "Pin to profile" on a trophy card leaves a request here and fires
-// a window event: the profile page expands its header on the event, and the
+// profile page, and on a banned or deleted account the showcase is only
+// mounted while the profile header is expanded. "Pin to profile" on a trophy
+// card leaves a request here and fires a window event: the profile page
+// expands its header on the event if the showcase is hidden, and the
 // showcase takes the request when it hears the event or when it mounts.
 export const OPEN_SHOWCASE_PICKER_EVENT = 'open-showcase-picker'
 

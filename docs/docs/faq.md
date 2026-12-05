@@ -46,7 +46,7 @@ If a market doesn't exist... [Create a market yourself!](https://manifold.market
 
 ### What is mana (M)?
 
-Mana (M) is the play-money currency used to bet on Manifold Markets. It **cannot be converted to cash**. All users start with M1000 for free.
+Mana (M) is the play-money currency used to bet on Manifold Markets. It **cannot be converted to cash**. All users start with M500 for free.
 
 Mana can be used to create, subsidise, and bet on markets.
 
@@ -78,7 +78,7 @@ Polls don't count toward the weekly quests.
   Refer new users to Manifold and earn M1000 when they sign up using your referral link.
 
 - **Signup bonus** -
-  Every new account starts with M1000. No verification is needed — identity verification is optional and only required to enter prize drawings.
+  Every new account starts with M500. No verification is needed — identity verification is optional and only required to enter prize drawings.
 
 You can find all available quests by navigating to your profile page and clicking on the streak/quest button.
 
@@ -430,4 +430,4 @@ Manifold Markets believes users should have autonomy over their own markets as m
 
 ### Can you play Manifold Markets for free?
 
-Yes, Manifold is a free to play social prediction game. All users start with M1000 and can earn more through trading, quests, and referrals. Users may choose to buy additional mana, although it is not necessary.
+Yes, Manifold is a free to play social prediction game. All users start with M500 and can earn more through trading, trophies, quests, and referrals. Users may choose to buy additional mana, although it is not necessary.

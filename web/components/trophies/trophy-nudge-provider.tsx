@@ -1,16 +1,27 @@
 import Link from 'next/link'
+import { useRouter } from 'next/router'
 import { createContext, ReactNode, useContext, useEffect } from 'react'
 import toast from 'react-hot-toast'
 
-import { getTrophyClaimReward, selectTrophyUnlockToasts } from 'common/trophies'
+import {
+  TROPHY_DEFINITIONS,
+  getClaimedMilestoneIds,
+  getStarterStatCap,
+  getTrophyClaimPrize,
+  isStarterTrophy,
+  selectTrophyUnlockToasts,
+} from 'common/trophies'
 import { useClaimableTrophies } from 'web/hooks/use-claimable-trophies'
 import { useIsPageVisible } from 'web/hooks/use-page-visible'
-import { useTrophyRewardMultiplier } from 'web/hooks/use-trophy-reward-multiplier'
+import { useTrophyPrizeAccount } from 'web/hooks/use-trophy-prize-account'
 import { refreshUserTrophies } from 'web/hooks/use-user-trophies'
-import { formatTrophyReward } from './trophy-reward-chip'
+import { formatPrizeText } from './trophy-prize-chip'
 
 const NAV_FRESH_MS = 5 * 60_000
 const BET_REFRESH_MS = 30_000
+// A market page records its view as it loads; the API queues the write.
+// If it lands later still, the next page change reads it.
+const VIEW_RECORD_DELAY_MS = 5_000
 
 export function TrophyNudgeProvider(props: { children: ReactNode }) {
   const { user, achievements, trophies, ready, loading, refreshAchievements } =
@@ -18,9 +29,23 @@ export function TrophyNudgeProvider(props: { children: ReactNode }) {
   const userId = user?.id
   const username = user?.username
   const lastBetTime = user?.lastBetTime ?? 0
-  const hasStarterStats = !!trophies?.starter
-  const multiplier = useTrophyRewardMultiplier()
+  // Getting Started trophies with a milestone left to claim. Once every one is
+  // claimed, there's nothing to read again for.
+  const starterLeft = trophies?.starter
+    ? TROPHY_DEFINITIONS.filter((d) => {
+        if (!isStarterTrophy(d)) return false
+        const ids = getClaimedMilestoneIds(trophies.claims, d.id)
+        return d.milestones.some((m) => !ids.has(m.id))
+      })
+    : []
+  const hasStarterStats = starterLeft.length > 0
+  const prizeAccount = useTrophyPrizeAccount()
   const visible = useIsPageVisible()
+  const { asPath } = useRouter()
+  const viewsPending =
+    !!trophies?.starter &&
+    starterLeft.some((d) => d.statKey === 'starterViews') &&
+    trophies.starter.starterViews < getStarterStatCap('starterViews')
 
   useEffect(() => {
     if (!userId) {
@@ -51,6 +76,25 @@ export function TrophyNudgeProvider(props: { children: ReactNode }) {
     const timer = setTimeout(refresh, delay)
     return () => clearTimeout(timer)
   }, [userId, lastBetTime, loading, refreshAchievements, hasStarterStats])
+
+  // Opening markets counts for Markets Viewed, and no bet follows to trigger
+  // a read. So while a Markets Viewed milestone is left, read the Getting
+  // Started stats again shortly after each page change, at most every 30 s.
+  // A change inside those 30 s waits for the end of them rather than being
+  // dropped, so the last market opened still shows its toast.
+  useEffect(() => {
+    if (!userId || !viewsPending || session?.userId !== userId) return
+    const current = session
+    const delay = Math.max(
+      VIEW_RECORD_DELAY_MS,
+      (current.nextViewRefreshAt ?? 0) - Date.now()
+    )
+    const timer = setTimeout(() => {
+      current.nextViewRefreshAt = Date.now() + BET_REFRESH_MS
+      void refreshUserTrophies(userId)
+    }, delay)
+    return () => clearTimeout(timer)
+  }, [userId, viewsPending, asPath])
 
   useEffect(() => {
     if (
@@ -101,14 +145,17 @@ export function TrophyNudgeProvider(props: { children: ReactNode }) {
         </Link>
       ))
     for (const { definition, milestone } of milestones) {
-      const amount = getTrophyClaimReward(
-        definition,
-        milestone,
-        trophies.rewarded,
-        multiplier
-      )
-      const claim =
-        amount > 0 ? `claim ${formatTrophyReward(amount)}` : 'claim trophy'
+      const prize = prizeAccount
+        ? formatPrizeText(
+            getTrophyClaimPrize(
+              definition,
+              milestone,
+              trophies.rewarded,
+              prizeAccount
+            )
+          )
+        : []
+      const claim = prize.length ? `claim ${prize.join(' + ')}` : 'claim trophy'
       showToast(
         `${milestone.emoji} Trophy unlocked: ${milestone.name} · ${claim}`
       )
@@ -120,7 +167,7 @@ export function TrophyNudgeProvider(props: { children: ReactNode }) {
         } ready to claim`
       )
     }
-  }, [userId, username, trophies, achievements, ready, multiplier, visible])
+  }, [userId, username, trophies, achievements, ready, prizeAccount, visible])
 
   return (
     <TrophyCountContext.Provider value={ready.length}>
@@ -139,6 +186,7 @@ let session:
       userId: string
       lastBetTime: number
       nextRefreshAt: number
+      nextViewRefreshAt?: number
       seen?: Set<string>
     }
   | undefined

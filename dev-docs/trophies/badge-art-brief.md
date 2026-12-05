@@ -12,7 +12,7 @@ Use subtle rim light in the tier accent. Green is emerald, teal is turquoise, bl
 
 Work from the first milestone to the last. Match the preceding image's motif, camera angle, proportions, material and lighting. Develop the subject at each step so that its place in the sequence is clear and the top milestone is unmistakably the grandest. For Net Worth, for example, two bubbles beside a minnow grow into a towering spout over a breaching whale.
 
-For each of the seven trophies in `rankPins.trophies`, use its finished top subject as the reference for all three rank pins. Follow `rankPins.tiers` for the silver star and sparkles on Super, golden star and aura on Mega, and clearly visible golden crown on #1.
+For each trophy in `rankPins.trophies`, use its finished top subject as the reference for all three rank pins. Follow `rankPins.tiers` for the silver star and sparkles on Super, golden star and aura on Mega, and clearly visible golden crown on #1.
 
 ## Delivery
 

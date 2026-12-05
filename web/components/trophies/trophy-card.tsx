@@ -6,33 +6,50 @@ import {
   ChevronLeftIcon,
   ChevronRightIcon,
 } from '@heroicons/react/solid'
+import { QuestionMarkCircleIcon } from '@heroicons/react/outline'
 
 import {
   type ComputedTrophyProgress,
   type TrophyDefinition,
   type TrophyMilestone,
   type TrophyMilestoneRef,
+  type TrophyPaidPrize,
+  type TrophyPrizeAccount,
   type TrophyRank,
   type TrophyRankPeak,
   type TrophyRankTier,
-  MAX_TROPHY_RANK,
   formatLeagueRemaining,
   getPeakRankTier,
+  getRankMilestone,
   getTopMilestone,
   getTrophyRankTier,
-  getTrophyRankTitle,
+  hasRankPinArt,
   formatTrophyValue,
   getAccountAnniversaryTime,
+  getMilestonePrizesFor,
   getTrophyBadgeImagePath,
-  getTrophyClaimReward,
+  getTrophyClaimPrize,
+  getTrophyCollectPrize,
   isMilestoneReached,
 } from 'common/trophies'
+import {
+  EMPTY_PRIZE_TOTAL,
+  TrophyPrizeTotal,
+  isEmptyPrizeTotal,
+} from 'common/trophy-prizes'
 import { Col } from 'web/components/layout/col'
 import { Row } from 'web/components/layout/row'
 import { Tooltip } from 'web/components/widgets/tooltip'
 import { TrophyBadgeImage } from 'web/components/trophies/trophy-badge-image'
-import { TrophyRankChip, TrophyRankRing, formatRankValue } from './trophy-rank'
-import { TrophyRewardChip, formatTrophyReward } from './trophy-reward-chip'
+import { TrophyRankChip, TrophyRankRing } from './trophy-rank'
+import {
+  PrizeChipParts,
+  PrizeExplanation,
+  TrophyPrizeChip,
+  getPrizeChipParts,
+  getPrizeScreenReaderText,
+} from './trophy-prize-chip'
+import { TrophyInfoModal } from './trophy-info-modal'
 import { TROPHY_TIER_STYLES } from 'web/components/trophies/trophy-styles'
 import { useIsVisible } from 'web/hooks/use-is-visible'
 
@@ -44,10 +61,12 @@ export function TrophyGrid(props: {
   previousBestNetWorth?: TrophyMilestone | null
   claimedIdsByTrophy: Map<string, Set<string>>
   rewarded: TrophyMilestoneRef[]
+  // What each paid milestone gave. The owner's only.
+  paidPrizes?: TrophyPaidPrize[]
   isOwnProfile?: boolean
-  // The viewer's reward multiplier, to show what a milestone pays them. Set
-  // only for the owner of a new account.
-  rewardMultiplier?: number
+  // The owner's standing, to show what each milestone pays them. Not set on
+  // someone else's profile, which shows no prizes.
+  prizeAccount?: TrophyPrizeAccount
   onClaim?: (trophyId: string, milestoneId: string) => void
   claimingId?: string | null
   justClaimedId?: string | null
@@ -61,7 +80,7 @@ export function TrophyGrid(props: {
     claimedIdsByTrophy,
     rewarded,
     isOwnProfile,
-    rewardMultiplier,
+    prizeAccount,
     onClaim,
     claimingId,
     justClaimedId,
@@ -87,10 +106,14 @@ export function TrophyGrid(props: {
             progress={progress}
             rank={props.ranks.find((r) => r.trophyId === def.id)}
             peakTier={getPeakRankTier(props.rankPeaks, def.id)}
+            peakRank={
+              props.rankPeaks.find((p) => p.trophyId === def.id)?.bestRank
+            }
             claimedIds={claimedIdsByTrophy.get(def.id) ?? EMPTY_SET}
             rewarded={rewarded}
+            paidPrizes={props.paidPrizes}
             isOwnProfile={isOwnProfile}
-            rewardMultiplier={rewardMultiplier}
+            prizeAccount={prizeAccount}
             onClaim={onClaim}
             claimingId={claimingId}
             justClaimed={justClaimedId === def.id}
@@ -109,12 +132,14 @@ export function TrophyCard(props: {
   definition: TrophyDefinition
   rank?: TrophyRank
   peakTier: TrophyRankTier | null
+  peakRank?: number
   previousBestNetWorth?: TrophyMilestone | null
   progress: ComputedTrophyProgress
   claimedIds: Set<string>
   rewarded: TrophyMilestoneRef[]
+  paidPrizes?: TrophyPaidPrize[]
   isOwnProfile?: boolean
-  rewardMultiplier?: number
+  prizeAccount?: TrophyPrizeAccount
   onClaim?: (trophyId: string, milestoneId: string) => void
   claimingId?: string | null
   justClaimed?: boolean
@@ -125,11 +150,13 @@ export function TrophyCard(props: {
     definition,
     rank,
     peakTier,
+    peakRank,
     progress,
     claimedIds,
     rewarded,
+    paidPrizes,
     isOwnProfile,
-    rewardMultiplier,
+    prizeAccount,
     onClaim,
     claimingId,
     justClaimed,
@@ -162,9 +189,16 @@ export function TrophyCard(props: {
   const heldTier = getTrophyRankTier(rank?.rank)
   // A visitor can see a nightly title even before the owner claims a milestone.
   const rankOnly = !shown.length && (heldTier || peakTier)
+  // Ranks reach every tier: show the one the score has reached.
   const viewing =
-    shown[viewingIdx] ?? (rankOnly ? getTopMilestone(definition) : undefined)
+    shown[viewingIdx] ??
+    (rankOnly
+      ? rank
+        ? getRankMilestone(definition, rank.value)
+        : highestMilestone ?? milestones[0]
+      : undefined)
   const [hasBeenVisible, setHasBeenVisible] = useState(false)
+  const [infoOpen, setInfoOpen] = useState(false)
   const { ref } = useIsVisible(
     () => setHasBeenVisible(true),
     true,
@@ -187,20 +221,49 @@ export function TrophyCard(props: {
   const isReached = isMilestoneReached(viewing, currentValue)
   const isClaimed = claimedIds.has(viewing.id)
   const earned = isEarned(viewing)
-  const rewardAmount = getTrophyClaimReward(
-    definition,
-    viewing,
-    rewarded,
-    rewardMultiplier ?? 0
+  // What a claim would collect: this milestone's prize and those of unpaid
+  // lower ones. Collecting on a milestone claimed earlier pays only for
+  // claimed ones (claim-trophy doesn't check the stat again then); Net Worth
+  // is claimed afresh each time. Only the owner sees prizes.
+  const claimPrize = !(isOwnProfile && prizeAccount)
+    ? EMPTY_PRIZE_TOTAL
+    : isClaimed && !isNetWorth
+    ? getTrophyCollectPrize(
+        definition,
+        viewing,
+        claimedIds,
+        rewarded,
+        prizeAccount
+      )
+    : getTrophyClaimPrize(definition, viewing, rewarded, prizeAccount)
+  const unpaidPrize = !isEmptyPrizeTotal(claimPrize)
+  // A milestone still ahead shows its own prize. Its freezes are the room
+  // left under the shop limit today, so they can shrink as freezes are
+  // collected elsewhere.
+  const isPaid = rewarded.some(
+    (r) => r.trophyId === definition.id && r.milestoneId === viewing.id
   )
-  const unpaidReward = rewardAmount > 0
+  const ownPrize =
+    isOwnProfile && prizeAccount && !isPaid
+      ? getMilestonePrizesFor(definition, [viewing], prizeAccount)[0]?.prize
+      : undefined
+  const chipPrize = isReached ? claimPrize : ownPrize ?? EMPTY_PRIZE_TOTAL
+  // What this milestone paid when it was claimed. Only the owner gets these.
+  const paidPrize = (isOwnProfile ? paidPrizes : undefined)?.find(
+    (p) => p.trophyId === definition.id && p.milestoneId === viewing.id
+  )?.prize
+  const showCollect =
+    isClaimed &&
+    !!isOwnProfile &&
+    unpaidPrize &&
+    (!isNetWorth || isReached) &&
+    !!onClaim
   const style = TROPHY_TIER_STYLES[viewing.tier]
   const canGoLeft = viewingIdx > 0
   const canGoRight = viewingIdx < shown.length - 1
-  const progressPct =
-    viewing.threshold > 0
-      ? Math.max(0, Math.min(currentValue / viewing.threshold, 1))
-      : 1
+  // Net Worth can fall below a tier claimed earlier; other stats count a
+  // claimed tier as done.
+  const done = isReached || (isClaimed && !isNetWorth)
 
   const badge = (
     <TrophyRankRing tier={heldTier}>
@@ -215,7 +278,10 @@ export function TrophyCard(props: {
           trophyId={definition.id}
           milestone={viewing}
           rankTier={
-            viewing.tier === 'prismatic' && (!isNetWorth || earned)
+            rank &&
+            viewing.id === getTopMilestone(definition).id &&
+            hasRankPinArt(definition, rank.value) &&
+            (!isNetWorth || earned)
               ? heldTier
               : null
           }
@@ -224,6 +290,37 @@ export function TrophyCard(props: {
         />
       </span>
     </TrophyRankRing>
+  )
+  // Click the badge or the name to see what the trophy is for.
+  const openInfo = () => setInfoOpen(true)
+  const info = (
+    <TrophyInfoModal
+      definition={definition}
+      milestone={viewing}
+      open={infoOpen}
+      setOpen={setInfoOpen}
+    />
+  )
+  const badgeButton = (
+    <button
+      type="button"
+      className="rounded-full transition-transform hover:scale-105 motion-reduce:transition-none motion-reduce:hover:scale-100"
+      onClick={openInfo}
+      aria-label={`About ${definition.label}`}
+    >
+      {badge}
+    </button>
+  )
+  // A visible cue that the card opens help; the badge and name do the same.
+  const helpButton = (
+    <button
+      type="button"
+      className="text-ink-500 hover:text-ink-700 hover:bg-ink-100 absolute right-1.5 top-1.5 z-10 rounded-full p-1 transition-colors"
+      onClick={openInfo}
+      aria-label={`Help: ${definition.label}`}
+    >
+      <QuestionMarkCircleIcon className="h-5 w-5" />
+    </button>
   )
   const rankLabel =
     heldTier && rank ? (
@@ -234,28 +331,34 @@ export function TrophyCard(props: {
         rank={rank.rank}
         value={rank.value}
       />
-    ) : peakTier ? (
-      <span className="text-ink-500 text-xs">
-        Peak: {getTrophyRankTitle(definition, peakTier)}
-      </span>
+    ) : peakTier && peakRank ? (
+      <span className="text-ink-500 text-xs">Best rank: #{peakRank}</span>
     ) : null
   if (rankOnly)
     return (
-      <Col className="bg-canvas-0 items-center gap-2 rounded-2xl px-3 pb-3 pt-5">
-        {badge}
+      <Col className="bg-canvas-0 relative items-center gap-2 rounded-2xl px-3 pb-3 pt-5">
+        {info}
+        {helpButton}
+        {badgeButton}
         {rankLabel}
-        <span className="text-ink-500 text-center text-xs">
-          {definition.label}
-          {best && ` · Best: ${best.name}`}
+        <span className="text-ink-700 text-center text-xs leading-snug">
+          {definition.description}
         </span>
+        {best && (
+          <span className="text-ink-500 text-center text-xs">
+            Best: {best.name}
+          </span>
+        )}
       </Col>
     )
 
   return (
     <Col ref={ref} className="bg-canvas-0 relative overflow-hidden rounded-2xl">
+      {info}
+      {helpButton}
       <div className="relative">
         <div className="flex items-center justify-center px-6 pb-2 pt-5">
-          {badge}
+          {badgeButton}
         </div>
 
         <button
@@ -288,23 +391,30 @@ export function TrophyCard(props: {
 
       <Col className="items-center gap-1.5 px-3 pb-3 pt-1">
         {rankLabel}
-        <span
+        <button
+          type="button"
+          onClick={openInfo}
           className={clsx(
-            'text-base font-bold',
+            'text-base font-bold hover:underline',
             earned ? style.textColor : 'text-ink-400'
           )}
         >
           {viewing.name}
-        </span>
+        </button>
 
+        <span className="text-ink-700 text-center text-xs leading-snug">
+          {definition.description}
+        </span>
         <span className="text-ink-500 text-center text-xs">
-          {definition.label}
-          {' · '}
-          {formatStat(definition, currentValue, accountCreatedTime)}
+          {formatProgress(
+            definition,
+            currentValue,
+            viewing,
+            done,
+            accountCreatedTime
+          )}
           {best && ` · Best: ${best.name}`}
         </span>
-
-        {!isClaimed && <TrophyRewardChip amount={rewardAmount} />}
 
         <MilestoneDots
           milestones={shown}
@@ -313,26 +423,14 @@ export function TrophyCard(props: {
           onSelect={setViewingIdx}
         />
 
-        {definition.ranked && isOwnProfile && !heldTier && !peakTier && (
-          <span className="text-ink-500 text-center text-[11px]">
-            Top {MAX_TROPHY_RANK} with at least{' '}
-            {formatRankValue(definition, getTopMilestone(definition).threshold)}
-            : {getTrophyRankTitle(definition, 'super')}
-          </span>
+        {isClaimed ? (
+          // A Collect button shows the prize itself.
+          !showCollect && (
+            <ClaimedLine prize={paidPrize} textColor={style.textColor} />
+          )
+        ) : (
+          <TrophyPrizeChip prize={chipPrize} />
         )}
-
-        <div className="bg-ink-200 h-1 w-full overflow-hidden rounded-full">
-          <div
-            className={clsx(
-              'h-full rounded-full bg-gradient-to-r transition-all',
-              style.gradient
-            )}
-            style={{
-              width: `${progressPct * 100}%`,
-              opacity: earned ? 1 : 0.4,
-            }}
-          />
-        </div>
 
         {isOwnProfile && isReached && !isClaimed && onClaim ? (
           <button
@@ -347,69 +445,82 @@ export function TrophyCard(props: {
           >
             {claiming ? 'Claiming...' : `Claim ${viewing.name}`}
           </button>
-        ) : isClaimed ? (
-          // An unpaid reward comes first, even right after a claim.
-          isOwnProfile &&
-          unpaidReward &&
-          (!isNetWorth || isReached) &&
-          onClaim ? (
+        ) : showCollect && onClaim ? (
+          // An unpaid prize comes first, even right after a claim.
+          <Tooltip
+            text={<PrizeExplanation prize={claimPrize} />}
+            className="mt-1 block w-full"
+            showOnFocus
+          >
             <button
               className={clsx(
-                'mt-1 w-full rounded-lg bg-gradient-to-r py-1.5 text-xs font-semibold transition-all',
+                'flex w-full flex-wrap justify-center gap-x-1 rounded-lg bg-gradient-to-r px-2 py-1.5 text-xs font-semibold leading-tight transition-all',
                 claimingId ? 'cursor-wait opacity-75' : 'hover:brightness-110',
                 style.gradient,
                 style.buttonText
               )}
               onClick={() => onClaim(definition.id, viewing.id)}
               disabled={!!claimingId}
+              aria-label={`Collect. ${getPrizeScreenReaderText(claimPrize)}`}
             >
-              {claiming
-                ? 'Collecting...'
-                : `Collect ${formatTrophyReward(rewardAmount)}`}
-            </button>
-          ) : justClaimed && onPinToProfile ? (
-            <button
-              className={clsx(
-                'mt-1 w-full rounded-lg bg-gradient-to-r py-1.5 text-xs font-semibold transition-all hover:brightness-110',
-                style.gradient,
-                style.buttonText
+              {claiming ? (
+                'Collecting...'
+              ) : (
+                <>
+                  <span>Collect</span>
+                  <PrizeChipParts parts={getPrizeChipParts(claimPrize)} />
+                </>
               )}
-              onClick={() => onPinToProfile(definition.id)}
-            >
-              Pin to profile
             </button>
-          ) : (
-            <Row className="mt-0.5 items-center gap-1 text-[11px]">
-              <CheckCircleIcon
-                className={clsx('h-3.5 w-3.5', style.textColor)}
-              />
-              <span className={clsx('font-medium', style.textColor)}>
-                Claimed
-              </span>
-            </Row>
-          )
-        ) : isReached ? (
-          <span className="text-ink-400 text-[11px]">
-            {isOwnProfile ? 'Reached' : 'Not claimed yet'}
-          </span>
-        ) : (
-          <span className="text-ink-400 text-center text-[11px]">
-            {formatRemaining(
-              definition,
-              currentValue,
-              viewing.threshold,
-              definition.unit === 'years' && accountCreatedTime
-                ? getAccountAnniversaryTime(
-                    accountCreatedTime,
-                    viewing.threshold
-                  )
-                : undefined
+          </Tooltip>
+        ) : isClaimed && justClaimed && onPinToProfile ? (
+          <button
+            className={clsx(
+              'mt-1 w-full rounded-lg bg-gradient-to-r py-1.5 text-xs font-semibold transition-all hover:brightness-110',
+              style.gradient,
+              style.buttonText
             )}
-            {definition.unit !== 'league' && ' to go'}
-          </span>
+            onClick={() => onPinToProfile(definition.id)}
+          >
+            Pin to profile
+          </button>
+        ) : (
+          !isClaimed &&
+          isReached && (
+            <span className="text-ink-400 text-[11px]">
+              {isOwnProfile ? 'Reached' : 'Not claimed yet'}
+            </span>
+          )
         )}
       </Col>
     </Col>
+  )
+}
+
+// "3d Pro claimed" with what the milestone paid, or just "Claimed".
+function ClaimedLine(props: {
+  prize: TrophyPrizeTotal | undefined
+  textColor: string
+}) {
+  const { prize, textColor } = props
+  const parts = prize ? getPrizeChipParts(prize) : []
+  return (
+    <Row
+      className={clsx(
+        'items-center justify-center gap-1 text-center text-xs font-semibold',
+        parts.length ? 'text-teal-700' : textColor
+      )}
+    >
+      <CheckCircleIcon className="h-3.5 w-3.5 shrink-0" />
+      {parts.length ? (
+        <span className="flex flex-wrap justify-center gap-x-1">
+          <PrizeChipParts parts={parts} />
+          <span>claimed</span>
+        </span>
+      ) : (
+        'Claimed'
+      )}
+    </Row>
   )
 }
 
@@ -466,6 +577,44 @@ function formatStat(
   if (def.formatPrefix || def.unit === 'league')
     return formatTrophyValue(def, value)
   return `${formatTrophyValue(def, value)} ${def.unit}`
+}
+
+// Progress toward one milestone: "21/25 trades, 4 to go", or "25/25 trades"
+// once done.
+function formatProgress(
+  def: TrophyDefinition,
+  current: number,
+  milestone: TrophyMilestone,
+  done: boolean,
+  accountCreatedTime?: number
+) {
+  const target = milestone.threshold
+  if (def.unit === 'league' || def.unit === 'years') {
+    const now = formatStat(def, current, accountCreatedTime)
+    if (done) return now
+    const remaining = formatRemaining(
+      def,
+      current,
+      target,
+      def.unit === 'years' && accountCreatedTime
+        ? getAccountAnniversaryTime(accountCreatedTime, target)
+        : undefined
+    )
+    if (def.unit === 'years') return `${now}, ${remaining} to go`
+    // The league stat is the best division reached, not the current one.
+    return current >= 1
+      ? `Best: ${now} · needs ${remaining}`
+      : `Needs ${remaining}`
+  }
+  const unit = def.formatPrefix ? '' : ` ${def.unit}`
+  const shown = done ? target : Math.min(current, target)
+  const fraction = `${formatTrophyValue(def, shown)}/${formatTrophyValue(
+    def,
+    target,
+    'up'
+  )}${unit}`
+  if (done) return fraction
+  return `${fraction}, ${formatRemaining(def, current, target)} to go`
 }
 
 // Days left until the anniversary when given, so the countdown is exact.

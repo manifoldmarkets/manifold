@@ -109,8 +109,11 @@ export async function loadUserAchievements(
       result?.largest_unprofitable_trade_value ?? 0
     ),
     longestBettingStreak: Number(result?.longest_betting_streak ?? 0),
+    streakFreezesUsed: Number(result?.streak_freezes_used ?? 0),
     modTicketsResolved: Number(result?.mod_tickets_resolved ?? 0),
     charityDonatedMana: Number(result?.charity_donated_mana ?? 0),
+    charityGiveawayMana: Number(result?.charity_giveaway_mana ?? 0),
+    bestSeasonEarnings: Number(result?.best_season_earnings ?? 0),
     ranks,
   }
 }
@@ -204,15 +207,21 @@ type StatsRow = {
   largest_profitable_trade_value: number | null
   largest_unprofitable_trade_value: number | null
   longest_betting_streak: number | null
+  streak_freezes_used: number | null
   mod_tickets_resolved: number | null
   charity_donated_mana: number | null
+  charity_giveaway_mana: number | null
+  best_season_earnings: number | null
   ranks_json: Partial<Record<RankKey, number | null>> | null
 }
 
 // Every part reads only this user's rows through an index on the user.
 const STATS_QUERY = `with
   creators as (
-    select (data->'creatorTraders'->>'allTime')::int as creator_traders
+    select (data->'creatorTraders'->>'allTime')::int as creator_traders,
+      -- Streak freezes that saved a streak, counted by reset-betting-streaks
+      -- since the Close Call trophy shipped.
+      coalesce((data->>'streakFreezesUsed')::int, 0) as streak_freezes_used
     from users
     where id = $[userId]
   ),
@@ -252,6 +261,14 @@ const STATS_QUERY = `with
     from txns
     where category = 'CHARITY' and from_id = $[userId]
   ),
+  -- Entries are paid from the balance and never refunded
+  -- (charity_giveaway_tickets_user_id). Whole mana, as in update-trophy-ranks:
+  -- a fractional total could round up past a threshold in JavaScript.
+  giveaway as (
+    select floor(coalesce(sum(mana_spent), 0)) as charity_giveaway_mana
+    from charity_giveaway_tickets
+    where user_id = $[userId]
+  ),
   -- Volume and the P&L counts in one pass over the user's market summaries.
   metrics as (
     select
@@ -282,6 +299,16 @@ const STATS_QUERY = `with
     from leagues
     where user_id = $[userId]
   ),
+  -- Best Season: finished seasons only, since a running season's earnings
+  -- move both ways until it ends. Whole mana, as in update-trophy-ranks.
+  best_season as (
+    select floor(coalesce(max(l.mana_earned), 0)) as best_season_earnings
+    from leagues l
+    join leagues_season_end_times e on e.season = l.season and e.status = 'complete'
+    where l.user_id = $[userId]
+      -- NaN sorts above every number, so max() would pick it.
+      and l.mana_earned > '-Infinity'::numeric and l.mana_earned < 'Infinity'::numeric
+  ),
   comments as (
     select
       (select count(*) from contract_comments where user_id = $[userId]) +
@@ -305,8 +332,11 @@ const STATS_QUERY = `with
     -- Count whole UTC calendar months from signup, clamping month-end dates.
     -- Interpolate only between adjacent monthly anniversaries. A threshold
     -- of n/12 years is crossed exactly on the nth monthly anniversary.
+    -- Signup to the millisecond, as the API's automatic Account Age claims
+    -- read it, so both reach a milestone at the same moment.
     with signup as (
-      select now() at time zone 'UTC' as today, created_time at time zone 'UTC' as created
+      select now() at time zone 'UTC' as today,
+        date_trunc('milliseconds', created_time) at time zone 'UTC' as created
       from users where id = $[userId]
     ), calendar as (
       select *, ((extract(year from today) - extract(year from created)) * 12
@@ -369,8 +399,11 @@ const STATS_QUERY = `with
     metrics.largest_profitable_trade_value,
     metrics.largest_unprofitable_trade_value,
     longest_streak.longest_betting_streak,
+    creators.streak_freezes_used,
     mod_tickets.mod_tickets_resolved,
     charity.charity_donated_mana,
+    giveaway.charity_giveaway_mana,
+    best_season.best_season_earnings,
     json_build_object(
       'creatorTraders', (select creator_traders_rank from mv_ach_creator_traders where user_id = $[userId]),
       'totalReferrals', (select total_referrals_rank from mv_ach_referrals where user_id = $[userId]),
@@ -403,7 +436,9 @@ const STATS_QUERY = `with
   left join referrals on true
   left join mod_tickets on true
   left join charity on true
+  left join giveaway on true
   left join leagues_cte on true
+  left join best_season on true
   left join comments on true
   left join created on true
   left join account_age on true

@@ -8,16 +8,35 @@
 // the authority on what can be claimed (claim-trophy recomputes the stat); the
 // helpers here are shared so the web shows the same answer.
 //
-// Starter accounts can collect a one-time reward for Newcomer and each
-// "Getting started" milestone. All accounts can claim Newcomer.
+// At launch, pre-existing accounts receive claims for reached starter milestones
+// with zero prizes. Later milestones pay their usual prizes (trophy-prizes.ts).
+// They hold the Account Age milestones reached before launch without claiming
+// them (getAutomaticClaims), and are paid nothing for those (Tod, 4 Dec).
 
-import { minBy, sortBy } from 'lodash'
+import { groupBy, sortBy, sumBy, uniqBy } from 'lodash'
 import { ENV } from 'common/envs/constants'
+import { UserEntitlement } from 'common/shop/types'
 import {
   EffectiveTier,
   getEffectiveBonusMultiplier,
-  roundTierBonus,
+  resolveEffectiveTier,
 } from 'common/supporter-config'
+import { MAX_FREE_MEMBERSHIP_HELD_MS } from 'common/membership-grants'
+import {
+  PrizeStanding,
+  RANK_TIER_PRIZES,
+  TrophyMembershipPrize,
+  TrophyPrizeTotal,
+  addPrizeTotals,
+  applyPrizeStanding,
+  formatPrizeParts,
+  getMilestonePrize,
+  getPrizeStanding,
+  isEmptyPrizeTotal,
+  totalPrizes,
+} from 'common/trophy-prizes'
+import { DAY_MS } from 'common/util/time'
+import { formatMoney } from 'common/util/format'
 
 // Best first.
 export const TROPHY_TIER_ORDER = [
@@ -36,15 +55,13 @@ export type TrophyTier = (typeof TROPHY_TIER_ORDER)[number]
 
 export type TrophyMilestone = {
   // Stored in user_trophy_milestones.milestone_id. Never change an id once
-  // shipped; rename `name` instead.
+  // shipped; rename `name` instead. Lower-case letters, digits and hyphens
+  // only: user_trophy_rewards keeps rank title prizes under ids with a colon.
   id: string
   name: string
   emoji: string
   threshold: number
   tier: TrophyTier
-  // One-time base reward before any reduction for account standing.
-  // Only onboarding milestones pay, and only to starter accounts.
-  rewardMana?: number
 }
 
 export type TrophyCategory =
@@ -71,25 +88,82 @@ export const CATEGORY_ORDER: TrophyCategory[] = [
 ]
 
 // Stats of the "Getting started" trophies, counted live by get-user-trophies
-// from the account's first bets (see getStarterStats in backend/api). The
-// unit is a market-day: a market and Pacific day in which the account's buys,
-// not via the API and in a mana market, add up to M10 or more.
-// - starterTrades: market-days, so buying and selling the same market again
-//   the same day does not count again
+// (see getStarterStats in backend/shared).
+//
+// From the account's first bets, not via the API and in mana markets.
+// Redemptions are not bets, automatic ones included. The unit is a
+// market-day: a market and Pacific day.
+// - starterTrades: market-days whose buys add up to M10 or more, so buying
+//   and selling the same market again the same day does not count again
 // - starterMarkets: distinct markets among them
 // - starterDays: distinct days among them
+// - starterSells: market-days whose sells add up to M10 or more
+// - starterLimitOrders: limit orders that have filled, any amount. Unfilled
+//   orders don't count (Tod, 29 Nov), nor quick orders that expire at once
+//   (slippage protection)
+//
+// From the account, each counted only as far as its top milestone:
+// - starterViews: markets whose page it has opened (user_contract_views),
+//   including those opened before signup. Easy to farm, and meant to be: it
+//   pays a little mana for looking around (Tod, 1 Dec)
+// - starterWins: resolved mana markets, not cancelled and not its own, where
+//   it made a profit (the Profitable Markets rule)
+// - topicsFollowed: topics followed
+// - pushEnabled: 1 once push notifications are on
+// - starterPopularMarkets: its public markets with
+//   STARTER_QUESTION_MIN_TRADERS traders or more
+// - starterReferrals: people who signed up with its referral
+// - paidMembership: 1 once it has paid for a membership; free days don't count
 export const STARTER_STAT_KEYS = [
   'starterTrades',
   'starterMarkets',
   'starterDays',
+  'starterViews',
+  'starterWins',
+  'topicsFollowed',
+  'starterSells',
+  'starterLimitOrders',
+  'pushEnabled',
+  'starterPopularMarkets',
+  'starterReferrals',
+  'paidMembership',
 ] as const
 export type StarterStatKey = (typeof STARTER_STAT_KEYS)[number]
 export type StarterStats = Record<StarterStatKey, number>
+export const EMPTY_STARTER_STATS: StarterStats = {
+  starterTrades: 0,
+  starterMarkets: 0,
+  starterDays: 0,
+  starterViews: 0,
+  starterWins: 0,
+  topicsFollowed: 0,
+  starterSells: 0,
+  starterLimitOrders: 0,
+  pushEnabled: 0,
+  starterPopularMarkets: 0,
+  starterReferrals: 0,
+  paidMembership: 0,
+}
+// Starter stats only the account's owner may read: whether push is on is in
+// private_users, and whether it has paid for a membership is its own business.
+// get-user-trophies is public, so other callers get getPublicStarterStats.
+export const PRIVATE_STARTER_STAT_KEYS: readonly StarterStatKey[] = [
+  'pushEnabled',
+  'paidMembership',
+]
+// Counts other callers see only as far as the account's claims show. Market
+// views are private (user_contract_views is readable only by its owner), so
+// the live count would show each new market opened. A claim of a views
+// milestone is fine to show, so unlike the keys above its claims stay public.
+export const HIDDEN_STARTER_STAT_KEYS: readonly StarterStatKey[] = [
+  ...PRIVATE_STARTER_STAT_KEYS,
+  'starterViews',
+]
 export const STARTER_MIN_TRADE_AMOUNT = 10
+export const STARTER_QUESTION_MIN_TRADERS = 5
 
-// Accounts created at or after this time get the "Getting started" trophies.
-// null switches them off: they are hidden, and claim-trophy refuses them.
-// The reward amounts below are placeholders until this is set for prod.
+// This launch also switches the automatic push bonus to Stay in the Loop.
+// Keep production off until the rollout has an agreed timestamp.
 const STARTER_TROPHIES_START_TIMES: Record<typeof ENV, number | null> = {
   PROD: null,
   DEV: Date.UTC(2026, 10, 1),
@@ -97,15 +171,11 @@ const STARTER_TROPHIES_START_TIMES: Record<typeof ENV, number | null> = {
 export const STARTER_TROPHIES_START_TIME: number | null =
   STARTER_TROPHIES_START_TIMES[ENV] ?? null
 
-export function isStarterTrophyAccount(
-  accountCreatedTime: number,
+export function starterTrophiesLaunched(
+  at: number = Date.now(),
   startTime: number | null = STARTER_TROPHIES_START_TIME
 ): boolean {
-  return (
-    startTime !== null &&
-    Number.isFinite(accountCreatedTime) &&
-    accountCreatedTime >= startTime
-  )
+  return startTime !== null && Number.isFinite(at) && at >= startTime
 }
 
 export const MARKET_CREATED_MIN_TRADERS = 10
@@ -120,13 +190,16 @@ export const TROPHY_STAT_KEYS = [
   'peakNetWorth',
   'totalTradesCount',
   'longestBettingStreak',
+  'streakFreezesUsed',
   'resolvedProfitableMarkets',
   'marketsCreatedWithTraders',
   'creatorTraders',
   'likedComments',
   'referredTraders',
   'charityDonatedMana',
+  'charityGiveawayMana',
   'leagueLevel',
+  'bestSeasonEarnings',
   'accountAgeYears',
 ] as const
 export type TrophyStatKey = (typeof TROPHY_STAT_KEYS)[number]
@@ -136,7 +209,16 @@ export type TrophyDefinition = {
   // Stored in user_trophy_milestones.trophy_id. Never change once shipped.
   id: string
   label: string
+  // What to do, in a few words. Shown on the card.
   description: string
+  // Where to go and what to press, shown when the card is opened.
+  howTo?: string
+  // Anything else worth knowing, shown when the card is opened.
+  about?: string
+  // Where to go to work on it: the button in its card and on Next trophy.
+  link?: { text: string; href: string }
+  // Can't be earned any more: shown only to accounts that have some.
+  retired?: boolean
   category: TrophyCategory
   statKey: TrophyStatKey
   unit: string
@@ -145,69 +227,214 @@ export type TrophyDefinition = {
   ranked?: boolean // nightly top-25 ranks with Super, Mega and #1 titles
 }
 
-// Compact milestone constructor so each milestone fits on one line.
+// The smallest trade the starter trophies count, as the cards say it.
+const MIN_TRADE = formatMoney(STARTER_MIN_TRADE_AMOUNT)
+
+// Where to go to work on a trophy: the button on its card and on Next trophy.
+export const FIND_MARKET = { text: 'Find a market', href: '/home' }
+const ASK_A_QUESTION = { text: 'Ask a question', href: '/create' }
+const INVITE_LINK = { text: 'Get your invite link', href: '/referrals' }
+const SEE_LEAGUES = { text: 'See leagues', href: '/leagues' }
+
+// Compact milestone constructor so each milestone fits on one line. Prizes
+// are not set here: see getMilestonePrize in trophy-prizes.ts.
 const m = (
   id: string,
   name: string,
   emoji: string,
   threshold: number,
-  tier: TrophyTier,
-  rewardMana?: number
-): TrophyMilestone =>
-  rewardMana === undefined
-    ? { id, name, emoji, threshold, tier }
-    : { id, name, emoji, threshold, tier, rewardMana }
+  tier: TrophyTier
+): TrophyMilestone => ({ id, name, emoji, threshold, tier })
 
 export const TROPHY_DEFINITIONS: TrophyDefinition[] = [
-  // --- Getting started (new accounts only; each milestone pays once) ---
+  // --- Getting started ---
+  // Cards show in this order. The "Next trophy" order is ONBOARDING_ORDER.
   {
     id: 'starter-trades',
     label: 'First Trades',
-    description:
-      'Trades of M10 or more, counting each market once a day. Each milestone pays mana once',
+    description: `Bet ${MIN_TRADE} or more on a market`,
+    howTo:
+      'Open any market from Home or Browse, pick an answer, enter an amount and place your bet.',
+    about: 'Each market counts once a day.',
+    link: FIND_MARKET,
     category: 'starter',
     statKey: 'starterTrades',
     unit: 'trades',
     milestones: [
-      m('first-trade', 'First Trade', '\u{1F423}', 1, 'green', 50),
-      m('hat-trick', 'Hat Trick', '\u{1F3A9}', 3, 'green', 50),
-      m('getting-going', 'Getting Going', '\u{1F6B2}', 10, 'blue', 100),
-      m('in-the-groove', 'In the Groove', '\u{1F3B6}', 25, 'purple', 150),
+      m('first-trade', 'First Trade', '\u{1F423}', 1, 'green'),
+      m('hat-trick', 'Hat Trick', '\u{1F3A9}', 3, 'green'),
+      m('high-five', 'High Five', '\u{1F64C}', 5, 'teal'),
+      m('getting-going', 'Getting Going', '\u{1F6B2}', 10, 'blue'),
+      m('in-the-groove', 'In the Groove', '\u{1F3B6}', 25, 'purple'),
     ],
+  },
+  {
+    id: 'starter-views',
+    label: 'Markets Viewed',
+    description: 'Open markets and have a look',
+    howTo: 'Open markets from Home, Browse or search. Each market counts once.',
+    link: FIND_MARKET,
+    category: 'starter',
+    statKey: 'starterViews',
+    unit: 'markets',
+    milestones: [
+      m('look-around', 'Look Around', '\u{1F440}', 3, 'green'),
+      m('window-shopper', 'Window Shopper', '\u{1F6CD}', 10, 'teal'),
+      m('sightseer', 'Sightseer', '\u{1F52D}', 25, 'blue'),
+      m('well-read', 'Well Read', '\u{1F4DA}', 50, 'indigo'),
+    ],
+  },
+  {
+    id: 'starter-topics',
+    label: 'Topics',
+    description: 'Follow topics you like',
+    howTo:
+      'Every market lists its topics. Tap one to open its page and press Follow, or search for a topic by name. On your Trophies tab, Follow topics lets you do it in one place.',
+    link: { text: 'Follow topics', href: '/browse' },
+    category: 'starter',
+    statKey: 'topicsFollowed',
+    unit: 'topics',
+    milestones: [
+      m('pick-your-topics', 'Pick Your Topics', '\u{1F9E9}', 3, 'green'),
+    ],
+  },
+  {
+    id: 'starter-sells',
+    label: 'First Sale',
+    description: `Sell ${MIN_TRADE} or more of your shares`,
+    howTo: "Open a market you've bet on, find your position and press Sell.",
+    link: { text: 'See your trades', href: '/me?tab=trades' },
+    category: 'starter',
+    statKey: 'starterSells',
+    unit: 'sales',
+    milestones: [m('first-sale', 'First Sale', '\u{1F4B0}', 1, 'teal')],
+  },
+  {
+    id: 'starter-limit-orders',
+    label: 'Limit Order',
+    description: 'Place a limit order that gets filled',
+    howTo:
+      'When you bet on a market, switch the bet panel from Quick to Limit, then pick your odds and amount.',
+    about:
+      "A limit order waits until the market reaches the odds you picked. Orders that never fill don't count.",
+    link: FIND_MARKET,
+    category: 'starter',
+    statKey: 'starterLimitOrders',
+    unit: 'limit orders',
+    milestones: [m('limit-order', 'Limit Order', '\u{1F3A3}', 1, 'blue')],
   },
   {
     id: 'starter-markets',
     label: 'Markets Explored',
-    description:
-      'Different markets you have traded M10 or more in on a day. Each milestone pays mana once',
+    description: `Bet ${MIN_TRADE} or more on different markets`,
+    howTo: 'Each market you bet on counts once. Home and Browse have plenty.',
+    link: FIND_MARKET,
     category: 'starter',
     statKey: 'starterMarkets',
     unit: 'markets',
     milestones: [
-      m('curious', 'Curious', '\u{1F9ED}', 3, 'green', 50),
-      m('explorer', 'Explorer', '\u{1F5FA}', 10, 'blue', 100),
+      m('curious', 'Curious', '\u{1F9ED}', 3, 'green'),
+      m('explorer', 'Explorer', '\u{1F5FA}', 10, 'blue'),
+      m('globetrotter', 'Globetrotter', '\u{1F30E}', 25, 'indigo'),
+      m('cartographer', 'Cartographer', '\u{1F310}', 50, 'purple'),
     ],
+  },
+  {
+    id: 'starter-wins',
+    label: 'Wins',
+    description: 'Make a profit on a market when it resolves',
+    howTo:
+      'Bet on markets you think you can call. When one resolves and your bet made money, it counts. Markets closing soon get you there fastest.',
+    about: "Markets you made, and cancelled markets, don't count.",
+    link: FIND_MARKET,
+    category: 'starter',
+    statKey: 'starterWins',
+    unit: 'wins',
+    milestones: [
+      m('called-it', 'Called It', '\u{2705}', 1, 'blue'),
+      m('hot-hand', 'Hot Hand', '\u{1F3C0}', 3, 'purple'),
+    ],
+  },
+  {
+    id: 'starter-push',
+    label: 'Stay in the Loop',
+    description: 'Turn on notifications in the Manifold app',
+    howTo:
+      "Get the Manifold app for iPhone or Android, sign in and allow notifications. If you said no before, turn them on in your phone's settings.",
+    link: {
+      text: 'Turn on notifications',
+      href: '/notifications?tab=settings',
+    },
+    category: 'starter',
+    statKey: 'pushEnabled',
+    unit: 'devices',
+    milestones: [
+      m('stay-in-the-loop', 'Stay in the Loop', '\u{1F514}', 1, 'indigo'),
+    ],
+  },
+  {
+    id: 'starter-questions',
+    label: 'First Question',
+    description: `Ask a public question that ${STARTER_QUESTION_MIN_TRADERS} people bet on`,
+    howTo: `Press Create a market, ask your question, then share it. It counts once ${STARTER_QUESTION_MIN_TRADERS} people have bet on it.`,
+    link: ASK_A_QUESTION,
+    about: "Polls and bounties don't count.",
+    category: 'starter',
+    statKey: 'starterPopularMarkets',
+    unit: 'questions',
+    milestones: [
+      m('first-question', 'First Question', '\u{2753}', 1, 'purple'),
+    ],
+  },
+  {
+    id: 'starter-referrals',
+    label: 'Bring a Friend',
+    description: 'Invite a friend who signs up',
+    howTo:
+      'Send a friend your invite link from the Referrals page. It counts when they sign up with it.',
+    link: INVITE_LINK,
+    category: 'starter',
+    statKey: 'starterReferrals',
+    unit: 'friends',
+    milestones: [m('bring-a-friend', 'Bring a Friend', '\u{1F48C}', 1, 'pink')],
+  },
+  {
+    id: 'starter-membership',
+    label: 'Member',
+    description: 'Buy a Manifold membership',
+    howTo: 'Pick Plus, Pro or Premium on the Membership page.',
+    link: { text: 'See memberships', href: '/membership' },
+    about: "Free membership days don't count.",
+    category: 'starter',
+    statKey: 'paidMembership',
+    unit: 'memberships',
+    milestones: [m('member', 'Member', '\u{1F4B3}', 1, 'gold')],
   },
   {
     id: 'starter-days',
     label: 'Days Active',
-    description:
-      'Days you traded M10 or more in a market. Each milestone pays mana once',
+    description: `Bet ${MIN_TRADE} or more on different days`,
+    howTo: `Come back on another day and bet ${MIN_TRADE} or more on any market.`,
+    link: FIND_MARKET,
     category: 'starter',
     statKey: 'starterDays',
     unit: 'days',
     milestones: [
-      m('back-again', 'Back Again', '\u{1F44B}', 2, 'green', 100),
-      m('three-days', 'Three Days', '\u{1F4C5}', 3, 'green', 100),
-      m('full-week', 'Full Week', '\u{1F5D3}', 7, 'blue', 150),
+      m('back-again', 'Back Again', '\u{1F44B}', 2, 'green'),
+      m('three-days', 'Three Days', '\u{1F4C5}', 3, 'green'),
+      m('five-days', 'Five Days', '\u{1F31E}', 5, 'teal'),
+      m('full-week', 'Full Week', '\u{1F5D3}', 7, 'blue'),
+      m('ten-days', 'Ten Days', '\u{1F51F}', 10, 'purple'),
     ],
   },
 
   {
     id: 'net-worth',
     label: 'Net Worth',
-    description:
-      'Your net worth right now (mana plus open positions, from the latest nightly snapshot). If you drop below a tier, your badge drops with you. Your best tier is kept as history.',
+    description: 'Your mana plus the value of your bets',
+    about:
+      'This one can go down. If your net worth drops below a tier, your badge drops too. Your best tier is kept.',
+    link: FIND_MARKET,
     category: 'trading',
     statKey: 'netWorth',
     unit: 'mana',
@@ -227,8 +454,11 @@ export const TROPHY_DEFINITIONS: TrophyDefinition[] = [
   {
     id: 'total-trades',
     label: 'Trades Placed',
-    description:
-      "Trades you've placed. A limit order counts once, when it first fills; API trades don't count",
+    description: 'Make trades of any size on any market',
+    howTo:
+      'Every bet counts, whatever the amount, and so does every sale. A limit order counts once, when it first fills.',
+    about: "Trades made through the API don't count.",
+    link: FIND_MARKET,
     category: 'trading',
     statKey: 'totalTradesCount',
     unit: 'trades',
@@ -248,8 +478,10 @@ export const TROPHY_DEFINITIONS: TrophyDefinition[] = [
   {
     id: 'prediction-streak',
     label: 'Prediction Streak',
-    description:
-      'Your longest-ever streak of consecutive days placing a bet. You keep it after the streak ends.',
+    description: 'Bet every day to build a streak',
+    about:
+      'This counts your longest streak ever, so you keep it after a streak ends.',
+    link: FIND_MARKET,
     category: 'trading',
     statKey: 'longestBettingStreak',
     unit: 'days',
@@ -268,10 +500,25 @@ export const TROPHY_DEFINITIONS: TrophyDefinition[] = [
     ],
   },
   {
+    id: 'streak-saves',
+    label: 'Close Call',
+    // Counted by reset-betting-streaks from the deploy that added it.
+    description: 'A streak freeze saves your streak',
+    about:
+      'If you miss a day, a streak freeze gets used up and your streak carries on. Get them from trophies or the shop.',
+    link: { text: 'Get streak freezes', href: '/shop' },
+    category: 'trading',
+    statKey: 'streakFreezesUsed',
+    unit: 'saves',
+    ranked: false,
+    milestones: [m('close-call', 'Close Call', '\u{1F9CA}', 1, 'teal')],
+  },
+  {
     id: 'profitable-markets',
     label: 'Profitable Markets',
-    description:
-      "Resolved markets where you made a profit. Cancelled markets don't count",
+    description: 'Make a profit on markets when they resolve',
+    about: "Cancelled markets don't count.",
+    link: FIND_MARKET,
     category: 'trading',
     statKey: 'resolvedProfitableMarkets',
     unit: 'markets',
@@ -292,8 +539,9 @@ export const TROPHY_DEFINITIONS: TrophyDefinition[] = [
   {
     id: 'markets-created',
     label: 'Markets Created',
-    description:
-      "Public markets you created with at least 10 traders (polls and bounties don't count)",
+    description: `Make markets that ${MARKET_CREATED_MIN_TRADERS} or more people bet on`,
+    about: "Only public markets count. Polls and bounties don't.",
+    link: ASK_A_QUESTION,
     category: 'creating',
     statKey: 'marketsCreatedWithTraders',
     unit: 'markets',
@@ -316,7 +564,9 @@ export const TROPHY_DEFINITIONS: TrophyDefinition[] = [
     label: 'Creator Popularity',
     // creatorTraders adds up each market's unique bettors, so someone who
     // trades on three of your markets counts three times.
-    description: 'Traders on your markets, counted once per market',
+    description: 'Get people betting on your markets',
+    about: 'Each person counts once on each of your markets.',
+    link: ASK_A_QUESTION,
     category: 'creating',
     statKey: 'creatorTraders',
     unit: 'traders',
@@ -337,7 +587,9 @@ export const TROPHY_DEFINITIONS: TrophyDefinition[] = [
   {
     id: 'liked-comments',
     label: 'Liked Comments',
-    description: 'Your comments that someone else liked',
+    description: 'Write comments other people like',
+    about: 'Each comment counts once, however many likes it gets.',
+    link: FIND_MARKET,
     category: 'social',
     statKey: 'likedComments',
     unit: 'comments',
@@ -358,8 +610,10 @@ export const TROPHY_DEFINITIONS: TrophyDefinition[] = [
   {
     id: 'leagues',
     label: 'Leagues',
-    description:
-      'Reach Silver or higher in a league season, then Gold, Platinum and Diamond. Each season in Masters counts.',
+    description: 'Move up the leagues',
+    about:
+      'Get into Silver, Gold, Platinum and Diamond. After that, every season you spend in Masters counts.',
+    link: SEE_LEAGUES,
     category: 'prestige',
     statKey: 'leagueLevel',
     unit: 'league',
@@ -378,9 +632,36 @@ export const TROPHY_DEFINITIONS: TrophyDefinition[] = [
     ],
   },
   {
+    id: 'best-season',
+    label: 'Best Season',
+    description: 'Earn mana in a single league season',
+    // Finished seasons only (Tod, 1 Dec): a running season's earnings move
+    // both ways until it ends, so a claim could be for mana gone by then.
+    about:
+      'Your best finished season counts. The season in progress counts once it ends.',
+    link: SEE_LEAGUES,
+    category: 'prestige',
+    statKey: 'bestSeasonEarnings',
+    unit: 'mana',
+    ranked: true,
+    milestones: [
+      m('payday', 'Payday', '💵', 250, 'green'),
+      m('solid-season', 'Solid Season', '📈', 500, 'teal'),
+      m('good-month', 'Good Month', '🗓', 1_000, 'blue'),
+      m('big-month', 'Big Month', '💰', 2_500, 'indigo'),
+      m('breakout', 'Breakout', '🚀', 5_000, 'purple'),
+      m('top-form', 'Top Form', '🏅', 10_000, 'pink'),
+      m('banner-season', 'Banner Season', '🏁', 25_000, 'crimson'),
+      m('season-to-remember', 'Season to Remember', '🌟', 50_000, 'orange'),
+      m('record-breaker', 'Record Breaker', '📣', 100_000, 'gold'),
+      m('all-time-great', 'All-Time Great', '👑', 250_000, 'prismatic'),
+    ],
+  },
+  {
     id: 'referrals',
     label: 'Referrals',
-    description: 'People you invited who went on to make 10 or more trades',
+    description: `Invite people who go on to make ${REFERRAL_MIN_TRADES} trades`,
+    link: INVITE_LINK,
     category: 'social',
     statKey: 'referredTraders',
     unit: 'referrals',
@@ -401,12 +682,12 @@ export const TROPHY_DEFINITIONS: TrophyDefinition[] = [
   {
     id: 'account-age',
     label: 'Account Age',
-    description: "How long you've been a member of Manifold",
+    description: "How long you've been on Manifold",
     category: 'prestige',
     statKey: 'accountAgeYears',
     unit: 'years',
     milestones: [
-      m('newcomer', 'Newcomer', '🌱', 0, 'green', 25),
+      m('newcomer', 'Newcomer', '🌱', 0, 'green'),
       m('settling-in', 'Settling In', '🌿', 1 / 12, 'teal'),
       m('committed', 'Committed', '🪴', 1 / 4, 'blue'),
       m('half-year', 'Half Year', '🌳', 1 / 2, 'indigo'),
@@ -419,10 +700,36 @@ export const TROPHY_DEFINITIONS: TrophyDefinition[] = [
     ],
   },
   {
+    id: 'charity-giveaways',
+    label: 'Charity Giveaways',
+    description: 'Spend mana on charity giveaway entries',
+    link: { text: 'See the giveaway', href: '/charity' },
+    category: 'social',
+    statKey: 'charityGiveawayMana',
+    unit: 'mana',
+    ranked: true,
+    // Starts at M100 (Tod, 29 Nov). Use sweepstakes wording: "entries".
+    // Thresholds can change before launch; after it, a tier claimed under an
+    // old threshold still collects its prize. Ids never change once shipped.
+    milestones: [
+      m('entry-holder', 'Entry Holder', '💌', 100, 'green'),
+      m('good-cause', 'Good Cause', '🤲', 250, 'teal'),
+      m('giving-back', 'Giving Back', '🎁', 500, 'blue'),
+      m('big-heart', 'Big Heart', '🫶', 1_000, 'indigo'),
+      m('lifeline', 'Lifeline', '🛟', 2_500, 'purple'),
+      m('torchbearer', 'Torchbearer', '🔦', 5_000, 'pink'),
+      m('changemaker', 'Changemaker', '🌻', 10_000, 'crimson'),
+      m('lighthouse', 'Lighthouse', '🗼', 25_000, 'orange'),
+      m('guardian-angel', 'Guardian Angel', '😇', 50_000, 'gold'),
+      m('saint', 'Saint', '👼', 100_000, 'prismatic'),
+    ],
+  },
+  {
     id: 'charity-donated',
     label: 'Legacy Charity',
-    description:
-      'Dollars donated through the original Manifold for Charity program',
+    description: 'Donations from the old Manifold for Charity program',
+    about: "That program has ended, so this one can't grow.",
+    retired: true,
     category: 'social',
     statKey: 'charityDonatedMana',
     unit: 'donated',
@@ -495,13 +802,43 @@ export function getTrophyRankTier(
 export const getTopMilestone = (def: TrophyDefinition) =>
   def.milestones[def.milestones.length - 1]
 
+/**
+ * The nightly top 25 ranks everyone who has reached a trophy's first
+ * milestone, whatever their tier (Tod, 29 Nov). A score below it can't rank.
+ */
+export const getRankThreshold = (def: TrophyDefinition) =>
+  def.milestones[0].threshold
+
+/** The milestone a ranked score has reached, which names its title. */
+export const getRankMilestone = (def: TrophyDefinition, value: number) =>
+  getHighestMilestone(def, value) ?? def.milestones[0]
+
+/**
+ * "Super Guardian Angel": the rank tier's prefix and the milestone the score
+ * has reached. Without a score (a prize paid after the holder left the
+ * ranks), the trophy's label stands in for the milestone.
+ */
 export function getTrophyRankTitle(
   def: TrophyDefinition,
-  tier: TrophyRankTier
+  tier: TrophyRankTier,
+  value: number | undefined
 ) {
   const { prefix } = TROPHY_RANK_TIERS.find((t) => t.tier === tier)!
-  return `${prefix} ${getTopMilestone(def).name}`
+  const name =
+    value === undefined || !Number.isFinite(value)
+      ? def.label
+      : getRankMilestone(def, value).name
+  return `${prefix} ${name}`
 }
+
+/**
+ * Whether a rank shows its Super, Mega or #1 pin art: drawn from the top
+ * milestone, so only for a score that has reached it. Other holders keep
+ * their milestone's art inside the rank ring.
+ */
+export const hasRankPinArt = (def: TrophyDefinition, value: number) =>
+  Number.isFinite(value) &&
+  getRankMilestone(def, value).id === getTopMilestone(def).id
 
 export function getHeldTrophyTitles(ranks: TrophyRank[]) {
   // Start in trophy order. A stable sort by rank groups the tiers and retains ties.
@@ -515,7 +852,8 @@ export function getHeldTrophyTitles(ranks: TrophyRank[]) {
             tier,
             rank: held.rank,
             value: held.value,
-            title: getTrophyRankTitle(definition, tier),
+            milestone: getRankMilestone(definition, held.value),
+            title: getTrophyRankTitle(definition, tier, held.value),
           },
         ]
       : []
@@ -561,17 +899,161 @@ export function formatLeagueRemaining(current: number, target: number) {
 export const isStarterTrophy = (def: TrophyDefinition) =>
   def.category === 'starter'
 
-/** The trophies an account can earn: starter ones only for new accounts. */
+/** Starter progress is available once the launch backfill has cleared the account. */
 export function getTrophyDefinitionsFor(
-  isStarterAccount: boolean
+  starterReady: boolean
 ): TrophyDefinition[] {
-  return isStarterAccount
+  return starterReady
     ? TROPHY_DEFINITIONS
     : TROPHY_DEFINITIONS.filter((d) => !isStarterTrophy(d))
 }
 
-// One-time welcome rewards keep the quest reductions. Capping them at face
-// value lets future members claim now without missing out on mana.
+/**
+ * The Account Age milestones that pay an account from before Getting Started
+ * launched nothing: those whose anniversary falls before launch, reached yet
+ * or not. Until a launch time is set, all of them. None for an account created
+ * at or after launch. A fixed list, so a claim that crosses an anniversary
+ * can't pay one, and the page never offers a prize for one.
+ */
+function getPrelaunchAccountAge(
+  createdTime: number,
+  startTime: number | null
+): TrophyClaim[] {
+  if (!Number.isFinite(createdTime)) return []
+  if (starterTrophiesLaunched(createdTime, startTime)) return []
+  const accountAge = getTrophyDefinition(ACCOUNT_AGE_TROPHY_ID)
+  return (accountAge?.milestones ?? []).flatMap((m) => {
+    // Reached on the anniversary, as get-user-achievements counts it.
+    const reachedTime = getAccountAnniversaryTime(createdTime, m.threshold)
+    return starterTrophiesLaunched(reachedTime, startTime)
+      ? []
+      : [
+          {
+            trophyId: ACCOUNT_AGE_TROPHY_ID,
+            milestoneId: m.id,
+            claimedTime: reachedTime,
+          },
+        ]
+  })
+}
+
+/** Milestones that pay this account nothing (getPrelaunchAccountAge). */
+export const getNoPrizeMilestones = (
+  createdTime: number,
+  startTime: number | null = STARTER_TROPHIES_START_TIME
+): TrophyMilestoneRef[] =>
+  getPrelaunchAccountAge(createdTime, startTime).map(
+    ({ trophyId, milestoneId }) => ({ trophyId, milestoneId })
+  )
+
+/**
+ * Claims an account holds without claiming them: the Account Age milestones it
+ * reached before Getting Started launched (getPrelaunchAccountAge), each from
+ * its anniversary. Later anniversaries are claimed and paid as usual. Not
+ * stored: the API adds them to the stored claims whenever it reads them
+ * (mergeTrophyClaims).
+ */
+export function getAutomaticClaims(
+  createdTime: number,
+  now: number = Date.now(),
+  startTime: number | null = STARTER_TROPHIES_START_TIME
+): TrophyClaim[] {
+  if (!Number.isFinite(now)) return []
+  return getPrelaunchAccountAge(createdTime, startTime).filter(
+    (c) => c.claimedTime <= now
+  )
+}
+
+const ACCOUNT_AGE_TROPHY_ID = 'account-age'
+
+/** Stored claims plus the automatic ones not stored, oldest first. */
+export function mergeTrophyClaims(
+  stored: TrophyClaim[],
+  automatic: TrophyClaim[]
+): TrophyClaim[] {
+  const key = (c: TrophyClaim) => `${c.trophyId}/${c.milestoneId}`
+  const storedKeys = new Set(stored.map(key))
+  return sortBy(
+    [...stored, ...automatic.filter((c) => !storedKeys.has(key(c)))],
+    'claimedTime',
+    'trophyId',
+    'milestoneId'
+  )
+}
+
+/** Drops a retired trophy the account has none of: it can't be started now. */
+export function withoutUnstartedRetired(
+  defs: TrophyDefinition[],
+  stats: TrophyStats,
+  claims: TrophyMilestoneRef[]
+): TrophyDefinition[] {
+  return defs.filter((d) => {
+    if (!d.retired) return true
+    const value = stats[d.statKey]
+    return (
+      (value !== undefined && Number.isFinite(value) && value > 0) ||
+      claims.some((c) => c.trophyId === d.id)
+    )
+  })
+}
+
+/**
+ * Starter stats as anyone may see them. A private stat shows only what the
+ * account's claims already show in public: the highest threshold it has
+ * claimed on the trophies that measure it, or 0.
+ */
+export function getPublicStarterStats(
+  stats: StarterStats,
+  claims: TrophyMilestoneRef[]
+): StarterStats {
+  const shown = { ...stats }
+  for (const key of HIDDEN_STARTER_STAT_KEYS) {
+    const claimed = TROPHY_DEFINITIONS.filter(
+      (d) => isStarterTrophy(d) && d.statKey === key
+    ).flatMap((d) => {
+      const ids = getClaimedMilestoneIds(claims, d.id)
+      return d.milestones.filter((m) => ids.has(m.id)).map((m) => m.threshold)
+    })
+    shown[key] = Math.max(0, ...claimed.filter((t) => Number.isFinite(t)))
+  }
+  return shown
+}
+
+/** Paid milestones other callers may see. A receipt can outlive its claim
+ * (the launch backfill writes Stay in the Loop and Member receipts without
+ * one; an admin unclaim keeps receipts), so for the trophies whose counts are
+ * hidden, only claimed milestones are shown. */
+export function getPublicRewarded(
+  rewarded: TrophyMilestoneRef[],
+  claims: TrophyMilestoneRef[]
+): TrophyMilestoneRef[] {
+  const privateIds = new Set(
+    TROPHY_DEFINITIONS.filter(
+      (d) =>
+        isStarterTrophy(d) &&
+        HIDDEN_STARTER_STAT_KEYS.some((key) => key === d.statKey)
+    ).map((d) => d.id)
+  )
+  return rewarded.filter(
+    (r) =>
+      !privateIds.has(r.trophyId) ||
+      claims.some(
+        (c) => c.trophyId === r.trophyId && c.milestoneId === r.milestoneId
+      )
+  )
+}
+
+/** The top milestone threshold of a starter stat: counting past it changes
+ * nothing, so the live count can stop there. 0 if no trophy measures it. */
+export function getStarterStatCap(key: StarterStatKey): number {
+  const thresholds = TROPHY_DEFINITIONS.filter(
+    (d) => isStarterTrophy(d) && d.statKey === key
+  ).flatMap((d) => d.milestones.map((m) => m.threshold))
+  return Math.max(0, ...thresholds.filter((t) => Number.isFinite(t)))
+}
+
+// Trophy mana keeps the quest reductions. Capping it at face value lets
+// future members claim now without missing out on mana.
 export function getTrophyRewardMultiplier(tier: EffectiveTier): number {
   const multiplier = getEffectiveBonusMultiplier(tier, 'quest')
   return Number.isFinite(multiplier) && multiplier > 0
@@ -579,27 +1061,352 @@ export function getTrophyRewardMultiplier(tier: EffectiveTier): number {
     : 0
 }
 
-/** Total base mana for the given milestones, before any standing reduction. */
-export function getRewardManaTotal(milestones: TrophyMilestone[]): number {
-  return milestones.reduce((sum, m) => {
-    const reward = m.rewardMana ?? 0
-    return Number.isFinite(reward) && reward > 0 ? sum + reward : sum
-  }, 0)
+// ---------------------------------------------------------------------------
+// Prizes
+// ---------------------------------------------------------------------------
+
+/** What this effective tier collects of a trophy prize. */
+export const getTrophyPrizeStanding = (tier: EffectiveTier): PrizeStanding =>
+  getPrizeStanding(tier, getTrophyRewardMultiplier(tier))
+
+type BonusEligibility = Parameters<
+  typeof resolveEffectiveTier
+>[0]['bonusEligibility']
+
+/** Flagged and bonus-blocked accounts: the standings that cut a prize. */
+export const isPrizeStandingCut = (bonusEligibility: BonusEligibility) =>
+  bonusEligibility === 'requires_verification' ||
+  bonusEligibility === 'ineligible'
+
+/**
+ * The effective tier that sets an account's trophy prizes. Unlike other
+ * bonuses, a flag or a bonus block outranks any membership, paid or free
+ * (Tod, 29 Nov): such an account collects nothing, and the prize waits,
+ * unrecorded, until its standing clears.
+ */
+export function resolveTrophyPrizeTier(args: {
+  entitlements: UserEntitlement[] | undefined
+  bonusEligibility: BonusEligibility
+  now?: number
+}): EffectiveTier {
+  const { entitlements, bonusEligibility, now } = args
+  return isPrizeStandingCut(bonusEligibility)
+    ? resolveEffectiveTier({ entitlements: undefined, bonusEligibility })
+    : resolveEffectiveTier({ entitlements, bonusEligibility, now })
+}
+
+/** Active entitlements that are not free membership days. */
+export const getPaidEntitlements = (
+  entitlements: UserEntitlement[] | undefined
+) => entitlements?.filter((e) => e.metadata?.membershipGrantId == null)
+
+// Who is collecting. Newcomer pays new accounts differently, and standing
+// reduces what flagged and bonus-blocked accounts get.
+export type TrophyPrizeAccount = {
+  // Only Newcomer uses the signup date to decide the prize.
+  isStarterAccount: boolean
+  // Milestones that pay it nothing (getNoPrizeMilestones), even when a
+  // higher claim records them.
+  noPrize: TrophyMilestoneRef[]
+  standing: PrizeStanding
+  // Freezes the account can still take before TROPHY_FREEZE_LIMIT. Left
+  // out, no limit is applied here (claim-trophy applies it when paying).
+  freezeRoom?: number
+}
+
+/**
+ * Trophy freezes stop at 30 held, on every trophy (Tod, 29 Nov). The shop's
+ * lower limits apply to buying only, so new accounts can go past them.
+ * Freezes a claim can't fit are not paid; a milestone not yet claimed keeps
+ * its freezes.
+ */
+export const TROPHY_FREEZE_LIMIT = 30
+
+/** Room under the trophy limit for an account holding this many freezes. */
+export const getTrophyFreezeRoom = (held: number) =>
+  Math.max(TROPHY_FREEZE_LIMIT - (Number.isFinite(held) ? held : 0), 0)
+
+export type TrophyMilestonePrize = {
+  milestone: TrophyMilestone
+  // The milestone's prize, before any reduction for account standing.
+  base: TrophyPrizeTotal
+  // What this account collects of it.
+  prize: TrophyPrizeTotal
+}
+
+/**
+ * What this account collects from each of the given milestones. A milestone
+ * that would pay it nothing is left out: claim-trophy records no payment for
+ * it, so it can still pay later if the account's standing changes.
+ */
+export function getMilestonePrizesFor(
+  definition: TrophyDefinition,
+  milestones: TrophyMilestone[],
+  account: TrophyPrizeAccount
+): TrophyMilestonePrize[] {
+  // Lowest milestone first, as claim-trophy pays them.
+  const { freezeRoom } = account
+  let room =
+    freezeRoom === undefined
+      ? Infinity
+      : Number.isFinite(freezeRoom)
+      ? Math.max(Math.floor(freezeRoom), 0)
+      : 0
+  const noPrize = getClaimedMilestoneIds(account.noPrize, definition.id)
+  return milestones
+    .filter((milestone) => !noPrize.has(milestone.id))
+    .map((milestone) => {
+      const base = totalPrizes([
+        getMilestonePrize(definition.id, milestone, {
+          isStarterAccount: account.isStarterAccount,
+        }),
+      ])
+      const prize = applyPrizeStanding(base, account.standing)
+      const freezes = Math.min(prize.freezes, room)
+      room -= freezes
+      return { milestone, base, prize: { ...prize, freezes } }
+    })
+    .filter(({ prize }) => !isEmptyPrizeTotal(prize))
 }
 
 /** What claiming this milestone would collect, including unpaid lower ones. */
-export function getTrophyClaimReward(
+export function getTrophyClaimPrize(
   definition: TrophyDefinition,
   milestone: TrophyMilestone,
   rewarded: TrophyMilestoneRef[],
-  multiplier: number
-) {
-  if (!Number.isFinite(multiplier) || multiplier <= 0) return 0
+  account: TrophyPrizeAccount
+): TrophyPrizeTotal {
   const paid = getClaimedMilestoneIds(rewarded, definition.id)
   const unpaid = definition.milestones.filter(
     (m) => m.threshold <= milestone.threshold && !paid.has(m.id)
   )
-  return roundTierBonus(getRewardManaTotal(unpaid) * multiplier)
+  return addPrizeTotals(
+    getMilestonePrizesFor(definition, unpaid, account).map((p) => p.prize)
+  )
+}
+
+/**
+ * The claimed milestones at or below this one. Collecting on a milestone
+ * claimed earlier pays for these and no others: claim-trophy skips the stat
+ * check then, so it must not claim or pay a lower milestone that isn't claimed.
+ */
+export function getClaimedMilestonesUpTo(
+  definition: TrophyDefinition,
+  milestone: TrophyMilestone,
+  claimedIds: ReadonlySet<string>
+): TrophyMilestone[] {
+  return definition.milestones.filter(
+    (m) => m.threshold <= milestone.threshold && claimedIds.has(m.id)
+  )
+}
+
+/**
+ * What collecting on a milestone claimed earlier pays: the unpaid prizes of
+ * the claimed milestones at or below it. Not for Net Worth, which is claimed
+ * afresh against the current value each time (getTrophyClaimPrize).
+ */
+export function getTrophyCollectPrize(
+  definition: TrophyDefinition,
+  milestone: TrophyMilestone,
+  claimedIds: ReadonlySet<string>,
+  rewarded: TrophyMilestoneRef[],
+  account: TrophyPrizeAccount
+): TrophyPrizeTotal {
+  const paid = getClaimedMilestoneIds(rewarded, definition.id)
+  const unpaid = getClaimedMilestonesUpTo(
+    definition,
+    milestone,
+    claimedIds
+  ).filter((m) => !paid.has(m.id))
+  return addPrizeTotals(
+    getMilestonePrizesFor(definition, unpaid, account).map((p) => p.prize)
+  )
+}
+
+/**
+ * This milestone's own unpaid prize, without the lower ones a claim would also
+ * collect. For lists that show each milestone on its own row, so the amounts
+ * don't add up twice.
+ */
+export function getOwnMilestonePrize(
+  definition: TrophyDefinition,
+  milestone: TrophyMilestone,
+  rewarded: TrophyMilestoneRef[],
+  account: TrophyPrizeAccount
+): TrophyPrizeTotal {
+  if (getClaimedMilestoneIds(rewarded, definition.id).has(milestone.id))
+    return addPrizeTotals([])
+  return addPrizeTotals(
+    getMilestonePrizesFor(definition, [milestone], account).map((p) => p.prize)
+  )
+}
+
+// Stay in the Loop replaces the push notification bonus older accounts were
+// paid (PUSH_NOTIFICATION_BONUS). An account that already has that bonus is
+// paid no mana for this milestone: claim-trophy checks.
+export const PUSH_BONUS_MILESTONE: TrophyMilestoneRef = {
+  trophyId: 'starter-push',
+  milestoneId: 'stay-in-the-loop',
+}
+
+// Rank titles with a prize, best first. The #1 crown is its own prize.
+export const RANK_PRIZE_TIERS = ['mega', 'super'] as const
+export type TrophyRankPrizeTier = (typeof RANK_PRIZE_TIERS)[number]
+
+// Rank title prizes share user_trophy_rewards with milestone prizes, under
+// these ids in milestone_id. The colon keeps them apart from milestone ids.
+const RANK_PRIZE_ID_PREFIX = 'rank:'
+export const getRankPrizeRewardId = (tier: TrophyRankPrizeTier) =>
+  `${RANK_PRIZE_ID_PREFIX}${tier}`
+export const getRankPrizeTierFromRewardId = (
+  rewardId: string
+): TrophyRankPrizeTier | null =>
+  RANK_PRIZE_TIERS.find((tier) => getRankPrizeRewardId(tier) === rewardId) ??
+  null
+export const isRankPrizeRewardId = (rewardId: string) =>
+  rewardId.startsWith(RANK_PRIZE_ID_PREFIX)
+
+/** The title prizes a best rank has earned: Mega (and #1) also earn Super. */
+export function getRankPrizeTiers(
+  bestRank: number | null | undefined
+): TrophyRankPrizeTier[] {
+  if (bestRank == null || !Number.isInteger(bestRank) || bestRank < 1) return []
+  return RANK_PRIZE_TIERS.filter((tier) => {
+    const maxRank = TROPHY_RANK_TIERS.find((t) => t.tier === tier)?.maxRank
+    return maxRank !== undefined && bestRank <= maxRank
+  })
+}
+
+/** What this standing collects for first reaching a rank title. */
+export const getRankTierPrize = (
+  tier: TrophyRankPrizeTier,
+  standing: PrizeStanding
+): TrophyPrizeTotal =>
+  applyPrizeStanding(totalPrizes([RANK_TIER_PRIZES[tier]]), standing)
+
+// How the membership days of a paid prize ended up.
+// - started: running now. banked: saved, they start later.
+// - capped: the account already holds the most free days allowed.
+// - duplicate: granted by an earlier attempt that has since run out.
+// - pending: not granted yet; the claim and the scheduler retry it.
+// - skipped: not granted. Either the prize is days of your paid tier and
+//   there is none (tier 'paid-tier'; it can be collected later), or the
+//   account could no longer be paid when the days came to be granted.
+export type TrophyMembershipOutcome =
+  | 'started'
+  | 'banked'
+  | 'capped'
+  | 'duplicate'
+  | 'pending'
+  | 'skipped'
+
+export type TrophyMembershipResult = {
+  tier: TrophyMembershipPrize['tier']
+  days: number
+  // Fewer than `days` when the holding cap cut the grant short.
+  grantedDays: number
+  outcome: TrophyMembershipOutcome
+}
+
+/** What a claim paid, as claim-trophy returns it. */
+export type TrophyClaimPrize = {
+  mana: number
+  freezes: number
+  membership: TrophyMembershipResult[]
+}
+
+export const EMPTY_CLAIM_PRIZE: TrophyClaimPrize = {
+  mana: 0,
+  freezes: 0,
+  membership: [],
+}
+
+export const isEmptyClaimPrize = (prize: TrophyClaimPrize) =>
+  !(prize.mana > 0) && !(prize.freezes > 0) && prize.membership.length === 0
+
+const MEMBERSHIP_CAP_DAYS = MAX_FREE_MEMBERSHIP_HELD_MS / DAY_MS
+const MEMBERSHIP_OUTCOME_TEXT: Record<TrophyMembershipOutcome, string> = {
+  started: 'started',
+  banked: 'saved for later',
+  capped: `${MEMBERSHIP_CAP_DAYS}-day limit reached`,
+  duplicate: 'already added',
+  pending: 'on its way',
+  skipped: 'needs a paid membership',
+}
+
+const MEMBERSHIP_TIER_DISPLAY_ORDER: TrophyMembershipPrize['tier'][] = [
+  'premium',
+  'plus',
+  'basic',
+  'paid-tier',
+]
+const MEMBERSHIP_OUTCOME_DISPLAY_ORDER: TrophyMembershipOutcome[] = [
+  'started',
+  'banked',
+  'pending',
+  'capped',
+  'duplicate',
+  'skipped',
+]
+
+/**
+ * Adds up the membership parts that share a tier and an outcome, best tier
+ * first: a claim of a whole ladder has up to eight parts, too many to list.
+ */
+export function summarizeMembershipResults(
+  results: TrophyMembershipResult[]
+): TrophyMembershipResult[] {
+  const groups = Object.values(
+    groupBy(results, (r) => `${r.tier}/${r.outcome}`)
+  )
+  return sortBy(
+    groups.map((group) => ({
+      tier: group[0].tier,
+      days: sumBy(group, 'days'),
+      grantedDays: sumBy(group, (r) =>
+        Number.isFinite(r.grantedDays) ? r.grantedDays : 0
+      ),
+      outcome: group[0].outcome,
+    })),
+    (r) => MEMBERSHIP_TIER_DISPLAY_ORDER.indexOf(r.tier),
+    (r) => MEMBERSHIP_OUTCOME_DISPLAY_ORDER.indexOf(r.outcome)
+  )
+}
+
+/** The prize a claim paid as a plain total, without the grant outcomes. */
+export const toPrizeTotal = (prize: TrophyClaimPrize): TrophyPrizeTotal => ({
+  mana: prize.mana,
+  freezes: prize.freezes,
+  membership: prize.membership.map(({ tier, days }) => ({ tier, days })),
+})
+
+/** One short line per membership part, e.g. "3 days of Plus: started". */
+export function formatMembershipResult(result: TrophyMembershipResult) {
+  const { tier, days, grantedDays, outcome } = result
+  const [label] = formatPrizeParts({
+    mana: 0,
+    freezes: 0,
+    membership: [{ tier, days }],
+  })
+  const text =
+    outcome === 'skipped' && tier !== 'paid-tier'
+      ? 'not added'
+      : MEMBERSHIP_OUTCOME_TEXT[outcome]
+  const cut =
+    (outcome === 'started' || outcome === 'banked') &&
+    Number.isFinite(grantedDays) &&
+    grantedDays > 0 &&
+    grantedDays < days
+  if (!cut) return `${label}: ${text}`
+  // Rounded down, so a cut grant never reads as the full prize. Since 29 Nov
+  // trophy days skip the holding cap, so a short grant is an older capped one
+  // or the rest of one that ended early; the reason isn't shown.
+  const granted = Math.floor(grantedDays * 10) / 10
+  const amount =
+    granted < 0.1
+      ? 'under 0.1 days'
+      : `${granted} ${granted === 1 ? 'day' : 'days'}`
+  return `${label}: ${text} (${amount})`
 }
 
 export function getTrophyDefinition(
@@ -708,6 +1515,9 @@ export type TrophyClaim = {
 
 export type TrophyMilestoneRef = { trophyId: string; milestoneId: string }
 
+/** What a paid milestone gave its owner, as recorded when it was paid. */
+export type TrophyPaidPrize = TrophyMilestoneRef & { prize: TrophyPrizeTotal }
+
 type TrophyMilestonePair = {
   definition: TrophyDefinition
   milestone: TrophyMilestone
@@ -717,12 +1527,49 @@ export type OnboardingMilestone = TrophyMilestonePair
 
 const starterDefinitions = TROPHY_DEFINITIONS.filter(isStarterTrophy)
 const accountAge = DEFINITIONS_BY_ID.get('account-age')!
-export const ONBOARDING_MILESTONES: OnboardingMilestone[] = [
-  { definition: accountAge, milestone: getMilestone(accountAge, 'newcomer')! },
-  ...starterDefinitions.flatMap((definition) =>
-    definition.milestones.map((milestone) => ({ definition, milestone }))
-  ),
+// The order new accounts are walked through, easiest first (Tod, 1 Dec). The
+// "come back another day" ones go last: we don't want to tell people to leave.
+// Every starter milestone appears once (trophies.test.ts checks).
+export const ONBOARDING_ORDER: readonly (readonly [string, string])[] = [
+  ['account-age', 'newcomer'],
+  ['starter-trades', 'first-trade'],
+  ['starter-views', 'look-around'],
+  ['starter-topics', 'pick-your-topics'],
+  ['starter-sells', 'first-sale'],
+  ['starter-limit-orders', 'limit-order'],
+  ['starter-views', 'window-shopper'],
+  ['starter-wins', 'called-it'],
+  ['starter-trades', 'hat-trick'],
+  ['starter-markets', 'curious'],
+  ['starter-trades', 'high-five'],
+  ['starter-views', 'sightseer'],
+  ['starter-trades', 'getting-going'],
+  ['starter-markets', 'explorer'],
+  ['starter-push', 'stay-in-the-loop'],
+  ['starter-questions', 'first-question'],
+  ['starter-referrals', 'bring-a-friend'],
+  ['starter-wins', 'hot-hand'],
+  ['starter-views', 'well-read'],
+  ['starter-markets', 'globetrotter'],
+  ['starter-trades', 'in-the-groove'],
+  ['starter-markets', 'cartographer'],
+  ['starter-membership', 'member'],
+  ['starter-days', 'back-again'],
+  ['starter-days', 'three-days'],
+  ['starter-days', 'five-days'],
+  ['starter-days', 'full-week'],
+  ['starter-days', 'ten-days'],
 ]
+
+export const ONBOARDING_MILESTONES: OnboardingMilestone[] =
+  ONBOARDING_ORDER.flatMap(([trophyId, milestoneId]) => {
+    const definition =
+      trophyId === accountAge.id
+        ? accountAge
+        : starterDefinitions.find((d) => d.id === trophyId)
+    const milestone = definition && getMilestone(definition, milestoneId)
+    return definition && milestone ? [{ definition, milestone }] : []
+  })
 
 export function getClaimableOnboardingMilestones(
   starterStats: StarterStats | null,
@@ -741,23 +1588,107 @@ export function getClaimableOnboardingMilestones(
   )
 }
 
+// An API from before a starter stat existed (mid-deploy) leaves it out. Its
+// milestones can't be reached through that API, so don't suggest them.
+const sendsStat = (definition: TrophyDefinition, stats: StarterStats) =>
+  !isStarterTrophy(definition) ||
+  (stats as TrophyStats)[definition.statKey] !== undefined
+
+export type RemainingOnboardingMilestone = OnboardingMilestone & {
+  value: number
+}
+
+/** Starter milestones still to do, in the set order, one per trophy (its
+ * lowest). Next trophy shows the first; its arrows skip through the rest. */
+export function getRemainingOnboardingMilestones(
+  starterStats: StarterStats | null,
+  claims: TrophyClaim[]
+): RemainingOnboardingMilestone[] {
+  if (!starterStats) return []
+  const remaining = ONBOARDING_MILESTONES.flatMap(
+    ({ definition, milestone }) => {
+      if (!sendsStat(definition, starterStats)) return []
+      const value = getTrophyStatValue(definition, starterStats)
+      const claimed = claims.some(
+        (c) => c.trophyId === definition.id && c.milestoneId === milestone.id
+      )
+      return claimed || isMilestoneReached(milestone, value)
+        ? []
+        : [{ definition, milestone, value }]
+    }
+  )
+  return uniqBy(remaining, (r) => r.definition.id)
+}
+
 export function getNextOnboardingMilestone(
   starterStats: StarterStats | null,
   claims: TrophyClaim[]
-) {
-  if (!starterStats) return null
-  const candidates = starterDefinitions.flatMap((definition) => {
-    const value = getTrophyStatValue(definition, starterStats)
-    const claimed = getClaimedMilestoneIds(claims, definition.id)
-    const milestone = definition.milestones.find(
-      (m) => !isMilestoneReached(m, value) && !claimed.has(m.id)
-    )
-    return milestone ? [{ definition, milestone, value }] : []
-  })
-  return (
-    minBy(candidates, ({ milestone, value }) => milestone.threshold - value) ??
-    null
-  )
+): RemainingOnboardingMilestone | null {
+  return getRemainingOnboardingMilestones(starterStats, claims)[0] ?? null
+}
+
+// What to do for the next "Getting started" milestone, and where.
+export type StarterMilestoneHint = { text: string; cta: string; href: string }
+
+export function getStarterMilestoneHint(next: {
+  definition: TrophyDefinition
+  milestone: TrophyMilestone
+  value: number
+}): StarterMilestoneHint {
+  const { definition } = next
+  const { text: cta, href } = definition.link ?? FIND_MARKET
+  return { cta, href, text: getStarterHintText(next) }
+}
+
+function getStarterHintText(next: {
+  definition: TrophyDefinition
+  milestone: TrophyMilestone
+  value: number
+}): string {
+  const { definition, milestone, value } = next
+  const gap = milestone.threshold - value
+  const remaining = Number.isFinite(gap) ? Math.max(1, Math.ceil(gap)) : 1
+  const minimum = `${formatMoney(STARTER_MIN_TRADE_AMOUNT)} or more`
+  switch (definition.statKey) {
+    case 'starterDays':
+      return remaining === 1
+        ? `Trade ${minimum} on another day`
+        : `Trade ${minimum} on ${remaining} more days`
+    case 'starterMarkets':
+      return remaining === 1
+        ? `Trade ${minimum} in one more market`
+        : `Trade ${minimum} in ${remaining} more markets`
+    case 'starterViews':
+      return remaining === 1
+        ? 'Open one more market'
+        : `Open ${remaining} more markets`
+    case 'starterWins':
+      return remaining === 1
+        ? 'Make a profit on a market that resolves'
+        : `Make a profit on ${remaining} more markets that resolve`
+    case 'starterSells':
+      return `Sell ${minimum} of a position`
+    case 'starterLimitOrders':
+      return 'Place a limit order that fills'
+    case 'topicsFollowed':
+      return remaining === 1
+        ? 'Follow one more topic'
+        : `Follow ${remaining} more topics`
+    case 'pushEnabled':
+      return 'Turn on push notifications in the app'
+    case 'starterPopularMarkets':
+      return `Ask a public question that gets ${STARTER_QUESTION_MIN_TRADERS} traders`
+    case 'starterReferrals':
+      return 'Invite a friend who signs up'
+    case 'paidMembership':
+      return 'Become a member'
+    default:
+      return milestone.threshold === 1
+        ? `Make a trade of ${minimum}`
+        : `Make ${remaining} more ${
+            remaining === 1 ? 'trade' : 'trades'
+          } of ${minimum}, one per market per day`
+  }
 }
 
 const isKnownClaim = (claim: TrophyClaim) => {

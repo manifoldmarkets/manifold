@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import clsx from 'clsx'
+import { partition, sortBy } from 'lodash'
 
 import {
   DIVISION_NAMES,
@@ -24,6 +25,8 @@ import {
   getMaxShowcasePins,
   getTrophyDisplayStats,
   getTrophyPinId,
+  hasRankPinArt,
+  isStarterTrophy,
 } from 'common/trophies'
 import { Col } from 'web/components/layout/col'
 import { Row } from 'web/components/layout/row'
@@ -52,8 +55,9 @@ import {
 export function ProfileShowcase(props: {
   userId: string
   isOwnProfile: boolean
+  className?: string
 }) {
-  const { userId, isOwnProfile } = props
+  const { userId, isOwnProfile, className } = props
 
   const { achievements } = useUserAchievements(userId)
   const { trophies } = useUserTrophies(userId)
@@ -156,7 +160,7 @@ export function ProfileShowcase(props: {
     return null
 
   return (
-    <>
+    <Col className={className}>
       {held.length > 0 && (
         <Row className="mb-1.5 flex-wrap items-center gap-1.5">
           {held.map(({ definition, tier, rank, value }) => (
@@ -214,17 +218,31 @@ export function ProfileShowcase(props: {
               Claim a trophy on the Trophies tab to pin it here.
             </span>
           ) : (
-            <div className="flex flex-wrap gap-2">
-              {badges.map((b) => (
-                <ShowcaseBadge
-                  key={b.id}
-                  badge={b}
-                  size="lg"
-                  onClick={() => togglePin(b.id)}
-                  selected={pins.includes(b.id)}
-                />
-              ))}
-            </div>
+            <Col className="gap-2">
+              {partition(badges, (b) => !b.starter).map(
+                (group, i) =>
+                  group.length > 0 && (
+                    <Col key={i} className="gap-1.5">
+                      {i === 1 && (
+                        <span className="text-ink-500 text-xs font-medium">
+                          Getting started
+                        </span>
+                      )}
+                      <div className="flex flex-wrap gap-2">
+                        {group.map((b) => (
+                          <ShowcaseBadge
+                            key={b.id}
+                            badge={b}
+                            size="lg"
+                            onClick={() => togglePin(b.id)}
+                            selected={pins.includes(b.id)}
+                          />
+                        ))}
+                      </div>
+                    </Col>
+                  )
+              )}
+            </Col>
           )}
           {pickerMessage ? (
             <span className="text-sm font-medium text-amber-600">
@@ -237,7 +255,7 @@ export function ProfileShowcase(props: {
           )}
         </Col>
       )}
-    </>
+    </Col>
   )
 }
 
@@ -256,7 +274,10 @@ type ShowcaseBadgeData = {
   // A trophy's art, shown instead of the emoji.
   art?: { trophyId: string; milestone: TrophyMilestone }
   tier: BadgeTier
-  rankTier?: TrophyRankTier
+  // A Getting started trophy: easy to earn, so it sorts after the rest.
+  starter?: boolean
+  rankTier?: TrophyRankTier // the ring
+  artRankTier?: TrophyRankTier // the pin art, only at the top milestone
 }
 
 const BADGE_TIER_ORDER: BadgeTier[] = [...TROPHY_TIER_ORDER, 'gray']
@@ -274,13 +295,13 @@ const BADGE_STYLES = {
   },
 }
 
+// Best first, so an account that never chose pins shows its best. A Getting
+// started tier is worth less than its colour says, so those go last.
 const sortBadges = (badges: ShowcaseBadgeData[]) =>
-  badges
-    .slice()
-    .sort(
-      (a, b) =>
-        BADGE_TIER_ORDER.indexOf(a.tier) - BADGE_TIER_ORDER.indexOf(b.tier)
-    )
+  sortBy(badges, [
+    (b) => (b.starter ? 1 : 0),
+    (b) => BADGE_TIER_ORDER.indexOf(b.tier),
+  ])
 
 // A claim unlocks pinning. Net Worth then follows the latest snapshot.
 function getTrophyBadges(
@@ -317,7 +338,12 @@ export function getTrophyShowcaseBadge(
 ): ShowcaseBadgeData {
   const value = stat === undefined ? undefined : formatTrophyValue(def, stat)
   const historic = status && !status.current
-  const rank = status && status.current?.tier !== 'prismatic' ? undefined : held
+  // A Net Worth pin shows the title only while still at the ranked tier.
+  const rank =
+    status && status.current?.id !== held?.milestone.id ? undefined : held
+  // A claim unlocks the pin; a held title shows the tier its score reached,
+  // which can be above the highest claim.
+  const shown = rank ? rank.milestone : milestone
   const history = status?.previousBest
     ? `Best: ${status.previousBest.name}`
     : undefined
@@ -327,7 +353,10 @@ export function getTrophyShowcaseBadge(
   return {
     id: getTrophyPinId(def.id),
     label: historic ? `Best: ${milestone.name}` : rank?.title ?? milestone.name,
-    rankTier: rank?.tier,
+    // The ring follows the title held tonight, even after Net Worth moves
+    // to another tier.
+    rankTier: historic ? undefined : held?.tier,
+    artRankTier: rank && hasRankPinArt(def, rank.value) ? rank.tier : undefined,
     stat: historic ? score : [score, history].filter(Boolean).join(' · '),
     detail: held
       ? `${def.label} · #${held.rank}`
@@ -338,9 +367,10 @@ export function getTrophyShowcaseBadge(
             ? ''
             : ` ${def.unit}`
         }`,
-    emoji: milestone.emoji,
-    art: { trophyId: def.id, milestone },
-    tier: historic ? 'gray' : milestone.tier,
+    emoji: shown.emoji,
+    art: { trophyId: def.id, milestone: shown },
+    tier: historic ? 'gray' : shown.tier,
+    starter: isStarterTrophy(def),
   }
 }
 
@@ -427,7 +457,7 @@ export function ShowcaseBadge(props: {
             <TrophyBadgeImage
               trophyId={badge.art.trophyId}
               milestone={badge.art.milestone}
-              rankTier={badge.rankTier}
+              rankTier={badge.artRankTier}
               className={isLarge ? 'h-7 w-7' : 'h-5 w-5'}
               emojiClassName={isLarge ? 'text-lg' : 'text-sm'}
             />
