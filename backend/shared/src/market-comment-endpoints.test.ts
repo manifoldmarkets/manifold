@@ -289,6 +289,79 @@ test('a comment with a live copy on Yap cannot become a mod comment', async () =
   expect(lastWrite()).toMatchObject({ isModComment: true })
 })
 
+// The label sent on its own, with no wording.
+const editLabelOnly = (
+  uid: string,
+  isModComment: boolean,
+  storedComment: Partial<ContractComment>
+) => {
+  jest
+    .mocked(getComment)
+    .mockResolvedValueOnce({ ...comment, ...storedComment })
+  return editComment(
+    API['edit-comment'].props.parse({
+      contractId: 'market',
+      commentId: 'c1',
+      isModComment,
+    }),
+    as(uid),
+    req
+  )
+}
+const editsLogged = () => sqlCalls(/insert into contract_comment_edits/).length
+
+test('the label sent without wording changes only the label', async () => {
+  const stored = { userId: MOD, content: formatted }
+  await editLabelOnly(MOD, true, stored)
+  // The wording is not written again, so an older copy held by the page the
+  // edit came from can't replace what is stored.
+  expect(lastWrite()).toMatchObject({
+    comment_id: 'c1',
+    isModComment: true,
+    editedTime: expect.any(Number),
+  })
+  expect(lastWrite()).not.toHaveProperty('content')
+  // The previous version is logged, as for any edit.
+  expect(editsLogged()).toBe(1)
+
+  await editLabelOnly(MOD, false, { ...stored, isModComment: true })
+  expect(lastWrite()).toMatchObject({ comment_id: 'c1', isModComment: false })
+  expect(lastWrite()).not.toHaveProperty('content')
+  expect(updateData).toHaveBeenCalledTimes(2)
+
+  // Already as asked: nothing is written or logged.
+  await editLabelOnly(MOD, true, { ...stored, isModComment: true })
+  expect(updateData).toHaveBeenCalledTimes(2)
+  expect(editsLogged()).toBe(2)
+  expect(syncSocialPostFromComment).not.toHaveBeenCalled()
+})
+
+test('the label sent without wording follows the same rules', async () => {
+  await expect(editLabelOnly('commenter', true, {})).rejects.toMatchObject({
+    code: 403,
+  })
+  await expect(
+    editLabelOnly(ADMIN, false, { userId: MOD, isModComment: true })
+  ).rejects.toMatchObject({ code: 403 })
+  linked = { id: 'mc-c1' }
+  await expect(editLabelOnly(MOD, true, { userId: MOD })).rejects.toMatchObject(
+    { code: 400 }
+  )
+  expect(updateData).not.toHaveBeenCalled()
+  expect(pg.none).not.toHaveBeenCalled()
+  // With neither wording nor the label there is nothing to save.
+  await expect(
+    editComment(
+      API['edit-comment'].props.parse({
+        contractId: 'market',
+        commentId: 'c1',
+      }),
+      as('commenter'),
+      req
+    )
+  ).rejects.toMatchObject({ code: 400 })
+})
+
 const hide = (uid: string, action?: 'hide' | 'delete') =>
   hideComment(
     API['hide-comment'].props.parse({ commentPath: path, action }),

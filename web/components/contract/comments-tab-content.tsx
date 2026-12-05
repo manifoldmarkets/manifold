@@ -246,7 +246,10 @@ export const CommentsTabContent = memo(function CommentsTabContent(props: {
     () => ({
       edits: commentEdits,
       onEdited: (commentId: string, edit: CommentEdit) =>
-        setCommentEdits((edits) => ({ ...edits, [commentId]: edit })),
+        setCommentEdits((edits) => ({
+          ...edits,
+          [commentId]: { ...edits[commentId], ...edit },
+        })),
     }),
     [commentEdits]
   )
@@ -256,7 +259,7 @@ export const CommentsTabContent = memo(function CommentsTabContent(props: {
     () =>
       getModCommentThreadIds(
         allComments,
-        mapValues(commentEdits, (edit) => !!edit.isModComment)
+        mapValues(commentEdits, (edit) => edit.isModComment)
       ),
     [allComments, commentEdits]
   )

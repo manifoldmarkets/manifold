@@ -535,7 +535,8 @@ export const API = (_apiTypeCheck = {
         html: z.string().optional(),
         markdown: z.string().optional(),
         // Mods and admins only, on their own comment: turns the "Mod comment"
-        // label on or off. Leave it out to keep the label as it is.
+        // label on or off. Leave it out to keep the label as it is. Sent
+        // without content, html or markdown, only the label changes.
         isModComment: z.boolean().optional(),
       })
       .strict(),

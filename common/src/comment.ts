@@ -98,7 +98,7 @@ export type CommentWithTotalReplies = ContractComment & {
 // id: true for turned on, false for turned off.
 export const getModCommentThreadIds = (
   comments: ContractComment[],
-  labelEdits: { [commentId: string]: boolean } = {}
+  labelEdits: { [commentId: string]: boolean | undefined } = {}
 ) =>
   new Set(
     comments

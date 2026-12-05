@@ -146,7 +146,11 @@ export const useModCommentThreads = (contractId: string, enabled: boolean) => {
   const [threads, setThreads] = useState<CommentThread[]>()
 
   useEffect(() => {
-    if (!enabled) return
+    if (!enabled) {
+      // The next read starts clean. If it fails, an old one isn't shown.
+      setThreads(undefined)
+      return
+    }
     let stale = false
     api('comment-threads', { contractId, modOnly: true, limit: 100 })
       .then(({ parentComments, replyComments }) => {

@@ -1,3 +1,4 @@
+import { type Editor, type JSONContent } from '@tiptap/react'
 import { useEvent } from 'client-common/hooks/use-event'
 import { Contract } from 'common/contract'
 import { Comment } from 'common/comment'
@@ -6,6 +7,7 @@ import { MAX_COMMENT_LENGTH } from 'common/comment'
 import { Col } from 'web/components/layout/col'
 import { CommentInputTextArea } from 'web/components/comments/comment-input'
 import { Modal } from 'web/components/layout/modal'
+import { isEqual } from 'lodash'
 import { createContext, useContext, useEffect, useState } from 'react'
 import toast from 'react-hot-toast'
 import { User } from 'common/user'
@@ -14,7 +16,8 @@ import { api } from 'web/lib/api/api'
 import { useAdminOrMod } from 'web/hooks/use-admin'
 import { Title } from 'web/components/widgets/title'
 
-export type CommentEdit = Pick<Comment, 'content' | 'isModComment'>
+// What a save changed: the wording, the "Mod comment" label, or both.
+export type CommentEdit = Partial<Pick<Comment, 'content' | 'isModComment'>>
 
 export const EditCommentModal = (props: {
   comment: Comment
@@ -64,10 +67,16 @@ export const EditCommentModal = (props: {
     const content = editor.getJSON()
     const modCommentChanged = canSetModComment && isModComment !== wasModComment
 
+    // A label change with the wording untouched sends only the label. This
+    // page may hold an older copy of the comment, and sending its wording
+    // would put that back over a newer edit.
+    const sendContent =
+      !modCommentChanged || !hasSameWording(editor, comment.content)
+
     try {
       await api('edit-comment', {
         commentId: comment.id,
-        content: content,
+        content: sendContent ? content : undefined,
         contractId: contract.id,
         // Sent only when it changes, so an ordinary edit stays as it was.
         isModComment: modCommentChanged ? isModComment : undefined,
@@ -78,9 +87,11 @@ export const EditCommentModal = (props: {
       return
     }
 
-    const edit = {
-      content,
-      isModComment: modCommentChanged ? isModComment : comment.isModComment,
+    // Only what was saved. Another copy of the comment on the page may hold
+    // a newer label or wording than this one, and keeps it.
+    const edit: CommentEdit = {
+      ...(sendContent ? { content } : {}),
+      ...(modCommentChanged ? { isModComment } : {}),
     }
     onEdited(edit)
     onListEdited?.(comment.id, edit)
@@ -112,6 +123,18 @@ export const EditCommentModal = (props: {
       </Col>
     </Modal>
   )
+}
+
+// Whether the editor holds the wording the comment already has.
+const hasSameWording = (editor: Editor, stored: JSONContent) => {
+  try {
+    return isEqual(
+      editor.getJSON(),
+      editor.schema.nodeFromJSON(stored).toJSON()
+    )
+  } catch {
+    return false
+  }
 }
 
 // A list of comments can provide this to keep the edits saved here, by

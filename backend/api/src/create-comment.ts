@@ -295,12 +295,10 @@ const denormalizeBet = (
   }
 }
 
-export const validateComment = async (
+// Who may comment on a market: the checks that don't depend on what is said.
+export const validateCommenter = async (
   contractId: string,
   userId: string,
-  content: JSONContent | undefined,
-  html: string | undefined,
-  markdown: string | undefined,
   // A caller's transaction reads through its own connection.
   pg: SupabaseDirectClient = createSupabaseDirectClient()
 ) => {
@@ -328,6 +326,19 @@ export const validateComment = async (
       `Can't comment on cash contract. Please do comment on the sibling mana contract ${contract.siblingContractId}`
     )
   }
+  return { you, contract }
+}
+
+export const validateComment = async (
+  contractId: string,
+  userId: string,
+  content: JSONContent | undefined,
+  html: string | undefined,
+  markdown: string | undefined,
+  // A caller's transaction reads through its own connection.
+  pg: SupabaseDirectClient = createSupabaseDirectClient()
+) => {
+  const { you, contract } = await validateCommenter(contractId, userId, pg)
 
   const contentJson =
     (content ? sanitizeJsonContent(content) : null) ||
