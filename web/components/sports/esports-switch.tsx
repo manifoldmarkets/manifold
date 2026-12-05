@@ -3,17 +3,12 @@ import {
   flip,
   FloatingPortal,
   offset,
-  safePolygon,
   shift,
-  useDismiss,
   useFloating,
-  useFocus,
-  useHover,
-  useInteractions,
 } from '@floating-ui/react'
 import { CheckIcon } from '@heroicons/react/solid'
 import clsx from 'clsx'
-import { PointerEvent, useEffect, useRef, useState } from 'react'
+import { MouseEvent, PointerEvent, useEffect, useRef, useState } from 'react'
 
 import { useIsClient } from 'web/hooks/use-is-client'
 import { usePersistentLocalState } from 'web/hooks/use-persistent-local-state'
@@ -54,6 +49,17 @@ export function useShowEsports() {
 
 /** How long the words stay up after a touch, which has no hover to end them. */
 const SHOWN_AFTER_TOUCH_MS = 2500
+/** Long enough for the pointer to cross from the button to the words. */
+const HOVER_GRACE_MS = 150
+
+/** Whether the keyboard put the focus here (yes, where a browser can't say). */
+function keyboardFocused(element: Element) {
+  try {
+    return element.matches(':focus-visible')
+  } catch {
+    return true
+  }
+}
 
 /**
  * The Esports switch in All sports' toolbar, beside Filters and the size of
@@ -63,44 +69,92 @@ const SHOWN_AFTER_TOUCH_MS = 2500
  */
 export function EsportsSwitch(props: EsportsChoice & { className?: string }) {
   const { on, setOn, className } = props
-  const [open, setOpen] = useState(false)
-  // Whether a hover or keyboard focus is holding the words up. They stay as
-  // long as it does; a touch's timer takes them down only when neither is.
-  const held = useRef(false)
-  // What pressed the button, for the click that follows: none for a key.
+  // Three things hold the words up, each for as long as it lasts: a mouse
+  // over the button or the words, keyboard focus, and the moment after a
+  // touch (which has no hover to end it). None lets go for another.
+  const [hovered, setHovered] = useState(false)
+  const [focused, setFocused] = useState(false)
+  const [touched, setTouched] = useState(false)
+  const open = hovered || focused || touched
+  const leaving = useRef<ReturnType<typeof setTimeout>>()
+  const touchTimer = useRef<ReturnType<typeof setTimeout>>()
+  // What pressed the button, for a click that doesn't say (not every
+  // browser's does).
   const pressedWith = useRef<string>()
-  const timer = useRef<ReturnType<typeof setTimeout>>()
-  useEffect(() => () => clearTimeout(timer.current), [])
-  const { refs, floatingStyles, context } = useFloating({
-    open,
-    onOpenChange: (next, _event, reason) => {
-      if (reason === 'hover' || reason === 'focus') held.current = next
-      else if (!next) held.current = false
-      setOpen(next)
+  useEffect(
+    () => () => {
+      clearTimeout(leaving.current)
+      clearTimeout(touchTimer.current)
     },
+    []
+  )
+  const { refs, floatingStyles } = useFloating({
+    open,
     // Above the button, where the site's other tooltips go and clear of the
     // thumb that pressed it.
     placement: 'top',
     whileElementsMounted: autoUpdate,
     middleware: [offset(2), flip(), shift({ padding: 8 })],
   })
-  const { getReferenceProps, getFloatingProps } = useInteractions([
-    // The pointer can go on to the words without losing them.
-    useHover(context, { mouseOnly: true, handleClose: safePolygon() }),
-    useFocus(context),
-    useDismiss(context),
-  ])
-  const flipIt = () => {
-    const touched =
-      pressedWith.current === 'touch' || pressedWith.current === 'pen'
+  // Escape takes the words down wherever the focus is, and a press anywhere
+  // else ends a touch's turn early.
+  useEffect(() => {
+    if (!open) return
+    const onKey = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      setHovered(false)
+      setFocused(false)
+      setTouched(false)
+    }
+    const onPress = (event: Event) => {
+      const target = event.target as Node | null
+      if (
+        refs.domReference.current?.contains(target) ||
+        refs.floating.current?.contains(target)
+      )
+        return
+      clearTimeout(touchTimer.current)
+      setTouched(false)
+    }
+    document.addEventListener('keydown', onKey)
+    document.addEventListener('pointerdown', onPress, true)
+    return () => {
+      document.removeEventListener('keydown', onKey)
+      document.removeEventListener('pointerdown', onPress, true)
+    }
+  }, [open, refs])
+  // A mouse only: a touch has no hover, and what it leaves behind isn't one.
+  const hover = (event: PointerEvent) => {
+    if (event.pointerType !== 'mouse') return
+    clearTimeout(leaving.current)
+    setHovered(true)
+  }
+  const unhover = (event: PointerEvent) => {
+    if (event.pointerType !== 'mouse') return
+    clearTimeout(leaving.current)
+    leaving.current = setTimeout(() => setHovered(false), HOVER_GRACE_MS)
+  }
+  const flipIt = (event: MouseEvent<HTMLButtonElement>) => {
+    // A key's click has no press behind it.
+    const native = event.nativeEvent as Partial<globalThis.PointerEvent>
+    const type =
+      event.detail === 0 ? '' : native.pointerType || pressedWith.current
     pressedWith.current = undefined
     setOn(!on, 'button')
-    setOpen(true)
-    clearTimeout(timer.current)
-    if (touched)
-      timer.current = setTimeout(() => {
-        if (!held.current) setOpen(false)
-      }, SHOWN_AFTER_TOUCH_MS)
+    // A key that flips it shows the words, whatever first put the focus here.
+    setFocused(keyboardFocused(event.currentTarget))
+    if (type === 'mouse') {
+      clearTimeout(leaving.current)
+      setHovered(true)
+    }
+    if (type === 'touch' || type === 'pen') {
+      setTouched(true)
+      clearTimeout(touchTimer.current)
+      touchTimer.current = setTimeout(
+        () => setTouched(false),
+        SHOWN_AFTER_TOUCH_MS
+      )
+    }
   }
   return (
     <>
@@ -116,17 +170,22 @@ export function EsportsSwitch(props: EsportsChoice & { className?: string }) {
           'group -mx-1 flex h-11 shrink-0 items-center px-1 outline-none md:-mx-0.5 md:px-0.5',
           className
         )}
-        {...getReferenceProps({
-          onPointerDown: (e: PointerEvent) => {
-            pressedWith.current = e.pointerType
-          },
-          onClick: flipIt,
-        })}
+        onPointerDown={(event) => {
+          pressedWith.current = event.pointerType
+        }}
+        onPointerCancel={() => {
+          pressedWith.current = undefined
+        }}
+        onPointerEnter={hover}
+        onPointerLeave={unhover}
+        onFocus={(event) => setFocused(keyboardFocused(event.currentTarget))}
+        onBlur={() => setFocused(false)}
+        onClick={flipIt}
       >
         {/* The icon alone until there's a desktop's room: from 768px the
             toolbar shares the tab row. Both states keep the toolbar's text
             colour: the tick and the lines through say which. */}
-        <span className="text-ink-600 group-hover:bg-canvas-100 group-focus-visible:ring-primary-500 flex h-9 min-w-[2.25rem] items-center justify-center gap-1.5 rounded-lg px-2 text-xs font-semibold group-focus-visible:ring-2">
+        <span className="text-ink-600 group-hover:bg-canvas-100 group-hover:text-ink-700 group-focus-visible:ring-primary-500 flex h-9 min-w-[2.25rem] items-center justify-center gap-1.5 rounded-lg px-2 text-xs font-semibold group-focus-visible:ring-2">
           <span className="relative flex">
             <SportNavIcon sport={ESPORTS_SPORT} className="h-5 w-5 shrink-0" />
             {on ? (
@@ -150,14 +209,15 @@ export function EsportsSwitch(props: EsportsChoice & { className?: string }) {
       </button>
       {open && (
         <FloatingPortal>
-          {/* For the eye only: the switch itself tells a screen reader. */}
+          {/* For the eye only: the switch itself tells a screen reader. The
+              pointer can rest on the words. */}
           <div
             ref={refs.setFloating}
             style={floatingStyles}
             className="text-ink-0 bg-ink-700 z-[70] w-max rounded px-2 py-1 text-sm font-medium"
-            {...getFloatingProps()}
-            tabIndex={undefined}
             aria-hidden
+            onPointerEnter={hover}
+            onPointerLeave={unhover}
           >
             {on ? 'Showing esports' : 'Hiding esports'}
           </div>

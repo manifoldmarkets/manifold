@@ -246,6 +246,39 @@ export function SearchToggle(props: {
     onQuery('')
     setOpen(false)
   }
+  // Whether a press is under way anywhere on the page.
+  const pressing = useRef(false)
+  useEffect(() => {
+    const down = () => {
+      pressing.current = true
+    }
+    const up = () => {
+      pressing.current = false
+    }
+    document.addEventListener('mousedown', down, true)
+    document.addEventListener('mouseup', up, true)
+    return () => {
+      document.removeEventListener('mousedown', down, true)
+      document.removeEventListener('mouseup', up, true)
+    }
+  }, [])
+  // Emptied and left, the field folds back. That moves whatever comes after
+  // it in the row, and a press on one of those takes the focus first. So the
+  // fold waits for the press to end: the control is still under the pointer
+  // when its click lands.
+  const leave = () => {
+    if (query) return
+    if (!pressing.current) return setOpen(false)
+    const fold = () => {
+      const field = input.current
+      if (field && !field.value && document.activeElement !== field)
+        setOpen(false)
+    }
+    document.addEventListener('mouseup', () => setTimeout(fold), {
+      once: true,
+      capture: true,
+    })
+  }
   if (!open && !query)
     return (
       <button
@@ -273,7 +306,7 @@ export function SearchToggle(props: {
         value={query}
         onChange={(event) => onQuery(event.target.value)}
         onKeyDown={(event) => event.key === 'Escape' && close()}
-        onBlur={() => !query && setOpen(false)}
+        onBlur={leave}
         className="placeholder:text-ink-400 w-full min-w-0 border-0 bg-transparent p-0 text-base focus:outline-none focus:ring-0 sm:text-sm"
       />
       <button
