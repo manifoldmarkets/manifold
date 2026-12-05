@@ -26,6 +26,7 @@ import { usePersistentLocalState } from 'web/hooks/use-persistent-local-state'
 import { firebaseLogin } from 'web/lib/firebase/users'
 import { BoardGrid } from './board-grid'
 import { TileKind } from './board-layout'
+import type { EsportsChoice } from './esports-switch'
 import { FeedFilter, GameFeedTools } from './game-feed-tools'
 import { SearchAllMarkets } from './sports-market-sections'
 import {
@@ -108,6 +109,8 @@ export function GameFeed(props: {
   searchScope?: SportInfo | 'all'
   /** What this page's events are called when there are none to go by. */
   noun?: EventNoun
+  /** All sports' Esports choice, for Filters (useShowEsports). */
+  esports?: EsportsChoice
 }) {
   const {
     games,
@@ -332,6 +335,7 @@ export function GameFeed(props: {
       view={view}
       onView={setView}
       onReset={reset}
+      esports={props.esports}
     />
   )
   const renderItem = (item: FeedItem) =>

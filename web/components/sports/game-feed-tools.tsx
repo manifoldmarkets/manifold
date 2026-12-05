@@ -12,14 +12,16 @@ import clsx from 'clsx'
 import dayjs from 'dayjs'
 import { ReactNode, useEffect, useRef, useState } from 'react'
 
+import type { EsportsChoice } from './esports-switch'
+
 export type FeedFilter = 'all' | 'live' | 'liked' | 'mine'
 export type FeedView = 'cards' | 'compact'
 
 /**
  * The game board's search, filters and layout, small enough to sit at the end
  * of the tab row: a search icon that opens a field, one Filters button whose
- * popover holds what to show, the day and the sort, and the Cards / Compact
- * switch.
+ * popover holds what to show, the day, the sort and (on All sports) esports,
+ * and the Cards / Compact switch.
  */
 export function GameFeedTools(props: {
   query: string
@@ -42,8 +44,15 @@ export function GameFeedTools(props: {
   view: FeedView
   onView: (view: FeedView) => void
   onReset: () => void
+  /**
+   * All sports' Esports choice, the same one as the button in its league row
+   * (useShowEsports). It's saved on the device, not in the link, so it isn't
+   * counted on the Filters button and Reset leaves it alone.
+   */
+  esports?: EsportsChoice
 }) {
-  const { filters, filter, date, sort, showDates, sortDisabled } = props
+  const { filters, filter, date, sort, showDates, sortDisabled, esports } =
+    props
   const active =
     (filters.length > 1 && filter !== 'all' ? 1 : 0) +
     (showDates && date !== 'all' ? 1 : 0) +
@@ -140,6 +149,17 @@ export function GameFeedTools(props: {
                 { key: 'volume', label: 'Most traded' },
               ]}
             />
+            {esports && (
+              <ChipGroup
+                title="Esports"
+                value={esports.on ? 'show' : 'hide'}
+                onChange={(next) => esports.setOn(next === 'show')}
+                options={[
+                  { key: 'show', label: 'Show' },
+                  { key: 'hide', label: 'Hide' },
+                ]}
+              />
+            )}
             {active > 0 && (
               <button
                 type="button"

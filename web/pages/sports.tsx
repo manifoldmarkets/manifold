@@ -85,8 +85,8 @@ export default function SportsPage({
   const hidesBlocked = useBlockedTopicFilter(
     ownTopicSlugs('all', undefined, undefined)
   )
-  // So does esports, with its switch off: its matches, results, leagues and
-  // markets leave this page (the Esports page keeps them all).
+  // So does esports, once the visitor hides it: its matches, results, leagues
+  // and markets leave this page (the Esports page keeps them all).
   const [showEsports, setShowEsports, esportsRead] = useShowEsports()
   const esportsOff = isSportsBdlEnabled() && !showEsports
   const esportsSlugs = esportsTopicSlugs(useSportsIndex().index)
@@ -109,13 +109,17 @@ export default function SportsPage({
     }),
     [esportsOff, schedule?.games, schedule?.results, schedule?.upcoming]
   )
-  // The switch is always there once the saved choice is read. It doesn't go
-  // by what's loaded: an esports market can be in Futures with no match on,
-  // and with the schedule not loaded at all.
-  const esportsSwitch =
-    isSportsBdlEnabled() && esportsRead ? (
-      <EsportsSwitch on={showEsports} setOn={setShowEsports} />
-    ) : undefined
+  // The choice has two controls, always in step: the button at the end of the
+  // league row and a group in Filters. Both are there once the saved choice
+  // is read. They don't go by what's loaded: an esports market can be in
+  // Futures with no match on, and with the schedule not loaded at all.
+  const esportsControls = isSportsBdlEnabled() && esportsRead
+  const esportsSwitch = esportsControls ? (
+    <EsportsSwitch
+      on={showEsports}
+      setOn={(on) => setShowEsports(on, 'button')}
+    />
+  ) : undefined
   // F1 sessions go in the feed among the games, each on its own day.
   const { games, weekends } = useUnblockedSchedule(
     listed.games,
@@ -133,7 +137,7 @@ export default function SportsPage({
     busy: refreshing,
   })
   // For the empty feed to say why: whether anything is on at all, and whether
-  // the Esports switch alone would bring some of it back (not if the visitor
+  // showing esports alone would bring some of it back (not if the visitor
   // blocked esports as well).
   const on = shownCount(schedule?.games ?? [], schedule?.raceWeekends ?? [])
   const withEsports = useUnblockedSchedule(
@@ -197,6 +201,12 @@ export default function SportsPage({
           hasMore,
           loadMore,
           showLeague: true,
+          esports: esportsControls
+            ? {
+                on: showEsports,
+                setOn: (on) => setShowEsports(on, 'filters'),
+              }
+            : undefined,
           empty: (
             <div className="flex flex-col gap-6">
               <NoGames
@@ -204,7 +214,11 @@ export default function SportsPage({
                 counts={rail?.counts ?? {}}
                 communityMarkets={markets.upcoming.length > 0}
                 allBlocked={on > 0}
-                esportsOff={onlyEsportsLeft}
+                showEsports={
+                  onlyEsportsLeft
+                    ? () => setShowEsports(true, 'empty')
+                    : undefined
+                }
               />
               <SportMarkets {...markets} />
             </div>
