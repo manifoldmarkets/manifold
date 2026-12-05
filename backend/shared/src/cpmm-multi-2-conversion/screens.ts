@@ -23,6 +23,7 @@ import {
 } from 'common/contract'
 import { LiquidityProvision } from 'common/liquidity-provision'
 import { getMultiLiquidityPoolPayouts } from 'common/payouts-fixed'
+import { exactDecimalSum, sumExactlyIfPossible } from 'common/util/math'
 import { sortBy, sum, sumBy, uniq } from 'lodash'
 
 // Wave 1 limits.
@@ -56,30 +57,29 @@ export const CONVERSION_MAX_POOL_SIDE = 1e7
 // cpmm-multi-1 market whose answers sum to one takes none).
 export const CONVERSION_MIN_PENDING = 0.01
 // How much less than the pools pay the providers may be paid in all, in any
-// resolution: resolution pays no provider whose share is under Ṁ0.001.
+// resolution.
 export const CONVERSION_PAYOUT_SHORTFALL_TOLERANCE = 0.01
-export const CONVERSION_MIN_PROVIDER_PAYOUT = 0.001
 
-// The most resolution can leave unpaid, over every resolution, single winners
-// and splits alike. A resolution's total is a weighted average of the
-// single-winner totals, so it lies between the least and the greatest of them
-// (pMin, pMax). A provider of share w is paid nothing when w times the total
-// is under Ṁ0.001, so it can lose at most min(w * pMax, Ṁ0.001), and nothing
-// at all when even w * pMin reaches Ṁ0.001.
+// The most resolution can leave the providers unpaid, over every resolution,
+// single winners and splits alike, from what each single winner owes them in
+// all (`owedIfWins`) and what resolution's own payout function pays them in
+// all (`paidIfWins`, in the same order). Resolution pays every provider its
+// share, however small (getMultiLiquidityPoolPayouts, since #4415; before, it
+// paid none under Ṁ0.001), so each provider's payout is linear in the
+// resolution's weights, to rounding: a split pays the weighted average of
+// what its single winners pay, and leaves unpaid the weighted average of what
+// they leave. So no resolution leaves more than the worst single winner.
+// NaN where any amount is.
 export const maxProviderShortfall = (
-  weights: number[],
-  singleWinnerPayouts: number[]
-) => {
-  const pMax = Math.max(...singleWinnerPayouts)
-  const pMin = Math.min(...singleWinnerPayouts)
-  return sum(
-    weights.map((w) =>
-      w * pMin >= CONVERSION_MIN_PROVIDER_PAYOUT * (1 + 1e-9)
-        ? 0
-        : Math.min(w * pMax, CONVERSION_MIN_PROVIDER_PAYOUT)
+  owedIfWins: number[],
+  paidIfWins: number[]
+) =>
+  Math.max(
+    0,
+    ...owedIfWins.map((owed, i) =>
+      paidIfWins[i] === undefined ? NaN : owed - paidIfWins[i]
     )
   )
-}
 
 // Outcome types that are cpmm-multi-1 and never convert: they take bets across
 // several answers at once, which cpmm-multi-2 refuses.
@@ -180,7 +180,7 @@ export const CONVERSION_REFUSALS = {
     "An answer's stored probability differs from what its pool prices it at",
   subsidy_not_finite: 'Pending or total liquidity is not a finite number',
   subsidy_pool_missing:
-    "The market's data has no subsidyPool; resolving a market like this pays its liquidity providers nothing (getMultiFixedPayouts adds it as it is)",
+    "The market's data has no subsidyPool. Before #4414, resolving a market like this paid its liquidity providers nothing; the waves leave these out",
   answer_balance_missing:
     "An answer's subsidy_pool or total_liquidity is null, so liquidity added to it would be lost",
   no_liquidity_providers:
@@ -189,7 +189,8 @@ export const CONVERSION_REFUSALS = {
     "The liquidity providers' shares of the pools are not finite or don't add up to the whole",
   payout_not_finite:
     'What the pools and pending liquidity pay in some outcome is not a finite number',
-  resting_orders: 'The market has limit orders neither filled nor cancelled',
+  resting_orders:
+    'The market has limit orders neither filled nor cancelled (wave 2 takes these: --allow-resting-orders)',
   no_answer_takes_liquidity:
     'No answer is within 1%-99%, so cpmm-multi-2 could not deploy liquidity',
   liquidity_add_unsound:
@@ -230,28 +231,30 @@ const probAsCpmmMulti1 = (a: Answer) => getCpmmProbability(poolOf(a), 0.5)
 const probAsCpmmMulti2 = (a: Answer) =>
   getCpmmProbability(poolOf(a), answerP(a))
 
-// One provider standing for them all, so that resolution's own payout
-// function gives what the providers are paid in all.
+// One provider standing for them all, where no provisions are given.
 const ALL_PROVIDERS: LiquidityProvision[] = [
   { id: 'all', userId: 'all', contractId: '', createdTime: 0, amount: 1 },
 ]
 
-// What resolution pays the market's liquidity providers in all if this
-// answer wins (getMultiLiquidityPoolPayouts, which resolveMarketHelper uses
-// for a market whose answers sum to one): its YES side, every other answer's
-// NO side, and the pending liquidity it is given. NaN where it would pay them
-// nothing (under 1e-3).
+// What the market's liquidity providers are owed in all if this answer wins:
+// its YES side, every other answer's NO side, and the pending liquidity (the
+// market's and each answer's), which resolution pays out too. Added up here
+// from the rows, exactly, as getMultiLiquidityPoolPayouts adds up the same
+// terms, but not by that function: what it pays (providersPaidIfWins) is
+// checked against this, so a payout that left a term out shows as a
+// shortfall rather than on both sides. NaN where it comes to nothing.
 export const resolutionPayoutIfWins = (
   answers: Answer[],
   answerId: string,
   marketSubsidyPool: number
-) =>
-  getMultiLiquidityPoolPayouts(
-    answers,
-    { [answerId]: 1 },
-    ALL_PROVIDERS,
-    marketSubsidyPool
-  )[0]?.payout ?? NaN
+) => {
+  const total = sumExactlyIfPossible([
+    ...answers.map((a) => (a.id === answerId ? a.poolYes : a.poolNo)),
+    marketSubsidyPool,
+    ...answers.map((a) => a.subsidyPool ?? 0),
+  ])
+  return total > 0 ? total : NaN
+}
 
 const withoutSubsidy = (answers: Answer[]) =>
   answers.map((a) => ({ ...a, subsidyPool: 0 }))
@@ -279,7 +282,7 @@ export type ConversionSnapshot = {
   // the providers are owed in all.
   payoutIfWins: { [answerId: string]: number }
   // What resolution's payout function pays the market's own providers in all,
-  // each provider under Ṁ0.001 left out as it leaves them out.
+  // added up as the decimals they are credited as.
   providersPaidIfWins: { [answerId: string]: number }
   pendingSubsidy: { market: number; answers: number; total: number }
 }
@@ -325,14 +328,13 @@ export const takeConversionSnapshot = (
     providersPaidIfWins: Object.fromEntries(
       answers.map((a) => [
         a.id,
-        sumBy(
+        exactDecimalSum(
           getMultiLiquidityPoolPayouts(
             answers,
             { [a.id]: 1 },
             liquidities,
             marketSubsidyPool
-          ),
-          (p) => p.payout
+          ).map((p) => p.payout)
         ),
       ])
     ),
@@ -563,6 +565,19 @@ export type ScreenResult = {
   liquidityProbes?: LiquidityProbe[]
 }
 
+export type ScreenOptions = {
+  // Wave 2: take a market with limit orders neither filled nor cancelled.
+  // Converting leaves every answer at p = 0.5 and every pool as it was, and
+  // at p = 0.5 everywhere cpmm-multi-2 matches and fills limit orders with the
+  // very code cpmm-multi-1 does (calculateCpmmMultiArbitrageBet and
+  // computeFills tell the two apart by p, never by mechanism), so an order
+  // placed before the conversion fills after it exactly as it would have
+  // before. Nothing about an order is the mechanism's: its price, amount,
+  // fills, expiry and maker are read the same way by both. See
+  // dev-docs/cpmm-multi-2-conversion.md.
+  allowRestingOrders?: boolean
+}
+
 // Every reason this market can't be converted now (none means it can), and
 // the liquidity check where the market got as far as it.
 //
@@ -570,7 +585,8 @@ export type ScreenResult = {
 // isAlreadyCpmmMulti2 first.
 export const screenMarket = (
   state: ConversionMarketState,
-  now: number
+  now: number,
+  options: ScreenOptions = {}
 ): ScreenResult => {
   const refusals: ConversionRefusal[] = []
   const refuse = (code: ConversionRefusalCode, detail?: string) =>
@@ -612,7 +628,7 @@ export const screenMarket = (
     refuse('subsidy_not_finite', `pending ${state.subsidyPool}`)
   if (!isFiniteNumber(state.totalLiquidity))
     refuse('subsidy_not_finite', `total ${state.totalLiquidity}`)
-  if (state.restingOrders > 0)
+  if (state.restingOrders > 0 && !options.allowRestingOrders)
     refuse(
       'resting_orders',
       `${state.restingOrders} (${state.expiredRestingOrders} of them expired, not yet cancelled)`
@@ -735,8 +751,8 @@ export const screenMarket = (
   if (nonFinite.length > 0) refuse('payout_not_finite', nonFinite.join('; '))
   else if (sharesSound) {
     const shortfall = maxProviderShortfall(
-      Object.values(getCpmmLiquidityPoolWeights(state.liquidities)),
-      Object.values(snapshot.payoutIfWins)
+      answers.map((a) => snapshot.payoutIfWins[a.id]),
+      answers.map((a) => snapshot.providersPaidIfWins[a.id])
     )
     if (!(shortfall <= CONVERSION_PAYOUT_SHORTFALL_TOLERANCE))
       refuse('providers_underpaid', `up to ${shortfall} unpaid`)
@@ -818,5 +834,6 @@ export const screenMarket = (
 // The refusals alone.
 export const screenMarketForConversion = (
   state: ConversionMarketState,
-  now: number
-) => screenMarket(state, now).refusals
+  now: number,
+  options: ScreenOptions = {}
+) => screenMarket(state, now, options).refusals

@@ -25,6 +25,8 @@ export type ConversionArgs = {
   ids: string[]
   limit?: number
   stopOnError: boolean
+  // Wave 2: convert markets with resting limit orders too.
+  allowRestingOrders: boolean
   out?: string
   // The environment the operator means to convert in, checked against the
   // one the script is connected to before anything is written.
@@ -46,6 +48,10 @@ A dry run unless --apply is given. See dev-docs/cpmm-multi-2-conversion.md.
                        script is connected to another.
   --limit <n>          Stop after the first n markets of the list.
   --stop-on-error      Stop at the first market that fails unexpectedly.
+  --allow-resting-orders
+                       Wave 2: convert markets with limit orders neither
+                       filled nor cancelled too. Without it they are refused
+                       (resting_orders).
   --out <path>         Where to write the JSON report (default: a new file in
                        the current directory).`
 
@@ -55,6 +61,7 @@ export const parseConversionArgs = (argv: string[]): ConversionArgs => {
     files: [],
     ids: [],
     stopOnError: false,
+    allowRestingOrders: false,
   }
   const valueOf = (flag: string, i: number) => {
     const value = argv[i + 1]
@@ -66,6 +73,7 @@ export const parseConversionArgs = (argv: string[]): ConversionArgs => {
     const arg = argv[i]
     if (arg === '--apply') args.apply = true
     else if (arg === '--stop-on-error') args.stopOnError = true
+    else if (arg === '--allow-resting-orders') args.allowRestingOrders = true
     else if (arg === '--operator') args.operatorId = valueOf(arg, i++)
     else if (arg === '--env') args.env = valueOf(arg, i++)
     else if (arg === '--out') args.out = valueOf(arg, i++)
@@ -460,6 +468,8 @@ export type ConversionWaveReport = {
   listed: number
   processed: number
   stoppedOnError: boolean
+  // Whether markets with resting limit orders were taken (wave 2).
+  allowRestingOrders: boolean
   counts: { [status in MarketOutcome['status']]: number }
   refusalCounts: { [code in ConversionRefusalCode]?: number }
   // True when any market failed unexpectedly, or any key named no one
@@ -478,6 +488,8 @@ export type ConversionWaveOptions = {
   environment?: string
   limit?: number
   stopOnError?: boolean
+  // Wave 2: take markets with resting limit orders too (ScreenOptions).
+  allowRestingOrders?: boolean
   // How long to wait before each new try of a busy market (ms).
   busyRetryDelaysMs?: number[]
   // Takes each line of the report as it is made. Silent if not given.
@@ -497,6 +509,7 @@ export const runConversionWave = async (
   options: ConversionWaveOptions
 ): Promise<ConversionWaveReport> => {
   const { apply, operatorId, runner, environment, limit, stopOnError } = options
+  const allowRestingOrders = options.allowRestingOrders === true
   // Printing never stops the run: after a commit above all, the report must
   // still be made and returned.
   let printFailures = 0
@@ -534,7 +547,9 @@ export const runConversionWave = async (
   print(
     `${apply ? 'CONVERTING' : 'DRY RUN'}: ${todo.length} of ${
       resolved.length
-    } listed markets${environment ? ` on ${environment}` : ''}`
+    } listed markets${environment ? ` on ${environment}` : ''}${
+      allowRestingOrders ? ', markets with resting limit orders too' : ''
+    }`
   )
 
   const markets: MarketOutcome[] = []
@@ -567,6 +582,7 @@ export const runConversionWave = async (
           apply,
           operatorId,
           runner,
+          allowRestingOrders,
         })
         let busyRetries = 0
         while (
@@ -581,6 +597,7 @@ export const runConversionWave = async (
             apply,
             operatorId,
             runner,
+            allowRestingOrders,
           })
         }
         outcome = {
@@ -659,6 +676,7 @@ export const runConversionWave = async (
     listed: resolved.length,
     processed: markets.length,
     stoppedOnError,
+    allowRestingOrders,
     counts,
     refusalCounts,
     failed:
@@ -842,7 +860,9 @@ export const formatWaveSummary = (report: ConversionWaveReport) => {
   const lines = [
     `${report.mode === 'apply' ? 'CONVERTED' : 'DRY RUN'}: looked at ${
       report.processed
-    } of ${report.listed} listed markets`,
+    } of ${report.listed} listed markets${
+      report.allowRestingOrders ? ' (resting limit orders allowed)' : ''
+    }`,
     report.mode === 'apply'
       ? `  converted            ${counts.converted}`
       : `  would convert        ${counts.eligible}`,
@@ -1027,6 +1047,7 @@ export const runConversionCommand = async (
       environment: target,
       limit: args.limit,
       stopOnError: args.stopOnError,
+      allowRestingOrders: args.allowRestingOrders,
       busyRetryDelaysMs: io.busyRetryDelaysMs,
       print: io.print,
       announce: io.announce,

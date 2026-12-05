@@ -826,7 +826,8 @@ export const BuyPanelBody = (
         outcome,
         allUnfilledBets,
         balanceByUserId,
-        multiProps?.answerToBuy
+        multiProps?.answerToBuy,
+        multiProps?.answers
       )
 
       if (amount && isFinite(amount) && amount > 0) {

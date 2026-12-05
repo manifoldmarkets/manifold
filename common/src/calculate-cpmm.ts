@@ -31,7 +31,12 @@ import {
   calculateCpmmMultiArbitrageSellYes,
 } from './calculate-cpmm-arbitrage'
 import { Answer, answerP } from './answer'
-import { MarketContract, MAX_CPMM_PROB, MIN_CPMM_PROB } from 'common/contract'
+import {
+  isMultiCpmm,
+  MarketContract,
+  MAX_CPMM_PROB,
+  MIN_CPMM_PROB,
+} from 'common/contract'
 import { addObjects } from 'common/util/object'
 
 // (GPnn labels cite machine-checked proofs: https://github.com/evand/manifold-math/tree/main/cpmm-multi-2/proofs)
@@ -817,7 +822,10 @@ export function calculateCpmmAmountToBuyShares(
   outcome: 'YES' | 'NO',
   allUnfilledBets: LimitBet[],
   balanceByUserId: { [userId: string]: number },
-  answer?: Answer
+  answer?: Answer,
+  // The market's answers, as the trade's own preview prices them. The
+  // contract's are used if not given.
+  answers?: Answer[]
 ) {
   const startCpmmState =
     contract.mechanism === 'cpmm-1'
@@ -832,12 +840,26 @@ export function calculateCpmmAmountToBuyShares(
     ? allUnfilledBets.filter((b) => b.answerId === answer.id)
     : allUnfilledBets
 
-  // cpmm-multi-2 answers carry a general (non-0.5) p, so they take the same
+  // A cpmm-multi-2 market with any answer's p off 0.5 takes the same
   // general-p inverse as cpmm-1 (the startCpmmState above already supplies
-  // answer.p). cpmm-multi-1 stays on the p=0.5 FixedP path (byte-identical).
+  // answer.p). One whose answers are all at p = 0.5 takes the FixedP walk
+  // through the fills, as cpmm-multi-1 always has: trades fill such a market,
+  // one converted from cpmm-multi-1 included, exactly as they would on
+  // cpmm-multi-1 (hasGeneralP), so its preview mustn't differ either. (The
+  // general-p search starts at the pool's price, so it can't find the cheaper
+  // amount an order resting below that price sells the shares for.) Both are
+  // one answer's book only: a linked market's trade also fills through the
+  // other answers, which this doesn't follow. An independent market's trade
+  // is priced on its own answer alone, so only that answer's p decides; a
+  // sibling's (a resolved one's, say) doesn't.
+  const isLinked = isMultiCpmm(contract) && !!contract.shouldAnswersSumToOne
+  const marketAnswers = isLinked ? answers ?? contract.answers ?? [] : []
+  const allAtHalf = [...(answer ? [answer] : []), ...marketAnswers].every((a) =>
+    floatingEqual(answerP(a), 0.5)
+  )
   if (
     contract.mechanism === 'cpmm-1' ||
-    contract.mechanism === 'cpmm-multi-2'
+    (contract.mechanism === 'cpmm-multi-2' && !allAtHalf)
   ) {
     return calculateAmountToBuyShares(
       startCpmmState,
@@ -846,7 +868,7 @@ export function calculateCpmmAmountToBuyShares(
       unfilledBets,
       balanceByUserId
     )
-  } else if (contract.mechanism === 'cpmm-multi-1') {
+  } else if (isMultiCpmm(contract)) {
     return calculateAmountToBuySharesFixedP(
       startCpmmState,
       shares,
