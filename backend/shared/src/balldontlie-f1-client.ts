@@ -51,6 +51,12 @@ async function devF1Enabled() {
 function apiKey(): string {
   const key = process.env.BALLDONTLIE_API_KEY ?? ''
   if (!key) throw new Error('BALLDONTLIE_API_KEY env var is not set')
+  // fetch's own error for a bad header value repeats the whole value, and
+  // the jobs log it: name the variable, never the key.
+  if (/[^\x21-\x7e]/.test(key))
+    throw new Error(
+      'BALLDONTLIE_API_KEY env var has whitespace, a control character or a non-ASCII character'
+    )
   return key
 }
 

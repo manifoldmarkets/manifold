@@ -41,11 +41,17 @@ const dbText = (s: string, max: number) =>
   s.split('\u0000').join('').slice(0, max)
 
 // What a sample or label must never carry into ops_log_counts and the
-// digest email: push device tokens (well-formed or not), email addresses,
+// digest email: a URL's path, query, fragment and user info (its scheme and
+// host stay), the app's bearer links (a Manalink's /link/<slug>, a `t=`
+// query value), push device tokens (well-formed or not), email addresses,
 // bearer tokens and API keys, everything after a named credential's `:` or
-// `=` to the end of its line, JWTs, and long hex or base64 runs (hashes,
-// signatures, FCM tokens). Bounded patterns, each tried only where a run
-// starts: this runs in the logger.
+// `=` to the end of its line, UUIDs, JWTs, and long hex or base64 runs
+// (hashes, signatures, FCM tokens). Bounded patterns, each tried only where
+// a run starts: this runs in the logger.
+//
+// Known limit: a named credential's value that carries on past its line (a
+// JSON array or object printed over several lines) keeps its later lines.
+// Nothing logs that shape today.
 const isMixed = (s: string) =>
   /[A-Z]/.test(s) && /[a-z]/.test(s) && /\d/.test(s)
 // A run of base64 characters: standard base64 (with '/' or '+', never '-' or
@@ -110,7 +116,21 @@ const NAMED_CREDENTIAL = new RegExp(
   'g'
 )
 
-const REDACTIONS: [RegExp, string | ((match: string) => string)][] = [
+const REDACTIONS: [
+  RegExp,
+  string | ((match: string, ...groups: string[]) => string)
+][] = [
+  // Any scheme's URL: its scheme and host stay; user info goes, and so does
+  // everything after the host, as `/<path>`.
+  [
+    /\b([a-z][a-z0-9+.-]{0,15}:\/\/)(?:[^\s/?#@"'<>]*@)?([^\s/?#"'<>]*)([^\s"'<>]*)/gi,
+    (_match, scheme, host, rest) =>
+      `${scheme}${host}${rest && rest !== '/' ? '/<path>' : ''}`,
+  ],
+  // The app's bearer links, with a host or without: a Manalink, and a `t=`
+  // token (the Twitch dock's).
+  [/\/link\/[^\s/?#"'<>]+/g, '/link/<redacted>'],
+  [/([?&]t=)[^\s&#"'<>]+/g, '$1<redacted>'],
   // Whatever follows the bracket: up to its close, the end of the line or
   // 200 characters, so a malformed token goes too.
   [/Expo(?:nent)?PushToken\[[^\]\n]{0,200}\]?/gi, '<push-token>'],
@@ -120,6 +140,11 @@ const REDACTIONS: [RegExp, string | ((match: string) => string)][] = [
   ],
   [/\b(Bearer|Basic)\s+[^\s"',;]{8,}/gi, '$1 <redacted>'],
   [NAMED_CREDENTIAL, '$1$2<redacted>'],
+  // Any case: bearer tokens and some providers' keys look like this.
+  [
+    /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi,
+    '<uuid>',
+  ],
   [/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, '<jwt>'],
   [/\b(?:sk|pk|rk|ak|whsec)_(?:live_|test_)?[A-Za-z0-9]{8,}/g, '<key>'],
   [/\bAIza[0-9A-Za-z_-]{20,}/g, '<key>'],

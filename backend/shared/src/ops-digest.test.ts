@@ -218,6 +218,7 @@ describe('private values in samples and labels (round 3)', () => {
       `fcm ${fcm}`,
       'Authorization: Bearer sk_live_abcdefghijklmnop',
       'url https://api.example.com/v1?api_key=abcd1234efgh5678&x=1',
+      'query /v1?api_key=abcd1234efgh5678&x=1',
       'hash 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08',
       'stripe rk_live_51HxYzAbCdEfGh',
       'kept: contract abcd1234ef and trace 3f2c8a3e-1d2b-4c5d-8e9f-0a1b2c3d4e5f',
@@ -244,11 +245,13 @@ describe('private values in samples and labels (round 3)', () => {
     expect(e.sample).toContain('<push-token>')
     expect(e.sample).toContain('<email>')
     expect(e.sample).toContain('Authorization: <redacted>')
-    expect(e.sample).toContain('api_key=<redacted>')
+    expect(e.sample).toContain('url https://api.example.com/<path>')
+    expect(e.sample).toContain('query /v1?api_key=<redacted>')
     expect(e.sample).toContain('<hex>')
-    // IDs a person needs to look anything up stay.
+    // IDs a person needs to look anything up stay; UUIDs go (round 8).
     expect(e.sample).toContain('abcd1234ef')
-    expect(e.sample).toContain('3f2c8a3e-1d2b-4c5d-8e9f-0a1b2c3d4e5f')
+    expect(e.sample).toContain('trace <uuid>')
+    expect(e.sample).not.toContain('3f2c8a3e')
     expect(e.sample).toContain(
       'will-the-federal-reserve-cut-rates-before-march-2027'
     )
@@ -334,7 +337,6 @@ describe('more private values (round 4)', () => {
       'GET api/v0/market/AbCdEf123456/positions/userId failed',
       'GET /Gen/will-the-fed-cut-rates-before-march-2027 failed',
       'revalidate /Gen2026/will-the-fed-cut-rates-before-march-2027',
-      'contract 3f2c8a3e-1d2b-4c5d-8e9f-0a1b2c3d4e5f',
     ])
       expect(redactPrivate(kept)).toBe(kept)
   })
@@ -411,9 +413,9 @@ describe('a named credential: everything after its separator, to the end of the 
       ['sample', 'phrase'],
     ],
     [
-      'apikey= in a URL',
-      'GET https://example.com/cb?apikey=abc&x=1 failed',
-      'GET https://example.com/cb?apikey=<redacted>',
+      'apikey= in a path',
+      'GET /cb?apikey=abc&x=1 failed',
+      'GET /cb?apikey=<redacted>',
       ['abc', 'x=1'],
     ],
     [
@@ -467,6 +469,91 @@ describe('a named credential: everything after its separator, to the end of the 
     const [e] = drainLogCounts()
     expect(e.sample).toBe(line)
     expect(e.label).not.toContain('<redacted>')
+  })
+})
+
+describe('URLs, the app’s bearer links and UUIDs (round 8)', () => {
+  const id = '3f2c8a3e-1d2b-4c5d-8e9f-0a1b2c3d4e5f'
+  // [case, line, as stored, what must not be stored]
+  const cases: [string, string, string, string[]][] = [
+    [
+      'a Manalink URL',
+      'search failed for "https://manifold.markets/link/AbC123xy": timeout',
+      'search failed for "https://manifold.markets/<path>": timeout',
+      ['AbC123xy'],
+    ],
+    [
+      'a Manalink with a bare host',
+      'search failed for manifold.markets/link/AbC123xy',
+      'search failed for manifold.markets/link/<redacted>',
+      ['AbC123xy'],
+    ],
+    [
+      'a Manalink path',
+      'search failed for /link/AbC123xy now',
+      'search failed for /link/<redacted> now',
+      ['AbC123xy'],
+    ],
+    [
+      'a dock link URL',
+      `search failed for https://manifold.markets/dock?t=${id} now`,
+      'search failed for https://manifold.markets/<path> now',
+      [id, '3f2c8a3e'],
+    ],
+    [
+      'a dock link with a bare host',
+      `search failed for manifold.markets/dock?t=${id} now`,
+      'search failed for manifold.markets/dock?t=<redacted> now',
+      [id, '3f2c8a3e'],
+    ],
+    [
+      'a dock path',
+      `search failed for /dock?t=${id}`,
+      'search failed for /dock?t=<redacted>',
+      [id, '3f2c8a3e'],
+    ],
+    [
+      'a URL with a path and a query',
+      'GET https://api.balldontlie.io/f1/v1/events?season=2026&cursor=9 failed: 503',
+      'GET https://api.balldontlie.io/<path> failed: 503',
+      ['f1/v1', 'season', 'cursor'],
+    ],
+    [
+      'a URL with user info',
+      'connect postgres://app:hunter22@db.example.com:5432/main failed',
+      'connect postgres://db.example.com:5432/<path> failed',
+      ['hunter22', 'app:'],
+    ],
+    [
+      'a bare UUID, in any case',
+      `bot key ${id.toUpperCase()} rejected`,
+      'bot key <uuid> rejected',
+      [id.toUpperCase(), '3F2C8A3E'],
+    ],
+  ]
+  it.each(cases)('redacts %s', (_name, line, redacted) => {
+    expect(redactPrivate(line)).toBe(redacted)
+  })
+  it.each(cases)(
+    'stores %s in neither the sample nor the label',
+    (_name, line, redacted, secrets) => {
+      countLogLine('error', line, {}, T0)
+      const [e] = drainLogCounts()
+      expect(e.sample).toBe(redacted)
+      for (const secret of secrets) {
+        expect(e.sample).not.toContain(secret)
+        expect(e.label).not.toContain(secret)
+      }
+    }
+  )
+  it('leaves a host-only URL readable', () => {
+    const line =
+      '[sports-bdl-client] GET https://api.balldontlie.io failed: 503'
+    expect(redactPrivate(line)).toBe(line)
+    countLogLine('error', line, {}, T0)
+    const [e] = drainLogCounts()
+    expect(e.sample).toBe(line)
+    expect(e.label).toBe('[sports-bdl-client]')
   })
 })
 
