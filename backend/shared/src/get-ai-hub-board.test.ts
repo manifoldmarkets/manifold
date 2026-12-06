@@ -39,7 +39,7 @@ create table contracts (
 );
 create table answers (
   id text primary key, contract_id text, text text, prob numeric,
-  resolution text, resolution_time timestamptz
+  resolution text, resolution_time timestamptz, created_time timestamptz
 );
 create table contract_bets (
   bet_id text primary key, contract_id text not null, user_id text not null,
@@ -318,6 +318,32 @@ beforeAll(async () => {
       probBefore: 0.33,
       probAfter: 0.4,
     })
+  // A third answer was added to the set on 10 November, at 25%, and first
+  // traded on 2 December.
+  await insert('answers', {
+    id: 'mouse',
+    contract_id: SET_2,
+    text: answerOf('mouse-connectome'),
+    prob: 0.3,
+    created_time: iso(utc(2026, 11, 10)),
+  })
+  await bet({
+    contractId: SET_2,
+    answerId: 'mouse',
+    userId: 'u1',
+    time: utc(2026, 12, 2),
+    probBefore: 0.25,
+    probAfter: 0.28,
+  })
+  for (const userId of ['u2', 'u3', 'u4', 'u5'])
+    await bet({
+      contractId: SET_2,
+      answerId: 'mouse',
+      userId,
+      time: utc(2026, 12, 3),
+      probBefore: 0.28,
+      probAfter: 0.3,
+    })
   // The second resolved YES with four traders.
   for (const userId of ['u1', 'u2', 'u3', 'u4'])
     await bet({
@@ -352,6 +378,7 @@ describe('buildAiBoard on a database', () => {
       'regrow-teeth',
       'herculaneum-scrolls',
       'fusion-grid',
+      'mouse-connectome',
     ])
     // Not public: left off.
     expect(itemOf(board, 'p-vs-np')).toBeUndefined()
@@ -452,6 +479,34 @@ describe('buildAiBoard on a database', () => {
     expect(
       aiBoardBand(aiBoardViewAt(scrolls, board.times, frameOf(2026, 11)))
     ).toBe('longshot')
+  })
+
+  it('does not show an answer added later in the months before it was added', async () => {
+    const board = await buildAiBoard(clientOf([]), NOW)
+    const mouse = itemOf(board, 'mouse-connectome')
+    expect(mouse).toMatchObject({
+      status: 'open',
+      prob: 0.3,
+      answerId: 'mouse',
+    })
+    // It is as old as the answer, not as the market it was added to.
+    expect(mouse?.createdTime).toBe(utc(2026, 11, 10))
+    if (!mouse) throw new Error('no item')
+    const bandAt = (month: number) =>
+      aiBoardBand(aiBoardViewAt(mouse, board.times, frameOf(2026, month)))
+
+    // 1 November: the market was open, but this answer was not there yet.
+    expect(aiBoardHistoryAt(mouse.history, frameOf(2026, 11))).toBeUndefined()
+    expect(bandAt(11)).toBe('unasked')
+    expect(bandAt(10)).toBe('unasked')
+    // 1 December: added and not traded yet, so the 25% it opened at.
+    expect(aiBoardHistoryAt(mouse.history, frameOf(2026, 12))).toBe(0.25)
+    expect(bandAt(12)).toBe('longshot')
+
+    // An answer there from the start still dates from the market's opening.
+    expect(itemOf(board, 'herculaneum-scrolls')?.createdTime).toBe(
+      utc(2026, 10, 15)
+    )
   })
 
   it('shows no past odds for a thin market after it resolves, only how it ended', async () => {

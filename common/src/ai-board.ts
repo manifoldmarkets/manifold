@@ -771,6 +771,9 @@ export type AiHubBoard = {
 export type AiBoardAnswer = {
   id: string
   text: string
+  // When the answer was added. A set's creator can add one long after the
+  // market opened, and before then the thing had not been asked.
+  createdTime?: number
   prob?: number
   traders: number
   resolution?: string
@@ -881,6 +884,9 @@ export function readAiBoardItem(
 
   let reading: Reading | undefined
   let answerOf: { answerId: string; answerText: string } | undefined
+  // When the thing was first asked: the market's opening, or for an answer
+  // added to a set later, the day it was added.
+  let askedTime = market.createdTime
 
   if (config.answer === undefined) {
     if (market.outcomeType !== 'BINARY' || market.mechanism !== 'cpmm-1')
@@ -909,6 +915,8 @@ export function readAiBoardItem(
     const answer = matches[0]
     const answerTraders = Number.isFinite(answer.traders) ? answer.traders : 0
     answerOf = { answerId: answer.id, answerText: answer.text.trim() }
+    if (isTime(answer.createdTime))
+      askedTime = Math.max(askedTime, answer.createdTime)
     // A set that was cancelled whole says nothing about any of its answers.
     if (market.resolution !== undefined && answer.resolution === undefined)
       return undefined
@@ -932,7 +940,7 @@ export function readAiBoardItem(
     slug: market.slug,
     creatorUsername: market.creatorUsername,
     traders,
-    createdTime: market.createdTime,
+    createdTime: askedTime,
     ...(isTime(market.closeTime) ? { closeTime: market.closeTime } : {}),
     ...reading,
   }

@@ -46,6 +46,7 @@ import {
   SetMarket,
   setMismatches,
   setPayload,
+  settleExisting,
   SiteMarket,
   validateSets,
 } from './set-market'
@@ -409,86 +410,42 @@ test('an answer added later is fine on a set, and never on a new market', () => 
     )
 })
 
-test('a rerun never makes public what the run that created it refused to', () => {
+// Every way the site can answer "is this market public?", including not at
+// all and in words this script has never heard of.
+const VISIBILITIES = [undefined, 'unlisted', 'public', 'private', 'Public', '']
+const EXTRA = 'An answer nobody listed'
+
+// A market the site hands back for `market`, and the ways it can be wrong.
+const sitesOf = (market: SetMarket, good: SiteMarket) => {
+  const answers = good.answers ?? []
+  const odd: SiteMarket = {
+    ...good,
+    answers: [...answers, { text: EXTRA, probability: 0.5 }],
+  }
+  const moved: SiteMarket = {
+    ...good,
+    answers: answers.map((a, i) =>
+      i === 0 ? { ...a, probability: a.probability + 0.2 } : a
+    ),
+  }
+  const never: SiteMarket[] = [
+    { ...good, question: 'Else?' },
+    { ...good, textDescription: 'Other rules.' },
+    { ...good, creatorId: 'squatter' },
+    { ...good, addAnswersMode: market.canGrow ? 'ANYONE' : 'ONLY_CREATOR' },
+    { ...good, isResolved: true },
+    { ...good, answers: answers.slice(1) },
+    { ...odd, question: 'Else?' },
+  ]
+  return { odd, moved, never }
+}
+
+test('a run makes a market public only if it is unlisted and passes every check a new one does', () => {
   const plan = (market: SetMarket, site: SiteMarket, visibility?: string) =>
     existingPlan(market, site, { creatorIds: CREATORS, visibility })
   const fresh = (market: SetMarket, site: SiteMarket) =>
     setMismatches(market, site, { creatorIds: CREATORS, fresh: true })
-  const EXTRA = 'An answer nobody listed'
 
-  for (const market of MARKETS) {
-    const good = siteMarket(market)
-    // The market the list describes, answer for answer: made public, which
-    // changes nothing if it already is.
-    for (const visibility of [undefined, 'unlisted', 'public'])
-      assert.deepEqual(plan(market, good, visibility), { kind: 'publish' })
-
-    // Everything a run refuses to publish right after creating a market...
-    const odd: SiteMarket = {
-      ...good,
-      answers: [...(good.answers ?? []), { text: EXTRA, probability: 0.5 }],
-    }
-    const moved: SiteMarket = {
-      ...good,
-      answers: (good.answers ?? []).map((a, i) =>
-        i === 0 ? { ...a, probability: a.probability + 0.2 } : a
-      ),
-    }
-    const refused = [
-      odd,
-      moved,
-      { ...good, question: 'Else?' },
-      { ...good, textDescription: 'Other rules.' },
-      { ...good, creatorId: 'squatter' },
-      { ...good, addAnswersMode: 'ANYONE' },
-      { ...good, isResolved: true },
-      { ...good, answers: (good.answers ?? []).slice(1) },
-    ]
-    for (const site of refused) {
-      const problems = fresh(market, site)
-      assert.ok(problems.length > 0)
-      // ...the next run refuses too, with the same words, for as long as the
-      // market is unlisted.
-      assert.deepEqual(plan(market, site, 'unlisted'), {
-        kind: 'stop',
-        problems,
-      })
-    }
-    assert.match(fresh(market, odd).join(), /answers are /)
-    assert.match(fresh(market, moved).join(), /opened at /)
-    assert.deepEqual(extraAnswersOf(market, odd), [EXTRA])
-    assert.deepEqual(extraAnswersOf(market, good), [])
-
-    // A public set has been traded and may have grown: prices are no longer
-    // the opening ones, and an answer added since is named and passed over.
-    assert.deepEqual(plan(market, moved, 'public'), { kind: 'publish' })
-    assert.deepEqual(plan(market, odd, 'public'), {
-      kind: 'grown',
-      extra: [EXTRA],
-    })
-
-    // When the site does not say what the market is, or says something this
-    // script has never heard of, an extra answer is never made public.
-    for (const visibility of [undefined, 'private', 'Public', ''])
-      assert.deepEqual(plan(market, odd, visibility), {
-        kind: 'leave',
-        extra: [EXTRA],
-      })
-
-    // Being public excuses nothing else.
-    for (const visibility of [undefined, 'public'])
-      for (const site of [
-        { ...odd, question: 'Else?' },
-        { ...odd, creatorId: 'squatter' },
-        { ...good, textDescription: 'Other rules.' },
-        { ...good, isResolved: true },
-        { ...good, answers: (good.answers ?? []).slice(1) },
-      ])
-        assert.equal(plan(market, site, visibility).kind, 'stop')
-  }
-
-  // A series market can't grow, so an extra answer there stops the run as it
-  // always did, and an unlisted one is held to its opening prices too.
   const series = seriesMarket(ENTRIES[0])
   const seriesSite: SiteMarket = {
     id: series.id,
@@ -505,26 +462,153 @@ test('a rerun never makes public what the run that created it refused to', () =>
       probability: a.openingOdds / 100,
     })),
   }
-  const seriesGrown: SiteMarket = {
-    ...seriesSite,
-    answers: [
-      ...(seriesSite.answers ?? []),
-      { text: '2060', probability: 0.5 },
-    ],
+
+  // The three sets, and one market of the series, which cannot grow.
+  const cases: [SetMarket, SiteMarket][] = [
+    ...MARKETS.map((m): [SetMarket, SiteMarket] => [m, siteMarket(m)]),
+    [series, seriesSite],
+  ]
+  for (const [market, good] of cases) {
+    const { odd, moved, never } = sitesOf(market, good)
+
+    // The rule, over every market and every answer the site can give: a
+    // publish is sent exactly when the site says "unlisted" and the market
+    // passes the checks a just-created one gets. So whatever the run that
+    // created a market refused to publish (an answer nobody listed, a price
+    // that is not the opening one, anything else), no later run publishes.
+    for (const site of [good, odd, moved, ...never])
+      for (const visibility of VISIBILITIES) {
+        const verdict = plan(market, site, visibility)
+        assert.equal(
+          verdict.kind === 'publish',
+          visibility === 'unlisted' && fresh(market, site).length === 0
+        )
+        // And an unlisted market is refused in the first run's own words.
+        if (visibility === 'unlisted' && verdict.kind !== 'publish')
+          assert.deepEqual(verdict, {
+            kind: 'stop',
+            problems: fresh(market, site),
+          })
+      }
+    assert.deepEqual(plan(market, good, 'unlisted'), { kind: 'publish' })
+    assert.match(fresh(market, odd).join(), /answers are /)
+    assert.match(fresh(market, moved).join(), /opened at /)
+    assert.deepEqual(extraAnswersOf(market, odd), [EXTRA])
+    assert.deepEqual(extraAnswersOf(market, good), [])
+
+    // A public market is left alone: it has been traded, so its prices are
+    // no longer the opening ones.
+    assert.deepEqual(plan(market, good, 'public'), {
+      kind: 'public',
+      extra: [],
+    })
+    assert.deepEqual(plan(market, moved, 'public'), {
+      kind: 'public',
+      extra: [],
+    })
+    // When the site does not say, the market is left alone too, whatever its
+    // prices: this was the hole. Nothing here can tell it from a market the
+    // first run refused.
+    for (const visibility of [undefined, 'private', 'Public', ''])
+      for (const site of [good, moved])
+        assert.deepEqual(plan(market, site, visibility), {
+          kind: 'unknown',
+          extra: [],
+        })
+
+    // A set may have grown since it opened; a series market never.
+    for (const visibility of [undefined, 'public']) {
+      const verdict = plan(market, odd, visibility)
+      if (market.canGrow)
+        assert.deepEqual(verdict, {
+          kind: visibility ? 'public' : 'unknown',
+          extra: [EXTRA],
+        })
+      else assert.equal(verdict.kind, 'stop')
+    }
+
+    // Being public excuses nothing else.
+    for (const visibility of [undefined, 'public'])
+      for (const site of never)
+        assert.equal(plan(market, site, visibility).kind, 'stop')
   }
-  const seriesMoved: SiteMarket = {
-    ...seriesSite,
-    answers: (seriesSite.answers ?? []).map((a, i) =>
-      i === 0 ? { ...a, probability: a.probability + 0.2 } : a
+
+  // Adding an answer on the site with its rule in the description changes
+  // the description, and that stops a run until the list says the same.
+  const grownWithRule: SiteMarket = {
+    ...sitesOf(first, siteMarket(first)).odd,
+    textDescription: `${storedText(first.description)}\n\n${EXTRA}: a rule.`,
+  }
+  assert.deepEqual(plan(first, grownWithRule, 'public'), {
+    kind: 'stop',
+    problems: ['its description is not the one in this list'],
+  })
+})
+
+test('settling a market that was already there reads it again and publishes at most once', async () => {
+  const good = siteMarket(first)
+  const { odd, moved } = sitesOf(first, good)
+  const settle = async (
+    now: { market: SiteMarket; visibility: string | undefined } | undefined
+  ) => {
+    const calls: string[] = []
+    const verdict = await settleExisting(
+      first,
+      {
+        read: async () => {
+          calls.push('read')
+          return now
+        },
+        publish: async () => {
+          calls.push('publish')
+        },
+      },
+      { creatorIds: CREATORS }
+    )
+    return { kind: verdict.kind, calls }
+  }
+
+  // Unlisted and right: read, then published, once.
+  assert.deepEqual(await settle({ market: good, visibility: 'unlisted' }), {
+    kind: 'publish',
+    calls: ['read', 'publish'],
+  })
+  // Everything else is read and nothing is sent.
+  const untouched: [SiteMarket, string | undefined, string][] = [
+    [good, 'public', 'public'],
+    [moved, 'public', 'public'],
+    [odd, 'public', 'public'],
+    [good, undefined, 'unknown'],
+    [moved, undefined, 'unknown'],
+    [odd, undefined, 'unknown'],
+    [good, 'private', 'unknown'],
+    [moved, 'unlisted', 'stop'],
+    [odd, 'unlisted', 'stop'],
+    [{ ...good, creatorId: 'squatter' }, 'unlisted', 'stop'],
+    [{ ...good, creatorId: 'squatter' }, 'public', 'stop'],
+  ]
+  for (const [market, visibility, kind] of untouched)
+    assert.deepEqual(await settle({ market, visibility }), {
+      kind,
+      calls: ['read'],
+    })
+  // The market was there when the run began and is gone now.
+  assert.deepEqual(await settle(undefined), { kind: 'gone', calls: ['read'] })
+
+  // A failed publish is not swallowed.
+  await assert.rejects(
+    settleExisting(
+      first,
+      {
+        read: async () => ({ market: good, visibility: 'unlisted' }),
+        publish: async () => {
+          throw new Error('publish: response did not confirm success')
+        },
+      },
+      { creatorIds: CREATORS }
     ),
-  }
-  for (const visibility of [undefined, 'unlisted', 'public']) {
-    assert.deepEqual(plan(series, seriesSite, visibility), { kind: 'publish' })
-    assert.equal(plan(series, seriesGrown, visibility).kind, 'stop')
-  }
-  assert.equal(plan(series, seriesMoved, 'unlisted').kind, 'stop')
-  assert.deepEqual(plan(series, seriesMoved, 'public'), { kind: 'publish' })
-  assert.deepEqual(plan(series, seriesMoved, undefined), { kind: 'publish' })
+    /did not confirm/
+  )
 })
 
 test('getVisibility reads whether a market is public, and says nothing when the site does not', async () => {

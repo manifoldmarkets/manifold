@@ -426,6 +426,39 @@ describe('readAiBoardItem: an answer of a set', () => {
       )
     ).toBeUndefined()
   })
+
+  it('dates an answer added later from the day it was added', () => {
+    const opened = utc(2026, 12, 10)
+    const added = utc(2027, 12, 1)
+    const withAnswer = (createdTime: number | undefined) =>
+      readAiBoardItem(
+        SET_ITEM,
+        setMarket({ createdTime: opened, answers: [answer({ createdTime })] })
+      )
+    expect(withAnswer(added)?.createdTime).toBe(added)
+    // There from the start, stamped a moment before the market, or with no
+    // time at all: as old as the market.
+    expect(withAnswer(opened)?.createdTime).toBe(opened)
+    expect(withAnswer(opened - 1000)?.createdTime).toBe(opened)
+    expect(withAnswer(undefined)?.createdTime).toBe(opened)
+    expect(withAnswer(NaN)?.createdTime).toBe(opened)
+
+    // Wound back to before it was added, it had not been asked, and the
+    // price it opened at does not reach back there.
+    const late = withAnswer(added)
+    if (!late) throw new Error('no item')
+    const times = [utc(2027, 1, 1), utc(2027, 11, 1), utc(2028, 1, 1)]
+    const history = aiBoardHistory(times, late, [null, null, null], 0.25)
+    expect(aiBoardHistoryAt(history, 0)).toBeUndefined()
+    expect(aiBoardHistoryAt(history, 1)).toBeUndefined()
+    expect(aiBoardHistoryAt(history, 2)).toBe(0.25)
+    expect(aiBoardViewAt({ ...late, history }, times, 0)).toEqual({
+      kind: 'unasked',
+    })
+    expect(aiBoardViewAt({ ...late, history }, times, 1)).toEqual({
+      kind: 'unasked',
+    })
+  })
 })
 
 describe('the slider', () => {

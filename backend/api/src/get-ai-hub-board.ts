@@ -58,6 +58,7 @@ type AnswerRow = {
   id: string
   contract_id: string
   text: string
+  created_ms: number | null
   prob: number | null
   resolution: string | null
   resolution_ms: number | null
@@ -102,6 +103,7 @@ export async function buildAiBoard(
           pg.manyOrNone<AnswerRow>(
             `select a.id, a.contract_id, a.text, a.prob::float8 as prob,
                     a.resolution,
+                    (extract(epoch from a.created_time) * 1000)::float8 as created_ms,
                     (extract(epoch from a.resolution_time) * 1000)::float8 as resolution_ms,
                     first.prob_before::float8 as opening
              from answers a
@@ -135,6 +137,7 @@ export async function buildAiBoard(
   const toAnswer = (a: AnswerRow): AiBoardAnswer => ({
     id: a.id,
     text: a.text,
+    createdTime: orUndefined(a.created_ms),
     prob: orUndefined(a.prob),
     traders: answerTraders[a.id]?.traders ?? 0,
     resolution: orUndefined(a.resolution),
@@ -196,7 +199,8 @@ export async function buildAiBoard(
       const past = pricedKeys.has(key) ? probs?.get(key) : undefined
       if (!past) return item
       // Before its first trade a market, or an answer, stood at the price it
-      // opened at.
+      // opened at. The item's own start (an answer can be added to a set
+      // after the market opened) keeps that price out of the months before.
       const opening = orUndefined(
         item.answerId === undefined
           ? rowById[item.contractId]?.opening

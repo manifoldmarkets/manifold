@@ -263,36 +263,63 @@ export function extraAnswersOf(market: SetMarket, site: SiteMarket) {
 // what the site says the market is: 'public', 'unlisted', or nothing
 // (undefined, when the read that says so gave no answer).
 //
-// An unlisted market is one no run has finished with, so it is held to all a
-// just-created one is: the opening prices, and no answer the list does not
-// name. A run therefore never makes public what an earlier run refused to.
+// A run makes a market public in one case only: the site says it is unlisted
+// and it passes every check a just-created market does (the opening prices,
+// and no answer the list does not name). So a run never makes public what an
+// earlier run refused to, and never sends a publish for anything else.
 //
 //   stop:    it is not the market the list describes.
-//   publish: it is, answer for answer. Asking again changes nothing if it is
-//            public already.
-//   grown:   it is, it is public, and it has answers the list does not name:
-//            a set its creator has added to since it opened. Nothing to do.
-//   leave:   it is, with answers the list does not name, and the site did not
-//            say whether it is public. It is not made public from here.
+//   publish: unlisted, and the list's market in every respect. Make it public.
+//   public:  public already, and the list's market apart from its prices,
+//            which trading has moved. Nothing to do. `extra` names answers
+//            its creator has added since it opened.
+//   unknown: the same, but the site did not say whether it is public. Left as
+//            it is.
 export type ExistingPlan =
   | { kind: 'stop'; problems: string[] }
   | { kind: 'publish' }
-  | { kind: 'grown'; extra: string[] }
-  | { kind: 'leave'; extra: string[] }
+  | { kind: 'public'; extra: string[] }
+  | { kind: 'unknown'; extra: string[] }
 
 export function existingPlan(
   market: SetMarket,
   site: SiteMarket,
   opts: { creatorIds: string[]; visibility: string | undefined }
 ): ExistingPlan {
+  const unlisted = opts.visibility === 'unlisted'
   const problems = setMismatches(market, site, {
     creatorIds: opts.creatorIds,
-    fresh: opts.visibility === 'unlisted',
+    fresh: unlisted,
   })
   if (problems.length > 0) return { kind: 'stop', problems }
+  if (unlisted) return { kind: 'publish' }
   const extra = extraAnswersOf(market, site)
-  if (extra.length === 0) return { kind: 'publish' }
   return opts.visibility === 'public'
-    ? { kind: 'grown', extra }
-    : { kind: 'leave', extra }
+    ? { kind: 'public', extra }
+    : { kind: 'unknown', extra }
+}
+
+// Carries the plan out for one market. It reads the market again first, so
+// the verdict is on the market as it is now and not as it was when the run
+// began, and it is the only place a market that was already there is made
+// public. The reads and the write are passed in so this can be tested without
+// the site.
+export async function settleExisting(
+  market: SetMarket,
+  site: {
+    read: () => Promise<
+      { market: SiteMarket; visibility: string | undefined } | undefined
+    >
+    publish: () => Promise<void>
+  },
+  opts: { creatorIds: string[] }
+): Promise<ExistingPlan | { kind: 'gone' }> {
+  const now = await site.read()
+  if (!now) return { kind: 'gone' }
+  const plan = existingPlan(market, now.market, {
+    creatorIds: opts.creatorIds,
+    visibility: now.visibility,
+  })
+  if (plan.kind === 'publish') await site.publish()
+  return plan
 }
