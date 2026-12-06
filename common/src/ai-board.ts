@@ -8,7 +8,7 @@
 // prices, these functions decide what each one shows, and the page
 // (web/components/ai-hub/ai-board.tsx) draws it.
 import { countBy, orderBy } from 'lodash'
-import { AI_SERIES_CREATOR_IDS } from './ai-hub'
+import { AI_SERIES_CREATOR_IDS, formatAiOdds } from './ai-hub'
 import { isMultiCpmmMechanism } from './contract'
 import { ENV } from './envs/constants'
 
@@ -430,7 +430,7 @@ const PROD_AI_BOARD_ITEMS: AiBoardItemConfig[] = [
   },
   {
     key: 'turing-test',
-    label: 'Pass the Long Bets Turing test',
+    label: 'Pass a two-hour Turing test',
     when: 'by 2029',
     theme: 'thinking',
     marketId: 'nKyHon3IPOqJYzaWTHJB',
@@ -574,7 +574,7 @@ export const AI_BOARD_SET_ITEMS: AiBoardSetItem[] = [
     label: "Head off Alzheimer's with an approved drug",
     theme: 'medicine',
     answer:
-      "A drug is approved in the US for people with no Alzheimer's symptoms",
+      "An Alzheimer's drug is approved in the US for people with no symptoms",
   },
   {
     set: 'medicine',
@@ -645,9 +645,9 @@ export const AI_BOARD_SET_ITEMS: AiBoardSetItem[] = [
   {
     set: 'science',
     key: 'mouse-connectome',
-    label: 'Map every connection in a mouse brain',
+    label: 'Map a whole mouse brain, synapse by synapse',
     theme: 'science',
-    answer: 'Every connection in a whole mouse brain is mapped',
+    answer: 'A synapse-level map of a whole mouse brain is published',
   },
 
   // Life
@@ -722,6 +722,12 @@ export const AI_BOARD_ITEMS = aiBoardItems(ENV)
 // has its own few as well.
 export const AI_BOARD_MIN_TRADERS = 15
 export const AI_BOARD_MIN_ANSWER_TRADERS = 5
+
+// Whether a price comes from enough traders to be shown, today or in the
+// past. `answerTraders` is given for one answer of a set.
+export const aiBoardEnoughTraders = (traders: number, answerTraders?: number) =>
+  traders >= AI_BOARD_MIN_TRADERS &&
+  (answerTraders === undefined || answerTraders >= AI_BOARD_MIN_ANSWER_TRADERS)
 
 export type AiBoardStatus = 'done' | 'missed' | 'open' | 'waiting'
 
@@ -798,6 +804,27 @@ const isProb = (p: number | undefined): p is number =>
 const isTime = (t: number | undefined): t is number =>
   t !== undefined && Number.isFinite(t) && t > 0
 
+// What the page says about odds beyond the number: the column they fall in,
+// and "<1%" or ">99%" at the ends.
+const reading = (prob: number) => {
+  const odds = formatAiOdds(prob)
+  return `${aiBoardBand({ kind: 'open', prob })} ${
+    /^[<>]/.test(odds) ? odds : ''
+  }`
+}
+
+// Odds as a whole number of `steps` parts (thousandths for 1000). Rounding
+// must not change what the page says: 69.99% is not "likely" and 0.99% is not
+// "1%", so the nearest count that reads the same is taken.
+export function aiBoardRound(prob: number, steps: number) {
+  const nearest = Math.round(prob * steps)
+  const want = reading(prob)
+  const same = [nearest, nearest - 1, nearest + 1].find(
+    (n) => n >= 0 && n <= steps && reading(n / steps) === want
+  )
+  return same ?? nearest
+}
+
 const SET_IDS = new Set(Object.values(AI_BOARD_SET_IDS))
 
 // Answers are matched by their words, so a stray space or a look-alike
@@ -830,7 +857,7 @@ const read = (
   // To a hundredth of a percent: the page shows whole percents, and the
   // list is sent with every load of the page.
   return enoughTraders
-    ? { status: 'open', prob: Math.round(prob * 1e4) / 1e4 }
+    ? { status: 'open', prob: aiBoardRound(prob, 1e4) / 1e4 }
     : { status: 'waiting' }
 }
 
@@ -862,7 +889,7 @@ export function readAiBoardItem(
       market.resolution,
       market.resolutionTime,
       market.prob,
-      traders >= AI_BOARD_MIN_TRADERS
+      aiBoardEnoughTraders(traders)
     )
   } else {
     // The set ids are public, so anyone could open a market under one first.
@@ -889,8 +916,7 @@ export function readAiBoardItem(
       answer.resolution,
       answer.resolutionTime,
       answer.prob,
-      traders >= AI_BOARD_MIN_TRADERS &&
-        answerTraders >= AI_BOARD_MIN_ANSWER_TRADERS
+      aiBoardEnoughTraders(traders, answerTraders)
     )
   }
   if (!reading) return undefined
@@ -967,7 +993,8 @@ export function aiBoardMonthLabel(ms: number) {
 //
 // The list goes out with every load of the page, so the odds are packed: two
 // base-36 digits a month, counting thousandths ("00" is 0%, "rs" is 100%),
-// and ".." for a month with none.
+// and ".." for a month with none. The item has no history at all when its
+// market has too few traders for a price to be shown, resolved or not.
 const NO_ODDS = '..'
 export function aiBoardHistory(
   times: number[],
@@ -983,9 +1010,7 @@ export function aiBoardHistory(
       const traded = probs[i] ?? undefined
       const prob = isProb(traded) ? traded : opening
       return isProb(prob)
-        ? Math.round(prob * 1000)
-            .toString(36)
-            .padStart(2, '0')
+        ? aiBoardRound(prob, 1000).toString(36).padStart(2, '0')
         : NO_ODDS
     })
     .join('')

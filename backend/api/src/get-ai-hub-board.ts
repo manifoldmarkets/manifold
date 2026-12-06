@@ -10,6 +10,7 @@ import {
   AiBoardMarket,
   AiHubBoard,
   AiHubBoardItem,
+  aiBoardEnoughTraders,
   aiBoardFrameTimes,
   aiBoardHistory,
   readAiBoardItem,
@@ -60,6 +61,7 @@ type AnswerRow = {
   prob: number | null
   resolution: string | null
   resolution_ms: number | null
+  opening: number | null
 }
 type AnswerTraderRow = { answer_id: string; traders: number }
 type ProbeRow = { series: number; frame: number; prob: number | null }
@@ -95,11 +97,24 @@ export async function buildAiBoard(
     setIds.length === 0
       ? [[], []]
       : await Promise.all([
+          // An answer stood at its opening price until its first trade, and
+          // that trade's row says what the price was before it.
           pg.manyOrNone<AnswerRow>(
-            `select id, contract_id, text, prob::float8 as prob, resolution,
-                    (extract(epoch from resolution_time) * 1000)::float8 as resolution_ms
-             from answers
-             where contract_id = any($1)`,
+            `select a.id, a.contract_id, a.text, a.prob::float8 as prob,
+                    a.resolution,
+                    (extract(epoch from a.resolution_time) * 1000)::float8 as resolution_ms,
+                    first.prob_before::float8 as opening
+             from answers a
+             left join lateral (
+               select prob_before
+               from contract_bets
+               where contract_id = a.contract_id
+                 and answer_id = a.id
+                 and not is_redemption
+               order by answer_id, created_time
+               limit 1
+             ) first on true
+             where a.contract_id = any($1)`,
             [setIds]
           ),
           pg.manyOrNone<AnswerTraderRow>(
@@ -115,6 +130,7 @@ export async function buildAiBoard(
         ])
 
   const answerTraders = keyBy(answerTraderRows, (r) => r.answer_id)
+  const answerRowById = keyBy(answerRows, (r) => r.id)
   const answersByMarket = groupBy(answerRows, (r) => r.contract_id)
   const toAnswer = (a: AnswerRow): AiBoardAnswer => ({
     id: a.id,
@@ -157,8 +173,18 @@ export async function buildAiBoard(
     )
   )
 
-  // An item with no odds today shows none in the past either.
-  const priced = items.filter((item) => item.status !== 'waiting')
+  // A market with too few traders for its price to be shown today shows none
+  // in the past either, and resolving does not change that: the item is then
+  // listed as done or missed, with no odds before it.
+  const priced = items.filter((item) =>
+    aiBoardEnoughTraders(
+      item.traders,
+      item.answerId === undefined
+        ? undefined
+        : answerTraders[item.answerId]?.traders ?? 0
+    )
+  )
+  const pricedKeys = new Set(priced.map((item) => seriesKey(toSeries(item))))
   const times = aiBoardFrameTimes(now)
   const probs = await getPastProbs(pg, priced.map(toSeries), times, now)
 
@@ -166,12 +192,16 @@ export async function buildAiBoard(
     times: probs ? times : [],
     // In the order of the list in common/src/ai-board.ts; the page sorts.
     items: items.map((item): AiHubBoardItem => {
-      const past = probs?.get(seriesKey(toSeries(item)))
+      const key = seriesKey(toSeries(item))
+      const past = pricedKeys.has(key) ? probs?.get(key) : undefined
       if (!past) return item
-      // A yes/no market nobody had traded yet stood at its opening price.
-      const opening = item.answerId
-        ? undefined
-        : orUndefined(rowById[item.contractId]?.opening)
+      // Before its first trade a market, or an answer, stood at the price it
+      // opened at.
+      const opening = orUndefined(
+        item.answerId === undefined
+          ? rowById[item.contractId]?.opening
+          : answerRowById[item.answerId]?.opening
+      )
       return { ...item, history: aiBoardHistory(times, item, past, opening) }
     }),
   }

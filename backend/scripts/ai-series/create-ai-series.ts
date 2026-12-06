@@ -25,8 +25,11 @@
 // --pace-ms <ms between requests>
 //
 // It is safe to run again: a market that already exists under its id and
-// matches the list is left as it is (and made public if it was not yet), and
-// nothing is created twice because the id is the create request's key.
+// matches the list answer for answer is left as it is (and made public if it
+// was not yet), and nothing is created twice because the id is the create
+// request's key. A market that is still unlisted is held to every check a
+// just-created one is, so a run never makes public what an earlier run
+// refused to. A public set may have answers its creator added since.
 
 import { aiSeriesCreatorIds } from 'common/ai-hub'
 import {
@@ -40,6 +43,8 @@ import { BOARD_SETS, boardMarket, validateBoardSets } from './board-sets'
 import { ENTRIES, seriesMarket, validateEntries } from './markets'
 import {
   DEFAULT_LIQUIDITY_TIER,
+  ExistingPlan,
+  existingPlan,
   setCostOf,
   SetList,
   SetMarket,
@@ -197,20 +202,32 @@ async function main() {
     else say(`  Topic "${slug}" does not exist on dev: left off.`)
   }
 
-  // What is under each id today.
-  const existing = new Map<string, MarketRow>()
+  // What is under each id today, and what a run would do about it.
+  const existing = new Map<string, { market: MarketRow; plan: ExistingPlan }>()
   for (const entry of entries) {
     const market = await api.getMarket(entry.id, { fresh: true })
     if (!market) {
       say(`  ${entry.key}: id ${entry.id} is free`)
       continue
     }
-    existing.set(entry.key, market)
-    const problems = setMismatches(entry, market, { creatorIds, fresh: false })
+    // Public or unlisted: an unlisted market is checked as a new one is.
+    const visibility = await api.getVisibility(entry.id)
+    const plan = existingPlan(entry, market, { creatorIds, visibility })
+    existing.set(entry.key, { market, plan })
     say(
-      `  ${entry.key}: already exists at ${urlOf(market)}` +
-        (problems.length > 0
-          ? `\n    but ${problems.join('\n    but ')}`
+      `  ${entry.key}: already exists${
+        visibility ? ` (${visibility})` : ''
+      } at ${urlOf(market)}` +
+        (plan.kind === 'stop'
+          ? `\n    but ${plan.problems.join('\n    but ')}`
+          : plan.kind === 'grown'
+          ? ` and matches the list, with answers added since: ${plan.extra.join(
+              '; '
+            )}`
+          : plan.kind === 'leave'
+          ? ` and matches the list, with answers the list does not have: ${plan.extra.join(
+              '; '
+            )}\n    The site did not say whether it is public, so a run will not make it public.`
           : ' and matches the list')
     )
   }
@@ -257,22 +274,44 @@ async function main() {
   say(`Creating as @${me.username}...`)
   for (const entry of entries) {
     const id = entry.id
-    const before = existing.get(entry.key)
-    if (before) {
-      const problems = setMismatches(entry, before, {
-        creatorIds,
-        fresh: false,
-      })
-      if (problems.length > 0)
+    const found = existing.get(entry.key)
+    if (found) {
+      const { market: before, plan } = found
+      if (plan.kind === 'stop')
         stop(
           `${
             entry.key
-          }: the market under id ${id} is not this one (${problems.join(
+          }: the market under id ${id} is not this one (${plan.problems.join(
             '; '
           )}). Nothing more was created.`
         )
-      // Public already, or created by an earlier run that stopped before
-      // this step. Asking again changes nothing if it is.
+      if (plan.kind === 'grown') {
+        say(
+          `  ${
+            entry.key
+          }: already there, public, with answers added since (${plan.extra.join(
+            '; '
+          )}): ${urlOf(before)}`
+        )
+        continue
+      }
+      if (plan.kind === 'leave') {
+        // An earlier run may have created this market and stopped at these
+        // very answers, so it is not made public from here.
+        say(
+          `  ${
+            entry.key
+          }: already there, with answers this list does not have (${plan.extra.join(
+            '; '
+          )}). The site did not say whether it is public, so it was NOT made public. If it is unlisted, check those answers, then make it public on the site: ${urlOf(
+            before
+          )}`
+        )
+        continue
+      }
+      // Public already, or left unlisted by an earlier run that stopped
+      // before this step and passing every check a new market does. Asking
+      // again changes nothing if it is public.
       await api.publishMarket(id)
       say(`  ${entry.key}: already there, public: ${urlOf(before)}`)
       continue

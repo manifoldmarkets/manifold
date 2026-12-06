@@ -2,10 +2,10 @@
 
 The markets the AI page ([/ai](https://manifold.markets/ai)) is built on that did not exist before it. There are two lists, and one script creates either:
 
-| List | Part of the page | Markets | Cost at the default liquidity |
-| --- | --- | --- | --- |
-| `series` | "What changes, and when?" chart | 7 | M7,000 |
-| `board` | "AI's to-do list" | 3 | M3,000 |
+| List     | Part of the page                | Markets | Cost at the default liquidity |
+| -------- | ------------------------------- | ------- | ----------------------------- |
+| `series` | "What changes, and when?" chart | 7       | M7,000                        |
+| `board`  | "AI's to-do list"               | 3       | M3,000                        |
 
 Everything below up to "The to-do list's sets" is about the series. The sets work the same way, and their section says what differs.
 
@@ -15,15 +15,15 @@ Seven markets, one per line of the chart. Each is a **set**: nine yes/no answers
 
 The page reads an answer's price as the line's height at that year. So the chart is the prices, and a bet on an answer moves one point of one line.
 
-| Line | Question | Counts as happened when |
-| --- | --- | --- |
-| Encryption breaks | Will RSA-2048 be factored by the end of...? | The factors of RSA-2048 are published |
-| Work dries up | Will US unemployment average 10% or more over a year by the end of...? | A calendar year averages 10% or more (BLS) |
-| The economy takes off | Will the US economy grow 10% or more in a single year by the end of...? | Real GDP grows 10% or more in a calendar year (BEA) |
-| College empties out | Will US undergraduate enrollment fall below 8 million by the end of...? | A fall term has fewer than 8 million undergraduates (National Student Clearinghouse) |
-| Smoking stops mattering | Will the US lung cancer death rate fall below 5 per 100,000 by the end of...? | The age-adjusted rate for a year is below 5 (CDC and NCI) |
-| Carbon starts falling | Will CO2 in the air fall from one year to the next by the end of...? | Mauna Loa's yearly average is lower than the year before's (NOAA) |
-| Hunger halves | Will world hunger fall below 4% of people by the end of...? | Fewer than 4% of people are undernourished in a year (UN food security report) |
+| Line                    | Question                                                                      | Counts as happened when                                                              |
+| ----------------------- | ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| Encryption breaks       | Will RSA-2048 be factored by the end of...?                                   | The factors of RSA-2048 are published                                                |
+| Work dries up           | Will US unemployment average 10% or more over a year by the end of...?        | A calendar year averages 10% or more (BLS)                                           |
+| The economy takes off   | Will the US economy grow 10% or more in a single year by the end of...?       | Real GDP grows 10% or more in a calendar year (BEA)                                  |
+| College empties out     | Will US undergraduate enrollment fall below 8 million by the end of...?       | A fall term has fewer than 8 million undergraduates (National Student Clearinghouse) |
+| Smoking stops mattering | Will the US lung cancer death rate fall below 5 per 100,000 by the end of...? | The age-adjusted rate for a year is below 5 (CDC and NCI)                            |
+| Carbon starts falling   | Will CO2 in the air fall from one year to the next by the end of...?          | Mauna Loa's yearly average is lower than the year before's (NOAA)                    |
+| Hunger halves           | Will world hunger fall below 4% of people by the end of...?                   | Fewer than 4% of people are undernourished in a year (UN food security report)       |
 
 The eighth line, "AGI arrives", uses a market that already exists.
 
@@ -60,14 +60,20 @@ Other options: `--only <regex on the key>` (for example `--only "^encryption$"` 
 
 For each market:
 
-1. Looks under the market's id. If a matching market is already there it is left alone (and made public if it was not yet).
+1. Looks under the market's id. If a market matching the list is already there it is left alone (and made public if it was not yet).
 2. Creates the market **unlisted**.
 3. Reads it back and checks the question, the description (the rules, word for word), the answers, the opening prices, the close time and the creator against `markets.ts`.
 4. Makes it public.
 
 If a check fails it stops there: the market stays unlisted, nothing after it is created, and the message says what did not match. Running it again never creates a market twice, because the id is the create request's key.
 
-The same checks run on a market that is already there, apart from the opening prices. So if a run stops after creating a market unlisted and the rules in `markets.ts` are then changed, the next run stops at that market: its description is no longer the one in the list. Make the two say the same thing (edit the description on the site, or the list) and run again. The same happens if a description is edited on the site and the list is not.
+A market that is already there is first asked whether it is public or unlisted (`get-contract`, the read the site's own pages use; the documented market reads do not say).
+
+- **Unlisted:** an earlier run created it and did not finish, so it gets every check above, opening prices included. A run never makes public what an earlier run refused to. If it passes, it is made public.
+- **Public:** the same checks apart from the opening prices, which trading has moved. A set may also have answers its creator has added since it opened; the run names them and goes on.
+- **The site does not say** (that read is undocumented and could change): checked as a public one, except that a set with an answer the list does not name is never made public from here. The run names the answers and goes on with the other markets.
+
+So if a run stops after creating a market unlisted and the rules in `markets.ts` are then changed, the next run stops at that market: its description is no longer the one in the list. Make the two say the same thing (edit the description on the site, or the list) and run again. The same happens if a description is edited on the site and the list is not. A market left unlisted for any other reason (a price that is not the one in the list, an answer nobody listed) stops every later run the same way, until it is put right or made public by hand on the site.
 
 It refuses to start if the key's account is not `--creator-username`, if that account is not one the page reads, or if the run would cost more than `--max-mana` or more than the account holds.
 
@@ -81,20 +87,20 @@ Each answer needs resolving by hand when its year's figure comes out. Three have
 
 "AI's to-do list" is mostly markets that were already on the site. The sets add things nobody had asked: three markets, each a set of separate yes/no answers with one deadline, the end of 2030. An item of the list is one answer, and a bet on the item is a bet on that answer.
 
-| Set | Question | Answers |
-| --- | --- | --- |
-| Medicine | Which of these medical firsts will happen by the end of 2030? | 8 |
-| Science | Which of these science firsts will happen by the end of 2030? | 6 |
-| Everyday life | Which of these AI and robot firsts will happen by the end of 2030? | 6 |
+| Set           | Question                                                           | Answers |
+| ------------- | ------------------------------------------------------------------ | ------- |
+| Medicine      | Which of these medical firsts will happen by the end of 2030?      | 8       |
+| Science       | Which of these science firsts will happen by the end of 2030?      | 6       |
+| Everyday life | Which of these AI and robot firsts will happen by the end of 2030? | 6       |
 
 The answers' words are in `common/src/ai-board.ts` (`AI_BOARD_SET_ITEMS`), because the page finds an answer by its words. The rule for each answer, the opening odds and the topics are in [board-sets.ts](board-sets.ts). The dry run prints all of it.
 
 What differs from the series:
 
-- **The creating account can add answers later** (nobody else can), so a thing can join the list without a new market. To add one: add the answer on the site with its rule in the description, add the same words to `AI_BOARD_SET_ITEMS` and the same rule to `board-sets.ts`, and deploy. The script's check accepts extra answers on a set that has been open a while, and never on one it has just created.
+- **The creating account can add answers later** (nobody else can), so a thing can join the list without a new market. To add one: add the answer on the site with its rule in the description, add the same words to `AI_BOARD_SET_ITEMS` and the same rule to `board-sets.ts`, and deploy. Until the list has the new answer, the script reports it as added since and goes on: a public set is not stopped at for having grown.
 - **An item shows its odds once its market has 15 traders and its own answer has 5.** Until then it is listed under "No odds yet".
 - **Winding the list back shows these items as "Not asked yet"** for every month before their market opened.
-- **Each answer resolves by hand** when the thing happens, or NO at the start of 2031. Only things that happen after the market opened count, except that scrolls already read count toward the ten.
+- **Each answer resolves by hand** when the thing happens, or NO at the start of 2031. Only things that happen after the market opened count. Scrolls read before then count toward the ten, but the tenth must be read after the market opened.
 
 ```powershell
 # Dry run: prints every set in full. Reads and writes nothing on the site.

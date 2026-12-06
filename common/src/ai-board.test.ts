@@ -15,12 +15,14 @@ import {
   aiBoardBand,
   aiBoardColumns,
   aiBoardCounts,
+  aiBoardEnoughTraders,
   aiBoardFrameTimes,
   aiBoardFrameYearsAgo,
   aiBoardHistory,
   aiBoardHistoryAt,
   aiBoardItems,
   aiBoardMonthLabel,
+  aiBoardRound,
   aiBoardTrail,
   aiBoardViewAt,
   readAiBoardItem,
@@ -29,6 +31,7 @@ import {
   AI_AGI_MARKET_IDS,
   AI_SERIES_CREATOR_IDS,
   AI_SERIES_MARKET_IDS,
+  formatAiOdds,
 } from './ai-hub'
 import { randomStringRegex } from './util/random'
 
@@ -209,6 +212,20 @@ describe('readAiBoardItem: a picked yes/no market', () => {
     expect(at(0.5)).toBe(0.5)
   })
 
+  it('never rounds the odds across a line the page draws', () => {
+    const at = (prob: number) => readAiBoardItem(PICKED, binary({ prob }))?.prob
+    // Just under "likely", just under a toss-up, under 1% and over 99%.
+    expect(at(0.69996)).toBe(0.6999)
+    expect(at(0.29996)).toBe(0.2999)
+    expect(at(0.009996)).toBe(0.0099)
+    expect(at(0.99004)).toBe(0.9901)
+    // And on the line it stays on the line.
+    expect(at(0.7)).toBe(0.7)
+    expect(at(0.3)).toBe(0.3)
+    expect(at(0.01)).toBe(0.01)
+    expect(at(0.99)).toBe(0.99)
+  })
+
   it('shows no odds below the trader floor', () => {
     const at = (traders: number) => readAiBoardItem(PICKED, binary({ traders }))
     expect(at(AI_BOARD_MIN_TRADERS)?.status).toBe('open')
@@ -307,6 +324,27 @@ describe('readAiBoardItem: an answer of a set', () => {
     const picked = readAiBoardItem(PICKED, binary())
     expect(picked && 'answerId' in picked).toBe(false)
     expect(picked && 'answerText' in picked).toBe(false)
+  })
+
+  it('asks the same floors of a price whether it is today’s or a past one', () => {
+    expect(aiBoardEnoughTraders(AI_BOARD_MIN_TRADERS)).toBe(true)
+    expect(aiBoardEnoughTraders(AI_BOARD_MIN_TRADERS - 1)).toBe(false)
+    expect(
+      aiBoardEnoughTraders(AI_BOARD_MIN_TRADERS, AI_BOARD_MIN_ANSWER_TRADERS)
+    ).toBe(true)
+    expect(
+      aiBoardEnoughTraders(
+        AI_BOARD_MIN_TRADERS,
+        AI_BOARD_MIN_ANSWER_TRADERS - 1
+      )
+    ).toBe(false)
+    expect(
+      aiBoardEnoughTraders(
+        AI_BOARD_MIN_TRADERS - 1,
+        AI_BOARD_MIN_ANSWER_TRADERS
+      )
+    ).toBe(false)
+    expect(aiBoardEnoughTraders(NaN)).toBe(false)
   })
 
   it('waits for both floors', () => {
@@ -460,7 +498,7 @@ describe('aiBoardHistory', () => {
     expect(history[frameOf(2023, 6)]).toBe(0.5)
     expect(history[frameOf(2023, 8)]).toBe(0.5)
     expect(history[frameOf(2023, 9)]).toBe(0.337)
-    // An answer of a set has no opening price to stand at.
+    // With no opening price given there is nothing to stand at.
     const bare = read(aiBoardHistory(TIMES, { createdTime: created }, probs))
     expect(bare[frameOf(2023, 8)]).toBeUndefined()
     expect(bare[frameOf(2023, 9)]).toBe(0.337)
@@ -527,6 +565,37 @@ describe('aiBoardHistory', () => {
       ])
       expect(packed).toHaveLength(2)
       expect(aiBoardHistoryAt(packed, 0)).toBe(thousandths / 1000)
+    }
+  })
+
+  it('never moves a price across a line the page draws', () => {
+    const packed = (prob: number) =>
+      aiBoardHistoryAt(aiBoardHistory([1], { createdTime: 0 }, [prob]), 0)
+    expect(packed(0.6999)).toBe(0.699)
+    expect(packed(0.2999)).toBe(0.299)
+    expect(packed(0.0099)).toBe(0.009)
+    expect(packed(0.9901)).toBe(0.991)
+    expect(aiBoardRound(0.6999, 1000)).toBe(699)
+    expect(aiBoardRound(0.7, 1000)).toBe(700)
+
+    // Every price reads the same after the trip: the same column, and "<1%"
+    // or ">99%" exactly when it did before.
+    const says = (prob: number) => {
+      const odds = formatAiOdds(prob)
+      return [
+        aiBoardBand({ kind: 'open', prob }),
+        odds === '<1%' || odds === '>99%' ? odds : '',
+      ]
+    }
+    for (let n = 0; n <= 20_000; n++) {
+      const prob = n / 20_000
+      const back = packed(prob)
+      if (back === undefined) throw new Error(`no price for ${prob}`)
+      expect([prob, says(back)]).toEqual([prob, says(prob)])
+      expect(Math.abs(back - prob)).toBeLessThanOrEqual(0.001)
+      // Today's odds, rounded finer, keep to the same rule.
+      const today = aiBoardRound(prob, 1e4) / 1e4
+      expect([prob, says(today)]).toEqual([prob, says(prob)])
     }
   })
 
@@ -634,6 +703,26 @@ describe('aiBoardViewAt', () => {
         frameOf(2024, 6)
       )
     ).toEqual({ kind: 'waiting' })
+  })
+
+  it('shows a finished item with no history as it ended, with no odds before', () => {
+    // A market with too few traders gets no history, resolved or not.
+    const thin = item({
+      status: 'done',
+      prob: undefined,
+      resolvedTime: utc(2025, 7, 21),
+      history: undefined,
+    })
+    expect(aiBoardViewAt(thin, TIMES, frameOf(2025, 7))).toEqual({
+      kind: 'waiting',
+    })
+    expect(aiBoardViewAt(thin, TIMES, frameOf(2025, 8))).toEqual({
+      kind: 'done',
+    })
+    expect(aiBoardViewAt(thin, TIMES)).toEqual({ kind: 'done' })
+    expect(aiBoardTrail(thin, TIMES, NOW)).toEqual([
+      { time: utc(2025, 7, 21), prob: 1 },
+    ])
   })
 
   it('never shows a stored price outside 0 to 1', () => {

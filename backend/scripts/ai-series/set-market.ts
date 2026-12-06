@@ -250,3 +250,49 @@ export function setMismatches(
     }
   return problems
 }
+
+// The answers a market on the site has that its set does not name.
+export function extraAnswersOf(market: SetMarket, site: SiteMarket) {
+  const listed = market.answers.map((a) => a.text)
+  return (site.answers ?? [])
+    .map((a) => a.text.trim())
+    .filter((text) => !listed.includes(text))
+}
+
+// What a run does about a market that is already under a set's id. It turns on
+// what the site says the market is: 'public', 'unlisted', or nothing
+// (undefined, when the read that says so gave no answer).
+//
+// An unlisted market is one no run has finished with, so it is held to all a
+// just-created one is: the opening prices, and no answer the list does not
+// name. A run therefore never makes public what an earlier run refused to.
+//
+//   stop:    it is not the market the list describes.
+//   publish: it is, answer for answer. Asking again changes nothing if it is
+//            public already.
+//   grown:   it is, it is public, and it has answers the list does not name:
+//            a set its creator has added to since it opened. Nothing to do.
+//   leave:   it is, with answers the list does not name, and the site did not
+//            say whether it is public. It is not made public from here.
+export type ExistingPlan =
+  | { kind: 'stop'; problems: string[] }
+  | { kind: 'publish' }
+  | { kind: 'grown'; extra: string[] }
+  | { kind: 'leave'; extra: string[] }
+
+export function existingPlan(
+  market: SetMarket,
+  site: SiteMarket,
+  opts: { creatorIds: string[]; visibility: string | undefined }
+): ExistingPlan {
+  const problems = setMismatches(market, site, {
+    creatorIds: opts.creatorIds,
+    fresh: opts.visibility === 'unlisted',
+  })
+  if (problems.length > 0) return { kind: 'stop', problems }
+  const extra = extraAnswersOf(market, site)
+  if (extra.length === 0) return { kind: 'publish' }
+  return opts.visibility === 'public'
+    ? { kind: 'grown', extra }
+    : { kind: 'leave', extra }
+}

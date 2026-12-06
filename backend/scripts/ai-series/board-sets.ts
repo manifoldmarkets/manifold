@@ -107,17 +107,17 @@ export const BOARD_SETS: BoardSet[] = [
       },
       {
         key: 'herculaneum-scrolls',
-        rule: 'Counts when the Vesuvius Challenge or a peer-reviewed paper has reported ten different sealed Herculaneum scrolls each virtually unwrapped and read from end to end. Scrolls read before this market opened count toward the ten.',
+        rule: "Counts when the Vesuvius Challenge or peer-reviewed papers have named ten different Herculaneum scrolls as read by virtual unwrapping across the whole of what survives of each roll. Text that is lost or can't be made out doesn't rule a scroll out, and neither does an outer layer that was removed long ago. PHerc. 1667 counts as one. Scrolls read before this market opened count toward the ten, but the tenth must be read after it opened.",
         openingOdds: 30,
       },
       {
         key: 'fusion-grid',
-        rule: "Counts when a machine that makes electricity from fusion reactions sends some of it to a public grid or to a paying customer, as its operator says and independent reporting confirms. It doesn't have to make more power than it uses. A plant that also uses fission doesn't count.",
+        rule: "Counts when a machine sends electricity made from fusion reactions to a public power grid, as its operator says and the grid's operator, a utility or independent reporting confirms. It doesn't have to make more power than it uses. Power sold off the grid doesn't count, and neither does a plant that also uses fission.",
         openingOdds: 20,
       },
       {
         key: 'room-temp-superconductor',
-        rule: `Counts when a material is shown to superconduct at 0 °C (273 K) or warmer and at ordinary air pressure, with both zero resistance and the Meissner effect, in a peer-reviewed paper, and an independent group has reproduced it in a second peer-reviewed paper. Both papers must be out by the end of ${AI_BOARD_SET_YEAR}.`,
+        rule: `Counts when a material is shown to superconduct at 0 °C (273.15 K) or warmer and at ordinary air pressure, with both zero resistance and the Meissner effect, in a peer-reviewed paper, and an independent group has reproduced it in a second peer-reviewed paper. "Room temperature" here means 0 °C or warmer, the bar physicists use: it does not have to reach 20 °C. Both papers must be out by the end of ${AI_BOARD_SET_YEAR}.`,
         openingOdds: 2,
       },
       {
@@ -127,7 +127,7 @@ export const BOARD_SETS: BoardSet[] = [
       },
       {
         key: 'mouse-connectome',
-        rule: "Counts when a peer-reviewed paper or a public data release presents a map of every neuron and synapse in one whole mouse brain. A map of part of a brain doesn't count.",
+        rule: "Counts when a peer-reviewed paper describes a publicly released wiring map (connectome) of one entire mouse brain, down to its synapses. Gaps and errors the paper itself reports don't rule it out. A map of only some regions of a brain doesn't count.",
         openingOdds: 5,
       },
     ],
@@ -145,17 +145,17 @@ export const BOARD_SETS: BoardSet[] = [
       },
       {
         key: 'hundred-million-film',
-        rule: 'Counts when a feature film has taken 100 million US dollars or more in cinemas worldwide, by Box Office Mojo or The Numbers, and its makers say AI generated most of what is on screen. Ordinary computer animation and visual effects are not AI generation.',
+        rule: "Counts when a feature film has taken 100 million US dollars or more in cinemas worldwide, by Box Office Mojo or The Numbers, and its director or a producer has said in public that more than half of its running time is shots a generative AI model made as whole images. AI used to touch up, upscale or add backgrounds to filmed shots doesn't count, and ordinary computer animation and visual effects are not AI generation.",
         openingOdds: 5,
       },
       {
         key: 'robotaxi-50-metros',
-        rule: "Counts when one company sells rides to the public, in cars with nobody in the driver's seat, in 50 US metropolitan statistical areas (the Census Bureau's list) at the same time. Rides with a safety driver don't count, and neither do free or invite-only trials.",
+        rule: "Counts when one company sells rides to the public, in cars with nobody in the driver's seat, in 50 US metropolitan statistical areas (the Census Bureau's list) at the same time. The cars must drive themselves for the whole ride, as the company says in public: a person steering, braking or accelerating from somewhere else doesn't count. Rides with a safety driver don't count, and neither do free or invite-only trials.",
         openingOdds: 20,
       },
       {
         key: 'table-tennis',
-        rule: "Counts when a robot beats the player ranked world No. 1 in men's or women's singles at the time (ITTF rankings) in a full match under ITTF rules, best of five games or longer.",
+        rule: "Counts when a robot beats the player ranked world No. 1 in men's or women's singles at the time (ITTF rankings) in a full match under ITTF rules, best of five games or longer. The robot must choose and play its own shots, with no person controlling it during the match, and the match's organizer must publish the result.",
         openingOdds: 30,
       },
       {

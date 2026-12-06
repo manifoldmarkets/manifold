@@ -25,6 +25,7 @@ import { getAnswerProbsError } from 'common/new-contract'
 import { richTextToString } from 'common/util/parse'
 import { randomStringRegex } from 'common/util/random'
 import { anythingToRichText } from 'shared/tiptap'
+import { makeApi } from '../elections-2028/api'
 import { reservedIdFor } from '../elections-2028/seeds'
 import {
   answerTextOf,
@@ -38,6 +39,8 @@ import {
 } from './board-sets'
 import { ENTRIES, seriesMarket } from './markets'
 import {
+  existingPlan,
+  extraAnswersOf,
   plainTextOf,
   setCostOf,
   SetMarket,
@@ -404,6 +407,208 @@ test('an answer added later is fine on a set, and never on a new market', () => 
       setMismatches(series, seriesSite, { creatorIds: CREATORS, fresh }).join(),
       /answers are /
     )
+})
+
+test('a rerun never makes public what the run that created it refused to', () => {
+  const plan = (market: SetMarket, site: SiteMarket, visibility?: string) =>
+    existingPlan(market, site, { creatorIds: CREATORS, visibility })
+  const fresh = (market: SetMarket, site: SiteMarket) =>
+    setMismatches(market, site, { creatorIds: CREATORS, fresh: true })
+  const EXTRA = 'An answer nobody listed'
+
+  for (const market of MARKETS) {
+    const good = siteMarket(market)
+    // The market the list describes, answer for answer: made public, which
+    // changes nothing if it already is.
+    for (const visibility of [undefined, 'unlisted', 'public'])
+      assert.deepEqual(plan(market, good, visibility), { kind: 'publish' })
+
+    // Everything a run refuses to publish right after creating a market...
+    const odd: SiteMarket = {
+      ...good,
+      answers: [...(good.answers ?? []), { text: EXTRA, probability: 0.5 }],
+    }
+    const moved: SiteMarket = {
+      ...good,
+      answers: (good.answers ?? []).map((a, i) =>
+        i === 0 ? { ...a, probability: a.probability + 0.2 } : a
+      ),
+    }
+    const refused = [
+      odd,
+      moved,
+      { ...good, question: 'Else?' },
+      { ...good, textDescription: 'Other rules.' },
+      { ...good, creatorId: 'squatter' },
+      { ...good, addAnswersMode: 'ANYONE' },
+      { ...good, isResolved: true },
+      { ...good, answers: (good.answers ?? []).slice(1) },
+    ]
+    for (const site of refused) {
+      const problems = fresh(market, site)
+      assert.ok(problems.length > 0)
+      // ...the next run refuses too, with the same words, for as long as the
+      // market is unlisted.
+      assert.deepEqual(plan(market, site, 'unlisted'), {
+        kind: 'stop',
+        problems,
+      })
+    }
+    assert.match(fresh(market, odd).join(), /answers are /)
+    assert.match(fresh(market, moved).join(), /opened at /)
+    assert.deepEqual(extraAnswersOf(market, odd), [EXTRA])
+    assert.deepEqual(extraAnswersOf(market, good), [])
+
+    // A public set has been traded and may have grown: prices are no longer
+    // the opening ones, and an answer added since is named and passed over.
+    assert.deepEqual(plan(market, moved, 'public'), { kind: 'publish' })
+    assert.deepEqual(plan(market, odd, 'public'), {
+      kind: 'grown',
+      extra: [EXTRA],
+    })
+
+    // When the site does not say what the market is, or says something this
+    // script has never heard of, an extra answer is never made public.
+    for (const visibility of [undefined, 'private', 'Public', ''])
+      assert.deepEqual(plan(market, odd, visibility), {
+        kind: 'leave',
+        extra: [EXTRA],
+      })
+
+    // Being public excuses nothing else.
+    for (const visibility of [undefined, 'public'])
+      for (const site of [
+        { ...odd, question: 'Else?' },
+        { ...odd, creatorId: 'squatter' },
+        { ...good, textDescription: 'Other rules.' },
+        { ...good, isResolved: true },
+        { ...good, answers: (good.answers ?? []).slice(1) },
+      ])
+        assert.equal(plan(market, site, visibility).kind, 'stop')
+  }
+
+  // A series market can't grow, so an extra answer there stops the run as it
+  // always did, and an unlisted one is held to its opening prices too.
+  const series = seriesMarket(ENTRIES[0])
+  const seriesSite: SiteMarket = {
+    id: series.id,
+    question: series.question,
+    outcomeType: 'MULTIPLE_CHOICE',
+    isResolved: false,
+    creatorId: CREATORS[0],
+    closeTime: Date.parse(series.closeTime),
+    addAnswersMode: 'DISABLED',
+    shouldAnswersSumToOne: false,
+    textDescription: storedText(series.description),
+    answers: series.answers.map((a) => ({
+      text: a.text,
+      probability: a.openingOdds / 100,
+    })),
+  }
+  const seriesGrown: SiteMarket = {
+    ...seriesSite,
+    answers: [
+      ...(seriesSite.answers ?? []),
+      { text: '2060', probability: 0.5 },
+    ],
+  }
+  const seriesMoved: SiteMarket = {
+    ...seriesSite,
+    answers: (seriesSite.answers ?? []).map((a, i) =>
+      i === 0 ? { ...a, probability: a.probability + 0.2 } : a
+    ),
+  }
+  for (const visibility of [undefined, 'unlisted', 'public']) {
+    assert.deepEqual(plan(series, seriesSite, visibility), { kind: 'publish' })
+    assert.equal(plan(series, seriesGrown, visibility).kind, 'stop')
+  }
+  assert.equal(plan(series, seriesMoved, 'unlisted').kind, 'stop')
+  assert.deepEqual(plan(series, seriesMoved, 'public'), { kind: 'publish' })
+  assert.deepEqual(plan(series, seriesMoved, undefined), { kind: 'publish' })
+})
+
+test('getVisibility reads whether a market is public, and says nothing when the site does not', async () => {
+  const asked: { url: string; headers: Record<string, string> }[] = []
+  const replies = [
+    new Response(JSON.stringify({ id: 'a', visibility: 'unlisted' })),
+    new Response(JSON.stringify({ id: 'a', visibility: 'public' })),
+    // No such market, or no such route any more.
+    new Response(JSON.stringify({ message: 'not found' }), { status: 404 }),
+    // A reply that does not say.
+    new Response(JSON.stringify({ id: 'a' })),
+    new Response(JSON.stringify({ id: 'a', visibility: true })),
+    new Response('null'),
+  ]
+  const realFetch = globalThis.fetch
+  globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
+    asked.push({
+      url: String(input),
+      headers: { ...(init?.headers as Record<string, string>) },
+    })
+    const reply = replies.shift()
+    if (!reply) throw new Error('a request nobody expected')
+    return reply
+  }) as typeof fetch
+  try {
+    const api = makeApi({
+      apiBase: 'https://api.example/',
+      apiKey: 'secret-key',
+      allowWrites: false,
+      paceMs: 0,
+    })
+    assert.equal(await api.getVisibility('a b/c'), 'unlisted')
+    assert.equal(await api.getVisibility('a'), 'public')
+    assert.equal(await api.getVisibility('a'), undefined)
+    assert.equal(await api.getVisibility('a'), undefined)
+    assert.equal(await api.getVisibility('a'), undefined)
+    assert.equal(await api.getVisibility('a'), undefined)
+  } finally {
+    globalThis.fetch = realFetch
+  }
+  assert.equal(asked.length, 6)
+  // The route is not under v0/, and the id is escaped.
+  assert.equal(
+    asked[0].url,
+    'https://api.example/get-contract?contractId=a%20b%2Fc'
+  )
+  // A public read: the key is never sent with it.
+  for (const request of asked)
+    assert.equal(JSON.stringify(request.headers).includes('secret-key'), false)
+})
+
+test('each rule tests what its answer says, and nothing looser', () => {
+  const ruleOf = (key: string) => {
+    const rule = BOARD_SETS.flatMap((s) => s.answers).find(
+      (a) => a.key === key
+    )?.rule
+    if (!rule) throw new Error(`no rule for ${key}`)
+    return rule
+  }
+  const answerOf = (key: string) =>
+    AI_BOARD_SET_ITEMS.find((i) => i.key === key)?.answer ?? ''
+
+  // "On the grid" means a public grid, not any buyer.
+  assert.match(answerOf('fusion-grid'), /on the grid/)
+  assert.match(ruleOf('fusion-grid'), /public power grid/)
+  assert.match(ruleOf('fusion-grid'), /off the grid doesn't count/)
+  assert.doesNotMatch(ruleOf('fusion-grid'), /paying customer/)
+  // The rule says what "room temperature" is, to the hundredth of a kelvin.
+  assert.match(ruleOf('room-temp-superconductor'), /0 °C \(273\.15 K\)/)
+  assert.match(ruleOf('room-temp-superconductor'), /"Room temperature" here/)
+  // "Mostly AI-generated" is measured, and said by someone who would know.
+  assert.match(ruleOf('hundred-million-film'), /more than half of its running/)
+  assert.match(ruleOf('hundred-million-film'), /director or a producer/)
+  // The Alzheimer's answer names the disease the drug is for.
+  assert.match(answerOf('alzheimers-early'), /^An Alzheimer's drug /)
+  // "Read in full" is what survives of the roll, and one scroll is named.
+  assert.match(ruleOf('herculaneum-scrolls'), /whole of what survives/)
+  assert.match(ruleOf('herculaneum-scrolls'), /tenth must be read after/)
+  // A whole-brain map may have the gaps its own paper reports.
+  assert.match(answerOf('mouse-connectome'), /synapse-level map/)
+  assert.match(ruleOf('mouse-connectome'), /Gaps and errors/)
+  // A person at the controls is not the machine doing it.
+  assert.match(ruleOf('robotaxi-50-metros'), /drive themselves/)
+  assert.match(ruleOf('table-tennis'), /no person controlling it/)
 })
 
 test('validateBoardSets says what is wrong with the sets', () => {

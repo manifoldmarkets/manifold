@@ -76,7 +76,9 @@ const pgp = pgPromise()
 let db: PGlite
 
 type Statement = { sql: string; params: unknown[] }
-const isProbe = (s: Statement) => s.sql.includes('left join lateral')
+// The statement that reads past prices, among the others a build sends.
+const isProbeSql = (sql: string) => sql.includes('with ordinality as s(')
+const isProbe = (s: Statement) => isProbeSql(s.sql)
 
 // pg-promise formats the values as in production; PGlite runs the result.
 // Every statement is noted so a test can see what a build asked for.
@@ -103,6 +105,7 @@ const bet = (row: {
   answerId?: string
   time: number
   probAfter: number
+  probBefore?: number
   userId?: string
   amount?: number
   redemption?: boolean
@@ -114,7 +117,7 @@ const bet = (row: {
     answer_id: row.answerId ?? null,
     created_time: iso(row.time),
     amount: row.amount ?? 10,
-    prob_before: 0.5,
+    prob_before: row.probBefore ?? 0.5,
     prob_after: row.probAfter,
     is_redemption: row.redemption ?? false,
   })
@@ -158,7 +161,9 @@ const DONE = idOf('imo-gold')
 const OPEN = idOf('agi-2030')
 const THIN = idOf('nobel')
 const HIDDEN = idOf('p-vs-np')
+const THIN_DONE = idOf('riemann')
 const SET = AI_BOARD_SET_IDS.medicine
+const SET_2 = AI_BOARD_SET_IDS.science
 
 beforeAll(async () => {
   db = new PGlite()
@@ -262,6 +267,66 @@ beforeAll(async () => {
     time: utc(2026, 11, 24),
     probAfter: 0.5,
   })
+
+  // Resolved YES with three traders: done, but its price was never a forecast.
+  await market({
+    id: THIN_DONE,
+    created: utc(2024, 3, 5),
+    traders: 3,
+    opening: 0.5,
+    resolution: 'YES',
+    resolved: utc(2026, 9, 9),
+  })
+  await bet({ contractId: THIN_DONE, time: utc(2024, 4, 5), probAfter: 0.8 })
+
+  // A second set, opened in October 2026.
+  await market({
+    id: SET_2,
+    created: utc(2026, 10, 15),
+    traders: 30,
+    set: true,
+  })
+  await insert('answers', {
+    id: 'scrolls',
+    contract_id: SET_2,
+    text: answerOf('herculaneum-scrolls'),
+    prob: 0.4,
+  })
+  await insert('answers', {
+    id: 'fusion',
+    contract_id: SET_2,
+    text: answerOf('fusion-grid'),
+    prob: 1,
+    resolution: 'YES',
+    resolution_time: iso(utc(2026, 11, 25)),
+  })
+  // The first answer opened at 25% and nobody traded it until 5 November.
+  await bet({
+    contractId: SET_2,
+    answerId: 'scrolls',
+    userId: 'u1',
+    time: utc(2026, 11, 5),
+    probBefore: 0.25,
+    probAfter: 0.33,
+  })
+  for (const userId of ['u2', 'u3', 'u4', 'u5'])
+    await bet({
+      contractId: SET_2,
+      answerId: 'scrolls',
+      userId,
+      time: utc(2026, 12, 2),
+      probBefore: 0.33,
+      probAfter: 0.4,
+    })
+  // The second resolved YES with four traders.
+  for (const userId of ['u1', 'u2', 'u3', 'u4'])
+    await bet({
+      contractId: SET_2,
+      answerId: 'fusion',
+      userId,
+      time: utc(2026, 11, 12),
+      probAfter: 0.3,
+    })
 })
 
 afterAll(async () => {
@@ -281,9 +346,12 @@ describe('buildAiBoard on a database', () => {
     expect(board.items.map((i) => i.key)).toEqual([
       'imo-gold',
       'nobel',
+      'riemann',
       'agi-2030',
       'dog-longevity',
       'regrow-teeth',
+      'herculaneum-scrolls',
+      'fusion-grid',
     ])
     // Not public: left off.
     expect(itemOf(board, 'p-vs-np')).toBeUndefined()
@@ -366,6 +434,56 @@ describe('buildAiBoard on a database', () => {
     expect(teeth?.history).toBeUndefined()
     // An answer the list does not name is not an item.
     expect(board.items.some((i) => i.answerId === 'other')).toBe(false)
+  })
+
+  it('stands an answer at its opening price until its first trade', async () => {
+    const board = await buildAiBoard(clientOf([]), NOW)
+    const scrolls = itemOf(board, 'herculaneum-scrolls')
+    expect(scrolls).toMatchObject({ status: 'open', prob: 0.4 })
+    // Not asked on 1 October: the market opened on the 15th.
+    expect(
+      aiBoardHistoryAt(scrolls?.history, frameOf(2026, 10))
+    ).toBeUndefined()
+    // Open and untraded on 1 November: the 25% it opened at.
+    expect(aiBoardHistoryAt(scrolls?.history, frameOf(2026, 11))).toBe(0.25)
+    // Then the first trade's price.
+    expect(aiBoardHistoryAt(scrolls?.history, frameOf(2026, 12))).toBe(0.33)
+    if (!scrolls) throw new Error('no item')
+    expect(
+      aiBoardBand(aiBoardViewAt(scrolls, board.times, frameOf(2026, 11)))
+    ).toBe('longshot')
+  })
+
+  it('shows no past odds for a thin market after it resolves, only how it ended', async () => {
+    const statements: Statement[] = []
+    const board = await buildAiBoard(clientOf(statements), NOW)
+
+    // A yes/no market with three traders, resolved YES.
+    const thin = itemOf(board, 'riemann')
+    expect(thin?.status).toBe('done')
+    expect(thin?.resolvedTime).toBe(utc(2026, 9, 9))
+    expect(thin?.history).toBeUndefined()
+    // One answer of a set with four traders, resolved YES.
+    const fusion = itemOf(board, 'fusion-grid')
+    expect(fusion?.status).toBe('done')
+    expect(fusion?.history).toBeUndefined()
+
+    // Neither's past is asked for.
+    const probes = statements.filter(isProbe)
+    expect(probes.flatMap((s) => s.params[0])).not.toContain(THIN_DONE)
+    expect(probes.flatMap((s) => s.params[2] ?? [])).not.toContain('fusion')
+    expect(probes.flatMap((s) => s.params[2] ?? [])).toContain('scrolls')
+
+    // Wound back to before they resolved, they have no odds; after, they
+    // are done.
+    if (!thin || !fusion) throw new Error('no item')
+    const bandAt = (item: typeof thin, year: number, month: number) =>
+      aiBoardBand(aiBoardViewAt(item, board.times, frameOf(year, month)))
+    expect(bandAt(thin, 2024, 3)).toBe('unasked')
+    expect(bandAt(thin, 2025, 1)).toBe('waiting')
+    expect(bandAt(thin, 2026, 10)).toBe('done')
+    expect(bandAt(fusion, 2026, 11)).toBe('waiting')
+    expect(bandAt(fusion, 2026, 12)).toBe('done')
   })
 
   it('reads the past once and keeps it', async () => {
@@ -452,7 +570,7 @@ describe('buildAiBoard when the past is slow or fails', () => {
     const pg = {
       manyOrNone: async (sql: string, params: unknown[]) => {
         statements.push({ sql, params })
-        if (!sql.includes('left join lateral')) return openRows(2)
+        if (!isProbeSql(sql)) return openRows(2)
         await held
         return probeRows(params)
       },
@@ -494,8 +612,7 @@ describe('buildAiBoard when the past is slow or fails', () => {
     const sizes: number[] = []
     const pg = {
       manyOrNone: async (sql: string, params: unknown[]) => {
-        if (!sql.includes('left join lateral'))
-          return openRows(2 * AI_BOARD_HISTORY_CHUNK + 1)
+        if (!isProbeSql(sql)) return openRows(2 * AI_BOARD_HISTORY_CHUNK + 1)
         running++
         most = Math.max(most, running)
         sizes.push((params[0] as string[]).length)
@@ -517,7 +634,7 @@ describe('buildAiBoard when the past is slow or fails', () => {
     let broken = true
     const pg = {
       manyOrNone: async (sql: string, params: unknown[]) => {
-        if (!sql.includes('left join lateral')) return openRows(2)
+        if (!isProbeSql(sql)) return openRows(2)
         probes++
         if (broken) throw new Error('statement timeout')
         return probeRows(params)
