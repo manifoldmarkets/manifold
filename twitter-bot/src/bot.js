@@ -112,6 +112,14 @@ async function handleMention(state, m, includes, users) {
     }
     if (!text) return; // just a tag with no answer; keep waiting
     const { sourceText, tweetUrl, last, requesterId, who, key } = pending;
+    // A reply under "Scrapped it." brings the last proposal back exactly as it was (no redraft).
+    if (pending.scrapped) {
+      if (parseConfirmation(text) === 'cancel') return; // "no" again: leave it scrapped
+      delete state.pending[parentRef.id];
+      const postedId = await reply(`Here it is again.\n\n${formatReply(last)}`, m.id);
+      state.pending[postedId] = { ...pending, scrapped: false, at: Date.now() };
+      return;
+    }
     // The proposal stays open until this step has worked, so after a failure "yes" can be sent again.
     if (last.action === 'propose') {
       const answer = parseConfirmation(text);
@@ -127,7 +135,9 @@ async function handleMention(state, m, includes, users) {
       }
       if (answer === 'cancel') {
         delete state.pending[parentRef.id];
-        await reply('Scrapped it.', m.id);
+        // Keep the conversation for the usual 7 days, so a change of mind can bring it back.
+        const postedId = await reply('Scrapped it. Changed your mind? Reply here and I\'ll bring it back.', m.id);
+        state.pending[postedId] = { ...pending, scrapped: true, at: Date.now() };
         return;
       }
     }
