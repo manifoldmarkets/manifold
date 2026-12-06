@@ -178,6 +178,12 @@ it('prevents a redirect from spending a second dev slot and preserves legacy pro
   expect(requests[1][1]).toMatchObject({ redirect: 'error' })
 })
 
+it('trims a key stored with a trailing newline, as fetch does, and still sends it', async () => {
+  process.env.BALLDONTLIE_API_KEY = ' test-key\r\n'
+  await getF1Events(2026)
+  expect(calls()[0].headers.Authorization).toBe('test-key')
+})
+
 it('refuses a key with a newline before fetch, naming only the variable (round 8)', async () => {
   const id = '3f2c8a3e-1d2b-4c5d-8e9f-0a1b2c3d4e5f'
   const key = `${id}\nrotated 12/06`
@@ -186,7 +192,7 @@ it('refuses a key with a newline before fetch, naming only the variable (round 8
   expect(thrown).toBeInstanceOf(Error)
   const message = (thrown as Error).message
   expect(message).toBe(
-    'BALLDONTLIE_API_KEY env var has whitespace, a control character or a non-ASCII character'
+    'BALLDONTLIE_API_KEY env var has a control character or a non-Latin-1 character'
   )
   expect(global.fetch).not.toHaveBeenCalled()
   // fetch's own error, had the key reached it, repeats the key whole.
