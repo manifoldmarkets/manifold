@@ -28,6 +28,7 @@ import type { SupabaseDirectClient } from '../supabase/init'
 import { getScorePollingSettings } from '../supabase/sports-score-polling'
 import { updateSportsScore } from '../update-sports-score'
 import { isProd, log } from '../utils'
+import { createFailureTracker } from '../ops-alerts'
 import { fetchMajorGames, fetchMajorGameById, MajorGame } from './major-games'
 import {
   NBA_CORRECTION_WINDOW_MS,
@@ -49,6 +50,12 @@ const easternDay = new Intl.DateTimeFormat('en-CA', {
 // 30 s on every third. Under 5 s, so 15 s never collapses to every tick.
 // Finals checks and the paid-game correction reads keep exact intervals.
 const LIVE_DUE_SLACK_MS = 2_000
+// A provider read (a slate's scores, a game's detail) that keeps failing
+// emails on the third failure in a row; the poll retries it meanwhile.
+const readFailures = createFailureTracker({
+  label: '[sports-bdl-major] read',
+  afterFailures: 3,
+})
 type Market = {
   id: string
   event: string
@@ -348,10 +355,13 @@ export async function pollMajorScores(
     const readStartedAt = Date.now()
     let games: MajorGame[] = []
     if (isMajorLeague(league) && !due[0].paid) {
+      const readKey = `scores ${league} ${day}`
       try {
         games = await fetchMajorGames(client, league, day, day, ids)
+        readFailures.succeed(readKey)
       } catch (error) {
-        log.error(
+        readFailures.fail(
+          readKey,
           '[sports-bdl-major] score read failed for ' + day + ': ' + error
         )
         continue
@@ -389,10 +399,12 @@ export async function pollMajorScores(
                 home: { id: Number(market.home), name: market.homeName },
                 away: { id: Number(market.away), name: market.awayName },
               })
+          readFailures.succeed(`detail ${market.gameId}`)
           if (canonical)
             byId.set(market.gameId, { game: canonical, receivedAt: Date.now() })
         } catch (error) {
-          log.error(
+          readFailures.fail(
+            `detail ${market.gameId}`,
             '[sports-bdl-major] detail read failed for ' +
               market.gameId +
               ': ' +

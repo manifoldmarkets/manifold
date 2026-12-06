@@ -1,6 +1,23 @@
 import { log } from 'shared/monitoring/log'
-import { TOURNAMENT_CONFIGS, resolveTournamentMarkets } from 'shared/sports-markets'
+import {
+  TOURNAMENT_CONFIGS,
+  resolveTournamentMarkets,
+} from 'shared/sports-markets'
 import { ENV } from 'common/envs/constants'
+import { createFailureTracker } from 'shared/ops-alerts'
+
+// football-data.org timing out or failing with a 5xx emails on the third
+// run in a row (45 minutes); the next run retries meanwhile. Any other error
+// emails at once.
+const providerFailures = createFailureTracker({
+  label: '[sports-resolve]',
+  afterFailures: 3,
+})
+const isProviderBlip = (e: unknown) =>
+  e instanceof Error &&
+  (e.name === 'TimeoutError' ||
+    e.name === 'AbortError' ||
+    /^football-data\.org \S+ → 5\d\d/.test(e.message))
 
 export async function resolveSportsMarkets() {
   const apiKey = process.env.FOOTBALL_DATA_API_KEY ?? ''
@@ -16,15 +33,28 @@ export async function resolveSportsMarkets() {
         : config.manifoldSportsUserId.prod
 
     if (creatorId.startsWith('TODO_')) {
-      log.warn(`[sports-resolve] ${config.footballDataCode}: manifoldSportsUserId not configured — skipping`)
+      log.warn(
+        `[sports-resolve] ${config.footballDataCode}: manifoldSportsUserId not configured — skipping`
+      )
       continue
     }
 
     try {
-      const { resolved, skipped, errors } = await resolveTournamentMarkets(config, apiKey)
-      log(`[sports-resolve] ${config.footballDataCode}: resolved=${resolved} skipped=${skipped} errors=${errors}`)
+      const { resolved, skipped, errors } = await resolveTournamentMarkets(
+        config,
+        apiKey
+      )
+      providerFailures.succeed(config.footballDataCode)
+      log(
+        `[sports-resolve] ${config.footballDataCode}: resolved=${resolved} skipped=${skipped} errors=${errors}`
+      )
     } catch (e) {
-      log.error(`[sports-resolve] ${config.footballDataCode}: unexpected error — ${(e as Error).message}`)
+      const line = `[sports-resolve] ${
+        config.footballDataCode
+      }: unexpected error — ${(e as Error).message}`
+      if (isProviderBlip(e))
+        providerFailures.fail(config.footballDataCode, line)
+      else log.error(line)
     }
   }
 }

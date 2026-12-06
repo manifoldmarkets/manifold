@@ -25,6 +25,11 @@ import { scoreUpdatedTime } from 'common/sports-score-freshness'
 import { publishSportsLiveScore } from 'shared/publish-sports-live-score'
 import { updateSportsScore } from './update-sports-score'
 import {
+  createFailureTracker,
+  isSerializationFailure,
+  retrySerializationFailures,
+} from './ops-alerts'
+import {
   createSportsContract,
   ensureOfficialGroup,
   findSportsMoneyline,
@@ -107,6 +112,12 @@ const LIQUIDITY_TIER = 1000
 export const MAX_NEW_MARKETS_PER_RUN = 25
 /** An unresolved game this long after close gets an error log. */
 const ATTENTION_AFTER_MS = 3 * HOUR_MS
+// A market whose writes keep losing serialization races or deadlocks (after
+// the in-run retries) emails once it has kept failing for 15 minutes.
+const settlementFailures = createFailureTracker({
+  label: '[sports-odds-resolve] settlement of',
+  afterMs: 15 * MINUTE_MS,
+})
 /**
  * A game kicking off sooner than this isn't created: a pregame line that
  * close to kickoff isn't worth opening, and the margin covers the time a run
@@ -913,6 +924,7 @@ export async function pollOddsScoresAndResolve(
           }
           resolved.add(id)
           stats.resolved++
+          settlementFailures.succeed(id)
         } else if (
           score.scores &&
           score.scores.length > 0 &&
@@ -931,6 +943,7 @@ export async function pollOddsScoresAndResolve(
             continue
           }
           stats.live++
+          settlementFailures.succeed(id)
         } else {
           stats.pending++
         }
@@ -984,16 +997,26 @@ async function withGameReservation<T>(
       },
       mutate: async (mutation) => {
         try {
-          return await mutation()
+          // A serialization failure or deadlock rolled the work back: the
+          // score write is one guarded statement, and the resolution one
+          // serializable transaction that pays, notifies and broadcasts only
+          // after it commits. So it runs again at once, from a fresh read.
+          // Not once the resolution has committed: a post-commit step failed
+          // then, and a second resolution would only be refused.
+          return await retrySerializationFailures(mutation, {
+            canRetry: () =>
+              isCurrent() && details.stage !== 'resolution-post-commit',
+            onRetry: (error, attempt) =>
+              log.warn(
+                `[sports-odds-resolve] ${id}: serialization failure; run=${runId} stage=${
+                  details.stage
+                }. Trying again (try ${attempt + 1} of 3). ${error}`
+              ),
+          })
         } catch (error) {
-          // Match the pool's warning severity for routine serialization retries.
-          if (
-            typeof error === 'object' &&
-            error !== null &&
-            'code' in error &&
-            error.code === '40001'
-          ) {
-            log.warn(
+          if (isSerializationFailure(error)) {
+            settlementFailures.fail(
+              id,
               `[sports-odds-resolve] ${id}: serialization failure; run=${runId} stage=${details.stage}. Later ticks may retry. ${error}`
             )
           } else {

@@ -10,6 +10,7 @@ import type { SportsLiveScore } from 'common/sports-schedule'
 import type { SupabaseDirectClient } from '../supabase/init'
 import { updateSportsScore } from '../update-sports-score'
 import { log } from '../utils'
+import { createFailureTracker } from '../ops-alerts'
 import { entrantWinnerIndex } from './entrant-result'
 import type {
   EntrantLeague,
@@ -21,6 +22,13 @@ import {
   NBA_CORRECTION_WINDOW_MS,
   recordNbaResultCheck,
 } from './nba-result-watch'
+
+// A participant event's results read that keeps failing emails on the third
+// failure in a row; the watch retries it meanwhile.
+const readFailures = createFailureTracker({
+  label: '[sports-bdl] participant results for',
+  afterFailures: 3,
+})
 
 type WatchedEntrants = FundedEntrants & {
   id: string
@@ -130,20 +138,26 @@ export async function pollFundedEntrants(
     if (group) group.push(m)
     else groups.set(key, [m])
   }
-  for (const group of groups.values()) {
+  for (const [groupKey, group] of groups) {
     if (!active() || !canStartRead()) break
     const started = Date.now()
     let results: Map<string, EntrantObservation>
+    const readKey = `${league} ${groupKey}`
     try {
       results = await read(
         group.map((m) => ({ ...m, hasOfficialResult: m.firstPaid !== null }))
       )
+      readFailures.succeed(readKey)
     } catch {
       for (const m of group) visited.add(m.id)
-      log.error('[sports-bdl] participant results unavailable', {
-        league,
-        parentId: group[0].parentId,
-      })
+      readFailures.fail(
+        readKey,
+        '[sports-bdl] participant results unavailable',
+        {
+          league,
+          parentId: group[0].parentId,
+        }
+      )
       continue
     }
     for (const m of group) {

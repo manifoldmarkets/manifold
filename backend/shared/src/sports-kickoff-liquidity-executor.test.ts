@@ -625,9 +625,25 @@ describe('a live withdrawal through the real executor and core', () => {
     expect(result.incident).toBe(true)
     expect(result.secondsLate).toBeGreaterThanOrEqual(115)
     expect(result.secondsLate).toBeLessThanOrEqual(125)
+    // Under LATE_ALERT_MS late: in the daily digest, not an email.
+    const g5Lines = (calls: unknown[][]) =>
+      calls.filter((c) => /incident: live withdrawal of g5 /.test(String(c[0])))
+    expect(g5Lines(jest.mocked(log.warn).mock.calls)).toEqual([
+      [expect.any(String), { digest: true }],
+    ])
+    expect(g5Lines(jest.mocked(log.error).mock.calls)).toEqual([])
+  })
+
+  it('emails a payment more than LATE_ALERT_MS after the known start', async () => {
+    const { kickoff } = await game('g5b')
+    const { work } = await dueWithdrawal('g5b')
+    offset = kickoff + 6 * MIN - Date.now()
+    const outcome = await executeKickoffAction(pg, ctx(), work)
+    expect(outcome.state).toBe('done')
+    expect((await live('g5b'))[0].result).toMatchObject({ incident: true })
     expect(jest.mocked(log.error).mock.calls.map((c) => String(c[0]))).toEqual(
       expect.arrayContaining([
-        expect.stringMatching(/incident: live withdrawal of g5/),
+        expect.stringMatching(/incident: live withdrawal of g5b landed \d+s/),
       ])
     )
   })

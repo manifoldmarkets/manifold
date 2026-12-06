@@ -1,6 +1,7 @@
 import { Cron, CronOptions } from 'croner'
 import { log } from 'shared/monitoring/log'
 import { withMonitoringContext } from 'shared/monitoring/context'
+import { DIGEST_TAG } from 'shared/monitoring/log-counts'
 import * as crypto from 'crypto'
 import { createSupabaseClient } from 'shared/supabase/init'
 
@@ -10,11 +11,13 @@ export type JobContext = {
   lastStartTime?: number
 }
 
-// Isolated infra blips (DB pool churn, brief network loss) crash a handful of
-// runs a day platform-wide, and the next scheduled run recovers. A single
-// transient failure logs as a WARNING so the job-crash alert policy
-// (severity>=ERROR) stays quiet; it escalates to ERROR when the same job
-// fails twice in a row or the error is not a known-transient class.
+// A run that throws logs a WARNING, tagged for the daily ops digest, and the
+// job-crash alert policy (severity>=ERROR) stays quiet: most crashes are
+// isolated (DB pool churn, a brief network loss, one slow provider) and the
+// next scheduled run recovers. It logs ERROR, and emails, when the same job
+// fails twice in a row. Jobs created with alertOnFirstCrash (the perp jobs,
+// which move money) log ERROR on their first crash too, unless the error is a
+// known-transient infra class.
 //
 // "Twice in a row" has to survive a process restart. Counted only in memory,
 // it reset whenever the container restarted, which for a once-a-day job is
@@ -40,6 +43,13 @@ const consecutiveFailures = new Map<string, number>()
 // Per job: did the previous run start and never finish (threw, or the process
 // died mid-run)? Re-read from scheduler_info at the start of every run.
 const previousRunUnfinished = new Map<string, boolean>()
+const alertsOnFirstCrash = new Set<string>()
+
+/** For tests: forget every job's crash streak. */
+export const resetJobCrashStreaks = () => {
+  consecutiveFailures.clear()
+  previousRunUnfinished.clear()
+}
 
 // todo: would be nice if somehow we got these hooked up to the job logging context
 const DEFAULT_OPTS: CronOptions = {
@@ -58,23 +68,39 @@ const DEFAULT_OPTS: CronOptions = {
     const failures = (consecutiveFailures.get(name) ?? 0) + 1
     consecutiveFailures.set(name, failures)
     const repeated = failures > 1 || previousRunUnfinished.get(name) === true
-    if (!repeated && isTransientInfraError(err)) {
-      log.warn(
-        `[${name}] Run failed on a transient infra error; the next run recovers. Escalates to ERROR if it repeats back-to-back.`,
-        details
-      )
+    if (
+      !repeated &&
+      (!alertsOnFirstCrash.has(name) || isTransientInfraError(err))
+    ) {
+      log.warn(`[${name}] Run failed; ERROR if the next run fails too.`, {
+        ...details,
+        ...DIGEST_TAG,
+      })
       return
     }
     log.error(`[${name}] Error during job execution.`, details)
   },
 }
 
+export type JobOptions = {
+  /** The schedule's time zone, if not America/Los_Angeles. */
+  timezone?: string
+  /** Log ERROR on the first crash, not only on two in a row. */
+  alertOnFirstCrash?: boolean
+}
+
 export function createJob(
   name: string,
   schedule: string | null,
-  fn: (ctx: JobContext) => Promise<void>
+  fn: (ctx: JobContext) => Promise<void>,
+  jobOpts: JobOptions = {}
 ) {
-  const opts = { name, ...DEFAULT_OPTS }
+  if (jobOpts.alertOnFirstCrash) alertsOnFirstCrash.add(name)
+  const opts = {
+    name,
+    ...DEFAULT_OPTS,
+    ...(jobOpts.timezone ? { timezone: jobOpts.timezone } : {}),
+  }
   return new Cron(schedule ?? new Date(0), opts, async () => {
     const traceId = crypto.randomUUID()
     const context = { job: name, traceId }

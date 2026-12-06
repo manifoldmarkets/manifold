@@ -30,7 +30,7 @@ import { autoLeaguesCycle } from './auto-leagues-cycle'
 import { cleanOldNotifications } from './clean-old-notifications'
 import { denormalizeAnswers } from './denormalize-answers'
 import { drizzleLiquidity } from './drizzle-liquidity'
-import { createJob as createCronJob, JobContext } from './helpers'
+import { createJob as createCronJob, JobContext, JobOptions } from './helpers'
 import { pollPollResolutions } from './poll-poll-resolutions'
 import { processMembershipRenewals } from './process-membership-renewals'
 import { checkSubscriptionExpiry } from './check-subscription-expiry'
@@ -87,6 +87,7 @@ import { createF1SportsMarkets } from './sports-f1-create'
 import { resolveF1SportsMarkets } from './sports-f1-resolve'
 import { updateSportsLeaderboards } from './update-sports-leaderboards'
 import { updateElectionLeaderboards } from './update-election-leaderboards'
+import { sendOpsDigest } from './send-ops-digest'
 
 // Which subset of jobs this process runs. The 2s oracle tick (and the other
 // PERP jobs that apply funding and liquidations) must not share an event loop
@@ -122,19 +123,27 @@ export function createJobs(jobSet: SchedulerJobSet) {
   validateOracleFeedPollPeriods()
 
   // Schedules are 6-field croner expressions (seconds first) evaluated in
-  // America/Los_Angeles (DEFAULT_OPTS in ./helpers.ts) — NOT UTC. A run that
-  // is still going when its next firing comes due is skipped ("protect").
+  // America/Los_Angeles (DEFAULT_OPTS in ./helpers.ts) — NOT UTC, unless the
+  // job passes its own timezone. A run that is still going when its next
+  // firing comes due is skipped ("protect").
   //
   // A job excluded from this set must never be constructed: a Cron starts
   // ticking the moment `new Cron` runs, so filtering the returned array
   // would leave excluded jobs live.
+  //
+  // A crash of a PERP job alerts on the first crash (they move money); any
+  // other job's alerts only if its next run crashes too (see ./helpers.ts).
   const createJob = (
     name: string,
     schedule: string | null,
-    fn: (ctx: JobContext) => Promise<void>
+    fn: (ctx: JobContext) => Promise<void>,
+    opts: JobOptions = {}
   ) =>
     jobSet === 'all' || PERP_JOB_NAMES.has(name) === (jobSet === 'perps')
-      ? createCronJob(name, schedule, fn)
+      ? createCronJob(name, schedule, fn, {
+          alertOnFirstCrash: PERP_JOB_NAMES.has(name),
+          ...opts,
+        })
       : null
   const jobs = compact([
     createJob(
@@ -601,6 +610,15 @@ export function createJobs(jobSet: SchedulerJobSet) {
       'update-election-leaderboards',
       '0 47 * * * *', // hourly at :47
       updateElectionLeaderboards
+    ),
+    // The daily ops digest: every ERROR and digest WARNING from the API and
+    // both schedulers over the last day, emailed on prod (logged on dev).
+    // 20:30 UTC is 07:00 in Adelaide in summer (06:00 in winter).
+    createJob(
+      'send-ops-digest',
+      '0 30 20 * * *', // daily at 20:30 UTC
+      sendOpsDigest,
+      { timezone: 'Etc/UTC' }
     ),
   ])
   if (jobSet === 'perps' && jobs.length !== PERP_JOB_NAMES.size)

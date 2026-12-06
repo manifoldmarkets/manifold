@@ -1,0 +1,335 @@
+// The daily ops digest: one email listing every ERROR line, and every WARNING
+// tagged for the digest, from the API and both schedulers over the last day,
+// grouped by job and [prefix]. Each process counts its own lines in memory
+// (monitoring/log-counts.ts) and flushes them here every five minutes into
+// ops_log_counts, one row per hour, service and group. The main scheduler's
+// send-ops-digest job reads a day of rows and sends the email.
+//
+// Until migration 2026120601_ops_log_counts.sql has run, the table is
+// missing: flushes drop their counts with one INFO line an hour, and logging
+// carries on as before.
+
+import { MINUTE_MS, HOUR_MS } from 'common/util/time'
+import { groupBy, sortBy, sumBy, uniq } from 'lodash'
+import { log } from './monitoring/log'
+import {
+  drainLogCounts,
+  enableLogCounting,
+  OPS_LOG_COUNTS_TAG,
+  restoreLogCounts,
+} from './monitoring/log-counts'
+import {
+  createSupabaseDirectClient,
+  SupabaseDirectClient,
+} from './supabase/init'
+
+export const OPS_DIGEST_EMAIL = 'tod@manifold.markets'
+export const OPS_LOG_FLUSH_MS = 5 * MINUTE_MS
+const RETENTION_DAYS = 30
+
+export const isMissingTable = (error: unknown) =>
+  typeof error === 'object' &&
+  error !== null &&
+  (error as { code?: unknown }).code === '42P01'
+
+// One quiet line an hour about a flush that didn't land, per process.
+let lastFlushNotice = -Infinity
+const noticeHourly = (line: string, warn: boolean, now: number) => {
+  if (now - lastFlushNotice < HOUR_MS) return
+  lastFlushNotice = now
+  if (warn) log.warn(line)
+  else log.info(line)
+}
+
+/**
+ * Write what this process counted since the last flush. Never throws and
+ * never logs above WARN: it runs on a timer, beside everything else.
+ */
+export async function flushLogCounts(
+  pg: SupabaseDirectClient,
+  service: string,
+  now = Date.now()
+): Promise<'empty' | 'saved' | 'missing' | 'failed'> {
+  const entries = drainLogCounts()
+  if (entries.length === 0) return 'empty'
+  const iso = (ms: number) => new Date(ms).toISOString()
+  try {
+    await pg.task({ tag: OPS_LOG_COUNTS_TAG }, (t) =>
+      t.none(
+        `insert into ops_log_counts
+           (hour, service, key, level, job, label, count, alerted_count,
+            first_at, last_at, sample)
+         select u.hour, $1, u.key, u.level, u.job, u.label, u.count,
+                u.alerted_count, u.first_at, u.last_at, u.sample
+         from unnest($2::timestamptz[], $3::text[], $4::text[], $5::text[],
+                     $6::text[], $7::int[], $8::int[], $9::timestamptz[],
+                     $10::timestamptz[], $11::text[])
+           as u(hour, key, level, job, label, count, alerted_count,
+                first_at, last_at, sample)
+         on conflict (hour, service, key) do update set
+           count = ops_log_counts.count + excluded.count,
+           alerted_count = ops_log_counts.alerted_count + excluded.alerted_count,
+           first_at = least(ops_log_counts.first_at, excluded.first_at),
+           last_at = greatest(ops_log_counts.last_at, excluded.last_at)`,
+        [
+          service,
+          entries.map((e) => iso(e.hour)),
+          entries.map((e) => e.key),
+          entries.map((e) => e.level),
+          entries.map((e) => e.job),
+          entries.map((e) => e.label),
+          entries.map((e) => e.count),
+          entries.map((e) => e.alertedCount),
+          entries.map((e) => iso(e.firstAt)),
+          entries.map((e) => iso(e.lastAt)),
+          entries.map((e) => e.sample),
+        ]
+      )
+    )
+    return 'saved'
+  } catch (error) {
+    if (isMissingTable(error)) {
+      noticeHourly(
+        `[ops-digest] ops_log_counts doesn't exist yet (migration 2026120601_ops_log_counts.sql), so log counts are dropped`,
+        false,
+        now
+      )
+      return 'missing'
+    }
+    restoreLogCounts(entries)
+    noticeHourly(
+      `[ops-digest] couldn't save log counts; trying again in ${
+        OPS_LOG_FLUSH_MS / MINUTE_MS
+      } minutes: ${error instanceof Error ? error.message : String(error)}`,
+      true,
+      now
+    )
+    return 'failed'
+  }
+}
+
+/**
+ * Count this process's ERROR and digest WARNING lines, and flush them every
+ * five minutes. `service` names the process in the digest.
+ */
+export function startLogCountFlusher(service: string) {
+  enableLogCounting()
+  const timer = setInterval(() => {
+    void flushLogCounts(createSupabaseDirectClient(), service).catch(() => {
+      // flushLogCounts doesn't throw; this keeps a future edit from
+      // becoming an unhandled rejection.
+    })
+  }, OPS_LOG_FLUSH_MS)
+  timer.unref()
+  return timer
+}
+
+export type OpsLogCountRow = {
+  hour: string
+  service: string
+  level: 'error' | 'warn'
+  job: string
+  label: string
+  count: number
+  alerted_count: number
+  first_at: string
+  last_at: string
+  sample: string
+}
+
+/** The rows for the hours in [start, end). */
+export const readOpsLogCounts = (
+  pg: SupabaseDirectClient,
+  start: number,
+  end: number
+) =>
+  pg.task({ tag: OPS_LOG_COUNTS_TAG }, (t) =>
+    t.manyOrNone<OpsLogCountRow>(
+      `select hour, service, level, job, label, count, alerted_count,
+              first_at, last_at, sample
+       from ops_log_counts
+       where hour >= $1 and hour < $2`,
+      [new Date(start).toISOString(), new Date(end).toISOString()]
+    )
+  )
+
+export const pruneOpsLogCounts = (pg: SupabaseDirectClient) =>
+  pg.task({ tag: OPS_LOG_COUNTS_TAG }, (t) =>
+    t.none(
+      `delete from ops_log_counts where hour < now() - $1::int * interval '1 day'`,
+      [RETENTION_DAYS]
+    )
+  )
+
+export type DigestGroup = {
+  job: string
+  label: string
+  services: string[]
+  errors: number
+  warnings: number
+  alerted: number
+  firstAt: number
+  lastAt: number
+  sample: string
+}
+
+const MONTHS = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'May',
+  'Jun',
+  'Jul',
+  'Aug',
+  'Sep',
+  'Oct',
+  'Nov',
+  'Dec',
+]
+const pad = (n: number) => String(n).padStart(2, '0')
+const day = (ms: number) => {
+  const d = new Date(ms)
+  return `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]}`
+}
+const time = (ms: number) => {
+  const d = new Date(ms)
+  return `${day(ms)} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`
+}
+const plural = (n: number, word: string) =>
+  `${n.toLocaleString('en-US')} ${word}${n === 1 ? '' : 's'}`
+
+/** The rows grouped by job and label, across services and hours. */
+export function groupOpsLogCounts(rows: OpsLogCountRow[]): DigestGroup[] {
+  return Object.values(groupBy(rows, (r) => `${r.job}|${r.label}`)).map(
+    (group) => {
+      // The sample: the earliest error's, or the earliest warning's.
+      const sampleRow = sortBy(
+        group,
+        (r) => (r.level === 'error' ? 0 : 1),
+        (r) => Date.parse(r.first_at)
+      )[0]
+      return {
+        job: group[0].job,
+        label: group[0].label,
+        services: uniq(group.map((r) => r.service)).sort(),
+        errors: sumBy(group, (r) => (r.level === 'error' ? r.count : 0)),
+        warnings: sumBy(group, (r) => (r.level === 'warn' ? r.count : 0)),
+        alerted: sumBy(group, (r) => r.alerted_count),
+        firstAt: Math.min(...group.map((r) => Date.parse(r.first_at))),
+        lastAt: Math.max(...group.map((r) => Date.parse(r.last_at))),
+        sample: sampleRow.sample,
+      }
+    }
+  )
+}
+
+const MAX_GROUPS_PER_SECTION = 40
+const MAX_SAMPLE_CHARS = 300
+
+const formatGroup = (g: DigestGroup) => {
+  const where = [
+    g.label,
+    ...(g.job && g.label !== `[${g.job}]` ? [g.job] : []),
+    g.services.join(', '),
+  ].join(' · ')
+  const counts = [
+    ...(g.errors > 0
+      ? [
+          `${plural(g.errors, 'error')}${
+            g.alerted === 0
+              ? ''
+              : g.alerted === g.errors
+              ? ' (emailed)'
+              : ` (${g.alerted} emailed)`
+          }`,
+        ]
+      : []),
+    ...(g.warnings > 0 ? [plural(g.warnings, 'warning')] : []),
+  ].join(', ')
+  const span =
+    g.firstAt === g.lastAt
+      ? `at ${time(g.firstAt)}`
+      : `${time(g.firstAt)} to ${time(g.lastAt)}`
+  const sample = g.sample.split('\n', 1)[0].replace(/\s+/g, ' ').trim()
+  return [
+    where,
+    `  ${counts}, ${span} UTC`,
+    `  e.g. ${
+      sample.length > MAX_SAMPLE_CHARS
+        ? sample.slice(0, MAX_SAMPLE_CHARS) + '…'
+        : sample
+    }`,
+  ].join('\n')
+}
+
+const formatSection = (title: string, groups: DigestGroup[]) => {
+  if (groups.length === 0) return []
+  const sorted = sortBy(groups, (g) => -(g.errors + g.warnings), 'label')
+  const shown = sorted.slice(0, MAX_GROUPS_PER_SECTION)
+  const rest = sorted.slice(MAX_GROUPS_PER_SECTION)
+  return [
+    `${title} (${groups.length})`,
+    '',
+    ...shown.map((g) => formatGroup(g) + '\n'),
+    ...(rest.length > 0
+      ? [
+          `…and ${plural(rest.length, 'more group')}, ${plural(
+            sumBy(rest, (g) => g.errors + g.warnings),
+            'line'
+          )}.\n`,
+        ]
+      : []),
+  ]
+}
+
+/**
+ * The digest email for the hours in [start, end). Three sections: groups
+ * with an ERROR that emailed at the time, groups with ERRORs that didn't, and
+ * groups with only digest WARNINGs (failures that hadn't lasted long enough
+ * to email, and things nobody can act on).
+ */
+export function buildOpsDigest(
+  rows: OpsLogCountRow[],
+  opts: { start: number; end: number }
+) {
+  const { start, end } = opts
+  const groups = groupOpsLogCounts(rows)
+  const emailed = groups.filter((g) => g.alerted > 0)
+  const quietErrors = groups.filter((g) => g.errors > 0 && g.alerted === 0)
+  const warningsOnly = groups.filter((g) => g.errors === 0)
+  const errors = sumBy(groups, (g) => g.errors)
+  const warnings = sumBy(groups, (g) => g.warnings)
+  const services = uniq(rows.map((r) => r.service)).sort()
+
+  const subject = `Ops digest ${day(end)}: ${plural(
+    emailed.length,
+    'emailed group'
+  )}, ${plural(errors, 'error')}, ${plural(warnings, 'warning')}`
+  const window = `${time(start)} to ${time(end)} UTC`
+  const text =
+    groups.length === 0
+      ? [
+          `No errors or digest warnings were logged from ${window}.`,
+          '',
+          'If that seems unlikely, check that the API and both schedulers are on a build that counts them, and that migration 2026120601_ops_log_counts.sql has run.',
+        ].join('\n')
+      : [
+          `Errors and digest warnings logged from ${window}, by ${services.join(
+            ', '
+          )}: ${plural(errors, 'error')} and ${plural(
+            warnings,
+            'warning'
+          )} in ${plural(groups.length, 'group')}.`,
+          '',
+          ...formatSection('Emailed when it happened', emailed),
+          ...formatSection("Errors that didn't email", quietErrors),
+          ...formatSection(
+            'Warnings only (no email: not failing long enough, or nothing to do)',
+            warningsOnly
+          ),
+        ]
+          .join('\n')
+          .trimEnd()
+  return { subject, text, groups }
+}

@@ -11,6 +11,7 @@ import { refreshScheduledEntrantResults } from 'shared/bdl/scheduled-entrant-res
 import { MajorPollAttempts, pollMajorScores } from 'shared/bdl/nba-scores'
 import { settlePendingMajorGames } from 'shared/bdl/settle-nba-game'
 import { log } from 'shared/utils'
+import { createFailureTracker } from 'shared/ops-alerts'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
 import { hasOddsApiKey } from 'shared/the-odds-api-client'
 import {
@@ -26,9 +27,15 @@ let majorWork: Promise<void> | undefined
 let settlingMajors = false
 let nextSettlementScan = 0
 let afterSettlementId = ''
+// A score poll over its deadline emails on the third in a row.
+const majorPollOverruns = createFailureTracker({
+  label: '[sports-bdl-major]',
+  afterFailures: 3,
+})
 
 // A run still going after this long is abandoned: the cron's promise settles
-// with an error (so the job-crash alert fires), the next 10-second tick starts
+// with an error (the job-crash alert fires if the next run crashes too, see
+// ./helpers.ts), the next 10-second tick starts
 // a fresh run, and the abandoned one is told through isCurrent to stop at its
 // next checkpoint without starting another side effect. An already-issued
 // write/publish/resolution retains its market's reservation until it settles;
@@ -59,7 +66,8 @@ export async function resolveOddsSportsMarkets() {
     const deadline = new Promise<void>((resolve) => {
       timer = setTimeout(() => {
         controller.abort()
-        log.error(
+        majorPollOverruns.fail(
+          'score poll',
           '[sports-bdl-major] score poll exceeded its three-minute deadline'
         )
         resolve()
@@ -69,6 +77,13 @@ export async function resolveOddsSportsMarkets() {
       createSupabaseDirectClient(),
       majorLastAttempts,
       controller.signal
+    )
+    // Finishing in time ends a run of overruns.
+    void work.then(
+      () => {
+        if (!controller.signal.aborted) majorPollOverruns.succeed('score poll')
+      },
+      () => undefined
     )
     majorWork = Promise.race([work, deadline])
       .catch((error) =>

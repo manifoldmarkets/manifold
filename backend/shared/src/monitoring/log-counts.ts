@@ -1,0 +1,185 @@
+// Counts of the log lines the daily ops digest reports (shared/ops-digest.ts):
+// every ERROR, and every WARNING tagged with DIGEST_TAG. writeLog in ./log
+// calls countLogLine for each line; the counts sit here, per UTC hour, until
+// the flusher drains them into ops_log_counts. Nothing here may log or throw:
+// it runs inside the logger.
+
+/** Props that put a WARNING in the daily digest: `log.warn(msg, DIGEST_TAG)`. */
+export const DIGEST_TAG = { digest: true } as const
+
+/**
+ * pg-promise tag on the digest's own queries. The process-wide pg error
+ * handler stays quiet for it, so a missing ops_log_counts table (migration not
+ * run yet) never turns into an ERROR line of its own.
+ */
+export const OPS_LOG_COUNTS_TAG = 'ops-log-counts'
+
+const HOUR_MS = 60 * 60 * 1000
+// Distinct groups held between flushes; past it, new groups fold into one
+// '(other)' group per hour and level, so a burst of unique messages can't
+// grow memory without bound.
+const MAX_GROUPS = 1000
+const MAX_SAMPLE = 500
+const MAX_LABEL = 80
+
+export type CountedLevel = 'error' | 'warn'
+
+export type LogCount = {
+  /** Start of the UTC hour the lines fell in, in ms. */
+  hour: number
+  key: string
+  level: CountedLevel
+  /** The scheduler job or API endpoint that logged it; '' outside both. */
+  job: string
+  /** The message's [prefix], or its normalised start when it has none. */
+  label: string
+  count: number
+  /** Lines that matched a prod email alert policy (see prodAlertPolicyFor). */
+  alertedCount: number
+  firstAt: number
+  lastAt: number
+  sample: string
+}
+
+let enabled = false
+let pending = new Map<string, LogCount>()
+
+/** Off until a process starts its flusher, so scripts and tests count nothing. */
+export const enableLogCounting = (on = true) => {
+  enabled = on
+}
+
+/**
+ * The group a line counts under: its leading `[prefix]` if it has one (the
+ * house convention, and what the alert policies match on), otherwise the
+ * first line with ids, numbers, paths and quoted text taken out, so the API's
+ * "HTTP 500 GET /some/slug" lines group as one.
+ */
+export const logGroupLabel = (message: string) => {
+  const firstLine = message.split('\n', 1)[0].trim()
+  const tag = /^\[[^\]\s]{1,60}\]/.exec(firstLine)
+  if (tag) return tag[0]
+  const label = firstLine
+    .replace(/https?:\/\/\S+/g, '<url>')
+    .replace(/(^|\s)\/\S*/g, '$1/…')
+    .replace(/"[^"]*"|'[^']*'/g, '"…"')
+    .replace(/\b(?=[A-Za-z_-]*\d)[A-Za-z0-9_-]{8,}\b/g, '<id>')
+    .replace(/\d+/g, 'N')
+    .replace(/\s+/g, ' ')
+    .slice(0, MAX_LABEL)
+  return label || '(empty message)'
+}
+
+// The prod log-based alert policies that email, as listed by `gcloud alpha
+// monitoring policies list --project mantic-markets` on 2026-12-06. Display
+// only: GCP decides what emails, and the digest uses this to say which ERROR
+// lines did. Update it with the policies.
+const PROD_ALERT_POLICIES: { name: string; matches: (m: string) => boolean }[] =
+  [
+    {
+      name: 'job crashed',
+      matches: (m) =>
+        m.includes('Error during job execution.') ||
+        m.includes('[perps-alert-drill]'),
+    },
+    {
+      name: 'sports pipeline',
+      matches: (m) =>
+        (m.includes('[sports-') || m.includes('[the-odds-api]')) &&
+        !m.includes('[sports-live]'),
+    },
+    {
+      name: 'oracle feeds',
+      matches: (m) =>
+        m.includes('[oracle-feeds]') &&
+        !m.includes('uk-grid-carbon') &&
+        !m.includes('daily feed votehub-generic-ballot-2026 is stale'),
+    },
+    { name: 'update-perps', matches: (m) => m.includes('[update-perps]') },
+    { name: 'openrouter', matches: (m) => m.includes('[openrouter]') },
+    { name: 'trump-approval', matches: (m) => m.includes('[trump-approval]') },
+  ]
+
+/** The prod alert policy an ERROR line with this message emails through. */
+export const prodAlertPolicyFor = (message: string) =>
+  PROD_ALERT_POLICIES.find((p) => p.matches(message))?.name
+
+/**
+ * Count one log line, if it is one the digest reports. `data` is the line's
+ * monitoring context and props, as writeLog builds them.
+ */
+export const countLogLine = (
+  level: string,
+  message: string,
+  data: Record<string, unknown>,
+  now = Date.now()
+) => {
+  if (!enabled) return
+  if (level !== 'error' && !(level === 'warn' && data.digest === true)) return
+  const counted: CountedLevel = level === 'error' ? 'error' : 'warn'
+  const job =
+    typeof data.job === 'string'
+      ? data.job
+      : typeof data.baseEndpoint === 'string'
+      ? data.baseEndpoint
+      : ''
+  const hour = Math.floor(now / HOUR_MS) * HOUR_MS
+  let label = logGroupLabel(message)
+  let key = `${counted}|${job}|${label}`
+  if (!pending.has(`${hour}|${key}`) && pending.size >= MAX_GROUPS) {
+    label = '(other)'
+    key = `${counted}||${label}`
+  }
+  const alerted = counted === 'error' && !!prodAlertPolicyFor(message)
+  const id = `${hour}|${key}`
+  const entry = pending.get(id)
+  if (entry) {
+    entry.count++
+    if (alerted) entry.alertedCount++
+    entry.lastAt = Math.max(entry.lastAt, now)
+    return
+  }
+  pending.set(id, {
+    hour,
+    key,
+    level: counted,
+    job: label === '(other)' ? '' : job,
+    label,
+    count: 1,
+    alertedCount: alerted ? 1 : 0,
+    firstAt: now,
+    lastAt: now,
+    sample: message.slice(0, MAX_SAMPLE),
+  })
+}
+
+/** Everything counted since the last drain; the counts start again from zero. */
+export const drainLogCounts = (): LogCount[] => {
+  const entries = Array.from(pending.values())
+  pending = new Map()
+  return entries
+}
+
+/**
+ * Put back counts a flush couldn't write, merged with whatever was counted
+ * since, so the next flush tries them again. Bounded: a group not already
+ * pending is put back only while fewer than twice MAX_GROUPS are, so a
+ * database that stays down can't grow memory without bound.
+ */
+export const restoreLogCounts = (entries: LogCount[]) => {
+  for (const e of entries) {
+    const id = `${e.hour}|${e.key}`
+    const current = pending.get(id)
+    if (current) {
+      current.count += e.count
+      current.alertedCount += e.alertedCount
+      current.lastAt = Math.max(current.lastAt, e.lastAt)
+      if (e.firstAt < current.firstAt) {
+        current.firstAt = e.firstAt
+        current.sample = e.sample
+      }
+    } else if (pending.size < MAX_GROUPS * 2) {
+      pending.set(id, { ...e })
+    }
+  }
+}

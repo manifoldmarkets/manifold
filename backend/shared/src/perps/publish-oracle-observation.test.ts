@@ -6,6 +6,7 @@ import { insertOraclePrices } from '../oracle'
 import { getOracleFeed } from '../oracle-feeds'
 import { SupabaseDirectClient } from '../supabase/init'
 import { log } from '../utils'
+import { log as monitoringLog } from '../monitoring/log'
 import { applyOraclePointToLivePerps } from './apply-oracle-point'
 import { publishPerpQuote } from './publish-perp-quote'
 import { FAST_TICK_ORACLE_BOUNDS } from './oracle-tick-bounds'
@@ -15,6 +16,7 @@ import {
   reportOracleObservationFailure,
   reportOracleObservationSuccess,
   reportOracleTickFailure,
+  reportOracleTickSuccess,
 } from './publish-oracle-observation'
 
 jest.mock('../oracle', () => ({
@@ -302,24 +304,89 @@ it.each(['55P03', '57014', '40001'])(
       now + 6 * MINUTE_MS
     )
     expect(log.error).not.toHaveBeenCalled()
-    reportOracleTickFailure(id, { code })
-    expect(log.error).toHaveBeenCalledTimes(1)
+    // Unbounded, the same code is a tick failure: a digest WARNING, then an
+    // ERROR once the feed has been failing for two minutes.
+    const tickWarn = jest.spyOn(monitoringLog, 'warn')
+    const tickError = jest.spyOn(monitoringLog, 'error')
+    try {
+      reportOracleTickFailure(id, { code })
+      expect(tickWarn).toHaveBeenCalledWith(
+        expect.stringContaining(`${id}: tick failed`),
+        expect.objectContaining({ digest: true, failures: 1 })
+      )
+      expect(tickError).not.toHaveBeenCalled()
+      jest.spyOn(Date, 'now').mockReturnValue(now + 6 * MINUTE_MS)
+      reportOracleTickFailure(id, { code })
+      jest.spyOn(Date, 'now').mockReturnValue(now + 7 * MINUTE_MS)
+      reportOracleTickFailure(id, { code })
+      expect(tickError).toHaveBeenCalledTimes(1)
+      expect(log.error).not.toHaveBeenCalled()
+    } finally {
+      tickWarn.mockRestore()
+      tickError.mockRestore()
+    }
   }
 )
-it('reports database/code faults immediately and throttles only provider errors', () => {
-  reportOracleTickFailure(
-    'faults-test',
-    new Error('database disconnected'),
-    FAST_TICK_ORACLE_BOUNDS
-  )
-  expect(log.error).toHaveBeenCalledTimes(1)
-  reportOracleTickFailure(
-    'faults-test',
-    new OracleProviderError('HTTP 503'),
-    FAST_TICK_ORACLE_BOUNDS
-  )
-  expect(log.error).toHaveBeenCalledTimes(1)
-  expect(log.warn).toHaveBeenCalledTimes(1)
+it('emails a database/code fault once the feed has failed for two minutes, and throttles provider errors', () => {
+  const tickWarn = jest.spyOn(monitoringLog, 'warn')
+  const tickError = jest.spyOn(monitoringLog, 'error')
+  const tickInfo = jest.spyOn(monitoringLog, 'info')
+  const at = (ms: number) => jest.spyOn(Date, 'now').mockReturnValue(now + ms)
+  const fault = () =>
+    reportOracleTickFailure(
+      'faults-test',
+      new Error('database disconnected'),
+      FAST_TICK_ORACLE_BOUNDS
+    )
+  try {
+    fault()
+    expect(tickWarn).toHaveBeenLastCalledWith(
+      '[oracle-feeds] faults-test: tick failed — Error: database disconnected',
+      expect.objectContaining({ digest: true, failures: 1 })
+    )
+    expect(tickError).not.toHaveBeenCalled()
+    // A provider failure keeps its own five-minute budget.
+    reportOracleTickFailure(
+      'faults-test',
+      new OracleProviderError('HTTP 503'),
+      FAST_TICK_ORACLE_BOUNDS
+    )
+    expect(log.warn).toHaveBeenCalledTimes(1)
+    expect(log.error).not.toHaveBeenCalled()
+    // One tick in between gets through: still the same streak.
+    at(MINUTE_MS)
+    expect(reportOracleTickSuccess('faults-test')).toBe(false)
+    fault()
+    expect(tickError).not.toHaveBeenCalled()
+    at(2 * MINUTE_MS)
+    fault()
+    expect(tickError).toHaveBeenCalledTimes(1)
+    expect(tickError).toHaveBeenCalledWith(
+      '[oracle-feeds] faults-test: tick failed — Error: database disconnected (3 failures in a row over 2m)',
+      expect.objectContaining({ alertKey: 'faults-test', failures: 3 })
+    )
+    // At most one ERROR an hour while it keeps failing.
+    at(3 * MINUTE_MS)
+    fault()
+    expect(tickError).toHaveBeenCalledTimes(1)
+    // Two minutes without a failure end the streak, with one INFO line.
+    at(5 * MINUTE_MS)
+    expect(reportOracleTickSuccess('faults-test')).toBe(true)
+    expect(tickInfo).toHaveBeenCalledWith(
+      '[oracle-feeds] tick of faults-test recovered after 4 failures in a row over 3m'
+    )
+    fault()
+    expect(tickWarn).toHaveBeenLastCalledWith(
+      expect.any(String),
+      expect.objectContaining({ failures: 1 })
+    )
+    expect(tickError).toHaveBeenCalledTimes(1)
+    expect(log.error).not.toHaveBeenCalled()
+  } finally {
+    tickWarn.mockRestore()
+    tickError.mockRestore()
+    tickInfo.mockRestore()
+  }
 })
 it('accepts exact duplicate delivery and preserves the immutable row', async () => {
   const { pg } = database(point)

@@ -49,6 +49,7 @@ import {
   KickoffPlanKind,
   KickoffRunCounts,
   KickoffWithdrawalDecision,
+  LATE_ALERT_MS,
   MIN_WITHDRAWAL,
   moveKickoffCarriedMarket,
   orderKickoffWork,
@@ -89,6 +90,7 @@ import {
 } from 'shared/supabase/init'
 import { transactWithRetries } from 'shared/transact-with-retries'
 import { getContract, isProd, LOCAL_ONLY, log } from 'shared/utils'
+import { DIGEST_TAG } from 'shared/ops-alerts'
 import { APIError } from 'common/api/utils'
 
 // The sports kickoff liquidity job's queries and execution: the planner,
@@ -2361,21 +2363,30 @@ export async function executeKickoffAction(
     houseNetLeft?: number
     houseShortfall?: number
   }
-  if (outcome.state === 'done' && result.incident)
-    log.error(
-      `${KICKOFF_LOG_PREFIX} incident: ${work.kind} withdrawal of ${
-        outcome.contractId
-      } landed ${result.secondsLate ?? '?'}s after the game's known start`
+  if (outcome.state === 'done' && result.incident) {
+    const line = `${KICKOFF_LOG_PREFIX} incident: ${work.kind} withdrawal of ${
+      outcome.contractId
+    } landed ${result.secondsLate ?? '?'}s after the game's known start`
+    // Late by under LATE_ALERT_MS: in the daily digest, not an email.
+    if (
+      result.secondsLate !== undefined &&
+      result.secondsLate * 1000 <= LATE_ALERT_MS
     )
+      log.warn(line, DIGEST_TAG)
+    else log.error(line)
+  }
+  // Done is done: nobody can act on a capped withdrawal, so it is in the
+  // daily digest, not an email.
   if (outcome.state === 'done' && result.attention)
-    log.error(
+    log.warn(
       `${KICKOFF_LOG_PREFIX} attention: ${work.kind} withdrawal of ${
         outcome.contractId
       } was capped and leaves the house Ṁ${Math.round(
         result.houseNetLeft ?? 0
       )} in the market, Ṁ${Math.round(
         result.houseShortfall ?? 0
-      )} short of what it asked for`
+      )} short of what it asked for`,
+      DIGEST_TAG
     )
   return outcome
 }

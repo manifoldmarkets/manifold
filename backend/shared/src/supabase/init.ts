@@ -6,6 +6,7 @@ import * as pgPromise from 'pg-promise'
 import { IDatabase, ITask } from 'pg-promise'
 import { IClient } from 'pg-promise/typescript/pg-subset'
 import { getMonitoringContext } from 'shared/monitoring/context'
+import { OPS_LOG_COUNTS_TAG } from 'shared/monitoring/log-counts'
 import { FAST_TICK_TX_TAG } from 'shared/perps/oracle-tick-bounds'
 import { METRICS_INTERVAL_MS } from 'shared/monitoring/metric-writer'
 import { LOCAL_ONLY, isProd, log, metrics } from '../utils'
@@ -38,6 +39,9 @@ export const pgp = pgPromise({
       )
       return
     }
+    // The ops digest's own reads and writes report their failures quietly
+    // themselves (a missing ops_log_counts table before its migration runs).
+    if (e?.ctx?.tag === OPS_LOG_COUNTS_TAG) return
     log.error('pgPromise background error', {
       error: err,
       event: e,

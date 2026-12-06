@@ -2,7 +2,9 @@ import { deliverPerpOrderEffects } from 'shared/perps/order-effects'
 import { settlePerpOrderBacklog } from 'shared/perps/engine'
 import {
   publishOracleObservation,
+  reportOracleTickError,
   reportOracleTickFailure,
+  reportOracleTickSuccess,
 } from 'shared/perps/publish-oracle-observation'
 import { normalizeOraclePointBatch } from 'common/perps/oracle'
 import { MINUTE_MS } from 'common/util/time'
@@ -322,6 +324,7 @@ const tickOneFeed = async (
         observation,
         FAST_TICK_ORACLE_BOUNDS
       )
+      reportOracleTickSuccess(feed.id)
       return
     }
     const prevRow = await pg.oneOrNone<{ ts: string; price: number | string }>(
@@ -425,10 +428,13 @@ const tickOneFeed = async (
       latestPoint,
       FAST_TICK_ORACLE_BOUNDS
     )
+    reportOracleTickSuccess(feed.id)
   } catch (err) {
+    // ERROR (and an email) once the feed has been failing for two minutes;
+    // see reportOracleTickError.
     if (feed.fetchObservation)
       reportOracleTickFailure(feed.id, err, FAST_TICK_ORACLE_BOUNDS)
-    else log.error(`[oracle-feeds] ${feed.id}: tick failed — ${err}`)
+    else reportOracleTickError(feed.id, err)
   }
 }
 

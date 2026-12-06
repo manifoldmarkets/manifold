@@ -69,7 +69,7 @@ jest.mock('shared/odds-markets', () => {
 
 import { User } from 'common/user'
 import { Cron, CronOptions } from 'croner'
-import { createJob } from 'scheduler/jobs/helpers'
+import { createJob, resetJobCrashStreaks } from 'scheduler/jobs/helpers'
 import { resolveOddsSportsMarkets } from 'scheduler/jobs/sports-odds-resolve'
 import { newScorePollState, pollOddsScoresAndResolve } from './odds-markets'
 import { createSupabaseDirectClient } from './supabase/init'
@@ -156,18 +156,32 @@ function schedulerRun() {
   })
 }
 
-function assertDeadlineLog(error: unknown, at: number) {
+// A job's first crash is a digest WARNING; the next one in a row emails.
+function assertDeadlineLog(
+  error: unknown,
+  at: number,
+  crash: 'first' | 'repeated'
+) {
   const entry = output[output.length - 1]
   const parsed = JSON.parse(entry.line) as {
     severity: string
     message: string
+    digest?: boolean
     err: { name: string; message: string; stack: string }
   }
   expect(entry.at).toBe(at)
-  expect(parsed.severity).toBe('ERROR')
-  expect(parsed.message).toBe(
-    '[sports-odds-resolve] Error during job execution.'
-  )
+  if (crash === 'first') {
+    expect(parsed.severity).toBe('WARNING')
+    expect(parsed.message).toBe(
+      '[sports-odds-resolve] Run failed; ERROR if the next run fails too.'
+    )
+    expect(parsed.digest).toBe(true)
+  } else {
+    expect(parsed.severity).toBe('ERROR')
+    expect(parsed.message).toBe(
+      '[sports-odds-resolve] Error during job execution.'
+    )
+  }
   expect(parsed.err.name).toBe('Error')
   expect(parsed.err.message).toBe((error as Error).message)
   // Assert the parsed operator-visible payload, not just in-memory metadata.
@@ -179,6 +193,7 @@ function assertDeadlineLog(error: unknown, at: number) {
 beforeEach(() => {
   jest.useFakeTimers().setSystemTime(NOW)
   jest.clearAllMocks()
+  resetJobCrashStreaks()
   output.length = 0
   jest.spyOn(console, 'log').mockImplementation((line: unknown) => {
     output.push({ at: Date.now(), line: String(line) })
@@ -263,7 +278,7 @@ it.each(['score-write', 'resolution-transaction'] as const)(
     expect(log.error).not.toHaveBeenCalled()
     jest.advanceTimersByTime(1)
     const error = await deadline
-    assertDeadlineLog(error, NOW + DEADLINE)
+    assertDeadlineLog(error, NOW + DEADLINE, 'first')
     expect(reservations(error)).toEqual([
       {
         id: 'affected',
@@ -302,7 +317,11 @@ it.each(['score-write', 'resolution-transaction'] as const)(
     expect(newOwner).not.toBe(owner)
     jest.advanceTimersByTime(DEADLINE)
     const replacementError = await replacement
-    assertDeadlineLog(replacementError, replacementStartedAt + DEADLINE)
+    assertDeadlineLog(
+      replacementError,
+      replacementStartedAt + DEADLINE,
+      'repeated'
+    )
     expect(reservations(replacementError)).toEqual([
       {
         id: 'affected',

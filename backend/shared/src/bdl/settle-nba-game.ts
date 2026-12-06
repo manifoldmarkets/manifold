@@ -12,6 +12,11 @@ import { resolveMarketHelper } from '../resolve-market-helpers'
 import type { SupabaseDirectClient } from '../supabase/init'
 import { getContract, LOCAL_DEV, log } from '../utils'
 import {
+  createFailureTracker,
+  isSerializationFailure,
+  retrySerializationFailures,
+} from '../ops-alerts'
+import {
   fundedSports,
   FUNDED_RESULT_LEAGUES,
   FundedSportsContract,
@@ -101,6 +106,14 @@ export async function settleMajorGame(
 
 const CORRECTION_RETRY_GRACE_MS = 4 * 24 * 3600_000
 
+// A market whose payout keeps losing serialization races or deadlocks (after
+// the in-run retries) emails once it has kept failing for 15 minutes. Any
+// other settlement failure emails at once.
+const settlementFailures = createFailureTracker({
+  label: '[sports-bdl-major] settlement of',
+  afterMs: 15 * 60_000,
+})
+
 export async function settlePendingMajorGames(
   pg: SupabaseDirectClient,
   afterId = '',
@@ -130,9 +143,26 @@ export async function settlePendingMajorGames(
   for (const { id, pendingNotice } of rows) {
     if (!isSportsBdlEnabled()) break
     try {
-      await settleMajorGame(pg, id, pendingNotice)
+      // A serialization failure or deadlock rolled the payout's transaction
+      // back, and nothing runs before it commits, so another try (which reads
+      // the market afresh, and skips it once resolved) is safe right away.
+      await retrySerializationFailures(() =>
+        settleMajorGame(pg, id, pendingNotice)
+      )
+      settlementFailures.succeed(id)
     } catch (error) {
-      log.error('[sports-bdl-major] settlement failed for ' + id + ': ' + error)
+      if (isSerializationFailure(error))
+        settlementFailures.fail(
+          id,
+          '[sports-bdl-major] settlement failed for ' +
+            id +
+            ' after 3 tries: ' +
+            error
+        )
+      else
+        log.error(
+          '[sports-bdl-major] settlement failed for ' + id + ': ' + error
+        )
     }
   }
   return rows.length === 20 ? rows[rows.length - 1].id : ''

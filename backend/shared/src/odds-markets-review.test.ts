@@ -64,6 +64,7 @@ import { getScores, getUpcomingOdds } from 'shared/the-odds-api-client'
 import { SupabaseDirectClient } from 'shared/supabase/init'
 import { resolveMarketHelper } from 'shared/resolve-market-helpers'
 import { publishSportsLiveScore } from 'shared/publish-sports-live-score'
+import { log as monitoringLog } from './monitoring/log'
 import { newScorePollState, pollOddsScoresAndResolve } from './odds-markets'
 
 // Pipeline code filters on Date.now(); pin it inside the NFL regular season,
@@ -534,13 +535,96 @@ it.each(['40001', '40P01', '55P03', '57014', '23503', '23505', '23514'])(
       Object.assign(new Error('server rejected statement'), { code })
     )
     jest.mocked(getScores).mockResolvedValue([reviewScore(false)])
-    await pollOddsScoresAndResolve(db.client, state)
+    // A serialization failure or deadlock runs again in the same run.
+    const retried = code === '40001' || code === '40P01'
+    expect((await pollOddsScoresAndResolve(db.client, state)).live).toBe(
+      retried ? 1 : 0
+    )
     expect(state.inFlight.size).toBe(0)
     advanceTick()
     expect((await pollOddsScoresAndResolve(db.client, state)).live).toBe(1)
-    expect(publishSportsLiveScore).toHaveBeenCalledTimes(1)
+    expect(publishSportsLiveScore).toHaveBeenCalledTimes(retried ? 2 : 1)
   }
 )
+
+it.each(['40001', '40P01'])(
+  'a resolution that loses %s twice resolves on the third try, with no ERROR',
+  async (code) => {
+    const db = liveDatabase()
+    const state = newScorePollState()
+    const error = jest.spyOn(monitoringLog, 'error')
+    const failure = Object.assign(new Error('could not serialize'), { code })
+    jest
+      .mocked(resolveMarketHelper)
+      .mockRejectedValueOnce(failure)
+      .mockRejectedValueOnce(failure)
+    jest.mocked(getScores).mockResolvedValue([reviewScore(true)])
+    expect((await pollOddsScoresAndResolve(db.client, state)).resolved).toBe(1)
+    expect(resolveMarketHelper).toHaveBeenCalledTimes(3)
+    expect(
+      jest
+        .mocked(log.warn)
+        .mock.calls.map((c) => String(c[0]))
+        .filter((line) => line.includes('Trying again'))
+    ).toHaveLength(2)
+    expect(log.error).not.toHaveBeenCalled()
+    expect(error).not.toHaveBeenCalled()
+    error.mockRestore()
+  }
+)
+
+it('a resolution that keeps losing serialization races warns, then emails after 15 minutes', async () => {
+  const db = liveDatabase()
+  const state = newScorePollState()
+  const warn = jest.spyOn(monitoringLog, 'warn')
+  const error = jest.spyOn(monitoringLog, 'error')
+  const info = jest.spyOn(monitoringLog, 'info')
+  const failure = Object.assign(new Error('could not serialize'), {
+    code: '40001',
+  })
+  jest.mocked(resolveMarketHelper).mockRejectedValue(failure)
+  jest.mocked(getScores).mockResolvedValue([reviewScore(true)])
+  const settlementLines = (spy: typeof warn) =>
+    spy.mock.calls.filter((c) =>
+      String(c[0]).includes('game: serialization failure')
+    )
+
+  // Three tries in the run, then a digest WARNING: no email yet.
+  await pollOddsScoresAndResolve(db.client, state)
+  expect(resolveMarketHelper).toHaveBeenCalledTimes(3)
+  expect(settlementLines(warn)).toEqual([
+    [
+      expect.stringContaining('Later ticks may retry'),
+      expect.objectContaining({ digest: true, failures: 1 }),
+    ],
+  ])
+  expect(log.error).not.toHaveBeenCalled()
+  expect(error).not.toHaveBeenCalled()
+
+  // Still failing 16 minutes after the first failure: one ERROR.
+  jest.mocked(Date.now).mockReturnValue(NOW + 16 * 60_000)
+  await pollOddsScoresAndResolve(db.client, state)
+  expect(settlementLines(error)).toEqual([
+    [
+      expect.stringMatching(/\(2 failures in a row over 16m\)$/),
+      expect.objectContaining({ alertKey: 'game', failures: 2 }),
+    ],
+  ])
+  expect(log.error).not.toHaveBeenCalled()
+
+  // Then it resolves: one INFO line, and the streak is over.
+  jest.mocked(resolveMarketHelper).mockReset()
+  jest.mocked(Date.now).mockReturnValue(NOW + 50 * 60_000)
+  expect((await pollOddsScoresAndResolve(db.client, state)).resolved).toBe(1)
+  expect(info).toHaveBeenCalledWith(
+    expect.stringMatching(
+      /^\[sports-odds-resolve\] settlement of game recovered after 2 failures/
+    )
+  )
+  warn.mockRestore()
+  error.mockRestore()
+  info.mockRestore()
+})
 
 it('a confirmed resolution rollback releases its reservation without quarantine', async () => {
   const db = liveDatabase()
