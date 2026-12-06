@@ -82,27 +82,41 @@ export async function draftMarket(tweetText, tweetUrl, history = [], who = {}) {
     const block = res.content.find(b => b.type === 'tool_use');
     if (!block) throw new Error('Claude answered without using the draft form: ' + JSON.stringify(res.content));
     const d = block.input;
-    const missing = d.action === 'propose'
-      ? ['question', 'description', 'close_date', 'close_time', 'close_label'].filter(k => !d[k])
-      : [];
-    if (!missing.length) return d;
-    if (attempt === 2) throw new Error(`proposal still missing: ${missing.join(', ')}`);
+    const problems = checkDraft(d);
+    if (!problems.length) return d;
+    if (attempt === 2) throw new Error(`draft still has problems: ${problems.join('; ')}`);
     messages.push(
       { role: 'assistant', content: res.content },
       { role: 'user', content: [{ type: 'tool_result', tool_use_id: block.id, is_error: true,
-        content: `Your proposal is missing: ${missing.join(', ')}. Call draft_market again with every field filled in.` }] },
+        content: `Fix these and call draft_market again: ${problems.join('; ')}.` }] },
     );
   }
 }
 
+// Things that would make a proposal fail on Manifold, caught before the requester sees it.
+export function checkDraft(d) {
+  if (!['propose', 'ask', 'decline'].includes(d.action)) return ['action must be propose, ask or decline'];
+  if (d.action === 'ask') return d.ask_text ? [] : ['ask_text is missing'];
+  if (d.action === 'decline') return d.decline_reason ? [] : ['decline_reason is missing'];
+  const missing = ['question', 'description', 'close_date', 'close_time', 'close_label'].filter(k => !d[k]);
+  if (missing.length) return [`missing: ${missing.join(', ')}`];
+  const problems = [];
+  if (d.question.length > 120) problems.push(`the question is ${d.question.length} characters; it must be 120 or fewer`);
+  const close = new Date(d.close_time).getTime();
+  if (Number.isNaN(close)) problems.push(`close_time "${d.close_time}" isn't a valid ISO 8601 time with an offset`);
+  else if (close <= Date.now()) problems.push(`close_time ${d.close_time} is in the past; if the deadline has passed, decline instead`);
+  return problems;
+}
+
 // The tweet the bot posts for each kind of response. Kept under 280 characters.
-export function formatReply(d) {
-  if (d.action === 'ask') return clip(d.ask_text ?? 'Can you say a bit more about what you mean?', MAX_POST);
+export function formatReply(d, { short = false } = {}) {
+  const max = short ? 280 : MAX_POST;
+  if (d.action === 'ask') return clip(d.ask_text ?? 'Can you say a bit more about what you mean?', max);
   if (d.action === 'decline') {
     const tail = '\nThink I got it wrong? Reply and tell me why.';
     return clip(`Couldn't make a clean market from that. ${d.decline_reason ?? ''}`.trim(), 280 - tail.length) + tail;
   }
-  if (longPosts) {
+  if (longPosts && !short) {
     return clip([
       `Proposed: ${d.question}`,
       d.note ? `Note: ${d.note}` : '',
@@ -139,9 +153,11 @@ function clip(s, n) { return s.length > n ? s.slice(0, n - 1) + '…' : s; }
 
 // Classify his reply to a proposal.
 export function parseConfirmation(text) {
-  const t = text.trim().toLowerCase().replace(/[.!]+$/, '');
-  if (/^(y|yes|yep|yeah|yup|ok|okay|create|create it|go|do it|ship it|lgtm|👍|✅)$/.test(t)) return 'yes';
-  if (/^(n|no|nope|cancel|stop|nevermind|never mind|scrap it|❌)$/.test(t)) return 'cancel';
+  // Plain yes/no only, with an optional "please"/"thanks". Anything with more in it ("yes but
+  // make it 2028") is a change request, so it gets redrafted rather than created as is.
+  const t = text.trim().toLowerCase().replace(/[.!,\s]+$/, '').replace(/[,\s]+(please|pls|thanks|thank you|thx)$/, '');
+  if (/^(y|yes|yep|yeah|yup|yas|ok|okay|sure|create|create it|go|go ahead|do it|ship it|lgtm|looks good|perfect|👍|✅)$/.test(t)) return 'yes';
+  if (/^(n|no|nope|nah|cancel|stop|nevermind|never mind|scrap it|forget it|❌|👎)$/.test(t)) return 'cancel';
   return 'revise';
 }
 

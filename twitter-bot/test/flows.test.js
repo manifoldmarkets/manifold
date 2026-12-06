@@ -163,3 +163,72 @@ test('a reply under one of the bot\'s own finished tweets is ignored', async () 
   assert.equal(posted.length, 0); assert.equal(drafts.length, 0);
   deps.botId = null;
 });
+
+test('a tweet that can\'t be seen (deleted or locked) gets a clear reply, no draft', async () => {
+  const state = freshState();
+  await handleMention(state, mention('1', '@AskManifold', [{ type: 'replied_to', id: 'gone' }]), [], USERS);
+  assert.equal(drafts.length, 0);
+  assert.match(posted[0].text, /^I can't see that tweet/);
+});
+
+test('an image-only tweet with no note gets a clear reply; with a note it drafts', async () => {
+  const state = freshState();
+  const img = { id: 'img', author_id: '9', text: 'https://t.co/abc123', created_at: '2026-12-01T12:00:00Z' };
+  await handleMention(state, mention('1', '@AskManifold', [{ type: 'replied_to', id: 'img' }]), [img], USERS);
+  assert.equal(drafts.length, 0);
+  assert.match(posted[0].text, /no text I can read/);
+  await handleMention(state, mention('1', '@AskManifold the chart says BTC hits 200k by the end of 2027', [{ type: 'replied_to', id: 'img' }]), [img], USERS);
+  assert.equal(drafts.length, 1);
+  assert.equal(drafts[0].who.requestNote, 'the chart says BTC hits 200k by the end of 2027');
+});
+
+test('a bare tag with nothing above it does nothing', async () => {
+  const state = freshState();
+  await handleMention(state, mention('1', '@AskManifold'), [], USERS);
+  assert.equal(posted.length, 0); assert.equal(drafts.length, 0);
+});
+
+test('handles inside the prediction are kept; reply prefixes and the bot\'s handle are removed', async () => {
+  const state = freshState();
+  const t = { id: 'h1', author_id: '9', text: '@someone @other Tesla will outsell @Ford in 2027, mark my words @AskManifold', created_at: '2026-12-01T12:00:00Z' };
+  await handleMention(state, mention('1', '@elonmusk @AskManifold', [{ type: 'replied_to', id: 'h1' }]), [t], USERS);
+  assert.equal(drafts[0].text, 'Tesla will outsell @Ford in 2027, mark my words');
+  assert.equal(drafts[0].who.requestNote, '');
+});
+
+test('a reply under a forgotten proposal says it lost track; a thank-you under "Market\'s up" is ignored', async () => {
+  const state = freshState();
+  deps.botId = '7';
+  const oldProposal = { id: 'p-old', author_id: '7', text: 'Proposed: Will X?', created_at: '2026-11-01T12:00:00Z' };
+  await handleMention(state, mention('1', '@AskManifold yes', reply('p-old')), [oldProposal], USERS);
+  assert.match(posted.at(-1).text, /^I've lost track of this conversation/);
+  assert.equal(created.length, 0); assert.equal(drafts.length, 0);
+  const done = { id: 'up', author_id: '7', text: "Market's up: https://x", created_at: '2026-12-01T12:00:00Z' };
+  const n = posted.length;
+  await handleMention(state, mention('1', '@AskManifold thank you!', reply('up')), [done], USERS);
+  assert.equal(posted.length, n);
+  deps.botId = null;
+});
+
+test('if posting the market link fails, the proposal stays so a retry returns the same market', async () => {
+  const state = freshState();
+  const pid = await startConversation(state);
+  const realReplyFake = deps.reply;
+  deps.reply = async (text) => { if (text.startsWith("Market's up")) throw new Error('X 503'); return realReplyFake(text); };
+  await assert.rejects(handleMention(state, mention('1', '@AskManifold yes', reply(pid)), [], USERS));
+  assert.ok(state.pending[pid], 'kept for the retry');
+  deps.reply = realReplyFake;
+  await handleMention(state, mention('1', '@AskManifold yes', reply(pid)), [], USERS);
+  assert.equal(created.length, 2);
+  assert.equal(created[0].key, created[1].key, 'same idempotency key, so Manifold returns the first market');
+  assert.equal(state.pending[pid], undefined);
+});
+
+test('"yes please" creates; "yes but make it 2028" redrafts', async () => {
+  const state = freshState();
+  const pid = await startConversation(state);
+  await handleMention(state, mention('1', '@AskManifold yes but make it 2028', reply(pid)), [], USERS);
+  assert.equal(created.length, 0); assert.equal(drafts.length, 2);
+  await handleMention(state, mention('1', '@AskManifold yes please', reply(posted.at(-1).id)), [], USERS);
+  assert.equal(created.length, 1);
+});

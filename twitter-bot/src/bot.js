@@ -62,8 +62,17 @@ async function realReply(text, tweetId) {
     console.log(`[dry run] would reply to ${tweetId} (as ${fakeId}):\n${text}\n`);
     return fakeId;
   }
-  const res = await x.v2.reply(text, tweetId);
-  return res.data.id;
+  try {
+    const res = await x.v2.reply(text, tweetId);
+    return res.data.id;
+  } catch (e) {
+    // X refuses a post identical to an earlier one ("Scrapped it.", a limit message). Add the time
+    // so it's different, and try once more.
+    if (!/duplicate/i.test(JSON.stringify(e.data ?? e.message))) throw e;
+    const time = new Date().toLocaleTimeString('en-US', { timeZone: 'America/New_York', hour: 'numeric', minute: '2-digit' });
+    const res = await x.v2.reply(`${text}\n\n(${time} ET)`, tweetId);
+    return res.data.id;
+  }
 }
 
 // Posts over 280 characters (Premium) come with only the first part in `text`; X sends the
@@ -77,14 +86,22 @@ function etDate(iso) {
   return iso ? new Date(iso).toLocaleDateString('en-CA', { timeZone: 'America/New_York' }) : '';
 }
 
+// Removes the @handles X puts at the start of a reply, and the bot's own handle anywhere, but keeps
+// handles that are part of the prediction ("Tesla will outsell @Ford"). Also drops t.co links.
 function stripHandles(text) {
-  return text.replace(/@\w+/g, '').replace(/https:\/\/t\.co\/\w+/g, '').trim();
+  const bot = new RegExp(`@${deps.botName}\\b`, 'gi');
+  return text
+    .replace(/^(\s*@\w+)+/, '')
+    .replace(bot, '')
+    .replace(/https:\/\/t\.co\/\w+/g, '')
+    .replace(/[ \t]{2,}/g, ' ')
+    .trim();
 }
 
 const PENDING_DAYS = 7;
 // Everything that reaches outside (X, Claude, Manifold) goes through here, so the rehearsal
 // test (test/flows.test.js) can swap in fakes.
-export const deps = { reply: realReply, draftMarket, createMarket, botId: null };
+export const deps = { reply: realReply, draftMarket, createMarket, botId: null, botName: 'AskManifold' };
 const reply = (...a) => deps.reply(...a);
 const startedAt = Date.now();
 
@@ -92,7 +109,14 @@ const startedAt = Date.now();
 // (a decline can be challenged), so we remember them, keyed by the id of the tweet we just posted.
 // Each proposal gets its own idempotency key, so confirming it twice can't make two markets.
 async function respond(state, d, convo, replyToId) {
-  const postedId = await reply(formatReply(d), replyToId);
+  let postedId;
+  try { postedId = await reply(formatReply(d), replyToId); }
+  catch (e) {
+    // If X won't take a long post (e.g. Premium lapsed), send the 280-character version instead.
+    if (!longPosts || isRateLimit(e)) throw e;
+    console.error('long post refused, sending the short version:', e.message);
+    postedId = await reply(formatReply(d, { short: true }), replyToId);
+  }
   const key = d.action === 'propose' ? newIdempotencyKey() : undefined;
   state.pending[postedId] = { ...convo, last: d, key, at: Date.now() };
 }
@@ -140,9 +164,11 @@ export async function handleMention(state, m, includes, users) {
         useToday(state, 'markets', "I've hit today's limit for new markets. Reply \"yes\" again tomorrow and I'll create it.");
         try { url = await deps.createMarket(last, tweetUrl, key, apiKey, { text: sourceText, author: who?.author, postedAt: who?.postedAt }); }
         catch (e) { throw new Failed(e, `Couldn't create the market: ${e.message}`.slice(0, 200) + ' Reply "yes" to try again.'); }
-        delete state.pending[parentRef.id];
         console.log(`created: ${last.question} -> ${url}`);
         await reply(`Market's up: ${url}`, m.id);
+        // Only now: if posting the link failed, the retry finds the proposal, and the same
+        // idempotency key gets the existing market's link back instead of a second market.
+        delete state.pending[parentRef.id];
         return;
       }
       if (answer === 'cancel') {
@@ -172,9 +198,19 @@ export async function handleMention(state, m, includes, users) {
   const sourceRef = quoteRef ?? parentRef;
   const parent = sourceRef && includes.find(t => t.id === sourceRef.id);
   const source = parent ?? m;
-  // A reply under one of the bot's own finished tweets ("Market's up", an expired proposal)
-  // isn't a new prediction; ignore it instead of drafting a market about the bot's own words.
-  if (parent && deps.botId && parent.author_id === deps.botId) return;
+  // A reply under one of the bot's own tweets that isn't an open conversation: either finished
+  // ("Market's up"), or forgotten (older than 7 days, or the bot restarted). Never draft a market
+  // about the bot's own words; say it's lost track, unless it was just a "Market's up" thank-you.
+  if (parent && deps.botId && parent.author_id === deps.botId) {
+    if (!text || /^Market's up/.test(parent.text) || parent.id !== parentRef?.id) return;
+    await reply("I've lost track of this conversation (it's over a week old, or I was restarted). Tag me on the original tweet to start again.", m.id);
+    return;
+  }
+  // The tweet they tagged under isn't visible: deleted, or from a locked account.
+  if (sourceRef && !parent) {
+    await reply("I can't see that tweet. It may have been deleted, or it's from a locked account. Quote it, or paste the prediction in your tag.", m.id);
+    return;
+  }
   const requestNote = parent ? text : '';
   const who = {
     author: users.get(source.author_id)?.username ?? 'unknown',
@@ -184,6 +220,10 @@ export async function handleMention(state, m, includes, users) {
   };
   const tweetUrl = `https://x.com/${who.author}/status/${source.id}`;
   const sourceText = stripHandles(fullText(source));
+  if (!sourceText && !requestNote) {
+    if (parent) await reply("That tweet has no text I can read (I can't see images or video). Tag me again with the prediction written out.", m.id);
+    return; // a bare tag with nothing above it: nothing to do
+  }
 
   let d;
   useToday(state, 'drafts', "I've hit today's limit for drafts. Tag me again tomorrow.");
@@ -200,6 +240,8 @@ function useToday(state, kind, tellThem) {
   if (state.today[kind] >= max) throw new Failed(new Error(`daily ${kind} limit (${max}) reached`), tellThem);
   state.today[kind]++;
 }
+
+function isRateLimit(e) { return e?.code === 429 || e?.rateLimitError === true; }
 
 // An error worth telling the requester about, with the message to post.
 class Failed extends Error {
@@ -232,6 +274,7 @@ async function poll(me, state) {
     if (firstRun && Date.parse(m.created_at) < startedAt) { state.sinceId = m.id; saveState(state); continue; }
     try { await handleMention(state, m, included, users); }
     catch (e) {
+      if (isRateLimit(e)) { console.error('X rate limit; will retry from here next round'); saveState(state); return; }
       console.error(`mention ${m.id} failed:`, e.message);
       // Tell them, so a failure isn't silence. If even that reply fails, it's only logged.
       if (e.tellThem) await reply(e.tellThem, m.id).catch(e2 => console.error('failure reply failed too:', e2.message));
@@ -255,6 +298,7 @@ async function main() {
   console.log(`running as @${me.username}, listening for ${Object.keys(accounts).map(h => '@' + h).join(', ')}, ` +
     `Manifold ${manifoldIsDev ? 'DEV' : 'PRODUCTION'}${longPosts ? ', long posts' : ''}${dryRun ? ', DRY RUN' : ''}`);
   deps.botId = me.id;
+  deps.botName = me.username;
   const state = loadState();
   for (;;) {
     try { await poll(me, state); }
