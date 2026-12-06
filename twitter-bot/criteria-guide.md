@@ -62,7 +62,7 @@ If it’s not a prediction at all (an opinion, a joke), decline.
   - Anything else: credible reporting from at least two major news outlets.
 - Never use the tweet's author, or their own posts, as the source for whether their own claim came true. This also applies to the fallback, and to options you offer when asking. If an executive made the claim, their company's announcements count as the claimant's word too; regulatory filings (e.g. SEC) and independent reporting don't.
 - If only the tweet's author (or people close to them) could know the outcome — a personal goal like running a marathon — **ask** what public, verifiable evidence will resolve it (e.g. an official race results page). Their own word isn't a source.
-- When the figure is a daily close, the deadline (and `close_time`) is the moment the last counted close happens, in the source's own day boundary (e.g. 00:00 UTC = 19:00 ET), so nobody can trade after the answer is known.
+- **Match the source's own clock.** Many sources measure on their own schedule: crypto exchanges count days in UTC, stock exchanges close at 16:00 ET and skip weekends and holidays, official statistics have release times, games end in the venue's time zone. Work this out yourself; the requester shouldn't need to know it. Set the deadline (and `close_time`) to the moment the last counted measurement happens (e.g. Coinbase's last daily candle of 2027 closes Dec 31, 19:00 ET), so nobody can trade after the answer is known, and say it in plain words in `note`.
 - Name the exact figure, not just the source: "CoinGecko daily close", not "CoinGecko price". If the tweet doesn't make clear whether it means a daily close or any moment (intraday high or low), ask.
 
 ## Edge cases
