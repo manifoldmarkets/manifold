@@ -292,25 +292,33 @@ type Leg = {
   // The trade's own bet; the rest are the redemption legs, which place-bet
   // and sell-shares record at no mana and no shares (new-bet.ts, sell-bet.ts).
   main: boolean
+  // The trade's own bet is a sale.
+  sale: boolean
 }
 // A trade's legs, each with the answer and outcome it trades.
 const legsOf = (
   res: { newBetResult: unknown; otherBetResults: unknown[] },
   answer: Answer,
-  outcome: 'YES' | 'NO'
+  outcome: 'YES' | 'NO',
+  sale = false
 ): Leg[] => [
   {
     answer,
-    ...(res.newBetResult as Omit<Leg, 'outcome' | 'answer' | 'main'> & {
+    ...(res.newBetResult as Omit<
+      Leg,
+      'outcome' | 'answer' | 'main' | 'sale'
+    > & {
       answer?: Answer
     }),
     outcome,
     main: true,
+    sale,
   },
   ...(res.otherBetResults as Leg[]).map((leg) => ({
     ...leg,
     outcome: leg.outcome ?? (outcome === 'YES' ? 'NO' : 'YES'),
     main: false,
+    sale: false,
   })),
 ]
 
@@ -352,9 +360,11 @@ const tradeCheck = (answers: Answer[], legs: Leg[]) => {
       .filter((x) => x.matchedBetId)
       .reduce((t, x) => t + x.shares, 0)
     const made = (leg.makers ?? []).reduce((t, m) => t + m.shares, 0)
-    // A buy's matched fills are positive, a sale's negative (the seller hands
-    // its shares over); the makers take that many shares either way.
-    unrecorded = Math.max(unrecorded, Math.abs(Math.abs(matched) - made))
+    // The makers take as many shares as the trader's matched fills: fills
+    // that are positive, except on a sale's own bet, where the seller hands
+    // its shares over.
+    const expected = leg.main && leg.sale ? -made : made
+    unrecorded = Math.max(unrecorded, Math.abs(matched - expected))
     for (const m of leg.makers ?? []) {
       add(m.bet.answerId ?? leg.answer.id, m.bet.outcome, m.shares)
       manaIn += m.amount
@@ -451,6 +461,7 @@ describe('trading in the thinned pools', () => {
     )
     expect(legs.length).toBeGreaterThan(1)
     expect(tradeCheck(answers, legs).unbacked).toBeLessThan(1e-9)
+    expect(tradeCheck(answers, legs).gap).toBeLessThan(1e-6)
     const fill = { matchedBetId: null, amount: 0 }
     // A hundredth of a share more on the trader's bet.
     const extra = legs.map((leg, i) =>
@@ -502,6 +513,57 @@ describe('trading in the thinned pools', () => {
     expect(tradeCheck(answers, short).gap).toBeGreaterThan(1e-6)
   })
 
+  it('the check finds a matched fill of the wrong sign', () => {
+    // A sale into a resting order: its own bet's matched fills are negative.
+    const answers = thinnedAnswers(opened([0.5, 0.5], 1000), 100, 1000)
+    const [held] = answers
+    const legs = legsOf(
+      calculateCpmmMultiSumsToOneSale(
+        answers,
+        held,
+        10,
+        'YES',
+        undefined,
+        [resting(held, 'YES', 0.5)],
+        { maker: 1000 },
+        noFees
+      ),
+      held,
+      'YES',
+      true
+    )
+    expect(tradeCheck(answers, legs).gap).toBeLessThan(1e-6)
+    // Recorded as a buy, the same fills hand the maker shares the trader
+    // never gave.
+    const asBuy = legs.map((leg) => ({ ...leg, sale: false }))
+    expect(tradeCheck(answers, asBuy).gap).toBeGreaterThan(1e-6)
+    // And a buy's matched fill turned negative.
+    const monacoAnswers = thinnedAnswers(monaco, 100, 1000)
+    const [taken, other] = monacoAnswers
+    const buy = legsOf(
+      calculateCpmmMultiArbitrageBet(
+        monacoAnswers,
+        taken,
+        'NO',
+        100,
+        undefined,
+        [restingNo(other)],
+        { maker: 1000 },
+        noFees
+      ),
+      taken,
+      'NO'
+    )
+    const flipped = buy.map((leg) => ({
+      ...leg,
+      takers: leg.takers.map((x) =>
+        x.matchedBetId ? { ...x, shares: -x.shares } : x
+      ),
+    }))
+    expect(tradeCheck(monacoAnswers, buy).gap).toBeLessThan(1e-6)
+    expect(tradeCheck(monacoAnswers, flipped).gap).toBeGreaterThan(1e-6)
+  })
+
   it('the check finds a maker debited less than its fill', () => {
     const answers = thinnedAnswers(monaco, 100, 1000)
     const [taken, other] = answers
@@ -519,6 +581,7 @@ describe('trading in the thinned pools', () => {
     const makers = legs.flatMap((l) => l.makers ?? [])
     expect(makers.length).toBeGreaterThan(0)
     expect(tradeCheck(answers, legs).unbacked).toBeLessThan(1e-9)
+    expect(tradeCheck(answers, legs).gap).toBeLessThan(1e-6)
     let cut = false
     const short = legs.map((leg) => ({
       ...leg,
@@ -589,7 +652,8 @@ describe('trading in the thinned pools', () => {
                 noFees
               ),
               held,
-              outcome
+              outcome,
+              true
             )
             const sold = tradeCheck(after, sale)
             expect(sold.refused).toBe(false)
@@ -654,7 +718,8 @@ describe('trading in the thinned pools', () => {
         noFees
       ),
       held,
-      'YES'
+      'YES',
+      true
     )
     expect(
       legs.some((l) => l.takers.some((x) => x.matchedBetId === 'order'))
@@ -702,7 +767,8 @@ describe('trading in the thinned pools', () => {
               noFees
             ),
             answer,
-            outcome
+            outcome,
+            true
           )
         } else {
           const outcome = random() < 0.5 ? 'YES' : 'NO'
