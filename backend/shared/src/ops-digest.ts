@@ -8,6 +8,17 @@
 // Until migration 2026120601_ops_log_counts.sql has run, the table is
 // missing: flushes drop their counts with one INFO line an hour, and logging
 // carries on as before.
+//
+// A digest can be slightly off, and that is accepted (it's a summary; the
+// logs themselves are complete):
+// - a flush whose write committed but whose reply was lost puts the batch
+//   back, and the next flush adds it again: those counts double;
+// - a restart (the API's daily one, a deploy, a scheduler SIGTERM) drops
+//   what was counted since the last flush, up to five minutes;
+// - past 1,000 groups between flushes new ones fold into '(other)', a
+//   database down for long keeps at most 2,000 groups of unsaved counts and
+//   drops the rest, and the email lists 40 groups a section, then a count
+//   of the rest.
 
 import { MINUTE_MS, HOUR_MS } from 'common/util/time'
 import { groupBy, sortBy, sumBy, uniq } from 'lodash'
@@ -17,6 +28,7 @@ import {
   enableLogCounting,
   OPS_LOG_COUNTS_TAG,
   restoreLogCounts,
+  runAsLogCountFlush,
 } from './monitoring/log-counts'
 import {
   createSupabaseDirectClient,
@@ -54,9 +66,12 @@ export async function flushLogCounts(
   if (entries.length === 0) return 'empty'
   const iso = (ms: number) => new Date(ms).toISOString()
   try {
-    await pg.task({ tag: OPS_LOG_COUNTS_TAG }, (t) =>
-      t.none(
-        `insert into ops_log_counts
+    // As the flush: the pg error handler stays quiet for it, a failed pool
+    // checkout included, and this reports it below.
+    await runAsLogCountFlush(() =>
+      pg.task({ tag: OPS_LOG_COUNTS_TAG }, (t) =>
+        t.none(
+          `insert into ops_log_counts
            (hour, service, key, level, job, label, count, alerted_count,
             first_at, last_at, sample)
          select u.hour, $1, u.key, u.level, u.job, u.label, u.count,
@@ -71,19 +86,20 @@ export async function flushLogCounts(
            alerted_count = ops_log_counts.alerted_count + excluded.alerted_count,
            first_at = least(ops_log_counts.first_at, excluded.first_at),
            last_at = greatest(ops_log_counts.last_at, excluded.last_at)`,
-        [
-          service,
-          entries.map((e) => iso(e.hour)),
-          entries.map((e) => e.key),
-          entries.map((e) => e.level),
-          entries.map((e) => e.job),
-          entries.map((e) => e.label),
-          entries.map((e) => e.count),
-          entries.map((e) => e.alertedCount),
-          entries.map((e) => iso(e.firstAt)),
-          entries.map((e) => iso(e.lastAt)),
-          entries.map((e) => e.sample),
-        ]
+          [
+            service,
+            entries.map((e) => iso(e.hour)),
+            entries.map((e) => e.key),
+            entries.map((e) => e.level),
+            entries.map((e) => e.job),
+            entries.map((e) => e.label),
+            entries.map((e) => e.count),
+            entries.map((e) => e.alertedCount),
+            entries.map((e) => iso(e.firstAt)),
+            entries.map((e) => iso(e.lastAt)),
+            entries.map((e) => e.sample),
+          ]
+        )
       )
     )
     return 'saved'
@@ -115,7 +131,11 @@ export async function flushLogCounts(
 export function startLogCountFlusher(service: string) {
   enableLogCounting()
   const timer = setInterval(() => {
-    void flushLogCounts(createSupabaseDirectClient(), service).catch(() => {
+    // The client is made inside the async function, so that its throwing is
+    // a rejection caught here too, not an exception in the timer.
+    const flush = async () =>
+      flushLogCounts(createSupabaseDirectClient(), service)
+    void flush().catch(() => {
       // flushLogCounts doesn't throw; this keeps a future edit from
       // becoming an unhandled rejection.
     })

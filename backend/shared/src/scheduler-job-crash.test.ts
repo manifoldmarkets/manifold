@@ -1,7 +1,8 @@
 // The scheduler's job-crash alert (backend/scheduler/src/jobs/helpers.ts),
 // with croner and scheduler_info stubbed: a job's first crash is a digest
 // WARNING, the next one in a row an ERROR (which emails); jobs created with
-// alertOnFirstCrash (the perp jobs) ERROR on the first crash.
+// alertOnFirstCrash (the perp jobs, and the main jobs that move mana) ERROR
+// on the first crash.
 jest.mock('croner', () => ({
   Cron: jest
     .fn()
@@ -12,11 +13,14 @@ jest.mock('croner', () => ({
 jest.mock('shared/supabase/init', () => ({ createSupabaseClient: jest.fn() }))
 
 import { Cron, CronOptions } from 'croner'
+import * as fs from 'fs'
+import * as path from 'path'
 import {
   createJob,
   JobOptions,
   resetJobCrashStreaks,
 } from 'scheduler/jobs/helpers'
+import { isMainManaJob, MAIN_MANA_JOBS } from 'scheduler/jobs/mana-jobs'
 import { log } from 'shared/monitoring/log'
 import { createSupabaseClient } from 'shared/supabase/init'
 
@@ -99,6 +103,47 @@ it('ERRORs on the first crash of a job that alerts on its first crash, unless th
   expect(error).toHaveBeenCalledWith(
     '[perp-test] Error during job execution.',
     expect.anything()
+  )
+})
+
+it('ERRORs on the first crash of a main job that pays out, and only WARNs for one that does not', () => {
+  const bounty = job('auto-award-bounty', {
+    alertOnFirstCrash: isMainManaJob('auto-award-bounty'),
+  })
+  bounty.crash(new Error('paid one answer, then failed on the next'))
+  expect(error).toHaveBeenCalledWith(
+    '[auto-award-bounty] Error during job execution.',
+    expect.anything()
+  )
+  error.mockClear()
+  const league = job('update-league', {
+    alertOnFirstCrash: isMainManaJob('update-league'),
+  })
+  league.crash(new Error('boom'))
+  expect(error).not.toHaveBeenCalled()
+  expect(warn).toHaveBeenCalledWith(
+    '[update-league] Run failed; ERROR if the next run fails too.',
+    expect.objectContaining({ digest: true })
+  )
+})
+
+it('names only jobs the scheduler registers, each with a reason', () => {
+  const index = fs.readFileSync(
+    path.join(__dirname, '../../scheduler/src/jobs/index.ts'),
+    'utf8'
+  )
+  for (const [name, reason] of Object.entries(MAIN_MANA_JOBS)) {
+    expect(index).toMatch(new RegExp(`createJob\\(\\s*'${name}'`))
+    expect(reason.length).toBeGreaterThan(10)
+  }
+  expect(Object.keys(MAIN_MANA_JOBS)).toEqual(
+    expect.arrayContaining([
+      'auto-award-bounty',
+      'auto-leagues-cycle',
+      'sports-kickoff-liquidity',
+      'sports-odds-resolve',
+      'sports-resolve',
+    ])
   )
 })
 

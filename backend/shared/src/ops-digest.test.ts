@@ -10,6 +10,7 @@ import {
   OPS_LOG_COUNTS_TAG,
   prodAlertPolicyFor,
   restoreLogCounts,
+  runAsLogCountFlush,
 } from './monitoring/log-counts'
 import { withMonitoringContext } from './monitoring/context'
 import { buildOpsDigest, flushLogCounts, OpsLogCountRow } from './ops-digest'
@@ -180,6 +181,54 @@ describe('countLogLine', () => {
         sample: '[x] first',
       }),
     ])
+  })
+})
+
+describe('what a flush can store (Codex #21, #22)', () => {
+  it('takes NUL bytes out of the sample, the label and the job', () => {
+    countLogLine('error', 'bad\u0000 line\u0000', { job: 'job\u0000-a' }, T0)
+    const [e] = drainLogCounts()
+    expect(e.sample).toBe('bad line')
+    expect(e.label).toBe('bad line')
+    expect(e.job).toBe('job-a')
+    expect(e.key).not.toContain('\u0000')
+  })
+
+  it('caps the job, and labels a huge message from its start, quickly', () => {
+    const huge = 'x-1'.repeat(300_000) + ' tail'
+    const started = Date.now()
+    const label = logGroupLabel(huge)
+    expect(Date.now() - started).toBeLessThan(200)
+    expect(label.length).toBeLessThanOrEqual(80)
+    countLogLine('error', huge, { baseEndpoint: 'e'.repeat(10_000) }, T0)
+    const [e] = drainLogCounts()
+    expect(e.job.length).toBe(200)
+    expect(e.sample.length).toBe(500)
+  })
+})
+
+describe('the pg error handler during a flush (Codex #17)', () => {
+  const actual =
+    jest.requireActual<typeof import('./supabase/init')>('./supabase/init')
+  const db = actual.pgp('postgres://localhost:1/none')
+  // A pool checkout failure: pg-promise passes no ctx, only the connection.
+  const checkoutFailed = () =>
+    db.$config.options.error?.(new Error('connect ECONNREFUSED'), {
+      cn: 'postgres://localhost:1/none',
+    } as never)
+
+  it('stays quiet for the flush, which reports it itself', async () => {
+    const error = jest.spyOn(log, 'error').mockImplementation(() => undefined)
+    await runAsLogCountFlush(async () => {
+      await Promise.resolve()
+      checkoutFailed()
+    })
+    expect(error).not.toHaveBeenCalled()
+    checkoutFailed()
+    expect(error).toHaveBeenCalledWith(
+      'pgPromise background error',
+      expect.anything()
+    )
   })
 })
 

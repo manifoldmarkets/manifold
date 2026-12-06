@@ -9,7 +9,7 @@
  * separate registry to keep in sync.
  */
 
-import { groupBy, uniq } from 'lodash'
+import { groupBy, isEqual, uniq } from 'lodash'
 import { SupabaseDirectClient } from 'shared/supabase/init'
 import {
   contractColumnsToSelect,
@@ -26,6 +26,8 @@ import { publishSportsLiveScore } from 'shared/publish-sports-live-score'
 import { updateSportsScore } from './update-sports-score'
 import {
   createFailureTracker,
+  DIGEST_TAG,
+  isProviderAuthFailure,
   isSerializationFailure,
   retrySerializationFailures,
 } from './ops-alerts'
@@ -76,8 +78,10 @@ import {
 import { sportTagIds } from 'common/sports-schedule'
 import {
   CPMMMultiContract,
+  isMultiCpmm,
   MarketContract,
   MULTI_CPMM_MECHANISMS_SQL,
+  Sports,
 } from 'common/contract'
 import { User } from 'common/user'
 import { HOUR_MS, MINUTE_MS, sleep } from 'common/util/time'
@@ -863,9 +867,10 @@ export async function pollOddsScoresAndResolve(
     } catch (e) {
       if (!isCurrent()) return stats
       state.failures[sportKey] = (state.failures[sportKey] ?? 0) + 1
-      log(
-        `[sports-odds-resolve] scores for ${sportKey} failed (${state.failures[sportKey]} in a row): ${e}`
-      )
+      const line = `[sports-odds-resolve] scores for ${sportKey} failed (${state.failures[sportKey]} in a row): ${e}`
+      // A refused key or plan (401, 403) needs a person now.
+      if (isProviderAuthFailure(e)) log.error(line)
+      else log(line)
       stats.errors += games.length
       continue
     }
@@ -889,7 +894,9 @@ export async function pollOddsScoresAndResolve(
         scores = await getScores(sportKey, { finishedDays: LOOKBACK_DAYS })
       } catch (e) {
         if (!isCurrent()) return stats
-        log(`[sports-odds-resolve] finished games for ${sportKey} failed: ${e}`)
+        const line = `[sports-odds-resolve] finished games for ${sportKey} failed: ${e}`
+        if (isProviderAuthFailure(e)) log.error(line)
+        else log(line)
       }
     }
     if (!isCurrent()) return stats
@@ -1010,7 +1017,8 @@ async function withGameReservation<T>(
               log.warn(
                 `[sports-odds-resolve] ${id}: serialization failure; run=${runId} stage=${
                   details.stage
-                }. Trying again (try ${attempt + 1} of 3). ${error}`
+                }. Trying again (try ${attempt + 1} of 3). ${error}`,
+                DIGEST_TAG
               ),
           })
         } catch (error) {
@@ -1184,13 +1192,38 @@ async function finishGame(
   if (!run.isCurrent()) return
   run.setStage('resolution-connection')
   await run.mutate(() =>
-    resolveMarketHelper(multi, creator, creator, args, (transactionState) => {
-      run.setStage(
-        transactionState === 'started'
-          ? 'resolution-transaction'
-          : 'resolution-post-commit'
-      )
-    })
+    resolveMarketHelper(
+      multi,
+      creator,
+      creator,
+      args,
+      (transactionState) => {
+        run.setStage(
+          transactionState === 'started'
+            ? 'resolution-transaction'
+            : 'resolution-post-commit'
+        )
+      },
+      // The winner was mapped to an answer from a read outside the
+      // transaction, and a retry reuses it: check it against this try's
+      // locked answers, and resolve nothing if they now map otherwise (the
+      // next poll maps it again).
+      (locked) => {
+        const teams = locked as Partial<Sports>
+        const again = isMultiCpmm(locked)
+          ? gameResolution(
+              locked.answers,
+              side,
+              teams.sportsHomeTeam,
+              teams.sportsAwayTeam
+            )
+          : null
+        if (!isEqual(again, args))
+          throw new Error(
+            `answers on ${contract.id} changed since they were read; resolving on the next poll`
+          )
+      }
+    )
   )
   return true
 }

@@ -7,6 +7,8 @@
 // - createFailureTracker: a failure that keeps happening WARNs until it has
 //   lasted long enough to need a person, then ERRORs once, then at most
 //   hourly while it keeps failing, and logs INFO when it recovers.
+// - isProviderAuthFailure: a provider refusing our key or plan, which no
+//   retry fixes: a tracker escalates it at once.
 //
 // Only for failures nobody needs to act on the first time. Anything that
 // needs a person, or puts money at risk, still logs ERROR at once.
@@ -65,6 +67,24 @@ export async function retrySerializationFailures<T>(
   }
 }
 
+/**
+ * A provider refusing our credentials or plan: HTTP 401 or 403, an invalid
+ * or missing key. Nobody's retry fixes it, so it needs a person at once.
+ * Reads a `status` (BdlHttpError has one) or the message (the Odds API
+ * client's "Odds API /scores error for x: 401 Unauthorized").
+ */
+export const isProviderAuthFailure = (error: unknown) => {
+  const status =
+    typeof error === 'object' && error !== null && 'status' in error
+      ? (error as { status: unknown }).status
+      : undefined
+  if (status === 401 || status === 403) return true
+  const message = error instanceof Error ? error.message : String(error)
+  return /\bHTTP 40[13]\b|\b40[13] (?:Unauthorized|Forbidden)\b|unauthori[sz]ed|forbidden|invalid (?:api )?key|key is required|API_KEY env var is not set/i.test(
+    message
+  )
+}
+
 export type FailureTrackerOptions = {
   /** Names the tracker in its recovery line, e.g. '[oracle-feeds] tick'. */
   label: string
@@ -72,15 +92,18 @@ export type FailureTrackerOptions = {
   afterMs?: number
   /** ERROR at this many failures in a row. */
   afterFailures?: number
-  /**
-   * A failure this long after the key's previous one starts a new streak,
-   * and a success ends the streak only once this long has passed since its
-   * last failure, so a key that fails, works once and fails again is still
-   * one streak. Without it, any success ends the streak.
-   */
-  quietMs?: number
   /** While a key keeps failing, at most one ERROR this often. */
   repeatMs?: number
+}
+
+export type FailureOptions = {
+  props?: LogDetails
+  now?: number
+  /**
+   * ERROR now, whatever the streak's length (an auth failure, a feed already
+   * stale), unless the key ERRORed within `repeatMs`.
+   */
+  escalate?: boolean
 }
 
 type Streak = {
@@ -113,12 +136,14 @@ const describeStreak = (s: Streak, now: number) =>
  * Consecutive failures per key (a market, a feed, a provider read), in this
  * process's memory. `fail` logs one line per failure: WARN, tagged for the
  * digest, until the key has failed `afterFailures` times in a row or for
- * `afterMs`; then one ERROR, and at most one ERROR per `repeatMs` (an hour)
- * while it keeps failing, with WARNs between. `succeed` ends the streak with
- * one INFO line.
+ * `afterMs`, or the failure escalates; then one ERROR, and at most one ERROR
+ * per `repeatMs` (an hour) while it keeps failing, with WARNs between. Only
+ * `succeed` ends a streak (with one INFO line): failures spaced out, however
+ * far apart, are one streak until something works (or a day passes with no
+ * failure at all).
  */
 export function createFailureTracker(opts: FailureTrackerOptions) {
-  const { label, afterMs, afterFailures, quietMs, repeatMs = HOUR_MS } = opts
+  const { label, afterMs, afterFailures, repeatMs = HOUR_MS } = opts
   const streaks = new Map<string, Streak>()
 
   const expire = (now: number) => {
@@ -131,12 +156,10 @@ export function createFailureTracker(opts: FailureTrackerOptions) {
     fail(
       key: string,
       message: string,
-      props?: LogDetails,
-      now = Date.now()
+      { props, now = Date.now(), escalate = false }: FailureOptions = {}
     ): 'warn' | 'error' {
       expire(now)
       let s = streaks.get(key)
-      if (s && quietMs !== undefined && now - s.last >= quietMs) s = undefined
       if (!s) {
         s = { since: now, last: now, failures: 0 }
         streaks.set(key, s)
@@ -150,6 +173,7 @@ export function createFailureTracker(opts: FailureTrackerOptions) {
         failingForMs: now - s.since,
       }
       const due =
+        escalate ||
         (afterFailures !== undefined && s.failures >= afterFailures) ||
         (afterMs !== undefined && now - s.since >= afterMs)
       if (due && (s.erroredAt === undefined || now - s.erroredAt >= repeatMs)) {
@@ -161,10 +185,9 @@ export function createFailureTracker(opts: FailureTrackerOptions) {
       return 'warn'
     },
     /** Record a success of `key`; logs INFO if it ends a streak. */
-    succeed(key: string, now = Date.now()) {
+    succeed(key: string) {
       const s = streaks.get(key)
       if (!s) return false
-      if (quietMs !== undefined && now - s.last < quietMs) return false
       streaks.delete(key)
       log.info(`${label} ${key} recovered after ${describeStreak(s, s.last)}`)
       return true

@@ -49,7 +49,9 @@ function loadJob(feeds: FeedDef[]) {
     },
     'shared/perps/publish-oracle-observation': {
       publishOracleObservation: jest.fn(),
+      reportOracleFetchFailure: jest.fn(),
       reportOracleTickFailure: jest.fn(),
+      reportOracleTickSuccess: jest.fn(),
     },
     'shared/perps/oracle-tick-bounds': { FAST_TICK_ORACLE_BOUNDS: {} },
   }

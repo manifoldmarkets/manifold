@@ -58,6 +58,7 @@ jest.mock('shared/publish-sports-live-score', () => ({
 
 import { OddsApiEvent } from 'common/odds-markets'
 import { APIError } from 'common/api/utils'
+import { CPMMMultiContract, MarketContract } from 'common/contract'
 import { User } from 'common/user'
 import { getUser, log } from 'shared/utils'
 import { getScores, getUpcomingOdds } from 'shared/the-odds-api-client'
@@ -510,7 +511,8 @@ it.each(['write', 'resolve'] as const)(
     await pollOddsScoresAndResolve(db.client, state)
 
     expect(log.warn).toHaveBeenCalledWith(
-      expect.stringMatching(/game: serialization failure; run=.* stage=/)
+      expect.stringMatching(/game: serialization failure; run=.* stage=/),
+      { digest: true }
     )
     expect(log.error).not.toHaveBeenCalled()
     expect(state.inFlight.size).toBe(0)
@@ -561,17 +563,48 @@ it.each(['40001', '40P01'])(
     jest.mocked(getScores).mockResolvedValue([reviewScore(true)])
     expect((await pollOddsScoresAndResolve(db.client, state)).resolved).toBe(1)
     expect(resolveMarketHelper).toHaveBeenCalledTimes(3)
+    // Each a digest WARN (Codex #15).
     expect(
       jest
         .mocked(log.warn)
-        .mock.calls.map((c) => String(c[0]))
-        .filter((line) => line.includes('Trying again'))
-    ).toHaveLength(2)
+        .mock.calls.filter((c) => String(c[0]).includes('Trying again'))
+    ).toEqual([
+      [expect.any(String), { digest: true }],
+      [expect.any(String), { digest: true }],
+    ])
     expect(log.error).not.toHaveBeenCalled()
     expect(error).not.toHaveBeenCalled()
     error.mockRestore()
   }
 )
+
+it('checks the winner against each try’s locked answers, and resolves nothing if they changed (Codex #4)', async () => {
+  const db = liveDatabase()
+  const state = newScorePollState()
+  jest.mocked(getScores).mockResolvedValue([reviewScore(true)])
+  await pollOddsScoresAndResolve(db.client, state)
+  const [[market, , , args, , check]] =
+    jest.mocked(resolveMarketHelper).mock.calls
+  expect(args).toEqual({
+    outcome: 'home-answer',
+    resolutions: { 'home-answer': 100 },
+  })
+  if (!check) throw new Error('No check of the locked answers')
+  const answers = (market as CPMMMultiContract).answers
+  // The answers as this try's transaction read them: the same mapping.
+  expect(() => check(market, {} as never)).not.toThrow()
+  // Renamed between the read and the retry: Home is now the other answer.
+  const swapped = {
+    ...market,
+    answers: answers.map((a) => ({
+      ...a,
+      text: a.text === 'Home' ? 'Away' : 'Home',
+    })),
+  } as MarketContract
+  expect(() => check(swapped, {} as never)).toThrow(
+    'answers on game changed since they were read; resolving on the next poll'
+  )
+})
 
 it('a deadlock after the resolution committed is not retried and emails at once', async () => {
   const db = liveDatabase()

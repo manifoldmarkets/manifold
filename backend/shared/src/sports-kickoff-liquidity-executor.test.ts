@@ -61,6 +61,7 @@ import {
   WITHDRAW_LEAD_MS,
 } from 'common/sports-kickoff-liquidity'
 import { kickoffCompetitionTarget } from 'common/sports-kickoff-liquidity'
+import * as kickoffCore from 'common/sports-kickoff-liquidity'
 import { convertAnswer } from 'common/supabase/contracts'
 import { Row } from 'common/supabase/utils'
 import {
@@ -646,6 +647,34 @@ describe('a live withdrawal through the real executor and core', () => {
         expect.stringMatching(/incident: live withdrawal of g5b landed \d+s/),
       ])
     )
+  })
+})
+
+describe('a capped withdrawal that leaves the house in play (Codex #7)', () => {
+  it('emails at once, on time or late', async () => {
+    await game('g6')
+    const { work } = await dueWithdrawal('g6')
+    const build = kickoffCore.buildKickoffWithdrawalResult
+    jest
+      .spyOn(kickoffCore, 'buildKickoffWithdrawalResult')
+      .mockImplementationOnce((...args) => ({
+        ...build(...args),
+        capped: true,
+        attention: true,
+        houseNetLeft: 1600,
+        houseShortfall: 0,
+      }))
+    const outcome = await executeKickoffAction(pg, ctx(), work)
+    expect(outcome.state).toBe('done')
+    expect((await live('g6'))[0].result).not.toHaveProperty('incident')
+    expect(
+      jest
+        .mocked(log.error)
+        .mock.calls.map((c) => String(c[0]))
+        .filter((l) => l.includes('g6'))
+    ).toEqual([
+      `[sports-kickoff-liquidity] attention: live withdrawal of g6 was capped and leaves the house Ṁ1600 in the market, Ṁ0 short of what it asked for`,
+    ])
   })
 })
 
@@ -1240,6 +1269,70 @@ describe('BALLDONTLIE moneylines (B4)', () => {
     expect(result.amount).toBeCloseTo(result.mostWithdrawable, 2)
     expect(result.houseCredit).toBeLessThanOrEqual(1000)
     expect(await balance('bot')).toBeCloseTo(400, 6)
+  })
+})
+
+// The plan as it is, refused as one that comes to nothing: what the pool
+// floor did to every UFC fight's withdrawal before PR #4456.
+const refuseNothingToWithdraw = () =>
+  jest.mocked(getLiquidityWithdrawalPlan).mockImplementationOnce(((
+    ...args: Parameters<typeof getLiquidityWithdrawalPlan>
+  ) => {
+    const plan = jest
+      .requireActual('common/liquidity-withdrawal')
+      .getLiquidityWithdrawalPlan(...args)
+    return {
+      ok: false,
+      code: 'nothing-to-withdraw',
+      status: 403,
+      message: 'every pool side is at its floor',
+      mostWithdrawable: 0,
+      binds: [{ check: 'floor' }],
+      amountAsked: plan.amountAsked,
+      snapshot: plan.snapshot,
+    }
+  }) as never)
+const nothingRemovableLines = (contractId: string) =>
+  jest
+    .mocked(log.error)
+    .mock.calls.map((c) => String(c[0]))
+    .filter((l) => l.includes(`nothing removable: ${contractId} `))
+
+describe('a withdrawal that moves nothing (the UFC fights, Dec 2026)', () => {
+  it('emails at once when Ṁ500 or more was wanted, naming the market, the amounts and the refusal', async () => {
+    await game('n1')
+    const { work } = await dueWithdrawal('n1')
+    const before = await manaSnapshot('n1')
+    refuseNothingToWithdraw()
+    const outcome = await executeKickoffAction(pg, ctx(), work)
+    expect(outcome).toMatchObject({
+      state: 'retained',
+      detail: 'nothing removable',
+    })
+    expect(await manaSnapshot('n1')).toEqual(before)
+    expect((await live('n1'))[0].state).toBe('retained')
+    expect(nothingRemovableLines('n1')).toEqual([
+      `[sports-kickoff-liquidity] nothing removable: n1 wanted Ṁ1000.00 and withdrew nothing; the house's net in the market is Ṁ2000.00; nothing-to-withdraw: every pool side is at its floor`,
+    ])
+  })
+
+  it('stays quiet under Ṁ500 wanted, and at target', async () => {
+    await leagueKeep('nba', 600)
+    await game('n2', { ante: 1000, bdlLeague: 'nba' })
+    refuseNothingToWithdraw()
+    expect(await runDue('n2')).toMatchObject({
+      state: 'retained',
+      detail: 'nothing removable',
+    })
+    await leagueKeep('nba', 1500)
+    await game('n3', { ante: 1000, bdlLeague: 'nba' })
+    expect(await runDue('n3')).toMatchObject({
+      state: 'retained',
+      detail: 'at target',
+    })
+    expect(nothingRemovableLines('n2')).toEqual([])
+    expect(nothingRemovableLines('n3')).toEqual([])
+    expect(jest.mocked(log.error)).not.toHaveBeenCalled()
   })
 })
 

@@ -10,7 +10,7 @@ import type { SportsLiveScore } from 'common/sports-schedule'
 import type { SupabaseDirectClient } from '../supabase/init'
 import { updateSportsScore } from '../update-sports-score'
 import { log } from '../utils'
-import { createFailureTracker } from '../ops-alerts'
+import { createFailureTracker, isProviderAuthFailure } from '../ops-alerts'
 import { entrantWinnerIndex } from './entrant-result'
 import type {
   EntrantLeague,
@@ -24,7 +24,9 @@ import {
 } from './nba-result-watch'
 
 // A participant event's results read that keeps failing emails on the third
-// failure in a row; the watch retries it meanwhile.
+// failure in a row; the watch retries it meanwhile. A refused key or plan
+// (401, 403) emails at once. The one owner of a results read's failure: the
+// readers (readUfcResults and the rest) throw it here, and don't count it.
 const readFailures = createFailureTracker({
   label: '[sports-bdl] participant results for',
   afterFailures: 3,
@@ -148,14 +150,14 @@ export async function pollFundedEntrants(
         group.map((m) => ({ ...m, hasOfficialResult: m.firstPaid !== null }))
       )
       readFailures.succeed(readKey)
-    } catch {
+    } catch (error) {
       for (const m of group) visited.add(m.id)
       readFailures.fail(
         readKey,
-        '[sports-bdl] participant results unavailable',
+        `[sports-bdl] participant results unavailable for ${readKey}: ${error}`,
         {
-          league,
-          parentId: group[0].parentId,
+          props: { league, parentId: group[0].parentId },
+          escalate: isProviderAuthFailure(error),
         }
       )
       continue

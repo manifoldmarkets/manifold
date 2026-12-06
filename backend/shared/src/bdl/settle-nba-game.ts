@@ -13,6 +13,7 @@ import type { SupabaseDirectClient } from '../supabase/init'
 import { getContract, LOCAL_DEV, log } from '../utils'
 import {
   createFailureTracker,
+  DIGEST_TAG,
   isSerializationFailure,
   retrySerializationFailures,
 } from '../ops-alerts'
@@ -155,7 +156,16 @@ export async function settlePendingMajorGames(
           settleMajorGame(pg, id, pendingNotice, (state) => {
             if (state === 'committed') committed = true
           }),
-        { canRetry: () => !committed }
+        {
+          canRetry: () => !committed,
+          onRetry: (error, attempt) =>
+            log.warn(
+              `[sports-bdl-major] ${id}: serialization failure. Trying again (try ${
+                attempt + 1
+              } of 3). ${error}`,
+              DIGEST_TAG
+            ),
+        }
       )
       settlementFailures.succeed(id)
     } catch (error) {

@@ -4,6 +4,8 @@
 // the flusher drains them into ops_log_counts. Nothing here may log or throw:
 // it runs inside the logger.
 
+import { AsyncLocalStorage } from 'node:async_hooks'
+
 /** Props that put a WARNING in the daily digest: `log.warn(msg, DIGEST_TAG)`. */
 export const DIGEST_TAG = { digest: true } as const
 
@@ -14,6 +16,13 @@ export const DIGEST_TAG = { digest: true } as const
  */
 export const OPS_LOG_COUNTS_TAG = 'ops-log-counts'
 
+// Set while the digest's flush runs. A pool checkout that fails carries no
+// query context, so no tag, to the pg error handler: this tells it the
+// failure is the flush's, which reports it itself (one WARNING an hour).
+const flushing = new AsyncLocalStorage<true>()
+export const runAsLogCountFlush = <R>(fn: () => R): R => flushing.run(true, fn)
+export const isLogCountFlush = () => flushing.getStore() === true
+
 const HOUR_MS = 60 * 60 * 1000
 // Distinct groups held between flushes; past it, new groups fold into one
 // '(other)' group per hour and level, so a burst of unique messages can't
@@ -21,6 +30,15 @@ const HOUR_MS = 60 * 60 * 1000
 const MAX_GROUPS = 1000
 const MAX_SAMPLE = 500
 const MAX_LABEL = 80
+const MAX_JOB = 200
+// The most of a message a label is made from, so normalising a huge message
+// can't hold up the logger.
+const MAX_LABEL_INPUT = 500
+
+// PostgreSQL text can't hold a NUL: one in a sample, a label or a job would
+// fail its whole flush, every time.
+const dbText = (s: string, max: number) =>
+  s.split('\u0000').join('').slice(0, max)
 
 export type CountedLevel = 'error' | 'warn'
 
@@ -56,7 +74,9 @@ export const enableLogCounting = (on = true) => {
  * "HTTP 500 GET /some/slug" lines group as one.
  */
 export const logGroupLabel = (message: string) => {
-  const firstLine = message.split('\n', 1)[0].trim()
+  const firstLine = dbText(message.slice(0, MAX_LABEL_INPUT), MAX_LABEL_INPUT)
+    .split('\n', 1)[0]
+    .trim()
   const tag = /^\[[^\]\s]{1,60}\]/.exec(firstLine)
   if (tag) return tag[0]
   const label = firstLine
@@ -117,12 +137,14 @@ export const countLogLine = (
   if (!enabled) return
   if (level !== 'error' && !(level === 'warn' && data.digest === true)) return
   const counted: CountedLevel = level === 'error' ? 'error' : 'warn'
-  const job =
+  const job = dbText(
     typeof data.job === 'string'
       ? data.job
       : typeof data.baseEndpoint === 'string'
       ? data.baseEndpoint
-      : ''
+      : '',
+    MAX_JOB
+  )
   const hour = Math.floor(now / HOUR_MS) * HOUR_MS
   let label = logGroupLabel(message)
   let key = `${counted}|${job}|${label}`
@@ -149,7 +171,7 @@ export const countLogLine = (
     alertedCount: alerted ? 1 : 0,
     firstAt: now,
     lastAt: now,
-    sample: message.slice(0, MAX_SAMPLE),
+    sample: dbText(message.slice(0, MAX_SAMPLE * 2), MAX_SAMPLE),
   })
 }
 

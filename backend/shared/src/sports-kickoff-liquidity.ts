@@ -13,6 +13,7 @@ import { manifoldSportsUserId } from 'common/sports'
 import {
   assertKickoffMovesMana,
   applyKickoffPlanToCarried,
+  ATTENTION_HOUSE_SHORTFALL,
   buildKickoffCarriedMarket,
   buildKickoffWithdrawalResult,
   compareKickoffWritten,
@@ -47,6 +48,7 @@ import {
   KickoffMode,
   KickoffModeRow,
   KickoffPlanKind,
+  KickoffRetainedResult,
   KickoffRunCounts,
   KickoffWithdrawalDecision,
   LATE_ALERT_MS,
@@ -67,6 +69,7 @@ import {
   getKickoffOpeningAnte,
   getKickoffPolicy,
   getKickoffWithdrawalTerms,
+  getProviderNet,
   isKickoffAddAnte,
   isKickoffWithdrawTo,
   kickoffIntent,
@@ -1120,6 +1123,8 @@ export type KickoffOutcome = {
   incident?: boolean
   result?: unknown
   postCommitError?: string
+  // A line to log as an ERROR (an email) once the transaction has committed.
+  alert?: string
 }
 
 // A refusal or a mismatch inside the transaction: thrown, so everything the
@@ -1590,11 +1595,17 @@ async function executeLiveWithdrawal(
           await setRowState(tx, row, 'retained', result, now, {
             plannedAmount: 0,
           })
+          const alert = retainedAlert(
+            row.contractId,
+            decision.result,
+            getProviderNet(liquidities, ctx.houseId)
+          )
           return {
             ...base,
             state: 'retained',
             detail: decision.result.reason,
             result,
+            ...(alert ? { alert } : {}),
           }
         }
         case 'breach': {
@@ -2375,20 +2386,47 @@ export async function executeKickoffAction(
       log.warn(line, DIGEST_TAG)
     else log.error(line)
   }
-  // Done is done: nobody can act on a capped withdrawal, so it is in the
-  // daily digest, not an email.
+  // Over ATTENTION_HOUSE_NET left in, or ATTENTION_HOUSE_SHORTFALL short:
+  // the house's mana is in play, so it is an email.
   if (outcome.state === 'done' && result.attention)
-    log.warn(
+    log.error(
       `${KICKOFF_LOG_PREFIX} attention: ${work.kind} withdrawal of ${
         outcome.contractId
       } was capped and leaves the house Ṁ${Math.round(
         result.houseNetLeft ?? 0
       )} in the market, Ṁ${Math.round(
         result.houseShortfall ?? 0
-      )} short of what it asked for`,
-      DIGEST_TAG
+      )} short of what it asked for`
     )
+  if (outcome.alert) log.error(outcome.alert)
   return outcome
+}
+
+// A live withdrawal that wanted ATTENTION_HOUSE_SHORTFALL or more and moved
+// nothing leaves the house's ante in play: this is how 14 UFC fights kept
+// their whole Ṁ2,500 into December 2026, with nothing logged. An email at
+// once. 'at target' and a smaller amount wanted stay quiet. A wanted amount
+// that isn't a number is an email too.
+const retainedAlert = (
+  contractId: string,
+  r: KickoffRetainedResult,
+  houseNet: number
+) => {
+  if (r.reason !== 'nothing removable') return undefined
+  if (r.wanted < ATTENTION_HOUSE_SHORTFALL) return undefined
+  const binds = r.binds
+    .map((b) => (b.userId ? `${b.check} (${b.userId})` : b.check))
+    .join(', ')
+  const why = r.refusal
+    ? `${r.refusal.code}: ${r.refusal.message}`
+    : `payable ${money(r.payable)} is under the ${money(
+        r.minWithdrawal
+      )} minimum${binds ? `; held by ${binds}` : ''}`
+  return `${KICKOFF_LOG_PREFIX} nothing removable: ${contractId} wanted ${money(
+    r.wanted
+  )} and withdrew nothing; the house's net in the market is ${money(
+    houseNet
+  )}; ${why}`
 }
 
 async function executeKickoffActionOnce(

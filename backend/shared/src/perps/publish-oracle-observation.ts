@@ -70,34 +70,43 @@ export const reportOracleObservationFailure = (
   }
 }
 
-// A fast feed's tick that fails (anything but the provider failures above and
-// the bounded skips) WARNs until the feed has been failing for two minutes,
-// then ERRORs (and emails), then hourly while it keeps failing. A streak ends
-// only after two minutes without a failure, success or not, so a feed that
-// fails on most ticks still escalates even if one in between gets through.
+// A fast feed's provider read (fetchLatest, fetchRecent) that fails WARNs
+// until the feed has been failing for two minutes, then ERRORs (and emails),
+// then hourly while it keeps failing. It ERRORs at once when the feed's last
+// point is already past its staleAfterMs: the mark is old now, and a fetch
+// failure never reaches the "is stale" check in tickOneFeed (that runs after
+// a successful fetch). Only a whole tick that succeeds ends a streak, so
+// failures however far apart (two minutes, say) still escalate.
 //
-// No staleness gap opens: a feed whose tick keeps throwing never reaches the
-// "is stale" check in tickOneFeed (it runs after a successful fetch), so
-// these lines were and are the alert for it, now two minutes in; the
-// update-perps staleness check (hourly, per live market), the provider
-// budget above (five minutes) and the 2-minute tick dead-man are unchanged.
-// A streak shorter than two minutes leaves the mark at most about two
-// minutes old, and no fast feed's staleAfterMs is under two minutes (BTC's
-// is two; MNX and the rest are five or more).
-export const ORACLE_TICK_FAILURE_ALERT_MS = 2 * MINUTE_MS
-const tickFailures = createFailureTracker({
-  label: '[oracle-feeds] tick of',
-  afterMs: ORACLE_TICK_FAILURE_ALERT_MS,
-  quietMs: ORACLE_TICK_FAILURE_ALERT_MS,
+// Everything else a tick does (the database clock, the writes, applying the
+// point to live markets) is not a provider read, and still ERRORs at once,
+// as do the observation feeds' failures that aren't OracleProviderError
+// (reportOracleTickFailure). A streak under two minutes leaves the mark at
+// most about two minutes old, and no fast feed's staleAfterMs is under two
+// minutes (BTC's is two; the rest are five or more).
+export const ORACLE_FETCH_FAILURE_ALERT_MS = 2 * MINUTE_MS
+const fetchFailures = createFailureTracker({
+  label: '[oracle-feeds] fetch for',
+  afterMs: ORACLE_FETCH_FAILURE_ALERT_MS,
 })
 
 /** A fast feed's tick finished without throwing. */
 export const reportOracleTickSuccess = (feedId: string) =>
-  tickFailures.succeed(feedId)
+  fetchFailures.succeed(feedId)
 
-/** A fast feed's tick threw something other than a provider failure. */
-export const reportOracleTickError = (feedId: string, error: unknown) =>
-  tickFailures.fail(feedId, `[oracle-feeds] ${feedId}: tick failed — ${error}`)
+/** A fast feed's provider read failed; `stale`: its last point already is. */
+export const reportOracleFetchFailure = (
+  feedId: string,
+  error: unknown,
+  stale: boolean
+) =>
+  fetchFailures.fail(
+    feedId,
+    `[oracle-feeds] ${feedId}: fetch failed${
+      stale ? ' and the feed is stale' : ''
+    } — ${error}`,
+    { escalate: stale }
+  )
 
 /** Only expected provider failures use the provider incident budget. */
 export const reportOracleTickFailure = (
@@ -109,7 +118,7 @@ export const reportOracleTickFailure = (
     log.warn(`[oracle-feeds] ${feedId}: bounded tick skipped — ${error}`)
   else if (error instanceof OracleProviderError)
     reportOracleObservationFailure(feedId, error.message)
-  else reportOracleTickError(feedId, error)
+  else log.error(`[oracle-feeds] ${feedId}: tick failed — ${error}`)
 }
 
 /** Withdraw availability without touching the last executable price. Each

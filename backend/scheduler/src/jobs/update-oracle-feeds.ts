@@ -2,7 +2,7 @@ import { deliverPerpOrderEffects } from 'shared/perps/order-effects'
 import { settlePerpOrderBacklog } from 'shared/perps/engine'
 import {
   publishOracleObservation,
-  reportOracleTickError,
+  reportOracleFetchFailure,
   reportOracleTickFailure,
   reportOracleTickSuccess,
 } from 'shared/perps/publish-oracle-observation'
@@ -312,8 +312,22 @@ const tickOneFeed = async (
   feed: OracleFeedDef,
   isCurrent: () => boolean
 ) => {
-  // Observations are stamped on the clock that stamps pending orders.
-  const clock = databaseOracleClock(pg)
+  // Observations are stamped on the clock that stamps pending orders. Its
+  // failure is the database's, not the provider's, even inside a fetch.
+  const databaseClock = databaseOracleClock(pg)
+  let clockFailure: unknown
+  const clock: typeof databaseClock = async () => {
+    try {
+      return await databaseClock()
+    } catch (error) {
+      clockFailure = error
+      throw error
+    }
+  }
+  // While a provider read (fetchLatest, fetchRecent) is in flight, and the
+  // newest point the feed had before it.
+  let fetching = false
+  let lastTs: number | null = null
   try {
     if (feed.fetchObservation) {
       const observation = await feed.fetchObservation(clock)
@@ -335,6 +349,7 @@ const tickOneFeed = async (
     const prev = prevRow
       ? { ts: new Date(prevRow.ts).getTime(), price: Number(prevRow.price) }
       : null
+    lastTs = prev?.ts ?? null
 
     let latest = prev
     if (feed.fetchRecent) {
@@ -344,7 +359,9 @@ const tickOneFeed = async (
       // block that finalized after its successor. Row growth is bounded by
       // the source's block cadence, not the tick rate, so shouldWrite's
       // dedupe isn't needed here.
+      fetching = true
       const points = await feed.fetchRecent()
+      fetching = false
       if (discardIfAbandoned(feed, isCurrent)) return
       const valid: { ts: number; price: number }[] = []
       for (const point of points) {
@@ -372,7 +389,9 @@ const tickOneFeed = async (
         }
       }
     } else if (feed.fetchLatest) {
+      fetching = true
       const point = await feed.fetchLatest(clock)
+      fetching = false
       if (discardIfAbandoned(feed, isCurrent)) return
       if (point) {
         const rejection = validateOraclePoint(feed, prev, point)
@@ -430,11 +449,18 @@ const tickOneFeed = async (
     )
     reportOracleTickSuccess(feed.id)
   } catch (err) {
-    // ERROR (and an email) once the feed has been failing for two minutes;
-    // see reportOracleTickError.
+    // A provider read's failure: an ERROR (an email) once the feed has been
+    // failing for two minutes, or at once if its last point is already
+    // stale (see reportOracleFetchFailure). Anything else: an ERROR at once.
     if (feed.fetchObservation)
       reportOracleTickFailure(feed.id, err, FAST_TICK_ORACLE_BOUNDS)
-    else reportOracleTickError(feed.id, err)
+    else if (fetching && clockFailure === undefined)
+      reportOracleFetchFailure(
+        feed.id,
+        err,
+        lastTs === null || Date.now() - lastTs > feed.staleAfterMs
+      )
+    else log.error(`[oracle-feeds] ${feed.id}: tick failed — ${err}`)
   }
 }
 

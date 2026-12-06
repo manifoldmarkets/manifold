@@ -20,7 +20,7 @@ jest.mock('../resolve-market-helpers', () => ({
 }))
 jest.mock('../utils', () => ({
   getContract: jest.fn(),
-  log: { error: jest.fn() },
+  log: { error: jest.fn(), warn: jest.fn() },
 }))
 const id = 'sixers-bucks'
 const phase = 'Regular Season (BDL)'
@@ -279,6 +279,19 @@ describe('a payout that loses a serialization race or deadlock', () => {
       expect(log.error).not.toHaveBeenCalled()
       expect(error).not.toHaveBeenCalled()
       expect(settlementLines(warn)).toEqual([])
+      // Each retry is a digest WARN (Codex #15).
+      expect(jest.mocked(log.warn).mock.calls).toEqual([
+        [
+          expect.stringMatching(
+            /sixers-bucks: serialization failure\. Trying again \(try 2 of 3\)/
+          ),
+          { digest: true },
+        ],
+        [
+          expect.stringMatching(/Trying again \(try 3 of 3\)/),
+          { digest: true },
+        ],
+      ])
     }
   )
 

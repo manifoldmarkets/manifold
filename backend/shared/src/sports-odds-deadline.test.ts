@@ -70,6 +70,7 @@ jest.mock('shared/odds-markets', () => {
 import { User } from 'common/user'
 import { Cron, CronOptions } from 'croner'
 import { createJob, resetJobCrashStreaks } from 'scheduler/jobs/helpers'
+import { isMainManaJob } from 'scheduler/jobs/mana-jobs'
 import { resolveOddsSportsMarkets } from 'scheduler/jobs/sports-odds-resolve'
 import { newScorePollState, pollOddsScoresAndResolve } from './odds-markets'
 import { createSupabaseDirectClient } from './supabase/init'
@@ -145,7 +146,10 @@ function reservations(error: unknown): unknown {
 function schedulerRun() {
   // Cron itself is stubbed to avoid background schedules. Execute the actual
   // catch callback configured by createJob and the real production serializer.
-  const job = createJob('sports-odds-resolve', null, resolveOddsSportsMarkets)
+  // As ./jobs/index.ts registers it: a mana job, so its first crash emails.
+  const job = createJob('sports-odds-resolve', null, resolveOddsSportsMarkets, {
+    alertOnFirstCrash: isMainManaJob('sports-odds-resolve'),
+  })
   const calls = jest.mocked(Cron).mock.calls
   const options = calls[calls.length - 1][1] as CronOptions
   return resolveOddsSportsMarkets().catch((error: unknown) => {
@@ -156,32 +160,19 @@ function schedulerRun() {
   })
 }
 
-// A job's first crash is a digest WARNING; the next one in a row emails.
-function assertDeadlineLog(
-  error: unknown,
-  at: number,
-  crash: 'first' | 'repeated'
-) {
+// sports-odds-resolve pays out, so every crash emails, the first included.
+function assertDeadlineLog(error: unknown, at: number) {
   const entry = output[output.length - 1]
   const parsed = JSON.parse(entry.line) as {
     severity: string
     message: string
-    digest?: boolean
     err: { name: string; message: string; stack: string }
   }
   expect(entry.at).toBe(at)
-  if (crash === 'first') {
-    expect(parsed.severity).toBe('WARNING')
-    expect(parsed.message).toBe(
-      '[sports-odds-resolve] Run failed; ERROR if the next run fails too.'
-    )
-    expect(parsed.digest).toBe(true)
-  } else {
-    expect(parsed.severity).toBe('ERROR')
-    expect(parsed.message).toBe(
-      '[sports-odds-resolve] Error during job execution.'
-    )
-  }
+  expect(parsed.severity).toBe('ERROR')
+  expect(parsed.message).toBe(
+    '[sports-odds-resolve] Error during job execution.'
+  )
   expect(parsed.err.name).toBe('Error')
   expect(parsed.err.message).toBe((error as Error).message)
   // Assert the parsed operator-visible payload, not just in-memory metadata.
@@ -278,7 +269,7 @@ it.each(['score-write', 'resolution-transaction'] as const)(
     expect(log.error).not.toHaveBeenCalled()
     jest.advanceTimersByTime(1)
     const error = await deadline
-    assertDeadlineLog(error, NOW + DEADLINE, 'first')
+    assertDeadlineLog(error, NOW + DEADLINE)
     expect(reservations(error)).toEqual([
       {
         id: 'affected',
@@ -317,11 +308,7 @@ it.each(['score-write', 'resolution-transaction'] as const)(
     expect(newOwner).not.toBe(owner)
     jest.advanceTimersByTime(DEADLINE)
     const replacementError = await replacement
-    assertDeadlineLog(
-      replacementError,
-      replacementStartedAt + DEADLINE,
-      'repeated'
-    )
+    assertDeadlineLog(replacementError, replacementStartedAt + DEADLINE)
     expect(reservations(replacementError)).toEqual([
       {
         id: 'affected',
