@@ -5,7 +5,9 @@
 -- scheduler-perps) and group (level, job or endpoint, and the message's
 -- [prefix] or normalised start). A flush adds to count and alerted_count and
 -- widens first_at..last_at; the sample is the first line the row saw. The
--- digest job deletes rows older than 30 days.
+-- digest job deletes rows older than 30 days. Each digest that goes out also
+-- writes a row under service 'ops-digest' whose hour is the end of the hours
+-- it covered, so the next one starts there.
 --
 -- The primary key leads with hour, so it serves the digest's day-range read
 -- and that delete; no other index is needed. Until this runs, the writers drop

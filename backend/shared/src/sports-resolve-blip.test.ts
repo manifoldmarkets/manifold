@@ -57,3 +57,74 @@ it('emails any other error at once', async () => {
   expect(error).toHaveBeenCalledTimes(1)
   expect(warn).not.toHaveBeenCalled()
 })
+
+it('emails each finished market that fails to settle, and a run with one is not clean', async () => {
+  jest.mocked(resolveTournamentMarkets).mockResolvedValue({
+    resolved: 1,
+    skipped: 0,
+    errors: 2,
+    log: [
+      {
+        contractId: 'm1',
+        question: 'A vs B',
+        result: 'A',
+        status: 'resolved',
+      },
+      {
+        contractId: 'm2',
+        question: 'C vs D',
+        result: 'could not serialize access',
+        status: 'error',
+      },
+      {
+        contractId: 'm3',
+        question: 'E vs F',
+        result: 'No answer matching "Draw"',
+        status: 'error',
+      },
+    ],
+  })
+  await resolveSportsMarkets()
+  expect(error.mock.calls.map((c) => String(c[0]))).toEqual([
+    expect.stringMatching(
+      /^\[sports-resolve\] WC: m2 \("C vs D"\) finished but didn't settle: could not serialize access \(/
+    ),
+    expect.stringMatching(
+      /^\[sports-resolve\] WC: m3 \("E vs F"\) finished but didn't settle: No answer matching "Draw" \(/
+    ),
+  ])
+  expect(error.mock.calls[0][1]).toMatchObject({ contractId: 'm2' })
+})
+
+it('keeps a provider streak going through a run with a settlement error', async () => {
+  const blip = new Error(
+    'football-data.org /competitions/WC/matches → 502 Bad Gateway'
+  )
+  jest.mocked(resolveTournamentMarkets).mockRejectedValueOnce(blip)
+  await resolveSportsMarkets()
+  jest.mocked(resolveTournamentMarkets).mockResolvedValueOnce({
+    resolved: 0,
+    skipped: 0,
+    errors: 1,
+    log: [
+      {
+        contractId: 'm9',
+        question: 'G vs H',
+        result: 'deadlock detected',
+        status: 'error',
+      },
+    ],
+  })
+  await resolveSportsMarkets()
+  jest.mocked(resolveTournamentMarkets).mockRejectedValueOnce(blip)
+  await resolveSportsMarkets()
+  expect(
+    error.mock.calls.map((c) => String(c[0])).filter((l) => l.includes('502'))
+  ).toEqual([])
+  jest.mocked(resolveTournamentMarkets).mockRejectedValueOnce(blip)
+  await resolveSportsMarkets()
+  // The third provider failure of the streak: the unclean run didn't end it.
+  expect(
+    error.mock.calls.map((c) => String(c[0])).filter((l) => l.includes('502'))
+  ).toHaveLength(1)
+})

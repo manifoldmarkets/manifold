@@ -413,7 +413,19 @@ export const resolveMarketHelper = async (
   onTransactionState?.('committed')
   if (answerUpdates.length > 0)
     broadcastUpdatedAnswers(resolvedContract.id, answerUpdates)
-  if (bonusUserUpdates.length > 0) broadcastUserUpdates(bonusUserUpdates)
+  // One final balance per user. A cancellation takes the creator's
+  // unique-bettor bonuses back after paying everyone, in the same
+  // transaction, so a creator who was also paid has two balance rows and only
+  // the later one is their balance. Those users' final balances are announced
+  // here; everyone else's are returned for the caller to announce (the API
+  // does, after it replies), so no balance is announced twice and an earlier
+  // one can't land after the final one. On the scheduler, this announcement
+  // reaches clients through the API's websocket servers over the Redis relay,
+  // as the clawback's own announcement did before it waited for the commit.
+  const finalBalances = finalUserBalances([...userUpdates, ...bonusUserUpdates])
+  const clawedBack = new Set(bonusUserUpdates.map((u) => u.id))
+  const announcedHere = finalBalances.filter((u) => clawedBack.has(u.id))
+  if (announcedHere.length > 0) broadcastUserUpdates(announcedHere)
   broadcastUpdatedContract(resolvedContract.visibility, updatedContractAttrs)
   broadcastUpdatedMetrics(updatedContractMetrics)
   const userPayoutsWithoutLoans = groupPayoutsByUser(notifiedPayouts)
@@ -447,8 +459,23 @@ export const resolveMarketHelper = async (
     }
   )
 
-  return { contract: resolvedContract, userUpdates }
+  return {
+    contract: resolvedContract,
+    // Each paid user's final balance, for the caller to announce, but for
+    // those already announced above.
+    userUpdates: finalBalances.filter((u) => !clawedBack.has(u.id)),
+  }
 }
+
+/**
+ * One final balance per user from balance rows in the order a transaction
+ * wrote them: each user's rows merged, later columns over earlier ones (the
+ * clawback's row has no spice balance; the payout's has).
+ */
+export const finalUserBalances = (rows: UserUpdate[]): UserUpdate[] =>
+  Object.values(groupBy(rows, (row) => row.id)).map((own) =>
+    own.reduce((merged, row) => ({ ...merged, ...removeUndefinedProps(row) }))
+  )
 
 export const getPayoutInfo = (
   outcome: string | undefined,

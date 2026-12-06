@@ -80,7 +80,7 @@ export const isProviderAuthFailure = (error: unknown) => {
       : undefined
   if (status === 401 || status === 403) return true
   const message = error instanceof Error ? error.message : String(error)
-  return /\bHTTP 40[13]\b|\b40[13] (?:Unauthorized|Forbidden)\b|unauthori[sz]ed|forbidden|invalid (?:api )?key|key is required|API_KEY env var is not set/i.test(
+  return /\bHTTP 40[13]\b|\b40[13] (?:Unauthorized|Forbidden)\b|unauthori[sz]ed|forbidden|invalid (?:api )?key|key is required|API_KEY (?:env var )?is not (?:set|configured)/i.test(
     message
   )
 }

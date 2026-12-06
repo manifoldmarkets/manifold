@@ -148,7 +148,7 @@ function schedulerRun() {
   // catch callback configured by createJob and the real production serializer.
   // As ./jobs/index.ts registers it: a mana job, so its first crash emails.
   const job = createJob('sports-odds-resolve', null, resolveOddsSportsMarkets, {
-    alertOnFirstCrash: isMainManaJob('sports-odds-resolve'),
+    alertOnAnyFirstCrash: isMainManaJob('sports-odds-resolve'),
   })
   const calls = jest.mocked(Cron).mock.calls
   const options = calls[calls.length - 1][1] as CronOptions

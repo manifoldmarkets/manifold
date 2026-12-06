@@ -11,7 +11,7 @@ import { insertOraclePrices } from '../oracle'
 import { OracleFeedDef, validateOraclePoint } from '../oracle-feeds'
 import { SupabaseDirectClient } from '../supabase/init'
 import { log } from '../utils'
-import { createFailureTracker } from '../ops-alerts'
+import { createFailureTracker, isProviderAuthFailure } from '../ops-alerts'
 import { applyOraclePointToLivePerps } from './apply-oracle-point'
 import { advisoryLockQuery, mergeContractDataQuery } from './queries'
 import { publishPerpQuote } from './publish-perp-quote'
@@ -43,10 +43,14 @@ export const reportOracleObservationSuccess = (
   const state = failures.get(feedId)
   if (state && now - state.lastFailureAt >= RECOVERY_MS) state.since = undefined
 }
+// `escalate`: an ERROR now (then hourly), not after five minutes: a refused
+// or missing key, a corrupt or invalid observation, or a feed whose last
+// point is already stale.
 export const reportOracleObservationFailure = (
   feedId: string,
   reason: string,
-  now = Date.now()
+  now = Date.now(),
+  escalate = false
 ) => {
   const state = failures.get(feedId) ?? {
     since: undefined as number | undefined,
@@ -58,11 +62,16 @@ export const reportOracleObservationFailure = (
     state.since = now
   state.lastFailureAt = now
   failures.set(feedId, state)
-  if (now - state.since >= 5 * MINUTE_MS && now - state.pagedAt >= HOUR_MS) {
+  if (
+    (escalate || now - state.since >= 5 * MINUTE_MS) &&
+    now - state.pagedAt >= HOUR_MS
+  ) {
     state.pagedAt = now
     state.warnedAt = now
     log.error(
-      `[oracle-feeds] ${feedId}: sustained or intermittent unavailability for over five minutes — ${reason}`
+      escalate
+        ? `[oracle-feeds] ${feedId}: ${reason}`
+        : `[oracle-feeds] ${feedId}: sustained or intermittent unavailability for over five minutes — ${reason}`
     )
   } else if (now - state.warnedAt >= MINUTE_MS) {
     state.warnedAt = now
@@ -76,7 +85,8 @@ export const reportOracleObservationFailure = (
 // point is already past its staleAfterMs: the mark is old now, and a fetch
 // failure never reaches the "is stale" check in tickOneFeed (that runs after
 // a successful fetch). Only a whole tick that succeeds ends a streak, so
-// failures however far apart (two minutes, say) still escalate.
+// failures however far apart (two minutes, say) still escalate. A refused
+// or missing key (401, 403, a key not configured) ERRORs at once too.
 //
 // Everything else a tick does (the database clock, the writes, applying the
 // point to live markets) is not a provider read, and still ERRORs at once,
@@ -105,20 +115,32 @@ export const reportOracleFetchFailure = (
     `[oracle-feeds] ${feedId}: fetch failed${
       stale ? ' and the feed is stale' : ''
     } — ${error}`,
-    { escalate: stale }
+    { escalate: stale || isProviderAuthFailure(error) }
   )
 
-/** Only expected provider failures use the provider incident budget. */
+/** Only expected provider failures use the provider incident budget, and
+ * not even they once the key is refused or missing (Adjacent's 401, 403 or
+ * an unset ADJACENT_API_KEY) or the feed's last point is already `stale`:
+ * those ERROR at once. */
 export const reportOracleTickFailure = (
   feedId: string,
   error: unknown,
-  bounds?: OracleUpdateBounds
+  bounds?: OracleUpdateBounds,
+  stale = false
 ) => {
   if (bounds && isOracleTickTimeout(error))
     log.warn(`[oracle-feeds] ${feedId}: bounded tick skipped — ${error}`)
-  else if (error instanceof OracleProviderError)
-    reportOracleObservationFailure(feedId, error.message)
-  else log.error(`[oracle-feeds] ${feedId}: tick failed — ${error}`)
+  else if (error instanceof OracleProviderError) {
+    const auth = isProviderAuthFailure(error)
+    reportOracleObservationFailure(
+      feedId,
+      `${error.message}${auth ? ' (the key was refused or is missing)' : ''}${
+        stale ? ' (the feed is stale)' : ''
+      }`,
+      Date.now(),
+      auth || stale
+    )
+  } else log.error(`[oracle-feeds] ${feedId}: tick failed — ${error}`)
 }
 
 /** Withdraw availability without touching the last executable price. Each
@@ -178,9 +200,15 @@ export const publishOracleObservation = async (
 ) => {
   const { point, health } = observation
   if (health.status === 'unavailable' || !point) {
+    const reason = health.reason ?? 'Missing provider point'
+    // A provider's own conflict at an immutable stamp (MNX's "price
+    // conflicts at an immutable timestamp") is corruption: an ERROR now.
+    // Any other unavailability (a closed or quiet source) keeps the budget.
     reportOracleObservationFailure(
       feed.id,
-      health.reason ?? 'Missing provider point'
+      reason,
+      Date.now(),
+      /immutable/i.test(reason)
     )
     await applyOracleFeedUnavailability(
       pg,
@@ -298,7 +326,14 @@ export const publishOracleObservation = async (
     })
     .catch(async (error) => {
       if (!(error instanceof InvalidOracleObservation)) throw error
-      reportOracleObservationFailure(feed.id, error.message)
+      // A conflicting immutable observation or one the bounds reject: the
+      // provider is wrong, not slow, and the feed is withdrawn. An ERROR now.
+      reportOracleObservationFailure(
+        feed.id,
+        `observation rejected: ${error.message}`,
+        Date.now(),
+        true
+      )
       await applyOracleFeedUnavailability(
         pg,
         feed.id,

@@ -58,7 +58,11 @@ function loadJob(source: 'fetchLatest' | 'fetchObservation' = 'fetchLatest') {
     'common/util/time': { MINUTE_MS },
     'common/perps/oracle': { normalizeOraclePointBatch: jest.fn() },
     'shared/oracle': { insertOraclePrices },
-    'shared/oracle-clock': { databaseOracleClock },
+    'shared/oracle-clock': {
+      databaseOracleClock,
+      isOracleClockError: (e: unknown) =>
+        (e as { name?: string } | null)?.name === 'OracleClockError',
+    },
     'shared/oracle-feeds': {
       ORACLE_FEEDS: [feed],
       isOracleFeedLive: (f: { lifecycle?: unknown }) => f.lifecycle == null,
@@ -217,10 +221,7 @@ describe('update-oracle-feeds stuck poll', () => {
       job.fetchLatest.mockResolvedValue(null)
       await job.tick()
       expect(job.databaseOracleClock).toHaveBeenCalledWith(job.pg)
-      // The database clock, behind a wrapper that tells its failures from
-      // the provider's.
-      const passed = job.fetchLatest.mock.calls[0][0] as () => Promise<number>
-      await expect(passed()).resolves.toBe(job.now())
+      expect(job.fetchLatest).toHaveBeenCalledWith(job.oracleClock)
     }
   )
 
@@ -272,11 +273,24 @@ describe('update-oracle-feeds failures (Codex #5, #6)', () => {
       await (clock as () => Promise<number>)()
       return null
     })
-    const clockError = new Error('Database clock read took over 1000ms')
+    const clockError = Object.assign(
+      new Error('Database clock read took over 1000ms'),
+      { name: 'OracleClockError' }
+    )
     const failingClock = jest.fn(async () => {
       throw clockError
     })
     job.databaseOracleClock.mockReturnValueOnce(failingClock as never)
+    await job.tick()
+    expect(job.logError).toHaveBeenCalledWith(
+      `[oracle-feeds] test-feed: tick failed — ${clockError}`
+    )
+
+    // Nor is it when a sibling feed made the shared read (the xStock pool
+    // snapshot): this feed never called its clock, and still ERRORs at once.
+    job.advance(2_000)
+    job.logError.mockClear()
+    job.fetchLatest.mockRejectedValueOnce(clockError)
     await job.tick()
     expect(job.logError).toHaveBeenCalledWith(
       `[oracle-feeds] test-feed: tick failed — ${clockError}`

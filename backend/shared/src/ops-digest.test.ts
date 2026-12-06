@@ -207,6 +207,55 @@ describe('what a flush can store (Codex #21, #22)', () => {
   })
 })
 
+describe('private values in samples and labels (round 3)', () => {
+  it('keeps tokens, emails, keys and long hex or base64 out of what is stored', () => {
+    const fcm =
+      'dXyZ0aBcDeFgHiJkLmNoPq:APA91bHun4MxP5egoKMwt2KZFBaFUH-1RYqx9eB7vC3dEfGhIjKlMn'
+    const line = [
+      'Push to ExponentPushToken[xxxxxxxxxxxxxxxxxxxxxx] failed',
+      'for tod@example.com',
+      `fcm ${fcm}`,
+      'Authorization: Bearer sk_live_abcdefghijklmnop',
+      'url https://api.example.com/v1?api_key=abcd1234efgh5678&x=1',
+      'hash 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08',
+      'stripe rk_live_51HxYzAbCdEfGh',
+      'kept: contract abcd1234ef and trace 3f2c8a3e-1d2b-4c5d-8e9f-0a1b2c3d4e5f',
+      'and /market/will-the-federal-reserve-cut-rates-before-march-2027',
+    ].join('; ')
+    countLogLine('error', line, {}, T0)
+    countLogLine(
+      'error',
+      'Mailer refused bob.smith+x@corp.example.org now',
+      {},
+      T0
+    )
+    const [e, mailer] = drainLogCounts()
+    for (const secret of [
+      'xxxxxxxxxxxxxxxxxxxxxx',
+      'tod@example.com',
+      'APA91bHun4MxP5egoKMwt2KZFBaFUH',
+      'sk_live_abcdefghijklmnop',
+      'abcd1234efgh5678',
+      '9f86d081884c7d659a2feaa0c55ad015',
+      'rk_live_51HxYzAbCdEfGh',
+    ])
+      expect(e.sample).not.toContain(secret)
+    expect(e.sample).toContain('<push-token>')
+    expect(e.sample).toContain('<email>')
+    expect(e.sample).toContain('api_key=<redacted>')
+    expect(e.sample).toContain('<hex>')
+    // IDs a person needs to look anything up stay.
+    expect(e.sample).toContain('abcd1234ef')
+    expect(e.sample).toContain('3f2c8a3e-1d2b-4c5d-8e9f-0a1b2c3d4e5f')
+    expect(e.sample).toContain(
+      'will-the-federal-reserve-cut-rates-before-march-2027'
+    )
+    expect(e.sample).toContain('<b64>')
+    expect(mailer.label).not.toContain('bob.smith')
+    expect(mailer.sample).toBe('Mailer refused <email> now')
+  })
+})
+
 describe('the pg error handler during a flush (Codex #17)', () => {
   const actual =
     jest.requireActual<typeof import('./supabase/init')>('./supabase/init')
@@ -229,6 +278,21 @@ describe('the pg error handler during a flush (Codex #17)', () => {
       'pgPromise background error',
       expect.anything()
     )
+  })
+
+  it('keeps a deadlock its retry recovers below ERROR, as a serialization failure (round 3)', () => {
+    const error = jest.spyOn(log, 'error').mockImplementation(() => undefined)
+    const warn = jest.spyOn(log, 'warn').mockImplementation(() => undefined)
+    for (const code of ['40P01', '40001'])
+      db.$config.options.error?.(
+        Object.assign(new Error('deadlock detected'), { code }),
+        { cn: 'postgres://localhost:1/none' } as never
+      )
+    expect(error).not.toHaveBeenCalled()
+    expect(warn.mock.calls.map((c) => c[0])).toEqual([
+      'pg deadlock (retried or reported by its caller): deadlock detected',
+      'pg serialization failure (retried or reported by its caller): deadlock detected',
+    ])
   })
 })
 

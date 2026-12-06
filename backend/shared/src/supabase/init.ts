@@ -23,8 +23,21 @@ export const pgp = pgPromise({
     // transactWithRetries. Log one line instead of the full client/event
     // dump (the entire pg client state), and keep them below the ERROR
     // severity that GCP log-based alerts page on.
-    if (err?.code === '40001') {
-      log.warn(`pg serialization failure (retried): ${err.message}`)
+    //
+    // Deadlocks (40P01) likewise: every retry helper (transactWithRetries,
+    // retrySerializationFailures, the importance score's) runs them again,
+    // and reports the last failure itself, so an ERROR here would email for
+    // a deadlock its retry already recovered. Not scoped to those helpers'
+    // work: this handler runs on pg's socket callbacks, where the caller's
+    // async context isn't reliably there to ask, and a deadlock nobody
+    // retries still reaches its caller as a thrown error (an API 500, a job
+    // crash), which reports it, as a 40001 does.
+    if (err?.code === '40001' || err?.code === '40P01') {
+      log.warn(
+        `pg ${
+          err.code === '40001' ? 'serialization failure' : 'deadlock'
+        } (retried or reported by its caller): ${err.message}`
+      )
       return
     }
     // The fast oracle tick sets its own lock/statement timeouts and treats

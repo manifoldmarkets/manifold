@@ -578,6 +578,16 @@ it.each(['40001', '40P01'])(
   }
 )
 
+// The score patch this run last wrote to the market's row.
+const lastScoreWrite = (db: ReturnType<typeof database>) => {
+  const calls = db.pg.none.mock.calls
+  return JSON.parse(calls[calls.length - 1][1][0]) as Record<string, unknown>
+}
+const CHANGED =
+  'game: the final or the answers changed since this run read them'
+const rowWith = (base: object, patch: object) =>
+  ({ ...base, ...patch } as unknown as MarketContract)
+
 it('checks the winner against each try’s locked answers, and resolves nothing if they changed (Codex #4)', async () => {
   const db = liveDatabase()
   const state = newScorePollState()
@@ -590,20 +600,87 @@ it('checks the winner against each try’s locked answers, and resolves nothing 
     resolutions: { 'home-answer': 100 },
   })
   if (!check) throw new Error('No check of the locked answers')
-  const answers = (market as CPMMMultiContract).answers
-  // The answers as this try's transaction read them: the same mapping.
-  expect(() => check(market, {} as never)).not.toThrow()
+  // The row as this try's transaction locks it: the final this run stored.
+  const locked = rowWith(market, lastScoreWrite(db))
+  const answers = (locked as CPMMMultiContract).answers
+  expect(() => check(locked, {} as never)).not.toThrow()
+  // The market as read before the score write: not the final it stored.
+  expect(() => check(market, {} as never)).toThrow(CHANGED)
   // Renamed between the read and the retry: Home is now the other answer.
-  const swapped = {
-    ...market,
+  const swapped = rowWith(locked, {
     answers: answers.map((a) => ({
       ...a,
       text: a.text === 'Home' ? 'Away' : 'Home',
     })),
-  } as MarketContract
-  expect(() => check(swapped, {} as never)).toThrow(
-    'answers on game changed since they were read; resolving on the next poll'
-  )
+  })
+  expect(() => check(swapped, {} as never)).toThrow(CHANGED)
+  // Another event's final on the row.
+  const other = rowWith(locked, {
+    sportsEventId: 'odds:americanfootball_nfl:other',
+  })
+  expect(() => check(other, {} as never)).toThrow(CHANGED)
+})
+
+it('a corrected final stored while a resolution waits to retry pays nobody from the old one', async () => {
+  const db = liveDatabase()
+  const state = newScorePollState()
+  // The market's row as each try's transaction locks it.
+  let row: MarketContract | undefined
+  const paid: unknown[] = []
+  jest
+    .mocked(resolveMarketHelper)
+    .mockImplementationOnce(async (market, _r, _c, _args, _observe, check) => {
+      const first = rowWith(market, lastScoreWrite(db))
+      // This run's final, 10–3 to Home: it would pay Home.
+      await check?.(first, {} as never)
+      // Another writer stores the corrected final, 10–17 to Away, during the
+      // backoff. The answer IDs don't change.
+      row = rowWith(first, {
+        sportsHomeScore: 10,
+        sportsAwayScore: 17,
+        sportsLiveUpdatedTime: NOW + 1000,
+      })
+      throw Object.assign(new Error('could not serialize'), { code: '40001' })
+    })
+    .mockImplementation(async (_m, _r, _c, args, _observe, check) => {
+      if (!row) throw new Error('No locked row')
+      await check?.(row, {} as never)
+      paid.push(args)
+      return undefined as never
+    })
+  jest.mocked(getScores).mockResolvedValue([reviewScore(true)])
+
+  const stats = await pollOddsScoresAndResolve(db.client, state)
+
+  expect(resolveMarketHelper).toHaveBeenCalledTimes(2)
+  expect(paid).toEqual([])
+  expect(stats.resolved).toBe(0)
+  expect(log.warn).toHaveBeenCalledWith(expect.stringContaining(CHANGED), {
+    digest: true,
+  })
+  expect(log.error).not.toHaveBeenCalled()
+  expect(state.inFlight.size).toBe(0)
+})
+
+it('the same final on the retry still pays its winner', async () => {
+  const db = liveDatabase()
+  const state = newScorePollState()
+  const paid: unknown[] = []
+  jest
+    .mocked(resolveMarketHelper)
+    .mockRejectedValueOnce(
+      Object.assign(new Error('could not serialize'), { code: '40001' })
+    )
+    .mockImplementation(async (market, _r, _c, args, _observe, check) => {
+      await check?.(rowWith(market, lastScoreWrite(db)), {} as never)
+      paid.push(args)
+      return undefined as never
+    })
+  jest.mocked(getScores).mockResolvedValue([reviewScore(true)])
+  expect((await pollOddsScoresAndResolve(db.client, state)).resolved).toBe(1)
+  expect(paid).toEqual([
+    { outcome: 'home-answer', resolutions: { 'home-answer': 100 } },
+  ])
 })
 
 it('a deadlock after the resolution committed is not retried and emails at once', async () => {

@@ -59,9 +59,11 @@ export async function runSportsKickoffLiquidity() {
     await Promise.race([work, deadline])
   } catch (err) {
     // Logged, not thrown: a thrown error would go through the scheduler's
-    // damping of job crashes. An abandoned run needs nobody (the next run
-    // picks it up, and a withdrawal that lands late alerts by itself), so it
-    // is in the daily digest, not an email.
+    // damping of job crashes. An abandoned run needs nobody by itself: the
+    // next run picks it up, a withdrawal that lands late alerts, and every
+    // run checks for funded withdrawals that missed their kickoff before it
+    // takes the run lock, so a wedged or abandoned run can't hide one (an
+    // ERROR, hourly per market). So it is in the daily digest, not an email.
     const line = `${KICKOFF_LOG_PREFIX} run failed: ${
       err instanceof Error ? err.message : String(err)
     }`

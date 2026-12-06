@@ -26,13 +26,17 @@ jest.mock('./supabase/answers', () => ({
   updateAnswers: jest.fn(),
 }))
 jest.mock('./supabase/users', () => ({
+  broadcastUserUpdates: jest.fn(),
   bulkIncrementBalancesQuery: () => 'select 1',
 }))
 jest.mock('./supabase/utils', () => ({
   bulkInsertQuery: () => 'select 1',
   updateDataQuery: () => 'update contracts',
 }))
-jest.mock('./txn/run-txn', () => ({ txnToRow: jest.fn() }))
+jest.mock('./txn/run-txn', () => ({
+  runTxnOutsideBetQueueIgnoringBalance: jest.fn(),
+  txnToRow: jest.fn(),
+}))
 jest.mock('./websockets/helpers', () => ({
   broadcastUpdatedContract: jest.fn(),
   broadcastUpdatedMetrics: jest.fn(),
@@ -51,7 +55,12 @@ import {
 } from './utils'
 import { broadcastUpdatedContract } from './websockets/helpers'
 import { createContractResolvedNotifications } from './create-notification'
-import { resolveMarketHelper } from './resolve-market-helpers'
+import {
+  finalUserBalances,
+  resolveMarketHelper,
+} from './resolve-market-helpers'
+import { broadcastUserUpdates, UserUpdate } from './supabase/users'
+import { runTxnOutsideBetQueueIgnoringBalance } from './txn/run-txn'
 
 const contract = {
   id: 'game',
@@ -72,6 +81,8 @@ const user = { id: 'sports' } as User
 const multi = jest.fn().mockResolvedValue([[], [], [], []])
 // The market's row lock.
 const lock = jest.fn().mockResolvedValue({})
+// The creator's unique-bettor bonus txns, which a cancellation takes back.
+const map = jest.fn().mockResolvedValue([])
 const commit = jest.fn().mockResolvedValue(undefined)
 const tx = jest.fn(
   async (
@@ -79,6 +90,7 @@ const tx = jest.fn(
     work: (task: SupabaseTransaction) => Promise<unknown>
   ) => {
     const result = await work({
+      map,
       multi,
       oneOrNone: lock,
     } as unknown as SupabaseTransaction)
@@ -288,4 +300,72 @@ it('tells a provider of their liquidity payout only where it is Ṁ0.001 or more
   ).mock.calls
   expect(Object.keys(data.userPayouts)).toEqual(['house'])
   expect(data.userPayouts.house).toBeCloseTo(99.9999, 9)
+})
+
+describe('one final balance per user (round 3)', () => {
+  const row = (id: string, balance: number, extra: Partial<UserUpdate> = {}) =>
+    ({
+      id,
+      balance,
+      cash_balance: 0,
+      total_deposits: 100,
+      total_cash_deposits: 0,
+      ...extra,
+    } as UserUpdate)
+
+  it('announces a cancelled market’s creator once, at the balance after the bonus clawback, and leaves them out of the caller’s', async () => {
+    const created = { ...contract, creatorId: 'creator' } as MarketContract
+    jest.mocked(getContractAndMetricsAndLiquidities).mockResolvedValueOnce({
+      contract: created,
+      liquidities: [],
+      contractMetrics: [],
+    })
+    // The refunds: the creator back to 95, a bettor to 50.
+    multi.mockResolvedValueOnce([
+      [row('creator', 95, { spice_balance: 3 }), row('bettor', 50)],
+      [],
+      [],
+      [],
+    ])
+    // Then Ṁ5 of bonuses taken back: the creator ends at 90.
+    map.mockResolvedValueOnce([{ amount: 5 }])
+    jest
+      .mocked(runTxnOutsideBetQueueIgnoringBalance)
+      .mockImplementationOnce(async (_tx, _txn, _x, onUserUpdates) => {
+        onUserUpdates?.([row('creator', 90)])
+        return { id: 'clawback' } as never
+      })
+    const { userUpdates } = await resolveMarketHelper(created, user, user, {
+      outcome: 'CANCEL',
+    })
+    expect(broadcastUserUpdates).toHaveBeenCalledTimes(1)
+    expect(broadcastUserUpdates).toHaveBeenCalledWith([
+      row('creator', 90, { spice_balance: 3 }),
+    ])
+    // After the commit, not inside the transaction.
+    expect(commit.mock.invocationCallOrder[0]).toBeLessThan(
+      jest.mocked(broadcastUserUpdates).mock.invocationCallOrder[0]
+    )
+    // What the API announces after it replies: everyone else, once.
+    expect(userUpdates).toEqual([row('bettor', 50)])
+  })
+
+  it('leaves every balance to the caller when nothing is taken back', async () => {
+    multi.mockResolvedValueOnce([[row('bettor', 50)], [], [], []])
+    const { userUpdates } = await resolveMarketHelper(contract, user, user, {
+      outcome: 'YES',
+    })
+    expect(broadcastUserUpdates).not.toHaveBeenCalled()
+    expect(userUpdates).toEqual([row('bettor', 50)])
+  })
+
+  it('merges each user’s rows in order, later columns over earlier ones', () => {
+    expect(
+      finalUserBalances([
+        row('a', 1, { spice_balance: 7 }),
+        row('b', 2),
+        row('a', 3),
+      ])
+    ).toEqual([row('a', 3, { spice_balance: 7 }), row('b', 2)])
+  })
 })

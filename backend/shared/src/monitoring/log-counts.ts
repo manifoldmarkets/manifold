@@ -40,6 +40,37 @@ const MAX_LABEL_INPUT = 500
 const dbText = (s: string, max: number) =>
   s.split('\u0000').join('').slice(0, max)
 
+// What a sample or label must never carry into ops_log_counts and the
+// digest email: push device tokens, email addresses, bearer tokens and API
+// keys, `key=…` style secrets, JWTs, and long hex or base64 runs (hashes,
+// signatures, FCM tokens). A base64 run is 40 or more characters with upper
+// case, lower case and a digit, so URL slugs and UUIDs stay readable. Bounded
+// patterns, each tried only where a run starts: this runs in the logger.
+const REDACTIONS: [RegExp, string][] = [
+  [/Expo(?:nent)?PushToken\[[^\]\s]{0,200}\]/g, '<push-token>'],
+  [
+    /\b[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,24}\b/g,
+    '<email>',
+  ],
+  [/\b(Bearer|Basic)\s+[^\s"',;]{8,}/gi, '$1 <redacted>'],
+  [
+    /\b((?:[a-z]+[_-])?(?:api[_-]?key|apikey|key|token|secret|password|passwd|auth|authorization|signature|sig))(["']?\s*[=:]\s*["']?)[^\s"'&,;)}\]]{6,}/gi,
+    '$1$2<redacted>',
+  ],
+  [/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, '<jwt>'],
+  [/\b(?:sk|pk|rk|ak|whsec)_(?:live_|test_)?[A-Za-z0-9]{8,}/g, '<key>'],
+  [/\bAIza[0-9A-Za-z_-]{20,}/g, '<key>'],
+  [/\bgh[pousr]_[A-Za-z0-9]{20,}/g, '<key>'],
+  [/\bxox[abprs]-[A-Za-z0-9-]{10,}/g, '<key>'],
+  [/\b(?:0x)?[0-9a-fA-F]{32,}\b/g, '<hex>'],
+  [
+    /(?<![A-Za-z0-9+_-])(?=[A-Za-z0-9+_-]*[A-Z])(?=[A-Za-z0-9+_-]*[a-z])(?=[A-Za-z0-9+_-]*\d)[A-Za-z0-9+_-]{40,}={0,2}/g,
+    '<b64>',
+  ],
+]
+export const redactPrivate = (s: string) =>
+  REDACTIONS.reduce((text, [pattern, to]) => text.replace(pattern, to), s)
+
 export type CountedLevel = 'error' | 'warn'
 
 export type LogCount = {
@@ -74,7 +105,9 @@ export const enableLogCounting = (on = true) => {
  * "HTTP 500 GET /some/slug" lines group as one.
  */
 export const logGroupLabel = (message: string) => {
-  const firstLine = dbText(message.slice(0, MAX_LABEL_INPUT), MAX_LABEL_INPUT)
+  const firstLine = redactPrivate(
+    dbText(message.slice(0, MAX_LABEL_INPUT), MAX_LABEL_INPUT)
+  )
     .split('\n', 1)[0]
     .trim()
   const tag = /^\[[^\]\s]{1,60}\]/.exec(firstLine)
@@ -171,7 +204,9 @@ export const countLogLine = (
     alertedCount: alerted ? 1 : 0,
     firstAt: now,
     lastAt: now,
-    sample: dbText(message.slice(0, MAX_SAMPLE * 2), MAX_SAMPLE),
+    // Redacted before it is cut to length, from a longer start, so a token
+    // that straddles the cut can't leave a piece behind.
+    sample: dbText(redactPrivate(message.slice(0, MAX_SAMPLE * 4)), MAX_SAMPLE),
   })
 }
 

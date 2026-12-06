@@ -215,6 +215,9 @@ export const resolveMarketMain: APIHandler<
   return {
     result: { message: 'success' },
     continue: async () => {
+      // One final balance per paid user. A cancelled market's creator whose
+      // bonuses it took back isn't in these: the helper announced their
+      // final balance itself, and this would put the earlier one back.
       broadcastUserUpdates(userUpdates)
     },
   }

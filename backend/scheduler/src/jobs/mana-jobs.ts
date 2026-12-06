@@ -1,15 +1,19 @@
 // The main scheduler's jobs that move mana, each with why. A crash can stop
-// one part-way, or leave mana where it shouldn't be until someone looks, so
-// its first crash is an ERROR (an email), as a PERP job's is. Every other
-// job warns first and is an ERROR only if its next run crashes too (see
-// ./helpers.ts). Add a job here when it pays, charges or moves liquidity.
-// Not here, on purpose:
+// one part-way (a query timeout after it paid one recipient leaves the rest
+// unpaid), or leave mana where it shouldn't be until someone looks, so its
+// first crash is an ERROR (an email), whatever the error, even a transient
+// infra one. Every other job warns first and is an ERROR only if its next
+// run crashes too (see ./helpers.ts). Add a job here when it pays, charges,
+// refunds, funds or moves liquidity.
+// Not here, on purpose (checked against ./index.ts, 6 Dec 2026):
 //   - loans and quest rewards: paid by the API (request-loan, claim-free-loan,
 //     repay-loan, complete-quest), not by a job; reset-quests-stats and
 //     reset-betting-streaks only clear counters;
-//   - market creation (sports-*-create): a crash leaves a market unmade,
-//     not mana lost;
-//   - expire-limit-orders: every minute, so a second crash is a minute away;
+//   - update-league computes standings (auto-leagues-cycle pays them);
+//   - poll-poll-resolutions closes polls, which hold no mana;
+//   - check-subscription-expiry only warns (process-membership-renewals
+//     charges), and expire-personalized-mana-offers only flips offer rows;
+//   - expire-limit-orders cancels orders, which hold no mana;
 //   - prize drawings: switched off (commented out in ./index.ts).
 export const MAIN_MANA_JOBS: { [name: string]: string } = {
   'auto-award-bounty':
@@ -23,6 +27,23 @@ export const MAIN_MANA_JOBS: { [name: string]: string } = {
   'sports-f1-resolve': 'resolves F1 markets and pays them out',
   'sports-kickoff-liquidity':
     "withdraws the house's liquidity at kickoff; a run that fails leaves it in play",
+  'sports-live':
+    'settles football-data markets from in-play finals and pays them out',
+  'onboarding-notification':
+    'pays the next-day signup bonuses with their notifications',
+  'autoban-users':
+    'super-bans spam accounts, which can refund or reverse their trades',
+  'sports-create-markets':
+    'creates football-data markets, debiting their antes from the house',
+  'sports-bdl-create':
+    'creates BALLDONTLIE markets, debiting their antes from the house',
+  'sports-bdl-esports-create':
+    'creates esports markets, debiting their antes from the house',
+  'sports-odds-create':
+    'creates Odds API markets, debiting their antes from the house',
+  'sports-odds-create-midday':
+    'creates Odds API markets, debiting their antes from the house',
+  'sports-f1-create': 'creates F1 markets, debiting their antes from the house',
 }
 
 export const isMainManaJob = (name: string) =>

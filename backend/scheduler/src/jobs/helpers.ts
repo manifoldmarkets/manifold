@@ -15,9 +15,11 @@ export type JobContext = {
 // job-crash alert policy (severity>=ERROR) stays quiet: most crashes are
 // isolated (DB pool churn, a brief network loss, one slow provider) and the
 // next scheduled run recovers. It logs ERROR, and emails, when the same job
-// fails twice in a row. Jobs created with alertOnFirstCrash (the perp jobs,
-// which move money) log ERROR on their first crash too, unless the error is a
-// known-transient infra class.
+// fails twice in a row. Jobs created with alertOnFirstCrash (the perp jobs)
+// log ERROR on their first crash too, unless the error is a known-transient
+// infra class; jobs created with alertOnAnyFirstCrash (the main jobs that
+// move mana, ./mana-jobs.ts) log ERROR on their first crash whatever it is:
+// a query timeout after paying one recipient still leaves the rest unpaid.
 //
 // "Twice in a row" has to survive a process restart. Counted only in memory,
 // it reset whenever the container restarted, which for a once-a-day job is
@@ -43,7 +45,7 @@ const consecutiveFailures = new Map<string, number>()
 // Per job: did the previous run start and never finish (threw, or the process
 // died mid-run)? Re-read from scheduler_info at the start of every run.
 const previousRunUnfinished = new Map<string, boolean>()
-const alertsOnFirstCrash = new Set<string>()
+const alertsOnFirstCrash = new Map<string, 'unless-transient' | 'always'>()
 
 /** For tests: forget every job's crash streak. */
 export const resetJobCrashStreaks = () => {
@@ -68,9 +70,11 @@ const DEFAULT_OPTS: CronOptions = {
     const failures = (consecutiveFailures.get(name) ?? 0) + 1
     consecutiveFailures.set(name, failures)
     const repeated = failures > 1 || previousRunUnfinished.get(name) === true
+    const firstCrash = alertsOnFirstCrash.get(name)
     if (
       !repeated &&
-      (!alertsOnFirstCrash.has(name) || isTransientInfraError(err))
+      (firstCrash === undefined ||
+        (firstCrash === 'unless-transient' && isTransientInfraError(err)))
     ) {
       log.warn(`[${name}] Run failed; ERROR if the next run fails too.`, {
         ...details,
@@ -85,8 +89,12 @@ const DEFAULT_OPTS: CronOptions = {
 export type JobOptions = {
   /** The schedule's time zone, if not America/Los_Angeles. */
   timezone?: string
-  /** Log ERROR on the first crash, not only on two in a row. */
+  /** Log ERROR on the first crash, not only on two in a row, unless the
+   * error is a known-transient infra blip. */
   alertOnFirstCrash?: boolean
+  /** Log ERROR on the first crash, whatever the error: for jobs that move
+   * mana, which a crash can leave part-way. */
+  alertOnAnyFirstCrash?: boolean
 }
 
 export function createJob(
@@ -95,7 +103,10 @@ export function createJob(
   fn: (ctx: JobContext) => Promise<void>,
   jobOpts: JobOptions = {}
 ) {
-  if (jobOpts.alertOnFirstCrash) alertsOnFirstCrash.add(name)
+  if (jobOpts.alertOnAnyFirstCrash) alertsOnFirstCrash.set(name, 'always')
+  else if (jobOpts.alertOnFirstCrash)
+    alertsOnFirstCrash.set(name, 'unless-transient')
+  else alertsOnFirstCrash.delete(name)
   const opts = {
     name,
     ...DEFAULT_OPTS,

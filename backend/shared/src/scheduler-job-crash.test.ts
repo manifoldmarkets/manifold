@@ -1,8 +1,9 @@
 // The scheduler's job-crash alert (backend/scheduler/src/jobs/helpers.ts),
 // with croner and scheduler_info stubbed: a job's first crash is a digest
 // WARNING, the next one in a row an ERROR (which emails); jobs created with
-// alertOnFirstCrash (the perp jobs, and the main jobs that move mana) ERROR
-// on the first crash.
+// alertOnFirstCrash (the perp jobs) ERROR on the first crash unless it is a
+// transient infra blip, and jobs created with alertOnAnyFirstCrash (the main
+// jobs that move mana) ERROR on the first crash whatever it is.
 jest.mock('croner', () => ({
   Cron: jest
     .fn()
@@ -108,7 +109,7 @@ it('ERRORs on the first crash of a job that alerts on its first crash, unless th
 
 it('ERRORs on the first crash of a main job that pays out, and only WARNs for one that does not', () => {
   const bounty = job('auto-award-bounty', {
-    alertOnFirstCrash: isMainManaJob('auto-award-bounty'),
+    alertOnAnyFirstCrash: isMainManaJob('auto-award-bounty'),
   })
   bounty.crash(new Error('paid one answer, then failed on the next'))
   expect(error).toHaveBeenCalledWith(
@@ -117,13 +118,26 @@ it('ERRORs on the first crash of a main job that pays out, and only WARNs for on
   )
   error.mockClear()
   const league = job('update-league', {
-    alertOnFirstCrash: isMainManaJob('update-league'),
+    alertOnAnyFirstCrash: isMainManaJob('update-league'),
   })
   league.crash(new Error('boom'))
   expect(error).not.toHaveBeenCalled()
   expect(warn).toHaveBeenCalledWith(
     '[update-league] Run failed; ERROR if the next run fails too.',
     expect.objectContaining({ digest: true })
+  )
+})
+
+it('ERRORs on a mana job’s first crash even when it is a transient infra error', () => {
+  const bounty = job('auto-award-bounty', {
+    alertOnAnyFirstCrash: isMainManaJob('auto-award-bounty'),
+  })
+  // Paid one recipient, then the next query timed out.
+  bounty.crash(new Error('Query read timeout'))
+  expect(warn).not.toHaveBeenCalled()
+  expect(error).toHaveBeenCalledWith(
+    '[auto-award-bounty] Error during job execution.',
+    expect.anything()
   )
 })
 
@@ -143,6 +157,15 @@ it('names only jobs the scheduler registers, each with a reason', () => {
       'sports-kickoff-liquidity',
       'sports-odds-resolve',
       'sports-resolve',
+      'sports-live',
+      'onboarding-notification',
+      'autoban-users',
+      'sports-create-markets',
+      'sports-bdl-create',
+      'sports-bdl-esports-create',
+      'sports-odds-create',
+      'sports-odds-create-midday',
+      'sports-f1-create',
     ])
   )
 })

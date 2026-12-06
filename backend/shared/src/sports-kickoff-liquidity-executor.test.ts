@@ -1061,6 +1061,29 @@ describe('lateness across follow-ups (P2-6)', () => {
       ])
     )
   })
+
+  it('pages it even from a run that never gets to its own checks (wedged or abandoned)', async () => {
+    const { kickoff } = await game('lt3')
+    await setKickoffMode(
+      pg,
+      { target: kickoffGameTarget('lt3'), mode: 'off' },
+      HOUSE
+    )
+    await planKickoffActions(pg, ctx())
+    offset = kickoff + 6 * MIN - Date.now()
+    const run = await runKickoffLiquidity(pg, ctx(), { isCurrent: () => false })
+    expect(run.heartbeat).toBe('')
+    expect(
+      jest
+        .mocked(log.error)
+        .mock.calls.map((c) => String(c[0]))
+        .filter((l) => l.includes('lt3'))
+    ).toEqual([
+      expect.stringMatching(
+        /^\[sports-kickoff-liquidity\] incident: withdrawal missed kickoff on lt3 /
+      ),
+    ])
+  })
 })
 
 describe('the give-up sweep (P3-21)', () => {
@@ -1313,6 +1336,31 @@ describe('a withdrawal that moves nothing (the UFC fights, Dec 2026)', () => {
     expect((await live('n1'))[0].state).toBe('retained')
     expect(nothingRemovableLines('n1')).toEqual([
       `[sports-kickoff-liquidity] nothing removable: n1 wanted Ṁ1000.00 and withdrew nothing; the house's net in the market is Ṁ2000.00; nothing-to-withdraw: every pool side is at its floor`,
+    ])
+  })
+
+  it('emails from the stored result when the commit went through but its reply was lost', async () => {
+    await game('n4')
+    const { work } = await dueWithdrawal('n4')
+    refuseNothingToWithdraw()
+    let lose = true
+    const lossy = {
+      ...client,
+      tx: async (...args: Parameters<typeof client.tx>) => {
+        const result = await client.tx(...args)
+        if (lose && typeof args[0] !== 'function') {
+          lose = false
+          throw new Error('Connection terminated unexpectedly')
+        }
+        return result
+      },
+    } as unknown as SupabaseDirectClient
+    const outcome = await executeKickoffAction(lossy, ctx(), work)
+    expect(outcome).toMatchObject({ state: 'retained' })
+    expect(outcome.detail).toMatch(/reply was lost/)
+    expect((await live('n4'))[0].result).toMatchObject({ houseNet: 2000 })
+    expect(nothingRemovableLines('n4')).toEqual([
+      `[sports-kickoff-liquidity] nothing removable: n4 wanted Ṁ1000.00 and withdrew nothing; the house's net in the market is Ṁ2000.00; nothing-to-withdraw: every pool side is at its floor`,
     ])
   })
 
@@ -1751,5 +1799,73 @@ describe('a hold by the build’s switches (third review, P2-7)', () => {
       (o) => o.kind === 'live' && o.state === 'held'
     )
     expect(held.map((o) => o.contractId)).toEqual(['nm1'])
+  })
+})
+
+describe('a retry that withdraws a refusal’s smaller named amount (round 3)', () => {
+  const attentionLines = (contractId: string) =>
+    jest
+      .mocked(log.error)
+      .mock.calls.map((c) => String(c[0]))
+      .filter((l) => l.includes(`attention: live withdrawal of ${contractId} `))
+
+  it('keeps the amount first wanted, and emails the shortfall after the cap', async () => {
+    await game('nm1')
+    const { work } = await dueWithdrawal('nm1')
+    // A refusal that may pass next time, naming Ṁ100 of the Ṁ1000 wanted.
+    jest.mocked(getLiquidityWithdrawalPlan).mockImplementationOnce(((
+      ...args: Parameters<typeof getLiquidityWithdrawalPlan>
+    ) => ({
+      ok: false,
+      code: 'share-shift',
+      status: 500,
+      message: 'the rows written would move a share',
+      mostWithdrawable: 100,
+      amountAsked: jest
+        .requireActual('common/liquidity-withdrawal')
+        .getLiquidityWithdrawalPlan(...args).amountAsked,
+    })) as never)
+    expect((await executeKickoffAction(pg, ctx(), work)).state).toBe('failed')
+    expect((await live('nm1'))[0].plan).toMatchObject({
+      namedAmount: 100,
+      wanted: 1000,
+    })
+    const outcome = await executeKickoffAction(pg, ctx(), work)
+    expect(outcome.state).toBe('done')
+    expect((await live('nm1'))[0].result).toMatchObject({
+      amount: 100,
+      wanted: 1000,
+      capped: true,
+      attention: true,
+      houseShortfall: 900,
+    })
+    expect(attentionLines('nm1')).toEqual([
+      `[sports-kickoff-liquidity] attention: live withdrawal of nm1 was capped and leaves the house Ṁ1900 in the market, Ṁ900 short of what it asked for`,
+    ])
+  })
+
+  it('stays quiet when the named amount is close to what was wanted', async () => {
+    await game('nm2')
+    const { work } = await dueWithdrawal('nm2')
+    jest.mocked(getLiquidityWithdrawalPlan).mockImplementationOnce(((
+      ...args: Parameters<typeof getLiquidityWithdrawalPlan>
+    ) => ({
+      ok: false,
+      code: 'share-shift',
+      status: 500,
+      message: 'the rows written would move a share',
+      mostWithdrawable: 900,
+      amountAsked: jest
+        .requireActual('common/liquidity-withdrawal')
+        .getLiquidityWithdrawalPlan(...args).amountAsked,
+    })) as never)
+    expect((await executeKickoffAction(pg, ctx(), work)).state).toBe('failed')
+    expect((await executeKickoffAction(pg, ctx(), work)).state).toBe('done')
+    expect((await live('nm2'))[0].result).toMatchObject({
+      amount: 900,
+      capped: true,
+      attention: false,
+    })
+    expect(attentionLines('nm2')).toEqual([])
   })
 })

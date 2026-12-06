@@ -81,7 +81,6 @@ import {
   isMultiCpmm,
   MarketContract,
   MULTI_CPMM_MECHANISMS_SQL,
-  Sports,
 } from 'common/contract'
 import { User } from 'common/user'
 import { HOUR_MS, MINUTE_MS, sleep } from 'common/util/time'
@@ -1032,6 +1031,9 @@ async function withGameReservation<T>(
               id,
               `[sports-odds-resolve] ${id}: serialization failure; run=${runId} stage=${details.stage}. Later ticks may retry. ${error}`
             )
+          } else if (error instanceof FinalChangedError) {
+            // Nothing was written: the next poll reads the final again.
+            log.warn(`[sports-odds-resolve] ${error.message}`, DIGEST_TAG)
           } else {
             log.error(
               `[sports-odds-resolve] ${id}: helper rejected; run=${runId} stage=${details.stage}. Later ticks may retry through guarded writes and transactional resolution; rejection does not prove rollback. ${error}`
@@ -1166,6 +1168,14 @@ async function finishGame(
     sportsLiveUpdatedTime: Date.now(),
     sportsScoreUpdatedTime: scoreUpdatedTime(score.last_update, Date.now()),
   }
+  // The final this run stores, and the only one it may pay from.
+  const observed: StoredFinal = {
+    eventId: d.sportsEventId,
+    sportKey: game.sportKey,
+    home,
+    away,
+    at: patch.sportsLiveUpdatedTime,
+  }
   if (!run.isCurrent()) return
   const written = await writeScorePatch(pg, contract.id, patch, run)
   if (!written || !run.isCurrent()) return
@@ -1204,26 +1214,72 @@ async function finishGame(
             : 'resolution-post-commit'
         )
       },
-      // The winner was mapped to an answer from a read outside the
-      // transaction, and a retry reuses it: check it against this try's
-      // locked answers, and resolve nothing if they now map otherwise (the
-      // next poll maps it again).
+      // The winner was mapped from reads outside the transaction, and an
+      // in-run retry reuses it after a backoff. So each try derives it again
+      // from the row it has locked: the same event, still the final this run
+      // stored, and the answers as they are now. If any of it changed (a
+      // corrected final stored by another writer, a renamed answer), resolve
+      // nothing; the next poll reads the final again.
       (locked) => {
-        const teams = locked as Partial<Sports>
-        const again = isMultiCpmm(locked)
-          ? gameResolution(
-              locked.answers,
-              side,
-              teams.sportsHomeTeam,
-              teams.sportsAwayTeam
-            )
-          : null
-        if (!isEqual(again, args))
-          throw new Error(
-            `answers on ${contract.id} changed since they were read; resolving on the next poll`
-          )
+        if (!isEqual(lockedFinalResolution(locked, observed), args))
+          throw new FinalChangedError(contract.id)
       }
     )
   )
   return true
+}
+
+type StoredFinal = {
+  eventId: string
+  sportKey: string
+  home: number
+  away: number
+  // sportsLiveUpdatedTime of the write: updateSportsScore applies only newer
+  // ones, so a later observation always changes it.
+  at: number
+}
+
+class FinalChangedError extends Error {
+  constructor(contractId: string) {
+    super(
+      `${contractId}: the final or the answers changed since this run read them; resolving nothing, the next poll reads the final again`
+    )
+    this.name = 'FinalChangedError'
+  }
+}
+
+/**
+ * How a game resolves from the market's row as a resolution transaction has
+ * locked it, or null unless that row still holds the final this run stored:
+ * the same event, FINISHED, the same scores and the same observation time.
+ * The winner comes from those stored scores, never from the payload.
+ */
+export function lockedFinalResolution(
+  locked: MarketContract,
+  observed: StoredFinal
+) {
+  if (!isMultiCpmm(locked)) return null
+  const d = locked as unknown as Record<string, unknown>
+  const { sportsHomeScore: home, sportsAwayScore: away } = d
+  if (
+    d.sportsEventId !== observed.eventId ||
+    d.sportsLiveStatus !== 'FINISHED' ||
+    d.sportsLiveUpdatedTime !== observed.at ||
+    home !== observed.home ||
+    away !== observed.away ||
+    typeof home !== 'number' ||
+    typeof away !== 'number' ||
+    !Number.isFinite(home) ||
+    !Number.isFinite(away)
+  )
+    return null
+  const side = home > away ? 'home' : away > home ? 'away' : 'tie'
+  if (side === 'tie' && !canEndLevel(observed.sportKey)) return null
+  const team = (v: unknown) => (typeof v === 'string' ? v : undefined)
+  return gameResolution(
+    locked.answers,
+    side,
+    team(d.sportsHomeTeam),
+    team(d.sportsAwayTeam)
+  )
 }

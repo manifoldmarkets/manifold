@@ -3,7 +3,8 @@
 // grouped by job and [prefix]. Each process counts its own lines in memory
 // (monitoring/log-counts.ts) and flushes them here every five minutes into
 // ops_log_counts, one row per hour, service and group. The main scheduler's
-// send-ops-digest job reads a day of rows and sends the email.
+// send-ops-digest job reads the rows since the last digest that went out
+// (at most 7 days, usually one) and sends the email.
 //
 // Until migration 2026120601_ops_log_counts.sql has run, the table is
 // missing: flushes drop their counts with one INFO line an hour, and logging
@@ -20,7 +21,7 @@
 //   drops the rest, and the email lists 40 groups a section, then a count
 //   of the rest.
 
-import { MINUTE_MS, HOUR_MS } from 'common/util/time'
+import { DAY_MS, MINUTE_MS, HOUR_MS } from 'common/util/time'
 import { groupBy, sortBy, sumBy, uniq } from 'lodash'
 import { log } from './monitoring/log'
 import {
@@ -157,7 +158,18 @@ export type OpsLogCountRow = {
   sample: string
 }
 
-/** The rows for the hours in [start, end). */
+// Each digest that goes out records itself as a row of its own in
+// ops_log_counts: service 'ops-digest', its hour the end of the hours it
+// covered. The next digest starts there, so a day whose send failed is in the
+// next one that goes out. No process flushes under that service, the digest's
+// read leaves it out, and the prune only runs after a send that went out
+// (which has just written a newer one), so the latest is always there.
+export const OPS_DIGEST_SENT_SERVICE = 'ops-digest'
+// A digest covers at most this much: after a week of failed sends, the email
+// says which hours no digest covered rather than growing without bound.
+export const OPS_DIGEST_MAX_WINDOW_MS = 7 * DAY_MS
+
+/** The rows for the hours in [start, end), without the digest's own rows. */
 export const readOpsLogCounts = (
   pg: SupabaseDirectClient,
   start: number,
@@ -168,10 +180,75 @@ export const readOpsLogCounts = (
       `select hour, service, level, job, label, count, alerted_count,
               first_at, last_at, sample
        from ops_log_counts
-       where hour >= $1 and hour < $2`,
-      [new Date(start).toISOString(), new Date(end).toISOString()]
+       where hour >= $1 and hour < $2 and service <> $3`,
+      [
+        new Date(start).toISOString(),
+        new Date(end).toISOString(),
+        OPS_DIGEST_SENT_SERVICE,
+      ]
     )
   )
+
+/** The end of the hours the last digest that went out covered, if any did. */
+export const readOpsDigestSentThrough = (pg: SupabaseDirectClient) =>
+  pg.task({ tag: OPS_LOG_COUNTS_TAG }, async (t) => {
+    const found = await t.oneOrNone<{ sent_through: number | null }>(
+      `select (extract(epoch from max(hour)) * 1000)::bigint as sent_through
+       from ops_log_counts
+       where service = $1`,
+      [OPS_DIGEST_SENT_SERVICE]
+    )
+    const sentThrough = found?.sent_through
+    return typeof sentThrough === 'number' && Number.isFinite(sentThrough)
+      ? sentThrough
+      : undefined
+  })
+
+/** Record a digest that went out, covering the hours up to `end`. */
+export const recordOpsDigestSent = (
+  pg: SupabaseDirectClient,
+  end: number,
+  subject: string,
+  now: number
+) =>
+  pg.task({ tag: OPS_LOG_COUNTS_TAG }, (t) =>
+    t.none(
+      `insert into ops_log_counts
+         (hour, service, key, level, job, label, count, alerted_count,
+          first_at, last_at, sample)
+       values ($1, $2, 'sent', 'warn', 'send-ops-digest', 'digest sent', 1, 0,
+               $3, $3, $4)
+       on conflict (hour, service, key) do update
+         set count = ops_log_counts.count + 1,
+             last_at = excluded.last_at,
+             sample = excluded.sample`,
+      [
+        new Date(end).toISOString(),
+        OPS_DIGEST_SENT_SERVICE,
+        new Date(now).toISOString(),
+        subject,
+      ]
+    )
+  )
+
+/**
+ * The hours the digest ending at `end` covers: from where the last one that
+ * went out stopped, at most 7 days back (`unsentFrom` then marks where the
+ * hours no digest covers begin). With none on record (the first digest) or
+ * one already sent through this hour (a rerun), the last day.
+ */
+export function opsDigestWindow(sentThrough: number | undefined, end: number) {
+  if (
+    sentThrough === undefined ||
+    !Number.isFinite(sentThrough) ||
+    sentThrough >= end
+  )
+    return { start: end - DAY_MS }
+  const earliest = end - OPS_DIGEST_MAX_WINDOW_MS
+  return sentThrough < earliest
+    ? { start: earliest, unsentFrom: sentThrough }
+    : { start: sentThrough }
+}
 
 export const pruneOpsLogCounts = (pg: SupabaseDirectClient) =>
   pg.task({ tag: OPS_LOG_COUNTS_TAG }, (t) =>
@@ -311,9 +388,9 @@ const formatSection = (title: string, groups: DigestGroup[]) => {
  */
 export function buildOpsDigest(
   rows: OpsLogCountRow[],
-  opts: { start: number; end: number }
+  opts: { start: number; end: number; unsentFrom?: number }
 ) {
-  const { start, end } = opts
+  const { start, end, unsentFrom } = opts
   const groups = groupOpsLogCounts(rows)
   const emailed = groups.filter((g) => g.alerted > 0)
   const quietErrors = groups.filter((g) => g.errors > 0 && g.alerted === 0)
@@ -327,7 +404,16 @@ export function buildOpsDigest(
     'emailed group'
   )}, ${plural(errors, 'error')}, ${plural(warnings, 'warning')}`
   const window = `${time(start)} to ${time(end)} UTC`
-  const text =
+  const unsent =
+    unsentFrom === undefined
+      ? []
+      : [
+          `No digest went out for ${time(unsentFrom)} to ${time(
+            start
+          )} UTC, and one covers at most 7 days: those hours are in no digest.`,
+          '',
+        ]
+  const body =
     groups.length === 0
       ? [
           `No errors or digest warnings were logged from ${window}.`,
@@ -351,5 +437,6 @@ export function buildOpsDigest(
         ]
           .join('\n')
           .trimEnd()
+  const text = [...unsent, body].join('\n')
   return { subject, text, groups }
 }

@@ -121,6 +121,8 @@ export const ACTIVE_SPORTS_MARKET_FILTER = `token = 'MANA'
     and resolution is distinct from 'CANCEL'`
 
 export interface ResolveLogEntry {
+  // The market, so a failed settlement can be named in an alert.
+  contractId?: string
   question: string
   result: string
   status: 'resolved' | 'skipped' | 'error'
@@ -585,6 +587,7 @@ export async function resolveTournamentMarketsForMatches(
       skipped++
       log.push({
         question: market.question,
+        contractId: market.id,
         result: 'Match not finished yet',
         status: 'skipped',
       })
@@ -596,6 +599,7 @@ export async function resolveTournamentMarketsForMatches(
       skipped++
       log.push({
         question: market.question,
+        contractId: market.id,
         result: 'No winner recorded',
         status: 'skipped',
       })
@@ -620,6 +624,7 @@ export async function resolveTournamentMarketsForMatches(
           : 'Draw'
       log.push({
         question: market.question,
+        contractId: market.id,
         result: `No answer matching "${winningText}"`,
         status: 'error',
       })
@@ -630,6 +635,7 @@ export async function resolveTournamentMarketsForMatches(
       resolved++
       log.push({
         question: market.question,
+        contractId: market.id,
         result: `Would resolve → ${winningAnswer.text}`,
         status: 'resolved',
       })
@@ -648,6 +654,7 @@ export async function resolveTournamentMarketsForMatches(
         errors++
         log.push({
           question: market.question,
+          contractId: market.id,
           result: 'Contract not found in DB',
           status: 'error',
         })
@@ -696,6 +703,7 @@ export async function resolveTournamentMarketsForMatches(
       resolved++
       log.push({
         question: market.question,
+        contractId: market.id,
         result: winningAnswer.text,
         status: 'resolved',
       })
@@ -703,6 +711,7 @@ export async function resolveTournamentMarketsForMatches(
       errors++
       log.push({
         question: market.question,
+        contractId: market.id,
         result: e instanceof Error ? e.message : String(e),
         status: 'error',
       })

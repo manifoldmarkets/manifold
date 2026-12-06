@@ -32,7 +32,10 @@ function loadJob(feeds: FeedDef[]) {
     'common/util/time': { MINUTE_MS },
     'common/perps/oracle': { normalizeOraclePointBatch: jest.fn() },
     'shared/oracle': { insertOraclePrices: jest.fn() },
-    'shared/oracle-clock': { databaseOracleClock: () => async () => 0 },
+    'shared/oracle-clock': {
+      databaseOracleClock: () => async () => 0,
+      isOracleClockError: () => false,
+    },
     'shared/oracle-feeds': {
       ORACLE_FEEDS: feeds,
       // The real helper's definition, inlined: the job must consult it.

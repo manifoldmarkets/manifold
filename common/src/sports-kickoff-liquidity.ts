@@ -1187,6 +1187,19 @@ export const getKickoffPoolsAfter = (
 // of what the plan already split (credits, held-back excesses), and the
 // house's shares of the shortfall and of the value left, by the LP shares
 // the plan says it held.
+// Whether a capped withdrawal leaves enough of the house's mana in play for
+// a person to look now: over ATTENTION_HOUSE_NET still in the market, or
+// over ATTENTION_HOUSE_SHORTFALL short of what it first wanted. Computed once
+// the final cap is known (a refusal's named amount is a cap too).
+export const isKickoffAttention = (r: {
+  capped: boolean
+  houseNetLeft: number
+  houseShortfall: number
+}) =>
+  r.capped &&
+  (r.houseNetLeft > ATTENTION_HOUSE_NET ||
+    r.houseShortfall > ATTENTION_HOUSE_SHORTFALL)
+
 export function buildKickoffWithdrawalResult(args: {
   plan: LiquidityWithdrawalPlan
   evaluation: KickoffEvaluation
@@ -1305,10 +1318,7 @@ export function buildKickoffWithdrawalResult(args: {
     valueLeft: after.valueLeft,
     houseValueLeft,
     priceImpact: after.priceImpact,
-    attention:
-      capped &&
-      (houseNetLeft > ATTENTION_HOUSE_NET ||
-        houseShortfall > ATTENTION_HOUSE_SHORTFALL),
+    attention: isKickoffAttention({ capped, houseNetLeft, houseShortfall }),
     switchesOff: evaluation.switchesOff,
     request: evaluation.request,
     // Paid after the earliest known start: late, whatever the margin.

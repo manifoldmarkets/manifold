@@ -1,16 +1,22 @@
-// Daily at 20:30 UTC on the main scheduler: the ops digest of the last day's
-// ERROR lines and digest WARNINGs (see shared/ops-digest.ts), emailed on
-// prod and logged on dev. It covers the 24 whole hours before this one, so
-// consecutive digests neither overlap nor leave a gap, and every process has
-// flushed those hours by the time it runs.
+// Daily at 20:30 UTC on the main scheduler: the ops digest of ERROR lines and
+// digest WARNINGs (see shared/ops-digest.ts), emailed on prod and logged on
+// dev. It covers the whole hours from where the last digest that went out
+// stopped up to this one (usually the last 24; after a failed send, every
+// hour since the last one that went out, up to 7 days), so digests neither
+// overlap nor leave a gap, and every process has flushed those hours by the
+// time it runs.
 
-import { DAY_MS, HOUR_MS } from 'common/util/time'
+import { HOUR_MS } from 'common/util/time'
+import { DIGEST_TAG } from 'shared/monitoring/log-counts'
 import {
   buildOpsDigest,
   isMissingTable,
   OPS_DIGEST_EMAIL,
+  opsDigestWindow,
   pruneOpsLogCounts,
+  readOpsDigestSentThrough,
   readOpsLogCounts,
+  recordOpsDigestSent,
 } from 'shared/ops-digest'
 import { sendTextEmail } from 'shared/send-email'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
@@ -18,11 +24,12 @@ import { isProd, log } from 'shared/utils'
 
 export async function sendOpsDigest() {
   const pg = createSupabaseDirectClient()
-  const end = Math.floor(Date.now() / HOUR_MS) * HOUR_MS
-  const start = end - DAY_MS
-  let rows
+  const now = Date.now()
+  const end = Math.floor(now / HOUR_MS) * HOUR_MS
+  let rows, window
   try {
-    rows = await readOpsLogCounts(pg, start, end)
+    window = opsDigestWindow(await readOpsDigestSentThrough(pg), end)
+    rows = await readOpsLogCounts(pg, window.start, end)
   } catch (error) {
     if (!isMissingTable(error)) throw error
     log.warn(
@@ -30,14 +37,26 @@ export async function sendOpsDigest() {
     )
     return
   }
-  const { subject, text } = buildOpsDigest(rows, { start, end })
+  const { subject, text } = buildOpsDigest(rows, { ...window, end })
   if (isProd()) {
     // sendTextEmail returns null when Mailgun refuses it: fail the run (the
-    // job-crash alert), and keep the rows.
+    // job-crash alert), and keep the rows. Nothing is recorded, so the next
+    // digest covers these hours too.
     const sent = await sendTextEmail(OPS_DIGEST_EMAIL, subject, text)
     if (sent == null) throw new Error(`[ops-digest] not sent: ${subject}`)
   } else {
     log.info(`[ops-digest] not emailed on dev: ${subject}\n\n${text}`)
+  }
+  try {
+    await recordOpsDigestSent(pg, end, subject, now)
+  } catch (error) {
+    // It went out: the next digest repeats these hours, and that's all.
+    log.warn(
+      `[ops-digest] sent, but not recorded, so the next digest repeats these hours: ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+      DIGEST_TAG
+    )
   }
   await pruneOpsLogCounts(pg)
 }

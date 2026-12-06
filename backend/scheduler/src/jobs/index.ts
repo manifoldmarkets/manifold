@@ -107,10 +107,13 @@ const PERP_JOB_NAMES = new Set([
   'update-fear-greed',
 ])
 
-// Whether a job's first crash is an ERROR: the PERP jobs and the main
-// scheduler's mana jobs (./mana-jobs.ts).
-const alertsOnFirstCrash = (name: string) =>
-  PERP_JOB_NAMES.has(name) || isMainManaJob(name)
+// Whether a job's first crash is an ERROR: a PERP job's unless the error is
+// a transient infra blip, and a main mana job's (./mana-jobs.ts) whatever it
+// is.
+const firstCrashOptions = (name: string): JobOptions => ({
+  alertOnFirstCrash: PERP_JOB_NAMES.has(name),
+  alertOnAnyFirstCrash: isMainManaJob(name),
+})
 
 export function getSchedulerJobSet(): SchedulerJobSet {
   const raw = process.env.SCHEDULER_JOBS ?? 'all'
@@ -138,8 +141,9 @@ export function createJobs(jobSet: SchedulerJobSet) {
   // would leave excluded jobs live.
   //
   // A crash of a PERP job or of a main job in MAIN_MANA_JOBS (./mana-jobs.ts)
-  // alerts on the first crash (they move money); any other job's alerts only
-  // if its next run crashes too (see ./helpers.ts).
+  // alerts on the first crash (they move money; a mana job's even on a
+  // transient error); any other job's alerts only if its next run crashes
+  // too (see ./helpers.ts).
   const createJob = (
     name: string,
     schedule: string | null,
@@ -148,7 +152,7 @@ export function createJobs(jobSet: SchedulerJobSet) {
   ) =>
     jobSet === 'all' || PERP_JOB_NAMES.has(name) === (jobSet === 'perps')
       ? createCronJob(name, schedule, fn, {
-          alertOnFirstCrash: alertsOnFirstCrash(name),
+          ...firstCrashOptions(name),
           ...opts,
         })
       : null
