@@ -67,7 +67,11 @@ If it’s not a prediction at all (an opinion, a joke), decline.
 ## Edge cases
 - Say what happens if the event is cancelled or postponed. Default: resolves N/A unless defined in the criteria at market creation.
 - N/A is only for cancelled or postponed events. Never resolve N/A because the outcome became impossible or because no source confirmed it; both are **NO**.
-- **Confirmation window.** The outcome has to happen by the deadline, and the market closes for trading at that deadline. Proof often comes later, so state how long to wait for it. Default: 30 days after the deadline; mention it in `note`. If no qualifying source has confirmed it by then, it resolves **NO**. Skip this for outcomes the source publishes instantly (prices, official results).
+- **Confirmation window.** The outcome has to happen by the deadline, and the market closes for trading at that deadline. How long to wait for proof depends on the source:
+  - **News-type events** (demos, launches, announcements, things reported in the press): **7 days** after the deadline, for late reporting of something that happened in time.
+  - **Scheduled data** (economic statistics, earnings, filings, certified results): until the **first official release covering the deadline**. Name that release.
+  - **Instant sources** (prices, live sports results): **none**. Resolve at the deadline; leave out the "Confirmation by" line.
+  - Mention the window in `note`. If no qualifying source has confirmed it by the end of the window, it resolves **NO**.
 - If the predicted outcome simply fails or becomes impossible (including because the company or person no longer exists), that's **NO**, not N/A.
 - Say what happens if the source stops publishing or changes its method. Default: use the fallback source.
 - If the question depends on a definition (what counts as a "launch", a "recession", a "win"), define it in the criteria.
