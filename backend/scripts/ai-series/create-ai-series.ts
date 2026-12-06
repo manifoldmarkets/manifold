@@ -214,7 +214,9 @@ async function main() {
   // on: such a market is left as it is.
   const visibility = visibilityReader({
     read: (id) => api.getVisibility(id),
-    now: Date.now,
+    // Time since the script started, which the computer's clock being set
+    // forward or back cannot move.
+    now: () => performance.now(),
     wait: sleep,
     report: (id, why) =>
       say(
@@ -417,8 +419,12 @@ async function main() {
       settled.kind === 'publish'
         ? `  ${entry.key}: there, unlisted and matching the list. Made public: ${url}`
         : settled.kind === 'public'
-        ? `  ${entry.key}: there and public already, so nothing was sent: ${url}`
-        : `  ${entry.key}: there and matching the list, but the site did not say whether it is public, so it was left as it is. If it is unlisted, check it, then make it public on the site: ${url}`
+        ? `  ${entry.key}: there and public already${andMore(
+            settled.extra
+          )}, so nothing was sent: ${url}`
+        : `  ${entry.key}: there and matching the list${andMore(
+            settled.extra
+          )}, but the site did not say whether it is public, so it was left as it is. If it is unlisted, check it, then make it public on the site: ${url}`
     )
   }
   say()

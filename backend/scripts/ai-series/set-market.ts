@@ -413,6 +413,8 @@ const VISIBILITY_GAP_MS = VISIBILITY_KEPT_MS + 500
 //     is then left as it is, and the run goes on to the next one.
 export function visibilityReader(deps: {
   read: (id: string) => Promise<string | undefined>
+  // Milliseconds on a clock that only runs forward. Not the time of day:
+  // that can be set ahead, which would cut the wait short.
   now: () => number
   wait: (ms: number) => Promise<void>
   report: (id: string, why: string) => void
