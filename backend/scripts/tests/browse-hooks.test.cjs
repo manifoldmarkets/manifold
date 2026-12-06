@@ -928,6 +928,7 @@ async function sidebarLinks({ user = null, isMobile = false } = {}) {
     'web/components/notifications-icon': stubs,
     'web/hooks/use-admin': { useAdminOrMod: () => false },
     'web/hooks/use-api-getter': { useAPIGetter: () => ({ data: undefined }) },
+    'web/hooks/use-jobs-new-badge': { useJobsNewBadge: () => false },
     'web/hooks/use-theme': {
       useTheme: () => ({ theme: 'auto', setTheme: Stub }),
     },

@@ -32,6 +32,10 @@ import {
 } from 'shared/calculate-mana-stats'
 import { getFeedConversionScores } from 'shared/feed-analytics'
 import { getSurfaceFunnelsForDay } from 'shared/surface-funnel-analytics'
+import {
+  SURFACE_FUNNELS_VERSION,
+  SURFACE_FUNNELS_VERSION_KEY,
+} from 'common/stat-surfaces'
 import { buildArray } from 'common/util/array'
 import { type Tables } from 'common/supabase/utils'
 import { recalculateAllUserPortfolios } from 'shared/mana-supply'
@@ -1085,15 +1089,26 @@ async function updateConversionScores(
   await bulkUpsertStats(pg, scores)
 }
 
+const MAX_FUNNEL_DAY_FAILURES = 2
+
 // Sports, Midterms and Perps page funnels (daily_surface_funnels). A finished
 // LA day's events never change, and each day reads a full day of user_events
 // (~6s, ~80MB from disk on prod in 2026-10), so only days with no row yet are
 // computed: normally just yesterday. The window covers [start, end) and the
 // last MAX_RECOVERY_DAYS, so a timeout or a missed run is repaired by the next
-// run without widening the rest of the stats run. To recompute a day, delete
-// its row first. Today is never computed, even if `end` (from the manual
-// script) is later, since a stored partial day would never be redone. One day
-// per query and per upsert, so a timeout keeps the days already written.
+// run without widening the rest of the stats run. A row stored under an older
+// SURFACE_FUNNELS_VERSION counts as missing, so the first run after the
+// funnels gain a field redoes the window once (about 30 days) and older days
+// keep null for that field. Days with no row go first, newest first, so a
+// stored day that keeps timing out can't hold up yesterday's. To recompute
+// any other day, delete its row first. Today is never computed, even if `end`
+// (from the manual script) is later, since a stored partial day would never
+// be redone. One day per query and per upsert, so a timeout keeps the days
+// already written. A day that fails is skipped, so the days after it still
+// get done, and the run then fails at the end so it shows; a second failed
+// day stops the run, since by then the database is the trouble, not the day.
+// The upsert never replaces a row stored under a newer version, in case an
+// older build of this job is still running.
 async function updateSurfaceFunnels(
   pg: SupabaseDirectClient,
   start: string,
@@ -1106,27 +1121,54 @@ async function updateSurfaceFunnels(
     from generate_series(
       least($1::date, $2::date - $3::int), $2::date - 1, interval '1 day'
     ) d
-    where not exists (
-      select 1 from daily_surface_funnels f where f.start_date = d::date
-    )
-    order by 1`,
-    [start, end, MAX_RECOVERY_DAYS],
+    left join daily_surface_funnels f on f.start_date = d::date
+    where
+      f.start_date is null
+      or coalesce((f.funnels->>$4)::int, 1) < $5
+    order by (f.start_date is not null), d desc`,
+    [
+      start,
+      end,
+      MAX_RECOVERY_DAYS,
+      SURFACE_FUNNELS_VERSION_KEY,
+      SURFACE_FUNNELS_VERSION,
+    ],
     (r) => r.day as string
   )
   log(`calculate page funnels for ${days.length} day(s)`)
+  const failed: string[] = []
   for (const day of days) {
+    if (failed.length >= MAX_FUNNEL_DAY_FAILURES) break
     const next = dayjs(day).add(1, 'day').format('YYYY-MM-DD')
-    const funnels = await withChunkTimeout(pg, (tx) =>
-      getSurfaceFunnelsForDay(tx, day, next)
-    )
-    await pg.none(
-      `insert into daily_surface_funnels (start_date, funnels)
-      values ($1, $2)
-      on conflict (start_date) do update
-        set funnels = excluded.funnels, updated_time = now()`,
-      [day, funnels]
-    )
+    try {
+      const funnels = await withChunkTimeout(pg, (tx) =>
+        getSurfaceFunnelsForDay(tx, day, next)
+      )
+      await pg.none(
+        `insert into daily_surface_funnels (start_date, funnels)
+        values ($1, $2)
+        on conflict (start_date) do update
+          set funnels = excluded.funnels, updated_time = now()
+          where coalesce((daily_surface_funnels.funnels->>$3)::int, 1) <= $4`,
+        [
+          day,
+          {
+            ...funnels,
+            [SURFACE_FUNNELS_VERSION_KEY]: SURFACE_FUNNELS_VERSION,
+          },
+          SURFACE_FUNNELS_VERSION_KEY,
+          SURFACE_FUNNELS_VERSION,
+        ]
+      )
+    } catch (error) {
+      failed.push(day)
+      log.warn(`[update-stats] could not compute page funnels for ${day}`, {
+        error: error instanceof Error ? error.message : String(error),
+      })
+    }
   }
+  if (failed.length > 0)
+    throw new Error(`page funnels failed for ${failed.join(', ')}`)
 }
 
 const retention = (
