@@ -62,8 +62,10 @@ async function realReply(text, tweetId) {
     console.log(`[dry run] would reply to ${tweetId} (as ${fakeId}):\n${text}\n`);
     return fakeId;
   }
+  const logPosted = (id, t) => console.log(`replied ${id} to ${tweetId} (${t.length} chars): ${t.split('\n')[0].slice(0, 80)}`);
   try {
     const res = await x.v2.reply(text, tweetId);
+    logPosted(res.data.id, text);
     return res.data.id;
   } catch (e) {
     // X refuses a post identical to an earlier one ("Scrapped it.", a limit message). Add the time
@@ -71,6 +73,7 @@ async function realReply(text, tweetId) {
     if (!/duplicate/i.test(JSON.stringify(e.data ?? e.message))) throw e;
     const time = new Date().toLocaleTimeString('en-US', { timeZone: 'America/New_York', hour: 'numeric', minute: '2-digit' });
     const res = await x.v2.reply(`${text}\n\n(${time} ET)`, tweetId);
+    logPosted(res.data.id, text);
     return res.data.id;
   }
 }
