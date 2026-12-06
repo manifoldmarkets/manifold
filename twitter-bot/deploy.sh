@@ -9,6 +9,8 @@
 #   X_API_KEY, X_API_SECRET, X_ACCESS_TOKEN, X_ACCESS_SECRET   (the @AskManifold X app)
 #   ACCOUNTS_DEV, ACCOUNTS_PROD   who can use it, and the Manifold account each person's markets
 #                                 go on, as JSON: {"TestManifold": "<Manifold API key>", ...}
+# Optional: STRANGER_REPLY="..." ./deploy.sh dev  sets what people who aren't on the list are told,
+# once per account. Unset (the default) = the bot says nothing to them.
 # The Anthropic key is Manifold's shared ANTHROPIC_API_KEY secret in dev-mantic-markets,
 # which the bot's service account has been given read access to.
 set -euo pipefail
@@ -45,7 +47,7 @@ gcloud run deploy askmanifold-${ENV} --quiet \
        --project ${PROJECT} \
        --region ${REGION} \
        --service-account ${SERVICE_ACCOUNT} \
-       --set-env-vars MANIFOLD_API_URL=${MANIFOLD_API_URL},LONG_POSTS=${LONG_POSTS:-true},DRY_RUN=false \
+       --set-env-vars "^|^MANIFOLD_API_URL=${MANIFOLD_API_URL}|LONG_POSTS=${LONG_POSTS:-true}|DRY_RUN=false|STRANGER_REPLY=${STRANGER_REPLY:-}" \
        --set-secrets X_API_KEY=X_API_KEY:latest,X_API_SECRET=X_API_SECRET:latest,X_ACCESS_TOKEN=X_ACCESS_TOKEN:latest,X_ACCESS_SECRET=X_ACCESS_SECRET:latest,ACCOUNTS=${ACCOUNTS_SECRET}:latest,ANTHROPIC_API_KEY=${ANTHROPIC_SECRET} \
        --cpu 1 \
        --memory 512Mi \

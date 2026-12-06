@@ -12,6 +12,8 @@ const {
   POLL_SECONDS = '90',
   MAX_DRAFTS_PER_DAY = '40',  // Claude drafts (proposals, questions, declines) per day, all accounts
   MAX_MARKETS_PER_DAY = '10', // markets created per day, all accounts
+  // What to tell someone who isn't on the list, once per account ever. Empty = say nothing.
+  STRANGER_REPLY = '',
   STATE_FILE = './state.json',
 } = process.env;
 
@@ -98,7 +100,13 @@ async function respond(state, d, convo, replyToId) {
 export async function handleMention(state, m, includes, users) {
   const author = users.get(m.author_id);
   const apiKey = keyFor(author?.username);
-  if (!apiKey) return; // not on the list: ignore
+  if (!apiKey) { // not on the list
+    state.greeted ??= [];
+    if (!STRANGER_REPLY || state.greeted.includes(m.author_id)) return;
+    state.greeted.push(m.author_id);
+    await reply(STRANGER_REPLY, m.id);
+    return;
+  }
 
   const parentRef = m.referenced_tweets?.find(r => r.type === 'replied_to');
   let text = stripHandles(fullText(m));
