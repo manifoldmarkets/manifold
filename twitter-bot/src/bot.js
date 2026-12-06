@@ -54,7 +54,7 @@ function saveState(s) {
 }
 
 // Posts a reply and returns the new tweet's id.
-async function reply(text, tweetId) {
+async function realReply(text, tweetId) {
   if (dryRun) {
     const fakeId = `dry-${Date.now()}`;
     console.log(`[dry run] would reply to ${tweetId} (as ${fakeId}):\n${text}\n`);
@@ -80,6 +80,10 @@ function stripHandles(text) {
 }
 
 const PENDING_DAYS = 7;
+// Everything that reaches outside (X, Claude, Manifold) goes through here, so the rehearsal
+// test (test/flows.test.js) can swap in fakes.
+export const deps = { reply: realReply, draftMarket, createMarket, botId: null };
+const reply = (...a) => deps.reply(...a);
 const startedAt = Date.now();
 
 // Post the bot's response (proposal, question or decline). All three wait for his reply
@@ -91,7 +95,7 @@ async function respond(state, d, convo, replyToId) {
   state.pending[postedId] = { ...convo, last: d, key, at: Date.now() };
 }
 
-async function handleMention(state, m, includes, users) {
+export async function handleMention(state, m, includes, users) {
   const author = users.get(m.author_id);
   const apiKey = keyFor(author?.username);
   if (!apiKey) return; // not on the list: ignore
@@ -126,7 +130,7 @@ async function handleMention(state, m, includes, users) {
       if (answer === 'yes') {
         let url;
         useToday(state, 'markets', "I've hit today's limit for new markets. Reply \"yes\" again tomorrow and I'll create it.");
-        try { url = await createMarket(last, tweetUrl, key, apiKey, { text: sourceText, author: who?.author, postedAt: who?.postedAt }); }
+        try { url = await deps.createMarket(last, tweetUrl, key, apiKey, { text: sourceText, author: who?.author, postedAt: who?.postedAt }); }
         catch (e) { throw new Failed(e, `Couldn't create the market: ${e.message}`.slice(0, 200) + ' Reply "yes" to try again.'); }
         delete state.pending[parentRef.id];
         console.log(`created: ${last.question} -> ${url}`);
@@ -146,7 +150,7 @@ async function handleMention(state, m, includes, users) {
     const history = [...pending.history, { bot: last, author: text }];
     let d;
     useToday(state, 'drafts', "I've hit today's limit for drafts. Send your reply again tomorrow.");
-    try { d = await draftMarket(sourceText, tweetUrl, history, who); }
+    try { d = await deps.draftMarket(sourceText, tweetUrl, history, who); }
     catch (e) { throw new Failed(e, "Something went wrong on my end drafting that. Send your reply again and I'll retry."); }
     await respond(state, d, { sourceText, tweetUrl, history, requesterId, who }, m.id);
     delete state.pending[parentRef.id];
@@ -160,6 +164,9 @@ async function handleMention(state, m, includes, users) {
   const sourceRef = quoteRef ?? parentRef;
   const parent = sourceRef && includes.find(t => t.id === sourceRef.id);
   const source = parent ?? m;
+  // A reply under one of the bot's own finished tweets ("Market's up", an expired proposal)
+  // isn't a new prediction; ignore it instead of drafting a market about the bot's own words.
+  if (parent && deps.botId && parent.author_id === deps.botId) return;
   const requestNote = parent ? text : '';
   const who = {
     author: users.get(source.author_id)?.username ?? 'unknown',
@@ -172,7 +179,7 @@ async function handleMention(state, m, includes, users) {
 
   let d;
   useToday(state, 'drafts', "I've hit today's limit for drafts. Tag me again tomorrow.");
-  try { d = await draftMarket(sourceText, tweetUrl, [], who); }
+  try { d = await deps.draftMarket(sourceText, tweetUrl, [], who); }
   catch (e) { throw new Failed(e, "Something went wrong on my end drafting that. Tag me again and I'll retry."); }
   await respond(state, d, { sourceText, tweetUrl, history: [], requesterId: m.author_id, who }, m.id);
 }
@@ -239,6 +246,7 @@ async function main() {
   }
   console.log(`running as @${me.username}, listening for ${Object.keys(accounts).map(h => '@' + h).join(', ')}, ` +
     `Manifold ${manifoldIsDev ? 'DEV' : 'PRODUCTION'}${longPosts ? ', long posts' : ''}${dryRun ? ', DRY RUN' : ''}`);
+  deps.botId = me.id;
   const state = loadState();
   for (;;) {
     try { await poll(me, state); }
@@ -250,8 +258,8 @@ async function main() {
 // Cloud Run needs the container to answer HTTP on $PORT to count it as healthy. Only when
 // deployed (PORT is set); running locally with `npm start` skips it. Same idea as
 // backend/discord-bot/src/server.ts.
-if (process.env.PORT) {
+if (process.env.PORT && !process.env.ASKMANIFOLD_TEST) {
   http.createServer((req, res) => res.end('AskManifold bot is running')).listen(Number(process.env.PORT), '0.0.0.0');
 }
 
-main();
+if (!process.env.ASKMANIFOLD_TEST) main();

@@ -5,7 +5,8 @@
   "scripts": {
     "start": "node src/bot.js",
     "try": "node src/try.js",
-    "batch": "node src/batch.js"
+    "batch": "node src/batch.js",
+    "test": "node --test test/flows.test.js"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.4.0",
