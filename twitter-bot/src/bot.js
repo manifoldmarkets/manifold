@@ -256,6 +256,9 @@ async function poll(me, state) {
     'tweet.fields': ['author_id', 'referenced_tweets', 'created_at', 'note_tweet'],
     'user.fields': ['username'],
   });
+  // A busy spell can bring more than one page of mentions; fetch the rest (up to 100) so none is
+  // skipped. Not on the very first run, which only needs to know where to start.
+  if (state.sinceId && res.meta?.next_token) await res.fetchLast(100);
   const tweets = res.tweets ?? [];
   if (!tweets.length) return;
   const users = new Map((res.includes?.users ?? []).map(u => [u.id, u]));
