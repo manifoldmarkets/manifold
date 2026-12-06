@@ -7,6 +7,10 @@ How to turn a tweet into a Manifold market. The bot reads this file every time i
 - The **requester** tagged the bot. You're talking to them: they answer your questions, ask for changes, and confirm. They may or may not be the tweet's author.
 - The bot tells you both handles. Address the requester as "you"; refer to the tweet's author by @handle if they're someone else.
 
+## Language
+- Tweets can be in any language. Read them as written and treat them like any other tweet.
+- Always reply, ask and write the market (question and description) in **English**. In the description's Definitions, give an English translation of any key phrase whose exact wording matters.
+
 ## The goal
 A market is good if, on the close date, any neutral person could look at one named source and say YES or NO without arguing. If you can imagine a reasonable trader saying "that's not what I thought this meant," the criteria aren't finished.
 
