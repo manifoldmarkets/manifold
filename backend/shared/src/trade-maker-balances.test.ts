@@ -306,16 +306,19 @@ const useMarket = (market: Market) => {
   return { trans, balancesWritten }
 }
 
-const bet = async (body: {
-  answerId?: string
-  outcome: 'YES' | 'NO'
-  amount: number
-  limitProb?: number
-}) => {
+const bet = async (
+  body: {
+    answerId?: string
+    outcome: 'YES' | 'NO'
+    amount: number
+    limitProb?: number
+  },
+  isApi = false
+) => {
   const { result } = await placeBetMain(
     { contractId: 'market', ...body } as Parameters<typeof placeBetMain>[0],
     'taker',
-    false
+    isApi
   )
   return result
 }
@@ -559,6 +562,57 @@ describe("maker balances in a trade's transaction", () => {
       const maker = balancesWritten().find((user) => user.id === 'maker')
       expect(maker?.balance).toBeCloseTo(-5, 8)
     })
+  })
+})
+
+// A trader's first bet on a market pays its creator a bonus, unless it came
+// through the API. The check read the calculated bet, which never says, so
+// until December 2026 every API trader's first bet paid one.
+describe("the creator's bonus for a new trader", () => {
+  beforeEach(() => jest.clearAllMocks())
+
+  const creatorPaid = (balancesWritten: () => { id: string }[]) =>
+    balancesWritten().some((user) => user.id === 'creator')
+
+  it('is paid for a bet placed on the site', async () => {
+    const { balancesWritten } = useMarket({
+      contract: binaryMarket(),
+      answers: [],
+      orders: [],
+    })
+    await bet({ outcome: 'YES', amount: 10 })
+    expect(creatorPaid(balancesWritten)).toBe(true)
+  })
+
+  it('is not paid for a bet placed through the API', async () => {
+    const { trans, balancesWritten } = useMarket({
+      contract: binaryMarket(),
+      answers: [],
+      orders: [],
+    })
+    const result = await bet({ outcome: 'YES', amount: 10 }, true)
+    expect(result.amount).toBeCloseTo(10, 8)
+    expect(trans.multi).toHaveBeenCalledTimes(1)
+    expect(creatorPaid(balancesWritten)).toBe(false)
+  })
+
+  it('is not paid for an API bet on a market whose answers sum to one', async () => {
+    const answers = largestCompanyAnswers()
+    const { balancesWritten } = useMarket({
+      contract: sumToOneMarket(answers),
+      answers,
+      orders: [],
+    })
+    await bet({ answerId: 'answer1', outcome: 'NO', amount: 50 }, true)
+    expect(creatorPaid(balancesWritten)).toBe(false)
+    jest.clearAllMocks()
+    const site = useMarket({
+      contract: sumToOneMarket(answers),
+      answers,
+      orders: [],
+    })
+    await bet({ answerId: 'answer1', outcome: 'NO', amount: 50 })
+    expect(creatorPaid(site.balancesWritten)).toBe(true)
   })
 })
 

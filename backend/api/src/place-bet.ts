@@ -483,7 +483,7 @@ export const executeNewBetResult = async (
     const { balanceUpdate, txnQuery } = getUniqueBettorBonusQuery(
       contract,
       user,
-      newBet,
+      candidateBet,
       creator
     )
     if (balanceUpdate) {

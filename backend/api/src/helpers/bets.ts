@@ -603,7 +603,9 @@ export const getMakerIdsFromBetResult = (result: NewBetResult) => {
 export const getUniqueBettorBonusQuery = (
   contract: MarketContract,
   bettor: User,
-  bet: CandidateBet,
+  // The bet as written, which says whether it came through the API. The
+  // calculated bet doesn't, and with it every API bet paid a bonus.
+  bet: CandidateBet & { isApi: boolean },
   creator?: User // Optional: pass creator to check their bonus eligibility
 ) => {
   const { answerId, isRedemption, isApi } = bet
