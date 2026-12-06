@@ -38,9 +38,9 @@ if [ -n "$(git status --porcelain -- . 2>/dev/null)" ]; then
   exit 1
 fi
 
-gcloud builds submit . --tag ${IMAGE} --project ${PROJECT}
+gcloud builds submit . --tag ${IMAGE} --project ${PROJECT} --quiet
 
-gcloud run deploy askmanifold-${ENV} \
+gcloud run deploy askmanifold-${ENV} --quiet \
        --image ${IMAGE} \
        --project ${PROJECT} \
        --region ${REGION} \
