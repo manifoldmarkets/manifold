@@ -25,9 +25,6 @@ import { createSupabaseDirectClient } from 'shared/supabase/init'
 import { runTxnOutsideBetQueue } from 'shared/txn/run-txn'
 import { getUser } from 'shared/utils'
 
-const mocked = <T extends (...args: any[]) => any>(fn: T) =>
-  fn as unknown as jest.MockedFunction<T>
-
 const SECRET = 'secret'
 
 // A trader's first filled order on a public perp, and the database's answers
@@ -60,14 +57,16 @@ const useOrder = (isApi: boolean) => {
       : null
   )
   const tx = { oneOrNone: read, none: jest.fn(async () => null) }
-  mocked(createSupabaseDirectClient).mockReturnValue({
+  jest.mocked(createSupabaseDirectClient).mockReturnValue({
     tx: async (fn: (t: typeof tx) => Promise<unknown>) => fn(tx),
     oneOrNone: jest.fn(async () => null),
   } as unknown as ReturnType<typeof createSupabaseDirectClient>)
-  mocked(getUser).mockImplementation(
-    async (id: string) =>
-      ({ id, username: id } as unknown as Awaited<ReturnType<typeof getUser>>)
-  )
+  jest
+    .mocked(getUser)
+    .mockImplementation(
+      async (id: string) =>
+        ({ id, username: id } as unknown as Awaited<ReturnType<typeof getUser>>)
+    )
   return { tx }
 }
 
@@ -84,14 +83,17 @@ const run = () =>
 describe("a perp creator's bonus for a new trader", () => {
   const saved = process.env.API_SECRET
   beforeAll(() => (process.env.API_SECRET = SECRET))
-  afterAll(() => (process.env.API_SECRET = saved))
+  afterAll(() => {
+    if (saved === undefined) delete process.env.API_SECRET
+    else process.env.API_SECRET = saved
+  })
   beforeEach(() => jest.clearAllMocks())
 
   it('is paid for an order placed on the site', async () => {
     useOrder(false)
     expect(await run()).toEqual({ processed: 1 })
-    expect(mocked(runTxnOutsideBetQueue)).toHaveBeenCalledTimes(1)
-    expect(mocked(runTxnOutsideBetQueue).mock.calls[0][1]).toMatchObject({
+    expect(jest.mocked(runTxnOutsideBetQueue)).toHaveBeenCalledTimes(1)
+    expect(jest.mocked(runTxnOutsideBetQueue).mock.calls[0][1]).toMatchObject({
       category: 'UNIQUE_BETTOR_BONUS',
       toId: 'creator',
     })
@@ -100,7 +102,7 @@ describe("a perp creator's bonus for a new trader", () => {
   it('is not paid for an order placed through the API', async () => {
     const { tx } = useOrder(true)
     expect(await run()).toEqual({ processed: 1 })
-    expect(mocked(runTxnOutsideBetQueue)).not.toHaveBeenCalled()
+    expect(jest.mocked(runTxnOutsideBetQueue)).not.toHaveBeenCalled()
     // The order is still marked handled.
     expect(
       tx.none.mock.calls.some((call) =>

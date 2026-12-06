@@ -567,7 +567,8 @@ describe("maker balances in a trade's transaction", () => {
 
 // A trader's first bet on a market pays its creator a bonus, unless it came
 // through the API. The check read the calculated bet, which never says, so
-// until December 2026 every API trader's first bet paid one.
+// until December 2026 an otherwise eligible first bet through the API paid
+// one.
 describe("the creator's bonus for a new trader", () => {
   beforeEach(() => jest.clearAllMocks())
 
