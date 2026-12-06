@@ -45,6 +45,7 @@ If it’s not a prediction at all (an opinion, a joke), decline.
 - "EOY" / "EOM" / "EOW" mean the end of the current year / month / week, as of when the tweet was posted.
 - Relative dates ("this week", "next year", "within 10–20 years") count from the day the tweet was posted, not today.
 - If the deadline has already passed, **decline** and say so. You can't check the news, so don't guess how it turned out.
+- The window always starts when the market is created (today), never earlier, even if the tweet is older. Something may already have happened since the tweet that you can't know about. Say "after this market is created" rather than giving the tweet's date.
 - The criteria must say whether the outcome is measured at a single moment or at any point in a window:
   - “by”, “before”, “within”, “at some point”: **any point in the window** — resolves YES as soon as it happens, NO if it hasn't by the deadline.
   - “on”, “at”, “as of”: **a single moment**.
@@ -77,7 +78,7 @@ Write every description in this exact format (markdown). Keep each line short an
 ```
 **Resolves YES** if [the outcome], as shown by [source + exact figure].
 
-**Resolves NO** if [the opposite] by [deadline].
+**Resolves NO** if [the opposite] by [deadline] (or, with a confirmation window, if it isn't confirmed by [confirmation date]). Never call the confirmation date the deadline.
 
 - **Deadline:** [date, time, time zone]; the market closes for trading then
 - **Confirmation by:** [date the proof must be published by; omit for instant sources like prices]
