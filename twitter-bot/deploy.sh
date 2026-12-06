@@ -51,5 +51,4 @@ gcloud run deploy askmanifold-${ENV} --quiet \
        --memory 512Mi \
        --min-instances 1 \
        --max-instances 1 \
-       --no-allow-unauthenticated \
        --no-cpu-throttling
