@@ -222,7 +222,7 @@ describe('private values in samples and labels (round 3)', () => {
       'stripe rk_live_51HxYzAbCdEfGh',
       'kept: contract abcd1234ef and trace 3f2c8a3e-1d2b-4c5d-8e9f-0a1b2c3d4e5f',
       'and /market/will-the-federal-reserve-cut-rates-before-march-2027',
-    ].join('; ')
+    ].join('\n')
     countLogLine('error', line, {}, T0)
     countLogLine(
       'error',
@@ -243,6 +243,7 @@ describe('private values in samples and labels (round 3)', () => {
       expect(e.sample).not.toContain(secret)
     expect(e.sample).toContain('<push-token>')
     expect(e.sample).toContain('<email>')
+    expect(e.sample).toContain('Authorization: <redacted>')
     expect(e.sample).toContain('api_key=<redacted>')
     expect(e.sample).toContain('<hex>')
     // IDs a person needs to look anything up stay.
@@ -285,12 +286,12 @@ describe('more private values (round 4)', () => {
     [
       'accessToken=',
       `GET /cb?accessToken=${secrets.accessToken}&x=1`,
-      'GET /cb?accessToken=<redacted>&x=1',
+      'GET /cb?accessToken=<redacted>',
     ],
     [
       'refresh_token=',
       `refresh_token=${secrets.refreshToken} sent`,
-      'refresh_token=<redacted> sent',
+      'refresh_token=<redacted>',
     ],
     [
       'clientSecret=',
@@ -307,7 +308,7 @@ describe('more private values (round 4)', () => {
     [
       'a quoted JSON token',
       `body {"accessToken":"${secrets.jsonToken}"}`,
-      'body {"accessToken":"<redacted>"}',
+      'body {"accessToken":<redacted>',
     ],
     [
       'an Expo token with spaces',
@@ -338,56 +339,35 @@ describe('more private values (round 4)', () => {
       expect(redactPrivate(kept)).toBe(kept)
   })
   it('stores none of them', () => {
-    countLogLine('error', cases.map(([, line]) => line).join('; '), {}, T0)
+    countLogLine('error', cases.map(([, line]) => line).join('\n'), {}, T0)
     const [e] = drainLogCounts()
     for (const secret of Object.values(secrets))
       expect(e.sample).not.toContain(secret)
   })
 })
 
-describe('a named credential’s whole value (round 5)', () => {
-  it.each([
+describe('a named credential: everything after its separator, to the end of the line (round 7)', () => {
+  const uuid = '3f2c8a3e-1d2b-4c5d-8e9f-0a1b2c3d4e5f'
+  // [case, line, as stored, what must not be stored]
+  const cases: [string, string, string, string[]][] = [
     [
-      'a quoted value with spaces',
-      '{"password":"a sample passphrase"}',
-      '{"password":"<redacted>"}',
+      'a JSON password with spaces',
+      'body {"password":"a sample passphrase"}',
+      'body {"password":<redacted>',
+      ['sample', 'passphrase'],
     ],
     [
-      'a quoted value with an escaped quote',
-      String.raw`{"apiKey": "ab\"cd ef", "user": "u1"}`,
-      '{"apiKey": "<redacted>", "user": "u1"}',
+      'a JSON value with an escaped quote',
+      String.raw`body {"apiKey": "ab\"cd ef", "user": "u1"}`,
+      'body {"apiKey": <redacted>',
+      ['ab', 'cd ef', 'u1'],
     ],
-    ['a short value', 'token=abc next', 'token=<redacted> next'],
-    ['a short quoted value', `{'secret':'x'}`, `{'secret':'<redacted>'}`],
     [
       'a quoted name=value with spaces',
       `login password='open sesame' ok`,
-      `login password='<redacted>' ok`,
+      'login password=<redacted>',
+      ['open', 'sesame'],
     ],
-    [
-      'an unquoted value, to the separator',
-      'accessToken=tok1&next=2',
-      'accessToken=<redacted>&next=2',
-    ],
-    ['a plain name with a colon', 'auth: abc, ok', 'auth: <redacted>, ok'],
-    [
-      'a value that never closes',
-      '{"passwd":"cut off here',
-      '{"passwd":"<redacted>',
-    ],
-  ])('redacts %s', (_name, line, redacted) => {
-    expect(redactPrivate(line)).toBe(redacted)
-  })
-  it('stores none of the passphrase', () => {
-    countLogLine('error', 'body {"password":"a sample passphrase"}', {}, T0)
-    const [e] = drainLogCounts()
-    expect(e.sample).toBe('body {"password":"<redacted>"}')
-    expect(e.sample).not.toContain('passphrase')
-  })
-})
-
-describe('every named credential, in every form (round 6)', () => {
-  const cases: [string, string, string, string[]][] = [
     [
       'credentials: with a colon',
       'login failed credentials: testonly',
@@ -395,34 +375,64 @@ describe('every named credential, in every form (round 6)', () => {
       ['testonly'],
     ],
     [
-      'a camelCase name with a colon and a quoted value',
+      'a camelCase name and a quoted value',
       `refresh failed clientSecret: 'sample phrase' for app`,
-      `refresh failed clientSecret: '<redacted>' for app`,
+      'refresh failed clientSecret: <redacted>',
       ['sample', 'phrase'],
     ],
     [
       'a short Basic credential',
       'upstream refused Authorization: Basic YTpi',
-      'upstream refused Authorization: Basic <redacted>',
+      'upstream refused Authorization: <redacted>',
       ['YTpi'],
+    ],
+    [
+      'the API’s own Key scheme',
+      `bot call failed Authorization: Key ${uuid}`,
+      'bot call failed Authorization: <redacted>',
+      [uuid],
     ],
     [
       'a JSON credentials array',
       'body {"credentials":["alpha","bravo"],"user":"u1"}',
-      'body {"credentials":[<redacted>],"user":"u1"}',
+      'body {"credentials":<redacted>',
       ['alpha', 'bravo'],
     ],
     [
-      'an unquoted credentials array',
-      'login credentials: [alpha, bravo] refused',
-      'login credentials: [<redacted>] refused',
-      ['alpha', 'bravo'],
+      'a nested assignment',
+      'invalid credentials: password="sample phrase"',
+      'invalid credentials: <redacted>',
+      ['sample', 'phrase'],
     ],
     [
-      'a JSON credentials object',
-      'body {"credentials":{"user":"u1","pass":"alpha bravo"},"ok":1}',
-      'body {"credentials":{<redacted>},"ok":1}',
-      ['alpha', 'bravo'],
+      'a dotted JSON name',
+      'config {"db.password":"sample phrase"}',
+      'config {"db.password":<redacted>',
+      ['sample', 'phrase'],
+    ],
+    [
+      'apikey= in a URL',
+      'GET https://example.com/cb?apikey=abc&x=1 failed',
+      'GET https://example.com/cb?apikey=<redacted>',
+      ['abc', 'x=1'],
+    ],
+    [
+      'accesstoken: in lower case',
+      'oauth refused accesstoken: abc',
+      'oauth refused accesstoken: <redacted>',
+      ['abc'],
+    ],
+    [
+      'an x-api-key header',
+      'GET /v0/me x-api-key=abcdef',
+      'GET /v0/me x-api-key=<redacted>',
+      ['abcdef'],
+    ],
+    [
+      'a value that never closes',
+      '{"passwd":"cut off here',
+      '{"passwd":<redacted>',
+      ['cut off'],
     ],
   ]
   it.each(cases)('redacts %s', (_name, line, redacted) => {
@@ -440,6 +450,24 @@ describe('every named credential, in every form (round 6)', () => {
       }
     }
   )
+  it('stops at the end of the line', () => {
+    expect(redactPrivate('token=abc next\nthen this line')).toBe(
+      'token=<redacted>\nthen this line'
+    )
+  })
+  it.each([
+    'hockey: 3 games',
+    'turkey: 2',
+    'monkey=1',
+    'funding failed for nasdaq100-tokenized-qqq-price-qqqx: retrying',
+    'tokens: 5 used',
+  ])('leaves %s alone', (line) => {
+    expect(redactPrivate(line)).toBe(line)
+    countLogLine('error', line, {}, T0)
+    const [e] = drainLogCounts()
+    expect(e.sample).toBe(line)
+    expect(e.label).not.toContain('<redacted>')
+  })
 })
 
 describe('the pg error handler during a flush (Codex #17)', () => {

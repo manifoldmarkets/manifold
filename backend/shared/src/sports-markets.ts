@@ -813,6 +813,16 @@ const paysOnlyTo = (stored: StoredResolution, answerId: string) => {
   return paid.length === 1 && paid[0][0] === answerId
 }
 
+// A share of a split, in words: to one decimal place, so every positive
+// share shows (under 0.05% reads <0.1%, and a winner's share short of all
+// of it reads >99.9%).
+const describeShare = (share: number) => {
+  const rounded = Math.round(share * 10) / 10
+  if (rounded <= 0) return '<0.1%'
+  if (rounded >= 100 && share < 100) return '>99.9%'
+  return `${rounded}%`
+}
+
 // A stored resolution in words: an answer's text, or a split's answers and
 // shares.
 const describeResolution = (
@@ -826,7 +836,9 @@ const describeResolution = (
   if (paid.length === 0) return text(stored.resolution)
   const total = paid.reduce((sum, [, weight]) => sum + weight, 0)
   return `${stored.resolution} (${paid
-    .map(([id, weight]) => `${text(id)} ${Math.round((weight / total) * 100)}%`)
+    .map(
+      ([id, weight]) => `${text(id)} ${describeShare((weight / total) * 100)}`
+    )
     .join(', ')})`
 }
 

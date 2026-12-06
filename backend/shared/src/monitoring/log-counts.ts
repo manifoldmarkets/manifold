@@ -42,9 +42,10 @@ const dbText = (s: string, max: number) =>
 
 // What a sample or label must never carry into ops_log_counts and the
 // digest email: push device tokens (well-formed or not), email addresses,
-// bearer tokens and API keys, named credentials' values, JWTs, and long hex
-// or base64 runs (hashes, signatures, FCM tokens). Bounded patterns, each
-// tried only where a run starts: this runs in the logger.
+// bearer tokens and API keys, everything after a named credential's `:` or
+// `=` to the end of its line, JWTs, and long hex or base64 runs (hashes,
+// signatures, FCM tokens). Bounded patterns, each tried only where a run
+// starts: this runs in the logger.
 const isMixed = (s: string) =>
   /[A-Z]/.test(s) && /[a-z]/.test(s) && /\d/.test(s)
 // A run of base64 characters: standard base64 (with '/' or '+', never '-' or
@@ -66,88 +67,50 @@ const redactBase64Run = (run: string) => {
     .map((piece) => (piece.length >= 40 && isMixed(piece) ? '<b64>' : piece))
     .join('/')
 }
-// A named credential's key: password, passwd, passphrase, secret, token,
-// key, credential(s), auth, authorization, signature or sig, alone or ending
-// a longer name (accessToken, apiKey, api_key, clientSecret, x-api-key,
-// db_password), in each of its three forms: quoted as in JSON
-// ("password": …), `name=…` and `name: …`.
-const CREDENTIAL_KEY = new RegExp(
-  String.raw`(["']?)\b([A-Za-z0-9_-]{0,40}?(?:password|passwd|passphrase|secret|token|key|credentials?|authorization|auth|signature|sig))\1(\s*[:=]\s*)`,
-  'gi'
+// A word matched in any case, inside a regex that otherwise isn't.
+const anyCase = (word: string) =>
+  word.replace(/[a-z]/g, (c) => `[${c}${c.toUpperCase()}]`)
+const NAME_CHAR = '[A-Za-z0-9_.-]'
+const CREDENTIAL_WORDS = [
+  'password',
+  'passwd',
+  'passphrase',
+  'secret',
+  'token',
+  'credentials',
+  'credential',
+  'authorization',
+  'auth',
+  'signature',
+  'sig',
+]
+const KEY_COMPOUNDS = [
+  'apikey',
+  'accesskey',
+  'secretkey',
+  'privatekey',
+  'signingkey',
+  'sessionkey',
+  'licensekey',
+]
+// A named credential: a name of letters, digits, _, . and -, read whole and
+// quoted or not, that ends in one of CREDENTIAL_WORDS, or is a key: `key`
+// itself, `_key`, `-key`, `.key` or camelCase `Key` at its end, or one of
+// KEY_COMPOUNDS (not hockey, turkey or monkey). Then `:` or `=`, and
+// everything after it to the end of the line goes, whatever its shape:
+// quotes, brackets, schemes and nested assignments are not parsed.
+const NAMED_CREDENTIAL = new RegExp(
+  String.raw`(?<!${NAME_CHAR})(${NAME_CHAR}{0,80}?(?:${CREDENTIAL_WORDS.map(
+    anyCase
+  ).join('|')})|(?:${NAME_CHAR}{0,80}[_.-])?${anyCase(
+    'key'
+  )}|${NAME_CHAR}{0,80}[a-z0-9]Key|${NAME_CHAR}{0,80}?(?:${KEY_COMPOUNDS.map(
+    anyCase
+  ).join('|')}))(["']?[ \t]*[:=][ \t]*)[^\r\n]+`,
+  'g'
 )
-// An authorization scheme, kept: what follows it is the credential.
-const AUTH_SCHEME =
-  /^(?:Bearer|Basic|Digest|Token|Bot|Negotiate|NTLM|ApiKey|DPoP|AWS4-HMAC-SHA256)\s+/i
-// An unquoted value: after a scheme, the rest of the line (up to a ; or a
-// closing bracket); otherwise up to the next separator.
-const UNQUOTED_VALUE = new RegExp(
-  String.raw`(?:${AUTH_SCHEME.source.slice(1)}[^\n;)}\]]+|[^\s"'&,;)}\]]+)`,
-  'iy'
-)
-const CLOSE: Record<string, string> = { '"': '"', "'": "'", '[': ']', '{': '}' }
 
-// Where a value that starts at `from` ends, however short it is: a quoted one
-// at its closing quote, escaped quotes skipped (or the end of the line, if it
-// never closes); a JSON array or object at its matching bracket, strings in
-// it skipped (or the end of the text); anything else as UNQUOTED_VALUE says.
-const valueEnd = (text: string, from: number): number => {
-  const open = text[from]
-  if (open === '"' || open === "'") {
-    let i = from + 1
-    while (i < text.length && text[i] !== open && text[i] !== '\n')
-      i += text[i] === '\\' ? 2 : 1
-    return Math.min(text.length, text[i] === open ? i + 1 : i)
-  }
-  if (open === '[' || open === '{') {
-    let depth = 0
-    let i = from
-    while (i < text.length) {
-      const c = text[i]
-      if (c === '"' || c === "'") {
-        i = valueEnd(text, i)
-        continue
-      }
-      if (c === '[' || c === '{') depth++
-      else if ((c === ']' || c === '}') && --depth === 0) return i + 1
-      i++
-    }
-    return text.length
-  }
-  UNQUOTED_VALUE.lastIndex = from
-  return UNQUOTED_VALUE.test(text) ? UNQUOTED_VALUE.lastIndex : from
-}
-
-// The value, redacted whole: its quotes or brackets stay, and so does an
-// authorization scheme.
-const redactedValue = (value: string) => {
-  const close = CLOSE[value[0]]
-  if (close === undefined)
-    return `${AUTH_SCHEME.exec(value)?.[0] ?? ''}<redacted>`
-  const closed = value.length > 1 && value.endsWith(close)
-  const inner = value.slice(1, closed ? -1 : undefined)
-  const scheme = close === value[0] ? AUTH_SCHEME.exec(inner)?.[0] ?? '' : ''
-  return `${value[0]}${scheme}<redacted>${closed ? close : ''}`
-}
-
-// Every named credential's whole value.
-const redactNamedCredentials = (text: string) => {
-  let out = ''
-  let done = 0
-  CREDENTIAL_KEY.lastIndex = 0
-  for (let m = CREDENTIAL_KEY.exec(text); m; m = CREDENTIAL_KEY.exec(text)) {
-    const from = m.index + m[0].length
-    const end = valueEnd(text, from)
-    if (end > from) {
-      out += text.slice(done, from) + redactedValue(text.slice(from, end))
-      done = end
-    }
-    CREDENTIAL_KEY.lastIndex = Math.max(end, from)
-  }
-  return out + text.slice(done)
-}
-
-type Redaction = [RegExp, string | ((match: string) => string)]
-const REDACTIONS: (Redaction | ((text: string) => string))[] = [
+const REDACTIONS: [RegExp, string | ((match: string) => string)][] = [
   // Whatever follows the bracket: up to its close, the end of the line or
   // 200 characters, so a malformed token goes too.
   [/Expo(?:nent)?PushToken\[[^\]\n]{0,200}\]?/gi, '<push-token>'],
@@ -156,7 +119,7 @@ const REDACTIONS: (Redaction | ((text: string) => string))[] = [
     '<email>',
   ],
   [/\b(Bearer|Basic)\s+[^\s"',;]{8,}/gi, '$1 <redacted>'],
-  redactNamedCredentials,
+  [NAMED_CREDENTIAL, '$1$2<redacted>'],
   [/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, '<jwt>'],
   [/\b(?:sk|pk|rk|ak|whsec)_(?:live_|test_)?[A-Za-z0-9]{8,}/g, '<key>'],
   [/\bAIza[0-9A-Za-z_-]{20,}/g, '<key>'],
@@ -166,13 +129,13 @@ const REDACTIONS: (Redaction | ((text: string) => string))[] = [
   [/(?<![A-Za-z0-9+/_-])[A-Za-z0-9+/_-]{16,}={0,2}/g, redactBase64Run],
 ]
 export const redactPrivate = (s: string) =>
-  REDACTIONS.reduce((text, redaction) => {
-    if (typeof redaction === 'function') return redaction(text)
-    const [pattern, to] = redaction
-    return typeof to === 'string'
-      ? text.replace(pattern, to)
-      : text.replace(pattern, to)
-  }, s)
+  REDACTIONS.reduce(
+    (text, [pattern, to]) =>
+      typeof to === 'string'
+        ? text.replace(pattern, to)
+        : text.replace(pattern, to),
+    s
+  )
 
 export type CountedLevel = 'error' | 'warn'
 

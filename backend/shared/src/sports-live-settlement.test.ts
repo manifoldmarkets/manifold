@@ -276,3 +276,26 @@ describe('a market resolved to a payout split (round 6)', () => {
     )
   })
 })
+
+describe('a split’s shares in a conflict email (round 7)', () => {
+  it('shows every positive share', async () => {
+    ids = ['p1', 'p2']
+    stored = { p1: 'CHOOSE_MULTIPLE', p2: 'MKT' }
+    storedSplits = {
+      p1: { 'p1-home': 99.9, 'p1-away': 0.1 },
+      p2: { 'p2-home': 99.96, 'p2-away': 0.04 },
+    }
+    jest.mocked(resolveMarketHelper).mockImplementation(async () => {
+      throw new Error('Contract is already resolved')
+    })
+    await pollAndStoreLiveScores(config, 'key')
+    const lines = error.mock.calls.map((c) => c[0] as string)
+    expect(lines).toHaveLength(2)
+    expect(lines[0]).toContain(
+      `p1 ("Who wins p1?") is already resolved to CHOOSE_MULTIPLE (Brazil 99.9%, Argentina 0.1%),`
+    )
+    expect(lines[1]).toContain(
+      `p2 ("Who wins p2?") is already resolved to MKT (Brazil >99.9%, Argentina <0.1%),`
+    )
+  })
+})
