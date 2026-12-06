@@ -2430,19 +2430,32 @@ export async function executeKickoffAction(
 // nothing leaves the house's ante in play: this is how 14 UFC fights kept
 // their whole Ṁ2,500 into December 2026, with nothing logged. An email at
 // once. 'at target' and a smaller amount wanted stay quiet. A wanted amount
-// that isn't a number is an email too. Read from the result as the row
-// stores it (houseNet included), not from the transaction's return value.
+// that isn't a number is an email too, and so is a named amount's retry
+// with no amount wanted to measure it by (unknown, or none), whatever its
+// reason. Read from the result as the row stores it (houseNet included),
+// not from the transaction's return value.
 const retainedAlert = (contractId: string | undefined, stored: unknown) => {
   const r = (stored ?? {}) as Partial<KickoffRetainedResult> & {
     houseNet?: number
     wantedUnknown?: boolean
   }
-  if (r.reason !== 'nothing removable') return undefined
-  // Before the threshold: a named amount on a row that kept no amount wanted
-  // says nothing about how short the house is.
+  // Before the reason and the threshold: a named amount on a row that kept
+  // no amount wanted, or kept none, says nothing about how short the house
+  // is, and an explicit request is never at target on its own say.
   const wantedUnknown = r.wantedUnknown === true
   const wanted = typeof r.wanted === 'number' ? r.wanted : NaN
-  if (!wantedUnknown && wanted < ATTENTION_HOUSE_SHORTFALL) return undefined
+  const named =
+    typeof r.request === 'object' &&
+    r.request !== null &&
+    'amount' in r.request &&
+    typeof r.request.amount === 'number'
+      ? r.request.amount
+      : undefined
+  const unmeasured = named !== undefined && (wantedUnknown || !(wanted > 0))
+  if (r.reason === 'at target' ? !unmeasured : r.reason !== 'nothing removable')
+    return undefined
+  if (!wantedUnknown && !unmeasured && wanted < ATTENTION_HOUSE_SHORTFALL)
+    return undefined
   const amount = (x: unknown) => (typeof x === 'number' ? money(x) : 'unknown')
   const binds = (r.binds ?? [])
     .map((b) => (b.userId ? `${b.check} (${b.userId})` : b.check))
@@ -2452,10 +2465,14 @@ const retainedAlert = (contractId: string | undefined, stored: unknown) => {
     : `payable ${amount(r.payable)} is under the ${amount(
         r.minWithdrawal
       )} minimum${binds ? `; held by ${binds}` : ''}`
-  const asked = wantedUnknown
-    ? `an amount its row did not keep (it named ${amount(r.wanted)})`
+  const asked = unmeasured
+    ? `${
+        wantedUnknown ? 'an amount its row did not keep' : amount(r.wanted)
+      } (it named ${amount(named)})`
     : amount(r.wanted)
-  return `${KICKOFF_LOG_PREFIX} nothing removable: ${contractId} wanted ${asked} and withdrew nothing; the house's net in the market is ${amount(
+  return `${KICKOFF_LOG_PREFIX} ${
+    r.reason
+  }: ${contractId} wanted ${asked} and withdrew nothing; the house's net in the market is ${amount(
     r.houseNet
   )}; ${why}`
 }

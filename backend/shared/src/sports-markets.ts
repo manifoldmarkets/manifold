@@ -734,7 +734,7 @@ export async function resolveTournamentMarketsForMatches(
       const stored = committed
         ? undefined
         : await readStoredResolution(pg, market.id)
-      if (stored === winningAnswer.id) {
+      if (stored && paysOnlyTo(stored, winningAnswer.id)) {
         resolved++
         log.push({
           question: market.question,
@@ -749,10 +749,9 @@ export async function resolveTournamentMarketsForMatches(
         question: market.question,
         contractId: market.id,
         committed,
-        ...(stored !== undefined
+        ...(stored
           ? {
-              otherOutcome:
-                market.answers.find((a) => a.id === stored)?.text ?? stored,
+              otherOutcome: describeResolution(stored, market.answers),
               result: winningAnswer.text,
             }
           : { result: e instanceof Error ? e.message : String(e) }),
@@ -764,21 +763,71 @@ export async function resolveTournamentMarketsForMatches(
   return { resolved, skipped, errors, log }
 }
 
-// A market's resolution now: undefined if it has none, or if it can't be
-// read (then the failure is reported as it was).
+type StoredResolution = {
+  resolution: string
+  // The payout split of a market resolved to several answers (or MKT), by
+  // answer ID.
+  resolutions?: Record<string, unknown>
+}
+
+// A market's resolution now, with its payout split: undefined if it has
+// none, or if it can't be read (then the failure is reported as it was).
 async function readStoredResolution(
   pg: SupabaseDirectClient,
   contractId: string
-) {
+): Promise<StoredResolution | undefined> {
   try {
-    const row = await pg.oneOrNone<{ resolution: string | null }>(
-      `select resolution from contracts where id = $1`,
+    const row = await pg.oneOrNone<{
+      resolution: string | null
+      resolutions: Record<string, unknown> | null
+    }>(
+      `select resolution, data->'resolutions' as resolutions
+       from contracts where id = $1`,
       [contractId]
     )
-    return row?.resolution ?? undefined
+    if (!row?.resolution) return undefined
+    return {
+      resolution: row.resolution,
+      ...(row.resolutions ? { resolutions: row.resolutions } : {}),
+    }
   } catch {
     return undefined
   }
+}
+
+// The answers a split pays, with their positive weights.
+const paidAnswers = (stored: StoredResolution) =>
+  Object.entries(stored.resolutions ?? {}).filter(
+    (e): e is [string, number] =>
+      typeof e[1] === 'number' && Number.isFinite(e[1]) && e[1] > 0
+  )
+
+// Whether a stored resolution pays as this run's would: all of it to the
+// winner, as the answer itself or as a split (CHOOSE_MULTIPLE or MKT) that
+// gives the winner everything.
+const paysOnlyTo = (stored: StoredResolution, answerId: string) => {
+  if (stored.resolution === answerId) return true
+  if (stored.resolution !== 'CHOOSE_MULTIPLE' && stored.resolution !== 'MKT')
+    return false
+  const paid = paidAnswers(stored)
+  return paid.length === 1 && paid[0][0] === answerId
+}
+
+// A stored resolution in words: an answer's text, or a split's answers and
+// shares.
+const describeResolution = (
+  stored: StoredResolution,
+  answers: { id: string; text: string }[]
+) => {
+  const text = (id: string) => answers.find((a) => a.id === id)?.text ?? id
+  const isSplit =
+    stored.resolution === 'CHOOSE_MULTIPLE' || stored.resolution === 'MKT'
+  const paid = isSplit ? paidAnswers(stored) : []
+  if (paid.length === 0) return text(stored.resolution)
+  const total = paid.reduce((sum, [, weight]) => sum + weight, 0)
+  return `${stored.resolution} (${paid
+    .map(([id, weight]) => `${text(id)} ${Math.round((weight / total) * 100)}%`)
+    .join(', ')})`
 }
 
 // Backstop cron path: fetch all matches, keep the terminal ones, resolve. We

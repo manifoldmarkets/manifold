@@ -66,22 +66,88 @@ const redactBase64Run = (run: string) => {
     .map((piece) => (piece.length >= 40 && isMixed(piece) ? '<b64>' : piece))
     .join('/')
 }
-// A named credential: password, passwd, passphrase, secret, token, key,
-// credential(s), auth, authorization, signature or sig, alone or ending a
-// longer name (accessToken, apiKey, api_key, clientSecret, x-api-key,
-// db_password).
-const CREDENTIAL_NAME = String.raw`[A-Za-z0-9_-]{0,40}?(?:password|passwd|passphrase|secret|token|key|credentials?|authorization|auth|signature|sig)`
-// Its whole value, however short: a quoted one up to its closing quote,
-// spaces and escaped quotes included (or the end of the line, if it never
-// closes); an unquoted one up to the next separator.
-const CREDENTIAL_VALUE = String.raw`"(?:[^"\\\n]|\\.)*"?|'(?:[^'\\\n]|\\.)*'?|[^\s"'&,;)}\]]+`
-const redactValue = (value: string) => {
-  const quote = value[0] === '"' || value[0] === "'" ? value[0] : ''
-  const closed = quote !== '' && value.length > 1 && value.endsWith(quote)
-  return `${quote}<redacted>${closed ? quote : ''}`
+// A named credential's key: password, passwd, passphrase, secret, token,
+// key, credential(s), auth, authorization, signature or sig, alone or ending
+// a longer name (accessToken, apiKey, api_key, clientSecret, x-api-key,
+// db_password), in each of its three forms: quoted as in JSON
+// ("password": …), `name=…` and `name: …`.
+const CREDENTIAL_KEY = new RegExp(
+  String.raw`(["']?)\b([A-Za-z0-9_-]{0,40}?(?:password|passwd|passphrase|secret|token|key|credentials?|authorization|auth|signature|sig))\1(\s*[:=]\s*)`,
+  'gi'
+)
+// An authorization scheme, kept: what follows it is the credential.
+const AUTH_SCHEME =
+  /^(?:Bearer|Basic|Digest|Token|Bot|Negotiate|NTLM|ApiKey|DPoP|AWS4-HMAC-SHA256)\s+/i
+// An unquoted value: after a scheme, the rest of the line (up to a ; or a
+// closing bracket); otherwise up to the next separator.
+const UNQUOTED_VALUE = new RegExp(
+  String.raw`(?:${AUTH_SCHEME.source.slice(1)}[^\n;)}\]]+|[^\s"'&,;)}\]]+)`,
+  'iy'
+)
+const CLOSE: Record<string, string> = { '"': '"', "'": "'", '[': ']', '{': '}' }
+
+// Where a value that starts at `from` ends, however short it is: a quoted one
+// at its closing quote, escaped quotes skipped (or the end of the line, if it
+// never closes); a JSON array or object at its matching bracket, strings in
+// it skipped (or the end of the text); anything else as UNQUOTED_VALUE says.
+const valueEnd = (text: string, from: number): number => {
+  const open = text[from]
+  if (open === '"' || open === "'") {
+    let i = from + 1
+    while (i < text.length && text[i] !== open && text[i] !== '\n')
+      i += text[i] === '\\' ? 2 : 1
+    return Math.min(text.length, text[i] === open ? i + 1 : i)
+  }
+  if (open === '[' || open === '{') {
+    let depth = 0
+    let i = from
+    while (i < text.length) {
+      const c = text[i]
+      if (c === '"' || c === "'") {
+        i = valueEnd(text, i)
+        continue
+      }
+      if (c === '[' || c === '{') depth++
+      else if ((c === ']' || c === '}') && --depth === 0) return i + 1
+      i++
+    }
+    return text.length
+  }
+  UNQUOTED_VALUE.lastIndex = from
+  return UNQUOTED_VALUE.test(text) ? UNQUOTED_VALUE.lastIndex : from
 }
-type Replacer = (match: string, ...groups: string[]) => string
-const REDACTIONS: [RegExp, string | Replacer][] = [
+
+// The value, redacted whole: its quotes or brackets stay, and so does an
+// authorization scheme.
+const redactedValue = (value: string) => {
+  const close = CLOSE[value[0]]
+  if (close === undefined)
+    return `${AUTH_SCHEME.exec(value)?.[0] ?? ''}<redacted>`
+  const closed = value.length > 1 && value.endsWith(close)
+  const inner = value.slice(1, closed ? -1 : undefined)
+  const scheme = close === value[0] ? AUTH_SCHEME.exec(inner)?.[0] ?? '' : ''
+  return `${value[0]}${scheme}<redacted>${closed ? close : ''}`
+}
+
+// Every named credential's whole value.
+const redactNamedCredentials = (text: string) => {
+  let out = ''
+  let done = 0
+  CREDENTIAL_KEY.lastIndex = 0
+  for (let m = CREDENTIAL_KEY.exec(text); m; m = CREDENTIAL_KEY.exec(text)) {
+    const from = m.index + m[0].length
+    const end = valueEnd(text, from)
+    if (end > from) {
+      out += text.slice(done, from) + redactedValue(text.slice(from, end))
+      done = end
+    }
+    CREDENTIAL_KEY.lastIndex = Math.max(end, from)
+  }
+  return out + text.slice(done)
+}
+
+type Redaction = [RegExp, string | ((match: string) => string)]
+const REDACTIONS: (Redaction | ((text: string) => string))[] = [
   // Whatever follows the bracket: up to its close, the end of the line or
   // 200 characters, so a malformed token goes too.
   [/Expo(?:nent)?PushToken\[[^\]\n]{0,200}\]?/gi, '<push-token>'],
@@ -90,33 +156,7 @@ const REDACTIONS: [RegExp, string | Replacer][] = [
     '<email>',
   ],
   [/\b(Bearer|Basic)\s+[^\s"',;]{8,}/gi, '$1 <redacted>'],
-  // Named credentials, in three forms: quoted as in JSON
-  // ("password": "a b c"), `name=value` (accessToken=…, password='a b'), and
-  // `name: value` for the plain names (token: …, api_key: …).
-  [
-    new RegExp(
-      String.raw`(["'])(${CREDENTIAL_NAME})\1(\s*:\s*)(${CREDENTIAL_VALUE})`,
-      'gi'
-    ),
-    (_match, quote, name, separator, value) =>
-      `${quote}${name}${quote}${separator}${redactValue(value)}`,
-  ],
-  [
-    new RegExp(
-      String.raw`\b(${CREDENTIAL_NAME})(\s*=\s*)(${CREDENTIAL_VALUE})`,
-      'gi'
-    ),
-    (_match, name, separator, value) =>
-      `${name}${separator}${redactValue(value)}`,
-  ],
-  [
-    new RegExp(
-      String.raw`\b((?:[a-z]+[_-])?(?:api[_-]?key|apikey|key|token|secret|password|passwd|passphrase|auth|authorization|signature|sig))(\s*:\s*)(${CREDENTIAL_VALUE})`,
-      'gi'
-    ),
-    (_match, name, separator, value) =>
-      `${name}${separator}${redactValue(value)}`,
-  ],
+  redactNamedCredentials,
   [/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, '<jwt>'],
   [/\b(?:sk|pk|rk|ak|whsec)_(?:live_|test_)?[A-Za-z0-9]{8,}/g, '<key>'],
   [/\bAIza[0-9A-Za-z_-]{20,}/g, '<key>'],
@@ -126,13 +166,13 @@ const REDACTIONS: [RegExp, string | Replacer][] = [
   [/(?<![A-Za-z0-9+/_-])[A-Za-z0-9+/_-]{16,}={0,2}/g, redactBase64Run],
 ]
 export const redactPrivate = (s: string) =>
-  REDACTIONS.reduce(
-    (text, [pattern, to]) =>
-      typeof to === 'string'
-        ? text.replace(pattern, to)
-        : text.replace(pattern, to),
-    s
-  )
+  REDACTIONS.reduce((text, redaction) => {
+    if (typeof redaction === 'function') return redaction(text)
+    const [pattern, to] = redaction
+    return typeof to === 'string'
+      ? text.replace(pattern, to)
+      : text.replace(pattern, to)
+  }, s)
 
 export type CountedLevel = 'error' | 'warn'
 

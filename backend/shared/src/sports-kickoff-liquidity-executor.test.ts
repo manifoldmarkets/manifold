@@ -1296,8 +1296,9 @@ describe('BALLDONTLIE moneylines (B4)', () => {
 })
 
 // The plan as it is, refused as one that comes to nothing: what the pool
-// floor did to every UFC fight's withdrawal before PR #4456.
-const refuseNothingToWithdraw = () =>
+// floor did to every UFC fight's withdrawal before PR #4456. The planner
+// can refuse before it works out the amount asked: `omitAmountAsked`.
+const refuseNothingToWithdraw = (opts: { omitAmountAsked?: boolean } = {}) =>
   jest.mocked(getLiquidityWithdrawalPlan).mockImplementationOnce(((
     ...args: Parameters<typeof getLiquidityWithdrawalPlan>
   ) => {
@@ -1311,7 +1312,7 @@ const refuseNothingToWithdraw = () =>
       message: 'every pool side is at its floor',
       mostWithdrawable: 0,
       binds: [{ check: 'floor' }],
-      amountAsked: plan.amountAsked,
+      ...(opts.omitAmountAsked ? {} : { amountAsked: plan.amountAsked }),
       snapshot: plan.snapshot,
     }
   }) as never)
@@ -1938,6 +1939,71 @@ describe('a retry that withdraws a refusal’s smaller named amount (round 3)', 
     })
     expect(nothingRemovableLines('nm4')).toEqual([
       `[sports-kickoff-liquidity] nothing removable: nm4 wanted an amount its row did not keep (it named Ṁ100.00) and withdrew nothing; the house's net in the market is Ṁ2000.00; nothing-to-withdraw: every pool side is at its floor`,
+    ])
+  })
+})
+
+describe('a named amount refused before the plan works out what it asked (round 6)', () => {
+  // A share-shift refusal names `most`; the row then keeps `wanted`, or not.
+  const nameAmount = async (contractId: string, most: number) => {
+    await game(contractId)
+    const { work } = await dueWithdrawal(contractId)
+    jest.mocked(getLiquidityWithdrawalPlan).mockImplementationOnce(((
+      ...args: Parameters<typeof getLiquidityWithdrawalPlan>
+    ) => ({
+      ok: false,
+      code: 'share-shift',
+      status: 500,
+      message: 'the rows written would move a share',
+      mostWithdrawable: most,
+      amountAsked: jest
+        .requireActual('common/liquidity-withdrawal')
+        .getLiquidityWithdrawalPlan(...args).amountAsked,
+    })) as never)
+    expect((await executeKickoffAction(pg, ctx(), work)).state).toBe('failed')
+    return work
+  }
+
+  it('wants the named Ṁ600, not nothing, and emails', async () => {
+    const work = await nameAmount('nm5', 600)
+    await rows(
+      `update sports_kickoff_liquidity_actions set plan = plan - 'wanted'
+       where contract_id = $1`,
+      ['nm5']
+    )
+    refuseNothingToWithdraw({ omitAmountAsked: true })
+    expect(await executeKickoffAction(pg, ctx(), work)).toMatchObject({
+      state: 'retained',
+      detail: 'nothing removable',
+    })
+    expect((await live('nm5'))[0].result).toMatchObject({
+      reason: 'nothing removable',
+      wanted: 600,
+      request: { amount: 600 },
+    })
+    expect(nothingRemovableLines('nm5')).toEqual([
+      `[sports-kickoff-liquidity] nothing removable: nm5 wanted an amount its row did not keep (it named Ṁ600.00) and withdrew nothing; the house's net in the market is Ṁ2000.00; nothing-to-withdraw: every pool side is at its floor`,
+    ])
+  })
+
+  it('emails a named amount whose row kept nothing wanted, though it reads at target', async () => {
+    const work = await nameAmount('nm6', 600)
+    await rows(
+      `update sports_kickoff_liquidity_actions
+       set plan = jsonb_set(plan, '{wanted}', '0') where contract_id = $1`,
+      ['nm6']
+    )
+    refuseNothingToWithdraw({ omitAmountAsked: true })
+    expect(await executeKickoffAction(pg, ctx(), work)).toMatchObject({
+      state: 'retained',
+      detail: 'at target',
+    })
+    const lines = jest
+      .mocked(log.error)
+      .mock.calls.map((c) => String(c[0]))
+      .filter((l) => l.includes(' nm6 '))
+    expect(lines).toEqual([
+      `[sports-kickoff-liquidity] at target: nm6 wanted Ṁ0.00 (it named Ṁ600.00) and withdrew nothing; the house's net in the market is Ṁ2000.00; nothing-to-withdraw: every pool side is at its floor`,
     ])
   })
 })

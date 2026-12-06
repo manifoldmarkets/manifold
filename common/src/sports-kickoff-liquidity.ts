@@ -1081,7 +1081,12 @@ export function evaluateKickoffWithdrawal(args: {
     const skip = SKIP_REFUSALS[plan.code]
     if (skip) return { kind: 'skip', reason: skip, refusal: plan }
     if (plan.code === 'nothing-to-withdraw' && plan.snapshot && pools) {
-      const wanted = args.wanted ?? plan.amountAsked ?? 0
+      // A refusal can come before the plan works out what it asked for: a
+      // named amount then wants that amount, never nothing.
+      const wanted =
+        args.wanted ??
+        plan.amountAsked ??
+        ('amount' in request ? request.amount : 0)
       const before = readKickoffMarket(
         pools,
         getJointPending(plan.snapshot.buckets)

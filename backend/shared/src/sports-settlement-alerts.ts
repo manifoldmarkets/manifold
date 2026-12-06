@@ -3,7 +3,9 @@
 // backstop and the 10s live poller (both on the main scheduler), so a market
 // emails at once, then hourly while it keeps failing, and not once per path.
 // When the two race on one market, the one that loses finds it resolved: the
-// same outcome is settled, a different one ERRORs (otherOutcome).
+// same payout is settled, a different one ERRORs (otherOutcome) under its own
+// key, so an earlier failure's hourly email can't hold it to the digest; the
+// market is resolved, so no later run reports it again.
 //
 // Accepted: failures are reported when a run's batch of markets returns, not
 // as each market fails, so a slow batch reports late, and a batch that throws
@@ -23,13 +25,15 @@ export function reportTournamentSettlements(
   entries: ResolveLogEntry[]
 ) {
   for (const e of entries) {
-    const key = e.contractId ?? e.question
-    if (e.status === 'resolved') settlementFailures.succeed(key)
+    const marketKey = e.contractId ?? e.question
+    if (e.status === 'resolved') settlementFailures.succeed(marketKey)
     if (e.status !== 'error') continue
+    const key =
+      e.otherOutcome !== undefined ? `${marketKey} outcome conflict` : marketKey
     const market = `${e.contractId ?? 'a market'} ("${e.question}")`
     const line =
       e.otherOutcome !== undefined
-        ? `[sports-resolve] ${code}: ${market} is already resolved to ${e.otherOutcome} (by the other path or by hand), but this run read the final as ${e.result}`
+        ? `[sports-resolve] ${code}: ${market} is already resolved to ${e.otherOutcome}, by the other path or by hand, but this run read the final as ${e.result}`
         : e.committed === true
         ? `[sports-resolve] ${code}: ${market} resolved, but a step after its resolution committed failed: ${e.result}`
         : e.committed === false

@@ -386,6 +386,62 @@ describe('a named credential’s whole value (round 5)', () => {
   })
 })
 
+describe('every named credential, in every form (round 6)', () => {
+  const cases: [string, string, string, string[]][] = [
+    [
+      'credentials: with a colon',
+      'login failed credentials: testonly',
+      'login failed credentials: <redacted>',
+      ['testonly'],
+    ],
+    [
+      'a camelCase name with a colon and a quoted value',
+      `refresh failed clientSecret: 'sample phrase' for app`,
+      `refresh failed clientSecret: '<redacted>' for app`,
+      ['sample', 'phrase'],
+    ],
+    [
+      'a short Basic credential',
+      'upstream refused Authorization: Basic YTpi',
+      'upstream refused Authorization: Basic <redacted>',
+      ['YTpi'],
+    ],
+    [
+      'a JSON credentials array',
+      'body {"credentials":["alpha","bravo"],"user":"u1"}',
+      'body {"credentials":[<redacted>],"user":"u1"}',
+      ['alpha', 'bravo'],
+    ],
+    [
+      'an unquoted credentials array',
+      'login credentials: [alpha, bravo] refused',
+      'login credentials: [<redacted>] refused',
+      ['alpha', 'bravo'],
+    ],
+    [
+      'a JSON credentials object',
+      'body {"credentials":{"user":"u1","pass":"alpha bravo"},"ok":1}',
+      'body {"credentials":{<redacted>},"ok":1}',
+      ['alpha', 'bravo'],
+    ],
+  ]
+  it.each(cases)('redacts %s', (_name, line, redacted) => {
+    expect(redactPrivate(line)).toBe(redacted)
+  })
+  it.each(cases)(
+    'stores %s in neither the sample nor the label',
+    (_name, line, redacted, secrets) => {
+      countLogLine('error', line, {}, T0)
+      const [e] = drainLogCounts()
+      expect(e.sample).toBe(redacted)
+      for (const secret of secrets) {
+        expect(e.sample).not.toContain(secret)
+        expect(e.label).not.toContain(secret)
+      }
+    }
+  )
+})
+
 describe('the pg error handler during a flush (Codex #17)', () => {
   const actual =
     jest.requireActual<typeof import('./supabase/init')>('./supabase/init')
