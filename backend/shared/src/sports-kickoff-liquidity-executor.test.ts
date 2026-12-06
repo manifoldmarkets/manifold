@@ -52,11 +52,15 @@ jest.mock('common/liquidity-withdrawal', () => {
 })
 
 import * as pgPromise from 'pg-promise'
-import { cpmmMulti2SumToOneCreationPools } from 'common/calculate-cpmm'
+import {
+  cpmmMulti2SumToOneCreationPools,
+  MINIMUM_LIQUIDITY,
+} from 'common/calculate-cpmm'
 import { Contract } from 'common/contract'
 import { getLiquidityWithdrawalPlan } from 'common/liquidity-withdrawal'
 import {
   KICKOFF_BUDGET,
+  KICKOFF_POOL_FLOOR,
   kickoffGameTarget,
   WITHDRAW_LEAD_MS,
 } from 'common/sports-kickoff-liquidity'
@@ -309,7 +313,8 @@ beforeEach(async () => {
 })
 
 // A game market as creation opens it, kicking off `inMinutes` from now: a
-// legacy Odds market, or a BALLDONTLIE one in a league.
+// legacy Odds market, or a BALLDONTLIE one in a league; even, unless `probs`
+// opens it elsewhere.
 const game = async (
   id: string,
   o: {
@@ -317,12 +322,14 @@ const game = async (
     inMinutes?: number
     books?: number
     bdlLeague?: string
+    probs?: number[]
   } = {}
 ) => {
   const ante = o.ante ?? KICKOFF_BUDGET
   const now = Date.now() + offset
   const kickoff = now + (o.inMinutes ?? 60) * MIN
-  const answerIds = [`${id}-a`, `${id}-b`]
+  const probs = o.probs ?? [0.5, 0.5]
+  const answerIds = probs.map((_, i) => `${id}-${'abcdefgh'[i]}`)
   await rows(
     `insert into contracts (id, creator_id, token, resolution, outcome_type,
        mechanism, data, close_time, question)
@@ -364,14 +371,24 @@ const game = async (
       new Date(kickoff + 3 * HOUR).toISOString(),
     ]
   )
-  const pools = cpmmMulti2SumToOneCreationPools([0.5, 0.5], ante)
+  const pools = cpmmMulti2SumToOneCreationPools(probs, ante)
   for (const [index, answerId] of answerIds.entries()) {
     const { poolYes, poolNo, p, prob } = pools[index]
     await rows(
       `insert into answers (id, index, contract_id, user_id, text, pool_yes,
          pool_no, p, prob, total_liquidity, subsidy_pool)
        values ($1, $2, $3, $4, $1, $5, $6, $7, $8, $9, 0)`,
-      [answerId, index, id, HOUSE, poolYes, poolNo, p, prob, ante / 2]
+      [
+        answerId,
+        index,
+        id,
+        HOUSE,
+        poolYes,
+        poolNo,
+        p,
+        prob,
+        ante / probs.length,
+      ]
     )
   }
   await insertLiquidity(pg, {
@@ -478,6 +495,32 @@ describe('a live withdrawal through the real executor and core', () => {
     expect((await keyed('g1')).provisions).toHaveLength(
       written.provisions.length
     )
+  })
+
+  it('takes a fight with a 2% draw down to the target: a side under 100 shares no longer stops it', async () => {
+    await game('fight', { probs: [0.39, 0.59, 0.02] })
+    const opened = await marketState('fight')
+    expect(
+      Math.min(...opened.answers.map((a) => Number(a.pool_no)))
+    ).toBeLessThan(MINIMUM_LIQUIDITY)
+    const { work } = await dueWithdrawal('fight')
+    const outcome = await executeKickoffAction(pg, ctx(), work)
+    expect(outcome.state).toBe('done')
+    const [row] = await live('fight')
+    const result = row.result as { amount: number }
+    // The NBA competition keeps a Ṁ1,000 worst case of the Ṁ2,000 ante.
+    expect(result.amount).toBeCloseTo(KICKOFF_BUDGET - 1000, 6)
+    const after = await marketState('fight')
+    for (const a of after.answers) {
+      expect(Number(a.pool_yes)).toBeGreaterThanOrEqual(KICKOFF_POOL_FLOOR)
+      expect(Number(a.pool_no)).toBeGreaterThanOrEqual(KICKOFF_POOL_FLOOR)
+    }
+    // The decision and the write both planned at the kickoff floor.
+    const calls = jest.mocked(getLiquidityWithdrawalPlan).mock.calls
+    expect(calls.length).toBeGreaterThanOrEqual(2)
+    for (const [, , switches] of calls)
+      expect(switches?.poolFloor).toBe(KICKOFF_POOL_FLOOR)
+    expect(await findings()).toEqual(NONE)
   })
 
   it("returns a provider's own pending first, and the add rows show it (Q3c reads them)", async () => {
