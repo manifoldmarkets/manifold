@@ -118,7 +118,7 @@ async function handleMention(state, m, includes, users) {
       if (answer === 'yes') {
         let url;
         useToday(state, 'markets', "I've hit today's limit for new markets. Reply \"yes\" again tomorrow and I'll create it.");
-        try { url = await createMarket(last, tweetUrl, key, apiKey); }
+        try { url = await createMarket(last, tweetUrl, key, apiKey, { text: sourceText, author: who?.author, postedAt: who?.postedAt }); }
         catch (e) { throw new Failed(e, `Couldn't create the market: ${e.message}`.slice(0, 200) + ' Reply "yes" to try again.'); }
         delete state.pending[parentRef.id];
         console.log(`created: ${last.question} -> ${url}`);

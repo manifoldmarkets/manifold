@@ -136,6 +136,13 @@ export function parseConfirmation(text) {
   return 'revise';
 }
 
+function tweetCredit(tweetUrl, { text, author, postedAt } = {}) {
+  if (!text) return `From this tweet: ${tweetUrl}`;
+  const quoted = text.split('\n').map(l => `> ${l}`).join('\n');
+  const when = postedAt ? ` (${new Date(postedAt + 'T12:00:00Z').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' })})` : '';
+  return `From this tweet by @${author ?? 'unknown'}${when}:\n\n${quoted}\n\n${tweetUrl}`;
+}
+
 // A 10-character key, from the same characters Manifold's API accepts (common/src/util/random.ts).
 // One is made per proposal and sent with "create", so if the same proposal is confirmed twice,
 // or a retry goes through after a timeout, Manifold returns the existing market instead of a second one.
@@ -145,7 +152,9 @@ export function newIdempotencyKey() {
 }
 
 // apiKey: the Manifold account that creates the market (the requester's paired account).
-export async function createMarket(d, tweetUrl, idempotencyKey, apiKey = MANIFOLD_API_KEY) {
+// source: { text, author, postedAt } of the tweet the prediction came from. Its text is copied
+// into the description so the market still makes sense if the tweet is deleted.
+export async function createMarket(d, tweetUrl, idempotencyKey, apiKey = MANIFOLD_API_KEY, source = {}) {
   // Close exactly at the deadline Claude wrote in the description. Fallback: 23:59 Eastern.
   const closeTime = new Date(d.close_time ?? `${d.close_date}T23:59:00-05:00`).getTime();
   if (Number.isNaN(closeTime)) throw new Error(`couldn't read the close time: ${d.close_time}`);
@@ -154,7 +163,7 @@ export async function createMarket(d, tweetUrl, idempotencyKey, apiKey = MANIFOL
   const body = {
     outcomeType: 'BINARY',
     question: d.question,
-    descriptionMarkdown: `${d.description}\n\nFrom this tweet: ${tweetUrl}`,
+    descriptionMarkdown: `${d.description}\n\n${tweetCredit(tweetUrl, source)}`,
     closeTime,
     initialProb: d.initial_prob ?? 50,
     liquidityTier: Number(LIQUIDITY_TIER),
