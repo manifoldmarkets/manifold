@@ -64,14 +64,16 @@ export const WITHDRAW_LEAD_MS = 2 * 60 * 1000
 // A withdrawal of less than this moves nothing: the action is retained.
 export const MIN_WITHDRAWAL = 50
 // The fewest shares a pool side keeps after a kickoff withdrawal. Other
-// withdrawals keep MINIMUM_LIQUIDITY (100). At 100 a fight's 1% draw, whose
-// NO side holds about 12 shares, stopped every UFC withdrawal; a soccer
-// underdog's side stopped three-way games at about a quarter of what they
-// asked for; and two-answer games kept about Ṁ200, not their target. What
-// the pools are left paying (the target) is what bounds the house's loss,
-// not how thin a side is; this only keeps every side a positive amount
-// well above rounding.
-export const KICKOFF_POOL_FLOOR = 0.01
+// withdrawals keep MINIMUM_LIQUIDITY (100). At 100 a fight's draw, whose NO
+// side opens with about 7-30 shares, stopped every UFC withdrawal; a soccer
+// underdog's side stopped three-way games at a fraction of what they asked
+// for; and two-answer games kept about Ṁ200, not their target. What the
+// pools are left paying (the target) is what bounds the house's loss. One
+// share is under what a fight's 2% draw keeps at its Ṁ250 target (about 1.4)
+// and far under any other league's thinnest side, and it keeps every side
+// out of the sub-share pools where trading's tolerances stop holding (at
+// 0.01 shares a side a Ṁ1 bet beside a resting order fails to price).
+export const KICKOFF_POOL_FLOOR = 1
 // The switches a kickoff withdrawal plans and writes with: the build's,
 // with the kickoff floor.
 export const withKickoffPoolFloor = (

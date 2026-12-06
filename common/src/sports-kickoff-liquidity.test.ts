@@ -452,12 +452,12 @@ describe('the amount, the house alone', () => {
   })
 
   it('is capped by the floor on uneven two-way pools: Ṁ8,000 of the Ṁ9,000 wanted', () => {
-    // Sides of 9,999.95 and 0.05, both answers at 50%: the house's Ṁ2,000
-    // ante and a provider's Ṁ8,000 at par. The thin side gives up four
-    // fifths before it reaches the kickoff floor of 0.01.
+    // Sides of 9,995 and 5, both answers at 50%: the house's Ṁ2,000 ante and
+    // a provider's Ṁ8,000 at par. The thin side gives up four fifths before
+    // it reaches the kickoff floor of one share.
     const pools: MultiPools = {
-      a0: { pool: { YES: 9999.95, NO: 9999.95 }, p: 0.5 },
-      a1: { pool: { YES: 0.05, NO: 0.05 }, p: 0.5 },
+      a0: { pool: { YES: 9995, NO: 9995 }, p: 0.5 },
+      a1: { pool: { YES: 5, NO: 5 }, p: 0.5 },
     }
     const m = marketWith(pools, [
       ...game([0.5, 0.5]).rows,
@@ -486,8 +486,8 @@ describe('the amount, the house alone', () => {
     // market can owe it, so the job withdraws nothing and asks a person.
     const m = marketWith(
       {
-        a0: { pool: { YES: 9999.95, NO: 9999.95 }, p: 0.5 },
-        a1: { pool: { YES: 0.05, NO: 0.05 }, p: 0.5 },
+        a0: { pool: { YES: 9995, NO: 9995 }, p: 0.5 },
+        a1: { pool: { YES: 5, NO: 5 }, p: 0.5 },
       },
       [
         {
@@ -517,13 +517,13 @@ describe('the amount, the house alone', () => {
   })
 
   it('retains a market whose floor leaves nothing removable (a side just over the kickoff floor)', () => {
-    // A side of 0.0102 shares can give up under 2% before it reaches 0.01:
+    // A side of 1.02 shares can give up under 2% before it reaches one share:
     // under Ṁ40 of the Ṁ1,000 wanted, less than the least worth moving.
     const d = decide(
       marketWith(
         {
-          a0: { pool: { YES: 1999.9898, NO: 1999.9898 }, p: 0.5 },
-          a1: { pool: { YES: 0.0102, NO: 0.0102 }, p: 0.5 },
+          a0: { pool: { YES: 1998.98, NO: 1998.98 }, p: 0.5 },
+          a1: { pool: { YES: 1.02, NO: 1.02 }, p: 0.5 },
         },
         game([0.5, 0.5]).rows
       )
@@ -891,12 +891,12 @@ describe('the circuit breakers', () => {
 describe('attention', () => {
   it('is raised by the house’s shortfall and net left on a capped withdrawal', () => {
     // The house alone in uneven pools paying Ṁ2,000: the kickoff floor of
-    // 0.01 lets about a sixth of them go.
+    // one share lets about a sixth of them go.
     const { result } = resultOf(
       marketWith(
         {
-          a0: { pool: { YES: 1999.988, NO: 1999.988 }, p: 0.5 },
-          a1: { pool: { YES: 0.012, NO: 0.012 }, p: 0.5 },
+          a0: { pool: { YES: 1998.8, NO: 1998.8 }, p: 0.5 },
+          a1: { pool: { YES: 1.2, NO: 1.2 }, p: 0.5 },
         },
         game([0.5, 0.5]).rows
       )
@@ -1891,11 +1891,11 @@ describe('the withdrawal down to the amount left at kickoff', () => {
     const m = game([0.5, 0.5], 1000)
     const { plan } = withdraws(at(m, 0, 1000))
     expect(plan.amountPlanned).toBeCloseTo(plan.mostWithdrawable, 2)
-    // The kickoff floor keeps the rest: 0.01 shares a side, Ṁ0.02 of an even
+    // The kickoff floor keeps the rest: one share a side, Ṁ2 of an even
     // Ṁ1,000 market.
     expect(plan.binds.map((x) => x.check)).toContain('floor')
-    expect(plan.amountPlanned).toBeCloseTo(999.98, 2)
-    expect(plan.worstCasePayout.after).toBeCloseTo(0.02, 6)
+    expect(plan.amountPlanned).toBeCloseTo(998, 2)
+    expect(plan.worstCasePayout.after).toBeCloseTo(2, 6)
     expect(credit(plan, HOUSE)).toBeLessThanOrEqual(1000)
   })
 

@@ -54,6 +54,8 @@ jest.mock('common/liquidity-withdrawal', () => {
 import * as pgPromise from 'pg-promise'
 import {
   cpmmMulti2SumToOneCreationPools,
+  getCpmmMulti2SumToOneWorstPayout,
+  getCpmmProbability,
   MINIMUM_LIQUIDITY,
 } from 'common/calculate-cpmm'
 import { Contract } from 'common/contract'
@@ -510,11 +512,30 @@ describe('a live withdrawal through the real executor and core', () => {
     const result = row.result as { amount: number }
     // The NBA competition keeps a Ṁ1,000 worst case of the Ṁ2,000 ante.
     expect(result.amount).toBeCloseTo(KICKOFF_BUDGET - 1000, 6)
+    // The stored pools pay the Ṁ1,000 kept, at the same prices, with every
+    // side at or over the kickoff floor and the draw's under 100.
     const after = await marketState('fight')
+    const stored = Object.fromEntries(
+      after.answers.map((a) => [
+        a.id,
+        {
+          pool: { YES: Number(a.pool_yes), NO: Number(a.pool_no) },
+          p: Number(a.p),
+        },
+      ])
+    )
+    expect(getCpmmMulti2SumToOneWorstPayout(stored)).toBeCloseTo(1000, 6)
     for (const a of after.answers) {
       expect(Number(a.pool_yes)).toBeGreaterThanOrEqual(KICKOFF_POOL_FLOOR)
       expect(Number(a.pool_no)).toBeGreaterThanOrEqual(KICKOFF_POOL_FLOOR)
     }
+    const prob = (a: Rec) =>
+      getCpmmProbability(
+        { YES: Number(a.pool_yes), NO: Number(a.pool_no) },
+        Number(a.p)
+      )
+    for (const [i, a] of opened.answers.entries())
+      expect(prob(after.answers[i])).toBeCloseTo(prob(a), 9)
     // The decision and the write both planned at the kickoff floor.
     const calls = jest.mocked(getLiquidityWithdrawalPlan).mock.calls
     expect(calls.length).toBeGreaterThanOrEqual(2)

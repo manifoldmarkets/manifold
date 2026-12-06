@@ -1,12 +1,18 @@
 import { Answer } from './answer'
+import { LimitBet } from './bet'
 import {
+  calculateCpmmMultiSumsToOneSale,
   cpmmMulti2SumToOneCreationPools,
   getCpmmMulti2SumToOneWorstPayout,
   getCpmmProbability,
+  isDrainedPool,
   MINIMUM_LIQUIDITY,
   MultiPools,
 } from './calculate-cpmm'
-import { calculateCpmmMultiArbitrageBet } from './calculate-cpmm-arbitrage'
+import {
+  calculateCpmmMultiArbitrageBet,
+  cpmmMultiTradeMissesSumToOne,
+} from './calculate-cpmm-arbitrage'
 import { Contract } from './contract'
 import { noFees } from './fees'
 import { LiquidityProvision } from './liquidity-provision'
@@ -25,10 +31,10 @@ import {
 
 // The kickoff withdrawal's own pool floor. At MINIMUM_LIQUIDITY (100 shares
 // a side) a long shot's thin side held back most or all of the withdrawal:
-// every UFC fight (its 1% "Draw or no contest" has about 12 NO shares) kept
-// the house's whole Ṁ2,500 in play, a three-way soccer game kept about
-// three quarters of what it should have taken out, and a two-answer game
-// kept about Ṁ200 against a Ṁ100 target.
+// every UFC fight (its "Draw or no contest" opens with about 7-30 NO shares)
+// kept the house's whole Ṁ2,500 in play, a three-way soccer game kept most
+// of what it should have taken out, and a two-answer game kept about Ṁ200
+// against a Ṁ100 target.
 
 const ON: LiquidityWithdrawalSwitches = {
   lpUnitsEnabled: true,
@@ -122,6 +128,17 @@ const monaco = market(
   1000
 )
 
+// Montague vs Cavalcanti (UFC 335) as funded, its draw the card's thinnest
+// side (6 Dec 2026).
+const montague = market(
+  pools([
+    ['montague', 1458.4048247226788, 1077.844554198608, 0.6231759850530105],
+    ['cavalcanti', 1535.3106615226832, 920.35578171097, 0.5605207799565533],
+    ['draw', 579.4602175681148, 13.651749329922282, 0.41909307940307833],
+  ]),
+  2500
+)
+
 const state = (m: Market) => ({
   contract: m.contract,
   liquidities: m.rows,
@@ -211,6 +228,7 @@ describe('the kickoff pool floor', () => {
   it.each([
     ['Kopylov vs Adesanya', kopylov, 250, 2500],
     ['AS Monaco vs Angers', monaco, 100, 1000],
+    ['Montague vs Cavalcanti (UFC 335)', montague, 250, 2500],
     ['a two-answer game', opened([0.62, 0.38], 1000), 100, 1000],
     ['a three-way game', opened([0.72, 0.18, 0.1], 1000), 100, 1000],
   ])(
@@ -248,20 +266,323 @@ describe('the kickoff pool floor', () => {
     expect(plan.amountPlanned).toBeLessThan(100)
   })
 
-  // Trading goes on in the thinned pools: every bet, either way, on every
-  // answer, fills and leaves valid pools whose prices sum to one.
-  it.each([
-    ['Kopylov vs Adesanya', kopylov, 250, 2500],
-    ['AS Monaco vs Angers', monaco, 100, 1000],
-    ['a two-answer game', opened([0.62, 0.38], 1000), 100, 1000],
-    ['a three-way game left Ṁ0', opened([0.72, 0.18, 0.1], 1000), 0, 1000],
-  ])('%s still trades once thinned', (_, m, target, budget) => {
-    const after = poolsAfter(m, withdrawn(decide(m, target, budget)))
-    const answers = answersOf(after)
-    for (const answer of answers)
-      for (const outcome of ['YES', 'NO'] as const)
-        for (const amount of [1, 10, 100, 1000, 10000]) {
-          const { newBetResult, otherBetResults } =
+  it('a fight whose draw is down to 1% keeps more than its target: the floor holds a share a side', () => {
+    const fight = opened([0.495, 0.495, 0.01], 2500)
+    const plan = withdrawn(decide(fight, 250, 2500))
+    expect(plan.binds.map((b) => b.check)).toContain('floor')
+    const after = poolsAfter(fight, plan)
+    const worst = getCpmmMulti2SumToOneWorstPayout(after)
+    expect(worst).toBeGreaterThan(250)
+    expect(worst).toBeLessThan(600)
+    const thinnest = Math.min(
+      ...Object.values(after).flatMap(({ pool }) => [pool.YES, pool.NO])
+    )
+    expect(thinnest).toBeCloseTo(KICKOFF_POOL_FLOOR, 6)
+  })
+})
+
+// ─── Trading in the thinned pools ───────────────────────────────────────────
+
+type Leg = {
+  answer: Answer
+  outcome: 'YES' | 'NO'
+  takers: { matchedBetId: string | null; amount: number; shares: number }[]
+  cpmmState: { pool: { [outcome: string]: number } }
+}
+// A trade's legs, each with the answer and outcome it trades.
+const legsOf = (
+  res: { newBetResult: unknown; otherBetResults: unknown[] },
+  answer: Answer,
+  outcome: 'YES' | 'NO'
+): Leg[] => [
+  {
+    answer,
+    ...(res.newBetResult as Omit<Leg, 'outcome' | 'answer'> & {
+      answer?: Answer
+    }),
+    outcome,
+  },
+  ...(res.otherBetResults as Leg[]).map((leg) => ({
+    ...leg,
+    outcome: leg.outcome ?? (outcome === 'YES' ? 'NO' : 'YES'),
+  })),
+]
+
+// Every share a trade hands out is backed. Minting (a pool fill, or a fill
+// against a resting order, whose maker takes the other side) moves an
+// answer's YES and NO shares alike, pools' and holders' together; redeeming
+// a set moves every answer's YES less NO alike. So a sound trade moves that
+// difference the same in every answer, and what each outcome pays by the
+// mana that came in. An unbacked share breaks one or the other.
+const tradeCheck = (answers: Answer[], legs: Leg[]) => {
+  const after: { [id: string]: { [outcome: string]: number } } = {}
+  for (const leg of legs) after[leg.answer.id] = leg.cpmmState.pool
+  const net: { [id: string]: number } = {}
+  let noShares = 0
+  let manaIn = 0
+  let scale = 1
+  for (const a of answers) {
+    const pool = after[a.id] ?? { YES: a.poolYes, NO: a.poolNo }
+    net[a.id] = pool.YES - a.poolYes - (pool.NO - a.poolNo)
+    noShares += pool.NO - a.poolNo
+  }
+  for (const leg of legs) {
+    const shares = leg.takers.reduce((t, x) => t + x.shares, 0)
+    const matched = leg.takers
+      .filter((x) => x.matchedBetId)
+      .reduce((t, x) => t + x.shares, 0)
+    const sign = leg.outcome === 'YES' ? 1 : -1
+    net[leg.answer.id] += sign * (shares - matched)
+    noShares += leg.outcome === 'NO' ? shares : matched
+    for (const x of leg.takers) {
+      // A fill against a resting order mints its shares from the taker's
+      // amount and the maker's, one mana a pair.
+      manaIn += x.matchedBetId ? x.shares : x.amount
+      scale += Math.abs(x.amount) + Math.abs(x.shares)
+    }
+  }
+  const nets = Object.values(net)
+  const spread = Math.max(...nets) - Math.min(...nets)
+  const payoutGap = Math.abs(noShares + nets[0] - manaIn)
+  return {
+    after,
+    unbacked: Math.max(spread, payoutGap) / scale,
+    refused:
+      Object.values(after).some((pool) => isDrainedPool(pool)) ||
+      cpmmMultiTradeMissesSumToOne(answers, after),
+  }
+}
+const moved = (
+  answers: Answer[],
+  after: { [id: string]: { [outcome: string]: number } }
+) =>
+  answers.map((a) =>
+    after[a.id]
+      ? {
+          ...a,
+          poolYes: after[a.id].YES,
+          poolNo: after[a.id].NO,
+          prob: getCpmmProbability(after[a.id], a.p),
+        }
+      : a
+  )
+const sumOfProbs = (answers: Answer[]) =>
+  answers.reduce(
+    (t, a) => t + getCpmmProbability({ YES: a.poolYes, NO: a.poolNo }, a.p),
+    0
+  )
+const thinnedAnswers = (m: Market, target: number, budget: number) =>
+  answersOf(poolsAfter(m, withdrawn(decide(m, target, budget))))
+
+const THINNED: [string, Market, number, number][] = [
+  ['Kopylov vs Adesanya', kopylov, 250, 2500],
+  ['Montague vs Cavalcanti', montague, 250, 2500],
+  ['AS Monaco vs Angers', monaco, 100, 1000],
+  ['a two-answer game', opened([0.62, 0.38], 1000), 100, 1000],
+  ['an even two-answer game left Ṁ0', opened([0.5, 0.5], 1000), 0, 1000],
+]
+
+describe('trading in the thinned pools', () => {
+  it('the check finds a share handed out unpaid for', () => {
+    const answers = thinnedAnswers(monaco, 100, 1000)
+    const legs = legsOf(
+      calculateCpmmMultiArbitrageBet(
+        answers,
+        answers[0],
+        'YES',
+        10,
+        undefined,
+        [],
+        {},
+        noFees
+      ),
+      answers[0],
+      'YES'
+    )
+    expect(tradeCheck(answers, legs).unbacked).toBeLessThan(1e-9)
+    const extra = legs.map((leg, i) =>
+      i === 0
+        ? {
+            ...leg,
+            takers: [
+              ...leg.takers,
+              { matchedBetId: null, amount: 0, shares: 0.01 },
+            ],
+          }
+        : leg
+    )
+    expect(tradeCheck(answers, extra).unbacked).toBeGreaterThan(1e-6)
+  })
+
+  // Every bet, either way, on every answer, fills, and selling what it
+  // bought gives mana back; each leaves valid pools whose prices sum to one,
+  // and hands out no share it isn't paid for.
+  it.each(THINNED)(
+    '%s: buys and sells fill, every share backed',
+    (_, m, target, budget) => {
+      const answers = thinnedAnswers(m, target, budget)
+      for (const answer of answers)
+        for (const outcome of ['YES', 'NO'] as const)
+          for (const amount of [1, 10, 100, 1000, 10000]) {
+            const buy = legsOf(
+              calculateCpmmMultiArbitrageBet(
+                answers,
+                answer,
+                outcome,
+                amount,
+                undefined,
+                [],
+                {},
+                noFees
+              ),
+              answer,
+              outcome
+            )
+            const bought = tradeCheck(answers, buy)
+            expect(bought.refused).toBe(false)
+            expect(bought.unbacked).toBeLessThan(1e-9)
+            const spent = buy.reduce(
+              (t, l) => t + l.takers.reduce((u, x) => u + x.amount, 0),
+              0
+            )
+            // A large bet stops at the 1%-99% bounds, spending less.
+            expect(spent).toBeGreaterThan(0)
+            expect(spent).toBeLessThanOrEqual(amount + 1e-9)
+            const shares = buy
+              .filter((l) => l.answer.id === answer.id && l.outcome === outcome)
+              .reduce(
+                (t, l) => t + l.takers.reduce((u, x) => u + x.shares, 0),
+                0
+              )
+            expect(shares).toBeGreaterThan(0)
+            const after = moved(answers, bought.after)
+            expect(Math.abs(sumOfProbs(after) - 1)).toBeLessThan(1e-6)
+
+            const held = after.find((a) => a.id === answer.id)!
+            const sale = legsOf(
+              calculateCpmmMultiSumsToOneSale(
+                after,
+                held,
+                shares,
+                outcome,
+                undefined,
+                [],
+                {},
+                noFees
+              ),
+              held,
+              outcome
+            )
+            const sold = tradeCheck(after, sale)
+            expect(sold.refused).toBe(false)
+            expect(sold.unbacked).toBeLessThan(1e-9)
+            const back = -sale.reduce(
+              (t, l) => t + l.takers.reduce((u, x) => u + x.amount, 0),
+              0
+            )
+            expect(back).toBeGreaterThan(0)
+            expect(back).toBeLessThanOrEqual(amount + 1e-6)
+            for (const { pool } of Object.values(sold.after).map((pool) => ({
+              pool,
+            })))
+              expect(pool.YES > 0 && pool.NO > 0).toBe(true)
+          }
+    }
+  )
+
+  it.each(THINNED)(
+    '%s: a bet fills a resting order, every share backed',
+    (_, m, target, budget) => {
+      const answers = thinnedAnswers(m, target, budget)
+      const [taken, other] = answers
+      // A maker's NO order on the second answer, just above its price: a NO
+      // bet on the first answer buys YES in the second and reaches it.
+      const limitProb = Math.round((other.prob + 0.01) * 100) / 100
+      const order = {
+        id: 'order',
+        userId: 'maker',
+        contractId: 'm',
+        answerId: other.id,
+        createdTime: 0,
+        amount: 0,
+        shares: 0,
+        outcome: 'NO',
+        orderAmount: 100,
+        limitProb,
+        isFilled: false,
+        isCancelled: false,
+        fills: [],
+        probBefore: other.prob,
+        probAfter: other.prob,
+        fees: noFees,
+        isRedemption: false,
+      } as LimitBet
+      for (const amount of [1, 10, 100, 1000]) {
+        const res = calculateCpmmMultiArbitrageBet(
+          answers,
+          taken,
+          'NO',
+          amount,
+          undefined,
+          [order],
+          { maker: 1000 },
+          noFees
+        )
+        const legs = legsOf(res, taken, 'NO')
+        const check = tradeCheck(answers, legs)
+        expect(check.refused).toBe(false)
+        expect(check.unbacked).toBeLessThan(1e-9)
+        if (amount >= 100)
+          expect(
+            legs.some((l) => l.takers.some((x) => x.matchedBetId === 'order'))
+          ).toBe(true)
+      }
+    }
+  )
+
+  // A run of buys and sales, in amounts from Ṁ0.10 to Ṁ5,000, each placed on
+  // the pools the last left.
+  it.each(THINNED)(
+    '%s: 600 trades in a row, every share backed',
+    (_, m, target, budget) => {
+      let answers = thinnedAnswers(m, target, budget)
+      const held: { [id: string]: { YES: number; NO: number } } = {}
+      for (const a of answers) held[a.id] = { YES: 0, NO: 0 }
+      let seed = 20261206
+      const random = () => {
+        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
+        return seed / 2 ** 32
+      }
+      for (let i = 0; i < 600; i++) {
+        const answer = answers[Math.floor(random() * answers.length)]
+        const mine = held[answer.id]
+        const sell = random() < 0.4 && (mine.YES > 1e-9 || mine.NO > 1e-9)
+        let legs: Leg[]
+        if (sell) {
+          const outcome =
+            mine.YES > 1e-9 && (mine.NO <= 1e-9 || random() < 0.5)
+              ? 'YES'
+              : 'NO'
+          const shares =
+            mine[outcome] * (random() < 0.3 ? 1 : 0.05 + 0.95 * random())
+          legs = legsOf(
+            calculateCpmmMultiSumsToOneSale(
+              answers,
+              answer,
+              shares,
+              outcome,
+              undefined,
+              [],
+              {},
+              noFees
+            ),
+            answer,
+            outcome
+          )
+        } else {
+          const outcome = random() < 0.5 ? 'YES' : 'NO'
+          const amount = 0.1 * Math.exp(random() * Math.log(50000))
+          legs = legsOf(
             calculateCpmmMultiArbitrageBet(
               answers,
               answer,
@@ -271,31 +592,23 @@ describe('the kickoff pool floor', () => {
               [],
               {},
               noFees
-            )
-          const moved = Object.fromEntries(
-            answers.map((a) => [
-              a.id,
-              { pool: { YES: a.poolYes, NO: a.poolNo }, p: a.p },
-            ])
+            ),
+            answer,
+            outcome
           )
-          for (const r of [newBetResult, ...otherBetResults])
-            moved[r.answer.id] = {
-              pool: {
-                YES: r.cpmmState.pool.YES,
-                NO: r.cpmmState.pool.NO,
-              },
-              p: r.answer.p,
-            }
-          let sum = 0
-          for (const { pool, p } of Object.values(moved)) {
-            expect(Number.isFinite(pool.YES) && pool.YES > 0).toBe(true)
-            expect(Number.isFinite(pool.NO) && pool.NO > 0).toBe(true)
-            const prob = getCpmmProbability(pool, p)
-            expect(prob).toBeGreaterThan(0)
-            expect(prob).toBeLessThan(1)
-            sum += prob
-          }
-          expect(Math.abs(sum - 1)).toBeLessThan(1e-6)
         }
-  })
+        const check = tradeCheck(answers, legs)
+        expect(check.refused).toBe(false)
+        expect(check.unbacked).toBeLessThan(1e-7)
+        answers = moved(answers, check.after)
+        for (const leg of legs)
+          held[leg.answer.id][leg.outcome] = Math.max(
+            0,
+            held[leg.answer.id][leg.outcome] +
+              leg.takers.reduce((t, x) => t + x.shares, 0)
+          )
+      }
+      expect(Math.abs(sumOfProbs(answers) - 1)).toBeLessThan(1e-6)
+    }
+  )
 })
