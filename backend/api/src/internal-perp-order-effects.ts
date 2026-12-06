@@ -23,6 +23,7 @@ type CompletedOrder = {
   contract_id: string
   status: 'filled' | 'rejected' | 'expired'
   request: PerpOrderRequest
+  is_api: boolean
   result: PerpOrderResult | null
   error: string | null
   completed_time: string
@@ -61,10 +62,12 @@ export const internalPerpOrderEffects: APIHandler<
           return null
         // Best-effort, as when trades ran inline: a failing bonus must not
         // block this order's other effects or any later order in the queue.
+        // No bonus for an order placed through the API, as for a bet.
         if (
           order.status === 'filled' &&
           order.result?.kind === 'trade' &&
-          order.result.isNewUniqueBettor
+          order.result.isNewUniqueBettor &&
+          !order.is_api
         ) {
           await tx.none('savepoint perp_order_effect')
           try {

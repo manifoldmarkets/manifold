@@ -604,7 +604,8 @@ export const getUniqueBettorBonusQuery = (
   contract: MarketContract,
   bettor: User,
   // The bet as written, which says whether it came through the API. The
-  // calculated bet doesn't, and with it every API bet paid a bonus.
+  // calculated bet doesn't, so a trader's first bet through the API paid a
+  // bonus when it should not.
   bet: CandidateBet & { isApi: boolean },
   creator?: User // Optional: pass creator to check their bonus eligibility
 ) => {
