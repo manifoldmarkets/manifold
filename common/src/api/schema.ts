@@ -464,6 +464,9 @@ export const API = (_apiTypeCheck = {
         replyToBetId: z.string().optional(),
         // Mods and admins only
         isModComment: z.boolean().optional(),
+        // Anyone. AI agents are asked to set it on every comment they write
+        // (docs/docs/api.md); the comment then shows an "AI comment" label.
+        isAiComment: z.boolean().optional(),
       })
       .strict(),
   },
@@ -1776,9 +1779,11 @@ export const API = (_apiTypeCheck = {
         userId: z.string().min(1).optional(),
         beforeId: z.coerce.number().int().optional(),
         limit: z.coerce.number().int().positive().max(200).optional(),
-        // Drops trades placed with an API key. Liquidations and ADL stay:
-        // they aren't anyone's order. Events written before the flag shipped
-        // carry no marker and read as manual.
+        // Drops trades placed with an API key, and partial ADL trims (adl
+        // rows with no payout: one per winning holder per tick while price
+        // sits on the ADL boundary). Liquidations and ADL closes stay: they
+        // aren't anyone's order. Events written before the isApi flag
+        // shipped carry no marker and read as manual.
         excludeApi: coerceBoolean.optional(),
       })
       .strict()
