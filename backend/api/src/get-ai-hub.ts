@@ -41,6 +41,7 @@ import {
   createSupabaseDirectClient,
 } from 'shared/supabase/init'
 import { log } from 'shared/utils'
+import { buildAiBoard } from './get-ai-hub-board'
 
 // The page is the same for everyone, so it is built once and served from
 // memory. A request that finds the last build a little old still gets it at
@@ -165,6 +166,15 @@ export async function buildAiHub(
   now: number
 ): Promise<AiHubData> {
   const topics = [AI_HUB_TOPIC_SLUGS, HIDE_FROM_NEW_USER_SLUGS]
+
+  // "AI's to-do list" is read beside everything else, and is never the reason
+  // the page fails: without it the rest still goes out.
+  const boardBuild = buildAiBoard(pg, now).catch((e) => {
+    log.error('get-ai-hub board failed', {
+      error: e instanceof Error ? e.message : String(e),
+    })
+    return null
+  })
 
   // Open AI markets with recent life: a trade in the last 8 days, or opened in
   // the last 14.
@@ -625,6 +635,7 @@ export async function buildAiHub(
     agi,
     milestones,
     deadlines,
+    board: await boardBuild,
   }
 }
 

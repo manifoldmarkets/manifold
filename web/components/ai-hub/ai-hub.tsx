@@ -14,6 +14,7 @@ import { DAY_MS, MINUTE_MS } from 'common/util/time'
 import { Col } from 'web/components/layout/col'
 import { useAPIGetter } from 'web/hooks/use-api-getter'
 import { useIsPageVisible } from 'web/hooks/use-page-visible'
+import { AiBoardSection } from './ai-board'
 import { AiCurveSection } from './ai-curve-chart'
 import {
   AiLeadStory,
@@ -57,8 +58,8 @@ export function AiHub(props: { initial: AiHubData | null }) {
           {data && <Updated time={data.updatedTime} />}
         </div>
         <p className="text-ink-600 max-w-2xl">
-          What traders are watching in AI today, and when they expect what comes
-          next.
+          What AI has done, the odds on what it does next, and the AI news
+          traders are watching today.
         </p>
         {data && <Stats stats={data.stats} />}
       </header>
@@ -97,6 +98,7 @@ function Sections(props: { data: AiHubData }) {
   const startYear = new Date(data.updatedTime).getUTCFullYear()
   // Missing when the API is a version behind the page.
   const world = data.world ?? []
+  const board = data.board ?? null
   const hasTimelines =
     world.length > 0 ||
     !!data.curve ||
@@ -106,6 +108,15 @@ function Sections(props: { data: AiHubData }) {
 
   return (
     <>
+      {board && board.items.length > 0 && (
+        <section className="flex flex-col gap-3" aria-labelledby="todo">
+          <Heading id="todo" title="AI’s to-do list">
+            Things people expect AI to do, and the odds traders give each one.
+          </Heading>
+          <AiBoardSection board={board} updatedTime={data.updatedTime} />
+        </section>
+      )}
+
       <section className="flex flex-col gap-4" aria-labelledby="news">
         <Heading id="news" title="In the news">
           New markets that drew a crowd, and markets where trading, views or

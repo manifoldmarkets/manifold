@@ -33,7 +33,7 @@ export default function AiPage(props: { data: AiHubData | null }) {
     <Page trackPageView="ai dashboard" className="min-w-0 lg:col-span-10">
       <SEO
         title="AI"
-        description="What traders are watching in AI today, and when they expect what comes next: live odds on the news, AGI timelines and the milestones ahead."
+        description="What AI has done and the odds on what it does next: a to-do list you can wind back to 2023, live odds on today’s AI news, and AGI timelines."
         url="/ai"
         image="/ai.png"
       />

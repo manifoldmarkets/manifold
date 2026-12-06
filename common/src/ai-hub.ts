@@ -5,6 +5,7 @@
 // handler (backend/api/src/get-ai-hub.ts) gathers the numbers, these functions
 // rank and summarise them, and the page (web/components/ai-hub) draws them.
 import { maxBy, omit, orderBy, range, sortBy, sum, trimEnd } from 'lodash'
+import type { AiHubBoard } from './ai-board'
 import {
   DEV_HOUSE_LIQUIDITY_PROVIDER_ID,
   HOUSE_LIQUIDITY_PROVIDER_ID,
@@ -1393,4 +1394,7 @@ export type AiHubData = {
   agi: AiHubMilestone[]
   milestones: AiHubMilestone[]
   deadlines: AiHubDeadlineYear[]
+  // "AI's to-do list" (common/src/ai-board.ts). null when it could not be
+  // built: the rest of the page does not wait for it.
+  board: AiHubBoard | null
 }

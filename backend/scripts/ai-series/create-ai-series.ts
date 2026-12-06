@@ -1,6 +1,10 @@
-// Creates the markets behind "What changes, and when?" on /ai, listed in
-// markets.ts. Each is created UNLISTED under an id fixed in advance, read back
-// and checked against the list, and only then made public. See README.md.
+// Creates the markets the AI page (/ai) is built on. There are two lists:
+//
+//   series  the seven behind "What changes, and when?" (markets.ts)
+//   board   the three sets behind "AI's to-do list" (board-sets.ts)
+//
+// Each market is created UNLISTED under an id fixed in advance, read back and
+// checked against its list, and only then made public. See README.md.
 //
 // From backend/scripts:
 //
@@ -16,7 +20,8 @@
 //     npx ts-node --transpile-only ai-series/create-ai-series.ts --apply `
 //       --env prod --creator-username ManifoldAI --max-mana 7000
 //
-// Options: --only <regex on key>  --liquidity-tier <100|1000|10000|100000>
+// Options: --list <series|board|all> (series if left out)
+// --only <regex on key>  --liquidity-tier <100|1000|10000|100000>
 // --pace-ms <ms between requests>
 //
 // It is safe to run again: a market that already exists under its id and
@@ -31,20 +36,16 @@ import {
   MarketRow,
   WEB_BASES,
 } from '../elections-2028/api'
+import { BOARD_SETS, boardMarket, validateBoardSets } from './board-sets'
+import { ENTRIES, seriesMarket, validateEntries } from './markets'
 import {
-  answersOf,
-  buildPayload,
-  CLOSE_TIME,
-  costOf,
   DEFAULT_LIQUIDITY_TIER,
-  descriptionOf,
-  ENTRIES,
-  idOf,
-  labelOf,
-  mismatches,
-  SeriesEntry,
-  validateEntries,
-} from './markets'
+  setCostOf,
+  SetList,
+  SetMarket,
+  setMismatches,
+  setPayload,
+} from './set-market'
 
 type Args = Record<string, string | boolean>
 
@@ -67,6 +68,7 @@ const KNOWN_ARGS = [
   'online',
   'apply',
   'env',
+  'list',
   'creator-username',
   'max-mana',
   'only',
@@ -84,30 +86,52 @@ function stop(message: string): never {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
-function printPlan(entries: SeriesEntry[], liquidityTier: number) {
-  const years = answersOf()
-  say(`${entries.length} markets, each a set of ${years.length} yes/no answers`)
-  say(`Answers: ${years.join(', ')}`)
-  say(`Closes: ${CLOSE_TIME}`)
+// What each list is on the page, and what its markets show there once open.
+const LISTS: Record<SetList, { title: string; after: string }> = {
+  series: {
+    title: '"What changes, and when?"',
+    after:
+      'A line appears on /ai once its market has 15 traders and the API has rebuilt the page (a few minutes).',
+  },
+  board: {
+    title: '"AI\'s to-do list"',
+    after:
+      'An item shows its odds on /ai once its market has 15 traders and its own answer 5, and the API has rebuilt the page (a few minutes). Until then it is listed under "No odds yet".',
+  },
+}
+
+const totalCost = (markets: SetMarket[], liquidityTier: number) =>
+  markets.reduce((sum, m) => sum + setCostOf(m, liquidityTier), 0)
+
+function printPlan(markets: SetMarket[], liquidityTier: number) {
+  say(
+    `${markets.length} markets, each a set of separate yes/no answers (${markets
+      .map((m) => m.key)
+      .join(', ')})`
+  )
   say()
-  for (const entry of entries) {
-    say(`${labelOf(entry.key)}  [${entry.key}]  id ${idOf(entry)}`)
-    say(`  ${entry.question}`)
+  for (const market of markets) {
     say(
-      `  Opens at: ${years
-        .map((year, i) => `${year} ${entry.openingOdds[i]}%`)
-        .join(', ')}`
+      `${market.name}  [${market.key}]  id ${market.id}  for ${
+        LISTS[market.list].title
+      }`
     )
-    say(`  Topics: ${entry.topics.join(', ')}`)
-    say(`  Costs: ${mana(costOf(liquidityTier))}`)
+    say(`  ${market.question}`)
+    say('  Answers, and the odds each opens at:')
+    for (const answer of market.answers)
+      say(`    ${String(answer.openingOdds).padStart(2)}%  ${answer.text}`)
+    say(`  Closes: ${market.closeTime}`)
+    say(`  More answers later: ${market.canGrow ? 'its creator only' : 'no'}`)
+    say(`  Topics: ${market.topics.join(', ')}`)
+    say(`  Costs: ${mana(setCostOf(market, liquidityTier))}`)
     say('  Description:')
-    for (const line of descriptionOf(entry).split(/\n/))
+    for (const line of market.description.split(/\n/))
       say(line ? `    ${line}` : '')
     say()
   }
   say(
-    `Total to create all ${entries.length}: ${mana(
-      entries.length * costOf(liquidityTier)
+    `Total to create all ${markets.length}: ${mana(
+      totalCost(markets, liquidityTier)
     )}`
   )
 }
@@ -118,12 +142,21 @@ async function main() {
     if (!KNOWN_ARGS.includes(key)) stop(`Unknown option --${key}`)
 
   const liquidityTier = Number(args['liquidity-tier'] ?? DEFAULT_LIQUIDITY_TIER)
-  const errors = validateEntries(ENTRIES, liquidityTier)
+  const list = args.list ?? 'series'
+  if (list !== 'series' && list !== 'board' && list !== 'all')
+    stop('--list is series, board or all.')
+  const errors = [
+    ...(list !== 'board' ? validateEntries(ENTRIES, liquidityTier) : []),
+    ...(list !== 'series' ? validateBoardSets(BOARD_SETS, liquidityTier) : []),
+  ]
   if (errors.length > 0)
-    stop(`The list is not ready:\n  ${errors.join('\n  ')}`)
+    stop(`The list is not ready:\n  ${[...new Set(errors)].join('\n  ')}`)
 
   const only = typeof args.only === 'string' ? new RegExp(args.only) : undefined
-  const entries = ENTRIES.filter((e) => !only || only.test(e.key))
+  const entries = [
+    ...(list !== 'board' ? ENTRIES.map(seriesMarket) : []),
+    ...(list !== 'series' ? BOARD_SETS.map(boardMarket) : []),
+  ].filter((m) => !only || only.test(m.key))
   if (entries.length === 0) stop('--only matches no market.')
 
   printPlan(entries, liquidityTier)
@@ -167,13 +200,13 @@ async function main() {
   // What is under each id today.
   const existing = new Map<string, MarketRow>()
   for (const entry of entries) {
-    const market = await api.getMarket(idOf(entry), { fresh: true })
+    const market = await api.getMarket(entry.id, { fresh: true })
     if (!market) {
-      say(`  ${entry.key}: id ${idOf(entry)} is free`)
+      say(`  ${entry.key}: id ${entry.id} is free`)
       continue
     }
     existing.set(entry.key, market)
-    const problems = mismatches(entry, market, { creatorIds, fresh: false })
+    const problems = setMismatches(entry, market, { creatorIds, fresh: false })
     say(
       `  ${entry.key}: already exists at ${urlOf(market)}` +
         (problems.length > 0
@@ -184,7 +217,7 @@ async function main() {
   const toCreate = entries.filter((e) => !existing.has(e.key))
   say(
     `  ${toCreate.length} to create, costing ${mana(
-      toCreate.length * costOf(liquidityTier)
+      totalCost(toCreate, liquidityTier)
     )}`
   )
 
@@ -205,12 +238,12 @@ async function main() {
     )
   if (!creatorIds.includes(me.id))
     stop(
-      `@${me.username} is not an account the page reads this series from (see AI_SERIES_CREATOR_IDS in common/src/ai-hub.ts).`
+      `@${me.username} is not an account the page reads these markets from (see AI_SERIES_CREATOR_IDS in common/src/ai-hub.ts).`
     )
   const maxMana = Number(args['max-mana'])
   if (!Number.isFinite(maxMana) || maxMana <= 0)
     stop('Pass --max-mana <the most this run may spend>.')
-  const cost = toCreate.length * costOf(liquidityTier)
+  const cost = totalCost(toCreate, liquidityTier)
   if (cost > maxMana)
     stop(
       `This run would spend ${mana(cost)}, over --max-mana ${mana(maxMana)}.`
@@ -223,10 +256,13 @@ async function main() {
   say()
   say(`Creating as @${me.username}...`)
   for (const entry of entries) {
-    const id = idOf(entry)
+    const id = entry.id
     const before = existing.get(entry.key)
     if (before) {
-      const problems = mismatches(entry, before, { creatorIds, fresh: false })
+      const problems = setMismatches(entry, before, {
+        creatorIds,
+        fresh: false,
+      })
       if (problems.length > 0)
         stop(
           `${
@@ -242,8 +278,8 @@ async function main() {
       continue
     }
 
-    const payload = buildPayload({
-      entry,
+    const payload = setPayload({
+      market: entry,
       groupIds: entry.topics.flatMap((slug) => groupIds.get(slug) ?? []),
       liquidityTier,
     })
@@ -265,7 +301,7 @@ async function main() {
       return stop(
         `${entry.key}: could not find the market under id ${id} after creating it. Run again to retry; nothing is created twice.`
       )
-    const problems = mismatches(entry, created, { creatorIds, fresh: true })
+    const problems = setMismatches(entry, created, { creatorIds, fresh: true })
     if (problems.length > 0)
       stop(
         `${entry.key}: created UNLISTED at ${urlOf(
@@ -278,9 +314,9 @@ async function main() {
     say(`  ${entry.key}: created and public: ${urlOf(created)}`)
   }
   say()
-  say(
-    'Done. A line appears on /ai once its market has 15 traders and the API has rebuilt the page (a few minutes).'
-  )
+  say('Done.')
+  for (const key of [...new Set(entries.map((m) => m.list))])
+    say(LISTS[key].after)
 }
 
 main().catch((err) => {

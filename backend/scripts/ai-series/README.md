@@ -1,6 +1,13 @@
-# AI series markets
+# AI page markets
 
-The markets behind the "What changes, and when?" chart on [/ai](https://manifold.markets/ai).
+The markets the AI page ([/ai](https://manifold.markets/ai)) is built on that did not exist before it. There are two lists, and one script creates either:
+
+| List | Part of the page | Markets | Cost at the default liquidity |
+| --- | --- | --- | --- |
+| `series` | "What changes, and when?" chart | 7 | M7,000 |
+| `board` | "AI's to-do list" | 3 | M3,000 |
+
+Everything below up to "The to-do list's sets" is about the series. The sets work the same way, and their section says what differs.
 
 ## What gets created
 
@@ -70,6 +77,43 @@ A line appears on /ai once its market has 15 traders, a few minutes after the fi
 
 Each answer needs resolving by hand when its year's figure comes out. Three have a figure that is not the first one published: GDP resolves on the figure as it stands at the end of March of the year after, never on an earlier estimate, college enrollment resolves on the final fall count, never the preliminary one, and the lung cancer rate resolves on final death data, never provisional. If the thing happens early, resolve that year's answer and every later one YES.
 
+## The to-do list's sets
+
+"AI's to-do list" is mostly markets that were already on the site. The sets add things nobody had asked: three markets, each a set of separate yes/no answers with one deadline, the end of 2030. An item of the list is one answer, and a bet on the item is a bet on that answer.
+
+| Set | Question | Answers |
+| --- | --- | --- |
+| Medicine | Which of these medical firsts will happen by the end of 2030? | 8 |
+| Science | Which of these science firsts will happen by the end of 2030? | 6 |
+| Everyday life | Which of these AI and robot firsts will happen by the end of 2030? | 6 |
+
+The answers' words are in `common/src/ai-board.ts` (`AI_BOARD_SET_ITEMS`), because the page finds an answer by its words. The rule for each answer, the opening odds and the topics are in [board-sets.ts](board-sets.ts). The dry run prints all of it.
+
+What differs from the series:
+
+- **The creating account can add answers later** (nobody else can), so a thing can join the list without a new market. To add one: add the answer on the site with its rule in the description, add the same words to `AI_BOARD_SET_ITEMS` and the same rule to `board-sets.ts`, and deploy. The script's check accepts extra answers on a set that has been open a while, and never on one it has just created.
+- **An item shows its odds once its market has 15 traders and its own answer has 5.** Until then it is listed under "No odds yet".
+- **Winding the list back shows these items as "Not asked yet"** for every month before their market opened.
+- **Each answer resolves by hand** when the thing happens, or NO at the start of 2031. Only things that happen after the market opened count, except that scrolls already read count toward the ten.
+
+```powershell
+# Dry run: prints every set in full. Reads and writes nothing on the site.
+npx ts-node --transpile-only ai-series/create-ai-series.ts --list board
+
+# Read-only check against the site.
+npx ts-node --transpile-only ai-series/create-ai-series.ts --list board --online --env prod
+
+# Create.
+$env:MANIFOLD_API_KEY = '<the creating account''s API key>'
+npx ts-node --transpile-only ai-series/create-ai-series.ts --list board --apply `
+  --env prod --creator-username ManifoldAI --max-mana 3000
+Remove-Item Env:MANIFOLD_API_KEY
+```
+
+`--list all` runs both lists (ten markets, M10,000). `--only` takes a set's key: `medicine`, `science` or `life`. `--liquidity-tier 10000` costs M10,000 a set, M30,000 for the three: at the default each answer starts with little liquidity, so early prices move easily.
+
+Before creating, read the dry run as a trader would. The opening odds are starting guesses from a quick read of where each thing stood in December 2026, and each rule is the whole test: once people have traded an answer, its rule can't fairly be changed.
+
 ## Tests
 
 From the repo root:
@@ -77,9 +121,9 @@ From the repo root:
 ```bash
 TS_NODE_PROJECT=backend/scripts/tsconfig.json TS_NODE_TRANSPILE_ONLY=1 \
 node --no-experimental-strip-types -r ts-node/register -r tsconfig-paths/register \
-  --test backend/scripts/ai-series/markets.test.ts
+  --test backend/scripts/ai-series/markets.test.ts backend/scripts/ai-series/board-sets.test.ts
 ```
 
-They check every payload against the create endpoint's own schema, that the page reads a market created from this list as the odds it was opened at, and that a description comes back from the site's own text conversion as the one the script expects. `npx tsc --noEmit -p backend/scripts` typechecks the scripts (CI doesn't).
+They check every payload against the create endpoint's own schema, that the page reads a market created from a list as the odds it was opened at, and that a description comes back from the site's own text conversion as the one the script expects. `npx tsc --noEmit -p backend/scripts` typechecks the scripts (CI doesn't).
 
-`--apply` has not been run anywhere: there was no API key to test it with. The first real run should be `--only "^encryption$"` on dev or prod, then a look at the market before the rest.
+`--apply` has not been run anywhere: there was no API key to test it with. The first real run should be one market (`--only "^encryption$"`, or `--list board --only "^life$"`) on dev or prod, then a look at the market before the rest.
