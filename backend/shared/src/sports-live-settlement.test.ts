@@ -70,7 +70,10 @@ const market = (id: string, eventId: string) => ({
 })
 
 let error: jest.SpyInstance
+// Each market's stored resolution, as the race check reads it.
+let stored: Record<string, string | null> = {}
 beforeEach(() => {
+  stored = {}
   jest.clearAllMocks()
   error = jest.spyOn(log, 'error').mockImplementation(() => undefined)
   jest.spyOn(log, 'warn').mockImplementation(() => undefined)
@@ -80,6 +83,8 @@ beforeEach(() => {
   const pg = {
     oneOrNone: jest.fn(async (sql: string, params: unknown[]) => {
       if (sql.includes('count(*)')) return { count: '1' }
+      if (sql.includes('select resolution from contracts'))
+        return { resolution: stored[params[0] as string] ?? null }
       const found = markets.find((m) => m.id === params[0])
       return found
         ? {
@@ -143,9 +148,49 @@ it('ERRORs for each finished market that fails to settle, saying whether its res
 it('stays quiet when every finished market settles', async () => {
   jest.mocked(resolveMarketHelper).mockResolvedValue({
     contract: {} as never,
-    userUpdates: [],
   })
   const result = await pollAndStoreLiveScores(config, 'key')
   expect(result.resolved).toBe(2)
   expect(error).not.toHaveBeenCalled()
+})
+
+describe('the live poller and the backstop racing on one market (round 5)', () => {
+  it('reads the market the other path settled, to the same winner, as settled', async () => {
+    stored = { m1: 'm1-home', m2: 'm2-home' }
+    jest
+      .mocked(resolveMarketHelper)
+      // m1: the other path committed first.
+      .mockImplementationOnce(async (_c, _r, _u, _args, onState) => {
+        onState?.('started')
+        throw new Error('Contract is already resolved')
+      })
+      // m2: the locked read lost a serialization race instead.
+      .mockImplementationOnce(async () => {
+        throw Object.assign(
+          new Error('could not serialize access due to concurrent update'),
+          { code: '40001' }
+        )
+      })
+    const result = await pollAndStoreLiveScores(config, 'key')
+    expect(result.resolved).toBe(2)
+    expect(error).not.toHaveBeenCalled()
+  })
+
+  it('ERRORs when the market is resolved to another outcome', async () => {
+    stored = { m1: 'm1-away' }
+    jest
+      .mocked(resolveMarketHelper)
+      .mockImplementationOnce(async () => {
+        throw new Error('Contract is already resolved')
+      })
+      .mockResolvedValueOnce({ contract: {} as never })
+    const result = await pollAndStoreLiveScores(config, 'key')
+    expect(result.resolved).toBe(1)
+    const lines = error.mock.calls.map((c) => c[0] as string)
+    expect(lines).toHaveLength(1)
+    expect(lines[0]).toContain(
+      `[sports-resolve] WC: m1 ("Who wins m1?") is already resolved to Argentina (by the other path or by hand), but this run read the final as Brazil`
+    )
+    expect(error.mock.calls[0][1]).toMatchObject({ contractId: 'm1' })
+  })
 })

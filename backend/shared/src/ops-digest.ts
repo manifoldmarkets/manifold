@@ -16,6 +16,9 @@
 //   back, and the next flush adds it again: those counts double;
 // - a restart (the API's daily one, a deploy, a scheduler SIGTERM) drops
 //   what was counted since the last flush, up to five minutes;
+// - counts flushed late, after the digest covering their hour was sent (the
+//   database down across the send), land in an hour that digest already
+//   read, and no digest shows them;
 // - past 1,000 groups between flushes new ones fold into '(other)', a
 //   database down for long keeps at most 2,000 groups of unsaved counts and
 //   drops the rest, and the email lists 40 groups a section, then a count

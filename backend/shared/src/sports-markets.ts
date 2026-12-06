@@ -127,6 +127,10 @@ export interface ResolveLogEntry {
   // For a resolution that threw: whether its transaction had committed (it
   // paid out, and a later step failed) or not (nothing paid).
   committed?: boolean
+  // For a market this run found already resolved to a different outcome (by
+  // the other path, or by hand): that outcome, as its answer's text when it
+  // is one. `result` is then the winner this run read.
+  otherOutcome?: string
   question: string
   result: string
   status: 'resolved' | 'skipped' | 'error'
@@ -721,18 +725,60 @@ export async function resolveTournamentMarketsForMatches(
         status: 'resolved',
       })
     } catch (e) {
+      // The live poller and the backstop can race on one market. The one
+      // that loses fails before committing ("Contract is already resolved",
+      // or a serialization failure on the locked read): if the market is
+      // resolved now, the other path settled it. The same outcome is no
+      // failure; a different one (another final read, or a resolution by
+      // hand) is.
+      const stored = committed
+        ? undefined
+        : await readStoredResolution(pg, market.id)
+      if (stored === winningAnswer.id) {
+        resolved++
+        log.push({
+          question: market.question,
+          contractId: market.id,
+          result: `${winningAnswer.text} (settled by another run)`,
+          status: 'resolved',
+        })
+        continue
+      }
       errors++
       log.push({
         question: market.question,
         contractId: market.id,
         committed,
-        result: e instanceof Error ? e.message : String(e),
+        ...(stored !== undefined
+          ? {
+              otherOutcome:
+                market.answers.find((a) => a.id === stored)?.text ?? stored,
+              result: winningAnswer.text,
+            }
+          : { result: e instanceof Error ? e.message : String(e) }),
         status: 'error',
       })
     }
   }
 
   return { resolved, skipped, errors, log }
+}
+
+// A market's resolution now: undefined if it has none, or if it can't be
+// read (then the failure is reported as it was).
+async function readStoredResolution(
+  pg: SupabaseDirectClient,
+  contractId: string
+) {
+  try {
+    const row = await pg.oneOrNone<{ resolution: string | null }>(
+      `select resolution from contracts where id = $1`,
+      [contractId]
+    )
+    return row?.resolution ?? undefined
+  } catch {
+    return undefined
+  }
 }
 
 // Backstop cron path: fetch all matches, keep the terminal ones, resolve. We

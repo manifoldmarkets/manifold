@@ -112,7 +112,7 @@ beforeEach(() => {
             : { [args.outcome]: 100 }
         )
         paid.push(args.outcome)
-        return { contract: current, userUpdates: [] }
+        return { contract: current }
       }
     )
 })

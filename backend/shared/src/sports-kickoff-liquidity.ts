@@ -1550,6 +1550,10 @@ async function executeLiveWithdrawal(
         openingAnte: terms.openingAnte,
       }
       const incident = isKickoffPaymentLate(earliestKickoff, ctx.now())
+      // A refusal's named amount on a row from before the amount first
+      // wanted was kept: what it falls short of can't be told, so it needs
+      // attention whether it ends done or retained.
+      const wantedUnknown = named !== undefined && row.plan.wanted === undefined
       switch (decision.kind) {
         case 'skip':
           await setRowState(
@@ -1595,6 +1599,7 @@ async function executeLiveWithdrawal(
             // alert: a run that lost the commit's reply raises it from the
             // stored result (see executeKickoffAction).
             houseNet: getProviderNet(liquidities, ctx.houseId),
+            ...(wantedUnknown ? { wantedUnknown: true } : {}),
             ...(incident ? { incident: true } : {}),
           }
           await setRowState(tx, row, 'retained', result, now, {
@@ -1678,7 +1683,7 @@ async function executeLiveWithdrawal(
       // shortfall is against that, and attention is decided after this cap,
       // not before it: a big shortfall here is an email. A row named before
       // the amount wanted was kept has no shortfall to tell, so it needs
-      // attention rather than reading as none.
+      // attention rather than reading as none (wantedUnknown, above).
       const final =
         named === undefined
           ? built
@@ -1689,7 +1694,6 @@ async function executeLiveWithdrawal(
                 built.reason ??
                 `named by the withdrawal (${row.lastError ?? 'refused'})`,
             }
-      const wantedUnknown = named !== undefined && row.plan.wanted === undefined
       const result = {
         ...final,
         ...recorded,
@@ -2431,10 +2435,14 @@ export async function executeKickoffAction(
 const retainedAlert = (contractId: string | undefined, stored: unknown) => {
   const r = (stored ?? {}) as Partial<KickoffRetainedResult> & {
     houseNet?: number
+    wantedUnknown?: boolean
   }
   if (r.reason !== 'nothing removable') return undefined
+  // Before the threshold: a named amount on a row that kept no amount wanted
+  // says nothing about how short the house is.
+  const wantedUnknown = r.wantedUnknown === true
   const wanted = typeof r.wanted === 'number' ? r.wanted : NaN
-  if (wanted < ATTENTION_HOUSE_SHORTFALL) return undefined
+  if (!wantedUnknown && wanted < ATTENTION_HOUSE_SHORTFALL) return undefined
   const amount = (x: unknown) => (typeof x === 'number' ? money(x) : 'unknown')
   const binds = (r.binds ?? [])
     .map((b) => (b.userId ? `${b.check} (${b.userId})` : b.check))
@@ -2444,9 +2452,10 @@ const retainedAlert = (contractId: string | undefined, stored: unknown) => {
     : `payable ${amount(r.payable)} is under the ${amount(
         r.minWithdrawal
       )} minimum${binds ? `; held by ${binds}` : ''}`
-  return `${KICKOFF_LOG_PREFIX} nothing removable: ${contractId} wanted ${amount(
-    r.wanted
-  )} and withdrew nothing; the house's net in the market is ${amount(
+  const asked = wantedUnknown
+    ? `an amount its row did not keep (it named ${amount(r.wanted)})`
+    : amount(r.wanted)
+  return `${KICKOFF_LOG_PREFIX} nothing removable: ${contractId} wanted ${asked} and withdrew nothing; the house's net in the market is ${amount(
     r.houseNet
   )}; ${why}`
 }

@@ -42,10 +42,9 @@ const dbText = (s: string, max: number) =>
 
 // What a sample or label must never carry into ops_log_counts and the
 // digest email: push device tokens (well-formed or not), email addresses,
-// bearer tokens and API keys, `name=value` secrets (any name ending in token,
-// secret, key or password: accessToken=, client_secret=, x-api-key=), JWTs,
-// and long hex or base64 runs (hashes, signatures, FCM tokens). Bounded
-// patterns, each tried only where a run starts: this runs in the logger.
+// bearer tokens and API keys, named credentials' values, JWTs, and long hex
+// or base64 runs (hashes, signatures, FCM tokens). Bounded patterns, each
+// tried only where a run starts: this runs in the logger.
 const isMixed = (s: string) =>
   /[A-Z]/.test(s) && /[a-z]/.test(s) && /\d/.test(s)
 // A run of base64 characters: standard base64 (with '/' or '+', never '-' or
@@ -67,7 +66,22 @@ const redactBase64Run = (run: string) => {
     .map((piece) => (piece.length >= 40 && isMixed(piece) ? '<b64>' : piece))
     .join('/')
 }
-const REDACTIONS: [RegExp, string | ((match: string) => string)][] = [
+// A named credential: password, passwd, passphrase, secret, token, key,
+// credential(s), auth, authorization, signature or sig, alone or ending a
+// longer name (accessToken, apiKey, api_key, clientSecret, x-api-key,
+// db_password).
+const CREDENTIAL_NAME = String.raw`[A-Za-z0-9_-]{0,40}?(?:password|passwd|passphrase|secret|token|key|credentials?|authorization|auth|signature|sig)`
+// Its whole value, however short: a quoted one up to its closing quote,
+// spaces and escaped quotes included (or the end of the line, if it never
+// closes); an unquoted one up to the next separator.
+const CREDENTIAL_VALUE = String.raw`"(?:[^"\\\n]|\\.)*"?|'(?:[^'\\\n]|\\.)*'?|[^\s"'&,;)}\]]+`
+const redactValue = (value: string) => {
+  const quote = value[0] === '"' || value[0] === "'" ? value[0] : ''
+  const closed = quote !== '' && value.length > 1 && value.endsWith(quote)
+  return `${quote}<redacted>${closed ? quote : ''}`
+}
+type Replacer = (match: string, ...groups: string[]) => string
+const REDACTIONS: [RegExp, string | Replacer][] = [
   // Whatever follows the bracket: up to its close, the end of the line or
   // 200 characters, so a malformed token goes too.
   [/Expo(?:nent)?PushToken\[[^\]\n]{0,200}\]?/gi, '<push-token>'],
@@ -76,20 +90,32 @@ const REDACTIONS: [RegExp, string | ((match: string) => string)][] = [
     '<email>',
   ],
   [/\b(Bearer|Basic)\s+[^\s"',;]{8,}/gi, '$1 <redacted>'],
+  // Named credentials, in three forms: quoted as in JSON
+  // ("password": "a b c"), `name=value` (accessToken=…, password='a b'), and
+  // `name: value` for the plain names (token: …, api_key: …).
   [
-    /\b((?:[a-z]+[_-])?(?:api[_-]?key|apikey|key|token|secret|password|passwd|auth|authorization|signature|sig))(["']?\s*[=:]\s*["']?)[^\s"'&,;)}\]]{6,}/gi,
-    '$1$2<redacted>',
+    new RegExp(
+      String.raw`(["'])(${CREDENTIAL_NAME})\1(\s*:\s*)(${CREDENTIAL_VALUE})`,
+      'gi'
+    ),
+    (_match, quote, name, separator, value) =>
+      `${quote}${name}${quote}${separator}${redactValue(value)}`,
   ],
-  // Any name that ends in token, secret, key or password, with `=`
-  // (accessToken=, refresh_token=, clientSecret=, x-api-key=, db_password=),
-  // and quoted with `:`, as in JSON ("accessToken": "…").
   [
-    /\b([A-Za-z0-9_-]{0,40}?(?:token|secret|key|password|passwd))(\s*=\s*["']?)[^\s"'&,;)}\]]{6,}/gi,
-    '$1$2<redacted>',
+    new RegExp(
+      String.raw`\b(${CREDENTIAL_NAME})(\s*=\s*)(${CREDENTIAL_VALUE})`,
+      'gi'
+    ),
+    (_match, name, separator, value) =>
+      `${name}${separator}${redactValue(value)}`,
   ],
   [
-    /(["'])([A-Za-z0-9_-]{0,40}?(?:token|secret|key|password|passwd))\1(\s*:\s*["']?)[^\s"'&,;)}\]]{6,}/gi,
-    '$1$2$1$3<redacted>',
+    new RegExp(
+      String.raw`\b((?:[a-z]+[_-])?(?:api[_-]?key|apikey|key|token|secret|password|passwd|passphrase|auth|authorization|signature|sig))(\s*:\s*)(${CREDENTIAL_VALUE})`,
+      'gi'
+    ),
+    (_match, name, separator, value) =>
+      `${name}${separator}${redactValue(value)}`,
   ],
   [/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, '<jwt>'],
   [/\b(?:sk|pk|rk|ak|whsec)_(?:live_|test_)?[A-Za-z0-9]{8,}/g, '<key>'],
@@ -104,7 +130,7 @@ export const redactPrivate = (s: string) =>
     (text, [pattern, to]) =>
       typeof to === 'string'
         ? text.replace(pattern, to)
-        : text.replace(pattern, (match) => to(match)),
+        : text.replace(pattern, to),
     s
   )
 

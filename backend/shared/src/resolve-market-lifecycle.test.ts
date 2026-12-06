@@ -302,7 +302,7 @@ it('tells a provider of their liquidity payout only where it is Ṁ0.001 or more
   expect(data.userPayouts.house).toBeCloseTo(99.9999, 9)
 })
 
-describe('one final balance per user (rounds 3 and 4)', () => {
+describe('one final balance per user (rounds 3 to 5)', () => {
   const row = (id: string, balance: number, extra: Partial<UserUpdate> = {}) =>
     ({
       id,
@@ -339,10 +339,9 @@ describe('one final balance per user (rounds 3 and 4)', () => {
   }
   const finals = [row('creator', 90, { spice_balance: 3 }), row('bettor', 50)]
 
-  it('announces every paid user once after the commit, at their final balance, on a scheduler cancellation such as F1’s (round 4)', async () => {
+  it('announces every paid user once after the commit, at their final balance, for any caller (F1’s cancellation, the API’s)', async () => {
     const created = cancelWithClawback()
-    // As the F1 resolver calls it: no caller takes the balances over.
-    const { userUpdates } = await resolveMarketHelper(created, user, user, {
+    const result = await resolveMarketHelper(created, user, user, {
       outcome: 'CANCEL',
     })
     expect(broadcastUserUpdates).toHaveBeenCalledTimes(1)
@@ -351,22 +350,25 @@ describe('one final balance per user (rounds 3 and 4)', () => {
     expect(commit.mock.invocationCallOrder[0]).toBeLessThan(
       jest.mocked(broadcastUserUpdates).mock.invocationCallOrder[0]
     )
-    expect(userUpdates).toEqual([])
+    // Nothing handed back for a caller to announce again.
+    expect(result).toEqual({ contract: expect.anything() })
   })
 
-  it('leaves them all to a caller that takes them over, as the API does', async () => {
+  it('has announced them before a follow-up step throws (round 5)', async () => {
     const created = cancelWithClawback()
-    const { userUpdates } = await resolveMarketHelper(
-      created,
-      user,
-      user,
-      { outcome: 'CANCEL' },
-      undefined,
-      undefined,
-      { callerAnnouncesBalances: true }
+    jest
+      .mocked(revalidateStaticProps)
+      .mockRejectedValueOnce(new Error('revalidation timed out'))
+    await expect(
+      resolveMarketHelper(created, user, user, { outcome: 'CANCEL' })
+    ).rejects.toThrow('revalidation timed out')
+    expect(broadcastUserUpdates).toHaveBeenCalledTimes(1)
+    expect(broadcastUserUpdates).toHaveBeenCalledWith(finals)
+    expect(
+      jest.mocked(broadcastUserUpdates).mock.invocationCallOrder[0]
+    ).toBeLessThan(
+      jest.mocked(revalidateStaticProps).mock.invocationCallOrder[0]
     )
-    expect(broadcastUserUpdates).not.toHaveBeenCalled()
-    expect(userUpdates).toEqual(finals)
   })
 
   it('merges each user’s rows in order, later columns over earlier ones', () => {

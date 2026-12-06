@@ -345,6 +345,47 @@ describe('more private values (round 4)', () => {
   })
 })
 
+describe('a named credential’s whole value (round 5)', () => {
+  it.each([
+    [
+      'a quoted value with spaces',
+      '{"password":"a sample passphrase"}',
+      '{"password":"<redacted>"}',
+    ],
+    [
+      'a quoted value with an escaped quote',
+      String.raw`{"apiKey": "ab\"cd ef", "user": "u1"}`,
+      '{"apiKey": "<redacted>", "user": "u1"}',
+    ],
+    ['a short value', 'token=abc next', 'token=<redacted> next'],
+    ['a short quoted value', `{'secret':'x'}`, `{'secret':'<redacted>'}`],
+    [
+      'a quoted name=value with spaces',
+      `login password='open sesame' ok`,
+      `login password='<redacted>' ok`,
+    ],
+    [
+      'an unquoted value, to the separator',
+      'accessToken=tok1&next=2',
+      'accessToken=<redacted>&next=2',
+    ],
+    ['a plain name with a colon', 'auth: abc, ok', 'auth: <redacted>, ok'],
+    [
+      'a value that never closes',
+      '{"passwd":"cut off here',
+      '{"passwd":"<redacted>',
+    ],
+  ])('redacts %s', (_name, line, redacted) => {
+    expect(redactPrivate(line)).toBe(redacted)
+  })
+  it('stores none of the passphrase', () => {
+    countLogLine('error', 'body {"password":"a sample passphrase"}', {}, T0)
+    const [e] = drainLogCounts()
+    expect(e.sample).toBe('body {"password":"<redacted>"}')
+    expect(e.sample).not.toContain('passphrase')
+  })
+})
+
 describe('the pg error handler during a flush (Codex #17)', () => {
   const actual =
     jest.requireActual<typeof import('./supabase/init')>('./supabase/init')

@@ -26,7 +26,6 @@ import {
 } from 'common/api/market-types'
 import { betsQueue } from 'shared/helpers/fn-queue'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
-import { broadcastUserUpdates } from 'shared/supabase/users'
 import { SWEEPSTAKES_MOD_IDS } from 'common/envs/constants'
 import { notifyPerpOracleResult } from 'shared/notifications/perps'
 import { trackPublicEvent } from 'shared/analytics'
@@ -206,24 +205,15 @@ export const resolveMarketMain: APIHandler<
     resolutionParams,
   })
 
-  // This endpoint announces the paid users' balances itself, after it
-  // replies: one final balance per user (a cancelled market's creator's after
-  // their bonuses are taken back), which the helper then leaves to it.
-  const { userUpdates } = await resolveMarketHelper(
+  // The helper announces each paid user's final balance itself, once, as
+  // soon as the resolution commits: nothing to announce here.
+  await resolveMarketHelper(
     contract as MarketContract,
     caller,
     creator,
-    resolutionParams,
-    undefined,
-    undefined,
-    { callerAnnouncesBalances: true }
+    resolutionParams
   )
-  return {
-    result: { message: 'success' },
-    continue: async () => {
-      broadcastUserUpdates(userUpdates)
-    },
-  }
+  return { message: 'success' }
 }
 
 function getResolutionParams(

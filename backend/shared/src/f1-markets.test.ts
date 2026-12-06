@@ -444,9 +444,9 @@ describe('resolveF1Markets', () => {
     expect(calls.slice(1).map(([, , , args]) => args)).toEqual(
       podiumIds.map((answerId) => ({ outcome: 'CANCEL', answerId }))
     )
-    // None takes the paid users' balances over: the helper announces them
-    // after each commit (round 4; see resolve-market-lifecycle.test.ts).
-    expect(calls.every((c) => c[6] === undefined)).toBe(true)
+    // The helper announces the paid users' balances after each commit
+    // (resolve-market-lifecycle.test.ts): F1 passes nothing for them.
+    expect(calls.every((c) => c.length <= 6)).toBe(true)
     expect(getF1SessionResults).not.toHaveBeenCalled()
   })
 

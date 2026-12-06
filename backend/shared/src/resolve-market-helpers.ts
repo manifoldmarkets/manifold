@@ -85,11 +85,7 @@ export const resolveMarketHelper = async (
   assertResolvable?: (
     contract: MarketContract,
     tx: SupabaseTransaction
-  ) => void | Promise<void>,
-  // Who announces the paid users' final balances. This helper does, once the
-  // transaction has committed, unless the caller takes them over (the API
-  // does, after it replies): then they are returned for it to announce.
-  opts: { callerAnnouncesBalances?: boolean } = {}
+  ) => void | Promise<void>
 ) => {
   const pg = createSupabaseDirectClient()
 
@@ -415,20 +411,19 @@ export const resolveMarketHelper = async (
   })
 
   onTransactionState?.('committed')
-  if (answerUpdates.length > 0)
-    broadcastUpdatedAnswers(resolvedContract.id, answerUpdates)
-  // One final balance per user. A cancellation takes the creator's
+  // One final balance per paid user, announced once, here, for every caller,
+  // straight after the commit and before anything that can fail (the
+  // revalidation, the notifications). A cancellation takes the creator's
   // unique-bettor bonuses back after paying everyone, in the same
   // transaction, so a creator who was also paid has two balance rows and only
-  // the later one is their balance: the rows are merged, and each user's
-  // final balance is announced once, by this helper or by the caller that
-  // took them over, never both, so an earlier one can't land after it. On the
+  // the later one is their balance: the rows are merged first. On the
   // scheduler, this announcement reaches clients through the API's websocket
   // servers over the Redis relay, as the clawback's own announcement did
   // before it waited for the commit.
   const finalBalances = finalUserBalances([...userUpdates, ...bonusUserUpdates])
-  if (!opts.callerAnnouncesBalances && finalBalances.length > 0)
-    broadcastUserUpdates(finalBalances)
+  if (finalBalances.length > 0) broadcastUserUpdates(finalBalances)
+  if (answerUpdates.length > 0)
+    broadcastUpdatedAnswers(resolvedContract.id, answerUpdates)
   broadcastUpdatedContract(resolvedContract.visibility, updatedContractAttrs)
   broadcastUpdatedMetrics(updatedContractMetrics)
   const userPayoutsWithoutLoans = groupPayoutsByUser(notifiedPayouts)
@@ -462,12 +457,7 @@ export const resolveMarketHelper = async (
     }
   )
 
-  return {
-    contract: resolvedContract,
-    // Each paid user's final balance, for a caller that took over announcing
-    // them; none otherwise (announced above).
-    userUpdates: opts.callerAnnouncesBalances ? finalBalances : [],
-  }
+  return { contract: resolvedContract }
 }
 
 /**
