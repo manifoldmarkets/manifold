@@ -59,6 +59,8 @@ export async function retrySerializationFailures<T>(
         throw error
       onRetry?.(error, attempt)
       await wait(100 + Math.random() * 400)
+      // Asked again after the wait: the caller's run may have ended in it.
+      if (canRetry && !canRetry(error)) throw error
     }
   }
 }

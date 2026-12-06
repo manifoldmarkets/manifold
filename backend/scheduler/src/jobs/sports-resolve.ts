@@ -7,8 +7,8 @@ import { ENV } from 'common/envs/constants'
 import { createFailureTracker } from 'shared/ops-alerts'
 
 // football-data.org timing out or failing with a 5xx emails on the third
-// run in a row (45 minutes); the next run retries meanwhile. Any other error
-// emails at once.
+// failing run in a row (30 minutes after the first, at one run every 15);
+// the next run retries meanwhile. Any other error emails at once.
 const providerFailures = createFailureTracker({
   label: '[sports-resolve]',
   afterFailures: 3,
@@ -17,7 +17,7 @@ const isProviderBlip = (e: unknown) =>
   e instanceof Error &&
   (e.name === 'TimeoutError' ||
     e.name === 'AbortError' ||
-    /^football-data\.org \S+ → 5\d\d/.test(e.message))
+    /^football-data\.org \S+ → 5\d\d\b/.test(e.message))
 
 export async function resolveSportsMarkets() {
   const apiKey = process.env.FOOTBALL_DATA_API_KEY ?? ''

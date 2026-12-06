@@ -59,6 +59,9 @@ afterEach(() => jest.restoreAllMocks())
 
 it('emails the last 24 whole hours to the ops address on prod, then prunes', async () => {
   prod = true
+  jest
+    .mocked(sendTextEmail)
+    .mockResolvedValue({} as Awaited<ReturnType<typeof sendTextEmail>>)
   const db = database(async () => [row])
   await sendOpsDigest()
   expect(db.task.mock.calls.map((c) => c[0])).toEqual([
@@ -80,6 +83,14 @@ it('emails the last 24 whole hours to the ops address on prod, then prunes', asy
     '  2 errors (1 emailed), 6 Dec 10:00 to 6 Dec 10:30 UTC'
   )
   expect(db.none.mock.calls[0][0]).toContain('delete from ops_log_counts')
+})
+
+it('fails the run, and keeps the rows, when the email is refused', async () => {
+  prod = true
+  jest.mocked(sendTextEmail).mockResolvedValue(null)
+  const db = database(async () => [row])
+  await expect(sendOpsDigest()).rejects.toThrow('[ops-digest] not sent')
+  expect(db.none).not.toHaveBeenCalled()
 })
 
 it('only logs the digest on dev', async () => {

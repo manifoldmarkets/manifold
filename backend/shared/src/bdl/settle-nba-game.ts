@@ -64,7 +64,8 @@ async function correct(id: string) {
 export async function settleMajorGame(
   pg: SupabaseDirectClient,
   id: string,
-  pendingNotice = false
+  pendingNotice = false,
+  onTransactionState?: (state: 'started' | 'committed') => void
 ) {
   if (!isSportsBdlEnabled()) return
   const c: FundedSportsContract | undefined = await getContract(pg, id)
@@ -84,7 +85,7 @@ export async function settleMajorGame(
     creator,
     creator,
     sportsPayoutArgs(result),
-    undefined,
+    onTransactionState,
     async (current: FundedSportsContract, tx) => {
       if (
         !isSportsBdlEnabled() ||
@@ -142,16 +143,23 @@ export async function settlePendingMajorGames(
   )
   for (const { id, pendingNotice } of rows) {
     if (!isSportsBdlEnabled()) break
+    // Once the payout commits, a failure is in a post-commit step (which a
+    // retry would skip, the market being resolved): no retry, and it emails.
+    let committed = false
     try {
       // A serialization failure or deadlock rolled the payout's transaction
-      // back, and nothing runs before it commits, so another try (which reads
-      // the market afresh, and skips it once resolved) is safe right away.
-      await retrySerializationFailures(() =>
-        settleMajorGame(pg, id, pendingNotice)
+      // back, so another try (which reads the market afresh, and skips it once
+      // resolved) is safe right away.
+      await retrySerializationFailures(
+        () =>
+          settleMajorGame(pg, id, pendingNotice, (state) => {
+            if (state === 'committed') committed = true
+          }),
+        { canRetry: () => !committed }
       )
       settlementFailures.succeed(id)
     } catch (error) {
-      if (isSerializationFailure(error))
+      if (isSerializationFailure(error) && !committed)
         settlementFailures.fail(
           id,
           '[sports-bdl-major] settlement failed for ' +

@@ -573,6 +573,26 @@ it.each(['40001', '40P01'])(
   }
 )
 
+it('a deadlock after the resolution committed is not retried and emails at once', async () => {
+  const db = liveDatabase()
+  const state = newScorePollState()
+  jest
+    .mocked(resolveMarketHelper)
+    .mockImplementationOnce(async (_c, _r, _cr, _args, observe) => {
+      observe?.('started')
+      observe?.('committed')
+      throw Object.assign(new Error('deadlock detected'), { code: '40P01' })
+    })
+  jest.mocked(getScores).mockResolvedValue([reviewScore(true)])
+  await pollOddsScoresAndResolve(db.client, state)
+  expect(resolveMarketHelper).toHaveBeenCalledTimes(1)
+  expect(log.error).toHaveBeenCalledWith(
+    expect.stringMatching(
+      /game: helper rejected; run=.* stage=resolution-post-commit/
+    )
+  )
+})
+
 it('a resolution that keeps losing serialization races warns, then emails after 15 minutes', async () => {
   const db = liveDatabase()
   const state = newScorePollState()

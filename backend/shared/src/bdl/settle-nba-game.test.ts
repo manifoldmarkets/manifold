@@ -321,6 +321,25 @@ describe('a payout that loses a serialization race or deadlock', () => {
     )
   })
 
+  it('never retries once the payout committed, and emails the failure at once', async () => {
+    const warn = jest.spyOn(monitoringLog, 'warn')
+    jest
+      .mocked(resolveMarketHelper)
+      .mockImplementationOnce(
+        async (_market, _user, _creator, _args, observe) => {
+          observe?.('started')
+          observe?.('committed')
+          throw lost('40P01')
+        }
+      )
+    await settlePendingNbaGames(pg)
+    expect(resolveMarketHelper).toHaveBeenCalledTimes(1)
+    expect(log.error).toHaveBeenCalledWith(
+      `[sports-bdl-major] settlement failed for ${id}: Error: could not serialize access`
+    )
+    expect(settlementLines(warn)).toEqual([])
+  })
+
   it('logs any other failure as an ERROR at once', async () => {
     jest
       .mocked(resolveMarketHelper)

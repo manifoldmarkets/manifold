@@ -32,7 +32,10 @@ export async function sendOpsDigest() {
   }
   const { subject, text } = buildOpsDigest(rows, { start, end })
   if (isProd()) {
-    await sendTextEmail(OPS_DIGEST_EMAIL, subject, text)
+    // sendTextEmail returns null when Mailgun refuses it: fail the run (the
+    // job-crash alert), and keep the rows.
+    const sent = await sendTextEmail(OPS_DIGEST_EMAIL, subject, text)
+    if (sent == null) throw new Error(`[ops-digest] not sent: ${subject}`)
   } else {
     log.info(`[ops-digest] not emailed on dev: ${subject}\n\n${text}`)
   }

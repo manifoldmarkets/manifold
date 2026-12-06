@@ -1014,7 +1014,12 @@ async function withGameReservation<T>(
               ),
           })
         } catch (error) {
-          if (isSerializationFailure(error)) {
+          // After the resolution committed, a failure is in a post-commit
+          // step that won't run again: it emails at once, below.
+          if (
+            isSerializationFailure(error) &&
+            details.stage !== 'resolution-post-commit'
+          ) {
             settlementFailures.fail(
               id,
               `[sports-odds-resolve] ${id}: serialization failure; run=${runId} stage=${details.stage}. Later ticks may retry. ${error}`

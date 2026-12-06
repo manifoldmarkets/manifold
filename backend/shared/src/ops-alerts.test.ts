@@ -169,6 +169,19 @@ describe('retrySerializationFailures', () => {
     expect(noWait).not.toHaveBeenCalled()
   })
 
+  it('asks canRetry again after the wait, and stops if the run ended in it', async () => {
+    let current = true
+    const work = jest.fn().mockRejectedValue(lost('40001'))
+    const wait = jest.fn(async () => {
+      current = false
+    })
+    await expect(
+      retrySerializationFailures(work, { canRetry: () => current, wait })
+    ).rejects.toMatchObject({ code: '40001' })
+    expect(work).toHaveBeenCalledTimes(1)
+    expect(wait).toHaveBeenCalledTimes(1)
+  })
+
   it('stops when canRetry says no', async () => {
     const work = jest.fn().mockRejectedValue(lost('40001'))
     await expect(
