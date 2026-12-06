@@ -184,6 +184,12 @@ it('trims a key stored with a trailing newline, as fetch does, and still sends i
   expect(calls()[0].headers.Authorization).toBe('test-key')
 })
 
+it('still sends a key with a tab inside, which fetch accepts', async () => {
+  process.env.BALLDONTLIE_API_KEY = 'test\tkey'
+  await getF1Events(2026)
+  expect(calls()[0].headers.Authorization).toBe('test\tkey')
+})
+
 it('refuses a key with a newline before fetch, naming only the variable (round 8)', async () => {
   const id = '3f2c8a3e-1d2b-4c5d-8e9f-0a1b2c3d4e5f'
   const key = `${id}\nrotated 12/06`

@@ -530,6 +530,12 @@ describe('URLs, the app’s bearer links and UUIDs (round 8)', () => {
       'bot key <uuid> rejected',
       [id.toUpperCase(), '3F2C8A3E'],
     ],
+    [
+      'a UUID next to an underscore',
+      `cache miss session_${id}_v2`,
+      'cache miss session_<uuid>_v2',
+      [id, '3f2c8a3e'],
+    ],
   ]
   it.each(cases)('redacts %s', (_name, line, redacted) => {
     expect(redactPrivate(line)).toBe(redacted)
