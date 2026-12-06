@@ -58,3 +58,8 @@ real: unmeasurable | elonmusk | My prediction is that this will be the only plat
 # --- Shared by testers (Nov 2026) ---
 real: bet thread, deadline passed (midterms Nov 3) | Geiger_Capital | $50k even? Republicans control the House, you win. Democrats control the House, I win. Done. 🤝 | | 2026-04-07
 real: four chained claims + "as a result" | LiquidData | Hot Take: Not only will Jeremiah Smith NOT win the Heisman Trophy, Ohio State WON’T make the CFP. As a result, Ryan Day will be fired and Marcus Freeman will be the new boss in Columbus. You heard it here first. Thoughts? #cfb #iufb | | 2026-10-08
+
+# --- Dec 2026: SpaceX thread and guide fixes ---
+real: no deadline; claimant is the company (no SpaceX-announcement option, no invented %) | elonmusk | Every child in America will receive two SpaceX shares, one from the company and one from me personally | | 2026-11-26
+real: same, with the author's own timeline from the thread | elonmusk | Every child in America will receive two SpaceX shares, one from the company and one from me personally | Start with the company's share. From his thread: "The share from SpaceX will be transferred next month. The share directly from me will be transferred when my lockup expires in June next year." | 2026-11-26
+vague word, no number: open question, no invented % options | | Bitcoin is going to crash soon

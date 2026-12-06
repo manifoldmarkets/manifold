@@ -11,6 +11,10 @@ const {
 } = process.env;
 
 export const dryRun = process.env.DRY_RUN === 'true';
+// LONG_POSTS=true when the bot's X account has Premium: proposals then show the full market
+// description, so the requester sees every rule before saying "yes". Otherwise, 280 characters.
+export const longPosts = process.env.LONG_POSTS === 'true';
+const MAX_POST = longPosts ? 4000 : 280;
 export const manifoldIsDev = MANIFOLD_API_URL.includes('.dev.');
 const siteUrl = manifoldIsDev ? 'https://dev.manifold.markets' : 'https://manifold.markets';
 const GUIDE_PATH = new URL('../criteria-guide.md', import.meta.url);
@@ -93,10 +97,21 @@ export async function draftMarket(tweetText, tweetUrl, history = [], who = {}) {
 
 // The tweet the bot posts for each kind of response. Kept under 280 characters.
 export function formatReply(d) {
-  if (d.action === 'ask') return clip(d.ask_text ?? 'Can you say a bit more about what you mean?', 280);
+  if (d.action === 'ask') return clip(d.ask_text ?? 'Can you say a bit more about what you mean?', MAX_POST);
   if (d.action === 'decline') {
     const tail = '\nThink I got it wrong? Reply and tell me why.';
     return clip(`Couldn't make a clean market from that. ${d.decline_reason ?? ''}`.trim(), 280 - tail.length) + tail;
+  }
+  if (longPosts) {
+    return clip([
+      `Proposed: ${d.question}`,
+      d.note ? `Note: ${d.note}` : '',
+      `Closes ${d.close_label ?? d.close_date}`,
+      '',
+      stripMarkdown(d.description ?? ''),
+      '',
+      'Reply "yes" to create it, or tell me what to change.',
+    ].filter((l, i, a) => l !== '' || a[i - 1] !== '').join('\n'), MAX_POST);
   }
   // When space runs out, the summary is dropped first. The question and the note (how
   // something was interpreted) are what he most needs to see, so they're never cut.
@@ -109,6 +124,8 @@ export function formatReply(d) {
   const summary = d.summary && d.summary.length <= room ? `\n${d.summary}` : '';
   return clip(question, 280 - tail.length - note.length) + summary + note + tail;
 }
+// X shows markdown as raw symbols, so the description loses its ** in a post.
+function stripMarkdown(md) { return md.replace(/\*\*/g, '').trim(); }
 function clip(s, n) { return s.length > n ? s.slice(0, n - 1) + '…' : s; }
 
 // Classify his reply to a proposal.
@@ -127,7 +144,8 @@ export function newIdempotencyKey() {
   return Array.from(crypto.getRandomValues(new Uint8Array(10)), n => KEY_CHARS[n & 61]).join('');
 }
 
-export async function createMarket(d, tweetUrl, idempotencyKey) {
+// apiKey: the Manifold account that creates the market (the requester's paired account).
+export async function createMarket(d, tweetUrl, idempotencyKey, apiKey = MANIFOLD_API_KEY) {
   // Close exactly at the deadline Claude wrote in the description. Fallback: 23:59 Eastern.
   const closeTime = new Date(d.close_time ?? `${d.close_date}T23:59:00-05:00`).getTime();
   if (Number.isNaN(closeTime)) throw new Error(`couldn't read the close time: ${d.close_time}`);
@@ -145,7 +163,7 @@ export async function createMarket(d, tweetUrl, idempotencyKey) {
   if (dryRun) { console.log('[dry run] would create:', body); return `${siteUrl}/(dry-run)`; }
   const r = await fetch(`${MANIFOLD_API_URL}/v0/market`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Key ${MANIFOLD_API_KEY}` },
+    headers: { 'Content-Type': 'application/json', Authorization: `Key ${apiKey}` },
     body: JSON.stringify(body),
   });
   const json = await r.json();

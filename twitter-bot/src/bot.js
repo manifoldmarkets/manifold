@@ -1,25 +1,38 @@
-// manibot: when ALLOWED_USERNAME tags the bot on X, draft a Manifold market
-// from the tweet, create it with their Manifold API key, and reply with the link.
+// AskManifold: when an allowed X account tags the bot, draft a Manifold market from the tweet,
+// create it on that person's paired Manifold account, and reply with the link.
 import 'dotenv/config';
 import fs from 'node:fs';
 import http from 'node:http';
 import { TwitterApi } from 'twitter-api-v2';
-import { draftMarket, createMarket, formatReply, parseConfirmation, newIdempotencyKey, dryRun, manifoldIsDev } from './core.js';
+import { draftMarket, createMarket, formatReply, parseConfirmation, newIdempotencyKey, dryRun, longPosts, manifoldIsDev } from './core.js';
 
 const {
   X_API_KEY, X_API_SECRET, X_ACCESS_TOKEN, X_ACCESS_SECRET,
-  ALLOWED_USERNAME,
+  ALLOWED_USERNAME, MANIFOLD_API_KEY, ACCOUNTS,
   POLL_SECONDS = '90',
+  MAX_DRAFTS_PER_DAY = '40',  // Claude drafts (proposals, questions, declines) per day, all accounts
+  MAX_MARKETS_PER_DAY = '10', // markets created per day, all accounts
   STATE_FILE = './state.json',
 } = process.env;
 
 // Stop with a clear message if a required setting is missing, instead of a confusing crash later.
 const missing = ['X_API_KEY', 'X_API_SECRET', 'X_ACCESS_TOKEN', 'X_ACCESS_SECRET',
-  'ANTHROPIC_API_KEY', 'MANIFOLD_API_KEY', 'ALLOWED_USERNAME'].filter(k => !process.env[k]);
+  'ANTHROPIC_API_KEY'].filter(k => !process.env[k]);
+if (!ACCOUNTS && !(ALLOWED_USERNAME && MANIFOLD_API_KEY)) missing.push('ACCOUNTS (or ALLOWED_USERNAME + MANIFOLD_API_KEY)');
 if (missing.length) {
   console.error(`Missing settings: ${missing.join(', ')}. Add them to .env (or the server's secrets) and start again.`);
   process.exit(1);
 }
+
+// Who can use the bot, and which Manifold account each person's markets are created on.
+// ACCOUNTS is JSON: {"TestManifold": "<that person's Manifold API key>", "ManifoldMarkets": "..."}.
+// Adding someone = one more entry, then restart. Without ACCOUNTS, the single
+// ALLOWED_USERNAME + MANIFOLD_API_KEY pair is used.
+let accounts;
+try { accounts = ACCOUNTS ? JSON.parse(ACCOUNTS) : { [ALLOWED_USERNAME]: MANIFOLD_API_KEY }; }
+catch { console.error('ACCOUNTS is not valid JSON.'); process.exit(1); }
+accounts = Object.fromEntries(Object.entries(accounts).map(([h, k]) => [h.replace(/^@/, '').toLowerCase(), k]));
+const keyFor = (handle) => accounts[handle?.toLowerCase()];
 
 const x = new TwitterApi({
   appKey: X_API_KEY, appSecret: X_API_SECRET,
@@ -75,7 +88,8 @@ async function respond(state, d, convo, replyToId) {
 
 async function handleMention(state, m, includes, users) {
   const author = users.get(m.author_id);
-  if (author?.username?.toLowerCase() !== ALLOWED_USERNAME.toLowerCase()) return; // ignore everyone else
+  const apiKey = keyFor(author?.username);
+  if (!apiKey) return; // not on the list: ignore
 
   const parentRef = m.referenced_tweets?.find(r => r.type === 'replied_to');
   let text = stripHandles(fullText(m));
@@ -98,7 +112,8 @@ async function handleMention(state, m, includes, users) {
       const answer = parseConfirmation(text);
       if (answer === 'yes') {
         let url;
-        try { url = await createMarket(last, tweetUrl, key); }
+        useToday(state, 'markets', "I've hit today's limit for new markets. Reply \"yes\" again tomorrow and I'll create it.");
+        try { url = await createMarket(last, tweetUrl, key, apiKey); }
         catch (e) { throw new Failed(e, `Couldn't create the market: ${e.message}`.slice(0, 200) + ' Reply "yes" to try again.'); }
         delete state.pending[parentRef.id];
         console.log(`created: ${last.question} -> ${url}`);
@@ -115,6 +130,7 @@ async function handleMention(state, m, includes, users) {
     // redraft with the whole conversation.
     const history = [...pending.history, { bot: last, author: text }];
     let d;
+    useToday(state, 'drafts', "I've hit today's limit for drafts. Send your reply again tomorrow.");
     try { d = await draftMarket(sourceText, tweetUrl, history, who); }
     catch (e) { throw new Failed(e, "Something went wrong on my end drafting that. Send your reply again and I'll retry."); }
     await respond(state, d, { sourceText, tweetUrl, history, requesterId, who }, m.id);
@@ -140,9 +156,19 @@ async function handleMention(state, m, includes, users) {
   const sourceText = stripHandles(fullText(source));
 
   let d;
+  useToday(state, 'drafts', "I've hit today's limit for drafts. Tag me again tomorrow.");
   try { d = await draftMarket(sourceText, tweetUrl, [], who); }
   catch (e) { throw new Failed(e, "Something went wrong on my end drafting that. Tag me again and I'll retry."); }
   await respond(state, d, { sourceText, tweetUrl, history: [], requesterId: m.author_id, who }, m.id);
+}
+
+// Daily limits, so a loop or a flood of requests can't run up costs. Counts reset each UTC day.
+function useToday(state, kind, tellThem) {
+  const day = new Date().toISOString().slice(0, 10);
+  if (state.today?.day !== day) state.today = { day, drafts: 0, markets: 0 };
+  const max = Number(kind === 'drafts' ? MAX_DRAFTS_PER_DAY : MAX_MARKETS_PER_DAY);
+  if (state.today[kind] >= max) throw new Failed(new Error(`daily ${kind} limit (${max}) reached`), tellThem);
+  state.today[kind]++;
 }
 
 // An error worth telling the requester about, with the message to post.
@@ -196,8 +222,8 @@ async function main() {
       await new Promise(r => setTimeout(r, 60_000));
     }
   }
-  console.log(`running as @${me.username}, listening for @${ALLOWED_USERNAME}, ` +
-    `Manifold ${manifoldIsDev ? 'DEV' : 'PRODUCTION'}${dryRun ? ', DRY RUN' : ''}`);
+  console.log(`running as @${me.username}, listening for ${Object.keys(accounts).map(h => '@' + h).join(', ')}, ` +
+    `Manifold ${manifoldIsDev ? 'DEV' : 'PRODUCTION'}${longPosts ? ', long posts' : ''}${dryRun ? ', DRY RUN' : ''}`);
   const state = loadState();
   for (;;) {
     try { await poll(me, state); }
