@@ -352,7 +352,9 @@ const tradeCheck = (answers: Answer[], legs: Leg[]) => {
       .filter((x) => x.matchedBetId)
       .reduce((t, x) => t + x.shares, 0)
     const made = (leg.makers ?? []).reduce((t, m) => t + m.shares, 0)
-    unrecorded = Math.max(unrecorded, Math.abs(matched - made))
+    // A buy's matched fills are positive, a sale's negative (the seller hands
+    // its shares over); the makers take that many shares either way.
+    unrecorded = Math.max(unrecorded, Math.abs(Math.abs(matched) - made))
     for (const m of leg.makers ?? []) {
       add(m.bet.answerId ?? leg.answer.id, m.bet.outcome, m.shares)
       manaIn += m.amount
@@ -362,9 +364,13 @@ const tradeCheck = (answers: Answer[], legs: Leg[]) => {
   const nets = Object.values(net)
   const spread = Math.max(...nets) - Math.min(...nets)
   const payoutGap = Math.abs(noShares + nets[0] - manaIn)
+  const gap = Math.max(spread, payoutGap, unrecorded)
   return {
     after,
-    unbacked: Math.max(spread, payoutGap, unrecorded) / scale,
+    // Relative to the trade's size, for float error on big trades...
+    unbacked: gap / scale,
+    // ...and in shares and mana, so a big trade can't hide a real shortfall.
+    gap,
     refused:
       Object.values(after).some((pool) => isDrainedPool(pool)) ||
       cpmmMultiTradeMissesSumToOne(answers, after),
@@ -392,9 +398,8 @@ const sumOfProbs = (answers: Answer[]) =>
 const thinnedAnswers = (m: Market, target: number, budget: number) =>
   answersOf(poolsAfter(m, withdrawn(decide(m, target, budget))))
 
-// A maker's NO order on an answer, just above its price, with Ṁ100 in it: a
-// NO bet on another answer buys YES in this one and reaches it.
-const restingNo = (answer: Answer) =>
+// A maker's order with Ṁ100 in it.
+const resting = (answer: Answer, outcome: 'YES' | 'NO', limitProb: number) =>
   ({
     id: 'order',
     userId: 'maker',
@@ -403,9 +408,9 @@ const restingNo = (answer: Answer) =>
     createdTime: 0,
     amount: 0,
     shares: 0,
-    outcome: 'NO',
+    outcome,
     orderAmount: 100,
-    limitProb: Math.round((answer.prob + 0.01) * 100) / 100,
+    limitProb,
     isFilled: false,
     isCancelled: false,
     fills: [],
@@ -414,6 +419,10 @@ const restingNo = (answer: Answer) =>
     fees: noFees,
     isRedemption: false,
   } as LimitBet)
+// A NO order just above an answer's price: a NO bet on another answer buys
+// YES in this one and reaches it.
+const restingNo = (answer: Answer) =>
+  resting(answer, 'NO', Math.round((answer.prob + 0.01) * 100) / 100)
 
 const THINNED: [string, Market, number, number][] = [
   ['Kopylov vs Adesanya', kopylov, 250, 2500],
@@ -460,6 +469,37 @@ describe('trading in the thinned pools', () => {
         : leg
     )
     expect(tradeCheck(answers, moved).unbacked).toBeGreaterThan(1e-6)
+  })
+
+  it('the check finds a big bet charged Ṁ0.0001 short', () => {
+    const answers = thinnedAnswers(monaco, 100, 1000)
+    const answer = answers[answers.length - 1]
+    const legs = legsOf(
+      calculateCpmmMultiArbitrageBet(
+        answers,
+        answer,
+        'YES',
+        5000,
+        undefined,
+        [],
+        {},
+        noFees
+      ),
+      answer,
+      'YES'
+    )
+    expect(tradeCheck(answers, legs).gap).toBeLessThan(1e-6)
+    const short = legs.map((leg, i) =>
+      i === 0
+        ? {
+            ...leg,
+            takers: leg.takers.map((x, j) =>
+              j === 0 ? { ...x, amount: x.amount - 0.0001 } : x
+            ),
+          }
+        : leg
+    )
+    expect(tradeCheck(answers, short).gap).toBeGreaterThan(1e-6)
   })
 
   it('the check finds a maker debited less than its fill', () => {
@@ -518,6 +558,7 @@ describe('trading in the thinned pools', () => {
             const bought = tradeCheck(answers, buy)
             expect(bought.refused).toBe(false)
             expect(bought.unbacked).toBeLessThan(1e-9)
+            expect(bought.gap).toBeLessThan(1e-6)
             const spent = buy.reduce(
               (t, l) => t + l.takers.reduce((u, x) => u + x.amount, 0),
               0
@@ -553,6 +594,7 @@ describe('trading in the thinned pools', () => {
             const sold = tradeCheck(after, sale)
             expect(sold.refused).toBe(false)
             expect(sold.unbacked).toBeLessThan(1e-9)
+            expect(sold.gap).toBeLessThan(1e-6)
             const back = -sale.reduce(
               (t, l) => t + l.takers.reduce((u, x) => u + x.amount, 0),
               0
@@ -587,6 +629,7 @@ describe('trading in the thinned pools', () => {
         const check = tradeCheck(answers, legs)
         expect(check.refused).toBe(false)
         expect(check.unbacked).toBeLessThan(1e-9)
+        expect(check.gap).toBeLessThan(1e-6)
         if (amount >= 100)
           expect(
             legs.some((l) => l.takers.some((x) => x.matchedBetId === 'order'))
@@ -594,6 +637,33 @@ describe('trading in the thinned pools', () => {
       }
     }
   )
+
+  // The seller's matched fills are negative and the maker's shares positive.
+  it('a sale fills a resting order, every share backed', () => {
+    const answers = thinnedAnswers(opened([0.5, 0.5], 1000), 100, 1000)
+    const [held] = answers
+    const legs = legsOf(
+      calculateCpmmMultiSumsToOneSale(
+        answers,
+        held,
+        10,
+        'YES',
+        undefined,
+        [resting(held, 'YES', 0.5)],
+        { maker: 1000 },
+        noFees
+      ),
+      held,
+      'YES'
+    )
+    expect(
+      legs.some((l) => l.takers.some((x) => x.matchedBetId === 'order'))
+    ).toBe(true)
+    const check = tradeCheck(answers, legs)
+    expect(check.refused).toBe(false)
+    expect(check.unbacked).toBeLessThan(1e-9)
+    expect(check.gap).toBeLessThan(1e-6)
+  })
 
   // A run of buys and sales, in amounts from Ṁ0.10 to Ṁ5,000, each placed on
   // the pools the last left.
@@ -655,6 +725,7 @@ describe('trading in the thinned pools', () => {
         const check = tradeCheck(answers, legs)
         expect(check.refused).toBe(false)
         expect(check.unbacked).toBeLessThan(1e-7)
+        expect(check.gap).toBeLessThan(1e-6)
         answers = moved(answers, check.after)
         for (const leg of legs)
           held[leg.answer.id][leg.outcome] = Math.max(
