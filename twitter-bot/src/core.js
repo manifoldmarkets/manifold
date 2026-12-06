@@ -125,7 +125,16 @@ export function formatReply(d) {
   return clip(question, 280 - tail.length - note.length) + summary + note + tail;
 }
 // X shows markdown as raw symbols, so the description loses its ** in a post.
-function stripMarkdown(md) { return md.replace(/\*\*/g, '').trim(); }
+// The tweet version drops links: X charges about 20x more for a post with a link, and turns it
+// into a preview card. The market itself keeps them.
+function stripMarkdown(md) {
+  return md
+    .replace(/\*\*/g, '')
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')                                // [text](url) -> text
+    .replace(/,?\s*\(?https?:\/\/[^\s)]+\)?/gi, '')                          // http(s) links
+    .replace(/,?\s*\(?([a-z0-9-]+\.)+[a-z]{2,}\/[^\s),]*\)?/gi, '')            // domain/path links
+    .trim();
+}
 function clip(s, n) { return s.length > n ? s.slice(0, n - 1) + '…' : s; }
 
 // Classify his reply to a proposal.
