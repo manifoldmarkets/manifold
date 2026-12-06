@@ -2,9 +2,9 @@
 // digest WARNINGs (see shared/ops-digest.ts), emailed on prod and logged on
 // dev. It covers the whole hours from where the last digest that went out
 // stopped up to this one (usually the last 24; after a failed send, every
-// hour since the last one that went out, up to 7 days), so digests neither
-// overlap nor leave a gap, and every process has flushed those hours by the
-// time it runs.
+// hour since the last one that went out; for the first, every hour stored; up
+// to 7 days), so digests neither overlap nor leave a gap, and every process
+// has flushed those hours by the time it runs.
 
 import { HOUR_MS } from 'common/util/time'
 import { DIGEST_TAG } from 'shared/monitoring/log-counts'
@@ -14,7 +14,7 @@ import {
   OPS_DIGEST_EMAIL,
   opsDigestWindow,
   pruneOpsLogCounts,
-  readOpsDigestSentThrough,
+  readOpsDigestStored,
   readOpsLogCounts,
   recordOpsDigestSent,
 } from 'shared/ops-digest'
@@ -28,7 +28,7 @@ export async function sendOpsDigest() {
   const end = Math.floor(now / HOUR_MS) * HOUR_MS
   let rows, window
   try {
-    window = opsDigestWindow(await readOpsDigestSentThrough(pg), end)
+    window = opsDigestWindow(await readOpsDigestStored(pg), end)
     rows = await readOpsLogCounts(pg, window.start, end)
   } catch (error) {
     if (!isMissingTable(error)) throw error
@@ -50,13 +50,16 @@ export async function sendOpsDigest() {
   try {
     await recordOpsDigestSent(pg, end, subject, now)
   } catch (error) {
-    // It went out: the next digest repeats these hours, and that's all.
+    // It went out: the next digest repeats these hours. No prune until a
+    // digest is recorded, so no hour's counts, and no older record, go
+    // before a digest that covers them is on record.
     log.warn(
       `[ops-digest] sent, but not recorded, so the next digest repeats these hours: ${
         error instanceof Error ? error.message : String(error)
       }`,
       DIGEST_TAG
     )
+    return
   }
   await pruneOpsLogCounts(pg)
 }

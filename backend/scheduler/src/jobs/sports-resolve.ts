@@ -5,6 +5,7 @@ import {
 } from 'shared/sports-markets'
 import { ENV } from 'common/envs/constants'
 import { createFailureTracker } from 'shared/ops-alerts'
+import { reportTournamentSettlements } from 'shared/sports-settlement-alerts'
 
 // football-data.org timing out or failing with a 5xx emails on the third
 // failing run in a row (30 minutes after the first, at one run every 15);
@@ -12,13 +13,6 @@ import { createFailureTracker } from 'shared/ops-alerts'
 const providerFailures = createFailureTracker({
   label: '[sports-resolve]',
   afterFailures: 3,
-})
-// A finished match whose market didn't settle (its resolution threw, or no
-// answer matches the winner) is mana not paid out: an email at once, per
-// market, then hourly while it keeps failing.
-const settlementFailures = createFailureTracker({
-  label: '[sports-resolve] settlement',
-  afterFailures: 1,
 })
 const isProviderBlip = (e: unknown) =>
   e instanceof Error &&
@@ -53,18 +47,10 @@ export async function resolveSportsMarkets() {
         errors,
         log: entries,
       } = await resolveTournamentMarkets(config, apiKey)
-      for (const e of entries) {
-        const key = e.contractId ?? e.question
-        if (e.status === 'error')
-          settlementFailures.fail(
-            key,
-            `[sports-resolve] ${config.footballDataCode}: ${
-              e.contractId ?? 'a market'
-            } ("${e.question}") finished but didn't settle: ${e.result}`,
-            { props: { contractId: e.contractId } }
-          )
-        else if (e.status === 'resolved') settlementFailures.succeed(key)
-      }
+      // A finished match whose market didn't settle (its resolution threw,
+      // or no answer matches the winner) is mana not paid out: an email at
+      // once, per market, then hourly while it keeps failing.
+      reportTournamentSettlements(config.footballDataCode, entries)
       // Only a clean run ends a provider streak.
       if (errors === 0) providerFailures.succeed(config.footballDataCode)
       log(

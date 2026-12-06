@@ -21,7 +21,12 @@ import {
   JobOptions,
   resetJobCrashStreaks,
 } from 'scheduler/jobs/helpers'
-import { isMainManaJob, MAIN_MANA_JOBS } from 'scheduler/jobs/mana-jobs'
+import {
+  isMainManaJob,
+  isManaJob,
+  MAIN_MANA_JOBS,
+  PERP_MANA_JOBS,
+} from 'scheduler/jobs/mana-jobs'
 import { log } from 'shared/monitoring/log'
 import { createSupabaseClient } from 'shared/supabase/init'
 
@@ -141,12 +146,36 @@ it('ERRORs on a mana job’s first crash even when it is a transient infra error
   )
 })
 
+it('ERRORs on update-perps’ first crash, transient or not, and keeps the price publishers’ damping (round 4)', () => {
+  const perps = job('update-perps', {
+    alertOnFirstCrash: true,
+    alertOnAnyFirstCrash: isManaJob('update-perps'),
+  })
+  perps.crash(new Error('Query read timeout'))
+  expect(warn).not.toHaveBeenCalled()
+  expect(error).toHaveBeenCalledWith(
+    '[update-perps] Error during job execution.',
+    expect.anything()
+  )
+  error.mockClear()
+  const feeds = job('update-oracle-feeds', {
+    alertOnFirstCrash: true,
+    alertOnAnyFirstCrash: isManaJob('update-oracle-feeds'),
+  })
+  feeds.crash(new Error('Query read timeout'))
+  expect(error).not.toHaveBeenCalled()
+  expect(isManaJob('auto-award-bounty')).toBe(true)
+})
+
 it('names only jobs the scheduler registers, each with a reason', () => {
   const index = fs.readFileSync(
     path.join(__dirname, '../../scheduler/src/jobs/index.ts'),
     'utf8'
   )
-  for (const [name, reason] of Object.entries(MAIN_MANA_JOBS)) {
+  for (const [name, reason] of Object.entries({
+    ...MAIN_MANA_JOBS,
+    ...PERP_MANA_JOBS,
+  })) {
     expect(index).toMatch(new RegExp(`createJob\\(\\s*'${name}'`))
     expect(reason.length).toBeGreaterThan(10)
   }

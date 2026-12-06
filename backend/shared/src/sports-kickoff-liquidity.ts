@@ -1676,7 +1676,9 @@ async function executeLiveWithdrawal(
       // The amount a refusal named: capped, by what the refusal said. The
       // evaluation kept the amount first wanted (row.plan.wanted), so the
       // shortfall is against that, and attention is decided after this cap,
-      // not before it: a big shortfall here is an email.
+      // not before it: a big shortfall here is an email. A row named before
+      // the amount wanted was kept has no shortfall to tell, so it needs
+      // attention rather than reading as none.
       const final =
         named === undefined
           ? built
@@ -1687,10 +1689,12 @@ async function executeLiveWithdrawal(
                 built.reason ??
                 `named by the withdrawal (${row.lastError ?? 'refused'})`,
             }
+      const wantedUnknown = named !== undefined && row.plan.wanted === undefined
       const result = {
         ...final,
         ...recorded,
-        attention: isKickoffAttention(final),
+        ...(wantedUnknown ? { wantedUnknown: true } : {}),
+        attention: wantedUnknown || isKickoffAttention(final),
       }
       await setRowState(tx, row, 'done', result, ctx.now(), {
         plannedAmount: decision.plan.amountPlanned,
@@ -2379,6 +2383,7 @@ export async function executeKickoffAction(
     attention?: boolean
     houseNetLeft?: number
     houseShortfall?: number
+    wantedUnknown?: boolean
   }
   if (outcome.state === 'done' && result.incident) {
     const line = `${KICKOFF_LOG_PREFIX} incident: ${work.kind} withdrawal of ${
@@ -2400,9 +2405,13 @@ export async function executeKickoffAction(
         outcome.contractId
       } was capped and leaves the house Ṁ${Math.round(
         result.houseNetLeft ?? 0
-      )} in the market, Ṁ${Math.round(
-        result.houseShortfall ?? 0
-      )} short of what it asked for`
+      )} in the market, ${
+        result.wantedUnknown
+          ? 'short of an amount its row did not keep'
+          : `Ṁ${Math.round(
+              result.houseShortfall ?? 0
+            )} short of what it asked for`
+      }`
     )
   // From the result as stored, so an outcome recovered after a lost commit
   // reply raises it too.

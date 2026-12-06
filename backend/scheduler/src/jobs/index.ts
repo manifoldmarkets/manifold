@@ -88,7 +88,7 @@ import { resolveF1SportsMarkets } from './sports-f1-resolve'
 import { updateSportsLeaderboards } from './update-sports-leaderboards'
 import { updateElectionLeaderboards } from './update-election-leaderboards'
 import { sendOpsDigest } from './send-ops-digest'
-import { isMainManaJob } from './mana-jobs'
+import { isManaJob } from './mana-jobs'
 
 // Which subset of jobs this process runs. The 2s oracle tick (and the other
 // PERP jobs that apply funding and liquidations) must not share an event loop
@@ -108,11 +108,11 @@ const PERP_JOB_NAMES = new Set([
 ])
 
 // Whether a job's first crash is an ERROR: a PERP job's unless the error is
-// a transient infra blip, and a main mana job's (./mana-jobs.ts) whatever it
-// is.
+// a transient infra blip, and a mana job's (./mana-jobs.ts, main or perps)
+// whatever it is.
 const firstCrashOptions = (name: string): JobOptions => ({
   alertOnFirstCrash: PERP_JOB_NAMES.has(name),
-  alertOnAnyFirstCrash: isMainManaJob(name),
+  alertOnAnyFirstCrash: isManaJob(name),
 })
 
 export function getSchedulerJobSet(): SchedulerJobSet {
@@ -140,10 +140,10 @@ export function createJobs(jobSet: SchedulerJobSet) {
   // ticking the moment `new Cron` runs, so filtering the returned array
   // would leave excluded jobs live.
   //
-  // A crash of a PERP job or of a main job in MAIN_MANA_JOBS (./mana-jobs.ts)
-  // alerts on the first crash (they move money; a mana job's even on a
-  // transient error); any other job's alerts only if its next run crashes
-  // too (see ./helpers.ts).
+  // A crash of a PERP job or of a mana job (./mana-jobs.ts) alerts on the
+  // first crash (they move money; a mana job's even on a transient error);
+  // any other job's alerts only if its next run crashes too (see
+  // ./helpers.ts).
   const createJob = (
     name: string,
     schedule: string | null,

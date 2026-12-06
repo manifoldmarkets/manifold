@@ -21,7 +21,6 @@ import {
 import { createSupabaseDirectClient } from 'shared/supabase/init'
 import { getScores, hasOddsApiKey } from 'shared/the-odds-api-client'
 import { log } from 'shared/utils'
-import { DIGEST_TAG } from 'shared/ops-alerts'
 
 // The provider checks' last call per sport key, for this process's life.
 const providers = newKickoffProviderState()
@@ -47,28 +46,29 @@ export async function runSportsKickoffLiquidity() {
       log(`${KICKOFF_LOG_PREFIX} abandoned run ${run.id} ended: ${err}`)
   })
   let timer: NodeJS.Timeout | undefined
-  const overrun = new Error(
-    `${KICKOFF_LOG_PREFIX} run ${run.id} exceeded ${
-      RUN_BUDGET_MS / 1000
-    }s and was abandoned; the next run picks up what is still due`
-  )
   const deadline = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(overrun), RUN_BUDGET_MS)
+    timer = setTimeout(
+      () =>
+        reject(
+          new Error(
+            `${KICKOFF_LOG_PREFIX} run ${run.id} exceeded ${
+              RUN_BUDGET_MS / 1000
+            }s and was abandoned; the next run picks up what is still due`
+          )
+        ),
+      RUN_BUDGET_MS
+    )
   })
   try {
     await Promise.race([work, deadline])
   } catch (err) {
     // Logged, not thrown: a thrown error would go through the scheduler's
-    // damping of job crashes. An abandoned run needs nobody by itself: the
-    // next run picks it up, a withdrawal that lands late alerts, and every
-    // run checks for funded withdrawals that missed their kickoff before it
-    // takes the run lock, so a wedged or abandoned run can't hide one (an
-    // ERROR, hourly per market). So it is in the daily digest, not an email.
-    const line = `${KICKOFF_LOG_PREFIX} run failed: ${
-      err instanceof Error ? err.message : String(err)
-    }`
-    if (err === overrun) log.warn(line, DIGEST_TAG)
-    else log.error(line)
+    // damping of transient errors.
+    log.error(
+      `${KICKOFF_LOG_PREFIX} run failed: ${
+        err instanceof Error ? err.message : String(err)
+      }`
+    )
   } finally {
     clearTimeout(timer)
     if (current === run) current = undefined

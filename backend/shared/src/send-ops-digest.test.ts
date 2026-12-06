@@ -37,14 +37,17 @@ const row = {
 }
 
 // `sentThrough`: the end of the hours the last digest that went out covered,
-// as the database returns it (epoch ms), or null with none on record.
+// and `oldest`: the oldest count's hour, as the database returns them (epoch
+// ms), or null with none on record.
 function database(
   read: () => Promise<unknown[]>,
-  sentThrough: string | null = null
+  sentThrough: string | null = null,
+  oldest: string | null = null
 ) {
   const manyOrNone = jest.fn((_sql: string, _params: unknown[]) => read())
   const oneOrNone = jest.fn(async (_sql: string, _params: unknown[]) => ({
     sent_through: sentThrough === null ? null : Date.parse(sentThrough),
+    oldest: oldest === null ? null : Date.parse(oldest),
   }))
   const none = jest.fn().mockResolvedValue(undefined)
   const task = jest.fn(
@@ -157,7 +160,7 @@ it('covers at most 7 days, and says which hours no digest covers (round 3)', asy
   )
 })
 
-it('still prunes, and warns into the digest, when a sent digest can’t be recorded (round 3)', async () => {
+it('warns into the digest and prunes nothing when a sent digest can’t be recorded (round 4)', async () => {
   prod = true
   jest
     .mocked(sendTextEmail)
@@ -170,29 +173,68 @@ it('still prunes, and warns into the digest, when a sent digest can’t be recor
     '[ops-digest] sent, but not recorded, so the next digest repeats these hours: lock timeout',
     DIGEST_TAG
   )
-  expect(db.none.mock.calls[1][0]).toContain('delete from ops_log_counts')
+  expect(db.none).toHaveBeenCalledTimes(1)
+  expect(
+    db.none.mock.calls.some((c) =>
+      String(c[0]).includes('delete from ops_log_counts')
+    )
+  ).toBe(false)
 })
 
-describe('opsDigestWindow (round 3)', () => {
+it('covers every count stored, up to 7 days, before any digest is on record (round 4)', async () => {
+  prod = true
+  jest
+    .mocked(sendTextEmail)
+    .mockResolvedValue({} as Awaited<ReturnType<typeof sendTextEmail>>)
+  const db = database(async () => [row], null, '2026-12-03T07:00:00.000Z')
+  await sendOpsDigest()
+  expect(db.manyOrNone.mock.calls[0][1]).toEqual([
+    '2026-12-03T07:00:00.000Z',
+    '2026-12-06T20:00:00.000Z',
+    'ops-digest',
+  ])
+})
+
+describe('opsDigestWindow', () => {
   const end = Date.parse('2026-12-06T20:00:00Z')
   const H = 3_600_000
   it('starts where the last digest that went out stopped', () => {
-    expect(opsDigestWindow(end - 24 * H, end)).toEqual({ start: end - 24 * H })
-    expect(opsDigestWindow(end - 6 * H, end)).toEqual({ start: end - 6 * H })
-    expect(opsDigestWindow(end - 7 * 24 * H, end)).toEqual({
+    expect(opsDigestWindow({ sentThrough: end - 24 * H }, end)).toEqual({
+      start: end - 24 * H,
+    })
+    expect(
+      opsDigestWindow({ sentThrough: end - 6 * H, oldest: end - 99 * H }, end)
+    ).toEqual({ start: end - 6 * H })
+    expect(opsDigestWindow({ sentThrough: end - 7 * 24 * H }, end)).toEqual({
       start: end - 7 * 24 * H,
     })
   })
   it('caps at 7 days and marks the hours no digest covers', () => {
-    expect(opsDigestWindow(end - 9 * 24 * H, end)).toEqual({
+    expect(opsDigestWindow({ sentThrough: end - 9 * 24 * H }, end)).toEqual({
       start: end - 7 * 24 * H,
       unsentFrom: end - 9 * 24 * H,
     })
   })
-  it('falls back to the last day with none on record, or for a rerun', () => {
-    expect(opsDigestWindow(undefined, end)).toEqual({ start: end - 24 * H })
-    expect(opsDigestWindow(end, end)).toEqual({ start: end - 24 * H })
-    expect(opsDigestWindow(Number.NaN, end)).toEqual({ start: end - 24 * H })
+  it('starts at the oldest count with none on record (round 4)', () => {
+    expect(opsDigestWindow({ oldest: end - 50 * H }, end)).toEqual({
+      start: end - 50 * H,
+    })
+    expect(opsDigestWindow({ oldest: end - 20 * 24 * H }, end)).toEqual({
+      start: end - 7 * 24 * H,
+      unsentFrom: end - 20 * 24 * H,
+    })
+  })
+  it('falls back to the last day with nothing stored, or for a rerun', () => {
+    expect(opsDigestWindow({}, end)).toEqual({ start: end - 24 * H })
+    expect(opsDigestWindow({ oldest: end }, end)).toEqual({
+      start: end - 24 * H,
+    })
+    expect(opsDigestWindow({ sentThrough: end }, end)).toEqual({
+      start: end - 24 * H,
+    })
+    expect(opsDigestWindow({ sentThrough: Number.NaN }, end)).toEqual({
+      start: end - 24 * H,
+    })
   })
 })
 

@@ -48,6 +48,7 @@ import { runTxnOutsideBetQueue } from 'shared/txn/run-txn'
 import { addGroupToContract } from 'shared/update-group-contracts-internal'
 import { broadcastNewComment } from 'shared/websockets/helpers'
 import { publishSportsLiveScore } from 'shared/publish-sports-live-score'
+import { reportTournamentSettlements } from 'shared/sports-settlement-alerts'
 import { ContractComment } from 'common/comment'
 import { millisToTs } from 'common/supabase/utils'
 import { removeUndefinedProps } from 'common/util/object'
@@ -123,6 +124,9 @@ export const ACTIVE_SPORTS_MARKET_FILTER = `token = 'MANA'
 export interface ResolveLogEntry {
   // The market, so a failed settlement can be named in an alert.
   contractId?: string
+  // For a resolution that threw: whether its transaction had committed (it
+  // paid out, and a later step failed) or not (nothing paid).
+  committed?: boolean
   question: string
   result: string
   status: 'resolved' | 'skipped' | 'error'
@@ -642,6 +646,7 @@ export async function resolveTournamentMarketsForMatches(
       continue
     }
 
+    let committed = false
     try {
       const contractRow = await pg.oneOrNone<{
         data: any
@@ -662,10 +667,18 @@ export async function resolveTournamentMarketsForMatches(
       }
 
       const contract = convertContract(contractRow) as CPMMMultiContract
-      await resolveMarketHelper(contract, creatorUser, creatorUser, {
-        outcome: winningAnswer.id,
-        resolutions: { [winningAnswer.id]: 100 },
-      })
+      await resolveMarketHelper(
+        contract,
+        creatorUser,
+        creatorUser,
+        {
+          outcome: winningAnswer.id,
+          resolutions: { [winningAnswer.id]: 100 },
+        },
+        (state) => {
+          if (state === 'committed') committed = true
+        }
+      )
       // Store final score (+ how it was decided) for dashboard display. fullTime
       // is the post-ET aggregate; for a shootout we also store the penalty score
       // so the card can show e.g. "1–1 · 4–2 pens" instead of a bare 1–1 next to
@@ -712,6 +725,7 @@ export async function resolveTournamentMarketsForMatches(
       log.push({
         question: market.question,
         contractId: market.id,
+        committed,
         result: e instanceof Error ? e.message : String(e),
         status: 'error',
       })
@@ -1125,6 +1139,9 @@ export async function pollAndStoreLiveScores(
   if (terminal.length > 0) {
     const r = await resolveTournamentMarketsForMatches(config, terminal)
     resolved = r.resolved
+    // Each market that didn't settle ERRORs by name, as on the backstop: a
+    // tick that resolves nothing is otherwise a quiet, successful run.
+    reportTournamentSettlements(config.footballDataCode, r.log)
   }
 
   return { updated, resolved, polled: true }

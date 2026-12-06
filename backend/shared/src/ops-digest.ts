@@ -162,8 +162,8 @@ export type OpsLogCountRow = {
 // ops_log_counts: service 'ops-digest', its hour the end of the hours it
 // covered. The next digest starts there, so a day whose send failed is in the
 // next one that goes out. No process flushes under that service, the digest's
-// read leaves it out, and the prune only runs after a send that went out
-// (which has just written a newer one), so the latest is always there.
+// read leaves it out, and the prune only runs once a digest that went out has
+// written its row, so the latest is always there.
 export const OPS_DIGEST_SENT_SERVICE = 'ops-digest'
 // A digest covers at most this much: after a week of failed sends, the email
 // says which hours no digest covered rather than growing without bound.
@@ -189,19 +189,35 @@ export const readOpsLogCounts = (
     )
   )
 
-/** The end of the hours the last digest that went out covered, if any did. */
-export const readOpsDigestSentThrough = (pg: SupabaseDirectClient) =>
-  pg.task({ tag: OPS_LOG_COUNTS_TAG }, async (t) => {
-    const found = await t.oneOrNone<{ sent_through: number | null }>(
-      `select (extract(epoch from max(hour)) * 1000)::bigint as sent_through
-       from ops_log_counts
-       where service = $1`,
+export type OpsDigestStored = {
+  /** The end of the hours the last digest that went out covered. */
+  sentThrough?: number
+  /** The hour of the oldest count stored. */
+  oldest?: number
+}
+
+const finiteOrUndefined = (n: unknown) =>
+  typeof n === 'number' && Number.isFinite(n) ? n : undefined
+
+/** Where the last digest that went out stopped, and the oldest count kept. */
+export const readOpsDigestStored = (pg: SupabaseDirectClient) =>
+  pg.task({ tag: OPS_LOG_COUNTS_TAG }, async (t): Promise<OpsDigestStored> => {
+    const found = await t.oneOrNone<{
+      sent_through: number | null
+      oldest: number | null
+    }>(
+      `select
+           (extract(epoch from max(hour) filter (where service = $1)) * 1000)::bigint
+             as sent_through,
+           (extract(epoch from min(hour) filter (where service <> $1)) * 1000)::bigint
+             as oldest
+         from ops_log_counts`,
       [OPS_DIGEST_SENT_SERVICE]
     )
-    const sentThrough = found?.sent_through
-    return typeof sentThrough === 'number' && Number.isFinite(sentThrough)
-      ? sentThrough
-      : undefined
+    return {
+      sentThrough: finiteOrUndefined(found?.sent_through),
+      oldest: finiteOrUndefined(found?.oldest),
+    }
   })
 
 /** Record a digest that went out, covering the hours up to `end`. */
@@ -232,22 +248,25 @@ export const recordOpsDigestSent = (
   )
 
 /**
- * The hours the digest ending at `end` covers: from where the last one that
- * went out stopped, at most 7 days back (`unsentFrom` then marks where the
- * hours no digest covers begin). With none on record (the first digest) or
- * one already sent through this hour (a rerun), the last day.
+ * The hours the digest ending at `end` covers, at most 7 days back
+ * (`unsentFrom` then marks where the hours no digest covers begin): from
+ * where the last one that went out stopped, or with none on record (the
+ * first digest), from the oldest count stored. A rerun after one already sent
+ * through this hour sends the last day again.
  */
-export function opsDigestWindow(sentThrough: number | undefined, end: number) {
-  if (
-    sentThrough === undefined ||
-    !Number.isFinite(sentThrough) ||
-    sentThrough >= end
-  )
-    return { start: end - DAY_MS }
+export function opsDigestWindow(stored: OpsDigestStored, end: number) {
+  const { sentThrough, oldest } = stored
+  const from =
+    sentThrough !== undefined && Number.isFinite(sentThrough)
+      ? sentThrough
+      : oldest !== undefined && Number.isFinite(oldest)
+      ? oldest
+      : undefined
+  if (from === undefined || from >= end) return { start: end - DAY_MS }
   const earliest = end - OPS_DIGEST_MAX_WINDOW_MS
-  return sentThrough < earliest
-    ? { start: earliest, unsentFrom: sentThrough }
-    : { start: sentThrough }
+  return from < earliest
+    ? { start: earliest, unsentFrom: from }
+    : { start: from }
 }
 
 export const pruneOpsLogCounts = (pg: SupabaseDirectClient) =>

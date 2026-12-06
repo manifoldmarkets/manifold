@@ -48,3 +48,17 @@ export const MAIN_MANA_JOBS: { [name: string]: string } = {
 
 export const isMainManaJob = (name: string) =>
   Object.keys(MAIN_MANA_JOBS).includes(name)
+
+// The perps scheduler's, on the same terms. Every other PERP job publishes
+// oracle prices, and moves mana only by the liquidations and ADL a price
+// triggers, in the same transaction as the price write: a crash rolls both
+// back and the next run applies the price again (the 2s tick in 2 seconds;
+// the slower publishers have their own stale-feed alerts). Their first crash
+// is still an ERROR unless it is a transient infra error (./index.ts).
+export const PERP_MANA_JOBS: { [name: string]: string } = {
+  'update-perps':
+    'charges and pays hourly funding, market by market; a crash leaves the rest unfunded until the next run, an hour later',
+}
+
+export const isManaJob = (name: string) =>
+  isMainManaJob(name) || Object.keys(PERP_MANA_JOBS).includes(name)

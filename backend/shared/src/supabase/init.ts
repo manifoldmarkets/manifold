@@ -11,6 +11,7 @@ import {
   OPS_LOG_COUNTS_TAG,
 } from 'shared/monitoring/log-counts'
 import { FAST_TICK_TX_TAG } from 'shared/perps/oracle-tick-bounds'
+import { DIGEST_TAG } from 'shared/monitoring/log-counts'
 import { METRICS_INTERVAL_MS } from 'shared/monitoring/metric-writer'
 import { LOCAL_ONLY, isProd, log, metrics } from '../utils'
 export { type SupabaseClient } from 'common/supabase/utils'
@@ -31,12 +32,18 @@ export const pgp = pgPromise({
     // work: this handler runs on pg's socket callbacks, where the caller's
     // async context isn't reliably there to ask, and a deadlock nobody
     // retries still reaches its caller as a thrown error (an API 500, a job
-    // crash), which reports it, as a 40001 does.
-    if (err?.code === '40001' || err?.code === '40P01') {
+    // crash), which reports it, as a 40001 does. Unlike the perp engine's
+    // routine serialization failures, deadlocks are counted in the digest.
+    if (err?.code === '40001') {
       log.warn(
-        `pg ${
-          err.code === '40001' ? 'serialization failure' : 'deadlock'
-        } (retried or reported by its caller): ${err.message}`
+        `pg serialization failure (retried or reported by its caller): ${err.message}`
+      )
+      return
+    }
+    if (err?.code === '40P01') {
+      log.warn(
+        `pg deadlock (retried or reported by its caller): ${err.message}`,
+        DIGEST_TAG
       )
       return
     }

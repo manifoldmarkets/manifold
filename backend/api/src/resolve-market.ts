@@ -206,18 +206,21 @@ export const resolveMarketMain: APIHandler<
     resolutionParams,
   })
 
+  // This endpoint announces the paid users' balances itself, after it
+  // replies: one final balance per user (a cancelled market's creator's after
+  // their bonuses are taken back), which the helper then leaves to it.
   const { userUpdates } = await resolveMarketHelper(
     contract as MarketContract,
     caller,
     creator,
-    resolutionParams
+    resolutionParams,
+    undefined,
+    undefined,
+    { callerAnnouncesBalances: true }
   )
   return {
     result: { message: 'success' },
     continue: async () => {
-      // One final balance per paid user. A cancelled market's creator whose
-      // bonuses it took back isn't in these: the helper announced their
-      // final balance itself, and this would put the earlier one back.
       broadcastUserUpdates(userUpdates)
     },
   }

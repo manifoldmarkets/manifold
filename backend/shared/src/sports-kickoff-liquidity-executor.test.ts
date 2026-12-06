@@ -1868,4 +1868,40 @@ describe('a retry that withdraws a refusal’s smaller named amount (round 3)', 
     })
     expect(attentionLines('nm2')).toEqual([])
   })
+
+  it('emails a named amount on an older row that kept no amount wanted (round 4)', async () => {
+    await game('nm3')
+    const { work } = await dueWithdrawal('nm3')
+    // Named close to what was wanted, which alone would stay quiet.
+    jest.mocked(getLiquidityWithdrawalPlan).mockImplementationOnce(((
+      ...args: Parameters<typeof getLiquidityWithdrawalPlan>
+    ) => ({
+      ok: false,
+      code: 'share-shift',
+      status: 500,
+      message: 'the rows written would move a share',
+      mostWithdrawable: 900,
+      amountAsked: jest
+        .requireActual('common/liquidity-withdrawal')
+        .getLiquidityWithdrawalPlan(...args).amountAsked,
+    })) as never)
+    expect((await executeKickoffAction(pg, ctx(), work)).state).toBe('failed')
+    // As a row named before this change: no amount wanted kept.
+    await rows(
+      `update sports_kickoff_liquidity_actions set plan = plan - 'wanted'
+       where contract_id = $1`,
+      ['nm3']
+    )
+    expect((await live('nm3'))[0].plan.wanted).toBeUndefined()
+    expect((await executeKickoffAction(pg, ctx(), work)).state).toBe('done')
+    expect((await live('nm3'))[0].result).toMatchObject({
+      amount: 900,
+      capped: true,
+      wantedUnknown: true,
+      attention: true,
+    })
+    expect(attentionLines('nm3')).toEqual([
+      `[sports-kickoff-liquidity] attention: live withdrawal of nm3 was capped and leaves the house Ṁ1100 in the market, short of an amount its row did not keep`,
+    ])
+  })
 })

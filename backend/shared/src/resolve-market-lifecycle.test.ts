@@ -302,7 +302,7 @@ it('tells a provider of their liquidity payout only where it is Ṁ0.001 or more
   expect(data.userPayouts.house).toBeCloseTo(99.9999, 9)
 })
 
-describe('one final balance per user (round 3)', () => {
+describe('one final balance per user (rounds 3 and 4)', () => {
   const row = (id: string, balance: number, extra: Partial<UserUpdate> = {}) =>
     ({
       id,
@@ -313,7 +313,7 @@ describe('one final balance per user (round 3)', () => {
       ...extra,
     } as UserUpdate)
 
-  it('announces a cancelled market’s creator once, at the balance after the bonus clawback, and leaves them out of the caller’s', async () => {
+  const cancelWithClawback = () => {
     const created = { ...contract, creatorId: 'creator' } as MarketContract
     jest.mocked(getContractAndMetricsAndLiquidities).mockResolvedValueOnce({
       contract: created,
@@ -335,28 +335,38 @@ describe('one final balance per user (round 3)', () => {
         onUserUpdates?.([row('creator', 90)])
         return { id: 'clawback' } as never
       })
+    return created
+  }
+  const finals = [row('creator', 90, { spice_balance: 3 }), row('bettor', 50)]
+
+  it('announces every paid user once after the commit, at their final balance, on a scheduler cancellation such as F1’s (round 4)', async () => {
+    const created = cancelWithClawback()
+    // As the F1 resolver calls it: no caller takes the balances over.
     const { userUpdates } = await resolveMarketHelper(created, user, user, {
       outcome: 'CANCEL',
     })
     expect(broadcastUserUpdates).toHaveBeenCalledTimes(1)
-    expect(broadcastUserUpdates).toHaveBeenCalledWith([
-      row('creator', 90, { spice_balance: 3 }),
-    ])
+    expect(broadcastUserUpdates).toHaveBeenCalledWith(finals)
     // After the commit, not inside the transaction.
     expect(commit.mock.invocationCallOrder[0]).toBeLessThan(
       jest.mocked(broadcastUserUpdates).mock.invocationCallOrder[0]
     )
-    // What the API announces after it replies: everyone else, once.
-    expect(userUpdates).toEqual([row('bettor', 50)])
+    expect(userUpdates).toEqual([])
   })
 
-  it('leaves every balance to the caller when nothing is taken back', async () => {
-    multi.mockResolvedValueOnce([[row('bettor', 50)], [], [], []])
-    const { userUpdates } = await resolveMarketHelper(contract, user, user, {
-      outcome: 'YES',
-    })
+  it('leaves them all to a caller that takes them over, as the API does', async () => {
+    const created = cancelWithClawback()
+    const { userUpdates } = await resolveMarketHelper(
+      created,
+      user,
+      user,
+      { outcome: 'CANCEL' },
+      undefined,
+      undefined,
+      { callerAnnouncesBalances: true }
+    )
     expect(broadcastUserUpdates).not.toHaveBeenCalled()
-    expect(userUpdates).toEqual([row('bettor', 50)])
+    expect(userUpdates).toEqual(finals)
   })
 
   it('merges each user’s rows in order, later columns over earlier ones', () => {

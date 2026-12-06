@@ -9,6 +9,7 @@ import {
   logGroupLabel,
   OPS_LOG_COUNTS_TAG,
   prodAlertPolicyFor,
+  redactPrivate,
   restoreLogCounts,
   runAsLogCountFlush,
 } from './monitoring/log-counts'
@@ -256,6 +257,94 @@ describe('private values in samples and labels (round 3)', () => {
   })
 })
 
+describe('more private values (round 4)', () => {
+  const secrets = {
+    b64Plus: 'kq3V/8xZp0aN9Qw+Lm2Rt7Yb5Hc1Jd4Fg6Sk8Ue0Wi2Oa=',
+    b64Slash: 'kq3V8xZp0aN9QwLm2Rt7/Yb5Hc1Jd4Fg6Sk8Ue0Wi2Oa',
+    accessToken: 'ya29a0AfH6SMBx',
+    refreshToken: '1//0gAbCdEfGh',
+    clientSecret: 'GOCSPX-abc123',
+    privateKey: 'MIIEvQIBADAN',
+    password: 'hunter22',
+    apiKey: 'abcdef123456',
+    jsonToken: 'qwerty987654',
+    expoSpaces: 'ab cd ef',
+    expoOpen: 'unterminated-token-value',
+  }
+  const cases: [string, string, string][] = [
+    [
+      'base64 with a + and slashes',
+      `blob ${secrets.b64Plus} end`,
+      'blob <b64> end',
+    ],
+    [
+      'base64 with slashes only',
+      `blob ${secrets.b64Slash} end`,
+      'blob <b64> end',
+    ],
+    [
+      'accessToken=',
+      `GET /cb?accessToken=${secrets.accessToken}&x=1`,
+      'GET /cb?accessToken=<redacted>&x=1',
+    ],
+    [
+      'refresh_token=',
+      `refresh_token=${secrets.refreshToken} sent`,
+      'refresh_token=<redacted> sent',
+    ],
+    [
+      'clientSecret=',
+      `clientSecret=${secrets.clientSecret}`,
+      'clientSecret=<redacted>',
+    ],
+    [
+      'privateKey=',
+      `privateKey = ${secrets.privateKey}`,
+      'privateKey = <redacted>',
+    ],
+    ['password=', `db password=${secrets.password}`, 'db password=<redacted>'],
+    ['x-api-key=', `x-api-key=${secrets.apiKey}`, 'x-api-key=<redacted>'],
+    [
+      'a quoted JSON token',
+      `body {"accessToken":"${secrets.jsonToken}"}`,
+      'body {"accessToken":"<redacted>"}',
+    ],
+    [
+      'an Expo token with spaces',
+      `to ExponentPushToken[${secrets.expoSpaces}] failed`,
+      'to <push-token> failed',
+    ],
+    [
+      'an unterminated Expo token',
+      `to ExponentPushToken[${secrets.expoOpen}`,
+      'to <push-token>',
+    ],
+    [
+      'an empty Expo token',
+      'to ExpoPushToken[] failed',
+      'to <push-token> failed',
+    ],
+  ]
+  it.each(cases)('redacts %s', (_name, line, redacted) => {
+    expect(redactPrivate(line)).toBe(redacted)
+  })
+  it('leaves URL paths, slugs and IDs readable', () => {
+    for (const kept of [
+      'GET api/v0/market/AbCdEf123456/positions/userId failed',
+      'GET /Gen/will-the-fed-cut-rates-before-march-2027 failed',
+      'revalidate /Gen2026/will-the-fed-cut-rates-before-march-2027',
+      'contract 3f2c8a3e-1d2b-4c5d-8e9f-0a1b2c3d4e5f',
+    ])
+      expect(redactPrivate(kept)).toBe(kept)
+  })
+  it('stores none of them', () => {
+    countLogLine('error', cases.map(([, line]) => line).join('; '), {}, T0)
+    const [e] = drainLogCounts()
+    for (const secret of Object.values(secrets))
+      expect(e.sample).not.toContain(secret)
+  })
+})
+
 describe('the pg error handler during a flush (Codex #17)', () => {
   const actual =
     jest.requireActual<typeof import('./supabase/init')>('./supabase/init')
@@ -289,9 +378,16 @@ describe('the pg error handler during a flush (Codex #17)', () => {
         { cn: 'postgres://localhost:1/none' } as never
       )
     expect(error).not.toHaveBeenCalled()
-    expect(warn.mock.calls.map((c) => c[0])).toEqual([
-      'pg deadlock (retried or reported by its caller): deadlock detected',
-      'pg serialization failure (retried or reported by its caller): deadlock detected',
+    // The deadlock counts in the digest; the routine serialization failure
+    // doesn't (round 4).
+    expect(warn.mock.calls).toEqual([
+      [
+        'pg deadlock (retried or reported by its caller): deadlock detected',
+        DIGEST_TAG,
+      ],
+      [
+        'pg serialization failure (retried or reported by its caller): deadlock detected',
+      ],
     ])
   })
 })

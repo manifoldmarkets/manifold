@@ -1,3 +1,4 @@
+import { createHash } from 'crypto'
 import { Expo, ExpoPushMessage } from 'expo-server-sdk'
 
 import { Notification } from 'common/notification'
@@ -11,6 +12,13 @@ import { bulkInsert, FieldVal } from './supabase/utils'
 type ExpoPushMessageWithNotification = ExpoPushMessage & {
   data: Notification
 }
+
+// Names a push token in a log line without the token itself: the logs and
+// the ops digest keep only a short hash of it.
+const tokenRef = (token: string | undefined) =>
+  token
+    ? `sha256:${createHash('sha256').update(token).digest('hex').slice(0, 8)}`
+    : '(none)'
 
 export const createPushNotifications = async (
   userAndNotification: [PrivateUser, Notification, string, string][]
@@ -28,7 +36,10 @@ export const createPushNotifications = async (
 
     const pushToken = privateUser.pushToken
     if (!Expo.isExpoPushToken(pushToken)) {
-      log.error(`Push token ${pushToken} is not a valid Expo push token`)
+      log.error(
+        `Push token ${tokenRef(pushToken)} is not a valid Expo push token`,
+        { userId: privateUser.id }
+      )
       continue
     }
 
