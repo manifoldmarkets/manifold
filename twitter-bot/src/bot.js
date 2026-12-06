@@ -70,6 +70,11 @@ function fullText(t) {
   return t.note_tweet?.text ?? t.text;
 }
 
+// X gives times in UTC; the guide works in ET, so an evening post keeps its US date.
+function etDate(iso) {
+  return iso ? new Date(iso).toLocaleDateString('en-CA', { timeZone: 'America/New_York' }) : '';
+}
+
 function stripHandles(text) {
   return text.replace(/@\w+/g, '').replace(/https:\/\/t\.co\/\w+/g, '').trim();
 }
@@ -103,7 +108,7 @@ async function handleMention(state, m, includes, users) {
     const quotedTweet = quoted && includes.find(t => t.id === quoted.id);
     if (quotedTweet) {
       const by = users.get(quotedTweet.author_id)?.username ?? 'unknown';
-      text = `${text}\n[Quoted tweet by @${by}, posted ${quotedTweet.created_at?.slice(0, 10) ?? 'unknown date'}: "${stripHandles(fullText(quotedTweet))}"]`.trim();
+      text = `${text}\n[Quoted tweet by @${by}, posted ${etDate(quotedTweet.created_at) || 'unknown date'}: "${stripHandles(fullText(quotedTweet))}"]`.trim();
     }
     if (!text) return; // just a tag with no answer; keep waiting
     const { sourceText, tweetUrl, last, requesterId, who, key } = pending;
@@ -150,7 +155,7 @@ async function handleMention(state, m, includes, users) {
     author: users.get(source.author_id)?.username ?? 'unknown',
     requester: author.username,
     requestNote,
-    postedAt: source.created_at?.slice(0, 10) ?? '',
+    postedAt: etDate(source.created_at),
   };
   const tweetUrl = `https://x.com/${who.author}/status/${source.id}`;
   const sourceText = stripHandles(fullText(source));
