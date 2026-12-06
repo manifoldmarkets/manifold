@@ -779,9 +779,11 @@ function BoardDetail(props: {
             At the start of {aiBoardMonthLabel(times[frame])}:{' '}
             <span className="text-ink-1000 font-semibold">
               {then.kind === 'unasked'
-                ? `not asked yet. Its market opened in ${aiBoardMonthLabel(
-                    item.createdTime
-                  )}.`
+                ? `not asked yet. ${
+                    item.answerId === undefined
+                      ? 'Its market opened in'
+                      : 'It was first asked in'
+                  } ${aiBoardMonthLabel(item.createdTime)}.`
                 : viewText(then)}
             </span>
           </p>
@@ -814,7 +816,10 @@ function BoardDetail(props: {
           )}
           <p className="text-ink-500 text-xs">
             {item.traders.toLocaleString('en-US')}{' '}
-            {item.traders === 1 ? 'trader' : 'traders'} · opened{' '}
+            {item.traders === 1 ? 'trader' : 'traders'} ·{' '}
+            {/* One answer of a set dates from when it was added, which can
+                be after its market opened. */}
+            {item.answerId === undefined ? 'opened' : 'asked since'}{' '}
             {aiBoardMonthLabel(item.createdTime)}
           </p>
         </div>

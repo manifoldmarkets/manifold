@@ -28,7 +28,15 @@
 // create request's key. A market already under its id is made public in one
 // case only: the site says it is unlisted and it passes every check a
 // just-created market does. So a run never makes public what an earlier run
-// refused to. A market that is public already is checked and left alone.
+// refused to. A market that is public already is checked and left alone. So
+// is one the site will not say that about, and a create the site gave no
+// clear answer to is treated the same way: the market may not be this run's.
+//
+// The site keeps its answer to "is it public?" for one second, so the script
+// waits that second out before asking again about the same market. What is
+// left: if someone else makes a market public in the very second before the
+// script asks, the script can send it one publish too. That leaves the market
+// as it is (the site notes one more edit in its history).
 
 import { aiSeriesCreatorIds } from 'common/ai-hub'
 import {
@@ -41,14 +49,15 @@ import {
 import { BOARD_SETS, boardMarket, validateBoardSets } from './board-sets'
 import { ENTRIES, seriesMarket, validateEntries } from './markets'
 import {
+  createAndSettle,
   DEFAULT_LIQUIDITY_TIER,
   existingPlan,
   setCostOf,
   SetList,
   SetMarket,
-  setMismatches,
   setPayload,
   settleExisting,
+  visibilityReader,
 } from './set-market'
 
 type Args = Record<string, string | boolean>
@@ -88,7 +97,7 @@ function stop(message: string): never {
   throw new Stop(message)
 }
 
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
 
 // What each list is on the page, and what its markets show there once open.
 const LISTS: Record<SetList, { title: string; after: string }> = {
@@ -201,11 +210,23 @@ async function main() {
     else say(`  Topic "${slug}" does not exist on dev: left off.`)
   }
 
+  // Whether a market is public. A failed read says nothing and the run goes
+  // on: such a market is left as it is.
+  const visibility = visibilityReader({
+    read: (id) => api.getVisibility(id),
+    now: Date.now,
+    wait: sleep,
+    report: (id, why) =>
+      say(
+        `  Could not read whether the market under id ${id} is public (${why}).`
+      ),
+  })
   // What is under an id now: the market and whether it is public or unlisted.
+  // A failed read of the market itself still stops the run.
   const lookAt = async (entry: SetMarket) => {
     const market = await api.getMarket(entry.id, { fresh: true })
     if (!market) return undefined
-    return { market, visibility: await api.getVisibility(entry.id) }
+    return { market, visibility: await visibility.read(entry.id) }
   }
   const andMore = (extra: string[]) =>
     extra.length > 0 ? `, with answers added since (${extra.join('; ')})` : ''
@@ -219,12 +240,15 @@ async function main() {
       continue
     }
     existing.add(entry.key)
-    const { market, visibility } = found
-    const plan = existingPlan(entry, market, { creatorIds, visibility })
+    const { market } = found
+    const plan = existingPlan(entry, market, {
+      creatorIds,
+      visibility: found.visibility,
+    })
     say(
       `  ${entry.key}: already exists at ${urlOf(market)}` +
         (plan.kind === 'stop'
-          ? `${visibility ? ` (${visibility})` : ''}${plan.problems
+          ? `${found.visibility ? ` (${found.visibility})` : ''}${plan.problems
               .map((problem) => `\n    but ${problem}`)
               .join('')}`
           : plan.kind === 'publish'
@@ -326,35 +350,76 @@ async function main() {
       groupIds: entry.topics.flatMap((slug) => groupIds.get(slug) ?? []),
       liquidityTier,
     })
-    try {
-      await api.createMarket(payload)
-    } catch (err) {
-      // No answer, or a server error: the market may exist all the same, so
-      // look for it under its id before giving up.
-      if (!(err instanceof ApiError) || err.kind !== 'ambiguous') throw err
-      say(`  ${entry.key}: no clear answer from the site, checking...`)
+    let url = `the market under id ${id}`
+    const seen = <T extends MarketRow>(market: T | undefined) => {
+      if (market) url = urlOf(market)
+      return market
     }
-
-    let created: MarketRow | undefined
-    for (let attempt = 0; attempt < 5 && !created; attempt++) {
-      if (attempt > 0) await sleep(2000)
-      created = await api.getMarket(id, { fresh: true })
-    }
-    if (!created)
-      return stop(
+    const done = await createAndSettle(
+      entry,
+      {
+        create: async () => {
+          try {
+            await api.createMarket(payload)
+            return 'created'
+          } catch (err) {
+            // No answer, or a server error: the market may exist all the
+            // same, and may not be this run's, so it is looked for under its
+            // id and treated as a market that was already there.
+            if (!(err instanceof ApiError) || err.kind !== 'ambiguous')
+              throw err
+            say(`  ${entry.key}: no clear answer from the site, checking...`)
+            return 'unclear'
+          } finally {
+            // Whatever the site says about this market next must be from
+            // after this create.
+            visibility.touched(id)
+          }
+        },
+        readMarket: async () => seen(await api.getMarket(id, { fresh: true })),
+        read: async () => {
+          const found = await lookAt(entry)
+          seen(found?.market)
+          return found
+        },
+        publish: () => api.publishMarket(id),
+        wait: sleep,
+      },
+      { creatorIds }
+    )
+    if (done.kind === 'missing')
+      stop(
         `${entry.key}: could not find the market under id ${id} after creating it. Run again to retry; nothing is created twice.`
       )
-    const problems = setMismatches(entry, created, { creatorIds, fresh: true })
-    if (problems.length > 0)
+    if (done.kind === 'mismatch')
       stop(
-        `${entry.key}: created UNLISTED at ${urlOf(
-          created
-        )} but it does not match the list (${problems.join(
+        `${
+          entry.key
+        }: created UNLISTED at ${url} but it does not match the list (${done.problems.join(
           '; '
         )}). It was not made public. Nothing more was created.`
       )
-    await api.publishMarket(id)
-    say(`  ${entry.key}: created and public: ${urlOf(created)}`)
+    if (done.kind === 'created') {
+      say(`  ${entry.key}: created and public: ${url}`)
+      continue
+    }
+    // The site gave no clear answer to the create.
+    const { settled } = done
+    if (settled.kind === 'stop')
+      stop(
+        `${
+          entry.key
+        }: the site gave no clear answer to the create, and the market now under id ${id} does not match the list (${settled.problems.join(
+          '; '
+        )}). It was not made public. Nothing more was created.`
+      )
+    say(
+      settled.kind === 'publish'
+        ? `  ${entry.key}: there, unlisted and matching the list. Made public: ${url}`
+        : settled.kind === 'public'
+        ? `  ${entry.key}: there and public already, so nothing was sent: ${url}`
+        : `  ${entry.key}: there and matching the list, but the site did not say whether it is public, so it was left as it is. If it is unlisted, check it, then make it public on the site: ${url}`
+    )
   }
   say()
   say('Done.')

@@ -39,6 +39,7 @@ import {
 } from './board-sets'
 import { ENTRIES, seriesMarket } from './markets'
 import {
+  createAndSettle,
   existingPlan,
   extraAnswersOf,
   plainTextOf,
@@ -49,6 +50,8 @@ import {
   settleExisting,
   SiteMarket,
   validateSets,
+  VISIBILITY_KEPT_MS,
+  visibilityReader,
 } from './set-market'
 
 const CREATORS = aiSeriesCreatorIds('PROD')
@@ -608,6 +611,298 @@ test('settling a market that was already there reads it again and publishes at m
       { creatorIds: CREATORS }
     ),
     /did not confirm/
+  )
+})
+
+type Found = { market: SiteMarket; visibility: string | undefined }
+
+// Runs createAndSettle against a stand-in site and records what it asked of
+// it. `finds` is what each look at the site finds, in order; the last repeats.
+const createOn = async (
+  answer: 'created' | 'unclear',
+  finds: (Found | undefined)[]
+) => {
+  const calls: string[] = []
+  let looks = 0
+  const next = () => finds[Math.min(looks++, finds.length - 1)]
+  const outcome = await createAndSettle(
+    first,
+    {
+      create: async () => {
+        calls.push('create')
+        return answer
+      },
+      readMarket: async () => {
+        calls.push('readMarket')
+        return next()?.market
+      },
+      read: async () => {
+        calls.push('read')
+        return next()
+      },
+      publish: async () => {
+        calls.push('publish')
+      },
+      wait: async (ms) => {
+        calls.push(`wait ${ms}`)
+      },
+    },
+    { creatorIds: CREATORS }
+  )
+  return { outcome, calls }
+}
+
+test('a create the site answered clearly is read back, checked and made public', async () => {
+  const good = siteMarket(first)
+  const { odd, moved } = sitesOf(first, good)
+  const unlisted = (market: SiteMarket): Found => ({
+    market,
+    visibility: 'unlisted',
+  })
+
+  // This run made it a moment ago, unlisted: nobody is asked whether it is
+  // public.
+  assert.deepEqual(await createOn('created', [unlisted(good)]), {
+    outcome: { kind: 'created' },
+    calls: ['create', 'readMarket', 'publish'],
+  })
+  // A new market can take a moment to show up.
+  assert.deepEqual(
+    await createOn('created', [undefined, undefined, unlisted(good)]),
+    {
+      outcome: { kind: 'created' },
+      calls: [
+        'create',
+        'readMarket',
+        'wait 2000',
+        'readMarket',
+        'wait 2000',
+        'readMarket',
+        'publish',
+      ],
+    }
+  )
+  // What the site holds is not what the list says: left unlisted.
+  for (const [site, problem] of [
+    [moved, /opened at /],
+    [odd, /answers are /],
+  ] as const) {
+    const { outcome, calls } = await createOn('created', [unlisted(site)])
+    assert.equal(outcome.kind, 'mismatch')
+    if (outcome.kind === 'mismatch')
+      assert.match(outcome.problems.join(), problem)
+    assert.deepEqual(calls, ['create', 'readMarket'])
+  }
+  // It never shows up: five looks, and nothing is sent.
+  const lost = await createOn('created', [undefined])
+  assert.deepEqual(lost.outcome, { kind: 'missing' })
+  assert.equal(lost.calls.filter((c) => c === 'readMarket').length, 5)
+  assert.equal(lost.calls.filter((c) => c === 'wait 2000').length, 4)
+  assert.equal(lost.calls.includes('publish'), false)
+
+  // A create the site refused is not looked for and nothing is sent.
+  const calls: string[] = []
+  const never = async () => {
+    calls.push('asked')
+    return undefined
+  }
+  await assert.rejects(
+    createAndSettle(
+      first,
+      {
+        create: async () => {
+          throw new Error('POST v0/market: HTTP 400 already exists')
+        },
+        readMarket: never,
+        read: never,
+        publish: async () => {
+          calls.push('publish')
+        },
+        wait: async () => undefined,
+      },
+      { creatorIds: CREATORS }
+    ),
+    /already exists/
+  )
+  assert.deepEqual(calls, [])
+})
+
+test('a create with no clear answer is settled as a market that was already there', async () => {
+  const good = siteMarket(first)
+  const { odd, moved } = sitesOf(first, good)
+
+  // Another run created this market and made it public while this run's
+  // create went unanswered. It is public: nothing is sent.
+  assert.deepEqual(
+    await createOn('unclear', [{ market: good, visibility: 'public' }]),
+    {
+      outcome: { kind: 'unclear', settled: { kind: 'public', extra: [] } },
+      calls: ['create', 'read'],
+    }
+  )
+  // The create did happen and the answer was lost: unlisted and right.
+  assert.deepEqual(
+    await createOn('unclear', [{ market: good, visibility: 'unlisted' }]),
+    {
+      outcome: { kind: 'unclear', settled: { kind: 'publish' } },
+      calls: ['create', 'read', 'publish'],
+    }
+  )
+  // The site does not say whether it is public: left as it is.
+  assert.deepEqual(
+    await createOn('unclear', [{ market: good, visibility: undefined }]),
+    {
+      outcome: { kind: 'unclear', settled: { kind: 'unknown', extra: [] } },
+      calls: ['create', 'read'],
+    }
+  )
+  // Unlisted and wrong: stopped, in the words of the check.
+  const wrong = await createOn('unclear', [
+    { market: moved, visibility: 'unlisted' },
+  ])
+  assert.equal(wrong.outcome.kind, 'unclear')
+  if (wrong.outcome.kind === 'unclear')
+    assert.equal(wrong.outcome.settled.kind, 'stop')
+  assert.deepEqual(wrong.calls, ['create', 'read'])
+  // It shows up on the second look, or never.
+  assert.deepEqual(
+    (
+      await createOn('unclear', [
+        undefined,
+        { market: good, visibility: 'unlisted' },
+      ])
+    ).calls,
+    ['create', 'read', 'wait 2000', 'read', 'publish']
+  )
+  const lost = await createOn('unclear', [undefined])
+  assert.deepEqual(lost.outcome, { kind: 'missing' })
+  assert.equal(lost.calls.filter((c) => c === 'read').length, 5)
+  assert.equal(lost.calls.includes('publish'), false)
+
+  // The rule over every case: after a clear create a publish is sent exactly
+  // when the market passes every check; after an unclear one, exactly when
+  // the site also says it is unlisted. Never more than one.
+  for (const answer of ['created', 'unclear'] as const)
+    for (const market of [good, odd, moved])
+      for (const visibility of VISIBILITIES) {
+        const { calls } = await createOn(answer, [{ market, visibility }])
+        const passes =
+          setMismatches(first, market, { creatorIds: CREATORS, fresh: true })
+            .length === 0
+        assert.equal(
+          calls.filter((c) => c === 'publish').length,
+          passes && (answer === 'created' || visibility === 'unlisted') ? 1 : 0
+        )
+        // Only an unclear create asks whether the market is public.
+        assert.equal(calls.includes('read'), answer === 'unclear')
+      }
+})
+
+test('the answer to "is it public?" is never one the site kept from before', async () => {
+  // A stand-in for the site, which keeps each answer for a second.
+  let clock = 0
+  const state: Record<string, string> = { a: 'unlisted', b: 'unlisted' }
+  const kept: Record<string, { value: string; until: number }> = {}
+  const site = async (id: string) => {
+    if (!kept[id] || clock >= kept[id].until)
+      kept[id] = { value: state[id], until: clock + VISIBILITY_KEPT_MS }
+    return kept[id].value
+  }
+  const waits: number[] = []
+  const reader = visibilityReader({
+    read: site,
+    now: () => clock,
+    wait: async (ms) => {
+      waits.push(ms)
+      clock += ms
+    },
+    report: () => assert.fail('no read failed'),
+  })
+
+  // The run begins and finds the market unlisted.
+  assert.equal(await reader.read('a'), 'unlisted')
+  assert.deepEqual(waits, [])
+  // 100 ms later someone makes it public, and 100 ms after that the run comes
+  // to it. Asked straight away, the site serves its kept answer again.
+  clock += 100
+  state.a = 'public'
+  clock += 100
+  assert.equal(await site('a'), 'unlisted')
+  // The reader waits the second out, and hears that it is public.
+  assert.equal(await reader.read('a'), 'public')
+  assert.deepEqual(waits, [1300])
+  assert.ok(clock >= VISIBILITY_KEPT_MS)
+
+  // Another market is not held up by that.
+  assert.equal(await reader.read('b'), 'unlisted')
+  assert.deepEqual(waits, [1300])
+  // A market this run has just written to: the next answer is from after,
+  // even if the site was asked by someone else a moment before the write.
+  clock += 5_000
+  assert.equal(await site('b'), 'unlisted')
+  state.b = 'public'
+  reader.touched('b')
+  assert.equal(await reader.read('b'), 'public')
+  assert.deepEqual(waits, [1300, 1500])
+  // Long after, there is nothing to wait for.
+  clock += 60_000
+  assert.equal(await reader.read('a'), 'public')
+  assert.deepEqual(waits, [1300, 1500])
+})
+
+test('a failed read of whether a market is public says nothing and does not stop the run', async () => {
+  const replies = [
+    new Response('forbidden', { status: 403 }),
+    new Response('gone', { status: 410 }),
+    new Response('<html>not what was asked for</html>'),
+    new Response(JSON.stringify({ id: 'a', visibility: 'public' })),
+    // The market itself: this read is not excused.
+    new Response('forbidden', { status: 403 }),
+  ]
+  const realFetch = globalThis.fetch
+  globalThis.fetch = (async () => {
+    const reply = replies.shift()
+    if (!reply) throw new Error('a request nobody expected')
+    return reply
+  }) as typeof fetch
+  const reports: string[] = []
+  let clock = 0
+  try {
+    const api = makeApi({
+      apiBase: 'https://api.example',
+      apiKey: 'secret-key',
+      allowWrites: false,
+      paceMs: 0,
+    })
+    const reader = visibilityReader({
+      read: (id) => api.getVisibility(id),
+      now: () => clock,
+      wait: async (ms) => {
+        clock += ms
+      },
+      report: (id, why) => reports.push(`${id}: ${why}`),
+    })
+    // Refused, gone, and an answer that is not JSON: each says nothing.
+    assert.equal(await reader.read('a'), undefined)
+    assert.equal(await reader.read('a'), undefined)
+    assert.equal(await reader.read('a'), undefined)
+    // And the next read works as usual.
+    assert.equal(await reader.read('a'), 'public')
+    // A failed read of the market still stops the run.
+    await assert.rejects(api.getMarket('a'), /HTTP 403/)
+  } finally {
+    globalThis.fetch = realFetch
+  }
+  assert.equal(reports.length, 3)
+  assert.match(reports[0], /^a: .*HTTP 403/)
+  assert.match(reports[1], /^a: .*HTTP 410/)
+  for (const report of reports)
+    assert.equal(report.includes('secret-key'), false)
+  // A market the site says nothing about is never made public.
+  const good = siteMarket(first)
+  assert.deepEqual(
+    existingPlan(first, good, { creatorIds: CREATORS, visibility: undefined }),
+    { kind: 'unknown', extra: [] }
   )
 })
 

@@ -4,8 +4,9 @@
 // is what they share: what is sent to open a set, and how a market on the site
 // is checked against the list it was made from.
 //
-// Everything here is pure and unit tested. create-ai-series.ts does the
-// reading and writing.
+// Nothing here touches the site: the reads and writes a step needs are passed
+// in, so every decision is unit tested. create-ai-series.ts does the reading
+// and writing.
 
 import { MAX_ANSWER_LENGTH, MAX_ANSWERS } from 'common/answer'
 import { MAX_DESCRIPTION_LENGTH, MAX_QUESTION_LENGTH } from 'common/contract'
@@ -322,4 +323,115 @@ export async function settleExisting(
   })
   if (plan.kind === 'publish') await site.publish()
   return plan
+}
+
+// How often, and how far apart, a market is looked for after a create.
+const READ_BACK_TRIES = 5
+const READ_BACK_WAIT_MS = 2_000
+
+// What became of a market whose id was free when the run began.
+//
+//   created:  the site said it created it. It was read back, passed every
+//             check, and was made public.
+//   mismatch: the site said it created it, but what it holds is not what the
+//             list says. Left unlisted.
+//   unclear:  the site gave no clear answer to the create (a timeout, a server
+//             error), so this run cannot say it made the market now under the
+//             id, or that it is still unlisted: another run may have created
+//             and published it. `settled` is what was done about it, by the
+//             rule for a market that was already there.
+//   missing:  nothing is under the id.
+export type CreateOutcome =
+  | { kind: 'created' }
+  | { kind: 'mismatch'; problems: string[] }
+  | { kind: 'unclear'; settled: ExistingPlan }
+  | { kind: 'missing' }
+
+// Creates one market and makes it public if it should be. The site is passed
+// in so this can be tested without it.
+export async function createAndSettle(
+  market: SetMarket,
+  site: {
+    // 'unclear' when the site gave no clear answer. A refusal throws.
+    create: () => Promise<'created' | 'unclear'>
+    // The market alone: after a clear create it is this run's, and unlisted.
+    readMarket: () => Promise<SiteMarket | undefined>
+    // The market and whether it is public, as settleExisting reads it.
+    read: () => Promise<
+      { market: SiteMarket; visibility: string | undefined } | undefined
+    >
+    publish: () => Promise<void>
+    wait: (ms: number) => Promise<void>
+  },
+  opts: { creatorIds: string[] }
+): Promise<CreateOutcome> {
+  // A new market can take a moment to show up.
+  const lookFor = async <T>(read: () => Promise<T | undefined>) => {
+    for (let attempt = 0; attempt < READ_BACK_TRIES; attempt++) {
+      if (attempt > 0) await site.wait(READ_BACK_WAIT_MS)
+      const found = await read()
+      if (found !== undefined) return found
+    }
+    return undefined
+  }
+
+  if ((await site.create()) === 'unclear') {
+    const settled = await settleExisting(
+      market,
+      { read: () => lookFor(site.read), publish: site.publish },
+      opts
+    )
+    return settled.kind === 'gone'
+      ? { kind: 'missing' }
+      : { kind: 'unclear', settled }
+  }
+
+  const created = await lookFor(site.readMarket)
+  if (!created) return { kind: 'missing' }
+  const problems = setMismatches(market, created, {
+    creatorIds: opts.creatorIds,
+    fresh: true,
+  })
+  if (problems.length > 0) return { kind: 'mismatch', problems }
+  await site.publish()
+  return { kind: 'created' }
+}
+
+// The site keeps its answer to "is this market public?" for one second, and
+// a request cannot ask it not to. So an answer can be up to a second old, and
+// one asked for twice inside that second is the first answer served again.
+export const VISIBILITY_KEPT_MS = 1_000
+const VISIBILITY_GAP_MS = VISIBILITY_KEPT_MS + 500
+
+// Asks whether a market is public, for a run that may act on the answer.
+//
+//   - It waits out the second the site keeps an answer for, counted from
+//     when this run last asked about the same market or was told it had
+//     written to it (`touched`). So the answer it gives is never one the site
+//     worked out before then.
+//   - A read that fails is reported and says nothing (undefined): the market
+//     is then left as it is, and the run goes on to the next one.
+export function visibilityReader(deps: {
+  read: (id: string) => Promise<string | undefined>
+  now: () => number
+  wait: (ms: number) => Promise<void>
+  report: (id: string, why: string) => void
+}) {
+  const notBefore = new Map<string, number>()
+  const touched = (id: string) => {
+    notBefore.set(id, deps.now() + VISIBILITY_GAP_MS)
+  }
+  const read = async (id: string): Promise<string | undefined> => {
+    const gap = (notBefore.get(id) ?? 0) - deps.now()
+    if (gap > 0) await deps.wait(gap)
+    try {
+      return await deps.read(id)
+    } catch (error) {
+      deps.report(id, error instanceof Error ? error.message : String(error))
+      return undefined
+    } finally {
+      touched(id)
+    }
+  }
+  return { read, touched }
 }

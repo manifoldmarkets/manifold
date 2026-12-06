@@ -71,9 +71,13 @@ A market that is already there is first asked whether it is public or unlisted (
 
 - **Unlisted:** an earlier run created it and did not finish. It gets every check a new market does. If it passes, it is made public; if not, the run stops there with the same message the first run gave.
 - **Public:** the same checks apart from the opening prices, which trading has moved. Nothing is sent to the site for it. If a set has answers its creator added since it opened, the run names them and goes on.
-- **The site does not say** (that read is undocumented and could change): checked as a public one and left as it is. The run says so and goes on with the other markets. If the market turns out to be unlisted, check it on the site and make it public by hand.
+- **The site does not say** (that read is undocumented and could change): checked as a public one and left as it is. The run says so and goes on with the other markets. If the market turns out to be unlisted, check it on the site and make it public by hand. A read that fails counts the same: the run prints why and goes on.
 
 Each market that was already there is read again just before anything is done with it, so the verdict is on the market as it is at that moment.
+
+**If the site gives no clear answer to a create** (a timeout or a server error), the script cannot tell whether the market now under the id is the one it just asked for, or whether it is still unlisted: another run may have created it and made it public. So it looks for the market and treats it as one that was already there, by the three cases above.
+
+**The site keeps its answer to "is it public?" for one second**, and a request cannot ask it not to. So before the script asks again about a market it has already asked about, or has just tried to create, it waits that second out: it never acts on the answer it was given earlier. What is left is narrow. If someone else makes a market public in the very second before the script asks, the script can send that market one publish too. That leaves the market as it is (the site notes one more edit in its history).
 
 So if a run stops after creating a market unlisted and the rules in `markets.ts` are then changed, the next run stops at that market: its description is no longer the one in the list. Make the two say the same thing (edit the description on the site, or the list) and run again. The same happens if a description is edited on the site and the list is not. A market left unlisted for any other reason (a price that is not the one in the list, an answer nobody listed) stops every later run the same way, until it is put right or made public by hand on the site.
 
@@ -101,7 +105,7 @@ What differs from the series:
 
 - **The creating account can add answers later** (nobody else can), so a thing can join the list without a new market. To add one: add the answer on the site with its rule in the description, add the same words to `AI_BOARD_SET_ITEMS` and the same rule to `board-sets.ts`, and deploy. After adding an answer and its rule on the site, update both lists before running the script again. A changed description stops the run until it matches the list.
 - **An item shows its odds once its market has 15 traders and its own answer has 5.** Until then it is listed under "No odds yet".
-- **Winding the list back shows these items as "Not asked yet"** for every month before their market opened.
+- **Winding the list back shows these items as "Not asked yet"** for every month before their market opened. An answer added later is "Not asked yet" for every month before it was added.
 - **Each answer resolves by hand** when the thing happens, or NO at the start of 2031. Only things that happen after the market opened count. Scrolls read before then count toward the ten, but the tenth must be read after the market opened.
 
 ```powershell
