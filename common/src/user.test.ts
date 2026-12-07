@@ -7,6 +7,9 @@ import {
   getEffectiveTier,
   NEW_USER_COMMENT_GATE_MS,
   paysLegacyReferralHalves,
+  PRIVATE_USER_SECRET_FIELDS,
+  redactPrivateUserSecrets,
+  type PrivateUser,
   type User,
 } from './user'
 import {
@@ -257,5 +260,44 @@ describe('paysLegacyReferralHalves — legacy first-bet/verify referral payouts'
   })
   it('false when the user was never referred', () => {
     expect(paysLegacyReferralHalves({})).toBe(false)
+  })
+})
+
+describe('redactPrivateUserSecrets', () => {
+  const full: PrivateUser = {
+    id: 'u1',
+    email: 'someone@example.com',
+    initialIpAddress: '203.0.113.7',
+    initialDeviceToken: 'device-1',
+    apiKey: '7c9e6679-7425-40de-944b-e07fc1f90ae7',
+    twitchInfo: { twitchName: 'tw', controlToken: 'secret-control-token' },
+    pushToken: 'ExponentPushToken[abc]',
+    paymentInfo: 'paypal: someone@example.com',
+    notificationPreferences: {} as PrivateUser['notificationPreferences'],
+    blockedUserIds: [],
+    blockedByUserIds: [],
+    blockedContractIds: [],
+    blockedGroupSlugs: [],
+  }
+
+  it('removes every credential field', () => {
+    const redacted = redactPrivateUserSecrets(full) as Record<string, unknown>
+    for (const field of PRIVATE_USER_SECRET_FIELDS) {
+      expect(field in redacted).toBe(false)
+    }
+    expect(JSON.stringify(redacted)).not.toContain(full.apiKey)
+    expect(JSON.stringify(redacted)).not.toContain('secret-control-token')
+  })
+
+  it('keeps the fields the admin panel reads', () => {
+    const redacted = redactPrivateUserSecrets(full)
+    expect(redacted.email).toBe(full.email)
+    expect(redacted.initialIpAddress).toBe(full.initialIpAddress)
+    expect(redacted.initialDeviceToken).toBe(full.initialDeviceToken)
+  })
+
+  it('does not modify the input', () => {
+    redactPrivateUserSecrets(full)
+    expect(full.apiKey).toBe('7c9e6679-7425-40de-944b-e07fc1f90ae7')
   })
 })

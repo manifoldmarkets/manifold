@@ -239,6 +239,30 @@ export type PrivateUser = {
   sessionFraudScore?: number
 }
 
+// Credentials stored on PrivateUser. Only the user themself may read these;
+// anything that returns another user's PrivateUser (admin tools included)
+// must strip them, because one leaked admin key would otherwise unlock every
+// account's API key.
+export const PRIVATE_USER_SECRET_FIELDS = [
+  'apiKey',
+  'twitchInfo',
+  'pushToken',
+  'paymentInfo',
+] as const satisfies readonly (keyof PrivateUser)[]
+
+export type RedactedPrivateUser = Omit<
+  PrivateUser,
+  (typeof PRIVATE_USER_SECRET_FIELDS)[number]
+>
+
+export const redactPrivateUserSecrets = (
+  privateUser: PrivateUser
+): RedactedPrivateUser => {
+  const redacted: Partial<PrivateUser> = { ...privateUser }
+  for (const field of PRIVATE_USER_SECRET_FIELDS) delete redacted[field]
+  return redacted as RedactedPrivateUser
+}
+
 // TODO: remove. Hardcoding the strings would be better.
 // Different views require different language.
 export const BETTOR = ENV_CONFIG.bettor

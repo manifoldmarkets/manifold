@@ -116,7 +116,7 @@ import { Row } from 'common/supabase/utils'
 import type { ManaPayTxn, Txn } from 'common/txn'
 import { z } from 'zod'
 import { ModReport } from '../mod-report'
-import { PrivateUser, User, UserBan } from '../user'
+import { PrivateUser, RedactedPrivateUser, User, UserBan } from '../user'
 import {
   FIRESTORE_DOC_REF_ID_REGEX,
   type FullMarketSearchResult,
@@ -2105,7 +2105,9 @@ export const API = (_apiTypeCheck = {
     props: z
       .object({
         email: z.string().email().optional(),
-        apiKey: z.string().optional(),
+        // Must be a random UUID, and can only be set from a signed-in session
+        // (see update-private-user.ts). Custom or short keys are guessable.
+        apiKey: z.string().uuid().optional(),
         pushToken: z.string().optional(),
         rejectedPushNotificationsOn: z.number().optional(),
         lastPromptedToEnablePushNotifications: z.number().optional(),
@@ -2125,7 +2127,7 @@ export const API = (_apiTypeCheck = {
     props: z.object({
       userId: z.string(),
     }),
-    returns: {} as PrivateUser,
+    returns: {} as RedactedPrivateUser,
   },
   'user/:username': {
     method: 'GET',

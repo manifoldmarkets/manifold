@@ -11,6 +11,7 @@ import {
   ValidatedAPIParams,
 } from 'common/api/schema'
 import { PrivateUser } from 'common/user'
+import { isAdminId } from 'common/envs/constants'
 import { getUnbannedPrivateUserByKey, log, LOCAL_ONLY } from 'shared/utils'
 export { APIError } from 'common//api/utils'
 
@@ -83,6 +84,20 @@ export const parseCredentials = async (req: Request): Promise<Credentials> => {
 }
 
 export const lookupUser = async (creds: Credentials): Promise<AuthedUser> => {
+  const authedUser = await lookupUserInner(creds)
+  // Request logs don't otherwise record who made a call. Admin calls are rare
+  // and powerful, so name the caller and how they authenticated. Filter in GCP
+  // with jsonPayload.adminUid / jsonPayload.authKind.
+  if (isAdminId(authedUser.uid)) {
+    log.info('Admin request', {
+      adminUid: authedUser.uid,
+      authKind: authedUser.creds.kind,
+    })
+  }
+  return authedUser
+}
+
+const lookupUserInner = async (creds: Credentials): Promise<AuthedUser> => {
   switch (creds.kind) {
     case 'jwt': {
       if (typeof creds.data.user_id !== 'string') {
