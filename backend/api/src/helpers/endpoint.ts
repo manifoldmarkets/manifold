@@ -35,6 +35,14 @@ export type AuthedUser = {
   uid: string
   creds: JwtCredentials | (KeyCredentials & { privateUser: PrivateUser })
 }
+
+// Prize, payout and other money actions need a signed-in website session.
+// An API key alone is not enough: keys sit in bots and scripts and can leak.
+export const requireSignedInSession = (auth: AuthedUser, action: string) => {
+  if (auth.creds.kind !== 'jwt') {
+    throw new APIError(403, `Sign in on the website to ${action}.`)
+  }
+}
 type JwtCredentials = { kind: 'jwt'; data: admin.auth.DecodedIdToken }
 type KeyCredentials = { kind: 'key'; data: string }
 type Credentials = JwtCredentials | KeyCredentials

@@ -16,6 +16,7 @@ type APIResponse = {
 };
 
 const linksInProgress: { [sessionToken: string]: { manifoldID: string; apiKey: string; redirectURL: string } } = {};
+const LINKING_PAUSED = true;
 
 export default function registerAPIEndpoints(app: App, express: Express) {
   express.post('/unregisterchanneltwitch', async (request, response) => {
@@ -52,6 +53,12 @@ export default function registerAPIEndpoints(app: App, express: Express) {
   });
 
   express.post('/api/linkInit', async (request, response) => {
+    // The user store keeps Manifold API keys. Take no new key until it is
+    // behind a server identity.
+    if (LINKING_PAUSED) {
+      response.status(503).json(<APIResponse>{ success: false, message: 'Twitch linking is paused for now.' });
+      return;
+    }
     try {
       const { manifoldID, apiKey, redirectURL } = request.body;
       if (!manifoldID || !apiKey || !redirectURL) {
