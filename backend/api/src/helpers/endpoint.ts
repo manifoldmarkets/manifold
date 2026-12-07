@@ -43,21 +43,19 @@ export const requireSignedInSession = (auth: AuthedUser, action: string) => {
     throw new APIError(403, `Sign in on the website to ${action}.`)
   }
 }
-// Routes an API key can never call, whoever holds it. They return other
-// people's emails or IPs, change where money or goods go, write identity or
-// prize eligibility status, or are admin switches with site-wide effect.
-// Handlers keep their own role checks; this is on top of them.
-export const SIGNED_IN_SESSION_ONLY: ReadonlySet<APIPath> = new Set<APIPath>([
+// Routes an API key can never call, whoever holds it: every admin- route, and
+// the routes below. They return other people's emails or IPs, change where
+// money or goods go, write identity or prize eligibility status, or are admin
+// switches with site-wide effect. Handlers keep their own role checks; this is
+// on top of them. Ordinary routes (create a market, bet, comment) still take
+// keys, admins' included.
+export const requiresSignedInSession = (name: APIPath) =>
+  name.startsWith('admin-') || SIGNED_IN_SESSION_ONLY.has(name)
+
+const SIGNED_IN_SESSION_ONLY: ReadonlySet<APIPath> = new Set<APIPath>([
   // Other users' emails, IPs, device ids, purchases
   'get-user-info',
   'get-user-private-data',
-  'admin-get-new-users',
-  'admin-search-users-by-email',
-  'admin-get-related-users',
-  'admin-get-mana-sales',
-  'admin-get-top-whale-users',
-  'admin-ip-ban-user',
-  'admin-job-alert',
   'get-ticket-orders',
   // Destinations, identity and eligibility
   'shop-purchase-merch',
@@ -243,7 +241,7 @@ export const typedEndpoint = <N extends APIPath>(
     } catch (e) {
       if (authRequired) return next(e)
     }
-    if (authUser?.creds.kind === 'key' && SIGNED_IN_SESSION_ONLY.has(name)) {
+    if (authUser?.creds.kind === 'key' && requiresSignedInSession(name)) {
       return next(
         new APIError(403, 'Sign in on the website to do this. API keys cannot.')
       )
