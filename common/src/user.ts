@@ -205,7 +205,8 @@ export type PrivateUser = {
   manaBonusSent?: boolean
   initialDeviceToken?: string
   initialIpAddress?: string
-  apiKey?: string
+  // API keys live in the user_api_keys table, as hashes only. Older rows may
+  // still hold a plaintext `apiKey` here until migration 2026120703 removes it.
   notificationPreferences: notification_preferences
   twitchInfo?: {
     twitchName: string
@@ -264,8 +265,9 @@ export const toAdminPrivateUserView = (
   initialDeviceToken: privateUser.initialDeviceToken,
 })
 
-// A new API key must be a random version 4 UUID, as crypto.randomUUID() makes.
-// This rejects custom keys, short keys and the all-zero UUID.
+// API keys are random version 4 UUIDs, made on the server with
+// crypto.randomUUID(). This matches that format and rejects custom keys, short
+// keys and the all-zero UUID.
 export const API_KEY_FORMAT =
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 

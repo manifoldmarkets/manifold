@@ -11,14 +11,9 @@ export const updatePrivateUser: APIHandler<'me/private/update'> = async (
   props,
   auth
 ) => {
-  // A new API key may only be set from a signed-in session. Otherwise anyone
-  // holding a stolen key could swap in a key of their own and keep access
-  // after the owner notices.
-  if (props.apiKey !== undefined && auth.creds.kind !== 'jwt') {
-    throw new APIError(403, 'Sign in on the website to create a new API key.')
-  }
-  // Same for where payouts and account emails go: a stolen key must not be
-  // able to redirect them.
+  // Where payouts and account emails go can only be changed from a signed-in
+  // session: a stolen API key must not be able to redirect them. (API keys
+  // themselves are made by 'me/api-key/create'.)
   if (
     (props.paymentInfo !== undefined || props.email !== undefined) &&
     auth.creds.kind !== 'jwt'

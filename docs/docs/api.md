@@ -59,10 +59,11 @@ Some APIs are not associated with any particular user. Other APIs require authen
 APIs that require authentication accept an `Authorization` header in one of two formats:
 
 - `Authorization: Key {key}`. A Manifold API key associated with a user
-  account. Each account may have zero or one API keys. To generate an API key
-  for your account, visit your user profile, click "edit", and click the
-  "refresh" button next to the API key field at the bottom. You can click it
-  again any time to invalidate your existing key and generate a new one.
+  account. Each account may have zero or one API keys. To make one, visit your
+  user profile, click "edit", and click "Create key" in the API key section at
+  the bottom. The key is shown only once, so copy it then: we store only a
+  hash of it and can't show it again. Click "New key" any time to replace your
+  key; the old one stops working right away.
 
 - `Authorization: Bearer {jwt}`. A signed JWT from Firebase asserting your
   identity. This is what our web client uses. It will probably be annoying for

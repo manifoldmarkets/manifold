@@ -5,7 +5,7 @@ import {
 } from 'shared/supabase/init'
 import { getPrivateUser } from 'shared/utils'
 import { z } from 'zod'
-import { randomUUID } from 'crypto'
+import { createApiKey } from 'shared/api-keys'
 import { updatePrivateUser } from 'shared/supabase/users'
 
 const bodySchema = z
@@ -15,8 +15,8 @@ const bodySchema = z
   .strict()
 
 export const registerdiscordid = authEndpoint(async (req, auth) => {
-  // Linking stores the account's API key for the Discord bot, and creates one
-  // if missing. Only a signed-in session may do that, never another key.
+  // Linking makes an API key for the Discord bot. Only a signed-in session
+  // may do that, never another key.
   if (auth.creds.kind !== 'jwt') {
     throw new APIError(403, 'Sign in on the website to link Discord.')
   }
@@ -27,11 +27,11 @@ export const registerdiscordid = authEndpoint(async (req, auth) => {
 
   const privateUser = await getPrivateUser(auth.uid)
   if (!privateUser) throw new APIError(500, 'No private user found')
-  let apiKey = privateUser.apiKey
-  if (!apiKey) {
-    apiKey = randomUUID()
-    await updatePrivateUser(pg, auth.uid, { apiKey })
-  }
+  // The bot gets its own 'discord' key, so linking (or relinking) Discord
+  // never replaces the user's personal key. The bot has to send the key
+  // itself, so discord_users keeps it in plaintext; that table has no client
+  // access.
+  const apiKey = await createApiKey(pg, auth.uid, 'discord')
 
   const db = createSupabaseClient()
   const { error } = await db.from('discord_users').upsert({
