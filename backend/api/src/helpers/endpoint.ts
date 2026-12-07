@@ -101,6 +101,12 @@ const isStaffId = (userId: string) =>
 const STAFF_KEY_REFUSED =
   "Admin and mod accounts can't use API keys. Sign in on the website, or use a separate account for bots."
 
+// lookupUser throws 403 only for valid credentials it refuses (a staff key).
+// Say so even on routes that allow anonymous calls, rather than quietly
+// answering as signed out. Missing or unknown credentials stay anonymous there.
+const isRefusedCredential = (e: unknown) =>
+  e instanceof APIError && e.code === 403
+
 type JwtCredentials = { kind: 'jwt'; data: admin.auth.DecodedIdToken }
 type KeyCredentials = { kind: 'key'; data: string }
 type Credentials = JwtCredentials | KeyCredentials
@@ -245,8 +251,9 @@ export const MaybeAuthedEndpoint = <T extends Json>(
     let authUser: AuthedUser | undefined = undefined
     try {
       authUser = await lookupUser(await parseCredentials(req))
-    } catch {
-      // it's treated as an anon request
+    } catch (e) {
+      if (isRefusedCredential(e)) return next(e)
+      // otherwise it's treated as an anon request
     }
 
     try {
@@ -276,7 +283,7 @@ export const typedEndpoint = <N extends APIPath>(
     try {
       authUser = await lookupUser(await parseCredentials(req))
     } catch (e) {
-      if (authRequired) return next(e)
+      if (authRequired || isRefusedCredential(e)) return next(e)
     }
     if (authUser?.creds.kind === 'key' && requiresSignedInSession(name)) {
       return next(

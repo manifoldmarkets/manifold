@@ -134,8 +134,14 @@ it("keeps an admin's website session working and logged", async () => {
   expect(handler).toHaveBeenCalledTimes(1)
 })
 
-it('treats a staff key as signed out on routes that allow anonymous calls', async () => {
+it('refuses a staff key even on routes that allow anonymous calls', async () => {
   const { handler, next } = await call('comments', 'Key key-admin')
+  expect(handler).not.toHaveBeenCalled()
+  expect(next).toHaveBeenCalledWith(REFUSED)
+})
+
+it('still answers an unknown key as signed out on those routes', async () => {
+  const { handler, next } = await call('comments', 'Key key-nobody')
   expect(next).not.toHaveBeenCalled()
   expect(handler).toHaveBeenCalledWith(
     expect.anything(),
