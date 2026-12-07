@@ -15,6 +15,11 @@ const bodySchema = z
   .strict()
 
 export const registerdiscordid = authEndpoint(async (req, auth) => {
+  // Linking stores the account's API key for the Discord bot, and creates one
+  // if missing. Only a signed-in session may do that, never another key.
+  if (auth.creds.kind !== 'jwt') {
+    throw new APIError(403, 'Sign in on the website to link Discord.')
+  }
   const { discordId } = validate(bodySchema, req.body)
   const pg = createSupabaseDirectClient()
 

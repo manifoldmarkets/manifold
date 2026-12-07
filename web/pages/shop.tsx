@@ -66,7 +66,6 @@ import {
   BearEarSvg,
   CatEarSvg,
   CatWhiskersSvg,
-  SantaHatSvg,
   BunnyEarSvg,
   WizardHatSvg,
   TinfoilHatSvg,
@@ -90,6 +89,7 @@ import {
   GreenCapSvg,
   BlackCapSvg,
   DisguiseOnAvatar,
+  SantaHatOnAvatar,
 } from 'web/components/widgets/avatar'
 import { Card } from 'web/components/widgets/card'
 import { SelectDropdown } from 'web/components/widgets/select-dropdown'
@@ -4135,19 +4135,7 @@ function SantaHatPreview(props: { user: User | null | undefined }) {
           size="lg"
           noLink
         />
-        {/* Santa hat - tapered cone with connected pom pom */}
-        <div
-          className="absolute rotate-[20deg] transition-transform duration-300 group-hover:-translate-y-0.5 group-hover:scale-110"
-          style={{
-            right: -8,
-            top: -10,
-            width: 28,
-            height: 24,
-            filter: 'drop-shadow(0 2px 3px rgba(0,0,0,0.3))',
-          }}
-        >
-          <SantaHatSvg />
-        </div>
+        <SantaHatOnAvatar size="lg" animateOnHover />
       </div>
     </div>
   )

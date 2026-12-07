@@ -60,7 +60,15 @@ import {
   JOB_REGIONS,
   JOB_SKILLS,
   JobSeekerInterest,
+  JOB_EMPLOYERS,
+  JobEmployer,
 } from 'common/job-seeker'
+import {
+  jobAlertAudienceSchema,
+  jobAlertChannelsSchema,
+  jobAlertMessageSchema,
+  JobAlertResult,
+} from 'common/job-alerts'
 import { League } from 'common/leagues'
 import {
   MAX_SHOWCASE_PINS,
@@ -122,7 +130,13 @@ import { Row } from 'common/supabase/utils'
 import type { ManaPayTxn, Txn } from 'common/txn'
 import { z } from 'zod'
 import { ModReport } from '../mod-report'
-import { PrivateUser, User, UserBan } from '../user'
+import {
+  AdminPrivateUserView,
+  API_KEY_FORMAT,
+  PrivateUser,
+  User,
+  UserBan,
+} from '../user'
 import {
   FIRESTORE_DOC_REF_ID_REGEX,
   type FullMarketSearchResult,
@@ -469,6 +483,9 @@ export const API = (_apiTypeCheck = {
         replyToBetId: z.string().optional(),
         // Mods and admins only
         isModComment: z.boolean().optional(),
+        // Anyone. AI agents are asked to set it on every comment they write
+        // (docs/docs/api.md); the comment then shows an "AI comment" label.
+        isAiComment: z.boolean().optional(),
       })
       .strict(),
   },
@@ -1794,9 +1811,11 @@ export const API = (_apiTypeCheck = {
         userId: z.string().min(1).optional(),
         beforeId: z.coerce.number().int().optional(),
         limit: z.coerce.number().int().positive().max(200).optional(),
-        // Drops trades placed with an API key. Liquidations and ADL stay:
-        // they aren't anyone's order. Events written before the flag shipped
-        // carry no marker and read as manual.
+        // Drops trades placed with an API key, and partial ADL trims (adl
+        // rows with no payout: one per winning holder per tick while price
+        // sits on the ADL boundary). Liquidations and ADL closes stay: they
+        // aren't anyone's order. Events written before the isApi flag
+        // shipped carry no marker and read as manual.
         excludeApi: coerceBoolean.optional(),
       })
       .strict()
@@ -2119,7 +2138,10 @@ export const API = (_apiTypeCheck = {
     props: z
       .object({
         email: z.string().email().optional(),
-        apiKey: z.string().optional(),
+        // Must be a random (version 4) UUID, and can only be set from a
+        // signed-in session (see update-private-user.ts). Custom, short or
+        // all-zero keys are guessable.
+        apiKey: z.string().regex(API_KEY_FORMAT).optional(),
         pushToken: z.string().optional(),
         rejectedPushNotificationsOn: z.number().optional(),
         lastPromptedToEnablePushNotifications: z.number().optional(),
@@ -2139,7 +2161,7 @@ export const API = (_apiTypeCheck = {
     props: z.object({
       userId: z.string(),
     }),
-    returns: {} as PrivateUser,
+    returns: {} as AdminPrivateUserView,
   },
   'user/:username': {
     method: 'GET',
@@ -2291,6 +2313,40 @@ export const API = (_apiTypeCheck = {
       })
       .strict(),
   },
+  'set-job-applied': {
+    method: 'POST',
+    visibility: 'undocumented',
+    authed: true,
+    props: z.object({ employer: z.enum(JOB_EMPLOYERS) }).strict(),
+  },
+  // Admin-only. Previews or sends a job alert to the people who registered
+  // interest on /jobs; see common/src/job-alerts.ts.
+  'admin-job-alert': {
+    method: 'POST',
+    visibility: 'undocumented',
+    authed: true,
+    props: z
+      .object({
+        audience: jobAlertAudienceSchema,
+        message: jobAlertMessageSchema,
+        channels: jobAlertChannelsSchema,
+        // preview: count and list who it would reach, send nothing.
+        // test: send it to you only. send: send it to everyone it matches.
+        mode: z.enum(['preview', 'test', 'send']),
+        // send only: an id the page makes for this alert, so a second press
+        // of Send can't send it twice, and the count the page showed, so it
+        // isn't sent to a different audience than the one previewed.
+        alertId: z
+          .string()
+          .regex(/^[A-Za-z0-9_-]{8,40}$/)
+          .optional(),
+        expectedRecipients: z.number().int().min(0).optional(),
+        // send only: the preview's audienceKey (who it reaches, by channel).
+        expectedAudienceKey: z.string().max(100).optional(),
+      })
+      .strict(),
+    returns: {} as JobAlertResult,
+  },
   'get-mnx-invite-link': {
     method: 'POST',
     visibility: 'undocumented',
@@ -2309,7 +2365,10 @@ export const API = (_apiTypeCheck = {
     visibility: 'undocumented',
     authed: true,
     props: z.object({}).strict(),
-    returns: {} as { interest: JobSeekerInterest | null },
+    returns: {} as {
+      interest: JobSeekerInterest | null
+      applied: JobEmployer[]
+    },
   },
   headlines: {
     method: 'GET',

@@ -1,4 +1,9 @@
-import { GiftIcon, SparklesIcon, StarIcon } from '@heroicons/react/solid'
+import {
+  BriefcaseIcon,
+  GiftIcon,
+  SparklesIcon,
+  StarIcon,
+} from '@heroicons/react/solid'
 import clsx from 'clsx'
 import { TRADED_TERM } from 'common/envs/constants'
 import { formatMembershipDate } from 'common/membership-grants'
@@ -43,6 +48,7 @@ import {
 import { Col } from 'web/components/layout/col'
 import { Row } from 'web/components/layout/row'
 import { MultiUserReactionModal } from 'web/components/multi-user-reaction-link'
+import { JobAlertText } from 'web/components/notifications/job-alert-text'
 import {
   BettingStreakBonusIncomeNotification,
   BettingStreakExpiringNotification,
@@ -204,6 +210,14 @@ export function NotificationItem(props: {
   } else if (reason === 'prize_drawings') {
     return (
       <PrizeDrawingCampaignNotification
+        notification={notification}
+        highlighted={highlighted}
+        setHighlighted={setHighlighted}
+      />
+    )
+  } else if (reason === 'job_alerts') {
+    return (
+      <JobAlertNotification
         notification={notification}
         highlighted={highlighted}
         setHighlighted={setHighlighted}
@@ -2445,6 +2459,34 @@ function PrizeDrawingCampaignNotification(props: {
           <b>{prizeAmount}</b> in prizes.
         </span>
       )}
+    </NotificationFrame>
+  )
+}
+
+// A job alert from /admin/job-alerts: its title and text, linking to the
+// page it was sent for (usually /jobs).
+function JobAlertNotification(props: {
+  notification: Notification
+  highlighted: boolean
+  setHighlighted: (highlighted: boolean) => void
+}) {
+  const { notification, highlighted, setHighlighted } = props
+  const { sourceTitle: title, sourceText: text } = notification
+  const formattedBody = notification.data?.formattedBody
+  return (
+    <NotificationFrame
+      notification={notification}
+      highlighted={highlighted}
+      setHighlighted={setHighlighted}
+      icon={<BriefcaseIcon className="text-primary-500 h-8 w-8" />}
+      link={getSourceUrl(notification)}
+      subtitle={<></>}
+    >
+      <JobAlertText
+        title={title}
+        text={formattedBody ?? text}
+        formatted={typeof formattedBody === 'string'}
+      />
     </NotificationFrame>
   )
 }

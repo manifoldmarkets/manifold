@@ -11,6 +11,7 @@ import {
   ValidatedAPIParams,
 } from 'common/api/schema'
 import { PrivateUser } from 'common/user'
+import { isAdminId } from 'common/envs/constants'
 import { getUnbannedPrivateUserByKey, log, LOCAL_ONLY } from 'shared/utils'
 export { APIError } from 'common//api/utils'
 
@@ -34,6 +35,62 @@ export type AuthedUser = {
   uid: string
   creds: JwtCredentials | (KeyCredentials & { privateUser: PrivateUser })
 }
+
+// Prize, payout and other money actions need a signed-in website session.
+// An API key alone is not enough: keys sit in bots and scripts and can leak.
+export const requireSignedInSession = (auth: AuthedUser, action: string) => {
+  if (auth.creds.kind !== 'jwt') {
+    throw new APIError(403, `Sign in on the website to ${action}.`)
+  }
+}
+// Routes an API key can never call, whoever holds it: every admin- route, and
+// the routes below. They return other people's emails or IPs, change where
+// money or goods go, write identity or prize eligibility status, or are admin
+// switches with site-wide effect. Handlers keep their own role checks; this is
+// on top of them. Ordinary routes (create a market, bet, comment) still take
+// keys, admins' included.
+export const requiresSignedInSession = (name: APIPath) =>
+  name.startsWith('admin-') || SIGNED_IN_SESSION_ONLY.has(name)
+
+const SIGNED_IN_SESSION_ONLY: ReadonlySet<APIPath> = new Set<APIPath>([
+  // Other users' emails, IPs, device ids, purchases
+  'get-user-info',
+  'get-user-private-data',
+  'get-ticket-orders',
+  // Destinations, identity and eligibility
+  'shop-purchase-merch',
+  'recover-user',
+  'create-idenfy-session',
+  'get-verification-status-gidx',
+  'get-monitor-status-gidx',
+  'get-checkout-session-gidx',
+  'get-verification-documents-gidx',
+  'upload-document-gidx',
+  // Site-wide switches and cascades
+  'toggle-system-trading-status',
+  'super-ban-user',
+  // Other admin-only routes without the admin- prefix. create-perp and
+  // get-known-oracle-feeds stay open to keys: the perp creation scripts in
+  // backend/scripts call them with the official creator's key.
+  'anonymize-user',
+  'manalink',
+  'internal-write-oracle-price',
+  'get-merch-orders',
+  'cancel-merch-order',
+  'toggle-merch-stock',
+  'refresh-all-clients',
+  'remove-boost',
+  'get-surface-funnels',
+  'get-model-classifications',
+  // Admin/mod setters that feed perp oracle prices, and the admin/mod shop
+  // reset (refunds the caller from the bank).
+  'set-model-classification',
+  'set-openrouter-lab-classification',
+  'shop-reset-all',
+  // Mod report updates pay the mod from the bank.
+  'update-mod-report',
+])
+
 type JwtCredentials = { kind: 'jwt'; data: admin.auth.DecodedIdToken }
 type KeyCredentials = { kind: 'key'; data: string }
 type Credentials = JwtCredentials | KeyCredentials
@@ -72,7 +129,8 @@ export const parseCredentials = async (req: Request): Promise<Credentials> => {
         return { kind: 'jwt', data: await auth.verifyIdToken(payload) }
       } catch (err) {
         // This is somewhat suspicious, so get it into the firebase console
-        log.error('Error verifying Firebase JWT: ', { err, scheme, payload })
+        // Don't log the token itself: logs must never hold credentials.
+        log.error('Error verifying Firebase JWT: ', { err, scheme })
         throw new APIError(500, 'Error validating token.')
       }
     case 'Key':
@@ -83,6 +141,20 @@ export const parseCredentials = async (req: Request): Promise<Credentials> => {
 }
 
 export const lookupUser = async (creds: Credentials): Promise<AuthedUser> => {
+  const authedUser = await lookupUserInner(creds)
+  // Request logs don't otherwise record who made a call. Admin calls are rare
+  // and powerful, so name the caller and how they authenticated. Filter in GCP
+  // with jsonPayload.adminUid / jsonPayload.authKind.
+  if (isAdminId(authedUser.uid)) {
+    log.info('Admin request', {
+      adminUid: authedUser.uid,
+      authKind: authedUser.creds.kind,
+    })
+  }
+  return authedUser
+}
+
+const lookupUserInner = async (creds: Credentials): Promise<AuthedUser> => {
   switch (creds.kind) {
     case 'jwt': {
       if (typeof creds.data.user_id !== 'string') {
@@ -188,6 +260,11 @@ export const typedEndpoint = <N extends APIPath>(
       authUser = await lookupUser(await parseCredentials(req))
     } catch (e) {
       if (authRequired) return next(e)
+    }
+    if (authUser?.creds.kind === 'key' && requiresSignedInSession(name)) {
+      return next(
+        new APIError(403, 'Sign in on the website to do this. API keys cannot.')
+      )
     }
 
     const props = {

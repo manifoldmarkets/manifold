@@ -245,6 +245,52 @@
   scrollbar-width: none; /* Firefox */
 }
 
+/* Keep sidebar overflow unobtrusive, using the site's light/dark ink palette. */
+.sidebar-scroll {
+  --sidebar-scrollbar-thumb: rgb(var(--color-ink-300) / 0.6);
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+  scrollbar-color: var(--sidebar-scrollbar-thumb) transparent;
+}
+
+.sidebar-scroll:hover,
+.sidebar-scroll:focus-within {
+  --sidebar-scrollbar-thumb: rgb(var(--color-ink-400) / 0.75);
+}
+
+/* Use a rounded, arrow-free thumb where custom scrollbars are supported. */
+@supports selector(::-webkit-scrollbar) {
+  .sidebar-scroll {
+    scrollbar-width: auto;
+    scrollbar-color: auto;
+  }
+
+  .sidebar-scroll::-webkit-scrollbar {
+    width: 6px;
+  }
+
+  .sidebar-scroll::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  .sidebar-scroll::-webkit-scrollbar-thumb {
+    border-radius: 9999px;
+    background: var(--sidebar-scrollbar-thumb);
+  }
+
+  .sidebar-scroll::-webkit-scrollbar-button {
+    display: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .sidebar-scroll,
+  .sidebar-scroll:hover,
+  .sidebar-scroll:focus-within {
+    --sidebar-scrollbar-thumb: CanvasText;
+  }
+}
+
 text {
   font-family: icomoon, var(--font-main), emoji, sans-serif;
 }

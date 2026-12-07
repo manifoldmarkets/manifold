@@ -16,7 +16,7 @@ async function postToBot(url: string, body: unknown) {
   }
 }
 
-export async function initLinkTwitchAccount(
+async function initLinkTwitchAccount(
   manifoldUserID: string,
   manifoldUserAPIKey: string
 ): Promise<[string, Promise<{ twitchName: string; controlToken: string }>]> {
@@ -34,10 +34,16 @@ export async function initLinkTwitchAccount(
   return [response.twitchAuthURL, responseFetch.then((r) => r.json())]
 }
 
+// The bot keeps each linked user's API key in its own database. Until that
+// store is behind a server identity, no key may be sent to the bot.
+const TWITCH_LINKING_PAUSED = true
+export const TWITCH_LINKING_PAUSED_MESSAGE = 'Twitch linking is paused for now.'
+
 export async function linkTwitchAccountRedirect(
   user: User,
   privateUser: PrivateUser
 ) {
+  if (TWITCH_LINKING_PAUSED) throw new Error(TWITCH_LINKING_PAUSED_MESSAGE)
   const apiKey = privateUser.apiKey ?? (await generateNewApiKey())
   if (!apiKey) throw new Error("Couldn't retrieve or create Manifold api key")
 
@@ -51,6 +57,7 @@ export async function updateBotEnabledForUser(
   privateUser: PrivateUser,
   botEnabled: boolean
 ) {
+  if (TWITCH_LINKING_PAUSED) throw new Error(TWITCH_LINKING_PAUSED_MESSAGE)
   if (botEnabled) {
     return postToBot(`${ENV_CONFIG.twitchBotEndpoint}/registerchanneltwitch`, {
       apiKey: privateUser.apiKey,

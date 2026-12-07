@@ -16,9 +16,10 @@ export type FeedFilter = 'all' | 'live' | 'liked' | 'mine'
 export type FeedView = 'cards' | 'compact'
 
 /**
- * The game board's search and filters, small enough to sit at the end of the
- * tab row: a search icon that opens a field, and one Filters button whose
- * popover holds what to show, the day, the sort and the layout.
+ * The game board's search, filters and layout, small enough to sit at the end
+ * of the tab row: a search icon that opens a field, one Filters button whose
+ * popover holds what to show, the day and the sort, and the Cards / Compact
+ * switch.
  */
 export function GameFeedTools(props: {
   query: string
@@ -139,31 +140,6 @@ export function GameFeedTools(props: {
                 { key: 'volume', label: 'Most traded' },
               ]}
             />
-            <ChipGroup
-              title="Layout"
-              value={props.view}
-              onChange={props.onView}
-              options={[
-                {
-                  key: 'cards',
-                  label: (
-                    <>
-                      <ViewGridIcon className="h-3.5 w-3.5" />
-                      Cards
-                    </>
-                  ),
-                },
-                {
-                  key: 'compact',
-                  label: (
-                    <>
-                      <ViewListIcon className="h-3.5 w-3.5" />
-                      Compact
-                    </>
-                  ),
-                },
-              ]}
-            />
             {active > 0 && (
               <button
                 type="button"
@@ -176,6 +152,45 @@ export function GameFeedTools(props: {
           </div>
         </PopoverPanel>
       </Popover>
+      <ViewSwitch view={props.view} onView={props.onView} />
+    </div>
+  )
+}
+
+/** Cards or the compact list: two icon buttons, the one showing pressed. */
+function ViewSwitch(props: {
+  view: FeedView
+  onView: (view: FeedView) => void
+}) {
+  const { view, onView } = props
+  const options = [
+    { key: 'cards' as const, label: 'Cards', Icon: ViewGridIcon },
+    { key: 'compact' as const, label: 'Compact list', Icon: ViewListIcon },
+  ]
+  return (
+    <div
+      role="group"
+      aria-label="Layout"
+      className="bg-ink-100 flex h-9 items-center rounded-lg p-0.5"
+    >
+      {options.map(({ key, label, Icon }) => (
+        <button
+          key={key}
+          type="button"
+          aria-pressed={view === key}
+          aria-label={label}
+          title={label}
+          onClick={() => onView(key)}
+          className={clsx(
+            'focus-visible:ring-primary-500 flex h-8 w-8 items-center justify-center rounded-md outline-none transition-colors focus-visible:ring-2',
+            view === key
+              ? 'bg-canvas-0 text-ink-900 shadow-sm'
+              : 'text-ink-500 hover:text-ink-800'
+          )}
+        >
+          <Icon className="h-4 w-4" aria-hidden />
+        </button>
+      ))}
     </div>
   )
 }

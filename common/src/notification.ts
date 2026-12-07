@@ -241,6 +241,10 @@ export const NOTIFICATION_DESCRIPTIONS: notification_descriptions = {
     simple: 'Charity giveaways',
     detailed: 'New charity giveaways and charity giveaways closing soon',
   },
+  job_alerts: {
+    simple: 'Job board roles',
+    detailed: 'New roles on the Manifold job board, if you registered interest',
+  },
   referral_bonuses: {
     simple: 'Referring new users',
     detailed: 'Bonuses you receive from referring a new user',

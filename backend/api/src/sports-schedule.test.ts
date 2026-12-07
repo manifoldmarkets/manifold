@@ -1878,6 +1878,17 @@ describe('sport families', () => {
     ])
   })
 
+  it("lists every sport's leagues with games on in every response, for the rail", async () => {
+    const every = ['cbb', 'nba', 'ncaab', 'nfl', 'wnba']
+    for (const props of [
+      { sport: 'nfl' },
+      { sport: 'basketball' },
+      { sport: 'nba', league: 'wnba' },
+      { sport: 'all' },
+    ] as const)
+      expect([...((await get(props)).railLeagues ?? [])].sort()).toEqual(every)
+  })
+
   it('counts College Baseball under Baseball, not Other', async () => {
     const all = await get({ sport: 'all' })
     expect(all.counts).toEqual({
