@@ -1,4 +1,4 @@
-import { PrivateUser, redactPrivateUserSecrets } from 'common/user'
+import { PrivateUser, toAdminPrivateUserView } from 'common/user'
 import { throwErrorIfNotAdmin } from 'shared/helpers/auth'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
 import { APIError, APIHandler } from './helpers/endpoint'
@@ -19,7 +19,7 @@ export const getUserPrivateData: APIHandler<'get-user-private-data'> = async (
     (r) => r?.data
   )
   if (!privateUser) throw new APIError(404, 'User not found')
-  // Never hand out another user's API key or other credentials, even to an
-  // admin: a single stolen admin key would otherwise yield every user's key.
-  return redactPrivateUserSecrets(privateUser)
+  // Only the fields the admin panel shows. Never another user's API key or
+  // other credentials: one stolen admin key would otherwise yield every key.
+  return toAdminPrivateUserView(privateUser)
 }

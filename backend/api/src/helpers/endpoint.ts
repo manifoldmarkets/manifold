@@ -73,7 +73,8 @@ export const parseCredentials = async (req: Request): Promise<Credentials> => {
         return { kind: 'jwt', data: await auth.verifyIdToken(payload) }
       } catch (err) {
         // This is somewhat suspicious, so get it into the firebase console
-        log.error('Error verifying Firebase JWT: ', { err, scheme, payload })
+        // Don't log the token itself: logs must never hold credentials.
+        log.error('Error verifying Firebase JWT: ', { err, scheme })
         throw new APIError(500, 'Error validating token.')
       }
     case 'Key':

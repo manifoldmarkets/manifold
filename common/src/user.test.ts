@@ -7,8 +7,8 @@ import {
   getEffectiveTier,
   NEW_USER_COMMENT_GATE_MS,
   paysLegacyReferralHalves,
-  PRIVATE_USER_SECRET_FIELDS,
-  redactPrivateUserSecrets,
+  ADMIN_PRIVATE_USER_FIELDS,
+  toAdminPrivateUserView,
   type PrivateUser,
   type User,
 } from './user'
@@ -263,8 +263,8 @@ describe('paysLegacyReferralHalves — legacy first-bet/verify referral payouts'
   })
 })
 
-describe('redactPrivateUserSecrets', () => {
-  const full: PrivateUser = {
+describe('toAdminPrivateUserView', () => {
+  const full = {
     id: 'u1',
     email: 'someone@example.com',
     initialIpAddress: '203.0.113.7',
@@ -274,30 +274,38 @@ describe('redactPrivateUserSecrets', () => {
     pushToken: 'ExponentPushToken[abc]',
     paymentInfo: 'paypal: someone@example.com',
     notificationPreferences: {} as PrivateUser['notificationPreferences'],
-    blockedUserIds: [],
+    blockedUserIds: ['b1'],
     blockedByUserIds: [],
     blockedContractIds: [],
     blockedGroupSlugs: [],
-  }
+    // untyped legacy field, as can exist in private_users.data
+    legacySecret: 'legacy-secret-value',
+  } as PrivateUser
 
-  it('removes every credential field', () => {
-    const redacted = redactPrivateUserSecrets(full) as Record<string, unknown>
-    for (const field of PRIVATE_USER_SECRET_FIELDS) {
-      expect(field in redacted).toBe(false)
+  it('returns exactly the allow-listed fields', () => {
+    const view = toAdminPrivateUserView(full)
+    expect(Object.keys(view).sort()).toEqual(
+      [...ADMIN_PRIVATE_USER_FIELDS].sort()
+    )
+    expect(view).toEqual({
+      id: 'u1',
+      email: 'someone@example.com',
+      initialIpAddress: '203.0.113.7',
+      initialDeviceToken: 'device-1',
+    })
+  })
+
+  it('leaks no credential or other value', () => {
+    const json = JSON.stringify(toAdminPrivateUserView(full))
+    for (const secret of [
+      '7c9e6679-7425-40de-944b-e07fc1f90ae7',
+      'secret-control-token',
+      'ExponentPushToken',
+      'paypal',
+      'legacy-secret-value',
+      'b1',
+    ]) {
+      expect(json).not.toContain(secret)
     }
-    expect(JSON.stringify(redacted)).not.toContain(full.apiKey)
-    expect(JSON.stringify(redacted)).not.toContain('secret-control-token')
-  })
-
-  it('keeps the fields the admin panel reads', () => {
-    const redacted = redactPrivateUserSecrets(full)
-    expect(redacted.email).toBe(full.email)
-    expect(redacted.initialIpAddress).toBe(full.initialIpAddress)
-    expect(redacted.initialDeviceToken).toBe(full.initialDeviceToken)
-  })
-
-  it('does not modify the input', () => {
-    redactPrivateUserSecrets(full)
-    expect(full.apiKey).toBe('7c9e6679-7425-40de-944b-e07fc1f90ae7')
   })
 })

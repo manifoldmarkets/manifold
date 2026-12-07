@@ -116,7 +116,7 @@ import { Row } from 'common/supabase/utils'
 import type { ManaPayTxn, Txn } from 'common/txn'
 import { z } from 'zod'
 import { ModReport } from '../mod-report'
-import { PrivateUser, RedactedPrivateUser, User, UserBan } from '../user'
+import { AdminPrivateUserView, PrivateUser, User, UserBan } from '../user'
 import {
   FIRESTORE_DOC_REF_ID_REGEX,
   type FullMarketSearchResult,
@@ -2127,7 +2127,7 @@ export const API = (_apiTypeCheck = {
     props: z.object({
       userId: z.string(),
     }),
-    returns: {} as RedactedPrivateUser,
+    returns: {} as AdminPrivateUserView,
   },
   'user/:username': {
     method: 'GET',
