@@ -70,10 +70,11 @@ export const getTestUsers = async (pg: SupabaseDirectClient, limit: number) => {
   // Keys are stored only as hashes, so an existing key can't be read back:
   // give each test user a fresh one.
   const privateUsers = await Promise.all(
-    testUserIds.map(async (id) => ({
-      id,
-      apiKey: await createApiKey(pg, id, 'personal'),
-    }))
+    testUserIds.map(async (id) => {
+      const apiKey = await createApiKey(pg, id, 'personal', { replace: true })
+      if (!apiKey) throw new Error(`Couldn't make an API key for ${id}`)
+      return { id, apiKey }
+    })
   )
   log('generated api keys for users')
   return privateUsers

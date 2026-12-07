@@ -8,6 +8,14 @@
 --      hash of each existing key, so current keys keep working.
 --   2. Deploy the API, then the web.
 --   3. Run 2026120703_private_users_drop_plaintext_api_keys.sql.
+begin;
+
+-- Creating the triggers locks private_users against writes until commit, so
+-- no key change can land between the triggers and the copy below. Give up
+-- rather than queue writes behind a long wait.
+set
+  local lock_timeout = '5s';
+
 create table if not exists
   user_api_keys (
     key_hash text primary key not null,
@@ -26,6 +34,49 @@ from
   anon,
   authenticated;
 
+-- Until step 3, an API instance still running the old code may write a
+-- plaintext key (data.apiKey). Copy each such write here, so the key that
+-- works is always the newest one and a replaced key stops working.
+create
+or replace function sync_legacy_api_key () returns trigger language plpgsql as $$
+declare
+  new_key text := nullif(new.data ->> 'apiKey', '');
+begin
+  if new_key is null then
+    return new;
+  end if;
+  begin
+    insert into user_api_keys (key_hash, user_id, label)
+    values (encode(sha256(convert_to(new_key, 'UTF8')), 'hex'), new.id, 'personal')
+    on conflict (user_id, label)
+    do update set key_hash = excluded.key_hash, created_time = now();
+  exception
+    when unique_violation then
+      -- Another account already has this key. Leave this account with no
+      -- key rather than share one.
+      delete from user_api_keys where user_id = new.id and label = 'personal';
+  end;
+  return new;
+end;
+$$;
+
+drop trigger if exists private_users_sync_legacy_api_key_insert on private_users;
+
+create trigger private_users_sync_legacy_api_key_insert
+after insert on private_users for each row when (new.data ? 'apiKey')
+execute function sync_legacy_api_key ();
+
+drop trigger if exists private_users_sync_legacy_api_key_update on private_users;
+
+create trigger private_users_sync_legacy_api_key_update
+after
+update on private_users for each row when (
+  new.data ->> 'apiKey' is distinct from old.data ->> 'apiKey'
+)
+execute function sync_legacy_api_key ();
+
+-- Copy the keys that exist now. A key that more than one account holds is
+-- left out: those accounts make a new key.
 insert into
   user_api_keys (key_hash, user_id, label)
 select
@@ -39,4 +90,18 @@ from
   private_users
 where
   coalesce(data ->> 'apiKey', '') <> ''
+  and data ->> 'apiKey' in (
+    select
+      data ->> 'apiKey'
+    from
+      private_users
+    where
+      coalesce(data ->> 'apiKey', '') <> ''
+    group by
+      data ->> 'apiKey'
+    having
+      count(*) = 1
+  )
 on conflict do nothing;
+
+commit;

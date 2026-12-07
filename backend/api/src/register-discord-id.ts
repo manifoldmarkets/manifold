@@ -1,8 +1,5 @@
 import { APIError, authEndpoint, validate } from 'api/helpers/endpoint'
-import {
-  createSupabaseClient,
-  createSupabaseDirectClient,
-} from 'shared/supabase/init'
+import { createSupabaseDirectClient } from 'shared/supabase/init'
 import { getPrivateUser } from 'shared/utils'
 import { z } from 'zod'
 import { createApiKey } from 'shared/api-keys'
@@ -30,16 +27,25 @@ export const registerdiscordid = authEndpoint(async (req, auth) => {
   // The bot gets its own 'discord' key, so linking (or relinking) Discord
   // never replaces the user's personal key. The bot has to send the key
   // itself, so discord_users keeps it in plaintext; that table has no client
-  // access.
-  const apiKey = await createApiKey(pg, auth.uid, 'discord')
-
-  const db = createSupabaseClient()
-  const { error } = await db.from('discord_users').upsert({
-    discord_user_id: discordId,
-    api_key: apiKey,
-    user_id: auth.uid,
+  // access. Key and link are written together, and any older link of this
+  // account goes, since its key no longer works.
+  await pg.tx(async (tx) => {
+    const apiKey = await createApiKey(tx, auth.uid, 'discord', {
+      replace: true,
+    })
+    if (!apiKey) throw new APIError(500, "Couldn't make a key for Discord.")
+    await tx.none(
+      `delete from discord_users where user_id = $1 and discord_user_id <> $2`,
+      [auth.uid, discordId]
+    )
+    await tx.none(
+      `insert into discord_users (discord_user_id, api_key, user_id)
+       values ($1, $2, $3)
+       on conflict (discord_user_id)
+       do update set api_key = excluded.api_key, user_id = excluded.user_id`,
+      [discordId, apiKey, auth.uid]
+    )
   })
-  if (error) throw new APIError(500, error.message)
 
   return { success: true }
 })

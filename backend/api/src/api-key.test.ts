@@ -31,7 +31,25 @@ describe('me/api-key/create', () => {
     expect(createApiKey).toHaveBeenCalledWith(
       expect.anything(),
       'u1',
-      'personal'
+      'personal',
+      { replace: false }
+    )
+  })
+
+  it('replaces an existing key only when asked to', async () => {
+    await createPersonalApiKey({ replace: true }, signedIn, req)
+    expect(createApiKey).toHaveBeenCalledWith(
+      expect.anything(),
+      'u1',
+      'personal',
+      { replace: true }
+    )
+  })
+
+  it('answers 409 when a key exists and replace is not set', async () => {
+    jest.mocked(createApiKey).mockResolvedValueOnce(undefined)
+    await expect(createPersonalApiKey({}, signedIn, req)).rejects.toMatchObject(
+      { code: 409 }
     )
   })
 

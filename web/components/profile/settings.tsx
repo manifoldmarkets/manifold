@@ -12,6 +12,7 @@ import { InfoTooltip } from '../widgets/info-tooltip'
 import { Input } from '../widgets/input'
 import ShortToggle from '../widgets/short-toggle'
 import { Title } from '../widgets/title'
+import { APIError } from 'common/api/utils'
 import { isIdentityVerified, PrivateUser, User } from 'common/user'
 import { useEffect, useState } from 'react'
 import { generateNewApiKey } from 'web/lib/api/api-key'
@@ -102,12 +103,21 @@ function ApiKeySetting(props: { privateUser: PrivateUser }) {
   const [creating, setCreating] = useState(false)
   const hasKey = status?.createdTime !== undefined
 
-  const createKey = async () => {
+  // Only "New key", after its warning, may replace an existing key.
+  const createKey = async (replace: boolean) => {
     setCreating(true)
     try {
-      const key = await generateNewApiKey()
-      if (!key) {
-        toast.error("Couldn't make a new key. Try again.")
+      let key: string
+      try {
+        key = await generateNewApiKey(replace)
+      } catch (e) {
+        console.error(e)
+        toast.error(
+          e instanceof APIError && e.code === 409
+            ? e.message
+            : "Couldn't make a new key. Try again."
+        )
+        refresh()
         return false
       }
       setNewKey(key)
@@ -162,7 +172,7 @@ function ApiKeySetting(props: { privateUser: PrivateUser }) {
                 color: 'red',
                 isSubmitting: creating,
               }}
-              onSubmitWithSuccess={createKey}
+              onSubmitWithSuccess={() => createKey(true)}
             >
               <Col>
                 <Title>Make a new key?</Title>
@@ -177,7 +187,7 @@ function ApiKeySetting(props: { privateUser: PrivateUser }) {
               size="sm"
               loading={creating}
               disabled={creating || !status}
-              onClick={createKey}
+              onClick={() => createKey(false)}
             >
               Create key
             </Button>

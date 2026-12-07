@@ -2127,13 +2127,14 @@ export const API = (_apiTypeCheck = {
     props: z.object({}).strict(),
     returns: {} as { createdTime?: number },
   },
-  // Makes a new personal API key, replacing the old one, and returns it this
-  // once. Signed-in website sessions only.
+  // Makes a new personal API key and returns it this once. Signed-in website
+  // sessions only. Fails with 409 if the caller already has a key, unless
+  // replace is true, in which case the old key stops working.
   'me/api-key/create': {
     method: 'POST',
     visibility: 'private',
     authed: true,
-    props: z.object({}).strict(),
+    props: z.object({ replace: z.boolean().optional() }).strict(),
     returns: {} as { apiKey: string },
   },
   'get-user-private-data': {

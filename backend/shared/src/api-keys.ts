@@ -15,34 +15,46 @@ export type ApiKeyLabel = 'personal' | 'discord'
 export const hashApiKey = (apiKey: string) =>
   createHash('sha256').update(apiKey, 'utf8').digest('hex')
 
-// Creates a new key for this user and label, replacing any earlier key with
-// the same label (which stops working at once). Returns the key itself: it
-// can't be read back later.
+const INSERT_KEY = `insert into user_api_keys (key_hash, user_id, label)
+  values ($1, $2, $3)
+  on conflict (user_id, label) do nothing
+  returning user_id`
+
+const REPLACE_KEY = `insert into user_api_keys (key_hash, user_id, label)
+  values ($1, $2, $3)
+  on conflict (user_id, label)
+  do update set key_hash = excluded.key_hash, created_time = now()
+  returning user_id`
+
+// Creates a new key for this user and label and returns it: it can't be read
+// back later. With replace, any earlier key with the same label stops working
+// at once. Without it, nothing changes and the result is undefined if the
+// user already has a key with that label.
 export const createApiKey = async (
   pg: SupabaseDirectClient,
   userId: string,
-  label: ApiKeyLabel
-) => {
+  label: ApiKeyLabel,
+  options: { replace: boolean }
+): Promise<string | undefined> => {
   const apiKey = randomUUID()
-  await pg.tx(async (tx) => {
-    await tx.none(
-      `insert into user_api_keys (key_hash, user_id, label)
-       values ($1, $2, $3)
-       on conflict (user_id, label)
-       do update set key_hash = excluded.key_hash, created_time = now()`,
+  const created = await pg.tx(async (tx) => {
+    const row = await tx.oneOrNone<{ user_id: string }>(
+      options.replace ? REPLACE_KEY : INSERT_KEY,
       [hashApiKey(apiKey), userId, label]
     )
+    if (!row) return false
     if (label === 'personal') {
-      // Drop the old plaintext copy, if any, so the cleanup migration
-      // (2026120703) can't restore the replaced key from it.
+      // Drop the old plaintext copy, if any, now rather than waiting for the
+      // cleanup migration (2026120703).
       await tx.none(
         `update private_users set data = data - 'apiKey'
          where id = $1 and data ? 'apiKey'`,
         [userId]
       )
     }
+    return true
   })
-  return apiKey
+  return created ? apiKey : undefined
 }
 
 export const getApiKeyCreatedTime = async (

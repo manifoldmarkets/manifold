@@ -1,31 +1,18 @@
--- Run after the API that reads user_api_keys is deployed (see 2026120702).
--- Removes the plaintext API keys from private_users.
+-- Run after the API that reads user_api_keys is deployed everywhere (see
+-- 2026120702). Until then, its triggers keep user_api_keys in step with any
+-- plaintext key the old API writes, so nothing here needs re-hashing.
 begin;
 
--- Keys the old API wrote after 2026120702 ran: hash them too, so they keep
--- working. The new API removes the plaintext copy whenever it makes a
--- personal key, so a key left here is always the owner's current one.
-insert into
-  user_api_keys (key_hash, user_id, label)
-select
-  encode(
-    sha256(convert_to(data ->> 'apiKey', 'UTF8')),
-    'hex'
-  ),
-  id,
-  'personal'
-from
-  private_users
-where
-  coalesce(data ->> 'apiKey', '') <> ''
-on conflict (user_id, label) do
-update
 set
-  key_hash = excluded.key_hash,
-  created_time = now()
-where
-  user_api_keys.key_hash <> excluded.key_hash;
+  local lock_timeout = '5s';
 
+drop trigger if exists private_users_sync_legacy_api_key_insert on private_users;
+
+drop trigger if exists private_users_sync_legacy_api_key_update on private_users;
+
+drop function if exists sync_legacy_api_key ();
+
+-- Remove the plaintext keys.
 update private_users
 set
   data = data - 'apiKey'
@@ -33,5 +20,21 @@ where
   data ? 'apiKey';
 
 drop index if exists private_users_data_api_key;
+
+-- Discord links made by the old API hold a copy of the owner's personal key.
+-- Keep only links whose key is the account's current Discord key; the owners
+-- of the rest link Discord again.
+delete from discord_users d
+where
+  not exists (
+    select
+      1
+    from
+      user_api_keys k
+    where
+      k.user_id = d.user_id
+      and k.label = 'discord'
+      and k.key_hash = encode(sha256(convert_to(d.api_key, 'UTF8')), 'hex')
+  );
 
 commit;

@@ -5,8 +5,13 @@ import { getUnbannedPrivateUserByKey } from './utils'
 
 const KEY = '7c9e6679-7425-40de-944b-e07fc1f90ae7'
 
+// The key insert returns a row unless the user already has a key with that
+// label and replace is off.
 const fakePg = () => {
-  const tx = { none: jest.fn().mockResolvedValue(undefined) }
+  const tx = {
+    none: jest.fn().mockResolvedValue(undefined),
+    oneOrNone: jest.fn().mockResolvedValue({ user_id: 'u1' }),
+  }
   const pg = {
     tx: jest.fn(async (cb: (t: typeof tx) => Promise<unknown>) => cb(tx)),
     oneOrNone: jest.fn().mockResolvedValue(null),
@@ -27,41 +32,62 @@ describe('hashApiKey', () => {
   })
 })
 
+const REPLACE = { replace: true }
+
 describe('createApiKey', () => {
   it('returns a new random key and stores only its hash', async () => {
     const { tx, client } = fakePg()
-    const key = await createApiKey(client, 'u1', 'personal')
+    const key = await createApiKey(client, 'u1', 'personal', REPLACE)
 
     expect(key).toMatch(API_KEY_FORMAT)
-    const [sql, params] = tx.none.mock.calls[0]
+    const [sql, params] = tx.oneOrNone.mock.calls[0]
     expect(sql).toContain('insert into user_api_keys')
-    expect(params).toEqual([hashApiKey(key), 'u1', 'personal'])
+    expect(params).toEqual([hashApiKey(key as string), 'u1', 'personal'])
+    expect(JSON.stringify(tx.oneOrNone.mock.calls)).not.toContain(key)
     expect(JSON.stringify(tx.none.mock.calls)).not.toContain(key)
   })
 
   it('makes a different key each time', async () => {
     const { client } = fakePg()
-    const a = await createApiKey(client, 'u1', 'personal')
-    const b = await createApiKey(client, 'u1', 'personal')
+    const a = await createApiKey(client, 'u1', 'personal', REPLACE)
+    const b = await createApiKey(client, 'u1', 'personal', REPLACE)
     expect(a).not.toBe(b)
+  })
+
+  it('replaces an existing key only with replace', async () => {
+    const { tx, client } = fakePg()
+    await createApiKey(client, 'u1', 'personal', REPLACE)
+    expect(tx.oneOrNone.mock.calls[0][0]).toContain('do update')
+
+    await createApiKey(client, 'u1', 'personal', { replace: false })
+    expect(tx.oneOrNone.mock.calls[1][0]).toContain('do nothing')
+  })
+
+  it('returns undefined and changes nothing else when a key exists and replace is off', async () => {
+    const { tx, client } = fakePg()
+    tx.oneOrNone.mockResolvedValueOnce(null)
+    expect(
+      await createApiKey(client, 'u1', 'personal', { replace: false })
+    ).toBe(undefined)
+    expect(tx.none).not.toHaveBeenCalled()
   })
 
   it('drops a leftover plaintext key when making a personal key', async () => {
     const { tx, client } = fakePg()
-    await createApiKey(client, 'u1', 'personal')
+    await createApiKey(client, 'u1', 'personal', REPLACE)
 
-    expect(tx.none).toHaveBeenCalledTimes(2)
-    const [sql, params] = tx.none.mock.calls[1]
+    expect(tx.none).toHaveBeenCalledTimes(1)
+    const [sql, params] = tx.none.mock.calls[0]
     expect(sql).toContain("data = data - 'apiKey'")
     expect(params).toEqual(['u1'])
   })
 
   it("leaves the personal key's row alone when making a Discord key", async () => {
     const { tx, client } = fakePg()
-    await createApiKey(client, 'u1', 'discord')
+    await createApiKey(client, 'u1', 'discord', REPLACE)
 
-    expect(tx.none).toHaveBeenCalledTimes(1)
-    expect(tx.none.mock.calls[0][1]).toEqual([
+    expect(tx.none).not.toHaveBeenCalled()
+    expect(tx.oneOrNone.mock.calls[0][1]).toEqual([
       expect.any(String),
       'u1',
       'discord',
