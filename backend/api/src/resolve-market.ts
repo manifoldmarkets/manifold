@@ -95,6 +95,7 @@ export const resolveMarketMain: APIHandler<
     // one. Match the admin gate already on every other perp state-mutating
     // endpoint (create-perp, update-perp-config, add-perp-subsidy).
     throwErrorIfNotAdmin(auth.uid)
+    requireSignedInSession(auth, 'resolve a perp')
     if (contract.isResolved)
       throw new APIError(403, 'Contract already resolved')
     const { resolvePerp } = await import('shared/perps/engine')
@@ -223,7 +224,8 @@ export const resolveMarketMain: APIHandler<
     contract as MarketContract,
     caller,
     creator,
-    resolutionParams
+    // With an API key, staff resolve their own markets as any creator would.
+    { ...resolutionParams, staffOverrides: auth.creds?.kind !== 'key' }
   )
   return {
     result: { message: 'success' },

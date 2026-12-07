@@ -87,6 +87,8 @@ const SIGNED_IN_SESSION_ONLY: ReadonlySet<APIPath> = new Set<APIPath>([
   'set-model-classification',
   'set-openrouter-lab-classification',
   'shop-reset-all',
+  // Mod report updates pay the mod from the bank.
+  'update-mod-report',
 ])
 
 type JwtCredentials = { kind: 'jwt'; data: admin.auth.DecodedIdToken }
