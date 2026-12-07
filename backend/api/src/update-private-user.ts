@@ -17,6 +17,17 @@ export const updatePrivateUser: APIHandler<'me/private/update'> = async (
   if (props.apiKey !== undefined && auth.creds.kind !== 'jwt') {
     throw new APIError(403, 'Sign in on the website to create a new API key.')
   }
+  // Same for where payouts and account emails go: a stolen key must not be
+  // able to redirect them.
+  if (
+    (props.paymentInfo !== undefined || props.email !== undefined) &&
+    auth.creds.kind !== 'jwt'
+  ) {
+    throw new APIError(
+      403,
+      'Sign in on the website to change your email or payment details.'
+    )
+  }
 
   const pg = createSupabaseDirectClient()
 

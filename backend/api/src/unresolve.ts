@@ -1,4 +1,5 @@
 import { APIError, APIHandler } from 'api/helpers/endpoint'
+import { requireSignedInSessionForCashMarket } from 'api/helpers/cash-market-session'
 import { onlyUsersWhoCanPerformAction } from 'api/helpers/rate-limit'
 import { HOUSE_LIQUIDITY_PROVIDER_ID } from 'common/antes'
 import { Answer } from 'common/answer'
@@ -329,6 +330,7 @@ export const unresolve: APIHandler<'unresolve'> = onlyUsersWhoCanPerformAction(
 
 export const unresolveMain: APIHandler<'unresolve'> = async (props, auth) => {
   const { contractId, answerId } = props
+  await requireSignedInSessionForCashMarket(auth, contractId, 'unresolve')
 
   // Retried on a deadlock: this locks the market's row before the users it
   // takes payouts back from, where a resolution of another answer of the

@@ -14,7 +14,12 @@ import {
   log,
   revalidateContractStaticProps,
 } from 'shared/utils'
-import { APIError, type APIHandler, validate } from './helpers/endpoint'
+import {
+  APIError,
+  type APIHandler,
+  requireSignedInSession,
+  validate,
+} from './helpers/endpoint'
 import { onlyUsersWhoCanPerformAction } from './helpers/rate-limit'
 import { resolveMarketHelper } from 'shared/resolve-market-helpers'
 import { throwErrorIfNotAdmin, throwErrorIfNotMod } from 'shared/helpers/auth'
@@ -57,6 +62,9 @@ export const resolveMarketMain: APIHandler<
   const { contractId } = props
   const contract = await getContract(db, contractId)
   if (!contract) throw new APIError(404, 'Contract not found')
+  // Resolving a prize cash market pays out real money.
+  if (contract.token === 'CASH')
+    requireSignedInSession(auth, 'resolve a prize cash market')
 
   const { creatorId, outcomeType } = contract
   if (outcomeType === 'STONK') {
