@@ -82,6 +82,11 @@ const SIGNED_IN_SESSION_ONLY: ReadonlySet<APIPath> = new Set<APIPath>([
   'remove-boost',
   'get-surface-funnels',
   'get-model-classifications',
+  // Admin/mod setters that feed perp oracle prices, and the admin/mod shop
+  // reset (refunds the caller from the bank).
+  'set-model-classification',
+  'set-openrouter-lab-classification',
+  'shop-reset-all',
 ])
 
 type JwtCredentials = { kind: 'jwt'; data: admin.auth.DecodedIdToken }

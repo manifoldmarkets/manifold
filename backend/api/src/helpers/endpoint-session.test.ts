@@ -86,6 +86,8 @@ it('covers every admin- route and nothing ordinary', () => {
   expect(requiresSignedInSession('anonymize-user')).toBe(true)
   expect(requiresSignedInSession('manalink')).toBe(true)
   expect(requiresSignedInSession('internal-write-oracle-price')).toBe(true)
+  expect(requiresSignedInSession('set-model-classification')).toBe(true)
+  expect(requiresSignedInSession('shop-reset-all')).toBe(true)
   expect(requiresSignedInSession('me/private/update')).toBe(false)
   expect(requiresSignedInSession('bet')).toBe(false)
   expect(requiresSignedInSession('market')).toBe(false)
