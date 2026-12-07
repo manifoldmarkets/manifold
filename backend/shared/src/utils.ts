@@ -23,6 +23,7 @@ import * as timezone from 'dayjs/plugin/timezone'
 import * as utc from 'dayjs/plugin/utc'
 import * as admin from 'firebase-admin'
 import { first, uniq } from 'lodash'
+import { hashApiKey } from 'shared/api-keys'
 import { log } from 'shared/monitoring/log'
 import { metrics } from 'shared/monitoring/metrics'
 import {
@@ -340,13 +341,15 @@ export const getUnbannedPrivateUserByKey = async (
   apiKey: string,
   pg: SupabaseDirectClient = createSupabaseDirectClient()
 ) => {
+  // Keys are stored only as hashes (see api-keys.ts).
   return await pg.oneOrNone(
-    `select pu.* from private_users pu
-            join users u on pu.id = u.id
-            where pu.data->>'apiKey' = $1
+    `select pu.* from user_api_keys k
+            join private_users pu on pu.id = k.user_id
+            join users u on u.id = k.user_id
+            where k.key_hash = $1
             and coalesce(u.data->>'isBannedFromPosting', 'false') = 'false'
             limit 1`,
-    [apiKey],
+    [hashApiKey(apiKey)],
     convertPrivateUser
   )
 }

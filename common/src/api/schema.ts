@@ -116,13 +116,7 @@ import { Row } from 'common/supabase/utils'
 import type { ManaPayTxn, Txn } from 'common/txn'
 import { z } from 'zod'
 import { ModReport } from '../mod-report'
-import {
-  AdminPrivateUserView,
-  API_KEY_FORMAT,
-  PrivateUser,
-  User,
-  UserBan,
-} from '../user'
+import { AdminPrivateUserView, PrivateUser, User, UserBan } from '../user'
 import {
   FIRESTORE_DOC_REF_ID_REGEX,
   type FullMarketSearchResult,
@@ -2111,10 +2105,7 @@ export const API = (_apiTypeCheck = {
     props: z
       .object({
         email: z.string().email().optional(),
-        // Must be a random (version 4) UUID, and can only be set from a
-        // signed-in session (see update-private-user.ts). Custom, short or
-        // all-zero keys are guessable.
-        apiKey: z.string().regex(API_KEY_FORMAT).optional(),
+        // API keys are made on the server: see 'me/api-key/create'.
         pushToken: z.string().optional(),
         rejectedPushNotificationsOn: z.number().optional(),
         lastPromptedToEnablePushNotifications: z.number().optional(),
@@ -2126,6 +2117,25 @@ export const API = (_apiTypeCheck = {
         optOutAppReviewPrompts: z.boolean().optional(),
       })
       .strict(),
+  },
+  // When the caller's personal API key was made, if they have one. The key
+  // itself is stored only as a hash, so it can't be shown again.
+  'me/api-key': {
+    method: 'GET',
+    visibility: 'private',
+    authed: true,
+    props: z.object({}).strict(),
+    returns: {} as { createdTime?: number },
+  },
+  // Makes a new personal API key and returns it this once. Signed-in website
+  // sessions only. Fails with 409 if the caller already has a key, unless
+  // replace is true, in which case the old key stops working.
+  'me/api-key/create': {
+    method: 'POST',
+    visibility: 'private',
+    authed: true,
+    props: z.object({ replace: z.boolean().optional() }).strict(),
+    returns: {} as { apiKey: string },
   },
   'get-user-private-data': {
     method: 'GET',
