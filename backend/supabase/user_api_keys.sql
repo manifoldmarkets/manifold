@@ -5,7 +5,11 @@ create table if not exists
     key_hash text primary key not null,
     label text not null,
     user_id text not null,
-    constraint user_api_keys_label_check check ((label = any (array['personal'::text, 'discord'::text])))
+    constraint user_api_keys_label_check check (
+      (
+        label = any (array['personal'::text, 'discord'::text])
+      )
+    )
   );
 
 -- Row Level Security

@@ -72,9 +72,7 @@ describe('createApiKey', () => {
 describe('getApiKeyCreatedTime', () => {
   it('is undefined without a key, and the creation time with one', async () => {
     const { pg, client } = fakePg()
-    expect(await getApiKeyCreatedTime(client, 'u1', 'personal')).toBe(
-      undefined
-    )
+    expect(await getApiKeyCreatedTime(client, 'u1', 'personal')).toBe(undefined)
 
     pg.oneOrNone.mockResolvedValueOnce({ created_time: 1765000000000 })
     expect(await getApiKeyCreatedTime(client, 'u1', 'personal')).toBe(

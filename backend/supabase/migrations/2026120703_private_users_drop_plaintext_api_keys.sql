@@ -8,14 +8,18 @@ begin;
 insert into
   user_api_keys (key_hash, user_id, label)
 select
-  encode(sha256(convert_to(data ->> 'apiKey', 'UTF8')), 'hex'),
+  encode(
+    sha256(convert_to(data ->> 'apiKey', 'UTF8')),
+    'hex'
+  ),
   id,
   'personal'
 from
   private_users
 where
   coalesce(data ->> 'apiKey', '') <> ''
-on conflict (user_id, label) do update
+on conflict (user_id, label) do
+update
 set
   key_hash = excluded.key_hash,
   created_time = now()

@@ -8,24 +8,31 @@
 --      hash of each existing key, so current keys keep working.
 --   2. Deploy the API, then the web.
 --   3. Run 2026120703_private_users_drop_plaintext_api_keys.sql.
-create table if not exists user_api_keys (
-  key_hash text primary key not null,
-  user_id text not null,
-  label text not null,
-  created_time timestamp with time zone not null default now(),
-  constraint user_api_keys_user_id_label_key unique (user_id, label),
-  constraint user_api_keys_label_check check (label in ('personal', 'discord'))
-);
+create table if not exists
+  user_api_keys (
+    key_hash text primary key not null,
+    user_id text not null,
+    label text not null,
+    created_time timestamp with time zone not null default now(),
+    constraint user_api_keys_user_id_label_key unique (user_id, label),
+    constraint user_api_keys_label_check check (label in ('personal', 'discord'))
+  );
 
 -- No policies: only the API reads this table.
 alter table user_api_keys enable row level security;
 
-revoke all on table user_api_keys from anon, authenticated;
+revoke all on table user_api_keys
+from
+  anon,
+  authenticated;
 
 insert into
   user_api_keys (key_hash, user_id, label)
 select
-  encode(sha256(convert_to(data ->> 'apiKey', 'UTF8')), 'hex'),
+  encode(
+    sha256(convert_to(data ->> 'apiKey', 'UTF8')),
+    'hex'
+  ),
   id,
   'personal'
 from

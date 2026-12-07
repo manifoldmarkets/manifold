@@ -116,12 +116,7 @@ import { Row } from 'common/supabase/utils'
 import type { ManaPayTxn, Txn } from 'common/txn'
 import { z } from 'zod'
 import { ModReport } from '../mod-report'
-import {
-  AdminPrivateUserView,
-  PrivateUser,
-  User,
-  UserBan,
-} from '../user'
+import { AdminPrivateUserView, PrivateUser, User, UserBan } from '../user'
 import {
   FIRESTORE_DOC_REF_ID_REGEX,
   type FullMarketSearchResult,

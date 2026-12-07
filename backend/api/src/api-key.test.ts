@@ -28,7 +28,11 @@ describe('me/api-key/create', () => {
     expect(await createPersonalApiKey({}, signedIn, req)).toEqual({
       apiKey: 'new-key',
     })
-    expect(createApiKey).toHaveBeenCalledWith(expect.anything(), 'u1', 'personal')
+    expect(createApiKey).toHaveBeenCalledWith(
+      expect.anything(),
+      'u1',
+      'personal'
+    )
   })
 
   it('refuses a caller using an API key', async () => {

@@ -157,7 +157,11 @@ function ApiKeySetting(props: { privateUser: PrivateUser }) {
           {hasKey ? (
             <ConfirmationButton
               openModalBtn={{ label: 'New key', color: 'red', size: 'sm' }}
-              submitBtn={{ label: 'Make new key', color: 'red', isSubmitting: creating }}
+              submitBtn={{
+                label: 'Make new key',
+                color: 'red',
+                isSubmitting: creating,
+              }}
               onSubmitWithSuccess={createKey}
             >
               <Col>
