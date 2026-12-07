@@ -11,11 +11,9 @@ create table if not exists
 alter table private_users enable row level security;
 
 -- Policies
+-- None: only the API reads private_users. A Supabase token must never read
+-- this row, which holds the API key (see the 2026-12-07 migration).
 drop policy if exists "private read" on private_users;
-
-create policy "private read" on private_users for
-select
-  using ((firebase_uid () = id));
 
 -- Indexes
 drop index if exists private_users_data_api_key;

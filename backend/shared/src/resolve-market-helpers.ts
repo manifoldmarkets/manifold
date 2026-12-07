@@ -61,6 +61,9 @@ export type ResolutionParams = {
   answerId?: string
   value?: number
   resolutions?: { [key: string]: number }
+  // Whether an admin or mod resolver skips the cancel debit check. The API
+  // passes false for an API-key caller (default true for jobs and scripts).
+  staffOverrides?: boolean
 }
 
 // The least liquidity payout a resolution notice tells its provider of.
@@ -70,7 +73,14 @@ export const resolveMarketHelper = async (
   unresolvedContract: MarketContract,
   resolver: User,
   creator: User,
-  { value, resolutions, probabilityInt, outcome, answerId }: ResolutionParams,
+  {
+    value,
+    resolutions,
+    probabilityInt,
+    outcome,
+    answerId,
+    staffOverrides = true,
+  }: ResolutionParams,
   // Synchronous diagnostic observer for acquisition, transaction and post-commit
   // stages. It does not control reservation release or retries.
   onTransactionState?: (state: 'started' | 'committed') => void,
@@ -357,8 +367,7 @@ export const resolveMarketHelper = async (
     const userUpdates = results[0] as UserUpdate[]
     if (
       outcome === 'CANCEL' &&
-      !isAdminId(resolver.id) &&
-      !isModId(resolver.id)
+      !(staffOverrides && (isAdminId(resolver.id) || isModId(resolver.id)))
     ) {
       checkForNegativeBalancesAndPayouts(userUpdates, balanceUpdates)
     }

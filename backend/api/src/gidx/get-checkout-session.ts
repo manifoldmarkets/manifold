@@ -29,11 +29,13 @@ export const getCheckoutSession: APIHandler<
   if (!SWEEP_PRODUCTION_ENABLED && props.PayActionCode !== 'PAYOUT') {
     throw new APIError(400, 'Sweep purchases are disabled!')
   }
-  if (
-    (props.userId !== undefined || props.ip !== undefined) &&
-    !isAdminId(auth.uid)
-  ) {
-    throw new APIError(403, 'Unauthorized')
+  if (props.userId !== undefined || props.ip !== undefined) {
+    if (!isAdminId(auth.uid)) throw new APIError(403, 'Unauthorized')
+    // The response holds the user's saved payment methods and address, so
+    // acting for another user needs a signed-in admin, never an API key.
+    if (auth.creds.kind !== 'jwt') {
+      throw new APIError(403, 'Sign in on the website to act for another user.')
+    }
   }
   const pg = createSupabaseDirectClient()
   const userId = props.userId ?? auth.uid

@@ -239,6 +239,36 @@ export type PrivateUser = {
   sessionFraudScore?: number
 }
 
+// The only PrivateUser fields an admin may read about another user. This is an
+// allow-list on purpose: private_users.data also holds the API key and other
+// credentials (and untyped legacy fields), and one stolen admin key must not
+// unlock any of them.
+export const ADMIN_PRIVATE_USER_FIELDS = [
+  'id',
+  'email',
+  'initialIpAddress',
+  'initialDeviceToken',
+] as const satisfies readonly (keyof PrivateUser)[]
+
+export type AdminPrivateUserView = Pick<
+  PrivateUser,
+  (typeof ADMIN_PRIVATE_USER_FIELDS)[number]
+>
+
+export const toAdminPrivateUserView = (
+  privateUser: PrivateUser
+): AdminPrivateUserView => ({
+  id: privateUser.id,
+  email: privateUser.email,
+  initialIpAddress: privateUser.initialIpAddress,
+  initialDeviceToken: privateUser.initialDeviceToken,
+})
+
+// A new API key must be a random version 4 UUID, as crypto.randomUUID() makes.
+// This rejects custom keys, short keys and the all-zero UUID.
+export const API_KEY_FORMAT =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+
 // TODO: remove. Hardcoding the strings would be better.
 // Different views require different language.
 export const BETTOR = ENV_CONFIG.bettor
