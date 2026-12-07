@@ -1,4 +1,8 @@
-import { APIError, type APIHandler } from 'api/helpers/endpoint'
+import {
+  APIError,
+  type APIHandler,
+  requireSignedInSession,
+} from 'api/helpers/endpoint'
 import { isAdminId } from 'common/envs/constants'
 import { trackPublicEvent } from 'shared/analytics'
 import { throwErrorIfNotMod } from 'shared/helpers/auth'
@@ -16,6 +20,8 @@ export const setbotstatus: APIHandler<'set-bot-status'> = async (
   const isSelfMark = auth.uid === userId && isBot === true
   if (!isSelfMark) {
     throwErrorIfNotMod(auth.uid)
+    // The bot flag decides bank-funded bettor bonuses: a signed-in session only.
+    requireSignedInSession(auth, "change someone's bot status")
   }
   if (isAdminId(userId))
     throw new APIError(403, 'Cannot modify admin bot status')

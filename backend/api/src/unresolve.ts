@@ -466,6 +466,8 @@ const verifyUserCanUnresolve = async (
   }
 
   let resolutionTime: number
+  // Who resolved the answer being undone (independent multi only).
+  let answerResolverId: string | null = null
   // Whole-market-only unresolve for binary and LINKED multi — the mirror of the routing gate
   // in resolve-market.ts. If cpmm-multi-2 per-answer NO resolution of linked answers ships
   // (reserved — see the CPMMMulti doc comment in common/src/contract.ts), this relaxes too.
@@ -501,22 +503,25 @@ const verifyUserCanUnresolve = async (
     // contract, so the answer must belong to it too. Lock the row so it can't
     // be resolved or unresolved between this check and the update in
     // undoResolution.
-    const answerResolutionTime = await pg.oneOrNone(
-      `select ts_to_millis(resolution_time) as resolution_time
+    const answerRow = await pg.oneOrNone<{
+      resolution_time: number | null
+      resolver_id: string | null
+    }>(
+      `select ts_to_millis(resolution_time) as resolution_time, resolver_id
          from answers
          where id = $1
            and contract_id = $2
          limit 1
          for update`,
-      [answerId, contract.id],
-      (r) => (r?.resolution_time ?? null) as number | null
+      [answerId, contract.id]
     )
     // Deliberately does not distinguish "no such answer on this contract" from
     // "not resolved", so this can't be used to probe other contracts' answers.
-    if (!answerResolutionTime)
+    if (!answerRow?.resolution_time)
       throw new APIError(400, `Answer ${answerId} is not resolved`)
 
-    resolutionTime = answerResolutionTime
+    resolutionTime = answerRow.resolution_time
+    answerResolverId = answerRow.resolver_id
   }
 
   if (resolutionTime < TXNS_PR_MERGED_ON)
@@ -539,6 +544,10 @@ const verifyUserCanUnresolve = async (
   }
 
   if (creatorId === userId && !isMod) {
+    // An answer records who resolved it: the creator can't undo a mod's
+    // resolution of one answer just because they resolved another since.
+    if (answerResolverId && answerResolverId !== userId)
+      throw new APIError(400, `Answer most recently resolved by a mod.`)
     // Check if last resolution was by admin or mod, and if so, don't allow unresolution
     const lastResolution = await pg.oneOrNone(
       `select *
