@@ -17,6 +17,8 @@ export const getCurrentPrivateUser: APIHandler<'me/private'> = async (
   if (!privateUser) throw new APIError(404, 'Your account was not found')
   // A caller using an API key already has it. Re-reading it here could hand
   // a key rotated after authentication back to the old, possibly stolen key.
-  if (auth.creds.kind !== 'jwt') return omit(privateUser, 'apiKey')
+  // The Twitch control token is a separate credential: also signed-in only.
+  if (auth.creds.kind !== 'jwt')
+    return omit(privateUser, 'apiKey', 'twitchInfo')
   return privateUser
 }

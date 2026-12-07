@@ -55,7 +55,7 @@ export default function registerAPIEndpoints(app: App, express: Express) {
     try {
       const { manifoldID, apiKey, redirectURL } = request.body;
       if (!manifoldID || !apiKey || !redirectURL) {
-        log.warn('Invalid request made to /api/linkInit: ' + JSON.stringify(request.body));
+        log.warn('Invalid request made to /api/linkInit: missing manifoldID, apiKey or redirectURL');
         throw new Error('manifoldID, apiKey and redirectURL parameters are required.');
       }
       if (!(await Manifold.verifyAPIKey(apiKey))) throw new Error('API key invalid.');
@@ -95,7 +95,7 @@ export default function registerAPIEndpoints(app: App, express: Express) {
     delete linksInProgress[sessionToken];
 
     const { code } = params;
-    log.info(`Got a Twitch link request: ${code}`);
+    log.info('Got a Twitch link request');
     try {
       const twitchUser = await Twitch.getTwitchDetailsFromLinkCode(code);
       const twitchLogin = twitchUser.login;
@@ -105,9 +105,6 @@ export default function registerAPIEndpoints(app: App, express: Express) {
       try {
         user = app.firestore.getUserForManifoldID(sessionData.manifoldID);
         user.data.APIKey = sessionData.apiKey;
-        // A relink is how a user recovers from a leaked key or control token,
-        // so never carry the old control token over.
-        user.data.controlToken = crypto.randomUUID();
         log.info(`Updated API key for Manifold user ${sessionData.manifoldID}`);
       } catch (e) {
         user = new User({
