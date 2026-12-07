@@ -144,28 +144,13 @@ async function main(pg: SupabaseDirectClient, args: Args) {
   )
   if (contract) console.log(`Market:   ${contract.slug} (${contract.id})`)
 
-  // A rerun after a successful --apply.
-  const prior = await getPriorPayment(pg, referrer.id, referred.id)
-  if (prior && referred.referredByUserId === referrer.id) {
-    console.log(
-      `\nAlready done: @${referred.username} has @${referrer.username} as referrer, ` +
-        `and @${referrer.username} was paid M$${prior.amount} at ${prior.createdTime}.`
-    )
-    if (args.apply) {
-      const priorContract = referred.referredByContractId
-        ? (await getContractSupabase(referred.referredByContractId)) ??
-          undefined
-        : undefined
-      await createReferralNotification(
-        referrer.id,
-        referred,
-        prior.amount.toString(),
-        priorContract,
-        'signup'
-      )
-      console.log('Made sure the referral notification exists.')
-    }
-    console.log('Nothing new was written.')
+  // Already settled at signup by this referrer: a rerun after --apply, or a
+  // referral refer-user recorded itself.
+  if (
+    referred.referredByUserId === referrer.id &&
+    referred.referralPayoutAtSignup
+  ) {
+    await reportSettled(pg, referrer, referred, contract, args)
     return
   }
 
@@ -190,8 +175,20 @@ async function main(pg: SupabaseDirectClient, args: Args) {
       : `\nCommitted: recorded the referral. Nothing paid (the referrer's tier earns no bonus).`
   )
 
-  // After commit, like refer-user.ts. If anything here fails, re-run with
-  // --apply: it finds the payment and only re-sends the notification.
+  // After commit, like refer-user.ts. The audit event goes first: it never
+  // throws. If the notification fails, re-run with --apply: it finds the
+  // settled referral and only re-sends the notification.
+  await trackPublicEvent(referred.id, 'Referral', {
+    referredByUserId: referrer.id,
+    referredByContractId: contract?.id,
+    linkedByAdminScript: true,
+  })
+  broadcastUpdatedUser({
+    id: referred.id,
+    referredByUserId: referrer.id,
+    referredByContractId: contract?.id,
+    referralPayoutAtSignup: true,
+  })
   if (paid) {
     await createReferralNotification(
       referrer.id,
@@ -201,17 +198,6 @@ async function main(pg: SupabaseDirectClient, args: Args) {
       'signup'
     )
   }
-  broadcastUpdatedUser({
-    id: referred.id,
-    referredByUserId: referrer.id,
-    referredByContractId: contract?.id,
-    referralPayoutAtSignup: true,
-  })
-  await trackPublicEvent(referred.id, 'Referral', {
-    referredByUserId: referrer.id,
-    referredByContractId: contract?.id,
-    linkedByAdminScript: true,
-  })
 
   const check = await pg.one<{ referred_by: string | null; paid: number }>(
     `select
@@ -225,6 +211,59 @@ async function main(pg: SupabaseDirectClient, args: Args) {
     `Check: @${referred.username} now has referrer ${check.referred_by}; ` +
       `REFERRAL txns to @${referrer.username} for this user total M$${check.paid}.`
   )
+}
+
+async function reportSettled(
+  pg: SupabaseDirectClient,
+  referrer: User,
+  referred: User,
+  contract: Contract | undefined,
+  args: Args
+) {
+  console.log(
+    `\nAlready done: @${referred.username} has @${referrer.username} as referrer, settled at signup.`
+  )
+  if (contract && contract.id !== referred.referredByContractId) {
+    throw new Refusal(
+      `The recorded market is ${referred.referredByContractId ?? 'none'}, not ${
+        contract.id
+      }. The script doesn't change a settled referral.`
+    )
+  }
+  const payment = await pg.oneOrNone<{ amount: number; createdTime: string }>(
+    `select amount::float as amount, created_time::text as "createdTime"
+     from txns
+     where to_id = $1 and category = 'REFERRAL'
+       and data->'data'->>'referredUserId' = $2
+       and data->'data'->>'bonusType' = 'signup'
+     order by created_time
+     limit 1`,
+    [referrer.id, referred.id]
+  )
+  if (!payment) {
+    console.log(
+      `No payment on record: the referrer's tier earned nothing when it was settled.`
+    )
+  } else {
+    console.log(
+      `@${referrer.username} was paid M$${payment.amount} at ${payment.createdTime}.`
+    )
+    if (args.apply) {
+      const recordedContract = referred.referredByContractId
+        ? (await getContractSupabase(referred.referredByContractId)) ??
+          undefined
+        : undefined
+      await createReferralNotification(
+        referrer.id,
+        referred,
+        payment.amount.toString(),
+        recordedContract,
+        'signup'
+      )
+      console.log('Made sure the referral notification exists.')
+    }
+  }
+  console.log('Nothing new was written.')
 }
 
 async function findUser(
@@ -247,8 +286,9 @@ async function findUser(
   }
   if (exact.length === 1) {
     const user = exact[0]
-    if (user.username !== handle) {
-      // Matched by id. Refuse if it's also someone's username ignoring case.
+    if (!usernameOnly && user.id === handle) {
+      // Matched an id. Refuse if it's also another account's username,
+      // ignoring case.
       const clash = await pg.oneOrNone<{ username: string }>(
         `select username from users
          where lower(username) = lower($1) and id <> $2 limit 1`,
@@ -327,12 +367,16 @@ async function getBlockingBans(pg: SupabaseDirectClient, userId: string) {
   return getActiveBlockingBans(bans)
 }
 
-// Signup stores the IP as the request gave it, so one IPv6 address can be
-// spelled several ways, and an IPv4 address can arrive IPv4-mapped.
+// Signup stores the IP as the request gave it, so one address can be spelled
+// several ways: IPv6 zero runs, IPv4-mapped IPv6, IPv4 octets with leading
+// zeros.
 function canonicalIp(ip: string | undefined) {
   if (!ip) return undefined
   let s = ip.trim().toLowerCase()
-  if (isIPv6(s)) {
+  if (/^\d+\.\d+\.\d+\.\d+$/.test(s)) {
+    const octets = s.split('.').map(Number)
+    if (octets.every((o) => o <= 255)) s = octets.join('.')
+  } else if (isIPv6(s)) {
     try {
       s = new URL(`http://[${s}]`).hostname.replace(/^\[|\]$/g, '')
     } catch {
@@ -417,10 +461,10 @@ async function checkEligibility(
       )
     }
     log(`Warning: both accounts share a ${what} (allowed by flag)`)
-  } else if (devices.every(Boolean) || ips.every(Boolean)) {
-    log('Alt check: no shared first device or IP')
   } else {
-    log('Alt check: inconclusive (no first device or IP on record to compare)')
+    const result = (pair: (string | undefined)[]) =>
+      pair.every(Boolean) ? 'different' : 'not on record for both'
+    log(`Alt check: first device ${result(devices)}, first IP ${result(ips)}`)
   }
 
   if (await getPriorPayment(pg, referrer.id, referred.id)) {
