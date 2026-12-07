@@ -179,6 +179,8 @@ function ApiKeySetting(props: { privateUser: PrivateUser }) {
                 <div>
                   Your current key stops working right away, along with every
                   app or bot that uses it.
+                  {privateUser.discordId &&
+                    ' Discord gets unlinked too, so link it again if you use it.'}
                 </div>
               </Col>
             </ConfirmationButton>
