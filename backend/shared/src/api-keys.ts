@@ -38,6 +38,13 @@ export const createApiKey = async (
 ): Promise<string | undefined> => {
   const apiKey = randomUUID()
   const created = await pg.tx(async (tx) => {
+    if (label === 'personal') {
+      // Lock the account row before the key row: the same order as the
+      // trigger in migration 2026120702, so the two can't deadlock.
+      await tx.none(`select 1 from private_users where id = $1 for update`, [
+        userId,
+      ])
+    }
     const row = await tx.oneOrNone<{ user_id: string }>(
       options.replace ? REPLACE_KEY : INSERT_KEY,
       [hashApiKey(apiKey), userId, label]

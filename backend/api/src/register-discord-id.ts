@@ -3,7 +3,8 @@ import { createSupabaseDirectClient } from 'shared/supabase/init'
 import { getPrivateUser } from 'shared/utils'
 import { z } from 'zod'
 import { createApiKey } from 'shared/api-keys'
-import { updatePrivateUser } from 'shared/supabase/users'
+import { updateData } from 'shared/supabase/utils'
+import { broadcastUpdatedPrivateUser } from 'shared/websockets/helpers'
 
 const bodySchema = z
   .object({
@@ -20,20 +21,30 @@ export const registerdiscordid = authEndpoint(async (req, auth) => {
   const { discordId } = validate(bodySchema, req.body)
   const pg = createSupabaseDirectClient()
 
-  await updatePrivateUser(pg, auth.uid, { discordId })
-
   const privateUser = await getPrivateUser(auth.uid)
   if (!privateUser) throw new APIError(500, 'No private user found')
   // The bot gets its own 'discord' key, so linking (or relinking) Discord
   // never replaces the user's personal key. The bot has to send the key
   // itself, so discord_users keeps it in plaintext; that table has no client
-  // access. Key and link are written together, and any older link of this
-  // account goes, since its key no longer works.
+  // access. Everything below is written together or not at all.
   await pg.tx(async (tx) => {
+    await updateData(tx, 'private_users', 'id', { id: auth.uid, discordId })
     const apiKey = await createApiKey(tx, auth.uid, 'discord', {
       replace: true,
     })
     if (!apiKey) throw new APIError(500, "Couldn't make a key for Discord.")
+    // If this Discord account was linked to another Manifold account, that
+    // account's Discord key stops working, so the bot can't keep acting for
+    // it with a key it still holds.
+    await tx.none(
+      `delete from user_api_keys k
+       using discord_users d
+       where d.discord_user_id = $1 and d.user_id <> $2
+       and k.user_id = d.user_id and k.label = 'discord'`,
+      [discordId, auth.uid]
+    )
+    // Older links of this account held its previous Discord key, which no
+    // longer works.
     await tx.none(
       `delete from discord_users where user_id = $1 and discord_user_id <> $2`,
       [auth.uid, discordId]
@@ -46,6 +57,7 @@ export const registerdiscordid = authEndpoint(async (req, auth) => {
       [discordId, apiKey, auth.uid]
     )
   })
+  broadcastUpdatedPrivateUser(auth.uid)
 
   return { success: true }
 })

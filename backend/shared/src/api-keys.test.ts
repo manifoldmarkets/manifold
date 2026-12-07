@@ -69,15 +69,28 @@ describe('createApiKey', () => {
     expect(
       await createApiKey(client, 'u1', 'personal', { replace: false })
     ).toBe(undefined)
-    expect(tx.none).not.toHaveBeenCalled()
+    const statements = tx.none.mock.calls.map(([sql]) => sql).join('\n')
+    expect(statements).not.toContain("data - 'apiKey'")
+  })
+
+  it('locks the account row before the key row for a personal key', async () => {
+    const { tx, client } = fakePg()
+    await createApiKey(client, 'u1', 'personal', REPLACE)
+
+    const [sql, params] = tx.none.mock.calls[0]
+    expect(sql).toContain('from private_users where id = $1 for update')
+    expect(params).toEqual(['u1'])
+    expect(tx.none.mock.invocationCallOrder[0]).toBeLessThan(
+      tx.oneOrNone.mock.invocationCallOrder[0]
+    )
   })
 
   it('drops a leftover plaintext key when making a personal key', async () => {
     const { tx, client } = fakePg()
     await createApiKey(client, 'u1', 'personal', REPLACE)
 
-    expect(tx.none).toHaveBeenCalledTimes(1)
-    const [sql, params] = tx.none.mock.calls[0]
+    expect(tx.none).toHaveBeenCalledTimes(2)
+    const [sql, params] = tx.none.mock.calls[1]
     expect(sql).toContain("data = data - 'apiKey'")
     expect(params).toEqual(['u1'])
   })

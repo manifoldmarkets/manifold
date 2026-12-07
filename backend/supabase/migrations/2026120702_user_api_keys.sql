@@ -34,28 +34,35 @@ from
   anon,
   authenticated;
 
--- Until step 3, an API instance still running the old code may write a
--- plaintext key (data.apiKey). Copy each such write here, so the key that
--- works is always the newest one and a replaced key stops working.
+-- Until step 3, an API instance still running the old code, or a manual
+-- update, may still change a plaintext key (data.apiKey). Mirror each change
+-- here, so the key that works is always the newest one, and a replaced or
+-- removed key stops working.
 create
 or replace function sync_legacy_api_key () returns trigger language plpgsql as $$
 declare
   new_key text := nullif(new.data ->> 'apiKey', '');
+  old_key text;
 begin
+  if tg_op = 'UPDATE' then
+    old_key := nullif(old.data ->> 'apiKey', '');
+  end if;
   if new_key is null then
+    -- Removed: revoke that key. A newer key made by the new API has a
+    -- different hash and stays.
+    if old_key is not null then
+      delete from user_api_keys
+      where user_id = new.id and label = 'personal'
+      and key_hash = encode(sha256(convert_to(old_key, 'UTF8')), 'hex');
+    end if;
     return new;
   end if;
-  begin
-    insert into user_api_keys (key_hash, user_id, label)
-    values (encode(sha256(convert_to(new_key, 'UTF8')), 'hex'), new.id, 'personal')
-    on conflict (user_id, label)
-    do update set key_hash = excluded.key_hash, created_time = now();
-  exception
-    when unique_violation then
-      -- Another account already has this key. Leave this account with no
-      -- key rather than share one.
-      delete from user_api_keys where user_id = new.id and label = 'personal';
-  end;
+  -- If another account already has this key, this fails, and so does the
+  -- write that set it.
+  insert into user_api_keys (key_hash, user_id, label)
+  values (encode(sha256(convert_to(new_key, 'UTF8')), 'hex'), new.id, 'personal')
+  on conflict (user_id, label)
+  do update set key_hash = excluded.key_hash, created_time = now();
   return new;
 end;
 $$;
