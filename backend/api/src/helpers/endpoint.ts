@@ -11,7 +11,7 @@ import {
   ValidatedAPIParams,
 } from 'common/api/schema'
 import { PrivateUser } from 'common/user'
-import { isAdminId } from 'common/envs/constants'
+import { isAdminId, isModId, isSweepstakesModId } from 'common/envs/constants'
 import { getUnbannedPrivateUserByKey, log, LOCAL_ONLY } from 'shared/utils'
 export { APIError } from 'common//api/utils'
 
@@ -48,7 +48,8 @@ export const requireSignedInSession = (auth: AuthedUser, action: string) => {
 // money or goods go, write identity or prize eligibility status, or are admin
 // switches with site-wide effect. Handlers keep their own role checks; this is
 // on top of them. Ordinary routes (create a market, bet, comment) still take
-// keys, admins' included.
+// keys from ordinary accounts. Admin and mod accounts can't use keys at all:
+// lookupUser refuses them (see isStaffId).
 export const requiresSignedInSession = (name: APIPath) =>
   name.startsWith('admin-') || SIGNED_IN_SESSION_ONLY.has(name)
 
@@ -70,8 +71,8 @@ const SIGNED_IN_SESSION_ONLY: ReadonlySet<APIPath> = new Set<APIPath>([
   'toggle-system-trading-status',
   'super-ban-user',
   // Other admin-only routes without the admin- prefix. create-perp and
-  // get-known-oracle-feeds stay open to keys: the perp creation scripts in
-  // backend/scripts call them with the official creator's key.
+  // get-known-oracle-feeds aren't listed, but their official caller is an
+  // admin account, so lookupUser refuses its key anyway.
   'anonymize-user',
   'manalink',
   'internal-write-oracle-price',
@@ -90,6 +91,15 @@ const SIGNED_IN_SESSION_ONLY: ReadonlySet<APIPath> = new Set<APIPath>([
   // Mod report updates pay the mod from the bank.
   'update-mod-report',
 ])
+
+// Many handlers grant admin or mod powers by user id alone, so a key that
+// belongs to one of those accounts would carry the powers with it. Staff sign
+// in on the website; bots run on separate, ordinary accounts.
+const isStaffId = (userId: string) =>
+  isAdminId(userId) || isModId(userId) || isSweepstakesModId(userId)
+
+const STAFF_KEY_REFUSED =
+  "Admin and mod accounts can't use API keys. Sign in on the website, or use a separate account for bots."
 
 type JwtCredentials = { kind: 'jwt'; data: admin.auth.DecodedIdToken }
 type KeyCredentials = { kind: 'key'; data: string }
@@ -170,6 +180,13 @@ const lookupUserInner = async (creds: Credentials): Promise<AuthedUser> => {
           401,
           'No private user exists with the provided API key.'
         )
+      }
+      if (isStaffId(privateUser.id)) {
+        // Name the account, never the key.
+        log.warn('Refused API key for an admin or mod account', {
+          uid: privateUser.id,
+        })
+        throw new APIError(403, STAFF_KEY_REFUSED)
       }
       return { uid: privateUser.id, creds: { privateUser, ...creds } }
     }
