@@ -4,7 +4,7 @@ jest.mock('common/bdl/rollout', () => ({
 }))
 jest.mock('shared/utils', () => ({
   LOCAL_ONLY: true,
-  log: { warn: jest.fn() },
+  log: { warn: jest.fn(), info: jest.fn() },
 }))
 jest.mock('shared/supabase/init', () => ({
   createSupabaseDirectClient: jest.fn(() => ({ localTestClient: true })),
