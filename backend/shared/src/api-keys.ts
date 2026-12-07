@@ -41,7 +41,7 @@ export const createApiKey = async (
     if (label === 'personal') {
       // Lock the account row before the key row: the same order as the
       // trigger in migration 2026120702, so the two can't deadlock.
-      await tx.none(`select 1 from private_users where id = $1 for update`, [
+      await tx.one(`select 1 from private_users where id = $1 for update`, [
         userId,
       ])
     }

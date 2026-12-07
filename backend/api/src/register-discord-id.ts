@@ -28,6 +28,10 @@ export const registerdiscordid = authEndpoint(async (req, auth) => {
   // itself, so discord_users keeps it in plaintext; that table has no client
   // access. Everything below is written together or not at all.
   await pg.tx(async (tx) => {
+    // One link at a time, site-wide. Linking is rare, and this stops two
+    // links of the same Discord account from racing, or two accounts that
+    // swap Discord accounts from deadlocking.
+    await tx.one(`select pg_advisory_xact_lock(hashtext('discord-link'))`)
     await updateData(tx, 'private_users', 'id', { id: auth.uid, discordId })
     const apiKey = await createApiKey(tx, auth.uid, 'discord', {
       replace: true,

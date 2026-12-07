@@ -10,6 +10,7 @@ const KEY = '7c9e6679-7425-40de-944b-e07fc1f90ae7'
 const fakePg = () => {
   const tx = {
     none: jest.fn().mockResolvedValue(undefined),
+    one: jest.fn().mockResolvedValue({}),
     oneOrNone: jest.fn().mockResolvedValue({ user_id: 'u1' }),
   }
   const pg = {
@@ -77,10 +78,11 @@ describe('createApiKey', () => {
     const { tx, client } = fakePg()
     await createApiKey(client, 'u1', 'personal', REPLACE)
 
-    const [sql, params] = tx.none.mock.calls[0]
+    // tx.one: the lock returns the account's row, which tx.none would reject.
+    const [sql, params] = tx.one.mock.calls[0]
     expect(sql).toContain('from private_users where id = $1 for update')
     expect(params).toEqual(['u1'])
-    expect(tx.none.mock.invocationCallOrder[0]).toBeLessThan(
+    expect(tx.one.mock.invocationCallOrder[0]).toBeLessThan(
       tx.oneOrNone.mock.invocationCallOrder[0]
     )
   })
@@ -89,8 +91,8 @@ describe('createApiKey', () => {
     const { tx, client } = fakePg()
     await createApiKey(client, 'u1', 'personal', REPLACE)
 
-    expect(tx.none).toHaveBeenCalledTimes(2)
-    const [sql, params] = tx.none.mock.calls[1]
+    expect(tx.none).toHaveBeenCalledTimes(1)
+    const [sql, params] = tx.none.mock.calls[0]
     expect(sql).toContain("data = data - 'apiKey'")
     expect(params).toEqual(['u1'])
   })

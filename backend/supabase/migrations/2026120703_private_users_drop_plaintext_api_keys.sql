@@ -37,4 +37,19 @@ where
       and k.key_hash = encode(sha256(convert_to(d.api_key, 'UTF8')), 'hex')
   );
 
+-- And the reverse: a Discord key with no link (one an old API instance
+-- overwrote during the switch) stops working.
+delete from user_api_keys k
+where
+  k.label = 'discord'
+  and not exists (
+    select
+      1
+    from
+      discord_users d
+    where
+      d.user_id = k.user_id
+      and k.key_hash = encode(sha256(convert_to(d.api_key, 'UTF8')), 'hex')
+  );
+
 commit;
