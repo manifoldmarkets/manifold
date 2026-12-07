@@ -105,7 +105,10 @@ export default function registerAPIEndpoints(app: App, express: Express) {
       try {
         user = app.firestore.getUserForManifoldID(sessionData.manifoldID);
         user.data.APIKey = sessionData.apiKey;
-        log.info(`Updated user API key: ${sessionData.apiKey}`);
+        // A relink is how a user recovers from a leaked key or control token,
+        // so never carry the old control token over.
+        user.data.controlToken = crypto.randomUUID();
+        log.info(`Updated API key for Manifold user ${sessionData.manifoldID}`);
       } catch (e) {
         user = new User({
           twitchLogin,

@@ -264,6 +264,11 @@ export const toAdminPrivateUserView = (
   initialDeviceToken: privateUser.initialDeviceToken,
 })
 
+// A new API key must be a random version 4 UUID, as crypto.randomUUID() makes.
+// This rejects custom keys, short keys and the all-zero UUID.
+export const API_KEY_FORMAT =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+
 // TODO: remove. Hardcoding the strings would be better.
 // Different views require different language.
 export const BETTOR = ENV_CONFIG.bettor

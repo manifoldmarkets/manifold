@@ -9,6 +9,7 @@ import {
   paysLegacyReferralHalves,
   ADMIN_PRIVATE_USER_FIELDS,
   toAdminPrivateUserView,
+  API_KEY_FORMAT,
   type PrivateUser,
   type User,
 } from './user'
@@ -306,6 +307,30 @@ describe('toAdminPrivateUserView', () => {
       'b1',
     ]) {
       expect(json).not.toContain(secret)
+    }
+  })
+})
+
+describe('API_KEY_FORMAT', () => {
+  it('accepts keys made by crypto.randomUUID()', () => {
+    for (let i = 0; i < 50; i++) {
+      expect(API_KEY_FORMAT.test(crypto.randomUUID())).toBe(true)
+    }
+  })
+
+  it('rejects guessable or custom keys', () => {
+    for (const key of [
+      '',
+      '00000000-0000-0000-0000-000000000000',
+      'ffffffff-ffff-ffff-ffff-ffffffffffff',
+      // version 1 UUID (time-based, not random)
+      'c232ab00-9414-11ec-b3c8-9f6bdeced846',
+      'password123',
+      'ianskey',
+      ' 1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed',
+      '1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed\n',
+    ]) {
+      expect(API_KEY_FORMAT.test(key)).toBe(false)
     }
   })
 })
