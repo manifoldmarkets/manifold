@@ -83,7 +83,13 @@ it('covers every admin- route and nothing ordinary', () => {
   expect(requiresSignedInSession('admin-sports-create-markets')).toBe(true)
   expect(requiresSignedInSession('admin-delete-user')).toBe(true)
   expect(requiresSignedInSession('super-ban-user')).toBe(true)
+  expect(requiresSignedInSession('anonymize-user')).toBe(true)
+  expect(requiresSignedInSession('manalink')).toBe(true)
+  expect(requiresSignedInSession('internal-write-oracle-price')).toBe(true)
   expect(requiresSignedInSession('me/private/update')).toBe(false)
   expect(requiresSignedInSession('bet')).toBe(false)
   expect(requiresSignedInSession('market')).toBe(false)
+  // The perp creation scripts call these with the official creator's key.
+  expect(requiresSignedInSession('create-perp')).toBe(false)
+  expect(requiresSignedInSession('get-known-oracle-feeds')).toBe(false)
 })

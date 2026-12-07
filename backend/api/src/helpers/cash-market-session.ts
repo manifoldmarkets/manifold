@@ -25,3 +25,25 @@ export const requireSignedInSessionForCashMarket = async (
     )
   }
 }
+
+// Stricter: also someone else's market. Unresolving reverses payouts, and on
+// another creator's market it is a moderator power, so a key may only
+// unresolve its own mana markets.
+export const requireSignedInSessionUnlessOwnManaMarket = async (
+  auth: Pick<AuthedUser, 'uid'> & { creds?: { kind: string } },
+  contractId: string,
+  action: string
+) => {
+  if (auth.creds?.kind !== 'key') return
+  const pg = createSupabaseDirectClient()
+  const row = await pg.oneOrNone<{ token: string; creator_id: string }>(
+    `select token, creator_id from contracts where id = $1`,
+    [contractId]
+  )
+  if (row && (row.token === 'CASH' || row.creator_id !== auth.uid)) {
+    throw new APIError(
+      403,
+      `Sign in on the website to ${action} a prize cash market or someone else's market.`
+    )
+  }
+}

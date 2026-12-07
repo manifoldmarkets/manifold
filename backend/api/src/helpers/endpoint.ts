@@ -69,6 +69,19 @@ const SIGNED_IN_SESSION_ONLY: ReadonlySet<APIPath> = new Set<APIPath>([
   // Site-wide switches and cascades
   'toggle-system-trading-status',
   'super-ban-user',
+  // Other admin-only routes without the admin- prefix. create-perp and
+  // get-known-oracle-feeds stay open to keys: the perp creation scripts in
+  // backend/scripts call them with the official creator's key.
+  'anonymize-user',
+  'manalink',
+  'internal-write-oracle-price',
+  'get-merch-orders',
+  'cancel-merch-order',
+  'toggle-merch-stock',
+  'refresh-all-clients',
+  'remove-boost',
+  'get-surface-funnels',
+  'get-model-classifications',
 ])
 
 type JwtCredentials = { kind: 'jwt'; data: admin.auth.DecodedIdToken }

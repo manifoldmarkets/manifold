@@ -75,7 +75,12 @@ export const resolveMarketMain: APIHandler<
   if (!caller) throw new APIError(400, 'Caller not found')
   if (caller.userDeleted)
     throw new APIError(403, 'Your account has been deleted')
-  if (creatorId !== auth.uid) throwErrorIfNotMod(auth.uid)
+  // Resolving someone else's market pays out on it: a moderator power, so a
+  // signed-in session only. Creators' own keys (and bots) still resolve.
+  if (creatorId !== auth.uid) {
+    throwErrorIfNotMod(auth.uid)
+    requireSignedInSession(auth, "resolve someone else's market")
+  }
 
   const creator = caller.id === creatorId ? caller : await getUser(creatorId)
   if (!creator) throw new APIError(500, 'Creator not found')
