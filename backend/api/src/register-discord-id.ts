@@ -37,14 +37,15 @@ export const registerdiscordid = authEndpoint(async (req, auth) => {
       replace: true,
     })
     if (!apiKey) throw new APIError(500, "Couldn't make a key for Discord.")
-    // If this Discord account was linked to another Manifold account, that
-    // account's Discord key stops working, so the bot can't keep acting for
-    // it with a key it still holds.
+    // If this Discord account was linked to another Manifold account, the key
+    // that link held stops working, so the bot can't keep acting for it.
+    // Only that key: the other account may have a different, valid link.
     await tx.none(
       `delete from user_api_keys k
        using discord_users d
        where d.discord_user_id = $1 and d.user_id <> $2
-       and k.user_id = d.user_id and k.label = 'discord'`,
+       and k.user_id = d.user_id and k.label = 'discord'
+       and k.key_hash = encode(sha256(convert_to(d.api_key, 'UTF8')), 'hex')`,
       [discordId, auth.uid]
     )
     // Older links of this account held its previous Discord key, which no
