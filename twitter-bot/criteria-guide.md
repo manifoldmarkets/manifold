@@ -86,7 +86,7 @@ If it’s not a prediction at all (an opinion, a joke), decline.
 
 ## Edge cases
 - Say what happens if the event is cancelled or postponed. Default: resolves N/A unless defined in the criteria at market creation.
-- N/A is only for cancelled or postponed events. Never resolve N/A because the outcome became impossible or because no source confirmed it; both are **NO**.
+- N/A is only for cancelled or postponed events. A launch, release or announcement that might or might not happen isn't a scheduled event: if it's postponed or cancelled, that's NO, and the N/A line says "never; this resolves YES or NO". Never resolve N/A because the outcome became impossible or because no source confirmed it; both are **NO**.
 - **Confirmation window.** The outcome has to happen by the deadline, and the market closes for trading at that deadline. How long to wait for proof depends on the source:
   - **News-type events** (demos, launches, announcements, things reported in the press): **7 days** after the deadline, for late reporting of something that happened in time.
   - **Scheduled data** (economic statistics, earnings, filings, certified results): until the **first official release covering the deadline**. Name that release.
@@ -109,7 +109,7 @@ Write every description in this exact format (markdown). Keep each line short an
 - **Measured:** [at a single moment / at any point in the window]
 - **Source:** [primary source], [link if there is one]
 - **Fallback:** [backup source], if the primary is unavailable or changes its method
-- **N/A if:** [the event is cancelled or postponed; impossible or unconfirmed is NO]
+- **N/A if:** [the event is cancelled or postponed; impossible or unconfirmed is NO. If there's no scheduled event to cancel, write exactly: never; this resolves YES or NO]
 - **Definitions:** [only if needed, e.g. what "daily close" means]
 ```
 
@@ -128,7 +128,7 @@ Example:
 - **Measured:** at any point in the window; one qualifying close is enough
 - **Source:** CoinGecko BTC/USD historical data
 - **Fallback:** CoinMarketCap BTC/USD daily close
-- **N/A if:** not applicable; no event to cancel
+- **N/A if:** never; this resolves YES or NO
 - **Definitions:** "daily close" is CoinGecko's closing price for each UTC day; intraday highs don't count
 ```
 
