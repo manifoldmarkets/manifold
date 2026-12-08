@@ -68,12 +68,30 @@ async function postTo(text, tweetId, quoteId) {
   }
 }
 
+// Pacing. X quietly hides accounts whose replies come in bursts (posts show as "This post is
+// unavailable" in threads and don't notify anyone), which is what happened after a day of rapid
+// testing. So the bot posts at most once a minute and 15 times an hour; anything over waits its turn.
+const MIN_GAP_MS = 60_000, PER_HOUR = 15, HOUR_MS = 3_600_000;
+const postTimes = [];
+async function waitForTurn() {
+  for (;;) {
+    const now = Date.now();
+    while (postTimes.length && now - postTimes[0] >= HOUR_MS) postTimes.shift();
+    const sinceLast = now - (postTimes.at(-1) ?? 0);
+    const wait = Math.max(MIN_GAP_MS - sinceLast, postTimes.length >= PER_HOUR ? postTimes[0] + HOUR_MS - now : 0);
+    if (wait <= 0) { postTimes.push(now); return; }
+    console.log(`pacing: waiting ${Math.ceil(wait / 1000)}s before the next post`);
+    await new Promise(r => setTimeout(r, wait));
+  }
+}
+
 async function realReply(text, tweetId, { quote } = {}) {
   if (dryRun) {
     const fakeId = `dry-${Date.now()}`;
     console.log(`[dry run] would reply to ${tweetId} (as ${fakeId}):\n${text}\n`);
     return fakeId;
   }
+  await waitForTurn();
   const logPosted = (id, t) => console.log(`replied ${id} to ${tweetId} (${t.length} chars): ${t.split('\n')[0].slice(0, 80)}`);
   try {
     const res = await postTo(text, tweetId, quote);
