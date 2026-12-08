@@ -19,7 +19,7 @@ const webSearchTool = { type: 'web_search_20250305', name: 'web_search', max_use
 const manifoldSearchTool = {
   name: 'search_manifold',
   description: 'Search Manifold for open markets on a topic. Matches by meaning as well as keywords. ' +
-    'Call it 2-3 times with different phrasings (names, tickers, synonyms) before proposing, and include the deadline year in at least one query. Use names and core nouns ("Musk Tesla CEO 2027"), not the tweet\'s own verbs.',
+    'Every word must match, so use few words. First call: 2-3 key names or nouns, no verbs, no year (e.g. "Musk Tesla CEO"). Then optionally one more with a synonym or the year.',
   input_schema: { type: 'object', properties: { query: { type: 'string', description: 'A few key words, e.g. "Bitcoin 150k 2027"' } }, required: ['query'] },
 };
 const SITE_URL = MANIFOLD_API_URL.replace('://api.', '://');
