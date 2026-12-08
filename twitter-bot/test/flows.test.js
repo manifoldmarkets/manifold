@@ -128,7 +128,7 @@ test('if creating fails, the proposal stays open and a retry uses the same key',
   const key = state.pending[pid].key;
   failCreate = true;
   await assert.rejects(handleMention(state, mention('1', '@AskManifold yes', reply(pid)), [], USERS),
-    e => /Couldn't create the market: Manifold 500/.test(e.tellThem) && /Reply "yes" to try again/.test(e.tellThem));
+    e => /Couldn.t create the market. Manifold had a hiccup/.test(e.tellThem) && !/oops/.test(e.tellThem) && /Reply "yes" to try again/.test(e.tellThem));
   assert.ok(state.pending[pid], 'proposal kept');
   failCreate = false;
   await handleMention(state, mention('1', '@AskManifold yes', reply(pid)), [], USERS);
