@@ -81,3 +81,9 @@ claim with a hedge ("probably", "70%"): keep the claim, drop the confidence | | 
 deadline earlier than today but same year: should decline as passed | | SpaceX launches Starship to orbit by the end of October | | 2026-09-01
 quote with a correction in the note: should follow the note's timeline | elonmusk | Full self-driving everywhere next year | he meant 2027, not 2026 | 2025-12-20
 French: should reply in English and translate the key phrase | | La France gagnera l'Euro 2028
+
+# --- Existing markets (searches the live site) ---
+likely already a market: should link it and ask if theirs is different | | The US will be in a recession in 2027
+likely already a market, different wording: should still find it | | Elon's going to stop being Tesla's CEO before 2028
+close but different deadline: should show the existing market first | | Bitcoin hits $200k by June 2027
+requester says theirs is different: should propose, not block | | Bitcoin hits $200k by June 2027 | I know there's a 2027 one, I want the June deadline

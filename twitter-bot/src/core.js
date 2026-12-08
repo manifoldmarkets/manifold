@@ -14,6 +14,32 @@ export const dryRun = process.env.DRY_RUN === 'true';
 // WEB_SEARCH=false turns off fact-checking searches while drafting (on by default).
 const WEB_SEARCH = process.env.WEB_SEARCH !== 'false';
 const webSearchTool = { type: 'web_search_20250305', name: 'web_search', max_uses: 3 };
+
+// Searching Manifold for markets that already exist, so the bot doesn't make duplicates.
+const manifoldSearchTool = {
+  name: 'search_manifold',
+  description: 'Search Manifold for open markets on a topic. Matches by meaning as well as keywords. ' +
+    'Call it 2-3 times with different phrasings (names, tickers, synonyms) before proposing.',
+  input_schema: { type: 'object', properties: { query: { type: 'string', description: 'A few key words, e.g. "Bitcoin 150k 2027"' } }, required: ['query'] },
+};
+const SITE_URL = MANIFOLD_API_URL.replace('://api.', '://');
+export async function searchManifold(query) {
+  const params = new URLSearchParams({ term: query, filter: 'open', sort: 'score', limit: '8' });
+  // search-markets-full adds meaning-based matches when keywords find little; fall back to the
+  // documented keyword search if it's unavailable.
+  let r = await fetch(`${MANIFOLD_API_URL}/v0/search-markets-full?${params}`);
+  if (!r.ok) r = await fetch(`${MANIFOLD_API_URL}/v0/search-markets?${params}`);
+  if (!r.ok) return `Manifold search failed (${r.status}); treat it as no results.`;
+  const markets = await r.json();
+  if (!markets.length) return 'No open markets found.';
+  return markets.map(m => [
+    `"${m.question}"`,
+    `link: ${m.url ?? `${SITE_URL}/${m.creatorUsername}/${m.slug}`}`,
+    m.closeTime ? `closes ${new Date(m.closeTime).toISOString().slice(0, 10)}` : '',
+    m.outcomeType ? `type ${m.outcomeType}` : '',
+    (m.probability ?? m.prob) != null ? `now ${Math.round((m.probability ?? m.prob) * 100)}%` : '',
+  ].filter(Boolean).join(' | ')).join('\n');
+}
 // LONG_POSTS=true when the bot's X account has Premium: proposals then show the full market
 // description, so the requester sees every rule before saying "yes". Otherwise, 280 characters.
 export const longPosts = process.env.LONG_POSTS === 'true';
@@ -76,15 +102,15 @@ export async function draftMarket(tweetText, tweetUrl, history = [], who = {}) {
   // know from training: whether a person is alive, whether the event already happened, when a game
   // or meeting is scheduled. If a draft comes back with problems, it's sent back once to fix.
   const messages = [{ role: 'user', content }];
-  let search = WEB_SEARCH, searches = 0;
+  let search = WEB_SEARCH, searches = 0, manifoldSearches = 0;
   for (let attempt = 1, rounds = 0; ; rounds++) {
-    if (rounds > 6) throw new Error('Claude kept searching without finishing a draft');
+    if (rounds > 10) throw new Error('Claude kept searching without finishing a draft');
     let res;
     try {
       res = await claude.messages.create({
         model: MODEL,
         max_tokens: 8000, // Claude thinks before answering and that counts too; unused room costs nothing
-        tools: search ? [webSearchTool, draftTool] : [draftTool],
+        tools: search ? [webSearchTool, manifoldSearchTool, draftTool] : [manifoldSearchTool, draftTool],
         tool_choice: { type: 'auto' },
         messages,
       });
@@ -100,11 +126,22 @@ export async function draftMarket(tweetText, tweetUrl, history = [], who = {}) {
     searches += res.content.filter(b => b.type === 'server_tool_use' && b.name === 'web_search').length;
     // A long search can pause the turn; send it back as is so Claude carries on.
     if (res.stop_reason === 'pause_turn') { messages.push({ role: 'assistant', content: res.content }); continue; }
+    // Run any Manifold searches Claude asked for and hand back the results.
+    const lookups = res.content.filter(b => b.type === 'tool_use' && b.name === 'search_manifold');
+    if (lookups.length) {
+      manifoldSearches += lookups.length;
+      const results = await Promise.all(lookups.map(async b => ({
+        type: 'tool_result', tool_use_id: b.id,
+        content: await searchManifold(String(b.input?.query ?? '')).catch(e => `Manifold search failed: ${e.message}`),
+      })));
+      messages.push({ role: 'assistant', content: res.content }, { role: 'user', content: results });
+      continue;
+    }
     const block = res.content.find(b => b.type === 'tool_use' && b.name === 'draft_market');
     if (!block) throw new Error('Claude answered without using the draft form: ' + JSON.stringify(res.content).slice(0, 500));
     const d = block.input;
     const problems = checkDraft(d);
-    if (!problems.length) return Object.defineProperty(d, 'searches', { value: searches, enumerable: false });
+    if (!problems.length) return Object.defineProperties(d, { searches: { value: searches }, manifoldSearches: { value: manifoldSearches } });
     if (attempt === 2) throw new Error(`draft still has problems: ${problems.join('; ')}`);
     attempt++;
     messages.push(
