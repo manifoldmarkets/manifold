@@ -56,6 +56,15 @@ function saveState(s) {
 }
 
 // Posts a reply and returns the new tweet's id.
+// REPLY_MODE=quote posts the bot's answers as quote posts of the requester's tweet instead of
+// replies (X can hide a new automated account's replies in threads and notifications; quote posts
+// go on the bot's timeline and notify the person as "quoted your post"). Replying to the quote
+// post continues the conversation as usual.
+const quoteMode = process.env.REPLY_MODE === 'quote';
+function postTo(text, tweetId) {
+  return quoteMode ? x.v2.tweet(text, { quote_tweet_id: tweetId }) : x.v2.reply(text, tweetId);
+}
+
 async function realReply(text, tweetId) {
   if (dryRun) {
     const fakeId = `dry-${Date.now()}`;
@@ -64,7 +73,7 @@ async function realReply(text, tweetId) {
   }
   const logPosted = (id, t) => console.log(`replied ${id} to ${tweetId} (${t.length} chars): ${t.split('\n')[0].slice(0, 80)}`);
   try {
-    const res = await x.v2.reply(text, tweetId);
+    const res = await postTo(text, tweetId);
     logPosted(res.data.id, text);
     return res.data.id;
   } catch (e) {
@@ -72,7 +81,7 @@ async function realReply(text, tweetId) {
     // so it's different, and try once more.
     if (!/duplicate/i.test(JSON.stringify(e.data ?? e.message))) throw e;
     const time = new Date().toLocaleTimeString('en-US', { timeZone: 'America/New_York', hour: 'numeric', minute: '2-digit' });
-    const res = await x.v2.reply(`${text}\n\n(${time} ET)`, tweetId);
+    const res = await postTo(`${text}\n\n(${time} ET)`, tweetId);
     logPosted(res.data.id, text);
     return res.data.id;
   }
@@ -302,7 +311,7 @@ async function main() {
     }
   }
   console.log(`running as @${me.username}, listening for ${Object.keys(accounts).map(h => '@' + h).join(', ')}, ` +
-    `Manifold ${manifoldIsDev ? 'DEV' : 'PRODUCTION'}${longPosts ? ', long posts' : ''}${dryRun ? ', DRY RUN' : ''}`);
+    `Manifold ${manifoldIsDev ? 'DEV' : 'PRODUCTION'}${quoteMode ? ', quote posts' : ''}${longPosts ? ', long posts' : ''}${dryRun ? ', DRY RUN' : ''}`);
   deps.botId = me.id;
   deps.botName = me.username;
   const state = loadState();
