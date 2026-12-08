@@ -50,7 +50,7 @@ results.forEach(({ t, d, error }, i) => {
   md += `**Tweet** (@${t.author}${t.posted ? `, ${t.posted}` : ''}): ${t.tweet}\n\n`;
   if (t.note) md += `**Requester's note:** ${t.note}\n\n`;
   if (error) { md += `**ERROR:** ${error}\n\n`; return; }
-  md += `**Bot: ${d.action.toUpperCase()}**\n\n`;
+  md += `**Bot: ${d.action.toUpperCase()}** · ${d.searches ?? 0} web search${d.searches === 1 ? '' : 'es'}\n\n`;
   md += '```\n' + formatReply(d) + '\n```\n\n';
   if (d.action === 'propose') md += `**Description:**\n\n${d.description}\n\n`;
 });

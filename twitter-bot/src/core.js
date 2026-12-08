@@ -11,6 +11,9 @@ const {
 } = process.env;
 
 export const dryRun = process.env.DRY_RUN === 'true';
+// WEB_SEARCH=false turns off fact-checking searches while drafting (on by default).
+const WEB_SEARCH = process.env.WEB_SEARCH !== 'false';
+const webSearchTool = { type: 'web_search_20250305', name: 'web_search', max_uses: 3 };
 // LONG_POSTS=true when the bot's X account has Premium: proposals then show the full market
 // description, so the requester sees every rule before saying "yes". Otherwise, 280 characters.
 export const longPosts = process.env.LONG_POSTS === 'true';
@@ -38,7 +41,7 @@ const draftTool = {
       close_date: { type: 'string', description: 'For propose: YYYY-MM-DD, the deadline date (for display).' },
       close_label: { type: 'string', description: 'For propose: the deadline in plain words with its time zone, for the tweet, under 40 chars, e.g. "Nov 7, 2026, 23:59 Dublin (GMT)".' },
       close_time: { type: 'string', description: 'For propose: the exact deadline as ISO 8601 with its UTC offset, matching the Deadline line, e.g. 2026-11-07T23:59:00+00:00. The market closes at this moment.' },
-      initial_prob: { type: 'integer', minimum: 1, maximum: 99, description: 'For propose: starting probability; 50 unless the tweet implies a view.' },
+      initial_prob: { type: 'integer', minimum: 1, maximum: 99, description: 'For propose: starting probability. A probability the tweet states (e.g. 70), otherwise 50.' },
     },
     required: ['action'],
   },
@@ -69,22 +72,41 @@ export async function draftMarket(tweetText, tweetUrl, history = [], who = {}) {
   }
   if (history.length) content += `\n\nRespond again, taking their reply into account. Keep everything they didn't ask to change.`;
 
-  // Ask Claude for a draft. If a proposal comes back with fields missing, send it back once to finish.
+  // Ask Claude for a draft. It can search the web first (up to 3 times) to check facts it can't
+  // know from training: whether a person is alive, whether the event already happened, when a game
+  // or meeting is scheduled. If a draft comes back with problems, it's sent back once to fix.
   const messages = [{ role: 'user', content }];
-  for (let attempt = 1; ; attempt++) {
-    const res = await claude.messages.create({
-      model: MODEL,
-      max_tokens: 8000, // Claude thinks before answering and that counts too; unused room costs nothing
-      tools: [draftTool],
-      tool_choice: { type: 'auto' },
-      messages,
-    });
-    const block = res.content.find(b => b.type === 'tool_use');
-    if (!block) throw new Error('Claude answered without using the draft form: ' + JSON.stringify(res.content));
+  let search = WEB_SEARCH, searches = 0;
+  for (let attempt = 1, rounds = 0; ; rounds++) {
+    if (rounds > 6) throw new Error('Claude kept searching without finishing a draft');
+    let res;
+    try {
+      res = await claude.messages.create({
+        model: MODEL,
+        max_tokens: 8000, // Claude thinks before answering and that counts too; unused room costs nothing
+        tools: search ? [webSearchTool, draftTool] : [draftTool],
+        tool_choice: { type: 'auto' },
+        messages,
+      });
+    } catch (e) {
+      // If web search isn't available for this API key (it has to be enabled for the Anthropic
+      // organisation), draft without it rather than failing.
+      if (search && /web.?search/i.test(e.message)) {
+        console.error('web search unavailable, drafting without it:', e.message);
+        search = false; continue;
+      }
+      throw e;
+    }
+    searches += res.content.filter(b => b.type === 'server_tool_use' && b.name === 'web_search').length;
+    // A long search can pause the turn; send it back as is so Claude carries on.
+    if (res.stop_reason === 'pause_turn') { messages.push({ role: 'assistant', content: res.content }); continue; }
+    const block = res.content.find(b => b.type === 'tool_use' && b.name === 'draft_market');
+    if (!block) throw new Error('Claude answered without using the draft form: ' + JSON.stringify(res.content).slice(0, 500));
     const d = block.input;
     const problems = checkDraft(d);
-    if (!problems.length) return d;
+    if (!problems.length) return Object.defineProperty(d, 'searches', { value: searches, enumerable: false });
     if (attempt === 2) throw new Error(`draft still has problems: ${problems.join('; ')}`);
+    attempt++;
     messages.push(
       { role: 'assistant', content: res.content },
       { role: 'user', content: [{ type: 'tool_result', tool_use_id: block.id, is_error: true,
