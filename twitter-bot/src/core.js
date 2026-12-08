@@ -22,15 +22,18 @@ const manifoldSearchTool = {
     'Every word must match, so use few words. First call: 2-3 key names or nouns, no verbs, no year (e.g. "Musk Tesla CEO"). Then optionally one more with a synonym or the year.',
   input_schema: { type: 'object', properties: { query: { type: 'string', description: 'A few key words, e.g. "Bitcoin 150k 2027"' } }, required: ['query'] },
 };
-const SITE_URL = MANIFOLD_API_URL.replace('://api.', '://');
+// Searching is read-only, so it always uses the live site (where real duplicates are), even when
+// markets are created on dev. MANIFOLD_SEARCH_URL can override it.
+const SEARCH_API_URL = process.env.MANIFOLD_SEARCH_URL || 'https://api.manifold.markets';
+const SITE_URL = SEARCH_API_URL.replace('://api.', '://');
 export async function searchManifold(query) {
   // 20 results: Manifold ranks by popularity, not closeness, so a close match can sit below
   // several popular but unrelated markets on the same person or topic.
   const params = new URLSearchParams({ term: query, filter: 'open', sort: 'score', limit: '20' });
   // search-markets-full adds meaning-based matches when keywords find little; fall back to the
   // documented keyword search if it's unavailable.
-  let r = await fetch(`${MANIFOLD_API_URL}/v0/search-markets-full?${params}`);
-  if (!r.ok) r = await fetch(`${MANIFOLD_API_URL}/v0/search-markets?${params}`);
+  let r = await fetch(`${SEARCH_API_URL}/v0/search-markets-full?${params}`);
+  if (!r.ok) r = await fetch(`${SEARCH_API_URL}/v0/search-markets?${params}`);
   if (!r.ok) return `Manifold search failed (${r.status}); treat it as no results.`;
   const markets = await r.json();
   if (!markets.length) return 'No open markets found.';
