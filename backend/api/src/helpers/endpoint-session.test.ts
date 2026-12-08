@@ -94,8 +94,9 @@ it('covers every admin- route and nothing ordinary', () => {
   expect(requiresSignedInSession('me/private/update')).toBe(false)
   expect(requiresSignedInSession('bet')).toBe(false)
   expect(requiresSignedInSession('market')).toBe(false)
-  // Not listed: their official caller is an admin, whose key lookupUser
-  // refuses before any route check.
+  // Not listed: the perp creation scripts call them with a house account's
+  // key, which lookupUser accepts for 24 hours. Other admin keys are refused
+  // before any route check.
   expect(requiresSignedInSession('create-perp')).toBe(false)
   expect(requiresSignedInSession('get-known-oracle-feeds')).toBe(false)
 })
