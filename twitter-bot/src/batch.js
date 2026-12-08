@@ -20,7 +20,10 @@ const tests = fs.readFileSync(IN, 'utf8')
     const [label, author, tweet, note, posted] = l.split('|').map(s => s?.trim());
     return { label, author: author || 'you', tweet, note: note || '', posted: posted || '' };
   })
-  .filter(t => t.tweet);
+  .filter(t => t.tweet)
+  .map((t, i) => ({ ...t, n: i + 1 }))
+  // BATCH_ONLY=59,60 runs just those tests (numbered as in the full results).
+  .filter(t => !process.env.BATCH_ONLY || process.env.BATCH_ONLY.split(',').map(Number).includes(t.n));
 
 console.log(`Running ${tests.length} tests, ${AT_ONCE} at a time...`);
 const results = new Array(tests.length);
@@ -46,13 +49,18 @@ await Promise.all(Array.from({ length: AT_ONCE }, worker));
 const stamp = new Date().toISOString().replace('T', ' ').slice(0, 16) + ' UTC';
 let md = `# Test results\n\n${stamp} · ${tests.length} tests\n\n`;
 results.forEach(({ t, d, error }, i) => {
-  md += `---\n\n## ${i + 1}. ${t.label}\n\n`;
+  md += `---\n\n## ${t.n}. ${t.label}\n\n`;
   md += `**Tweet** (@${t.author}${t.posted ? `, ${t.posted}` : ''}): ${t.tweet}\n\n`;
   if (t.note) md += `**Requester's note:** ${t.note}\n\n`;
   if (error) { md += `**ERROR:** ${error}\n\n`; return; }
   md += `**Bot: ${d.action.toUpperCase()}** · ${d.searches ?? 0} web search${d.searches === 1 ? '' : 'es'} · ${d.manifoldSearches ?? 0} Manifold search${d.manifoldSearches === 1 ? '' : 'es'}\n\n`;
   md += '```\n' + formatReply(d) + '\n```\n\n';
   if (d.action === 'propose') md += `**Description:**\n\n${d.description}\n\n`;
+  if (d.manifoldLog?.length) {
+    md += `<details><summary>Manifold searches</summary>\n\n`;
+    for (const s of d.manifoldLog) md += `- **"${s.query}"** → ${s.found.join(' · ')}\n`;
+    md += `\n</details>\n\n`;
+  }
 });
 fs.writeFileSync(OUT, md);
 // On Google Cloud (run-batch.sh), the results also go to the log as one line, so they can be

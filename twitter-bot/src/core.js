@@ -19,7 +19,7 @@ const webSearchTool = { type: 'web_search_20250305', name: 'web_search', max_use
 const manifoldSearchTool = {
   name: 'search_manifold',
   description: 'Search Manifold for open markets on a topic. Matches by meaning as well as keywords. ' +
-    'Call it 2-3 times with different phrasings (names, tickers, synonyms) before proposing, and include the deadline year in at least one query.',
+    'Call it 2-3 times with different phrasings (names, tickers, synonyms) before proposing, and include the deadline year in at least one query. Use names and core nouns ("Musk Tesla CEO 2027"), not the tweet\'s own verbs.',
   input_schema: { type: 'object', properties: { query: { type: 'string', description: 'A few key words, e.g. "Bitcoin 150k 2027"' } }, required: ['query'] },
 };
 const SITE_URL = MANIFOLD_API_URL.replace('://api.', '://');
@@ -105,6 +105,7 @@ export async function draftMarket(tweetText, tweetUrl, history = [], who = {}) {
   // or meeting is scheduled. If a draft comes back with problems, it's sent back once to fix.
   const messages = [{ role: 'user', content }];
   let search = WEB_SEARCH, searches = 0, manifoldSearches = 0;
+  const manifoldLog = []; // the queries and what came back, for the test results
   for (let attempt = 1, rounds = 0; ; rounds++) {
     if (rounds > 10) throw new Error('Claude kept searching without finishing a draft');
     let res;
@@ -132,10 +133,12 @@ export async function draftMarket(tweetText, tweetUrl, history = [], who = {}) {
     const lookups = res.content.filter(b => b.type === 'tool_use' && b.name === 'search_manifold');
     if (lookups.length) {
       manifoldSearches += lookups.length;
-      const results = await Promise.all(lookups.map(async b => ({
-        type: 'tool_result', tool_use_id: b.id,
-        content: await searchManifold(String(b.input?.query ?? '')).catch(e => `Manifold search failed: ${e.message}`),
-      })));
+      const results = await Promise.all(lookups.map(async b => {
+        const query = String(b.input?.query ?? '');
+        const content = await searchManifold(query).catch(e => `Manifold search failed: ${e.message}`);
+        manifoldLog.push({ query, found: content.split('\n').map(l => l.split(' | ')[0]).slice(0, 20) });
+        return { type: 'tool_result', tool_use_id: b.id, content };
+      }));
       messages.push({ role: 'assistant', content: res.content }, { role: 'user', content: results });
       continue;
     }
@@ -143,7 +146,7 @@ export async function draftMarket(tweetText, tweetUrl, history = [], who = {}) {
     if (!block) throw new Error('Claude answered without using the draft form: ' + JSON.stringify(res.content).slice(0, 500));
     const d = block.input;
     const problems = checkDraft(d);
-    if (!problems.length) return Object.defineProperties(d, { searches: { value: searches }, manifoldSearches: { value: manifoldSearches } });
+    if (!problems.length) return Object.defineProperties(d, { searches: { value: searches }, manifoldSearches: { value: manifoldSearches }, manifoldLog: { value: manifoldLog } });
     if (attempt === 2) throw new Error(`draft still has problems: ${problems.join('; ')}`);
     attempt++;
     messages.push(

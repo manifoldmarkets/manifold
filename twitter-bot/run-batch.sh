@@ -3,7 +3,8 @@
 # shared Anthropic key, and saves the results to ~/test-results.md in Cloud Shell.
 # Never creates markets or posts anything. It searches the live site for existing markets
 # (read-only), since that's where duplicates would be. Run in Cloud Shell from the twitter-bot folder:
-#   bash run-batch.sh
+#   bash run-batch.sh          (all tests)
+#   bash run-batch.sh 59,60    (just those tests)
 # Uses the image from the last deploy, so run "git pull" and "bash deploy.sh dev" first if the
 # guide or test tweets changed.
 set -euo pipefail
@@ -19,7 +20,7 @@ gcloud run jobs deploy ${JOB} --quiet \
   --image ${IMAGE} --project ${PROJECT} --region ${REGION} \
   --service-account ${SERVICE_ACCOUNT} \
   --set-secrets ANTHROPIC_API_KEY=${ANTHROPIC_SECRET} \
-  --set-env-vars BATCH_TO_LOG=1,MANIFOLD_API_URL=https://api.manifold.markets \
+  --set-env-vars "^|^BATCH_TO_LOG=1|MANIFOLD_API_URL=https://api.manifold.markets|BATCH_ONLY=${1:-}" \
   --command node --args src/batch.js \
   --task-timeout 30m --max-retries 0 --memory 512Mi
 
