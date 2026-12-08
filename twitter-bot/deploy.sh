@@ -47,7 +47,7 @@ gcloud run deploy askmanifold-${ENV} --quiet \
        --project ${PROJECT} \
        --region ${REGION} \
        --service-account ${SERVICE_ACCOUNT} \
-       --set-env-vars "^|^MANIFOLD_API_URL=${MANIFOLD_API_URL}|LONG_POSTS=${LONG_POSTS:-true}|REPLY_MODE=${REPLY_MODE:-quote}|DRY_RUN=false|STRANGER_REPLY=${STRANGER_REPLY:-}" \
+       --set-env-vars "^|^MANIFOLD_API_URL=${MANIFOLD_API_URL}|LONG_POSTS=${LONG_POSTS:-true}|DRY_RUN=false|STRANGER_REPLY=${STRANGER_REPLY:-}" \
        --set-secrets X_API_KEY=X_API_KEY:latest,X_API_SECRET=X_API_SECRET:latest,X_ACCESS_TOKEN=X_ACCESS_TOKEN:latest,X_ACCESS_SECRET=X_ACCESS_SECRET:latest,ACCOUNTS=${ACCOUNTS_SECRET}:latest,ANTHROPIC_API_KEY=${ANTHROPIC_SECRET} \
        --cpu 1 \
        --memory 512Mi \

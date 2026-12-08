@@ -55,24 +55,20 @@ function saveState(s) {
   fs.writeFileSync(STATE_FILE, JSON.stringify(s, null, 2));
 }
 
-// Posts a reply and returns the new tweet's id.
-// REPLY_MODE=quote posts the bot's answers as quote posts of the requester's tweet instead of
-// replies (X can hide a new automated account's replies in threads and notifications; quote posts
-// go on the bot's timeline and notify the person as "quoted your post"). Replying to the quote
-// post continues the conversation as usual.
-const quoteMode = process.env.REPLY_MODE === 'quote';
-async function postTo(text, tweetId) {
-  if (!quoteMode) return x.v2.reply(text, tweetId);
-  try { return await x.v2.tweet(text, { quote_tweet_id: tweetId }); }
+// The "Market's up" message is a quote post of the original prediction, so the finished market
+// sits on the bot's profile next to the tweet it came from. Everything else is a normal reply.
+// If the prediction can't be quoted (a locked account), it's a normal reply too.
+async function postTo(text, tweetId, quoteId) {
+  if (!quoteId) return x.v2.reply(text, tweetId);
+  try { return await x.v2.tweet(text, { quote_tweet_id: quoteId }); }
   catch (e) {
-    // A locked account's posts can't be quoted; answer with a normal reply instead.
     if (isRateLimit(e) || /duplicate/i.test(JSON.stringify(e.data ?? e.message))) throw e;
     console.error('quote post refused, replying instead:', e.message);
     return x.v2.reply(text, tweetId);
   }
 }
 
-async function realReply(text, tweetId) {
+async function realReply(text, tweetId, { quote } = {}) {
   if (dryRun) {
     const fakeId = `dry-${Date.now()}`;
     console.log(`[dry run] would reply to ${tweetId} (as ${fakeId}):\n${text}\n`);
@@ -80,7 +76,7 @@ async function realReply(text, tweetId) {
   }
   const logPosted = (id, t) => console.log(`replied ${id} to ${tweetId} (${t.length} chars): ${t.split('\n')[0].slice(0, 80)}`);
   try {
-    const res = await postTo(text, tweetId);
+    const res = await postTo(text, tweetId, quote);
     logPosted(res.data.id, text);
     return res.data.id;
   } catch (e) {
@@ -88,7 +84,7 @@ async function realReply(text, tweetId) {
     // so it's different, and try once more.
     if (!/duplicate/i.test(JSON.stringify(e.data ?? e.message))) throw e;
     const time = new Date().toLocaleTimeString('en-US', { timeZone: 'America/New_York', hour: 'numeric', minute: '2-digit' });
-    const res = await postTo(`${text}\n\n(${time} ET)`, tweetId);
+    const res = await postTo(`${text}\n\n(${time} ET)`, tweetId, quote);
     logPosted(res.data.id, text);
     return res.data.id;
   }
@@ -187,7 +183,7 @@ export async function handleMention(state, m, includes, users) {
             : /\b5\d\d\b/.test(e.message) ? 'Manifold had a hiccup.' : 'Something went wrong on my end.';
           throw new Failed(e, `Couldn't create the market. ${why} Reply "yes" to try again.`); }
         console.log(`created: ${last.question} -> ${url}`);
-        await reply(`Market's up: ${url}`, m.id);
+        await reply(`Market's up: ${url}`, m.id, { quote: tweetUrl.match(/status\/(\d+)/)?.[1] });
         // Only now: if posting the link failed, the retry finds the proposal, and the same
         // idempotency key gets the existing market's link back instead of a second market.
         delete state.pending[parentRef.id];
@@ -321,7 +317,7 @@ async function main() {
     }
   }
   console.log(`running as @${me.username}, listening for ${Object.keys(accounts).map(h => '@' + h).join(', ')}, ` +
-    `Manifold ${manifoldIsDev ? 'DEV' : 'PRODUCTION'}${quoteMode ? ', quote posts' : ''}${longPosts ? ', long posts' : ''}${dryRun ? ', DRY RUN' : ''}`);
+    `Manifold ${manifoldIsDev ? 'DEV' : 'PRODUCTION'}${longPosts ? ', long posts' : ''}${dryRun ? ', DRY RUN' : ''}`);
   deps.botId = me.id;
   deps.botName = me.username;
   const state = loadState();
