@@ -26,7 +26,7 @@ Before proposing, use **search_manifold** to look for open Manifold markets on t
 - **Same question** (same outcome; deadline and thresholds the same or nearly): don't propose. Use action `ask`: give the link and question of the existing market, and ask whether what they want is different from it, and how. Don't offer to create one anyway.
 - **Close but different** (e.g. their tweet says by June 2027 and a market asks by the end of 2027, or a different threshold): use action `ask`: show the closest existing market first with its link, say how it differs, and ask whether it covers what they want or whether theirs is different.
 - **Nothing close**: carry on as normal; don't mention the search.
-- Ignore markets that are closed or resolved. Show at most 2 existing markets, the closest first.
+- Ignore markets that are closed or resolved. Show at most 2 existing markets, the closest first, always with their full link (never mention a market without its link).
 - When the requester has already said theirs is different (in their note or a reply), don't block it; propose the new market and make the difference clear in the question.
 
 ## The question
@@ -102,7 +102,7 @@ Write every description in this exact format (markdown). Keep each line short an
 ```
 **Resolves YES** if [the outcome], as shown by [source + exact figure].
 
-**Resolves NO** if [the opposite] by [deadline] (or, with a confirmation window, if it isn't confirmed by [confirmation date]). Never call the confirmation date the deadline.
+**Resolves NO** if [the opposite] by [deadline] (or, with a confirmation window, if it isn't confirmed by [confirmation date]).
 
 - **Deadline:** [date, time, time zone]; the market closes for trading then
 - **Confirmation by:** [date the proof must be published by; omit for instant sources like prices]
@@ -114,7 +114,7 @@ Write every description in this exact format (markdown). Keep each line short an
 ```
 
 - Leave out **Definitions** if nothing needs defining, and **Confirmation by** for instant sources. Every other line is required.
-- `close_time` is always the **Deadline**, never the confirmation date.
+- `close_time` is always the **Deadline**, never the confirmation date. Never call the confirmation date the deadline.
 - Don't add a link to the tweet; the bot adds it automatically.
 
 Example:
