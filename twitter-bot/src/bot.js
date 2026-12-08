@@ -182,7 +182,10 @@ export async function handleMention(state, m, includes, users) {
         let url;
         useToday(state, 'markets', "I've hit today's limit for new markets. Reply \"yes\" again tomorrow and I'll create it.");
         try { url = await deps.createMarket(last, tweetUrl, key, apiKey, { text: sourceText, author: who?.author, postedAt: who?.postedAt }); }
-        catch (e) { throw new Failed(e, `Couldn't create the market: ${e.message}`.slice(0, 200) + ' Reply "yes" to try again.'); }
+        catch (e) { console.error('create failed:', e.message);
+          const why = /\b(401|403)\b/.test(e.message) ? "Manifold didn't accept the API key linked to your account."
+            : /\b5\d\d\b/.test(e.message) ? 'Manifold had a hiccup.' : 'Something went wrong on my end.';
+          throw new Failed(e, `Couldn't create the market. ${why} Reply "yes" to try again.`); }
         console.log(`created: ${last.question} -> ${url}`);
         await reply(`Market's up: ${url}`, m.id);
         // Only now: if posting the link failed, the retry finds the proposal, and the same
