@@ -19,12 +19,14 @@ const webSearchTool = { type: 'web_search_20250305', name: 'web_search', max_use
 const manifoldSearchTool = {
   name: 'search_manifold',
   description: 'Search Manifold for open markets on a topic. Matches by meaning as well as keywords. ' +
-    'Call it 2-3 times with different phrasings (names, tickers, synonyms) before proposing.',
+    'Call it 2-3 times with different phrasings (names, tickers, synonyms) before proposing, and include the deadline year in at least one query.',
   input_schema: { type: 'object', properties: { query: { type: 'string', description: 'A few key words, e.g. "Bitcoin 150k 2027"' } }, required: ['query'] },
 };
 const SITE_URL = MANIFOLD_API_URL.replace('://api.', '://');
 export async function searchManifold(query) {
-  const params = new URLSearchParams({ term: query, filter: 'open', sort: 'score', limit: '8' });
+  // 20 results: Manifold ranks by popularity, not closeness, so a close match can sit below
+  // several popular but unrelated markets on the same person or topic.
+  const params = new URLSearchParams({ term: query, filter: 'open', sort: 'score', limit: '20' });
   // search-markets-full adds meaning-based matches when keywords find little; fall back to the
   // documented keyword search if it's unavailable.
   let r = await fetch(`${MANIFOLD_API_URL}/v0/search-markets-full?${params}`);
