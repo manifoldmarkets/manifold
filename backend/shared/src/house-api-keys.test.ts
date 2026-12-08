@@ -15,12 +15,26 @@ import {
 } from 'common/envs/constants'
 import { DEV_CONFIG } from 'common/envs/dev'
 import { PROD_CONFIG } from 'common/envs/prod'
-import { hashApiKey } from 'shared/api-keys'
+import { createApiKey, hashApiKey } from 'shared/api-keys'
 import { PERP_LAUNCH_CREATOR_IDS } from 'shared/perps/launch-manifest'
 import { createSupabaseDirectClient, pgp } from 'shared/supabase/init'
 import { isApiKeyFresh } from 'shared/utils'
 
 describe('house account list', () => {
+  // Changing who may hold a key, or for how long, should be a deliberate edit
+  // here too.
+  it('is exactly these accounts, for 24 hours', () => {
+    expect([...HOUSE_API_KEY_ACCOUNT_IDS].sort()).toEqual(
+      [
+        'IPTOzEqrpkWmEzh6hwvAyY9PqFb2', // ManifoldMarkets (prod)
+        'vuI5upWB8yU00rP7yxj95J2zd952', // ManifoldPolitics (prod)
+        '8lZo8X5lewh4hnCoreI7iSc0GxK2', // ManifoldAI (prod)
+        'MxyCh2xvsFMFywwjg3Az0w4xP5B3', // Dev Manifold (dev)
+      ].sort()
+    )
+    expect(HOUSE_API_KEY_LIFETIME_HOURS).toBe(24)
+  })
+
   it('includes the account the perp creation scripts call with', () => {
     expect(HOUSE_API_KEY_ACCOUNT_IDS).toContain(PERP_LAUNCH_CREATOR_IDS.PROD)
     expect(HOUSE_API_KEY_ACCOUNT_IDS).toContain(PERP_LAUNCH_CREATOR_IDS.DEV)
@@ -34,12 +48,28 @@ describe('house account list', () => {
 
 describe('isApiKeyFresh', () => {
   let db: PGlite
-  const pg = {
-    oneOrNone: async (sql: string, params?: unknown) => {
-      const { rows } = await db.query(pgp.as.format(sql, params))
-      if (rows.length > 1) throw new Error('Multiple rows were not expected.')
-      return rows[0] ?? null
+  const rowsOf = async (sql: string, params?: unknown) =>
+    (await db.query(pgp.as.format(sql, params))).rows
+  const oneOrNone = async (sql: string, params?: unknown) => {
+    const rows = await rowsOf(sql, params)
+    if (rows.length > 1) throw new Error('Multiple rows were not expected.')
+    return rows[0] ?? null
+  }
+  const client = {
+    oneOrNone,
+    one: async (sql: string, params?: unknown) => {
+      const row = await oneOrNone(sql, params)
+      if (!row) throw new Error('No data returned from the query.')
+      return row
     },
+    none: async (sql: string, params?: unknown) => {
+      await rowsOf(sql, params)
+      return null
+    },
+  }
+  const pg = {
+    ...client,
+    tx: (fn: (tx: typeof client) => Promise<unknown>) => fn(client),
   } as unknown as ReturnType<typeof createSupabaseDirectClient>
 
   const addKey = (key: string, hoursAgo: number) =>
@@ -63,6 +93,11 @@ describe('isApiKeyFresh', () => {
       );
       create unique index user_api_keys_user_id_label_key
         on user_api_keys using btree (user_id, label);
+      create table private_users (
+        id text primary key not null,
+        data jsonb not null default '{}'::jsonb
+      );
+      insert into private_users (id) values ('house');
     `)
     await addKey('new', 0)
     await addKey('almost', HOUSE_API_KEY_LIFETIME_HOURS - 1)
@@ -92,18 +127,38 @@ describe('isApiKeyFresh', () => {
     ).toBe(false)
   })
 
-  it('counts from when a key was replaced', async () => {
-    // As REPLACE_KEY in api-keys.ts does: a new hash and a new created_time.
-    await db.query(
-      `update user_api_keys set key_hash = $1, created_time = now()
-       where user_id = 'user-old'`,
-      [hashApiKey('replacement')]
-    )
-    expect(
-      await isApiKeyFresh('replacement', HOUSE_API_KEY_LIFETIME_HOURS, pg)
-    ).toBe(true)
-    expect(await isApiKeyFresh('old', HOUSE_API_KEY_LIFETIME_HOURS, pg)).toBe(
-      false
-    )
+  it('counts from when the settings page made or replaced the key', async () => {
+    const fresh = (key: string | undefined) =>
+      isApiKeyFresh(key ?? 'missing', HOUSE_API_KEY_LIFETIME_HOURS, pg)
+    const age = (label: string, hours: number) =>
+      db.query(
+        `update user_api_keys
+         set created_time = now() - make_interval(hours => $2)
+         where user_id = 'house' and label = $1`,
+        [label, hours]
+      )
+
+    const personal = await createApiKey(pg, 'house', 'personal', {
+      replace: false,
+    })
+    const discord = await createApiKey(pg, 'house', 'discord', {
+      replace: false,
+    })
+    expect(await fresh(personal)).toBe(true)
+    expect(await fresh(discord)).toBe(true)
+
+    await age('personal', HOUSE_API_KEY_LIFETIME_HOURS + 1)
+    await age('discord', HOUSE_API_KEY_LIFETIME_HOURS + 1)
+    expect(await fresh(personal)).toBe(false)
+
+    // Replacing the personal key restarts its clock and kills the old key; the
+    // Discord key keeps its own age.
+    const replacement = await createApiKey(pg, 'house', 'personal', {
+      replace: true,
+    })
+    expect(replacement).not.toBe(personal)
+    expect(await fresh(replacement)).toBe(true)
+    expect(await fresh(personal)).toBe(false)
+    expect(await fresh(discord)).toBe(false)
   })
 })

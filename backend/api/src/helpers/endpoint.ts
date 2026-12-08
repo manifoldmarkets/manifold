@@ -202,20 +202,20 @@ const lookupUserInner = async (creds: Credentials): Promise<AuthedUser> => {
           'No private user exists with the provided API key.'
         )
       }
-      if (isStaffId(privateUser.id)) {
-        // Name the account, never the key.
-        if (!isHouseApiKeyAccountId(privateUser.id)) {
-          log.warn('Refused API key for an admin or mod account', {
-            uid: privateUser.id,
-          })
-          throw new APIError(403, STAFF_KEY_REFUSED)
-        }
+      // Name the account, never the key. House keys expire whether or not the
+      // account is still an admin.
+      if (isHouseApiKeyAccountId(privateUser.id)) {
         if (!(await isApiKeyFresh(key, HOUSE_API_KEY_LIFETIME_HOURS))) {
           log.warn('Refused an expired house account API key', {
             uid: privateUser.id,
           })
           throw new APIError(403, HOUSE_KEY_EXPIRED)
         }
+      } else if (isStaffId(privateUser.id)) {
+        log.warn('Refused API key for an admin or mod account', {
+          uid: privateUser.id,
+        })
+        throw new APIError(403, STAFF_KEY_REFUSED)
       }
       return { uid: privateUser.id, creds: { privateUser, ...creds } }
     }

@@ -21,7 +21,8 @@ jest.mock('common/envs/constants', () => ({
   isAdminId: (id: string) => id === 'admin' || id === 'house',
   isModId: (id: string) => id === 'mod',
   isSweepstakesModId: (id: string) => id === 'sweepstakes-mod',
-  isHouseApiKeyAccountId: (id: string) => id === 'house',
+  isHouseApiKeyAccountId: (id: string) =>
+    id === 'house' || id === 'house-not-admin',
 }))
 
 import type { Request, Response } from 'express'
@@ -42,6 +43,7 @@ const KEYS: Record<string, string> = {
   'key-mod': 'mod',
   'key-sweepstakes-mod': 'sweepstakes-mod',
   'key-house': 'house',
+  'key-house-not-admin': 'house-not-admin',
 }
 const REFUSED = expect.objectContaining({
   code: 403,
@@ -124,6 +126,14 @@ describe('house accounts', () => {
     expect(JSON.stringify(jest.mocked(log.warn).mock.calls)).not.toContain(
       'key-house'
     )
+  })
+
+  it('expire even if the account is no longer an admin', async () => {
+    await expect(lookup('Key key-house-not-admin')).resolves.toMatchObject({
+      uid: 'house-not-admin',
+    })
+    jest.mocked(isApiKeyFresh).mockResolvedValue(false)
+    await expect(lookup('Key key-house-not-admin')).rejects.toEqual(EXPIRED)
   })
 
   it("still can't call the signed-in-session routes", async () => {
