@@ -127,7 +127,7 @@ describe('isApiKeyFresh', () => {
     ).toBe(false)
   })
 
-  it('counts from when the settings page made or replaced the key', async () => {
+  it('counts from when createApiKey made or replaced the key', async () => {
     const fresh = (key: string | undefined) =>
       isApiKeyFresh(key ?? 'missing', HOUSE_API_KEY_LIFETIME_HOURS, pg)
     const age = (label: string, hours: number) =>
@@ -137,6 +137,14 @@ describe('isApiKeyFresh', () => {
          where user_id = 'house' and label = $1`,
         [label, hours]
       )
+    const row = async (label: string) =>
+      (
+        await db.query(
+          `select key_hash, created_time from user_api_keys
+           where user_id = 'house' and label = $1`,
+          [label]
+        )
+      ).rows[0]
 
     const personal = await createApiKey(pg, 'house', 'personal', {
       replace: false,
@@ -151,14 +159,16 @@ describe('isApiKeyFresh', () => {
     await age('discord', HOUSE_API_KEY_LIFETIME_HOURS + 1)
     expect(await fresh(personal)).toBe(false)
 
-    // Replacing the personal key restarts its clock and kills the old key; the
-    // Discord key keeps its own age.
+    // Replacing the personal key restarts its clock and kills the old key. The
+    // Discord row is left exactly as it was: same key, same age.
+    const discordBefore = await row('discord')
     const replacement = await createApiKey(pg, 'house', 'personal', {
       replace: true,
     })
     expect(replacement).not.toBe(personal)
     expect(await fresh(replacement)).toBe(true)
     expect(await fresh(personal)).toBe(false)
+    expect(await row('discord')).toEqual(discordBefore)
     expect(await fresh(discord)).toBe(false)
   })
 })
