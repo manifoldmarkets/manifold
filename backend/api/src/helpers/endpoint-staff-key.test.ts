@@ -14,17 +14,20 @@ jest.mock('shared/utils', () => ({
     error: jest.fn(),
   }),
   getUnbannedPrivateUserByKey: jest.fn(),
+  isApiKeyFresh: jest.fn(),
 }))
 jest.mock('common/envs/constants', () => ({
   ...jest.requireActual('common/envs/constants'),
-  isAdminId: (id: string) => id === 'admin',
+  isAdminId: (id: string) => id === 'admin' || id === 'house',
   isModId: (id: string) => id === 'mod',
   isSweepstakesModId: (id: string) => id === 'sweepstakes-mod',
+  isHouseApiKeyAccountId: (id: string) => id === 'house',
 }))
 
 import type { Request, Response } from 'express'
 import type { APIPath } from 'common/api/schema'
-import { getUnbannedPrivateUserByKey, log } from 'shared/utils'
+import { HOUSE_API_KEY_LIFETIME_HOURS } from 'common/envs/constants'
+import { getUnbannedPrivateUserByKey, isApiKeyFresh, log } from 'shared/utils'
 import {
   type APIHandler,
   lookupUser,
@@ -38,10 +41,15 @@ const KEYS: Record<string, string> = {
   'key-admin': 'admin',
   'key-mod': 'mod',
   'key-sweepstakes-mod': 'sweepstakes-mod',
+  'key-house': 'house',
 }
 const REFUSED = expect.objectContaining({
   code: 403,
   message: expect.stringContaining("Admin and mod accounts can't use API keys"),
+})
+const EXPIRED = expect.objectContaining({
+  code: 403,
+  message: expect.stringContaining('House account API keys work for'),
 })
 
 const request = (authorization: string, query: Record<string, unknown> = {}) =>
@@ -83,6 +91,52 @@ beforeEach(() => {
     .mockImplementation(async (key: string) =>
       KEYS[key] ? ({ id: KEYS[key] } as never) : null
     )
+  jest.mocked(isApiKeyFresh).mockResolvedValue(true)
+})
+
+describe('house accounts', () => {
+  it('accept a key made within the lifetime, with admin powers', async () => {
+    const authed = await lookup('Key key-house')
+    expect(authed.uid).toBe('house')
+    expect(isApiKeyFresh).toHaveBeenCalledWith(
+      'key-house',
+      HOUSE_API_KEY_LIFETIME_HOURS
+    )
+
+    const { handler, next } = await call('me', 'Key key-house')
+    expect(next).not.toHaveBeenCalled()
+    expect(handler).toHaveBeenCalledTimes(1)
+  })
+
+  it('refuse an expired key, also where anonymous calls are allowed', async () => {
+    jest.mocked(isApiKeyFresh).mockResolvedValue(false)
+    await expect(lookup('Key key-house')).rejects.toEqual(EXPIRED)
+
+    for (const route of ['me', 'comments'] as const) {
+      const { handler, next } = await call(route, 'Key key-house')
+      expect(handler).not.toHaveBeenCalled()
+      expect(next).toHaveBeenCalledWith(EXPIRED)
+    }
+    expect(log.warn).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({ uid: 'house' })
+    )
+    expect(JSON.stringify(jest.mocked(log.warn).mock.calls)).not.toContain(
+      'key-house'
+    )
+  })
+
+  it("still can't call the signed-in-session routes", async () => {
+    const { handler, next } = await call('admin-delete-user', 'Key key-house')
+    expect(handler).not.toHaveBeenCalled()
+    expect(next).toHaveBeenCalledWith(expect.objectContaining({ code: 403 }))
+  })
+
+  it("don't add a query for anyone else's key", async () => {
+    await lookup('Key key-user')
+    await expect(lookup('Key key-admin')).rejects.toEqual(REFUSED)
+    expect(isApiKeyFresh).not.toHaveBeenCalled()
+  })
 })
 
 it("accepts an ordinary account's key", async () => {

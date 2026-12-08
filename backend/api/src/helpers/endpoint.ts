@@ -11,8 +11,19 @@ import {
   ValidatedAPIParams,
 } from 'common/api/schema'
 import { PrivateUser } from 'common/user'
-import { isAdminId, isModId, isSweepstakesModId } from 'common/envs/constants'
-import { getUnbannedPrivateUserByKey, log, LOCAL_ONLY } from 'shared/utils'
+import {
+  HOUSE_API_KEY_LIFETIME_HOURS,
+  isAdminId,
+  isHouseApiKeyAccountId,
+  isModId,
+  isSweepstakesModId,
+} from 'common/envs/constants'
+import {
+  getUnbannedPrivateUserByKey,
+  isApiKeyFresh,
+  log,
+  LOCAL_ONLY,
+} from 'shared/utils'
 export { APIError } from 'common//api/utils'
 
 export type Json = Record<string, unknown> | Json[]
@@ -48,8 +59,8 @@ export const requireSignedInSession = (auth: AuthedUser, action: string) => {
 // money or goods go, write identity or prize eligibility status, or are admin
 // switches with site-wide effect. Handlers keep their own role checks; this is
 // on top of them. Ordinary routes (create a market, bet, comment) still take
-// keys from ordinary accounts. Admin and mod accounts can't use keys at all:
-// lookupUser refuses them (see isStaffId).
+// keys from ordinary accounts. Admin and mod accounts can't use keys at all
+// (see isStaffId), except the house accounts' short-lived ones.
 export const requiresSignedInSession = (name: APIPath) =>
   name.startsWith('admin-') || SIGNED_IN_SESSION_ONLY.has(name)
 
@@ -71,8 +82,8 @@ const SIGNED_IN_SESSION_ONLY: ReadonlySet<APIPath> = new Set<APIPath>([
   'toggle-system-trading-status',
   'super-ban-user',
   // Other admin-only routes without the admin- prefix. create-perp and
-  // get-known-oracle-feeds aren't listed, but their official caller is an
-  // admin account, so lookupUser refuses its key anyway.
+  // get-known-oracle-feeds stay open to keys: the perp creation scripts call
+  // them with a short-lived key for the official Manifold account.
   'anonymize-user',
   'manalink',
   'internal-write-oracle-price',
@@ -94,14 +105,18 @@ const SIGNED_IN_SESSION_ONLY: ReadonlySet<APIPath> = new Set<APIPath>([
 
 // Many handlers grant admin or mod powers by user id alone, so a key that
 // belongs to one of those accounts would carry the powers with it. Staff sign
-// in on the website; bots run on separate, ordinary accounts.
+// in on the website; bots run on separate, ordinary accounts. The house
+// accounts in HOUSE_API_KEY_ACCOUNT_IDS run local scripts, so their keys work
+// for HOUSE_API_KEY_LIFETIME_HOURS after they're made.
 const isStaffId = (userId: string) =>
   isAdminId(userId) || isModId(userId) || isSweepstakesModId(userId)
 
 const STAFF_KEY_REFUSED =
   "Admin and mod accounts can't use API keys. Sign in on the website, or use a separate account for bots."
+const HOUSE_KEY_EXPIRED = `House account API keys work for ${HOUSE_API_KEY_LIFETIME_HOURS} hours. Make a new one in settings.`
 
-// lookupUser throws 403 only for valid credentials it refuses (a staff key).
+// lookupUser throws 403 only for valid credentials it refuses (a staff key, or
+// an expired house key).
 // Say so even on routes that allow anonymous calls, rather than quietly
 // answering as signed out. Missing or unknown credentials stay anonymous there.
 const isRefusedCredential = (e: unknown) =>
@@ -189,10 +204,18 @@ const lookupUserInner = async (creds: Credentials): Promise<AuthedUser> => {
       }
       if (isStaffId(privateUser.id)) {
         // Name the account, never the key.
-        log.warn('Refused API key for an admin or mod account', {
-          uid: privateUser.id,
-        })
-        throw new APIError(403, STAFF_KEY_REFUSED)
+        if (!isHouseApiKeyAccountId(privateUser.id)) {
+          log.warn('Refused API key for an admin or mod account', {
+            uid: privateUser.id,
+          })
+          throw new APIError(403, STAFF_KEY_REFUSED)
+        }
+        if (!(await isApiKeyFresh(key, HOUSE_API_KEY_LIFETIME_HOURS))) {
+          log.warn('Refused an expired house account API key', {
+            uid: privateUser.id,
+          })
+          throw new APIError(403, HOUSE_KEY_EXPIRED)
+        }
       }
       return { uid: privateUser.id, creds: { privateUser, ...creds } }
     }

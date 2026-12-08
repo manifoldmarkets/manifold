@@ -354,6 +354,22 @@ export const getUnbannedPrivateUserByKey = async (
   )
 }
 
+// True when the key exists and was made (or last replaced) less than `hours`
+// ago, by the database's clock.
+export const isApiKeyFresh = async (
+  apiKey: string,
+  hours: number,
+  pg: SupabaseDirectClient = createSupabaseDirectClient()
+) => {
+  const row = await pg.oneOrNone<{ fresh: boolean }>(
+    `select created_time > now() - make_interval(hours => $2) as fresh
+       from user_api_keys
+       where key_hash = $1`,
+    [hashApiKey(apiKey), hours]
+  )
+  return row?.fresh === true
+}
+
 export const getPrivateUsersNotSent = async (
   preference: 'trending_markets' | 'profit_loss_updates',
   limit: number,
