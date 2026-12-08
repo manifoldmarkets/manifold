@@ -61,8 +61,15 @@ function saveState(s) {
 // go on the bot's timeline and notify the person as "quoted your post"). Replying to the quote
 // post continues the conversation as usual.
 const quoteMode = process.env.REPLY_MODE === 'quote';
-function postTo(text, tweetId) {
-  return quoteMode ? x.v2.tweet(text, { quote_tweet_id: tweetId }) : x.v2.reply(text, tweetId);
+async function postTo(text, tweetId) {
+  if (!quoteMode) return x.v2.reply(text, tweetId);
+  try { return await x.v2.tweet(text, { quote_tweet_id: tweetId }); }
+  catch (e) {
+    // A locked account's posts can't be quoted; answer with a normal reply instead.
+    if (isRateLimit(e) || /duplicate/i.test(JSON.stringify(e.data ?? e.message))) throw e;
+    console.error('quote post refused, replying instead:', e.message);
+    return x.v2.reply(text, tweetId);
+  }
 }
 
 async function realReply(text, tweetId) {
