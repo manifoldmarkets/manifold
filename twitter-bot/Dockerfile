@@ -6,7 +6,7 @@ COPY package.json package-lock.json ./
 RUN npm ci --omit=dev
 
 COPY src ./src
-COPY criteria-guide.md ./
+COPY criteria-guide.md test-tweets.txt ./
 
 # Run as the unprivileged "node" user, which needs to write state.json in /app.
 RUN chown node:node /app

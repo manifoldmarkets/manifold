@@ -55,4 +55,7 @@ results.forEach(({ t, d, error }, i) => {
   if (d.action === 'propose') md += `**Description:**\n\n${d.description}\n\n`;
 });
 fs.writeFileSync(OUT, md);
+// On Google Cloud (run-batch.sh), the results also go to the log as one line, so they can be
+// downloaded from Cloud Shell afterward.
+if (process.env.BATCH_TO_LOG) console.log(JSON.stringify({ message: 'BATCH_RESULTS', results: md }));
 console.log(`\nDone. Results are in test-results.md`);

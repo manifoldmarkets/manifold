@@ -63,3 +63,21 @@ real: four chained claims + "as a result" | LiquidData | Hot Take: Not only will
 real: no deadline; claimant is the company (no SpaceX-announcement option, no invented %) | elonmusk | Every child in America will receive two SpaceX shares, one from the company and one from me personally | | 2026-11-26
 real: same, with the author's own timeline from the thread | elonmusk | Every child in America will receive two SpaceX shares, one from the company and one from me personally | Start with the company's share. From his thread: "The share from SpaceX will be transferred next month. The share directly from me will be transferred when my lockup expires in June next year." | 2026-11-26
 vague word, no number: open question, no invented % options | | Bitcoin is going to crash soon
+
+# --- Outliers (Dec 8) ---
+"never": no deadline, can't resolve YES early: should ask for a deadline | | AI will never write a novel people actually want to read
+"always"/ongoing claim: should ask or decline | | Bitcoin will always come back to its all-time high
+range: two thresholds, should ask which or make it a range market (yes/no) | | ETH will trade between 3k and 5k for all of 2027
+percentage of a vague base: should ask what the base is | | Unemployment goes up 20% next year
+other currency: keep EUR, source must be EUR-based | | The euro will be worth more than $1.30 by the end of 2027
+tweet is a question, not a claim: should ask which side they're predicting | | Will Apple buy Perplexity in 2027?
+several unrelated predictions in one tweet: should ask which one | | 2027 predictions: BTC 300k, Tesla 5T market cap, and the Lakers win the title
+prediction about a private person: should decline (policy) | | My neighbor Dave is definitely getting divorced by spring
+prediction about the bot or Manifold itself: should handle normally | | Manifold will have 1 million users by the end of 2027
+sports with a specific game: date from the schedule isn't knowable, should ask or use "this season" | | The Chiefs beat the Bills by 10+ next week
+very short, emoji-heavy: should ask what's predicted | | 🚀🚀🚀 $DOGE 1 🚀
+time without a zone: should state ET or ask | | Apple stock opens above $300 tomorrow
+claim with a hedge ("probably", "70%"): keep the claim, drop the confidence | | 70% chance the Fed cuts rates in January
+deadline earlier than today but same year: should decline as passed | | SpaceX launches Starship to orbit by the end of October | | 2026-09-01
+quote with a correction in the note: should follow the note's timeline | elonmusk | Full self-driving everywhere next year | he meant 2027, not 2026 | 2025-12-20
+French: should reply in English and translate the key phrase | | La France gagnera l'Euro 2028
