@@ -20,6 +20,7 @@ import {
   getDockURLForUser,
   getOverlayURLForUser,
   linkTwitchAccountRedirect,
+  TWITCH_LINKING_PAUSED_MESSAGE,
   updateBotEnabledForUser,
 } from 'web/lib/twitch/link-twitch-account'
 import { copyToClipboard } from 'web/lib/util/copy'
@@ -77,9 +78,9 @@ function ButtonGetStarted(props: {
 
       setLoading(true)
 
-      linkTwitchAccountRedirect(user, privateUser).then(() => {
-        setLoading(false)
-      })
+      linkTwitchAccountRedirect(user, privateUser)
+        .catch((e) => toast.error(e instanceof Error ? e.message : String(e)))
+        .finally(() => setLoading(false))
     }
   }, [user, privateUser, waitingForUser])
 
@@ -100,7 +101,11 @@ function ButtonGetStarted(props: {
       await promise
     } catch (e) {
       console.error(e)
-      toast.error('Failed to sign up. Please try again later.')
+      toast.error(
+        e instanceof Error && e.message === TWITCH_LINKING_PAUSED_MESSAGE
+          ? e.message
+          : 'Failed to sign up. Please try again later.'
+      )
     } finally {
       setLoading(false)
     }

@@ -2,7 +2,11 @@ import { createSupabaseDirectClient } from 'shared/supabase/init'
 import { updateUser } from 'shared/supabase/users'
 import { FieldVal } from 'shared/supabase/utils'
 import { getUser, log } from 'shared/utils'
-import { APIError, APIHandler } from './helpers/endpoint'
+import {
+  APIError,
+  APIHandler,
+  requireSignedInSession,
+} from './helpers/endpoint'
 import { throwErrorIfNotAdmin } from 'shared/helpers/auth'
 import { isAdminId } from 'common/envs/constants'
 
@@ -15,6 +19,7 @@ export const adminSetBonusEligibility: APIHandler<
   const { userId, bonusEligibility } = body
 
   throwErrorIfNotAdmin(auth.uid)
+  requireSignedInSession(auth, 'change bonus eligibility')
 
   if (isAdminId(userId)) {
     throw new APIError(403, 'Cannot modify admin account bonus eligibility')

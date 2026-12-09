@@ -1,0 +1,27 @@
+{
+  "data": [
+    {
+      "id": 2798561,
+      "season": 2025,
+      "date": "2026-03-17T22:40:00.000Z",
+      "status": "post",
+      "status_state": "final",
+      "period": 2,
+      "period_detail": "Final",
+      "home_score": 86,
+      "away_score": 83,
+      "home_team": {
+        "id": 201,
+        "full_name": "Howard Bison",
+        "conference_id": 17,
+        "abbreviation": "HOW"
+      },
+      "visitor_team": {
+        "id": 37,
+        "full_name": "UMBC Retrievers",
+        "conference_id": 3,
+        "abbreviation": "UMBC"
+      }
+    }
+  ]
+}

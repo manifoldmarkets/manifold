@@ -7,7 +7,7 @@ import {
   updateSeasonStatus,
   getEffectiveCurrentSeason,
 } from 'shared/supabase/leagues'
-import { LEAGUES_START } from 'common/leagues'
+import { LEAGUES_START, seasonCountsPerpProfit } from 'common/leagues'
 import { generateNextSeason, insertBots } from 'shared/generate-leagues'
 import { sendEndOfSeasonNotificationsAndBonuses } from 'shared/payout-leagues'
 import { updateLeague } from './update-league'
@@ -15,6 +15,7 @@ import { updateLeagueRanks } from './update-league-ranks'
 import { log } from 'shared/utils'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
 import { HOUR_MS } from 'common/util/time'
+import { isPerpLeagueCutoffSettled } from 'shared/perps/season-profit'
 import * as dayjs from 'dayjs'
 import * as utc from 'dayjs/plugin/utc'
 import * as timezone from 'dayjs/plugin/timezone'
@@ -66,6 +67,17 @@ export async function autoLeaguesCycle() {
 
   // Check if the season end time has passed and it is currently active.
   if (now >= seasonInfo.end_time && seasonInfo.status === 'active') {
+    // The first season with perp scoring also needs settled positions to
+    // assign its members. Check before opening the payout transaction.
+    if (
+      seasonCountsPerpProfit(currentSeason + 1) &&
+      !(await isPerpLeagueCutoffSettled(pg, seasonInfo.end_time))
+    ) {
+      log(
+        `Season ${currentSeason} cutoff is still settling. Retrying next cycle.`
+      )
+      return
+    }
     log(`Season ${currentSeason} end time has passed. Processing rollover...`)
     let nextSeason: number | undefined // Declare outside to use in success log
     // Wrap the sequence in a transaction
@@ -75,7 +87,13 @@ export async function autoLeaguesCycle() {
         `Updating season ${currentSeason} status to 'processing' within transaction.`,
         { season: currentSeason }
       )
-      await updateSeasonStatus(tx, currentSeason, 'processing')
+      const claimed = await tx.oneOrNone(
+        `update leagues_season_end_times set status = 'processing'
+         where season = $1 and status = 'active' and end_time <= clock_timestamp()
+         returning season`,
+        [currentSeason]
+      )
+      if (!claimed) return
 
       // 2. Run final league updates for the season
       log(
@@ -138,6 +156,7 @@ export async function autoLeaguesCycle() {
       await updateSeasonStatus(tx, currentSeason, 'complete')
     })
 
+    if (nextSeason === undefined) return
     // If the transaction succeeded:
     log(
       `Season ${currentSeason} rollover transaction complete. Season ${

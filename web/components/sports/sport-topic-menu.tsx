@@ -27,10 +27,15 @@ import { firebaseLogin } from 'web/lib/firebase/users'
  * Follow or block the topic behind a sports page. The button says which you
  * do now (Follow, Following, Blocked); its menu does either, and says what
  * each does. Blocking unfollows. Signed-out visitors get the sign-in prompt.
- * Icon-only on phones, where the heading needs the room.
+ * Icon-only on phones, where the heading needs the room. In a sports page's
+ * toolbar it's icon-only everywhere, styled like the tools beside it.
  */
-export function SportTopicMenu(props: { topic: Group }) {
+export function SportTopicMenu(props: {
+  topic: Group
+  variant?: 'button' | 'toolbar'
+}) {
   const { topic } = props
+  const toolbar = props.variant === 'toolbar'
   const user = useUser()
   const privateUser = usePrivateUser()
   const { isFollowing, setIsFollowing, loadFailed, reload } =
@@ -158,10 +163,20 @@ export function SportTopicMenu(props: { topic: Group }) {
       anchor={{ to: 'bottom end', gap: 8, padding: 8 }}
       buttonContent={(open) => (
         <span
+          title={toolbar ? `${state}: follow or block ${name}` : undefined}
           className={clsx(
-            'flex min-h-[40px] min-w-[40px] shrink-0 items-center justify-center gap-1 rounded-md border px-2.5 text-sm font-medium transition-colors sm:px-3',
+            'flex shrink-0 items-center justify-center transition-colors',
+            toolbar
+              ? 'h-9 gap-0.5 rounded-lg pl-2 pr-1'
+              : 'min-h-[40px] min-w-[40px] gap-1 rounded-md border px-2.5 text-sm font-medium sm:px-3',
             busy && 'opacity-60',
-            blocked
+            toolbar
+              ? blocked
+                ? 'bg-ink-100 text-ink-700 hover:bg-ink-200'
+                : isFollowing
+                ? 'bg-primary-50 text-primary-700 hover:bg-primary-100'
+                : 'text-ink-600 hover:bg-canvas-100'
+              : blocked
               ? 'border-ink-300 bg-ink-100 text-ink-700 hover:bg-ink-200'
               : isFollowing
               ? 'border-primary-300 bg-primary-50 text-primary-700 hover:bg-primary-100'
@@ -169,11 +184,12 @@ export function SportTopicMenu(props: { topic: Group }) {
           )}
         >
           <Icon className="h-4 w-4" aria-hidden />
-          <span className="hidden sm:inline">{state}</span>
+          {!toolbar && <span className="hidden sm:inline">{state}</span>}
           <span className="sr-only">{`${state}: follow or block ${name}`}</span>
           <ChevronDownIcon
             className={clsx(
-              'h-4 w-4 transition-transform',
+              'transition-transform',
+              toolbar ? 'h-3.5 w-3.5' : 'h-4 w-4',
               open && 'rotate-180'
             )}
             aria-hidden

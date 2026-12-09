@@ -31,7 +31,11 @@ import { getPost } from 'shared/supabase/posts'
 import { runTxnInBetQueue, TxnData } from 'shared/txn/run-txn'
 import { getContract, isProd } from 'shared/utils'
 import Stripe from 'stripe'
-import { APIError, APIHandler } from './helpers/endpoint'
+import {
+  APIError,
+  APIHandler,
+  requireSignedInSession,
+} from './helpers/endpoint'
 import { onlyUsersWhoCanPerformAction } from './helpers/rate-limit'
 
 const MAX_ACTIVE_BOOSTS = 5
@@ -81,6 +85,8 @@ export const purchaseContractBoost: APIHandler<'purchase-boost'> =
   if (freeAdminBoost && !isAdminId(userId) && !isModId(userId)) {
     throw new APIError(403, 'Only admins and mods can use free boosts')
   }
+  // A free boost skips the 10,000 mana fee: a signed-in session only.
+  if (freeAdminBoost) requireSignedInSession(auth, 'use a free boost')
 
   // If paying with mana (or admin-free), block when MANA is disabled site-wide
   if (!fundViaCash) {
