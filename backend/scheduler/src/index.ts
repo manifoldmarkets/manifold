@@ -2,8 +2,8 @@ import * as fs from 'fs'
 import * as path from 'path'
 import * as Handlebars from 'handlebars'
 import * as express from 'express'
-import * as basicAuth from 'express-basic-auth'
 import { sortBy } from 'lodash'
+import { createSchedulerConsoleAuth } from './console-auth'
 import { LOCAL_ONLY, isProd, log } from 'shared/utils'
 import { createJobs, getSchedulerJobSet } from './jobs'
 import { MINUTE_MS } from 'common/util/time'
@@ -33,18 +33,15 @@ async function start() {
   }
 
   const app = express()
-  app.use(express.json())
 
   const prod = isProd()
   app.use(
-    basicAuth({
-      users: { admin: process.env.SCHEDULER_AUTH_PASSWORD ?? '' },
-      challenge: true,
-      realm: prod
-        ? 'scheduler.manifold.markets'
-        : 'scheduler.dev.manifold.markets',
-    })
+    createSchedulerConsoleAuth(
+      process.env.SCHEDULER_AUTH_PASSWORD,
+      prod ? 'scheduler.manifold.markets' : 'scheduler.dev.manifold.markets'
+    )
   )
+  app.use(express.json())
 
   const jobSet = getSchedulerJobSet()
   const jobs = createJobs(jobSet)
