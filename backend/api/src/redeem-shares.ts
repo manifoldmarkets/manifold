@@ -72,26 +72,30 @@ export const redeemShares = async (
         (bets) => sumBy(bets, (b) => b.shares)
       )
       const allShares = Object.values(answersToSharesIn)
-      // The complete sets in the stored bets. The bets of the request under
-      // way are not all stored yet, and it may be selling out of those very
-      // sets, or have had them redeemed already for this trader as a maker.
-      // So no more sets are redeemed than the trader holds once the request's
-      // bets still to be written are counted: redeeming the stored number as
+      // The complete sets in the stored bets are the ceiling for this call.
+      // But the bets of the request under way are not all stored yet, and it
+      // may be selling out of those very sets, or have had them redeemed
+      // already for this trader as a maker: redeeming the stored number as
       // well as writing a sale paid for the same shares twice and left a
-      // negative position. What this bounds is the position the request
-      // leaves, which is never below nothing. It is not a bound on what the
-      // same request had redeemed before: over the legs of a multi-bet more
-      // can be redeemed than was, all of it held.
+      // negative position. A redemption sells one YES share in every bucket
+      // per set, so it is also capped at the YES shares held in the scarcest
+      // bucket once the request's bets still to be written are counted. Only
+      // YES shares count there: a pending NO fill backs no YES sale. This
+      // bounds the position the request leaves, not what the same request
+      // redeemed in earlier legs: over the legs of a multi-bet more can be
+      // redeemed than main did, all of it held.
       const setsInStoredBets = min(allShares) ?? 0
-      const pendingBets = [...newBets, ...otherPendingBets].filter(
-        (bet) => bet.userId === userId
+      const pendingYesBets = [...newBets, ...otherPendingBets].filter(
+        (bet) => bet.userId === userId && bet.outcome === 'YES'
       )
       const setsAfterThisTrade = Math.min(
         ...contract.answers.map(
           (answer) =>
-            (answersToSharesIn[answer.id] ?? 0) +
+            sumBy(userNonRedemptionBetsByAnswer[answer.id], (bet) =>
+              bet.outcome === 'YES' ? bet.shares : 0
+            ) +
             sumBy(
-              pendingBets.filter((bet) => bet.answerId === answer.id),
+              pendingYesBets.filter((bet) => bet.answerId === answer.id),
               (bet) => bet.shares
             )
         )

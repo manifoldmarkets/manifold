@@ -597,6 +597,57 @@ describe('a holder of ten complete sets on a numeric market', () => {
     expectSound(before, after)
   })
 
+  it('excludes a pending NO fill when redeeming YES sets for the taker', async () => {
+    const [a] = await seedMarket({ ...market, probs: [0.25, 0.25, 0.25, 0.25] })
+    await seedPosition(
+      SELLER,
+      [10, 30, 30, 30].map((n) => ({ YES: [n] }))
+    )
+    await seedOrder(SELLER, a, 'NO', 0.25, 6)
+    const before = await snapshot()
+
+    await buy(a, 2)
+
+    const after = await snapshot()
+    // The maker pass redeems the original ten sets. Only the YES purchase
+    // can fund another redemption while the matching NO fill is pending.
+    expect(after.shares(SELLER, a, 'YES')).toBeCloseTo(0, 9)
+    expectSound(before, after)
+  })
+
+  it('caps basket redemptions at the YES sets held after three self-fills', async () => {
+    const ids = await seedMarket({ ...market, probs: [0.25, 0.25, 0.25, 0.25] })
+    await seedPosition(
+      SELLER,
+      [30, 10, 20, 30].map((n) => ({ YES: [n] }))
+    )
+    const basket = ids.slice(0, 3)
+    for (const id of basket) await seedOrder(SELLER, id, 'NO', 0.25, 6)
+    const before = await snapshot()
+
+    await buySeveral(basket, 6)
+
+    const after = await snapshot()
+    expect({
+      yesInB: after.shares(SELLER, ids[1], 'YES'),
+      noFills: basket.map((id) => Math.round(after.shares(SELLER, id, 'NO'))),
+    }).toEqual({ yesInB: expect.closeTo(0, 9), noFills: [8, 8, 8] })
+
+    const positions = await rows<{ available: number; redeemed: number }>(
+      `select sum(shares) filter (where data->>'isAutoRedemption' is distinct from 'true') as available,
+              -coalesce(sum(shares) filter (where data->>'isAutoRedemption' = 'true'), 0) as redeemed
+       from contract_bets where contract_id = $1 and user_id = $2 and outcome = 'YES'
+       group by answer_id`,
+      [MARKET, SELLER]
+    )
+    // Each redeemed set has one sale per bucket. All other YES rows are
+    // the starting holdings and the purchases that can back those sales.
+    const setsRedeemed = sumBy(positions, 'redeemed') / ids.length
+    const availableSets = Math.min(...positions.map((p) => p.available))
+    expect(setsRedeemed).toBeLessThanOrEqual(availableSets + 1e-9)
+    expectSound(before, after)
+  })
+
   // A multi-sell writes one bucket's sale at a time. Here the first sale
   // fills the seller's own order, which puts f shares back in that bucket,
   // and the second sale is still to be written. Before: the seller's sets
