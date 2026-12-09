@@ -6,10 +6,8 @@
 // `yarn test`. Without it these tests are skipped. To install it:
 //   npm ci --prefix backend/scripts/tests/runtime --ignore-scripts
 //
-// Only the loader and TipTap's own StarterKit are loaded here, not the site's
-// editor: with a `window` in place the site's modules would start their
-// browser clients. rich-content-render.test.tsx holds the site's full list of
-// extensions to the same loader, against its schema.
+// Import the site's extensions before installing a window so its modules
+// don't start their browser clients.
 //
 // Run: `yarn test:editor` at the repo root or in web/. For this file alone,
 // from web/:
@@ -18,7 +16,8 @@ import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import type { Content, Editor, JSONContent } from '@tiptap/core'
+import type { Content, Editor, Extensions, JSONContent } from '@tiptap/core'
+import { editorExtensions } from 'web/components/widgets/editor'
 
 const jsdomPath = join(
   __dirname,
@@ -31,8 +30,7 @@ const skip = existsSync(jsdomPath)
 type Dom = { window: Window & typeof globalThis }
 type Jsdom = { JSDOM: new (html: string, options?: object) => Dom }
 
-// ProseMirror reads these as globals, some of them as soon as it is loaded,
-// so the DOM goes in first and the editor is loaded after it.
+// ProseMirror needs these globals to mount an editor view.
 const DOM_GLOBALS = [
   'document',
   'navigator',
@@ -48,7 +46,7 @@ const DOM_GLOBALS = [
   'cancelAnimationFrame',
 ]
 
-const setUp = () => {
+const setUp = (activeExtensions?: Extensions) => {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const { JSDOM } = require(jsdomPath) as Jsdom
   const { window } = new JSDOM('<!doctype html><html><body></body></html>', {
@@ -77,7 +75,7 @@ const setUp = () => {
   const { cleanStoredDoc, toEditorContent } =
     require('./utils') as typeof import('./utils')
   /* eslint-enable @typescript-eslint/no-require-imports */
-  const extensions = [starterKit.default, image.Image]
+  const extensions = activeExtensions ?? [starterKit.default, image.Image]
 
   // Mounts an editor on the content, hands it to `run`, and takes it down.
   const withEditor = <T>(
@@ -108,6 +106,30 @@ const setUp = () => {
 const doc = (...content: unknown[]) => ({ type: 'doc', content })
 const text = (value: string) => ({ type: 'text', text: value })
 const paragraph = (...content: unknown[]) => ({ type: 'paragraph', content })
+
+test(
+  'editing a small comment saves its heading text as a paragraph',
+  { skip },
+  (t) => {
+    const { withEditor, enter, close } = setUp(editorExtensions(true))
+    t.after(close)
+    const stored = doc(
+      { type: 'heading', attrs: { level: 2 }, content: [text('Forecast')] },
+      paragraph(text('Expect rain'))
+    )
+    const saved = withEditor(enter(stored), (editor) => {
+      const end = editor.state.doc.content.size - 1
+      editor.view.dispatch(
+        editor.state.tr.insertText('snow', end - 'rain'.length, end)
+      )
+      return editor.getJSON()
+    })
+    assert.deepEqual(
+      saved,
+      doc(paragraph(text('Forecast')), paragraph(text('Expect snow')))
+    )
+  }
+)
 
 // Types one letter at the start of every paragraph, heading and code block.
 const typeEverywhere = (editor: Editor) => {

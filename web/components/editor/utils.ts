@@ -210,11 +210,9 @@ const NO_MEDIA = MEDIA_FEATURES.map((feature) => `${feature} ${NOBODY}`).join(
   '; '
 )
 
-// The `allow` to render for a stored one. A media feature keeps what the
-// document gave it. A grant of anything else is left out. A restriction is
-// always kept, or made tighter when its list of origins can't be read:
-// dropping one would hand the frame more than the document did. A value too
-// long to read may hold a restriction, so it grants nothing.
+// Media features keep readable allowlists. For other features, omit a bare
+// grant and deny an explicit list: omission could enable the browser default.
+// A value too long to read may hold a restriction, so it grants nothing.
 const toEmbedPermissions: AttrRule = (value) => {
   if (typeof value !== 'string') return undefined
   if (value.length > 2000) return NO_MEDIA
@@ -225,10 +223,14 @@ const toEmbedPermissions: AttrRule = (value) => {
     const origins = allowlist.map((token) =>
       OPEN_ALLOWLIST.includes(token) ? token : toHttpOrigin(token)
     )
-    if (allowlist.includes(NOBODY) || origins.includes(undefined)) {
-      directives.set(feature, `${feature} ${NOBODY}`)
-    } else if (MEDIA_FEATURES.includes(feature)) {
+    if (
+      MEDIA_FEATURES.includes(feature) &&
+      !allowlist.includes(NOBODY) &&
+      !origins.includes(undefined)
+    ) {
       directives.set(feature, [feature, ...origins].join(' '))
+    } else if (allowlist.length > 0) {
+      directives.set(feature, `${feature} ${NOBODY}`)
     }
   }
   return directives.size ? [...directives.values()].join('; ') : undefined
@@ -772,8 +774,12 @@ export const cleanStoredDoc = (
     if (!isPlainObject(stored)) continue
     const node = stored as JSONContent
     const kind = typeOf(node)
-    // A type the editor does not have can't be loaded, with all it holds.
-    if (!kind) continue
+    if (!kind) {
+      // Fit an unknown wrapper's children where the wrapper was stored.
+      if (Array.isArray(node.content))
+        reading.push({ nodes: node.content, next: 0 })
+      continue
+    }
     const { type, extension } = kind
 
     if (type.isText) {

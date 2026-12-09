@@ -605,7 +605,6 @@ test('embeds written through the API keep a size and media permissions', () => {
   // nothing about the viewer's device is granted
   for (const allow of [
     'camera; microphone',
-    'geolocation *',
     'display-capture; clipboard-read; payment',
     '',
     5,
@@ -642,6 +641,29 @@ test('embeds written through the API keep a size and media permissions', () => {
   assert.equal(allowOf('fullscreen; ' + 'x'.repeat(5000)), nothing)
   const paddedWithFlag = embed({ allowFullScreen: true, allow: padded })
   assert.ok(paddedWithFlag?.includes(` allow="${nothing}"`), paddedWithFlag)
+})
+
+test('same-origin iframes deny explicit non-media allowlists', () => {
+  const none = '&#x27;none&#x27;'
+  for (const [allow, expected] of [
+    ['geolocation https://other.example', `geolocation ${none}`],
+    [
+      "geolocation 'none'; gamepad 'none'",
+      `geolocation ${none}; gamepad ${none}`,
+    ],
+    ['geolocation *', `geolocation ${none}`],
+    ["gamepad 'self'", `gamepad ${none}`],
+    ["gamepad 'src'; gamepad 'none'", `gamepad ${none}`],
+  ]) {
+    const html = render(
+      doc({ type: 'iframe', attrs: { src: '/embed', allow } })
+    )
+    assert.equal(
+      html.match(/<iframe [^>]*? allow="([^"]*)"/)?.[1],
+      expected,
+      allow
+    )
+  }
 })
 
 test('unknown node types render nothing and unknown marks render their text', () => {
@@ -1989,8 +2011,11 @@ test('a stored document is cleaned before an editor loads it', () => {
             { ...text('kept'), content: [paragraph(text('inner'))] },
           ],
         },
-        { type: 'table', content: [paragraph(text('gone'))] },
-        { type: 'bold', content: [text('gone')] },
+        {
+          type: 'table',
+          content: [paragraph(text('row one')), paragraph(text('row two'))],
+        },
+        { type: 'bold', content: [text('unwrapped')] },
         { type: 'orderedList', attrs: { start: { valueOf: 1 } } },
         { type: 'horizontalRule', content: [paragraph(text('gone'))] },
         null,
@@ -2002,6 +2027,9 @@ test('a stored document is cleaned before an editor loads it', () => {
         type: 'heading',
         content: [text('h', { type: 'bold' }), text('kept')],
       },
+      paragraph(text('row one')),
+      paragraph(text('row two')),
+      paragraph(text('unwrapped')),
       { type: 'horizontalRule' }
     )
   )
@@ -2200,15 +2228,15 @@ test('any stored document loads into the editor, with all its text', () => {
       return node
     }
 
-    // What the page and the editor both take a stored node to hold: its text
-    // and its leaves, in order.
+    // Keep text and known leaves in order, even inside unknown nodes.
     const atomsOf = (stored: unknown): string[] => {
       if (typeof stored !== 'object' || !stored || Array.isArray(stored))
         return []
       const node = stored as JSONContent
       const type =
         node.type ?? (typeof node.text === 'string' ? 'text' : undefined)
-      if (typeof type !== 'string' || !(type in schema.nodes)) return []
+      if (typeof type !== 'string' || !(type in schema.nodes))
+        return Array.isArray(node.content) ? node.content.flatMap(atomsOf) : []
       if (type === 'text') return node.text ? [node.text] : []
       if (leaves.has(type)) return [`<${type}>`]
       const held = Array.isArray(node.content)
