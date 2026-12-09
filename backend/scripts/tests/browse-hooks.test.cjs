@@ -736,6 +736,8 @@ async function authFixture() {
   // The provider listens for ID token changes more than once (its own
   // profile loading, and the websocket's identity): a change reaches them all.
   const listeners = []
+  // Who the websocket client was last told is signed in.
+  const websocketUsers = []
   const listener = (user) =>
     Promise.all(listeners.map((notify) => notify(user)))
   let tokenRequest = async () => ({ jwt: `jwt-${auth.currentUser.uid}` })
@@ -786,7 +788,8 @@ async function authFixture() {
         trackUserChanges: () => ({ since: {}, stop: noop }),
       },
       'client-common/hooks/use-api-subscription': {
-        setWebsocketFirebaseUser: noop,
+        setWebsocketFirebaseUser: (user) =>
+          websocketUsers.push(user?.uid ?? null),
         setWebsocketLocalUser: noop,
       },
       'web/hooks/use-effect-check-equality': {
@@ -811,6 +814,7 @@ async function authFixture() {
   return {
     db,
     realtime,
+    websocketUsers,
     probe,
     request: (fn) => {
       tokenRequest = fn
@@ -866,6 +870,8 @@ test('account change clears the previous JWT immediately, even if new credential
   })
   assert.equal(f.db.rest.headers.Authorization, undefined)
   assert.equal(f.realtime.at(-1), null)
+  // The websocket hears of Bob at once, while his credentials are pending.
+  assert.equal(f.websocketUsers.at(-1), 'bob')
   assert.equal(f.probe.value.props.value.authLoaded, false)
   await act(async () => {
     next.reject(new Error('offline'))
@@ -894,6 +900,7 @@ for (const nextUser of [null, 'bob']) {
     await act(async () => f.change(nextUser))
     const expected = nextUser ? 'Bearer jwt-bob' : undefined
     assert.equal(f.db.rest.headers.Authorization, expected)
+    assert.equal(f.websocketUsers.at(-1), nextUser)
     await act(async () => {
       old.resolve({ jwt: 'stale-alice' })
       await pending
