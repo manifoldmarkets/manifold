@@ -3,9 +3,11 @@ import { Contract } from 'common/contract'
 import {
   addLeagueProfitForContract,
   isLeagueScorableContract,
+  seasonCountsPerpProfit,
 } from 'common/leagues'
 import { convertContract } from 'common/supabase/contracts'
-import { chunk, groupBy, sum, zipObject } from 'lodash'
+import { chunk, groupBy, sum, uniq, zipObject } from 'lodash'
+import { calculatePerpSeasonProfits } from 'shared/perps/season-profit'
 import {
   SupabaseDirectClient,
   createSupabaseDirectClient,
@@ -36,8 +38,39 @@ export async function updateLeague(
     ).toISOString()}`
   )
 
-  if (Date.now() > seasonEnd) {
-    log('Season has ended. Exiting.')
+  if (boundaries.status === 'complete') return
+  if (Date.now() >= seasonEnd) {
+    if (
+      tx &&
+      boundaries.status === 'processing' &&
+      seasonCountsPerpProfit(season)
+    ) {
+      const members = await pg.map(
+        'select user_id from leagues where season = $1',
+        [season],
+        (r) => r.user_id as string
+      )
+      const final = await getUserPerpProfits(
+        pg,
+        season,
+        seasonStart,
+        seasonEnd,
+        members,
+        true
+      )
+      const byMember = new Map(final.map((r) => [r.user_id, r.amount]))
+      // Replace only the perp component, including any previously scored
+      // position that now contributes zero. Repeating this write is idempotent.
+      await pg.none(
+        `update leagues l set
+           mana_earned = l.mana_earned - coalesce((l.mana_earned_breakdown->>'perp_profit')::numeric, 0) + p.profit,
+           mana_earned_breakdown = coalesce(l.mana_earned_breakdown, '{}'::jsonb)
+             || jsonb_build_object('perp_profit', p.profit)
+         from unnest($2::text[], $3::numeric[]) as p(user_id, profit)
+         where l.season = $1 and l.user_id = p.user_id`,
+        [season, members, members.map((id) => byMember.get(id) ?? 0)]
+      )
+    }
     return
   }
 
@@ -113,34 +146,58 @@ export async function updateLeague(
     category: 'UNIQUE_BETTOR_BONUS',
   }))
 
-  // Launch policy: PERP position profit and loss does not count toward league
-  // mana earned. Rolling day/week/month PERP metrics remain available for
-  // portfolios and user reporting, but league inclusion must be designed and
-  // enabled separately at a future season boundary.
+  // PERP profit and loss counts only from FIRST_SEASON_WITH_PERP_PROFIT on,
+  // so no season that began under the old rules is ever rescored.
+  const userPerpProfits = seasonCountsPerpProfit(season)
+    ? await getUserPerpProfits(pg, season, seasonStart, seasonEnd, userIds)
+    : []
+
   const combined = [
     ...userProfit.map((u) => ({ ...u, amount: +u.amount })),
     ...userUniqueBonuses,
+    ...userPerpProfits,
   ]
 
   const amountByUserId = groupBy(combined, 'user_id')
-  const manaEarnedUpdates = []
-  for (const [userId, manaEarned] of Object.entries(amountByUserId)) {
-    const keys = manaEarned.map((a) => a.category)
-    const amounts = manaEarned.map((a) => a.amount)
-    const manaEarnedBreakdown = zipObject(keys, amounts)
-    const total = sum(amounts)
+  const manaEarnedUpdates = Object.entries(amountByUserId).map(
+    ([userId, manaEarned]) => {
+      const keys = manaEarned.map((a) => a.category)
+      const amounts = manaEarned.map((a) => a.amount)
+      const manaEarnedBreakdown = zipObject(keys, amounts)
+      const total = sum(amounts)
 
-    manaEarnedUpdates.push({
-      user_id: userId,
-      season,
-      mana_earned: total,
-      mana_earned_breakdown: `${JSON.stringify(manaEarnedBreakdown)}::jsonb`,
-    })
-  }
+      return {
+        user_id: userId,
+        season,
+        mana_earned: total,
+        mana_earned_breakdown: `${JSON.stringify(manaEarnedBreakdown)}::jsonb`,
+      }
+    }
+  )
 
   log(`Mana earned updates: ${manaEarnedUpdates.length}`)
 
-  await bulkUpdate(pg, 'leagues', ['user_id', 'season'], manaEarnedUpdates)
+  if (seasonCountsPerpProfit(season)) {
+    // The rollover locks this row before final scoring. A scheduled run
+    // already in flight cannot overwrite the final score after payouts.
+    await pg.tx(async (writeTx) => {
+      const active = await writeTx.oneOrNone(
+        `select 1 from leagues_season_end_times
+         where season = $1 and status = 'active'
+         for update`,
+        [season]
+      )
+      if (active)
+        await bulkUpdate(
+          writeTx,
+          'leagues',
+          ['user_id', 'season'],
+          manaEarnedUpdates
+        )
+    })
+  } else {
+    await bulkUpdate(pg, 'leagues', ['user_id', 'season'], manaEarnedUpdates)
+  }
   log('Done.')
 }
 
@@ -251,4 +308,64 @@ export const computeSeasonProfit = async (
     `Scored ${betCount} bets across ${scorable.length} contracts in ${chunks.length} chunks.`
   )
   return profitByUserId
+}
+
+// PERP positions have no bets, so they are scored apart from the loop above:
+// each position's profit and loss since the season started, including one
+// carried in from before it (shared/perps/season-profit).
+const getUserPerpProfits = async (
+  pg: SupabaseDirectClient,
+  season: number,
+  seasonStart: number,
+  seasonEnd: number,
+  userIds: string[],
+  final = false
+) => {
+  const { profits, failures } = await calculatePerpSeasonProfits({
+    userIds,
+    seasonStart,
+    seasonEnd,
+  })
+
+  const totals: Record<string, number> = {}
+  for (const { userId, profit } of profits) {
+    totals[userId] = (totals[userId] ?? 0) + profit
+  }
+
+  if (failures.length > 0) {
+    // Hold the last total written for anyone whose history could not be
+    // replayed rather than score them without that market: a rank that jumps
+    // because one replay failed is worse than one that is briefly stale.
+    const failedUserIds = uniq(failures.map((f) => f.userId))
+    const examples = failures
+      .slice(0, 5)
+      .map((f) => `${f.userId}/${f.contractId}: ${f.reasons.join('; ')}`)
+    if (final)
+      throw new Error(
+        `Incomplete final PERP standings: ${examples.join(' | ')}`
+      )
+    log.error(
+      `Could not calculate season ${season} PERP profit for ${
+        failures.length
+      } user/contract pairs; holding the last totals of ${
+        failedUserIds.length
+      } users. ${examples.join(' | ')}`
+    )
+    const held = await pg.manyOrNone<{ user_id: string; amount: string }>(
+      `select user_id, mana_earned_breakdown->>'perp_profit' as amount
+         from leagues
+        where season = $1
+          and user_id = any($2)
+          and mana_earned_breakdown->>'perp_profit' is not null`,
+      [season, failedUserIds]
+    )
+    for (const userId of failedUserIds) delete totals[userId]
+    for (const { user_id, amount } of held) totals[user_id] = +amount
+  }
+
+  return Object.entries(totals).map(([user_id, amount]) => ({
+    user_id,
+    amount,
+    category: 'perp_profit' as const,
+  }))
 }

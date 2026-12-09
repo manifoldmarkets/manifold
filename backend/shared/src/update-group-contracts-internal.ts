@@ -108,12 +108,14 @@ export function canUserAddGroupToMarket(props: {
   group: GroupResponse
   contract?: Contract
   membership?: GroupMember
+  // False for an API-key caller: site admin and mod roles grant nothing.
+  staffPowers?: boolean
 }) {
-  const { userId, group, contract, membership } = props
+  const { userId, group, contract, membership, staffPowers = true } = props
 
   const isMarketCreator = !contract || contract.creatorId === userId
-  const isManifoldAdmin = isAdminId(userId)
-  const trustworthy = isModId(userId)
+  const isManifoldAdmin = staffPowers && isAdminId(userId)
+  const trustworthy = staffPowers && isModId(userId)
 
   const isMember = membership != undefined
   const isAdminOrMod =

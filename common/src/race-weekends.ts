@@ -73,6 +73,11 @@ export interface RaceSession {
    */
   related?: RelatedRef[]
   relatedCount?: number
+  /**
+   * On a session in `raceResults`: when its last market settled, or null
+   * while one is still to settle. Absent elsewhere.
+   */
+  resolutionTime?: number | null
 }
 
 export interface RaceWeekend {
