@@ -321,16 +321,16 @@ describe('creating a dashboard', () => {
   test('retries when another creator takes the slug after the check', async () => {
     const title = 'Shared board'
     const read = client.manyOrNone
-    const check = jest.spyOn(client, 'manyOrNone').mockImplementationOnce(
-      async (sql, params) => {
+    const check = jest
+      .spyOn(client, 'manyOrNone')
+      .mockImplementationOnce(async (sql, params) => {
         const rows = await read(sql, params)
         await db.query(
           `insert into dashboards (slug, creator_id, title) values ($1, $2, $3)`,
           ['shared-board', CREATOR, title]
         )
         return rows
-      }
-    )
+      })
     const result = await create(STRANGER, title, ['tech'])
     check.mockRestore()
 
