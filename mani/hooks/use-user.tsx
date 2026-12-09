@@ -13,6 +13,7 @@ import {
   useWebsocketUser as useWebsocketUserCommon,
   useWebsocketPrivateUser as useWebsocketPrivateUserCommon,
 } from 'client-common/hooks/use-websocket-user'
+import { setWebsocketFirebaseUser } from 'client-common/hooks/use-api-subscription'
 import { useIsPageVisible } from './use-is-page-visibile'
 import { queryHandlers } from 'lib/batch-query-handlers'
 import { useBatchedGetter } from 'client-common/hooks/use-batched-getter'
@@ -84,6 +85,9 @@ export function UserProvider({ children }: { children: React.ReactNode }) {
       auth,
       async (fbUser) => {
         console.log('onIdTokenChanged', fbUser?.email)
+        // The API websocket only sends a user's own topics to a connection
+        // that has shown their ID token.
+        setWebsocketFirebaseUser(auth.currentUser)
         if (fbUser) {
           const [user, privateUser] = await Promise.all([
             getUserSafe(fbUser.uid),

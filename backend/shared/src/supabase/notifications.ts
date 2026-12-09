@@ -2,6 +2,7 @@ import { Notification } from 'common/notification'
 import { SupabaseDirectClient } from 'shared/supabase/init'
 import { bulkInsert } from 'shared/supabase/utils'
 import { broadcast } from 'shared/websockets/server'
+import { websocketTopic } from 'common/api/websocket-topics'
 
 export const insertNotificationToSupabase = async (
   notification: Notification,
@@ -16,7 +17,10 @@ export const insertNotificationToSupabase = async (
     (r) => r?.inserted as 1 | undefined
   )
   if (inserted) {
-    broadcast(`user-notifications/${notification.userId}`, { notification })
+    broadcast(
+      websocketTopic('user-notifications/:userId', notification.userId),
+      { notification }
+    )
   }
 }
 
@@ -37,7 +41,10 @@ export const bulkInsertNotifications = async (
   // Useful for admin notifs as broadcasting 100k notifications probably broke the site
   if (!skipBroadcast) {
     notifications.forEach((notification) =>
-      broadcast(`user-notifications/${notification.userId}`, { notification })
+      broadcast(
+        websocketTopic('user-notifications/:userId', notification.userId),
+        { notification }
+      )
     )
   }
 }

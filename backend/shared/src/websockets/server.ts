@@ -4,15 +4,38 @@ import { createClient } from '@redis/client'
 import { Server as WebSocketServer, RawData, WebSocket } from 'ws'
 import { isError } from 'lodash'
 import { LOCAL_DEV, log, metrics } from 'shared/utils'
-import { Switchboard } from './switchboard'
+import {
+  ClientIdentity,
+  Switchboard,
+  WebsocketRequestError,
+} from './switchboard'
 import {
   BroadcastPayload,
   ClientMessage,
+  ClientMessageType,
   ServerMessage,
-  CLIENT_MESSAGE_SCHEMA,
+  CLIENT_MESSAGE_SCHEMAS,
+  WS_ACK_CODES,
+  WS_MAX_PAYLOAD_BYTES,
+  WS_MAX_TOPIC_LENGTH,
+  WS_MAX_TOPICS_PER_CONNECTION,
 } from 'common/api/websockets'
+import {
+  getWebsocketTopicAccess,
+  WebsocketTopic,
+} from 'common/api/websocket-topics'
 
 const SWITCHBOARD = new Switchboard()
+
+/**
+ * Checks the credential from an identify message and says who it belongs to.
+ * `uid` is only what the client claimed. Throws if it cannot vouch for the
+ * credential, for whatever reason.
+ */
+export type WebsocketAuthenticator = (credential: {
+  uid?: string
+  token?: string
+}) => Promise<ClientIdentity>
 
 // if a connection doesn't ping for this long, we assume the other side is toast
 const CONNECTION_TIMEOUT_MS = 60 * 1000
@@ -69,15 +92,63 @@ function serializeError(err: unknown) {
   return isError(err) ? err.message : 'Unexpected error.'
 }
 
-function parseMessage(data: RawData): ClientMessage {
-  let messageObj: any
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value)
+
+function parseJson(data: RawData): unknown {
   try {
-    messageObj = JSON.parse(data.toString())
+    return JSON.parse(data.toString())
   } catch (err) {
     log.error(err)
     throw new MessageParseError('Message was not valid UTF-8 encoded JSON.')
   }
-  const result = CLIENT_MESSAGE_SCHEMA.safeParse(messageObj)
+}
+
+// The number the client gave the message, if it gave one. Read before the rest
+// of the message is checked, so a refusal can still be matched to its request.
+function readTxid(raw: unknown) {
+  const txid = isRecord(raw) ? raw.txid : undefined
+  return typeof txid === 'number' ? txid : undefined
+}
+
+/**
+ * Checks a message. `requested` is how many topics it named; `msg.topics`
+ * holds at most as many as a connection can hold, from the start of the list.
+ */
+function parseMessage(raw: unknown): { msg: ClientMessage; requested: number } {
+  // The type picks the one schema the message is held to. Trying each schema
+  // in turn would let a message of one type be walked by the others.
+  const type = isRecord(raw) ? raw.type : undefined
+  if (
+    !isRecord(raw) ||
+    typeof type !== 'string' ||
+    !Object.prototype.hasOwnProperty.call(CLIENT_MESSAGE_SCHEMAS, type)
+  ) {
+    throw new MessageParseError('Unknown message type.')
+  }
+  let candidate = raw
+  let requested = 0
+  // A topic list, on any type of message, is cut to size and checked by hand
+  // first. A schema would walk a list of any length and collect an error for
+  // each bad entry before refusing it.
+  if (Array.isArray(raw.topics)) {
+    requested = raw.topics.length
+    const topics: unknown[] = raw.topics.slice(0, WS_MAX_TOPICS_PER_CONNECTION)
+    const bad = topics.findIndex(
+      (topic) => typeof topic !== 'string' || topic.length > WS_MAX_TOPIC_LENGTH
+    )
+    if (bad !== -1) {
+      throw new MessageParseError('Error parsing message.', [
+        {
+          field: `topics.${bad}`,
+          error: `Must be a string of at most ${WS_MAX_TOPIC_LENGTH} characters.`,
+        },
+      ])
+    }
+    candidate = { ...raw, topics }
+  }
+  const schema = CLIENT_MESSAGE_SCHEMAS[type as ClientMessageType]
+  const result = schema.safeParse(candidate)
   if (!result.success) {
     const issues = result.error.issues.map((i) => {
       return {
@@ -86,44 +157,111 @@ function parseMessage(data: RawData): ClientMessage {
       }
     })
     throw new MessageParseError('Error parsing message.', issues)
-  } else {
-    return result.data
+  }
+  return { msg: result.data, requested }
+}
+
+async function identify(
+  ws: WebSocket,
+  msg: ClientMessage<'identify'>,
+  authenticate: WebsocketAuthenticator
+) {
+  const { uid, token } = msg
+  if (!uid && !token) {
+    // Signed out. Never refused, whatever else the connection has sent.
+    SWITCHBOARD.deidentify(ws)
+    return
+  }
+  // From here any earlier check still running is out of date. If the client
+  // says it is someone else now, the connection's current user is already
+  // gone. If it says it is the same user with a newer token, that user stays
+  // while the token is checked, and stays if the check fails.
+  const seq = SWITCHBOARD.startIdentify(ws, uid)
+  let identity: ClientIdentity
+  try {
+    identity = await authenticate({ uid, token })
+  } catch (err) {
+    // A bad token, or a check that could not be made: the two look alike.
+    log.debug('Websocket identify refused.', { error: serializeError(err) })
+    throw new WebsocketRequestError(
+      'Could not verify that token.',
+      WS_ACK_CODES.unverified
+    )
+  }
+  if (!SWITCHBOARD.identify(ws, seq, identity)) {
+    throw new WebsocketRequestError(
+      'Replaced by a later identify message.',
+      WS_ACK_CODES.superseded
+    )
   }
 }
 
-function processMessage(ws: WebSocket, data: RawData): ServerMessage<'ack'> {
+// The list was longer than is read from one message. What was read was dealt
+// with, and the connection may well have room for the rest.
+const messageTooLong = (accepted: number) =>
+  new WebsocketRequestError(
+    `Only the first ${WS_MAX_TOPICS_PER_CONNECTION} topics of a message are read. Send the rest in another message.`,
+    WS_ACK_CODES.messageTooLong,
+    { accepted }
+  )
+
+async function processMessage(
+  ws: WebSocket,
+  data: RawData,
+  authenticate: WebsocketAuthenticator
+): Promise<ServerMessage<'ack'>> {
+  let txid: number | undefined
   try {
-    const msg = parseMessage(data)
-    const { type, txid } = msg
-    try {
-      switch (type) {
-        case 'identify': {
-          SWITCHBOARD.identify(ws, msg.uid)
-          break
-        }
-        case 'subscribe': {
-          SWITCHBOARD.subscribe(ws, ...msg.topics)
-          break
-        }
-        case 'unsubscribe': {
-          SWITCHBOARD.unsubscribe(ws, ...msg.topics)
-          break
-        }
-        case 'ping': {
-          SWITCHBOARD.markSeen(ws)
-          break
-        }
-        default:
-          throw new Error("Unknown message type; shouldn't be possible here.")
+    const raw = parseJson(data)
+    txid = readTxid(raw)
+    const { msg, requested } = parseMessage(raw)
+    switch (msg.type) {
+      case 'identify': {
+        await identify(ws, msg, authenticate)
+        break
       }
-    } catch (err) {
-      log.error(err)
-      return { type: 'ack', txid, success: false, error: serializeError(err) }
+      case 'subscribe': {
+        const accepted = SWITCHBOARD.subscribe(ws, msg.topics)
+        if (accepted < msg.topics.length) {
+          throw new WebsocketRequestError(
+            `Too many subscriptions: a connection can hold ${WS_MAX_TOPICS_PER_CONNECTION} topics.`,
+            WS_ACK_CODES.overCapacity,
+            { accepted }
+          )
+        }
+        if (msg.topics.length < requested) throw messageTooLong(accepted)
+        break
+      }
+      case 'unsubscribe': {
+        SWITCHBOARD.unsubscribe(ws, msg.topics)
+        if (msg.topics.length < requested) {
+          throw messageTooLong(msg.topics.length)
+        }
+        break
+      }
+      case 'ping': {
+        SWITCHBOARD.markSeen(ws)
+        break
+      }
+      default:
+        throw new Error("Unknown message type; shouldn't be possible here.")
     }
     return { type: 'ack', txid, success: true }
   } catch (err) {
+    if (err instanceof WebsocketRequestError) {
+      // A refusal is the client's doing, and not worth an error in the logs.
+      const { message, code, details } = err
+      return {
+        type: 'ack',
+        txid,
+        success: false,
+        error: message,
+        code,
+        ...details,
+      }
+    }
     log.error(err)
-    return { type: 'ack', success: false, error: serializeError(err) }
+    return { type: 'ack', txid, success: false, error: serializeError(err) }
   }
 }
 
@@ -212,10 +350,11 @@ function recordBroadcastMetrics(topics: string[]) {
 
 function sendToLocalSubscribers(
   topic: string,
-  msg: ServerMessage<'broadcast'> & { topics?: string[] }
+  msg: ServerMessage<'broadcast'> & { topics?: string[] },
+  // Only the subscribers who are allowed to read the topic, unless told otherwise.
+  subscribers = SWITCHBOARD.getSubscribers(topic)
 ) {
   const json = JSON.stringify(msg)
-  const subscribers = SWITCHBOARD.getSubscribers(topic)
   return Promise.allSettled(
     subscribers.map(
       ([ws, _]) =>
@@ -235,7 +374,18 @@ function sendToLocalSubscribersMulti(topics: string[], data: BroadcastPayload) {
   // mqp: it isn't secure to do this in prod because we rely on security-through-
   // topic-id-obscurity for unlisted contracts. but it's super convenient for testing
   if (LOCAL_DEV) {
-    sendToLocalSubscribers('*', { type: 'broadcast', topic: '*', topics, data })
+    // The wildcard's listeners are anonymous, so it only carries what anyone
+    // may read: a broadcast that goes out on at least one public topic.
+    const publicTopics = topics.filter(
+      (topic) => getWebsocketTopicAccess(topic).kind === 'public'
+    )
+    if (publicTopics.length > 0) {
+      sendToLocalSubscribers(
+        '*',
+        { type: 'broadcast', topic: '*', topics: publicTopics, data },
+        SWITCHBOARD.getSubscribersUnchecked('*')
+      )
+    }
   }
 
   for (const topic of topics) {
@@ -441,7 +591,18 @@ function stopRedisBroadcastSubscriber() {
   })
 }
 
-export function broadcastMulti(topics: string[], data: BroadcastPayload) {
+export function broadcastMulti(
+  topics: WebsocketTopic[],
+  data: BroadcastPayload
+) {
+  for (const topic of topics) {
+    if (getWebsocketTopicAccess(topic).kind === 'none') {
+      log.error(
+        'Broadcast on a topic nobody may receive. List it in common/src/api/websocket-topics.ts.',
+        { topic }
+      )
+    }
+  }
   recordBroadcastMetrics(topics)
   sendToLocalSubscribersMulti(topics, data)
 
@@ -456,13 +617,21 @@ export function broadcastMulti(topics: string[], data: BroadcastPayload) {
   }
 }
 
-export function broadcast(topic: string, data: BroadcastPayload) {
+export function broadcast(topic: WebsocketTopic, data: BroadcastPayload) {
   return broadcastMulti([topic], data)
 }
 
-export function listen(server: HttpServer, path: string) {
+export function listen(
+  server: HttpServer,
+  path: string,
+  authenticate: WebsocketAuthenticator
+) {
   startRedisBroadcastSubscriber()
-  const wss = new WebSocketServer({ server, path })
+  const wss = new WebSocketServer({
+    server,
+    path,
+    maxPayload: WS_MAX_PAYLOAD_BYTES,
+  })
   let deadConnectionCleaner: NodeJS.Timeout | undefined
   wss.on('listening', () => {
     log.info(`Web socket server listening on ${path}.`)
@@ -485,10 +654,10 @@ export function listen(server: HttpServer, path: string) {
     metrics.set('ws/open_connections', wss.clients.size)
     log.debug('WS client connected.')
     SWITCHBOARD.connect(ws)
-    ws.on('message', (data) => {
-      const result = processMessage(ws, data)
-      // mqp: check ws.readyState before sending?
-      ws.send(JSON.stringify(result))
+    ws.on('message', async (data) => {
+      const result = await processMessage(ws, data, authenticate)
+      // Checking an identify takes a moment, and the client may be gone by then.
+      if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(result))
     })
     ws.on('close', (code, reason) => {
       metrics.inc('ws/connections_terminated')

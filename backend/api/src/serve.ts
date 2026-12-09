@@ -11,6 +11,7 @@ import {
 import { initCaches } from 'shared/init-caches'
 import { listen as webSocketListen } from 'shared/websockets/server'
 import { app } from './app'
+import { authenticateWebsocket } from './helpers/websocket-auth'
 
 // This file is the entry point of the write process and of each read worker
 // (pm2 runs it for both). A promise rejection nothing handled is logged, not
@@ -73,7 +74,7 @@ const startupProcess = async () => {
   })
 
   if (!process.env.READ_ONLY) {
-    webSocketListen(httpServer, '/ws')
+    webSocketListen(httpServer, '/ws', authenticateWebsocket)
     log.info('Web socket server listening on /ws')
   }
 

@@ -80,14 +80,24 @@ export function useNotifications(
             }
           }
 
-          const updatedNotifications = Array.from(byId.values())
-          const newLatestCreatedTime = Math.max(
-            ...updatedNotifications.map((n) => n.createdTime),
-            latestCreatedTime ?? 0
-          )
-          setLatestCreatedTime(newLatestCreatedTime)
-          return updatedNotifications
+          return Array.from(byId.values())
         })
+
+        // The cache can contain live rows newer than this HTTP response.
+        const latestResponseTime = newData.reduce(
+          (latest, { createdTime }) =>
+            Number.isFinite(createdTime)
+              ? Math.max(latest, createdTime)
+              : latest,
+          -Infinity
+        )
+        if (Number.isFinite(latestResponseTime)) {
+          setLatestCreatedTime((prev) =>
+            prev !== undefined && Number.isFinite(prev)
+              ? Math.max(prev, latestResponseTime)
+              : latestResponseTime
+          )
+        }
       })
     }
   }, [userId, count, newOnly])
@@ -98,9 +108,6 @@ export function useNotifications(
       console.log('new notification', data)
       setNotifications((notifs) => {
         const newNotification = data.notification as Notification
-        setLatestCreatedTime((prevTime) =>
-          Math.max(prevTime ?? 0, newNotification.createdTime)
-        )
         return [newNotification, ...(notifs ?? [])]
       })
     },
