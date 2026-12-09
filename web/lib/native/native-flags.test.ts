@@ -65,7 +65,9 @@ const load = async (page: Parameters<typeof openPage>[0]) => {
   const { postMessageToNative } = (await import(
     'web/lib/native/post-message'
   )) as { postMessageToNative: (type: string, data: unknown) => boolean }
-  const { firebaseLogin, loginWithApple } = await import('web/lib/firebase/users')
+  const { firebaseLogin, loginWithApple } = await import(
+    'web/lib/firebase/users'
+  )
   return {
     ...opened,
     ...isNative,
@@ -295,11 +297,14 @@ describe('the sign-in buttons', () => {
   })
 
   const inaccessibleTop = (window: Record<string, unknown>) => {
-    window.top = new Proxy({}, {
-      get: () => {
-        throw new Error('blocked')
-      },
-    })
+    window.top = new Proxy(
+      {},
+      {
+        get: () => {
+          throw new Error('blocked')
+        },
+      }
+    )
   }
 
   it('ignores both buttons in a cross-origin Android app frame', async () => {

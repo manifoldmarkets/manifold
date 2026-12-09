@@ -75,7 +75,9 @@ export const makeBridge = () => {
   const posts: { type: string; data: unknown }[] = []
   return {
     posts,
-    bridge: { postMessage: (json: string) => void posts.push(JSON.parse(json)) },
+    bridge: {
+      postMessage: (json: string) => void posts.push(JSON.parse(json)),
+    },
   }
 }
 
@@ -145,7 +147,13 @@ export const openPage = (
       else delete (globalThis as Record<string, unknown>)[name]
     }
   }
-  return { window, document, localStorage: local, sessionStorage: session, close }
+  return {
+    window,
+    document,
+    localStorage: local,
+    sessionStorage: session,
+    close,
+  }
 }
 
 const replaced = new Map<string, NodeModule | undefined>()

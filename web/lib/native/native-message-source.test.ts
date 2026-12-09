@@ -38,7 +38,10 @@ const deliveredByShell = (target: EventTarget, data: string) => {
 
 // What the browser hands a 'message' listener when another window calls
 // postMessage on this one. The browser, not the sender, fills these in.
-const postedBy = (sender: { origin: string; window: unknown }, data: string) => ({
+const postedBy = (
+  sender: { origin: string; window: unknown },
+  data: string
+) => ({
   isTrusted: true,
   origin: sender.origin,
   source: sender.window,
@@ -78,7 +81,12 @@ describe('messages the shell delivers', () => {
   it('accepts the fallback event for WebViews without the MessageEvent constructor', () => {
     // initMessageEvent(..., data.origin, data.lastEventId, data.source) with
     // none of the three set: empty origin, no source, still not trusted.
-    const event = { isTrusted: false, origin: '', source: null, data: pushToken }
+    const event = {
+      isTrusted: false,
+      origin: '',
+      source: null,
+      data: pushToken,
+    }
     assert.equal(isMessageFromNativeShell(event, bridge), true)
   })
 
@@ -212,7 +220,10 @@ describe('which page this is', () => {
 
   it('sees the bridge object, with or without its postMessage method', () => {
     assert.equal(hasNativeBridge(topLevel()), false)
-    assert.equal(hasNativeBridge(topLevel({ ReactNativeWebView: bridge })), true)
+    assert.equal(
+      hasNativeBridge(topLevel({ ReactNativeWebView: bridge })),
+      true
+    )
     assert.equal(hasNativeBridge(topLevel({ ReactNativeWebView: {} })), true)
     assert.equal(hasNativeBridge(topLevel({ ReactNativeWebView: null })), false)
   })

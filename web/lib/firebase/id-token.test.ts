@@ -151,7 +151,10 @@ describe('verifyIdToken', () => {
       await verify(makeToken({ ...goodClaims, exp: NOW_SECS - 1 })),
       null
     )
-    assert.equal(await verify(makeToken({ ...goodClaims, exp: NOW_SECS })), null)
+    assert.equal(
+      await verify(makeToken({ ...goodClaims, exp: NOW_SECS })),
+      null
+    )
     for (const exp of [undefined, null, String(NOW_SECS + 3600), 1e400]) {
       assert.equal(await verify(makeToken({ ...goodClaims, exp })), null)
     }
@@ -382,7 +385,10 @@ describe('getVerifiedCredentials', () => {
   it('signs nobody in when the exchanged token does not verify', async () => {
     const cookie = cookieFor('user-1', 'refresh-of-user-1')
     const { deps } = newGoogle()
-    const exchanging = (token: string) => ({ ...deps, exchange: async () => token })
+    const exchanging = (token: string) => ({
+      ...deps,
+      exchange: async () => token,
+    })
 
     // The control: the same set-up with a good token does sign in, so the
     // refusals below are down to the one thing each of them changes.
@@ -513,7 +519,8 @@ describe('the signing key cache', () => {
   it('shares one fetch between requests that arrive together', async () => {
     const { state, getKeys } = newCache()
     let release: (response: Response) => void = () => undefined
-    state.respond = () => new Promise<Response>((resolve) => (release = resolve))
+    state.respond = () =>
+      new Promise<Response>((resolve) => (release = resolve))
     const waiting = [1, 2, 3, 4, 5].map(() => getKeys({ refresh: false }))
     const forced = getKeys({ refresh: true })
     await new Promise<void>((resolve) => setImmediate(resolve))
@@ -599,7 +606,8 @@ describe('the signing key cache', () => {
       const { state, getKeys } = newCache()
       await getKeys({ refresh: false })
       state.clock += 601 * SECOND
-      state.respond = () => new Response('<html>not json</html>', { status: 200 })
+      state.respond = () =>
+        new Response('<html>not json</html>', { status: 200 })
       assert.deepEqual(await getKeys({ refresh: false }), KEY_1)
     })
   })

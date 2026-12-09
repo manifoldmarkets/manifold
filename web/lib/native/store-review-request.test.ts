@@ -117,7 +117,14 @@ describe('an answer that says which question it answers', () => {
 describe('an answer that does not say which question it answers', () => {
   it('leaves the request pending for the exact marker', () => {
     const sentAs = ask('win-bet')
-    for (const sentBack of [undefined, null, 42, false, { reason: sentAs }, [sentAs]]) {
+    for (const sentBack of [
+      undefined,
+      null,
+      42,
+      false,
+      { reason: sentAs },
+      [sentAs],
+    ]) {
       assert.equal(takeReviewRequest(sentBack, T0 + 100), null)
     }
     assert.equal(takeReviewRequest(sentAs, T0 + 500), 'win-bet')

@@ -192,8 +192,12 @@ describe('authenticateOnServer', () => {
 
   it('signs nobody in when the exchanged token is not for this project', async () => {
     const original = globalThis.fetch
-    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-      if (String(input).split('?')[0] !== TOKEN_URL) return original(input, init)
+    globalThis.fetch = (async (
+      input: RequestInfo | URL,
+      init?: RequestInit
+    ) => {
+      if (String(input).split('?')[0] !== TOKEN_URL)
+        return original(input, init)
       return new Response(
         JSON.stringify({ id_token: idTokenFor('user-1', { aud: 'other' }) }),
         { status: 200 }

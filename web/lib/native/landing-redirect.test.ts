@@ -106,7 +106,10 @@ describe('where the server sends a signed-in visitor to the landing page', () =>
     try {
       // A preview link opened in the app: its token stays in the redirect...
       assert.equal(
-        redirect('/home', { token: 'preview-value', nativePlatform: 'android' }),
+        redirect('/home', {
+          token: 'preview-value',
+          nativePlatform: 'android',
+        }),
         '/sign-in-waiting?token=preview-value'
       )
       assert.equal(redirect('/home', { approved: '1' }), '/home?approved=1')
@@ -126,7 +129,11 @@ describe('the waiting page', () => {
 
   const open = async (
     page: Parameters<typeof openPage>[0],
-    start: { user?: unknown; isReady?: boolean; query?: Record<string, unknown> }
+    start: {
+      user?: unknown
+      isReady?: boolean
+      query?: Record<string, unknown>
+    }
   ) => {
     const opened = openPage(page)
     closePage = opened.close
@@ -252,10 +259,7 @@ describe('the waiting page', () => {
   })
 
   it('does nothing until the router knows the address', async () => {
-    const page = await open(
-      {},
-      { user: signedIn, isReady: false, query: {} }
-    )
+    const page = await open({}, { user: signedIn, isReady: false, query: {} })
     assert.deepEqual(page.replaces, [])
     page.router.isReady = true
     page.router.query = { previewFrozen: 'true' }
