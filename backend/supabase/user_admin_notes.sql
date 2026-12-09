@@ -1,7 +1,7 @@
 -- The table existing tells the API that admin notes live here and no longer
--- under users.data (see migrations/2026112101_user_admin_notes.sql, which
--- creates it together with the move). A database built from these files has
--- no notes under users.data to move.
+-- under users.data. Migrations 2026120902_user_admin_notes.sql and
+-- 2026120903_user_admin_note_constraints.sql move the notes, then add the
+-- foreign key. A database built from these files has no notes to move.
 create table if not exists
   user_admin_notes (
     user_id text primary key references users (id) on delete cascade,

@@ -11,7 +11,7 @@
 // cannot show two transactions blocking each other, so what is checked about
 // locking is that the locks are taken, and in which order.
 import { PGlite } from '@electric-sql/pglite'
-import { readFileSync } from 'fs'
+import { readFileSync, readdirSync } from 'fs'
 import { resolve } from 'path'
 import * as pgPromise from 'pg-promise'
 import { SupabaseDirectClient } from './init'
@@ -32,10 +32,11 @@ jest.setTimeout(60_000)
 
 const pgp = pgPromise()
 
-const migration = (name: string) =>
-  readFileSync(resolve(__dirname, '../../../supabase/migrations', name), 'utf8')
-const MOVE = migration('2026112101_user_admin_notes.sql')
-const REJECT_KEYS = migration('2026112102_users_reject_admin_note_keys.sql')
+const migrations = resolve(__dirname, '../../../supabase/migrations')
+const moveFile = '2026120902_user_admin_notes.sql'
+const constraintsFile = '2026120903_user_admin_note_constraints.sql'
+const MOVE = readFileSync(resolve(migrations, moveFile), 'utf8')
+const CONSTRAINTS = readFileSync(resolve(migrations, constraintsFile), 'utf8')
 
 type AnyRow = Record<string, unknown>
 
@@ -88,18 +89,22 @@ const newDatabase = async () => {
       await rows(sql, params)
     },
   }
-  const pg = client as unknown as SupabaseDirectClient
   const inTransaction = async <T>(fn: () => Promise<T>) => {
-    await db.exec('begin')
+    await rows('begin')
     try {
       const result = await fn()
-      await db.exec('commit')
+      await rows('commit')
       return result
     } catch (e) {
-      await db.exec('rollback')
+      await rows('rollback')
       throw e
     }
   }
+  const pg = {
+    ...client,
+    tx: <T>(fn: (tx: typeof client) => Promise<T>) =>
+      inTransaction(() => fn(client)),
+  } as unknown as SupabaseDirectClient
 
   return {
     db,
@@ -270,10 +275,10 @@ describe('before the move: the note is the two keys under users.data', () => {
     await d.inTransaction(async () => {
       await lockUserAdminNote(d.pg, 'u1')
 
-      expect(d.statements[0]).toBe(
+      expect(d.statements[1]).toBe(
         `select pg_advisory_xact_lock_shared(${USER_ADMIN_NOTES_LOCK_KEY})`
       )
-      expect(d.statements[1]).toBe(
+      expect(d.statements[2]).toBe(
         `select * from users where id = 'u1' for update`
       )
       // Both are held until the transaction ends.
@@ -293,9 +298,35 @@ describe('before the move: the note is the two keys under users.data', () => {
     )
     expect(after.rows).toEqual([])
   })
+
+  it('holds the shared lock from store selection through the admin read', async () => {
+    await d.addUser('u1', FLAGGED)
+    d.statements.length = 0
+    expect(await getUserAdminNote(d.pg, 'u1')).toEqual({
+      verificationFlagReason: 'suspected alt',
+      previousBonusEligibility: 'ineligible',
+    })
+    expect(d.statements).toEqual([
+      'begin',
+      `select pg_advisory_xact_lock_shared(${USER_ADMIN_NOTES_LOCK_KEY})`,
+      "select to_regclass('public.user_admin_notes') is not null as moved",
+      "select data from users where id = 'u1'",
+      'commit',
+    ])
+  })
 })
 
 describe('the move', () => {
+  it('uses distinct migration versions for the move and its constraints', () => {
+    const files = readdirSync(migrations)
+    for (const name of [moveFile, constraintsFile]) {
+      const version = name.split('_')[0]
+      expect(files.filter((file) => file.startsWith(version + '_'))).toEqual([
+        name,
+      ])
+    }
+  })
+
   it('is locked out of every note transaction by the same key', () => {
     expect(MOVE).toContain(
       `pg_advisory_xact_lock(${USER_ADMIN_NOTES_LOCK_KEY})`
@@ -610,21 +641,23 @@ describe('after the move: the note is a row in user_admin_notes', () => {
         : s
     )
     expect(order).toEqual([
+      'begin',
       'shared lock',
       'user row lock',
       'which store',
       'note row',
       'note row',
+      'commit',
     ])
   })
 })
 
-describe('refusing the keys on the user row afterwards', () => {
+describe('constraints after the move', () => {
   it('rejects any write that would put a note key back under users.data', async () => {
     const d = await fresh()
     await d.addUser('u1', { bio: 'hi' })
     await d.db.exec(MOVE)
-    await d.db.exec(REJECT_KEYS)
+    await d.db.exec(CONSTRAINTS)
 
     for (const key of ['verificationFlagReason', 'previousBonusEligibility']) {
       await expect(
@@ -643,18 +676,41 @@ describe('refusing the keys on the user row afterwards', () => {
     expect(await d.userData('u1')).toEqual({ bio: 'new' })
   })
 
-  it('can be applied again without error', async () => {
+  it('adds and validates the foreign key after the move and preserves it on rerun', async () => {
     const d = await fresh()
+    await d.addUser('u1', FLAGGED)
     await d.db.exec(MOVE)
-    await d.db.exec(REJECT_KEYS)
-    await expect(d.db.exec(REJECT_KEYS)).resolves.toBeDefined()
+    const foreignKeys = () =>
+      d.rows(`select oid, conname, convalidated from pg_constraint
+              where conrelid = 'public.user_admin_notes'::regclass and contype = 'f'`)
+    expect(await foreignKeys()).toEqual([])
+    await d.db.exec(MOVE)
+    expect(await foreignKeys()).toEqual([])
+
+    const notes = await d.noteRows()
+    const data = await d.userData('u1')
+    await d.db.exec(CONSTRAINTS)
+    const keys = await foreignKeys()
+    expect(keys).toEqual([
+      {
+        oid: expect.anything(),
+        conname: 'user_admin_notes_user_id_fkey',
+        convalidated: true,
+      },
+    ])
+    await d.db.exec(CONSTRAINTS)
+    expect(await foreignKeys()).toEqual(keys)
+    expect(await d.noteRows()).toEqual(notes)
+    expect(await d.userData('u1')).toEqual(data)
+    await d.db.query('delete from users where id = $1', ['u1'])
+    expect(await d.noteRows()).toEqual([])
   })
 
   it('fails to validate while a row still carries a key', async () => {
     const d = await fresh()
     await d.db.exec(MOVE)
     await d.addUser('u1', { verificationFlagReason: 'left behind' })
-    await expect(d.db.exec(REJECT_KEYS)).rejects.toThrow(
+    await expect(d.db.exec(CONSTRAINTS)).rejects.toThrow(
       /users_no_admin_note_keys/
     )
   })

@@ -16,9 +16,8 @@ import { SupabaseDirectClient } from 'shared/supabase/init'
 //
 // 'legacy': two keys under users.data, exactly as the previous API code kept
 //   them. This is where every note lives until the move migration
-//   (2026112101_user_admin_notes.sql) has run. Old and new API instances read
-//   and write the same keys with the same rules, so they can serve side by
-//   side during a rolling deploy and neither loses the other's writes.
+//   (2026120902_user_admin_notes.sql) has run. Old and new API instances read
+//   and write the same keys during a rolling deploy.
 // 'table': a row in user_admin_notes, which has row level security on, no
 //   policy and no grants for the public roles. From the moment the move
 //   commits, every instance uses the table and nothing writes the keys.
@@ -36,6 +35,9 @@ import { SupabaseDirectClient } from 'shared/supabase/init'
 // Shared by note transactions, exclusive in the move migration. The same
 // number is written out in that migration.
 export const USER_ADMIN_NOTES_LOCK_KEY = 721600901
+
+const lockNoteStore = (tx: SupabaseDirectClient) =>
+  tx.one(`select pg_advisory_xact_lock_shared($1)`, [USER_ADMIN_NOTES_LOCK_KEY])
 
 export type UserAdminNoteStore = 'legacy' | 'table'
 
@@ -80,9 +82,7 @@ export const lockUserAdminNote = async (
   tx: SupabaseDirectClient,
   userId: string
 ): Promise<LockedUserAdminNote | null> => {
-  await tx.one(`select pg_advisory_xact_lock_shared($1)`, [
-    USER_ADMIN_NOTES_LOCK_KEY,
-  ])
+  await lockNoteStore(tx)
   const row = await tx.oneOrNone<Row<'users'>>(
     `select * from users where id = $1 for update`,
     [userId]
@@ -142,11 +142,13 @@ export const writeUserAdminNote = async (
 export const getUserAdminNote = async (
   pg: SupabaseDirectClient,
   userId: string
-): Promise<UserAdminNote> => {
-  if ((await getStore(pg)) === 'table') return readTableNote(pg, userId)
-  const row = await pg.oneOrNone<{ data: unknown }>(
-    `select data from users where id = $1`,
-    [userId]
-  )
-  return userAdminNoteFromLegacyData(row?.data)
-}
+): Promise<UserAdminNote> =>
+  pg.tx(async (tx) => {
+    await lockNoteStore(tx)
+    if ((await getStore(tx)) === 'table') return readTableNote(tx, userId)
+    const row = await tx.oneOrNone<{ data: unknown }>(
+      `select data from users where id = $1`,
+      [userId]
+    )
+    return userAdminNoteFromLegacyData(row?.data)
+  })

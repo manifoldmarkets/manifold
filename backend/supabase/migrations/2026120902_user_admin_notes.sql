@@ -8,16 +8,15 @@
 --   1. Deploy the API that knows about this table, and wait until every
 --      instance is on it (the deploy is rolling: old and new serve together
 --      for a while). That API keeps reading and writing the two keys under
---      users.data, exactly as the old one does, for as long as this table
---      does not exist, so the two versions agree with each other.
+--      users.data for as long as this table does not exist.
 --   2. Then run this file, once. The table appearing is the switch: from the
 --      commit below every instance reads and writes the table only.
 --
 -- Never run it while an instance of the old API is still serving. Old code
 -- knows only the keys under users.data: after this it would find none (so
 -- "clear flag" restores nothing) and would write new ones where anyone can
--- read them. 2026112102_users_reject_admin_note_keys.sql makes that
--- impossible afterwards and is worth applying.
+-- read them. Run 2026120903_user_admin_note_constraints.sql next to prevent
+-- those writes and add the foreign key.
 --
 -- WHAT IT DOES, in one transaction
 --
@@ -52,7 +51,7 @@ select
 
 create table if not exists
   user_admin_notes (
-    user_id text primary key references users (id) on delete cascade,
+    user_id text primary key,
     verification_flag_reason text,
     previous_bonus_eligibility text,
     created_time timestamptz not null default now(),

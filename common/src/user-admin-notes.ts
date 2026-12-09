@@ -13,11 +13,10 @@ export type RestorableBonusEligibility =
 
 // What admins record about a user and nobody else may read, the user included.
 //
-// Where it is stored depends on whether the move has run (see
-// backend/shared/src/supabase/user-admin-notes.ts). Before the move it is the
-// two keys below under users.data, exactly as the previous code kept it, so
-// old and new API instances can run side by side. After the move it is a row
-// in user_admin_notes, which only the backend can read.
+// Until 2026120902_user_admin_notes.sql runs, old and new API instances
+// read and write the two keys below under users.data. After the move the
+// note lives in user_admin_notes, which only the backend can read (see
+// backend/shared/src/supabase/user-admin-notes.ts).
 export type UserAdminNote = {
   // Free-text note set when an admin flags the user for verification, e.g.
   // "suspected alt of @other-user". Kept, marked "(outdated)", once the flag

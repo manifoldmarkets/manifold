@@ -31,7 +31,7 @@ import {
 // flag: true  → bonusEligibility = 'requires_verification', stores reason
 // flag: false → clears the flag and reason, restoring the eligibility the user
 //               had before the flag (unset if they had none — a default
-//               account with full bonuses)
+//               account with full bonuses). If already clear, nothing changes.
 //
 // The reason and the pre-flag snapshot are the user's admin note (see
 // shared/supabase/user-admin-notes.ts for where it is stored). The user's
@@ -81,6 +81,10 @@ export const adminFlagForVerification: APIHandler<
       return { userUpdate, restored: undefined }
     }
 
+    if (user.bonusEligibility !== 'requires_verification') {
+      return { userUpdate: null, restored: user.bonusEligibility }
+    }
+
     // A snapshot that is not a state we can restore must not be read as "no
     // snapshot": that would hand the user full default bonuses. Nothing is
     // changed; the admin sets the state they want directly.
@@ -102,6 +106,12 @@ export const adminFlagForVerification: APIHandler<
     )
     return { userUpdate, restored }
   })
+  if (!userUpdate) {
+    log(
+      `Admin ${auth.uid} found verification flag already clear for user ${userId}`
+    )
+    return { success: true, bonusEligibility: restored }
+  }
   // Only once the change has committed.
   broadcastUpdatedUser(userUpdate)
 

@@ -5,9 +5,9 @@
 //
 // What is checked here:
 //   - Before the move migration has run, the new handlers and the previous
-//     API version act on the same two keys with the same rules, so any mix
-//     of the two on one user ends where the previous version alone would.
-//     (An API deploy is rolling: both serve at once.)
+//     API version act on the same two keys. From the same state, each step
+//     agrees with the old version except a new clear of an unflagged user,
+//     which leaves both the user and the note alone.
 //   - After the move, the note lives in user_admin_notes and never on the
 //     user row.
 //   - Every decision is made from the user's state and note read together
@@ -79,15 +79,12 @@ import { LEGACY_VERIFIED_SIGNUP_TOP_UP } from 'common/economy'
 import { ENV_CONFIG } from 'common/envs/constants'
 import { convertUser } from 'common/supabase/users'
 import { Row } from 'common/supabase/utils'
-import {
-  ADMIN_ONLY_USER_KEYS,
-  markFlagReasonOutdated,
-} from 'common/user-admin-notes'
+import { ADMIN_ONLY_USER_KEYS } from 'common/user-admin-notes'
 import { payReferralBonus } from 'shared/referral-bonus'
 import { createSupabaseDirectClient, pgp } from 'shared/supabase/init'
 import { runTransactionWithRetries } from 'shared/transact-with-retries'
 import { runTxnFromBank } from 'shared/txn/run-txn'
-import { getPrivateUser, getUser } from 'shared/utils'
+import { getPrivateUser, getUser, log } from 'shared/utils'
 import { broadcastUpdatedUser } from 'shared/websockets/helpers'
 
 jest.setTimeout(120_000)
@@ -98,13 +95,10 @@ const NOT_ADMIN = 'ordinary-user'
 const TARGET = 'target-user'
 const REFERRER = 'referrer'
 
-const MOVE = readFileSync(
-  resolve(
-    __dirname,
-    '../../supabase/migrations/2026112101_user_admin_notes.sql'
-  ),
-  'utf8'
-)
+const migration = (name: string) =>
+  readFileSync(resolve(__dirname, '../../supabase/migrations', name), 'utf8')
+const MOVE = migration('2026120902_user_admin_notes.sql')
+const CONSTRAINTS = migration('2026120903_user_admin_note_constraints.sql')
 
 type AnyRow = Record<string, unknown>
 type Eligibility = 'verified' | 'grandfathered' | 'eligible' | 'ineligible'
@@ -231,6 +225,9 @@ const broadcasts = () =>
 // action reads the user row and issues one update of it. Transcribed from
 // admin-flag-for-verification.ts, admin-set-bonus-eligibility.ts and the
 // approval block of idenfy/callback.ts as they were.
+const markOutdated = (reason: string) =>
+  reason.endsWith(' (outdated)') ? reason : `${reason} (outdated)`
+
 const oldApi = {
   write: async (set: AnyRow, remove: string[]) => {
     await rows(
@@ -264,13 +261,31 @@ const oldApi = {
       {
         ...(value !== null ? { bonusEligibility: value } : {}),
         ...(typeof reason === 'string' && reason
-          ? { verificationFlagReason: markFlagReasonOutdated(reason) }
+          ? { verificationFlagReason: markOutdated(reason) }
           : {}),
       },
       [
         'previousBonusEligibility',
         ...(value === null ? ['bonusEligibility'] : []),
       ]
+    )
+  },
+  approve: async () => {
+    const user = await targetData()
+    const keepsBonusBlock =
+      user.bonusEligibility === 'ineligible' ||
+      (user.bonusEligibility === 'requires_verification' &&
+        user.previousBonusEligibility === 'ineligible')
+    const reason = user.verificationFlagReason
+    await oldApi.write(
+      {
+        bonusEligibility: keepsBonusBlock ? 'ineligible' : 'verified',
+        ...(keepsBonusBlock ? {} : { prizeEligibility: 'eligible' }),
+        ...(typeof reason === 'string' && reason
+          ? { verificationFlagReason: markOutdated(reason) }
+          : {}),
+      },
+      ['previousBonusEligibility']
     )
   },
 }
@@ -296,6 +311,11 @@ const createDatabase = async () => {
       id text primary key, to_id text, category text, data jsonb
     );
   `)
+}
+
+const applyMigrations = async () => {
+  await db.exec(MOVE)
+  await db.exec(CONSTRAINTS)
 }
 
 beforeEach(() => {
@@ -356,7 +376,7 @@ const eachStore = (
     beforeAll(async () => {
       if (db) await db.close()
       await createDatabase()
-      if (store === 'table') await db.exec(MOVE)
+      if (store === 'table') await applyMigrations()
     })
     body({
       store,
@@ -379,6 +399,50 @@ const eachStore = (
 }
 
 eachStore('flagging and clearing', ({ store, note }) => {
+  it.each(['in a row', 'while the second waits for the row'])(
+    'keeps ineligible after two clears %s',
+    async (timing) => {
+      await setTarget({ bonusEligibility: 'ineligible' })
+      await flag(ADMIN, { flag: true, reason: 'manual review' })
+      const firstClear = async () => {
+        expect(await flag(OTHER_ADMIN, { flag: false })).toEqual({
+          success: true,
+          bonusEligibility: 'ineligible',
+        })
+        jest.mocked(broadcastUpdatedUser).mockClear()
+      }
+      if (timing === 'in a row') await firstClear()
+      else whileWaitingForTheRow = firstClear
+
+      expect(await flag(ADMIN, { flag: false })).toEqual({
+        success: true,
+        bonusEligibility: 'ineligible',
+      })
+      expect(await targetData()).toEqual({ bonusEligibility: 'ineligible' })
+      expect(await note()).toEqual({})
+      expect(broadcasts()).toEqual([])
+    }
+  )
+
+  it('leaves a never-flagged verified user alone without writing or broadcasting', async () => {
+    await setTarget({ bonusEligibility: 'verified' })
+    const write = jest.spyOn(client, 'none')
+    try {
+      expect(await flag(ADMIN, { flag: false })).toEqual({
+        success: true,
+        bonusEligibility: 'verified',
+      })
+      expect(await targetData()).toEqual({ bonusEligibility: 'verified' })
+      expect(await note()).toEqual({})
+      expect(write).not.toHaveBeenCalled()
+      expect(broadcasts()).toEqual([])
+      expect(log).toHaveBeenCalledTimes(1)
+      expect(log).toHaveBeenCalledWith(expect.stringContaining('already clear'))
+    } finally {
+      write.mockRestore()
+    }
+  })
+
   it('snapshots the state the flag covers and restores it on clear', async () => {
     await setTarget({ bio: 'hi', bonusEligibility: 'ineligible' })
 
@@ -563,6 +627,10 @@ eachStore('setting bonus eligibility directly', ({ note }) => {
 
     expect((await targetData()).bonusEligibility).toBe('verified')
     expect(await note()).toEqual({ reason: 'suspected alt (outdated)' })
+    jest.mocked(broadcastUpdatedUser).mockClear()
+    await flag(ADMIN, { flag: false })
+    expect(await note()).toEqual({ reason: 'suspected alt (outdated)' })
+    expect(broadcasts()).toEqual([])
     // A later flag/unflag cycle restores 'verified', not the old 'ineligible'.
     await flag(ADMIN, { flag: true })
     expect(await flag(ADMIN, { flag: false })).toEqual({
@@ -795,7 +863,7 @@ describe('reading the flag reason', () => {
   beforeAll(async () => {
     if (db) await db.close()
     await createDatabase()
-    await db.exec(MOVE)
+    await applyMigrations()
   })
 
   it('gives an admin the reason', async () => {
@@ -818,7 +886,7 @@ describe('after the move the user row holds nothing admin-only', () => {
   beforeAll(async () => {
     if (db) await db.close()
     await createDatabase()
-    await db.exec(MOVE)
+    await applyMigrations()
   })
 
   it('through a flag, a re-flag, a direct set, an approval and a clear', async () => {
@@ -936,70 +1004,90 @@ describe('old and new API instances serving at once (before the move)', () => {
     expect(await targetData()).toEqual({ bonusEligibility: 'verified' })
   })
 
-  it('any mix of the two ends where the old version alone would', async () => {
-    // Small fixed-seed generator: the sequences are the same on every run.
-    let seed = 20261121
-    const next = (n: number) => {
-      seed = (seed * 1103515245 + 12345) % 2147483648
-      return seed % n
-    }
-    const states: (Eligibility | null)[] = [
-      null,
-      'verified',
-      'grandfathered',
-      'eligible',
-      'ineligible',
+  it('matches each old transition except a new clear of an unflagged user', async () => {
+    const operations = [
+      {
+        name: 'flag with reason',
+        old: () => oldApi.flag('review'),
+        new: () => flag(ADMIN, { flag: true, reason: 'review' }),
+      },
+      {
+        name: 'flag without reason',
+        old: () => oldApi.flag(),
+        new: () => flag(ADMIN, { flag: true }),
+      },
+      {
+        name: 'clear',
+        old: oldApi.clear,
+        new: () => flag(ADMIN, { flag: false }),
+      },
+      {
+        name: 'set verified',
+        old: () => oldApi.setEligibility('verified'),
+        new: () => setEligibility(ADMIN, 'verified'),
+      },
+      {
+        name: 'set ineligible',
+        old: () => oldApi.setEligibility('ineligible'),
+        new: () => setEligibility(ADMIN, 'ineligible'),
+      },
+      {
+        name: 'approve',
+        old: oldApi.approve,
+        new: () => applyIdenfyApproval(TARGET),
+      },
     ]
-    const reasons = [undefined, '', 'first', 'second']
+    const starts: AnyRow[] = [
+      {},
+      { bonusEligibility: 'verified' },
+      { bonusEligibility: 'ineligible' },
+      {
+        bonusEligibility: 'requires_verification',
+        previousBonusEligibility: 'ineligible',
+        verificationFlagReason: 'initial reason',
+      },
+    ]
+    const replicas = ['old', 'new'] as const
+    let oldSteps = 0
+    let steps = 0
 
-    type Step =
-      | { kind: 'flag'; reason: string | undefined }
-      | { kind: 'clear' }
-      | { kind: 'set'; value: Eligibility | null }
-    const randomStep = (): Step => {
-      const pick = next(3)
-      return pick === 0
-        ? { kind: 'flag', reason: reasons[next(reasons.length)] }
-        : pick === 1
-        ? { kind: 'clear' }
-        : { kind: 'set', value: states[next(states.length)] }
+    // Walk each prefix once. Before the move the whole note is in this JSON.
+    // Replay each step from the same stored row so an earlier no-op clear
+    // cannot hide a difference on a later operation.
+    const restore = (data: AnyRow) =>
+      rows('update users set data = $1::jsonb where id = $2', [
+        JSON.stringify(data),
+        TARGET,
+      ])
+    const visit = async (before: AnyRow, prefix: string[]): Promise<void> => {
+      for (const op of operations) {
+        await restore(before)
+        await op.old()
+        const oldResult = await targetData()
+        for (const replica of replicas) {
+          await restore(before)
+          await op[replica]()
+          const data = await targetData()
+          const path = [...prefix, replica + ' ' + op.name]
+          const alreadyClear =
+            replica === 'new' &&
+            op.name === 'clear' &&
+            before.bonusEligibility !== 'requires_verification'
+          const expected = alreadyClear ? before : oldResult
+          expect({ path, data }).toEqual({ path, data: expected })
+          steps++
+          if (replica === 'old') oldSteps++
+          if (path.length < 3) await visit(data, path)
+        }
+      }
     }
-    const run = async (step: Step, byNewApi: boolean) => {
-      if (step.kind === 'flag')
-        return byNewApi
-          ? flag(ADMIN, {
-              flag: true,
-              ...(step.reason !== undefined ? { reason: step.reason } : {}),
-            })
-          : oldApi.flag(step.reason)
-      if (step.kind === 'clear')
-        return byNewApi ? flag(ADMIN, { flag: false }) : oldApi.clear()
-      return byNewApi
-        ? setEligibility(ADMIN, step.value)
-        : oldApi.setEligibility(step.value)
+    for (const start of starts) {
+      // Approval has no legacy payout to make on these accounts.
+      const initial = { ...start, signupBonusPaid: 1000 }
+      await setTarget(initial)
+      await visit(initial, [])
     }
-
-    for (let sequence = 0; sequence < 60; sequence++) {
-      const start = states[next(states.length)]
-      const initial = start ? { bonusEligibility: start } : {}
-      const steps = Array.from({ length: 6 }, randomStep)
-      const who = steps.map(() => next(2) === 0)
-
-      await setTarget(initial)
-      for (const step of steps) await run(step, false)
-      const oldOnly = await targetData()
-
-      await setTarget(initial)
-      for (const [i, step] of steps.entries()) await run(step, who[i])
-      const mixed = await targetData()
-
-      await setTarget(initial)
-      for (const step of steps) await run(step, true)
-      const newOnly = await targetData()
-
-      const context = JSON.stringify({ start, steps, who })
-      expect({ context, data: mixed }).toEqual({ context, data: oldOnly })
-      expect({ context, data: newOnly }).toEqual({ context, data: oldOnly })
-    }
+    expect(steps).toBe(starts.length * (12 + 12 ** 2 + 12 ** 3))
+    expect(oldSteps).toBe(steps / 2)
   })
 })
