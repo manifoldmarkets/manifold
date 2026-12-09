@@ -747,7 +747,7 @@ export const API = (_apiTypeCheck = {
     // belong to (and admins), so the client waits for sign-in to settle
     // rather than asking as nobody and keeping the shorter answer.
     preferAuth: true,
-    cache: LIGHT_CACHE_STRATEGY,
+    cache: 'private, no-store',
     returns: {} as {
       bets: LimitBet[]
       contracts: MarketContract[]
@@ -2547,7 +2547,12 @@ export const API = (_apiTypeCheck = {
         userId: z.string(),
       })
       .strict(),
-    returns: {} as { success: boolean; skippedMarketCleanup: boolean },
+    returns: {} as {
+      success: boolean
+      skippedMarketCleanup: boolean
+      // Null when cleanup was skipped or failed before the update.
+      deletedCommentCount?: number | null
+    },
   },
   'admin-ip-ban-user': {
     method: 'POST',
@@ -2807,7 +2812,7 @@ export const API = (_apiTypeCheck = {
     // Unlisted markets on a watchlist are only in the answer for the user it
     // belongs to (and admins), so the client waits for sign-in to settle.
     preferAuth: true,
-    cache: LIGHT_CACHE_STRATEGY,
+    cache: 'private, no-store',
     props: z
       .object({
         userId: z.string(),

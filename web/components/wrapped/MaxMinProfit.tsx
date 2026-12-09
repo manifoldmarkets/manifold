@@ -55,7 +55,7 @@ export function MaxMinProfit(props: {
         <Col className="mx-auto my-auto items-center gap-4 text-center">
           <div className="text-6xl">🎅</div>
           <div className="text-2xl text-white">
-            You don't have any resolved bets this year!
+            You don't have any resolved bets on public markets this year!
           </div>
           <div className="text-lg text-white/60">
             Santa's checking his list twice...
@@ -102,7 +102,7 @@ export function MaxMinProfit(props: {
                 </span>
               </Row>
               <div className="text-xl text-white">
-                Your best gift was trading
+                Your best gift on a public market was trading
                 <BettingDirection profit={maxProfit} /> on{' '}
                 <span className="font-semibold text-green-300">
                   {maxBetOnAnswer ? maxBetOnAnswer.text : maxContract.question}
@@ -132,7 +132,7 @@ export function MaxMinProfit(props: {
                 </span>
               </Row>
               <div className="text-xl text-white">
-                Your lump of coal was trading
+                Your lump of coal on a public market was trading
                 <BettingDirection profit={minProfit} /> on{' '}
                 <span className="font-semibold text-red-300">
                   {minBetOnAnswer ? minBetOnAnswer.text : minContract.question}

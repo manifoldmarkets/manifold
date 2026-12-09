@@ -1,8 +1,5 @@
 import type { APIHandler } from 'api/helpers/endpoint'
-import {
-  canListUnlistedMarketsOf,
-  keepSignedInAnswerOutOfSharedCache,
-} from 'api/helpers/unlisted-markets'
+import { canListUnlistedMarketsOf } from 'api/helpers/unlisted-markets'
 import { LimitBet } from 'common/bet'
 import { MarketContract } from 'common/contract'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
@@ -10,13 +7,12 @@ import { convertBet } from 'common/supabase/bets'
 
 export const getUserLimitOrdersWithContracts: APIHandler<
   'get-user-limit-orders-with-contracts'
-> = async (props, auth, req) => {
+> = async (props, auth) => {
   const { count, userId, includeExpired, includeCancelled, includeFilled } =
     props
   const pg = createSupabaseDirectClient()
   // Anyone can ask for any user's orders. Orders on unlisted markets, and
   // those markets, go only to that user and to admins.
-  keepSignedInAnswerOutOfSharedCache(req, auth)
   const publicOnlySql = canListUnlistedMarketsOf(auth, userId)
     ? ''
     : `where contracts.visibility = 'public'`

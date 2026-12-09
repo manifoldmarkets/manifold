@@ -1,22 +1,17 @@
 import { APIHandler } from 'api/helpers/endpoint'
-import {
-  canListUnlistedMarketsOf,
-  keepSignedInAnswerOutOfSharedCache,
-} from 'api/helpers/unlisted-markets'
+import { canListUnlistedMarketsOf } from 'api/helpers/unlisted-markets'
 import { convertContract } from 'common/supabase/contracts'
 import { MAX_WATCHED_MARKETS } from 'common/watched-markets'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
 
 export const getWatchedMarkets: APIHandler<'get-watched-markets'> = async (
   props,
-  auth,
-  req
+  auth
 ) => {
   const { userId, term, limit, offset } = props
   const pg = createSupabaseDirectClient()
   // Anyone can ask for any user's watchlist. Only that user (and admins) get
   // the unlisted markets on it; the count follows the same rule.
-  keepSignedInAnswerOutOfSharedCache(req, auth)
   const publicOnlySql = canListUnlistedMarketsOf(auth, userId)
     ? ''
     : `and c.visibility = 'public'`

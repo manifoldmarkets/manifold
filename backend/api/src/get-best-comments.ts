@@ -218,9 +218,11 @@ export const getBestComments: APIHandler<'get-best-comments'> = rateLimitByUser(
       pg
     )
 
+    const publicContracts = contracts.filter((c) => c.visibility === 'public')
+    const publicIds = new Set(publicContracts.map((c) => c.id))
     return {
-      comments,
-      contracts,
+      comments: comments.filter((c) => publicIds.has(c.contractId)),
+      contracts: publicContracts,
     }
   }
 )

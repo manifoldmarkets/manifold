@@ -9,8 +9,7 @@
 // the orders still show everything to the user they belong to and to admins.
 //
 // The real handlers run here with their own SQL against an in-memory
-// PostgreSQL. get-best-comments cannot (it calls out to a model), so the last
-// test only checks its two queries still carry the condition.
+// PostgreSQL. Best comments uses a mock ranker.
 jest.mock('api/helpers/endpoint', () => ({
   APIError: jest.requireActual('common/api/utils').APIError,
 }))
@@ -18,7 +17,22 @@ jest.mock('shared/supabase/init', () => {
   const actual = jest.requireActual('shared/supabase/init')
   return { ...actual, createSupabaseDirectClient: jest.fn() }
 })
+jest.mock('shared/analytics', () => ({ trackPublicEvent: jest.fn() }))
+jest.mock('shared/helpers/openai-utils', () => ({}))
+jest.mock('shared/helpers/prompt-ai', () => ({
+  aiModels: { haiku: 'test' },
+  promptAI: jest.fn(),
+}))
+jest.mock('shared/topic-interests', () => ({
+  userIdsToAverageTopicConversionScores: { stranger: { topic: 1 } },
+}))
+jest.mock('shared/websockets/helpers', () => ({}))
+jest.mock('shared/resolve-market-helpers', () => ({}))
+jest.mock('shared/supabase/users', () => ({ updateUser: jest.fn() }))
 jest.mock('shared/utils', () => ({
+  contractColumnsToSelect: 'data',
+  getUser: (id: string) => ({ id, createdTime: 0 }),
+  revalidateContractStaticProps: jest.fn(),
   getContractFromSlugSupabase: jest.fn(),
   log: Object.assign(jest.fn(), { error: jest.fn(), warn: jest.fn() }),
 }))
@@ -26,11 +40,15 @@ jest.mock('shared/utils', () => ({
 import { PGlite } from '@electric-sql/pglite'
 import { readFileSync } from 'fs'
 import { resolve } from 'path'
+import { getBestComments } from 'api/get-best-comments'
 import { getComments } from 'api/get-comments'
 import { getmaxminprofit2025 } from 'api/get-max-min-profit-2025'
 import { getUserLimitOrdersWithContracts } from 'api/get-user-limit-orders-with-contracts'
 import { getWatchedMarkets } from 'api/get-watched-markets'
+import { superBanUser } from 'api/super-ban-user'
+import { API, APIResponse } from 'common/api/schema'
 import { ENV_CONFIG } from 'common/envs/constants'
+import { promptAI } from 'shared/helpers/prompt-ai'
 import { createSupabaseDirectClient, pgp } from 'shared/supabase/init'
 import { getContractFromSlugSupabase } from 'shared/utils'
 
@@ -52,6 +70,12 @@ const query = async (sql: string, params?: unknown) =>
 // pg-promise formats the placeholders as it would in production; PGlite
 // executes the result.
 const client = {
+  multi: async (sql: string, params: unknown) =>
+    (await db.exec(pgp.as.format(sql, params))).map((result) => result.rows),
+  none: query,
+  result: async (sql: string, params: unknown) => ({
+    rowCount: (await db.query(pgp.as.format(sql, params))).affectedRows,
+  }),
   map: async <T>(sql: string, params: unknown, fn: (row: AnyRow) => T) =>
     (await query(sql, params)).map(fn),
   one: async (sql: string, params?: unknown) => {
@@ -65,16 +89,13 @@ const client = {
 type Called<T extends (...args: never[]) => unknown> = {
   auth: Parameters<T>[1]
   req: Parameters<T>[2]
-  setHeader: jest.Mock
 }
 const callAs = <T extends (...args: never[]) => unknown>(
   uid: string | undefined
 ): Called<T> => {
-  const setHeader = jest.fn()
   return {
     auth: (uid ? { uid } : undefined) as Parameters<T>[1],
-    req: { res: { setHeader } } as unknown as Parameters<T>[2],
-    setHeader,
+    req: {} as Parameters<T>[2],
   }
 }
 const idsOf = (rows: { id: string }[]) => rows.map((r) => r.id).sort()
@@ -83,18 +104,17 @@ const watched = async (
   uid: string | undefined,
   props: { term?: string; limit?: number; offset?: number } = {}
 ) => {
-  const { auth, req, setHeader } = callAs<typeof getWatchedMarkets>(uid)
+  const { auth, req } = callAs<typeof getWatchedMarkets>(uid)
   const result = (await getWatchedMarkets(
     { userId: OWNER, limit: 100, offset: 0, ...props },
     auth,
     req
   )) as { contracts: { id: string }[]; totalCount: number }
-  return { ...result, ids: idsOf(result.contracts), setHeader }
+  return { ...result, ids: idsOf(result.contracts) }
 }
 
 const orders = async (uid: string | undefined) => {
-  const { auth, req, setHeader } =
-    callAs<typeof getUserLimitOrdersWithContracts>(uid)
+  const { auth, req } = callAs<typeof getUserLimitOrdersWithContracts>(uid)
   const result = (await getUserLimitOrdersWithContracts(
     {
       userId: OWNER,
@@ -110,7 +130,6 @@ const orders = async (uid: string | undefined) => {
     contractIds: idsOf(result.contracts),
     betContractIds: result.bets.map((b) => b.contractId).sort(),
     json: JSON.stringify(result),
-    setHeader,
   }
 }
 
@@ -144,7 +163,18 @@ beforeAll(async () => {
   await db.exec(`
     create table contracts (
       id text primary key, slug text, question text, visibility text,
-      token text, resolution_time timestamptz, data jsonb not null
+      token text, resolution_time timestamptz, close_time timestamptz,
+      creator_id text, data jsonb not null
+    );
+    create table answers (contract_id text);
+    create table group_contracts (contract_id text, group_id text);
+    create table user_comment_view_events (comment_id text, user_id text);
+    create table old_posts (id text, creator_id text);
+    create table old_post_comments (user_id text);
+    create table user_notifications (user_id text, data jsonb);
+    create table user_bans (
+      user_id text, ban_type text, reason text, created_by text,
+      end_time timestamptz, ended_by text, ended_at timestamptz
     );
     create table contract_follows (
       contract_id text, follow_id text, created_time timestamptz default now()
@@ -202,13 +232,18 @@ beforeAll(async () => {
   `)
 })
 
-beforeEach(() => {
+beforeEach(async () => {
+  await db.exec('begin')
   jest
     .mocked(createSupabaseDirectClient)
     .mockReturnValue(
       client as unknown as ReturnType<typeof createSupabaseDirectClient>
     )
   jest.mocked(getContractFromSlugSupabase).mockResolvedValue(undefined)
+})
+
+afterEach(async () => {
+  await db.exec('rollback')
 })
 
 afterAll(async () => {
@@ -246,13 +281,8 @@ describe("a user's watchlist", () => {
     }
   })
 
-  it('never lets a signed-in answer be stored by a shared cache', async () => {
-    for (const uid of [OWNER, STRANGER, ADMIN])
-      expect((await watched(uid)).setHeader).toHaveBeenCalledWith(
-        'Cache-Control',
-        'private, no-store'
-      )
-    expect((await watched(undefined)).setHeader).not.toHaveBeenCalled()
+  it('declares every response private and uncacheable', () => {
+    expect(API['get-watched-markets'].cache).toBe('private, no-store')
   })
 })
 
@@ -276,12 +306,10 @@ describe("a user's open limit orders", () => {
     }
   })
 
-  it('never lets a signed-in answer be stored by a shared cache', async () => {
-    expect((await orders(OWNER)).setHeader).toHaveBeenCalledWith(
-      'Cache-Control',
+  it('declares every response private and uncacheable', () => {
+    expect(API['get-user-limit-orders-with-contracts'].cache).toBe(
       'private, no-store'
     )
-    expect((await orders(undefined)).setHeader).not.toHaveBeenCalled()
   })
 })
 
@@ -336,11 +364,85 @@ describe("a user's best and worst market of 2025", () => {
 })
 
 describe('best comments', () => {
+  it('drops a selected comment and its market if it becomes unlisted during ranking', async () => {
+    await db.exec(`
+      update contracts set resolution_time = null, visibility = 'public',
+        data = data || '{"visibility":"public"}';
+      insert into group_contracts select id, 'topic' from contracts;
+      update contract_comments set likes = 1, data = data || '{"content":"A forecast"}';
+      -- The candidate query takes one comment per timestamp.
+      update contract_comments set created_time = now() - interval '1 minute' where comment_id = 'c1';
+    `)
+    jest
+      .mocked(promptAI)
+      .mockResolvedValueOnce('c1,c2')
+      .mockImplementationOnce(async (prompt) => {
+        expect(prompt).toContain('Comment ID: c1')
+        expect(prompt).toContain('Comment ID: c2')
+        await db.query(
+          `update contracts set visibility = 'unlisted', data = data || '{"visibility":"unlisted"}'
+           where id = $1`,
+          [UNLISTED]
+        )
+        return 'c1,c2'
+      })
+
+    const { auth, req } = callAs<typeof getBestComments>(STRANGER)
+    const result = (await getBestComments(
+      { limit: 2, offset: 0 },
+      auth,
+      req
+    )) as APIResponse<'get-best-comments'>
+    expect(idsOf(result.comments)).toEqual(['c1'])
+    expect(idsOf(result.contracts)).toEqual([PUBLIC])
+  })
+
   it('both queries keep to public markets', () => {
     const text = readFileSync(
       resolve(__dirname, '../../api/src/get-best-comments.ts'),
       'utf8'
     )
     expect(text.split(`and c.visibility = 'public'`).length - 1).toBe(2)
+  })
+})
+
+describe('super-ban comment cleanup', () => {
+  const ban = (userId: string) => {
+    const { auth, req } = callAs<typeof superBanUser>(ADMIN)
+    return superBanUser({ userId }, auth, req)
+  }
+
+  it('leaves all comments in place when an unlisted market puts the user over the limit', async () => {
+    // The owner already has one public comment and one unlisted comment.
+    await db.query(
+      `insert into contract_comments (comment_id, contract_id, user_id, data)
+       select 'extra-' || n, $1, $2, jsonb_build_object('id', 'extra-' || n, 'contractId', $1::text)
+       from generate_series(1, 29) as n`,
+      [PUBLIC, OWNER]
+    )
+    expect((await comments(ADMIN, { userId: OWNER })).ids).toHaveLength(30)
+    await expect(ban(OWNER)).resolves.toMatchObject({
+      success: true,
+      skippedMarketCleanup: false,
+      deletedCommentCount: null,
+    })
+    expect(
+      await query(`select count(*)::int as remaining from contract_comments
+      where data->>'deleted' is distinct from 'true'`)
+    ).toEqual([{ remaining: 31 }])
+  })
+
+  it('returns the number of comments deleted, including unlisted market comments', async () => {
+    await expect(ban(OWNER)).resolves.toMatchObject({ deletedCommentCount: 2 })
+    expect(
+      await query(`select count(*)::int as deleted from contract_comments
+      where data->>'deleted' = 'true'`)
+    ).toEqual([{ deleted: 2 }])
+  })
+
+  it('reports zero when the user had no comments', async () => {
+    await expect(ban(STRANGER)).resolves.toMatchObject({
+      deletedCommentCount: 0,
+    })
   })
 })
