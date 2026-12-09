@@ -1,5 +1,4 @@
 import { applyClarificationToContract } from 'shared/apply-clarification'
-import { getActionBlock } from 'shared/helpers/action-bans'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
 import { getContract, log } from 'shared/utils'
 
@@ -12,10 +11,8 @@ export async function applyPendingClarifications() {
     contract_id: string
     comment_id: string
     data: { markdown: string }
-    older_than_7_days: boolean
   }>(
-    `select id, contract_id, comment_id, data,
-            created_time < now() - interval '7 days' as older_than_7_days
+    `select id, contract_id, comment_id, data
      from pending_clarifications
      where applied_time is null
        and cancelled_time is null
@@ -45,28 +42,6 @@ export async function applyPendingClarifications() {
            where id = $1`,
           [clarification.id]
         )
-        continue
-      }
-
-      // Keep the clarification pending while its creator can't edit the market.
-      // Give up once the clarification is more than 7 days old.
-      const block = await getActionBlock(pg, contract.creatorId, 'updateMarket')
-      if (block) {
-        const reason = `creator of ${contract.slug} may not edit it (${block.kind})`
-        if (clarification.older_than_7_days) {
-          const { rowCount } = await pg.result(
-            `update pending_clarifications
-             set cancelled_time = now()
-             where id = $1 and applied_time is null and cancelled_time is null`,
-            [clarification.id]
-          )
-          if (rowCount)
-            log(
-              `Clarification ${clarification.id} cancelled after 7 days: ${reason}`
-            )
-        } else {
-          log(`Clarification ${clarification.id} left pending: ${reason}`)
-        }
         continue
       }
 

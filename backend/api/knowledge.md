@@ -293,7 +293,6 @@ await throwIfBannedFromAction(auth.uid, 'trade') // or (auth.uid, 'trade', tx)
 - `manachan-tweet.ts` → `throwIfBannedFromAction(uid, 'post')`
 - `create-task.ts`, `update-task.ts` → `throwIfBannedFromAction(uid, 'message')`, only when the task's text reaches another user
 - `shared/perps/management-auth.ts` → `requirePerpManager(..., 'updateMarket' | 'addLiquidity')` for rule edits and pool funding, for the manager and the funding account
-- `scheduler/jobs/apply-pending-clarifications.ts` → `getActionBlock(pg, creatorId, 'updateMarket')`; a clarification from a creator who may not edit the market is cancelled, not applied
 
 ### Endpoints That Intentionally Skip Ban Checks
 
@@ -301,6 +300,7 @@ Some endpoints don't require ban checks because they don't represent user "actio
 
 - **`reaction.ts`** - Likes/dislikes are low-impact and can be removed; abuse is handled via other means
 - **Read-only endpoints** (get-_, search-_, etc.) - No state changes
+- **`scheduler/jobs/apply-pending-clarifications.ts`** - Not an endpoint, and has no ban check yet: a pending clarification is added to the market an hour after it was suggested, even if the creator can no longer edit markets. Only the Apply button (`apply-pending-clarification`) is refused
 
 ### Endpoints with Hidden Ban Checks (Deprecated Features)
 
