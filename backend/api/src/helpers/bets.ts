@@ -234,6 +234,12 @@ export const fetchContractBetDataAndValidate = async (
 
   if (!user) throw new APIError(404, 'User not found.')
   if (!contract) throw new APIError(404, 'Contract not found.')
+  // Prize cash pays out real money: a leaked API key must not trade it.
+  if (isApi && contract.token === 'CASH')
+    throw new APIError(
+      403,
+      'Sign in on the website to trade on a prize cash market.'
+    )
   if (contract.mechanism === 'none' || contract.mechanism === 'qf')
     throw new APIError(400, 'This is not a market')
   if (contract.mechanism === 'perp')

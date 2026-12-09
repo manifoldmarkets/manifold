@@ -157,10 +157,13 @@ export function StatsChart(props: {
   series: StatsChartSeries[]
   band?: StatsChartBand
   pct?: boolean
+  // The day the x axis runs to, when the series can stop short of it: a line
+  // that ends early is then drawn ending early, not across the full width.
+  endDay?: string
   ariaLabel: string
   className?: string
 }) {
-  const { series, band, pct, ariaLabel, className } = props
+  const { series, band, pct, endDay, ariaLabel, className } = props
   const hasData = [...series, ...(band ? [band] : [])].some((s) =>
     s.points.some(
       (p) => Number.isFinite(p.y) && Number.isFinite(toDayNumber(p.x))
@@ -186,6 +189,7 @@ export function StatsChart(props: {
           series={series}
           band={band}
           pct={pct}
+          endDay={endDay}
           ariaLabel={ariaLabel}
         />
       )}
@@ -203,9 +207,10 @@ function ChartBody(props: {
   series: StatsChartSeries[]
   band?: StatsChartBand
   pct?: boolean
+  endDay?: string
   ariaLabel: string
 }) {
-  const { w, h, series, band, pct, ariaLabel } = props
+  const { w, h, series, band, pct, endDay, ariaLabel } = props
   const hatchId = useHatchId()
   const hasSecondary = series.some((s) => s.secondaryAxis)
   const marginLeft = MARGIN.left + (hasSecondary ? SECONDARY_AXIS_WIDTH : 0)
@@ -257,7 +262,12 @@ function ChartBody(props: {
       (p) => p.n
     )
     const xMin = Math.min(...days)
-    const xMax = Math.max(...days, xMin + 1)
+    const endN = endDay ? toDayNumber(endDay) : NaN
+    const xMax = Math.max(
+      ...days,
+      xMin + 1,
+      ...(Number.isFinite(endN) ? [endN] : [])
+    )
     const xScale = scaleLinear([xMin, xMax], [0, plotW])
     // Month labels ("Jul ’25") are narrower than day labels ("Sep 24").
     const xTicks =
@@ -317,7 +327,7 @@ function ChartBody(props: {
       secondaryPct,
       spansYears: xMax - xMin > LONG_RANGE_DAYS,
     }
-  }, [prepared, bandPoints, plotW, plotH, pct])
+  }, [prepared, bandPoints, plotW, plotH, pct, endDay])
 
   const scaleFor = (s: StatsChartSeries) =>
     (s.secondaryAxis && ySecondary) || yScale

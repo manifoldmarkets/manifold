@@ -1,4 +1,8 @@
-import { APIError, type APIHandler } from './helpers/endpoint'
+import {
+  APIError,
+  type APIHandler,
+  requireSignedInSession,
+} from './helpers/endpoint'
 import { Bet, getNewBetId } from 'common/bet'
 import { computeRebalance } from 'common/rebalance'
 import { ContractMetric } from 'common/contract-metric'
@@ -46,6 +50,9 @@ export const rebalancePosition: APIHandler<
 
   const contract = await getContract(pg, contractId)
   if (!contract) throw new APIError(404, 'Contract not found.')
+  // Prize cash pays out real money: a leaked API key must not move it.
+  if (contract.token === 'CASH')
+    requireSignedInSession(auth, 'rebalance on a prize cash market')
   if (!isSumToOneMultiCpmm(contract)) {
     throw new APIError(
       400,

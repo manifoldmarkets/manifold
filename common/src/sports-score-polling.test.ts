@@ -1,5 +1,9 @@
+import { BDL_LEAGUE_KEYS } from './bdl/leagues'
 import {
   backedOff,
+  BDL_AUTO_LIVE_INTERVAL,
+  BDL_LIVE_INTERVALS,
+  bdlLiveInterval,
   creditsPerDay,
   DEFAULT_FINALS_INTERVAL,
   finalsDue,
@@ -430,5 +434,131 @@ describe('on dev', () => {
       if (prev === undefined) delete process.env.NEXT_PUBLIC_FIREBASE_ENV
       else process.env.NEXT_PUBLIC_FIREBASE_ENV = prev
     }
+  })
+})
+
+describe('BDL league polling', () => {
+  it('keeps league, game and Odds sport settings separate, including explicit off', () => {
+    const settings = parsePollingRows([
+      { target: 'sport:nba', intervalSeconds: 30 },
+      { target: 'adaptive', intervalSeconds: 1 },
+      { target: 'league:nba', intervalSeconds: 120 },
+      { target: 'game:own', intervalSeconds: 0 },
+      { target: 'league:fifa/worldcup', intervalSeconds: 60 },
+    ])
+    expect(bdlLiveInterval('nba', 'own', settings)).toBe(0)
+    expect(bdlLiveInterval('nba', 'other', settings)).toBe(120)
+    expect(bdlLiveInterval('fifa/worldcup', null, settings)).toBe(60)
+    expect(settings.sports.nba).toBe(30)
+    expect(
+      pollingSettingError(pollingTarget.league('nba'), null)
+    ).toBeUndefined()
+  })
+
+  it('runs a league with no setting at Auto (10 s) on dev and prod, while an explicit 0 stays off', () => {
+    expect(BDL_AUTO_LIVE_INTERVAL).toBe(10)
+    const none = parsePollingRows([])
+    for (const league of BDL_LEAGUE_KEYS)
+      expect(bdlLiveInterval(league, null, none)).toBe(10)
+    // The Odds adaptive switch and Odds sport rows never reach a BDL league.
+    const odds = parsePollingRows([
+      { target: 'adaptive', intervalSeconds: 1 },
+      { target: 'sport:nba', intervalSeconds: 0 },
+      { target: 'league:nhl', intervalSeconds: 0 },
+    ])
+    expect(bdlLiveInterval('nba', 'game', odds)).toBe(10)
+    expect(bdlLiveInterval('nhl', 'game', odds)).toBe(0)
+    expect(bdlLiveInterval('wnba', null, settings({ leagues: {} }))).toBe(10)
+    const prev = process.env.NEXT_PUBLIC_FIREBASE_ENV
+    process.env.NEXT_PUBLIC_FIREBASE_ENV = 'DEV'
+    try {
+      jest.isolateModules(() => {
+        /* eslint-disable @typescript-eslint/no-require-imports */
+        const polling =
+          require('./sports-score-polling') as typeof import('./sports-score-polling')
+        /* eslint-enable @typescript-eslint/no-require-imports */
+        expect(
+          polling.bdlLiveInterval('nba', null, polling.parsePollingRows([]))
+        ).toBe(10)
+      })
+    } finally {
+      if (prev === undefined) delete process.env.NEXT_PUBLIC_FIREBASE_ENV
+      else process.env.NEXT_PUBLIC_FIREBASE_ENV = prev
+    }
+  })
+
+  it('a game override beats Auto, and the unreadable-settings fallback is off for every league', () => {
+    const rows = parsePollingRows([
+      { target: 'game:fast', intervalSeconds: 10 },
+      { target: 'game:off', intervalSeconds: 0 },
+    ])
+    expect(bdlLiveInterval('nba', 'fast', rows)).toBe(10)
+    expect(bdlLiveInterval('nba', 'off', rows)).toBe(0)
+    expect(bdlLiveInterval('nba', 'other', rows)).toBe(10)
+    const fallback = finalsOnlySettings()
+    for (const league of BDL_LEAGUE_KEYS)
+      expect(bdlLiveInterval(league, 'constructor', fallback)).toBe(0)
+  })
+
+  it('offers Auto, 10 s, 15 s, 30 s, 1, 2 and 5 min, or off per league', () => {
+    expect(BDL_LIVE_INTERVALS).toEqual([10, 15, 30, 60, 120, 300, 0])
+    for (const seconds of BDL_LIVE_INTERVALS) {
+      expect(
+        pollingSettingError(pollingTarget.league('nba'), seconds)
+      ).toBeUndefined()
+      expect(
+        parsePollingRows([
+          { target: pollingTarget.league('nba'), intervalSeconds: seconds },
+        ]).leagues
+      ).toEqual({ nba: seconds })
+    }
+    expect(pollingSettingError(pollingTarget.league('nba'), 45)).toBe(
+      'BDL live scores run every 10, 15, 30, 60, 120, 300 seconds, or 0 for off'
+    )
+  })
+
+  it('takes the BDL speeds for a BDL game override and keeps an Odds game at the Odds speeds', () => {
+    const game = pollingTarget.game('abc123')
+    for (const seconds of [10, 15])
+      expect(
+        pollingSettingError(game, seconds, { bdlGame: true })
+      ).toBeUndefined()
+    for (const seconds of [10, 15])
+      expect(pollingSettingError(game, seconds, { bdlGame: false })).toContain(
+        'Live scores run every 30, 60, 120, 300 seconds'
+      )
+    for (const seconds of [0, 30, 60, 120, 300]) {
+      expect(
+        pollingSettingError(game, seconds, { bdlGame: true })
+      ).toBeUndefined()
+      expect(
+        pollingSettingError(game, seconds, { bdlGame: false })
+      ).toBeUndefined()
+    }
+    // A stored row may belong to either provider.
+    expect(pollingSettingError(game, 15)).toBeUndefined()
+    expect(pollingSettingError(game, 45)).toBeDefined()
+    expect(
+      parsePollingRows([{ target: game, intervalSeconds: 15 }]).games
+    ).toEqual({ abc123: 15 })
+    // Odds sports keep their own list.
+    expect(pollingSettingError(pollingTarget.sport('nba'), 15)).toContain(
+      'Live scores run every 30, 60, 120, 300 seconds'
+    )
+  })
+
+  it.each([
+    ['league:nba:extra', 60],
+    ['league:toString', 60],
+    ['league:NBA', 60],
+    ['league:nba', 20],
+    ['league:nba', 45],
+    ['league:', 30],
+    ['game:test:extra', 60],
+  ] as const)('rejects unsupported target or cadence %s %s', (key, seconds) => {
+    expect(pollingSettingError(key, seconds)).toBeDefined()
+    expect(
+      parsePollingRows([{ target: key, intervalSeconds: seconds }]).leagues
+    ).toBeUndefined()
   })
 })
