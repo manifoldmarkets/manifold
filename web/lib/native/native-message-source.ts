@@ -126,11 +126,13 @@ export const isShellPage = (win: ShellWindow) =>
   hasNativeBridge(win) && !isFramedDocument(win)
 
 // True in a copy of the site framed by the page the shell loaded (an embed
-// seen inside the app). Only a frame of our own origin can tell: for any
-// other, looking at the top window is refused.
+// seen inside the app). Android also exposes the bridge in the frame itself,
+// which identifies the app even when the top window is across origins.
 export const isFramedInShellPage = (win: ShellWindow) => {
+  if (!isFramedDocument(win)) return false
+  if (hasNativeBridge(win)) return true
   try {
-    return isFramedDocument(win) && isShellPage(win.top as ShellWindow)
+    return isShellPage(win.top as ShellWindow)
   } catch {
     return false
   }

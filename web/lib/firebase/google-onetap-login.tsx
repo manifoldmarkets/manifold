@@ -3,6 +3,7 @@ import { GoogleAuthProvider, signInWithCredential } from 'firebase/auth'
 import Script from 'next/script'
 import { useEffect } from 'react'
 import { useUser } from 'web/hooks/use-user'
+import { isFramedInShellPage } from 'web/lib/native/native-message-source'
 import { auth } from './users'
 
 async function handleResponse(response: any) {
@@ -40,6 +41,7 @@ export const GoogleOneTapLogin = (props: { className?: string }) => {
   const user = useUser()
 
   useEffect(() => {
+    if (isFramedInShellPage(window)) return
     const timeoutId = setTimeout(() => {
       if (!user && (window as any).google?.accounts?.id?.prompt) {
         ;(window as any).google.accounts.id.prompt()

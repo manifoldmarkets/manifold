@@ -6,7 +6,10 @@ import {
 } from 'common/store-review'
 import { usePrivateUser } from 'web/hooks/use-user'
 import { postMessageToNative } from 'web/lib/native/post-message'
-import { askForStoreReview } from 'web/lib/native/store-review-request'
+import {
+  askForStoreReview,
+  shellNeverSendsReasonBack,
+} from 'web/lib/native/store-review-request'
 import { track } from 'web/lib/service/analytics'
 import { useNativeInfo } from 'web/components/native-message-provider'
 
@@ -40,7 +43,7 @@ const evaluateEligibility = (
 }
 
 export const useStoreReviewNudge = (reason: StoreReviewReason) => {
-  const { isNative } = useNativeInfo()
+  const { isNative, version } = useNativeInfo()
   const privateUser = usePrivateUser()
 
   return useEvent(() => {
@@ -51,7 +54,7 @@ export const useStoreReviewNudge = (reason: StoreReviewReason) => {
     // Web users are always blocked by 'not-native'; emitting a telemetry event
     // for every contract-page mount, every notifications-list render, etc.
     // would drown out the eligible cohort with predictable noise.
-    if (!isNative) return
+    if (!isNative || shellNeverSendsReasonBack(version)) return
 
     const result = evaluateEligibility(isNative, privateUser)
 

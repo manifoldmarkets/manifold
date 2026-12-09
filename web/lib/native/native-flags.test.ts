@@ -36,14 +36,16 @@ let closePage: (() => void) | undefined
 const load = async (page: Parameters<typeof openPage>[0]) => {
   const opened = openPage(page)
   closePage = opened.close
-  // Every Google sign-in window the page opened.
+  // Every sign-in window the page opened.
   const popups: unknown[][] = []
   standIn({
     'web/lib/api/api': { api: async () => ({}) },
     // What firebase/users.ts reaches outside the page for.
     'firebase/auth': {
       GoogleAuthProvider: class {},
-      OAuthProvider: class {},
+      OAuthProvider: class {
+        addScope() {}
+      },
       signInWithPopup: async (...args: unknown[]) => {
         popups.push(args)
         return { user: { uid: 'signed-in-on-the-web' } }
@@ -63,10 +65,15 @@ const load = async (page: Parameters<typeof openPage>[0]) => {
   const { postMessageToNative } = (await import(
     'web/lib/native/post-message'
   )) as { postMessageToNative: (type: string, data: unknown) => boolean }
-  const { firebaseLogin } = (await import('web/lib/firebase/users')) as {
-    firebaseLogin: () => Promise<unknown>
+  const { firebaseLogin, loginWithApple } = await import('web/lib/firebase/users')
+  return {
+    ...opened,
+    ...isNative,
+    postMessageToNative,
+    firebaseLogin,
+    loginWithApple,
+    popups,
   }
-  return { ...opened, ...isNative, postMessageToNative, firebaseLogin, popups }
 }
 
 // window.ReactNativeWebView in a browser whose page has an element with that
@@ -237,7 +244,7 @@ describe('postMessageToNative', () => {
   })
 })
 
-describe('the sign-in button (firebaseLogin)', () => {
+describe('the sign-in buttons', () => {
   it('hands sign-in to the shell on the page the shell loaded', async () => {
     const { posts, bridge } = makeBridge()
     const { firebaseLogin, popups } = await load({
@@ -255,16 +262,14 @@ describe('the sign-in button (firebaseLogin)', () => {
     assert.equal(popups.length, 1)
   })
 
-  it('does nothing in an embed inside the app', async () => {
+  it('ignores both buttons in a same-origin app frame', async () => {
     // With no user the app shows its own sign-in screen, not the page, so
     // this press comes only while the shell's hand-off is on its way, and
     // that signs the user in. No window is opened (it would leave the app
     // and could not come back), nothing is asked of the page around the
-    // frame, and neither bridge is used.
+    // frame, and the shell receives nothing.
     const top = makeBridge()
-    const own = makeBridge()
-    const { window, firebaseLogin, popups } = await load({
-      bridge: own.bridge,
+    const { window, firebaseLogin, loginWithApple, popups } = await load({
       framed: true,
       localStorage: FLAGGED,
       // The page around the frame is the page the app's shell loaded.
@@ -283,36 +288,47 @@ describe('the sign-in button (firebaseLogin)', () => {
       return true
     }
     await firebaseLogin()
+    await loginWithApple()
     assert.deepEqual(popups, [])
     assert.deepEqual(dispatched, [])
-    assert.deepEqual(own.posts, [])
     assert.deepEqual(top.posts, [])
   })
 
-  it('opens the web sign-in in an embed on any other page', async () => {
-    // Framed by a page that is not the app, and by one the frame may not
-    // look at (another site's).
-    const anotherSites = (window: Record<string, unknown>) => {
-      window.top = new Proxy(
-        {},
-        {
-          get: () => {
-            throw new Error('blocked')
-          },
-        }
-      )
-    }
-    for (const setUp of [undefined, anotherSites]) {
-      const { posts, bridge } = makeBridge()
-      const { firebaseLogin, popups } = await load({
-        bridge,
+  const inaccessibleTop = (window: Record<string, unknown>) => {
+    window.top = new Proxy({}, {
+      get: () => {
+        throw new Error('blocked')
+      },
+    })
+  }
+
+  it('ignores both buttons in a cross-origin Android app frame', async () => {
+    const { posts, bridge } = makeBridge()
+    const { firebaseLogin, loginWithApple, popups } = await load({
+      bridge,
+      framed: true,
+      setUp: inaccessibleTop,
+    })
+    await firebaseLogin()
+    await loginWithApple()
+    assert.deepEqual(popups, [])
+    assert.deepEqual(posts, [])
+  })
+
+  it('opens both popups in a browser frame', async () => {
+    for (const setUp of [undefined, inaccessibleTop]) {
+      const { firebaseLogin, loginWithApple, popups } = await load({
         framed: true,
         localStorage: FLAGGED,
-        setUp,
+        setUp: (window) => {
+          elementWithTheBridgesName(window)
+          setUp?.(window)
+        },
       })
       await firebaseLogin()
-      assert.deepEqual(posts, [])
       assert.equal(popups.length, 1)
+      await loginWithApple()
+      assert.equal(popups.length, 2)
       closePage?.()
     }
   })

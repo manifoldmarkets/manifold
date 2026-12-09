@@ -8,9 +8,7 @@
 // The shell sends back one thing from the question: its `reason` (native/
 // App.tsx, 'hasReviewActionRequested'). So the page puts a value of its own
 // making after the reason it sends, different for every question, and takes
-// only the answer that carries exactly that back. Shells built before the
-// reason was sent back answer with no reason at all; from a shell known to be
-// one of those, and only then, such an answer is taken, as it always was.
+// only the answer that carries exactly that back.
 
 import { randomString } from 'common/util/random'
 
@@ -65,13 +63,10 @@ export const askForStoreReview = (
 
 /**
  * The reason this page gave, if this is the shell's answer to the question it
- * has outstanding; otherwise null, with the question left as it was. `sentBack`
- * is the answer's `reason`, `shellVersion` the app version the shell reported
- * ('' if it has not). A question is answered once.
+ * has outstanding. A matching answer consumes the question once.
  */
 export const takeReviewRequest = (
   sentBack: unknown,
-  shellVersion: unknown,
   now = Date.now()
 ): string | null => {
   const request = pending
@@ -80,19 +75,7 @@ export const takeReviewRequest = (
     pending = undefined
     return null
   }
-  if (typeof sentBack === 'string') {
-    // An answer to a question, and it says which. Only ours will do.
-    if (sentBack !== request.sentAs) return null
-  } else if (
-    sentBack !== undefined ||
-    !shellNeverSendsReasonBack(shellVersion)
-  ) {
-    // A reason that is there but is no string (null, say) is never ours. No
-    // reason at all is how a shell from before reasons were sent back
-    // answers, and is taken only from a shell known to be one of those.
-    return null
-  }
-  // Ours; or an old shell's answer, which cannot say whose it is.
+  if (sentBack !== request.sentAs) return null
   pending = undefined
   return request.reason
 }

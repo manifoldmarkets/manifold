@@ -492,25 +492,18 @@ describe('the store review answer', () => {
     assert.equal(page.apiCalls.length, 1)
   })
 
-  // A shell from before any sent the reason back; its answers name nothing.
-  const OLD_SHELL = { 'native-version': '"2.0.70"' }
-
-  it('is taken without its question named from a shell known to be too old to name it', async () => {
-    const { posts, page: opened } = inApp(OLD_SHELL)
+  it('skips review checks on a known legacy shell', async () => {
+    const { posts, page: opened } = inApp({ 'native-version': '"2.0.70"' })
     const page = await mount(opened)
     await page.askForReview()
-    // A reason that is there but is no string is not how an old shell
-    // answers: somebody asked with it. Left alone, on this shell too.
-    await page.fromShell(page.window, 'hasReviewAction', answer(null))
-    assert.equal(prompts(posts), 0)
+    assert.deepEqual(questions(posts), [])
     await page.fromShell(page.window, 'hasReviewAction', answer())
-    assert.equal(prompts(posts), 1)
-    assert.deepEqual(requested(page.tracked), [
-      ['review_prompt_requested', { reason: 'win-bet' }],
-    ])
+    assert.equal(prompts(posts), 0)
+    assert.deepEqual(page.apiCalls, [])
+    assert.deepEqual(page.tracked, [])
   })
 
-  it('is left alone without its question named on any other shell', async () => {
+  it('ignores an unmarked reply while a request is pending', async () => {
     // A shell that always names it, one that may or may not, and one whose
     // version this page has not been told (the first load after install).
     const stored: Record<string, string>[] = [
@@ -523,6 +516,10 @@ describe('the store review answer', () => {
       const page = await mount(opened)
       await page.askForReview()
       const [question] = questions(posts)
+      assert.match(question, /^win-bet#.{16}$/)
+      // On first load the shell can report its legacy version after we ask.
+      if (!extra['native-version'])
+        await page.fromShell(page.window, 'version', { version: '2.0.70' })
       await page.fromShell(page.window, 'hasReviewAction', answer())
       await page.fromShell(page.window, 'hasReviewAction', answer(null))
       assert.equal(prompts(posts), 0)
@@ -537,11 +534,10 @@ describe('the store review answer', () => {
 
   it('is not waited for when the question could not be sent', async () => {
     // The bridge object without its postMessage, as after Android has killed
-    // the renderer: the question never leaves, so no answer is this page's,
-    // not even an old shell's.
+    // the renderer: the question never leaves, so no answer is this page's.
     const page = await mount({
       bridge: {},
-      localStorage: { ...APP_FLAGS, ...OLD_SHELL },
+      localStorage: APP_FLAGS,
     })
     assert.equal(page.value()?.isNative, true)
     await page.askForReview()

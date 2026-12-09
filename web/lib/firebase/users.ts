@@ -128,6 +128,7 @@ export async function firebaseLogin() {
 }
 
 export async function loginWithApple() {
+  if (isFramedInShellPage(window)) return
   const provider = new OAuthProvider('apple.com')
   provider.addScope('email')
   provider.addScope('name')

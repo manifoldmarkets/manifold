@@ -159,7 +159,7 @@ export const NativeMessageProvider = (props: { children: React.ReactNode }) => {
         // The shell answers into this page whoever asked it. Act only on the
         // answer to the question this page asked, and with the reason it gave
         // (see store-review-request.ts).
-        const reason = takeReviewRequest(sentBack, version)
+        const reason = takeReviewRequest(sentBack)
         if (reason === null) return
         if (hasAction && isAvailable) {
           console.log('Store review is available, requesting review.')
