@@ -42,14 +42,20 @@ export const editanswercpmm = authEndpoint(async (req, auth) => {
   if (!isMultiCpmm(contract))
     throw new APIError(403, 'Requires a cpmm multiple choice contract')
 
-  const isModOrAdmin = isAdminId(auth.uid) || isModId(auth.uid)
+  // Staff overrides need a signed-in session: with an API key, admins and
+  // mods edit answers as any user would.
+  const isModOrAdmin =
+    auth.creds.kind === 'jwt' && (isAdminId(auth.uid) || isModId(auth.uid))
 
   const { closeTime } = contract
   if (closeTime && Date.now() > closeTime && !isModOrAdmin)
     throw new APIError(403, 'Cannot edit answer after market closes')
 
   const answer = await getAnswer(pg, answerId)
-  if (!answer) throw new APIError(404, 'Answer not found')
+  // Permission is checked against contractId, so the answer must be on it:
+  // otherwise owning any market would let you rename another market's answers.
+  if (!answer || answer.contractId !== contractId)
+    throw new APIError(404, 'Answer not found')
 
   if (answer.resolution && !isModOrAdmin)
     throw new APIError(403, 'Cannot edit answer that is already resolved')

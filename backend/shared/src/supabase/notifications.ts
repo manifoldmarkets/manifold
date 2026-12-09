@@ -9,7 +9,7 @@ export const insertNotificationToSupabase = async (
   pg: SupabaseDirectClient
 ) => {
   const inserted = await pg.oneOrNone(
-    `insert into postgres.public.user_notifications (user_id, notification_id, data)
+    `insert into public.user_notifications (user_id, notification_id, data)
      values ($1, $2, $3)
      on conflict do nothing
      returning 1 as inserted`,
