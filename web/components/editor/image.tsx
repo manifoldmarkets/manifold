@@ -1,8 +1,6 @@
 import { mergeAttributes } from '@tiptap/core'
 import { Image } from '@tiptap/extension-image'
-import clsx from 'clsx'
-import { useState } from 'react'
-import { createPortal } from 'react-dom'
+import { ExpandableImage } from 'web/components/widgets/expandable-image'
 import { toImageSrc } from './utils'
 
 // What a stored image node carries. All of it is data from the document: the
@@ -47,56 +45,32 @@ export const BasicImage = StoredImage.extend({
 })
 
 export const DisplayImage = StoredImage.extend({
-  renderReact: (attrs: ImageAttrs) => <ExpandingImage attrs={attrs} />,
+  renderReact: (attrs: ImageAttrs) => <StoredExpandableImage attrs={attrs} />,
 })
 
 export const MediumDisplayImage = StoredImage.extend({
   renderReact: (attrs: ImageAttrs) => (
-    <ExpandingImage size={'md'} attrs={attrs} />
+    <StoredExpandableImage size={'md'} attrs={attrs} />
   ),
 })
 
-function ExpandingImage(props: { attrs: ImageAttrs; size?: 'md' }) {
-  const [expanded, setExpanded] = useState(false)
+// The expandable image widget, given the three things read from the stored
+// node and nothing else: the widget passes every other prop on to its <img>.
+function StoredExpandableImage(props: { attrs: ImageAttrs; size?: 'md' }) {
   const { size, attrs } = props
   const src = toImageSrc(attrs.src)
-  const alt = text(attrs.alt) ?? ''
-  const title = text(attrs.title)
   if (!src) return null
-
-  // Click to enlarge, click again to close: mouse only, as it has always been.
-  // Making it keyboard reachable would change the markup of every stored image.
   return (
-    <>
-      {/* eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-noninteractive-element-interactions */}
-      <img
-        loading="lazy"
-        alt={alt}
-        src={src}
-        title={title}
-        onClick={() => setExpanded(true)}
-        className={clsx(
-          'cursor-pointer object-contain',
-          size === 'md' ? 'max-h-[400px]' : 'h-[128px]'
-        )}
-        height={size === 'md' ? 400 : 128}
-      />
-      {expanded &&
-        createPortal(
-          // eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions
-          <div
-            className="fixed inset-0 z-50 flex items-center justify-center bg-black/60"
-            onClick={() => setExpanded(false)}
-          >
-            <img
-              alt={alt}
-              src={src}
-              title={title}
-              className="max-h-full cursor-pointer object-contain"
-            />
-          </div>,
-          document.body
-        )}
-    </>
+    <ExpandableImage
+      src={src}
+      alt={text(attrs.alt)}
+      title={text(attrs.title)}
+      height={size === 'md' ? 400 : 128}
+      className={
+        size === 'md'
+          ? 'max-h-[400px] object-contain'
+          : 'h-[128px] object-contain'
+      }
+    />
   )
 }

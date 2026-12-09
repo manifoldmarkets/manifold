@@ -47,6 +47,10 @@ drop index if exists txns_from_created_time;
 
 create index txns_from_created_time on public.txns using btree (from_id, created_time);
 
+drop index if exists txns_kickoff_action_key;
+
+create index txns_kickoff_action_key on public.txns using btree ((((data -> 'data'::text) ->> 'kickoffActionKey'::text))) where ((data -> 'data'::text) ? 'kickoffActionKey'::text);
+
 drop index if exists txns_pkey;
 
 create unique index txns_pkey on public.txns using btree (id);

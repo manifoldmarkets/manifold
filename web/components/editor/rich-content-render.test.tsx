@@ -8,7 +8,7 @@
 //
 // rich-content-render.golden.json is the HTML the renderer produced for
 // `everydayDoc` before stored attributes were filtered: it was generated with
-// the editor components as they are on main at 7272bff9d. The golden test
+// the editor components as they are on main at 6d964c2bd. The golden test
 // keeps ordinary content rendering byte for byte the same. Regenerate it only
 // for an intended change to how ordinary content looks: add UPDATE_GOLDEN=1.
 import assert from 'node:assert/strict'

@@ -1,5 +1,9 @@
 import { createSupabaseDirectClient } from 'shared/supabase/init'
-import { APIError, APIHandler } from './helpers/endpoint'
+import {
+  APIError,
+  APIHandler,
+  requireSignedInSession,
+} from './helpers/endpoint'
 import { throwErrorIfNotAdmin } from 'shared/helpers/auth'
 import { log } from 'shared/utils'
 import { getPrizeForRank, SweepstakesPrize } from 'common/sweepstakes'
@@ -8,6 +12,7 @@ export const adminUpdatePrizePayment: APIHandler<
   'admin-update-prize-payment'
 > = async (body, auth) => {
   throwErrorIfNotAdmin(auth.uid)
+  requireSignedInSession(auth, 'update prize payments')
 
   const { claimId, sweepstakesNum, userId, paymentStatus, paymentTxnHash } =
     body
