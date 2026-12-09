@@ -1,6 +1,5 @@
-// One-off follow-up to the 3 Dec 2026 job alert. Two sends, each recorded in
-// job_alert_sends like an /admin/job-alerts send, under a fixed id, so running
-// --apply again never sends a group twice:
+// One-off follow-up to the 3 Dec 2026 job alert. Two groups, each recorded in
+// job_alert_sends like an /admin/job-alerts send, under a fixed id:
 //
 // 1. Clickers: signed-in people who clicked through to one of the employer's
 //    roles on /jobs since launch ('job apply click' / 'job source click' in
@@ -10,9 +9,12 @@
 // 2. Seekers: registered job seekers open to contact with research, quant or
 //    ML skills, in the US, Canada or no region given, leaving out the clickers.
 //
+// Both groups are claimed together before anything goes out, so a second
+// --apply sends nothing: no group twice, and nobody gets both messages.
+//
 // Neither message names the employer. Send only once /jobs shows the
-// postings' minimum qualifications (bachelor's or equivalent experience), which
-// these messages repeat.
+// postings' minimum qualifications (no graduate degree required), which these
+// messages repeat.
 //
 // Dry run by default: prints who gets what. With --apply it sends.
 //   cd backend/scripts
@@ -35,6 +37,7 @@ import {
   jobAlertEmail,
   JobAlertMessage,
   jobAlertMessageSchema,
+  JobAlertSentCounts,
   plainJobAlertText,
 } from 'common/job-alerts'
 import { PrivateUser } from 'common/user'
@@ -54,22 +57,26 @@ const SEEKER_AUDIENCE: JobAlertAudience = {
   excludeAppliedTo: [],
 }
 
+const CLICKER_BODY =
+  'Your application only counts once you submit it on the employer’s site. No graduate degree required: the **$68–$72/hour** internship (US) takes bachelor’s, master’s, and PhD students graduating by 2028. Full-time roles pay **est. $235k–$460k** total comp in the US; experience required varies by role.'
+
 const CLICKER_MESSAGE: JobAlertMessage = {
-  title: 'Still interested? ML internship + roles up to $460k',
-  body: 'Your application only counts once you submit it on the employer’s site. No graduate degree needed: the **$68–$72/hour** internship takes bachelor’s, master’s, and PhD students graduating by 2028, and the full-time roles (**est. $235k–$460k** total comp) take a quantitative bachelor’s or equivalent experience.',
+  title: 'Still interested? ML internship + US roles up to $460k',
+  body: CLICKER_BODY,
   path: '/jobs',
-  emailSubject: 'Finish your application: ML internship + roles up to $460k',
-  emailBody:
-    'Your application only counts once you submit it on the employer’s site. No graduate degree needed: the **$68–$72/hour** internship takes bachelor’s, master’s, and PhD students graduating by 2028, and the full-time roles (**est. $235k–$460k** total comp) take a quantitative bachelor’s or equivalent experience.',
+  emailSubject: 'Finish your application: ML internship + US roles up to $460k',
+  emailBody: CLICKER_BODY,
 }
 
+const SEEKER_BODY =
+  '**On the Job Board:** a remote 12-week ML internship (US) at **$68–$72/hour** for bachelor’s, master’s, and PhD students graduating by 2028, plus full-time roles in the US (**est. $235k–$460k** total comp) and Canada. No graduate degree required; experience required varies by role.'
+
 const SEEKER_MESSAGE: JobAlertMessage = {
-  title: 'Paid ML internship + roles up to $460k',
-  body: '**On the Job Board:** a remote 12-week ML internship (US) at **$68–$72/hour** for bachelor’s, master’s, and PhD students graduating by 2028, and full-time roles in the US and Canada at **est. $235k–$460k** total comp. No graduate degree needed: a quantitative bachelor’s or equivalent experience is enough to apply.',
+  title: 'Paid ML internship + US roles up to $460k',
+  body: SEEKER_BODY,
   path: '/jobs',
-  emailSubject: 'Paid ML internship ($68–$72/hour) + roles up to $460k',
-  emailBody:
-    '**On the Job Board:** a remote 12-week ML internship (US) at **$68–$72/hour** for bachelor’s, master’s, and PhD students graduating by 2028, and full-time roles in the US and Canada at **est. $235k–$460k** total comp. No graduate degree needed: a quantitative bachelor’s or equivalent experience is enough to apply.',
+  emailSubject: 'Paid ML internship ($68–$72/hour) + US roles up to $460k',
+  emailBody: SEEKER_BODY,
 }
 
 type Group = {
@@ -78,6 +85,7 @@ type Group = {
   audience: Record<string, unknown>
   channels: JobAlertChannels
   message: JobAlertMessage
+  // Only people reachable on at least one channel.
   matches: JobAlertMatch[]
 }
 
@@ -86,6 +94,11 @@ runScript(async ({ pg }) => {
   const byIndex = process.argv.indexOf('--by')
   const byUsername = byIndex >= 0 ? process.argv[byIndex + 1] : 'Gen'
   console.log(`Environment: ${getLocalEnv()}. ${apply ? 'SENDING' : 'Dry run'}`)
+  // getApiUrl uses this when set, so every unsubscribe link would point at it.
+  if (apply && process.env.NEXT_PUBLIC_API_URL)
+    throw new Error(
+      `Unset NEXT_PUBLIC_API_URL (${process.env.NEXT_PUBLIC_API_URL}) first: email unsubscribe links would point at it.`
+    )
 
   const clickers = await getClickers(pg)
   const clickerIds = new Set(clickers.map((m) => m.user.userId))
@@ -115,7 +128,7 @@ runScript(async ({ pg }) => {
       },
       channels: { notification: true, push: true, email: true },
       message: jobAlertMessageSchema.parse(CLICKER_MESSAGE),
-      matches: clickers,
+      matches: reachableOnly(clickers),
     },
     {
       alertId: 'followup-2026-12-seekers',
@@ -127,36 +140,45 @@ runScript(async ({ pg }) => {
       },
       channels: { notification: true, push: true, email: true },
       message: jobAlertMessageSchema.parse(SEEKER_MESSAGE),
-      matches: seekers,
+      matches: reachableOnly(seekers),
     },
   ]
 
-  for (const group of groups) {
-    const prior = await pg.oneOrNone<{ created_time: string }>(
-      `select created_time from job_alert_sends where id = $1`,
-      [group.alertId]
-    )
-    describe(group, prior?.created_time)
-    if (!apply) continue
-    if (prior) {
-      console.log(`  Skipped: already sent.`)
-      continue
-    }
-    const reachable = group.matches.filter(
-      (m) =>
-        m.user.channels.notification ||
-        m.user.channels.push ||
-        m.user.channels.email
-    )
-    if (reachable.length === 0) {
-      console.log(`  Skipped: nobody to send to.`)
-      continue
-    }
-    const sent = await claimAndSend(pg, group, reachable, byUsername)
-    console.log(`  Sent:`, sent)
+  const prior = await pg.manyOrNone<{ id: string; created_time: Date }>(
+    `select id, created_time from job_alert_sends where id = any($1)`,
+    [groups.map((g) => g.alertId)]
+  )
+  groups.forEach(describe)
+  for (const p of prior)
+    console.log(`\n${p.id} was already claimed at ${p.created_time}.`)
+
+  if (!apply) {
+    console.log('\nDry run only. Run again with --apply to send.')
+    return
   }
-  if (!apply) console.log('\nDry run only. Run again with --apply to send.')
+  if (prior.length > 0) {
+    console.log('Nothing sent: this follow-up already went out.')
+    return
+  }
+
+  const by = await pg.oneOrNone<{ id: string }>(
+    `select id from users where username = $1`,
+    [byUsername]
+  )
+  if (!by) throw new Error(`No user @${byUsername} to record as the sender.`)
+  await claimAll(pg, groups, by.id)
+  for (const group of groups) {
+    const sent = await sendGroup(pg, group)
+    console.log(`${group.label} sent:`, sent)
+  }
 })
+
+function reachableOnly(matches: JobAlertMatch[]) {
+  return matches.filter(
+    ({ user: { channels } }) =>
+      channels.notification || channels.push || channels.email
+  )
+}
 
 // Signed-in people who clicked through to the employer's roles since launch,
 // with their channels: in-app and push, and email if they're open to contact.
@@ -172,10 +194,14 @@ async function getClickers(pg: SupabaseDirectClient): Promise<JobAlertMatch[]> {
     region: string | null
     open_to_contact: boolean
   }>(
+    // user_events is indexed on ts and id only. The id lower bound keeps this
+    // an index range scan; the margin covers rows that share the first
+    // timestamp, and the ts filter does the exact cut.
     `with clickers as (
        select user_id from user_events
        where id >= (select id from user_events where ts >= $1
-                    order by ts limit 1)
+                    order by ts limit 1) - 10000
+         and ts >= $1
          and name in ('job apply click', 'job source click')
          and data->>'employer' = $2
          and user_id is not null
@@ -220,12 +246,11 @@ async function getClickers(pg: SupabaseDirectClient): Promise<JobAlertMatch[]> {
   }))
 }
 
-function describe(group: Group, priorSend: string | undefined) {
+function describe(group: Group) {
   const { matches, message } = group
   const count = (channel: keyof JobAlertChannels) =>
     matches.filter((m) => m.user.channels[channel]).length
   console.log(`\n=== ${group.label} (${group.alertId}) ===`)
-  if (priorSend) console.log(`Already sent at ${priorSend}.`)
   console.log(
     `${matches.length} people: ${count('notification')} in-app, ${count(
       'push'
@@ -238,7 +263,7 @@ function describe(group: Group, priorSend: string | undefined) {
   const channelList = (m: JobAlertMatch) =>
     (['notification', 'push', 'email'] as const)
       .filter((c) => m.user.channels[c])
-      .join('+') || 'nothing'
+      .join('+')
   for (const m of [...withEmail, ...withoutEmail])
     console.log(`  @${m.user.username}: ${channelList(m)}`)
   console.log(`Title: ${message.title}`)
@@ -254,28 +279,18 @@ function describe(group: Group, priorSend: string | undefined) {
   console.log(`Email (as "Alex"):\n${text}`)
 }
 
-// The same claim as /admin/job-alerts: under its lock, refuse if this id was
-// used or another alert is still sending, then record the send, send it, and
-// close the record even if sending throws.
-async function claimAndSend(
-  pg: SupabaseDirectClient,
-  group: Group,
-  matches: JobAlertMatch[],
-  byUsername: string
-) {
-  const by = await pg.oneOrNone<{ id: string }>(
-    `select id from users where username = $1`,
-    [byUsername]
-  )
-  if (!by) throw new Error(`No user @${byUsername} to record as the sender.`)
-
+// The same claim as /admin/job-alerts, for both groups at once: under its
+// lock, refuse if either id was used or another alert is still sending, then
+// record both sends. A claimed group is never sent again, even if sending
+// fails partway.
+async function claimAll(pg: SupabaseDirectClient, groups: Group[], by: string) {
   await pg.tx(async (tx) => {
     await tx.one(`select pg_advisory_xact_lock(hashtext('job_alert_sends'))`)
-    const used = await tx.oneOrNone(
-      `select id from job_alert_sends where id = $1`,
-      [group.alertId]
+    const used = await tx.manyOrNone(
+      `select id from job_alert_sends where id = any($1)`,
+      [groups.map((g) => g.alertId)]
     )
-    if (used) throw new Error(`${group.alertId} was already sent.`)
+    if (used.length > 0) throw new Error('This follow-up was already sent.')
     const inProgress = await tx.oneOrNone(
       `select id from job_alert_sends
        where finished_time is null
@@ -284,30 +299,44 @@ async function claimAndSend(
     )
     if (inProgress)
       throw new Error('Another job alert is still sending. Try again later.')
-    await tx.none(
-      `insert into job_alert_sends
-         (id, created_by, audience, message, channels, recipient_count)
-       values ($1, $2, $3, $4, $5, $6)`,
-      [
-        group.alertId,
-        by.id,
-        JSON.stringify(group.audience),
-        JSON.stringify(group.message),
-        JSON.stringify(group.channels),
-        matches.length,
-      ]
-    )
+    for (const group of groups)
+      await tx.none(
+        `insert into job_alert_sends
+           (id, created_by, audience, message, channels, recipient_count)
+         values ($1, $2, $3, $4, $5, $6)`,
+        [
+          group.alertId,
+          by,
+          JSON.stringify(group.audience),
+          JSON.stringify(group.message),
+          JSON.stringify(group.channels),
+          group.matches.length,
+        ]
+      )
   })
+}
 
-  let sent: Awaited<ReturnType<typeof sendJobAlert>> | undefined
+// Sends a claimed group and closes its record, even if sending throws.
+async function sendGroup(pg: SupabaseDirectClient, group: Group) {
+  const nobody: JobAlertSentCounts = {
+    notification: 0,
+    push: 0,
+    email: 0,
+    failedEmails: 0,
+    uncertain: false,
+  }
+  let sent: JobAlertSentCounts | undefined
   try {
-    sent = await sendJobAlert(
-      pg,
-      matches,
-      group.message,
-      `https://${DOMAIN}${group.message.path}`,
-      group.alertId
-    )
+    sent =
+      group.matches.length === 0
+        ? nobody
+        : await sendJobAlert(
+            pg,
+            group.matches,
+            group.message,
+            `https://${DOMAIN}${group.message.path}`,
+            group.alertId
+          )
   } finally {
     await pg.none(
       `update job_alert_sends

@@ -87,7 +87,7 @@ export const UPSTART_JOBS: Job[] = [
       'Design experiments and work with engineers to run and refine models in production.',
     ],
     whatWereLookingFor: [
-      'A bachelor’s degree in computer science, engineering, mathematics, statistics, or a related field, or equivalent practical experience, and 0–2 years in machine learning or applied statistics. A graduate degree, ideally a PhD, is preferred.',
+      'A bachelor’s degree in computer science, engineering, mathematics, statistics, or a related field, or equivalent practical experience, and 0–2 years in machine learning, applied statistics, or a related quantitative field. A graduate degree, ideally a PhD, is preferred.',
       'Knowledge of supervised learning, model evaluation, and feature engineering, with frameworks such as PyTorch, TensorFlow, or scikit-learn.',
       'Experience working with large datasets in SQL or distributed data processing tools.',
       'Clear communication of modeling approaches and experiment results to technical and nontechnical audiences.',
@@ -169,7 +169,7 @@ export const UPSTART_JOBS: Job[] = [
       'Develop models and use data analysis to investigate modeling questions.',
     ],
     whatWereLookingFor: [
-      'A bachelor’s, master’s, or PhD student in mathematics, statistics, physics, econometrics, computer science, or a related field, on track to graduate by 2028. PhD students are preferred.',
+      'A bachelor’s, master’s, or PhD student in mathematics, statistics, physics, econometrics, computer science, or a related field, on track to graduate by 2028. PhD students graduating by summer 2028 are preferred.',
       'Experience with supervised learning, model evaluation, and feature engineering.',
       'Advanced statistical theory (frequentist, Bayesian, or causal) or econometrics, and strong Python.',
     ],
