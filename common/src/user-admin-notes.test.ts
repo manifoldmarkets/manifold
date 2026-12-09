@@ -6,16 +6,18 @@ import {
   ADMIN_ONLY_USER_KEYS,
   getAdminNoteOnFlag,
   getAdminNoteOnFlagResolved,
+  getRestorableSnapshot,
+  hasUnrestorableSnapshot,
   isEmptyUserAdminNote,
   keepsBonusBlockOnApproval,
   markFlagReasonOutdated,
-  resolveUserAdminNote,
   toPublicUser,
-  UserAdminNoteRow,
+  userAdminNoteFromLegacyData,
+  userAdminNoteFromRow,
 } from './user-admin-notes'
 
-// A users row as it looked before the notes moved: both admin-only keys still
-// sit in data, next to ordinary public fields.
+// A users row that carries the two admin-only keys in data, next to ordinary
+// public fields: every flagged user's row until the move has run.
 const legacyData = {
   avatarUrl: 'https://example.com/a.png',
   bio: 'hello',
@@ -67,6 +69,21 @@ describe('toPublicUser', () => {
       creatorTraders: { daily: 0, weekly: 0, monthly: 0, allTime: 0 },
       streakForgiveness: 0,
     })
+  })
+
+  it('has a type that no longer offers the keys it removed', () => {
+    const publicUser = toPublicUser({
+      id: 'user-1',
+      verificationFlagReason: 'x',
+      previousBonusEligibility: 'verified',
+    })
+    // If the return type promised these again, the two lines below would stop
+    // being type errors and this file would no longer compile.
+    // @ts-expect-error the projection has no verificationFlagReason
+    expect(publicUser.verificationFlagReason).toBeUndefined()
+    // @ts-expect-error the projection has no previousBonusEligibility
+    expect(publicUser.previousBonusEligibility).toBeUndefined()
+    expect(publicUser.id).toBe('user-1')
   })
 
   it('does not change the object it is given', () => {
@@ -123,74 +140,109 @@ describe('user objects built from a users row', () => {
   })
 })
 
-describe('resolveUserAdminNote', () => {
-  const row = (overrides: Partial<UserAdminNoteRow>): UserAdminNoteRow => ({
-    verification_flag_reason: null,
-    previous_bonus_eligibility: null,
-    legacy_verification_flag_reason: null,
-    legacy_previous_bonus_eligibility: null,
-    ...overrides,
+describe('reading a stored note', () => {
+  it('reads both values from the keys under users.data', () => {
+    expect(userAdminNoteFromLegacyData(legacyData)).toEqual({
+      verificationFlagReason: 'suspected alt of @other-user',
+      previousBonusEligibility: 'ineligible',
+    })
   })
 
-  it('is empty for an unknown user or a user with nothing stored', () => {
-    expect(resolveUserAdminNote(null)).toEqual({})
-    expect(resolveUserAdminNote(undefined)).toEqual({})
-    expect(resolveUserAdminNote(row({}))).toEqual({})
-  })
-
-  it('reads the table row', () => {
+  it('reads both values from a table row', () => {
     expect(
-      resolveUserAdminNote(
-        row({
-          verification_flag_reason: 'manual review',
-          previous_bonus_eligibility: 'verified',
-        })
-      )
+      userAdminNoteFromRow({
+        verification_flag_reason: 'manual review',
+        previous_bonus_eligibility: 'verified',
+      })
     ).toEqual({
       verificationFlagReason: 'manual review',
       previousBonusEligibility: 'verified',
     })
   })
 
-  it('falls back to the legacy keys for a user with no row yet', () => {
+  it('is empty when nothing is stored', () => {
+    for (const data of [undefined, null, {}, 'text', 5, { bio: 'hi' }])
+      expect(userAdminNoteFromLegacyData(data)).toEqual({})
+    expect(userAdminNoteFromRow(null)).toEqual({})
+    expect(userAdminNoteFromRow(undefined)).toEqual({})
     expect(
-      resolveUserAdminNote(
-        row({
-          legacy_verification_flag_reason: 'old reason',
-          legacy_previous_bonus_eligibility: 'ineligible',
-        })
-      )
-    ).toEqual({
-      verificationFlagReason: 'old reason',
-      previousBonusEligibility: 'ineligible',
-    })
-  })
-
-  it('treats a remaining legacy key as the whole note, over any row', () => {
-    // Every write here removes the legacy keys, so one that is present was
-    // written after the row by code that only knows the old location. The
-    // row's snapshot must not leak into it.
-    expect(
-      resolveUserAdminNote(
-        row({
-          verification_flag_reason: 'row reason',
-          previous_bonus_eligibility: 'ineligible',
-          legacy_verification_flag_reason: 'newer legacy reason',
-        })
-      )
-    ).toEqual({ verificationFlagReason: 'newer legacy reason' })
-  })
-
-  it('ignores a snapshot that is not a restorable state', () => {
-    expect(
-      resolveUserAdminNote(
-        row({ previous_bonus_eligibility: 'requires_verification' })
-      )
-    ).toEqual({})
-    expect(
-      resolveUserAdminNote(row({ legacy_previous_bonus_eligibility: 'bogus' }))
+      userAdminNoteFromRow({
+        verification_flag_reason: null,
+        previous_bonus_eligibility: null,
+      })
     ).toEqual({})
   })
+
+  it('treats a key that holds null as no value', () => {
+    expect(
+      userAdminNoteFromLegacyData({
+        verificationFlagReason: null,
+        previousBonusEligibility: null,
+      })
+    ).toEqual({})
+  })
+
+  it('keeps an empty reason: it is a value an admin can give', () => {
+    const fromData = userAdminNoteFromLegacyData({ verificationFlagReason: '' })
+    expect(fromData).toEqual({ verificationFlagReason: '' })
+    expect(isEmptyUserAdminNote(fromData)).toBe(false)
+    expect(
+      userAdminNoteFromRow({
+        verification_flag_reason: '',
+        previous_bonus_eligibility: null,
+      })
+    ).toEqual({ verificationFlagReason: '' })
+  })
+
+  it('keeps a snapshot that is not a known state instead of dropping it', () => {
+    for (const odd of ['requires_verification', 'bogus', '']) {
+      const note = userAdminNoteFromLegacyData({
+        previousBonusEligibility: odd,
+      })
+      expect(note).toEqual({ previousBonusEligibility: odd })
+      expect(
+        userAdminNoteFromRow({
+          verification_flag_reason: null,
+          previous_bonus_eligibility: odd,
+        })
+      ).toEqual(note)
+    }
+  })
+
+  it('keeps a value that is not text as its JSON text', () => {
+    expect(
+      userAdminNoteFromLegacyData({
+        verificationFlagReason: 7,
+        previousBonusEligibility: true,
+      })
+    ).toEqual({ verificationFlagReason: '7', previousBonusEligibility: 'true' })
+  })
+})
+
+describe('what clearing a flag restores', () => {
+  it.each(['verified', 'grandfathered', 'eligible', 'ineligible'] as const)(
+    'restores %s',
+    (state) => {
+      const note = { previousBonusEligibility: state }
+      expect(getRestorableSnapshot(note)).toBe(state)
+      expect(hasUnrestorableSnapshot(note)).toBe(false)
+    }
+  )
+
+  it('restores nothing, and says so, when there is no snapshot', () => {
+    expect(getRestorableSnapshot({})).toBeUndefined()
+    expect(hasUnrestorableSnapshot({})).toBe(false)
+    expect(hasUnrestorableSnapshot({ verificationFlagReason: 'x' })).toBe(false)
+  })
+
+  it.each(['requires_verification', 'bogus', ''])(
+    'does not pass off the unknown snapshot %p as "no snapshot"',
+    (odd) => {
+      const note = { previousBonusEligibility: odd }
+      expect(getRestorableSnapshot(note)).toBeUndefined()
+      expect(hasUnrestorableSnapshot(note)).toBe(true)
+    }
+  )
 })
 
 describe('flagging for verification', () => {
@@ -209,9 +261,10 @@ describe('flagging for verification', () => {
   })
 
   it('stores no snapshot for a user who had no eligibility set', () => {
-    expect(getAdminNoteOnFlag({}, undefined, 'manual review')).toEqual({
-      verificationFlagReason: 'manual review',
-    })
+    for (const unset of [undefined, null])
+      expect(getAdminNoteOnFlag({}, unset, 'manual review')).toEqual({
+        verificationFlagReason: 'manual review',
+      })
   })
 
   it('clears a stale snapshot when the prior state is unset', () => {
@@ -254,6 +307,15 @@ describe('flagging for verification', () => {
     })
   })
 
+  it('stores an empty reason when the admin gives one', () => {
+    expect(
+      getAdminNoteOnFlag({ verificationFlagReason: 'earlier' }, 'verified', '')
+    ).toEqual({
+      verificationFlagReason: '',
+      previousBonusEligibility: 'verified',
+    })
+  })
+
   it('never stores the flag state itself as the snapshot', () => {
     const note = getAdminNoteOnFlag({}, 'requires_verification', 'again')
     expect(note.previousBonusEligibility).toBeUndefined()
@@ -275,6 +337,15 @@ describe('a flag that is resolved', () => {
     expect(
       getAdminNoteOnFlagResolved({ verificationFlagReason: 'x (outdated)' })
     ).toEqual({ verificationFlagReason: 'x (outdated)' })
+  })
+
+  it('leaves an empty reason as it is', () => {
+    expect(
+      getAdminNoteOnFlagResolved({
+        verificationFlagReason: '',
+        previousBonusEligibility: 'verified',
+      })
+    ).toEqual({ verificationFlagReason: '' })
   })
 
   it('leaves nothing when there was no reason', () => {
@@ -311,6 +382,7 @@ describe('keepsBonusBlockOnApproval', () => {
   it('ignores a leftover snapshot on a user who is not flagged', () => {
     for (const state of [
       undefined,
+      null,
       'verified',
       'grandfathered',
       'eligible',

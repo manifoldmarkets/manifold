@@ -1,31 +1,57 @@
-// The admin endpoints that flag a user for verification, set bonus eligibility
-// and show an admin the flag reason. The reason and the pre-flag snapshot used
-// to be written to the user row, which anyone can read; they now go to
-// user_admin_notes and the user row holds only the public bonusEligibility.
+// Everything that changes a verification flag or what a flag covers: the two
+// admin endpoints (flag / clear, set bonus eligibility), the identity approval,
+// and the admin read of the flag reason. The reason and the pre-flag snapshot
+// are the user's admin note.
 //
-// The real handlers and the real note storage SQL run here against an
-// in-memory PostgreSQL with the table from its migration. updateUser is a
-// stand-in that applies the same change to users.data. No live database or
+// What is checked here:
+//   - Before the move migration has run, the new handlers and the previous
+//     API version act on the same two keys with the same rules, so any mix
+//     of the two on one user ends where the previous version alone would.
+//     (An API deploy is rolling: both serve at once.)
+//   - After the move, the note lives in user_admin_notes and never on the
+//     user row.
+//   - Every decision is made from the user's state and note read together
+//     under the user-row lock in the transaction that writes: a change that
+//     commits while a handler waits is seen, never overwritten, and an
+//     approval cannot verify an account that stayed bonus-blocked.
+//   - The websocket update goes out after commit, and not at all for an
+//     attempt that is rolled back.
+//
+// The real handlers, the real note store and the real updateUser run against
+// an in-memory PostgreSQL. One connection cannot run two transactions at
+// once, so "an admin acts while this handler waits for the row" is played by
+// running that admin action at the moment the handler's transaction begins,
+// which is the only place the row lock lets it land. No live database or
 // network is used.
 import { PGlite } from '@electric-sql/pglite'
 import { readFileSync } from 'fs'
 import { resolve } from 'path'
-import * as pgPromise from 'pg-promise'
 
 jest.mock('api/helpers/endpoint', () => ({
   APIError: jest.requireActual('common/api/utils').APIError,
 }))
-jest.mock('shared/supabase/init', () => ({
-  createSupabaseDirectClient: jest.fn(),
+jest.mock('shared/supabase/init', () => {
+  const actual = jest.requireActual('shared/supabase/init')
+  return { ...actual, createSupabaseDirectClient: jest.fn() }
+})
+jest.mock('shared/websockets/helpers', () => ({
+  broadcastUpdatedUser: jest.fn(),
+  broadcastUpdatedPrivateUser: jest.fn(),
 }))
-jest.mock('shared/supabase/utils', () => ({
-  FieldVal: { delete: () => () => 'delete' },
-}))
-jest.mock('shared/supabase/users', () => ({ updateUser: jest.fn() }))
 jest.mock('shared/utils', () => ({
   getUser: jest.fn(),
   getPrivateUser: jest.fn(),
+  getContractSupabase: jest.fn(),
+  getBettingStreakResetTimeBeforeNow: jest.fn(),
   log: Object.assign(jest.fn(), { warn: jest.fn(), error: jest.fn() }),
+}))
+jest.mock('shared/transact-with-retries', () => ({
+  runTransactionWithRetries: jest.fn(),
+}))
+jest.mock('shared/txn/run-txn', () => ({ runTxnFromBank: jest.fn() }))
+jest.mock('shared/referral-bonus', () => ({ payReferralBonus: jest.fn() }))
+jest.mock('shared/create-notification', () => ({
+  createReferralNotification: jest.fn(),
 }))
 jest.mock('firebase-admin', () => ({
   auth: () => ({
@@ -36,69 +62,108 @@ jest.mock('firebase-admin', () => ({
 import { adminFlagForVerification } from 'api/admin-flag-for-verification'
 import { adminGetUserInfo } from 'api/admin-get-user-info'
 import { adminSetBonusEligibility } from 'api/admin-set-bonus-eligibility'
+import { applyIdenfyApproval } from 'api/idenfy/approval'
+import { LEGACY_VERIFIED_SIGNUP_TOP_UP } from 'common/economy'
 import { ENV_CONFIG } from 'common/envs/constants'
 import { convertUser } from 'common/supabase/users'
 import { Row } from 'common/supabase/utils'
-import { ADMIN_ONLY_USER_KEYS } from 'common/user-admin-notes'
-import { createSupabaseDirectClient } from 'shared/supabase/init'
-import { updateUser } from 'shared/supabase/users'
+import {
+  ADMIN_ONLY_USER_KEYS,
+  markFlagReasonOutdated,
+} from 'common/user-admin-notes'
+import { payReferralBonus } from 'shared/referral-bonus'
+import { createSupabaseDirectClient, pgp } from 'shared/supabase/init'
+import { runTransactionWithRetries } from 'shared/transact-with-retries'
+import { runTxnFromBank } from 'shared/txn/run-txn'
 import { getPrivateUser, getUser } from 'shared/utils'
+import { broadcastUpdatedUser } from 'shared/websockets/helpers'
 
-jest.setTimeout(30_000)
+jest.setTimeout(120_000)
 
 const ADMIN = ENV_CONFIG.adminIds[0]
+const OTHER_ADMIN = ENV_CONFIG.adminIds[1]
 const NOT_ADMIN = 'ordinary-user'
 const TARGET = 'target-user'
+const REFERRER = 'referrer'
 
-const pgp = pgPromise()
+const MOVE = readFileSync(
+  resolve(
+    __dirname,
+    '../../supabase/migrations/2026112101_user_admin_notes.sql'
+  ),
+  'utf8'
+)
+
+type AnyRow = Record<string, unknown>
+type Eligibility = 'verified' | 'grandfathered' | 'eligible' | 'ineligible'
+
 let db: PGlite
+// What happened, in order: 'begin', 'commit', 'rollback', 'broadcast'.
+let events: string[] = []
+// Run once, at the start of the next transaction a handler opens: the change
+// another request commits while this one waits for the user row.
+let whileWaitingForTheRow: (() => Promise<void>) | undefined
+// Makes the next transaction fail at commit.
+let failNextCommit = false
 
-const rows = async <T>(sql: string, params?: unknown[]) =>
+const rows = async <T = AnyRow>(sql: string, params?: unknown) =>
   (await db.query<T>(pgp.as.format(sql, params))).rows
 
+// pg-promise formats the placeholders as it would in production; PGlite
+// executes the result.
 const client = {
-  oneOrNone: async (sql: string, params?: unknown[]) => {
+  one: async (sql: string, params?: unknown) => {
+    const result = await rows(sql, params)
+    if (result.length !== 1)
+      throw new Error(`Expected one row, got ${result.length}`)
+    return result[0]
+  },
+  oneOrNone: async (sql: string, params?: unknown) => {
     const result = await rows(sql, params)
     if (result.length > 1)
       throw new Error(`Expected at most one row, got ${result.length}`)
     return result[0] ?? null
   },
-  none: async (sql: string, params?: unknown[]) => {
+  none: async (sql: string, params?: unknown) => {
     await rows(sql, params)
   },
-  tx: async <T>(fn: (tx: unknown) => Promise<T>) => {
+  tx: async <T>(...args: unknown[]): Promise<T> => {
+    const fn = args[args.length - 1] as (tx: unknown) => Promise<T>
+    const interleaved = whileWaitingForTheRow
+    whileWaitingForTheRow = undefined
+    if (interleaved) await interleaved()
+
     await db.exec('begin')
+    events.push('begin')
     try {
       const result = await fn(client)
+      if (failNextCommit) {
+        failNextCommit = false
+        throw new Error('could not commit')
+      }
       await db.exec('commit')
+      events.push('commit')
       return result
     } catch (e) {
       await db.exec('rollback')
+      events.push('rollback')
       throw e
     }
   },
 }
 
-type Handler<T extends (...args: never[]) => unknown> = {
+type HandlerArgs<T extends (...args: never[]) => unknown> = {
   auth: Parameters<T>[1]
   req: Parameters<T>[2]
 }
 const authAs = <T extends (...args: never[]) => unknown>(uid: string) =>
-  ({ auth: { uid }, req: {} } as unknown as Handler<T>)
+  ({ auth: { uid }, req: {} } as unknown as HandlerArgs<T>)
 
 const flag = (uid: string, props: { flag: boolean; reason?: string }) => {
   const { auth, req } = authAs<typeof adminFlagForVerification>(uid)
   return adminFlagForVerification({ userId: TARGET, ...props }, auth, req)
 }
-const setEligibility = (
-  uid: string,
-  bonusEligibility:
-    | 'verified'
-    | 'grandfathered'
-    | 'eligible'
-    | 'ineligible'
-    | null
-) => {
+const setEligibility = (uid: string, bonusEligibility: Eligibility | null) => {
   const { auth, req } = authAs<typeof adminSetBonusEligibility>(uid)
   return adminSetBonusEligibility(
     { userId: TARGET, bonusEligibility },
@@ -111,7 +176,7 @@ const getInfo = (uid: string) => {
   return adminGetUserInfo({ userId: TARGET }, auth, req)
 }
 
-const setTarget = async (data: Record<string, unknown>) => {
+const setTarget = async (data: AnyRow) => {
   await rows(`delete from users where id = $1`, [TARGET])
   await rows(
     `insert into users (id, name, username, data) values ($1, 'T', 't', $2::jsonb)`,
@@ -120,10 +185,9 @@ const setTarget = async (data: Record<string, unknown>) => {
 }
 const targetData = async () =>
   (
-    await rows<{ data: Record<string, unknown> }>(
-      `select data from users where id = $1`,
-      [TARGET]
-    )
+    await rows<{ data: AnyRow }>(`select data from users where id = $1`, [
+      TARGET,
+    ])
   )[0].data
 const noteRow = async () =>
   (
@@ -136,13 +200,58 @@ const noteRow = async () =>
       [TARGET]
     )
   )[0]
+const broadcasts = () =>
+  jest.mocked(broadcastUpdatedUser).mock.calls.map(([update]) => update)
 
-const expectNothingAdminOnlyOnUserRow = async () => {
-  const data = await targetData()
-  for (const key of ADMIN_ONLY_USER_KEYS) expect(data).not.toHaveProperty(key)
+// The previous API version (7272bff9d), which knows only users.data: each
+// action reads the user row and issues one update of it. Transcribed from
+// admin-flag-for-verification.ts, admin-set-bonus-eligibility.ts and the
+// approval block of idenfy/callback.ts as they were.
+const oldApi = {
+  write: async (set: AnyRow, remove: string[]) => {
+    await rows(
+      `update users set data = (data - $1::text[]) || $2::jsonb where id = $3`,
+      [remove, JSON.stringify(set), TARGET]
+    )
+  },
+  flag: async (reason?: string) => {
+    const user = await targetData()
+    const set: AnyRow = { bonusEligibility: 'requires_verification' }
+    const remove: string[] = []
+    if (reason !== undefined) set.verificationFlagReason = reason
+    if (user.bonusEligibility !== 'requires_verification') {
+      if (user.bonusEligibility != null)
+        set.previousBonusEligibility = user.bonusEligibility
+      else remove.push('previousBonusEligibility')
+    }
+    await oldApi.write(set, remove)
+  },
+  clear: async () => {
+    const restored = (await targetData()).previousBonusEligibility
+    await oldApi.write(restored != null ? { bonusEligibility: restored } : {}, [
+      'previousBonusEligibility',
+      'verificationFlagReason',
+      ...(restored != null ? [] : ['bonusEligibility']),
+    ])
+  },
+  setEligibility: async (value: Eligibility | null) => {
+    const reason = (await targetData()).verificationFlagReason
+    await oldApi.write(
+      {
+        ...(value !== null ? { bonusEligibility: value } : {}),
+        ...(typeof reason === 'string' && reason
+          ? { verificationFlagReason: markFlagReasonOutdated(reason) }
+          : {}),
+      },
+      [
+        'previousBonusEligibility',
+        ...(value === null ? ['bonusEligibility'] : []),
+      ]
+    )
+  },
 }
 
-beforeAll(async () => {
+const createDatabase = async () => {
   db = new PGlite()
   await db.exec(`
     create role anon nologin;
@@ -159,27 +268,26 @@ beforeAll(async () => {
       total_cash_deposits numeric not null default 0,
       data jsonb not null
     );
+    create table txns (
+      id text primary key, to_id text, category text, data jsonb
+    );
   `)
-  await db.exec(
-    readFileSync(
-      resolve(
-        __dirname,
-        '../../supabase/migrations/2026112101_user_admin_notes.sql'
-      ),
-      'utf8'
-    )
-  )
-})
+}
 
-beforeEach(async () => {
+beforeEach(() => {
   jest.clearAllMocks()
-  await db.exec('delete from user_admin_notes; delete from users;')
+  events = []
+  whileWaitingForTheRow = undefined
+  failNextCommit = false
 
   jest
     .mocked(createSupabaseDirectClient)
     .mockReturnValue(
       client as unknown as ReturnType<typeof createSupabaseDirectClient>
     )
+  jest.mocked(broadcastUpdatedUser).mockImplementation(() => {
+    events.push('broadcast')
+  })
   jest.mocked(getUser).mockImplementation(async (userId: string) => {
     const [row] = await rows<Row<'users'>>(
       `select * from users where id = $1`,
@@ -195,68 +303,91 @@ beforeEach(async () => {
           ReturnType<typeof getPrivateUser>
         >)
     )
-  // Same effect as the real one on users.data: a FieldVal (a function) removes
-  // the key, anything else sets it.
-  jest.mocked(updateUser).mockImplementation(async (_db, id, update) => {
-    for (const [key, value] of Object.entries(update)) {
-      if (typeof value === 'function')
-        await rows(`update users set data = data - $1 where id = $2`, [key, id])
-      else
-        await rows(`update users set data = data || $1::jsonb where id = $2`, [
-          JSON.stringify({ [key]: value }),
-          id,
-        ])
-    }
-  })
+  jest
+    .mocked(runTransactionWithRetries)
+    .mockImplementation((fn) =>
+      client.tx(fn as (tx: unknown) => Promise<unknown>)
+    )
+  jest.mocked(payReferralBonus).mockResolvedValue(125)
+})
+
+afterEach(async () => {
+  await db.exec('delete from users; delete from txns;')
 })
 
 afterAll(async () => {
   await db.close()
 })
 
-describe('flagging a user for verification', () => {
-  it('keeps the reason and the snapshot off the user row', async () => {
+// The same behaviour is required on both sides of the move.
+const eachStore = (
+  name: string,
+  body: (context: {
+    store: 'legacy' | 'table'
+    // The note as the API would read it, wherever it lives.
+    note: () => Promise<{ reason?: string | null; previous?: string | null }>
+  }) => void
+) => {
+  describe.each(['legacy', 'table'] as const)(`${name} (%s store)`, (store) => {
+    beforeAll(async () => {
+      if (db) await db.close()
+      await createDatabase()
+      if (store === 'table') await db.exec(MOVE)
+    })
+    body({
+      store,
+      note: async () => {
+        if (store === 'table') {
+          const row = await noteRow()
+          return {
+            reason: row?.verification_flag_reason ?? undefined,
+            previous: row?.previous_bonus_eligibility ?? undefined,
+          }
+        }
+        const data = await targetData()
+        return {
+          reason: data.verificationFlagReason as string | undefined,
+          previous: data.previousBonusEligibility as string | undefined,
+        }
+      },
+    })
+  })
+}
+
+eachStore('flagging and clearing', ({ store, note }) => {
+  it('snapshots the state the flag covers and restores it on clear', async () => {
     await setTarget({ bio: 'hi', bonusEligibility: 'ineligible' })
 
-    const result = await flag(ADMIN, { flag: true, reason: 'suspected alt' })
-
-    expect(result).toEqual({
+    expect(await flag(ADMIN, { flag: true, reason: 'suspected alt' })).toEqual({
       success: true,
       bonusEligibility: 'requires_verification',
     })
+    expect((await targetData()).bonusEligibility).toBe('requires_verification')
+    expect(await note()).toEqual({
+      reason: 'suspected alt',
+      previous: 'ineligible',
+    })
+
+    expect(await flag(ADMIN, { flag: false })).toEqual({
+      success: true,
+      bonusEligibility: 'ineligible',
+    })
     expect(await targetData()).toEqual({
       bio: 'hi',
-      bonusEligibility: 'requires_verification',
+      bonusEligibility: 'ineligible',
     })
-    expect(await noteRow()).toEqual({
-      verification_flag_reason: 'suspected alt',
-      previous_bonus_eligibility: 'ineligible',
-    })
-    // Nothing admin-only is handed to updateUser, which also broadcasts it.
-    const sent = JSON.stringify(jest.mocked(updateUser).mock.calls)
-    expect(sent).not.toContain('suspected alt')
-    for (const key of ADMIN_ONLY_USER_KEYS) expect(sent).not.toContain(key)
-  })
-
-  it('restores the pre-flag state when the flag is cleared', async () => {
-    await setTarget({ bonusEligibility: 'ineligible' })
-    await flag(ADMIN, { flag: true, reason: 'suspected alt' })
-
-    const result = await flag(ADMIN, { flag: false })
-
-    expect(result).toEqual({ success: true, bonusEligibility: 'ineligible' })
-    expect(await targetData()).toEqual({ bonusEligibility: 'ineligible' })
-    expect(await noteRow()).toBeUndefined()
+    expect(await note()).toEqual({})
   })
 
   it('returns a user with no prior state to unset', async () => {
     await setTarget({ bio: 'hi' })
     await flag(ADMIN, { flag: true })
-    expect(await noteRow()).toBeUndefined()
+    expect(await note()).toEqual({})
 
-    const result = await flag(ADMIN, { flag: false })
-
-    expect(result).toEqual({ success: true, bonusEligibility: undefined })
+    expect(await flag(ADMIN, { flag: false })).toEqual({
+      success: true,
+      bonusEligibility: undefined,
+    })
     expect(await targetData()).toEqual({ bio: 'hi' })
   })
 
@@ -264,46 +395,104 @@ describe('flagging a user for verification', () => {
     await setTarget({ bonusEligibility: 'verified' })
     await flag(ADMIN, { flag: true, reason: 'first' })
     await flag(ADMIN, { flag: true, reason: 'second' })
+    expect(await note()).toEqual({ reason: 'second', previous: 'verified' })
 
-    expect(await noteRow()).toEqual({
-      verification_flag_reason: 'second',
-      previous_bonus_eligibility: 'verified',
-    })
+    // No reason given: the one on file stays.
+    await flag(ADMIN, { flag: true })
+    expect(await note()).toEqual({ reason: 'second', previous: 'verified' })
     expect(await flag(ADMIN, { flag: false })).toEqual({
       success: true,
       bonusEligibility: 'verified',
     })
   })
 
-  it('restores a flag that was set before the notes moved', async () => {
-    // The row still carries the legacy keys: the cleanup migration has not run.
-    await setTarget({
-      bonusEligibility: 'requires_verification',
-      verificationFlagReason: 'flagged before the move',
-      previousBonusEligibility: 'ineligible',
-    })
-
-    const result = await flag(ADMIN, { flag: false })
-
-    expect(result).toEqual({ success: true, bonusEligibility: 'ineligible' })
-    expect(await targetData()).toEqual({ bonusEligibility: 'ineligible' })
-    expect(await noteRow()).toBeUndefined()
+  it('keeps an empty reason and serves it to admins', async () => {
+    await setTarget({ bonusEligibility: 'verified' })
+    await flag(ADMIN, { flag: true, reason: '' })
+    expect(await note()).toEqual({ reason: '', previous: 'verified' })
+    expect(await getInfo(ADMIN)).toMatchObject({ verificationFlagReason: '' })
   })
 
-  it('moves a legacy note into the table when the user is flagged again', async () => {
-    await setTarget({
-      bonusEligibility: 'requires_verification',
-      verificationFlagReason: 'flagged before the move',
-      previousBonusEligibility: 'eligible',
-    })
+  it('hands nothing admin-only to the websocket', async () => {
+    await setTarget({ bonusEligibility: 'ineligible' })
+    await flag(ADMIN, { flag: true, reason: 'suspected alt' })
+    await flag(ADMIN, { flag: false })
 
+    const sent = JSON.stringify(broadcasts())
+    expect(sent).not.toContain('suspected alt')
+    for (const key of ADMIN_ONLY_USER_KEYS) expect(sent).not.toContain(key)
+    expect(broadcasts()).toEqual([
+      { id: TARGET, bonusEligibility: 'requires_verification' },
+      { id: TARGET, bonusEligibility: 'ineligible' },
+    ])
+  })
+
+  it('announces the change only after it has committed', async () => {
+    await setTarget({ bonusEligibility: 'verified' })
     await flag(ADMIN, { flag: true })
+    expect(events).toEqual(['begin', 'commit', 'broadcast'])
 
-    await expectNothingAdminOnlyOnUserRow()
-    expect(await noteRow()).toEqual({
-      verification_flag_reason: 'flagged before the move',
-      previous_bonus_eligibility: 'eligible',
-    })
+    events = []
+    await setEligibility(ADMIN, 'eligible')
+    expect(events).toEqual(['begin', 'commit', 'broadcast'])
+  })
+
+  it('announces nothing when the change does not commit', async () => {
+    await setTarget({ bonusEligibility: 'verified' })
+    failNextCommit = true
+    await expect(flag(ADMIN, { flag: true, reason: 'x' })).rejects.toThrow(
+      /could not commit/
+    )
+    expect(events).toEqual(['begin', 'rollback'])
+    expect(broadcastUpdatedUser).not.toHaveBeenCalled()
+    expect(await targetData()).toEqual({ bonusEligibility: 'verified' })
+    expect(await note()).toEqual({})
+
+    failNextCommit = true
+    await expect(setEligibility(ADMIN, 'ineligible')).rejects.toThrow(
+      /could not commit/
+    )
+    expect(broadcastUpdatedUser).not.toHaveBeenCalled()
+    expect(await targetData()).toEqual({ bonusEligibility: 'verified' })
+  })
+
+  it('refuses to clear a flag whose saved state cannot be restored, and changes nothing', async () => {
+    // Not a state the code writes, but one the store can hold. Reading it as
+    // "no snapshot" would hand the user full default bonuses.
+    const odd = 'requires_verification'
+    if (store === 'table') {
+      await setTarget({ bonusEligibility: 'requires_verification' })
+      await rows(
+        `insert into user_admin_notes (user_id, previous_bonus_eligibility)
+         values ($1, $2)`,
+        [TARGET, odd]
+      )
+    } else {
+      await setTarget({
+        bonusEligibility: 'requires_verification',
+        previousBonusEligibility: odd,
+      })
+    }
+
+    await expect(flag(ADMIN, { flag: false })).rejects.toThrow(
+      /cannot be restored|not one that can be restored/
+    )
+    expect((await targetData()).bonusEligibility).toBe('requires_verification')
+    expect(await note()).toEqual({ previous: odd })
+    expect(broadcastUpdatedUser).not.toHaveBeenCalled()
+
+    // The way out is to set the state directly.
+    await setEligibility(ADMIN, 'ineligible')
+    expect((await targetData()).bonusEligibility).toBe('ineligible')
+    expect(await note()).toEqual({})
+  })
+
+  it('answers 404 for a user that does not exist', async () => {
+    await expect(flag(ADMIN, { flag: true })).rejects.toThrow(/User not found/)
+    await expect(setEligibility(ADMIN, 'verified')).rejects.toThrow(
+      /User not found/
+    )
+    expect(broadcastUpdatedUser).not.toHaveBeenCalled()
   })
 
   it('refuses a caller who is not an admin and writes nothing', async () => {
@@ -315,24 +504,24 @@ describe('flagging a user for verification', () => {
     await expect(flag(TARGET, { flag: false })).rejects.toThrow(
       /must be an admin/
     )
+    await expect(setEligibility(NOT_ADMIN, 'ineligible')).rejects.toThrow(
+      /must be an admin/
+    )
     expect(await targetData()).toEqual({ bonusEligibility: 'verified' })
-    expect(await noteRow()).toBeUndefined()
-    expect(updateUser).not.toHaveBeenCalled()
+    expect(await note()).toEqual({})
+    expect(events).toEqual([])
   })
 })
 
-describe('setting bonus eligibility directly', () => {
+eachStore('setting bonus eligibility directly', ({ note }) => {
   it('ends a flag: the snapshot goes and the reason is marked outdated', async () => {
     await setTarget({ bonusEligibility: 'ineligible' })
     await flag(ADMIN, { flag: true, reason: 'suspected alt' })
 
     await setEligibility(ADMIN, 'verified')
 
-    expect(await targetData()).toEqual({ bonusEligibility: 'verified' })
-    expect(await noteRow()).toEqual({
-      verification_flag_reason: 'suspected alt (outdated)',
-      previous_bonus_eligibility: null,
-    })
+    expect((await targetData()).bonusEligibility).toBe('verified')
+    expect(await note()).toEqual({ reason: 'suspected alt (outdated)' })
     // A later flag/unflag cycle restores 'verified', not the old 'ineligible'.
     await flag(ADMIN, { flag: true })
     expect(await flag(ADMIN, { flag: false })).toEqual({
@@ -343,68 +532,433 @@ describe('setting bonus eligibility directly', () => {
 
   it('clears the field for null and leaves no note behind', async () => {
     await setTarget({ bio: 'hi', bonusEligibility: 'eligible' })
-
     await setEligibility(ADMIN, null)
-
     expect(await targetData()).toEqual({ bio: 'hi' })
-    expect(await noteRow()).toBeUndefined()
+    expect(await note()).toEqual({})
+  })
+})
+
+eachStore('two admins on one user', ({ note }) => {
+  it('a re-flag that waited does not put back the snapshot it would have read before', async () => {
+    // Flagged over 'eligible'. Admin A starts a re-flag with no reason. While
+    // A waits for the row, admin B sets the user 'ineligible' and flags them
+    // again, saving 'ineligible'. A must not write the 'eligible' it would
+    // have seen had it read before B: clearing would then lift the block.
+    await setTarget({ bonusEligibility: 'eligible' })
+    await flag(ADMIN, { flag: true, reason: 'first look' })
+
+    whileWaitingForTheRow = async () => {
+      await setEligibility(OTHER_ADMIN, 'ineligible')
+      await flag(OTHER_ADMIN, { flag: true, reason: 'confirmed alt' })
+    }
+    await flag(ADMIN, { flag: true })
+
+    expect(await note()).toEqual({
+      reason: 'confirmed alt',
+      previous: 'ineligible',
+    })
+    expect(await flag(ADMIN, { flag: false })).toEqual({
+      success: true,
+      bonusEligibility: 'ineligible',
+    })
   })
 
-  it('takes a legacy note off the user row', async () => {
+  it('a re-flag with no reason does not erase a reason written meanwhile', async () => {
+    await setTarget({ bonusEligibility: 'verified' })
+    await flag(ADMIN, { flag: true, reason: 'first' })
+
+    whileWaitingForTheRow = async () => {
+      await flag(OTHER_ADMIN, { flag: true, reason: 'the newer reason' })
+    }
+    await flag(ADMIN, { flag: true })
+
+    expect(await note()).toEqual({
+      reason: 'the newer reason',
+      previous: 'verified',
+    })
+  })
+
+  it('a direct set that waited marks the reason that is there now', async () => {
+    await setTarget({ bonusEligibility: 'verified' })
+    await flag(ADMIN, { flag: true, reason: 'first' })
+
+    whileWaitingForTheRow = async () => {
+      await flag(OTHER_ADMIN, { flag: true, reason: 'second' })
+    }
+    await setEligibility(ADMIN, 'eligible')
+
+    expect(await note()).toEqual({ reason: 'second (outdated)' })
+    expect((await targetData()).bonusEligibility).toBe('eligible')
+  })
+})
+
+eachStore('identity approval', ({ note }) => {
+  const approve = () => applyIdenfyApproval(TARGET)
+  const paidTopUp = () => jest.mocked(runTxnFromBank).mock.calls.length > 0
+
+  it('verifies a flagged user, pins prizes and pays the legacy top-up', async () => {
+    await setTarget({ bonusEligibility: 'grandfathered' })
+    await flag(ADMIN, { flag: true, reason: 'manual review' })
+    jest.clearAllMocks()
+    events = []
+
+    await approve()
+
+    expect(await targetData()).toMatchObject({
+      bonusEligibility: 'verified',
+      prizeEligibility: 'eligible',
+      signupBonusPaid: LEGACY_VERIFIED_SIGNUP_TOP_UP,
+    })
+    expect(await note()).toEqual({ reason: 'manual review (outdated)' })
+    expect(paidTopUp()).toBe(true)
+    // Announced once committed, not before.
+    expect(events).toEqual(['begin', 'commit', 'broadcast', 'broadcast'])
+    expect(broadcasts()).toEqual([
+      {
+        id: TARGET,
+        bonusEligibility: 'verified',
+        prizeEligibility: 'eligible',
+      },
+      { id: TARGET, signupBonusPaid: LEGACY_VERIFIED_SIGNUP_TOP_UP },
+    ])
+  })
+
+  it('keeps a bonus block that sits under a flag: no verification, no prizes, no payouts', async () => {
     await setTarget({
-      bonusEligibility: 'requires_verification',
-      verificationFlagReason: 'flagged before the move',
-      previousBonusEligibility: 'ineligible',
+      bonusEligibility: 'ineligible',
+      referredByUserId: REFERRER,
     })
+    await rows(`insert into users (id, data) values ($1, '{}')`, [REFERRER])
+    await flag(ADMIN, { flag: true, reason: 'superbanned, appealing' })
+    jest.clearAllMocks()
 
-    await setEligibility(ADMIN, 'grandfathered')
+    await approve()
 
-    expect(await targetData()).toEqual({ bonusEligibility: 'grandfathered' })
-    expect(await noteRow()).toEqual({
-      verification_flag_reason: 'flagged before the move (outdated)',
-      previous_bonus_eligibility: null,
+    const data = await targetData()
+    expect(data.bonusEligibility).toBe('ineligible')
+    expect(data).not.toHaveProperty('prizeEligibility')
+    expect(data).not.toHaveProperty('signupBonusPaid')
+    expect(await note()).toEqual({
+      reason: 'superbanned, appealing (outdated)',
     })
+    expect(paidTopUp()).toBe(false)
+    expect(payReferralBonus).not.toHaveBeenCalled()
   })
 
-  it('refuses a caller who is not an admin and writes nothing', async () => {
-    await setTarget({ bonusEligibility: 'requires_verification' })
+  it('keeps an account that was never eligible as it is', async () => {
+    await setTarget({ bonusEligibility: 'ineligible' })
 
-    await expect(setEligibility(NOT_ADMIN, 'verified')).rejects.toThrow(
-      /must be an admin/
-    )
-    expect(await targetData()).toEqual({
-      bonusEligibility: 'requires_verification',
+    await approve()
+
+    const data = await targetData()
+    expect(data).toEqual({ bonusEligibility: 'ineligible' })
+    expect(paidTopUp()).toBe(false)
+    expect(payReferralBonus).not.toHaveBeenCalled()
+  })
+
+  it('does not verify an account whose flag an admin cleared while the approval waited', async () => {
+    // Flagged over 'ineligible'. The approval has been received; before its
+    // transaction gets the user row, an admin clears the flag, which restores
+    // 'ineligible' and removes the note. Deciding from "flagged" as read
+    // earlier, with the note as it is now, would say "flagged over nothing"
+    // and verify a blocked account, with prizes and payouts.
+    await setTarget({
+      bonusEligibility: 'ineligible',
+      referredByUserId: REFERRER,
     })
-    expect(updateUser).not.toHaveBeenCalled()
+    await rows(`insert into users (id, data) values ($1, '{}')`, [REFERRER])
+    await flag(ADMIN, { flag: true, reason: 'superbanned' })
+    jest.clearAllMocks()
+
+    whileWaitingForTheRow = async () => {
+      await flag(OTHER_ADMIN, { flag: false })
+    }
+    await approve()
+
+    const data = await targetData()
+    expect(data.bonusEligibility).toBe('ineligible')
+    expect(data).not.toHaveProperty('prizeEligibility')
+    expect(data).not.toHaveProperty('signupBonusPaid')
+    expect(paidTopUp()).toBe(false)
+    expect(payReferralBonus).not.toHaveBeenCalled()
+  })
+
+  it('does not verify an account an admin blocked while the approval waited', async () => {
+    await setTarget({ bonusEligibility: 'verified' })
+    await flag(ADMIN, { flag: true, reason: 'checking' })
+    jest.clearAllMocks()
+
+    whileWaitingForTheRow = async () => {
+      await setEligibility(OTHER_ADMIN, 'ineligible')
+    }
+    await approve()
+
+    const data = await targetData()
+    expect(data.bonusEligibility).toBe('ineligible')
+    expect(data).not.toHaveProperty('prizeEligibility')
+    expect(paidTopUp()).toBe(false)
+  })
+
+  it('decides again from fresh state when an attempt is rolled back and retried', async () => {
+    await setTarget({ bonusEligibility: 'verified' })
+    await flag(ADMIN, { flag: true, reason: 'checking' })
+    jest.clearAllMocks()
+    events = []
+
+    // First attempt: runs to the end and is then rolled back, as on a
+    // serialization failure. Before the retry an admin blocks the account.
+    jest.mocked(runTransactionWithRetries).mockImplementation(async (fn) => {
+      const attempt = fn as (tx: unknown) => Promise<unknown>
+      failNextCommit = true
+      await client.tx(attempt).catch(() => undefined)
+      await setEligibility(OTHER_ADMIN, 'ineligible')
+      jest.mocked(broadcastUpdatedUser).mockClear()
+      events = []
+      return client.tx(attempt)
+    })
+    await approve()
+
+    const data = await targetData()
+    expect(data.bonusEligibility).toBe('ineligible')
+    expect(data).not.toHaveProperty('prizeEligibility')
+    // Only the attempt that committed is announced, and it says 'ineligible'.
+    expect(events).toEqual(['begin', 'commit', 'broadcast'])
+    expect(broadcasts()).toEqual([
+      { id: TARGET, bonusEligibility: 'ineligible' },
+    ])
+  })
+
+  it('pays the legacy referral half only to an account that is not blocked', async () => {
+    await rows(`insert into users (id, data) values ($1, '{}')`, [REFERRER])
+    await setTarget({
+      bonusEligibility: 'grandfathered',
+      referredByUserId: REFERRER,
+      signupBonusPaid: 1000,
+    })
+
+    await approve()
+
+    expect(payReferralBonus).toHaveBeenCalledTimes(1)
+    expect(paidTopUp()).toBe(false)
+    expect((await targetData()).bonusEligibility).toBe('verified')
+  })
+
+  it('does nothing for a user that does not exist', async () => {
+    await approve()
+    expect(events).toEqual([])
+    expect(broadcastUpdatedUser).not.toHaveBeenCalled()
   })
 })
 
 describe('reading the flag reason', () => {
-  it('gives an admin the reason from the notes table', async () => {
-    await setTarget({ bonusEligibility: 'verified' })
-    await flag(ADMIN, { flag: true, reason: 'suspected alt' })
-
-    expect(await getInfo(ADMIN)).toMatchObject({
-      verificationFlagReason: 'suspected alt',
-    })
+  beforeAll(async () => {
+    if (db) await db.close()
+    await createDatabase()
+    await db.exec(MOVE)
   })
 
-  it('gives an admin a reason that is still on the user row', async () => {
-    await setTarget({
-      bonusEligibility: 'requires_verification',
-      verificationFlagReason: 'flagged before the move',
-    })
-
+  it('gives an admin the reason', async () => {
+    await setTarget({ bonusEligibility: 'verified' })
+    await flag(ADMIN, { flag: true, reason: 'suspected alt' })
     expect(await getInfo(ADMIN)).toMatchObject({
-      verificationFlagReason: 'flagged before the move',
+      verificationFlagReason: 'suspected alt',
     })
   })
 
   it('refuses everyone else, the flagged user included', async () => {
     await setTarget({ bonusEligibility: 'verified' })
     await flag(ADMIN, { flag: true, reason: 'suspected alt' })
-
     await expect(getInfo(NOT_ADMIN)).rejects.toThrow(/must be an admin/)
     await expect(getInfo(TARGET)).rejects.toThrow(/must be an admin/)
+  })
+})
+
+describe('after the move the user row holds nothing admin-only', () => {
+  beforeAll(async () => {
+    if (db) await db.close()
+    await createDatabase()
+    await db.exec(MOVE)
+  })
+
+  it('through a flag, a re-flag, a direct set, an approval and a clear', async () => {
+    const expectClean = async () => {
+      const data = await targetData()
+      for (const key of ADMIN_ONLY_USER_KEYS)
+        expect(data).not.toHaveProperty(key)
+      expect(JSON.stringify(data)).not.toContain('suspected alt')
+    }
+    await setTarget({ bonusEligibility: 'ineligible' })
+    await flag(ADMIN, { flag: true, reason: 'suspected alt' })
+    await expectClean()
+    await flag(ADMIN, { flag: true, reason: 'suspected alt, again' })
+    await expectClean()
+    await setEligibility(ADMIN, 'eligible')
+    await expectClean()
+    await flag(ADMIN, { flag: true, reason: 'suspected alt, third' })
+    await applyIdenfyApproval(TARGET)
+    await expectClean()
+    await flag(ADMIN, { flag: false })
+    await expectClean()
+  })
+})
+
+describe('a flag set before the move, acted on after it', () => {
+  beforeEach(async () => {
+    if (db) await db.close()
+    await createDatabase()
+  })
+
+  it('clears to the state it covered', async () => {
+    await setTarget({ bonusEligibility: 'ineligible' })
+    await flag(ADMIN, { flag: true, reason: 'flagged before the move' })
+    expect(await targetData()).toMatchObject({
+      verificationFlagReason: 'flagged before the move',
+      previousBonusEligibility: 'ineligible',
+    })
+
+    await db.exec(MOVE)
+    expect(await targetData()).toEqual({
+      bonusEligibility: 'requires_verification',
+    })
+    expect(await getInfo(ADMIN)).toMatchObject({
+      verificationFlagReason: 'flagged before the move',
+    })
+
+    expect(await flag(ADMIN, { flag: false })).toEqual({
+      success: true,
+      bonusEligibility: 'ineligible',
+    })
+    expect(await targetData()).toEqual({ bonusEligibility: 'ineligible' })
+    expect(await noteRow()).toBeUndefined()
+  })
+
+  it('is approved without lifting the block it covered', async () => {
+    await setTarget({ bonusEligibility: 'ineligible' })
+    await oldApi.flag('flagged by the old API')
+
+    await db.exec(MOVE)
+    await applyIdenfyApproval(TARGET)
+
+    const data = await targetData()
+    expect(data.bonusEligibility).toBe('ineligible')
+    expect(data).not.toHaveProperty('prizeEligibility')
+    expect(await noteRow()).toEqual({
+      verification_flag_reason: 'flagged by the old API (outdated)',
+      previous_bonus_eligibility: null,
+    })
+  })
+})
+
+describe('old and new API instances serving at once (before the move)', () => {
+  beforeAll(async () => {
+    if (db) await db.close()
+    await createDatabase()
+  })
+
+  it('an old instance clears what a new instance flagged, and the block comes back', async () => {
+    await setTarget({ bonusEligibility: 'ineligible' })
+    await flag(ADMIN, { flag: true, reason: 'by the new API' })
+
+    await oldApi.clear()
+
+    expect(await targetData()).toEqual({ bonusEligibility: 'ineligible' })
+  })
+
+  it('an old instance re-flags with a new reason, and the snapshot survives', async () => {
+    await setTarget({ bonusEligibility: 'ineligible' })
+    await flag(ADMIN, { flag: true, reason: 'by the new API' })
+
+    await oldApi.flag('by the old API')
+
+    expect(await targetData()).toEqual({
+      bonusEligibility: 'requires_verification',
+      verificationFlagReason: 'by the old API',
+      previousBonusEligibility: 'ineligible',
+    })
+    expect(await flag(ADMIN, { flag: false })).toEqual({
+      success: true,
+      bonusEligibility: 'ineligible',
+    })
+  })
+
+  it('a new instance clears what an old instance flagged', async () => {
+    await setTarget({ bonusEligibility: 'verified' })
+    await oldApi.flag('by the old API')
+    expect(await getInfo(ADMIN)).toMatchObject({
+      verificationFlagReason: 'by the old API',
+    })
+
+    expect(await flag(ADMIN, { flag: false })).toEqual({
+      success: true,
+      bonusEligibility: 'verified',
+    })
+    expect(await targetData()).toEqual({ bonusEligibility: 'verified' })
+  })
+
+  it('any mix of the two ends where the old version alone would', async () => {
+    // Small fixed-seed generator: the sequences are the same on every run.
+    let seed = 20261121
+    const next = (n: number) => {
+      seed = (seed * 1103515245 + 12345) % 2147483648
+      return seed % n
+    }
+    const states: (Eligibility | null)[] = [
+      null,
+      'verified',
+      'grandfathered',
+      'eligible',
+      'ineligible',
+    ]
+    const reasons = [undefined, '', 'first', 'second']
+
+    type Step =
+      | { kind: 'flag'; reason: string | undefined }
+      | { kind: 'clear' }
+      | { kind: 'set'; value: Eligibility | null }
+    const randomStep = (): Step => {
+      const pick = next(3)
+      return pick === 0
+        ? { kind: 'flag', reason: reasons[next(reasons.length)] }
+        : pick === 1
+        ? { kind: 'clear' }
+        : { kind: 'set', value: states[next(states.length)] }
+    }
+    const run = async (step: Step, byNewApi: boolean) => {
+      if (step.kind === 'flag')
+        return byNewApi
+          ? flag(ADMIN, {
+              flag: true,
+              ...(step.reason !== undefined ? { reason: step.reason } : {}),
+            })
+          : oldApi.flag(step.reason)
+      if (step.kind === 'clear')
+        return byNewApi ? flag(ADMIN, { flag: false }) : oldApi.clear()
+      return byNewApi
+        ? setEligibility(ADMIN, step.value)
+        : oldApi.setEligibility(step.value)
+    }
+
+    for (let sequence = 0; sequence < 60; sequence++) {
+      const start = states[next(states.length)]
+      const initial = start ? { bonusEligibility: start } : {}
+      const steps = Array.from({ length: 6 }, randomStep)
+      const who = steps.map(() => next(2) === 0)
+
+      await setTarget(initial)
+      for (const step of steps) await run(step, false)
+      const oldOnly = await targetData()
+
+      await setTarget(initial)
+      for (const [i, step] of steps.entries()) await run(step, who[i])
+      const mixed = await targetData()
+
+      await setTarget(initial)
+      for (const step of steps) await run(step, true)
+      const newOnly = await targetData()
+
+      const context = JSON.stringify({ start, steps, who })
+      expect({ context, data: mixed }).toEqual({ context, data: oldOnly })
+      expect({ context, data: newOnly }).toEqual({ context, data: oldOnly })
+    }
   })
 })
