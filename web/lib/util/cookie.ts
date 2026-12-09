@@ -4,10 +4,17 @@ const encodeCookie = (name: string, val: string) => {
   return `${name}=${encodeURIComponent(val)}`
 }
 
+// Undefined for a cookie whose value is not valid percent-encoding (a cut-off
+// escape, say). Such a cookie is treated as absent: one unreadable cookie must
+// not make every other cookie unreadable, or the whole request fail.
 const decodeCookie = (cookie: string) => {
   const parts = cookie.trim().split('=')
   const rest = parts.slice(1).join('') // there may be more = in the value
-  return [parts[0], decodeURIComponent(rest)] as const
+  try {
+    return [parts[0], decodeURIComponent(rest)] as const
+  } catch {
+    return undefined
+  }
 }
 
 export const setCookie = (name: string, val: string, opts?: CookieOptions) => {
@@ -26,7 +33,14 @@ export const getCookiesFromString = (cookiesStr: string) => {
   if (!data) {
     return {}
   } else {
-    return Object.fromEntries(data.split(';').map(decodeCookie))
+    return Object.fromEntries(
+      data
+        .split(';')
+        .map(decodeCookie)
+        .filter(
+          (cookie): cookie is readonly [string, string] => cookie !== undefined
+        )
+    )
   }
 }
 
