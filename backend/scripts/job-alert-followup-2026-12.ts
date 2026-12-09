@@ -30,7 +30,7 @@ import {
   reachableChannels,
   sendJobAlert,
 } from 'api/admin-job-alert'
-import { DOMAIN, ENV } from 'common/envs/constants'
+import { DOMAIN, ENV, ENV_CONFIG } from 'common/envs/constants'
 import {
   JobAlertAudience,
   JobAlertChannels,
@@ -42,7 +42,8 @@ import {
 } from 'common/job-alerts'
 import { PrivateUser } from 'common/user'
 import { getLocalEnv } from 'shared/init-admin'
-import { SupabaseDirectClient } from 'shared/supabase/init'
+import { getInstanceId, SupabaseDirectClient } from 'shared/supabase/init'
+import { LOCAL_ONLY } from 'shared/utils'
 import { runScript } from 'run-script'
 
 const EMPLOYER = 'upstart'
@@ -97,17 +98,26 @@ runScript(async ({ pg }) => {
   const byUsername = byIndex >= 0 ? process.argv[byIndex + 1] : 'Gen'
   const dbEnv = getLocalEnv()
   console.log(`Environment: ${dbEnv}. ${apply ? 'SENDING' : 'Dry run'}`)
-  // The database follows `firebase use`, but links follow ENV
-  // (NEXT_PUBLIC_FIREBASE_ENV, default PROD), and getApiUrl uses
-  // NEXT_PUBLIC_API_URL when set. Links must point at the same environment.
-  if (apply && ENV !== dbEnv)
-    throw new Error(
-      `Set NEXT_PUBLIC_FIREBASE_ENV=${dbEnv} first: links would point at ${ENV}.`
-    )
-  if (apply && process.env.NEXT_PUBLIC_API_URL)
-    throw new Error(
-      `Unset NEXT_PUBLIC_API_URL (${process.env.NEXT_PUBLIC_API_URL}) first: email unsubscribe links would point at it.`
-    )
+  // The database follows `firebase use` (or LOCAL_ONLY / SUPABASE_INSTANCE_ID),
+  // but links follow ENV (NEXT_PUBLIC_FIREBASE_ENV, default PROD), and
+  // getApiUrl uses NEXT_PUBLIC_API_URL when set. Links must point at the
+  // environment whose database is read and written.
+  if (apply) {
+    if (ENV !== dbEnv)
+      throw new Error(
+        `Set NEXT_PUBLIC_FIREBASE_ENV=${dbEnv} first: links would point at ${ENV}.`
+      )
+    if (LOCAL_ONLY)
+      throw new Error('Unset LOCAL_ONLY first: it sends from a local database.')
+    if (getInstanceId() !== ENV_CONFIG.supabaseInstanceId)
+      throw new Error(
+        `Unset SUPABASE_INSTANCE_ID first: the database isn't ${ENV}'s.`
+      )
+    if (process.env.NEXT_PUBLIC_API_URL)
+      throw new Error(
+        `Unset NEXT_PUBLIC_API_URL (${process.env.NEXT_PUBLIC_API_URL}) first: email unsubscribe links would point at it.`
+      )
+  }
 
   const clickers = await getClickers(pg)
   const clickerIds = new Set(clickers.map((m) => m.user.userId))
@@ -157,7 +167,8 @@ runScript(async ({ pg }) => {
 
   const prior = await pg.manyOrNone<{
     id: string
-    created_time: Date
+    // The direct client returns timestamps as strings.
+    created_time: string
     finished: boolean
     sent_counts: JobAlertSentCounts | null
   }>(
@@ -171,7 +182,7 @@ runScript(async ({ pg }) => {
     console.log('\nThis follow-up was already claimed, so it will not send:')
     for (const p of prior)
       console.log(
-        `  ${p.id}: claimed ${p.created_time.toISOString()}, ${
+        `  ${p.id}: claimed ${p.created_time}, ${
           p.finished
             ? `finished, sent ${JSON.stringify(p.sent_counts)}`
             : 'never finished (some people may have it)'
@@ -190,14 +201,25 @@ runScript(async ({ pg }) => {
   )
   if (!by) throw new Error(`No user @${byUsername} to record as the sender.`)
   await claimAll(pg, groups, by.id)
-  // A failure in one group doesn't stop the other; both are reported.
+  // A failure in one group doesn't stop the other; both are reported, and
+  // the run fails if any delivery failed or can't be confirmed.
   const failures: string[] = []
   for (const group of groups) {
     try {
       const sent = await sendGroup(pg, group)
       console.log(`${group.label} sent:`, sent)
+      if (sent.uncertain || sent.failedEmails > 0)
+        failures.push(
+          `${group.label}: ${sent.failedEmails} emails failed${
+            sent.uncertain ? '; some deliveries unconfirmed' : ''
+          }`
+        )
     } catch (error) {
-      failures.push(`${group.label}: ${String(error)}`)
+      failures.push(
+        `${group.label}: ${
+          error instanceof Error ? error.message : String(error)
+        }`
+      )
     }
   }
   if (failures.length > 0)
@@ -386,8 +408,12 @@ async function refreshMatches(
   )
 }
 
-// Sends a claimed group and closes its record, even if sending throws.
-async function sendGroup(pg: SupabaseDirectClient, group: Group) {
+// Sends a claimed group and closes its record, even if sending throws: with
+// zero counts if nothing was sent, or no counts if delivery had started.
+async function sendGroup(
+  pg: SupabaseDirectClient,
+  group: Group
+): Promise<JobAlertSentCounts> {
   const nobody: JobAlertSentCounts = {
     notification: 0,
     push: 0,
@@ -397,7 +423,13 @@ async function sendGroup(pg: SupabaseDirectClient, group: Group) {
   }
   let sent: JobAlertSentCounts | undefined
   try {
-    const matches = await refreshMatches(pg, group)
+    let matches: JobAlertMatch[] = []
+    try {
+      matches = await refreshMatches(pg, group)
+    } catch (error) {
+      sent = nobody
+      throw error
+    }
     sent =
       matches.length === 0
         ? nobody
