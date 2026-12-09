@@ -187,7 +187,7 @@ export const minimumTopicsQualityBarClauses = [
 const refreshActiveTopics = async (pg: SupabaseDirectClient) => {
   lastRefreshTime = Date.now()
   log('refreshing active topics')
-  await pg.map(renderSql(minimumTopicsQualityBarClauses), [], (r) => {
+  await pg.map(renderSql(minimumTopicsQualityBarClauses), undefined, (r) => {
     activeTopics[r.id] = r.topic_score
   })
 }

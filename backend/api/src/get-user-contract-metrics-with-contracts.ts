@@ -15,43 +15,49 @@ export const getUserContractMetricsWithContracts: APIHandler<
   const { userId, limit, offset = 0, perAnswer = false, order } = props
   const visibilitySQL = getContractPrivacyWhereSQLFilter(auth?.uid, 'c.id')
   const pg = createSupabaseDirectClient()
-  const metricFilterSQL = `(c.mechanism not in ${MULTI_CPMM_MECHANISMS_SQL} OR ucm.answer_id is not null)`
+  const metricFilterSQL = `(c.mechanism not in ${MULTI_CPMM_MECHANISMS_SQL} or ucm.answer_id is not null)`
   const rankedOrderBySQL =
-    order === 'profit' ? `total_profit DESC` : `last_bet_time DESC NULLS LAST`
+    order === 'profit' ? `total_profit desc` : `last_bet_time desc nulls last`
   const finalOrderBySQL =
     order === 'profit'
-      ? `rc.total_profit DESC`
-      : `rc.last_bet_time DESC NULLS LAST`
+      ? `rc.total_profit desc`
+      : `rc.last_bet_time desc nulls last`
   const q = `
-        WITH ranked_contracts AS (
-          SELECT
+        with ranked_contracts as (
+          select
             c.id as contract_id,
             sum(ucm.profit) as total_profit,
             max((ucm.data->>'lastBetTime')::bigint) as last_bet_time
-          FROM contracts c
-          JOIN user_contract_metrics ucm ON c.id = ucm.contract_id
-          WHERE ${visibilitySQL}
-            AND ucm.user_id = $1
-            AND ${metricFilterSQL}
-          GROUP BY c.id
-          ORDER BY ${rankedOrderBySQL}
-          OFFSET $2 LIMIT $3
+          from contracts c
+          join user_contract_metrics ucm on c.id = ucm.contract_id
+          where $4:raw
+            and ucm.user_id = $1
+            and ${metricFilterSQL}
+          group by c.id
+          order by ${rankedOrderBySQL}
+          offset $2 limit $3
         )
-        SELECT
+        select
           (select row_to_json(t) from (select ${prefixedContractColumnsToSelect}) t) as contract,
           jsonb_agg(ucm.data) as metrics
-        FROM ranked_contracts rc
-        JOIN contracts c ON c.id = rc.contract_id
-        JOIN user_contract_metrics ucm ON ucm.contract_id = rc.contract_id
-        WHERE ucm.user_id = $1
-          AND ${metricFilterSQL}
-        GROUP BY c.id, rc.total_profit, rc.last_bet_time
-        ORDER BY ${finalOrderBySQL}
+        from ranked_contracts rc
+        join contracts c on c.id = rc.contract_id
+        join user_contract_metrics ucm on ucm.contract_id = rc.contract_id
+        where ucm.user_id = $1
+          and ${metricFilterSQL}
+        group by c.id, rc.total_profit, rc.last_bet_time
+        order by ${finalOrderBySQL}
       `
-  const results = await pg.map(q, [userId, offset, limit], (row) => ({
-    contract: convertContract<MarketContract>(row.contract),
-    metrics: row.metrics as ContractMetric[],
-  }))
+  // visibilitySQL is already-formatted SQL with the viewer's id in it; :raw
+  // inserts it without re-scanning it for placeholders.
+  const results = await pg.map(
+    q,
+    [userId, offset, limit, visibilitySQL],
+    (row) => ({
+      contract: convertContract<MarketContract>(row.contract),
+      metrics: row.metrics as ContractMetric[],
+    })
+  )
 
   const { metricsByContract: allMetrics } =
     calculateUpdatedMetricsForContracts(results)

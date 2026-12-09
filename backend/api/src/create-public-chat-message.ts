@@ -5,6 +5,7 @@ import { Json } from 'common/supabase/schema'
 import { APIError, APIHandler } from 'api/helpers/endpoint'
 import { convertPublicChatMessage } from 'common/chat-message'
 import { broadcast } from 'shared/websockets/server'
+import { websocketTopic } from 'common/api/websocket-topics'
 import { onlyUsersWhoCanPerformAction } from './helpers/rate-limit'
 
 export const createPublicChatMessage: APIHandler<
@@ -30,7 +31,7 @@ export const createPublicChatMessage: APIHandler<
     throw new APIError(500, 'Failed to create chat message.')
   }
 
-  broadcast('public-chat', {})
+  broadcast(websocketTopic('public-chat'), {})
 
   return convertPublicChatMessage({
     ...chatMessage,
