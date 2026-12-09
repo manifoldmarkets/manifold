@@ -1,6 +1,12 @@
 jest.mock('./utils', () => ({
   LOCAL_ONLY: true,
-  log: { warn: jest.fn() },
+  // Every level: the endpoint wrapper also logs requests made by staff.
+  log: Object.assign(jest.fn(), {
+    debug: jest.fn(),
+    info: jest.fn(),
+    warn: jest.fn(),
+    error: jest.fn(),
+  }),
   getUser: jest.fn(),
 }))
 jest.mock('./supabase/init', () => ({ createSupabaseDirectClient: jest.fn() }))
