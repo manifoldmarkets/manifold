@@ -12,6 +12,7 @@ import {
 } from 'common/browse-rollout'
 import { uniq } from 'lodash'
 import { safeLocalStorage, safeSessionStorage } from 'web/lib/util/local'
+import { isShellPage } from 'web/lib/native/native-message-source'
 import { api } from '../api/api'
 
 /**@deprecated, use useNativeInfo() instead */
@@ -26,7 +27,15 @@ export const getNativePlatform = () => {
 }
 
 const getNativeInfo = () => {
-  if (typeof window === 'undefined') return { isNative: false, platform: '' }
+  // The stored flags alone do not make this the app: a link carrying
+  // ?nativePlatform= used to set them in any browser, sign-out keeps them, and
+  // a frame shares them with the page around it. A page that took them at
+  // their word would send its sign-in button's press to a shell that is not
+  // there, or that will not hear a frame. So they count only on the page the
+  // shell itself loaded; anywhere else this is not the app and has no
+  // platform, whatever storage says.
+  if (typeof window === 'undefined' || !isShellPage(window))
+    return { isNative: false, platform: '' }
   const local = safeLocalStorage
   const ss = safeSessionStorage
   const isNative = local?.getItem(IS_NATIVE_KEY) || ss?.getItem(IS_NATIVE_KEY)
