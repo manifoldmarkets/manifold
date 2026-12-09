@@ -154,7 +154,8 @@ app.options('*', allowCorsUnrestricted)
 app.post(
   '/' + pathWithPrefix('validateIap'),
   allowCorsUnrestricted,
-  refuseRetiredIap
+  refuseRetiredIap,
+  apiErrorHandler
 )
 
 Object.entries(handlers).forEach(([path, handler]) => {

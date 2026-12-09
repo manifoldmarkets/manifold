@@ -4,7 +4,7 @@ import {
   lookupUser,
   parseCredentials,
 } from './helpers/endpoint'
-import { getPrivateUser, getUser, isProd, log } from 'shared/utils'
+import { getPrivateUser, getUser, isProd, LOCAL_ONLY, log } from 'shared/utils'
 import { RequestHandler } from 'express'
 import { DEV_CONFIG } from 'common/envs/dev'
 import { trackPublicEvent } from 'shared/analytics'
@@ -33,23 +33,11 @@ export const acceptsInAppPurchases = (env: {
 }) =>
   !env.isProd && env.firebaseProjectId === DEV_CONFIG.firebaseConfig.projectId
 
-const getFirebaseProjectId = () => {
-  try {
-    // Set when the app was initialised with a service account (local runs).
-    const projectId = admin.app().options.projectId
-    if (projectId) return projectId
-  } catch {
-    // No Firebase app.
-  }
-  // A deployed API uses the default credentials of the project it runs in.
-  return process.env.GOOGLE_CLOUD_PROJECT ?? process.env.GCLOUD_PROJECT
-}
-
 const iapAccepted = () => {
   try {
     return acceptsInAppPurchases({
       isProd: isProd(),
-      firebaseProjectId: getFirebaseProjectId(),
+      firebaseProjectId: admin.app().options.projectId,
     })
   } catch {
     return false
@@ -71,17 +59,19 @@ const logRetiredIapCall = (userId: string) =>
 // Registered ahead of the validateIap route (see app.ts), so that where
 // purchases are retired a signed-in caller is refused before the request body
 // is parsed or validated: a malformed request gets the same answer and the
-// same log line as a well-formed one. A caller who is not signed in is passed
-// on, and the route answers 401 as it always has.
+// same log line as a well-formed one. A request without credentials is passed
+// on to the route for its usual authentication check.
 export const refuseRetiredIap: RequestHandler = async (req, res, next) => {
   if (iapAccepted()) return next()
+  if (!req.get(LOCAL_ONLY ? 'X-Local-User' : 'Authorization')) return next()
   let userId: string
   try {
     userId = (await lookupUser(await parseCredentials(req))).uid
-  } catch {
-    return next()
+  } catch (error) {
+    return next(error)
   }
   logRetiredIapCall(userId)
+  res.set('Cache-Control', 'no-store')
   res.status(403).json({ message: IAP_RETIRED_MESSAGE })
 }
 
