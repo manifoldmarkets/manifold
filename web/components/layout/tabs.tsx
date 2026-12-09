@@ -35,7 +35,8 @@ type TabProps = {
   renderAllTabs?: boolean
 }
 
-function onTabKeyDown(
+/** Arrow keys, Home and End move between tabs and select the one reached. */
+export function onTabKeyDown(
   e: KeyboardEvent<HTMLElement>,
   activeIndex: number,
   count: number,

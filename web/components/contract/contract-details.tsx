@@ -5,12 +5,12 @@ import { Row } from '../layout/row'
 import { Contract } from 'common/contract'
 import { DateTimeTooltip } from '../widgets/datetime-tooltip'
 import { fromNow, getLocalTimezoneShort } from 'client-common/lib/time'
-import { useState } from 'react'
+import { useId, useState } from 'react'
 import { Button } from 'web/components/buttons/button'
 import { Modal } from 'web/components/layout/modal'
 import { Col } from 'web/components/layout/col'
-import { Title } from '../widgets/title'
 import { useIsClient } from 'web/hooks/use-is-client'
+import { useIsHydrated } from 'web/hooks/use-is-hydrated'
 import { Input } from '../widgets/input'
 import { Avatar } from '../widgets/avatar'
 import { UserLink } from '../widgets/user-link'
@@ -87,6 +87,8 @@ export function CloseOrResolveTime(props: {
 }) {
   const { contract, editable, modAction, className } = props
   const { resolutionTime, closeTime, isResolved } = contract
+  // Dates depend on the viewer's timezone: see the note in CloseDate.
+  const isHydrated = useIsHydrated()
   if (contract.outcomeType === 'STONK') return null
   // Perps have no scheduled close; "Never closes" text is noise in the header.
   if (contract.outcomeType === 'PERP') return null
@@ -99,7 +101,7 @@ export function CloseOrResolveTime(props: {
           time={resolutionTime}
           placement="bottom-start"
         >
-          resolved {dayjs(resolutionTime).format('MMM D')}
+          resolved {isHydrated && dayjs(resolutionTime).format('MMM D')}
         </DateTimeTooltip>
       )}
 
@@ -123,6 +125,11 @@ export function CloseDate(props: {
 }) {
   const { closeTime, contract, editable, modAction } = props
 
+  // The server renders in UTC, and the page is cached. React keeps the
+  // server's text here (DateTimeTooltip sets suppressHydrationWarning), so a
+  // date formatted on the server stays on screen: a market closing Dec 5 at
+  // 7:57 PM ET read "Dec 6" in US timezones. Format it only after hydration.
+  const isHydrated = useIsHydrated()
   const [isEditingCloseTime, setIsEditingCloseTime] = useState(false)
   const dayJsCloseTime = dayjs(closeTime)
   const dayJsNow = dayjs()
@@ -149,7 +156,8 @@ export function CloseDate(props: {
         {neverCloses ? (
           <div className="text-ink-500">Never closes</div>
         ) : (
-          closeTime && (
+          closeTime &&
+          isHydrated && (
             <DateTimeTooltip
               text={closeTime <= Date.now() ? 'Closed on ' : 'Closes on '}
               time={closeTime}
@@ -198,6 +206,7 @@ export const EditCloseTimeModal = (props: {
   const { contract, isOpen, setOpen, setNewCloseTime } = props
   const { closeTime } = contract
   const isClient = useIsClient()
+  const inputId = useId()
   const dayJsCloseTime = dayjs(closeTime)
   const dayJsNow = dayjs()
 
@@ -259,10 +268,14 @@ export const EditCloseTimeModal = (props: {
         <div className="px-6 py-5">
           <Col className="gap-4">
             <Col className="gap-2">
-              <label className="text-ink-600 text-xs font-medium uppercase tracking-wide">
+              <label
+                htmlFor={`${inputId}-date`}
+                className="text-ink-600 text-xs font-medium uppercase tracking-wide"
+              >
                 Date
               </label>
               <Input
+                id={`${inputId}-date`}
                 type="date"
                 className="dark:date-range-input-white w-full"
                 onClick={(e) => e.stopPropagation()}
@@ -273,10 +286,14 @@ export const EditCloseTimeModal = (props: {
               />
             </Col>
             <Col className="gap-2">
-              <label className="text-ink-600 text-xs font-medium uppercase tracking-wide">
+              <label
+                htmlFor={`${inputId}-time`}
+                className="text-ink-600 text-xs font-medium uppercase tracking-wide"
+              >
                 Time
               </label>
               <Input
+                id={`${inputId}-time`}
                 type="time"
                 className="dark:date-range-input-white w-full"
                 onClick={(e) => e.stopPropagation()}

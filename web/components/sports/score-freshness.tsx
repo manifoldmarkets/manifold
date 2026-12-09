@@ -1,13 +1,20 @@
 import { useEffect, useState } from 'react'
+import clsx from 'clsx'
 import { InformationCircleIcon } from '@heroicons/react/outline'
 import { Popover, PopoverButton, PopoverPanel } from '@headlessui/react'
-import { scoreAgeLabel } from 'common/sports-score-freshness'
+import { scoreAge, scoreAgeLabel } from 'common/sports-score-freshness'
 
-/** Portalled disclosure works with touch and keyboard and escapes card clipping. */
+/**
+ * How old a live score is, as "5m ago" with an (i) that explains the delay.
+ * Without a provider time it's the (i) alone. Portalled disclosure works with
+ * touch and keyboard and escapes card clipping.
+ */
 export function ScoreFreshness({
   updatedTime,
+  className,
 }: {
   updatedTime?: number | null
+  className?: string
 }) {
   const [now, setNow] = useState<number>()
   useEffect(() => {
@@ -15,21 +22,23 @@ export function ScoreFreshness({
     const timer = setInterval(() => setNow(Date.now()), 15_000)
     return () => clearInterval(timer)
   }, [])
+  const age = now === undefined ? null : scoreAge(updatedTime, now)
   const label =
     now === undefined ? 'Scores are delayed' : scoreAgeLabel(updatedTime, now)
-  const validTime =
-    updatedTime != null &&
-    Number.isFinite(updatedTime) &&
-    updatedTime > 0 &&
-    now !== undefined &&
-    updatedTime <= now + 60_000
   return (
-    <Popover className="text-ink-500 relative text-[11px] font-normal">
+    <Popover
+      className={clsx(
+        'text-ink-500 relative shrink-0 text-[11px] font-normal',
+        className
+      )}
+    >
       <PopoverButton
         onClick={(e) => e.stopPropagation()}
-        className="hover:text-ink-800 flex items-center gap-1 rounded text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2"
+        aria-label={label}
+        title={label}
+        className="hover:text-ink-800 flex items-center gap-1 whitespace-nowrap rounded text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2"
       >
-        <span>{label}</span>
+        {age !== null && <span aria-hidden>{age} ago</span>}
         <InformationCircleIcon className="h-3.5 w-3.5 shrink-0" aria-hidden />
       </PopoverButton>
       <PopoverPanel
@@ -40,7 +49,7 @@ export function ScoreFreshness({
       >
         Scores are delayed snapshots, not a real-time feed. The game may have
         moved on.
-        {validTime && (
+        {age !== null && updatedTime != null ? (
           <p className="mt-2">
             Provider update:{' '}
             <time dateTime={new Date(updatedTime).toISOString()}>
@@ -50,6 +59,10 @@ export function ScoreFreshness({
             </time>
             .
           </p>
+        ) : (
+          now !== undefined && (
+            <p className="mt-2">The provider didn't say when it updated.</p>
+          )
         )}
       </PopoverPanel>
     </Popover>
