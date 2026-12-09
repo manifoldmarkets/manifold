@@ -22,7 +22,7 @@
 // The environment is the Firebase project `firebase use` set for this folder.
 // --by names the admin recorded as the sender (default Gen).
 
-import { partition, sortBy } from 'lodash'
+import { keyBy, partition, sortBy } from 'lodash'
 
 import {
   getMatches,
@@ -30,7 +30,7 @@ import {
   reachableChannels,
   sendJobAlert,
 } from 'api/admin-job-alert'
-import { DOMAIN } from 'common/envs/constants'
+import { DOMAIN, ENV } from 'common/envs/constants'
 import {
   JobAlertAudience,
   JobAlertChannels,
@@ -87,14 +87,23 @@ type Group = {
   message: JobAlertMessage
   // Only people reachable on at least one channel.
   matches: JobAlertMatch[]
+  // Drop anyone who is no longer open to contact when the group is sent.
+  requireOpenToContact: boolean
 }
 
 runScript(async ({ pg }) => {
   const apply = process.argv.includes('--apply')
   const byIndex = process.argv.indexOf('--by')
   const byUsername = byIndex >= 0 ? process.argv[byIndex + 1] : 'Gen'
-  console.log(`Environment: ${getLocalEnv()}. ${apply ? 'SENDING' : 'Dry run'}`)
-  // getApiUrl uses this when set, so every unsubscribe link would point at it.
+  const dbEnv = getLocalEnv()
+  console.log(`Environment: ${dbEnv}. ${apply ? 'SENDING' : 'Dry run'}`)
+  // The database follows `firebase use`, but links follow ENV
+  // (NEXT_PUBLIC_FIREBASE_ENV, default PROD), and getApiUrl uses
+  // NEXT_PUBLIC_API_URL when set. Links must point at the same environment.
+  if (apply && ENV !== dbEnv)
+    throw new Error(
+      `Set NEXT_PUBLIC_FIREBASE_ENV=${dbEnv} first: links would point at ${ENV}.`
+    )
   if (apply && process.env.NEXT_PUBLIC_API_URL)
     throw new Error(
       `Unset NEXT_PUBLIC_API_URL (${process.env.NEXT_PUBLIC_API_URL}) first: email unsubscribe links would point at it.`
@@ -129,6 +138,7 @@ runScript(async ({ pg }) => {
       channels: { notification: true, push: true, email: true },
       message: jobAlertMessageSchema.parse(CLICKER_MESSAGE),
       matches: reachableOnly(clickers),
+      requireOpenToContact: false,
     },
     {
       alertId: 'followup-2026-12-seekers',
@@ -141,23 +151,36 @@ runScript(async ({ pg }) => {
       channels: { notification: true, push: true, email: true },
       message: jobAlertMessageSchema.parse(SEEKER_MESSAGE),
       matches: reachableOnly(seekers),
+      requireOpenToContact: true,
     },
   ]
 
-  const prior = await pg.manyOrNone<{ id: string; created_time: Date }>(
-    `select id, created_time from job_alert_sends where id = any($1)`,
+  const prior = await pg.manyOrNone<{
+    id: string
+    created_time: Date
+    finished: boolean
+    sent_counts: JobAlertSentCounts | null
+  }>(
+    `select id, created_time, finished_time is not null as finished,
+       sent_counts
+     from job_alert_sends where id = any($1)`,
     [groups.map((g) => g.alertId)]
   )
   groups.forEach(describe)
-  for (const p of prior)
-    console.log(`\n${p.id} was already claimed at ${p.created_time}.`)
-
-  if (!apply) {
-    console.log('\nDry run only. Run again with --apply to send.')
+  if (prior.length > 0) {
+    console.log('\nThis follow-up was already claimed, so it will not send:')
+    for (const p of prior)
+      console.log(
+        `  ${p.id}: claimed ${p.created_time.toISOString()}, ${
+          p.finished
+            ? `finished, sent ${JSON.stringify(p.sent_counts)}`
+            : 'never finished (some people may have it)'
+        }`
+      )
     return
   }
-  if (prior.length > 0) {
-    console.log('Nothing sent: this follow-up already went out.')
+  if (!apply) {
+    console.log('\nDry run only. Run again with --apply to send.')
     return
   }
 
@@ -167,10 +190,18 @@ runScript(async ({ pg }) => {
   )
   if (!by) throw new Error(`No user @${byUsername} to record as the sender.`)
   await claimAll(pg, groups, by.id)
+  // A failure in one group doesn't stop the other; both are reported.
+  const failures: string[] = []
   for (const group of groups) {
-    const sent = await sendGroup(pg, group)
-    console.log(`${group.label} sent:`, sent)
+    try {
+      const sent = await sendGroup(pg, group)
+      console.log(`${group.label} sent:`, sent)
+    } catch (error) {
+      failures.push(`${group.label}: ${String(error)}`)
+    }
   }
+  if (failures.length > 0)
+    throw new Error(`Some sends failed:\n${failures.join('\n')}`)
 })
 
 function reachableOnly(matches: JobAlertMatch[]) {
@@ -194,14 +225,10 @@ async function getClickers(pg: SupabaseDirectClient): Promise<JobAlertMatch[]> {
     region: string | null
     open_to_contact: boolean
   }>(
-    // user_events is indexed on ts and id only. The id lower bound keeps this
-    // an index range scan; the margin covers rows that share the first
-    // timestamp, and the ts filter does the exact cut.
+    // A range scan on the user_events ts index (about 30 s cold on prod).
     `with clickers as (
        select user_id from user_events
-       where id >= (select id from user_events where ts >= $1
-                    order by ts limit 1) - 10000
-         and ts >= $1
+       where ts >= $1
          and name in ('job apply click', 'job source click')
          and data->>'employer' = $2
          and user_id is not null
@@ -316,6 +343,49 @@ async function claimAll(pg: SupabaseDirectClient, groups: Group[], by: string) {
   })
 }
 
+// The group's people with their consent and channels read again just before
+// sending: email only if open to contact, and for seekers nobody who has
+// stopped being open to contact.
+async function refreshMatches(
+  pg: SupabaseDirectClient,
+  group: Group
+): Promise<JobAlertMatch[]> {
+  if (group.matches.length === 0) return []
+  const rows = await pg.manyOrNone<{
+    id: string
+    private_user: PrivateUser
+    open_to_contact: boolean
+  }>(
+    `select pu.id, pu.data as private_user,
+       coalesce(i.open_to_contact, false) as open_to_contact
+     from private_users pu
+     left join job_seeker_interest i on i.user_id = pu.id
+     where pu.id = any($1)`,
+    [group.matches.map((m) => m.user.userId)]
+  )
+  const byId = keyBy(rows, 'id')
+  return reachableOnly(
+    group.matches.flatMap((m) => {
+      const row = byId[m.user.userId]
+      if (!row || (group.requireOpenToContact && !row.open_to_contact))
+        return []
+      return [
+        {
+          privateUser: row.private_user,
+          user: {
+            ...m.user,
+            channels: reachableChannels(row.private_user, {
+              notification: true,
+              push: true,
+              email: row.open_to_contact,
+            }),
+          },
+        },
+      ]
+    })
+  )
+}
+
 // Sends a claimed group and closes its record, even if sending throws.
 async function sendGroup(pg: SupabaseDirectClient, group: Group) {
   const nobody: JobAlertSentCounts = {
@@ -327,12 +397,13 @@ async function sendGroup(pg: SupabaseDirectClient, group: Group) {
   }
   let sent: JobAlertSentCounts | undefined
   try {
+    const matches = await refreshMatches(pg, group)
     sent =
-      group.matches.length === 0
+      matches.length === 0
         ? nobody
         : await sendJobAlert(
             pg,
-            group.matches,
+            matches,
             group.message,
             `https://${DOMAIN}${group.message.path}`,
             group.alertId
