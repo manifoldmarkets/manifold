@@ -41,6 +41,7 @@ import { convertAnswer } from 'common/supabase/contracts'
 import { convertUser } from 'common/supabase/users'
 import { Row } from 'common/supabase/utils'
 import { getMarketTopicChangeError } from 'common/topic-permissions'
+import { filterDefined } from 'common/util/array'
 import { removeUndefinedProps } from 'common/util/object'
 import { randomString } from 'common/util/random'
 import { slugify } from 'common/util/slugify'
@@ -120,15 +121,10 @@ export const createMarket: APIHandler<'market'> = onlyUsersWhoCanPerformAction(
     const { groupIds } = body
     const groups = groupIds
       ? await Promise.all(
-          groupIds.map(async (gId) =>
-            getGroupCheckPermissions(
-              pg,
-              gId,
-              auth.uid,
-              auth.creds.kind === 'jwt'
-            )
+          groupIds.map((id) =>
+            getGroupIfAllowed(pg, id, auth.uid, auth.creds.kind === 'jwt')
           )
-        )
+        ).then(filterDefined)
       : null
 
     const { contract: market, user } = await createMarketHelper(body, auth)
@@ -792,7 +788,7 @@ function validateMarketType<T extends z.ZodType>(
   )
 }
 
-async function getGroupCheckPermissions(
+async function getGroupIfAllowed(
   pg: SupabaseDirectClient,
   groupId: string,
   userId: string,
@@ -822,8 +818,12 @@ async function getGroupCheckPermissions(
     role: member_role,
     staffPowers,
   })
-  if (error)
-    throw new APIError(403, `Can't add the topic "${group.name}". ${error}`)
+  if (error) {
+    // Links around the site prefill topics. Leave this one off so the question
+    // can still be created.
+    log(`Skipping topic ${groupId} for user ${userId}. ${error}`)
+    return undefined
+  }
 
   return group
 }

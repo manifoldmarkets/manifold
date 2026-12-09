@@ -39,13 +39,14 @@ import {
   UNSUBSIDIZED_GROUP_ID,
 } from 'common/supabase/groups'
 import type { Request } from 'express'
+import { find } from 'lodash'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
 import { runTxnOutsideBetQueue } from 'shared/txn/run-txn'
 import {
   addGroupToContract,
   removeGroupFromContract,
 } from 'shared/update-group-contracts-internal'
-import { getContract } from 'shared/utils'
+import { getContract, log } from 'shared/utils'
 
 const market = { id: 'market', creatorId: 'creator' } as Contract
 const req = {} as Request
@@ -155,9 +156,14 @@ describe('editing topics', () => {
 
 describe('creating in a curated topic', () => {
   const group = topics.curated
-  const create = (person: keyof typeof actors) => {
+  const create = (person: keyof typeof actors, groupIds = [group.id]) => {
     const { auth, role } = actors[person]
-    pg.oneOrNone.mockResolvedValueOnce({ ...group, member_role: role ?? null })
+    groupIds.forEach((id) => {
+      const topic = find(topics, { id })
+      pg.oneOrNone.mockResolvedValueOnce(
+        topic ? { ...topic, member_role: role ?? null } : null
+      )
+    })
     return createMarket(
       {
         question: 'Will it rain?',
@@ -166,25 +172,50 @@ describe('creating in a curated topic', () => {
         liquidityTier: 100,
         closeTime: Date.now() + 86_400_000,
         description: { type: 'doc', content: [] },
-        groupIds: [group.id],
+        groupIds,
       },
       auth,
       req
     )
   }
 
-  it.each(['follower', 'site mod with key'] as const)(
-    'refuses %s before creating or charging',
-    async (person) => {
-      await expect(create(person)).rejects.toMatchObject({
-        code: 403,
-        message: `Can't add the topic "${group.name}". ${curatedAddition}`,
+  it.each<[keyof typeof actors, string[], (typeof group)[]]>([
+    ['follower', [group.id], []],
+    ['site mod with key', [group.id], []],
+    ['follower', [topics.public.id, group.id], [topics.public]],
+  ])(
+    'creates for %s and skips the curated topic in %j',
+    async (person, groupIds, added) => {
+      const user = {
+        id: actors[person].auth.uid,
+        username: 'alice',
+        name: 'Alice',
+        balance: 1000,
+        created_time: '2025-01-01T00:00:00Z',
+      }
+      multi.mockResolvedValueOnce([[user], []]).mockResolvedValueOnce([[], []])
+      await expect(create(person, groupIds)).resolves.toMatchObject({
+        result: { creatorId: user.id },
       })
-      expect(pg.tx).not.toHaveBeenCalled()
-      expect(runTxnOutsideBetQueue).not.toHaveBeenCalled()
-      expect(addGroupToContract).not.toHaveBeenCalled()
+      expect(multi).toHaveBeenCalledWith(
+        expect.stringContaining('insert into contracts')
+      )
+      expect(runTxnOutsideBetQueue).toHaveBeenCalledTimes(1)
+      expect(
+        jest.mocked(addGroupToContract).mock.calls.map(([, , g]) => g)
+      ).toEqual(added)
+      expect(log).toHaveBeenCalledWith(expect.stringContaining(group.id))
     }
   )
+
+  it('rejects an unknown topic before creating or charging', async () => {
+    await expect(create('follower', ['unknown'])).rejects.toMatchObject({
+      code: 404,
+    })
+    expect(pg.tx).not.toHaveBeenCalled()
+    expect(runTxnOutsideBetQueue).not.toHaveBeenCalled()
+    expect(addGroupToContract).not.toHaveBeenCalled()
+  })
 
   it.each(['moderator', 'site mod'] as const)('accepts %s', async (person) => {
     const user = {
