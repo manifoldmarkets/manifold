@@ -6,6 +6,7 @@
 
 import { afterEach, beforeEach, test } from 'node:test'
 import * as assert from 'node:assert/strict'
+import crypto from 'crypto'
 import type { NextApiRequest, NextApiResponse } from 'next'
 
 import handler from 'web/pages/api/v0/revalidate'
@@ -61,6 +62,19 @@ test('the secret is accepted in the x-api-secret header', async () => {
   assert.deepEqual(result.revalidated, [PATH])
 })
 
+test('compares the header secret using equal-length buffers', async (t) => {
+  const compare = t.mock.method(crypto, 'timingSafeEqual')
+  const result = await call(
+    { pathToRevalidate: PATH },
+    { 'x-api-secret': 'wrong' }
+  )
+  assert.equal(result.status, 401)
+  assert.equal(compare.mock.calls.length, 1)
+  const [left, right] = compare.mock.calls[0].arguments
+  assert.ok(Buffer.isBuffer(left) && Buffer.isBuffer(right))
+  assert.equal(left.byteLength, right.byteLength)
+})
+
 test('an API server that has not been redeployed can still use the query', async () => {
   const result = await call({ pathToRevalidate: PATH, apiSecret: SECRET })
   assert.equal(result.status, 200)
@@ -92,6 +106,9 @@ test('a wrong or missing secret is a 401 and revalidates nothing', async () => {
 
 test('nothing is accepted when the server has no secret configured', async () => {
   delete process.env.API_SECRET
+  const missing = await call({ pathToRevalidate: PATH })
+  assert.equal(missing.status, 401)
+  assert.deepEqual(missing.revalidated, [])
   for (const secret of ['', 'undefined', SECRET]) {
     const viaHeader = await call(
       { pathToRevalidate: PATH },

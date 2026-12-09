@@ -1,3 +1,4 @@
+import { format } from 'node:util'
 import {
   isSensitiveHeaderName,
   isSensitiveParamName,
@@ -72,10 +73,57 @@ describe('redactUrl', () => {
     expect(redactUrl(url)).toBe(url)
   })
 
-  it('keeps the public currency values of `token`, and nothing else', () => {
-    for (const value of ['MANA', 'CASH', 'LOAN', 'M%24', 'SPICE']) {
-      const url = `/v0/leaderboard?kind=profit&token=${value}`
-      expect(redactUrl(url)).toBe(url)
+  it.each([
+    [
+      '/fetch-link-preview',
+      'url',
+      'https://example.com/unsubscribe?id=u&sig=signature',
+    ],
+    ['/fetch-link-preview', 'url', 'https://example.com/link/redeemable-slug'],
+    [
+      '/createcheckoutsession',
+      'referer',
+      'https://example.com/checkout?token=secret',
+    ],
+    ['/x', 'other', 'https://user:password@example.com'],
+  ])('keeps only the nested origin in %s %s (%s)', (route, name, nested) => {
+    const prefix = `${route}?${name}=`
+    expect(redactUrl(prefix + encodeURIComponent(nested))).toBe(
+      prefix + 'https%3A%2F%2Fexample.com%2F' + R
+    )
+  })
+
+  it.each([
+    'https%3A%2F%2FEXAMPLE.com%3A443',
+    'text%20https%3A%2F%2Fexample.com%2Fpath',
+    'text%20https://example.com/path%ZZ',
+  ])('preserves the original query value %s', (value) => {
+    const url = '/fetch-link-preview?url=' + value
+    expect(redactUrl(url)).toBe(url)
+  })
+
+  it.each([
+    'HTTP://[bad-host/private',
+    'https://host:invalid-port',
+    'https://example.com/path%ZZ',
+    'HtTp%3a%2f%2fexample.com%2fprivate%ZZ',
+  ])('hides the entire malformed nested URL %s', (value) => {
+    expect(redactUrl('/x?%75rl=' + value + '&id=1')).toBe(`/x?%75rl=${R}&id=1`)
+  })
+
+  it('keeps currency literals only on leaderboard and txns', () => {
+    for (const value of ['MANA', 'CASH', 'LOAN', 'M%24', 'SPICE', 'SHARE']) {
+      for (const path of [
+        '/v0/leaderboard',
+        '/v0/txns',
+        'https://example.com/v0/txns',
+      ]) {
+        const url = `${path}?token=${value}`
+        expect(redactUrl(url)).toBe(url)
+      }
+      expect(redactUrl(`/printfulwebhook?token=${value}`)).toBe(
+        `/printfulwebhook?token=${R}`
+      )
     }
     expect(redactUrl('/v0/txns?token=mana')).toBe(`/v0/txns?token=${R}`)
     expect(redactUrl('/v0/txns?token=MANA1')).toBe(`/v0/txns?token=${R}`)
@@ -119,13 +167,146 @@ describe('names', () => {
   })
 })
 
-describe('the structured (GCP) logger', () => {
+describe('the logger', () => {
   const previousProject = process.env.GOOGLE_CLOUD_PROJECT
 
   afterEach(() => {
     if (previousProject === undefined) delete process.env.GOOGLE_CLOUD_PROJECT
     else process.env.GOOGLE_CLOUD_PROJECT = previousProject
     jest.restoreAllMocks()
+  })
+
+  describe.each(['cloud', 'local'])('%s output', (mode) => {
+    const capture = (write: (log: typeof import('./log').log) => void) => {
+      if (mode === 'cloud') process.env.GOOGLE_CLOUD_PROJECT = 'test-project'
+      else delete process.env.GOOGLE_CLOUD_PROJECT
+      const output = jest
+        .spyOn(console, mode === 'cloud' ? 'log' : 'info')
+        .mockImplementation(() => undefined)
+      jest.isolateModules(() => {
+        write(jest.requireActual<typeof import('./log')>('./log').log)
+      })
+      expect(output).toHaveBeenCalledTimes(1)
+      return String(output.mock.calls[0][0])
+    }
+
+    const messageOf = (line: string): string =>
+      mode === 'cloud'
+        ? JSON.parse(line).message
+        : line.slice(line.indexOf(' ') + 1) // skip the local timestamp
+
+    it('uses util.format for a credential-free object argument', () => {
+      const obj = {
+        deep: { a: { b: { c: 'leaf' } } },
+        items: Array.from({ length: 110 }, (_, i) => i),
+      }
+      const line = capture((log) => log('text', obj))
+      expect(messageOf(line)).toBe(format('text', obj))
+    })
+
+    it('preserves the stack of an Error argument', () => {
+      const error = new Error('upstream failed')
+      const line = capture((log) => log('text', error))
+      expect(messageOf(line)).toBe(format('text', error))
+    })
+
+    it('redacts object arguments before formatting the message', () => {
+      const line = capture((log) =>
+        log('request', {
+          ApiKey: 'outer-key',
+          config: { ApiKey: 'inner-key' },
+          MerchantID: 'merchant-key',
+          userId: 'user123',
+        })
+      )
+      const message = messageOf(line)
+      expect(message).toBe(
+        format('request', {
+          ApiKey: REDACTED,
+          config: { ApiKey: REDACTED },
+          MerchantID: REDACTED,
+          userId: 'user123',
+        })
+      )
+      expect(message).not.toContain('outer-key')
+      expect(message).not.toContain('inner-key')
+      expect(message).not.toContain('merchant-key')
+      expect(message.split(REDACTED)).toHaveLength(4)
+    })
+
+    it('preserves JSON object placeholders', () => {
+      const line = capture((log) =>
+        log('request %j', { ApiKey: 'private-key' })
+      )
+      expect(messageOf(line)).toBe(format('request %j', { ApiKey: REDACTED }))
+    })
+
+    it('preserves %j for a credential-free argument', () => {
+      const obj = { error: new Error('upstream failed') }
+      const line = capture((log) => log('request %j', obj))
+      expect(messageOf(line)).toBe(format('request %j', obj))
+    })
+
+    it('preserves util.format output for a credential-free cycle', () => {
+      const obj = { self: {} }
+      obj.self = obj
+      const line = capture((log) => log('cycle', obj))
+      expect(messageOf(line)).toBe(format('cycle', obj))
+    })
+
+    it('redacts a credential on a cyclic argument', () => {
+      const obj = { self: {}, ApiKey: 'cycle-key' }
+      obj.self = obj
+      const line = capture((log) => log('cycle', obj))
+      expect(messageOf(line)).toBe(
+        format('cycle', { self: '[Circular]', ApiKey: REDACTED })
+      )
+      expect(line).not.toContain('cycle-key')
+    })
+
+    it('writes the rest of the line when a getter throws', () => {
+      const obj = {
+        get value() {
+          throw new Error('unreadable')
+        },
+      }
+      const line = capture((log) => log('before', obj, 'after'))
+      expect(messageOf(line)).toBe('before [unloggable object] after')
+    })
+
+    it('prints an object message using String', () => {
+      const line = capture((log) => log({ ApiKey: 'object-key' }))
+      expect(messageOf(line)).toBe('[object Object]')
+    })
+
+    it.each(['argument', 'detail'])(
+      'keeps the Error message and stack and redacts its headers as a %s',
+      (usage) => {
+        const e = Object.assign(new Error('upstream failed'), {
+          config: { headers: { Authorization: 'private-auth' } },
+        })
+        const line = capture((log) => {
+          if (usage === 'argument') log('upstream', e)
+          else log.info('upstream', { e })
+        })
+        expect(line).toContain('upstream failed')
+        expect(line).toContain('at ')
+        expect(line).toContain(REDACTED)
+        expect(line).not.toContain('private-auth')
+      }
+    )
+
+    it('writes cyclic details and redacts sensitive root and nested keys', () => {
+      const detail = { ApiKey: 'nested-key', self: {} }
+      detail.self = detail
+      const line = capture((log) =>
+        log.info('cycle', { detail, ApiKey: 'root-key' })
+      )
+      expect(line).toContain('[Circular]')
+      expect(line).toContain(REDACTED)
+      expect(line).not.toContain('nested-key')
+      expect(line).not.toContain('root-key')
+    })
   })
 
   it('replaces credential headers wherever they appear in a log entry', () => {

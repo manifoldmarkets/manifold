@@ -109,7 +109,7 @@ describe('a bearer token that fails verification', () => {
       request({ url: '/v0/me', headers: { authorization: `Bearer ${token}` } })
     )
 
-  it('is not written to the logs, but the reason is', async () => {
+  it('logs the Firebase code and scheme', async () => {
     const lines = captureConsole()
     verifyIdToken.mockRejectedValue(
       Object.assign(
@@ -132,10 +132,11 @@ describe('a bearer token that fails verification', () => {
     for (const part of token.split('.')) expect(out).not.toContain(part)
     expect(out).toContain('Error verifying Firebase JWT.')
     expect(out).toContain('auth/id-token-expired')
-    expect(out).toContain('Firebase ID token has expired.')
+    expect(out).toContain('Bearer')
+    expect(out).not.toContain('Firebase ID token has expired.')
   })
 
-  it('does not log claims quoted from the token in the reason', async () => {
+  it('omits the entire audience-mismatch message', async () => {
     const lines = captureConsole()
     verifyIdToken.mockRejectedValue(
       Object.assign(
@@ -151,8 +152,27 @@ describe('a bearer token that fails verification', () => {
     const out = lines.join('\n')
     expect(out).not.toContain('claim-from-the-token')
     expect(out).toContain('auth/argument-error')
-    expect(out).toContain('incorrect \\"aud\\" (audience) claim')
+    expect(out).not.toContain('audience')
   })
+
+  it.each(['private-code', 'auth/UPPERCASE', 'auth/' + 'a'.repeat(76)])(
+    'logs only the constructor for a syntax error with code %s',
+    async (code) => {
+      const lines = captureConsole()
+      verifyIdToken.mockRejectedValue(
+        Object.assign(
+          new SyntaxError('Unexpected token in "quoted-private-input"'),
+          { code }
+        )
+      )
+      await expect(parse()).rejects.toMatchObject({ code: 500 })
+      const out = lines.join('\n')
+      expect(out).toContain('unknown')
+      expect(out).toContain('SyntaxError')
+      expect(out).not.toContain('quoted-private-input')
+      expect(out).not.toContain(code)
+    }
+  )
 
   it('copes with a rejection that is not an Error', async () => {
     const lines = captureConsole()
@@ -162,6 +182,8 @@ describe('a bearer token that fails verification', () => {
 
     const out = lines.join('\n')
     expect(out).not.toContain(token)
+    expect(out).not.toContain('bad token')
+    expect(out).toContain('unknown')
     expect(out).toContain('Error verifying Firebase JWT.')
   })
 })

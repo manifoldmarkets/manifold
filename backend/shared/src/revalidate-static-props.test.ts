@@ -6,7 +6,7 @@ jest.mock('shared/supabase/init', () => ({
 
 import { revalidateStaticProps } from './utils'
 
-const SECRET = 'revalidate-test-secret'
+const SECRET = 'revalidate-test&secret=+?#'
 const previous = {
   API_SECRET: process.env.API_SECRET,
   NEXT_PUBLIC_FIREBASE_ENV: process.env.NEXT_PUBLIC_FIREBASE_ENV,
@@ -58,7 +58,7 @@ it('sends the secret in a header and keeps it out of the URL', async () => {
   expect(fetch).toHaveBeenCalledTimes(1)
   const [url, init] = fetch.mock.calls[0]
   expect(url).toBe(
-    'https://manifold.markets/api/v0/revalidate?pathToRevalidate=/Alice/a-market'
+    'https://manifold.markets/api/v0/revalidate?pathToRevalidate=%2FAlice%2Fa-market'
   )
   expect(String(url)).not.toContain(SECRET)
   expect(init?.headers).toEqual({ 'x-api-secret': SECRET })
@@ -77,14 +77,38 @@ it('falls back to the query form only for a web server that predates the header'
 
   expect(fetch).toHaveBeenCalledTimes(2)
   expect(String(fetch.mock.calls[0][0])).not.toContain(SECRET)
-  expect(fetch.mock.calls[1][0]).toBe(
-    `https://manifold.markets/api/v0/revalidate?pathToRevalidate=/Alice/a-market&apiSecret=${SECRET}`
-  )
+  const retry = new URL(String(fetch.mock.calls[1][0]))
+  expect([...retry.searchParams]).toEqual([
+    ['pathToRevalidate', '/Alice/a-market'],
+    ['apiSecret', SECRET],
+  ])
+  expect(retry.hash).toBe('')
   const out = lines.join('\n')
   expect(out).not.toContain(SECRET)
   expect(out).toContain('did not accept the secret header')
   expect(out).toContain('Revalidated /Alice/a-market')
 })
+
+it.each([
+  [
+    'unrelated JSON',
+    json(400, { details: [{ field: 'pathToRevalidate', error: 'Required' }] }),
+  ],
+  ['HTML', new Response('<html>Bad Request</html>', { status: 400 })],
+] as const)(
+  'makes one header request for an unrelated 400 (%s)',
+  async (_, response) => {
+    const lines = captureConsole()
+    const fetch = mockFetch(response)
+    await revalidateStaticProps('/Alice/a-market')
+
+    expect(fetch).toHaveBeenCalledTimes(1)
+    const [url] = fetch.mock.calls[0]
+    expect(new URL(String(url)).searchParams.has('apiSecret')).toBe(false)
+    expect(String(url)).not.toContain(encodeURIComponent(SECRET))
+    expect(lines.join('\n')).toContain('HTTP 400 revalidating /Alice/a-market')
+  }
+)
 
 it.each([401, 500, 502])(
   'does not resend the secret in the URL after a %i',

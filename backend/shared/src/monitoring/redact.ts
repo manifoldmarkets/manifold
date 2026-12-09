@@ -63,6 +63,7 @@ const SENSITIVE_HEADER_NAMES = new Set([
   'x-api-secret',
   'api-key',
   'apikey',
+  'merchantid', // GIDX request and response objects
   'x-auth-token',
   'x-goog-api-key',
 ])
@@ -74,40 +75,65 @@ const decode = (text: string) => {
   try {
     return decodeURIComponent(text.replace(/\+/g, ' '))
   } catch {
-    return text
+    return undefined
   }
 }
 
-const redactQueryPair = (pair: string) => {
+const redactQueryPair = (pair: string, currencyRoute: boolean) => {
   const eq = pair.indexOf('=')
   if (eq === -1) return pair
   const rawName = pair.slice(0, eq)
   // token[]=x and auth[token]=x reach the handler as `token` too.
-  const sensitive = decode(rawName)
+  const name = decode(rawName) ?? rawName
+  const rawValue = pair.slice(eq + 1)
+  const value = decode(rawValue)
+  const sensitive = name
     .split(/[[\].]+/)
     .filter((part) => part.length > 0)
     .some(isSensitiveParamName)
-  if (!sensitive) return pair
-  const name = normalizeName(decode(rawName))
-  if (name === 'token' && PUBLIC_TOKEN_VALUES.has(decode(pair.slice(eq + 1))))
-    return pair
-  return `${rawName}=${REDACTED}`
+  if (sensitive) {
+    if (
+      currencyRoute &&
+      normalizeName(name) === 'token' &&
+      value &&
+      PUBLIC_TOKEN_VALUES.has(value)
+    )
+      return pair
+    return `${rawName}=${REDACTED}`
+  }
+
+  if (value === undefined)
+    return /^https?(?::|%3a)/i.test(rawValue) ? `${rawName}=${REDACTED}` : pair
+
+  if (/^https?:\/\//i.test(value)) {
+    try {
+      const { origin } = new URL(value)
+      if (/^https?:\/\/[^/?#@\\]+$/i.test(value)) return pair
+      return `${rawName}=${encodeURIComponent(origin + '/')}${REDACTED}`
+    } catch {
+      return `${rawName}=${REDACTED}`
+    }
+  }
+  return pair
 }
 
 /**
- * The same URL with the value of every credential-bearing query parameter
- * replaced. Works on a path with a query (`req.url`) or a full URL; everything
- * else in the string is returned untouched.
+ * Redacts credential parameters and keeps only the origin of nested HTTP(S)
+ * URLs, hiding the whole value when decoding or parsing fails.
  */
 export const redactUrl = (url: string) => {
   const queryStart = url.indexOf('?')
   if (queryStart === -1) return url
+  const currencyRoute =
+    /^(?:https?:\/\/[^/?#]+)?\/v0\/(?:leaderboard|txns)\/?$/i.test(
+      url.slice(0, queryStart)
+    )
   const hashStart = url.indexOf('#', queryStart)
   const queryEnd = hashStart === -1 ? url.length : hashStart
   const query = url
     .slice(queryStart + 1, queryEnd)
     .split('&')
-    .map(redactQueryPair)
+    .map((pair) => redactQueryPair(pair, currencyRoute))
     .join('&')
   return url.slice(0, queryStart + 1) + query + url.slice(queryEnd)
 }

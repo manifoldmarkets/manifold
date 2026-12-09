@@ -84,7 +84,6 @@ export const completeCashoutSession: APIHandler<
   }
   const cashierResponse =
     (await res.json()) as CompleteSessionDirectCashierResponse
-  log('Complete checkout session response:', cashierResponse)
   const {
     SessionStatusCode,
     AllowRetry,
@@ -93,6 +92,12 @@ export const completeCashoutSession: APIHandler<
     ResponseCode,
     ResponseMessage,
   } = cashierResponse
+  log.info('Complete checkout session response', {
+    MerchantSessionID,
+    userId,
+    ResponseCode,
+    SessionStatusCode,
+  })
   if (ResponseCode >= 300) {
     track(userId, 'gidx complete cashout session', {
       status: 'error',

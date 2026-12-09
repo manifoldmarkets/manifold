@@ -16,6 +16,7 @@ jest.mock(
   () => ({ createPersonalizedManaOfferNotification: jest.fn() })
 )
 
+import * as crypto from 'node:crypto'
 import { Request, Response } from 'express'
 import { printfulWebhook } from 'api/printful-webhook'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
@@ -56,6 +57,15 @@ afterEach(() => {
 
 it('accepts a delivery that carries the configured token', async () => {
   expect(await deliver(SECRET)).toEqual({ status: 200, sent: 'OK' })
+})
+
+it('compares the webhook token using equal-length buffers', async () => {
+  const compare = jest.spyOn(crypto, 'timingSafeEqual')
+  expect((await deliver('wrong')).status).toBe(401)
+  expect(compare).toHaveBeenCalledTimes(1)
+  const [left, right] = compare.mock.calls[0]
+  expect(Buffer.isBuffer(left) && Buffer.isBuffer(right)).toBe(true)
+  expect(left.byteLength).toBe(right.byteLength)
 })
 
 it.each([

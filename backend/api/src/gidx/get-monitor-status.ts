@@ -35,7 +35,10 @@ export const getMonitorStatus: APIHandler<'get-monitor-status-gidx'> = async (
     ...props,
     ...getGIDXStandardParams(),
   }
-  log('Monitor request body:', body)
+  log.info('Monitor request', {
+    MerchantSessionID: body.MerchantSessionID,
+    userId,
+  })
 
   const res = await fetch(ENDPOINT, {
     method: 'POST',

@@ -114,20 +114,31 @@ export const revalidateStaticProps = async (
 
     // The secret travels in a header. A query string is written to the
     // request logs of every hop between here and the web server.
-    const url = `https://${ENV_CONFIG.domain}/api/v0/revalidate?pathToRevalidate=${pathToRevalidate}`
-    let resp = await fetch(url, {
+    const url = `https://${ENV_CONFIG.domain}/api/v0/revalidate`
+    const query = new URLSearchParams({ pathToRevalidate })
+    let resp = await fetch(`${url}?${query}`, {
       headers: { [REVALIDATE_SECRET_HEADER]: apiSecret },
     })
-    if (resp.status === 400) {
-      // A web deployment from before the header was accepted reads the secret
-      // from the query string only, and answers 400 without it. Pages must
-      // keep refreshing while that version is live, so it gets the old form.
-      // Delete this block once the web has shipped the header check.
+    const validation =
+      resp.status === 400
+        ? await resp
+            .clone()
+            .json()
+            .catch(() => null)
+        : null
+    if (
+      Array.isArray(validation?.details) &&
+      validation.details.length === 1 &&
+      validation.details[0]?.field === 'apiSecret' &&
+      validation.details[0]?.error === 'Required'
+    ) {
+      // Remove this fallback once the web has shipped the header check.
       log.warn(
         'Revalidate endpoint did not accept the secret header; retrying with the query string.'
       )
       await resp.body?.cancel()
-      resp = await fetch(`${url}&apiSecret=${apiSecret}`)
+      query.set('apiSecret', apiSecret)
+      resp = await fetch(`${url}?${query}`)
     }
 
     if (resp.ok) {

@@ -54,7 +54,11 @@ export const getCheckoutSession: APIHandler<
     CallbackURL: GIDXCallbackUrl + '/payment-callback-gidx',
     ...getGIDXStandardParams(),
   }
-  log('get checkout session body:', body)
+  log.info('Checkout session request', {
+    MerchantSessionID: body.MerchantSessionID,
+    userId,
+    PayActionCode: props.PayActionCode,
+  })
 
   const res = await fetch(ENDPOINT, {
     method: 'POST',
@@ -72,7 +76,6 @@ export const getCheckoutSession: APIHandler<
     throw new APIError(400, 'GIDX checkout session failed')
   }
   const data = (await res.json()) as CheckoutSessionResponse
-  log('Checkout session response:', data)
   const {
     ReasonCodes,
     MerchantSessionID,
@@ -82,8 +85,12 @@ export const getCheckoutSession: APIHandler<
     ResponseMessage,
     ResponseCode,
   } = data
+  log.info('Checkout session response', {
+    MerchantSessionID,
+    userId,
+    ResponseCode,
+  })
   throwIfIPNotWhitelisted(ResponseCode, ResponseMessage)
-  log('Checkout session response:', data)
 
   const { status, message } = await verifyReasonCodes(
     userAndPrivateUser,

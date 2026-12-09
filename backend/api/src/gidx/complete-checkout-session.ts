@@ -74,20 +74,11 @@ export const completeCheckoutSession: APIHandler<
     },
     ...getGIDXStandardParams(MerchantSessionID),
   }
-  const {
-    PaymentMethod: {
-      CardNumber: _,
-      ExpirationDate: __,
-      CVV: ___,
-      ...paymentMethodWithoutCCInfo
-    },
-    ...bodyWithoutPaymentMethod
-  } = body
-  const bodyToLog = {
-    ...bodyWithoutPaymentMethod,
-    PaymentMethod: paymentMethodWithoutCCInfo,
-  }
-  log('Complete checkout session body:', bodyToLog)
+  log.info('Complete checkout session request', {
+    MerchantSessionID,
+    userId,
+    priceInDollars: PaymentAmount.priceInDollars,
+  })
 
   const res = await fetch(ENDPOINT, {
     method: 'POST',
@@ -104,7 +95,6 @@ export const completeCheckoutSession: APIHandler<
     throw new APIError(400, 'GIDX complete checkout session failed')
   }
   const data = (await res.json()) as CompleteSessionDirectCashierResponse
-  log('Complete checkout session response:', data)
   const {
     SessionStatusCode,
     AllowRetry,
@@ -113,6 +103,12 @@ export const completeCheckoutSession: APIHandler<
     ResponseCode,
     SessionID,
   } = data
+  log.info('Complete checkout session response', {
+    MerchantSessionID,
+    userId,
+    ResponseCode,
+    SessionStatusCode,
+  })
   if (ResponseCode >= 300) {
     track(auth.uid, 'gidx complete checkout session', {
       status: 'error',

@@ -126,18 +126,19 @@ type JwtCredentials = { kind: 'jwt'; data: admin.auth.DecodedIdToken }
 type KeyCredentials = { kind: 'key'; data: string }
 type Credentials = JwtCredentials | KeyCredentials
 
-// Why Firebase refused a token, without anything the caller sent. Some of its
-// messages quote claims from the token ('... but got "<aud>"'); those are cut.
+// Firebase and decoder messages can quote the token's claims.
 const describeTokenError = (err: unknown) => {
-  const code =
-    typeof err === 'object' && err !== null && 'code' in err
-      ? String(err.code)
-      : 'unknown'
-  const message = err instanceof Error ? err.message : 'Unexpected error.'
-  return {
-    code: code.slice(0, 80),
-    reason: message.split(' but got ')[0].slice(0, 200),
+  if (typeof err === 'object' && err !== null && 'code' in err) {
+    const { code } = err
+    if (typeof code === 'string' && /^auth\/[a-z0-9-]{1,75}$/.test(code))
+      return { code }
   }
+  if (err instanceof Error) {
+    const name: unknown = Object.getPrototypeOf(err)?.constructor?.name
+    if (typeof name === 'string' && /^[A-Za-z_$][\w$]{0,79}$/.test(name))
+      return { code: 'unknown', name }
+  }
+  return { code: 'unknown' }
 }
 
 export const parseCredentials = async (req: Request): Promise<Credentials> => {
@@ -174,8 +175,6 @@ export const parseCredentials = async (req: Request): Promise<Credentials> => {
         return { kind: 'jwt', data: await auth.verifyIdToken(payload) }
       } catch (err) {
         // This is somewhat suspicious, so get it into the firebase console.
-        // Only the reason is logged: the token itself would let anyone who
-        // can read the logs act as this user until it expires.
         log.error('Error verifying Firebase JWT.', {
           ...describeTokenError(err),
           scheme,
