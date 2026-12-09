@@ -364,10 +364,14 @@ const snapshot = async () => {
 }
 type Snapshot = Awaited<ReturnType<typeof snapshot>>
 
-const sell = async (answerIds: string[], uid = SELLER) => {
+const sell = async (
+  answerIds: string[],
+  uid = SELLER,
+  kind: 'jwt' | 'key' = 'jwt'
+) => {
   const response = await multiSell(
     { contractId: MARKET, answerIds },
-    { uid, creds: { kind: 'jwt', data: {} } } as unknown as Parameters<
+    { uid, creds: { kind, data: {} } } as unknown as Parameters<
       typeof multiSell
     >[1],
     {} as Parameters<typeof multiSell>[2]
@@ -793,6 +797,27 @@ describe('multi-sell makes the checks a single sale makes', () => {
     })
     await seedPosition(SELLER, holding)
     await expectRefused([a0], 403, /Trading is closed/)
+  })
+
+  it('refuses an API key on a prize cash market, and takes a signed-in session', async () => {
+    const [a0] = await seedMarket({ ...market, data: { token: 'CASH' } })
+    await rows(`update contracts set token = 'CASH' where id = $1`, [MARKET])
+    await seedPosition(SELLER, holding)
+    const before = await snapshot()
+    await expect(sell([a0], SELLER, 'key')).rejects.toMatchObject({
+      code: 403,
+      message: expect.stringMatching(/Sign in on the website to trade/),
+    })
+    const after = await snapshot()
+    expect(after.fromBets).toEqual(before.fromBets)
+    expect(after.bets).toBe(before.bets)
+    await expect(sell([a0])).resolves.toHaveLength(1)
+  })
+
+  it('takes an API key on a mana market', async () => {
+    const [a0] = await seedMarket(market)
+    await seedPosition(SELLER, holding)
+    await expect(sell([a0], SELLER, 'key')).resolves.toHaveLength(1)
   })
 
   it('refuses a resolved market', async () => {

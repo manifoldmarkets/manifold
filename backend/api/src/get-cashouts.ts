@@ -1,5 +1,9 @@
 import { createSupabaseDirectClient } from 'shared/supabase/init'
-import { APIError, APIHandler } from './helpers/endpoint'
+import {
+  APIError,
+  APIHandler,
+  requireSignedInSession,
+} from './helpers/endpoint'
 import {
   PendingCashoutStatusData,
   TemporaryPaymentData,
@@ -10,6 +14,10 @@ export const getCashouts: APIHandler<'get-cashouts'> = async (props, auth) => {
   const { limit, offset, userId } = props
   if (!isAdminId(auth.uid) && userId !== auth.uid) {
     throw new APIError(403, 'Only admins can view all cashout requests')
+  }
+  // Other users' cashouts include bank details.
+  if (userId !== auth.uid) {
+    requireSignedInSession(auth, "view other users' cashouts")
   }
   const pg = createSupabaseDirectClient()
   return await pg.map<PendingCashoutStatusData>(

@@ -26,7 +26,11 @@ import {
 import { createSupabaseDirectClient } from 'shared/supabase/init'
 import { runTransactionWithRetries } from 'shared/transact-with-retries'
 import { log } from 'shared/utils'
-import { APIError, type APIHandler } from './helpers/endpoint'
+import {
+  APIError,
+  type APIHandler,
+  requireSignedInSession,
+} from './helpers/endpoint'
 import { executeNewBetResult } from './place-bet'
 
 const calculateSellResult = (
@@ -163,6 +167,7 @@ export const sellShares: APIHandler<'market/:contractId/sell'> = async (
   // Check admin permissions when selling for another user
   if (sellForUserId) {
     throwErrorIfNotAdmin(auth.uid)
+    requireSignedInSession(auth, 'sell shares for another user')
   }
   const userId = sellForUserId || auth.uid
   const fullDeps = [userId, contractId, ...(deps ?? [])]

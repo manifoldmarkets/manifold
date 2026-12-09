@@ -66,6 +66,7 @@ const multiSellMain: APIHandler<'multi-sell'> = async (props, auth) => {
     // The checks every bet and sale passes: trading in the market's token is
     // on, the market is open and neither resolved nor deleted, and the seller
     // isn't banned from trading, deleted, or a creator who blocked themselves.
+    // They also refuse an API key on a prize cash market.
     const {
       user,
       contract: market,

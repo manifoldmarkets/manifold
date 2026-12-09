@@ -59,6 +59,11 @@ jest.mock('api/helpers/bets', () => ({
 }))
 jest.mock('shared/supabase/contracts', () => ({ updateContract: jest.fn() }))
 jest.mock('shared/supabase/liquidity', () => ({ insertLiquidity: jest.fn() }))
+// The LP shares the answer's liquidity is issued (tested in common).
+jest.mock('shared/helpers/liquidity-shares', () => ({
+  getNewAnswerLiquidityIssue: jest.fn(async () => undefined),
+  insertLiquidityAdjustments: jest.fn(async () => undefined),
+}))
 jest.mock('shared/supabase/users', () => ({
   incrementBalance: jest.fn(),
   broadcastUserUpdates: jest.fn(),
@@ -80,7 +85,10 @@ import { CPMMMultiContract } from 'common/contract'
 import { ContractMetric } from 'common/contract-metric'
 import { User } from 'common/user'
 import { AuthedUser } from 'api/helpers/endpoint'
-import { createAnswerCPMM } from 'api/create-answer-cpmm'
+import {
+  addAnswerRefusalMessage,
+  createAnswerCPMM,
+} from 'api/create-answer-cpmm'
 import {
   getUnfilledBets,
   getUnfilledBetsAndUserBalances,
@@ -97,7 +105,13 @@ import { cancelLimitOrders, insertBet } from 'shared/supabase/bets'
 import { updateContract } from 'shared/supabase/contracts'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
 import { broadcastUserUpdates, incrementBalance } from 'shared/supabase/users'
+import { getAnswerCostFromLiquidity } from 'common/tier'
 import { getContractSupabase, getUser } from 'shared/utils'
+import {
+  getNewAnswerLiquidityIssue,
+  insertLiquidityAdjustments,
+} from 'shared/helpers/liquidity-shares'
+import { insertLiquidity } from 'shared/supabase/liquidity'
 import {
   broadcastNewAnswer,
   broadcastOrders,
@@ -181,6 +195,7 @@ type LockedContract = {
   mechanism: string
   resolved?: boolean
   closeTime?: number | null
+  totalLiquidity?: number | null
 }
 const trans = {
   one: jest.fn(
@@ -313,6 +328,32 @@ const createAnswer = async () => {
 }
 
 describe('createAnswerCPMM', () => {
+  it("prices the answer's liquidity once the split has reshaped the pools, less its own riskless cost", async () => {
+    // Both reviewers': priced before the split, its repricing of the old
+    // pools went to the answer's creator.
+    jest.mocked(getNewAnswerLiquidityIssue).mockResolvedValueOnce({
+      shares: 77,
+      adjustments: [],
+    })
+    await createAnswer()
+    expect(getNewAnswerLiquidityIssue).toHaveBeenCalledTimes(1)
+    const [, contractId, userId, cost] = jest.mocked(getNewAnswerLiquidityIssue)
+      .mock.calls[0]
+    expect([contractId, userId]).toEqual(['c1', 'u1'])
+    expect(cost).toBeGreaterThan(0)
+    const priced = callOrder(getNewAnswerLiquidityIssue)[0]
+    expect(callOrder(insertAnswer)[0]).toBeLessThan(priced)
+    expect(callOrder(updateAnswers).at(-1)!).toBeLessThan(priced)
+    expect(priced).toBeLessThan(callOrder(insertLiquidityAdjustments)[0])
+    expect(callOrder(insertLiquidityAdjustments)[0]).toBeLessThan(
+      callOrder(insertLiquidity).at(-1)!
+    )
+    expect(mocked(insertLiquidity).mock.calls.at(-1)![1]).toMatchObject({
+      userId: 'u1',
+      shares: 77,
+    })
+  })
+
   it('announces one answer, after the transaction commits, when an attempt fails to serialize', async () => {
     commitsToFail = 1
     unfilledBets = [order('o1', 'other', 'YES', 0.5)]
@@ -607,6 +648,31 @@ describe('createAnswerCPMM', () => {
     expect(callOrder(getUser)[0]).toBeLessThan(callOrder(incrementBalance)[0])
   })
 
+  it("charges the answer's cost from the market and its answers as they are under the locks (the GPT reviewer)", async () => {
+    // The market was read with more liquidity than it has once locked: a
+    // withdrawal committed in between.
+    const n = initialAnswers().length
+    expect(getAnswerCostFromLiquidity(10, n)).not.toBe(
+      getAnswerCostFromLiquidity(1000, n)
+    )
+    trans.one.mockResolvedValueOnce({
+      mechanism: 'cpmm-multi-2',
+      totalLiquidity: 10,
+    })
+    await createAnswer()
+    const [, , deltas] = mocked(incrementBalance).mock.calls[0] as unknown as [
+      unknown,
+      string,
+      { balance: number }
+    ]
+    expect(-deltas.balance).toBe(getAnswerCostFromLiquidity(10, n))
+    // Worked out from the answers read under the locks, before the balance
+    // is checked and debited.
+    expect(callOrder(getAnswersForContract)[0]).toBeLessThan(
+      callOrder(getUser)[0]
+    )
+  })
+
   const expectNothingWritten = () => {
     expect(txOptions).toHaveLength(1)
     expect(getUser).not.toHaveBeenCalled()
@@ -660,5 +726,135 @@ describe('createAnswerCPMM', () => {
       clock.mockRestore()
     }
     expectNothingWritten()
+  })
+
+  // An answer at `prob` whose p earlier adds have taken to its floor, on a
+  // pool of `poolYes` YES.
+  const atItsFloor = (id: string, index: number, prob: number): Answer => {
+    const poolYes = 1_000_000
+    const poolNo = (poolYes * (prob / (1 - prob))) / (0.01 / 0.99)
+    return { ...answer(id, index, poolYes, poolNo), p: 0.01, prob }
+  }
+  // Other at 0.5% on a far smaller pool.
+  const lowOther = (index: number): Answer => ({
+    ...answer('other', index, 1000, 1000 * (0.005 / 0.995), true),
+    prob: 0.005,
+  })
+
+  // The split refuses inside the transaction, after the fee is debited, so
+  // the 403 rolls the debit back: nothing is charged.
+  const expectRefusedWith = async (message: string) => {
+    await expect(createAnswer()).rejects.toMatchObject({ code: 403, message })
+    expect(txOptions).toHaveLength(1)
+    expect(incrementBalance).toHaveBeenCalledTimes(1)
+    expect(insertAnswer).not.toHaveBeenCalled()
+    expect(updateAnswer).not.toHaveBeenCalled()
+    expect(updateAnswers).not.toHaveBeenCalled()
+    expect(updateContract).not.toHaveBeenCalled()
+    expect(cancelLimitOrders).not.toHaveBeenCalled()
+    expect(broadcastCount()).toBe(0)
+  }
+
+  it('says which answer leaves no room for a new one, and what it has to come down to', async () => {
+    answers = [atItsFloor('Brazil', 0, 0.995), lowOther(1)]
+    await expectRefusedWith(
+      `Can't add an answer while "Brazil" is at 99.5%. There's no room for a new answer to open: Other is at 0.5% and needs about 1.1%, which takes "Brazil" down to about 98.9%.`
+    )
+  })
+
+  it('says how high Other has to be where no one answer holds the price', async () => {
+    answers = [
+      atItsFloor('Brazil', 0, 0.5),
+      atItsFloor('France', 1, 0.495),
+      lowOther(2),
+    ]
+    await expectRefusedWith(
+      `Can't add an answer while Other is at 0.5%. It needs about 1.1%: the listed answers can't give up enough of their prices to make room for a new one.`
+    )
+  })
+})
+
+describe('addAnswerRefusalMessage', () => {
+  const brazil = { id: 'a', text: 'Brazil' } as Answer
+
+  it('keeps the levels true once rounded, with the decimals an edge needs', () => {
+    // "Above" rounds down and "below" up. Near 100% and near 0% a level keeps
+    // the decimals that tell it from the edge.
+    expect(
+      addAnswerRefusalMessage(
+        {
+          cause: 'no-room',
+          otherProb: 1e-8,
+          otherProbNeeded: 4.548e-7,
+          answerId: 'a',
+          answerProb: 1 - 1e-8,
+          answerProbNeeded: 1 - 4.548e-7,
+        },
+        [brazil]
+      )
+    ).toBe(
+      `Can't add an answer while "Brazil" is at 99.999999%. There's no room for a new answer to open: Other is at 0.000001% and needs about 0.000046%, which takes "Brazil" down to about 99.999954%.`
+    )
+    expect(
+      addAnswerRefusalMessage(
+        {
+          cause: 'no-room',
+          otherProb: 0.0123,
+          otherProbNeeded: 0.01361,
+          answerId: 'a',
+          answerProb: 0.6,
+          answerProbNeeded: 0.59869,
+        },
+        [brazil]
+      )
+    ).toBe(
+      "Can't add an answer while Other is at 1.2%. It needs about 1.4%: the listed answers can't give up enough of their prices to make room for a new one."
+    )
+    // Only a few ulps count as rounding: a level a hair above 1.1% is shown
+    // as 1.2%, which is above it.
+    expect(
+      addAnswerRefusalMessage(
+        {
+          cause: 'no-room',
+          otherProb: 0.005,
+          otherProbNeeded: 0.0110000000005,
+        },
+        []
+      )
+    ).toContain('needs about 1.2%')
+  })
+
+  it('shortens a long answer, and names the three causes no market reaches', () => {
+    const long = { id: 'a', text: 'x'.repeat(80) } as Answer
+    expect(
+      addAnswerRefusalMessage(
+        {
+          cause: 'no-room',
+          otherProb: 0.005,
+          otherProbNeeded: 0.011,
+          answerId: 'a',
+          answerProb: 0.995,
+          answerProbNeeded: 0.989,
+        },
+        [long]
+      )
+    ).toContain(
+      `while "${'x'.repeat(
+        57
+      )}..." is at 99.5%. There's no room for a new answer to open: Other is at 0.5% and needs about 1.1%, which takes "${'x'.repeat(
+        57
+      )}..." down to about 98.9%.`
+    )
+    expect(
+      addAnswerRefusalMessage({ cause: 'other-pool', otherProb: 0.3 }, [])
+    ).toBe(
+      "Can't add an answer: Other's pool holds too few NO shares to be split at its price of 30%."
+    )
+    expect(addAnswerRefusalMessage({ cause: 'pools' }, [])).toBe(
+      "Can't add an answer: one of this market's answers has a pool that's empty, or too small or too large to price."
+    )
+    expect(addAnswerRefusalMessage({ cause: 'precision' }, [])).toBe(
+      "Can't add an answer: this market's pools are too large or too small to split without rounding errors."
+    )
   })
 })

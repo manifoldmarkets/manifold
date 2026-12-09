@@ -1,6 +1,6 @@
 import { TRADE_TERM } from 'common/envs/constants'
 import { useRouter } from 'next/router'
-import { useState, useEffect } from 'react'
+import { useState } from 'react'
 import { Button } from 'web/components/buttons/button'
 import { Col } from 'web/components/layout/col'
 import { Page } from 'web/components/layout/page'
@@ -17,60 +17,52 @@ export default function RegisterOnDiscord() {
   const privateUser = usePrivateUser()
   const [error, setError] = useState<string>('')
   const [status, setStatus] = useState<string>('')
-  const register = async (discordId: string) =>
-    registerDiscordId({ discordId })
+  const [submitting, setSubmitting] = useState(false)
+  const discordId =
+    typeof router.query.discordId === 'string' ? router.query.discordId : ''
+
+  // Linking lets that Discord account trade as you, so it only happens on an
+  // explicit click, never just by opening a link someone sent you.
+  const register = async () => {
+    setError('')
+    setSubmitting(true)
+    await registerDiscordId({ discordId })
       .then(() => setStatus(SUCCESS_MESSAGE))
       .catch((e) => setError(e.message))
+    setSubmitting(false)
+  }
 
-  useEffect(() => {
-    if (!router.isReady) return
-    const { discordId } = router.query
-    if (!discordId) {
-      setError(
-        `No discord id provided, try to ${TRADE_TERM} again with the bot.`
-      )
-      return
-    }
-    if (privateUser) {
-      // Getting an auth error unless we wait a bit
-      setTimeout(() => {
-        register(discordId as string)
-      }, 1000)
-    }
-  }, [router, privateUser])
-
-  if (privateUser === undefined) {
+  if (privateUser === undefined || !router.isReady) {
     return <LoadingIndicator />
   }
   return (
     <Page trackPageView={'register with discord bot page'}>
       <Col className={'p-2'}>
         <Title>Register with our Discord Bot</Title>
-        {!privateUser ? (
+        {!discordId ? (
+          <Col className="gap-4 p-1 text-xl">
+            No discord id provided, try to {TRADE_TERM} again with the bot.
+          </Col>
+        ) : !privateUser ? (
           <Button color={'gradient'} onClick={firebaseLogin}>
             Sign in
           </Button>
         ) : status ? (
           <Col className="gap-4 p-1 text-xl">{status}</Col>
-        ) : error ? (
-          <Col className="gap-4 p-1 text-xl">
-            <Row>{error}</Row>
-            {router.query.discordId && (
-              <Row>
-                <Button
-                  color={'green'}
-                  onClick={() => {
-                    setError('')
-                    register(router.query.discordId as string)
-                  }}
-                >
-                  Try again
-                </Button>
-              </Row>
-            )}
-          </Col>
         ) : (
-          <LoadingIndicator />
+          <Col className="gap-4 p-1">
+            <div className="text-lg">
+              Link Discord account {discordId} to your Manifold account? That
+              Discord account will be able to {TRADE_TERM} with your mana. Only
+              continue if you started this from our Discord bot yourself.
+            </div>
+            {error && <Row className="text-scarlet-600">{error}</Row>}
+            <Row>
+              <Button color={'green'} loading={submitting} onClick={register}>
+                Link my Discord account
+              </Button>
+            </Row>
+          </Col>
         )}
         <Row className={'text-ink-600 mt-12 gap-1 text-sm'}>
           Questions? come by our
