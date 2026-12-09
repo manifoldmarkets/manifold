@@ -12,8 +12,10 @@ export async function applyPendingClarifications() {
     contract_id: string
     comment_id: string
     data: { markdown: string }
+    older_than_7_days: boolean
   }>(
-    `select id, contract_id, comment_id, data
+    `select id, contract_id, comment_id, data,
+            created_time < now() - interval '7 days' as older_than_7_days
      from pending_clarifications
      where applied_time is null
        and cancelled_time is null
@@ -46,21 +48,25 @@ export async function applyPendingClarifications() {
         continue
       }
 
-      // A clarification comes from the creator's own comment, and applying
-      // it edits their market. A creator who may not edit it by hand (banned
-      // from market control, or deleted) doesn't get it done for them.
+      // Keep the clarification pending while its creator can't edit the market.
+      // Give up once the clarification is more than 7 days old.
       const block = await getActionBlock(pg, contract.creatorId, 'updateMarket')
       if (block) {
-        log(
-          `Not auto-applying clarification ${clarification.id}: creator of ${contract.slug} may not edit it (${block.kind})`
-        )
-        // Cancelled, so it isn't picked up again on every run.
-        await pg.none(
-          `update pending_clarifications
-           set cancelled_time = now()
-           where id = $1`,
-          [clarification.id]
-        )
+        const reason = `creator of ${contract.slug} may not edit it (${block.kind})`
+        if (clarification.older_than_7_days) {
+          const { rowCount } = await pg.result(
+            `update pending_clarifications
+             set cancelled_time = now()
+             where id = $1 and applied_time is null and cancelled_time is null`,
+            [clarification.id]
+          )
+          if (rowCount)
+            log(
+              `Clarification ${clarification.id} cancelled after 7 days: ${reason}`
+            )
+        } else {
+          log(`Clarification ${clarification.id} left pending: ${reason}`)
+        }
         continue
       }
 

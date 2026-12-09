@@ -47,6 +47,8 @@ export const setPerpConfig = async (
     if (!contract) throw new APIError(404, `Contract ${contractId} not found`)
     if (contract.mechanism !== 'perp')
       throw new APIError(400, 'Only perp markets have a perp risk config')
+    // This catches a ban committed after the entry check but before the
+    // transaction's first statement takes its snapshot.
     await requirePerpManager(tx, userId, contract, 'updateMarket')
     if (contract.isResolved)
       throw new APIError(403, 'Cannot update a resolved market')

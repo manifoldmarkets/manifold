@@ -24,6 +24,7 @@ const pending = (id: number, contract_id: string) => ({
   contract_id,
   comment_id: `comment-${id}`,
   data: { markdown: `clarification ${id}` },
+  older_than_7_days: false,
 })
 
 // Who created each market, and each creator's standing.
@@ -37,6 +38,7 @@ let marked: { id: number; as: 'applied' | 'cancelled' }[]
 
 const pg = {
   manyOrNone: jest.fn(async () => rows),
+  result: jest.fn().mockResolvedValue({ rowCount: 1 }),
   none: jest.fn(async (query: string, [id]: [number]) => {
     marked.push({
       id,
@@ -105,14 +107,53 @@ it.each([
   ['deleted', { data: { userDeleted: true } }],
   ['missing', 'missing' as const],
 ])(
-  'does not apply one for a creator who is %s, and drops it from the queue',
+  'leaves a recent clarification pending when its creator is %s',
   async (_what, account) => {
     accounts = { [CREATOR]: account }
     await applyPendingClarifications()
     expect(applyClarificationToContract).not.toHaveBeenCalled()
-    expect(marked).toEqual([{ id: 1, as: 'cancelled' }])
+    expect(pg.none).not.toHaveBeenCalled()
+    expect(pg.result).not.toHaveBeenCalled()
   }
 )
+
+it('applies the same pending clarification once the ban ends', async () => {
+  accounts = { [CREATOR]: { bans: ['marketControl'] } }
+  await applyPendingClarifications()
+  expect(applyClarificationToContract).not.toHaveBeenCalled()
+  expect(pg.none).not.toHaveBeenCalled()
+  expect(pg.result).not.toHaveBeenCalled()
+
+  accounts = {}
+  await applyPendingClarifications()
+  expect(applyClarificationToContract).toHaveBeenCalledWith(
+    pg,
+    expect.objectContaining({ id: 'c1' }),
+    'comment-1',
+    'clarification 1'
+  )
+  expect(marked).toEqual([{ id: 1, as: 'applied' }])
+})
+
+it('cancels a blocked clarification older than 7 days only while pending', async () => {
+  accounts = { [CREATOR]: { bans: ['marketControl'] } }
+  rows[0].older_than_7_days = true
+  await applyPendingClarifications()
+  expect(pg.manyOrNone).toHaveBeenCalledWith(
+    expect.stringContaining(
+      "created_time < now() - interval '7 days' as older_than_7_days"
+    ),
+    []
+  )
+  expect(pg.result).toHaveBeenCalledWith(
+    expect.stringMatching(
+      /set cancelled_time = now\(\)\s+where id = \$1 and applied_time is null and cancelled_time is null/
+    ),
+    [1]
+  )
+  expect(applyClarificationToContract).not.toHaveBeenCalled()
+  expect(pg.none).not.toHaveBeenCalled()
+})
 
 it('still applies one for a creator whose bans do not cover editing a market', async () => {
   accounts = {
@@ -138,7 +179,6 @@ it('judges each market by its own creator', async () => {
   await applyPendingClarifications()
   expect(marked).toEqual([
     { id: 1, as: 'applied' },
-    { id: 2, as: 'cancelled' },
     { id: 3, as: 'applied' },
     // No such market: cancelled, as before.
     { id: 4, as: 'cancelled' },

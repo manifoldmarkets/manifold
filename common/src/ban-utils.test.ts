@@ -56,8 +56,9 @@ describe('getBanTypesForAction', () => {
     }
   })
 
-  it('gives a name that got past the types nothing, rather than throwing', () => {
-    expect(getBanTypesForAction('notAnAction' as BanAction)).toEqual([])
+  it('rejects unknown action names at compile time and returns an empty list at runtime', () => {
+    // @ts-expect-error Unknown action names are outside BanAction.
+    expect(getBanTypesForAction('notAnAction')).toEqual([])
   })
 })
 

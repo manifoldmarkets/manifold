@@ -70,46 +70,49 @@ const ban = (ban_type: BanType, fields: Record<string, unknown> = {}) => ({
 type Account = { data?: Record<string, unknown>; bans?: object[] } | 'missing'
 let accounts: Record<string, Account> = {}
 let answer: (method: string, query: string, params: unknown[]) => unknown
-let queries: { method: string; query: string; params: unknown[] }[] = []
+let queries: {
+  client: object
+  method: string
+  query: string
+  params: unknown[]
+}[] = []
 const NOT_ANSWERED = Symbol('not answered')
 
 const isBanCheck = (method: string, query: string) =>
   method === 'multi' && query.includes('from user_bans')
 const banChecks = () => queries.filter((q) => isBanCheck(q.method, q.query))
 
-const db: object = new Proxy(
-  {},
-  {
-    get: (_target, method) => {
-      if (method === 'then') return undefined
-      if (method === 'tx')
-        return (...args: unknown[]) => {
-          const fn = args[args.length - 1] as (tx: object) => unknown
-          return fn(db)
-        }
-      return async (
-        query: unknown,
-        params: unknown[] = [],
-        convert?: (row: unknown) => unknown
-      ) => {
-        const text = String(query)
-        queries.push({ method: String(method), query: text, params })
-        if (isBanCheck(String(method), text)) {
-          const uid = params[0] as string
-          const account = accounts[uid] ?? {}
-          if (account === 'missing') return [[], []]
-          return [
-            [userRow(uid, account.data)],
-            (account.bans ?? []).map((b) => ({ ...b, user_id: uid })),
-          ]
-        }
-        const value = answer(String(method), text, params)
-        if (value === NOT_ANSWERED) throw new Error(REACHED_HANDLER)
-        return convert ? convert(value) : value
+const dbMethods: ProxyHandler<object> = {
+  get: (_target, method, client: object) => {
+    if (method === 'then') return undefined
+    if (method === 'tx')
+      return (...args: unknown[]) => {
+        const fn = args[args.length - 1] as (tx: object) => unknown
+        return fn(new Proxy({}, dbMethods))
       }
-    },
-  }
-)
+    return async (
+      query: unknown,
+      params: unknown[] = [],
+      convert?: (row: unknown) => unknown
+    ) => {
+      const text = String(query)
+      queries.push({ client, method: String(method), query: text, params })
+      if (isBanCheck(String(method), text)) {
+        const uid = params[0] as string
+        const account = accounts[uid] ?? {}
+        if (account === 'missing') return [[], []]
+        return [
+          [userRow(uid, account.data)],
+          (account.bans ?? []).map((b) => ({ ...b, user_id: uid })),
+        ]
+      }
+      const value = answer(String(method), text, params)
+      if (value === NOT_ANSWERED) throw new Error(REACHED_HANDLER)
+      return convert ? convert(value) : value
+    }
+  },
+}
+const db = new Proxy({}, dbMethods)
 
 beforeEach(() => {
   accounts = {}
@@ -295,7 +298,7 @@ describe('the fixed list of accounts barred from trading', () => {
 })
 
 describe('a margin loan that waited in the queue', () => {
-  it('is refused if a trading ban landed before its turn', async () => {
+  it('rechecks the trading ban on the loan transaction after locking', async () => {
     // Clean when the request is let in, banned by the time it holds the lock.
     answer = (method, query) => {
       if (query.includes('system_trading_status')) return { status: true }
@@ -313,7 +316,13 @@ describe('a margin loan that waited in the queue', () => {
     expect((error as APIError).message).toContain('Reason: late')
     // Checked once on the way in and once under the lock, and nothing after.
     expect(banChecks()).toHaveLength(2)
-    expect(banChecks()[1]).toBe(queries[queries.length - 1])
+    const [entry, recheck] = banChecks()
+    const lock = queries[queries.length - 2]
+    expect(entry.client).toBe(db)
+    expect(lock.query).toContain('for update')
+    expect(lock.client).not.toBe(db)
+    expect(recheck.client).toBe(lock.client)
+    expect(recheck).toBe(queries[queries.length - 1])
   })
 
   it('goes ahead when nothing changed', async () => {
@@ -335,10 +344,12 @@ describe('a margin loan that waited in the queue', () => {
 describe('tasks', () => {
   const postingBan = () => ({ [USER]: { bans: [ban('posting')] } })
   const taskRow = (creator_id: string, assignee_id: string) => {
-    answer = (_method, query) =>
-      query.includes('select creator_id, assignee_id from tasks')
-        ? { creator_id, assignee_id }
-        : NOT_ANSWERED
+    answer = (_method, query) => {
+      if (query.includes('select creator_id, assignee_id from tasks'))
+        return { creator_id, assignee_id }
+      if (query.startsWith('update tasks')) return { id: 7 }
+      return NOT_ANSWERED
+    }
   }
   const update = (props: object) => typed(updateTask, { id: 7, ...props })(USER)
 
@@ -353,7 +364,9 @@ describe('tasks', () => {
       )
     }
     taskRow(USER, USER)
-    await expect(update({ text: 'reworded' })).rejects.toThrow(REACHED_HANDLER)
+    await expect(update({ text: 'reworded' })).resolves.toEqual({
+      success: true,
+    })
     expect(banChecks()).toHaveLength(0)
   })
 
@@ -378,6 +391,31 @@ describe('tasks', () => {
     })
   })
 
+  it('lets a banned creator take a shared task back', async () => {
+    accounts = postingBan()
+    taskRow(USER, OTHER)
+    await expect(update({ assignee_id: USER })).resolves.toEqual({
+      success: true,
+    })
+    expect(queries[1]).toMatchObject({
+      query: expect.stringContaining('set assignee_id = $3'),
+      params: [7, USER, USER],
+    })
+    expect(banChecks()).toHaveLength(0)
+  })
+
+  it('refuses a banned creator reassigning a shared task to a third person', async () => {
+    accounts = postingBan()
+    taskRow(USER, OTHER)
+    await expect(update({ assignee_id: 'user-3' })).rejects.toMatchObject({
+      code: 403,
+      message: 'You are banned from messaging',
+    })
+    expect(queries.some(({ query }) => query.startsWith('update tasks'))).toBe(
+      false
+    )
+  })
+
   it('lets them tick off, file and archive a shared task', async () => {
     accounts = postingBan()
     taskRow(OTHER, USER)
@@ -387,15 +425,33 @@ describe('tasks', () => {
       { archived: true },
       { category_id: 3 },
     ]) {
-      await expect(update(props)).rejects.toThrow(REACHED_HANDLER)
+      await expect(update(props)).resolves.toEqual({ success: true })
     }
-    expect(banChecks()).toHaveLength(0)
+    expect(queries).toHaveLength(4)
+    for (const { query, client } of queries) {
+      expect(query).toMatch(/^update tasks/)
+      expect(client).toBe(db)
+    }
   })
 
-  it('lets a user in good standing reword a shared task', async () => {
+  it('locks, checks the message ban and edits a shared task in one transaction', async () => {
     taskRow(USER, OTHER)
-    await expect(update({ text: 'reworded' })).rejects.toThrow(REACHED_HANDLER)
-    expect(banChecks()).toEqual([expect.objectContaining({ params: [USER] })])
+    await expect(update({ text: 'reworded' })).resolves.toEqual({
+      success: true,
+    })
+    expect(queries).toHaveLength(3)
+    const [lock, check, write] = queries
+    expect(lock.query).toMatch(
+      /where id = \$1 and \(creator_id = \$2 or assignee_id = \$2\)\s+for update/
+    )
+    expect(lock.params).toEqual([7, USER])
+    expect(lock.client).not.toBe(db)
+    expect(banChecks()).toEqual([check])
+    expect(check.params).toEqual([USER])
+    expect(check.client).toBe(lock.client)
+    expect(write.query).toContain('update tasks')
+    expect(write.params).toEqual([7, USER, 'reworded'])
+    expect(write.client).toBe(lock.client)
   })
 
   it('still says not found for a task that is not theirs', async () => {

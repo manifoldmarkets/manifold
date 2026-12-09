@@ -110,12 +110,15 @@ beforeEach(() => {
   jest.mocked(tx.any).mockResolvedValue([])
   jest
     .mocked(tx.manyOrNone)
-    .mockImplementation(async (query: any, values: any) => {
-      if (!query.includes('from user_bans'))
+    .mockImplementation(async (query: unknown, values: unknown) => {
+      if (typeof query !== 'string' || !query.includes('from user_bans'))
         throw new Error(`Unexpected query ${query}`)
-      return (activeBans[values[0]] ?? []).map((ban_type, id) => ({
+      if (!Array.isArray(values) || typeof values[0] !== 'string')
+        throw new Error('Expected a user id')
+      const userId = values[0]
+      return (activeBans[userId] ?? []).map((ban_type, id) => ({
         id,
-        user_id: values[0],
+        user_id: userId,
         ban_type,
         reason: null,
         created_at: new Date().toISOString(),
@@ -488,12 +491,11 @@ it.each([mnx, admin])(
   }
 )
 
-it('refuses a rule edit when the ban lands after the first check', async () => {
-  // Clean when the request arrives, banned by the time it holds the lock.
-  jest.mocked(tx.one).mockImplementationOnce(async () => {
-    locked = true
+it('refuses a rule edit when a ban commits between entry and transaction start', async () => {
+  jest.mocked(runTransactionWithRetries).mockImplementationOnce(async (fn) => {
+    expect(tx.manyOrNone).toHaveBeenCalledTimes(1)
     activeBans = { [mnx]: ['marketControl'] }
-    return {}
+    return fn(tx)
   })
   await expect(setPerpConfig(ruleEdit, mnx)).rejects.toThrow('active, unbanned')
   expect(contract.maxLeverage).toBe(3)
