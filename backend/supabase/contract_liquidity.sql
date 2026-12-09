@@ -38,6 +38,10 @@ select
   using (true);
 
 -- Indexes
+drop index if exists contract_liquidity_kickoff_action_key;
+
+create index contract_liquidity_kickoff_action_key on public.contract_liquidity using btree (((data ->> 'kickoffActionKey'::text))) where (data ? 'kickoffActionKey'::text);
+
 drop index if exists contract_liquidity_pkey;
 
 create unique index contract_liquidity_pkey on public.contract_liquidity using btree (contract_id, liquidity_id);

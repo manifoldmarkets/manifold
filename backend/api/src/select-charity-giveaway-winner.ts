@@ -1,4 +1,8 @@
-import { APIHandler, APIError } from 'api/helpers/endpoint'
+import {
+  APIHandler,
+  APIError,
+  requireSignedInSession,
+} from 'api/helpers/endpoint'
 import { createSupabaseDirectClient, SERIAL_MODE } from 'shared/supabase/init'
 import { isAdminId } from 'common/envs/constants'
 import { createHash } from 'crypto'
@@ -8,12 +12,15 @@ export const selectCharityGiveawayWinner: APIHandler<
   'select-charity-giveaway-winner'
 > = async (props, auth) => {
   const toMillis = (timestamp: string | Date) =>
-    timestamp instanceof Date ? timestamp.getTime() : new Date(timestamp).getTime()
+    timestamp instanceof Date
+      ? timestamp.getTime()
+      : new Date(timestamp).getTime()
 
   // Admin-only check
   if (!isAdminId(auth.uid)) {
     throw new APIError(403, 'Only admins can select the giveaway winner')
   }
+  requireSignedInSession(auth, 'select giveaway winners')
 
   const { giveawayNum } = props
   const pg = createSupabaseDirectClient()

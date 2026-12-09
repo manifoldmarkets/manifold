@@ -188,7 +188,9 @@ export const useWebsocketUser = (
     return () => clearInterval(interval)
   }, [pollMembership, isPageVisible, userId, hasMembership])
 
-  return user
+  // When userId changes, the state holds the previous user until the new read
+  // lands. That's still loading for this userId, not its user.
+  return user && user.id !== userId ? undefined : user
 }
 
 export const useWebsocketPrivateUser = (
@@ -221,5 +223,7 @@ export const useWebsocketPrivateUser = (
     }
   }, [userId, isPageVisible])
 
-  return privateUser
+  // getPrivateUser reads the signed-in account, which can differ from userId
+  // during an account switch.
+  return privateUser && privateUser.id !== userId ? undefined : privateUser
 }

@@ -60,6 +60,7 @@ type AnswerRow = {
   id: string
   contract_id: string
   resolution_time: number | null
+  resolver_id?: string
 }
 
 // The answer's own WHERE clause, bound to the contract. Matched on the outer
@@ -81,7 +82,12 @@ const fakeTx = (answers: AnswerRow[]) => {
     oneOrNone: jest.fn(
       async (sql: string, params: unknown[], cb?: (r: any) => unknown) => {
         const row = /from answers/.test(sql) ? matches(sql, params)[0] : null
-        const r = row ? { resolution_time: row.resolution_time } : null
+        const r = row
+          ? {
+              resolution_time: row.resolution_time,
+              resolver_id: row.resolver_id ?? null,
+            }
+          : null
         return cb ? cb(r) : r
       }
     ),
@@ -150,6 +156,40 @@ it('unresolves an answer on its own contract', async () => {
   expect(lookupSql).toMatch(/for update/)
   const [updateSql] = tx.one.mock.calls[0]
   expect(updateSql).toMatch(boundToContract)
+})
+
+it("won't let the creator undo an answer someone else resolved", async () => {
+  const answers = [
+    {
+      id: 'b1',
+      contract_id: 'B',
+      resolution_time: recently,
+      resolver_id: 'a-mod',
+    },
+  ]
+  const { tx, result } = run(answers, 'B', 'b1')
+
+  await expect(result).rejects.toMatchObject({
+    code: 400,
+    message: 'Answer most recently resolved by a mod.',
+  })
+  expect(answers[0].resolution_time).toBe(recently)
+  expect(tx.one).not.toHaveBeenCalled()
+})
+
+it('lets the creator undo an answer they resolved', async () => {
+  const answers = [
+    {
+      id: 'b1',
+      contract_id: 'B',
+      resolution_time: recently,
+      resolver_id: creatorId,
+    },
+  ]
+  const { result } = run(answers, 'B', 'b1')
+
+  await expect(result).resolves.toMatchObject({ success: true })
+  expect(answers[0].resolution_time).toBeNull()
 })
 
 it('rejects an answer that does not exist with a 400', async () => {
