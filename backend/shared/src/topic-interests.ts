@@ -28,7 +28,7 @@ export const userIdsToAverageTopicConversionScores: {
   [userId: string]: TopicToInterestWeights
 } = {}
 
-export let activeTopics: { [topicId: string]: number } = {}
+export const activeTopics: { [topicId: string]: number } = {}
 let lastRefreshTime = 0
 let refreshInFlight: Promise<void> | undefined
 let lastRefreshFailure: { retryAt: number; error: unknown } | undefined
@@ -205,7 +205,9 @@ const refreshActiveTopics = async (pg: SupabaseDirectClient) => {
     const rows = await pg.manyOrNone<{ id: string; topic_score: number }>(
       renderSql(minimumTopicsQualityBarClauses)
     )
-    activeTopics = Object.fromEntries(rows.map((r) => [r.id, r.topic_score]))
+    // Added to what is there, as before: a refresh that finds no topics (a
+    // quiet local database, say) leaves the previous ones in place.
+    for (const r of rows) activeTopics[r.id] = r.topic_score
     lastRefreshTime = Date.now()
     lastRefreshFailure = undefined
   } catch (error) {

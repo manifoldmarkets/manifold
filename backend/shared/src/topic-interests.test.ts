@@ -72,7 +72,8 @@ test('serves stale topics and retries one minute after a background failure', as
   await buildUserInterestsCache(['fresh'])
   expect(mockPg.multi).toHaveBeenLastCalledWith(expect.any(String), [
     'fresh',
-    ['new'],
+    // The refresh adds to the topics already held.
+    ['old', 'new'],
   ])
   expect(mockPg.manyOrNone).toHaveBeenCalledTimes(3)
 })
