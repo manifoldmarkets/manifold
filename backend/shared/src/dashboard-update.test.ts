@@ -3,7 +3,13 @@
 // and a thrown error rolls it back, as in production.
 jest.mock('./utils', () => ({
   LOCAL_ONLY: true,
-  log: Object.assign(jest.fn(), { warn: jest.fn(), error: jest.fn() }),
+  // Every level: the endpoint wrapper also logs requests made by staff.
+  log: Object.assign(jest.fn(), {
+    debug: jest.fn(),
+    info: jest.fn(),
+    warn: jest.fn(),
+    error: jest.fn(),
+  }),
   getUser: jest.fn(),
   revalidateStaticProps: jest.fn(),
 }))
