@@ -1,5 +1,5 @@
 import { createSupabaseDirectClient } from 'shared/supabase/init'
-import { APIHandler } from './helpers/endpoint'
+import { APIHandler, requireSignedInSession } from './helpers/endpoint'
 import { throwErrorIfNotAdmin } from 'shared/helpers/auth'
 import { getPrizeForRank, SweepstakesPrize } from 'common/sweepstakes'
 
@@ -9,6 +9,7 @@ export const adminGetPrizeClaims: APIHandler<'admin-get-prize-claims'> = async (
 ) => {
   // Only admins can access this endpoint
   throwErrorIfNotAdmin(auth.uid)
+  requireSignedInSession(auth, 'view prize claims')
 
   const { sweepstakesNum } = body
   const pg = createSupabaseDirectClient()

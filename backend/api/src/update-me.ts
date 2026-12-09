@@ -13,7 +13,11 @@ import { generateAvatarUrl } from 'shared/helpers/generate-and-update-avatar-url
 import { createSupabaseDirectClient } from 'shared/supabase/init'
 import { updateUser } from 'shared/supabase/users'
 import { getUser, getUserByUsername, log } from 'shared/utils'
-import { APIError, APIHandler } from './helpers/endpoint'
+import {
+  APIError,
+  APIHandler,
+  requireSignedInSession,
+} from './helpers/endpoint'
 
 export const updateMe: APIHandler<'me/update'> = async (props, auth) => {
   const { userId: targetUserId, ...updateProps } = props
@@ -32,6 +36,7 @@ export const updateMe: APIHandler<'me/update'> = async (props, auth) => {
   // If admin update, check admin permissions
   if (isAdminUpdate) {
     throwErrorIfNotAdmin(auth.uid)
+    requireSignedInSession(auth, "update another user's profile")
   } else {
     if (user.userDeleted) throw new APIError(403, 'Your account is deleted')
     // Only check bans for self-updates, allow admins to update banned users

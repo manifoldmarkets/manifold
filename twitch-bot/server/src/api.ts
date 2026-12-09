@@ -16,6 +16,7 @@ type APIResponse = {
 };
 
 const linksInProgress: { [sessionToken: string]: { manifoldID: string; apiKey: string; redirectURL: string } } = {};
+const LINKING_PAUSED = true;
 
 export default function registerAPIEndpoints(app: App, express: Express) {
   express.post('/unregisterchanneltwitch', async (request, response) => {
@@ -52,10 +53,16 @@ export default function registerAPIEndpoints(app: App, express: Express) {
   });
 
   express.post('/api/linkInit', async (request, response) => {
+    // The user store keeps Manifold API keys. Take no new key until it is
+    // behind a server identity.
+    if (LINKING_PAUSED) {
+      response.status(503).json(<APIResponse>{ success: false, message: 'Twitch linking is paused for now.' });
+      return;
+    }
     try {
       const { manifoldID, apiKey, redirectURL } = request.body;
       if (!manifoldID || !apiKey || !redirectURL) {
-        log.warn('Invalid request made to /api/linkInit: ' + JSON.stringify(request.body));
+        log.warn('Invalid request made to /api/linkInit: missing manifoldID, apiKey or redirectURL');
         throw new Error('manifoldID, apiKey and redirectURL parameters are required.');
       }
       if (!(await Manifold.verifyAPIKey(apiKey))) throw new Error('API key invalid.');
@@ -95,7 +102,7 @@ export default function registerAPIEndpoints(app: App, express: Express) {
     delete linksInProgress[sessionToken];
 
     const { code } = params;
-    log.info(`Got a Twitch link request: ${code}`);
+    log.info('Got a Twitch link request');
     try {
       const twitchUser = await Twitch.getTwitchDetailsFromLinkCode(code);
       const twitchLogin = twitchUser.login;
@@ -105,7 +112,7 @@ export default function registerAPIEndpoints(app: App, express: Express) {
       try {
         user = app.firestore.getUserForManifoldID(sessionData.manifoldID);
         user.data.APIKey = sessionData.apiKey;
-        log.info(`Updated user API key: ${sessionData.apiKey}`);
+        log.info(`Updated API key for Manifold user ${sessionData.manifoldID}`);
       } catch (e) {
         user = new User({
           twitchLogin,

@@ -100,6 +100,11 @@ export const apiErrorHandler: ErrorRequestHandler = (
   if (error instanceof APIError) {
     log.info(error)
     if (!res.headersSent) {
+      // A 401 or 403 depends on the caller's credentials, which the route's
+      // public cache policy doesn't key on. Never let a cache keep one.
+      if (error.code === 401 || error.code === 403) {
+        res.set('Cache-Control', 'no-store')
+      }
       const output: { [k: string]: unknown } = { message: error.message }
       if (error.details != null) {
         output.details = error.details

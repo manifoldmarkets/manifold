@@ -11,12 +11,17 @@
  */
 
 import { ADDITIONAL_FEED_BY_KEY } from 'common/sports-feeds'
-import { log } from 'shared/utils'
+import { LOCAL_ONLY, log } from 'shared/utils'
 import { recordOddsApiUsage } from 'shared/supabase/odds-api-usage'
 import { OddsApiEvent, OddsApiScore } from 'common/odds-markets'
 import { sleep } from 'common/util/time'
 
-const BASE_URL = 'https://api.the-odds-api.com/v4'
+// A local stack (LOCAL_ONLY) can point the client at a stand-in for the
+// provider that replays recorded or synthetic responses, as the kickoff
+// liquidity pilot does. Ignored anywhere else.
+const BASE_URL =
+  (LOCAL_ONLY && process.env.ODDS_API_BASE_URL) ||
+  'https://api.the-odds-api.com/v4'
 
 export const hasOddsApiKey = () => !!process.env.THE_ODDS_API_KEY
 

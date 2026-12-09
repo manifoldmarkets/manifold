@@ -1,0 +1,28 @@
+{
+  "data": [
+    {
+      "game_id": 2798561,
+      "season": 2025,
+      "date": "2026-03-17T22:40:00.000Z",
+      "round": 0,
+      "bracket_location": 3,
+      "status": "post",
+      "status_state": "final",
+      "status_detail": "Final",
+      "home_team": {
+        "id": 201,
+        "full_name": "Howard Bison",
+        "score": 86,
+        "winner": true,
+        "seed": "16"
+      },
+      "away_team": {
+        "id": 37,
+        "full_name": "UMBC Retrievers",
+        "score": 83,
+        "winner": null,
+        "seed": "16"
+      }
+    }
+  ]
+}

@@ -41,6 +41,12 @@ const multiSellMain: APIHandler<'multi-sell'> = async (props, auth) => {
   const results = await runTransactionWithRetries(async (pgTrans) => {
     const contract = await getContract(pgTrans, contractId)
     if (!contract) throw new APIError(404, 'Contract not found')
+    // Prize cash pays out real money: a leaked API key must not trade it.
+    if (isApi && contract.token === 'CASH')
+      throw new APIError(
+        403,
+        'Sign in on the website to trade on a prize cash market.'
+      )
     const { closeTime, isResolved } = contract
     if (closeTime && Date.now() > closeTime)
       throw new APIError(403, 'Trading is closed.')

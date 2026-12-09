@@ -4,6 +4,7 @@ import { ENV, isAdminId, isModId } from 'common/envs/constants'
 import { liquidityTiers } from 'common/tier'
 import { MAX_GROUPS_PER_MARKET } from 'common/group'
 import { uniq } from 'lodash'
+import type { SportsProvider } from './sports-provider'
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -128,6 +129,7 @@ export const NFL_TEAM_TLA: Record<string, string> = {
  * handler) and frontend (`sports-dashboard-page.tsx`).
  */
 export interface SportsMarket {
+  sportsProvider?: SportsProvider | 'legacy'
   id: string
   question: string
   closeTime: number

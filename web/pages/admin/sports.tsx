@@ -1,3 +1,4 @@
+import { isSportsBdlEnabled } from 'common/bdl/rollout'
 import { ChevronDownIcon } from '@heroicons/react/solid'
 import { sortBy } from 'lodash'
 import { useEffect, useState } from 'react'
@@ -14,6 +15,7 @@ import { ChoicesToggleGroup } from 'web/components/widgets/choices-toggle-group'
 import ShortToggle from 'web/components/widgets/short-toggle'
 import { NoSEO } from 'web/components/NoSEO'
 import { useAdmin, useDev } from 'web/hooks/use-admin'
+import { useIsAuthorized, useUser } from 'web/hooks/use-user'
 import { useRedirectIfSignedOut } from 'web/hooks/use-redirect-if-signed-out'
 import { api, getSimilarGroupsToContract } from 'web/lib/api/api'
 import { APIResponse } from 'common/api/schema'
@@ -29,13 +31,22 @@ import {
   PREMIER_LEAGUE_2526,
 } from 'common/sports'
 import { Flag } from 'web/components/sports/sports-match-card'
+import {
+  AdminLeagueFilter,
+  type AdminLeagueSelection,
+} from 'web/components/sports/admin-league-filter'
+import { AdminLeagueAutomation } from 'web/components/sports/admin-league-automation'
 import { AdminCompetitionSwitches } from 'web/components/sports/admin-competition-switches'
+import { AdminSportsAttention } from 'web/components/sports/admin-sports-attention'
+import { AdminProviderUsage } from 'web/components/sports/admin-provider-usage'
 import { AdminScorePolling } from 'web/components/sports/admin-score-polling'
+import { AdminKickoffLiquidity } from 'web/components/sports/admin-kickoff-liquidity'
+import { AdminHowItWorks } from 'web/components/sports/admin-how-it-works'
 import clsx from 'clsx'
 import {
   calendarEntriesFor,
   SPORT_LEAGUE_LABEL,
-  SPORTS_CALENDAR,
+  getSportsCalendar,
   SportId,
 } from 'common/sports-calendar'
 
@@ -113,8 +124,9 @@ const CALENDAR_SPORTS: { id: SportId; label: string }[] = [
 function calendarCompetitions(sport: SportId): CompetitionOption[] {
   const seen = new Set<string>()
   const out: CompetitionOption[] = []
-  for (const e of SPORTS_CALENDAR) {
-    if (e.sport !== sport || seen.has(e.competitionId)) continue
+  for (const e of getSportsCalendar()) {
+    if (e.provider === 'bdl' || e.sport !== sport || seen.has(e.competitionId))
+      continue
     seen.add(e.competitionId)
     const locked = calendarEntriesFor(e.competitionId).every((p) => p.locked)
       ? e.locked
@@ -204,8 +216,11 @@ function Section(props: {
   title: string
   children: React.ReactNode
   defaultOpen?: boolean
+  keepMounted?: boolean
+  visible?: boolean
 }) {
   const [open, setOpen] = useState(props.defaultOpen ?? true)
+  if (props.visible === false) return null
   return (
     <div className="border-ink-200 mb-6 rounded-lg border">
       <button
@@ -215,7 +230,11 @@ function Section(props: {
         <span className="text-ink-800 font-semibold">{props.title}</span>
         <span className="text-ink-400 text-sm">{open ? '▲' : '▼'}</span>
       </button>
-      {open && <div className="p-4">{props.children}</div>}
+      {(open || props.keepMounted) && (
+        <div hidden={!open} className="p-4">
+          {props.children}
+        </div>
+      )}
     </div>
   )
 }
@@ -250,12 +269,106 @@ function OddsApiSelectAll(props: {
 // ─── Main page ────────────────────────────────────────────────────────────────
 
 export default function SportsAdminPage() {
+  return isSportsBdlEnabled() ? <ScopedSportsAdmin /> : <SportsAdmin />
+}
+
+function ScopedSportsAdmin() {
+  const user = useUser()
+  return <ProviderAdmin key={user?.id ?? 'signed-out'} />
+}
+
+type ProviderSection = 'bdl' | 'other'
+function ProviderNav({
+  section,
+  choose,
+  disabled,
+}: {
+  section: ProviderSection
+  choose: (value: ProviderSection) => void
+  disabled?: boolean
+}) {
+  return (
+    <ChoicesToggleGroup
+      className="mb-4"
+      ariaLabel="Sports provider"
+      color="gray"
+      currentChoice={section}
+      disabled={disabled}
+      choicesMap={{ BALLDONTLIE: 'bdl', 'Other providers': 'other' }}
+      setChoice={(v) => {
+        if (v === 'bdl' || v === 'other') choose(v)
+      }}
+    />
+  )
+}
+
+function ProviderAdmin() {
+  useRedirectIfSignedOut()
+  const user = useUser()
+  const admin = useAdmin()
+  const authorized = useIsAuthorized()
+  const [section, setSection] = useState<ProviderSection>('bdl')
+  const [league, setLeague] = useState<AdminLeagueSelection>('all')
+  const [saving, setSaving] = useState(false)
+  const [pollingWrites, setPollingWrites] = useState(0)
+  const busy = saving || pollingWrites > 0
+  if (!admin || !user) return <SportsAdmin />
+  if (!authorized) return <LoadingIndicator />
+  if (section === 'other') return <SportsAdmin chooseProvider={setSection} />
+  return (
+    <Page trackPageView="sports admin page">
+      <NoSEO />
+      <div className="mx-auto w-full min-w-0 max-w-5xl space-y-4 px-4 pb-16">
+        <Title>
+          Sports Admin <ModActionTag admin className="ml-2 align-middle" />
+        </Title>
+        <ProviderNav section={section} choose={setSection} disabled={busy} />
+        <AdminHowItWorks provider="bdl" />
+        <AdminProviderUsage />
+        <AdminLeagueFilter value={league} choose={setLeague} disabled={busy} />
+        <AdminLeagueAutomation
+          key={league}
+          selectedLeague={league}
+          busy={busy}
+          setBusy={setSaving}
+        />
+        <Section
+          title="League operations"
+          visible={league !== 'all'}
+          defaultOpen={false}
+        >
+          <AdminScorePolling
+            provider="bdl"
+            league={league === 'all' ? undefined : league}
+            onPendingChange={(delta) => setPollingWrites((n) => n + delta)}
+          />
+        </Section>
+        <Section
+          title="Markets needing attention"
+          visible={league !== 'all'}
+          defaultOpen={false}
+        >
+          <AdminSportsAttention providerGroup="bdl" overdue={[]} />
+        </Section>
+      </div>
+    </Page>
+  )
+}
+
+function SportsAdmin({
+  chooseProvider,
+}: {
+  chooseProvider?: (value: ProviderSection) => void
+}) {
   useRedirectIfSignedOut()
   // Both hooks run on every render; `useAdmin() || useDev()` skipped one.
   const admin = useAdmin()
   const dev = useDev()
   const isAdmin = admin || dev
 
+  const [allSports, setAllSports] = useState(!!chooseProvider)
+  const [savingSwitch, setSavingSwitch] = useState(false)
+  const [pollingWrites, setPollingWrites] = useState(0)
   const [selectedSportId, setSelectedSportId] = useState<string>('soccer')
   const [selectedCompetition, setSelectedCompetition] =
     useState<CompetitionOption>(SPORT_CATEGORIES[0].competitions[0])
@@ -434,7 +547,7 @@ export default function SportsAdminPage() {
 
   // Load the chosen topic's markets; filter client-side for substring matching.
   useEffect(() => {
-    if (!isAdmin) return
+    if (!isAdmin || allSports) return
     const slug = communityTopicSlug.trim()
     if (!slug) {
       setCommunityAllMarkets([])
@@ -469,7 +582,7 @@ export default function SportsAdminPage() {
     return () => {
       cancelled = true
     }
-  }, [communityTopicSlug, isAdmin])
+  }, [communityTopicSlug, isAdmin, allSports])
 
   // Resolution state
   const [resolveLog, setResolveLog] = useState<ResolveLogEntry[]>([])
@@ -726,7 +839,7 @@ export default function SportsAdminPage() {
   const filteredMarkets =
     marketFilter === 'ALL'
       ? markets
-      : marketFilter === 'NEEDS_ATTENTION'
+      : marketFilter === 'OVERDUE'
       ? markets.filter((m) => m.needsAttention)
       : marketFilter === 'RESOLVED'
       ? markets.filter((m) => m.resolution)
@@ -776,50 +889,75 @@ export default function SportsAdminPage() {
     .filter((l) => l !== undefined && l !== '')
     .join('\n\n\n')
 
+  const busy =
+    savingSwitch ||
+    pollingWrites > 0 ||
+    creating ||
+    oddsApiCreating ||
+    resolving ||
+    communityAdding !== null ||
+    communityIniting ||
+    fixturesLoading ||
+    marketsLoading ||
+    communitySearching ||
+    suggesting
+
   return (
     <Page trackPageView={'sports admin page'}>
       <NoSEO />
-      <div className="mx-auto max-w-5xl px-4 pb-16">
+      <div className="mx-auto w-full min-w-0 max-w-5xl px-4 pb-16">
         <Title>
           Sports Admin
           {admin && <ModActionTag admin className="ml-2 align-middle" />}
         </Title>
+        {chooseProvider && (
+          <ProviderNav
+            section="other"
+            choose={chooseProvider}
+            disabled={busy}
+          />
+        )}
 
-        <div className="border-ink-200 bg-ink-50 text-ink-600 mb-6 rounded-lg border p-4 text-sm">
-          <p className="text-ink-800 mb-1 font-medium">How this works</p>
-          <ul className="ml-4 list-disc space-y-1">
-            <li>
-              Game markets are created <strong>automatically</strong> by the{' '}
-              <code>sports-odds-create</code> job at 6:07&nbsp;AM and
-              12:07&nbsp;PM&nbsp;LA, two weeks ahead, for the phases switched on
-              below, owned by <strong>@ManifoldSports</strong>. Use the Odds API
-              section to <strong>preview</strong> (dry run) or create on demand.
-            </li>
-            <li>
-              <code>sports-odds-resolve</code> writes live scores as often as
-              set below and <strong>auto-resolves</strong> games from the final,
-              whether or not their competition is switched on. The football-data
-              pipeline (the World Cup) runs separately.
-            </li>
-            <li>
-              Each market is tagged into the official group + any extra topics
-              you set below, with all native columns populated (feed ranking,
-              search, personalized feeds all work).
-            </li>
-          </ul>
-        </div>
+        <AdminHowItWorks provider="other" className="mb-6" />
 
-        <Section title="Scheduler switches" defaultOpen>
-          <AdminCompetitionSwitches />
+        <Section
+          title="Scheduler switches"
+          visible={!chooseProvider}
+          defaultOpen
+        >
+          <AdminCompetitionSwitches otherProvidersOnly={isSportsBdlEnabled()} />
         </Section>
 
-        <Section title="Live scores and credits" defaultOpen>
-          <AdminScorePolling />
+        <Section title="Kickoff liquidity">
+          <AdminKickoffLiquidity />
+        </Section>
+
+        <Section
+          title="Live scores and credits"
+          visible={!allSports}
+          defaultOpen
+        >
+          <AdminScorePolling
+            provider={isSportsBdlEnabled() ? 'other' : undefined}
+            onPendingChange={
+              chooseProvider
+                ? (delta) => setPollingWrites((n) => n + delta)
+                : undefined
+            }
+          />
         </Section>
 
         {/* ── 1. Sport + Competition Selector ── */}
-        <Section title="1. Sport &amp; Competition" defaultOpen>
-          <Row className="flex-wrap items-end gap-4">
+        <Section
+          title={allSports ? 'Sport' : '1. Sport & Competition'}
+          defaultOpen
+        >
+          <Row
+            className={clsx(
+              'flex-wrap items-end gap-4',
+              allSports && '[&>:not(:first-child)]:hidden'
+            )}
+          >
             {/* Sport */}
             <Col className="gap-1">
               <label
@@ -831,15 +969,23 @@ export default function SportsAdminPage() {
               <div className="relative">
                 <select
                   id="sports-admin-sport"
-                  value={selectedSportId}
+                  value={allSports ? 'all' : selectedSportId}
+                  disabled={!!chooseProvider && busy}
                   onChange={(e) => {
+                    const all = chooseProvider && e.target.value === 'all'
+                    setAllSports(!!all)
+                    if (all || e.target.value === selectedSportId) return
                     const sport = SPORT_CATEGORIES.find(
                       (s) => s.id === e.target.value
                     )!
+                    if (!sport.competitions.length) return
                     setSelectedSportId(sport.id)
                     const first = sport.competitions[0]
                     setSelectedCompetition(first)
-                    if (first.type === 'active') {
+                    if (
+                      first.type === 'active' &&
+                      (!chooseProvider || first.config !== tournament)
+                    ) {
                       setTournament(first.config)
                       setGroupSlug(first.config.officialGroupSlug)
                       setDashboardUrl(
@@ -860,8 +1006,13 @@ export default function SportsAdminPage() {
                   }}
                   className="border-ink-300 bg-canvas-0 text-ink-900 w-36 appearance-none rounded border px-3 py-2 pr-8 text-sm"
                 >
+                  {chooseProvider && <option value="all">All sports</option>}
                   {SPORT_CATEGORIES.map((s) => (
-                    <option key={s.id} value={s.id}>
+                    <option
+                      key={s.id}
+                      value={s.id}
+                      disabled={!!chooseProvider && !s.competitions.length}
+                    >
                       {s.label}
                     </option>
                   ))}
@@ -881,13 +1032,17 @@ export default function SportsAdminPage() {
               <div className="relative">
                 <select
                   id="sports-admin-competition"
+                  disabled={!!chooseProvider && busy}
                   value={selectedCompetition.label}
                   onChange={(e) => {
                     const comp = selectedSport.competitions.find(
                       (c) => c.label === e.target.value
                     )!
                     setSelectedCompetition(comp)
-                    if (comp.type === 'active') {
+                    if (
+                      comp.type === 'active' &&
+                      (!chooseProvider || comp.config !== tournament)
+                    ) {
                       setTournament(comp.config)
                       setGroupSlug(comp.config.officialGroupSlug)
                       setDashboardUrl(
@@ -960,9 +1115,51 @@ export default function SportsAdminPage() {
           </Row>
         </Section>
 
+        <Section
+          title="Scheduler switches"
+          visible={!!chooseProvider}
+          defaultOpen
+        >
+          <AdminCompetitionSwitches
+            otherProvidersOnly
+            sportScope={allSports ? 'all' : selectedSportId}
+            onSaving={setSavingSwitch}
+            supplemental={
+              allSports
+                ? SPORT_CATEGORIES.flatMap(({ id: sport, competitions }) =>
+                    competitions
+                      .filter(
+                        (c) => c.type === 'active' || c.type === 'pending'
+                      )
+                      .map((c) => ({
+                        sport,
+                        label: c.label,
+                        details:
+                          c.type === 'active' ? (
+                            <LegacyTournamentTiers
+                              tournament={c.config}
+                              onSave={
+                                c.config === tournament
+                                  ? setStageTiers
+                                  : undefined
+                              }
+                            />
+                          ) : (
+                            <p className="text-ink-500 text-xs">
+                              Calendar only · No creation feed
+                            </p>
+                          ),
+                      }))
+                  )
+                : undefined
+            }
+          />
+        </Section>
+
         {/* ── 2. Tournament Settings ── */}
         {!isOddsApi && !isF1 && (
           <Section
+            visible={!allSports}
             title={`2. Competition Settings${
               !isApiConnected ? ' — unavailable' : ''
             }`}
@@ -1154,39 +1351,13 @@ export default function SportsAdminPage() {
                 )}
               </Col>
 
-              {/* Liquidity tiers per stage */}
-              <Col className="gap-2">
-                <span className="text-ink-700 text-sm font-medium">
-                  Liquidity tiers (mana)
-                </span>
-                <p className="text-ink-400 text-xs">
-                  Valid Manifold tiers: 100 · 1,000 · 10,000 · 100,000
-                </p>
-                <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-                  {Object.entries(STAGE_LABELS).map(([code, label]) => (
-                    <Col key={code} className="gap-1">
-                      <label
-                        htmlFor={`sports-admin-tier-${code}`}
-                        className="text-ink-500 text-xs"
-                      >
-                        {label}
-                      </label>
-                      <input
-                        id={`sports-admin-tier-${code}`}
-                        type="number"
-                        value={stageTiers[code] ?? 1000}
-                        onChange={(e) =>
-                          setStageTiers((t) => ({
-                            ...t,
-                            [code]: parseInt(e.target.value) || 1000,
-                          }))
-                        }
-                        className="border-ink-300 bg-canvas-0 text-ink-900 w-full rounded border px-2 py-1 text-sm"
-                      />
-                    </Col>
-                  ))}
-                </div>
-              </Col>
+              <StageTierInputs
+                prefix="sports-admin-tier"
+                stageTiers={stageTiers}
+                onChange={(code, value) =>
+                  setStageTiers((t) => ({ ...t, [code]: value }))
+                }
+              />
 
               <Row>
                 <Button size="sm" onClick={saveSettings}>
@@ -1200,6 +1371,7 @@ export default function SportsAdminPage() {
         {/* ── 3b. Odds API Market Creation (NFL, CFB, MLB, NBA, WNBA) ── */}
         {(isOddsApi || isF1) && (
           <Section
+            visible={!allSports}
             title={
               isF1
                 ? '3. Create F1 Markets via BALLDONTLIE'
@@ -1391,6 +1563,7 @@ export default function SportsAdminPage() {
 
         {/* ── 3. Match Preview Panel ── */}
         <Section
+          visible={!allSports}
           title={`3. Match Preview & Creation${
             !isApiConnected ? ' — unavailable' : ''
           }`}
@@ -1692,7 +1865,7 @@ export default function SportsAdminPage() {
         </Section>
 
         {/* ── 4. Market Status Monitor ── */}
-        <Section title="4. Market Status">
+        <Section visible={!allSports} title="4. Market Status">
           <Col className="gap-3">
             <Row className="items-center gap-3">
               <ChoicesToggleGroup
@@ -1701,7 +1874,8 @@ export default function SportsAdminPage() {
                   All: 'ALL',
                   Open: 'OPEN',
                   Resolved: 'RESOLVED',
-                  'Needs attention': 'NEEDS_ATTENTION',
+                  [isSportsBdlEnabled() ? 'Closed over 3h' : 'Needs attention']:
+                    'OVERDUE',
                 }}
                 setChoice={(v) => setMarketFilter(v as string)}
                 color="indigo-dark"
@@ -1711,7 +1885,7 @@ export default function SportsAdminPage() {
               </Button>
             </Row>
 
-            {alertMarkets.length > 0 && (
+            {!isSportsBdlEnabled() && alertMarkets.length > 0 && (
               <AlertBox
                 title={`${alertMarkets.length} market(s) need attention`}
               >
@@ -1756,7 +1930,9 @@ export default function SportsAdminPage() {
                           </a>
                           {m.needsAttention && (
                             <span className="ml-2 text-xs font-medium text-red-600">
-                              ⚠ overdue
+                              {isSportsBdlEnabled()
+                                ? 'Closed over 3h'
+                                : '⚠ overdue'}
                             </span>
                           )}
                         </td>
@@ -1789,6 +1965,7 @@ export default function SportsAdminPage() {
 
         {/* ── 5. Resolution Monitor ── */}
         <Section
+          visible={!allSports}
           title={`5. Resolution Monitor${
             !isApiConnected && !isOddsApi ? ' — unavailable' : ''
           }`}
@@ -1885,83 +2062,92 @@ export default function SportsAdminPage() {
           </Col>
         </Section>
 
-        {/* ── 6. Alerts ── */}
-        <Section
-          title={`6. Alerts${
-            alertMarkets.length > 0
-              ? ` (${
-                  alertMarkets.filter((m) => !handledAlerts.has(m.id)).length
-                } active)`
-              : ''
-          }`}
-        >
-          <Col className="gap-3">
-            {alertMarkets.filter((m) => !handledAlerts.has(m.id)).length ===
-            0 ? (
-              <p className="text-sm text-green-600">✅ No active alerts.</p>
-            ) : (
-              alertMarkets
-                .filter((m) => !handledAlerts.has(m.id))
-                .map((m) => (
-                  <Row
-                    key={m.id}
-                    className="items-start justify-between rounded border border-red-200 bg-red-50 p-3"
-                  >
-                    <Col className="gap-1">
-                      <span className="text-sm font-medium text-red-700">
-                        ⚠ Unresolved past close time
-                      </span>
-                      <a
-                        href={m.url}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="text-primary-600 text-sm hover:underline"
-                      >
-                        {m.question}
-                      </a>
-                      <span className="text-ink-500 text-xs">
-                        Closed:{' '}
-                        {new Date(m.closeTime).toLocaleString('en-GB', {
-                          timeZone: 'UTC',
-                        })}{' '}
-                        UTC
-                      </span>
-                    </Col>
-                    <Button
-                      size="xs"
-                      color="gray-outline"
-                      onClick={() =>
-                        setHandledAlerts((prev) => new Set([...prev, m.id]))
-                      }
+        {isSportsBdlEnabled() ? (
+          <Section visible={!allSports} title="6. Markets needing attention">
+            <AdminSportsAttention
+              providerGroup={chooseProvider ? 'other' : undefined}
+              overdue={alertMarkets}
+            />
+          </Section>
+        ) : (
+          <Section
+            visible={!allSports}
+            title={`6. Alerts${
+              alertMarkets.length > 0
+                ? ` (${
+                    alertMarkets.filter((m) => !handledAlerts.has(m.id)).length
+                  } active)`
+                : ''
+            }`}
+          >
+            <Col className="gap-3">
+              {alertMarkets.filter((m) => !handledAlerts.has(m.id)).length ===
+              0 ? (
+                <p className="text-sm text-green-600">✅ No active alerts.</p>
+              ) : (
+                alertMarkets
+                  .filter((m) => !handledAlerts.has(m.id))
+                  .map((m) => (
+                    <Row
+                      key={m.id}
+                      className="items-start justify-between rounded border border-red-200 bg-red-50 p-3"
                     >
-                      Mark handled
-                    </Button>
-                  </Row>
-                ))
-            )}
+                      <Col className="gap-1">
+                        <span className="text-sm font-medium text-red-700">
+                          ⚠ Unresolved past close time
+                        </span>
+                        <a
+                          href={m.url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="text-primary-600 text-sm hover:underline"
+                        >
+                          {m.question}
+                        </a>
+                        <span className="text-ink-500 text-xs">
+                          Closed:{' '}
+                          {new Date(m.closeTime).toLocaleString('en-GB', {
+                            timeZone: 'UTC',
+                          })}{' '}
+                          UTC
+                        </span>
+                      </Col>
+                      <Button
+                        size="xs"
+                        color="gray-outline"
+                        onClick={() =>
+                          setHandledAlerts((prev) => new Set([...prev, m.id]))
+                        }
+                      >
+                        Mark handled
+                      </Button>
+                    </Row>
+                  ))
+              )}
 
-            {/* Handled alerts (collapsed) */}
-            {handledAlerts.size > 0 && (
-              <details className="text-ink-400 text-xs">
-                <summary className="cursor-pointer">
-                  {handledAlerts.size} handled alert(s)
-                </summary>
-                <Col className="mt-2 gap-1">
-                  {alertMarkets
-                    .filter((m) => handledAlerts.has(m.id))
-                    .map((m) => (
-                      <span key={m.id} className="line-through">
-                        {m.question}
-                      </span>
-                    ))}
-                </Col>
-              </details>
-            )}
-          </Col>
-        </Section>
+              {/* Handled alerts (collapsed) */}
+              {handledAlerts.size > 0 && (
+                <details className="text-ink-400 text-xs">
+                  <summary className="cursor-pointer">
+                    {handledAlerts.size} handled alert(s)
+                  </summary>
+                  <Col className="mt-2 gap-1">
+                    {alertMarkets
+                      .filter((m) => handledAlerts.has(m.id))
+                      .map((m) => (
+                        <span key={m.id} className="line-through">
+                          {m.question}
+                        </span>
+                      ))}
+                  </Col>
+                </details>
+              )}
+            </Col>
+          </Section>
+        )}
 
         {/* ── 7. Community Markets ── */}
-        <Section title="7. Community Markets">
+        <Section visible={!allSports} title="7. Community Markets">
           <Col className="gap-4">
             <Row className="flex-wrap items-start justify-between gap-3">
               <p className="text-ink-500 text-sm">
@@ -2126,5 +2312,121 @@ export default function SportsAdminPage() {
         </Section>
       </div>
     </Page>
+  )
+}
+
+function StageTierInputs({
+  prefix,
+  stageTiers,
+  onChange,
+}: {
+  prefix: string
+  stageTiers: Record<string, number>
+  onChange: (code: string, value: number) => void
+}) {
+  return (
+    <Col className="gap-2">
+      <span className="text-ink-700 text-sm font-medium">
+        Liquidity tiers (mana)
+      </span>
+      <p className="text-ink-400 text-xs">
+        Valid Manifold tiers: 100 · 1,000 · 10,000 · 100,000
+      </p>
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+        {Object.entries(STAGE_LABELS).map(([code, label]) => (
+          <Col key={code} className="gap-1">
+            <label
+              htmlFor={`${prefix}-${code}`}
+              className="text-ink-500 text-xs"
+            >
+              {label}
+            </label>
+            <input
+              id={`${prefix}-${code}`}
+              type="number"
+              value={stageTiers[code] ?? 1000}
+              onChange={(e) => onChange(code, parseInt(e.target.value) || 1000)}
+              className="border-ink-300 bg-canvas-0 text-ink-900 w-full rounded border px-2 py-1 text-sm"
+            />
+          </Col>
+        ))}
+      </div>
+    </Col>
+  )
+}
+
+function LegacyTournamentTiers({
+  tournament,
+  onSave,
+}: {
+  tournament: TournamentConfig
+  onSave?: (tiers: Record<string, number>) => void
+}) {
+  const [draft, setDraft] = useState<Record<string, number>>()
+  const [message, setMessage] = useState('')
+  const key = 'sports_settings_' + tournament.footballDataCode
+  function open() {
+    try {
+      const stored = JSON.parse(localStorage.getItem(key) ?? '{}')
+      setDraft({ ...tournament.stageLiquidityTiers, ...stored.stageTiers })
+      setMessage('')
+    } catch {
+      setMessage('Could not read the saved tournament settings.')
+    }
+  }
+  function save() {
+    if (!draft) return
+    try {
+      const current = JSON.parse(localStorage.getItem(key) ?? '{}')
+      localStorage.setItem(
+        key,
+        JSON.stringify({ ...current, stageTiers: draft })
+      )
+      onSave?.(draft)
+      setDraft(undefined)
+      setMessage('Stage liquidity saved.')
+    } catch {
+      setMessage('Could not save tournament settings in this browser.')
+    }
+  }
+  return (
+    <div className="grid min-w-0 gap-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-ink-500 text-xs">
+          football-data.org · Manual tournament creation
+        </span>
+        {!draft && (
+          <Button color="gray-outline" size="xs" onClick={open}>
+            Stage liquidity
+          </Button>
+        )}
+      </div>
+      {draft && (
+        <>
+          <StageTierInputs
+            prefix={'overview-tier-' + tournament.footballDataCode}
+            stageTiers={draft}
+            onChange={(code, value) => setDraft({ ...draft, [code]: value })}
+          />
+          <div className="flex gap-2">
+            <Button size="xs" onClick={save}>
+              Save stage liquidity
+            </Button>
+            <Button
+              size="xs"
+              color="gray-outline"
+              onClick={() => setDraft(undefined)}
+            >
+              Cancel
+            </Button>
+          </div>
+        </>
+      )}
+      {message && (
+        <p role="status" className="text-ink-600 text-xs">
+          {message}
+        </p>
+      )}
+    </div>
   )
 }
