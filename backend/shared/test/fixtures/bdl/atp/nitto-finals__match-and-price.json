@@ -1,0 +1,38 @@
+{
+  "match": {
+    "id": 4765975,
+    "season": 2026,
+    "round": "F",
+    "scheduled_time": "2026-11-22T17:00:00.000Z",
+    "match_status": "scheduled",
+    "status_state": "scheduled",
+    "set_scores": [],
+    "is_live": false,
+    "player1_game_score": null,
+    "player2_game_score": null,
+    "server": null,
+    "tournament": {
+      "id": 529,
+      "name": "Nitto ATP Finals",
+      "location": "Turin",
+      "season": 2026,
+      "category": "ATP Finals",
+      "start_date": "2026-11-15",
+      "end_date": "2026-11-22"
+    },
+    "player1": {
+      "id": 3,
+      "full_name": "Alexander Zverev"
+    },
+    "player2": {
+      "id": 1,
+      "full_name": "Carlos Alcaraz"
+    },
+    "winner": null
+  },
+  "odds": {
+    "match_id": 4765975,
+    "updated_at": "2026-11-22T19:15:35.302Z"
+  },
+  "provenance": "Recorded match fields and quote timestamp only. Numeric odds, vendor and raw response omitted."
+}

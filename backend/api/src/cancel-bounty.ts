@@ -29,6 +29,12 @@ export const cancelbounty = authEndpoint(async (req, auth) => {
     (contract.creatorId !== auth.uid && !isAdminId(auth.uid))
   )
     throw new APIError(403, 'You are not allowed to cancel this bounty')
+  // Cancelling someone else's bounty is an admin power: signed-in session only.
+  if (contract.creatorId !== auth.uid && auth.creds.kind !== 'jwt')
+    throw new APIError(
+      403,
+      "Sign in on the website to cancel someone else's bounty."
+    )
 
   if (contract.bountyLeft <= 0)
     throw new APIError(403, 'Bounty already fully dispersed')

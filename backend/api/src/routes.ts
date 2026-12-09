@@ -6,6 +6,7 @@ import {
   getSocialPost,
   getSocialLikers,
 } from './social-posts'
+import { repostSocialPost, setSocialThreadSubscription } from './social-sharing'
 import { createPublicChatMessage } from 'api/create-public-chat-message'
 import { createuser } from 'api/create-user'
 import { getActiveUserManaStats } from 'api/get-active-user-mana-stats'
@@ -103,6 +104,7 @@ import { getPerpPositions } from './get-perp-positions'
 import { getPerpQuote } from './get-perp-quote'
 import { internalPerpBroadcast } from './internal-perp-broadcast'
 import { internalSportsBroadcast } from './internal-sports-broadcast'
+import { internalSportsCorrection } from './internal-sports-correction'
 import { getPerpFundingEvents } from './get-perp-funding-events'
 import { getPerpEvents } from './get-perp-events'
 import {
@@ -134,6 +136,7 @@ import { getContract } from './get-contract'
 import { getContractAnswers } from './get-contract-answers'
 import { getContractTopics } from './get-contract-topics'
 import { getCurrentPrivateUser } from './get-current-private-user'
+import { createPersonalApiKey, getApiKeyStatus } from './api-key'
 import { getDailyChangedMetricsAndContracts } from './get-daily-changed-metrics-and-contracts'
 import { getDashboardFromSlug } from './get-dashboard-from-slug'
 import { getFollowedGroups } from './get-followed-groups'
@@ -186,6 +189,7 @@ import { addOrRemoveReaction } from './reaction'
 import { refreshAllClients } from './refresh-all-clients'
 import { removeBoost } from './remove-boost'
 import { removeLiquidity } from './remove-liquidity'
+import { getLiquidityWithdrawalPreview } from './get-liquidity-withdrawal-preview'
 import { resolveMarket } from './resolve-market'
 import { savePredicleResult } from './save-predictle-result'
 import { saveTwitchCredentials } from './save-twitch-credentials'
@@ -208,6 +212,8 @@ import { updateNotifSettings } from './update-notif-settings'
 import { updatePrivateUser } from './update-private-user'
 import { setJobInterest } from './set-job-interest'
 import { getJobInterest } from './get-job-interest'
+import { setJobApplied } from './set-job-applied'
+import { adminJobAlert } from './admin-job-alert'
 import { getMnxInviteLink } from './get-mnx-invite-link'
 
 import { createCategory } from './create-category'
@@ -244,16 +250,32 @@ import { adminDeletePrizeClaim } from './admin-delete-prize-claim'
 import { adminGetManaSales } from './admin-get-mana-sales'
 import { adminGetTopWhaleUsers } from './admin-get-top-whale-users'
 import { adminGetNewUsers } from './admin-get-new-users'
+import {
+  adminSportsLeagueAutomation,
+  adminSetSportsLeagueAutomation,
+} from './admin-sports-league-automation'
+import {
+  adminSportsCreationSettings,
+  adminSetSportsCreationBudget,
+  adminCreateBdlMarkets,
+} from './admin-sports-bdl'
+import { adminSportsBdlCompetitions } from './admin-sports-bdl-competitions'
 import { adminSportsFixtures } from './admin-sports-fixtures'
 import { adminSportsCreateMarkets } from './admin-sports-create-markets'
 import { adminSportsCreateOddsMarkets } from './admin-sports-create-odds-markets'
 import { adminSportsCreateF1Markets } from './admin-sports-create-f1-markets'
+import { adminSportsBdlAttention } from './admin-sports-bdl-attention'
+import { adminSportsProviderUsage } from './admin-sports-provider-usage'
 import { linkMarket, unlinkMarket } from './link-market'
 import { getMarketLinksHandler } from './get-market-links'
 import {
   adminSportsCompetitionSwitches,
   adminSportsSetCompetitionSwitch,
 } from './admin-sports-competition-switches'
+import {
+  adminSportsKickoffLiquidity,
+  adminSportsSetKickoffLiquidityMode,
+} from './admin-sports-kickoff-liquidity'
 import {
   adminSportsScorePolling,
   adminSportsSetScorePolling,
@@ -416,6 +438,8 @@ export const handlers: { [k in APIPath]: APIHandler<k> } = {
   'market/:contractId/resolve': resolveMarket,
   'market/:contractId/add-liquidity': addLiquidity,
   'market/:contractId/remove-liquidity': removeLiquidity,
+  'market/:contractId/liquidity-withdrawal-preview':
+    getLiquidityWithdrawalPreview,
   'market/:contractId/add-bounty': addBounty,
   'market/:contractId/award-bounty': awardBounty,
   'market/:contractId/answer': createAnswerCPMM,
@@ -440,6 +464,8 @@ export const handlers: { [k in APIPath]: APIHandler<k> } = {
   'me/delete': deleteMe,
   'me/private': getCurrentPrivateUser,
   'me/private/update': updatePrivateUser,
+  'me/api-key': getApiKeyStatus,
+  'me/api-key/create': createPersonalApiKey,
   'get-user-private-data': getUserPrivateData,
   'user/by-id/:id': getUserById,
   'user/by-id/:id/lite': getLiteUser,
@@ -458,6 +484,8 @@ export const handlers: { [k in APIPath]: APIHandler<k> } = {
   'update-notif-settings': updateNotifSettings,
   'set-job-interest': setJobInterest,
   'get-job-interest': getJobInterest,
+  'set-job-applied': setJobApplied,
+  'admin-job-alert': adminJobAlert,
   'get-mnx-invite-link': getMnxInviteLink,
   headlines: getHeadlines,
   'politics-headlines': getPoliticsHeadlines,
@@ -508,6 +536,7 @@ export const handlers: { [k in APIPath]: APIHandler<k> } = {
   'get-perp-quote': getPerpQuote,
   'internal-perp-broadcast': internalPerpBroadcast,
   'internal-sports-broadcast': internalSportsBroadcast,
+  'internal-sports-correction': internalSportsCorrection,
   'get-perp-funding-events': getPerpFundingEvents,
   'get-perp-events': getPerpEvents,
   'get-perp-suggestions': getPerpSuggestions,
@@ -600,6 +629,8 @@ export const handlers: { [k in APIPath]: APIHandler<k> } = {
   'get-social-posts': getSocialPosts,
   'get-social-post': getSocialPost,
   'get-social-likers': getSocialLikers,
+  'repost-social-post': repostSocialPost,
+  'set-social-thread-subscription': setSocialThreadSubscription,
   'create-post': createPost,
   'update-post': updatePost,
   'update-post-comment': updatePostComment,
@@ -659,11 +690,21 @@ export const handlers: { [k in APIPath]: APIHandler<k> } = {
   'admin-sports-create-markets': adminSportsCreateMarkets,
   'admin-sports-create-odds-markets': adminSportsCreateOddsMarkets,
   'admin-sports-create-f1-markets': adminSportsCreateF1Markets,
+  'admin-sports-bdl-attention': adminSportsBdlAttention,
+  'admin-sports-provider-usage': adminSportsProviderUsage,
   'link-market': linkMarket,
   'unlink-market': unlinkMarket,
   'get-market-links': getMarketLinksHandler,
+  'admin-sports-league-automation': adminSportsLeagueAutomation,
+  'admin-set-sports-league-automation': adminSetSportsLeagueAutomation,
+  'admin-sports-creation-settings': adminSportsCreationSettings,
+  'admin-sports-set-creation-budget': adminSetSportsCreationBudget,
+  'admin-sports-create-bdl-markets': adminCreateBdlMarkets,
+  'admin-sports-bdl-competitions': adminSportsBdlCompetitions,
   'admin-sports-competition-switches': adminSportsCompetitionSwitches,
   'admin-sports-set-competition-switch': adminSportsSetCompetitionSwitch,
+  'admin-sports-kickoff-liquidity': adminSportsKickoffLiquidity,
+  'admin-sports-set-kickoff-liquidity-mode': adminSportsSetKickoffLiquidityMode,
   'admin-sports-score-polling': adminSportsScorePolling,
   'admin-sports-set-score-polling': adminSportsSetScorePolling,
   'sports-markets': sportsMarkets,

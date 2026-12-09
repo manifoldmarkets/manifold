@@ -613,7 +613,8 @@ const useMyPositions = (userId: string | undefined, perps: PerpContract[]) => {
 }
 
 // Recent trades across every perp, newest first, in one request. API-key
-// (bot) trades and funding ticks are excluded — this is the human tape.
+// (bot) trades, partial ADL trims and funding ticks are excluded — this is the
+// human tape.
 type ActivityEvent = APIResponse<'get-perp-events'>[number]
 const ACTIVITY_TYPES = new Set(['open', 'add', 'close', 'liquidation', 'adl'])
 const useRecentActivity = (perps: PerpContract[]) => {

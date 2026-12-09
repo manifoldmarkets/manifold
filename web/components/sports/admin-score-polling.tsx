@@ -1,3 +1,6 @@
+import type { BdlLeagueKey } from 'common/bdl/leagues'
+import { isSportsBdlEnabled } from 'common/bdl/rollout'
+import { AdminBdlPolling } from './admin-bdl-polling'
 import Link from 'next/link'
 import { useState } from 'react'
 import toast from 'react-hot-toast'
@@ -5,6 +8,7 @@ import toast from 'react-hot-toast'
 import { ENV } from 'common/envs/constants'
 import { SPORT_LEAGUE_LABEL, SPORTS_CALENDAR } from 'common/sports-calendar'
 import {
+  BDL_LIVE_INTERVALS,
   creditsPerDay,
   FINALS_INTERVALS,
   LIVE_INTERVALS,
@@ -23,17 +27,27 @@ type Pending = Record<string, number | null>
 
 // How often the resolver asks The Odds API for scores, and what it spends.
 // Changes apply on the scheduler's next 10-second tick.
-export function AdminScorePolling() {
-  const { data, refresh } = useAPIGetter('admin-sports-score-polling', {})
+export function AdminScorePolling({
+  provider,
+  league,
+  onPendingChange,
+}: {
+  onPendingChange?: (delta: 1 | -1) => void
+  league?: BdlLeagueKey
+  provider?: 'bdl' | 'other'
+}) {
+  const { data, error, refresh } = useAPIGetter(
+    'admin-sports-score-polling',
+    {}
+  )
   // Each setting saves on its own: while one is in flight its select shows
   // the value asked for and is disabled, and the others still work. A select
   // stays disabled until its own save lands, so two saves on one target
   // can't overtake each other.
   const [pending, setPending] = useState<Pending>({})
 
-  if (!data) return <LoadingIndicator />
-
   const save = async (target: string, intervalSeconds: number | null) => {
+    onPendingChange?.(1)
     setPending((p) => ({ ...p, [target]: intervalSeconds }))
     try {
       await api('admin-sports-set-score-polling', { target, intervalSeconds })
@@ -42,11 +56,55 @@ export function AdminScorePolling() {
       toast.error(e instanceof Error ? e.message : String(e))
     } finally {
       setPending(({ [target]: _done, ...rest }) => rest)
+      onPendingChange?.(-1)
     }
   }
 
+  const bdlPanel = provider !== 'other' && isSportsBdlEnabled() && (
+    <AdminBdlPolling
+      selectedLeague={league}
+      showPhases={provider !== 'bdl'}
+      leagues={data?.leagues}
+      pending={pending}
+      save={save}
+    />
+  )
+  if (provider === 'bdl')
+    return (
+      <Col className="gap-3">
+        {bdlPanel}
+        {data && (
+          <GamesNow
+            data={{
+              ...data,
+              games: data.games.filter((g) =>
+                league
+                  ? g.leagueKey === league
+                  : g.leagueKey && g.leagueKey !== 'f1'
+              ),
+            }}
+            pending={pending}
+            save={save}
+          />
+        )}
+      </Col>
+    )
+  if (!data && !isSportsBdlEnabled()) return <LoadingIndicator />
+  if (!data)
+    return (
+      <Col className="gap-4">
+        {bdlPanel}
+        {error ? (
+          <p>Score polling settings unavailable.</p>
+        ) : (
+          <LoadingIndicator />
+        )}
+      </Col>
+    )
+
   return (
     <Col className="gap-6">
+      {bdlPanel}
       <Credits usage={data.usage} />
       <Col className="gap-1">
         <label className="text-ink-800 flex items-center gap-2 text-sm font-medium">
@@ -95,7 +153,20 @@ export function AdminScorePolling() {
           with live scores off. Every 30 minutes once a game is 3 hours overdue.
         </span>
       </Row>
-      <GamesNow data={data} pending={pending} save={save} />
+      <GamesNow
+        data={
+          provider === 'other'
+            ? {
+                ...data,
+                games: data.games.filter(
+                  (g) => !g.leagueKey || g.leagueKey === 'f1'
+                ),
+              }
+            : data
+        }
+        pending={pending}
+        save={save}
+      />
     </Col>
   )
 }
@@ -261,15 +332,23 @@ function GamesNow(props: {
         Games on now or in the next 12 hours
       </span>
       <span className="text-ink-500 text-xs">
-        Speed up one big game without changing its sport. It costs the same as
-        changing the whole league, but only while that game is on.
+        {isSportsBdlEnabled()
+          ? 'Override the live score interval for one game.'
+          : 'Speed up one big game without changing its sport. It costs the same as changing the whole league, but only while that game is on.'}
       </span>
       {data.games.length === 0 && (
         <span className="text-ink-500 text-sm">No games in that window.</span>
       )}
       {data.games.map((g) => {
         const target = pollingTarget.game(g.contractId)
-        const follows = g.sport ? sportSeconds[g.sport] : undefined
+        const league = g.leagueKey
+          ? data.leagues?.find((row) => row.leagueKey === g.leagueKey)
+          : undefined
+        const follows = g.leagueKey
+          ? league?.intervalSeconds
+          : g.sport
+          ? sportSeconds[g.sport]
+          : undefined
         const override = target in pending ? pending[target] : g.overrideSeconds
         return (
           <Row
@@ -289,6 +368,9 @@ function GamesNow(props: {
               className="text-ink-900 hover:text-primary-700 min-w-0 flex-1 truncate"
             >
               {g.question}
+              {g.leagueKey && (
+                <span className="text-ink-600 ml-1 text-xs">BDL</span>
+              )}
             </Link>
             <select
               aria-label={`Live score interval for ${g.question}`}
@@ -303,10 +385,14 @@ function GamesNow(props: {
               }
             >
               <option value="">
-                Same as sport
-                {follows !== undefined ? ` (${intervalLabel(follows)})` : ''}
+                {g.leagueKey ? 'Same as BDL league' : 'Same as sport'}
+                {follows !== undefined
+                  ? ` (${league?.isDefault ? 'Auto, ' : ''}${intervalLabel(
+                      follows
+                    )})`
+                  : ''}
               </option>
-              {LIVE_INTERVALS.map((i) => (
+              {(g.leagueKey ? BDL_LIVE_INTERVALS : LIVE_INTERVALS).map((i) => (
                 <option key={i} value={i}>
                   {intervalLabel(i)}
                 </option>

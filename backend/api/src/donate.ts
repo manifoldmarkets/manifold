@@ -1,6 +1,6 @@
 import { type APIHandler } from './helpers/endpoint'
 import { charities } from 'common/charity'
-import { APIError } from 'api/helpers/endpoint'
+import { APIError, requireSignedInSession } from 'api/helpers/endpoint'
 import { runTxnInBetQueue } from 'shared/txn/run-txn'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
 import { MIN_CASH_DONATION } from 'common/envs/constants'
@@ -10,6 +10,8 @@ import { onlyUsersWhoCanPerformAction } from './helpers/rate-limit'
 export const donate: APIHandler<'donate'> = onlyUsersWhoCanPerformAction(
   'trade',
   async ({ amount, to }, auth) => {
+    // Donations spend redeemable prize cash.
+    requireSignedInSession(auth, 'donate prize cash')
     const charity = charities.find((c) => c.id === to)
     if (!charity) throw new APIError(404, 'Charity not found')
 

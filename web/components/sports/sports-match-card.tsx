@@ -98,6 +98,8 @@ export type SportsMatch = {
   teamAAnswerId?: string
   teamBAnswerId?: string
   drawAnswerId?: string
+  /** The third outcome's name where it isn't a plain draw (UFC: "Draw/NC"). */
+  drawLabel?: string
 }
 
 function OutcomeRow({
@@ -376,7 +378,7 @@ export function SportsMatchCard({ match }: { match: SportsMatch }) {
     ...(drawPos
       ? [
           {
-            name: 'Draw',
+            name: match.drawLabel ?? 'Draw',
             color: SPORTS_COLORS.draw,
             amount: drawPos.invested,
             profit: drawPos.profit,
@@ -395,7 +397,7 @@ export function SportsMatchCard({ match }: { match: SportsMatch }) {
                 : b.answerId === match.teamBAnswerId
                 ? match.teamB.name
                 : b.answerId === match.drawAnswerId
-                ? 'Draw'
+                ? match.drawLabel ?? 'Draw'
                 : null
             return name
               ? {
@@ -552,7 +554,7 @@ export function SportsMatchCard({ match }: { match: SportsMatch }) {
           />
           {(match.hasDraw ?? true) && (
             <OutcomeRow
-              name="Draw"
+              name={match.drawLabel ?? 'Draw'}
               prob={probs.draw}
               isWinner={resolved && match.winner === 'draw'}
               isDraw
@@ -560,7 +562,9 @@ export function SportsMatchCard({ match }: { match: SportsMatch }) {
               teamColor={SPORTS_COLORS.draw}
               winnerColor={match.winner === 'draw' ? winnerColor : undefined}
               onClick={!resolved ? () => setBetOutcome('draw') : undefined}
-              hasPosition={userData.positions.some((p) => p.name === 'Draw')}
+              hasPosition={userData.positions.some(
+                (p) => p.name === (match.drawLabel ?? 'Draw')
+              )}
             />
           )}
           <OutcomeRow
@@ -649,7 +653,7 @@ export function PastMatchCard({ match }: { match: SportsMatch }) {
       ? match.teamA.name
       : match.winner === 'teamB'
       ? match.teamB.name
-      : 'Draw'
+      : match.drawLabel ?? 'Draw'
 
   return (
     <Link

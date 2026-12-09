@@ -5,6 +5,12 @@ import { PROD_CONFIG } from 'common/envs/prod'
 import { isProd } from 'shared/utils'
 
 export const getsupabasetoken = authEndpoint(async (_req, auth) => {
+  // The token lets its holder read the user's private_users row (RLS checks
+  // its sub), which includes their API key. Minting one from an API key would
+  // let a stolen key outlive a key reset by a day and read the new key.
+  if (auth.creds.kind !== 'jwt') {
+    throw new APIError(403, 'Supabase tokens require a signed-in session.')
+  }
   const jwtSecret = process.env.SUPABASE_JWT_SECRET
   if (jwtSecret == null) {
     throw new APIError(500, "No SUPABASE_JWT_SECRET; couldn't sign token.")

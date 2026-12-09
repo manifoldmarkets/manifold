@@ -318,6 +318,8 @@ function BoardPanel(props: {
   return (
     <LeaderboardPanel
       {...rest}
+      // Whole names, ellipsed only where the column runs out of room.
+      shortNames={false}
       // An empty board reads as the empty text, not a bare table.
       entries={
         entries && entries.length > 0
