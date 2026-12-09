@@ -44,9 +44,8 @@ export const updatedashboard = authEndpoint(async (req, auth) => {
       throw new APIError(404, 'Dashboard not found, or you cannot edit it')
     }
 
-    await updateDashboardGroups(dashboardId, topics, txn)
-
-    return dashboard
+    const savedTopics = await updateDashboardGroups(dashboardId, topics, txn)
+    return { ...dashboard, topics: savedTopics }
   })
 
   track(auth.uid, 'update-dashboard', {
@@ -59,6 +58,5 @@ export const updatedashboard = authEndpoint(async (req, auth) => {
   await revalidateStaticProps(`/news/${updatedDashboard.slug}`)
   await revalidateStaticProps(`/politics/${updatedDashboard.slug}`)
 
-  // return updated dashboard
-  return { updateDashboard: { ...updatedDashboard, topics } }
+  return { updateDashboard: updatedDashboard }
 })

@@ -29,4 +29,5 @@ export const updateDashboardGroups = async (
     )
     await txn.none(query)
   }
+  return ids
 }

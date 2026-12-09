@@ -187,7 +187,7 @@ beforeAll(async () => {
     create table groups (id text primary key);
     create table dashboards (
       id text primary key default gen_random_uuid()::text,
-      slug text not null,
+      slug text not null unique,
       creator_id text not null,
       title text,
       items jsonb,
@@ -260,11 +260,12 @@ describe('updating a dashboard', () => {
     expect(await topicsOf(id)).toEqual(['politics', 'sports'])
   })
 
-  test('the same topic twice is saved once', async () => {
+  test('returns and saves each topic once', async () => {
     const id = await addDashboard([])
-    expect((await update(CREATOR, id, ['tech', 'tech', 'sports'])).ok).toBe(
-      true
-    )
+    const result = await update(CREATOR, id, ['tech', 'tech', 'sports'])
+    expect(result.body).toMatchObject({
+      updateDashboard: { topics: ['tech', 'sports'] },
+    })
     expect(await topicsOf(id)).toEqual(['sports', 'tech'])
   })
 
@@ -315,6 +316,37 @@ describe('creating a dashboard', () => {
     const id = String(result.body?.id)
     expect(await titleOf(id)).toBe('A new board')
     expect(await topicsOf(id)).toEqual(['politics', 'tech'])
+  })
+
+  test('retries when another creator takes the slug after the check', async () => {
+    const title = 'Shared board'
+    const read = client.manyOrNone
+    const check = jest.spyOn(client, 'manyOrNone').mockImplementationOnce(
+      async (sql, params) => {
+        const rows = await read(sql, params)
+        await db.query(
+          `insert into dashboards (slug, creator_id, title) values ($1, $2, $3)`,
+          ['shared-board', CREATOR, title]
+        )
+        return rows
+      }
+    )
+    const result = await create(STRANGER, title, ['tech'])
+    check.mockRestore()
+
+    expect(result).toHaveProperty(
+      'body.slug',
+      expect.stringMatching(/^shared-board-[a-z0-9]{8}$/i)
+    )
+    const { rows } = await db.query(
+      `select id, creator_id, slug from dashboards where title = $1 order by slug`,
+      [title]
+    )
+    expect(rows).toEqual([
+      { id: expect.any(String), creator_id: CREATOR, slug: 'shared-board' },
+      { id: result.body?.id, creator_id: STRANGER, slug: result.body?.slug },
+    ])
+    expect(await topicsOf(String(result.body?.id))).toEqual(['tech'])
   })
 
   test('a topic that does not exist fails the creation and leaves no dashboard behind', async () => {

@@ -8,6 +8,8 @@ import { updateDashboardGroups } from 'shared/supabase/dashboard'
 import { MAX_DASHBOARD_TITLE_LENGTH } from 'common/dashboard'
 import { getUser, log } from 'shared/utils'
 
+const MAX_SLUG_ATTEMPTS = 5
+
 const schema = z
   .object({
     title: z.string().min(1).max(MAX_DASHBOARD_TITLE_LENGTH),
@@ -22,15 +24,11 @@ export const createdashboard = authEndpoint(async (req, auth) => {
   log('creating dashboard')
   const pg = createSupabaseDirectClient()
 
-  let slug = slugify(title)
-  const data = await pg.manyOrNone(
+  const baseSlug = slugify(title)
+  const existing = await pg.manyOrNone(
     `select slug from dashboards where slug = $1`,
-    [slug]
+    [baseSlug]
   )
-
-  if (data && data.length > 0) {
-    slug = `${slug}-${randomString(8)}`
-  }
 
   const user = await getUser(auth.uid)
   if (!user) {
@@ -39,24 +37,35 @@ export const createdashboard = authEndpoint(async (req, auth) => {
 
   // The dashboard and its topics are created together: if a topic cannot be
   // added, no half-made dashboard is left behind holding the slug.
-  const { id } = await pg.tx(async (txn) => {
-    const dashboard = await txn.one<{ id: string }>(
-      `insert into dashboards(slug, creator_id, title, items, creator_username, creator_name, creator_avatar_url)
-      values ($1, $2, $3,$4, $5, $6, $7)
-      returning id, slug`,
-      [
-        slug,
-        auth.uid,
-        title,
-        JSON.stringify(items),
-        user.username,
-        user.name,
-        user.avatarUrl,
-      ]
+  return pg.tx(async (txn) => {
+    for (let attempt = 0; attempt < MAX_SLUG_ATTEMPTS; attempt++) {
+      const slug =
+        attempt === 0 && existing.length === 0
+          ? baseSlug
+          : `${baseSlug}-${randomString(8)}`
+      const dashboard = await txn.oneOrNone<{ id: string; slug: string }>(
+        `insert into dashboards(slug, creator_id, title, items, creator_username, creator_name, creator_avatar_url)
+         values ($1, $2, $3, $4, $5, $6, $7)
+         on conflict (slug) do nothing
+         returning id, slug`,
+        [
+          slug,
+          auth.uid,
+          title,
+          JSON.stringify(items),
+          user.username,
+          user.name,
+          user.avatarUrl,
+        ]
+      )
+      if (dashboard) {
+        await updateDashboardGroups(dashboard.id, topics, txn)
+        return dashboard
+      }
+    }
+    throw new APIError(
+      500,
+      `Could not create a unique dashboard slug after ${MAX_SLUG_ATTEMPTS} attempts`
     )
-    await updateDashboardGroups(dashboard.id, topics, txn)
-    return dashboard
   })
-
-  return { id: id, slug: slug }
 })
