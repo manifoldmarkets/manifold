@@ -1,4 +1,4 @@
-import { databaseOracleClock } from './oracle-clock'
+import { databaseOracleClock, isOracleClockError } from './oracle-clock'
 import type { SupabaseDirectClient } from './supabase/init'
 
 const pgWith = (one: () => Promise<unknown>) =>
@@ -19,6 +19,23 @@ describe('database oracle clock', () => {
     await expect(
       databaseOracleClock(pgWith(async () => ({ ms })))()
     ).rejects.toThrow(/Invalid database clock/)
+  })
+
+  it('marks every failure as the clock’s, for feeds that share one read', async () => {
+    const failed = databaseOracleClock(
+      pgWith(async () => {
+        throw new Error('Connection terminated unexpectedly')
+      })
+    )()
+    await expect(failed).rejects.toThrow(
+      'Database clock read failed: Connection terminated unexpectedly'
+    )
+    const error = await failed.catch((e: unknown) => e)
+    expect(isOracleClockError(error)).toBe(true)
+    const invalid = await databaseOracleClock(
+      pgWith(async () => ({ ms: NaN }))
+    )().catch((e: unknown) => e)
+    expect(isOracleClockError(invalid)).toBe(true)
   })
 
   it('fails a read that hangs instead of holding the poll', async () => {

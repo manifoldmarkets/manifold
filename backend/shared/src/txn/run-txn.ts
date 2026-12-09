@@ -42,9 +42,19 @@ export async function runTxnInBetQueue(
 export async function runTxnOutsideBetQueueIgnoringBalance(
   pgTransaction: SupabaseTransaction,
   data: TxnData,
-  affectsProfit = false
+  affectsProfit = false,
+  // A transaction owner can collect updates and publish only after commit.
+  onUserUpdates: (updates: UserUpdate[]) => void = broadcastUserUpdates
 ) {
-  return await runTxnInternal(pgTransaction, data, affectsProfit, false, false)
+  return await runTxnInternal(
+    pgTransaction,
+    data,
+    affectsProfit,
+    false,
+    false,
+    false,
+    onUserUpdates
+  )
 }
 
 export async function runAdminTxnOutsideBetQueue(

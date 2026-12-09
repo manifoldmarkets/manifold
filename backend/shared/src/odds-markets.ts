@@ -9,7 +9,7 @@
  * separate registry to keep in sync.
  */
 
-import { groupBy, uniq } from 'lodash'
+import { groupBy, isEqual, uniq } from 'lodash'
 import { SupabaseDirectClient } from 'shared/supabase/init'
 import {
   contractColumnsToSelect,
@@ -24,6 +24,13 @@ import { resolveMarketHelper } from 'shared/resolve-market-helpers'
 import { scoreUpdatedTime } from 'common/sports-score-freshness'
 import { publishSportsLiveScore } from 'shared/publish-sports-live-score'
 import { updateSportsScore } from './update-sports-score'
+import {
+  createFailureTracker,
+  DIGEST_TAG,
+  isProviderAuthFailure,
+  isSerializationFailure,
+  retrySerializationFailures,
+} from './ops-alerts'
 import {
   createSportsContract,
   ensureOfficialGroup,
@@ -71,6 +78,7 @@ import {
 import { sportTagIds } from 'common/sports-schedule'
 import {
   CPMMMultiContract,
+  isMultiCpmm,
   MarketContract,
   MULTI_CPMM_MECHANISMS_SQL,
 } from 'common/contract'
@@ -107,6 +115,12 @@ const LIQUIDITY_TIER = 1000
 export const MAX_NEW_MARKETS_PER_RUN = 25
 /** An unresolved game this long after close gets an error log. */
 const ATTENTION_AFTER_MS = 3 * HOUR_MS
+// A market whose writes keep losing serialization races or deadlocks (after
+// the in-run retries) emails once it has kept failing for 15 minutes.
+const settlementFailures = createFailureTracker({
+  label: '[sports-odds-resolve] settlement of',
+  afterMs: 15 * MINUTE_MS,
+})
 /**
  * A game kicking off sooner than this isn't created: a pregame line that
  * close to kickoff isn't worth opening, and the margin covers the time a run
@@ -852,9 +866,10 @@ export async function pollOddsScoresAndResolve(
     } catch (e) {
       if (!isCurrent()) return stats
       state.failures[sportKey] = (state.failures[sportKey] ?? 0) + 1
-      log(
-        `[sports-odds-resolve] scores for ${sportKey} failed (${state.failures[sportKey]} in a row): ${e}`
-      )
+      const line = `[sports-odds-resolve] scores for ${sportKey} failed (${state.failures[sportKey]} in a row): ${e}`
+      // A refused key or plan (401, 403) needs a person now.
+      if (isProviderAuthFailure(e)) log.error(line)
+      else log(line)
       stats.errors += games.length
       continue
     }
@@ -878,7 +893,9 @@ export async function pollOddsScoresAndResolve(
         scores = await getScores(sportKey, { finishedDays: LOOKBACK_DAYS })
       } catch (e) {
         if (!isCurrent()) return stats
-        log(`[sports-odds-resolve] finished games for ${sportKey} failed: ${e}`)
+        const line = `[sports-odds-resolve] finished games for ${sportKey} failed: ${e}`
+        if (isProviderAuthFailure(e)) log.error(line)
+        else log(line)
       }
     }
     if (!isCurrent()) return stats
@@ -913,6 +930,7 @@ export async function pollOddsScoresAndResolve(
           }
           resolved.add(id)
           stats.resolved++
+          settlementFailures.succeed(id)
         } else if (
           score.scores &&
           score.scores.length > 0 &&
@@ -931,6 +949,7 @@ export async function pollOddsScoresAndResolve(
             continue
           }
           stats.live++
+          settlementFailures.succeed(id)
         } else {
           stats.pending++
         }
@@ -984,18 +1003,37 @@ async function withGameReservation<T>(
       },
       mutate: async (mutation) => {
         try {
-          return await mutation()
+          // A serialization failure or deadlock rolled the work back: the
+          // score write is one guarded statement, and the resolution one
+          // serializable transaction that pays, notifies and broadcasts only
+          // after it commits. So it runs again at once, from a fresh read.
+          // Not once the resolution has committed: a post-commit step failed
+          // then, and a second resolution would only be refused.
+          return await retrySerializationFailures(mutation, {
+            canRetry: () =>
+              isCurrent() && details.stage !== 'resolution-post-commit',
+            onRetry: (error, attempt) =>
+              log.warn(
+                `[sports-odds-resolve] ${id}: serialization failure; run=${runId} stage=${
+                  details.stage
+                }. Trying again (try ${attempt + 1} of 3). ${error}`,
+                DIGEST_TAG
+              ),
+          })
         } catch (error) {
-          // Match the pool's warning severity for routine serialization retries.
+          // After the resolution committed, a failure is in a post-commit
+          // step that won't run again: it emails at once, below.
           if (
-            typeof error === 'object' &&
-            error !== null &&
-            'code' in error &&
-            error.code === '40001'
+            isSerializationFailure(error) &&
+            details.stage !== 'resolution-post-commit'
           ) {
-            log.warn(
+            settlementFailures.fail(
+              id,
               `[sports-odds-resolve] ${id}: serialization failure; run=${runId} stage=${details.stage}. Later ticks may retry. ${error}`
             )
+          } else if (error instanceof FinalChangedError) {
+            // Nothing was written: the next poll reads the final again.
+            log.warn(`[sports-odds-resolve] ${error.message}`, DIGEST_TAG)
           } else {
             log.error(
               `[sports-odds-resolve] ${id}: helper rejected; run=${runId} stage=${details.stage}. Later ticks may retry through guarded writes and transactional resolution; rejection does not prove rollback. ${error}`
@@ -1130,6 +1168,14 @@ async function finishGame(
     sportsLiveUpdatedTime: Date.now(),
     sportsScoreUpdatedTime: scoreUpdatedTime(score.last_update, Date.now()),
   }
+  // The final this run stores, and the only one it may pay from.
+  const observed: StoredFinal = {
+    eventId: d.sportsEventId,
+    sportKey: game.sportKey,
+    home,
+    away,
+    at: patch.sportsLiveUpdatedTime,
+  }
   if (!run.isCurrent()) return
   const written = await writeScorePatch(pg, contract.id, patch, run)
   if (!written || !run.isCurrent()) return
@@ -1156,13 +1202,84 @@ async function finishGame(
   if (!run.isCurrent()) return
   run.setStage('resolution-connection')
   await run.mutate(() =>
-    resolveMarketHelper(multi, creator, creator, args, (transactionState) => {
-      run.setStage(
-        transactionState === 'started'
-          ? 'resolution-transaction'
-          : 'resolution-post-commit'
-      )
-    })
+    resolveMarketHelper(
+      multi,
+      creator,
+      creator,
+      args,
+      (transactionState) => {
+        run.setStage(
+          transactionState === 'started'
+            ? 'resolution-transaction'
+            : 'resolution-post-commit'
+        )
+      },
+      // The winner was mapped from reads outside the transaction, and an
+      // in-run retry reuses it after a backoff. So each try derives it again
+      // from the row it has locked: the same event, still the final this run
+      // stored, and the answers as they are now. If any of it changed (a
+      // corrected final stored by another writer, a renamed answer), resolve
+      // nothing; the next poll reads the final again.
+      (locked) => {
+        if (!isEqual(lockedFinalResolution(locked, observed), args))
+          throw new FinalChangedError(contract.id)
+      }
+    )
   )
   return true
+}
+
+type StoredFinal = {
+  eventId: string
+  sportKey: string
+  home: number
+  away: number
+  // sportsLiveUpdatedTime of the write: updateSportsScore applies only newer
+  // ones, so a later observation always changes it.
+  at: number
+}
+
+class FinalChangedError extends Error {
+  constructor(contractId: string) {
+    super(
+      `${contractId}: the final or the answers changed since this run read them; resolving nothing, the next poll reads the final again`
+    )
+    this.name = 'FinalChangedError'
+  }
+}
+
+/**
+ * How a game resolves from the market's row as a resolution transaction has
+ * locked it, or null unless that row still holds the final this run stored:
+ * the same event, FINISHED, the same scores and the same observation time.
+ * The winner comes from those stored scores, never from the payload.
+ */
+export function lockedFinalResolution(
+  locked: MarketContract,
+  observed: StoredFinal
+) {
+  if (!isMultiCpmm(locked)) return null
+  const d = locked as unknown as Record<string, unknown>
+  const { sportsHomeScore: home, sportsAwayScore: away } = d
+  if (
+    d.sportsEventId !== observed.eventId ||
+    d.sportsLiveStatus !== 'FINISHED' ||
+    d.sportsLiveUpdatedTime !== observed.at ||
+    home !== observed.home ||
+    away !== observed.away ||
+    typeof home !== 'number' ||
+    typeof away !== 'number' ||
+    !Number.isFinite(home) ||
+    !Number.isFinite(away)
+  )
+    return null
+  const side = home > away ? 'home' : away > home ? 'away' : 'tie'
+  if (side === 'tie' && !canEndLevel(observed.sportKey)) return null
+  const team = (v: unknown) => (typeof v === 'string' ? v : undefined)
+  return gameResolution(
+    locked.answers,
+    side,
+    team(d.sportsHomeTeam),
+    team(d.sportsAwayTeam)
+  )
 }

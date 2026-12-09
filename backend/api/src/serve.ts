@@ -4,6 +4,7 @@ import { loadSecretsToEnv, getServiceAccountCredentials } from 'common/secrets'
 import { LOCAL_DEV, LOCAL_ONLY, log } from 'shared/utils'
 import { METRIC_WRITER } from 'shared/monitoring/metric-writer'
 import { startStallWatchdog } from 'shared/monitoring/stall-watchdog'
+import { startLogCountFlusher } from 'shared/ops-digest'
 import { initCaches } from 'shared/init-caches'
 import { listen as webSocketListen } from 'shared/websockets/server'
 import { app } from './app'
@@ -39,6 +40,8 @@ const startupProcess = async () => {
       : undefined
     await loadSecretsToEnv(credentials)
     log('Secrets loaded.')
+    // For the daily ops digest, which the main scheduler sends.
+    startLogCountFlusher(process.env.READ_ONLY ? 'api-read' : 'api')
   }
 
   log('Starting server <> postgres timeout')

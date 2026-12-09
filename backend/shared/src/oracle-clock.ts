@@ -15,6 +15,20 @@ export const localOracleClock: OracleClock = async () => Date.now()
 // snapshot) in flight.
 const CLOCK_READ_TIMEOUT_MS = 1_000
 
+// A failed, hung or invalid read of the database clock: the database's
+// failure, never a provider's, wherever it surfaces. Classified here, at the
+// source, because the shared xStock and MNX snapshots hand one feed's
+// rejected read to every sibling feed that reuses it, and those siblings
+// never called the clock themselves.
+export class OracleClockError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'OracleClockError'
+  }
+}
+export const isOracleClockError = (error: unknown) =>
+  error instanceof OracleClockError
+
 export const databaseOracleClock =
   (pg: SupabaseDirectClient): OracleClock =>
   async () => {
@@ -23,7 +37,7 @@ export const databaseOracleClock =
       timer = setTimeout(
         () =>
           reject(
-            new Error(
+            new OracleClockError(
               `Database clock read took over ${CLOCK_READ_TIMEOUT_MS}ms`
             )
           ),
@@ -39,8 +53,16 @@ export const databaseOracleClock =
       ])
       // Whole milliseconds: a published point is re-read by its exact stamp.
       if (!Number.isSafeInteger(ms) || ms <= 0)
-        throw new Error(`Invalid database clock reading ${ms}`)
+        throw new OracleClockError(`Invalid database clock reading ${ms}`)
       return ms
+    } catch (error) {
+      throw error instanceof OracleClockError
+        ? error
+        : new OracleClockError(
+            `Database clock read failed: ${
+              error instanceof Error ? error.message : String(error)
+            }`
+          )
     } finally {
       clearTimeout(timer)
     }

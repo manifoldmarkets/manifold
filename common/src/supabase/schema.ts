@@ -2802,6 +2802,48 @@ export type Database = {
           }
         ]
       }
+      ops_log_counts: {
+        Row: {
+          alerted_count: number
+          count: number
+          first_at: string
+          hour: string
+          job: string
+          key: string
+          label: string
+          last_at: string
+          level: string
+          sample: string
+          service: string
+        }
+        Insert: {
+          alerted_count?: number
+          count: number
+          first_at: string
+          hour: string
+          job: string
+          key: string
+          label: string
+          last_at: string
+          level: string
+          sample: string
+          service: string
+        }
+        Update: {
+          alerted_count?: number
+          count?: number
+          first_at?: string
+          hour?: string
+          job?: string
+          key?: string
+          label?: string
+          last_at?: string
+          level?: string
+          sample?: string
+          service?: string
+        }
+        Relationships: []
+      }
       pending_clarifications: {
         Row: {
           applied_time: string | null

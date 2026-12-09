@@ -3,6 +3,9 @@ import { updateSportsScore } from '../update-sports-score'
 import { recordNbaResultCheck } from './nba-result-watch'
 import type { EntrantObservation } from './entrant-markets'
 import type { SupabaseDirectClient } from '../supabase/init'
+import { BdlEntitlementError, BdlServerError } from '../balldontlie-client'
+import { log as monitoringLog } from '../monitoring/log'
+import { readUfcResults } from './ufc-winners'
 jest.mock('../update-sports-score', () => ({ updateSportsScore: jest.fn() }))
 jest.mock('../utils', () => ({ log: { error: jest.fn() } }))
 jest.mock('./nba-result-watch', () => ({
@@ -275,4 +278,52 @@ it('writes the N/A observation for a funded event that never reports a result', 
     }),
     expect.objectContaining({ closeOnFinal: { closeTime: stale.close } })
   )
+})
+
+it('counts a failed UFC results read once, and emails a refused key at once (Codex #12, #14)', async () => {
+  const warn = jest.spyOn(monitoringLog, 'warn')
+  const error = jest.spyOn(monitoringLog, 'error')
+  const lines = (spy: jest.SpyInstance) =>
+    spy.mock.calls.map((c) => String(c[0]))
+  manyOrNone.mockResolvedValue([
+    { ...market, id: 'ufc', eventId: 'bdl:mma:88:1-2', parentId: 88 },
+  ])
+  const down = {
+    get: async () => {
+      throw new BdlServerError(503)
+    },
+    getAll: async () => [],
+  }
+  await pollFundedEntrants(
+    pg,
+    'mma',
+    (group) => readUfcResults(down as never, group as never),
+    '',
+    () => true
+  )
+  // One line, the watch's: the card reader counts nothing for a results read.
+  expect(lines(warn)).toEqual([
+    expect.stringMatching(
+      /^\[sports-bdl\] participant results unavailable for mma 2026-88: .*HTTP 503/
+    ),
+  ])
+  expect(error).not.toHaveBeenCalled()
+
+  manyOrNone.mockResolvedValue([{ ...market, id: 'pga', parentId: 43 }])
+  await pollFundedEntrants(
+    pg,
+    'pga',
+    async () => {
+      throw new BdlEntitlementError()
+    },
+    '',
+    () => true
+  )
+  expect(lines(error)).toEqual([
+    expect.stringMatching(
+      /participant results unavailable for pga 2026-calendar: .*HTTP 401.*\(1 failure\)$/
+    ),
+  ])
+  warn.mockRestore()
+  error.mockRestore()
 })

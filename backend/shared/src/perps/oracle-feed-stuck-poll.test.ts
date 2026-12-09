@@ -40,6 +40,8 @@ function loadJob(source: 'fetchLatest' | 'fetchObservation' = 'fetchLatest') {
   const insertOraclePrices = jest.fn()
   const applyOraclePointToLivePerps = jest.fn()
   const publishOracleObservation = jest.fn()
+  const reportOracleFetchFailure = jest.fn()
+  const reportOracleTickSuccess = jest.fn()
   const pg = { oneOrNone: async () => null }
   const oracleClock = async () => clock
   const databaseOracleClock = jest.fn(() => oracleClock)
@@ -56,7 +58,11 @@ function loadJob(source: 'fetchLatest' | 'fetchObservation' = 'fetchLatest') {
     'common/util/time': { MINUTE_MS },
     'common/perps/oracle': { normalizeOraclePointBatch: jest.fn() },
     'shared/oracle': { insertOraclePrices },
-    'shared/oracle-clock': { databaseOracleClock },
+    'shared/oracle-clock': {
+      databaseOracleClock,
+      isOracleClockError: (e: unknown) =>
+        (e as { name?: string } | null)?.name === 'OracleClockError',
+    },
     'shared/oracle-feeds': {
       ORACLE_FEEDS: [feed],
       isOracleFeedLive: (f: { lifecycle?: unknown }) => f.lifecycle == null,
@@ -69,7 +75,9 @@ function loadJob(source: 'fetchLatest' | 'fetchObservation' = 'fetchLatest') {
     'shared/perps/apply-oracle-point': { applyOraclePointToLivePerps },
     'shared/perps/publish-oracle-observation': {
       publishOracleObservation,
+      reportOracleFetchFailure,
       reportOracleTickFailure: jest.fn(),
+      reportOracleTickSuccess,
     },
     'shared/perps/oracle-tick-bounds': { FAST_TICK_ORACLE_BOUNDS: {} },
   }
@@ -103,6 +111,8 @@ function loadJob(source: 'fetchLatest' | 'fetchObservation' = 'fetchLatest') {
     insertOraclePrices,
     applyOraclePointToLivePerps,
     publishOracleObservation,
+    reportOracleFetchFailure,
+    reportOracleTickSuccess,
     pg,
     oracleClock,
     databaseOracleClock,
@@ -228,5 +238,74 @@ describe('update-oracle-feeds stuck poll', () => {
     await flush()
     expect(job.insertOraclePrices).not.toHaveBeenCalled()
     expect(job.applyOraclePointToLivePerps).not.toHaveBeenCalled()
+  })
+})
+
+describe('update-oracle-feeds failures (Codex #5, #6)', () => {
+  it('damps a failing provider read, stale or not by the last point, and ERRORs anything else at once', async () => {
+    const job = loadJob()
+    // The last point a minute old: not yet stale (staleAfterMs two minutes).
+    const prevAt = job.now() - MINUTE_MS
+    job.pg.oneOrNone = async () =>
+      ({ ts: new Date(prevAt).toISOString(), price: 84_000 } as never)
+    job.fetchLatest.mockRejectedValueOnce(new Error('fetch failed'))
+    await job.tick()
+    expect(job.reportOracleFetchFailure).toHaveBeenCalledWith(
+      'test-feed',
+      expect.objectContaining({ message: 'fetch failed' }),
+      false
+    )
+    expect(job.logError).not.toHaveBeenCalled()
+
+    // Two minutes on, the same last point is stale: escalate at once.
+    job.advance(2 * MINUTE_MS)
+    job.fetchLatest.mockRejectedValueOnce(new Error('fetch failed'))
+    await job.tick()
+    expect(job.reportOracleFetchFailure).toHaveBeenLastCalledWith(
+      'test-feed',
+      expect.anything(),
+      true
+    )
+
+    // The database clock, read inside the fetch, is not the provider.
+    job.advance(2_000)
+    job.fetchLatest.mockImplementationOnce(async (clock) => {
+      await (clock as () => Promise<number>)()
+      return null
+    })
+    const clockError = Object.assign(
+      new Error('Database clock read took over 1000ms'),
+      { name: 'OracleClockError' }
+    )
+    const failingClock = jest.fn(async () => {
+      throw clockError
+    })
+    job.databaseOracleClock.mockReturnValueOnce(failingClock as never)
+    await job.tick()
+    expect(job.logError).toHaveBeenCalledWith(
+      `[oracle-feeds] test-feed: tick failed — ${clockError}`
+    )
+
+    // Nor is it when a sibling feed made the shared read (the xStock pool
+    // snapshot): this feed never called its clock, and still ERRORs at once.
+    job.advance(2_000)
+    job.logError.mockClear()
+    job.fetchLatest.mockRejectedValueOnce(clockError)
+    await job.tick()
+    expect(job.logError).toHaveBeenCalledWith(
+      `[oracle-feeds] test-feed: tick failed — ${clockError}`
+    )
+
+    // Nor is a write after a good read: an ERROR at once.
+    job.advance(2_000)
+    job.logError.mockClear()
+    job.fetchLatest.mockResolvedValueOnce({ ts: job.now(), price: 84_100 })
+    job.insertOraclePrices.mockRejectedValueOnce(new Error('disk full'))
+    await job.tick()
+    expect(job.logError).toHaveBeenCalledWith(
+      '[oracle-feeds] test-feed: tick failed — Error: disk full'
+    )
+    expect(job.reportOracleFetchFailure).toHaveBeenCalledTimes(2)
+    expect(job.reportOracleTickSuccess).not.toHaveBeenCalled()
   })
 })

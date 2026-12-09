@@ -9,6 +9,7 @@ import { createJobs, getSchedulerJobSet } from './jobs'
 import { MINUTE_MS } from 'common/util/time'
 import { initFirebase, initSecrets } from './utils'
 import { METRIC_WRITER } from 'shared/monitoring/metric-writer'
+import { startLogCountFlusher } from 'shared/ops-digest'
 
 if (!LOCAL_ONLY) {
   initFirebase()
@@ -30,6 +31,8 @@ async function start() {
   } else {
     await initSecrets()
     METRIC_WRITER.start()
+    // For the daily ops digest (send-ops-digest on the main instance).
+    startLogCountFlusher(`scheduler-${getSchedulerJobSet()}`)
   }
 
   const app = express()

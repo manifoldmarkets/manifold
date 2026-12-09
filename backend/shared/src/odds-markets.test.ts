@@ -654,6 +654,8 @@ it.each([
       creator,
       creator,
       resolution,
+      expect.any(Function),
+      // checks the winner against the answers each try locks
       expect.any(Function)
     )
   }
@@ -706,6 +708,8 @@ it.each([
       creator,
       creator,
       { outcome: answerId, resolutions: { [answerId]: 100 } },
+      expect.any(Function),
+      // checks the winner against the answers each try locks
       expect.any(Function)
     )
   }
@@ -903,6 +907,8 @@ describe('score feeds that disagree with the market', () => {
       creator,
       creator,
       { outcome: 'home-answer', resolutions: { 'home-answer': 100 } },
+      expect.any(Function),
+      // checks the winner against the answers each try locks
       expect.any(Function)
     )
     expect(publishSportsLiveScore).toHaveBeenCalledWith(
@@ -1495,6 +1501,8 @@ describe('score polling settings', () => {
       creator,
       creator,
       { outcome: 'home-answer', resolutions: { 'home-answer': 100 } },
+      expect.any(Function),
+      // checks the winner against the answers each try locks
       expect.any(Function)
     )
   })

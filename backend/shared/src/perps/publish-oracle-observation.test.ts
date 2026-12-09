@@ -1,11 +1,13 @@
 import { PGlite } from '@electric-sql/pglite'
 import { OracleProviderError } from '../oracle-provider'
+import { AdjacentHttpError } from '../adjacent-msry'
 import { OraclePoint } from 'common/perps/oracle'
 import { MINUTE_MS } from 'common/util/time'
 import { insertOraclePrices } from '../oracle'
 import { getOracleFeed } from '../oracle-feeds'
 import { SupabaseDirectClient } from '../supabase/init'
 import { log } from '../utils'
+import { log as monitoringLog } from '../monitoring/log'
 import { applyOraclePointToLivePerps } from './apply-oracle-point'
 import { publishPerpQuote } from './publish-perp-quote'
 import { FAST_TICK_ORACLE_BOUNDS } from './oracle-tick-bounds'
@@ -14,7 +16,9 @@ import {
   applyOracleFeedUnavailability,
   reportOracleObservationFailure,
   reportOracleObservationSuccess,
+  reportOracleFetchFailure,
   reportOracleTickFailure,
+  reportOracleTickSuccess,
 } from './publish-oracle-observation'
 
 jest.mock('../oracle', () => ({
@@ -306,7 +310,7 @@ it.each(['55P03', '57014', '40001'])(
     expect(log.error).toHaveBeenCalledTimes(1)
   }
 )
-it('reports database/code faults immediately and throttles only provider errors', () => {
+it('reports database/code faults immediately and throttles only provider errors (Codex #6)', () => {
   reportOracleTickFailure(
     'faults-test',
     new Error('database disconnected'),
@@ -320,6 +324,128 @@ it('reports database/code faults immediately and throttles only provider errors'
   )
   expect(log.error).toHaveBeenCalledTimes(1)
   expect(log.warn).toHaveBeenCalledTimes(1)
+})
+it('damps the failing provider read of a fast feed for two minutes, and of a stale feed not at all (Codex #5)', () => {
+  const fetchWarn = jest.spyOn(monitoringLog, 'warn')
+  const fetchError = jest.spyOn(monitoringLog, 'error')
+  const fetchInfo = jest.spyOn(monitoringLog, 'info')
+  const at = (ms: number) => jest.spyOn(Date, 'now').mockReturnValue(now + ms)
+  const fail = (stale = false) =>
+    reportOracleFetchFailure('fetch-test', new Error('fetch failed'), stale)
+  try {
+    at(0)
+    expect(fail()).toBe('warn')
+    expect(fetchWarn).toHaveBeenLastCalledWith(
+      '[oracle-feeds] fetch-test: fetch failed — Error: fetch failed',
+      expect.objectContaining({ digest: true, failures: 1 })
+    )
+    // Failures two minutes apart, with no success between: one streak, and
+    // an ERROR (an email) at two minutes.
+    at(2 * MINUTE_MS)
+    expect(fail()).toBe('error')
+    expect(fetchError).toHaveBeenCalledWith(
+      '[oracle-feeds] fetch-test: fetch failed — Error: fetch failed (2 failures in a row over 2m)',
+      expect.objectContaining({ alertKey: 'fetch-test', failures: 2 })
+    )
+    // Only a tick that succeeds ends it.
+    at(3 * MINUTE_MS)
+    expect(reportOracleTickSuccess('fetch-test')).toBe(true)
+    expect(fetchInfo).toHaveBeenCalledWith(
+      '[oracle-feeds] fetch for fetch-test recovered after 2 failures in a row over 2m'
+    )
+    // A feed already stale when its read fails: an ERROR at once.
+    at(4 * MINUTE_MS)
+    expect(fail(true)).toBe('error')
+    expect(fetchError).toHaveBeenLastCalledWith(
+      '[oracle-feeds] fetch-test: fetch failed and the feed is stale — Error: fetch failed (1 failure)',
+      expect.anything()
+    )
+    expect(log.error).not.toHaveBeenCalled()
+  } finally {
+    fetchWarn.mockRestore()
+    fetchError.mockRestore()
+    fetchInfo.mockRestore()
+  }
+})
+it('ERRORs at once for a refused or missing key, and for an already-stale feed (round 3)', () => {
+  // Adjacent answering 401: the key is refused.
+  reportOracleTickFailure(
+    'auth-401',
+    new AdjacentHttpError(401, null, 'invalid token'),
+    FAST_TICK_ORACLE_BOUNDS
+  )
+  expect(log.error).toHaveBeenLastCalledWith(
+    '[oracle-feeds] auth-401: Adjacent returned HTTP 401: invalid token (the key was refused or is missing)'
+  )
+  // No key configured.
+  reportOracleTickFailure(
+    'auth-missing',
+    new OracleProviderError(
+      'ADJACENT_API_KEY is not configured, so the realtime MSRY feed cannot poll'
+    ),
+    FAST_TICK_ORACLE_BOUNDS
+  )
+  expect(log.error).toHaveBeenCalledTimes(2)
+  // A provider blip on a feed whose last point is already stale.
+  reportOracleTickFailure(
+    'stale-feed',
+    new OracleProviderError('HTTP 503'),
+    FAST_TICK_ORACLE_BOUNDS,
+    true
+  )
+  expect(log.error).toHaveBeenLastCalledWith(
+    '[oracle-feeds] stale-feed: HTTP 503 (the feed is stale)'
+  )
+  // The same blip on a fresh feed keeps the five-minute budget.
+  reportOracleTickFailure(
+    'fresh-feed',
+    new OracleProviderError('HTTP 503'),
+    FAST_TICK_ORACLE_BOUNDS
+  )
+  expect(log.error).toHaveBeenCalledTimes(3)
+  expect(log.warn).toHaveBeenCalledWith('[oracle-feeds] fresh-feed: HTTP 503')
+  // A fast feed's read refused for its key: no two-minute wait either.
+  const fetchError = jest.spyOn(monitoringLog, 'error')
+  try {
+    expect(
+      reportOracleFetchFailure(
+        'fetch-auth',
+        new Error('HTTP 403 Forbidden'),
+        false
+      )
+    ).toBe('error')
+  } finally {
+    fetchError.mockRestore()
+  }
+})
+it('ERRORs at once for a conflicting immutable observation, from the store or the provider (round 3)', async () => {
+  // Feeds of their own: the page budget is hourly per feed.
+  const stored = { ...feed, id: 'immutable-store-test' }
+  const { pg } = database({ ...point, ts: now - 5_000 })
+  expect(
+    await publishOracleObservation(pg, stored, {
+      point: { ...point, price: point.price + 1 },
+      health,
+    })
+  ).toBe(false)
+  expect(log.error).toHaveBeenCalledWith(
+    '[oracle-feeds] immutable-store-test: observation rejected: Provider source timestamp conflicts with published history'
+  )
+  jest.mocked(log.error).mockClear()
+  await publishOracleObservation(
+    database().pg,
+    { ...feed, id: 'immutable-provider-test' },
+    {
+      health: {
+        checkedAt: now,
+        status: 'unavailable',
+        reason: 'MNX price conflicts at an immutable timestamp',
+      },
+    }
+  )
+  expect(log.error).toHaveBeenCalledWith(
+    '[oracle-feeds] immutable-provider-test: MNX price conflicts at an immutable timestamp'
+  )
 })
 it('accepts exact duplicate delivery and preserves the immutable row', async () => {
   const { pg } = database(point)

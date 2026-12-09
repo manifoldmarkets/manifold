@@ -9,6 +9,7 @@ import { pollOddsScoresAndResolve } from '../odds-markets'
 import { publishSportsLiveScore } from '../publish-sports-live-score'
 import { createSupabaseDirectClient } from '../supabase/init'
 import { hasOddsApiKey } from '../the-odds-api-client'
+import { log as monitoringLog } from '../monitoring/log'
 import { fetchMajorGames } from './major-games'
 import * as nbaScores from './nba-scores'
 import { nbaScorePatch } from './nba-scores'
@@ -90,6 +91,7 @@ const pg = {
 let now: number
 let lockedTime: number | undefined
 let wire: Row[]
+let wireStatus = 200
 let detail: Row | null
 let beforeResponse: (() => Promise<unknown>) | undefined
 const requests: URL[] = []
@@ -163,6 +165,7 @@ beforeEach(async () => {
   now = Date.parse('2026-11-21T18:19:40.469Z')
   jest.spyOn(Date, 'now').mockImplementation(() => now)
   wire = [live]
+  wireStatus = 200
   detail = null
   requests.length = 0
   lockedTime = undefined
@@ -189,7 +192,7 @@ beforeEach(async () => {
             ? detail
             : wire
           return new Response(JSON.stringify({ data: response }), {
-            status: 200,
+            status: wireStatus,
           })
         },
       })
@@ -1363,4 +1366,24 @@ it('checks funded college entrants separately for mismatched markets on the same
       sportsEventId: matchup.sportsEventId,
     }),
   })
+})
+
+it('damps a provider outage, and emails a refused key at once (Codex #12)', async () => {
+  const warn = jest.spyOn(monitoringLog, 'warn')
+  const error = jest.spyOn(monitoringLog, 'error')
+  const readLines = (spy: jest.SpyInstance) =>
+    spy.mock.calls
+      .map((c) => String(c[0]))
+      .filter((l) => l.includes('score read failed'))
+  await market()
+  wireStatus = 503
+  await resolveOddsSportsMarkets()
+  expect(readLines(warn)).toEqual([expect.stringContaining('HTTP 503')])
+  expect(readLines(error)).toEqual([])
+  wireStatus = 401
+  now += 60_000
+  await resolveOddsSportsMarkets()
+  expect(readLines(error)).toEqual([
+    expect.stringMatching(/HTTP 401: .*\(2 failures in a row over/),
+  ])
 })

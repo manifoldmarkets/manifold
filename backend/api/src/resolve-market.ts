@@ -31,7 +31,6 @@ import {
 } from 'common/api/market-types'
 import { betsQueue } from 'shared/helpers/fn-queue'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
-import { broadcastUserUpdates } from 'shared/supabase/users'
 import { SWEEPSTAKES_MOD_IDS } from 'common/envs/constants'
 import { notifyPerpOracleResult } from 'shared/notifications/perps'
 import { trackPublicEvent } from 'shared/analytics'
@@ -220,19 +219,16 @@ export const resolveMarketMain: APIHandler<
     resolutionParams,
   })
 
-  const { userUpdates } = await resolveMarketHelper(
+  // The helper announces each paid user's final balance itself, once, as
+  // soon as the resolution commits: nothing to announce here.
+  await resolveMarketHelper(
     contract as MarketContract,
     caller,
     creator,
     // With an API key, staff resolve their own markets as any creator would.
     { ...resolutionParams, staffOverrides: auth.creds?.kind !== 'key' }
   )
-  return {
-    result: { message: 'success' },
-    continue: async () => {
-      broadcastUserUpdates(userUpdates)
-    },
-  }
+  return { message: 'success' }
 }
 
 function getResolutionParams(
