@@ -107,29 +107,35 @@ const doc = (...content: unknown[]) => ({ type: 'doc', content })
 const text = (value: string) => ({ type: 'text', text: value })
 const paragraph = (...content: unknown[]) => ({ type: 'paragraph', content })
 
-test(
-  'editing a small comment saves its heading text as a paragraph',
-  { skip },
-  (t) => {
-    const { withEditor, enter, close } = setUp(editorExtensions(true))
-    t.after(close)
-    const stored = doc(
-      { type: 'heading', attrs: { level: 2 }, content: [text('Forecast')] },
-      paragraph(text('Expect rain'))
-    )
-    const saved = withEditor(enter(stored), (editor) => {
-      const end = editor.state.doc.content.size - 1
-      editor.view.dispatch(
-        editor.state.tr.insertText('snow', end - 'rain'.length, end)
+for (const [format, heading] of Object.entries({
+  Markdown: {
+    type: 'heading',
+    attrs: { level: 2 },
+    content: [text('Forecast')],
+  },
+  API: { type: 'heading', text: 'Forecast' },
+})) {
+  test(
+    `editing a small comment saves its ${format} heading as a paragraph`,
+    { skip },
+    (t) => {
+      const { withEditor, enter, close } = setUp(editorExtensions(true))
+      t.after(close)
+      const stored = doc(heading, paragraph(text('Expect rain')))
+      const saved = withEditor(enter(stored), (editor) => {
+        const end = editor.state.doc.content.size - 1
+        editor.view.dispatch(
+          editor.state.tr.insertText('snow', end - 'rain'.length, end)
+        )
+        return editor.getJSON()
+      })
+      assert.deepEqual(
+        saved,
+        doc(paragraph(text('Forecast')), paragraph(text('Expect snow')))
       )
-      return editor.getJSON()
-    })
-    assert.deepEqual(
-      saved,
-      doc(paragraph(text('Forecast')), paragraph(text('Expect snow')))
-    )
-  }
-)
+    }
+  )
+}
 
 // Types one letter at the start of every paragraph, heading and code block.
 const typeEverywhere = (editor: Editor) => {

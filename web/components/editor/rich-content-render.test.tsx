@@ -2235,10 +2235,8 @@ test('any stored document loads into the editor, with all its text', () => {
       const node = stored as JSONContent
       const type =
         node.type ?? (typeof node.text === 'string' ? 'text' : undefined)
-      if (typeof type !== 'string' || !(type in schema.nodes))
-        return Array.isArray(node.content) ? node.content.flatMap(atomsOf) : []
       if (type === 'text') return node.text ? [node.text] : []
-      if (leaves.has(type)) return [`<${type}>`]
+      if (type && leaves.has(type)) return [`<${type}>`]
       const held = Array.isArray(node.content)
         ? node.content
         : typeof node.text === 'string'

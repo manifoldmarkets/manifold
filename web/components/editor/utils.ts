@@ -776,8 +776,8 @@ export const cleanStoredDoc = (
     const kind = typeOf(node)
     if (!kind) {
       // Fit an unknown wrapper's children where the wrapper was stored.
-      if (Array.isArray(node.content))
-        reading.push({ nodes: node.content, next: 0 })
+      const children = childrenOf(node)
+      if (children.length) reading.push({ nodes: children, next: 0 })
       continue
     }
     const { type, extension } = kind
