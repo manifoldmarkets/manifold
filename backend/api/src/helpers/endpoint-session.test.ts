@@ -60,6 +60,8 @@ it.each([
   ['admin-get-prize-claims', {}],
   ['admin-get-mana-sales', {}],
   ['get-user-info', { userId: 'someone' }],
+  ['get-user-reports', {}],
+  ['get-mod-reports', { statuses: ['new'] }],
 ] as const)('refuses an API key on %s before the handler', async (name, q) => {
   const { handler, next } = await call(name, KEY, q)
   expect(handler).not.toHaveBeenCalled()
@@ -69,6 +71,8 @@ it.each([
 it.each([
   ['admin-get-prize-claims', {}],
   ['get-user-info', { userId: 'someone' }],
+  ['get-user-reports', {}],
+  ['get-mod-reports', { statuses: ['new'] }],
 ] as const)('lets a signed-in session reach %s', async (name, q) => {
   const { handler, next } = await call(name, JWT, q)
   expect(next).not.toHaveBeenCalled()
@@ -90,6 +94,8 @@ it('covers every admin- route and nothing ordinary', () => {
   expect(requiresSignedInSession('internal-write-oracle-price')).toBe(true)
   expect(requiresSignedInSession('set-model-classification')).toBe(true)
   expect(requiresSignedInSession('shop-reset-all')).toBe(true)
+  expect(requiresSignedInSession('get-user-reports')).toBe(true)
+  expect(requiresSignedInSession('get-mod-reports')).toBe(true)
   expect(requiresSignedInSession('update-mod-report')).toBe(true)
   expect(requiresSignedInSession('me/private/update')).toBe(false)
   expect(requiresSignedInSession('bet')).toBe(false)

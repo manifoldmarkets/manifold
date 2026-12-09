@@ -13,7 +13,7 @@ jest.mock('./txn/run-txn', () => ({ runTxnOutsideBetQueue: jest.fn() }))
 
 import { PGlite } from '@electric-sql/pglite'
 import { NextFunction, Request, Response } from 'express'
-import { readFileSync } from 'fs'
+import { readdirSync, readFileSync } from 'fs'
 import { resolve } from 'path'
 import * as pgPromise from 'pg-promise'
 import { API } from 'common/api/schema'
@@ -70,7 +70,16 @@ const readMigration = (name: string) =>
 const MARCH_MIGRATION = readMigration(
   '2026030901_rls_reports_kyc_audit_events.sql'
 )
-const LOCKDOWN_MIGRATION = readMigration('2026112101_reports_mods_only.sql')
+const LOCKDOWN_FILE = '2026120901_reports_mods_only.sql'
+const LOCKDOWN_MIGRATION = readMigration(LOCKDOWN_FILE)
+
+test('the reports migration has its own version', () => {
+  const [version] = LOCKDOWN_FILE.split('_')
+  const matches = readdirSync(MIGRATIONS).filter(
+    (name) => name.startsWith(`${version}_`) && name.endsWith('.sql')
+  )
+  expect(matches).toEqual([LOCKDOWN_FILE])
+})
 
 // Where a database can be when the lockdown migration reaches it.
 const START_STATES = {
@@ -328,6 +337,14 @@ describe('paging inputs', () => {
       { cursorTime, cursorId: 'x'.repeat(201) },
     ])
       expect([bad, props.safeParse(bad).success]).toEqual([bad, false])
+  })
+
+  test('get-user-reports refuses a non-zero offset with a cursor', () => {
+    const { props } = API['get-user-reports']
+    const cursor = { cursorTime: '2026-11-01T10:00:00.123456Z', cursorId: 'r1' }
+    expect(props.safeParse({ ...cursor, offset: '2' }).success).toBe(false)
+    expect(props.parse({ ...cursor, offset: '0' }).offset).toBe(0)
+    expect(props.parse({ offset: '2' }).offset).toBe(2)
   })
 
   test.each(['get-user-reports', 'get-mod-reports'] as const)(

@@ -3994,6 +3994,10 @@ export const API = (_apiTypeCheck = {
       .refine(
         (p) => (p.cursorTime === undefined) === (p.cursorId === undefined),
         'cursorTime and cursorId go together'
+      )
+      .refine(
+        (p) => p.cursorTime === undefined || p.offset === 0,
+        'offset must be zero when using a cursor'
       ),
     returns: {} as { reports: UserReport[] },
   },
