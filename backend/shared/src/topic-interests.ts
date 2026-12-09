@@ -16,7 +16,7 @@ import {
   where,
 } from 'shared/supabase/sql-builder'
 import { GROUP_SLUGS_TO_NOT_INTRODUCE_IN_FEED } from 'common/envs/constants'
-import { HOUR_MS } from 'common/util/time'
+import { HOUR_MS, MINUTE_MS } from 'common/util/time'
 import { buildArray } from 'common/util/array'
 import {
   NEW_USER_FOLLOWED_TOPIC_SCORE_BOOST,
@@ -28,8 +28,10 @@ export const userIdsToAverageTopicConversionScores: {
   [userId: string]: TopicToInterestWeights
 } = {}
 
-export const activeTopics: { [topicId: string]: number } = {}
+export let activeTopics: { [topicId: string]: number } = {}
 let lastRefreshTime = 0
+let refreshInFlight: Promise<void> | undefined
+let lastRefreshFailure: { retryAt: number; error: unknown } | undefined
 
 // How long a user's topic-interest scores live in Redis. They change slowly, so
 // a long ttl maximises the chance a redeploy finds a warm value; the worst case
@@ -52,10 +54,23 @@ export const buildUserInterestsCache = async (userIds: string[]) => {
   // Redis ends up serving all of them below. Several feed endpoints read
   // activeTopics directly, and it used to be populated only as a side effect of
   // the db build path; without this a fully cache-warm process would never load
-  // it. (refreshActiveTopics self-gates to ~hourly via lastRefreshTime.)
-  if (Object.keys(activeTopics).length === 0) await refreshActiveTopics(pg)
-  // Refresh the cache, and use the old one in the meantime
-  if (lastRefreshTime < Date.now() - HOUR_MS) refreshActiveTopics(pg)
+  // it.
+  const firstLoad = Object.keys(activeTopics).length === 0
+  if (lastRefreshFailure && Date.now() < lastRefreshFailure.retryAt) {
+    if (firstLoad) throw lastRefreshFailure.error
+  } else if (firstLoad || lastRefreshTime < Date.now() - HOUR_MS) {
+    if (!refreshInFlight) {
+      refreshInFlight = refreshActiveTopics(pg).finally(() => {
+        refreshInFlight = undefined
+      })
+      if (!firstLoad) {
+        void refreshInFlight.catch((error: unknown) =>
+          log.error('Failed to refresh active topics', { error })
+        )
+      }
+    }
+    if (firstLoad) await refreshInFlight
+  }
   const topicIdsMeetingMinimumBar = Object.keys(activeTopics)
 
   // L2: try the shared Redis cache before touching the db. On a redeploy this
@@ -185,9 +200,16 @@ export const minimumTopicsQualityBarClauses = [
 ]
 
 const refreshActiveTopics = async (pg: SupabaseDirectClient) => {
-  lastRefreshTime = Date.now()
   log('refreshing active topics')
-  await pg.map(renderSql(minimumTopicsQualityBarClauses), [], (r) => {
-    activeTopics[r.id] = r.topic_score
-  })
+  try {
+    const rows = await pg.manyOrNone<{ id: string; topic_score: number }>(
+      renderSql(minimumTopicsQualityBarClauses)
+    )
+    activeTopics = Object.fromEntries(rows.map((r) => [r.id, r.topic_score]))
+    lastRefreshTime = Date.now()
+    lastRefreshFailure = undefined
+  } catch (error) {
+    lastRefreshFailure = { retryAt: Date.now() + MINUTE_MS, error }
+    throw error
+  }
 }
