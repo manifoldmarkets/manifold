@@ -2550,8 +2550,10 @@ export const API = (_apiTypeCheck = {
     returns: {} as {
       success: boolean
       skippedMarketCleanup: boolean
-      // Null when cleanup was skipped or failed before the update.
+      // Null when cleanup was skipped or the update wasn't confirmed.
       deletedCommentCount?: number | null
+      // True when comment cleanup threw.
+      commentCleanupFailed?: boolean
     },
   },
   'admin-ip-ban-user': {

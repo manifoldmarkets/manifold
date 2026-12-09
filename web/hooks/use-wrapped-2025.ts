@@ -123,10 +123,10 @@ export type ProfitType = {
 export function useMaxAndMinProfit(userId: string) {
   const [maxProfit, setMaxProfit] = usePersistentLocalState<
     ProfitType | undefined | null
-  >(undefined, `wrapped-2025-${userId}-max-profit`)
+  >(undefined, `wrapped-2025-${userId}-max-profit-public`)
   const [minProfit, setMinProfit] = usePersistentLocalState<
     ProfitType | undefined | null
-  >(undefined, `wrapped-2025-${userId}-min-profit`)
+  >(undefined, `wrapped-2025-${userId}-min-profit-public`)
 
   function translateProfitObject(
     profitObject: {

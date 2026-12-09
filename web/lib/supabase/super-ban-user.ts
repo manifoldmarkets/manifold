@@ -13,7 +13,9 @@ async function superBanUser(userId: string) {
       ? 'not affected (>5)'
       : "successfully unlisted & NA'd"
     const { deletedCommentCount } = result
-    if (deletedCommentCount === null) {
+    if (result.commentCleanupFailed) {
+      commentsStatus = "could not be confirmed; check the user's comments"
+    } else if (deletedCommentCount === null) {
       commentsStatus = 'were left in place'
     } else if (deletedCommentCount === undefined && comments.length > 30) {
       // Older replicas only report market cleanup.

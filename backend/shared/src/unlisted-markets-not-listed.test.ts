@@ -73,9 +73,9 @@ const client = {
   multi: async (sql: string, params: unknown) =>
     (await db.exec(pgp.as.format(sql, params))).map((result) => result.rows),
   none: query,
-  result: async (sql: string, params: unknown) => ({
+  result: jest.fn(async (sql: string, params: unknown) => ({
     rowCount: (await db.query(pgp.as.format(sql, params))).affectedRows,
-  }),
+  })),
   map: async <T>(sql: string, params: unknown, fn: (row: AnyRow) => T) =>
     (await query(sql, params)).map(fn),
   one: async (sql: string, params?: unknown) => {
@@ -425,6 +425,7 @@ describe('super-ban comment cleanup', () => {
       success: true,
       skippedMarketCleanup: false,
       deletedCommentCount: null,
+      commentCleanupFailed: false,
     })
     expect(
       await query(`select count(*)::int as remaining from contract_comments
@@ -433,16 +434,44 @@ describe('super-ban comment cleanup', () => {
   })
 
   it('returns the number of comments deleted, including unlisted market comments', async () => {
-    await expect(ban(OWNER)).resolves.toMatchObject({ deletedCommentCount: 2 })
+    await expect(ban(OWNER)).resolves.toMatchObject({
+      deletedCommentCount: 2,
+      commentCleanupFailed: false,
+    })
     expect(
       await query(`select count(*)::int as deleted from contract_comments
       where data->>'deleted' = 'true'`)
     ).toEqual([{ deleted: 2 }])
   })
 
+  it('applies the bans when the comment update response is lost', async () => {
+    client.result.mockImplementationOnce(async (sql, params) => {
+      await query(sql, params)
+      throw new Error('Connection lost')
+    })
+
+    await expect(ban(OWNER)).resolves.toMatchObject({
+      success: true,
+      deletedCommentCount: null,
+      commentCleanupFailed: true,
+    })
+    expect(
+      await query(`select count(*)::int as deleted from contract_comments
+        where data->>'deleted' = 'true'`)
+    ).toEqual([{ deleted: 2 }])
+    expect(
+      await query(
+        `select count(distinct ban_type)::int as bans from user_bans
+         where user_id = $1 and end_time is null and ended_at is null`,
+        [OWNER]
+      )
+    ).toEqual([{ bans: 4 }])
+  })
+
   it('reports zero when the user had no comments', async () => {
     await expect(ban(STRANGER)).resolves.toMatchObject({
       deletedCommentCount: 0,
+      commentCleanupFailed: false,
     })
   })
 })

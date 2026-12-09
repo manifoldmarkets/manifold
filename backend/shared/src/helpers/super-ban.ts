@@ -167,6 +167,7 @@ export async function superBanUserCore(
 
   const isNewUser = creator.createdTime > Date.now() - WEEK_MS
   let deletedCommentCount: number | null = null
+  let commentCleanupFailed = false
 
   try {
     const { count } = await pg.one<{ count: number }>(
@@ -212,6 +213,7 @@ export async function superBanUserCore(
       log('No comments found for this user.')
     }
   } catch (error) {
+    commentCleanupFailed = true
     log.error('Error bulk deleting comments:', { error })
   }
 
@@ -310,5 +312,5 @@ export async function superBanUserCore(
   })
   log('superbanned user', userId, { reason, added: SUPER_BAN_TYPES })
 
-  return { skippedMarketCleanup, deletedCommentCount }
+  return { skippedMarketCleanup, deletedCommentCount, commentCleanupFailed }
 }
