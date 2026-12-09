@@ -1,0 +1,27 @@
+/*
+ * The active segment's bar fills over one turn, and the turn ends when it
+ * does: pausing the animation pauses the rotation where it is.
+ */
+.progress {
+  animation-name: spotlight-progress;
+  animation-timing-function: linear;
+  animation-fill-mode: forwards;
+  transform: scaleX(0);
+}
+
+@keyframes spotlight-progress {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+
+/* No rotation under reduced motion: the bar just marks the active item. */
+@media (prefers-reduced-motion: reduce) {
+  .progress {
+    animation: none;
+    transform: none;
+  }
+}

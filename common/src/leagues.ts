@@ -64,6 +64,16 @@ export const addLeagueProfitForContract = (
 }
 
 /**
+ * December 2026: the first season whose score includes profit and loss on
+ * PERP positions. Gated on the season number rather than on when the code
+ * ships, so a season that started under the old rules is never rescored.
+ */
+export const FIRST_SEASON_WITH_PERP_PROFIT = 44
+
+export const seasonCountsPerpProfit = (season: number) =>
+  season >= FIRST_SEASON_WITH_PERP_PROFIT
+
+/**
  * Filters bets to only include those that count for league scoring.
  * For a user's own markets, only bets placed 1+ hour after market creation are counted.
  * For other users' markets, all bets count.

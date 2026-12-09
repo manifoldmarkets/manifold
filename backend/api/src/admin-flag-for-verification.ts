@@ -2,7 +2,11 @@ import { createSupabaseDirectClient } from 'shared/supabase/init'
 import { updateUser } from 'shared/supabase/users'
 import { FieldVal } from 'shared/supabase/utils'
 import { getUser, log } from 'shared/utils'
-import { APIError, APIHandler } from './helpers/endpoint'
+import {
+  APIError,
+  APIHandler,
+  requireSignedInSession,
+} from './helpers/endpoint'
 import { throwErrorIfNotAdmin } from 'shared/helpers/auth'
 import { isAdminId } from 'common/envs/constants'
 
@@ -29,6 +33,7 @@ export const adminFlagForVerification: APIHandler<
   const { userId, flag, reason } = body
 
   throwErrorIfNotAdmin(auth.uid)
+  requireSignedInSession(auth, 'change verification flags')
 
   if (isAdminId(userId)) {
     throw new APIError(403, 'Cannot flag an admin account')

@@ -5,7 +5,10 @@ import { Request, RequestHandler } from 'express'
 import { getIp } from 'shared/analytics'
 import { log, metrics } from 'shared/utils'
 import type { MetricType } from 'shared/monitoring/metrics'
-import { createSupabaseDirectClient, SupabaseDirectClient } from 'shared/supabase/init'
+import {
+  createSupabaseDirectClient,
+  SupabaseDirectClient,
+} from 'shared/supabase/init'
 import { UserBan } from 'common/user'
 import { convertUser } from 'common/supabase/users'
 import { BanAction } from 'common/ban-utils'

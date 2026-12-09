@@ -1,11 +1,12 @@
-import { APIError, APIHandler } from './helpers/endpoint'
+import {
+  APIError,
+  APIHandler,
+  requireSignedInSession,
+} from './helpers/endpoint'
 import { throwErrorIfNotAdmin } from 'shared/helpers/auth'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
 import { SweepstakesPrize } from 'common/sweepstakes'
-import {
-  getTotalPrizePool,
-  getTotalWinnerCount,
-} from 'common/sweepstakes'
+import { getTotalPrizePool, getTotalWinnerCount } from 'common/sweepstakes'
 import { tsToMillis } from 'common/supabase/utils'
 import { createPrizeCampaignNotification } from 'shared/notifications/create-prize-campaign-notification'
 
@@ -18,6 +19,7 @@ export const adminAnnouncePrizeDrawing: APIHandler<
   'admin-announce-prize-drawing'
 > = async (body, auth) => {
   throwErrorIfNotAdmin(auth.uid)
+  requireSignedInSession(auth, 'announce prize drawings')
 
   const { sweepstakesNum, dryRun } = body
   const pg = createSupabaseDirectClient()

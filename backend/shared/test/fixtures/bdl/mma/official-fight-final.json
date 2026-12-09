@@ -1,0 +1,48 @@
+{
+  "card": {
+    "id": 215917,
+    "name": "UFC Fight Night: Procházka vs. Stirling",
+    "date": "2026-11-21T15:00:00.000Z",
+    "status_state": "final",
+    "early_prelims_start_time": null,
+    "prelims_start_time": "2026-11-21T15:00:00.000Z",
+    "main_card_start_time": "2026-11-21T18:00:00.000Z",
+    "league": {
+      "id": 1,
+      "name": "UFC",
+      "abbreviation": "UFC"
+    }
+  },
+  "fight": {
+    "id": 20450414,
+    "card_segment": "prelims",
+    "fight_order": 3,
+    "scheduled_rounds": 3,
+    "status_state": "final",
+    "status": "completed",
+    "result_method": "Submission",
+    "result_method_detail": "Victory by Rear Naked Choke",
+    "result_round": 3,
+    "result_time": "4:34",
+    "fighter1": {
+      "id": 14203,
+      "name": "Alessandro Costa"
+    },
+    "fighter2": {
+      "id": 11252,
+      "name": "Amir Albazi"
+    },
+    "winner": {
+      "id": 11252,
+      "name": "Amir Albazi"
+    },
+    "event": {
+      "id": 215917,
+      "league": {
+        "id": 1,
+        "name": "UFC",
+        "abbreviation": "UFC"
+      }
+    }
+  }
+}

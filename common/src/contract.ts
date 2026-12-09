@@ -429,9 +429,54 @@ export type SportsMarketType =
   | 'title'
 
 export type Sports = {
+  sportsProvider?: import('./sports-provider').SportsProvider
+  sportsLeagueKey?: import('./bdl/leagues').BdlLeagueKey
+  /**
+   * The calendar competition the market was created for. The kickoff
+   * liquidity job reads it for every later plan: phases on one feed can
+   * overlap (the CFP and the bowls), so a date and a sport key don't name one.
+   */
+  sportsCompetitionId?: string
+  /** Calendar phase selected when funding this provider game. */
+  readonly sportsCompetitionPhase?: string
+  sportsHomeTeamId?: string
+  sportsAwayTeamId?: string
+  openingLineSource?: import('./sports-kickoff-interface').OpeningLineSource
+  openingProbs?: number[]
+  /** Bookmakers the opening line was averaged over; kickoff funding needs a good line. */
+  openingBookCount?: number
+  openingLineVendors?: string[]
+  openingSampledTime?: number
+  /** Kickoff as known at creation. Schedule changes only update sportsStartTimestamp. */
+  readonly sportsSeededStartTimestamp?: string
+  /** Latest provider trading deadline for participant markets. A separately edited native deadline remains authoritative. */
+  sportsScheduledCloseTime?: number
+  sportsStartKnown?: boolean
+  sportsKickoffBudget?: number
+  sportsObservedStartTime?: number
+  sportsFixture?: true
+  sportsLivePeriod?: number | string
+  sportsLiveClock?: string
+  sportsResumptionTime?: number
+  sportsFinalQualifier?: import('./sports-scoreboard').SportsFinalQualifier
+  sportsLiveDetail?: Record<string, import('./supabase/schema').Json>
+  sportsResultHash?: string
+  sportsVerification?: {
+    source: string
+    crossCheck: string | null
+    verifiedTime: number
+  }
+  sportsAttentionReason?: string
+  sportsAttentionSince?: number
   sportsStartTimestamp: string
   sportsEventId: string
   sportsLeague: string
+  /**
+   * An esports series market's tournament facts, as the provider sent them:
+   * stage, round, teams and result. Tournament pages take their layout from
+   * these (common/esports/structure.ts).
+   */
+  esportsSeries?: import('./esports/types').EsportsSeriesFacts
   /**
    * A pipeline game market's teams, as the provider named them. The resolver
    * reads scores by these names, whichever way round a score feed lists them.
@@ -446,6 +491,10 @@ export type Sports = {
    * resolver matches results by id, never by name.
    */
   sportsEntrantIds?: (number | null)[]
+  /** Tournament/card and season identifying a participant market's official result feed. */
+  readonly sportsEntrantEvent?: { parentId: number; season: number }
+  /** Native answers issued to the original entrants at initial funding, by index. */
+  readonly sportsFundedAnswerIds?: string[]
   /**
    * A field event's session: when the pipeline first saw the provider mark
    * it cancelled, cleared once it's seen otherwise. N/A waits for this to be
@@ -618,13 +667,33 @@ export const CPMM_MULTI_2_CREATION_ENABLED = true
 // a live market trades (limit-order fills, liquidity adds) under positions and
 // orders placed against v1, so it stays off until v2 has run on new markets.
 export const CPMM_MULTI_2_CONVERSION_ENABLED = false
-// Whether adding liquidity converts this market to cpmm-multi-2. Only multiple
-// choice markets: numeric and date markets take bets across several answers at
-// once (multi-bet), which cpmm-multi-2 refuses for now.
-export const convertsToCpmmMulti2 = (contract: Contract) =>
-  CPMM_MULTI_2_CONVERSION_ENABLED &&
+// Whether a market is of the kind that can convert to cpmm-multi-2: a
+// cpmm-multi-1 multiple choice market. Not numeric or date markets, which take
+// bets across several answers at once (multi-bet), which cpmm-multi-2 refuses
+// for now.
+//
+// Conversion is the one thing that has to tell the two mechanisms apart, so
+// this is the one place that compares against 'cpmm-multi-1' on purpose.
+// Everything else asks isMultiCpmm, which covers both. Takes the two fields
+// alone so it can also be asked of a row read under a lock.
+export const isCpmmMulti1MultipleChoice = (contract: {
+  mechanism: string
+  outcomeType: string
+}) =>
   contract.mechanism === 'cpmm-multi-1' &&
   contract.outcomeType === 'MULTIPLE_CHOICE'
+// Whether adding liquidity converts this market to cpmm-multi-2.
+export const convertsToCpmmMulti2 = (contract: Contract) =>
+  CPMM_MULTI_2_CONVERSION_ENABLED && isCpmmMulti1MultipleChoice(contract)
+// What converting a market to cpmm-multi-2 writes to its row: the mechanism
+// and nothing else. A cpmm-multi-1 answer is a cpmm-multi-2 answer with p =
+// 0.5, which answers.p already holds, so pools, p and probabilities stay as
+// they are. Both ways of converting write this: a user's liquidity add (when
+// the switch above is on) and the admin tool
+// (backend/shared/src/cpmm-multi-2-conversion).
+export const CPMM_MULTI_2_CONVERSION_UPDATE = {
+  mechanism: 'cpmm-multi-2',
+} as const
 
 // Whole-market liquidity on an independent multiple choice market (a user's
 // add, a house subsidy, the extra at creation) goes at once to the answers
@@ -639,6 +708,61 @@ export const convertsToCpmmMulti2 = (contract: Contract) =>
 // turn it off and deploy. Never go back to code from before this flag once a
 // provision has been recorded.
 export const INDEPENDENT_LIQUIDITY_EARMARK_ENABLED = true
+
+// Withdrawing liquidity from the answers' pools of a linked (sum-to-one)
+// cpmm-multi-2 market (removeCpmmMulti2SumToOneLiquidity, remove-liquidity).
+// Off, such a market gives back only its pending liquidity. It goes on in a
+// commit of its own, for the kickoff withdrawals on sports markets. The
+// pools give anything back only on a market that keeps LP shares
+// (marketUsesLpUnits). Nothing else reads it, so it can go off again at any
+// time.
+// On everywhere since 2 Dec 2026 (dev since 30 Nov), after #4415's dark prod
+// deploy and #4423.
+export const LINKED_MULTI_POOL_WITHDRAWAL_ENABLED: boolean = true
+
+// LP shares: ownership units of a market's liquidity (the `shares` of its
+// contract_liquidity rows; not YES or NO shares). With this on, liquidity
+// added to a market that keeps them (usesLpUnits) is first its provider's
+// own pending liquidity (the row's `pending`), and is issued LP shares part
+// by part as the drizzle puts it into the pools, at what the pools are worth
+// then (common/src/liquidity-units.ts). Off, an add to a market that keeps
+// no LP shares yet is recorded as it always was: a row of its amount, counted
+// at par, in pending liquidity that belongs to every provider. An add to a
+// market that already keeps them (a row carries `shares`) is its provider's
+// own pending liquidity either way (marketKeepsLpUnits), as a par row there
+// would take a share of what the earlier providers' LP shares are worth.
+//
+// It only decides how NEW adds are recorded. Whatever reads the rows (the
+// drizzle, a withdrawal, resolution, cancellation, the site) goes by the
+// `shares` and `pending` they carry, so it can go off again at any time.
+// Deploy the scheduler before the API whenever this or the code behind it
+// changes: a scheduler from before it would put a row's pending liquidity
+// into the pools without issuing its LP shares.
+// On everywhere since 2 Dec 2026 (see LINKED_MULTI_POOL_WITHDRAWAL_ENABLED).
+// Deploy the main scheduler before the API.
+export const LP_UNITS_ENABLED: boolean = true
+
+// The markets that keep LP shares: binary markets, and cpmm-multi-2 markets
+// whose answers sum to one. Independent answers are paid out answer by
+// answer, and cpmm-multi-1 markets take liquidity at a loss, so both keep
+// counting each row's amount. Never write `shares` on their rows: a row
+// with shares counts those and not its amount.
+export const usesLpUnits = (contract: {
+  mechanism: string
+  shouldAnswersSumToOne?: boolean
+}) =>
+  contract.mechanism === 'cpmm-1' ||
+  (contract.mechanism === 'cpmm-multi-2' && !!contract.shouldAnswersSumToOne)
+
+// Whether a market's liquidity is accounted in LP shares now: one that keeps
+// them, once the switch is on or any of its rows carries shares.
+export const marketUsesLpUnits = (
+  contract: { mechanism: string; shouldAnswersSumToOne?: boolean },
+  liquidities: { shares?: number }[],
+  lpUnitsEnabled: boolean = LP_UNITS_ENABLED
+) =>
+  usesLpUnits(contract) &&
+  (lpUnitsEnabled || liquidities.some((l) => l.shares !== undefined))
 
 export type Visibility = 'public' | 'unlisted'
 export const VISIBILITIES = ['public', 'unlisted'] as const

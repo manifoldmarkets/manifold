@@ -12,7 +12,7 @@ import {
 import { ContractMetric } from './contract-metric'
 import { LiquidityProvision } from './liquidity-provision'
 import {
-  getFixedCancelPayouts,
+  getMarketCancelPayouts,
   getIndependentMultiCancelPayouts,
   getIndependentMultiMktPayouts,
   getIndependentMultiYesNoPayouts,
@@ -100,18 +100,19 @@ export const getPayouts = (
   }
   if (isMultiCpmm(contract)) {
     if (outcome === 'CANCEL') {
-      return getFixedCancelPayouts(contractMetrics, liquidities)
+      return getMarketCancelPayouts(contractMetrics, liquidities)
     }
     if (!resolutions) {
       throw new Error('getPayouts: resolutions required for cpmm-multi-1')
     }
-    // Includes equivalent of 'MKT' and 'YES/NO' resolutions.
+    // Includes equivalent of 'MKT' and 'YES/NO' resolutions. A market made
+    // before `subsidyPool` existed has none on record: none is pending.
     return getMultiFixedPayouts(
       contract.answers,
       resolutions,
       contractMetrics,
       liquidities,
-      contract.subsidyPool
+      contract.subsidyPool ?? 0
     )
   }
   throw new Error('getPayouts not implemented')
@@ -142,7 +143,7 @@ export const getFixedPayouts = (
       )
     default:
     case 'CANCEL':
-      return getFixedCancelPayouts(contractMetrics, liquidities)
+      return getMarketCancelPayouts(contractMetrics, liquidities)
   }
 }
 

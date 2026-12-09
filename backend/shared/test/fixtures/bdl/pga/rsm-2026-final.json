@@ -1,0 +1,13 @@
+{
+  "id": 6904,
+  "name": "The RSM Classic",
+  "season": 2026,
+  "start_date": "2026-11-19",
+  "end_date": "2026-11-22",
+  "status": "COMPLETED",
+  "status_state": "final",
+  "champion": {
+    "id": 164,
+    "display_name": "Marco Penge"
+  }
+}
