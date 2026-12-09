@@ -79,6 +79,7 @@ export default function AdminPage() {
         <LabCard title="🎟️ manifest tickets" href="/admin/tickets" />
         <LabCard title="🆕 new users" href="/admin/new-users" />
         <LabCard title="🎁 prize payouts" href="/admin/prize" />
+        <LabCard title="💼 job alerts" href="/admin/job-alerts" />
         <LabCard title="🐋 whales" href="/admin/whales" />
         <LabCard title="💹 stats" href="/stats" />
         <LabCard

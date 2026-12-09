@@ -8,7 +8,6 @@ import {
   User,
 } from 'discord.js'
 
-const discordIdsToApis: { [k: string]: Api } = {}
 type DiscordMessageMarketInfo = {
   market_id: string
   market_slug: string
@@ -33,9 +32,9 @@ export const getUserInfo = async (
     | ModalSubmitInteraction
     | ButtonInteraction
 ) => {
-  const storedKey = discordIdsToApis[discordUser.id] ?? null
-  if (storedKey) return storedKey
-  const info = await getApiKeyFromDiscordId(discordUser).catch((e) => {
+  // Read the link every time, never from a cache: relinking replaces the key
+  // and revokes the old one, so a cached copy would stop working.
+  return await getApiKeyFromDiscordId(discordUser).catch((e) => {
     if (interaction) {
       interaction.reply({
         content: registerHelpMessage(discordUser.id),
@@ -46,8 +45,6 @@ export const getUserInfo = async (
     }
     throw e
   })
-  discordIdsToApis[discordUser.id] = info
-  return info
 }
 export const getApiKeyFromDiscordId = async (discordUser: User) => {
   const { data, error } = await supabase

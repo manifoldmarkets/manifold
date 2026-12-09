@@ -27,9 +27,21 @@ import { PGlite } from '@electric-sql/pglite'
 import { readFileSync } from 'fs'
 import { resolve } from 'path'
 
-jest.mock('api/helpers/endpoint', () => ({
-  APIError: jest.requireActual('common/api/utils').APIError,
-}))
+jest.mock('api/helpers/endpoint', () => {
+  const { APIError } = jest.requireActual('common/api/utils')
+  return {
+    APIError,
+    // The same rule as the real one, which cannot load here (it brings the
+    // web server with it).
+    requireSignedInSession: (
+      auth: { creds?: { kind: string } },
+      action: string
+    ) => {
+      if (auth.creds?.kind !== 'jwt')
+        throw new APIError(403, `Sign in on the website to ${action}.`)
+    },
+  }
+})
 jest.mock('shared/supabase/init', () => {
   const actual = jest.requireActual('shared/supabase/init')
   return { ...actual, createSupabaseDirectClient: jest.fn() }
@@ -156,15 +168,27 @@ type HandlerArgs<T extends (...args: never[]) => unknown> = {
   auth: Parameters<T>[1]
   req: Parameters<T>[2]
 }
-const authAs = <T extends (...args: never[]) => unknown>(uid: string) =>
-  ({ auth: { uid }, req: {} } as unknown as HandlerArgs<T>)
+// Signed in on the website unless the test says the caller used an API key.
+type SignIn = 'jwt' | 'key'
+const authAs = <T extends (...args: never[]) => unknown>(
+  uid: string,
+  kind: SignIn = 'jwt'
+) => ({ auth: { uid, creds: { kind } }, req: {} } as unknown as HandlerArgs<T>)
 
-const flag = (uid: string, props: { flag: boolean; reason?: string }) => {
-  const { auth, req } = authAs<typeof adminFlagForVerification>(uid)
+const flag = (
+  uid: string,
+  props: { flag: boolean; reason?: string },
+  kind?: SignIn
+) => {
+  const { auth, req } = authAs<typeof adminFlagForVerification>(uid, kind)
   return adminFlagForVerification({ userId: TARGET, ...props }, auth, req)
 }
-const setEligibility = (uid: string, bonusEligibility: Eligibility | null) => {
-  const { auth, req } = authAs<typeof adminSetBonusEligibility>(uid)
+const setEligibility = (
+  uid: string,
+  bonusEligibility: Eligibility | null,
+  kind?: SignIn
+) => {
+  const { auth, req } = authAs<typeof adminSetBonusEligibility>(uid, kind)
   return adminSetBonusEligibility(
     { userId: TARGET, bonusEligibility },
     auth,
@@ -506,6 +530,23 @@ eachStore('flagging and clearing', ({ store, note }) => {
     )
     await expect(setEligibility(NOT_ADMIN, 'ineligible')).rejects.toThrow(
       /must be an admin/
+    )
+    expect(await targetData()).toEqual({ bonusEligibility: 'verified' })
+    expect(await note()).toEqual({})
+    expect(events).toEqual([])
+  })
+
+  it('refuses an admin who calls with an API key and writes nothing', async () => {
+    await setTarget({ bonusEligibility: 'verified' })
+
+    await expect(
+      flag(ADMIN, { flag: true, reason: 'x' }, 'key')
+    ).rejects.toThrow(/Sign in on the website to change verification flags/)
+    await expect(flag(ADMIN, { flag: false }, 'key')).rejects.toThrow(
+      /Sign in on the website to change verification flags/
+    )
+    await expect(setEligibility(ADMIN, 'ineligible', 'key')).rejects.toThrow(
+      /Sign in on the website to change bonus eligibility/
     )
     expect(await targetData()).toEqual({ bonusEligibility: 'verified' })
     expect(await note()).toEqual({})

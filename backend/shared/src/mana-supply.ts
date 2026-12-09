@@ -1,11 +1,12 @@
 import {
+  READ_ONLY_REPEATABLE_MODE,
   SupabaseDirectClient,
-  createSupabaseDirectClient,
 } from 'shared/supabase/init'
 import { chunk } from 'lodash'
 import { log } from 'shared/utils'
 import { DAY_MS } from 'common/util/time'
 import { millisToTs } from 'common/supabase/utils'
+import { MULTI_CPMM_MECHANISMS_SQL } from 'common/contract'
 import { updateUserPortfolioHistoriesCore } from './update-user-portfolio-histories-core'
 
 export const recalculateAllUserPortfolios = async (
@@ -158,7 +159,12 @@ export const getManaSupplyEachDayBetweeen = async (
   return results
 }
 
-export const getManaSupply = async (pg: SupabaseDirectClient) => {
+// Users' holdings and the pools', read in one snapshot: a transfer between a
+// user and a pool while it reads is counted once, on one side.
+export const getManaSupply = async (pg: SupabaseDirectClient) =>
+  pg.tx({ mode: READ_ONLY_REPEATABLE_MODE }, (tx) => readManaSupply(tx))
+
+const readManaSupply = async (pg: SupabaseDirectClient) => {
   const positiveFilter = `filter (where (u.balance + u.spice_balance + uphl.investment_value) > 0.0)`
 
   const userPortfolio = await pg.one(
@@ -196,7 +202,7 @@ export const getManaSupply = async (pg: SupabaseDirectClient) => {
     })
   )
 
-  const liquidity = await getAMMLiquidity()
+  const liquidity = await getAMMLiquidity(pg)
 
   const totalManaValue = userPortfolio.totalManaValue + liquidity.mana
   const totalCashValue = userPortfolio.totalCashValue + liquidity.cash
@@ -209,33 +215,47 @@ export const getManaSupply = async (pg: SupabaseDirectClient) => {
   }
 }
 
-const getAMMLiquidity = async () => {
-  const pg = createSupabaseDirectClient()
-  const [binaryLiquidity, multiLiquidity] = await Promise.all([
-    pg.many<{ sum: number; token: 'MANA' | 'CASH' }>(
-      `select
-        sum((data->>'prob')::numeric * (data->'pool'->>'YES')::numeric + (1-(data->>'prob')::numeric) *(data->'pool'->>'NO')::numeric + (data->'subsidyPool')::numeric),
-        token
+// What the pools of open markets hold, and the pending liquidity not yet in
+// them: binary markets' pools and pending, open answers' pools and pending
+// (a resolved answer of an independent market has paid out), and a multiple
+// choice market's own pending, not yet in any answer's pool. Deleted markets
+// hold nothing. One statement, so a drizzle that moves pending into an
+// answer's pool meanwhile is counted once, on one side.
+const getAMMLiquidity = async (pg: SupabaseDirectClient) => {
+  const totals = await pg.manyOrNone<{ sum: number; token: 'MANA' | 'CASH' }>(
+    `with binary_pools as (
+      select token,
+        (data->>'prob')::numeric * (data->'pool'->>'YES')::numeric
+          + (1 - (data->>'prob')::numeric) * (data->'pool'->>'NO')::numeric
+          + coalesce((data->>'subsidyPool')::numeric, 0) as value
       from contracts
       where resolution is null and mechanism = 'cpmm-1'
-      group by token`,
-      []
+        and not coalesce(deleted, false)
     ),
-    pg.many<{ sum: number; token: 'MANA' | 'CASH' }>(
-      `select sum(prob * pool_yes + (1-prob) * pool_no + subsidy_pool), contracts.token
-        from answers join contracts on contract_id = contracts.id
-        where contracts.resolution is null
-        group by contracts.token`,
-      []
+    answer_pools as (
+      select c.token,
+        a.prob * a.pool_yes + (1 - a.prob) * a.pool_no
+          + coalesce(a.subsidy_pool, 0) as value
+      from answers a join contracts c on a.contract_id = c.id
+      where c.resolution is null and a.resolution is null
+        and not coalesce(c.deleted, false)
     ),
-  ])
-
-  return {
-    mana:
-      (binaryLiquidity.find((l) => l.token === 'MANA')?.sum || 0) +
-      (multiLiquidity.find((l) => l.token === 'MANA')?.sum || 0),
-    cash:
-      (binaryLiquidity.find((l) => l.token === 'CASH')?.sum || 0) +
-      (multiLiquidity.find((l) => l.token === 'CASH')?.sum || 0),
-  }
+    market_pending as (
+      select token, coalesce((data->>'subsidyPool')::numeric, 0) as value
+      from contracts
+      where resolution is null and mechanism in ${MULTI_CPMM_MECHANISMS_SQL}
+        and not coalesce(deleted, false)
+    )
+    select token, sum(value) as sum
+    from (
+      select * from binary_pools
+      union all select * from answer_pools
+      union all select * from market_pending
+    ) held
+    group by token`,
+    []
+  )
+  const total = (token: 'MANA' | 'CASH') =>
+    totals.find((t) => t.token === token)?.sum || 0
+  return { mana: total('MANA'), cash: total('CASH') }
 }

@@ -8,7 +8,11 @@ export const getUserBans: APIHandler<'get-user-bans'> = async (
   auth
 ) => {
   const pg = createSupabaseDirectClient()
-  const isMod = isModId(auth.uid) || isAdminId(auth.uid)
+  // Full details (reasons, mod identities) need a signed-in mod: autoban
+  // reasons can hold part of the user's signup IP. Mod API keys get the
+  // public view.
+  const isMod =
+    (isModId(auth.uid) || isAdminId(auth.uid)) && auth.creds.kind === 'jwt'
   const isSelf = auth.uid === userId
 
   const bans = await pg.manyOrNone<UserBan>(

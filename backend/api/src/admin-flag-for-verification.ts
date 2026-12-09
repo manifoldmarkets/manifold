@@ -7,7 +7,11 @@ import {
 import { FieldVal } from 'shared/supabase/utils'
 import { log } from 'shared/utils'
 import { broadcastUpdatedUser } from 'shared/websockets/helpers'
-import { APIError, APIHandler } from './helpers/endpoint'
+import {
+  APIError,
+  APIHandler,
+  requireSignedInSession,
+} from './helpers/endpoint'
 import { throwErrorIfNotAdmin } from 'shared/helpers/auth'
 import { isAdminId } from 'common/envs/constants'
 import {
@@ -46,6 +50,7 @@ export const adminFlagForVerification: APIHandler<
   const { userId, flag, reason } = body
 
   throwErrorIfNotAdmin(auth.uid)
+  requireSignedInSession(auth, 'change verification flags')
 
   if (isAdminId(userId)) {
     throw new APIError(403, 'Cannot flag an admin account')

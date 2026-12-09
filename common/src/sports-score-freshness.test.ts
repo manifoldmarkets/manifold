@@ -1,4 +1,8 @@
-import { scoreAgeLabel, scoreUpdatedTime } from './sports-score-freshness'
+import {
+  scoreAge,
+  scoreAgeLabel,
+  scoreUpdatedTime,
+} from './sports-score-freshness'
 
 const now = Date.parse('2026-10-22T12:00:00Z')
 it('ages the provider observation even when polling repeatedly succeeds', () => {
@@ -18,5 +22,14 @@ it('does not invent a fresh timestamp for absent, invalid or future observations
   for (const time of [undefined, null, NaN, Infinity, 0, now + 120_000])
     expect(scoreAgeLabel(time, now)).toBe('Score update time unavailable')
   expect(scoreAgeLabel(now + 5_000, now)).toBe('Score as of <1m ago')
-  expect(scoreAgeLabel(now - 3_660_000, now)).toBe('Score as of 1h 1m ago')
+  expect(scoreAgeLabel(now - 3_660_000, now)).toBe('Score as of 1h ago')
+})
+it('says how old the score is in a few characters', () => {
+  expect(scoreAge(now - 20_000, now)).toBe('<1m')
+  expect(scoreAge(now - 300_000, now)).toBe('5m')
+  expect(scoreAge(now - 59 * 60_000, now)).toBe('59m')
+  expect(scoreAge(now - 3_660_000, now)).toBe('1h')
+  expect(scoreAge(now - 25 * 3_600_000, now)).toBe('1d')
+  for (const time of [undefined, null, NaN, 0, now + 120_000])
+    expect(scoreAge(time, now)).toBeNull()
 })
