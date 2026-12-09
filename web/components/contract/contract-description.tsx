@@ -2,8 +2,10 @@ import { PencilIcon, PlusIcon } from '@heroicons/react/solid'
 import { JSONContent } from '@tiptap/core'
 import clsx from 'clsx'
 import { MAX_DESCRIPTION_LENGTH, Contract } from 'common/contract'
+import { isPlainObject } from 'lodash'
 import { useEffect, useState } from 'react'
 import { toast } from 'react-hot-toast'
+import { setStoredContent } from 'web/components/editor/utils'
 import { TextEditor, useTextEditor } from 'web/components/widgets/editor'
 import { useAdminOrMod } from 'web/hooks/use-admin'
 import { useUser } from 'web/hooks/use-user'
@@ -109,7 +111,7 @@ function EditableDescription(props: {
       typeof description === 'string' ? description : description
 
     if (JSON.stringify(currentContent) !== JSON.stringify(newContent)) {
-      editor.commands.setContent(newContent)
+      setStoredContent(editor, newContent)
     }
   }, [description, editor, editing])
 
@@ -187,12 +189,12 @@ export function JSONEmpty(text: string | JSONContent) {
   if (!text) return true
   if (typeof text === 'string') {
     return text.trim() === ''
-  } else if ('content' in text) {
-    return !(
-      text.content &&
-      text.content.length > 0 &&
-      text.content.some((node) => node.content || node.attrs)
-    )
   }
-  return true
+  // A stored description is whatever JSON was saved: only a list of nodes
+  // with something in them counts as content.
+  const content: unknown = isPlainObject(text) ? text.content : undefined
+  return !(
+    Array.isArray(content) &&
+    content.some((node) => isPlainObject(node) && (node.content || node.attrs))
+  )
 }
