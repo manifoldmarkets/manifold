@@ -40,6 +40,7 @@ import { STONK_INITIAL_PROB } from 'common/stonk'
 import { convertAnswer } from 'common/supabase/contracts'
 import { convertUser } from 'common/supabase/users'
 import { Row } from 'common/supabase/utils'
+import { getMarketTopicChangeError } from 'common/topic-permissions'
 import { removeUndefinedProps } from 'common/util/object'
 import { randomString } from 'common/util/random'
 import { slugify } from 'common/util/slugify'
@@ -71,10 +72,7 @@ import {
 import { bulkInsertQuery } from 'shared/supabase/utils'
 import { anythingToRichText } from 'shared/tiptap'
 import { runTxnOutsideBetQueue } from 'shared/txn/run-txn'
-import {
-  addGroupToContract,
-  canUserAddGroupToMarket,
-} from 'shared/update-group-contracts-internal'
+import { addGroupToContract } from 'shared/update-group-contracts-internal'
 import {
   AUTO_TAG_API_MARKET_CREATIONS,
   autoTagUntaggedContract,
@@ -123,7 +121,12 @@ export const createMarket: APIHandler<'market'> = onlyUsersWhoCanPerformAction(
     const groups = groupIds
       ? await Promise.all(
           groupIds.map(async (gId) =>
-            getGroupCheckPermissions(pg, gId, auth.uid)
+            getGroupCheckPermissions(
+              pg,
+              gId,
+              auth.uid,
+              auth.creds.kind === 'jwt'
+            )
           )
         )
       : null
@@ -792,7 +795,8 @@ function validateMarketType<T extends z.ZodType>(
 async function getGroupCheckPermissions(
   pg: SupabaseDirectClient,
   groupId: string,
-  userId: string
+  userId: string,
+  staffPowers: boolean
 ) {
   const result = await pg.oneOrNone<
     Row<'groups'> & { member_role: string | null }
@@ -811,27 +815,15 @@ async function getGroupCheckPermissions(
   }
 
   const { member_role, ...group } = result
-  const membership = member_role
-    ? {
-        role: member_role,
-        group_id: group.id,
-        member_id: userId,
-        created_time: null,
-      }
-    : undefined
-
-  if (
-    !canUserAddGroupToMarket({
-      userId,
-      group,
-      membership,
-    })
-  ) {
-    throw new APIError(
-      403,
-      `User does not have permission to add this market to group "${group.name}".`
-    )
-  }
+  const error = getMarketTopicChangeError({
+    action: 'add',
+    userId,
+    group,
+    role: member_role,
+    staffPowers,
+  })
+  if (error)
+    throw new APIError(403, `Can't add the topic "${group.name}". ${error}`)
 
   return group
 }

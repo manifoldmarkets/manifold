@@ -1,5 +1,4 @@
 import { Contract } from 'common/contract'
-import { GroupResponse } from 'common/group'
 import { SupabaseDirectClient } from './supabase/init'
 import {
   UNRANKED_GROUP_ID,
@@ -7,8 +6,6 @@ import {
 } from 'common/supabase/groups'
 import { recordContractEdit } from 'shared/record-contract-edit'
 import { trackPublicEvent } from 'shared/analytics'
-import { isAdminId, isModId } from 'common/envs/constants'
-import { GroupMember } from 'common/group-member'
 import { updateContract } from './supabase/contracts'
 import { FieldVal } from './supabase/utils'
 
@@ -101,31 +98,4 @@ export async function removeGroupFromContract(
     contractId: contract.id,
     groupSlug: group.slug,
   })
-}
-
-export function canUserAddGroupToMarket(props: {
-  userId: string
-  group: GroupResponse
-  contract?: Contract
-  membership?: GroupMember
-  // False for an API-key caller: site admin and mod roles grant nothing.
-  staffPowers?: boolean
-}) {
-  const { userId, group, contract, membership, staffPowers = true } = props
-
-  const isMarketCreator = !contract || contract.creatorId === userId
-  const isManifoldAdmin = staffPowers && isAdminId(userId)
-  const trustworthy = staffPowers && isModId(userId)
-
-  const isMember = membership != undefined
-  const isAdminOrMod =
-    membership?.role === 'admin' || membership?.role === 'moderator'
-
-  return (
-    isManifoldAdmin ||
-    isAdminOrMod ||
-    trustworthy ||
-    isMarketCreator ||
-    (group.privacy_status === 'curated' && isMember)
-  )
 }
