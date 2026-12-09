@@ -5,6 +5,7 @@ import { PrivateUser } from 'common/user'
 import { getNotificationDestinationsForUser } from 'common/user-notification-preferences'
 import { log } from 'shared/utils'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
+import { createExpoClient } from './expo-client'
 import { updatePrivateUser } from './supabase/users'
 import { bulkInsert, FieldVal } from './supabase/utils'
 
@@ -16,7 +17,7 @@ export const createPushNotifications = async (
   userAndNotification: [PrivateUser, Notification, string, string][]
 ) => {
   const pg = createSupabaseDirectClient()
-  const expo = new Expo()
+  const expo = createExpoClient()
   const messages: ExpoPushMessageWithNotification[] = []
 
   for (const [privateUser, notification, title, body] of userAndNotification) {

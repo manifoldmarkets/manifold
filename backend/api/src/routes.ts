@@ -137,6 +137,7 @@ import { getContract } from './get-contract'
 import { getContractAnswers } from './get-contract-answers'
 import { getContractTopics } from './get-contract-topics'
 import { getCurrentPrivateUser } from './get-current-private-user'
+import { createPersonalApiKey, getApiKeyStatus } from './api-key'
 import { getDailyChangedMetricsAndContracts } from './get-daily-changed-metrics-and-contracts'
 import { getDashboardFromSlug } from './get-dashboard-from-slug'
 import { getFollowedGroups } from './get-followed-groups'
@@ -464,6 +465,8 @@ export const handlers: { [k in APIPath]: APIHandler<k> } = {
   'me/delete': deleteMe,
   'me/private': getCurrentPrivateUser,
   'me/private/update': updatePrivateUser,
+  'me/api-key': getApiKeyStatus,
+  'me/api-key/create': createPersonalApiKey,
   'get-user-private-data': getUserPrivateData,
   'user/by-id/:id': getUserById,
   'user/by-id/:id/lite': getLiteUser,
