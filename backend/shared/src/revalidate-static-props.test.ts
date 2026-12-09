@@ -19,8 +19,11 @@ const restoreEnv = () => {
   }
 }
 
+// A call beyond the queued responses fails here and never reaches the network.
 const mockFetch = (...responses: Response[]) => {
-  const fetch = jest.spyOn(globalThis, 'fetch')
+  const fetch = jest
+    .spyOn(globalThis, 'fetch')
+    .mockRejectedValue(new Error('unexpected fetch call'))
   for (const response of responses) fetch.mockResolvedValueOnce(response)
   return fetch
 }
@@ -93,11 +96,17 @@ it.each([
   [
     'unrelated JSON',
     json(400, { details: [{ field: 'pathToRevalidate', error: 'Required' }] }),
+    // The body is read twice: to look for the old endpoint's answer, then to log it.
+    '"field":"pathToRevalidate"',
   ],
-  ['HTML', new Response('<html>Bad Request</html>', { status: 400 })],
+  [
+    'HTML',
+    new Response('<html>Bad Request</html>', { status: 400 }),
+    'failed to parse response',
+  ],
 ] as const)(
   'makes one header request for an unrelated 400 (%s)',
-  async (_, response) => {
+  async (name, response, logged) => {
     const lines = captureConsole()
     const fetch = mockFetch(response)
     await revalidateStaticProps('/Alice/a-market')
@@ -106,7 +115,11 @@ it.each([
     const [url] = fetch.mock.calls[0]
     expect(new URL(String(url)).searchParams.has('apiSecret')).toBe(false)
     expect(String(url)).not.toContain(encodeURIComponent(SECRET))
-    expect(lines.join('\n')).toContain('HTTP 400 revalidating /Alice/a-market')
+    const out = lines.join('\n')
+    expect(out).toContain('HTTP 400 revalidating /Alice/a-market')
+    expect(out).toContain(logged)
+    if (name === 'unrelated JSON')
+      expect(out).not.toContain('failed to parse response')
   }
 )
 
