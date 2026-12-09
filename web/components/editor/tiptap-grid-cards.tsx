@@ -34,11 +34,13 @@ export default Node.create({
   },
 })
 
-function GridComponent(attrs: any) {
+function GridComponent(attrs: { contractIds?: unknown }) {
   const { contractIds } = attrs
+  const hasIds = typeof contractIds === 'string'
 
-  const contracts = useContracts(contractIds.split(','))
+  const contracts = useContracts(hasIds ? contractIds.split(',') : [])
   const loaded = contracts.every((c) => c !== undefined)
+  if (!hasIds) return null
 
   return (
     <div className=" not-prose font-normal">

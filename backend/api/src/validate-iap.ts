@@ -1,5 +1,12 @@
-import { APIError, APIHandler } from './helpers/endpoint'
-import { getPrivateUser, getUser, isProd, log } from 'shared/utils'
+import {
+  APIError,
+  APIHandler,
+  lookupUser,
+  parseCredentials,
+} from './helpers/endpoint'
+import { getPrivateUser, getUser, isProd, LOCAL_ONLY, log } from 'shared/utils'
+import { RequestHandler } from 'express'
+import { DEV_CONFIG } from 'common/envs/dev'
 import { trackPublicEvent } from 'shared/analytics'
 import * as admin from 'firebase-admin'
 import { IapTransaction, PurchaseData } from 'common/iap'
@@ -11,7 +18,71 @@ import { MANI_IOS_PRICES, OLD_IOS_PRICES } from 'common/economy'
 
 const IAP_TYPES_PROCESSED = 'apple'
 
+// In-app purchases are retired in production. The website has not offered them
+// since May 2025 and the store app dropped its purchase code that July, so
+// nothing of ours can start one there. They are still accepted on the dev API,
+// which serves the Sweeple (mani/) app.
+//
+// "Not production" has to be said twice to count: by the environment label
+// isProd() reads, and by the Firebase project this process works against,
+// which must be the dev project. If the two disagree, or the project cannot
+// be told, purchases are refused.
+export const acceptsInAppPurchases = (env: {
+  isProd: boolean
+  firebaseProjectId: string | undefined
+}) =>
+  !env.isProd && env.firebaseProjectId === DEV_CONFIG.firebaseConfig.projectId
+
+const iapAccepted = () => {
+  try {
+    return acceptsInAppPurchases({
+      isProd: isProd(),
+      firebaseProjectId: admin.app().options.projectId,
+    })
+  } catch {
+    return false
+  }
+}
+
+export const IAP_RETIRED_MESSAGE =
+  'In-app purchases are no longer supported here. If you were charged and did not receive your mana, contact support.'
+
+// One line per refused call: who, and when. With these a purchase that was
+// paid for and not credited can be looked up and credited by hand. The
+// receipt is never logged.
+const logRetiredIapCall = (userId: string) =>
+  log.warn('validateIap refused: in-app purchases are retired in production', {
+    userId,
+    at: new Date().toISOString(),
+  })
+
+// Registered ahead of the validateIap route (see app.ts), so that where
+// purchases are retired a signed-in caller is refused before the request body
+// is parsed or validated: a malformed request gets the same answer and the
+// same log line as a well-formed one. A request without credentials is passed
+// on to the route for its usual authentication check.
+export const refuseRetiredIap: RequestHandler = async (req, res, next) => {
+  if (iapAccepted()) return next()
+  if (!req.get(LOCAL_ONLY ? 'X-Local-User' : 'Authorization')) return next()
+  let userId: string
+  try {
+    userId = (await lookupUser(await parseCredentials(req))).uid
+  } catch (error) {
+    return next(error)
+  }
+  logRetiredIapCall(userId)
+  res.set('Cache-Control', 'no-store')
+  res.status(403).json({ message: IAP_RETIRED_MESSAGE })
+}
+
 export const validateiap: APIHandler<'validateIap'> = async (props, auth) => {
+  // Refused again here, before any validation or write, in case the handler
+  // is reached some other way than through its route.
+  if (!iapAccepted()) {
+    logRetiredIapCall(auth.uid)
+    throw new APIError(403, IAP_RETIRED_MESSAGE)
+  }
+
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const iap = require('@flat/in-app-purchase')
   const { receipt } = props

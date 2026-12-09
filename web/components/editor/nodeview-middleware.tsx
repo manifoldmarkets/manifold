@@ -1,7 +1,7 @@
 import { Extensions } from '@tiptap/core'
 import { NodeViewWrapper, ReactNodeViewRenderer } from '@tiptap/react'
 import clsx from 'clsx'
-import { getField } from './utils'
+import { getField, pickStoredAttrs } from './utils'
 
 export const nodeViewMiddleware = (extensions: Extensions) => {
   return extensions.map((e) => {
@@ -20,7 +20,7 @@ export const nodeViewMiddleware = (extensions: Extensions) => {
               >
                 {renderReact(
                   {
-                    ...props.node.attrs,
+                    ...pickStoredAttrs(props.node.attrs),
                     deleteNode: props.deleteNode,
                   },
                   props.children
