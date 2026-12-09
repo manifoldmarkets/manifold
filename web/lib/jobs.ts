@@ -64,8 +64,10 @@ const remote =
 // the role's US figures.
 //
 // At Upstart's request, "What we're looking for" draws on each posting's
-// preferred qualifications, with "quantitative graduate degree" in place of a
-// PhD because Upstart also hires candidates with master's degrees.
+// preferred qualifications. The degree line gives the posting's minimum (a
+// bachelor's or equivalent experience; for the intern, bachelor's to PhD
+// students) and the graduate degree as preferred, so readers without one still
+// apply. Checked against Upstart's Greenhouse postings on 10 Dec 2026.
 export const UPSTART_JOBS: Job[] = [
   {
     title: 'Applied Scientist',
@@ -85,7 +87,7 @@ export const UPSTART_JOBS: Job[] = [
       'Design experiments and work with engineers to run and refine models in production.',
     ],
     whatWereLookingFor: [
-      'A quantitative graduate degree (mathematics, applied mathematics, statistics, physics, econometrics, operations research, computer science, or a related field).',
+      'A bachelor’s degree in computer science, engineering, mathematics, statistics, or a related field, or equivalent practical experience, and 0–2 years in machine learning or applied statistics. A graduate degree, ideally a PhD, is preferred.',
       'Knowledge of supervised learning, model evaluation, and feature engineering, with frameworks such as PyTorch, TensorFlow, or scikit-learn.',
       'Experience working with large datasets in SQL or distributed data processing tools.',
       'Clear communication of modeling approaches and experiment results to technical and nontechnical audiences.',
@@ -114,7 +116,7 @@ export const UPSTART_JOBS: Job[] = [
       'Improve existing models through new features and rigorous experiments, and review the team’s methods.',
     ],
     whatWereLookingFor: [
-      'A quantitative graduate degree (mathematics, applied mathematics, statistics, physics, econometrics, operations research, computer science, or a related field).',
+      'A bachelor’s degree in computer science, engineering, mathematics, statistics, or a related field, or equivalent practical experience. A graduate degree, ideally a PhD, is preferred.',
       '3+ years building and evaluating machine learning models, with knowledge of advanced methods such as ensemble learning, deep learning, or probabilistic modeling.',
       'Judgment on tradeoffs among model performance, interpretability, reliability, and computational efficiency.',
       'Experience with large-scale data processing or distributed machine learning systems, and communicating findings across technical and business teams.',
@@ -142,7 +144,7 @@ export const UPSTART_JOBS: Job[] = [
       'Set best practices for model development and evaluation, and mentor scientists.',
     ],
     whatWereLookingFor: [
-      'A quantitative graduate degree (mathematics, applied mathematics, statistics, physics, econometrics, operations research, computer science, or a related field).',
+      'A bachelor’s degree in computer science, engineering, mathematics, statistics, or a related field, or equivalent practical experience. A graduate degree, ideally a PhD, is preferred.',
       '4+ years building machine learning models, with knowledge of advanced techniques such as deep learning, ensemble methods, or probabilistic modeling.',
       'Experience establishing modeling frameworks, evaluation standards, or reusable scientific tools adopted across teams.',
       'A track record of mentoring scientists, influencing technical direction, and presenting recommendations to senior stakeholders.',
@@ -167,7 +169,7 @@ export const UPSTART_JOBS: Job[] = [
       'Develop models and use data analysis to investigate modeling questions.',
     ],
     whatWereLookingFor: [
-      'Graduate study in a quantitative field (mathematics, statistics, physics, econometrics, computer science, or a related field), on track to graduate by summer 2028.',
+      'A bachelor’s, master’s, or PhD student in mathematics, statistics, physics, econometrics, computer science, or a related field, on track to graduate by 2028. PhD students are preferred.',
       'Experience with supervised learning, model evaluation, and feature engineering.',
       'Advanced statistical theory (frequentist, Bayesian, or causal) or econometrics, and strong Python.',
     ],
@@ -222,9 +224,9 @@ export const UPSTART_JOBS: Job[] = [
       'Turn measurement into budget recommendations and mentor analysts.',
     ],
     whatWereLookingFor: [
-      'A quantitative graduate degree (statistics, economics, computer science, or a related field).',
       '8+ years in data science or quantitative work, with substantial marketing measurement experience.',
       'Incrementality testing, causal inference, marketing mix modeling, multi-touch attribution, Python, and SQL.',
+      'A master’s or PhD in statistics, economics, computer science, or another quantitative field is a plus.',
     ],
     contactEmail: UPSTART_EMAIL,
     applicationUrl: 'https://grnh.se/4zgogvd61us',
