@@ -1,6 +1,5 @@
 import { filterDefined } from './util/array'
 import { notification_reason_types, NotificationReason } from './notification'
-import { getApiUrl } from './api/utils'
 import { DOMAIN } from './envs/constants'
 import { PrivateUser } from './user'
 
@@ -84,6 +83,8 @@ export type notification_preferences = {
   profit_loss_updates: notification_destination_types[]
   prize_drawings: notification_destination_types[]
   charity_giveaways: notification_destination_types[]
+  // Roles on the /jobs board, for people who registered interest there.
+  job_alerts: notification_destination_types[]
   onboarding_flow: notification_destination_types[]
   thank_you_for_purchases: notification_destination_types[]
   opt_out_all: notification_destination_types[]
@@ -198,6 +199,9 @@ export const getDefaultNotificationPreferences = (isDev?: boolean) => {
     profit_loss_updates: constructPref(true, true, false),
     prize_drawings: constructPref(true, false, true),
     charity_giveaways: constructPref(true, false, true),
+    // Only sent to people who registered interest on /jobs, so every channel
+    // is on until they turn one off.
+    job_alerts: constructPref(true, true, true),
     probability_updates_on_watched_markets: constructPref(true, false, true),
     thank_you_for_purchases: constructPref(false, false, false),
     onboarding_flow: constructPref(true, true, false),
@@ -269,7 +273,6 @@ export const getNotificationDestinationsForUser = (
   reason: NotificationReason
 ) => {
   const notificationSettings = privateUser.notificationPreferences
-  const unsubscribeEndpoint = getApiUrl('unsubscribe')
   try {
     const notificationPreference = getNotificationPreference(reason)
     // Get default destinations if user has no settings for this preference
@@ -292,7 +295,6 @@ export const getNotificationDestinationsForUser = (
       sendToEmail: destinations.includes('email') && !optedOutOfEmail,
       sendToBrowser: destinations.includes('browser') && !optedOutOfBrowser,
       sendToMobile: destinations.includes('mobile') && !optedOutOfPush,
-      unsubscribeUrl: `${unsubscribeEndpoint}?id=${privateUser.id}&type=${notificationPreference}`,
       urlToManageThisNotification: `${DOMAIN}/notifications?tab=settings&section=${notificationPreference}`,
       notificationPreference,
     }
@@ -305,7 +307,6 @@ export const getNotificationDestinationsForUser = (
       sendToEmail: false,
       sendToBrowser: false,
       sendToMobile: false,
-      unsubscribeUrl: '',
       urlToManageThisNotification: '',
     }
   }

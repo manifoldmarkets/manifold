@@ -6,7 +6,7 @@ import { throwErrorIfNotAdmin } from 'shared/helpers/auth'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
 import { hasOddsApiKey } from 'shared/the-odds-api-client'
 import { createOddsMarketsForCompetition } from 'shared/odds-markets'
-import { getCompetitionSwitches } from 'shared/supabase/sports-competition-switches'
+import { getCreationSwitches } from 'shared/supabase/sports-competition-switches'
 import { calendarEntriesFor } from 'common/sports-calendar'
 
 export const adminSportsCreateOddsMarkets: APIHandler<
@@ -25,11 +25,14 @@ export const adminSportsCreateOddsMarkets: APIHandler<
 
   const pg = createSupabaseDirectClient()
   // The same switched-on phases as the scheduler.
-  const switches = await getCompetitionSwitches(pg)
+  const switches = await getCreationSwitches(pg)
   const r = await createOddsMarketsForCompetition(pg, competitionId, {
     dryRun,
     eventIds,
     switches,
+    // One quick retry on a throttle or an outage: an admin is waiting on the
+    // click, so a fast answer beats the scheduler's minute-long schedule.
+    retryDelaysMs: [2_000],
   })
   return {
     created: r.created,

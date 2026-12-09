@@ -233,9 +233,12 @@ describe('FieldVal', () => {
 
   it('increment renders a numeric parameter', () => {
     expect(FieldVal.increment(5)('totalLiquidity')).toBe(
-      `|| jsonb_build_object('totalLiquidity', (data->'totalLiquidity')::numeric + 5)`
+      `|| jsonb_build_object('totalLiquidity', coalesce(data->'totalLiquidity', 'null'::jsonb)::numeric + 5)`
     )
     expect(FieldVal.increment(-2.5)('bountyLeft')).toContain('+ -2.5')
+    expect(FieldVal.incrementFromZero(5)('subsidyPool')).toBe(
+      `|| jsonb_build_object('subsidyPool', coalesce((data->>'subsidyPool')::numeric, 0) + 5)`
+    )
   })
 
   it.each<unknown>([NaN, Infinity, -Infinity, '1; select 1'])(
@@ -243,6 +246,7 @@ describe('FieldVal', () => {
     (n) => {
       // Not a finite number, whatever the signature says.
       expect(() => FieldVal.increment(n as number)).toThrow()
+      expect(() => FieldVal.incrementFromZero(n as number)).toThrow()
     }
   )
 

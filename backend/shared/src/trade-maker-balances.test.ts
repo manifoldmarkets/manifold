@@ -203,12 +203,12 @@ const restingOrder = (
   fills: [],
 })
 
-const position = (answer: Answer | undefined, yesShares: number) => ({
+const position = (answer: Answer | undefined, yesShares: number, loan = 0) => ({
   userId: 'seller',
   contractId: 'market',
   answerId: answer?.id ?? null,
   totalShares: { YES: yesShares },
-  loan: 0,
+  loan,
   marginLoan: 0,
 })
 
@@ -561,4 +561,138 @@ describe("maker balances in a trade's transaction", () => {
       expect(maker?.balance).toBeCloseTo(-5, 8)
     })
   })
+})
+
+describe("a trader left short by their own trade's write", () => {
+  beforeEach(() => jest.clearAllMocks())
+
+  // The write refuses a trade that leaves anyone below zero and worse off
+  // than they started, and said "Maker has insufficient balance." whoever
+  // that was. A sale repays the loan on the shares sold. Where the shares
+  // are now worth less than that loan, the sale costs the seller the
+  // difference, and a seller without it was told a maker was short. (On
+  // 5 December 2026: 39.73 NO shares worth about 0.17 each with a loan of
+  // 19.88 on them, a balance of 0.10, and no order near the price.)
+
+  // A binary market at 25%, where 300 YES shares sell for 34.92 and have a
+  // loan of 150 on them. Selling them all costs the seller 115.08.
+  const sharesWorthLessThanTheirLoan = (sellerBalance: number) =>
+    useMarket({
+      contract: binaryMarket(),
+      answers: [],
+      orders: [],
+      balances: { seller: sellerBalance },
+      positions: [position(undefined, 300, 150)],
+    })
+
+  // A seller already below zero is short for the loan too: without it the
+  // sale would leave them better off than they started, which is allowed.
+  it.each<[string, number]>([
+    ['0.10', 0.1],
+    ['less than nothing', -50],
+  ])(
+    'refuses a sale for the loans when repaying them takes more than a seller with %s has',
+    async (_, sellerBalance) => {
+      const { trans, balancesWritten } =
+        sharesWorthLessThanTheirLoan(sellerBalance)
+
+      await expect(sell({ outcome: 'YES', shares: 300 })).rejects.toMatchObject(
+        {
+          code: 403,
+          message: 'Insufficient balance to cover loans',
+        }
+      )
+
+      expect(trans.multi).toHaveBeenCalledTimes(1)
+      const seller = balancesWritten().find((user) => user.id === 'seller')
+      expect(seller?.balance).toBeCloseTo(sellerBalance - 115.08, 2)
+    }
+  )
+
+  it('makes the same sale when the seller can pay the difference', async () => {
+    const { trans, balancesWritten } = sharesWorthLessThanTheirLoan(500)
+
+    const sale = await sell({ outcome: 'YES', shares: 300 })
+
+    expect(sale.shares).toBeCloseTo(-300, 8)
+    expect(sale.amount).toBeCloseTo(-34.92, 2)
+    expect(trans.multi).toHaveBeenCalledTimes(1)
+    const seller = balancesWritten().find((user) => user.id === 'seller')
+    expect(seller?.balance).toBeCloseTo(500 - sale.amount - 150, 8)
+    expect(seller?.balance).toBeCloseTo(384.92, 2)
+  })
+
+  // Answers at 50%, 30% and 20%, as in the sale above that is refused for a
+  // maker. Selling YES in the first fills NO orders just above the price on
+  // the other two.
+  const fiftyThirtyTwenty = () =>
+    answersWith([
+      [100, 100],
+      [152.75252316519467, 65.46536707079771],
+      [200, 50],
+    ])
+
+  it('still refuses a sale for the maker when it is a maker who is short', async () => {
+    // That sale, which takes 10 from a maker with 5, by a seller who has a
+    // loan of 20 on the shares and 500 to repay it with.
+    const answers = fiftyThirtyTwenty()
+    const { balancesWritten } = useMarket({
+      contract: sumToOneMarket(answers),
+      answers,
+      orders: [
+        restingOrder('at31', 'maker', answers[1], 'NO', 100, 0.31),
+        restingOrder('at21', 'maker', answers[2], 'NO', 100, 0.21),
+      ],
+      balances: { maker: 5 },
+      positions: [position(answers[0], 60, 20)],
+    })
+
+    await expect(
+      sell({ answerId: 'answer0', outcome: 'YES', shares: 60 })
+    ).rejects.toMatchObject({
+      code: 403,
+      message: 'Maker has insufficient balance.',
+    })
+
+    const written = balancesWritten()
+    expect(written.find((user) => user.id === 'maker')?.balance).toBeLessThan(0)
+    expect(
+      written.find((user) => user.id === 'seller')?.balance
+    ).toBeGreaterThan(0)
+  })
+
+  it.each<[string, number]>([
+    ['no loan on the shares', 0],
+    ['a loan the sale more than covers', 1],
+  ])(
+    'still refuses a sale for the maker when the seller is short as the maker of their own orders, with %s',
+    async (_, loan) => {
+      // Here the two orders are the seller's own, and the seller has 50.
+      // Each fill is worked out from the whole 50, so the orders ask the
+      // seller for 100 while the sale brings in 43.29. That leaves the seller
+      // 6.71 short before any loan is repaid, so a loan is not why.
+      const answers = fiftyThirtyTwenty()
+      const { trans, balancesWritten } = useMarket({
+        contract: sumToOneMarket(answers),
+        answers,
+        orders: [
+          restingOrder('own31', 'seller', answers[1], 'NO', 100, 0.31),
+          restingOrder('own21', 'seller', answers[2], 'NO', 100, 0.21),
+        ],
+        balances: { seller: 50 },
+        positions: [position(answers[0], 90, loan)],
+      })
+
+      await expect(
+        sell({ answerId: 'answer0', outcome: 'YES', shares: 90 })
+      ).rejects.toMatchObject({
+        code: 403,
+        message: 'Maker has insufficient balance.',
+      })
+
+      expect(trans.multi).toHaveBeenCalledTimes(1)
+      const seller = balancesWritten().find((user) => user.id === 'seller')
+      expect(seller?.balance).toBeCloseTo(-6.71 - loan, 2)
+    }
+  )
 })

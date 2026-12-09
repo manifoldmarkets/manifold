@@ -219,10 +219,73 @@ module.exports = {
         permanent: true,
       },
       {
+        source: '/sports/f1/f1',
+        destination: '/sports/f1',
+        permanent: true,
+      },
+      {
         source: '/sports/world-cup',
         destination: '/sports/world-cup-2026',
         permanent: false,
       },
+      // The racing family's pages moved to /sports/motorsport (its key, the
+      // API's, is still 'racing'). The query string carries over.
+      {
+        source: '/sports/racing',
+        destination: '/sports/motorsport',
+        permanent: true,
+      },
+      {
+        source: '/sports/racing/:topic',
+        destination: '/sports/motorsport/:topic',
+        permanent: true,
+      },
+      // All sports is /sports. With an old ?sport= picker, the page drops
+      // it instead: /sports/all has already said which.
+      {
+        source: '/sports/all',
+        missing: [{ type: 'query', key: 'sport' }],
+        destination: '/sports',
+        permanent: true,
+      },
+      // Old football-data dashboard links: their league on Soccer.
+      {
+        source: '/sports/cl-2026',
+        destination: '/sports/soccer?league=ucl',
+        permanent: false,
+      },
+      {
+        source: '/sports/pl-2526',
+        destination: '/sports/soccer?league=epl',
+        permanent: false,
+      },
+      // With the new sports navigation, Motorsports and Combat Sports are in
+      // the Motorsport and MMA families, whose pages are theirs. Its flag is
+      // read at build time, so a build with it off keeps their own pages.
+      ...(process.env.NEXT_PUBLIC_SPORTS_BDL_ENABLED !== 'false'
+        ? [
+            {
+              source: '/sports/motorsports',
+              destination: '/sports/motorsport',
+              permanent: false,
+            },
+            {
+              source: '/sports/motorsports/:topic',
+              destination: '/sports/motorsport/:topic',
+              permanent: false,
+            },
+            {
+              source: '/sports/combat-sports',
+              destination: '/sports/mma',
+              permanent: false,
+            },
+            {
+              source: '/sports/combat-sports/:topic',
+              destination: '/sports/mma/:topic',
+              permanent: false,
+            },
+          ]
+        : []),
       {
         source: '/home/:newsSlug*',
         has: [

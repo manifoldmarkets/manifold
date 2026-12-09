@@ -69,6 +69,9 @@ Deployment requires a coordinated cutover, in this order: stop exposure increase
   append-only events from authoritative current positions. The period job
   patches only `from`, so it cannot overwrite a concurrent trade or funding
   update.
+- `season-profit.ts` — league-season P&L per (user, PERP): the same replay
+  from one repeatable snapshot, with the season start as the boundary. See
+  "League seasons".
 
 ## Pure math
 
@@ -560,7 +563,7 @@ agreement in `btc-price.ts`, `validateOpenWeightPublication` in
 
 Feed adapters live next to it:
 
-- `mnx.ts` ? sixteen MNX derivative marks via a shared `fetchObservation`
+- `mnx.ts` ? the live MNX derivative marks (fifteen since 2026-11-20) via a shared `fetchObservation`
   on the 2-second tick; see the detailed MNX section below.
 
 - `btc-price.ts` — BTC/USD spot, median of Coinbase/Kraken/Bitstamp (all
@@ -572,11 +575,17 @@ Feed adapters live next to it:
   accounts). Chain state only — every venue API evaluated came with terms.
 - `votehub-feeds.ts` — VoteHub's published, time-weighted polling averages,
   parameterised by a `VoteHubFeedSpec` (average key, answer key, canary poll
-  query, log prefix, rules). Three feeds: `trump-approval-rating` (via the
-  thin `trump-approval.ts` wrapper, unchanged in behaviour),
-  `votehub-generic-ballot-2026` (Democratic share of the 2026 generic
-  ballot), and `vance-favorability` (JD Vance's Favorable share). Always a
-  share, never a margin, so the price is strictly positive. The
+  query, log prefix, rules, and `seriesEndsOn` for a cycle-bound series).
+  Feeds: `trump-approval-rating` (via the thin `trump-approval.ts` wrapper,
+  unchanged in behaviour), `vance-favorability` (JD Vance's Favorable
+  share), `votehub-generic-ballot-2026` (Democratic share of the 2026 generic
+  ballot — RETIRED: the series ended 2026-11-03 and its market settled
+  2026-11-05), and the 2028 pair `votehub-generic-ballot-2028-dem` /
+  `-rep` (both parties' shares of one `generic_ballot_2028` series — AWAITING
+  SOURCE until VoteHub publishes it; `list-votehub-averages.ts` reports when
+  it does, and the pending entry in `launch-manifest.ts` lists the promotion
+  steps). Always a share, never a margin, so the price is strictly positive.
+  The
   answer-key-parameterised reader and the cross-check canary live in
   `common/src/perps/votehub-average.ts`; the publish-on-change plus 12h
   heartbeat rule every slow feed shares is `common/src/perps/daily-feed-publish.ts`.
@@ -665,8 +674,9 @@ existed.
 
 ### MNX marks (2-second bulk adapter)
 
-`common/perps/mnx.ts` pins the sixteen reviewed instrument IDs, feed IDs,
-display units and bounds. `shared/mnx.ts` reads one shared `/v0/markets`
+`common/perps/mnx.ts` pins the reviewed instrument IDs, feed IDs,
+display units and bounds: fifteen live instruments, plus delisted ones kept as
+retired feeds so their settled markets still render. `shared/mnx.ts` reads one shared `/v0/markets`
 snapshot per fast tick, with a 1.5s HTTP timeout, an in-flight guard and shared
 failure backoff. This is approximately 30 requests/minute per scheduler
 process (briefly 60 during deployment overlap), plus API/script reads. Tick
@@ -814,8 +824,10 @@ order by
 - `update-trump-approval.ts` polls VoteHub every 5 minutes and publishes
   the Trump average on change plus a 12h heartbeat, under `[trump-approval]`.
 - `update-votehub-averages.ts` does the same for the other VoteHub specs
-  (generic ballot, Vance favorability), every 5 minutes offset two minutes
-  from the Trump job, each spec published independently, under `[votehub]`.
+  (Vance favorability, the generic-ballot feeds), every 5 minutes offset two
+  minutes from the Trump job, each spec published independently, under
+  `[votehub]`. A spec whose registry entry carries a `lifecycle` (retired, or
+  awaiting its source) is skipped silently before any request.
 - `update-fear-greed.ts` polls Alternative.me every 5 minutes and publishes
   on change plus a heartbeat, under `[fear-greed]`. The index itself steps
   once a day around 00:00 UTC.
@@ -836,6 +848,22 @@ Feed-health alerts are `log.error` lines prefixed `[oracle-feeds]` /
 `[update-perps]`, and the publisher jobs page under `[trump-approval]`,
 `[votehub]`, `[fear-greed]` and `[openrouter]` — wire GCP log-based alerting
 to all of those.
+
+**Feed lifecycle.** An `OracleFeedDef` may carry `lifecycle: { phase:
+'retired' | 'awaiting-source', ... }`. Either phase takes the feed out of the
+oracle tick and the daily staleness probe (`update-oracle-feeds`), out of the
+publishers (`publishVoteHubPoint` returns `inactive` before any request), and
+out of `create-perp`; `marketCreationEnabled` must be false and the launch
+manifest check enforces that the feed sits in `PERP_LAUNCH_RETIRED_MARKETS`
+or `PERP_LAUNCH_PENDING_MARKETS` to match. Retire a cycle-bound feed once its
+series has ended and its market is settled — the 2026 generic ballot paged
+the `[oracle-feeds]` dead-man hourly and logged an ERROR every five minutes
+for two days after its settlement because nothing told the scheduler the
+series was finished. Register a feed ahead of its provider as
+`awaiting-source` so its reviewed settings live in the codebase without a
+never-published feed alerting hourly. Its `oracle_prices` history and its
+`common` ticker / attribution / display entries stay, because the settled
+market's page still renders them.
 
 Trading and closes share `getOracleFreshness` from
 `common/src/perps/oracle.ts`. A stale price, missing timestamp, or invalid
@@ -894,6 +922,30 @@ separate transactions and one contract can briefly lag or fail. If reporting
 ever needs the historically executable contract price instead, persist
 per-contract oracle-application history and value from that record.
 
+## League seasons
+
+From `FIRST_SEASON_WITH_PERP_PROFIT` in `common/src/leagues.ts` (season 44,
+December 2026), the `perp_profit` score component measures each
+public, ranked mana PERP position's P&L over the season, using
+`calculatePerpProfitSince` — the period identity above with the season start
+as the boundary. A position carried into a season therefore counts only for
+how its value moved after the boundary, so no mana is scored in two seasons.
+The gate is the season number, never the deploy time: a season that started
+under the old rule is never rescored, and past seasons carry no entry.
+
+Hourly funding is most of a season's event rows. Funding scales size and cost
+basis by one common factor and leaves the entry price alone, so
+`season-profit.ts` collapses each run of funding rows between two other events
+into one row in SQL. Funding runs split at season end. A pair whose history cannot be
+replayed keeps its user's last written total and logs under `update-league`
+while the season is active. At rollover the scorer reverses any later
+events and values the closing position at the published boundary mark. An
+incomplete final replay stops payout so the rollover can be retried.
+
+Trading an eligible PERP during December or holding one at the December close
+counts as activity for January 2027 placement. Each later rollover uses the
+same rule for the season that just ended. Eligible bots participate in Silicon.
+
 ## Integration points (grep for these to find everything)
 
 - `outcomeType === 'PERP'` — UI switch branches.
@@ -916,8 +968,9 @@ The touched files outside this folder are:
 - `backend/shared/src/send-market-movement-notifications.ts` — exclude perps.
 - `backend/shared/src/importance-score.ts` — perp scoring branch.
 - `backend/scheduler/src/jobs/index.ts`, `update-perps.ts` — schedule wiring.
-- `backend/scheduler/src/jobs/update-league.ts` — intentionally excludes PERP
-  position P&L from league scoring for launch.
+- `backend/scheduler/src/jobs/update-league.ts`,
+  `backend/shared/src/generate-leagues.ts` — league scoring from
+  `FIRST_SEASON_WITH_PERP_PROFIT` (see "League seasons").
 - `web/components/contract/{contract-overview,contracts-table,feed-contract-card}.tsx`,
   `web/components/perps/*`, `web/components/search.tsx`,
   `web/pages/admin/create-perp.tsx` — frontend surface.

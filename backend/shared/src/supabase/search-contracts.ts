@@ -36,6 +36,7 @@ import {
 } from 'shared/topic-interests'
 import { contractColumnsToSelectWithPrefix, log } from 'shared/utils'
 import { MULTI_CPMM_MECHANISMS_SQL } from 'common/contract'
+import { officialSportsGameSql } from './official-sports-game'
 
 const DEFAULT_THRESHOLD = 1000
 const GROUP_SCORE_POWER = 4
@@ -168,8 +169,10 @@ type SharedSearchArgs = {
   liquidity?: number
   isPrizeMarket?: boolean
   beforeTime?: number
+  beforeId?: string
   seenMarketCutoffTime?: number
   discoveryVariant?: DiscoveryExperimentVariant
+  excludeOfficialSports?: boolean
 }
 
 export const getForYouTopicRankSql = (
@@ -209,8 +212,9 @@ export async function getForYouSQL(
 
   const sortByScore = sort === 'score' ? 'importance_score' : 'freshness_score'
   if (
-    importanceScoreThreshold === undefined ||
-    freshnessScoreThreshold === undefined
+    !args.excludeOfficialSports &&
+    (importanceScoreThreshold === undefined ||
+      freshnessScoreThreshold === undefined)
   ) {
     await loadScoreThresholds(threshold)
   }
@@ -234,18 +238,51 @@ export async function getForYouSQL(
     })
   }
   const userBetsJoin = hasBets === '1' && userId && userBetsJoinSql
+  // In discovery, the top N must be drawn from markets that can appear there.
+  // Both score columns are NOT NULL. When fewer than N eligible scores
+  // exist, the lower bound admits every score. Keeping the outer column
+  // bare lets PostgreSQL range-scan the same score index for candidates.
+  const useScoreCutoff =
+    offset <= threshold / 2 && (sort === 'score' || sort === 'freshness-score')
+  const cachedThreshold =
+    sort === 'score' ? importanceScoreThreshold : freshnessScoreThreshold
+  const scoreCutoff = args.excludeOfficialSports
+    ? where(
+        `contracts.${sortByScore} >= coalesce((
+          select c.${sortByScore} from contracts c
+          where not (${officialSportsGameSql('c')})
+            and c.${sortByScore} is not null
+          order by c.${sortByScore} desc limit 1 offset $1
+        ), '-Infinity'::numeric)`,
+        [threshold - 1]
+      )
+    : cachedThreshold &&
+      where(`contracts.${sortByScore} > $1`, [cachedThreshold])
   const forYou = renderSql(
     buildArray(
       select(
         'contracts.*, coalesce(avg(uti.avg_conversion_score),1) as avg_topic_conversion_score'
       ),
       from('contracts'),
-      join(`group_contracts on contracts.id = group_contracts.contract_id`),
+      // Left join, so a market with no topics keeps one row (topic columns
+      // null) and is ranked by the order by below instead of being dropped.
+      // An inner join here hid every untagged market from For You for every
+      // user with a topic profile. Topic predicates on this query must stay
+      // null-safe for that row: the blocked-topic filter is a correlated
+      // not exists, which keeps it. group_contracts must stay ahead of uti,
+      // whose on clause reads it; left joins render in the order given.
+      leftJoin(`group_contracts on contracts.id = group_contracts.contract_id`),
+      // The coalesce matches the same rows (no topic id is empty) but makes
+      // this condition non-strict in group_contracts. A strict one lets the
+      // planner nest the joins as contracts left join (group_contracts left
+      // join uti), and with its low row estimate for contracts it then
+      // rebuilt the uti join once per market: on prod that doubled a deep
+      // For You page for a user with 82 topics (3.4 s against 1.7 s before).
       leftJoin(
         `(select
           unnest(array[$1]) as group_id,
           unnest(array[$2]) as avg_conversion_score)
-          as uti on uti.group_id = group_contracts.group_id`,
+          as uti on uti.group_id = coalesce(group_contracts.group_id, '')`,
         [
           Object.keys(userIdsToAverageTopicConversionScores[userId]),
           Object.values(userIdsToAverageTopicConversionScores[userId]),
@@ -272,18 +309,12 @@ export async function getForYouSQL(
         ...args,
         hideStonks: true,
       }),
-      offset <= threshold / 2 &&
-        sort === 'score' &&
-        importanceScoreThreshold &&
-        where(`contracts.importance_score > $1`, [importanceScoreThreshold]),
-      offset <= threshold / 2 &&
-        sort === 'freshness-score' &&
-        freshnessScoreThreshold &&
-        where(`contracts.freshness_score > $1`, [freshnessScoreThreshold]),
+      useScoreCutoff && scoreCutoff,
       lim(limit, offset),
       groupBy('contracts.id'),
       // If user has contract-topic scores, use ONLY the defined topic scores when ranking
       // If the user has no contract-matching topic score, use only the contract's importance score
+      // times the prior. That includes a market with no topics at all.
       orderBy(`case
       when bool_or(contracts.boosted) then avg(contracts.${sortByScore})
       when bool_or(uti.avg_conversion_score is not null)
@@ -312,7 +343,11 @@ export const basicSearchSQL = (
     select(contractColumnsToSelectWithPrefix('contracts')),
     from('contracts'),
     userBetsJoin,
-    orderBy(`${sortByScore} desc`),
+    orderBy(
+      args.excludeOfficialSports
+        ? `${sortByScore} desc, contracts.id collate "C"`
+        : `${sortByScore} desc`
+    ),
     getSearchContractWhereSQL({
       ...rest,
       hideStonks: true,
@@ -565,8 +600,19 @@ export function getSearchContractSQL(
         ),
     ],
 
-    orderBy(getSearchContractSortSQL(sort)),
-    beforeTime && where(`created_time < millis_to_ts($1)`, [beforeTime]),
+    orderBy(
+      args.excludeOfficialSports && sort === 'newest'
+        ? 'contracts.created_time desc, contracts.id collate "C"'
+        : getSearchContractSortSQL(sort)
+    ),
+    beforeTime &&
+      (args.excludeOfficialSports && sort === 'newest' && args.beforeId
+        ? where(
+            `created_time < millis_to_ts($1)
+             or (created_time = millis_to_ts($1) and contracts.id collate "C" > $2)`,
+            [beforeTime, args.beforeId]
+          )
+        : where(`created_time < millis_to_ts($1)`, [beforeTime])),
     sqlLimit(limit, beforeTime ? 0 : offset)
   )
   // log('Search SQL:', sql)
@@ -581,6 +627,7 @@ function getSearchContractWhereSQL(args: {
   uid?: string
   hideStonks?: boolean
   hideLove?: boolean
+  excludeOfficialSports?: boolean
   isPrizeMarket?: boolean
   token: TokenInputType
   liquidity?: number
@@ -686,6 +733,7 @@ function getSearchContractWhereSQL(args: {
     where(filterSQL[filter]),
     where(stonkFilter),
     where(resolvedSportsFilter),
+    args.excludeOfficialSports && where(`not (${officialSportsGameSql()})`),
     where(loveFilter, [[PROD_MANIFOLD_LOVE_GROUP_SLUG]]),
     where(sortFilter),
     where(contractTypeFilter),

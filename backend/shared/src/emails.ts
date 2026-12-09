@@ -1,3 +1,4 @@
+import { isSportsBdlEnabled } from 'common/bdl/rollout'
 import { formatOraclePrice } from 'common/perps/oracle-display'
 import { DOMAIN, ENV_CONFIG } from 'common/envs/constants'
 import { Bet } from 'common/bet'
@@ -25,7 +26,7 @@ import {
   NotificationReason,
 } from 'common/notification'
 import { chunk, Dictionary } from 'lodash'
-import { getNotificationDestinationsForUser } from 'common/user-notification-preferences'
+import { getEmailNotificationDestinations } from 'shared/unsubscribe-links'
 import { buildOgUrl } from 'common/util/og'
 import { removeUndefinedProps } from 'common/util/object'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
@@ -77,7 +78,7 @@ export const getMarketResolutionEmail = (
   resolutions?: { [outcome: string]: number },
   answerId?: string
 ) => {
-  const { sendToEmail, unsubscribeUrl } = getNotificationDestinationsForUser(
+  const { sendToEmail, unsubscribeUrl } = getEmailNotificationDestinations(
     privateUser,
     reason
   )
@@ -225,7 +226,7 @@ export const sendWelcomeEmail = async (
   const { name } = user
   const firstName = name.split(' ')[0]
 
-  const { unsubscribeUrl } = getNotificationDestinationsForUser(
+  const { unsubscribeUrl } = getEmailNotificationDestinations(
     privateUser,
     'onboarding_flow'
   )
@@ -335,7 +336,7 @@ export const sendCreatorGuideEmail = async (
 
   const { name } = user
   const firstName = name.split(' ')[0]
-  const { unsubscribeUrl, sendToEmail } = getNotificationDestinationsForUser(
+  const { unsubscribeUrl, sendToEmail } = getEmailNotificationDestinations(
     privateUser,
     'onboarding_flow'
   )
@@ -364,7 +365,7 @@ export const sendUnactivatedNewUserEmail = async (
 
   const { name } = user
   const firstName = name.split(' ')[0]
-  const { unsubscribeUrl, sendToEmail } = getNotificationDestinationsForUser(
+  const { unsubscribeUrl, sendToEmail } = getEmailNotificationDestinations(
     privateUser,
     'onboarding_flow'
   )
@@ -391,7 +392,7 @@ export const sendThankYouEmail = async (
 
   const { name } = user
   const firstName = name.split(' ')[0]
-  const { unsubscribeUrl, sendToEmail } = getNotificationDestinationsForUser(
+  const { unsubscribeUrl, sendToEmail } = getEmailNotificationDestinations(
     privateUser,
     'thank_you_for_purchases'
   )
@@ -452,7 +453,7 @@ export const getNewCommentEmail = (
   commentId: string,
   bet?: Bet
 ) => {
-  const { sendToEmail, unsubscribeUrl } = getNotificationDestinationsForUser(
+  const { sendToEmail, unsubscribeUrl } = getEmailNotificationDestinations(
     privateUser,
     reason
   )
@@ -503,7 +504,7 @@ export const sendNewAnswerEmail = async (
   // Don't send the creator's own answers.
   if (privateUser.id === creatorId) return
 
-  const { sendToEmail, unsubscribeUrl } = getNotificationDestinationsForUser(
+  const { sendToEmail, unsubscribeUrl } = getEmailNotificationDestinations(
     privateUser,
     reason
   )
@@ -536,6 +537,7 @@ export const sendInterestingMarketsEmail = async (
   privateUser: PrivateUser,
   contractsToSend: Contract[]
 ) => {
+  if (isSportsBdlEnabled() && contractsToSend.length < 6) return false
   if (!privateUser || !privateUser.email) {
     log.error('No private user or email to send interesting markets email to', {
       userName,
@@ -543,7 +545,7 @@ export const sendInterestingMarketsEmail = async (
     return
   }
 
-  const { unsubscribeUrl, sendToEmail } = getNotificationDestinationsForUser(
+  const { unsubscribeUrl, sendToEmail } = getEmailNotificationDestinations(
     privateUser,
     'trending_markets'
   )
@@ -551,7 +553,7 @@ export const sendInterestingMarketsEmail = async (
 
   const firstName = userName.split(' ')[0]
 
-  await sendTemplateEmail(
+  const sent = await sendTemplateEmail(
     privateUser.email,
     `${contractsToSend[0].question} & 5 more interesting markets on Manifold`,
     'interesting-markets',
@@ -578,6 +580,7 @@ export const sendInterestingMarketsEmail = async (
       question6ImgSrc: imageSourceUrl(contractsToSend[5]),
     }
   )
+  return isSportsBdlEnabled() ? Boolean(sent) : undefined
 }
 
 export const sendBonusWithInterestingMarketsEmail = async (
@@ -590,15 +593,26 @@ export const sendBonusWithInterestingMarketsEmail = async (
   let unsubscribeUrl = ''
   // This is email is of both types, so try either
   const { sendToEmail, unsubscribeUrl: unsub1 } =
-    getNotificationDestinationsForUser(privateUser, 'onboarding_flow')
+    getEmailNotificationDestinations(privateUser, 'onboarding_flow')
   const { sendToEmail: trendingSendToEmail, unsubscribeUrl: unsub2 } =
-    getNotificationDestinationsForUser(privateUser, 'trending_markets')
+    getEmailNotificationDestinations(privateUser, 'trending_markets')
 
   if (!sendToEmail && !trendingSendToEmail) return
   unsubscribeUrl = !sendToEmail ? unsub2 : unsub1
 
   const { name } = user
   const firstName = name.split(' ')[0]
+
+  if (isSportsBdlEnabled() && contractsToSend.length < 6) {
+    await sendTextEmail(
+      privateUser.email,
+      `Your Manifold signup bonus`,
+      `Hi ${firstName},\n\nWe added ${formatMoneyEmail(
+        bonusAmount
+      )} to your balance.\n\nUnsubscribe: ${unsubscribeUrl}`
+    )
+    return
+  }
 
   await sendTemplateEmail(
     privateUser.email,
@@ -642,7 +656,7 @@ export const getNewFollowedMarketEmail = (
   privateUser: PrivateUser,
   contract: Contract
 ) => {
-  const { sendToEmail, unsubscribeUrl } = getNotificationDestinationsForUser(
+  const { sendToEmail, unsubscribeUrl } = getEmailNotificationDestinations(
     privateUser,
     reason
   )
@@ -670,7 +684,7 @@ export const sendNewPrivateMarketEmail = async (
   contract: Contract,
   groupName: string
 ) => {
-  const { sendToEmail, unsubscribeUrl } = getNotificationDestinationsForUser(
+  const { sendToEmail, unsubscribeUrl } = getEmailNotificationDestinations(
     privateUser,
     reason
   )
@@ -711,7 +725,7 @@ export const sendNewUniqueBettorsEmail = async (
   userBets: Dictionary<[Bet, ...Bet[]]>,
   bonusAmount: number
 ) => {
-  const { sendToEmail, unsubscribeUrl } = getNotificationDestinationsForUser(
+  const { sendToEmail, unsubscribeUrl } = getEmailNotificationDestinations(
     privateUser,
     reason
   )
@@ -774,7 +788,7 @@ export const getWeeklyPortfolioUpdateEmail = (
 ) => {
   if (!privateUser || !privateUser.email) return
 
-  const { unsubscribeUrl, sendToEmail } = getNotificationDestinationsForUser(
+  const { unsubscribeUrl, sendToEmail } = getEmailNotificationDestinations(
     privateUser,
     'profit_loss_updates'
   )
@@ -827,7 +841,7 @@ export const getMarketMovementEmail = (
 ) => {
   if (!privateUser || !privateUser.email) return
 
-  const { unsubscribeUrl, sendToEmail } = getNotificationDestinationsForUser(
+  const { unsubscribeUrl, sendToEmail } = getEmailNotificationDestinations(
     privateUser,
     'market_movements'
   )
