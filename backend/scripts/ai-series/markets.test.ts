@@ -15,6 +15,12 @@ import {
 } from 'common/ai-hub'
 import { createMarketProps } from 'common/api/market-types'
 import { MAX_QUESTION_LENGTH } from 'common/contract'
+import {
+  isAdminId,
+  isHouseApiKeyAccountId,
+  isModId,
+  isSweepstakesModId,
+} from 'common/envs/constants'
 import { getAnswerProbsError } from 'common/new-contract'
 import { richTextToString } from 'common/util/parse'
 import { randomStringRegex } from 'common/util/random'
@@ -81,6 +87,21 @@ test('the ids the page looks for are the ids the markets are created with', () =
     assert.equal(idOf(entry), AI_SERIES_MARKET_IDS[entry.key])
     assert.equal(idOf(entry).length, 10)
     assert.ok(randomStringRegex.test(idOf(entry)))
+  }
+})
+
+// The site refuses API keys from admin and mod accounts, apart from the house
+// accounts it names (their keys work for a day). The script runs on a key, so
+// an account the page reads these markets from must be one the site takes a
+// key from.
+test('every creating account is one the site takes an API key from', () => {
+  assert.ok(CREATORS.length > 0)
+  for (const id of CREATORS) {
+    const staff = isAdminId(id) || isModId(id) || isSweepstakesModId(id)
+    assert.ok(
+      !staff || isHouseApiKeyAccountId(id),
+      `${id} is an admin or mod account, so the site refuses its API key`
+    )
   }
 })
 

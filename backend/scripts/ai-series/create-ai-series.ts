@@ -19,6 +19,8 @@
 //     $env:MANIFOLD_API_KEY = '<the creating account's key>'
 //     npx ts-node --transpile-only ai-series/create-ai-series.ts --apply `
 //       --env prod --creator-username ManifoldAI --max-mana 7000
+//   The site takes a house account's key for 24 hours after it is made, so
+//   make a new one for each run (README.md).
 //
 // Options: --list <series|board|all> (series if left out)
 // --only <regex on key>  --liquidity-tier <100|1000|10000|100000>
