@@ -842,6 +842,61 @@ function deferred() {
   return { promise, resolve, reject }
 }
 
+test('the notification bell resumes from the newest HTTP row after a live delivery', async () => {
+  const first = { id: 'first', createdTime: 10 }
+  const missed = { id: 'missed', createdTime: 20 }
+  const live = { id: 'live', createdTime: 30 }
+  const firstRead = deferred()
+  const calls = []
+  const api = async (params) => {
+    calls.push(params)
+    return calls.length === 1 ? firstRead.promise : [missed, live]
+  }
+
+  const stored = new Map()
+  function usePersistentLocalState(initialValue, key) {
+    const [value, setValue] = React.useState(
+      () => stored.get(key) ?? initialValue
+    )
+    React.useEffect(() => {
+      stored.set(key, value)
+    }, [key, value])
+    return [value, setValue, true]
+  }
+  const handlers = new Map()
+  const { useNotifications } = load(
+    'client-common/src/hooks/use-notifications.ts',
+    {
+      react: React,
+      lodash: require('lodash'),
+      'client-common/hooks/use-api-subscription': {
+        useApiSubscription: ({ topics, onBroadcast }) =>
+          handlers.set(topics[0], onBroadcast),
+      },
+    }
+  )
+  const renderBell = () =>
+    useNotifications('bob', api, usePersistentLocalState, 30, true)
+  const bell = await mount(renderBell)
+
+  // Keep the first read pending so its merge sees the later live notification.
+  await act(async () => {
+    handlers.get('user-notifications/bob')({ data: { notification: live } })
+  })
+  assert.equal(bell.value.notifications[0].id, live.id)
+  await act(async () => firstRead.resolve([first]))
+  await act(async () => mounted.pop().unmount())
+
+  const remounted = await mount(renderBell)
+  assert.equal(calls.length, 2)
+  assert.equal(calls[1].after, first.createdTime)
+  assert.deepEqual(
+    Array.from(remounted.value.notifications, (n) => n.id).sort(),
+    ['first', 'live', 'missed']
+  )
+  assert.equal(stored.get('latest-notification-time-bob'), live.createdTime)
+})
+
 test('same-user refresh failure retains the JWT, and a later refresh replaces it', async () => {
   const f = await authFixture()
   await act(async () => f.change('alice'))
