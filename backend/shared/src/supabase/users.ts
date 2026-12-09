@@ -178,24 +178,38 @@ export const incrementBalance = async (
     broadcast?: boolean
   }
 ): Promise<(Partial<User> & { id: string }) | undefined> => {
-  const updates = [
+  const supplied = [
     ['balance', deltas.balance],
     ['cash_balance', deltas.cashBalance],
     ['spice_balance', deltas.spiceBalance],
     ['total_deposits', deltas.totalDeposits],
     ['total_cash_deposits', deltas.totalCashDeposits],
-  ].filter(([_, v]) => v) // defined and not 0
+  ].filter(([_, v]) => v !== undefined)
+
+  // Check every delta that was passed before dropping the zeros. NaN is falsy,
+  // so dropping first would skip a NaN balance change and still apply the
+  // other deltas. Interpolating Infinity used to fail the query; keep failing
+  // rather than writing a non-finite balance.
+  for (const [k, v] of supplied) {
+    if (typeof v !== 'number' || !Number.isFinite(v)) {
+      throw new Error(`incrementBalance: ${k} delta must be finite, got ${v}`)
+    }
+  }
+  const updates = supplied.filter(([_, v]) => v !== 0)
 
   if (updates.length === 0) {
     return undefined
   }
 
   const result = await db.one(
-    `update users set ${updates
-      .map(([k, v]) => `${k} = ${k} + ${v}`)
-      .join(',')} where id = $1
-    returning id, ${updates.map(([k]) => k).join(', ')}`,
-    [id]
+    `update users set $2:raw where id = $1 returning id, $3:name`,
+    [
+      id,
+      updates
+        .map(([k, v]) => pgp.as.format('$1:alias = $1:alias + $2', [k, v]))
+        .join(','),
+      updates.map(([k]) => k),
+    ]
   )
 
   const userUpdate = removeUndefinedProps({

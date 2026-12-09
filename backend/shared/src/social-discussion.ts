@@ -514,7 +514,7 @@ export async function listCardComments(
      ${pendingBlocksJoin('p.id is null')}
      where cc.contract_id=$1 and (cc.data->>'replyToCommentId') is null
        and ($6::text is null or cc.data->>'betId'=$6)
-       and ($3::timestamptz is null or (cc.created_time,'${COMMENT_POST_PREFIX}' || cc.comment_id)>($3::timestamptz,$4::text))
+       and ($3::timestamptz is null or (cc.created_time,$10 || cc.comment_id)>($3::timestamptz,$4::text))
        and c.visibility='public' and not coalesce((c.data->>'deleted')::boolean,false)
        and exists (select 1 from social_posts card where card.id=$7 and card.source_contract_id=$1)
        and case when p.id is not null then
@@ -527,7 +527,7 @@ export async function listCardComments(
            and ${pendingCommentSql(homeAuthor, homeAuthor, '$2', false)}
            and ${pendingAuthorSql}
          end
-     order by (cc.data->>'replyToCommentId') desc, cc.created_time,'${COMMENT_POST_PREFIX}' || cc.comment_id limit $5`,
+     order by (cc.data->>'replyToCommentId') desc, cc.created_time,$10 || cc.comment_id limit $5`,
     [
       card.source_contract_id,
       viewer.blocked,
@@ -538,6 +538,7 @@ export async function listCardComments(
       card.id,
       card.user_id,
       card.root_id,
+      COMMENT_POST_PREFIX,
     ]
   )
   return rows.map((row) => ({
@@ -609,12 +610,12 @@ export async function listCommentReplies(
        ${
          contractId
            ? `union all
-       (select '${COMMENT_POST_PREFIX}' || cc.comment_id,cc.created_time,cc.created_time::text,
+       (select $11 || cc.comment_id,cc.created_time,cc.created_time::text,
           cc.comment_id,cc.contract_id,cc.user_id,cc.data->'content'
         from contract_comments cc
         join contracts c on c.id=cc.contract_id ${pendingBlocksJoin()}
         where cc.contract_id=$6 and (cc.data->>'replyToCommentId')=$7::text
-          and ($3::timestamptz is null or (cc.created_time,'${COMMENT_POST_PREFIX}' || cc.comment_id)>($3::timestamptz,$4::text))
+          and ($3::timestamptz is null or (cc.created_time,$11 || cc.comment_id)>($3::timestamptz,$4::text))
           and ${pendingCommentSql('$8', '$9', '$2')}
           and ${pendingAuthorSql}
           and ${stillOpenSql('$1', '$10')}
@@ -622,7 +623,7 @@ export async function listCommentReplies(
             where parent.comment_id=$7 and parent.contract_id=$6 and ${visibleMarketComment(
               'parent'
             )})
-        order by cc.created_time,'${COMMENT_POST_PREFIX}' || cc.comment_id limit $5)`
+        order by cc.created_time,$11 || cc.comment_id limit $5)`
            : ''
        }
      ) entries order by sort_time,id limit $5`,
@@ -637,6 +638,7 @@ export async function listCommentReplies(
       parent.user_id,
       root.user_id,
       parent.root_id,
+      COMMENT_POST_PREFIX,
     ]
   )
   return rows.map((row) => ({
