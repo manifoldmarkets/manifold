@@ -733,7 +733,11 @@ async function authFixture() {
     },
     { process: { env: {} } }
   )
-  let listener
+  // The provider listens for ID token changes more than once (its own
+  // profile loading, and the websocket's identity): a change reaches them all.
+  const listeners = []
+  const listener = (user) =>
+    Promise.all(listeners.map((notify) => notify(user)))
   let tokenRequest = async () => ({ jwt: `jwt-${auth.currentUser.uid}` })
   const { AuthProvider } = load(
     'web/components/auth-context.tsx',
@@ -743,7 +747,7 @@ async function authFixture() {
       lodash: require('lodash'),
       'firebase/auth': {
         onIdTokenChanged: (_, callback) => {
-          listener = callback
+          listeners.push(callback)
           return noop
         },
       },
@@ -780,6 +784,10 @@ async function authFixture() {
       },
       'client-common/hooks/use-websocket-user': {
         trackUserChanges: () => ({ since: {}, stop: noop }),
+      },
+      'client-common/hooks/use-api-subscription': {
+        setWebsocketFirebaseUser: noop,
+        setWebsocketLocalUser: noop,
       },
       'web/hooks/use-effect-check-equality': {
         useEffectCheckEquality: React.useEffect,
