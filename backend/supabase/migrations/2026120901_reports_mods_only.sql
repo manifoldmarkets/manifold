@@ -72,3 +72,18 @@ $$;
 -- (it would fail if duplicates exist). Count rows that share an id (expected:
 -- none) and repair any before adding a unique index:
 --   select id, count(*) from public.reports group by id having count(*) > 1;
+--
+-- A row a browser inserted directly under the old policy could also carry an
+-- id or a time the mod page cannot page past: an empty id, an id longer than
+-- 200 characters, or a time outside the years 0001 to 9999. The list would
+-- stop, or repeat its first page, at such a row. None can be made from now on.
+-- Count them (expected: three zeros) and repair any by hand before the mods
+-- rely on the list:
+--   select
+--     count(*) filter (where id = '') as empty_id,
+--     count(*) filter (where length(id) > 200) as long_id,
+--     count(*) filter (
+--       where created_time < timestamptz '0001-01-01 00:00:00+00'
+--         or created_time > timestamptz '9999-12-31 23:59:59.999999+00'
+--     ) as time_out_of_range
+--   from public.reports;

@@ -11,6 +11,11 @@ import { type APIHandler } from './helpers/endpoint'
 // with no time is ordered as the epoch (1970-01-01): every row has a place in
 // the order. Each row carries that ordering time as sort_time, which with the
 // id is the cursor for the next page; created_time itself stays null.
+//
+// The cursor carries ids of 1 to 200 characters and times in the years 0001 to
+// 9999. Every report filed through the API fits. A row put in directly under
+// the old browser insert policy might not, and the list cannot page past one:
+// the reports migration has the query that counts them.
 export const getUserReports: APIHandler<'get-user-reports'> = async (
   props,
   auth
