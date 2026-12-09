@@ -3,12 +3,18 @@ import { getPerpConfig } from 'common/perps/management'
 import { setPerpConfig } from 'shared/perps/manage-config'
 import { log, revalidateContractStaticProps } from 'shared/utils'
 import { broadcastUpdatedContract } from 'shared/websockets/helpers'
-import { APIHandler } from './helpers/endpoint'
+import { ENV } from 'common/envs/constants'
+import { getMnxCreatorId } from 'shared/perps/creator-accounts'
+import { APIHandler, requireSignedInSession } from './helpers/endpoint'
 
 export const updatePerpConfig: APIHandler<'update-perp-config'> = async (
   body,
   auth
 ) => {
+  // Admins manage every perp: an admin power, so a signed-in session only.
+  // The MNX account managing its own markets may use its key.
+  if (auth.uid !== getMnxCreatorId(ENV))
+    requireSignedInSession(auth, 'change perp settings')
   const updated = await setPerpConfig(body, auth.uid)
   log(
     `perp manager ${auth.uid} updated ${updated.slug}`,

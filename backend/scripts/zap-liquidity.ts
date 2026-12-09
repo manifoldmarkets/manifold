@@ -31,7 +31,7 @@ async function main() {
     const contract = doc.data() as CPMMBinaryContract
     const p = getProbability(contract)
 
-    const totalLiquidity = newPoolAmount + contract.subsidyPool
+    const totalLiquidity = newPoolAmount + (contract.subsidyPool ?? 0)
 
     trans.update(doc.ref, { p, pool, totalLiquidity })
   })

@@ -412,6 +412,20 @@ export const NEW_USER_HERLPER_IDS = [
   'OdBj5DW6PbYtnImvybpyZzfhb133', // jim
 ]
 
+// House accounts whose API keys local scripts use (perp creation, election and
+// AI market series). They're admins, and the API refuses admin and mod keys,
+// but keys for these work until HOUSE_API_KEY_LIFETIME_HOURS after they're
+// made. Make a new key for each run.
+export const HOUSE_API_KEY_ACCOUNT_IDS: readonly string[] = [
+  'IPTOzEqrpkWmEzh6hwvAyY9PqFb2', // ManifoldMarkets (prod)
+  'vuI5upWB8yU00rP7yxj95J2zd952', // ManifoldPolitics (prod)
+  '8lZo8X5lewh4hnCoreI7iSc0GxK2', // ManifoldAI (prod)
+  'MxyCh2xvsFMFywwjg3Az0w4xP5B3', // Dev Manifold (dev)
+]
+export const HOUSE_API_KEY_LIFETIME_HOURS = 24
+export const isHouseApiKeyAccountId = (userId: string) =>
+  HOUSE_API_KEY_ACCOUNT_IDS.includes(userId)
+
 // Accounts that create markets in bulk (ManifoldPolitics made 46 election
 // conditionals in one evening). Their followers still get the in-app
 // notification for each new market, but not the "<creator> asked <question>"
