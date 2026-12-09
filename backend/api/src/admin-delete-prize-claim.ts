@@ -1,5 +1,9 @@
 import { createSupabaseDirectClient } from 'shared/supabase/init'
-import { APIError, APIHandler } from './helpers/endpoint'
+import {
+  APIError,
+  APIHandler,
+  requireSignedInSession,
+} from './helpers/endpoint'
 import { throwErrorIfNotAdmin } from 'shared/helpers/auth'
 import { log } from 'shared/utils'
 
@@ -12,6 +16,7 @@ export const adminDeletePrizeClaim: APIHandler<
   'admin-delete-prize-claim'
 > = async (body, auth) => {
   throwErrorIfNotAdmin(auth.uid)
+  requireSignedInSession(auth, 'delete prize claims')
 
   const { claimId } = body
   const pg = createSupabaseDirectClient()

@@ -1,12 +1,13 @@
-import { Expo, ExpoPushErrorReceipt } from 'expo-server-sdk'
+import { ExpoPushErrorReceipt } from 'expo-server-sdk'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
 import { convertPushTicket } from 'common/push-ticket'
 import { log } from 'shared/monitoring/log'
+import { createExpoClient } from './expo-client'
 import { updatePrivateUser } from './supabase/users'
 import { FieldVal } from './supabase/utils'
 
 export const checkPushNotificationReceipts = async () => {
-  const expo = new Expo()
+  const expo = createExpoClient()
   // Later, after the Expo push notification service has delivered the
   // notifications to Apple or Google (usually quickly, but allow the service
   // up to 30 minutes when under load), a "receipt" for each notification is

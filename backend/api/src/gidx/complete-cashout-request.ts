@@ -1,4 +1,8 @@
-import { APIError, APIHandler } from 'api/helpers/endpoint'
+import {
+  APIError,
+  APIHandler,
+  requireSignedInSession,
+} from 'api/helpers/endpoint'
 import { ValidatedAPIParams } from 'common/api/schema'
 import { SWEEPIES_CASHOUT_FEE } from 'common/economy'
 import { PaymentMethod } from 'common/gidx/gidx'
@@ -13,6 +17,8 @@ import { getUser } from 'shared/utils'
 export const completeCashoutRequest: APIHandler<
   'complete-cashout-request'
 > = async (props, auth, req) => {
+  // Debits redeemable cash and records the payout destination.
+  requireSignedInSession(auth, 'cash out')
   const pg = createSupabaseDirectClient()
   const {
     PaymentMethod,
