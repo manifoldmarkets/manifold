@@ -78,10 +78,14 @@ $$;
 -- 200 characters, or a time outside the years 0001 to 9999. The list would
 -- stop, or repeat its first page, at such a row. None can be made from now on.
 -- Count them (expected: three zeros) and repair any by hand before the mods
--- rely on the list:
+-- rely on the list. Run the count twice: once before this migration, and again
+-- after it commits, because until then a browser can still insert such a row.
+-- long_id counts bytes. The API counts UTF-16 units, and an id never has more
+-- of those than it has bytes, so this can flag an id that is fine but cannot
+-- miss one that is too long:
 --   select
 --     count(*) filter (where id = '') as empty_id,
---     count(*) filter (where length(id) > 200) as long_id,
+--     count(*) filter (where octet_length(id) > 200) as long_id,
 --     count(*) filter (
 --       where created_time < timestamptz '0001-01-01 00:00:00+00'
 --         or created_time > timestamptz '9999-12-31 23:59:59.999999+00'
