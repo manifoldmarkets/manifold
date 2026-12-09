@@ -69,6 +69,9 @@ Deployment requires a coordinated cutover, in this order: stop exposure increase
   append-only events from authoritative current positions. The period job
   patches only `from`, so it cannot overwrite a concurrent trade or funding
   update.
+- `season-profit.ts` — league-season P&L per (user, PERP): the same replay
+  from one repeatable snapshot, with the season start as the boundary. See
+  "League seasons".
 
 ## Pure math
 
@@ -919,6 +922,30 @@ separate transactions and one contract can briefly lag or fail. If reporting
 ever needs the historically executable contract price instead, persist
 per-contract oracle-application history and value from that record.
 
+## League seasons
+
+From `FIRST_SEASON_WITH_PERP_PROFIT` in `common/src/leagues.ts` (season 44,
+December 2026), the `perp_profit` score component measures each
+public, ranked mana PERP position's P&L over the season, using
+`calculatePerpProfitSince` — the period identity above with the season start
+as the boundary. A position carried into a season therefore counts only for
+how its value moved after the boundary, so no mana is scored in two seasons.
+The gate is the season number, never the deploy time: a season that started
+under the old rule is never rescored, and past seasons carry no entry.
+
+Hourly funding is most of a season's event rows. Funding scales size and cost
+basis by one common factor and leaves the entry price alone, so
+`season-profit.ts` collapses each run of funding rows between two other events
+into one row in SQL. Funding runs split at season end. A pair whose history cannot be
+replayed keeps its user's last written total and logs under `update-league`
+while the season is active. At rollover the scorer reverses any later
+events and values the closing position at the published boundary mark. An
+incomplete final replay stops payout so the rollover can be retried.
+
+Trading an eligible PERP during December or holding one at the December close
+counts as activity for January 2027 placement. Each later rollover uses the
+same rule for the season that just ended. Eligible bots participate in Silicon.
+
 ## Integration points (grep for these to find everything)
 
 - `outcomeType === 'PERP'` — UI switch branches.
@@ -941,8 +968,9 @@ The touched files outside this folder are:
 - `backend/shared/src/send-market-movement-notifications.ts` — exclude perps.
 - `backend/shared/src/importance-score.ts` — perp scoring branch.
 - `backend/scheduler/src/jobs/index.ts`, `update-perps.ts` — schedule wiring.
-- `backend/scheduler/src/jobs/update-league.ts` — intentionally excludes PERP
-  position P&L from league scoring for launch.
+- `backend/scheduler/src/jobs/update-league.ts`,
+  `backend/shared/src/generate-leagues.ts` — league scoring from
+  `FIRST_SEASON_WITH_PERP_PROFIT` (see "League seasons").
 - `web/components/contract/{contract-overview,contracts-table,feed-contract-card}.tsx`,
   `web/components/perps/*`, `web/components/search.tsx`,
   `web/pages/admin/create-perp.tsx` — frontend surface.

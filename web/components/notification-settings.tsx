@@ -72,6 +72,7 @@ const emailsEnabled: Array<notification_preference> = [
   'new_match',
   'new_message',
   'market_movements',
+  'job_alerts',
   // TODO: add these
 
   // 'referral_bonuses',
@@ -103,6 +104,7 @@ const mobilePushEnabled: Array<notification_preference> = [
   'charity_giveaways',
   'all_comments_on_followed_posts',
   'personalized_mana_offer',
+  'job_alerts',
   // TODO: add these
   // 'contract_from_followed_user',
   // 'probability_updates_on_watched_markets',
@@ -203,6 +205,7 @@ const generalOther: NotificationSectionData = {
     'profit_loss_updates',
     'prize_drawings',
     'charity_giveaways',
+    'job_alerts',
   ],
 }
 

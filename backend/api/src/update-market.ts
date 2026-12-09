@@ -1,5 +1,9 @@
 import { JSONContent } from '@tiptap/core'
-import { APIError, APIHandler } from 'api/helpers/endpoint'
+import {
+  APIError,
+  APIHandler,
+  requireSignedInSession,
+} from 'api/helpers/endpoint'
 import { Contract } from 'common/contract'
 import { ENV, isAdminId, isModId } from 'common/envs/constants'
 import { isMnxOwnedPerp } from 'common/perps/creator-accounts'
@@ -52,7 +56,12 @@ export const updateMarket: APIHandler<'market/:contractId/update'> =
     const pg = createSupabaseDirectClient()
     const contract = await getContract(pg, contractId)
     if (!contract) throw new APIError(404, `Contract ${contractId} not found`)
-    if (contract.creatorId !== auth.uid) throwErrorIfNotMod(auth.uid)
+    // Editing someone else's market (close time, who may add answers,
+    // visibility...) is a mod power: a signed-in session only.
+    if (contract.creatorId !== auth.uid) {
+      throwErrorIfNotMod(auth.uid)
+      requireSignedInSession(auth, "edit someone else's market")
+    }
     if (contract.deleted && !isAdminId(auth.uid))
       throw new APIError(403, 'Deleted markets cannot be edited')
 

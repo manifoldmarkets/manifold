@@ -708,11 +708,29 @@ export const executeNewBetResult = async (
   log(`placeBet bulk insert/update took ${Date.now() - startTime}ms`)
   const userUpdates = results[0] as UserUpdate[]
   if (userUpdates.length) {
-    // if negative balances, make sure the balance is higher than when they started
+    // A sale repays the loan on the shares it sells, which leaves the seller
+    // short where those shares are now worth less than that loan.
+    const loanAmount = newBet.loanAmount ?? 0
+    const loanRepaid = Number.isFinite(loanAmount)
+      ? Math.max(-loanAmount, 0)
+      : 0
     for (const userUpdate of userUpdates) {
       const startBalance = balanceByUserId[userUpdate.id]
-      if (userUpdate.balance < -EPSILON && userUpdate.balance < startBalance) {
-        throw new APIError(403, 'Maker has insufficient balance.')
+      // if negative balances, make sure the balance is higher than when they started
+      const isShort = (balance: number) =>
+        balance < -EPSILON && balance < startBalance
+      if (isShort(userUpdate.balance)) {
+        // The loan is why only if the trader would not be short without
+        // repaying it. A trader can also be short as the maker of their own
+        // orders.
+        const shortForLoan =
+          userUpdate.id === user.id && !isShort(userUpdate.balance + loanRepaid)
+        throw new APIError(
+          403,
+          shortForLoan
+            ? 'Insufficient balance to cover loans'
+            : 'Maker has insufficient balance.'
+        )
       }
     }
   }

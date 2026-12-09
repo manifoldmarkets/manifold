@@ -1,5 +1,9 @@
 import { isAdminId } from 'common/envs/constants'
-import { APIError, type APIHandler } from './helpers/endpoint'
+import {
+  APIError,
+  type APIHandler,
+  requireSignedInSession,
+} from './helpers/endpoint'
 import { getContract, log } from 'shared/utils'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
 import { updateContract } from 'shared/supabase/contracts'
@@ -16,6 +20,9 @@ export const closeMarket: APIHandler<'market/:contractId/close'> = async (
 
   if (creatorId !== auth.uid && !isAdminId(auth.uid))
     throw new APIError(403, 'User is not creator of contract')
+  // Closing or reopening someone else's market is an admin power.
+  if (creatorId !== auth.uid)
+    requireSignedInSession(auth, "close someone else's market")
 
   const now = Date.now()
   if (!closeTime && contract.closeTime && contract.closeTime < now)
