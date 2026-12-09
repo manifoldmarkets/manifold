@@ -2,7 +2,7 @@ import { API, APIParams, APIPath, APIResponse } from 'common/api/schema'
 import {
   BaseApiCallOptions,
   baseApiCall,
-  formatApiUrlWithParams,
+  formatApiCall,
 } from 'common/util/api'
 import { sleep } from 'common/util/time'
 import { Auth } from 'firebase/auth'
@@ -47,11 +47,12 @@ export async function apiWithAuth<P extends APIPath>(
     }
   }
 
+  const { url, rest } = formatApiCall(path, params)
   return (await callWithAuth(
-    formatApiUrlWithParams(path, params),
+    url,
     pathProps.method,
     auth,
-    params,
+    rest,
     options
   )) as Promise<APIResponse<P>>
 }

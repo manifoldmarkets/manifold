@@ -65,6 +65,8 @@ export const secrets = (
     'STRIPE_20_OFF_5K_COUPON_ID',
     // HMAC key for one-click email unsubscribe links.
     'UNSUBSCRIBE_SIGNING_KEY',
+    // Expo access token sent with every push notification and receipt request.
+    'EXPO_ACCESS_TOKEN',
     // Some typescript voodoo to keep the string literal types while being not readonly.
   ] as const
 ).concat()
@@ -86,6 +88,9 @@ const OPTIONAL_SECRETS: ReadonlySet<string> = new Set<SecretId>([
   // Without it, emails link to the notification settings page instead of a
   // one-click unsubscribe, and /unsubscribe changes nothing.
   'UNSUBSCRIBE_SIGNING_KEY',
+  // Without it, push requests go to Expo with no token. That fails once
+  // Expo's push security setting is on.
+  'EXPO_ACCESS_TOKEN',
 ])
 
 // gRPC status code for NOT_FOUND.

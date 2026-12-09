@@ -1,4 +1,19 @@
 import { uniq } from 'lodash'
+import type { BdlLeagueKey } from './bdl/leagues'
+import { isSportsBdlEnabled } from './bdl/rollout'
+import {
+  leagueFamily,
+  leaguePageSport,
+  sportsFamily,
+  sportsFamilyForTopic,
+  sportsPageKey,
+} from './sports-navigation-family'
+import type {
+  ScheduleScoreFields,
+  SportsFinalQualifier,
+  SportsGameState,
+  SportsScoreboard,
+} from './sports-scoreboard'
 import { ENV } from 'common/envs/constants'
 import { MarketLinkRelation } from 'common/market-links'
 import type { RaceChampionship, RaceWeekend } from 'common/race-weekends'
@@ -35,6 +50,7 @@ export type SportKey =
   | 'afl'
   | 'nrl'
   | 'handball'
+  | 'esports'
 
 /**
  * A sport on the /sports page: a curated `SportKey`, or the slug of a Sports
@@ -45,12 +61,45 @@ export type AnySportKey = SportKey | (string & {})
 /** What a sports page shows: every sport ('all'), or one. */
 export type SportSelection = AnySportKey | 'all'
 
+// A navigation family whose URL isn't its key: Motorsport keeps the key the
+// API knows it by ('racing'), and its pages are /sports/motorsport.
+const SPORT_SLUGS = new Map<string, string>([['racing', 'motorsport']])
+
+/**
+ * The URL segment for a sport: the page it opens (sportsPageKey), so a family
+ * member with no page of its own (Motorsports) gets its family's.
+ */
+export const sportSlug = (sport: SportSelection) => {
+  const page = sportsPageKey(sport)
+  return SPORT_SLUGS.get(page) ?? page
+}
+
+/** The sport a URL segment names: the reverse of `sportSlug`. */
+export const sportFromSlug = (slug: string): AnySportKey =>
+  Array.from(SPORT_SLUGS).find(([, s]) => s === slug)?.[0] ?? slug
+
 export const sportPath = (sport: SportSelection) =>
-  sport === 'all' ? '/sports' : `/sports/${sport}`
+  sport === 'all' ? '/sports' : `/sports/${sportSlug(sport)}`
 
 /** A topic's page in the sports pages: under its sport, or under All. */
 export const sportTopicPath = (sport: SportSelection, slug: string) =>
-  sport === 'f1' && slug === 'f1' ? sportPath('f1') : `/sports/${sport}/${slug}`
+  sport === 'f1' && slug === 'f1'
+    ? sportPath('f1')
+    : `/sports/${sportSlug(sport)}/${slug}`
+
+/**
+ * The page a league's links open, on a view (`tab`, Schedule when absent): a
+ * single-league sport's own page (/sports/nba), or its family's page filtered
+ * to it (/sports/soccer?league=epl).
+ */
+export function leagueHref(league: BdlLeagueKey, tab?: string) {
+  const own = leaguePageSport(league)
+  const query = new URLSearchParams()
+  if (tab && tab !== 'schedule') query.set('tab', tab)
+  if (!own) query.set('league', league)
+  const search = query.toString()
+  return sportPath(own ?? leagueFamily(league)) + (search ? '?' + search : '')
+}
 
 export interface SportCategory {
   key: SportKey
@@ -555,12 +604,15 @@ export const CURATED_SPORTS: SportInfo[] = SPORT_CATEGORIES.map((cat) =>
 /** What a sport key (or 'all' / 'live') looks like in a URL or request. */
 export const SPORT_KEY_RE = /^[a-z0-9_-]{1,100}$/
 
-// A topic sport's key is its slug, unless that is already taken.
+// A topic sport's key is its slug, unless that is already taken, including
+// by a family with its own URL: its key ('racing') and URL ('motorsport').
 const RESERVED_SPORT_KEYS = new Set<string>([
   'all',
   'live',
   'other',
   ...SPORT_CATEGORIES.map((s) => s.key),
+  ...Array.from(SPORT_SLUGS.keys()),
+  ...Array.from(SPORT_SLUGS.values()),
 ])
 
 /**
@@ -754,7 +806,8 @@ export function buildSportsIndex(
 export function sportsPathForTopic(
   topic: { id: string; slug: string },
   index: {
-    sports: readonly Pick<SportInfo, 'key' | 'slug'>[]
+    sports: readonly (Pick<SportInfo, 'key' | 'slug'> &
+      Partial<Pick<SportInfo, 'groupIds'>>)[]
     /** Absent from an API that predates it: only sports' topics move then. */
     topics?: readonly Pick<SportsSubtopic, 'id' | 'sport'>[]
   }
@@ -764,12 +817,43 @@ export function sportsPathForTopic(
     topic.id === GENERIC_SPORTS_TOPIC_ID
   )
     return sportPath('all')
+  // A family's own topic (Basketball) opens the family's page.
+  const family = sportsFamilyForTopic(topic.slug)
+  if (family) return sportPath(family)
   const sport = index.sports.find(
     (s) => s.key !== 'other' && s.slug === topic.slug
   )
   if (sport) return sportPath(sport.key)
   const sub = index.topics?.find((t) => t.id === topic.id)
-  return sub ? sportTopicPath(sub.sport, topic.slug) : undefined
+  if (!sub) return undefined
+  // A topic that groups sports opens under All, unless the sports whose
+  // markets it holds are all one family's (Hockey holds the NHL's): then that
+  // family's page, which lists its markets.
+  if (sub.sport === 'all' && isSportsBdlEnabled()) {
+    const families = uniq(
+      index.sports
+        .filter((s) => s.key !== 'other' && s.groupIds?.includes(topic.id))
+        .map((s) => sportsFamily(s.key))
+    )
+    if (families.length === 1) return sportPath(families[0])
+  }
+  return sportTopicPath(sub.sport, topic.slug)
+}
+
+/**
+ * The sport a /sports/<segment> URL names, before redirecting it to its page:
+ * a family's URL ('motorsport' is 'racing'), or a sport's main topic slug
+ * ('formula-1' is F1's), or the key itself. With the new navigation off, a
+ * family key no plain sport has is its main member (sportsPageKey). Undefined
+ * for a segment no sport key could be.
+ */
+export function sportForSegment(segment: string): SportSelection | undefined {
+  const slug = segment.toLowerCase()
+  if (!SPORT_KEY_RE.test(slug)) return undefined
+  const key =
+    SPORT_CATEGORIES.find((c) => c.slug === slug && c.key !== slug)?.key ??
+    sportFromSlug(slug)
+  return isSportsBdlEnabled() ? key : sportsPageKey(key)
 }
 
 // ─── Kickoff time ─────────────────────────────────────────────────────────────
@@ -1213,9 +1297,16 @@ export interface SportsLiveScore {
   sportsLiveUpdatedTime: number
   /** Provider observation time; null when unavailable. */
   sportsScoreUpdatedTime?: number | null
+  sportsLivePeriod?: number | string | null
+  sportsLiveClock?: string | null
+  sportsLiveDetail?: SportsScoreboard | null
+  sportsResumptionTime?: number | null
+  sportsFinalQualifier?: SportsFinalQualifier | null
 }
 
 export interface ScheduleTeam {
+  /** Provider team id scoped to this game's league. */
+  entrantId?: string
   answerId: string
   name: string
   shortName: string
@@ -1226,7 +1317,12 @@ export interface ScheduleTeam {
   prob: number
 }
 
-export interface ScheduleGame {
+export interface ScheduleGame extends ScheduleScoreFields {
+  sportsLeagueKey?: BdlLeagueKey
+  /** League for browsing, including older official markets from other feeds. */
+  navigationLeagueKey?: BdlLeagueKey
+  /** The provider reported a final. A market merely past close does not qualify. */
+  reportedFinal?: true
   id: string
   slug: string
   creatorUsername: string
@@ -1240,18 +1336,23 @@ export interface ScheduleGame {
   closeTime: number
   status: GameStatus
   isResolved: boolean
+  /** The contract was actually voided, independently of its provider's status. */
+  isCanceled?: true
   /** Answer id that resolved YES, if resolved. */
   winnerAnswerId: string | null
   resolutionTime: number | null
   home: ScheduleTeam
   away: ScheduleTeam
-  draw: { answerId: string; prob: number } | null
+  /** The third outcome. `label` names it where it isn't a plain draw (UFC: "Draw/NC"). */
+  draw: { answerId: string; prob: number; label?: string } | null
   volume: number
   uniqueBettorCount: number
   liveScore: {
     home: number | null
     away: number | null
     minute: string | null
+    period?: number | string
+    clock?: string
     status: string
   } | null
   finalScore: { home: number; away: number } | null
@@ -1277,6 +1378,7 @@ export interface UpcomingMarketRef {
   id: string
   closeTime: number
   sport: AnySportKey
+  sportsLeagueKey?: BdlLeagueKey
 }
 
 export interface SportsScheduleResponse {
@@ -1287,6 +1389,24 @@ export interface SportsScheduleResponse {
    * games by kickoff. Finished games are never included.
    */
   games: ScheduleGame[]
+  /**
+   * Reported finals and settled games from about the last week, newest
+   * settlement first. Each has its kickoff (`startTime`, `kickoffKnown`) and
+   * `resolutionTime` (null until it settles) for grouping by day.
+   */
+  results?: ScheduleGame[]
+  /**
+   * F1 sessions that finished in about the last week, by weekend: each
+   * weekend carries only those sessions, each with its `resolutionTime`.
+   * Scoped like `raceWeekends`. Absent from an API that predates it.
+   */
+  raceResults?: RaceWeekend[]
+  /**
+   * Public leagues represented in this scope, before league filtering and
+   * paging. On one sport of a family (/sports/nba), the whole family's
+   * (Basketball's), which can each be picked there with `league`.
+   */
+  availableLeagues?: BdlLeagueKey[]
   /** Pass as `cursor` for the next page of upcoming games; null at the end. */
   nextCursor: string | null
   /**
@@ -1307,6 +1427,13 @@ export interface SportsScheduleResponse {
   raceChampionships?: RaceChampionship[]
   /** Live and upcoming games per sport, for the rail badges. */
   counts: Partial<Record<AnySportKey, number>>
+  /**
+   * The leagues with live or upcoming official games, across every sport (the
+   * rail's scope, not the page's): a sport's league row shows its own from
+   * these until its response, with its `availableLeagues`, arrives. Absent
+   * from an API that predates it.
+   */
+  railLeagues?: BdlLeagueKey[]
   liveCount: number
   /** Every sport on the page, curated first; see buildSportsIndex. */
   sports: SportInfo[]
@@ -1323,6 +1450,8 @@ export function gameStatus(props: {
   closeTime: number
   isResolved: boolean
   liveStatus?: string | null
+  gameState?: SportsGameState
+  kickoffKnown?: boolean
   liveUpdatedTime?: number | null
   now?: number
 }): GameStatus {
@@ -1330,6 +1459,20 @@ export function gameStatus(props: {
     props
   const now = props.now ?? Date.now()
   if (isResolved) return 'finished'
+  switch (props.gameState) {
+    case 'final':
+    case 'canceled':
+      return 'finished'
+    case 'live':
+      return 'live'
+    case 'scheduled':
+    case 'delayed':
+    case 'postponed':
+    case 'suspended':
+    case 'settling':
+    case 'unavailable':
+      return 'upcoming'
+  }
   if (liveStatus && TERMINAL_STATUSES.has(liveStatus)) return 'finished'
   const freshLive =
     !!liveStatus &&
@@ -1338,6 +1481,6 @@ export function gameStatus(props: {
     now - liveUpdatedTime < LIVE_STALE_MS
   if (freshLive) return 'live'
   if (now >= closeTime) return 'finished'
-  if (now >= startTime) return 'live'
+  if (props.kickoffKnown !== false && now >= startTime) return 'live'
   return 'upcoming'
 }
