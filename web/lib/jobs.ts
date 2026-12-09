@@ -68,7 +68,34 @@ const remote =
 // bachelor's or equivalent experience; for the intern, bachelor's to PhD
 // students) and the graduate degree as preferred, so readers without one still
 // apply. Checked against Upstart's Greenhouse postings on 10 Dec 2026.
+//
+// The internship is listed first because Manifold's audience skews
+// early-career.
 export const UPSTART_JOBS: Job[] = [
+  {
+    title: 'Applied Scientist Intern',
+    team: 'Machine Learning · R-00328',
+    employmentType: 'Internship',
+    duration: '12 weeks',
+    location: 'Remote (US)',
+    comp: '$68–$72/hour',
+    blurb:
+      'Apply statistical and machine learning research during an internship.',
+    intro: 'Work on applied modeling with Upstart’s Machine Learning team.',
+    whatYoullDo: [
+      'Develop models and use data analysis to investigate modeling questions.',
+    ],
+    whatWereLookingFor: [
+      'A bachelor’s, master’s, or PhD student in mathematics, statistics, physics, econometrics, computer science, or a related field, on track to graduate by 2028. PhD students graduating by summer 2028 are preferred.',
+      'Experience with supervised learning, model evaluation, and feature engineering.',
+      'Advanced statistical theory (frequentist, Bayesian, or causal) or econometrics, and strong Python.',
+    ],
+    contactEmail: UPSTART_EMAIL,
+    applicationUrl: 'https://grnh.se/9b5rkxlx1us',
+    workArrangement:
+      'A 12-week program, fully remote in the US, with one or two in-person collaboration sessions of 2–4 days.',
+    sourceUrl: 'https://careers.upstart.com/jobs/applied-scientist-intern',
+  },
   {
     title: 'Applied Scientist',
     team: 'Machine Learning · 1139',
@@ -154,30 +181,6 @@ export const UPSTART_JOBS: Job[] = [
     workArrangement: remote,
     sourceUrl:
       'https://careers.upstart.com/jobs/staff-applied-scientist-2f49df47-93dc-41f7-8dd6-b43e45166c8d',
-  },
-  {
-    title: 'Applied Scientist Intern',
-    team: 'Machine Learning · R-00328',
-    employmentType: 'Internship',
-    duration: '12 weeks',
-    location: 'Remote (US)',
-    comp: '$68–$72/hour',
-    blurb:
-      'Apply statistical and machine learning research during an internship.',
-    intro: 'Work on applied modeling with Upstart’s Machine Learning team.',
-    whatYoullDo: [
-      'Develop models and use data analysis to investigate modeling questions.',
-    ],
-    whatWereLookingFor: [
-      'A bachelor’s, master’s, or PhD student in mathematics, statistics, physics, econometrics, computer science, or a related field, on track to graduate by 2028. PhD students graduating by summer 2028 are preferred.',
-      'Experience with supervised learning, model evaluation, and feature engineering.',
-      'Advanced statistical theory (frequentist, Bayesian, or causal) or econometrics, and strong Python.',
-    ],
-    contactEmail: UPSTART_EMAIL,
-    applicationUrl: 'https://grnh.se/9b5rkxlx1us',
-    workArrangement:
-      'A 12-week program, fully remote in the US, with one or two in-person collaboration sessions of 2–4 days.',
-    sourceUrl: 'https://careers.upstart.com/jobs/applied-scientist-intern',
   },
   {
     title: 'Principal Data Scientist',
