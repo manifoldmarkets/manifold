@@ -307,24 +307,46 @@ export function AuthProvider(props: {
 
   const uid = authUser ? authUser.user.id : authUser
 
+  // Whether this is the account signed in right now. Read it when an effect
+  // runs, not from the render that queued the effect: one queued just before a
+  // switch or sign-out can run after it. Local-only mode has no Firebase user.
+  const isSignedInNow = (id: string) =>
+    IS_LOCAL_ONLY || auth.currentUser?.uid === id
+
   const listenUser = useWebsocketUser(uid ?? undefined, true)
   useEffectCheckEquality(() => {
-    if (authLoaded && listenUser) {
-      if (user) {
-        const balanceChange = listenUser.balance - user.balance
-        const cashBalanceChange = listenUser.cashBalance - user.cashBalance
+    // Only take live updates for the account that's signed in. Right after an
+    // account switch the listener can still hold the previous account;
+    // applying it would put that account back over the new one (and toast the
+    // balance difference as a payment).
+    if (
+      !authLoaded ||
+      !listenUser ||
+      !user ||
+      listenUser.id !== user.id ||
+      !isSignedInNow(user.id)
+    )
+      return
+    const balanceChange = listenUser.balance - user.balance
+    const cashBalanceChange = listenUser.cashBalance - user.cashBalance
 
-        if (balanceChange > 0 || cashBalanceChange > 0) {
-          showToast(balanceChange, cashBalanceChange)
-        }
-      }
-      setUser(listenUser)
+    if (balanceChange > 0 || cashBalanceChange > 0) {
+      showToast(balanceChange, cashBalanceChange)
     }
+    setUser(listenUser)
   }, [authLoaded, listenUser])
 
   const listenPrivateUser = useWebsocketPrivateUser(uid ?? undefined)
   useEffectCheckEquality(() => {
-    if (authLoaded && listenPrivateUser) setPrivateUser(listenPrivateUser)
+    // Same check: the private user is read with the current Firebase token,
+    // which can belong to a different account than the one in context.
+    if (
+      authLoaded &&
+      listenPrivateUser &&
+      listenPrivateUser.id === user?.id &&
+      isSignedInNow(listenPrivateUser.id)
+    )
+      setPrivateUser(listenPrivateUser)
   }, [authLoaded, listenPrivateUser])
 
   // Mirror the streak snapshot to the native app for the home/lock-screen

@@ -2,6 +2,7 @@
 create table if not exists
   daily_stats (
     activation numeric,
+    activation_no_api numeric,
     active_d1_to_d3 numeric,
     avg_user_actions numeric,
     bet_amount numeric,
@@ -23,6 +24,7 @@ create table if not exists
     d1 numeric,
     d1_bet_3_day_average numeric,
     d1_bet_average numeric,
+    d1_bet_average_no_api numeric,
     dau numeric,
     engaged_users numeric,
     feed_conversion numeric,

@@ -7,12 +7,14 @@ import {
   TransitionChild,
 } from '@headlessui/react'
 import {
+  BriefcaseIcon,
   ChatAlt2Icon,
   QuestionMarkCircleIcon,
   SearchIcon,
   UserCircleIcon,
 } from '@heroicons/react/outline'
 import {
+  BriefcaseIcon as BriefcaseIconSolid,
   ChatAlt2Icon as ChatAlt2IconSolid,
   MenuAlt3Icon,
   QuestionMarkCircleIcon as QuestionMarkCircleIconSolid,
@@ -28,6 +30,7 @@ import { Fragment, useState } from 'react'
 import { FaSearch as SearchIconSolid } from 'react-icons/fa'
 import { NotificationsIcon } from 'web/components/notifications-icon'
 import { useIsIframe } from 'web/hooks/use-is-iframe'
+import { useJobsNewBadge } from 'web/hooks/use-jobs-new-badge'
 import {
   mergeEntitlements,
   useOptimisticEntitlements,
@@ -87,13 +90,22 @@ function getNavigation(user: User) {
   ]
 }
 
-const signedOutNavigation = [
+// Signed out there's no "More" drawer, so Jobs gets its own tab.
+const signedOutNavigation: NavItem[] = [
   {
     name: 'Browse',
     href: '/browse',
     icon: SearchIcon,
     solidIcon: SearchIconSolid,
     alwaysShowName: true,
+  },
+  {
+    name: 'Jobs',
+    href: '/jobs',
+    icon: BriefcaseIcon,
+    solidIcon: BriefcaseIconSolid,
+    // For the NEW dot.
+    itemClassName: 'relative',
   },
   {
     name: 'About',
@@ -117,6 +129,10 @@ export function BottomNavBar() {
 
   const user = useUser()
 
+  // Jobs is in the "More" drawer when signed in, and a tab when signed out;
+  // flag it there while it's new.
+  const showJobsNewBadge = useJobsNewBadge(currentPage)
+
   const isIframe = useIsIframe()
   if (isIframe) {
     return null
@@ -129,6 +145,8 @@ export function BottomNavBar() {
       aria-label="Bottom navigation"
       className="border-ink-100/30 dark:border-ink-300 text-ink-700 bg-canvas-0 fixed inset-x-0 bottom-0 z-50 flex select-none items-center justify-between border-t text-xs lg:hidden"
     >
+      {/* role="list" is kept: Safari drops list semantics from list-none lists. */}
+      {/* eslint-disable-next-line jsx-a11y/no-redundant-roles */}
       <ul
         role="list"
         className="m-0 flex w-full list-none items-center justify-between p-0"
@@ -140,14 +158,23 @@ export function BottomNavBar() {
               currentPage={currentPage}
               user={user}
               className={item.name === 'Politics' ? '-mt-1' : ''}
-            />
+            >
+              {item.href === '/jobs' && showJobsNewBadge && (
+                <>
+                  <JobsNewDot />
+                  <span className="sr-only">New: </span>
+                </>
+              )}
+            </NavBarItem>
           </li>
         ))}
         {!!user && (
           <li className="flex-1">
             <button
               type="button"
-              aria-label="More menu"
+              aria-label={
+                showJobsNewBadge ? 'More menu, new jobs' : 'More menu'
+              }
               aria-expanded={sidebarOpen}
               className={clsx(
                 itemClass,
@@ -158,6 +185,7 @@ export function BottomNavBar() {
             >
               <MenuAlt3Icon className={iconClassName} aria-hidden="true" />
               More
+              {showJobsNewBadge && <JobsNewDot />}
             </button>
           </li>
         )}
@@ -171,6 +199,16 @@ export function BottomNavBar() {
         </>
       )}
     </nav>
+  )
+}
+
+// The parent needs `relative`.
+function JobsNewDot() {
+  return (
+    <span
+      className="absolute right-1/4 top-1 h-2 w-2 rounded-full bg-amber-700 dark:bg-amber-400"
+      aria-hidden="true"
+    />
   )
 }
 

@@ -62,6 +62,9 @@ export const addOrRemoveTopicFromContract: APIHandler<'market/:contractId/group'
       group,
       contract,
       membership,
+      // Topics like Unranked change league prizes: staff overrides on
+      // someone else's market need a signed-in session.
+      staffPowers: auth.creds.kind === 'jwt',
     })
 
     if (!canUpdate) {
