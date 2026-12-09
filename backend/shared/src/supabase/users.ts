@@ -298,17 +298,49 @@ export const broadcastUserUpdates = (userUpdates: UserUpdate[]) => {
   }
 }
 
-export const bulkIncrementBalancesQuery = (
-  userUpdates: {
-    id: string
-    balance?: number
-    cashBalance?: number
-    spiceBalance?: number
-    totalDeposits?: number
-    totalCashDeposits?: number
-  }[]
-) => {
+type BalanceDeltas = {
+  id: string
+  balance?: number
+  cashBalance?: number
+  spiceBalance?: number
+  totalDeposits?: number
+  totalCashDeposits?: number
+}
+const BALANCE_DELTA_FIELDS = [
+  'balance',
+  'cashBalance',
+  'spiceBalance',
+  'totalDeposits',
+  'totalCashDeposits',
+] as const
+
+// pg-promise writes NaN and ±Infinity as the quoted text 'NaN' and
+// '+Infinity'. In the VALUES list below Postgres reads that as a numeric
+// whenever another row has a number with decimals in the same column, and the
+// user's balance becomes NaN: it stays NaN through every later increment, and
+// a NaN balance passes any "has enough" comparison. (Beside whole numbers, or
+// alone, the statement happens to fail instead.) So a delta that is not a
+// finite number throws here, before any SQL exists, and the caller's
+// transaction rolls back.
+const assertFiniteBalanceDeltas = (update: BalanceDeltas) => {
+  for (const field of BALANCE_DELTA_FIELDS) {
+    const delta: unknown = update[field]
+    // Left out: no change to that column.
+    if (delta === undefined) continue
+    if (typeof delta !== 'number' || !Number.isFinite(delta)) {
+      throw new Error(
+        `bulkIncrementBalancesQuery: ${field} delta for user ${update.id} must be a finite number, got ${delta}`
+      )
+    }
+  }
+}
+
+export const bulkIncrementBalancesQuery = (userUpdates: BalanceDeltas[]) => {
   if (userUpdates.length === 0) return 'select 1 where false'
+
+  // Each row on its own, before they are added up: adding hides a null
+  // (counted as zero) and joins a string to its neighbour.
+  userUpdates.forEach(assertFiniteBalanceDeltas)
 
   // Group and sum updates for duplicate user IDs
   const groupedUpdates = groupBy(userUpdates, 'id')
@@ -320,6 +352,8 @@ export const bulkIncrementBalancesQuery = (
     totalDeposits: sumBy(updates, 'totalDeposits') ?? 0,
     totalCashDeposits: sumBy(updates, 'totalCashDeposits') ?? 0,
   }))
+  // And the totals: finite deltas can still add up past the largest number.
+  Object.values(summedUpdates).forEach(assertFiniteBalanceDeltas)
 
   const values = Object.values(summedUpdates)
     .map((update) =>
