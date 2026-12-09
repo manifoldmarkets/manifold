@@ -85,26 +85,109 @@ report, `CONVERSION_REFUSALS` in `screens.ts`):
   spacing is at most 2^(23-52) = 2^-29, about 1.9e-9, so even Ṁ0.01 added to
   a side changes it by Ṁ0.01 to within 1e-9 of a mana; at 2^51 the spacing
   is 0.5, and a Ṁ0.24 drizzle leaves the side as it was;
-- `subsidyPool` on record, finite and not negative (a market whose data lacks
-  it pays its liquidity providers nothing when it resolves, converted or not:
-  `getMultiFixedPayouts` adds it as it is; 2 of the 3,317 unresolved
-  sum-to-one `cpmm-multi-1` markets on dev), and none of it pending below
-  Ṁ0.01 (dust the drizzle can't add soundly; it never picks up 1e-7 or less);
-  no answer with pending liquidity of its own, and none whose `subsidy_pool`
-  or `total_liquidity` is null (an increment of null stays null, so a
-  per-answer add would be lost);
+- `subsidyPool` on record, finite and not negative (before #4414, a market
+  whose data lacked it paid its liquidity providers nothing when it resolved
+  to an answer, though cancelling it still refunded them in full; resolution
+  now reads it as none pending, and the waves still leave such markets out:
+  2 of the 3,317 unresolved sum-to-one `cpmm-multi-1` markets on dev), and
+  none of it pending below Ṁ0.01 (dust the drizzle can't add soundly; it
+  never picks up 1e-7 or less); no answer with pending liquidity of its own,
+  and none whose `subsidy_pool` or `total_liquidity` is null (kept out as
+  unusual data: per-answer adds now count a null as 0);
 - liquidity provisions on record whose shares of the pools are finite and add
   up to the whole; every payout, pending amounts included, a finite number;
   and in every outcome, resolution's own `getMultiLiquidityPoolPayouts`, run
-  on the market's real provisions, pays them in all within Ṁ0.01 of what the
-  pools and pending liquidity hold (it pays no provider due under Ṁ0.001, so
-  a market split among many tiny providers would leave money unpaid);
+  on the market's real provisions, pays them in all no more than Ṁ0.01 less
+  than the pools and pending liquidity hold. What they hold is added up from the
+  answers' rows, not by that function, so a payout that left something out
+  can't agree with itself. Since #4415 it pays every provider's
+  share, however small, so each payout is linear in the resolution's
+  weights: a split leaves no more unpaid than its worst single winner, which
+  is what is checked. (Before, it paid no provider due under Ṁ0.001, and this
+  screen refused a market split among many tiny providers.);
 - no limit order neither filled nor cancelled (an expired one counts until the
-  scheduler cancels it, so the market stays out until then);
+  scheduler cancels it, so the market stays out until then). Wave 2 drops
+  this screen alone: see below;
 - `cpmm-multi-2` can take liquidity: an answer within 1%-99%, and the drizzle's
   add (`addCpmmMultiLiquidityAnswersSumToOneV2`) of what is pending, of Ṁ1 and
   of Ṁ1,000 holds every price to 1e-9 and raises the pools' payout in every
   outcome by the amount, to a millionth of it.
+
+## Wave 2: markets with resting limit orders
+
+`--allow-resting-orders` drops the one screen above about limit orders, and
+nothing else: a market with orders neither filled nor cancelled converts if
+it passes every other wave 1 screen. In the eligibility query, set
+`with_resting_orders` to true to list them; its `resting_orders` column
+counts each market's orders. The audit event records the count and
+`allowRestingOrders`.
+
+Why the orders need nothing done to them:
+
+- Converting changes no pool, no `p` and no probability (every answer it
+  takes holds `p = 0.5`), and writes nothing to `contract_bets`.
+- Nothing about an order belongs to the mechanism. A limit order is a bet row
+  with its answer, outcome, `limitProb`, `orderAmount`, fills, expiry and
+  maker. Both mechanisms read those fields the same way.
+- A single-answer buy or sale on a market whose answers sum to one fills
+  orders through the arbitrage in `calculate-cpmm-arbitrage.ts`
+  (`calculateCpmmMultiArbitrageBet` for buys, `calculateCpmmMultiArbitrageSellYes`
+  and `calculateCpmmMultiArbitrageSellNo` for sales) and `computeFills`. That
+  includes the arbitrage legs on the other answers, and orders cancelled
+  because their maker can't pay (#4274). None of them is given the
+  mechanism. Every branch in them that a new market behaves differently on
+  asks whether some answer's `p` is off 0.5 (`hasGeneralP`). So given the
+  same pools, orders and balances, a converted market fills an order placed
+  before the conversion with exactly the amounts, shares and maker balances
+  `cpmm-multi-1` would have. That lasts until the first `p` moves off 0.5,
+  or an answer is added the `cpmm-multi-2` way. A liquidity add first waits
+  as pending, and adding it doesn't always move a `p` (equal pools stay at
+  0.5 on both mechanisms). Once a `p` moves, the market fills orders as every
+  new multiple choice market fills its own.
+- What does read the mechanism only refuses trades, as on any `cpmm-multi-2`
+  market: a trade that drains a pool side, a single-answer trade or
+  multi-sell more than 1e-6 from summing to one, and a basket buy of two or
+  more answers (`multi-bet`). A refused trade fills nothing, and an order
+  holds no mana until it fills, so nothing is stuck: the order waits for a
+  trade that passes. The trade panel's "To win" box (the amount that buys a
+  number of shares, `calculateCpmmAmountToBuyShares`) takes the same walk
+  through the fills on a market whose answers are all at `p = 0.5`, whichever
+  the mechanism. It used to give `cpmm-multi-2` a search that starts at the
+  pool's price, which overpriced shares that an order resting below that
+  price (a crossed book) sells cheaper. Either way it follows only the chosen
+  answer's book, not the other answers a linked market's trade also fills
+  through, as it always has.
+- Writing a fill (the maker's debit, positions, redemptions: `updateMakers`
+  and `redeemShares`, and the bet rows) asks only whether the market is a
+  multiple choice one (`isMultiCpmm`), never which mechanism. The tests
+  compare the fills computed before and after converting; the writes take
+  those as they are.
+- Adding an answer, where the market allows it, goes the `cpmm-multi-2` way,
+  and that treats orders differently. `cpmm-multi-1` buys NO across the
+  answers to make room for the new one, which fills listed answers' YES orders
+  that price passes. `cpmm-multi-2` takes the new answer's price out of Other
+  while Other can spare it, so listed answers keep their prices and their
+  orders; where it does lower a listed answer's price, it cancels the YES
+  orders the new price has passed instead of filling them. Both cancel
+  Other's orders. No mana moves either way that the maker didn't agree to,
+  but an order that the answer would have filled before is cancelled or
+  left waiting. The eligibility query's `add_answers_mode` and `has_other`
+  columns show which markets take new answers, to hold them back if wanted.
+- Expiry (`expireLimitOrders`), cancelling and the order book read orders by
+  market, whatever the mechanism.
+- Bets and sales read the market's orders once to prepare, then lock the
+  market's row and read them again to execute
+  (`lockContractAndGetBetData`); the conversion holds that lock until it
+  commits. A trade that waited for it executes on the market as
+  `cpmm-multi-2` and fills the same orders the same way. A multi-bet (two or
+  more answers, API only) takes the same lock, and one that waited is then
+  refused with a 400, as on every `cpmm-multi-2` market. `multi-sell` reads the market
+  without that lock; its writes are serializable and retried on a conflict.
+  Cancelling and expiry don't take the market's lock either. The conversion
+  reads the orders' `is_filled` and `is_cancelled`, to count them, and writes
+  no order. So the audit event's `restingOrders` is the count when the market
+  was screened: an order cancelled or expired after that, before the commit,
+  still counts.
 
 ## Before any production wave
 
@@ -206,8 +289,8 @@ report, `CONVERSION_REFUSALS` in `screens.ts`):
   inside the transaction; a market where anything else changed is rolled back
   and reported as an `error`, never converted.
 - `refusalCounts`: why markets were refused. A refusal is not a failure;
-  `resting_orders` is the usual one, and the market can go in a later wave
-  once its orders are filled or cancelled.
+  `resting_orders` is the usual one in wave 1, and the market can go in wave
+  2 (`--allow-resting-orders`).
 - `busy`: something held the market three times running. Nothing was
   written; run the list again later.
 - `announcement.error` means the request to rebuild the market's page wasn't
