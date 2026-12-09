@@ -32,7 +32,18 @@ import {
   getInitialAnswerPools,
   cpmmMulti2SumToOneCreationPools,
 } from 'common/calculate-cpmm'
-import { range } from 'lodash'
+import { LimitBet } from 'common/bet'
+import { MultiContract } from 'common/contract'
+import { ContractMetric } from 'common/contract-metric'
+import { noFees } from 'common/fees'
+import { getNewMultiCpmmBetInfo } from 'common/new-bet'
+import { getPayouts } from 'common/payouts'
+import { getCpmmMultiSellBetInfo } from 'common/sell-bet'
+import { MANIFOLD_SPORTS_USER_IDS } from 'common/sports'
+import { convertAnswer } from 'common/supabase/contracts'
+import { convertLiquidity } from 'common/supabase/liquidity'
+import { Row } from 'common/supabase/utils'
+import { range, sum, sumBy } from 'lodash'
 import { SupabaseDirectClientTimeout } from 'shared/supabase/init'
 import * as utils from 'shared/utils'
 import { broadcastUpdatedContract } from 'shared/websockets/helpers'
@@ -61,6 +72,7 @@ import {
   runConversionWave,
 } from './run'
 import { ConversionRefusalCode } from './screens'
+import { findKickoffMarketsInScope } from 'shared/sports-kickoff-liquidity'
 
 jest.setTimeout(120_000)
 
@@ -278,6 +290,9 @@ type Seed = {
   token?: string
   // Its liquidity provisions: the creator's ante unless given.
   liquidities?: Record<string, unknown>[]
+  // Answers that don't sum to one, each its own pool at its probability, as
+  // a market of independent answers is created.
+  independent?: boolean
 }
 
 const NOW = Date.now()
@@ -294,7 +309,7 @@ const seedMarket = async (id: string, seed: Seed = {}) => {
     visibility: 'public',
     mechanism: 'cpmm-multi-1',
     outcomeType: 'MULTIPLE_CHOICE',
-    shouldAnswersSumToOne: true,
+    shouldAnswersSumToOne: !seed.independent,
     addAnswersMode: 'DISABLED',
     createdTime: NOW - 60 * DAY,
     closeTime: NOW + 60 * DAY,
@@ -335,7 +350,7 @@ const seedMarket = async (id: string, seed: Seed = {}) => {
         [id, `${id}-lp${n}`, String(liquidity.userId ?? 'creator'), liquidity]
       )
     )
-  const pools = getInitialAnswerPools(probs, ante, true)
+  const pools = getInitialAnswerPools(probs, ante, !seed.independent)
   for (const [index, pool] of pools.entries()) {
     const row: Record<string, unknown> = {
       id: `${id}-${index}`,
@@ -577,10 +592,15 @@ describe('converting a market', () => {
     expect((await mechanismOf('m1')).mechanism).toBe('cpmm-multi-1')
   })
 
-  it('converts a market with 50 answers and one with two', async () => {
-    await seedMarket('fifty', { probs: range(50).map(() => 1 / 50) })
+  it('converts a market with 120 answers and one with two', async () => {
+    // A favourite and long shots, as a market of many answers has.
+    await seedMarket('many', {
+      probs: [0.5, ...range(119).map(() => 0.5 / 119)],
+    })
     await seedMarket('two', { probs: [0.75, 0.25] })
-    expect((await apply('fifty')).status).toBe('converted')
+    const many = await apply('many')
+    expect(many.status).toBe('converted')
+    expect(many.market?.answerCount).toBe(120)
     expect((await apply('two')).status).toBe('converted')
   })
 })
@@ -865,6 +885,23 @@ const REFUSED_ROWS: [
     (id) => seedMarket(id, { data: { shouldAnswersSumToOne: false } }),
   ],
   [
+    'sums_to_one_not_boolean',
+    'shouldAnswersSumToOne held as the string "true"',
+    (id) => seedMarket(id, { data: { shouldAnswersSumToOne: 'true' } }),
+  ],
+  // The app reads the string as true: resolved.
+  [
+    'resolved',
+    'isResolved held as the string "false"',
+    (id) => seedMarket(id, { data: { isResolved: 'false' } }),
+  ],
+  // And as deleted.
+  [
+    'deleted',
+    'data.deleted held as the string "false"',
+    (id) => seedMarket(id, { data: { deleted: 'false' } }),
+  ],
+  [
     'not_sum_to_one',
     'a market that does not say',
     async (id) => {
@@ -873,11 +910,6 @@ const REFUSED_ROWS: [
         `update contracts set data = data - 'shouldAnswersSumToOne' where id = '${id}'`
       )
     },
-  ],
-  [
-    'too_many_answers',
-    '51 answers',
-    (id) => seedMarket(id, { probs: range(51).map(() => 1 / 51) }),
   ],
   ['too_few_answers', 'one answer', (id) => seedMarket(id, { probs: [0.5] })],
   [
@@ -910,8 +942,8 @@ const REFUSED_ROWS: [
   ],
   [
     'answer_prob_out_of_range',
-    'an answer at 0.005%',
-    (id) => seedMarket(id, { probs: [0.6, 0.39995, 0.00005] }),
+    'an answer at 0.00005%',
+    (id) => seedMarket(id, { probs: [0.6, 0.3999995, 0.0000005] }),
   ],
   [
     'probabilities_do_not_sum_to_one',
@@ -1050,23 +1082,6 @@ const REFUSED_ROWS: [
     (id) => seedMarket(id, { answers: { 1: { subsidy_pool: 1.1e-7 } } }),
   ],
   [
-    'providers_underpaid',
-    '2,000 providers each due less than the Ṁ0.001 resolution pays at least',
-    (id) =>
-      seedMarket(id, {
-        probs: [0.5, 0.5],
-        answers: {
-          0: { pool_yes: 0.5, pool_no: 0.5, prob: 0.5 },
-          1: { pool_yes: 0.5, pool_no: 0.5, prob: 0.5 },
-        },
-        liquidities: range(2000).map((n) => ({
-          userId: `lp${n}`,
-          amount: 1,
-          createdTime: n,
-        })),
-      }),
-  ],
-  [
     'answers_cache_malformed',
     'a cached answer id that is the number 123, beside a live "123"',
     async (id) => {
@@ -1092,26 +1107,6 @@ const REFUSED_ROWS: [
         },
       }),
   ],
-  [
-    'providers_underpaid',
-    '20 small providers paid when one answer wins, none at 50/50',
-    (id) =>
-      seedMarket(id, {
-        probs: [0.25, 0.75],
-        answers: {
-          0: { pool_yes: 3, pool_no: 1, prob: 0.25 },
-          1: { pool_yes: 1, pool_no: 3, prob: 0.75 },
-        },
-        liquidities: [
-          { userId: 'big', amount: 996, createdTime: 0 },
-          ...range(20).map((n) => ({
-            userId: `small${n}`,
-            amount: 0.2,
-            createdTime: n + 1,
-          })),
-        ],
-      }),
-  ],
 ]
 
 describe('a market that fails a screen', () => {
@@ -1128,6 +1123,54 @@ describe('a market that fails a screen', () => {
         expect(await stored('m1')).toEqual(before)
       }
       expect(statements.some((s) => /^\s*(update|insert)/i.test(s))).toBe(false)
+    }
+  )
+
+  // Resolution pays every provider's share, however small, since #4415.
+  // Before, it paid none under Ṁ0.001, and the screen refused these.
+  it.each<[string, (id: string) => Promise<void>]>([
+    [
+      '2,000 providers each due less than Ṁ0.001',
+      (id) =>
+        seedMarket(id, {
+          probs: [0.5, 0.5],
+          answers: {
+            0: { pool_yes: 0.5, pool_no: 0.5, prob: 0.5 },
+            1: { pool_yes: 0.5, pool_no: 0.5, prob: 0.5 },
+          },
+          liquidities: range(2000).map((n) => ({
+            userId: `lp${n}`,
+            amount: 1,
+            createdTime: n,
+          })),
+        }),
+    ],
+    [
+      '20 small providers due less than Ṁ0.001 at 50/50',
+      (id) =>
+        seedMarket(id, {
+          probs: [0.25, 0.75],
+          answers: {
+            0: { pool_yes: 3, pool_no: 1, prob: 0.25 },
+            1: { pool_yes: 1, pool_no: 3, prob: 0.75 },
+          },
+          liquidities: [
+            { userId: 'big', amount: 996, createdTime: 0 },
+            ...range(20).map((n) => ({
+              userId: `small${n}`,
+              amount: 0.2,
+              createdTime: n + 1,
+            })),
+          ],
+        }),
+    ],
+  ])(
+    'passes a market whose providers the old cutoff left unpaid (%s)',
+    async (_what, seed) => {
+      await seed('m1')
+      const report = await dryRun('m1')
+      expect(report.refusals).toEqual([])
+      expect(report.status).toBe('eligible')
     }
   )
 
@@ -1160,6 +1203,7 @@ describe('a market that fails a screen', () => {
       contractId: 'nothing',
       status: 'not_found',
       apply: true,
+      kind: 'linked',
       refusals: [],
     })
   })
@@ -1585,6 +1629,8 @@ describe("the script's options", () => {
       files: ['wave-1.txt'],
       ids: [],
       stopOnError: false,
+      allowRestingOrders: false,
+      independent: false,
     })
   })
 
@@ -1606,6 +1652,8 @@ describe("the script's options", () => {
         'report.json',
         '--file',
         'b.txt',
+        '--allow-resting-orders',
+        '--independent',
       ])
     ).toEqual({
       apply: true,
@@ -1614,6 +1662,8 @@ describe("the script's options", () => {
       ids: ['x', 'y'],
       limit: 25,
       stopOnError: true,
+      allowRestingOrders: true,
+      independent: true,
       env: 'prod',
       out: 'report.json',
     })
@@ -2356,6 +2406,379 @@ describe('once a market has converted', () => {
 
 // backend/scripts/convert-mc-to-cpmm-multi-2-eligible.sql, run on the same
 // rows as the screens: it must list every market a dry run would convert.
+// Wave 2. A limit order as the site stores one: the whole bet in data, and the
+// columns its index reads.
+const limitOrder = (
+  contractId: string,
+  betId: string,
+  o: {
+    answer: number
+    outcome: 'YES' | 'NO'
+    limitProb: number
+    orderAmount: number
+    userId: string
+    createdTime: number
+  }
+) => {
+  const bet: LimitBet = {
+    id: betId,
+    userId: o.userId,
+    contractId,
+    answerId: `${contractId}-${o.answer}`,
+    createdTime: o.createdTime,
+    amount: 0,
+    loanAmount: 0,
+    outcome: o.outcome,
+    shares: 0,
+    probBefore: 0.5,
+    probAfter: 0.5,
+    fees: noFees,
+    isRedemption: false,
+    orderAmount: o.orderAmount,
+    limitProb: o.limitProb,
+    isFilled: false,
+    isCancelled: false,
+    fills: [],
+  }
+  return db.query(
+    pgp.as.format(
+      `insert into contract_bets
+        (bet_id, contract_id, user_id, answer_id, data, created_time,
+          is_filled, is_cancelled, is_redemption)
+      values ($1, $2, $3, $4, $5, millis_to_ts($6), false, false, false)`,
+      [betId, contractId, o.userId, bet.answerId, bet, o.createdTime]
+    )
+  )
+}
+
+// What a trade reads: the market, its answers and its resting orders, as
+// the rows hold them now.
+const tradingState = async (id: string) => {
+  const [{ data }] = await rows<{ data: MultiContract }>(
+    `select data from contracts where id = '${id}'`
+  )
+  const answers = (
+    await rows<Row<'answers'>>(
+      `select * from answers where contract_id = '${id}' order by index`
+    )
+  ).map(convertAnswer)
+  const unfilledBets = (
+    await rows<{ data: LimitBet }>(
+      `select data from contract_bets
+      where contract_id = '${id}' and is_filled = false and is_cancelled = false
+      order by created_time, bet_id`
+    )
+  ).map((r) => r.data)
+  return { contract: { ...data, answers }, answers, unfilledBets }
+}
+type TradingState = Awaited<ReturnType<typeof tradingState>>
+
+// Makers' balances: one of them can pay for only Ṁ5 of the Ṁ200 order.
+const MAKER_BALANCES = {
+  'maker-a': 1000,
+  broke: 5,
+  'maker-b': 1000,
+  'maker-c': 1000,
+  'maker-d': 1000,
+}
+
+// Trades that fill the orders seedWave2Market places, through the code
+// place-bet and sell-shares run for a market whose answers sum to one, at a
+// fixed clock (the bet's and each fill's time).
+const TRADES: [string, (s: TradingState) => unknown, string[]][] = [
+  [
+    'a Ṁ150 NO buy on answer 0, filling its YES orders directly',
+    (s) =>
+      getNewMultiCpmmBetInfo(
+        s.contract,
+        s.answers,
+        s.answers[0],
+        'NO',
+        150,
+        undefined,
+        s.unfilledBets,
+        MAKER_BALANCES
+      ),
+    ['broke-a0', 'yes-a0'],
+  ],
+  [
+    "a Ṁ200 YES buy on answer 1, filling answer 1's NO order and, by its arbitrage, the YES orders on answers 0 and 2",
+    (s) =>
+      getNewMultiCpmmBetInfo(
+        s.contract,
+        s.answers,
+        s.answers[1],
+        'YES',
+        200,
+        undefined,
+        s.unfilledBets,
+        MAKER_BALANCES
+      ),
+    ['broke-a0', 'no-a1', 'yes-a0', 'yes-a2'],
+  ],
+  [
+    'a sale of 150 YES shares of answer 1, filling its YES order',
+    (s) =>
+      getCpmmMultiSellBetInfo(
+        s.contract,
+        s.answers,
+        s.answers[1],
+        150,
+        'YES',
+        undefined,
+        s.unfilledBets,
+        MAKER_BALANCES,
+        0
+      ),
+    ['yes-a1'],
+  ],
+]
+
+const seedWave2Market = async (id: string) => {
+  await seedMarket(id, { data: { collectedFees: noFees } })
+  const t = NOW - 5 * DAY
+  await limitOrder(id, 'yes-a0', {
+    answer: 0,
+    outcome: 'YES',
+    limitProb: 0.4,
+    orderAmount: 100,
+    userId: 'maker-a',
+    createdTime: t,
+  })
+  await limitOrder(id, 'broke-a0', {
+    answer: 0,
+    outcome: 'YES',
+    limitProb: 0.45,
+    orderAmount: 200,
+    userId: 'broke',
+    createdTime: t + 1,
+  })
+  await limitOrder(id, 'no-a1', {
+    answer: 1,
+    outcome: 'NO',
+    limitProb: 0.4,
+    orderAmount: 80,
+    userId: 'maker-b',
+    createdTime: t + 2,
+  })
+  await limitOrder(id, 'yes-a1', {
+    answer: 1,
+    outcome: 'YES',
+    limitProb: 0.25,
+    orderAmount: 60,
+    userId: 'maker-c',
+    createdTime: t + 3,
+  })
+  await limitOrder(id, 'yes-a2', {
+    answer: 2,
+    outcome: 'YES',
+    limitProb: 0.15,
+    orderAmount: 50,
+    userId: 'maker-d',
+    createdTime: t + 4,
+  })
+}
+
+// Every trade's result, at a fixed clock.
+const tradeAll = (s: TradingState) => {
+  const now = jest.spyOn(Date, 'now').mockReturnValue(NOW)
+  try {
+    return TRADES.map(([, trade]) => trade(s))
+  } finally {
+    now.mockRestore()
+  }
+}
+
+type Maker = { bet: { id: string }; amount: number; shares: number }
+type FillResult = {
+  makers: Maker[]
+  ordersToCancel: { id: string }[]
+  // The arbitrage's legs on the other answers, each with its own makers.
+  otherBetResults?: { makers: Maker[] }[]
+}
+// The orders a result filled, on the answer traded and on the others, by id.
+const makerIds = (result: unknown) => {
+  const r = result as FillResult
+  return [
+    ...new Set(
+      [...r.makers, ...(r.otherBetResults ?? []).flatMap((o) => o.makers)].map(
+        (m) => m.bet.id
+      )
+    ),
+  ].sort()
+}
+
+const withResting = (id: string) =>
+  convertMarketToCpmmMulti2(client, id, {
+    apply: true,
+    operatorId: OPERATOR,
+    allowRestingOrders: true,
+  })
+
+describe('wave 2: a market with resting limit orders', () => {
+  it('is refused without --allow-resting-orders, and converts with it, its orders untouched', async () => {
+    await seedWave2Market('m1')
+    const ordersBefore = await rows(
+      `select * from contract_bets where contract_id = 'm1' order by bet_id`
+    )
+    const refused = await apply('m1')
+    expect(refused.status).toBe('refused')
+    expect(refused.refusals.map((r) => r.code)).toEqual(['resting_orders'])
+
+    const dry = await convertMarketToCpmmMulti2(client, 'm1', {
+      apply: false,
+      allowRestingOrders: true,
+    })
+    expect(dry.status).toBe('eligible')
+    expect(dry.market).toMatchObject({ restingOrders: 5 })
+
+    const report = await withResting('m1')
+    expect(report.status).toBe('converted')
+    expect(report.conservation?.conserved).toBe(true)
+    expect(await mechanismOf('m1')).toEqual({
+      mechanism: 'cpmm-multi-2',
+      data_mechanism: 'cpmm-multi-2',
+    })
+    const [audit] = (await stored('m1')).audits
+    expect(audit.data).toMatchObject({
+      restingOrders: 5,
+      allowRestingOrders: true,
+    })
+    expect(
+      await rows(
+        `select * from contract_bets where contract_id = 'm1' order by bet_id`
+      )
+    ).toEqual(ordersBefore)
+    expect(
+      statements.filter((s) => /^\s*(update|insert|delete)/i.test(s))
+    ).toEqual([
+      expect.stringMatching(/^\s*update contracts/i),
+      expect.stringMatching(/^\s*insert into audit_events/i),
+    ])
+  })
+
+  it('records on a wave 1 conversion that resting orders were not allowed', async () => {
+    await seedMarket('m1')
+    await apply('m1')
+    const [audit] = (await stored('m1')).audits
+    expect(audit.data).toMatchObject({
+      restingOrders: 0,
+      allowRestingOrders: false,
+    })
+  })
+
+  it('fills every order placed before the conversion exactly as cpmm-multi-1 would have', async () => {
+    await seedWave2Market('m1')
+    const before = await tradingState('m1')
+    expect(before.contract.mechanism).toBe('cpmm-multi-1')
+    const asCpmmMulti1 = tradeAll(before)
+
+    expect((await withResting('m1')).status).toBe('converted')
+    const after = await tradingState('m1')
+    expect(after.contract.mechanism).toBe('cpmm-multi-2')
+    expect(after.answers).toEqual(before.answers)
+    expect(after.unfilledBets).toEqual(before.unfilledBets)
+    const asCpmmMulti2 = tradeAll(after)
+
+    for (const [n, [what, , filled]] of TRADES.entries()) {
+      // The trade fills the orders it is meant to: none of this is vacuous.
+      expect([what, makerIds(asCpmmMulti2[n])]).toEqual([what, filled])
+      // And every amount, share, fill, pool, cancelled order and leg on
+      // another answer is what cpmm-multi-1 gives, to the bit.
+      expect([what, asCpmmMulti2[n]]).toEqual([what, asCpmmMulti1[n]])
+    }
+  })
+
+  it('fills each order at its limit, and the maker who can pay Ṁ5 for Ṁ5, then cancels their order', async () => {
+    await seedWave2Market('m1')
+    await withResting('m1')
+    const [noBuy] = tradeAll(await tradingState('m1')) as FillResult[]
+    const byId = (id: string) => noBuy.makers.filter((m) => m.bet.id === id)
+    for (const [id, limitProb] of [
+      ['yes-a0', 0.4],
+      ['broke-a0', 0.45],
+    ] as const)
+      for (const m of byId(id))
+        expect(Math.abs(m.amount / m.shares - limitProb)).toBeLessThan(1e-9)
+    expect(
+      Math.abs(sum(byId('broke-a0').map((m) => m.amount)) - 5)
+    ).toBeLessThan(1e-9)
+    expect(noBuy.ordersToCancel.map((o) => o.id)).toEqual(['broke-a0'])
+  })
+
+  it('leaves out an order cancelled after the conversion, as cpmm-multi-1 would have', async () => {
+    await seedWave2Market('m1')
+    const before = await tradingState('m1')
+    await withResting('m1')
+    // As cancel-bet and the expiry job write it.
+    await db.query(
+      `update contract_bets
+      set is_cancelled = true, data = data || '{"isCancelled": true}'
+      where bet_id = 'yes-a0'`
+    )
+    const after = await tradingState('m1')
+    expect(after.unfilledBets.map((b) => b.id)).not.toContain('yes-a0')
+    const [asCpmmMulti2] = tradeAll(after)
+    const [asCpmmMulti1] = tradeAll({
+      ...before,
+      unfilledBets: before.unfilledBets.filter((b) => b.id !== 'yes-a0'),
+    })
+    expect(makerIds(asCpmmMulti2)).toEqual(['broke-a0'])
+    expect(asCpmmMulti2).toEqual(asCpmmMulti1)
+  })
+
+  it('is taken by a run with the option, which the report and its first line say', async () => {
+    await seedWave2Market('m1')
+    await seedMarket('m2')
+    const lines: string[] = []
+    const report = await runConversionWave(client, ['m1', 'm2'], {
+      apply: true,
+      operatorId: OPERATOR,
+      allowRestingOrders: true,
+      print: (line) => lines.push(line),
+      announce: async () => ({ revalidationRequested: true }),
+    })
+    expect(report.allowRestingOrders).toBe(true)
+    expect(report.counts.converted).toBe(2)
+    expect(report.refusalCounts).toEqual({})
+    expect(lines[0]).toMatch(/markets with resting limit orders too/)
+    expect(lines.join('\n')).toMatch(/\(resting limit orders allowed\)/)
+  })
+
+  it('is refused by a run without it, as in wave 1', async () => {
+    await seedWave2Market('m1')
+    const report = await runConversionWave(client, ['m1'], {
+      apply: true,
+      operatorId: OPERATOR,
+      announce: async () => ({ revalidationRequested: true }),
+    })
+    expect(report.allowRestingOrders).toBe(false)
+    expect(report.refusalCounts).toEqual({ resting_orders: 1 })
+    expect((await mechanismOf('m1')).mechanism).toBe('cpmm-multi-1')
+  })
+
+  it('is taken by the script given --allow-resting-orders', async () => {
+    await seedWave2Market('m1')
+    const files: { [name: string]: string } = {}
+    const { exitCode, report } = await runConversionCommand(
+      client,
+      ['--ids', 'm1', '--allow-resting-orders', '--out', 'r.json'],
+      {
+        target: 'LOCAL',
+        readFile: (name) => files[name],
+        writeFile: (name, text) => {
+          files[name] = text
+        },
+        print: () => undefined,
+        announce: async () => ({ revalidationRequested: true }),
+      }
+    )
+    expect(exitCode).toBe(0)
+    expect(report?.allowRestingOrders).toBe(true)
+    expect(report?.counts.eligible).toBe(1)
+  })
+})
+
 describe('the eligibility query', () => {
   const eligibilitySql = () =>
     fs
@@ -2390,6 +2813,10 @@ describe('the eligibility query', () => {
     // disabled, with no Other.
     await seedMarket('good4', { answers: { 1: { p: '0.50000000000000001' } } })
     await seedMarket('good5', { data: { addAnswersMode: '' } })
+    // More answers than wave 1 took.
+    await seedMarket('good6', {
+      probs: [0.5, ...range(119).map(() => 0.5 / 119)],
+    })
     for (const [n, [, , seed]] of REFUSED_ROWS.entries()) await seed(`r${n}`)
 
     const eligible: string[] = []
@@ -2400,6 +2827,7 @@ describe('the eligibility query', () => {
       'good3',
       'good4',
       'good5',
+      'good6',
       ...REFUSED_ROWS.map((_, n) => `r${n}`),
     ]) {
       const report = await dryRun(id)
@@ -2416,6 +2844,7 @@ describe('the eligibility query', () => {
       'good3',
       'good4',
       'good5',
+      'good6',
     ])
     const sqlIds = await listed()
     expect(sqlIds).toEqual(expect.arrayContaining(eligible))
@@ -2424,12 +2853,53 @@ describe('the eligibility query', () => {
     )
   })
 
-  it("lists a market at the screens' exact bounds, which exact decimals put a hair outside", async () => {
-    // 9999.0000000000001 is 9999 as a double: the screens price the answer at
-    // exactly 1e-4, the query just under it.
-    await seedMarket('edge', { probs: [0.0001, 0.5, 0.4999] })
+  it('lists markets with resting limit orders, and how many, only with with_resting_orders on', async () => {
+    await seedMarket('quiet')
+    await seedWave2Market('orders')
+    await seedMarket('filled-only')
+    await order('filled-only', 'done', { filled: true })
+    const wave2Sql = () => {
+      const sql = eligibilitySql()
+      const on = sql.replace(/false(\s+as with_resting_orders)/, 'true$1')
+      expect(on).not.toEqual(sql)
+      return on
+    }
+    expect(await listed()).toEqual(['filled-only', 'quiet'])
+    const wave2 = await rows<{ id: string; resting_orders: number }>(wave2Sql())
+    expect(
+      Object.fromEntries(wave2.map((r) => [r.id, Number(r.resting_orders)]))
+    ).toEqual({ quiet: 0, orders: 5, 'filled-only': 0 })
+    // And the screens take the same markets with the option.
+    for (const id of ['quiet', 'orders', 'filled-only'])
+      expect(
+        (
+          await convertMarketToCpmmMulti2(client, id, {
+            apply: false,
+            allowRestingOrders: true,
+          })
+        ).status
+      ).toBe('eligible')
+    expect((await dryRun('orders')).status).toBe('refused')
+  })
+
+  it('lists a market whose answers hold pending too small for a double, which reads it as 0', async () => {
+    await seedMarket('tiny')
     await db.query(
-      `update answers set pool_yes = 9999.0000000000001, pool_no = 1, prob = 0.0001
+      `update answers set subsidy_pool = 1e-400 where id = 'tiny-1'`
+    )
+    await db.query(
+      `update answers set subsidy_pool = -1e-400 where id = 'tiny-2'`
+    )
+    expect((await dryRun('tiny')).status).toBe('eligible')
+    expect(await listed()).toEqual(['tiny'])
+  })
+
+  it("lists a market at the screens' exact bounds, which exact decimals put a hair outside", async () => {
+    // 999999.00000000001 is 999999 as a double: the screens price the
+    // answer at exactly 1e-6, the query just under it.
+    await seedMarket('edge', { probs: [0.000001, 0.5, 0.499999] })
+    await db.query(
+      `update answers set pool_yes = 999999.00000000001, pool_no = 1, prob = 0.000001
       where id = 'edge-0'`
     )
     expect(
@@ -2438,8 +2908,940 @@ describe('the eligibility query', () => {
           `select (pool_no / (pool_yes + pool_no))::text as p from answers where id = 'edge-0'`
         )
       )[0].p
-    ).toMatch(/^0\.0000999999/)
+    ).toMatch(/^0\.0000009999999/)
     expect((await dryRun('edge')).status).toBe('eligible')
     expect(await listed()).toEqual(['edge'])
+  })
+})
+
+// Wave 3: markets whose answers don't sum to one, converted with
+// --independent.
+const independent = (id: string, apply = true) =>
+  convertMarketToCpmmMulti2(client, id, {
+    apply,
+    ...(apply ? { operatorId: OPERATOR } : {}),
+    independent: true,
+  })
+
+// An independent market as many are found: one answer resolved NO, one with
+// pending liquidity of its own, some pending on the market, an answer under
+// 1%, and two providers, of the ante and of a subsidy to one answer. Answers
+// given in the seed replace these by index.
+const seedIndependentMarket = (id: string, seed: Seed = {}) =>
+  seedMarket(id, {
+    probs: [0.6, 0.3, 0.005, 0.4],
+    liquidities: [
+      {
+        userId: 'creator',
+        amount: 1000,
+        isAnte: true,
+        createdTime: NOW - 60 * DAY,
+      },
+      {
+        userId: 'lp1',
+        amount: 50,
+        answerId: `${id}-1`,
+        createdTime: NOW - 10 * DAY,
+      },
+    ],
+    ...seed,
+    independent: true,
+    data: { subsidyPool: 7, collectedFees: noFees, ...seed.data },
+    answers: {
+      1: { subsidy_pool: 12.5 },
+      3: { resolution: 'NO', resolution_time: '2026-11-01', prob: 0 },
+      ...seed.answers,
+    },
+  })
+
+// Each screen a run with --independent makes, on rows in the database.
+const INDEPENDENT_REFUSED_ROWS: [
+  ConversionRefusalCode,
+  string,
+  (id: string) => Promise<unknown>
+][] = [
+  ['sums_to_one', 'a market whose answers sum to one', (id) => seedMarket(id)],
+  [
+    'special_liquidity',
+    'liquidity added per answer',
+    (id) =>
+      seedIndependentMarket(id, { data: { specialLiquidityPerAnswer: 100 } }),
+  ],
+  [
+    'other_answer_present',
+    'an Other answer',
+    (id) =>
+      seedIndependentMarket(id, {
+        data: { addAnswersMode: 'ANYONE' },
+        answers: { 2: { is_other: true } },
+      }),
+  ],
+  [
+    'no_open_answer',
+    'every answer resolved',
+    (id) =>
+      seedMarket(id, {
+        probs: [0.6, 0.3],
+        independent: true,
+        answers: {
+          0: { resolution: 'YES', resolution_time: '2026-11-01', prob: 1 },
+          1: { resolution: 'NO', resolution_time: '2026-11-01', prob: 0 },
+        },
+      }),
+  ],
+  [
+    'too_few_answers',
+    'one answer',
+    (id) => seedMarket(id, { probs: [0.5], independent: true }),
+  ],
+  [
+    'pool_not_positive',
+    'an open answer with an empty pool side',
+    (id) => seedIndependentMarket(id, { answers: { 0: { pool_no: 0 } } }),
+  ],
+  [
+    'pool_not_positive',
+    'a resolved answer with no pool on record',
+    (id) =>
+      seedIndependentMarket(id, {
+        answers: {
+          3: {
+            resolution: 'NO',
+            resolution_time: '2026-11-01',
+            prob: 0,
+            pool_yes: null,
+          },
+        },
+      }),
+  ],
+  [
+    'pool_not_positive',
+    'a resolved answer whose pool is empty',
+    (id) =>
+      seedIndependentMarket(id, {
+        answers: {
+          3: {
+            resolution: 'NO',
+            resolution_time: '2026-11-01',
+            prob: 0,
+            pool_yes: 0,
+            pool_no: 0,
+          },
+        },
+      }),
+  ],
+  [
+    'pool_not_positive',
+    'an open answer with a side of 1e-301',
+    (id) => seedIndependentMarket(id, { answers: { 0: { pool_no: 1e-301 } } }),
+  ],
+  // Its stored probability isn't checked, so only the floor refuses it.
+  [
+    'pool_not_positive',
+    'a resolved answer with a side of 1e-301',
+    (id) =>
+      seedIndependentMarket(id, {
+        answers: {
+          3: {
+            resolution: 'NO',
+            resolution_time: '2026-11-01',
+            prob: 0,
+            pool_yes: 1e-301,
+          },
+        },
+      }),
+  ],
+  [
+    'pool_too_deep',
+    'an open answer 2^25 a side',
+    (id) =>
+      seedIndependentMarket(id, {
+        answers: { 0: { pool_yes: 2 ** 25, pool_no: 2 ** 25, prob: 0.5 } },
+      }),
+  ],
+  [
+    'pool_too_deep',
+    'a resolved answer 2e9 a side',
+    (id) =>
+      seedIndependentMarket(id, {
+        answers: {
+          3: {
+            resolution: 'NO',
+            resolution_time: '2026-11-01',
+            prob: 0,
+            pool_yes: 2e9,
+            pool_no: 2e9,
+          },
+        },
+      }),
+  ],
+  [
+    'answer_resolution_inconsistent',
+    'a resolution with no resolution time',
+    (id) =>
+      seedIndependentMarket(id, {
+        answers: { 3: { resolution: 'NO', prob: 0 } },
+      }),
+  ],
+  [
+    'answer_resolution_inconsistent',
+    'a resolution time with no resolution',
+    (id) =>
+      seedIndependentMarket(id, {
+        answers: { 0: { resolution_time: '2026-11-01' } },
+      }),
+  ],
+  [
+    'answer_resolution_inconsistent',
+    'a resolution that is the empty string',
+    (id) =>
+      seedIndependentMarket(id, {
+        answers: { 3: { resolution: '', resolution_time: '2026-11-01' } },
+      }),
+  ],
+  [
+    'sums_to_one_not_boolean',
+    'shouldAnswersSumToOne held as the string "false"',
+    (id) =>
+      seedIndependentMarket(id, { data: { shouldAnswersSumToOne: 'false' } }),
+  ],
+  [
+    'deleted',
+    'data.deleted held as the string "false"',
+    (id) => seedIndependentMarket(id, { data: { deleted: 'false' } }),
+  ],
+  [
+    'stored_prob_out_of_range',
+    'an open answer stored at -5e-7',
+    (id) =>
+      seedIndependentMarket(id, {
+        answers: { 0: { pool_yes: 1e7, pool_no: 1, prob: -5e-7 } },
+      }),
+  ],
+  [
+    'answer_resolution_inconsistent',
+    'an open answer with a resolution time at the epoch',
+    (id) =>
+      seedIndependentMarket(id, {
+        answers: { 0: { resolution_time: '1970-01-01T00:00:00Z' } },
+      }),
+  ],
+  [
+    'answer_resolution_inconsistent',
+    'an answer resolved at the epoch',
+    (id) =>
+      seedIndependentMarket(id, {
+        answers: {
+          3: {
+            resolution: 'NO',
+            resolution_time: '1970-01-01T00:00:00Z',
+            prob: 0,
+          },
+        },
+      }),
+  ],
+  // A cast of it to a double would fail the eligibility query.
+  [
+    'answer_p_not_half',
+    'an answer at p 1e-400',
+    (id) => seedIndependentMarket(id, { answers: { 0: { p: '1e-400' } } }),
+  ],
+  [
+    'pending_liquidity_too_large',
+    '2e7 pending on an open answer',
+    (id) =>
+      seedIndependentMarket(id, { answers: { 1: { subsidy_pool: 2e7 } } }),
+  ],
+  [
+    'pending_liquidity_too_large',
+    '2e7 pending on the market',
+    (id) => seedIndependentMarket(id, { data: { subsidyPool: 2e7 } }),
+  ],
+  [
+    'subsidy_not_finite',
+    'negative pending on an answer',
+    (id) => seedIndependentMarket(id, { answers: { 2: { subsidy_pool: -1 } } }),
+  ],
+  [
+    'subsidy_not_finite',
+    'negative pending on the market',
+    (id) => seedIndependentMarket(id, { data: { subsidyPool: -1 } }),
+  ],
+  [
+    'subsidy_pool_missing',
+    'a market whose data has no subsidyPool',
+    async (id) => {
+      await seedIndependentMarket(id)
+      await db.query(
+        `update contracts set data = data - 'subsidyPool' where id = '${id}'`
+      )
+    },
+  ],
+  [
+    'answer_p_not_half',
+    'an answer with p = 0.7',
+    (id) => seedIndependentMarket(id, { answers: { 0: { p: 0.7 } } }),
+  ],
+  [
+    'stored_prob_mismatch',
+    "an open answer whose stored probability isn't its pool's",
+    (id) => seedIndependentMarket(id, { answers: { 0: { prob: 0.55 } } }),
+  ],
+  [
+    'answer_balance_missing',
+    'an answer whose total_liquidity is null',
+    (id) =>
+      seedIndependentMarket(id, { answers: { 2: { total_liquidity: null } } }),
+  ],
+  [
+    'answers_cache_stale',
+    'a cached answer that is not among the live ones',
+    async (id) => {
+      await seedIndependentMarket(id)
+      await db.query(
+        `update contracts
+        set data = jsonb_set(data, '{answers}',
+          data->'answers' || '[{"id": "gone", "index": 9}]')
+        where id = '${id}'`
+      )
+    },
+  ],
+  [
+    'closed',
+    'a closed market',
+    (id) => seedIndependentMarket(id, { data: { closeTime: NOW - DAY } }),
+  ],
+  [
+    'has_sweepstakes_twin',
+    'a mana market with a sweepstakes twin',
+    (id) =>
+      seedIndependentMarket(id, { data: { siblingContractId: `${id}-cash` } }),
+  ],
+]
+
+describe('wave 3: a market whose answers do not sum to one', () => {
+  it('is refused by a default run, and converts with --independent, every row as it was but the mechanism', async () => {
+    await seedIndependentMarket('m1')
+    await order('m1', 'resting')
+    const before = await stored('m1')
+    const ordersBefore = await rows(
+      `select * from contract_bets order by bet_id`
+    )
+
+    const linked = await apply('m1')
+    expect(linked).toMatchObject({ status: 'refused', kind: 'linked' })
+    expect(linked.refusals.map((r) => r.code)).toContain('not_sum_to_one')
+    expect(await stored('m1')).toEqual(before)
+
+    statements = []
+    const report = await independent('m1')
+    expect(report).toMatchObject({
+      status: 'converted',
+      kind: 'independent',
+      refusals: [],
+      conservation: { conserved: true, differences: [] },
+      mechanismAfter: 'cpmm-multi-2',
+    })
+    expect(report.notes?.map((n) => n.code)).toEqual(['resting_orders'])
+    expect(report.after).toEqual(report.before)
+    expect(await mechanismOf('m1')).toEqual({
+      mechanism: 'cpmm-multi-2',
+      data_mechanism: 'cpmm-multi-2',
+    })
+    const after = await stored('m1')
+    expect(after.answers).toEqual(before.answers)
+    const {
+      mechanism: _c1,
+      data: dataBefore,
+      ...columnsBefore
+    } = before.market as { mechanism: string; data: Record<string, unknown> }
+    const {
+      mechanism: _c2,
+      data: dataAfter,
+      ...columnsAfter
+    } = after.market as { mechanism: string; data: Record<string, unknown> }
+    expect(columnsAfter).toEqual(columnsBefore)
+    expect(dataAfter).toEqual({ ...dataBefore, mechanism: 'cpmm-multi-2' })
+    expect(await rows(`select * from contract_bets order by bet_id`)).toEqual(
+      ordersBefore
+    )
+    expect(
+      statements.filter((s) => /^\s*(update|insert|delete)/i.test(s))
+    ).toEqual([
+      expect.stringMatching(/^\s*update contracts/i),
+      expect.stringMatching(/^\s*insert into audit_events/i),
+    ])
+    expect(after.audits).toHaveLength(1)
+    expect(after.audits[0].data).toMatchObject({
+      kind: 'independent',
+      mechanismBefore: 'cpmm-multi-1',
+      mechanismAfter: 'cpmm-multi-2',
+      restingOrders: 1,
+      liquidityProviders: 2,
+      notes: [{ code: 'resting_orders' }],
+      conservation: { conserved: true },
+    })
+  })
+
+  it("reports each open answer's pools, what resolving it pays, and the pending liquidity, the same after", async () => {
+    await seedIndependentMarket('m1')
+    const report = await independent('m1', false)
+    expect(report.status).toBe('eligible')
+    const { before, after, liquidityProbes } = report
+    expect(before?.kind).toBe('independent')
+    expect(after).toEqual(before)
+    // The resolved answer has no payouts left to make.
+    expect(Object.keys(before?.payoutIfWins ?? {}).sort()).toEqual(
+      ['m1-0', 'm1-1', 'm1-2'].flatMap((id) => [`${id}:NO`, `${id}:YES`])
+    )
+    const pool = getInitialAnswerPools([0.6, 0.3, 0.005, 0.4], 1000, false)[1]
+    expect(before?.poolPayoutIfWins['m1-1:YES']).toBe(pool.YES)
+    // Its own pending, and a third of the market's.
+    expect(before?.payoutIfWins['m1-1:YES']).toBeCloseTo(
+      pool.YES + 12.5 + 7 / 3,
+      9
+    )
+    expect(before?.pendingSubsidy).toEqual({
+      market: 7,
+      answers: 12.5,
+      total: 19.5,
+    })
+    // What the providers are paid is what they are owed.
+    for (const [key, owed] of Object.entries(before?.payoutIfWins ?? {}))
+      expect(before?.providersPaidIfWins[key]).toBeCloseTo(owed, 9)
+    // Added to the whole market and to each answer, the cpmm-multi-2 way.
+    expect(liquidityProbes?.map((p) => [p.scope, p.sound])).toEqual([
+      ['whole market', true],
+      ['whole market', true],
+      ['whole market', true],
+      ['each answer', true],
+      ['each answer', true],
+      ['each answer', true],
+    ])
+  })
+
+  it.each(INDEPENDENT_REFUSED_ROWS)(
+    'is refused and left as it was (%s: %s)',
+    async (code, _what, seed) => {
+      await seed('m1')
+      const before = await stored('m1')
+      for (const apply of [false, true]) {
+        const report = await independent('m1', apply)
+        expect(report.status).toBe('refused')
+        expect(report.kind).toBe('independent')
+        expect(report.refusals.map((r) => r.code)).toContain(code)
+        expect(report.auditEventId).toBeUndefined()
+        expect(await stored('m1')).toEqual(before)
+      }
+      expect(statements.some((s) => /^\s*(update|insert)/i.test(s))).toBe(false)
+    }
+  )
+
+  it('converts a market with no liquidity provisions on record, and says so', async () => {
+    await seedIndependentMarket('m1', { liquidities: [] })
+    const report = await independent('m1')
+    expect(report.status).toBe('converted')
+    expect(report.notes?.map((n) => n.code)).toEqual(['no_liquidity_providers'])
+  })
+
+  it('converts a market none of whose open answers takes liquidity now, and says what waits', async () => {
+    await seedIndependentMarket('m1', { probs: [0.995, 0.005, 0.003, 0.4] })
+    const report = await independent('m1')
+    expect(report.status).toBe('converted')
+    expect(report.notes).toMatchObject([
+      { code: 'no_answer_takes_liquidity', detail: '7 pending' },
+    ])
+  })
+
+  it('reports a rerun as converted already, and writes nothing', async () => {
+    await seedIndependentMarket('m1')
+    expect((await independent('m1')).status).toBe('converted')
+    const first = await stored('m1')
+    statements = []
+    expect(await independent('m1')).toMatchObject({
+      status: 'already_converted',
+      kind: 'independent',
+      refusals: [],
+    })
+    expect(await stored('m1')).toEqual(first)
+    expect(statements.some((s) => /^\s*(update|insert)/i.test(s))).toBe(false)
+  })
+
+  it("reports a market busy whose answers' rows another transaction holds", async () => {
+    await seedIndependentMarket('m1')
+    const before = await stored('m1')
+    failNext = {
+      pattern: /from answers[\s\S]*for update nowait/,
+      code: '55P03',
+    }
+    expect(await independent('m1')).toMatchObject({
+      status: 'busy',
+      kind: 'independent',
+      refusals: [],
+    })
+    expect(await stored('m1')).toEqual(before)
+    expect(statements[statements.length - 1]).toBe('rollback')
+  })
+
+  it('pays out every resolution of every open answer the same before and after', async () => {
+    await seedIndependentMarket('m1')
+    const liquidities = (
+      await rows<Row<'contract_liquidity'>>(
+        `select * from contract_liquidity where contract_id = 'm1'`
+      )
+    ).map(convertLiquidity)
+    // A trader on each side of every answer, the resolved one too.
+    const metrics = range(4).flatMap((i) => [
+      {
+        userId: 'alice',
+        contractId: 'm1',
+        answerId: `m1-${i}`,
+        totalShares: { YES: 10 + i },
+        invested: 6 + i,
+        totalAmountInvested: 6 + i,
+        totalAmountSold: 0,
+      },
+      {
+        userId: 'bob',
+        contractId: 'm1',
+        answerId: `m1-${i}`,
+        totalShares: { NO: 20 - i },
+        invested: 9 - i,
+        totalAmountInvested: 9 - i,
+        totalAmountSold: 0,
+      },
+    ]) as unknown as ContractMetric[]
+    const resolveEach = async () => {
+      const { contract } = await tradingState('m1')
+      return contract.answers
+        .filter((a) => !a.resolution)
+        .flatMap((a) =>
+          (['YES', 'NO', 'MKT', 'CANCEL'] as const).map((outcome) =>
+            getPayouts(
+              outcome,
+              contract,
+              metrics,
+              liquidities,
+              undefined,
+              outcome === 'MKT' ? 0.37 : undefined,
+              a.id
+            )
+          )
+        )
+    }
+    const before = await resolveEach()
+    expect((await tradingState('m1')).contract.mechanism).toBe('cpmm-multi-1')
+    expect((await independent('m1')).status).toBe('converted')
+    expect((await tradingState('m1')).contract.mechanism).toBe('cpmm-multi-2')
+    expect(await resolveEach()).toEqual(before)
+    // None of it vacuous: each of the 12 pays traders and providers.
+    expect(before).toHaveLength(12)
+    for (const { traderPayouts, liquidityPayouts } of before) {
+      expect(sumBy(traderPayouts, (p) => p.payout)).toBeGreaterThan(0)
+      expect(sumBy(liquidityPayouts, (p) => p.payout)).toBeGreaterThan(0)
+    }
+  })
+
+  it('fills resting orders exactly as cpmm-multi-1 would have', async () => {
+    await seedIndependentMarket('m1')
+    await limitOrder('m1', 'yes-a0', {
+      answer: 0,
+      outcome: 'YES',
+      limitProb: 0.5,
+      orderAmount: 100,
+      userId: 'maker-a',
+      createdTime: NOW - 5 * DAY,
+    })
+    await limitOrder('m1', 'no-a1', {
+      answer: 1,
+      outcome: 'NO',
+      limitProb: 0.35,
+      orderAmount: 80,
+      userId: 'maker-b',
+      createdTime: NOW - 4 * DAY,
+    })
+    const trade = (s: TradingState) => {
+      const now = jest.spyOn(Date, 'now').mockReturnValue(NOW)
+      try {
+        return [
+          // Answer 0 from 60% to below 50%, answer 1 from 30% to above 35%.
+          getNewMultiCpmmBetInfo(
+            s.contract,
+            s.answers,
+            s.answers[0],
+            'NO',
+            150,
+            undefined,
+            s.unfilledBets,
+            MAKER_BALANCES
+          ),
+          getNewMultiCpmmBetInfo(
+            s.contract,
+            s.answers,
+            s.answers[1],
+            'YES',
+            100,
+            undefined,
+            s.unfilledBets,
+            MAKER_BALANCES
+          ),
+        ]
+      } finally {
+        now.mockRestore()
+      }
+    }
+    const before = await tradingState('m1')
+    const asCpmmMulti1 = trade(before)
+    expect((await independent('m1')).status).toBe('converted')
+    const after = await tradingState('m1')
+    expect(after.contract.mechanism).toBe('cpmm-multi-2')
+    expect(after.answers).toEqual(before.answers)
+    expect(after.unfilledBets).toEqual(before.unfilledBets)
+    const asCpmmMulti2 = trade(after)
+    expect(asCpmmMulti2.map(makerIds)).toEqual([['yes-a0'], ['no-a1']])
+    expect(asCpmmMulti2).toEqual(asCpmmMulti1)
+  })
+
+  it('is taken by a run with --independent, which the report and its first line say', async () => {
+    await seedIndependentMarket('ind')
+    await order('ind', 'resting')
+    await seedMarket('linked')
+    const lines: string[] = []
+    const report = await runConversionWave(client, ['ind', 'linked'], {
+      apply: true,
+      operatorId: OPERATOR,
+      independent: true,
+      print: (line) => lines.push(line),
+      announce: async () => ({ revalidationRequested: true }),
+    })
+    expect(report.kind).toBe('independent')
+    expect(report.markets.map((m) => [m.contractId, m.status])).toEqual([
+      ['ind', 'converted'],
+      ['linked', 'refused'],
+    ])
+    expect(report.refusalCounts).toEqual({ sums_to_one: 1 })
+    expect(report.noteCounts).toEqual({ resting_orders: 1 })
+    expect(lines[0]).toMatch(/independent markets only/)
+    const text = lines.join('\n')
+    expect(text).toMatch(/pools pay if YES/)
+    expect(text).toMatch(/~ resting_orders: /)
+    expect((await mechanismOf('ind')).mechanism).toBe('cpmm-multi-2')
+    expect((await mechanismOf('linked')).mechanism).toBe('cpmm-multi-1')
+  })
+
+  it('is taken by the script given --independent', async () => {
+    await seedIndependentMarket('m1')
+    const files: { [name: string]: string } = {}
+    const { exitCode, report } = await runConversionCommand(
+      client,
+      ['--ids', 'm1', '--independent', '--out', 'r.json'],
+      {
+        target: 'LOCAL',
+        readFile: (name) => files[name],
+        writeFile: (name, text) => {
+          files[name] = text
+        },
+        print: () => undefined,
+        announce: async () => ({ revalidationRequested: true }),
+      }
+    )
+    expect(exitCode).toBe(0)
+    expect(report?.kind).toBe('independent')
+    expect(report?.counts.eligible).toBe(1)
+  })
+})
+
+describe('a market that would become a sports kickoff candidate once converted', () => {
+  it('is noted exactly when the kickoff withdrawal job selects it once converted', async () => {
+    const sports = (data: Record<string, unknown>) => ({
+      creatorId: MANIFOLD_SPORTS_USER_IDS[0],
+      sportsMarketType: 'moneyline',
+      sportsStartTimestamp: new Date(NOW + 30 * DAY).toISOString(),
+      ...data,
+    })
+    const three = [0.4, 0.35, 0.25]
+    const seeds: [string, Seed][] = [
+      // The legacy feed, its provider written out and its start time not
+      // marked known: the job takes it, though the rule for funding a new
+      // market wouldn't.
+      [
+        'odds',
+        {
+          probs: [0.55, 0.45],
+          data: sports({
+            sportsEventId: 'odds:basketball_nba:e1',
+            sportsProvider: 'odds',
+          }),
+        },
+      ],
+      [
+        'bdl3',
+        {
+          probs: three,
+          data: sports({ sportsEventId: 'bdl:nba:1', sportsProvider: 'bdl' }),
+        },
+      ],
+      // Funded as a game at creation, but not one the job withdraws from.
+      [
+        'football',
+        {
+          probs: three,
+          data: sports({
+            sportsEventId: 'fd:1',
+            sportsProvider: 'football-data',
+            sportsStartKnown: true,
+          }),
+        },
+      ],
+      // A field: answers can be added, under Other.
+      [
+        'field',
+        {
+          probs: three,
+          data: sports({
+            sportsEventId: 'bdl:nba:2',
+            sportsProvider: 'bdl',
+            addAnswersMode: 'ANYONE',
+          }),
+          answers: { 2: { is_other: true } },
+        },
+      ],
+      [
+        'bdl4',
+        {
+          probs: [0.4, 0.3, 0.2, 0.1],
+          data: sports({ sportsEventId: 'bdl:nba:3', sportsProvider: 'bdl' }),
+        },
+      ],
+      ['plain', { probs: [0.55, 0.45] }],
+    ]
+    for (const [id, seed] of seeds) await seedMarket(id, seed)
+    const report = await runConversionWave(
+      client,
+      seeds.map(([id]) => id),
+      {
+        apply: true,
+        operatorId: OPERATOR,
+        announce: async () => ({ revalidationRequested: true }),
+      }
+    )
+    expect(report.markets.map((m) => m.status)).toEqual(
+      seeds.map(() => 'converted')
+    )
+    const noted = report.markets
+      .filter((m) =>
+        (m.notes ?? []).some((n) => n.code === 'kickoff_candidate')
+      )
+      .map((m) => m.contractId)
+    const selected = (
+      await findKickoffMarketsInScope(client, MANIFOLD_SPORTS_USER_IDS[0], NOW)
+    ).map((m) => m.id)
+    expect(noted.sort()).toEqual(['bdl3', 'odds'])
+    expect(selected.sort()).toEqual(noted.sort())
+  })
+
+  it('is converted, and the run says so', async () => {
+    await seedMarket('game', {
+      probs: [0.55, 0.45],
+      data: {
+        creatorId: MANIFOLD_SPORTS_USER_IDS[0],
+        sportsEventId: 'bdl:nba:9',
+        sportsProvider: 'bdl',
+        sportsMarketType: 'moneyline',
+        sportsStartKnown: true,
+        sportsStartTimestamp: new Date(NOW + 30 * DAY).toISOString(),
+      },
+    })
+    await seedMarket('plain', { probs: [0.55, 0.45] })
+    const lines: string[] = []
+    const report = await runConversionWave(client, ['game', 'plain'], {
+      apply: false,
+      print: (line) => lines.push(line),
+    })
+    expect(
+      report.markets.map((m) => [
+        m.contractId,
+        m.status,
+        (m.notes ?? []).map((n) => n.code),
+      ])
+    ).toEqual([
+      ['game', 'eligible', ['kickoff_candidate']],
+      ['plain', 'eligible', []],
+    ])
+    expect(report.noteCounts).toEqual({ kickoff_candidate: 1 })
+    expect(lines.join('\n')).toMatch(/~ kickoff_candidate: /)
+  })
+})
+
+// backend/scripts/convert-mc-to-cpmm-multi-2-eligible-independent.sql, run on
+// the same rows as the screens of a run with --independent.
+describe('the eligibility query for independent markets', () => {
+  const listed = async () =>
+    (
+      await rows<{ id: string }>(
+        fs
+          .readFileSync(
+            path.join(
+              __dirname,
+              '../../../scripts/convert-mc-to-cpmm-multi-2-eligible-independent.sql'
+            ),
+            'utf8'
+          )
+          .replace(/;\s*$/, '')
+      )
+    ).map((r) => r.id)
+
+  // Refusals only the script makes: the query may list these markets.
+  const SCRIPT_ONLY: ConversionRefusalCode[] = [
+    'liquidity_weights_unsound',
+    'payout_not_finite',
+    'liquidity_add_unsound',
+  ]
+
+  const GOOD: [string, (id: string) => Promise<unknown>][] = [
+    ['ig1', (id) => seedIndependentMarket(id)],
+    [
+      'ig2',
+      async (id) => {
+        await seedIndependentMarket(id)
+        await order(id, `${id}-order`)
+      },
+    ],
+    ['ig3', (id) => seedIndependentMarket(id, { liquidities: [] })],
+    [
+      'ig4',
+      (id) => seedIndependentMarket(id, { probs: [0.995, 0.005, 0.003, 0.4] }),
+    ],
+    ['ig5', (id) => seedMarket(id, { independent: true })],
+    // A resolved answer deeper than 1e7 a side: it only pays out.
+    [
+      'ig6',
+      (id) =>
+        seedIndependentMarket(id, {
+          answers: {
+            3: {
+              resolution: 'YES',
+              resolution_time: '2026-11-01',
+              prob: 1,
+              pool_yes: 2 ** 25,
+              pool_no: 2 ** 25,
+            },
+          },
+        }),
+    ],
+    [
+      'ig7',
+      (id) =>
+        seedIndependentMarket(id, {
+          data: { specialLiquidityPerAnswer: null },
+        }),
+    ],
+    // Market pending of 1e-400, which a double reads as 0.
+    [
+      'ig9',
+      async (id) => {
+        await seedIndependentMarket(id)
+        await rows(
+          `update contracts
+          set data = jsonb_set(data, '{subsidyPool}', '1e-400'::jsonb)
+          where id = '${id}'`
+        )
+      },
+    ],
+    // Pending of 1e-400 and -1e-400, which a double reads as 0 and -0.
+    [
+      'ig8',
+      (id) =>
+        seedIndependentMarket(id, {
+          answers: {
+            0: { subsidy_pool: '1e-400' },
+            2: { subsidy_pool: '-1e-400' },
+          },
+        }),
+    ],
+  ]
+
+  it('lists the markets the screens pass, and only those but for what only the script checks', async () => {
+    for (const [id, seed] of GOOD) await seed(id)
+    for (const [n, [, , seed]] of INDEPENDENT_REFUSED_ROWS.entries())
+      await seed(`ir${n}`)
+    // Wave 1's, linked but for the two that don't sum to one.
+    for (const [n, [, , seed]] of REFUSED_ROWS.entries()) await seed(`r${n}`)
+
+    const ids = [
+      ...GOOD.map(([id]) => id),
+      ...INDEPENDENT_REFUSED_ROWS.map((_, n) => `ir${n}`),
+      ...REFUSED_ROWS.map((_, n) => `r${n}`),
+    ]
+    const eligible: string[] = []
+    const scriptOnly: string[] = []
+    for (const id of ids) {
+      const report = await independent(id, false)
+      if (report.status === 'eligible') eligible.push(id)
+      else if (
+        report.refusals.length > 0 &&
+        report.refusals.every((r) => SCRIPT_ONLY.includes(r.code))
+      )
+        scriptOnly.push(id)
+    }
+    expect(eligible.sort()).toEqual(
+      [
+        ...GOOD.map(([id]) => id),
+        ...REFUSED_ROWS.flatMap(([code], n) =>
+          code === 'not_sum_to_one' ? [`r${n}`] : []
+        ),
+      ].sort()
+    )
+    const sqlIds = await listed()
+    expect(sqlIds).toEqual(expect.arrayContaining(eligible))
+    expect(sqlIds.filter((id) => !eligible.includes(id)).sort()).toEqual(
+      scriptOnly.sort()
+    )
+  })
+
+  it('says how many answers each market has resolved, pending, outside 1%-99%, and its orders and providers', async () => {
+    await seedIndependentMarket('m1')
+    await order('m1', 'resting')
+    const [row] = await rows<Record<string, unknown>>(
+      `select * from (${fs
+        .readFileSync(
+          path.join(
+            __dirname,
+            '../../../scripts/convert-mc-to-cpmm-multi-2-eligible-independent.sql'
+          ),
+          'utf8'
+        )
+        .replace(/;\s*$/, '')}) q`
+    )
+    expect(
+      Object.fromEntries(
+        [
+          'id',
+          'answers',
+          'open_answers',
+          'resolved_answers',
+          'market_pending_liquidity',
+          'answers_pending_liquidity',
+          'answers_with_pending',
+          'resting_orders',
+          'providers',
+          'answers_outside_1_99',
+        ].map((column) => [
+          column,
+          column === 'id' ? row[column] : Number(row[column]),
+        ])
+      )
+    ).toEqual({
+      id: 'm1',
+      answers: 4,
+      open_answers: 3,
+      resolved_answers: 1,
+      market_pending_liquidity: 7,
+      answers_pending_liquidity: 12.5,
+      answers_with_pending: 1,
+      resting_orders: 1,
+      providers: 2,
+      answers_outside_1_99: 1,
+    })
   })
 })
