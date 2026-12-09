@@ -61,8 +61,11 @@ export function MetricTile(props: {
         </span>
         <Sparkline
           values={spark}
+          gaps={!!metric.lastDay}
+          // It gives way to the figure in a narrow tile (Pages' four columns
+          // on a small tablet).
           className={clsx(
-            'mb-1 h-6 w-14 shrink-0',
+            'mb-1 h-6 w-14 min-w-0 shrink',
             selected ? 'text-primary-500' : 'text-ink-400'
           )}
         />

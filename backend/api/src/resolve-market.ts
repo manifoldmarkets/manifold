@@ -14,7 +14,12 @@ import {
   log,
   revalidateContractStaticProps,
 } from 'shared/utils'
-import { APIError, type APIHandler, validate } from './helpers/endpoint'
+import {
+  APIError,
+  type APIHandler,
+  requireSignedInSession,
+  validate,
+} from './helpers/endpoint'
 import { onlyUsersWhoCanPerformAction } from './helpers/rate-limit'
 import { resolveMarketHelper } from 'shared/resolve-market-helpers'
 import { throwErrorIfNotAdmin, throwErrorIfNotMod } from 'shared/helpers/auth'
@@ -57,6 +62,9 @@ export const resolveMarketMain: APIHandler<
   const { contractId } = props
   const contract = await getContract(db, contractId)
   if (!contract) throw new APIError(404, 'Contract not found')
+  // Resolving a prize cash market pays out real money.
+  if (contract.token === 'CASH')
+    requireSignedInSession(auth, 'resolve a prize cash market')
 
   const { creatorId, outcomeType } = contract
   if (outcomeType === 'STONK') {
@@ -67,7 +75,12 @@ export const resolveMarketMain: APIHandler<
   if (!caller) throw new APIError(400, 'Caller not found')
   if (caller.userDeleted)
     throw new APIError(403, 'Your account has been deleted')
-  if (creatorId !== auth.uid) throwErrorIfNotMod(auth.uid)
+  // Resolving someone else's market pays out on it: a moderator power, so a
+  // signed-in session only. Creators' own keys (and bots) still resolve.
+  if (creatorId !== auth.uid) {
+    throwErrorIfNotMod(auth.uid)
+    requireSignedInSession(auth, "resolve someone else's market")
+  }
 
   const creator = caller.id === creatorId ? caller : await getUser(creatorId)
   if (!creator) throw new APIError(500, 'Creator not found')
@@ -82,6 +95,7 @@ export const resolveMarketMain: APIHandler<
     // one. Match the admin gate already on every other perp state-mutating
     // endpoint (create-perp, update-perp-config, add-perp-subsidy).
     throwErrorIfNotAdmin(auth.uid)
+    requireSignedInSession(auth, 'resolve a perp')
     if (contract.isResolved)
       throw new APIError(403, 'Contract already resolved')
     const { resolvePerp } = await import('shared/perps/engine')
@@ -210,7 +224,8 @@ export const resolveMarketMain: APIHandler<
     contract as MarketContract,
     caller,
     creator,
-    resolutionParams
+    // With an API key, staff resolve their own markets as any creator would.
+    { ...resolutionParams, staffOverrides: auth.creds?.kind !== 'key' }
   )
   return {
     result: { message: 'success' },

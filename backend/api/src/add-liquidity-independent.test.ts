@@ -66,18 +66,71 @@ const answerRow = (id: string, index: number, resolution: string | null) =>
     resolution,
   } as AnswerRow)
 
+// Rows that own pending liquidity, and the market's pending bucket, as the
+// reconciliation reads them (none, unless a case says so); and the rows it
+// lowered.
+let owners: Record<string, unknown>[] = []
+let bucket = 0
+let lowered: unknown[][] = []
+// What the add did, in order.
+let events: string[] = []
+
 // The two statements addSubsidyToOpenAnswers runs, honouring their predicates.
 const fakeTx = (answers: AnswerRow[]) => ({
-  oneOrNone: jest.fn(async (sql: string) => {
+  oneOrNone: jest.fn(async (sql: string, params: unknown[]) => {
     if (/system_trading_status/.test(sql)) return { status: true }
+    // The market's row lock, on a market that can keep LP shares.
+    if (/from contracts where id = \$1 for update/.test(sql)) {
+      events.push('lock')
+      return {}
+    }
+    if (/update contract_liquidity/.test(sql)) {
+      events.push('lower')
+      lowered.push(params)
+      return { liquidity_id: (params as string[])[1] }
+    }
+    // An add to one answer: getAnswer, then its increment.
+    if (/select \* from answers where id = \$1/.test(sql))
+      return answers.find((a) => a.id === (params as string[])[0]) ?? null
+    if (/update answers/.test(sql)) {
+      const [amount, id] = params as [number, string]
+      const a = answers.find((x) => x.id === id && x.resolution === null)
+      if (!a) return null
+      a.subsidy_pool += amount
+      a.total_liquidity += amount
+      return { ...a }
+    }
     throw new Error(`unexpected: ${sql}`)
   }),
-  one: jest.fn(async (sql: string) => {
+  // The reconciliation's lock of the answers' rows.
+  manyOrNone: jest.fn(async (sql: string) => {
+    if (
+      /from answers where contract_id = \$1 order by id for update/.test(sql)
+    ) {
+      events.push('answers')
+      return []
+    }
+    throw new Error(`unexpected: ${sql}`)
+  }),
+  one: jest.fn(async (sql: string, _p?: unknown, cb?: (r: any) => unknown) => {
     if (/as resolved/.test(sql)) return { resolved: false }
+    if (/subsidyPool'\)::numeric, 0\) as pending/.test(sql))
+      return cb ? cb({ pending: bucket }) : { pending: bucket }
+    // Whether a row carries LP shares (none here).
+    if (/as units/.test(sql)) return { units: owners.length > 0 }
     throw new Error(`unexpected: ${sql}`)
   }),
   map: jest.fn(
     async (sql: string, params: unknown[], cb: (r: any) => unknown) => {
+      // Rows that own pending liquidity, to reconcile.
+      if (/from contract_liquidity/.test(sql))
+        return owners.map((data) =>
+          cb({ liquidity_id: data.id, contract_id: data.contractId, data })
+        )
+      if (/coalesce\(subsidy_pool, 0\) as pending/.test(sql)) {
+        events.push('buckets')
+        return []
+      }
       if (/select id from answers/.test(sql)) {
         if (!/for update/.test(sql)) throw new Error('must lock the answers')
         const open = /resolution is null/.test(sql)
@@ -99,7 +152,11 @@ const fakeTx = (answers: AnswerRow[]) => ({
   ),
 })
 
-const run = async (contract: Record<string, unknown>, answers: AnswerRow[]) => {
+const run = async (
+  contract: Record<string, unknown>,
+  answers: AnswerRow[],
+  answerId?: string
+) => {
   const tx = fakeTx(answers)
   ;(runTransactionWithRetries as jest.Mock).mockImplementation(
     (fn: (t: typeof tx) => unknown) => fn(tx)
@@ -124,7 +181,8 @@ const run = async (contract: Record<string, unknown>, answers: AnswerRow[]) => {
   const { result, continue: then } = await addContractLiquidity(
     'M',
     90,
-    'whale'
+    'whale',
+    answerId
   )
   await then()
   return result
@@ -133,20 +191,37 @@ const run = async (contract: Record<string, unknown>, answers: AnswerRow[]) => {
 const contractUpdate = () =>
   (updateContract as jest.Mock).mock.calls.map(([, , update]) => update)
 
-// Whether whole-market liquidity is recorded with its answers. Set for each
-// case, so the cases hold whichever way the constant is committed.
+// Whether whole-market liquidity is recorded with its answers, and whether
+// adds are recorded as their provider's own pending liquidity. Set for each
+// case, so the cases hold whichever way the constants are committed.
 const flags = contractFlags as {
   INDEPENDENT_LIQUIDITY_EARMARK_ENABLED: boolean
+  LP_UNITS_ENABLED: boolean
 }
 const committedEarmark = flags.INDEPENDENT_LIQUIDITY_EARMARK_ENABLED
+const committedUnits = flags.LP_UNITS_ENABLED
 const setEarmark = (on: boolean) => {
   flags.INDEPENDENT_LIQUIDITY_EARMARK_ENABLED = on
 }
-afterAll(() => setEarmark(committedEarmark))
+const setUnits = (on: boolean) => {
+  flags.LP_UNITS_ENABLED = on
+}
+afterAll(() => {
+  setEarmark(committedEarmark)
+  setUnits(committedUnits)
+})
 
 beforeEach(() => {
   jest.clearAllMocks()
+  owners = []
+  bucket = 0
+  lowered = []
+  events = []
+  jest.mocked(updateContract).mockImplementation((async () => {
+    events.push('deposit')
+  }) as never)
   setEarmark(true)
+  setUnits(false)
   ;(getUser as jest.Mock).mockResolvedValue({ id: 'whale', balance: 1000 })
 })
 
@@ -212,5 +287,104 @@ describe('adding liquidity to a whole independent multiple choice market', () =>
     expect(liquidity.answerId).toBeUndefined()
     expect(liquidity.answerIds).toBeUndefined()
     expect(broadcastUpdatedAnswers).not.toHaveBeenCalled()
+  })
+})
+
+describe('adding liquidity to a market that keeps LP shares', () => {
+  const binary = {
+    mechanism: 'cpmm-1',
+    outcomeType: 'BINARY',
+    pool: { YES: 100, NO: 100 },
+    p: 0.5,
+  }
+  const linked = { mechanism: 'cpmm-multi-2', shouldAnswersSumToOne: true }
+
+  it("is the adder's own pending liquidity with the switch on, priced by nobody until the drizzle deploys it", async () => {
+    setUnits(true)
+    for (const contract of [binary, linked]) {
+      jest.clearAllMocks()
+      const answers = [answerRow('A', 0, null), answerRow('B', 1, null)]
+      const liquidity = await run(contract, answers)
+      expect(liquidity).toMatchObject({ amount: 90, shares: 0, pending: 90 })
+      expect(liquidity.deploys).toBeUndefined()
+      // Into the market's own bucket, as before.
+      expect(Object.keys(contractUpdate()[0])).toContain('subsidyPool')
+      expect(insertLiquidity).toHaveBeenCalledTimes(1)
+    }
+    // To one answer of a linked market: that answer's bucket, the row
+    // naming it.
+    jest.clearAllMocks()
+    const answers = [answerRow('A', 0, null), answerRow('B', 1, null)]
+    const one = await run(linked, answers, 'B')
+    expect(one).toMatchObject({
+      amount: 90,
+      answerId: 'B',
+      shares: 0,
+      pending: 90,
+    })
+    expect(answers.map((a) => a.subsidy_pool)).toEqual([0, 90])
+    expect(Object.keys(contractUpdate()[0])).not.toContain('subsidyPool')
+  })
+
+  it("writes main's row, with no new field, with the switch off or on a market that keeps none", async () => {
+    for (const contract of [binary, linked]) {
+      jest.clearAllMocks()
+      const liquidity = await run(contract, [answerRow('A', 0, null)])
+      expect(liquidity.shares).toBeUndefined()
+      expect(liquidity.pending).toBeUndefined()
+    }
+    setUnits(true)
+    for (const contract of [
+      { mechanism: 'cpmm-multi-1', shouldAnswersSumToOne: true },
+      { mechanism: 'cpmm-multi-2', shouldAnswersSumToOne: false },
+    ]) {
+      jest.clearAllMocks()
+      const liquidity = await run(contract, [answerRow('A', 0, null)])
+      expect(liquidity.shares).toBeUndefined()
+      expect(liquidity.pending).toBeUndefined()
+    }
+  })
+})
+
+describe('an add on a market whose rows say more pending than its bucket holds', () => {
+  it("brings the earlier rows down to the bucket under the market's lock before the deposit is counted (the GPT reviewer)", async () => {
+    // An old scheduler put Bob's 100 in as if it were joint: the bucket is
+    // empty and his row still says 100. With the switch off, the market
+    // still keeps LP shares: a row carries them.
+    owners = [
+      {
+        id: 'b1',
+        userId: 'bob',
+        contractId: 'M',
+        createdTime: 1,
+        amount: 100,
+        shares: 0,
+        pending: 100,
+      },
+    ]
+    bucket = 0
+    const liquidity = await run(
+      {
+        mechanism: 'cpmm-1',
+        outcomeType: 'BINARY',
+        pool: { YES: 100, NO: 100 },
+        p: 0.5,
+      },
+      []
+    )
+    // Bob's row lowered from the 100 it was read as, to what is left: 0.
+    expect(lowered).toEqual([['M', 'b1', 0, 100]])
+    // The new deposit is the whale's own, whole.
+    expect(liquidity).toMatchObject({ amount: 90, shares: 0, pending: 90 })
+    // In order: the market's lock, the reconciliation, then the deposit.
+    // In order: the market's lock, the answers' (before their buckets are
+    // read), the reconciliation, then the deposit.
+    expect(events.slice(0, 5)).toEqual([
+      'lock',
+      'answers',
+      'buckets',
+      'lower',
+      'deposit',
+    ])
   })
 })

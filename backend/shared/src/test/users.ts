@@ -4,6 +4,7 @@ import { SupabaseDirectClient } from 'shared/supabase/init'
 import { randomString } from 'common/util/random'
 import * as admin from 'firebase-admin'
 import { createUserMain } from 'shared/create-user-main'
+import { createApiKey } from 'shared/api-keys'
 
 export const getTestUsers = async (pg: SupabaseDirectClient, limit: number) => {
   const totalPrivateUsers = await pg.one(
@@ -35,36 +36,28 @@ export const getTestUsers = async (pg: SupabaseDirectClient, limit: number) => {
     })
   )
 
-  // add api keys
-  await Promise.all(
-    missingUserIds.map(async (id) => {
-      return await pg.none(
-        `update private_users set data = data || $2 where id = $1`,
-        [id, JSON.stringify({ apiKey: crypto.randomUUID() })]
-      )
-    })
-  )
+  log(`created ${missingUserIds.length} test users`)
 
-  const privateUsers = await pg.map(
-    `select pu.id, pu.data->>'apiKey' as api_key from private_users pu
+  const testUserIds = await pg.map(
+    `select pu.id from private_users pu
               join users u on pu.id = u.id
               where pu.data->>'email' ilike '%manifoldtestnewuser%'
               and not coalesce((u.data->'isBannedFromPosting')::boolean,false)
               order by random()
               limit $1`,
     [limit],
-    (r) => ({ id: r.id as string, apiKey: r.api_key as string })
+    (r) => r.id as string
   )
   log('got private users')
   await Promise.all(
-    privateUsers.map(async (pu) => {
-      await incrementBalance(pg, pu.id, {
+    testUserIds.map(async (id) => {
+      await incrementBalance(pg, id, {
         balance: 10_000,
         cashBalance: 1_000,
         totalCashDeposits: 1_000,
         totalDeposits: 10_000,
       })
-      await updateUser(pg, pu.id, {
+      await updateUser(pg, id, {
         sweepstakesVerified: true,
         idVerified: true,
         sweepstakes5kLimit: false,
@@ -73,26 +66,16 @@ export const getTestUsers = async (pg: SupabaseDirectClient, limit: number) => {
       })
     })
   )
-  const apiKeysMissing = privateUsers.filter((p) => !p.apiKey)
-  log(`${privateUsers.length} user balances incremented by 10k`)
-  await Promise.all(
-    apiKeysMissing.map(async (p) => {
-      return await pg.none(
-        `update private_users set data = data || $2 where id = $1`,
-        [p.id, JSON.stringify({ apiKey: crypto.randomUUID() })]
-      )
+  log(`${testUserIds.length} user balances incremented by 10k`)
+  // Keys are stored only as hashes, so an existing key can't be read back:
+  // give each test user a fresh one.
+  const privateUsers = await Promise.all(
+    testUserIds.map(async (id) => {
+      const apiKey = await createApiKey(pg, id, 'personal', { replace: true })
+      if (!apiKey) throw new Error(`Couldn't make an API key for ${id}`)
+      return { id, apiKey }
     })
   )
-  if (apiKeysMissing.length > 0) {
-    log('generated api keys for users')
-    const refetchedUsers = await pg.map(
-      `select id, data->>'apiKey' as api_key from private_users
-              where id in ($1:list)
-              `,
-      [apiKeysMissing.map((p) => p.id)],
-      (r) => ({ id: r.id as string, apiKey: r.api_key as string })
-    )
-    return [...refetchedUsers, ...privateUsers.filter((p) => p.apiKey)]
-  }
+  log('generated api keys for users')
   return privateUsers
 }

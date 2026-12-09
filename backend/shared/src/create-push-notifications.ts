@@ -5,6 +5,7 @@ import { PrivateUser } from 'common/user'
 import { getNotificationDestinationsForUser } from 'common/user-notification-preferences'
 import { log } from 'shared/utils'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
+import { createExpoClient } from './expo-client'
 import { updatePrivateUser } from './supabase/users'
 import { bulkInsert, FieldVal } from './supabase/utils'
 
@@ -16,7 +17,7 @@ export const createPushNotifications = async (
   userAndNotification: [PrivateUser, Notification, string, string][]
 ) => {
   const pg = createSupabaseDirectClient()
-  const expo = new Expo()
+  const expo = createExpoClient()
   const messages: ExpoPushMessageWithNotification[] = []
 
   for (const [privateUser, notification, title, body] of userAndNotification) {
@@ -47,6 +48,8 @@ export const createPushNotifications = async (
   // came from. The previous code indexed into post-partition/post-filter arrays,
   // which misattributed tickets and could delete the wrong user's push token.
   let messageOffset = 0
+  // Pushes Expo accepted (ok tickets), returned for callers that report it.
+  let accepted = 0
   for (const chunk of chunks) {
     const tickets = await expo.sendPushNotificationsAsync(chunk)
 
@@ -62,6 +65,7 @@ export const createPushNotifications = async (
       tickets.map(async (ticket, i) => {
         const message = messages[messageOffset + i]
         if (ticket.status === 'ok') {
+          accepted++
           values.push({
             id: ticket.id,
             receipt_status: 'not-checked',
@@ -88,4 +92,5 @@ export const createPushNotifications = async (
 
     messageOffset += chunk.length
   }
+  return accepted
 }
