@@ -56,7 +56,7 @@ Remove-Item Env:MANIFOLD_API_KEY
 
 Other options: `--only <regex on the key>` (for example `--only "^encryption$"` to create one first), `--pace-ms <ms>`.
 
-**Make the key just before the run.** ManifoldAI and ManifoldMarkets are admin accounts, and the site refuses API keys from admins. It makes one exception for a short list of house accounts that these two are on (`HOUSE_API_KEY_ACCOUNT_IDS`): their keys work for 24 hours after they are made. So sign in as the account, open Account Settings on its profile, and press Create key (or New key, which replaces the old one). The site shows a key once: copy it then. If a run stops with "House account API keys work for 24 hours", make a new key and run again. Nothing is created twice.
+**Make the key just before the run.** ManifoldAI and ManifoldMarkets are admin accounts, and the site refuses API keys from admins. It makes one exception for a short list of house accounts that these two are on (`HOUSE_API_KEY_ACCOUNT_IDS`): their keys work for 24 hours after they are made. So sign in as the account, open Account Settings on its profile, and press Create key (or New key, which replaces the old one). The site shows a key once: copy it then. If a run stops with "House account API keys work for 24 hours", make a new key and run again. Nothing is created twice. Run again as the same account: with a key, only the account that created a market can make it public.
 
 ## What `--apply` does, in order
 
