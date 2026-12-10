@@ -65,9 +65,11 @@ const remote =
 //
 // Each listing is a short, plain-language summary of its posting, written to
 // get readers to open the full posting on Upstart's site. "What we're looking
-// for" gives only the posting's minimum qualifications, in simple words;
-// preferred qualifications are left to the posting itself. Checked against
-// Upstart's Greenhouse postings on 10 Dec 2026.
+// for" gives the posting's minimum qualifications, in simple words. The one
+// preferred qualification shown is the graduate degree, because Upstart
+// recruiting asked on 12 Nov 2026 that it be called out (they rarely hire
+// without one). Other preferred qualifications are left to the posting.
+// Checked against Upstart's Greenhouse postings on 10 Dec 2026.
 //
 // The internship is listed first because Manifold's audience skews
 // early-career.
@@ -89,11 +91,11 @@ export const UPSTART_JOBS: Job[] = [
       'Write up what you found and recommend what the team should do next.',
     ],
     whatWereLookingFor: [
-      'You’re a student (bachelor’s, master’s or PhD) in math, statistics, physics, econometrics, computer science or a similar field, graduating by 2028.',
-      'A good grounding in statistics, probability and machine learning.',
+      'You’re a student (bachelor’s, master’s or PhD) in math, statistics, physics, econometrics, computer science or a related quantitative field, graduating by 2028. PhD students are preferred.',
+      'Strong fundamentals in statistics, probability and machine learning theory.',
       'You can analyze data and test models in Python, and write basic SQL.',
-      'You can use AI coding tools like Claude Code or Codex well.',
-      'You’re curious, communicate clearly and like working on a team.',
+      'You can use coding agents like Claude Code or Codex efficiently.',
+      'You’re curious, motivated and humble, communicate clearly and work well with others.',
     ],
     contactEmail: UPSTART_EMAIL,
     applicationUrl: 'https://grnh.se/9b5rkxlx1us',
@@ -113,16 +115,16 @@ export const UPSTART_JOBS: Job[] = [
     blurb:
       'Build and test the models that help banks decide who to lend to. Open to new grads.',
     intro:
-      'Upstart’s Machine Learning team builds the models that predict how likely a borrower is to pay back a loan. Banks and credit unions use them to decide who to lend to. As an Applied Scientist, you’ll build and test those models with other scientists and engineers, and see your work go live.',
+      'Upstart’s Machine Learning team builds the models that predict how likely a borrower is to pay back a loan. Banks and credit unions use them to decide who to lend to. As an Applied Scientist, you’ll build and test those models with other scientists and engineers, and help run them in production.',
     whatYoullDo: [
-      'Build, train and test models that make lending decisions more accurate.',
+      'Build, train and test models that make better predictions for lending decisions.',
       'Look for patterns in large datasets and turn them into model features.',
       'Run experiments to check whether a change really helps.',
       'Work with engineers to put models into production and keep improving them.',
     ],
     whatWereLookingFor: [
-      'A bachelor’s in computer science, engineering, math, statistics or a similar field, or equivalent practical experience.',
-      '0–2 years of experience in machine learning, applied statistics or similar. New grads are welcome.',
+      'A bachelor’s in computer science, engineering, math, statistics or a similar field, or equivalent practical experience. A master’s or PhD in a quantitative field is strongly preferred.',
+      '0–2 years of experience in machine learning, applied statistics or a related quantitative field. New grads are welcome.',
       'You’ve built or tested a machine learning model in Python.',
       'You’ve used statistics, such as hypothesis tests, regression or predictive models, to analyze data.',
     ],
@@ -151,11 +153,11 @@ export const UPSTART_JOBS: Job[] = [
       'Review the team’s methods and share what you know.',
     ],
     whatWereLookingFor: [
-      'A bachelor’s in computer science, engineering, math, statistics or a similar field, or equivalent practical experience.',
+      'A bachelor’s in computer science, engineering, math, statistics or a similar field, or equivalent practical experience. A master’s or PhD in a quantitative field is strongly preferred.',
       '3 years of building and testing machine learning models, or applying statistics to problems meant for production.',
       'You build models in Python with standard machine learning libraries.',
-      'You’ve designed experiments and judged the results with statistics.',
-      'You’ve implemented, deployed or maintained a model in production.',
+      'You’ve designed experiments and evaluated them with statistical methods and performance metrics.',
+      'You’ve implemented, deployed or maintained a machine learning model in production.',
     ],
     contactEmail: UPSTART_EMAIL,
     applicationUrl: 'https://grnh.se/jucexs1a1us',
@@ -173,7 +175,7 @@ export const UPSTART_JOBS: Job[] = [
       'US est. total: ~$335k–$460k; Canada est. total: ~$295k–$365k CAD',
     ],
     blurb:
-      'Lead complex, high-impact machine learning projects and set direction across teams.',
+      'Lead complex, high-impact machine learning projects and help shape modeling decisions across teams.',
     intro:
       'Upstart’s Machine Learning team builds the models behind its lending marketplace. As a Staff Applied Scientist, you’ll lead complex, high-impact projects: choose the scientific approach, steer modeling decisions across teams, and raise the bar for how models are built and tested.',
     whatYoullDo: [
@@ -183,11 +185,11 @@ export const UPSTART_JOBS: Job[] = [
       'Mentor scientists and set best practices.',
     ],
     whatWereLookingFor: [
-      'A bachelor’s in computer science, engineering, math, statistics or a similar field, or equivalent practical experience.',
+      'A bachelor’s in computer science, engineering, math, statistics or a similar field, or equivalent practical experience. A master’s or PhD in a quantitative field is strongly preferred.',
       '4 years of building machine learning models or applying advanced statistics to hard quantitative problems.',
       'You’ve led the design and build of a machine learning system used in production.',
-      'You’ve used advanced machine learning and statistical methods on large datasets.',
-      'You’ve set the technical approach for a machine learning project with multiple stakeholders or systems.',
+      'You’ve used advanced machine learning methods and statistical evaluation techniques on large datasets.',
+      'You’ve defined the technical approach or architecture for a machine learning project with multiple stakeholders or systems.',
     ],
     contactEmail: UPSTART_EMAIL,
     applicationUrl: 'https://grnh.se/ar1jgwyz1us',
@@ -207,7 +209,7 @@ export const UPSTART_JOBS: Job[] = [
     blurb:
       'Help leaders make big product and spending calls with experiments and causal analysis.',
     intro:
-      'Upstart is expanding into subscription products and rethinking how it uses data science. As a Principal Data Scientist on the Product & Growth Analytics team, you’ll work with product, marketing, finance and ML leaders on their biggest decisions: find the questions that matter, run the experiments, and build tools such as forecasting and attribution models that the whole team uses.',
+      'Upstart is expanding into subscription products and rethinking how it uses data science. As a Principal Data Scientist on the Product & Growth Analytics team, you’ll work with product, marketing, finance and ML leaders on the decisions in their areas: find the questions that matter, run the experiments, and build tools such as forecasting and attribution models that the team uses.',
     whatYoullDo: [
       'Find the questions others miss and help set the agenda.',
       'Run experiments, from A/B tests to causal inference, and own the results.',
@@ -216,9 +218,10 @@ export const UPSTART_JOBS: Job[] = [
     ],
     whatWereLookingFor: [
       '8+ years in data science or a similar quantitative role, shaping product or business strategy.',
-      'You’ve designed and interpreted experiments, including A/B tests, and used causal inference on business problems.',
-      'You write Python (or similar) and build tools other people use.',
-      'You explain technical work clearly to people who aren’t technical.',
+      'You’re an expert in experiment design and A/B testing, and can pick the right causal inference method for a messy business problem.',
+      'You’re a strong Python (or similar) coder and have built tools used across an organization.',
+      'You’ve worked with non-technical partners to turn data into business decisions, and you explain complex work clearly.',
+      'You’re comfortable with ambiguity and can work out the right questions yourself.',
       'You know how ML is applied, can work with ML or data science teams on technical problems, and are familiar with personalization, recommendation or matching systems.',
     ],
     contactEmail: UPSTART_EMAIL,
@@ -246,11 +249,15 @@ export const UPSTART_JOBS: Job[] = [
       'Turn results into budget recommendations, and mentor analysts.',
     ],
     whatWereLookingFor: [
-      '8+ years in data science or a similar role, much of it measuring marketing or growth spend.',
+      '8+ years in data science or a related quantitative role, much of it measuring marketing or growth spend.',
       'You’ve designed and analyzed incrementality tests, and know causal inference beyond A/B tests.',
       'You know marketing mix models and multi-touch attribution, and where each falls short.',
       'Strong Python and SQL.',
-      'Your measurement work has changed how a marketing budget was spent.',
+      'You have a track record of measurement work that changed how marketing budgets were spent.',
+      'You communicate clearly with technical and non-technical people, and push back when the evidence doesn’t support the plan.',
+      'You know when a result is solid enough to act on and when it needs another test.',
+      'You can scope your own projects and run them end to end, even when things are unclear.',
+      'A master’s or PhD in a quantitative field is a plus.',
     ],
     contactEmail: UPSTART_EMAIL,
     applicationUrl: 'https://grnh.se/4zgogvd61us',
