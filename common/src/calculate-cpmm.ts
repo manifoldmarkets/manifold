@@ -29,6 +29,8 @@ import {
 import {
   calculateCpmmMultiArbitrageSellNo,
   calculateCpmmMultiArbitrageSellYes,
+  MultiCpmmMechanism,
+  solveSingleAnswerTrade,
 } from './calculate-cpmm-arbitrage'
 import { Answer, answerP } from './answer'
 import { MarketContract, MAX_CPMM_PROB, MIN_CPMM_PROB } from 'common/contract'
@@ -711,7 +713,10 @@ export function calculateCpmmMultiSumsToOneSale(
   limitProb: number | undefined,
   unfilledBets: LimitBet[],
   balanceByUserId: { [userId: string]: number },
-  collectedFees: Fees
+  collectedFees: Fees,
+  // The market's mechanism: pass contract.mechanism (see
+  // calculateCpmmMultiArbitrageBet).
+  mechanism: MultiCpmmMechanism
 ) {
   // Snap floating-point dust (e.g. -4.44e-16) to an exact zero no-op so it
   // can't invert the arbitrage binary search into NaN. Zero must stay legal:
@@ -722,26 +727,42 @@ export function calculateCpmmMultiSumsToOneSale(
     throw new Error('Cannot sell non-positive shares')
   }
 
-  const { newBetResult, otherBetResults } =
-    outcome === 'YES'
-      ? calculateCpmmMultiArbitrageSellYes(
-          answers,
-          answerToSell,
-          shares,
-          limitProb,
-          unfilledBets,
-          balanceByUserId,
-          collectedFees
-        )
-      : calculateCpmmMultiArbitrageSellNo(
-          answers,
-          answerToSell,
-          shares,
-          limitProb,
-          unfilledBets,
-          balanceByUserId,
-          collectedFees
-        )
+  const { newBetResult, otherBetResults } = solveSingleAnswerTrade(
+    answers,
+    answerToSell.id,
+    mechanism,
+    balanceByUserId,
+    (mechanism) =>
+      outcome === 'YES'
+        ? calculateCpmmMultiArbitrageSellYes(
+            answers,
+            answerToSell,
+            shares,
+            limitProb,
+            unfilledBets,
+            balanceByUserId,
+            collectedFees,
+            mechanism
+          )
+        : calculateCpmmMultiArbitrageSellNo(
+            answers,
+            answerToSell,
+            shares,
+            limitProb,
+            unfilledBets,
+            balanceByUserId,
+            collectedFees,
+            mechanism
+          ),
+    // A sale solved again sells the shares asked for: all of them, or with
+    // a limit, no more.
+    (result) => {
+      const sold = sumBy(result.newBetResult.takers, 'shares')
+      return limitProb === undefined
+        ? Math.abs(sold - shares) <= 1e-9 * Math.max(1, shares)
+        : sold <= shares * (1 + 1e-9)
+    }
+  )
 
   const buyAmount = sumBy(newBetResult.takers, (taker) => taker.amount)
   // Transform buys of opposite outcome into sells.
