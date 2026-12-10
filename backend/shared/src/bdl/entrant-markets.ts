@@ -104,11 +104,21 @@ export function missingSelections(
     }))
 }
 
+/**
+ * A best-of series in play: games (maps) won by each funded entrant, in
+ * `sportsEntrantIds` order, and the game being played when the format says
+ * which one it is. Display only; settlement never reads it.
+ */
+export type LiveSeriesScore = {
+  won: readonly [number, number]
+  game: number | null
+}
+
 export type EntrantObservation =
   | { kind: 'winner'; id: number | 'draw'; score?: string }
   | { kind: 'cancel' }
   | { kind: 'scheduled'; start: number; close: number; resumptionTime?: number }
-  | { kind: 'live' }
+  | { kind: 'live'; series?: LiveSeriesScore }
 
 export type FundedEntrants = Pick<
   EntrantOffer,

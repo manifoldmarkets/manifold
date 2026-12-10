@@ -1,10 +1,19 @@
-import { pollFundedEntrants, unresolvedTooLong } from './entrant-result-watch'
+import { isMatch, omit } from 'lodash'
+import {
+  esportsLiveDisplay,
+  pollFundedEntrants,
+  unresolvedTooLong,
+} from './entrant-result-watch'
+import { publishSportsLiveScore } from '../publish-sports-live-score'
 import { updateSportsScore } from '../update-sports-score'
 import { recordNbaResultCheck } from './nba-result-watch'
 import type { EntrantObservation } from './entrant-markets'
 import type { SupabaseDirectClient } from '../supabase/init'
 jest.mock('../update-sports-score', () => ({ updateSportsScore: jest.fn() }))
 jest.mock('../utils', () => ({ log: { error: jest.fn() } }))
+jest.mock('../publish-sports-live-score', () => ({
+  publishSportsLiveScore: jest.fn(),
+}))
 jest.mock('./nba-result-watch', () => ({
   nbaFirstResolution: 'immutable_native_resolution_receipt',
   NBA_CORRECTION_WINDOW_MS: 259200000,
@@ -275,4 +284,190 @@ it('writes the N/A observation for a funded event that never reports a result', 
     }),
     expect.objectContaining({ closeOnFinal: { closeTime: stale.close } })
   )
+})
+
+const series = {
+  ...market,
+  id: 'series',
+  eventId: 'bdl:dota:1131031',
+  parentId: 228956,
+  competition: 'dota-2026',
+  nativeIds: ['navi', 'onewin'],
+  // Funded away first: Natus Vincere (21) away, 1w Team (31) home.
+  entrantIds: [21, 31],
+  awayId: '21',
+  homeId: '31',
+}
+const liveRead = (won: [number, number], game: number | null) => async () =>
+  new Map([[series.eventId, { kind: 'live', series: { won, game } } as const]])
+it('shows a live esports series as games won per side and the game in play, and pushes it to open pages', async () => {
+  manyOrNone.mockResolvedValue([series])
+  jest.mocked(updateSportsScore).mockResolvedValue(true)
+  await pollFundedEntrants(pg, 'dota', liveRead([1, 0], 2), '', () => true)
+  const live = {
+    sportsLiveStatus: 'IN_PLAY',
+    sportsAwayScore: 1,
+    sportsHomeScore: 0,
+    sportsLivePeriod: 2,
+  }
+  expect(updateSportsScore).toHaveBeenCalledWith(
+    pg,
+    'series',
+    expect.objectContaining(live),
+    expect.not.objectContaining({ closeOnFinal: expect.anything() })
+  )
+  // Read time is not a provider time, so the card's "Provider update" stays empty.
+  expect(jest.mocked(updateSportsScore).mock.calls[0][2]).not.toHaveProperty(
+    'sportsScoreUpdatedTime'
+  )
+  expect(publishSportsLiveScore).toHaveBeenCalledWith(
+    'series',
+    expect.objectContaining(live)
+  )
+})
+it('pushes nothing when the live write is refused, and nothing for other sports', async () => {
+  manyOrNone.mockResolvedValue([series])
+  jest.mocked(updateSportsScore).mockResolvedValue(false)
+  await pollFundedEntrants(pg, 'dota', liveRead([1, 1], 3), '', () => true)
+  jest.mocked(updateSportsScore).mockResolvedValue(true)
+  await pollFundedEntrants(pg, 'atp', liveRead([1, 1], 3), '', () => true)
+  expect(publishSportsLiveScore).not.toHaveBeenCalled()
+  // Tennis keeps its plain live write.
+  expect(jest.mocked(updateSportsScore).mock.calls[1][2]).not.toHaveProperty(
+    'sportsLivePeriod'
+  )
+})
+it('pushes after every series is read, so a slow push never delays another final', async () => {
+  const other = {
+    ...series,
+    id: 'other',
+    eventId: 'bdl:dota:1131032',
+    parentId: 228957,
+  }
+  manyOrNone.mockResolvedValue([series, other])
+  jest.mocked(updateSportsScore).mockResolvedValue(true)
+  await pollFundedEntrants(
+    pg,
+    'dota',
+    async (funded) =>
+      new Map<string, EntrantObservation>(
+        funded[0].eventId === series.eventId
+          ? [
+              [
+                series.eventId,
+                { kind: 'live', series: { won: [1, 0], game: 2 } },
+              ],
+            ]
+          : [[other.eventId, { kind: 'winner', id: 31, score: '2–0' }]]
+      ),
+    '',
+    () => true
+  )
+  const writes = jest.mocked(updateSportsScore).mock.invocationCallOrder
+  const [push] = jest.mocked(publishSportsLiveScore).mock.invocationCallOrder
+  expect(writes).toHaveLength(2)
+  expect(Math.max(...writes)).toBeLessThan(push)
+})
+it('sends the pushes together and returns the cursor without waiting for them', async () => {
+  const other = { ...series, id: 'other', eventId: 'bdl:dota:1131032' }
+  const live = { kind: 'live', series: { won: [1, 0], game: 2 } } as const
+  manyOrNone.mockResolvedValue([series, other])
+  jest.mocked(updateSportsScore).mockResolvedValue(true)
+  const pending: (() => void)[] = []
+  const slow = () => new Promise<void>((resolve) => pending.push(resolve))
+  jest
+    .mocked(publishSportsLiveScore)
+    .mockImplementationOnce(slow)
+    .mockImplementationOnce(slow)
+  await pollFundedEntrants(
+    pg,
+    'dota',
+    async () =>
+      new Map<string, EntrantObservation>([
+        [series.eventId, live],
+        [other.eventId, live],
+      ]),
+    '',
+    () => true
+  )
+  // The watch has finished while both pushes are still in flight.
+  expect(publishSportsLiveScore).toHaveBeenCalledTimes(2)
+  expect(pending).toHaveLength(2)
+  pending.forEach((resolve) => resolve())
+})
+it('leaves the final write as settlement matches it, after live scores were shown', async () => {
+  manyOrNone.mockResolvedValue([series])
+  jest.mocked(updateSportsScore).mockResolvedValue(true)
+  await pollFundedEntrants(pg, 'dota', liveRead([1, 1], 3), '', () => true)
+  const winner = { kind: 'winner', id: 31, score: '2–1' } as const
+  await pollFundedEntrants(
+    pg,
+    'dota',
+    async () => new Map([[series.eventId, winner]]),
+    '',
+    () => true
+  )
+  const [[, , livePatch], [, , finalPatch]] =
+    jest.mocked(updateSportsScore).mock.calls
+  expect(finalPatch).toEqual({
+    sportsHomeScore: null,
+    sportsAwayScore: null,
+    sportsLiveMinute: null,
+    sportsLiveStatus: 'FINISHED',
+    sportsLiveUpdatedTime: expect.any(Number),
+    sportsOfficialWinner: winner,
+    sportsFinalObservation: expect.objectContaining({
+      sportsHomeScore: null,
+      sportsAwayScore: null,
+      sportsOfficialWinner: winner,
+    }),
+  })
+  // The market after funding, the live write and the final write, checked
+  // as settle-nba-game's initialResult checks it before paying.
+  const observation = finalPatch.sportsFinalObservation as Record<
+    string,
+    unknown
+  >
+  const funding = omit(observation, Object.keys(finalPatch))
+  const stored = { ...funding, ...livePatch, ...finalPatch }
+  expect(isMatch(stored, observation)).toBe(true)
+  // A games-won score left on the market would block the payout.
+  expect(isMatch({ ...stored, sportsHomeScore: 2 }, observation)).toBe(false)
+  expect(publishSportsLiveScore).toHaveBeenCalledTimes(1)
+  // A later check after payout carries no display fields either.
+  manyOrNone.mockResolvedValue([{ ...series, firstPaid: Date.now() - 60000 }])
+  await pollFundedEntrants(
+    pg,
+    'dota',
+    async () => new Map([[series.eventId, winner]]),
+    '',
+    () => true
+  )
+  const checked = jest.mocked(recordNbaResultCheck).mock.calls[0][3]
+  expect(checked).toMatchObject({
+    sportsHomeScore: null,
+    sportsAwayScore: null,
+  })
+  expect(checked).not.toHaveProperty('sportsLivePeriod')
+  expect(checked).not.toHaveProperty('sportsScoreUpdatedTime')
+})
+it('maps games won to home and away by stored team ID, and shows nothing it cannot place', () => {
+  const live = { won: [2, 1], game: null } as const
+  expect(esportsLiveDisplay(series, live)).toEqual({
+    sportsAwayScore: 2,
+    sportsHomeScore: 1,
+    sportsLivePeriod: null,
+  })
+  expect(
+    esportsLiveDisplay({ ...series, homeId: '21', awayId: '31' }, live)
+  ).toMatchObject({ sportsHomeScore: 2, sportsAwayScore: 1 })
+  const cleared = { sportsLivePeriod: null }
+  for (const m of [
+    { ...series, homeId: null },
+    { ...series, homeId: '99' },
+    { ...series, homeId: '21' },
+    { ...series, entrantIds: [21, 31, null], nativeIds: ['a', 'b', 'c'] },
+  ])
+    expect(esportsLiveDisplay(m, live)).toEqual(cleared)
+  expect(esportsLiveDisplay(series, undefined)).toEqual(cleared)
 })
