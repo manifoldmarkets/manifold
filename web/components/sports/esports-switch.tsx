@@ -19,25 +19,27 @@ export type EsportsChoice = {
 }
 
 /**
- * Whether All sports shows esports: on until the visitor switches it off,
+ * Whether All sports shows esports: off until the visitor switches it on,
  * and remembered on this device. The third value is whether the saved choice
  * has been read yet.
  */
 export function useShowEsports() {
-  // Saved as "hidden", so a saved choice is there on the first render after
-  // the page's first load: the saved-state hook's first read keeps a `true`
-  // and takes a `false` for nothing saved.
-  const [hidden, setHidden, ready] = usePersistentLocalState<boolean>(
+  // Saved as "shown", the choice that isn't the default, so a saved choice is
+  // there on the first render after the page's first load: the saved-state
+  // hook's first read keeps a `true` and takes a `false` for nothing saved.
+  // (While esports showed by default the choice was saved the other way
+  // round, as `sports-hide-esports`. That key is no longer read.)
+  const [shown, setShown, ready] = usePersistentLocalState<boolean>(
     false,
-    'sports-hide-esports'
+    'sports-show-esports'
   )
   const isClient = useIsClient()
   const set = (on: boolean, from: EsportsControl) => {
-    if (on === !hidden) return
-    setHidden(!on)
+    if (on === shown) return
+    setShown(on)
     track('sports esports switch', { on, from })
   }
-  return [!hidden, set, ready || isClient] as const
+  return [shown, set, ready || isClient] as const
 }
 
 /** How long the words stay up after a tap on a phone. */

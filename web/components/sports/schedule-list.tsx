@@ -409,9 +409,9 @@ export function GameFeed(props: {
   const inlineTools = props.toolsSlot === undefined && (
     <div className="flex justify-end">{tools}</div>
   )
-  // All sports' tools can empty the board by themselves (hiding esports), so
-  // there they stay while more loads and when nothing is left: the choice can
-  // be undone where it was made.
+  // All sports' tools can empty the board by themselves (esports is hidden
+  // until the visitor shows it), so there they stay while more loads and when
+  // nothing is left: the choice can be changed where the board is empty.
   const keepTools = !!props.esports
 
   if (loading && games.length === 0 && sessions.length === 0) {
