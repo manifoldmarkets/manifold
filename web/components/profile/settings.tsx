@@ -13,7 +13,12 @@ import { Input } from '../widgets/input'
 import ShortToggle from '../widgets/short-toggle'
 import { Title } from '../widgets/title'
 import { APIError } from 'common/api/utils'
-import { isIdentityVerified, PrivateUser, User } from 'common/user'
+import {
+  isIdentityVerified,
+  OFFER_OPTIONAL_ID_VERIFICATION,
+  PrivateUser,
+  User,
+} from 'common/user'
 import { useEffect, useState } from 'react'
 import { generateNewApiKey } from 'web/lib/api/api-key'
 import { api } from 'web/lib/api/api'
@@ -46,8 +51,11 @@ export const AccountSettings = (props: {
   return (
     <Col className="gap-5">
       {/* Optional KYC entry point for anyone not yet identity-verified — it only
-          unlocks prize drawings and early commenting, so it's never pushed. */}
-      {!isIdentityVerified(user) && <IdentityVerificationSetting />}
+          unlocks prize drawings and early commenting, so it's never pushed.
+          Hidden while OFFER_OPTIONAL_ID_VERIFICATION is off (no iDenfy plan). */}
+      {OFFER_OPTIONAL_ID_VERIFICATION && !isIdentityVerified(user) && (
+        <IdentityVerificationSetting />
+      )}
       <div>
         <label className="mb-1 block">
           {capitalize(TRADE_TERM)} warnings{' '}
