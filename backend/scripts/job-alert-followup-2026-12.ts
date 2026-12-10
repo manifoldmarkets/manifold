@@ -12,9 +12,10 @@
 // Both groups are claimed together before anything goes out, so a second
 // --apply sends nothing: no group twice, and nobody gets both messages.
 //
-// Neither message names the employer. Send only once /jobs shows the
-// postings' minimum qualifications (no graduate degree required), which these
-// messages repeat.
+// Neither message names the employer. Neither says a graduate degree isn't
+// required: the postings' minimums allow a bachelor's, but Upstart recruiting
+// said on 12 Nov 2026 they rarely consider candidates without one. Send only
+// once /jobs shows the updated listings.
 //
 // Dry run by default: prints who gets what. With --apply it sends.
 //   cd backend/scripts
@@ -59,7 +60,7 @@ const SEEKER_AUDIENCE: JobAlertAudience = {
 }
 
 const CLICKER_BODY =
-  'Your application only counts once you submit it on the employer’s site. No graduate degree required: the **$68–$72/hour** internship (US) takes bachelor’s, master’s, and PhD students graduating by 2028. Full-time roles pay **est. $235k–$460k** total comp in the US; experience required varies by role.'
+  'Your application only counts once you submit it on the employer’s site. The **$68–$72/hour** internship (US) takes bachelor’s, master’s, and PhD students graduating by 2028. Full-time roles pay **est. $235k–$460k** total comp in the US; experience required varies by role.'
 
 const CLICKER_MESSAGE: JobAlertMessage = {
   title: 'Still interested? ML internship + US roles up to $460k',
@@ -70,7 +71,7 @@ const CLICKER_MESSAGE: JobAlertMessage = {
 }
 
 const SEEKER_BODY =
-  '**On the Job Board:** a remote 12-week ML internship (US) at **$68–$72/hour** for bachelor’s, master’s, and PhD students graduating by 2028, plus full-time roles in the US (**est. $235k–$460k** total comp) and Canada. No graduate degree required; experience required varies by role.'
+  '**On the Job Board:** a remote 12-week ML internship (US) at **$68–$72/hour** for bachelor’s, master’s, and PhD students graduating by 2028, plus full-time roles in the US (**est. $235k–$460k** total comp) and Canada. Experience required varies by role.'
 
 const SEEKER_MESSAGE: JobAlertMessage = {
   title: 'Paid ML internship + US roles up to $460k',
