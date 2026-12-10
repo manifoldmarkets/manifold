@@ -67,8 +67,7 @@ const remote =
 // get readers to open the full posting on Upstart's site. "What we're looking
 // for" gives the posting's minimum qualifications, in simple words. The one
 // preferred qualification shown is the graduate degree, because Upstart
-// recruiting asked on 12 Nov 2026 that it be called out (they rarely hire
-// without one). Other preferred qualifications are left to the posting.
+// recruiting asked on 12 Nov 2026 that it be called out. Other preferred qualifications are left to the posting.
 // Checked against Upstart's Greenhouse postings on 10 Dec 2026.
 //
 // The internship is listed first because Manifold's audience skews
@@ -91,7 +90,7 @@ export const UPSTART_JOBS: Job[] = [
       'Write up what you found and recommend what the team should do next.',
     ],
     whatWereLookingFor: [
-      'You’re a student (bachelor’s, master’s or PhD) in math, statistics, physics, econometrics, computer science or a related quantitative field, graduating by 2028. PhD students are preferred.',
+      'You’re a student (bachelor’s, master’s or PhD) in math, statistics, physics, econometrics, computer science or a related quantitative field, graduating by 2028. PhD students graduating by summer 2028 are preferred.',
       'Strong fundamentals in statistics, probability and machine learning theory.',
       'You can analyze data and test models in Python, and write basic SQL.',
       'You can use coding agents like Claude Code or Codex efficiently.',
@@ -123,7 +122,7 @@ export const UPSTART_JOBS: Job[] = [
       'Work with engineers to put models into production and keep improving them.',
     ],
     whatWereLookingFor: [
-      'A bachelor’s in computer science, engineering, math, statistics or a similar field, or equivalent practical experience. A master’s or PhD in a quantitative field is strongly preferred.',
+      'A bachelor’s in computer science, engineering, math, statistics or a similar field, or equivalent practical experience. A master’s or PhD in a quantitative field is strongly preferred, ideally a PhD.',
       '0–2 years of experience in machine learning, applied statistics or a related quantitative field. New grads are welcome.',
       'You’ve built or tested a machine learning model in Python.',
       'You’ve used statistics, such as hypothesis tests, regression or predictive models, to analyze data.',
@@ -153,7 +152,7 @@ export const UPSTART_JOBS: Job[] = [
       'Review the team’s methods and share what you know.',
     ],
     whatWereLookingFor: [
-      'A bachelor’s in computer science, engineering, math, statistics or a similar field, or equivalent practical experience. A master’s or PhD in a quantitative field is strongly preferred.',
+      'A bachelor’s in computer science, engineering, math, statistics or a similar field, or equivalent practical experience. A master’s or PhD in a quantitative field is strongly preferred, ideally a PhD.',
       '3 years of building and testing machine learning models, or applying statistics to problems meant for production.',
       'You build models in Python with standard machine learning libraries.',
       'You’ve designed experiments and evaluated them with statistical methods and performance metrics.',
@@ -185,7 +184,7 @@ export const UPSTART_JOBS: Job[] = [
       'Mentor scientists and set best practices.',
     ],
     whatWereLookingFor: [
-      'A bachelor’s in computer science, engineering, math, statistics or a similar field, or equivalent practical experience. A master’s or PhD in a quantitative field is strongly preferred.',
+      'A bachelor’s in computer science, engineering, math, statistics or a similar field, or equivalent practical experience. A master’s or PhD in a quantitative field is strongly preferred, ideally a PhD.',
       '4 years of building machine learning models or applying advanced statistics to hard quantitative problems.',
       'You’ve led the design and build of a machine learning system used in production.',
       'You’ve used advanced machine learning methods and statistical evaluation techniques on large datasets.',
@@ -218,10 +217,10 @@ export const UPSTART_JOBS: Job[] = [
     ],
     whatWereLookingFor: [
       '8+ years in data science or a similar quantitative role, shaping product or business strategy.',
-      'You’re an expert in experiment design and A/B testing, and can pick the right causal inference method for a messy business problem.',
-      'You’re a strong Python (or similar) coder and have built tools used across an organization.',
-      'You’ve worked with non-technical partners to turn data into business decisions, and you explain complex work clearly.',
-      'You’re comfortable with ambiguity and can work out the right questions yourself.',
+      'You’re an expert in experiment design and A/B testing, and can choose and apply the right causal inference method for a messy business problem.',
+      'You’re a strong Python (or similar) coder and have built tools that help people across the business.',
+      'You’ve repeatedly helped non-technical partners make decisions with data, and can explain both the big picture and the technical details.',
+      'You’re comfortable with ambiguity and ask the questions that help set direction.',
       'You know how ML is applied, can work with ML or data science teams on technical problems, and are familiar with personalization, recommendation or matching systems.',
     ],
     contactEmail: UPSTART_EMAIL,
@@ -253,7 +252,7 @@ export const UPSTART_JOBS: Job[] = [
       'You’ve designed and analyzed incrementality tests, and know causal inference beyond A/B tests.',
       'You know marketing mix models and multi-touch attribution, and where each falls short.',
       'Strong Python and SQL.',
-      'You have a track record of measurement work that changed how marketing budgets were spent.',
+      'You have a track record of measurement work that changed how a marketing budget was spent.',
       'You communicate clearly with technical and non-technical people, and push back when the evidence doesn’t support the plan.',
       'You know when a result is solid enough to act on and when it needs another test.',
       'You can scope your own projects and run them end to end, even when things are unclear.',
