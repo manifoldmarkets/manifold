@@ -82,8 +82,8 @@ export default function SportsPage({
   const hidesBlocked = useBlockedTopicFilter(
     ownTopicSlugs('all', undefined, undefined)
   )
-  // So does esports, once the visitor hides it: its matches, results, leagues
-  // and markets leave this page (the Esports page keeps them all).
+  // So does esports, until the visitor shows it: its matches, results, leagues
+  // and markets are left off this page (the Esports page has them all).
   const [showEsports, setShowEsports, esportsRead] = useShowEsports()
   const esportsOff = isSportsBdlEnabled() && !showEsports
   const esportsSlugs = esportsTopicSlugs(useSportsIndex().index)
