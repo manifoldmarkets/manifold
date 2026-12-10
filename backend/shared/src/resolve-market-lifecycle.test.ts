@@ -52,6 +52,7 @@ import {
 import { broadcastUpdatedContract } from './websockets/helpers'
 import { createContractResolvedNotifications } from './create-notification'
 import { resolveMarketHelper } from './resolve-market-helpers'
+import { txnToRow } from './txn/run-txn'
 
 const contract = {
   id: 'game',
@@ -289,3 +290,82 @@ it('tells a provider of their liquidity payout only where it is Ṁ0.001 or more
   expect(Object.keys(data.userPayouts)).toEqual(['house'])
   expect(data.userPayouts.house).toBeCloseTo(99.9999, 9)
 })
+
+it.each(['cpmm-multi-1', 'cpmm-multi-2'])(
+  'pays a liquidity payout under Ṁ0.001 on an answer of an independent %s market, and tells its provider nothing',
+  async (mechanism) => {
+    // Answer A pays out its pools' 0.15 YES shares. The provider of 1 of the
+    // 200 put into it holds 0.5%: Ṁ0.00075, paid but not told of. The
+    // provider of the rest is paid and told of Ṁ0.14925.
+    const answer = (id: string, index: number, poolYes: number) => ({
+      id,
+      index,
+      contractId: 'indie',
+      userId: 'creator',
+      text: id,
+      createdTime: 1,
+      poolYes,
+      poolNo: poolYes,
+      p: 0.5,
+      prob: 0.5,
+      totalLiquidity: 100,
+      subsidyPool: 0,
+      volume: 0,
+      probChanges: { day: 0, week: 0, month: 0 },
+    })
+    const indie = {
+      id: 'indie',
+      slug: 'indie',
+      creatorUsername: 'creator',
+      visibility: 'public',
+      mechanism,
+      outcomeType: 'MULTIPLE_CHOICE',
+      shouldAnswersSumToOne: false,
+      token: 'MANA',
+      subsidyPool: 0,
+      uniqueBettorCount: 0,
+      isResolved: false,
+      answers: [answer('A', 0, 0.15), answer('B', 1, 100)],
+    } as unknown as MarketContract
+    jest.mocked(getContractAndMetricsAndLiquidities).mockResolvedValueOnce({
+      contract: indie,
+      liquidities: [
+        {
+          id: 'b',
+          userId: 'big',
+          amount: 199,
+          contractId: 'indie',
+          answerId: 'A',
+          createdTime: 1,
+        },
+        {
+          id: 't',
+          userId: 'tiny',
+          amount: 1,
+          contractId: 'indie',
+          answerId: 'A',
+          createdTime: 2,
+        },
+      ],
+      contractMetrics: [],
+    })
+    await resolveMarketHelper(indie, user, user, {
+      outcome: 'YES',
+      answerId: 'A',
+    })
+    const paid = jest
+      .mocked(txnToRow)
+      .mock.calls.map(([txn]) => txn)
+      .filter((txn) => txn.category === 'CONTRACT_RESOLUTION_PAYOUT')
+    expect(paid.map((txn) => txn.toId).sort()).toEqual(['big', 'tiny'])
+    expect(paid.find((txn) => txn.toId === 'tiny')?.amount).toBeCloseTo(
+      0.00075,
+      15
+    )
+    const [[, , , , , , , data]] = jest.mocked(
+      createContractResolvedNotifications
+    ).mock.calls
+    expect(Object.keys(data.userPayouts)).toEqual(['big'])
+    expect(data.userPayouts.big).toBeCloseTo(0.14925, 15)
+  }
+)
