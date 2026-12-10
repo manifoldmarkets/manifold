@@ -73,6 +73,7 @@ import {
   KickoffProvider,
   kickoffProviderOf,
   WITHDRAW_LEAD_MS,
+  withKickoffPoolFloor,
 } from 'common/sports-kickoff-liquidity'
 import { convertLiquidity } from 'common/supabase/liquidity'
 import { Row } from 'common/supabase/utils'
@@ -1628,7 +1629,8 @@ async function executeLiveWithdrawal(
           userId: ctx.houseId,
           request: decision.request,
           provisionData: { kickoffActionKey: row.idempotencyKey },
-          switches: ctx.switches,
+          // As the decision planned it (evaluateKickoffWithdrawal).
+          switches: withKickoffPoolFloor(ctx.switches),
         })
       if (!written.ok) {
         if (written.code === 'already-withdrawn')

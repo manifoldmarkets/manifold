@@ -63,6 +63,25 @@ export const MIN_BOOKS = 3
 export const WITHDRAW_LEAD_MS = 2 * 60 * 1000
 // A withdrawal of less than this moves nothing: the action is retained.
 export const MIN_WITHDRAWAL = 50
+// The fewest shares a pool side keeps after a kickoff withdrawal. Other
+// withdrawals keep MINIMUM_LIQUIDITY (100). At 100 a fight's draw, whose NO
+// side opens with about 7-30 shares, stopped every UFC withdrawal; a soccer
+// underdog's side stopped three-way games at a fraction of what they asked
+// for; and two-answer games kept about Ṁ200, not their target. What the
+// pools are left paying (the target) is what bounds the house's loss. One
+// share is under what a fight's 2% draw keeps at its Ṁ250 target (about 1.4)
+// and far under any other league's thinnest side, and it keeps every side
+// out of the sub-share pools where trading's tolerances stop holding (at
+// 0.01 shares a side a Ṁ1 bet beside a resting order fails to price).
+export const KICKOFF_POOL_FLOOR = 1
+// The switches a kickoff withdrawal plans and writes with: the build's,
+// with the kickoff floor.
+export const withKickoffPoolFloor = (
+  switches: LiquidityWithdrawalSwitches
+): LiquidityWithdrawalSwitches => ({
+  ...switches,
+  poolFloor: KICKOFF_POOL_FLOOR,
+})
 // A withdrawal not landed this long after kickoff is an incident.
 export const LATE_ALERT_MS = 5 * 60 * 1000
 // No Ṁ2,000 ante may leave @ManifoldSports below this.
@@ -1074,7 +1093,11 @@ export function evaluateKickoffWithdrawal(args: {
   const budget = args.budget ?? KICKOFF_BUDGET
   const request = args.request ?? kickoffIntent(target)
   const switchesOff = getKickoffSwitchesOff(args.buildSwitches)
-  const plan = getLiquidityWithdrawalPlan(state, request, switches)
+  const plan = getLiquidityWithdrawalPlan(
+    state,
+    request,
+    withKickoffPoolFloor(switches)
+  )
   const pools = linkedPools(state.contract)
 
   if (!plan.ok) {
