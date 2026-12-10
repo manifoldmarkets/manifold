@@ -115,46 +115,57 @@ export function useSportsSchedule(
     }
   }, [view, enabled])
 
-  const loadingMore = useRef(false)
-  const loadMore = useEvent(async () => {
+  // The next-page read under way, and the generation it's for. Everyone who
+  // asks in that generation shares it, so a scroll marker that remounts gets
+  // the read's real answer. A read from before a refresh is dropped when it
+  // lands (below), so it doesn't hold up the next.
+  type PageRead = { gen: number; read?: Promise<boolean> }
+  const loadingMore = useRef<PageRead | undefined>(undefined)
+  const loadMore = useEvent((): Promise<boolean> => {
     const current = feedRef.current
     const cursor = current?.cursor
-    if (
-      !current ||
-      !cursor ||
-      loadingMore.current ||
-      (isSportsBdlEnabled() && refreshing.current)
-    )
-      return false
-    loadingMore.current = true
     const gen = generation.current
-    try {
-      const page = await api('sports-schedule', {
-        sport,
-        topic,
-        league,
-        limit: SCHEDULE_PAGE_SIZE,
-        cursor,
-      })
-      const latest = feedRef.current
-      const next =
-        gen === generation.current && latest
-          ? appendPage(latest, cursor, page)
-          : undefined
-      // A refresh replaced the pages meanwhile: say there's more, so the
-      // feed asks again from the refreshed cursor.
-      if (!next || !latest) return !!feedRef.current?.cursor
-      // Only the games the feed took from the page: see pruneLiveForPage.
-      const adopted = adoptedGames(latest, page)
-      setLive((prev) => pruneLiveForPage(prev, adopted))
-      setStored({ ...next, sport: view })
-      return !!next.cursor
-    } catch (e) {
-      console.error('Failed to load more sports games', e)
-      return false
-    } finally {
-      loadingMore.current = false
-    }
+    if (!current || !cursor) return Promise.resolve(false)
+    const pending = loadingMore.current
+    if (pending?.gen === gen && pending.read) return pending.read
+    // A refresh is re-reading the feed and its cursor. There's more, but not
+    // until it's done: the caller asks again (the scroll marker on its timer;
+    // useLoadPastBlocked when the refresh ends).
+    if (isSportsBdlEnabled() && refreshing.current) return Promise.resolve(true)
+    const mine: PageRead = { gen }
+    loadingMore.current = mine
+    mine.read = (async () => {
+      try {
+        const page = await api('sports-schedule', {
+          sport,
+          topic,
+          league,
+          limit: SCHEDULE_PAGE_SIZE,
+          cursor,
+        })
+        const latest = feedRef.current
+        const next =
+          gen === generation.current && latest
+            ? appendPage(latest, cursor, page)
+            : undefined
+        // A refresh replaced the pages meanwhile: say there's more, so the
+        // feed asks again from the refreshed cursor.
+        if (!next || !latest) return !!feedRef.current?.cursor
+        // Only the games the feed took from the page: see pruneLiveForPage.
+        const adopted = adoptedGames(latest, page)
+        setLive((prev) => pruneLiveForPage(prev, adopted))
+        setStored({ ...next, sport: view })
+        return !!next.cursor
+      } catch (e) {
+        console.error('Failed to load more sports games', e)
+        // A read a refresh has overtaken says nothing about the feed now: as
+        // above, there's more if the refreshed feed has a cursor.
+        return gen === generation.current ? false : !!feedRef.current?.cursor
+      } finally {
+        if (loadingMore.current === mine) loadingMore.current = undefined
+      }
+    })()
+    return mine.read
   })
 
   // The rail's sports, counts and live count cover every sport, whichever one
@@ -285,6 +296,8 @@ export function useSportsSchedule(
     schedule: merged,
     rail,
     loading: loading && !feed,
+    /** A read of the feed is in flight: the first, or a refresh (loadMore waits for it). */
+    refreshing: loading,
     refresh,
     loadMore,
     hasMore: !!feed?.cursor,
