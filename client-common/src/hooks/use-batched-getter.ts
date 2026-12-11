@@ -91,7 +91,10 @@ export const useBatchedGetter = <T>(
   id: string,
   initialValue: T,
   enabled = true,
-  userId?: string
+  userId?: string,
+  // Whether a loaded value is older than the one shown (e.g. after a live
+  // update), so it mustn't replace it. Without it, a load always replaces.
+  isStale?: (loaded: T, shown: T) => boolean
 ) => {
   const key = `${queryType}-${id}`
   const [state, setState] = usePersistentInMemoryState<T>(initialValue, key)
@@ -125,7 +128,9 @@ export const useBatchedGetter = <T>(
     // Live updates can change state before the batch query finishes. Keep
     // successful loading separate from those updates and from cached state.
     const onLoad = (data: T) => {
-      setState(data)
+      setState((shown) =>
+        data != null && shown != null && isStale?.(data, shown) ? shown : data
+      )
       setLoadedKey(data == null ? undefined : key)
     }
     pendingCallbacks.get(key)!.push(onLoad)

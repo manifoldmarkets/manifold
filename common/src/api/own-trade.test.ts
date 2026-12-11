@@ -60,6 +60,23 @@ describe('ownTradeContractId', () => {
     ).toBeUndefined()
   })
 
+  it('names the market of a perp order and a close', () => {
+    expect(
+      ownTradeContractId(
+        'place-perp-trade',
+        { contractId: 'p1', direction: 'long', mana: 10, leverage: 2 },
+        { order: { id: 'o1' } }
+      )
+    ).toBe('p1')
+    expect(
+      ownTradeContractId(
+        'close-perp-position',
+        { contractId: 'p1', direction: 'long' },
+        { order: { id: 'o2' } }
+      )
+    ).toBe('p1')
+  })
+
   it('ignores a dry run', () => {
     expect(
       ownTradeContractId(

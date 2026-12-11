@@ -1,14 +1,18 @@
 import { APIPath } from './schema'
 
 // Trades the signed-in user makes from this client. After one succeeds, the
-// client reads the market, the trader's position and balance again, in case
-// the live update for the trade is missed (e.g. the websocket was down).
+// client reads the market, the trader's position, orders and balance again,
+// in case the live update for the trade is missed (e.g. the websocket was
+// down). A perp order is queued: its reply follows the margin reserved, and
+// the client polls for its fill (see usePerpOrder).
 export const OWN_TRADE_PATHS = [
   'bet',
   'multi-bet',
   'multi-sell',
   'market/:contractId/sell',
   'bet/cancel/:betId',
+  'place-perp-trade',
+  'close-perp-position',
 ] as const satisfies readonly APIPath[]
 
 export type OwnTradePath = (typeof OWN_TRADE_PATHS)[number]
@@ -44,10 +48,11 @@ type Versioned = { lastUpdatedTime?: number; lastBetTime?: number }
 const timeOrZero = (time: number | undefined) =>
   time !== undefined && Number.isFinite(time) ? time : 0
 
-/** Whether a market read may replace the market shown. Every trade moves
- * lastUpdatedTime and lastBetTime forward, so a read that is behind on
- * either missed a change already shown, e.g. a live update for a later trade
- * that arrived while the read was in flight. */
+/** Whether a market read is as new as the market shown, as far as its times
+ * tell. Every trade moves lastUpdatedTime and lastBetTime forward, so a read
+ * behind on either missed a change already shown, e.g. a live update for a
+ * later trade. Equal times don't prove it: some changes, like an answer
+ * resolving, move neither (see readAfterLiveUpdates). */
 export function isContractReadCurrent(read: Versioned, shown: Versioned) {
   return (
     timeOrZero(read.lastUpdatedTime) >= timeOrZero(shown.lastUpdatedTime) &&

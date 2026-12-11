@@ -784,6 +784,9 @@ async function authFixture() {
         useWebsocketUser: noop,
         useWebsocketPrivateUser: noop,
       },
+      'web/hooks/use-refresh-balance-after-own-trade': {
+        useRefreshBalanceAfterOwnTrade: noop,
+      },
       'client-common/hooks/use-websocket-user': {
         trackUserChanges: () => ({ since: {}, stop: noop }),
       },

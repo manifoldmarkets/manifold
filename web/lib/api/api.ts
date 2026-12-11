@@ -11,7 +11,7 @@ import { BaseDashboard, DashboardItem } from 'common/dashboard'
 import { Group } from 'common/group'
 import { ReportProps } from 'common/report'
 import { auth } from '../firebase/users'
-import { notifyOwnTrade } from './own-trade-events'
+import { notifyOwnTrade } from 'client-common/lib/own-trades'
 export { APIError } from 'common/api/utils'
 
 export async function call(

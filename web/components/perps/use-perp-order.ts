@@ -3,6 +3,7 @@ import { PerpOrder } from 'common/perps/orders'
 import { useUser } from 'web/hooks/use-user'
 import { api } from 'web/lib/api/api'
 import { toast } from 'react-hot-toast'
+import { notifyOwnTrade } from 'client-common/lib/own-trades'
 
 // Server persistence, rather than component refs, recovers pending orders on
 // refresh and across tabs. The same hook disables both trade and close panels.
@@ -58,6 +59,9 @@ export const usePerpOrder = (contractId: string, onFilled?: () => void) => {
         if (next && next.status !== 'pending' && seen.current === next.id) {
           finished = true
           onFilledRef.current?.()
+          // A finished order settles its reserve, moving the balance: read it
+          // again, in case the broadcast is missed.
+          notifyOwnTrade(contractId)
           if (next.status === 'filled')
             toast.success('Order filled at the next price', {
               id: 'perp-order-' + next.id,

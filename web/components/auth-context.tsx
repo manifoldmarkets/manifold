@@ -28,7 +28,7 @@ import { getSavedContractVisitsLocally } from 'web/hooks/use-save-visits'
 import { getSupabaseToken } from 'web/lib/api/api'
 
 import { useWebsocketUser, useWebsocketPrivateUser } from 'web/hooks/use-user'
-import { useRefreshBalanceAfterOwnTrade } from 'web/hooks/use-refresh-after-own-trade'
+import { useRefreshBalanceAfterOwnTrade } from 'web/hooks/use-refresh-balance-after-own-trade'
 import { trackUserChanges } from 'client-common/hooks/use-websocket-user'
 import {
   setWebsocketFirebaseUser,
