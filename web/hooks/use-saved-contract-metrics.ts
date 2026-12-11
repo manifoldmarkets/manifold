@@ -3,13 +3,13 @@ import { Contract } from 'common/contract'
 import { Json } from 'common/supabase/schema'
 import { getTopContractMetrics } from 'common/supabase/contract-metrics'
 import { db } from 'web/lib/supabase/db'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { usePersistentLocalState } from './use-persistent-local-state'
 import { useEvent } from 'client-common/hooks/use-event'
 import { useApiSubscription } from 'client-common/hooks/use-api-subscription'
 import { calculateUpdatedMetricsForContracts } from 'common/calculate-metrics'
 import { useUser } from './use-user'
-import { isEqual, uniqBy } from 'lodash'
+import { isEqual, sortBy, uniqBy } from 'lodash'
 import { useBatchedGetter } from 'client-common/hooks/use-batched-getter'
 import { queryHandlers } from 'web/lib/supabase/batch-query-handlers'
 import {
@@ -17,6 +17,7 @@ import {
   useIsMountedRef,
   useRefreshAfterOwnTrade,
 } from 'client-common/hooks/use-refresh-after-own-trade'
+import { useSafeLayoutEffect } from 'client-common/hooks/use-safe-layout-effect'
 import { createSharedReader, readAfterChanges } from 'common/util/fresh-read'
 
 export const useSavedContractMetrics = (
@@ -144,6 +145,44 @@ const newestRead = (key: string, read: AppliedRead) => {
   return read
 }
 
+// The reads of each position that landed, and when, with the position's rows.
+// Two reads in flight together can reach the database in either order, so
+// request order doesn't tell which is newer. If they disagree, a read started
+// after both landed does: it's taken.
+type Landing = {
+  seq: number
+  at: number
+  rows: ContractMetric[]
+  readAgainFrom?: number
+}
+const landings = new Map<string, Landing[]>()
+// If a read that just landed, with the position's rows, disagrees with
+// another that landed while it was in flight: when to read again from, just
+// after it landed. Judged once per read, by the first view to see it land;
+// the views sharing it read again together (readMyMetrics).
+const readAgainFrom = (
+  key: string,
+  read: { seq: number; startedAt: number },
+  rows: ContractMetric[]
+) => {
+  const now = Date.now()
+  const landed = (landings.get(key) ?? []).filter(
+    (landing) => landing.at >= now - LIVE_ROW_MEMORY_MS
+  )
+  const judged = landed.find((landing) => landing.seq === read.seq)
+  if (judged) return judged.readAgainFrom
+  const sorted = sortBy(rows, metricKey)
+  const disagrees = landed.some(
+    (landing) => landing.at >= read.startedAt && !isEqual(landing.rows, sorted)
+  )
+  const from = disagrees ? now + 1 : undefined
+  landings.set(key, [
+    ...landed,
+    { seq: read.seq, at: now, rows: sorted, readAgainFrom: from },
+  ])
+  return from
+}
+
 export const useAllSavedContractMetrics = (
   contract: Contract,
   answerId?: string
@@ -190,6 +229,13 @@ export const useAllSavedContractMetrics = (
   const shown = useCommittedRef({ contract, answerId, userId: user?.id })
 
   const mounted = useIsMountedRef()
+  // Counts the positions shown, so a read is placed only in the one it was
+  // for: not in a later visit to the same position, which may show a newer
+  // one (another tab may have stored it).
+  const visit = useRef(0)
+  useSafeLayoutEffect(() => {
+    visit.current++
+  }, [userId, contract.id, answerId])
 
   // A refresh after a trade takes a read started no earlier than notBefore,
   // shared by the views. Without notBefore (a load), the view reads alone,
@@ -200,17 +246,10 @@ export const useAllSavedContractMetrics = (
     const contractId = contract.id
     const readAnswerId = answerId
     const key = `${userId}-${contractId}-${readAnswerId}`
-    // Only for the user, market and answer it was for: the view may have
-    // moved on while it was in flight.
-    const isShown = () => {
-      const now = shown.current
-      return (
-        mounted.current &&
-        now.userId === userId &&
-        now.contract.id === contractId &&
-        now.answerId === readAnswerId
-      )
-    }
+    // Only for the visit it was for: the view may have moved on while it was
+    // in flight, and back.
+    const readVisit = visit.current
+    const isShown = () => mounted.current && visit.current === readVisit
 
     // A multiple choice market's rows are valued together: its summary is
     // built from its answer rows. A broadcast of the summary alone (after a
@@ -249,15 +288,20 @@ export const useAllSavedContractMetrics = (
       Date.now() - result.startedAt > LIVE_ROW_MEMORY_MS
     )
       return
+    const belongs = (m: ContractMetric) =>
+      m.contractId === contractId &&
+      m.userId === userId &&
+      (!readAnswerId || m.answerId === readAnswerId)
+    const readAgain = readAgainFrom(
+      key,
+      { seq: result.value.seq, startedAt: result.startedAt },
+      result.value.rows.filter(belongs)
+    )
     const { rows: value, startedAt } = newestRead(key, {
       ...result.value,
       startedAt: result.startedAt,
     })
     const now = shown.current
-    const belongs = (m: ContractMetric) =>
-      m.contractId === contractId &&
-      m.userId === userId &&
-      (!readAnswerId || m.answerId === readAnswerId)
     // This read skips the CDN: a row a live update set since it started may
     // be newer, and is taken as the update left it. Any other row is the
     // read's.
@@ -279,6 +323,7 @@ export const useAllSavedContractMetrics = (
       // Unchanged: keep the array, so the views don't re-render.
       return stored && isEqual(stored, next) ? stored : next
     })
+    if (readAgain !== undefined) await refreshMyMetrics(readAgain)
   })
 
   // For some reason all of the deps trigger this effect the very first time the bet summary is rendered

@@ -84,15 +84,28 @@ const useLiveBetUpdates = <B extends Bet>() => {
 const isTooOld = (startedAt: number) =>
   Date.now() - (startedAt - BETS_MAX_AGE_MS) > LIVE_UPDATE_MEMORY_MS
 
-// Orders a read after the user's own trade proved closed (it removed them),
-// and when: a broadcast that arrives late can't bring them back, in any view
-// of their market, one mounted since included.
-const closedByRead = new Map<string, number>()
-const recordClosedByRead = (ids: string[], now: number) => {
-  closedByRead.forEach((time, id) => {
-    if (time < now - LIVE_UPDATE_MEMORY_MS) closedByRead.delete(id)
+// Orders known closed, and when: filled or cancelled (a broadcast, a cancel's
+// reply), or left out of a read of their market's open orders after the
+// user's own trade. An order never opens again, so a copy that shows it open
+// (a broadcast that arrives late, a cached page load) is older. Shared by the
+// views, so one mounted since knows them too.
+const closedOrders = new Map<string, number>()
+const recordClosed = (ids: string[]) => {
+  if (!ids.length) return
+  const now = Date.now()
+  closedOrders.forEach((time, id) => {
+    if (time < now - LIVE_UPDATE_MEMORY_MS) closedOrders.delete(id)
   })
-  ids.forEach((id) => closedByRead.set(id, now))
+  ids.forEach((id) => closedOrders.set(id, now))
+}
+const isClosed = (bet: Bet) => !!(bet.isFilled || bet.isCancelled)
+// The orders still open: neither closed (or expired) nor known to be. The
+// same array if all are.
+const stillOpen = (bets: LimitBet[], now: number) => {
+  const open = bets.filter(
+    (bet) => isOpenOrder(bet, now) && !closedOrders.has(bet.id)
+  )
+  return open.length === bets.length ? bets : open
 }
 
 export function useBetsOnce(
@@ -128,6 +141,8 @@ export const useContractBets = (
     ...opts,
   }
   const optionsKey = JSON.stringify(apiOptions)
+  // Whether the list takes a bet.
+  const listed = (bet: Bet) => !betShouldBeFiltered(bet, apiOptions)
 
   const [newBets, setNewBets] = usePersistentInMemoryState<Bet[]>(
     [],
@@ -140,7 +155,7 @@ export const useContractBets = (
         uniqBy([...currentBets, ...bets], 'id'),
         'createdTime'
       )
-      return uniqueBets.filter((b) => !betShouldBeFiltered(b, apiOptions))
+      return uniqueBets.filter(listed)
     })
   }
 
@@ -186,18 +201,25 @@ export const useContractBets = (
       const replies: Bet[] = trade.bets
       setNewBets((currentBets) => {
         const shownById = new Map(currentBets.map((bet) => [bet.id, bet]))
-        const cancelled = replies.map((reply) =>
-          asCancelled(
-            reply,
-            shownById.get(reply.id),
-            liveUpdates.liveCopy(reply.id)
+        const cancelled = liveUpdates.record(
+          replies.map((reply) =>
+            asCancelled(
+              reply,
+              shownById.get(reply.id),
+              liveUpdates.liveCopy(reply.id)
+            )
           )
         )
-        liveUpdates.record(cancelled)
+        // Orders the list neither shows nor takes change nothing: it keeps
+        // its identity.
+        const changes = cancelled.filter(
+          (bet) => shownById.has(bet.id) || listed(bet)
+        )
+        if (!changes.length) return currentBets
         return sortBy(
-          uniqBy([...cancelled, ...currentBets], 'id'),
+          uniqBy([...changes, ...currentBets], 'id'),
           'createdTime'
-        ).filter((b) => !betShouldBeFiltered(b, apiOptions))
+        ).filter(listed)
       })
     })
   }, [optionsKey, enabled])
@@ -218,13 +240,17 @@ export const useContractBets = (
       // after a newer one can't roll a bet back.
       if (!mounted.current || shownKey.current !== key || isTooOld(startedAt))
         return
-      setNewBets((currentBets) =>
-        mergeReadBets(
+      setNewBets((currentBets) => {
+        const merged = mergeReadBets(
           currentBets,
-          bets.filter((b) => !betShouldBeFiltered(b, apiOptions)),
+          bets.filter(listed),
           liveUpdates.liveCopy
         )
-      )
+        // Just after the options change, until the list stored for them is
+        // restored, the list in state is still the previous options' (e.g.
+        // another account's trades): only bets this list takes are kept.
+        return merged.every(listed) ? merged : merged.filter(listed)
+      })
     }
   )
 
@@ -355,15 +381,14 @@ export const useUnfilledBets = (
   // arrives late can't take back fills a read showed.
   const addBets = (newBets: LimitBet[]) => {
     setBets((bets) => {
-      const now = Date.now()
       const shownById = new Map((bets ?? []).map((bet) => [bet.id, bet]))
-      const added = newBets
-        .filter((bet) => !closedByRead.has(bet.id))
-        .map((bet) => combineCopies(bet, shownById.get(bet.id)))
-      return sortBy(
-        uniqBy([...added, ...(bets ?? [])], 'id'),
-        'createdTime'
-      ).filter((bet) => isOpenOrder(bet, now))
+      const added = newBets.map((bet) =>
+        combineCopies(bet, shownById.get(bet.id))
+      )
+      return stillOpen(
+        sortBy(uniqBy([...added, ...(bets ?? [])], 'id'), 'createdTime'),
+        Date.now()
+      )
     })
   }
 
@@ -381,17 +406,6 @@ export const useUnfilledBets = (
     if (hasPersistentInMemoryState(storeKey))
       markReplaced(lastLoad.current, Date.now())
   }, [storeKey])
-  useEffect(() => {
-    if (enabled)
-      api(params).then(
-        // Reset bets instead of adding to existing, since we want to exclude those recently filled/cancelled.
-        (bets) => {
-          markReplaced(lastLoad.current, Date.now())
-          setBets(bets as LimitBet[])
-        }
-      )
-  }, [enabled, contractId, isPageVisible])
-
   const liveUpdates = useLiveBetUpdates<LimitBet>()
   // The market whose orders are shown, as the state setter targets it.
   const shownContractId = useCommittedRef(contractId)
@@ -399,13 +413,30 @@ export const useUnfilledBets = (
   // The newest read applied, so an older one landing later is dropped.
   const lastApplied = useRef({ contractId: '', startedAt: -Infinity })
 
+  useEffect(() => {
+    if (!enabled) return
+    const loadContractId = contractId
+    api(params).then(
+      // Reset bets instead of adding to existing, since we want to exclude those recently filled/cancelled.
+      (bets) => {
+        // Only for the market shown: the view may have moved on.
+        if (!mounted.current || shownContractId.current !== loadContractId)
+          return
+        markReplaced(lastLoad.current, Date.now())
+        setBets(stillOpen(bets as LimitBet[], Date.now()))
+      }
+    )
+  }, [enabled, contractId, isPageVisible])
+
   useApiSubscription({
     enabled,
     topics: [`contract/${contractId}/orders`],
     onBroadcast: ({ data }) => {
       // As combined with the copies known: a late broadcast can't reopen an
       // order a cancel's reply closed.
-      addBets(liveUpdates.record(data.bets as LimitBet[]))
+      const bets = liveUpdates.record(data.bets as LimitBet[])
+      recordClosed(bets.filter(isClosed).map((bet) => bet.id))
+      addBets(bets)
     },
   })
 
@@ -414,13 +445,15 @@ export const useUnfilledBets = (
     if (!enabled) return
     return onOwnTrade((trade) => {
       if (trade.contractId !== contractId || !trade.bets?.length) return
+      const cancelled = liveUpdates.record(
+        trade.bets.map((reply) =>
+          asCancelled(reply, liveUpdates.liveCopy(reply.id))
+        )
+      )
+      recordClosed(cancelled.map((bet) => bet.id))
       // Until this effect is cleaned up, the orders shown can already be
       // another market's.
       if (shownContractId.current !== contractId) return
-      const cancelled = trade.bets.map((reply) =>
-        asCancelled(reply, liveUpdates.liveCopy(reply.id))
-      )
-      liveUpdates.record(cancelled)
       addBets(cancelled)
     })
   }, [contractId, enabled])
@@ -471,12 +504,16 @@ export const useUnfilledBets = (
           // A full page may leave orders out: then none are removed.
           value.length < NON_POINTS_BETS_LIMIT
         )
+        // The market's orders the read left out are closed.
         const nextIds = new Set(next.map((bet) => bet.id))
-        recordClosedByRead(
-          base.filter((bet) => !nextIds.has(bet.id)).map((bet) => bet.id),
-          Date.now()
+        recordClosed(
+          base
+            .filter(
+              (bet) => bet.contractId === readContractId && !nextIds.has(bet.id)
+            )
+            .map((bet) => bet.id)
         )
-        return next
+        return stillOpen(next, Date.now())
       })
     }
   )

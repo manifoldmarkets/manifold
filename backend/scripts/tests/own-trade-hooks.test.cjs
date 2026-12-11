@@ -15,12 +15,59 @@ const dom = new JSDOM('<body></body>', { url: 'https://manifold.markets/' })
 global.window = dom.window
 global.document = dom.window.document
 global.IS_REACT_ACT_ENVIRONMENT = true
-// The time the loaded modules see: the real time, unless a test holds it.
-let heldNow
-const clock = { now: () => heldNow ?? Date.now() }
+// The time the loaded modules see, and their timers: they move only when a
+// test moves them. React keeps the real ones.
+let now = 1_800_000_000_000
+let lastTimerId = 0
+const timers = new Map()
+const clock = { now: () => now }
 // What the loaded modules may use that a bare vm context lacks.
-const globals = { setTimeout, clearTimeout, console, Date: clock }
+const globals = {
+  setTimeout: (run, ms) => {
+    timers.set(++lastTimerId, { at: now + Math.max(0, ms || 0), run })
+    return lastTimerId
+  },
+  clearTimeout: (id) => timers.delete(id),
+  console,
+  Date: clock,
+}
+// Real time, for React's own scheduling.
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+// Lets React and the hooks' promises run.
+const settle = async () => {
+  for (let i = 0; i < 5; i++) await act(async () => {})
+}
+// The timer due first by `until`; of two due at once, the first set.
+const nextDue = (until) =>
+  lodash.minBy(
+    [...timers].filter(([, timer]) => timer.at <= until),
+    ([, timer]) => timer.at
+  )
+const runTimer = ([id, timer]) => {
+  timers.delete(id)
+  now = Math.max(now, timer.at)
+  timer.run()
+}
+// Moves the clock ms on, running the timers due on the way.
+const tick = async (ms) => {
+  const target = now + ms
+  for (;;) {
+    await settle()
+    const due = nextDue(target)
+    if (!due) break
+    runTimer(due)
+  }
+  now = target
+  await settle()
+}
+// Runs the next timer only, moving the clock to it.
+const runNextTimer = async () => {
+  await settle()
+  const due = nextDue(Infinity)
+  assert.ok(due, 'a timer is due')
+  runTimer(due)
+  await settle()
+}
 
 const useEvent = load('client-common/src/hooks/use-event.ts', {
   react: React,
@@ -137,6 +184,9 @@ const { useAllSavedContractMetrics } = load(
     },
     'web/lib/supabase/batch-query-handlers': { queryHandlers: {} },
     'client-common/hooks/use-refresh-after-own-trade': refreshAfterOwnTrade,
+    'client-common/hooks/use-safe-layout-effect': {
+      useSafeLayoutEffect: React.useLayoutEffect,
+    },
     'common/util/fresh-read': freshRead,
     'client-common/lib/own-trades': ownTrades,
   },
@@ -234,7 +284,9 @@ afterEach(async () => {
   storage.clear()
   reads.splice(0)
   subscriptions.clear()
-  heldNow = undefined
+  timers.clear()
+  // Past what the hooks remember, so no test sees another's reads or updates.
+  now += 10 * 60_000
 })
 
 const payoutOf = (view, answerId) =>
@@ -306,9 +358,9 @@ test('an answer view hears of a summary broadcast alone during its read', async 
   await act(async () => onBroadcast({ data: { metrics: [metric(null, 50)] } }))
   // A read started in the same millisecond as the update could miss it, so
   // it would be taken again too.
-  await new Promise((resolve) => setTimeout(resolve, 5))
+  await tick(5)
   await answerRead([row(metric('a1', 10)), row(metric('a2', 5))])
-  await new Promise((resolve) => setTimeout(resolve, 20))
+  await tick(20)
   assert.equal(reads.length, 1)
   await answerRead([row(metric('a1', 30)), row(metric('a2', 20))])
   assert.deepEqual(
@@ -320,7 +372,7 @@ test('an answer view hears of a summary broadcast alone during its read', async 
 test('a read from before a resolution landing last is dropped', async () => {
   // View A's mount read is out when the market resolves.
   const viewA = await mount({ contract: market() })
-  await new Promise((resolve) => setTimeout(resolve, 5))
+  await tick(5)
   const resolved = { ...market(), resolution: 'a1' }
   await viewA.rerender({ contract: resolved })
   // View B mounts with the resolved market. Each view reads after it.
@@ -369,37 +421,104 @@ test("a view's read landing after another view's newer read of the same position
 })
 
 test("a shared read that a view joins after its own newer read, all in one millisecond, can't take the position back", async () => {
-  const start = Date.now()
-  heldNow = start
   // View A, and its mount read.
   const viewA = await mount({ contract: market() })
   await answerRead([row(metric('a1', 10))])
-  // The user trades: A's refresh is due in 1 s.
+  // The user trades: the views' refreshes are due in 1 s.
   await act(async () => ownTrades.notifyOwnTrade('m1'))
-  const tradedAt = Date.now()
-  // View B mounts 600 ms later, its clock still at the trade: its refresh is
-  // due 1 s from then. Its mount read lands.
-  await sleep(600)
-  const viewBMountedAt = Date.now()
+  // View B mounts 600 ms later. Its mount read lands.
+  await tick(600)
   const viewB = await mount({ contract: market() })
   await answerRead([row(metric('a1', 10))])
-  // The clock moves to when the refreshes read: from here, every read starts
-  // in the same millisecond. A's refresh starts the shared read.
-  heldNow = start + 1000
-  await sleep(tradedAt + 1100 - Date.now())
+  // At 1 s, A's refresh starts the shared read. From here, every read starts
+  // in the same millisecond.
+  await runNextTimer()
   assert.equal(reads.length, 1)
   // B's market resolves, so B reads alone, after the shared read started.
   const resolved = { ...market(), resolution: 'a1' }
   await viewB.rerender({ contract: resolved })
   assert.equal(reads.length, 2)
   // B's refresh joins the shared read.
-  await sleep(viewBMountedAt + 1300 - Date.now())
+  await runNextTimer()
   assert.equal(reads.length, 2)
   // B's own read lands with the newer position, then the shared one with the
   // older.
   await answerReadAt(1, [row(metric('a1', 25))])
   await answerReadAt(0, [row(metric('a1', 10))])
   for (const view of [viewA, viewB]) assert.equal(payoutOf(view, 'a1'), 25)
+  // The two disagree, and request order can't tell which reached the
+  // database first: the views read again, together.
+  await tick(1)
+  assert.equal(reads.length, 1)
+  await answerRead([row(metric('a1', 25))])
+  for (const view of [viewA, viewB]) assert.equal(payoutOf(view, 'a1'), 25)
+})
+
+test('of two reads in flight together that disagree, a third read after both settles which is newer', async () => {
+  // The mount read is out when the user trades. The refresh's read goes out
+  // 1 s later.
+  const view = await mount({ contract: market() })
+  await act(async () => ownTrades.notifyOwnTrade('m1'))
+  await tick(1000)
+  assert.equal(reads.length, 2)
+  // The refresh's read reached the database first, before a fill, and the
+  // mount read after it. The mount read lands first, with the fill.
+  await answerReadAt(0, [row(metric('a1', 30))])
+  assert.equal(payoutOf(view, 'a1'), 30)
+  // The refresh's read lands last, without it.
+  await answerReadAt(0, [row(metric('a1', 20))])
+  // A read started after both landed is newer than both.
+  await tick(1)
+  assert.equal(reads.length, 1)
+  await answerRead([row(metric('a1', 30))])
+  assert.equal(payoutOf(view, 'a1'), 30)
+  // Reads that agree start no more.
+  await tick(1000)
+  assert.equal(reads.length, 0)
+})
+
+test('a read from an earlier visit to a position stays out of a later visit to it, which may show a newer one', async () => {
+  const view = await mount({ contract: market(), answerId: 'a1' })
+  await answerRead([row(metric('a1', 10))])
+  // The user trades: the refresh's read goes out 1 s later.
+  await act(async () => ownTrades.notifyOwnTrade('m1'))
+  await tick(1000)
+  assert.equal(reads.length, 1)
+  // The view moves to a2. Meanwhile another tab stores a1 at 30.
+  await view.rerender({ answerId: 'a2' })
+  storage.set(
+    'contract-metrics-m1-a1-u1-saved',
+    JSON.stringify([metric('a1', 30)])
+  )
+  // Back on a1, the view shows what's stored. Its read is out.
+  await view.rerender({ answerId: 'a1' })
+  assert.equal(payoutOf(view, 'a1'), 30)
+  assert.equal(reads.length, 3)
+  // The refresh's read, from the first visit, lands with a1 at 20.
+  await answerReadAt(0, [row(metric('a1', 20)), row(metric('a2', 5))])
+  assert.equal(payoutOf(view, 'a1'), 30)
+  const other = await mount({ contract: market(), answerId: 'a1' })
+  assert.equal(payoutOf(other, 'a1'), 30)
+})
+
+test("a row a live update set during a view's read stays when the read lands with the row from before it", async () => {
+  const view = await mount({ contract: market() })
+  assert.equal(reads.length, 1)
+  await tick(5)
+  const onBroadcast = subscriptions.get('contract/m1/user-metrics/u1')
+  await act(async () => onBroadcast({ data: { metrics: [metric('a1', 20)] } }))
+  await answerRead([row(metric('a1', 10)), row(metric('a2', 5))])
+  assert.equal(payoutOf(view, 'a1'), 20)
+  assert.equal(payoutOf(view, 'a2'), 5)
+})
+
+test('a read landing after its view closed stores nothing for the next view to start from', async () => {
+  await mount({ contract: market() })
+  assert.equal(reads.length, 1)
+  await act(async () => mounted[mounted.length - 1].unmount())
+  await answerRead([row(metric('a1', 10))])
+  const view = await mount({ contract: market() })
+  assert.deepEqual(view.value ?? [], [])
 })
 
 test('a summary broadcast alone during a read makes it read again', async () => {
@@ -409,10 +528,10 @@ test('a summary broadcast alone during a read makes it read again', async () => 
   await view.rerender({ contract: market(0.6) })
   const onBroadcast = subscriptions.get('contract/m1/user-metrics/u1')
   await act(async () => onBroadcast({ data: { metrics: [metric(null, 50)] } }))
-  await new Promise((resolve) => setTimeout(resolve, 5))
+  await tick(5)
   // The read holds the answer rows from before that trade: it's taken again.
   await answerRead([row(metric('a1', 10)), row(metric('a2', 5))])
-  await new Promise((resolve) => setTimeout(resolve, 20))
+  await tick(20)
   assert.equal(reads.length, 1)
   await answerRead([row(metric('a1', 30)), row(metric('a2', 20))])
   const summary = view.value.find((m) => m.answerId === null)

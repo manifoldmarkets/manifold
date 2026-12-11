@@ -98,8 +98,8 @@ export const replacedAt = (mark: ReplaceMark, by?: object) =>
  * cached copy can reach): its floor. A change at or after the floor may be
  * newer than the read or older, so the read is repeated, starting late enough
  * for its floor to pass that change. Gives up, returning undefined, after
- * `attempts` reads, or as soon as a read lands once cancelled (e.g. the view
- * moved on): it isn't taken again. */
+ * `attempts` reads, or once cancelled (e.g. the view moved on): a read that
+ * lands then isn't used, and none is sent. */
 export const readAfterChanges = async <T>(props: {
   notBefore: number
   maxAgeMs: number
@@ -112,6 +112,10 @@ export const readAfterChanges = async <T>(props: {
   const { maxAgeMs, read, lastChange, attempts = 3, cancelled } = props
   let notBefore = props.notBefore
   for (let attempt = 0; attempt < attempts; attempt++) {
+    // Not sent once cancelled, after waiting for its time too.
+    const wait = notBefore - Date.now()
+    if (wait > 0) await sleep(wait)
+    if (cancelled?.()) return undefined
     const result = await read(notBefore)
     if (cancelled?.()) return undefined
     const changedAt = lastChange()

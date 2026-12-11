@@ -224,6 +224,21 @@ describe('asCancelled', () => {
     expect(asCancelled(reply, shown).amount).toBe(30)
     expect(asCancelled(reply).isCancelled).toBe(true)
   })
+
+  it('keeps an order filled when its last fill came before the cancel', () => {
+    // The reply, read before the cancel was queued, has fewer fills than the
+    // copy shown, which is filled.
+    const reply = order('o', 1, [10], { isCancelled: true })
+    const filled = order('o', 1, [10, 40], { isFilled: true })
+    for (const result of [
+      asCancelled(reply, filled),
+      asCancelled(reply, undefined, filled),
+    ]) {
+      expect(result.isFilled).toBe(true)
+      expect(result.isCancelled).toBe(false)
+      expect(result.amount).toBe(50)
+    }
+  })
 })
 
 describe('combineCopies', () => {

@@ -972,3 +972,186 @@ test("an order a read showed closed doesn't come back to open orders opened agai
   )
   assert.equal(listed(view), '')
 })
+
+test("a read of one account's trades that lands just after a switch back to it, before its list is restored, keeps the other account's trades out", async () => {
+  const t = setup()
+  const bought = bet('T', { createdTime: START + 1000 })
+  const theirs = bet('U', { userId: 'u2', createdTime: START + 500 })
+  const view = await t.tradesView('M', 'u1')
+  await t.land(() => t.reply('bets', []))
+  // u1 buys at 1 s and the broadcast is missed: their trades are read at
+  // 18 s, slowly.
+  await t.at(1)
+  await t.trade('M')
+  await t.at(18)
+  // The view switches to account u2, whose list loads.
+  await t.at(19)
+  await view.show({ userId: 'u2' })
+  await t.land(() => t.reply('bets', [theirs], 19))
+  assert.equal(listed(view), 'U')
+  // It switches back to u1. u1's read lands once React has committed that,
+  // before the list stored for u1 is restored.
+  await t.at(20)
+  await view.showAndPaint({ userId: 'u1' }, () => t.reply('bets', [bought], 18))
+  assert.equal(listed(view), 'T')
+  // So does the next view of u1's trades, starting from what's stored.
+  const other = await t.tradesView('M', 'u1')
+  assert.equal(listed(other), 'T')
+})
+
+test("a cancel the user's trades list neither shows nor takes leaves it as it was", async () => {
+  const t = setup()
+  const view = await t.tradesView('M', 'u1')
+  await t.land(() => t.reply('bets', [bet('T')]))
+  const before = view.value
+  // The signed-in account, u2, cancels its own order on the market.
+  await t.trade('M', [order('O', { userId: 'u2' })])
+  assert.equal(view.value, before)
+})
+
+test('a filled order the user cancels too late shows filled in their trades, not cancelled', async () => {
+  const t = setup()
+  const x = order('X', { createdTime: START + 500 })
+  const view = await t.tradesView('M', 'u1')
+  await t.land(() => t.reply('bets', [x]))
+  // X's last fill is heard first. The cancel's reply, read before the cancel
+  // was queued, holds fewer fills.
+  await t.at(5)
+  await t.land(() =>
+    t.broadcast('contract/M/orders', {
+      bets: [{ ...x, amount: 100, fills: [{ a: 1 }], isFilled: true }],
+    })
+  )
+  await t.trade('M', [{ ...x, isCancelled: true }])
+  assert.equal(listed(view), 'X')
+  assert.equal(view.value[0].isFilled, true)
+})
+
+test('an order a read showed closed stays out of open orders opened again whose load holds an older copy', async () => {
+  const t = setup()
+  const x = order('X', { createdTime: START - 1000 })
+  let view = await t.openOrdersView('M')
+  await t.land(() => t.reply('bets', [x]))
+  // The user trades at 1 s: open orders are read at 18 s, and X is filled by
+  // then.
+  await t.at(1)
+  await t.trade('M')
+  await t.at(18)
+  await t.land(() => t.reply('bets', []))
+  assert.equal(listed(view), '')
+  // The list is closed and opened again; its load gets a cached copy with X
+  // open.
+  await view.close()
+  await t.at(19)
+  view = await t.openOrdersView('M')
+  await t.land(() => t.reply('bets', [x], 19))
+  assert.equal(listed(view), '')
+  // X's fill is broadcast late: the list stays as it is.
+  await t.at(20)
+  await t.land(() =>
+    t.broadcast('contract/M/orders', {
+      bets: [{ ...x, fills: [{ a: 1 }], isFilled: true }],
+    })
+  )
+  assert.equal(listed(view), '')
+})
+
+test("a market's open orders load landing after the view moved to another market stays out of it, and the order's fills still show back on its market", async () => {
+  const t = setup()
+  const x = order('X', { createdTime: START - 1000 })
+  const view = await t.openOrdersView('M')
+  // M's load is slow. The view moves to market N, whose load lands first.
+  await t.at(0.5)
+  await view.show({ marketId: 'N' })
+  await t.land(() => t.reply('bets', [], 0.5))
+  await t.land(() => t.reply('bets', [x], 0))
+  assert.equal(listed(view), '')
+  // The user trades on N: its orders are read at 18 s, and none are open.
+  await t.at(1)
+  await t.trade('N')
+  await t.at(18)
+  await t.land(() => t.reply('bets', [], 18))
+  // Back on M, X loads, then fills in part.
+  await t.at(19)
+  await view.show({ marketId: 'M' })
+  await t.land(() => t.reply('bets', [x], 19))
+  assert.equal(listed(view), 'X')
+  await t.land(() =>
+    t.broadcast('contract/M/orders', {
+      bets: [{ ...x, amount: 10, fills: [{ a: 1 }] }],
+    })
+  )
+  assert.equal(view.value[0].fills.length, 1)
+})
+
+test("an order the user cancelled doesn't come back to open orders opened again when a fill sent before the cancel is broadcast after it", async () => {
+  const t = setup()
+  const x = order('X', { createdTime: START - 1000 })
+  let view = await t.openOrdersView('M')
+  await t.land(() => t.reply('bets', [x]))
+  await t.at(5)
+  await t.trade('M', [{ ...x, isCancelled: true }])
+  assert.equal(listed(view), '')
+  // The list is closed and opened again; its load finds X gone.
+  await view.close()
+  await t.at(6)
+  view = await t.openOrdersView('M')
+  await t.land(() => t.reply('bets', [], 6))
+  // The fill, sent before the cancel, is broadcast after it.
+  await t.at(7)
+  await t.land(() =>
+    t.broadcast('contract/M/orders', { bets: [{ ...x, fills: [{ a: 1 }] }] })
+  )
+  assert.equal(listed(view), '')
+})
+
+test("a second open orders view that still shows an order another view's read removed takes the cancel's reply for it", async () => {
+  const t = setup()
+  const x = order('X', { createdTime: START - 1000 })
+  // One view (e.g. the trade panel) shows X.
+  const first = await t.openOrdersView('M')
+  await t.land(() => t.reply('bets', [x]))
+  // The user trades at 1 s: open orders are read at 18 s. X fills at 5 s,
+  // and nothing hears of it.
+  await t.at(1)
+  await t.trade('M')
+  // A second view opens at 10 s, from memory with X. Its load is a cached
+  // copy from before the fill.
+  await t.at(10)
+  const second = await t.openOrdersView('M')
+  await t.at(10.2)
+  await t.land(() => t.reply('bets', [x], 10))
+  // The read at 18 s finds X gone. The first view takes it; the second can't
+  // place it after its load, and reads again later.
+  await t.at(18)
+  await t.land(() => t.reply('bets', [], 18))
+  assert.equal(listed(first), '')
+  assert.equal(listed(second), 'X')
+  // The user cancels X from the second view. The reply holds it filled.
+  await t.at(20)
+  await t.trade('M', [
+    { ...x, fills: [{ a: 1 }], isFilled: true, isCancelled: true },
+  ])
+  assert.equal(listed(second), '')
+})
+
+test('an order heard filled stays out of open orders opened again whose load holds an older copy', async () => {
+  const t = setup()
+  const x = order('X', { createdTime: START - 1000 })
+  let view = await t.openOrdersView('M')
+  await t.land(() => t.reply('bets', [x]))
+  await t.at(5)
+  await t.land(() =>
+    t.broadcast('contract/M/orders', {
+      bets: [{ ...x, amount: 100, fills: [{ a: 1 }], isFilled: true }],
+    })
+  )
+  assert.equal(listed(view), '')
+  // The list is closed and opened again; its load gets a cached copy with X
+  // open.
+  await view.close()
+  await t.at(6)
+  view = await t.openOrdersView('M')
+  await t.land(() => t.reply('bets', [x], 6))
+  assert.equal(listed(view), '')
+})
