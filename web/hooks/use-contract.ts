@@ -174,9 +174,9 @@ export function useLiveContractWithStatus<C extends Contract = Contract>(
       return next
     })
   )
-  // Not an event handler: live updates call it from their state updates.
-  const recordPatch = useLazyRef(() => (patch: ContractPatch) => {
-    const now = Date.now()
+  // Not an event handler: live updates call it from their state updates,
+  // with when the update arrived.
+  const recordPatch = useLazyRef(() => (patch: ContractPatch, now: number) => {
     const { fields, answers } = changes.current
     const setAnswerFields = (id: string, names: string[]) => {
       const answerFields = answers.get(id) ?? new Map<string, number>()
@@ -195,13 +195,19 @@ export function useLiveContractWithStatus<C extends Contract = Contract>(
   // The market this view shows, as its state setter targets it: both change
   // in the same commit. Undefined once unmounted.
   const viewing = useRef<string>()
+  // The market last committed, kept while unmounted (Strict Mode runs the
+  // effect twice): only a switch to another market resets what's recorded.
+  const lastViewed = useRef(initial.id)
   useSafeLayoutEffect(() => {
     viewing.current = initial.id
-    // Another market: what was recorded for the last one doesn't apply. Its
-    // state counts as a page load.
-    changes.current = noMarketChanges(-Infinity)
-    known.current = new WeakSet<object>()
-    markReplaced(replaced.current, Date.now())
+    if (lastViewed.current !== initial.id) {
+      lastViewed.current = initial.id
+      // Another market: what was recorded for the last one doesn't apply.
+      // The state it restores counts as a page load.
+      changes.current = noMarketChanges(-Infinity)
+      known.current = new WeakSet<object>()
+      markReplaced(replaced.current, Date.now())
+    }
     return () => {
       viewing.current = undefined
     }
@@ -227,6 +233,8 @@ export function useLiveContractWithStatus<C extends Contract = Contract>(
             )
           ),
         lastChange: () => replaced.current.time,
+        // Not taken again for a market the view left.
+        cancelled: () => viewing.current !== marketId,
       })
       const read = result?.value
       // The view may have moved to another market while the read was in

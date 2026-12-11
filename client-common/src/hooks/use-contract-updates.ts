@@ -4,7 +4,7 @@ import { Contract, isMultiCpmmMechanism } from 'common/contract'
 import { Answer } from 'common/answer'
 
 /** What a live update set: top-level fields, fields of answers, or a new
- * answer. */
+ * answer. onPatch gets it with when the update arrived. */
 export type ContractPatch =
   | { fields: string[] }
   | { answers: { id: string; fields: string[] }[] }
@@ -13,19 +13,21 @@ export type ContractPatch =
 export const useContractUpdates = <C extends Contract | Pick<Contract, 'id'>>(
   initial: C,
   setContract: (value: SetStateAction<C>) => void,
-  onPatch?: (patch: ContractPatch) => void
+  onPatch?: (patch: ContractPatch, at: number) => void
 ) => {
   useApiSubscription({
     topics: [`contract/${initial.id}/new-answer`],
     enabled: 'mechanism' in initial && isMultiCpmmMechanism(initial.mechanism),
     onBroadcast: ({ data }) => {
       const answer = data.answer as Answer
+      // As it arrived: React may run the update later.
+      const receivedAt = Date.now()
       setContract((contract) => {
         const answers = 'answers' in contract ? contract.answers : []
         // Already shown, e.g. from a page load: a late broadcast changes
         // nothing.
         if (answers.some((a) => a.id === answer.id)) return contract
-        onPatch?.({ newAnswerId: answer.id })
+        onPatch?.({ newAnswerId: answer.id }, receivedAt)
         return { ...contract, answers: [...answers, answer] }
       })
     },
@@ -38,12 +40,15 @@ export const useContractUpdates = <C extends Contract | Pick<Contract, 'id'>>(
       const newAnswerUpdates = data.answers as (Partial<Answer> & {
         id: string
       })[]
-      onPatch?.({
-        answers: newAnswerUpdates.map(({ id, ...update }) => ({
-          id,
-          fields: Object.keys(update),
-        })),
-      })
+      onPatch?.(
+        {
+          answers: newAnswerUpdates.map(({ id, ...update }) => ({
+            id,
+            fields: Object.keys(update),
+          })),
+        },
+        Date.now()
+      )
       setContract((contract) => {
         return {
           ...contract,
@@ -82,7 +87,7 @@ export const useContractUpdates = <C extends Contract | Pick<Contract, 'id'>>(
   useApiSubscription({
     topics: [`contract/${initial.id}`],
     onBroadcast: ({ data }) => {
-      onPatch?.({ fields: Object.keys(data.contract as object) })
+      onPatch?.({ fields: Object.keys(data.contract as object) }, Date.now())
       setContract((contract) => {
         return { ...contract, ...(data.contract as C) }
       })

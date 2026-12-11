@@ -49,6 +49,18 @@ export const useRefreshAfterOwnTrade = (
   }, [contractId, maxCachedAgeMs])
 }
 
+/** The value as last committed, for a refresh that lands later to check what
+ * the view shows: a render React throws away or hasn't committed yet (e.g. one
+ * that suspended) doesn't change it, as it doesn't change where the view's
+ * state setters write. Set in the same commit as those. */
+export const useCommittedRef = <T>(value: T) => {
+  const ref = useRef(value)
+  useSafeLayoutEffect(() => {
+    ref.current = value
+  })
+  return ref
+}
+
 /** Whether the view is mounted, for a refresh landing after it unmounts: its
  * state setter can still write the state it persists (React can run an
  * update at once), which a later mount restores. Cleared in the same commit

@@ -27,6 +27,7 @@ import {
   usePersistentInMemoryState,
 } from './use-persistent-in-memory-state'
 import {
+  useCommittedRef,
   useIsMountedRef,
   useRefreshAfterOwnTrade,
 } from './use-refresh-after-own-trade'
@@ -82,6 +83,17 @@ const useLiveBetUpdates = <B extends Bet>() => {
 // since its floor may be forgotten.
 const isTooOld = (startedAt: number) =>
   Date.now() - (startedAt - BETS_MAX_AGE_MS) > LIVE_UPDATE_MEMORY_MS
+
+// Orders a read after the user's own trade proved closed (it removed them),
+// and when: a broadcast that arrives late can't bring them back, in any view
+// of their market, one mounted since included.
+const closedByRead = new Map<string, number>()
+const recordClosedByRead = (ids: string[], now: number) => {
+  closedByRead.forEach((time, id) => {
+    if (time < now - LIVE_UPDATE_MEMORY_MS) closedByRead.delete(id)
+  })
+  ids.forEach((id) => closedByRead.set(id, now))
+}
 
 export function useBetsOnce(
   api: (params: APIParams<'bets'>) => Promise<APIResponse<'bets'>>,
@@ -141,8 +153,8 @@ export const useContractBets = (
   }, [optionsKey, enabled, isPageVisible])
 
   const liveUpdates = useLiveBetUpdates<Bet>()
-  const shownKey = useRef(optionsKey)
-  shownKey.current = optionsKey
+  // The list shown, as its state setter targets it.
+  const shownKey = useCommittedRef(optionsKey)
   const mounted = useIsMountedRef()
 
   useApiSubscription({
@@ -234,12 +246,15 @@ export const listenToOrderUpdates = (
       const betUpdates = msg.data.bets as LimitBet[]
       const updates: Bet[] = onUpdates?.(betUpdates) || betUpdates
       const updatesById = new Map(updates.map((bet) => [bet.id, bet]))
-      setNewBets((currentBets) =>
-        currentBets.map((bet) => {
+      setNewBets((currentBets) => {
+        // Orders not shown change nothing: the list keeps its identity.
+        if (!currentBets.some((bet) => updatesById.has(bet.id)))
+          return currentBets
+        return currentBets.map((bet) => {
           const update = updatesById.get(bet.id)
           return update ? combineCopies(update, bet) : bet
         })
-      )
+      })
     },
     enabled,
   })
@@ -336,9 +351,6 @@ export const useUnfilledBets = (
     `unfilled-bets-${contractId}`
   )
 
-  // Orders a read after the user's trade proved closed (it removed them),
-  // and when: a broadcast that arrives late can't bring them back.
-  const closedByRead = useLazyRef(() => new Map<string, number>())
   // Each added copy is combined with the copy shown, so a broadcast that
   // arrives late can't take back fills a read showed.
   const addBets = (newBets: LimitBet[]) => {
@@ -346,7 +358,7 @@ export const useUnfilledBets = (
       const now = Date.now()
       const shownById = new Map((bets ?? []).map((bet) => [bet.id, bet]))
       const added = newBets
-        .filter((bet) => !closedByRead.current.has(bet.id))
+        .filter((bet) => !closedByRead.has(bet.id))
         .map((bet) => combineCopies(bet, shownById.get(bet.id)))
       return sortBy(
         uniqBy([...added, ...(bets ?? [])], 'id'),
@@ -381,8 +393,8 @@ export const useUnfilledBets = (
   }, [enabled, contractId, isPageVisible])
 
   const liveUpdates = useLiveBetUpdates<LimitBet>()
-  const shownContractId = useRef(contractId)
-  shownContractId.current = contractId
+  // The market whose orders are shown, as the state setter targets it.
+  const shownContractId = useCommittedRef(contractId)
   const mounted = useIsMountedRef()
   // The newest read applied, so an older one landing later is dropped.
   const lastApplied = useRef({ contractId: '', startedAt: -Infinity })
@@ -426,6 +438,9 @@ export const useUnfilledBets = (
         read: (readNotBefore) =>
           readBets(JSON.stringify(params), readNotBefore, () => api(params)),
         lastChange: () => lastLoad.current.time,
+        // Not taken again for orders the view no longer shows.
+        cancelled: () =>
+          !mounted.current || shownContractId.current !== readContractId,
       })
       if (!result) return
       const { value, startedAt } = result
@@ -456,15 +471,11 @@ export const useUnfilledBets = (
           // A full page may leave orders out: then none are removed.
           value.length < NON_POINTS_BETS_LIMIT
         )
-        const now = Date.now()
         const nextIds = new Set(next.map((bet) => bet.id))
-        closedByRead.current.forEach((time, id) => {
-          if (time < now - LIVE_UPDATE_MEMORY_MS)
-            closedByRead.current.delete(id)
-        })
-        base.forEach((bet) => {
-          if (!nextIds.has(bet.id)) closedByRead.current.set(bet.id, now)
-        })
+        recordClosedByRead(
+          base.filter((bet) => !nextIds.has(bet.id)).map((bet) => bet.id),
+          Date.now()
+        )
         return next
       })
     }

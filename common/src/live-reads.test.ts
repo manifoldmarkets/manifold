@@ -97,6 +97,15 @@ describe('mergeReadBets', () => {
     expect(merged.fills).toHaveLength(2)
     expect(merged.isCancelled).toBe(true)
   })
+
+  it('takes a live copy further along than the shown and read copies of a bet shown', () => {
+    // A fill broadcast arrived before the order was shown; a load then showed
+    // it unfilled, and the read is a cached copy from before the fill.
+    const shown = [order('o', 1)]
+    const filled = order('o', 1, [25])
+    const [merged] = mergeReadBets(shown, [order('o', 1)], live(filled))
+    expect(merged).toEqual(filled)
+  })
 })
 
 describe('reconcileOpenOrders', () => {

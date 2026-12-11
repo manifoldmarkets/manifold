@@ -15,8 +15,12 @@ const dom = new JSDOM('<body></body>', { url: 'https://manifold.markets/' })
 global.window = dom.window
 global.document = dom.window.document
 global.IS_REACT_ACT_ENVIRONMENT = true
+// The time the loaded modules see: the real time, unless a test holds it.
+let heldNow
+const clock = { now: () => heldNow ?? Date.now() }
 // What the loaded modules may use that a bare vm context lacks.
-const globals = { setTimeout, clearTimeout, console }
+const globals = { setTimeout, clearTimeout, console, Date: clock }
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
 const useEvent = load('client-common/src/hooks/use-event.ts', {
   react: React,
@@ -46,7 +50,7 @@ const contractMetric = load('common/src/contract-metric.ts', {
   lodash,
 })
 const freshRead = load('common/src/util/fresh-read.ts', {}, globals)
-const ownTrades = load('client-common/src/lib/own-trades.ts', {})
+const ownTrades = load('client-common/src/lib/own-trades.ts', {}, globals)
 const schedule = load('common/src/util/own-trade-schedule.ts', {}, globals)
 const refreshAfterOwnTrade = load(
   'client-common/src/hooks/use-refresh-after-own-trade.ts',
@@ -162,6 +166,13 @@ const row = (m) => ({
   answer_id: m.answerId,
 })
 
+// A render that suspends on this waits for good.
+const never = new Promise(() => {})
+function Suspends() {
+  React.use(never)
+  return null
+}
+
 const mounted = []
 async function mount(props) {
   const element = document.createElement('div')
@@ -173,16 +184,25 @@ async function mount(props) {
   })
   mounted.push(root)
   const view = { value: undefined, props, errors }
-  function Probe() {
-    view.value = useAllSavedContractMetrics(
-      view.props.contract,
-      view.props.answerId
-    )
+  function Probe(props) {
+    view.value = useAllSavedContractMetrics(props.contract, props.answerId)
+    // Which render React has committed.
+    view.rendered = props
+    React.useLayoutEffect(() => {
+      view.committed = props
+    })
     return null
   }
+  const tree = (props, suspend = false) =>
+    React.createElement(
+      React.Suspense,
+      { fallback: null },
+      React.createElement(Probe, { ...props, key: 'probe' }),
+      suspend ? React.createElement(Suspends, { key: 'suspends' }) : null
+    )
   const render = async () => {
     try {
-      await act(async () => root.render(React.createElement(Probe)))
+      await act(async () => root.render(tree(view.props)))
     } catch (error) {
       errors.push(error)
     }
@@ -192,6 +212,20 @@ async function mount(props) {
     view.props = { ...view.props, ...next }
     await render()
   }
+  // Renders other props in a transition that suspends: the hook runs with
+  // them, but React commits nothing and keeps the last props.
+  view.showSuspended = async (next) => {
+    global.IS_REACT_ACT_ENVIRONMENT = false
+    try {
+      React.startTransition(() =>
+        root.render(tree({ ...view.props, ...next }, true))
+      )
+      await sleep(50)
+      assert.notEqual(view.rendered, view.committed, 'React committed nothing')
+    } finally {
+      global.IS_REACT_ACT_ENVIRONMENT = true
+    }
+  }
   return view
 }
 
@@ -200,7 +234,11 @@ afterEach(async () => {
   storage.clear()
   reads.splice(0)
   subscriptions.clear()
+  heldNow = undefined
 })
+
+const payoutOf = (view, answerId) =>
+  view.value.find((m) => m.answerId === answerId).payout
 
 test('an answer view mounts signed in with no stored rows', async () => {
   const view = await mount({ contract: market(), answerId: 'a1' })
@@ -296,6 +334,72 @@ test('a read from before a resolution landing last is dropped', async () => {
     assert.deepEqual(view.errors, [])
     assert.equal(view.value.find((m) => m.answerId === 'a1').payout, 0)
   }
+})
+
+test('a read for an answer the view moves back to, in a render that suspends, stays out of the answer it shows', async () => {
+  // The view shows a1; its read is slow.
+  const view = await mount({ contract: market(), answerId: 'a1' })
+  // It moves to a2, whose read lands.
+  await view.rerender({ answerId: 'a2' })
+  await answerReadAt(1, [row(metric('a2', 5))])
+  // A move back to a1 renders, but suspends: React commits nothing.
+  await view.showSuspended({ answerId: 'a1' })
+  // a1's read lands.
+  await answerReadAt(0, [row(metric('a1', 10))])
+  // a2's position, as another view of it starts from it, is still there.
+  const other = await mount({ contract: market(), answerId: 'a2' })
+  assert.deepEqual(
+    other.value.map((m) => [m.answerId, m.payout]),
+    [['a2', 5]]
+  )
+})
+
+test("a view's read landing after another view's newer read of the same position leaves the newer one, shown and stored", async () => {
+  // Views A and B of the same position each read it as they mount.
+  const viewA = await mount({ contract: market() })
+  const viewB = await mount({ contract: market() })
+  assert.equal(reads.length, 2)
+  // B's read, the newer, lands first with a1 at 20; A's, with 10, last.
+  await answerReadAt(1, [row(metric('a1', 20))])
+  await answerReadAt(0, [row(metric('a1', 10))])
+  for (const view of [viewA, viewB]) assert.equal(payoutOf(view, 'a1'), 20)
+  // A third view starts from the position stored.
+  const viewC = await mount({ contract: market() })
+  assert.equal(payoutOf(viewC, 'a1'), 20)
+})
+
+test("a shared read that a view joins after its own newer read, all in one millisecond, can't take the position back", async () => {
+  const start = Date.now()
+  heldNow = start
+  // View A, and its mount read.
+  const viewA = await mount({ contract: market() })
+  await answerRead([row(metric('a1', 10))])
+  // The user trades: A's refresh is due in 1 s.
+  await act(async () => ownTrades.notifyOwnTrade('m1'))
+  const tradedAt = Date.now()
+  // View B mounts 600 ms later, its clock still at the trade: its refresh is
+  // due 1 s from then. Its mount read lands.
+  await sleep(600)
+  const viewBMountedAt = Date.now()
+  const viewB = await mount({ contract: market() })
+  await answerRead([row(metric('a1', 10))])
+  // The clock moves to when the refreshes read: from here, every read starts
+  // in the same millisecond. A's refresh starts the shared read.
+  heldNow = start + 1000
+  await sleep(tradedAt + 1100 - Date.now())
+  assert.equal(reads.length, 1)
+  // B's market resolves, so B reads alone, after the shared read started.
+  const resolved = { ...market(), resolution: 'a1' }
+  await viewB.rerender({ contract: resolved })
+  assert.equal(reads.length, 2)
+  // B's refresh joins the shared read.
+  await sleep(viewBMountedAt + 1300 - Date.now())
+  assert.equal(reads.length, 2)
+  // B's own read lands with the newer position, then the shared one with the
+  // older.
+  await answerReadAt(1, [row(metric('a1', 25))])
+  await answerReadAt(0, [row(metric('a1', 10))])
+  for (const view of [viewA, viewB]) assert.equal(payoutOf(view, 'a1'), 25)
 })
 
 test('a summary broadcast alone during a read makes it read again', async () => {

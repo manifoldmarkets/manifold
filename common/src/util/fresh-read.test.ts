@@ -228,6 +228,25 @@ describe('readAfterChanges', () => {
     ).resolves.toBeUndefined()
     expect(read).toHaveBeenCalledTimes(3)
   })
+
+  it('reads nothing more once cancelled, e.g. the view moved on', async () => {
+    let moved = false
+    const read = jest.fn(async () => {
+      // The view moves on while the read is out, and the state shown changes.
+      moved = true
+      return { value: 'read', startedAt: 100 }
+    })
+    await expect(
+      readAfterChanges({
+        notBefore: 0,
+        maxAgeMs: 0,
+        read,
+        lastChange: () => (moved ? 150 : -Infinity),
+        cancelled: () => moved,
+      })
+    ).resolves.toBeUndefined()
+    expect(read).toHaveBeenCalledTimes(1)
+  })
 })
 
 describe('ReplaceMark', () => {

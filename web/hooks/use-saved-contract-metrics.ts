@@ -3,7 +3,7 @@ import { Contract } from 'common/contract'
 import { Json } from 'common/supabase/schema'
 import { getTopContractMetrics } from 'common/supabase/contract-metrics'
 import { db } from 'web/lib/supabase/db'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { usePersistentLocalState } from './use-persistent-local-state'
 import { useEvent } from 'client-common/hooks/use-event'
 import { useApiSubscription } from 'client-common/hooks/use-api-subscription'
@@ -13,6 +13,7 @@ import { isEqual, uniqBy } from 'lodash'
 import { useBatchedGetter } from 'client-common/hooks/use-batched-getter'
 import { queryHandlers } from 'web/lib/supabase/batch-query-handlers'
 import {
+  useCommittedRef,
   useIsMountedRef,
   useRefreshAfterOwnTrade,
 } from 'client-common/hooks/use-refresh-after-own-trade'
@@ -100,15 +101,20 @@ const recordLiveRows = (
   liveRows.set(marketKey, market)
 }
 
+// A read of a user's rows, numbered in the order the requests started: the
+// views that join one request share its number.
+type MetricsRead = { rows: ContractMetric[]; seq: number }
+let lastMetricsSeq = 0
 // A user's rows for a market, read once for all the views that refresh them
 // after a trade.
-const readMyMetrics = createSharedReader<ContractMetric[]>()
+const readMyMetrics = createSharedReader<MetricsRead>()
 // One answer's rows, if answerId is given.
 const fetchMyMetrics = async (
   userId: string,
   contractId: string,
   answerId?: string
-) => {
+): Promise<MetricsRead> => {
+  const seq = ++lastMetricsSeq
   let query = db
     .from('user_contract_metrics')
     .select('data, margin_loan, loan, user_id, contract_id, answer_id')
@@ -118,7 +124,24 @@ const fetchMyMetrics = async (
   const { data, error } = await query
   // A failed read must not clear the position shown.
   if (error || !data) throw error ?? new Error('No metrics read')
-  return (data as unknown as MetricRow[]).map(decodeMetric)
+  return { rows: (data as unknown as MetricRow[]).map(decodeMetric), seq }
+}
+
+// The newest read applied to each stored position (by user, market and
+// answer), in request order: a view whose read lands after a newer one, its
+// own or another view's, applies that one instead. No view, and no copy it
+// stores, goes back to an older position.
+type AppliedRead = MetricsRead & { startedAt: number }
+const newestReads = new Map<string, AppliedRead>()
+const newestRead = (key: string, read: AppliedRead) => {
+  const forgotten = Date.now() - LIVE_ROW_MEMORY_MS
+  newestReads.forEach((applied, appliedKey) => {
+    if (applied.startedAt < forgotten) newestReads.delete(appliedKey)
+  })
+  const newest = newestReads.get(key)
+  if (newest && newest.seq > read.seq) return newest
+  newestReads.set(key, read)
+  return read
 }
 
 export const useAllSavedContractMetrics = (
@@ -163,13 +186,8 @@ export const useAllSavedContractMetrics = (
       : contract.lastBetTime,
   ])
 
-  // What the latest render shows, for reads that land after it.
-  const shown = useRef({ contract, answerId, userId: user?.id })
-  shown.current = { contract, answerId, userId: user?.id }
-  // The newest read applied, so an older one landing later is dropped. Reads
-  // started in the same millisecond are ordered as they were asked for.
-  const lastApplied = useRef({ key: '', startedAt: -Infinity, order: 0 })
-  const readOrder = useRef(0)
+  // What the view shows, as committed, for reads that land after it.
+  const shown = useCommittedRef({ contract, answerId, userId: user?.id })
 
   const mounted = useIsMountedRef()
 
@@ -182,7 +200,17 @@ export const useAllSavedContractMetrics = (
     const contractId = contract.id
     const readAnswerId = answerId
     const key = `${userId}-${contractId}-${readAnswerId}`
-    const order = ++readOrder.current
+    // Only for the user, market and answer it was for: the view may have
+    // moved on while it was in flight.
+    const isShown = () => {
+      const now = shown.current
+      return (
+        mounted.current &&
+        now.userId === userId &&
+        now.contract.id === contractId &&
+        now.answerId === readAnswerId
+      )
+    }
 
     // A multiple choice market's rows are valued together: its summary is
     // built from its answer rows. A broadcast of the summary alone (after a
@@ -212,26 +240,20 @@ export const useAllSavedContractMetrics = (
         }
       },
       lastChange: liveSummaryTime,
+      cancelled: () => !isShown(),
     })
-    if (!result) return
-    const { value, startedAt } = result
-    // Only for the user, market and answer it was for: the view may have
-    // moved on while it was in flight. A read older than one applied already
-    // is dropped, and one older than the live rows remembered.
-    const now = shown.current
-    const applied = lastApplied.current
+    // A read older than the live rows remembered is dropped.
     if (
-      !mounted.current ||
-      now.userId !== userId ||
-      now.contract.id !== contractId ||
-      now.answerId !== readAnswerId ||
-      (applied.key === key &&
-        (startedAt < applied.startedAt ||
-          (startedAt === applied.startedAt && order <= applied.order))) ||
-      Date.now() - startedAt > LIVE_ROW_MEMORY_MS
+      !result ||
+      !isShown() ||
+      Date.now() - result.startedAt > LIVE_ROW_MEMORY_MS
     )
       return
-    lastApplied.current = { key, startedAt, order }
+    const { rows: value, startedAt } = newestRead(key, {
+      ...result.value,
+      startedAt: result.startedAt,
+    })
+    const now = shown.current
     const belongs = (m: ContractMetric) =>
       m.contractId === contractId &&
       m.userId === userId &&

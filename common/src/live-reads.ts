@@ -26,9 +26,9 @@ export const isFurther = (a: Bet, b: Bet) => {
 }
 
 /** The bets shown, with a read's bets added and the fills and closes it
- * knows of taken (combineCopies). A bet the view doesn't show also takes the
- * copy a live update left (liveCopy), e.g. a fill broadcast for an order whose
- * placement was missed. */
+ * knows of taken (combineCopies). Each bet the read has also takes the copy a
+ * live update left (liveCopy), e.g. a fill broadcast for an order whose
+ * placement was missed, or that arrived before the order was shown. */
 export const mergeReadBets = <B extends Bet>(
   shown: B[],
   read: B[],
@@ -38,7 +38,10 @@ export const mergeReadBets = <B extends Bet>(
   const updates = read.flatMap((bet) => {
     const current = shownById.get(bet.id)
     if (!current) return [combineCopies(bet, liveCopy(bet.id))]
-    const combined = combineCopies(current, bet)
+    const combined = combineCopies(
+      combineCopies(current, bet),
+      liveCopy(bet.id)
+    )
     return combined === current ? [] : [combined]
   })
   if (!updates.length) return shown
