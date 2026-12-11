@@ -160,6 +160,32 @@ describe('createSharedReader cancelled', () => {
     await expect(later).resolves.toBeUndefined()
     expect(read).toHaveBeenCalledTimes(1)
   })
+
+  it('is passed on by readAfterChanges: a caller cancelled behind an older read sends none', async () => {
+    let time = 100
+    const shared = createSharedReader<string>(() => time)
+    const first = deferred<string>()
+    const read = jest.fn(() => first.promise)
+    const earlier = shared('m1', 100, read)
+    await flush()
+    // A later refresh waits behind the read in flight, and its view closes.
+    time = 120
+    let closed = false
+    const later = readAfterChanges({
+      notBefore: 120,
+      maxAgeMs: 0,
+      read: (notBefore, cancelled) => shared('m1', notBefore, read, cancelled),
+      lastChange: () => -Infinity,
+      cancelled: () => closed,
+    })
+    await flush()
+    closed = true
+    time = 130
+    first.resolve('market')
+    await earlier
+    await expect(later).resolves.toBeUndefined()
+    expect(read).toHaveBeenCalledTimes(1)
+  })
 })
 
 describe('createSharedReader start time', () => {
@@ -318,19 +344,26 @@ describe('ReplaceMark', () => {
 })
 
 describe('liveNow', () => {
-  it("doesn't go back when the system clock is set back", () => {
-    const start = Date.now()
-    const now = jest.spyOn(Date, 'now')
+  it('moves with the time elapsed, not the system clock, and never back', () => {
+    const elapsed = performance.now()
+    const wallStart = Date.now()
+    const now = jest.spyOn(performance, 'now')
+    const wall = jest.spyOn(Date, 'now')
     try {
-      now.mockReturnValue(start)
+      now.mockReturnValue(elapsed + 1000)
+      const start = liveNow()
+      // The system clock is corrected a minute ahead, then back.
+      wall.mockReturnValue(wallStart + 60_000)
       expect(liveNow()).toBe(start)
-      // Set back 3 s: the time holds until the clock catches up.
-      now.mockReturnValue(start - 3000)
+      wall.mockReturnValue(wallStart - 60_000)
       expect(liveNow()).toBe(start)
-      now.mockReturnValue(start + 1)
-      expect(liveNow()).toBe(start + 1)
+      now.mockReturnValue(elapsed + 3000)
+      expect(liveNow()).toBe(start + 2000)
+      now.mockReturnValue(elapsed + 2000)
+      expect(liveNow()).toBe(start + 2000)
     } finally {
       now.mockRestore()
+      wall.mockRestore()
     }
   })
 })

@@ -11,16 +11,24 @@ const settled = (promise: Promise<unknown>) =>
     () => undefined
   )
 
+// Time elapsed since the page opened, which a change to the system clock
+// doesn't move. Missing in some runtimes: then the system clock.
+const elapsed =
+  typeof performance !== 'undefined' && typeof performance.now === 'function'
+    ? performance
+    : undefined
+const elapsedOrigin = elapsed ? Date.now() - elapsed.now() : 0
 let latestNow = -Infinity
 
-/** The time reads and live updates are ordered by: Date.now, but never
- * earlier than a time it gave before. A system clock set back (e.g. corrected)
- * would otherwise time a live update before a read already out, which would
- * then replace it. A read waiting for a time waits out the clock's correction
- * too. For comparing these times with each other, not with a wall-clock time
- * such as an order's expiry. */
+/** The time reads and live updates are ordered by: the time elapsed (as a
+ * Date.now from when this module loaded), and never earlier than a time it
+ * gave before. A system clock corrected either way would otherwise time a live
+ * update before a read already out (which would then replace it), or a read
+ * after a live update it can predate. For comparing these times with each
+ * other, not with a wall-clock time such as an order's expiry. */
 export const liveNow = () => {
-  latestNow = Math.max(latestNow, Date.now())
+  const now = elapsed ? elapsedOrigin + elapsed.now() : Date.now()
+  latestNow = Math.max(latestNow, now)
   return latestNow
 }
 

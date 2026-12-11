@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+import { useRef } from 'react'
 
 import { liveNow } from 'common/util/fresh-read'
 import { createTradeRefreshTimer } from 'common/util/own-trade-schedule'
@@ -33,7 +33,10 @@ export const useRefreshAfterOwnTrade = (
     }
   })
 
-  useEffect(() => {
+  // In the commit that moves the view to another market (layout effect): a
+  // timer due before passive effects run would call the refresh for the
+  // market shown now.
+  useSafeLayoutEffect(() => {
     if (!contractId) return
     const delayMs = OWN_TRADE_SETTLE_MS + maxCachedAgeMs
     const timer = createTradeRefreshTimer(

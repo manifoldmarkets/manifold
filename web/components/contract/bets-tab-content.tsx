@@ -128,7 +128,9 @@ export const BetsTabContent = memo(function BetsTabContent(props: {
   }
   const filteredInitialBets = props.bets.filter(passesBetFilters)
   const filteredOlderBets = olderBets.filter(passesBetFilters)
-  const bets = [...filteredInitialBets, ...filteredOlderBets]
+  // A trade can be in both: the page's bets get the user's own trade read
+  // again after it (its broadcast missed) when a page loaded holds it.
+  const bets = uniqBy([...filteredInitialBets, ...filteredOlderBets], 'id')
   listenToOrderUpdates(contract.id, setOlderBets, true)
 
   const oldestBet = minBy(bets, (b) => b.createdTime)

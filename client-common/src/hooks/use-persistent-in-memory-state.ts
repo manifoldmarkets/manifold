@@ -33,10 +33,16 @@ export const usePersistentInMemoryState = <T>(initialValue: T, key: string) => {
  * key: a render with a new key starts from the state stored under it, with
  * no render or update in between still holding the previous key's. Use it
  * when an update merges into what's stored (e.g. a read placed against the
- * list shown), which mustn't merge into another key's. */
+ * list shown), which mustn't merge into another key's. An update is told
+ * when its base is what's stored rather than the state this view showed
+ * (fromStore): another view of the key may have stored it. onRestore is
+ * called before the view takes up what another view stored after it
+ * rendered (see below); also when the store changed by an update of this
+ * view's own not yet rendered. */
 export const useKeyedPersistentInMemoryState = <T>(
   initialValue: T,
-  key: string
+  key: string,
+  onRestore?: () => void
 ) => {
   // With the stored JSON it was parsed from, to tell when another view of the
   // key stores to it.
@@ -47,8 +53,9 @@ export const useKeyedPersistentInMemoryState = <T>(
   const [state, setState] = useState(stored)
   let current = state
   if (state.key !== key) {
-    // React renders again at once, before committing (or drops this render
-    // and the update with it).
+    // React renders again at once, before committing. If it drops this
+    // render instead, it keeps the previous key's state as the next update's
+    // base (see saveState).
     current = stored()
     setState(current)
   }
@@ -57,6 +64,8 @@ export const useKeyedPersistentInMemoryState = <T>(
   // between this view's commit and its effects: the state is taken from the
   // store again once effects run, as usePersistentInMemoryState takes it.
   useEffect(() => {
+    if (store[key] === undefined || store[key] === current.raw) return
+    onRestore?.()
     setState((prev) =>
       prev.key !== key || store[key] === undefined || store[key] === prev.raw
         ? prev
@@ -64,17 +73,28 @@ export const useKeyedPersistentInMemoryState = <T>(
     )
   }, [key])
 
-  const saveState = useEvent((newState: T | ((prevState: T) => T)) => {
-    setState((prev) => {
-      const prevState = prev.key === key ? prev.value : stored().value
-      const updatedState = isFunction(newState) ? newState(prevState) : newState
-      // Unchanged, nothing is stored or rendered again.
-      if (prev.key === key && Object.is(updatedState, prevState)) return prev
-      const raw = JSON.stringify(updatedState)
-      store[key] = raw
-      return { key, value: updatedState, raw }
-    })
-  })
+  const saveState = useEvent(
+    (newState: T | ((prevState: T, fromStore: boolean) => T)) => {
+      setState((prev) => {
+        // A base for another key (e.g. left by a render React dropped): the
+        // update starts from what's stored under its own.
+        const fromStore = prev.key !== key
+        const prevState = fromStore ? stored().value : prev.value
+        const updatedState =
+          typeof newState === 'function'
+            ? (newState as (prevState: T, fromStore: boolean) => T)(
+                prevState,
+                fromStore
+              )
+            : newState
+        // Unchanged, nothing is stored or rendered again.
+        if (!fromStore && Object.is(updatedState, prevState)) return prev
+        const raw = JSON.stringify(updatedState)
+        store[key] = raw
+        return { key, value: updatedState, raw }
+      })
+    }
+  )
 
   return [current.value, saveState] as const
 }

@@ -33,10 +33,14 @@ const reported = []
 console.error = (...args) => reported.push(args.map(String).join(' '))
 
 // The time the hooks see, and their timers. It moves only when a test moves
-// it.
+// it. The time elapsed (performance.now, and timers) and the system clock
+// (Date.now) move together, unless the system clock is corrected.
 const START = 1_800_000_000_000
 function createClock() {
-  let now = START
+  // Milliseconds elapsed since the start.
+  let elapsed = 0
+  // The system clock's correction so far.
+  let corrected = 0
   let lastId = 0
   const timers = new Map()
   // The earliest timer due by `until`; of two due at once, the first set.
@@ -45,36 +49,54 @@ function createClock() {
       [...timers].filter(([, timer]) => timer.at <= until),
       ([, timer]) => timer.at
     )
+  const runDue = (until) => {
+    for (;;) {
+      const due = nextDue(until)
+      if (!due) return
+      const [id, timer] = due
+      timers.delete(id)
+      elapsed = Math.max(elapsed, timer.at)
+      timer.run()
+    }
+  }
+  const toElapsed = (seconds) => Math.round(seconds * 1000)
   return {
-    Date: { now: () => now },
+    Date: { now: () => START + elapsed + corrected },
+    performance: { now: () => elapsed },
     setTimeout: (run, ms) => {
-      timers.set(++lastId, { at: now + Math.max(0, ms || 0), run })
+      timers.set(++lastId, { at: elapsed + Math.max(0, ms || 0), run })
       return lastId
     },
     clearTimeout: (id) => timers.delete(id),
-    seconds: () => (now - START) / 1000,
+    seconds: () => elapsed / 1000,
     // Moves to `seconds` without running the timers due: a background tab,
     // whose timers run late.
     freezeTo(seconds) {
-      now = Math.max(now, START + Math.round(seconds * 1000))
+      elapsed = Math.max(elapsed, toElapsed(seconds))
     },
-    // The system clock is set back, e.g. corrected.
+    // The system clock is set back (forward if negative), e.g. corrected.
     setBack(seconds) {
-      now -= Math.round(seconds * 1000)
+      corrected -= toElapsed(seconds)
+    },
+    // Moves to `seconds` at once, running the timers due by then: e.g.
+    // between a commit and its effects.
+    runDue(seconds) {
+      runDue(toElapsed(seconds))
+      elapsed = Math.max(elapsed, toElapsed(seconds))
     },
     // Moves to `seconds` after the start, running the timers due on the way.
     async moveTo(seconds) {
-      const target = START + Math.round(seconds * 1000)
+      const target = toElapsed(seconds)
       for (;;) {
         await settle()
         const due = nextDue(target)
         if (!due) break
         const [id, timer] = due
         timers.delete(id)
-        now = Math.max(now, timer.at)
+        elapsed = Math.max(elapsed, timer.at)
         timer.run()
       }
-      now = Math.max(now, target)
+      elapsed = Math.max(elapsed, target)
     },
   }
 }
@@ -92,7 +114,13 @@ const API = {
 function setup() {
   const clock = createClock()
   const { setTimeout, clearTimeout } = clock
-  const globals = { Date: clock.Date, setTimeout, clearTimeout, console }
+  const globals = {
+    Date: clock.Date,
+    performance: clock.performance,
+    setTimeout,
+    clearTimeout,
+    console,
+  }
 
   // Requests wait until the test answers them.
   const requests = []
@@ -261,6 +289,8 @@ function setup() {
     at: (seconds) => act(() => clock.moveTo(seconds)),
     // Time passes in a background tab: timers wait.
     freezeTo: (seconds) => clock.freezeTo(seconds),
+    // The timers due by `seconds` run at once, outside act().
+    runDue: (seconds) => clock.runDue(seconds),
     setBack: (seconds) => clock.setBack(seconds),
     // The user's own trade gets its reply (commentReply: a bet in reply to a
     // comment).
@@ -287,7 +317,13 @@ function setup() {
       ),
     openOrdersView: (marketId) =>
       mount(
-        (props) => bets.useUnfilledBets(props.marketId, getBets, isPageVisible),
+        // Shown with { marketId, visible }: the page is visible unless false.
+        (props) =>
+          bets.useUnfilledBets(
+            props.marketId,
+            getBets,
+            () => props.visible !== false
+          ),
         { marketId }
       ),
     // Shown with { userId, marketId }; the market is marketId unless given.
@@ -297,7 +333,7 @@ function setup() {
           bets.useContractBets(
             props.marketId ?? marketId,
             { userId: props.userId, afterTime: 0, ...options },
-            isPageVisible,
+            () => props.visible !== false,
             getBets
           ),
         { userId }
@@ -1415,6 +1451,184 @@ test("a slow open orders load sent before a read after the user's order showed i
   assert.equal(listed(view), 'Z')
 })
 
+test('open orders show the first load when it lands while later loads are out, and not an earlier one after a later one', async () => {
+  const t = setup()
+  const view = await t.openOrdersView('M')
+  // The page is hidden at 1 s and shown again at 2 s: each sends a load.
+  await t.at(1)
+  await view.show({ marketId: 'M', visible: false })
+  await t.at(2)
+  await view.show({ marketId: 'M', visible: true })
+  assert.equal(t.out('bets'), 3)
+  // The first lands while the others are still out.
+  await t.land(() => t.reply('bets', [order('X')]))
+  assert.equal(listed(view), 'X')
+  // The third lands, then the second.
+  await t.land(() => t.reply('bets', [order('X'), order('Y')], 2))
+  assert.equal(listed(view), 'X, Y')
+  await t.land(() => t.reply('bets', [order('X')]))
+  assert.equal(listed(view), 'X, Y')
+})
+
+test("an open orders load sent before the view moved away and back stays out while the new visit's load is out", async () => {
+  const t = setup()
+  const placed = order('Z', { createdTime: START + 3000 })
+  const view = await t.openOrdersView('M')
+  // Every load is slow. The view moves to N at 1 s and back at 2 s.
+  await t.at(1)
+  await view.show({ marketId: 'N' })
+  await t.at(2)
+  await view.show({ marketId: 'M' })
+  // Z is placed at 3 s, and the list hears of it.
+  await t.at(3)
+  await t.land(() => t.broadcast('contract/M/orders', { bets: [placed] }))
+  assert.equal(listed(view), 'Z')
+  // M's first load lands, with the orders as they were at 0 s.
+  await t.at(4)
+  await t.land(() => t.reply('bets', [], 0))
+  assert.equal(listed(view), 'Z')
+  await t.land(() => t.reply('bets', [], 1))
+  await t.land(() => t.reply('bets', [placed], 2))
+  assert.equal(listed(view), 'Z')
+})
+
+test('an order another open orders view stores as a second one moves to its market, before its effects run, takes a fill heard after a read from before', async () => {
+  const t = setup()
+  const placed = order('Z', { createdTime: START + 3500 })
+  const first = await t.openOrdersView('M')
+  const second = await t.openOrdersView('N')
+  // The first view's load is slow. The user trades at 1 s: open orders are
+  // read at 18 s.
+  await t.at(1)
+  await t.trade('M')
+  // At 4 s the second view moves to M, with no orders stored for it. Before
+  // its effects run, the first view hears of Z and stores it.
+  await t.at(4)
+  await second.showAndPaint({ marketId: 'M' }, () =>
+    t.broadcast('contract/M/orders', { bets: [placed] })
+  )
+  assert.equal(listed(first), 'Z')
+  assert.equal(listed(second), 'Z')
+  // The read gets a cached copy from 3 s, without Z.
+  await t.at(18)
+  await t.land(() => t.reply('bets', [], 18))
+  // Z is partly filled at 19 s.
+  await t.at(19)
+  const filled = { ...placed, amount: 40, shares: 80, fills: [{ amount: 40 }] }
+  await t.land(() => t.broadcast('contract/M/orders', { bets: [filled] }))
+  assert.equal(listed(first), 'Z')
+  assert.equal(listed(second), 'Z')
+  assert.equal(second.value[0].amount, 40)
+})
+
+test("the user's trades show an order filled when a load as the page is shown again holds it filled", async () => {
+  const t = setup()
+  const placed = order('X', { createdTime: START + 1000 })
+  const view = await t.tradesView('M', 'u1')
+  await t.land(() => t.reply('bets', []))
+  // The user places X at 1 s and its broadcast is missed: their trades are
+  // read at 18 s.
+  await t.at(1)
+  await t.trade('M')
+  await t.at(18)
+  await t.land(() => t.reply('bets', [placed], 18))
+  assert.equal(listed(view), 'X')
+  // X fills at 19 s and that broadcast is missed too. The page is hidden,
+  // and shown again at 21 s: its load holds X filled.
+  await t.at(20)
+  await view.show({ userId: 'u1', visible: false })
+  await t.at(21)
+  await view.show({ userId: 'u1', visible: true })
+  const filledX = { ...placed, amount: 100, shares: 200, isFilled: true }
+  await t.land(() => t.reply('bets', [filledX], 21))
+  assert.equal(view.value[0].isFilled, true)
+})
+
+test("an order the user's trades hear filled stays out of open orders opened after, whose read holds it open", async () => {
+  const t = setup()
+  const placed = order('X', { createdTime: START + 500 })
+  const trades = await t.tradesView('M', 'u1')
+  await t.land(() => t.reply('bets', [placed]))
+  // The user trades at 1 s. At 15 s their trades hear X filled.
+  await t.at(1)
+  await t.trade('M')
+  await t.at(15)
+  const filledX = { ...placed, amount: 100, shares: 200, isFilled: true }
+  await t.land(() => t.broadcast('contract/M/orders', { bets: [filledX] }))
+  // Open orders open at 16 s; their load is slow. The reads at 18 s (the
+  // trades', then the open orders') get a cached copy from 10 s, with X open.
+  await t.at(16)
+  const book = await t.openOrdersView('M')
+  await t.at(18)
+  assert.equal(t.out('bets'), 3)
+  await t.land(() => t.reply('bets', [placed], 18))
+  await t.land(() => t.reply('bets', [placed], 18))
+  assert.equal(t.out('bets'), 1)
+  assert.equal(listed(book), '')
+  assert.equal(listed(trades), 'X')
+  assert.equal(trades.value[0].isFilled, true)
+})
+
+test("an open orders load sent as the page is shown again, at the same time as the trade's read, stays out once the read showed a fill", async () => {
+  const t = setup()
+  const placed = order('X', { createdTime: START + 500 })
+  const view = await t.openOrdersView('M')
+  await t.land(() => t.reply('bets', [placed]))
+  // The user trades at 1 s: open orders are read at 18 s. The page is
+  // hidden at 1.5 s and shown again at 18 s, as the read starts.
+  await t.at(1)
+  await t.trade('M')
+  await t.at(1.5)
+  await view.show({ marketId: 'M', visible: false })
+  await t.land(() => t.reply('bets', [placed], 1.5))
+  await t.at(18)
+  await view.show({ marketId: 'M', visible: true })
+  assert.equal(t.out('bets'), 2)
+  // The read lands first, with X half filled.
+  const half = { ...placed, amount: 50, shares: 100, fills: [{ amount: 50 }] }
+  await t.land(() => t.reply('bets', [half], 18))
+  assert.equal(view.value[0].amount, 50)
+  // The load lands with a cached copy, X not filled.
+  await t.at(19)
+  await t.land(() => t.reply('bets', [placed], 18))
+  assert.equal(view.value[0].amount, 50)
+})
+
+test("a live price heard just before the system clock jumps forward stays when the trade's read lands with an older one", async () => {
+  const t = setup()
+  const view = await t.marketView(market('M', 0.4))
+  await t.at(0.1)
+  await t.land(() => t.reply('market load', [market('M', 0.4)]))
+  // The user trades at 1 s: the market is read at 4 s.
+  await t.at(1)
+  await t.trade('M')
+  await t.at(3.8)
+  await t.land(() => t.broadcast('contract/M', { contract: { prob: 0.7 } }))
+  // The system clock jumps a minute ahead (corrected). The read gets a
+  // cached copy from 3 s.
+  t.setBack(-60)
+  await t.at(4)
+  await t.land(() => t.reply('market read', [market('M', 0.6)]))
+  assert.equal(shown(view), 'M at 0.7')
+})
+
+test("a trade's read due as the view moves to another market, before effects run, isn't sent for that market", async () => {
+  const t = setup()
+  const [a, b] = [market('A', 0.4), market('B', 0.2)]
+  const view = await t.marketView(a)
+  await t.at(0.1)
+  await t.land(() => t.reply('market load', [a]))
+  // The user trades on A at 1 s: A is read at 4 s.
+  await t.at(1)
+  await t.trade('A')
+  // The view moves to B at 4 s; A's read comes due before effects run.
+  await t.at(3.9)
+  await view.showAndPaint({ market: b }, () => t.runDue(4))
+  await t.at(5)
+  assert.equal(t.out('market read'), 0)
+  assert.equal(shown(view), 'B at 0.2')
+})
+
 test('an order whose cancel is answered as the view moves back to its market, before effects run, goes', async () => {
   const t = setup()
   const x = order('X', { createdTime: START - 1000 })
@@ -1515,4 +1729,121 @@ test("a live price heard after the clock is set back stays when the trade's read
   // The read lands with a copy from before that trade.
   await t.land(() => t.reply('market read', [market('A', 0.6)]))
   assert.equal(shown(view), 'A at 0.7')
+})
+
+test('a read by an open orders view whose last render was dropped keeps an order only another view loaded', async () => {
+  const t = setup()
+  const x = order('X', { createdTime: START - 1000 })
+  const z = order('Z', { userId: 'u2', createdTime: START + 9000 })
+  const w = order('W', { userId: 'u3', createdTime: START + 19_000 })
+  const a = await t.openOrdersView('M')
+  await t.land(() => t.reply('bets', [x]))
+  // The user trades at 1 s: open orders are read again at 18 s. Z is placed
+  // at 9 s and its broadcast is missed. A second view, opened at 10 s, loads
+  // it.
+  await t.at(1)
+  await t.trade('M')
+  await t.at(10)
+  const b = await t.openOrdersView('M')
+  await t.at(10.2)
+  await t.land(() => t.reply('bets', [x, z], 10))
+  assert.equal(listed(a), 'X')
+  assert.equal(listed(b), 'X, Z')
+  // The first view is rendered for N in a transition that suspends: React
+  // commits nothing.
+  await t.at(17)
+  await a.showSuspended({ marketId: 'N' })
+  // The read at 18 s gets a cached copy from 5 s, before Z.
+  await t.at(18.2)
+  await t.land(() => t.reply('bets', [x], 18))
+  // W is placed at 19 s, and the second view hears of it.
+  await t.at(19)
+  await t.land(() => t.broadcast('contract/M/orders', { bets: [w] }))
+  assert.equal(listed(b), 'X, Z, W')
+  // A view opened at 30 s, whose load holds all three, shows them.
+  await t.at(30)
+  const c = await t.openOrdersView('M')
+  await t.land(() => t.reply('bets', [x, z, w], 30))
+  assert.equal(listed(c), 'X, Z, W')
+})
+
+test('an order broadcast for the market shown, after a dropped render for another market, goes into its own list', async () => {
+  const t = setup()
+  const x = order('X', { createdTime: START - 1000 })
+  const y = order('Y', { contractId: 'N', createdTime: START - 500 })
+  const z = order('Z', { createdTime: START + 2000 })
+  // N's orders are in memory from an earlier view.
+  const earlier = await t.openOrdersView('N')
+  await t.land(() => t.reply('bets', [y]))
+  await earlier.close()
+  const view = await t.openOrdersView('M')
+  await t.land(() => t.reply('bets', [x]))
+  // Rendered for N in a transition that suspends: React commits nothing.
+  await t.at(1)
+  await view.showSuspended({ marketId: 'N' })
+  await t.at(2)
+  await t.land(() => t.broadcast('contract/M/orders', { bets: [z] }))
+  // New views start from what's stored for each market.
+  const other = await t.openOrdersView('M')
+  assert.equal(listed(other), 'X, Z')
+  const otherN = await t.openOrdersView('N')
+  assert.equal(listed(otherN), 'Y')
+})
+
+test('a trade broadcast for the account shown, after a dropped render for another account, goes into its own list', async () => {
+  const t = setup()
+  const mine = bet('T', { createdTime: START + 500 })
+  const theirs = bet('U', { userId: 'u2', createdTime: START + 100 })
+  const more = bet('V', { createdTime: START + 2000 })
+  // u2's trades are in memory from an earlier view.
+  const earlier = await t.tradesView('M', 'u2')
+  await t.land(() => t.reply('bets', [theirs]))
+  await earlier.close()
+  const view = await t.tradesView('M', 'u1')
+  await t.land(() => t.reply('bets', [mine]))
+  // Rendered for u2 in a transition that suspends: React commits nothing.
+  await t.at(1)
+  await view.showSuspended({ userId: 'u2' })
+  await t.at(2)
+  await t.land(() => t.broadcast('contract/M/new-bet', { bets: [more] }))
+  // New views start from what's stored for each account.
+  const other = await t.tradesView('M', 'u1')
+  assert.equal(listed(other), 'T, V')
+  const otherU2 = await t.tradesView('M', 'u2')
+  assert.equal(listed(otherU2), 'U')
+})
+
+test('a read from before a move back, landing between its commit and effects, keeps an order another view stored meanwhile', async () => {
+  const t = setup()
+  const x = order('X', { createdTime: START - 1000 })
+  const z = order('Z', { createdTime: START + 19_000 })
+  const w = order('W', { createdTime: START + 21_000 })
+  const a = await t.openOrdersView('M')
+  const b = await t.openOrdersView('M')
+  await t.land(
+    () => t.reply('bets', [x]),
+    () => t.reply('bets', [x])
+  )
+  // The user trades at 1 s: open orders are read again at 18 s, slowly.
+  await t.at(1)
+  await t.trade('M')
+  await t.at(18)
+  // The first view moves to N at 18.5 s. Z is placed on M at 19 s, and only
+  // the second view hears of it.
+  await t.at(18.5)
+  await a.show({ marketId: 'N' })
+  await t.at(19)
+  await t.land(() => t.broadcast('contract/M/orders', { bets: [z] }))
+  assert.equal(listed(b), 'X, Z')
+  // The first view moves back at 20 s. The read from 18 s, from before Z,
+  // lands once React has committed that, before its effects run.
+  await t.at(20)
+  await a.showAndPaint({ marketId: 'M' }, () => t.reply('bets', [x], 18))
+  assert.equal(listed(a), 'X, Z')
+  // W is placed at 21 s: both views show it, with Z.
+  await t.at(21)
+  await t.land(() => t.broadcast('contract/M/orders', { bets: [w] }))
+  assert.equal(listed(b), 'X, Z, W')
+  const c = await t.openOrdersView('M')
+  assert.equal(listed(c), 'X, Z, W')
 })

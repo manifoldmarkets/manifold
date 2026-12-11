@@ -161,11 +161,15 @@ export const useContractBets = (
 
   // For the options shown (useEvent): a broadcast handler subscribed under
   // earlier options (e.g. another account's) adds to this list, and keeps
-  // only the bets it takes.
+  // only the bets it takes. Each is combined with the copy shown, so a load
+  // that holds an order filled shows it filled, and an older copy can't take
+  // back fills or a close shown already.
   const addBets = useEvent((bets: Bet[]) => {
     setNewBets((currentBets) => {
+      const shownById = new Map(currentBets.map((bet) => [bet.id, bet]))
+      const added = bets.map((bet) => combineCopies(bet, shownById.get(bet.id)))
       const uniqueBets = sortBy(
-        uniqBy([...currentBets, ...bets], 'id'),
+        uniqBy([...added, ...currentBets], 'id'),
         'createdTime'
       )
       return uniqueBets.filter(listed)
@@ -285,6 +289,9 @@ export const listenToOrderUpdates = (
     topics: [`contract/${contractId}/orders`],
     onBroadcast: (msg) => {
       const betUpdates = msg.data.bets as LimitBet[]
+      // Shared with the open orders lists (one mounted later included): a
+      // cached read can still hold the order open.
+      recordClosed(betUpdates.filter(isClosed).map((bet) => bet.id))
       const updates: Bet[] = onUpdates?.(betUpdates) || betUpdates
       const updatesById = new Map(updates.map((bet) => [bet.id, bet]))
       setNewBets((currentBets) => {
@@ -393,9 +400,16 @@ export const useUnfilledBets = (
   // another market goes into that market's stored orders, not the previous
   // market's.
   const storeKey = `unfilled-bets-${contractId}`
+  // When a page load, or a read after the user's own trade, last replaced
+  // the orders shown: a read whose floor is earlier can't be placed against
+  // it.
+  const lastLoad = useLazyRef(() => createReplaceMark(-Infinity))
+  // Orders another view stored after this one rendered (e.g. between its
+  // commit and effects) are taken up like orders restored from memory (see
+  // below): a read from before is taken again.
   const [bets, setBets] = useKeyedPersistentInMemoryState<
     LimitBet[] | undefined
-  >(undefined, storeKey)
+  >(undefined, storeKey, () => markReplaced(lastLoad.current, liveNow()))
 
   // Each added copy is combined with the copy shown, so a broadcast that
   // arrives late can't take back fills a read showed. Only the shown
@@ -418,10 +432,6 @@ export const useUnfilledBets = (
   const isPageVisible = useIsPageVisible()
   const params = { contractId, kinds: 'open-limit', order: 'asc' } as const
 
-  // When a page load, or a read after the user's own trade, last replaced
-  // the orders shown: a read whose floor is earlier can't be placed against
-  // it.
-  const lastLoad = useLazyRef(() => createReplaceMark(-Infinity))
   // Orders restored from memory (the list mounted again, or the view back on
   // a market) may be any age, and the live updates since may be missed: like
   // a page load. Marked as they're shown, so a read from before is taken
@@ -438,33 +448,41 @@ export const useUnfilledBets = (
   const mounted = useIsMountedRef()
   // The newest read applied, so an older one landing later is dropped.
   const lastApplied = useRef({ contractId: '', startedAt: -Infinity })
-  // The latest load sent. An earlier one can land after newer orders showed,
-  // e.g. one from before the view moved to another market and back.
-  const latestLoad = useRef(0)
+  // Loads apply in the order sent: one sent before a load already shown, or
+  // before the view moved to another market and back, is dropped. An earlier
+  // one still shows while a later one is out.
+  const loads = useRef({ sent: 0, shown: 0, visitStart: 0, contractId: '' })
 
   useEffect(() => {
+    const order = loads.current
+    if (order.contractId !== contractId) {
+      order.contractId = contractId
+      order.visitStart = order.sent + 1
+    }
     if (!enabled) return
     const loadContractId = contractId
-    const load = ++latestLoad.current
+    const load = ++order.sent
     const startedAt = liveNow()
     api(params).then(
       // Reset bets instead of adding to existing, since we want to exclude those recently filled/cancelled.
       (bets) => {
-        // Only the latest load, for the market shown: the view may have
-        // moved on.
+        // For the market shown (the view may have moved on), in order.
         if (
           !mounted.current ||
           shownContractId.current !== loadContractId ||
-          load !== latestLoad.current
+          load < order.visitStart ||
+          load <= order.shown
         )
           return
-        // A read after the user's own trade that started later was shown.
+        // A read after the user's own trade that started later (or at the
+        // same time: no older) was shown.
         const applied = lastApplied.current
         if (
           applied.contractId === loadContractId &&
-          applied.startedAt > startedAt
+          applied.startedAt >= startedAt
         )
           return
+        order.shown = load
         markReplaced(lastLoad.current, liveNow())
         setBets(stillOpen(bets as LimitBet[], Date.now()))
       }
@@ -541,7 +559,7 @@ export const useUnfilledBets = (
       // lands is taken again, even if React hasn't run this update yet.
       const update = {}
       markReplaced(lastLoad.current, liveNow(), update)
-      setBets((shown) => {
+      setBets((shown, fromStore) => {
         // A page load since this one was checked may be newer.
         if (replacedAt(lastLoad.current, update) >= startedAt - BETS_MAX_AGE_MS)
           return shown
@@ -555,8 +573,10 @@ export const useUnfilledBets = (
           value as LimitBet[],
           liveUpdates.liveCopySince(startedAt),
           Date.now(),
-          // A full page may leave orders out: then none are removed.
-          value.length < NON_POINTS_BETS_LIMIT
+          // A full page may leave orders out: then none are removed. Nor
+          // from orders taken from memory, which another view may have
+          // stored: this view can't place the read against them.
+          value.length < NON_POINTS_BETS_LIMIT && !fromStore
         )
         // The market's orders the read left out are closed.
         const nextIds = new Set(next.map((bet) => bet.id))
