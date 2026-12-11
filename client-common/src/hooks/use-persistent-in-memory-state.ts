@@ -73,8 +73,14 @@ export const useKeyedPersistentInMemoryState = <T>(
     )
   }, [key])
 
+  // With local, the update is this view's alone: nothing is stored (e.g. to
+  // drop what it shows without storing its list over a newer one another
+  // view stored).
   const saveState = useEvent(
-    (newState: T | ((prevState: T, fromStore: boolean) => T)) => {
+    (
+      newState: T | ((prevState: T, fromStore: boolean) => T),
+      options?: { local?: boolean }
+    ) => {
       setState((prev) => {
         // A base for another key (e.g. left by a render React dropped): the
         // update starts from what's stored under its own.
@@ -90,13 +96,26 @@ export const useKeyedPersistentInMemoryState = <T>(
         // Unchanged, nothing is stored or rendered again.
         if (!fromStore && Object.is(updatedState, prevState)) return prev
         const raw = JSON.stringify(updatedState)
-        store[key] = raw
+        if (!options?.local) store[key] = raw
         return { key, value: updatedState, raw }
       })
     }
   )
 
   return [current.value, saveState] as const
+}
+
+/** Updates what's stored under key, if anything, from its latest value. Views
+ * of the key take it up when they next restore it. */
+export const updatePersistentInMemoryState = <T>(
+  key: string,
+  update: (value: T) => T
+) => {
+  const raw: string | undefined = store[key]
+  if (raw === undefined) return
+  const value = safeJsonParse(raw) as T
+  const next = update(value)
+  if (!Object.is(next, value)) store[key] = JSON.stringify(next)
 }
 
 // Whether a state is stored under key, so a hook mounting with it restores it.

@@ -26,6 +26,7 @@ import { useEvent } from './use-event'
 import { useLazyRef } from './use-lazy-ref'
 import {
   hasPersistentInMemoryState,
+  updatePersistentInMemoryState,
   useKeyedPersistentInMemoryState,
   usePersistentInMemoryState,
 } from './use-persistent-in-memory-state'
@@ -115,9 +116,10 @@ const recordClosed = (ids: string[]) => {
 // mounted to hear it.
 onOwnTrade((trade) => recordClosed((trade.bets ?? []).map((bet) => bet.id)))
 const isClosed = (bet: Bet) => !!(bet.isFilled || bet.isCancelled)
-// Orders a list of bets holds filled or cancelled (a read, a load or a
-// broadcast): closed, whatever an open orders list's cached read holds.
-const recordClosedOrders = (bets: Bet[]) =>
+/** Orders a list of bets holds filled or cancelled (a read, a load or a
+ * broadcast, e.g. a page of trade history): closed, whatever an open orders
+ * list's cached read holds. */
+export const recordClosedOrders = (bets: Bet[]) =>
   recordClosed(
     bets
       .filter((bet) => bet.limitProb !== undefined && isClosed(bet))
@@ -158,6 +160,7 @@ export function useBetsOnce(
   useEffectCheckEquality(() => {
     const requestId = ++latestRequest.current
     api(options ?? {}).then((bets) => {
+      recordClosedOrders(bets)
       if (requestId === latestRequest.current) setBets(bets)
     })
   }, [options])
@@ -202,15 +205,20 @@ export const useContractBets = (
     `${optionsKey}-bets`
   )
 
+  const liveUpdates = useLiveBetUpdates<Bet>()
+
   // For the options shown (useEvent): a broadcast handler subscribed under
   // earlier options (e.g. another account's) adds to this list, and keeps
-  // only the bets it takes. Each is combined with the copy shown
-  // (mergeReadBets), so a load that holds an order filled shows it filled,
-  // an older copy can't take back fills or a close shown already, and a
-  // load that changes nothing keeps the list and its bets as they were.
+  // only the bets it takes. Each is combined with the copy shown and the one
+  // a live update left (mergeReadBets), so a load that holds an order filled
+  // shows it filled, an older copy can't take back fills or a close shown
+  // or heard already, and a load that changes nothing keeps the list and its
+  // bets as they were.
   const addBets = useEvent((bets: Bet[]) => {
     recordClosedOrders(bets)
-    setNewBets((currentBets) => mergeListed(currentBets, bets, () => undefined))
+    setNewBets((currentBets) =>
+      mergeListed(currentBets, bets, liveUpdates.liveCopy)
+    )
   })
 
   const isPageVisible = useIsPageVisible()
@@ -221,7 +229,6 @@ export const useContractBets = (
     }
   }, [optionsKey, enabled, isPageVisible])
 
-  const liveUpdates = useLiveBetUpdates<Bet>()
   // The list shown, as its state setter targets it.
   const shownKey = useCommittedRef(optionsKey)
   const mounted = useIsMountedRef()
@@ -238,7 +245,13 @@ export const useContractBets = (
 
   listenToOrderUpdates(
     contractId,
-    (update) => setNewBets(update),
+    // Filtered as updated: a filter can depend on a bet's progress (e.g.
+    // open orders only).
+    (update) =>
+      setNewBets((currentBets) => {
+        const next = typeof update === 'function' ? update(currentBets) : update
+        return next.every(listed) ? next : next.filter(listed)
+      }),
     enabled,
     liveUpdates.record
   )
@@ -484,18 +497,33 @@ export const useUnfilledBets = (
     markReplaced(lastLoad.current, liveNow())
     setBets((shown) => shown && stillOpen(shown, Date.now()))
   }, [storeKey])
-  // An order learnt closed elsewhere (e.g. by the user's trades list) goes.
-  useEffect(() => {
-    const listener = () =>
-      setBets((shown, fromStore) => {
-        if (fromStore) markReplaced(lastLoad.current, liveNow())
-        return shown && stillOpen(shown, Date.now())
-      })
+  // An order learnt closed elsewhere (e.g. by the user's trades list) goes:
+  // from the market's stored orders, as last stored (another view may have
+  // stored since this one did), and from what this view shows, without
+  // storing its list over those. Listened to from the commit that shows the
+  // orders, and checked then: one learnt before effects run isn't missed.
+  useSafeLayoutEffect(() => {
+    const listener = () => {
+      updatePersistentInMemoryState<LimitBet[] | undefined>(
+        storeKey,
+        (stored) => stored && stillOpen(stored, Date.now())
+      )
+      setBets(
+        (shown, fromStore) => {
+          if (fromStore) markReplaced(lastLoad.current, liveNow())
+          return shown && stillOpen(shown, Date.now())
+        },
+        { local: true }
+      )
+    }
+    // One learnt since this render, if any: only then, as an update here
+    // runs effects early.
+    if (bets && stillOpen(bets, Date.now()) !== bets) listener()
     closedListeners.add(listener)
     return () => {
       closedListeners.delete(listener)
     }
-  }, [])
+  }, [storeKey])
   const liveUpdates = useLiveBetUpdates<LimitBet>()
   // The market whose orders are shown, as the state setter targets it.
   const shownContractId = useCommittedRef(contractId)

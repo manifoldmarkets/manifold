@@ -337,6 +337,12 @@ export function AuthProvider(props: {
   // the listener can still hold the previous account; applying it would put
   // that account back over the new one (and toast the balance difference as a
   // payment).
+  // The last balance change toasted: from which user, to what balances.
+  const lastToast = useRef<{
+    from: User
+    balance: number
+    cashBalance: number
+  }>()
   const takeLiveUser = useEvent((liveUser: User | null | undefined) => {
     if (
       !authLoaded ||
@@ -348,8 +354,19 @@ export function AuthProvider(props: {
       return
     const balanceChange = liveUser.balance - user.balance
     const cashBalanceChange = liveUser.cashBalance - user.cashBalance
-
-    if (balanceChange > 0 || cashBalanceChange > 0) {
+    // Once per change: the read's callback and the sync below can both see
+    // the same one before the context's user is updated.
+    const toasted = lastToast.current
+    const shown =
+      toasted?.from === user &&
+      toasted.balance === liveUser.balance &&
+      toasted.cashBalance === liveUser.cashBalance
+    if ((balanceChange > 0 || cashBalanceChange > 0) && !shown) {
+      lastToast.current = {
+        from: user,
+        balance: liveUser.balance,
+        cashBalance: liveUser.cashBalance,
+      }
       showToast(balanceChange, cashBalanceChange)
     }
     setUser(liveUser)

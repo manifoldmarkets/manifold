@@ -1,6 +1,9 @@
 import { Menu, MenuItem, MenuItems, Transition } from '@headlessui/react'
 import { ChevronDownIcon, PencilIcon, XIcon } from '@heroicons/react/solid'
-import { listenToOrderUpdates } from 'client-common/hooks/use-bets'
+import {
+  listenToOrderUpdates,
+  recordClosedOrders,
+} from 'client-common/hooks/use-bets'
 import { useEvent } from 'client-common/hooks/use-event'
 import { usePersistentInMemoryState } from 'client-common/hooks/use-persistent-in-memory-state'
 import clsx from 'clsx'
@@ -200,6 +203,8 @@ export const BetsTabContent = memo(function BetsTabContent(props: {
       // filters show. Report more so the loader carries on.
       if (filtersEpochRef.current !== epoch) return true
 
+      // Orders it holds closed are closed for open orders lists too.
+      recordClosedOrders(newBets)
       if (newBets.length > 0) {
         setOlderBets((bets) => uniqBy([...bets, ...newBets], (b) => b.id))
         return true

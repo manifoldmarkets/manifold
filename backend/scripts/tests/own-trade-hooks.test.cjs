@@ -240,6 +240,13 @@ async function mount(props) {
   mounted.push(root)
   const view = { value: undefined, props, errors }
   function Probe(props) {
+    // Runs before the hook's own effects: something that lands after a
+    // commit, before those effects run.
+    React.useEffect(() => {
+      const beforeEffects = view.beforeEffects
+      view.beforeEffects = undefined
+      beforeEffects?.()
+    })
     view.value = useAllSavedContractMetrics(props.contract, props.answerId)
     // Which render React has committed.
     view.rendered = props
@@ -627,4 +634,53 @@ test('a reload that finds the user unchanged still passes the user it read to th
   await act(async () => otherRoot.render(React.createElement(Profile)))
   await settle()
   assert.deepEqual(heard, [100, 100])
+})
+
+test('a position that changes as a new price commits, before the rows are valued at it, stays', async () => {
+  const view = await mount({ contract: market() })
+  await answerRead([row(metric('a1', 10))])
+  // A new price commits. Before the effect that values the rows at it runs,
+  // the position changes to 90 (e.g. the read after the user's trade lands;
+  // here a live update).
+  const onBroadcast = subscriptions.get('contract/m1/user-metrics/u1')
+  view.beforeEffects = () =>
+    onBroadcast({ data: { metrics: [metric('a1', 90)] } })
+  await view.rerender({ contract: market(0.6) })
+  assert.equal(view.beforeEffects, undefined, 'it changed before the effects')
+  assert.equal(payoutOf(view, 'a1'), 90)
+  // As stored: a view mounted after starts from it.
+  const later = await mount({ contract: market(0.6) })
+  assert.equal(payoutOf(later, 'a1'), 90)
+})
+
+const { useStateCheckEquality } = load(
+  'web/hooks/use-state-check-equality.ts',
+  {
+    react: React,
+    lodash,
+  }
+)
+
+test('a state set equal to the one rendered still applies after a different one React has not rendered yet', async () => {
+  // E.g. the signed-in user: a token refresh sets M$110, then a later read
+  // finds M$100, as rendered, before React renders again.
+  const seen = {}
+  function Probe() {
+    const [state, set] = useStateCheckEquality({ balance: 100 })
+    seen.state = state
+    seen.set = set
+    return null
+  }
+  const root = createRoot(document.createElement('div'))
+  mounted.push(root)
+  await act(async () => root.render(React.createElement(Probe)))
+  await act(async () => {
+    seen.set({ balance: 110 })
+    seen.set({ balance: 100 })
+  })
+  assert.deepEqual(seen.state, { balance: 100 })
+  // A set equal to the state, with nothing pending, renders nothing.
+  const before = seen.state
+  await act(async () => seen.set({ balance: 100 }))
+  assert.equal(seen.state, before)
 })

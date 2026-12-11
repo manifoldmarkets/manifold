@@ -65,6 +65,15 @@ const metricKey = (
 
 // Valuing an answer's rows adds a market summary row: a view of one answer
 // stores only that answer's rows.
+// Whether a row is the position's: the market's, the user's, and the
+// answer's if one is given.
+const belongsTo =
+  (contractId: string, userId: string | undefined, answerId?: string) =>
+  (m: ContractMetric) =>
+    m.contractId === contractId &&
+    m.userId === userId &&
+    (!answerId || m.answerId === answerId)
+
 const ownRows = (
   metrics: ContractMetric[] | undefined,
   answerId: string | undefined
@@ -202,10 +211,7 @@ export const useAllSavedContractMetrics = (
   // still be the previous key's: never show, value or store those.
   const userId = user?.id
   const savedMetrics = useMemo(() => {
-    const belongs = (m: ContractMetric) =>
-      m.contractId === contract.id &&
-      m.userId === userId &&
-      (!answerId || m.answerId === answerId)
+    const belongs = belongsTo(contract.id, userId, answerId)
     return storedMetrics?.every(belongs)
       ? storedMetrics
       : storedMetrics?.filter(belongs)
@@ -222,10 +228,17 @@ export const useAllSavedContractMetrics = (
     return metricsByContract[atContract.id] as ContractMetric[] | undefined
   }
   useEffect(() => {
-    if (userId)
-      setSavedMetrics(
-        ownRows(updateMetricsWithNewProbs(savedMetrics ?? []), answerId)
+    if (!userId) return
+    const atContract = contract
+    const belongs = belongsTo(atContract.id, userId, answerId)
+    // The latest rows, revalued: a read may have stored newer ones since
+    // this render (e.g. the position after the user's trade).
+    setSavedMetrics((stored) =>
+      ownRows(
+        updateMetricsWithNewProbs(stored?.filter(belongs) ?? [], atContract),
+        answerId
       )
+    )
   }, [
     'answers' in contract
       ? JSON.stringify(contract.answers)
