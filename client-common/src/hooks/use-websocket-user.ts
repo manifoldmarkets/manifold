@@ -6,6 +6,7 @@ import { useState } from 'react'
 import { FullUser } from 'common/api/user-types'
 import { PrivateUser } from 'common/user'
 import { SUPPORTER_ENTITLEMENT_IDS } from 'common/supporter-config'
+import { isEqual } from 'lodash'
 
 type UserUpdate = Partial<User> & { id: string }
 
@@ -136,9 +137,16 @@ export const useWebsocketUser = (
 ) => {
   const [user, setUser] = useState<User | null | undefined>()
 
+  // Unchanged, the user keeps its identity, so its consumers don't render
+  // again: a reload after every trade mostly confirms what's shown.
   const applyUpdate = (update: UserUpdate) => {
     setUser((prevUser) =>
-      prevUser?.id === update.id ? { ...prevUser, ...update } : prevUser
+      prevUser?.id !== update.id ||
+      Object.entries(update).every(([key, value]) =>
+        isEqual(prevUser[key as keyof User], value)
+      )
+        ? prevUser
+        : { ...prevUser, ...update }
     )
   }
 
@@ -164,8 +172,10 @@ export const useWebsocketUser = (
       const result = await refreshUserEntitlements(id, getFullUserById)
       // Only the latest fetch counts, so an earlier one landing late can't
       // overwrite it.
-      if (fetchId === latestFetch.current)
-        setUser({ ...result, ...changes.since })
+      if (fetchId === latestFetch.current) {
+        const next = { ...result, ...changes.since }
+        setUser((prevUser) => (isEqual(prevUser, next) ? prevUser : next))
+      }
     } finally {
       changes.stop()
     }
