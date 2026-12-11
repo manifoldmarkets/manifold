@@ -1,4 +1,4 @@
-import { createSharedReader, readAfterLiveUpdates } from './fresh-read'
+import { createSharedReader, readAfterChanges } from './fresh-read'
 
 const deferred = <T>() => {
   let resolve!: (value: T) => void
@@ -145,77 +145,78 @@ describe('createSharedReader start time', () => {
   })
 })
 
-describe('readAfterLiveUpdates', () => {
-  it('returns a read when no live update landed in its window', async () => {
+describe('createSharedReader notBefore', () => {
+  it('treats a time that is not a number as any time', async () => {
+    const shared = createSharedReader<number>(() => 100)
+    const result = await shared('m', NaN, async () => 1)
+    expect(result).toEqual({ value: 1, startedAt: 100 })
+  })
+})
+
+describe('readAfterChanges', () => {
+  it('returns a read whose floor is past the last change', async () => {
     const read = jest.fn(async (notBefore: number) => ({
       value: notBefore,
       startedAt: notBefore + 100,
     }))
     await expect(
-      readAfterLiveUpdates({
+      readAfterChanges({
         notBefore: 5000,
         maxAgeMs: 2000,
         read,
         // Before 5100 - 2000: a cached copy includes it.
-        lastLiveUpdate: () => 3099,
+        lastChange: () => 3099,
       })
     ).resolves.toEqual({ value: 5000, startedAt: 5100 })
     expect(read).toHaveBeenCalledTimes(1)
   })
 
-  it('reads again, past the cache age, after a live update in the window', async () => {
-    let time = 5100
-    let lastLiveUpdate = 0
+  it('reads again, late enough to pass a change at or after the floor', async () => {
+    let lastChange = -Infinity
     const reads: number[] = []
-    const result = await readAfterLiveUpdates({
+    const result = await readAfterChanges({
       notBefore: 5000,
       maxAgeMs: 2000,
       read: async (notBefore) => {
         reads.push(notBefore)
-        const startedAt = Math.max(time, notBefore)
-        // A broadcast lands during the first read only.
-        if (reads.length === 1) lastLiveUpdate = 3100
-        time = startedAt + 100
-        return { value: `read ${reads.length}`, startedAt }
+        // A page load lands during the first read only.
+        if (reads.length === 1) lastChange = 3100
+        return { value: `read ${reads.length}`, startedAt: notBefore + 100 }
       },
-      lastLiveUpdate: () => lastLiveUpdate,
-      now: () => time,
+      lastChange: () => lastChange,
     })
     expect(result?.value).toBe('read 2')
-    // Started after every update seen, and past a cached copy's age.
-    expect(reads).toEqual([5000, 5200 + 2000])
+    // The change at 3100 is at the first read's floor (5100 - 2000): the
+    // second read starts once its floor is past it.
+    expect(reads).toEqual([5000, 3100 + 2000 + 1])
   })
 
-  it('treats an update at the window start as possibly newer', async () => {
-    let time = 1000
-    const read = jest.fn(async () => ({ value: 'read', startedAt: time }))
-    const result = await readAfterLiveUpdates({
-      notBefore: 1000,
-      maxAgeMs: 0,
-      read,
-      lastLiveUpdate: () => 1000,
-      now: () => (time += 10),
+  it('waits for the floor to pass a recent change', async () => {
+    const reads: number[] = []
+    await readAfterChanges({
+      notBefore: 0,
+      maxAgeMs: 2000,
+      read: async (notBefore) => {
+        reads.push(notBefore)
+        return { value: 1, startedAt: Math.max(notBefore, 100) }
+      },
+      lastChange: () => 50,
     })
-    expect(read).toHaveBeenCalledTimes(2)
-    expect(result?.value).toBe('read')
+    expect(reads).toEqual([0, 2051])
   })
 
-  it('gives up while live updates keep landing', async () => {
+  it('gives up while changes keep landing', async () => {
     let time = 0
-    let lastLiveUpdate = 0
     const read = jest.fn(async () => {
-      const startedAt = time
       time += 50
-      lastLiveUpdate = time
-      return { value: 'read', startedAt }
+      return { value: 'read', startedAt: time }
     })
     await expect(
-      readAfterLiveUpdates({
+      readAfterChanges({
         notBefore: 0,
         maxAgeMs: 0,
         read,
-        lastLiveUpdate: () => lastLiveUpdate,
-        now: () => time,
+        lastChange: () => time,
         attempts: 3,
       })
     ).resolves.toBeUndefined()

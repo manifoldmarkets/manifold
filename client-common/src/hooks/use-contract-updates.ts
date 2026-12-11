@@ -3,14 +3,24 @@ import { useApiSubscription } from './use-api-subscription'
 import { Contract, isMultiCpmmMechanism } from 'common/contract'
 import { Answer } from 'common/answer'
 import { uniqBy } from 'lodash'
+
+/** What a live update set: top-level fields, fields of answers, or a new
+ * answer. */
+export type ContractPatch =
+  | { fields: string[] }
+  | { answers: { id: string; fields: string[] }[] }
+  | { newAnswerId: string }
+
 export const useContractUpdates = <C extends Contract | Pick<Contract, 'id'>>(
   initial: C,
-  setContract: (value: SetStateAction<C>) => void
+  setContract: (value: SetStateAction<C>) => void,
+  onPatch?: (patch: ContractPatch) => void
 ) => {
   useApiSubscription({
     topics: [`contract/${initial.id}/new-answer`],
     enabled: 'mechanism' in initial && isMultiCpmmMechanism(initial.mechanism),
     onBroadcast: ({ data }) => {
+      onPatch?.({ newAnswerId: (data.answer as Answer).id })
       setContract((contract) => {
         return {
           ...contract,
@@ -33,6 +43,12 @@ export const useContractUpdates = <C extends Contract | Pick<Contract, 'id'>>(
       const newAnswerUpdates = data.answers as (Partial<Answer> & {
         id: string
       })[]
+      onPatch?.({
+        answers: newAnswerUpdates.map(({ id, ...update }) => ({
+          id,
+          fields: Object.keys(update),
+        })),
+      })
       setContract((contract) => {
         return {
           ...contract,
@@ -71,6 +87,7 @@ export const useContractUpdates = <C extends Contract | Pick<Contract, 'id'>>(
   useApiSubscription({
     topics: [`contract/${initial.id}`],
     onBroadcast: ({ data }) => {
+      onPatch?.({ fields: Object.keys(data.contract as object) })
       setContract((contract) => {
         return { ...contract, ...(data.contract as C) }
       })

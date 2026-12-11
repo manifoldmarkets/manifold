@@ -13,10 +13,8 @@ import { uniqBy } from 'lodash'
 import { useBatchedGetter } from 'client-common/hooks/use-batched-getter'
 import { queryHandlers } from 'web/lib/supabase/batch-query-handlers'
 import { useRefreshAfterOwnTrade } from 'client-common/hooks/use-refresh-after-own-trade'
-import {
-  createSharedReader,
-  readAfterLiveUpdates,
-} from 'common/util/fresh-read'
+import { createSharedReader } from 'common/util/fresh-read'
+import { lastOwnTradeTime } from 'client-common/lib/own-trades'
 
 export const useSavedContractMetrics = (
   contract: Contract,
@@ -42,6 +40,17 @@ const decodeMetric = (row: MetricRow): ContractMetric => {
     marginLoan: row.margin_loan ?? metric.marginLoan ?? 0,
   }
 }
+
+const metricKey = (
+  m: Pick<ContractMetric, 'userId' | 'contractId'> & {
+    answerId?: string | null
+  }
+) => `${m.userId}-${m.contractId}-${m.answerId ?? ''}`
+
+// Valuing an answer's rows adds a market summary row: a view of one answer
+// stores only that answer's rows.
+const ownRows = (metrics: ContractMetric[], answerId: string | undefined) =>
+  answerId ? metrics.filter((m) => m.answerId === answerId) : metrics
 
 // A user's rows for a market, read once for all the views that show them.
 const readMyMetrics = createSharedReader<ContractMetric[]>()
@@ -87,7 +96,10 @@ export const useAllSavedContractMetrics = (
     return metricsByContract[atContract.id] as ContractMetric[]
   }
   useEffect(() => {
-    if (userId) setSavedMetrics(updateMetricsWithNewProbs(savedMetrics ?? []))
+    if (userId)
+      setSavedMetrics(
+        ownRows(updateMetricsWithNewProbs(savedMetrics ?? []), answerId)
+      )
   }, [
     'answers' in contract
       ? JSON.stringify(contract.answers)
@@ -99,8 +111,9 @@ export const useAllSavedContractMetrics = (
   shown.current = { contract, answerId, userId: user?.id }
   // The newest read applied, so an older one landing later is dropped.
   const lastApplied = useRef({ key: '', startedAt: -Infinity })
-  // When a live update was last applied, to place reads against them.
-  const lastLiveUpdate = useRef(0)
+  // When a live update last set each row, so a read is placed against them
+  // row by row: updates to other answers don't hold it back.
+  const liveRows = useRef(new Map<string, number>())
 
   const refreshMyMetrics = useEvent(async (notBefore = Date.now()) => {
     if (!userId) return
@@ -108,43 +121,58 @@ export const useAllSavedContractMetrics = (
     const readAnswerId = answerId
     const key = `${userId}-${contractId}-${readAnswerId}`
 
-    const read = await readAfterLiveUpdates({
+    const { value, startedAt } = await readMyMetrics(
+      `${userId}-${contractId}`,
       notBefore,
-      maxAgeMs: 0,
-      read: (readNotBefore) =>
-        readMyMetrics(`${userId}-${contractId}`, readNotBefore, () =>
-          fetchMyMetrics(userId, contractId)
-        ),
-      lastLiveUpdate: () => lastLiveUpdate.current,
-    })
+      () => fetchMyMetrics(userId, contractId)
+    )
     // Only for the user, market and answer it was for: the view may have
     // moved on while it was in flight. A read older than one applied already
     // is dropped.
     const now = shown.current
     const applied = lastApplied.current
     if (
-      !read ||
       now.userId !== userId ||
       now.contract.id !== contractId ||
       now.answerId !== readAnswerId ||
-      (applied.key === key && read.startedAt <= applied.startedAt)
+      (applied.key === key && startedAt <= applied.startedAt)
     )
       return
-    lastApplied.current = { key, startedAt: read.startedAt }
-    const mine = readAnswerId
-      ? read.value.filter((m) => m.answerId === readAnswerId)
-      : read.value
-    // Valued at the price shown now, which may have moved during the read.
-    setSavedMetrics(
-      mine.length ? updateMetricsWithNewProbs(mine, now.contract) : []
-    )
+    lastApplied.current = { key, startedAt }
+    const belongs = (m: ContractMetric) =>
+      m.contractId === contractId &&
+      m.userId === userId &&
+      (!readAnswerId || m.answerId === readAnswerId)
+    // This read skips the CDN: a row a live update set since it started may
+    // be newer, and stays as shown. Any other row is the read's.
+    const isLiveSince = (m: ContractMetric) =>
+      (liveRows.current.get(metricKey(m)) ?? -Infinity) >= startedAt
+    setSavedMetrics((stored) => {
+      const kept = (stored ?? []).filter((m) => belongs(m) && isLiveSince(m))
+      const keptKeys = new Set(kept.map(metricKey))
+      const rows = [
+        ...kept,
+        ...value.filter((m) => belongs(m) && !keptKeys.has(metricKey(m))),
+      ]
+      // Valued at the price shown now, which may have moved during the read.
+      return rows.length
+        ? ownRows(updateMetricsWithNewProbs(rows, now.contract), readAnswerId)
+        : []
+    })
   })
 
   // For some reason all of the deps trigger this effect the very first time the bet summary is rendered
-  // A load, not a trade: any read in flight will do, so the views mounted
-  // together share one.
+  // A load, not a trade: a read in flight will do, so the views mounted
+  // together share one, unless it started before the user's last trade on the
+  // market or before a resolution this view just saw.
+  const lastResolution = useRef(contract.resolution)
   useEffect(() => {
-    refreshMyMetrics(-Infinity).catch(console.error)
+    const resolved = lastResolution.current !== contract.resolution
+    lastResolution.current = contract.resolution
+    const notBefore = resolved
+      ? Date.now()
+      : lastOwnTradeTime(contract.id) ?? -Infinity
+    refreshMyMetrics(notBefore).catch(console.error)
   }, [user?.id, contract.id, answerId, contract.resolution])
 
   // The trade is committed before its reply, and this read skips the CDN.
@@ -152,7 +180,6 @@ export const useAllSavedContractMetrics = (
 
   const applyUpdate = useEvent(
     async (newMetrics: Omit<ContractMetric, 'id'>[]) => {
-      lastLiveUpdate.current = Date.now()
       // Only rows for what's shown: a late broadcast from before the market,
       // answer or account changed must not be stored under the new key.
       const metrics = newMetrics.filter(
@@ -161,6 +188,8 @@ export const useAllSavedContractMetrics = (
           m.userId === userId &&
           (!answerId || m.answerId === answerId)
       ) as ContractMetric[]
+      const time = Date.now()
+      metrics.forEach((m) => liveRows.current.set(metricKey(m), time))
       if (metrics.length > 0)
         setSavedMetrics(
           uniqBy(

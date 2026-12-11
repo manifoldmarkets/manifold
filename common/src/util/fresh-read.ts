@@ -67,29 +67,29 @@ export const createSharedReader = <T>(now: () => number = Date.now) => {
 }
 
 /** Reads (with read, starting no earlier than notBefore) until the result can
- * be placed after every live update applied meanwhile. Returns the last read,
- * and when it started.
+ * be placed after the last change that replaced the state shown outright,
+ * e.g. a page load. Returns the read, and when it started.
  *
- * A read can hold a state up to maxAgeMs older than its start: the age a
- * cached copy can reach. A live update applied after that may be newer than
- * the read or older, so the read is repeated, starting late enough to include
- * that update. Gives up, returning undefined, after `attempts` reads: live
- * updates keep arriving, and they're current. */
-export const readAfterLiveUpdates = async <T>(props: {
+ * A read can hold a state up to maxAgeMs older than its start (the age a
+ * cached copy can reach): its floor. A change at or after the floor may be
+ * newer than the read or older, so the read is repeated, starting late enough
+ * for its floor to pass that change. Gives up, returning undefined, after
+ * `attempts` reads. */
+export const readAfterChanges = async <T>(props: {
   notBefore: number
   maxAgeMs: number
   read: (notBefore: number) => Promise<TimedRead<T>>
-  // When a live update was last applied (0 for never).
-  lastLiveUpdate: () => number
+  // When the state shown was last replaced (-Infinity for never).
+  lastChange: () => number
   attempts?: number
-  now?: () => number
 }): Promise<TimedRead<T> | undefined> => {
-  const { maxAgeMs, read, lastLiveUpdate, attempts = 3, now = Date.now } = props
+  const { maxAgeMs, read, lastChange, attempts = 3 } = props
   let notBefore = props.notBefore
   for (let attempt = 0; attempt < attempts; attempt++) {
     const result = await read(notBefore)
-    if (lastLiveUpdate() < result.startedAt - maxAgeMs) return result
-    notBefore = now() + maxAgeMs
+    const changedAt = lastChange()
+    if (changedAt < result.startedAt - maxAgeMs) return result
+    notBefore = Math.max(result.startedAt, changedAt + maxAgeMs + 1)
   }
   return undefined
 }

@@ -9,29 +9,51 @@ import { SUPPORTER_ENTITLEMENT_IDS } from 'common/supporter-config'
 
 type UserUpdate = Partial<User> & { id: string }
 
-// Changes being recorded for requests in flight (see trackUserChanges).
-const trackers = new Set<{
+type Tracker = {
   userId: string
+  startedAt: number
   updates: UserUpdate[]
+  // What since is merged from, in time order.
+  timed: { at: number; update: UserUpdate }[]
   since: Partial<User>
-}>()
+}
+// Changes being recorded for requests in flight (see trackUserChanges).
+const trackers = new Set<Tracker>()
+const addTimed = (tracker: Tracker, at: number, update: UserUpdate) => {
+  tracker.timed.push({ at, update })
+  // Stable: changes at the same time keep the order they arrived in.
+  tracker.timed.sort((a, b) => a.at - b.at)
+  tracker.since = Object.assign({}, ...tracker.timed.map((t) => t.update))
+}
 const recordChange = (update: UserUpdate) => {
+  const at = Date.now()
   trackers.forEach((tracker) => {
     if (tracker.userId !== update.id) return
     tracker.updates.push(update)
-    tracker.since = { ...tracker.since, ...update }
+    addTimed(tracker, at, update)
+  })
+}
+// A full read of a user, placed at the time it started among the changes of
+// the requests tracked since before then: it's newer than what they read.
+const recordRead = (user: UserUpdate, startedAt: number) => {
+  trackers.forEach((tracker) => {
+    if (tracker.userId !== user.id || startedAt < tracker.startedAt) return
+    addTimed(tracker, startedAt, user)
   })
 }
 
 // Records the changes made to a user, by broadcasts and local updates, until
 // stop() is called: in order (updates), and merged (since). A fetch made
 // meanwhile may have read the user before them, so they should be applied
-// again on top of its result.
+// again on top of its result. since also takes full reads of the user started
+// after tracking did, in the order they started.
 export const trackUserChanges = (userId: string) => {
-  const tracker = {
+  const tracker: Tracker & { stop: () => void } = {
     userId,
-    updates: [] as UserUpdate[],
-    since: {} as Partial<User>,
+    startedAt: Date.now(),
+    updates: [],
+    timed: [],
+    since: {},
     stop: () => {
       trackers.delete(tracker)
     },
@@ -52,10 +74,11 @@ export const applyLocalUserUpdate = (update: UserUpdate) => {
 // Asks the mounted useWebsocketUser for a user to read them again in full,
 // e.g. after their own trade in case its balance broadcast is missed. The read
 // goes through the same path as every full load (latest read wins, changes
-// made meanwhile applied on top), so it can't land over a newer one.
-const reloadListeners = new Set<(userId: string) => void>()
-export const reloadUser = (userId: string) => {
-  reloadListeners.forEach((listener) => listener(userId))
+// made meanwhile applied on top), so it can't land over a newer one. Settles
+// when the reads have.
+const reloadListeners = new Set<(userId: string) => Promise<void>>()
+export const reloadUser = async (userId: string) => {
+  await Promise.all([...reloadListeners].map((listener) => listener(userId)))
 }
 
 const entitlementRefreshes = new Map<
@@ -84,9 +107,11 @@ export const refreshUserEntitlements = (
       .then(async () => {
         while (true) {
           const generation = refresh.generation
+          const startedAt = Date.now()
           const user = await getFullUserById(userId)
           if (generation !== refresh.generation) continue
           entitlementRefreshes.delete(userId)
+          recordRead(user, startedAt)
           applyLocalUserUpdate({ id: userId, entitlements: user.entitlements })
           return user
         }
@@ -168,8 +193,8 @@ export const useWebsocketUser = (
     }
   }, [userId, isPageVisible])
 
-  const reload = useEvent((id: string) => {
-    if (id === userId) refreshUser(id).catch(console.error)
+  const reload = useEvent(async (id: string) => {
+    if (id === userId) await refreshUser(id).catch(console.error)
   })
   useEffect(() => {
     reloadListeners.add(reload)

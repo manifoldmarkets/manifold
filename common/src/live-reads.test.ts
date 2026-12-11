@@ -1,36 +1,65 @@
 import { Bet, LimitBet } from './bet'
-import { asCancelled, mergeReadBets, reconcileOpenOrders } from './live-reads'
+import {
+  asCancelled,
+  isFurther,
+  MarketChanges,
+  mergeMarketRead,
+  mergeReadBets,
+  newestCopy,
+  noMarketChanges,
+  reconcileOpenOrders,
+} from './live-reads'
 
 const bet = (id: string, createdTime: number, extra: Partial<Bet> = {}) =>
   ({ id, createdTime, amount: 10, shares: 20, ...extra } as Bet)
 
+const fill = (amount: number) =>
+  ({ amount, shares: amount * 2, timestamp: 0, matchedBetId: null } as const)
+
+// An order with one fill per amount given.
 const order = (
   id: string,
   createdTime: number,
+  fills: number[] = [],
   extra: Partial<LimitBet> = {}
 ) =>
   ({
     id,
     createdTime,
-    amount: 0,
+    amount: fills.reduce((sum, amount) => sum + amount, 0),
     shares: 0,
     orderAmount: 50,
     isFilled: false,
     isCancelled: false,
-    fills: [],
+    fills: fills.map(fill),
     ...extra,
   } as LimitBet)
 
-const fill = (amount: number) =>
-  ({ amount, shares: amount * 2, timestamp: 0, matchedBetId: null } as const)
-
-// No live update since the read.
+// No live update left a copy.
 const none = () => undefined
-// Live updates since the read left these copies.
+// Live updates left these copies.
 const live =
   <B extends Bet>(...copies: B[]) =>
   (id: string) =>
     copies.find((copy) => copy.id === id)
+
+describe('isFurther and newestCopy', () => {
+  it('orders copies of an order by how far along they are', () => {
+    const open = order('o', 1, [10])
+    const filledMore = order('o', 1, [10, 20])
+    const cancelled = order('o', 1, [10], { isCancelled: true })
+    expect(isFurther(filledMore, open)).toBe(true)
+    expect(isFurther(open, filledMore)).toBe(false)
+    expect(isFurther(cancelled, filledMore)).toBe(true)
+    expect(isFurther(open, open)).toBe(false)
+  })
+
+  it('keeps the first copy on a tie', () => {
+    const a = order('o', 1, [10])
+    const b = order('o', 1, [10])
+    expect(newestCopy(a, b, undefined)).toBe(a)
+  })
+})
 
 describe('mergeReadBets', () => {
   it('adds the bets only the read has, in time order', () => {
@@ -39,24 +68,26 @@ describe('mergeReadBets', () => {
     expect(merged.map((b) => b.id)).toEqual(['a', 'b', 'c'])
   })
 
-  it('updates an order the read shows filled further', () => {
-    const shown = [order('o', 1, { amount: 10 })]
-    const merged = mergeReadBets(shown, [order('o', 1, { amount: 30 })], none)
+  it('takes a copy filled further', () => {
+    const shown = [order('o', 1, [10])]
+    const merged = mergeReadBets(shown, [order('o', 1, [10, 20])], none)
     expect(merged[0].amount).toBe(30)
   })
 
-  it('keeps a bet a live update may have changed since the read', () => {
-    const shown = [order('o', 1, { amount: 30 })]
-    const read = [order('o', 1, { amount: 10 })]
-    expect(mergeReadBets(shown, read, live(shown[0]))).toBe(shown)
+  it("never rolls a bet back to an older read's copy", () => {
+    const shown = [order('o', 1, [10, 20])]
+    expect(mergeReadBets(shown, [order('o', 1, [10])], none)).toBe(shown)
   })
 
-  it("adds a live update's copy of a bet that isn't shown", () => {
+  it('takes the newest of the read and a live copy for a bet not shown', () => {
     // A fill was broadcast for an order whose placement was missed.
-    const filled = order('o', 1, { amount: 30 })
-    const read = [order('o', 1, { amount: 10 })]
-    const merged = mergeReadBets([], read, live(filled))
-    expect(merged).toEqual([filled])
+    const filled = order('o', 1, [10, 20])
+    expect(mergeReadBets([], [order('o', 1, [10])], live(filled))).toEqual([
+      filled,
+    ])
+    // The read can also be the newer: a second fill was missed.
+    const read = order('o', 1, [10, 20, 5])
+    expect(mergeReadBets([], [read], live(filled))).toEqual([read])
   })
 
   it('returns the same list when the read adds nothing', () => {
@@ -72,6 +103,12 @@ describe('reconcileOpenOrders', () => {
     const shown = [order('a', 1), order('b', 2)]
     const result = reconcileOpenOrders(shown, [order('b', 2)], none, now)
     expect(result.map((b) => b.id)).toEqual(['b'])
+  })
+
+  it('keeps every order shown when the read may be cut short', () => {
+    const shown = [order('a', 1), order('b', 2)]
+    const read = [order('b', 2)]
+    expect(reconcileOpenOrders(shown, read, none, now, false)).toBe(shown)
   })
 
   it('adds orders placed while the socket was down', () => {
@@ -94,16 +131,19 @@ describe('reconcileOpenOrders', () => {
   it("doesn't bring back an order a live update closed after the read", () => {
     const shown = [order('a', 1)]
     const read = [order('a', 1), order('closed', 2)]
-    const closed = order('closed', 2, { isCancelled: true })
+    const closed = order('closed', 2, [], { isCancelled: true })
     const result = reconcileOpenOrders(shown, read, live(closed), now)
     expect(result).toBe(shown)
   })
 
-  it("shows a live update's copy of an open order that isn't shown", () => {
-    // A partial fill was broadcast for an order whose placement was missed.
-    const filled = order('o', 1, { amount: 20 })
-    const result = reconcileOpenOrders([], [order('o', 1)], live(filled), now)
-    expect(result).toEqual([filled])
+  it('takes the further copy, whichever side has it', () => {
+    // Two fills: the first seen live, the second missed.
+    const shown = [order('o', 1, [10])]
+    const read = [order('o', 1, [10, 20])]
+    const result = reconcileOpenOrders(shown, read, live(shown[0]), now)
+    expect(result[0].amount).toBe(30)
+    // An older read can't undo a fill shown.
+    expect(reconcileOpenOrders(read, shown, none, now)).toBe(read)
   })
 
   it("isn't held back by live updates to other orders", () => {
@@ -120,18 +160,9 @@ describe('reconcileOpenOrders', () => {
   })
 
   it('drops expired orders, from the read too', () => {
-    const read = [order('a', 1, { expiresAt: now - 1 }), order('b', 2)]
+    const read = [order('a', 1, [], { expiresAt: now - 1 }), order('b', 2)]
     const result = reconcileOpenOrders([], read, none, now)
     expect(result.map((b) => b.id)).toEqual(['b'])
-  })
-
-  it('takes a fill from the read, and keeps unchanged copies as shown', () => {
-    const same = order('a', 1)
-    const shown = [same, order('b', 2, { amount: 5 })]
-    const read = [order('a', 1), order('b', 2, { amount: 20 })]
-    const result = reconcileOpenOrders(shown, read, none, now)
-    expect(result[0]).toBe(same)
-    expect(result[1].amount).toBe(20)
   })
 
   it('returns the same list when nothing changed', () => {
@@ -142,22 +173,151 @@ describe('reconcileOpenOrders', () => {
 })
 
 describe('asCancelled', () => {
-  it("keeps the shown copy's fills: the reply can be older", () => {
-    const shown = order('o', 1, { amount: 30, fills: [fill(10), fill(20)] })
-    const reply = order('o', 1, { amount: 10, fills: [fill(10)] })
+  it('keeps the copy with the most fills: the reply can be older', () => {
+    const shown = order('o', 1, [10, 20])
+    const reply = order('o', 1, [10])
     const result = asCancelled(reply, shown)
     expect(result.amount).toBe(30)
     expect(result.isCancelled).toBe(true)
   })
 
-  it("takes the reply's fills when the shown copy missed one", () => {
-    const shown = order('o', 1, { amount: 10, fills: [fill(10)] })
-    const reply = order('o', 1, { amount: 30, fills: [fill(10), fill(20)] })
-    expect(asCancelled(reply, shown).amount).toBe(30)
+  it('takes a fill a live update left for an order not shown', () => {
+    const reply = order('o', 1, [10])
+    const liveFill = order('o', 1, [10, 20])
+    expect(asCancelled(reply, undefined, liveFill).amount).toBe(30)
   })
 
-  it("cancels the reply's copy when none is shown", () => {
-    const result = asCancelled(order('o', 1, { amount: 10 }), undefined)
-    expect(result).toMatchObject({ id: 'o', amount: 10, isCancelled: true })
+  it("takes the reply's fills when no copy has more", () => {
+    const shown = order('o', 1, [10])
+    const reply = order('o', 1, [10, 20])
+    expect(asCancelled(reply, shown).amount).toBe(30)
+    expect(asCancelled(reply).isCancelled).toBe(true)
+  })
+})
+
+describe('mergeMarketRead', () => {
+  type Market = {
+    id: string
+    prob: number
+    lastCommentTime?: number
+    isResolved?: boolean
+    answers?: { id: string; prob: number; resolution?: string }[]
+  }
+  const floor = 1000
+  const changes = (
+    all: number,
+    fields: [string, number][] = [],
+    answers: [string, [string, number][]][] = []
+  ): MarketChanges => ({
+    all,
+    fields: new Map(fields),
+    answers: new Map(answers.map(([id, f]) => [id, new Map(f)])),
+  })
+
+  it('takes the read when nothing shown was set at or after its floor', () => {
+    const shown: Market = { id: 'm', prob: 0.4 }
+    const read: Market = { id: 'm', prob: 0.6 }
+    expect(mergeMarketRead(shown, read, floor, changes(500))).toEqual(read)
+  })
+
+  it('reads again when a page load replaced the market after the floor', () => {
+    const shown: Market = { id: 'm', prob: 0.4 }
+    const read: Market = { id: 'm', prob: 0.6 }
+    expect(mergeMarketRead(shown, read, floor, changes(1000))).toBeUndefined()
+  })
+
+  it('keeps a field a live update set after the floor', () => {
+    const shown: Market = { id: 'm', prob: 0.7, lastCommentTime: 5 }
+    const read: Market = { id: 'm', prob: 0.6, lastCommentTime: 4 }
+    const merged = mergeMarketRead(
+      shown,
+      read,
+      floor,
+      changes(0, [
+        ['prob', 1200],
+        ['lastCommentTime', 900],
+      ])
+    )
+    expect(merged).toEqual({ id: 'm', prob: 0.7, lastCommentTime: 4 })
+  })
+
+  it('takes a resolution missed before a later comment', () => {
+    const shown: Market = { id: 'm', prob: 0.6, lastCommentTime: 9 }
+    const read: Market = {
+      id: 'm',
+      prob: 0.6,
+      lastCommentTime: 8,
+      isResolved: true,
+    }
+    const merged = mergeMarketRead(
+      shown,
+      read,
+      floor,
+      changes(0, [['lastCommentTime', 1100]])
+    )
+    expect(merged).toEqual({ ...read, lastCommentTime: 9 })
+  })
+
+  it('merges answers field by field', () => {
+    const shown: Market = {
+      id: 'm',
+      prob: 0,
+      answers: [
+        { id: 'a', prob: 0.3, resolution: 'YES' },
+        { id: 'b', prob: 0.5 },
+        { id: 'live', prob: 0.1 },
+      ],
+    }
+    const read: Market = {
+      id: 'm',
+      prob: 0,
+      answers: [
+        { id: 'a', prob: 0.4 },
+        { id: 'b', prob: 0.6 },
+        { id: 'c', prob: 0.2 },
+      ],
+    }
+    const merged = mergeMarketRead(
+      shown,
+      read,
+      floor,
+      changes(
+        0,
+        [],
+        [
+          // Answer a resolved after the floor; b's update came before it.
+          ['a', [['resolution', 1100]]],
+          ['b', [['prob', 900]]],
+          ['live', [['*', 1050]]],
+        ]
+      )
+    )
+    expect(merged?.answers).toEqual([
+      { id: 'a', prob: 0.4, resolution: 'YES' },
+      { id: 'b', prob: 0.6 },
+      { id: 'c', prob: 0.2 },
+      { id: 'live', prob: 0.1 },
+    ])
+  })
+
+  it('keeps the market shown, same object, when the read changes nothing', () => {
+    const shown: Market = {
+      id: 'm',
+      prob: 0.4,
+      answers: [{ id: 'a', prob: 1 }],
+    }
+    const read: Market = { id: 'm', prob: 0.4, answers: [{ id: 'a', prob: 1 }] }
+    expect(mergeMarketRead(shown, read, floor, changes(0))).toBe(shown)
+  })
+
+  it("doesn't change the read's object", () => {
+    const shown: Market = { id: 'm', prob: 0.7 }
+    const read: Market = { id: 'm', prob: 0.6 }
+    mergeMarketRead(shown, read, floor, changes(0, [['prob', 1200]]))
+    expect(read.prob).toBe(0.6)
+  })
+
+  it('starts with no changes but the given page load', () => {
+    expect(noMarketChanges(5).all).toBe(5)
   })
 })

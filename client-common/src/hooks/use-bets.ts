@@ -2,13 +2,14 @@ import { API, APIParams, APIResponse } from 'common/api/schema'
 import { maxCachedAgeMs } from 'common/api/cache'
 import { Bet, LimitBet } from 'common/bet'
 import { User } from 'common/user'
-import { createSharedReader } from 'common/util/fresh-read'
+import { createSharedReader, readAfterChanges } from 'common/util/fresh-read'
 import {
   asCancelled,
   isOpenOrder,
   mergeReadBets,
   reconcileOpenOrders,
 } from 'common/live-reads'
+import { NON_POINTS_BETS_LIMIT } from 'common/supabase/bets'
 import { sortBy, uniq, uniqBy } from 'lodash'
 import { Dispatch, SetStateAction, useEffect, useRef } from 'react'
 import { useApiSubscription } from './use-api-subscription'
@@ -24,8 +25,8 @@ const BETS_MAX_AGE_MS = maxCachedAgeMs(API.bets.cache)
 // Reads after the user's own trade, shared by the views showing the same list.
 const readBets = createSharedReader<APIResponse<'bets'>>()
 
-// Long enough for any read in flight to have landed: older live updates can't
-// matter to one.
+// How long live updates are remembered. A read that took longer than this to
+// land is dropped: the updates it would be placed against may be forgotten.
 const LIVE_UPDATE_MEMORY_MS = 120_000
 
 // Records the live updates (broadcasts, and cancels' replies) to each bet, so
@@ -41,8 +42,10 @@ const useLiveBetUpdates = <B extends Bet>() => {
       })
     bets.forEach((bet) => updated.current.set(bet.id, { time: now, bet }))
   }
-  // The copy a live update left, if that update may be newer than a read that
-  // started at startedAt: a cached copy can be up to BETS_MAX_AGE_MS older.
+  // The latest copy of a bet a live update left.
+  const liveCopy = (id: string) => updated.current.get(id)?.bet
+  // That copy, if the update may be newer than a read that started at
+  // startedAt: a cached copy can be up to BETS_MAX_AGE_MS older.
   const liveCopySince =
     (startedAt: number) =>
     (id: string): B | undefined => {
@@ -51,8 +54,12 @@ const useLiveBetUpdates = <B extends Bet>() => {
         ? update.bet
         : undefined
     }
-  return { record, liveCopySince }
+  return { record, liveCopy, liveCopySince }
 }
+
+// Whether a read started too long ago to be placed against live updates.
+const isTooOld = (startedAt: number) =>
+  Date.now() - startedAt > LIVE_UPDATE_MEMORY_MS
 
 export function useBetsOnce(
   api: (params: APIParams<'bets'>) => Promise<APIResponse<'bets'>>,
@@ -114,8 +121,6 @@ export const useContractBets = (
   const liveUpdates = useLiveBetUpdates<Bet>()
   const shownKey = useRef(optionsKey)
   shownKey.current = optionsKey
-  // The newest read applied, so an older one landing later is dropped.
-  const lastApplied = useRef({ key: '', startedAt: -Infinity })
 
   useApiSubscription({
     topics: [`contract/${contractId}/new-bet`],
@@ -137,13 +142,21 @@ export const useContractBets = (
   // The user's own cancelled order shows at once, from the cancel's reply.
   useEffect(() => {
     if (!enabled) return
+    const key = optionsKey
     return onOwnTrade((trade) => {
       if (trade.contractId !== contractId || !trade.bets?.length) return
+      // Until this effect is cleaned up, the list shown can already be
+      // another one's (e.g. after an account switch).
+      if (shownKey.current !== key) return
       const replies: Bet[] = trade.bets
       setNewBets((currentBets) => {
         const shownById = new Map(currentBets.map((bet) => [bet.id, bet]))
         const cancelled = replies.map((reply) =>
-          asCancelled(reply, shownById.get(reply.id))
+          asCancelled(
+            reply,
+            shownById.get(reply.id),
+            liveUpdates.liveCopy(reply.id)
+          )
         )
         liveUpdates.record(cancelled)
         return sortBy(
@@ -166,18 +179,14 @@ export const useContractBets = (
       const { value: bets, startedAt } = await readBets(key, notBefore, () =>
         api(apiOptions)
       )
-      const applied = lastApplied.current
-      if (
-        shownKey.current !== key ||
-        (applied.key === key && startedAt <= applied.startedAt)
-      )
-        return
-      lastApplied.current = { key, startedAt }
+      // Copies are ordered by how far along they are, so a read landing
+      // after a newer one can't roll a bet back.
+      if (shownKey.current !== key || isTooOld(startedAt)) return
       setNewBets((currentBets) =>
         mergeReadBets(
           currentBets,
           bets.filter((b) => !betShouldBeFiltered(b, apiOptions)),
-          liveUpdates.liveCopySince(startedAt)
+          liveUpdates.liveCopy
         )
       )
     }
@@ -312,11 +321,17 @@ export const useUnfilledBets = (
   const isPageVisible = useIsPageVisible()
   const params = { contractId, kinds: 'open-limit', order: 'asc' } as const
 
+  // When a page load last replaced the orders shown: a read after the user's
+  // own trade can't be placed against one that may be newer.
+  const lastLoad = useRef(-Infinity)
   useEffect(() => {
     if (enabled)
       api(params).then(
         // Reset bets instead of adding to existing, since we want to exclude those recently filled/cancelled.
-        (bets) => setBets(bets as LimitBet[])
+        (bets) => {
+          lastLoad.current = Date.now()
+          setBets(bets as LimitBet[])
+        }
       )
   }, [enabled, contractId, isPageVisible])
 
@@ -341,7 +356,12 @@ export const useUnfilledBets = (
     if (!enabled) return
     return onOwnTrade((trade) => {
       if (trade.contractId !== contractId || !trade.bets?.length) return
-      const cancelled = trade.bets.map((reply) => asCancelled(reply, undefined))
+      // Until this effect is cleaned up, the orders shown can already be
+      // another market's.
+      if (shownContractId.current !== contractId) return
+      const cancelled = trade.bets.map((reply) =>
+        asCancelled(reply, liveUpdates.liveCopy(reply.id))
+      )
       liveUpdates.record(cancelled)
       addBets(cancelled)
     })
@@ -354,14 +374,19 @@ export const useUnfilledBets = (
     BETS_MAX_AGE_MS,
     async (notBefore) => {
       const readContractId = contractId
-      const { value, startedAt } = await readBets(
-        JSON.stringify(params),
+      const result = await readAfterChanges({
         notBefore,
-        () => api(params)
-      )
+        maxAgeMs: BETS_MAX_AGE_MS,
+        read: (readNotBefore) =>
+          readBets(JSON.stringify(params), readNotBefore, () => api(params)),
+        lastChange: () => lastLoad.current,
+      })
+      if (!result) return
+      const { value, startedAt } = result
       const applied = lastApplied.current
       if (
         shownContractId.current !== readContractId ||
+        isTooOld(startedAt) ||
         (applied.contractId === readContractId &&
           startedAt <= applied.startedAt)
       )
@@ -372,7 +397,9 @@ export const useUnfilledBets = (
           shown ?? [],
           value as LimitBet[],
           liveUpdates.liveCopySince(startedAt),
-          Date.now()
+          Date.now(),
+          // A full page may leave orders out: then none are removed.
+          value.length < NON_POINTS_BETS_LIMIT
         )
       )
     }

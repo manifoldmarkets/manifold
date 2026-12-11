@@ -1,6 +1,5 @@
 import {
   OWN_TRADE_PATHS,
-  isContractReadCurrent,
   ownTradeBets,
   isOwnTradePath,
   ownTradeContractId,
@@ -127,94 +126,5 @@ describe('ownTradeBets', () => {
       ownTradeBets('bet/cancel/:betId', { contractId: 'c1' })
     ).toBeUndefined()
     expect(ownTradeBets('bet/cancel/:betId', undefined)).toBeUndefined()
-  })
-})
-
-describe('isContractReadCurrent', () => {
-  it('orders reads by their last trade', () => {
-    expect(
-      isContractReadCurrent({ lastBetTime: 200 }, { lastBetTime: 100 })
-    ).toBe(true)
-    expect(
-      isContractReadCurrent({ lastBetTime: 100 }, { lastBetTime: 100 })
-    ).toBe(true)
-    expect(
-      isContractReadCurrent({ lastBetTime: 100 }, { lastBetTime: 200 })
-    ).toBe(false)
-  })
-
-  it('ignores lastUpdatedTime between two unresolved copies', () => {
-    // A comment moved the shown copy's lastUpdatedTime; no trade since.
-    expect(
-      isContractReadCurrent(
-        { lastUpdatedTime: 100, lastBetTime: 100 },
-        { lastUpdatedTime: 150, lastBetTime: 100 }
-      )
-    ).toBe(true)
-  })
-
-  it('takes a resolution, though it sets lastUpdatedTime back', () => {
-    // Closed at 1000, commented on at 3000, resolved at 5000.
-    const shown = { lastUpdatedTime: 3000, lastBetTime: 900 }
-    const resolved = {
-      lastUpdatedTime: 1000,
-      lastBetTime: 900,
-      isResolved: true,
-      resolutionTime: 5000,
-    }
-    expect(isContractReadCurrent(resolved, shown)).toBe(true)
-    expect(isContractReadCurrent(shown, resolved)).toBe(false)
-  })
-
-  it('takes a resolution missed before a comment', () => {
-    // Resolved at 5000, then commented on at 6000; shown missed the
-    // resolution but saw the comment.
-    const resolved = {
-      lastUpdatedTime: 1000,
-      lastBetTime: 900,
-      isResolved: true,
-      resolutionTime: 5000,
-    }
-    const shown = { lastUpdatedTime: 6000, lastBetTime: 900 }
-    expect(isContractReadCurrent(resolved, shown)).toBe(true)
-  })
-
-  it('orders an unresolved read against a resolution by its time', () => {
-    const resolved = {
-      lastUpdatedTime: 1000,
-      lastBetTime: 900,
-      isResolved: true,
-      resolutionTime: 5000,
-    }
-    // Unresolved at 6000, or read before the resolution (commented at 4000).
-    const unresolved = { lastUpdatedTime: 6000, lastBetTime: 900 }
-    const before = { lastUpdatedTime: 4000, lastBetTime: 900 }
-    expect(isContractReadCurrent(unresolved, resolved)).toBe(true)
-    expect(isContractReadCurrent(before, resolved)).toBe(false)
-  })
-
-  it('takes the later of two resolutions', () => {
-    const first = {
-      lastUpdatedTime: 1000,
-      lastBetTime: 900,
-      isResolved: true,
-      resolutionTime: 5000,
-    }
-    const second = { ...first, resolutionTime: 7000 }
-    expect(isContractReadCurrent(second, first)).toBe(true)
-    expect(isContractReadCurrent(first, second)).toBe(false)
-  })
-
-  it('treats a missing or non-finite time as zero', () => {
-    expect(isContractReadCurrent({ lastBetTime: 100 }, {})).toBe(true)
-    expect(
-      isContractReadCurrent({ lastBetTime: NaN }, { lastBetTime: 100 })
-    ).toBe(false)
-    expect(
-      isContractReadCurrent(
-        { lastBetTime: 100 },
-        { lastBetTime: Number.POSITIVE_INFINITY }
-      )
-    ).toBe(true)
   })
 })

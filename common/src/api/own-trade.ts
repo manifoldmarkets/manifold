@@ -53,35 +53,3 @@ export function ownTradeBets(path: string, result: unknown) {
   if (!nonEmptyString(prop(result, 'contractId'))) return undefined
   return [result as LimitBet]
 }
-
-type Versioned = {
-  lastBetTime?: number
-  lastUpdatedTime?: number
-  isResolved?: boolean
-  resolutionTime?: number
-}
-
-const timeOrZero = (time: number | undefined) =>
-  time !== undefined && Number.isFinite(time) ? time : 0
-
-/** Whether a market read is as new as the market shown, as far as its times
- * tell, given nothing changed what's shown around the read. lastBetTime only
- * moves forward, so a read behind it missed a trade already shown. A resolved
- * read is taken over an unresolved copy: lastUpdatedTime can't order them,
- * since resolving sets it back to the close time and comments move it on.
- * Unresolving sets it to the time it happened, so an unresolved read is
- * ordered against a resolution by it. Equal times don't prove a read is as
- * new: some changes, like an answer resolving, move neither. */
-export function isContractReadCurrent(read: Versioned, shown: Versioned) {
-  if (!!read.isResolved !== !!shown.isResolved)
-    return read.isResolved
-      ? true
-      : // Unresolved since shown's resolution.
-        timeOrZero(read.lastUpdatedTime) > timeOrZero(shown.resolutionTime)
-  if (
-    read.isResolved &&
-    timeOrZero(read.resolutionTime) !== timeOrZero(shown.resolutionTime)
-  )
-    return timeOrZero(read.resolutionTime) > timeOrZero(shown.resolutionTime)
-  return timeOrZero(read.lastBetTime) >= timeOrZero(shown.lastBetTime)
-}

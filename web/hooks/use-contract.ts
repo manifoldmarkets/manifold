@@ -3,18 +3,25 @@ import { SetStateAction, useEffect, useRef, useState } from 'react'
 import { getContract, getContracts } from 'common/supabase/contracts'
 import { getPublicContractIdsInTopics } from 'web/lib/supabase/contracts'
 import { useEffectCheckEquality } from './use-effect-check-equality'
-import { difference, isEqual, uniqBy } from 'lodash'
+import { difference, uniqBy } from 'lodash'
 import { useApiSubscription } from 'client-common/hooks/use-api-subscription'
 import { useIsPageVisible } from './use-page-visible'
 import { api } from 'web/lib/api/api'
 import { db } from 'web/lib/supabase/db'
 import { useBatchedGetter } from 'client-common/hooks/use-batched-getter'
 import { queryHandlers } from 'web/lib/supabase/batch-query-handlers'
-import { useContractUpdates } from 'client-common/hooks/use-contract-updates'
-import { isContractReadCurrent } from 'common/api/own-trade'
+import {
+  ContractPatch,
+  useContractUpdates,
+} from 'client-common/hooks/use-contract-updates'
 import { maxCachedAgeMs } from 'common/api/cache'
 import { API } from 'common/api/schema'
-import { createSharedReader } from 'common/util/fresh-read'
+import { createSharedReader, readAfterChanges } from 'common/util/fresh-read'
+import {
+  MarketChanges,
+  mergeMarketRead,
+  noMarketChanges,
+} from 'common/live-reads'
 import { useRefreshAfterOwnTrade } from 'client-common/hooks/use-refresh-after-own-trade'
 import { useEvent } from 'client-common/hooks/use-event'
 
@@ -124,48 +131,71 @@ export function useLiveContractWithStatus<C extends Contract = Contract>(
     initial,
     isPageVisible
   )
-  const shownRef = useRef(contract)
-  shownRef.current = contract
 
-  // When the last live update was applied, to place reads against them.
-  const lastLiveUpdate = useRef(0)
-  const applyLiveUpdate = useEvent((update: SetStateAction<C>) => {
-    lastLiveUpdate.current = Date.now()
-    setContract(update)
+  // What set the market shown, and when, so a read after the user's own trade
+  // can be placed against it field by field.
+  const changes = useRef<MarketChanges>(noMarketChanges(Date.now()))
+  // States this hook made: live updates and merged reads. Any other is a page
+  // load (or the first state) and may be newer than a read in any field.
+  const ours = useRef(new WeakSet<object>())
+  const lastSeen = useRef(contract)
+  if (contract !== lastSeen.current) {
+    lastSeen.current = contract
+    if (contract && !ours.current.has(contract))
+      changes.current.all = Date.now()
+  }
+  const setOurs = useEvent((update: SetStateAction<C>) =>
+    setContract((prev) => {
+      const next =
+        typeof update === 'function' ? (update as (prev: C) => C)(prev) : update
+      if (next) ours.current.add(next)
+      return next
+    })
+  )
+  const recordPatch = useEvent((patch: ContractPatch) => {
+    const now = Date.now()
+    const { fields, answers } = changes.current
+    const setAnswerFields = (id: string, names: string[]) => {
+      const answerFields = answers.get(id) ?? new Map<string, number>()
+      names.forEach((name) => answerFields.set(name, now))
+      answers.set(id, answerFields)
+    }
+    if ('fields' in patch) patch.fields.forEach((name) => fields.set(name, now))
+    else if ('answers' in patch)
+      patch.answers.forEach((answer) =>
+        setAnswerFields(answer.id, answer.fields)
+      )
+    else setAnswerFields(patch.newAnswerId, ['*'])
   })
-  useContractUpdates(initial, applyLiveUpdate)
+  useContractUpdates(initial, setOurs, recordPatch)
 
   // The trader's own trade shows even if its broadcasts never arrive.
   useRefreshAfterOwnTrade(
     initial.id,
     MARKET_READ_MAX_AGE_MS,
     async (notBefore) => {
-      const shownAtStart = shownRef.current
-      const { value: read, startedAt } = await readMarket(
-        initial.id,
+      const marketId = initial.id
+      const result = await readAfterChanges({
         notBefore,
-        () =>
-          api('markets-by-ids', { ids: [initial.id] }).then(
-            (contracts) => contracts[0]
-          )
-      )
-      if (!read) return
-      setContract((shown) => {
-        // The view may have moved to another market while the read was in
-        // flight.
-        if (!shown || read.id !== shown.id) return shown
-        // A live update applied, or another read landed, around this read:
-        // either may be the newer. Only a later trade proves the read is.
-        const mayBeOlder =
-          lastLiveUpdate.current >= startedAt - MARKET_READ_MAX_AGE_MS ||
-          shown !== shownAtStart
-        const isCurrent = mayBeOlder
-          ? (read.lastBetTime ?? 0) > (shown.lastBetTime ?? 0) &&
-            !!read.isResolved === !!shown.isResolved
-          : isContractReadCurrent(read, shown)
-        // Unchanged, it keeps its identity, so its consumers don't run again.
-        return !isCurrent || isEqual(read, shown) ? shown : (read as C)
+        maxAgeMs: MARKET_READ_MAX_AGE_MS,
+        read: (readNotBefore) =>
+          readMarket(marketId, readNotBefore, () =>
+            api('markets-by-ids', { ids: [marketId] }).then(
+              (contracts) => contracts[0]
+            )
+          ),
+        lastChange: () => changes.current.all,
       })
+      const read = result?.value
+      if (!result || !read) return
+      const floor = result.startedAt - MARKET_READ_MAX_AGE_MS
+      setOurs((shown) =>
+        // The view may have moved to another market while the read was in
+        // flight. Unchanged, the market keeps its identity.
+        !shown || read.id !== shown.id
+          ? shown
+          : mergeMarketRead(shown, read as C, floor, changes.current) ?? shown
+      )
     }
   )
   return { contract: contract ?? initial, hasLoaded }

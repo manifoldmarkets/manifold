@@ -717,6 +717,8 @@ function OrderBookRow(props: {
           <div
             role="button"
             tabIndex={0}
+            aria-expanded={expanded}
+            aria-label={expanded ? 'Hide orders' : 'Show orders'}
             onClick={(e) => {
               e.stopPropagation()
               setExpanded((c) => !c)

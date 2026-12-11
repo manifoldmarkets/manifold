@@ -1,38 +1,54 @@
-import { sortBy, uniq, uniqBy } from 'lodash'
+import { isEqual, sortBy, uniq, uniqBy } from 'lodash'
+
 import { Bet, LimitBet } from './bet'
 
-// How a live view of bets combines a read with the live updates (broadcasts)
-// it has applied, bet by bet. Unchanged, each returns what's shown, so its
-// consumers don't run again.
+// How a live view combines a read made after the user's own trade with what
+// it shows. A cached read holds the state as of a moment no earlier than its
+// start less the cache's age: its floor. Whatever is shown that was set before
+// the floor is older than the read, so the read's copy replaces it. Whatever
+// was set at or after it may be newer, so it stays. Unchanged, each function
+// returns what's shown, so its consumers don't run again.
 
-/** For a bet, the copy a live update left if that update may be newer than
- * the read being merged (else undefined). */
-export type LiveCopy<B extends Bet> = (id: string) => B | undefined
+// How far a bet has got. An order only moves forward: it fills, then it's
+// filled or cancelled. Other bets don't change after they're placed.
+const progress = (bet: Bet) => [
+  bet.isFilled || bet.isCancelled ? 1 : 0,
+  bet.fills?.length ?? 0,
+  Math.abs(bet.amount),
+]
 
-/** Whether an order moved between two copies of a bet: filled further, or
- * cancelled. Copies from a read and a broadcast differ in nothing else that's
- * shown. */
-export const hasMoved = (shown: Bet, read: Bet) =>
-  shown.amount !== read.amount ||
-  shown.shares !== read.shares ||
-  !!shown.isFilled !== !!read.isFilled ||
-  !!shown.isCancelled !== !!read.isCancelled
+/** Whether a copy of a bet is further along than another copy of it, so
+ * newer, whenever either was read. */
+export const isFurther = (a: Bet, b: Bet) => {
+  const [pa, pb] = [progress(a), progress(b)]
+  for (let i = 0; i < pa.length; i++) if (pa[i] !== pb[i]) return pa[i] > pb[i]
+  return false
+}
 
-/** The bets shown, with a read's bets added and its moved orders updated. A
- * bet a live update may have changed since the read keeps that update's copy:
- * the one shown, or, if it isn't shown (e.g. a fill of an order whose
- * placement was missed), the copy the update carried. */
+/** The newest of copies of a bet: the one furthest along, else the first. */
+export const newestCopy = <B extends Bet>(
+  first: B,
+  ...others: (B | undefined)[]
+): B =>
+  others.reduce<B>(
+    (newest, other) => (other && isFurther(other, newest) ? other : newest),
+    first
+  )
+
+/** The bets shown, with a read's bets added and its further-along copies
+ * taken. A bet the view doesn't show takes the newest of the read's copy and
+ * the copy a live update left (liveCopy), e.g. a fill broadcast for an order
+ * whose placement was missed. */
 export const mergeReadBets = <B extends Bet>(
   shown: B[],
   read: B[],
-  liveCopy: LiveCopy<B>
+  liveCopy: (id: string) => B | undefined
 ) => {
   const shownById = new Map(shown.map((bet) => [bet.id, bet]))
   const updates = read.flatMap((bet) => {
     const current = shownById.get(bet.id)
-    const live = liveCopy(bet.id)
-    if (live) return current ? [] : [live]
-    return !current || hasMoved(current, bet) ? [bet] : []
+    if (current) return isFurther(bet, current) ? [bet] : []
+    return [newestCopy(bet, liveCopy(bet.id))]
   })
   if (!updates.length) return shown
   return sortBy(uniqBy([...updates, ...shown], 'id'), 'createdTime')
@@ -41,15 +57,21 @@ export const mergeReadBets = <B extends Bet>(
 export const isOpenOrder = (bet: LimitBet, now: number) =>
   !bet.isFilled && !bet.isCancelled && (!bet.expiresAt || bet.expiresAt > now)
 
-/** The open orders to show after a read of them. An order a live update may
- * have changed since the read keeps that update's copy (the one shown, or the
- * one it carried); any other is as the read has it, gone if the read lacks it
- * (filled, cancelled or expired). */
+/** The open orders to show after a read of them, taken after any page load
+ * that could be newer (see readAfterChanges).
+ *
+ * An order in both is the copy further along. One only the read has is new,
+ * unless a live update closed it: the newest copy wins. One only shown is
+ * closed, since the read holds a later state, unless a live update placed or
+ * changed it at or after the floor (liveSince): it may be newer than the
+ * read. A read that may be cut short by its limit (complete false) removes
+ * nothing. */
 export const reconcileOpenOrders = (
   shown: LimitBet[],
   read: LimitBet[],
-  liveCopy: LiveCopy<LimitBet>,
-  now: number
+  liveSince: (id: string) => LimitBet | undefined,
+  now: number,
+  complete = true
 ) => {
   const shownById = new Map(shown.map((bet) => [bet.id, bet]))
   const readById = new Map(read.map((bet) => [bet.id, bet]))
@@ -57,12 +79,14 @@ export const reconcileOpenOrders = (
   const open = ids.flatMap((id) => {
     const current = shownById.get(id)
     const fromRead = readById.get(id)
-    const live = liveCopy(id)
-    const bet = live
-      ? current ?? live
-      : fromRead && current && !hasMoved(current, fromRead)
-      ? current
-      : fromRead
+    const live = liveSince(id)
+    const bet = current
+      ? fromRead
+        ? newestCopy(current, fromRead)
+        : live || !complete
+        ? current
+        : undefined
+      : fromRead && newestCopy(fromRead, live)
     return bet && isOpenOrder(bet, now) ? [bet] : []
   })
   const unchanged =
@@ -71,16 +95,93 @@ export const reconcileOpenOrders = (
   return unchanged ? shown : sortBy(open, 'createdTime')
 }
 
-const fillCount = (bet: Bet) =>
-  'fills' in bet && Array.isArray(bet.fills) ? bet.fills.length : 0
-
-/** A cancelled order, from a cancel's reply and the copy shown. Either can be
- * the older: the reply can hold the order as read before a fill that landed
- * meanwhile. Fills only add up, so the copy with more of them is the newer. */
+/** A cancelled order, from a cancel's reply and the other copies known: the
+ * one shown and the one a live update left. Any of them can be the newest:
+ * the reply can hold the order as read before a fill that landed meanwhile.
+ * The copy furthest along is taken, marked cancelled. */
 export const asCancelled = <B extends Bet>(
   reply: B,
-  shown: B | undefined
-): B => {
-  const newer = shown && fillCount(shown) >= fillCount(reply) ? shown : reply
-  return { ...newer, isCancelled: true }
+  ...others: (B | undefined)[]
+): B => ({ ...newestCopy(reply, ...others), isCancelled: true })
+
+/** When live updates (and page loads) set what a market view shows, so a read
+ * can be placed against them field by field and answer by answer. */
+export type MarketChanges = {
+  // When the whole market shown was last replaced, e.g. by a page load.
+  all: number
+  // Top-level fields set by a live update.
+  fields: Map<string, number>
+  // Per answer, its fields set by a live update ('*': the whole answer).
+  answers: Map<string, Map<string, number>>
+}
+
+export const noMarketChanges = (all: number): MarketChanges => ({
+  all,
+  fields: new Map(),
+  answers: new Map(),
+})
+
+type Fields = Record<string, unknown>
+type WithAnswers = { answers?: (Fields & { id: string })[] }
+
+// The read's copy, with each field set at or after floor kept as shown.
+const keepNewerFields = <T extends Fields>(
+  read: T,
+  shown: T,
+  changes: Map<string, number> | undefined,
+  floor: number,
+  skip?: string
+) => {
+  let merged = read
+  changes?.forEach((time, field) => {
+    if (time < floor || field === skip || field === '*') return
+    if (merged === read) merged = { ...read }
+    if (field in shown) (merged as Fields)[field] = shown[field]
+    else delete (merged as Fields)[field]
+  })
+  return merged
+}
+
+/** A market read after the user's own trade, merged with the market shown: a
+ * field or answer a live update set at or after the read's floor stays as
+ * shown, the rest is the read's. Undefined if the whole market was replaced at
+ * or after the floor (a page load, which may be newer in any field): read
+ * again later. Answers only shown (added live, or a page with all answers
+ * read) are kept. */
+export const mergeMarketRead = <C extends object>(
+  shown: C,
+  read: C,
+  floor: number,
+  changes: MarketChanges
+): C | undefined => {
+  if (changes.all >= floor) return undefined
+  const shownFields = shown as unknown as Fields & WithAnswers
+  const readFields = read as unknown as Fields & WithAnswers
+  // A copy: the read's object isn't changed.
+  const merged = {
+    ...keepNewerFields(
+      readFields,
+      shownFields,
+      changes.fields,
+      floor,
+      'answers'
+    ),
+  } as Fields & WithAnswers
+  const answersSetLive = (changes.fields.get('answers') ?? -Infinity) >= floor
+  if (answersSetLive) {
+    merged.answers = shownFields.answers
+  } else if (readFields.answers && shownFields.answers) {
+    const shownById = new Map(shownFields.answers.map((a) => [a.id, a]))
+    const readIds = new Set(readFields.answers.map((a) => a.id))
+    const answers = readFields.answers.map((answer) => {
+      const current = shownById.get(answer.id)
+      const answerChanges = changes.answers.get(answer.id)
+      if (!current || !answerChanges) return answer
+      if ((answerChanges.get('*') ?? -Infinity) >= floor) return current
+      return keepNewerFields(answer, current, answerChanges, floor)
+    })
+    const onlyShown = shownFields.answers.filter((a) => !readIds.has(a.id))
+    merged.answers = [...answers, ...onlyShown]
+  }
+  return isEqual(merged, shown) ? shown : (merged as unknown as C)
 }
