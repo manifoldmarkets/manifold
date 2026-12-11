@@ -63,11 +63,12 @@ const remote =
 // estimated as above. Canada totals scale the Canada base by the same ratio as
 // the role's US figures.
 //
-// At Upstart's request, "What we're looking for" draws on each posting's
-// preferred qualifications. The degree line gives the posting's minimum (a
-// bachelor's or equivalent experience; for the intern, bachelor's to PhD
-// students) and the graduate degree as preferred, so readers without one still
-// apply. Checked against Upstart's Greenhouse postings on 10 Dec 2026.
+// Each listing is a short, plain-language summary of its posting, written to
+// get readers to open the full posting on Upstart's site. "What we're looking
+// for" gives the posting's minimum qualifications, in simple words. The one
+// preferred qualification shown is the graduate degree, because Upstart
+// recruiting asked on 12 Nov 2026 that it be called out. Other preferred qualifications are left to the posting.
+// Checked against Upstart's Greenhouse postings on 10 Dec 2026.
 //
 // The internship is listed first because Manifold's audience skews
 // early-career.
@@ -80,15 +81,20 @@ export const UPSTART_JOBS: Job[] = [
     location: 'Remote (US)',
     comp: '$68–$72/hour',
     blurb:
-      'Apply statistical and machine learning research during an internship.',
-    intro: 'Work on applied modeling with Upstart’s Machine Learning team.',
+      'Test your own ideas for improving Upstart’s lending models, with a mentor from the ML team.',
+    intro:
+      'Upstart’s models help banks and credit unions decide who to lend to, by predicting how likely each borrower is to pay back a loan. As an intern, you’ll find a problem or an opportunity in those models, investigate it yourself, and present what you learn to the ML team. Experienced ML practitioners will mentor you.',
     whatYoullDo: [
-      'Develop models and use data analysis to investigate modeling questions.',
+      'Research ways to make a model more accurate or more useful to the business.',
+      'Design experiments to test your ideas and check the results carefully.',
+      'Write up what you found and recommend what the team should do next.',
     ],
     whatWereLookingFor: [
-      'A bachelor’s, master’s, or PhD student in mathematics, statistics, physics, econometrics, computer science, or a related field, on track to graduate by 2028. PhD students graduating by summer 2028 are preferred.',
-      'Experience with supervised learning, model evaluation, and feature engineering.',
-      'Advanced statistical theory (frequentist, Bayesian, or causal) or econometrics, and strong Python.',
+      'You’re a student (bachelor’s, master’s or PhD) in math, statistics, physics, econometrics, computer science or a related quantitative field, graduating by 2028. PhD students graduating by summer 2028 are preferred.',
+      'Strong fundamentals in statistics, probability and machine learning theory.',
+      'You can analyze data and test models in Python, and write basic SQL.',
+      'You can use coding agents like Claude Code or Codex efficiently.',
+      'You’re curious, motivated and humble, communicate clearly and work well with others.',
     ],
     contactEmail: UPSTART_EMAIL,
     applicationUrl: 'https://grnh.se/9b5rkxlx1us',
@@ -106,18 +112,20 @@ export const UPSTART_JOBS: Job[] = [
       'US est. total: ~$235k–$325k; Canada est. total: ~$220k–$265k CAD',
     ],
     blurb:
-      'Build and evaluate machine learning models that support lending decisions.',
+      'Build and test the models that help banks decide who to lend to. Open to new grads.',
     intro:
-      'Join Upstart’s Machine Learning team to develop models that improve how it evaluates risk and makes lending decisions.',
+      'Upstart’s Machine Learning team builds the models that predict how likely a borrower is to pay back a loan. Banks and credit unions use them to decide who to lend to. As an Applied Scientist, you’ll build and test those models with other scientists and engineers, and help run them in production.',
     whatYoullDo: [
-      'Develop, train, and evaluate models, and analyze large datasets to build features.',
-      'Design experiments and work with engineers to run and refine models in production.',
+      'Build, train and test models that make better predictions for lending decisions.',
+      'Look for patterns in large datasets and turn them into model features.',
+      'Run experiments to check whether a change really helps.',
+      'Work with engineers to put models into production and keep improving them.',
     ],
     whatWereLookingFor: [
-      'A bachelor’s degree in computer science, engineering, mathematics, statistics, or a related field, or equivalent practical experience, and 0–2 years in machine learning, applied statistics, or a related quantitative field. A graduate degree, ideally a PhD, is preferred.',
-      'Knowledge of supervised learning, model evaluation, and feature engineering, with frameworks such as PyTorch, TensorFlow, or scikit-learn.',
-      'Experience working with large datasets in SQL or distributed data processing tools.',
-      'Clear communication of modeling approaches and experiment results to technical and nontechnical audiences.',
+      'A bachelor’s in computer science, engineering, math, statistics or a similar field, or equivalent practical experience. A master’s or PhD in a quantitative field is strongly preferred, ideally a PhD.',
+      '0–2 years of experience in machine learning, applied statistics or a related quantitative field. New grads are welcome.',
+      'You’ve built or tested a machine learning model in Python.',
+      'You’ve used statistics, such as hypothesis tests, regression or predictive models, to analyze data.',
     ],
     contactEmail: UPSTART_EMAIL,
     applicationUrl: 'https://grnh.se/uwqm8abw1us',
@@ -134,19 +142,21 @@ export const UPSTART_JOBS: Job[] = [
       'US base: $167,700–$231,800; Canada base: $159,000–$193,000 CAD',
       'US est. total: ~$300k–$396k; Canada est. total: ~$285k–$330k CAD',
     ],
-    blurb:
-      'Lead machine learning modeling work from problem framing to production.',
+    blurb: 'Own modeling problems from the first question to production.',
     intro:
-      'Own complex modeling problems on Upstart’s Machine Learning team, from initial investigation through production, and help shape its technical approach.',
+      'Upstart’s Machine Learning team builds the models that help banks and credit unions decide who to lend to. As a Senior Applied Scientist, you’ll own hard modeling problems from start to finish, from working out the question to shipping the model, and help shape how the team does its science.',
     whatYoullDo: [
-      'Lead models end to end: problem formulation, experimentation, deployment, and evaluation.',
-      'Improve existing models through new features and rigorous experiments, and review the team’s methods.',
+      'Lead models end to end: frame the problem, experiment, ship and measure.',
+      'Try new modeling approaches to make predictions more accurate and reliable.',
+      'Turn what engineering, product and business teams need into clear modeling goals.',
+      'Review the team’s methods and share what you know.',
     ],
     whatWereLookingFor: [
-      'A bachelor’s degree in computer science, engineering, mathematics, statistics, or a related field, or equivalent practical experience. A graduate degree, ideally a PhD, is preferred.',
-      '3+ years building and evaluating machine learning models, with knowledge of advanced methods such as ensemble learning, deep learning, or probabilistic modeling.',
-      'Judgment on tradeoffs among model performance, interpretability, reliability, and computational efficiency.',
-      'Experience with large-scale data processing or distributed machine learning systems, and communicating findings across technical and business teams.',
+      'A bachelor’s in computer science, engineering, math, statistics or a similar field, or equivalent practical experience. A master’s or PhD in a quantitative field is strongly preferred, ideally a PhD.',
+      '3 years of building and testing machine learning models, or applying statistics to problems meant for production.',
+      'You build models in Python with standard machine learning libraries.',
+      'You’ve designed experiments and evaluated them with statistical methods and performance metrics.',
+      'You’ve implemented, deployed or maintained a machine learning model in production.',
     ],
     contactEmail: UPSTART_EMAIL,
     applicationUrl: 'https://grnh.se/jucexs1a1us',
@@ -163,18 +173,22 @@ export const UPSTART_JOBS: Job[] = [
       'US base: $199,500–$276,000; Canada base: $177,700–$220,000 CAD',
       'US est. total: ~$335k–$460k; Canada est. total: ~$295k–$365k CAD',
     ],
-    blurb: 'Set the technical direction for high-impact machine learning work.',
+    blurb:
+      'Lead complex, high-impact machine learning projects and help shape modeling decisions across teams.',
     intro:
-      'Provide technical leadership on Upstart’s Machine Learning team: define approaches to ambiguous problems and shape modeling strategy across teams.',
+      'Upstart’s Machine Learning team builds the models behind its lending marketplace. As a Staff Applied Scientist, you’ll lead complex, high-impact projects: choose the scientific approach, steer modeling decisions across teams, and raise the bar for how models are built and tested.',
     whatYoullDo: [
-      'Turn broad business goals into scientific strategies, and lead the design of advanced models.',
-      'Set best practices for model development and evaluation, and mentor scientists.',
+      'Turn broad business goals into a scientific plan with measurable results.',
+      'Lead the design of advanced models where accuracy, reliability and scale are hard.',
+      'Find ways to improve how models are built, tested and run across teams.',
+      'Mentor scientists and set best practices.',
     ],
     whatWereLookingFor: [
-      'A bachelor’s degree in computer science, engineering, mathematics, statistics, or a related field, or equivalent practical experience. A graduate degree, ideally a PhD, is preferred.',
-      '4+ years building machine learning models, with knowledge of advanced techniques such as deep learning, ensemble methods, or probabilistic modeling.',
-      'Experience establishing modeling frameworks, evaluation standards, or reusable scientific tools adopted across teams.',
-      'A track record of mentoring scientists, influencing technical direction, and presenting recommendations to senior stakeholders.',
+      'A bachelor’s in computer science, engineering, math, statistics or a similar field, or equivalent practical experience. A master’s or PhD in a quantitative field is strongly preferred, ideally a PhD.',
+      '4 years of building machine learning models or applying advanced statistics to hard quantitative problems.',
+      'You’ve led the design and build of a machine learning system used in production.',
+      'You’ve used advanced machine learning methods and statistical evaluation techniques on large datasets.',
+      'You’ve defined the technical approach or architecture for a machine learning project with multiple stakeholders or systems.',
     ],
     contactEmail: UPSTART_EMAIL,
     applicationUrl: 'https://grnh.se/ar1jgwyz1us',
@@ -192,17 +206,22 @@ export const UPSTART_JOBS: Job[] = [
       'US est. total: ~$325k–$450k; Canada est. total: ~$305k–$385k CAD',
     ],
     blurb:
-      'Guide product and business strategy through experimentation and causal analysis.',
+      'Help leaders make big product and spending calls with experiments and causal analysis.',
     intro:
-      'Partner with product, marketing, finance, and machine learning leaders on strategic decisions.',
+      'Upstart is expanding into subscription products and rethinking how it uses data science. As a Principal Data Scientist on the Product & Growth Analytics team, you’ll work with product, marketing, finance and ML leaders on the decisions in their areas: find the questions that matter, run the experiments, and build tools such as forecasting and attribution models that the team uses.',
     whatYoullDo: [
-      'Build forecasting, spend optimization, incrementality, and attribution tools.',
-      'Own experiments and measurement frameworks, from the initial question to recommendations.',
+      'Find the questions others miss and help set the agenda.',
+      'Run experiments, from A/B tests to causal inference, and own the results.',
+      'Build tools such as forecasting, spend allocation, incrementality and attribution models.',
+      'Turn messy business problems into clear frameworks leaders can act on.',
     ],
     whatWereLookingFor: [
-      '8+ years in data science or quantitative work influencing product or business strategy.',
-      'Experience with forecasting, spend allocation optimization, marketing incrementality, or attribution.',
-      'Experimental design, causal inference, Python or equivalent, and strong stakeholder communication.',
+      '8+ years in data science or a similar quantitative role, shaping product or business strategy.',
+      'You’re an expert in experiment design and A/B testing, and can choose and apply the right causal inference method for a messy business problem.',
+      'You’re a strong Python (or similar) coder and have built tools that help people across the business.',
+      'You’ve repeatedly helped non-technical partners make decisions with data, and can explain both the big picture and the technical details.',
+      'You’re comfortable with ambiguity and ask the questions that help set direction.',
+      'You know how ML is applied, can work with ML or data science teams on technical problems, and are familiar with personalization, recommendation or matching systems.',
     ],
     contactEmail: UPSTART_EMAIL,
     applicationUrl: 'https://grnh.se/2y3wbm1i1us',
@@ -219,17 +238,25 @@ export const UPSTART_JOBS: Job[] = [
       'US est. total: ~$325k–$450k; Canada est. total: ~$305k–$385k CAD',
     ],
     blurb:
-      'Measure marketing impact and guide how growth budgets are allocated.',
+      'Work out which marketing actually works, and where the next dollar should go.',
     intro:
-      'Lead measurement across marketing channels in the Growth, Product, and Ops Analytics team.',
+      'Upstart reaches borrowers through direct mail, search, social, video, mobile, email, brand campaigns and partners. As its marketing measurement lead, you’ll answer what each channel really caused, how to share credit between them, and where next quarter’s budget should go. Marketing, finance and product leaders will rely on you to say when the evidence is strong enough to act.',
     whatYoullDo: [
-      'Combine incrementality tests, causal inference, attribution, and marketing mix models.',
-      'Turn measurement into budget recommendations and mentor analysts.',
+      'Guide incrementality tests across channels, with the analysts who run them.',
+      'Use causal inference when a clean test isn’t possible.',
+      'Build the attribution approach, including channels like direct mail where nobody clicks.',
+      'Turn results into budget recommendations, and mentor analysts.',
     ],
     whatWereLookingFor: [
-      '8+ years in data science or quantitative work, with substantial marketing measurement experience.',
-      'Incrementality testing, causal inference, marketing mix modeling, multi-touch attribution, Python, and SQL.',
-      'A master’s or PhD in statistics, economics, computer science, or another quantitative field is a plus.',
+      '8+ years in data science or a related quantitative role, much of it measuring marketing or growth spend.',
+      'You’ve designed and analyzed incrementality tests, and know causal inference beyond A/B tests.',
+      'You know marketing mix models and multi-touch attribution, and where each falls short.',
+      'Strong Python and SQL.',
+      'You have a track record of measurement work that changed how a marketing budget was spent.',
+      'You communicate clearly with technical and non-technical people, and push back when the evidence doesn’t support the plan.',
+      'You know when a result is solid enough to act on and when it needs another test.',
+      'You can scope your own projects and run them end to end, even when things are unclear.',
+      'A master’s or PhD in a quantitative field is a plus.',
     ],
     contactEmail: UPSTART_EMAIL,
     applicationUrl: 'https://grnh.se/4zgogvd61us',
