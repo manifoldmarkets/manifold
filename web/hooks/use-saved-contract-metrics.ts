@@ -267,9 +267,14 @@ export const useAllSavedContractMetrics = (
   // shared by the views. Without notBefore (a load), the view reads alone,
   // from now: what it restored from storage may be newer than any read in
   // flight (another tab may have stored it). A read taken again after one
-  // that disagreed is part of the load or refresh that made it (ownLoad).
+  // that disagreed is part of the load or refresh that made it (ownLoad, and
+  // the refresh's isCurrent).
   const refreshMyMetrics = useEvent(
-    async (notBefore?: number, ownLoad = notBefore === undefined) => {
+    async (
+      notBefore?: number,
+      ownLoad = notBefore === undefined,
+      isCurrent: () => boolean = () => true
+    ) => {
       if (!userId) return
       const contractId = contract.id
       const readAnswerId = answerId
@@ -277,10 +282,11 @@ export const useAllSavedContractMetrics = (
       // Only for the visit it was for: the view may have moved on while it was
       // in flight, and back.
       const readVisit = visit.current.count
-      // A refresh after a trade, landing while Suspense hides the view, is
-      // taken again when it shows (useRefreshAfterOwnTrade); its own load isn't.
+      // A refresh after a trade, landing while Suspense hides the view (or
+      // after it shows again, made before), is taken again when it shows
+      // (useRefreshAfterOwnTrade); its own load isn't.
       const isShown = () =>
-        (ownLoad ? alive.current : mounted.current) &&
+        (ownLoad ? alive.current : mounted.current && isCurrent()) &&
         visit.current.count === readVisit
 
       // A multiple choice market's rows are valued together: its summary is
@@ -359,7 +365,8 @@ export const useAllSavedContractMetrics = (
         // Unchanged: keep the array, so the views don't re-render.
         return stored && isEqual(stored, next) ? stored : next
       })
-      if (readAgain !== undefined) await refreshMyMetrics(readAgain, ownLoad)
+      if (readAgain !== undefined)
+        await refreshMyMetrics(readAgain, ownLoad, isCurrent)
     }
   )
 
@@ -369,7 +376,9 @@ export const useAllSavedContractMetrics = (
   }, [user?.id, contract.id, answerId, contract.resolution])
 
   // The trade is committed before its reply, and this read skips the CDN.
-  useRefreshAfterOwnTrade(contract.id, 0, refreshMyMetrics)
+  useRefreshAfterOwnTrade(contract.id, 0, (notBefore, isCurrent) =>
+    refreshMyMetrics(notBefore, false, isCurrent)
+  )
 
   const applyUpdate = useEvent(
     async (newMetrics: Omit<ContractMetric, 'id'>[]) => {

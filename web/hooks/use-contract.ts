@@ -229,8 +229,12 @@ export function useLiveContractWithStatus<C extends Contract = Contract>(
   useRefreshAfterOwnTrade(
     initial.id,
     MARKET_READ_MAX_AGE_MS,
-    async (notBefore) => {
+    async (notBefore, isCurrent) => {
       const marketId = initial.id
+      // The market shown, by the view that asked: a read it made before
+      // Suspense hid it, landing after it shows again, isn't taken (it reads
+      // again as it shows).
+      const isShown = () => isCurrent() && viewing.current === marketId
       const result = await readAfterChanges({
         notBefore,
         maxAgeMs: MARKET_READ_MAX_AGE_MS,
@@ -246,12 +250,12 @@ export function useLiveContractWithStatus<C extends Contract = Contract>(
           ),
         lastChange: () => replaced.current.time,
         // Not taken again for a market the view left.
-        cancelled: () => viewing.current !== marketId,
+        cancelled: () => !isShown(),
       })
       const read = result?.value
       // The view may have moved to another market while the read was in
       // flight: its setter would store this one under the other's key.
-      if (!result || !read || viewing.current !== marketId) return
+      if (!result || !read || !isShown()) return
       const applied = lastApplied.current
       if (
         applied.marketId === marketId &&

@@ -46,7 +46,12 @@ export const useContractUpdates = <C extends Contract | Pick<Contract, 'id'>>(
   // before its subscription moves, is dropped.
   const id = initial.id
   const shown = useRef(id)
+  // Updates to answers the market shown doesn't have yet, each answer's
+  // combined: its creation can be broadcast after them. Newer than the
+  // answer as created, they're applied to it as it's added.
+  const early = useRef(new Map<string, Partial<Answer>>())
   useSafeLayoutEffect(() => {
+    if (shown.current !== id) early.current = new Map()
     shown.current = id
   }, [id])
   useApiSubscription({
@@ -63,7 +68,8 @@ export const useContractUpdates = <C extends Contract | Pick<Contract, 'id'>>(
         // nothing.
         if (answers.some((a) => a.id === answer.id)) return contract
         onPatch?.({ newAnswerId: answer.id }, receivedAt)
-        return { ...contract, answers: [...answers, answer] }
+        const updated = { ...answer, ...early.current.get(answer.id) }
+        return { ...contract, answers: [...answers, updated] }
       })
     },
   })
@@ -87,17 +93,24 @@ export const useContractUpdates = <C extends Contract | Pick<Contract, 'id'>>(
         liveNow()
       )
       setContract((contract) => {
+        const answers = 'answers' in contract ? contract.answers : []
+        // Kept for an answer not shown yet (the same values if React runs
+        // this twice).
+        for (const update of newAnswerUpdates)
+          if (!answers.some((answer) => answer.id === update.id))
+            early.current.set(update.id, {
+              ...early.current.get(update.id),
+              ...answerUpdate(update),
+            })
         return {
           ...contract,
-          answers: ('answers' in contract ? contract.answers : []).map(
-            (answer) => {
-              const update = newAnswerUpdates.find(
-                (newAnswer) => newAnswer.id === answer.id
-              )
-              if (!update) return answer
-              return { ...answer, ...answerUpdate(update) }
-            }
-          ),
+          answers: answers.map((answer) => {
+            const update = newAnswerUpdates.find(
+              (newAnswer) => newAnswer.id === answer.id
+            )
+            if (!update) return answer
+            return { ...answer, ...answerUpdate(update) }
+          }),
         }
       })
     },

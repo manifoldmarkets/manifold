@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react'
 import { useApiSubscription } from './use-api-subscription'
 import { useEvent } from './use-event'
+import { useSafeLayoutEffect } from './use-safe-layout-effect'
 import { User } from 'common/user'
 import { useState } from 'react'
 import { FullUser } from 'common/api/user-types'
@@ -108,10 +109,6 @@ export const applyLocalUserUpdate = (update: UserUpdate) => {
 // e.g. on a token refresh), handed to each mounted useWebsocketUser of that
 // user: later changes then apply to it, not to an older copy the hook holds.
 const fullReadListeners = new Set<(user: User) => void>()
-// The latest read shared of each user: a useWebsocketUser that comes to
-// follow the user later (e.g. on a switch back to the account) takes it if
-// it's newer than the copy it holds.
-const sharedReads = new Map<string, User>()
 /** Hands a full read of a user, as new as any copy a useWebsocketUser took
  * before now (e.g. made with trackUserChanges' latest), to each mounted
  * useWebsocketUser of the user, as its copy. Returns when it's taken, on the
@@ -119,7 +116,6 @@ const sharedReads = new Map<string, User>()
 export const shareFullRead = (user: User) => {
   const at = tick()
   copyTimes.set(user, at)
-  sharedReads.set(user.id, user)
   fullReadListeners.forEach((listener) => listener(user))
   return at
 }
@@ -279,36 +275,53 @@ export const useWebsocketUser = (
     }
   }, [])
 
-  useEffect(() => {
-    if (!userId) return
-    const listener = (update: UserUpdate) => {
-      if (update.id === userId) applyUpdate(update)
-    }
-    localUpdateListeners.add(listener)
-    // A read of the user followed now replaces another account's copy (one
-    // held from before a switch), and a copy of the user taken before it.
-    // Unchanged, the copy shown keeps its identity.
-    const takeRead = (read: User, overOwnCopyOnly = false) => {
-      if (read.id !== userId) return
-      const readAt = copyTimes.get(read) ?? -Infinity
-      setUser((prevUser) => {
-        if (prevUser?.id !== read.id) return overOwnCopyOnly ? prevUser : read
-        return isEqual(prevUser, read) ||
-          (copyTimes.get(prevUser) ?? -Infinity) >= readAt
-          ? prevUser
-          : read
-      })
-    }
-    // A copy of the user held from before (e.g. a switch to another account
-    // and back) may be older than a read shared since.
-    const shared = sharedReads.get(userId)
-    if (shared) takeRead(shared, true)
-    fullReadListeners.add(takeRead)
-    return () => {
-      localUpdateListeners.delete(listener)
-      fullReadListeners.delete(takeRead)
-    }
+  // A full read of the user followed replaces another account's copy (one
+  // held from before a switch), and a copy of the user taken before it.
+  // Unchanged, the copy shown keeps its identity.
+  const takeRead = (read: User) => {
+    const readAt = copyTimes.get(read) ?? -Infinity
+    setUser((prevUser) => {
+      if (prevUser?.id !== read.id) return read
+      return isEqual(prevUser, read) ||
+        (copyTimes.get(prevUser) ?? -Infinity) >= readAt
+        ? prevUser
+        : read
+    })
+  }
+  // The user followed, as committed: a read or change of the user that
+  // arrives after the commit that switches to them is theirs.
+  const followed = useRef<string>()
+  // The latest full read of each user shared since this hook mounted: the
+  // user it comes to follow is taken from it as it does (a read shared
+  // during the switch, or while it followed another account and back).
+  // Reads shared before it mounted aren't taken: it loads its own.
+  const heard = useRef(new Map<string, User>())
+  useSafeLayoutEffect(() => {
+    followed.current = userId
+    const read = userId && heard.current.get(userId)
+    if (read) takeRead(read)
   }, [userId])
+  // From mount to unmount (kept while Suspense hides the view).
+  useEffect(() => {
+    const onLocalUpdate = (update: UserUpdate) => {
+      if (update.id === followed.current) applyUpdate(update)
+    }
+    const onSharedRead = (read: User) => {
+      const known = heard.current.get(read.id)
+      if (
+        !known ||
+        (copyTimes.get(known) ?? -Infinity) < (copyTimes.get(read) ?? -Infinity)
+      )
+        heard.current.set(read.id, read)
+      if (read.id === followed.current) takeRead(read)
+    }
+    localUpdateListeners.add(onLocalUpdate)
+    fullReadListeners.add(onSharedRead)
+    return () => {
+      localUpdateListeners.delete(onLocalUpdate)
+      fullReadListeners.delete(onSharedRead)
+    }
+  }, [])
 
   const hasMembership = user?.entitlements?.some(
     (entitlement) =>

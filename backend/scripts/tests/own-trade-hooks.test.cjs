@@ -561,6 +561,9 @@ test('a user read in full after another is the base, so a field it lacks stays c
       lodash,
       './use-api-subscription': { useApiSubscription },
       './use-event': useEvent,
+      './use-safe-layout-effect': {
+        useSafeLayoutEffect: React.useLayoutEffect,
+      },
       'common/supporter-config': { SUPPORTER_ENTITLEMENT_IDS: [] },
     },
     globals
@@ -593,6 +596,9 @@ test('a reload that finds the user unchanged still passes the user it read to th
       lodash,
       './use-api-subscription': { useApiSubscription },
       './use-event': useEvent,
+      './use-safe-layout-effect': {
+        useSafeLayoutEffect: React.useLayoutEffect,
+      },
       'common/supporter-config': { SUPPORTER_ENTITLEMENT_IDS: [] },
     },
     globals
@@ -647,6 +653,9 @@ test('each copy of the user is timed when it is taken, not when React renders it
       lodash,
       './use-api-subscription': { useApiSubscription },
       './use-event': useEvent,
+      './use-safe-layout-effect': {
+        useSafeLayoutEffect: React.useLayoutEffect,
+      },
       'common/supporter-config': { SUPPORTER_ENTITLEMENT_IDS: [] },
     },
     globals
@@ -686,6 +695,9 @@ test("a full read the provider shares becomes the listener's copy, and later cha
       lodash,
       './use-api-subscription': { useApiSubscription },
       './use-event': useEvent,
+      './use-safe-layout-effect': {
+        useSafeLayoutEffect: React.useLayoutEffect,
+      },
       'common/supporter-config': { SUPPORTER_ENTITLEMENT_IDS: [] },
     },
     globals
@@ -787,6 +799,9 @@ const listenerFor = async (firstReads, userId, module) => {
         lodash,
         './use-api-subscription': { useApiSubscription },
         './use-event': useEvent,
+        './use-safe-layout-effect': {
+          useSafeLayoutEffect: React.useLayoutEffect,
+        },
         'common/supporter-config': { SUPPORTER_ENTITLEMENT_IDS: [] },
       },
       globals
@@ -801,17 +816,23 @@ const listenerFor = async (firstReads, userId, module) => {
   const root = createRoot(document.createElement('div'))
   mounted.push(root)
   const view = { ...websocketUser, module: websocketUser }
+  // onRender runs as the view renders, onCommit in its commit after the
+  // hook's own (before passive effects).
   function Probe(props) {
+    props.onRender?.()
     view.user = websocketUser.useWebsocketUser(
       props.userId,
       true,
       getFullUserById
     )
+    React.useLayoutEffect(() => {
+      props.onCommit?.()
+    })
     return null
   }
-  view.follow = async (id) => {
+  view.follow = async (id, hooks = {}) => {
     await act(async () =>
-      root.render(React.createElement(Probe, { userId: id }))
+      root.render(React.createElement(Probe, { userId: id, ...hooks }))
     )
     await settle()
   }
@@ -826,6 +847,26 @@ const listenerFor = async (firstReads, userId, module) => {
   await view.follow(userId)
   return view
 }
+
+test('a full read of the account a listener switches to, shared as the switch renders or as it commits (before passive effects), is taken', async () => {
+  for (const when of ['onRender', 'onCommit']) {
+    // Following A (M$120); switched to B, whose first read is slow. The
+    // provider's read of B (M$100) is shared during the switch.
+    const view = await listenerFor({ A: 120 }, 'A')
+    let shared = false
+    const share = () => {
+      if (shared) return
+      shared = true
+      view.shareFullRead({ id: 'B', name: 'B', balance: 100, entitlements: [] })
+    }
+    await view.follow('B', { [when]: share })
+    assert.equal(view.user?.balance, 100, when)
+    // A later change of B applies to it.
+    await view.broadcast({ id: 'B', name: 'B2' })
+    assert.equal(view.user.name, 'B2', when)
+    assert.equal(view.user.balance, 100, when)
+  }
+})
 
 test("a full read shared for the user the listener has switched to replaces the other account's copy it still holds", async () => {
   // Following A (M$120); switched to B, whose first read is slow: nothing

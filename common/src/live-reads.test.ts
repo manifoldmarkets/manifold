@@ -416,6 +416,39 @@ describe('mergeMarketRead', () => {
     ])
   })
 
+  it('takes the read of an answer added live after the floor but for the fields set live since', () => {
+    const shown: Market = {
+      id: 'm',
+      prob: 0,
+      answers: [{ id: 'b', prob: 0.7, resolution: 'YES' }],
+    }
+    const read: Market = {
+      id: 'm',
+      prob: 0,
+      answers: [{ id: 'b', prob: 0.5, resolution: 'NO' }],
+    }
+    // b was added at 1100; its prob set live at 1200.
+    const merged = mergeMarketRead(
+      shown,
+      read,
+      floor,
+      changes(
+        0,
+        [],
+        [
+          [
+            'b',
+            [
+              ['*', 1100],
+              ['prob', 1200],
+            ],
+          ],
+        ]
+      )
+    )
+    expect(merged?.answers).toEqual([{ id: 'b', prob: 0.7, resolution: 'NO' }])
+  })
+
   it("gives an answer the view didn't show the values live updates set after the floor", () => {
     const shown: Market = {
       id: 'm',

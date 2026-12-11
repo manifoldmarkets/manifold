@@ -19,7 +19,7 @@ import {
 } from 'common/live-reads'
 import { NON_POINTS_BETS_LIMIT } from 'common/supabase/bets'
 import { sortBy, uniq, uniqBy } from 'lodash'
-import { Dispatch, SetStateAction, useEffect, useRef } from 'react'
+import { Dispatch, SetStateAction, useEffect, useRef, useState } from 'react'
 import { useApiSubscription } from './use-api-subscription'
 import { useEffectCheckEquality } from './use-effect-check-equality'
 import { useEvent } from './use-event'
@@ -328,9 +328,10 @@ export const useContractBets = (
       ? contractId
       : undefined,
     BETS_MAX_AGE_MS,
-    async (notBefore) => {
+    async (notBefore, isCurrent) => {
       const key = optionsKey
-      const isShown = () => mounted.current && shownKey.current === key
+      const isShown = () =>
+        mounted.current && isCurrent() && shownKey.current === key
       const result = await readBets(
         key,
         notBefore,
@@ -487,10 +488,26 @@ export const useUnfilledBets = (
   // the most fills: one the view didn't show then can come in later (by a
   // load, a read or a broadcast) as an older copy. An order only moves
   // forward, so its fills are added to that copy. Never used to keep an
-  // order a read leaves out.
-  const droppedCopies = useLazyRef(() => new Map<string, LimitBet>())
+  // order a read leaves out. Each is kept, from when it was last added to,
+  // for as long as a copy that can still apply may be older (isTooOld).
+  const droppedCopies = useLazyRef(
+    () => new Map<string, { time: number; bet: LimitBet }>()
+  )
   const withDroppedFills = (bet: LimitBet) =>
-    combineCopies(bet, droppedCopies.current.get(bet.id))
+    combineCopies(bet, droppedCopies.current.get(bet.id)?.bet)
+  const keepDroppedCopies = (bets: LimitBet[]) => {
+    const now = liveNow()
+    droppedCopies.current.forEach(({ time }, id) => {
+      if (time < now - LIVE_UPDATE_MEMORY_MS - BETS_MAX_AGE_MS)
+        droppedCopies.current.delete(id)
+    })
+    bets.forEach((bet) =>
+      droppedCopies.current.set(bet.id, {
+        time: now,
+        bet: withDroppedFills(bet),
+      })
+    )
+  }
   // Orders another view stored after this one rendered (e.g. between its
   // commit and effects) are taken up like orders restored from memory (see
   // below): a read from before is taken again. What's stored is what main
@@ -544,7 +561,12 @@ export const useUnfilledBets = (
   useSafeLayoutEffect(() => {
     const shownAgain = lastShownKey.current === storeKey
     lastShownKey.current = storeKey
-    if (!hasPersistentInMemoryState(storeKey)) return
+    if (!hasPersistentInMemoryState(storeKey)) {
+      // Nothing shown for this market: another market's loads don't hold
+      // its reads back.
+      if (!shownAgain) lastLoad.current = createReplaceMark(-Infinity)
+      return
+    }
     if (!shownAgain) markReplaced(lastLoad.current, liveNow())
     dropClosedStored(contractId)
     setBets((shown) => shown && stillOpen(shown, Date.now()), { local: true })
@@ -590,6 +612,8 @@ export const useUnfilledBets = (
   // before the view moved to another market and back, is dropped. An earlier
   // one still shows while a later one is out.
   const loads = useRef({ sent: 0, shown: 0, visitStart: 0, contractId: '' })
+  // Loads again when a load that would be shown took too long to land.
+  const [reloads, setReloads] = useState(0)
 
   useEffect(() => {
     const order = loads.current
@@ -615,16 +639,18 @@ export const useUnfilledBets = (
         // what this view shows only: it stores nothing (its list can be older
         // than one another view stored since).
         const applied = lastApplied.current
-        if (
+        const superseded =
           load < order.visitStart ||
           load <= order.shown ||
           (applied.contractId === loadContractId &&
             applied.startedAt >= startedAt)
-        ) {
-          if (droppedCopies.current.size > 1000) droppedCopies.current.clear()
-          loaded.forEach((bet) =>
-            droppedCopies.current.set(bet.id, withDroppedFills(bet))
-          )
+        // One that took so long to land that the orders learnt closed since
+        // it started may be forgotten (closedOrders) adds only its fills too,
+        // and orders are loaded again.
+        const tooOld = isTooOld(startedAt)
+        if (superseded || tooOld) {
+          if (!superseded) setReloads((count) => count + 1)
+          keepDroppedCopies(loaded)
           setBets(
             (shown, fromStore) => {
               // Taken from memory, which another view may have stored: like
@@ -652,7 +678,7 @@ export const useUnfilledBets = (
         })
       }
     )
-  }, [enabled, contractId, isPageVisible])
+  }, [enabled, contractId, isPageVisible, reloads])
 
   useApiSubscription({
     enabled,
@@ -691,8 +717,12 @@ export const useUnfilledBets = (
   useRefreshAfterOwnTrade(
     enabled ? contractId : undefined,
     BETS_MAX_AGE_MS,
-    async (notBefore) => {
+    async (notBefore, isCurrent) => {
       const readContractId = contractId
+      const isShown = () =>
+        mounted.current &&
+        isCurrent() &&
+        shownContractId.current === readContractId
       const result = await readAfterChanges({
         notBefore,
         maxAgeMs: BETS_MAX_AGE_MS,
@@ -705,15 +735,13 @@ export const useUnfilledBets = (
           ),
         lastChange: () => lastLoad.current.time,
         // Not taken again for orders the view no longer shows.
-        cancelled: () =>
-          !mounted.current || shownContractId.current !== readContractId,
+        cancelled: () => !isShown(),
       })
       if (!result) return
       const { value, startedAt } = result
       const applied = lastApplied.current
       if (
-        !mounted.current ||
-        shownContractId.current !== readContractId ||
+        !isShown() ||
         isTooOld(startedAt) ||
         (applied.contractId === readContractId &&
           startedAt <= applied.startedAt)

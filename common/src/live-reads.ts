@@ -191,11 +191,13 @@ const keepNewerFields = <T extends Fields>(
 }
 
 /** A market read after the user's own trade, merged with the market shown: a
- * field or answer a live update set at or after the read's floor stays as
- * shown, the rest is the read's. Undefined if the whole market was replaced at
- * or after the floor (a page load, which may be newer in any field): read
- * again later. Answers only shown (added live, or a page with all answers
- * read) are kept. */
+ * field (of the market, or of an answer) a live update set at or after the
+ * read's floor stays as shown, the rest is the read's. Undefined if the whole
+ * market was replaced at or after the floor (a page load, which may be newer
+ * in any field): read again later. Answers only shown (added live, or a page
+ * with all answers read) are kept. An answer added live that the read holds
+ * is the read's but for those fields: the read is no older than its
+ * creation. */
 export const mergeMarketRead = <C extends object>(
   shown: C,
   read: C,
@@ -235,7 +237,6 @@ export const mergeMarketRead = <C extends object>(
           answerChanges,
           floor
         )
-      if ((answerChanges.get('*') ?? -Infinity) >= floor) return current
       return keepNewerFields(answer, current, answerChanges, floor)
     })
     const onlyShown = shownFields.answers.filter((a) => !readIds.has(a.id))

@@ -12,12 +12,21 @@ export const pendingRequests: {
   userId?: string
 }[] = []
 
-export const pendingCallbacks: Map<string, ((data: any) => void)[]> = new Map()
+// Each callback with when it was registered (a count): a batch answers only
+// the callbacks registered before it was sent. One registered later (e.g. by
+// a view mounted since) waits for its own batch, sent after it: the earlier
+// batch's data can be older than the view needs.
+let registered = 0
+export const pendingCallbacks: Map<
+  string,
+  { registered: number; callback: (data: any) => void }[]
+> = new Map()
 
 type FilterCallback<T> = (data: T[], id: string) => T | undefined
 
 export const executeBatchQuery = debounce(async (handlers: QueryHandlers) => {
   const requestsToProcess = pendingRequests.splice(0, pendingRequests.length)
+  const sent = registered
   const key = (queryType: string, id: string) => `${queryType}-${id}`
 
   const batchPromises = requestsToProcess.map(
@@ -35,9 +44,12 @@ export const executeBatchQuery = debounce(async (handlers: QueryHandlers) => {
 
         ids.forEach((id) => {
           const callbacks = pendingCallbacks.get(key(queryType, id)) || []
-          pendingCallbacks.delete(key(queryType, id))
+          const answered = callbacks.filter((c) => c.registered <= sent)
+          const waiting = callbacks.filter((c) => c.registered > sent)
+          if (waiting.length) pendingCallbacks.set(key(queryType, id), waiting)
+          else pendingCallbacks.delete(key(queryType, id))
           const filteredData = filtersByQueryType[queryType](data, id)
-          callbacks.forEach((callback) => callback(filteredData))
+          answered.forEach(({ callback }) => callback(filteredData))
         })
       } catch (error) {
         console.error(`Error fetching batch data for ${queryType}:`, error)
@@ -136,13 +148,16 @@ export const useBatchedGetter = <T>(
     }
     // Live updates can change state before the batch query finishes. Keep
     // successful loading separate from those updates and from cached state.
-    const onLoad = (data: T) => {
-      // For a key the view has left: the setter would store it under the key
-      // shown now.
-      if (committedKey.current !== key) return
-      latestOnLoaded.current?.(data)
-      setState(data)
-      setLoadedKey(data == null ? undefined : key)
+    const onLoad = {
+      registered: ++registered,
+      callback: (data: T) => {
+        // For a key the view has left: the setter would store it under the key
+        // shown now.
+        if (committedKey.current !== key) return
+        latestOnLoaded.current?.(data)
+        setState(data)
+        setLoadedKey(data == null ? undefined : key)
+      },
     }
     pendingCallbacks.get(key)!.push(onLoad)
 
