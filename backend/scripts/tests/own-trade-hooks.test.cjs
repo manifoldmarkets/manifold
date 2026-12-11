@@ -574,3 +574,43 @@ test('a user read in full after another is the base, so a field it lacks stays c
   assert.equal(user.balance, 3)
   assert.equal('prizeEligibility' in user, false)
 })
+
+test('a reload that finds the user unchanged still tells listeners it read them', async () => {
+  const websocketUser = load(
+    'client-common/src/hooks/use-websocket-user.ts',
+    {
+      react: React,
+      lodash,
+      './use-api-subscription': { useApiSubscription },
+      './use-event': useEvent,
+      'common/supporter-config': { SUPPORTER_ENTITLEMENT_IDS: [] },
+    },
+    globals
+  )
+  const { useWebsocketUser, reloadUser, onUserRead } = websocketUser
+  const getFullUserById = (id) =>
+    Promise.resolve({ id, balance: 100, entitlements: [] })
+  const heard = []
+  const stopListening = onUserRead((id) => heard.push(id))
+  const element = document.createElement('div')
+  document.body.appendChild(element)
+  const root = createRoot(element)
+  mounted.push(root)
+  const view = {}
+  function Probe() {
+    view.user = useWebsocketUser('u1', true, getFullUserById)
+    return null
+  }
+  await act(async () => root.render(React.createElement(Probe)))
+  await settle()
+  assert.equal(view.user.balance, 100)
+  assert.deepEqual(heard, ['u1'])
+  // Another copy of the user (the one in context) may have moved since: the
+  // listener is how it hears that this read found M$100.
+  const shown = view.user
+  await act(async () => reloadUser('u1'))
+  await settle()
+  assert.equal(view.user, shown, 'an unchanged read keeps the same user')
+  assert.deepEqual(heard, ['u1', 'u1'])
+  stopListening()
+})

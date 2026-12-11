@@ -10,6 +10,7 @@ import {
 } from 'common/antes'
 import { DisplayUser } from 'common/api/user-types'
 import { Bet } from 'common/bet'
+import { combineCopies } from 'common/live-reads'
 import { Contract, CPMMNumericContract, MarketContract } from 'common/contract'
 import { groupBy, minBy, sortBy, uniqBy } from 'lodash'
 import { Fragment, memo, useEffect, useRef, useState } from 'react'
@@ -126,11 +127,16 @@ export const BetsTabContent = memo(function BetsTabContent(props: {
     if (hideApiTrades && bet.isApi) return false
     return true
   }
-  const filteredInitialBets = props.bets.filter(passesBetFilters)
-  const filteredOlderBets = olderBets.filter(passesBetFilters)
   // A trade can be in both: the page's bets get the user's own trade read
-  // again after it (its broadcast missed) when a page loaded holds it.
-  const bets = uniqBy([...filteredInitialBets, ...filteredOlderBets], 'id')
+  // again after it (its broadcast missed) when a page loaded holds it. Its
+  // copies combine (the most fills, closed if either is), before filtering
+  // by amount, which fills change.
+  const olderById = new Map(olderBets.map((bet) => [bet.id, bet]))
+  const initialIds = new Set(props.bets.map((bet) => bet.id))
+  const bets = [
+    ...props.bets.map((bet) => combineCopies(bet, olderById.get(bet.id))),
+    ...olderBets.filter((bet) => !initialIds.has(bet.id)),
+  ].filter(passesBetFilters)
   listenToOrderUpdates(contract.id, setOlderBets, true)
 
   const oldestBet = minBy(bets, (b) => b.createdTime)

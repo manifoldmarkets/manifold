@@ -54,8 +54,8 @@ export const useKeyedPersistentInMemoryState = <T>(
   let current = state
   if (state.key !== key) {
     // React renders again at once, before committing. If it drops this
-    // render instead, it keeps the previous key's state as the next update's
-    // base (see saveState).
+    // render instead, the next update's base is the state that render left,
+    // which may be for another key (see saveState).
     current = stored()
     setState(current)
   }

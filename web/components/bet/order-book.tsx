@@ -724,6 +724,9 @@ function OrderBookRow(props: {
               setExpanded((c) => !c)
             }}
             onKeyDown={(e) => {
+              // Keys pressed in what it holds (e.g. a trader's hovercard,
+              // whose events bubble through its portal) are theirs.
+              if (e.target !== e.currentTarget) return
               if (e.key === 'Enter' || e.key === ' ') {
                 e.preventDefault()
                 e.stopPropagation()
