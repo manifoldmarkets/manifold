@@ -725,8 +725,12 @@ async function authFixture({ serverUser = null } = {}) {
   const toasts = []
   // The live listener (useWebsocketUser): its copy of the user, the provider's
   // read callback, and something to run after a copy commits, before the
-  // provider's own effects see it.
+  // provider's own effects see it. Each copy set is timed as it's set, as the
+  // listener times the copies it takes (userCopyTime), on one clock with the
+  // provider's full reads (userReadTime).
   const live = {}
+  let clock = 0
+  const copyTimes = new WeakMap()
   const realtime = []
   const db = {
     rest: { headers: {} },
@@ -790,7 +794,10 @@ async function authFixture({ serverUser = null } = {}) {
       'web/hooks/use-user': {
         useWebsocketUser: (_uid, _poll, onRead) => {
           const [copy, setCopy] = React.useState()
-          live.set = setCopy
+          live.set = (user) => {
+            copyTimes.set(user, ++clock)
+            setCopy(user)
+          }
           live.onRead = onRead
           React.useEffect(() => {
             const run = live.afterCommit
@@ -806,6 +813,8 @@ async function authFixture({ serverUser = null } = {}) {
       },
       'client-common/hooks/use-websocket-user': {
         trackUserChanges: () => ({ latest: (user) => user, stop: noop }),
+        userCopyTime: (user) => (user ? copyTimes.get(user) : undefined),
+        userReadTime: () => ++clock,
       },
       'client-common/hooks/use-event': useEvent,
       'client-common/hooks/use-safe-layout-effect': {
@@ -1037,6 +1046,46 @@ test('a sign-in read is not replaced by the copy the listener committed before i
   assert.equal(f.probe.value.props.value.authLoaded, true)
   assert.equal(f.user().balance, 90)
   assert.deepEqual(f.toasts, [])
+})
+
+test("a listener copy taken before a token refresh's read, and committed with it, doesn't replace that read", async () => {
+  const f = await authFixture()
+  f.profiles.alice = alice(100)
+  await act(async () => f.change('alice'))
+  assert.equal(f.user().balance, 100)
+  // In one render: the own-trade reload finds M$95 (the listener takes its
+  // copy and passes the read on), then a token refresh reads M$90 after a
+  // second trade.
+  f.profiles.alice = alice(90)
+  await act(async () => {
+    const read = alice(95)
+    f.live.set(read)
+    f.live.onRead(read)
+    await f.change('alice')
+  })
+  assert.equal(f.user().balance, 90)
+  assert.deepEqual(f.toasts, [])
+})
+
+test("a read taken after a token refresh's read, before React renders it, toasts only a credit against that read", async () => {
+  const f = await authFixture()
+  f.profiles.alice = alice(100)
+  await act(async () => f.change('alice'))
+  // In one render: a token refresh reads M$120, then the own-trade reload
+  // reads M$110 (a M$10 trade).
+  f.profiles.alice = alice(120)
+  await act(async () => {
+    await f.change('alice')
+    const read = alice(110)
+    f.live.set(read)
+    f.live.onRead(read)
+  })
+  assert.equal(f.user().balance, 110)
+  assert.deepEqual(f.toasts, [])
+  // A credit after it toasts.
+  await act(async () => f.live.set(alice(150)))
+  assert.equal(f.user().balance, 150)
+  assert.equal(f.toasts.length, 1)
 })
 
 // The real sidebar, with every icon and widget a stand-in: which links it

@@ -27,6 +27,16 @@ const trackers = new Set<Tracker>()
 // in the same millisecond keep the order they happened in.
 let lastTick = 0
 const tick = () => (lastTick = Math.max(Date.now(), lastTick + 0.001))
+// When useWebsocketUser took each copy of a user it set (a read landed, a
+// change arrived), on that clock: whenever React commits the copy, a holder
+// of another copy can tell whether a full read it took since is newer.
+const copyTimes = new WeakMap<object, number>()
+/** When useWebsocketUser took this copy of the user, if it set it. */
+export const userCopyTime = (user: User | null | undefined) =>
+  user ? copyTimes.get(user) : undefined
+/** The time of a full read of a user taken now, on the clock of
+ * userCopyTime: copies taken before it are older. */
+export const userReadTime = () => tick()
 const addTimed = (
   tracker: Tracker,
   at: number,
@@ -164,14 +174,20 @@ export const useWebsocketUser = (
   // Unchanged, the user keeps its identity, so its consumers don't render
   // again: a reload after every trade mostly confirms what's shown.
   const applyUpdate = (update: UserUpdate) => {
-    setUser((prevUser) =>
-      prevUser?.id !== update.id ||
-      Object.entries(update).every(([key, value]) =>
-        isEqual(prevUser[key as keyof User], value)
+    // Taken now, whenever React runs the update.
+    const at = tick()
+    setUser((prevUser) => {
+      if (
+        prevUser?.id !== update.id ||
+        Object.entries(update).every(([key, value]) =>
+          isEqual(prevUser[key as keyof User], value)
+        )
       )
-        ? prevUser
-        : { ...prevUser, ...update }
-    )
+        return prevUser
+      const next = { ...prevUser, ...update }
+      copyTimes.set(next, at)
+      return next
+    })
   }
 
   useApiSubscription({
@@ -199,6 +215,7 @@ export const useWebsocketUser = (
       // overwrite it.
       if (fetchId === latestFetch.current) {
         const next = changes.latest(result)
+        copyTimes.set(next, tick())
         setUser((prevUser) => (isEqual(prevUser, next) ? prevUser : next))
         onReadEvent(next)
       }

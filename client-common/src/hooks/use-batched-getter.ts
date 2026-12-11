@@ -1,5 +1,6 @@
 import { usePersistentInMemoryState } from 'client-common/hooks/use-persistent-in-memory-state'
 import { useEffect, useRef, useState } from 'react'
+import { useSafeLayoutEffect } from './use-safe-layout-effect'
 import { Contract } from 'common/contract'
 import { Reaction } from 'common/reaction'
 import { DisplayUser } from 'common/api/user-types'
@@ -100,6 +101,13 @@ export const useBatchedGetter = <T>(
   const [loadedKey, setLoadedKey] = useState<string>()
   const latestOnLoaded = useRef(onLoaded)
   latestOnLoaded.current = onLoaded
+  // The key the view shows, as committed: its setter stores under it. A load
+  // for a key it has left can land before the effect below is cleaned up.
+  // Kept while Suspense hides the view: a load landing then is still its own.
+  const committedKey = useRef<string>()
+  useSafeLayoutEffect(() => {
+    committedKey.current = key
+  }, [key])
 
   const MAX_BATCH_SIZE = 38
 
@@ -129,6 +137,9 @@ export const useBatchedGetter = <T>(
     // Live updates can change state before the batch query finishes. Keep
     // successful loading separate from those updates and from cached state.
     const onLoad = (data: T) => {
+      // For a key the view has left: the setter would store it under the key
+      // shown now.
+      if (committedKey.current !== key) return
       latestOnLoaded.current?.(data)
       setState(data)
       setLoadedKey(data == null ? undefined : key)

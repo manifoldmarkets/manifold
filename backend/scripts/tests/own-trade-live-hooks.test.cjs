@@ -208,6 +208,7 @@ function setup() {
       // The batch's 10 ms debounce runs on the test's clock.
       lodash: lodash.runInContext(globals),
       'client-common/hooks/use-persistent-in-memory-state': memory,
+      './use-safe-layout-effect': layoutEffect,
     },
     globals
   )
@@ -1070,8 +1071,11 @@ test("a read of one account's trades that lands just after a switch back to it, 
   await t.at(20)
   await view.showAndPaint({ userId: 'u1' }, () => t.reply('bets', [bought], 18))
   assert.equal(listed(view), 'T')
-  // So does the next view of u1's trades, starting from what's stored.
+  // The read changed only this view: the next view of u1's trades starts
+  // from what's stored (as on main), and its own load shows T.
   const other = await t.tradesView('M', 'u1')
+  assert.equal(listed(other), '')
+  while (t.out('bets')) await t.land(() => t.reply('bets', [bought], 20))
   assert.equal(listed(other), 'T')
 })
 
@@ -1289,8 +1293,11 @@ test("a read of one account's trades that lands just after a switch back to it, 
   await t.at(20)
   await view.showAndPaint({ userId: 'u1' }, () => t.reply('bets', [bought], 18))
   assert.equal(listed(view), 'T, L')
-  // So does the next view of u1's trades, starting from what's stored.
+  // The read changed only this view: the next view of u1's trades starts
+  // from what's stored (L, heard live), and its own load shows T too.
   const other = await t.tradesView('M', 'u1')
+  assert.equal(listed(other), 'L')
+  while (t.out('bets')) await t.land(() => t.reply('bets', [bought, later], 20))
   assert.equal(listed(other), 'T, L')
 })
 
@@ -2189,14 +2196,15 @@ test("an order learnt closed goes from a view that shows it, which doesn't store
   )
   assert.equal(listed(a), 'Y')
   assert.equal(listed(b), 'X')
-  // At 3 s the user's trades load with X filled: B drops it, takes up the
-  // list A stored, and doesn't store its own over it.
+  // At 3 s the user's trades load with X filled: B drops it from what it
+  // shows (Y shows in B at its next load), and doesn't store its own list
+  // over the one A stored.
   await t.at(3)
   await t.tradesView('M', 'u1')
   const filledX = { ...x, amount: 100, shares: 200, isFilled: true }
   await t.land(() => t.reply('bets', [filledX], 3))
   assert.equal(listed(a), 'Y')
-  assert.equal(listed(b), 'Y')
+  assert.equal(listed(b), '')
   // A view opened at 4 s starts from what's stored: Y.
   await t.at(4)
   const c = await t.openOrdersView('M')
@@ -2282,7 +2290,7 @@ test("an order broadcast after the user's trades switch to another account on th
   assert.equal(listed(other), 'B2')
 })
 
-test("an order the user cancels goes from a view that still showed an older list, which doesn't store it over the newer one another view stored", async () => {
+test("an order the user cancels goes from a view that still showed an older list, which doesn't store that list over the newer one another view stored", async () => {
   const t = setup()
   const x = order('X', { createdTime: START - 1000 })
   const y = order('Y', { userId: 'u2', createdTime: START + 1000 })
@@ -2300,17 +2308,18 @@ test("an order the user cancels goes from a view that still showed an older list
   assert.equal(listed(a), 'X, Y')
   assert.equal(listed(b), 'X')
   await a.close()
-  // At 3 s the user cancels X: B drops it and takes up the list A stored.
+  // At 3 s the user cancels X: B drops it from what it shows, and X leaves
+  // what's stored.
   await t.at(3)
   await t.trade('M', [{ ...x, isCancelled: true }])
-  assert.equal(listed(b), 'Y')
+  assert.equal(listed(b), '')
   // A view opened at 4 s starts from what's stored: Y.
   await t.at(4)
   const c = await t.openOrdersView('M')
   assert.equal(listed(c), 'Y')
 })
 
-test('an order the user cancels goes from every open orders view that shows it, and each takes up the list last stored', async () => {
+test('an order the user cancels goes from every open orders view that shows it, and from what is stored', async () => {
   const t = setup()
   const x = order('X', { createdTime: START - 1000 })
   const y = order('Y', { userId: 'u2', createdTime: START + 1000 })
@@ -2325,7 +2334,7 @@ test('an order the user cancels goes from every open orders view that shows it, 
   await t.at(3)
   await t.trade('M', [{ ...x, isCancelled: true }])
   assert.equal(listed(a), 'Y')
-  assert.equal(listed(b), 'Y')
+  assert.equal(listed(b), '')
   await t.at(4)
   const c = await t.openOrdersView('M')
   assert.equal(listed(c), 'Y')
@@ -2431,6 +2440,119 @@ test('a market view hidden by Suspense for longer than the trade history keeps, 
   assert.equal(shown(view), 'A at 0.6')
 })
 
+test('a market view Suspense hid before a trade it never hears reads the market when it shows, once hidden longer than the trade history keeps', async () => {
+  const t = setup()
+  const a = market('A', 0.4)
+  const view = await t.marketView(a)
+  await t.at(0.1)
+  await t.land(() => t.reply('market load', [a]))
+  // Hidden at 1 s; the user buys on A at 2 s, which the hidden view doesn't
+  // hear.
+  await t.at(1)
+  await view.show({ market: a, suspend: true })
+  await t.at(2)
+  await t.trade('A')
+  // A trade on B at 603 s: the history forgets A's.
+  await t.at(603)
+  await t.trade('B')
+  await t.at(605)
+  await view.show({ market: a })
+  assert.equal(t.out('market read'), 1)
+  await t.land(() => t.reply('market read', [market('A', 0.6)], 605))
+  assert.equal(shown(view), 'A at 0.6')
+  // Hidden briefly and shown again: nothing more is read.
+  await t.at(606)
+  await view.show({ market: a, suspend: true })
+  await t.at(607)
+  await view.show({ market: a })
+  await t.at(640)
+  assert.equal(t.out('market read'), 0)
+})
+
+test('a page load landing while Suspense hides the market view shows when it shows again', async () => {
+  const t = setup()
+  const a = market('A', 0.4)
+  const view = await t.marketView(a)
+  await t.at(0.1)
+  await view.show({ market: a, suspend: true })
+  await t.at(0.2)
+  await t.land(() => t.reply('market load', [market('A', 0.5)]))
+  await t.at(0.3)
+  await view.show({ market: a })
+  assert.equal(shown(view), 'A at 0.5')
+  assert.equal(t.out('market load'), 0)
+})
+
+test('a page load for the market a view just left, landing before its effects run, stays out of the market it shows, and a trade there shows', async () => {
+  const t = setup()
+  const [a, b] = [market('A', 0.4), market('B', 0.2)]
+  // A's page load is still out when the view moves to B.
+  const view = await t.marketView(a)
+  // The user buys on B at 1 s (20% to 60%).
+  await t.at(1)
+  await t.trade('B')
+  // At 1.3 s the view moves to B; A's load lands once React has committed
+  // that, before effects run.
+  await t.at(1.3)
+  await view.showAndPaint({ market: b }, () => t.reply('market load', [a]))
+  assert.equal(shown(view), 'B at 0.2')
+  // B's read at 4 s shows the trade.
+  await t.at(4)
+  await t.land(() => t.reply('market read', [market('B', 0.6)], 4))
+  assert.equal(shown(view), 'B at 0.6')
+  // Nothing of A is stored for B: another view of B starts from B.
+  const other = await t.marketView(b)
+  assert.equal(shown(other), 'B at 0.6')
+})
+
+test("an open orders read after the user's trade changes only the view that asked: what's stored stays as page loads left it", async () => {
+  const t = setup()
+  // The user's order X, placed at 1 s with its broadcast missed.
+  const x = order('X', { createdTime: START + 1000 })
+  const a = await t.openOrdersView('M')
+  await t.land(() => t.reply('bets', []))
+  await t.at(1)
+  await t.trade('M')
+  // A's read goes out at 18 s.
+  await t.at(18)
+  assert.equal(t.out('bets'), 1)
+  // X fills, unheard. At 19 s view B loads no orders, stores that, and
+  // closes.
+  await t.at(19)
+  const b = await t.openOrdersView('M')
+  await t.land(() => t.reply('bets', [], 19))
+  assert.equal(listed(b), '')
+  await b.close()
+  // At 20 s A's read lands, a cached copy from before the fill: X open. A
+  // shows it until its next load.
+  await t.at(20)
+  await t.land(() => t.reply('bets', [x], 18))
+  assert.equal(listed(a), 'X')
+  // A view opened next starts from what B stored: X isn't put back.
+  const c = await t.openOrdersView('M')
+  assert.equal(listed(c), '')
+})
+
+test("a read of the user's trades after their trade changes only the view that asked: what's stored stays as loads and live updates left it", async () => {
+  const t = setup()
+  const bought = bet('T', { createdTime: START + 1000 })
+  const view = await t.tradesView('M', 'u1')
+  await t.land(() => t.reply('bets', []))
+  // u1 buys at 1 s and the broadcast is missed: their trades are read at 18 s.
+  await t.at(1)
+  await t.trade('M')
+  await t.at(18)
+  await t.land(() => t.reply('bets', [bought], 18))
+  assert.equal(listed(view), 'T')
+  // The next view of u1's trades starts from what's stored, and its own load
+  // shows T.
+  await t.at(19)
+  const other = await t.tradesView('M', 'u1')
+  assert.equal(listed(other), '')
+  await t.land(() => t.reply('bets', [bought], 19))
+  assert.equal(listed(other), 'T')
+})
+
 test("open orders turned off and on again after the trade's read was due load once", async () => {
   const t = setup()
   const view = await t.openOrdersView('M')
@@ -2471,7 +2593,7 @@ test('one open orders view stores its orders in the order the updates came, a lo
   assert.equal(listed(other), 'X, Z, Y')
 })
 
-test("an open orders view Suspense hid while the user cancelled an order takes up the orders stored since when it shows, and doesn't store its older list", async () => {
+test("an open orders view Suspense hid while the user cancelled an order drops it when it shows, and doesn't store its older list", async () => {
   const t = setup()
   const x = order('X', { createdTime: START - 1000 })
   const y = order('Y', { userId: 'u2', createdTime: START + 1000 })
@@ -2493,7 +2615,7 @@ test("an open orders view Suspense hid while the user cancelled an order takes u
   await t.at(4)
   await b.show({ marketId: 'M' })
   assert.equal(listed(a), 'Y')
-  assert.equal(listed(b), 'Y')
+  assert.equal(listed(b), '')
   await a.close()
   await b.close()
   const c = await t.openOrdersView('M')
@@ -2537,7 +2659,7 @@ test('a live update for the market a view just left, heard before its subscripti
   assert.equal(shown(view), 'B at 0.6')
 })
 
-test("a cancel's reply heard by one view of the user's trades keeps a fill another view of the same trades loaded and stored", async () => {
+test("a cancel's reply heard by one view of the user's trades shows there, and leaves the fill another view of the same trades stored", async () => {
   const t = setup()
   const x = order('X', { createdTime: START + 500 })
   const first = await t.tradesView('M', 'u1')
@@ -2554,9 +2676,12 @@ test("a cancel's reply heard by one view of the user's trades keeps a fill anoth
   await t.trade('M', [{ ...x, isCancelled: true }])
   const amountOf = (view) => view.value.find((bet) => bet.id === 'X').amount
   assert.equal(listed(first), 'X cancelled')
-  assert.equal(amountOf(first), 20)
-  // As stored: the next view of the trades starts from it.
+  // The reply changed only that view: the next view of the trades starts
+  // from what's stored, with the fill, and its own load shows the cancel.
   const third = await t.tradesView('M', 'u1')
+  assert.equal(listed(third), 'X')
+  assert.equal(amountOf(third), 20)
+  await t.land(() => t.reply('bets', [{ ...filled, isCancelled: true }], 1.1))
   assert.equal(listed(third), 'X cancelled')
   assert.equal(amountOf(third), 20)
 })

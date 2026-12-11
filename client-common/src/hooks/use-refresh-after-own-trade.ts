@@ -4,7 +4,11 @@ import { liveNow } from 'common/util/fresh-read'
 import { createTradeRefreshTimer } from 'common/util/own-trade-schedule'
 import { useEvent } from './use-event'
 import { useSafeLayoutEffect } from './use-safe-layout-effect'
-import { lastOwnTradeTime, onOwnTrade } from '../lib/own-trades'
+import {
+  lastOwnTradeTime,
+  onOwnTrade,
+  TRADE_MEMORY_MS,
+} from '../lib/own-trades'
 
 // A trade's own broadcasts normally land within this time of its reply. A
 // refresh read that starts later can't overlap them.
@@ -36,12 +40,13 @@ export const useRefreshAfterOwnTrade = (
   // What the view has refreshed for, kept while Suspense hides it (its
   // effects cleaned up, its state kept): its market, the latest trade a
   // refresh covered (one that landed while the view was shown, or the trade
-  // its own first load on the market came after), and the latest trade a
-  // refresh was scheduled for.
+  // its own first load on the market came after), the latest trade a
+  // refresh was scheduled for, and when it was hidden.
   const retained = useRef<{
     contractId: string
     covered: number
     pending: number
+    hiddenAt?: number
   }>()
 
   // In the commit that moves the view to another market (layout effect): a
@@ -58,6 +63,9 @@ export const useRefreshAfterOwnTrade = (
     if (firstOnMarket)
       retained.current = { contractId, covered: -Infinity, pending: -Infinity }
     const state = retained.current!
+    const hiddenFor =
+      state.hiddenAt === undefined ? 0 : liveNow() - state.hiddenAt
+    state.hiddenAt = undefined
     let active = true
     const run = (tradeTime: number, notBefore: number) =>
       void onTrade(notBefore).then(() => {
@@ -86,6 +94,11 @@ export const useRefreshAfterOwnTrade = (
       // Overdue for a view shown again with its state kept: its refresh was
       // cancelled, or may have been dropped, while it was hidden.
       else run(lastTrade, lastTrade + delayMs)
+    } else if (hiddenFor >= TRADE_MEMORY_MS) {
+      // Hidden for longer than the trade history: a trade made meanwhile
+      // (unheard while hidden) may be forgotten. One read now covers any.
+      const now = liveNow()
+      run(now - delayMs, now)
     }
     const unsubscribe = onOwnTrade((trade) => {
       if (trade.contractId !== contractId) return
@@ -94,6 +107,8 @@ export const useRefreshAfterOwnTrade = (
     })
     return () => {
       active = false
+      // Kept if Suspense hides the view (shown again, the effect runs again).
+      state.hiddenAt = liveNow()
       unsubscribe()
       timer.dispose()
     }

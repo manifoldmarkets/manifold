@@ -636,6 +636,45 @@ test('a reload that finds the user unchanged still passes the user it read to th
   assert.deepEqual(heard, [100, 100])
 })
 
+test('each copy of the user is timed when it is taken, not when React renders it', async () => {
+  const websocketUser = load(
+    'client-common/src/hooks/use-websocket-user.ts',
+    {
+      react: React,
+      lodash,
+      './use-api-subscription': { useApiSubscription },
+      './use-event': useEvent,
+      'common/supporter-config': { SUPPORTER_ENTITLEMENT_IDS: [] },
+    },
+    globals
+  )
+  const { useWebsocketUser, userCopyTime, userReadTime } = websocketUser
+  const getFullUserById = (id) =>
+    Promise.resolve({ id, balance: 100, entitlements: [] })
+  const root = createRoot(document.createElement('div'))
+  mounted.push(root)
+  const view = {}
+  function Probe() {
+    view.user = useWebsocketUser('u1', true, getFullUserById)
+    return null
+  }
+  await act(async () => root.render(React.createElement(Probe)))
+  await settle()
+  const read = view.user
+  assert.equal(read.balance, 100)
+  assert.ok(userCopyTime(read) < userReadTime(), 'the read is timed')
+  // A broadcast is taken, then a full read elsewhere is timed, all before
+  // React renders the broadcast's copy: the copy is the older.
+  let readAt
+  await act(async () => {
+    subscriptions.get('user/u1')({ data: { user: { id: 'u1', balance: 90 } } })
+    readAt = userReadTime()
+  })
+  assert.equal(view.user.balance, 90)
+  assert.ok(userCopyTime(view.user) < readAt)
+  assert.ok(userCopyTime(view.user) > userCopyTime(read))
+})
+
 test('a position that changes as a new price commits, before the rows are valued at it, stays', async () => {
   const view = await mount({ contract: market() })
   await answerRead([row(metric('a1', 10))])

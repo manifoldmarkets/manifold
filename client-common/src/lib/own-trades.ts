@@ -34,7 +34,7 @@ export function onOwnTrade(listener: OwnTradeListener) {
 
 // Long past any catch-up a view mounted later makes (see
 // useRefreshAfterOwnTrade), and any read in flight.
-const TRADE_MEMORY_MS = 10 * 60_000
+export const TRADE_MEMORY_MS = 10 * 60_000
 
 export function notifyOwnTrade(
   contractId: string,

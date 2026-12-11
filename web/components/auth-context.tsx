@@ -29,9 +29,12 @@ import { getSupabaseToken } from 'web/lib/api/api'
 
 import { useWebsocketUser, useWebsocketPrivateUser } from 'web/hooks/use-user'
 import { useRefreshBalanceAfterOwnTrade } from 'web/hooks/use-refresh-balance-after-own-trade'
-import { trackUserChanges } from 'client-common/hooks/use-websocket-user'
+import {
+  trackUserChanges,
+  userCopyTime,
+  userReadTime,
+} from 'client-common/hooks/use-websocket-user'
 import { useEvent } from 'client-common/hooks/use-event'
-import { useSafeLayoutEffect } from 'client-common/hooks/use-safe-layout-effect'
 import {
   setWebsocketFirebaseUser,
   setWebsocketLocalUser,
@@ -159,20 +162,37 @@ export function AuthProvider(props: {
     }
   }, [authUser])
 
-  // Which of the live listener's copies of the user is committed (counted as
-  // each commits; see below), and the one committed when the user here was
-  // last set from a full read: a copy committed before that read is older.
-  const listenCommit = useRef(0)
-  const readAtCommit = useRef(-1)
+  // When the user here was last set from a full read (userReadTime): a copy
+  // the live listener took before then is older, whenever React commits it.
+  const lastRead = useRef(-Infinity)
+  // The balances last taken, and the user shown when they were: until that
+  // user is replaced, later copies (taken before the next commit) change the
+  // balances from these, not from the user shown.
+  const lastTaken = useRef<{
+    from: User
+    balance: number
+    cashBalance: number
+  }>()
+  // A full read of the user (e.g. on a token refresh), about to be set: as
+  // new as any copy the listener took (changes.latest), and the balances
+  // later copies change from (useEvent: the user shown now).
+  const takeFullRead = useEvent((read: User) => {
+    lastRead.current = userReadTime()
+    if (user)
+      lastTaken.current = {
+        from: user,
+        balance: read.balance,
+        cashBalance: read.cashBalance,
+      }
+  })
 
   const onAuthLoad = (
     fbUser: FirebaseUser,
     user: User,
     privateUser: PrivateUser
   ) => {
+    takeFullRead(user)
     setUser(user)
-    // As new as any copy the listener has committed (changes.latest).
-    readAtCommit.current = listenCommit.current
     setPrivateUser(privateUser)
     setAuthLoaded(true)
 
@@ -346,14 +366,6 @@ export function AuthProvider(props: {
   // the listener can still hold the previous account; applying it would put
   // that account back over the new one (and toast the balance difference as a
   // payment).
-  // The balances last taken, and the user shown when they were: until that
-  // user is replaced, later copies (taken before the next commit) change the
-  // balances from these, not from the user shown.
-  const lastTaken = useRef<{
-    from: User
-    balance: number
-    cashBalance: number
-  }>()
   // Whether it took the copy.
   const takeLiveUser = useEvent((liveUser: User | null | undefined) => {
     if (
@@ -384,19 +396,18 @@ export function AuthProvider(props: {
   // nothing in the listener: the user here can be set from other reads (e.g.
   // on a token refresh), so it can still differ.
   const takeRead = useEvent((liveUser: User) => {
-    if (takeLiveUser(liveUser)) readAtCommit.current = listenCommit.current
+    if (takeLiveUser(liveUser)) lastRead.current = userReadTime()
   })
   const listenUser = useWebsocketUser(uid ?? undefined, true, takeRead)
-  useSafeLayoutEffect(() => {
-    listenCommit.current++
-  }, [listenUser])
   // A trade's balance change shows even if its broadcast never arrives.
   useRefreshBalanceAfterOwnTrade(uid ?? undefined)
   // Every new copy, even one equal to the copy before: the context can hold a
-  // different one since (e.g. from an own-trade reload). Not one a read taken
-  // since it committed has superseded: the read's copy commits next.
+  // different one since (e.g. from an own-trade reload). Not one the listener
+  // took before a full read set here (that read is newer), however late React
+  // commits it: a read's own copy was taken by its callback.
   useEffect(() => {
-    if (readAtCommit.current >= listenCommit.current) return
+    const takenAt = userCopyTime(listenUser)
+    if (takenAt !== undefined && takenAt <= lastRead.current) return
     takeLiveUser(listenUser)
   }, [authLoaded, listenUser])
 
