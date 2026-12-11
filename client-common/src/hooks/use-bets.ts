@@ -57,9 +57,10 @@ const useLiveBetUpdates = <B extends Bet>() => {
   return { record, liveCopy, liveCopySince }
 }
 
-// Whether a read started too long ago to be placed against live updates.
+// Whether a read is too old to be placed against live updates: ones made
+// since its floor may be forgotten.
 const isTooOld = (startedAt: number) =>
-  Date.now() - startedAt > LIVE_UPDATE_MEMORY_MS
+  Date.now() - (startedAt - BETS_MAX_AGE_MS) > LIVE_UPDATE_MEMORY_MS
 
 export function useBetsOnce(
   api: (params: APIParams<'bets'>) => Promise<APIResponse<'bets'>>,
@@ -321,8 +322,9 @@ export const useUnfilledBets = (
   const isPageVisible = useIsPageVisible()
   const params = { contractId, kinds: 'open-limit', order: 'asc' } as const
 
-  // When a page load last replaced the orders shown: a read after the user's
-  // own trade can't be placed against one that may be newer.
+  // When a page load, or a read after the user's own trade, last replaced
+  // the orders shown: a read whose floor is earlier can't be placed against
+  // it.
   const lastLoad = useRef(-Infinity)
   useEffect(() => {
     if (enabled)
@@ -392,16 +394,23 @@ export const useUnfilledBets = (
       )
         return
       lastApplied.current = { contractId: readContractId, startedAt }
-      setBets((shown) =>
-        reconcileOpenOrders(
-          shown ?? [],
+      setBets((shown) => {
+        // Another read applied since this one was checked may be newer.
+        if (lastLoad.current >= startedAt - BETS_MAX_AGE_MS) return shown
+        const base = shown ?? []
+        const next = reconcileOpenOrders(
+          base,
           value as LimitBet[],
           liveUpdates.liveCopySince(startedAt),
           Date.now(),
           // A full page may leave orders out: then none are removed.
           value.length < NON_POINTS_BETS_LIMIT
         )
-      )
+        // What this read set may be newer than a later read's floor: that one
+        // is taken again, like after a page load.
+        if (next !== base) lastLoad.current = Date.now()
+        return next
+      })
     }
   )
 

@@ -1,5 +1,6 @@
 import { LimitBet } from '../bet'
 import { APIPath } from './schema'
+import { APIError } from './utils'
 
 // Trades the signed-in user makes from this client. After one succeeds, the
 // client reads the market, the trader's position, orders and balance again,
@@ -20,6 +21,12 @@ export type OwnTradePath = (typeof OWN_TRADE_PATHS)[number]
 
 export const isOwnTradePath = (path: string): path is OwnTradePath =>
   (OWN_TRADE_PATHS as readonly string[]).includes(path)
+
+/** Whether a failed trade call may still have gone through: its reply was
+ * lost, or a server or gateway failed (e.g. a 504 after the trade committed).
+ * A refusal (4xx) changed nothing. */
+export const mayHaveCommitted = (error: unknown) =>
+  !(error instanceof APIError) || error.code >= 500
 
 const prop = (value: unknown, key: string): unknown =>
   typeof value === 'object' && value !== null

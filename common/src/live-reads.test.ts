@@ -187,6 +187,16 @@ describe('asCancelled', () => {
     expect(asCancelled(reply, undefined, liveFill).amount).toBe(30)
   })
 
+  it('keeps a fill shown since the reply was read, though the reply is cancelled', () => {
+    // The endpoint's reply: the order as read before the queue, cancelled.
+    const reply = order('o', 1, [10], { isCancelled: true })
+    const shown = order('o', 1, [10, 20])
+    const result = asCancelled(reply, shown)
+    expect(result.amount).toBe(30)
+    expect(result.fills).toHaveLength(2)
+    expect(result.isCancelled).toBe(true)
+  })
+
   it("takes the reply's fills when no copy has more", () => {
     const shown = order('o', 1, [10])
     const reply = order('o', 1, [10, 20])

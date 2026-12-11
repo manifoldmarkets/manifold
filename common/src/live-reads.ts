@@ -96,13 +96,27 @@ export const reconcileOpenOrders = (
 }
 
 /** A cancelled order, from a cancel's reply and the other copies known: the
- * one shown and the one a live update left. Any of them can be the newest:
- * the reply can hold the order as read before a fill that landed meanwhile.
- * The copy furthest along is taken, marked cancelled. */
+ * one shown and the one a live update left. The reply holds the order as read
+ * before the cancel was queued, so a fill shown since then still happened.
+ * The cancel stops fills: the copy with the most fills is the one cancelled,
+ * whether or not the reply is marked cancelled. */
 export const asCancelled = <B extends Bet>(
   reply: B,
   ...others: (B | undefined)[]
-): B => ({ ...newestCopy(reply, ...others), isCancelled: true })
+): B => ({
+  ...[reply, ...others].reduce<B>(
+    (most, other) =>
+      other && isFurther(asOpen(other), asOpen(most)) ? other : most,
+    reply
+  ),
+  isCancelled: true,
+})
+
+const asOpen = (bet: Bet): Bet => ({
+  ...bet,
+  isFilled: false,
+  isCancelled: false,
+})
 
 /** When live updates (and page loads) set what a market view shows, so a read
  * can be placed against them field by field and answer by answer. */

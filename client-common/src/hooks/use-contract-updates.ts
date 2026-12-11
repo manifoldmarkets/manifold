@@ -2,7 +2,6 @@ import { SetStateAction } from 'react'
 import { useApiSubscription } from './use-api-subscription'
 import { Contract, isMultiCpmmMechanism } from 'common/contract'
 import { Answer } from 'common/answer'
-import { uniqBy } from 'lodash'
 
 /** What a live update set: top-level fields, fields of answers, or a new
  * answer. */
@@ -20,18 +19,14 @@ export const useContractUpdates = <C extends Contract | Pick<Contract, 'id'>>(
     topics: [`contract/${initial.id}/new-answer`],
     enabled: 'mechanism' in initial && isMultiCpmmMechanism(initial.mechanism),
     onBroadcast: ({ data }) => {
-      onPatch?.({ newAnswerId: (data.answer as Answer).id })
+      const answer = data.answer as Answer
       setContract((contract) => {
-        return {
-          ...contract,
-          answers: uniqBy(
-            [
-              ...('answers' in contract ? contract.answers : []),
-              data.answer as Answer,
-            ],
-            'id'
-          ),
-        }
+        const answers = 'answers' in contract ? contract.answers : []
+        // Already shown, e.g. from a page load: a late broadcast changes
+        // nothing.
+        if (answers.some((a) => a.id === answer.id)) return contract
+        onPatch?.({ newAnswerId: answer.id })
+        return { ...contract, answers: [...answers, answer] }
       })
     },
   })

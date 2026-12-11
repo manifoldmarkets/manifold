@@ -2,9 +2,11 @@ import {
   OWN_TRADE_PATHS,
   ownTradeBets,
   isOwnTradePath,
+  mayHaveCommitted,
   ownTradeContractId,
 } from './own-trade'
 import { API } from './schema'
+import { APIError, ErrorCode } from './utils'
 
 describe('ownTradeContractId', () => {
   it('names the market of a bet, a limit order and a sale', () => {
@@ -126,5 +128,20 @@ describe('ownTradeBets', () => {
       ownTradeBets('bet/cancel/:betId', { contractId: 'c1' })
     ).toBeUndefined()
     expect(ownTradeBets('bet/cancel/:betId', undefined)).toBeUndefined()
+  })
+})
+
+describe('mayHaveCommitted', () => {
+  it('counts a lost reply and a server or gateway failure', () => {
+    expect(mayHaveCommitted(new TypeError('Failed to fetch'))).toBe(true)
+    expect(mayHaveCommitted(new APIError(500, 'Internal error'))).toBe(true)
+    // The client passes any HTTP status through as the code.
+    const gatewayTimeout = new APIError(504 as number as ErrorCode, 'Timeout')
+    expect(mayHaveCommitted(gatewayTimeout)).toBe(true)
+  })
+
+  it("doesn't count a refusal", () => {
+    expect(mayHaveCommitted(new APIError(400, 'Bad input'))).toBe(false)
+    expect(mayHaveCommitted(new APIError(403, 'Not allowed'))).toBe(false)
   })
 })

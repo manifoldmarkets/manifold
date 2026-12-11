@@ -135,24 +135,28 @@ export function useLiveContractWithStatus<C extends Contract = Contract>(
   // What set the market shown, and when, so a read after the user's own trade
   // can be placed against it field by field.
   const changes = useRef<MarketChanges>(noMarketChanges(Date.now()))
-  // States this hook made: live updates and merged reads. Any other is a page
-  // load (or the first state) and may be newer than a read in any field.
-  const ours = useRef(new WeakSet<object>())
-  const lastSeen = useRef(contract)
-  if (contract !== lastSeen.current) {
-    lastSeen.current = contract
-    if (contract && !ours.current.has(contract))
-      changes.current.all = Date.now()
+  // States whose arrival is recorded: those this hook made (live updates and
+  // merged reads), and page loads seen. Any other is a page load (or the first
+  // state), which may be newer than a read in any field. A load is caught
+  // when it's rendered, or when a live update is applied on top of it first.
+  const known = useRef(new WeakSet<object>())
+  const noteLoad = (state: C | undefined) => {
+    if (!state || known.current.has(state)) return
+    known.current.add(state)
+    changes.current.all = Date.now()
   }
+  noteLoad(contract)
   const setOurs = useEvent((update: SetStateAction<C>) =>
     setContract((prev) => {
+      noteLoad(prev)
       const next =
         typeof update === 'function' ? (update as (prev: C) => C)(prev) : update
-      if (next) ours.current.add(next)
+      if (next) known.current.add(next)
       return next
     })
   )
-  const recordPatch = useEvent((patch: ContractPatch) => {
+  // Not an event handler: live updates call it from their state updates.
+  const recordPatch = useRef((patch: ContractPatch) => {
     const now = Date.now()
     const { fields, answers } = changes.current
     const setAnswerFields = (id: string, names: string[]) => {
@@ -166,7 +170,7 @@ export function useLiveContractWithStatus<C extends Contract = Contract>(
         setAnswerFields(answer.id, answer.fields)
       )
     else setAnswerFields(patch.newAnswerId, ['*'])
-  })
+  }).current
   useContractUpdates(initial, setOurs, recordPatch)
 
   // The trader's own trade shows even if its broadcasts never arrive.
@@ -189,13 +193,17 @@ export function useLiveContractWithStatus<C extends Contract = Contract>(
       const read = result?.value
       if (!result || !read) return
       const floor = result.startedAt - MARKET_READ_MAX_AGE_MS
-      setOurs((shown) =>
+      setOurs((shown) => {
         // The view may have moved to another market while the read was in
         // flight. Unchanged, the market keeps its identity.
-        !shown || read.id !== shown.id
-          ? shown
-          : mergeMarketRead(shown, read as C, floor, changes.current) ?? shown
-      )
+        if (!shown || read.id !== shown.id) return shown
+        const merged = mergeMarketRead(shown, read as C, floor, changes.current)
+        if (!merged || merged === shown) return shown
+        // What the read set may be newer than another read's floor: that one
+        // is taken again, like after a page load.
+        changes.current.all = Date.now()
+        return merged
+      })
     }
   )
   return { contract: contract ?? initial, hasLoaded }

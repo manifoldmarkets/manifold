@@ -19,14 +19,17 @@ type Tracker = {
 }
 // Changes being recorded for requests in flight (see trackUserChanges).
 const trackers = new Set<Tracker>()
+// The time of a change or of a read's start: strictly increasing, so events
+// in the same millisecond keep the order they happened in.
+let lastTick = 0
+const tick = () => (lastTick = Math.max(Date.now(), lastTick + 0.001))
 const addTimed = (tracker: Tracker, at: number, update: UserUpdate) => {
   tracker.timed.push({ at, update })
-  // Stable: changes at the same time keep the order they arrived in.
   tracker.timed.sort((a, b) => a.at - b.at)
   tracker.since = Object.assign({}, ...tracker.timed.map((t) => t.update))
 }
 const recordChange = (update: UserUpdate) => {
-  const at = Date.now()
+  const at = tick()
   trackers.forEach((tracker) => {
     if (tracker.userId !== update.id) return
     tracker.updates.push(update)
@@ -50,7 +53,7 @@ const recordRead = (user: UserUpdate, startedAt: number) => {
 export const trackUserChanges = (userId: string) => {
   const tracker: Tracker & { stop: () => void } = {
     userId,
-    startedAt: Date.now(),
+    startedAt: tick(),
     updates: [],
     timed: [],
     since: {},
@@ -107,7 +110,7 @@ export const refreshUserEntitlements = (
       .then(async () => {
         while (true) {
           const generation = refresh.generation
-          const startedAt = Date.now()
+          const startedAt = tick()
           const user = await getFullUserById(userId)
           if (generation !== refresh.generation) continue
           entitlementRefreshes.delete(userId)
