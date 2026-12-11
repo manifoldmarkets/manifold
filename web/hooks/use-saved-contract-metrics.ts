@@ -271,7 +271,8 @@ export const useAllSavedContractMetrics = (
   // the refresh's isCurrent). A read that lands too late to place against the
   // live rows remembered (a request out for minutes) is dropped: a load is
   // taken once more, from then; a refresh returns false, and is taken again
-  // (useRefreshAfterOwnTrade).
+  // (useRefreshAfterOwnTrade). So does a read taken again after a
+  // disagreement: it's part of the load or refresh that made it.
   const refreshMyMetrics = useEvent(
     async (
       notBefore?: number,
@@ -369,7 +370,7 @@ export const useAllSavedContractMetrics = (
         return stored && isEqual(stored, next) ? stored : next
       })
       if (readAgain !== undefined)
-        await refreshMyMetrics(readAgain, ownLoad, isCurrent)
+        return refreshMyMetrics(readAgain, ownLoad, isCurrent, again)
     }
   )
 

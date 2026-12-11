@@ -98,10 +98,11 @@ const isTooOld = (startedAt: number) =>
 const closedOrders = new Map<string, { time: number; contractId: string }>()
 // Per market, the latest time an order was learnt closed of those forgotten
 // (pruned from closedOrders): a load whose floor is no later can't be placed
-// against the closes it may predate (closesForgottenSince). Kept a day, the
-// longest a request can be out.
+// against the closes it may predate (closesForgottenSince). Kept while a load
+// of the market is out: one sent later has a later floor.
 const forgottenCloses = new Map<string, number>()
-const REQUEST_MAX_MS = 86_400_000
+// Per market, the open orders loads out (any view's).
+const marketLoadsOut = new Map<string, number>()
 const closesForgottenSince = (contractId: string, floor: number) =>
   (forgottenCloses.get(contractId) ?? -Infinity) >= floor
 // Where a market's open orders are stored (useUnfilledBets).
@@ -127,8 +128,8 @@ const recordClosed = (orders: Pick<Bet, 'id' | 'contractId'>[]) => {
       Math.max(forgottenCloses.get(contractId) ?? -Infinity, time)
     )
   })
-  forgottenCloses.forEach((time, contractId) => {
-    if (time < now - REQUEST_MAX_MS) forgottenCloses.delete(contractId)
+  forgottenCloses.forEach((_, contractId) => {
+    if (!marketLoadsOut.get(contractId)) forgottenCloses.delete(contractId)
   })
   // The markets with an order learnt closed just now.
   const learnt = uniq(
@@ -162,19 +163,43 @@ export const recordClosedOrders = (bets: Bet[]) =>
 // The orders shown with the fills a load's copies of them hold (an order
 // only moves forward: combineCopies), still open. The same array if none
 // changed and all are.
-const withFills = (shown: LimitBet[], loaded: LimitBet[], now: number) => {
+const withFills = (
+  shown: LimitBet[],
+  loaded: LimitBet[],
+  now: number,
+  closed?: ReadonlySet<string>
+) => {
   const loadedById = new Map(loaded.map((bet) => [bet.id, bet]))
   const next = shown.map((bet) => {
     const copy = loadedById.get(bet.id)
     return copy ? combineCopies(bet, copy) : bet
   })
-  return stillOpen(next.every((bet, i) => bet === shown[i]) ? shown : next, now)
+  return stillOpen(
+    next.every((bet, i) => bet === shown[i]) ? shown : next,
+    now,
+    closed
+  )
 }
-// The orders still open: neither closed (or expired) nor known to be. The
-// same array if all are.
-const stillOpen = (bets: LimitBet[], now: number) => {
+// The market's orders known closed now. An update queued now filters them
+// too when React runs it: they may be forgotten by then (a view Suspense
+// hides runs its updates as it shows again).
+const closedNow = (contractId: string) => {
+  const ids = new Set<string>()
+  closedOrders.forEach((order, id) => {
+    if (order.contractId === contractId) ids.add(id)
+  })
+  return ids
+}
+// The orders still open: neither closed (or expired) nor known to be (or
+// known when the update was queued: closed). The same array if all are.
+const stillOpen = (
+  bets: LimitBet[],
+  now: number,
+  closed?: ReadonlySet<string>
+) => {
   const open = bets.filter(
-    (bet) => isOpenOrder(bet, now) && !closedOrders.has(bet.id)
+    (bet) =>
+      isOpenOrder(bet, now) && !closedOrders.has(bet.id) && !closed?.has(bet.id)
   )
   return open.length === bets.length ? bets : open
 }
@@ -369,6 +394,7 @@ export const useContractBets = (
         (currentBets) => mergeListed(currentBets, bets, liveUpdates.liveCopy),
         { local: true }
       )
+      return true
     },
     commentRepliesOnly
   )
@@ -555,18 +581,23 @@ export const useUnfilledBets = (
     (newBets: LimitBet[], options?: { local?: boolean }) => {
       const ours = newBets.filter((bet) => bet.contractId === contractId)
       if (!ours.length) return
+      // As they arrive: a dropped load's fills and the closes known may be
+      // forgotten by the time React runs the update.
+      const incoming = ours.map(withDroppedFills)
+      const closed = closedNow(contractId)
       setBets((bets, fromStore) => {
         // Orders taken from memory, which another view may have stored: like a
         // restore, so a read from before can't remove one this view never
         // loaded.
         if (fromStore) markReplaced(lastLoad.current, liveNow())
         const shownById = new Map((bets ?? []).map((bet) => [bet.id, bet]))
-        const added = ours.map((bet) =>
-          combineCopies(withDroppedFills(bet), shownById.get(bet.id))
+        const added = incoming.map((bet) =>
+          combineCopies(bet, shownById.get(bet.id))
         )
         return stillOpen(
           sortBy(uniqBy([...added, ...(bets ?? [])], 'id'), 'createdTime'),
-          Date.now()
+          Date.now(),
+          closed
         )
       }, options)
     }
@@ -596,7 +627,10 @@ export const useUnfilledBets = (
     }
     if (!shownAgain) markReplaced(lastLoad.current, liveNow())
     dropClosedStored(contractId)
-    setBets((shown) => shown && stillOpen(shown, Date.now()), { local: true })
+    const closed = closedNow(contractId)
+    setBets((shown) => shown && stillOpen(shown, Date.now(), closed), {
+      local: true,
+    })
   }, [storeKey])
   // An order learnt closed elsewhere (e.g. by the user's trades list) goes
   // from what this view shows, without storing its list over the market's
@@ -604,17 +638,18 @@ export const useUnfilledBets = (
   // drop it once, as last stored (recordClosed). Listened to from the commit
   // that shows the orders, and checked then: one learnt before effects run
   // isn't missed. Still listened to while Suspense hides the view (until
-  // passive cleanup): the closes it learns then may be forgotten by the time
-  // it shows again.
-  const onClosed = useEvent(() =>
+  // passive cleanup), with the closes known as it hears them: they may be
+  // forgotten by the time it shows again and React runs the update.
+  const onClosed = useEvent(() => {
+    const closed = closedNow(contractId)
     setBets(
       (shown, fromStore) => {
         if (fromStore) markReplaced(lastLoad.current, liveNow())
-        return shown && stillOpen(shown, Date.now())
+        return shown && stillOpen(shown, Date.now(), closed)
       },
       { local: true }
     )
-  )
+  })
   useSafeLayoutEffect(() => {
     // One learnt since this render, if any: only then, as an update here
     // runs effects early.
@@ -646,28 +681,48 @@ export const useUnfilledBets = (
   // before the view moved to another market and back, is dropped. An earlier
   // one still shows while a later one is out.
   const loads = useRef({ sent: 0, shown: 0, visitStart: 0, contractId: '' })
-  // Loads again when a load that would be shown took too long to land.
+  // Loads again when a load that would be shown took too long to land: at
+  // once, or if a later load is out, when that one fails (one that lands
+  // decides for itself).
   const [reloads, setReloads] = useState(0)
+  const reloadOwed = useRef(false)
+  const laterLoadOut = (load: number) =>
+    Array.from(loadsOut.current.keys()).some((other) => other > load)
 
   useEffect(() => {
     const order = loads.current
     if (order.contractId !== contractId) {
       order.contractId = contractId
       order.visitStart = order.sent + 1
+      reloadOwed.current = false
     }
     if (!enabled) return
     const loadContractId = contractId
     const load = ++order.sent
     const startedAt = liveNow()
     loadsOut.current.set(load, startedAt)
-    const settled = () => loadsOut.current.delete(load)
+    marketLoadsOut.set(
+      loadContractId,
+      (marketLoadsOut.get(loadContractId) ?? 0) + 1
+    )
+    const settled = () => {
+      loadsOut.current.delete(load)
+      const out = (marketLoadsOut.get(loadContractId) ?? 1) - 1
+      if (out > 0) marketLoadsOut.set(loadContractId, out)
+      else marketLoadsOut.delete(loadContractId)
+    }
+    const isShown = () =>
+      alive.current && shownContractId.current === loadContractId
     api(params).then(
       // Reset bets instead of adding to existing, since we want to exclude those recently filled/cancelled.
       (bets) => {
         settled()
         // For the market shown: the view may have moved on.
-        if (!alive.current || shownContractId.current !== loadContractId) return
+        if (!isShown()) return
         const loaded = bets as LimitBet[]
+        // As it lands: the closes known, and a dropped load's fills, may be
+        // forgotten by the time React runs the update.
+        const closed = closedNow(loadContractId)
         // Loads set which orders show in the order they were sent. One sent
         // before a load already shown, before the view moved away and back,
         // or no later than a read after the user's own trade that was shown
@@ -689,38 +744,50 @@ export const useUnfilledBets = (
           startedAt - BETS_MAX_AGE_MS
         )
         if (superseded || tooOld) {
-          if (!superseded && load === order.sent)
-            setReloads((count) => count + 1)
+          if (!superseded) {
+            if (laterLoadOut(load)) reloadOwed.current = true
+            else {
+              reloadOwed.current = false
+              setReloads((count) => count + 1)
+            }
+          }
           keepDroppedCopies(loaded)
           setBets(
             (shown, fromStore) => {
               // Taken from memory, which another view may have stored: like
               // a restore (see addBets).
               if (fromStore) markReplaced(lastLoad.current, liveNow())
-              return shown && withFills(shown, loaded, Date.now())
+              return shown && withFills(shown, loaded, Date.now(), closed)
             },
             { local: true }
           )
           return
         }
+        reloadOwed.current = false
         order.shown = load
         markReplaced(lastLoad.current, liveNow())
+        const fromLoad = loaded.map(withDroppedFills)
         // The orders the load holds, each with the fills shown of it.
         setBets((shown) => {
           const shownById = new Map((shown ?? []).map((bet) => [bet.id, bet]))
           return stillOpen(
-            loaded.map((bet) => {
+            fromLoad.map((bet) => {
               const copy = shownById.get(bet.id)
-              const fromLoad = withDroppedFills(bet)
-              return copy ? combineCopies(copy, fromLoad) : fromLoad
+              return copy ? combineCopies(copy, bet) : bet
             }),
-            Date.now()
+            Date.now(),
+            closed
           )
         })
       },
       (error) => {
         settled()
         console.error(error)
+        // The reload a load landing too late left to this one.
+        if (reloadOwed.current && !laterLoadOut(load) && isShown()) {
+          reloadOwed.current = false
+          setReloads((count) => count + 1)
+        }
       }
     )
   }, [enabled, contractId, isPageVisible, reloads])
@@ -798,6 +865,10 @@ export const useUnfilledBets = (
       // lands is taken again, even if React hasn't run this update yet.
       const update = {}
       markReplaced(lastLoad.current, liveNow(), update)
+      // As it lands: the closes known, and a dropped load's fills, may be
+      // forgotten by the time React runs the update.
+      const read = (value as LimitBet[]).map(withDroppedFills)
+      const closed = closedNow(readContractId)
       setBets(
         (shown, fromStore) => {
           // A page load since this one was checked may be newer.
@@ -815,7 +886,7 @@ export const useUnfilledBets = (
           // an order it shows expired isn't taken as closed.
           const next = reconcileOpenOrders(
             base,
-            (value as LimitBet[]).map(withDroppedFills),
+            read,
             liveUpdates.liveCopySince(startedAt),
             0,
             // A full page may leave orders out: then none are removed. Nor
@@ -826,10 +897,11 @@ export const useUnfilledBets = (
           // The market's orders the read closed or left out are closed.
           const nextIds = new Set(next.map((bet) => bet.id))
           recordClosed(base.filter((bet) => !nextIds.has(bet.id)))
-          return stillOpen(next, Date.now())
+          return stillOpen(next, Date.now(), closed)
         },
         { local: true }
       )
+      return true
     }
   )
 

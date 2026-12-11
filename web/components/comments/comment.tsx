@@ -63,12 +63,12 @@ export const FeedComment = memo(function FeedComment(props: {
   const [comment, updateComment] = usePartialUpdater(props.comment)
   useEffect(() => updateComment(props.comment), [props.comment])
 
-  // What the reply bets hold, not just how many: a read or live update can
-  // bring a bet's fills (the parent filters a new array each render).
-  const betsKey = bets
-    ?.map((bet) => `${bet.id}:${bet.amount}:${bet.shares}`)
-    .join(',')
-  const groupedBets = useMemo(() => {
+  // Grouped (and the reply totals set) as bets are added or their amounts
+  // change: a read or live update can bring a fill. Each group shows the
+  // current copy of its bets (a cancel changes a bet's status only). The
+  // parent filters a new array each render.
+  const betsKey = bets?.map((bet) => `${bet.id}:${bet.amount}`).join(',')
+  const groupedIds = useMemo(() => {
     // Sort the bets by createdTime
     const sortedBets = orderBy(bets, 'createdTime', 'asc')
 
@@ -110,8 +110,12 @@ export const FeedComment = memo(function FeedComment(props: {
         ),
       },
     })
-    return tempGrouped
+    return tempGrouped.map((group) => group.map((bet) => bet.id))
   }, [betsKey])
+  const betsById = new Map(bets?.map((bet) => [bet.id, bet] as const))
+  const groupedBets = groupedIds.map((ids) =>
+    ids.flatMap((id) => betsById.get(id) ?? [])
+  )
 
   const { userUsername, userAvatarUrl, userId } = comment
   const displayUser = useDisplayUserById(userId)

@@ -504,6 +504,27 @@ test('of two reads in flight together that disagree, a third read after both set
   assert.equal(reads.length, 0)
 })
 
+test('a read taken again after two reads disagreed, landing too late to place, has the trade read once more', async () => {
+  // As above: the mount read lands first with 30, the refresh's read last
+  // with 20.
+  const view = await mount({ contract: market() })
+  await act(async () => ownTrades.notifyOwnTrade('m1'))
+  await tick(1000)
+  await answerReadAt(0, [row(metric('a1', 30))])
+  await answerReadAt(0, [row(metric('a1', 20))])
+  assert.equal(payoutOf(view, 'a1'), 20)
+  // The read taken again lands at 122 s: too late to place.
+  await tick(1)
+  assert.equal(reads.length, 1)
+  await tick(121_000)
+  await answerRead([row(metric('a1', 30))])
+  // The trade is read once more, from then.
+  await tick(1)
+  assert.equal(reads.length, 1)
+  await answerRead([row(metric('a1', 30))])
+  assert.equal(payoutOf(view, 'a1'), 30)
+})
+
 test('a read from an earlier visit to a position stays out of a later visit to it, which may show a newer one', async () => {
   const view = await mount({ contract: market(), answerId: 'a1' })
   await answerRead([row(metric('a1', 10))])
