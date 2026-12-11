@@ -38,11 +38,16 @@ export const usePersistentInMemoryState = <T>(initialValue: T, key: string) => {
  * (fromStore): another view of the key may have stored it. onRestore is
  * called before the view takes up what another view stored after it
  * rendered (see below); also when the store changed by an update of this
- * view's own not yet rendered. */
+ * view's own not yet rendered. With shared, views of the key keep one list:
+ * an update starts from what's stored whenever another view (or an update of
+ * this view's that wasn't stored) left the store different from what this
+ * view shows, so each update builds on the last one stored, in the order
+ * React runs them. */
 export const useKeyedPersistentInMemoryState = <T>(
   initialValue: T,
   key: string,
-  onRestore?: () => void
+  onRestore?: () => void,
+  shared = false
 ) => {
   // With the stored JSON it was parsed from, to tell when another view of the
   // key stores to it.
@@ -81,10 +86,16 @@ export const useKeyedPersistentInMemoryState = <T>(
       newState: T | ((prevState: T, fromStore: boolean) => T),
       options?: { local?: boolean }
     ) => {
+      // What this update stored, if React runs it again (e.g. StrictMode).
+      let wrote: string | undefined
       setState((prev) => {
-        // A base for another key (e.g. left by a render React dropped): the
-        // update starts from what's stored under its own.
-        const fromStore = prev.key !== key
+        const raw: string | undefined = store[key]
+        // A base for another key (e.g. left by a render React dropped), or
+        // when shared one the store has moved on from: the update starts from
+        // what's stored under its key.
+        const fromStore =
+          prev.key !== key ||
+          (shared && raw !== undefined && raw !== prev.raw && raw !== wrote)
         const prevState = fromStore ? stored().value : prev.value
         const updatedState =
           typeof newState === 'function'
@@ -95,9 +106,9 @@ export const useKeyedPersistentInMemoryState = <T>(
             : newState
         // Unchanged, nothing is stored or rendered again.
         if (!fromStore && Object.is(updatedState, prevState)) return prev
-        const raw = JSON.stringify(updatedState)
-        if (!options?.local) store[key] = raw
-        return { key, value: updatedState, raw }
+        const next = JSON.stringify(updatedState)
+        if (!options?.local) store[key] = wrote = next
+        return { key, value: updatedState, raw: next }
       })
     }
   )
@@ -106,18 +117,16 @@ export const useKeyedPersistentInMemoryState = <T>(
 }
 
 /** Updates what's stored under key, if anything, from its latest value. Views
- * of the key take it up when they next restore it. Whether anything was
- * stored. */
+ * of the key take it up when they next restore it. */
 export const updatePersistentInMemoryState = <T>(
   key: string,
   update: (value: T) => T
 ) => {
   const raw: string | undefined = store[key]
-  if (raw === undefined) return false
+  if (raw === undefined) return
   const value = safeJsonParse(raw) as T
   const next = update(value)
   if (!Object.is(next, value)) store[key] = JSON.stringify(next)
-  return true
 }
 
 // Whether a state is stored under key, so a hook mounting with it restores it.

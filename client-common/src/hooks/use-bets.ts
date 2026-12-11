@@ -214,10 +214,14 @@ export const useContractBets = (
 
   // Keyed: a read landing just after the options change merges into the list
   // stored for its own options, not the previous options' (e.g. another
-  // account's trades).
+  // account's trades). Shared: each update builds on the list as last stored
+  // for the options, so a view still showing an older one (e.g. a copy of a
+  // bet before a fill another view loaded) can't store it over a newer one.
   const [newBets, setNewBets] = useKeyedPersistentInMemoryState<Bet[]>(
     [],
-    `${optionsKey}-bets`
+    `${optionsKey}-bets`,
+    undefined,
+    true
   )
 
   const liveUpdates = useLiveBetUpdates<Bet>()
@@ -326,11 +330,13 @@ export const useContractBets = (
         () => api(apiOptions),
         () => !isShown()
       )
+      if (!result) return
+      const { value: bets } = result
+      // For the open orders lists too, whether or not this list still shows.
+      recordClosedOrders(bets)
       // Copies are ordered by how far along they are, so a read landing
       // after a newer one can't roll a bet back.
-      if (!result || !isShown() || isTooOld(result.startedAt)) return
-      const { value: bets } = result
-      recordClosedOrders(bets)
+      if (!isShown() || isTooOld(result.startedAt)) return
       setNewBets((currentBets) =>
         mergeListed(currentBets, bets, liveUpdates.liveCopy)
       )
@@ -471,10 +477,12 @@ export const useUnfilledBets = (
   const lastLoad = useLazyRef(() => createReplaceMark(-Infinity))
   // Orders another view stored after this one rendered (e.g. between its
   // commit and effects) are taken up like orders restored from memory (see
-  // below): a read from before is taken again.
+  // below): a read from before is taken again. Shared: each update builds on
+  // the market's orders as last stored, so a view still showing an older
+  // list can't store it over a newer one (updates told fromStore).
   const [bets, setBets] = useKeyedPersistentInMemoryState<
     LimitBet[] | undefined
-  >(undefined, storeKey, () => markReplaced(lastLoad.current, liveNow()))
+  >(undefined, storeKey, () => markReplaced(lastLoad.current, liveNow()), true)
 
   // Each added copy is combined with the copy shown, so a broadcast that
   // arrives late can't take back fills a read showed. Only the shown
@@ -484,33 +492,18 @@ export const useUnfilledBets = (
   const addBets = useEvent((newBets: LimitBet[]) => {
     const ours = newBets.filter((bet) => bet.contractId === contractId)
     if (!ours.length) return
-    const add = (bets: LimitBet[] | undefined) => {
+    setBets((bets, fromStore) => {
+      // Orders taken from memory, which another view may have stored: like a
+      // restore, so a read from before can't remove one this view never
+      // loaded.
+      if (fromStore) markReplaced(lastLoad.current, liveNow())
       const shownById = new Map((bets ?? []).map((bet) => [bet.id, bet]))
       const added = ours.map((bet) => combineCopies(bet, shownById.get(bet.id)))
       return stillOpen(
         sortBy(uniqBy([...added, ...(bets ?? [])], 'id'), 'createdTime'),
         Date.now()
       )
-    }
-    // Into the market's stored orders as last stored (another view may have
-    // stored since this one did: a copy is combined with the one there, so
-    // the views can add the same update in any order), and into what this
-    // view shows, without storing its list over those. With nothing stored
-    // yet, this view's list is.
-    const inStore = updatePersistentInMemoryState<LimitBet[] | undefined>(
-      storeKey,
-      add
-    )
-    setBets(
-      (bets, fromStore) => {
-        // Orders taken from memory, which another view may have stored: like
-        // a restore, so a read from before can't remove one this view never
-        // loaded.
-        if (fromStore) markReplaced(lastLoad.current, liveNow())
-        return add(bets)
-      },
-      { local: inStore }
-    )
+    })
   })
 
   const isPageVisible = useIsPageVisible()

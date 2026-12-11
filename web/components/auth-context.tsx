@@ -31,6 +31,7 @@ import { useWebsocketUser, useWebsocketPrivateUser } from 'web/hooks/use-user'
 import { useRefreshBalanceAfterOwnTrade } from 'web/hooks/use-refresh-balance-after-own-trade'
 import { trackUserChanges } from 'client-common/hooks/use-websocket-user'
 import { useEvent } from 'client-common/hooks/use-event'
+import { useSafeLayoutEffect } from 'client-common/hooks/use-safe-layout-effect'
 import {
   setWebsocketFirebaseUser,
   setWebsocketLocalUser,
@@ -158,12 +159,20 @@ export function AuthProvider(props: {
     }
   }, [authUser])
 
+  // Which of the live listener's copies of the user is committed (counted as
+  // each commits; see below), and the one committed when the user here was
+  // last set from a full read: a copy committed before that read is older.
+  const listenCommit = useRef(0)
+  const readAtCommit = useRef(-1)
+
   const onAuthLoad = (
     fbUser: FirebaseUser,
     user: User,
     privateUser: PrivateUser
   ) => {
     setUser(user)
+    // As new as any copy the listener has committed (changes.latest).
+    readAtCommit.current = listenCommit.current
     setPrivateUser(privateUser)
     setAuthLoaded(true)
 
@@ -345,6 +354,7 @@ export function AuthProvider(props: {
     balance: number
     cashBalance: number
   }>()
+  // Whether it took the copy.
   const takeLiveUser = useEvent((liveUser: User | null | undefined) => {
     if (
       !authLoaded ||
@@ -353,7 +363,7 @@ export function AuthProvider(props: {
       liveUser.id !== user.id ||
       !isSignedInNow(user.id)
     )
-      return
+      return false
     const taken = lastTaken.current
     const base = taken?.from === user ? taken : user
     // Once per change: the read's callback and the sync below can both take
@@ -368,16 +378,25 @@ export function AuthProvider(props: {
     if (balanceChange > 0 || cashBalanceChange > 0)
       showToast(balanceChange, cashBalanceChange)
     setUser(liveUser)
+    return true
   })
   // Each full read the listener makes is taken too, even one that changed
   // nothing in the listener: the user here can be set from other reads (e.g.
   // on a token refresh), so it can still differ.
-  const listenUser = useWebsocketUser(uid ?? undefined, true, takeLiveUser)
+  const takeRead = useEvent((liveUser: User) => {
+    if (takeLiveUser(liveUser)) readAtCommit.current = listenCommit.current
+  })
+  const listenUser = useWebsocketUser(uid ?? undefined, true, takeRead)
+  useSafeLayoutEffect(() => {
+    listenCommit.current++
+  }, [listenUser])
   // A trade's balance change shows even if its broadcast never arrives.
   useRefreshBalanceAfterOwnTrade(uid ?? undefined)
   // Every new copy, even one equal to the copy before: the context can hold a
-  // different one since (e.g. from an own-trade reload).
+  // different one since (e.g. from an own-trade reload). Not one a read taken
+  // since it committed has superseded: the read's copy commits next.
   useEffect(() => {
+    if (readAtCommit.current >= listenCommit.current) return
     takeLiveUser(listenUser)
   }, [authLoaded, listenUser])
 

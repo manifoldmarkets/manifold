@@ -33,51 +33,67 @@ export const useRefreshAfterOwnTrade = (
     }
   })
 
-  // The market of this view and its latest trade a refresh has run for (or
-  // that the view's own first load on the market came after).
-  const covered = useRef<{ contractId: string; time: number }>()
+  // What the view has refreshed for, kept while Suspense hides it (its
+  // effects cleaned up, its state kept): its market, the latest trade a
+  // refresh covered (one that landed while the view was shown, or the trade
+  // its own first load on the market came after), and the latest trade a
+  // refresh was scheduled for.
+  const retained = useRef<{
+    contractId: string
+    covered: number
+    pending: number
+  }>()
 
   // In the commit that moves the view to another market (layout effect): a
   // timer due before passive effects run would call the refresh for the
   // market shown now.
   useSafeLayoutEffect(() => {
-    if (!contractId) return
-    const delayMs = OWN_TRADE_SETTLE_MS + maxCachedAgeMs
-    const cover = (time: number) => {
-      const was = covered.current
-      covered.current = {
-        contractId,
-        time: was?.contractId === contractId ? Math.max(was.time, time) : time,
-      }
+    if (!contractId) {
+      // Not refreshing (e.g. disabled): shown again, the view loads anew.
+      retained.current = undefined
+      return
     }
+    const delayMs = OWN_TRADE_SETTLE_MS + maxCachedAgeMs
+    const firstOnMarket = retained.current?.contractId !== contractId
+    if (firstOnMarket)
+      retained.current = { contractId, covered: -Infinity, pending: -Infinity }
+    const state = retained.current!
+    let active = true
+    const run = (tradeTime: number, notBefore: number) =>
+      void onTrade(notBefore).then(() => {
+        // A view hidden while it was out may have dropped what it read.
+        if (active) state.covered = Math.max(state.covered, tradeTime)
+      })
     const timer = createTradeRefreshTimer(
       delayMs,
-      (notBefore) => {
-        cover(notBefore - delayMs)
-        void onTrade(notBefore)
-      },
+      (notBefore) => run(notBefore - delayMs, notBefore),
       liveNow
     )
-    const was = covered.current
-    const firstOnMarket = was?.contractId !== contractId
-    if (firstOnMarket) covered.current = { contractId, time: -Infinity }
-    const lastTrade = lastOwnTradeTime(contractId, commentReply)
-    if (lastTrade !== undefined && lastTrade > covered.current!.time) {
-      if (lastTrade + delayMs > liveNow()) timer.schedule(lastTrade)
-      else {
-        cover(lastTrade)
-        // Overdue for a view whose effects ran again with its state kept
-        // (e.g. Suspense hid and showed it): its refresh was cancelled
-        // meanwhile. A view new on the market loads after the trade.
-        if (!firstOnMarket) void onTrade(lastTrade + delayMs)
-      }
+    const schedule = (tradeTime: number) => {
+      state.pending = Math.max(state.pending, tradeTime)
+      timer.schedule(tradeTime)
+    }
+    // The pending trade too: the trade history forgets a market after a
+    // while (a view hidden that long).
+    const lastTrade = Math.max(
+      lastOwnTradeTime(contractId, commentReply) ?? -Infinity,
+      state.pending
+    )
+    if (lastTrade > state.covered) {
+      if (lastTrade + delayMs > liveNow()) schedule(lastTrade)
+      // A view new on the market loads after the trade.
+      else if (firstOnMarket) state.covered = lastTrade
+      // Overdue for a view shown again with its state kept: its refresh was
+      // cancelled, or may have been dropped, while it was hidden.
+      else run(lastTrade, lastTrade + delayMs)
     }
     const unsubscribe = onOwnTrade((trade) => {
       if (trade.contractId !== contractId) return
       if (commentReply && !trade.commentReply) return
-      timer.schedule(trade.time)
+      schedule(trade.time)
     })
     return () => {
+      active = false
       unsubscribe()
       timer.dispose()
     }

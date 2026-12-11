@@ -717,9 +717,16 @@ test('Supabase auth can reset REST and realtime credentials after logout', () =>
   assert.deepEqual(realtime, ['old-account', null])
 })
 
-async function authFixture() {
+async function authFixture({ serverUser = null } = {}) {
   const noop = () => {}
   const auth = { currentUser: null }
+  // The profile each full read returns, by user.
+  const profiles = {}
+  const toasts = []
+  // The live listener (useWebsocketUser): its copy of the user, the provider's
+  // read callback, and something to run after a copy commits, before the
+  // provider's own effects see it.
+  const live = {}
   const realtime = []
   const db = {
     rest: { headers: {} },
@@ -781,7 +788,17 @@ async function authFixture() {
       'web/lib/util/local': { safeLocalStorage: undefined },
       'web/hooks/use-save-visits': { getSavedContractVisitsLocally: () => [] },
       'web/hooks/use-user': {
-        useWebsocketUser: noop,
+        useWebsocketUser: (_uid, _poll, onRead) => {
+          const [copy, setCopy] = React.useState()
+          live.set = setCopy
+          live.onRead = onRead
+          React.useEffect(() => {
+            const run = live.afterCommit
+            live.afterCommit = undefined
+            run?.()
+          }, [copy])
+          return copy
+        },
         useWebsocketPrivateUser: noop,
       },
       'web/hooks/use-refresh-balance-after-own-trade': {
@@ -791,6 +808,9 @@ async function authFixture() {
         trackUserChanges: () => ({ latest: (user) => user, stop: noop }),
       },
       'client-common/hooks/use-event': useEvent,
+      'client-common/hooks/use-safe-layout-effect': {
+        useSafeLayoutEffect: React.useLayoutEffect,
+      },
       'client-common/hooks/use-api-subscription': {
         setWebsocketFirebaseUser: (user) =>
           websocketUsers.push(user?.uid ?? null),
@@ -800,10 +820,10 @@ async function authFixture() {
         useEffectCheckEquality: React.useEffect,
       },
       'web/lib/supabase/users': {
-        getUserSafe: async (id) => ({ id }),
+        getUserSafe: async (id) => profiles[id] ?? { id },
         getPrivateUserSafe: async () => ({ id: auth.currentUser.uid }),
       },
-      'react-hot-toast': { default: { success: noop } },
+      'react-hot-toast': { default: { success: () => toasts.push(1) } },
       'web/lib/util/device-token': { ensureDeviceToken: () => 'device' },
       './layout/row': { Row: noop },
       './widgets/token-number': { TokenNumber: noop },
@@ -812,14 +832,16 @@ async function authFixture() {
     },
     { ...globals, process: { env: {} }, console: { error: noop } }
   )
-  const probe = await mount(() =>
-    AuthProvider({ children: null, serverUser: null })
-  )
+  const probe = await mount(() => AuthProvider({ children: null, serverUser }))
   return {
     db,
     realtime,
     websocketUsers,
     probe,
+    profiles,
+    toasts,
+    live,
+    user: () => probe.value.props.value?.user,
     request: (fn) => {
       tokenRequest = fn
     },
@@ -968,6 +990,54 @@ for (const nextUser of [null, 'bob']) {
     assert.equal(f.probe.value.props.value?.user.id ?? null, nextUser)
   })
 }
+
+const alice = (balance, name = 'Alice') => ({
+  id: 'alice',
+  name,
+  balance,
+  cashBalance: 0,
+})
+
+test('a read landing after a live copy commits, before the provider takes it, wins without a false toast', async () => {
+  const f = await authFixture()
+  f.profiles.alice = alice(100)
+  await act(async () => f.change('alice'))
+  assert.equal(f.user().balance, 100)
+  // A name-only broadcast commits M$100. Before the provider's effect takes
+  // it, the own-trade read lands with M$90 (as the listener does: its copy is
+  // set, then the callback runs).
+  const read = alice(90, 'Alice B')
+  await act(async () => {
+    f.live.afterCommit = () => {
+      f.live.set(read)
+      f.live.onRead(read)
+    }
+    f.live.set(alice(100, 'Alice B'))
+  })
+  assert.equal(f.user().balance, 90)
+  assert.deepEqual(f.toasts, [])
+  // A later copy is still taken, and a credit toasts.
+  await act(async () => f.live.set(alice(140, 'Alice B')))
+  assert.equal(f.user().balance, 140)
+  assert.equal(f.toasts.length, 1)
+})
+
+test('a sign-in read is not replaced by the copy the listener committed before it', async () => {
+  // Signed in from the server render: the listener runs before the profile
+  // loads, and commits M$110 while auth is still loading.
+  const f = await authFixture({
+    serverUser: { user: alice(110), privateUser: { id: 'alice' } },
+  })
+  await act(async () => f.live.set(alice(110)))
+  assert.equal(f.probe.value.props.value.authLoaded, false)
+  // The auth read is as new as any committed copy (it takes in listener reads
+  // made meanwhile): after a trade, M$90.
+  f.profiles.alice = alice(90)
+  await act(async () => f.change('alice'))
+  assert.equal(f.probe.value.props.value.authLoaded, true)
+  assert.equal(f.user().balance, 90)
+  assert.deepEqual(f.toasts, [])
+})
 
 // The real sidebar, with every icon and widget a stand-in: which links it
 // shows, in which order.

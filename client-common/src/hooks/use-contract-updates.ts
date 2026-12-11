@@ -1,5 +1,6 @@
-import { SetStateAction } from 'react'
+import { SetStateAction, useRef } from 'react'
 import { useApiSubscription } from './use-api-subscription'
+import { useSafeLayoutEffect } from './use-safe-layout-effect'
 import { Contract, isMultiCpmmMechanism } from 'common/contract'
 import { Answer } from 'common/answer'
 import { liveNow } from 'common/util/fresh-read'
@@ -16,10 +17,19 @@ export const useContractUpdates = <C extends Contract | Pick<Contract, 'id'>>(
   setContract: (value: SetStateAction<C>) => void,
   onPatch?: (patch: ContractPatch, at: number) => void
 ) => {
+  // The market shown, as committed (setContract targets its state from the
+  // same commit): a broadcast for the market the view just left, heard
+  // before its subscription moves, is dropped.
+  const id = initial.id
+  const shown = useRef(id)
+  useSafeLayoutEffect(() => {
+    shown.current = id
+  }, [id])
   useApiSubscription({
     topics: [`contract/${initial.id}/new-answer`],
     enabled: 'mechanism' in initial && isMultiCpmmMechanism(initial.mechanism),
     onBroadcast: ({ data }) => {
+      if (shown.current !== id) return
       const answer = data.answer as Answer
       // As it arrived: React may run the update later.
       const receivedAt = liveNow()
@@ -38,6 +48,7 @@ export const useContractUpdates = <C extends Contract | Pick<Contract, 'id'>>(
     topics: [`contract/${initial.id}/updated-answers`],
     enabled: 'mechanism' in initial && isMultiCpmmMechanism(initial.mechanism),
     onBroadcast: ({ data }) => {
+      if (shown.current !== id) return
       const newAnswerUpdates = data.answers as (Partial<Answer> & {
         id: string
       })[]
@@ -88,6 +99,7 @@ export const useContractUpdates = <C extends Contract | Pick<Contract, 'id'>>(
   useApiSubscription({
     topics: [`contract/${initial.id}`],
     onBroadcast: ({ data }) => {
+      if (shown.current !== id) return
       onPatch?.({ fields: Object.keys(data.contract as object) }, liveNow())
       setContract((contract) => {
         return { ...contract, ...(data.contract as C) }
