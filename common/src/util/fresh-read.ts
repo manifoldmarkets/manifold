@@ -43,6 +43,8 @@ export const createSharedReader = <T>(now: () => number = Date.now) => {
     notBefore: number,
     read: () => Promise<T>
   ): Promise<TimedRead<T>> => {
+    // Any read will do for a time that isn't one.
+    if (!Number.isFinite(notBefore)) notBefore = -Infinity
     while (true) {
       const attempt = attempts.get(key)
       if (attempt && attempt.startedAt >= notBefore)

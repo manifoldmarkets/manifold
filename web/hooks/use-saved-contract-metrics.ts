@@ -87,7 +87,7 @@ export const useAllSavedContractMetrics = (
     return metricsByContract[atContract.id] as ContractMetric[]
   }
   useEffect(() => {
-    setSavedMetrics(updateMetricsWithNewProbs(savedMetrics ?? []))
+    if (userId) setSavedMetrics(updateMetricsWithNewProbs(savedMetrics ?? []))
   }, [
     'answers' in contract
       ? JSON.stringify(contract.answers)
@@ -102,7 +102,6 @@ export const useAllSavedContractMetrics = (
   const lastLiveUpdate = useRef(0)
 
   const refreshMyMetrics = useEvent(async (notBefore = Date.now()) => {
-    const userId = user?.id
     if (!userId) return
     const contractId = contract.id
     const readAnswerId = answerId
@@ -138,8 +137,10 @@ export const useAllSavedContractMetrics = (
   })
 
   // For some reason all of the deps trigger this effect the very first time the bet summary is rendered
+  // A load, not a trade: any read in flight will do, so the views mounted
+  // together share one.
   useEffect(() => {
-    refreshMyMetrics().catch(console.error)
+    refreshMyMetrics(-Infinity).catch(console.error)
   }, [user?.id, contract.id, answerId, contract.resolution])
 
   // The trade is committed before its reply, and this read skips the CDN.

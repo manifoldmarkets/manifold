@@ -1,4 +1,5 @@
 import { useEffect } from 'react'
+
 import { User } from 'common/user'
 import {
   applyLocalUserUpdate,

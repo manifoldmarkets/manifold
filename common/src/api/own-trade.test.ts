@@ -1,6 +1,7 @@
 import {
   OWN_TRADE_PATHS,
   isContractReadCurrent,
+  ownTradeBets,
   isOwnTradePath,
   ownTradeContractId,
 } from './own-trade'
@@ -112,59 +113,93 @@ describe('ownTradeContractId', () => {
   })
 })
 
-describe('isContractReadCurrent', () => {
-  it('accepts a read at or after what is shown', () => {
-    expect(
-      isContractReadCurrent(
-        { lastUpdatedTime: 200, lastBetTime: 200 },
-        { lastUpdatedTime: 100, lastBetTime: 100 }
-      )
-    ).toBe(true)
-    expect(
-      isContractReadCurrent(
-        { lastUpdatedTime: 100, lastBetTime: 100 },
-        { lastUpdatedTime: 100, lastBetTime: 100 }
-      )
-    ).toBe(true)
+describe('ownTradeBets', () => {
+  it("holds a cancel's reply, the order in full", () => {
+    const cancelled = { id: 'b1', contractId: 'c1', isCancelled: true }
+    expect(ownTradeBets('bet/cancel/:betId', cancelled)).toEqual([cancelled])
   })
 
-  it('rejects a read that is behind a live update already shown', () => {
+  it('holds nothing for other trades or an incomplete reply', () => {
     expect(
-      isContractReadCurrent(
-        { lastUpdatedTime: 100, lastBetTime: 100 },
-        { lastUpdatedTime: 200, lastBetTime: 200 }
-      )
+      ownTradeBets('bet', { betId: 'b1', contractId: 'c1' })
+    ).toBeUndefined()
+    expect(
+      ownTradeBets('bet/cancel/:betId', { contractId: 'c1' })
+    ).toBeUndefined()
+    expect(ownTradeBets('bet/cancel/:betId', undefined)).toBeUndefined()
+  })
+})
+
+describe('isContractReadCurrent', () => {
+  it('orders reads by their last trade', () => {
+    expect(
+      isContractReadCurrent({ lastBetTime: 200 }, { lastBetTime: 100 })
+    ).toBe(true)
+    expect(
+      isContractReadCurrent({ lastBetTime: 100 }, { lastBetTime: 100 })
+    ).toBe(true)
+    expect(
+      isContractReadCurrent({ lastBetTime: 100 }, { lastBetTime: 200 })
     ).toBe(false)
-    // A comment or edit moved lastUpdatedTime past the read
+  })
+
+  it('ignores lastUpdatedTime between two unresolved copies', () => {
+    // A comment moved the shown copy's lastUpdatedTime; no trade since.
     expect(
       isContractReadCurrent(
         { lastUpdatedTime: 100, lastBetTime: 100 },
         { lastUpdatedTime: 150, lastBetTime: 100 }
       )
-    ).toBe(false)
-    expect(
-      isContractReadCurrent(
-        { lastUpdatedTime: 300, lastBetTime: 100 },
-        { lastUpdatedTime: 200, lastBetTime: 200 }
-      )
-    ).toBe(false)
+    ).toBe(true)
+  })
+
+  it('takes a resolution, though it sets lastUpdatedTime back', () => {
+    // Closed at 1000, commented on at 3000, resolved at 5000.
+    const shown = { lastUpdatedTime: 3000, lastBetTime: 900 }
+    const resolved = {
+      lastUpdatedTime: 1000,
+      lastBetTime: 900,
+      isResolved: true,
+      resolutionTime: 5000,
+    }
+    expect(isContractReadCurrent(resolved, shown)).toBe(true)
+    expect(isContractReadCurrent(shown, resolved)).toBe(false)
+  })
+
+  it('orders a resolution against an unresolve by its time', () => {
+    const resolved = {
+      lastUpdatedTime: 1000,
+      lastBetTime: 900,
+      isResolved: true,
+      resolutionTime: 5000,
+    }
+    // Unresolved at 6000.
+    const unresolved = { lastUpdatedTime: 6000, lastBetTime: 900 }
+    expect(isContractReadCurrent(unresolved, resolved)).toBe(true)
+    expect(isContractReadCurrent(resolved, unresolved)).toBe(false)
+  })
+
+  it('takes the later of two resolutions', () => {
+    const first = {
+      lastUpdatedTime: 1000,
+      lastBetTime: 900,
+      isResolved: true,
+      resolutionTime: 5000,
+    }
+    const second = { ...first, resolutionTime: 7000 }
+    expect(isContractReadCurrent(second, first)).toBe(true)
+    expect(isContractReadCurrent(first, second)).toBe(false)
   })
 
   it('treats a missing or non-finite time as zero', () => {
-    expect(isContractReadCurrent({ lastUpdatedTime: 100 }, {})).toBe(true)
+    expect(isContractReadCurrent({ lastBetTime: 100 }, {})).toBe(true)
     expect(
-      isContractReadCurrent(
-        { lastUpdatedTime: 100, lastBetTime: 50 },
-        { lastUpdatedTime: 100 }
-      )
-    ).toBe(true)
-    expect(
-      isContractReadCurrent({ lastUpdatedTime: NaN }, { lastUpdatedTime: 100 })
+      isContractReadCurrent({ lastBetTime: NaN }, { lastBetTime: 100 })
     ).toBe(false)
     expect(
       isContractReadCurrent(
-        { lastUpdatedTime: 100 },
-        { lastUpdatedTime: Number.POSITIVE_INFINITY }
+        { lastBetTime: 100 },
+        { lastBetTime: Number.POSITIVE_INFINITY }
       )
     ).toBe(true)
   })

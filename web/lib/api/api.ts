@@ -1,8 +1,8 @@
 import { JSONContent } from '@tiptap/core'
 import { apiWithAuth, callWithAuth } from 'client-common/lib/api'
-import { ownTradeContractId } from 'common/api/own-trade'
-import { APIParams, APIPath } from 'common/api/schema'
-import { getApiUrl } from 'common/api/utils'
+import { ownTradeBets, ownTradeContractId } from 'common/api/own-trade'
+import { APIParams, APIPath, APIResponse } from 'common/api/schema'
+import { APIError, getApiUrl } from 'common/api/utils'
 import { BaseApiCallOptions } from 'common/util/api'
 import { Bet } from 'common/bet'
 import { ContractComment } from 'common/comment'
@@ -26,9 +26,20 @@ export async function api<P extends APIPath>(
   params: APIParams<P> = {},
   options?: BaseApiCallOptions
 ) {
-  const result = await apiWithAuth(path, auth, params, options)
+  let result: APIResponse<P>
+  try {
+    result = await apiWithAuth(path, auth, params, options)
+  } catch (error) {
+    // A trade can commit even when its reply is lost: read it again anyway.
+    if (!(error instanceof APIError)) {
+      const contractId = ownTradeContractId(path, params, undefined)
+      if (contractId) notifyOwnTrade(contractId)
+    }
+    throw error
+  }
   const tradedContractId = ownTradeContractId(path, params, result)
-  if (tradedContractId) notifyOwnTrade(tradedContractId)
+  if (tradedContractId)
+    notifyOwnTrade(tradedContractId, ownTradeBets(path, result))
   return result
 }
 

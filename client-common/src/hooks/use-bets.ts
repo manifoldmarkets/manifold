@@ -14,6 +14,7 @@ import { useApiSubscription } from './use-api-subscription'
 import { useEffectCheckEquality } from './use-effect-check-equality'
 import { usePersistentInMemoryState } from './use-persistent-in-memory-state'
 import { useRefreshAfterOwnTrade } from './use-refresh-after-own-trade'
+import { onOwnTrade } from '../lib/own-trades'
 
 // How much older than its request a read of bets can be: the CDN and the
 // browser cache them. A refresh after the user's own trade waits this long.
@@ -120,6 +121,16 @@ export const useContractBets = (
     enabled,
     liveUpdates.record
   )
+
+  // The user's own cancelled order shows at once, from the cancel's reply.
+  useEffect(() => {
+    if (!enabled) return
+    return onOwnTrade((trade) => {
+      if (trade.contractId !== contractId || !trade.bets?.length) return
+      const bets = trade.bets.filter((b) => !betShouldBeFiltered(b, apiOptions))
+      setNewBets((currentBets) => mergeReadBets(currentBets, bets, () => false))
+    })
+  }, [optionsKey, enabled])
 
   // The user's own trades show (e.g. in "Your trades", fed by the page's bets
   // since it loaded) even if their broadcasts are missed. Only lists bounded
@@ -296,6 +307,15 @@ export const useUnfilledBets = (
       addBets(bets)
     },
   })
+
+  // The user's own cancelled order goes at once, from the cancel's reply.
+  useEffect(() => {
+    if (!enabled) return
+    return onOwnTrade((trade) => {
+      if (trade.contractId === contractId && trade.bets?.length)
+        addBets(trade.bets)
+    })
+  }, [contractId, enabled])
 
   // The user's own order shows placed, filled or cancelled even if its
   // broadcast is missed.

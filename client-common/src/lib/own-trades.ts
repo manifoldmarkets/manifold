@@ -1,3 +1,5 @@
+import { LimitBet } from 'common/bet'
+
 // Tells this client's live views that the signed-in user just traded on a
 // market (see ownTradeContractId in common/api/own-trade), so they can read it
 // again rather than rely only on the trade's broadcasts.
@@ -5,6 +7,8 @@ export type OwnTrade = {
   contractId: string
   // When the trade's reply arrived: the trade is committed by then.
   time: number
+  // Bets the reply holds in full (see ownTradeBets), to show at once.
+  bets?: LimitBet[]
 }
 type OwnTradeListener = (trade: OwnTrade) => void
 
@@ -23,8 +27,8 @@ export function onOwnTrade(listener: OwnTradeListener) {
   }
 }
 
-export function notifyOwnTrade(contractId: string) {
-  const trade = { contractId, time: Date.now() }
+export function notifyOwnTrade(contractId: string, bets?: LimitBet[]) {
+  const trade = { contractId, time: Date.now(), bets }
   lastTrades.set(contractId, trade.time)
   listeners.forEach((listener) => {
     try {
