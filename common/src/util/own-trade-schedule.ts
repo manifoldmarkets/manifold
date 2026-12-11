@@ -5,7 +5,7 @@
 export const createTradeRefreshTimer = (
   delayMs: number,
   run: (notBefore: number) => void,
-  now: () => number = Date.now
+  now: () => number = () => Date.now()
 ) => {
   let timer: ReturnType<typeof setTimeout> | undefined
   // The latest trade not yet called for.

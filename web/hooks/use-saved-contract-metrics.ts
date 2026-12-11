@@ -103,12 +103,19 @@ const recordLiveRows = (
 // A user's rows for a market, read once for all the views that refresh them
 // after a trade.
 const readMyMetrics = createSharedReader<ContractMetric[]>()
-const fetchMyMetrics = async (userId: string, contractId: string) => {
-  const { data, error } = await db
+// One answer's rows, if answerId is given.
+const fetchMyMetrics = async (
+  userId: string,
+  contractId: string,
+  answerId?: string
+) => {
+  let query = db
     .from('user_contract_metrics')
     .select('data, margin_loan, loan, user_id, contract_id, answer_id')
     .eq('contract_id', contractId)
     .eq('user_id', userId)
+  if (answerId) query = query.eq('answer_id', answerId)
+  const { data, error } = await query
   // A failed read must not clear the position shown.
   if (error || !data) throw error ?? new Error('No metrics read')
   return (data as unknown as MetricRow[]).map(decodeMetric)
@@ -159,8 +166,10 @@ export const useAllSavedContractMetrics = (
   // What the latest render shows, for reads that land after it.
   const shown = useRef({ contract, answerId, userId: user?.id })
   shown.current = { contract, answerId, userId: user?.id }
-  // The newest read applied, so an older one landing later is dropped.
-  const lastApplied = useRef({ key: '', startedAt: -Infinity })
+  // The newest read applied, so an older one landing later is dropped. Reads
+  // started in the same millisecond are ordered as they were asked for.
+  const lastApplied = useRef({ key: '', startedAt: -Infinity, order: 0 })
+  const readOrder = useRef(0)
 
   const mounted = useIsMountedRef()
 
@@ -173,6 +182,7 @@ export const useAllSavedContractMetrics = (
     const contractId = contract.id
     const readAnswerId = answerId
     const key = `${userId}-${contractId}-${readAnswerId}`
+    const order = ++readOrder.current
 
     // A multiple choice market's rows are valued together: its summary is
     // built from its answer rows. A broadcast of the summary alone (after a
@@ -182,20 +192,24 @@ export const useAllSavedContractMetrics = (
       'answers' in contract
         ? liveRows.get(`${userId}-${contractId}`)?.summaryAlone ?? -Infinity
         : -Infinity
-    const fetchRows = () => fetchMyMetrics(userId, contractId)
     const result = await readAfterChanges({
       notBefore: notBefore ?? -Infinity,
       // This read skips the CDN.
       maxAgeMs: 0,
       read: async (readNotBefore) => {
         if (notBefore !== undefined)
-          return readMyMetrics(
-            `${userId}-${contractId}`,
-            readNotBefore,
-            fetchRows
+          return readMyMetrics(`${userId}-${contractId}`, readNotBefore, () =>
+            fetchMyMetrics(userId, contractId)
           )
+        // A view's own read: of its answer only, as on main. Taken again no
+        // earlier than asked.
+        const wait = readNotBefore - Date.now()
+        if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait))
         const startedAt = Date.now()
-        return { value: await fetchRows(), startedAt }
+        return {
+          value: await fetchMyMetrics(userId, contractId, readAnswerId),
+          startedAt,
+        }
       },
       lastChange: liveSummaryTime,
     })
@@ -211,11 +225,13 @@ export const useAllSavedContractMetrics = (
       now.userId !== userId ||
       now.contract.id !== contractId ||
       now.answerId !== readAnswerId ||
-      (applied.key === key && startedAt <= applied.startedAt) ||
+      (applied.key === key &&
+        (startedAt < applied.startedAt ||
+          (startedAt === applied.startedAt && order <= applied.order))) ||
       Date.now() - startedAt > LIVE_ROW_MEMORY_MS
     )
       return
-    lastApplied.current = { key, startedAt }
+    lastApplied.current = { key, startedAt, order }
     const belongs = (m: ContractMetric) =>
       m.contractId === contractId &&
       m.userId === userId &&

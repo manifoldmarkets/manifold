@@ -1,0 +1,681 @@
+// Mounts the live market hook (web/hooks/use-contract.ts) and the open-orders
+// and trades-list hooks (client-common/src/hooks/use-bets.ts) on React, and
+// checks what they show after the user's own trade when its broadcasts are
+// missed. The test holds the clock, answers each request and sends each live
+// update.
+// Run: node --test backend/scripts/tests/own-trade-live-hooks.test.cjs
+const assert = require('node:assert/strict')
+const { createRequire } = require('node:module')
+const { test, afterEach } = require('node:test')
+const { JSDOM } = require('./runtime/node_modules/jsdom')
+const lodash = require('lodash')
+const React = require('react')
+const { load } = require('./load-ts.cjs')
+// React's scheduler, run by hand outside act(): a test can stop between a
+// commit and its effects, where a browser paints and can handle a response.
+const reactDomRequire = createRequire(require.resolve('react-dom/client'))
+const Scheduler = reactDomRequire('scheduler/unstable_mock')
+reactDomRequire('scheduler')
+require.cache[reactDomRequire.resolve('scheduler')].exports = Scheduler
+const { createRoot } = require('react-dom/client')
+const { act } = React
+const dom = new JSDOM('<body></body>', { url: 'https://manifold.markets/' })
+global.window = dom.window
+global.document = dom.window.document
+global.IS_REACT_ACT_ENVIRONMENT = true
+
+// Lets every promise that can settle do so. No time passes.
+const settle = () => new Promise((resolve) => setImmediate(resolve))
+const clone = (value) => JSON.parse(JSON.stringify(value))
+
+// Whatever React or the hooks report fails the test.
+const reported = []
+console.error = (...args) => reported.push(args.map(String).join(' '))
+
+// The time the hooks see, and their timers. It moves only when a test moves
+// it.
+const START = 1_800_000_000_000
+function createClock() {
+  let now = START
+  let lastId = 0
+  const timers = new Map()
+  // The earliest timer due by `until`; of two due at once, the first set.
+  const nextDue = (until) =>
+    lodash.minBy(
+      [...timers].filter(([, timer]) => timer.at <= until),
+      ([, timer]) => timer.at
+    )
+  return {
+    Date: { now: () => now },
+    setTimeout: (run, ms) => {
+      timers.set(++lastId, { at: now + Math.max(0, ms || 0), run })
+      return lastId
+    },
+    clearTimeout: (id) => timers.delete(id),
+    seconds: () => (now - START) / 1000,
+    // Moves to `seconds` without running the timers due: a background tab,
+    // whose timers run late.
+    freezeTo(seconds) {
+      now = Math.max(now, START + Math.round(seconds * 1000))
+    },
+    // Moves to `seconds` after the start, running the timers due on the way.
+    async moveTo(seconds) {
+      const target = START + Math.round(seconds * 1000)
+      for (;;) {
+        await settle()
+        const due = nextDue(target)
+        if (!due) break
+        const [id, timer] = due
+        timers.delete(id)
+        now = Math.max(now, timer.at)
+        timer.run()
+      }
+      now = Math.max(now, target)
+    },
+  }
+}
+
+// The cache settings of the two reads, as in common/src/api/schema.ts: a
+// market read can be 2 s old and a read of bets 16 s, so they go out 3 s and
+// 17 s after a trade.
+const API = {
+  'markets-by-ids': { cache: 'public, max-age=1, stale-while-revalidate=0' },
+  bets: { cache: 'public, max-age=5, stale-while-revalidate=10' },
+}
+
+// The hooks, loaded afresh for each test with their own clock, memory and
+// requests.
+function setup() {
+  const clock = createClock()
+  const { setTimeout, clearTimeout } = clock
+  const globals = { Date: clock.Date, setTimeout, clearTimeout, console }
+
+  // Requests wait until the test answers them.
+  const requests = []
+  const request = (what) =>
+    new Promise((resolve) =>
+      requests.push({ what, sent: clock.seconds(), resolve })
+    )
+  // Answers the oldest request of a kind still out, of those sent at or
+  // after `since` seconds if given.
+  const reply = (what, body, since = 0) => {
+    const index = requests.findIndex((r) => r.what === what && r.sent >= since)
+    assert.notEqual(index, -1, `no ${what} is out to answer`)
+    requests.splice(index, 1)[0].resolve(clone(body))
+  }
+  const out = (what) => requests.filter((r) => r.what === what).length
+
+  // Live updates arrive when the test sends them.
+  const listeners = new Map()
+  const useApiSubscription = ({ topics, onBroadcast, enabled = true }) => {
+    React.useEffect(() => {
+      if (!enabled) return
+      topics.forEach((topic) =>
+        listeners.set(
+          topic,
+          (listeners.get(topic) ?? new Set()).add(onBroadcast)
+        )
+      )
+      return () =>
+        topics.forEach((topic) => listeners.get(topic).delete(onBroadcast))
+    }, [enabled, JSON.stringify(topics)])
+  }
+  const broadcast = (topic, data) => {
+    assert.ok(listeners.get(topic)?.size, `nothing listens to ${topic}`)
+    listeners.get(topic).forEach((onBroadcast) => onBroadcast({ data }))
+  }
+
+  const layoutEffect = load(
+    'client-common/src/hooks/use-safe-layout-effect.ts',
+    { react: React },
+    { window }
+  )
+  const useEvent = load('client-common/src/hooks/use-event.ts', {
+    react: React,
+    'client-common/hooks/use-safe-layout-effect': layoutEffect,
+  })
+  const memory = load(
+    'client-common/src/hooks/use-persistent-in-memory-state.ts',
+    {
+      react: React,
+      'common/util/json': load('common/src/util/json.ts', {}),
+      'client-common/hooks/use-event': useEvent,
+    }
+  )
+  const lazyRef = load('client-common/src/hooks/use-lazy-ref.ts', {
+    react: React,
+  })
+  const cache = load('common/src/api/cache.ts', {})
+  const freshRead = load('common/src/util/fresh-read.ts', {}, globals)
+  const liveReads = load('common/src/live-reads.ts', { lodash })
+  const ownTrades = load('client-common/src/lib/own-trades.ts', {}, globals)
+  const refresh = load(
+    'client-common/src/hooks/use-refresh-after-own-trade.ts',
+    {
+      react: React,
+      'common/util/own-trade-schedule': load(
+        'common/src/util/own-trade-schedule.ts',
+        {},
+        globals
+      ),
+      './use-event': useEvent,
+      './use-safe-layout-effect': layoutEffect,
+      '../lib/own-trades': ownTrades,
+    },
+    globals
+  )
+  const batchedGetter = load(
+    'client-common/src/hooks/use-batched-getter.ts',
+    {
+      react: React,
+      // The batch's 10 ms debounce runs on the test's clock.
+      lodash: lodash.runInContext(globals),
+      'client-common/hooks/use-persistent-in-memory-state': memory,
+    },
+    globals
+  )
+  const contractUpdates = load(
+    'client-common/src/hooks/use-contract-updates.ts',
+    {
+      './use-api-subscription': { useApiSubscription },
+      'common/contract': { isMultiCpmmMechanism: () => false },
+    }
+  )
+  const { useLiveContractWithStatus } = load(
+    'web/hooks/use-contract.ts',
+    {
+      react: React,
+      lodash,
+      'common/supabase/contracts': {},
+      'web/lib/supabase/contracts': {},
+      './use-effect-check-equality': {},
+      'client-common/hooks/use-api-subscription': { useApiSubscription },
+      './use-page-visible': { useIsPageVisible: () => true },
+      // The read after the user's own trade.
+      'web/lib/api/api': { api: () => request('market read') },
+      'web/lib/supabase/db': {},
+      'client-common/hooks/use-batched-getter': batchedGetter,
+      // The page's own load of the markets it shows.
+      'web/lib/supabase/batch-query-handlers': {
+        queryHandlers: { markets: () => request('market load') },
+      },
+      'client-common/hooks/use-contract-updates': contractUpdates,
+      'common/api/cache': cache,
+      'common/api/schema': { API },
+      'common/util/fresh-read': freshRead,
+      'common/live-reads': liveReads,
+      'client-common/hooks/use-refresh-after-own-trade': refresh,
+      'client-common/hooks/use-event': useEvent,
+      'client-common/hooks/use-safe-layout-effect': layoutEffect,
+      'client-common/hooks/use-lazy-ref': lazyRef,
+    },
+    globals
+  )
+  const bets = load(
+    'client-common/src/hooks/use-bets.ts',
+    {
+      react: React,
+      lodash,
+      'common/api/schema': { API },
+      'common/api/cache': cache,
+      'common/util/fresh-read': freshRead,
+      'common/live-reads': liveReads,
+      'common/supabase/bets': { NON_POINTS_BETS_LIMIT: 10_000 },
+      './use-api-subscription': { useApiSubscription },
+      './use-effect-check-equality': load(
+        'client-common/src/hooks/use-effect-check-equality.ts',
+        { react: React, lodash }
+      ),
+      './use-lazy-ref': lazyRef,
+      './use-persistent-in-memory-state': memory,
+      './use-refresh-after-own-trade': refresh,
+      '../lib/own-trades': ownTrades,
+    },
+    globals
+  )
+  const getBets = () => request('bets')
+  const isPageVisible = () => true
+
+  return {
+    reply,
+    out,
+    broadcast,
+    // Each step runs inside act(): React renders once it's done.
+    at: (seconds) => act(() => clock.moveTo(seconds)),
+    // Time passes in a background tab: timers wait.
+    freezeTo: (seconds) => clock.freezeTo(seconds),
+    // The user's own trade gets its reply.
+    trade: (marketId, repliedBets) =>
+      act(async () => ownTrades.notifyOwnTrade(marketId, repliedBets)),
+    // Things that land one after another before React renders again.
+    land: (...steps) =>
+      act(async () => {
+        for (const step of steps) {
+          step()
+          await settle()
+        }
+      }),
+    marketView: (market, options) =>
+      mount(
+        (props) => useLiveContractWithStatus(props.market),
+        { market },
+        options
+      ),
+    openOrdersView: (marketId) =>
+      mount(() => bets.useUnfilledBets(marketId, getBets, isPageVisible)),
+    tradesView: (marketId, userId) =>
+      mount(() =>
+        bets.useContractBets(
+          marketId,
+          { userId, afterTime: 0 },
+          isPageVisible,
+          getBets
+        )
+      ),
+  }
+}
+
+const roots = []
+async function mount(useView, props, { strict = false } = {}) {
+  const root = createRoot(document.createElement('div'), {
+    onUncaughtError: (error) => reported.push(String(error)),
+  })
+  roots.push(root)
+  const view = { value: undefined }
+  function Probe(props) {
+    view.value = useView(props)
+    // Which render React has committed, and which one's effects it has run.
+    view.rendered = props
+    React.useLayoutEffect(() => {
+      view.committed = props
+    })
+    React.useEffect(() => {
+      view.effectsRan = props
+    })
+    return null
+  }
+  const element = (props) => {
+    const probe = React.createElement(Probe, props)
+    return strict ? React.createElement(React.StrictMode, null, probe) : probe
+  }
+  view.show = (props) => act(async () => root.render(element(props)))
+  // Shows other props as a browser does when it paints between React's
+  // commit and its effects: `beforeEffects` runs between the two.
+  view.showAndPaint = async (props, beforeEffects) => {
+    global.IS_REACT_ACT_ENVIRONMENT = false
+    try {
+      root.render(element(props))
+      await settle()
+      Scheduler.unstable_flushUntilNextPaint()
+      assert.equal(view.committed, view.rendered, 'React has committed')
+      assert.notEqual(view.effectsRan, view.rendered, 'effects are to run')
+      beforeEffects()
+      do await settle()
+      while (Scheduler.unstable_flushAllWithoutAsserting())
+    } finally {
+      global.IS_REACT_ACT_ENVIRONMENT = true
+    }
+  }
+  view.close = () => act(async () => root.unmount())
+  await view.show(props)
+  return view
+}
+
+afterEach(async () => {
+  await act(async () => roots.splice(0).forEach((root) => root.unmount()))
+  assert.deepEqual(reported.splice(0), [])
+})
+
+const market = (id, prob) => ({
+  id,
+  mechanism: 'cpmm-1',
+  outcomeType: 'BINARY',
+  prob,
+})
+const bet = (id, fields) => ({
+  id,
+  contractId: 'M',
+  userId: 'u1',
+  createdTime: START,
+  outcome: 'YES',
+  amount: 10,
+  shares: 20,
+  ...fields,
+})
+const order = (id, fields) =>
+  bet(id, {
+    limitProb: 0.4,
+    orderAmount: 100,
+    amount: 0,
+    shares: 0,
+    fills: [],
+    isFilled: false,
+    isCancelled: false,
+    ...fields,
+  })
+// E.g. 'A at 0.4'.
+const shown = (view) =>
+  `${view.value.contract.id} at ${view.value.contract.prob}`
+// E.g. 'X, Y cancelled'.
+const listed = (view) =>
+  Array.from(
+    view.value ?? [],
+    (bet) => bet.id + (bet.isCancelled ? ' cancelled' : '')
+  ).join(', ')
+
+test('a view moved to another market while a trade read is out shows that market, and so does the next view of it', async () => {
+  const t = setup()
+  const [a, b] = [market('A', 0.4), market('B', 0.2)]
+  const view = await t.marketView(a)
+  await t.at(0.1)
+  await t.land(() => t.reply('market load', [a]))
+  // The user buys on A (40% to 60%), and the read after it goes out.
+  await t.at(1)
+  await t.trade('A')
+  await t.at(4)
+  assert.equal(t.out('market read'), 1)
+  // The view (not keyed by market) moves to B. A's read lands once React has
+  // committed that, before B's effects run.
+  await view.showAndPaint({ market: b }, () =>
+    t.reply('market read', [market('A', 0.6)])
+  )
+  assert.equal(shown(view), 'B at 0.2')
+  // What memory holds for B is what another view of it starts from.
+  const other = await t.marketView(b)
+  assert.equal(shown(other), 'B at 0.2')
+  // B's own load lands.
+  await t.at(4.1)
+  await t.land(() => t.reply('market load', [b]))
+  assert.equal(shown(view), 'B at 0.2')
+})
+
+test("a late read for the market a view left doesn't hold back a trade on the market it shows", async () => {
+  const t = setup()
+  const [a, b] = [market('A', 0.4), market('B', 0.2)]
+  const view = await t.marketView(a)
+  await t.at(0.1)
+  await t.land(() => t.reply('market load', [a]))
+  // The user buys on A; the read after it goes out at 4 s and is slow.
+  await t.at(1)
+  await t.trade('A')
+  await t.at(4)
+  // The view moves to B, which loads, and the user buys there: 20% to 60%.
+  await t.at(4.5)
+  await view.show({ market: b })
+  await t.at(4.6)
+  await t.land(() => t.reply('market load', [b]))
+  await t.at(5)
+  await t.trade('B')
+  // A's read lands, is taken again as the view changed, and lands again.
+  await t.at(5.5)
+  await t.land(() => t.reply('market read', [market('A', 0.6)]))
+  await t.at(7.9)
+  await t.land(() => t.reply('market read', [market('A', 0.6)]))
+  // B's read, 3 s after the trade there, is used as it lands.
+  await t.at(8)
+  await t.land(() => t.reply('market read', [market('B', 0.6)]))
+  assert.equal(shown(view), 'B at 0.6')
+})
+
+test("a trade shows when a slow page load sent before it lands in the same tick as the trade's read", async () => {
+  const t = setup()
+  const view = await t.marketView(market('A', 0.4))
+  // The page's load goes out, and is slow.
+  await t.at(0.1)
+  assert.equal(t.out('market load'), 1)
+  // The user buys: 40% to 60%.
+  await t.at(1)
+  await t.trade('A')
+  await t.at(4)
+  assert.equal(t.out('market read'), 1)
+  // The load, holding the market from before the trade, and the read land
+  // before React renders.
+  await t.at(4.1)
+  await t.land(
+    () => t.reply('market load', [market('A', 0.4)]),
+    () => t.reply('market read', [market('A', 0.6)])
+  )
+  // The load may be newer than that read, so the market is read again once
+  // a read can't be older than the load.
+  await t.at(6.2)
+  await t.land(() => t.reply('market read', [market('A', 0.6)]))
+  assert.equal(shown(view), 'A at 0.6')
+})
+
+test('a trade shows when a live update and its read land before one render, in Strict Mode', async () => {
+  const t = setup()
+  const view = await t.marketView(market('A', 0.4), { strict: true })
+  await t.at(0.1)
+  await t.land(() => t.reply('market load', [market('A', 0.4)]))
+  await t.at(10)
+  await t.trade('A')
+  await t.at(13)
+  // React runs the read's update twice in Strict Mode: both runs keep it.
+  await t.land(
+    () => t.broadcast('contract/A', { contract: { lastCommentTime: 5 } }),
+    () => t.reply('market read', [market('A', 0.6)])
+  )
+  assert.equal(shown(view), 'A at 0.6')
+  assert.equal(view.value.contract.lastCommentTime, 5)
+  // The one read was enough.
+  await t.at(20)
+  assert.equal(t.out('market read'), 0)
+})
+
+test("the second of two trades shows when its read lands before the first's is rendered", async () => {
+  const t = setup()
+  const view = await t.marketView(market('A', 0.4))
+  await t.at(0.1)
+  await t.land(() => t.reply('market load', [market('A', 0.4)]))
+  // The user buys (40% to 60%); the read is slow. They buy again (to 70%):
+  // that trade's read waits for the first to land.
+  await t.at(10)
+  await t.trade('A')
+  await t.at(13)
+  assert.equal(t.out('market read'), 1)
+  await t.at(13.5)
+  await t.trade('A')
+  await t.at(17)
+  assert.equal(t.out('market read'), 1)
+  // Both reads land before React renders. A live update is queued first, so
+  // React runs the reads' updates at that render, not as they're queued.
+  await t.land(
+    () => t.broadcast('contract/A', { contract: { lastCommentTime: 5 } }),
+    () => t.reply('market read', [market('A', 0.6)]),
+    () => t.reply('market read', [market('A', 0.7)])
+  )
+  // The second read can't be placed after what the first set, so the market
+  // is read again.
+  await t.at(19.1)
+  await t.land(() => t.reply('market read', [market('A', 0.7)]))
+  assert.equal(shown(view), 'A at 0.7')
+})
+
+test("a view back on a market shows the trade there, not a price kept from another market's live update", async () => {
+  const t = setup()
+  const [a, b] = [market('A', 0.4), market('B', 0.2)]
+  // The view opens on B, and the user buys there: 20% to 60%. The page's
+  // loads are slow throughout.
+  const view = await t.marketView(b)
+  await t.trade('B')
+  // It moves to A, where a live update sets the price.
+  await t.at(0.5)
+  await view.show({ market: a })
+  await t.at(1.2)
+  await t.land(() => t.broadcast('contract/A', { contract: { prob: 0.5 } }))
+  assert.equal(shown(view), 'A at 0.5')
+  // Back on B, the trade's read lands.
+  await t.at(1.5)
+  await view.show({ market: b })
+  await t.at(3)
+  await t.land(() => t.reply('market read', [market('B', 0.6)]))
+  // B is read again once a read can't be older than the move back.
+  await t.at(3.6)
+  await t.land(() => t.reply('market read', [market('B', 0.6)]))
+  assert.equal(shown(view), 'B at 0.6')
+})
+
+test('open orders opened again from memory: a cancelled order stays gone, and one cancelled meanwhile goes', async () => {
+  const t = setup()
+  const x = order('X', { createdTime: START - 2000 })
+  const y = order('Y', { createdTime: START - 1000 })
+  let view = await t.openOrdersView('M')
+  await t.land(() => t.reply('bets', [x, y]))
+  assert.equal(listed(view), 'X, Y')
+  // The user trades at 1 s: open orders are read again at 18 s.
+  await t.at(1)
+  await t.trade('M')
+  // X is cancelled, and the list hears of it.
+  await t.at(12)
+  await t.land(() =>
+    t.broadcast('contract/M/orders', { bets: [{ ...x, isCancelled: true }] })
+  )
+  assert.equal(listed(view), 'Y')
+  // The list is closed. Y is cancelled: nothing hears of it.
+  await t.at(13)
+  await view.close()
+  // Opened again, the list shows what memory holds. Its own load never
+  // lands.
+  await t.at(15)
+  view = await t.openOrdersView('M')
+  assert.equal(listed(view), 'Y')
+  // The read after the trade gets a cached copy from 5 s, with both orders
+  // open. What memory held may be newer, so the copy isn't used.
+  await t.at(18)
+  await t.land(() => t.reply('bets', [x, y], 18))
+  assert.equal(listed(view), 'Y')
+  // Orders are read again once a copy can't be older than the reopening.
+  await t.at(31.1)
+  await t.land(() => t.reply('bets', [], 31))
+  assert.equal(listed(view), '')
+})
+
+test("the second of two orders shows in open orders when its read lands before the first's is rendered", async () => {
+  const t = setup()
+  const first = order('N1', { createdTime: START + 1000 })
+  const second = order('N2', { createdTime: START + 3000 })
+  const other = order('O', { userId: 'u2', createdTime: START + 20_500 })
+  const view = await t.openOrdersView('M')
+  await t.land(() => t.reply('bets', []))
+  // The user places an order at 1 s and another at 3 s; no broadcast arrives.
+  // Open orders are read at 18 s, slowly: the second order's read, due at
+  // 20 s, waits for that one to land.
+  await t.at(1)
+  await t.trade('M')
+  await t.at(3)
+  await t.trade('M')
+  await t.at(20.5)
+  // Both reads land before React renders: a cached copy from before the
+  // second order, then a newer one. Another trader's order arrives live
+  // first, so React runs the reads' updates at that render.
+  await t.land(
+    () => t.broadcast('contract/M/orders', { bets: [other] }),
+    () => t.reply('bets', [first]),
+    () => t.reply('bets', [first, second])
+  )
+  assert.equal(listed(view), 'N1, O')
+  // The second read can't be placed after what the first set, so orders are
+  // read again.
+  await t.at(36.6)
+  await t.land(() => t.reply('bets', [first, second, other]))
+  assert.equal(listed(view), 'N1, N2, O')
+})
+
+test("the user's trades list shows their cancel at once, and a read adds a missed trade without reopening the order", async () => {
+  const t = setup()
+  const bought = bet('T', { createdTime: START + 1000 })
+  const placed = order('N', { createdTime: START + 1001 })
+  const view = await t.tradesView('M', 'u1')
+  await t.land(() => t.reply('bets', []))
+  // At 1 s the user buys and places an order; both broadcasts are missed.
+  // Their trades are read again at 18 s.
+  await t.at(1)
+  await t.trade('M')
+  assert.equal(listed(view), '')
+  // They cancel the order: the cancel's reply shows it cancelled at once.
+  await t.at(10)
+  await t.trade('M', [placed])
+  assert.equal(listed(view), 'N cancelled')
+  // The read gets a cached copy from 5 s, with the order open.
+  await t.at(18)
+  await t.land(() => t.reply('bets', [bought, placed]))
+  assert.equal(listed(view), 'T, N cancelled')
+})
+
+test('two trades whose reads run late, in a background tab, and share one read: the trade shows', async () => {
+  const t = setup()
+  const view = await t.marketView(market('A', 0.4))
+  await t.at(0.1)
+  await t.land(() => t.reply('market load', [market('A', 0.4)]))
+  // The user buys twice (40% to 60%, then 70%) and leaves the tab, whose
+  // timers then run late: both refreshes go out at 20 s, and share one read.
+  await t.at(10)
+  await t.trade('A')
+  await t.at(10.5)
+  await t.trade('A')
+  t.freezeTo(20)
+  await t.at(20)
+  assert.equal(t.out('market read'), 1)
+  // The read lands, after a live update, so React runs both refreshes'
+  // updates at one render.
+  await t.land(
+    () => t.broadcast('contract/A', { contract: { lastCommentTime: 5 } }),
+    () => t.reply('market read', [market('A', 0.7)])
+  )
+  assert.equal(shown(view), 'A at 0.7')
+})
+
+test("a cancel stays shown in the user's trades when an older copy of the order is broadcast after it", async () => {
+  const t = setup()
+  const placed = order('N', { createdTime: START + 1000, fills: [{ a: 1 }] })
+  const view = await t.tradesView('M', 'u1')
+  await t.land(() => t.reply('bets', [placed]))
+  // The user cancels: the reply holds the order with two fills.
+  await t.at(10)
+  await t.trade('M', [{ ...placed, fills: [{ a: 1 }, { a: 2 }] }])
+  assert.equal(listed(view), 'N cancelled')
+  // A broadcast sent before the cancel, with one fill, arrives after it.
+  await t.at(10.5)
+  await t.land(() => t.broadcast('contract/M/orders', { bets: [placed] }))
+  assert.equal(listed(view), 'N cancelled')
+  assert.equal(view.value[0].fills.length, 2)
+})
+
+test('open orders keep the fills a read showed when an older copy is broadcast after it', async () => {
+  const t = setup()
+  const x = order('X', { createdTime: START - 1000 })
+  const view = await t.openOrdersView('M')
+  await t.land(() => t.reply('bets', [x]))
+  // The user trades at 1 s: open orders are read at 18 s, and X has two
+  // fills by then.
+  await t.at(1)
+  await t.trade('M')
+  await t.at(18)
+  const twoFills = { ...x, fills: [{ a: 1 }, { a: 2 }] }
+  await t.land(() => t.reply('bets', [twoFills]))
+  assert.equal(view.value[0].fills.length, 2)
+  // The broadcast of X's first fill arrives late.
+  await t.land(() =>
+    t.broadcast('contract/M/orders', { bets: [{ ...x, fills: [{ a: 1 }] }] })
+  )
+  assert.equal(view.value[0].fills.length, 2)
+})
+
+test("an order a read showed closed doesn't come back when an older copy is broadcast after it", async () => {
+  const t = setup()
+  const x = order('X', { createdTime: START - 1000 })
+  const view = await t.openOrdersView('M')
+  await t.land(() => t.reply('bets', [x]))
+  // The user trades at 1 s: open orders are read at 18 s, and X is filled by
+  // then.
+  await t.at(1)
+  await t.trade('M')
+  await t.at(18)
+  await t.land(() => t.reply('bets', []))
+  assert.equal(listed(view), '')
+  // The broadcast of X's first fill arrives late.
+  await t.land(() =>
+    t.broadcast('contract/M/orders', { bets: [{ ...x, fills: [{ a: 1 }] }] })
+  )
+  assert.equal(listed(view), '')
+})

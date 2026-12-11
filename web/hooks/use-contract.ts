@@ -134,6 +134,15 @@ export function useLiveContractWithStatus<C extends Contract = Contract>(
   // When the whole market shown was last replaced: by a page load, or by a
   // read after the user's own trade.
   const replaced = useLazyRef(() => createReplaceMark(Date.now()))
+  // What set the market shown, and when, so a read after the user's own trade
+  // can be placed against it field by field.
+  const changes = useLazyRef<MarketChanges>(() => noMarketChanges(-Infinity))
+  // States whose arrival is recorded: those this hook made (live updates and
+  // merged reads), and page loads seen. Any other is a page load (or the first
+  // state), which may be newer than a read in any field. A load is caught
+  // as it arrives (batched loads), when it's rendered, or when a live update
+  // is applied on top of it first.
+  const known = useLazyRef(() => new WeakSet<object>())
   // ian: Batching is helpful on pages like /browse
   const [contract, setContract, hasLoaded] = useBatchedGetter<C>(
     queryHandlers,
@@ -143,18 +152,13 @@ export function useLiveContractWithStatus<C extends Contract = Contract>(
     isPageVisible,
     undefined,
     // Marked as it arrives, before it's rendered: a read checked meanwhile
-    // is taken again.
-    () => markReplaced(replaced.current, Date.now())
+    // is taken again. Recorded as seen, so it isn't marked again, later,
+    // when it's rendered.
+    (loaded) => {
+      if (loaded) known.current.add(loaded)
+      markReplaced(replaced.current, Date.now())
+    }
   )
-
-  // What set the market shown, and when, so a read after the user's own trade
-  // can be placed against it field by field.
-  const changes = useLazyRef<MarketChanges>(() => noMarketChanges(-Infinity))
-  // States whose arrival is recorded: those this hook made (live updates and
-  // merged reads), and page loads seen. Any other is a page load (or the first
-  // state), which may be newer than a read in any field. A load is caught
-  // when it's rendered, or when a live update is applied on top of it first.
-  const known = useLazyRef(() => new WeakSet<object>())
   const noteLoad = (state: C | undefined) => {
     if (!state || known.current.has(state)) return
     known.current.add(state)
@@ -203,6 +207,10 @@ export function useLiveContractWithStatus<C extends Contract = Contract>(
     }
   }, [initial.id])
 
+  // The newest read applied. Two refreshes can share one read (timers that
+  // fire late, e.g. in a background tab): it's applied once.
+  const lastApplied = useRef({ marketId: '', startedAt: -Infinity })
+
   // The trader's own trade shows even if its broadcasts never arrive.
   useRefreshAfterOwnTrade(
     initial.id,
@@ -224,6 +232,13 @@ export function useLiveContractWithStatus<C extends Contract = Contract>(
       // The view may have moved to another market while the read was in
       // flight: its setter would store this one under the other's key.
       if (!result || !read || viewing.current !== marketId) return
+      const applied = lastApplied.current
+      if (
+        applied.marketId === marketId &&
+        result.startedAt <= applied.startedAt
+      )
+        return
+      lastApplied.current = { marketId, startedAt: result.startedAt }
       const floor = result.startedAt - MARKET_READ_MAX_AGE_MS
       // What the read sets may be newer than another read's floor: that one
       // is taken again, like after a page load. Marked now, before the update

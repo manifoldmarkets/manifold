@@ -19,7 +19,7 @@ export type TimedRead<T> = { value: T; startedAt: number }
  * that is new enough, waits for an older one to land and then reads again, and
  * waits for notBefore before starting one. One read per key runs at a time.
  * Callers of a key must pass the same read. */
-export const createSharedReader = <T>(now: () => number = Date.now) => {
+export const createSharedReader = <T>(now: () => number = () => Date.now()) => {
   type Attempt = { startedAt: number; promise: Promise<T> }
   const attempts = new Map<string, Attempt>()
 

@@ -219,22 +219,26 @@ export const useContractBets = (
   return newBets
 }
 
+// onUpdates may return the copies to show instead (e.g. combined with copies
+// recorded earlier). Each is combined with the copy shown: a broadcast that
+// arrives late can't take back fills or a close shown already.
 export const listenToOrderUpdates = (
   contractId: string,
   setNewBets: Dispatch<SetStateAction<Bet[]>>,
   enabled: boolean,
-  onUpdates?: (bets: LimitBet[]) => void
+  onUpdates?: (bets: LimitBet[]) => Bet[] | void
 ) => {
   useApiSubscription({
     topics: [`contract/${contractId}/orders`],
     onBroadcast: (msg) => {
       const betUpdates = msg.data.bets as LimitBet[]
-      onUpdates?.(betUpdates)
+      const updates: Bet[] = onUpdates?.(betUpdates) || betUpdates
+      const updatesById = new Map(updates.map((bet) => [bet.id, bet]))
       setNewBets((currentBets) =>
-        currentBets.map(
-          (bet) =>
-            betUpdates.find((updatedBet) => updatedBet.id === bet.id) ?? bet
-        )
+        currentBets.map((bet) => {
+          const update = updatesById.get(bet.id)
+          return update ? combineCopies(update, bet) : bet
+        })
       )
     },
     enabled,
@@ -332,11 +336,20 @@ export const useUnfilledBets = (
     `unfilled-bets-${contractId}`
   )
 
+  // Orders a read after the user's trade proved closed (it removed them),
+  // and when: a broadcast that arrives late can't bring them back.
+  const closedByRead = useLazyRef(() => new Map<string, number>())
+  // Each added copy is combined with the copy shown, so a broadcast that
+  // arrives late can't take back fills a read showed.
   const addBets = (newBets: LimitBet[]) => {
     setBets((bets) => {
       const now = Date.now()
+      const shownById = new Map((bets ?? []).map((bet) => [bet.id, bet]))
+      const added = newBets
+        .filter((bet) => !closedByRead.current.has(bet.id))
+        .map((bet) => combineCopies(bet, shownById.get(bet.id)))
       return sortBy(
-        uniqBy([...newBets, ...(bets ?? [])], 'id'),
+        uniqBy([...added, ...(bets ?? [])], 'id'),
         'createdTime'
       ).filter((bet) => isOpenOrder(bet, now))
     })
@@ -443,6 +456,15 @@ export const useUnfilledBets = (
           // A full page may leave orders out: then none are removed.
           value.length < NON_POINTS_BETS_LIMIT
         )
+        const now = Date.now()
+        const nextIds = new Set(next.map((bet) => bet.id))
+        closedByRead.current.forEach((time, id) => {
+          if (time < now - LIVE_UPDATE_MEMORY_MS)
+            closedByRead.current.delete(id)
+        })
+        base.forEach((bet) => {
+          if (!nextIds.has(bet.id)) closedByRead.current.set(bet.id, now)
+        })
         return next
       })
     }

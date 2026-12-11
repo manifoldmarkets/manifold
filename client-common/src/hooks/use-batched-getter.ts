@@ -92,8 +92,8 @@ export const useBatchedGetter = <T>(
   initialValue: T,
   enabled = true,
   userId?: string,
-  // Called as a load arrives, before it's rendered.
-  onLoaded?: () => void
+  // Called with a load as it arrives, before it's rendered.
+  onLoaded?: (data: T) => void
 ) => {
   const key = `${queryType}-${id}`
   const [state, setState] = usePersistentInMemoryState<T>(initialValue, key)
@@ -129,7 +129,7 @@ export const useBatchedGetter = <T>(
     // Live updates can change state before the batch query finishes. Keep
     // successful loading separate from those updates and from cached state.
     const onLoad = (data: T) => {
-      latestOnLoaded.current?.()
+      latestOnLoaded.current?.(data)
       setState(data)
       setLoadedKey(data == null ? undefined : key)
     }
