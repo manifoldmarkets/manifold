@@ -19,6 +19,7 @@ import { API } from 'common/api/schema'
 import {
   createReplaceMark,
   createSharedReader,
+  liveNow,
   markReplaced,
   readAfterChanges,
   replacedAt,
@@ -133,7 +134,7 @@ export function useLiveContractWithStatus<C extends Contract = Contract>(
   const isPageVisible = useIsPageVisible()
   // When the whole market shown was last replaced: by a page load, or by a
   // read after the user's own trade.
-  const replaced = useLazyRef(() => createReplaceMark(Date.now()))
+  const replaced = useLazyRef(() => createReplaceMark(liveNow()))
   // What set the market shown, and when, so a read after the user's own trade
   // can be placed against it field by field.
   const changes = useLazyRef<MarketChanges>(() => noMarketChanges(-Infinity))
@@ -156,13 +157,13 @@ export function useLiveContractWithStatus<C extends Contract = Contract>(
     // when it's rendered.
     (loaded) => {
       if (loaded) known.current.add(loaded)
-      markReplaced(replaced.current, Date.now())
+      markReplaced(replaced.current, liveNow())
     }
   )
   const noteLoad = (state: C | undefined) => {
     if (!state || known.current.has(state)) return
     known.current.add(state)
-    markReplaced(replaced.current, Date.now())
+    markReplaced(replaced.current, liveNow())
   }
   noteLoad(contract)
   const setOurs = useEvent((update: SetStateAction<C>) =>
@@ -206,7 +207,7 @@ export function useLiveContractWithStatus<C extends Contract = Contract>(
       // The state it restores counts as a page load.
       changes.current = noMarketChanges(-Infinity)
       known.current = new WeakSet<object>()
-      markReplaced(replaced.current, Date.now())
+      markReplaced(replaced.current, liveNow())
     }
     return () => {
       viewing.current = undefined
@@ -256,7 +257,7 @@ export function useLiveContractWithStatus<C extends Contract = Contract>(
       // is taken again, like after a page load. Marked now, before the update
       // runs, so a read checked after this one lands sees it.
       const update = {}
-      markReplaced(replaced.current, Date.now(), update)
+      markReplaced(replaced.current, liveNow(), update)
       setOurs((shown) => {
         if (!shown || read.id !== shown.id) return shown
         const merged = mergeMarketRead(shown, read as C, floor, {

@@ -2,9 +2,10 @@ import { SetStateAction } from 'react'
 import { useApiSubscription } from './use-api-subscription'
 import { Contract, isMultiCpmmMechanism } from 'common/contract'
 import { Answer } from 'common/answer'
+import { liveNow } from 'common/util/fresh-read'
 
 /** What a live update set: top-level fields, fields of answers, or a new
- * answer. onPatch gets it with when the update arrived. */
+ * answer. onPatch gets it with when the update arrived (liveNow). */
 export type ContractPatch =
   | { fields: string[] }
   | { answers: { id: string; fields: string[] }[] }
@@ -21,7 +22,7 @@ export const useContractUpdates = <C extends Contract | Pick<Contract, 'id'>>(
     onBroadcast: ({ data }) => {
       const answer = data.answer as Answer
       // As it arrived: React may run the update later.
-      const receivedAt = Date.now()
+      const receivedAt = liveNow()
       setContract((contract) => {
         const answers = 'answers' in contract ? contract.answers : []
         // Already shown, e.g. from a page load: a late broadcast changes
@@ -47,7 +48,7 @@ export const useContractUpdates = <C extends Contract | Pick<Contract, 'id'>>(
             fields: Object.keys(update),
           })),
         },
-        Date.now()
+        liveNow()
       )
       setContract((contract) => {
         return {
@@ -87,7 +88,7 @@ export const useContractUpdates = <C extends Contract | Pick<Contract, 'id'>>(
   useApiSubscription({
     topics: [`contract/${initial.id}`],
     onBroadcast: ({ data }) => {
-      onPatch?.({ fields: Object.keys(data.contract as object) }, Date.now())
+      onPatch?.({ fields: Object.keys(data.contract as object) }, liveNow())
       setContract((contract) => {
         return { ...contract, ...(data.contract as C) }
       })

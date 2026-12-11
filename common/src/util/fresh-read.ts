@@ -11,6 +11,19 @@ const settled = (promise: Promise<unknown>) =>
     () => undefined
   )
 
+let latestNow = -Infinity
+
+/** The time reads and live updates are ordered by: Date.now, but never
+ * earlier than a time it gave before. A system clock set back (e.g. corrected)
+ * would otherwise time a live update before a read already out, which would
+ * then replace it. A read waiting for a time waits out the clock's correction
+ * too. For comparing these times with each other, not with a wall-clock time
+ * such as an order's expiry. */
+export const liveNow = () => {
+  latestNow = Math.max(latestNow, Date.now())
+  return latestNow
+}
+
 /** A read's result, and when it started. */
 export type TimedRead<T> = { value: T; startedAt: number }
 
@@ -20,7 +33,7 @@ export type TimedRead<T> = { value: T; startedAt: number }
  * waits for notBefore before starting one. One read per key runs at a time.
  * Callers of a key must pass the same read. A caller cancelled while it waits
  * (e.g. its view closed) gets undefined, and starts no read. */
-export const createSharedReader = <T>(now: () => number = () => Date.now()) => {
+export const createSharedReader = <T>(now: () => number = liveNow) => {
   type Attempt = { startedAt: number; promise: Promise<T> }
   const attempts = new Map<string, Attempt>()
 
@@ -121,7 +134,7 @@ export const readAfterChanges = async <T>(props: {
   let notBefore = props.notBefore
   for (let attempt = 0; attempt < attempts; attempt++) {
     // Not sent once cancelled, after waiting for its time too.
-    const wait = notBefore - Date.now()
+    const wait = notBefore - liveNow()
     if (wait > 0) await sleep(wait)
     if (cancelled?.()) return undefined
     const result = await read(notBefore, cancelled)

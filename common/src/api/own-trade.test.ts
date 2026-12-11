@@ -1,6 +1,7 @@
 import {
   OWN_TRADE_PATHS,
   ownTradeBets,
+  isCommentReplyTrade,
   isOwnTradePath,
   mayHaveCommitted,
   ownTradeContractId,
@@ -128,6 +129,29 @@ describe('ownTradeBets', () => {
       ownTradeBets('bet/cancel/:betId', { contractId: 'c1' })
     ).toBeUndefined()
     expect(ownTradeBets('bet/cancel/:betId', undefined)).toBeUndefined()
+  })
+})
+
+describe('isCommentReplyTrade', () => {
+  it('counts a bet made in reply to a comment', () => {
+    const params = { contractId: 'c1', amount: 10, replyToCommentId: 'k1' }
+    expect(isCommentReplyTrade('bet', params)).toBe(true)
+  })
+
+  it('counts no other bet or trade', () => {
+    expect(isCommentReplyTrade('bet', { contractId: 'c1', amount: 10 })).toBe(
+      false
+    )
+    expect(
+      isCommentReplyTrade('bet', { contractId: 'c1', replyToCommentId: '' })
+    ).toBe(false)
+    expect(
+      isCommentReplyTrade('market/:contractId/sell', {
+        contractId: 'c1',
+        replyToCommentId: 'k1',
+      })
+    ).toBe(false)
+    expect(isCommentReplyTrade('bet', undefined)).toBe(false)
   })
 })
 

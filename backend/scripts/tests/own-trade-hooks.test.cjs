@@ -97,12 +97,17 @@ const contractMetric = load('common/src/contract-metric.ts', {
   lodash,
 })
 const freshRead = load('common/src/util/fresh-read.ts', {}, globals)
-const ownTrades = load('client-common/src/lib/own-trades.ts', {}, globals)
+const ownTrades = load(
+  'client-common/src/lib/own-trades.ts',
+  { 'common/util/fresh-read': freshRead },
+  globals
+)
 const schedule = load('common/src/util/own-trade-schedule.ts', {}, globals)
 const refreshAfterOwnTrade = load(
   'client-common/src/hooks/use-refresh-after-own-trade.ts',
   {
     react: React,
+    'common/util/fresh-read': freshRead,
     'common/util/own-trade-schedule': schedule,
     './use-event': useEvent,
     './use-safe-layout-effect': { useSafeLayoutEffect: React.useLayoutEffect },

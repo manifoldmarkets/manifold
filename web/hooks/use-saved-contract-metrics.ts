@@ -18,7 +18,11 @@ import {
   useRefreshAfterOwnTrade,
 } from 'client-common/hooks/use-refresh-after-own-trade'
 import { useSafeLayoutEffect } from 'client-common/hooks/use-safe-layout-effect'
-import { createSharedReader, readAfterChanges } from 'common/util/fresh-read'
+import {
+  createSharedReader,
+  liveNow,
+  readAfterChanges,
+} from 'common/util/fresh-read'
 
 export const useSavedContractMetrics = (
   contract: Contract,
@@ -83,7 +87,7 @@ const recordLiveRows = (
   rows: ContractMetric[],
   summaryAlone: boolean
 ) => {
-  const time = Date.now()
+  const time = liveNow()
   const forgotten = time - LIVE_ROW_MEMORY_MS
   liveRows.forEach((market, marketKey) => {
     market.rows.forEach((live, key) => {
@@ -135,7 +139,7 @@ const fetchMyMetrics = async (
 type AppliedRead = MetricsRead & { startedAt: number }
 const newestReads = new Map<string, AppliedRead>()
 const newestRead = (key: string, read: AppliedRead) => {
-  const forgotten = Date.now() - LIVE_ROW_MEMORY_MS
+  const forgotten = liveNow() - LIVE_ROW_MEMORY_MS
   newestReads.forEach((applied, appliedKey) => {
     if (applied.startedAt < forgotten) newestReads.delete(appliedKey)
   })
@@ -165,7 +169,7 @@ const readAgainFrom = (
   read: { seq: number; startedAt: number },
   rows: ContractMetric[]
 ) => {
-  const now = Date.now()
+  const now = liveNow()
   const recent = (landing: Landing) => landing.at >= now - LIVE_ROW_MEMORY_MS
   // Every position's, so one left behind is forgotten too.
   landings.forEach((positionLandings, positionKey) => {
@@ -276,9 +280,9 @@ export const useAllSavedContractMetrics = (
           )
         // A view's own read: of its answer only, as on main. Taken again no
         // earlier than asked.
-        const wait = readNotBefore - Date.now()
+        const wait = readNotBefore - liveNow()
         if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait))
-        const startedAt = Date.now()
+        const startedAt = liveNow()
         return {
           value: await fetchMyMetrics(userId, contractId, readAnswerId),
           startedAt,
@@ -291,7 +295,7 @@ export const useAllSavedContractMetrics = (
     if (
       !result ||
       !isShown() ||
-      Date.now() - result.startedAt > LIVE_ROW_MEMORY_MS
+      liveNow() - result.startedAt > LIVE_ROW_MEMORY_MS
     )
       return
     const belongs = (m: ContractMetric) =>

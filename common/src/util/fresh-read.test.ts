@@ -1,6 +1,7 @@
 import {
   createReplaceMark,
   createSharedReader,
+  liveNow,
   markReplaced,
   readAfterChanges,
   replacedAt,
@@ -313,5 +314,23 @@ describe('ReplaceMark', () => {
     // A page load after it: the first update sees that too.
     markReplaced(mark, 300)
     expect(replacedAt(mark, first)).toBe(300)
+  })
+})
+
+describe('liveNow', () => {
+  it("doesn't go back when the system clock is set back", () => {
+    const start = Date.now()
+    const now = jest.spyOn(Date, 'now')
+    try {
+      now.mockReturnValue(start)
+      expect(liveNow()).toBe(start)
+      // Set back 3 s: the time holds until the clock catches up.
+      now.mockReturnValue(start - 3000)
+      expect(liveNow()).toBe(start)
+      now.mockReturnValue(start + 1)
+      expect(liveNow()).toBe(start + 1)
+    } finally {
+      now.mockRestore()
+    }
   })
 })

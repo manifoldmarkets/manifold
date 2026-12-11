@@ -62,6 +62,14 @@ describe('mergeReadBets', () => {
     expect(merged.map((b) => b.id)).toEqual(['a', 'b', 'c'])
   })
 
+  it('shows filled an order the read alone has, marked filled and cancelled', () => {
+    // It filled before its cancel ran, and the cancel's reply was lost.
+    const read = order('o', 1, [10, 90], { isFilled: true, isCancelled: true })
+    const [merged] = mergeReadBets([], [read], none)
+    expect(merged.isFilled).toBe(true)
+    expect(merged.isCancelled).toBe(false)
+  })
+
   it('takes a copy filled further', () => {
     const shown = [order('o', 1, [10])]
     const merged = mergeReadBets(shown, [order('o', 1, [10, 20])], none)

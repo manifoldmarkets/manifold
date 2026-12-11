@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react'
 
+import { liveNow } from 'common/util/fresh-read'
 import { createTradeRefreshTimer } from 'common/util/own-trade-schedule'
 import { useEvent } from './use-event'
 import { useSafeLayoutEffect } from './use-safe-layout-effect'
@@ -16,11 +17,13 @@ export const OWN_TRADE_SETTLE_MS = 1000
  * share one more (createTradeRefreshTimer): a trade can wait up to two delays
  * for its read. A view mounted before that time, after the trade, refreshes
  * too: its first read may be an older cached copy. A failed refresh is
- * logged: live updates still arrive. */
+ * logged: live updates still arrive. With commentReply, only bets made in
+ * reply to a comment count (a list of those bets alone). */
 export const useRefreshAfterOwnTrade = (
   contractId: string | undefined,
   maxCachedAgeMs: number,
-  refresh: (notBefore: number) => Promise<void> | void
+  refresh: (notBefore: number) => Promise<void> | void,
+  commentReply = false
 ) => {
   const onTrade = useEvent(async (notBefore: number) => {
     try {
@@ -33,20 +36,26 @@ export const useRefreshAfterOwnTrade = (
   useEffect(() => {
     if (!contractId) return
     const delayMs = OWN_TRADE_SETTLE_MS + maxCachedAgeMs
-    const timer = createTradeRefreshTimer(delayMs, (notBefore) => {
-      void onTrade(notBefore)
-    })
-    const lastTrade = lastOwnTradeTime(contractId)
-    if (lastTrade !== undefined && lastTrade + delayMs > Date.now())
+    const timer = createTradeRefreshTimer(
+      delayMs,
+      (notBefore) => {
+        void onTrade(notBefore)
+      },
+      liveNow
+    )
+    const lastTrade = lastOwnTradeTime(contractId, commentReply)
+    if (lastTrade !== undefined && lastTrade + delayMs > liveNow())
       timer.schedule(lastTrade)
     const unsubscribe = onOwnTrade((trade) => {
-      if (trade.contractId === contractId) timer.schedule(trade.time)
+      if (trade.contractId !== contractId) return
+      if (commentReply && !trade.commentReply) return
+      timer.schedule(trade.time)
     })
     return () => {
       unsubscribe()
       timer.dispose()
     }
-  }, [contractId, maxCachedAgeMs])
+  }, [contractId, maxCachedAgeMs, commentReply])
 }
 
 /** The value as last committed, for a refresh that lands later to check what

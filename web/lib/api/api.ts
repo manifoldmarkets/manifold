@@ -1,6 +1,7 @@
 import { JSONContent } from '@tiptap/core'
 import { apiWithAuth, callWithAuth } from 'client-common/lib/api'
 import {
+  isCommentReplyTrade,
   mayHaveCommitted,
   ownTradeBets,
   ownTradeContractId,
@@ -37,13 +38,18 @@ export async function api<P extends APIPath>(
     // A trade can commit even when its reply is lost: read it again anyway.
     if (mayHaveCommitted(error)) {
       const contractId = ownTradeContractId(path, params, undefined)
-      if (contractId) notifyOwnTrade(contractId)
+      if (contractId)
+        notifyOwnTrade(contractId, undefined, isCommentReplyTrade(path, params))
     }
     throw error
   }
   const tradedContractId = ownTradeContractId(path, params, result)
   if (tradedContractId)
-    notifyOwnTrade(tradedContractId, ownTradeBets(path, result))
+    notifyOwnTrade(
+      tradedContractId,
+      ownTradeBets(path, result),
+      isCommentReplyTrade(path, params)
+    )
   return result
 }
 

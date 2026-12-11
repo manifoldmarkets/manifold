@@ -5,6 +5,7 @@ import { User } from 'common/user'
 import {
   createReplaceMark,
   createSharedReader,
+  liveNow,
   markReplaced,
   readAfterChanges,
   replacedAt,
@@ -53,7 +54,7 @@ const LIVE_UPDATE_MEMORY_MS = 120_000
 const useLiveBetUpdates = <B extends Bet>() => {
   const updated = useLazyRef(() => new Map<string, { time: number; bet: B }>())
   const record = (bets: B[]) => {
-    const now = Date.now()
+    const now = liveNow()
     if (updated.current.size > 1000)
       updated.current.forEach(({ time }, id) => {
         if (time < now - LIVE_UPDATE_MEMORY_MS) updated.current.delete(id)
@@ -85,7 +86,7 @@ const useLiveBetUpdates = <B extends Bet>() => {
 // Whether a read is too old to be placed against live updates: ones made
 // since its floor may be forgotten.
 const isTooOld = (startedAt: number) =>
-  Date.now() - (startedAt - BETS_MAX_AGE_MS) > LIVE_UPDATE_MEMORY_MS
+  liveNow() - (startedAt - BETS_MAX_AGE_MS) > LIVE_UPDATE_MEMORY_MS
 
 // Orders known closed, and when: filled or cancelled (a broadcast, a cancel's
 // reply), or left out of a read of their market's open orders after the
@@ -95,7 +96,7 @@ const isTooOld = (startedAt: number) =>
 const closedOrders = new Map<string, number>()
 const recordClosed = (ids: string[]) => {
   if (!ids.length) return
-  const now = Date.now()
+  const now = liveNow()
   closedOrders.forEach((time, id) => {
     if (time < now - LIVE_UPDATE_MEMORY_MS) closedOrders.delete(id)
   })
@@ -202,7 +203,9 @@ export const useContractBets = (
   )
 
   // The user's own cancelled order shows at once, from the cancel's reply.
-  useEffect(() => {
+  // Listened to from the commit that shows the list, so a reply landing
+  // before effects run isn't missed.
+  useSafeLayoutEffect(() => {
     if (!enabled) return
     const key = optionsKey
     return onOwnTrade((trade) => {
@@ -238,10 +241,13 @@ export const useContractBets = (
 
   // The user's own trades show (e.g. in "Your trades", fed by the page's bets
   // since it loaded) even if their broadcasts are missed. Only lists bounded
-  // by a user or a start time are read again: others can be long.
+  // by a user or a start time are read again after any trade: others can be
+  // long. A list of bets made in reply to comments (comment threads) is read
+  // again after the user's own one.
   const isBounded = !!apiOptions.userId || apiOptions.afterTime !== undefined
+  const commentRepliesOnly = !isBounded && !!apiOptions.commentRepliesOnly
   useRefreshAfterOwnTrade(
-    enabled && isBounded ? contractId : undefined,
+    enabled && (isBounded || commentRepliesOnly) ? contractId : undefined,
     BETS_MAX_AGE_MS,
     async (notBefore) => {
       const key = optionsKey
@@ -259,7 +265,8 @@ export const useContractBets = (
       setNewBets((currentBets) =>
         mergeReadBets(currentBets, bets.filter(listed), liveUpdates.liveCopy)
       )
-    }
+    },
+    commentRepliesOnly
   )
 
   return newBets
@@ -324,6 +331,8 @@ export function betShouldBeFiltered(bet: Bet, options?: APIParams<'bets'>) {
     (options.contractId && bet.contractId != options.contractId) ||
     // if user filter exists, and bet doesn't match user
     (options.userId && bet.userId != options.userId) ||
+    // if answer filter exists, and bet isn't on that answer
+    (options.answerId && bet.answerId !== options.answerId) ||
     // if afterTime filter exists, and bet is before that time
     (options.afterTime && bet.createdTime <= options.afterTime) ||
     // if beforeTime filter exists, and bet is after that time
@@ -420,7 +429,7 @@ export const useUnfilledBets = (
   // while no list was mounted).
   useSafeLayoutEffect(() => {
     if (!hasPersistentInMemoryState(storeKey)) return
-    markReplaced(lastLoad.current, Date.now())
+    markReplaced(lastLoad.current, liveNow())
     setBets((shown) => shown && stillOpen(shown, Date.now()))
   }, [storeKey])
   const liveUpdates = useLiveBetUpdates<LimitBet>()
@@ -429,17 +438,34 @@ export const useUnfilledBets = (
   const mounted = useIsMountedRef()
   // The newest read applied, so an older one landing later is dropped.
   const lastApplied = useRef({ contractId: '', startedAt: -Infinity })
+  // The latest load sent. An earlier one can land after newer orders showed,
+  // e.g. one from before the view moved to another market and back.
+  const latestLoad = useRef(0)
 
   useEffect(() => {
     if (!enabled) return
     const loadContractId = contractId
+    const load = ++latestLoad.current
+    const startedAt = liveNow()
     api(params).then(
       // Reset bets instead of adding to existing, since we want to exclude those recently filled/cancelled.
       (bets) => {
-        // Only for the market shown: the view may have moved on.
-        if (!mounted.current || shownContractId.current !== loadContractId)
+        // Only the latest load, for the market shown: the view may have
+        // moved on.
+        if (
+          !mounted.current ||
+          shownContractId.current !== loadContractId ||
+          load !== latestLoad.current
+        )
           return
-        markReplaced(lastLoad.current, Date.now())
+        // A read after the user's own trade that started later was shown.
+        const applied = lastApplied.current
+        if (
+          applied.contractId === loadContractId &&
+          applied.startedAt > startedAt
+        )
+          return
+        markReplaced(lastLoad.current, liveNow())
         setBets(stillOpen(bets as LimitBet[], Date.now()))
       }
     )
@@ -458,7 +484,9 @@ export const useUnfilledBets = (
   })
 
   // The user's own cancelled order goes at once, from the cancel's reply.
-  useEffect(() => {
+  // Listened to from the commit that shows the orders (as they're restored),
+  // so a reply landing before effects run isn't missed.
+  useSafeLayoutEffect(() => {
     if (!enabled) return
     return onOwnTrade((trade) => {
       if (trade.contractId !== contractId || !trade.bets?.length) return
@@ -512,7 +540,7 @@ export const useUnfilledBets = (
       // Marked now, before the update runs: a read checked after this one
       // lands is taken again, even if React hasn't run this update yet.
       const update = {}
-      markReplaced(lastLoad.current, Date.now(), update)
+      markReplaced(lastLoad.current, liveNow(), update)
       setBets((shown) => {
         // A page load since this one was checked may be newer.
         if (replacedAt(lastLoad.current, update) >= startedAt - BETS_MAX_AGE_MS)

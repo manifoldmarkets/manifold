@@ -38,24 +38,41 @@ export const useKeyedPersistentInMemoryState = <T>(
   initialValue: T,
   key: string
 ) => {
-  const stored = (): T => safeJsonParse(store[key]) ?? initialValue
-  const [state, setState] = useState(() => ({ key, value: stored() }))
+  // With the stored JSON it was parsed from, to tell when another view of the
+  // key stores to it.
+  const stored = () => {
+    const raw: string | undefined = store[key]
+    return { key, value: (safeJsonParse(raw) ?? initialValue) as T, raw }
+  }
+  const [state, setState] = useState(stored)
   let current = state
   if (state.key !== key) {
     // React renders again at once, before committing (or drops this render
     // and the update with it).
-    current = { key, value: stored() }
+    current = stored()
     setState(current)
   }
 
+  // Another view of the key can store to it after this render read it, e.g.
+  // between this view's commit and its effects: the state is taken from the
+  // store again once effects run, as usePersistentInMemoryState takes it.
+  useEffect(() => {
+    setState((prev) =>
+      prev.key !== key || store[key] === undefined || store[key] === prev.raw
+        ? prev
+        : stored()
+    )
+  }, [key])
+
   const saveState = useEvent((newState: T | ((prevState: T) => T)) => {
     setState((prev) => {
-      const prevState = prev.key === key ? prev.value : stored()
+      const prevState = prev.key === key ? prev.value : stored().value
       const updatedState = isFunction(newState) ? newState(prevState) : newState
       // Unchanged, nothing is stored or rendered again.
       if (prev.key === key && Object.is(updatedState, prevState)) return prev
-      store[key] = JSON.stringify(updatedState)
-      return { key, value: updatedState }
+      const raw = JSON.stringify(updatedState)
+      store[key] = raw
+      return { key, value: updatedState, raw }
     })
   })
 

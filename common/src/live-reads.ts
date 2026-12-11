@@ -120,9 +120,14 @@ const asOpen = (bet: Bet): Bet => ({
 /** One copy of a bet from two that may have arrived out of order: the one
  * with the most fills, closed if either is. A cancel's broadcast can hold the
  * order as read before the cancel was queued, with fewer fills than a copy
- * that arrived before it. */
+ * that arrived before it. Filled, it isn't cancelled: its last fill came
+ * before the cancel. A single copy can be marked both (e.g. a read of an
+ * order filled before its cancel ran). */
 export const combineCopies = <B extends Bet>(copy: B, other?: B): B => {
-  if (!other) return copy
+  if (!other)
+    return copy.isFilled && copy.isCancelled
+      ? { ...copy, isCancelled: false }
+      : copy
   const most = isFurther(asOpen(other), asOpen(copy)) ? other : copy
   const isFilled = !!(copy.isFilled || other.isFilled)
   const isCancelled = !isFilled && !!(copy.isCancelled || other.isCancelled)
