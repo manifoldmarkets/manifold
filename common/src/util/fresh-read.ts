@@ -18,7 +18,8 @@ export type TimedRead<T> = { value: T; startedAt: number }
  * a read started no earlier than its own notBefore: it joins one in flight if
  * that is new enough, waits for an older one to land and then reads again, and
  * waits for notBefore before starting one. One read per key runs at a time.
- * Callers of a key must pass the same read. */
+ * Callers of a key must pass the same read. A caller cancelled while it waits
+ * (e.g. its view closed) gets undefined, and starts no read. */
 export const createSharedReader = <T>(now: () => number = () => Date.now()) => {
   type Attempt = { startedAt: number; promise: Promise<T> }
   const attempts = new Map<string, Attempt>()
@@ -43,11 +44,13 @@ export const createSharedReader = <T>(now: () => number = () => Date.now()) => {
   return async (
     key: string,
     notBefore: number,
-    read: () => Promise<T>
-  ): Promise<TimedRead<T>> => {
+    read: () => Promise<T>,
+    cancelled?: () => boolean
+  ): Promise<TimedRead<T> | undefined> => {
     // Any read will do for a time that isn't one.
     if (!Number.isFinite(notBefore)) notBefore = -Infinity
     while (true) {
+      if (cancelled?.()) return undefined
       const attempt = attempts.get(key)
       if (attempt && attempt.startedAt >= notBefore)
         return { value: await attempt.promise, startedAt: attempt.startedAt }
@@ -103,7 +106,12 @@ export const replacedAt = (mark: ReplaceMark, by?: object) =>
 export const readAfterChanges = async <T>(props: {
   notBefore: number
   maxAgeMs: number
-  read: (notBefore: number) => Promise<TimedRead<T>>
+  // Given cancelled, to pass to a shared read (createSharedReader): undefined
+  // once cancelled.
+  read: (
+    notBefore: number,
+    cancelled?: () => boolean
+  ) => Promise<TimedRead<T> | undefined>
   // When the state shown was last replaced (-Infinity for never).
   lastChange: () => number
   attempts?: number
@@ -116,8 +124,8 @@ export const readAfterChanges = async <T>(props: {
     const wait = notBefore - Date.now()
     if (wait > 0) await sleep(wait)
     if (cancelled?.()) return undefined
-    const result = await read(notBefore)
-    if (cancelled?.()) return undefined
+    const result = await read(notBefore, cancelled)
+    if (!result || cancelled?.()) return undefined
     const changedAt = lastChange()
     if (changedAt < result.startedAt - maxAgeMs) return result
     notBefore = Math.max(result.startedAt, changedAt + maxAgeMs + 1)

@@ -166,9 +166,12 @@ const readAgainFrom = (
   rows: ContractMetric[]
 ) => {
   const now = Date.now()
-  const landed = (landings.get(key) ?? []).filter(
-    (landing) => landing.at >= now - LIVE_ROW_MEMORY_MS
-  )
+  const recent = (landing: Landing) => landing.at >= now - LIVE_ROW_MEMORY_MS
+  // Every position's, so one left behind is forgotten too.
+  landings.forEach((positionLandings, positionKey) => {
+    if (!positionLandings.some(recent)) landings.delete(positionKey)
+  })
+  const landed = (landings.get(key) ?? []).filter(recent)
   const judged = landed.find((landing) => landing.seq === read.seq)
   if (judged) return judged.readAgainFrom
   const sorted = sortBy(rows, metricKey)
@@ -263,10 +266,13 @@ export const useAllSavedContractMetrics = (
       notBefore: notBefore ?? -Infinity,
       // This read skips the CDN.
       maxAgeMs: 0,
-      read: async (readNotBefore) => {
+      read: async (readNotBefore, cancelled) => {
         if (notBefore !== undefined)
-          return readMyMetrics(`${userId}-${contractId}`, readNotBefore, () =>
-            fetchMyMetrics(userId, contractId)
+          return readMyMetrics(
+            `${userId}-${contractId}`,
+            readNotBefore,
+            () => fetchMyMetrics(userId, contractId),
+            cancelled
           )
         // A view's own read: of its answer only, as on main. Taken again no
         // earlier than asked.

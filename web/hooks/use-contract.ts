@@ -226,11 +226,15 @@ export function useLiveContractWithStatus<C extends Contract = Contract>(
       const result = await readAfterChanges({
         notBefore,
         maxAgeMs: MARKET_READ_MAX_AGE_MS,
-        read: (readNotBefore) =>
-          readMarket(marketId, readNotBefore, () =>
-            api('markets-by-ids', { ids: [marketId] }).then(
-              (contracts) => contracts[0]
-            )
+        read: (readNotBefore, cancelled) =>
+          readMarket(
+            marketId,
+            readNotBefore,
+            () =>
+              api('markets-by-ids', { ids: [marketId] }).then(
+                (contracts) => contracts[0]
+              ),
+            cancelled
           ),
         lastChange: () => replaced.current.time,
         // Not taken again for a market the view left.

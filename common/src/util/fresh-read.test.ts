@@ -107,7 +107,7 @@ describe('createSharedReader', () => {
     let calls = 0
     const read = async () => ++calls
 
-    const value = async (key: string) => (await shared(key, 0, read)).value
+    const value = async (key: string) => (await shared(key, 0, read))?.value
     await expect(value('m1')).resolves.toBe(1)
     await expect(value('m1')).resolves.toBe(2)
     // Keys don't share.
@@ -139,6 +139,28 @@ describe('createSharedReader', () => {
   })
 })
 
+describe('createSharedReader cancelled', () => {
+  it('starts no read for a caller cancelled while it waited for an older one', async () => {
+    let time = 100
+    const shared = createSharedReader<string>(() => time)
+    const first = deferred<string>()
+    const read = jest.fn(() => first.promise)
+    const earlier = shared('m1', 100, read)
+    await flush()
+    // A later refresh waits behind the read in flight, and its view closes.
+    time = 120
+    let closed = false
+    const later = shared('m1', 120, read, () => closed)
+    await flush()
+    closed = true
+    time = 130
+    first.resolve('market')
+    await expect(earlier).resolves.toEqual({ value: 'market', startedAt: 100 })
+    await expect(later).resolves.toBeUndefined()
+    expect(read).toHaveBeenCalledTimes(1)
+  })
+})
+
 describe('createSharedReader start time', () => {
   it('is taken before the request goes out', async () => {
     let time = 100
@@ -147,7 +169,7 @@ describe('createSharedReader start time', () => {
       time = 900
       return 1
     })
-    expect(result.startedAt).toBe(100)
+    expect(result?.startedAt).toBe(100)
   })
 })
 

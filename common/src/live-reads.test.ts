@@ -239,6 +239,14 @@ describe('asCancelled', () => {
       expect(result.amount).toBe(50)
     }
   })
+
+  it('shows a reply marked filled and cancelled as filled', () => {
+    // The order filled before the cancel read it, and no other copy is known.
+    const reply = order('o', 1, [10, 90], { isFilled: true, isCancelled: true })
+    const result = asCancelled(reply)
+    expect(result.isFilled).toBe(true)
+    expect(result.isCancelled).toBe(false)
+  })
 })
 
 describe('combineCopies', () => {

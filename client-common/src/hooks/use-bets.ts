@@ -21,9 +21,11 @@ import { sortBy, uniq, uniqBy } from 'lodash'
 import { Dispatch, SetStateAction, useEffect, useRef } from 'react'
 import { useApiSubscription } from './use-api-subscription'
 import { useEffectCheckEquality } from './use-effect-check-equality'
+import { useEvent } from './use-event'
 import { useLazyRef } from './use-lazy-ref'
 import {
   hasPersistentInMemoryState,
+  useKeyedPersistentInMemoryState,
   usePersistentInMemoryState,
 } from './use-persistent-in-memory-state'
 import {
@@ -31,6 +33,7 @@ import {
   useIsMountedRef,
   useRefreshAfterOwnTrade,
 } from './use-refresh-after-own-trade'
+import { useSafeLayoutEffect } from './use-safe-layout-effect'
 import { onOwnTrade } from '../lib/own-trades'
 
 // How much older than its request a read of bets can be: the CDN and the
@@ -98,6 +101,9 @@ const recordClosed = (ids: string[]) => {
   })
   ids.forEach((id) => closedOrders.set(id, now))
 }
+// A cancel's reply closes its orders, whether or not a view of them is
+// mounted to hear it.
+onOwnTrade((trade) => recordClosed((trade.bets ?? []).map((bet) => bet.id)))
 const isClosed = (bet: Bet) => !!(bet.isFilled || bet.isCancelled)
 // The orders still open: neither closed (or expired) nor known to be. The
 // same array if all are.
@@ -144,12 +150,18 @@ export const useContractBets = (
   // Whether the list takes a bet.
   const listed = (bet: Bet) => !betShouldBeFiltered(bet, apiOptions)
 
-  const [newBets, setNewBets] = usePersistentInMemoryState<Bet[]>(
+  // Keyed: a read landing just after the options change merges into the list
+  // stored for its own options, not the previous options' (e.g. another
+  // account's trades).
+  const [newBets, setNewBets] = useKeyedPersistentInMemoryState<Bet[]>(
     [],
     `${optionsKey}-bets`
   )
 
-  const addBets = (bets: Bet[]) => {
+  // For the options shown (useEvent): a broadcast handler subscribed under
+  // earlier options (e.g. another account's) adds to this list, and keeps
+  // only the bets it takes.
+  const addBets = useEvent((bets: Bet[]) => {
     setNewBets((currentBets) => {
       const uniqueBets = sortBy(
         uniqBy([...currentBets, ...bets], 'id'),
@@ -157,7 +169,7 @@ export const useContractBets = (
       )
       return uniqueBets.filter(listed)
     })
-  }
+  })
 
   const isPageVisible = useIsPageVisible()
 
@@ -233,24 +245,20 @@ export const useContractBets = (
     BETS_MAX_AGE_MS,
     async (notBefore) => {
       const key = optionsKey
-      const { value: bets, startedAt } = await readBets(key, notBefore, () =>
-        api(apiOptions)
+      const isShown = () => mounted.current && shownKey.current === key
+      const result = await readBets(
+        key,
+        notBefore,
+        () => api(apiOptions),
+        () => !isShown()
       )
       // Copies are ordered by how far along they are, so a read landing
       // after a newer one can't roll a bet back.
-      if (!mounted.current || shownKey.current !== key || isTooOld(startedAt))
-        return
-      setNewBets((currentBets) => {
-        const merged = mergeReadBets(
-          currentBets,
-          bets.filter(listed),
-          liveUpdates.liveCopy
-        )
-        // Just after the options change, until the list stored for them is
-        // restored, the list in state is still the previous options' (e.g.
-        // another account's trades): only bets this list takes are kept.
-        return merged.every(listed) ? merged : merged.filter(listed)
-      })
+      if (!result || !isShown() || isTooOld(result.startedAt)) return
+      const { value: bets } = result
+      setNewBets((currentBets) =>
+        mergeReadBets(currentBets, bets.filter(listed), liveUpdates.liveCopy)
+      )
     }
   )
 
@@ -372,25 +380,31 @@ export const useUnfilledBets = (
 ) => {
   const { enabled = true } = options ?? {}
 
-  const [bets, setBets] = usePersistentInMemoryState<LimitBet[] | undefined>(
-    undefined,
-    `unfilled-bets-${contractId}`
-  )
+  // Keyed: a read or live update landing just after the view moves to
+  // another market goes into that market's stored orders, not the previous
+  // market's.
+  const storeKey = `unfilled-bets-${contractId}`
+  const [bets, setBets] = useKeyedPersistentInMemoryState<
+    LimitBet[] | undefined
+  >(undefined, storeKey)
 
   // Each added copy is combined with the copy shown, so a broadcast that
-  // arrives late can't take back fills a read showed.
-  const addBets = (newBets: LimitBet[]) => {
+  // arrives late can't take back fills a read showed. Only the shown
+  // market's orders are added (useEvent: for the market shown): a broadcast
+  // for the market the view just left can land before its subscription
+  // moves.
+  const addBets = useEvent((newBets: LimitBet[]) => {
+    const ours = newBets.filter((bet) => bet.contractId === contractId)
+    if (!ours.length) return
     setBets((bets) => {
       const shownById = new Map((bets ?? []).map((bet) => [bet.id, bet]))
-      const added = newBets.map((bet) =>
-        combineCopies(bet, shownById.get(bet.id))
-      )
+      const added = ours.map((bet) => combineCopies(bet, shownById.get(bet.id)))
       return stillOpen(
         sortBy(uniqBy([...added, ...(bets ?? [])], 'id'), 'createdTime'),
         Date.now()
       )
     })
-  }
+  })
 
   const isPageVisible = useIsPageVisible()
   const params = { contractId, kinds: 'open-limit', order: 'asc' } as const
@@ -399,12 +413,15 @@ export const useUnfilledBets = (
   // the orders shown: a read whose floor is earlier can't be placed against
   // it.
   const lastLoad = useLazyRef(() => createReplaceMark(-Infinity))
-  // Orders restored from memory (the list mounted again) may be any age, and
-  // the live updates since are forgotten: like a page load.
-  const storeKey = `unfilled-bets-${contractId}`
-  useEffect(() => {
-    if (hasPersistentInMemoryState(storeKey))
-      markReplaced(lastLoad.current, Date.now())
+  // Orders restored from memory (the list mounted again, or the view back on
+  // a market) may be any age, and the live updates since may be missed: like
+  // a page load. Marked as they're shown, so a read from before is taken
+  // again. Orders closed meanwhile go (e.g. by a cancel whose reply came
+  // while no list was mounted).
+  useSafeLayoutEffect(() => {
+    if (!hasPersistentInMemoryState(storeKey)) return
+    markReplaced(lastLoad.current, Date.now())
+    setBets((shown) => shown && stillOpen(shown, Date.now()))
   }, [storeKey])
   const liveUpdates = useLiveBetUpdates<LimitBet>()
   // The market whose orders are shown, as the state setter targets it.
@@ -445,12 +462,12 @@ export const useUnfilledBets = (
     if (!enabled) return
     return onOwnTrade((trade) => {
       if (trade.contractId !== contractId || !trade.bets?.length) return
+      // Recorded closed already (see closedOrders).
       const cancelled = liveUpdates.record(
         trade.bets.map((reply) =>
           asCancelled(reply, liveUpdates.liveCopy(reply.id))
         )
       )
-      recordClosed(cancelled.map((bet) => bet.id))
       // Until this effect is cleaned up, the orders shown can already be
       // another market's.
       if (shownContractId.current !== contractId) return
@@ -468,8 +485,13 @@ export const useUnfilledBets = (
       const result = await readAfterChanges({
         notBefore,
         maxAgeMs: BETS_MAX_AGE_MS,
-        read: (readNotBefore) =>
-          readBets(JSON.stringify(params), readNotBefore, () => api(params)),
+        read: (readNotBefore, cancelled) =>
+          readBets(
+            JSON.stringify(params),
+            readNotBefore,
+            () => api(params),
+            cancelled
+          ),
         lastChange: () => lastLoad.current.time,
         // Not taken again for orders the view no longer shows.
         cancelled: () =>
@@ -495,7 +517,11 @@ export const useUnfilledBets = (
         // A page load since this one was checked may be newer.
         if (replacedAt(lastLoad.current, update) >= startedAt - BETS_MAX_AGE_MS)
           return shown
-        const base = shown ?? []
+        // Only the market's own orders, whatever the list holds.
+        const all = shown ?? []
+        const base = all.every((bet) => bet.contractId === readContractId)
+          ? all
+          : all.filter((bet) => bet.contractId === readContractId)
         const next = reconcileOpenOrders(
           base,
           value as LimitBet[],
@@ -507,11 +533,7 @@ export const useUnfilledBets = (
         // The market's orders the read left out are closed.
         const nextIds = new Set(next.map((bet) => bet.id))
         recordClosed(
-          base
-            .filter(
-              (bet) => bet.contractId === readContractId && !nextIds.has(bet.id)
-            )
-            .map((bet) => bet.id)
+          base.filter((bet) => !nextIds.has(bet.id)).map((bet) => bet.id)
         )
         return stillOpen(next, Date.now())
       })

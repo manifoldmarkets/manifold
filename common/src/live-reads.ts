@@ -96,7 +96,8 @@ export const reconcileOpenOrders = (
  * before the cancel was queued, so a fill shown since then still happened.
  * The cancel stops fills: the copy with the most fills is the one cancelled,
  * whether or not the reply is marked cancelled. An order a copy shows filled
- * stays filled: its last fill came before the cancel (combineCopies). */
+ * stays filled, and isn't marked cancelled: its last fill came before the
+ * cancel (combineCopies). The reply alone can be marked both. */
 export const asCancelled = <B extends Bet>(
   reply: B,
   ...others: (B | undefined)[]
@@ -105,9 +106,9 @@ export const asCancelled = <B extends Bet>(
     (most, other) => combineCopies(most, other),
     reply
   )
-  return combined.isFilled || combined.isCancelled
-    ? combined
-    : { ...combined, isCancelled: true }
+  if (combined.isFilled)
+    return combined.isCancelled ? { ...combined, isCancelled: false } : combined
+  return combined.isCancelled ? combined : { ...combined, isCancelled: true }
 }
 
 const asOpen = (bet: Bet): Bet => ({
