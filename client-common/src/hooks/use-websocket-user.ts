@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react'
 import { useApiSubscription } from './use-api-subscription'
+import { useEvent } from './use-event'
 import { User } from 'common/user'
 import { useState } from 'react'
 import { FullUser } from 'common/api/user-types'
@@ -8,14 +9,12 @@ import { SUPPORTER_ENTITLEMENT_IDS } from 'common/supporter-config'
 
 type UserUpdate = Partial<User> & { id: string }
 
-type UserChanges = {
+// Changes being recorded for requests in flight (see trackUserChanges).
+const trackers = new Set<{
   userId: string
   updates: UserUpdate[]
   since: Partial<User>
-  reloaded: boolean
-}
-// Changes being recorded for requests in flight (see trackUserChanges).
-const trackers = new Set<UserChanges>()
+}>()
 const recordChange = (update: UserUpdate) => {
   trackers.forEach((tracker) => {
     if (tracker.userId !== update.id) return
@@ -23,25 +22,16 @@ const recordChange = (update: UserUpdate) => {
     tracker.since = { ...tracker.since, ...update }
   })
 }
-// A full read of the user was shown, replacing every field. Requests in
-// flight may have read the user before it.
-const recordReload = (userId: string, except: UserChanges) => {
-  trackers.forEach((tracker) => {
-    if (tracker.userId === userId && tracker !== except) tracker.reloaded = true
-  })
-}
 
 // Records the changes made to a user, by broadcasts and local updates, until
-// stop() is called: in order (updates), and merged (since); and whether a full
-// read of the user was shown meanwhile (reloaded). A fetch made meanwhile may
-// have read the user before them, so they should be applied again on top of
-// its result.
+// stop() is called: in order (updates), and merged (since). A fetch made
+// meanwhile may have read the user before them, so they should be applied
+// again on top of its result.
 export const trackUserChanges = (userId: string) => {
   const tracker = {
     userId,
     updates: [] as UserUpdate[],
     since: {} as Partial<User>,
-    reloaded: false,
     stop: () => {
       trackers.delete(tracker)
     },
@@ -57,6 +47,15 @@ const localUpdateListeners = new Set<(update: UserUpdate) => void>()
 export const applyLocalUserUpdate = (update: UserUpdate) => {
   recordChange(update)
   localUpdateListeners.forEach((listener) => listener(update))
+}
+
+// Asks the mounted useWebsocketUser for a user to read them again in full,
+// e.g. after their own trade in case its balance broadcast is missed. The read
+// goes through the same path as every full load (latest read wins, changes
+// made meanwhile applied on top), so it can't land over a newer one.
+const reloadListeners = new Set<(userId: string) => void>()
+export const reloadUser = (userId: string) => {
+  reloadListeners.forEach((listener) => listener(userId))
 }
 
 const entitlementRefreshes = new Map<
@@ -137,10 +136,8 @@ export const useWebsocketUser = (
       const result = await refreshUserEntitlements(id, getFullUserById)
       // Only the latest fetch counts, so an earlier one landing late can't
       // overwrite it.
-      if (fetchId === latestFetch.current) {
+      if (fetchId === latestFetch.current)
         setUser({ ...result, ...changes.since })
-        recordReload(id, changes)
-      }
     } finally {
       changes.stop()
     }
@@ -170,6 +167,16 @@ export const useWebsocketUser = (
       latestFetch.current++
     }
   }, [userId, isPageVisible])
+
+  const reload = useEvent((id: string) => {
+    if (id === userId) refreshUser(id).catch(console.error)
+  })
+  useEffect(() => {
+    reloadListeners.add(reload)
+    return () => {
+      reloadListeners.delete(reload)
+    }
+  }, [])
 
   useEffect(() => {
     if (!userId) return

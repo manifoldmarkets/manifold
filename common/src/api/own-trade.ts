@@ -44,8 +44,9 @@ export function ownTradeContractId(
   return nonEmptyString(prop(params, 'contractId'))
 }
 
-/** The bets a trade's reply holds in full, to show at once: a cancelled order
- * can't change again, so its reply is never older than a live update. */
+/** The bets a trade's reply holds, to show at once: a cancelled order. Only
+ * its cancellation is news: the reply can hold the order as read before a
+ * fill that landed meanwhile. */
 export function ownTradeBets(path: string, result: unknown) {
   if (path !== 'bet/cancel/:betId') return undefined
   if (!nonEmptyString(prop(result, 'id'))) return undefined
@@ -64,17 +65,17 @@ const timeOrZero = (time: number | undefined) =>
   time !== undefined && Number.isFinite(time) ? time : 0
 
 /** Whether a market read is as new as the market shown, as far as its times
- * tell. lastBetTime only moves forward, so a read behind it missed a trade
- * already shown. lastUpdatedTime can't be used: resolving sets it back to the
- * close time. Unresolving sets it to the time it happened, so a read and the
- * market shown that differ on being resolved are ordered by it. Equal times
- * don't prove a read is as new: some changes, like a comment or an answer
- * resolving, move neither (see readAfterLiveUpdates). */
+ * tell, given nothing changed what's shown around the read. lastBetTime only
+ * moves forward, so a read behind it missed a trade already shown. A resolved
+ * read is taken over an unresolved copy: lastUpdatedTime can't order them,
+ * since resolving sets it back to the close time and comments move it on.
+ * Unresolving sets it to the time it happened, so an unresolved read is
+ * ordered against a resolution by it. Equal times don't prove a read is as
+ * new: some changes, like an answer resolving, move neither. */
 export function isContractReadCurrent(read: Versioned, shown: Versioned) {
   if (!!read.isResolved !== !!shown.isResolved)
     return read.isResolved
-      ? // Resolved unless shown saw an unresolve after the read's resolution.
-        timeOrZero(shown.lastUpdatedTime) <= timeOrZero(read.resolutionTime)
+      ? true
       : // Unresolved since shown's resolution.
         timeOrZero(read.lastUpdatedTime) > timeOrZero(shown.resolutionTime)
   if (

@@ -43,6 +43,17 @@ export async function api<P extends APIPath>(
   return result
 }
 
+/** Cancels an order. A cancel names its market only in its reply, so if the
+ * reply is lost, the order's market is read again here. */
+export async function cancelBet(bet: { id: string; contractId: string }) {
+  try {
+    return await api('bet/cancel/:betId', { betId: bet.id })
+  } catch (error) {
+    if (!(error instanceof APIError)) notifyOwnTrade(bet.contractId)
+    throw error
+  }
+}
+
 // helper function for the old apis so we don't have to migrate them
 function curriedAPI<P extends APIPath>(path: P) {
   return (params: APIParams<P>) => api(path, params)

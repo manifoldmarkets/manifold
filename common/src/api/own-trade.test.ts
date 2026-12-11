@@ -166,17 +166,31 @@ describe('isContractReadCurrent', () => {
     expect(isContractReadCurrent(shown, resolved)).toBe(false)
   })
 
-  it('orders a resolution against an unresolve by its time', () => {
+  it('takes a resolution missed before a comment', () => {
+    // Resolved at 5000, then commented on at 6000; shown missed the
+    // resolution but saw the comment.
     const resolved = {
       lastUpdatedTime: 1000,
       lastBetTime: 900,
       isResolved: true,
       resolutionTime: 5000,
     }
-    // Unresolved at 6000.
+    const shown = { lastUpdatedTime: 6000, lastBetTime: 900 }
+    expect(isContractReadCurrent(resolved, shown)).toBe(true)
+  })
+
+  it('orders an unresolved read against a resolution by its time', () => {
+    const resolved = {
+      lastUpdatedTime: 1000,
+      lastBetTime: 900,
+      isResolved: true,
+      resolutionTime: 5000,
+    }
+    // Unresolved at 6000, or read before the resolution (commented at 4000).
     const unresolved = { lastUpdatedTime: 6000, lastBetTime: 900 }
+    const before = { lastUpdatedTime: 4000, lastBetTime: 900 }
     expect(isContractReadCurrent(unresolved, resolved)).toBe(true)
-    expect(isContractReadCurrent(resolved, unresolved)).toBe(false)
+    expect(isContractReadCurrent(before, resolved)).toBe(false)
   })
 
   it('takes the later of two resolutions', () => {

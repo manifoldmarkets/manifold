@@ -133,6 +133,18 @@ describe('createSharedReader', () => {
   })
 })
 
+describe('createSharedReader start time', () => {
+  it('is taken before the request goes out', async () => {
+    let time = 100
+    const shared = createSharedReader<number>(() => time)
+    const result = await shared('m', 0, async () => {
+      time = 900
+      return 1
+    })
+    expect(result.startedAt).toBe(100)
+  })
+})
+
 describe('readAfterLiveUpdates', () => {
   it('returns a read when no live update landed in its window', async () => {
     const read = jest.fn(async (notBefore: number) => ({
@@ -147,7 +159,7 @@ describe('readAfterLiveUpdates', () => {
         // Before 5100 - 2000: a cached copy includes it.
         lastLiveUpdate: () => 3099,
       })
-    ).resolves.toBe(5000)
+    ).resolves.toEqual({ value: 5000, startedAt: 5100 })
     expect(read).toHaveBeenCalledTimes(1)
   })
 
@@ -169,7 +181,7 @@ describe('readAfterLiveUpdates', () => {
       lastLiveUpdate: () => lastLiveUpdate,
       now: () => time,
     })
-    expect(result).toBe('read 2')
+    expect(result?.value).toBe('read 2')
     // Started after every update seen, and past a cached copy's age.
     expect(reads).toEqual([5000, 5200 + 2000])
   })
@@ -185,7 +197,7 @@ describe('readAfterLiveUpdates', () => {
       now: () => (time += 10),
     })
     expect(read).toHaveBeenCalledTimes(2)
-    expect(result).toBe('read')
+    expect(result?.value).toBe('read')
   })
 
   it('gives up while live updates keep landing', async () => {

@@ -97,7 +97,8 @@ export const useAllSavedContractMetrics = (
   // What the latest render shows, for reads that land after it.
   const shown = useRef({ contract, answerId, userId: user?.id })
   shown.current = { contract, answerId, userId: user?.id }
-  const latestRead = useRef(0)
+  // The newest read applied, so an older one landing later is dropped.
+  const lastApplied = useRef({ key: '', startedAt: -Infinity })
   // When a live update was last applied, to place reads against them.
   const lastLiveUpdate = useRef(0)
 
@@ -105,9 +106,9 @@ export const useAllSavedContractMetrics = (
     if (!userId) return
     const contractId = contract.id
     const readAnswerId = answerId
-    const readId = ++latestRead.current
+    const key = `${userId}-${contractId}-${readAnswerId}`
 
-    const metrics = await readAfterLiveUpdates({
+    const read = await readAfterLiveUpdates({
       notBefore,
       maxAgeMs: 0,
       read: (readNotBefore) =>
@@ -116,20 +117,23 @@ export const useAllSavedContractMetrics = (
         ),
       lastLiveUpdate: () => lastLiveUpdate.current,
     })
-    // Only the latest read counts, and only for the user, market and answer
-    // it was for: the view may have moved on while it was in flight.
+    // Only for the user, market and answer it was for: the view may have
+    // moved on while it was in flight. A read older than one applied already
+    // is dropped.
     const now = shown.current
+    const applied = lastApplied.current
     if (
-      !metrics ||
-      readId !== latestRead.current ||
+      !read ||
       now.userId !== userId ||
       now.contract.id !== contractId ||
-      now.answerId !== readAnswerId
+      now.answerId !== readAnswerId ||
+      (applied.key === key && read.startedAt <= applied.startedAt)
     )
       return
+    lastApplied.current = { key, startedAt: read.startedAt }
     const mine = readAnswerId
-      ? metrics.filter((m) => m.answerId === readAnswerId)
-      : metrics
+      ? read.value.filter((m) => m.answerId === readAnswerId)
+      : read.value
     // Valued at the price shown now, which may have moved during the read.
     setSavedMetrics(
       mine.length ? updateMetricsWithNewProbs(mine, now.contract) : []
@@ -149,8 +153,13 @@ export const useAllSavedContractMetrics = (
   const applyUpdate = useEvent(
     async (newMetrics: Omit<ContractMetric, 'id'>[]) => {
       lastLiveUpdate.current = Date.now()
-      const metrics = newMetrics.filter((m) =>
-        answerId ? m.answerId === answerId : true
+      // Only rows for what's shown: a late broadcast from before the market,
+      // answer or account changed must not be stored under the new key.
+      const metrics = newMetrics.filter(
+        (m) =>
+          m.contractId === contract.id &&
+          m.userId === userId &&
+          (!answerId || m.answerId === answerId)
       ) as ContractMetric[]
       if (metrics.length > 0)
         setSavedMetrics(

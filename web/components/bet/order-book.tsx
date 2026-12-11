@@ -27,7 +27,7 @@ import { groupBy, keyBy, sortBy, sumBy, uniq } from 'lodash'
 import { useState } from 'react'
 import { useUser } from 'web/hooks/use-user'
 import { useDisplayUserById, useUsers } from 'web/hooks/use-user-supabase'
-import { api } from 'web/lib/api/api'
+import { cancelBet } from 'web/lib/api/api'
 import { Button } from '../buttons/button'
 import { getPseudonym } from '../charts/contract/choice'
 import { DepthChart } from '../charts/contract/depth-chart'
@@ -37,16 +37,13 @@ import { Row } from '../layout/row'
 import { MultipleOrSingleAvatars } from '../multiple-or-single-avatars'
 import {
   BinaryOutcomeLabel,
-  NoLabel,
   OutcomeLabel,
   PseudoNumericOutcomeLabel,
-  YesLabel,
 } from '../outcome-label'
 import { SizedContainer } from '../sized-container'
 import { UserHovercard } from '../user/user-hovercard'
 import { Avatar } from '../widgets/avatar'
 import { InfoTooltip } from '../widgets/info-tooltip'
-import { Subtitle } from '../widgets/subtitle'
 import { Table } from '../widgets/table'
 import { Tooltip } from '../widgets/tooltip'
 import { UserLink } from '../widgets/user-link'
@@ -152,9 +149,7 @@ export function OrderTable(props: {
   const onCancel = async () => {
     setIsCancelling(true)
     await Promise.all(
-      limitBets
-        .filter((b) => !b.isCancelled)
-        .map((bet) => api('bet/cancel/:betId', { betId: bet.id }))
+      limitBets.filter((b) => !b.isCancelled).map((bet) => cancelBet(bet))
     )
     setIsCancelling(false)
   }
@@ -298,7 +293,7 @@ function OrderRow(props: {
 
   const onCancel = async () => {
     setIsCancelling(true)
-    await api('bet/cancel/:betId', { betId: bet.id })
+    await cancelBet(bet)
     setIsCancelling(false)
   }
   const isCashContract = contract.token === 'CASH'
@@ -720,9 +715,18 @@ function OrderBookRow(props: {
               : formatPercent(limitProb)}
           </span>
           <div
+            role="button"
+            tabIndex={0}
             onClick={(e) => {
               e.stopPropagation()
               setExpanded((c) => !c)
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault()
+                e.stopPropagation()
+                setExpanded((c) => !c)
+              }
             }}
             className="cursor-pointer"
           >

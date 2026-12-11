@@ -24,13 +24,15 @@ export const createSharedReader = <T>(now: () => number = Date.now) => {
   const attempts = new Map<string, Attempt>()
 
   const start = (key: string, read: () => Promise<T>) => {
+    // Taken before the request goes out, so the read can't be older than it.
+    const startedAt = now()
     let promise: Promise<T>
     try {
       promise = read()
     } catch (error) {
       promise = Promise.reject(error)
     }
-    const attempt = { startedAt: now(), promise }
+    const attempt = { startedAt, promise }
     attempts.set(key, attempt)
     void settled(promise).then(() => {
       if (attempts.get(key) === attempt) attempts.delete(key)
@@ -65,7 +67,8 @@ export const createSharedReader = <T>(now: () => number = Date.now) => {
 }
 
 /** Reads (with read, starting no earlier than notBefore) until the result can
- * be placed after every live update applied meanwhile.
+ * be placed after every live update applied meanwhile. Returns the last read,
+ * and when it started.
  *
  * A read can hold a state up to maxAgeMs older than its start: the age a
  * cached copy can reach. A live update applied after that may be newer than
@@ -80,12 +83,12 @@ export const readAfterLiveUpdates = async <T>(props: {
   lastLiveUpdate: () => number
   attempts?: number
   now?: () => number
-}): Promise<T | undefined> => {
+}): Promise<TimedRead<T> | undefined> => {
   const { maxAgeMs, read, lastLiveUpdate, attempts = 3, now = Date.now } = props
   let notBefore = props.notBefore
   for (let attempt = 0; attempt < attempts; attempt++) {
-    const { value, startedAt } = await read(notBefore)
-    if (lastLiveUpdate() < startedAt - maxAgeMs) return value
+    const result = await read(notBefore)
+    if (lastLiveUpdate() < result.startedAt - maxAgeMs) return result
     notBefore = now() + maxAgeMs
   }
   return undefined

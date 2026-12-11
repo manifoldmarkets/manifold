@@ -1,11 +1,5 @@
-import { Answer } from './answer'
 import { Bet, LimitBet } from './bet'
-import { Contract } from './contract'
-import {
-  keepNewerMarket,
-  mergeReadBets,
-  reconcileOpenOrders,
-} from './live-reads'
+import { asCancelled, mergeReadBets, reconcileOpenOrders } from './live-reads'
 
 const bet = (id: string, createdTime: number, extra: Partial<Bet> = {}) =>
   ({ id, createdTime, amount: 10, shares: 20, ...extra } as Bet)
@@ -23,14 +17,20 @@ const order = (
     orderAmount: 50,
     isFilled: false,
     isCancelled: false,
+    fills: [],
     ...extra,
   } as LimitBet)
 
-const none = () => false
-const only =
-  (...ids: string[]) =>
+const fill = (amount: number) =>
+  ({ amount, shares: amount * 2, timestamp: 0, matchedBetId: null } as const)
+
+// No live update since the read.
+const none = () => undefined
+// Live updates since the read left these copies.
+const live =
+  <B extends Bet>(...copies: B[]) =>
   (id: string) =>
-    ids.includes(id)
+    copies.find((copy) => copy.id === id)
 
 describe('mergeReadBets', () => {
   it('adds the bets only the read has, in time order', () => {
@@ -48,7 +48,15 @@ describe('mergeReadBets', () => {
   it('keeps a bet a live update may have changed since the read', () => {
     const shown = [order('o', 1, { amount: 30 })]
     const read = [order('o', 1, { amount: 10 })]
-    expect(mergeReadBets(shown, read, only('o'))).toBe(shown)
+    expect(mergeReadBets(shown, read, live(shown[0]))).toBe(shown)
+  })
+
+  it("adds a live update's copy of a bet that isn't shown", () => {
+    // A fill was broadcast for an order whose placement was missed.
+    const filled = order('o', 1, { amount: 30 })
+    const read = [order('o', 1, { amount: 10 })]
+    const merged = mergeReadBets([], read, live(filled))
+    expect(merged).toEqual([filled])
   })
 
   it('returns the same list when the read adds nothing', () => {
@@ -72,23 +80,42 @@ describe('reconcileOpenOrders', () => {
   })
 
   it('keeps an order a live update placed after the read', () => {
-    const shown = [order('a', 1), order('new', 5)]
-    const result = reconcileOpenOrders(shown, [order('a', 1)], only('new'), now)
+    const placed = order('new', 5)
+    const shown = [order('a', 1), placed]
+    const result = reconcileOpenOrders(
+      shown,
+      [order('a', 1)],
+      live(placed),
+      now
+    )
     expect(result.map((b) => b.id)).toEqual(['a', 'new'])
   })
 
   it("doesn't bring back an order a live update closed after the read", () => {
     const shown = [order('a', 1)]
     const read = [order('a', 1), order('closed', 2)]
-    const result = reconcileOpenOrders(shown, read, only('closed'), now)
+    const closed = order('closed', 2, { isCancelled: true })
+    const result = reconcileOpenOrders(shown, read, live(closed), now)
     expect(result).toBe(shown)
+  })
+
+  it("shows a live update's copy of an open order that isn't shown", () => {
+    // A partial fill was broadcast for an order whose placement was missed.
+    const filled = order('o', 1, { amount: 20 })
+    const result = reconcileOpenOrders([], [order('o', 1)], live(filled), now)
+    expect(result).toEqual([filled])
   })
 
   it("isn't held back by live updates to other orders", () => {
     // A busy market: b and c changed live, a was cancelled unseen.
     const shown = [order('a', 1), order('b', 2), order('c', 3)]
     const read = [order('b', 2), order('c', 3)]
-    const result = reconcileOpenOrders(shown, read, only('b', 'c'), now)
+    const result = reconcileOpenOrders(
+      shown,
+      read,
+      live(shown[1], shown[2]),
+      now
+    )
     expect(result.map((b) => b.id)).toEqual(['b', 'c'])
   })
 
@@ -114,57 +141,23 @@ describe('reconcileOpenOrders', () => {
   })
 })
 
-describe('keepNewerMarket', () => {
-  const answer = (id: string, prob = 0.5) => ({ id, prob } as Answer)
-  const market = (
-    times: { updated: number; bet: number },
-    answers?: Answer[],
-    id = 'm'
-  ) =>
-    ({
-      id,
-      lastUpdatedTime: times.updated,
-      lastBetTime: times.bet,
-      ...(answers ? { answers } : {}),
-    } as unknown as Contract)
-
-  it('takes a load as new as the market shown', () => {
-    const shown = market({ updated: 5, bet: 5 })
-    const loaded = market({ updated: 5, bet: 5 })
-    expect(keepNewerMarket(loaded, shown)).toBe(loaded)
+describe('asCancelled', () => {
+  it("keeps the shown copy's fills: the reply can be older", () => {
+    const shown = order('o', 1, { amount: 30, fills: [fill(10), fill(20)] })
+    const reply = order('o', 1, { amount: 10, fills: [fill(10)] })
+    const result = asCancelled(reply, shown)
+    expect(result.amount).toBe(30)
+    expect(result.isCancelled).toBe(true)
   })
 
-  it('keeps a live update the load is older than', () => {
-    const shown = market({ updated: 9, bet: 9 })
-    expect(keepNewerMarket(market({ updated: 5, bet: 5 }), shown)).toBe(shown)
+  it("takes the reply's fills when the shown copy missed one", () => {
+    const shown = order('o', 1, { amount: 10, fills: [fill(10)] })
+    const reply = order('o', 1, { amount: 30, fills: [fill(10), fill(20)] })
+    expect(asCancelled(reply, shown).amount).toBe(30)
   })
 
-  it('takes a load of another market', () => {
-    const loaded = market({ updated: 1, bet: 1 }, undefined, 'other')
-    expect(keepNewerMarket(loaded, market({ updated: 9, bet: 9 }))).toBe(loaded)
-  })
-
-  it('completes the answers of a partial page from an older load', () => {
-    // The page started with a and c; a live update moved a and added d.
-    const liveA = answer('a', 0.7)
-    const liveD = answer('d', 0.1)
-    const shown = market({ updated: 9, bet: 9 }, [liveA, answer('c'), liveD])
-    const loaded = market({ updated: 5, bet: 5 }, [
-      answer('a', 0.4),
-      answer('b'),
-      answer('c'),
-    ])
-    const result = keepNewerMarket(loaded, shown) as Contract & {
-      answers: Answer[]
-    }
-    expect(result.answers.map((a) => a.id)).toEqual(['a', 'b', 'c', 'd'])
-    expect(result.answers[0]).toBe(liveA)
-    expect(result.lastUpdatedTime).toBe(9)
-  })
-
-  it('keeps the market shown when it has every answer the load has', () => {
-    const shown = market({ updated: 9, bet: 9 }, [answer('a'), answer('b')])
-    const loaded = market({ updated: 5, bet: 5 }, [answer('a')])
-    expect(keepNewerMarket(loaded, shown)).toBe(shown)
+  it("cancels the reply's copy when none is shown", () => {
+    const result = asCancelled(order('o', 1, { amount: 10 }), undefined)
+    expect(result).toMatchObject({ id: 'o', amount: 10, isCancelled: true })
   })
 })
