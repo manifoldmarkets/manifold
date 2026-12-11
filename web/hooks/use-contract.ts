@@ -31,6 +31,7 @@ import {
 import { useRefreshAfterOwnTrade } from 'client-common/hooks/use-refresh-after-own-trade'
 import { useEvent } from 'client-common/hooks/use-event'
 import { useSafeLayoutEffect } from 'client-common/hooks/use-safe-layout-effect'
+import { useLazyRef } from 'client-common/hooks/use-lazy-ref'
 
 export const usePublicContracts = (
   contractIds: string[] | undefined,
@@ -132,7 +133,7 @@ export function useLiveContractWithStatus<C extends Contract = Contract>(
   const isPageVisible = useIsPageVisible()
   // When the whole market shown was last replaced: by a page load, or by a
   // read after the user's own trade.
-  const replaced = useRef(createReplaceMark(Date.now()))
+  const replaced = useLazyRef(() => createReplaceMark(Date.now()))
   // ian: Batching is helpful on pages like /browse
   const [contract, setContract, hasLoaded] = useBatchedGetter<C>(
     queryHandlers,
@@ -148,12 +149,12 @@ export function useLiveContractWithStatus<C extends Contract = Contract>(
 
   // What set the market shown, and when, so a read after the user's own trade
   // can be placed against it field by field.
-  const changes = useRef<MarketChanges>(noMarketChanges(-Infinity))
+  const changes = useLazyRef<MarketChanges>(() => noMarketChanges(-Infinity))
   // States whose arrival is recorded: those this hook made (live updates and
   // merged reads), and page loads seen. Any other is a page load (or the first
   // state), which may be newer than a read in any field. A load is caught
   // when it's rendered, or when a live update is applied on top of it first.
-  const known = useRef(new WeakSet<object>())
+  const known = useLazyRef(() => new WeakSet<object>())
   const noteLoad = (state: C | undefined) => {
     if (!state || known.current.has(state)) return
     known.current.add(state)
@@ -170,7 +171,7 @@ export function useLiveContractWithStatus<C extends Contract = Contract>(
     })
   )
   // Not an event handler: live updates call it from their state updates.
-  const recordPatch = useRef((patch: ContractPatch) => {
+  const recordPatch = useLazyRef(() => (patch: ContractPatch) => {
     const now = Date.now()
     const { fields, answers } = changes.current
     const setAnswerFields = (id: string, names: string[]) => {
@@ -192,6 +193,11 @@ export function useLiveContractWithStatus<C extends Contract = Contract>(
   const viewing = useRef<string>()
   useSafeLayoutEffect(() => {
     viewing.current = initial.id
+    // Another market: what was recorded for the last one doesn't apply. Its
+    // state counts as a page load.
+    changes.current = noMarketChanges(-Infinity)
+    known.current = new WeakSet<object>()
+    markReplaced(replaced.current, Date.now())
     return () => {
       viewing.current = undefined
     }

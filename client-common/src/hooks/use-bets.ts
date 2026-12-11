@@ -21,6 +21,7 @@ import { sortBy, uniq, uniqBy } from 'lodash'
 import { Dispatch, SetStateAction, useEffect, useRef } from 'react'
 import { useApiSubscription } from './use-api-subscription'
 import { useEffectCheckEquality } from './use-effect-check-equality'
+import { useLazyRef } from './use-lazy-ref'
 import {
   hasPersistentInMemoryState,
   usePersistentInMemoryState,
@@ -46,7 +47,7 @@ const LIVE_UPDATE_MEMORY_MS = 120_000
 // a read can be placed against them bet by bet: on a busy market, other
 // bets' updates don't hold it back.
 const useLiveBetUpdates = <B extends Bet>() => {
-  const updated = useRef(new Map<string, { time: number; bet: B }>())
+  const updated = useLazyRef(() => new Map<string, { time: number; bet: B }>())
   const record = (bets: B[]) => {
     const now = Date.now()
     if (updated.current.size > 1000)
@@ -347,7 +348,7 @@ export const useUnfilledBets = (
   // When a page load, or a read after the user's own trade, last replaced
   // the orders shown: a read whose floor is earlier can't be placed against
   // it.
-  const lastLoad = useRef(createReplaceMark(-Infinity))
+  const lastLoad = useLazyRef(() => createReplaceMark(-Infinity))
   // Orders restored from memory (the list mounted again) may be any age, and
   // the live updates since are forgotten: like a page load.
   const storeKey = `unfilled-bets-${contractId}`
