@@ -6,7 +6,7 @@ import { useState } from 'react'
 import { FullUser } from 'common/api/user-types'
 import { PrivateUser } from 'common/user'
 import { SUPPORTER_ENTITLEMENT_IDS } from 'common/supporter-config'
-import { isEqual } from 'lodash'
+import { findLastIndex, isEqual } from 'lodash'
 
 type UserUpdate = Partial<User> & { id: string }
 
@@ -14,8 +14,11 @@ type Tracker = {
   userId: string
   startedAt: number
   updates: UserUpdate[]
-  // What since is merged from, in time order.
-  timed: { at: number; update: UserUpdate }[]
+  // What base and since are made from, in time order.
+  timed: { at: number; update: UserUpdate; full: boolean }[]
+  // The latest full read of the user among them.
+  base?: User
+  // The changes after it (or after tracking started), merged.
   since: Partial<User>
 }
 // Changes being recorded for requests in flight (see trackUserChanges).
@@ -24,10 +27,21 @@ const trackers = new Set<Tracker>()
 // in the same millisecond keep the order they happened in.
 let lastTick = 0
 const tick = () => (lastTick = Math.max(Date.now(), lastTick + 0.001))
-const addTimed = (tracker: Tracker, at: number, update: UserUpdate) => {
-  tracker.timed.push({ at, update })
+const addTimed = (
+  tracker: Tracker,
+  at: number,
+  update: UserUpdate,
+  full = false
+) => {
+  tracker.timed.push({ at, update, full })
   tracker.timed.sort((a, b) => a.at - b.at)
-  tracker.since = Object.assign({}, ...tracker.timed.map((t) => t.update))
+  const lastFull = findLastIndex(tracker.timed, (t) => t.full)
+  tracker.base =
+    lastFull >= 0 ? (tracker.timed[lastFull].update as User) : undefined
+  tracker.since = Object.assign(
+    {},
+    ...tracker.timed.slice(lastFull + 1).map((t) => t.update)
+  )
 }
 const recordChange = (update: UserUpdate) => {
   const at = tick()
@@ -42,17 +56,20 @@ const recordChange = (update: UserUpdate) => {
 const recordRead = (user: UserUpdate, startedAt: number) => {
   trackers.forEach((tracker) => {
     if (tracker.userId !== user.id || startedAt < tracker.startedAt) return
-    addTimed(tracker, startedAt, user)
+    addTimed(tracker, startedAt, user, true)
   })
 }
 
 // Records the changes made to a user, by broadcasts and local updates, until
-// stop() is called: in order (updates), and merged (since). A fetch made
-// meanwhile may have read the user before them, so they should be applied
-// again on top of its result. since also takes full reads of the user started
-// after tracking did, in the order they started.
+// stop() is called: in order (updates). A fetch made meanwhile may have read
+// the user before them: latest(result) is the user as of now, from the
+// latest full read started since tracking did (result, or a newer one) with
+// the changes after it applied.
 export const trackUserChanges = (userId: string) => {
-  const tracker: Tracker & { stop: () => void } = {
+  const tracker: Tracker & {
+    stop: () => void
+    latest: <U extends User>(result: U) => U
+  } = {
     userId,
     startedAt: tick(),
     updates: [],
@@ -61,6 +78,8 @@ export const trackUserChanges = (userId: string) => {
     stop: () => {
       trackers.delete(tracker)
     },
+    latest: <U extends User>(result: U) =>
+      ({ ...(tracker.base ?? result), ...tracker.since } as U),
   }
   trackers.add(tracker)
   return tracker
@@ -173,7 +192,7 @@ export const useWebsocketUser = (
       // Only the latest fetch counts, so an earlier one landing late can't
       // overwrite it.
       if (fetchId === latestFetch.current) {
-        const next = { ...result, ...changes.since }
+        const next = changes.latest(result)
         setUser((prevUser) => (isEqual(prevUser, next) ? prevUser : next))
       }
     } finally {

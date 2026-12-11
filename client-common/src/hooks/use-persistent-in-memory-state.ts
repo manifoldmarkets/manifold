@@ -29,6 +29,9 @@ export const usePersistentInMemoryState = <T>(initialValue: T, key: string) => {
   return [state, saveState] as const
 }
 
+// Whether a state is stored under key, so a hook mounting with it restores it.
+export const hasPersistentInMemoryState = (key: string) => key in store
+
 export const removePersistentInMemoryState = (key: string) => {
   delete store[key]
 }

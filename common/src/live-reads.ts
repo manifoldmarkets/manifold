@@ -118,6 +118,20 @@ const asOpen = (bet: Bet): Bet => ({
   isCancelled: false,
 })
 
+/** One copy of a bet from two that may have arrived out of order: the one
+ * with the most fills, closed if either is. A cancel's broadcast can hold the
+ * order as read before the cancel was queued, with fewer fills than a copy
+ * that arrived before it. */
+export const combineCopies = <B extends Bet>(copy: B, other?: B): B => {
+  if (!other) return copy
+  const most = isFurther(asOpen(other), asOpen(copy)) ? other : copy
+  const isFilled = !!(copy.isFilled || other.isFilled)
+  const isCancelled = !isFilled && !!(copy.isCancelled || other.isCancelled)
+  return !!most.isFilled === isFilled && !!most.isCancelled === isCancelled
+    ? most
+    : { ...most, isFilled, isCancelled }
+}
+
 /** When live updates (and page loads) set what a market view shows, so a read
  * can be placed against them field by field and answer by answer. */
 export type MarketChanges = {

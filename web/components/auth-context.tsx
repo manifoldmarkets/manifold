@@ -279,7 +279,7 @@ export function AuthProvider(props: {
             } else {
               // The profile may have been read before changes made while these
               // loaded, e.g. a setting saved during a token refresh.
-              onAuthLoad(fbUser, { ...user, ...changes.since }, privateUser)
+              onAuthLoad(fbUser, changes.latest(user), privateUser)
             }
           } finally {
             changes.stop()

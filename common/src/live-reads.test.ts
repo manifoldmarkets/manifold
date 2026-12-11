@@ -1,6 +1,7 @@
 import { Bet, LimitBet } from './bet'
 import {
   asCancelled,
+  combineCopies,
   isFurther,
   MarketChanges,
   mergeMarketRead,
@@ -202,6 +203,41 @@ describe('asCancelled', () => {
     const reply = order('o', 1, [10, 20])
     expect(asCancelled(reply, shown).amount).toBe(30)
     expect(asCancelled(reply).isCancelled).toBe(true)
+  })
+})
+
+describe('combineCopies', () => {
+  it('keeps the fills a later, older copy lacks, and its close', () => {
+    // A fill's broadcast, then the cancel's, built from the order as read
+    // before the cancel was queued.
+    const filled = order('o', 1, [10, 20])
+    const cancelled = order('o', 1, [10], { isCancelled: true })
+    const result = combineCopies(cancelled, filled)
+    expect(result.fills).toHaveLength(2)
+    expect(result.isCancelled).toBe(true)
+    expect(combineCopies(filled, cancelled)).toEqual(result)
+  })
+
+  it('takes a newer copy as it is', () => {
+    const before = order('o', 1, [10])
+    const after = order('o', 1, [10, 20], { isFilled: true })
+    expect(combineCopies(after, before)).toBe(after)
+    expect(combineCopies(before)).toBe(before)
+  })
+
+  it('leaves a bet that is not an order unmarked', () => {
+    const placed = bet('b', 1)
+    const result = combineCopies(placed, { ...placed })
+    expect(result).toBe(placed)
+    expect('isCancelled' in result).toBe(false)
+  })
+
+  it('never marks an order both filled and cancelled', () => {
+    const filled = order('o', 1, [50], { isFilled: true })
+    const cancelled = order('o', 1, [10], { isCancelled: true })
+    const result = combineCopies(cancelled, filled)
+    expect(result.isFilled).toBe(true)
+    expect(result.isCancelled).toBe(false)
   })
 })
 

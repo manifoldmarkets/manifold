@@ -27,8 +27,15 @@ export function onOwnTrade(listener: OwnTradeListener) {
   }
 }
 
+// Long past any catch-up a view mounted later makes (see
+// useRefreshAfterOwnTrade), and any read in flight.
+const TRADE_MEMORY_MS = 10 * 60_000
+
 export function notifyOwnTrade(contractId: string, bets?: LimitBet[]) {
   const trade = { contractId, time: Date.now(), bets }
+  lastTrades.forEach((time, id) => {
+    if (time < trade.time - TRADE_MEMORY_MS) lastTrades.delete(id)
+  })
   lastTrades.set(contractId, trade.time)
   listeners.forEach((listener) => {
     try {

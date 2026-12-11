@@ -16,7 +16,13 @@ import {
 } from 'client-common/hooks/use-contract-updates'
 import { maxCachedAgeMs } from 'common/api/cache'
 import { API } from 'common/api/schema'
-import { createSharedReader, readAfterChanges } from 'common/util/fresh-read'
+import {
+  createReplaceMark,
+  createSharedReader,
+  markReplaced,
+  readAfterChanges,
+  replacedAt,
+} from 'common/util/fresh-read'
 import {
   MarketChanges,
   mergeMarketRead,
@@ -24,6 +30,7 @@ import {
 } from 'common/live-reads'
 import { useRefreshAfterOwnTrade } from 'client-common/hooks/use-refresh-after-own-trade'
 import { useEvent } from 'client-common/hooks/use-event'
+import { useSafeLayoutEffect } from 'client-common/hooks/use-safe-layout-effect'
 
 export const usePublicContracts = (
   contractIds: string[] | undefined,
@@ -123,18 +130,25 @@ export function useLiveContractWithStatus<C extends Contract = Contract>(
   initial: C
 ) {
   const isPageVisible = useIsPageVisible()
+  // When the whole market shown was last replaced: by a page load, or by a
+  // read after the user's own trade.
+  const replaced = useRef(createReplaceMark(Date.now()))
   // ian: Batching is helpful on pages like /browse
   const [contract, setContract, hasLoaded] = useBatchedGetter<C>(
     queryHandlers,
     'markets',
     initial.id,
     initial,
-    isPageVisible
+    isPageVisible,
+    undefined,
+    // Marked as it arrives, before it's rendered: a read checked meanwhile
+    // is taken again.
+    () => markReplaced(replaced.current, Date.now())
   )
 
   // What set the market shown, and when, so a read after the user's own trade
   // can be placed against it field by field.
-  const changes = useRef<MarketChanges>(noMarketChanges(Date.now()))
+  const changes = useRef<MarketChanges>(noMarketChanges(-Infinity))
   // States whose arrival is recorded: those this hook made (live updates and
   // merged reads), and page loads seen. Any other is a page load (or the first
   // state), which may be newer than a read in any field. A load is caught
@@ -143,7 +157,7 @@ export function useLiveContractWithStatus<C extends Contract = Contract>(
   const noteLoad = (state: C | undefined) => {
     if (!state || known.current.has(state)) return
     known.current.add(state)
-    changes.current.all = Date.now()
+    markReplaced(replaced.current, Date.now())
   }
   noteLoad(contract)
   const setOurs = useEvent((update: SetStateAction<C>) =>
@@ -173,6 +187,16 @@ export function useLiveContractWithStatus<C extends Contract = Contract>(
   }).current
   useContractUpdates(initial, setOurs, recordPatch)
 
+  // The market this view shows, as its state setter targets it: both change
+  // in the same commit. Undefined once unmounted.
+  const viewing = useRef<string>()
+  useSafeLayoutEffect(() => {
+    viewing.current = initial.id
+    return () => {
+      viewing.current = undefined
+    }
+  }, [initial.id])
+
   // The trader's own trade shows even if its broadcasts never arrive.
   useRefreshAfterOwnTrade(
     initial.id,
@@ -188,20 +212,25 @@ export function useLiveContractWithStatus<C extends Contract = Contract>(
               (contracts) => contracts[0]
             )
           ),
-        lastChange: () => changes.current.all,
+        lastChange: () => replaced.current.time,
       })
       const read = result?.value
-      if (!result || !read) return
+      // The view may have moved to another market while the read was in
+      // flight: its setter would store this one under the other's key.
+      if (!result || !read || viewing.current !== marketId) return
       const floor = result.startedAt - MARKET_READ_MAX_AGE_MS
+      const update = {}
       setOurs((shown) => {
-        // The view may have moved to another market while the read was in
-        // flight. Unchanged, the market keeps its identity.
         if (!shown || read.id !== shown.id) return shown
-        const merged = mergeMarketRead(shown, read as C, floor, changes.current)
+        const merged = mergeMarketRead(shown, read as C, floor, {
+          ...changes.current,
+          all: replacedAt(replaced.current, update),
+        })
+        // Unchanged, the market keeps its identity.
         if (!merged || merged === shown) return shown
         // What the read set may be newer than another read's floor: that one
         // is taken again, like after a page load.
-        changes.current.all = Date.now()
+        markReplaced(replaced.current, Date.now(), update)
         return merged
       })
     }

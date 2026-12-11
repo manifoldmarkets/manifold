@@ -1,4 +1,10 @@
-import { createSharedReader, readAfterChanges } from './fresh-read'
+import {
+  createReplaceMark,
+  createSharedReader,
+  markReplaced,
+  readAfterChanges,
+  replacedAt,
+} from './fresh-read'
 
 const deferred = <T>() => {
   let resolve!: (value: T) => void
@@ -221,5 +227,29 @@ describe('readAfterChanges', () => {
       })
     ).resolves.toBeUndefined()
     expect(read).toHaveBeenCalledTimes(3)
+  })
+})
+
+describe('ReplaceMark', () => {
+  it('reads as set before an update that set it, when run again', () => {
+    const mark = createReplaceMark(100)
+    const update = {}
+    expect(replacedAt(mark, update)).toBe(100)
+    markReplaced(mark, 200, update)
+    expect(replacedAt(mark, update)).toBe(100)
+    // Run again: the same update sees the same time, and sets nothing.
+    markReplaced(mark, 300, update)
+    expect(replacedAt(mark, update)).toBe(100)
+    expect(replacedAt(mark)).toBe(200)
+  })
+
+  it("sees another's mark", () => {
+    const mark = createReplaceMark(100)
+    const first = {}
+    markReplaced(mark, 200, first)
+    expect(replacedAt(mark, {})).toBe(200)
+    // A page load after it: the first update sees that too.
+    markReplaced(mark, 300)
+    expect(replacedAt(mark, first)).toBe(300)
   })
 })

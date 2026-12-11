@@ -1,5 +1,5 @@
 import { usePersistentInMemoryState } from 'client-common/hooks/use-persistent-in-memory-state'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Contract } from 'common/contract'
 import { Reaction } from 'common/reaction'
 import { DisplayUser } from 'common/api/user-types'
@@ -91,11 +91,15 @@ export const useBatchedGetter = <T>(
   id: string,
   initialValue: T,
   enabled = true,
-  userId?: string
+  userId?: string,
+  // Called as a load arrives, before it's rendered.
+  onLoaded?: () => void
 ) => {
   const key = `${queryType}-${id}`
   const [state, setState] = usePersistentInMemoryState<T>(initialValue, key)
   const [loadedKey, setLoadedKey] = useState<string>()
+  const latestOnLoaded = useRef(onLoaded)
+  latestOnLoaded.current = onLoaded
 
   const MAX_BATCH_SIZE = 38
 
@@ -125,6 +129,7 @@ export const useBatchedGetter = <T>(
     // Live updates can change state before the batch query finishes. Keep
     // successful loading separate from those updates and from cached state.
     const onLoad = (data: T) => {
+      latestOnLoaded.current?.()
       setState(data)
       setLoadedKey(data == null ? undefined : key)
     }

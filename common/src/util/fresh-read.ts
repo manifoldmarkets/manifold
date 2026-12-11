@@ -66,6 +66,30 @@ export const createSharedReader = <T>(now: () => number = Date.now) => {
   }
 }
 
+/** When the state a view shows was last replaced outright: by a page load, or
+ * by a read placed after the user's own trade (lastChange for
+ * readAfterChanges). A state update that sets it passes itself as `by`, and
+ * reads it with `by` too: React can run an update twice (Strict Mode, a
+ * restarted render), and the second run must decide as the first did. */
+export type ReplaceMark = { time: number; before: number; by?: object }
+
+export const createReplaceMark = (time: number): ReplaceMark => ({
+  time,
+  before: time,
+})
+
+export const markReplaced = (mark: ReplaceMark, now: number, by?: object) => {
+  if (by && mark.by === by) return
+  mark.before = mark.time
+  mark.time = now
+  mark.by = by
+}
+
+/** When the state was last replaced, as the update `by` sees it: before its
+ * own mark. */
+export const replacedAt = (mark: ReplaceMark, by?: object) =>
+  by && mark.by === by ? mark.before : mark.time
+
 /** Reads (with read, starting no earlier than notBefore) until the result can
  * be placed after the last change that replaced the state shown outright,
  * e.g. a page load. Returns the read, and when it started.

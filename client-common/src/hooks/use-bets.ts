@@ -2,9 +2,16 @@ import { API, APIParams, APIResponse } from 'common/api/schema'
 import { maxCachedAgeMs } from 'common/api/cache'
 import { Bet, LimitBet } from 'common/bet'
 import { User } from 'common/user'
-import { createSharedReader, readAfterChanges } from 'common/util/fresh-read'
+import {
+  createReplaceMark,
+  createSharedReader,
+  markReplaced,
+  readAfterChanges,
+  replacedAt,
+} from 'common/util/fresh-read'
 import {
   asCancelled,
+  combineCopies,
   isOpenOrder,
   mergeReadBets,
   reconcileOpenOrders,
@@ -14,7 +21,10 @@ import { sortBy, uniq, uniqBy } from 'lodash'
 import { Dispatch, SetStateAction, useEffect, useRef } from 'react'
 import { useApiSubscription } from './use-api-subscription'
 import { useEffectCheckEquality } from './use-effect-check-equality'
-import { usePersistentInMemoryState } from './use-persistent-in-memory-state'
+import {
+  hasPersistentInMemoryState,
+  usePersistentInMemoryState,
+} from './use-persistent-in-memory-state'
 import { useRefreshAfterOwnTrade } from './use-refresh-after-own-trade'
 import { onOwnTrade } from '../lib/own-trades'
 
@@ -40,7 +50,14 @@ const useLiveBetUpdates = <B extends Bet>() => {
       updated.current.forEach(({ time }, id) => {
         if (time < now - LIVE_UPDATE_MEMORY_MS) updated.current.delete(id)
       })
-    bets.forEach((bet) => updated.current.set(bet.id, { time: now, bet }))
+    // Copies can arrive out of order (a cancel's broadcast holds the order as
+    // read before the cancel was queued): the fills and the close both stay.
+    bets.forEach((bet) =>
+      updated.current.set(bet.id, {
+        time: now,
+        bet: combineCopies(bet, updated.current.get(bet.id)?.bet),
+      })
+    )
   }
   // The latest copy of a bet a live update left.
   const liveCopy = (id: string) => updated.current.get(id)?.bet
@@ -325,13 +342,20 @@ export const useUnfilledBets = (
   // When a page load, or a read after the user's own trade, last replaced
   // the orders shown: a read whose floor is earlier can't be placed against
   // it.
-  const lastLoad = useRef(-Infinity)
+  const lastLoad = useRef(createReplaceMark(-Infinity))
+  // Orders restored from memory (the list mounted again) may be any age, and
+  // the live updates since are forgotten: like a page load.
+  const storeKey = `unfilled-bets-${contractId}`
+  useEffect(() => {
+    if (hasPersistentInMemoryState(storeKey))
+      markReplaced(lastLoad.current, Date.now())
+  }, [storeKey])
   useEffect(() => {
     if (enabled)
       api(params).then(
         // Reset bets instead of adding to existing, since we want to exclude those recently filled/cancelled.
         (bets) => {
-          lastLoad.current = Date.now()
+          markReplaced(lastLoad.current, Date.now())
           setBets(bets as LimitBet[])
         }
       )
@@ -381,7 +405,7 @@ export const useUnfilledBets = (
         maxAgeMs: BETS_MAX_AGE_MS,
         read: (readNotBefore) =>
           readBets(JSON.stringify(params), readNotBefore, () => api(params)),
-        lastChange: () => lastLoad.current,
+        lastChange: () => lastLoad.current.time,
       })
       if (!result) return
       const { value, startedAt } = result
@@ -394,9 +418,11 @@ export const useUnfilledBets = (
       )
         return
       lastApplied.current = { contractId: readContractId, startedAt }
+      const update = {}
       setBets((shown) => {
         // Another read applied since this one was checked may be newer.
-        if (lastLoad.current >= startedAt - BETS_MAX_AGE_MS) return shown
+        if (replacedAt(lastLoad.current, update) >= startedAt - BETS_MAX_AGE_MS)
+          return shown
         const base = shown ?? []
         const next = reconcileOpenOrders(
           base,
@@ -408,7 +434,7 @@ export const useUnfilledBets = (
         )
         // What this read set may be newer than a later read's floor: that one
         // is taken again, like after a page load.
-        if (next !== base) lastLoad.current = Date.now()
+        if (next !== base) markReplaced(lastLoad.current, Date.now(), update)
         return next
       })
     }

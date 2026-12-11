@@ -788,7 +788,7 @@ async function authFixture() {
         useRefreshBalanceAfterOwnTrade: noop,
       },
       'client-common/hooks/use-websocket-user': {
-        trackUserChanges: () => ({ since: {}, stop: noop }),
+        trackUserChanges: () => ({ latest: (user) => user, stop: noop }),
       },
       'client-common/hooks/use-api-subscription': {
         setWebsocketFirebaseUser: (user) =>

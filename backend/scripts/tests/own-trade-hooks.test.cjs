@@ -1,6 +1,8 @@
 // Mounts the position hook (web/hooks/use-saved-contract-metrics.ts) the way
 // a market page does, with its database read, live updates and the signed-in
-// user faked. Run: node --test backend/scripts/tests/own-trade-hooks.test.cjs
+// user faked; and checks how full reads of the user are ordered
+// (client-common/src/hooks/use-websocket-user.ts).
+// Run: node --test backend/scripts/tests/own-trade-hooks.test.cjs
 const assert = require('node:assert/strict')
 const { test, afterEach } = require('node:test')
 const { JSDOM } = require('./runtime/node_modules/jsdom')
@@ -242,4 +244,89 @@ test('a view mounted later keeps a row a live update set during the read it join
     const a1 = view.value.find((m) => m.answerId === 'a1')
     assert.equal(a1.payout, 20)
   }
+})
+
+test("a view mounted later takes another view's live row over its own stored one", async () => {
+  // The answer view's own storage holds an old row.
+  storage.set(
+    'contract-metrics-m1-a1-u1-saved',
+    JSON.stringify([metric('a1', 2)])
+  )
+  // The market view's mount read is out when a broadcast sets a1 to 20.
+  const whole = await mount({ contract: market() })
+  const onBroadcast = subscriptions.get('contract/m1/user-metrics/u1')
+  await act(async () => onBroadcast({ data: { metrics: [metric('a1', 20)] } }))
+  // The answer view mounts and joins that read, which holds 10.
+  const answer = await mount({ contract: market(), answerId: 'a1' })
+  await answerRead([row(metric('a1', 10))])
+  assert.equal(whole.value.find((m) => m.answerId === 'a1').payout, 20)
+  assert.deepEqual(
+    answer.value.map((m) => [m.answerId, m.payout]),
+    [['a1', 20]]
+  )
+})
+
+test('a view mounted after a resolution another view saw reads again', async () => {
+  // View A's mount read is out when the market resolves.
+  const viewA = await mount({ contract: market() })
+  await new Promise((resolve) => setTimeout(resolve, 5))
+  const resolved = { ...market(), resolution: 'a1' }
+  await viewA.rerender({ contract: resolved })
+  // View B mounts with the resolved market while that read is still out.
+  const viewB = await mount({ contract: resolved })
+  // The read from before the resolution lands, then the one after it.
+  await answerRead([row(metric('a1', 10))])
+  await answerRead([row(metric('a1', 0))])
+  for (const view of [viewA, viewB]) {
+    assert.deepEqual(view.errors, [])
+    assert.equal(view.value.find((m) => m.answerId === 'a1').payout, 0)
+  }
+})
+
+test('a summary broadcast alone during a read makes it read again', async () => {
+  // The mount read is out when another tab's multi-answer trade moves the
+  // prices and broadcasts the summary row alone.
+  const view = await mount({ contract: market() })
+  await view.rerender({ contract: market(0.6) })
+  const onBroadcast = subscriptions.get('contract/m1/user-metrics/u1')
+  await act(async () => onBroadcast({ data: { metrics: [metric(null, 50)] } }))
+  // The read holds the answer rows from before that trade: it's taken again.
+  await answerRead([row(metric('a1', 10)), row(metric('a2', 5))])
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.equal(reads.length, 1)
+  await answerRead([row(metric('a1', 30)), row(metric('a2', 20))])
+  const summary = view.value.find((m) => m.answerId === null)
+  assert.equal(summary.payout, 50)
+})
+
+test('a user read in full after another is the base, so a field it lacks stays cleared', async () => {
+  const websocketUser = load(
+    'client-common/src/hooks/use-websocket-user.ts',
+    {
+      react: React,
+      lodash,
+      './use-api-subscription': { useApiSubscription },
+      './use-event': useEvent,
+      'common/supporter-config': { SUPPORTER_ENTITLEMENT_IDS: [] },
+    },
+    globals
+  )
+  const read = (user) => () => Promise.resolve({ entitlements: [], ...user })
+  const { refreshUserEntitlements, trackUserChanges } = websocketUser
+  // A sign-in's read, then a reload after a trade that sees a temporary
+  // override, then one that sees it cleared.
+  const changes = trackUserChanges('u1')
+  const signIn = await refreshUserEntitlements(
+    'u1',
+    read({ id: 'u1', balance: 1 })
+  )
+  await refreshUserEntitlements(
+    'u1',
+    read({ id: 'u1', balance: 2, prizeEligibility: 'override' })
+  )
+  await refreshUserEntitlements('u1', read({ id: 'u1', balance: 3 }))
+  const user = changes.latest(signIn)
+  changes.stop()
+  assert.equal(user.balance, 3)
+  assert.equal('prizeEligibility' in user, false)
 })
