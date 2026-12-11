@@ -25,7 +25,10 @@ import {
   hasPersistentInMemoryState,
   usePersistentInMemoryState,
 } from './use-persistent-in-memory-state'
-import { useRefreshAfterOwnTrade } from './use-refresh-after-own-trade'
+import {
+  useIsMountedRef,
+  useRefreshAfterOwnTrade,
+} from './use-refresh-after-own-trade'
 import { onOwnTrade } from '../lib/own-trades'
 
 // How much older than its request a read of bets can be: the CDN and the
@@ -52,12 +55,12 @@ const useLiveBetUpdates = <B extends Bet>() => {
       })
     // Copies can arrive out of order (a cancel's broadcast holds the order as
     // read before the cancel was queued): the fills and the close both stay.
-    bets.forEach((bet) =>
-      updated.current.set(bet.id, {
-        time: now,
-        bet: combineCopies(bet, updated.current.get(bet.id)?.bet),
-      })
-    )
+    // Returns the combined copies.
+    return bets.map((bet) => {
+      const combined = combineCopies(bet, updated.current.get(bet.id)?.bet)
+      updated.current.set(bet.id, { time: now, bet: combined })
+      return combined
+    })
   }
   // The latest copy of a bet a live update left.
   const liveCopy = (id: string) => updated.current.get(id)?.bet
@@ -139,6 +142,7 @@ export const useContractBets = (
   const liveUpdates = useLiveBetUpdates<Bet>()
   const shownKey = useRef(optionsKey)
   shownKey.current = optionsKey
+  const mounted = useIsMountedRef()
 
   useApiSubscription({
     topics: [`contract/${contractId}/new-bet`],
@@ -199,7 +203,8 @@ export const useContractBets = (
       )
       // Copies are ordered by how far along they are, so a read landing
       // after a newer one can't roll a bet back.
-      if (shownKey.current !== key || isTooOld(startedAt)) return
+      if (!mounted.current || shownKey.current !== key || isTooOld(startedAt))
+        return
       setNewBets((currentBets) =>
         mergeReadBets(
           currentBets,
@@ -364,6 +369,7 @@ export const useUnfilledBets = (
   const liveUpdates = useLiveBetUpdates<LimitBet>()
   const shownContractId = useRef(contractId)
   shownContractId.current = contractId
+  const mounted = useIsMountedRef()
   // The newest read applied, so an older one landing later is dropped.
   const lastApplied = useRef({ contractId: '', startedAt: -Infinity })
 
@@ -371,9 +377,9 @@ export const useUnfilledBets = (
     enabled,
     topics: [`contract/${contractId}/orders`],
     onBroadcast: ({ data }) => {
-      const bets = data.bets as LimitBet[]
-      liveUpdates.record(bets)
-      addBets(bets)
+      // As combined with the copies known: a late broadcast can't reopen an
+      // order a cancel's reply closed.
+      addBets(liveUpdates.record(data.bets as LimitBet[]))
     },
   })
 
@@ -411,6 +417,7 @@ export const useUnfilledBets = (
       const { value, startedAt } = result
       const applied = lastApplied.current
       if (
+        !mounted.current ||
         shownContractId.current !== readContractId ||
         isTooOld(startedAt) ||
         (applied.contractId === readContractId &&
@@ -418,9 +425,12 @@ export const useUnfilledBets = (
       )
         return
       lastApplied.current = { contractId: readContractId, startedAt }
+      // Marked now, before the update runs: a read checked after this one
+      // lands is taken again, even if React hasn't run this update yet.
       const update = {}
+      markReplaced(lastLoad.current, Date.now(), update)
       setBets((shown) => {
-        // Another read applied since this one was checked may be newer.
+        // A page load since this one was checked may be newer.
         if (replacedAt(lastLoad.current, update) >= startedAt - BETS_MAX_AGE_MS)
           return shown
         const base = shown ?? []
@@ -432,9 +442,6 @@ export const useUnfilledBets = (
           // A full page may leave orders out: then none are removed.
           value.length < NON_POINTS_BETS_LIMIT
         )
-        // What this read set may be newer than a later read's floor: that one
-        // is taken again, like after a page load.
-        if (next !== base) markReplaced(lastLoad.current, Date.now(), update)
         return next
       })
     }

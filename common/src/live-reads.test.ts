@@ -6,7 +6,6 @@ import {
   MarketChanges,
   mergeMarketRead,
   mergeReadBets,
-  newestCopy,
   noMarketChanges,
   reconcileOpenOrders,
 } from './live-reads'
@@ -44,7 +43,7 @@ const live =
   (id: string) =>
     copies.find((copy) => copy.id === id)
 
-describe('isFurther and newestCopy', () => {
+describe('isFurther', () => {
   it('orders copies of an order by how far along they are', () => {
     const open = order('o', 1, [10])
     const filledMore = order('o', 1, [10, 20])
@@ -53,12 +52,6 @@ describe('isFurther and newestCopy', () => {
     expect(isFurther(open, filledMore)).toBe(false)
     expect(isFurther(cancelled, filledMore)).toBe(true)
     expect(isFurther(open, open)).toBe(false)
-  })
-
-  it('keeps the first copy on a tie', () => {
-    const a = order('o', 1, [10])
-    const b = order('o', 1, [10])
-    expect(newestCopy(a, b, undefined)).toBe(a)
   })
 })
 
@@ -94,6 +87,15 @@ describe('mergeReadBets', () => {
   it('returns the same list when the read adds nothing', () => {
     const shown = [bet('a', 1), bet('b', 2)]
     expect(mergeReadBets(shown, [bet('a', 1), bet('b', 2)], none)).toBe(shown)
+  })
+
+  it("takes a read's fill that a cancel shown lacks", () => {
+    // The cancel's broadcast holds the order as read before the cancel was
+    // queued; the read saw a fill that landed before it.
+    const shown = [order('o', 1, [10], { isCancelled: true })]
+    const [merged] = mergeReadBets(shown, [order('o', 1, [10, 20])], none)
+    expect(merged.fills).toHaveLength(2)
+    expect(merged.isCancelled).toBe(true)
   })
 })
 
@@ -170,6 +172,15 @@ describe('reconcileOpenOrders', () => {
     const shown = [order('a', 1), order('b', 2)]
     const read = [order('a', 1), order('b', 2)]
     expect(reconcileOpenOrders(shown, read, none, now)).toBe(shown)
+  })
+})
+
+describe('reconcileOpenOrders with closed live copies', () => {
+  it('drops an order shown open that a live copy closed', () => {
+    // A late fill broadcast showed the order again after its cancel.
+    const shown = [order('o', 1, [10])]
+    const closed = order('o', 1, [10], { isCancelled: true })
+    expect(reconcileOpenOrders(shown, [], live(closed), 0)).toEqual([])
   })
 })
 

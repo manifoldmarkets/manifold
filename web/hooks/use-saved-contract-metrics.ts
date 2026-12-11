@@ -12,9 +12,11 @@ import { useUser } from './use-user'
 import { isEqual, uniqBy } from 'lodash'
 import { useBatchedGetter } from 'client-common/hooks/use-batched-getter'
 import { queryHandlers } from 'web/lib/supabase/batch-query-handlers'
-import { useRefreshAfterOwnTrade } from 'client-common/hooks/use-refresh-after-own-trade'
+import {
+  useIsMountedRef,
+  useRefreshAfterOwnTrade,
+} from 'client-common/hooks/use-refresh-after-own-trade'
 import { createSharedReader, readAfterChanges } from 'common/util/fresh-read'
-import { lastOwnTradeTime } from 'client-common/lib/own-trades'
 
 export const useSavedContractMetrics = (
   contract: Contract,
@@ -66,9 +68,8 @@ const ownRows = (
 // The rows live updates set, and when, by user and market, then by
 // metricKey: a read is placed against them row by row, so updates to other
 // answers don't hold it back. Shared by the views, so one mounted later takes
-// a row another view stored before it.
-// Also when a live update last set a summary row alone, with none of the
-// answer rows it's built from.
+// a row another view stored before it. Also when a live update last set a
+// market's summary row alone, with none of the answer rows it's built from.
 type LiveRow = { time: number; row: ContractMetric }
 type LiveMarketRows = { rows: Map<string, LiveRow>; summaryAlone: number }
 const liveRows = new Map<string, LiveMarketRows>()
@@ -77,7 +78,8 @@ const LIVE_ROW_MEMORY_MS = 120_000
 const recordLiveRows = (
   userId: string,
   contractId: string,
-  rows: ContractMetric[]
+  rows: ContractMetric[],
+  summaryAlone: boolean
 ) => {
   const time = Date.now()
   const forgotten = time - LIVE_ROW_MEMORY_MS
@@ -94,30 +96,12 @@ const recordLiveRows = (
     summaryAlone: -Infinity,
   }
   rows.forEach((row) => market.rows.set(metricKey(row), { time, row }))
-  if (rows.every((row) => row.answerId == null)) market.summaryAlone = time
+  if (summaryAlone) market.summaryAlone = time
   liveRows.set(marketKey, market)
 }
 
-// Per market, the resolution last seen and when, so a view mounted after it
-// doesn't take a read from before it.
-const resolutionsSeen = new Map<
-  string,
-  { resolution: string | undefined; time: number }
->()
-const resolutionTime = (contractId: string, resolution: string | undefined) => {
-  const seen = resolutionsSeen.get(contractId)
-  if (seen && seen.resolution === resolution) return seen.time
-  // The first seen counts as long ago: no view could have read before it.
-  const time = seen ? Date.now() : -Infinity
-  resolutionsSeen.delete(contractId)
-  resolutionsSeen.set(contractId, { resolution, time })
-  // The oldest markets go first.
-  if (resolutionsSeen.size > 500)
-    resolutionsSeen.delete(resolutionsSeen.keys().next().value as string)
-  return time
-}
-
-// A user's rows for a market, read once for all the views that show them.
+// A user's rows for a market, read once for all the views that refresh them
+// after a trade.
 const readMyMetrics = createSharedReader<ContractMetric[]>()
 const fetchMyMetrics = async (userId: string, contractId: string) => {
   const { data, error } = await db
@@ -178,7 +162,13 @@ export const useAllSavedContractMetrics = (
   // The newest read applied, so an older one landing later is dropped.
   const lastApplied = useRef({ key: '', startedAt: -Infinity })
 
-  const refreshMyMetrics = useEvent(async (notBefore = Date.now()) => {
+  const mounted = useIsMountedRef()
+
+  // A refresh after a trade takes a read started no earlier than notBefore,
+  // shared by the views. Without notBefore (a load), the view reads alone,
+  // from now: what it restored from storage may be newer than any read in
+  // flight (another tab may have stored it).
+  const refreshMyMetrics = useEvent(async (notBefore?: number) => {
     if (!userId) return
     const contractId = contract.id
     const readAnswerId = answerId
@@ -192,14 +182,21 @@ export const useAllSavedContractMetrics = (
       'answers' in contract
         ? liveRows.get(`${userId}-${contractId}`)?.summaryAlone ?? -Infinity
         : -Infinity
+    const fetchRows = () => fetchMyMetrics(userId, contractId)
     const result = await readAfterChanges({
-      notBefore,
+      notBefore: notBefore ?? -Infinity,
       // This read skips the CDN.
       maxAgeMs: 0,
-      read: (readNotBefore) =>
-        readMyMetrics(`${userId}-${contractId}`, readNotBefore, () =>
-          fetchMyMetrics(userId, contractId)
-        ),
+      read: async (readNotBefore) => {
+        if (notBefore !== undefined)
+          return readMyMetrics(
+            `${userId}-${contractId}`,
+            readNotBefore,
+            fetchRows
+          )
+        const startedAt = Date.now()
+        return { value: await fetchRows(), startedAt }
+      },
       lastChange: liveSummaryTime,
     })
     if (!result) return
@@ -210,6 +207,7 @@ export const useAllSavedContractMetrics = (
     const now = shown.current
     const applied = lastApplied.current
     if (
+      !mounted.current ||
       now.userId !== userId ||
       now.contract.id !== contractId ||
       now.answerId !== readAnswerId ||
@@ -246,15 +244,8 @@ export const useAllSavedContractMetrics = (
   })
 
   // For some reason all of the deps trigger this effect the very first time the bet summary is rendered
-  // A load, not a trade: a read in flight will do, so the views mounted
-  // together share one, unless it started before the user's last trade on the
-  // market or before a resolution a view saw.
   useEffect(() => {
-    const notBefore = Math.max(
-      resolutionTime(contract.id, contract.resolution),
-      lastOwnTradeTime(contract.id) ?? -Infinity
-    )
-    refreshMyMetrics(notBefore).catch(console.error)
+    refreshMyMetrics().catch(console.error)
   }, [user?.id, contract.id, answerId, contract.resolution])
 
   // The trade is committed before its reply, and this read skips the CDN.
@@ -269,8 +260,15 @@ export const useAllSavedContractMetrics = (
         m.userId === userId &&
         (!answerId || m.answerId === answerId)
       const metrics = newMetrics.filter(belongsNow) as ContractMetric[]
-      if (userId && metrics.length > 0)
-        recordLiveRows(userId, contract.id, metrics)
+      // The summary alone, judged before the answer filter: an answer's view
+      // must know of it too.
+      const forMarket = newMetrics.filter(
+        (m) => m.contractId === contract.id && m.userId === userId
+      )
+      const summaryAlone =
+        forMarket.length > 0 && forMarket.every((m) => m.answerId == null)
+      if (userId && (metrics.length > 0 || summaryAlone))
+        recordLiveRows(userId, contract.id, metrics, summaryAlone)
       if (metrics.length > 0)
         // On top of the latest rows, so broadcasts landing before a render
         // don't undo each other.

@@ -25,20 +25,10 @@ export const isFurther = (a: Bet, b: Bet) => {
   return false
 }
 
-/** The newest of copies of a bet: the one furthest along, else the first. */
-export const newestCopy = <B extends Bet>(
-  first: B,
-  ...others: (B | undefined)[]
-): B =>
-  others.reduce<B>(
-    (newest, other) => (other && isFurther(other, newest) ? other : newest),
-    first
-  )
-
-/** The bets shown, with a read's bets added and its further-along copies
- * taken. A bet the view doesn't show takes the newest of the read's copy and
- * the copy a live update left (liveCopy), e.g. a fill broadcast for an order
- * whose placement was missed. */
+/** The bets shown, with a read's bets added and the fills and closes it
+ * knows of taken (combineCopies). A bet the view doesn't show also takes the
+ * copy a live update left (liveCopy), e.g. a fill broadcast for an order whose
+ * placement was missed. */
 export const mergeReadBets = <B extends Bet>(
   shown: B[],
   read: B[],
@@ -47,8 +37,9 @@ export const mergeReadBets = <B extends Bet>(
   const shownById = new Map(shown.map((bet) => [bet.id, bet]))
   const updates = read.flatMap((bet) => {
     const current = shownById.get(bet.id)
-    if (current) return isFurther(bet, current) ? [bet] : []
-    return [newestCopy(bet, liveCopy(bet.id))]
+    if (!current) return [combineCopies(bet, liveCopy(bet.id))]
+    const combined = combineCopies(current, bet)
+    return combined === current ? [] : [combined]
   })
   if (!updates.length) return shown
   return sortBy(uniqBy([...updates, ...shown], 'id'), 'createdTime')
@@ -60,12 +51,12 @@ export const isOpenOrder = (bet: LimitBet, now: number) =>
 /** The open orders to show after a read of them, taken after any page load
  * that could be newer (see readAfterChanges).
  *
- * An order in both is the copy further along. One only the read has is new,
- * unless a live update closed it: the newest copy wins. One only shown is
- * closed, since the read holds a later state, unless a live update placed or
- * changed it at or after the floor (liveSince): it may be newer than the
- * read. A read that may be cut short by its limit (complete false) removes
- * nothing. */
+ * Copies of an order combine (combineCopies): the most fills, closed if any
+ * copy is. One only the read has is new, unless a live update closed it. One
+ * only shown is closed, since the read holds a later state, unless a live
+ * update placed or changed it at or after the floor (liveSince): it may be
+ * newer than the read. A read that may be cut short by its limit (complete
+ * false) removes nothing. */
 export const reconcileOpenOrders = (
   shown: LimitBet[],
   read: LimitBet[],
@@ -82,11 +73,13 @@ export const reconcileOpenOrders = (
     const live = liveSince(id)
     const bet = current
       ? fromRead
-        ? newestCopy(current, fromRead)
-        : live || !complete
-        ? current
-        : undefined
-      : fromRead && newestCopy(fromRead, live)
+        ? combineCopies(combineCopies(current, fromRead), live)
+        : live
+        ? combineCopies(current, live)
+        : complete
+        ? undefined
+        : current
+      : fromRead && combineCopies(fromRead, live)
     return bet && isOpenOrder(bet, now) ? [bet] : []
   })
   const unchanged =

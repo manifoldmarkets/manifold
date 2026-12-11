@@ -219,7 +219,11 @@ export function useLiveContractWithStatus<C extends Contract = Contract>(
       // flight: its setter would store this one under the other's key.
       if (!result || !read || viewing.current !== marketId) return
       const floor = result.startedAt - MARKET_READ_MAX_AGE_MS
+      // What the read sets may be newer than another read's floor: that one
+      // is taken again, like after a page load. Marked now, before the update
+      // runs, so a read checked after this one lands sees it.
       const update = {}
+      markReplaced(replaced.current, Date.now(), update)
       setOurs((shown) => {
         if (!shown || read.id !== shown.id) return shown
         const merged = mergeMarketRead(shown, read as C, floor, {
@@ -227,11 +231,7 @@ export function useLiveContractWithStatus<C extends Contract = Contract>(
           all: replacedAt(replaced.current, update),
         })
         // Unchanged, the market keeps its identity.
-        if (!merged || merged === shown) return shown
-        // What the read set may be newer than another read's floor: that one
-        // is taken again, like after a page load.
-        markReplaced(replaced.current, Date.now(), update)
-        return merged
+        return !merged || merged === shown ? shown : merged
       })
     }
   )

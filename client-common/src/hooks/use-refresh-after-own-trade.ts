@@ -1,7 +1,8 @@
-import { useEffect } from 'react'
+import { useEffect, useRef } from 'react'
 
 import { createTradeRefreshTimer } from 'common/util/own-trade-schedule'
 import { useEvent } from './use-event'
+import { useSafeLayoutEffect } from './use-safe-layout-effect'
 import { lastOwnTradeTime, onOwnTrade } from '../lib/own-trades'
 
 // A trade's own broadcasts normally land within this time of its reply. A
@@ -46,4 +47,19 @@ export const useRefreshAfterOwnTrade = (
       timer.dispose()
     }
   }, [contractId, maxCachedAgeMs])
+}
+
+/** Whether the view is mounted, for a refresh landing after it unmounts: its
+ * state setter can still write the state it persists (React can run an
+ * update at once), which a later mount restores. Cleared in the same commit
+ * that unmounts the view. */
+export const useIsMountedRef = () => {
+  const mounted = useRef(false)
+  useSafeLayoutEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
+  return mounted
 }

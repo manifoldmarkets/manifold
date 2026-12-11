@@ -54,6 +54,7 @@ const refreshAfterOwnTrade = load(
     react: React,
     'common/util/own-trade-schedule': schedule,
     './use-event': useEvent,
+    './use-safe-layout-effect': { useSafeLayoutEffect: React.useLayoutEffect },
     '../lib/own-trades': ownTrades,
   },
   globals
@@ -72,9 +73,18 @@ const fakeDb = {
     return query
   },
 }
+// Answers every read out.
 const answerRead = async (rows) => {
   await act(async () => {
     reads.splice(0).forEach((resolve) => resolve({ data: rows, error: null }))
+  })
+}
+// Answers the read made index-th of those still out, oldest first: each view
+// reads alone, and what it gets depends on when it read.
+const answerReadAt = async (index, rows) => {
+  await act(async () => {
+    const [resolve] = reads.splice(index, 1)
+    resolve({ data: rows, error: null })
   })
 }
 
@@ -232,51 +242,56 @@ test('two live updates before a render both stay', async () => {
   assert.equal(payouts.a2, 30)
 })
 
-test('a view mounted later keeps a row a live update set during the read it joins', async () => {
+test('a view mounted later reads alone, and a read from before a live update keeps its row', async () => {
   // View A's mount read is still out when a broadcast sets a1 to 20.
   const viewA = await mount({ contract: market() })
   const onBroadcast = subscriptions.get('contract/m1/user-metrics/u1')
   await act(async () => onBroadcast({ data: { metrics: [metric('a1', 20)] } }))
-  // View B restores 20 from storage and joins A's read, which holds 10.
+  // View B makes its own read: what it restored from storage may be newer
+  // than A's read (another tab may have stored it).
   const viewB = await mount({ contract: market() })
-  await answerRead([row(metric('a1', 10))])
+  assert.equal(reads.length, 2)
+  // B's read, made after the update, holds it; A's, from before, doesn't.
+  await answerReadAt(1, [row(metric('a1', 20))])
+  await answerReadAt(0, [row(metric('a1', 10))])
   for (const view of [viewA, viewB]) {
     const a1 = view.value.find((m) => m.answerId === 'a1')
     assert.equal(a1.payout, 20)
   }
 })
 
-test("a view mounted later takes another view's live row over its own stored one", async () => {
-  // The answer view's own storage holds an old row.
-  storage.set(
-    'contract-metrics-m1-a1-u1-saved',
-    JSON.stringify([metric('a1', 2)])
-  )
-  // The market view's mount read is out when a broadcast sets a1 to 20.
-  const whole = await mount({ contract: market() })
+test('an answer view hears of a summary broadcast alone during its read', async () => {
+  const view = await mount({ contract: market(), answerId: 'a1' })
   const onBroadcast = subscriptions.get('contract/m1/user-metrics/u1')
-  await act(async () => onBroadcast({ data: { metrics: [metric('a1', 20)] } }))
-  // The answer view mounts and joins that read, which holds 10.
-  const answer = await mount({ contract: market(), answerId: 'a1' })
-  await answerRead([row(metric('a1', 10))])
-  assert.equal(whole.value.find((m) => m.answerId === 'a1').payout, 20)
+  // Another tab's multi-answer trade broadcasts the summary row alone: the
+  // answer rows the read holds may be from before it.
+  await act(async () => onBroadcast({ data: { metrics: [metric(null, 50)] } }))
+  // A read started in the same millisecond as the update could miss it, so
+  // it would be taken again too.
+  await new Promise((resolve) => setTimeout(resolve, 5))
+  await answerRead([row(metric('a1', 10)), row(metric('a2', 5))])
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.equal(reads.length, 1)
+  await answerRead([row(metric('a1', 30)), row(metric('a2', 20))])
   assert.deepEqual(
-    answer.value.map((m) => [m.answerId, m.payout]),
-    [['a1', 20]]
+    view.value.map((m) => [m.answerId, m.payout]),
+    [['a1', 30]]
   )
 })
 
-test('a view mounted after a resolution another view saw reads again', async () => {
+test('a read from before a resolution landing last is dropped', async () => {
   // View A's mount read is out when the market resolves.
   const viewA = await mount({ contract: market() })
   await new Promise((resolve) => setTimeout(resolve, 5))
   const resolved = { ...market(), resolution: 'a1' }
   await viewA.rerender({ contract: resolved })
-  // View B mounts with the resolved market while that read is still out.
+  // View B mounts with the resolved market. Each view reads after it.
   const viewB = await mount({ contract: resolved })
-  // The read from before the resolution lands, then the one after it.
-  await answerRead([row(metric('a1', 10))])
-  await answerRead([row(metric('a1', 0))])
+  assert.equal(reads.length, 3)
+  // The reads after the resolution land first, then the one from before it.
+  await answerReadAt(2, [row(metric('a1', 0))])
+  await answerReadAt(1, [row(metric('a1', 0))])
+  await answerReadAt(0, [row(metric('a1', 10))])
   for (const view of [viewA, viewB]) {
     assert.deepEqual(view.errors, [])
     assert.equal(view.value.find((m) => m.answerId === 'a1').payout, 0)
@@ -290,6 +305,7 @@ test('a summary broadcast alone during a read makes it read again', async () => 
   await view.rerender({ contract: market(0.6) })
   const onBroadcast = subscriptions.get('contract/m1/user-metrics/u1')
   await act(async () => onBroadcast({ data: { metrics: [metric(null, 50)] } }))
+  await new Promise((resolve) => setTimeout(resolve, 5))
   // The read holds the answer rows from before that trade: it's taken again.
   await answerRead([row(metric('a1', 10)), row(metric('a2', 5))])
   await new Promise((resolve) => setTimeout(resolve, 20))
