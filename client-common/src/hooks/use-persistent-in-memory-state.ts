@@ -106,16 +106,18 @@ export const useKeyedPersistentInMemoryState = <T>(
 }
 
 /** Updates what's stored under key, if anything, from its latest value. Views
- * of the key take it up when they next restore it. */
+ * of the key take it up when they next restore it. Whether anything was
+ * stored. */
 export const updatePersistentInMemoryState = <T>(
   key: string,
   update: (value: T) => T
 ) => {
   const raw: string | undefined = store[key]
-  if (raw === undefined) return
+  if (raw === undefined) return false
   const value = safeJsonParse(raw) as T
   const next = update(value)
   if (!Object.is(next, value)) store[key] = JSON.stringify(next)
+  return true
 }
 
 // Whether a state is stored under key, so a hook mounting with it restores it.

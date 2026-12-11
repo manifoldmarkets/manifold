@@ -337,8 +337,10 @@ export function AuthProvider(props: {
   // the listener can still hold the previous account; applying it would put
   // that account back over the new one (and toast the balance difference as a
   // payment).
-  // The last balance change toasted: from which user, to what balances.
-  const lastToast = useRef<{
+  // The balances last taken, and the user shown when they were: until that
+  // user is replaced, later copies (taken before the next commit) change the
+  // balances from these, not from the user shown.
+  const lastTaken = useRef<{
     from: User
     balance: number
     cashBalance: number
@@ -352,23 +354,19 @@ export function AuthProvider(props: {
       !isSignedInNow(user.id)
     )
       return
-    const balanceChange = liveUser.balance - user.balance
-    const cashBalanceChange = liveUser.cashBalance - user.cashBalance
-    // Once per change: the read's callback and the sync below can both see
-    // the same one before the context's user is updated.
-    const toasted = lastToast.current
-    const shown =
-      toasted?.from === user &&
-      toasted.balance === liveUser.balance &&
-      toasted.cashBalance === liveUser.cashBalance
-    if ((balanceChange > 0 || cashBalanceChange > 0) && !shown) {
-      lastToast.current = {
-        from: user,
-        balance: liveUser.balance,
-        cashBalance: liveUser.cashBalance,
-      }
-      showToast(balanceChange, cashBalanceChange)
+    const taken = lastTaken.current
+    const base = taken?.from === user ? taken : user
+    // Once per change: the read's callback and the sync below can both take
+    // the same copy before the context's user is updated.
+    const balanceChange = liveUser.balance - base.balance
+    const cashBalanceChange = liveUser.cashBalance - base.cashBalance
+    lastTaken.current = {
+      from: user,
+      balance: liveUser.balance,
+      cashBalance: liveUser.cashBalance,
     }
+    if (balanceChange > 0 || cashBalanceChange > 0)
+      showToast(balanceChange, cashBalanceChange)
     setUser(liveUser)
   })
   // Each full read the listener makes is taken too, even one that changed
@@ -377,7 +375,9 @@ export function AuthProvider(props: {
   const listenUser = useWebsocketUser(uid ?? undefined, true, takeLiveUser)
   // A trade's balance change shows even if its broadcast never arrives.
   useRefreshBalanceAfterOwnTrade(uid ?? undefined)
-  useEffectCheckEquality(() => {
+  // Every new copy, even one equal to the copy before: the context can hold a
+  // different one since (e.g. from an own-trade reload).
+  useEffect(() => {
     takeLiveUser(listenUser)
   }, [authLoaded, listenUser])
 

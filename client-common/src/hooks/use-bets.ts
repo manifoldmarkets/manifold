@@ -95,35 +95,50 @@ const isTooOld = (startedAt: number) =>
 // (a broadcast that arrives late, a cached page load) is older. Shared by the
 // views, so one mounted since knows them too.
 const closedOrders = new Map<string, number>()
-// The open orders views mounted, told when an order is learnt closed: one may
-// show it.
-const closedListeners = new Set<() => void>()
-const recordClosed = (ids: string[]) => {
-  if (!ids.length) return
+// Where a market's open orders are stored (useUnfilledBets).
+const unfilledBetsKey = (contractId: string) => `unfilled-bets-${contractId}`
+// The open orders views mounted, by market, told when one of its orders is
+// learnt closed: one may show it.
+const closedListeners = new Map<string, Set<() => void>>()
+// Drops the orders known closed from a market's stored orders, as last
+// stored (any view may have stored them), once for its views.
+const dropClosedStored = (contractId: string) =>
+  updatePersistentInMemoryState<LimitBet[] | undefined>(
+    unfilledBetsKey(contractId),
+    (stored) => stored && stillOpen(stored, Date.now())
+  )
+const recordClosed = (orders: Pick<Bet, 'id' | 'contractId'>[]) => {
+  if (!orders.length) return
   const now = liveNow()
   closedOrders.forEach((time, id) => {
     if (time < now - LIVE_UPDATE_MEMORY_MS) closedOrders.delete(id)
   })
-  const learnt = ids.some((id) => !closedOrders.has(id))
-  ids.forEach((id) => closedOrders.set(id, now))
+  // The markets with an order learnt closed just now.
+  const learnt = uniq(
+    orders
+      .filter((order) => !closedOrders.has(order.id))
+      .map((order) => order.contractId)
+  )
+  orders.forEach((order) => closedOrders.set(order.id, now))
   // After the update that learnt it, which can run while React renders.
-  if (learnt)
+  if (learnt.length)
     Promise.resolve().then(() =>
-      closedListeners.forEach((listener) => listener())
+      learnt.forEach((contractId) => {
+        dropClosedStored(contractId)
+        closedListeners.get(contractId)?.forEach((listener) => listener())
+      })
     )
 }
 // A cancel's reply closes its orders, whether or not a view of them is
 // mounted to hear it.
-onOwnTrade((trade) => recordClosed((trade.bets ?? []).map((bet) => bet.id)))
+onOwnTrade((trade) => recordClosed(trade.bets ?? []))
 const isClosed = (bet: Bet) => !!(bet.isFilled || bet.isCancelled)
 /** Orders a list of bets holds filled or cancelled (a read, a load or a
  * broadcast, e.g. a page of trade history): closed, whatever an open orders
  * list's cached read holds. */
 export const recordClosedOrders = (bets: Bet[]) =>
   recordClosed(
-    bets
-      .filter((bet) => bet.limitProb !== undefined && isClosed(bet))
-      .map((bet) => bet.id)
+    bets.filter((bet) => bet.limitProb !== undefined && isClosed(bet))
   )
 // The orders shown with the fills a load's copies of them hold (an order
 // only moves forward: combineCopies), still open. The same array if none
@@ -243,18 +258,17 @@ export const useContractBets = (
     enabled,
   })
 
-  listenToOrderUpdates(
-    contractId,
-    // Filtered as updated: a filter can depend on a bet's progress (e.g.
-    // open orders only).
-    (update) =>
-      setNewBets((currentBets) => {
-        const next = typeof update === 'function' ? update(currentBets) : update
-        return next.every(listed) ? next : next.filter(listed)
-      }),
-    enabled,
-    liveUpdates.record
+  // Filtered as updated: a filter can depend on a bet's progress (e.g. open
+  // orders only). For the options shown (useEvent), as addBets: the
+  // subscription outlives a change of options on the same market (e.g.
+  // another account's trades).
+  const updateListed = useEvent((update: SetStateAction<Bet[]>) =>
+    setNewBets((currentBets) => {
+      const next = typeof update === 'function' ? update(currentBets) : update
+      return next.every(listed) ? next : next.filter(listed)
+    })
   )
+  listenToOrderUpdates(contractId, updateListed, enabled, liveUpdates.record)
 
   // The user's own cancelled order shows at once, from the cancel's reply.
   // Listened to from the commit that shows the list, so a reply landing
@@ -342,7 +356,7 @@ export const listenToOrderUpdates = (
       const betUpdates = msg.data.bets as LimitBet[]
       // Shared with the open orders lists (one mounted later included): a
       // cached read can still hold the order open.
-      recordClosed(betUpdates.filter(isClosed).map((bet) => bet.id))
+      recordClosed(betUpdates.filter(isClosed))
       const updates: Bet[] = onUpdates?.(betUpdates) || betUpdates
       const updatesById = new Map(updates.map((bet) => [bet.id, bet]))
       setNewBets((currentBets) => {
@@ -450,7 +464,7 @@ export const useUnfilledBets = (
   // Keyed: a read or live update landing just after the view moves to
   // another market goes into that market's stored orders, not the previous
   // market's.
-  const storeKey = `unfilled-bets-${contractId}`
+  const storeKey = unfilledBetsKey(contractId)
   // When a page load, or a read after the user's own trade, last replaced
   // the orders shown: a read whose floor is earlier can't be placed against
   // it.
@@ -470,18 +484,33 @@ export const useUnfilledBets = (
   const addBets = useEvent((newBets: LimitBet[]) => {
     const ours = newBets.filter((bet) => bet.contractId === contractId)
     if (!ours.length) return
-    setBets((bets, fromStore) => {
-      // Orders taken from memory, which another view may have stored: like a
-      // restore, so a read from before can't remove one this view never
-      // loaded.
-      if (fromStore) markReplaced(lastLoad.current, liveNow())
+    const add = (bets: LimitBet[] | undefined) => {
       const shownById = new Map((bets ?? []).map((bet) => [bet.id, bet]))
       const added = ours.map((bet) => combineCopies(bet, shownById.get(bet.id)))
       return stillOpen(
         sortBy(uniqBy([...added, ...(bets ?? [])], 'id'), 'createdTime'),
         Date.now()
       )
-    })
+    }
+    // Into the market's stored orders as last stored (another view may have
+    // stored since this one did: a copy is combined with the one there, so
+    // the views can add the same update in any order), and into what this
+    // view shows, without storing its list over those. With nothing stored
+    // yet, this view's list is.
+    const inStore = updatePersistentInMemoryState<LimitBet[] | undefined>(
+      storeKey,
+      add
+    )
+    setBets(
+      (bets, fromStore) => {
+        // Orders taken from memory, which another view may have stored: like
+        // a restore, so a read from before can't remove one this view never
+        // loaded.
+        if (fromStore) markReplaced(lastLoad.current, liveNow())
+        return add(bets)
+      },
+      { local: inStore }
+    )
   })
 
   const isPageVisible = useIsPageVisible()
@@ -497,17 +526,14 @@ export const useUnfilledBets = (
     markReplaced(lastLoad.current, liveNow())
     setBets((shown) => shown && stillOpen(shown, Date.now()))
   }, [storeKey])
-  // An order learnt closed elsewhere (e.g. by the user's trades list) goes:
-  // from the market's stored orders, as last stored (another view may have
-  // stored since this one did), and from what this view shows, without
-  // storing its list over those. Listened to from the commit that shows the
-  // orders, and checked then: one learnt before effects run isn't missed.
+  // An order learnt closed elsewhere (e.g. by the user's trades list) goes
+  // from what this view shows, without storing its list over the market's
+  // stored orders (another view may have stored since this one did): those
+  // drop it once, as last stored (recordClosed). Listened to from the commit
+  // that shows the orders, and checked then: one learnt before effects run
+  // isn't missed.
   useSafeLayoutEffect(() => {
-    const listener = () => {
-      updatePersistentInMemoryState<LimitBet[] | undefined>(
-        storeKey,
-        (stored) => stored && stillOpen(stored, Date.now())
-      )
+    const listener = () =>
       setBets(
         (shown, fromStore) => {
           if (fromStore) markReplaced(lastLoad.current, liveNow())
@@ -515,13 +541,18 @@ export const useUnfilledBets = (
         },
         { local: true }
       )
-    }
     // One learnt since this render, if any: only then, as an update here
     // runs effects early.
-    if (bets && stillOpen(bets, Date.now()) !== bets) listener()
-    closedListeners.add(listener)
+    if (bets && stillOpen(bets, Date.now()) !== bets) {
+      dropClosedStored(contractId)
+      listener()
+    }
+    const listeners = closedListeners.get(contractId) ?? new Set()
+    closedListeners.set(contractId, listeners)
+    listeners.add(listener)
     return () => {
-      closedListeners.delete(listener)
+      listeners.delete(listener)
+      if (!listeners.size) closedListeners.delete(contractId)
     }
   }, [storeKey])
   const liveUpdates = useLiveBetUpdates<LimitBet>()
@@ -596,7 +627,7 @@ export const useUnfilledBets = (
       // As combined with the copies known: a late broadcast can't reopen an
       // order a cancel's reply closed.
       const bets = liveUpdates.record(data.bets as LimitBet[])
-      recordClosed(bets.filter(isClosed).map((bet) => bet.id))
+      recordClosed(bets.filter(isClosed))
       addBets(bets)
     },
   })
@@ -682,9 +713,7 @@ export const useUnfilledBets = (
         )
         // The market's orders the read closed or left out are closed.
         const nextIds = new Set(next.map((bet) => bet.id))
-        recordClosed(
-          base.filter((bet) => !nextIds.has(bet.id)).map((bet) => bet.id)
-        )
+        recordClosed(base.filter((bet) => !nextIds.has(bet.id)))
         return stillOpen(next, Date.now())
       })
     }

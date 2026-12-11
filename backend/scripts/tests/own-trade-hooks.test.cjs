@@ -684,3 +684,32 @@ test('a state set equal to the one rendered still applies after a different one 
   await act(async () => seen.set({ balance: 100 }))
   assert.equal(seen.state, before)
 })
+
+test('a state set equal to an urgent one React has rendered still applies after a transition to another it has not', async () => {
+  // E.g. the signed-in user: M$110 shown, a deferred update to M$90 pending,
+  // then a read confirms M$110.
+  const { flushSync } = require('react-dom')
+  const seen = {}
+  function Probe() {
+    const [state, set] = useStateCheckEquality({ balance: 100 })
+    seen.state = state
+    seen.set = set
+    return null
+  }
+  const root = createRoot(document.createElement('div'))
+  mounted.push(root)
+  await act(async () => root.render(React.createElement(Probe)))
+  global.IS_REACT_ACT_ENVIRONMENT = false
+  try {
+    flushSync(() => {
+      seen.set({ balance: 110 })
+      React.startTransition(() => seen.set({ balance: 90 }))
+    })
+    assert.deepEqual(seen.state, { balance: 110 }, 'the urgent one rendered')
+    seen.set({ balance: 110 })
+    await sleep(50)
+  } finally {
+    global.IS_REACT_ACT_ENVIRONMENT = true
+  }
+  assert.deepEqual(seen.state, { balance: 110 })
+})

@@ -2252,3 +2252,131 @@ test("the user's open orders, as a trades list, drop an order as its fill is hea
   await t.land(() => t.reply('bets', [x], 2))
   assert.equal(listed(view), '')
 })
+
+test("an order broadcast after the user's trades switch to another account on the same market keeps that account's trades", async () => {
+  const t = setup()
+  const view = await t.tradesView('M', 'u1')
+  await t.land(() => t.reply('bets', []))
+  // The view switches to u2 at 1 s; its subscription to the market's orders
+  // stays as it was.
+  await t.at(1)
+  await view.show({ userId: 'u2' })
+  const b2 = bet('B2', { userId: 'u2', createdTime: START + 500 })
+  await t.land(() => t.reply('bets', [b2], 1))
+  assert.equal(listed(view), 'B2')
+  // At 2 s another user's order is broadcast.
+  await t.at(2)
+  await t.land(() =>
+    t.broadcast('contract/M/orders', {
+      bets: [order('Z', { userId: 'u3', createdTime: START + 2000 })],
+    })
+  )
+  assert.equal(listed(view), 'B2')
+  // As stored: another view of u2's trades starts from it.
+  const other = await t.tradesView('M', 'u2')
+  assert.equal(listed(other), 'B2')
+})
+
+test("an order the user cancels goes from a view that still showed an older list, which doesn't store it over the newer one another view stored", async () => {
+  const t = setup()
+  const x = order('X', { createdTime: START - 1000 })
+  const y = order('Y', { userId: 'u2', createdTime: START + 1000 })
+  // Views A and B show X.
+  const a = await t.openOrdersView('M')
+  await t.land(() => t.reply('bets', [x]))
+  const b = await t.openOrdersView('M')
+  await t.land(() => t.reply('bets', [x]))
+  // At 2 s A loads again (the page hidden and shown) and stores X and Y: Y's
+  // broadcast was missed. B still shows X alone. A closes.
+  await t.at(2)
+  await a.show({ marketId: 'M', visible: false })
+  await a.show({ marketId: 'M', visible: true })
+  while (t.out('bets')) await t.land(() => t.reply('bets', [x, y], 2))
+  assert.equal(listed(a), 'X, Y')
+  assert.equal(listed(b), 'X')
+  await a.close()
+  // At 3 s the user cancels X.
+  await t.at(3)
+  await t.trade('M', [{ ...x, isCancelled: true }])
+  assert.equal(listed(b), '')
+  // A view opened at 4 s starts from what's stored: Y.
+  await t.at(4)
+  const c = await t.openOrdersView('M')
+  assert.equal(listed(c), 'Y')
+})
+
+test('an order the user cancels goes from every open orders view that shows it', async () => {
+  const t = setup()
+  const x = order('X', { createdTime: START - 1000 })
+  const y = order('Y', { userId: 'u2', createdTime: START + 1000 })
+  const a = await t.openOrdersView('M')
+  await t.land(() => t.reply('bets', [x]))
+  const b = await t.openOrdersView('M')
+  await t.land(() => t.reply('bets', [x]))
+  await t.at(2)
+  await a.show({ marketId: 'M', visible: false })
+  await a.show({ marketId: 'M', visible: true })
+  while (t.out('bets')) await t.land(() => t.reply('bets', [x, y], 2))
+  await t.at(3)
+  await t.trade('M', [{ ...x, isCancelled: true }])
+  assert.equal(listed(a), 'Y')
+  assert.equal(listed(b), '')
+  await t.at(4)
+  const c = await t.openOrdersView('M')
+  assert.equal(listed(c), 'Y')
+})
+
+test("a market view that Suspense hides while its trade's read waits reads the market as soon as it shows again, once", async () => {
+  const t = setup()
+  const a = market('A', 0.4)
+  const view = await t.marketView(a)
+  await t.at(0.1)
+  await t.land(() => t.reply('market load', [a]))
+  // The user buys on A at 1 s (40% to 60%): A is to be read at 4 s.
+  await t.at(1)
+  await t.trade('A')
+  // At 2 s a sibling suspends and Suspense hides the view, keeping its state.
+  await t.at(2)
+  await view.show({ market: a, suspend: true })
+  await t.at(6)
+  assert.equal(t.out('market read'), 0)
+  // Shown again at 6 s: the read is overdue, and goes out at once.
+  await view.show({ market: a })
+  assert.equal(t.out('market read'), 1)
+  await t.land(() => t.reply('market read', [market('A', 0.6)], 6))
+  assert.equal(shown(view), 'A at 0.6')
+  // Hidden and shown again: the trade is read already.
+  await t.at(7)
+  await view.show({ market: a, suspend: true })
+  await t.at(8)
+  await view.show({ market: a })
+  await t.at(12)
+  assert.equal(t.out('market read'), 0)
+})
+
+test("a market view that Suspense hides and shows again before its trade's read is due reads the market when it is due, once", async () => {
+  const t = setup()
+  const a = market('A', 0.4)
+  const view = await t.marketView(a)
+  await t.at(0.1)
+  await t.land(() => t.reply('market load', [a]))
+  await t.at(1)
+  await t.trade('A')
+  await t.at(2)
+  await view.show({ market: a, suspend: true })
+  await t.at(3)
+  await view.show({ market: a })
+  await t.at(3.9)
+  assert.equal(t.out('market read'), 0)
+  await t.at(4)
+  assert.equal(t.out('market read'), 1)
+  await t.land(() => t.reply('market read', [market('A', 0.6)], 4))
+  assert.equal(shown(view), 'A at 0.6')
+  // Hidden and shown again after: the trade is read already.
+  await t.at(5)
+  await view.show({ market: a, suspend: true })
+  await t.at(6)
+  await view.show({ market: a })
+  await t.at(12)
+  assert.equal(t.out('market read'), 0)
+})

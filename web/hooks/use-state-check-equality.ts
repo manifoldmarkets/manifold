@@ -1,24 +1,14 @@
 import { isEqual } from 'lodash'
-import { useCallback, useRef, useState } from 'react'
+import { useCallback, useState } from 'react'
 
 export const useStateCheckEquality = <T>(initialState: T) => {
   const [state, setState] = useState(initialState)
 
-  // The latest state set, or rendered since: a set is compared with it, so
-  // one equal to the state rendered still applies after a different one
-  // React hasn't rendered yet.
-  const latest = useRef(state)
-  const rendered = useRef(state)
-  if (rendered.current !== state) {
-    rendered.current = state
-    latest.current = state
-  }
-
+  // Compared in React's update queue, with the state the earlier updates
+  // left, whatever their priority: a set equal to it keeps the state as it is
+  // (and its identity), and the last set applies.
   const checkSetState = useCallback((next: T) => {
-    if (!isEqual(latest.current, next)) {
-      latest.current = next
-      setState(next)
-    }
+    setState((prev) => (isEqual(prev, next) ? prev : next))
   }, [])
 
   return [state, checkSetState] as const

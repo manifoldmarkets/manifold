@@ -199,12 +199,13 @@ export const BetsTabContent = memo(function BetsTabContent(props: {
         userId: selectedUser?.id,
         excludeApi: hideApiTrades,
       })
+      // Orders it holds closed are closed for open orders lists too, even if
+      // the filters have changed since: a fill is a fill.
+      recordClosedOrders(newBets)
       // Stale: appending it could move the next page past trades the current
       // filters show. Report more so the loader carries on.
       if (filtersEpochRef.current !== epoch) return true
 
-      // Orders it holds closed are closed for open orders lists too.
-      recordClosedOrders(newBets)
       if (newBets.length > 0) {
         setOlderBets((bets) => uniqBy([...bets, ...newBets], (b) => b.id))
         return true

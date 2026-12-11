@@ -33,22 +33,45 @@ export const useRefreshAfterOwnTrade = (
     }
   })
 
+  // The market of this view and its latest trade a refresh has run for (or
+  // that the view's own first load on the market came after).
+  const covered = useRef<{ contractId: string; time: number }>()
+
   // In the commit that moves the view to another market (layout effect): a
   // timer due before passive effects run would call the refresh for the
   // market shown now.
   useSafeLayoutEffect(() => {
     if (!contractId) return
     const delayMs = OWN_TRADE_SETTLE_MS + maxCachedAgeMs
+    const cover = (time: number) => {
+      const was = covered.current
+      covered.current = {
+        contractId,
+        time: was?.contractId === contractId ? Math.max(was.time, time) : time,
+      }
+    }
     const timer = createTradeRefreshTimer(
       delayMs,
       (notBefore) => {
+        cover(notBefore - delayMs)
         void onTrade(notBefore)
       },
       liveNow
     )
+    const was = covered.current
+    const firstOnMarket = was?.contractId !== contractId
+    if (firstOnMarket) covered.current = { contractId, time: -Infinity }
     const lastTrade = lastOwnTradeTime(contractId, commentReply)
-    if (lastTrade !== undefined && lastTrade + delayMs > liveNow())
-      timer.schedule(lastTrade)
+    if (lastTrade !== undefined && lastTrade > covered.current!.time) {
+      if (lastTrade + delayMs > liveNow()) timer.schedule(lastTrade)
+      else {
+        cover(lastTrade)
+        // Overdue for a view whose effects ran again with its state kept
+        // (e.g. Suspense hid and showed it): its refresh was cancelled
+        // meanwhile. A view new on the market loads after the trade.
+        if (!firstOnMarket) void onTrade(lastTrade + delayMs)
+      }
+    }
     const unsubscribe = onOwnTrade((trade) => {
       if (trade.contractId !== contractId) return
       if (commentReply && !trade.commentReply) return
