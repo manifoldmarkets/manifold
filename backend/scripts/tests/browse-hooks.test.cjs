@@ -798,6 +798,18 @@ async function authFixture({ serverUser = null } = {}) {
             copyTimes.set(user, ++clock)
             setCopy(user)
           }
+          // A change (e.g. a broadcast) to the listener's copy, timed as it's
+          // taken.
+          live.patch = (update) => {
+            const at = ++clock
+            setCopy((prev) => {
+              const next = { ...prev, ...update }
+              copyTimes.set(next, at)
+              return next
+            })
+          }
+          // A full read the provider shares: the listener's copy.
+          live.takeShared = (read) => setCopy(read)
           live.onRead = onRead
           React.useEffect(() => {
             const run = live.afterCommit
@@ -815,6 +827,12 @@ async function authFixture({ serverUser = null } = {}) {
         trackUserChanges: () => ({ latest: (user) => user, stop: noop }),
         userCopyTime: (user) => (user ? copyTimes.get(user) : undefined),
         userReadTime: () => ++clock,
+        shareFullRead: (user) => {
+          const at = ++clock
+          copyTimes.set(user, at)
+          live.takeShared?.(user)
+          return at
+        },
       },
       'client-common/hooks/use-event': useEvent,
       'client-common/hooks/use-safe-layout-effect': {
@@ -1085,6 +1103,26 @@ test("a read taken after a token refresh's read, before React renders it, toasts
   // A credit after it toasts.
   await act(async () => f.live.set(alice(150)))
   assert.equal(f.user().balance, 150)
+  assert.equal(f.toasts.length, 1)
+})
+
+test("a change the listener hears after a token refresh's read applies to that read, not to the listener's older copy", async () => {
+  const f = await authFixture()
+  f.profiles.alice = alice(100)
+  await act(async () => f.change('alice'))
+  // A M$20 credit reaches the listener: M$120, toasted.
+  await act(async () => f.live.set(alice(120)))
+  assert.equal(f.user().balance, 120)
+  assert.equal(f.toasts.length, 1)
+  // A M$20 trade, then a token refresh reads M$100.
+  f.profiles.alice = alice(100)
+  await act(async () => f.change('alice'))
+  assert.equal(f.user().balance, 100)
+  // A name-only broadcast: it changes the name of the read, and doesn't bring
+  // back M$120 or toast it again.
+  await act(async () => f.live.patch({ name: 'Alice B' }))
+  assert.equal(f.user().balance, 100)
+  assert.equal(f.user().name, 'Alice B')
   assert.equal(f.toasts.length, 1)
 })
 

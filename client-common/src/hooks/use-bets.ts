@@ -32,6 +32,7 @@ import {
 } from './use-persistent-in-memory-state'
 import {
   useCommittedRef,
+  useIsAliveRef,
   useIsMountedRef,
   useRefreshAfterOwnTrade,
 } from './use-refresh-after-own-trade'
@@ -563,6 +564,8 @@ export const useUnfilledBets = (
   // The market whose orders are shown, as the state setter targets it.
   const shownContractId = useCommittedRef(contractId)
   const mounted = useIsMountedRef()
+  // Kept while Suspense hides the view: an ordinary load still applies then.
+  const alive = useIsAliveRef()
   // The newest read applied, so an older one landing later is dropped.
   const lastApplied = useRef({ contractId: '', startedAt: -Infinity })
   // Loads apply in the order sent: one sent before a load already shown, or
@@ -584,14 +587,15 @@ export const useUnfilledBets = (
       // Reset bets instead of adding to existing, since we want to exclude those recently filled/cancelled.
       (bets) => {
         // For the market shown: the view may have moved on.
-        if (!mounted.current || shownContractId.current !== loadContractId)
-          return
+        if (!alive.current || shownContractId.current !== loadContractId) return
         const loaded = bets as LimitBet[]
         // Loads set which orders show in the order they were sent. One sent
         // before a load already shown, before the view moved away and back,
         // or no later than a read after the user's own trade that was shown
         // (at the same time: no older) only adds the fills its copies hold:
-        // copies are ordered by progress, so that's safe from any load.
+        // copies are ordered by progress, so that's safe from any load. To
+        // what this view shows only: it stores nothing (its list can be older
+        // than one another view stored since).
         const applied = lastApplied.current
         if (
           load < order.visitStart ||
@@ -599,12 +603,15 @@ export const useUnfilledBets = (
           (applied.contractId === loadContractId &&
             applied.startedAt >= startedAt)
         ) {
-          setBets((shown, fromStore) => {
-            // Taken from memory, which another view may have stored: like a
-            // restore (see addBets).
-            if (fromStore) markReplaced(lastLoad.current, liveNow())
-            return shown && withFills(shown, loaded, Date.now())
-          })
+          setBets(
+            (shown, fromStore) => {
+              // Taken from memory, which another view may have stored: like
+              // a restore (see addBets).
+              if (fromStore) markReplaced(lastLoad.current, liveNow())
+              return shown && withFills(shown, loaded, Date.now())
+            },
+            { local: true }
+          )
           return
         }
         order.shown = load

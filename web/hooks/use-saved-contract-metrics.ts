@@ -14,6 +14,7 @@ import { useBatchedGetter } from 'client-common/hooks/use-batched-getter'
 import { queryHandlers } from 'web/lib/supabase/batch-query-handlers'
 import {
   useCommittedRef,
+  useIsAliveRef,
   useIsMountedRef,
   useRefreshAfterOwnTrade,
 } from 'client-common/hooks/use-refresh-after-own-trade'
@@ -249,12 +250,17 @@ export const useAllSavedContractMetrics = (
   const shown = useCommittedRef({ contract, answerId, userId: user?.id })
 
   const mounted = useIsMountedRef()
+  // Kept while Suspense hides the view: its own load still applies then.
+  const alive = useIsAliveRef()
   // Counts the positions shown, so a read is placed only in the one it was
   // for: not in a later visit to the same position, which may show a newer
-  // one (another tab may have stored it).
-  const visit = useRef(0)
+  // one (another tab may have stored it). The same position shown again
+  // after Suspense hid it is the same visit.
+  const visit = useRef({ position: '', count: 0 })
   useSafeLayoutEffect(() => {
-    visit.current++
+    const position = `${userId}-${contract.id}-${answerId}`
+    if (visit.current.position !== position)
+      visit.current = { position, count: visit.current.count + 1 }
   }, [userId, contract.id, answerId])
 
   // A refresh after a trade takes a read started no earlier than notBefore,
@@ -268,8 +274,12 @@ export const useAllSavedContractMetrics = (
     const key = `${userId}-${contractId}-${readAnswerId}`
     // Only for the visit it was for: the view may have moved on while it was
     // in flight, and back.
-    const readVisit = visit.current
-    const isShown = () => mounted.current && visit.current === readVisit
+    const readVisit = visit.current.count
+    // A refresh after a trade, landing while Suspense hides the view, is
+    // taken again when it shows (useRefreshAfterOwnTrade); its own load isn't.
+    const isShown = () =>
+      (notBefore === undefined ? alive.current : mounted.current) &&
+      visit.current.count === readVisit
 
     // A multiple choice market's rows are valued together: its summary is
     // built from its answer rows. A broadcast of the summary alone (after a

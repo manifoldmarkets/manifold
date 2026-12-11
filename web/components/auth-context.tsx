@@ -31,6 +31,7 @@ import { useWebsocketUser, useWebsocketPrivateUser } from 'web/hooks/use-user'
 import { useRefreshBalanceAfterOwnTrade } from 'web/hooks/use-refresh-balance-after-own-trade'
 import {
   trackUserChanges,
+  shareFullRead,
   userCopyTime,
   userReadTime,
 } from 'client-common/hooks/use-websocket-user'
@@ -175,9 +176,11 @@ export function AuthProvider(props: {
   }>()
   // A full read of the user (e.g. on a token refresh), about to be set: as
   // new as any copy the listener took (changes.latest), and the balances
-  // later copies change from (useEvent: the user shown now).
+  // later copies change from (useEvent: the user shown now). The listener
+  // takes it too, so a later change (e.g. a name-only broadcast) applies to
+  // it, not to an older copy the listener held.
   const takeFullRead = useEvent((read: User) => {
-    lastRead.current = userReadTime()
+    lastRead.current = shareFullRead(read)
     if (user)
       lastTaken.current = {
         from: user,

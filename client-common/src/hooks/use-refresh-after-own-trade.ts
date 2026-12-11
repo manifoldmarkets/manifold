@@ -1,4 +1,4 @@
-import { useRef } from 'react'
+import { useEffect, useRef } from 'react'
 
 import { liveNow } from 'common/util/fresh-read'
 import { createTradeRefreshTimer } from 'common/util/own-trade-schedule'
@@ -6,6 +6,7 @@ import { useEvent } from './use-event'
 import { useSafeLayoutEffect } from './use-safe-layout-effect'
 import {
   lastOwnTradeTime,
+  lastOwnTradeTimeAnywhere,
   onOwnTrade,
   TRADE_MEMORY_MS,
 } from '../lib/own-trades'
@@ -41,12 +42,15 @@ export const useRefreshAfterOwnTrade = (
   // effects cleaned up, its state kept): its market, the latest trade a
   // refresh covered (one that landed while the view was shown, or the trade
   // its own first load on the market came after), the latest trade a
-  // refresh was scheduled for, and when it was hidden.
+  // refresh was scheduled for, when it was hidden, and whether a read for a
+  // trade the history may have forgotten (see below) is yet to land while
+  // the view is shown.
   const retained = useRef<{
     contractId: string
     covered: number
     pending: number
     hiddenAt?: number
+    recover?: boolean
   }>()
 
   // In the commit that moves the view to another market (layout effect): a
@@ -63,14 +67,15 @@ export const useRefreshAfterOwnTrade = (
     if (firstOnMarket)
       retained.current = { contractId, covered: -Infinity, pending: -Infinity }
     const state = retained.current!
-    const hiddenFor =
-      state.hiddenAt === undefined ? 0 : liveNow() - state.hiddenAt
+    const hiddenAt = state.hiddenAt
     state.hiddenAt = undefined
     let active = true
-    const run = (tradeTime: number, notBefore: number) =>
+    const run = (tradeTime: number, notBefore: number, recovery = false) =>
       void onTrade(notBefore).then(() => {
         // A view hidden while it was out may have dropped what it read.
-        if (active) state.covered = Math.max(state.covered, tradeTime)
+        if (!active) return
+        state.covered = Math.max(state.covered, tradeTime)
+        if (recovery) state.recover = false
       })
     const timer = createTradeRefreshTimer(
       delayMs,
@@ -94,11 +99,20 @@ export const useRefreshAfterOwnTrade = (
       // Overdue for a view shown again with its state kept: its refresh was
       // cancelled, or may have been dropped, while it was hidden.
       else run(lastTrade, lastTrade + delayMs)
-    } else if (hiddenFor >= TRADE_MEMORY_MS) {
-      // Hidden for longer than the trade history: a trade made meanwhile
-      // (unheard while hidden) may be forgotten. One read now covers any.
+    } else if (
+      state.recover ||
+      (hiddenAt !== undefined &&
+        liveNow() - hiddenAt >= TRADE_MEMORY_MS &&
+        lastOwnTradeTimeAnywhere() > hiddenAt)
+    ) {
+      // Hidden for longer than the trade history, with a trade made
+      // meanwhile (on any market: the history forgets a market's trades only
+      // when the user trades again): one made on this market, unheard while
+      // hidden, may be forgotten. One read now covers any; until it lands
+      // while the view is shown, it's taken again each time it shows.
+      state.recover = true
       const now = liveNow()
-      run(now - delayMs, now)
+      run(now - delayMs, now, true)
     }
     const unsubscribe = onOwnTrade((trade) => {
       if (trade.contractId !== contractId) return
@@ -140,4 +154,18 @@ export const useIsMountedRef = () => {
     }
   }, [])
   return mounted
+}
+
+/** Whether the view is mounted, kept while Suspense hides it (that cleans up
+ * its layout effects, not its passive ones, and keeps its state): for an
+ * ordinary load, which applies while the view is hidden, as on main. */
+export const useIsAliveRef = () => {
+  const alive = useRef(false)
+  useEffect(() => {
+    alive.current = true
+    return () => {
+      alive.current = false
+    }
+  }, [])
+  return alive
 }

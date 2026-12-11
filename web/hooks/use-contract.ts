@@ -166,14 +166,17 @@ export function useLiveContractWithStatus<C extends Contract = Contract>(
     markReplaced(replaced.current, liveNow())
   }
   noteLoad(contract)
-  const setOurs = useEvent((update: SetStateAction<C>) =>
-    setContract((prev) => {
-      noteLoad(prev)
-      const next =
-        typeof update === 'function' ? (update as (prev: C) => C)(prev) : update
-      if (next) known.current.add(next)
-      return next
-    })
+  const setOurs = useEvent(
+    (update: SetStateAction<C>, options?: { local?: boolean }) =>
+      setContract((prev) => {
+        noteLoad(prev)
+        const next =
+          typeof update === 'function'
+            ? (update as (prev: C) => C)(prev)
+            : update
+        if (next) known.current.add(next)
+        return next
+      }, options)
   )
   // Not an event handler: live updates call it from their state updates,
   // with when the update arrived.
@@ -258,15 +261,21 @@ export function useLiveContractWithStatus<C extends Contract = Contract>(
       // runs, so a read checked after this one lands sees it.
       const update = {}
       markReplaced(replaced.current, liveNow(), update)
-      setOurs((shown) => {
-        if (!shown || read.id !== shown.id) return shown
-        const merged = mergeMarketRead(shown, read as C, floor, {
-          ...changes.current,
-          all: replacedAt(replaced.current, update),
-        })
-        // Unchanged, the market keeps its identity.
-        return !merged || merged === shown ? shown : merged
-      })
+      // Only to what this view shows: it stores nothing. Another view may
+      // have stored a newer market since this read started (e.g. its page
+      // load); a later view starts from that, then loads.
+      setOurs(
+        (shown) => {
+          if (!shown || read.id !== shown.id) return shown
+          const merged = mergeMarketRead(shown, read as C, floor, {
+            ...changes.current,
+            all: replacedAt(replaced.current, update),
+          })
+          // Unchanged, the market keeps its identity.
+          return !merged || merged === shown ? shown : merged
+        },
+        { local: true }
+      )
     }
   )
   return { contract: contract ?? initial, hasLoaded }

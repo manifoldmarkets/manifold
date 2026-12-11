@@ -1,6 +1,7 @@
 import { safeJsonParse } from 'common/util/json'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useEvent } from 'client-common/hooks/use-event'
+import { useSafeLayoutEffect } from 'client-common/hooks/use-safe-layout-effect'
 
 const store: { [key: string]: any } = {}
 export function isFunction<T>(
@@ -18,13 +19,18 @@ export const usePersistentInMemoryState = <T>(initialValue: T, key: string) => {
     setState(storedValue as T)
   }, [key])
 
-  const saveState = useEvent((newState: T | ((prevState: T) => T)) => {
-    setState((prevState) => {
-      const updatedState = isFunction(newState) ? newState(prevState) : newState
-      store[key] = JSON.stringify(updatedState)
-      return updatedState
-    })
-  })
+  // A local update changes only what this view shows: it stores nothing.
+  const saveState = useEvent(
+    (newState: T | ((prevState: T) => T), options?: { local?: boolean }) => {
+      setState((prevState) => {
+        const updatedState = isFunction(newState)
+          ? newState(prevState)
+          : newState
+        if (!options?.local) store[key] = JSON.stringify(updatedState)
+        return updatedState
+      })
+    }
+  )
 
   return [state, saveState] as const
 }
@@ -61,15 +67,26 @@ export const useKeyedPersistentInMemoryState = <T>(
     current = stored()
     setState(current)
   }
+  // What the view last committed: it still shows that after a render React
+  // dropped (see saveState).
+  const committed = useRef(current)
+  useSafeLayoutEffect(() => {
+    committed.current = current
+  })
 
   // Another view of the key can store to it after this render read it, e.g.
   // between this view's commit and its effects: the state is taken from the
   // store again once effects run, as usePersistentInMemoryState takes it.
+  // Unless the view has updated since that render (e.g. a cancel's reply it
+  // applied alone): it keeps what it shows, which the store doesn't hold.
   useEffect(() => {
     if (store[key] === undefined || store[key] === current.raw) return
     onRestore?.()
     setState((prev) =>
-      prev.key !== key || store[key] === undefined || store[key] === prev.raw
+      prev !== current ||
+      prev.key !== key ||
+      store[key] === undefined ||
+      store[key] === prev.raw
         ? prev
         : stored()
     )
@@ -85,9 +102,17 @@ export const useKeyedPersistentInMemoryState = <T>(
     ) => {
       setState((prev) => {
         // A base for another key (e.g. left by a render React dropped): the
-        // update starts from what's stored under its key.
-        const fromStore = prev.key !== key
-        const prevState = fromStore ? stored().value : prev.value
+        // update starts from what the view last committed for its key, as it
+        // still shows that (including what it took alone), or else from
+        // what's stored under its key.
+        const base =
+          prev.key === key
+            ? prev
+            : committed.current.key === key
+            ? committed.current
+            : undefined
+        const fromStore = !base
+        const prevState = base ? base.value : stored().value
         const updatedState =
           typeof newState === 'function'
             ? (newState as (prevState: T, fromStore: boolean) => T)(
@@ -96,7 +121,7 @@ export const useKeyedPersistentInMemoryState = <T>(
               )
             : newState
         // Unchanged, nothing is stored or rendered again.
-        if (!fromStore && Object.is(updatedState, prevState)) return prev
+        if (base && Object.is(updatedState, prevState)) return base
         const next = JSON.stringify(updatedState)
         if (!options?.local) store[key] = next
         return { key, value: updatedState, raw: next }

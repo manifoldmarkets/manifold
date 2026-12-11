@@ -104,6 +104,21 @@ export const applyLocalUserUpdate = (update: UserUpdate) => {
   localUpdateListeners.forEach((listener) => listener(update))
 }
 
+// A full read of a user put in place elsewhere (the signed-in user's provider,
+// e.g. on a token refresh), handed to each mounted useWebsocketUser of that
+// user: later changes then apply to it, not to an older copy the hook holds.
+const fullReadListeners = new Set<(user: User) => void>()
+/** Hands a full read of a user, as new as any copy a useWebsocketUser took
+ * before now (e.g. made with trackUserChanges' latest), to each mounted
+ * useWebsocketUser of the user, as its copy. Returns when it's taken, on the
+ * clock of userCopyTime. */
+export const shareFullRead = (user: User) => {
+  const at = tick()
+  copyTimes.set(user, at)
+  fullReadListeners.forEach((listener) => listener(user))
+  return at
+}
+
 // Asks the mounted useWebsocketUser for a user to read them again in full,
 // e.g. after their own trade in case its balance broadcast is missed. The read
 // goes through the same path as every full load (latest read wins, changes
@@ -265,8 +280,19 @@ export const useWebsocketUser = (
       if (update.id === userId) applyUpdate(update)
     }
     localUpdateListeners.add(listener)
+    // Unchanged, the copy shown keeps its identity.
+    const takeRead = (read: User) => {
+      if (read.id !== userId) return
+      setUser((prevUser) =>
+        prevUser && (prevUser.id !== read.id || isEqual(prevUser, read))
+          ? prevUser
+          : read
+      )
+    }
+    fullReadListeners.add(takeRead)
     return () => {
       localUpdateListeners.delete(listener)
+      fullReadListeners.delete(takeRead)
     }
   }, [userId])
 

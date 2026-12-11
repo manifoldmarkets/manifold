@@ -274,6 +274,9 @@ async function mount(props) {
     view.props = { ...view.props, ...next }
     await render()
   }
+  // Suspense hides the view (its layout effects are cleaned up; it stays
+  // mounted). view.rerender() shows it again.
+  view.hide = () => act(async () => root.render(tree(view.props, true)))
   // Renders other props in a transition that suspends: the hook runs with
   // them, but React commits nothing and keeps the last props.
   view.showSuspended = async (next) => {
@@ -673,6 +676,79 @@ test('each copy of the user is timed when it is taken, not when React renders it
   assert.equal(view.user.balance, 90)
   assert.ok(userCopyTime(view.user) < readAt)
   assert.ok(userCopyTime(view.user) > userCopyTime(read))
+})
+
+test("a full read the provider shares becomes the listener's copy, and later changes apply to it", async () => {
+  const websocketUser = load(
+    'client-common/src/hooks/use-websocket-user.ts',
+    {
+      react: React,
+      lodash,
+      './use-api-subscription': { useApiSubscription },
+      './use-event': useEvent,
+      'common/supporter-config': { SUPPORTER_ENTITLEMENT_IDS: [] },
+    },
+    globals
+  )
+  const { useWebsocketUser, userCopyTime, shareFullRead } = websocketUser
+  const getFullUserById = (id) =>
+    Promise.resolve({ id, name: 'A', balance: 100, entitlements: [] })
+  const root = createRoot(document.createElement('div'))
+  mounted.push(root)
+  const view = {}
+  function Probe() {
+    view.user = useWebsocketUser('u1', true, getFullUserById)
+    return null
+  }
+  await act(async () => root.render(React.createElement(Probe)))
+  await settle()
+  const broadcast = subscriptions.get('user/u1')
+  // A M$20 credit reaches the listener.
+  await act(async () =>
+    broadcast({ data: { user: { id: 'u1', balance: 120 } } })
+  )
+  assert.equal(view.user.balance, 120)
+  // After a M$20 trade, the provider's own full read (a token refresh) finds
+  // M$100 and shares it.
+  let sharedAt
+  await act(async () => {
+    sharedAt = shareFullRead({
+      id: 'u1',
+      name: 'A',
+      balance: 100,
+      entitlements: [],
+    })
+  })
+  assert.equal(view.user.balance, 100)
+  assert.equal(userCopyTime(view.user), sharedAt)
+  // A name-only broadcast changes the shared read.
+  await act(async () => broadcast({ data: { user: { id: 'u1', name: 'B' } } }))
+  assert.equal(view.user.balance, 100)
+  assert.equal(view.user.name, 'B')
+  assert.ok(userCopyTime(view.user) > sharedAt)
+  // Another user's read isn't taken.
+  await act(async () => {
+    shareFullRead({ id: 'u2', name: 'C', balance: 5, entitlements: [] })
+  })
+  assert.equal(view.user.id, 'u1')
+})
+
+test('a position hidden by Suspense and shown again while its first read is out shows that read', async () => {
+  const view = await mount({ contract: market(), answerId: 'a1' })
+  assert.equal(reads.length, 1)
+  await view.hide()
+  await view.rerender({})
+  await answerRead([row(metric('a1', 42))])
+  assert.equal(payoutOf(view, 'a1'), 42)
+})
+
+test('a position whose first read lands while Suspense hides it shows that read when it shows again', async () => {
+  const view = await mount({ contract: market(), answerId: 'a1' })
+  assert.equal(reads.length, 1)
+  await view.hide()
+  await answerRead([row(metric('a1', 42))])
+  await view.rerender({})
+  assert.equal(payoutOf(view, 'a1'), 42)
 })
 
 test('a position that changes as a new price commits, before the rows are valued at it, stays', async () => {

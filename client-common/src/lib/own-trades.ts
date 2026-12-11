@@ -21,9 +21,14 @@ const listeners = new Set<OwnTradeListener>()
 const lastTrades = new Map<string, number>()
 // Per market, the user's last bet in reply to a comment.
 const lastCommentReplies = new Map<string, number>()
+// The user's last trade on any market, kept however long ago.
+let lastTradeAnywhere = -Infinity
 
 export const lastOwnTradeTime = (contractId: string, commentReply = false) =>
   (commentReply ? lastCommentReplies : lastTrades).get(contractId)
+
+/** When the user last traded on any market (-Infinity if not yet). */
+export const lastOwnTradeTimeAnywhere = () => lastTradeAnywhere
 
 export function onOwnTrade(listener: OwnTradeListener) {
   listeners.add(listener)
@@ -47,6 +52,7 @@ export function notifyOwnTrade(
       if (time < trade.time - TRADE_MEMORY_MS) times.delete(id)
     })
   lastTrades.set(contractId, trade.time)
+  lastTradeAnywhere = trade.time
   if (commentReply) lastCommentReplies.set(contractId, trade.time)
   listeners.forEach((listener) => {
     try {
