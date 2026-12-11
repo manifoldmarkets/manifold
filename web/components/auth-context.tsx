@@ -29,10 +29,8 @@ import { getSupabaseToken } from 'web/lib/api/api'
 
 import { useWebsocketUser, useWebsocketPrivateUser } from 'web/hooks/use-user'
 import { useRefreshBalanceAfterOwnTrade } from 'web/hooks/use-refresh-balance-after-own-trade'
-import {
-  onUserRead,
-  trackUserChanges,
-} from 'client-common/hooks/use-websocket-user'
+import { trackUserChanges } from 'client-common/hooks/use-websocket-user'
+import { useEvent } from 'client-common/hooks/use-event'
 import {
   setWebsocketFirebaseUser,
   setWebsocketLocalUser,
@@ -334,40 +332,37 @@ export function AuthProvider(props: {
   const isSignedInNow = (id: string) =>
     IS_LOCAL_ONLY || auth.currentUser?.uid === id
 
-  const listenUser = useWebsocketUser(uid ?? undefined, true)
-  // A trade's balance change shows even if its broadcast never arrives.
-  useRefreshBalanceAfterOwnTrade(uid ?? undefined)
-  // Counts full reads of the signed-in user. The user here can be set from
-  // other reads too (e.g. on a token refresh), so a read that matches the
-  // listener's copy can still differ from this one: check it after every read.
-  const [userReads, setUserReads] = useState(0)
-  useEffect(() => {
-    if (!uid) return
-    return onUserRead((id) => {
-      if (id === uid) setUserReads((reads) => reads + 1)
-    })
-  }, [uid])
-  useEffectCheckEquality(() => {
-    // Only take live updates for the account that's signed in. Right after an
-    // account switch the listener can still hold the previous account;
-    // applying it would put that account back over the new one (and toast the
-    // balance difference as a payment).
+  // Takes a live copy of the user (useEvent: checked against the user shown
+  // now). Only for the account that's signed in. Right after an account switch
+  // the listener can still hold the previous account; applying it would put
+  // that account back over the new one (and toast the balance difference as a
+  // payment).
+  const takeLiveUser = useEvent((liveUser: User | null | undefined) => {
     if (
       !authLoaded ||
-      !listenUser ||
+      !liveUser ||
       !user ||
-      listenUser.id !== user.id ||
+      liveUser.id !== user.id ||
       !isSignedInNow(user.id)
     )
       return
-    const balanceChange = listenUser.balance - user.balance
-    const cashBalanceChange = listenUser.cashBalance - user.cashBalance
+    const balanceChange = liveUser.balance - user.balance
+    const cashBalanceChange = liveUser.cashBalance - user.cashBalance
 
     if (balanceChange > 0 || cashBalanceChange > 0) {
       showToast(balanceChange, cashBalanceChange)
     }
-    setUser(listenUser)
-  }, [authLoaded, listenUser, userReads])
+    setUser(liveUser)
+  })
+  // Each full read the listener makes is taken too, even one that changed
+  // nothing in the listener: the user here can be set from other reads (e.g.
+  // on a token refresh), so it can still differ.
+  const listenUser = useWebsocketUser(uid ?? undefined, true, takeLiveUser)
+  // A trade's balance change shows even if its broadcast never arrives.
+  useRefreshBalanceAfterOwnTrade(uid ?? undefined)
+  useEffectCheckEquality(() => {
+    takeLiveUser(listenUser)
+  }, [authLoaded, listenUser])
 
   const listenPrivateUser = useWebsocketPrivateUser(uid ?? undefined)
   useEffectCheckEquality(() => {

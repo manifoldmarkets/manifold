@@ -8,6 +8,7 @@ import {
   mergeReadBets,
   noMarketChanges,
   reconcileOpenOrders,
+  unionCopies,
 } from './live-reads'
 
 const bet = (id: string, createdTime: number, extra: Partial<Bet> = {}) =>
@@ -289,6 +290,24 @@ describe('combineCopies', () => {
     const result = combineCopies(cancelled, filled)
     expect(result.isFilled).toBe(true)
     expect(result.isCancelled).toBe(false)
+  })
+})
+
+describe('unionCopies', () => {
+  it("keeps a fill either list's copy has, whichever list is first", () => {
+    // E.g. a read after the user's trade, and the page's own load from
+    // after the order filled.
+    const open = order('o', 1)
+    const filled = order('o', 1, [50], { isFilled: true })
+    expect(unionCopies([open], [filled])).toEqual([filled])
+    expect(unionCopies([filled], [open])).toEqual([filled])
+  })
+
+  it('keeps every bet once, the first list in its order, then the rest', () => {
+    const [a, b, c] = [bet('a', 1), bet('b', 2), bet('c', 3)]
+    const result = unionCopies([b, a], [a, c])
+    expect(result.map((x) => x.id)).toEqual(['b', 'a', 'c'])
+    expect(result[1]).toBe(a)
   })
 })
 

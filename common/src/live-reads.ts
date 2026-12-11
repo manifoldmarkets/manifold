@@ -48,6 +48,18 @@ export const mergeReadBets = <B extends Bet>(
   return sortBy(uniqBy([...updates, ...shown], 'id'), 'createdTime')
 }
 
+/** The bets in either list, once each, the first list's first: a bet in both
+ * is its two copies combined (combineCopies), so an older copy in one list
+ * can't take back what the other shows. */
+export const unionCopies = <B extends Bet>(first: B[], second: B[]) => {
+  const secondById = new Map(second.map((bet) => [bet.id, bet]))
+  const firstIds = new Set(first.map((bet) => bet.id))
+  return [
+    ...first.map((bet) => combineCopies(bet, secondById.get(bet.id))),
+    ...second.filter((bet) => !firstIds.has(bet.id)),
+  ]
+}
+
 export const isOpenOrder = (bet: LimitBet, now: number) =>
   !bet.isFilled && !bet.isCancelled && (!bet.expiresAt || bet.expiresAt > now)
 

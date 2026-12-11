@@ -94,13 +94,22 @@ const isTooOld = (startedAt: number) =>
 // (a broadcast that arrives late, a cached page load) is older. Shared by the
 // views, so one mounted since knows them too.
 const closedOrders = new Map<string, number>()
+// The open orders views mounted, told when an order is learnt closed: one may
+// show it.
+const closedListeners = new Set<() => void>()
 const recordClosed = (ids: string[]) => {
   if (!ids.length) return
   const now = liveNow()
   closedOrders.forEach((time, id) => {
     if (time < now - LIVE_UPDATE_MEMORY_MS) closedOrders.delete(id)
   })
+  const learnt = ids.some((id) => !closedOrders.has(id))
   ids.forEach((id) => closedOrders.set(id, now))
+  // After the update that learnt it, which can run while React renders.
+  if (learnt)
+    Promise.resolve().then(() =>
+      closedListeners.forEach((listener) => listener())
+    )
 }
 // A cancel's reply closes its orders, whether or not a view of them is
 // mounted to hear it.
@@ -116,14 +125,14 @@ const recordClosedOrders = (bets: Bet[]) =>
   )
 // The orders shown with the fills a load's copies of them hold (an order
 // only moves forward: combineCopies), still open. The same array if none
-// changed.
+// changed and all are.
 const withFills = (shown: LimitBet[], loaded: LimitBet[], now: number) => {
   const loadedById = new Map(loaded.map((bet) => [bet.id, bet]))
   const next = shown.map((bet) => {
     const copy = loadedById.get(bet.id)
     return copy ? combineCopies(bet, copy) : bet
   })
-  return next.every((bet, i) => bet === shown[i]) ? shown : stillOpen(next, now)
+  return stillOpen(next.every((bet, i) => bet === shown[i]) ? shown : next, now)
 }
 // The orders still open: neither closed (or expired) nor known to be. The
 // same array if all are.
@@ -169,6 +178,21 @@ export const useContractBets = (
   const optionsKey = JSON.stringify(apiOptions)
   // Whether the list takes a bet.
   const listed = (bet: Bet) => !betShouldBeFiltered(bet, apiOptions)
+  // The list with bets merged in (mergeReadBets), all filtered after merging:
+  // a filter can depend on a bet's progress (e.g. open orders only, and a
+  // broadcast may have filled one shown). The same list if what it shows is
+  // unchanged.
+  const mergeListed = (
+    currentBets: Bet[],
+    bets: Bet[],
+    liveCopy: (id: string) => Bet | undefined
+  ) => {
+    const next = mergeReadBets(currentBets, bets, liveCopy).filter(listed)
+    return next.length === currentBets.length &&
+      next.every((bet, i) => bet === currentBets[i])
+      ? currentBets
+      : next
+  }
 
   // Keyed: a read landing just after the options change merges into the list
   // stored for its own options, not the previous options' (e.g. another
@@ -186,9 +210,7 @@ export const useContractBets = (
   // load that changes nothing keeps the list and its bets as they were.
   const addBets = useEvent((bets: Bet[]) => {
     recordClosedOrders(bets)
-    setNewBets((currentBets) =>
-      mergeReadBets(currentBets, bets.filter(listed), () => undefined)
-    )
+    setNewBets((currentBets) => mergeListed(currentBets, bets, () => undefined))
   })
 
   const isPageVisible = useIsPageVisible()
@@ -283,7 +305,7 @@ export const useContractBets = (
       const { value: bets } = result
       recordClosedOrders(bets)
       setNewBets((currentBets) =>
-        mergeReadBets(currentBets, bets.filter(listed), liveUpdates.liveCopy)
+        mergeListed(currentBets, bets, liveUpdates.liveCopy)
       )
     },
     commentRepliesOnly
@@ -462,6 +484,18 @@ export const useUnfilledBets = (
     markReplaced(lastLoad.current, liveNow())
     setBets((shown) => shown && stillOpen(shown, Date.now()))
   }, [storeKey])
+  // An order learnt closed elsewhere (e.g. by the user's trades list) goes.
+  useEffect(() => {
+    const listener = () =>
+      setBets((shown, fromStore) => {
+        if (fromStore) markReplaced(lastLoad.current, liveNow())
+        return shown && stillOpen(shown, Date.now())
+      })
+    closedListeners.add(listener)
+    return () => {
+      closedListeners.delete(listener)
+    }
+  }, [])
   const liveUpdates = useLiveBetUpdates<LimitBet>()
   // The market whose orders are shown, as the state setter targets it.
   const shownContractId = useCommittedRef(contractId)
@@ -502,7 +536,12 @@ export const useUnfilledBets = (
           (applied.contractId === loadContractId &&
             applied.startedAt >= startedAt)
         ) {
-          setBets((shown) => shown && withFills(shown, loaded, Date.now()))
+          setBets((shown, fromStore) => {
+            // Taken from memory, which another view may have stored: like a
+            // restore (see addBets).
+            if (fromStore) markReplaced(lastLoad.current, liveNow())
+            return shown && withFills(shown, loaded, Date.now())
+          })
           return
         }
         order.shown = load
@@ -601,24 +640,22 @@ export const useUnfilledBets = (
         const base = all.every((bet) => bet.contractId === readContractId)
           ? all
           : all.filter((bet) => bet.contractId === readContractId)
+        // Expiry aside (a time of 0): this device's clock may be wrong, so
+        // an order it shows expired isn't taken as closed.
         const next = reconcileOpenOrders(
           base,
           value as LimitBet[],
           liveUpdates.liveCopySince(startedAt),
-          Date.now(),
+          0,
           // A full page may leave orders out: then none are removed. Nor
           // from orders taken from memory, which another view may have
           // stored: this view can't place the read against them.
           value.length < NON_POINTS_BETS_LIMIT && !fromStore
         )
-        // The market's orders the read left out are closed. Not those it
-        // holds that this device's clock has expired: the clock may be wrong.
+        // The market's orders the read closed or left out are closed.
         const nextIds = new Set(next.map((bet) => bet.id))
-        const readIds = new Set(value.map((bet) => bet.id))
         recordClosed(
-          base
-            .filter((bet) => !nextIds.has(bet.id) && !readIds.has(bet.id))
-            .map((bet) => bet.id)
+          base.filter((bet) => !nextIds.has(bet.id)).map((bet) => bet.id)
         )
         return stillOpen(next, Date.now())
       })

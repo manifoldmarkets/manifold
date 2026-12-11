@@ -1173,7 +1173,7 @@ test("an order the user cancelled doesn't come back to open orders opened again 
   assert.equal(listed(view), '')
 })
 
-test("a second open orders view that still shows an order another view's read removed takes the cancel's reply for it", async () => {
+test("a second open orders view drops an order another view's read found closed, and the cancel's reply for it keeps it out", async () => {
   const t = setup()
   const x = order('X', { createdTime: START - 1000 })
   // One view (e.g. the trade panel) shows X.
@@ -1189,13 +1189,14 @@ test("a second open orders view that still shows an order another view's read re
   const second = await t.openOrdersView('M')
   await t.at(10.2)
   await t.land(() => t.reply('bets', [x], 10))
-  // The read at 18 s finds X gone. The first view takes it; the second can't
-  // place it after its load, and reads again later.
+  // The read at 18 s finds X gone: it's closed. The second view can't place
+  // the read after its load, but drops X too.
   await t.at(18)
   await t.land(() => t.reply('bets', [], 18))
   assert.equal(listed(first), '')
-  assert.equal(listed(second), 'X')
-  // The user cancels X from the second view. The reply holds it filled.
+  assert.equal(listed(second), '')
+  // The user cancels X (e.g. from a list not yet updated). The reply holds
+  // it filled.
   await t.at(20)
   await t.trade('M', [
     { ...x, fills: [{ a: 1 }], isFilled: true, isCancelled: true },
@@ -1352,11 +1353,12 @@ test("a second open orders view's read of an older cached copy leaves out an ord
   await t.at(10.2)
   await t.land(() => t.reply('bets', [x], 10))
   // The first view's read at 18 s is fresh: X closed at 17 s. The second
-  // view's load was at or after its floor, so it reads again later.
+  // view drops it too. Its load was at or after its floor, so it reads again
+  // later.
   await t.at(18)
   await t.land(() => t.reply('bets', [], 18))
   assert.equal(listed(first), '')
-  assert.equal(listed(second), 'X')
+  assert.equal(listed(second), '')
   // Its read at 26.3 s gets a cached copy from 12 s, with X open.
   await t.at(26.3)
   assert.equal(t.out('bets'), 1)
@@ -2015,4 +2017,146 @@ test('a live update after a render React dropped takes up the orders another vie
   await t.land(() => t.broadcast('contract/M/orders', { bets: [w] }))
   assert.equal(listed(a), 'X, Z, Q, W')
   assert.equal(listed(b), 'X, Z, Q, W')
+})
+
+test("an order the user's trades read filled, after the open orders' read held it open, goes from open orders", async () => {
+  const t = setup()
+  const placed = order('X', { createdTime: START + 500 })
+  const book = await t.openOrdersView('M')
+  await t.land(() => t.reply('bets', [placed]))
+  const trades = await t.tradesView('M', 'u1')
+  await t.land(() => t.reply('bets', [placed]))
+  // The user trades at 1 s. X fills at 15 s; its broadcast is missed.
+  await t.at(1)
+  await t.trade('M')
+  // At 18 s the open orders are read, then the trades. The open orders'
+  // read lands first, a cached copy from 10 s with X open; then the trades'
+  // read, with X filled.
+  await t.at(18)
+  assert.equal(t.out('bets'), 2)
+  await t.land(() => t.reply('bets', [placed], 18))
+  assert.equal(listed(book), 'X')
+  const filledX = { ...placed, amount: 100, shares: 200, isFilled: true }
+  await t.land(() => t.reply('bets', [filledX], 18))
+  assert.equal(trades.value[0].isFilled, true)
+  assert.equal(listed(book), '')
+})
+
+test('an older open orders load that lands after a dropped render takes up the orders another view stored, and the read after keeps one only that view loaded', async () => {
+  const t = setup()
+  const x = order('X', { createdTime: START - 1000 })
+  const z = order('Z', { userId: 'u2', createdTime: START + 9000 })
+  const a = await t.openOrdersView('M')
+  await t.land(() => t.reply('bets', [x]))
+  // A is hidden at 0.5 s and shown at 0.6 s: a load each. The later lands
+  // first, so the earlier is out of order when it lands.
+  await t.at(0.5)
+  await a.show({ marketId: 'M', visible: false })
+  await t.at(0.6)
+  await a.show({ marketId: 'M', visible: true })
+  await t.land(() => t.reply('bets', [x], 0.6))
+  // The user trades at 1 s: A reads at 18 s. Z is placed at 9 s and its
+  // broadcast is missed; B opens at 10 s, loads it and stores it.
+  await t.at(1)
+  await t.trade('M')
+  await t.at(10)
+  const b = await t.openOrdersView('M')
+  await t.at(10.2)
+  await t.land(() => t.reply('bets', [x, z], 10))
+  assert.equal(listed(a), 'X')
+  // At 17 s A is rendered for N in a transition that suspends, which React
+  // drops when A is rendered for M again.
+  await t.at(17)
+  await a.showSuspended({ marketId: 'N' })
+  await a.show({ marketId: 'M' })
+  // The load from 0.5 s lands at 17.5 s: A takes up what B stored.
+  await t.at(17.5)
+  await t.land(() => t.reply('bets', [x]))
+  assert.equal(listed(a), 'X, Z')
+  // A's read gets a cached copy from 5 s, with X only. It can't be placed
+  // after what A took up, so it's read again.
+  await t.at(18.2)
+  await t.land(() => t.reply('bets', [x], 18))
+  for (const at of [19, 30, 45]) {
+    await t.at(at)
+    while (t.out('bets')) await t.land(() => t.reply('bets', [x, z]))
+  }
+  assert.equal(listed(a), 'X, Z')
+  assert.equal(listed(b), 'X, Z')
+})
+
+test("an order placed during the trade's read, that a wrong clock shows expired as the read lands without it, isn't taken as closed: a later fill shows", async () => {
+  const t = setup()
+  const view = await t.openOrdersView('M')
+  await t.land(() => t.reply('bets', []))
+  // The user trades at 1 s: open orders are read at 18 s. X is placed at
+  // 18.1 s, after the read's copy, and its broadcast is heard.
+  await t.at(1)
+  await t.trade('M')
+  await t.at(18.1)
+  const x = order('X', {
+    createdTime: START + 18_100,
+    expiresAt: START + 55_000,
+  })
+  await t.land(() => t.broadcast('contract/M/orders', { bets: [x] }))
+  assert.equal(listed(view), 'X')
+  // As the read lands without X, the system clock is a minute fast: X looks
+  // expired.
+  t.setBack(-60)
+  await t.land(() => t.reply('bets', [], 18))
+  assert.equal(listed(view), '')
+  // The clock is put right at 19 s, and X is partly filled.
+  await t.at(19)
+  t.setBack(60)
+  const filled = { ...x, amount: 40, shares: 80, fills: [{ amount: 40 }] }
+  await t.land(() => t.broadcast('contract/M/orders', { bets: [filled] }))
+  assert.equal(listed(view), 'X')
+  assert.equal(view.value[0].amount, 40)
+})
+
+test('an older open orders load that lands after a later one, with no new fills, leaves out an order expired since', async () => {
+  const t = setup()
+  const x = order('X', { createdTime: START - 1000, expiresAt: START + 3000 })
+  const view = await t.openOrdersView('M')
+  await t.land(() => t.reply('bets', [x]))
+  // Hidden at 0.5 s and shown at 0.6 s: a load each. The later lands first.
+  await t.at(0.5)
+  await view.show({ marketId: 'M', visible: false })
+  await t.at(0.6)
+  await view.show({ marketId: 'M', visible: true })
+  await t.land(() => t.reply('bets', [x], 0.6))
+  assert.equal(listed(view), 'X')
+  // X expires at 3 s. The earlier load lands at 4 s, X as before.
+  await t.at(4)
+  await t.land(() => t.reply('bets', [x]))
+  assert.equal(listed(view), '')
+})
+
+test("the user's open orders, as a trades list, drop one a broadcast filled when a load as the page is shown again holds none", async () => {
+  const t = setup()
+  const x = order('X', { createdTime: START + 500 })
+  const view = await t.tradesView('M', 'u1', { kinds: 'open-limit' })
+  await t.land(() => t.reply('bets', [x]))
+  assert.equal(listed(view), 'X')
+  // X fills at 5 s.
+  await t.at(5)
+  await t.land(() =>
+    t.broadcast('contract/M/orders', {
+      bets: [{ ...x, amount: 100, shares: 200, isFilled: true }],
+    })
+  )
+  // The page is hidden, then shown again at 6 s: the load holds no open
+  // orders.
+  await view.show({ userId: 'u1', visible: false })
+  await t.at(6)
+  await view.show({ userId: 'u1', visible: true })
+  await t.land(() => t.reply('bets', [], 6))
+  assert.equal(listed(view), '')
+  // A load that changes nothing keeps the list.
+  const before = view.value
+  await view.show({ userId: 'u1', visible: false })
+  await t.at(7)
+  await view.show({ userId: 'u1', visible: true })
+  await t.land(() => t.reply('bets', [], 7))
+  assert.equal(view.value, before)
 })

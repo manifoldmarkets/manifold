@@ -790,6 +790,7 @@ async function authFixture() {
       'client-common/hooks/use-websocket-user': {
         trackUserChanges: () => ({ latest: (user) => user, stop: noop }),
       },
+      'client-common/hooks/use-event': useEvent,
       'client-common/hooks/use-api-subscription': {
         setWebsocketFirebaseUser: (user) =>
           websocketUsers.push(user?.uid ?? null),

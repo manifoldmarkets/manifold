@@ -575,7 +575,7 @@ test('a user read in full after another is the base, so a field it lacks stays c
   assert.equal('prizeEligibility' in user, false)
 })
 
-test('a reload that finds the user unchanged still tells listeners it read them', async () => {
+test('a reload that finds the user unchanged still passes the user it read to the view that asked', async () => {
   const websocketUser = load(
     'client-common/src/hooks/use-websocket-user.ts',
     {
@@ -587,30 +587,44 @@ test('a reload that finds the user unchanged still tells listeners it read them'
     },
     globals
   )
-  const { useWebsocketUser, reloadUser, onUserRead } = websocketUser
+  const { useWebsocketUser, reloadUser } = websocketUser
   const getFullUserById = (id) =>
     Promise.resolve({ id, balance: 100, entitlements: [] })
   const heard = []
-  const stopListening = onUserRead((id) => heard.push(id))
   const element = document.createElement('div')
   document.body.appendChild(element)
   const root = createRoot(element)
   mounted.push(root)
   const view = {}
   function Probe() {
-    view.user = useWebsocketUser('u1', true, getFullUserById)
+    view.user = useWebsocketUser('u1', true, getFullUserById, false, (user) =>
+      heard.push(user.balance)
+    )
     return null
   }
   await act(async () => root.render(React.createElement(Probe)))
   await settle()
   assert.equal(view.user.balance, 100)
-  assert.deepEqual(heard, ['u1'])
+  assert.deepEqual(heard, [100])
   // Another copy of the user (the one in context) may have moved since: the
-  // listener is how it hears that this read found M$100.
+  // callback is how it hears that this read found M$100.
   const shown = view.user
   await act(async () => reloadUser('u1'))
   await settle()
   assert.equal(view.user, shown, 'an unchanged read keeps the same user')
-  assert.deepEqual(heard, ['u1', 'u1'])
-  stopListening()
+  assert.deepEqual(heard, [100, 100])
+  // Another view of the user (e.g. their profile) reads them on its own: the
+  // view that asked to hear of its reads doesn't, as it would then take its
+  // own copy, which can be older than that read.
+  const other = document.createElement('div')
+  document.body.appendChild(other)
+  const otherRoot = createRoot(other)
+  mounted.push(otherRoot)
+  function Profile() {
+    useWebsocketUser('u1', true, getFullUserById)
+    return null
+  }
+  await act(async () => otherRoot.render(React.createElement(Profile)))
+  await settle()
+  assert.deepEqual(heard, [100, 100])
 })

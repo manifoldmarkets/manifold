@@ -104,17 +104,6 @@ export const reloadUser = async (userId: string) => {
   await Promise.all([...reloadListeners].map((listener) => listener(userId)))
 }
 
-// Called after each full read of a user is applied, even one that changed
-// nothing here. A holder of another copy of the user (e.g. the signed-in user
-// in context, also updated from other reads) can check its copy against it.
-const readListeners = new Set<(userId: string) => void>()
-export const onUserRead = (listener: (userId: string) => void) => {
-  readListeners.add(listener)
-  return () => {
-    readListeners.delete(listener)
-  }
-}
-
 const entitlementRefreshes = new Map<
   string,
   { generation: number; promise: Promise<FullUser> }
@@ -159,11 +148,16 @@ export const refreshUserEntitlements = (
   return refresh.promise
 }
 
+// onRead: called with the user after each full read this hook applies, even
+// one that changed nothing here, so a holder of another copy of the user (e.g.
+// the signed-in user in context, also set from other reads) can check its copy
+// against it.
 export const useWebsocketUser = (
   userId: string | undefined,
   isPageVisible: boolean,
   getFullUserById: (id: string) => Promise<FullUser>,
-  pollMembership = false
+  pollMembership = false,
+  onRead?: (user: User) => void
 ) => {
   const [user, setUser] = useState<User | null | undefined>()
 
@@ -192,6 +186,7 @@ export const useWebsocketUser = (
     },
   })
 
+  const onReadEvent = useEvent((user: User) => onRead?.(user))
   const latestFetch = useRef(0)
   const refreshUser = async (id: string) => {
     const fetchId = ++latestFetch.current
@@ -205,7 +200,7 @@ export const useWebsocketUser = (
       if (fetchId === latestFetch.current) {
         const next = changes.latest(result)
         setUser((prevUser) => (isEqual(prevUser, next) ? prevUser : next))
-        readListeners.forEach((listener) => listener(id))
+        onReadEvent(next)
       }
     } finally {
       changes.stop()
