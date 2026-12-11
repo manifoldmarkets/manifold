@@ -11,6 +11,7 @@ import { useUser } from './use-user'
 import { uniqBy } from 'lodash'
 import { useBatchedGetter } from 'client-common/hooks/use-batched-getter'
 import { queryHandlers } from 'web/lib/supabase/batch-query-handlers'
+import { useRefreshAfterOwnTrade } from './use-refresh-after-own-trade'
 
 export const useSavedContractMetrics = (
   contract: Contract,
@@ -72,6 +73,9 @@ export const useAllSavedContractMetrics = (
   useEffect(() => {
     refreshMyMetrics()
   }, [user?.id, contract.id, answerId, contract.resolution])
+
+  // The trade is committed before its reply, and this read skips the CDN.
+  useRefreshAfterOwnTrade(contract.id, 0, refreshMyMetrics)
 
   const applyUpdate = useEvent(
     async (newMetrics: Omit<ContractMetric, 'id'>[]) => {

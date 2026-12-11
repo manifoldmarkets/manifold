@@ -11,6 +11,11 @@ import { db } from 'web/lib/supabase/db'
 import { useBatchedGetter } from 'client-common/hooks/use-batched-getter'
 import { queryHandlers } from 'web/lib/supabase/batch-query-handlers'
 import { useContractUpdates } from 'client-common/hooks/use-contract-updates'
+import { isContractReadCurrent } from 'common/api/own-trade'
+import {
+  CDN_READ_DELAY_MS,
+  useRefreshAfterOwnTrade,
+} from './use-refresh-after-own-trade'
 
 export const usePublicContracts = (
   contractIds: string[] | undefined,
@@ -98,6 +103,20 @@ export function useLiveContract<C extends Contract = Contract>(initial: C): C {
   return useLiveContractWithStatus(initial).contract
 }
 
+// Every live view of a market refreshes at the same moment after a trade on
+// it: they share one read.
+const marketReadsAfterTrade = new Map<string, Promise<Contract | undefined>>()
+const readMarketAfterTrade = (contractId: string) => {
+  let read = marketReadsAfterTrade.get(contractId)
+  if (!read) {
+    read = api('markets-by-ids', { ids: [contractId] })
+      .then((contracts) => contracts[0])
+      .finally(() => marketReadsAfterTrade.delete(contractId))
+    marketReadsAfterTrade.set(contractId, read)
+  }
+  return read
+}
+
 export function useLiveContractWithStatus<C extends Contract = Contract>(
   initial: C
 ) {
@@ -112,5 +131,17 @@ export function useLiveContractWithStatus<C extends Contract = Contract>(
   )
 
   useContractUpdates(initial, setContract)
+  // The trader's own trade shows even if its broadcast never arrives.
+  useRefreshAfterOwnTrade(initial.id, CDN_READ_DELAY_MS, async () => {
+    const read = await readMarketAfterTrade(initial.id)
+    if (!read) return
+    // Compared with the market shown now: the view may have moved to another
+    // market while the read was in flight.
+    setContract((shown) =>
+      shown?.id === read.id && isContractReadCurrent(read, shown)
+        ? (read as C)
+        : shown
+    )
+  })
   return { contract: contract ?? initial, hasLoaded }
 }

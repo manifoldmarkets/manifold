@@ -1,5 +1,6 @@
 import { JSONContent } from '@tiptap/core'
 import { apiWithAuth, callWithAuth } from 'client-common/lib/api'
+import { ownTradeContractId } from 'common/api/own-trade'
 import { APIParams, APIPath } from 'common/api/schema'
 import { getApiUrl } from 'common/api/utils'
 import { BaseApiCallOptions } from 'common/util/api'
@@ -10,6 +11,7 @@ import { BaseDashboard, DashboardItem } from 'common/dashboard'
 import { Group } from 'common/group'
 import { ReportProps } from 'common/report'
 import { auth } from '../firebase/users'
+import { notifyOwnTrade } from './own-trade-events'
 export { APIError } from 'common/api/utils'
 
 export async function call(
@@ -24,7 +26,10 @@ export async function api<P extends APIPath>(
   params: APIParams<P> = {},
   options?: BaseApiCallOptions
 ) {
-  return apiWithAuth(path, auth, params, options)
+  const result = await apiWithAuth(path, auth, params, options)
+  const tradedContractId = ownTradeContractId(path, params, result)
+  if (tradedContractId) notifyOwnTrade(tradedContractId)
+  return result
 }
 
 // helper function for the old apis so we don't have to migrate them

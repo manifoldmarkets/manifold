@@ -28,6 +28,7 @@ import { getSavedContractVisitsLocally } from 'web/hooks/use-save-visits'
 import { getSupabaseToken } from 'web/lib/api/api'
 
 import { useWebsocketUser, useWebsocketPrivateUser } from 'web/hooks/use-user'
+import { useRefreshBalanceAfterOwnTrade } from 'web/hooks/use-refresh-after-own-trade'
 import { trackUserChanges } from 'client-common/hooks/use-websocket-user'
 import {
   setWebsocketFirebaseUser,
@@ -331,6 +332,8 @@ export function AuthProvider(props: {
     IS_LOCAL_ONLY || auth.currentUser?.uid === id
 
   const listenUser = useWebsocketUser(uid ?? undefined, true)
+  // A trade's balance change shows even if its broadcast never arrives.
+  useRefreshBalanceAfterOwnTrade(uid ?? undefined)
   useEffectCheckEquality(() => {
     // Only take live updates for the account that's signed in. Right after an
     // account switch the listener can still hold the previous account;
