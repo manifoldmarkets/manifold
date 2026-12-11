@@ -9,7 +9,7 @@ import { useEvent } from 'client-common/hooks/use-event'
 import { useApiSubscription } from 'client-common/hooks/use-api-subscription'
 import { calculateUpdatedMetricsForContracts } from 'common/calculate-metrics'
 import { useUser } from './use-user'
-import { uniqBy } from 'lodash'
+import { isEqual, uniqBy } from 'lodash'
 import { useBatchedGetter } from 'client-common/hooks/use-batched-getter'
 import { queryHandlers } from 'web/lib/supabase/batch-query-handlers'
 import { useRefreshAfterOwnTrade } from 'client-common/hooks/use-refresh-after-own-trade'
@@ -31,11 +31,19 @@ type MetricRow = {
   data: Json
   loan: number | null
   margin_loan: number | null
+  user_id: string
+  contract_id: string
+  answer_id: string | null
 }
+// The row's keys come from its columns, which the views filter on: an old
+// row's data may lack them.
 const decodeMetric = (row: MetricRow): ContractMetric => {
   const metric = row.data as unknown as ContractMetric
   return {
     ...metric,
+    userId: row.user_id,
+    contractId: row.contract_id,
+    answerId: row.answer_id,
     loan: row.loan ?? metric.loan ?? 0,
     marginLoan: row.margin_loan ?? metric.marginLoan ?? 0,
   }
@@ -57,7 +65,7 @@ const readMyMetrics = createSharedReader<ContractMetric[]>()
 const fetchMyMetrics = async (userId: string, contractId: string) => {
   const { data, error } = await db
     .from('user_contract_metrics')
-    .select('data, margin_loan, loan')
+    .select('data, margin_loan, loan, user_id, contract_id, answer_id')
     .eq('contract_id', contractId)
     .eq('user_id', userId)
   // A failed read must not clear the position shown.
@@ -155,9 +163,11 @@ export const useAllSavedContractMetrics = (
         ...value.filter((m) => belongs(m) && !keptKeys.has(metricKey(m))),
       ]
       // Valued at the price shown now, which may have moved during the read.
-      return rows.length
+      const next = rows.length
         ? ownRows(updateMetricsWithNewProbs(rows, now.contract), readAnswerId)
         : []
+      // Unchanged: keep the array, so the views don't re-render.
+      return stored && isEqual(stored, next) ? stored : next
     })
   })
 
