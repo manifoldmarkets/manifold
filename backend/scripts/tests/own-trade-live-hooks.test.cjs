@@ -3177,18 +3177,21 @@ test('an older open orders load that lands after a dropped render builds on the 
   await a.showSuspended({ marketId: 'N' })
   await a.show({ marketId: 'M' })
   // The load from 0.5 s lands at 17.5 s: out of order, it adds only fills
-  // to what A showed (Z shows in A at its next load).
+  // to what A showed.
   await t.at(17.5)
   await t.land(() => t.reply('bets', [x]))
   assert.equal(listed(a), 'X')
   // A's read gets a cached copy from 5 s, with X only.
   await t.at(18.2)
   await t.land(() => t.reply('bets', [x], 18))
+  assert.equal(listed(a), 'X')
+  // Orders are read again 16 s after the load out of order landed: Z shows
+  // in A then.
   for (const at of [19, 30, 45]) {
     await t.at(at)
     while (t.out('bets')) await t.land(() => t.reply('bets', [x, z]))
   }
-  assert.equal(listed(a), 'X')
+  assert.equal(listed(a), 'X, Z')
   assert.equal(listed(b), 'X, Z')
 })
 
@@ -4202,6 +4205,11 @@ test("a market view whose page load hasn't landed counts as loaded once the trad
   await t.land(() => t.reply('market read', [market('A', 0.6)]))
   assert.equal(shown(view), 'A at 0.6')
   assert.equal(view.value.hasLoaded, true)
+  // A live update since keeps it loaded.
+  await t.at(5)
+  await t.land(() => t.broadcast('contract/A', { contract: { prob: 0.7 } }))
+  assert.equal(shown(view), 'A at 0.7')
+  assert.equal(view.value.hasLoaded, true)
   // Moved to another market and back, it waits for a load.
   await view.show({ market: market('B', 0.2) })
   assert.equal(view.value.hasLoaded, false)
@@ -4226,7 +4234,7 @@ test('a failed load sent again in the same batch as a new view of it goes once, 
   reported.splice(0)
 })
 
-test('a read that settles disagreeing open orders loads, landing too late to place against live updates, is sent again', async () => {
+test('a read that settles open orders loads out of order, landing too late to place against live updates, loads orders again once', async () => {
   const t = setup()
   const z = order('Z', { userId: 'u2', createdTime: START + 18_100 })
   const book = await t.openOrdersView('M')
@@ -4244,13 +4252,238 @@ test('a read that settles disagreeing open orders loads, landing too late to pla
   await t.land(() => t.reply('bets', [z], 17.9))
   await t.land(() => t.reply('bets', [z], 17.9))
   // The read that settles them goes at 34.4 s and lands at 160 s: too late
-  // to place. It goes again 16 s later.
+  // to place. Orders are loaded at once instead, as on a refocus.
   await t.at(160)
   assert.equal(t.out('bets'), 1)
   await t.land(() => t.reply('bets', [z], 34))
   assert.equal(listed(book), '')
-  await t.at(176.5)
   assert.equal(t.out('bets'), 1)
-  await t.land(() => t.reply('bets', [z], 176))
+  await t.land(() => t.reply('bets', [z], 160))
   assert.equal(listed(book), 'Z')
+  await t.at(200)
+  assert.equal(t.out('bets'), 0)
+})
+
+test("an open orders load out of order without an order the trade's read kept for its live update has orders read again", async () => {
+  const t = setup()
+  const x = order('X', { userId: 'u2', createdTime: START + 10_000 })
+  const book = await t.openOrdersView('M')
+  await t.land(() => t.reply('bets', []))
+  await t.at(1)
+  await t.trade('M')
+  // X is placed at 10 s, heard.
+  await t.at(10)
+  await t.land(() => t.broadcast('contract/M/orders', { bets: [x] }))
+  await t.at(17.9)
+  await book.show({ marketId: 'M', visible: false })
+  await book.show({ marketId: 'M', visible: true })
+  // The read lands at 18.2 s with a cached copy from 5 s, without X: X
+  // stays, heard since. X fills at 18.3 s, unheard; the loads land at
+  // 18.4 s without it.
+  await t.at(18.2)
+  await t.land(() => t.reply('bets', [], 18))
+  assert.equal(listed(book), 'X')
+  await t.at(18.4)
+  await t.land(() => t.reply('bets', [], 17.9))
+  await t.land(() => t.reply('bets', [], 17.9))
+  assert.equal(listed(book), 'X')
+  await t.at(34.5)
+  assert.equal(t.out('bets'), 1)
+  await t.land(() => t.reply('bets', [], 34))
+  assert.equal(listed(book), '')
+})
+
+test('an open orders load out of order landing while the read that settles loads is out puts that read off, and drops it', async () => {
+  const t = setup()
+  const x = order('X', { userId: 'u2', createdTime: START + 18_100 })
+  const book = await t.openOrdersView('M')
+  await t.land(() => t.reply('bets', []))
+  await t.at(1)
+  await t.trade('M')
+  await t.at(17.9)
+  await book.show({ marketId: 'M', visible: false })
+  await book.show({ marketId: 'M', visible: true })
+  // The read lands at 18.2 s with no orders; one load lands at 19 s with X,
+  // placed at 18.1 s: orders are read at 35 s.
+  await t.at(18.2)
+  await t.land(() => t.reply('bets', [], 18))
+  await t.at(19)
+  await t.land(() => t.reply('bets', [x], 17.9))
+  await t.at(35.1)
+  assert.equal(t.out('bets'), 2)
+  // X fills at 35.2 s, unheard. The other load, from 17.9 s, lands at 35.4 s
+  // without it; the read from 35 s lands at 36 s with X open.
+  await t.at(35.4)
+  await t.land(() => t.reply('bets', [], 17.9))
+  await t.at(36)
+  await t.land(() => t.reply('bets', [x], 35))
+  assert.equal(listed(book), '')
+  // Orders are read again at 51.4 s.
+  await t.at(51.5)
+  assert.equal(t.out('bets'), 1)
+  await t.land(() => t.reply('bets', [], 51))
+  assert.equal(listed(book), '')
+})
+
+test('an open orders load out of order that agrees with what shows still puts off the read that settles an earlier one', async () => {
+  const t = setup()
+  const x = order('X', { userId: 'u2', createdTime: START + 18_100 })
+  const book = await t.openOrdersView('M')
+  await t.land(() => t.reply('bets', []))
+  await t.at(1)
+  await t.trade('M')
+  await t.at(17.9)
+  await book.show({ marketId: 'M', visible: false })
+  await book.show({ marketId: 'M', visible: true })
+  // The read lands at 18.2 s with no orders. One load lands at 19 s with X,
+  // placed at 18.1 s; X fills at 29 s, unheard, and the other lands at 30 s
+  // without it.
+  await t.at(18.2)
+  await t.land(() => t.reply('bets', [], 18))
+  await t.at(19)
+  await t.land(() => t.reply('bets', [x], 17.9))
+  await t.at(30)
+  await t.land(() => t.reply('bets', [], 17.9))
+  // Not read at 35 s, when a cached copy could be from before the fill: at
+  // 46 s.
+  await t.at(45.9)
+  assert.equal(t.out('bets'), 0)
+  await t.at(46.1)
+  assert.equal(t.out('bets'), 1)
+  await t.land(() => t.reply('bets', [], 46))
+  assert.equal(listed(book), '')
+})
+
+test('open orders turned off drop the read that settles their loads out of order', async () => {
+  const t = setup()
+  const x = order('X', { userId: 'u2', createdTime: START + 18_100 })
+  const book = await t.openOrdersView('M')
+  await t.land(() => t.reply('bets', []))
+  await t.at(1)
+  await t.trade('M')
+  await t.at(17.9)
+  await book.show({ marketId: 'M', visible: false })
+  await book.show({ marketId: 'M', visible: true })
+  await t.at(18.2)
+  await t.land(() => t.reply('bets', [], 18))
+  await t.at(19)
+  await t.land(() => t.reply('bets', [x], 17.9))
+  await t.land(() => t.reply('bets', [x], 17.9))
+  // Turned off at 20 s: nothing is read at 35 s.
+  await t.at(20)
+  await book.show({ marketId: 'M', enabled: false })
+  await t.at(40)
+  assert.equal(t.out('bets'), 0)
+})
+
+test("a fill the user's trades learnt from their trade's read stays when the list switches accounts and back and a cached load lands", async () => {
+  const t = setup()
+  const x = order('X', { createdTime: START + 500 })
+  const amountOf = (view) => view.value.find((bet) => bet.id === 'X').amount
+  const view = await t.tradesView('M', 'u1')
+  await t.land(() => t.reply('bets', [x]))
+  // X fills M$50 at 17 s, unheard; the trade's read at 18 s shows it.
+  await t.at(1)
+  await t.trade('M')
+  await t.at(18.1)
+  const filled = { ...x, amount: 50, shares: 125, fills: [{ amount: 50 }] }
+  await t.land(() => t.reply('bets', [filled], 18))
+  assert.equal(amountOf(view), 50)
+  // At 19 s the list shows another account's trades, then the user's again:
+  // its load lands with a cached copy of X from before the fill.
+  await t.at(19)
+  await view.show({ userId: 'u2' })
+  await t.land(() => t.reply('bets', [], 19))
+  await view.show({ userId: 'u1' })
+  await t.land(() => t.reply('bets', [x], 19))
+  assert.equal(amountOf(view), 50)
+})
+
+test("a fill open orders learnt from the trade's read stays when the view moves to another market and back and a cached load lands", async () => {
+  const t = setup()
+  const x = order('X', { userId: 'u2', createdTime: START - 1000 })
+  const book = await t.openOrdersView('M')
+  await t.land(() => t.reply('bets', [x]))
+  // X fills M$50 at 17 s, unheard; the trade's read at 18 s shows it.
+  await t.at(1)
+  await t.trade('M')
+  await t.at(18.1)
+  const filled = { ...x, amount: 50, shares: 125, fills: [{ amount: 50 }] }
+  await t.land(() => t.reply('bets', [filled], 18))
+  assert.equal(book.value[0].amount, 50)
+  // At 19 s the view moves to N, then back to M at 20 s: its load lands
+  // with a cached copy of X from before the fill.
+  await t.at(19)
+  await book.show({ marketId: 'N' })
+  await t.land(() => t.reply('bets', [], 19))
+  await t.at(20)
+  await book.show({ marketId: 'M' })
+  await t.land(() => t.reply('bets', [x], 20))
+  assert.equal(listed(book), 'X')
+  assert.equal(book.value[0].amount, 50)
+})
+
+test("a market view whose page load found no market shows the trade's read of it, and counts as loaded", async () => {
+  const t = setup()
+  const view = await t.marketView(market('A', 0.4))
+  await t.at(0.2)
+  await t.land(() => t.reply('market load', []))
+  assert.equal(shown(view), 'A at 0.4')
+  assert.equal(view.value.hasLoaded, false)
+  await t.at(1)
+  await t.trade('A')
+  await t.at(4)
+  await t.land(() => t.reply('market read', [market('A', 0.7)]))
+  assert.equal(shown(view), 'A at 0.7')
+  assert.equal(view.value.hasLoaded, true)
+})
+
+test('two failed loads of the same position, sent again in the same batch, go once and answer both views', async () => {
+  const t = setup()
+  const first = await t.positionFlagView('M', 'A')
+  await t.at(0.1)
+  const second = await t.positionFlagView('M', 'A')
+  await t.at(0.2)
+  assert.equal(t.out('positions of A'), 2)
+  // Both fail at 0.5 s: both go again at 1.5 s, in one batch.
+  await t.at(0.5)
+  await t.land(
+    () => t.fail('positions of A'),
+    () => t.fail('positions of A')
+  )
+  await t.at(1.6)
+  assert.equal(t.out('positions of A'), 1)
+  await t.land(() => t.reply('positions of A', ['M']))
+  assert.equal(first.value, true)
+  assert.equal(second.value, true)
+  reported.splice(0)
+})
+
+test("a cancel's reply keeps the fill one view of the user's trades loaded, when another view stored a cached copy over it, after the list switches accounts and back", async () => {
+  const t = setup()
+  const x = order('X', { createdTime: START + 500 })
+  const filled = { ...x, amount: 50, shares: 125, fills: [{ amount: 50 }] }
+  const amountOf = (view) => view.value.find((bet) => bet.id === 'X').amount
+  // Two views of the list: A's load lands with X's M$50 fill, unheard; B's
+  // with a cached copy from before it, stored over A's.
+  const a = await t.tradesView('M', 'u1')
+  const b = await t.tradesView('M', 'u1')
+  await t.land(() => t.reply('bets', [filled]))
+  await t.land(() => t.reply('bets', [x]))
+  assert.equal(amountOf(a), 50)
+  assert.equal(amountOf(b), 0)
+  // At 2 s the cancel's reply, its copy from before the fill.
+  await t.at(2)
+  await t.trade('M', [{ ...x, isCancelled: true }])
+  assert.equal(listed(a), 'X cancelled')
+  assert.equal(amountOf(a), 50)
+  // At 3 s A shows another account's trades, then the user's again: its
+  // load lands with a cached copy of X from before the fill.
+  await t.at(3)
+  await a.show({ userId: 'u2' })
+  await t.land(() => t.reply('bets', [], 3))
+  await a.show({ userId: 'u1' })
+  await t.land(() => t.reply('bets', [x], 3))
+  assert.equal(listed(a), 'X cancelled')
+  assert.equal(amountOf(a), 50)
 })

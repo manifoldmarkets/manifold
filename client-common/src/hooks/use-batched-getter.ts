@@ -47,6 +47,9 @@ export const executeBatchQuery = debounce(async (handlers: QueryHandlers) => {
         request.userId === userId &&
         request.ids.has(id)
     )
+  // The ids each retry sent now loads, by query type and user: another
+  // retry with it leaves them out.
+  const retried = new Map<string, Set<string>>()
 
   const batchPromises = requestsToProcess.map(
     async ({ queryType, ids: requested, userId, retry }) => {
@@ -56,14 +59,21 @@ export const executeBatchQuery = debounce(async (handlers: QueryHandlers) => {
       const waitedFor = (id: string) =>
         !!pendingCallbacks.get(key(id))?.some((c) => c.registered <= sent)
       // A retry goes only for the ids still waited for as it's sent, and not
-      // loaded by an ordinary batch sent with it.
+      // loaded by an ordinary batch or another retry sent with it.
+      const retriedIds =
+        retried.get(`${queryType}\n${userId ?? ''}`) ?? new Set<string>()
+      retried.set(`${queryType}\n${userId ?? ''}`, retriedIds)
       const ids = retry
         ? new Set(
             Array.from(requested).filter(
-              (id) => waitedFor(id) && !sentAnyway(queryType, id, userId)
+              (id) =>
+                waitedFor(id) &&
+                !sentAnyway(queryType, id, userId) &&
+                !retriedIds.has(id)
             )
           )
         : requested
+      if (retry) ids.forEach((id) => retriedIds.add(id))
       if (!ids.size) return
 
       try {
