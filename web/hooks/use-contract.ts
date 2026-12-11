@@ -12,6 +12,7 @@ import { useBatchedGetter } from 'client-common/hooks/use-batched-getter'
 import { queryHandlers } from 'web/lib/supabase/batch-query-handlers'
 import { useContractUpdates } from 'client-common/hooks/use-contract-updates'
 import { isContractReadCurrent } from 'common/api/own-trade'
+import { keepNewerMarket } from 'common/live-reads'
 import { maxCachedAgeMs } from 'common/api/cache'
 import { API } from 'common/api/schema'
 import {
@@ -132,8 +133,7 @@ export function useLiveContractWithStatus<C extends Contract = Contract>(
     initial,
     isPageVisible,
     undefined,
-    (loaded, shown) =>
-      loaded.id === shown.id && !isContractReadCurrent(loaded, shown)
+    keepNewerMarket
   )
 
   // When the last live update was applied, to place reads against them.

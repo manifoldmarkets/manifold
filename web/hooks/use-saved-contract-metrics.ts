@@ -1,8 +1,9 @@
 import { ContractMetric, isSummary } from 'common/contract-metric'
 import { Contract } from 'common/contract'
+import { Json } from 'common/supabase/schema'
 import { getTopContractMetrics } from 'common/supabase/contract-metrics'
 import { db } from 'web/lib/supabase/db'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { usePersistentLocalState } from './use-persistent-local-state'
 import { useEvent } from 'client-common/hooks/use-event'
 import { useApiSubscription } from 'client-common/hooks/use-api-subscription'
@@ -27,6 +28,21 @@ export const useSavedContractMetrics = (
   )
 }
 
+// The columns read (margin_loan is missing from the generated types).
+type MetricRow = {
+  data: Json
+  loan: number | null
+  margin_loan: number | null
+}
+const decodeMetric = (row: MetricRow): ContractMetric => {
+  const metric = row.data as unknown as ContractMetric
+  return {
+    ...metric,
+    loan: row.loan ?? metric.loan ?? 0,
+    marginLoan: row.margin_loan ?? metric.marginLoan ?? 0,
+  }
+}
+
 // A user's rows for a market, read once for all the views that show them.
 const readMyMetrics = createSharedReader<ContractMetric[]>()
 const fetchMyMetrics = async (userId: string, contractId: string) => {
@@ -37,11 +53,7 @@ const fetchMyMetrics = async (userId: string, contractId: string) => {
     .eq('user_id', userId)
   // A failed read must not clear the position shown.
   if (error || !data) throw error ?? new Error('No metrics read')
-  return (data as any[]).map((m) => ({
-    ...(m.data as ContractMetric),
-    loan: m.loan ?? (m.data as any).loan ?? 0,
-    marginLoan: m.margin_loan ?? (m.data as any).marginLoan ?? 0,
-  })) as ContractMetric[]
+  return (data as unknown as MetricRow[]).map(decodeMetric)
 }
 
 export const useAllSavedContractMetrics = (
@@ -49,9 +61,21 @@ export const useAllSavedContractMetrics = (
   answerId?: string
 ) => {
   const user = useUser()
-  const [savedMetrics, setSavedMetrics] = usePersistentLocalState<
+  const [storedMetrics, setSavedMetrics] = usePersistentLocalState<
     ContractMetric[] | undefined
   >(undefined, `contract-metrics-${contract.id}-${answerId}-${user?.id}-saved`)
+  // Just after the market, answer or account changes, the stored rows can
+  // still be the previous key's: never show, value or store those.
+  const userId = user?.id
+  const savedMetrics = useMemo(() => {
+    const belongs = (m: ContractMetric) =>
+      m.contractId === contract.id &&
+      m.userId === userId &&
+      (!answerId || m.answerId === answerId)
+    return storedMetrics?.every(belongs)
+      ? storedMetrics
+      : storedMetrics?.filter(belongs)
+  }, [storedMetrics, contract.id, userId, answerId])
   const updateMetricsWithNewProbs = (
     metrics: ContractMetric[],
     atContract = contract

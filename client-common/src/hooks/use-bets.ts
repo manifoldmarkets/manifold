@@ -2,10 +2,12 @@ import { API, APIParams, APIResponse } from 'common/api/schema'
 import { maxCachedAgeMs } from 'common/api/cache'
 import { Bet, LimitBet } from 'common/bet'
 import { User } from 'common/user'
+import { createSharedReader } from 'common/util/fresh-read'
 import {
-  createSharedReader,
-  readAfterLiveUpdates,
-} from 'common/util/fresh-read'
+  isOpenOrder,
+  mergeReadBets,
+  reconcileOpenOrders,
+} from 'common/live-reads'
 import { sortBy, uniq, uniqBy } from 'lodash'
 import { Dispatch, SetStateAction, useEffect, useRef } from 'react'
 import { useApiSubscription } from './use-api-subscription'
@@ -20,25 +22,24 @@ const BETS_MAX_AGE_MS = maxCachedAgeMs(API.bets.cache)
 // Reads after the user's own trade, shared by the views showing the same list.
 const readBets = createSharedReader<APIResponse<'bets'>>()
 
-// Whether an order moved between two copies of a bet: filled further, or
-// cancelled. Copies from a read and a broadcast can differ in nothing else
-// that's shown.
-const hasMoved = (shown: Bet, read: Bet) =>
-  shown.amount !== read.amount ||
-  shown.shares !== read.shares ||
-  !!shown.isFilled !== !!read.isFilled ||
-  !!shown.isCancelled !== !!read.isCancelled
-
-// The bets shown, with a read's bets added and its moved orders updated. With
-// nothing new, the same list, so its consumers don't run again.
-const mergeReadBets = <B extends Bet>(shown: B[], read: B[]) => {
-  const shownById = new Map(shown.map((bet) => [bet.id, bet]))
-  const updates = read.filter((bet) => {
-    const current = shownById.get(bet.id)
-    return !current || hasMoved(current, bet)
-  })
-  if (!updates.length) return shown
-  return sortBy(uniqBy([...updates, ...shown], 'id'), 'createdTime')
+// Records when live updates changed each bet, so a read can be placed against
+// them bet by bet: on a busy market, other bets' updates don't hold it back.
+const useLiveBetUpdates = () => {
+  const updated = useRef(new Map<string, number>())
+  const record = (bets: { id: string }[]) => {
+    const now = Date.now()
+    // Only updates since the oldest state a new read can hold matter.
+    if (updated.current.size > 1000)
+      updated.current.forEach((time, id) => {
+        if (time < now - 2 * BETS_MAX_AGE_MS) updated.current.delete(id)
+      })
+    bets.forEach((bet) => updated.current.set(bet.id, now))
+  }
+  // Whether a live update to the bet may be newer than a read that started at
+  // startedAt: a cached copy can be up to BETS_MAX_AGE_MS older than that.
+  const isNewerThanRead = (id: string, startedAt: number) =>
+    (updated.current.get(id) ?? -Infinity) >= startedAt - BETS_MAX_AGE_MS
+  return { record, isNewerThanRead }
 }
 
 export function useBetsOnce(
@@ -98,8 +99,7 @@ export const useContractBets = (
     }
   }, [optionsKey, enabled, isPageVisible])
 
-  // When a live update was last applied, to place reads against them.
-  const lastLiveUpdate = useRef(0)
+  const liveUpdates = useLiveBetUpdates()
   const shownKey = useRef(optionsKey)
   shownKey.current = optionsKey
   const latestRead = useRef(0)
@@ -107,19 +107,18 @@ export const useContractBets = (
   useApiSubscription({
     topics: [`contract/${contractId}/new-bet`],
     onBroadcast: (msg) => {
-      lastLiveUpdate.current = Date.now()
-      addBets(msg.data.bets as Bet[])
+      const bets = msg.data.bets as Bet[]
+      liveUpdates.record(bets)
+      addBets(bets)
     },
     enabled,
   })
 
   listenToOrderUpdates(
     contractId,
-    (update) => {
-      lastLiveUpdate.current = Date.now()
-      setNewBets(update)
-    },
-    enabled
+    (update) => setNewBets(update),
+    enabled,
+    liveUpdates.record
   )
 
   // The user's own trades show (e.g. in "Your trades", fed by the page's bets
@@ -132,20 +131,15 @@ export const useContractBets = (
     async (notBefore) => {
       const key = optionsKey
       const readId = ++latestRead.current
-      const bets = await readAfterLiveUpdates({
-        notBefore,
-        maxAgeMs: BETS_MAX_AGE_MS,
-        read: (readNotBefore) =>
-          readBets(key, readNotBefore, () => api(apiOptions)),
-        lastLiveUpdate: () => lastLiveUpdate.current,
-      })
-      if (!bets || readId !== latestRead.current || shownKey.current !== key)
-        return
-      // As new as anything shown, so its copy of a moved order wins.
+      const { value: bets, startedAt } = await readBets(key, notBefore, () =>
+        api(apiOptions)
+      )
+      if (readId !== latestRead.current || shownKey.current !== key) return
       setNewBets((currentBets) =>
         mergeReadBets(
           currentBets,
-          bets.filter((b) => !betShouldBeFiltered(b, apiOptions))
+          bets.filter((b) => !betShouldBeFiltered(b, apiOptions)),
+          (id) => liveUpdates.isNewerThanRead(id, startedAt)
         )
       )
     }
@@ -157,12 +151,14 @@ export const useContractBets = (
 export const listenToOrderUpdates = (
   contractId: string,
   setNewBets: Dispatch<SetStateAction<Bet[]>>,
-  enabled: boolean
+  enabled: boolean,
+  onUpdates?: (bets: LimitBet[]) => void
 ) => {
   useApiSubscription({
     topics: [`contract/${contractId}/orders`],
     onBroadcast: (msg) => {
       const betUpdates = msg.data.bets as LimitBet[]
+      onUpdates?.(betUpdates)
       setNewBets((currentBets) =>
         currentBets.map(
           (bet) =>
@@ -267,15 +263,11 @@ export const useUnfilledBets = (
 
   const addBets = (newBets: LimitBet[]) => {
     setBets((bets) => {
+      const now = Date.now()
       return sortBy(
         uniqBy([...newBets, ...(bets ?? [])], 'id'),
         'createdTime'
-      ).filter(
-        (bet) =>
-          !bet.isFilled &&
-          !bet.isCancelled &&
-          (!bet.expiresAt || bet.expiresAt > Date.now())
-      )
+      ).filter((bet) => isOpenOrder(bet, now))
     })
   }
 
@@ -290,8 +282,7 @@ export const useUnfilledBets = (
       )
   }, [enabled, contractId, isPageVisible])
 
-  // When a live update was last applied, to place reads against them.
-  const lastLiveUpdate = useRef(0)
+  const liveUpdates = useLiveBetUpdates()
   const shownContractId = useRef(contractId)
   shownContractId.current = contractId
   const latestRead = useRef(0)
@@ -300,8 +291,9 @@ export const useUnfilledBets = (
     enabled,
     topics: [`contract/${contractId}/orders`],
     onBroadcast: ({ data }) => {
-      lastLiveUpdate.current = Date.now()
-      addBets(data.bets as LimitBet[])
+      const bets = data.bets as LimitBet[]
+      liveUpdates.record(bets)
+      addBets(bets)
     },
   })
 
@@ -313,26 +305,24 @@ export const useUnfilledBets = (
     async (notBefore) => {
       const readContractId = contractId
       const readId = ++latestRead.current
-      const openBets = await readAfterLiveUpdates({
+      const { value, startedAt } = await readBets(
+        JSON.stringify(params),
         notBefore,
-        maxAgeMs: BETS_MAX_AGE_MS,
-        read: (readNotBefore) =>
-          readBets(JSON.stringify(params), readNotBefore, () => api(params)),
-        lastLiveUpdate: () => lastLiveUpdate.current,
-      })
-      if (
-        openBets &&
-        readId === latestRead.current &&
-        shownContractId.current === readContractId
+        () => api(params)
       )
-        setBets((shown) => {
-          // Orders gone from the read were filled or cancelled.
-          const open = openBets as LimitBet[]
-          const merged = mergeReadBets(shown ?? [], open)
-          return merged === shown && shown.length === open.length
-            ? shown
-            : sortBy(open, 'createdTime')
-        })
+      if (
+        readId !== latestRead.current ||
+        shownContractId.current !== readContractId
+      )
+        return
+      setBets((shown) =>
+        reconcileOpenOrders(
+          shown ?? [],
+          value as LimitBet[],
+          (id) => liveUpdates.isNewerThanRead(id, startedAt),
+          Date.now()
+        )
+      )
     }
   )
 

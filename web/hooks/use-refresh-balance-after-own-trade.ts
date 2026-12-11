@@ -37,8 +37,8 @@ const refreshes = new Map<string, { again: boolean }>()
 
 // One refresh per user at a time, so an older read can't land after a newer
 // one. A read is repeated if a trade came after it started, or if a balance
-// change (a broadcast or a local update) landed while it was in flight: that
-// change may be newer than the read, or older.
+// change (a broadcast, a local update or a full read of the user) landed while
+// it was in flight: that change may be newer than the read, or older.
 const refreshBalance = async (userId: string) => {
   const running = refreshes.get(userId)
   if (running) {
@@ -60,10 +60,12 @@ const refreshBalance = async (userId: string) => {
       }
       if (refresh.again) continue
       if (user.id !== userId) return
-      const balanceChanged = changes.updates.some(
-        (update) =>
-          update.balance !== undefined || update.cashBalance !== undefined
-      )
+      const balanceChanged =
+        changes.reloaded ||
+        changes.updates.some(
+          (update) =>
+            update.balance !== undefined || update.cashBalance !== undefined
+        )
       if (balanceChanged) {
         overlapped++
         continue

@@ -9,6 +9,12 @@ export type OwnTrade = {
 type OwnTradeListener = (trade: OwnTrade) => void
 
 const listeners = new Set<OwnTradeListener>()
+// Per market, the user's last trade: a view mounted after it can still catch
+// up with it.
+const lastTrades = new Map<string, number>()
+
+export const lastOwnTradeTime = (contractId: string) =>
+  lastTrades.get(contractId)
 
 export function onOwnTrade(listener: OwnTradeListener) {
   listeners.add(listener)
@@ -19,6 +25,7 @@ export function onOwnTrade(listener: OwnTradeListener) {
 
 export function notifyOwnTrade(contractId: string) {
   const trade = { contractId, time: Date.now() }
+  lastTrades.set(contractId, trade.time)
   listeners.forEach((listener) => {
     try {
       listener(trade)

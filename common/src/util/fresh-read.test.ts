@@ -27,8 +27,8 @@ describe('createSharedReader', () => {
 
     time = 150
     result.resolve('market')
-    await expect(first).resolves.toBe('market')
-    await expect(second).resolves.toBe('market')
+    await expect(first).resolves.toEqual({ value: 'market', startedAt: 100 })
+    await expect(second).resolves.toEqual({ value: 'market', startedAt: 100 })
     expect(read).toHaveBeenCalledTimes(1)
   })
 
@@ -49,8 +49,51 @@ describe('createSharedReader', () => {
     expect(calls).toBe(2)
 
     reads[1].resolve('after the second trade')
-    await expect(first).resolves.toBe('after the second trade')
-    await expect(second).resolves.toBe('after the second trade')
+    // The first caller keeps the read it was due.
+    await expect(first).resolves.toEqual({
+      value: 'before the second trade',
+      startedAt: 100,
+    })
+    await expect(second).resolves.toEqual({
+      value: 'after the second trade',
+      startedAt: 120,
+    })
+  })
+
+  it('never hands a later caller a read that has landed but started early', async () => {
+    let time = 100
+    const shared = createSharedReader<string>(() => time)
+    const reads = [deferred<string>(), deferred<string>()]
+    let calls = 0
+    const read = () => reads[calls++].promise
+
+    const first = shared('m1', 100, read)
+    await flush()
+    time = 200
+    reads[0].resolve('at 100')
+    // Asks right as the first read lands, before its entry is cleared.
+    const second = shared('m1', 200, read)
+    await expect(first).resolves.toEqual({ value: 'at 100', startedAt: 100 })
+    await flush()
+    expect(calls).toBe(2)
+    reads[1].resolve('at 200')
+    await expect(second).resolves.toEqual({ value: 'at 200', startedAt: 200 })
+  })
+
+  it("doesn't hold an earlier caller back for later ones", async () => {
+    let time = 100
+    const shared = createSharedReader<string>(() => time)
+    const reads = [deferred<string>(), deferred<string>()]
+    let calls = 0
+    const read = () => reads[calls++].promise
+
+    const first = shared('m1', 100, read)
+    await flush()
+    time = 150
+    void shared('m1', 150, read)
+    reads[0].resolve('at 100')
+    await expect(first).resolves.toEqual({ value: 'at 100', startedAt: 100 })
+    reads[1].resolve('at 150')
   })
 
   it('starts a new read once the last one has landed', async () => {
@@ -58,10 +101,11 @@ describe('createSharedReader', () => {
     let calls = 0
     const read = async () => ++calls
 
-    await expect(shared('m1', 0, read)).resolves.toBe(1)
-    await expect(shared('m1', 0, read)).resolves.toBe(2)
+    const value = async (key: string) => (await shared(key, 0, read)).value
+    await expect(value('m1')).resolves.toBe(1)
+    await expect(value('m1')).resolves.toBe(2)
     // Keys don't share.
-    await expect(shared('m2', 0, read)).resolves.toBe(3)
+    await expect(value('m2')).resolves.toBe(3)
   })
 
   it('waits for a read that is not due yet', async () => {
@@ -83,20 +127,25 @@ describe('createSharedReader', () => {
     failure.reject(new Error('down'))
     await expect(first).rejects.toThrow('down')
     await expect(second).rejects.toThrow('down')
-    await expect(shared('m1', 0, async () => 7)).resolves.toBe(7)
+    await expect(shared('m1', 0, async () => 7)).resolves.toMatchObject({
+      value: 7,
+    })
   })
 })
 
 describe('readAfterLiveUpdates', () => {
   it('returns a read when no live update landed in its window', async () => {
-    const read = jest.fn(async (notBefore: number) => notBefore)
+    const read = jest.fn(async (notBefore: number) => ({
+      value: notBefore,
+      startedAt: notBefore + 100,
+    }))
     await expect(
       readAfterLiveUpdates({
         notBefore: 5000,
         maxAgeMs: 2000,
         read,
-        // Before 5000 - 2000: a cached copy includes it.
-        lastLiveUpdate: () => 2999,
+        // Before 5100 - 2000: a cached copy includes it.
+        lastLiveUpdate: () => 3099,
       })
     ).resolves.toBe(5000)
     expect(read).toHaveBeenCalledTimes(1)
@@ -111,10 +160,11 @@ describe('readAfterLiveUpdates', () => {
       maxAgeMs: 2000,
       read: async (notBefore) => {
         reads.push(notBefore)
+        const startedAt = Math.max(time, notBefore)
         // A broadcast lands during the first read only.
-        if (reads.length === 1) lastLiveUpdate = 3000
-        time += 100
-        return `read ${reads.length}`
+        if (reads.length === 1) lastLiveUpdate = 3100
+        time = startedAt + 100
+        return { value: `read ${reads.length}`, startedAt }
       },
       lastLiveUpdate: () => lastLiveUpdate,
       now: () => time,
@@ -126,7 +176,7 @@ describe('readAfterLiveUpdates', () => {
 
   it('treats an update at the window start as possibly newer', async () => {
     let time = 1000
-    const read = jest.fn(async () => 'read')
+    const read = jest.fn(async () => ({ value: 'read', startedAt: time }))
     const result = await readAfterLiveUpdates({
       notBefore: 1000,
       maxAgeMs: 0,
@@ -142,9 +192,10 @@ describe('readAfterLiveUpdates', () => {
     let time = 0
     let lastLiveUpdate = 0
     const read = jest.fn(async () => {
+      const startedAt = time
       time += 50
       lastLiveUpdate = time
-      return 'read'
+      return { value: 'read', startedAt }
     })
     await expect(
       readAfterLiveUpdates({
