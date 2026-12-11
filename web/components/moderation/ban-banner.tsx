@@ -165,7 +165,7 @@ export function BanBanner({ bans }: { bans: UserBan[] }) {
               <Link
                 href="/community-guidelines"
                 onClick={() => setShowDetailsModal(false)}
-                className="text-primary-600 hover:text-primary-800 hover:underline"
+                className="text-primary-600 hover:text-primary-800 underline"
               >
                 community guidelines
               </Link>
