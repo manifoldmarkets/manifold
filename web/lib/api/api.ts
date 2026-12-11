@@ -48,18 +48,23 @@ export async function api<P extends APIPath>(
     notifyOwnTrade(
       tradedContractId,
       ownTradeBets(path, result),
-      isCommentReplyTrade(path, params)
+      isCommentReplyTrade(path, params, result)
     )
   return result
 }
 
 /** Cancels an order. A cancel names its market only in its reply, so if the
  * reply is lost, the order's market is read again here. */
-export async function cancelBet(bet: { id: string; contractId: string }) {
+export async function cancelBet(bet: {
+  id: string
+  contractId: string
+  replyToCommentId?: string
+}) {
   try {
     return await api('bet/cancel/:betId', { betId: bet.id })
   } catch (error) {
-    if (mayHaveCommitted(error)) notifyOwnTrade(bet.contractId)
+    if (mayHaveCommitted(error))
+      notifyOwnTrade(bet.contractId, undefined, !!bet.replyToCommentId)
     throw error
   }
 }

@@ -188,7 +188,7 @@ export function useLiveContractWithStatus<C extends Contract = Contract>(
       answers.set(id, answerFields)
     }
     if ('fields' in patch) patch.fields.forEach((name) => fields.set(name, now))
-    else if ('answers' in patch)
+    else
       patch.answers.forEach((answer) => {
         setAnswerFields(answer.id, answer.fields)
         answerValues?.set(answer.id, {
@@ -196,7 +196,6 @@ export function useLiveContractWithStatus<C extends Contract = Contract>(
           ...answer.values,
         })
       })
-    else setAnswerFields(patch.newAnswerId, ['*'])
   }).current
   useContractUpdates(initial, setOurs, recordPatch)
 

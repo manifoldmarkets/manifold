@@ -63,6 +63,11 @@ export const FeedComment = memo(function FeedComment(props: {
   const [comment, updateComment] = usePartialUpdater(props.comment)
   useEffect(() => updateComment(props.comment), [props.comment])
 
+  // What the reply bets hold, not just how many: a read or live update can
+  // bring a bet's fills (the parent filters a new array each render).
+  const betsKey = bets
+    ?.map((bet) => `${bet.id}:${bet.amount}:${bet.shares}`)
+    .join(',')
   const groupedBets = useMemo(() => {
     // Sort the bets by createdTime
     const sortedBets = orderBy(bets, 'createdTime', 'asc')
@@ -106,7 +111,7 @@ export const FeedComment = memo(function FeedComment(props: {
       },
     })
     return tempGrouped
-  }, [bets?.length])
+  }, [betsKey])
 
   const { userUsername, userAvatarUrl, userId } = comment
   const displayUser = useDisplayUserById(userId)

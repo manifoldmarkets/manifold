@@ -155,7 +155,7 @@ export type MarketChanges = {
   all: number
   // Top-level fields set by a live update.
   fields: Map<string, number>
-  // Per answer, its fields set by a live update ('*': the whole answer).
+  // Per answer, its fields set by a live update.
   answers: Map<string, Map<string, number>>
   // Per answer, the values live updates set its fields to: kept for an
   // answer the view doesn't show, which a read can bring.
@@ -182,7 +182,7 @@ const keepNewerFields = <T extends Fields>(
 ) => {
   let merged = read
   changes?.forEach((time, field) => {
-    if (time < floor || field === skip || field === '*') return
+    if (time < floor || field === skip) return
     if (merged === read) merged = { ...read }
     if (field in shown) (merged as Fields)[field] = shown[field]
     else delete (merged as Fields)[field]

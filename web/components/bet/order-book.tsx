@@ -714,24 +714,11 @@ function OrderBookRow(props: {
               ? formatPercent(versusSideProb(outcome, limitProb))
               : formatPercent(limitProb)}
           </span>
+          {/* eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions */}
           <div
-            role="button"
-            tabIndex={0}
-            aria-expanded={expanded}
-            aria-label={expanded ? 'Hide orders' : 'Show orders'}
             onClick={(e) => {
               e.stopPropagation()
               setExpanded((c) => !c)
-            }}
-            onKeyDown={(e) => {
-              // Keys pressed in what it holds (e.g. a trader's hovercard,
-              // whose events bubble through its portal) are theirs.
-              if (e.target !== e.currentTarget) return
-              if (e.key === 'Enter' || e.key === ' ') {
-                e.preventDefault()
-                e.stopPropagation()
-                setExpanded((c) => !c)
-              }
             }}
             className="cursor-pointer"
           >

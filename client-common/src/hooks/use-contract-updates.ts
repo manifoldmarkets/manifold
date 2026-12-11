@@ -5,9 +5,8 @@ import { Contract, isMultiCpmmMechanism } from 'common/contract'
 import { Answer } from 'common/answer'
 import { liveNow } from 'common/util/fresh-read'
 
-/** What a live update set: top-level fields, fields of answers (with the
- * values set), or a new answer. onPatch gets it with when the update arrived
- * (liveNow). */
+/** What a live update set: top-level fields, or fields of answers (with the
+ * values set). onPatch gets it with when the update arrived (liveNow). */
 export type ContractPatch =
   | { fields: string[] }
   | {
@@ -17,7 +16,6 @@ export type ContractPatch =
         values: Record<string, unknown>
       }[]
     }
-  | { newAnswerId: string }
 
 // An answer update as applied to the answer (null resolution fields unset).
 const answerUpdate = (update: Partial<Answer>): Partial<Answer> => ({
@@ -60,14 +58,11 @@ export const useContractUpdates = <C extends Contract | Pick<Contract, 'id'>>(
     onBroadcast: ({ data }) => {
       if (shown.current !== id) return
       const answer = data.answer as Answer
-      // As it arrived: React may run the update later.
-      const receivedAt = liveNow()
       setContract((contract) => {
         const answers = 'answers' in contract ? contract.answers : []
         // Already shown, e.g. from a page load: a late broadcast changes
         // nothing.
         if (answers.some((a) => a.id === answer.id)) return contract
-        onPatch?.({ newAnswerId: answer.id }, receivedAt)
         const updated = { ...answer, ...early.current.get(answer.id) }
         return { ...contract, answers: [...answers, updated] }
       })

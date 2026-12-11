@@ -220,6 +220,10 @@ export const useWebsocketUser = (
 
   const onReadEvent = useEvent((user: User) => onRead?.(user))
   const latestFetch = useRef(0)
+  // The user followed, as committed: a read or change of the user that
+  // arrives after the commit that switches to them is theirs, and a read of
+  // another account landing then isn't.
+  const followed = useRef<string>()
   const refreshUser = async (id: string) => {
     const fetchId = ++latestFetch.current
     // Tracked until the result is set, so a change landing just as the fetch
@@ -229,7 +233,7 @@ export const useWebsocketUser = (
       const result = await refreshUserEntitlements(id, getFullUserById)
       // Only the latest fetch counts, so an earlier one landing late can't
       // overwrite it.
-      if (fetchId === latestFetch.current) {
+      if (fetchId === latestFetch.current && followed.current === id) {
         const next = changes.latest(result)
         copyTimes.set(next, tick())
         setUser((prevUser) => (isEqual(prevUser, next) ? prevUser : next))
@@ -288,15 +292,15 @@ export const useWebsocketUser = (
         : read
     })
   }
-  // The user followed, as committed: a read or change of the user that
-  // arrives after the commit that switches to them is theirs.
-  const followed = useRef<string>()
   // The latest full read of each user shared since this hook mounted: the
   // user it comes to follow is taken from it as it does (a read shared
   // during the switch, or while it followed another account and back).
   // Reads shared before it mounted aren't taken: it loads its own.
   const heard = useRef(new Map<string, User>())
   useSafeLayoutEffect(() => {
+    // Reads still out are for the account followed before (whether or not the
+    // page is shown: hidden, the load effect has no cleanup to drop them).
+    if (followed.current !== userId) latestFetch.current++
     followed.current = userId
     const read = userId && heard.current.get(userId)
     if (read) takeRead(read)

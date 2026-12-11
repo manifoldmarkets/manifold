@@ -153,6 +153,23 @@ describe('isCommentReplyTrade', () => {
     ).toBe(false)
     expect(isCommentReplyTrade('bet', undefined)).toBe(false)
   })
+
+  it("counts the cancel of a bet made in reply to a comment, from the cancel's reply", () => {
+    const cancelled = { id: 'b1', contractId: 'c1', replyToCommentId: 'k1' }
+    expect(
+      isCommentReplyTrade('bet/cancel/:betId', { betId: 'b1' }, cancelled)
+    ).toBe(true)
+    expect(
+      isCommentReplyTrade(
+        'bet/cancel/:betId',
+        { betId: 'b1' },
+        { id: 'b1', contractId: 'c1' }
+      )
+    ).toBe(false)
+    expect(
+      isCommentReplyTrade('bet/cancel/:betId', { betId: 'b1' }, undefined)
+    ).toBe(false)
+  })
 })
 
 describe('mayHaveCommitted', () => {

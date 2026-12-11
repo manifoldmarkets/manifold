@@ -268,13 +268,17 @@ export const useAllSavedContractMetrics = (
   // from now: what it restored from storage may be newer than any read in
   // flight (another tab may have stored it). A read taken again after one
   // that disagreed is part of the load or refresh that made it (ownLoad, and
-  // the refresh's isCurrent).
+  // the refresh's isCurrent). A read that lands too late to place against the
+  // live rows remembered (a request out for minutes) is dropped: a load is
+  // taken once more, from then; a refresh returns false, and is taken again
+  // (useRefreshAfterOwnTrade).
   const refreshMyMetrics = useEvent(
     async (
       notBefore?: number,
       ownLoad = notBefore === undefined,
-      isCurrent: () => boolean = () => true
-    ) => {
+      isCurrent: () => boolean = () => true,
+      again = true
+    ): Promise<boolean | void> => {
       if (!userId) return
       const contractId = contract.id
       const readAnswerId = answerId
@@ -323,13 +327,12 @@ export const useAllSavedContractMetrics = (
         lastChange: liveSummaryTime,
         cancelled: () => !isShown(),
       })
-      // A read older than the live rows remembered is dropped.
-      if (
-        !result ||
-        !isShown() ||
-        liveNow() - result.startedAt > LIVE_ROW_MEMORY_MS
-      )
+      if (!result || !isShown()) return
+      if (liveNow() - result.startedAt > LIVE_ROW_MEMORY_MS) {
+        if (!ownLoad) return false
+        if (again) return refreshMyMetrics(undefined, true, isCurrent, false)
         return
+      }
       const belongs = (m: ContractMetric) =>
         m.contractId === contractId &&
         m.userId === userId &&

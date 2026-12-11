@@ -332,6 +332,18 @@ test("an answer view shows only its answer's row", async () => {
   )
 })
 
+test("an answer view's first load that lands minutes later is taken once more, from then, and shows", async () => {
+  const view = await mount({ contract: market(), answerId: 'a1' })
+  assert.equal(reads.length, 1)
+  // It lands at 121 s: too late to place against the live rows remembered.
+  await tick(121_000)
+  await answerRead([row(metric('a1', 10))])
+  assert.equal(view.value, undefined)
+  assert.equal(reads.length, 1)
+  await answerRead([row(metric('a1', 10))])
+  assert.equal(payoutOf(view, 'a1'), 10)
+})
+
 test('two live updates before a render both stay', async () => {
   const view = await mount({ contract: market() })
   await answerRead([row(metric('a1', 10)), row(metric('a2', 10))])
@@ -806,9 +818,11 @@ const listenerFor = async (firstReads, userId, module) => {
       },
       globals
     )
+  // A balance, or a promise of the read (the test lands it).
   const getFullUserById = (id) => {
     const balance = firstReads[id]
     delete firstReads[id]
+    if (balance instanceof Promise) return balance
     return balance === undefined
       ? new Promise(() => {})
       : Promise.resolve({ id, name: id, balance, entitlements: [] })
@@ -822,7 +836,7 @@ const listenerFor = async (firstReads, userId, module) => {
     props.onRender?.()
     view.user = websocketUser.useWebsocketUser(
       props.userId,
-      true,
+      props.visible ?? true,
       getFullUserById
     )
     React.useLayoutEffect(() => {
@@ -847,6 +861,32 @@ const listenerFor = async (firstReads, userId, module) => {
   await view.follow(userId)
   return view
 }
+
+test("a reload of the account a hidden listener followed, landing after it switched to another, doesn't replace that account", async () => {
+  const reads = { A: 100 }
+  const view = await listenerFor(reads, 'A')
+  assert.equal(view.user.balance, 100)
+  // The page is hidden; a reload of A (after a trade) is slow.
+  await view.follow('A', { visible: false })
+  let landA
+  reads.A = new Promise((resolve) => (landA = resolve))
+  await act(async () => {
+    void view.reloadUser('A')
+  })
+  // Switched to B; the provider's read of B (M$200) is shared.
+  await view.follow('B', { visible: false })
+  await view.share({ id: 'B', balance: 200 })
+  assert.equal(view.user.balance, 200)
+  // A's reload lands: B stays, and takes its later changes.
+  await act(async () =>
+    landA({ id: 'A', name: 'A', balance: 150, entitlements: [] })
+  )
+  await settle()
+  assert.equal(view.user?.id, 'B')
+  assert.equal(view.user.balance, 200)
+  await view.broadcast({ id: 'B', balance: 190 })
+  assert.equal(view.user.balance, 190)
+})
 
 test('a full read of the account a listener switches to, shared as the switch renders or as it commits (before passive effects), is taken', async () => {
   for (const when of ['onRender', 'onCommit']) {

@@ -95,7 +95,15 @@ const isTooOld = (startedAt: number) =>
 // user's own trade. An order never opens again, so a copy that shows it open
 // (a broadcast that arrives late, a cached page load) is older. Shared by the
 // views, so one mounted since knows them too.
-const closedOrders = new Map<string, number>()
+const closedOrders = new Map<string, { time: number; contractId: string }>()
+// Per market, the latest time an order was learnt closed of those forgotten
+// (pruned from closedOrders): a load whose floor is no later can't be placed
+// against the closes it may predate (closesForgottenSince). Kept a day, the
+// longest a request can be out.
+const forgottenCloses = new Map<string, number>()
+const REQUEST_MAX_MS = 86_400_000
+const closesForgottenSince = (contractId: string, floor: number) =>
+  (forgottenCloses.get(contractId) ?? -Infinity) >= floor
 // Where a market's open orders are stored (useUnfilledBets).
 const unfilledBetsKey = (contractId: string) => `unfilled-bets-${contractId}`
 // The open orders views mounted, by market, told when one of its orders is
@@ -111,8 +119,16 @@ const dropClosedStored = (contractId: string) =>
 const recordClosed = (orders: Pick<Bet, 'id' | 'contractId'>[]) => {
   if (!orders.length) return
   const now = liveNow()
-  closedOrders.forEach((time, id) => {
-    if (time < now - LIVE_UPDATE_MEMORY_MS) closedOrders.delete(id)
+  closedOrders.forEach(({ time, contractId }, id) => {
+    if (time >= now - LIVE_UPDATE_MEMORY_MS) return
+    closedOrders.delete(id)
+    forgottenCloses.set(
+      contractId,
+      Math.max(forgottenCloses.get(contractId) ?? -Infinity, time)
+    )
+  })
+  forgottenCloses.forEach((time, contractId) => {
+    if (time < now - REQUEST_MAX_MS) forgottenCloses.delete(contractId)
   })
   // The markets with an order learnt closed just now.
   const learnt = uniq(
@@ -120,7 +136,9 @@ const recordClosed = (orders: Pick<Bet, 'id' | 'contractId'>[]) => {
       .filter((order) => !closedOrders.has(order.id))
       .map((order) => order.contractId)
   )
-  orders.forEach((order) => closedOrders.set(order.id, now))
+  orders.forEach((order) =>
+    closedOrders.set(order.id, { time: now, contractId: order.contractId })
+  )
   // After the update that learnt it, which can run while React renders.
   if (learnt.length)
     Promise.resolve().then(() =>
@@ -344,7 +362,9 @@ export const useContractBets = (
       recordClosedOrders(bets)
       // Copies are ordered by how far along they are, so a read landing
       // after a newer one can't roll a bet back.
-      if (!isShown() || isTooOld(result.startedAt)) return
+      if (!isShown()) return
+      // Too old to place: the trade is read again (useRefreshAfterOwnTrade).
+      if (isTooOld(result.startedAt)) return false
       setNewBets(
         (currentBets) => mergeListed(currentBets, bets, liveUpdates.liveCopy),
         { local: true }
@@ -489,16 +509,23 @@ export const useUnfilledBets = (
   // load, a read or a broadcast) as an older copy. An order only moves
   // forward, so its fills are added to that copy. Never used to keep an
   // order a read leaves out. Each is kept, from when it was last added to,
-  // for as long as a copy that can still apply may be older (isTooOld).
+  // for as long as a copy that can still apply may be older.
   const droppedCopies = useLazyRef(
     () => new Map<string, { time: number; bet: LimitBet }>()
   )
+  // The view's loads out, by number, with when each started.
+  const loadsOut = useLazyRef(() => new Map<number, number>())
   const withDroppedFills = (bet: LimitBet) =>
     combineCopies(bet, droppedCopies.current.get(bet.id)?.bet)
   const keepDroppedCopies = (bets: LimitBet[]) => {
     const now = liveNow()
+    // And while a load of this view's that may be older is out.
+    const firstOut = Math.min(...loadsOut.current.values())
     droppedCopies.current.forEach(({ time }, id) => {
-      if (time < now - LIVE_UPDATE_MEMORY_MS - BETS_MAX_AGE_MS)
+      if (
+        time < now - LIVE_UPDATE_MEMORY_MS - BETS_MAX_AGE_MS &&
+        time < firstOut - BETS_MAX_AGE_MS
+      )
         droppedCopies.current.delete(id)
     })
     bets.forEach((bet) =>
@@ -576,30 +603,37 @@ export const useUnfilledBets = (
   // stored orders (another view may have stored since this one did): those
   // drop it once, as last stored (recordClosed). Listened to from the commit
   // that shows the orders, and checked then: one learnt before effects run
-  // isn't missed.
+  // isn't missed. Still listened to while Suspense hides the view (until
+  // passive cleanup): the closes it learns then may be forgotten by the time
+  // it shows again.
+  const onClosed = useEvent(() =>
+    setBets(
+      (shown, fromStore) => {
+        if (fromStore) markReplaced(lastLoad.current, liveNow())
+        return shown && stillOpen(shown, Date.now())
+      },
+      { local: true }
+    )
+  )
   useSafeLayoutEffect(() => {
-    const listener = () =>
-      setBets(
-        (shown, fromStore) => {
-          if (fromStore) markReplaced(lastLoad.current, liveNow())
-          return shown && stillOpen(shown, Date.now())
-        },
-        { local: true }
-      )
     // One learnt since this render, if any: only then, as an update here
     // runs effects early.
     if (bets && stillOpen(bets, Date.now()) !== bets) {
       dropClosedStored(contractId)
-      listener()
+      onClosed()
     }
     const listeners = closedListeners.get(contractId) ?? new Set()
     closedListeners.set(contractId, listeners)
-    listeners.add(listener)
-    return () => {
-      listeners.delete(listener)
-      if (!listeners.size) closedListeners.delete(contractId)
-    }
+    listeners.add(onClosed)
   }, [storeKey])
+  useEffect(
+    () => () => {
+      const listeners = closedListeners.get(contractId)
+      listeners?.delete(onClosed)
+      if (listeners && !listeners.size) closedListeners.delete(contractId)
+    },
+    [storeKey]
+  )
   const liveUpdates = useLiveBetUpdates<LimitBet>()
   // The market whose orders are shown, as the state setter targets it.
   const shownContractId = useCommittedRef(contractId)
@@ -625,9 +659,12 @@ export const useUnfilledBets = (
     const loadContractId = contractId
     const load = ++order.sent
     const startedAt = liveNow()
+    loadsOut.current.set(load, startedAt)
+    const settled = () => loadsOut.current.delete(load)
     api(params).then(
       // Reset bets instead of adding to existing, since we want to exclude those recently filled/cancelled.
       (bets) => {
+        settled()
         // For the market shown: the view may have moved on.
         if (!alive.current || shownContractId.current !== loadContractId) return
         const loaded = bets as LimitBet[]
@@ -644,12 +681,16 @@ export const useUnfilledBets = (
           load <= order.shown ||
           (applied.contractId === loadContractId &&
             applied.startedAt >= startedAt)
-        // One that took so long to land that the orders learnt closed since
-        // it started may be forgotten (closedOrders) adds only its fills too,
-        // and orders are loaded again.
-        const tooOld = isTooOld(startedAt)
+        // One that may predate a close of the market's that's been forgotten
+        // since (a load out for minutes) adds only its fills too, and orders
+        // are loaded again, unless a later load is out.
+        const tooOld = closesForgottenSince(
+          loadContractId,
+          startedAt - BETS_MAX_AGE_MS
+        )
         if (superseded || tooOld) {
-          if (!superseded) setReloads((count) => count + 1)
+          if (!superseded && load === order.sent)
+            setReloads((count) => count + 1)
           keepDroppedCopies(loaded)
           setBets(
             (shown, fromStore) => {
@@ -676,6 +717,10 @@ export const useUnfilledBets = (
             Date.now()
           )
         })
+      },
+      (error) => {
+        settled()
+        console.error(error)
       }
     )
   }, [enabled, contractId, isPageVisible, reloads])
@@ -740,11 +785,12 @@ export const useUnfilledBets = (
       if (!result) return
       const { value, startedAt } = result
       const applied = lastApplied.current
+      if (!isShown()) return
+      // Too old to place: the trade is read again (useRefreshAfterOwnTrade).
+      if (isTooOld(startedAt)) return false
       if (
-        !isShown() ||
-        isTooOld(startedAt) ||
-        (applied.contractId === readContractId &&
-          startedAt <= applied.startedAt)
+        applied.contractId === readContractId &&
+        startedAt <= applied.startedAt
       )
         return
       lastApplied.current = { contractId: readContractId, startedAt }

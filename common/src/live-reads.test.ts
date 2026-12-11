@@ -404,7 +404,6 @@ describe('mergeMarketRead', () => {
           // Answer a resolved after the floor; b's update came before it.
           ['a', [['resolution', 1100]]],
           ['b', [['prob', 900]]],
-          ['live', [['*', 1050]]],
         ]
       )
     )
@@ -416,7 +415,7 @@ describe('mergeMarketRead', () => {
     ])
   })
 
-  it('takes the read of an answer added live after the floor but for the fields set live since', () => {
+  it('takes the read of an answer shown (e.g. added live after the floor) but for the fields set live since', () => {
     const shown: Market = {
       id: 'm',
       prob: 0,
@@ -427,24 +426,12 @@ describe('mergeMarketRead', () => {
       prob: 0,
       answers: [{ id: 'b', prob: 0.5, resolution: 'NO' }],
     }
-    // b was added at 1100; its prob set live at 1200.
+    // b's prob was set live at 1200.
     const merged = mergeMarketRead(
       shown,
       read,
       floor,
-      changes(
-        0,
-        [],
-        [
-          [
-            'b',
-            [
-              ['*', 1100],
-              ['prob', 1200],
-            ],
-          ],
-        ]
-      )
+      changes(0, [], [['b', [['prob', 1200]]]])
     )
     expect(merged?.answers).toEqual([{ id: 'b', prob: 0.7, resolution: 'NO' }])
   })

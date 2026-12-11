@@ -10,7 +10,12 @@ export const pendingRequests: {
   queryType: string
   ids: Set<string>
   userId?: string
+  // Tries made of these ids before (a batch that failed).
+  tries?: number
 }[] = []
+// A failed batch is sent again, a second later, while callbacks it would
+// answer are waiting: up to this many tries in all.
+const MAX_BATCH_TRIES = 3
 
 // Each callback with when it was registered (a count): a batch answers only
 // the callbacks registered before it was sent. One registered later (e.g. by
@@ -30,7 +35,7 @@ export const executeBatchQuery = debounce(async (handlers: QueryHandlers) => {
   const key = (queryType: string, id: string) => `${queryType}-${id}`
 
   const batchPromises = requestsToProcess.map(
-    async ({ queryType, ids, userId }) => {
+    async ({ queryType, ids, userId, tries = 0 }) => {
       if (!ids.size) return
 
       try {
@@ -53,6 +58,18 @@ export const executeBatchQuery = debounce(async (handlers: QueryHandlers) => {
         })
       } catch (error) {
         console.error(`Error fetching batch data for ${queryType}:`, error)
+        // Its callbacks wait for a batch sent after they were registered: an
+        // earlier one still out doesn't answer them.
+        const waiting = Array.from(ids).some((id) =>
+          pendingCallbacks
+            .get(key(queryType, id))
+            ?.some((callback) => callback.registered <= sent)
+        )
+        if (waiting && tries + 1 < MAX_BATCH_TRIES)
+          setTimeout(() => {
+            pendingRequests.push({ queryType, ids, userId, tries: tries + 1 })
+            executeBatchQuery(handlers)
+          }, 1000)
       }
     }
   )

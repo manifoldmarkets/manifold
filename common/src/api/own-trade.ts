@@ -51,10 +51,18 @@ export function ownTradeContractId(
   return nonEmptyString(prop(params, 'contractId'))
 }
 
-/** Whether a trade call was a bet made in reply to a comment. Lists of those
- * bets alone (a market's comment threads) are read again only after one. */
-export const isCommentReplyTrade = (path: string, params: unknown) =>
-  path === 'bet' && !!nonEmptyString(prop(params, 'replyToCommentId'))
+/** Whether a trade call was a bet made in reply to a comment, or the cancel
+ * of one (its reply, or the order cancelled, names the comment). Lists of
+ * those bets alone (a market's comment threads) are read again only after
+ * one. */
+export const isCommentReplyTrade = (
+  path: string,
+  params: unknown,
+  result?: unknown
+) =>
+  (path === 'bet' && !!nonEmptyString(prop(params, 'replyToCommentId'))) ||
+  (path === 'bet/cancel/:betId' &&
+    !!nonEmptyString(prop(result, 'replyToCommentId')))
 
 /** The bets a trade's reply holds, to show at once: a cancelled order. Only
  * its cancellation is news: the reply can hold the order as read before a
