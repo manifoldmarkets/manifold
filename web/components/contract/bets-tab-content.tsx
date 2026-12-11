@@ -1,6 +1,9 @@
 import { Menu, MenuItem, MenuItems, Transition } from '@headlessui/react'
 import { ChevronDownIcon, PencilIcon, XIcon } from '@heroicons/react/solid'
-import { listenToOrderUpdates } from 'client-common/hooks/use-bets'
+import {
+  listenToOrderUpdates,
+  recordClosedOrders,
+} from 'client-common/hooks/use-bets'
 import { useEvent } from 'client-common/hooks/use-event'
 import { usePersistentInMemoryState } from 'client-common/hooks/use-persistent-in-memory-state'
 import clsx from 'clsx'
@@ -10,6 +13,7 @@ import {
 } from 'common/antes'
 import { DisplayUser } from 'common/api/user-types'
 import { Bet } from 'common/bet'
+import { unionCopies } from 'common/live-reads'
 import { Contract, CPMMNumericContract, MarketContract } from 'common/contract'
 import { groupBy, minBy, sortBy, uniqBy } from 'lodash'
 import { Fragment, memo, useEffect, useRef, useState } from 'react'
@@ -126,9 +130,11 @@ export const BetsTabContent = memo(function BetsTabContent(props: {
     if (hideApiTrades && bet.isApi) return false
     return true
   }
-  const filteredInitialBets = props.bets.filter(passesBetFilters)
-  const filteredOlderBets = olderBets.filter(passesBetFilters)
-  const bets = [...filteredInitialBets, ...filteredOlderBets]
+  // A trade can be in both: the page's bets get the user's own trade read
+  // again after it (its broadcast missed) when a page loaded holds it. Its
+  // copies combine (the most fills, closed if either is), before filtering
+  // by amount, which fills change.
+  const bets = unionCopies(props.bets, olderBets).filter(passesBetFilters)
   listenToOrderUpdates(contract.id, setOlderBets, true)
 
   const oldestBet = minBy(bets, (b) => b.createdTime)
@@ -193,6 +199,9 @@ export const BetsTabContent = memo(function BetsTabContent(props: {
         userId: selectedUser?.id,
         excludeApi: hideApiTrades,
       })
+      // Orders it holds closed are closed for open orders lists too, even if
+      // the filters have changed since: a fill is a fill.
+      recordClosedOrders(newBets)
       // Stale: appending it could move the next page past trades the current
       // filters show. Report more so the loader carries on.
       if (filtersEpochRef.current !== epoch) return true

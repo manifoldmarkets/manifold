@@ -14,6 +14,7 @@ import { Row } from 'web/components/layout/row'
 import { Avatar } from 'web/components/widgets/avatar'
 import { useIsVisible } from 'web/hooks/use-is-visible'
 import { useDisplayUserById } from 'web/hooks/use-user-supabase'
+import { useSafeLayoutEffect } from 'client-common/hooks/use-safe-layout-effect'
 import { usePartialUpdater } from 'web/hooks/use-partial-updater'
 import { track } from 'web/lib/service/analytics'
 import { scrollIntoViewCentered } from 'web/lib/util/scroll'
@@ -63,7 +64,12 @@ export const FeedComment = memo(function FeedComment(props: {
   const [comment, updateComment] = usePartialUpdater(props.comment)
   useEffect(() => updateComment(props.comment), [props.comment])
 
-  const groupedBets = useMemo(() => {
+  // Grouped (and the reply totals set) as bets are added or their amounts
+  // change: a read or live update can bring a fill. Each group shows the
+  // current copy of its bets (a cancel changes a bet's status only). The
+  // parent filters a new array each render.
+  const betsKey = bets?.map((bet) => `${bet.id}:${bet.amount}`).join(',')
+  const groupedIds = useMemo(() => {
     // Sort the bets by createdTime
     const sortedBets = orderBy(bets, 'createdTime', 'asc')
 
@@ -105,8 +111,27 @@ export const FeedComment = memo(function FeedComment(props: {
         ),
       },
     })
-    return tempGrouped
-  }, [bets?.length])
+    return tempGrouped.map((group) => group.map((bet) => bet.id))
+  }, [betsKey])
+  // A group keeps the array last committed for its bets while they're the
+  // same objects, so its row doesn't render again. Kept as committed: a
+  // render React drops changes nothing.
+  const lastGroups = useRef(new Map<string, Bet[]>())
+  const betsById = new Map(bets?.map((bet) => [bet.id, bet] as const))
+  const groupKeys = groupedIds.map((ids) => ids.join(','))
+  const groupedBets = groupedIds.map((ids, i) => {
+    const group = ids.flatMap((id) => betsById.get(id) ?? [])
+    const previous = lastGroups.current.get(groupKeys[i])
+    return previous?.length === group.length &&
+      group.every((bet, j) => bet === previous[j])
+      ? previous
+      : group
+  })
+  useSafeLayoutEffect(() => {
+    lastGroups.current = new Map(
+      groupKeys.map((key, i) => [key, groupedBets[i]] as const)
+    )
+  })
 
   const { userUsername, userAvatarUrl, userId } = comment
   const displayUser = useDisplayUserById(userId)
