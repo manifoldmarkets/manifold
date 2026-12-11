@@ -199,6 +199,11 @@ export function useLiveContractWithStatus<C extends Contract = Contract>(
   }).current
   useContractUpdates(initial, setOurs, recordPatch)
 
+  // The market a read after the user's own trade set whole (all its
+  // answers), as a load does: loaded, even if the load hasn't landed (e.g.
+  // its batch failed). Until the view moves to another market: it stores
+  // nothing, so the market restored on coming back is as stored.
+  const [readLoaded, setReadLoaded] = useState<string>()
   // The market this view shows, as its state setter targets it: both change
   // in the same commit. Undefined once unmounted.
   const viewing = useRef<string>()
@@ -214,6 +219,7 @@ export function useLiveContractWithStatus<C extends Contract = Contract>(
       changes.current = noMarketChanges(-Infinity)
       known.current = new WeakSet<object>()
       markReplaced(replaced.current, liveNow())
+      setReadLoaded(undefined)
     }
     return () => {
       viewing.current = undefined
@@ -283,7 +289,11 @@ export function useLiveContractWithStatus<C extends Contract = Contract>(
         },
         { local: true }
       )
+      setReadLoaded(marketId)
     }
   )
-  return { contract: contract ?? initial, hasLoaded }
+  return {
+    contract: contract ?? initial,
+    hasLoaded: hasLoaded || readLoaded === initial.id,
+  }
 }

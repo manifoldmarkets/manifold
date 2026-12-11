@@ -37,6 +37,16 @@ type FilterCallback<T> = (data: T[], id: string) => T | undefined
 export const executeBatchQuery = debounce(async (handlers: QueryHandlers) => {
   const requestsToProcess = pendingRequests.splice(0, pendingRequests.length)
   const sent = registered
+  // Whether an ordinary batch sent now loads an id: it answers the callbacks
+  // a retry of it would.
+  const sentAnyway = (queryType: string, id: string, userId?: string) =>
+    requestsToProcess.some(
+      (request) =>
+        !request.retry &&
+        request.queryType === queryType &&
+        request.userId === userId &&
+        request.ids.has(id)
+    )
 
   const batchPromises = requestsToProcess.map(
     async ({ queryType, ids: requested, userId, retry }) => {
@@ -45,9 +55,14 @@ export const executeBatchQuery = debounce(async (handlers: QueryHandlers) => {
       // The ids whose callbacks this batch would answer are still waiting.
       const waitedFor = (id: string) =>
         !!pendingCallbacks.get(key(id))?.some((c) => c.registered <= sent)
-      // A retry goes only for the ids still waited for as it's sent.
+      // A retry goes only for the ids still waited for as it's sent, and not
+      // loaded by an ordinary batch sent with it.
       const ids = retry
-        ? new Set(Array.from(requested).filter(waitedFor))
+        ? new Set(
+            Array.from(requested).filter(
+              (id) => waitedFor(id) && !sentAnyway(queryType, id, userId)
+            )
+          )
         : requested
       if (!ids.size) return
 

@@ -122,8 +122,16 @@ export const useKeyedPersistentInMemoryState = <T>(
             : newState
         // Unchanged, nothing is stored or rendered again.
         if (base && Object.is(updatedState, prevState)) return base
+        // Local, it keeps the stored JSON it started from: nothing is stored
+        // (or serialized).
+        if (options?.local)
+          return {
+            key,
+            value: updatedState,
+            raw: base ? base.raw : (store[key] as string | undefined),
+          }
         const next = JSON.stringify(updatedState)
-        if (!options?.local) store[key] = next
+        store[key] = next
         return { key, value: updatedState, raw: next }
       })
     }
