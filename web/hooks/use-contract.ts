@@ -1,5 +1,5 @@
 import { type Contract } from 'common/contract'
-import { SetStateAction, useEffect, useRef, useState } from 'react'
+import { SetStateAction, useEffect, useMemo, useRef, useState } from 'react'
 import { getContract, getContracts } from 'common/supabase/contracts'
 import { getPublicContractIdsInTopics } from 'web/lib/supabase/contracts'
 import { useEffectCheckEquality } from './use-effect-check-equality'
@@ -29,7 +29,10 @@ import {
   mergeMarketRead,
   noMarketChanges,
 } from 'common/live-reads'
-import { useRefreshAfterOwnTrade } from 'client-common/hooks/use-refresh-after-own-trade'
+import {
+  useCommittedRef,
+  useRefreshAfterOwnTrade,
+} from 'client-common/hooks/use-refresh-after-own-trade'
 import { useEvent } from 'client-common/hooks/use-event'
 import { useSafeLayoutEffect } from 'client-common/hooks/use-safe-layout-effect'
 import { useLazyRef } from 'client-common/hooks/use-lazy-ref'
@@ -144,10 +147,20 @@ export function useLiveContractWithStatus<C extends Contract = Contract>(
   // as it arrives (batched loads), when it's rendered, or when a live update
   // is applied on top of it first.
   const known = useLazyRef(() => new WeakSet<object>())
+  // A visit to the market the view starts from: each move to another market
+  // and back is a new one.
+  const visit = useMemo(() => ({}), [initial.id])
+  const committedVisit = useCommittedRef(visit)
+  // The market shown when nothing has loaded (e.g. the load found no
+  // market): the one the view starts from, as last committed.
+  const committedInitial = useCommittedRef(initial)
   // Markets a read after the user's own trade set whole (all its answers),
-  // and those live updates made from one: loaded, as a page load is, even
-  // if the page load hasn't landed (e.g. its batch failed).
-  const fromRead = useLazyRef(() => new WeakSet<object>())
+  // and those live updates made from one, with the visit the read landed
+  // in: loaded during that visit, as a page load is, even if the page load
+  // hasn't landed (e.g. its batch failed). Rendered again as each read is
+  // placed, so one that changes nothing shows the market loaded too.
+  const fromRead = useLazyRef(() => new WeakMap<object, object>())
+  const [, setReadsPlaced] = useState(0)
   // ian: Batching is helpful on pages like /browse
   const [contract, setContract, hasLoaded] = useBatchedGetter<C>(
     queryHandlers,
@@ -169,7 +182,9 @@ export function useLiveContractWithStatus<C extends Contract = Contract>(
     known.current.add(state)
     markReplaced(replaced.current, liveNow())
   }
-  noteLoad(contract)
+  // The market shown: also the one the view starts from, when nothing has
+  // loaded (a new one from the parent counts as a page load).
+  noteLoad(contract ?? initial)
   const setOurs = useEvent(
     (update: SetStateAction<C>, options?: { local?: boolean }) =>
       setContract((prev) => {
@@ -179,8 +194,8 @@ export function useLiveContractWithStatus<C extends Contract = Contract>(
             ? (update as (prev: C) => C)(prev)
             : update
         if (next) known.current.add(next)
-        if (next && prev && fromRead.current.has(prev))
-          fromRead.current.add(next)
+        const readVisit = prev && fromRead.current.get(prev)
+        if (next && readVisit) fromRead.current.set(next, readVisit)
         return next
       }, options)
   )
@@ -274,14 +289,15 @@ export function useLiveContractWithStatus<C extends Contract = Contract>(
       // runs, so a read checked after this one lands sees it.
       const update = {}
       markReplaced(replaced.current, liveNow(), update)
+      const readVisit = committedVisit.current
       // Only to what this view shows: it stores nothing. Another view may
       // have stored a newer market since this read started (e.g. its page
       // load); a later view starts from that, then loads.
       setOurs(
         (shown) => {
           // Nothing loaded (e.g. the load found no market): the market the
-          // view started from.
-          const base = shown ?? initial
+          // view starts from, as shown.
+          const base = shown ?? committedInitial.current
           if (read.id !== base.id) return shown
           const merged = mergeMarketRead(base, read as C, floor, {
             ...changes.current,
@@ -289,19 +305,16 @@ export function useLiveContractWithStatus<C extends Contract = Contract>(
           })
           if (!merged) return shown
           // Set whole by the read. Unchanged, it keeps its identity.
-          fromRead.current.add(merged)
+          fromRead.current.set(merged, readVisit)
           return merged
         },
         { local: true }
       )
+      setReadsPlaced((count) => count + 1)
     }
   )
   return {
     contract: contract ?? initial,
-    hasLoaded:
-      hasLoaded ||
-      (!!contract &&
-        contract.id === initial.id &&
-        fromRead.current.has(contract)),
+    hasLoaded: hasLoaded || fromRead.current.get(contract ?? initial) === visit,
   }
 }

@@ -4,7 +4,7 @@ import { useSafeLayoutEffect } from './use-safe-layout-effect'
 import { Contract } from 'common/contract'
 import { Reaction } from 'common/reaction'
 import { DisplayUser } from 'common/api/user-types'
-import { debounce } from 'lodash'
+import { debounce, sortBy } from 'lodash'
 
 export const pendingRequests: {
   queryType: string
@@ -35,7 +35,12 @@ const callbackKey = (queryType: string, id: string, userId?: string) =>
 type FilterCallback<T> = (data: T[], id: string) => T | undefined
 
 export const executeBatchQuery = debounce(async (handlers: QueryHandlers) => {
-  const requestsToProcess = pendingRequests.splice(0, pendingRequests.length)
+  // Retries with the most tries left first: an id two retries would load
+  // goes with the one that can still be sent again, for both.
+  const requestsToProcess = sortBy(
+    pendingRequests.splice(0, pendingRequests.length),
+    (request) => request.retry?.tries ?? 0
+  )
   const sent = registered
   // Whether an ordinary batch sent now loads an id: it answers the callbacks
   // a retry of it would.

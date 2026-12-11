@@ -53,15 +53,22 @@ const LIVE_UPDATE_MEMORY_MS = 120_000
 // Records the live updates (broadcasts, and cancels' replies) to each bet, so
 // a read can be placed against them bet by bet: on a busy market, other
 // bets' updates don't hold it back.
-const useLiveBetUpdates = <B extends Bet>() => {
+// keepFrom: copies recorded since are kept past that memory (e.g. while a
+// load that may be older than them is out).
+const useLiveBetUpdates = <B extends Bet>(keepFrom?: () => number) => {
   const updated = useLazyRef(() => new Map<string, { time: number; bet: B }>())
   // at: when the copies arrived (now, unless given), or a copy since.
   const record = (bets: B[], at = liveNow()) => {
     const now = liveNow()
-    if (updated.current.size > 1000)
+    if (updated.current.size > 1000) {
+      const kept = Math.min(
+        now - LIVE_UPDATE_MEMORY_MS,
+        keepFrom?.() ?? Infinity
+      )
       updated.current.forEach(({ time }, id) => {
-        if (time < now - LIVE_UPDATE_MEMORY_MS) updated.current.delete(id)
+        if (time < kept) updated.current.delete(id)
       })
+    }
     // Copies can arrive out of order (a cancel's broadcast holds the order as
     // read before the cancel was queued): the fills and the close both stay.
     // Returns the combined copies.
@@ -102,7 +109,13 @@ const useLiveBetUpdates = <B extends Bet>() => {
   // be forgotten by the time React runs the update that shows the bet.
   const withLiveCopies = (bets: B[]) =>
     bets.map((bet) => combineCopies(bet, liveCopy(bet.id)))
-  return { record, liveCopy, liveCopiesSince, withLiveCopies }
+  // The copies live updates left that may be newer than a read that started
+  // at startedAt.
+  const copiesSince = (startedAt: number) =>
+    Array.from(updated.current.values())
+      .filter(({ time }) => time >= startedAt - BETS_MAX_AGE_MS)
+      .map(({ bet }) => bet)
+  return { record, liveCopy, liveCopiesSince, withLiveCopies, copiesSince }
 }
 
 // Whether a read is too old to be placed against live updates: ones made
@@ -308,7 +321,15 @@ export const useContractBets = (
     `${optionsKey}-bets`
   )
 
-  const liveUpdates = useLiveBetUpdates<Bet>()
+  // When each of the list's loads out started: the live copies a load may be
+  // older than are kept until it lands.
+  const loadsOut = useLazyRef(() => new Set<{ startedAt: number }>())
+  const liveUpdates = useLiveBetUpdates<Bet>(() =>
+    loadsOut.current.size
+      ? Math.min(...Array.from(loadsOut.current, (l) => l.startedAt)) -
+        BETS_MAX_AGE_MS
+      : Infinity
+  )
 
   // For the options shown (useEvent): a broadcast handler subscribed under
   // earlier options (e.g. another account's) adds to this list, and keeps
@@ -327,9 +348,32 @@ export const useContractBets = (
 
   const isPageVisible = useIsPageVisible()
 
+  // A load adds the bets live updates (a read after the user's own trade,
+  // broadcasts) left since its floor that it leaves out: a cached copy can be
+  // older than them, and the list shows them alone (e.g. after a switch to
+  // another account and back, it starts from the list stored).
+  const addLoaded = useEvent((bets: Bet[], startedAt: number) => {
+    const ids = new Set(bets.map((bet) => bet.id))
+    const heard = liveUpdates
+      .copiesSince(startedAt)
+      .filter((bet) => bet.contractId === contractId && !ids.has(bet.id))
+    addBets(heard.length ? [...bets, ...heard] : bets)
+  })
+
   useEffect(() => {
     if (isPageVisible && enabled) {
-      api(apiOptions).then(addBets)
+      const load = { startedAt: liveNow() }
+      loadsOut.current.add(load)
+      api(apiOptions).then(
+        (bets) => {
+          loadsOut.current.delete(load)
+          addLoaded(bets, load.startedAt)
+        },
+        (error) => {
+          loadsOut.current.delete(load)
+          throw error
+        }
+      )
     }
   }, [optionsKey, enabled, isPageVisible])
 
@@ -730,6 +774,29 @@ export const useUnfilledBets = (
   const alive = useIsAliveRef()
   // The newest read applied, so an older one landing later is dropped.
   const lastApplied = useRef({ contractId: '', startedAt: -Infinity })
+  // When a read last placed each market's orders: a load whose cached copy
+  // can be older than that (its floor is earlier) may predate what it showed.
+  const readsLanded = useLazyRef(() => new Map<string, number>())
+  const isEnabled = useCommittedRef(enabled)
+  // Adds only the fills a response's copies hold to the orders shown (an
+  // order only moves forward): from a load out of order, or a read put off.
+  // To what this view shows only, as a read is.
+  const addFills = (marketId: string, response: LimitBet[]) => {
+    // As it lands: the closes known, and a dropped load's fills, may be
+    // forgotten by the time React runs the update.
+    const closed = closedNow(marketId)
+    const copies = response.map(withDroppedFills)
+    keepDroppedCopies(copies)
+    setBets(
+      (shown, fromStore) => {
+        // Taken from memory, which another view may have stored: like a
+        // restore (see addBets).
+        if (fromStore) markReplaced(lastLoad.current, liveNow())
+        return shown && withFills(shown, copies, Date.now(), closed)
+      },
+      { local: true }
+    )
+  }
   // Loads apply in the order sent: one sent before a load already shown, or
   // before the view moved to another market and back, is dropped. An earlier
   // one still shows while a later one is out.
@@ -753,10 +820,10 @@ export const useUnfilledBets = (
       settling = false
     ): Promise<boolean | void> => {
       const readContractId = contractId
-      const isShown = () =>
+      const isOnMarket = () =>
         (settling ? alive : mounted).current &&
-        isCurrent() &&
         shownContractId.current === readContractId
+      const isShown = () => isOnMarket() && isCurrent()
       const result = await readAfterChanges({
         notBefore,
         maxAgeMs: BETS_MAX_AGE_MS,
@@ -766,7 +833,14 @@ export const useUnfilledBets = (
             readNotBefore,
             () => api(params),
             cancelled
-          ),
+          ).then((landed) => {
+            // A read that settles loads, put off while it was out (by a load
+            // out of order): the read after it sets which orders show, but
+            // its fills hold (an order only moves forward).
+            if (landed && settling && !isCurrent() && isOnMarket())
+              addFills(readContractId, landed.value as LimitBet[])
+            return landed
+          }),
         lastChange: () => lastLoad.current.time,
         // Not taken again for orders the view no longer shows.
         cancelled: () => !isShown(),
@@ -783,6 +857,7 @@ export const useUnfilledBets = (
       )
         return
       lastApplied.current = { contractId: readContractId, startedAt }
+      readsLanded.current.set(readContractId, liveNow())
       // Marked now, before the update runs: a read checked after this one
       // lands is taken again, even if React hasn't run this update yet.
       const update = {}
@@ -842,6 +917,7 @@ export const useUnfilledBets = (
     timer?: ReturnType<typeof setTimeout>
   }>({ at: -Infinity })
   const settleLater = (readContractId: string) => {
+    if (!isEnabled.current) return
     const next = settle.current
     next.at = Math.max(next.at, liveNow() + BETS_MAX_AGE_MS + 1)
     clearTimeout(next.timer)
@@ -850,15 +926,18 @@ export const useUnfilledBets = (
       const at = next.at
       // Not for a market the view left, nor once put off.
       const isCurrent = () => settle.current === next && next.at === at
-      if (!isCurrent() || shownContractId.current !== readContractId) return
+      const isWanted = () =>
+        isCurrent() &&
+        isEnabled.current &&
+        alive.current &&
+        shownContractId.current === readContractId
+      if (!isWanted()) return
+      // Too late to place: read once more, from now; loaded if that is too.
       readOrders(at, isCurrent, true).then((placed) => {
-        if (
-          placed === false &&
-          isCurrent() &&
-          alive.current &&
-          shownContractId.current === readContractId
-        )
-          setReloads((count) => count + 1)
+        if (placed !== false || !isWanted()) return
+        readOrders(liveNow(), isCurrent, true).then((again) => {
+          if (again === false && isWanted()) setReloads((count) => count + 1)
+        }, console.error)
       }, console.error)
     }, next.at - liveNow())
   }
@@ -905,30 +984,32 @@ export const useUnfilledBets = (
         // forgotten by the time React runs the update.
         const closed = closedNow(loadContractId)
         // Loads set which orders show in the order they were sent. One sent
-        // before a load already shown, before the view moved away and back,
-        // or no later than a read after the user's own trade that was shown
-        // only adds the fills its copies hold: copies are ordered by
-        // progress, so that's safe from any load. Orders are read again
-        // (settleLater): it may be the newer. To what this
-        // view shows only: it stores nothing (its list can be older than one
-        // another view stored since).
-        const applied = lastApplied.current
+        // before a load already shown, or before the view moved away and
+        // back, or whose cached copy can be older than a read of the market
+        // placed after the user's own trade (its floor is before that read
+        // landed), only adds the fills its copies hold: copies are ordered
+        // by progress, so that's safe from any load. Orders are read again
+        // (settleLater): it may be the newer. To what this view shows only:
+        // it stores nothing (its list can be older than one another view
+        // stored since).
+        const outOfOrder = load < order.visitStart || load <= order.shown
         const superseded =
-          load < order.visitStart ||
-          load <= order.shown ||
-          (applied.contractId === loadContractId &&
-            applied.startedAt >= startedAt)
+          outOfOrder ||
+          startedAt - BETS_MAX_AGE_MS <
+            (readsLanded.current.get(loadContractId) ?? -Infinity)
         // One that may predate a close of the market's that's been forgotten
         // since (a load out for minutes) adds only its fills too, and orders
-        // are loaded again, unless a later load is out.
+        // are loaded again (rather than read: a later load decides), unless
+        // a later load is out.
         const tooOld = closesForgottenSince(
           loadContractId,
           startedAt - BETS_MAX_AGE_MS
         )
+        const reload = tooOld && !outOfOrder
         if (superseded || tooOld) {
-          if (superseded && load >= order.visitStart)
+          if (superseded && !reload && load >= order.visitStart)
             settleLater(loadContractId)
-          if (!superseded) {
+          if (reload) {
             if (laterLoadOut(load))
               reloadOwedBy.current = Math.max(reloadOwedBy.current ?? 0, load)
             else {
@@ -936,16 +1017,7 @@ export const useUnfilledBets = (
               setReloads((count) => count + 1)
             }
           }
-          keepDroppedCopies(loaded)
-          setBets(
-            (shown, fromStore) => {
-              // Taken from memory, which another view may have stored: like
-              // a restore (see addBets).
-              if (fromStore) markReplaced(lastLoad.current, liveNow())
-              return shown && withFills(shown, loaded, Date.now(), closed)
-            },
-            { local: true }
-          )
+          addFills(loadContractId, loaded)
           return
         }
         if (load > (reloadOwedBy.current ?? Infinity))
