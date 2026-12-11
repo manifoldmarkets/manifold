@@ -416,6 +416,43 @@ describe('mergeMarketRead', () => {
     ])
   })
 
+  it("gives an answer the view didn't show the values live updates set after the floor", () => {
+    const shown: Market = {
+      id: 'm',
+      prob: 0,
+      answers: [{ id: 'a', prob: 0.3 }],
+    }
+    const read: Market = {
+      id: 'm',
+      prob: 0,
+      answers: [
+        { id: 'a', prob: 0.3 },
+        { id: 'b', prob: 0.4 },
+        { id: 'c', prob: 0.5 },
+      ],
+    }
+    const merged = mergeMarketRead(shown, read, floor, {
+      ...changes(
+        0,
+        [],
+        [
+          // b moved to 70% after the floor; c's update came before it.
+          ['b', [['prob', 1100]]],
+          ['c', [['prob', 900]]],
+        ]
+      ),
+      answerValues: new Map([
+        ['b', { prob: 0.7 }],
+        ['c', { prob: 0.1 }],
+      ]),
+    })
+    expect(merged?.answers).toEqual([
+      { id: 'a', prob: 0.3 },
+      { id: 'b', prob: 0.7 },
+      { id: 'c', prob: 0.5 },
+    ])
+  })
+
   it('keeps the market shown, same object, when the read changes nothing', () => {
     const shown: Market = {
       id: 'm',

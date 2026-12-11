@@ -5,12 +5,36 @@ import { Contract, isMultiCpmmMechanism } from 'common/contract'
 import { Answer } from 'common/answer'
 import { liveNow } from 'common/util/fresh-read'
 
-/** What a live update set: top-level fields, fields of answers, or a new
- * answer. onPatch gets it with when the update arrived (liveNow). */
+/** What a live update set: top-level fields, fields of answers (with the
+ * values set), or a new answer. onPatch gets it with when the update arrived
+ * (liveNow). */
 export type ContractPatch =
   | { fields: string[] }
-  | { answers: { id: string; fields: string[] }[] }
+  | {
+      answers: {
+        id: string
+        fields: string[]
+        values: Record<string, unknown>
+      }[]
+    }
   | { newAnswerId: string }
+
+// An answer update as applied to the answer (null resolution fields unset).
+const answerUpdate = (update: Partial<Answer>): Partial<Answer> => ({
+  ...update,
+  ...('resolution' in update
+    ? { resolution: update.resolution ?? undefined }
+    : {}),
+  ...('resolutionTime' in update
+    ? { resolutionTime: update.resolutionTime ?? undefined }
+    : {}),
+  ...('resolutionProbability' in update
+    ? { resolutionProbability: update.resolutionProbability ?? undefined }
+    : {}),
+  ...('resolverId' in update
+    ? { resolverId: update.resolverId ?? undefined }
+    : {}),
+})
 
 export const useContractUpdates = <C extends Contract | Pick<Contract, 'id'>>(
   initial: C,
@@ -57,6 +81,7 @@ export const useContractUpdates = <C extends Contract | Pick<Contract, 'id'>>(
           answers: newAnswerUpdates.map(({ id, ...update }) => ({
             id,
             fields: Object.keys(update),
+            values: answerUpdate(update),
           })),
         },
         liveNow()
@@ -70,25 +95,7 @@ export const useContractUpdates = <C extends Contract | Pick<Contract, 'id'>>(
                 (newAnswer) => newAnswer.id === answer.id
               )
               if (!update) return answer
-              return {
-                ...answer,
-                ...update,
-                ...('resolution' in update
-                  ? { resolution: update.resolution ?? undefined }
-                  : {}),
-                ...('resolutionTime' in update
-                  ? { resolutionTime: update.resolutionTime ?? undefined }
-                  : {}),
-                ...('resolutionProbability' in update
-                  ? {
-                      resolutionProbability:
-                        update.resolutionProbability ?? undefined,
-                    }
-                  : {}),
-                ...('resolverId' in update
-                  ? { resolverId: update.resolverId ?? undefined }
-                  : {}),
-              }
+              return { ...answer, ...answerUpdate(update) }
             }
           ),
         }

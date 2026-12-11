@@ -5,10 +5,9 @@ import { createTradeRefreshTimer } from 'common/util/own-trade-schedule'
 import { useEvent } from './use-event'
 import { useSafeLayoutEffect } from './use-safe-layout-effect'
 import {
+  lastForgottenOwnTradeTime,
   lastOwnTradeTime,
-  lastOwnTradeTimeAnywhere,
   onOwnTrade,
-  TRADE_MEMORY_MS,
 } from '../lib/own-trades'
 
 // A trade's own broadcasts normally land within this time of its reply. A
@@ -42,15 +41,15 @@ export const useRefreshAfterOwnTrade = (
   // effects cleaned up, its state kept): its market, the latest trade a
   // refresh covered (one that landed while the view was shown, or the trade
   // its own first load on the market came after), the latest trade a
-  // refresh was scheduled for, when it was hidden, and whether a read for a
-  // trade the history may have forgotten (see below) is yet to land while
-  // the view is shown.
+  // refresh was scheduled for, when it was hidden, and what a read must
+  // cover once the view shows if a trade made while it was hidden has been
+  // forgotten (see below).
   const retained = useRef<{
     contractId: string
     covered: number
     pending: number
     hiddenAt?: number
-    recover?: boolean
+    recoverTo?: number
   }>()
 
   // In the commit that moves the view to another market (layout effect): a
@@ -70,12 +69,10 @@ export const useRefreshAfterOwnTrade = (
     const hiddenAt = state.hiddenAt
     state.hiddenAt = undefined
     let active = true
-    const run = (tradeTime: number, notBefore: number, recovery = false) =>
+    const run = (tradeTime: number, notBefore: number) =>
       void onTrade(notBefore).then(() => {
         // A view hidden while it was out may have dropped what it read.
-        if (!active) return
-        state.covered = Math.max(state.covered, tradeTime)
-        if (recovery) state.recover = false
+        if (active) state.covered = Math.max(state.covered, tradeTime)
       })
     const timer = createTradeRefreshTimer(
       delayMs,
@@ -85,6 +82,26 @@ export const useRefreshAfterOwnTrade = (
     const schedule = (tradeTime: number) => {
       state.pending = Math.max(state.pending, tradeTime)
       timer.schedule(tradeTime)
+    }
+    // A trade on the market made while the view was hidden (unheard), that
+    // the history has forgotten since: one read now covers it, and every
+    // trade before now. Until a read covering that lands while the view is
+    // shown, one is made each time it shows.
+    const forgotten = lastForgottenOwnTradeTime(contractId, commentReply)
+    if (
+      hiddenAt !== undefined &&
+      forgotten !== undefined &&
+      forgotten > hiddenAt
+    )
+      state.recoverTo = Math.max(
+        state.recoverTo ?? -Infinity,
+        liveNow() - delayMs
+      )
+    const recovering =
+      state.recoverTo !== undefined && state.covered < state.recoverTo
+    if (recovering) {
+      const now = liveNow()
+      run(now - delayMs, now)
     }
     // The pending trade too: the trade history forgets a market after a
     // while (a view hidden that long).
@@ -97,22 +114,9 @@ export const useRefreshAfterOwnTrade = (
       // A view new on the market loads after the trade.
       else if (firstOnMarket) state.covered = lastTrade
       // Overdue for a view shown again with its state kept: its refresh was
-      // cancelled, or may have been dropped, while it was hidden.
-      else run(lastTrade, lastTrade + delayMs)
-    } else if (
-      state.recover ||
-      (hiddenAt !== undefined &&
-        liveNow() - hiddenAt >= TRADE_MEMORY_MS &&
-        lastOwnTradeTimeAnywhere() > hiddenAt)
-    ) {
-      // Hidden for longer than the trade history, with a trade made
-      // meanwhile (on any market: the history forgets a market's trades only
-      // when the user trades again): one made on this market, unheard while
-      // hidden, may be forgotten. One read now covers any; until it lands
-      // while the view is shown, it's taken again each time it shows.
-      state.recover = true
-      const now = liveNow()
-      run(now - delayMs, now, true)
+      // cancelled, or may have been dropped, while it was hidden. The read
+      // for a forgotten trade, if one is made, covers it.
+      else if (!recovering) run(lastTrade, lastTrade + delayMs)
     }
     const unsubscribe = onOwnTrade((trade) => {
       if (trade.contractId !== contractId) return

@@ -108,6 +108,10 @@ export const applyLocalUserUpdate = (update: UserUpdate) => {
 // e.g. on a token refresh), handed to each mounted useWebsocketUser of that
 // user: later changes then apply to it, not to an older copy the hook holds.
 const fullReadListeners = new Set<(user: User) => void>()
+// The latest read shared of each user: a useWebsocketUser that comes to
+// follow the user later (e.g. on a switch back to the account) takes it if
+// it's newer than the copy it holds.
+const sharedReads = new Map<string, User>()
 /** Hands a full read of a user, as new as any copy a useWebsocketUser took
  * before now (e.g. made with trackUserChanges' latest), to each mounted
  * useWebsocketUser of the user, as its copy. Returns when it's taken, on the
@@ -115,6 +119,7 @@ const fullReadListeners = new Set<(user: User) => void>()
 export const shareFullRead = (user: User) => {
   const at = tick()
   copyTimes.set(user, at)
+  sharedReads.set(user.id, user)
   fullReadListeners.forEach((listener) => listener(user))
   return at
 }
@@ -280,15 +285,24 @@ export const useWebsocketUser = (
       if (update.id === userId) applyUpdate(update)
     }
     localUpdateListeners.add(listener)
+    // A read of the user followed now replaces another account's copy (one
+    // held from before a switch), and a copy of the user taken before it.
     // Unchanged, the copy shown keeps its identity.
-    const takeRead = (read: User) => {
+    const takeRead = (read: User, overOwnCopyOnly = false) => {
       if (read.id !== userId) return
-      setUser((prevUser) =>
-        prevUser && (prevUser.id !== read.id || isEqual(prevUser, read))
+      const readAt = copyTimes.get(read) ?? -Infinity
+      setUser((prevUser) => {
+        if (prevUser?.id !== read.id) return overOwnCopyOnly ? prevUser : read
+        return isEqual(prevUser, read) ||
+          (copyTimes.get(prevUser) ?? -Infinity) >= readAt
           ? prevUser
           : read
-      )
+      })
     }
+    // A copy of the user held from before (e.g. a switch to another account
+    // and back) may be older than a read shared since.
+    const shared = sharedReads.get(userId)
+    if (shared) takeRead(shared, true)
     fullReadListeners.add(takeRead)
     return () => {
       localUpdateListeners.delete(listener)

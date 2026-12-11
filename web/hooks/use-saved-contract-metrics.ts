@@ -266,98 +266,102 @@ export const useAllSavedContractMetrics = (
   // A refresh after a trade takes a read started no earlier than notBefore,
   // shared by the views. Without notBefore (a load), the view reads alone,
   // from now: what it restored from storage may be newer than any read in
-  // flight (another tab may have stored it).
-  const refreshMyMetrics = useEvent(async (notBefore?: number) => {
-    if (!userId) return
-    const contractId = contract.id
-    const readAnswerId = answerId
-    const key = `${userId}-${contractId}-${readAnswerId}`
-    // Only for the visit it was for: the view may have moved on while it was
-    // in flight, and back.
-    const readVisit = visit.current.count
-    // A refresh after a trade, landing while Suspense hides the view, is
-    // taken again when it shows (useRefreshAfterOwnTrade); its own load isn't.
-    const isShown = () =>
-      (notBefore === undefined ? alive.current : mounted.current) &&
-      visit.current.count === readVisit
+  // flight (another tab may have stored it). A read taken again after one
+  // that disagreed is part of the load or refresh that made it (ownLoad).
+  const refreshMyMetrics = useEvent(
+    async (notBefore?: number, ownLoad = notBefore === undefined) => {
+      if (!userId) return
+      const contractId = contract.id
+      const readAnswerId = answerId
+      const key = `${userId}-${contractId}-${readAnswerId}`
+      // Only for the visit it was for: the view may have moved on while it was
+      // in flight, and back.
+      const readVisit = visit.current.count
+      // A refresh after a trade, landing while Suspense hides the view, is
+      // taken again when it shows (useRefreshAfterOwnTrade); its own load isn't.
+      const isShown = () =>
+        (ownLoad ? alive.current : mounted.current) &&
+        visit.current.count === readVisit
 
-    // A multiple choice market's rows are valued together: its summary is
-    // built from its answer rows. A broadcast of the summary alone (after a
-    // multi-answer trade) leaves the answer rows a read holds from before it
-    // stale, so the read is taken again, after it.
-    const liveSummaryTime = () =>
-      'answers' in contract
-        ? liveRows.get(`${userId}-${contractId}`)?.summaryAlone ?? -Infinity
-        : -Infinity
-    const result = await readAfterChanges({
-      notBefore: notBefore ?? -Infinity,
-      // This read skips the CDN.
-      maxAgeMs: 0,
-      read: async (readNotBefore, cancelled) => {
-        if (notBefore !== undefined)
-          return readMyMetrics(
-            `${userId}-${contractId}`,
-            readNotBefore,
-            () => fetchMyMetrics(userId, contractId),
-            cancelled
-          )
-        // A view's own read: of its answer only, as on main. Taken again no
-        // earlier than asked.
-        const wait = readNotBefore - liveNow()
-        if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait))
-        const startedAt = liveNow()
-        return {
-          value: await fetchMyMetrics(userId, contractId, readAnswerId),
-          startedAt,
-        }
-      },
-      lastChange: liveSummaryTime,
-      cancelled: () => !isShown(),
-    })
-    // A read older than the live rows remembered is dropped.
-    if (
-      !result ||
-      !isShown() ||
-      liveNow() - result.startedAt > LIVE_ROW_MEMORY_MS
-    )
-      return
-    const belongs = (m: ContractMetric) =>
-      m.contractId === contractId &&
-      m.userId === userId &&
-      (!readAnswerId || m.answerId === readAnswerId)
-    const readAgain = readAgainFrom(
-      key,
-      { seq: result.value.seq, startedAt: result.startedAt },
-      result.value.rows.filter(belongs)
-    )
-    const { rows: value, startedAt } = newestRead(key, {
-      ...result.value,
-      startedAt: result.startedAt,
-    })
-    const now = shown.current
-    // This read skips the CDN: a row a live update set since it started may
-    // be newer, and is taken as the update left it. Any other row is the
-    // read's.
-    setSavedMetrics((stored) => {
-      const live = Array.from(
-        liveRows.get(`${userId}-${contractId}`)?.rows.values() ?? []
+      // A multiple choice market's rows are valued together: its summary is
+      // built from its answer rows. A broadcast of the summary alone (after a
+      // multi-answer trade) leaves the answer rows a read holds from before it
+      // stale, so the read is taken again, after it.
+      const liveSummaryTime = () =>
+        'answers' in contract
+          ? liveRows.get(`${userId}-${contractId}`)?.summaryAlone ?? -Infinity
+          : -Infinity
+      const result = await readAfterChanges({
+        notBefore: notBefore ?? -Infinity,
+        // This read skips the CDN.
+        maxAgeMs: 0,
+        read: async (readNotBefore, cancelled) => {
+          if (notBefore !== undefined)
+            return readMyMetrics(
+              `${userId}-${contractId}`,
+              readNotBefore,
+              () => fetchMyMetrics(userId, contractId),
+              cancelled
+            )
+          // A view's own read: of its answer only, as on main. Taken again no
+          // earlier than asked.
+          const wait = readNotBefore - liveNow()
+          if (wait > 0)
+            await new Promise((resolve) => setTimeout(resolve, wait))
+          const startedAt = liveNow()
+          return {
+            value: await fetchMyMetrics(userId, contractId, readAnswerId),
+            startedAt,
+          }
+        },
+        lastChange: liveSummaryTime,
+        cancelled: () => !isShown(),
+      })
+      // A read older than the live rows remembered is dropped.
+      if (
+        !result ||
+        !isShown() ||
+        liveNow() - result.startedAt > LIVE_ROW_MEMORY_MS
       )
-        .filter((l) => l.time >= startedAt && belongs(l.row))
-        .map((l) => l.row)
-      const liveKeys = new Set(live.map(metricKey))
-      const rows = [
-        ...live,
-        ...value.filter((m) => belongs(m) && !liveKeys.has(metricKey(m))),
-      ]
-      // Valued at the price shown now, which may have moved during the read.
-      const next = rows.length
-        ? ownRows(updateMetricsWithNewProbs(rows, now.contract), readAnswerId)
-        : []
-      // Unchanged: keep the array, so the views don't re-render.
-      return stored && isEqual(stored, next) ? stored : next
-    })
-    if (readAgain !== undefined) await refreshMyMetrics(readAgain)
-  })
+        return
+      const belongs = (m: ContractMetric) =>
+        m.contractId === contractId &&
+        m.userId === userId &&
+        (!readAnswerId || m.answerId === readAnswerId)
+      const readAgain = readAgainFrom(
+        key,
+        { seq: result.value.seq, startedAt: result.startedAt },
+        result.value.rows.filter(belongs)
+      )
+      const { rows: value, startedAt } = newestRead(key, {
+        ...result.value,
+        startedAt: result.startedAt,
+      })
+      const now = shown.current
+      // This read skips the CDN: a row a live update set since it started may
+      // be newer, and is taken as the update left it. Any other row is the
+      // read's.
+      setSavedMetrics((stored) => {
+        const live = Array.from(
+          liveRows.get(`${userId}-${contractId}`)?.rows.values() ?? []
+        )
+          .filter((l) => l.time >= startedAt && belongs(l.row))
+          .map((l) => l.row)
+        const liveKeys = new Set(live.map(metricKey))
+        const rows = [
+          ...live,
+          ...value.filter((m) => belongs(m) && !liveKeys.has(metricKey(m))),
+        ]
+        // Valued at the price shown now, which may have moved during the read.
+        const next = rows.length
+          ? ownRows(updateMetricsWithNewProbs(rows, now.contract), readAnswerId)
+          : []
+        // Unchanged: keep the array, so the views don't re-render.
+        return stored && isEqual(stored, next) ? stored : next
+      })
+      if (readAgain !== undefined) await refreshMyMetrics(readAgain, ownLoad)
+    }
+  )
 
   // For some reason all of the deps trigger this effect the very first time the bet summary is rendered
   useEffect(() => {

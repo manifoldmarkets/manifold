@@ -21,14 +21,20 @@ const listeners = new Set<OwnTradeListener>()
 const lastTrades = new Map<string, number>()
 // Per market, the user's last bet in reply to a comment.
 const lastCommentReplies = new Map<string, number>()
-// The user's last trade on any market, kept however long ago.
-let lastTradeAnywhere = -Infinity
+// Per market, the latest of each kind the history has forgotten (see
+// notifyOwnTrade), kept however long ago.
+const forgottenTrades = new Map<string, number>()
+const forgottenCommentReplies = new Map<string, number>()
 
 export const lastOwnTradeTime = (contractId: string, commentReply = false) =>
   (commentReply ? lastCommentReplies : lastTrades).get(contractId)
 
-/** When the user last traded on any market (-Infinity if not yet). */
-export const lastOwnTradeTimeAnywhere = () => lastTradeAnywhere
+/** The latest trade (or bet in reply to a comment) on a market that the
+ * history has since forgotten, if any. */
+export const lastForgottenOwnTradeTime = (
+  contractId: string,
+  commentReply = false
+) => (commentReply ? forgottenCommentReplies : forgottenTrades).get(contractId)
 
 export function onOwnTrade(listener: OwnTradeListener) {
   listeners.add(listener)
@@ -39,7 +45,7 @@ export function onOwnTrade(listener: OwnTradeListener) {
 
 // Long past any catch-up a view mounted later makes (see
 // useRefreshAfterOwnTrade), and any read in flight.
-export const TRADE_MEMORY_MS = 10 * 60_000
+const TRADE_MEMORY_MS = 10 * 60_000
 
 export function notifyOwnTrade(
   contractId: string,
@@ -47,12 +53,17 @@ export function notifyOwnTrade(
   commentReply = false
 ) {
   const trade = { contractId, time: liveNow(), bets, commentReply }
-  for (const times of [lastTrades, lastCommentReplies])
+  // A market's trades are forgotten only here, when the user trades again.
+  for (const [times, forgotten] of [
+    [lastTrades, forgottenTrades],
+    [lastCommentReplies, forgottenCommentReplies],
+  ] as const)
     times.forEach((time, id) => {
-      if (time < trade.time - TRADE_MEMORY_MS) times.delete(id)
+      if (time >= trade.time - TRADE_MEMORY_MS) return
+      times.delete(id)
+      forgotten.set(id, Math.max(forgotten.get(id) ?? -Infinity, time))
     })
   lastTrades.set(contractId, trade.time)
-  lastTradeAnywhere = trade.time
   if (commentReply) lastCommentReplies.set(contractId, trade.time)
   listeners.forEach((listener) => {
     try {

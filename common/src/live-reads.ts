@@ -157,12 +157,16 @@ export type MarketChanges = {
   fields: Map<string, number>
   // Per answer, its fields set by a live update ('*': the whole answer).
   answers: Map<string, Map<string, number>>
+  // Per answer, the values live updates set its fields to: kept for an
+  // answer the view doesn't show, which a read can bring.
+  answerValues?: Map<string, Record<string, unknown>>
 }
 
 export const noMarketChanges = (all: number): MarketChanges => ({
   all,
   fields: new Map(),
   answers: new Map(),
+  answerValues: new Map(),
 })
 
 type Fields = Record<string, unknown>
@@ -220,7 +224,17 @@ export const mergeMarketRead = <C extends object>(
     const answers = readFields.answers.map((answer) => {
       const current = shownById.get(answer.id)
       const answerChanges = changes.answers.get(answer.id)
-      if (!current || !answerChanges) return answer
+      if (!answerChanges) return answer
+      // An answer the view didn't show (e.g. it missed its creation): the
+      // fields a live update set at or after the floor take that update's
+      // values.
+      if (!current)
+        return keepNewerFields(
+          answer,
+          { ...answer, ...changes.answerValues?.get(answer.id) },
+          answerChanges,
+          floor
+        )
       if ((answerChanges.get('*') ?? -Infinity) >= floor) return current
       return keepNewerFields(answer, current, answerChanges, floor)
     })

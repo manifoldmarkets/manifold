@@ -181,7 +181,7 @@ export function useLiveContractWithStatus<C extends Contract = Contract>(
   // Not an event handler: live updates call it from their state updates,
   // with when the update arrived.
   const recordPatch = useLazyRef(() => (patch: ContractPatch, now: number) => {
-    const { fields, answers } = changes.current
+    const { fields, answers, answerValues } = changes.current
     const setAnswerFields = (id: string, names: string[]) => {
       const answerFields = answers.get(id) ?? new Map<string, number>()
       names.forEach((name) => answerFields.set(name, now))
@@ -189,9 +189,13 @@ export function useLiveContractWithStatus<C extends Contract = Contract>(
     }
     if ('fields' in patch) patch.fields.forEach((name) => fields.set(name, now))
     else if ('answers' in patch)
-      patch.answers.forEach((answer) =>
+      patch.answers.forEach((answer) => {
         setAnswerFields(answer.id, answer.fields)
-      )
+        answerValues?.set(answer.id, {
+          ...answerValues.get(answer.id),
+          ...answer.values,
+        })
+      })
     else setAnswerFields(patch.newAnswerId, ['*'])
   }).current
   useContractUpdates(initial, setOurs, recordPatch)

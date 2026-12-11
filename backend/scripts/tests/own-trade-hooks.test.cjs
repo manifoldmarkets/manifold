@@ -751,6 +751,125 @@ test('a position whose first read lands while Suspense hides it shows that read 
   assert.equal(payoutOf(view, 'a1'), 42)
 })
 
+for (const [order, first, second] of [
+  ['the earlier first', 0, 0],
+  ['the later first', 1, 0],
+])
+  test(`two loads that disagree, ${order}, the second landing while Suspense hides the position: the read taken again shows when it shows again`, async () => {
+    // The mount read is out when the market resolves: the view loads again.
+    const view = await mount({ contract: market(), answerId: 'a1' })
+    await tick(5)
+    await view.rerender({ contract: { ...market(), resolution: 'a1' } })
+    assert.equal(reads.length, 2)
+    await answerReadAt(first, [row(metric('a1', 30))])
+    assert.equal(payoutOf(view, 'a1'), 30)
+    // Hidden; the other load lands with 20. Request order can't tell which
+    // reached the database first: the position is read again.
+    await view.hide()
+    await answerReadAt(second, [row(metric('a1', 20))])
+    await tick(1)
+    assert.equal(reads.length, 1)
+    await answerRead([row(metric('a1', 20))])
+    await view.rerender({})
+    assert.equal(payoutOf(view, 'a1'), 20)
+  })
+
+// The real useWebsocketUser, following the user given: each user's first
+// read is the balance given, any later read never lands. Another listener
+// can be mounted with the same module (view.module).
+const listenerFor = async (firstReads, userId, module) => {
+  const websocketUser =
+    module ??
+    load(
+      'client-common/src/hooks/use-websocket-user.ts',
+      {
+        react: React,
+        lodash,
+        './use-api-subscription': { useApiSubscription },
+        './use-event': useEvent,
+        'common/supporter-config': { SUPPORTER_ENTITLEMENT_IDS: [] },
+      },
+      globals
+    )
+  const getFullUserById = (id) => {
+    const balance = firstReads[id]
+    delete firstReads[id]
+    return balance === undefined
+      ? new Promise(() => {})
+      : Promise.resolve({ id, name: id, balance, entitlements: [] })
+  }
+  const root = createRoot(document.createElement('div'))
+  mounted.push(root)
+  const view = { ...websocketUser, module: websocketUser }
+  function Probe(props) {
+    view.user = websocketUser.useWebsocketUser(
+      props.userId,
+      true,
+      getFullUserById
+    )
+    return null
+  }
+  view.follow = async (id) => {
+    await act(async () =>
+      root.render(React.createElement(Probe, { userId: id }))
+    )
+    await settle()
+  }
+  view.broadcast = (update) =>
+    act(async () =>
+      subscriptions.get(`user/${update.id}`)({ data: { user: update } })
+    )
+  view.share = (read) =>
+    act(async () => {
+      view.shareFullRead({ name: read.id, entitlements: [], ...read })
+    })
+  await view.follow(userId)
+  return view
+}
+
+test("a full read shared for the user the listener has switched to replaces the other account's copy it still holds", async () => {
+  // Following A (M$120); switched to B, whose first read is slow: nothing
+  // shows (the hook holds A's copy until B's read lands).
+  const view = await listenerFor({ A: 120 }, 'A')
+  assert.equal(view.user.balance, 120)
+  await view.follow('B')
+  assert.equal(view.user, undefined)
+  // The provider's read of B (M$100) is shared, then a balance broadcast.
+  await view.share({ id: 'B', balance: 100 })
+  assert.equal(view.user.id, 'B')
+  assert.equal(view.user.balance, 100)
+  await view.broadcast({ id: 'B', balance: 90 })
+  assert.equal(view.user.balance, 90)
+})
+
+test('a listener switched back to an account takes a read of it shared while it followed another, over the older copy it kept', async () => {
+  // Following A: M$120 after a credit.
+  const view = await listenerFor({ A: 100 }, 'A')
+  await view.broadcast({ id: 'A', balance: 120 })
+  assert.equal(view.user.balance, 120)
+  // Switched to B (its read is slow); A's read, M$100 after a trade, is
+  // shared meanwhile; switched back to A (its read is slow too).
+  await view.follow('B')
+  await view.share({ id: 'A', balance: 100 })
+  assert.equal(view.user, undefined)
+  await view.follow('A')
+  assert.equal(view.user.balance, 100)
+  // A name-only broadcast changes that read.
+  await view.broadcast({ id: 'A', name: 'A2' })
+  assert.equal(view.user.balance, 100)
+  assert.equal(view.user.name, 'A2')
+})
+
+test('a listener newly following a user starts without a read shared earlier, and takes its own', async () => {
+  const first = await listenerFor({ A: 100 }, 'A')
+  await first.share({ id: 'A', balance: 90 })
+  // A listener mounted later, following A: nothing until its own read, as
+  // on main.
+  const reads = {}
+  const view = await listenerFor(reads, 'A', first.module)
+  assert.equal(view.user, undefined)
+})
+
 test('a position that changes as a new price commits, before the rows are valued at it, stays', async () => {
   const view = await mount({ contract: market() })
   await answerRead([row(metric('a1', 10))])

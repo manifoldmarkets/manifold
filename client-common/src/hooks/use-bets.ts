@@ -317,11 +317,16 @@ export const useContractBets = (
   // since it loaded) even if their broadcasts are missed. Only lists bounded
   // by a user or a start time are read again after any trade: others can be
   // long. A list of bets made in reply to comments (comment threads) is read
-  // again after the user's own one.
+  // again after the user's own one. Not a list of one kind of bet (e.g. open
+  // orders): a bet leaves it as it changes, which merging a read can't show
+  // (useUnfilledBets reads open orders).
   const isBounded = !!apiOptions.userId || apiOptions.afterTime !== undefined
   const commentRepliesOnly = !isBounded && !!apiOptions.commentRepliesOnly
+  const oneKind = apiOptions.kinds !== undefined
   useRefreshAfterOwnTrade(
-    enabled && (isBounded || commentRepliesOnly) ? contractId : undefined,
+    enabled && !oneKind && (isBounded || commentRepliesOnly)
+      ? contractId
+      : undefined,
     BETS_MAX_AGE_MS,
     async (notBefore) => {
       const key = optionsKey
@@ -478,6 +483,14 @@ export const useUnfilledBets = (
   // the orders shown: a read whose floor is earlier can't be placed against
   // it.
   const lastLoad = useLazyRef(() => createReplaceMark(-Infinity))
+  // The copies a load dropped (out of order) held of orders, each kept with
+  // the most fills: one the view didn't show then can come in later (by a
+  // load, a read or a broadcast) as an older copy. An order only moves
+  // forward, so its fills are added to that copy. Never used to keep an
+  // order a read leaves out.
+  const droppedCopies = useLazyRef(() => new Map<string, LimitBet>())
+  const withDroppedFills = (bet: LimitBet) =>
+    combineCopies(bet, droppedCopies.current.get(bet.id))
   // Orders another view stored after this one rendered (e.g. between its
   // commit and effects) are taken up like orders restored from memory (see
   // below): a read from before is taken again. What's stored is what main
@@ -505,7 +518,7 @@ export const useUnfilledBets = (
         if (fromStore) markReplaced(lastLoad.current, liveNow())
         const shownById = new Map((bets ?? []).map((bet) => [bet.id, bet]))
         const added = ours.map((bet) =>
-          combineCopies(bet, shownById.get(bet.id))
+          combineCopies(withDroppedFills(bet), shownById.get(bet.id))
         )
         return stillOpen(
           sortBy(uniqBy([...added, ...(bets ?? [])], 'id'), 'createdTime'),
@@ -524,10 +537,15 @@ export const useUnfilledBets = (
   // again. Orders closed meanwhile go (e.g. by a cancel whose reply came
   // while no list was mounted).
   // The view's own list only: one Suspense kept while hidden can be older
-  // than what's stored, which drops them as last stored.
+  // than what's stored, which drops them as last stored. The same market's
+  // orders shown again after Suspense hid them aren't restored: the view kept
+  // them, and its live updates and loads, while hidden.
+  const lastShownKey = useRef<string>()
   useSafeLayoutEffect(() => {
+    const shownAgain = lastShownKey.current === storeKey
+    lastShownKey.current = storeKey
     if (!hasPersistentInMemoryState(storeKey)) return
-    markReplaced(lastLoad.current, liveNow())
+    if (!shownAgain) markReplaced(lastLoad.current, liveNow())
     dropClosedStored(contractId)
     setBets((shown) => shown && stillOpen(shown, Date.now()), { local: true })
   }, [storeKey])
@@ -603,6 +621,10 @@ export const useUnfilledBets = (
           (applied.contractId === loadContractId &&
             applied.startedAt >= startedAt)
         ) {
+          if (droppedCopies.current.size > 1000) droppedCopies.current.clear()
+          loaded.forEach((bet) =>
+            droppedCopies.current.set(bet.id, withDroppedFills(bet))
+          )
           setBets(
             (shown, fromStore) => {
               // Taken from memory, which another view may have stored: like
@@ -622,7 +644,8 @@ export const useUnfilledBets = (
           return stillOpen(
             loaded.map((bet) => {
               const copy = shownById.get(bet.id)
-              return copy ? combineCopies(copy, bet) : bet
+              const fromLoad = withDroppedFills(bet)
+              return copy ? combineCopies(copy, fromLoad) : fromLoad
             }),
             Date.now()
           )
@@ -718,7 +741,7 @@ export const useUnfilledBets = (
           // an order it shows expired isn't taken as closed.
           const next = reconcileOpenOrders(
             base,
-            value as LimitBet[],
+            (value as LimitBet[]).map(withDroppedFills),
             liveUpdates.liveCopySince(startedAt),
             0,
             // A full page may leave orders out: then none are removed. Nor
