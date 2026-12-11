@@ -112,10 +112,19 @@ export const FeedComment = memo(function FeedComment(props: {
     })
     return tempGrouped.map((group) => group.map((bet) => bet.id))
   }, [betsKey])
+  // A group keeps its array while its bets are the same objects, so its row
+  // doesn't render again.
+  const lastGroups = useRef<Bet[][]>([])
   const betsById = new Map(bets?.map((bet) => [bet.id, bet] as const))
-  const groupedBets = groupedIds.map((ids) =>
-    ids.flatMap((id) => betsById.get(id) ?? [])
-  )
+  const groupedBets = groupedIds.map((ids, i) => {
+    const group = ids.flatMap((id) => betsById.get(id) ?? [])
+    const previous = lastGroups.current[i]
+    return previous?.length === group.length &&
+      group.every((bet, j) => bet === previous[j])
+      ? previous
+      : group
+  })
+  lastGroups.current = groupedBets
 
   const { userUsername, userAvatarUrl, userId } = comment
   const displayUser = useDisplayUserById(userId)

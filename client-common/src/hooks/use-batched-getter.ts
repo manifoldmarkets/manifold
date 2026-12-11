@@ -39,13 +39,17 @@ export const executeBatchQuery = debounce(async (handlers: QueryHandlers) => {
   const sent = registered
 
   const batchPromises = requestsToProcess.map(
-    async ({ queryType, ids, userId, retry }) => {
-      if (!ids.size) return
+    async ({ queryType, ids: requested, userId, retry }) => {
       const tries = retry?.tries ?? 0
       const key = (id: string) => callbackKey(queryType, id, userId)
       // The ids whose callbacks this batch would answer are still waiting.
       const waitedFor = (id: string) =>
         !!pendingCallbacks.get(key(id))?.some((c) => c.registered <= sent)
+      // A retry goes only for the ids still waited for as it's sent.
+      const ids = retry
+        ? new Set(Array.from(requested).filter(waitedFor))
+        : requested
+      if (!ids.size) return
 
       try {
         const handler = handlers[queryType as keyof QueryHandlers]
@@ -137,9 +141,9 @@ export const useBatchedGetter = <T>(
   // Called with a load as it arrives, before it's rendered.
   onLoaded?: (data: T) => void
 ) => {
-  const key = `${queryType}-${id}`
+  // By the user too: a user's own data is never shown for another.
+  const key = callbackKey(queryType, id, userId)
   const [state, setState] = usePersistentInMemoryState<T>(initialValue, key)
-  const waitKey = callbackKey(queryType, id, userId)
   const [loadedKey, setLoadedKey] = useState<string>()
   const latestOnLoaded = useRef(onLoaded)
   latestOnLoaded.current = onLoaded
@@ -174,8 +178,8 @@ export const useBatchedGetter = <T>(
 
     currentBatch.ids.add(id)
 
-    if (!pendingCallbacks.has(waitKey)) {
-      pendingCallbacks.set(waitKey, [])
+    if (!pendingCallbacks.has(key)) {
+      pendingCallbacks.set(key, [])
     }
     // Live updates can change state before the batch query finishes. Keep
     // successful loading separate from those updates and from cached state.
@@ -190,19 +194,19 @@ export const useBatchedGetter = <T>(
         setLoadedKey(data == null ? undefined : key)
       },
     }
-    pendingCallbacks.get(waitKey)!.push(onLoad)
+    pendingCallbacks.get(key)!.push(onLoad)
 
     executeBatchQuery(handlers)
 
     return () => {
-      const callbacks = pendingCallbacks.get(waitKey)
+      const callbacks = pendingCallbacks.get(key)
       if (callbacks) {
         const index = callbacks.indexOf(onLoad)
         if (index > -1) {
           callbacks.splice(index, 1)
         }
         if (callbacks.length === 0) {
-          pendingCallbacks.delete(waitKey)
+          pendingCallbacks.delete(key)
         }
       }
     }

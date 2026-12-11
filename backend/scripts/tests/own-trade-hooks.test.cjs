@@ -525,6 +525,25 @@ test('a read taken again after two reads disagreed, landing too late to place, h
   assert.equal(payoutOf(view, 'a1'), 30)
 })
 
+test("a view's own read landing while Suspense hides it keeps a row a live update set during it, when that row is forgotten before the view shows again", async () => {
+  const view = await mount({ contract: market() })
+  assert.equal(reads.length, 1)
+  // Hidden at once. a1 is set to 20 at 1 s, heard; the read lands at 2 s
+  // with a1 at 10.
+  await view.hide()
+  await tick(1000)
+  const onBroadcast = subscriptions.get('contract/m1/user-metrics/u1')
+  await act(async () => onBroadcast({ data: { metrics: [metric('a1', 20)] } }))
+  await tick(1000)
+  await answerRead([row(metric('a1', 10)), row(metric('a2', 5))])
+  // At 125 s a2 is set, heard: a1's live row is forgotten. Shown again.
+  await tick(123_000)
+  await act(async () => onBroadcast({ data: { metrics: [metric('a2', 6)] } }))
+  await view.rerender({})
+  assert.equal(payoutOf(view, 'a1'), 20)
+  assert.equal(payoutOf(view, 'a2'), 6)
+})
+
 test('a read from an earlier visit to a position stays out of a later visit to it, which may show a newer one', async () => {
   const view = await mount({ contract: market(), answerId: 'a1' })
   await answerRead([row(metric('a1', 10))])

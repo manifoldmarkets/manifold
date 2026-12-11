@@ -350,13 +350,21 @@ export const useAllSavedContractMetrics = (
       const now = shown.current
       // This read skips the CDN: a row a live update set since it started may
       // be newer, and is taken as the update left it. Any other row is the
-      // read's.
-      setSavedMetrics((stored) => {
-        const live = Array.from(
-          liveRows.get(`${userId}-${contractId}`)?.rows.values() ?? []
-        )
+      // read's. Those rows are kept as the read lands: React can run the
+      // update after they're forgotten (as other rows are set). A row set
+      // since is taken over the one kept.
+      const liveSince = () =>
+        Array.from(liveRows.get(`${userId}-${contractId}`)?.rows.values() ?? [])
           .filter((l) => l.time >= startedAt && belongs(l.row))
           .map((l) => l.row)
+      const kept = liveSince()
+      setSavedMetrics((stored) => {
+        const current = liveSince()
+        const currentKeys = new Set(current.map(metricKey))
+        const live = [
+          ...current,
+          ...kept.filter((row) => !currentKeys.has(metricKey(row))),
+        ]
         const liveKeys = new Set(live.map(metricKey))
         const rows = [
           ...live,
