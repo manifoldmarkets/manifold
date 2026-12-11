@@ -1,3 +1,6 @@
+import Link from 'next/link'
+import { useState } from 'react'
+
 import { UserBan } from 'common/user'
 import {
   BanType,
@@ -13,7 +16,6 @@ import { Row } from 'web/components/layout/row'
 import { Col } from 'web/components/layout/col'
 import { Modal } from 'web/components/layout/modal'
 import { api } from 'web/lib/api/api'
-import { useState } from 'react'
 
 export function BanBanner({ bans }: { bans: UserBan[] }) {
   const [dismissedAlertIds, setDismissedAlertIds] = useState<Set<number>>(
@@ -157,14 +159,25 @@ export function BanBanner({ bans }: { bans: UserBan[] }) {
           )}
 
           {/* Footer */}
-          <div className="border-ink-200 border-t pt-4">
+          <Col className="border-ink-200 gap-3 border-t pt-4">
+            <p className="text-ink-600 text-sm">
+              Read our{' '}
+              <Link
+                href="/community-guidelines"
+                onClick={() => setShowDetailsModal(false)}
+                className="text-primary-600 hover:text-primary-800 hover:underline"
+              >
+                community guidelines
+              </Link>
+              .
+            </p>
             <button
               onClick={() => setShowDetailsModal(false)}
               className="bg-primary-500 hover:bg-primary-600 w-full rounded-lg px-4 py-2 font-medium text-white transition-colors"
             >
               Got it
             </button>
-          </div>
+          </Col>
         </Col>
       </Modal>
     </>
