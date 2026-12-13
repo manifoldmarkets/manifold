@@ -443,7 +443,7 @@ beforeAll(async () => {
       created_time timestamptz default now()
     );
     create table contract_bets (
-      contract_id text, answer_id text, prob_after numeric,
+      contract_id text, answer_id text, user_id text, prob_after numeric,
       created_time timestamptz
     );
     create function ts_to_millis (ts timestamptz) returns bigint
