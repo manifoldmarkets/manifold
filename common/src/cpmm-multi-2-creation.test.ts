@@ -509,7 +509,8 @@ describe('cpmm-multi-2 creation — long shots near the √variance edge', () =>
       undefined,
       [],
       {},
-      noFees
+      noFees,
+      'cpmm-multi-2'
     )
     const after = getCpmmProbability(
       newBetResult.cpmmState.pool,
@@ -602,7 +603,8 @@ describe('cpmm-multi-2 creation — long shots near the √variance edge', () =>
       undefined,
       [],
       {},
-      noFees
+      noFees,
+      'cpmm-multi-2'
     )
     for (const r of [newBetResult, ...otherBetResults]) {
       expect(r.cpmmState.pool.YES).toBeGreaterThan(1)

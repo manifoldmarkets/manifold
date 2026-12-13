@@ -1497,7 +1497,9 @@ const placeBet = (
     limitProb,
     [],
     {},
-    noFees
+    noFees,
+    // Kickoff markets are linked cpmm-multi-2 (isKickoffLiquidityCandidate).
+    'cpmm-multi-2'
   )
   const states = [result.newBetResult, ...result.otherBetResults]
   return {

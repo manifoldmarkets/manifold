@@ -81,7 +81,8 @@ const trade = (
     undefined,
     [],
     {},
-    noFees
+    noFees,
+    'cpmm-multi-2'
   )
   const poolById = new Map(
     [newBetResult, ...otherBetResults].map((r) => [
@@ -271,7 +272,8 @@ const costTo = (answers: Answer[], id: string, target: number) => {
       undefined,
       [],
       {},
-      noFees
+      noFees,
+      'cpmm-multi-2'
     )
     return getCpmmProbability(newBetResult.cpmmState.pool, answers[i].p)
   }

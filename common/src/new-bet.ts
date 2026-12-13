@@ -289,7 +289,8 @@ const getNewMultiCpmmBetsInfoSumsToOne = (
       limitProb,
       unfilledBets,
       balanceByUserId,
-      contract.collectedFees
+      contract.collectedFees,
+      contract.mechanism
     )
     if (newBetResult.takers.length === 0 && !limitProb) {
       throw new APIError(400, 'Betting allowed only between 1-99%.')
