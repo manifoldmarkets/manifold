@@ -5,7 +5,7 @@ import { MAX_COMMENT_LENGTH } from 'common/comment'
 import { Col } from 'web/components/layout/col'
 import { CommentInputTextArea } from 'web/components/comments/comment-input'
 import { Modal } from 'web/components/layout/modal'
-import { useEffect, useState } from 'react'
+import { createContext, useContext, useEffect, useState } from 'react'
 import { User } from 'common/user'
 import { safeLocalStorage } from 'web/lib/util/local'
 import { getApiUrl } from 'common/api/utils'
@@ -23,6 +23,7 @@ export const EditCommentModal = (props: {
 }) => {
   const key = `edit comment ${props.comment.id}`
   const { comment, user, contract, setContent, open, setOpen } = props
+  const onListEdited = useContext(CommentEditsContext)?.onEdited
   const [isSubmitting, setIsSubmitting] = useState(false)
   const editor = useTextEditor({
     key,
@@ -53,6 +54,7 @@ export const EditCommentModal = (props: {
     })
 
     setContent(content)
+    onListEdited?.(comment.id, { content })
 
     setIsSubmitting(false)
     editor.commands.clearContent(true)
@@ -66,6 +68,7 @@ export const EditCommentModal = (props: {
       <Col className={'bg-canvas-50 rounded-md p-4'}>
         <Title>Edit Comment</Title>
         <CommentInputTextArea
+          // eslint-disable-next-line jsx-a11y/no-autofocus
           autoFocus
           editor={editor}
           user={user}
@@ -76,3 +79,18 @@ export const EditCommentModal = (props: {
     </Modal>
   )
 }
+
+// What was saved for a comment from the page it is on: new wording, or the
+// "Mod comment" label switched from the comment's menu.
+export type CommentEdit = Partial<Pick<Comment, 'content' | 'isModComment'>>
+
+// A list of comments can provide this to keep what was saved, by comment id.
+// Each comment on the page holds its own copy, so without it the list, and
+// any other copy of the same comment, would not know about the change.
+export const CommentEditsContext = createContext<
+  | {
+      edits: { [commentId: string]: CommentEdit }
+      onEdited: (commentId: string, edit: CommentEdit) => void
+    }
+  | undefined
+>(undefined)

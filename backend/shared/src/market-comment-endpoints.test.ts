@@ -69,10 +69,13 @@ import { createSupabaseDirectClient } from './supabase/init'
 import { updateData } from './supabase/utils'
 import { getContract, getUser } from './utils'
 
-const { MOD_IDS, isAdminId } = jest.requireActual('common/envs/constants')
+const { MOD_IDS, ENV_CONFIG, isAdminId } = jest.requireActual(
+  'common/envs/constants'
+)
 // A moderator who is not also an admin: moderators hide and delete, only
 // admins edit other people's comments.
 const MOD = (MOD_IDS as string[]).find((id) => !isAdminId(id))!
+const ADMIN = (ENV_CONFIG.adminIds as string[])[0]
 const contract = {
   id: 'market',
   slug: 'market',
@@ -201,6 +204,162 @@ test('only the author or an admin edits, and only on the comment’s own market'
     .mockResolvedValueOnce({ ...comment, contractId: 'other-market' })
   await expect(edit('commenter')).rejects.toMatchObject({ code: 400 })
   expect(updateData).not.toHaveBeenCalled()
+})
+
+// An edit that also sends the "Mod comment" label, of a comment as stored.
+const editLabel = (
+  uid: string,
+  isModComment: boolean,
+  storedComment: Partial<ContractComment>
+) => {
+  jest
+    .mocked(getComment)
+    .mockResolvedValueOnce({ ...comment, ...storedComment })
+  return editComment(
+    API['edit-comment'].props.parse({
+      contractId: 'market',
+      commentId: 'c1',
+      content: formatted,
+      isModComment,
+    }),
+    as(uid),
+    req
+  )
+}
+const lastWrite = () => jest.mocked(updateData).mock.calls.at(-1)![3]
+
+test('a moderator turns the mod comment label on and off on their own comment', async () => {
+  await editLabel(MOD, true, { userId: MOD })
+  expect(lastWrite()).toMatchObject({
+    comment_id: 'c1',
+    content: formatted,
+    isModComment: true,
+  })
+  await editLabel(MOD, false, { userId: MOD, isModComment: true })
+  expect(lastWrite()).toMatchObject({ comment_id: 'c1', isModComment: false })
+  await editLabel(ADMIN, true, { userId: ADMIN })
+  expect(lastWrite()).toMatchObject({ comment_id: 'c1', isModComment: true })
+  expect(updateData).toHaveBeenCalledTimes(3)
+})
+
+test('an edit that leaves the label out, or sends it as it is, keeps it', async () => {
+  await edit('commenter')
+  expect(lastWrite()).not.toHaveProperty('isModComment')
+  // Anyone's own edit may repeat what is stored.
+  await editLabel('commenter', false, {})
+  expect(lastWrite()).not.toHaveProperty('isModComment')
+  await editLabel(MOD, true, { userId: MOD, isModComment: true })
+  expect(lastWrite()).not.toHaveProperty('isModComment')
+  // An admin editing a moderator's mod comment leaves its label alone.
+  await editLabel(ADMIN, true, { userId: MOD, isModComment: true })
+  expect(lastWrite()).not.toHaveProperty('isModComment')
+  expect(updateData).toHaveBeenCalledTimes(4)
+})
+
+test('only the author changes the label, and only while a moderator or admin', async () => {
+  // Not a moderator.
+  await expect(editLabel('commenter', true, {})).rejects.toMatchObject({
+    code: 403,
+  })
+  // No longer one, with a label from when they were.
+  await expect(
+    editLabel('commenter', false, { isModComment: true })
+  ).rejects.toMatchObject({ code: 403 })
+  // An admin may edit anyone's comment, but the label is the author's.
+  await expect(
+    editLabel(ADMIN, true, { userId: 'commenter' })
+  ).rejects.toMatchObject({ code: 403 })
+  await expect(
+    editLabel(ADMIN, false, { userId: MOD, isModComment: true })
+  ).rejects.toMatchObject({ code: 403 })
+  expect(updateData).not.toHaveBeenCalled()
+  expect(pg.none).not.toHaveBeenCalled()
+})
+
+test('a comment with a live copy on Yap cannot become a mod comment', async () => {
+  linked = { id: 'mc-c1' }
+  await expect(editLabel(MOD, true, { userId: MOD })).rejects.toMatchObject({
+    code: 400,
+  })
+  expect(updateData).not.toHaveBeenCalled()
+  expect(syncSocialPostFromComment).not.toHaveBeenCalled()
+  // Once that copy is removed from Yap, it can.
+  linked = { id: 'mc-c1', removed: true }
+  await editLabel(MOD, true, { userId: MOD })
+  expect(lastWrite()).toMatchObject({ isModComment: true })
+})
+
+// The label sent on its own, with no wording.
+const editLabelOnly = (
+  uid: string,
+  isModComment: boolean,
+  storedComment: Partial<ContractComment>
+) => {
+  jest
+    .mocked(getComment)
+    .mockResolvedValueOnce({ ...comment, ...storedComment })
+  return editComment(
+    API['edit-comment'].props.parse({
+      contractId: 'market',
+      commentId: 'c1',
+      isModComment,
+    }),
+    as(uid),
+    req
+  )
+}
+const editsLogged = () => sqlCalls(/insert into contract_comment_edits/).length
+
+test('the label sent without wording changes only the label', async () => {
+  const stored = { userId: MOD, content: formatted }
+  await editLabelOnly(MOD, true, stored)
+  // The wording is not written again, so an older copy held by the page the
+  // edit came from can't replace what is stored.
+  expect(lastWrite()).toMatchObject({
+    comment_id: 'c1',
+    isModComment: true,
+    editedTime: expect.any(Number),
+  })
+  expect(lastWrite()).not.toHaveProperty('content')
+  // The previous version is logged, as for any edit.
+  expect(editsLogged()).toBe(1)
+
+  await editLabelOnly(MOD, false, { ...stored, isModComment: true })
+  expect(lastWrite()).toMatchObject({ comment_id: 'c1', isModComment: false })
+  expect(lastWrite()).not.toHaveProperty('content')
+  expect(updateData).toHaveBeenCalledTimes(2)
+
+  // Already as asked: nothing is written or logged.
+  await editLabelOnly(MOD, true, { ...stored, isModComment: true })
+  expect(updateData).toHaveBeenCalledTimes(2)
+  expect(editsLogged()).toBe(2)
+  expect(syncSocialPostFromComment).not.toHaveBeenCalled()
+})
+
+test('the label sent without wording follows the same rules', async () => {
+  await expect(editLabelOnly('commenter', true, {})).rejects.toMatchObject({
+    code: 403,
+  })
+  await expect(
+    editLabelOnly(ADMIN, false, { userId: MOD, isModComment: true })
+  ).rejects.toMatchObject({ code: 403 })
+  linked = { id: 'mc-c1' }
+  await expect(editLabelOnly(MOD, true, { userId: MOD })).rejects.toMatchObject(
+    { code: 400 }
+  )
+  expect(updateData).not.toHaveBeenCalled()
+  expect(pg.none).not.toHaveBeenCalled()
+  // With neither wording nor the label there is nothing to save.
+  await expect(
+    editComment(
+      API['edit-comment'].props.parse({
+        contractId: 'market',
+        commentId: 'c1',
+      }),
+      as('commenter'),
+      req
+    )
+  ).rejects.toMatchObject({ code: 400 })
 })
 
 const hide = (uid: string, action?: 'hide' | 'delete') =>
