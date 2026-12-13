@@ -6,6 +6,7 @@ import type { BdlParams, createBdlClient } from '../balldontlie-client'
 import {
   esportsOffer,
   esportsObservation,
+  liveSeriesScore,
   readEsportsResults,
   readEsportsSlate,
 } from './esports-winners'
@@ -257,4 +258,74 @@ it('keeps the original competitor through a provider rename and voids an actual 
       team1: { id: 105812, name: 'TTG Esports' },
     })
   ).toEqual({ kind: 'cancel' })
+})
+
+it('reads a live series as games won per funded team and the game in play, matched by team ID', async () => {
+  const f = funded('dota', dota)
+  const live = {
+    ...dota,
+    winner: null,
+    status: 'current',
+    status_state: 'in_progress',
+  }
+  const read = async (row: Row, reversed = false) =>
+    (
+      await readEsportsResults(
+        clientWith(() => [row]),
+        'dota',
+        [
+          reversed
+            ? {
+                ...f,
+                entrantIds: [...f.entrantIds].reverse(),
+                entrantNames: [...f.entrantNames].reverse(),
+              }
+            : f,
+        ]
+      )
+    ).get(f.eventId)
+  // One game decided, the second in play (or next up).
+  expect(await read({ ...live, team1_score: 1, team2_score: 0 })).toEqual({
+    kind: 'live',
+    series: { won: [1, 0], game: 2 },
+  })
+  expect(await read({ ...live, team1_score: 0, team2_score: 0 })).toEqual({
+    kind: 'live',
+    series: { won: [0, 0], game: 1 },
+  })
+  // Funded order, not the provider's team1/team2 order.
+  expect(await read({ ...live, team1_score: 1, team2_score: 0 }, true)).toEqual(
+    { kind: 'live', series: { won: [0, 1], game: 2 } }
+  )
+  expect(await read({ ...live, team1_score: 1, team2_score: 1 })).toEqual({
+    kind: 'live',
+    series: { won: [1, 1], game: 3 },
+  })
+  // No usable score: still live, nothing to show.
+  for (const row of [
+    { ...live, team1_score: null, team2_score: null },
+    { ...live, team1_score: 2, team2_score: 0 },
+    { ...live, bo_type: null, team1_score: 1, team2_score: 0 },
+  ])
+    expect(await read(row)).toEqual({ kind: 'live' })
+})
+
+it('leaves the game unnamed when the format is unknown, and checks every funded side', () => {
+  const series = replay('valorant', {
+    id: 77,
+    tournament: { id: 9, name: 'VCT Masters', tier: 's' },
+    team1: { id: 1, name: 'Sentinels' },
+    team2: { id: 2, name: 'Fnatic' },
+    team1_score: 1,
+    team2_score: 0,
+    start_at: '2026-06-01T10:00:00Z',
+    status: 'current',
+    status_state: 'in_progress',
+    best_of: null,
+  })
+  expect(liveSeriesScore([2, 1], series)).toEqual({ won: [0, 1], game: null })
+  expect(liveSeriesScore([1, 3], series)).toBeUndefined()
+  expect(liveSeriesScore([1, null], series)).toBeUndefined()
+  expect(liveSeriesScore([1, 1], series)).toBeUndefined()
+  expect(liveSeriesScore([1, 2, 3], series)).toBeUndefined()
 })

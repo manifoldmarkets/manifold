@@ -2,11 +2,13 @@ import {
   BDL_LIVE_NO_RESULT_NA_MS,
   BDL_NO_RESULT_NA_MS,
 } from 'common/bdl/constants'
+import { isEsportsLeague } from 'common/bdl/esports-tournaments'
 import { isSportsBdlEnabled } from 'common/bdl/rollout'
 import { MULTI_CPMM_MECHANISMS_SQL } from 'common/contract'
 import { MANIFOLD_SPORTS_USER_IDS } from 'common/sports'
 import { parseSportsKickoffMs } from 'common/sports-kickoff-interface'
 import type { SportsLiveScore } from 'common/sports-schedule'
+import { publishSportsLiveScore } from '../publish-sports-live-score'
 import type { SupabaseDirectClient } from '../supabase/init'
 import { updateSportsScore } from '../update-sports-score'
 import { log } from '../utils'
@@ -15,6 +17,7 @@ import type {
   EntrantLeague,
   EntrantObservation,
   FundedEntrants,
+  LiveSeriesScore,
 } from './entrant-markets'
 import {
   nbaFirstResolution,
@@ -31,6 +34,40 @@ type WatchedEntrants = FundedEntrants & {
   firstPaid: number | null
   nativeIds: string[]
   entrantIds: (number | null)[]
+  /** The provider team IDs stored as home and away at funding. */
+  homeId?: string | null
+  awayId?: string | null
+}
+
+/**
+ * A live esports series as the card shows it: games won by each side and the
+ * game in play. Matched to home and away by the team IDs stored at funding. Only live writes carry it. The final write stays exactly
+ * as settlement compares it (`isMatch` against `sportsFinalObservation`), so
+ * the final series score is read from `sportsOfficialWinner` instead.
+ */
+export function esportsLiveDisplay(
+  m: Pick<WatchedEntrants, 'entrantIds' | 'homeId' | 'awayId'>,
+  series: LiveSeriesScore | undefined
+): Partial<SportsLiveScore> {
+  // A game number from an earlier read never outlives the series state it came with.
+  const cleared = { sportsLivePeriod: null }
+  const slot = (id: string | null | undefined) =>
+    id ? m.entrantIds.findIndex((e) => e !== null && String(e) === id) : -1
+  const home = slot(m.homeId)
+  const away = slot(m.awayId)
+  if (
+    !series ||
+    m.entrantIds.length !== 2 ||
+    home < 0 ||
+    away < 0 ||
+    home === away
+  )
+    return cleared
+  return {
+    sportsHomeScore: series.won[home],
+    sportsAwayScore: series.won[away],
+    sportsLivePeriod: series.game,
+  }
 }
 
 /**
@@ -92,6 +129,7 @@ export async function pollFundedEntrants(
       case when data->>'sportsAwayTeam' is not null and data->>'sportsHomeTeam' is not null
         then jsonb_build_array(data->'sportsAwayTeam',data->'sportsHomeTeam') end as "entrantNames",
       data->'sportsFundedAnswerIds' as "nativeIds", data->'sportsEntrantIds' as "entrantIds",
+      data->>'sportsHomeTeamId' as "homeId", data->>'sportsAwayTeamId' as "awayId",
       (first_paid.value #>> '{}')::double precision as "firstPaid"
       from contracts c cross join lateral (select case when data ? 'sportsFinalObservation' then ${nbaFirstResolution} end as value) first_paid
       where c.id > $1 and creator_id=any($2) and data @> $3::jsonb and token='MANA' and visibility='public'
@@ -114,6 +152,7 @@ export async function pollFundedEntrants(
   )
   const groups = new Map<string, WatchedEntrants[]>()
   const visited = new Set<string>()
+  const pushes: { id: string; score: SportsLiveScore }[] = []
   for (const m of markets) {
     if (
       !Number.isSafeInteger(m.parentId) ||
@@ -226,12 +265,16 @@ export async function pollFundedEntrants(
             }
           )
         } else if (observation.kind === 'live') {
-          await updateSportsScore(
-            pg,
-            m.id,
-            { ...score },
-            { identity, readStartedAt: started }
-          )
+          const esports = isEsportsLeague(league)
+          const live = {
+            ...score,
+            ...(esports && esportsLiveDisplay(m, observation.series)),
+          }
+          const written = await updateSportsScore(pg, m.id, live, {
+            identity,
+            readStartedAt: started,
+          })
+          if (written && esports) pushes.push({ id: m.id, score: live })
         } else if (
           Number.isSafeInteger(observation.start) &&
           Number.isSafeInteger(observation.close) &&
@@ -262,6 +305,14 @@ export async function pollFundedEntrants(
       }
     }
   }
+  // Open pages get the new series score now rather than at their next refetch.
+  // Best effort: sent together once every group is read, and not awaited, so
+  // a slow push never holds the cursor (and the next page's finals) back.
+  // Each push gives up after 2 seconds and never throws.
+  if (pushes.length && active())
+    void Promise.allSettled(
+      pushes.map((push) => publishSportsLiveScore(push.id, push.score))
+    )
   const next = markets.findIndex((m) => !visited.has(m.id))
   if (next >= 0) return next === 0 ? afterId : markets[next - 1].id
   return markets.length === 50 ? markets[49].id : ''

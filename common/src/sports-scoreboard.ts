@@ -263,6 +263,13 @@ function periodLabel(game: ScheduleGame) {
         (half ? ordinal(n) : n)
       )
     }
+    case 'esports':
+      // The game in a best-of series. Shooters play it on a map.
+      return (
+        (game.sportsLeagueKey === 'cs' || game.sportsLeagueKey === 'valorant'
+          ? 'Map '
+          : 'Game ') + n
+      )
     default:
       return String(period)
   }

@@ -141,11 +141,22 @@ export function toOfficialGame(
         }
       : null
   const finalScore =
-    !isCanceled &&
-    terminalScore &&
-    (isResolved || details?.gameState === 'settling') &&
-    homeScore != null &&
-    awayScore != null
+    league?.archetype === 'series'
+      ? isResolved && !isCanceled
+        ? seriesFinalScore(
+            c,
+            winnerAnswerId === homeAnswer.id
+              ? 'home'
+              : winnerAnswerId === awayAnswer.id
+              ? 'away'
+              : null
+          )
+        : null
+      : !isCanceled &&
+        terminalScore &&
+        (isResolved || details?.gameState === 'settling') &&
+        homeScore != null &&
+        awayScore != null
       ? { home: homeScore, away: awayScore }
       : null
 
@@ -186,6 +197,45 @@ export function toOfficialGame(
     related: [],
     relatedCount: 0,
   }
+}
+
+/**
+ * A finished series' games won, from the official result it was paid on
+ * (`sportsOfficialWinner`, score written winner first: "2–1"). The final
+ * write keeps the market's own scores null, because settlement matches the
+ * market against that observation. An accepted correction replaces the result,
+ * so the score follows it. Null unless the result's winner is the side paid.
+ */
+function seriesFinalScore(
+  c: Contract,
+  paid: 'home' | 'away' | null
+): { home: number; away: number } | null {
+  const d = c as Contract & {
+    sportsOfficialWinner?: unknown
+    sportsHomeTeamId?: string
+    sportsAwayTeamId?: string
+  }
+  const result = d.sportsOfficialWinner as
+    | { kind?: unknown; id?: unknown; score?: unknown }
+    | null
+    | undefined
+  if (!paid || !result || result.kind !== 'winner') return null
+  const games =
+    typeof result.score === 'string'
+      ? /^(\d{1,2})–(\d{1,2})$/.exec(result.score)
+      : null
+  const id = typeof result.id === 'number' ? String(result.id) : null
+  const side =
+    id && id === d.sportsHomeTeamId
+      ? 'home'
+      : id && id === d.sportsAwayTeamId
+      ? 'away'
+      : null
+  if (!games || side !== paid) return null
+  const won = Number(games[1])
+  const lost = Number(games[2])
+  if (won <= lost) return null
+  return side === 'home' ? { home: won, away: lost } : { home: lost, away: won }
 }
 
 function validScore(value: unknown) {

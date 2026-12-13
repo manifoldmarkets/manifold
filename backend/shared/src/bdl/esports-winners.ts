@@ -10,6 +10,7 @@ import type {
   EntrantOffer,
   EntrantObservation,
   FundedEntrants,
+  LiveSeriesScore,
 } from './entrant-markets'
 
 type Client = Pick<ReturnType<typeof createBdlClient>, 'getAll'>
@@ -231,7 +232,10 @@ export function esportsObservation(
         : undefined
     return { kind: 'winner', id: series.winnerId, ...(score && { score }) }
   }
-  if (series.status === 'in_progress') return { kind: 'live' }
+  if (series.status === 'in_progress') {
+    const live = liveSeriesScore(funded.entrantIds, series)
+    return { kind: 'live', ...(live && { series: live }) }
+  }
   const close = closeTime(series)
   if (
     (series.status === 'scheduled' || series.status === 'postponed') &&
@@ -240,6 +244,39 @@ export function esportsObservation(
   )
     return { kind: 'scheduled', start: series.startTimeMs, close }
   return undefined
+}
+
+/**
+ * Games won so far by each funded entrant, and the game in play: one more than
+ * the games already decided, so between games it names the next one. The
+ * provider updates the series score live; per-game kills and rounds only
+ * arrive once a game ends, so they aren't shown. Nothing is returned for a
+ * series the reader holds for review, or once a side has already won.
+ */
+export function liveSeriesScore(
+  entrantIds: readonly (number | null)[],
+  series: EsportsSeriesFacts
+): LiveSeriesScore | undefined {
+  const { score, team1, team2, bestOf } = series
+  if (series.review || !score || !team1 || !team2 || entrantIds.length !== 2)
+    return
+  const [a, b] = entrantIds.map((id) =>
+    id === null
+      ? undefined
+      : id === team1.id
+      ? score.team1
+      : id === team2.id
+      ? score.team2
+      : undefined
+  )
+  if (a === undefined || b === undefined || entrantIds[0] === entrantIds[1])
+    return
+  if (bestOf !== null && Math.max(a, b) >= Math.floor(bestOf / 2) + 1) return
+  const played = a + b
+  return {
+    won: [a, b],
+    game: bestOf !== null && played < bestOf ? played + 1 : null,
+  }
 }
 
 // All four feeds have a scoped matches list. LoL, Dota and Valorant have no

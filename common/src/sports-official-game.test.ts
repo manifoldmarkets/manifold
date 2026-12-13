@@ -284,3 +284,85 @@ it('gives an ATP match a two-player game row with no draw', () => {
     project({ sportsEventId: 'bdl:pga:1', sportsLeagueKey: 'pga' }, match)
   ).toBeNull()
 })
+
+it('shows an esports series score live, and after payout from the result it was paid on', () => {
+  const teams = [
+    { id: 'navi', text: 'Natus Vincere', index: 0, prob: 0.6 },
+    { id: 'onewin', text: '1w Team', index: 1, prob: 0.4 },
+  ] as Answer[]
+  const dota = {
+    sportsEventId: 'bdl:dota:1131031',
+    sportsLeagueKey: 'dota',
+    sportsLeague: 'Dota 2',
+    sportsAwayTeam: 'Natus Vincere',
+    sportsHomeTeam: '1w Team',
+    sportsAwayTeamId: '21',
+    sportsHomeTeamId: '31',
+  }
+  const live = project(
+    {
+      ...dota,
+      sportsLiveStatus: 'IN_PLAY',
+      sportsAwayScore: 1,
+      sportsHomeScore: 0,
+      sportsLivePeriod: 2,
+      sportsLiveMinute: null,
+      sportsLiveUpdatedTime: now - 30_000,
+    },
+    teams
+  )
+  expect(live).toMatchObject({
+    sport: 'esports',
+    status: 'live',
+    period: 2,
+    away: { answerId: 'navi' },
+    home: { answerId: 'onewin' },
+    liveScore: { away: 1, home: 0, period: 2 },
+    scoreUpdatedTime: null,
+  })
+  // The final write leaves the market's own scores null, as settlement
+  // matches them; the series score comes from the official result.
+  const final = {
+    ...dota,
+    sportsLiveStatus: 'FINISHED',
+    sportsAwayScore: null,
+    sportsHomeScore: null,
+    sportsLivePeriod: 3,
+    sportsLiveMinute: null,
+    sportsLiveUpdatedTime: now - 30_000,
+    sportsOfficialWinner: { kind: 'winner', id: 21, score: '2–1' },
+    resolution: 'navi',
+    isResolved: true,
+  }
+  expect(project(final, teams)?.finalScore).toEqual({ home: 1, away: 2 })
+  expect(project({ ...final, resolution: undefined }, teams)?.finalScore).toBe(
+    null
+  )
+  for (const sportsOfficialWinner of [
+    // Paid to the other side, or a result that can't be placed or read.
+    { kind: 'winner', id: 31, score: '2–1' },
+    { kind: 'winner', id: 99, score: '2–1' },
+    { kind: 'winner', id: 21 },
+    { kind: 'winner', id: 21, score: '1–2' },
+    { kind: 'winner', id: 21, score: '2-1' },
+    { kind: 'cancel' },
+    undefined,
+  ])
+    expect(
+      project({ ...final, sportsOfficialWinner }, teams)?.finalScore
+    ).toBeNull()
+  // An accepted correction replaces the result, and the score follows it.
+  expect(
+    project(
+      {
+        ...final,
+        resolution: 'onewin',
+        sportsOfficialWinner: { kind: 'winner', id: 31, score: '2–0' },
+      },
+      teams
+    )?.finalScore
+  ).toEqual({ home: 2, away: 0 })
+  expect(project({ ...final, resolution: 'CANCEL' }, teams)?.finalScore).toBe(
+    null
+  )
+})
