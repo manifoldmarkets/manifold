@@ -21,10 +21,10 @@ runScript(async ({ pg }) => {
   if (start === null || !starterTrophiesLaunched())
     throw new Error('Getting Started trophies have not launched yet.')
   // A copy of the database at launch keeps the boundary exact. --live reads
-  // live stats instead: what an account does between launch and its turn
-  // counts as done before launch and pays nothing, and a mutable stat changed
-  // in that window (a follow, a push token) can be collected later. Recently
-  // active accounts go first, and more workers run, to keep the window short.
+  // live stats instead. Member and Bring a Friend are always skipped. For
+  // other steps, progress between launch and the account's turn counts as
+  // done before launch. Mutable stats such as follows can change too.
+  // Recently active accounts go first to keep this window short.
   const connectionString = process.env.TROPHY_STARTER_LAUNCH_DATABASE_URL
   const live = process.argv.includes('--live')
   if (!connectionString && !live)

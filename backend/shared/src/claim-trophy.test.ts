@@ -1,7 +1,7 @@
 // Trophy prizes: claiming a milestone pays its prize once. Mana and streak
 // freezes are paid in the transaction that records the claim; free membership
-// days are granted right after it, and retried until they land. The nightly
-// rank job pays the Super and Mega title prizes the same way.
+// days are granted right after it, and retried until they land. Nightly
+// titles last only while held and never pay or claim a milestone.
 //
 // Runs the claim, profile, membership grant and nightly rank SQL against
 // in-memory PostgreSQL with the trophy and membership grant migrations and
@@ -291,6 +291,7 @@ beforeEach(async () => {
     delete from user_stats;
     delete from user_contract_metrics;
     delete from user_contract_views;
+    delete from group_members;
     delete from answers;
     delete from charity_giveaway_tickets;
     delete from contracts where creator_id is not null;
@@ -399,7 +400,7 @@ const rewardRows = async (uid: string) =>
 const claimRows = async (uid: string) =>
   rows(`select * from user_trophy_milestones where user_id = $1`, [uid])
 
-// What each prize row recorded, by milestone (or rank title prize) id.
+// What each prize row recorded, by milestone id.
 const prizeRows = async (uid: string, trophyId: string) =>
   Object.fromEntries(
     (
@@ -439,8 +440,9 @@ describe('the starter launch backfill', () => {
   it('records reached steps without paying and never consumes later progress on a retry', async () => {
     await addUser('old', { createdTime: START - 10 * DAY })
     for (const day of [-3, -2, -1]) await bet('old', 'm1', 10, day)
-    await rows(`insert into txns (amount, category, from_id, from_type, to_id, to_type, token)
-      values (500, 'MEMBERSHIP_PAYMENT', 'old', 'USER', 'BANK', 'BANK', 'M$')`)
+    await rows(
+      `insert into private_users values ('old', '{"pushToken":"device"}')`
+    )
     const run = (apply: boolean) =>
       backfillStarterTrophies(pg(), 'old', pg(), apply)
     const preview = await run(false)
@@ -453,15 +455,12 @@ describe('the starter launch backfill', () => {
     const starterClaims = profile.claims.filter((c) =>
       c.trophyId.startsWith('starter-')
     )
-    // Member reads a private stat: a receipt, but no public claim.
+    // Push is private. Only the owner sees its receipt until they claim.
     expect(starterClaims).toHaveLength(4)
-    expect(profile.claims.map((c) => c.trophyId)).not.toContain(
-      'starter-membership'
-    )
-    // Visitors don't see the Member receipt either; the owner does.
+    expect(starterClaims.map((c) => c.trophyId)).not.toContain('starter-push')
     expect(profile.rewarded).toHaveLength(4)
     expect(profile.rewarded.map((r) => r.trophyId)).not.toContain(
-      'starter-membership'
+      'starter-push'
     )
     const own = await trophiesOf('old', 'old')
     expect(own.rewarded).toHaveLength(5)
@@ -482,9 +481,9 @@ describe('the starter launch backfill', () => {
     expect((await claim('old', 'starter-days', 'three-days')).prize).toEqual(
       nothing
     )
-    expect((await claim('old', 'starter-membership', 'member')).prize).toEqual(
-      nothing
-    )
+    expect(
+      (await claim('old', 'starter-push', 'stay-in-the-loop')).prize
+    ).toEqual(nothing)
     expect(await balance('old')).toEqual({ balance: 0, total_deposits: 0 })
     expect(await freezesOf('old')).toBeNull()
     expect(await grantRows('old')).toEqual([])
@@ -500,6 +499,93 @@ describe('the starter launch backfill', () => {
     expect((await claim('old', 'starter-trades', 'high-five')).prize).toEqual(
       nothing
     )
+  })
+
+  it('records every other reached starter step, with claims only for public stats', async () => {
+    await addUser('old', { createdTime: START - 60 * DAY })
+    await db.exec(`
+      insert into contracts (id, token, creator_id, resolution, mechanism)
+        select 'won-' || i, 'MANA', 'other', 'YES', 'cpmm-1' from generate_series(1, 50) i;
+      insert into user_contract_metrics (user_id, contract_id, profit)
+        select 'old', 'won-' || i, 10 from generate_series(1, 3) i;
+      insert into contracts (id, token, creator_id, visibility, unique_bettor_count, mechanism)
+        values ('question', 'MANA', 'old', 'public', 5, 'cpmm-1');
+      insert into group_members select 'g' || i, 'old' from generate_series(1, 3) i;
+      insert into private_users values ('old', '{"pushToken":"device"}');
+    `)
+    await rows(
+      `insert into contract_bets (bet_id, user_id, contract_id, amount, created_time, data)
+       select 'buy-' || i, 'old', 'won-' || i, 10, $1::timestamptz - i * interval '1 day',
+         '{"limitProb":0.5}' from generate_series(1, 50) i`,
+      [at(-1)]
+    )
+    await bet('old', 'won-1', -10, -1)
+    await rows(
+      `insert into user_contract_views (user_id, contract_id, last_page_view_ts)
+       select 'old', 'won-' || i, $1 from generate_series(1, 50) i`,
+      [at(-1)]
+    )
+
+    const expected = trophies.TROPHY_DEFINITIONS.filter(
+      (d) =>
+        d.category === 'starter' &&
+        d.id !== 'starter-membership' &&
+        d.id !== 'starter-referrals'
+    ).flatMap((d) =>
+      d.milestones.map((m) => ({ trophyId: d.id, milestoneId: m.id }))
+    )
+    const recorded = await backfillStarterTrophies(pg(), 'old', pg(), true)
+    expect(new Set(recorded)).toEqual(new Set(expected))
+    const publicSteps = expected.filter(
+      (r) => r.trophyId !== 'starter-push' && r.trophyId !== 'starter-views'
+    )
+    const stored = (await claimRows('old')).map((r) => ({
+      trophyId: r.trophy_id,
+      milestoneId: r.milestone_id,
+    }))
+    expect(new Set(stored)).toEqual(new Set(publicSteps))
+  })
+
+  it.each([0, 1])(
+    'leaves Bring a Friend open until a referral joins %i ms after launch',
+    async (offset) => {
+      await addUser('old', { createdTime: START - DAY })
+      const data = { referredByUserId: 'old' }
+      await addUser('earlier', { createdTime: START - 1, data })
+      await rows("insert into user_stats values ('earlier', 10)")
+      expect((await loadLive('old')).referredTraders).toBe(1)
+      expect(await backfillStarterTrophies(pg(), 'old', pg(), false)).toEqual(
+        []
+      )
+      expect(await backfillStarterTrophies(pg(), 'old', pg(), true)).toEqual([])
+      expect(await claimRows('old')).toEqual([])
+      expect(await rewardRows('old')).toEqual([])
+      expect((await trophiesOf('old')).starter?.starterReferrals).toBe(0)
+      const invite = () => claim('old', 'starter-referrals', 'bring-a-friend')
+      await expect(invite()).rejects.toMatchObject({ code: 403 })
+
+      await addUser('friend', { createdTime: START + offset, data })
+      expect((await trophiesOf('old')).starter?.starterReferrals).toBe(1)
+      expect((await invite()).prize.membership).toEqual([
+        { tier: 'basic', days: 3, grantedDays: 3, outcome: 'started' },
+      ])
+      expect((await invite()).prize).toEqual(nothing)
+    }
+  )
+
+  it('keeps a referral that joined before the live backfill reached the account', async () => {
+    await addUser('old', { createdTime: START - DAY })
+    await addUser('friend', {
+      createdTime: START + 1,
+      data: { referredByUserId: 'old' },
+    })
+    expect(await backfillStarterTrophies(pg(), 'old', pg(), false)).toEqual([])
+    expect(await backfillStarterTrophies(pg(), 'old', pg(), true)).toEqual([])
+    const result = await claim('old', 'starter-referrals', 'bring-a-friend')
+    expect(result.newlyClaimed).toHaveLength(1)
+    expect(result.prize.membership).toEqual([
+      { tier: 'basic', days: 3, grantedDays: 3, outcome: 'started' },
+    ])
   })
 
   it('keeps market views private: a receipt, but no public claim', async () => {
@@ -1477,7 +1563,6 @@ describe('nightly trophy ranks', () => {
         expect(await publisherLocks()).toEqual([{ granted: true }])
         expect(await trophiesOf('u')).toMatchObject({
           ranks: [],
-          rankPeaks: [],
           ranksComputedTime: null,
           storedPeakNetWorth: 400000,
         })
@@ -1491,7 +1576,6 @@ describe('nightly trophy ranks', () => {
       await updateTrophyRanks()
       expect(await trophiesOf('u')).toMatchObject({
         ranks: [{ trophyId: 'net-worth', rank: 1, value: 510000 }],
-        rankPeaks: [{ trophyId: 'net-worth', bestRank: 1 }],
         ranksComputedTime: expect.any(Number),
         storedPeakNetWorth: 600000,
       })
@@ -1648,7 +1732,6 @@ describe('nightly trophy ranks', () => {
       await expect(updateTrophyRanks()).rejects.toMatchObject({ code: '23514' })
       expect(await trophiesOf('u')).toMatchObject({
         ranks: [],
-        rankPeaks: [],
         ranksComputedTime: null,
         storedPeakNetWorth: null,
       })
@@ -1919,7 +2002,7 @@ describe('nightly trophy ranks', () => {
 
   // Tod, 29 Nov: ties share a number and skip the next (1, 1, 3, 3, 5, 6),
   // so there can be two crowns or more than five Megas.
-  it('gives tied scores the same rank and skips the next, titles and prizes included', async () => {
+  it('awards current titles for tied ranks without claims or payouts', async () => {
     const recent = { data: { lastBetTime: Date.now() - DAY } }
     const scores = [
       ['p1', 900_000],
@@ -1957,18 +2040,13 @@ describe('nightly trophy ranks', () => {
       'Mega Whale',
       'Super Whale',
     ])
-    // Everyone tied into the top five gets Mega's prize.
-    for (const id of ['p1', 'p2', 'p3', 'p4', 'p5'])
-      expect(Object.keys(await prizeRows(id, 'net-worth')).sort()).toEqual([
-        'rank:mega',
-        'rank:super',
-      ])
-    expect(Object.keys(await prizeRows('p6', 'net-worth'))).toEqual([
-      'rank:super',
-    ])
+    expect(await rows('select * from user_trophy_milestones')).toEqual([])
+    expect(await rows('select * from user_trophy_rewards')).toEqual([])
+    expect(await rows('select * from membership_grants')).toEqual([])
+    expect(relayMembershipBroadcast).not.toHaveBeenCalled()
   })
 
-  it('replaces held ranks, preserving ties, best ranks and net worth peaks', async () => {
+  it('replaces held titles each night and keeps net worth peaks', async () => {
     const active = { data: { lastBetTime: Date.now() - DAY } }
     for (const id of ['a', 'b', 'house', 'bot', 'banned'])
       await addUser(id, active)
@@ -1986,7 +2064,7 @@ describe('nightly trophy ranks', () => {
     expect(first.ranks).toEqual([
       { trophyId: 'net-worth', value: 500000, rank: 1 },
     ])
-    expect(first.rankPeaks).toEqual([{ trophyId: 'net-worth', bestRank: 1 }])
+    expect(getHeldTrophyTitles(first.ranks)[0].tier).toBe('crown')
     expect(Number.isFinite(first.ranksComputedTime)).toBe(true)
     expect(
       await rows('select user_id, rank from trophy_ranks order by user_id')
@@ -1994,7 +2072,7 @@ describe('nightly trophy ranks', () => {
       { user_id: 'a', rank: 1 },
       { user_id: 'b', rank: 1 },
     ])
-    // Below Whale it still ranks, a place lower, and keeps its best rank.
+    // Below Whale it still ranks, a place lower.
     await db.exec(
       "update user_portfolio_history_latest set balance = 400000 where user_id = 'a'"
     )
@@ -2003,7 +2081,7 @@ describe('nightly trophy ranks', () => {
     expect(lower.ranks).toEqual([
       { trophyId: 'net-worth', value: 450000, rank: 2 },
     ])
-    expect(lower.rankPeaks).toEqual(first.rankPeaks)
+    expect(getHeldTrophyTitles(lower.ranks)[0].tier).toBe('mega')
     // Below the first tier (Minnow) it can't rank at all.
     await db.exec(
       "update user_portfolio_history_latest set balance = 1000, investment_value = 1000 where user_id = 'a'"
@@ -2011,21 +2089,12 @@ describe('nightly trophy ranks', () => {
     await updateTrophyRanks()
     const next = await trophiesOf('a')
     expect(next.ranks).toEqual([])
-    expect(next.rankPeaks).toEqual(first.rankPeaks)
+    expect(getHeldTrophyTitles(next.ranks)).toEqual([])
     expect(
       await rows(
         "select peak_net_worth from user_net_worth_peaks where user_id = 'a'"
       )
     ).toEqual([{ peak_net_worth: 500000 }])
-    const bestTimes = await rows(
-      "select first_ranked_time, best_rank_time from user_trophy_rank_peaks where user_id = 'b'"
-    )
-    expect(new Date(bestTimes[0].first_ranked_time).valueOf()).toBe(
-      first.ranksComputedTime
-    )
-    expect(new Date(bestTimes[0].best_rank_time).valueOf()).toBe(
-      first.ranksComputedTime
-    )
   })
 })
 
@@ -2052,6 +2121,26 @@ describe('trophy prizes', () => {
 
   beforeEach(() => {
     withTrades(250)
+  })
+
+  it('can read a granted legacy reward without blocking a current milestone', async () => {
+    await addOldUser('old')
+    await db.exec(`
+      insert into user_trophy_rewards
+        (user_id, trophy_id, milestone_id, mana, freezes, membership_tier, membership_days,
+         membership_status, membership_outcome, membership_granted_ms, membership_settled_time)
+      values ('old', 'net-worth', 'legacy:retired', 0, 0, 'plus', 14,
+              'granted', 'started', 14 * 86400000, now());
+      insert into user_portfolio_history_latest (user_id, balance, investment_value)
+      values ('old', 2500, 0);
+    `)
+    const profile = await trophiesOf('old', 'old')
+    expect(profile.ranks).toEqual([])
+    expect(profile.paidPrizes).not.toContainEqual(
+      expect.objectContaining({ milestoneId: 'minnow' })
+    )
+    expect((await claim('old', 'net-worth', 'minnow')).prize.freezes).toBe(1)
+    expect(await grantRows('old')).toEqual([])
   })
 
   it('pays an existing account mana, freezes and membership days, once', async () => {
@@ -3239,23 +3328,12 @@ describe('trophy prizes', () => {
 
   // Member pays seven days of the membership the account pays for.
   describe('days of the paid tier', () => {
-    const member: trophies.TrophyDefinition = {
-      id: 'starter-membership',
-      label: 'Membership',
-      description: '',
-      category: 'starter',
-      statKey: 'starterTrades',
-      unit: 'trades',
-      milestones: [
-        {
-          id: 'member',
-          name: 'Member',
-          emoji: '',
-          threshold: 1,
-          tier: 'green',
-        },
-      ],
-    }
+    const payment = (time: Date) =>
+      rows(
+        `insert into txns (created_time, amount, category, from_id, from_type, to_id, to_type, token)
+         values ($1, 500, 'MEMBERSHIP_PAYMENT', 'u', 'USER', 'BANK', 'BANK', 'M$')`,
+        [time]
+      )
     const skipped = {
       tier: 'paid-tier',
       days: 7,
@@ -3278,19 +3356,37 @@ describe('trophy prizes', () => {
         sourceId: 'gift',
       })
 
-    let definition: jest.SpyInstance
     beforeEach(async () => {
-      definition = jest
-        .spyOn(trophies, 'getTrophyDefinition')
-        .mockReturnValue(member)
-      await addUser('u')
-      await bet('u', 'm1', 10, 0)
-    })
-    afterEach(() => {
-      definition.mockRestore()
+      await addUser('u', { createdTime: START - 20 * DAY })
+      await payment(at(-10))
     })
 
-    it('are left unpaid without a membership, and paid once there is one', async () => {
+    const backfill = async () => {
+      expect(await backfillStarterTrophies(pg(), 'u', pg(), false)).toEqual([])
+      expect(await backfillStarterTrophies(pg(), 'u', pg(), true)).toEqual([])
+      expect(await claimRows('u')).toEqual([])
+      expect(await rewardRows('u')).toEqual([])
+      expect((await trophiesOf('u', 'u')).starter?.paidMembership).toBe(1)
+      expect((await trophiesOf('u')).starter?.paidMembership).toBe(0)
+    }
+
+    it('pays a current pre-launch member seven days of their paid tier once', async () => {
+      await subscribe('plus', '10 days')
+      await backfill()
+      const paid = await claimMember()
+      expect(paid.newlyClaimed.map((c) => c.milestoneId)).toEqual(['member'])
+      expect(paid.prize.membership).toEqual([
+        { tier: 'plus', days: 7, grantedDays: 7, outcome: 'started' },
+      ])
+      expect((await claimMember()).prize).toEqual(NOTHING)
+      expect(await grantRows('u')).toEqual([
+        expect.objectContaining({ tier: 'plus', duration_ms: 7 * DAY }),
+      ])
+    })
+
+    it('lets a lapsed pre-launch member claim now and collect after a new payment', async () => {
+      await subscribe('plus', '-2 days')
+      await backfill()
       const first = await claimMember()
       expect(first.newlyClaimed).toHaveLength(1)
       expect(first.prize).toEqual({
@@ -3302,8 +3398,12 @@ describe('trophy prizes', () => {
       expect(first.rewarded).toEqual([])
       expect(await grantRows('u')).toEqual([])
 
+      // Shop checkout replaces the old supporter row, even if it has expired.
+      await rows("delete from user_entitlements where user_id = 'u'")
+      await payment(at(1))
       await subscribe('basic', '10 days')
       const paid = await claimMember()
+      expect(paid.newlyClaimed).toEqual([])
       expect(paid.prize.membership).toEqual([
         { tier: 'basic', days: 7, grantedDays: 7, outcome: 'started' },
       ])
@@ -3331,6 +3431,7 @@ describe('trophy prizes', () => {
     })
 
     it('do not count free membership days as a paid membership', async () => {
+      await backfill()
       await gift('basic', 5)
       expect(
         await rows(
@@ -3344,12 +3445,14 @@ describe('trophy prizes', () => {
 
     it('do not count a membership that has run out', async () => {
       await subscribe('plus', '-2 days')
+      await backfill()
       expect((await claimMember()).prize.membership).toEqual([skipped])
       expect(await prizeRows('u', 'starter-membership')).toEqual({})
     })
 
     it('use the paid tier set aside while free days of a higher tier run', async () => {
       await subscribe('plus', '10 days')
+      await backfill()
       await gift('premium', 5)
       // Free Premium owns the supporter row; paid Pro waits behind it.
       expect(
@@ -3364,283 +3467,5 @@ describe('trophy prizes', () => {
         member: { m_tier: 'plus', days: 7, outcome: 'banked' },
       })
     })
-  })
-})
-
-describe('rank title prizes', () => {
-  // An active trader with this net worth: ranked from Minnow (M2,500).
-  const holder = async (id: string, netWorth: number, data: object = {}) => {
-    await addUser(id, {
-      createdTime: START - 1,
-      data: { lastBetTime: Date.now() - DAY, ...data },
-    })
-    await rows(
-      `insert into user_portfolio_history_latest (user_id, balance, investment_value) values ($1, $2, 0)`,
-      [id, netWorth]
-    )
-  }
-  const mega = {
-    mana: 0,
-    freezes: 0,
-    tier: 'free',
-    m_tier: 'premium',
-    days: 30,
-    status: 'granted',
-    outcome: 'started',
-    granted_ms: 30 * DAY,
-  }
-  const superPrize = {
-    mana: 0,
-    freezes: 0,
-    tier: 'free',
-    m_tier: 'plus',
-    days: 14,
-    status: 'granted',
-    outcome: 'started',
-    granted_ms: 14 * DAY,
-  }
-
-  // Tod, 29 Nov: the top 25 rank whatever tier they're at.
-  it('pays a holder below the top tier, ranked from the first milestone', async () => {
-    await holder('barracuda', 60_000)
-    await holder('below-minnow', 2_000)
-    await updateTrophyRanks()
-    expect((await trophiesOf('barracuda')).ranks).toEqual([
-      { trophyId: 'net-worth', rank: 1, value: 60_000 },
-    ])
-    expect(
-      Object.keys(await prizeRows('barracuda', 'net-worth')).sort()
-    ).toEqual(['rank:mega', 'rank:super'])
-    expect((await trophiesOf('below-minnow')).ranks).toEqual([])
-    expect(await prizeRows('below-minnow', 'net-worth')).toEqual({})
-  })
-
-  it('pays Mega and Super to the top five and Super to the rest, once', async () => {
-    for (let i = 1; i <= 6; i++) await holder(`u${i}`, 1_000_000 - i * 1_000)
-    await updateTrophyRanks()
-
-    // Mega's 30 Premium days start; Super's Pro days queue behind them in
-    // full (Tod, 29 Nov: trophy days skip the 30-day holding cap).
-    expect(await prizeRows('u1', 'net-worth')).toEqual({
-      'rank:mega': mega,
-      'rank:super': { ...superPrize, outcome: 'banked' },
-    })
-    expect(await grantRows('u1')).toEqual([
-      {
-        tier: 'premium',
-        duration_ms: 30 * DAY,
-        source: 'trophy-rank',
-        source_id: 'net-worth/mega',
-        status: 'active',
-      },
-      {
-        tier: 'plus',
-        duration_ms: 14 * DAY,
-        source: 'trophy-rank',
-        source_id: 'net-worth/super',
-        status: 'banked',
-      },
-    ])
-    expect(Object.keys(await prizeRows('u5', 'net-worth')).sort()).toEqual([
-      'rank:mega',
-      'rank:super',
-    ])
-    // Sixth place: Super only.
-    expect(await prizeRows('u6', 'net-worth')).toEqual({
-      'rank:super': superPrize,
-    })
-    expect(await grantRows('u6')).toEqual([
-      {
-        tier: 'plus',
-        duration_ms: 14 * DAY,
-        source: 'trophy-rank',
-        source_id: 'net-worth/super',
-        status: 'active',
-      },
-    ])
-    expect(relayMembershipBroadcast).toHaveBeenCalledTimes(6)
-    expect(relayMembershipBroadcast).toHaveBeenCalledWith('u6')
-    // Title prizes are not milestones.
-    expect((await trophiesOf('u1')).rewarded).toEqual([])
-    expect(await rewardTxns('u1')).toEqual([])
-
-    // The next night pays nobody again.
-    jest.mocked(relayMembershipBroadcast).mockClear()
-    await updateTrophyRanks()
-    expect(relayMembershipBroadcast).not.toHaveBeenCalled()
-    expect(
-      await rows(
-        `select count(*)::int as n from user_trophy_rewards where milestone_id like 'rank:%'`
-      )
-    ).toEqual([{ n: 11 }])
-    // One grant per prize: Mega and Super for the top five, Super for sixth.
-    expect(
-      await rows(`select count(*)::int as n from membership_grants`)
-    ).toEqual([{ n: 11 }])
-
-    // Sixth place climbs to first: Mega is new, Super is not paid again.
-    await rows(
-      `update user_portfolio_history_latest set balance = 2000000 where user_id = 'u6'`
-    )
-    await updateTrophyRanks()
-    const climbed = await prizeRows('u6', 'net-worth')
-    expect(climbed['rank:super']).toEqual(superPrize)
-    // All 30 days, queued behind the Pro days still running.
-    expect(climbed['rank:mega']).toMatchObject({
-      m_tier: 'premium',
-      days: 30,
-      status: 'granted',
-      outcome: 'banked',
-      granted_ms: 30 * DAY,
-    })
-    expect(await grantRows('u6')).toHaveLength(2)
-    expect(relayMembershipBroadcast).toHaveBeenCalledTimes(1)
-    expect(relayMembershipBroadcast).toHaveBeenCalledWith('u6')
-    // Falling out of the ranks keeps the prizes and pays nothing new.
-    await rows(
-      `update user_portfolio_history_latest set balance = 1 where user_id = 'u1'`
-    )
-    await updateTrophyRanks()
-    expect(Object.keys(await prizeRows('u1', 'net-worth'))).toHaveLength(2)
-    expect(await grantRows('u1')).toHaveLength(2)
-  })
-
-  it('leaves a flagged or bonus-blocked holder unpaid until its standing allows membership days', async () => {
-    await holder('flagged', 900_000, {
-      bonusEligibility: 'requires_verification',
-    })
-    await holder('blocked', 800_000, { bonusEligibility: 'ineligible' })
-    await updateTrophyRanks()
-    expect((await trophiesOf('flagged')).rankPeaks).toEqual([
-      { trophyId: 'net-worth', bestRank: 1 },
-    ])
-    for (const id of ['flagged', 'blocked']) {
-      expect(await prizeRows(id, 'net-worth')).toEqual({})
-      expect(await grantRows(id)).toEqual([])
-    }
-    expect(relayMembershipBroadcast).not.toHaveBeenCalled()
-
-    // The best rank is kept, so the next run pays what is owed.
-    await rows(
-      `update users set data = data || '{"bonusEligibility": "verified"}' where id = 'flagged'`
-    )
-    await updateTrophyRanks()
-    expect(Object.keys(await prizeRows('flagged', 'net-worth')).sort()).toEqual(
-      ['rank:mega', 'rank:super']
-    )
-    expect(await prizeRows('blocked', 'net-worth')).toEqual({})
-  })
-
-  it('pays nothing to a holder banned since reaching the rank', async () => {
-    await holder('u', 900_000)
-    await updateTrophyRanks()
-    // As if the prizes were still owed when the ban landed.
-    await db.exec(`
-      delete from user_trophy_rewards;
-      delete from user_entitlements;
-      delete from membership_grants;
-      insert into user_bans (user_id, ban_type) values ('u', 'trading');
-    `)
-    await updateTrophyRanks()
-    expect(await prizeRows('u', 'net-worth')).toEqual({})
-    expect(await grantRows('u')).toEqual([])
-  })
-
-  it('leaves the days pending in order when a grant fails, for the sweep to finish', async () => {
-    await holder('u', 900_000)
-    const grant = jest
-      .spyOn(membershipGrants, 'grantMembershipDays')
-      .mockRejectedValueOnce(new Error('Database restarting'))
-    try {
-      await updateTrophyRanks()
-      // Mega failed and stays owed. Super waits behind it, so the days
-      // keep their order.
-      expect(await prizeRows('u', 'net-worth')).toMatchObject({
-        'rank:mega': { status: 'pending', outcome: null },
-        'rank:super': { status: 'pending', outcome: null },
-      })
-      expect(grant).toHaveBeenCalledTimes(1)
-      expect(await grantRows('u')).toEqual([])
-
-      await rows(
-        `update user_trophy_rewards set created_time = now() - interval '2 minutes',
-           membership_next_attempt_time = now() - interval '1 second'`
-      )
-      await settleTrophyPrizes()
-      expect(grant).toHaveBeenCalledTimes(3)
-    } finally {
-      grant.mockRestore()
-    }
-    // Mega starts, then Super queues behind it.
-    expect(await prizeRows('u', 'net-worth')).toEqual({
-      'rank:mega': mega,
-      'rank:super': { ...superPrize, outcome: 'banked' },
-    })
-    expect(await grantRows('u')).toHaveLength(2)
-    expect(relayMembershipBroadcast).toHaveBeenCalledWith('u')
-  })
-
-  // The holder is owed no new title, but its days are still owed.
-  it('grants days left pending by an earlier night, and pays the title once', async () => {
-    await holder('u', 900_000)
-    const grant = jest
-      .spyOn(membershipGrants, 'grantMembershipDays')
-      .mockRejectedValueOnce(new Error('Database restarting'))
-    try {
-      await updateTrophyRanks()
-      expect(await prizeRows('u', 'net-worth')).toMatchObject({
-        'rank:mega': { status: 'pending' },
-        'rank:super': { status: 'pending' },
-      })
-      expect(relayMembershipBroadcast).toHaveBeenCalledTimes(1)
-
-      // The next night, with no sweep in between and the wait still running.
-      await updateTrophyRanks()
-      expect(grant).toHaveBeenCalledTimes(3)
-      expect(await prizeRows('u', 'net-worth')).toEqual({
-        'rank:mega': mega,
-        'rank:super': { ...superPrize, outcome: 'banked' },
-      })
-      expect(await grantRows('u')).toHaveLength(2)
-      // The membership that started is announced.
-      expect(relayMembershipBroadcast).toHaveBeenCalledTimes(2)
-
-      // Nothing is pending now: a third night grants and announces nothing.
-      await updateTrophyRanks()
-      expect(grant).toHaveBeenCalledTimes(3)
-      expect(relayMembershipBroadcast).toHaveBeenCalledTimes(2)
-      expect(
-        await rows(`select count(*)::int as n from user_trophy_rewards`)
-      ).toEqual([{ n: 2 }])
-    } finally {
-      grant.mockRestore()
-    }
-  })
-
-  it('skips days still pending for a holder kept out of the ranks or banned since', async () => {
-    await holder('house', 900_000)
-    await holder('banned', 800_000)
-    const grant = jest
-      .spyOn(membershipGrants, 'grantMembershipDays')
-      .mockRejectedValue(new Error('Database restarting'))
-    try {
-      await updateTrophyRanks()
-      expect(grant).toHaveBeenCalledTimes(2)
-    } finally {
-      grant.mockRestore()
-    }
-    await db.exec(`
-      insert into trophy_rank_exclusions (user_id, reason) values ('house', 'House account');
-      -- Not a ban that stops a claim, but one that keeps an account unranked.
-      insert into user_bans (user_id, ban_type) values ('banned', 'marketControl');
-    `)
-    await updateTrophyRanks()
-    for (const id of ['house', 'banned']) {
-      expect(await prizeRows(id, 'net-worth')).toMatchObject({
-        'rank:mega': { status: 'skipped', outcome: null },
-        'rank:super': { status: 'skipped', outcome: null },
-      })
-      expect(await grantRows(id)).toEqual([])
-    }
   })
 })

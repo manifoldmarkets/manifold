@@ -1,4 +1,5 @@
 import {
+  ALWAYS_EARNABLE_STARTER_TROPHY_IDS,
   HIDDEN_STARTER_STAT_KEYS,
   STARTER_TROPHIES_START_TIME,
   TROPHY_DEFINITIONS,
@@ -10,10 +11,13 @@ import {
 import { getStarterStats } from 'shared/starter-trophy-stats'
 import { SupabaseDirectClient } from 'shared/supabase/init'
 
-const starterDefinitions = TROPHY_DEFINITIONS.filter(isStarterTrophy)
+const starterDefinitions = TROPHY_DEFINITIONS.filter(
+  (def) =>
+    isStarterTrophy(def) && !ALWAYS_EARNABLE_STARTER_TROPHY_IDS.includes(def.id)
+)
 
-// The source is frozen at launch, including during a resumed run. Order fills,
-// follows and push settings can all change before this account's turn.
+// A launch snapshot preserves order fills, follows and push settings even
+// on a resumed run. With --live we see them at this account's turn.
 export async function backfillStarterTrophies(
   pg: SupabaseDirectClient,
   userId: string,
@@ -47,9 +51,8 @@ export async function backfillStarterTrophies(
         milestone_id: milestone.id,
       })
     )
-    // Claims are public. Whether push is on, a membership was paid for, or
-    // how many markets it has viewed is the owner's to show by claiming:
-    // those get only the zero receipt.
+    // Push and market views stay private until the owner claims the badge.
+    // Record only the zero receipt for those steps.
     const claimed = reached.filter(
       (r) =>
         !starterDefinitions.some(

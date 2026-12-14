@@ -64,7 +64,6 @@ import {
   type TrophyMilestoneRef,
   type TrophyPaidPrize,
   type TrophyRank,
-  type TrophyRankPeak,
 } from 'common/trophies'
 import { type LinkPreview } from 'common/link-preview'
 import { LiquidityProvision } from 'common/liquidity-provision'
@@ -3341,7 +3340,6 @@ export const API = (_apiTypeCheck = {
     preferAuth: true,
     returns: {} as {
       ranks: TrophyRank[]
-      rankPeaks: TrophyRankPeak[]
       ranksComputedTime: number | null
       storedPeakNetWorth: number | null
       claims: TrophyClaim[]

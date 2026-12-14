@@ -1,5 +1,4 @@
-// Paying trophy prizes (common/src/trophy-prizes.ts): shared by claim-trophy
-// and the nightly rank job.
+// Paying milestone prizes (common/src/trophy-prizes.ts).
 //
 // A prize is recorded as one user_trophy_rewards row and paid once:
 // - payTrophyPrizes runs inside the caller's transaction, with the user's row
@@ -11,12 +10,9 @@
 //   that fails stays pending for the next caller: the next claim, or the
 //   scheduler's settle-trophy-prizes sweep. The grant is keyed by the row, so
 //   no number of retries grants twice. An account's parts are granted best
-//   tier first and the pass stops at its first failure, so a lesser prize
-//   can't take the room under the holding cap that a better one is owed.
-//   The days can be granted minutes or hours after the prize was judged, so
-//   the account is checked again (canStillGrantMembership) for every part,
-//   inside the grant's own transaction: a ban or flag that lands before that
-//   transaction starts stops the grant, and the part is recorded as skipped.
+//   tier first. The pass stops at the first failure to preserve that order.
+//   Each grant rechecks the account in its own transaction. A flag or bonus
+//   block leaves the days pending. A ban that prevents claims skips them.
 //
 // Trophy days skip the 30-day holding cap (Tod, 29 Nov): every grant is
 // banked in full and waits its turn, highest tier first, behind any higher
@@ -37,7 +33,6 @@ import {
 import {
   TrophyMembershipOutcome,
   TrophyMembershipResult,
-  getRankPrizeTierFromRewardId,
   getTrophyPrizeStanding,
   resolveTrophyPrizeTier,
 } from 'common/trophies'
@@ -63,8 +58,7 @@ import { UserUpdate } from './supabase/users'
 import { runTxnOutsideBetQueue } from './txn/run-txn'
 
 export type TrophyPrizeToPay = {
-  // user_trophy_rewards.milestone_id: a milestone id, or a rank title prize
-  // id (getRankPrizeRewardId).
+  // user_trophy_rewards.milestone_id
   rewardId: string
   // For the txn description.
   name: string
@@ -93,8 +87,6 @@ type RewardRow = {
 }
 
 export type PaidTrophyPrizes = {
-  // The rows this call inserted, so the prizes it paid.
-  paidRewardIds: string[]
   mana: number
   freezes: number
   // Membership days of those prizes, as recorded: 'pending' until granted.
@@ -107,7 +99,6 @@ export type PaidTrophyPrizes = {
 }
 
 export const NO_TROPHY_PRIZES_PAID: PaidTrophyPrizes = {
-  paidRewardIds: [],
   mana: 0,
   freezes: 0,
   membership: [],
@@ -168,9 +159,8 @@ export async function payTrophyPrizes(
     prizes: TrophyPrizeToPay[]
     effectiveTier: EffectiveTier
     multiplier: number
-    // The most freezes the account may hold after this payout
-    // (TROPHY_FREEZE_LIMIT), or null for none: title prizes pay no freezes.
-    freezeLimit: number | null
+    // The most freezes the account may hold after this payout.
+    freezeLimit: number
     describe: (names: string[]) => string
     // Balance updates to broadcast once the transaction has committed.
     onUserUpdates: (updates: UserUpdate[]) => void
@@ -197,7 +187,7 @@ export async function payTrophyPrizes(
       throw new Error(
         `Invalid trophy prize freezes for ${trophyId}/${rewardId}`
       )
-    // One milestone or rank title has one membership prize at most.
+    // Each milestone has at most one membership prize.
     if (prize.membership.length > 1)
       throw new Error(
         `More than one membership prize for ${trophyId}/${rewardId}`
@@ -211,8 +201,7 @@ export async function payTrophyPrizes(
 
     // A prize that would pay nothing is not recorded, so it stays collectable.
     if (!(mana > 0) && !(freezes > 0) && membership?.status !== 'pending') {
-      // A launch receipt also settles Member permanently, even when the
-      // account no longer has the paid tier to which a fresh prize would go.
+      // A member who lapses after collecting has already been paid.
       if (
         membership &&
         !(await tx.oneOrNone(
@@ -258,7 +247,7 @@ export async function payTrophyPrizes(
 
   // Fill freezes up to the limit, lowest milestone first. What doesn't fit
   // is recorded as not paid and never pays later (Tod, 29 Nov).
-  if (input.freezeLimit !== null && paid.some((r) => r.freezes > 0)) {
+  if (paid.some((r) => r.freezes > 0)) {
     const { held } = await tx.one<{ held: number }>(
       `select coalesce(floor((data->>'streakForgiveness')::numeric), 0)::int as held
        from users where id = $1`,
@@ -342,7 +331,6 @@ export async function payTrophyPrizes(
       : null
 
   return {
-    paidRewardIds: paid.map((r) => r.reward_id),
     mana,
     freezes,
     membership: paid.flatMap((r) =>
@@ -565,10 +553,9 @@ async function settleRow(
   const days = row.membership_days
   if (!TIER_ORDER.includes(membership_tier) || !(days > 0))
     throw new Error('Invalid pending trophy membership prize')
-  const rankTier = getRankPrizeTierFromRewardId(milestone_id)
   const durationMs = days * DAY_MS
-  const source = rankTier ? 'trophy-rank' : 'trophy'
-  const sourceId = `${trophy_id}/${rankTier ?? milestone_id}`
+  const source = 'trophy'
+  const sourceId = `${trophy_id}/${milestone_id}`
   const key = [user_id, trophy_id, milestone_id]
 
   // An earlier attempt may have made the grant and died before recording it.
@@ -588,7 +575,7 @@ async function settleRow(
     // snapshot, so a ban or a flag that is in before that transaction starts
     // stops the grant.
     precondition: async (tx) => {
-      check.verdict = await canStillGrantMembership(tx, user_id, !!rankTier)
+      check.verdict = await canStillGrantMembership(tx, user_id)
       return check.verdict === 'grant'
     },
   })
@@ -633,49 +620,35 @@ async function settleRow(
 }
 
 /**
- * Whether the account can still be granted the membership days of a prize.
- * The prize was judged when it was paid, but a grant that failed then is made
- * later, and by then the account may be a bot, deleted, banned, flagged or
- * bonus-blocked, or (for a rank title) kept out of the ranks. The rules are
- * those of the payout itself: claim-trophy's for a milestone, the rank job's
- * for a rank title. 'refuse' is final; 'hold' (a flag or a bonus block) waits
- * for the standing to clear.
+ * Check claim eligibility again inside the grant transaction. A flag or a
+ * bonus block holds the days until it clears. Other refusals are final.
  */
 async function canStillGrantMembership(
   pg: SupabaseDirectClient,
-  userId: string,
-  isRankPrize: boolean
+  userId: string
 ): Promise<'grant' | 'hold' | 'refuse'> {
   if (isLegacyBannedTrader(userId)) return 'refuse'
   const user = await pg.oneOrNone<{
     bonus_eligibility: string | null
     is_bot: boolean
     user_deleted: boolean
-    excluded: boolean
   }>(
     `select data->>'bonusEligibility' as bonus_eligibility,
        coalesce(is_bot, false) as is_bot,
-       coalesce((data->>'userDeleted')::boolean, false) as user_deleted,
-       exists (
-         select 1 from trophy_rank_exclusions e where e.user_id = users.id
-       ) as excluded
+       coalesce((data->>'userDeleted')::boolean, false) as user_deleted
      from users where id = $1`,
     [userId]
   )
   if (!user || user.is_bot || user.user_deleted) return 'refuse'
-  if (isRankPrize && user.excluded) return 'refuse'
 
   const bans = await pg.manyOrNone<UserBan>(
     `select * from user_bans where user_id = $1 and ended_at is null
        and (end_time is null or end_time > now())`,
     [userId]
   )
-  const banned = isRankPrize
-    ? // TROPHY_PERSON_FILTER: any ban but a mod alert.
-      bans.some((ban) => ban.ban_type !== 'modAlert')
-    : getBanTypesForAction('claimTrophy').some((type) =>
-        isUserBanned(bans, type)
-      )
+  const banned = getBanTypesForAction('claimTrophy').some((type) =>
+    isUserBanned(bans, type)
+  )
   if (banned) return 'refuse'
 
   const { standing } = await getAccountPrizeStanding(

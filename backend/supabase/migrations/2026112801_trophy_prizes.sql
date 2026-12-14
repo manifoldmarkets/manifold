@@ -6,15 +6,10 @@
 -- Mana and freezes are paid in that transaction. Membership days can't be:
 -- grantMembershipDays takes the user's bet queue slot and its own
 -- transaction. The row is written 'pending' and granted after commit, by
--- claim-trophy, the nightly rank job or the scheduler's settle-trophy-prizes
--- sweep. Every path grants under the same membership_grants source id, so a
--- retry can't grant twice. A failed pass backs the account's pending rows off
--- (2, 4, 8... minutes, up to 6 hours) so they can't crowd out the sweep.
---
--- Rank title prizes (Super, Mega) use the same table: trophy_id is the ranked
--- trophy and milestone_id is 'rank:super' or 'rank:mega'. Milestone ids are
--- lower-case letters, digits and hyphens (trophies.test.ts checks), so the
--- colon keeps the two apart.
+-- claim-trophy or the scheduler's settle-trophy-prizes sweep. Both use the
+-- same membership_grants source id, so a retry can't grant twice. A failed
+-- pass backs the account's pending rows off (2, 4, 8... minutes, up to 6
+-- hours) so they can't crowd out the sweep.
 --
 -- Rows from before this migration (starter mana on dev; none on prod) keep
 -- null mana and freezes: their amount is on the txn in txn_id.
@@ -35,9 +30,9 @@ add column if not exists membership_tier text,
 add column if not exists membership_days integer,
 -- none: no membership days in what this account was paid.
 -- pending: owed, not granted yet. granted: see membership_outcome.
--- skipped: not granted. Days of the account's paid tier when it had no paid
--- membership (no tier is stored), or days still pending when the account
--- could no longer be paid: a bot, deleted, banned, flagged or bonus-blocked.
+-- skipped: the account became ineligible before the grant. A Member claim
+-- without an active paid tier reports skipped but leaves no reward row,
+-- so the account can collect after paying again.
 add column if not exists membership_status text not null default 'none',
 -- started | banked | capped (the 30-day holding cap left nothing) |
 -- duplicate (an earlier attempt's grant, since used up or revoked).
