@@ -1,5 +1,6 @@
 import {
   getActivePaidSupporterEntitlement,
+  getPaidSupporterEntitlement,
   MembershipGrantView,
   paidMembershipTier,
 } from 'common/membership-grants'
@@ -34,7 +35,18 @@ export function membershipStatus(
     restored ? [restored] : entitlements,
     now
   )
+  // After grace the purchase control is available again, but the scheduler
+  // still owns an outstanding renewal until it runs or the user cancels.
+  const billing = getPaidSupporterEntitlement(entitlements, now)
+  const overdueTier =
+    !currentEntitlement &&
+    billing?.autoRenew &&
+    billing.expiresTime !== undefined &&
+    billing.expiresTime <= now
+      ? paidMembershipTier(billing, now)
+      : null
   return {
+    overdueTier,
     benefitTier: getUserSupporterTier(entitlements, now),
     checkout: {
       currentTier: paidMembershipTier(currentEntitlement, now),

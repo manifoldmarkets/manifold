@@ -14,7 +14,6 @@ import {
   renewDueMembership,
 } from './membership-renewal'
 import { SupporterTier } from 'common/supporter-config'
-import { DAY_MS } from 'common/util/time'
 import {
   SupabaseDirectClientTimeout,
   SupabaseTransaction,
@@ -352,7 +351,7 @@ export async function writeCurrentExpiryNotice(
       notices.push(...(await writePastExtensionNotices(tx, userId, now, sweep)))
       const upgrades = await tx.manyOrNone<{ id: string }>(
         `select id from pending_membership_upgrades where user_id = $1
-          ${sweep ? `and upgraded_time < ${noticeRecoveryCutoffSql}` : ''}`,
+          ${sweep ? `and pending_since < ${noticeRecoveryCutoffSql}` : ''}`,
         [userId]
       )
       for (const { id } of upgrades)

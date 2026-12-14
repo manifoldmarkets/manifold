@@ -68,7 +68,7 @@ export async function processMembershipGrants() {
   }
   const pending = await pg.manyOrNone<{ user_id: string }>(
     `select user_id from pending_membership_extensions where applied_time < ${noticeRecoveryCutoffSql}
-     union select user_id from pending_membership_upgrades where upgraded_time < ${noticeRecoveryCutoffSql}`
+     union select user_id from pending_membership_upgrades where pending_since < ${noticeRecoveryCutoffSql}`
   )
   for (const { user_id } of pending) {
     try {

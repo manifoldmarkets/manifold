@@ -136,6 +136,13 @@ export async function writeUpgradeNotice(
   const { active, next } = await readMembershipGrantView(tx, userId, now)
   const tierName = SUPPORTER_TIERS[pending.tier].name
   const running = active?.id === grantId && active.endsTime > now
+  // Record the interval in the same transaction as the inbox receipt, even
+  // on opt-out. Checkout can restart this grant at a different end time.
+  await tx.none(
+    `update membership_grants set announced_upgrade_end = ends_time
+     where user_id = $1 and id = $2`,
+    [userId, grantId]
+  )
   return writeMembershipNotice(
     tx,
     userId,

@@ -7,6 +7,7 @@ import {
   formatMembershipDay,
   formatMembershipDays,
   MembershipGrantView,
+  membershipUpgradeMessage,
   nextMembershipMessage,
 } from 'common/membership-grants'
 import {
@@ -104,18 +105,16 @@ export function MembershipGrantsPanel({
       {active && (
         <p>
           <strong>
-            {SUPPORTER_TIERS[active.tier].name} (free) until{' '}
-            {formatMembershipDate(active.endsTime)}
-            {view.next?.kind === 'paid'
-              ? `, then back to your ${SUPPORTER_TIERS[view.next.tier].name}.`
-              : '.'}
+            {view.upgrade
+              ? membershipUpgradeMessage(active, active.endsTime, view.next)
+              : `${
+                  SUPPORTER_TIERS[active.tier].name
+                } (free) until ${formatMembershipDate(active.endsTime)}.`}
           </strong>
           {source && ` From ${source}.`}
         </p>
       )}
-      {view.next && view.next.kind !== 'paid' && (
-        <p>{nextMembershipMessage(view.next)}</p>
-      )}
+      {view.next && !view.upgrade && <p>{nextMembershipMessage(view.next)}</p>}
       {paid && (
         <p>
           Paid {SUPPORTER_TIERS[paid.tier].name} is paused with{' '}

@@ -48,7 +48,8 @@ export function useTrophyPrizeSnapshot() {
       standing: getTrophyPrizeStanding(tier),
       entitlements,
       grants: view,
-      grantsLoading: !view || loading || !!error,
+      grantsLoading: !view || loading,
+      grantsError: !!error,
       freezeRoom: getTrophyFreezeRoom(heldFreezes),
     }
   }, [

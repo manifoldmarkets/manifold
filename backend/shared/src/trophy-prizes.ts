@@ -15,21 +15,17 @@
 
 import { sumBy } from 'lodash'
 
-import { getBanTypesForAction, isUserBanned } from 'common/ban-utils'
-import { BANNED_TRADING_USER_IDS } from 'common/envs/constants'
 import {
   getActivePaidSupporterEntitlement,
   MembershipGrant,
   paidMembershipTier,
   planMembershipBenefit,
 } from 'common/membership-grants'
-import { compareMembershipPrizes } from 'common/membership-prize'
 import { convertEntitlement } from 'common/shop/types'
 import {
   EffectiveTier,
   SUPPORTER_ENTITLEMENT_IDS,
   SupporterTier,
-  TIER_ORDER,
 } from 'common/supporter-config'
 import {
   TrophyMembershipOutcome,
@@ -43,7 +39,6 @@ import {
   getRecordedPrize,
 } from 'common/trophy-prizes'
 import { TrophyRewardTxn } from 'common/txn'
-import { User, UserBan } from 'common/user'
 import { DAY_MS } from 'common/util/time'
 import {
   advanceGrants,
@@ -66,7 +61,13 @@ import {
   SupabaseTransaction,
 } from './supabase/init'
 import { UserUpdate } from './supabase/users'
+import {
+  parseBonusEligibility,
+  readPendingMembershipPrizes,
+} from './supabase/trophy-membership'
 import { runTxnOutsideBetQueue } from './txn/run-txn'
+
+export { isLegacyBannedTrader } from './supabase/trophy-membership'
 
 export type TrophyPrizeToPay = {
   // user_trophy_rewards.milestone_id
@@ -117,20 +118,6 @@ export const NO_TROPHY_PRIZES_PAID: PaidTrophyPrizes = {
   unpaidForPaidTier: [],
 }
 
-// Accounts banned from trading before user_bans existed. They have no ban
-// row, so every payout path checks the list as well: no prizes, as for bots.
-export const isLegacyBannedTrader = (userId: string) =>
-  BANNED_TRADING_USER_IDS.includes(userId)
-
-type BonusEligibility = NonNullable<User['bonusEligibility']>
-const BONUS_ELIGIBILITY_VALUES: BonusEligibility[] = [
-  'verified',
-  'grandfathered',
-  'eligible',
-  'ineligible',
-  'requires_verification',
-]
-
 /**
  * The account's effective tier and what it collects of a prize. A flagged or
  * bonus-blocked account collects nothing, whatever membership it holds, and
@@ -145,13 +132,10 @@ export async function getAccountPrizeStanding(
   userId: string,
   bonusEligibility: string | null
 ) {
-  const eligibility = BONUS_ELIGIBILITY_VALUES.find(
-    (v) => v === bonusEligibility
-  )
   const entitlements = await getActiveSupporterEntitlements(tx, userId)
   const effectiveTier = resolveTrophyPrizeTier({
     entitlements,
-    bonusEligibility: eligibility,
+    bonusEligibility: parseBonusEligibility(bonusEligibility),
   })
   return { effectiveTier, standing: getTrophyPrizeStanding(effectiveTier) }
 }
@@ -402,14 +386,6 @@ export async function getPaidSupporterTier(
   )
 }
 
-type PendingRow = {
-  has_grant: boolean
-  trophy_id: string
-  milestone_id: string
-  membership_tier: SupporterTier
-  membership_days: number
-}
-
 export type SettledTrophyMembership = {
   userId: string
   trophyId: string
@@ -506,52 +482,24 @@ async function settleAccount(tx: SupabaseTransaction, userId: string) {
   const now = await readDbNowMs(tx)
   // Re-read after entering the queue. A competing pass may have settled
   // these rows or a later claim may have added more parts.
-  const pending = await tx.manyOrNone<PendingRow>(
-    `select r.trophy_id, r.milestone_id, r.membership_tier, r.membership_days,
-       exists (select 1 from membership_grants g where g.user_id = r.user_id
-         and g.source = 'trophy' and g.source_id = r.trophy_id || '/' || r.milestone_id) as has_grant
-     from user_trophy_rewards r where r.user_id = $1 and r.membership_status = 'pending'
-     order by r.created_time, r.trophy_id, r.milestone_id for update of r`,
-    [userId]
+  const { grants, held, refused } = await readPendingMembershipPrizes(
+    tx,
+    userId,
+    paid,
+    now,
+    true
   )
-  const verdict = await canStillGrantMembership(tx, userId)
   const parts: SettledTrophyMembership[] = []
-  const grants: { tier: SupporterTier; days: number; source_id: string }[] = []
-  let held = false
-  const member = getActivePaidSupporterEntitlement(paid ? [paid] : [], now)
-  for (const row of pending) {
-    if (row.has_grant) continue // Reconcile a receipt from the old two-commit writer below.
-    const { trophy_id: trophyId, milestone_id: rewardId } = row
-    if (verdict === 'refuse') {
-      await tx.none(
-        `update user_trophy_rewards set membership_status = 'skipped', membership_settled_time = now()
-         where user_id = $1 and trophy_id = $2 and milestone_id = $3`,
-        [userId, trophyId, rewardId]
-      )
-      parts.push({ userId, trophyId, rewardId, outcome: 'skipped' })
-      continue
-    }
-    const isMember = trophyId === 'starter-membership' && rewardId === 'member'
-    if (verdict === 'hold' || (isMember && !member)) {
-      held = true
-      continue
-    }
-    const tier = isMember
-      ? paidMembershipTier(member, now)
-      : row.membership_tier
-    const days = row.membership_days
-    if (
-      !tier ||
-      !TIER_ORDER.includes(tier) ||
-      !Number.isSafeInteger(days * DAY_MS) ||
-      days <= 0
+  for (const { trophyId, rewardId } of refused) {
+    await tx.none(
+      `update user_trophy_rewards set membership_status = 'skipped', membership_settled_time = now()
+       where user_id = $1 and trophy_id = $2 and milestone_id = $3`,
+      [userId, trophyId, rewardId]
     )
-      throw new Error('Invalid pending trophy membership prize')
-    grants.push({ tier, days, source_id: `${trophyId}/${rewardId}` })
+    parts.push({ userId, trophyId, rewardId, outcome: 'skipped' })
   }
   let change = null
   if (grants.length) {
-    grants.sort(compareMembershipPrizes)
     // All inserts have the same created_time. Allocate IDs in priority order
     // so the grant planner breaks equal-tier ties by longest, then oldest.
     await tx.none(
@@ -563,10 +511,10 @@ async function settleAccount(tx: SupabaseTransaction, userId: string) {
       [
         userId,
         JSON.stringify(
-          grants.map(({ tier, days, source_id }, priority) => ({
+          grants.map(({ tier, days, sourceId }, priority) => ({
             tier,
             ms: days * DAY_MS,
-            source_id,
+            source_id: sourceId,
             priority,
           }))
         ),
@@ -618,48 +566,6 @@ async function postponePending(
       error: error instanceof Error ? error.message : String(error),
     })
   }
-}
-
-/**
- * Check claim eligibility again inside the grant transaction. A flag or a
- * bonus block holds the days until it clears. Other refusals are final.
- */
-async function canStillGrantMembership(
-  pg: SupabaseDirectClient,
-  userId: string
-): Promise<'grant' | 'hold' | 'refuse'> {
-  if (isLegacyBannedTrader(userId)) return 'refuse'
-  const user = await pg.oneOrNone<{
-    bonus_eligibility: string | null
-    is_bot: boolean
-    user_deleted: boolean
-  }>(
-    `select data->>'bonusEligibility' as bonus_eligibility,
-       coalesce(is_bot, false) as is_bot,
-       coalesce((data->>'userDeleted')::boolean, false) as user_deleted
-     from users where id = $1`,
-    [userId]
-  )
-  if (!user || user.is_bot || user.user_deleted) return 'refuse'
-
-  const bans = await pg.manyOrNone<UserBan>(
-    `select * from user_bans where user_id = $1 and ended_at is null
-       and (end_time is null or end_time > now())`,
-    [userId]
-  )
-  const banned = getBanTypesForAction('claimTrophy').some((type) =>
-    isUserBanned(bans, type)
-  )
-  if (banned) return 'refuse'
-
-  // A subscription must never lift a flag or bonus block for free days.
-  const bonusEligibility = BONUS_ELIGIBILITY_VALUES.find(
-    (v) => v === user.bonus_eligibility
-  )
-  const standing = getTrophyPrizeStanding(
-    resolveTrophyPrizeTier({ entitlements: undefined, bonusEligibility })
-  )
-  return standing.membership ? 'grant' : 'hold'
 }
 
 type PrizeReceipt = {

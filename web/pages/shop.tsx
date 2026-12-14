@@ -111,6 +111,7 @@ import {
   BenefitsTable,
   TierSelector,
   SubscribeButton,
+  OverdueRenewal,
   PurchaseConfirmation,
   TIER_ITEMS,
 } from 'web/components/shop/supporter'
@@ -2248,6 +2249,7 @@ function SupporterCard() {
 
   const {
     benefitTier: currentTier,
+    overdueTier,
     checkout: {
       currentEntitlement: supporterEntitlement,
       currentTier: paidTier,
@@ -2441,21 +2443,28 @@ function SupporterCard() {
               </Row>
 
               {/* Right: Renewal/expiry info (only show if supporter) */}
-              {paidTier && renewalDate && (
-                <Col className="items-end gap-0.5">
-                  <div className="text-ink-500 text-xs">
-                    {SUPPORTER_TIERS[paidTier].name}{' '}
-                    {isAutoRenewing ? 'renews' : 'ends'}
-                  </div>
-                  <span
-                    className={clsx(
-                      'text-lg font-bold',
-                      isAutoRenewing ? 'text-amber-600' : 'text-ink-500'
-                    )}
-                  >
-                    {renewalDate}
-                  </span>
-                </Col>
+              {overdueTier ? (
+                <span className="text-ink-700 text-sm">
+                  {SUPPORTER_TIERS[overdueTier].name} renewal is overdue
+                </span>
+              ) : (
+                paidTier &&
+                renewalDate && (
+                  <Col className="items-end gap-0.5">
+                    <div className="text-ink-500 text-xs">
+                      {SUPPORTER_TIERS[paidTier].name}{' '}
+                      {isAutoRenewing ? 'renews' : 'ends'}
+                    </div>
+                    <span
+                      className={clsx(
+                        'text-lg font-bold',
+                        isAutoRenewing ? 'text-amber-600' : 'text-ink-500'
+                      )}
+                    >
+                      {renewalDate}
+                    </span>
+                  </Col>
+                )
               )}
             </Row>
           </div>
@@ -2607,7 +2616,10 @@ function SupporterModal(props: {
     }
   }, [open, initialTier])
 
-  const { checkout, benefitTier } = membershipStatus(entitlements, grants.view)
+  const { checkout, benefitTier, overdueTier } = membershipStatus(
+    entitlements,
+    grants.view
+  )
   const { currentTier, currentEntitlement } = checkout
   const isSupporter = currentTier !== null
   const isAutoRenewing = currentEntitlement?.autoRenew ?? false
@@ -2651,9 +2663,7 @@ function SupporterModal(props: {
     try {
       await api('shop-cancel-subscription', {})
       await grants.refresh()
-      toast.success(
-        'Subscription cancelled. Your membership will remain active until the end of the current period.'
-      )
+      toast.success('Automatic renewal is off.')
       setConfirmingCancel(false)
     } catch (e) {
       toast.error(
@@ -2896,6 +2906,13 @@ function SupporterModal(props: {
           </div>
 
           {/* Horizontal Tier Selector */}
+          {overdueTier && (
+            <OverdueRenewal
+              tier={overdueTier}
+              onCancel={() => setConfirmingCancel(true)}
+              disabled={!!purchasing || cancelling}
+            />
+          )}
           {grants.active && (
             <p className="text-ink-600 text-sm">
               {SUPPORTER_TIERS[grants.active.tier].name} (free) until{' '}
@@ -2968,16 +2985,25 @@ function SupporterModal(props: {
       <Modal open={confirmingCancel} setOpen={setConfirmingCancel}>
         <Col className="bg-canvas-0 max-w-md rounded-xl p-6">
           <h2 className="mb-2 text-xl font-bold">Cancel Subscription?</h2>
-          <p className="text-ink-600 mb-4">
-            Your paid {currentTier && SUPPORTER_TIERS[currentTier].name}{' '}
-            membership will remain active until{' '}
-            <span className="font-semibold">
-              {currentEntitlement?.expiresTime
-                ? new Date(currentEntitlement.expiresTime).toLocaleDateString()
-                : 'the end of the current period'}
-            </span>
-            , but will not automatically renew.
-          </p>
+          {overdueTier ? (
+            <p className="text-ink-600 mb-4">
+              Turn off automatic renewal for {SUPPORTER_TIERS[overdueTier].name}
+              ?
+            </p>
+          ) : (
+            <p className="text-ink-600 mb-4">
+              Your paid {currentTier && SUPPORTER_TIERS[currentTier].name}{' '}
+              membership will remain active until{' '}
+              <span className="font-semibold">
+                {currentEntitlement?.expiresTime
+                  ? new Date(
+                      currentEntitlement.expiresTime
+                    ).toLocaleDateString()
+                  : 'the end of the current period'}
+              </span>
+              , but will not automatically renew.
+            </p>
+          )}
           <Row className="justify-end gap-2">
             <Button
               color="gray-outline"

@@ -362,6 +362,16 @@ export function getMembershipGrantView(
       restored.expiresTime !== undefined &&
       restored.expiresTime <= endsTime
     ? { kind: 'renewal' as const, tier: paused.tier }
+    : returnTier &&
+      restored?.enabled &&
+      restored.autoRenew &&
+      restored.expiresTime !== undefined &&
+      restored.expiresTime <= endsTime
+    ? {
+        kind: 'conditional' as const,
+        tier: returnTier,
+        renewalTime: restored.expiresTime > now ? restored.expiresTime : null,
+      }
     : returnTier && restored?.enabled
     ? { kind: 'paid' as const, tier: returnTier }
     : null
@@ -407,8 +417,15 @@ export type MembershipAddition = {
   appliedTime: number
 }
 
+export type PendingMembershipReward = {
+  sourceId: string
+  tier: SupporterTier
+  days: number
+}
+
 export type MembershipGrantView = ReturnType<typeof getMembershipGrantView> & {
   hasPendingRewards?: boolean
+  pendingRewards?: PendingMembershipReward[]
   recentAdditions: MembershipAddition[]
   remainingFreeMs: number
 }
@@ -420,6 +437,8 @@ export function nextMembershipMessage(
   if (next.kind === 'free') return `Your banked free ${name} days start next.`
   if (next.kind === 'renewal')
     return `Your paid ${name} membership is then due for renewal.`
+  if (next.kind === 'conditional')
+    return `You'll return to ${name} ${renewalCondition(next.renewalTime)}.`
   return `Then you're back on your paid ${name} membership.`
 }
 
@@ -429,6 +448,11 @@ const shortDate = new Intl.DateTimeFormat('en-US', {
   day: 'numeric',
 })
 export const formatMembershipDay = (time: number) => shortDate.format(time)
+
+const renewalCondition = (time: number | null) =>
+  time === null
+    ? 'if it renews'
+    : `if it renews on ${formatMembershipDay(time)}`
 
 export function formatMembershipDays(ms: number, label = '', compact = false) {
   const days = milliseconds(ms) >= DAY_MS
@@ -451,6 +475,10 @@ export function membershipUpgradeMessage(
   } until ${formatMembershipDay(endsTime)}`
   if (next?.kind === 'paid')
     return `${until}, then back to your ${SUPPORTER_TIERS[next.tier].name}.`
+  if (next?.kind === 'conditional')
+    return `${until}, then back to ${
+      SUPPORTER_TIERS[next.tier].name
+    } ${renewalCondition(next.renewalTime)}.`
   return next ? `${until}. ${nextMembershipMessage(next)}` : `${until}.`
 }
 

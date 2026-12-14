@@ -48,11 +48,10 @@ export function PurchaseConfirmation({
     0,
     (currentEntitlement?.expiresTime ?? now) - now
   )
-  const tierChangeCredit =
-    updatedPrice === undefined
-      ? membershipChangeCredit(currentEntitlement, item.id, now)
-      : Math.max(0, item.price - updatedPrice)
-  const finalPrice = updatedPrice ?? Math.max(0, item.price - tierChangeCredit)
+  const credit = membershipChangeCredit(currentEntitlement, item.id, now)
+  const finalPrice = updatedPrice ?? Math.max(0, item.price - credit)
+  const appliedCredit = Math.max(0, item.price - finalPrice)
+  const lostCredit = finalPrice === 0 ? Math.max(0, credit - appliedCredit) : 0
   const active = grantView?.active
   const remaining = [
     ...(active && active.endsTime > now
@@ -159,16 +158,8 @@ export function PurchaseConfirmation({
               </Row>
             </div>
           </div>
-          {(!waitingDays || finalPrice > 0) && (
-            <p className="text-ink-500 mb-4 text-sm">
-              {!waitingDays &&
-                `Your subscription will switch to ${tierConfig.name} immediately.`}
-              {finalPrice > 0 &&
-                " Unused time reduces what's due today but isn't refunded."}
-            </p>
-          )}
         </>
-      ) : isUpgrade && tierChangeCredit > 0 ? (
+      ) : isUpgrade && appliedCredit > 0 ? (
         /* Upgrade with credit */
         <>
           <p className="text-ink-600 mb-2">
@@ -186,7 +177,7 @@ export function PurchaseConfirmation({
                   {SUPPORTER_TIERS[currentTier!].name}):
                 </span>
                 <span className="text-green-600 dark:text-green-400">
-                  -{formatMoney(tierChangeCredit)}
+                  -{formatMoney(appliedCredit)}
                 </span>
               </Row>
               <Row className="justify-between border-t border-green-200 pt-1 font-bold text-green-800 dark:border-green-700 dark:text-green-200">
@@ -210,6 +201,13 @@ export function PurchaseConfirmation({
         </p>
       )}
 
+      {currentTier && !isSameTierRenewal && (
+        <p className="text-ink-700 mb-4 text-sm">
+          {SUPPORTER_TIERS[currentTier].name} ends now.
+          {lostCredit > 0 &&
+            ` ${formatMoney(lostCredit)} of unused credit won't carry over.`}
+        </p>
+      )}
       {waitingDays && (
         <p className="text-ink-700 mb-4 text-sm">{waitingDays}</p>
       )}

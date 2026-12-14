@@ -156,13 +156,15 @@ The trophies tab, cards, onboarding, unlock toasts and claim dialog share the ow
 | Account claiming three Pro days | Reward line | Outcome |
 | --- | --- | --- |
 | No membership | 3d Pro | `started` |
-| Pending rewards without a grant receipt | 3d Pro later | Wait for settlement |
+| Paid Premium and one pending Plus day | +18h to your Premium | `applied`, with 19.2 hours added across the batch |
 | Free days already running | 3d Pro later | `banked` |
 | Paid Plus | 3d Pro upgrade | `started` |
 | Paid Pro | +3d to your Pro | `applied` |
 | Paid Premium | +18h to your Premium | `applied` |
 
-The owner view reports `hasPendingRewards` for pending parts without a receipt at their stable source ID. The preview says these days follow pending rewards. It does not guess a start or an extension while an earlier settlement is outstanding.
+The owner view reports `hasPendingRewards` for unsettled parts without a grant receipt. Its `pendingRewards` list contains the eligible parts with their source IDs, tiers and days. The view and settlement share the standing checks, paid Member eligibility and priority order. The preview combines those parts with the new claim, highest tier first, then longest, then oldest. Each conversion rounds down separately. Only this claim's parts appear in the reward line, while the final expiry includes the whole batch. Collecting a pending Member reward retries the same part once.
+
+While the owner's membership preview loads, cards and Getting Started show a loading message and disable Claim or Collect for rewards that include membership days. A failed request offers Try again. Mana and freeze rewards with no membership part stay available.
 
 The chip and Collect button share the hover and accessible description. Durations use days from one day up, hours below a day, floored to one decimal. A Member prize without a plan says the days are saved until subscription. Paused starts also show saved days. Accounts that receive no prizes keep their existing display. Their membership preview is `none`. The optional grey `alternative` line has no current caller.
 

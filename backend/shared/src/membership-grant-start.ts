@@ -117,11 +117,11 @@ export async function startMembershipGrant(
     benefit.kind === 'upgrade' ? null : previous,
     newRow
   )
-  await tx.one(
+  const { upgraded } = await tx.one<{ upgraded: boolean }>(
     `update membership_grants set status = 'active', started_time = $2, ends_time = $3,
        upgraded_time = coalesce(upgraded_time, case when $4::text is not null then $2::timestamptz end),
        upgraded_from = coalesce(upgraded_from, $4)
-     where id = $1 and status = 'banked' returning id`,
+     where id = $1 and status = 'banked' returning upgraded_time is not null as upgraded`,
     [
       grant.id,
       new Date(now),
@@ -129,19 +129,18 @@ export async function startMembershipGrant(
       benefit.kind === 'upgrade' ? benefit.paidTier : null,
     ]
   )
-  const notice =
-    benefit.kind === 'upgrade'
-      ? quietStart
-        ? null
-        : await writeUpgradeNotice(tx, userId, grant.id, now)
-      : await writeTransitionExpiryNotice(
-          tx,
-          userId,
-          newRow,
-          grant.id,
-          now,
-          deferredNotices
-        )
+  const notice = upgraded
+    ? quietStart
+      ? null
+      : await writeUpgradeNotice(tx, userId, grant.id, now)
+    : await writeTransitionExpiryNotice(
+        tx,
+        userId,
+        newRow,
+        grant.id,
+        now,
+        deferredNotices
+      )
   return { id: grant.id, tier: grant.tier, endsTime, notice }
 }
 

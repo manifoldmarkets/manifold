@@ -2932,7 +2932,12 @@ describe('trophy prizes', () => {
       await regular('old')
       const owner = () =>
         pg().tx((tx) => readOwnerGrantView(tx, 'old', Date.now()))
-      expect((await owner()).hasPendingRewards).toBe(true)
+      expect(await owner()).toMatchObject({
+        hasPendingRewards: true,
+        pendingRewards: [
+          { sourceId: 'total-trades/regular', tier: 'basic', days: 1 },
+        ],
+      })
       await membershipGrants.grantMembershipDays(pg(), {
         userId: 'old',
         tier: 'basic',
@@ -2940,7 +2945,10 @@ describe('trophy prizes', () => {
         source: 'trophy',
         sourceId: 'total-trades/regular',
       })
-      expect((await owner()).hasPendingRewards).toBe(false)
+      expect(await owner()).toMatchObject({
+        hasPendingRewards: false,
+        pendingRewards: [],
+      })
     })
 
     it('stay pending when the grant fails, and the next claim grants them', async () => {
@@ -3724,6 +3732,12 @@ describe('trophy prizes', () => {
           return real(id, commit)
         })
       const first = await claimMember().finally(() => queue.mockRestore())
+      const owner = () =>
+        pg().tx((tx) => readOwnerGrantView(tx, 'u', Date.now()))
+      expect(await owner()).toMatchObject({
+        hasPendingRewards: true,
+        pendingRewards: [],
+      })
       expect(first.prize.membership).toMatchObject([
         { outcome: 'pending', benefit: skipped.benefit },
       ])
@@ -3736,6 +3750,9 @@ describe('trophy prizes', () => {
       await rows(
         "update user_entitlements set entitlement_id = 'supporter-plus', expires_time = now() + interval '1 day'"
       )
+      expect((await owner()).pendingRewards).toEqual([
+        { sourceId: 'starter-membership/member', tier: 'plus', days: 7 },
+      ])
       expect((await claimMember()).prize.membership).toMatchObject([
         {
           tier: 'plus',

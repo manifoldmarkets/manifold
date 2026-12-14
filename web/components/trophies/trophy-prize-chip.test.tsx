@@ -84,15 +84,17 @@ test('a paid account sees the same loaded preview in the chip, accessible copy a
     }
     const markup = (snapshot: TrophyPrizeAccount) =>
       renderToStaticMarkup(<TrophyPrizeChip prize={prize} account={snapshot} />)
-    assert.deepEqual(describePrize(prize, loading).parts, [formatMoney(50)])
-    assert.deepEqual(describePrize(prize, { ...loading, grants }).parts, [
-      formatMoney(50),
-    ])
-    assert.deepEqual(
-      describePrize(prize, { ...account, grants: undefined }).parts,
-      [formatMoney(50)]
-    )
-    assert.doesNotMatch(markup(loading), /upgrade|renews|3d Pro|18h/)
+    for (const snapshot of [
+      loading,
+      { ...loading, grants },
+      { ...account, grants: undefined },
+    ]) {
+      assert.deepEqual(describePrize(prize, snapshot).parts, [
+        formatMoney(50),
+        'Loading membership reward…',
+      ])
+      assert.doesNotMatch(markup(snapshot), /upgrade|renews|3d Pro|18h/)
+    }
     const paused = {
       ...account,
       entitlements,
@@ -103,17 +105,16 @@ test('a paid account sees the same loaded preview in the chip, accessible copy a
       '3d Pro saved',
     ])
     assert.match(markup(paused), /3 days of Pro saved for later/)
-    const waiting = {
+    const loaded = {
       ...account,
       entitlements,
-      grants: { ...grants, hasPendingRewards: true },
+      grants: {
+        ...grants,
+        pendingRewards: [
+          { sourceId: 'season/one', tier: 'basic' as const, days: 1 },
+        ],
+      },
     }
-    assert.match(markup(waiting), /after your pending rewards/)
-    assert.deepEqual(describePrize(prize, waiting).parts, [
-      formatMoney(50),
-      '3d Pro later',
-    ])
-    const loaded = { ...account, entitlements }
     const expected =
       entitlementId === 'supporter-basic'
         ? '3d Pro upgrade'

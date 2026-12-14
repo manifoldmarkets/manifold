@@ -17,9 +17,15 @@ export type MembershipPrizeAccount = {
   entitlements?: GrantSupporterRow[]
   grants?: Pick<
     MembershipGrantView,
-    'active' | 'banked' | 'paid' | 'startsDisabled' | 'hasPendingRewards'
+    | 'active'
+    | 'banked'
+    | 'paid'
+    | 'startsDisabled'
+    | 'hasPendingRewards'
+    | 'pendingRewards'
   >
   grantsLoading?: boolean
+  grantsError?: boolean
   standing: Pick<PrizeStanding, 'membership'>
   isBot?: boolean
 }
@@ -30,9 +36,10 @@ export type MembershipPrizePreview =
       // A replaced or expired paid row has no current renewal date.
       expiresTime?: number
     })
-  | { kind: 'waiting'; tier: SupporterTier; durationMs: number }
   | { kind: 'subscribe'; durationMs: number }
   | { kind: 'none' }
+
+export const MEMBER_REWARD_SOURCE_ID = 'starter-membership/member'
 
 // Trophy settlement inserts the best tier first, longest first for ties.
 // Existing receipts of that tier precede newly inserted prizes.
@@ -51,7 +58,12 @@ export function previewMembershipPrize(
   now: number
 ): MembershipPrizePreview[] {
   const { entitlements, grants, standing, isBot } = account
-  if (isBot || !standing.membership || account.grantsLoading)
+  if (
+    isBot ||
+    !standing.membership ||
+    account.grantsLoading ||
+    account.grantsError
+  )
     return parts.map(() => ({ kind: 'none' }))
   let paid = getPaidSupporterEntitlement(entitlements, now)
   const legacy = grants?.paid
@@ -69,10 +81,6 @@ export function previewMembershipPrize(
       results[index] = { kind: 'subscribe', durationMs }
       return []
     }
-    if (grants?.hasPendingRewards) {
-      results[index] = { kind: 'waiting', tier: resolved, durationMs }
-      return []
-    }
     if (grants?.startsDisabled || legacy) {
       results[index] = { kind: 'saved', tier: resolved, durationMs }
       return []
@@ -80,6 +88,13 @@ export function previewMembershipPrize(
     return [{ tier: resolved, days, index }]
   })
   if (!prizes.length) return results
+
+  // Member stays collectible until a receipt exists. Collect retries that
+  // pending part, so simulate it just once, as part of this claim.
+  const retryingMember = parts.some((part) => part.tier === 'paid-tier')
+  const pending = (grants?.pendingRewards ?? [])
+    .filter((p) => !retryingMember || p.sourceId !== MEMBER_REWARD_SOURCE_ID)
+    .map(({ tier, days }) => ({ tier, days, index: -1 }))
 
   let running = grants
     ? !!grants.active && grants.active.endsTime > now
@@ -97,7 +112,7 @@ export function previewMembershipPrize(
       days,
       index: -1,
     })),
-    ...prizes.sort(compareMembershipPrizes),
+    ...[...pending, ...prizes].sort(compareMembershipPrizes),
   ]
   // Stable tier sort preserves the bank's age order and the settlement order.
   queue.sort(
@@ -176,10 +191,6 @@ export function membershipPrizeText(part: MembershipPrizePreview) {
     }
   }
   const name = SUPPORTER_TIERS[part.tier].name
-  if (part.kind === 'waiting') {
-    const message = `${duration} of ${name} after your pending rewards.`
-    return { line: `${short} ${name} later`, hover: message, claimed: message }
-  }
   if (part.kind === 'saved') {
     const message = `${duration} of ${name} saved for later.`
     return { line: `${short} ${name} saved`, hover: message, claimed: message }

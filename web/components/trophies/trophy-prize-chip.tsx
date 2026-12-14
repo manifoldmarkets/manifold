@@ -1,4 +1,5 @@
 import clsx from 'clsx'
+import { useContext } from 'react'
 
 import {
   MembershipPrizeAccount,
@@ -24,6 +25,7 @@ import {
 } from 'common/trophy-prizes'
 import { formatMoney, formatMoneyPrecise } from 'common/util/format'
 import { Tooltip } from 'web/components/widgets/tooltip'
+import { TrophyPrizeContext } from 'web/hooks/use-trophy-prize-account'
 
 // Actionable rows include every unpaid lower milestone. Future rows show
 // just their own reward.
@@ -76,23 +78,52 @@ export function TrophyPrizeChip(props: {
   )
 }
 
+// Check the full claim, including any unpaid lower milestones.
+export function membershipPreviewStatus(
+  prize: TrophyPrizeTotal,
+  account?: MembershipPrizeAccount
+) {
+  if (!prize.membership.length) return null
+  if (account?.grantsError) return 'Membership reward unavailable.'
+  if (!account?.grants || account.grantsLoading)
+    return 'Loading membership reward…'
+  return null
+}
+
+export function RetryMembershipPreview() {
+  const snapshot = useContext(TrophyPrizeContext)
+  return (
+    <button
+      type="button"
+      className="text-primary-600 text-xs font-semibold underline"
+      onClick={snapshot?.refresh}
+    >
+      Try again
+    </button>
+  )
+}
+
 /** Use the same preview for the chip, the Collect button and accessible copy. */
 export function describePrize(
   prize: TrophyPrizeTotal,
   account?: MembershipPrizeAccount
 ) {
   const base = { ...prize, membership: [] }
-  const benefits = account?.grants
-    ? summarizeMembershipPreviews(
-        previewMembershipPrize(prize.membership, account, Date.now())
-      )
-    : []
+  const status = membershipPreviewStatus(prize, account)
+  const benefits =
+    account?.grants && !status
+      ? summarizeMembershipPreviews(
+          previewMembershipPrize(prize.membership, account, Date.now())
+        )
+      : []
   const membership = benefits.map(membershipPrizeText)
   const parts = [...getPrizeChipParts(base), ...membership.map((m) => m.line)]
+  if (status) parts.push(status)
   const words = formatPrizeText(base)
   const description = [
     ...(words.length ? [`You get ${joinWithAnd(words)}.`] : []),
     ...membership.map((m) => m.hover),
+    ...(status ? [status] : []),
   ].join(' ')
   const notes = getPrizeNotes(
     prize.freezes,

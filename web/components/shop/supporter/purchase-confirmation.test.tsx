@@ -9,8 +9,9 @@ import { formatMoney } from 'common/util/format'
 import { MembershipGrantView } from 'common/membership-grants'
 import { PurchaseConfirmation } from './purchase-confirmation'
 import { membershipStatus } from './membership-status'
-import { SubscribeButton } from './subscribe-button'
+import { OverdueRenewal, SubscribeButton } from './subscribe-button'
 import { BenefitsTable } from './benefits-table'
+import { MembershipGrantsPanel } from './membership-grants'
 
 const props = {
   tier: 'plus',
@@ -71,23 +72,143 @@ test('the purchase control offers Plus again after grace even with a running upg
       metadata: { membershipGrantId: '9' },
     }
     const entitlements = [paid, free]
-    const { checkout } = membershipStatus(entitlements, undefined, now)
+    const { checkout, overdueTier } = membershipStatus(
+      entitlements,
+      undefined,
+      now
+    )
     return renderToStaticMarkup(
-      <SubscribeButton
-        {...checkout}
-        entitlements={entitlements}
-        tier="basic"
-        isAutoRenewing={checkout.currentEntitlement?.autoRenew}
-        effectiveBalance={10000}
-        loading={false}
-        disabled={false}
-        onClick={() => undefined}
-      />
+      <>
+        {overdueTier && (
+          <OverdueRenewal
+            tier={overdueTier}
+            disabled={false}
+            onCancel={() => undefined}
+          />
+        )}
+        <SubscribeButton
+          {...checkout}
+          entitlements={entitlements}
+          tier="basic"
+          isAutoRenewing={checkout.currentEntitlement?.autoRenew}
+          effectiveBalance={10000}
+          loading={false}
+          disabled={false}
+          onClick={() => undefined}
+        />
+      </>
     )
   }
   assert.match(button(24), /Cancel Subscription/)
   assert.match(button(25), /Renew Plus/)
-  assert.match(button(26), /Renew Plus/)
+  const overdue = button(26)
+  assert.match(overdue, /Plus renewal is overdue/)
+  assert.match(overdue, />Cancel</)
+  assert.match(overdue, /Renew Plus/)
+  assert.doesNotMatch(overdue, / disabled=""/)
+  assert.equal(
+    membershipStatus(
+      [
+        {
+          ...props.currentEntitlement,
+          autoRenew: false,
+          expiresTime: now - 26 * HOUR_MS,
+        },
+      ],
+      undefined,
+      now
+    ).overdueTier,
+    null
+  )
+})
+
+test('the membership panel only promises a return to Plus if renewal succeeds', () => {
+  const view: MembershipGrantView = {
+    startsDisabled: false,
+    paid: null,
+    remainingFreeMs: 0,
+    recentAdditions: [],
+    banked: [],
+    active: {
+      id: '1',
+      tier: 'plus',
+      endsTime: Date.UTC(2026, 11, 17, 20),
+      source: 'trophy',
+    },
+    upgrade: {
+      kind: 'upgrade',
+      tier: 'plus',
+      paidTier: 'basic',
+      startsNow: true,
+      durationMs: 3 * DAY_MS,
+    },
+    next: {
+      kind: 'conditional',
+      tier: 'basic',
+      renewalTime: Date.UTC(2026, 11, 15, 20),
+    },
+  }
+  const panel = (next: MembershipGrantView['next']) =>
+    renderToStaticMarkup(
+      <MembershipGrantsPanel
+        view={{ ...view, next }}
+        cancelling={false}
+        turnOffRenewal={() => undefined}
+      />
+    )
+  assert.match(
+    panel(view.next),
+    /Pro until Dec 17, then back to Plus if it renews on Dec 15\./
+  )
+  assert.doesNotMatch(panel(null), /back to Plus/)
+})
+
+test('a free Plus replacement discloses lost Pro credit during a Premium upgrade', (t) => {
+  const now = Date.UTC(2026, 11, 14, 20)
+  t.mock.method(Date, 'now', () => now)
+  const grantView: MembershipGrantView = {
+    startsDisabled: false,
+    next: null,
+    upgrade: null,
+    paid: null,
+    remainingFreeMs: 0,
+    recentAdditions: [],
+    banked: [],
+    active: {
+      id: '1',
+      tier: 'premium',
+      endsTime: now + DAY_MS,
+      source: 'trophy',
+    },
+  }
+  const currentEntitlement = {
+    ...props.currentEntitlement,
+    entitlementId: 'supporter-plus',
+    expiresTime: now + 15 * DAY_MS,
+  }
+  const render = (tier: 'basic' | 'plus' | 'premium') =>
+    renderToStaticMarkup(
+      <PurchaseConfirmation
+        {...props}
+        tier={tier}
+        currentTier="plus"
+        currentEntitlement={currentEntitlement}
+        grantView={grantView}
+      />
+    )
+  const html = render('basic')
+  assert.match(html, />Free</)
+  assert.ok(
+    html.includes(
+      `Pro ends now. ${formatMoney(
+        750
+      )} of unused credit won&#x27;t carry over.`
+    )
+  )
+  assert.match(html, /Premium days run as free upgrades/)
+  assert.match(render('premium'), /Pro ends now\./)
+  assert.doesNotMatch(render('premium'), /unused credit/)
+  assert.doesNotMatch(render('plus'), /ends now|unused credit/)
 })
 
 test('the confirmed amount includes credit, and a new price waits for another click', () => {

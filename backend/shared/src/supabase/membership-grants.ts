@@ -3,9 +3,11 @@ import {
   MembershipGrant,
   MembershipAddition,
   MembershipGrantView,
+  SupporterRows,
 } from 'common/membership-grants'
 import { SupabaseDirectClient, SupabaseTransaction } from './init'
 import { getSupporterRows } from './entitlements'
+import { readPendingMembershipPrizes } from './trophy-membership'
 import { membershipGrantStartsDisabled } from '../membership-grant-config'
 
 type GrantTimestamp =
@@ -84,12 +86,12 @@ export async function getActiveMembershipGrant(
 export async function readMembershipGrantView(
   tx: SupabaseTransaction,
   userId: string,
-  now: number
+  now: number,
+  rows?: SupporterRows
 ) {
   const grants = await heldGrants(tx, userId)
-  const rows = await getSupporterRows(tx, userId)
   return getMembershipGrantView(
-    rows,
+    rows ?? (await getSupporterRows(tx, userId)),
     grants,
     now,
     await membershipGrantStartsDisabled(tx)
@@ -103,15 +105,9 @@ export async function readOwnerGrantView(
   userId: string,
   now: number
 ): Promise<MembershipGrantView> {
-  const view = await readMembershipGrantView(tx, userId, now)
-  const pending = await tx.oneOrNone(
-    `select 1 from user_trophy_rewards r
-     where r.user_id = $1 and r.membership_status = 'pending'
-       and not exists (select 1 from membership_grants g where g.user_id = r.user_id
-         and g.source = 'trophy' and g.source_id = r.trophy_id || '/' || r.milestone_id)
-     limit 1`,
-    [userId]
-  )
+  const rows = await getSupporterRows(tx, userId)
+  const view = await readMembershipGrantView(tx, userId, now, rows)
+  const pending = await readPendingMembershipPrizes(tx, userId, rows.paid, now)
   const additions = await tx.manyOrNone<
     MembershipAddition & { remaining: number }
   >(
@@ -131,7 +127,8 @@ export async function readOwnerGrantView(
   )
   return {
     ...view,
-    hasPendingRewards: !!pending,
+    hasPendingRewards: pending.hasPendingRewards,
+    pendingRewards: pending.grants,
     recentAdditions: additions.map(
       ({ remaining: _remaining, ...addition }) => addition
     ),

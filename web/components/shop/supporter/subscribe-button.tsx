@@ -11,6 +11,30 @@ import { Button } from 'web/components/buttons/button'
 import { TIER_ITEMS } from './tier-items'
 import { membershipChangeCredit } from 'common/membership-grants'
 
+export function OverdueRenewal({
+  tier,
+  disabled,
+  onCancel,
+}: {
+  tier: SupporterTier
+  disabled: boolean
+  onCancel: () => void
+}) {
+  return (
+    <div className="border-ink-200 bg-canvas-0 flex items-center justify-between gap-3 rounded-xl border p-3 text-sm">
+      <span>{SUPPORTER_TIERS[tier].name} renewal is overdue</span>
+      <Button
+        size="sm"
+        color="gray-outline"
+        onClick={onCancel}
+        disabled={disabled}
+      >
+        Cancel
+      </Button>
+    </div>
+  )
+}
+
 export function SubscribeButton({
   tier,
   currentTier,

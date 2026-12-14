@@ -40,9 +40,11 @@ import { TrophyRankChip, TrophyRankRing } from './trophy-rank'
 import {
   PrizeChipParts,
   PrizeExplanation,
+  RetryMembershipPreview,
   TrophyPrizeChip,
   getPrizeChipParts,
   getTrophyRowPrize,
+  membershipPreviewStatus,
   describePrize,
 } from './trophy-prize-chip'
 import { TrophyInfoModal } from './trophy-info-modal'
@@ -219,6 +221,8 @@ export function TrophyCard(props: {
       )
     : getTrophyRowPrize(definition, viewing, rewarded, prizeAccount, isReached)
   const unpaidPrize = !isEmptyPrizeTotal(claimPrize)
+  const claimDisabled =
+    !!claimingId || !!membershipPreviewStatus(claimPrize, prizeAccount)
   // What this milestone paid when it was claimed. Only the owner gets these.
   const paidPrize = (isOwnProfile ? paidPrizes : undefined)?.find(
     (p) => p.trophyId === definition.id && p.milestoneId === viewing.id
@@ -403,16 +407,19 @@ export function TrophyCard(props: {
           <TrophyPrizeChip prize={claimPrize} account={prizeAccount} />
         )}
 
+        {!!claimPrize.membership.length && prizeAccount?.grantsError && (
+          <RetryMembershipPreview />
+        )}
         {isOwnProfile && isReached && !isClaimed && onClaim ? (
           <button
             className={clsx(
               'mt-1 w-full rounded-lg bg-gradient-to-r py-1.5 text-xs font-semibold transition-all',
-              claimingId ? 'cursor-wait opacity-75' : 'hover:brightness-110',
+              claimDisabled ? 'opacity-60' : 'hover:brightness-110',
               style.gradient,
               style.buttonText
             )}
             onClick={() => onClaim(definition.id, viewing.id)}
-            disabled={!!claimingId}
+            disabled={claimDisabled}
           >
             {claiming ? 'Claiming...' : `Claim ${viewing.name}`}
           </button>
@@ -428,12 +435,12 @@ export function TrophyCard(props: {
             <button
               className={clsx(
                 'flex w-full flex-wrap justify-center gap-x-1 rounded-lg bg-gradient-to-r px-2 py-1.5 text-xs font-semibold leading-tight transition-all',
-                claimingId ? 'cursor-wait opacity-75' : 'hover:brightness-110',
+                claimDisabled ? 'opacity-60' : 'hover:brightness-110',
                 style.gradient,
                 style.buttonText
               )}
               onClick={() => onClaim(definition.id, viewing.id)}
-              disabled={!!claimingId}
+              disabled={claimDisabled}
               aria-label={`Collect. ${collect.screenReaderText}`}
             >
               {claiming ? (

@@ -9,6 +9,7 @@ import {
   membershipChangeCredit,
   membershipExtensionMs,
   membershipExtensionMessage,
+  membershipUpgradeMessage,
   planGrantEnd,
   planGrantStart,
   planGrantTransition,
@@ -288,6 +289,27 @@ describe('membership grant transitions', () => {
     expect(planGrantStart(null, banked.slice(0, 3), now)?.grant.id).toBe('4')
   })
 
+  it.each([
+    [true, DAY_MS, ', then back to Plus if it renews on Nov 25.'],
+    [true, -DAY_MS, ', then back to Plus if it renews.'],
+    [false, DAY_MS, '.'],
+    [false, 4 * DAY_MS, ', then back to your Plus.'],
+  ] as const)(
+    'describes the return after Pro with renewal %s and %s ms of Plus',
+    (renew, remaining, suffix) => {
+      const paid = row('basic', remaining, renew)
+      const start = planGrantStart(paid, [grant()], now)!
+      const view = getMembershipGrantView(
+        { paid, free: start.newRow },
+        [activate(start)],
+        now
+      )
+      expect(
+        membershipUpgradeMessage(view.active!, view.active!.endsTime, view.next)
+      ).toBe("You're on Pro until Nov 27" + suffix)
+    }
+  )
+
   it('previews a pending renewal and restores exactly one millisecond of grace', () => {
     const grace = row('premium', -25 * HOUR_MS + 1)
     expect(planGrantStart(grace, [grant()], now)).toBeNull()
@@ -520,24 +542,83 @@ describe('membership prize previews', () => {
     }
   )
 
-  it('waits behind unsettled prizes for both upgrades and extensions', () => {
-    const paid = row('basic', DAY_MS)
+  it('shows only this claim’s 18h while adding pending Plus time to the Premium expiry', () => {
+    const paid = row('premium', DAY_MS)
     const grants = {
       ...getMembershipGrantView({ paid, free: null }, [], now),
-      hasPendingRewards: true,
+      pendingRewards: [
+        { sourceId: 'season/one', tier: 'basic' as const, days: 1 },
+      ],
     }
     const previews = previewMembershipPrize(
-      [prize, { tier: 'basic', days: 2 }],
+      [prize],
       { standing, entitlements: [paid], grants },
       now
     )
-    expect(previews.map((p) => membershipPrizeText(p).line)).toEqual([
-      '3d Pro later',
-      '2d Plus later',
+    expect(previews).toMatchObject([
+      {
+        kind: 'extension',
+        appliedMs: 18 * HOUR_MS,
+        expiresTime: now + DAY_MS + 19.2 * HOUR_MS,
+      },
     ])
-    expect(membershipPrizeText(previews[0]).hover).toContain(
-      'after your pending rewards'
-    )
+    expect(membershipPrizeText(previews[0]).line).toBe('+18h to your Premium')
+  })
+
+  it.each([
+    [1, true],
+    [3, false],
+    [4, false],
+  ] as const)(
+    'orders a pending %s-day Pro prize by length then age before starting one upgrade',
+    (days, startsNow) => {
+      const paid = row('basic', DAY_MS)
+      const grants = {
+        ...getMembershipGrantView({ paid, free: null }, [], now),
+        pendingRewards: [
+          { sourceId: 'season/older', tier: 'plus' as const, days },
+        ],
+      }
+      expect(
+        previewMembershipPrize(
+          [prize],
+          { standing, entitlements: [paid], grants },
+          now
+        )
+      ).toMatchObject([{ kind: 'upgrade', startsNow }])
+    }
+  )
+
+  it('floors each pending part and counts a retried Member prize once', () => {
+    const paid = row('plus', DAY_MS)
+    const grants = {
+      ...getMembershipGrantView({ paid, free: null }, [], now),
+      pendingRewards: [
+        {
+          sourceId: 'starter-membership/member',
+          tier: 'plus' as const,
+          days: 7,
+        },
+        ...['a', 'b'].map((sourceId) => ({
+          sourceId,
+          tier: 'basic' as const,
+          days: 9 / DAY_MS,
+        })),
+      ],
+    }
+    expect(
+      previewMembershipPrize(
+        [{ tier: 'paid-tier', days: 7 }],
+        { standing, entitlements: [paid], grants },
+        now
+      )
+    ).toMatchObject([
+      {
+        kind: 'extension',
+        appliedMs: 7 * DAY_MS,
+        expiresTime: now + 8 * DAY_MS + 2,
+      },
+    ])
   })
 
   it('floors hours and days, accumulating extensions against the paid row under a free tier', () => {

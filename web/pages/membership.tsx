@@ -47,6 +47,7 @@ import {
   BenefitsTable,
   TierSelector,
   SubscribeButton,
+  OverdueRenewal,
   PurchaseConfirmation,
   TIER_ITEMS,
 } from 'web/components/shop/supporter'
@@ -89,7 +90,7 @@ export default function SupporterPage() {
     ? portfolio.balance + portfolio.investmentValue
     : user?.balance
 
-  const { checkout, benefitTier } = membershipStatus(
+  const { checkout, benefitTier, overdueTier } = membershipStatus(
     user?.entitlements,
     grants.view
   )
@@ -284,7 +285,7 @@ export default function SupporterPage() {
                   </span>
                 )}
               </Col>
-            ) : grants.active ? null : (
+            ) : grants.active || overdueTier ? null : (
               <Col className="hidden items-end gap-0.5 sm:flex">
                 <span className="text-ink-600 text-sm font-medium">
                   Support Manifold
@@ -297,6 +298,13 @@ export default function SupporterPage() {
           </Row>
         </div>
 
+        {overdueTier && (
+          <OverdueRenewal
+            tier={overdueTier}
+            onCancel={() => setConfirmingCancel(true)}
+            disabled={!!purchasing || cancelling || refreshingMembership}
+          />
+        )}
         <MembershipGrantsPanel
           view={grants.view}
           cancelling={cancelling}
@@ -453,16 +461,25 @@ export default function SupporterPage() {
       <Modal open={confirmingCancel} setOpen={setConfirmingCancel}>
         <Col className="bg-canvas-0 max-w-md rounded-xl p-6">
           <h2 className="mb-2 text-xl font-bold">Cancel Subscription?</h2>
-          <p className="text-ink-600 mb-4">
-            Your paid {currentTier && SUPPORTER_TIERS[currentTier].name}{' '}
-            membership will remain active until{' '}
-            <span className="font-semibold">
-              {currentEntitlement?.expiresTime
-                ? new Date(currentEntitlement.expiresTime).toLocaleDateString()
-                : 'the end of the current period'}
-            </span>
-            , but will not automatically renew.
-          </p>
+          {overdueTier ? (
+            <p className="text-ink-600 mb-4">
+              Turn off automatic renewal for {SUPPORTER_TIERS[overdueTier].name}
+              ?
+            </p>
+          ) : (
+            <p className="text-ink-600 mb-4">
+              Your paid {currentTier && SUPPORTER_TIERS[currentTier].name}{' '}
+              membership will remain active until{' '}
+              <span className="font-semibold">
+                {currentEntitlement?.expiresTime
+                  ? new Date(
+                      currentEntitlement.expiresTime
+                    ).toLocaleDateString()
+                  : 'the end of the current period'}
+              </span>
+              , but will not automatically renew.
+            </p>
+          )}
           <p className="text-ink-500 mb-6 text-sm">
             You can resubscribe at any time to continue enjoying your benefits.
           </p>
