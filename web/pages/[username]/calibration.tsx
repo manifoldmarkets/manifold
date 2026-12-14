@@ -40,12 +40,13 @@ export const getStaticProps = async (props: {
     if (e instanceof APIError && e.code === 404) return null
     throw e
   })
+  if (!user) return { notFound: true, revalidate: 60 }
 
   return {
     props: {
       user,
     },
-    revalidate: user ? 60 * 60 * 24 : 60, // Regenerate after 24 hours
+    revalidate: 60 * 60 * 24, // Regenerate after 24 hours
   }
 }
 

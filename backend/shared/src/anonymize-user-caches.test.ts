@@ -3,7 +3,6 @@ import { anonymizeUser } from 'api/anonymize-user'
 import { ENV_CONFIG } from 'common/envs/constants'
 import * as random from 'common/util/random'
 import {
-  isAnonymizedIdentity,
   revalidateContractPages,
   revalidateUserPages,
   scrubUserIdentityCaches,
@@ -15,9 +14,11 @@ import {
   revalidateContractStaticProps,
   revalidateStaticProps,
 } from './utils'
-import { scrubAnonymizedUserCaches } from '../../scripts/scrub-anonymized-user-caches'
+import {
+  broadcastUpdatedPrivateUser,
+  broadcastUpdatedUser,
+} from './websockets/helpers'
 
-jest.mock('../../scripts/run-script', () => ({ runScript: jest.fn() }))
 jest.mock('./supabase/init', () => ({
   pgp: jest.requireActual<typeof import('pg-promise')>('pg-promise')(),
   createSupabaseDirectClient: jest.fn(),
@@ -360,13 +361,6 @@ test('changes legacy bettor fields before renaming authors, including other auth
       ('target', 'other', '{"userUsername":"target-old","bettorUsername":"target-old","bettorId":"third","case":"other-id"}'),
       ('name-only', 'bettor', '{"bettorId":"target","bettorName":"Old"}');
   `)
-  const print = jest.spyOn(console, 'log').mockImplementation(() => {})
-  await scrubAnonymizedUserCaches(pg, [])
-  expect(print).toHaveBeenLastCalledWith(
-    'target',
-    identity.username,
-    expect.objectContaining({ contract_comments: 7 })
-  )
   const { counts, pages } = await scrubUserIdentityCaches(
     pg,
     'target',
@@ -485,28 +479,6 @@ test('a late failure rolls back all earlier cache writes', async () => {
   }
 })
 
-test.each([
-  ['deleted_Ab3dE7gH', 'Deleted User Wx9k'],
-  ['deleted_q2RsT8uV', 'Deleted User Mn4p'],
-  // Include letters and digits the current random bit mask skips.
-  ['deleted_1abCD7Tx', 'Deleted User Z4kJ'],
-])('recognizes the generated identity %s', (username, name) => {
-  expect(isAnonymizedIdentity(username, name)).toBe(true)
-})
-
-test.each([
-  ['deleted_acct', 'deleted_acct'],
-  ['deleted_dog', 'deleted_dog'],
-  ['deleted_Ab3dE7gH', 'Real Name'],
-  ['deleted_Ab3dE7g', identity.name],
-  ['deleted_Ab3dE7gHz', identity.name],
-  ['deleted_Ab3dE7g_', identity.name],
-  [identity.username, 'Deleted User Wx9-'],
-  [identity.username, 'Deleted User Wx9k1'],
-])('rejects %s / %s', (username, name) => {
-  expect(isAnonymizedIdentity(username, name)).toBe(false)
-})
-
 test('revalidates distinct paths with limited concurrency and continues after failures', async () => {
   let active = 0
   let peak = 0
@@ -548,6 +520,8 @@ test('an endpoint failure clearing email rolls back the profile, private data an
     const before = await stored('target')
     await expect(anonymizeTarget()).rejects.toThrow('keep_email')
     expect(await stored('target')).toEqual(before)
+    expect(broadcastUpdatedUser).not.toHaveBeenCalled()
+    expect(broadcastUpdatedPrivateUser).not.toHaveBeenCalled()
     expect(revalidateContractStaticProps).not.toHaveBeenCalled()
     expect(revalidateStaticProps).not.toHaveBeenCalled()
   } finally {
@@ -586,6 +560,15 @@ test('anonymizing an already deleted user rotates the identity and defers revali
   })
   expect(revalidateContractStaticProps).not.toHaveBeenCalled()
   expect(revalidateStaticProps).not.toHaveBeenCalled()
+  expect(broadcastUpdatedUser).toHaveBeenCalledTimes(1)
+  expect(broadcastUpdatedUser).toHaveBeenCalledWith(
+    expect.objectContaining({
+      id: 'target',
+      username: response.result.newUsername,
+      userDeleted: true,
+    })
+  )
+  expect(broadcastUpdatedPrivateUser).toHaveBeenCalledWith('target')
   await response.continue()
   expect(revalidateStaticProps).toHaveBeenCalledWith('/post/target-post')
   expect(revalidateStaticProps).toHaveBeenCalledWith('/post/other-post')
@@ -604,128 +587,50 @@ test('anonymizing an already deleted user rotates the identity and defers revali
   })
 })
 
-describe('backfill', () => {
-  test('dry run counts differences and reports only address presence without writing', async () => {
-    const before = await stored('target')
-    const print = jest.spyOn(console, 'log').mockImplementation(() => {})
-    await scrubAnonymizedUserCaches(pg, [])
-    expect(print).toHaveBeenCalledTimes(2)
-    expect(print).toHaveBeenCalledWith('target', identity.username, {
-      ...counts,
-      email: 'yes',
-      old_e_mail: 'yes',
-    })
-    expect(JSON.stringify(print.mock.calls)).not.toContain('@')
-    expect(await stored('target')).toEqual(before)
-    expect(revalidateContractStaticProps).not.toHaveBeenCalled()
+test('a second run writes zero rows, skips the statement-level bets trigger and lists the same pages', async () => {
+  // Another author's reply to a modern target bet is the only cached copy
+  // on the 'modern' market, so only bettor ownership finds that page again.
+  await db.exec(`
+    update contract_comments set data = data || '{"bettorUsername":"target-old"}' where user_id = 'target';
+    insert into contract_comments values
+      ('third', 'modern', '{"betId":"target-modern","bettorUsername":"target-old","bettorName":"Old"}');
+  `)
+  const run = () =>
+    scrubUserIdentityCaches(pg, 'target', identity, { clearEmail: true })
+  const first = await run()
+  expect(first.counts).toEqual({
+    ...counts,
+    contract_comments: 2,
+    private_users: 1,
   })
+  expect(await one('select count(*) as n from bet_updates')).toEqual({ n: 1 })
+  const modernPage = { slug: 'modern', creatorUsername: 'creator' }
+  expect(first.pages).toContainEqual(modernPage)
 
-  test.each([
-    ['--clear-emails', '--user-ids=target'],
-    ['--apply', '--clear-emails'],
-    ['--apply', '--user-ids=target,avatar'],
-    ['--apply', '--user-ids='],
-    ['--apply', '--user-ids=target,missing'],
-    ['--apply', '--user-ids=target,other'],
-    ['--apply', '--user-ids=target,real'],
-  ])(
-    'refuses unsafe flags or selections before writing (%s %s)',
-    async (...args) => {
-      const before = await stored('target')
-      await expect(scrubAnonymizedUserCaches(pg, args)).rejects.toThrow()
-      expect(await stored('target')).toEqual(before)
-    }
+  const second = await run()
+  expect(second.counts).toEqual(
+    Object.fromEntries(
+      [...Object.keys(counts), 'private_users'].map((key) => [key, 0])
+    )
   )
-
-  test('a second apply writes zero rows and skips the statement-level bets trigger', async () => {
-    // Another author's reply to a modern target bet is the only cached copy
-    // on the 'modern' market, so only bettor ownership finds that page again.
-    await db.exec(`
-      update contract_comments set data = data || '{"bettorUsername":"target-old"}' where user_id = 'target';
-      insert into contract_comments values
-        ('third', 'modern', '{"betId":"target-modern","bettorUsername":"target-old","bettorName":"Old"}');
-    `)
-    const print = jest.spyOn(console, 'log').mockImplementation(() => {})
-    const args = ['--apply', '--clear-emails', '--user-ids=target']
-    await scrubAnonymizedUserCaches(pg, args)
-    expect(print).toHaveBeenLastCalledWith('target', identity.username, {
-      ...counts,
-      contract_comments: 2,
-      private_users: 1,
-    })
-    expect(await one('select count(*) as n from bet_updates')).toEqual({ n: 1 })
-    const modernPage = { slug: 'modern', creatorUsername: 'creator' }
-    expect(revalidateContractStaticProps).toHaveBeenCalledWith(modernPage)
-    const firstRefresh = jest.mocked(revalidateContractStaticProps).mock.calls
-    jest.clearAllMocks()
-    await scrubAnonymizedUserCaches(pg, args)
-    expect(print).toHaveBeenLastCalledWith(
-      'target',
-      identity.username,
-      Object.fromEntries(
-        [...Object.keys(counts), 'private_users'].map((key) => [key, 0])
+  expect(await one('select count(*) as n from bet_updates')).toEqual({ n: 1 })
+  // Nothing is written, but the same pages are listed again, so a rerun
+  // retries refreshes that failed the first time. The exceptions are the
+  // paths under the old creator username: the first run overwrote the only
+  // stored copy of it.
+  const oldCreatorPage = {
+    slug: 'target-market',
+    creatorUsername: 'target-old',
+  }
+  expect(second.pages).toHaveLength(first.pages.length - 1)
+  expect(second.pages).toEqual(
+    expect.arrayContaining(
+      first.pages.filter(
+        (page) => JSON.stringify(page) !== JSON.stringify(oldCreatorPage)
       )
     )
-    expect(await one('select count(*) as n from bet_updates')).toEqual({ n: 1 })
-    // Nothing is written, but the same pages are refreshed again, so a rerun
-    // retries page refreshes that failed the first time. The one exception is
-    // the market's path under the old creator username: the first run
-    // overwrote the only stored copy of that username.
-    const oldCreatorPath = [
-      { slug: 'target-market', creatorUsername: 'target-old' },
-    ]
-    const retried = firstRefresh.filter(
-      (call) => JSON.stringify(call) !== JSON.stringify(oldCreatorPath)
-    )
-    expect(retried).toHaveLength(firstRefresh.length - 1)
-    expect(jest.mocked(revalidateContractStaticProps).mock.calls).toEqual(
-      expect.arrayContaining(retried)
-    )
-    expect(revalidateContractStaticProps).toHaveBeenCalledTimes(retried.length)
-    expect(revalidateContractStaticProps).toHaveBeenCalledWith(modernPage)
-  })
-
-  test('apply reuses the stored identity, only clears email on request, and leaves no differences', async () => {
-    const print = jest.spyOn(console, 'log').mockImplementation(() => {})
-    const before = await stored('target')
-    await scrubAnonymizedUserCaches(pg, ['--apply', '--user-ids=target'])
-    const after = await stored('target')
-    expect(after.user).toEqual(before.user)
-    expect(after.privateUser).toEqual(before.privateUser)
-    expect(after.metric.data).toEqual({
-      ...author,
-      profit: 3,
-      userAvatarUrl: '',
-    })
-    // 6 canonical market paths plus the /market alias of each of 5 markets.
-    expect(revalidateContractStaticProps).toHaveBeenCalledTimes(11)
-    expect(revalidateStaticProps).toHaveBeenCalledWith('/post/target-post')
-    expect(revalidateStaticProps).toHaveBeenCalledWith('/post/other-post')
-    expect(revalidateStaticProps).toHaveBeenCalledWith('/news/target-dash')
-    expect(print).toHaveBeenCalledWith('target', identity.username, {
-      ...counts,
-      private_users: 0,
-    })
-    await scrubAnonymizedUserCaches(pg, [
-      '--apply',
-      '--clear-emails',
-      '--user-ids=target',
-    ])
-    expect((await stored('target')).privateUser.data).toEqual({ keep: true })
-    await scrubAnonymizedUserCaches(pg, [])
-    expect(print).toHaveBeenLastCalledWith('target', identity.username, {
-      contracts: 0,
-      contract_comments: 0,
-      old_posts: 0,
-      old_post_comments: 0,
-      contract_bets: 0,
-      user_contract_metrics: 0,
-      chart_annotations: 0,
-      dashboards: 0,
-      posts: 0,
-      email: 'no',
-      old_e_mail: 'no',
-    })
-    expect(JSON.stringify(print.mock.calls)).not.toContain('@')
-  })
+  )
+  expect(second.paths.sort()).toEqual(
+    first.paths.filter((path) => path !== '/target-old/calibration').sort()
+  )
 })

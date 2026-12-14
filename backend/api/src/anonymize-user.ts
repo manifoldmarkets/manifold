@@ -10,6 +10,10 @@ import { throwErrorIfNotAdmin } from 'shared/helpers/auth'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
 import { updatePrivateUser, updateUser } from 'shared/supabase/users'
 import { DataUpdate, FieldVal } from 'shared/supabase/utils'
+import {
+  broadcastUpdatedPrivateUser,
+  broadcastUpdatedUser,
+} from 'shared/websockets/helpers'
 import { APIError, APIHandler } from './helpers/endpoint'
 
 export const anonymizeUser: APIHandler<'anonymize-user'> = async (
@@ -34,6 +38,15 @@ export const anonymizeUser: APIHandler<'anonymize-user'> = async (
     avatarUrl: '',
   }
 
+  const update: DataUpdate<'users'> = {
+    ...identity,
+    userDeleted: true,
+    bio: FieldVal.delete(),
+    website: FieldVal.delete(),
+    twitterHandle: FieldVal.delete(),
+    discordHandle: FieldVal.delete(),
+  }
+
   const affected = await pg.tx(async (tx) => {
     const user = await tx.oneOrNone<{ username: string }>(
       'select username from users where id = $1 for update',
@@ -47,17 +60,15 @@ export const anonymizeUser: APIHandler<'anonymize-user'> = async (
     )
     if (!privateUser) throw new APIError(404, 'Private user not found')
 
-    const update: DataUpdate<'users'> = {
-      ...identity,
-      userDeleted: true,
-      bio: FieldVal.delete(),
-      website: FieldVal.delete(),
-      twitterHandle: FieldVal.delete(),
-      discordHandle: FieldVal.delete(),
-    }
-    // updateUser forwards JSON fields, including deletion operations, to updateData.
-    await updateUser(tx, userId, update as Partial<User>)
-    await updatePrivateUser(tx, userId, { twitchInfo: FieldVal.delete() })
+    // updateUser forwards JSON fields, including deletion operations, to
+    // updateData. Clients hear about the change only once it has committed.
+    await updateUser(tx, userId, update as Partial<User>, { broadcast: false })
+    await updatePrivateUser(
+      tx,
+      userId,
+      { twitchInfo: FieldVal.delete() },
+      { broadcast: false }
+    )
 
     // Remove both recovery emails and all cached identities in the same transaction.
     return scrubUserIdentityCaches(tx, userId, identity, {
@@ -66,6 +77,8 @@ export const anonymizeUser: APIHandler<'anonymize-user'> = async (
     })
   })
 
+  broadcastUpdatedUser({ id: userId, ...(update as Partial<User>) })
+  broadcastUpdatedPrivateUser(userId)
   await trackPublicEvent(auth.uid, 'anonymize user', { userId })
   return {
     result: {

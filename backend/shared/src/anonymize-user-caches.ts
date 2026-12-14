@@ -1,6 +1,5 @@
 import { contractPath } from 'common/contract'
 import { removeUndefinedProps } from 'common/util/object'
-import { RANDOM_STRING_ALPHABET } from 'common/util/random'
 import { chunk, uniq, uniqBy } from 'lodash'
 import { pgp, SupabaseDirectClient } from 'shared/supabase/init'
 import {
@@ -11,13 +10,6 @@ import {
 
 export type UserIdentity = { name: string; username: string; avatarUrl: string }
 type ContractPage = { slug: string; creatorUsername: string }
-
-// The randomString alphabet is alphanumeric, so no character class escaping is needed.
-const deletedUsername = new RegExp(`^deleted_[${RANDOM_STRING_ALPHABET}]{8}$`)
-const deletedName = new RegExp(`^Deleted User [${RANDOM_STRING_ALPHABET}]{4}$`)
-
-export const isAnonymizedIdentity = (username: string, name: string) =>
-  deletedUsername.test(username) && deletedName.test(name)
 
 export const getUserIdentityFields = (update: Partial<UserIdentity>) => ({
   creator: removeUndefinedProps({
