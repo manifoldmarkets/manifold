@@ -133,7 +133,8 @@ beforeAll(async () => {
     create table users (id text primary key, name text, username text, data jsonb);
     create table private_users (id text primary key, data jsonb);
     create table contracts (id text primary key, creator_id text, slug text, data jsonb);
-    create table contract_comments (user_id text, contract_id text, data jsonb);
+    create table contract_comments (user_id text, contract_id text, data jsonb,
+      comment_id text default gen_random_uuid()::text, primary key (contract_id, comment_id));
     create table old_posts (id text primary key, creator_id text, data jsonb);
     create table old_post_comments (user_id text, post_id text, data jsonb);
     create table contract_bets (user_id text, bet_id text primary key, contract_id text, data jsonb);
@@ -146,6 +147,7 @@ beforeAll(async () => {
     create table chart_annotations (creator_id text, creator_name text, creator_username text, creator_avatar_url text);
     create table dashboards (like chart_annotations);
     alter table chart_annotations add column contract_id text, add column thumbnail_url text;
+    alter table dashboards add column slug text;
     create table posts (user_id text, user_name text, user_username text, user_avatar_url text);
   `)
 })
@@ -184,7 +186,7 @@ beforeEach(async () => {
       insert into user_contract_metrics values
         ($1, 'metric-legacy', $8:json), ($1, 'modern', '{"profit":42}');
       insert into chart_annotations values ($1, 'Old', $9, 'old.png', 'annotation', 'old.png');
-      insert into dashboards values ($1, 'Old', $9, 'old.png');
+      insert into dashboards values ($1, 'Old', $9, 'old.png', $1 || '-dash');
       insert into posts values ($1, 'Old', $9, 'old.png');
     `,
         [
@@ -321,7 +323,7 @@ test('scrubs every cache, including partial legacy copies, for this user alone',
     contract_id: 'annotation',
     thumbnail_url: null,
   })
-  expect(after.dashboard).toEqual(columns)
+  expect(after.dashboard).toEqual({ ...columns, slug: 'target-dash' })
   expect(after.post).toEqual({
     user_id: 'target',
     user_name: identity.name,
@@ -334,7 +336,13 @@ test('scrubs every cache, including partial legacy copies, for this user alone',
   const expectedPages = withAliases([...pages, ...extraPages])
   expect(result.pages).toHaveLength(expectedPages.length)
   expect(result.pages).toEqual(expect.arrayContaining(expectedPages))
-  expect(result.postSlugs.sort()).toEqual(['other-post', 'target-post'])
+  expect(result.paths.sort()).toEqual([
+    '/news',
+    '/news/target-dash',
+    '/post/other-post',
+    '/post/target-post',
+    '/target-old/calibration',
+  ])
 })
 
 test('changes legacy bettor fields before renaming authors, including other authors on target bets', async () => {
@@ -547,14 +555,14 @@ test('an endpoint failure clearing email rolls back the profile, private data an
   }
 })
 
-test('deduplicates post pages and keeps going after a failed revalidation', async () => {
+test('deduplicates other pages and keeps going after a failed revalidation', async () => {
   const revalidate = jest.mocked(revalidateStaticProps)
   revalidate.mockRejectedValueOnce(new Error('unavailable'))
   await revalidateUserPages(
-    { pages: [], postSlugs: ['first', 'first', 'second'] },
+    { pages: [], paths: ['/post/first', '/post/first', '/news/second'] },
     1
   )
-  expect(revalidate.mock.calls).toEqual([['/post/first'], ['/post/second']])
+  expect(revalidate.mock.calls).toEqual([['/post/first'], ['/news/second']])
   expect(log.error).toHaveBeenCalledTimes(1)
 })
 
@@ -581,6 +589,13 @@ test('anonymizing an already deleted user rotates the identity and defers revali
   await response.continue()
   expect(revalidateStaticProps).toHaveBeenCalledWith('/post/target-post')
   expect(revalidateStaticProps).toHaveBeenCalledWith('/post/other-post')
+  expect(revalidateStaticProps).toHaveBeenCalledWith('/news/target-dash')
+  expect(revalidateStaticProps).toHaveBeenCalledWith('/news')
+  // Both the username before this anonymize and the one markets stored.
+  expect(revalidateStaticProps).toHaveBeenCalledWith(
+    '/deleted_Ab3dE7gH/calibration'
+  )
+  expect(revalidateStaticProps).toHaveBeenCalledWith('/target-old/calibration')
   expect(revalidateContractStaticProps).toHaveBeenCalledWith(pages[0])
   expect(revalidateContractStaticProps).toHaveBeenCalledWith(pages[1])
   expect(revalidateContractStaticProps).toHaveBeenCalledWith({
@@ -623,17 +638,24 @@ describe('backfill', () => {
   )
 
   test('a second apply writes zero rows and skips the statement-level bets trigger', async () => {
-    await db.exec(
-      `update contract_comments set data = data || '{"bettorUsername":"target-old"}' where user_id = 'target'`
-    )
+    // Another author's reply to a modern target bet is the only cached copy
+    // on the 'modern' market, so only bettor ownership finds that page again.
+    await db.exec(`
+      update contract_comments set data = data || '{"bettorUsername":"target-old"}' where user_id = 'target';
+      insert into contract_comments values
+        ('third', 'modern', '{"betId":"target-modern","bettorUsername":"target-old","bettorName":"Old"}');
+    `)
     const print = jest.spyOn(console, 'log').mockImplementation(() => {})
     const args = ['--apply', '--clear-emails', '--user-ids=target']
     await scrubAnonymizedUserCaches(pg, args)
     expect(print).toHaveBeenLastCalledWith('target', identity.username, {
       ...counts,
+      contract_comments: 2,
       private_users: 1,
     })
     expect(await one('select count(*) as n from bet_updates')).toEqual({ n: 1 })
+    const modernPage = { slug: 'modern', creatorUsername: 'creator' }
+    expect(revalidateContractStaticProps).toHaveBeenCalledWith(modernPage)
     const firstRefresh = jest.mocked(revalidateContractStaticProps).mock.calls
     jest.clearAllMocks()
     await scrubAnonymizedUserCaches(pg, args)
@@ -660,6 +682,7 @@ describe('backfill', () => {
       expect.arrayContaining(retried)
     )
     expect(revalidateContractStaticProps).toHaveBeenCalledTimes(retried.length)
+    expect(revalidateContractStaticProps).toHaveBeenCalledWith(modernPage)
   })
 
   test('apply reuses the stored identity, only clears email on request, and leaves no differences', async () => {
@@ -678,6 +701,7 @@ describe('backfill', () => {
     expect(revalidateContractStaticProps).toHaveBeenCalledTimes(11)
     expect(revalidateStaticProps).toHaveBeenCalledWith('/post/target-post')
     expect(revalidateStaticProps).toHaveBeenCalledWith('/post/other-post')
+    expect(revalidateStaticProps).toHaveBeenCalledWith('/news/target-dash')
     expect(print).toHaveBeenCalledWith('target', identity.username, {
       ...counts,
       private_users: 0,

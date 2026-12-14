@@ -43,30 +43,30 @@ export const getIdentityCachePredicates = (
     bettorName: identity.name,
     bettorUsername: identity.username,
   }
-  // Ownership evidence in order of strength: bettorId, then the bet's owner,
-  // then (legacy comments with neither) the commenter's own username. A
-  // weaker signal never overrides a stronger one that names someone else.
-  // The subquery qualifies contract_comments.data: contract_bets has a data
-  // column too, which an unqualified reference would resolve to.
-  const bettorDiff = pgp.as.format(
-    `(data ? 'bettorUsername' or data ? 'bettorName') and not data @> $2:json and (
-       data->>'bettorId' = $1
-       or (data->>'bettorId' is null and (
-         data->>'betId' in (select bet_id from contract_bets where user_id = $1)
-         or (user_id = $1 and data->>'bettorUsername' = data->>'userUsername'
-           and not exists (
-             select 1 from contract_bets b
-             where b.bet_id = contract_comments.data->>'betId' and b.user_id <> $1
-           ))
-       ))
-     )`,
-    [userId, bettor]
+  // Ownership evidence in order of strength: bettorId, then the bet's owner
+  // (a primary key lookup), then (legacy comments with neither) the
+  // commenter's own username. A weaker signal never overrides a stronger one
+  // that names someone else. The subquery qualifies contract_comments.data:
+  // contract_bets has a data column too, which an unqualified reference
+  // would resolve to.
+  const bettorOwned = pgp.as.format(
+    `(data ? 'bettorUsername' or data ? 'bettorName') and coalesce(
+       data->>'bettorId',
+       (select b.user_id from contract_bets b
+        where b.bet_id = contract_comments.data->>'betId'),
+       case when data->>'bettorUsername' = data->>'userUsername' then user_id end
+     ) = $1`,
+    [userId]
   )
+  const bettorDiff = pgp.as.format(`$1:raw and not data @> $2:json`, [
+    bettorOwned,
+    bettor,
+  ])
   const legacyDiff = pgp.as.format(
     `user_id = $1 and data ?| $2::text[] and not data @> $3:json`,
     [userId, Object.keys(user), user]
   )
-  return { bettor, bettorDiff, legacyDiff }
+  return { bettor, bettorOwned, bettorDiff, legacyDiff }
 }
 
 // Profile edits can change just one field. Leave omitted fields untouched.
@@ -121,22 +121,40 @@ export const scrubUserIdentityCaches = (
       [userId]
     )
     const { user: fields } = getUserIdentityFields(identity)
-    const { bettor, bettorDiff, legacyDiff } = getIdentityCachePredicates(
-      userId,
-      identity
-    )
+    const { bettor, bettorOwned, bettorDiff, legacyDiff } =
+      getIdentityCachePredicates(userId, identity)
     type MarketRow = { contract_id: string }
 
+    // contract_comments has no index on the bettor keys, so scan it once for
+    // every copy of this user's bettor fields. Pages come from all of them,
+    // so a rerun refreshes the same pages; only stale rows are rewritten.
     // Legacy own bets are identifiable by the old author username only until
     // the rename. Count rows needing both changes just once in contract_comments.
-    const bettorComments = await tx.manyOrNone<
-      MarketRow & { alsoRenamed: boolean }
+    const bettorRows = await tx.manyOrNone<
+      MarketRow & { comment_id: string; stale: boolean }
     >(
-      `update contract_comments set data = data || $1:json
-       where $2:raw
-       returning contract_id, (user_id = $3 and not data @> $4:json) as "alsoRenamed"`,
-      [bettor, bettorDiff, userId, fields]
+      `select contract_id, comment_id, not data @> $2:json as stale
+       from contract_comments where $1:raw`,
+      [bettorOwned, bettor]
     )
+    const stale = bettorRows.filter((row) => row.stale)
+    const bettorComments =
+      stale.length === 0
+        ? []
+        : await tx.manyOrNone<{ alsoRenamed: boolean }>(
+            `update contract_comments set data = data || $1:json
+             where (contract_id, comment_id) in (select * from unnest($2::text[], $3::text[]))
+               and $4:raw
+             returning (user_id = $5 and not data @> $6:json) as "alsoRenamed"`,
+            [
+              bettor,
+              stale.map((row) => row.contract_id),
+              stale.map((row) => row.comment_id),
+              bettorDiff,
+              userId,
+              fields,
+            ]
+          )
     const renamed = await updateUserDenormalizedFields(tx, userId, identity)
     const { rowCount: old_post_comments } = await tx.result(
       `update old_post_comments set data = data || $2:json
@@ -202,7 +220,7 @@ export const scrubUserIdentityCaches = (
     // Pages are listed from the rows that carry this user's identity now, not
     // only the rows this run changed, so rerunning after a failed page refresh
     // refreshes the same pages again.
-    const bettorContractIds = uniq(bettorComments.map((row) => row.contract_id))
+    const bettorContractIds = uniq(bettorRows.map((row) => row.contract_id))
     const affected = await tx.manyOrNone<ContractPage>(
       `select slug, data->>'creatorUsername' as "creatorUsername"
        from contracts
@@ -223,6 +241,26 @@ export const scrubUserIdentityCaches = (
          and data->>'slug' <> ''`,
       [userId]
     )
+    // Successful dashboard pages are cached until refreshed.
+    const dashboardPages = await tx.manyOrNone<{ slug: string }>(
+      `select slug from dashboards where creator_id = $1 and slug is not null`,
+      [userId]
+    )
+    // The calibration page under an old username keeps the full profile
+    // until it is refreshed.
+    const oldUsernames = uniq([
+      opts.previousUsername,
+      ...created.map(({ creatorUsername }) => creatorUsername),
+    ]).filter(
+      (username): username is string =>
+        !!username && username !== identity.username
+    )
+    const paths = uniq([
+      ...postPages.map(({ slug }) => `/post/${slug}`),
+      ...dashboardPages.map(({ slug }) => `/news/${slug}`),
+      ...(dashboardPages.length > 0 ? ['/news'] : []),
+      ...oldUsernames.map((username) => `/${username}/calibration`),
+    ])
     const pages = created.flatMap(({ slug, creatorUsername }) =>
       [identity.username, creatorUsername, opts.previousUsername]
         .filter((username): username is string => !!username)
@@ -248,7 +286,7 @@ export const scrubUserIdentityCaches = (
         private_users,
       },
       pages: uniqBy([...pages, ...affected, ...aliases], contractPath),
-      postSlugs: postPages.map(({ slug }) => slug),
+      paths,
     }
   })
 
@@ -281,13 +319,13 @@ export const revalidateContractPages = (
   )
 
 export const revalidateUserPages = async (
-  { pages, postSlugs }: { pages: ContractPage[]; postSlugs: string[] },
+  { pages, paths }: { pages: ContractPage[]; paths: string[] },
   concurrency = 5
 ) => {
   await revalidateContractPages(pages, concurrency)
   await revalidatePages(
-    uniq(postSlugs).map((slug) => ({ slug })),
-    ({ slug }) => revalidateStaticProps(`/post/${slug}`),
+    uniq(paths).map((slug) => ({ slug })),
+    ({ slug }) => revalidateStaticProps(slug),
     concurrency
   )
 }
