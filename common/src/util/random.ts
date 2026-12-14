@@ -1,4 +1,5 @@
 const a = 'useandom26T198340PX75pxJACKVERYMINDBUSHWOLFGQZbfghjklqvwyzrict'
+export const RANDOM_STRING_ALPHABET = a
 export const nanoid = (e = 21) => {
   let t = ''
   const r = crypto.getRandomValues(new Uint8Array(e))

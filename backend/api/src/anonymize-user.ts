@@ -1,3 +1,7 @@
+import {
+  revalidateContractPages,
+  scrubUserIdentityCaches,
+} from 'shared/anonymize-user-caches'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
 import { updatePrivateUser, updateUser } from 'shared/supabase/users'
 import { getPrivateUser, getUser } from 'shared/utils'
@@ -25,13 +29,14 @@ export const anonymizeUser: APIHandler<'anonymize-user'> = async (
   const pg = createSupabaseDirectClient()
 
   // Get the user to verify they exist
-  const user = await getUser(userId)
+  const user = await getUser(userId, pg)
   if (!user) {
     throw new APIError(404, 'User not found')
   }
+  const previousUsername = user.username
 
   // Get private user info
-  const privateUser = await getPrivateUser(userId)
+  const privateUser = await getPrivateUser(userId, pg)
   if (!privateUser) {
     throw new APIError(404, 'Private user not found')
   }
@@ -39,16 +44,16 @@ export const anonymizeUser: APIHandler<'anonymize-user'> = async (
   // Track the anonymize action
   await trackPublicEvent(auth.uid, 'anonymize user', { userId })
 
-  // Generate randomized username
-  const randomUsername = `deleted_${randomString(8)}`
-  const randomName = `Deleted User ${randomString(4)}`
+  const identity = {
+    username: `deleted_${randomString(8)}`,
+    name: `Deleted User ${randomString(4)}`,
+    avatarUrl: '',
+  }
 
   // Update public user data - remove all identifying information.
   // updateUser handles name/username as top-level columns automatically.
   await updateUser(pg, userId, {
-    name: randomName,
-    username: randomUsername,
-    avatarUrl: '',
+    ...identity,
     userDeleted: true,
     bio: FieldVal.delete(),
     website: FieldVal.delete(),
@@ -56,16 +61,22 @@ export const anonymizeUser: APIHandler<'anonymize-user'> = async (
     discordHandle: FieldVal.delete(),
   } as any)
 
-  // Update private user data - remove identifying information
   await updatePrivateUser(pg, userId, {
     twitchInfo: FieldVal.delete(),
-    // Keep email/old_e_mail for potential account recovery
-    // but admins can manually delete these via Supabase if needed
+  })
+
+  // Anonymization also removes both recovery email fields in the cache transaction.
+  const { pages } = await scrubUserIdentityCaches(pg, userId, identity, {
+    clearEmail: true,
+    previousUsername,
   })
 
   return {
-    success: true,
-    newUsername: randomUsername,
-    newName: randomName,
+    result: {
+      success: true,
+      newUsername: identity.username,
+      newName: identity.name,
+    },
+    continue: async () => revalidateContractPages(pages),
   }
 }
