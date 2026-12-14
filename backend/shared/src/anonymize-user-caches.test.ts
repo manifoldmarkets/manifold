@@ -1,20 +1,19 @@
 import { PGlite } from '@electric-sql/pglite'
 import { anonymizeUser } from 'api/anonymize-user'
 import { ENV_CONFIG } from 'common/envs/constants'
-import { PrivateUser, User } from 'common/user'
 import * as random from 'common/util/random'
 import {
   isAnonymizedIdentity,
   revalidateContractPages,
+  revalidateUserPages,
   scrubUserIdentityCaches,
   updateUserDenormalizedFields,
 } from './anonymize-user-caches'
 import { createSupabaseDirectClient, pgp } from './supabase/init'
 import {
-  getPrivateUser,
-  getUser,
   log,
   revalidateContractStaticProps,
+  revalidateStaticProps,
 } from './utils'
 import { scrubAnonymizedUserCaches } from '../../scripts/scrub-anonymized-user-caches'
 
@@ -24,10 +23,9 @@ jest.mock('./supabase/init', () => ({
   createSupabaseDirectClient: jest.fn(),
 }))
 jest.mock('./utils', () => ({
-  getUser: jest.fn(),
-  getPrivateUser: jest.fn(),
   log: Object.assign(jest.fn(), { error: jest.fn() }),
   revalidateContractStaticProps: jest.fn(),
+  revalidateStaticProps: jest.fn(),
 }))
 jest.mock('./analytics', () => ({ trackPublicEvent: jest.fn() }))
 jest.mock('./websockets/helpers', () => ({
@@ -103,12 +101,18 @@ const counts = {
   contracts: 1,
   contract_comments: 1,
   old_posts: 1,
+  old_post_comments: 1,
   contract_bets: 1,
   user_contract_metrics: 1,
   chart_annotations: 1,
   dashboards: 1,
   posts: 1,
 }
+const extraMarkets = ['bet-legacy', 'metric-legacy', 'annotation']
+const extraPages = extraMarkets.map((slug) => ({
+  slug,
+  creatorUsername: 'creator',
+}))
 const pages = [
   { slug: 'target-market', creatorUsername: 'target-old' },
   { slug: 'target-market', creatorUsername: identity.username },
@@ -122,11 +126,18 @@ beforeAll(async () => {
     create table private_users (id text primary key, data jsonb);
     create table contracts (id text primary key, creator_id text, slug text, data jsonb);
     create table contract_comments (user_id text, contract_id text, data jsonb);
-    create table old_posts (creator_id text, data jsonb);
-    create table contract_bets (user_id text, bet_id text, data jsonb);
+    create table old_posts (id text primary key, creator_id text, data jsonb);
+    create table old_post_comments (user_id text, post_id text, data jsonb);
+    create table contract_bets (user_id text, bet_id text primary key, contract_id text, data jsonb);
+    create table bet_updates (n int);
+    create function record_update() returns trigger language plpgsql as $$
+      begin insert into bet_updates values (1); return null; end $$;
+    create trigger bets_updated after update on contract_bets
+      for each statement execute function record_update();
     create table user_contract_metrics (user_id text, contract_id text, data jsonb);
     create table chart_annotations (creator_id text, creator_name text, creator_username text, creator_avatar_url text);
     create table dashboards (like chart_annotations);
+    alter table chart_annotations add column contract_id text, add column thumbnail_url text;
     create table posts (user_id text, user_name text, user_username text, user_avatar_url text);
   `)
 })
@@ -139,12 +150,16 @@ beforeEach(async () => {
   jest.clearAllMocks()
   jest.mocked(createSupabaseDirectClient).mockReturnValue(pg)
   await db.exec(`
-    truncate users, private_users, contracts, contract_comments, old_posts,
+    truncate users, private_users, contracts, contract_comments, old_posts, old_post_comments, bet_updates,
       contract_bets, user_contract_metrics, chart_annotations, dashboards, posts;
     insert into users values
       ('target', 'Deleted User uPRQ', 'deleted_9ISg0td6', '{"userDeleted":true,"avatarUrl":""}'),
       ('other', 'Deleted User cN0y', 'deleted_phl0uzdE', '{"userDeleted":false}'),
-      ('real', 'deleted_cat', 'deleted_cat', '{"userDeleted":true}');
+      ('real', 'deleted_cat', 'deleted_cat', '{"userDeleted":true}'),
+      ('avatar', 'Deleted User Z4kJ', 'deleted_1abCD7Tx', '{"userDeleted":true,"avatarUrl":"kept.png"}');
+    insert into contracts
+      select slug, 'creator', slug, '{"creatorUsername":"creator"}'::jsonb
+      from unnest(array['bet-legacy','metric-legacy','annotation','modern','bettor','unrelated']) as slug;
   `)
   for (const id of ['target', 'other']) {
     const old = id + '-old'
@@ -153,13 +168,14 @@ beforeEach(async () => {
         `
       insert into private_users values ($1, $2:json);
       insert into contracts values ($1, $1, $3, $4:json);
-      insert into old_posts values ($1, $4:json);
+      insert into old_posts values ($1, $1, $4:json::jsonb || jsonb_build_object('slug', $1 || '-post'));
+      insert into old_post_comments values ($1, $5, $6:json);
       insert into contract_comments values ($1, $5, $6:json);
       insert into contract_bets values
-        ($1, 'legacy', $7:json), ($1, 'modern', '{"amount":8}');
+        ($1, $1 || '-legacy', 'bet-legacy', $7:json), ($1, $1 || '-modern', 'modern', '{"amount":8}');
       insert into user_contract_metrics values
-        ($1, 'legacy', $8:json), ($1, 'modern', '{"profit":42}');
-      insert into chart_annotations values ($1, 'Old', $9, 'old.png');
+        ($1, 'metric-legacy', $8:json), ($1, 'modern', '{"profit":42}');
+      insert into chart_annotations values ($1, 'Old', $9, 'old.png', 'annotation', 'old.png');
       insert into dashboards values ($1, 'Old', $9, 'old.png');
       insert into posts values ($1, 'Old', $9, 'old.png');
     `,
@@ -207,16 +223,19 @@ const stored = async (id: string) => ({
     id,
   ]),
   oldPost: await one('select * from old_posts where creator_id = $1', [id]),
+  postComment: await one('select * from old_post_comments where user_id = $1', [
+    id,
+  ]),
   bet: await one(
-    "select * from contract_bets where user_id = $1 and bet_id = 'legacy'",
+    "select * from contract_bets where user_id = $1 and contract_id = 'bet-legacy'",
     [id]
   ),
   modernBet: await one(
-    "select * from contract_bets where user_id = $1 and bet_id = 'modern'",
+    "select * from contract_bets where user_id = $1 and contract_id = 'modern'",
     [id]
   ),
   metric: await one(
-    "select * from user_contract_metrics where user_id = $1 and contract_id = 'legacy'",
+    "select * from user_contract_metrics where user_id = $1 and contract_id = 'metric-legacy'",
     [id]
   ),
   modernMetric: await one(
@@ -248,7 +267,7 @@ test('a partial rename only merges defined fields on the three original tables',
   expect(await stored('target')).toEqual({
     ...before,
     contract: { ...before.contract, data },
-    oldPost: { ...before.oldPost, data },
+    oldPost: { ...before.oldPost, data: { ...data, slug: 'target-post' } },
     comment: {
       ...before.comment,
       data: {
@@ -274,7 +293,12 @@ test('scrubs every cache, including partial legacy copies, for this user alone',
   expect(after.modernBet).toEqual(before.modernBet)
   expect(after.modernMetric).toEqual(before.modernMetric)
   expect(after.contract.data).toEqual({ ...creator, keep: true })
-  expect(after.oldPost.data).toEqual({ ...creator, keep: true })
+  expect(after.oldPost.data).toEqual({
+    ...creator,
+    keep: true,
+    slug: 'target-post',
+  })
+  expect(after.postComment.data).toEqual({ ...author, keep: true })
   expect(after.comment.data).toEqual({ ...author, keep: true })
   expect(after.bet.data).toEqual({
     ...author,
@@ -284,7 +308,11 @@ test('scrubs every cache, including partial legacy copies, for this user alone',
     isAutoRedemption: false,
   })
   expect(after.metric.data).toEqual({ ...author, profit: 3 })
-  expect(after.annotation).toEqual(columns)
+  expect(after.annotation).toEqual({
+    ...columns,
+    contract_id: 'annotation',
+    thumbnail_url: null,
+  })
   expect(after.dashboard).toEqual(columns)
   expect(after.post).toEqual({
     user_id: 'target',
@@ -295,8 +323,90 @@ test('scrubs every cache, including partial legacy copies, for this user alone',
   expect(after.user).toEqual(before.user)
   expect(after.privateUser.data).toEqual({ keep: true })
   expect(result.counts).toEqual({ ...counts, private_users: 1 })
-  expect(result.pages).toHaveLength(3)
-  expect(result.pages).toEqual(expect.arrayContaining(pages))
+  expect(result.pages).toHaveLength(pages.length + extraPages.length)
+  expect(result.pages).toEqual(
+    expect.arrayContaining([...pages, ...extraPages])
+  )
+  expect(result.postSlugs.sort()).toEqual(['other-post', 'target-post'])
+})
+
+test('changes legacy bettor fields before renaming authors, including other authors on target bets', async () => {
+  await db.exec(`
+    update contract_comments set data = data || '{"bettorName":"Old","bettorUsername":"target-old"}'
+      where user_id = 'target';
+    insert into contract_bets values ('third', 'third-bet', 'unrelated', '{}');
+    insert into contract_comments values
+      ('reader', 'bettor', '{"betId":"target-modern","bettorUsername":"earlier","userName":"Reader"}'),
+      ('by-id', 'bettor', '{"bettorId":"target","bettorUsername":"different"}'),
+      ('third-party', 'unrelated', '{"betId":"third-bet","bettorUsername":"third","bettorName":"Third"}'),
+      ('no-cache', 'unrelated', '{"bettorId":"target"}'),
+      ('target', 'other', '{"userUsername":"target-old","bettorUsername":"third","bettorName":"Third","betId":"third-bet"}');
+  `)
+  const print = jest.spyOn(console, 'log').mockImplementation(() => {})
+  await scrubAnonymizedUserCaches(pg, [])
+  expect(print).toHaveBeenLastCalledWith(
+    'target',
+    identity.username,
+    expect.objectContaining({ contract_comments: 4 })
+  )
+  const { counts, pages } = await scrubUserIdentityCaches(
+    pg,
+    'target',
+    identity,
+    { clearEmail: false }
+  )
+  const bettor = {
+    bettorName: identity.name,
+    bettorUsername: identity.username,
+  }
+  const { rows } = await query('select user_id, data from contract_comments')
+  expect(rows).toEqual(
+    expect.arrayContaining([
+      { user_id: 'target', data: { ...author, ...bettor, keep: true } },
+      {
+        user_id: 'reader',
+        data: { ...bettor, betId: 'target-modern', userName: 'Reader' },
+      },
+      { user_id: 'by-id', data: { ...bettor, bettorId: 'target' } },
+      {
+        user_id: 'third-party',
+        data: {
+          betId: 'third-bet',
+          bettorUsername: 'third',
+          bettorName: 'Third',
+        },
+      },
+      { user_id: 'no-cache', data: { bettorId: 'target' } },
+      {
+        user_id: 'target',
+        data: {
+          ...author,
+          betId: 'third-bet',
+          bettorUsername: 'third',
+          bettorName: 'Third',
+        },
+      },
+    ])
+  )
+  expect(counts.contract_comments).toBe(4)
+  expect(pages.filter((p) => p.slug === 'bettor')).toEqual([
+    { slug: 'bettor', creatorUsername: 'creator' },
+  ])
+  expect(pages.some((p) => ['unrelated', 'modern'].includes(p.slug))).toBe(
+    false
+  )
+})
+
+test('leaves a custom annotation thumbnail intact when clearing the avatar', async () => {
+  await db.exec(
+    "update chart_annotations set thumbnail_url = 'article.png' where creator_id = 'target'"
+  )
+  await scrubUserIdentityCaches(pg, 'target', identity, { clearEmail: false })
+  expect((await stored('target')).annotation).toEqual({
+    ...columns,
+    contract_id: 'annotation',
+    thumbnail_url: 'article.png',
+  })
 })
 
 test('preserves both addresses without clearEmail and refreshes the previous and stored usernames', async () => {
@@ -372,20 +482,50 @@ test('revalidates distinct paths with limited concurrency and continues after fa
   revalidate.mockReset()
 })
 
-test('anonymizing an already deleted user rotates the identity and defers revalidation', async () => {
-  jest
-    .mocked(getUser)
-    .mockResolvedValue({ id: 'target', ...identity, userDeleted: true } as User)
-  jest.mocked(getPrivateUser).mockResolvedValue({ id: 'target' } as PrivateUser)
+const anonymizeTarget = () => {
   jest
     .spyOn(random, 'randomString')
     .mockReturnValueOnce('abcdefgh')
     .mockReturnValueOnce('ABCD')
-  const response = await anonymizeUser(
+  return anonymizeUser(
     { userId: 'target' },
     { uid: ENV_CONFIG.adminIds[0] } as Parameters<typeof anonymizeUser>[1],
     {} as Parameters<typeof anonymizeUser>[2]
   )
+}
+
+test('an endpoint failure clearing email rolls back the profile, private data and every cache', async () => {
+  await db.exec(`
+    update users set name = 'Old', username = 'target-old', data = '{"avatarUrl":"old.png","bio":"bio"}'
+      where id = 'target';
+    update private_users set data = data || '{"twitchInfo":{"id":"old"}}' where id = 'target';
+    update contract_comments set data = data || '{"bettorUsername":"target-old"}' where user_id = 'target';
+    alter table private_users add constraint keep_email check (data ? 'email');
+  `)
+  try {
+    const before = await stored('target')
+    await expect(anonymizeTarget()).rejects.toThrow('keep_email')
+    expect(await stored('target')).toEqual(before)
+    expect(revalidateContractStaticProps).not.toHaveBeenCalled()
+    expect(revalidateStaticProps).not.toHaveBeenCalled()
+  } finally {
+    await db.exec('alter table private_users drop constraint keep_email')
+  }
+})
+
+test('deduplicates post pages and keeps going after a failed revalidation', async () => {
+  const revalidate = jest.mocked(revalidateStaticProps)
+  revalidate.mockRejectedValueOnce(new Error('unavailable'))
+  await revalidateUserPages(
+    { pages: [], postSlugs: ['first', 'first', 'second'] },
+    1
+  )
+  expect(revalidate.mock.calls).toEqual([['/post/first'], ['/post/second']])
+  expect(log.error).toHaveBeenCalledTimes(1)
+})
+
+test('anonymizing an already deleted user rotates the identity and defers revalidation', async () => {
+  const response = await anonymizeTarget()
   if (!('continue' in response)) throw new Error('Missing continuation')
   expect(response.result).toEqual({
     success: true,
@@ -403,7 +543,11 @@ test('anonymizing an already deleted user rotates the identity and defers revali
     userUsername: response.result.newUsername,
   })
   expect(revalidateContractStaticProps).not.toHaveBeenCalled()
+  expect(revalidateStaticProps).not.toHaveBeenCalled()
   await response.continue()
+  expect(revalidateStaticProps).toHaveBeenCalledWith('/post/target-post')
+  expect(revalidateStaticProps).toHaveBeenCalledWith('/post/other-post')
+  expect(revalidateContractStaticProps).toHaveBeenCalledWith(pages[0])
   expect(revalidateContractStaticProps).toHaveBeenCalledWith(pages[1])
   expect(revalidateContractStaticProps).toHaveBeenCalledWith({
     slug: 'target-market',
@@ -428,7 +572,9 @@ describe('backfill', () => {
   })
 
   test.each([
-    ['--clear-emails'],
+    ['--clear-emails', '--user-ids=target'],
+    ['--apply', '--clear-emails'],
+    ['--apply', '--user-ids=target,avatar'],
     ['--apply', '--user-ids='],
     ['--apply', '--user-ids=target,missing'],
     ['--apply', '--user-ids=target,other'],
@@ -442,11 +588,35 @@ describe('backfill', () => {
     }
   )
 
+  test('a second apply writes zero rows and skips the statement-level bets trigger', async () => {
+    await db.exec(
+      `update contract_comments set data = data || '{"bettorUsername":"target-old"}' where user_id = 'target'`
+    )
+    const print = jest.spyOn(console, 'log').mockImplementation(() => {})
+    const args = ['--apply', '--clear-emails', '--user-ids=target']
+    await scrubAnonymizedUserCaches(pg, args)
+    expect(print).toHaveBeenLastCalledWith('target', identity.username, {
+      ...counts,
+      private_users: 1,
+    })
+    expect(await one('select count(*) as n from bet_updates')).toEqual({ n: 1 })
+    jest.clearAllMocks()
+    await scrubAnonymizedUserCaches(pg, args)
+    expect(print).toHaveBeenLastCalledWith(
+      'target',
+      identity.username,
+      Object.fromEntries(
+        [...Object.keys(counts), 'private_users'].map((key) => [key, 0])
+      )
+    )
+    expect(await one('select count(*) as n from bet_updates')).toEqual({ n: 1 })
+    expect(revalidateContractStaticProps).toHaveBeenCalledTimes(2)
+    for (const page of extraPages)
+      expect(revalidateContractStaticProps).not.toHaveBeenCalledWith(page)
+  })
+
   test('apply reuses the stored identity, only clears email on request, and leaves no differences', async () => {
     const print = jest.spyOn(console, 'log').mockImplementation(() => {})
-    await db.exec(
-      `update users set data = data || '{"avatarUrl":"current.png"}' where id = 'target'`
-    )
     const before = await stored('target')
     await scrubAnonymizedUserCaches(pg, ['--apply', '--user-ids=target'])
     const after = await stored('target')
@@ -455,20 +625,27 @@ describe('backfill', () => {
     expect(after.metric.data).toEqual({
       ...author,
       profit: 3,
-      userAvatarUrl: 'current.png',
+      userAvatarUrl: '',
     })
-    expect(revalidateContractStaticProps).toHaveBeenCalledTimes(3)
+    expect(revalidateContractStaticProps).toHaveBeenCalledTimes(6)
+    expect(revalidateStaticProps).toHaveBeenCalledWith('/post/target-post')
+    expect(revalidateStaticProps).toHaveBeenCalledWith('/post/other-post')
     expect(print).toHaveBeenCalledWith('target', identity.username, {
       ...counts,
       private_users: 0,
     })
-    await scrubAnonymizedUserCaches(pg, ['--apply', '--clear-emails'])
+    await scrubAnonymizedUserCaches(pg, [
+      '--apply',
+      '--clear-emails',
+      '--user-ids=target',
+    ])
     expect((await stored('target')).privateUser.data).toEqual({ keep: true })
     await scrubAnonymizedUserCaches(pg, [])
     expect(print).toHaveBeenLastCalledWith('target', identity.username, {
       contracts: 0,
       contract_comments: 0,
       old_posts: 0,
+      old_post_comments: 0,
       contract_bets: 0,
       user_contract_metrics: 0,
       chart_annotations: 0,

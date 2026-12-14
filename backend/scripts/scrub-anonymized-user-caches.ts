@@ -1,11 +1,12 @@
 // Dry run by default. Use --user-ids=a,b to restrict the run, --apply to
-// write, and --apply --clear-emails to also remove recovery email fields.
+// write, and --apply --user-ids=a,b --clear-emails to remove recovery emails.
 import { uniq } from 'lodash'
 import { parseArgs } from 'node:util'
 import {
+  getIdentityCachePredicates,
   getUserIdentityFields,
   isAnonymizedIdentity,
-  revalidateContractPages,
+  revalidateUserPages,
   scrubUserIdentityCaches,
   UserIdentity,
 } from 'shared/anonymize-user-caches'
@@ -17,19 +18,20 @@ type Candidate = UserIdentity & { id: string }
 const preview = (pg: SupabaseDirectClient, candidate: Candidate) => {
   const { id, name, username, avatarUrl } = candidate
   const { creator, user } = getUserIdentityFields(candidate)
+  const { bettorDiff, legacyDiff } = getIdentityCachePredicates(id, candidate)
   // Compare only the fields the scrub writes. Never load either address.
   return pg.one(
     `select
        (select count(*) from contracts
         where creator_id = $1 and not data @> $2:json) as contracts,
        (select count(*) from contract_comments
-        where user_id = $1 and not data @> $3:json) as contract_comments,
+        where (user_id = $1 and not data @> $3:json) or ($4:raw)) as contract_comments,
        (select count(*) from old_posts
         where creator_id = $1 and not data @> $2:json) as old_posts,
-       (select count(*) from contract_bets
-        where user_id = $1 and data ?| $4::text[] and not data @> $3:json) as contract_bets,
-       (select count(*) from user_contract_metrics
-        where user_id = $1 and data ?| $4::text[] and not data @> $3:json) as user_contract_metrics,
+       (select count(*) from old_post_comments
+        where user_id = $1 and not data @> $3:json) as old_post_comments,
+       (select count(*) from contract_bets where $8:raw) as contract_bets,
+       (select count(*) from user_contract_metrics where $8:raw) as user_contract_metrics,
        (select count(*) from chart_annotations
         where creator_id = $1 and (creator_name, creator_username, creator_avatar_url)
           is distinct from ($5, $6, $7)) as chart_annotations,
@@ -43,7 +45,7 @@ const preview = (pg: SupabaseDirectClient, candidate: Candidate) => {
          then 'yes' else 'no' end as email,
        case when exists (select 1 from private_users where id = $1 and data ? 'old_e_mail')
          then 'yes' else 'no' end as old_e_mail`,
-    [id, creator, user, Object.keys(user), name, username, avatarUrl]
+    [id, creator, user, bettorDiff, name, username, avatarUrl, legacyDiff]
   )
 }
 
@@ -71,11 +73,13 @@ export const scrubAnonymizedUserCaches = async (
       )
     : null
   if (ids?.includes('')) throw new Error('Empty id in --user-ids')
+  if (clearEmail && !ids) throw new Error('--clear-emails requires --user-ids')
 
   const candidates = await pg.manyOrNone<Candidate>(
     `select id, name, username, coalesce(data->>'avatarUrl', '') as "avatarUrl"
      from users
      where username like $1 and (data->>'userDeleted')::boolean
+       and coalesce(data->>'avatarUrl', '') = ''
        and ($2::text[] is null or id = any($2::text[]))
      order by id`,
     ['deleted\\_%', ids]
@@ -86,7 +90,7 @@ export const scrubAnonymizedUserCaches = async (
   // Validate the entire list before writing anything, including missing ids.
   if (ids && users.length !== ids.length)
     throw new Error(
-      'Every requested id must belong to an anonymized, deleted user.'
+      'Every requested id must belong to an anonymized, deleted user with a blank avatar.'
     )
 
   console.log(
@@ -101,7 +105,7 @@ export const scrubAnonymizedUserCaches = async (
       continue
     }
 
-    const { counts, pages } = await pg.tx(async (tx) => {
+    const affected = await pg.tx(async (tx) => {
       // Earlier users' revalidations can take time. Refuse to write a stale
       // identity if this account was restored or renamed in the meantime.
       const unchanged = await tx.oneOrNone(
@@ -115,8 +119,8 @@ export const scrubAnonymizedUserCaches = async (
         throw new Error(`User ${id} changed since selection. Stopping.`)
       return scrubUserIdentityCaches(tx, id, user, { clearEmail })
     })
-    console.log(id, username, counts)
-    await revalidateContractPages(pages)
+    console.log(id, username, affected.counts)
+    await revalidateUserPages(affected)
   }
 }
 
