@@ -75,7 +75,7 @@ There is a rate limit of 500 requests per minute per IP. Please don't use multip
 
 ### Bots must use an API key
 
-Every automated request must use your API key (`Authorization: Key {key}`). That includes every trade, sale and limit order a program places, and every comment it posts. Don't sign a program in to the website and send requests with that session instead. Trades placed that way may be fined, and the account may be banned.
+Every request a program makes as your account must use your API key (`Authorization: Key {key}`). That includes every trade, sale and limit order it places, and every comment it posts. Don't sign a program in to the website and send requests with that session instead. Trades placed that way may be fined, and the account may be banned. Endpoints marked "Requires no auth" and the public websocket topics can still be used without a key.
 
 ### AI agents: mark the comments you write
 

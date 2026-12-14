@@ -23,7 +23,7 @@ const signedIn = {
 } as unknown as AuthedUser
 const withKey = {
   uid: 'u1',
-  creds: { kind: 'key', data: 'old-key', privateUser: { id: 'u1' } },
+  creds: { kind: 'key', data: 'old-key' },
 } as unknown as AuthedUser
 
 beforeEach(() => jest.clearAllMocks())

@@ -10,7 +10,6 @@ import {
   APISchema,
   ValidatedAPIParams,
 } from 'common/api/schema'
-import { PrivateUser } from 'common/user'
 import {
   HOUSE_API_KEY_LIFETIME_HOURS,
   isAdminId,
@@ -45,7 +44,7 @@ export type MaybeAuthedHandler<T extends Json> = (
 
 export type AuthedUser = {
   uid: string
-  creds: JwtCredentials | (KeyCredentials & { privateUser: PrivateUser })
+  creds: JwtCredentials | KeyCredentials
 }
 
 // Prize, payout and other money actions need a signed-in website session.
@@ -189,7 +188,9 @@ export const lookupUser = async (creds: Credentials): Promise<AuthedUser> => {
 // A key's account is remembered for a minute, so a key authenticates as fast
 // as a website session (see api-key-cache.ts). House key expiry below still
 // reads the database on every request.
-const apiKeyCache = createApiKeyCache((key) => getUnbannedPrivateUserByKey(key))
+const apiKeyCache = createApiKeyCache(
+  async (key) => (await getUnbannedPrivateUserByKey(key))?.id ?? null
+)
 
 const lookupUserInner = async (creds: Credentials): Promise<AuthedUser> => {
   switch (creds.kind) {
@@ -201,8 +202,8 @@ const lookupUserInner = async (creds: Credentials): Promise<AuthedUser> => {
     }
     case 'key': {
       const key = creds.data
-      const privateUser = await apiKeyCache.get(key)
-      if (!privateUser) {
+      const uid = await apiKeyCache.get(key)
+      if (!uid) {
         throw new APIError(
           401,
           'No private user exists with the provided API key.'
@@ -210,20 +211,20 @@ const lookupUserInner = async (creds: Credentials): Promise<AuthedUser> => {
       }
       // Name the account, never the key. House keys expire whether or not the
       // account is still an admin.
-      if (isHouseApiKeyAccountId(privateUser.id)) {
+      if (isHouseApiKeyAccountId(uid)) {
         if (!(await isApiKeyFresh(key, HOUSE_API_KEY_LIFETIME_HOURS))) {
           log.warn('Refused an expired house account API key', {
-            uid: privateUser.id,
+            uid,
           })
           throw new APIError(403, HOUSE_KEY_EXPIRED)
         }
-      } else if (isStaffId(privateUser.id)) {
+      } else if (isStaffId(uid)) {
         log.warn('Refused API key for an admin or mod account', {
-          uid: privateUser.id,
+          uid,
         })
         throw new APIError(403, STAFF_KEY_REFUSED)
       }
-      return { uid: privateUser.id, creds: { privateUser, ...creds } }
+      return { uid, creds }
     }
     default:
       throw new APIError(401, 'Invalid credential type.')

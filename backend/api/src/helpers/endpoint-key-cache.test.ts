@@ -63,7 +63,8 @@ it('reads a key from the database once, then from memory', async () => {
   for (let i = 0; i < 3; i++) {
     const authed = await lookup('Key key-user-1')
     expect(authed.uid).toBe('user')
-    expect(authed.creds.kind).toBe('key')
+    // Only the account id comes back, never the account's private data.
+    expect(authed.creds).toEqual({ kind: 'key', data: 'key-user-1' })
   }
   expect(getUnbannedPrivateUserByKey).toHaveBeenCalledTimes(1)
 })
