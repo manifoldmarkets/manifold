@@ -6,7 +6,11 @@ import {
   SupabaseTransaction,
 } from 'shared/supabase/init'
 import { getUser } from 'shared/utils'
-import { checkPriceCeiling, runShopCheckout } from './helpers/shop-checkout'
+import {
+  checkMembershipQuote,
+  checkPriceCeiling,
+  runShopCheckout,
+} from './helpers/shop-checkout'
 import {
   getShopItem,
   getEntitlementId,
@@ -22,6 +26,7 @@ import { recordMembershipPayment } from 'shared/membership-payments'
 import {
   getActivePaidSupporterEntitlement,
   membershipChangeCredit,
+  membershipQuote,
 } from 'common/membership-grants'
 import { UserEntitlement } from 'common/shop/types'
 import {
@@ -196,7 +201,7 @@ async function checkItemRequirement(
 }
 
 export const shopPurchase: APIHandler<'shop-purchase'> = async (
-  { itemId, expectedPrice },
+  { itemId, expectedPrice, expectedLostCredit },
   auth
 ) => {
   const item = getShopItem(itemId)
@@ -329,9 +334,13 @@ export const shopPurchase: APIHandler<'shop-purchase'> = async (
     )
     const basePrice = applyShopDiscount(item.price, shopDiscount)
 
-    // Apply upgrade credit (for supporter tier upgrades)
-    const price = Math.max(0, basePrice - upgradeCredit)
-    checkPriceCeiling(price, expectedPrice)
+    // A lower membership price can still forfeit more unused credit.
+    const quote = isSupporterTierPurchase
+      ? membershipQuote(basePrice, upgradeCredit)
+      : null
+    const price = quote?.price ?? basePrice
+    if (quote) checkMembershipQuote(quote, expectedPrice, expectedLostCredit)
+    else checkPriceCeiling(price, expectedPrice)
 
     // Check balance (runTxnOutsideBetQueue will also check, but let's give a better error)
     if (user.balance < price) {

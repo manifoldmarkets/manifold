@@ -10,32 +10,63 @@ import { Row } from 'web/components/layout/row'
 import { TIER_ITEMS } from './tier-items'
 import {
   membershipChangeCredit,
+  membershipQuote,
   MembershipGrantView,
   planMembershipBenefit,
   formatMembershipDays,
 } from 'common/membership-grants'
 import { DAY_MS } from 'common/util/time'
 import { UserEntitlement } from 'common/shop/types'
+import type { MembershipConfirmationQuote } from '../use-purchase-quote'
+
+export function MembershipCheckoutStatus({
+  onRetry,
+}: {
+  onRetry?: () => void
+}) {
+  return onRetry ? (
+    <Row className="items-center justify-between gap-3">
+      <p role="alert">Couldn't load your membership.</p>
+      <Button color="gray-outline" onClick={onRetry}>
+        Try again
+      </Button>
+    </Row>
+  ) : (
+    <p role="status">Loading membership…</p>
+  )
+}
 
 export function PurchaseConfirmation({
   tier,
   currentTier,
   currentEntitlement,
   grantView,
+  onRetry,
   updatedPrice,
+  updatedLostCredit,
+  quotedEntitlement,
   loading,
   onConfirm,
   onCancel,
-}: {
-  tier: SupporterTier
+}: MembershipConfirmationQuote & {
   currentTier: SupporterTier | null
   currentEntitlement: UserEntitlement | null
   grantView?: MembershipGrantView
-  updatedPrice?: number
+  onRetry?: () => void
   loading: boolean
-  onConfirm: (expectedPrice: number) => void
+  onConfirm: (expectedPrice: number, expectedLostCredit: number) => void
   onCancel: () => void
 }) {
+  if (!grantView)
+    return (
+      <Col className="bg-canvas-0 max-w-md gap-4 rounded-xl p-6">
+        <MembershipCheckoutStatus onRetry={onRetry} />
+        <Button color="gray-outline" onClick={onCancel}>
+          Cancel
+        </Button>
+      </Col>
+    )
+
   const tierConfig = SUPPORTER_TIERS[tier]
   const item = TIER_ITEMS[tier]
   const isUpgrade = currentTier && canUpgradeTo(currentTier, tier)
@@ -49,15 +80,22 @@ export function PurchaseConfirmation({
     (currentEntitlement?.expiresTime ?? now) - now
   )
   const credit = membershipChangeCredit(currentEntitlement, item.id, now)
-  const finalPrice = updatedPrice ?? Math.max(0, item.price - credit)
+  const live = membershipQuote(item.price, credit)
+  // Free days can change the plan again while a revised quote is open.
+  const revisionMatches =
+    updatedPrice !== undefined &&
+    updatedLostCredit !== undefined &&
+    quotedEntitlement?.entitlementId === currentEntitlement?.entitlementId &&
+    quotedEntitlement?.expiresTime === currentEntitlement?.expiresTime
+  const finalPrice = revisionMatches ? updatedPrice : live.price
   const appliedCredit = Math.max(0, item.price - finalPrice)
-  const lostCredit = finalPrice === 0 ? Math.max(0, credit - appliedCredit) : 0
-  const active = grantView?.active
+  const lostCredit = revisionMatches ? updatedLostCredit : live.lostCredit
+  const active = grantView.active
   const remaining = [
     ...(active && active.endsTime > now
       ? [{ tier: active.tier, ms: active.endsTime - now }]
       : []),
-    ...(grantView?.banked ?? []).map((g) => ({
+    ...grantView.banked.map((g) => ({
       tier: g.tier,
       ms: Math.round(g.days * DAY_MS),
     })),
@@ -79,7 +117,7 @@ export function PurchaseConfirmation({
   )
   const waitingDays = !remaining.length
     ? null
-    : grantView?.startsDisabled
+    : grantView.startsDisabled
     ? 'Your remaining free days stay saved until free days are enabled again.'
     : [
         upgrades.length
@@ -106,7 +144,7 @@ export function PurchaseConfirmation({
 
       {updatedPrice !== undefined && (
         <p role="alert" className="text-ink-700 mb-4 text-sm">
-          The price changed. Check it and confirm again.
+          Your price or credit changed. Please confirm again.
         </p>
       )}
 
@@ -127,7 +165,7 @@ export function PurchaseConfirmation({
               {formatMembershipDays(remainingMs)} remaining + 30 days ={' '}
               <span className="font-bold">
                 {formatMembershipDays(remainingMs + 30 * DAY_MS)}
-                {!!extension && !grantView?.startsDisabled
+                {!!extension && !grantView.startsDisabled
                   ? ' before free time is added'
                   : ' total'}
               </span>
@@ -201,9 +239,11 @@ export function PurchaseConfirmation({
         </p>
       )}
 
-      {currentTier && !isSameTierRenewal && (
+      {((currentTier && !isSameTierRenewal) || lostCredit > 0) && (
         <p className="text-ink-700 mb-4 text-sm">
-          {SUPPORTER_TIERS[currentTier].name} ends now.
+          {currentTier &&
+            !isSameTierRenewal &&
+            `${SUPPORTER_TIERS[currentTier].name} ends now.`}
           {lostCredit > 0 &&
             ` ${formatMoney(lostCredit)} of unused credit won't carry over.`}
         </p>
@@ -224,7 +264,7 @@ export function PurchaseConfirmation({
               : 'gray-outline'
           }
           loading={loading}
-          onClick={() => onConfirm(finalPrice)}
+          onClick={() => onConfirm(finalPrice, lostCredit)}
         >
           {isSameTierRenewal
             ? 'Renew'

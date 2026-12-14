@@ -48,6 +48,7 @@ import {
   TierSelector,
   SubscribeButton,
   OverdueRenewal,
+  MembershipCheckoutStatus,
   PurchaseConfirmation,
   TIER_ITEMS,
 } from 'web/components/shop/supporter'
@@ -63,7 +64,7 @@ export default function SupporterPage() {
   const [showCelebration, setShowCelebration] = useState(false)
   const [celebrationTier, setCelebrationTier] = useState<SupporterTier>()
   const confirmation = useMembershipConfirmation()
-  const confirmingPurchase = confirmation.quote?.tier
+  const confirmingPurchase = confirmation.quote
   const [confirmingCancel, setConfirmingCancel] = useState(false)
   const [cancelling, setCancelling] = useState(false)
   const [membershipRefreshByUser, setMembershipRefreshByUser] = useState<
@@ -123,12 +124,20 @@ export default function SupporterPage() {
     setStatus('failed')
   }
 
-  const handlePurchase = async (tier: SupporterTier, expectedPrice: number) => {
-    if (!user) return
+  const handlePurchase = async (
+    tier: SupporterTier,
+    expectedPrice: number,
+    expectedLostCredit: number
+  ) => {
+    if (!user || !checkoutGrantView) return
     const item = TIER_ITEMS[tier]
     setPurchasing(item.id)
     try {
-      await api('shop-purchase', { itemId: item.id, expectedPrice })
+      await api('shop-purchase', {
+        itemId: item.id,
+        expectedPrice,
+        expectedLostCredit,
+      })
       confirmation.close()
       setCelebrationTier(tier)
       setShowCelebration(true)
@@ -136,7 +145,7 @@ export default function SupporterPage() {
       await grants.refresh()
       await refreshMembership()
     } catch (e) {
-      if (!confirmation.applyPriceChange(e)) {
+      if (!confirmation.applyPriceChange(e, currentEntitlement)) {
         confirmation.close()
         toast.error(e instanceof Error ? e.message : 'Failed to purchase')
       }
@@ -173,9 +182,23 @@ export default function SupporterPage() {
   const membershipRefreshStatus = user && membershipRefreshByUser[user.id]
   const refreshingMembership = membershipRefreshStatus === 'refreshing'
   const membershipRefreshFailed = membershipRefreshStatus === 'failed'
+  // A failed refresh can leave a cached view without the paused paid plan.
+  const checkoutGrantView =
+    grants.loading ||
+    grants.error ||
+    refreshingMembership ||
+    membershipRefreshFailed
+      ? undefined
+      : grants.view
+  const retryCheckout = membershipRefreshFailed
+    ? refreshMembership
+    : grants.error
+    ? grants.refresh
+    : undefined
 
   // Active tier for highlighting (hovered or selected)
   const activeTier = hoveredTier ?? selectedTier
+  const canCancel = activeTier === currentTier && isAutoRenewing
   const displayTier = hoveredTier ?? benefitTier ?? activeTier
 
   // Gate access after all hooks run (react-hooks/rules-of-hooks): hooks must be
@@ -339,7 +362,10 @@ export default function SupporterPage() {
             </Button>
           </Col>
         )}
-        {activeTier && (
+        {user && !checkoutGrantView && !membershipRefreshFailed && (
+          <MembershipCheckoutStatus onRetry={retryCheckout} />
+        )}
+        {(!user || checkoutGrantView || canCancel) && (
           <SubscribeButton
             tier={activeTier}
             {...checkout}
@@ -378,13 +404,17 @@ export default function SupporterPage() {
       >
         {confirmingPurchase && (
           <PurchaseConfirmation
-            tier={confirmingPurchase}
+            {...confirmingPurchase}
             {...checkout}
-            grantView={grants.view}
-            loading={purchasing === TIER_ITEMS[confirmingPurchase].id}
-            updatedPrice={confirmation.quote?.updatedPrice}
-            onConfirm={(expectedPrice) =>
-              handlePurchase(confirmingPurchase, expectedPrice)
+            grantView={checkoutGrantView}
+            onRetry={retryCheckout}
+            loading={purchasing === TIER_ITEMS[confirmingPurchase.tier].id}
+            onConfirm={(expectedPrice, expectedLostCredit) =>
+              handlePurchase(
+                confirmingPurchase.tier,
+                expectedPrice,
+                expectedLostCredit
+              )
             }
             onCancel={confirmation.close}
           />

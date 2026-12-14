@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import { Children, isValidElement, ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { APIError } from 'common/api/utils'
-import { getChangedPrice } from '../use-purchase-quote'
+import { getMembershipPriceChange } from '../use-purchase-quote'
 import { DAY_MS, HOUR_MS } from 'common/util/time'
 import { formatMoney } from 'common/util/format'
 import { MembershipGrantView } from 'common/membership-grants'
@@ -13,7 +13,19 @@ import { OverdueRenewal, SubscribeButton } from './subscribe-button'
 import { BenefitsTable } from './benefits-table'
 import { MembershipGrantsPanel } from './membership-grants'
 
+const emptyView: MembershipGrantView = {
+  startsDisabled: false,
+  next: null,
+  upgrade: null,
+  paid: null,
+  remainingFreeMs: 0,
+  recentAdditions: [],
+  banked: [],
+  active: null,
+}
+
 const props = {
+  grantView: emptyView,
   tier: 'plus',
   currentTier: 'premium',
   currentEntitlement: {
@@ -145,7 +157,6 @@ test('the membership panel only promises a return to Plus if renewal succeeds', 
     next: {
       kind: 'conditional',
       tier: 'basic',
-      renewalTime: Date.UTC(2026, 11, 15, 20),
     },
   }
   const panel = (next: MembershipGrantView['next']) =>
@@ -158,7 +169,7 @@ test('the membership panel only promises a return to Plus if renewal succeeds', 
     )
   assert.match(
     panel(view.next),
-    /Pro until Dec 17, then back to Plus if it renews on Dec 15\./
+    /Pro until Dec 17, then back to Plus if it renews\./
   )
   assert.doesNotMatch(panel(null), /back to Plus/)
 })
@@ -211,31 +222,122 @@ test('a free Plus replacement discloses lost Pro credit during a Premium upgrade
   assert.doesNotMatch(render('plus'), /ends now|unused credit/)
 })
 
-test('the confirmed amount includes credit, and a new price waits for another click', () => {
-  const confirmed: number[] = []
-  const onConfirm = (price: number) => confirmed.push(price)
-  const first = PurchaseConfirmation({ ...props, onConfirm })
+test('a paused Pro plan waits for the owner view and offers retry on failure', (t) => {
+  const now = Date.now()
+  t.mock.method(Date, 'now', () => now)
+  const free = {
+    ...props.currentEntitlement,
+    autoRenew: false,
+    metadata: { membershipGrantId: '1' },
+  }
+  const render = (grantView?: MembershipGrantView, onRetry?: () => void) =>
+    renderToStaticMarkup(
+      <PurchaseConfirmation
+        {...props}
+        {...membershipStatus([free], grantView, now).checkout}
+        tier="basic"
+        grantView={grantView}
+        onRetry={onRetry}
+      />
+    )
+  const loading = render()
+  assert.match(loading, /Loading membership/)
+  assert.doesNotMatch(loading, /Confirm Purchase|>Purchase<|Try again/)
+  const failed = render(undefined, () => undefined)
+  assert.match(failed, /load your membership/)
+  assert.match(failed, />Try again</)
+  assert.doesNotMatch(failed, /Confirm Purchase|>Purchase</)
+  const ready = render({
+    ...emptyView,
+    active: {
+      id: '1',
+      tier: 'premium',
+      endsTime: free.expiresTime,
+      source: 'trophy',
+    },
+    paid: {
+      tier: 'plus',
+      enabled: true,
+      daysLeft: 15,
+      remainingMs: 15 * DAY_MS,
+      checkoutExpiresTime: now + 15 * DAY_MS,
+      autoRenew: true,
+    },
+  })
+  assert.match(ready, />Downgrade</)
+  assert.ok(
+    ready.includes(`Pro ends now. ${formatMoney(750)} of unused credit`)
+  )
+})
+
+test('a revised downgrade quote expires when seven free Pro days arrive', (t) => {
+  const now = Date.now()
+  t.mock.method(Date, 'now', () => now)
+  const confirmed: number[][] = []
+  const currentEntitlement = {
+    ...props.currentEntitlement,
+    entitlementId: 'supporter-plus',
+    expiresTime: now + 6 * DAY_MS,
+  }
+  const purchase = {
+    ...props,
+    tier: 'basic' as const,
+    currentTier: 'plus' as const,
+    currentEntitlement,
+    onConfirm: (price: number, lost: number) => confirmed.push([price, lost]),
+  }
+  const first = PurchaseConfirmation(purchase)
   assert.match(renderToStaticMarkup(first), />Free</)
   const confirm = findConfirm(first)
   assert.ok(confirm)
   confirm()
-  const updatedPrice = getChangedPrice(
-    new APIError(409, 'Price changed', { price: 1 })
+  const change = getMembershipPriceChange(
+    new APIError(409, 'Price changed', { price: 1, lostCredit: 0 }),
+    currentEntitlement
   )
-  assert.equal(updatedPrice, 1)
+  assert.equal(change?.updatedPrice, 1)
   assert.equal(
-    getChangedPrice(new APIError(409, 'Already renewing')),
+    getMembershipPriceChange(new APIError(409, 'Already renewing')),
     undefined
   )
-  const changed = PurchaseConfirmation({ ...props, onConfirm, updatedPrice })
+  const changed = PurchaseConfirmation({ ...purchase, ...change })
   const html = renderToStaticMarkup(changed)
-  assert.ok(html.includes('The price changed. Check it and confirm again.'))
+  assert.match(html, /price or credit changed. Please confirm again/)
   assert.ok(html.includes('>' + formatMoney(1) + '<'))
-  assert.deepEqual(confirmed, [0])
+  assert.deepEqual(confirmed, [[0, 0]])
   const confirmNew = findConfirm(changed)
   assert.ok(confirmNew)
   confirmNew()
-  assert.deepEqual(confirmed, [0, 1])
+  assert.deepEqual(confirmed, [
+    [0, 0],
+    [1, 0],
+  ])
+
+  // Either the entitlement refresh or the server response can arrive first.
+  const extended = PurchaseConfirmation({
+    ...purchase,
+    ...change,
+    currentEntitlement: {
+      ...currentEntitlement,
+      expiresTime: now + 13 * DAY_MS,
+    },
+  })
+  const repriced = PurchaseConfirmation({
+    ...purchase,
+    ...getMembershipPriceChange(
+      new APIError(409, 'Credit changed', { price: 0, lostCredit: 583 }),
+      currentEntitlement
+    ),
+  })
+  for (const result of [extended, repriced]) {
+    const markup = renderToStaticMarkup(result)
+    assert.match(markup, />Free</)
+    assert.ok(markup.includes(`${formatMoney(583)} of unused credit`))
+    const accept = findConfirm(result)
+    assert.ok(accept)
+    accept()
+    assert.deepEqual(confirmed.at(-1), [0, 583])
+  }
 })
 
 for (const active of [false, true]) {

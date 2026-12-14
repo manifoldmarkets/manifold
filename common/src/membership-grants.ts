@@ -367,11 +367,7 @@ export function getMembershipGrantView(
       restored.autoRenew &&
       restored.expiresTime !== undefined &&
       restored.expiresTime <= endsTime
-    ? {
-        kind: 'conditional' as const,
-        tier: returnTier,
-        renewalTime: restored.expiresTime > now ? restored.expiresTime : null,
-      }
+    ? { kind: 'conditional' as const, tier: returnTier }
     : returnTier && restored?.enabled
     ? { kind: 'paid' as const, tier: returnTier }
     : null
@@ -438,7 +434,7 @@ export function nextMembershipMessage(
   if (next.kind === 'renewal')
     return `Your paid ${name} membership is then due for renewal.`
   if (next.kind === 'conditional')
-    return `You'll return to ${name} ${renewalCondition(next.renewalTime)}.`
+    return `You'll return to ${name} if it renews.`
   return `Then you're back on your paid ${name} membership.`
 }
 
@@ -448,11 +444,6 @@ const shortDate = new Intl.DateTimeFormat('en-US', {
   day: 'numeric',
 })
 export const formatMembershipDay = (time: number) => shortDate.format(time)
-
-const renewalCondition = (time: number | null) =>
-  time === null
-    ? 'if it renews'
-    : `if it renews on ${formatMembershipDay(time)}`
 
 export function formatMembershipDays(ms: number, label = '', compact = false) {
   const days = milliseconds(ms) >= DAY_MS
@@ -478,7 +469,7 @@ export function membershipUpgradeMessage(
   if (next?.kind === 'conditional')
     return `${until}, then back to ${
       SUPPORTER_TIERS[next.tier].name
-    } ${renewalCondition(next.renewalTime)}.`
+    } if it renews.`
   return next ? `${until}. ${nextMembershipMessage(next)}` : `${until}.`
 }
 
@@ -558,4 +549,18 @@ export function membershipChangeCredit(
   if (!Number.isFinite(price) || !Number.isSafeInteger(price) || price < 0)
     throw new Error('Invalid membership price')
   return Number((BigInt(remaining) * BigInt(price)) / BigInt(30 * DAY_MS))
+}
+
+export function membershipQuote(basePrice: number, credit: number) {
+  if (
+    !Number.isSafeInteger(basePrice) ||
+    basePrice < 0 ||
+    !Number.isSafeInteger(credit) ||
+    credit < 0
+  )
+    throw new Error('Invalid membership quote')
+  return {
+    price: Math.max(0, basePrice - credit),
+    lostCredit: Math.max(0, credit - basePrice),
+  }
 }

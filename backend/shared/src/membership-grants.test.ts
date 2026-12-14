@@ -2533,6 +2533,36 @@ it('excludes free extensions from a rollout purchase when repairing the latest e
   ).toEqual([{ purchased: true, free: true }])
 })
 
+it.each(['2026-10-25', '2026-11-03'])(
+  'starts a rollout Plus renewal bought on %s after the seven free days',
+  async (renewed) => {
+    await db.exec(`insert into txns (from_id,to_id,category,amount,created_time,data)
+      values ('member','BANK','MEMBERSHIP_PAYMENT',500,'2026-10-01','{"itemId":"supporter-basic"}');
+      insert into user_entitlements(user_id,entitlement_id,granted_time,expires_time)
+      values ('member','supporter-basic','2026-10-01','2026-10-31')`)
+    await db.exec(paymentsBackfill)
+    jest.spyOn(Date, 'now').mockReturnValue(Date.UTC(2026, 9, 20))
+    await grantMembershipDays(pg, {
+      ...input,
+      tier: 'basic',
+      durationMs: 7 * DAY_MS,
+    })
+    expect((await supporter())?.expiresTime).toBe(Date.UTC(2026, 10, 7))
+    // The old checkout stacks 30 days without writing a payment receipt.
+    await db.exec(`insert into txns (from_id,to_id,category,amount,created_time,data)
+      values ('member','BANK','MEMBERSHIP_PAYMENT',500,'${renewed}','{"itemId":"supporter-basic"}');
+      update user_entitlements set expires_time = expires_time + interval '30 days' where user_id = 'member'`)
+    await db.exec(paymentsBackfill)
+    expect(
+      await rows(`select kind, period_start::date::text as start, period_end::date::text as finish
+        from membership_payments order by created_time`)
+    ).toEqual([
+      { kind: 'start', start: '2026-10-01', finish: '2026-10-31' },
+      { kind: 'renewal', start: '2026-11-07', finish: '2026-12-07' },
+    ])
+  }
+)
+
 it('reconstructs expired manual stacks, superseded tiers and both transaction layouts on rerun', async () => {
   jest.spyOn(Date, 'now').mockReturnValue(Date.UTC(2026, 11, 14, 20))
   await db.exec(`insert into users(id) values ('stack'), ('changes');
@@ -2655,12 +2685,66 @@ it('requires a new confirmation when the last second of a full downgrade credit 
   clock.mockReturnValue(now + 2000)
   const itemId = 'supporter-plus'
   await expect(
-    purchase({ itemId, expectedPrice: 0 }, { uid: userId })
-  ).rejects.toMatchObject({ code: 409, details: { price: 1 } })
+    purchase(
+      { itemId, expectedPrice: 0, expectedLostCredit: 0 },
+      { uid: userId }
+    )
+  ).rejects.toMatchObject({ code: 409, details: { price: 1, lostCredit: 0 } })
   expect(await rows('select amount from txns')).toEqual([])
   await purchase({ itemId, expectedPrice: 1 }, { uid: userId })
   expect(await rows('select amount from txns')).toEqual([{ amount: 1 }])
 })
+
+it('reconfirms a lower price and increased forfeiture after seven free Pro days', async () => {
+  const now = Date.now()
+  jest.spyOn(Date, 'now').mockReturnValue(now)
+  await rows(
+    `insert into user_entitlements(user_id,entitlement_id,expires_time)
+    values ($1,'supporter-plus',$2)`,
+    [userId, new Date(now + 6 * DAY_MS - 1)]
+  )
+  const buy = (expectedPrice: number, expectedLostCredit: number) =>
+    purchase(
+      { itemId: 'supporter-basic', expectedPrice, expectedLostCredit },
+      { uid: userId }
+    )
+  for (const price of [0, 2])
+    await expect(buy(price, 0)).rejects.toMatchObject({
+      code: 409,
+      details: { price: 1, lostCredit: 0 },
+    })
+  await grantMembershipDays(pg, { ...input, durationMs: 7 * DAY_MS })
+  const before = await supporter()
+  const changed = { code: 409, details: { price: 0, lostCredit: 583 } }
+  await expect(buy(1, 0)).rejects.toMatchObject(changed)
+  await expect(buy(0, 582)).rejects.toMatchObject(changed)
+  expect(await supporter()).toEqual(before)
+  expect(await rows('select * from shop_orders')).toEqual([])
+  expect(await rows('select * from membership_payments')).toEqual([])
+  await expect(buy(0, 583)).resolves.toMatchObject({ upgradeCredit: 1083 })
+  expect(await rows('select price_mana from shop_orders')).toEqual([
+    { price_mana: 0 },
+  ])
+})
+
+it.each([751, undefined])(
+  'allows less lost credit or a legacy quote (expected loss %s)',
+  async (expectedLostCredit) => {
+    const now = Date.now()
+    jest.spyOn(Date, 'now').mockReturnValue(now)
+    await rows(
+      `insert into user_entitlements(user_id,entitlement_id,expires_time)
+      values ($1,'supporter-plus',$2)`,
+      [userId, new Date(now + 15 * DAY_MS)]
+    )
+    await expect(
+      purchase(
+        { itemId: 'supporter-basic', expectedPrice: 0, expectedLostCredit },
+        { uid: userId }
+      )
+    ).resolves.toMatchObject({ upgradeCredit: 1250 })
+  }
+)
 
 it('uses only restored paid credit when subscribing before legacy free time ends', async () => {
   const now = Date.now()
@@ -3339,8 +3423,7 @@ describe('free upgrades alongside a paid membership', () => {
       )
     ).toEqual([
       {
-        message:
-          "You're on Pro until Dec 17, then back to Plus if it renews on Dec 15.",
+        message: "You're on Pro until Dec 17, then back to Plus if it renews.",
       },
     ])
     clock.mockReturnValue(now + DAY_MS)

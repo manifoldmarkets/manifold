@@ -16,6 +16,22 @@ import { log } from 'shared/monitoring/log'
 import type { SupabaseTransaction } from 'shared/supabase/init'
 import { runTransactionWithRetries } from 'shared/transact-with-retries'
 
+export function checkMembershipQuote(
+  quote: { price: number; lostCredit: number },
+  expectedPrice?: number,
+  expectedLostCredit?: number
+) {
+  if (
+    (expectedPrice !== undefined && quote.price !== expectedPrice) ||
+    (expectedLostCredit !== undefined && quote.lostCredit > expectedLostCredit)
+  )
+    throw new APIError(
+      409,
+      'Your membership price or credit changed. Please confirm again.',
+      quote
+    )
+}
+
 export function checkPriceCeiling(
   price: number,
   ceiling?: number,

@@ -1,14 +1,18 @@
 -- Run independently of schema DDL, then repeat after the last old writer exits.
 begin;
 
-set local lock_timeout = '5s';
-set local time zone 'UTC';
+set
+  local lock_timeout = '5s';
+
+set
+  local time zone 'UTC';
 
 do $$
 declare
   charge record;
   previous_user text;
   previous_tier text;
+  previous_charge_time timestamptz;
   previous_end timestamptz;
   starts_at timestamptz;
   ends_at timestamptz;
@@ -43,6 +47,16 @@ begin
   loop
     starts_at := charge.created_time;
     payment_kind := 'start';
+    if previous_user = charge.user_id then
+      -- A renewal stacks on the extended expiry, even if the original
+      -- purchased month has already ended. Keep the free interval separate.
+      select greatest(previous_end, max(g.applied_to)) into previous_end
+      from membership_grants g
+      where g.user_id = charge.user_id and g.status = 'applied'
+        and g.applied_tier = previous_tier
+        and g.applied_time >= previous_charge_time
+        and g.applied_time < charge.created_time;
+    end if;
     if charge.amount = 0 then
       payment_kind := 'change';
     elsif previous_user = charge.user_id and previous_end > starts_at then
@@ -80,6 +94,7 @@ begin
 
     previous_user := charge.user_id;
     previous_tier := charge.tier;
+    previous_charge_time := charge.created_time;
     previous_end := ends_at;
   end loop;
 end

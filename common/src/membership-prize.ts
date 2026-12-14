@@ -92,9 +92,16 @@ export function previewMembershipPrize(
   // Member stays collectible until a receipt exists. Collect retries that
   // pending part, so simulate it just once, as part of this claim.
   const retryingMember = parts.some((part) => part.tier === 'paid-tier')
-  const pending = (grants?.pendingRewards ?? [])
-    .filter((p) => !retryingMember || p.sourceId !== MEMBER_REWARD_SOURCE_ID)
-    .map(({ tier, days }) => ({ tier, days, index: -1 }))
+  const pending = (grants?.pendingRewards ?? []).flatMap(
+    ({ sourceId, tier, days }) => {
+      // The paid plan may have lapsed or changed since the owner view loaded.
+      if (sourceId === MEMBER_REWARD_SOURCE_ID) {
+        if (retryingMember || !memberTier) return []
+        return [{ tier: memberTier, days, index: -1 }]
+      }
+      return [{ tier, days, index: -1 }]
+    }
+  )
 
   let running = grants
     ? !!grants.active && grants.active.endsTime > now

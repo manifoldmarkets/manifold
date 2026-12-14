@@ -10,6 +10,7 @@ import {
   membershipExtensionMs,
   membershipExtensionMessage,
   membershipUpgradeMessage,
+  nextMembershipMessage,
   planGrantEnd,
   planGrantStart,
   planGrantTransition,
@@ -290,7 +291,7 @@ describe('membership grant transitions', () => {
   })
 
   it.each([
-    [true, DAY_MS, ', then back to Plus if it renews on Nov 25.'],
+    [true, DAY_MS, ', then back to Plus if it renews.'],
     [true, -DAY_MS, ', then back to Plus if it renews.'],
     [false, DAY_MS, '.'],
     [false, 4 * DAY_MS, ', then back to your Plus.'],
@@ -307,6 +308,10 @@ describe('membership grant transitions', () => {
       expect(
         membershipUpgradeMessage(view.active!, view.active!.endsTime, view.next)
       ).toBe("You're on Pro until Nov 27" + suffix)
+      if (view.next?.kind === 'conditional')
+        expect(nextMembershipMessage(view.next)).toBe(
+          "You'll return to Plus if it renews."
+        )
     }
   )
 
@@ -588,6 +593,48 @@ describe('membership prize previews', () => {
       ).toMatchObject([{ kind: 'upgrade', startsNow }])
     }
   )
+
+  it('holds a pending Member reward when Premium expires before the Pro preview', () => {
+    const paid = row('premium', DAY_MS, false)
+    const grants = {
+      ...getMembershipGrantView({ paid, free: null }, [], now),
+      pendingRewards: [
+        {
+          sourceId: 'starter-membership/member',
+          tier: 'premium' as const,
+          days: 7,
+        },
+      ],
+    }
+    const [preview] = previewMembershipPrize(
+      [prize],
+      { standing, entitlements: [paid], grants },
+      now + DAY_MS
+    )
+    expect(membershipPrizeText(preview).line).toBe('3d Pro')
+  })
+
+  it('rechecks the pending Member tier and 25-hour grace at preview time', () => {
+    const paid = row('plus', DAY_MS)
+    const grants = {
+      ...getMembershipGrantView({ paid, free: null }, [], now),
+      pendingRewards: [
+        {
+          sourceId: 'starter-membership/member',
+          tier: 'premium' as const,
+          days: 7,
+        },
+      ],
+    }
+    const account = { standing, entitlements: [paid], grants }
+    const graceEnd = now + DAY_MS + RENEWAL_GRACE_PERIOD_MS
+    expect(
+      previewMembershipPrize([prize], account, graceEnd - 1)
+    ).toMatchObject([{ kind: 'extension', expiresTime: now + 11 * DAY_MS }])
+    expect(previewMembershipPrize([prize], account, graceEnd)).toMatchObject([
+      { kind: 'extension', expiresTime: now + 4 * DAY_MS },
+    ])
+  })
 
   it('floors each pending part and counts a retried Member prize once', () => {
     const paid = row('plus', DAY_MS)
