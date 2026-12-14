@@ -84,7 +84,9 @@ export const getMostlyActiveUserIds = async (
 export const updateUser = async (
   db: SupabaseDirectClient,
   id: string,
-  update: Partial<User>
+  update: Partial<User>,
+  // Pass false inside a transaction and broadcast after it commits.
+  opts: { broadcast?: boolean } = {}
 ) => {
   const { name, username, isBot, ...rest } = update
 
@@ -118,7 +120,7 @@ export const updateUser = async (
     await updateData(db, 'users', 'id', { id, ...rest })
   }
 
-  broadcastUpdatedUser({ id, ...update })
+  if (opts.broadcast !== false) broadcastUpdatedUser({ id, ...update })
 }
 
 // Record a completed mana purchase on the user row: mark them a purchaser and,
@@ -154,10 +156,11 @@ export type UpdateType =
 export const updatePrivateUser = async (
   db: SupabaseDirectClient,
   id: string,
-  update: UpdateType
+  update: UpdateType,
+  opts: { broadcast?: boolean } = {}
 ) => {
   await updateData(db, 'private_users', 'id', { id, ...update })
-  broadcastUpdatedPrivateUser(id)
+  if (opts.broadcast !== false) broadcastUpdatedPrivateUser(id)
 }
 
 export const incrementBalance = async (
