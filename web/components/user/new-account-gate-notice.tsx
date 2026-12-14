@@ -3,7 +3,11 @@ import Link from 'next/link'
 import { useEffect, useState } from 'react'
 import { ShieldCheckIcon } from '@heroicons/react/solid'
 
-import { NEW_USER_COMMENT_GATE_MS, User } from 'common/user'
+import {
+  NEW_USER_COMMENT_GATE_MS,
+  OFFER_OPTIONAL_ID_VERIFICATION,
+  User,
+} from 'common/user'
 import { HOUR_MS, MINUTE_MS } from 'common/util/time'
 import { Col } from 'web/components/layout/col'
 import { Row } from 'web/components/layout/row'
@@ -13,8 +17,8 @@ import { track } from 'web/lib/service/analytics'
 
 // Shown when a new account hits the new-account social gate (canPostSocially):
 // commenting, posting and messaging unlock NEW_USER_COMMENT_GATE_MS after
-// signup. Verifying, buying mana or subscribing unlocks them early — the one
-// place outside the prize drawing page where verification is offered.
+// signup. Buying mana or subscribing unlocks them early. Verifying is offered
+// as a third way only while OFFER_OPTIONAL_ID_VERIFICATION is on.
 export function NewAccountGateNotice(props: {
   user: User
   // Capitalized gerund, e.g. 'Commenting' or 'Posting'.
@@ -43,14 +47,18 @@ export function NewAccountGateNotice(props: {
           </span>
           <span className="text-ink-600">
             Unlock now:{' '}
-            <button
-              onClick={start}
-              disabled={loading}
-              className="text-primary-700 font-semibold hover:underline disabled:opacity-50"
-            >
-              verify your identity
-            </button>
-            ,{' '}
+            {OFFER_OPTIONAL_ID_VERIFICATION && (
+              <>
+                <button
+                  onClick={start}
+                  disabled={loading}
+                  className="text-primary-700 font-semibold hover:underline disabled:opacity-50"
+                >
+                  verify your identity
+                </button>
+                ,{' '}
+              </>
+            )}
             <Link
               href="/add-funds"
               className="text-primary-700 font-semibold hover:underline"
@@ -58,7 +66,7 @@ export function NewAccountGateNotice(props: {
             >
               buy any amount of mana
             </Link>
-            , or{' '}
+            {OFFER_OPTIONAL_ID_VERIFICATION ? ', or ' : ' or '}
             <Link
               href="/membership"
               className="text-primary-700 font-semibold hover:underline"

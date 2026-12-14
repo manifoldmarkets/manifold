@@ -381,11 +381,19 @@ export const getEffectiveTier = (user: User): EffectiveTier =>
     bonusEligibility: user.bonusEligibility,
   })
 
+// Whether we offer optional identity verification: as a way to unlock the
+// new-account social gate early (web notice + API error copy) and from
+// Settings. Off while the iDenfy subscription is cancelled (2026-12-09), so new
+// users are never sent to a verification flow that can't start. Prize drawings
+// and admin-flagged accounts still require verification and ignore this flag.
+// Turn back on after resubscribing to iDenfy.
+export const OFFER_OPTIONAL_ID_VERIFICATION: boolean = false
+
 // New-account social gate: how long after signup before an account without a
 // trust signal can comment on other people's markets and posts, create posts,
-// send DMs, or create unlisted markets. Verifying, buying mana, or subscribing
-// unlocks these early — besides prize drawings, the only thing verification
-// still unlocks.
+// send DMs, or create unlisted markets. Buying mana or subscribing unlocks
+// these early. Already-verified accounts also pass; verifying is offered as a
+// way to unlock only while OFFER_OPTIONAL_ID_VERIFICATION is on.
 export const NEW_USER_COMMENT_GATE_MS = 7 * DAY_MS
 
 // Users past the new-account social gate. Pass-through for:
