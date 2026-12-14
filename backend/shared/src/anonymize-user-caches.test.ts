@@ -77,8 +77,8 @@ const pg = {
 } as unknown as ReturnType<typeof createSupabaseDirectClient>
 
 const identity = {
-  name: 'Deleted User uPRQ',
-  username: 'deleted_9ISg0td6',
+  name: 'Deleted User Wx9k',
+  username: 'deleted_Ab3dE7gH',
   avatarUrl: '',
 }
 const creator = {
@@ -118,6 +118,14 @@ const pages = [
   { slug: 'target-market', creatorUsername: identity.username },
   { slug: 'other-market', creatorUsername: 'other-old' },
 ]
+// Each affected market is also refreshed at its /market/<slug> alias.
+const withAliases = (list: { slug: string; creatorUsername: string }[]) => [
+  ...list,
+  ...Array.from(new Set(list.map(({ slug }) => slug))).map((slug) => ({
+    slug,
+    creatorUsername: 'market',
+  })),
+]
 
 beforeAll(async () => {
   db = new PGlite({ parsers: { 20: Number } })
@@ -153,9 +161,9 @@ beforeEach(async () => {
     truncate users, private_users, contracts, contract_comments, old_posts, old_post_comments, bet_updates,
       contract_bets, user_contract_metrics, chart_annotations, dashboards, posts;
     insert into users values
-      ('target', 'Deleted User uPRQ', 'deleted_9ISg0td6', '{"userDeleted":true,"avatarUrl":""}'),
-      ('other', 'Deleted User cN0y', 'deleted_phl0uzdE', '{"userDeleted":false}'),
-      ('real', 'deleted_cat', 'deleted_cat', '{"userDeleted":true}'),
+      ('target', 'Deleted User Wx9k', 'deleted_Ab3dE7gH', '{"userDeleted":true,"avatarUrl":""}'),
+      ('other', 'Deleted User Mn4p', 'deleted_q2RsT8uV', '{"userDeleted":false}'),
+      ('real', 'deleted_dog', 'deleted_dog', '{"userDeleted":true}'),
       ('avatar', 'Deleted User Z4kJ', 'deleted_1abCD7Tx', '{"userDeleted":true,"avatarUrl":"kept.png"}');
     insert into contracts
       select slug, 'creator', slug, '{"creatorUsername":"creator"}'::jsonb
@@ -323,10 +331,9 @@ test('scrubs every cache, including partial legacy copies, for this user alone',
   expect(after.user).toEqual(before.user)
   expect(after.privateUser.data).toEqual({ keep: true })
   expect(result.counts).toEqual({ ...counts, private_users: 1 })
-  expect(result.pages).toHaveLength(pages.length + extraPages.length)
-  expect(result.pages).toEqual(
-    expect.arrayContaining([...pages, ...extraPages])
-  )
+  const expectedPages = withAliases([...pages, ...extraPages])
+  expect(result.pages).toHaveLength(expectedPages.length)
+  expect(result.pages).toEqual(expect.arrayContaining(expectedPages))
   expect(result.postSlugs.sort()).toEqual(['other-post', 'target-post'])
 })
 
@@ -340,14 +347,17 @@ test('changes legacy bettor fields before renaming authors, including other auth
       ('by-id', 'bettor', '{"bettorId":"target","bettorUsername":"different"}'),
       ('third-party', 'unrelated', '{"betId":"third-bet","bettorUsername":"third","bettorName":"Third"}'),
       ('no-cache', 'unrelated', '{"bettorId":"target"}'),
-      ('target', 'other', '{"userUsername":"target-old","bettorUsername":"third","bettorName":"Third","betId":"third-bet"}');
+      ('target', 'other', '{"userUsername":"target-old","bettorUsername":"third","bettorName":"Third","betId":"third-bet"}'),
+      ('target', 'other', '{"userUsername":"target-old","bettorUsername":"target-old","betId":"third-bet","case":"adopted"}'),
+      ('target', 'other', '{"userUsername":"target-old","bettorUsername":"target-old","bettorId":"third","case":"other-id"}'),
+      ('name-only', 'bettor', '{"bettorId":"target","bettorName":"Old"}');
   `)
   const print = jest.spyOn(console, 'log').mockImplementation(() => {})
   await scrubAnonymizedUserCaches(pg, [])
   expect(print).toHaveBeenLastCalledWith(
     'target',
     identity.username,
-    expect.objectContaining({ contract_comments: 4 })
+    expect.objectContaining({ contract_comments: 7 })
   )
   const { counts, pages } = await scrubUserIdentityCaches(
     pg,
@@ -377,6 +387,29 @@ test('changes legacy bettor fields before renaming authors, including other auth
         },
       },
       { user_id: 'no-cache', data: { bettorId: 'target' } },
+      // A matching username never overrides a bet or bettorId that names
+      // someone else (for example, after the commenter took a username the
+      // bettor once had).
+      {
+        user_id: 'target',
+        data: {
+          ...author,
+          bettorUsername: 'target-old',
+          betId: 'third-bet',
+          case: 'adopted',
+        },
+      },
+      {
+        user_id: 'target',
+        data: {
+          ...author,
+          bettorUsername: 'target-old',
+          bettorId: 'third',
+          case: 'other-id',
+        },
+      },
+      // A copy holding only bettorName is replaced too.
+      { user_id: 'name-only', data: { ...bettor, bettorId: 'target' } },
       {
         user_id: 'target',
         data: {
@@ -388,9 +421,10 @@ test('changes legacy bettor fields before renaming authors, including other auth
       },
     ])
   )
-  expect(counts.contract_comments).toBe(4)
+  expect(counts.contract_comments).toBe(7)
   expect(pages.filter((p) => p.slug === 'bettor')).toEqual([
     { slug: 'bettor', creatorUsername: 'creator' },
+    { slug: 'bettor', creatorUsername: 'market' },
   ])
   expect(pages.some((p) => ['unrelated', 'modern'].includes(p.slug))).toBe(
     false
@@ -444,8 +478,8 @@ test('a late failure rolls back all earlier cache writes', async () => {
 })
 
 test.each([
-  ['deleted_9ISg0td6', 'Deleted User uPRQ'],
-  ['deleted_phl0uzdE', 'Deleted User cN0y'],
+  ['deleted_Ab3dE7gH', 'Deleted User Wx9k'],
+  ['deleted_q2RsT8uV', 'Deleted User Mn4p'],
   // Include letters and digits the current random bit mask skips.
   ['deleted_1abCD7Tx', 'Deleted User Z4kJ'],
 ])('recognizes the generated identity %s', (username, name) => {
@@ -453,14 +487,14 @@ test.each([
 })
 
 test.each([
-  ['deleted_accnt', 'deleted_accnt'],
-  ['deleted_cat', 'deleted_cat'],
-  ['deleted_9ISg0td6', 'Real Name'],
-  ['deleted_9ISg0td', identity.name],
-  ['deleted_9ISg0td6z', identity.name],
-  ['deleted_9ISg0td_', identity.name],
-  [identity.username, 'Deleted User uPR-'],
-  [identity.username, 'Deleted User uPRQ1'],
+  ['deleted_acct', 'deleted_acct'],
+  ['deleted_dog', 'deleted_dog'],
+  ['deleted_Ab3dE7gH', 'Real Name'],
+  ['deleted_Ab3dE7g', identity.name],
+  ['deleted_Ab3dE7gHz', identity.name],
+  ['deleted_Ab3dE7g_', identity.name],
+  [identity.username, 'Deleted User Wx9-'],
+  [identity.username, 'Deleted User Wx9k1'],
 ])('rejects %s / %s', (username, name) => {
   expect(isAnonymizedIdentity(username, name)).toBe(false)
 })
@@ -600,6 +634,7 @@ describe('backfill', () => {
       private_users: 1,
     })
     expect(await one('select count(*) as n from bet_updates')).toEqual({ n: 1 })
+    const firstRefresh = jest.mocked(revalidateContractStaticProps).mock.calls
     jest.clearAllMocks()
     await scrubAnonymizedUserCaches(pg, args)
     expect(print).toHaveBeenLastCalledWith(
@@ -610,9 +645,21 @@ describe('backfill', () => {
       )
     )
     expect(await one('select count(*) as n from bet_updates')).toEqual({ n: 1 })
-    expect(revalidateContractStaticProps).toHaveBeenCalledTimes(2)
-    for (const page of extraPages)
-      expect(revalidateContractStaticProps).not.toHaveBeenCalledWith(page)
+    // Nothing is written, but the same pages are refreshed again, so a rerun
+    // retries page refreshes that failed the first time. The one exception is
+    // the market's path under the old creator username: the first run
+    // overwrote the only stored copy of that username.
+    const oldCreatorPath = [
+      { slug: 'target-market', creatorUsername: 'target-old' },
+    ]
+    const retried = firstRefresh.filter(
+      (call) => JSON.stringify(call) !== JSON.stringify(oldCreatorPath)
+    )
+    expect(retried).toHaveLength(firstRefresh.length - 1)
+    expect(jest.mocked(revalidateContractStaticProps).mock.calls).toEqual(
+      expect.arrayContaining(retried)
+    )
+    expect(revalidateContractStaticProps).toHaveBeenCalledTimes(retried.length)
   })
 
   test('apply reuses the stored identity, only clears email on request, and leaves no differences', async () => {
@@ -627,7 +674,8 @@ describe('backfill', () => {
       profit: 3,
       userAvatarUrl: '',
     })
-    expect(revalidateContractStaticProps).toHaveBeenCalledTimes(6)
+    // 6 canonical market paths plus the /market alias of each of 5 markets.
+    expect(revalidateContractStaticProps).toHaveBeenCalledTimes(11)
     expect(revalidateStaticProps).toHaveBeenCalledWith('/post/target-post')
     expect(revalidateStaticProps).toHaveBeenCalledWith('/post/other-post')
     expect(print).toHaveBeenCalledWith('target', identity.username, {

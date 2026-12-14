@@ -43,11 +43,22 @@ export const getIdentityCachePredicates = (
     bettorName: identity.name,
     bettorUsername: identity.username,
   }
+  // Ownership evidence in order of strength: bettorId, then the bet's owner,
+  // then (legacy comments with neither) the commenter's own username. A
+  // weaker signal never overrides a stronger one that names someone else.
+  // The subquery qualifies contract_comments.data: contract_bets has a data
+  // column too, which an unqualified reference would resolve to.
   const bettorDiff = pgp.as.format(
-    `data ? 'bettorUsername' and not data @> $2:json and (
+    `(data ? 'bettorUsername' or data ? 'bettorName') and not data @> $2:json and (
        data->>'bettorId' = $1
-       or (user_id = $1 and data->>'bettorUsername' = data->>'userUsername')
-       or data->>'betId' in (select bet_id from contract_bets where user_id = $1)
+       or (data->>'bettorId' is null and (
+         data->>'betId' in (select bet_id from contract_bets where user_id = $1)
+         or (user_id = $1 and data->>'bettorUsername' = data->>'userUsername'
+           and not exists (
+             select 1 from contract_bets b
+             where b.bet_id = contract_comments.data->>'betId' and b.user_id <> $1
+           ))
+       ))
      )`,
     [userId, bettor]
   )
@@ -188,19 +199,23 @@ export const scrubUserIdentityCaches = (
       private_users = result.rowCount
     }
 
-    const contractIds = uniq(
-      [...bets, ...metrics, ...annotations, ...bettorComments].map(
-        (row) => row.contract_id
-      )
-    )
+    // Pages are listed from the rows that carry this user's identity now, not
+    // only the rows this run changed, so rerunning after a failed page refresh
+    // refreshes the same pages again.
+    const bettorContractIds = uniq(bettorComments.map((row) => row.contract_id))
     const affected = await tx.manyOrNone<ContractPage>(
       `select slug, data->>'creatorUsername' as "creatorUsername"
        from contracts
        where id in (
          select contract_id from contract_comments where user_id = $1
+         union select contract_id from contract_bets
+           where user_id = $1 and data ?| $3::text[]
+         union select contract_id from user_contract_metrics
+           where user_id = $1 and data ?| $3::text[]
+         union select contract_id from chart_annotations where creator_id = $1
          union select unnest($2::text[])
        ) and slug is not null and data->>'creatorUsername' is not null`,
-      [userId, contractIds]
+      [userId, bettorContractIds, Object.keys(fields)]
     )
     const postPages = await tx.manyOrNone<{ slug: string }>(
       `select distinct data->>'slug' as slug from old_posts
@@ -212,6 +227,11 @@ export const scrubUserIdentityCaches = (
       [identity.username, creatorUsername, opts.previousUsername]
         .filter((username): username is string => !!username)
         .map((username) => ({ slug, creatorUsername: username }))
+    )
+    // /market/<slug> (profile comment links) renders the same market page
+    // and is cached as its own path.
+    const aliases = uniq([...pages, ...affected].map(({ slug }) => slug)).map(
+      (slug) => ({ slug, creatorUsername: 'market' })
     )
     return {
       counts: {
@@ -227,7 +247,7 @@ export const scrubUserIdentityCaches = (
         posts,
         private_users,
       },
-      pages: uniqBy([...pages, ...affected], contractPath),
+      pages: uniqBy([...pages, ...affected, ...aliases], contractPath),
       postSlugs: postPages.map(({ slug }) => slug),
     }
   })

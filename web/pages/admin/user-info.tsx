@@ -992,7 +992,9 @@ function AnonymizeEffects() {
       <li>Delete avatar, bio, website</li>
       <li>Delete Twitter, Discord handles</li>
       <li>Delete Twitch info</li>
-      <li>Delete their email address, including the saved old one</li>
+      <li>
+        Delete their email from our database (Firebase login keeps its own)
+      </li>
     </>
   )
 }
