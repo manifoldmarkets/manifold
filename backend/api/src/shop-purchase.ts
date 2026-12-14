@@ -10,6 +10,7 @@ import { betsQueue } from 'shared/helpers/fn-queue'
 import {
   getShopItem,
   getEntitlementId,
+  isMerchItem,
   EXCLUSIVE_SLOTS,
   getEntitlementIdsForSlot,
   SHOP_ITEMS,
@@ -197,6 +198,12 @@ export const shopPurchase: APIHandler<'shop-purchase'> = async (
   // not purchased directly. Hidden free items are also not purchasable.
   if (item.type === 'earned') {
     throw new APIError(403, 'This item cannot be purchased')
+  }
+  // Merch goes through shop-purchase-merch, which takes the address and
+  // places the print order. Here it would charge for an order that never
+  // ships, and block the real one-per-customer purchase.
+  if (isMerchItem(item)) {
+    throw new APIError(400, 'Buy merch from the merch checkout.')
   }
   if (item.hidden && item.price === 0) {
     throw new APIError(403, 'This item is not available for purchase')

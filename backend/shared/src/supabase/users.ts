@@ -178,24 +178,38 @@ export const incrementBalance = async (
     broadcast?: boolean
   }
 ): Promise<(Partial<User> & { id: string }) | undefined> => {
-  const updates = [
+  const supplied = [
     ['balance', deltas.balance],
     ['cash_balance', deltas.cashBalance],
     ['spice_balance', deltas.spiceBalance],
     ['total_deposits', deltas.totalDeposits],
     ['total_cash_deposits', deltas.totalCashDeposits],
-  ].filter(([_, v]) => v) // defined and not 0
+  ].filter(([_, v]) => v !== undefined)
+
+  // Check every delta that was passed before dropping the zeros. NaN is falsy,
+  // so dropping first would skip a NaN balance change and still apply the
+  // other deltas. Interpolating Infinity used to fail the query; keep failing
+  // rather than writing a non-finite balance.
+  for (const [k, v] of supplied) {
+    if (typeof v !== 'number' || !Number.isFinite(v)) {
+      throw new Error(`incrementBalance: ${k} delta must be finite, got ${v}`)
+    }
+  }
+  const updates = supplied.filter(([_, v]) => v !== 0)
 
   if (updates.length === 0) {
     return undefined
   }
 
   const result = await db.one(
-    `update users set ${updates
-      .map(([k, v]) => `${k} = ${k} + ${v}`)
-      .join(',')} where id = $1
-    returning id, ${updates.map(([k]) => k).join(', ')}`,
-    [id]
+    `update users set $2:raw where id = $1 returning id, $3:name`,
+    [
+      id,
+      updates
+        .map(([k, v]) => pgp.as.format('$1:alias = $1:alias + $2', [k, v]))
+        .join(','),
+      updates.map(([k]) => k),
+    ]
   )
 
   const userUpdate = removeUndefinedProps({
@@ -284,17 +298,49 @@ export const broadcastUserUpdates = (userUpdates: UserUpdate[]) => {
   }
 }
 
-export const bulkIncrementBalancesQuery = (
-  userUpdates: {
-    id: string
-    balance?: number
-    cashBalance?: number
-    spiceBalance?: number
-    totalDeposits?: number
-    totalCashDeposits?: number
-  }[]
-) => {
+type BalanceDeltas = {
+  id: string
+  balance?: number
+  cashBalance?: number
+  spiceBalance?: number
+  totalDeposits?: number
+  totalCashDeposits?: number
+}
+const BALANCE_DELTA_FIELDS = [
+  'balance',
+  'cashBalance',
+  'spiceBalance',
+  'totalDeposits',
+  'totalCashDeposits',
+] as const
+
+// pg-promise writes NaN and ±Infinity as the quoted text 'NaN' and
+// '+Infinity'. In the VALUES list below Postgres reads that as a numeric
+// whenever another row has a number with decimals in the same column, and the
+// user's balance becomes NaN: it stays NaN through every later increment, and
+// a NaN balance passes any "has enough" comparison. (Beside whole numbers, or
+// alone, the statement happens to fail instead.) So a delta that is not a
+// finite number throws here, before any SQL exists, and the caller's
+// transaction rolls back.
+const assertFiniteBalanceDeltas = (update: BalanceDeltas) => {
+  for (const field of BALANCE_DELTA_FIELDS) {
+    const delta: unknown = update[field]
+    // Left out: no change to that column.
+    if (delta === undefined) continue
+    if (typeof delta !== 'number' || !Number.isFinite(delta)) {
+      throw new Error(
+        `bulkIncrementBalancesQuery: ${field} delta for user ${update.id} must be a finite number, got ${delta}`
+      )
+    }
+  }
+}
+
+export const bulkIncrementBalancesQuery = (userUpdates: BalanceDeltas[]) => {
   if (userUpdates.length === 0) return 'select 1 where false'
+
+  // Each row on its own, before they are added up: adding hides a null
+  // (counted as zero) and joins a string to its neighbour.
+  userUpdates.forEach(assertFiniteBalanceDeltas)
 
   // Group and sum updates for duplicate user IDs
   const groupedUpdates = groupBy(userUpdates, 'id')
@@ -306,6 +352,8 @@ export const bulkIncrementBalancesQuery = (
     totalDeposits: sumBy(updates, 'totalDeposits') ?? 0,
     totalCashDeposits: sumBy(updates, 'totalCashDeposits') ?? 0,
   }))
+  // And the totals: finite deltas can still add up past the largest number.
+  Object.values(summedUpdates).forEach(assertFiniteBalanceDeltas)
 
   const values = Object.values(summedUpdates)
     .map((update) =>

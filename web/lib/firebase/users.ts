@@ -8,6 +8,7 @@ import {
   signInWithPopup,
 } from 'firebase/auth'
 import { getIsNative } from 'web/lib/native/is-native'
+import { isFramedInShellPage } from 'web/lib/native/native-message-source'
 import { nativeSignOut } from 'web/lib/native/native-messages'
 import { postMessageToNative } from 'web/lib/native/post-message'
 import { getFirebaseAuth } from './auth'
@@ -114,6 +115,12 @@ export async function firebaseLogin() {
     postMessageToNative('loginClicked', {})
     return
   }
+  if (isFramedInShellPage(window)) {
+    // An embed inside the app does nothing. With no user the app shows its own
+    // sign-in screen, not the page, so a press with nobody signed in comes
+    // only while the shell's hand-off is on its way, and that signs them in.
+    return
+  }
   const provider = new GoogleAuthProvider()
   return signInWithPopup(auth, provider).then(async (result) => {
     return result
@@ -121,6 +128,7 @@ export async function firebaseLogin() {
 }
 
 export async function loginWithApple() {
+  if (isFramedInShellPage(window)) return
   const provider = new OAuthProvider('apple.com')
   provider.addScope('email')
   provider.addScope('name')

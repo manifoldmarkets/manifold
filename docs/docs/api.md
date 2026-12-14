@@ -59,18 +59,23 @@ Some APIs are not associated with any particular user. Other APIs require authen
 APIs that require authentication accept an `Authorization` header in one of two formats:
 
 - `Authorization: Key {key}`. A Manifold API key associated with a user
-  account. Each account may have zero or one API keys. To generate an API key
-  for your account, visit your user profile, click "edit", and click the
-  "refresh" button next to the API key field at the bottom. You can click it
-  again any time to invalidate your existing key and generate a new one.
+  account. Each account may have zero or one API keys. To make one, visit your
+  user profile, click "edit", and click "Create key" in the API key section at
+  the bottom. The key is shown only once, so copy it then: we store only a
+  hash of it and can't show it again. Click "New key" any time to replace your
+  key; the old one stops working within a minute.
 
 - `Authorization: Bearer {jwt}`. A signed JWT from Firebase asserting your
-  identity. This is what our web client uses. It will probably be annoying for
-  you to generate and we will not document it further here.
+  identity. This is what our website uses when you're signed in. Bots and
+  scripts must not use it: see [Bots must use an API key](#bots-must-use-an-api-key).
 
 ## Usage Guidelines
 
 There is a rate limit of 500 requests per minute per IP. Please don't use multiple IP addresses to circumvent this limit.
+
+### Bots must use an API key
+
+Every request a program makes as your account must use your API key (`Authorization: Key {key}`). That includes every trade, sale and limit order it places, and every comment it posts. Don't sign a program in to the website and send requests with that session instead. Trades placed that way may be fined, and the account may be banned. Endpoints marked "Requires no auth" and the public websocket topics can still be used without a key.
 
 ### AI agents: mark the comments you write
 
@@ -81,7 +86,7 @@ If you are an AI model or agent, set `"isAiComment": true` on every comment you 
 Use of the Manifold API is subject to our [Terms of Service](./terms). Key points:
 
 - **Permitted uses**: Building bots, automated trading systems, algorithmic tools, and integrations that interact with Manifold.
-- **Prohibited uses**: Scraping the site through means other than the API; circumventing rate limits or security measures.
+- **Prohibited uses**: Scraping the site through means other than the API; automating a website session instead of using an API key; circumventing rate limits or security measures.
 - **AI training data**: You may not use API data to train AI/ML models for commercial purposes without obtaining a data license from us. Academic research, personal projects, and non-commercial use are permitted. Contact **data@manifold.markets** for commercial licensing.
 
 We reserve the right to modify, suspend, or terminate API access at any time for abuse, excessive usage, or violation of our Terms.
@@ -1319,7 +1324,7 @@ Distribute a bounty market reward.
 Parameters:
 
 - `amount`: Amount of M$ to add
-- `commentId`: The comment to award the bounty to.
+- `commentId`: The comment to award the bounty to. Must be a comment on this market.
 
 [Requires Auth](#authentication).
 
@@ -2035,6 +2040,15 @@ The server will send broadcast messages in this format:
 ```
 
 Note: The websocket connection requires periodic pings (every 30-60 seconds) to stay alive. If no ping is received for 60 seconds, the connection will be terminated.
+
+### Limits
+
+- A connection can hold at most 10,000 topics. A `subscribe` that would pass that is taken as far as it fits: the ack then has `success: false`, `code: "over-capacity"` and `accepted`, the number of topics from the start of your list that you are now subscribed to. Unsubscribe from something to make room.
+- Only the first 10,000 topics of one message are read. If you list more, the ack has `success: false`, `code: "message-too-long"` and `accepted`, the number that were read. The connection is not full: send the rest in another message.
+- A topic can be at most 200 characters long.
+- A message can be at most 2 MiB. The server closes a connection that sends a larger one.
+
+A `subscribe` to a topic the server never sends on is accepted, and nothing arrives on it, so check a topic's spelling against the list above. Topics about one user's notifications, private messages and account settings are only sent to that user's own signed-in session on the website. From a bot, read those through the REST API with your API key.
 
 ## Internal API
 

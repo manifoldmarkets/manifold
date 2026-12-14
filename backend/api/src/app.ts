@@ -16,6 +16,7 @@ import { MINUTE_MS } from 'common/util/time'
 import { addOldRoutes } from './old-routes'
 import { handlers } from './routes'
 import { healthzLive, healthzReady } from './healthz'
+import { refuseRetiredIap } from './validate-iap'
 
 export const allowCorsUnrestricted: RequestHandler = cors({
   origin: '*',
@@ -100,6 +101,11 @@ export const apiErrorHandler: ErrorRequestHandler = (
   if (error instanceof APIError) {
     log.info(error)
     if (!res.headersSent) {
+      // A 401 or 403 depends on the caller's credentials, which the route's
+      // public cache policy doesn't key on. Never let a cache keep one.
+      if (error.code === 401 || error.code === 403) {
+        res.set('Cache-Control', 'no-store')
+      }
       const output: { [k: string]: unknown } = { message: error.message }
       if (error.details != null) {
         output.details = error.details
@@ -142,6 +148,15 @@ app.use(compression())
 app.use(requestMonitoring)
 
 app.options('*', allowCorsUnrestricted)
+
+// In-app purchases are retired in production. This answers a signed-in caller
+// before the route below parses or validates the request body.
+app.post(
+  '/' + pathWithPrefix('validateIap'),
+  allowCorsUnrestricted,
+  refuseRetiredIap,
+  apiErrorHandler
+)
 
 Object.entries(handlers).forEach(([path, handler]) => {
   const api = API[path as APIPath]

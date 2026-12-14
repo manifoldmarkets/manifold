@@ -1,4 +1,8 @@
-import { APIError, APIHandler } from 'api/helpers/endpoint'
+import {
+  APIError,
+  APIHandler,
+  requireSignedInSession,
+} from 'api/helpers/endpoint'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
 import { isAdminId } from 'common/envs/constants'
 import {
@@ -13,6 +17,7 @@ export const selectSweepstakesWinners: APIHandler<
   if (!isAdminId(auth.uid)) {
     throw new APIError(403, 'Only admins can select sweepstakes winners')
   }
+  requireSignedInSession(auth, 'select prize winners')
 
   const { sweepstakesNum } = props
   const pg = createSupabaseDirectClient()

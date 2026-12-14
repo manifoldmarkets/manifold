@@ -74,8 +74,14 @@ export function useLoadPastBlocked(props: {
   loaded: number
   hasMore: boolean
   loadMore: () => Promise<boolean>
+  /**
+   * The feed is being re-read (a refresh), and loadMore reads nothing until
+   * that's done: wait for it, then look again. For a page whose filter the
+   * visitor can change while it's open (All sports' Esports switch).
+   */
+  busy?: boolean
 }) {
-  const { feed, shown, loaded, hasMore, loadMore } = props
+  const { feed, shown, loaded, hasMore, loadMore, busy } = props
   // Where loading failed in this feed: don't retry until more has loaded
   // some other way.
   const [stuck, setStuck] = useState<{ feed: string; at: number }>()
@@ -86,6 +92,8 @@ export function useLoadPastBlocked(props: {
   // a row count as a failure.
   const [finished, setFinished] = useState(0)
   const inFlight = useRef(false)
+  // Which try is under way: one a refresh has overtaken no longer counts.
+  const attempt = useRef(0)
   const latest = useRef({ feed, loaded })
   latest.current = { feed, loaded }
   const idle = useRef(0)
@@ -93,19 +101,36 @@ export function useLoadPastBlocked(props: {
   useEffect(() => {
     idle.current = 0
   }, [feed, loaded])
+  // A refresh re-reads the feed and its cursor. When it starts, the try under
+  // way is for the feed before it: let it go. When it ends, start the count
+  // again and forget where loading failed, so the page gets one more try.
   useEffect(() => {
-    if (!looking || inFlight.current) return
+    if (busy) {
+      attempt.current++
+      inFlight.current = false
+      return
+    }
+    idle.current = 0
+    setStuck(undefined)
+  }, [busy])
+  useEffect(() => {
+    if (!looking || inFlight.current || busy) return
     if (idle.current >= 3) {
       setStuck({ feed, at: loaded })
       return
     }
     inFlight.current = true
+    const mine = ++attempt.current
+    const counts = () => mine === attempt.current
     loadMore()
       .then((more) => {
-        if (!more) setStuck({ feed, at: loaded })
+        if (!more && counts()) setStuck({ feed, at: loaded })
       })
-      .catch(() => setStuck({ feed, at: loaded }))
+      .catch(() => {
+        if (counts()) setStuck({ feed, at: loaded })
+      })
       .finally(() => {
+        if (!counts()) return
         inFlight.current = false
         // If the page took what it loaded, the render that follows resets
         // this (the effect above).
@@ -113,6 +138,6 @@ export function useLoadPastBlocked(props: {
         if (now.feed === feed && now.loaded === loaded) idle.current++
         setFinished((n) => n + 1)
       })
-  }, [looking, loaded, feed, finished])
+  }, [looking, loaded, feed, finished, busy])
   return looking
 }

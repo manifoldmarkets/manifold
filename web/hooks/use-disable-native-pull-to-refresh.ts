@@ -21,6 +21,8 @@ export function useDisableNativePullToRefresh() {
       enabled: false,
       url: window.location.href,
     })
-    return () => postMessageToNative('setPullToRefresh', { enabled: true })
+    return () => {
+      postMessageToNative('setPullToRefresh', { enabled: true })
+    }
   }, [isNative])
 }

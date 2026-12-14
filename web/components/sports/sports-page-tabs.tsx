@@ -20,6 +20,7 @@ import {
 } from 'web/components/layout/tabs'
 import TrophyIcon from 'web/lib/icons/trophy-icon.svg'
 import { useHidesBlocked } from './blocked-topics'
+import { EsportsSwitch } from './esports-switch'
 import { GameFeed } from './schedule-list'
 import { SportFutures } from './sports-market-sections'
 import {
@@ -161,6 +162,15 @@ export function SportsPageTabs(props: {
     view === 'topic'
       ? topicTabs.find((t) => t.queryString === 'topic')
       : undefined
+  // Schedule and Live are the game feed, whose tools have the Esports button
+  // after Filters. On any other tab the toolbar has it, in the same place.
+  const feedOpen =
+    !extra &&
+    !onLeaderboards &&
+    league !== null &&
+    view !== 'results' &&
+    view !== 'picks' &&
+    view !== 'futures'
   const content = () => {
     if (league === null)
       return <p>Unknown league. Select All leagues to see this sport.</p>
@@ -337,6 +347,7 @@ export function SportsPageTabs(props: {
           className="bg-canvas-0 md:border-ink-200 absolute inset-x-0 top-[45px] z-10 flex h-11 items-center gap-1 md:left-auto md:top-0 md:h-[45px] md:gap-0.5 md:border-b md:pl-1"
         >
           <div ref={setToolsSlot} className="flex min-w-0 items-center" />
+          {feed.esports && !feedOpen && <EsportsSwitch {...feed.esports} />}
           <div className="flex-1 md:hidden" />
           <Link
             href={tabHref('leaderboards')}

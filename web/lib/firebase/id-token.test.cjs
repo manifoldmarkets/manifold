@@ -1,0 +1,3 @@
+// Entry for `node --test` in CI (root `yarn test:web-auth`). See ts-test-register.cjs.
+require('./ts-test-register.cjs')
+require('./id-token.test.ts')

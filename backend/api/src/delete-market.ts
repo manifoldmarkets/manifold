@@ -18,12 +18,16 @@ export const deleteMarket = authEndpoint(async (req, auth) => {
   // Share the bets queue with unresolve so the resolved-N/A check below can't
   // go stale between the read and the write.
   return await betsQueue.enqueueFn(
-    () => deleteMarketMain(contractId, auth.uid),
+    () => deleteMarketMain(contractId, auth.uid, auth.creds.kind === 'key'),
     [contractId]
   )
 })
 
-const deleteMarketMain = async (contractId: string, userId: string) => {
+const deleteMarketMain = async (
+  contractId: string,
+  userId: string,
+  viaApiKey: boolean
+) => {
   const pg = createSupabaseDirectClient()
   const contract = await getContract(pg, contractId)
   if (!contract) throw new APIError(404, 'Contract not found')
@@ -31,6 +35,12 @@ const deleteMarketMain = async (contractId: string, userId: string) => {
 
   if (creatorId !== userId && !isAdminId(userId))
     throw new APIError(403, 'User is not creator of contract')
+  // Deleting someone else's market is an admin power: signed-in session only.
+  if (creatorId !== userId && viaApiKey)
+    throw new APIError(
+      403,
+      "Sign in on the website to delete someone else's market."
+    )
 
   const { resolution, uniqueBettorCount, siblingContractId } = contract
 
