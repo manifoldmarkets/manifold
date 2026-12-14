@@ -1,7 +1,6 @@
 import { useEffect } from 'react'
 import { uniq } from 'lodash'
 
-import { UserEntitlement } from 'common/shop/types'
 import { useEvent } from 'client-common/hooks/use-event'
 import {
   formatMembershipDate,
@@ -22,7 +21,7 @@ import { getUserSafe } from 'web/lib/supabase/users'
 import { useAPIGetter } from 'web/hooks/use-api-getter'
 
 export function useMembershipGrants(user: User | null | undefined) {
-  const { data, refresh } = useAPIGetter(
+  const { data, refresh, loading, error } = useAPIGetter(
     'get-membership-grants',
     user ? { userId: user.id } : undefined,
     [],
@@ -59,7 +58,8 @@ export function useMembershipGrants(user: User | null | undefined) {
   }, [userId, mismatch, refreshEntitlements])
 
   // Refreshing the owner view also settles an expired grant.
-  const poll = !!active || !!view?.banked.length || mismatch
+  const poll =
+    !!active || !!view?.banked.length || !!view?.hasPendingRewards || mismatch
   useEffect(() => {
     if (!poll) return
     const timer = setInterval(() => {
@@ -71,30 +71,7 @@ export function useMembershipGrants(user: User | null | undefined) {
     return () => clearInterval(timer)
   }, [poll, refreshView, refreshEntitlements])
 
-  return { view, active, refresh: refreshView }
-}
-
-// Only legacy grants have a paid row to restore at checkout.
-export function paidMembershipAtCheckout(
-  currentTier: SupporterTier | null,
-  currentEntitlement: UserEntitlement | null,
-  view?: MembershipGrantView
-) {
-  if (!view?.active && currentEntitlement?.metadata?.membershipGrantId == null)
-    return { currentTier, currentEntitlement }
-  const paid = view?.paid
-  if (!paid || !currentEntitlement || paid.checkoutExpiresTime <= Date.now())
-    return { currentTier: null, currentEntitlement: null }
-  return {
-    currentTier: paid.tier,
-    currentEntitlement: {
-      ...currentEntitlement,
-      entitlementId: SUPPORTER_TIERS[paid.tier].id,
-      expiresTime: paid.checkoutExpiresTime,
-      autoRenew: paid.autoRenew,
-      metadata: undefined,
-    },
-  }
+  return { view, active, refresh: refreshView, loading, error }
 }
 
 export function MembershipGrantsPanel({
@@ -127,18 +104,23 @@ export function MembershipGrantsPanel({
       {active && (
         <p>
           <strong>
-            You're using free {SUPPORTER_TIERS[active.tier].name} days until{' '}
-            {formatMembershipDate(active.endsTime)}.
+            {SUPPORTER_TIERS[active.tier].name} (free) until{' '}
+            {formatMembershipDate(active.endsTime)}
+            {view.next?.kind === 'paid'
+              ? `, then back to your ${SUPPORTER_TIERS[view.next.tier].name}.`
+              : '.'}
           </strong>
           {source && ` From ${source}.`}
         </p>
       )}
-      {view.next && <p>{nextMembershipMessage(view.next)}</p>}
+      {view.next && view.next.kind !== 'paid' && (
+        <p>{nextMembershipMessage(view.next)}</p>
+      )}
       {paid && (
         <p>
           Paid {SUPPORTER_TIERS[paid.tier].name} is paused with{' '}
-          {paid.daysLeft > 0
-            ? `${paid.daysLeft} ${paid.daysLeft === 1 ? 'day' : 'days'} left`
+          {paid.remainingMs > 0
+            ? `${formatMembershipDays(paid.remainingMs)} left`
             : paid.autoRenew
             ? 'renewal due'
             : 'no paid time left'}

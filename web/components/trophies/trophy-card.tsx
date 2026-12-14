@@ -23,9 +23,7 @@ import {
   hasRankPinArt,
   formatTrophyValue,
   getAccountAnniversaryTime,
-  getMilestonePrizesFor,
   getTrophyBadgeImagePath,
-  getTrophyClaimPrize,
   getTrophyCollectPrize,
   isMilestoneReached,
 } from 'common/trophies'
@@ -44,7 +42,8 @@ import {
   PrizeExplanation,
   TrophyPrizeChip,
   getPrizeChipParts,
-  getPrizeScreenReaderText,
+  getTrophyRowPrize,
+  describePrize,
 } from './trophy-prize-chip'
 import { TrophyInfoModal } from './trophy-info-modal'
 import { TROPHY_TIER_STYLES } from 'web/components/trophies/trophy-styles'
@@ -218,19 +217,8 @@ export function TrophyCard(props: {
         rewarded,
         prizeAccount
       )
-    : getTrophyClaimPrize(definition, viewing, rewarded, prizeAccount)
+    : getTrophyRowPrize(definition, viewing, rewarded, prizeAccount, isReached)
   const unpaidPrize = !isEmptyPrizeTotal(claimPrize)
-  // A milestone still ahead shows its own prize. Its freezes are the room
-  // left under the shop limit today, so they can shrink as freezes are
-  // collected elsewhere.
-  const isPaid = rewarded.some(
-    (r) => r.trophyId === definition.id && r.milestoneId === viewing.id
-  )
-  const ownPrize =
-    isOwnProfile && prizeAccount && !isPaid
-      ? getMilestonePrizesFor(definition, [viewing], prizeAccount)[0]?.prize
-      : undefined
-  const chipPrize = isReached ? claimPrize : ownPrize ?? EMPTY_PRIZE_TOTAL
   // What this milestone paid when it was claimed. Only the owner gets these.
   const paidPrize = (isOwnProfile ? paidPrizes : undefined)?.find(
     (p) => p.trophyId === definition.id && p.milestoneId === viewing.id
@@ -241,6 +229,8 @@ export function TrophyCard(props: {
     unpaidPrize &&
     (!isNetWorth || isReached) &&
     !!onClaim
+  const display = showCollect ? describePrize(claimPrize, prizeAccount) : null
+  const collect = display?.parts.length ? display : null
   const style = TROPHY_TIER_STYLES[viewing.tier]
   const canGoLeft = viewingIdx > 0
   const canGoRight = viewingIdx < shown.length - 1
@@ -410,7 +400,7 @@ export function TrophyCard(props: {
             <ClaimedLine prize={paidPrize} textColor={style.textColor} />
           )
         ) : (
-          <TrophyPrizeChip prize={chipPrize} />
+          <TrophyPrizeChip prize={claimPrize} account={prizeAccount} />
         )}
 
         {isOwnProfile && isReached && !isClaimed && onClaim ? (
@@ -426,10 +416,12 @@ export function TrophyCard(props: {
           >
             {claiming ? 'Claiming...' : `Claim ${viewing.name}`}
           </button>
-        ) : showCollect && onClaim ? (
+        ) : collect?.needsSubscription ? (
+          <TrophyPrizeChip prize={claimPrize} account={prizeAccount} />
+        ) : collect && onClaim ? (
           // An unpaid prize comes first, even right after a claim.
           <Tooltip
-            text={<PrizeExplanation prize={claimPrize} />}
+            text={<PrizeExplanation display={collect} />}
             className="mt-1 block w-full"
             showOnFocus
           >
@@ -442,14 +434,14 @@ export function TrophyCard(props: {
               )}
               onClick={() => onClaim(definition.id, viewing.id)}
               disabled={!!claimingId}
-              aria-label={`Collect. ${getPrizeScreenReaderText(claimPrize)}`}
+              aria-label={`Collect. ${collect.screenReaderText}`}
             >
               {claiming ? (
                 'Collecting...'
               ) : (
                 <>
                   <span>Collect</span>
-                  <PrizeChipParts parts={getPrizeChipParts(claimPrize)} />
+                  <PrizeChipParts parts={collect.parts} />
                 </>
               )}
             </button>
@@ -478,7 +470,7 @@ export function TrophyCard(props: {
   )
 }
 
-// "3d Pro claimed" with what the milestone paid, or just "Claimed".
+// Show the committed benefit, including the converted time and destination.
 function ClaimedLine(props: {
   prize: TrophyPrizeTotal | undefined
   textColor: string

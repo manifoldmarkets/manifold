@@ -1,5 +1,5 @@
 import { formatMoney } from './util/format'
-import { DAY_MS } from './util/time'
+import { DAY_MS, HOUR_MS } from './util/time'
 import {
   EMPTY_STARTER_STATS,
   LEAGUE_SHOWCASE_PIN,
@@ -1349,7 +1349,7 @@ describe('membership prize results', () => {
         grantedDays: 0,
         outcome: 'skipped',
       })
-    ).toBe('7 days of your membership: needs a paid membership')
+    ).toBe('7 days saved. Collect them when your paid membership is active.')
     // Skipped because the account could no longer be paid.
     expect(
       formatMembershipResult({ ...part, grantedDays: 0, outcome: 'skipped' })
@@ -1362,6 +1362,48 @@ describe('membership prize results', () => {
         outcome: 'started',
       })
     ).toBe('1 day of Pro: started')
+  })
+
+  it('keeps each paid tier and start slot and omits the superseded date', () => {
+    const part = {
+      tier: 'basic',
+      days: 1,
+      grantedDays: 1,
+      outcome: 'applied',
+    } as const
+    const extension = {
+      kind: 'extension',
+      tier: 'basic',
+      durationMs: DAY_MS,
+      autoRenew: true,
+      renewalDue: false,
+    } as const
+    const pro = {
+      ...extension,
+      paidTier: 'plus',
+      appliedMs: 4.8 * HOUR_MS,
+    } as const
+    const premium = {
+      ...extension,
+      paidTier: 'premium',
+      appliedMs: 1.2 * HOUR_MS,
+      expiresTime: Date.UTC(2026, 11, 18, 12),
+    } as const
+    const free = { kind: 'free', tier: 'basic', durationMs: DAY_MS } as const
+    const summary = summarizeMembershipResults([
+      { ...part, benefit: pro },
+      { ...part, benefit: premium },
+      { ...part, benefit: pro },
+      { ...part, outcome: 'started', benefit: { ...free, startsNow: true } },
+      { ...part, outcome: 'started', benefit: { ...free, startsNow: false } },
+    ])
+    expect(summary.map(formatMembershipResult)).toEqual([
+      '1 day of free Plus started.',
+      '1 day of free Plus after your current free days.',
+      '+9.6 hours to your Pro.',
+      '+1.2 hours to your Premium. It now renews Dec 18.',
+    ])
+    expect(summary.reduce((total, p) => total + p.grantedDays, 0)).toBe(5)
   })
 
   it('add up parts that share a tier and an outcome, best tier first', () => {
@@ -1409,7 +1451,7 @@ describe('membership prize results', () => {
     ).toBe('3 days of Plus: saved for later (1 day)')
     expect(
       formatMembershipResult({ ...part, grantedDays: 0.01, outcome: 'started' })
-    ).toBe('3 days of Plus: started (under 0.1 days)')
+    ).toBe('3 days of Plus: started (0.2 hours)')
     expect(
       formatMembershipResult({ ...part, grantedDays: NaN, outcome: 'started' })
     ).toBe('3 days of Plus: started')

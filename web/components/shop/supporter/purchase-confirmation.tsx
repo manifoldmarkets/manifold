@@ -11,14 +11,15 @@ import { TIER_ITEMS } from './tier-items'
 import {
   membershipChangeCredit,
   MembershipGrantView,
-  formatMembershipDate,
+  planMembershipBenefit,
+  formatMembershipDays,
 } from 'common/membership-grants'
+import { DAY_MS } from 'common/util/time'
 import { UserEntitlement } from 'common/shop/types'
 
 export function PurchaseConfirmation({
   tier,
   currentTier,
-  daysRemaining,
   currentEntitlement,
   grantView,
   updatedPrice,
@@ -28,7 +29,6 @@ export function PurchaseConfirmation({
 }: {
   tier: SupporterTier
   currentTier: SupporterTier | null
-  daysRemaining: number // for display only
   currentEntitlement: UserEntitlement | null
   grantView?: MembershipGrantView
   updatedPrice?: number
@@ -43,23 +43,64 @@ export function PurchaseConfirmation({
     currentTier && !canUpgradeTo(currentTier, tier) && currentTier !== tier
   const isSameTierRenewal = currentTier === tier
 
+  const now = Date.now()
+  const remainingMs = Math.max(
+    0,
+    (currentEntitlement?.expiresTime ?? now) - now
+  )
   const tierChangeCredit =
     updatedPrice === undefined
-      ? membershipChangeCredit(currentEntitlement, item.id, Date.now())
+      ? membershipChangeCredit(currentEntitlement, item.id, now)
       : Math.max(0, item.price - updatedPrice)
   const finalPrice = updatedPrice ?? Math.max(0, item.price - tierChangeCredit)
   const active = grantView?.active
-  const freeTier = active && SUPPORTER_TIERS[active.tier].name
-  const waitingDays =
-    grantView?.startsDisabled && (active || grantView.banked.length)
-      ? 'Your free days stay saved and will be added later.'
-      : active
-      ? `You're on free ${freeTier} days until ${formatMembershipDate(
-          active.endsTime
-        )}. ${tierConfig.name} starts now. We'll add your remaining free days.`
-      : grantView?.banked.length
-      ? 'Your free days will be added to this membership.'
-      : null
+  const remaining = [
+    ...(active && active.endsTime > now
+      ? [{ tier: active.tier, ms: active.endsTime - now }]
+      : []),
+    ...(grantView?.banked ?? []).map((g) => ({
+      tier: g.tier,
+      ms: Math.round(g.days * DAY_MS),
+    })),
+  ]
+  const plan = {
+    entitlementId: tierConfig.id,
+    enabled: true,
+    autoRenew: true,
+    grantedTime: now,
+    expiresTime: now + 30 * DAY_MS,
+  }
+  const benefits = remaining.map(({ tier, ms }) =>
+    planMembershipBenefit(tier, ms, plan, now)
+  )
+  const upgrades = benefits.filter((b) => b.kind === 'upgrade')
+  const extension = benefits.reduce(
+    (total, b) => total + (b.kind === 'extension' ? b.appliedMs : 0),
+    0
+  )
+  const waitingDays = !remaining.length
+    ? null
+    : grantView?.startsDisabled
+    ? 'Your remaining free days stay saved until free days are enabled again.'
+    : [
+        upgrades.length
+          ? `Your remaining ${Array.from(
+              new Set(upgrades.map((b) => SUPPORTER_TIERS[b.tier].name))
+            ).join(' and ')} days run as free upgrades. Your paid ${
+              tierConfig.name
+            } time keeps running and renews as usual.`
+          : '',
+        extension
+          ? `Your free days add ${formatMembershipDays(extension)} to your ${
+              tierConfig.name
+            } membership.`
+          : '',
+        benefits.some((b) => b.kind === 'saved')
+          ? 'Any time too short to convert stays saved.'
+          : '',
+      ]
+        .filter(Boolean)
+        .join(' ')
   return (
     <Col className="bg-canvas-0 max-w-md rounded-xl p-6">
       <h2 className="mb-2 text-xl font-bold">Confirm Purchase</h2>
@@ -71,7 +112,7 @@ export function PurchaseConfirmation({
       )}
 
       {/* Same-tier renewal - show time stacking info */}
-      {isSameTierRenewal && daysRemaining > 0 ? (
+      {isSameTierRenewal && remainingMs > 0 ? (
         <>
           <p className="text-ink-600 mb-4">
             You're about to renew <strong>{tierConfig.name}</strong> for{' '}
@@ -84,11 +125,11 @@ export function PurchaseConfirmation({
               Time will be added to your subscription:
             </div>
             <div className="mt-1">
-              {daysRemaining} days remaining + 30 days ={' '}
+              {formatMembershipDays(remainingMs)} remaining + 30 days ={' '}
               <span className="font-bold">
-                {daysRemaining + 30} days
-                {waitingDays && !grantView?.startsDisabled
-                  ? ' plus your free days'
+                {formatMembershipDays(remainingMs + 30 * DAY_MS)}
+                {!!extension && !grantView?.startsDisabled
+                  ? ' before free time is added'
                   : ' total'}
               </span>
             </div>
@@ -141,7 +182,7 @@ export function PurchaseConfirmation({
               </Row>
               <Row className="justify-between text-green-800 dark:text-green-200">
                 <span>
-                  Credit ({daysRemaining}d of{' '}
+                  Credit ({formatMembershipDays(remainingMs, '', true)} of{' '}
                   {SUPPORTER_TIERS[currentTier!].name}):
                 </span>
                 <span className="text-green-600 dark:text-green-400">

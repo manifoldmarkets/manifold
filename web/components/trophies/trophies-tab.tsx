@@ -31,7 +31,8 @@ import {
   getTrophyDisplayStats,
   getTrophyPinId,
   isEmptyClaimPrize,
-  toPrizeTotal,
+  formatMembershipResult,
+  summarizeMembershipResults,
 } from 'common/trophies'
 import {
   formatMoney,
@@ -45,10 +46,7 @@ import { TrophyGrid } from 'web/components/trophies/trophy-card'
 import { TrophyClaimModal, TrophyDialog } from './trophy-claim-modal'
 import { TrophyOnboardingSection } from './trophy-onboarding-section'
 import { formatPrizeText } from './trophy-prize-chip'
-import {
-  collectsTrophyPrizes,
-  useTrophyPrizeAccount,
-} from 'web/hooks/use-trophy-prize-account'
+import { useTrophyPrizeAccount } from 'web/hooks/use-trophy-prize-account'
 import { useUser } from 'web/hooks/use-user'
 import { useUserAchievements } from 'web/hooks/use-user-achievements'
 import {
@@ -82,8 +80,8 @@ export function TrophiesTab(props: {
   const currentUser = useUser()
   const isAdmin = !!currentUser && isAdminId(currentUser.id)
   // The signed-in account's standing. Prizes show on your own profile only.
-  const viewerPrizeAccount = useTrophyPrizeAccount()
-  const prizeAccount = isOwnProfile ? viewerPrizeAccount : undefined
+  const snapshot = useTrophyPrizeAccount(isOwnProfile)
+  const prizeAccount = snapshot?.account
 
   const [claimingId, setClaimingId] = useState<string | null>(null)
   const [justClaimed, setJustClaimed] = useState<string | null>(null)
@@ -117,6 +115,8 @@ export function TrophiesTab(props: {
         mana: response.rewardAmount ?? 0,
       }
       const paid = !isEmptyClaimPrize(prize)
+      if (prize.membership.length || prizeAccount?.grants?.hasPendingRewards)
+        void snapshot?.refresh()
       addTrophyClaims(userId, claims)
       addTrophyRewards(userId, rewarded)
       // A read picks up what the claim paid, for the card's "claimed" line,
@@ -154,7 +154,12 @@ export function TrophiesTab(props: {
         setJustClaimed(trophyId)
         if (paid) {
           toast.success(
-            `Trophy prize: ${formatPrizeText(toPrizeTotal(prize)).join(' · ')}`
+            `Trophy prize: ${[
+              ...formatPrizeText({ ...prize, membership: [] }),
+              ...summarizeMembershipResults(prize.membership).map(
+                formatMembershipResult
+              ),
+            ].join(' · ')}`
           )
         }
       }
@@ -194,7 +199,7 @@ export function TrophiesTab(props: {
   const modal = dialog && isOwnProfile && trophies && (
     <TrophyClaimModal
       dialog={dialog}
-      showPrizes={collectsTrophyPrizes(prizeAccount)}
+      prizeAccount={prizeAccount}
       onClose={() => {
         if (dialog.step === 'explainer' && dialog.trophyId) {
           setJustClaimed(dialog.trophyId)

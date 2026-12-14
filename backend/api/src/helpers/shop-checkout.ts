@@ -44,7 +44,8 @@ export async function runShopCheckout<T>(
   const settleCheckout = async (tx: SupabaseTransaction) => {
     const now = await readDbNowMs(tx)
     const transition = await advanceGrants(tx, userId, now, {
-      // A subscription starts immediately. Don't start a waiting grant here.
+      // Re-bank only unserved free time before pricing. A refusal rolls this
+      // back together with the order, paid row and any restarted upgrade.
       mode: isMembershipPurchase ? 'end-active' : 'advance',
       forMembershipPurchase: isMembershipPurchase,
       allowRowMismatch: !isMembershipPurchase,
@@ -59,7 +60,7 @@ export async function runShopCheckout<T>(
       if (
         isMembershipPurchase ||
         !(error instanceof APIError) ||
-        !(transition.started || transition.ended)
+        !(transition.started || transition.ended || transition.extended)
       )
         throw error
       outcome = { error }

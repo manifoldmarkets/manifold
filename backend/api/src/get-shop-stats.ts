@@ -182,14 +182,17 @@ export const getShopStats: APIHandler<'get-shop-stats'> = async (props) => {
     freeDayMembers: number
     freeDaysAdded: number
   }>(
-    `select count(*) filter (where status = 'active' and ends_time > now())::int as "freeDayMembers",
+    `select (select count(distinct user_id)::int from user_entitlements
+         where entitlement_id = any($3) and enabled and expires_time > now()
+           and metadata->>'membershipGrantId' is not null) as "freeDayMembers",
        coalesce(sum(applied_ms) filter (where status = 'applied' and applied_time >= $1), 0)::float8
        / $2 as "freeDaysAdded"
-     from membership_grants where status in ('active', 'applied')`,
-    [start, DAY_MS]
+     from membership_grants where status = 'applied'`,
+    [start, DAY_MS, SUBSCRIPTION_ITEM_IDS]
   )
 
-  // Count each user once per tier on each Pacific day their paid period overlaps.
+  // Only payments and applied extensions supply paid coverage. An upgrade
+  // counts in freeDayMembers while the underlying paid period continues.
   const subscriptionsOverTime = await pg.manyOrNone<{
     date: string
     basicCount: number

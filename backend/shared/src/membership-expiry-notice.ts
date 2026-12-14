@@ -1,8 +1,10 @@
 import { SupabaseTransaction } from 'shared/supabase/init'
 import {
   GrantSupporterRow,
+  formatMembershipDay,
   formatMembershipDays,
   membershipExtensionMessage,
+  membershipUpgradeMessage,
   paidMembershipTier,
 } from 'common/membership-grants'
 import { SUPPORTER_TIERS, SupporterTier } from 'common/supporter-config'
@@ -58,6 +60,8 @@ export async function writeExpiryNotice(
        and e.auto_renew = $4 and (e.metadata->>'membershipGrantId') is not distinct from $5
        and ($5::text is null or exists (
          select 1 from membership_grants g where g.user_id = e.user_id and g.status = 'active'
+           -- The upgrade notice covers this grant even after paid access lapses.
+           and g.upgraded_time is null
            and g.id::text = $5 and g.ends_time = e.expires_time and g.ends_time > $6
        ))
      for share of e`,
@@ -110,14 +114,57 @@ export async function writeExpiryNotice(
   )
 }
 
-// Trophy parts commit separately. Collect every unannounced addition on this
-// paid row and reserve a receipt for each in the inbox transaction. A retry
-// can finish an interrupted batch without repeating a previous notice.
+// One old failure must not pull a newer batch into recovery.
+export const noticeRecoveryCutoffSql = "now() - interval '10 minutes'"
+
+export async function writeUpgradeNotice(
+  tx: SupabaseTransaction,
+  userId: string,
+  grantId: string,
+  now: number
+) {
+  const pending = await tx.oneOrNone<{
+    tier: SupporterTier
+    notice_key: string
+    upgraded_time: string
+  }>(
+    `select tier, notice_key, upgraded_time from pending_membership_upgrades
+     where user_id = $1 and id = $2`,
+    [userId, grantId]
+  )
+  if (!pending) return null
+  const { active, next } = await readMembershipGrantView(tx, userId, now)
+  const tierName = SUPPORTER_TIERS[pending.tier].name
+  const running = active?.id === grantId && active.endsTime > now
+  return writeMembershipNotice(
+    tx,
+    userId,
+    now,
+    [pending.notice_key],
+    {
+      type: 'upgraded',
+      tierName,
+      amount: 0,
+      grantEndsTime: running ? active.endsTime : undefined,
+      nextMembership: running ? next : undefined,
+    },
+    running
+      ? membershipUpgradeMessage(active, active.endsTime, next)
+      : `Your free ${tierName} upgrade started ${formatMembershipDay(
+          Date.parse(pending.upgraded_time)
+        )}.`,
+    '/membership'
+  )
+}
+
+// Reserve one receipt per addition in the inbox transaction. When advancing
+// the bank, only announce additions made by the current transaction.
 export async function writeExtensionNotice(
   tx: SupabaseTransaction,
   userId: string,
   row: GrantSupporterRow,
-  now: number
+  now: number,
+  scope: 'batch' | 'sweep' | 'new' = 'batch'
 ) {
   const tier = paidMembershipTier(row, now)
   if (!tier || row.expiresTime === undefined) return null
@@ -132,6 +179,13 @@ export async function writeExtensionNotice(
      from pending_membership_extensions g
      where g.user_id = $1 and g.applied_tier = $2
        and g.applied_time >= $3 and g.applied_to <= $4
+       ${
+         scope === 'sweep'
+           ? `and g.applied_time < ${noticeRecoveryCutoffSql}`
+           : scope === 'new'
+           ? 'and g.applied_time = now()'
+           : ''
+       }
      order by g.applied_to`,
     [
       userId,
@@ -163,7 +217,8 @@ export async function writeExtensionNotice(
 export async function writePastExtensionNotices(
   tx: SupabaseTransaction,
   userId: string,
-  now: number
+  now: number,
+  sweep: boolean
 ) {
   const past = await tx.manyOrNone<{
     tier: SupporterTier
@@ -172,7 +227,9 @@ export async function writePastExtensionNotices(
   }>(
     `select applied_tier as tier, array_agg(notice_key order by applied_to, notice_key) as keys,
        sum(applied_ms)::bigint as total
-     from pending_membership_extensions where user_id = $1 group by applied_tier`,
+     from pending_membership_extensions where user_id = $1
+       ${sweep ? `and applied_time < ${noticeRecoveryCutoffSql}` : ''}
+     group by applied_tier`,
     [userId]
   )
   const notices: ExpiryNoticeDelivery[] = []
@@ -209,9 +266,9 @@ async function writeMembershipNotice(
   const { sendToBrowser, sendToMobile } = privateUser
     ? getNotificationDestinationsForUser(privateUser, 'membership_subscription')
     : { sendToBrowser: false, sendToMobile: false }
-  // Don't include an opted-out extension in a later batch if preferences change.
-  if (!sendToBrowser && !sendToMobile && notificationData.type !== 'extended')
-    return null
+  // Remember opted-out grants even if preferences change later.
+  const update = notificationData.type !== 'expiring_soon'
+  if (!sendToBrowser && !sendToMobile && !update) return null
   const [id] = keys
   const receipts = await tx.manyOrNone(
     `insert into membership_notice_deliveries (notice_key, user_id)
@@ -228,8 +285,7 @@ async function writeMembershipNotice(
     isSeen: false,
     sourceId: id,
     sourceType: 'membership_subscription',
-    sourceUpdateType:
-      notificationData.type === 'extended' ? 'updated' : 'expired',
+    sourceUpdateType: update ? 'updated' : 'expired',
     sourceUserName: MANIFOLD_USER_NAME,
     sourceUserUsername: MANIFOLD_USER_USERNAME,
     sourceUserAvatarUrl: MANIFOLD_AVATAR_URL,
@@ -258,21 +314,25 @@ export async function publishExpiryNotice(delivery: ExpiryNoticeDelivery) {
       grantEndsTime,
       nextMembership,
     } = notification.data
+    const upgraded = notification.data.type === 'upgraded'
     const extended = notification.data.type === 'extended'
-    const title = extended
+    const title = upgraded
+      ? `Free ${tierName} Upgrade`
+      : extended
       ? `${tierName} Membership Extended`
       : `${tierName} Membership Expiring Soon`
-    const body = extended
-      ? notification.sourceText
-      : grantEndsTime !== undefined
-      ? freeDaysExpiryMessage(tierName, grantEndsTime, amount, nextMembership)
-      : expiryReason === 'cancelled'
-      ? `Your ${tierName} membership expires in ${days} day${
-          days === 1 ? '' : 's'
-        }. Re-subscribe to keep your benefits!`
-      : `Your ${tierName} membership expires in ${days} day${
-          days === 1 ? '' : 's'
-        } and you don't have enough mana to renew (need M$${amount}).`
+    const body =
+      upgraded || extended
+        ? notification.sourceText
+        : grantEndsTime !== undefined
+        ? freeDaysExpiryMessage(tierName, grantEndsTime, amount, nextMembership)
+        : expiryReason === 'cancelled'
+        ? `Your ${tierName} membership expires in ${days} day${
+            days === 1 ? '' : 's'
+          }. Re-subscribe to keep your benefits!`
+        : `Your ${tierName} membership expires in ${days} day${
+            days === 1 ? '' : 's'
+          } and you don't have enough mana to renew (need M$${amount}).`
 
     try {
       await createPushNotifications([[privateUser, notification, title, body]])
@@ -327,7 +387,7 @@ export async function writeTransitionExpiryNotice(
     {
       user_id: userId,
       entitlement_id: row.entitlementId,
-      expires_time: new Date(expiresTime).toISOString(),
+      expires_time: row.expiresTimeText ?? new Date(expiresTime).toISOString(),
       auto_renew: row.autoRenew,
       grant_id: grantId,
     },

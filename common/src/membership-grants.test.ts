@@ -1,6 +1,8 @@
 import {
   capGrantDuration,
   getMembershipGrantView,
+  getActivePaidSupporterEntitlement,
+  getPaidSupporterEntitlement,
   GrantSupporterRow,
   MAX_FREE_MEMBERSHIP_HELD_MS,
   MembershipGrant,
@@ -11,8 +13,19 @@ import {
   planGrantStart,
   planGrantTransition,
 } from './membership-grants'
-import { SUPPORTER_TIERS, SupporterTier, TIER_ORDER } from './supporter-config'
+import {
+  RENEWAL_GRACE_PERIOD_MS,
+  SUPPORTER_TIERS,
+  SupporterTier,
+  TIER_ORDER,
+} from './supporter-config'
 import { DAY_MS, HOUR_MS } from './util/time'
+import {
+  membershipPrizeText,
+  previewMembershipPrize,
+  summarizeMembershipPreviews,
+} from './membership-prize'
+import { getTrophyPrizeStanding } from './trophies'
 
 const now = Date.UTC(2026, 10, 25)
 const grant = (props: Partial<MembershipGrant> = {}): MembershipGrant => ({
@@ -150,19 +163,19 @@ describe('paid membership extensions', () => {
     ).toBe('14 free days added to your Pro membership. It now renews Jan 12.')
     expect(
       membershipExtensionMessage(
-        [{ tier: 'plus', durationMs: 3 * DAY_MS, appliedMs: 15 * DAY_MS }],
-        'basic',
+        [{ tier: 'plus', durationMs: 3 * DAY_MS, appliedMs: 18 * HOUR_MS }],
+        'premium',
         end,
         false
       )
     ).toBe(
-      '3 free Pro days added as 15 Plus days. Your Plus membership now ends Jan 12.'
+      '3 free Pro days added as 18 Premium hours. Your Premium membership now ends Jan 12.'
     )
   })
 })
 
 describe('membership grant transitions', () => {
-  it('never starts a free row over a current or renewing paid tier', () => {
+  it('starts only higher free tiers over a current or renewing paid tier', () => {
     for (const tier of TIER_ORDER)
       for (const paid of TIER_ORDER) {
         const grants = [grant({ tier })]
@@ -171,10 +184,17 @@ describe('membership grant transitions', () => {
           row(paid, 0),
           row(paid, -50 * HOUR_MS),
         ]) {
-          expect(planGrantStart(current, grants, now)).toBeNull()
+          const upgrade =
+            SUPPORTER_TIERS[tier].order > SUPPORTER_TIERS[paid].order
+          expect(!!planGrantStart(current, grants, now)).toBe(upgrade)
           expect(
-            getMembershipGrantView(current, grants, now).banked[0].reason
-          ).toBe('Waiting to be added to your membership.')
+            getMembershipGrantView({ paid: current, free: null }, grants, now)
+              .banked[0].reason
+          ).toBe(
+            upgrade
+              ? 'Ready to start.'
+              : 'Waiting to be added to your membership.'
+          )
         }
         const start = planGrantStart(row(paid, 0, false), grants, now)!
         expect(start.grant.tier).toBe(tier)
@@ -240,7 +260,10 @@ describe('membership grant transitions', () => {
           }
           const used = { ...active, status: 'used' as const }
           expect(planGrantEnd(used, end)).toBeNull()
-          expect(planGrantTransition(restored, [used], end).start).toBeNull()
+          expect(
+            planGrantTransition({ paid: restored, free: null }, [used], end)
+              .start
+          ).toBeNull()
         }
   })
 
@@ -270,7 +293,10 @@ describe('membership grant transitions', () => {
     expect(planGrantStart(grace, [grant()], now)).toBeNull()
     const start = legacyStart(grace, [grant({ tier: 'premium' })], now)
     const active = activate(start)
-    expect(getMembershipGrantView(start.newRow, [active], now).next).toEqual({
+    expect(
+      getMembershipGrantView({ free: start.newRow, paid: null }, [active], now)
+        .next
+    ).toEqual({
       kind: 'renewal',
       tier: 'premium',
     })
@@ -291,12 +317,16 @@ describe('membership grant transitions', () => {
         autoRenew: true,
       })
       const active = activate(start)
-      expect(getMembershipGrantView(start.newRow, [active], now)).toMatchObject(
-        {
-          paid: { daysLeft: 0 },
-          next: { kind: 'renewal', tier: 'premium' },
-        }
-      )
+      expect(
+        getMembershipGrantView(
+          { free: start.newRow, paid: null },
+          [active],
+          now
+        )
+      ).toMatchObject({
+        paid: { daysLeft: 0 },
+        next: { kind: 'renewal', tier: 'premium' },
+      })
       expect(planGrantEnd(active, active.endsTime!)?.newRow).toEqual({
         ...paid,
         expiresTime: active.endsTime! + overdue,
@@ -310,9 +340,13 @@ describe('membership grant transitions', () => {
       const paid = { ...row('premium', remaining), enabled: false }
       const start = legacyStart(paid, [grant({ tier: 'basic' })], now)
       const active = activate(start)
-      expect(getMembershipGrantView(start.newRow, [active], now).next).toEqual(
-        remaining <= 0 ? { kind: 'renewal', tier: 'premium' } : null
-      )
+      expect(
+        getMembershipGrantView(
+          { free: start.newRow, paid: null },
+          [active],
+          now
+        ).next
+      ).toEqual(remaining <= 0 ? { kind: 'renewal', tier: 'premium' } : null)
       expect(planGrantEnd(active, active.endsTime!)?.newRow).toEqual({
         ...paid,
         expiresTime: active.endsTime! + remaining,
@@ -332,7 +366,11 @@ describe('membership grant transitions', () => {
         autoRenew: false,
       })
       expect(
-        getMembershipGrantView(start.newRow, [active], now).next
+        getMembershipGrantView(
+          { free: start.newRow, paid: null },
+          [active],
+          now
+        ).next
       ).toBeNull()
       expect(planGrantEnd(active, active.endsTime!)?.newRow).toEqual({
         ...lapsed,
@@ -347,11 +385,11 @@ describe('membership grant transitions', () => {
     active.pausedPaid!.autoRenew = false
     const end = active.endsTime! + 604321
     const transition = planGrantTransition(
-      start.newRow,
+      { free: start.newRow, paid: null },
       [active, grant({ id: '2', tier: 'premium' })],
       end
     )
-    expect(transition.start).toBeNull()
+    expect(transition.start?.benefit.kind).toBe('upgrade')
     expect(transition.restored).toMatchObject({
       autoRenew: false,
       expiresTime: end + 123456,
@@ -361,18 +399,19 @@ describe('membership grant transitions', () => {
   it('shows active, waiting paid and banked time without exposing private notes', () => {
     const start = legacyStart(row('basic', DAY_MS + 1, false), [grant()], now)!
     const view = getMembershipGrantView(
-      start.newRow,
+      { free: start.newRow, paid: null },
       [activate(start), grant({ id: '2' })],
       now
     )
     expect(view.paid).toEqual({
       tier: 'basic',
       daysLeft: 2,
+      enabled: true,
       remainingMs: DAY_MS + 1,
       checkoutExpiresTime: now + DAY_MS + 1,
       autoRenew: false,
     })
-    expect(view.next).toEqual({ kind: 'paid', tier: 'basic' })
+    expect(view.next).toEqual({ kind: 'free', tier: 'plus' })
     expect(view.active).toEqual({
       id: start.grant.id,
       tier: 'plus',
@@ -384,8 +423,11 @@ describe('membership grant transitions', () => {
       reason: expect.stringMatching(/free days/),
     })
     expect(
-      getMembershipGrantView(row('premium', DAY_MS), [grant()], now).banked[0]
-        .reason
+      getMembershipGrantView(
+        { paid: row('premium', DAY_MS), free: null },
+        [grant()],
+        now
+      ).banked[0].reason
     ).toBe('Waiting to be added to your membership.')
   })
 
@@ -394,23 +436,238 @@ describe('membership grant transitions', () => {
       ...row('basic', 0),
       expiresTime: undefined,
     }
-    expect(planGrantStart(permanent, [grant({ tier: 'premium' })], now)).toBe(
-      null
-    )
     expect(
-      getMembershipGrantView(permanent, [grant({ tier: 'premium' })], now)
-        .banked[0].reason
+      planGrantStart(permanent, [grant({ tier: 'premium' })], now)?.benefit.kind
+    ).toBe('upgrade')
+    expect(
+      planGrantStart(permanent, [grant({ tier: 'basic' })], now)
+    ).toBeNull()
+    expect(
+      getMembershipGrantView(
+        { paid: permanent, free: null },
+        [grant({ tier: 'basic' })],
+        now
+      ).banked[0].reason
     ).toBe('Your membership has no end date.')
   })
 
   it('rejects a ledger/row ownership mismatch before writing', () => {
     expect(() =>
       planGrantTransition(
-        row('plus', DAY_MS),
+        { paid: row('plus', DAY_MS), free: null },
         [grant({ status: 'active' })],
         now
       )
     ).toThrow(/disagree/)
+  })
+})
+
+describe('membership prize previews', () => {
+  const standing = getTrophyPrizeStanding('free')
+  const prize = { tier: 'plus' as const, days: 3 }
+  it.each([
+    [null, '3d Pro', '3 days of Pro, free.'],
+    ['plus', '+3d to your Pro', 'Your Pro renews 3 days later.'],
+    ['basic', '3d Pro upgrade', "You're on Pro instead of Plus for 3 days."],
+    [
+      'premium',
+      '+18h to your Premium',
+      'Worth the same as 3 Pro days, so your Premium renews 18 hours later.',
+    ],
+  ] as const)('shows the real benefit for paid %s', (tier, line, hover) => {
+    const [result] = previewMembershipPrize(
+      [prize],
+      {
+        entitlements: tier ? [row(tier, DAY_MS)] : [],
+        standing,
+      },
+      now
+    )
+    expect(membershipPrizeText(result)).toMatchObject({ line, hover })
+  })
+
+  it.each([
+    [-RENEWAL_GRACE_PERIOD_MS + 1, true, true],
+    [-RENEWAL_GRACE_PERIOD_MS, true, false],
+    [-8 * DAY_MS, true, false],
+    [0, false, false],
+    [1, false, true],
+  ] as const)(
+    'Member and checkout agree on access at %s ms (auto-renew %s)',
+    (offset, renew, active) => {
+      const paid = row('plus', offset, renew)
+      const free = planGrantStart(
+        null,
+        [grant({ tier: 'premium' })],
+        now
+      )!.newRow
+      const entitlements = [free, paid]
+      expect(getActivePaidSupporterEntitlement(entitlements, now)).toEqual(
+        active ? paid : null
+      )
+      if (renew)
+        expect(getPaidSupporterEntitlement(entitlements, now)).toEqual(paid)
+      const [preview] = previewMembershipPrize(
+        [{ tier: 'paid-tier', days: 7 }],
+        { standing, entitlements },
+        now
+      )
+      expect(preview.kind).toBe(active ? 'extension' : 'subscribe')
+      if (!active)
+        expect(membershipPrizeText(preview).hover).toContain(
+          'Collect them when'
+        )
+    }
+  )
+
+  it('waits behind unsettled prizes for both upgrades and extensions', () => {
+    const paid = row('basic', DAY_MS)
+    const grants = {
+      ...getMembershipGrantView({ paid, free: null }, [], now),
+      hasPendingRewards: true,
+    }
+    const previews = previewMembershipPrize(
+      [prize, { tier: 'basic', days: 2 }],
+      { standing, entitlements: [paid], grants },
+      now
+    )
+    expect(previews.map((p) => membershipPrizeText(p).line)).toEqual([
+      '3d Pro later',
+      '2d Plus later',
+    ])
+    expect(membershipPrizeText(previews[0]).hover).toContain(
+      'after your pending rewards'
+    )
+  })
+
+  it('floors hours and days, accumulating extensions against the paid row under a free tier', () => {
+    const free = planGrantStart(null, [grant({ tier: 'premium' })], now)!.newRow
+    const previews = previewMembershipPrize(
+      [
+        { tier: 'basic', days: 24 },
+        { tier: 'paid-tier', days: 7 },
+        { tier: 'premium', days: 2 },
+      ],
+      { standing, entitlements: [free, row('plus', DAY_MS, false)] },
+      now
+    )
+    expect(previews).toMatchObject([
+      {
+        kind: 'extension',
+        appliedMs: 4.8 * DAY_MS,
+        expiresTime: now + 12.8 * DAY_MS,
+        autoRenew: false,
+      },
+      {
+        kind: 'extension',
+        paidTier: 'plus',
+        appliedMs: 7 * DAY_MS,
+        expiresTime: now + 12.8 * DAY_MS,
+      },
+      { kind: 'upgrade', paidTier: 'plus', startsNow: false },
+    ])
+    expect(membershipPrizeText(previews[0]).line).toBe('+4.8d to your Pro')
+    expect(membershipPrizeText(previews[0]).hover).toContain(
+      'ends 4.8 days later'
+    )
+    for (const [durationMs, text] of [
+      [3.6 * HOUR_MS, '3.6h'],
+      [DAY_MS - 1, '23.9h'],
+      [2 * DAY_MS - 1, '1.9d'],
+      [1, '<0.1h'],
+    ] as const)
+      expect(
+        membershipPrizeText({
+          kind: 'free',
+          tier: 'basic',
+          durationMs,
+          startsNow: true,
+        }).line
+      ).toBe(`${text} Plus`)
+  })
+
+  it('respects current free days and older receipts without letting a lower banked tier jump the queue', () => {
+    const first = planGrantStart(null, [grant()], now)!
+    const grants = getMembershipGrantView(
+      { paid: null, free: first.newRow },
+      [activate(first)],
+      now
+    )
+    const parts = [prize, { tier: 'paid-tier' as const, days: 7 }]
+    expect(
+      previewMembershipPrize(parts, { standing, grants }, now)
+    ).toMatchObject([
+      { kind: 'free', startsNow: false },
+      { kind: 'subscribe', durationMs: 7 * DAY_MS },
+    ])
+    expect(
+      previewMembershipPrize([prize], { standing, grants }, now + 3 * DAY_MS)[0]
+    ).toMatchObject({ kind: 'free', startsNow: true })
+    const bank = getMembershipGrantView(
+      { paid: null, free: null },
+      [grant()],
+      now
+    )
+    expect(
+      previewMembershipPrize([prize], { standing, grants: bank }, now)[0]
+    ).toMatchObject({ kind: 'free', startsNow: false })
+    const queued = previewMembershipPrize(
+      [prize, { tier: 'premium', days: 1 }, { tier: 'premium', days: 2 }],
+      { standing, grants: bank },
+      now
+    )
+    expect(queued).toMatchObject([
+      { startsNow: false },
+      { startsNow: false },
+      { startsNow: true },
+    ])
+  })
+
+  it('previews saved, paused and ineligible awards', () => {
+    const paid = row('basic', DAY_MS)
+    const grants = getMembershipGrantView({ paid, free: null }, [], now, true)
+    expect(
+      previewMembershipPrize(
+        [prize],
+        { standing, grants, entitlements: [paid] },
+        now
+      )[0].kind
+    ).toBe('saved')
+    for (const account of [
+      { standing, isBot: true },
+      { standing: getTrophyPrizeStanding('restricted') },
+      { standing: getTrophyPrizeStanding('reduced') },
+    ])
+      expect(previewMembershipPrize([prize], account, now)).toEqual([
+        { kind: 'none' },
+      ])
+    const [member] = previewMembershipPrize(
+      [{ tier: 'paid-tier', days: 7 }],
+      { standing },
+      now
+    )
+    expect(membershipPrizeText(member).line).toBe(
+      '7d saved until your paid membership is active'
+    )
+  })
+
+  it('adds up converted parts before formatting and preserves the final renewal date', () => {
+    const previews = previewMembershipPrize(
+      [prize, prize],
+      {
+        standing,
+        entitlements: [row('premium', DAY_MS)],
+      },
+      now
+    )
+    const [total] = summarizeMembershipPreviews(previews)
+    expect(total).toMatchObject({
+      kind: 'extension',
+      appliedMs: 36 * HOUR_MS,
+      expiresTime: now + 2.5 * DAY_MS,
+    })
+    expect(membershipPrizeText(total).line).toBe('+1.5d to your Premium')
+    expect(previews[0]).toMatchObject({ appliedMs: 18 * HOUR_MS })
   })
 })
 

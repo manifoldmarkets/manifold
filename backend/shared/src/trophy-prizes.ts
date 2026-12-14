@@ -4,29 +4,30 @@
 // - payTrophyPrizes runs inside the caller's transaction, with the user's row
 //   locked. It inserts the rows, pays mana and freezes for the rows it
 //   inserted, and leaves membership days 'pending'.
-// - settleTrophyMembershipPrizes runs after commit, outside any transaction
-//   and outside the user's bet queue slot (grantMembershipDays takes that
-//   slot itself). It grants each pending part and records the outcome. A part
-//   that fails stays pending for the next caller: the next claim, or the
-//   scheduler's settle-trophy-prizes sweep. The grant is keyed by the row, so
-//   no number of retries grants twice. An account's parts are granted best
-//   tier first. The pass stops at the first failure to preserve that order.
-//   Each grant rechecks the account in its own transaction. A flag or bonus
-//   block leaves the days pending. A ban that prevents claims skips them.
+// - settleTrophyMembershipPrizes takes the user's queue slot after commit.
+//   Under one serializable snapshot it checks standing, inserts a grant per
+//   part and advances the entire bank. Failures leave the whole batch pending.
+//   Both the next claim and the scheduler retry by the same source keys.
 //
 // Trophy days skip the 30-day holding cap (Tod, 29 Nov): every grant is
 // granted in full. Days extend paid time or run as free membership.
 // Days that a cap trimmed before this change stay as recorded.
 
-import { groupBy, sortBy, sumBy } from 'lodash'
+import { sumBy } from 'lodash'
 
 import { getBanTypesForAction, isUserBanned } from 'common/ban-utils'
 import { BANNED_TRADING_USER_IDS } from 'common/envs/constants'
-import { MembershipGrantResult } from 'common/membership-grants'
+import {
+  getActivePaidSupporterEntitlement,
+  MembershipGrant,
+  paidMembershipTier,
+  planMembershipBenefit,
+} from 'common/membership-grants'
+import { compareMembershipPrizes } from 'common/membership-prize'
+import { convertEntitlement } from 'common/shop/types'
 import {
   EffectiveTier,
   SUPPORTER_ENTITLEMENT_IDS,
-  SUPPORTER_TIERS,
   SupporterTier,
   TIER_ORDER,
 } from 'common/supporter-config'
@@ -36,19 +37,29 @@ import {
   getTrophyPrizeStanding,
   resolveTrophyPrizeTier,
 } from 'common/trophies'
-import { TrophyMembershipPrize, TrophyPrizeTotal } from 'common/trophy-prizes'
+import {
+  TrophyMembershipPrize,
+  TrophyPrizeTotal,
+  getRecordedPrize,
+} from 'common/trophy-prizes'
 import { TrophyRewardTxn } from 'common/txn'
 import { User, UserBan } from 'common/user'
 import { DAY_MS } from 'common/util/time'
 import {
-  grantMembershipDays,
+  advanceGrants,
+  grantRetryOptions,
+  readDbNowMs,
+  runQueuedGrantTransition,
   writeCurrentExpiryNotice,
 } from './membership-grants'
+import { membershipGrantToken } from './membership-grant-config'
 import { log } from './monitoring/log'
 import {
-  activeSupporterAccessSql,
   getActiveSupporterEntitlements,
+  getSupporterRows,
+  getUserEntitlements,
 } from './supabase/entitlements'
+import { transactWithRetries } from './transact-with-retries'
 import {
   SupabaseDirectClient,
   SupabaseDirectClientTimeout,
@@ -178,6 +189,7 @@ export async function payTrophyPrizes(
   const paidTier = needsPaidTier ? await getPaidSupporterTier(tx, userId) : null
 
   const unpaidForPaidTier: TrophyMembershipPrize[] = []
+  const retryingMember: PaidTrophyPrizes['membership'] = []
   const rows: RewardRow[] = []
   for (const { rewardId, name, baseMana, prize } of prizes) {
     const { mana, freezes } = prize
@@ -199,20 +211,30 @@ export async function payTrophyPrizes(
     )
       throw new Error(`Invalid trophy prize days for ${trophyId}/${rewardId}`)
 
-    // A prize that would pay nothing is not recorded, so it stays collectable.
-    if (!(mana > 0) && !(freezes > 0) && membership?.status !== 'pending') {
-      // A member who lapses after collecting has already been paid.
-      if (
-        membership &&
-        !(await tx.oneOrNone(
-          `select 1 from user_trophy_rewards
+    // Member is membership-only. An earlier request can have lost access
+    // while waiting for the queue. Keep that unpaid part collectable, and
+    // include its committed result when Collect retries it.
+    if (
+      prize.membership[0]?.tier === 'paid-tier' &&
+      membership &&
+      !mana &&
+      !freezes
+    ) {
+      const existing = await tx.oneOrNone<{ membership_status: string }>(
+        `select membership_status from user_trophy_rewards
          where user_id = $1 and trophy_id = $2 and milestone_id = $3`,
-          [userId, trophyId, rewardId]
-        ))
+        [userId, trophyId, rewardId]
       )
+      if (existing?.membership_status === 'pending')
+        retryingMember.push({ rewardId, ...membership, status: 'pending' })
+      else if (!existing && !paidTier)
         unpaidForPaidTier.push(prize.membership[0])
-      continue
+      if (existing || !paidTier) continue
     }
+
+    // A prize that would pay nothing is not recorded, so it stays collectable.
+    if (!(mana > 0) && !(freezes > 0) && membership?.status !== 'pending')
+      continue
     rows.push({
       reward_id: rewardId,
       name,
@@ -224,7 +246,12 @@ export async function payTrophyPrizes(
       membership_status: membership?.status ?? 'none',
     })
   }
-  if (!rows.length) return { ...NO_TROPHY_PRIZES_PAID, unpaidForPaidTier }
+  const noNewPayments = {
+    ...NO_TROPHY_PRIZES_PAID,
+    membership: retryingMember,
+    unpaidForPaidTier,
+  }
+  if (!rows.length) return noNewPayments
 
   // The rows are never deleted, so a prize pays once even if its claim is
   // removed and made again. Only the rows inserted here are paid.
@@ -243,7 +270,7 @@ export async function payTrophyPrizes(
   )
   const insertedIds = new Set(inserted.map((r) => r.milestone_id))
   const paid = rows.filter((r) => insertedIds.has(r.reward_id))
-  if (!paid.length) return { ...NO_TROPHY_PRIZES_PAID, unpaidForPaidTier }
+  if (!paid.length) return noNewPayments
 
   // Fill freezes up to the limit, lowest milestone first. What doesn't fit
   // is recorded as not paid and never pays later (Tod, 29 Nov).
@@ -333,17 +360,19 @@ export async function payTrophyPrizes(
   return {
     mana,
     freezes,
-    membership: paid.flatMap((r) =>
-      r.membership_status === 'none'
-        ? []
-        : [
-            {
-              rewardId: r.reward_id,
-              tier: r.membership_tier,
-              days: r.membership_days ?? 0,
-              status: r.membership_status,
-            },
-          ]
+    membership: retryingMember.concat(
+      paid.flatMap((r) =>
+        r.membership_status === 'none'
+          ? []
+          : [
+              {
+                rewardId: r.reward_id,
+                tier: r.membership_tier,
+                days: r.membership_days ?? 0,
+                status: r.membership_status,
+              },
+            ]
+      )
     ),
     streakForgiveness,
     unpaidForPaidTier,
@@ -359,43 +388,22 @@ function toMembershipPart(
   return { tier, days: prize.days, status: tier ? 'pending' : 'skipped' }
 }
 
-/**
- * The tier of the membership the account pays for, or null. Free membership
- * days don't count. Legacy active grants can still have paid time left
- * in paused_paid until the grant ends.
- *
- * One statement, so one snapshot: a grant that ends between two reads would
- * move the paid membership from one place to the other and show in neither.
- */
+// The Member prize requires access on the paid row itself. Free days and
+// paused legacy snapshots do not qualify.
 export async function getPaidSupporterTier(
-  tx: SupabaseDirectClient,
+  tx: SupabaseTransaction,
   userId: string
-): Promise<SupporterTier | null> {
-  const rows = await tx.manyOrNone<{ tier: string | null }>(
-    `select substr(entitlement_id, length('supporter-') + 1) as tier
-     from user_entitlements
-     where user_id = $1 and entitlement_id = any($2)
-       and metadata->>'membershipGrantId' is null
-       and ${activeSupporterAccessSql}
-     union all
-     select paused_paid->>'tier' as tier
-     from membership_grants
-     where user_id = $1 and status = 'active'
-       and (paused_paid->>'remainingMs')::numeric > 0
-       and coalesce((paused_paid->>'enabled')::boolean, true)`,
-    [userId, SUPPORTER_ENTITLEMENT_IDS]
-  )
-  const paid = new Set(rows.map((r) => r.tier))
-  return (
-    sortBy(
-      TIER_ORDER.filter((tier) => paid.has(tier)),
-      (tier) => -SUPPORTER_TIERS[tier].order
-    )[0] ?? null
+) {
+  const { paid } = await getSupporterRows(tx, userId)
+  const now = await readDbNowMs(tx)
+  return paidMembershipTier(
+    getActivePaidSupporterEntitlement(paid ? [paid] : [], now),
+    now
   )
 }
 
 type PendingRow = {
-  user_id: string
+  has_grant: boolean
   trophy_id: string
   milestone_id: string
   membership_tier: SupporterTier
@@ -429,29 +437,23 @@ export async function settleTrophyMembershipPrizes(
 ): Promise<{ settled: SettledTrophyMembership[]; failed: number }> {
   const settled: SettledTrophyMembership[] = []
   let failed = 0
-  let pending: PendingRow[]
+  let accounts: { user_id: string }[]
   try {
-    pending =
+    accounts =
       'userId' in scope
-        ? await pg.manyOrNone<PendingRow>(
-            `select user_id, trophy_id, milestone_id, membership_tier, membership_days
-             from user_trophy_rewards
-             where membership_status = 'pending' and user_id = $1`,
+        ? await pg.manyOrNone<{ user_id: string }>(
+            `select user_id from user_trophy_rewards
+           where membership_status = 'pending' and user_id = $1 limit 1`,
             [scope.userId]
           )
-        : // Whole accounts, so the limit can't split one account's parts and
-          // grant them out of order.
-          await pg.manyOrNone<PendingRow>(
-            `select user_id, trophy_id, milestone_id, membership_tier, membership_days
-             from user_trophy_rewards
-             where membership_status = 'pending' and user_id in (
-               select user_id from user_trophy_rewards
-               where membership_status = 'pending'
-               group by user_id
-               having min(coalesce(membership_next_attempt_time,
-                 created_time + make_interval(secs => $1))) <= now()
-               order by min(created_time)
-               limit $2)`,
+        : await pg.manyOrNone<{ user_id: string }>(
+            `select user_id from user_trophy_rewards
+           where membership_status = 'pending'
+           group by user_id
+           having min(coalesce(membership_next_attempt_time,
+             created_time + make_interval(secs => $1))) <= now()
+           order by min(created_time)
+           limit $2`,
             [scope.minAgeMs / 1000, scope.maxUsers]
           )
   } catch (error) {
@@ -459,66 +461,139 @@ export async function settleTrophyMembershipPrizes(
     return { settled, failed: 1 }
   }
 
-  for (const [userId, rows] of Object.entries(groupBy(pending, 'user_id'))) {
-    let granted = false
-    // A failed part is retried soon, and the notice waits for it.
-    let retrying = false
-    // The best tier goes first, then the longest.
-    const ordered = sortBy(
-      rows,
-      (r) => -(SUPPORTER_TIERS[r.membership_tier]?.order ?? 0),
-      (r) => -r.membership_days
-    )
-    for (const row of ordered) {
-      try {
-        const outcome = await settleRow(pg, row)
-        if (outcome === 'held') {
-          // Flagged or bonus-blocked since the prize was paid: the days wait
-          // for the standing to clear, as an unpaid prize does (Tod, 29 Nov).
-          // The rest wait with them, to keep their order.
-          await postponePending(pg, userId)
-          break
-        }
-        settled.push({
-          userId,
-          trophyId: row.trophy_id,
-          rewardId: row.milestone_id,
-          outcome,
-        })
-        if (
-          outcome === 'started' ||
-          outcome === 'banked' ||
-          outcome === 'applied'
+  for (const { user_id: userId } of accounts) {
+    try {
+      const batch = await runQueuedGrantTransition(userId, () =>
+        transactWithRetries(
+          pg,
+          5,
+          (tx) => settleAccount(tx, userId),
+          grantRetryOptions
         )
-          granted = true
-      } catch (error) {
-        failed++
-        log.error('Failed to grant trophy membership days; left pending', {
-          userId,
-          trophyId: row.trophy_id,
-          rewardId: row.milestone_id,
-          error: error instanceof Error ? error.message : String(error),
-        })
-        await postponePending(pg, userId)
-        retrying = true
-        // The parts after this one wait with it, to keep their order.
-        break
-      }
+      )
+      settled.push(...batch.parts)
+      if (batch.held) await postponePending(pg, userId)
+      if (
+        !batch.parts.some(
+          ({ outcome }) =>
+            outcome === 'started' ||
+            outcome === 'banked' ||
+            outcome === 'applied'
+        )
+      )
+        continue
+    } catch (error) {
+      failed++
+      log.error('Failed to grant trophy membership days; left pending', {
+        userId,
+        error,
+      })
+      await postponePending(pg, userId)
+      continue
     }
-    // Grants start quietly; warn once this pass's days are all in. Parts
-    // held by a flag may wait for a long time, so they don't hold it up.
-    if (granted && !retrying) {
-      try {
-        await writeCurrentExpiryNotice(pg, userId)
-      } catch (error) {
-        log.error('Failed to send a trophy membership notice', {
-          userId,
-          error: error instanceof Error ? error.message : String(error),
-        })
-      }
+    // The inbox transaction can fail independently of a committed payout.
+    try {
+      await writeCurrentExpiryNotice(pg, userId)
+    } catch (error) {
+      log.error('Failed to send a trophy membership notice', { userId, error })
     }
   }
   return { settled, failed }
+}
+
+async function settleAccount(tx: SupabaseTransaction, userId: string) {
+  const { paid } = await getSupporterRows(tx, userId, true)
+  const now = await readDbNowMs(tx)
+  // Re-read after entering the queue. A competing pass may have settled
+  // these rows or a later claim may have added more parts.
+  const pending = await tx.manyOrNone<PendingRow>(
+    `select r.trophy_id, r.milestone_id, r.membership_tier, r.membership_days,
+       exists (select 1 from membership_grants g where g.user_id = r.user_id
+         and g.source = 'trophy' and g.source_id = r.trophy_id || '/' || r.milestone_id) as has_grant
+     from user_trophy_rewards r where r.user_id = $1 and r.membership_status = 'pending'
+     order by r.created_time, r.trophy_id, r.milestone_id for update of r`,
+    [userId]
+  )
+  const verdict = await canStillGrantMembership(tx, userId)
+  const parts: SettledTrophyMembership[] = []
+  const grants: { tier: SupporterTier; days: number; source_id: string }[] = []
+  let held = false
+  const member = getActivePaidSupporterEntitlement(paid ? [paid] : [], now)
+  for (const row of pending) {
+    if (row.has_grant) continue // Reconcile a receipt from the old two-commit writer below.
+    const { trophy_id: trophyId, milestone_id: rewardId } = row
+    if (verdict === 'refuse') {
+      await tx.none(
+        `update user_trophy_rewards set membership_status = 'skipped', membership_settled_time = now()
+         where user_id = $1 and trophy_id = $2 and milestone_id = $3`,
+        [userId, trophyId, rewardId]
+      )
+      parts.push({ userId, trophyId, rewardId, outcome: 'skipped' })
+      continue
+    }
+    const isMember = trophyId === 'starter-membership' && rewardId === 'member'
+    if (verdict === 'hold' || (isMember && !member)) {
+      held = true
+      continue
+    }
+    const tier = isMember
+      ? paidMembershipTier(member, now)
+      : row.membership_tier
+    const days = row.membership_days
+    if (
+      !tier ||
+      !TIER_ORDER.includes(tier) ||
+      !Number.isSafeInteger(days * DAY_MS) ||
+      days <= 0
+    )
+      throw new Error('Invalid pending trophy membership prize')
+    grants.push({ tier, days, source_id: `${trophyId}/${rewardId}` })
+  }
+  let change = null
+  if (grants.length) {
+    grants.sort(compareMembershipPrizes)
+    // All inserts have the same created_time. Allocate IDs in priority order
+    // so the grant planner breaks equal-tier ties by longest, then oldest.
+    await tx.none(
+      `insert into membership_grants
+         (user_id, tier, duration_ms, granted_ms, source, source_id, status, note)
+       select $1, g.tier, g.ms, g.ms, 'trophy', g.source_id, 'banked', 'Trophy prize ' || g.source_id || '.'
+       from jsonb_to_recordset($2::jsonb) as g(tier text, ms bigint, source_id text, priority int)
+       order by g.priority on conflict (user_id, source, source_id) do nothing`,
+      [
+        userId,
+        JSON.stringify(
+          grants.map(({ tier, days, source_id }, priority) => ({
+            tier,
+            ms: days * DAY_MS,
+            source_id,
+            priority,
+          }))
+        ),
+      ]
+    )
+    change = await advanceGrants(tx, userId, now, { quietStart: true })
+    if (!change.entitlements && !change.renewal?.grant)
+      change.entitlements = await getUserEntitlements(tx, userId)
+  }
+  const granted = await tx.manyOrNone<SettledTrophyMembership>(
+    `update user_trophy_rewards r set membership_status = 'granted',
+       membership_tier = g.tier, membership_granted_ms = g.granted_ms,
+       membership_grant_id = g.id, membership_settled_time = now(),
+       membership_outcome = case
+         when g.status = 'active' then 'started'
+         when g.status in ('applied', 'banked') then g.status
+         when g.status = 'used' and g.duration_ms = 0 then 'capped'
+         else 'duplicate' end
+     from membership_grants g
+     where r.user_id = $1 and r.membership_status = 'pending' and g.user_id = r.user_id
+       and g.source = 'trophy' and g.source_id = r.trophy_id || '/' || r.milestone_id
+     returning r.user_id as "userId", r.trophy_id as "trophyId",
+       r.milestone_id as "rewardId", r.membership_outcome as outcome`,
+    [userId]
+  )
+  parts.push(...granted)
+  return { result: { parts, held }, change }
 }
 
 // The sweep tries the account again in 2, 4, 8... minutes, up to 6 hours, so
@@ -543,79 +618,6 @@ async function postponePending(
       error: error instanceof Error ? error.message : String(error),
     })
   }
-}
-
-async function settleRow(
-  pg: SupabaseDirectClientTimeout,
-  row: PendingRow
-): Promise<SettledTrophyMembership['outcome'] | 'held'> {
-  const { user_id, trophy_id, milestone_id, membership_tier } = row
-  // Set by the precondition, which runs inside the grant's transaction.
-  const check: {
-    verdict: Awaited<ReturnType<typeof canStillGrantMembership>>
-  } = { verdict: 'grant' }
-  const days = row.membership_days
-  if (!TIER_ORDER.includes(membership_tier) || !(days > 0))
-    throw new Error('Invalid pending trophy membership prize')
-  const durationMs = days * DAY_MS
-  const source = 'trophy'
-  const sourceId = `${trophy_id}/${milestone_id}`
-  const key = [user_id, trophy_id, milestone_id]
-
-  // An earlier attempt may have made the grant and died before recording it.
-  // Then the grant below returns it as a duplicate.
-  const result = await grantMembershipDays(pg, {
-    userId: user_id,
-    tier: membership_tier,
-    durationMs,
-    source,
-    sourceId,
-    note: `Trophy prize ${trophy_id}/${milestone_id}.`,
-    uncapped: true,
-    // The account's notice is sent once all its parts are in (below).
-    quietStart: true,
-    // Asked for this part alone, in the grant's transaction and after its
-    // wait for the user's queue slot. The answer and the grant share one
-    // snapshot, so a ban or a flag that is in before that transaction starts
-    // stops the grant.
-    precondition: async (tx) => {
-      check.verdict = await canStillGrantMembership(tx, user_id)
-      return check.verdict === 'grant'
-    },
-  })
-  if (result.outcome === 'ineligible' && check.verdict === 'hold') return 'held'
-  if (result.outcome === 'ineligible') {
-    // Final: the part is not granted later if the account recovers. As with
-    // the cap above, a grant that has appeared since is left to its maker.
-    await pg.none(
-      `update user_trophy_rewards
-       set membership_status = 'skipped', membership_settled_time = now()
-       where user_id = $1 and trophy_id = $2 and milestone_id = $3
-         and membership_status = 'pending'
-         and not exists (
-           select 1 from membership_grants g
-           where g.user_id = $1 and g.source = $4 and g.source_id = $5)`,
-      [...key, source, sourceId]
-    )
-    return 'skipped'
-  }
-  const outcome = getGrantedOutcome(result)
-  // Only a pending row is marked, so whichever caller grants first records
-  // the outcome and a slower duplicate changes nothing. A grant that was made
-  // also corrects a row another pass marked capped or skipped without one
-  // (a row skipped at claim time has no tier, and no grant to record).
-  await pg.none(
-    `update user_trophy_rewards
-     set membership_status = 'granted', membership_outcome = $4,
-       membership_granted_ms = $5, membership_grant_id = $6::bigint,
-       membership_settled_time = now()
-     where user_id = $1 and trophy_id = $2 and milestone_id = $3
-       and (membership_status = 'pending'
-         or (membership_outcome = 'capped' and membership_grant_id is null)
-         or (membership_status = 'skipped' and membership_tier is not null))`,
-    [...key, outcome, result.grant.grantedMs, result.grant.id]
-  )
-  return outcome
 }
 
 /**
@@ -660,55 +662,187 @@ async function canStillGrantMembership(
   return standing.membership ? 'grant' : 'hold'
 }
 
-// A retry finds the grant an earlier attempt made ('duplicate'). Report what
-// became of that grant, so the row records the same outcome either way.
-function getGrantedOutcome(result: MembershipGrantResult): GrantedOutcome {
-  if (result.outcome !== 'duplicate') return result.outcome
-  const { status, durationMs } = result.grant
-  if (status === 'active') return 'started'
-  if (status === 'banked' || status === 'applied') return status
-  if (status === 'used' && durationMs === 0) return 'capped'
-  return 'duplicate'
+type PrizeReceipt = {
+  trophy_id: string
+  milestone_id: string
+  mana: string
+  freezes: number | null
+  membership_tier: SupporterTier | null
+  membership_days: number | null
+  membership_status: 'none' | 'pending' | 'granted' | 'skipped'
+  membership_outcome: GrantedOutcome | null
+  membership_granted_ms: number | null
+  status: MembershipGrant['status'] | null
+  duration_ms: number | null
+  upgraded_from: SupporterTier | null
+  applied_ms: number | null
+  applied_tier: SupporterTier | null
+  paid: Parameters<typeof convertEntitlement>[0] | null
+  now: string
+  disabled: boolean
+  paused: boolean
 }
 
-/** What became of the membership days of these paid prizes, by reward id. */
+// Read the receipt and billing row together. Checkout can re-bank a running
+// grant, apply its remainder, or replace the paid plan before the claim returns.
+async function readPrizeReceipts(
+  pg: SupabaseDirectClient,
+  userId: string,
+  claim?: { trophyId: string; rewardIds: string[] }
+) {
+  return pg.manyOrNone<PrizeReceipt>(
+    `select r.trophy_id, r.milestone_id, r.mana, r.freezes, r.membership_tier,
+       r.membership_days, r.membership_status, r.membership_outcome,
+       coalesce(g.granted_ms, r.membership_granted_ms) as membership_granted_ms,
+       g.status, g.duration_ms, g.upgraded_from, g.applied_ms, g.applied_tier,
+       row_to_json(e) as paid, now() as now,
+       exists (select 1 from system_trading_status where token = $3 and not status) as disabled,
+       exists (select 1 from membership_grants a where a.user_id = $1
+         and a.status = 'active' and a.paused_paid is not null) as paused
+     from user_trophy_rewards r
+     left join membership_grants g on g.user_id = r.user_id and (
+       g.id = r.membership_grant_id or (r.membership_grant_id is null and r.membership_status = 'pending'
+         and g.source = 'trophy' and g.source_id = r.trophy_id || '/' || r.milestone_id))
+     left join user_entitlements e on e.user_id = r.user_id and e.entitlement_id = any($2)
+       and e.metadata->>'membershipGrantId' is null
+     where r.user_id = $1 and ${
+       claim
+         ? "r.trophy_id = $4 and r.milestone_id = any($5::text[]) and r.membership_status <> 'none'"
+         : 'r.mana is not null'
+     }`,
+    [
+      userId,
+      SUPPORTER_ENTITLEMENT_IDS,
+      membershipGrantToken,
+      ...(claim ? [claim.trophyId, claim.rewardIds] : []),
+    ]
+  )
+}
+
+function committedOutcome(r: PrizeReceipt): TrophyMembershipOutcome {
+  switch (r.status) {
+    case 'active':
+      return 'started'
+    case 'applied':
+    case 'banked':
+      return r.status
+    case 'used':
+      return r.duration_ms === 0 ? 'capped' : 'duplicate'
+    case 'revoked':
+      return 'duplicate'
+    default:
+      if (
+        r.membership_status === 'pending' ||
+        r.membership_status === 'skipped'
+      )
+        return r.membership_status
+      return r.membership_outcome ?? 'duplicate'
+  }
+}
+
+function committedBenefit(r: PrizeReceipt): TrophyMembershipResult['benefit'] {
+  const now = Date.parse(r.now)
+  const paid = r.paid && convertEntitlement(r.paid)
+  if (
+    r.trophy_id === 'starter-membership' &&
+    !r.status &&
+    r.membership_status === 'pending' &&
+    !getActivePaidSupporterEntitlement(paid ? [paid] : [], now)
+  )
+    return { kind: 'subscribe', durationMs: (r.membership_days ?? 0) * DAY_MS }
+  const tier = r.membership_tier
+  const durationMs = r.duration_ms
+  if (!tier || !durationMs) return
+  if (r.status === 'applied' && r.applied_tier && r.applied_ms) {
+    const current =
+      paidMembershipTier(paid, now) === r.applied_tier ? paid : null
+    const expiresTime = current?.expiresTime
+    const autoRenew = !!current?.autoRenew
+    return {
+      kind: 'extension',
+      tier,
+      durationMs,
+      paidTier: r.applied_tier,
+      appliedMs: r.applied_ms,
+      expiresTime,
+      autoRenew,
+      renewalDue: autoRenew && expiresTime !== undefined && expiresTime <= now,
+    }
+  }
+  if (r.status === 'active' || r.status === 'used')
+    return r.upgraded_from
+      ? {
+          kind: 'upgrade',
+          tier,
+          durationMs,
+          paidTier: r.upgraded_from,
+          startsNow: true,
+        }
+      : { kind: 'free', tier, durationMs, startsNow: true }
+  if (r.status === 'banked') {
+    // Only the description of a future start depends on today's plan.
+    const plan = planMembershipBenefit(tier, durationMs, paid, now, false)
+    return r.disabled || r.paused || plan.kind === 'extension'
+      ? { kind: 'saved', tier, durationMs }
+      : plan
+  }
+  return undefined
+}
+
 export async function getTrophyMembershipResults(
-  pg: SupabaseDirectClientTimeout | SupabaseTransaction,
+  pg: SupabaseDirectClient,
   userId: string,
   trophyId: string,
   rewardIds: string[]
 ): Promise<Map<string, TrophyMembershipResult>> {
   if (!rewardIds.length) return new Map()
-  const rows = await pg.manyOrNone<{
-    milestone_id: string
-    membership_tier: SupporterTier | null
-    membership_days: number
-    membership_status: 'pending' | 'granted' | 'skipped'
-    membership_outcome: GrantedOutcome | null
-    membership_granted_ms: number | null
-  }>(
-    `select milestone_id, membership_tier, membership_days, membership_status,
-       membership_outcome, membership_granted_ms
-     from user_trophy_rewards
-     where user_id = $1 and trophy_id = $2 and milestone_id = any($3::text[])
-       and membership_status <> 'none'`,
-    [userId, trophyId, rewardIds]
-  )
+  const rows = await readPrizeReceipts(pg, userId, { trophyId, rewardIds })
   return new Map(
     rows.map((r) => {
+      const outcome = committedOutcome(r)
       const grantedMs = Number(r.membership_granted_ms ?? 0)
       return [
         r.milestone_id,
         {
           tier: r.membership_tier ?? 'paid-tier',
-          days: r.membership_days,
+          days: r.membership_days ?? 0,
           grantedDays: Number.isFinite(grantedMs) ? grantedMs / DAY_MS : 0,
-          outcome:
-            r.membership_status === 'granted'
-              ? r.membership_outcome ?? 'duplicate'
-              : r.membership_status,
+          outcome,
+          benefit: outcome === 'duplicate' ? undefined : committedBenefit(r),
         },
       ]
     })
   )
+}
+
+// Owner only. Legacy receipts without a corresponding grant keep their
+// recorded totals. Never re-price a historical reward against today's plan.
+export async function getPaidMilestonePrizes(
+  pg: SupabaseDirectClient,
+  userId: string
+) {
+  const rows = await readPrizeReceipts(pg, userId)
+  return rows
+    .filter(
+      (r) =>
+        !(
+          r.trophy_id === 'starter-membership' &&
+          r.membership_status === 'pending' &&
+          !r.status
+        )
+    )
+    .map((r) => ({
+      trophyId: r.trophy_id,
+      milestoneId: r.milestone_id,
+      prize: getRecordedPrize({
+        mana: r.mana,
+        freezes: r.freezes,
+        membershipTier: r.membership_tier,
+        membershipDays: r.membership_days,
+        membershipStatus: r.membership_status,
+        membershipOutcome: r.membership_outcome,
+        membershipGrantedMs: r.membership_granted_ms,
+        benefit: committedBenefit(r),
+      }),
+    }))
 }

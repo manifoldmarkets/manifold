@@ -23,6 +23,7 @@ import { getShopStats } from 'api/get-shop-stats'
 import { getNotificationDestinationsForUser } from 'common/user-notification-preferences'
 import {
   getSupporterEntitlement,
+  getUserSupporterTier,
   SupporterTier,
   SUPPORTER_TIERS,
 } from 'common/supporter-config'
@@ -30,10 +31,19 @@ import {
   freeDaysExpiryMessage,
   MembershipSubscriptionData,
 } from 'common/notification'
-import { formatMembershipDate } from 'common/membership-grants'
+import {
+  formatMembershipDate,
+  getPaidSupporterEntitlement,
+} from 'common/membership-grants'
 import { DAY_MS, HOUR_MS, MINUTE_MS } from 'common/util/time'
 import * as membershipGrants from './membership-grants'
-import { getSupporterRow } from './supabase/entitlements'
+import {
+  getTrophyMembershipResults,
+  getPaidMilestonePrizes,
+  settleTrophyMembershipPrizes,
+} from './trophy-prizes'
+import { formatMembershipResult } from 'common/trophies'
+import { getSupporterRows } from './supabase/entitlements'
 import * as notifications from './supabase/notifications'
 import {
   createSupabaseDirectClient,
@@ -182,8 +192,12 @@ const {
 } = membershipGrants
 const { runShopCheckout } = checkout
 const cancel = shopCancelSubscription as Handler
-const supporter = () =>
-  getSupporterRow(tx as unknown as SupabaseTransaction, userId)
+const supporters = () =>
+  getSupporterRows(tx as unknown as SupabaseTransaction, userId)
+const supporter = async () => {
+  const { paid, free } = await supporters()
+  return free ?? paid
+}
 // Both purchase callbacks read the buyer immediately after settling grants.
 function moveClockDuringPurchase(time: number) {
   const readUser = jest.mocked(getUser).getMockImplementation()!
@@ -210,6 +224,13 @@ const paymentsMigration = readFileSync(
   ),
   'utf8'
 )
+const upgradeMigration = readFileSync(
+  join(
+    __dirname,
+    '../../supabase/migrations/2026121412_membership_upgrade_notices.sql'
+  ),
+  'utf8'
+)
 const paymentsBackfill = readFileSync(
   join(
     __dirname,
@@ -221,8 +242,9 @@ beforeAll(async () => {
   db = new PGlite({
     parsers: { 1184: (v: string) => v, 20: Number },
   })
-  await db.exec(`create table users(id text primary key, balance integer default 100000, cash_balance integer default 0, total_deposits integer default 100000, total_cash_deposits integer default 0, data jsonb);
- create table user_trophy_rewards (user_id text, created_time timestamptz);
+  await db.exec(`create table users(id text primary key, is_bot boolean default false, balance integer default 100000, cash_balance integer default 0, total_deposits integer default 100000, total_cash_deposits integer default 0, data jsonb);
+ create table user_bans(user_id text, ended_at timestamptz, end_time timestamptz);
+ create table user_trophy_rewards (user_id text, trophy_id text, milestone_id text, created_time timestamptz);
  create table system_trading_status(token text primary key, status boolean not null);
  create table txns(id bigint generated always as identity primary key, created_time timestamptz default now(), amount integer, from_id text, from_type text, to_id text, to_type text, token text, category text, data jsonb);
  create table shop_orders(id uuid primary key default gen_random_uuid(), user_id text, item_id text, price_mana integer, txn_id bigint, status text, quantity integer default 1, created_time timestamptz default now(), metadata jsonb, printful_order_id text, printful_status text);
@@ -251,9 +273,11 @@ beforeAll(async () => {
     )
   )
   await db.exec(paymentsMigration)
-  await db.exec(`grant all on membership_payments, pending_membership_extensions to anon, authenticated;
+  await db.exec(upgradeMigration)
+  await db.exec(`grant all on membership_payments, pending_membership_extensions, pending_membership_upgrades to anon, authenticated;
      grant all on sequence membership_payments_id_seq to anon, authenticated`)
   await db.exec(paymentsMigration)
+  await db.exec(upgradeMigration)
   expect(
     await rows(`select relname from pg_class where relname = 'membership_payments'
     and (not relrowsecurity or has_table_privilege('anon', oid, 'SELECT') or has_table_privilege('authenticated', oid, 'INSERT'))`)
@@ -269,7 +293,7 @@ beforeAll(async () => {
   ).toEqual([{ status: false }])
   expect(
     await rows(`select grantee from information_schema.role_table_grants where
-    table_name in ('membership_grants','membership_notice_deliveries','pending_membership_extensions') and grantee in ('anon','authenticated')`)
+    table_name in ('membership_grants','membership_notice_deliveries','pending_membership_extensions','pending_membership_upgrades') and grantee in ('anon','authenticated')`)
   ).toEqual([])
   expect(
     await rows(`select rolname from pg_roles where rolname in ('anon','authenticated')
@@ -299,7 +323,7 @@ beforeEach(async () => {
       }
     })
   await db.exec(
-    `truncate membership_grants, membership_notice_deliveries, membership_payments, user_entitlements, txns, shop_orders, user_notifications;
+    `truncate user_trophy_rewards, membership_grants, membership_notice_deliveries, membership_payments, user_entitlements, txns, shop_orders, user_notifications;
      update users set balance = 100000, total_deposits = 100000, data = null`
   )
 })
@@ -562,15 +586,15 @@ it('records tier changes at the price after credit, including fully credited cha
   await purchase({ itemId: 'supporter-basic' }, auth)
   await grantMembershipDays(pg, input)
   expect(await purchase({ itemId: 'supporter-plus' }, auth)).toMatchObject({
-    upgradeCredit: 750,
+    upgradeCredit: 500,
   })
   const freeChange = await purchase({ itemId: 'supporter-basic' }, auth)
-  expect(freeChange).toMatchObject({ upgradeCredit: 2500 })
+  expect(freeChange).toMatchObject({ upgradeCredit: 2750 })
   expect(
     await rows('select kind,amount_mana from membership_payments order by id')
   ).toEqual([
     { kind: 'start', amount_mana: 500 },
-    { kind: 'change', amount_mana: 1750 },
+    { kind: 'change', amount_mana: 2000 },
     { kind: 'change', amount_mana: 0 },
   ])
   expect(
@@ -1246,7 +1270,7 @@ it.each([
       expect(
         await (getMembershipGrants as Handler)({}, { uid: userId })
       ).toMatchObject({
-        active: null,
+        active: enabled ? { tier: 'plus' } : null,
       })
     } else {
       const before = await supporter()
@@ -1266,15 +1290,15 @@ it.each([
       expect(await rows('select * from shop_orders')).toEqual([])
       return
     }
-    expect(await supporter()).toMatchObject({
+    expect((await supporters()).paid).toMatchObject({
       entitlementId: 'supporter-basic',
-      expiresTime: end + (enabled ? 20 : 5) * DAY_MS,
+      expiresTime: end + 5 * DAY_MS,
       autoRenew: true,
       metadata: undefined,
     })
     expect(
       await rows('select status from membership_grants order by id')
-    ).toEqual([{ status: 'used' }, { status: enabled ? 'applied' : 'banked' }])
+    ).toEqual([{ status: 'used' }, { status: enabled ? 'active' : 'banked' }])
     expect(await rows('select * from shop_orders')).toEqual([])
   }
 )
@@ -1806,12 +1830,12 @@ it('counts free access separately from live paid time and renewal choice', async
   await rows("insert into users (id) values ('free-only')")
   await grantMembershipDays(pg, { ...input, userId: 'free-only' })
   expect(await stats({ limitDays: 1 })).toMatchObject({
-    freeDayMembers: 1,
+    freeDayMembers: 2,
     subscribersByTier: [{ tier: 'basic', count: 1, autoRenewCount: 1 }],
   })
   await cancel({}, { uid: userId })
   expect(await stats({ limitDays: 1 })).toMatchObject({
-    freeDayMembers: 1,
+    freeDayMembers: 2,
     subscribersByTier: [{ tier: 'basic', count: 1, autoRenewCount: 0 }],
   })
 })
@@ -2317,8 +2341,7 @@ it('banks the whole duration past the holding cap when uncapped', async () => {
   expect(queued.grant.note ?? '').not.toContain('Holding cap')
 })
 
-// Trophy prizes settle one grant at a time, so a notice as the first starts
-// can't see the rest; the daily check warns instead.
+// Quiet activation defers delivery until the account batch commits.
 it.each([false, true])(
   'sends an expiry notice as a short grant starts unless it starts quietly (%p)',
   async (quietStart) => {
@@ -2501,7 +2524,7 @@ it('charges only M500 when buying Plus over an overdue legacy Premium renewal', 
   )
   expect(
     await rows('select status, duration_ms from membership_grants')
-  ).toEqual([{ status: 'applied', duration_ms: DAY_MS - HOUR_MS }])
+  ).toEqual([{ status: 'active', duration_ms: DAY_MS - HOUR_MS }])
 })
 
 it('rolls back an overdue legacy restoration at natural expiry on a price refusal', async () => {
@@ -2565,7 +2588,7 @@ it('uses only restored paid credit when subscribing before legacy free time ends
   expect(
     await rows('select status,paused_paid,duration_ms from membership_grants')
   ).toEqual([
-    { status: 'applied', paused_paid: null, duration_ms: input.durationMs },
+    { status: 'active', paused_paid: null, duration_ms: input.durationMs },
   ])
   expect(
     await rows('select kind,amount_mana from membership_payments')
@@ -2595,7 +2618,11 @@ it('clips future Plus grant coverage when Pro replaces it and free days start af
   const clock = jest.spyOn(Date, 'now').mockReturnValue(start)
   const auth = { uid: userId }
   await purchase({ itemId: 'supporter-basic' }, auth)
-  await grantMembershipDays(pg, input) // 15 Plus days after day 30.
+  await grantMembershipDays(pg, {
+    ...input,
+    tier: 'basic',
+    durationMs: 15 * DAY_MS,
+  }) // 15 Plus days after day 30.
   clock.mockReturnValue(start + DAY_MS)
   await purchase({ itemId: 'supporter-plus' }, auth)
   await cancel({}, auth)
@@ -2650,7 +2677,12 @@ it('preserves the paid start, extension and pending notice across a stacked repu
   const auth = { uid: userId }
   const item = { itemId: 'supporter-basic' }
   await purchase(item, auth)
-  await grantMembershipDays(pg, { ...input, quietStart: true })
+  await grantMembershipDays(pg, {
+    ...input,
+    tier: 'basic',
+    durationMs: 15 * DAY_MS,
+    quietStart: true,
+  })
   await cancel({}, auth)
   clock.mockReturnValue(now + DAY_MS)
   await purchase(item, auth)
@@ -2671,7 +2703,7 @@ it('preserves the paid start, extension and pending notice across a stacked repu
     await rows('select notice_key from membership_notice_deliveries')
   ).toHaveLength(1)
   expect(jest.mocked(createPushNotifications).mock.calls[0][0][0][3]).toContain(
-    '15 Plus days'
+    '15 free days'
   )
 })
 
@@ -2711,9 +2743,10 @@ it('extends at issuance, preserves cancellation, and never applies the same sour
   const clock = jest.spyOn(Date, 'now').mockReturnValue(now)
   await purchase({ itemId: 'supporter-basic' }, { uid: userId })
   const expiry = (await supporter())!.expiresTime!
+  const equal = { ...input, tier: 'basic' as const, durationMs: 15 * DAY_MS }
   const [first, duplicate] = await Promise.all([
-    grantMembershipDays(pg, input),
-    grantMembershipDays(pg, input),
+    grantMembershipDays(pg, equal),
+    grantMembershipDays(pg, equal),
   ])
   expect(first).toMatchObject({
     outcome: 'applied',
@@ -2724,8 +2757,8 @@ it('extends at issuance, preserves cancellation, and never applies the same sour
       appliedFrom: expiry,
       appliedTo: expiry + 15 * DAY_MS,
       appliedTime: now,
-      durationMs: input.durationMs,
-      grantedMs: input.durationMs,
+      durationMs: equal.durationMs,
+      grantedMs: equal.durationMs,
       pausedPaid: null,
     },
   })
@@ -2743,7 +2776,7 @@ it('extends at issuance, preserves cancellation, and never applies the same sour
   ).toEqual([
     {
       message:
-        '3 free Pro days added as 15 Plus days. Your Plus membership now renews Jan 28.',
+        '15 free days added to your Plus membership. It now renews Jan 28.',
     },
   ])
   expect(createPushNotifications).toHaveBeenCalledTimes(1)
@@ -2769,7 +2802,7 @@ it('extends at issuance, preserves cancellation, and never applies the same sour
     banked: [],
     recentAdditions: [
       { tier: 'basic', appliedMs: DAY_MS },
-      { tier: 'plus', appliedTier: 'basic', appliedMs: 15 * DAY_MS },
+      { tier: 'basic', appliedTier: 'basic', appliedMs: 15 * DAY_MS },
     ],
   })
   await db.exec(paymentsMigration)
@@ -2790,7 +2823,9 @@ it('leaves a sub-millisecond conversion banked until a fully credited downgrade 
     outcome: 'banked',
     grant: { appliedMs: null, durationMs: 19 },
   })
+  const advance = jest.spyOn(membershipGrants, 'processUserMembershipGrants')
   await processMembershipGrants()
+  expect(advance).not.toHaveBeenCalled()
   expect(await supporter()).toEqual(before)
   expect(createPushNotifications).not.toHaveBeenCalled()
   await purchase({ itemId: 'supporter-basic' }, { uid: userId })
@@ -2811,7 +2846,13 @@ it('resumes extensions in the sweep once, preserving the exact overdue expiry', 
     [userId]
   )
   await setStartsEnabled(false)
-  expect(await grantMembershipDays(pg, input)).toMatchObject({
+  expect(
+    await grantMembershipDays(pg, {
+      ...input,
+      tier: 'basic',
+      durationMs: 15 * DAY_MS,
+    })
+  ).toMatchObject({
     outcome: 'banked',
   })
   await processMembershipGrants()
@@ -2837,15 +2878,24 @@ it('applies banked days highest and oldest first on purchase and rolls the whole
   const now = Date.UTC(2026, 11, 14, 20)
   jest.spyOn(Date, 'now').mockReturnValue(now)
   await setStartsEnabled(false)
-  await grantMembershipDays(pg, input)
   await grantMembershipDays(pg, {
     ...input,
-    tier: 'premium',
+    uncapped: true,
+    tier: 'basic',
+    durationMs: 15 * DAY_MS,
+  })
+  await grantMembershipDays(pg, {
+    ...input,
+    uncapped: true,
+    tier: 'plus',
+    durationMs: 12 * DAY_MS,
     sourceId: 'older',
   })
   await grantMembershipDays(pg, {
     ...input,
-    tier: 'premium',
+    uncapped: true,
+    tier: 'plus',
+    durationMs: 12 * DAY_MS,
     sourceId: 'newer',
   })
   await setStartsEnabled(true)
@@ -2904,6 +2954,11 @@ it('adds overdue grants immediately and counts a paid extension across Pacific m
   expect(await rows('select * from txns')).toEqual([])
 })
 
+const ageNotices = () =>
+  db.exec(`
+  update membership_grants set applied_time = applied_time - interval '11 minutes',
+    upgraded_time = upgraded_time - interval '11 minutes'`)
+
 it('retries a failed quiet extension inbox write in the grants sweep exactly once', async () => {
   await purchase({ itemId: 'supporter-plus' }, { uid: userId })
   const { grant } = await grantMembershipDays(pg, {
@@ -2917,6 +2972,9 @@ it('retries a failed quiet extension inbox write in the grants sweep exactly onc
     'inbox unavailable'
   )
   expect(await rows('select * from membership_notice_deliveries')).toEqual([])
+  await processMembershipGrants()
+  expect(await rows('select * from membership_notice_deliveries')).toEqual([])
+  await ageNotices()
   await processMembershipGrants()
   await processMembershipGrants()
   expect(
@@ -2933,11 +2991,519 @@ it('recovers a superseded quiet extension without promising an obsolete renewal 
   await grantMembershipDays(pg, { ...input, quietStart: true })
   await purchase({ itemId: 'supporter-premium' }, auth)
   await processMembershipGrants()
+  expect(createPushNotifications).not.toHaveBeenCalled()
+  await ageNotices()
+  await processMembershipGrants()
   await processMembershipGrants()
   expect(createPushNotifications).toHaveBeenCalledTimes(1)
   expect(jest.mocked(createPushNotifications).mock.calls[0][0][0][3]).toBe(
     '3 free days added to your Pro membership.'
   )
+})
+
+describe('free upgrades alongside a paid membership', () => {
+  const auth = { uid: userId }
+  const now = Date.UTC(2026, 11, 14, 20)
+  const buy = (tier: SupporterTier) =>
+    purchase({ itemId: SUPPORTER_TIERS[tier].id }, auth)
+  const award = (tier: SupporterTier, sourceId: string) =>
+    grantMembershipDays(pg, { ...input, tier, sourceId, durationMs: DAY_MS })
+
+  const pendingPart = (milestone: string, tier: SupporterTier, days: number) =>
+    rows(
+      `insert into user_trophy_rewards
+      (user_id,trophy_id,milestone_id,mana,freezes,membership_status,membership_tier,membership_days)
+      values ($1,'season',$2,0,0,'pending',$3,$4)`,
+      [userId, milestone, tier, days]
+    )
+
+  it('retries the entire overdue batch under one lock and announces only the committed 14.4 hours', async () => {
+    jest.spyOn(Date, 'now').mockReturnValue(now)
+    await rows(
+      `insert into user_entitlements(user_id,entitlement_id,granted_time,expires_time,auto_renew)
+      values ($1,'supporter-plus',now()-interval '31 days',now()-interval '10 hours',true)`,
+      [userId]
+    )
+    await award('premium', 'running')
+    await pendingPart('one', 'basic', 1)
+    await pendingPart('two', 'basic', 2)
+    // A sequence survives the forced rollback, so the second attempt can finish.
+    await db.exec(`create sequence part_attempt;
+      create function retry_second_part() returns trigger language plpgsql as $$
+      begin
+        if new.status = 'applied' and nextval('part_attempt') = 2 then
+          raise exception 'retry batch' using errcode = '40001';
+        end if;
+        return new;
+      end $$;
+      create trigger retry_second_part before update on membership_grants
+        for each row execute function retry_second_part()`)
+    try {
+      expect(await settleTrophyMembershipPrizes(pg, { userId })).toMatchObject({
+        failed: 0,
+      })
+    } finally {
+      await db.exec('drop trigger retry_second_part on membership_grants')
+    }
+    expect(await rows('select last_value from part_attempt')).toEqual([
+      { last_value: 4 },
+    ])
+    expect(
+      await rows(`select count(distinct g.xmin::text) as commits,
+      bool_and(g.xmin = r.xmin) as together, sum(g.applied_ms)::bigint as total
+      from membership_grants g join user_trophy_rewards r on r.membership_grant_id = g.id`)
+    ).toEqual([{ commits: 1, together: true, total: 14.4 * HOUR_MS }])
+    expect(
+      await rows(
+        "select applied_ms from membership_grants where status = 'applied' order by id"
+      )
+    ).toEqual([{ applied_ms: 9.6 * HOUR_MS }, { applied_ms: 4.8 * HOUR_MS }])
+    await processMembershipRenewals()
+    expect(await rows('select * from txns')).toEqual([])
+    expect((await supporters()).paid?.expiresTime).toBe(now + 4.4 * HOUR_MS)
+    expect(
+      await rows(`select data->>'sourceText' as message from user_notifications
+      where data->'data'->>'type'='extended'`)
+    ).toEqual([
+      {
+        message: expect.stringContaining(
+          '3 free Plus days added as 14.4 Pro hours'
+        ),
+      },
+    ])
+  })
+
+  it('reads checkout conversion of a started prize from the ledger for both popup and history', async () => {
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(now)
+    await buy('basic')
+    await pendingPart('three', 'plus', 3)
+    await settleTrophyMembershipPrizes(pg, { userId })
+    const read = async () =>
+      (await getTrophyMembershipResults(pg, userId, 'season', ['three'])).get(
+        'three'
+      )!
+    expect((await read()).benefit).toMatchObject({
+      kind: 'upgrade',
+      paidTier: 'basic',
+    })
+    clock.mockReturnValue(now + DAY_MS)
+    await buy('premium')
+    const applied = await read()
+    expect(applied).toMatchObject({
+      outcome: 'applied',
+      benefit: {
+        kind: 'extension',
+        paidTier: 'premium',
+        appliedMs: 12 * HOUR_MS,
+        durationMs: 2 * DAY_MS,
+      },
+    })
+    expect(
+      (await getPaidMilestonePrizes(pg, userId))[0].prize.membership[0].benefit
+    ).toEqual(applied.benefit)
+    await buy('plus')
+    expect(formatMembershipResult(await read())).toBe(
+      '+12 hours to your Premium.'
+    )
+  })
+
+  it('reports only the unserved time when checkout returns an upgrade to the bank', async () => {
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(now)
+    await buy('basic')
+    await pendingPart('three', 'plus', 3)
+    await settleTrophyMembershipPrizes(pg, { userId })
+    clock.mockReturnValue(now + DAY_MS)
+    await setStartsEnabled(false)
+    await buy('premium')
+    const result = await getTrophyMembershipResults(pg, userId, 'season', [
+      'three',
+    ])
+    expect(result.get('three')).toMatchObject({
+      outcome: 'banked',
+      benefit: { kind: 'saved', tier: 'plus', durationMs: 2 * DAY_MS },
+    })
+  })
+
+  it('leaves fresh notices out of recovery even beside an older extension', async () => {
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(now)
+    await buy('basic')
+    await grantMembershipDays(pg, { ...input, tier: 'basic', quietStart: true })
+    clock.mockReturnValue(now + 11 * MINUTE_MS)
+    await grantMembershipDays(pg, {
+      ...input,
+      tier: 'basic',
+      sourceId: 'more',
+      quietStart: true,
+    })
+    await grantMembershipDays(pg, {
+      ...input,
+      sourceId: 'pro',
+      quietStart: true,
+    })
+    await pendingPart('two', 'plus', 2)
+    await processMembershipGrants()
+    expect(
+      await rows('select * from membership_notice_deliveries')
+    ).toHaveLength(1)
+    expect(
+      await rows('select * from pending_membership_extensions')
+    ).toHaveLength(1)
+    expect(
+      await rows('select * from pending_membership_upgrades')
+    ).toHaveLength(1)
+    await settleTrophyMembershipPrizes(pg, { userId })
+    expect(
+      await rows(
+        `select data->>'sourceText' as text from user_notifications where notification_id like 'sub-upgraded-%'`
+      )
+    ).toEqual([
+      { text: expect.stringContaining('banked free Pro days start next') },
+    ])
+  })
+
+  it.each([true, false])(
+    'keeps one upgrade notice after paid access lapses (quiet %p)',
+    async (quietStart) => {
+      const clock = jest.spyOn(Date, 'now').mockReturnValue(now)
+      await rows(
+        `insert into user_entitlements(user_id,entitlement_id,expires_time)
+      values ($1, 'supporter-basic',now()+interval '1 minute')`,
+        [userId]
+      )
+      const { grant } = await grantMembershipDays(pg, { ...input, quietStart })
+      clock.mockReturnValue(now + 10 * MINUTE_MS)
+      await checkSubscriptionExpiry()
+      await processMembershipGrants()
+      expect(
+        await rows('select * from membership_notice_deliveries')
+      ).toHaveLength(quietStart ? 0 : 1)
+      clock.mockReturnValue(now + 10 * MINUTE_MS + 1)
+      await processMembershipGrants()
+      await checkSubscriptionExpiry()
+      await processMembershipGrants()
+      expect(
+        await rows('select notice_key from membership_notice_deliveries')
+      ).toEqual([{ notice_key: `sub-upgraded-${grant.id}` }])
+      expect(
+        await rows(
+          "select data->>'sourceText' as message from user_notifications"
+        )
+      ).toEqual([{ message: "You're on Pro until Dec 17." }])
+    }
+  )
+
+  it('blocks a second automatic purchase only within grace and preserves a higher upgrade', async () => {
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(now)
+    await buy('basic')
+    clock.mockReturnValue(now + 31 * DAY_MS)
+    const { grant } = await grantMembershipDays(pg, input)
+    await expect(buy('basic')).rejects.toMatchObject({ code: 409 })
+    clock.mockReturnValue(now + 31 * DAY_MS + 2 * HOUR_MS)
+    await expect(buy('basic')).resolves.toMatchObject({ upgradeCredit: 0 })
+    expect((await supporters()).free?.metadata?.membershipGrantId).toBe(
+      grant.id
+    )
+    expect(await rows('select amount from txns')).toEqual([
+      { amount: 500 },
+      { amount: 500 },
+    ])
+  })
+
+  it('skips unconvertible banked grants but starts higher upgrades over permanent plans', async () => {
+    await rows(
+      `insert into user_entitlements(user_id,entitlement_id) values ($1,'supporter-premium')`,
+      [userId]
+    )
+    await award('basic', 'low')
+    await award('premium', 'same')
+    const process = jest.spyOn(membershipGrants, 'processUserMembershipGrants')
+    await processMembershipGrants()
+    expect(process).not.toHaveBeenCalled()
+    await rows("update user_entitlements set entitlement_id = 'supporter-plus'")
+    await processMembershipGrants()
+    expect(process).toHaveBeenCalledTimes(1)
+    expect((await supporters()).free?.entitlementId).toBe('supporter-premium')
+    await processMembershipGrants()
+    expect(process).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps billing, benefits, coverage and the upgrade receipt distinct', async () => {
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(now)
+    await buy('basic')
+    const paid = (await supporters()).paid!
+    const { grant, outcome } = await grantMembershipDays(pg, input)
+    expect(outcome).toBe('started')
+    expect(grant).toMatchObject({
+      appliedMs: null,
+      pausedPaid: null,
+      endsTime: now + 3 * DAY_MS,
+    })
+    const both = await supporters()
+    expect(both.paid).toEqual(paid)
+    expect(both.free).toMatchObject({
+      autoRenew: false,
+      expiresTime: grant.endsTime,
+      metadata: { membershipGrantId: grant.id },
+      entitlementId: 'supporter-plus',
+    })
+    for (const list of [
+      [paid, both.free!],
+      [both.free!, paid],
+    ]) {
+      expect(getSupporterEntitlement(list, now)).toEqual(both.free)
+      expect(getPaidSupporterEntitlement(list, now)).toEqual(paid)
+      expect(getUserSupporterTier(list, now)).toBe('plus')
+      expect(getUserSupporterTier(list, grant.endsTime!)).toBe('basic')
+    }
+    const stats = getShopStats as (p: { limitDays: number }) => Promise<unknown>
+    expect(await stats({ limitDays: 0 })).toMatchObject({
+      freeDayMembers: 1,
+      freeDaysAdded: 0,
+      subscribersByTier: [{ tier: 'basic', count: 1, autoRenewCount: 1 }],
+      subscriptionsOverTime: [{ basicCount: 1, plusCount: 0, totalCount: 1 }],
+      subscriptionSales: [
+        { itemId: 'supporter-basic', quantity: 1, revenue: 500 },
+      ],
+    })
+    expect(await (getMembershipGrants as Handler)({}, auth)).toMatchObject({
+      active: { tier: 'plus' },
+      next: { kind: 'paid', tier: 'basic' },
+      paid: null,
+      remainingFreeMs: 0,
+      recentAdditions: [],
+    })
+    await checkSubscriptionExpiry()
+    await processMembershipGrants()
+    expect(
+      await rows(
+        "select data->>'sourceText' as message from user_notifications"
+      )
+    ).toEqual([
+      { message: "You're on Pro until Dec 17, then back to your Plus." },
+    ])
+    expect(createPushNotifications).toHaveBeenCalledTimes(1)
+    clock.mockReturnValue(grant.endsTime!)
+    await processMembershipGrants()
+    expect(await supporters()).toEqual({ paid, free: null })
+    expect(await rows('select status from membership_grants')).toEqual([
+      { status: 'used' },
+    ])
+  })
+
+  it('chains highest then oldest while the sweep extends paid time under a live upgrade', async () => {
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(now)
+    await buy('basic')
+    const first = await award('plus', 'first')
+    const last = await award('plus', 'last')
+    const older = await award('premium', 'older')
+    const newer = await award('premium', 'newer')
+    expect([last.outcome, older.outcome, newer.outcome]).toEqual([
+      'banked',
+      'banked',
+      'banked',
+    ])
+    await setStartsEnabled(false)
+    expect((await award('basic', 'paused')).outcome).toBe('banked')
+    await setStartsEnabled(true)
+    await processMembershipGrants()
+    expect((await award('basic', 'immediate')).outcome).toBe('applied')
+    for (const [i, result] of [first, older, newer, last].entries()) {
+      const { paid, free } = await supporters()
+      expect(paid?.expiresTime).toBe(now + 32 * DAY_MS)
+      expect(free?.metadata?.membershipGrantId).toBe(result.grant.id)
+      clock.mockReturnValue(now + (i + 1) * DAY_MS)
+      await processMembershipGrants()
+    }
+    expect((await supporters()).free).toBeNull()
+  })
+
+  it.each(['cancel', 'failed', 'renewed'])(
+    'keeps the upgrade through a paid %s transition',
+    async (change) => {
+      const clock = jest.spyOn(Date, 'now').mockReturnValue(now)
+      await buy('basic')
+      clock.mockReturnValue(now + 29 * DAY_MS)
+      const { grant } = await grantMembershipDays(pg, input)
+      const before = (await supporters()).free
+      if (change === 'cancel') {
+        await cancel({}, auth)
+        await cancel({}, auth)
+      }
+      if (change === 'failed')
+        await rows('update users set balance = 0 where id = $1', [userId])
+      clock.mockReturnValue(now + 30 * DAY_MS)
+      await processMembershipRenewals()
+      await processMembershipRenewals()
+      const { paid, free } = await supporters()
+      expect(free).toEqual(before)
+      const renewed = change === 'renewed'
+      expect(paid).toMatchObject({
+        autoRenew: renewed,
+        expiresTime: now + (renewed ? 60 : 30) * DAY_MS,
+      })
+      expect(await rows('select amount from txns')).toHaveLength(
+        renewed ? 2 : 1
+      )
+      const next = await award('basic', 'next')
+      expect(next.outcome).toBe(renewed ? 'applied' : 'banked')
+      clock.mockReturnValue(grant.endsTime!)
+      await processMembershipGrants()
+      if (renewed) {
+        expect((await supporters()).free).toBeNull()
+        expect((await supporters()).paid?.expiresTime).toBe(now + 61 * DAY_MS)
+      } else {
+        expect(await supporters()).toMatchObject({
+          paid: null,
+          free: { metadata: { membershipGrantId: next.grant.id } },
+        })
+      }
+    }
+  )
+
+  it.each(['basic', 'plus', 'premium'] as const)(
+    'reprices unserved Pro on a %s purchase once and rolls back a refusal',
+    async (tier) => {
+      const clock = jest.spyOn(Date, 'now').mockReturnValue(now)
+      await buy('basic')
+      const { grant } = await grantMembershipDays(pg, input)
+      if (tier === 'basic') await cancel({}, auth)
+      clock.mockReturnValue(now + DAY_MS)
+      const before = await supporters()
+      const receipts = await rows('select * from membership_grants')
+      await expect(
+        purchase({ itemId: SUPPORTER_TIERS[tier].id, expectedPrice: 0 }, auth)
+      ).rejects.toMatchObject({ code: 409 })
+      expect(await supporters()).toEqual(before)
+      expect(await rows('select * from membership_grants')).toEqual(receipts)
+      expect(await rows('select * from membership_payments')).toHaveLength(1)
+      expect(
+        await rows('select * from membership_notice_deliveries')
+      ).toHaveLength(1)
+      const result = await buy(tier)
+      const remainsUpgrade = tier === 'basic'
+      const extra = remainsUpgrade
+        ? 0
+        : tier === 'plus'
+        ? 2 * DAY_MS
+        : DAY_MS / 2
+      expect(result).toMatchObject({
+        upgradeCredit: remainsUpgrade ? 0 : 483,
+        entitlement: {
+          entitlementId: SUPPORTER_TIERS[tier].id,
+          autoRenew: true,
+          expiresTime: now + (remainsUpgrade ? 60 : 31) * DAY_MS + extra,
+        },
+      })
+      expect(
+        await rows(
+          'select id::text, status, granted_ms, duration_ms, applied_ms from membership_grants'
+        )
+      ).toEqual([
+        {
+          id: grant.id,
+          status: remainsUpgrade ? 'active' : 'applied',
+          granted_ms: 3 * DAY_MS,
+          duration_ms: 2 * DAY_MS,
+          applied_ms: extra || null,
+        },
+      ])
+      const { free } = await supporters()
+      if (remainsUpgrade)
+        expect(free).toMatchObject({
+          metadata: before.free?.metadata,
+          expiresTime: before.free?.expiresTime,
+        })
+      else expect(free).toBeNull()
+      expect((await grantMembershipDays(pg, input)).outcome).toBe('duplicate')
+      expect(await rows('select * from membership_payments')).toHaveLength(2)
+    }
+  )
+
+  it('reorders the running remainder with the bank and extends the new plan in one checkout', async () => {
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(now)
+    await buy('basic')
+    const pro = await grantMembershipDays(pg, input)
+    await cancel({}, auth)
+    await setStartsEnabled(false)
+    const premium = await award('premium', 'waiting')
+    await award('basic', 'extension')
+    await setStartsEnabled(true)
+    clock.mockReturnValue(now + DAY_MS)
+    await buy('basic')
+    expect(await supporters()).toMatchObject({
+      paid: { expiresTime: now + 61 * DAY_MS },
+      free: { metadata: { membershipGrantId: premium.grant.id } },
+    })
+    clock.mockReturnValue(now + 2 * DAY_MS)
+    await processMembershipGrants()
+    expect(await supporters()).toMatchObject({
+      paid: { expiresTime: now + 61 * DAY_MS },
+      free: {
+        metadata: { membershipGrantId: pro.grant.id },
+        expiresTime: now + 4 * DAY_MS,
+      },
+    })
+  })
+
+  it('restarts Premium over a fully credited downgrade, then serves the waiting Pro grant', async () => {
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(now)
+    await buy('plus')
+    const { grant } = await award('premium', 'first')
+    await award('basic', 'lower')
+    expect((await supporters()).paid?.expiresTime).toBe(now + 30.2 * DAY_MS)
+    clock.mockReturnValue(now + HOUR_MS)
+    await buy('basic')
+    expect((await supporters()).free?.expiresTime).toBe(grant.endsTime)
+    expect(
+      await rows(
+        "select notice_key from membership_notice_deliveries where notice_key like 'sub-upgraded-%'"
+      )
+    ).toEqual([{ notice_key: `sub-upgraded-${grant.id}` }])
+    expect(
+      await rows('select amount_mana from membership_payments order by id')
+    ).toEqual([{ amount_mana: 2500 }, { amount_mana: 0 }])
+    const next = await award('plus', 'next')
+    clock.mockReturnValue(grant.endsTime!)
+    await processMembershipGrants()
+    expect((await supporters()).free?.metadata?.membershipGrantId).toBe(
+      next.grant.id
+    )
+  })
+
+  it('recovers a quiet upgrade and extension after inbox failure, once for each benefit', async () => {
+    jest.spyOn(Date, 'now').mockReturnValue(now)
+    await buy('basic')
+    await grantMembershipDays(pg, { ...input, quietStart: true })
+    await grantMembershipDays(pg, {
+      ...input,
+      tier: 'basic',
+      sourceId: 'extend',
+      quietStart: true,
+    })
+    jest
+      .spyOn(notifications, 'insertNotificationRow')
+      .mockRejectedValueOnce(new Error('inbox unavailable'))
+    await expect(writeCurrentExpiryNotice(pg, userId)).rejects.toThrow(
+      'inbox unavailable'
+    )
+    expect(await rows('select * from membership_notice_deliveries')).toEqual([])
+    await processMembershipGrants()
+    expect(await rows('select * from membership_notice_deliveries')).toEqual([])
+    await ageNotices()
+    await processMembershipGrants()
+    expect(
+      await rows('select * from membership_notice_deliveries')
+    ).toHaveLength(2)
+    await writeCurrentExpiryNotice(pg, userId)
+    await processMembershipGrants()
+    await checkSubscriptionExpiry()
+    expect(
+      await rows(
+        "select data->'data'->>'type' as kind from user_notifications order by kind"
+      )
+    ).toEqual([{ kind: 'extended' }, { kind: 'upgraded' }])
+    expect(createPushNotifications).toHaveBeenCalledTimes(2)
+  })
 })
 
 it('batches quiet trophy extensions into one announcement, even on a repeated pass', async () => {
@@ -2967,7 +3533,11 @@ it.each(['supporter-basic', 'supporter-premium'])(
     await purchase({ itemId: 'supporter-basic' }, auth)
     await cancel({}, auth)
     await setStartsEnabled(false)
-    await grantMembershipDays(pg, input)
+    await grantMembershipDays(pg, {
+      ...input,
+      tier: 'basic',
+      durationMs: 15 * DAY_MS,
+    })
     await setStartsEnabled(true)
     const same = itemId === 'supporter-basic'
     const base = now + (same ? 60 : 30) * DAY_MS

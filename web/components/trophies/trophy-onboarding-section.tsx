@@ -8,7 +8,6 @@ import {
   TrophyMilestoneRef,
   TrophyPrizeAccount,
   getClaimableOnboardingMilestones,
-  getOwnMilestonePrize,
   getRemainingOnboardingMilestones,
   getStarterMilestoneHint,
 } from 'common/trophies'
@@ -18,7 +17,7 @@ import { track } from 'web/lib/service/analytics'
 import { FollowTopicsModal } from './follow-topics-modal'
 import { TrophyBadgeImage } from './trophy-badge-image'
 import { TrophyCtaButton } from './trophy-cta-button'
-import { TrophyPrizeChip } from './trophy-prize-chip'
+import { getTrophyRowPrize, TrophyPrizeChip } from './trophy-prize-chip'
 
 export function TrophyOnboardingSection(props: {
   userId: string
@@ -122,12 +121,14 @@ export function TrophyOnboardingSection(props: {
               </div>
               {prizeAccount && (
                 <TrophyPrizeChip
+                  account={prizeAccount}
                   className="mt-0.5"
-                  prize={getOwnMilestonePrize(
+                  prize={getTrophyRowPrize(
                     definition,
                     milestone,
                     rewarded,
-                    prizeAccount
+                    prizeAccount,
+                    !next
                   )}
                 />
               )}

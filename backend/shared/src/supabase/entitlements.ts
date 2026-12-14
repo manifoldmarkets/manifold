@@ -1,6 +1,9 @@
 import type { SupabaseTransaction } from './init'
 
-import { SUPPORTER_ENTITLEMENT_IDS } from 'common/supporter-config'
+import {
+  RENEWAL_GRACE_PERIOD_MS,
+  SUPPORTER_ENTITLEMENT_IDS,
+} from 'common/supporter-config'
 import { convertEntitlement, UserEntitlement } from 'common/shop/types'
 
 type EntitlementReader = Pick<SupabaseTransaction, 'manyOrNone'>
@@ -8,7 +11,7 @@ type EntitlementReader = Pick<SupabaseTransaction, 'manyOrNone'>
 const activeSupporterAccessAt = (time: 'now()' | '$3::timestamptz') =>
   `enabled = true
   and (expires_time is null or expires_time > ${time}
-       or (auto_renew and expires_time > ${time} - interval '25 hours'))`
+       or (auto_renew and expires_time > ${time} - interval '1 millisecond' * ${RENEWAL_GRACE_PERIOD_MS}))`
 
 export const activeSupporterAccessSql = activeSupporterAccessAt('now()')
 
@@ -51,26 +54,30 @@ export async function getActiveSupporterEntitlements(
 }
 
 // Grant transitions also replace expired rows. Lock the full set before changing its key.
-export async function getSupporterRow(
+export async function getSupporterRows(
   pg: EntitlementReader,
   userId: string,
   lock = false
 ) {
   const rows = await pg.manyOrNone<Parameters<typeof convertEntitlement>[0]>(
-    `select * from user_entitlements where user_id = $1 and entitlement_id = any($2) ${
+    `select * from user_entitlements where user_id = $1 and entitlement_id = any($2) order by entitlement_id ${
       lock ? 'for update' : ''
     }`,
     [userId, SUPPORTER_ENTITLEMENT_IDS]
   )
-  if (rows.length > 1)
-    throw new Error('Multiple supporter rows for user ' + userId)
-  const row = rows[0]
-  return row
-    ? {
-        ...convertEntitlement(row),
-        expiresTimeText: row.expires_time ?? undefined,
-      }
-    : null
+  const supporters = rows.map((row) => ({
+    ...convertEntitlement(row),
+    expiresTimeText: row.expires_time ?? undefined,
+  }))
+  const paid = supporters.filter(
+    (row) => row.metadata?.membershipGrantId == null
+  )
+  const free = supporters.filter(
+    (row) => row.metadata?.membershipGrantId != null
+  )
+  if (paid.length > 1 || free.length > 1)
+    throw new Error('Multiple paid or free supporter rows for user ' + userId)
+  return { paid: paid.at(0) ?? null, free: free.at(0) ?? null }
 }
 
 export async function getUserEntitlements(

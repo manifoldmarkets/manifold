@@ -21,7 +21,17 @@ import {
   getEffectiveBonusMultiplier,
   resolveEffectiveTier,
 } from 'common/supporter-config'
-import { MAX_FREE_MEMBERSHIP_HELD_MS } from 'common/membership-grants'
+import {
+  MembershipPrizeAccount,
+  MembershipPrizePreview,
+  membershipPrizeText,
+  membershipBenefitKey,
+  addMembershipBenefits,
+} from 'common/membership-prize'
+import {
+  formatMembershipDays,
+  MAX_FREE_MEMBERSHIP_HELD_MS,
+} from 'common/membership-grants'
 import {
   PrizeStanding,
   TrophyMembershipPrize,
@@ -1096,7 +1106,7 @@ export const getPaidEntitlements = (
 
 // Who is collecting. Newcomer pays new accounts differently, and standing
 // reduces what flagged and bonus-blocked accounts get.
-export type TrophyPrizeAccount = {
+export type TrophyPrizeAccount = MembershipPrizeAccount & {
   // Only Newcomer uses the signup date to decide the prize.
   isStarterAccount: boolean
   // Milestones that pay it nothing (getNoPrizeMilestones), even when a
@@ -1266,6 +1276,8 @@ export type TrophyMembershipResult = {
   // Fewer than `days` when the holding cap cut the grant short.
   grantedDays: number
   outcome: TrophyMembershipOutcome
+  // The grant's actual disposition, including the paid tier and converted time.
+  benefit?: MembershipPrizePreview
 }
 
 /** What a claim paid, as claim-trophy returns it. */
@@ -1319,7 +1331,11 @@ export function summarizeMembershipResults(
   results: TrophyMembershipResult[]
 ): TrophyMembershipResult[] {
   const groups = Object.values(
-    groupBy(results, (r) => `${r.tier}/${r.outcome}`)
+    groupBy(results, (r) =>
+      [r.tier, r.outcome, r.benefit && membershipBenefitKey(r.benefit)].join(
+        '/'
+      )
+    )
   )
   return sortBy(
     groups.map((group) => ({
@@ -1329,6 +1345,9 @@ export function summarizeMembershipResults(
         Number.isFinite(r.grantedDays) ? r.grantedDays : 0
       ),
       outcome: group[0].outcome,
+      benefit: group[0].benefit
+        ? group.map((r) => r.benefit!).reduce(addMembershipBenefits)
+        : undefined,
     })),
     (r) => MEMBERSHIP_TIER_DISPLAY_ORDER.indexOf(r.tier),
     (r) => MEMBERSHIP_OUTCOME_DISPLAY_ORDER.indexOf(r.outcome)
@@ -1344,7 +1363,11 @@ export const toPrizeTotal = (prize: TrophyClaimPrize): TrophyPrizeTotal => ({
 
 /** One short line per membership part, e.g. "3 days of Plus: started". */
 export function formatMembershipResult(result: TrophyMembershipResult) {
-  const { tier, days, grantedDays, outcome } = result
+  const { tier, days, grantedDays, outcome, benefit } = result
+  if (benefit) return membershipPrizeText(benefit).claimed
+  if (tier === 'paid-tier' && outcome === 'skipped')
+    return membershipPrizeText({ kind: 'subscribe', durationMs: days * DAY_MS })
+      .claimed
   const [label] = formatPrizeParts({
     mana: 0,
     freezes: 0,
@@ -1363,11 +1386,7 @@ export function formatMembershipResult(result: TrophyMembershipResult) {
   // Rounded down, so a cut grant never reads as the full prize. Since 29 Nov
   // trophy days skip the holding cap, so a short grant is an older capped one
   // or the rest of one that ended early; the reason isn't shown.
-  const granted = Math.floor(grantedDays * 10) / 10
-  const amount =
-    granted < 0.1
-      ? 'under 0.1 days'
-      : `${granted} ${granted === 1 ? 'day' : 'days'}`
+  const amount = formatMembershipDays(Math.round(grantedDays * DAY_MS))
   return `${label}: ${text} (${amount})`
 }
 

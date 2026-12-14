@@ -1,16 +1,17 @@
 import {
   GrantSupporterRow,
   MembershipGrant,
-  membershipExtensionMs,
+  planMembershipBenefit,
   orderedBankedGrants,
   paidMembershipTier,
   planGrantStart,
 } from 'common/membership-grants'
-import { getSupporterRow } from './supabase/entitlements'
+import { getSupporterRows } from './supabase/entitlements'
 import { heldGrants } from './supabase/membership-grants'
 import { SupabaseTransaction } from './supabase/init'
 import {
   TransitionExpiryNotice,
+  writeUpgradeNotice,
   writeTransitionExpiryNotice,
 } from './membership-expiry-notice'
 import { canStartMembershipGrant } from './membership-grant-config'
@@ -69,14 +70,15 @@ export async function extendPaidMembership(
   let expiresTime = row.expiresTime
   let expiresTimeText: string | undefined
   for (const grant of orderedBankedGrants(grants)) {
-    const ms = membershipExtensionMs(grant.durationMs, grant.tier, tier)
-    if (ms === 0) continue
-    expiresTime += ms
-    if (
-      !Number.isSafeInteger(expiresTime) ||
-      !Number.isFinite(new Date(expiresTime).getTime())
+    const benefit = planMembershipBenefit(
+      grant.tier,
+      grant.durationMs,
+      { ...row, expiresTime },
+      now
     )
-      throw new Error('Invalid extended membership expiry')
+    if (benefit.kind !== 'extension') continue
+    const ms = benefit.appliedMs
+    expiresTime = benefit.expiresTime
     const updated = await tx.one<{ expires_time: string }>(
       `with applied as (
         update membership_grants g set status = 'applied', applied_time = now(),
@@ -104,24 +106,42 @@ export async function startMembershipGrant(
   previous: GrantSupporterRow | null,
   start: NonNullable<ReturnType<typeof planGrantStart>>,
   now: number,
-  deferredNotices?: TransitionExpiryNotice[]
+  deferredNotices?: TransitionExpiryNotice[],
+  quietStart = false
 ) {
-  const { grant, newRow } = start
+  const { grant, newRow, benefit } = start
   const endsTime = newRow.expiresTime!
-  await writeSupporterRow(tx, userId, previous, newRow)
-  await tx.one(
-    `update membership_grants set status = 'active', started_time = $2, ends_time = $3
-     where id = $1 and status = 'banked' returning id`,
-    [grant.id, new Date(now), new Date(endsTime)]
-  )
-  const notice = await writeTransitionExpiryNotice(
+  await writeSupporterRow(
     tx,
     userId,
-    newRow,
-    grant.id,
-    now,
-    deferredNotices
+    benefit.kind === 'upgrade' ? null : previous,
+    newRow
   )
+  await tx.one(
+    `update membership_grants set status = 'active', started_time = $2, ends_time = $3,
+       upgraded_time = coalesce(upgraded_time, case when $4::text is not null then $2::timestamptz end),
+       upgraded_from = coalesce(upgraded_from, $4)
+     where id = $1 and status = 'banked' returning id`,
+    [
+      grant.id,
+      new Date(now),
+      new Date(endsTime),
+      benefit.kind === 'upgrade' ? benefit.paidTier : null,
+    ]
+  )
+  const notice =
+    benefit.kind === 'upgrade'
+      ? quietStart
+        ? null
+        : await writeUpgradeNotice(tx, userId, grant.id, now)
+      : await writeTransitionExpiryNotice(
+          tx,
+          userId,
+          newRow,
+          grant.id,
+          now,
+          deferredNotices
+        )
   return { id: grant.id, tier: grant.tier, endsTime, notice }
 }
 
@@ -142,7 +162,8 @@ export async function getOrStartMembershipGrant(
       notice: null,
     }
   if (!(await canStartMembershipGrant(tx))) return null
-  const row = await getSupporterRow(tx, userId, true)
+  const { paid: row, free } = await getSupporterRows(tx, userId, true)
+  if (free) return null
   const start = planGrantStart(row, grants, now)
   if (!start) return null
   return {

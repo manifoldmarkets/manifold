@@ -3,9 +3,7 @@ import { useRouter } from 'next/router'
 import clsx from 'clsx'
 import { sumBy } from 'lodash'
 import { FaStar } from 'react-icons/fa'
-import { DAY_MS } from 'common/util/time'
 import {
-  formatMembershipDate,
   formatMembershipDay,
   formatMembershipDays,
 } from 'common/membership-grants'
@@ -21,8 +19,6 @@ import {
   EffectiveTier,
   EFFECTIVE_TIER_LABELS,
   TIER_BENEFITS,
-  getUserSupporterTier,
-  getSupporterEntitlement,
 } from 'common/supporter-config'
 import { getEffectiveTier } from 'common/user'
 import { Button } from 'web/components/buttons/button'
@@ -35,9 +31,9 @@ import { InfoTooltip } from 'web/components/widgets/info-tooltip'
 import { Modal } from 'web/components/layout/modal'
 import { FullscreenConfetti } from 'web/components/widgets/fullscreen-confetti'
 import { refreshUserEntitlements } from 'client-common/hooks/use-websocket-user'
+import { membershipStatus } from 'web/components/shop/supporter/membership-status'
 import {
   MembershipGrantsPanel,
-  paidMembershipAtCheckout,
   useMembershipGrants,
 } from 'web/components/shop/supporter/membership-grants'
 import { useUser } from 'web/hooks/use-user'
@@ -93,27 +89,14 @@ export default function SupporterPage() {
     ? portfolio.balance + portfolio.investmentValue
     : user?.balance
 
-  const currentTier = getUserSupporterTier(user?.entitlements)
-  const currentEntitlement = getSupporterEntitlement(user?.entitlements)
-  const isSupporter = currentTier !== null
-
-  const checkout = paidMembershipAtCheckout(
-    currentTier,
-    currentEntitlement,
+  const { checkout, benefitTier } = membershipStatus(
+    user?.entitlements,
     grants.view
   )
-  const daysRemaining = checkout.currentEntitlement?.expiresTime
-    ? Math.max(
-        0,
-        Math.ceil(
-          (checkout.currentEntitlement.expiresTime - Date.now()) / DAY_MS
-        )
-      )
-    : 0
+  const { currentTier, currentEntitlement } = checkout
+  const isSupporter = currentTier !== null
   const renewalDate = currentEntitlement?.expiresTime
-    ? currentEntitlement.metadata?.membershipGrantId != null
-      ? formatMembershipDate(currentEntitlement.expiresTime)
-      : formatMembershipDay(currentEntitlement.expiresTime)
+    ? formatMembershipDay(currentEntitlement.expiresTime)
     : null
 
   const refreshMembership = async () => {
@@ -192,6 +175,7 @@ export default function SupporterPage() {
 
   // Active tier for highlighting (hovered or selected)
   const activeTier = hoveredTier ?? selectedTier
+  const displayTier = hoveredTier ?? benefitTier ?? activeTier
 
   // Gate access after all hooks run (react-hooks/rules-of-hooks): hooks must be
   // called unconditionally on every render. Admins bypass the feature flag so
@@ -245,16 +229,12 @@ export default function SupporterPage() {
                     <FaStar
                       className={clsx(
                         'h-4 w-4 transition-colors duration-150',
-                        (hoveredTier ?? currentTier ?? activeTier) ===
-                          'basic' && 'text-gray-400',
-                        (hoveredTier ?? currentTier ?? activeTier) === 'plus' &&
-                          'text-indigo-500',
-                        (hoveredTier ?? currentTier ?? activeTier) ===
-                          'premium' && 'text-amber-500'
+                        displayTier === 'basic' && 'text-gray-400',
+                        displayTier === 'plus' && 'text-indigo-500',
+                        displayTier === 'premium' && 'text-amber-500'
                       )}
                     />
-                    {(hoveredTier ?? currentTier ?? activeTier) ===
-                      'premium' && (
+                    {displayTier === 'premium' && (
                       <FaStar className="absolute inset-0 h-4 w-4 animate-pulse text-amber-500 opacity-50 blur-[1px]" />
                     )}
                   </span>
@@ -263,15 +243,10 @@ export default function SupporterPage() {
                 <span
                   className={clsx(
                     'text-sm font-medium transition-colors duration-150',
-                    SUPPORTER_TIERS[hoveredTier ?? currentTier ?? activeTier]
-                      .textColor
+                    SUPPORTER_TIERS[displayTier].textColor
                   )}
                 >
-                  Manifold{' '}
-                  {
-                    SUPPORTER_TIERS[hoveredTier ?? currentTier ?? activeTier]
-                      .name
-                  }
+                  Manifold {SUPPORTER_TIERS[displayTier].name}
                 </span>
                 {currentEntitlement?.grantedTime && (
                   <span className="text-ink-400 text-xs">
@@ -291,7 +266,8 @@ export default function SupporterPage() {
             {isSupporter && renewalDate ? (
               <Col className="items-end gap-0.5">
                 <div className="text-ink-500 text-xs">
-                  {isAutoRenewing ? 'Renews' : 'Expires'}
+                  {currentTier && SUPPORTER_TIERS[currentTier].name}{' '}
+                  {isAutoRenewing ? 'renews' : 'ends'}
                 </div>
                 <span
                   className={clsx(
@@ -301,18 +277,14 @@ export default function SupporterPage() {
                 >
                   {renewalDate}
                 </span>
-                {currentEntitlement?.metadata?.membershipGrantId == null &&
-                  !!grants.view?.remainingFreeMs && (
-                    <span className="text-ink-500 text-right text-xs">
-                      includes{' '}
-                      {formatMembershipDays(
-                        grants.view.remainingFreeMs,
-                        'free'
-                      )}
-                    </span>
-                  )}
+                {!!grants.view?.remainingFreeMs && (
+                  <span className="text-ink-500 text-right text-xs">
+                    includes{' '}
+                    {formatMembershipDays(grants.view.remainingFreeMs, 'free')}
+                  </span>
+                )}
               </Col>
-            ) : (
+            ) : grants.active ? null : (
               <Col className="hidden items-end gap-0.5 sm:flex">
                 <span className="text-ink-600 text-sm font-medium">
                   Support Manifold
@@ -380,7 +352,7 @@ export default function SupporterPage() {
         )}
 
         {/* Benefits Comparison Table with Column Highlight */}
-        <BenefitsTable currentTier={currentTier} activeTier={activeTier} />
+        <BenefitsTable currentTier={benefitTier} activeTier={activeTier} />
 
         {/* Monthly Value Breakdown */}
         <MonthlyValueBreakdown
@@ -400,7 +372,6 @@ export default function SupporterPage() {
           <PurchaseConfirmation
             tier={confirmingPurchase}
             {...checkout}
-            daysRemaining={daysRemaining}
             grantView={grants.view}
             loading={purchasing === TIER_ITEMS[confirmingPurchase].id}
             updatedPrice={confirmation.quote?.updatedPrice}
@@ -483,7 +454,8 @@ export default function SupporterPage() {
         <Col className="bg-canvas-0 max-w-md rounded-xl p-6">
           <h2 className="mb-2 text-xl font-bold">Cancel Subscription?</h2>
           <p className="text-ink-600 mb-4">
-            Your membership will remain active until{' '}
+            Your paid {currentTier && SUPPORTER_TIERS[currentTier].name}{' '}
+            membership will remain active until{' '}
             <span className="font-semibold">
               {currentEntitlement?.expiresTime
                 ? new Date(currentEntitlement.expiresTime).toLocaleDateString()

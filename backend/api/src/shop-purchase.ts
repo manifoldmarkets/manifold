@@ -19,7 +19,10 @@ import {
 import { advanceGrants } from 'shared/membership-grants'
 import { publishExpiryNotice } from 'shared/membership-expiry-notice'
 import { recordMembershipPayment } from 'shared/membership-payments'
-import { membershipChangeCredit } from 'common/membership-grants'
+import {
+  getActivePaidSupporterEntitlement,
+  membershipChangeCredit,
+} from 'common/membership-grants'
 import { UserEntitlement } from 'common/shop/types'
 import {
   applyShopDiscount,
@@ -285,10 +288,10 @@ export const shopPurchase: APIHandler<'shop-purchase'> = async (
     let upgradeCredit = 0
 
     if (isSupporterTierPurchase) {
-      existingSupporter =
-        supporterEntitlements.find(
-          (e) => e.metadata?.membershipGrantId == null
-        ) ?? null
+      existingSupporter = getActivePaidSupporterEntitlement(
+        supporterEntitlements,
+        now
+      )
 
       // Buying the tier you already have on auto-renew would charge for a
       // month the renewal covers anyway. Only a stale page offers it (e.g. a
@@ -447,7 +450,8 @@ export const shopPurchase: APIHandler<'shop-purchase'> = async (
         } else {
           await tx.none(
             `DELETE FROM user_entitlements
-             WHERE user_id = $1 AND entitlement_id = ANY($2)`,
+             WHERE user_id = $1 AND entitlement_id = ANY($2)
+               AND metadata->>'membershipGrantId' IS NULL`,
             [auth.uid, [...SUPPORTER_ENTITLEMENT_IDS]]
           )
           periodEnd = new Date(now + item.duration)
@@ -503,12 +507,12 @@ export const shopPurchase: APIHandler<'shop-purchase'> = async (
       }
     }
 
-    // The new paid row now owns all banked time, even on a fully credited change.
-    const extension = isSupporterTierPurchase
+    // Price only paid time, then restart upgrades and apply extensions against the new plan.
+    const grants = isSupporterTierPurchase
       ? await advanceGrants(tx, auth.uid, now)
       : null
     const entitlements =
-      extension?.entitlements ?? (await getUserEntitlements(tx, auth.uid))
+      grants?.entitlements ?? (await getUserEntitlements(tx, auth.uid))
     const entitlement =
       item.type === 'instant'
         ? undefined
@@ -530,7 +534,7 @@ export const shopPurchase: APIHandler<'shop-purchase'> = async (
 
     return {
       balanceUpdates,
-      notice: extension?.notice ?? null,
+      notices: grants?.notices ?? [],
       success: true as const,
       entitlement,
       entitlements,
@@ -539,11 +543,13 @@ export const shopPurchase: APIHandler<'shop-purchase'> = async (
   }
   const {
     balanceUpdates: _balanceUpdates,
-    notice: _notice,
+    notices: _notices,
     ...response
   } = await runShopCheckout(auth.uid, isSupporterTierPurchase, purchase, {
     broadcast: (result) => broadcastShopUserState(auth.uid, result),
-    notify: (result) => publishExpiryNotice(result.notice),
+    notify: async (result) => {
+      for (const notice of result.notices) await publishExpiryNotice(notice)
+    },
   })
   return response
 }

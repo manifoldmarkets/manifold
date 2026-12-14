@@ -5,7 +5,7 @@ import {
   MembershipGrantView,
 } from 'common/membership-grants'
 import { SupabaseDirectClient, SupabaseTransaction } from './init'
-import { getSupporterRow } from './entitlements'
+import { getSupporterRows } from './entitlements'
 import { membershipGrantStartsDisabled } from '../membership-grant-config'
 
 type GrantTimestamp =
@@ -87,9 +87,9 @@ export async function readMembershipGrantView(
   now: number
 ) {
   const grants = await heldGrants(tx, userId)
-  const row = await getSupporterRow(tx, userId)
+  const rows = await getSupporterRows(tx, userId)
   return getMembershipGrantView(
-    row,
+    rows,
     grants,
     now,
     await membershipGrantStartsDisabled(tx)
@@ -104,6 +104,14 @@ export async function readOwnerGrantView(
   now: number
 ): Promise<MembershipGrantView> {
   const view = await readMembershipGrantView(tx, userId, now)
+  const pending = await tx.oneOrNone(
+    `select 1 from user_trophy_rewards r
+     where r.user_id = $1 and r.membership_status = 'pending'
+       and not exists (select 1 from membership_grants g where g.user_id = r.user_id
+         and g.source = 'trophy' and g.source_id = r.trophy_id || '/' || r.milestone_id)
+     limit 1`,
+    [userId]
+  )
   const additions = await tx.manyOrNone<
     MembershipAddition & { remaining: number }
   >(
@@ -123,6 +131,7 @@ export async function readOwnerGrantView(
   )
   return {
     ...view,
+    hasPendingRewards: !!pending,
     recentAdditions: additions.map(
       ({ remaining: _remaining, ...addition }) => addition
     ),

@@ -80,9 +80,8 @@ export async function renewDueMembership(
       now,
       deferredNotices
     )
-    if (!grant) return
-    if (!grant.started)
-      throw new Error('Paid renewal row has an active membership grant')
+    // A running upgrade outlives a failed payment. Its own sweep will chain.
+    if (!grant?.started) return
     return {
       id: grant.id,
       entitlements: await getUserEntitlements(tx, userId),

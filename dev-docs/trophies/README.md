@@ -70,8 +70,8 @@ values
 - The writer updates its in-memory portfolio before the history insert succeeds. If the insert fails and the portfolio stays the same on the next run, the writer can advance `last_calculated` on the old row. Stale values can then pass the 72-hour freshness check for peak recording and ranks.
 - Two legacy multiple-choice markets in production have `isResolved` set in their data and a null contract `resolution`. Profitable Markets skips both, so profitable holders receive no credit for either market.
 - The nav count and unlock toasts cover milestones that are reached and unclaimed. A milestone claimed before prizes existed has a prize to collect, and only its trophy card says so.
-- Trophy days bypass the 30-day holding cap. They extend a current or renewing mana membership at the ratio of monthly tier prices. Otherwise they run as free days, highest tier first and then oldest. The `MEMBERSHIP_GRANTS` switch pauses both starts and extensions. See [Free membership days](../membership-grants.md).
-- Trophy grants settle quietly (`quietStart`). Once a user's parts settle, `writeCurrentExpiryNotice` sends one extension notice or checks the three-day expiry window. It waits for failed parts to retry, while a flag holding the remaining parts allows the notice to go out. A same-tier free handoff skips the expiry warning. The daily expiry check still runs independently.
+- Trophy days bypass the 30-day holding cap. Higher days run as a free upgrade while paid time continues. Same-tier and lower-tier days extend the paid row at the ratio of monthly tier prices. With no paid plan, free days run highest tier first and then oldest. The `MEMBERSHIP_GRANTS` switch pauses both starts and extensions. See [Free membership days](../membership-grants.md).
+- Trophy grants settle quietly (`quietStart`). Once a user's parts settle, `writeCurrentExpiryNotice` can announce both the upgrade and the total extension. The grants sweep checks for missing delivery receipts independently of the trophy retry queue. The sweep only recovers applications older than ten minutes. Upgrades use the start notice for their expiry warning, even after paid access lapses. Other short free grants check the three-day window and skip warnings for same-tier handoffs.
 - A flagged or bonus-blocked account's prizes stay unrecorded and pay in full once its standing clears. Membership days already pending when an account is flagged or bonus-blocked wait too, and are granted once it clears.
 - Net Worth is claimed against the current snapshot, also when collecting: a flagged account that claimed a tier and has since dropped below it collects that prize once it's back at the tier.
 - During a web deploy, a tab still running the older bundle doesn't know a newly added trophy (Markets Viewed, Best Season). Saving pins there drops such a pin made in a newer tab. Accepted: rare, and the pin can be added again.
@@ -145,7 +145,28 @@ Membership pays no more than 1x. A flagged or bonus-blocked account can still cl
 
 Freezes go to `users.data.streakForgiveness`. Trophies fill them up to 30 held (`TROPHY_FREEZE_LIMIT`, Tod, 29 Nov), lowest milestone first, under the claim's row lock; the shop's lower limits apply to buying only. A freeze a claim can't fit is recorded as not paid and never pays later. The limit is on what an account holds when it claims: a milestone not yet claimed keeps its freeze (Tod accepts this). The cards preview the trim against today's room, each card on its own. Free membership days keep every benefit.
 
-Member (`starter-membership`) pays seven days of the tier the account pays for. Free days don't count as a paid membership. The Member prize adds seven days directly to that membership. A legacy grant's `paused_paid` still counts while paid time remains. With no paid membership the claim returns `skipped` and writes no reward row. Once a paid membership is active, Collect pays the prize.
+Member (`starter-membership`) pays seven days of the tier the account pays for, even during a higher free upgrade. Both the preview and the writer check `getActivePaidSupporterEntitlement`. The paid row must be enabled and have no expiry, have time left, or be less than 25 hours overdue with automatic renewal on. Free rows and legacy paused snapshots alone do not count. Without paid access the claim returns `skipped` and writes no reward row. The days stay collectable on the trophy. After subscribing, use Collect to add them to the paid plan.
+
+### Membership prize previews
+
+The trophies tab, cards, onboarding, unlock toasts and claim dialog share the owner's standing, entitlements and grant view through `TrophyPrizeContext`. The first tab view or relevant unlock requests the private view. Membership lines wait for it to load. Claim buttons include all unpaid lower milestones through `getTrophyClaimPrize`. A future milestone shows only its own reward.
+
+`previewMembershipPrize` in `common/src/membership-prize.ts` takes the membership parts, account standing, entitlements, owner grant view and time. It returns one result per part in input order. It uses the same tier comparison, integer conversion, and settlement order as the writer. Existing free time keeps its place. An older banked grant wins at equal tier. Extensions go through even with free time running. When several parts extend a plan, they show the same final renewal or end date.
+
+| Account claiming three Pro days | Reward line | Outcome |
+| --- | --- | --- |
+| No membership | 3d Pro | `started` |
+| Pending rewards without a grant receipt | 3d Pro later | Wait for settlement |
+| Free days already running | 3d Pro later | `banked` |
+| Paid Plus | 3d Pro upgrade | `started` |
+| Paid Pro | +3d to your Pro | `applied` |
+| Paid Premium | +18h to your Premium | `applied` |
+
+The owner view reports `hasPendingRewards` for pending parts without a receipt at their stable source ID. The preview says these days follow pending rewards. It does not guess a start or an extension while an earlier settlement is outstanding.
+
+The chip and Collect button share the hover and accessible description. Durations use days from one day up, hours below a day, floored to one decimal. A Member prize without a plan says the days are saved until subscription. Paused starts also show saved days. Accounts that receive no prizes keep their existing display. Their membership preview is `none`. The optional grey `alternative` line has no current caller.
+
+The pop-up and owner-only `paidPrizes` read the same committed grant status, duration, upgrade tier and applied milliseconds. A checkout can convert the unserved portion of a started grant before that read. The claimed card uses the recorded benefit, for example `+18h to your Premium claimed`. Summaries group by outcome, benefit kind, grant tier, paid tier and immediate or waiting start. Only the current paid tier shows a renewal or end date. A pending part still says it is on its way. A later purchase, lapse or change in standing can change what the server actually grants after a preview.
 
 ### Collecting on a milestone claimed earlier
 
@@ -157,24 +178,24 @@ A milestone claimed before prizes existed, or left unpaid by the account's stand
 
 `claim-trophy` locks the user's row, inserts the claims, then inserts the reward rows with `on conflict do nothing`. It pays only the rows it inserted, in the same transaction: one `TROPHY_REWARD` transaction for the mana and one update for the freezes. Membership days are written as `pending`. The balance and freeze count are broadcast after commit.
 
-Membership days are granted after commit, outside the transaction and the bet queue, because `grantMembershipDays` takes the user's bet queue slot and its own transaction. Each grant uses source `trophy` and source ID `<trophy>/<milestone>`, so repeating it returns the first grant. The row then records `granted` and the outcome:
+After commit, settlement takes the user's bet queue slot and opens one retried serializable transaction. It locks all supporter rows, reads and locks the account's pending parts, then rechecks standing. It inserts one grant per eligible part using source `trophy` and source ID `<trophy>/<milestone>`. It advances the bank once, floors each conversion independently and records the outcomes before releasing the locks. A renewal can run before or after that transaction. The reward row records `granted` and the outcome below.
 
 | Outcome     | Meaning                                                      |
 | ----------- | ------------------------------------------------------------ |
-| `started`   | The days are running                                         |
+| `started`   | A free membership or higher-tier upgrade is running         |
 | `applied`   | The days extended the paid membership                        |
 | `banked`    | The days are saved for a later start or extension            |
 | `capped`    | The 30-day cap left nothing (only grants from before 29 Nov) |
 | `duplicate` | An earlier attempt made the grant, and it has since ended    |
 
-An account's pending rows are granted best tier first. A grant that fails leaves its row `pending` and stops the pass for that account, so the days keep their order. Two paths retry and both are safe to repeat.
+Pending parts enter the bank highest tier first, then longest, then oldest. A failure rolls back the entire batch and leaves it pending. Two paths retry and both are safe to repeat.
 
 1. Every later claim by the account settles its pending rows before answering.
 2. The main scheduler's `settle-trophy-prizes` job runs every two minutes. It takes up to 100 accounts with a pending row that is due, oldest first, and settles all their pending rows. A row is due one minute after it was written. After a failed pass the account waits 2, 4, 8 minutes and so on, up to 6 hours, and each failure is logged as an error. The job asks the API to broadcast a membership it started or extended, as the membership grant job does.
 
-The account is checked again for every pending part, since the grant can come minutes or hours after the prize was judged. The check is `grantMembershipDays`' `precondition`: it runs inside the grant's own transaction, after the wait for the user's queue slot, so nothing can land between the check and the grant. A bot, a deleted account, one in `BANNED_TRADING_USER_IDS`, or one with a ban that stops a claim (posting or trading) has the part recorded as `skipped` and gets no grant. One that has been flagged or bonus-blocked since keeps the part pending: the sweep tries it again with the usual back-off, and grants it once the standing clears (Tod, 29 Nov). A stored `skipped` status is final. A grant an earlier attempt already made is still recorded as it is.
+The account check covers the entire transaction snapshot after the wait for the queue slot. Member access is checked again under the supporter locks. If it lapses while an already pending prize waits, the part stays pending and collectable. It appears in `rewarded` and the owner's paid history only after a grant exists. Collect or the scheduler can settle it when access returns. A bot, a deleted account, one in `BANNED_TRADING_USER_IDS`, or one with a ban that stops a claim (posting or trading) has the part recorded as `skipped` and gets no grant. One that has been flagged or bonus-blocked since keeps the part pending: the sweep tries it again with the usual back-off, and grants it once the standing clears (Tod, 29 Nov). A stored `skipped` status is final. A grant an earlier attempt already made is still recorded as it is.
 
-`claim-trophy` returns `prize: { mana, freezes, membership: [{ tier, days, grantedDays, outcome }] }` beside `rewardAmount`. `outcome` can also be `pending` (still to be granted) or `skipped` (not granted: days of a paid tier the account doesn't have, or an account that could no longer be paid). `rewarded` lists paid milestones for every account, in `claim-trophy` and `get-user-trophies`.
+`claim-trophy` returns `prize: { mana, freezes, membership: [{ tier, days, grantedDays, outcome, benefit? }] }` beside `rewardAmount`. `outcome` can also be `pending` (still to be granted) or `skipped` (days of a paid tier the account doesn't have, or an account that could no longer be paid). `rewarded` lists paid milestones for every account, in `claim-trophy` and `get-user-trophies`.
 
 ## Deploy
 
@@ -183,7 +204,7 @@ The existing trophy migrations, live trade counters and completed trade backfill
 For prizes, free membership days must be live first: `2026112503_membership_grants.sql` applied and every API instance grant-aware (see `dev-docs/membership-grants.md`). Then:
 
 1. Run `2026112801_trophy_prizes.sql`, then `2026120210_trophy_starter_backfill.sql`. The first adds nullable columns, two check constraints and a small partial index; the second adds the Getting Started launch marker table, which this API reads even before a launch time is set. Both use a five-second lock timeout; rerun one if its lock times out.
-2. Apply `2026121410_membership_payments.sql`, then run `2026121411_membership_payments_backfill.sql` separately. Deploy the API after the payment history is populated.
+2. Apply `2026121410_membership_payments.sql`, then run `2026121411_membership_payments_backfill.sql` separately. Apply `2026121412_membership_upgrade_notices.sql` before deploying the API.
 3. Deploy the main scheduler for `settle-trophy-prizes` and nightly rankings. Rerun only the payments backfill after all old writers stop. See `dev-docs/membership-grants.md`.
 4. Merge web. Web deploys on merge, so the API must be live first: the new page asks every account to collect, and an older API would pay nothing.
 

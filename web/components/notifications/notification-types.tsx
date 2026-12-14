@@ -2792,7 +2792,7 @@ function MembershipSubscriptionNotification(props: {
   const newExpiresTime = data?.newExpiresTime
 
   const isRenewal = type === 'renewed'
-  const extended = type === 'extended'
+  const membershipUpdate = type === 'extended' || type === 'upgraded'
   const freeDays =
     data?.expiryReason === 'free_days' && data.grantEndsTime != null
       ? freeDaysExpiryMessage(
@@ -2807,7 +2807,7 @@ function MembershipSubscriptionNotification(props: {
     ? newExpiresTime
       ? `Paid through ${formatMembershipDate(newExpiresTime)}`
       : undefined
-    : type === 'expiring_soon' || extended
+    : type === 'expiring_soon' || membershipUpdate
     ? undefined
     : `Add funds to resubscribe at the shop`
 
@@ -2817,12 +2817,12 @@ function MembershipSubscriptionNotification(props: {
       isChildOfGroup={isChildOfGroup}
       highlighted={highlighted}
       setHighlighted={setHighlighted}
-      link={freeDays || extended ? '/membership' : '/shop'}
+      link={freeDays || membershipUpdate ? '/membership' : '/shop'}
       icon={
         <NotificationIcon
-          symbol={isRenewal || extended ? '✨' : '⚠️'}
+          symbol={isRenewal || membershipUpdate ? '✨' : '⚠️'}
           symbolBackgroundClass={
-            isRenewal || extended
+            isRenewal || membershipUpdate
               ? 'bg-gradient-to-br from-amber-400 to-amber-200'
               : 'bg-gradient-to-br from-red-400 to-red-200'
           }
@@ -2830,7 +2830,7 @@ function MembershipSubscriptionNotification(props: {
       }
       subtitle={subtitle}
     >
-      {extended ? (
+      {membershipUpdate ? (
         <span>{notification.sourceText}</span>
       ) : type === 'expiring_soon' ? (
         <span>
