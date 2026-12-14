@@ -58,12 +58,14 @@ jest.mock('shared/publish-sports-live-score', () => ({
 
 import { OddsApiEvent } from 'common/odds-markets'
 import { APIError } from 'common/api/utils'
+import { CPMMMultiContract, MarketContract } from 'common/contract'
 import { User } from 'common/user'
 import { getUser, log } from 'shared/utils'
 import { getScores, getUpcomingOdds } from 'shared/the-odds-api-client'
 import { SupabaseDirectClient } from 'shared/supabase/init'
 import { resolveMarketHelper } from 'shared/resolve-market-helpers'
 import { publishSportsLiveScore } from 'shared/publish-sports-live-score'
+import { log as monitoringLog } from './monitoring/log'
 import { newScorePollState, pollOddsScoresAndResolve } from './odds-markets'
 
 // Pipeline code filters on Date.now(); pin it inside the NFL regular season,
@@ -509,7 +511,8 @@ it.each(['write', 'resolve'] as const)(
     await pollOddsScoresAndResolve(db.client, state)
 
     expect(log.warn).toHaveBeenCalledWith(
-      expect.stringMatching(/game: serialization failure; run=.* stage=/)
+      expect.stringMatching(/game: serialization failure; run=.* stage=/),
+      { digest: true }
     )
     expect(log.error).not.toHaveBeenCalled()
     expect(state.inFlight.size).toBe(0)
@@ -534,13 +537,224 @@ it.each(['40001', '40P01', '55P03', '57014', '23503', '23505', '23514'])(
       Object.assign(new Error('server rejected statement'), { code })
     )
     jest.mocked(getScores).mockResolvedValue([reviewScore(false)])
-    await pollOddsScoresAndResolve(db.client, state)
+    // A serialization failure or deadlock runs again in the same run.
+    const retried = code === '40001' || code === '40P01'
+    expect((await pollOddsScoresAndResolve(db.client, state)).live).toBe(
+      retried ? 1 : 0
+    )
     expect(state.inFlight.size).toBe(0)
     advanceTick()
     expect((await pollOddsScoresAndResolve(db.client, state)).live).toBe(1)
-    expect(publishSportsLiveScore).toHaveBeenCalledTimes(1)
+    expect(publishSportsLiveScore).toHaveBeenCalledTimes(retried ? 2 : 1)
   }
 )
+
+it.each(['40001', '40P01'])(
+  'a resolution that loses %s twice resolves on the third try, with no ERROR',
+  async (code) => {
+    const db = liveDatabase()
+    const state = newScorePollState()
+    const error = jest.spyOn(monitoringLog, 'error')
+    const failure = Object.assign(new Error('could not serialize'), { code })
+    jest
+      .mocked(resolveMarketHelper)
+      .mockRejectedValueOnce(failure)
+      .mockRejectedValueOnce(failure)
+    jest.mocked(getScores).mockResolvedValue([reviewScore(true)])
+    expect((await pollOddsScoresAndResolve(db.client, state)).resolved).toBe(1)
+    expect(resolveMarketHelper).toHaveBeenCalledTimes(3)
+    // Each a digest WARN (Codex #15).
+    expect(
+      jest
+        .mocked(log.warn)
+        .mock.calls.filter((c) => String(c[0]).includes('Trying again'))
+    ).toEqual([
+      [expect.any(String), { digest: true }],
+      [expect.any(String), { digest: true }],
+    ])
+    expect(log.error).not.toHaveBeenCalled()
+    expect(error).not.toHaveBeenCalled()
+    error.mockRestore()
+  }
+)
+
+// The score patch this run last wrote to the market's row.
+const lastScoreWrite = (db: ReturnType<typeof database>) => {
+  const calls = db.pg.none.mock.calls
+  return JSON.parse(calls[calls.length - 1][1][0]) as Record<string, unknown>
+}
+const CHANGED =
+  'game: the final or the answers changed since this run read them'
+const rowWith = (base: object, patch: object) =>
+  ({ ...base, ...patch } as unknown as MarketContract)
+
+it('checks the winner against each try’s locked answers, and resolves nothing if they changed (Codex #4)', async () => {
+  const db = liveDatabase()
+  const state = newScorePollState()
+  jest.mocked(getScores).mockResolvedValue([reviewScore(true)])
+  await pollOddsScoresAndResolve(db.client, state)
+  const [[market, , , args, , check]] =
+    jest.mocked(resolveMarketHelper).mock.calls
+  expect(args).toEqual({
+    outcome: 'home-answer',
+    resolutions: { 'home-answer': 100 },
+  })
+  if (!check) throw new Error('No check of the locked answers')
+  // The row as this try's transaction locks it: the final this run stored.
+  const locked = rowWith(market, lastScoreWrite(db))
+  const answers = (locked as CPMMMultiContract).answers
+  expect(() => check(locked, {} as never)).not.toThrow()
+  // The market as read before the score write: not the final it stored.
+  expect(() => check(market, {} as never)).toThrow(CHANGED)
+  // Renamed between the read and the retry: Home is now the other answer.
+  const swapped = rowWith(locked, {
+    answers: answers.map((a) => ({
+      ...a,
+      text: a.text === 'Home' ? 'Away' : 'Home',
+    })),
+  })
+  expect(() => check(swapped, {} as never)).toThrow(CHANGED)
+  // Another event's final on the row.
+  const other = rowWith(locked, {
+    sportsEventId: 'odds:americanfootball_nfl:other',
+  })
+  expect(() => check(other, {} as never)).toThrow(CHANGED)
+})
+
+it('a corrected final stored while a resolution waits to retry pays nobody from the old one', async () => {
+  const db = liveDatabase()
+  const state = newScorePollState()
+  // The market's row as each try's transaction locks it.
+  let row: MarketContract | undefined
+  const paid: unknown[] = []
+  jest
+    .mocked(resolveMarketHelper)
+    .mockImplementationOnce(async (market, _r, _c, _args, _observe, check) => {
+      const first = rowWith(market, lastScoreWrite(db))
+      // This run's final, 10–3 to Home: it would pay Home.
+      await check?.(first, {} as never)
+      // Another writer stores the corrected final, 10–17 to Away, during the
+      // backoff. The answer IDs don't change.
+      row = rowWith(first, {
+        sportsHomeScore: 10,
+        sportsAwayScore: 17,
+        sportsLiveUpdatedTime: NOW + 1000,
+      })
+      throw Object.assign(new Error('could not serialize'), { code: '40001' })
+    })
+    .mockImplementation(async (_m, _r, _c, args, _observe, check) => {
+      if (!row) throw new Error('No locked row')
+      await check?.(row, {} as never)
+      paid.push(args)
+      return undefined as never
+    })
+  jest.mocked(getScores).mockResolvedValue([reviewScore(true)])
+
+  const stats = await pollOddsScoresAndResolve(db.client, state)
+
+  expect(resolveMarketHelper).toHaveBeenCalledTimes(2)
+  expect(paid).toEqual([])
+  expect(stats.resolved).toBe(0)
+  expect(log.warn).toHaveBeenCalledWith(expect.stringContaining(CHANGED), {
+    digest: true,
+  })
+  expect(log.error).not.toHaveBeenCalled()
+  expect(state.inFlight.size).toBe(0)
+})
+
+it('the same final on the retry still pays its winner', async () => {
+  const db = liveDatabase()
+  const state = newScorePollState()
+  const paid: unknown[] = []
+  jest
+    .mocked(resolveMarketHelper)
+    .mockRejectedValueOnce(
+      Object.assign(new Error('could not serialize'), { code: '40001' })
+    )
+    .mockImplementation(async (market, _r, _c, args, _observe, check) => {
+      await check?.(rowWith(market, lastScoreWrite(db)), {} as never)
+      paid.push(args)
+      return undefined as never
+    })
+  jest.mocked(getScores).mockResolvedValue([reviewScore(true)])
+  expect((await pollOddsScoresAndResolve(db.client, state)).resolved).toBe(1)
+  expect(paid).toEqual([
+    { outcome: 'home-answer', resolutions: { 'home-answer': 100 } },
+  ])
+})
+
+it('a deadlock after the resolution committed is not retried and emails at once', async () => {
+  const db = liveDatabase()
+  const state = newScorePollState()
+  jest
+    .mocked(resolveMarketHelper)
+    .mockImplementationOnce(async (_c, _r, _cr, _args, observe) => {
+      observe?.('started')
+      observe?.('committed')
+      throw Object.assign(new Error('deadlock detected'), { code: '40P01' })
+    })
+  jest.mocked(getScores).mockResolvedValue([reviewScore(true)])
+  await pollOddsScoresAndResolve(db.client, state)
+  expect(resolveMarketHelper).toHaveBeenCalledTimes(1)
+  expect(log.error).toHaveBeenCalledWith(
+    expect.stringMatching(
+      /game: helper rejected; run=.* stage=resolution-post-commit/
+    )
+  )
+})
+
+it('a resolution that keeps losing serialization races warns, then emails after 15 minutes', async () => {
+  const db = liveDatabase()
+  const state = newScorePollState()
+  const warn = jest.spyOn(monitoringLog, 'warn')
+  const error = jest.spyOn(monitoringLog, 'error')
+  const info = jest.spyOn(monitoringLog, 'info')
+  const failure = Object.assign(new Error('could not serialize'), {
+    code: '40001',
+  })
+  jest.mocked(resolveMarketHelper).mockRejectedValue(failure)
+  jest.mocked(getScores).mockResolvedValue([reviewScore(true)])
+  const settlementLines = (spy: typeof warn) =>
+    spy.mock.calls.filter((c) =>
+      String(c[0]).includes('game: serialization failure')
+    )
+
+  // Three tries in the run, then a digest WARNING: no email yet.
+  await pollOddsScoresAndResolve(db.client, state)
+  expect(resolveMarketHelper).toHaveBeenCalledTimes(3)
+  expect(settlementLines(warn)).toEqual([
+    [
+      expect.stringContaining('Later ticks may retry'),
+      expect.objectContaining({ digest: true, failures: 1 }),
+    ],
+  ])
+  expect(log.error).not.toHaveBeenCalled()
+  expect(error).not.toHaveBeenCalled()
+
+  // Still failing 16 minutes after the first failure: one ERROR.
+  jest.mocked(Date.now).mockReturnValue(NOW + 16 * 60_000)
+  await pollOddsScoresAndResolve(db.client, state)
+  expect(settlementLines(error)).toEqual([
+    [
+      expect.stringMatching(/\(2 failures in a row over 16m\)$/),
+      expect.objectContaining({ alertKey: 'game', failures: 2 }),
+    ],
+  ])
+  expect(log.error).not.toHaveBeenCalled()
+
+  // Then it resolves: one INFO line, and the streak is over.
+  jest.mocked(resolveMarketHelper).mockReset()
+  jest.mocked(Date.now).mockReturnValue(NOW + 50 * 60_000)
+  expect((await pollOddsScoresAndResolve(db.client, state)).resolved).toBe(1)
+  expect(info).toHaveBeenCalledWith(
+    expect.stringMatching(
+      /^\[sports-odds-resolve\] settlement of game recovered after 2 failures/
+    )
+  )
+  warn.mockRestore()
+  error.mockRestore()
+  info.mockRestore()
+})
 
 it('a confirmed resolution rollback releases its reservation without quarantine', async () => {
   const db = liveDatabase()
