@@ -24,6 +24,7 @@ import {
   log,
   LOCAL_ONLY,
 } from 'shared/utils'
+import { createApiKeyCache } from './api-key-cache'
 export { APIError } from 'common//api/utils'
 
 export type Json = Record<string, unknown> | Json[]
@@ -185,6 +186,11 @@ export const lookupUser = async (creds: Credentials): Promise<AuthedUser> => {
   return authedUser
 }
 
+// A key's account is remembered for a minute, so a key authenticates as fast
+// as a website session (see api-key-cache.ts). House key expiry below still
+// reads the database on every request.
+const apiKeyCache = createApiKeyCache((key) => getUnbannedPrivateUserByKey(key))
+
 const lookupUserInner = async (creds: Credentials): Promise<AuthedUser> => {
   switch (creds.kind) {
     case 'jwt': {
@@ -195,7 +201,7 @@ const lookupUserInner = async (creds: Credentials): Promise<AuthedUser> => {
     }
     case 'key': {
       const key = creds.data
-      const privateUser = await getUnbannedPrivateUserByKey(key)
+      const privateUser = await apiKeyCache.get(key)
       if (!privateUser) {
         throw new APIError(
           401,

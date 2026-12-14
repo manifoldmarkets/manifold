@@ -65,7 +65,7 @@ export const AccountSettings = (props: {
       </div>
 
       <div>
-        <label className="mb-1 block">Notifications & Emails </label>
+        <div className="mb-1">Notifications & Emails </div>
         <Link href="/notifications?tab=settings">
           <Button>Edit settings</Button>
         </Link>
@@ -80,12 +80,12 @@ export const AccountSettings = (props: {
       <ApiKeySetting privateUser={privateUser} />
       {!user.isBot && (
         <div>
-          <label className="mb-1 block">Bot status</label>
+          <div className="mb-1">Bot status</div>
           <MarkSelfAsBotButton user={user} />
         </div>
       )}
       <div>
-        <label className="mb-1 block">Delete Account </label>
+        <div className="mb-1">Delete Account </div>
         <div className="flex  items-center  ">
           <DeleteYourselfButton username={user.username} />
         </div>
@@ -134,7 +134,7 @@ function ApiKeySetting(props: { privateUser: PrivateUser }) {
 
   return (
     <div>
-      <label className="mb-1 block">API key</label>
+      <div className="mb-1">API key</div>
       {newKey ? (
         <Col className="gap-2">
           <Row className="items-stretch gap-3">
@@ -177,8 +177,8 @@ function ApiKeySetting(props: { privateUser: PrivateUser }) {
               <Col>
                 <Title>Make a new key?</Title>
                 <div>
-                  Your current key stops working right away, along with every
-                  app or bot that uses it.
+                  Your current key stops working within a minute, along with
+                  every app or bot that uses it.
                   {privateUser.discordId &&
                     ' Discord gets unlinked too, so link it again if you use it.'}
                 </div>
@@ -211,7 +211,7 @@ function IdentityVerificationSetting() {
 
   return (
     <div>
-      <label className="mb-1 block">Identity Verification</label>
+      <div className="mb-1">Identity Verification</div>
       <div className="text-ink-600 mb-2 text-sm">
         Optional. Verifying lets you enter prize drawings and comment before
         your account is a week old.

@@ -27,9 +27,10 @@ const REPLACE_KEY = `insert into user_api_keys (key_hash, user_id, label)
   returning user_id`
 
 // Creates a new key for this user and label and returns it: it can't be read
-// back later. With replace, any earlier key with the same label stops working
-// at once. Without it, nothing changes and the result is undefined if the
-// user already has a key with that label.
+// back later. With replace, any earlier key with the same label is deleted at
+// once; API servers may still accept it for up to a minute (see the API's
+// helpers/api-key-cache.ts). Without replace, nothing changes and the result is
+// undefined if the user already has a key with that label.
 export const createApiKey = async (
   pg: SupabaseDirectClient,
   userId: string,
