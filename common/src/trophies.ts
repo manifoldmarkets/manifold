@@ -8,10 +8,10 @@
 // the authority on what can be claimed (claim-trophy recomputes the stat); the
 // helpers here are shared so the web shows the same answer.
 //
-// At launch, pre-existing accounts receive claims for reached starter milestones
-// with zero prizes. Later milestones pay their usual prizes (trophy-prizes.ts).
-// They hold the Account Age milestones reached before launch without claiming
-// them (getAutomaticClaims), and are paid nothing for those (Tod, 4 Dec).
+// The launch backfill records zero prizes for starter milestones already
+// reached, except for ALWAYS_EARNABLE_STARTER_TROPHY_IDS. Later steps pay
+// their usual prizes. Older accounts automatically hold the Account Age
+// milestones reached before launch for no prize (getAutomaticClaims).
 
 import { groupBy, sortBy, sumBy, uniqBy } from 'lodash'
 import { ENV } from 'common/envs/constants'
@@ -24,7 +24,6 @@ import {
 import { MAX_FREE_MEMBERSHIP_HELD_MS } from 'common/membership-grants'
 import {
   PrizeStanding,
-  RANK_TIER_PRIZES,
   TrophyMembershipPrize,
   TrophyPrizeTotal,
   addPrizeTotals,
@@ -55,8 +54,7 @@ export type TrophyTier = (typeof TROPHY_TIER_ORDER)[number]
 
 export type TrophyMilestone = {
   // Stored in user_trophy_milestones.milestone_id. Never change an id once
-  // shipped; rename `name` instead. Lower-case letters, digits and hyphens
-  // only: user_trophy_rewards keeps rank title prizes under ids with a colon.
+  // shipped. Rename `name` instead. Use lower-case letters, digits and hyphens.
   id: string
   name: string
   emoji: string
@@ -112,7 +110,7 @@ export const CATEGORY_ORDER: TrophyCategory[] = [
 // - pushEnabled: 1 once push notifications are on
 // - starterPopularMarkets: its public markets with
 //   STARTER_QUESTION_MIN_TRADERS traders or more
-// - starterReferrals: people who signed up with its referral
+// - starterReferrals: people who signed up with its referral since launch
 // - paidMembership: 1 once it has paid for a membership; free days don't count
 export const STARTER_STAT_KEYS = [
   'starterTrades',
@@ -161,6 +159,13 @@ export const HIDDEN_STARTER_STAT_KEYS: readonly StarterStatKey[] = [
 ]
 export const STARTER_MIN_TRADE_AMOUNT = 10
 export const STARTER_QUESTION_MIN_TRADERS = 5
+
+// Tod, 14 Dec: anyone can earn these, whatever they did before launch.
+export const ALWAYS_EARNABLE_STARTER_TROPHY_IDS: readonly string[] = [
+  'starter-membership',
+  // A live backfill can already see friends who joined after launch.
+  'starter-referrals',
+]
 
 // This launch also switches the automatic push bonus to Stay in the Loop.
 // Keep production off until the rollout has an agreed timestamp.
@@ -760,7 +765,6 @@ export const TROPHY_RANK_TIERS = [
 ] as const
 
 export type TrophyRank = { trophyId: string; rank: number; value: number }
-export type TrophyRankPeak = { trophyId: string; bestRank: number }
 
 // The achievements response can predate a claim or a nightly publication.
 export function getTrophyDisplayStats(
@@ -813,21 +817,16 @@ export const getRankThreshold = (def: TrophyDefinition) =>
 export const getRankMilestone = (def: TrophyDefinition, value: number) =>
   getHighestMilestone(def, value) ?? def.milestones[0]
 
-/**
- * "Super Guardian Angel": the rank tier's prefix and the milestone the score
- * has reached. Without a score (a prize paid after the holder left the
- * ranks), the trophy's label stands in for the milestone.
- */
+/** Prefix the milestone reached by the current score, e.g. "Super Guardian Angel". */
 export function getTrophyRankTitle(
   def: TrophyDefinition,
   tier: TrophyRankTier,
-  value: number | undefined
+  value: number
 ) {
   const { prefix } = TROPHY_RANK_TIERS.find((t) => t.tier === tier)!
-  const name =
-    value === undefined || !Number.isFinite(value)
-      ? def.label
-      : getRankMilestone(def, value).name
+  const name = Number.isFinite(value)
+    ? getRankMilestone(def, value).name
+    : def.label
   return `${prefix} ${name}`
 }
 
@@ -860,9 +859,6 @@ export function getHeldTrophyTitles(ranks: TrophyRank[]) {
   })
   return sortBy(titles, 'rank')
 }
-
-export const getPeakRankTier = (peaks: TrophyRankPeak[], trophyId: string) =>
-  getTrophyRankTier(peaks.find((p) => p.trophyId === trophyId)?.bestRank)
 
 // Keep this mapping identical to the leagues query in update-trophy-ranks.ts.
 export function getLeagueLevel(counts: {
@@ -1019,10 +1015,8 @@ export function getPublicStarterStats(
   return shown
 }
 
-/** Paid milestones other callers may see. A receipt can outlive its claim
- * (the launch backfill writes Stay in the Loop and Member receipts without
- * one; an admin unclaim keeps receipts), so for the trophies whose counts are
- * hidden, only claimed milestones are shown. */
+/** The backfill can record a receipt without a claim, and an admin unclaim
+ * keeps receipts. For hidden stats, show only claimed milestones. */
 export function getPublicRewarded(
   rewarded: TrophyMilestoneRef[],
   claims: TrophyMilestoneRef[]
@@ -1248,41 +1242,6 @@ export const PUSH_BONUS_MILESTONE: TrophyMilestoneRef = {
   trophyId: 'starter-push',
   milestoneId: 'stay-in-the-loop',
 }
-
-// Rank titles with a prize, best first. The #1 crown is its own prize.
-export const RANK_PRIZE_TIERS = ['mega', 'super'] as const
-export type TrophyRankPrizeTier = (typeof RANK_PRIZE_TIERS)[number]
-
-// Rank title prizes share user_trophy_rewards with milestone prizes, under
-// these ids in milestone_id. The colon keeps them apart from milestone ids.
-const RANK_PRIZE_ID_PREFIX = 'rank:'
-export const getRankPrizeRewardId = (tier: TrophyRankPrizeTier) =>
-  `${RANK_PRIZE_ID_PREFIX}${tier}`
-export const getRankPrizeTierFromRewardId = (
-  rewardId: string
-): TrophyRankPrizeTier | null =>
-  RANK_PRIZE_TIERS.find((tier) => getRankPrizeRewardId(tier) === rewardId) ??
-  null
-export const isRankPrizeRewardId = (rewardId: string) =>
-  rewardId.startsWith(RANK_PRIZE_ID_PREFIX)
-
-/** The title prizes a best rank has earned: Mega (and #1) also earn Super. */
-export function getRankPrizeTiers(
-  bestRank: number | null | undefined
-): TrophyRankPrizeTier[] {
-  if (bestRank == null || !Number.isInteger(bestRank) || bestRank < 1) return []
-  return RANK_PRIZE_TIERS.filter((tier) => {
-    const maxRank = TROPHY_RANK_TIERS.find((t) => t.tier === tier)?.maxRank
-    return maxRank !== undefined && bestRank <= maxRank
-  })
-}
-
-/** What this standing collects for first reaching a rank title. */
-export const getRankTierPrize = (
-  tier: TrophyRankPrizeTier,
-  standing: PrizeStanding
-): TrophyPrizeTotal =>
-  applyPrizeStanding(totalPrizes([RANK_TIER_PRIZES[tier]]), standing)
 
 // How the membership days of a paid prize ended up.
 // - started: running now. banked: saved, they start later.

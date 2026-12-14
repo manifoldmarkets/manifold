@@ -2,6 +2,7 @@ import { BANNED_TRADING_USER_IDS } from 'common/envs/constants'
 import {
   STARTER_MIN_TRADE_AMOUNT,
   STARTER_QUESTION_MIN_TRADERS,
+  STARTER_TROPHIES_START_TIME,
   StarterStats,
   getStarterStatCap,
 } from 'common/trophies'
@@ -121,7 +122,7 @@ type StarterAccountStatsRow = {
 //   (txns_category_to_id) counts too, since a sign-out removes the token
 // - popular_markets: contracts_creator_id. The Markets Created rule with a
 //   lower bar.
-// - referrals: user_referrals_idx. People only, as for the Referrals trophy.
+// - referrals: user_referrals_idx. Only Bring a Friend has a launch cutoff.
 // - paid_membership: txns_category_to_id_from_id. Buying or renewing a
 //   membership pays the bank; free days (membership_grants) write no txn.
 const STARTER_ACCOUNT_STATS_QUERY = `
@@ -187,6 +188,7 @@ const STARTER_ACCOUNT_STATS_QUERY = `
         select 1 from users person
         where person.data->>'referredByUserId' = $[userId]
           and person.id <> $[userId]
+          and ($[launchTime]::timestamptz is null or person.created_time >= $[launchTime])
           and ${TROPHY_PERSON_FILTER_AS_OF}
         limit $[maxReferrals]
       ) referred
@@ -257,6 +259,10 @@ export async function getStarterStats(
     {
       userId,
       asOf,
+      launchTime:
+        STARTER_TROPHIES_START_TIME === null
+          ? null
+          : new Date(STARTER_TROPHIES_START_TIME),
       epsilon: EPSILON,
       bannedTradingIds: BANNED_TRADING_USER_IDS,
       minQuestionTraders: STARTER_QUESTION_MIN_TRADERS,

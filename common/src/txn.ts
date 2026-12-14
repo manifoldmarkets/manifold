@@ -607,8 +607,7 @@ type TrophyReward = {
   token: 'M$'
   data: {
     trophyId: string
-    // The prizes whose mana this pays: milestone ids, or rank title prize ids
-    // such as 'rank:super'.
+    // The milestones whose mana this pays.
     milestoneIds: string[]
     // Sum of those prizes' mana, before the multiplier.
     baseAmount: number

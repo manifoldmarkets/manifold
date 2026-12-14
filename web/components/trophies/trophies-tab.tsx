@@ -245,7 +245,7 @@ export function TrophiesTab(props: {
     )
   }
 
-  const { claims, starter, ranks, rankPeaks, ranksComputedTime } = trophies
+  const { claims, starter, ranks, ranksComputedTime } = trophies
   const stats = getTrophyDisplayStats(achievements, trophies)
   const earnableDefs = withoutUnstartedRetired(
     getTrophyDefinitionsFor(!!starter),
@@ -266,7 +266,7 @@ export function TrophiesTab(props: {
   const claimedIdsByTrophy = new Map(
     TROPHY_DEFINITIONS.map((d) => [d.id, getClaimedMilestoneIds(claims, d.id)])
   )
-  // Nightly titles and peaks are public, even when the trophy has no claims.
+  // Nightly titles are public, even when the trophy has no claims.
   const visibleDefs = isOwnProfile
     ? earnableDefs
     : TROPHY_DEFINITIONS.filter(
@@ -274,9 +274,7 @@ export function TrophiesTab(props: {
           claimedIdsByTrophy.get(d.id)?.size ||
           (d.id === 'net-worth' &&
             (netWorth.current || netWorth.previousBest)) ||
-          (d.ranked &&
-            (ranks.some((r) => r.trophyId === d.id) ||
-              rankPeaks.some((p) => p.trophyId === d.id)))
+          (d.ranked && ranks.some((r) => r.trophyId === d.id))
       )
 
   const byCategory = new Map<TrophyCategory, TrophyDefinition[]>(
@@ -369,7 +367,6 @@ export function TrophiesTab(props: {
               progressList={progressList}
               previousBestNetWorth={netWorth.previousBest}
               ranks={ranks}
-              rankPeaks={rankPeaks}
               definitions={defs}
               claimedIdsByTrophy={claimedIdsByTrophy}
               rewarded={trophies.rewarded}
@@ -427,9 +424,9 @@ function AboutTrophies(props: { ranksComputedTime: number | null }) {
       </p>
       <p>
         Pin your favourite trophies to your profile. As you claim more tiers,
-        more pin slots become available. Some trophies have ranked tiers,
-        meaning those ranked in the top 25 will get a Super title, top 5 get a
-        Mega title, and #1 gets a crown.
+        more pin slots become available. Some trophies are ranked. The top 25
+        hold a Super title, the top 5 a Mega title and #1 a crown, for as long
+        as they stay there.
       </p>
       <p>
         Calculations for ranks occur nightly

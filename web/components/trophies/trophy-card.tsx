@@ -16,10 +16,7 @@ import {
   type TrophyPaidPrize,
   type TrophyPrizeAccount,
   type TrophyRank,
-  type TrophyRankPeak,
-  type TrophyRankTier,
   formatLeagueRemaining,
-  getPeakRankTier,
   getRankMilestone,
   getTopMilestone,
   getTrophyRankTier,
@@ -57,7 +54,6 @@ export function TrophyGrid(props: {
   progressList: ComputedTrophyProgress[]
   definitions: TrophyDefinition[]
   ranks: TrophyRank[]
-  rankPeaks: TrophyRankPeak[]
   previousBestNetWorth?: TrophyMilestone | null
   claimedIdsByTrophy: Map<string, Set<string>>
   rewarded: TrophyMilestoneRef[]
@@ -105,10 +101,6 @@ export function TrophyGrid(props: {
             definition={def}
             progress={progress}
             rank={props.ranks.find((r) => r.trophyId === def.id)}
-            peakTier={getPeakRankTier(props.rankPeaks, def.id)}
-            peakRank={
-              props.rankPeaks.find((p) => p.trophyId === def.id)?.bestRank
-            }
             claimedIds={claimedIdsByTrophy.get(def.id) ?? EMPTY_SET}
             rewarded={rewarded}
             paidPrizes={props.paidPrizes}
@@ -131,8 +123,6 @@ const EMPTY_SET: Set<string> = new Set()
 export function TrophyCard(props: {
   definition: TrophyDefinition
   rank?: TrophyRank
-  peakTier: TrophyRankTier | null
-  peakRank?: number
   previousBestNetWorth?: TrophyMilestone | null
   progress: ComputedTrophyProgress
   claimedIds: Set<string>
@@ -149,8 +139,6 @@ export function TrophyCard(props: {
   const {
     definition,
     rank,
-    peakTier,
-    peakRank,
     progress,
     claimedIds,
     rewarded,
@@ -188,15 +176,10 @@ export function TrophyCard(props: {
 
   const heldTier = getTrophyRankTier(rank?.rank)
   // A visitor can see a nightly title even before the owner claims a milestone.
-  const rankOnly = !shown.length && (heldTier || peakTier)
-  // Ranks reach every tier: show the one the score has reached.
+  const rankOnly = !shown.length && !!heldTier
   const viewing =
     shown[viewingIdx] ??
-    (rankOnly
-      ? rank
-        ? getRankMilestone(definition, rank.value)
-        : highestMilestone ?? milestones[0]
-      : undefined)
+    (rankOnly && rank ? getRankMilestone(definition, rank.value) : undefined)
   const [hasBeenVisible, setHasBeenVisible] = useState(false)
   const [infoOpen, setInfoOpen] = useState(false)
   const { ref } = useIsVisible(
@@ -331,8 +314,6 @@ export function TrophyCard(props: {
         rank={rank.rank}
         value={rank.value}
       />
-    ) : peakTier && peakRank ? (
-      <span className="text-ink-500 text-xs">Best rank: #{peakRank}</span>
     ) : null
   if (rankOnly)
     return (

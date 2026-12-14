@@ -9,7 +9,6 @@ import {
   MILESTONE_PRIZES,
   NO_MANA_TROPHY_IDS,
   NO_PRIZE_TROPHY_IDS,
-  RANK_TIER_PRIZES,
   TrophyPrize,
   addPrizeTotals,
   applyPrizeStanding,
@@ -33,7 +32,6 @@ const prizeValue = (p: TrophyPrize) => {
 const allPrizes = (): TrophyPrize[] => [
   ...Object.values(LIFETIME_PRIZES_BY_TIER),
   ...Object.values(MILESTONE_PRIZES).flatMap((byId) => Object.values(byId)),
-  ...Object.values(RANK_TIER_PRIZES),
 ]
 
 describe('trophy prizes', () => {

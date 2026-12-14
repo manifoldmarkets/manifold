@@ -1,4 +1,4 @@
--- Trophy ladders v2: net worth peaks, nightly rank snapshots, rank peaks and
+-- Trophy ladders v2: net worth peaks, nightly rank snapshots and
 -- the accounts kept out of ranks.
 -- Run after 2026112501_user_reactions_comment_likes_idx.sql, then deploy the
 -- API and main scheduler, then web. If a lock times out, rerun this migration.
@@ -63,16 +63,6 @@ create table if not exists
     computed_time timestamptz not null
   );
 
-create table if not exists
-  user_trophy_rank_peaks (
-    user_id text not null references users (id) on delete cascade,
-    trophy_id text not null,
-    best_rank int not null check (best_rank between 1 and 25),
-    first_ranked_time timestamptz not null,
-    best_rank_time timestamptz not null,
-    primary key (user_id, trophy_id)
-  );
-
 alter table trophy_rank_exclusions enable row level security;
 
 alter table user_net_worth_peaks enable row level security;
@@ -80,8 +70,6 @@ alter table user_net_worth_peaks enable row level security;
 alter table trophy_ranks enable row level security;
 
 alter table trophy_rank_state enable row level security;
-
-alter table user_trophy_rank_peaks enable row level security;
 
 drop policy if exists "public read" on trophy_ranks;
 
@@ -95,20 +83,14 @@ create policy "public read" on trophy_rank_state for
 select
   using (true);
 
-drop policy if exists "public read" on user_trophy_rank_peaks;
-
-create policy "public read" on user_trophy_rank_peaks for
-select
-  using (true);
-
 do $$
 declare
   r text;
 begin
   foreach r in array array['anon', 'authenticated'] loop
     if exists (select 1 from pg_roles where rolname = r) then
-      execute format('revoke all on trophy_rank_exclusions, user_net_worth_peaks, trophy_ranks, trophy_rank_state, user_trophy_rank_peaks from %I', r);
-      execute format('grant select on trophy_ranks, user_trophy_rank_peaks, trophy_rank_state to %I', r);
+      execute format('revoke all on trophy_rank_exclusions, user_net_worth_peaks, trophy_ranks, trophy_rank_state from %I', r);
+      execute format('grant select on trophy_ranks, trophy_rank_state to %I', r);
     end if;
   end loop;
 end

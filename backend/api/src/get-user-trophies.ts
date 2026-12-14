@@ -9,7 +9,6 @@ import {
 import {
   RANKED_TROPHY_DEFINITIONS,
   type TrophyRank,
-  type TrophyRankPeak,
   getPublicRewarded,
   getPublicStarterStats,
 } from 'common/trophies'
@@ -63,11 +62,6 @@ export const getUserTrophies: APIHandler<'get-user-trophies'> = async (
        where user_id = $1 and trophy_id in ($2:csv)`,
       [userId, rankedIds]
     )
-    const rankPeaks = await tx.manyOrNone<TrophyRankPeak>(
-      `select trophy_id as "trophyId", best_rank as "bestRank" from user_trophy_rank_peaks
-       where user_id = $1 and trophy_id in ($2:csv)`,
-      [userId, rankedIds]
-    )
     const { computed_time, stored_peak } = await tx.one<{
       computed_time: string | null
       stored_peak: number | null
@@ -86,7 +80,6 @@ export const getUserTrophies: APIHandler<'get-user-trophies'> = async (
       rewarded,
       paidPrizes,
       ranks,
-      rankPeaks,
       ranksComputedTime: computed_time
         ? new Date(computed_time).valueOf()
         : null,

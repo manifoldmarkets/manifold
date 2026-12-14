@@ -5065,38 +5065,6 @@ export type Database = {
         }
         Relationships: []
       }
-      user_trophy_rank_peaks: {
-        Row: {
-          best_rank: number
-          best_rank_time: string
-          first_ranked_time: string
-          trophy_id: string
-          user_id: string
-        }
-        Insert: {
-          best_rank: number
-          best_rank_time: string
-          first_ranked_time: string
-          trophy_id: string
-          user_id: string
-        }
-        Update: {
-          best_rank?: number
-          best_rank_time?: string
-          first_ranked_time?: string
-          trophy_id?: string
-          user_id?: string
-        }
-        Relationships: [
-          {
-            foreignKeyName: 'user_trophy_rank_peaks_user_id_fkey'
-            columns: ['user_id']
-            isOneToOne: false
-            referencedRelation: 'users'
-            referencedColumns: ['id']
-          }
-        ]
-      }
       user_view_events: {
         Row: {
           ad_id: string | null
