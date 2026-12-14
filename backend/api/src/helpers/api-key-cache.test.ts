@@ -139,6 +139,31 @@ it('drops nothing else when two requests for one key read at once', async () => 
   expect(cache.size()).toBe(2)
 })
 
+it('keeps the later minute when an earlier read finishes last', async () => {
+  const { cache, lookup, advance } = setup()
+  const reads = [deferred(), deferred()]
+  lookup
+    .mockReturnValueOnce(reads[0].promise)
+    .mockReturnValueOnce(reads[1].promise)
+  // Reads start at 0 s and 20 s; the second finishes first.
+  const first = cache.get(KEY_A)
+  advance(20_000)
+  const second = cache.get(KEY_A)
+  advance(5_000)
+  reads[1].resolve('a')
+  expect(await second).toBe('a')
+  advance(5_000)
+  reads[0].resolve('a')
+  expect(await first).toBe('a')
+  // At 60 s the entry from the 20 s read is still good until 80 s.
+  advance(API_KEY_CACHE_TTL_MS - 30_000)
+  expect(await cache.get(KEY_A)).toBe('a')
+  expect(lookup).toHaveBeenCalledTimes(2)
+  advance(20_000)
+  await cache.get(KEY_A)
+  expect(lookup).toHaveBeenCalledTimes(3)
+})
+
 it('passes the key to the database read but keeps only its hash', async () => {
   const { cache, lookup } = setup()
   await cache.get(KEY_A)

@@ -26,7 +26,9 @@ export const createApiKeyCache = (
   const {
     ttlMs = API_KEY_CACHE_TTL_MS,
     maxEntries = API_KEY_CACHE_MAX_ENTRIES,
-    now = () => Date.now(),
+    // A clock that never jumps back, so a server clock correction can't
+    // stretch the minute.
+    now = () => performance.now(),
   } = options
   if (!Number.isFinite(ttlMs) || ttlMs <= 0)
     throw new Error('API key cache lifetime must be a positive number')
@@ -50,9 +52,11 @@ export const createApiKeyCache = (
     if (!userId) return null
     if (expiresAt <= now()) return userId
 
-    // Another request for the same key may have filled it in during the read:
-    // then this replaces that entry, and nothing else needs to go.
-    if (!entries.has(hash)) {
+    // Another request for the same key may have filled it in during the read.
+    // Keep whichever read started later, and drop nothing else.
+    const current = entries.get(hash)
+    if (current && current.expiresAt >= expiresAt) return userId
+    if (!current) {
       // A Map iterates in insertion order and every entry lives about equally
       // long, so the first entry is the oldest.
       while (entries.size >= maxEntries) {
