@@ -461,11 +461,12 @@ describe('starter account stats', () => {
       )
     await view('u', 'a', 'last_page_view_ts')
     await view('u', 'b', 'last_page_view_ts')
-    // Seen in a feed, or opened as a promoted market: not counted.
-    await view('u', 'c', 'last_card_view_ts')
+    // Opening a boosted market records a promoted view: counted.
     await view('u', 'd', 'last_promoted_view_ts')
+    // Seen in a feed, or someone else's view: not counted.
+    await view('u', 'c', 'last_card_view_ts')
     await view('someone-else', 'e', 'last_page_view_ts')
-    await expectStats('u', { starterViews: 2 })
+    await expectStats('u', { starterViews: 3 })
     for (let i = 0; i < 60; i++) await view('u', `m-${i}`, 'last_page_view_ts')
     await expectStats('u', { starterViews: 50 })
   })

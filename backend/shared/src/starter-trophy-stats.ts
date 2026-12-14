@@ -108,8 +108,10 @@ type StarterAccountStatsRow = {
 // From the account. Each count stops at its top milestone (the limits), and
 // every part reads only this user's rows through an index:
 // - views: markets whose page it opened. user_contract_views_user_contract_ts
-//   holds last_page_view_ts, so this reads the index only. A promoted
-//   market's page view is recorded as promoted, and doesn't count.
+//   holds both timestamps, so this reads the index only. Opening a boosted
+//   market records a promoted view instead of a page view, so those count
+//   too. No card sends promoted views today (promotedData is never passed),
+//   so a promoted view is always an opened market.
 // - wins: unique_user_contract_answer (the user's summary rows), then
 //   contracts_pkey. The same rule as resolvedProfitableMarkets in
 //   get-user-achievements, less the account's own markets (and any market
@@ -127,7 +129,9 @@ const STARTER_ACCOUNT_STATS_QUERY = `
     (
       select count(*) from (
         select 1 from user_contract_views ucv
-        where ucv.user_id = $[userId] and ucv.last_page_view_ts is not null
+        where ucv.user_id = $[userId]
+          and (ucv.last_page_view_ts is not null
+            or ucv.last_promoted_view_ts is not null)
         limit $[maxViews]
       ) viewed
     )::int as views,
