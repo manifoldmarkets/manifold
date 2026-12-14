@@ -3,7 +3,7 @@ import {
   getRoundedLimitProb,
 } from 'api/helpers/bets'
 import { onCreateBets } from 'api/on-create-bet'
-import { executeNewBetResult } from 'api/place-bet'
+import { executeNewBetResult, getTakerBetsOfLegs } from 'api/place-bet'
 import { ValidatedAPIParams } from 'common/api/schema'
 import {
   CPMM_MULTI_2_UNPRICED_ERROR,
@@ -138,7 +138,8 @@ export const placeMultiBetMain = async (
         deterministic,
         i === 0,
         false,
-        true
+        true,
+        getTakerBetsOfLegs(newBetResults.slice(i + 1), uid)
       )
       results.push(result)
     }

@@ -18,6 +18,7 @@ type AnyTxnType =
   | UniqueBettorBonus
   | BettingStreakBonus
   | CancelUniqueBettorBonus
+  | RestoreUniqueBettorBonus
   | CharityFee
   | ManaPurchase
   | SignupBonus
@@ -177,6 +178,13 @@ type BettingStreakBonus = {
   }
 }
 
+type RestoreUniqueBettorBonus = {
+  fromType: 'BANK'
+  toType: 'USER'
+  category: 'RESTORE_UNIQUE_BETTOR_BONUS'
+  data: { contractId: string; revertsTxnId: string }
+}
+
 type CancelUniqueBettorBonus = {
   fromType: 'USER'
   toType: 'BANK'
@@ -214,7 +222,10 @@ type ManaPurchase = {
         type: 'stripe'
         // Stripe historically stored priceInDollars in paidInCents (i.e. dollars, not cents).
         // Some historical rows are missing this; use getPaidDollarsFromManaPurchase.
+        // Holiday sale rows store the dollars Stripe charged (e.g. 18.75).
         paidInCents?: number
+        // Set when the Black Friday / Cyber Monday coupon was applied.
+        holidaySaleId?: string
       }
     | {
         transactionId: string

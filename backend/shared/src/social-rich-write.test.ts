@@ -1,3 +1,6 @@
+// The API handlers import comment creation, which needs the real shared utils.
+jest.mock('api/create-comment', () => ({}))
+jest.mock('api/edit-comment', () => ({}))
 jest.mock('./utils', () => ({ LOCAL_ONLY: true, log: { warn: jest.fn() } }))
 jest.mock('./supabase/init', () => ({ createSupabaseDirectClient: jest.fn() }))
 jest.mock('api/helpers/rate-limit', () => ({
@@ -6,6 +9,8 @@ jest.mock('api/helpers/rate-limit', () => ({
 jest.mock('./social-posts', () => ({
   socialAuthor: jest.fn(),
   getSocialViewer: jest.fn(),
+  // The person's blocks read again under the write's locks: none are added.
+  withCurrentBlocks: async (_pg: unknown, viewer: unknown) => viewer,
   getSocialRow: jest.fn(),
   getSocialEditContent: jest.fn(),
   lockSocialThread: jest.fn(),
@@ -15,6 +20,9 @@ jest.mock('./social-posts', () => ({
   validateSocialSource: jest.fn(),
   writeSocialMarkets: jest.fn(),
   hydrateSocialPosts: jest.fn(),
+  // The real statements, so the removal's writes are the ones it sends.
+  deleteSocialPostAlerts:
+    jest.requireActual('./social-posts').deleteSocialPostAlerts,
 }))
 jest.mock('./social-mentions', () => ({ notifySocialMentions: jest.fn() }))
 
@@ -63,6 +71,7 @@ const row: SocialRow = {
   source_bet_id: null,
   deleted_by: null,
   removed_by_moderator: false,
+  market_comment_id: null,
 }
 const actor = { id: 'author' } as User
 const auth = { uid: 'author' } as AuthedUser
@@ -72,6 +81,7 @@ const editDeadline = createdTime + SOCIAL_POST_EDIT_WINDOW_MS
 let pg: {
   tx: jest.Mock
   one: jest.Mock
+  oneOrNone: jest.Mock
   none: jest.Mock
   manyOrNone: jest.Mock
 }
@@ -80,6 +90,7 @@ beforeEach(() => {
   jest.clearAllMocks()
   jest.spyOn(Date, 'now').mockReturnValue(createdTime + 60_000)
   pg = {
+    oneOrNone: jest.fn().mockResolvedValue(null),
     tx: jest.fn(async (fn) => fn(pg)),
     one: jest.fn().mockResolvedValue(row),
     none: jest.fn().mockResolvedValue(null),
@@ -153,6 +164,18 @@ test('deletion clears rich content and mentions across every recipient', async (
     'delete from user_notifications where notification_id=$1',
     ['social-mention-post']
   )
+  // The other alerts about the post are looked for by whom they went to or by
+  // their ids, never across the whole table.
+  const alertDeletes = pg.none.mock.calls.filter(([sql]) =>
+    /delete from user_notifications/.test(sql)
+  )
+  expect(alertDeletes.map(([, params]) => params)).toEqual([
+    ['post', 'author'],
+    ['post', ['social-thread-post', 'social-reply-post']],
+    ['social-mention-post'],
+  ])
+  for (const [sql] of alertDeletes)
+    expect(sql).toMatch(/where (user_id=\$2|notification_id=)/)
 })
 
 describe.each(['root', 'reply'] as const)('%s edit window', (kind) => {

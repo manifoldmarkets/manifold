@@ -48,23 +48,23 @@ export async function updateUserMetricPeriods(
     with recent_bets as (
       select distinct contract_id
       from contract_bets
-      where created_time > now() - interval '${daysAgo} day'
+      where created_time > now() - interval $1
     ),
     recent_contracts as (
       select distinct id as contract_id
       from contracts
-      where resolution_time > now() - interval '${daysAgo} day'
+      where resolution_time > now() - interval $1
     ),
     recent_answers as (
       select distinct a.contract_id
       from answers a
-      where a.resolution_time > now() - interval '${daysAgo} day'
+      where a.resolution_time > now() - interval $1
     ),
     recent_perp_events as (
       select distinct contract_id
       from contract_perp_events
       where user_id is not null
-        and applied_ts > now() - interval '${perpDaysAgo} day'
+        and applied_ts > now() - interval $2
     ),
     open_perp_contracts as (
       select distinct contract_id
@@ -83,7 +83,7 @@ export async function updateUserMetricPeriods(
       select contract_id from open_perp_contracts
     ) as combined_contracts;
     `,
-        [],
+        [`${daysAgo} day`, `${perpDaysAgo} day`],
         (r) => r.contract_id as string
       )
   log('Loading active users...')
@@ -105,11 +105,11 @@ export async function updateUserMetricPeriods(
             from contract_perp_events e
             where e.contract_id = ucm.contract_id
               and e.user_id = ucm.user_id
-              and e.applied_ts > now() - interval '${perpDaysAgo} day'
+              and e.applied_ts > now() - interval $2
           )
         )
       `,
-        [activeContractIds],
+        [activeContractIds, `${perpDaysAgo} day`],
         (r) => r.user_id as string
       )
 
@@ -223,8 +223,11 @@ export async function updateUserMetricPeriods(
       .map(
         (r) =>
           ({
-            id: r.id,
             ...r.data,
+            // After the data, so it is always the row's own id: the writes
+            // below match rows on it, and an id inside data can be missing
+            // or stale.
+            id: r.id,
             loan: r.loan ?? r.data.loan ?? 0,
             marginLoan: r.margin_loan ?? r.data.marginLoan ?? 0,
           } as ContractMetric)
@@ -369,33 +372,37 @@ export async function updateUserMetricPeriods(
 
     if (totalUpdates > 0 && !skipUpdates) {
       log('Writing updates')
-      const queries: string[] = []
-      if (contractMetricUpdates.length > 0) {
-        queries.push(
-          bulkUpdateDataQuery('user_contract_metrics', contractMetricUpdates),
-          bulkUpdateQuery(
-            'user_contract_metrics',
-            ['id'],
-            contractMetricUpdates.map((metric) => ({
-              id: metric.id,
-              profit: metric.profit,
-            })) as any[]
+      // Building the queries is inside the try with running them:
+      // bulkUpdateQuery throws on a value it can't write (a NaN profit), and
+      // that batch is logged and skipped like one whose SQL failed, so the
+      // remaining batches still run.
+      try {
+        const queries: string[] = []
+        if (contractMetricUpdates.length > 0) {
+          queries.push(
+            bulkUpdateDataQuery('user_contract_metrics', contractMetricUpdates),
+            bulkUpdateQuery(
+              'user_contract_metrics',
+              ['id'],
+              contractMetricUpdates.map((metric) => ({
+                id: metric.id,
+                profit: metric.profit,
+              })) as any[]
+            )
           )
-        )
+        }
+        if (perpPeriodUpdates.length > 0) {
+          queries.push(
+            bulkUpdateDataQuery('user_contract_metrics', perpPeriodUpdates)
+          )
+        }
+        await pg.multi(queries.join(';\n'))
+      } catch (error) {
+        log.error('Error updating contract metrics', { error })
       }
-      if (perpPeriodUpdates.length > 0) {
-        queries.push(
-          bulkUpdateDataQuery('user_contract_metrics', perpPeriodUpdates)
-        )
-      }
-      await pg
-        .multi(queries.join(';\n'))
-        .catch((e) => log.error('Error updating contract metrics', e))
-        .then(() =>
-          log('Finished updating user period metrics.', {
-            totalUpdates,
-          })
-        )
+      log('Finished updating user period metrics.', {
+        totalUpdates,
+      })
     }
   }
   log('Finished running user metrics period update')
@@ -463,8 +470,9 @@ const getContractMetricsWithoutRecentActivity = async (
     [userIds, new Date(since).toISOString(), contractIdsWithRecentActivity],
     (r) =>
       ({
-        id: r.id as number,
         ...r.data,
+        // The row's own id, not one carried in data (see the reader above).
+        id: r.id as number,
         loan: r.loan ?? r.data.loan ?? 0,
         marginLoan: r.margin_loan ?? r.data.marginLoan ?? 0,
       } as ContractMetric)

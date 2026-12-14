@@ -78,6 +78,13 @@ import { getScores } from './the-odds-api-client'
 import { publishSportsLiveScore } from './publish-sports-live-score'
 import { getUser, log } from './utils'
 
+// Written when the BALLDONTLIE code was off unless switched on. Tests that
+// need it on set NEXT_PUBLIC_SPORTS_BDL_ENABLED to 'true' themselves.
+beforeEach(() => {
+  if (process.env.NEXT_PUBLIC_SPORTS_BDL_ENABLED === undefined)
+    process.env.NEXT_PUBLIC_SPORTS_BDL_ENABLED = 'false'
+})
+
 const NOW = Date.parse('2026-09-10T12:00:00Z')
 const DEADLINE = 180_000
 const state = newScorePollState()

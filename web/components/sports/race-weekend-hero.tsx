@@ -17,6 +17,7 @@ import {
   raceWeekendMarkets,
   topRaceMarket,
 } from 'common/race-weekends'
+import { isSportsBdlEnabled } from 'common/bdl/rollout'
 import { sportPath } from 'common/sports-schedule'
 import { readableTextColor } from 'common/sports-team-colors'
 import { GameLinkedMarkets } from 'web/components/sports/game-related-markets'
@@ -136,8 +137,13 @@ export function RaceWeekendHero(props: {
    */
   compact?: boolean
   likeFor?: LikeFor
+  /**
+   * Stretch to the height it's given, the weekend centred in it: the
+   * spotlight sizes its heroes to the tallest.
+   */
+  fill?: boolean
 }) {
-  const { event, compact = false, likeFor } = props
+  const { event, compact = false, likeFor, fill = false } = props
   const { weekend } = event
   const choices = raceWeekendMarkets(weekend)
   const [pickedId, setPickedId] = useState<string>()
@@ -262,12 +268,20 @@ export function RaceWeekendHero(props: {
     <section
       id={raceSessionAnchor(event.id)}
       aria-label={`${name}, featured`}
-      className="border-primary-200 bg-primary-50 scroll-mt-32 overflow-hidden rounded-2xl border"
+      className={clsx(
+        'border-primary-200 bg-primary-50 scroll-mt-32 overflow-hidden rounded-2xl border',
+        fill && 'flex flex-1 flex-col'
+      )}
     >
       <CheckeredStrip />
       {compact ? (
         // Side by side once there's room, as tall as a featured game.
-        <div className="@container/board">
+        <div
+          className={clsx(
+            '@container/board',
+            fill && 'flex flex-1 flex-col justify-center'
+          )}
+        >
           <div className="@[40rem]/board:grid-cols-2 @[40rem]/board:items-center grid">
             {header}
             <div
@@ -276,7 +290,11 @@ export function RaceWeekendHero(props: {
             >
               {board}
               <Link
-                href={sportPath('f1')}
+                href={
+                  // Motorsport: the full weekend. No league filter, which
+                  // could hide the market this card previews.
+                  sportPath(isSportsBdlEnabled() ? 'racing' : 'f1')
+                }
                 className="text-primary-700 hover:bg-primary-100 focus-visible:ring-primary-500 mt-1 flex min-h-[44px] items-center justify-center gap-1 rounded-lg text-sm font-semibold transition-colors focus-visible:ring-2"
               >
                 Every driver, every market

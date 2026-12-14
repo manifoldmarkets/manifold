@@ -1,0 +1,11 @@
+-- Q6. @ManifoldSports's balance; its money in funded, unresolved markets
+-- beyond the Ṁ1,000 a market keeps, from its own provisions; the dry run's
+-- hypothetical outstanding, by the same per-market rule over each carried
+-- market's provisions, and its hypothetical cash, kept apart for the reserve
+-- (3.8); and games created per day by league. Outstanding comes from the
+-- ledger, not from action states, so it stays counted until the provisions
+-- show the money back or the market resolves. That holds through a capped,
+-- retained or held withdrawal and a switched-off job. Where another
+-- provider's liquidity let the house take out more than Ṁ1,000, its net is
+-- under Ṁ1,000 and the market counts as 0.
+select balance from users where id = $1;

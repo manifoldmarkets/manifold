@@ -16,7 +16,8 @@ import { noFees } from './fees'
 import { getNewContract } from './new-contract'
 import { getCpmmMultiSellSharesInfo } from './sell-bet'
 
-// Until new answers opened at 2% (addAnswerToCpmmMulti2Pools), adding one to
+// Until new answers got an opening price of 2% or more and a pool of their
+// own (addAnswerToCpmmMulti2Pools), adding one to
 // a cpmm-multi-2 market cut Other's pool in two, each half at half Other's
 // price, and spread the fee over the market. A market that gained answers
 // while nobody bought Other ended up with answers far below 1%, priced by a
@@ -232,6 +233,10 @@ describe('cpmm-multi-2 multi-sell beside an answer bought up to 99%', () => {
   // newest answer through multi-sell then wrote pools summing to 4.86%:
   // multi-sell's search for the NO shares that bring the sum back to one can't
   // land on Other. multi-sell and multi-bet now refuse a v2 trade like this.
+  // (The Ṁ3,000 buy on Other, priced by the finished general-p solve, leaves
+  // Other's pool a hair different from before, and in that all-but-empty
+  // state the broken sale's pools sum to 1.01 instead of 4.86%. The sale's own
+  // cost is the same under either solve; either way the sum misses.)
   // The arbitrage's own legs carry each answer's pool in cpmmState.
   type Leg = {
     answer: { id: string }
@@ -306,7 +311,7 @@ describe('cpmm-multi-2 multi-sell beside an answer bought up to 99%', () => {
 
     const pools = poolsAfterResults(multiSell(answers, newest.id, shares))
     expect(Object.keys(pools)).toHaveLength(answers.length)
-    expect(sumAfter(answers, pools)).toBeLessThan(0.1)
+    expect(Math.abs(sumAfter(answers, pools) - 1)).toBeGreaterThan(1e-3)
     expect(cpmmMultiTradeMissesSumToOne(answers, pools)).toBe(true)
 
     const { newBetResult, otherBetResults } =

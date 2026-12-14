@@ -32,6 +32,10 @@ import {
 } from 'shared/calculate-mana-stats'
 import { getFeedConversionScores } from 'shared/feed-analytics'
 import { getSurfaceFunnelsForDay } from 'shared/surface-funnel-analytics'
+import {
+  SURFACE_FUNNELS_VERSION,
+  SURFACE_FUNNELS_VERSION_KEY,
+} from 'common/stat-surfaces'
 import { buildArray } from 'common/util/array'
 import { type Tables } from 'common/supabase/utils'
 import { recalculateAllUserPortfolios } from 'shared/mana-supply'
@@ -50,13 +54,30 @@ type DailyBetStats = {
   totalAmount: number
   userCounts: { userId: string; betCount: number }[]
 }
-type StatUser = StatEvent & {
+export type StatUser = StatEvent & {
   d1BetCount: number
+  // How many of d1BetCount were placed through the API.
+  d1ApiBetCount: number
+  // How many of d1BetCount have no record of whether they were.
+  d1UnknownApiBetCount: number
   freeQuestionsCreated: number | undefined
   bioIsLong: boolean | undefined
   dashboardCount: number
   referrerId: string | undefined
 }
+
+// Orders recorded whether they came from the API (is_api) from 19 May 2023
+// for buys and 20 May for sells. New users from the 21st on are the first
+// whose first 24 hours are all after both.
+export const FIRST_API_BET_DAY = '2023-05-21'
+// Perp events record isApi since #3986 (10 Aug 2026; the first flagged event
+// is at this time). Earlier ones can't be told apart.
+const PERP_API_FLAG_SINCE = '2026-08-10T14:11:27Z'
+
+// Whether every first-day trade of a day's new users recorded if it came
+// through the API, so their figures without API trades can be computed.
+export const hasApiRecords = (day: string, users: StatUser[]) =>
+  day >= FIRST_API_BET_DAY && users.every((u) => u.d1UnknownApiBetCount === 0)
 
 export const updateStatsCore = async (daysAgo: number) => {
   // We run the script at 4am, but we want data from the start of each day up until last midnight.
@@ -303,7 +324,7 @@ async function getDailyContracts(
   return contracts as { day: string; values: StatEvent[] }[]
 }
 
-async function getDailyNewUsers(
+export async function getDailyNewUsers(
   pg: SupabaseDirectClient,
   start: string,
   end: string
@@ -326,12 +347,41 @@ async function getDailyNewUsers(
               and e.data->>'reason' is distinct from 'flip'
               and e.data->>'reason' is distinct from 'resolve-market'
           ) as bet_count_within_24h,
-        count(d.id) filter (where d.id is not null) as dashboard_count,
+        -- The part of bet_count_within_24h placed through the API, for the
+        -- "Exclude API trades" figures. Perp events record it in data.
+        count(cb.bet_id) filter (where cb.is_api)
+          + (
+            select count(*)
+            from contract_perp_events e
+            where e.user_id = u.id
+              and e.ts >= u.created_time
+              and e.ts <= u.created_time + interval '24 hours'
+              and e.event_type in ('open', 'add', 'close')
+              and e.data->>'reason' is distinct from 'flip'
+              and e.data->>'reason' is distinct from 'resolve-market'
+              and e.data->>'isApi' = 'true'
+          ) as api_bet_count_within_24h,
+        -- The part with no record of whether it came through the API: orders
+        -- without is_api, and perp events from before they recorded isApi.
+        count(cb.bet_id) filter (where cb.is_api is null)
+          + (
+            select count(*)
+            from contract_perp_events e
+            where e.user_id = u.id
+              and e.ts >= u.created_time
+              and e.ts <= u.created_time + interval '24 hours'
+              and e.event_type in ('open', 'add', 'close')
+              and e.data->>'reason' is distinct from 'flip'
+              and e.data->>'reason' is distinct from 'resolve-market'
+              and e.ts < $3
+          ) as unknown_api_bet_count_within_24h,
+        -- A subquery, not a join: joining dashboards repeated each bet row
+        -- once per dashboard, multiplying the user's trade counts.
+        (select count(*) from dashboards d where d.creator_id = u.id) as dashboard_count,
         u.data->>'referredByUserId' as referrer_id
       from users u
         left join contract_bets cb on u.id = cb.user_id and cb.is_redemption = false
         and (cb.created_time >= u.created_time and cb.created_time <= u.created_time + interval '24 hours')
-      left join dashboards d on u.id = d.creator_id
     where
       u.created_time >= date_to_midnight_pt($1)
       and u.created_time < date_to_midnight_pt($2)
@@ -345,15 +395,17 @@ async function getDailyNewUsers(
         'userId', id,
         'id', id,
         'bioIsLong', length(bio) > 10,
-        'freeQuestionsCeated', free_questions_created,
+        'freeQuestionsCreated', free_questions_created,
         'd1BetCount', bet_count_within_24h,
+        'd1ApiBetCount', api_bet_count_within_24h,
+        'd1UnknownApiBetCount', unknown_api_bet_count_within_24h,
         'dashboardCount', dashboard_count,
         'referrerId', referrer_id
       )) as values
     from all_new_users
     group by day
     order by day asc`,
-    [start, end]
+    [start, end, PERP_API_FLAG_SINCE]
   )
 
   return users as { day: string; values: StatUser[] }[]
@@ -906,6 +958,17 @@ export const updateActivityStats = async (
         start_date: day,
         activation: average(users.map((u) => (u.d1BetCount > 0 ? 1 : 0))),
         d1_bet_average: average(users.map((u) => u.d1BetCount)),
+        // The same cohort, counting only trades not placed through the API.
+        // Left empty if any of its trades has no record of where it came
+        // from.
+        ...(hasApiRecords(day, users)
+          ? {
+              activation_no_api: average(
+                users.map((u) => (d1NonApiBetCount(u) > 0 ? 1 : 0))
+              ),
+              d1_bet_average_no_api: average(users.map(d1NonApiBetCount)),
+            }
+          : { activation_no_api: null, d1_bet_average_no_api: null }),
         d1_bet_3_day_average: average(
           dailyNewRealUsers
             .slice(i - 2, i + 1)
@@ -944,9 +1007,15 @@ export const updateActivityStats = async (
   )
 }
 
-const isUserLikelySpammer = (user: StatUser) =>
+// Spam is judged on all of a user's first-day trades, API ones included, so
+// the cohort is the same with or without them.
+export const isUserLikelySpammer = (user: StatUser) =>
   !user.d1BetCount &&
   (user.bioIsLong || !!user.freeQuestionsCreated || !!user.dashboardCount)
+
+// A new user's first-day trades, leaving out those placed through the API.
+export const d1NonApiBetCount = (user: StatUser) =>
+  user.d1BetCount - user.d1ApiBetCount
 
 async function updateDailySales(
   pg: SupabaseDirectClient,
@@ -1020,15 +1089,26 @@ async function updateConversionScores(
   await bulkUpsertStats(pg, scores)
 }
 
+const MAX_FUNNEL_DAY_FAILURES = 2
+
 // Sports, Midterms and Perps page funnels (daily_surface_funnels). A finished
 // LA day's events never change, and each day reads a full day of user_events
 // (~6s, ~80MB from disk on prod in 2026-10), so only days with no row yet are
 // computed: normally just yesterday. The window covers [start, end) and the
 // last MAX_RECOVERY_DAYS, so a timeout or a missed run is repaired by the next
-// run without widening the rest of the stats run. To recompute a day, delete
-// its row first. Today is never computed, even if `end` (from the manual
-// script) is later, since a stored partial day would never be redone. One day
-// per query and per upsert, so a timeout keeps the days already written.
+// run without widening the rest of the stats run. A row stored under an older
+// SURFACE_FUNNELS_VERSION counts as missing, so the first run after the
+// funnels gain a field redoes the window once (about 30 days) and older days
+// keep null for that field. Days with no row go first, newest first, so a
+// stored day that keeps timing out can't hold up yesterday's. To recompute
+// any other day, delete its row first. Today is never computed, even if `end`
+// (from the manual script) is later, since a stored partial day would never
+// be redone. One day per query and per upsert, so a timeout keeps the days
+// already written. A day that fails is skipped, so the days after it still
+// get done, and the run then fails at the end so it shows; a second failed
+// day stops the run, since by then the database is the trouble, not the day.
+// The upsert never replaces a row stored under a newer version, in case an
+// older build of this job is still running.
 async function updateSurfaceFunnels(
   pg: SupabaseDirectClient,
   start: string,
@@ -1041,27 +1121,54 @@ async function updateSurfaceFunnels(
     from generate_series(
       least($1::date, $2::date - $3::int), $2::date - 1, interval '1 day'
     ) d
-    where not exists (
-      select 1 from daily_surface_funnels f where f.start_date = d::date
-    )
-    order by 1`,
-    [start, end, MAX_RECOVERY_DAYS],
+    left join daily_surface_funnels f on f.start_date = d::date
+    where
+      f.start_date is null
+      or coalesce((f.funnels->>$4)::int, 1) < $5
+    order by (f.start_date is not null), d desc`,
+    [
+      start,
+      end,
+      MAX_RECOVERY_DAYS,
+      SURFACE_FUNNELS_VERSION_KEY,
+      SURFACE_FUNNELS_VERSION,
+    ],
     (r) => r.day as string
   )
   log(`calculate page funnels for ${days.length} day(s)`)
+  const failed: string[] = []
   for (const day of days) {
+    if (failed.length >= MAX_FUNNEL_DAY_FAILURES) break
     const next = dayjs(day).add(1, 'day').format('YYYY-MM-DD')
-    const funnels = await withChunkTimeout(pg, (tx) =>
-      getSurfaceFunnelsForDay(tx, day, next)
-    )
-    await pg.none(
-      `insert into daily_surface_funnels (start_date, funnels)
-      values ($1, $2)
-      on conflict (start_date) do update
-        set funnels = excluded.funnels, updated_time = now()`,
-      [day, funnels]
-    )
+    try {
+      const funnels = await withChunkTimeout(pg, (tx) =>
+        getSurfaceFunnelsForDay(tx, day, next)
+      )
+      await pg.none(
+        `insert into daily_surface_funnels (start_date, funnels)
+        values ($1, $2)
+        on conflict (start_date) do update
+          set funnels = excluded.funnels, updated_time = now()
+          where coalesce((daily_surface_funnels.funnels->>$3)::int, 1) <= $4`,
+        [
+          day,
+          {
+            ...funnels,
+            [SURFACE_FUNNELS_VERSION_KEY]: SURFACE_FUNNELS_VERSION,
+          },
+          SURFACE_FUNNELS_VERSION_KEY,
+          SURFACE_FUNNELS_VERSION,
+        ]
+      )
+    } catch (error) {
+      failed.push(day)
+      log.warn(`[update-stats] could not compute page funnels for ${day}`, {
+        error: error instanceof Error ? error.message : String(error),
+      })
+    }
   }
+  if (failed.length > 0)
+    throw new Error(`page funnels failed for ${failed.join(', ')}`)
 }
 
 const retention = (

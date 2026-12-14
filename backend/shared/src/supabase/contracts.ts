@@ -8,10 +8,10 @@ import {
 import { isAdminId } from 'common/envs/constants'
 import { convertAnswer, convertContract } from 'common/supabase/contracts'
 import { Tables } from 'common/supabase/utils'
-import { camelCase, mapValues, sortBy } from 'lodash'
+import { camelCase, groupBy, mapValues, sortBy, uniq } from 'lodash'
 import { generateEmbeddings } from 'shared/helpers/openai-utils'
 import { aiModels, promptAI } from 'shared/helpers/prompt-ai'
-import { SupabaseDirectClient } from 'shared/supabase/init'
+import { pgp, SupabaseDirectClient } from 'shared/supabase/init'
 import { contractColumnsToSelect, log } from 'shared/utils'
 import { broadcastUpdatedContract } from 'shared/websockets/helpers'
 import { DataUpdate, update, updateData } from './utils'
@@ -70,22 +70,29 @@ export const getContractsDirect = async (
   contractIds: string[],
   pg: SupabaseDirectClient
 ) => {
-  if (contractIds.length === 0) return [] as Contract[]
+  const ids = uniq(contractIds)
+  if (ids.length === 0) return [] as Contract[]
 
   const results = await pg.multi(
     `select ${contractColumnsToSelect} from contracts
             where id in ($1:list);
             select * from answers where contract_id in ($1:list);
             `,
-    [contractIds]
+    [ids]
   )
   const contracts = results[0].map(convertContract)
-  const answers = results[1].map(convertAnswer)
-  const multiContracts = contracts.filter((c) => isMultiCpmm(c))
-  for (const contract of multiContracts) {
-    // eslint-disable-next-line no-extra-semi
-    ;(contract as CPMMMultiContract).answers = sortBy(
-      answers.filter((a) => a.contractId === contract.id),
+  // Group the answers in one pass. Filtering every answer once per contract
+  // is O(contracts x answers), which froze an API worker for 12 minutes on
+  // 2026-11-21 when a request passed it a whole account's markets.
+  const answersByContract = groupBy(
+    results[1].map(convertAnswer),
+    (a) => a.contractId
+  )
+  for (const contract of contracts) {
+    if (!isMultiCpmm(contract)) continue
+    const multiContract = contract as CPMMMultiContract
+    multiContract.answers = sortBy(
+      answersByContract[contract.id] ?? [],
       (a) => a.index
     )
   }
@@ -231,17 +238,21 @@ export const getContractPrivacyWhereSQLFilter = (
   contractIdString: string,
   creatorId?: string
 ) => {
-  const otherVisibilitySQL = `
+  // contractIdString is a column reference supplied by the caller's code.
+  const otherVisibilitySQL = pgp.as.format(
+    `
   OR (visibility = 'unlisted'
     AND (
-     creator_id='${uid}'
-     OR ${isAdminId(uid ?? '_')}
+     creator_id=$1
+     OR $2
      OR exists(
-         select 1 from contract_bets where contract_id = ${contractIdString} and user_id = '${uid}')
+         select 1 from contract_bets where contract_id = $3:raw and user_id = $1)
      OR exists(
-         select 1 from contract_perp_events where contract_id = ${contractIdString} and user_id = '${uid}'
+         select 1 from contract_perp_events where contract_id = $3:raw and user_id = $1
            and event_type in ('open', 'add', 'close'))
-     ))`
+     ))`,
+    [uid, isAdminId(uid ?? '_'), contractIdString]
+  )
   return !!creatorId && !!uid && creatorId === uid
     ? ''
     : `(visibility = 'public' ${uid ? otherVisibilitySQL : ''})`

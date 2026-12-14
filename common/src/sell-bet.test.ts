@@ -1,4 +1,4 @@
-import { getCpmmMultiSellSharesInfo } from './sell-bet'
+import { getCpmmMultiSellSharesInfo, getSharesByAnswerId } from './sell-bet'
 import { MultiContract } from './contract'
 import { noFees } from './fees'
 
@@ -31,5 +31,42 @@ describe('getCpmmMultiSellSharesInfo', () => {
     expect(() =>
       getCpmmMultiSellSharesInfo(contract, {}, [], {}, {})
     ).not.toThrow(/sum to one/i)
+  })
+})
+
+// Multi-sell added up a trader's shares in an answer whatever their outcome,
+// and sold the total as YES.
+describe('getSharesByAnswerId', () => {
+  const bet = (
+    answerId: string | undefined,
+    outcome: string,
+    shares: number
+  ) => ({
+    answerId,
+    outcome,
+    shares,
+  })
+
+  it('keeps YES and NO shares apart, and nets each', () => {
+    expect(
+      getSharesByAnswerId([
+        bet('a', 'YES', 30),
+        bet('a', 'YES', -12),
+        bet('a', 'NO', 40),
+        bet('b', 'NO', 7),
+        bet('b', 'NO', -7),
+        bet('c', 'YES', 0),
+        // A bet on no answer is no part of any answer's position.
+        bet(undefined, 'YES', 99),
+      ])
+    ).toEqual({
+      a: { YES: 18, NO: 40 },
+      b: { YES: 0, NO: 0 },
+      c: { YES: 0, NO: 0 },
+    })
+  })
+
+  it('has nothing for an answer with no bets', () => {
+    expect(getSharesByAnswerId([])).toEqual({})
   })
 })

@@ -17,6 +17,8 @@ import { useEvent } from 'client-common/hooks/use-event'
 import { auth } from 'web/lib/firebase/users'
 import { User as FirebaseUser } from 'firebase/auth'
 import { postMessageToNative } from 'web/lib/native/post-message'
+import { isShellPage } from 'web/lib/native/native-message-source'
+import { takeReviewRequest } from 'web/lib/native/store-review-request'
 import {
   IS_NATIVE_V2_KEY,
   MesageTypeMap,
@@ -44,10 +46,18 @@ export const NativeMessageProvider = (props: { children: React.ReactNode }) => {
   const { children } = props
   const router = useRouter()
   const privateUser = usePrivateUser()
-  const [isNative, setIsNative] = usePersistentLocalState(
+  const [storedIsNative, setIsNative] = usePersistentLocalState(
     false,
     IS_NATIVE_V2_KEY
   )
+  // The stored flag alone does not make this the app: a link carrying
+  // ?nativePlatform= used to set it in any browser, sign-out keeps it, and a
+  // frame shares it with the page around it. It counts only on the page the
+  // shell itself loaded, which also puts right a browser that already carries
+  // the flag, and keeps an embed inside the app from acting as the app when
+  // the shell will not hear it.
+  const isNative =
+    storedIsNative && typeof window !== 'undefined' && isShellPage(window)
   const [platform, setPlatform] = usePersistentLocalState(
     '',
     NATIVE_PLATFORM_V2_KEY
@@ -84,13 +94,15 @@ export const NativeMessageProvider = (props: { children: React.ReactNode }) => {
 
   useEffect(() => {
     const { nativePlatform } = router.query
-    if (nativePlatform !== undefined) {
-      const platform = nativePlatform as string
-      setIsNativeOld(true, platform)
-      setIsNative(true)
-      setPlatform(platform)
-      if (privateUser) setInstalledAppPlatform(privateUser, platform)
-    }
+    // The app shell opens the site with ?nativePlatform=<os>. Anybody can put
+    // that in a link or in an embed's address, so it counts only on the page
+    // the shell itself loaded: the bridge object is there and the page is not
+    // inside a frame. Anywhere else it changes nothing.
+    if (typeof nativePlatform !== 'string' || !isShellPage(window)) return
+    setIsNativeOld(true, nativePlatform)
+    setIsNative(true)
+    setPlatform(nativePlatform)
+    if (privateUser) setInstalledAppPlatform(privateUser, nativePlatform)
   }, [privateUser, router.query])
 
   const handleNativeMessage = useEvent(
@@ -139,8 +151,16 @@ export const NativeMessageProvider = (props: { children: React.ReactNode }) => {
           console.log(`Error navigating to linked route`, e)
         }
       } else if (type === 'hasReviewAction') {
-        const { hasAction, isAvailable, reason } =
-          data as MesageTypeMap['hasReviewAction']
+        const {
+          hasAction,
+          isAvailable,
+          reason: sentBack,
+        } = data as MesageTypeMap['hasReviewAction']
+        // The shell answers into this page whoever asked it. Act only on the
+        // answer to the question this page asked, and with the reason it gave
+        // (see store-review-request.ts).
+        const reason = takeReviewRequest(sentBack)
+        if (reason === null) return
         if (hasAction && isAvailable) {
           console.log('Store review is available, requesting review.')
           track('review_prompt_requested', { reason })
@@ -177,9 +197,13 @@ export const NativeMessageProvider = (props: { children: React.ReactNode }) => {
     handleNativeMessage
   )
 
-  const isIOS = platform === 'ios' && isNative
+  // Outside the app there is no platform to report, whatever is stored.
+  const shownPlatform = isNative ? platform : ''
+  const isIOS = shownPlatform === 'ios'
   return (
-    <NativeContext.Provider value={{ isNative, platform, version, isIOS }}>
+    <NativeContext.Provider
+      value={{ isNative, platform: shownPlatform, version, isIOS }}
+    >
       {children}
     </NativeContext.Provider>
   )

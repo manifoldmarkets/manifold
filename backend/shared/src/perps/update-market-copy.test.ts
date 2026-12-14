@@ -10,9 +10,19 @@ import { getContract } from '../utils'
 // Exercise the API handler through the shared test runner, as the preflight
 // tests exercise scripts. Request validation and permission checks are real;
 // persistence, rich-text sanitizing, and the HTTP wrapper are mocked.
-jest.mock('api/helpers/endpoint', () => ({
-  APIError: jest.requireActual('common/api/utils').APIError,
-}))
+jest.mock('api/helpers/endpoint', () => {
+  const { APIError } = jest.requireActual('common/api/utils')
+  return {
+    APIError,
+    requireSignedInSession: (
+      auth: { creds?: { kind: string } },
+      action: string
+    ) => {
+      if (auth.creds?.kind !== 'jwt')
+        throw new APIError(403, `Sign in on the website to ${action}.`)
+    },
+  }
+})
 jest.mock('../../../api/src/helpers/rate-limit', () => ({
   onlyUsersWhoCanPerformAction: (_action: string, handler: unknown) => handler,
 }))
@@ -36,7 +46,7 @@ const { updateMarket } = jest.requireActual(
 ) as {
   updateMarket: (
     body: ValidatedAPIParams<'market/:contractId/update'>,
-    auth: { uid: string }
+    auth: { uid: string; creds: { kind: 'jwt' | 'key' } }
   ) => Promise<{ result: { success: boolean }; continue: () => Promise<void> }>
 }
 const mnxId = 'mnx-partner'
@@ -68,14 +78,15 @@ afterEach(() => Object.assign(MNX_CREATOR_IDS, ids))
 
 const edit = async (
   fields: Omit<ValidatedAPIParams<'market/:contractId/update'>, 'contractId'>,
-  userId = mnxId
+  userId = mnxId,
+  kind: 'jwt' | 'key' = 'jwt'
 ) =>
   updateMarket(
     API['market/:contractId/update'].props.parse({
       contractId: contract.id,
       ...fields,
     }),
-    { uid: userId }
+    { uid: userId, creds: { kind } }
   )
 
 it('lets the pinned MNX owner edit title and description and records both edits', async () => {
@@ -114,6 +125,19 @@ it('retains description-only editing through the existing creator API', async ()
 it('lets an admin edit the display title of an MNX-owned market', async () => {
   await expect(
     edit({ question: 'Partner title' }, ENV_CONFIG.adminIds[0])
+  ).resolves.toMatchObject({ result: { success: true } })
+})
+
+it("refuses an admin's API key editing someone else's market", async () => {
+  await expect(
+    edit({ question: 'Partner title' }, ENV_CONFIG.adminIds[0], 'key')
+  ).rejects.toThrow('Sign in on the website')
+  expect(updateContract).not.toHaveBeenCalled()
+})
+
+it('lets the MNX owner edit its own market with an API key', async () => {
+  await expect(
+    edit({ question: 'Anthropic valuation' }, mnxId, 'key')
   ).resolves.toMatchObject({ result: { success: true } })
 })
 

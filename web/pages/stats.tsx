@@ -41,6 +41,29 @@ import { UserIcon, EyeIcon } from '@heroicons/react/solid'
 import { DateTimeTooltip } from 'web/components/widgets/datetime-tooltip'
 import { SHOP_ITEMS, getTicketItems } from 'common/src/shop/items'
 
+// The active balances come from a slow query that can run past a minute on
+// prod, and a page build that waits that long fails the whole deploy. The
+// build waits at most this long for them; the page is then built without that
+// chart, and the hourly rebuild tries again.
+const ACTIVE_BALANCES_WAIT_MS = 20_000
+
+// What `promise` gives, or `fallback` if it hasn't settled within `ms`.
+function settleWithin<T>(promise: Promise<T>, ms: number, fallback: T) {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => resolve(fallback), ms)
+    promise.then(
+      (value) => {
+        clearTimeout(timer)
+        resolve(value)
+      },
+      (error) => {
+        clearTimeout(timer)
+        reject(error)
+      }
+    )
+  })
+}
+
 export const getStaticProps = async () => {
   try {
     // Before fetching, and as of five minutes ago, so neither a fetch that
@@ -72,7 +95,14 @@ export const getStaticProps = async () => {
         ignoreCategories: ['RECLAIM_MANA'],
         limitDays: 100,
       }),
-      api('get-active-user-mana-stats', { limitDays: 100 }),
+      // Without them if they're slow or fail, rather than no page at all.
+      settleWithin(
+        api('get-active-user-mana-stats', { limitDays: 100 }).catch(
+          (): ActiveUserManaStats[] => []
+        ),
+        ACTIVE_BALANCES_WAIT_MS,
+        [] as ActiveUserManaStats[]
+      ),
       api('get-top-markets-yesterday', {}),
       api('get-shop-stats', { limitDays: 100 }),
       // Three days more than are kept: the endpoint's window starts at its
@@ -447,7 +477,9 @@ function ManaSupplyTab(props: {
           <InfoTooltip text="Sum of balances held by users active in the last 30 days" />
         </div>
         <div className="font-semibold">
-          {formatMoney(latestActiveStats?.activeBalance ?? 0)}
+          {latestActiveStats
+            ? formatMoney(latestActiveStats.activeBalance)
+            : '—'}
         </div>
 
         <div>Investment</div>

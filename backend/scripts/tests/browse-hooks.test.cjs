@@ -269,13 +269,44 @@ afterEach(async () => {
   await act(async () => mounted.splice(0).forEach((root) => root.unmount()))
   document.body.innerHTML = ''
 })
+const zod = require('zod')
+let bdlEnabled = true
+const rollout = { isSportsBdlEnabled: () => bdlEnabled }
+const marketSearchTypes = load('common/src/api/market-search-types.ts', {
+  '../bdl/rollout': rollout,
+  zod,
+  './zod-types': load('common/src/api/zod-types.ts', { zod }),
+})
+
 function markets(api) {
-  return load('web/components/browse-v2/use-browse-markets.ts', {
-    react: React,
-    lodash: require('lodash'),
-    'client-common/hooks/use-event': useEvent,
-    'web/lib/api/api': { api },
-  }).useBrowseMarkets
+  const transport = {
+    APIError: class APIError extends Error {},
+    api: async (name, params, options) => {
+      const page = await api(name, params, options)
+      if (!params.sportsDiscovery || !page.length) return page
+      return page.map((row, i) =>
+        i === page.length - 1 ? { ...row, sportsDiscoveryFiltered: true } : row
+      )
+    },
+  }
+  const discovery = load('web/lib/api/discovery-markets.ts', {
+    'common/api/market-search-types': marketSearchTypes,
+    // The existing lifecycle fixtures contain only ordinary markets.
+    'common/sports-discovery': { isOfficialSportsGameMarket: () => false },
+    './api': transport,
+  })
+  return load(
+    'web/components/browse-v2/use-browse-markets.ts',
+    {
+      react: React,
+      lodash: require('lodash'),
+      'next/router': { useRouter: () => ({ pathname: '/browse' }) },
+      'client-common/hooks/use-event': useEvent,
+      'web/lib/api/discovery-markets': discovery,
+      'common/bdl/rollout': rollout,
+    },
+    { AbortController }
+  ).useBrowseMarkets
 }
 
 // Exercise the actual Browse caller and pagination hook, replacing only the
@@ -523,18 +554,72 @@ test('the real Home page disables enrollment for loading and signed-out users', 
   assert.equal(events.length, 0)
 })
 
+test('disabled rollout keeps the original browse pagination and sitemap entries for official sports', async () => {
+  bdlEnabled = false
+  try {
+    const sport = {
+      id: 'game',
+      creatorUsername: 'ManifoldSports',
+      slug: 'game',
+      sportsEventId: 'fd-90',
+      createdTime: 100,
+      volume24Hours: 20,
+    }
+    const calls = []
+    const useMarkets = markets(async (_name, params) => {
+      calls.push(params)
+      return calls.length === 1 ? [sport] : []
+    })
+    const probe = await mount(() => useMarkets({ sort: 'newest' }, 1))
+    await act(async () => probe.value.loadMore())
+    assert.equal(probe.value.contracts[0].id, sport.id)
+    assert.equal(calls.length, 2)
+    assert.equal(calls[1].beforeTime, 100)
+    for (const params of calls) {
+      assert.equal(Object.hasOwn(params, 'sportsDiscovery'), false)
+      assert.equal(Object.hasOwn(params, 'sportsDiscoveryCursor'), false)
+    }
+
+    const reads = []
+    const discovery = load('web/lib/api/discovery-markets.ts', {
+      'common/api/market-search-types': marketSearchTypes,
+      'common/sports-discovery': { isOfficialSportsGameMarket: () => true },
+      './api': {
+        api: async (name, params) => {
+          reads.push([name, params])
+          return [sport]
+        },
+      },
+    })
+    const sitemap = load('web/pages/server-sitemap.xml.tsx', {
+      'next-sitemap': { getServerSideSitemap: (_ctx, fields) => fields },
+      'web/lib/api/discovery-markets': discovery,
+    })
+    const fields = await sitemap.getServerSideProps({})
+    assert.equal(fields[0].loc, 'https://manifold.markets/ManifoldSports/game')
+    assert.equal(reads.length, 1)
+    assert.equal(reads[0][0], 'search-markets-full')
+    assert.deepEqual(
+      { ...reads[0][1] },
+      { term: '', filter: 'all', sort: 'score', limit: 1000 }
+    )
+  } finally {
+    bdlEnabled = true
+  }
+})
+
 for (const sort of ['score', 'newest']) {
   test(`failed ${sort} page retries the same cursor and preserves existing results`, async () => {
     const calls = []
     const first = [
-      { id: 'a', createdTime: 20 },
+      { id: 'a', createdTime: 10 },
       { id: 'b', createdTime: 10 },
     ]
     const useMarkets = markets(async (_, args) => {
       calls.push(args)
       if (calls.length === 1) return first
       if (calls.length === 2) throw new Error('offline')
-      return [{ id: 'c', createdTime: 5 }]
+      return [{ id: 'c', createdTime: 10 }]
     })
     const probe = await mount(() => useMarkets({ sort }, 2))
     await act(async () => probe.value.loadMore())
@@ -547,7 +632,11 @@ for (const sort of ['score', 'newest']) {
     await act(async () => probe.value.retry())
     assert.deepEqual(calls[2], calls[1])
     assert.equal(calls[2].offset, sort === 'newest' ? 0 : 2)
-    assert.equal(calls[2].beforeTime, sort === 'newest' ? 10 : undefined)
+    assert.equal(calls[2].beforeTime, undefined)
+    assert.equal(
+      calls[2].sportsDiscoveryCursor,
+      sort === 'newest' ? '10:b' : undefined
+    )
     assert.deepEqual(
       probe.value.contracts.map((c) => c.id),
       ['a', 'b', 'c']
@@ -644,7 +733,13 @@ async function authFixture() {
     },
     { process: { env: {} } }
   )
-  let listener
+  // The provider listens for ID token changes more than once (its own
+  // profile loading, and the websocket's identity): a change reaches them all.
+  const listeners = []
+  // Who the websocket client was last told is signed in.
+  const websocketUsers = []
+  const listener = (user) =>
+    Promise.all(listeners.map((notify) => notify(user)))
   let tokenRequest = async () => ({ jwt: `jwt-${auth.currentUser.uid}` })
   const { AuthProvider } = load(
     'web/components/auth-context.tsx',
@@ -654,7 +749,7 @@ async function authFixture() {
       lodash: require('lodash'),
       'firebase/auth': {
         onIdTokenChanged: (_, callback) => {
-          listener = callback
+          listeners.push(callback)
           return noop
         },
       },
@@ -692,6 +787,11 @@ async function authFixture() {
       'client-common/hooks/use-websocket-user': {
         trackUserChanges: () => ({ since: {}, stop: noop }),
       },
+      'client-common/hooks/use-api-subscription': {
+        setWebsocketFirebaseUser: (user) =>
+          websocketUsers.push(user?.uid ?? null),
+        setWebsocketLocalUser: noop,
+      },
       'web/hooks/use-effect-check-equality': {
         useEffectCheckEquality: React.useEffect,
       },
@@ -714,6 +814,7 @@ async function authFixture() {
   return {
     db,
     realtime,
+    websocketUsers,
     probe,
     request: (fn) => {
       tokenRequest = fn
@@ -740,6 +841,61 @@ function deferred() {
   })
   return { promise, resolve, reject }
 }
+
+test('the notification bell resumes from the newest HTTP row after a live delivery', async () => {
+  const first = { id: 'first', createdTime: 10 }
+  const missed = { id: 'missed', createdTime: 20 }
+  const live = { id: 'live', createdTime: 30 }
+  const firstRead = deferred()
+  const calls = []
+  const api = async (params) => {
+    calls.push(params)
+    return calls.length === 1 ? firstRead.promise : [missed, live]
+  }
+
+  const stored = new Map()
+  function usePersistentLocalState(initialValue, key) {
+    const [value, setValue] = React.useState(
+      () => stored.get(key) ?? initialValue
+    )
+    React.useEffect(() => {
+      stored.set(key, value)
+    }, [key, value])
+    return [value, setValue, true]
+  }
+  const handlers = new Map()
+  const { useNotifications } = load(
+    'client-common/src/hooks/use-notifications.ts',
+    {
+      react: React,
+      lodash: require('lodash'),
+      'client-common/hooks/use-api-subscription': {
+        useApiSubscription: ({ topics, onBroadcast }) =>
+          handlers.set(topics[0], onBroadcast),
+      },
+    }
+  )
+  const renderBell = () =>
+    useNotifications('bob', api, usePersistentLocalState, 30, true)
+  const bell = await mount(renderBell)
+
+  // Keep the first read pending so its merge sees the later live notification.
+  await act(async () => {
+    handlers.get('user-notifications/bob')({ data: { notification: live } })
+  })
+  assert.equal(bell.value.notifications[0].id, live.id)
+  await act(async () => firstRead.resolve([first]))
+  await act(async () => mounted.pop().unmount())
+
+  const remounted = await mount(renderBell)
+  assert.equal(calls.length, 2)
+  assert.equal(calls[1].after, first.createdTime)
+  assert.deepEqual(
+    Array.from(remounted.value.notifications, (n) => n.id).sort(),
+    ['first', 'live', 'missed']
+  )
+  assert.equal(stored.get('latest-notification-time-bob'), live.createdTime)
+})
 
 test('same-user refresh failure retains the JWT, and a later refresh replaces it', async () => {
   const f = await authFixture()
@@ -769,6 +925,8 @@ test('account change clears the previous JWT immediately, even if new credential
   })
   assert.equal(f.db.rest.headers.Authorization, undefined)
   assert.equal(f.realtime.at(-1), null)
+  // The websocket hears of Bob at once, while his credentials are pending.
+  assert.equal(f.websocketUsers.at(-1), 'bob')
   assert.equal(f.probe.value.props.value.authLoaded, false)
   await act(async () => {
     next.reject(new Error('offline'))
@@ -797,6 +955,7 @@ for (const nextUser of [null, 'bob']) {
     await act(async () => f.change(nextUser))
     const expected = nextUser ? 'Bearer jwt-bob' : undefined
     assert.equal(f.db.rest.headers.Authorization, expected)
+    assert.equal(f.websocketUsers.at(-1), nextUser)
     await act(async () => {
       old.resolve({ jwt: 'stale-alice' })
       await pending
@@ -805,3 +964,114 @@ for (const nextUser of [null, 'bob']) {
     assert.equal(f.probe.value.props.value?.user.id ?? null, nextUser)
   })
 }
+
+// The real sidebar, with every icon and widget a stand-in: which links it
+// shows, in which order.
+async function sidebarLinks({ user = null, isMobile = false } = {}) {
+  const Stub = () => null
+  const stubs = new Proxy(
+    {},
+    { get: (_, key) => (key === '__esModule' ? false : Stub) }
+  )
+  const Sidebar = load('web/components/nav/sidebar.tsx', {
+    react: React,
+    'react/jsx-runtime': require('react/jsx-runtime'),
+    '@heroicons/react/outline': stubs,
+    clsx: { default: (...names) => names.filter(Boolean).join(' ') },
+    'web/lib/icons/trophy-icon.svg': { default: Stub },
+    'common/util/array': load('common/src/util/array.ts', {
+      lodash: require('lodash'),
+    }),
+    'common/shop/items': { SHOP_ITEMS: [] },
+    'common/sweepstakes': { getTotalPrizePool: () => 0 },
+    'common/util/time': { DAY_MS: 86400000, isAprilFools: () => false },
+    'next/dist/shared/lib/app-router-context.shared-runtime': {},
+    'next/navigation': {
+      usePathname: () => '/home',
+      useRouter: () => ({ push: () => {} }),
+    },
+    'react-icons/lu': stubs,
+    'react-icons/io5': stubs,
+    'react-icons/tb': stubs,
+    'web/components/buttons/app-badges-or-get-app-button': stubs,
+    'web/components/buttons/create-question-button': stubs,
+    'web/components/notifications-icon': stubs,
+    'web/hooks/use-admin': { useAdminOrMod: () => false },
+    'web/hooks/use-api-getter': { useAPIGetter: () => ({ data: undefined }) },
+    'web/hooks/use-jobs-new-badge': { useJobsNewBadge: () => false },
+    'web/hooks/use-theme': {
+      useTheme: () => ({ theme: 'auto', setTheme: Stub }),
+    },
+    'web/hooks/use-user': { useUser: () => user },
+    'web/lib/firebase/users': stubs,
+    'web/lib/service/analytics': { withTracking: (f) => f },
+    '../buttons/mobile-apps-qr-code-button': stubs,
+    '../buttons/sign-up-button': stubs,
+    '../layout/col': { Col: ({ children }) => children },
+    '../widgets/dropdown-menu': { default: Stub },
+    '../profile/add-funds-button': stubs,
+    '../reports-icon': stubs,
+    '../tv-icon': stubs,
+    '../tv/tv-schedule': { useTVIsLive: () => false },
+    './manifold-logo': stubs,
+    './profile-summary': stubs,
+    './sidebar-item': {
+      SidebarItem: ({ item }) =>
+        React.createElement('a', {
+          'data-nav': item.name,
+          'data-href': item.href ?? '',
+        }),
+    },
+  }).default
+  await mount(() => React.createElement(Sidebar, { isMobile }), true)
+  const links = [...document.querySelectorAll('[data-nav]')].map((a) => ({
+    name: a.getAttribute('data-nav'),
+    href: a.getAttribute('data-href'),
+  }))
+  // The list the links sit in: on desktop it scrolls on its own, so the
+  // controls below it stay on a short screen.
+  const listScrolls = document
+    .querySelector('[data-nav]')
+    .closest('ul')
+    .className.split(' ')
+    .includes('overflow-y-auto')
+  await act(async () => mounted.splice(0).forEach((root) => root.unmount()))
+  document.body.innerHTML = ''
+  return Object.assign(links, { listScrolls })
+}
+
+test('the sidebar links Sports and Perps right after Browse, signed in or out, and first in the phone menu; not Elections', async () => {
+  const hubs = [
+    { name: 'Sports', href: '/sports' },
+    { name: 'Perps', href: '/perps' },
+  ]
+  const signedOut = await sidebarLinks()
+  assert.deepEqual(signedOut.slice(0, 3), [
+    { name: 'Browse', href: '/' },
+    ...hubs,
+  ])
+  const user = { id: 'u1', createdTime: 0 }
+  const signedIn = await sidebarLinks({ user })
+  assert.deepEqual(signedIn.slice(0, 3), [
+    { name: 'Browse', href: '/home' },
+    ...hubs,
+  ])
+  const phone = await sidebarLinks({ user, isMobile: true })
+  assert.deepEqual(phone.slice(0, 2), hubs)
+  // Each hub once in each list, including the lower links on the phone, and
+  // no election link in any of them.
+  for (const links of [signedOut, signedIn, phone]) {
+    for (const hub of hubs)
+      assert.equal(links.filter((link) => link.href === hub.href).length, 1)
+    assert.deepEqual(
+      links.filter((link) => /^\/election/.test(link.href)),
+      []
+    )
+  }
+  // With more links, the desktop list scrolls on a short screen rather
+  // than pushing "More" (theme, sign out) below it. The phone drawer scrolls
+  // as a whole.
+  assert.equal(signedOut.listScrolls, true)
+  assert.equal(signedIn.listScrolls, true)
+  assert.equal(phone.listScrolls, false)
+})

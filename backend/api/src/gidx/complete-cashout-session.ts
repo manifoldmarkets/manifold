@@ -1,4 +1,8 @@
-import { APIError, APIHandler } from 'api/helpers/endpoint'
+import {
+  APIError,
+  APIHandler,
+  requireSignedInSession,
+} from 'api/helpers/endpoint'
 import { isAdminId } from 'common/envs/constants'
 import {
   CompleteSessionDirectCashierResponse,
@@ -23,6 +27,7 @@ export const completeCashoutSession: APIHandler<
   if (!isAdminId(auth.uid)) {
     throw new APIError(403, 'Unauthorized')
   }
+  requireSignedInSession(auth, 'complete payouts')
   const {
     PaymentMethod,
     MerchantSessionID,

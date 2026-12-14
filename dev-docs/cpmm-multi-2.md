@@ -43,11 +43,35 @@ wins, plus the fee for adding the answer. It splits the shares as
   its price: it adds δ YES (or removes δ NO) with its p floated to hold the
   price, shrinks in proportion (holding p too), or adds liquidity alongside
   until its p is 0.99, paid from the new Other's share. Only where none of
-  those fits, in edge cases no random market in the tests reaches, does its
-  price give a little.
+  those fits does its price give a little; one trade on a new market at 99%
+  gets there. The new Other takes up what it gave, never the new answer.
+  Each fold is taken as the doubles that hold it can have it: a side of 1e18
+  can't move by 25, so what a side didn't move goes on the other side, and
+  only NO that left the pool counts as freed.
 - The rest of Other's pool, as many YES as NO, is mana, and so is the fee. The
   new answer's NO side takes the fee's worth, or half if there's less, and the
-  new Other's the rest.
+  new Other's the rest. Where the fee is more than Other's own matched mana,
+  that's half of the two together, so part of the fee deepens the new Other
+  rather than the new answer. That's a choice of where liquidity sits, not of
+  who's paid: both parts hold the same YES beyond the mana, so every outcome
+  pays what it did plus the fee wherever the fee's NO goes. It's kept because
+  the new Other's NO is what sets are made of (below): a fee all in the new
+  answer leaves a thin Other none to make them with, and an add that 13 sets
+  open would be refused. Where Other's YES beyond its NO is above 99(1 − q)/q − 1
+  times that share for an opening at q (4,850 times at 2%, 1,880 at 5%, 296
+  at 25%, 98 at 50%: an Other near 0% that holds a heavy position
+  against it, or a mid-priced Other whose pool is YES-heavy at a high p beside
+  a small fee), no p in [0.01, 0.99] prices the new answer at its opening on
+  it, and its NO side takes what the opening needs out of the new Other's share
+  instead, as far as the new Other can spare it and still hold its own price at
+  a p no higher than 0.99. It also takes the NO a new Other below 1% can't
+  hold: a fee far above Other's own NO would leave the new Other more NO than
+  a p of 0.01 prices at what Other had, and lift it by up to 1% out of the
+  listed answers' prices. Both parts hold the same YES beyond the mana, so the
+  split still pays the same whichever wins.
+- Sets: the same YES in every pool, out of the new Other's NO. YES in every
+  answer pays the same whichever wins. They give a listed answer's p room to
+  fall (below).
 
 So the new answer gets a pool of its own, paid for by the fee. The fee is
 tiered by the market's liquidity per answer (Ṁ25, Ṁ100, Ṁ1,000 or Ṁ10,000),
@@ -59,8 +83,11 @@ so the new answer trades about as deeply as the others. In a Ṁ1,000 market at
 Every outcome then pays the fee more than it did, and nothing else changes. A
 pool's p sets its prices without moving any value, so the prices come last:
 
-- The new answer opens at half of what Other has (`newAnswerOpeningProb`), as
-  `cpmm-multi-1`'s split gives it, and never below 2% (`NEW_ANSWER_PROB`).
+- The new answer's opening price is half of what Other has before the split
+  (`newAnswerOpeningProb`), as `cpmm-multi-1`'s split gives it, or 2%
+  (`NEW_ANSWER_PROB`) if that's more, and it never opens higher. It opens
+  there when the pools can back it, and otherwise at the highest price they
+  can back, which can be far below 1% (see below). Neither 2% nor 1% is a floor, with a fee or without one.
   Nobody picks its price. Other priced every unlisted answer together, and
   halving it claims nothing about which of them the new answer is. It also
   bounds what the first buyer can take from the pools by Other's own price. A
@@ -69,37 +96,121 @@ pool's p sets its prices without moving any value, so the prices come last:
   took 1,184 shares and left the pools paying Ṁ15 if it won, where opening at
   half takes 192, as on `cpmm-multi-1`. A contender worth more gets bought up
   from its opening price, and a long shot barely moves anything.
-- The new Other keeps the other half, or gives what it can toward the 2%
-  floor, down to 1%. While Other has 3% or more, the listed answers keep their
+- The new Other keeps the other half, or gives what it can toward the 2%,
+  down to 1%. While Other has 3% or more, the listed answers keep their
   prices.
 - Below that, the listed answers give the rest, each the same share of its
   price. With Other at 2%, Other goes to 1% and the listed answers give up 1
   point between them. An Other already below 1% stays where it is.
 - A listed answer's p falls with its price, within [0.01, 0.99]. Where one
-  near 0.01 couldn't give its share, every pool takes the same YES out of the
-  new Other's NO, the fewest that let each give its share. YES in every answer
-  pays the same whichever wins, and leaves each p more room: a favourite at
-  98% keeps giving its share, add after add.
-- Where even that can't make room, the add is refused with a 403. That takes
-  an answer above 99%. Buys are capped at 99% on the answer bought, but sales
-  and the other-answer legs of every trade aren't, so a market can be traded
-  past the band: repeatedly buying NO on a favourite, buying it back up to its
-  99% cap, which takes the other answers below 1%, and selling the NO back
-  took one from 90% to 99.96% in 25 rounds, with every pool and payout still
-  conserved. An add there still
-  goes through as long as some YES the new Other can spare makes room.
+  near 0.01 couldn't give its share, every pool takes sets, the fewest that
+  let each give its share, planned within half the new Other's NO. They leave
+  each p more room: a favourite at 98% keeps giving its share, add after add.
+- Sets have a cost. They take price from an answer priced at a p of 0.99,
+  whose p can't rise to hold it, and NO from the new Other, which holds its
+  own price with it. Where the sets one listed answer needs would cost the
+  rest more than the new answer's price, the pools take the fewest that make
+  room instead, none if none are needed, and the listed answers that can give
+  make up what the one at its floor can't. (Before #4124 these adds were
+  refused: the prices no longer summed to one. A favourite at 99% on a thin
+  pool beside an answer at its p floor is enough, and trading reaches that.)
 - A market opened with no listed answers holds Other alone at 99%, the top of
   the band, on the pool `cpmm-multi-1` builds, which prices it at 50%. Its
   answers sum to one from the first answer added, which opens at 50% beside
   a new Other at 50%. Until then nothing can be bet: place-bet refuses bets on a
   sum-to-one market with fewer than two answers, as on `main`.
 
+The opening price is what the new answer opens at when the pools can back it.
+When they can't, it opens at the highest price they can back, however low,
+and every outcome still pays what it did plus the fee. A low answer trades
+like any other: the first buyer moves it up. Two things back an opening:
+
+- The new answer's own pool. A pool is priced no higher than a p of 0.99 puts
+  it, which for 2% takes NO worth about 1/4,850 of its YES, and the fee and
+  what the new Other can spare are all the NO it gets. An Other near 0% that
+  holds a heavy position leaves too little: the new Other keeps what holds its
+  own price, its p at 0.99, and the new answer opens on the rest, its p at
+  0.99 too. Other at 0.01% holding Ṁ1,000,000 of YES to Ṁ100 of NO opens the
+  new answer at 1.9% for a Ṁ100 fee and at 0.97% for none. Other at 0.000001%
+  holding Ṁ10,000,000 of YES to Ṁ9.9 of NO opens it at 0.0345% for a Ṁ25 fee.
+- Room among the listed prices. Past what Other gives, the opening comes out
+  of the listed answers, and one whose p is at its floor gives only what sets
+  free. Sets come out of the new Other's NO, as much of it as it can spare
+  and still hold its price: the least NO a p of 0.99 prices it at the lowest
+  price it can be asked to hold. The search tries half of that NO first,
+  keeps it where the new answer opens at its price, and otherwise takes the
+  count of sets, up to all of it, that opens the new answer highest. So it
+  opens low only where no count of sets backs more. A favourite at 99.98%
+  with its p at the floor, beside an Other at 0.02% with NO to spare, gives
+  0.28% on nearly all of the new Other's NO, and that's the opening (on half
+  it gave 0.14%). A favourite at 99.5% on 16 YES gives the full 2% on 66 of
+  the new Other's 100 NO, where half opened it at 1.53%.
+
+An add is refused, with a 403 and nothing charged, only where no opening price
+works at all: the listed answers can't give even the lowest price the new
+answer's pool can be given (a p of 0.01 prices a pool no lower), with all the
+sets the new Other can spare and still hold its own price, and Other has
+nothing above its own 1% to give instead. That takes an Other below 2%: with
+2% or more, Other alone has a new answer's price to give. It also takes
+listed answers that can't give, which means a p at its floor, where many
+earlier adds leave a favourite, or a price so near 100% that the whole range
+of its p frees almost nothing. Buys are capped at 99% on the answer bought,
+but sales and the other-answer legs of every trade aren't, so a market can be
+traded past the band: repeatedly buying NO on a favourite, buying it back up
+to its 99% cap, which takes the other answers below 1%, and selling the NO
+back took one from 90% to 99.96% in 25 rounds, with every pool and payout
+still conserved.
+
+The refusal says what's in the way and about how far it has to move
+(`AddAnswerRefusal`, `addAnswerRefusalMessage`): "Can't add an answer while
+"Brazil" is at 99.5%. There's no room for a new answer to open: Other is at
+0.5% and needs about 1.1%, which takes "Brazil" down to about 98.9%", or,
+where no one answer holds the price, "Can't add an answer while Other is at
+0.5%. It needs about 1.1%: ...". The level is an estimate, the one at which
+the add goes through with that much price moved from the favourite to
+Other, on the pools as they are: 1% plus the lowest price the new answer's
+pool can be given, less what the listed answers can give, worked out for the
+sets the search stopped at. Moving the price changes what the search finds,
+so the add can need a little more, which is why the message says "about".
+Levels to get above are rounded up and levels to get below down, only a few
+ulps of the product taken as rounding.
+
+Other never gives below 1% to make that room, and an Other under 1% keeps its
+price, sets or no sets. The split before #4124 broke that by accident: its
+sets could take NO the new Other needed, which cut Other's price to make the
+new answer's. Those adds are now refused, with Other named as too low.
+
+Three more refusals exist that no market reaches. Other's p is in band after
+creation, liquidity adds and every split; were it above 0.99, its pool might
+not be priceable at what the listed answers leave it, and the add is refused
+as such. The split works on pool sides and fees from 2^-1022 (a double's
+smallest normal number: below it a side keeps fewer digits, and prices on it
+are off by more than a split allows) to 1e300 (so sums of a market's
+balances stay finite); a side outside that, or one that isn't a positive
+number, is refused ("empty, or too small or too large to price") rather than
+split. Trades and liquidity adds stay many orders of magnitude inside it.
+And a split the doubles can't hold is refused ("too large or too small to
+split without rounding errors"): a fold into a listed pool whose sides are
+both too large to move by it, or any split that fails the check every split
+gets before it's returned. That checks both sides of every pool positive and
+finite, every p in band, prices summing to one, and every outcome paying
+what it did plus the fee. The payouts are checked by how much each balance
+moved, summed exactly, not by comparing totals, which beside balances of
+1e18 round alike whether or not Ṁ25 went missing; each outcome is allowed a
+few ulps of the NO balances it pays from that moved and of its own YES, the
+rounding those balances have. Within the range, that's below a millionth of
+a mana for balances under 1e9.
+
 Where a listed price gives, the backend cancels the YES orders the new price
 has passed. Other's resting orders are always cancelled.
 
-No value leaves the pools and nobody is credited a position, so each
-provider's share of the pools at resolution is what it was, and the adder's
-fee is recorded as their liquidity. Traders' own positions in Other are
+No value leaves the pools and nobody is credited a position. The adder's
+fee is recorded as their liquidity, and resolution pays providers in
+proportion to what they've put in, so the adder's share covers what the
+pools pay from before the add as well: an earlier provider's claim moves
+(on a Ṁ1,000 market split for Ṁ100, from Ṁ1,010 to Ṁ1,009.09 if a listed
+answer wins). That's the settlement rule as `main` has it, outside this
+split. Traders' own positions in Other are
 refined the same way as on `cpmm-multi-1` (`convertOtherAnswerShares`): YES in
 Other also counts as YES in the new answer, and NO in Other becomes YES in
 every answer listed before it.
@@ -148,8 +259,9 @@ can fall to 1e-20 or below. What keeps that priceable:
   about that much), and raises it as YES goes into its pool. Trades can't get an answer there
   either: pushing a low-`p` answer toward 0%, or a high-`p` one toward 100%,
   moves its price only in proportion to the mana spent.
-- Until each new answer got a pool of its own and an opening price of at
-  least 2%, splitting a tiny Other was the one way an answer came to be priced
+- Until each new answer got a pool of its own and an opening price of 2% or
+  more (where the pools can back it), splitting a tiny Other was the one way
+  an answer came to be priced
   by a sliver of its pool. Each answer added halved Other with no floor and no
   pool of its own, so a market that gained answers while nobody bought Other
   ended up with answers far below 1% (from 30%, the 50th opened near 3e-16),

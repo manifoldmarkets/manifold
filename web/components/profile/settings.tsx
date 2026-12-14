@@ -1,4 +1,4 @@
-import { RefreshIcon } from '@heroicons/react/solid'
+import dayjs from 'dayjs'
 import Link from 'next/link'
 import toast from 'react-hot-toast'
 import { AiOutlineCopy } from 'react-icons/ai'
@@ -12,10 +12,12 @@ import { InfoTooltip } from '../widgets/info-tooltip'
 import { Input } from '../widgets/input'
 import ShortToggle from '../widgets/short-toggle'
 import { Title } from '../widgets/title'
+import { APIError } from 'common/api/utils'
 import { isIdentityVerified, PrivateUser, User } from 'common/user'
 import { useEffect, useState } from 'react'
 import { generateNewApiKey } from 'web/lib/api/api-key'
 import { api } from 'web/lib/api/api'
+import { useAPIGetter } from 'web/hooks/use-api-getter'
 import { useStartIdentityVerification } from 'web/hooks/use-start-identity-verification'
 import { DeleteYourselfButton } from './delete-yourself'
 import { capitalize } from 'lodash'
@@ -31,7 +33,6 @@ export const AccountSettings = (props: {
 }) => {
   const { user, privateUser } = props
 
-  const [apiKey, setApiKey] = useState(privateUser.apiKey || '')
   const [betWarnings, setBetWarnings] = useState(!user.optOutBetWarnings)
   const [appUrl, setAppUrl] = useState('https://' + ENV_CONFIG.domain)
   const isAdmin = isAdminId(user.id)
@@ -40,14 +41,6 @@ export const AccountSettings = (props: {
   const sendAppUrl = async () => {
     postMessageToNative('setAppUrl', { appUrl })
     return
-  }
-  const updateApiKey = async (e?: React.MouseEvent) => {
-    const newApiKey = await generateNewApiKey()
-    setApiKey(newApiKey ?? '')
-    e?.preventDefault()
-
-    if (!privateUser.twitchInfo) return
-    await api('save-twitch', { twitchInfo: { needsRelinking: true } })
   }
 
   return (
@@ -84,51 +77,7 @@ export const AccountSettings = (props: {
           <Button onClick={sendAppUrl}>Send</Button>
         </div>
       )}
-      <div>
-        <label className="mb-1 block">API key</label>
-        <Row className="items-stretch gap-3">
-          <Input
-            type="text"
-            placeholder="Click refresh to generate key"
-            value={apiKey}
-            readOnly
-            className={'w-24'}
-          />
-
-          <Button
-            color={'indigo'}
-            onClick={() => {
-              copyToClipboard(apiKey)
-              toast.success('Copied to clipboard')
-            }}
-          >
-            <AiOutlineCopy className="h-5 w-5" />
-          </Button>
-          <ConfirmationButton
-            openModalBtn={{
-              className: 'p-2',
-              label: '',
-              icon: <RefreshIcon className="h-5 w-5" />,
-              color: 'red',
-            }}
-            submitBtn={{
-              label: 'Update key',
-            }}
-            onSubmitWithSuccess={async () => {
-              updateApiKey()
-              return true
-            }}
-          >
-            <Col>
-              <Title>Are you sure?</Title>
-              <div>
-                Updating your API key will break ALL existing applications
-                connected to your account!
-              </div>
-            </Col>
-          </ConfirmationButton>
-        </Row>
-      </div>
+      <ApiKeySetting privateUser={privateUser} />
       {!user.isBot && (
         <div>
           <label className="mb-1 block">Bot status</label>
@@ -142,6 +91,112 @@ export const AccountSettings = (props: {
         </div>
       </div>
     </Col>
+  )
+}
+
+// Keys are stored only as hashes, so a key is shown once, right after it's
+// made. Before that, the page can only say whether one exists.
+function ApiKeySetting(props: { privateUser: PrivateUser }) {
+  const { privateUser } = props
+  const { data: status, refresh } = useAPIGetter('me/api-key', {})
+  const [newKey, setNewKey] = useState<string>()
+  const [creating, setCreating] = useState(false)
+  const hasKey = status?.createdTime !== undefined
+
+  // Only "New key", after its warning, may replace an existing key.
+  const createKey = async (replace: boolean) => {
+    setCreating(true)
+    try {
+      let key: string
+      try {
+        key = await generateNewApiKey(replace)
+      } catch (e) {
+        console.error(e)
+        toast.error(
+          e instanceof APIError && e.code === 409
+            ? e.message
+            : "Couldn't make a new key. Try again."
+        )
+        refresh()
+        return false
+      }
+      setNewKey(key)
+      refresh()
+      // The Twitch bot used the old key.
+      if (privateUser.twitchInfo) {
+        await api('save-twitch', { twitchInfo: { needsRelinking: true } })
+      }
+      return true
+    } finally {
+      setCreating(false)
+    }
+  }
+
+  return (
+    <div>
+      <label className="mb-1 block">API key</label>
+      {newKey ? (
+        <Col className="gap-2">
+          <Row className="items-stretch gap-3">
+            <Input type="text" value={newKey} readOnly className="w-24 grow" />
+            <Button
+              color="indigo"
+              onClick={() => {
+                copyToClipboard(newKey)
+                toast.success('Copied to clipboard')
+              }}
+            >
+              <AiOutlineCopy className="h-5 w-5" />
+            </Button>
+          </Row>
+          <div className="text-ink-600 text-sm">
+            Copy your key now. You won't be able to see it again.
+          </div>
+        </Col>
+      ) : (
+        <Row className="flex-wrap items-center gap-3">
+          {status && (
+            <div className="text-ink-600 text-sm">
+              {hasKey
+                ? `You have a key, made ${dayjs(status.createdTime).format(
+                    'MMM D, YYYY'
+                  )}.`
+                : "You don't have a key yet."}
+            </div>
+          )}
+          {hasKey ? (
+            <ConfirmationButton
+              openModalBtn={{ label: 'New key', color: 'red', size: 'sm' }}
+              submitBtn={{
+                label: 'Make new key',
+                color: 'red',
+                isSubmitting: creating,
+              }}
+              onSubmitWithSuccess={() => createKey(true)}
+            >
+              <Col>
+                <Title>Make a new key?</Title>
+                <div>
+                  Your current key stops working right away, along with every
+                  app or bot that uses it.
+                  {privateUser.discordId &&
+                    ' Discord gets unlinked too, so link it again if you use it.'}
+                </div>
+              </Col>
+            </ConfirmationButton>
+          ) : (
+            <Button
+              size="sm"
+              loading={creating}
+              disabled={creating || !status}
+              onClick={() => createKey(false)}
+            >
+              Create key
+            </Button>
+          )}
+        </Row>
+      )}
+    </div>
   )
 }
 

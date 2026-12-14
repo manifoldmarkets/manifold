@@ -14,6 +14,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { toast } from 'react-hot-toast'
 import { FaQuestion, FaUsers } from 'react-icons/fa'
 import { compareTwoStrings } from 'string-similarity'
+import { setStoredContent } from 'web/components/editor/utils'
 import { useTextEditor } from 'web/components/widgets/editor'
 import { useListGroupsBySlug } from 'web/hooks/use-group-supabase'
 import { usePersistentLocalState } from 'web/hooks/use-persistent-local-state'
@@ -221,7 +222,7 @@ export function NewContractPanel(props: {
   // Sync editor content with form state
   useEffect(() => {
     if (descriptionEditor && formState.description) {
-      descriptionEditor.commands.setContent(formState.description)
+      setStoredContent(descriptionEditor, formState.description)
     }
   }, []) // Only on mount
 
@@ -233,7 +234,7 @@ export function NewContractPanel(props: {
       setFormState(newState)
       // Also set the description in the editor
       if (descriptionEditor && newState.description) {
-        descriptionEditor.commands.setContent(newState.description)
+        setStoredContent(descriptionEditor, newState.description)
       }
     }
   }, [params?.rand, descriptionEditor]) // Include descriptionEditor so it re-runs when editor is ready
@@ -426,7 +427,7 @@ export function NewContractPanel(props: {
       setFormState((prev) => restoreMarketDraft(prev, draft.data))
       setHasLowConfidenceCloseDate(false)
       if (draft.data.description && descriptionEditor) {
-        descriptionEditor.commands.setContent(draft.data.description)
+        setStoredContent(descriptionEditor, draft.data.description)
       }
       setShowDraftsModal(false)
       toast.success('Draft loaded')

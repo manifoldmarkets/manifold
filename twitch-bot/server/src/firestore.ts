@@ -87,7 +87,7 @@ export default class AppFirestore {
       const user = this.localUserCache[manifoldID];
       if (user.data.APIKey === apiKey) return user;
     }
-    throw new UserNotRegisteredException(`No user record for API key ${apiKey}`);
+    throw new UserNotRegisteredException('No user record for this API key');
   }
 
   getUserForControlToken(controlToken: string): User {

@@ -1,4 +1,5 @@
 import { compact } from 'lodash'
+import { isSportsBdlEnabled } from 'common/bdl/rollout'
 
 import { calculateUserTopicInterests } from 'shared/calculate-user-topic-interests'
 import { checkPushNotificationReceipts } from 'shared/check-push-receipts'
@@ -52,6 +53,7 @@ import {
   resetWeeklyQuestStatsInternal,
 } from './reset-quests-stats'
 import { resetWeeklyEmailsFlags } from './reset-weekly-emails-flags'
+import { resumeAnnouncementDeliveries } from './resume-announcement-deliveries'
 import { scoreContracts } from './score-contracts'
 import { sendMarketCloseEmails } from './send-market-close-emails'
 import { sendPrizeEndingSoonNotifications } from './send-prize-ending-soon-notifications'
@@ -76,8 +78,11 @@ import { updateFearGreed } from './update-fear-greed'
 import { resolveSportsMarkets } from './sports-resolve'
 import { createUpcomingSportsMarkets } from './sports-create-markets'
 import { pollSportsLiveScores } from './sports-live'
+import { createEsportsMarkets } from 'shared/bdl/create-esports-markets'
+import { createMajorSportsMarkets } from './sports-bdl-create'
 import { createOddsSportsMarkets } from './sports-odds-create'
 import { resolveOddsSportsMarkets } from './sports-odds-resolve'
+import { runSportsKickoffLiquidity } from './sports-kickoff-liquidity'
 import { createF1SportsMarkets } from './sports-f1-create'
 import { resolveF1SportsMarkets } from './sports-f1-resolve'
 import { updateSportsLeaderboards } from './update-sports-leaderboards'
@@ -238,6 +243,11 @@ export function createJobs(jobSet: SchedulerJobSet) {
       'apply-pending-clarifications',
       '0 */5 * * * *', // every 5 minutes
       applyPendingClarifications
+    ),
+    createJob(
+      'resume-announcement-deliveries',
+      '30 */5 * * * *', // every 5 minutes
+      resumeAnnouncementDeliveries
     ),
     createJob(
       'update-perps',
@@ -504,12 +514,31 @@ export function createJobs(jobSet: SchedulerJobSet) {
       '0 0 7 * * *', // daily at 7:00 AM LA
       createUpcomingSportsMarkets
     ),
+    isSportsBdlEnabled() &&
+      createJob(
+        'sports-bdl-esports-create',
+        '0 15 * * * *',
+        createEsportsMarkets
+      ),
+    isSportsBdlEnabled() &&
+      createJob('sports-bdl-create', '0 11 * * * *', createMajorSportsMarkets),
     // The Odds API sports (NFL, college football, MLB, NBA, WNBA, EPL, MLS):
-    // create the coming two weeks' game markets daily
+    // create the coming two weeks' game markets, twice a day. Lines for a
+    // day's games are often posted only that morning, so one failed morning
+    // call used to cost a day's slate (EPL and the NBA on 31 Oct and 7 Nov
+    // 2026: a 502 and a 429 at the top of the hour, when every customer's
+    // cron hits the provider). Hence off the hour, a midday run that retries
+    // a failed morning and picks up late lines, and an alert only when the
+    // midday run fails too.
     createJob(
       'sports-odds-create',
-      '0 0 6 * * *', // daily at 6:00 AM LA
-      createOddsSportsMarkets
+      '0 7 6 * * *', // daily at 6:07 AM LA
+      () => createOddsSportsMarkets({ lastRunOfDay: false })
+    ),
+    createJob(
+      'sports-odds-create-midday',
+      '0 7 12 * * *', // daily at 12:07 PM LA
+      () => createOddsSportsMarkets({ lastRunOfDay: true })
     ),
     // ...and while a game is on, ask for its sport's scores as often as
     // /admin/sports says (live scores, and finals once a game is due to end),
@@ -519,6 +548,16 @@ export function createJobs(jobSet: SchedulerJobSet) {
       'sports-odds-resolve',
       '*/10 * * * * *', // every 10 seconds
       resolveOddsSportsMarkets
+    ),
+    // Kickoff liquidity for the game markets: withdraw the house's extra
+    // liquidity two minutes before each funded kickoff, checking the
+    // provider every 5 minutes from 30 minutes before it. Off the minute's
+    // crowd of jobs. Dry run on prod by the code's cap; nothing is funded
+    // while either liquidity code switch is off. Main instance, not perps.
+    createJob(
+      'sports-kickoff-liquidity',
+      '15 * * * * *', // every minute at :15
+      runSportsKickoffLiquidity
     ),
     // F1 from BALLDONTLIE: the coming two weeks' session markets for the F1
     // phases switched on in /admin/sports (all off by default)...

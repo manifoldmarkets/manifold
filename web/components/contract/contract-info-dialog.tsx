@@ -155,8 +155,10 @@ export const Stats = (props: {
   const drizzler = mechanism === 'cpmm-1' || isMultiCpmm(contract)
   const drizzled = drizzler
     ? contract.totalLiquidity -
-      contract.subsidyPool -
-      ('answers' in contract ? sumBy(contract.answers, 'subsidyPool') : 0)
+      (contract.subsidyPool ?? 0) -
+      ('answers' in contract
+        ? sumBy(contract.answers, (a) => a.subsidyPool ?? 0)
+        : 0)
     : 0
 
   const { prefersPlay, setPrefersPlay } = useSweepstakes()
