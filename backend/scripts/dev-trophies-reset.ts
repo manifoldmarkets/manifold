@@ -50,7 +50,6 @@ type Counts = {
   holding: number
   freezes_paid: number
   pins: number
-  rank_peaks: number
   marker: boolean
   trophy_grants: number
   entitlements: number
@@ -67,7 +66,6 @@ const COUNTS_SQL = `select
       and status = 'active' and paused_paid is not null) as holding,
    (select coalesce(sum(freezes), 0)::int from user_trophy_rewards where user_id = $1) as freezes_paid,
    (select coalesce(cardinality(pins), 0) from user_showcase where user_id = $1) as pins,
-   (select count(*)::int from user_trophy_rank_peaks where user_id = $1) as rank_peaks,
    exists (select 1 from trophy_starter_backfill where user_id = $1) as marker,
    (select count(*)::int from membership_grants where user_id = $1 and source = any($2)) as trophy_grants,
    (select count(*)::int from user_entitlements e join membership_grants g
@@ -195,7 +193,6 @@ async function main() {
           'user_trophy_rewards',
           'user_trophy_milestones',
           'user_showcase',
-          'user_trophy_rank_peaks',
           'trophy_starter_backfill',
         ])
           await tx.none(`delete from ${table} where user_id = $1`, [userId])
