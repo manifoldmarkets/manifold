@@ -63,15 +63,19 @@ APIs that require authentication accept an `Authorization` header in one of two 
   user profile, click "edit", and click "Create key" in the API key section at
   the bottom. The key is shown only once, so copy it then: we store only a
   hash of it and can't show it again. Click "New key" any time to replace your
-  key; the old one stops working right away.
+  key; the old one stops working within a minute.
 
 - `Authorization: Bearer {jwt}`. A signed JWT from Firebase asserting your
-  identity. This is what our web client uses. It will probably be annoying for
-  you to generate and we will not document it further here.
+  identity. This is what our website uses when you're signed in. Bots and
+  scripts must not use it: see [Bots must use an API key](#bots-must-use-an-api-key).
 
 ## Usage Guidelines
 
 There is a rate limit of 500 requests per minute per IP. Please don't use multiple IP addresses to circumvent this limit.
+
+### Bots must use an API key
+
+Every request a program makes as your account must use your API key (`Authorization: Key {key}`). That includes every trade, sale and limit order it places, and every comment it posts. Don't sign a program in to the website and send requests with that session instead. Trades placed that way may be fined, and the account may be banned. Endpoints marked "Requires no auth" and the public websocket topics can still be used without a key.
 
 ### AI agents: mark the comments you write
 
@@ -82,7 +86,7 @@ If you are an AI model or agent, set `"isAiComment": true` on every comment you 
 Use of the Manifold API is subject to our [Terms of Service](./terms). Key points:
 
 - **Permitted uses**: Building bots, automated trading systems, algorithmic tools, and integrations that interact with Manifold.
-- **Prohibited uses**: Scraping the site through means other than the API; circumventing rate limits or security measures.
+- **Prohibited uses**: Scraping the site through means other than the API; automating a website session instead of using an API key; circumventing rate limits or security measures.
 - **AI training data**: You may not use API data to train AI/ML models for commercial purposes without obtaining a data license from us. Academic research, personal projects, and non-commercial use are permitted. Contact **data@manifold.markets** for commercial licensing.
 
 We reserve the right to modify, suspend, or terminate API access at any time for abuse, excessive usage, or violation of our Terms.
