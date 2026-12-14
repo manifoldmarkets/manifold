@@ -7,6 +7,12 @@ import * as pgPromise from 'pg-promise'
 
 const START = Date.UTC(2026, 11, 1)
 
+// claim-trophy.test.ts covers a configured launch time.
+jest.mock('common/trophies', () => ({
+  ...jest.requireActual<typeof import('common/trophies')>('common/trophies'),
+  STARTER_TROPHIES_START_TIME: null,
+}))
+
 jest.mock('api/helpers/endpoint', () => ({
   APIError: jest.requireActual('common/api/utils').APIError,
 }))
@@ -566,6 +572,15 @@ describe('starter account stats', () => {
     await expectStats('u', { starterPopularMarkets: 1 })
     await market('another', { creatorId: 'u', traders: 50 })
     await expectStats('u', { starterPopularMarkets: 1 })
+  })
+
+  it('count older referrals when no launch time is set', async () => {
+    await addUser('old', { createdTime: START - DAY })
+    await addUser('friend', {
+      createdTime: START - 1,
+      data: { referredByUserId: 'old' },
+    })
+    await expectStats('old', { starterReferrals: 1 })
   })
 
   it('count a person who signed up with the referral', async () => {

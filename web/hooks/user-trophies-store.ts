@@ -137,7 +137,6 @@ export function createUserTrophiesStore(deps: UserTrophiesStoreDeps) {
         const fresh: UserTrophies = {
           ...response,
           ranks: response.ranks ?? [],
-          rankPeaks: response.rankPeaks ?? [],
           ranksComputedTime: response.ranksComputedTime ?? null,
           storedPeakNetWorth: response.storedPeakNetWorth ?? null,
           starter: response.starter ?? null,

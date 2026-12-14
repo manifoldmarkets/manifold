@@ -2,8 +2,7 @@
 //
 // A prize mixes mana, streak freezes and free membership days. Lifetime
 // trophies pay by tier colour (the same in every ladder); starter milestones,
-// Prediction Streak and a few one-off trophies set their own prize. Rank titles
-// (Super, Mega) pay the first time someone reaches them.
+// Prediction Streak and a few one-off trophies set their own prize.
 //
 // Defaults Claude chose for Tod to change (27 Nov 2026): the colour schedule
 // below (option B from the v2 page, spread over the 10 colours), mana swapped
@@ -40,10 +39,6 @@ const plusDays = (days: number): TrophyMembershipPrize => ({
 })
 const proDays = (days: number): TrophyMembershipPrize => ({
   tier: 'plus',
-  days,
-})
-const premiumDays = (days: number): TrophyMembershipPrize => ({
-  tier: 'premium',
   days,
 })
 
@@ -158,13 +153,6 @@ export const MILESTONE_PRIZES: Record<string, Record<string, TrophyPrize>> = {
 export const NEWCOMER_TROPHY_ID = 'account-age'
 export const NEWCOMER_MILESTONE_ID = 'newcomer'
 export const NEWCOMER_PRIZE: TrophyPrize = { mana: 50 }
-
-// Rank titles pay once each, the first time the account's peak reaches them.
-// The #1 crown is the prize itself.
-export const RANK_TIER_PRIZES: Record<'super' | 'mega', TrophyPrize> = {
-  super: { membership: proDays(14) },
-  mega: { membership: premiumDays(30) },
-}
 
 /** The prize for one milestone, before any reduction for account standing. */
 export function getMilestonePrize(

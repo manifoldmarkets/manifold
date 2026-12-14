@@ -29,7 +29,6 @@ import {
   TROPHY_TIER_ORDER,
   getLeagueLevel,
   getHeldTrophyTitles,
-  getPeakRankTier,
   getRankThreshold,
   getTopMilestone,
   hasRankPinArt,
@@ -42,16 +41,11 @@ import {
   countClaimedMilestones,
   formatMembershipResult,
   getMilestonePrizesFor,
-  getRankPrizeRewardId,
-  getRankPrizeTierFromRewardId,
-  getRankPrizeTiers,
-  getRankTierPrize,
   getTrophyClaimPrize,
   TROPHY_FREEZE_LIMIT,
   getTrophyFreezeRoom,
   getTrophyPrizeStanding,
   getTrophyRewardMultiplier,
-  isRankPrizeRewardId,
   summarizeMembershipResults,
   toPrizeTotal,
   getTrophyDefinitionsFor,
@@ -83,7 +77,6 @@ import {
 } from './trophies'
 import {
   EMPTY_PRIZE_TOTAL,
-  RANK_TIER_PRIZES,
   applyPrizeStanding,
   getMilestonePrize,
   isEmptyPrizeTotal,
@@ -104,21 +97,6 @@ describe('trophy definitions', () => {
     const ids = TROPHY_DEFINITIONS.map((d) => d.id)
     expect(new Set(ids).size).toBe(ids.length)
     for (const id of ids) expect(id).toMatch(/^[a-z0-9-]+$/)
-  })
-
-  // user_trophy_rewards keeps rank title prizes next to milestone prizes,
-  // under ids with a colon. A milestone id must never look like one.
-  it('have slug-shaped milestone ids that no rank prize id can match', () => {
-    for (const def of TROPHY_DEFINITIONS) {
-      for (const m of def.milestones) {
-        expect([def.id, m.id]).toEqual([
-          def.id,
-          expect.stringMatching(/^[a-z0-9-]+$/),
-        ])
-        expect(isRankPrizeRewardId(m.id)).toBe(false)
-        expect(getRankPrizeTierFromRewardId(m.id)).toBeNull()
-      }
-    }
   })
 
   it('have unique, slug-shaped milestone ids within each trophy', () => {
@@ -266,10 +244,6 @@ describe('nightly ranks', () => {
     })
     expect(getTrophyRankTitle(netWorth, 'mega', 500_000)).toBe('Mega Whale')
     expect(getTrophyRankTitle(netWorth, 'crown', 600_000)).toBe('#1 Whale')
-    expect(
-      getPeakRankTier([{ trophyId: netWorth.id, bestRank: 4 }], netWorth.id)
-    ).toBe('mega')
-    expect(getPeakRankTier([], netWorth.id)).toBeNull()
   })
 
   // Tod, 29 Nov: the top 25 rank whatever tier they're at.
@@ -290,10 +264,6 @@ describe('nightly ranks', () => {
     expect(getTrophyRankTitle(charity, 'crown', 100)).toBe('#1 Entry Holder')
     expect(getTrophyRankTitle(charity, 'super', 99_999.99)).toBe(
       'Super Guardian Angel'
-    )
-    // A prize paid after the holder left the ranks has no score.
-    expect(getTrophyRankTitle(charity, 'super', undefined)).toBe(
-      'Super Charity Giveaways'
     )
     expect(getTrophyRankTitle(charity, 'super', NaN)).toBe(
       'Super Charity Giveaways'
@@ -1347,45 +1317,6 @@ describe('trophy prize standing', () => {
   it('tells paid entitlements from free membership days', () => {
     expect(getPaidEntitlements([paid, free])).toEqual([paid])
     expect(getPaidEntitlements(undefined)).toBeUndefined()
-  })
-})
-
-describe('rank title prizes', () => {
-  it('pays Super to the top 25 and Mega as well to the top 5', () => {
-    expect(getRankPrizeTiers(1)).toEqual(['mega', 'super'])
-    expect(getRankPrizeTiers(5)).toEqual(['mega', 'super'])
-    expect(getRankPrizeTiers(6)).toEqual(['super'])
-    expect(getRankPrizeTiers(25)).toEqual(['super'])
-    for (const rank of [26, 0, -1, 1.5, NaN, Infinity, null, undefined]) {
-      expect(getRankPrizeTiers(rank)).toEqual([])
-    }
-  })
-
-  it('keys each prize under an id no milestone can have', () => {
-    for (const tier of ['super', 'mega'] as const) {
-      const id = getRankPrizeRewardId(tier)
-      expect(id).toBe(`rank:${tier}`)
-      expect(id).not.toMatch(/^[a-z0-9-]+$/)
-      expect(isRankPrizeRewardId(id)).toBe(true)
-      expect(getRankPrizeTierFromRewardId(id)).toBe(tier)
-    }
-    expect(getRankPrizeTierFromRewardId('rank:crown')).toBeNull()
-  })
-
-  it('applies account standing', () => {
-    for (const tier of ['super', 'mega'] as const) {
-      const full = totalPrizes([RANK_TIER_PRIZES[tier]])
-      expect(isEmptyPrizeTotal(full)).toBe(false)
-      expect(getRankTierPrize(tier, getTrophyPrizeStanding('free'))).toEqual(
-        full
-      )
-      expect(
-        getRankTierPrize(tier, getTrophyPrizeStanding('restricted'))
-      ).toEqual(EMPTY_PRIZE_TOTAL)
-      expect(
-        getRankTierPrize(tier, getTrophyPrizeStanding('reduced')).membership
-      ).toEqual([])
-    }
   })
 })
 

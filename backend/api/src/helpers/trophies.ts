@@ -5,7 +5,6 @@ import {
   TrophyPaidPrize,
   getAutomaticClaims,
   getNoPrizeMilestones,
-  isRankPrizeRewardId,
   mergeTrophyClaims,
   starterTrophiesLaunched,
 } from 'common/trophies'
@@ -90,8 +89,7 @@ export async function getShowcasePins(
   return row ? row.pins : null
 }
 
-// Milestones whose prize has been paid. The table also holds rank title
-// prizes, which aren't milestones.
+// Milestones with a payment or a zero-prize receipt.
 export async function getRewardedMilestones(
   pg: SupabaseDirectClient,
   userId: string
@@ -100,9 +98,10 @@ export async function getRewardedMilestones(
     `select trophy_id, milestone_id from user_trophy_rewards where user_id = $1`,
     [userId]
   )
-  return rows
-    .filter((r) => !isRankPrizeRewardId(r.milestone_id))
-    .map((r) => ({ trophyId: r.trophy_id, milestoneId: r.milestone_id }))
+  return rows.map((r) => ({
+    trophyId: r.trophy_id,
+    milestoneId: r.milestone_id,
+  }))
 }
 
 // What each paid milestone gave, for its owner's cards. Rows from before
@@ -129,21 +128,19 @@ export async function getPaidMilestonePrizes(
      where user_id = $1 and mana is not null`,
     [userId]
   )
-  return rows
-    .filter((r) => !isRankPrizeRewardId(r.milestone_id))
-    .map((r) => ({
-      trophyId: r.trophy_id,
-      milestoneId: r.milestone_id,
-      prize: getRecordedPrize({
-        mana: r.mana,
-        freezes: r.freezes,
-        membershipTier: r.membership_tier,
-        membershipDays: r.membership_days,
-        membershipStatus: r.membership_status,
-        membershipOutcome: r.membership_outcome,
-        membershipGrantedMs: r.membership_granted_ms,
-      }),
-    }))
+  return rows.map((r) => ({
+    trophyId: r.trophy_id,
+    milestoneId: r.milestone_id,
+    prize: getRecordedPrize({
+      mana: r.mana,
+      freezes: r.freezes,
+      membershipTier: r.membership_tier,
+      membershipDays: r.membership_days,
+      membershipStatus: r.membership_status,
+      membershipOutcome: r.membership_outcome,
+      membershipGrantedMs: r.membership_granted_ms,
+    }),
+  }))
 }
 
 // The marker commits with the historical claims and zero-prize rows, so a
