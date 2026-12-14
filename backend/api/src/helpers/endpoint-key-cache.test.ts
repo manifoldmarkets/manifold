@@ -70,10 +70,11 @@ it('reads a key from the database once, then from memory', async () => {
 })
 
 it('reads the database again after a minute', async () => {
-  // The cache's clock is performance.now(), which fake timers move forward
-  // only when time is advanced, not when the wall clock is set.
+  // The cache times the minute with performance.now(), not the wall clock:
+  // the wall clock is set back an hour here, and the minute still ends.
   jest.useFakeTimers()
   await lookup('Key key-user-2')
+  jest.setSystemTime(Date.now() - 60 * 60 * 1000)
   jest.advanceTimersByTime(API_KEY_CACHE_TTL_MS)
   jest.mocked(getUnbannedPrivateUserByKey).mockResolvedValue(null)
   await expect(lookup('Key key-user-2')).rejects.toMatchObject({ code: 401 })

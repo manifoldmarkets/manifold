@@ -56,9 +56,14 @@ export const createApiKeyCache = (
     // Keep whichever read started later, and drop nothing else.
     const current = entries.get(hash)
     if (current && current.expiresAt >= expiresAt) return userId
-    if (!current) {
-      // A Map iterates in insertion order and every entry lives about equally
-      // long, so the first entry is the oldest.
+    if (!current && entries.size >= maxEntries) {
+      // Full: first drop every entry whose minute is up. Reads take different
+      // times, so those aren't always the first ones in.
+      const at = now()
+      for (const [h, entry] of entries) {
+        if (entry.expiresAt <= at) entries.delete(h)
+      }
+      // Still full: drop the first ones in (a Map iterates in insertion order).
       while (entries.size >= maxEntries) {
         const oldest = entries.keys().next().value
         if (oldest === undefined) break

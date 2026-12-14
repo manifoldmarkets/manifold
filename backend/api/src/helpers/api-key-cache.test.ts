@@ -119,6 +119,27 @@ it('drops the oldest key when full', async () => {
   expect(lookup).toHaveBeenCalledTimes(3)
 })
 
+it('when full, drops a key whose minute is up before a live one', async () => {
+  const { cache, lookup, advance } = setup({ maxEntries: 2 })
+  const slowRead = deferred()
+  lookup.mockReturnValueOnce(slowRead.promise)
+  // KEY_A's read starts at 0 s and ends at 30 s; KEY_B's runs at 20 s.
+  // KEY_A goes in last but its minute ends first.
+  const a = cache.get(KEY_A)
+  advance(20_000)
+  await cache.get(KEY_B)
+  advance(10_000)
+  slowRead.resolve('a')
+  await a
+  expect(cache.size()).toBe(2)
+  // At 60 s KEY_A's minute is up; KEY_B's runs to 80 s.
+  advance(30_000)
+  await cache.get(KEY_C)
+  expect(lookup).toHaveBeenCalledTimes(3)
+  await cache.get(KEY_B)
+  expect(lookup).toHaveBeenCalledTimes(3)
+})
+
 it('drops nothing else when two requests for one key read at once', async () => {
   const { cache, lookup } = setup({ maxEntries: 2 })
   await cache.get(KEY_A)
