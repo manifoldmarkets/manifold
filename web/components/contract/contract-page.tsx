@@ -762,7 +762,8 @@ const useBetData = (props: {
       : newBetsWithoutRedemptions.length)
   const bets = useMemo(
     () => uniqBy(isNumber ? newBets : newBetsWithoutRedemptions, 'id'),
-    [newBets.length]
+    // Not only the count: a read after the user's trade can update an order.
+    [newBets, isNumber]
   )
   const yourNewBets = newBets.filter((bet) => userId && bet.userId === userId)
 

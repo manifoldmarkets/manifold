@@ -3,7 +3,7 @@ import {
   useWebsocketPrivateUser as useWebsocketPrivateUserCommon,
   useWebsocketUser as useWebsocketUserCommon,
 } from 'client-common/hooks/use-websocket-user'
-import { PrivateUser } from 'common/user'
+import { PrivateUser, User } from 'common/user'
 import { useContext, useEffect, useState } from 'react'
 import { AuthContext } from 'web/components/auth-context'
 import { api } from 'web/lib/api/api'
@@ -29,14 +29,17 @@ export const useIsAuthorized = () => {
 
 export const useWebsocketUser = (
   userId: string | undefined,
-  pollMembership = false
+  pollMembership = false,
+  // Called with the user after each full read (see useWebsocketUserCommon).
+  onRead?: (user: User) => void
 ) => {
   const isPageVisible = useIsPageVisible()
   return useWebsocketUserCommon(
     userId,
     isPageVisible,
     (id) => api('user/by-id/:id', { id }),
-    pollMembership
+    pollMembership,
+    onRead
   )
 }
 
