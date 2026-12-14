@@ -11,7 +11,7 @@ import { TIER_ITEMS } from './tier-items'
 import {
   membershipChangeCredit,
   MembershipGrantView,
-  purchaseGrantMessage,
+  formatMembershipDate,
 } from 'common/membership-grants'
 import { UserEntitlement } from 'common/shop/types'
 
@@ -21,7 +21,7 @@ export function PurchaseConfirmation({
   daysRemaining,
   currentEntitlement,
   grantView,
-  lockMessage,
+  updatedPrice,
   loading,
   onConfirm,
   onCancel,
@@ -31,9 +31,9 @@ export function PurchaseConfirmation({
   daysRemaining: number // for display only
   currentEntitlement: UserEntitlement | null
   grantView?: MembershipGrantView
-  lockMessage?: string
+  updatedPrice?: number
   loading: boolean
-  onConfirm: () => void
+  onConfirm: (expectedPrice: number) => void
   onCancel: () => void
 }) {
   const tierConfig = SUPPORTER_TIERS[tier]
@@ -43,37 +43,40 @@ export function PurchaseConfirmation({
     currentTier && !canUpgradeTo(currentTier, tier) && currentTier !== tier
   const isSameTierRenewal = currentTier === tier
 
-  if (lockMessage)
-    return (
-      <Col className="bg-canvas-0 max-w-md gap-4 rounded-xl p-6">
-        <p>{lockMessage}</p>
-        <Button color="gray-outline" onClick={onCancel}>
-          Close
-        </Button>
-      </Col>
-    )
-
-  // Calculate credit from remaining time (matches backend - uses fractional days)
-  const tierChangeCredit = membershipChangeCredit(
-    currentEntitlement,
-    item.id,
-    Date.now()
-  )
-  const finalPrice = Math.max(0, item.price - tierChangeCredit)
-  const waitingDays = purchaseGrantMessage(grantView, tier)
-
+  const tierChangeCredit =
+    updatedPrice === undefined
+      ? membershipChangeCredit(currentEntitlement, item.id, Date.now())
+      : Math.max(0, item.price - updatedPrice)
+  const finalPrice = updatedPrice ?? Math.max(0, item.price - tierChangeCredit)
+  const active = grantView?.active
+  const freeTier = active && SUPPORTER_TIERS[active.tier].name
+  const waitingDays =
+    grantView?.startsDisabled && (active || grantView.banked.length)
+      ? 'Your free days stay saved and will be added later.'
+      : active
+      ? `You're on free ${freeTier} days until ${formatMembershipDate(
+          active.endsTime
+        )}. ${tierConfig.name} starts now. We'll add your remaining free days.`
+      : grantView?.banked.length
+      ? 'Your free days will be added to this membership.'
+      : null
   return (
     <Col className="bg-canvas-0 max-w-md rounded-xl p-6">
       <h2 className="mb-2 text-xl font-bold">Confirm Purchase</h2>
+
+      {updatedPrice !== undefined && (
+        <p role="alert" className="text-ink-700 mb-4 text-sm">
+          The price changed. Check it and confirm again.
+        </p>
+      )}
 
       {/* Same-tier renewal - show time stacking info */}
       {isSameTierRenewal && daysRemaining > 0 ? (
         <>
           <p className="text-ink-600 mb-4">
-            You're about to renew <strong>{tierConfig.name} Supporter</strong>{' '}
-            for{' '}
+            You're about to renew <strong>{tierConfig.name}</strong> for{' '}
             <span className="font-semibold text-amber-600">
-              {formatMoney(item.price)}
+              {formatMoney(finalPrice)}
             </span>
           </p>
           <div className="mb-4 rounded-lg bg-blue-50 p-3 text-sm text-blue-800 dark:bg-blue-900/20 dark:text-blue-200">
@@ -82,7 +85,12 @@ export function PurchaseConfirmation({
             </div>
             <div className="mt-1">
               {daysRemaining} days remaining + 30 days ={' '}
-              <span className="font-bold">{daysRemaining + 30} days total</span>
+              <span className="font-bold">
+                {daysRemaining + 30} days
+                {waitingDays && !grantView?.startsDisabled
+                  ? ' plus your free days'
+                  : ' total'}
+              </span>
             </div>
           </div>
         </>
@@ -90,8 +98,7 @@ export function PurchaseConfirmation({
         /* Downgrade - simplified view */
         <>
           <p className="text-ink-600 mb-2">
-            You're about to downgrade to{' '}
-            <strong>{tierConfig.name} Supporter</strong>
+            You're about to downgrade to <strong>{tierConfig.name}</strong>
           </p>
           <div className="mb-4 rounded-lg bg-amber-50 p-3 dark:bg-amber-900/20">
             <div className="space-y-1 text-sm">
@@ -124,8 +131,7 @@ export function PurchaseConfirmation({
         /* Upgrade with credit */
         <>
           <p className="text-ink-600 mb-2">
-            You're about to upgrade to{' '}
-            <strong>{tierConfig.name} Supporter</strong>
+            You're about to upgrade to <strong>{tierConfig.name}</strong>
           </p>
           <div className="mb-4 rounded-lg bg-green-50 p-3 dark:bg-green-900/20">
             <div className="space-y-1 text-sm">
@@ -156,9 +162,9 @@ export function PurchaseConfirmation({
         <p className="text-ink-600 mb-4">
           You're about to{' '}
           {isUpgrade ? 'upgrade to' : isDowngrade ? 'downgrade to' : 'purchase'}{' '}
-          <strong>{tierConfig.name} Supporter</strong> for{' '}
+          <strong>{tierConfig.name}</strong> for{' '}
           <span className="font-semibold text-amber-600">
-            {formatMoney(item.price)}
+            {formatMoney(finalPrice)}
           </span>
         </p>
       )}
@@ -179,7 +185,7 @@ export function PurchaseConfirmation({
               : 'gray-outline'
           }
           loading={loading}
-          onClick={onConfirm}
+          onClick={() => onConfirm(finalPrice)}
         >
           {isSameTierRenewal
             ? 'Renew'

@@ -1,6 +1,7 @@
 import { SUPPORTER_TIERS } from 'common/supporter-config'
 import { GrantTransitionMode } from 'common/membership-grants'
 import { UserEntitlement } from 'common/shop/types'
+import { recordMembershipPayment } from './membership-payments'
 import { getOrStartMembershipGrant } from './membership-grant-start'
 import {
   ExpiryNoticeDelivery,
@@ -43,9 +44,7 @@ type StartedGrant = {
   notice: ExpiryNoticeDelivery
 }
 
-export type MembershipRenewal =
-  | (PaidRenewal & { grant?: StartedGrant })
-  | { type: 'grant-started'; userId: string; grant: StartedGrant }
+export type MembershipRenewal = PaidRenewal & { grant?: StartedGrant }
 
 // The scan and grant restoration both own a retried SERIALIZABLE transaction.
 // Re-check the live row at the transition instant before charging it.
@@ -79,7 +78,6 @@ export async function renewDueMembership(
       tx,
       userId,
       now,
-      originalExpiresTime,
       deferredNotices
     )
     if (!grant) return
@@ -91,8 +89,6 @@ export async function renewDueMembership(
       notice: grant.notice,
     }
   }
-  const grant = await startBankedGrant()
-  if (grant) return { type: 'grant-started', userId, grant }
   if (!Number.isFinite(due.balance))
     throw new Error(`Invalid balance for ${userId}`)
   const balanceUpdates: UserUpdate[] = []
@@ -112,7 +108,7 @@ export async function renewDueMembership(
     return { ...result, type: 'cancelled', grant: await startBankedGrant() }
   }
 
-  await runTxnOutsideBetQueue(
+  const txn = await runTxnOutsideBetQueue(
     tx,
     {
       category: 'MEMBERSHIP_PAYMENT',
@@ -133,20 +129,27 @@ export async function renewDueMembership(
     'update user_entitlements set expires_time = $3 where user_id = $1 and entitlement_id = $2',
     [userId, entitlementId, new Date(newExpiresTime)]
   )
+  await recordMembershipPayment(tx, {
+    userId,
+    entitlementId,
+    kind: 'renewal',
+    amount: tier.price,
+    periodStart: new Date(now),
+    periodEnd: new Date(newExpiresTime),
+    externalId: txn.id,
+  })
   return { ...result, type: 'renewed', newExpiresTime }
 }
 
 export function broadcastMembershipRenewal(renewal: MembershipRenewal) {
   broadcastShopUserState(renewal.userId, {
-    balanceUpdates:
-      renewal.type === 'grant-started' ? [] : renewal.balanceUpdates,
+    balanceUpdates: renewal.balanceUpdates,
     entitlements: renewal.grant?.entitlements,
   })
 }
 
 export async function notifyMembershipRenewal(renewal: MembershipRenewal) {
   if (renewal.grant) await publishExpiryNotice(renewal.grant.notice)
-  if (renewal.type === 'grant-started') return
   try {
     await createMembershipNotification(renewal)
   } catch (error) {

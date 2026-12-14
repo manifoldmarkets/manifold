@@ -5,10 +5,11 @@ import {
   MAX_FREE_MEMBERSHIP_HELD_MS,
   MembershipGrant,
   membershipChangeCredit,
+  membershipExtensionMs,
+  membershipExtensionMessage,
   planGrantEnd,
   planGrantStart,
   planGrantTransition,
-  purchaseGrantMessage,
 } from './membership-grants'
 import { SUPPORTER_TIERS, SupporterTier, TIER_ORDER } from './supporter-config'
 import { DAY_MS, HOUR_MS } from './util/time'
@@ -19,6 +20,7 @@ const grant = (props: Partial<MembershipGrant> = {}): MembershipGrant => ({
   userId: 'member',
   tier: 'plus',
   durationMs: 3 * DAY_MS,
+  grantedMs: 3 * DAY_MS,
   source: 'trophy',
   sourceId: 'net-worth/whale',
   status: 'banked',
@@ -26,6 +28,11 @@ const grant = (props: Partial<MembershipGrant> = {}): MembershipGrant => ({
   startedTime: null,
   endsTime: null,
   endedTime: null,
+  appliedTime: null,
+  appliedTier: null,
+  appliedMs: null,
+  appliedFrom: null,
+  appliedTo: null,
   pausedPaid: null,
   note: null,
   ...props,
@@ -49,11 +56,134 @@ function activate(
     status: 'active',
     startedTime: now,
     endsTime: start.newRow.expiresTime!,
-    pausedPaid: start.pausedPaid,
+    pausedPaid: start.grant.pausedPaid,
   }
 }
 
+// These rows pre-date paid-first grants. New starts never snapshot paid time.
+function legacyStart(
+  paid: GrantSupporterRow,
+  grants: MembershipGrant[],
+  now: number
+) {
+  const start = planGrantStart(null, grants, now)!
+  start.newRow.grantedTime = paid.grantedTime
+  const pausedPaid = {
+    rail: 'mana' as const,
+    tier: TIER_ORDER.find((t) => SUPPORTER_TIERS[t].id === paid.entitlementId)!,
+    remainingMs: paid.expiresTime! - now,
+    grantedTime: paid.grantedTime,
+    autoRenew: paid.autoRenew,
+    enabled: paid.enabled,
+  }
+  return { ...start, pausedPaid, grant: { ...start.grant, pausedPaid } }
+}
+
+describe('paid membership extensions', () => {
+  it.each([
+    ['basic', 'basic', 20],
+    ['basic', 'plus', 4],
+    ['basic', 'premium', 1],
+    ['plus', 'basic', 100],
+    ['plus', 'plus', 20],
+    ['plus', 'premium', 5],
+    ['premium', 'basic', 400],
+    ['premium', 'plus', 80],
+    ['premium', 'premium', 20],
+  ] as const)('converts 20 days of %s into %s', (tier, target, days) => {
+    expect(membershipExtensionMs(20 * DAY_MS, tier, target)).toBe(days * DAY_MS)
+  })
+
+  it('floors once per grant, preserving exact safe quotients', () => {
+    expect(membershipExtensionMs(24 * DAY_MS, 'basic', 'plus')).toBe(
+      4.8 * DAY_MS
+    )
+    expect(membershipExtensionMs(19, 'basic', 'premium')).toBe(0)
+    expect(membershipExtensionMs(39, 'basic', 'premium')).toBe(1)
+    const max = Number.MAX_SAFE_INTEGER
+    expect(membershipExtensionMs(max, 'premium', 'premium')).toBe(max)
+    expect(membershipExtensionMs(max, 'basic', 'plus')).toBe(1801439850948198)
+    expect(() => membershipExtensionMs(max, 'premium', 'basic')).toThrow()
+  })
+
+  it.each([NaN, Infinity, -Infinity, 0, -1, 1.2, Number.MAX_SAFE_INTEGER + 1])(
+    'rejects invalid duration %p',
+    (ms) => {
+      expect(() => membershipExtensionMs(ms, 'basic', 'plus')).toThrow()
+    }
+  )
+
+  it('credits exactly M400 for 24 Plus days converted to 4.8 Pro days', () => {
+    const converted = membershipExtensionMs(24 * DAY_MS, 'basic', 'plus')
+    expect(
+      membershipChangeCredit(row('plus', converted), 'supporter-premium', now)
+    ).toBe(400)
+  })
+
+  it.each([now - DAY_MS, now])(
+    'says renewal is still due at expiry %i',
+    (expiry) => {
+      expect(
+        membershipExtensionMessage(
+          [{ tier: 'plus', durationMs: DAY_MS, appliedMs: DAY_MS }],
+          'plus',
+          expiry,
+          true,
+          now
+        )
+      ).toBe(
+        '1 free day added to your Pro membership. It is still due to renew.'
+      )
+    }
+  )
+
+  it('describes the added days and the new Pacific date', () => {
+    const end = Date.UTC(2027, 0, 13, 3)
+    expect(
+      membershipExtensionMessage(
+        [{ tier: 'plus', durationMs: 14 * DAY_MS, appliedMs: 14 * DAY_MS }],
+        'plus',
+        end,
+        true,
+        now
+      )
+    ).toBe('14 free days added to your Pro membership. It now renews Jan 12.')
+    expect(
+      membershipExtensionMessage(
+        [{ tier: 'plus', durationMs: 3 * DAY_MS, appliedMs: 15 * DAY_MS }],
+        'basic',
+        end,
+        false
+      )
+    ).toBe(
+      '3 free Pro days added as 15 Plus days. Your Plus membership now ends Jan 12.'
+    )
+  })
+})
+
 describe('membership grant transitions', () => {
+  it('never starts a free row over a current or renewing paid tier', () => {
+    for (const tier of TIER_ORDER)
+      for (const paid of TIER_ORDER) {
+        const grants = [grant({ tier })]
+        for (const current of [
+          row(paid, 1, false),
+          row(paid, 0),
+          row(paid, -50 * HOUR_MS),
+        ]) {
+          expect(planGrantStart(current, grants, now)).toBeNull()
+          expect(
+            getMembershipGrantView(current, grants, now).banked[0].reason
+          ).toBe('Waiting to be added to your membership.')
+        }
+        const start = planGrantStart(row(paid, 0, false), grants, now)!
+        expect(start.grant.tier).toBe(tier)
+        expect(start).not.toHaveProperty('pausedPaid')
+        expect(planGrantEnd(activate(start), now + 3 * DAY_MS)).toEqual({
+          newRow: null,
+        })
+      }
+  })
   it('conserves paid milliseconds and credit across tier pairs, cancellations and scheduler delays', () => {
     let seed = 12345
     const random = () => (seed = (Math.imul(1664525, seed) + 1013904223) >>> 0)
@@ -74,18 +204,7 @@ describe('membership grant transitions', () => {
             tier,
             durationMs: (random() % MAX_FREE_MEMBERSHIP_HELD_MS) + 1,
           })
-          const start = planGrantStart(paid, [banked], now)
-          const hasAccess =
-            paid.enabled &&
-            (remaining > 0 || (paid.autoRenew && remaining > -25 * HOUR_MS))
-          if (
-            hasAccess &&
-            SUPPORTER_TIERS[oldTier].order > SUPPORTER_TIERS[tier].order
-          ) {
-            expect(start).toBeNull()
-            continue
-          }
-          if (!start) throw new Error('Expected eligible grant')
+          const start = legacyStart(paid, [banked], now)
           const active = activate(start)
           expect(start.newRow).toMatchObject({
             expiresTime: now + banked.durationMs,
@@ -129,7 +248,7 @@ describe('membership grant transitions', () => {
     const paid = row('plus', 1.5 * DAY_MS)
     expect(membershipChangeCredit(paid, 'supporter-premium', now)).toBe(125)
     expect(membershipChangeCredit(paid, 'supporter-plus', now)).toBe(0)
-    const start = planGrantStart(paid, [grant()], now)!
+    const start = planGrantStart(null, [grant()], now)!
     expect(membershipChangeCredit(start.newRow, 'supporter-premium', now)).toBe(
       0
     )
@@ -149,7 +268,7 @@ describe('membership grant transitions', () => {
   it('previews a pending renewal and restores exactly one millisecond of grace', () => {
     const grace = row('premium', -25 * HOUR_MS + 1)
     expect(planGrantStart(grace, [grant()], now)).toBeNull()
-    const start = planGrantStart(grace, [grant({ tier: 'premium' })], now)!
+    const start = legacyStart(grace, [grant({ tier: 'premium' })], now)
     const active = activate(start)
     expect(getMembershipGrantView(start.newRow, [active], now).next).toEqual({
       kind: 'renewal',
@@ -162,10 +281,10 @@ describe('membership grant transitions', () => {
     })
   })
 
-  it('allows a lower grant after grace and restores the outstanding higher-tier renewal', () => {
+  it('ends a legacy grant after grace and restores the outstanding higher-tier renewal', () => {
     for (const overdue of [-25 * HOUR_MS, -50 * HOUR_MS]) {
       const paid = row('premium', overdue)
-      const start = planGrantStart(paid, [grant({ tier: 'basic' })], now)!
+      const start = legacyStart(paid, [grant({ tier: 'basic' })], now)
       expect(start.pausedPaid).toMatchObject({
         tier: 'premium',
         remainingMs: overdue,
@@ -189,7 +308,7 @@ describe('membership grant transitions', () => {
     'preserves a disabled renewing row with %i ms remaining',
     (remaining) => {
       const paid = { ...row('premium', remaining), enabled: false }
-      const start = planGrantStart(paid, [grant({ tier: 'basic' })], now)!
+      const start = legacyStart(paid, [grant({ tier: 'basic' })], now)
       const active = activate(start)
       expect(getMembershipGrantView(start.newRow, [active], now).next).toEqual(
         remaining <= 0 ? { kind: 'renewal', tier: 'premium' } : null
@@ -205,7 +324,7 @@ describe('membership grant transitions', () => {
     'restores a lapsed non-renewing row at its original expiry (%i ms from start)',
     (remaining) => {
       const lapsed = row('premium', remaining, false)
-      const start = planGrantStart(lapsed, [grant()], now)!
+      const start = legacyStart(lapsed, [grant()], now)
       const active = activate(start)
       expect(start.pausedPaid).toMatchObject({
         tier: 'premium',
@@ -222,53 +341,38 @@ describe('membership grant transitions', () => {
     }
   )
 
-  it('hands the paid snapshot directly to the next eligible grant and respects cancellation while paused', () => {
-    const start = planGrantStart(
-      row('plus', 123456),
-      [grant({ tier: 'premium' })],
-      now
-    )!
+  it('restores a legacy paid snapshot before even a higher free tier', () => {
+    const start = legacyStart(row('plus', 123456), [grant()], now)
     const active = activate(start)
-    active.pausedPaid = { ...active.pausedPaid!, autoRenew: false }
-    const next = grant({ id: '2', tier: 'plus' })
+    active.pausedPaid!.autoRenew = false
     const end = active.endsTime! + 604321
-    const again = planGrantTransition(
+    const transition = planGrantTransition(
       start.newRow,
-      [active, next, grant({ id: '3', tier: 'basic' })],
+      [active, grant({ id: '2', tier: 'premium' })],
       end
-    ).start!
-    expect(again.grant.id).toBe(next.id)
-    expect(again.pausedPaid).toEqual(active.pausedPaid)
-    expect(again.newRow.expiresTime).toBe(end + next.durationMs)
-    expect(
-      planGrantEnd(activate(again), again.newRow.expiresTime!)?.newRow
-    ).toEqual({
-      ...row('plus', 0, false),
-      expiresTime: again.newRow.expiresTime! + 123456,
+    )
+    expect(transition.start).toBeNull()
+    expect(transition.restored).toMatchObject({
+      autoRenew: false,
+      expiresTime: end + 123456,
     })
-    expect(
-      planGrantTransition(
-        start.newRow,
-        [active, grant({ tier: 'basic', id: '3' })],
-        end
-      ).start
-    ).toBeNull()
   })
 
   it('shows active, waiting paid and banked time without exposing private notes', () => {
-    const start = planGrantStart(
-      row('basic', DAY_MS + 1, false),
-      [grant()],
-      now
-    )!
+    const start = legacyStart(row('basic', DAY_MS + 1, false), [grant()], now)!
     const view = getMembershipGrantView(
       start.newRow,
       [activate(start), grant({ id: '2' })],
       now
     )
-    expect(view.isLocked).toBe(true)
-    expect(view.paid).toEqual({ tier: 'basic', daysLeft: 2, autoRenew: false })
-    expect(view.next).toEqual({ kind: 'free', tier: 'plus' })
+    expect(view.paid).toEqual({
+      tier: 'basic',
+      daysLeft: 2,
+      remainingMs: DAY_MS + 1,
+      checkoutExpiresTime: now + DAY_MS + 1,
+      autoRenew: false,
+    })
+    expect(view.next).toEqual({ kind: 'paid', tier: 'basic' })
     expect(view.active).toEqual({
       id: start.grant.id,
       tier: 'plus',
@@ -282,7 +386,7 @@ describe('membership grant transitions', () => {
     expect(
       getMembershipGrantView(row('premium', DAY_MS), [grant()], now).banked[0]
         .reason
-    ).toContain('Pro or lower')
+    ).toBe('Waiting to be added to your membership.')
   })
 
   it('keeps a grant banked behind a membership with no end date', () => {
@@ -296,33 +400,7 @@ describe('membership grant transitions', () => {
     expect(
       getMembershipGrantView(permanent, [grant({ tier: 'premium' })], now)
         .banked[0].reason
-    ).toBe('Starts when your current membership ends.')
-  })
-
-  it('previews only free days unlocked by the purchase, highest tier first', () => {
-    const premium = row('premium', DAY_MS)
-    const banked = [
-      grant({ tier: 'basic' }),
-      grant({ id: '2', durationMs: 1.5 * DAY_MS }),
-      grant({ id: '3', durationMs: DAY_MS }),
-    ]
-    const view = getMembershipGrantView(premium, banked, now)
-    expect(purchaseGrantMessage(view, 'basic')).toBe(
-      "You have 2.5 free Pro days waiting; they'll start first and this purchase will wait behind them."
-    )
-    expect(purchaseGrantMessage(view, 'plus')).toBe(
-      purchaseGrantMessage(view, 'basic')
-    )
-    expect(purchaseGrantMessage(view, 'premium')).toBeUndefined()
-    expect(
-      purchaseGrantMessage(getMembershipGrantView(null, banked, now), 'basic')
-    ).toBeUndefined()
-    expect(
-      purchaseGrantMessage(
-        getMembershipGrantView(premium, banked, now, true),
-        'basic'
-      )
-    ).toBeUndefined()
+    ).toBe('Your membership has no end date.')
   })
 
   it('rejects a ledger/row ownership mismatch before writing', () => {
@@ -380,7 +458,7 @@ describe('membership holding cap', () => {
   it.each([Infinity, NaN, -Infinity])(
     'rejects non-finite expiry and paid remainder %p',
     (invalid) => {
-      const started = planGrantStart(row('basic', DAY_MS), [grant()], now)!
+      const started = legacyStart(row('basic', DAY_MS), [grant()], now)
       const active = activate(started)
       expect(() =>
         capGrantDuration(1, [{ ...active, endsTime: invalid }], now)

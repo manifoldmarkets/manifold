@@ -5,7 +5,10 @@ import {
   ChevronRightIcon,
 } from '@heroicons/react/solid'
 import { DAY_MS } from 'common/util/time'
-import { formatMembershipDate } from 'common/membership-grants'
+import {
+  formatMembershipDate,
+  formatMembershipDay,
+} from 'common/membership-grants'
 import {
   SHOP_ITEMS,
   ShopItem,
@@ -100,6 +103,11 @@ import { useUser } from 'web/hooks/use-user'
 import { useAdminOrMod } from 'web/hooks/use-admin'
 import { useOptimisticEntitlements } from 'web/hooks/use-optimistic-entitlements'
 import { api, APIError } from 'web/lib/api/api'
+import {
+  getChangedPrice,
+  useMembershipConfirmation,
+  usePurchaseQuote,
+} from 'web/components/shop/use-purchase-quote'
 import { getUserSafe } from 'web/lib/supabase/users'
 import Custom404 from './404'
 import {
@@ -121,49 +129,15 @@ import {
   promoStatSizeClass,
 } from 'web/components/shop/giveaway-promo-card'
 import { NewBadge } from 'web/components/shop/new-badge'
-import { useMembershipGrants } from 'web/components/shop/supporter/membership-grants'
+import {
+  paidMembershipAtCheckout,
+  useMembershipGrants,
+} from 'web/components/shop/supporter/membership-grants'
 import { useAPIGetter } from 'web/hooks/use-api-getter'
 import { useStoreReviewNudge } from 'web/hooks/use-store-review-nudge'
 import { useActiveHolidaySale } from 'web/hooks/use-holiday-sale'
 import { getAnimationLocationText } from 'common/shop/display-config'
 import { getTotalPrizePool } from 'common/sweepstakes'
-
-function getChangedPrice(error: unknown, field: 'price' | 'total' = 'price') {
-  if (!(error instanceof APIError) || error.code !== 409) return
-  const { details } = error
-  if (!details || typeof details !== 'object') return
-  const price =
-    field === 'price' && 'price' in details
-      ? details.price
-      : 'total' in details
-      ? details.total
-      : undefined
-  if (typeof price === 'number' && Number.isFinite(price) && price >= 0)
-    return price
-}
-
-function usePurchaseQuote(liveAmount: number) {
-  const [quote, setQuote] = useState<{ amount: number; repriced?: boolean }>()
-
-  const applyPriceChange = (error: unknown) => {
-    const amount = getChangedPrice(error)
-    if (amount === undefined) return false
-    // A late response belongs only to the quote that was submitted.
-    setQuote((current) =>
-      current && current === quote ? { amount, repriced: true } : current
-    )
-    return true
-  }
-
-  return {
-    open: !!quote,
-    amount: quote?.amount ?? liveAmount,
-    repriced: quote?.repriced,
-    capture: (amount = liveAmount) => setQuote({ amount }),
-    close: () => setQuote(undefined),
-    applyPriceChange,
-  }
-}
 
 async function showPurchaseError(
   error: unknown,
@@ -2298,10 +2272,7 @@ function SupporterCard(props: {
     : 0
   const isAutoRenewing = supporterEntitlement?.autoRenew ?? false
   const renewalDate = supporterEntitlement?.expiresTime
-    ? new Date(supporterEntitlement.expiresTime).toLocaleDateString(undefined, {
-        month: 'short',
-        day: 'numeric',
-      })
+    ? formatMembershipDay(supporterEntitlement.expiresTime)
     : null
 
   const tierPrices = {
@@ -2631,8 +2602,8 @@ function SupporterModal(props: {
   const [purchasing, setPurchasing] = useState<string | null>(null)
   const [showCelebration, setShowCelebration] = useState(false)
   const [purchasedTier, setPurchasedTier] = useState<SupporterTier | null>(null)
-  const [confirmingPurchase, setConfirmingPurchase] =
-    useState<SupporterTier | null>(null)
+  const confirmation = useMembershipConfirmation()
+  const confirmingPurchase = confirmation.quote?.tier
   const [confirmingCancel, setConfirmingCancel] = useState(false)
   const [cancelling, setCancelling] = useState(false)
   const [hoveredTier, setHoveredTier] = useState<SupporterTier | null>(null)
@@ -2654,28 +2625,34 @@ function SupporterModal(props: {
   const currentEntitlement = getSupporterEnt(entitlements)
   const isSupporter = currentTier !== null
 
-  const daysRemaining = currentEntitlement?.expiresTime
+  const checkout = paidMembershipAtCheckout(
+    currentTier,
+    currentEntitlement,
+    grants.view
+  )
+  const daysRemaining = checkout.currentEntitlement?.expiresTime
     ? Math.max(
         0,
-        Math.ceil((currentEntitlement.expiresTime - Date.now()) / DAY_MS)
+        Math.ceil(
+          (checkout.currentEntitlement.expiresTime - Date.now()) / DAY_MS
+        )
       )
     : 0
   const isAutoRenewing = currentEntitlement?.autoRenew ?? false
   const renewalDate = currentEntitlement?.expiresTime
-    ? new Date(currentEntitlement.expiresTime).toLocaleDateString(undefined, {
-        month: 'short',
-        day: 'numeric',
-      })
+    ? formatMembershipDay(currentEntitlement.expiresTime)
     : null
 
-  const handlePurchase = async (tier: SupporterTier) => {
+  const handlePurchase = async (tier: SupporterTier, expectedPrice: number) => {
     if (!user) return
     const item = TIER_ITEMS[tier]
     setPurchasing(item.id)
     try {
-      // Memberships get no discount; the only drift is upgrade credit
-      // shrinking by the second, so no price ceiling here.
-      const result = await api('shop-purchase', { itemId: item.id })
+      const result = await api('shop-purchase', {
+        itemId: item.id,
+        expectedPrice,
+      })
+      confirmation.close()
       // Update parent state with new entitlements for immediate UI update
       if (onPurchaseComplete) {
         onPurchaseComplete(item.id, result.entitlements)
@@ -2683,7 +2660,14 @@ function SupporterModal(props: {
       setPurchasedTier(tier)
       setShowCelebration(true)
       toast.success('Thank you for your support!')
+      await grants.refresh()
     } catch (e) {
+      if (confirmation.applyPriceChange(e)) {
+        await grants.refresh()
+        await getUserSafe(user.id).catch(console.error)
+        return
+      }
+      confirmation.close()
       await showPurchaseError(e, 'Failed to purchase', user.id)
     } finally {
       setPurchasing(null)
@@ -2951,14 +2935,13 @@ function SupporterModal(props: {
           {activeTier && (
             <SubscribeButton
               tier={activeTier}
-              currentTier={currentTier}
+              {...checkout}
               effectiveBalance={effectiveBalance}
               loading={purchasing === TIER_ITEMS[activeTier].id || cancelling}
               disabled={!user || !!purchasing || cancelling}
               entitlements={entitlements}
-              currentEntitlement={currentEntitlement}
-              isAutoRenewing={isAutoRenewing}
-              onClick={() => setConfirmingPurchase(activeTier)}
+              isAutoRenewing={checkout.currentEntitlement?.autoRenew}
+              onClick={() => confirmation.open(activeTier)}
               onCancelClick={() => setConfirmingCancel(true)}
             />
           )}
@@ -2982,22 +2965,20 @@ function SupporterModal(props: {
       {/* Purchase Confirmation Modal */}
       <Modal
         open={!!confirmingPurchase}
-        setOpen={(open) => !open && setConfirmingPurchase(null)}
+        setOpen={(open) => !open && confirmation.close()}
       >
         {confirmingPurchase && (
           <PurchaseConfirmation
             tier={confirmingPurchase}
-            currentTier={currentTier}
+            {...checkout}
             daysRemaining={daysRemaining}
-            currentEntitlement={currentEntitlement}
             loading={purchasing === TIER_ITEMS[confirmingPurchase].id}
             grantView={grants.view}
-            lockMessage={grants.lockMessage}
-            onConfirm={() => {
-              handlePurchase(confirmingPurchase)
-              setConfirmingPurchase(null)
-            }}
-            onCancel={() => setConfirmingPurchase(null)}
+            updatedPrice={confirmation.quote?.updatedPrice}
+            onConfirm={(expectedPrice) =>
+              handlePurchase(confirmingPurchase, expectedPrice)
+            }
+            onCancel={confirmation.close}
           />
         )}
       </Modal>

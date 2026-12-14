@@ -1,10 +1,13 @@
 import { useEffect } from 'react'
 import { uniq } from 'lodash'
+
+import { UserEntitlement } from 'common/shop/types'
 import { useEvent } from 'client-common/hooks/use-event'
 import {
   formatMembershipDate,
+  formatMembershipDay,
+  formatMembershipDays,
   MembershipGrantView,
-  membershipGrantLockMessage,
   nextMembershipMessage,
 } from 'common/membership-grants'
 import {
@@ -13,6 +16,7 @@ import {
   TIER_ORDER,
 } from 'common/supporter-config'
 import { User } from 'common/user'
+import { DAY_MS } from 'common/util/time'
 import { Button } from 'web/components/buttons/button'
 import { getUserSafe } from 'web/lib/supabase/users'
 import { useAPIGetter } from 'web/hooks/use-api-getter'
@@ -67,10 +71,30 @@ export function useMembershipGrants(user: User | null | undefined) {
     return () => clearInterval(timer)
   }, [poll, refreshView, refreshEntitlements])
 
-  const lockMessage = active
-    ? membershipGrantLockMessage(active.tier, active.endsTime, view?.next)
-    : undefined
-  return { view, active, lockMessage, refresh: refreshView }
+  return { view, active, refresh: refreshView }
+}
+
+// Only legacy grants have a paid row to restore at checkout.
+export function paidMembershipAtCheckout(
+  currentTier: SupporterTier | null,
+  currentEntitlement: UserEntitlement | null,
+  view?: MembershipGrantView
+) {
+  if (!view?.active && currentEntitlement?.metadata?.membershipGrantId == null)
+    return { currentTier, currentEntitlement }
+  const paid = view?.paid
+  if (!paid || !currentEntitlement || paid.checkoutExpiresTime <= Date.now())
+    return { currentTier: null, currentEntitlement: null }
+  return {
+    currentTier: paid.tier,
+    currentEntitlement: {
+      ...currentEntitlement,
+      entitlementId: SUPPORTER_TIERS[paid.tier].id,
+      expiresTime: paid.checkoutExpiresTime,
+      autoRenew: paid.autoRenew,
+      metadata: undefined,
+    },
+  }
 }
 
 export function MembershipGrantsPanel({
@@ -82,7 +106,11 @@ export function MembershipGrantsPanel({
   cancelling: boolean
   turnOffRenewal: () => void
 }) {
-  if (!view || (!view.active && !view.banked.length)) return null
+  if (
+    !view ||
+    (!view.active && !view.banked.length && !view.recentAdditions?.length)
+  )
+    return null
   const { active, paid } = view
   const banked = groupBankedDays(view.banked)
   // One shared reason is said once, under the list.
@@ -142,6 +170,25 @@ export function MembershipGrantsPanel({
           {sharedReason && <p className="text-ink-500">{sharedReason}</p>}
         </div>
       )}
+      {!!view.recentAdditions?.length && (
+        <div>
+          <h3 className="font-semibold">Recent additions</h3>
+          <ul>
+            {view.recentAdditions.map(
+              ({ id, appliedTier, appliedMs, appliedTime }) => {
+                const name = SUPPORTER_TIERS[appliedTier].name
+                return (
+                  <li key={id}>
+                    Added to your {name} membership:{' '}
+                    {formatMembershipDays(appliedMs, name)},{' '}
+                    {formatMembershipDay(appliedTime)}
+                  </li>
+                )
+              }
+            )}
+          </ul>
+        </div>
+      )}
     </section>
   )
 }
@@ -159,6 +206,4 @@ function groupBankedDays(banked: MembershipGrantView['banked']) {
 }
 
 const formatDays = (days: number) =>
-  `${days.toLocaleString(undefined, { maximumFractionDigits: 3 })} ${
-    days === 1 ? 'day' : 'days'
-  }`
+  formatMembershipDays(Math.round(days * DAY_MS))

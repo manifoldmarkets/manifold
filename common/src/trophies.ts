@@ -1244,7 +1244,7 @@ export const PUSH_BONUS_MILESTONE: TrophyMilestoneRef = {
 }
 
 // How the membership days of a paid prize ended up.
-// - started: running now. banked: saved, they start later.
+// - started: running now. banked: saved for later. applied: extended paid time.
 // - capped: the account already holds the most free days allowed.
 // - duplicate: granted by an earlier attempt that has since run out.
 // - pending: not granted yet; the claim and the scheduler retry it.
@@ -1254,6 +1254,7 @@ export const PUSH_BONUS_MILESTONE: TrophyMilestoneRef = {
 export type TrophyMembershipOutcome =
   | 'started'
   | 'banked'
+  | 'applied'
   | 'capped'
   | 'duplicate'
   | 'pending'
@@ -1287,6 +1288,7 @@ const MEMBERSHIP_CAP_DAYS = MAX_FREE_MEMBERSHIP_HELD_MS / DAY_MS
 const MEMBERSHIP_OUTCOME_TEXT: Record<TrophyMembershipOutcome, string> = {
   started: 'started',
   banked: 'saved for later',
+  applied: 'added to your membership',
   capped: `${MEMBERSHIP_CAP_DAYS}-day limit reached`,
   duplicate: 'already added',
   pending: 'on its way',
@@ -1302,6 +1304,7 @@ const MEMBERSHIP_TIER_DISPLAY_ORDER: TrophyMembershipPrize['tier'][] = [
 const MEMBERSHIP_OUTCOME_DISPLAY_ORDER: TrophyMembershipOutcome[] = [
   'started',
   'banked',
+  'applied',
   'pending',
   'capped',
   'duplicate',
@@ -1352,7 +1355,7 @@ export function formatMembershipResult(result: TrophyMembershipResult) {
       ? 'not added'
       : MEMBERSHIP_OUTCOME_TEXT[outcome]
   const cut =
-    (outcome === 'started' || outcome === 'banked') &&
+    (outcome === 'started' || outcome === 'banked' || outcome === 'applied') &&
     Number.isFinite(grantedDays) &&
     grantedDays > 0 &&
     grantedDays < days

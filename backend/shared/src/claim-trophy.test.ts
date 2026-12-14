@@ -80,6 +80,7 @@ import { relayMembershipBroadcast } from 'shared/relay-membership-broadcast'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
 import { broadcastUserUpdates } from 'shared/supabase/users'
 import { broadcastUpdatedUser } from 'shared/websockets/helpers'
+import { processMembershipGrants } from 'scheduler/jobs/process-membership-grants'
 import { settleTrophyPrizes } from 'scheduler/jobs/settle-trophy-prizes'
 import { updateTrophyRanks } from 'scheduler/jobs/update-trophy-ranks'
 
@@ -146,6 +147,7 @@ const MIGRATIONS = [
   '2026112503_membership_grants.sql',
   '2026112801_trophy_prizes.sql',
   '2026120210_trophy_starter_backfill.sql',
+  '2026121410_membership_payments.sql',
 ]
 
 beforeAll(async () => {
@@ -756,8 +758,8 @@ describe('starter stats', () => {
     await bet('u', 'm1', 10, 0)
     await db.exec(`
       insert into private_users (id, data) values ('u', '{"pushToken": "device"}');
-      insert into txns (amount, category, from_id, from_type, to_id, to_type, token)
-        values (500, 'MEMBERSHIP_PAYMENT', 'u', 'USER', 'BANK', 'BANK', 'M$');
+      insert into membership_payments (user_id, rail, tier, kind, amount_mana, period_start, period_end, external_id)
+        values ('u', 'mana', 'basic', 'start', 500, now(), now() + interval '30 days', 'payment');
     `)
     const own = (await trophiesOf('u', 'u')).starter
     expect(own).toMatchObject({
@@ -2803,33 +2805,71 @@ describe('trophy prizes', () => {
       expect(grant).toHaveBeenCalledTimes(2)
     })
 
-    it('are granted by the scheduler sweep once they are a minute old', async () => {
+    it.each([false, true])(
+      'broadcast the membership after a scheduler retry (paid %p)',
+      async (paid) => {
+        await addOldUser('old')
+        const grant = failGrantOnce()
+        expect((await regular('old')).prize.membership).toEqual([pending])
+
+        // Too fresh: the request that wrote them may still be granting.
+        await settleTrophyPrizes()
+        expect(grant).toHaveBeenCalledTimes(1)
+        expect((await prizeRows('old', 'total-trades')).regular.status).toBe(
+          'pending'
+        )
+
+        if (paid)
+          await rows(`insert into user_entitlements(user_id, entitlement_id, expires_time)
+          values ('old', 'supporter-plus', now() + interval '3 days')`)
+        await ageRewards('old')
+        await settleTrophyPrizes()
+        expect(grant).toHaveBeenCalledTimes(2)
+        expect((await prizeRows('old', 'total-trades')).regular).toMatchObject({
+          status: 'granted',
+          outcome: paid ? 'applied' : 'started',
+        })
+        expect(await grantRows('old')).toHaveLength(1)
+        // The scheduler asks the API to announce the new membership.
+        expect(relayMembershipBroadcast).toHaveBeenCalledTimes(1)
+        expect(relayMembershipBroadcast).toHaveBeenCalledWith('old')
+
+        await settleTrophyPrizes()
+        expect(grant).toHaveBeenCalledTimes(2)
+        expect(await grantRows('old')).toHaveLength(1)
+      }
+    )
+
+    it('recovers an announcement after settlement has already marked the trophy granted', async () => {
       await addOldUser('old')
-      const grant = failGrantOnce()
-      expect((await regular('old')).prize.membership).toEqual([pending])
-
-      // Too fresh: the request that wrote them may still be granting.
-      await settleTrophyPrizes()
-      expect(grant).toHaveBeenCalledTimes(1)
-      expect((await prizeRows('old', 'total-trades')).regular.status).toBe(
-        'pending'
-      )
-
+      failGrantOnce()
+      await regular('old')
+      await rows(`insert into user_entitlements(user_id, entitlement_id, expires_time)
+        values ('old', 'supporter-plus', now() + interval '30 days')`)
       await ageRewards('old')
-      await settleTrophyPrizes()
-      expect(grant).toHaveBeenCalledTimes(2)
-      expect((await prizeRows('old', 'total-trades')).regular).toMatchObject({
-        status: 'granted',
-        outcome: 'started',
-      })
-      expect(await grantRows('old')).toHaveLength(1)
-      // The scheduler asks the API to announce the new membership.
-      expect(relayMembershipBroadcast).toHaveBeenCalledTimes(1)
-      expect(relayMembershipBroadcast).toHaveBeenCalledWith('old')
-
-      await settleTrophyPrizes()
-      expect(grant).toHaveBeenCalledTimes(2)
-      expect(await grantRows('old')).toHaveLength(1)
+      const announce = jest
+        .spyOn(membershipGrants, 'writeCurrentExpiryNotice')
+        .mockRejectedValueOnce(new Error('notice failed'))
+      try {
+        await settleTrophyPrizes()
+        expect(announce).toHaveBeenCalledTimes(1)
+        expect((await prizeRows('old', 'total-trades')).regular).toMatchObject({
+          status: 'granted',
+          outcome: 'applied',
+        })
+        expect(
+          await rows('select * from membership_notice_deliveries')
+        ).toEqual([])
+        await settleTrophyPrizes()
+        await processMembershipGrants()
+        await processMembershipGrants()
+        expect(
+          await rows('select * from membership_notice_deliveries')
+        ).toHaveLength(1)
+        expect(await grantRows('old')).toHaveLength(1)
+      } finally {
+        announce.mockRestore()
+      }
     })
 
     it('wait longer after each failed pass, but not when the account claims', async () => {
@@ -3222,10 +3262,10 @@ describe('trophy prizes', () => {
 
     // Tod, 29 Nov: trophy days queue in full, past the 30-day holding cap.
     it.each([
-      ['banked behind a paid Premium membership', true],
+      ['added to a paid Premium membership', true],
       ['already running', false],
     ])(
-      'queue the days in full behind 30 free days %s',
+      'grant the days in full with 30 free days %s',
       async (_, paidPremium) => {
         await addOldUser('old')
         if (paidPremium) {
@@ -3241,31 +3281,32 @@ describe('trophy prizes', () => {
           source: 'admin',
           sourceId: 'gift',
         })
+        const outcome = paidPremium ? 'applied' : 'banked'
         const result = await enthusiast('old')
         expect(result.prize).toEqual({
           mana: 50,
           freezes: 3,
           membership: [
-            { tier: 'basic', days: 1, grantedDays: 1, outcome: 'banked' },
-            { tier: 'basic', days: 2, grantedDays: 2, outcome: 'banked' },
+            { tier: 'basic', days: 1, grantedDays: 1, outcome },
+            { tier: 'basic', days: 2, grantedDays: 2, outcome },
           ],
         })
         expect(await prizeRows('old', 'total-trades')).toMatchObject({
-          regular: { status: 'granted', outcome: 'banked', granted_ms: DAY },
+          regular: { status: 'granted', outcome, granted_ms: DAY },
           enthusiast: {
             status: 'granted',
-            outcome: 'banked',
+            outcome,
             granted_ms: 2 * DAY,
           },
         })
         expect(await grantRows('old')).toEqual([
           expect.objectContaining({
             source: 'admin',
-            status: paidPremium ? 'banked' : 'active',
+            status: paidPremium ? 'applied' : 'active',
           }),
           // Settled larger first.
-          expect.objectContaining({ duration_ms: 2 * DAY, status: 'banked' }),
-          expect.objectContaining({ duration_ms: DAY, status: 'banked' }),
+          expect.objectContaining({ duration_ms: 2 * DAY, status: outcome }),
+          expect.objectContaining({ duration_ms: DAY, status: outcome }),
         ])
       }
     )
@@ -3279,8 +3320,8 @@ describe('trophy prizes', () => {
         .spyOn(membershipGrants, 'grantMembershipDays')
         .mockImplementation(async (db, input) => {
           await rows(
-            `insert into membership_grants (user_id, tier, duration_ms, source, source_id, status, ended_time)
-             values ($1, $2, 0, $3, $4, 'used', now())`,
+            `insert into membership_grants (user_id, tier, duration_ms, granted_ms, source, source_id, status, ended_time)
+             values ($1, $2, 0, 0, $3, $4, 'used', now())`,
             [input.userId, input.tier, input.source, input.sourceId]
           )
           const duplicate = await real(db, input)
@@ -3330,8 +3371,8 @@ describe('trophy prizes', () => {
   describe('days of the paid tier', () => {
     const payment = (time: Date) =>
       rows(
-        `insert into txns (created_time, amount, category, from_id, from_type, to_id, to_type, token)
-         values ($1, 500, 'MEMBERSHIP_PAYMENT', 'u', 'USER', 'BANK', 'BANK', 'M$')`,
+        `insert into membership_payments (user_id, rail, tier, kind, amount_mana, period_start, period_end, external_id)
+         values ('u', 'mana', 'basic', 'start', 500, $1, $1::timestamptz + interval '30 days', $1::text)`,
         [time]
       )
     const skipped = {
@@ -3376,7 +3417,7 @@ describe('trophy prizes', () => {
       const paid = await claimMember()
       expect(paid.newlyClaimed.map((c) => c.milestoneId)).toEqual(['member'])
       expect(paid.prize.membership).toEqual([
-        { tier: 'plus', days: 7, grantedDays: 7, outcome: 'started' },
+        { tier: 'plus', days: 7, grantedDays: 7, outcome: 'applied' },
       ])
       expect((await claimMember()).prize).toEqual(NOTHING)
       expect(await grantRows('u')).toEqual([
@@ -3405,7 +3446,7 @@ describe('trophy prizes', () => {
       const paid = await claimMember()
       expect(paid.newlyClaimed).toEqual([])
       expect(paid.prize.membership).toEqual([
-        { tier: 'basic', days: 7, grantedDays: 7, outcome: 'started' },
+        { tier: 'basic', days: 7, grantedDays: 7, outcome: 'applied' },
       ])
       expect(await prizeRows('u', 'starter-membership')).toMatchObject({
         member: { m_tier: 'basic', days: 7, status: 'granted' },
@@ -3416,16 +3457,14 @@ describe('trophy prizes', () => {
           duration_ms: 7 * DAY,
           source: 'trophy',
           source_id: 'starter-membership/member',
-          status: 'active',
+          status: 'applied',
         },
       ])
-      // The paid time is set aside, not replaced.
       expect(
         await rows(
-          `select paused_paid->>'tier' as tier, (paused_paid->>'remainingMs')::numeric > 9 * 86400000 as kept
-           from membership_grants where user_id = 'u'`
+          "select paused_paid from membership_grants where user_id = 'u'"
         )
-      ).toEqual([{ tier: 'basic', kept: true }])
+      ).toEqual([{ paused_paid: null }])
       expect((await claimMember()).prize).toEqual(NOTHING)
       expect(await grantRows('u')).toHaveLength(1)
     })
@@ -3450,21 +3489,20 @@ describe('trophy prizes', () => {
       expect(await prizeRows('u', 'starter-membership')).toEqual({})
     })
 
-    it('use the paid tier set aside while free days of a higher tier run', async () => {
+    it('extend the paid tier even after a higher-tier award', async () => {
       await subscribe('plus', '10 days')
       await backfill()
       await gift('premium', 5)
-      // Free Premium owns the supporter row; paid Pro waits behind it.
       expect(
         await rows(
           `select entitlement_id from user_entitlements where user_id = 'u'`
         )
-      ).toEqual([{ entitlement_id: 'supporter-premium' }])
+      ).toEqual([{ entitlement_id: 'supporter-plus' }])
       expect((await claimMember()).prize.membership).toEqual([
-        { tier: 'plus', days: 7, grantedDays: 7, outcome: 'banked' },
+        { tier: 'plus', days: 7, grantedDays: 7, outcome: 'applied' },
       ])
       expect(await prizeRows('u', 'starter-membership')).toMatchObject({
-        member: { m_tier: 'plus', days: 7, outcome: 'banked' },
+        member: { m_tier: 'plus', days: 7, outcome: 'applied' },
       })
     })
   })

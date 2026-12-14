@@ -15,8 +15,8 @@
 //   block leaves the days pending. A ban that prevents claims skips them.
 //
 // Trophy days skip the 30-day holding cap (Tod, 29 Nov): every grant is
-// banked in full and waits its turn, highest tier first, behind any higher
-// paid tier. Days that a cap trimmed before this change stay as recorded.
+// granted in full. Days extend paid time or run as free membership.
+// Days that a cap trimmed before this change stay as recorded.
 
 import { groupBy, sortBy, sumBy } from 'lodash'
 
@@ -361,9 +361,8 @@ function toMembershipPart(
 
 /**
  * The tier of the membership the account pays for, or null. Free membership
- * days don't count: while they run the supporter row belongs to the grant
- * (metadata.membershipGrantId) and the paid membership waits in the grant's
- * paused_paid, where it counts while it has paid time left.
+ * days don't count. Legacy active grants can still have paid time left
+ * in paused_paid until the grant ends.
  *
  * One statement, so one snapshot: a grant that ends between two reads would
  * move the paid membership from one place to the other and show in neither.
@@ -486,7 +485,12 @@ export async function settleTrophyMembershipPrizes(
           rewardId: row.milestone_id,
           outcome,
         })
-        if (outcome === 'started' || outcome === 'banked') granted = true
+        if (
+          outcome === 'started' ||
+          outcome === 'banked' ||
+          outcome === 'applied'
+        )
+          granted = true
       } catch (error) {
         failed++
         log.error('Failed to grant trophy membership days; left pending', {
@@ -507,7 +511,7 @@ export async function settleTrophyMembershipPrizes(
       try {
         await writeCurrentExpiryNotice(pg, userId)
       } catch (error) {
-        log.error('Failed to send a trophy membership expiry notice', {
+        log.error('Failed to send a trophy membership notice', {
           userId,
           error: error instanceof Error ? error.message : String(error),
         })
@@ -609,12 +613,7 @@ async function settleRow(
        and (membership_status = 'pending'
          or (membership_outcome = 'capped' and membership_grant_id is null)
          or (membership_status = 'skipped' and membership_tier is not null))`,
-    [
-      ...key,
-      outcome,
-      outcome === 'capped' ? 0 : result.grant.durationMs,
-      result.grant.id,
-    ]
+    [...key, outcome, result.grant.grantedMs, result.grant.id]
   )
   return outcome
 }
@@ -651,10 +650,12 @@ async function canStillGrantMembership(
   )
   if (banned) return 'refuse'
 
-  const { standing } = await getAccountPrizeStanding(
-    pg,
-    userId,
-    user.bonus_eligibility
+  // A subscription must never lift a flag or bonus block for free days.
+  const bonusEligibility = BONUS_ELIGIBILITY_VALUES.find(
+    (v) => v === user.bonus_eligibility
+  )
+  const standing = getTrophyPrizeStanding(
+    resolveTrophyPrizeTier({ entitlements: undefined, bonusEligibility })
   )
   return standing.membership ? 'grant' : 'hold'
 }
@@ -665,7 +666,7 @@ function getGrantedOutcome(result: MembershipGrantResult): GrantedOutcome {
   if (result.outcome !== 'duplicate') return result.outcome
   const { status, durationMs } = result.grant
   if (status === 'active') return 'started'
-  if (status === 'banked') return 'banked'
+  if (status === 'banked' || status === 'applied') return status
   if (status === 'used' && durationMs === 0) return 'capped'
   return 'duplicate'
 }

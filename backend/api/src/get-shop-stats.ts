@@ -1,6 +1,7 @@
 import { APIHandler } from 'api/helpers/endpoint'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
 import { SUPPORTER_ENTITLEMENT_IDS } from 'common/supporter-config'
+import { DAY_MS } from 'common/util/time'
 import { getTicketItems } from 'common/shop/items'
 import * as dayjs from 'dayjs'
 import * as utc from 'dayjs/plugin/utc'
@@ -42,6 +43,7 @@ export type ShopStats = {
     revenue: number
   }[]
   freeDayMembers: number
+  freeDaysAdded: number
   // Current paid subscriber counts by tier
   subscribersByTier: {
     tier: 'basic' | 'plus' | 'premium'
@@ -58,17 +60,12 @@ export type ShopStats = {
   }[]
 }
 
-// Note: The subscriptionsOverTime query does a CROSS JOIN between days and entitlements.
-// If subscriptions grow significantly, consider:
-// 1. Adding index: user_entitlements(entitlement_id, enabled, granted_time, expires_time)
-// 2. Rewriting to calculate daily deltas instead of re-computing counts per day
-// 3. Pre-computing stats in a scheduled job (like daily_stats)
 // Currently protected by 1-hour ISR cache from getStaticProps in stats.tsx.
 export const getShopStats: APIHandler<'get-shop-stats'> = async (props) => {
   const { limitDays } = props
   const pg = createSupabaseDirectClient()
 
-  const start = dayjs()
+  const start = dayjs(Date.now())
     .tz('America/Los_Angeles')
     .subtract(limitDays, 'day')
     .startOf('day')
@@ -84,17 +81,16 @@ export const getShopStats: APIHandler<'get-shop-stats'> = async (props) => {
     `
     select 
       date_trunc('day', created_time at time zone 'America/Los_Angeles')::date::text as date,
-      item_id as "itemId",
-      sum(quantity)::int as quantity,
-      sum(price_mana)::bigint as revenue
-    from shop_orders
-    where created_time >= $1
-      and status = 'COMPLETED'
-      and item_id = any($2)
-    group by date, item_id
-    order by date, item_id
+      'supporter-' || tier as "itemId",
+      count(*)::int as quantity,
+      sum(coalesce(amount_mana, amount_cents))::bigint as revenue
+    from membership_payments
+    where created_time >= $1 and status = 'paid'
+      and (amount_mana > 0 or amount_cents > 0)
+    group by date, tier
+    order by date, tier
     `,
-    [start, SUBSCRIPTION_ITEM_IDS]
+    [start]
   )
 
   // Get daily digital goods sales (non-subscription, non-ticket items)
@@ -173,30 +169,27 @@ export const getShopStats: APIHandler<'get-shop-stats'> = async (props) => {
     autoRenewCount: number
   }>(
     `
-    select tier, count(*)::int as count,
+    select substr(entitlement_id, length('supporter-') + 1) as tier, count(*)::int as count,
       count(*) filter (where auto_renew)::int as "autoRenewCount"
-    from (
-      select substr(entitlement_id, length('supporter-') + 1) as tier, auto_renew
-      from user_entitlements
-      where entitlement_id = any($1) and metadata->>'membershipGrantId' is null
-        and (auto_renew or expires_time is null or expires_time > now())
-      union all
-      select paused_paid->>'tier', (paused_paid->>'autoRenew')::boolean
-      from membership_grants
-      where status = 'active' and ((paused_paid->>'remainingMs')::bigint > 0
-        or (paused_paid->>'autoRenew')::boolean)
-    ) paid
+    from user_entitlements
+    where entitlement_id = any($1) and enabled and metadata->>'membershipGrantId' is null
+      and (auto_renew or expires_time is null or expires_time > now())
     group by tier order by tier
     `,
     [SUBSCRIPTION_ITEM_IDS]
   )
-  const { freeDayMembers } = await pg.one<{ freeDayMembers: number }>(
-    `select count(*)::int as "freeDayMembers" from membership_grants
-     where status = 'active' and ends_time > now()`
+  const { freeDayMembers, freeDaysAdded } = await pg.one<{
+    freeDayMembers: number
+    freeDaysAdded: number
+  }>(
+    `select count(*) filter (where status = 'active' and ends_time > now())::int as "freeDayMembers",
+       coalesce(sum(applied_ms) filter (where status = 'applied' and applied_time >= $1), 0)::float8
+       / $2 as "freeDaysAdded"
+     from membership_grants where status in ('active', 'applied')`,
+    [start, DAY_MS]
   )
 
-  // Get subscription counts over time (new subscriptions per day)
-  // This counts active subscriptions at the end of each day
+  // Count each user once per tier on each Pacific day their paid period overlaps.
   const subscriptionsOverTime = await pg.manyOrNone<{
     date: string
     basicCount: number
@@ -207,42 +200,37 @@ export const getShopStats: APIHandler<'get-shop-stats'> = async (props) => {
     `
     with date_series as (
       select generate_series(
-        ($1::timestamp at time zone 'America/Los_Angeles')::date,
-        (now() at time zone 'America/Los_Angeles')::date,
+        ($1::timestamptz at time zone 'America/Los_Angeles')::date::timestamp,
+        (now() at time zone 'America/Los_Angeles')::date::timestamp,
         interval '1 day'
-      )::date as dt
-    ),
-    daily_counts as (
-      select 
-        ds.dt,
-        count(*) filter (
-          where ue.entitlement_id = 'supporter-basic' 
-            and ue.granted_time <= ds.dt + interval '1 day'
-            and (ue.expires_time is null or ue.expires_time > ds.dt)
-        )::int as basic_count,
-        count(*) filter (
-          where ue.entitlement_id = 'supporter-plus'
-            and ue.granted_time <= ds.dt + interval '1 day'
-            and (ue.expires_time is null or ue.expires_time > ds.dt)
-        )::int as plus_count,
-        count(*) filter (
-          where ue.entitlement_id = 'supporter-premium'
-            and ue.granted_time <= ds.dt + interval '1 day'
-            and (ue.expires_time is null or ue.expires_time > ds.dt)
-        )::int as premium_count
-      from date_series ds
-      cross join user_entitlements ue
-      where ue.entitlement_id in ('supporter-basic', 'supporter-plus', 'supporter-premium')
-        and ue.enabled = true
-      group by ds.dt
+      ) as dt
+    ), coverage as (
+      select user_id, tier, period_start, period_end, created_time as recorded_at,
+        period_start as payment_start, id
+      from membership_payments where status = 'paid'
+      union all
+      select user_id, applied_tier, applied_from, applied_to, applied_time, null, id
+      from membership_grants where status = 'applied'
+    ), paid_periods as (
+      -- Order by purchase/application time, not coverage start. A later change
+      -- can supersede a future extension or even several stacked months.
+      select user_id, tier, period_start,
+        least(period_end, min(payment_start) over (
+          partition by user_id order by recorded_at, payment_start is null, id
+          rows between 1 following and unbounded following
+        )) as period_end
+      from coverage
     )
-    select 
-      dt::text as date,
-      coalesce(basic_count, 0) as "basicCount",
-      coalesce(plus_count, 0) as "plusCount",
-      coalesce(premium_count, 0) as "premiumCount",
-      coalesce(basic_count + plus_count + premium_count, 0) as "totalCount"
-    from daily_counts
+    select dt::date::text as date,
+      count(distinct p.user_id) filter (where tier = 'basic')::int as "basicCount",
+      count(distinct p.user_id) filter (where tier = 'plus')::int as "plusCount",
+      count(distinct p.user_id) filter (where tier = 'premium')::int as "premiumCount",
+      count(distinct p.user_id)::int as "totalCount"
+    from date_series ds
+    left join paid_periods p on p.period_start < p.period_end
+      and p.period_start < (ds.dt + interval '1 day') at time zone 'America/Los_Angeles'
+      and p.period_end > ds.dt at time zone 'America/Los_Angeles'
+    group by dt
     order by dt
     `,
     [start]
@@ -254,6 +242,7 @@ export const getShopStats: APIHandler<'get-shop-stats'> = async (props) => {
     ticketSales: ticketSales ?? [],
     merchSales: merchSales ?? [],
     freeDayMembers,
+    freeDaysAdded,
     subscribersByTier: subscribersByTier ?? [],
     subscriptionsOverTime: subscriptionsOverTime ?? [],
   }

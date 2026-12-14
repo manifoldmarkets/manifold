@@ -5050,6 +5050,7 @@ export const API = (_apiTypeCheck = {
         revenue: number
       }[]
       freeDayMembers: number
+      freeDaysAdded: number
       subscribersByTier: {
         tier: 'basic' | 'plus' | 'premium'
         count: number

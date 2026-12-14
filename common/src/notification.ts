@@ -572,7 +572,7 @@ export type ReferralData = {
 export type MembershipSubscriptionData = {
   tierName: string
   amount: number
-  type: 'renewed' | 'cancelled' | 'expiring_soon'
+  type: 'renewed' | 'cancelled' | 'expiring_soon' | 'extended'
   expiryReason?: 'cancelled' | 'insufficient_balance' | 'free_days'
   grantEndsTime?: number
   paidTierName?: string

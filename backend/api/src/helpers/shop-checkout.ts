@@ -44,6 +44,9 @@ export async function runShopCheckout<T>(
   const settleCheckout = async (tx: SupabaseTransaction) => {
     const now = await readDbNowMs(tx)
     const transition = await advanceGrants(tx, userId, now, {
+      // A subscription starts immediately. Don't start a waiting grant here.
+      mode: isMembershipPurchase ? 'end-active' : 'advance',
+      forMembershipPurchase: isMembershipPurchase,
       allowRowMismatch: !isMembershipPurchase,
       deferExpiryNotices: true,
     })
@@ -51,8 +54,10 @@ export async function runShopCheckout<T>(
     try {
       outcome = { result: await tx.tx((savepoint) => purchase(savepoint, now)) }
     } catch (error) {
-      // The savepoint discarded the purchase. Keep a grant change on refusal.
+      // Only unrelated shop purchases can commit a natural grant transition
+      // independently of a refused order.
       if (
+        isMembershipPurchase ||
         !(error instanceof APIError) ||
         !(transition.started || transition.ended)
       )
@@ -81,7 +86,13 @@ export async function runShopCheckout<T>(
         grantRetryOptions
       )
       // Publish absolute state before another checkout can acquire this queue slot.
-      broadcastGrantTransition(userId, committed.transition)
+      // Only publish the final entitlement, never an intermediate free/paid swap.
+      broadcastGrantTransition(
+        userId,
+        isMembershipPurchase && 'result' in committed.outcome
+          ? { ...committed.transition, entitlements: null }
+          : committed.transition
+      )
       if ('result' in committed.outcome) {
         try {
           publisher.broadcast(committed.outcome.result)

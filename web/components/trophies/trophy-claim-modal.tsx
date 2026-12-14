@@ -90,6 +90,7 @@ export function TrophyClaimModal(props: {
 const ADDED_OUTCOMES: TrophyMembershipOutcome[] = [
   'started',
   'banked',
+  'applied',
   'pending',
 ]
 

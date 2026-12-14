@@ -1330,6 +1330,9 @@ describe('membership prize results', () => {
     expect(formatMembershipResult({ ...part, outcome: 'banked' })).toBe(
       '3 days of Plus: saved for later'
     )
+    expect(formatMembershipResult({ ...part, outcome: 'applied' })).toBe(
+      '3 days of Plus: added to your membership'
+    )
     expect(
       formatMembershipResult({ ...part, grantedDays: 0, outcome: 'capped' })
     ).toBe('3 days of Plus: 30-day limit reached')
