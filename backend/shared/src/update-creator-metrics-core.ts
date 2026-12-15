@@ -159,6 +159,7 @@ const getCreatorTraders = async (
            and e.ts >= $2
            and e.user_id is not null
            and e.event_type in ('open', 'add', 'close')
+           and e.data->>'reason' is distinct from 'funding'
            and e.data->>'reason' is distinct from 'flip'
            and e.data->>'reason' is distinct from 'resolve-market'
          where c.creator_id in ($1:list)

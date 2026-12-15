@@ -290,6 +290,9 @@ describe('toLiteMarket', () => {
       fundingRate: 0.001,
       fundingBasis: 'notional',
       fundingBasisTime: 1_700_000_070_000,
+      fundingBasisChanges: [{ time: 1_700_000_070_000, basis: 'notional' }],
+      fundingPeriodMs: 86_400_000,
+      perpConfigRevision: 2,
       maxFundingRate: 0.002,
       fundingSensitivity: 2,
       openUnitsLong: 0,
@@ -316,6 +319,9 @@ describe('toLiteMarket', () => {
         fundingRate: 0.001,
         fundingBasis: 'notional',
         fundingBasisTime: 1_700_000_070_000,
+        fundingBasisChanges: contract.fundingBasisChanges,
+        fundingPeriodMs: 86_400_000,
+        perpConfigRevision: 2,
         maxFundingRate: 0.002,
         fundingSensitivity: 2,
         openUnitsLong: 0,
@@ -455,7 +461,11 @@ describe('update-perp-config props', () => {
   )._def.schema.shape
   // Optimistic checks of what the operator reviewed. They change nothing, so
   // a request carrying only these must still count as "nothing to update".
-  const previewFields = ['expectedConfig', 'expectedManagerId']
+  const previewFields = [
+    'expectedConfig',
+    'expectedConfigRevision',
+    'expectedManagerId',
+  ]
   const tunableFields = Object.keys(shape).filter(
     (k) => k !== 'contractId' && !previewFields.includes(k)
   )
@@ -504,10 +514,24 @@ describe('update-perp-config props', () => {
       props.safeParse({
         contractId: 'c1',
         expectedConfig: { maxLeverage: 10 },
+        expectedConfigRevision: 0,
         expectedManagerId: 'u1',
       }).success
     ).toBe(false)
   })
+
+  it.each([-1, 1.5, Infinity, Number.MAX_SAFE_INTEGER + 1])(
+    'rejects invalid config revision %s',
+    (expectedConfigRevision) => {
+      expect(
+        props.safeParse({
+          contractId: 'c1',
+          maxLeverage: 5,
+          expectedConfigRevision,
+        }).success
+      ).toBe(false)
+    }
+  )
 
   it('rejects an out-of-bounds takerFeeImpact at the schema', () => {
     expect(

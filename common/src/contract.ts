@@ -323,6 +323,8 @@ export type Perp = {
   maxFundingRate: number
   fundingBasis?: PerpFundingBasis
   fundingBasisTime?: number // Time of the last basis change in milliseconds.
+  fundingBasisChanges?: { time: number; basis: PerpFundingBasis }[]
+  perpConfigRevision?: number // Starts at zero. Only applied rule edits advance it.
   fundingSensitivity: number // k
   maxOraclePriceAgeMs: number // block trades if feed stale
   // Taker fee in basis points of NOTIONAL, charged when opening or adding

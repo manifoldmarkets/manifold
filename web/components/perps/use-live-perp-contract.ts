@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useApiSubscription } from 'client-common/hooks/use-api-subscription'
 import { PerpContract } from 'common/contract'
 import { getPerpFundingBasis } from 'common/perps/funding'
+import { getPerpConfigRevision } from 'common/perps/management'
 import { getPerpPollCadence } from 'common/perps/poll-cadence'
 import {
   isNewerPerpQuote,
@@ -195,6 +196,11 @@ export const useLivePerpContract = (
                   ...(market.fundingBasis != null && {
                     fundingBasis: market.fundingBasis,
                     fundingBasisTime: market.fundingBasisTime,
+                    fundingBasisChanges: market.fundingBasisChanges,
+                    ...(market.fundingPeriodMs != null && {
+                      fundingPeriodMs: market.fundingPeriodMs,
+                    }),
+                    perpConfigRevision: getPerpConfigRevision(market),
                     openUnitsLong: market.openUnitsLong,
                     openUnitsShort: market.openUnitsShort,
                   }),
@@ -308,13 +314,16 @@ export const useLivePerpContract = (
   // The ssrContract prop is LIVE (the contract page subscribes to contract
   // updates), so an admin config broadcast (update-perp-config bumps
   // lastUpdatedTime) reaches it within seconds — while the meta body can be
-  // up to ~30s stale. When the prop is newer by lastUpdatedTime, its
-  // live-tunable config must not be masked by meta's older copy: the engine
-  // is already charging with the new values.
+  // up to ~30s stale. Compare rule revisions first, since trades can advance
+  // lastUpdatedTime without changing the config.
+  const propRevision = getPerpConfigRevision(ssrContract)
+  const metaRevision = getPerpConfigRevision(meta ?? {})
   const propConfigIsNewer =
-    meta?.lastUpdatedTime != null &&
-    ssrContract.lastUpdatedTime != null &&
-    ssrContract.lastUpdatedTime > meta.lastUpdatedTime
+    propRevision > metaRevision ||
+    (propRevision === metaRevision &&
+      meta?.lastUpdatedTime != null &&
+      ssrContract.lastUpdatedTime != null &&
+      ssrContract.lastUpdatedTime > meta.lastUpdatedTime)
   const contract = {
     ...ssrContract,
     ...meta,
@@ -329,6 +338,8 @@ export const useLivePerpContract = (
           fundingSensitivity: ssrContract.fundingSensitivity,
           fundingBasis: getPerpFundingBasis(ssrContract),
           fundingBasisTime: ssrContract.fundingBasisTime,
+          fundingBasisChanges: ssrContract.fundingBasisChanges,
+          perpConfigRevision: ssrContract.perpConfigRevision,
           ...(ssrContract.fundingBasisTime !== meta?.fundingBasisTime && {
             openUnitsLong: ssrContract.openUnitsLong,
             openUnitsShort: ssrContract.openUnitsShort,

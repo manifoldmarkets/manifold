@@ -33,15 +33,10 @@ import {
   fundingPeriodUnit,
   getFundingPeriodMs,
   getPerpFundingBasis,
-  getPerpFundingRate,
   PerpFundingBasis,
 } from 'common/perps/funding'
+import { fundingAmount, previewPerpFunding } from 'common/perps/funding-display'
 import {
-  fundingAmount,
-  previewNotionalFunding,
-} from 'common/perps/funding-display'
-import {
-  fundingPerPeriod,
   getPerpPositionTotalCost,
   getPerpProfitScenarios,
   PerpPnlPositionInput,
@@ -332,24 +327,12 @@ export const PerpBetPanel = (props: {
     entryPrice: preview.entryPrice,
   }
   const fundingBasis = getPerpFundingBasis(contract)
-  const quote =
-    fundingBasis === 'notional'
-      ? previewNotionalFunding(contract, myPosition, resultingPosition)
-      : undefined
-  const fundingRate = quote?.fundingRate ?? getPerpFundingRate(contract)
-  const fundingManaPerPeriod =
-    quote?.fundingMana ??
-    fundingPerPeriod({
-      position: {
-        direction,
-        size: notional,
-        costBasis: marginAmount,
-        entryPrice: price,
-      },
-      price,
-      fundingRate,
-      contract,
-    })
+  const { fundingRate, fundingMana: fundingManaPerPeriod } = previewPerpFunding(
+    contract,
+    myPosition ? { ...myPosition, contractId: contract.id } : null,
+    resultingPosition,
+    openFee
+  )
   // Price protection sent with the trade: the engine rejects rather than
   // charges if the authoritative fee exceeds this. The band is the DISPLAYED
   // fee plus PERP_FEE_SLIPPAGE_BPS of notional — see perpMaxFeeFor for why it
@@ -984,7 +967,9 @@ const StatsGrid = (props: {
         valueClass="text-scarlet-600"
       />
       <StatRow
-        label={isNotional ? 'Funding after trade' : 'Funding on margin'}
+        label={
+          isNotional ? 'Funding after trade' : 'Funding on margin after trade'
+        }
         value={fundingValue}
         valueClass={
           paysFunding
@@ -1004,7 +989,7 @@ const StatsGrid = (props: {
               {Math.abs(periodPct).toFixed(3)}% of position value per{' '}
               {fundingPeriodNoun(fundingPeriodMs)}.{' '}
               {earnsFunding
-                ? 'You earn this rate on your position value. It’s added to your margin.'
+                ? 'You earn up to this rate on your position value, added to your margin.'
                 : 'Funding comes out of your margin.'}
             </>
           )}

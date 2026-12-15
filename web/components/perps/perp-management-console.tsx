@@ -14,6 +14,7 @@ import {
 } from 'common/perps/funding-display'
 import {
   getPerpConfig,
+  getPerpConfigRevision,
   getEffectiveApiFee,
   MnxDashboard,
   PerpDashboardMarket,
@@ -168,6 +169,7 @@ export function PerpManagementConsole({
   const [batches, setBatches] = useState<MnxBatch[]>([])
   const [runningId, setRunningId] = useState<string>()
   const [ready, setReady] = useState(false)
+  const [storageError, setStorageError] = useState<string>()
   const [error, setError] = useState<string>()
   const [now, setNow] = useState(() => Date.now())
   const active = useRef(true)
@@ -179,17 +181,23 @@ export function PerpManagementConsole({
     const load = () => {
       try {
         setBatches(readMnxBatches(localStorage, ENV, data.payer.id))
+        setStorageError(undefined)
         setNow(Date.now())
         setReady(true)
       } catch (error) {
         setReady(false)
-        setError(errorMessage(error))
+        setStorageError(errorMessage(error))
       }
     }
     load()
     // Another tab saved, retried, or finished one of this account's batches.
     const onStorage = (event: StorageEvent) => {
-      if (event.key === null || event.key.startsWith(prefix)) load()
+      if (
+        event.key === null ||
+        event.key.startsWith(prefix) ||
+        event.key.startsWith(mnxBatchKeyPrefix(ENV, data.payer.id, 2))
+      )
+        load()
     }
     window.addEventListener('storage', onStorage)
     return () => {
@@ -295,7 +303,7 @@ export function PerpManagementConsole({
     }
   }
   const execute = async (next: MnxBatch) => {
-    if (busy.current || next.actorId !== data.payer.id) return
+    if (!ready || busy.current || next.actorId !== data.payer.id) return
     if (isMnxBatchInProgress(next, Date.now())) {
       setError('Another tab is applying this batch. Wait for it to finish.')
       return
@@ -319,7 +327,7 @@ export function PerpManagementConsole({
   }
   const previewItems = (items: MnxBatchItem[]) =>
     setPreview({
-      version: 2,
+      version: 3,
       id: randomString(),
       actorId: data.payer.id,
       createdAt: Date.now(),
@@ -414,6 +422,7 @@ export function PerpManagementConsole({
               contractId: contract.id,
               ...patch,
               expectedConfig: getPerpConfig(contract),
+              expectedConfigRevision: getPerpConfigRevision(contract),
               expectedManagerId: data.payer.id,
             },
           }
@@ -752,12 +761,12 @@ export function PerpManagementConsole({
         )}
       </section>
 
-      {error && (
+      {(storageError || error) && (
         <div
           role="alert"
           className="bg-scarlet-50 text-scarlet-700 whitespace-pre-line break-words rounded-lg p-4 text-sm"
         >
-          {error}
+          {storageError ?? error}
         </div>
       )}
 
@@ -881,7 +890,10 @@ export function PerpManagementConsole({
             })}
           </ul>
           <div className="flex gap-3">
-            <Button onClick={() => execute(preview)} disabled={!!runningId}>
+            <Button
+              onClick={() => execute(preview)}
+              disabled={!ready || !!runningId}
+            >
               Apply {preview.items.length === 1 ? 'change' : 'batch'}
             </Button>
             <Button color="gray-outline" onClick={() => setPreview(undefined)}>
@@ -942,7 +954,7 @@ export function PerpManagementConsole({
             <label className="mt-5 block text-sm font-medium">
               One market per line
               <span className="text-ink-500 mt-1 block font-normal">
-                Enter slug, basis (margin or notional), annual cap in percent
+                Enter slug, basis (margin or notional), annual cap (50 or 50%)
                 and optional maximum leverage. Blank lines and lines starting
                 with # are ignored.
               </span>
@@ -1111,7 +1123,7 @@ export function PerpManagementConsole({
                 </div>
               )}
               <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
-                {MNX_RULE_FIELDS.map(({ key, label, unit, ...bounds }) => (
+                {MNX_RULE_FIELDS.map(({ key, label, unit }) => (
                   <label
                     key={key}
                     htmlFor={`mnx-rule-${key}`}
@@ -1137,11 +1149,10 @@ export function PerpManagementConsole({
                     ) : (
                       <Input
                         className="mt-2 w-full"
-                        type="number"
-                        {...bounds}
+                        type="text"
+                        inputMode="decimal"
                         id={`mnx-rule-${key}`}
                         required={key === 'annualFunding' && needsCap}
-                        step="any"
                         value={rules[key] ?? ''}
                         onChange={(e) =>
                           setRules({ ...rules, [key]: e.target.value })

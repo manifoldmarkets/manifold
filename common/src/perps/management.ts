@@ -34,6 +34,10 @@ export const perpConfigFields = z
   .strict()
 
 export type PerpConfigPatch = z.infer<typeof perpConfigFields>
+export const getPerpConfigRevision = (
+  contract: Pick<PerpContract, 'perpConfigRevision'>
+) => contract.perpConfigRevision ?? 0
+
 export const getPerpConfig = (contract: PerpContract) => ({
   maxLeverage: contract.maxLeverage,
   fundingBasis: getPerpFundingBasis(contract),

@@ -102,6 +102,7 @@ export const getSurfaceFunnelsForDay = async (
             and e.ts >= date_to_midnight_pt($1)
             and e.ts < date_to_midnight_pt($2)
             and e.event_type in ('open', 'add', 'close')
+            and e.data->>'reason' is distinct from 'funding'
             and e.data->>'isApi' is distinct from 'true'
             and e.data->>'reason' is distinct from 'flip'
             and not exists (

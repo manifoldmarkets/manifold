@@ -97,6 +97,7 @@ export const getStaticProps = async (props: {
           .select('id')
           .eq('user_id', user.id)
           .in('event_type', ['open', 'add', 'close'])
+          .or('data->>reason.is.null,data->>reason.neq.funding')
           .limit(1),
       ])
     : []

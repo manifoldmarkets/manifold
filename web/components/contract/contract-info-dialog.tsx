@@ -42,6 +42,7 @@ import {
   inferPriceDecimals,
   perpFeeScheduleSummary,
 } from 'common/perps/format'
+import { getPerpConfigRevision } from 'common/perps/management'
 import { UNRANKED_GROUP_ID } from 'common/supabase/groups'
 import { BETTORS, User } from 'common/user'
 import { formatNumber, formatWithCommas } from 'common/util/format'
@@ -675,6 +676,9 @@ function PerpStatsRows(props: { contract: PerpContract }) {
   const fundingRate = getPerpFundingRate(contract)
   const basis = getPerpFundingBasis(contract)
   const basisLabel = fundingBasisLabel(basis)
+  // Discard draft inputs when a new set of rules arrives, so typed values
+  // can never be submitted against a revision the editor didn't review.
+  const revision = getPerpConfigRevision(contract)
   const fundingPeriodMs = getFundingPeriodMs(contract)
   const fundingDirection = fundingDirectionLabel(fundingRate, basis)
   const fundingDisplay = Number.isFinite(fundingRate)
@@ -722,7 +726,7 @@ function PerpStatsRows(props: { contract: PerpContract }) {
         </td>
         <td>
           {canEdit ? (
-            <MaxLeverageInput contract={contract} />
+            <MaxLeverageInput key={revision} contract={contract} />
           ) : Number.isFinite(contract.maxLeverage) ? (
             `${formatLeverage(contract.maxLeverage)}×`
           ) : (
@@ -746,7 +750,10 @@ function PerpStatsRows(props: { contract: PerpContract }) {
         </td>
         <td>
           {canEdit ? (
-            <MaxFundingRateInput key={basis} contract={contract} />
+            <MaxFundingRateInput
+              key={`${revision}-${basis}`}
+              contract={contract}
+            />
           ) : (
             <MaxFundingRateDisplay
               maxFundingRate={contract.maxFundingRate}
@@ -765,7 +772,7 @@ function PerpStatsRows(props: { contract: PerpContract }) {
         </td>
         <td>
           {canEdit ? (
-            <TakerFeeBpsInput contract={contract} />
+            <TakerFeeBpsInput key={revision} contract={contract} />
           ) : (
             <span className="tabular-nums">
               {formatFeePct(takerFeeBps)} to open
@@ -783,7 +790,7 @@ function PerpStatsRows(props: { contract: PerpContract }) {
         </td>
         <td>
           {canEdit ? (
-            <TakerFeeApiBpsInput contract={contract} />
+            <TakerFeeApiBpsInput key={revision} contract={contract} />
           ) : (
             <span className="tabular-nums">
               {formatFeePct(fees.apiBps)} to open
@@ -807,7 +814,7 @@ function PerpStatsRows(props: { contract: PerpContract }) {
         </td>
         <td>
           {canEdit ? (
-            <TakerFeeImpactInput contract={contract} />
+            <TakerFeeImpactInput key={revision} contract={contract} />
           ) : (
             // The Table is `table-fixed ... sm:whitespace-nowrap`, so this
             // cell must opt back into wrapping (`!` beats the sm: variant) or
@@ -991,6 +998,7 @@ function MaxLeverageInput(props: { contract: PerpContract }) {
     try {
       const res = await api('update-perp-config', {
         contractId: contract.id,
+        expectedConfigRevision: getPerpConfigRevision(contract),
         maxLeverage: parsed,
       })
       setJustSaved(res.maxLeverage)
@@ -1057,6 +1065,7 @@ function TakerFeeBpsInput(props: { contract: PerpContract }) {
     try {
       const res = await api('update-perp-config', {
         contractId: contract.id,
+        expectedConfigRevision: getPerpConfigRevision(contract),
         takerFeeBps: parsed,
       })
       setJustSaved(res.takerFeeBps)
@@ -1133,6 +1142,7 @@ function TakerFeeApiBpsInput(props: { contract: PerpContract }) {
     try {
       const res = await api('update-perp-config', {
         contractId: contract.id,
+        expectedConfigRevision: getPerpConfigRevision(contract),
         takerFeeApiBps: parsed,
       })
       // The echo is the effective rate, so a submitted value the base
@@ -1229,6 +1239,7 @@ function TakerFeeImpactInput(props: { contract: PerpContract }) {
     try {
       const res = await api('update-perp-config', {
         contractId: contract.id,
+        expectedConfigRevision: getPerpConfigRevision(contract),
         takerFeeImpact: parsed,
       })
       setJustSaved({ saved: res.takerFeeImpact, baseline: stored })
@@ -1323,8 +1334,12 @@ function MaxFundingRateInput(props: { contract: PerpContract }) {
     try {
       const res = await api('update-perp-config', {
         contractId: contract.id,
+        expectedConfigRevision: getPerpConfigRevision(contract),
         maxFundingRate: parsed,
-        expectedConfig: { fundingBasis: basis },
+        expectedConfig: {
+          fundingBasis: basis,
+          maxFundingRate: contract.maxFundingRate,
+        },
       })
       setJustSaved(res.maxFundingRate)
       setInput('')

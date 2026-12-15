@@ -7,6 +7,7 @@ import {
   isMultiCpmm,
   MAX_QUESTION_LENGTH,
   MultiContract,
+  PerpContract,
   RESOLUTIONS,
   VISIBILITIES,
 } from 'common/contract'
@@ -18,7 +19,12 @@ import { MAX_MULTI_NUMERIC_ANSWERS } from 'common/multi-numeric'
 import { MAX_ANSWER_PROB, MIN_ANSWER_PROB } from 'common/new-contract'
 import { MIN_PERP_LEVERAGE, PERP_MIN_CLOSE_FRACTION } from 'common/perps/amm'
 import { PERP_CREATOR_ACCOUNTS } from 'common/perps/creator-accounts'
-import { getPerpFundingBasis, PerpFundingBasis } from 'common/perps/funding'
+import {
+  getFundingPeriodMs,
+  getPerpFundingBasis,
+  PerpFundingBasis,
+} from 'common/perps/funding'
+import { getPerpConfigRevision } from 'common/perps/management'
 import {
   PERP_TICKER_MAX_LENGTH,
   PERP_TICKER_PATTERN,
@@ -108,6 +114,9 @@ export type LiteMarket = {
   openUnitsShort?: number
   fundingBasis?: PerpFundingBasis
   fundingBasisTime?: number
+  fundingBasisChanges?: PerpContract['fundingBasisChanges']
+  fundingPeriodMs?: number
+  perpConfigRevision?: number
   maxFundingRate?: number
   fundingSensitivity?: number
   fundingRate?: number
@@ -274,6 +283,9 @@ export function toLiteMarket(
           openUnitsShort: contract.openUnitsShort,
           fundingBasis: getPerpFundingBasis(contract),
           fundingBasisTime: contract.fundingBasisTime,
+          fundingBasisChanges: contract.fundingBasisChanges,
+          fundingPeriodMs: getFundingPeriodMs(contract),
+          perpConfigRevision: getPerpConfigRevision(contract),
           maxFundingRate: contract.maxFundingRate,
           fundingSensitivity: contract.fundingSensitivity,
           fundingRate: contract.fundingRate,

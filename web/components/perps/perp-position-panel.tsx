@@ -465,28 +465,38 @@ const PositionSummary = (props: {
   const isNotional = getPerpFundingBasis(contract) === 'notional'
   const exposure = displayedPositionSize(contract, p)
   const displayedMargin = isNotional ? p.costBasis : p.originalCostBasis
-  // A final payment can be capped by equity, so divide by the full charge.
-  // A position in profit is closed when its margin runs out; one at a loss
-  // is liquidated when its value runs out, which comes first.
+  const fullPayout = getPositionValue(position, markPrice)
   const inProfit = getUnrealizedEquity(position, markPrice) > 0
+  const now = Date.now()
+  const [nextFunding, followingFunding] = nextFundingTimes(
+    contract.lastFundingTime,
+    now,
+    2,
+    fundingPeriodMs,
+    contract.createdTime
+  )
+  const fundingCountdown = nextFunding
+    ? formatCountdown(nextFunding - now)
+    : null
+  // The final payment can be capped by equity. Use the recurring charge
+  // and the scheduler's actual interval between eligible hourly ticks.
   const coverage =
     isNotional && fundingMana < 0
       ? fundingCoverage(
-          Math.min(p.costBasis, getPositionValue(position, markPrice)),
+          p.costBasis,
+          fullPayout,
           Math.abs(liveFundingRate) * exposure,
-          fundingPeriodMs
+          followingFunding - nextFunding,
+          nextFunding - now
         )
       : undefined
-  const nextFunding = nextFundingTimes(
-    contract.lastFundingTime,
-    Date.now(),
-    1,
-    fundingPeriodMs,
-    contract.createdTime
-  )[0]
-  const fundingCountdown = nextFunding
-    ? formatCountdown(nextFunding - Date.now())
-    : null
+  const timeToExit =
+    coverage &&
+    (coverage.durationMs >= 2 * DAY_MS
+      ? `about ${Math.round(coverage.durationMs / DAY_MS).toLocaleString(
+          'en-US'
+        )} days`
+      : formatCountdown(coverage.durationMs))
   // Funding as a daily fraction of the user's original margin — the erosion
   // (or accrual) rate is what makes a per-period Ṁ figure interpretable.
   // On a daily-period contract the factor is 1 and the parenthetical still
@@ -502,7 +512,6 @@ const PositionSummary = (props: {
   // fraction stable when switching units or receiving a new oracle quote;
   // typing a new mana amount sizes it against the latest payout instead.
   // The final payout can differ if the price moves before execution.
-  const fullPayout = getPositionValue(position, markPrice)
   const [closeModalOpen, setCloseModalOpen] = useState(false)
   const [closeAmount, setCloseAmount] = useState<PerpCloseAmount>(() =>
     perpCloseAmountFromFraction(1, 'percent', fullPayout)
@@ -662,17 +671,19 @@ const PositionSummary = (props: {
       {isNotional && fundingMana !== 0 && (
         <div className="text-ink-600 space-y-1 px-4 pb-3 text-xs sm:px-5">
           <p className="text-ink-800 font-medium tabular-nums">
-            {fundingMana > 0
-              ? 'You earn the funding rate on your position value. About '
-              : 'You pay '}
-            {fundingAmount(fundingMana)}/{fundingPeriodUnit(fundingPeriodMs)}
-            {fundingMana > 0 ? ' is added to your margin.' : ' in funding.'}
+            {fundingMana > 0 ? 'You earn up to ' : 'You pay '}
+            {fundingAmount(fundingMana)}/{fundingPeriodUnit(fundingPeriodMs)} in
+            funding{fundingMana > 0 ? ', added to your margin.' : '.'}
           </p>
           {coverage ? (
             <p>
-              {inProfit
-                ? `At this price and rate, funding closes this position in ${coverage} and pays you the rest.`
-                : `At this price and rate, funding liquidates this position in ${coverage}.`}
+              {`At this price and rate, ${
+                coverage.payments === 1
+                  ? `the next funding payment, in ${timeToExit},`
+                  : `funding`
+              } ${inProfit ? 'closes' : 'liquidates'} this position${
+                coverage.payments === 1 ? '' : ` in ${timeToExit}`
+              }${inProfit ? ' and pays you what’s left' : ''}.`}
             </p>
           ) : (
             fundingMana < 0 && (

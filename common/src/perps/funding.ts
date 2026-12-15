@@ -6,6 +6,7 @@
 // see commit 846752c7d).
 
 import { computeFundingRate } from './amm'
+import type { PerpContract } from '../contract'
 import type { PerpDirection } from './position'
 import { HOUR_MS, MINUTE_MS } from '../util/time'
 
@@ -15,6 +16,23 @@ export const getPerpFundingBasis = (contract: {
   fundingBasis?: unknown
 }): PerpFundingBasis =>
   contract.fundingBasis === 'notional' ? 'notional' : 'margin'
+
+// Keep the known transition on markets switched before history was recorded.
+export const getFundingBasisChanges = (
+  contract: Pick<
+    PerpContract,
+    'fundingBasis' | 'fundingBasisTime' | 'fundingBasisChanges'
+  >
+) =>
+  contract.fundingBasisChanges ??
+  (contract.fundingBasisTime == null
+    ? []
+    : [
+        {
+          time: contract.fundingBasisTime,
+          basis: getPerpFundingBasis(contract),
+        },
+      ])
 
 export type PerpFundingExposure = {
   fundingBasis?: PerpFundingBasis

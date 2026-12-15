@@ -27,7 +27,9 @@ import {
 } from 'common/perps/format'
 import { getUserFacingPnl } from 'common/perps/pnl'
 import type { APIResponse } from 'common/api/schema'
+import { getPerpFundingBasis } from 'common/perps/funding'
 import {
+  displayedPositionSize,
   fundingEventLabel,
   hasNotionalFundingHistory,
 } from 'common/perps/funding-display'
@@ -1293,8 +1295,9 @@ const ExpandedPerpRow = (props: {
     }
   }, [contract.id, user.id, includeFunding])
 
-  const markPrice =
-    contract.mechanism === 'perp' ? Number(contract.oraclePrice) : NaN
+  if (contract.mechanism !== 'perp') return null
+  const notional = getPerpFundingBasis(contract) === 'notional'
+  const markPrice = Number(contract.oraclePrice)
   const hasMark = Number.isFinite(markPrice)
   const decimals = inferPerpPriceDecimals([markPrice])
 
@@ -1311,7 +1314,7 @@ const ExpandedPerpRow = (props: {
       {/* Summary in perp terms, not CPMM-speak */}
       <Row className="flex-wrap gap-x-8 gap-y-2 text-sm">
         <Col>
-          <span className="text-ink-500 text-xs">Position value</span>
+          <span className="text-ink-500 text-xs">Payout if closed now</span>
           <span className="font-semibold">{formatMoneyPrecise(m.payout)}</span>
         </Col>
         <Col>
@@ -1367,9 +1370,14 @@ const ExpandedPerpRow = (props: {
                 >
                   {p.direction}
                 </span>
-                <span>{formatMoney(p.size)} notional</span>
+                <span>
+                  {formatMoney(displayedPositionSize(contract, p))} notional
+                </span>
                 <span className="text-ink-500">
-                  {formatMoney(p.originalCostBasis)} margin
+                  {notional
+                    ? formatMoneyPrecise(p.costBasis)
+                    : formatMoney(p.originalCostBasis)}{' '}
+                  margin
                 </span>
                 <span className="text-ink-500">
                   entry {formatPerpPrice(p.entryPrice, decimals)}

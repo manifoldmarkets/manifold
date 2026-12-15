@@ -1424,6 +1424,7 @@ export const API = (_apiTypeCheck = {
     returns: {} as {
       success: true
       maxLeverage: number
+      perpConfigRevision: number
       fundingBasis: PerpFundingBasis
       maxFundingRate: number
       fundingSensitivity: number
@@ -1444,6 +1445,12 @@ export const API = (_apiTypeCheck = {
         // Optimistic check of the values the operator reviewed. Trades do not
         // change these, so normal activity does not invalidate the preview.
         expectedConfig: perpConfigFields.optional(),
+        expectedConfigRevision: z
+          .number()
+          .int()
+          .nonnegative()
+          .safe()
+          .optional(),
         expectedManagerId: z.string().min(1).optional(),
       })
       .strict()
@@ -1797,7 +1804,7 @@ export const API = (_apiTypeCheck = {
         userId: z.string().min(1).optional(),
         beforeId: z.coerce.number().int().optional(),
         limit: z.coerce.number().int().positive().max(200).optional(),
-        // Include per-position margin transfers on notional markets.
+        // Include notional margin transfers in an individual user's history.
         includeFunding: coerceBoolean.optional(),
         // Drops trades placed with an API key, and partial ADL trims (adl
         // rows with no payout: one per winning holder per tick while price

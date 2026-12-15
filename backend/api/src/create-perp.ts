@@ -348,7 +348,11 @@ export const createPerp: APIHandler<'create-perp'> = async (body, auth) => {
       mechanism: 'perp',
       maxLeverage,
       fundingBasis,
-      ...(fundingBasis === 'notional' && { fundingBasisTime: now }),
+      perpConfigRevision: 0,
+      ...(fundingBasis === 'notional' && {
+        fundingBasisTime: now,
+        fundingBasisChanges: [{ time: now, basis: fundingBasis }],
+      }),
       maxFundingRate,
       fundingSensitivity,
       maxOraclePriceAgeMs,

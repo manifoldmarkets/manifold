@@ -369,6 +369,12 @@ export default function AdminCreatePerpPage() {
         groupIds: topics.length ? topics.map((t) => t.id) : undefined,
         visibility: form.unlisted ? 'unlisted' : 'public',
       })
+      if (basis === 'notional' && getPerpFundingBasis(res) !== 'notional') {
+        toast.error(
+          `${res.question} was created on margin. Review its funding basis and cap before trading.`
+        )
+        return
+      }
       toast.success(`Created ${res.question}`)
       window.location.href = res.url
     } catch (err) {

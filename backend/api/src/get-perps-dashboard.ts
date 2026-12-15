@@ -7,7 +7,7 @@ import { convertUser } from 'common/supabase/users'
 import { getPerpCreatorAccountIds } from 'shared/perps/creator-accounts'
 import { requirePerpManager } from 'shared/perps/management-auth'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
-import { APIHandler } from './helpers/endpoint'
+import { APIHandler, requireSignedInSession } from './helpers/endpoint'
 import {
   getPerpDashboardMarkets,
   summarizeAccount,
@@ -19,6 +19,7 @@ export const getPerpsDashboard: APIHandler<'get-perps-dashboard'> = async (
   _,
   auth
 ) => {
+  requireSignedInSession(auth, 'view the perps dashboard')
   if (!isAdminId(auth.uid))
     throw new APIError(403, 'Only admins can manage every perp market.')
   const pg = createSupabaseDirectClient()

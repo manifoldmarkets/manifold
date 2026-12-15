@@ -4,8 +4,10 @@ import { APIError, APIHandler } from './helpers/endpoint'
 // Fetches the event log for a perp contract with user info joined, paginated
 // by id (DESC). Excludes pool-level funding and aggregate ADL audit events:
 // neither is a user trade, and showing their null user as "anon" spams and
-// misrepresents the public Trades tab. Position and trade histories can also
-// request notional funding transfers without flooding the hub's activity feed.
+// misrepresents the public Trades tab. Only individual position histories
+// can request notional margin transfers (one row per holder per period).
+// Filter before LIMIT so they never displace a trade from a poll or a page.
+// Funding liquidations and closes are rare and stay public, labelled.
 //
 // excludeApi ("Hide API trades" on the Trades tab, always on for the /perps
 // hub) also drops partial ADL trims. While price sits on the ADL boundary
@@ -49,7 +51,7 @@ export const getPerpEvents: APIHandler<'get-perp-events'> = async (body) => {
        left join users u on u.id = e.user_id
       where e.contract_id = any($1::text[])
         and (e.event_type <> 'funding'
-             or ($6::boolean and e.data->>'basis' = 'notional'))
+             or ($2::text is not null and $6::boolean and e.data->>'basis' = 'notional'))
         and e.user_id is not null
         and ($2::text is null or e.user_id = $2::text)
         and ($3::bigint is null or e.id < $3::bigint)

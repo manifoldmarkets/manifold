@@ -1,5 +1,5 @@
 import { getPerpEffectiveTakerFeeBps } from 'common/perps/fees'
-import { getPerpConfig } from 'common/perps/management'
+import { getPerpConfig, getPerpConfigRevision } from 'common/perps/management'
 import { setPerpConfig } from 'shared/perps/manage-config'
 import { log, revalidateContractStaticProps } from 'shared/utils'
 import { broadcastUpdatedContract } from 'shared/websockets/helpers'
@@ -16,14 +16,16 @@ export const updatePerpConfig: APIHandler<'update-perp-config'> = async (
   if (auth.uid !== getMnxCreatorId(ENV))
     requireSignedInSession(auth, 'change perp settings')
   const updated = await setPerpConfig(body, auth.uid)
-  log(
-    `perp manager ${auth.uid} updated ${updated.slug}`,
-    getPerpConfig(updated)
-  )
+  const config = {
+    ...getPerpConfig(updated),
+    perpConfigRevision: getPerpConfigRevision(updated),
+  }
+  log(`perp manager ${auth.uid} updated ${updated.slug}`, config)
   broadcastUpdatedContract(updated.visibility, {
     id: updated.id,
-    ...getPerpConfig(updated),
+    ...config,
     fundingBasisTime: updated.fundingBasisTime,
+    fundingBasisChanges: updated.fundingBasisChanges,
     openUnitsLong: updated.openUnitsLong,
     openUnitsShort: updated.openUnitsShort,
     lastUpdatedTime: updated.lastUpdatedTime,
@@ -31,7 +33,7 @@ export const updatePerpConfig: APIHandler<'update-perp-config'> = async (
   return {
     result: {
       success: true as const,
-      ...getPerpConfig(updated),
+      ...config,
       takerFeeApiBps: updated.takerFeeApiBps ?? null,
       effectiveTakerFeeApiBps: getPerpEffectiveTakerFeeBps(updated, true),
     },

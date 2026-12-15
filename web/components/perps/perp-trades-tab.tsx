@@ -4,10 +4,7 @@ import { orderBy, uniqBy } from 'lodash'
 import { useEffect, useRef, useState } from 'react'
 import { PerpContract } from 'common/contract'
 import type { APIResponse } from 'common/api/schema'
-import {
-  fundingEventLabel,
-  hasNotionalFundingHistory,
-} from 'common/perps/funding-display'
+import { fundingEventLabel } from 'common/perps/funding-display'
 import { formatPerpClosePercent, inferPriceDecimals } from 'common/perps/format'
 import { formatMoney, formatMoneyPrecise } from 'common/util/format'
 import { Col } from 'web/components/layout/col'
@@ -41,7 +38,6 @@ export const PerpTradesTab = (props: {
   setTotalTrades?: (n: number) => void
 }) => {
   const { contract, setTotalTrades } = props
-  const includeFunding = hasNotionalFundingHistory(contract)
   const [events, setEvents] = useState<Event[] | null>(null)
   const [hasMore, setHasMore] = useState(true)
   const [loadingMore, setLoadingMore] = useState(false)
@@ -72,7 +68,6 @@ export const PerpTradesTab = (props: {
       api('get-perp-events', {
         contractId: contract.id,
         limit: PAGE_SIZE,
-        ...(includeFunding && { includeFunding: true }),
         // Omitted rather than sent as false: the props schema is strict, so
         // an unknown key 400s. Web deploys ahead of the API, and the default
         // view must keep working against an API that predates this filter.
@@ -98,17 +93,12 @@ export const PerpTradesTab = (props: {
       cancelled = true
       clearInterval(id)
     }
-  }, [contract.id, hideApiTrades, includeFunding])
+  }, [contract.id, hideApiTrades])
 
   // Count is a lower bound while pagination is in progress. Good enough for
   // the tab title in v1.
   useEffect(() => {
-    if (events)
-      setTotalTrades?.(
-        events.filter(
-          (e) => e.eventType !== 'funding' && e.reason !== 'funding'
-        ).length
-      )
+    if (events) setTotalTrades?.(events.length)
   }, [events?.length])
 
   const loadMore = async () => {
@@ -121,7 +111,6 @@ export const PerpTradesTab = (props: {
         contractId: contract.id,
         beforeId: oldest.id,
         limit: PAGE_SIZE,
-        ...(includeFunding && { includeFunding: true }),
         ...(hideApiTrades ? { excludeApi: true } : {}),
       })
       // Stale: the list was reset for another filter while this loaded.

@@ -8,6 +8,7 @@ import {
 import { getFundingPeriodMs, getPerpFundingBasis } from 'common/perps/funding'
 import {
   getPerpConfig,
+  getPerpConfigRevision,
   PerpConfigPatch,
   perpConfigFields,
 } from 'common/perps/management'
@@ -94,7 +95,12 @@ export const buildMnxRulePatch = (
       patch.fundingBasis = input
       continue
     }
-    const value = Number(input)
+    const decimal = key === 'annualFunding' ? input.replace(/%$/, '') : input
+    if (!/^\d+(\.\d+)?$/.test(decimal))
+      throw new Error(
+        `${label} must be a plain decimal number, without a sign or exponent.`
+      )
+    const value = Number(decimal)
     if (!Number.isFinite(value)) throw new Error(`${label} must be a number.`)
     if (key === 'annualFunding')
       patch.maxFundingRate =
@@ -122,7 +128,12 @@ export type MnxBatchItem = {
   error?: string
 } & (
   | { kind: 'liquidity'; params: APIParams<'add-perp-subsidy'> }
-  | { kind: 'rules'; params: APIParams<'update-perp-config'> }
+  | {
+      kind: 'rules'
+      params: APIParams<'update-perp-config'> & {
+        expectedConfigRevision: number
+      }
+    }
   | {
       kind: 'visibility'
       previousVisibility: PerpContract['visibility']
@@ -132,7 +143,7 @@ export type MnxBatchItem = {
     }
 )
 export type MnxBatch = {
-  version: 2
+  version: 3
   id: string
   actorId: string
   createdAt: number
@@ -184,6 +195,7 @@ export const parseMnxFundingPlan = (
           contractId: contract.id,
           ...patch,
           expectedConfig: getPerpConfig(contract),
+          expectedConfigRevision: getPerpConfigRevision(contract),
           expectedManagerId: actorId,
         },
       })
@@ -217,8 +229,11 @@ export type MnxBatchStorage = {
 // Every batch gets its own entry: finishing or retrying one batch must never
 // overwrite or delete another tab's batch, whose entry is the only record of
 // the payment request IDs that make a retry safe.
-export const mnxBatchKeyPrefix = (env: string, actorId: string) =>
-  `mnx-batch-v2:${env}:${actorId}:`
+export const mnxBatchKeyPrefix = (
+  env: string,
+  actorId: string,
+  version: 2 | 3 = 3
+) => `mnx-batch-v${version}:${env}:${actorId}:`
 export const mnxBatchKey = (
   env: string,
   batch: Pick<MnxBatch, 'actorId' | 'id'>
@@ -239,10 +254,16 @@ export const removeMnxBatch = (
 const parseMnxBatch = (raw: string | null, actorId: string) => {
   try {
     const batch = JSON.parse(raw ?? '') as MnxBatch
-    return batch.version === 2 &&
+    return batch.version === 3 &&
       typeof batch.id === 'string' &&
       batch.actorId === actorId &&
-      Array.isArray(batch.items)
+      Array.isArray(batch.items) &&
+      batch.items.every(
+        (item) =>
+          item.kind !== 'rules' ||
+          (Number.isSafeInteger(item.params.expectedConfigRevision) &&
+            item.params.expectedConfigRevision >= 0)
+      )
       ? batch
       : undefined
   } catch {
@@ -259,14 +280,15 @@ export const readMnxBatches = (
   actorId: string
 ) => {
   const prefix = mnxBatchKeyPrefix(env, actorId)
+  const oldPrefix = mnxBatchKeyPrefix(env, actorId, 2)
   const batches: MnxBatch[] = []
   for (let i = 0; i < storage.length; i++) {
     const key = storage.key(i)
-    if (!key?.startsWith(prefix)) continue
+    if (!key?.startsWith(prefix) && !key?.startsWith(oldPrefix)) continue
     const batch = parseMnxBatch(storage.getItem(key), actorId)
     if (!batch || mnxBatchKey(env, batch) !== key)
       throw new Error(
-        'A saved MNX batch could not be read. Keep it for recovery before starting another batch.'
+        'A saved batch could not be read or is from an older console. Keep it for recovery, check payment results, then remove the old entry and make a fresh preview.'
       )
     batches.push(batch)
   }

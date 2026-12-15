@@ -49,6 +49,7 @@ runScript(async ({ pg }) => {
         min(ts) as first_perp
       from contract_perp_events
       where event_type in ('open', 'close') and ts >= $1
+        and data->>'reason' is distinct from 'funding'
       group by 1, 2
     ),
     first_bet as (
@@ -71,6 +72,8 @@ runScript(async ({ pg }) => {
     select p.user_id, p.pt_day::text as pt_day,
       (select e.contract_id from contract_perp_events e
         where e.user_id = p.user_id and e.ts = p.first_perp
+          and e.event_type in ('open', 'close')
+          and e.data->>'reason' is distinct from 'funding'
         limit 1) as first_perp_contract
     from perp_first p
     left join first_bet fb on fb.user_id = p.user_id and fb.pt_day = p.pt_day

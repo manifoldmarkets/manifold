@@ -1,6 +1,13 @@
 import { getPerpOpenUnits } from 'common/perps/amm'
-import { getPerpFundingBasis } from 'common/perps/funding'
-import { getPerpConfig, PerpConfigPatch } from 'common/perps/management'
+import {
+  getFundingBasisChanges,
+  getPerpFundingBasis,
+} from 'common/perps/funding'
+import {
+  getPerpConfig,
+  getPerpConfigRevision,
+  PerpConfigPatch,
+} from 'common/perps/management'
 import { PerpContract } from 'common/contract'
 import { convertContract } from 'common/supabase/contracts'
 import { removeUndefinedProps } from 'common/util/object'
@@ -29,7 +36,13 @@ export const setPerpConfig = async (
   body: ValidatedAPIParams<'update-perp-config'>,
   userId: string
 ): Promise<PerpContract> => {
-  const { contractId, expectedConfig, expectedManagerId, ...fields } = body
+  const {
+    contractId,
+    expectedConfig,
+    expectedConfigRevision,
+    expectedManagerId,
+    ...fields
+  } = body
   if (expectedManagerId !== undefined && expectedManagerId !== userId)
     throw new APIError(
       409,
@@ -58,6 +71,27 @@ export const setPerpConfig = async (
     await requirePerpManager(tx, userId, contract)
     if (contract.isResolved)
       throw new APIError(403, 'Cannot update a resolved market')
+    // A replay of an already-applied patch is successful, without a second
+    // edit. Compare the stored fields, not the defaults they resolve to: an
+    // explicit default must still be stamped onto an unset or out-of-range
+    // field, or the market keeps failing closed (or follows a later default
+    // change) while the dashboard reports success.
+    if (keys.every((key) => patch[key] === contract[key])) return contract
+    // Values can match the preview again after a later edit and revert.
+    const revision = getPerpConfigRevision(contract)
+    const current = getPerpConfig(contract)
+    if (
+      (expectedConfigRevision !== undefined &&
+        expectedConfigRevision !== revision) ||
+      Object.entries(expectedConfig ?? {}).some(
+        ([key, value]) =>
+          value !== undefined && current[key as keyof typeof current] !== value
+      )
+    )
+      throw new APIError(
+        409,
+        'Market rules changed since this preview. Refresh and review again.'
+      )
     const changingBasis =
       patch.fundingBasis !== undefined &&
       patch.fundingBasis !== getPerpFundingBasis(contract)
@@ -66,20 +100,6 @@ export const setPerpConfig = async (
         400,
         'Changing how funding is charged needs a new funding cap in the same change.'
       )
-    // A replay of an already-applied patch is successful, without a second
-    // edit. Compare the stored fields, not the defaults they resolve to: an
-    // explicit default must still be stamped onto an unset or out-of-range
-    // field, or the market keeps failing closed (or follows a later default
-    // change) while the dashboard reports success.
-    if (keys.every((key) => patch[key] === contract[key])) return contract
-    const current = getPerpConfig(contract)
-    for (const [key, value] of Object.entries(expectedConfig ?? {})) {
-      if (value !== undefined && current[key as keyof typeof current] !== value)
-        throw new APIError(
-          409,
-          'Market rules changed since this preview. Refresh and review again.'
-        )
-    }
     if (patch.maxOraclePriceAgeMs !== undefined) {
       const feed = getOracleFeed(contract.oracleFeedId)
       if (!feed) throw new APIError(400, 'Unknown oracle feed')
@@ -90,12 +110,18 @@ export const setPerpConfig = async (
           `Oracle age must be at least ${min / 1000} seconds for this feed.`
         )
     }
+    const now = Date.now()
     const changes: Partial<PerpContract> = {
       ...patch,
-      lastUpdatedTime: Date.now(),
+      perpConfigRevision: revision + 1,
+      lastUpdatedTime: now,
     }
-    if (changingBasis) {
-      changes.fundingBasisTime = changes.lastUpdatedTime
+    if (changingBasis && patch.fundingBasis !== undefined) {
+      changes.fundingBasisTime = now
+      changes.fundingBasisChanges = [
+        ...getFundingBasisChanges(contract),
+        { time: now, basis: patch.fundingBasis },
+      ]
       if (patch.fundingBasis === 'notional') {
         const rows = await tx.any(selectPositionsForUpdateQuery(contractId))
         const units = getPerpOpenUnits(rows.map(rowToPosition))

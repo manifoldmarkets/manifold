@@ -1,8 +1,14 @@
 import type { PerpContract } from '../contract'
 import { formatMoneyPrecise, MONEY_PRECISE_DUST } from '../util/format'
-import { DAY_MS, HOUR_MS } from '../util/time'
-import { getPerpMarkNotional, getPerpOpenUnits } from './amm'
 import {
+  closePosition,
+  getPerpMarkNotional,
+  getPerpOpenUnits,
+  PERP_MIN_REMAINDER_COST_BASIS,
+} from './amm'
+import { creditPerpPoolFee } from './fees'
+import {
+  getFundingBasisChanges,
   getPerpFundingBasis,
   getPerpFundingExposure,
   getPerpFundingRate,
@@ -58,16 +64,22 @@ export const fundingEventLabel = (event: {
   return undefined
 }
 
-// Aggregate chart events only store the rate and timestamp. The contract
-// records the latest switch, so the preceding segment used the other basis.
+// Aggregate chart events only store the rate and timestamp. A switch takes
+// effect at its timestamp, including when two edits share a millisecond.
 export const fundingBasisAt = (
-  contract: Pick<PerpContract, 'fundingBasis' | 'fundingBasisTime'>,
+  contract: Pick<
+    PerpContract,
+    'fundingBasis' | 'fundingBasisTime' | 'fundingBasisChanges'
+  >,
   ts: number
-) => {
-  const current = getPerpFundingBasis(contract)
-  if (contract.fundingBasisTime == null || ts >= contract.fundingBasisTime)
-    return current
-  return current === 'notional' ? 'margin' : 'notional'
+): PerpFundingBasis => {
+  const changes = getFundingBasisChanges(contract)
+  // No recorded switch: the market has always used its current basis.
+  if (!changes.length) return getPerpFundingBasis(contract)
+  for (let i = changes.length - 1; i >= 0; i--) {
+    if (changes[i].time <= ts) return changes[i].basis
+  }
+  return 'margin'
 }
 
 export const displayedPositionSize = (
@@ -107,23 +119,29 @@ type PreviewPosition = Pick<
 
 // Replace the trader's old row with the merged position (or the new leg
 // of a flip) because the trade can change the rate or reverse who pays.
-export const previewNotionalFunding = (
+export const previewPerpFunding = (
   contract: PerpContract,
-  held: PreviewPosition | null,
-  position: PreviewPosition
+  held: PerpPosition | null,
+  position: PreviewPosition,
+  openFee = 0
 ) => {
   const price = contract.oraclePrice
+  const empty = { fundingRate: 0, fundingMana: 0 }
   if (
-    !Number.isFinite(price) ||
-    price <= 0 ||
-    !Number.isFinite(position.size) ||
-    position.size <= 0
+    ![price, position.size, position.entryPrice, position.costBasis].every(
+      (n) => Number.isFinite(n) && n > 0
+    ) ||
+    !Number.isFinite(openFee) ||
+    openFee < 0
   )
-    return { fundingRate: 0, fundingMana: 0 }
+    return empty
   // If either count is absent, the whole preview uses entry exposure,
   // matching getPerpFundingExposure until the next engine write.
+  const notional = getPerpFundingBasis(contract) === 'notional'
   const hasUnits =
-    contract.openUnitsLong != null && contract.openUnitsShort != null
+    notional &&
+    contract.openUnitsLong != null &&
+    contract.openUnitsShort != null
   const before = getPerpOpenUnits(held ? [held] : [])
   const after = getPerpOpenUnits([position])
   const exposure = getPerpFundingExposure(contract)
@@ -146,31 +164,70 @@ export const previewNotionalFunding = (
   const next = hasUnits
     ? { ...contract, openUnitsLong: long, openUnitsShort: short }
     : { ...contract, openInterestLong: long, openInterestShort: short }
-  const fundingRate = getPerpFundingRate(next)
-  return {
-    fundingRate,
-    fundingMana: fundingPerPeriod({
-      contract: next,
-      price,
-      position,
-      fundingRate,
-    }),
+  if (!notional) {
+    // Margin receivers earn a share based on the pools after the flip
+    // payout, new margin and fee. An add already has its old margin in-pool.
+    const state = {
+      pool: { L: contract.poolLong, S: contract.poolShort },
+      positions: held ? [held] : [],
+    }
+    const pool =
+      held && held.direction !== position.direction
+        ? closePosition(state, held, price).state.pool
+        : state.pool
+    const added =
+      position.costBasis -
+      (held?.direction === position.direction ? held.costBasis : 0)
+    if (!Number.isFinite(added) || added < 0) return empty
+    const opened = {
+      L: pool.L + (position.direction === 'long' ? added : 0),
+      S: pool.S + (position.direction === 'short' ? added : 0),
+    }
+    const { L, S } = creditPerpPoolFee(
+      { ...state, pool: opened },
+      position.direction,
+      openFee
+    ).pool
+    if (![L, S].every((n) => Number.isFinite(n) && n >= 0)) return empty
+    next.poolLong = L
+    next.poolShort = S
   }
+  const fundingRate = getPerpFundingRate(next)
+  const fundingMana = fundingPerPeriod({
+    contract: next,
+    price,
+    position,
+    fundingRate,
+  })
+  return Number.isFinite(fundingMana) ? { fundingRate, fundingMana } : empty
 }
 
+// At a fixed mark and rate, a loss uses up equity first. In profit the
+// margin runs out first. Exactly the minimum survives another payment.
 export const fundingCoverage = (
   margin: number,
+  value: number,
   charge: number,
-  periodMs: number
+  periodMs: number,
+  untilNextMs: number
 ) => {
-  if (![margin, charge, periodMs].every((n) => Number.isFinite(n) && n > 0))
+  if (
+    ![margin, value, charge, periodMs].every(
+      (n) => Number.isFinite(n) && n > 0
+    ) ||
+    !Number.isFinite(untilNextMs) ||
+    untilNextMs < 0
+  )
     return
-  const duration = (margin / charge) * periodMs
-  if (!Number.isFinite(duration)) return
-  if (duration < periodMs) return 'less than one period'
-  const daily = duration >= 2 * DAY_MS || periodMs === DAY_MS
-  const count = Math.round(duration / (daily ? DAY_MS : HOUR_MS))
-  return `about ${count.toLocaleString('en-US')} ${daily ? 'day' : 'hour'}${
-    count === 1 ? '' : 's'
-  }`
+  const available = Math.min(margin, value)
+  const minimum = PERP_MIN_REMAINDER_COST_BASIS
+  let payments = Math.max(1, Math.floor((available - minimum) / charge) + 1)
+  if (!Number.isSafeInteger(payments)) return
+  // Division can round across an integer. Check the strict threshold
+  // directly on either side of the estimated payment.
+  if (payments > 1 && available - (payments - 1) * charge < minimum) payments--
+  else if (available - payments * charge >= minimum) payments++
+  const durationMs = untilNextMs + (payments - 1) * periodMs
+  if (!Number.isSafeInteger(payments) || !Number.isFinite(durationMs)) return
+  return { payments, durationMs }
 }

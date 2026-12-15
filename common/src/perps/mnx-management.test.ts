@@ -62,11 +62,12 @@ const daily = {
   ...hourly,
   id: 'b',
   slug: 'daily',
+  perpConfigRevision: 4,
   fundingPeriodMs: 24 * HOUR_MS,
 }
 it('imports one reviewed rule per slug with its own cap and cadence', () => {
   const plan = parseMnxFundingPlan(
-    ' # markets\r\n btc  notional 50 10\n\n daily\tmargin 150.5',
+    ' # markets\r\n btc  notional 50 10\n\n daily\tmargin 150.5%',
     [hourly, daily],
     'manager'
   )
@@ -80,6 +81,7 @@ it('imports one reviewed rule per slug with its own cap and cadence', () => {
         contractId: 'a',
         expectedManagerId: 'manager',
         expectedConfig: getPerpConfig(hourly),
+        expectedConfigRevision: 0,
         fundingBasis: 'notional',
         maxFundingRate: (0.5 * HOUR_MS) / YEAR_MS,
         maxLeverage: 10,
@@ -93,6 +95,7 @@ it('imports one reviewed rule per slug with its own cap and cadence', () => {
         contractId: 'b',
         expectedManagerId: 'manager',
         expectedConfig: getPerpConfig(daily),
+        expectedConfigRevision: 4,
         fundingBasis: 'margin',
         maxFundingRate: (1.505 * (24 * HOUR_MS)) / YEAR_MS,
       },
@@ -107,6 +110,14 @@ it.each([
   ['daily margin', 'annual funding cap'],
   ['daily notional NaN', 'number'],
   ['daily margin Infinity', 'number'],
+  ['daily margin 0x20', 'plain decimal'],
+  ['daily margin 1e2', 'plain decimal'],
+  ['daily margin +20%', 'plain decimal'],
+  ['daily margin 10%%', 'plain decimal'],
+  ['daily margin .5', 'plain decimal'],
+  ['daily margin 10 2%', 'plain decimal'],
+  ['daily margin 10 -2', 'plain decimal'],
+  ['daily margin 10 2e1', 'plain decimal'],
   ['daily margin 0', 'maxFundingRate'],
   ['daily notional 20 101', 'maxLeverage'],
   ['daily notional 20 1', 'maxLeverage'],
@@ -175,6 +186,9 @@ it.each([
   { annualFunding: '0' },
   { takerFeeApiBps: '301' },
   { takerFeeImpact: 'Infinity' },
+  { takerFeeBps: '0x10' },
+  { oracleAgeSeconds: '1e2' },
+  { maxLeverage: '+3' },
   { fundingSensitivity: '0' },
 ])('rejects invalid rules %j before making a preview', (form) => {
   expect(() => buildMnxRulePatch(form, contract)).toThrow()
@@ -198,7 +212,7 @@ it('allows each rule independently and rejects an empty update or client-only fi
 })
 
 const batch = (id = 'batch1'): MnxBatch => ({
-  version: 2,
+  version: 3,
   id,
   actorId: 'mnx',
   createdAt: 1,
@@ -407,6 +421,15 @@ it('saves every batch under its own entry, so finishing one never discards anoth
   expect(readMnxBatches(storage, 'DEV', 'admin').map((b) => b.id)).toEqual([
     'other-account',
   ])
+})
+
+it('requires a fresh preview for a v2 batch and preserves its receipts', () => {
+  const storage = fakeStorage()
+  const key = 'mnx-batch-v2:DEV:mnx:batch1'
+  const saved = JSON.stringify({ ...batch(), version: 2 })
+  storage.setItem(key, saved)
+  expect(() => readMnxBatches(storage, 'DEV', 'mnx')).toThrow('fresh preview')
+  expect(storage.getItem(key)).toEqual(saved)
 })
 
 it('refuses to start over a saved batch it cannot read', () => {

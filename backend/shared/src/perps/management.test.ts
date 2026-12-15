@@ -466,11 +466,13 @@ it('updates the partner rules with an audit record inside the same transaction',
       takerFeeApiBps: 20,
       fundingSensitivity: 2,
       expectedConfig,
+      expectedConfigRevision: 0,
     },
     mnx
   )
   expect(result.takerFeeApiBps).toBe(20)
   expect(result.fundingSensitivity).toBe(2)
+  expect(result.perpConfigRevision).toBe(1)
   expect(tx.none).toHaveBeenCalledWith(
     expect.stringContaining('insert into contract_edits'),
     expect.arrayContaining(['c1', mnx])
@@ -482,9 +484,51 @@ it('updates the partner rules with an audit record inside the same transaction',
       takerFeeApiBps: 20,
       fundingSensitivity: 2,
       expectedConfig,
+      expectedConfigRevision: 0,
     },
     mnx
   )
+  expect(tx.none).toHaveBeenCalledTimes(1)
+  expect(contract.perpConfigRevision).toBe(1)
+})
+
+it('rejects a lost-response retry after another operator reverts the edit', async () => {
+  const request = {
+    contractId: 'c1',
+    maxLeverage: 5,
+    expectedConfig: getPerpConfig(contract),
+    expectedConfigRevision: 0,
+  }
+  await setPerpConfig(request, mnx)
+  await setPerpConfig(
+    { contractId: 'c1', maxLeverage: 3, expectedConfigRevision: 1 },
+    ENV_CONFIG.adminIds[0]
+  )
+  expect(getPerpConfig(contract)).toEqual(request.expectedConfig)
+  await expect(setPerpConfig(request, mnx)).rejects.toMatchObject({
+    code: 409,
+    message: expect.stringContaining('Market rules changed since this preview'),
+  })
+  expect(contract).toMatchObject({ maxLeverage: 3, perpConfigRevision: 2 })
+  expect(tx.none).toHaveBeenCalledTimes(2)
+})
+
+it('only applies the first of two different edits previewed at the same revision', async () => {
+  const preview = { contractId: 'c1', expectedConfigRevision: 0 }
+  const before = contract
+  await setPerpConfig({ ...preview, maxLeverage: 5 }, mnx)
+  // Both operators saw the same unlocked row. Only the locked read sees
+  // the first write when the second operator gets the lock.
+  jest.mocked(getContract).mockResolvedValueOnce(before)
+  locked = false
+  await expect(
+    setPerpConfig({ ...preview, fundingSensitivity: 2 }, ENV_CONFIG.adminIds[0])
+  ).rejects.toMatchObject({ code: 409 })
+  expect(contract).toMatchObject({
+    maxLeverage: 5,
+    fundingSensitivity: 1,
+    perpConfigRevision: 1,
+  })
   expect(tx.none).toHaveBeenCalledTimes(1)
 })
 
@@ -508,6 +552,8 @@ it('stamps an explicit margin default without marking a switch', async () => {
   await setPerpConfig(request, mnx)
   expect(contract.fundingBasis).toBe('margin')
   expect(contract.fundingBasisTime).toBeUndefined()
+  expect(contract.fundingBasisChanges).toBeUndefined()
+  expect(contract.perpConfigRevision).toBe(1)
   expect(tx.none).toHaveBeenCalledTimes(1)
 })
 
@@ -537,6 +583,9 @@ it('backfills units under lock once and rejects a stale basis on a cap edit', as
   })
   await setPerpConfig(request, mnx)
   expect(tx.any).toHaveBeenCalledTimes(1)
+  expect(contract.fundingBasisChanges).toEqual([
+    { time: result.fundingBasisTime, basis: 'notional' },
+  ])
   await expect(
     setPerpConfig(
       {
@@ -548,6 +597,14 @@ it('backfills units under lock once and rejects a stale basis on a cap edit', as
     )
   ).rejects.toMatchObject({ code: 409 })
   expect(tx.none).toHaveBeenCalledTimes(1)
+  const reverted = await setPerpConfig(
+    { contractId: 'c1', fundingBasis: 'margin', maxFundingRate: 0.002 },
+    mnx
+  )
+  expect(reverted.fundingBasisChanges).toEqual([
+    { time: result.fundingBasisTime, basis: 'notional' },
+    { time: reverted.fundingBasisTime, basis: 'margin' },
+  ])
 })
 
 it('refuses a stale preview without overwriting another operator', async () => {
