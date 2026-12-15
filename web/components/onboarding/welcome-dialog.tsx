@@ -17,6 +17,8 @@ import {
 import { WelcomeGuide } from './welcome-guide'
 import { WelcomeIntro } from './welcome-intro'
 
+const viewport = () =>
+  window.matchMedia('(max-width: 639px)').matches ? 'phone' : 'wide'
 const loadFirstBet = () => import('./welcome-first-bet')
 const WelcomeFirstBet = dynamic(loadFirstBet, {
   ssr: false,
@@ -73,6 +75,7 @@ export default function WelcomeDialog({
       track('welcome screen: landed', {
         flow,
         page: pathname,
+        viewport: viewport(),
         firstBetStep,
       })
     }
@@ -111,7 +114,11 @@ export default function WelcomeDialog({
           track('welcome tips requested', { flow, outcome, saved: !!started })
         }
         await api('me/update', { shouldShowWelcome: false })
-        track('welcome screen: complete', { flow, outcome })
+        track('welcome screen: complete', {
+          flow,
+          outcome,
+          viewport: viewport(),
+        })
         setOpen(false)
         markWelcomeFinished(user.id)
       } catch (error) {
