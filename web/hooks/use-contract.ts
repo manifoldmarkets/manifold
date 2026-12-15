@@ -83,25 +83,30 @@ export const useContract = (contractId: string | undefined) => {
  * One market, read when asked for and past the browser's cache, with its
  * answers from the answers table: the contract row's own copy of them can
  * miss answers added since the last trade. Undefined while loading, null if
- * there is no such market.
+ * there is no such market or it couldn't be read.
  */
 export const useFreshContract = (contractId: string) => {
-  const [contract, setContract] = useState<Contract | null>()
+  const [read, setRead] = useState<{ id: string; contract: Contract | null }>()
 
   useEffect(() => {
     // A request for an earlier id, or from a discarded effect, answers late.
     let current = true
-    api('markets-by-ids', { ids: [contractId] }, { cache: 'no-store' })
-      .then(([market]) => {
-        if (current) setContract(market ?? null)
-      })
-      .catch(console.error)
+    const settle = (contract: Contract | null) => {
+      if (current) setRead({ id: contractId, contract })
+    }
+    api('markets-by-ids', { ids: [contractId] }, { cache: 'no-store' }).then(
+      ([market]) => settle(market ?? null),
+      (error) => {
+        console.error(error)
+        settle(null)
+      }
+    )
     return () => {
       current = false
     }
   }, [contractId])
 
-  return contract
+  return read?.id === contractId ? read.contract : undefined
 }
 
 export function useLiveAllNewContracts(limit: number) {

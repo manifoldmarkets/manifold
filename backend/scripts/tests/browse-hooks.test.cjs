@@ -2407,6 +2407,66 @@ test("a batch subscription takes only its own request's answer", async () => {
   assert.deepEqual(answers, [['second', 2]])
 })
 
+test('stopping one batch subscription leaves the others, even with the same callback', async () => {
+  const batch = load('client-common/src/hooks/use-batched-getter.ts', {
+    react: React,
+    lodash: require('lodash'),
+    'client-common/hooks/use-persistent-in-memory-state': {},
+  })
+  let respond
+  const handlers = {
+    markets: () => new Promise((resolve) => (respond = resolve)),
+  }
+  const answers = []
+  const onLoad = (row) => answers.push(row.v)
+  batch.subscribeToBatch(handlers, 'markets', 'a', onLoad)
+  const stop = batch.subscribeToBatch(handlers, 'markets', 'a', onLoad)
+  stop()
+  // One callback stops another while the answer is being handed out.
+  let stopOther
+  batch.subscribeToBatch(handlers, 'markets', 'b', () => stopOther())
+  stopOther = batch.subscribeToBatch(handlers, 'markets', 'b', onLoad)
+  const sent = batch.executeBatchQuery.flush()
+  respond([
+    { id: 'a', v: 1 },
+    { id: 'b', v: 2 },
+  ])
+  await sent
+  assert.deepEqual(answers, [1])
+})
+
+test("an earlier subscription-only batch doesn't answer a later useBatchedGetter", async () => {
+  const batch = load('client-common/src/hooks/use-batched-getter.ts', {
+    react: React,
+    lodash: require('lodash'),
+    'client-common/hooks/use-persistent-in-memory-state': {
+      usePersistentInMemoryState: (initial) => React.useState(initial),
+    },
+  })
+  const requests = []
+  const handlers = {
+    markets: () => new Promise((resolve) => requests.push(resolve)),
+  }
+  batch.subscribeToBatch(handlers, 'markets', 'a', () => {})
+  const first = batch.executeBatchQuery.flush()
+  const getter = await mount(() =>
+    batch.useBatchedGetter(handlers, 'markets', 'a', undefined)
+  )
+  const second = batch.executeBatchQuery.flush()
+  assert.equal(requests.length, 2)
+  await act(async () => {
+    requests[0]([{ id: 'a', v: 1 }])
+    await first
+  })
+  assert.equal(getter.value[0], undefined)
+  await act(async () => {
+    requests[1]([{ id: 'a', v: 2 }])
+    await second
+  })
+  assert.equal(getter.value[0].v, 2)
+  assert.equal(getter.value[2], true)
+})
+
 test("Home's live cards ask for markets past the browser cache", async () => {
   const calls = []
   const { queryHandlers } = load('web/lib/supabase/batch-query-handlers.ts', {
@@ -2468,6 +2528,34 @@ test("the resumed ticket's market is read fresh, keeping only the current answer
   const missing = await mount(() => live.hooks.useFreshContract('gone'))
   await act(async () => requests.at(-1).resolve([]))
   assert.equal(missing.value, null)
+})
+
+test("the resumed ticket's market read gives up on failure and never shows another id's market", async () => {
+  const requests = []
+  const live = liveContracts(
+    undefined,
+    undefined,
+    {},
+    {
+      api: () =>
+        new Promise((resolve, reject) => requests.push({ resolve, reject })),
+    }
+  )
+  const errors = console.error
+  console.error = () => {}
+  try {
+    let id = 'a'
+    const probe = await mount(() => live.hooks.useFreshContract(id))
+    await act(async () => requests[0].resolve([{ id: 'a', v: 1 }]))
+    assert.equal(probe.value.id, 'a')
+    id = 'b'
+    await probe.rerender()
+    assert.equal(probe.value, undefined)
+    await act(async () => requests[1].reject(new Error('503')))
+    assert.equal(probe.value, null)
+  } finally {
+    console.error = errors
+  }
 })
 
 test('a fetch older than the copy shown still counts as loaded', async () => {
