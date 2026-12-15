@@ -128,7 +128,7 @@ export default function WelcomeFirstBet({
       {choosingAmount ? (
         <button
           type="button"
-          className="text-primary-600 dark:text-primary-400 min-h-10 self-start pr-8 text-sm font-semibold hover:underline"
+          className="text-primary-700 min-h-10 self-start pr-8 text-sm font-semibold hover:underline"
           onClick={() => setTicket(undefined)}
         >
           ← Other questions
@@ -219,11 +219,11 @@ export default function WelcomeFirstBet({
                       key={outcome}
                       type="button"
                       className={clsx(
-                        'rounded-md px-2.5 py-1.5 text-sm font-semibold transition-colors hover:text-white',
+                        'hover:text-ink-0 rounded-md px-2.5 py-1.5 text-sm font-semibold transition-colors',
                         WELCOME_V3_ENABLED && 'min-h-[44px] grow basis-[45%]',
                         outcome === 'YES'
-                          ? 'bg-teal-600/10 text-teal-700 hover:bg-teal-600 dark:text-teal-400'
-                          : 'bg-scarlet-500/10 text-scarlet-600 hover:bg-scarlet-500 dark:text-scarlet-400'
+                          ? 'bg-teal-600/10 text-teal-700 hover:bg-teal-700'
+                          : 'bg-scarlet-500/10 text-scarlet-700 hover:bg-scarlet-700'
                       )}
                       aria-label={`Predict ${outcome} on ${contract.question}`}
                       onClick={() => openTicket(contract, outcome)}

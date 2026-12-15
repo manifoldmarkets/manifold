@@ -7,6 +7,7 @@ import {
   shift,
   useFloating,
 } from '@floating-ui/react'
+import clsx from 'clsx'
 import {
   LuMousePointerClick,
   LuWallet,
@@ -29,7 +30,7 @@ const messages = {
   },
   bet: {
     title: 'Check your payout',
-    text: 'Change the amount to see it update.',
+    text: 'Try changing the amount.',
     Icon: LuTrendingUp,
   },
   balance: {
@@ -228,15 +229,19 @@ export default function WelcomeTips({ replay = false }: { replay?: boolean }) {
     whileElementsMounted: autoUpdate,
     placement: active?.tip === 'discover' ? 'bottom' : 'top',
     strategy: 'fixed',
+    // fade-in owns transform even after it finishes. Position via top and left.
+    transform: false,
     middleware: [
       offset(14),
       flip(),
-      shift({ padding: 8 }),
+      shift({ padding: 8, crossAxis: true }),
       arrow({ element: arrowRef, padding: 10 }),
     ],
   })
   if (!active || stopped) return null
   const { title, text, Icon } = messages[active.tip]
+  // The order form can leave only 80px above the question on a short phone.
+  const ticket = active.tip === 'bet'
   const skip = async () => {
     setSaving(true)
     try {
@@ -253,7 +258,10 @@ export default function WelcomeTips({ replay = false }: { replay?: boolean }) {
       ref={refs.setFloating}
       style={floatingStyles}
       aria-label="Manifold tip"
-      className="motion-safe:animate-fade-in bg-canvas-0 text-ink-900 ring-primary-500 z-[70] w-72 max-w-[calc(100vw-1rem)] rounded-2xl p-4 text-sm shadow-xl ring-1"
+      className={clsx(
+        'motion-safe:animate-fade-in bg-canvas-0 text-ink-900 ring-primary-500 z-[70] w-72 max-w-[calc(100vw-1rem)] rounded-2xl p-4 text-sm shadow-xl ring-1',
+        ticket && '[@media(max-height:680px)]:p-2'
+      )}
     >
       <FloatingArrow
         ref={arrowRef}
@@ -261,16 +269,40 @@ export default function WelcomeTips({ replay = false }: { replay?: boolean }) {
         className="fill-primary-500"
       />
       <div role="status" className="flex items-start gap-3">
-        <span className="bg-primary-500/10 text-primary-600 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl">
+        <span
+          className={clsx(
+            'bg-primary-500/10 text-primary-600 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl',
+            ticket && '[@media(max-height:680px)]:hidden'
+          )}
+        >
           <Icon aria-hidden className="h-5 w-5" />
         </span>
         <div>
-          <p className="font-semibold">{title}</p>
-          <p className="text-ink-700 mt-0.5">{text}</p>
+          <p
+            className={clsx(
+              'font-semibold',
+              ticket && '[@media(max-height:680px)]:pl-1'
+            )}
+          >
+            {title}
+          </p>
+          <p
+            className={clsx(
+              'text-ink-700 mt-0.5',
+              ticket && '[@media(max-height:680px)]:hidden'
+            )}
+          >
+            {text}
+          </p>
         </div>
       </div>
       {error && <p role="alert">Couldn’t skip tips. Try again.</p>}
-      <div className="mt-3 flex items-center justify-between gap-4">
+      <div
+        className={clsx(
+          'mt-3 flex items-center justify-between gap-4',
+          ticket && '[@media(max-height:680px)]:mt-0'
+        )}
+      >
         <button
           type="button"
           className="text-ink-600 px-1 py-2 hover:underline"
@@ -281,7 +313,7 @@ export default function WelcomeTips({ replay = false }: { replay?: boolean }) {
         </button>
         <button
           type="button"
-          className="bg-primary-600 rounded-lg px-4 py-2 font-semibold text-white"
+          className="bg-primary-700 text-ink-0 rounded-lg px-4 py-2 font-semibold"
           disabled={saving}
           onClick={() => {
             setError(false)
