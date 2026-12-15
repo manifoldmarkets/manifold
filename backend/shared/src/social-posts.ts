@@ -5,6 +5,7 @@ import { groupBy } from 'lodash'
 import { getActiveSupporterEntitlements } from './supabase/entitlements'
 import { createSupabaseDirectClient } from './supabase/init'
 import { APIError } from 'common/api/utils'
+import { websocketTopic } from 'common/api/websocket-topics'
 import { contractPath } from 'common/contract'
 import { Notification } from 'common/notification'
 import {
@@ -1201,7 +1202,9 @@ export async function notifySocial(
         )
         delivered.add(userId)
         const { broadcast } = await import('./websockets/server')
-        broadcast(`user-notifications/${userId}`, { notification })
+        broadcast(websocketTopic('user-notifications/:userId', userId), {
+          notification,
+        })
       }
     } catch (error) {
       log.error('Failed to deliver a Yap notification', {

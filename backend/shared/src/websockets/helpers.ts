@@ -9,18 +9,23 @@ import { ChartAnnotation } from 'common/supabase/chart-annotations'
 import { User } from 'common/user'
 import { toPublicUser } from 'common/user-admin-notes'
 import { SportsLiveScore } from 'common/sports-schedule'
+import { websocketTopic, WebsocketTopic } from 'common/api/websocket-topics'
 import { groupBy } from 'lodash'
 import { broadcast, broadcastMulti } from './server'
 
 export function broadcastUpdatedPrivateUser(userId: string) {
-  // don't send private user info because it's private and anyone can listen
-  broadcast(`private-user/${userId}`, {})
+  // Only that user's own connections receive this. It carries no data: the
+  // client refetches its private user over the API.
+  broadcast(websocketTopic('private-user/:userId', userId), {})
 }
 
-// Anyone can subscribe to any topic, so every user object sent here goes
-// through toPublicUser first: admin-only keys never go over the wire.
+// user/{id}, the comment topics and the global topics are public: anyone can
+// subscribe. Every user object sent here goes through toPublicUser first, so
+// admin-only keys never go over the wire.
 export function broadcastUpdatedUser(user: Partial<User> & { id: string }) {
-  broadcast(`user/${user.id}`, { user: toPublicUser(user) })
+  broadcast(websocketTopic('user/:userId', user.id), {
+    user: toPublicUser(user),
+  })
 }
 
 export function broadcastNewBets(
@@ -29,10 +34,13 @@ export function broadcastNewBets(
   bets: Bet[]
 ) {
   const payload = { bets }
-  broadcastMulti([`contract/${contractId}/new-bet`], payload)
+  broadcast(websocketTopic('contract/:contractId/new-bet', contractId), payload)
 
   if (visibility === 'public') {
-    broadcastMulti(['global', 'global/new-bet'], payload)
+    broadcastMulti(
+      [websocketTopic('global'), websocketTopic('global/new-bet')],
+      payload
+    )
   }
 
   const newOrders = bets.filter((b) => b.limitProb && !b.isFilled) as LimitBet[]
@@ -42,10 +50,12 @@ export function broadcastNewBets(
 export function broadcastOrders(bets: LimitBet[]) {
   if (bets.length === 0) return
   const { contractId } = bets[0]
-  broadcast(`contract/${contractId}/orders`, { bets })
+  broadcast(websocketTopic('contract/:contractId/orders', contractId), { bets })
   const betsByUser = groupBy(bets, (b) => b.userId)
   for (const userBets of Object.values(betsByUser)) {
-    broadcast(`user/${userBets[0].userId}/orders`, { bets: userBets })
+    broadcast(websocketTopic('user/:userId/orders', userBets[0].userId), {
+      bets: userBets,
+    })
   }
 }
 
@@ -54,9 +64,14 @@ export function broadcastUpdatedMetrics(metrics: Omit<ContractMetric, 'id'>[]) {
   const { contractId } = metrics[0]
   const metricsByUser = groupBy(metrics, (m) => m.userId)
   for (const userMetrics of Object.values(metricsByUser)) {
-    broadcast(`contract/${contractId}/user-metrics/${userMetrics[0].userId}`, {
-      metrics: userMetrics,
-    })
+    broadcast(
+      websocketTopic(
+        'contract/:contractId/user-metrics/:userId',
+        contractId,
+        userMetrics[0].userId
+      ),
+      { metrics: userMetrics }
+    )
   }
 }
 
@@ -67,9 +82,11 @@ export function broadcastNewComment(
   comment: ContractComment
 ) {
   const payload = { creator: toPublicUser(creator), comment }
-  const topics = [`contract/${contractId}/new-comment`]
+  const topics: WebsocketTopic[] = [
+    websocketTopic('contract/:contractId/new-comment', contractId),
+  ]
   if (visibility === 'public') {
-    topics.push('global', 'global/new-comment')
+    topics.push(websocketTopic('global'), websocketTopic('global/new-comment'))
   }
   broadcastMulti(topics, payload)
 }
@@ -80,9 +97,14 @@ export function broadcastNewPostComment(
   comment: PostComment
 ) {
   const payload = { creator: toPublicUser(creator), comment }
-  const topics = [`post/${postId}/new-comment`]
+  const topics: WebsocketTopic[] = [
+    websocketTopic('post/:postId/new-comment', postId),
+  ]
   if (visibility === 'public') {
-    topics.push('global', 'global/new-post-comment')
+    topics.push(
+      websocketTopic('global'),
+      websocketTopic('global/new-post-comment')
+    )
   }
   broadcastMulti(topics, payload)
 }
@@ -90,7 +112,10 @@ export function broadcastNewPostComment(
 export function broadcastNewContract(contract: Contract, creator: User) {
   const payload = { contract, creator: toPublicUser(creator) }
   if (contract.visibility === 'public') {
-    broadcastMulti(['global', 'global/new-contract'], payload)
+    broadcastMulti(
+      [websocketTopic('global'), websocketTopic('global/new-contract')],
+      payload
+    )
   }
 }
 
@@ -100,9 +125,11 @@ export function broadcastNewSubsidy(
   amount: number
 ) {
   const payload = { amount }
-  const topics = [`contract/${contractId}/new-subsidy`]
+  const topics: WebsocketTopic[] = [
+    websocketTopic('contract/:contractId/new-subsidy', contractId),
+  ]
   if (visibility === 'public') {
-    topics.push('global', 'global/new-subsidy')
+    topics.push(websocketTopic('global'), websocketTopic('global/new-subsidy'))
   }
   broadcastMulti(topics, payload)
 }
@@ -112,9 +139,14 @@ export function broadcastUpdatedContract(
   contract: Partial<Contract> & { id: string }
 ) {
   const payload = { contract, broadcastTime: Date.now() }
-  const topics = [`contract/${contract.id}`]
+  const topics: WebsocketTopic[] = [
+    websocketTopic('contract/:contractId', contract.id),
+  ]
   if (visibility === 'public') {
-    topics.push('global', 'global/updated-contract')
+    topics.push(
+      websocketTopic('global'),
+      websocketTopic('global/updated-contract')
+    )
   }
   broadcastMulti(topics, payload)
 }
@@ -126,7 +158,9 @@ export function broadcastSportsLiveScore(
   contractId: string,
   score: SportsLiveScore
 ) {
-  broadcast(`contract/${contractId}/sports-live`, { ...score })
+  broadcast(websocketTopic('contract/:contractId/sports-live', contractId), {
+    ...score,
+  })
 }
 
 // Live oracle price/pool state for a perp market, pushed on every tick. Its
@@ -137,14 +171,19 @@ export function broadcastSportsLiveScore(
 // note in perps/publish-perp-quote.ts): the scheduler applies the tick, then
 // hands the quote to the API over `internal-perp-broadcast`, which calls this.
 export function broadcastPerpQuote(quote: PerpQuote) {
-  broadcast(`contract/${quote.contractId}/perp-quote`, { quote })
+  broadcast(
+    websocketTopic('contract/:contractId/perp-quote', quote.contractId),
+    { quote }
+  )
 }
 
 export function broadcastNewAnswer(answer: Answer) {
   const payload = { answer }
-  const topics = [`contract/${answer.contractId}/new-answer`]
   // TODO: broadcast to global. we don't do this rn cuz too lazy get contract visibility to filter out unlisted
-  broadcastMulti(topics, payload)
+  broadcast(
+    websocketTopic('contract/:contractId/new-answer', answer.contractId),
+    payload
+  )
 }
 
 export function broadcastUpdatedAnswers(
@@ -153,37 +192,40 @@ export function broadcastUpdatedAnswers(
 ) {
   if (answers.length === 0) return
 
-  broadcast(`contract/${contractId}/updated-answers`, {
-    answers,
-    broadcastTime: Date.now(),
-  })
+  broadcast(
+    websocketTopic('contract/:contractId/updated-answers', contractId),
+    { answers, broadcastTime: Date.now() }
+  )
   for (const a of answers) {
-    broadcast(`answer/${a.id}/update`, { answer: a })
+    broadcast(websocketTopic('answer/:answerId/update', a.id), { answer: a })
   }
 }
 
 export function broadcastTVScheduleUpdate() {
-  broadcast('tv_schedule', {})
+  broadcast(websocketTopic('tv_schedule'), {})
 }
 
 export function broadcastNewChartAnnotation(
   contractId: string,
   annotation: ChartAnnotation
 ) {
-  broadcast(`contract/${contractId}/chart-annotation`, { annotation })
+  broadcast(
+    websocketTopic('contract/:contractId/chart-annotation', contractId),
+    { annotation }
+  )
 }
 
 export function broadcastNotificationsRead(
   userId: string,
   notificationIds: string[]
 ) {
-  broadcast(`user-notification-status/${userId}`, {
+  broadcast(websocketTopic('user-notification-status/:userId', userId), {
     type: 'marked_as_read',
     notificationIds,
   })
 }
 export function broadcastAllNotificationsRead(userId: string, since: number) {
-  broadcast(`user-notification-status/${userId}`, {
+  broadcast(websocketTopic('user-notification-status/:userId', userId), {
     type: 'marked_as_seen',
     since,
   })
@@ -193,5 +235,8 @@ export function broadcastNewPendingClarification(
   contractId: string,
   clarification: PendingClarification
 ) {
-  broadcast(`contract/${contractId}/pending-clarification`, { clarification })
+  broadcast(
+    websocketTopic('contract/:contractId/pending-clarification', contractId),
+    { clarification }
+  )
 }
