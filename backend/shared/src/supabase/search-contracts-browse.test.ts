@@ -142,14 +142,21 @@ it.each(['score', 'newest'])(
 it.each([
   { term: 'mixed' },
   { topicSlug: 'personal' },
-  { topicSlug: 'recent' },
-  { topicSlug: 'followed' },
   { creatorId: 'maker' },
   { gids: 'personal-id' },
-  { forYou: '1' },
+  { sportsDiscovery: 'sitemap', sort: 'score' },
 ])('keeps hidden topics for explicit requests %j', async (props) => {
   expect(ids(await full(props))).toContain('mixed')
 })
+
+it.each([{ topicSlug: 'recent' }, { topicSlug: 'followed' }, { forYou: '1' }])(
+  'excludes hidden topics when signed out with no user to scope %j',
+  async (props) => {
+    const markets = ids(await full(props))
+    expect(markets).not.toContain('mixed')
+    expect(markets).toContain('science')
+  }
+)
 
 it.each(['score', 'newest'])(
   'keeps hidden topics for signed-in %s Browse',

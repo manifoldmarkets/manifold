@@ -87,13 +87,18 @@ export const searchMarketsFull: APIHandler<'search-markets-full'> = async (
   })
 
   const excludeOfficialSports = shouldExcludeOfficialSports(props)
+  // Signed out, For You, "recent" and "followed" have no user to scope by, so
+  // they return the default list and get the same exclusion. The sitemap
+  // keeps every market.
   const excludeNewUserHiddenTopics =
     auth?.uid === undefined &&
+    props.sportsDiscovery !== 'sitemap' &&
     !props.term?.trim() &&
-    !props.topicSlug &&
+    (!props.topicSlug ||
+      props.topicSlug === 'recent' ||
+      props.topicSlug === 'followed') &&
     !props.creatorId &&
-    !props.gids &&
-    props.forYou !== '1'
+    !props.gids
   const cursor =
     excludeOfficialSports &&
     props.sort === 'newest' &&
