@@ -22,6 +22,7 @@ import {
 } from 'common/economy'
 import { QUEST_DETAILS } from 'common/quest'
 import { getEffectiveBonusMultiplier } from 'common/supporter-config'
+import { useRecordLearnStep } from 'web/hooks/use-record-learn-step'
 import { useQuestStatus } from 'web/hooks/use-quest-status'
 import { LoadingIndicator } from 'web/components/widgets/loading-indicator'
 import Link from 'next/link'
@@ -75,6 +76,7 @@ export const QuestsOrStreak = memo(function DailyProfit(props: {
     <>
       <button
         className={clsx('cursor-pointer', dailyStatsClass)}
+        id="quests"
         data-welcome-tip="quests"
         onClick={handleQuestsClick}
       >
@@ -106,6 +108,10 @@ export function QuestsModal(props: {
   previewFrozen?: boolean
 }) {
   const { open, setOpen, user, previewFrozen } = props
+  const recordQuests = useRecordLearnStep('quests')
+  useEffect(() => {
+    if (open) recordQuests()
+  }, [open, recordQuests])
   const questStatus = useQuestStatus(user)
   const [showStreakModal, setShowStreakModal] = useState(false)
   const [showCreateHowTo, setShowCreateHowTo] = useState(false)

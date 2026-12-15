@@ -205,6 +205,7 @@ export type User = {
 }
 
 export type PrivateUser = {
+  learnSteps?: import('./onboarding').LearnStep[]
   welcomeTips?: import('./onboarding').WelcomeTipEvent[]
   id: string // same as User.id
   email?: string

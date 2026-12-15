@@ -94,7 +94,7 @@ import { Row } from 'common/supabase/utils'
 import type { ManaPayTxn, Txn } from 'common/txn'
 import { z } from 'zod'
 import { ModReport } from '../mod-report'
-import { WELCOME_TIPS } from '../onboarding'
+import { LEARN_STEPS, WELCOME_TIPS } from '../onboarding'
 import { PrivateUser, User, UserBan } from '../user'
 import {
   FIRESTORE_DOC_REF_ID_REGEX,
@@ -2008,6 +2008,12 @@ export const API = (_apiTypeCheck = {
     authed: true,
     props: z.object({}),
     returns: {} as PrivateUser,
+  },
+  'record-learn-step': {
+    method: 'POST',
+    visibility: 'private',
+    authed: true,
+    props: z.object({ step: z.enum(LEARN_STEPS) }).strict(),
   },
   'record-welcome-tip': {
     method: 'POST',

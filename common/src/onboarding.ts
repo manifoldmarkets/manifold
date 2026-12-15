@@ -2,6 +2,10 @@ import { ENV } from './envs/constants'
 
 export const WELCOME_V3_ENABLED = ENV === 'DEV'
 
+export const LEARN_STEPS_ENABLED = ENV === 'DEV'
+export const LEARN_STEPS = ['loan-chest', 'quests'] as const
+export type LearnStep = (typeof LEARN_STEPS)[number]
+
 export const WELCOME_TIPS = ['bet', 'balance', 'quests'] as const
 export type WelcomeTip = (typeof WELCOME_TIPS)[number]
 export type WelcomeTipEvent = WelcomeTip | 'start' | 'skip'
