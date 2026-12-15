@@ -367,20 +367,40 @@ describe('getMidnightPacific', () => {
     expect(midnight('2027-03-14T20:00:00Z')).toBe('2027-03-14T08:00:00.000Z')
   })
 
-  it('is a past Pacific midnight within the last 25 hours, every hour of 2026 to 2028', () => {
+  it('is a past Pacific midnight within the last 25 hours, 2026 to 2028', () => {
     const pacificClock = new Intl.DateTimeFormat('en-US', {
       timeZone: 'America/Los_Angeles',
       hour: '2-digit',
       minute: '2-digit',
       hour12: false,
     })
-    const start = Date.parse('2026-01-01T00:00:00Z')
-    const end = Date.parse('2029-01-01T00:00:00Z')
-    for (let t = start; t < end; t += 60 * 60 * 1000) {
-      const at = new Date(t + 17 * 60 * 1000)
+    const HOUR = 60 * 60 * 1000
+    const instants: number[] = []
+    // Every 7h17m over three years (it walks through every hour of the day)...
+    for (
+      let t = Date.parse('2026-01-01T00:00:00Z');
+      t < Date.parse('2029-01-01T00:00:00Z');
+      t += 7 * HOUR + 17 * 60 * 1000
+    )
+      instants.push(t)
+    // ...and every 10 minutes for two days around each DST change.
+    for (const day of [
+      '2026-03-08',
+      '2026-11-01',
+      '2027-03-14',
+      '2027-11-07',
+      '2028-03-12',
+      '2028-11-05',
+    ]) {
+      const from = Date.parse(`${day}T00:00:00Z`) - 12 * HOUR
+      for (let t = from; t < from + 48 * HOUR; t += 10 * 60 * 1000)
+        instants.push(t + 1)
+    }
+    for (const t of instants) {
+      const at = new Date(t)
       const m = getMidnightPacific(at)
       const elapsed = at.getTime() - m.getTime()
-      expect(elapsed).toBeGreaterThan(0)
+      expect(elapsed).toBeGreaterThanOrEqual(0)
       expect(elapsed).toBeLessThan(25 * 60 * 60 * 1000)
       expect(pacificClock.format(m).replace(/^24/, '00')).toBe('00:00')
       // Same Pacific calendar day as `at`.
@@ -403,6 +423,16 @@ describe('canClaimDailyFreeLoan', () => {
     expect(canClaimDailyFreeLoan(new Date('2026-12-15T08:01:00Z'), now)).toBe(
       false
     )
+  })
+
+  it('counts a claim at exactly 00:00 PT as today', () => {
+    const now = new Date('2026-12-15T20:00:00Z')
+    expect(
+      canClaimDailyFreeLoan(new Date('2026-12-15T08:00:00.000Z'), now)
+    ).toBe(false)
+    expect(
+      canClaimDailyFreeLoan(new Date('2026-12-15T07:59:59.999Z'), now)
+    ).toBe(true)
   })
 
   it('blocks a second claim in the first hour of the fall-back day', () => {
