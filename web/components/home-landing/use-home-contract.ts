@@ -8,12 +8,15 @@ export const HideHomeMarket = createContext<(id: string) => void>(
   () => undefined
 )
 
+// When the page's build was made, on this device's clock.
+export const HomeBuildTime = createContext<number | undefined>(undefined)
+
 export const hiddenTopic = (market: { groupSlugs?: string[] }) =>
   market.groupSlugs?.some((slug) => HIDE_FROM_NEW_USER_SLUGS.includes(slug))
 
 // Tell the parent too, so repeats, carousel controls and row counts stay in sync.
 export function useHomeContract(initial: Contract) {
-  const { contract } = useLiveContractFrom(initial)
+  const { contract } = useLiveContractFrom(initial, useContext(HomeBuildTime))
   const hide = useContext(HideHomeMarket)
   const {
     id,

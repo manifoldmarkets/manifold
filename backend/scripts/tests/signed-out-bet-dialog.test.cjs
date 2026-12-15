@@ -62,7 +62,9 @@ const mounted = []
 // One reopened ticket. `contract` is what the fetch by id returns: undefined
 // while it is loading, null if there is no such market.
 function ticket(options = {}) {
-  const live = liveContracts(options.persisted, contracts)
+  const live = liveContracts(options.persisted, contracts, {
+    Date: { now: () => clock.now },
+  })
   const state = {
     contract: 'contract' in options ? options.contract : market(),
     router: options.router ?? { pathname: '/browse', query: {} },
@@ -262,17 +264,29 @@ test('a market that cannot be traded is dropped, unreported', async () => {
   assert.equal((await mount(open)).shown(), 'binary')
 })
 
-test('the live market decides, not the copy that was fetched', async () => {
-  // Fetched open, but it has closed since.
-  const stale = ticket({
+test("a copy cached before the ticket cannot decide, but this visit's fetch can", async () => {
+  // Closing a market leaves lastUpdatedTime alone, so the copies tie.
+  const closed = ticket({
+    contract: market({ closeTime: NOW - 1, lastUpdatedTime: NOW }),
+    persisted: market({ lastUpdatedTime: NOW }),
+  })
+  const closedView = await mount(closed)
+  assert.equal(closedView.shown(), undefined)
+  assert.ok(closed.state.done > 0)
+  assert.deepEqual(closed.state.events, [])
+
+  const open = ticket({
+    contract: market({ lastUpdatedTime: NOW }),
     persisted: market({ closeTime: NOW - 1, lastUpdatedTime: NOW }),
   })
-  const staleView = await mount(stale)
-  assert.equal(staleView.shown(), undefined)
-  assert.ok(stale.state.done > 0)
-  assert.deepEqual(stale.state.events, [])
+  const openView = await mount(open)
+  assert.equal(openView.shown(), 'binary')
+  await open.live.receive(market({ closeTime: NOW - 1, lastUpdatedTime: NOW }))
+  assert.equal(openView.shown(), undefined)
+  assert.ok(open.state.done > 0)
+  assert.equal(open.state.events.length, 1)
 
-  // It closes while the ticket is open: the ticket goes, reported once.
+  // It resolves while the ticket is open: the ticket goes, reported once.
   const t = ticket()
   const view = await mount(t)
   assert.equal(view.shown(), 'binary')

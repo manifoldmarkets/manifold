@@ -1,15 +1,22 @@
-import { type Answer } from 'common/answer'
 import { type Contract } from 'common/contract'
-import { useEffect, useRef, useState } from 'react'
+import {
+  type SetStateAction,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react'
 import { getContract, getContracts } from 'common/supabase/contracts'
 import { getPublicContractIdsInTopics } from 'web/lib/supabase/contracts'
 import { useEffectCheckEquality } from './use-effect-check-equality'
-import { difference, maxBy, sortBy, uniqBy } from 'lodash'
+import { difference, uniqBy } from 'lodash'
 import { useApiSubscription } from 'client-common/hooks/use-api-subscription'
 import { useIsPageVisible } from './use-page-visible'
 import { api } from 'web/lib/api/api'
 import { db } from 'web/lib/supabase/db'
 import { useBatchedGetter } from 'client-common/hooks/use-batched-getter'
+import { isFunction } from 'client-common/hooks/use-persistent-in-memory-state'
 import { queryHandlers } from 'web/lib/supabase/batch-query-handlers'
 import { useContractUpdates } from 'client-common/hooks/use-contract-updates'
 
@@ -116,58 +123,84 @@ export function useLiveContractWithStatus<C extends Contract = Contract>(
   return { contract: contract ?? initial, hasLoaded }
 }
 
-export function useLiveContractFrom<C extends Contract>(initial: C) {
+// Broadcasts arrive in order, so replaying a few that the base copy already
+// has is harmless. This covers the request's travel time, which makes a Home
+// build look slightly newer than it is.
+const REPLAY_MARGIN_MS = 1_000
+
+type ContractPatch<C> = { at: number; apply: (contract: C) => C }
+
+/**
+ * A live market that starts from a copy fetched for the caller: a Home build,
+ * or the row a resumed bet just fetched. It reads the shared market cache only
+ * for this mount's own fetch, since the cache can hold an older copy from an
+ * earlier page, and it never writes the cache: Home's copy leaves out the
+ * description and resolved answers, and the market page reads the cache.
+ *
+ * Shows whichever of the caller's copy (taken at `takenAt`, by default when
+ * first seen) and this mount's fetch is newer, plus the broadcasts received
+ * since it was taken. lastUpdatedTime alone can't decide: closing a market,
+ * perp price ticks and the daily change job leave it as it was.
+ */
+export function useLiveContractFrom<C extends Contract>(
+  initial: C,
+  takenAt?: number
+) {
   const isPageVisible = useIsPageVisible()
-  const [stored, setContract, hasLoaded] = useBatchedGetter<C>(
+  const [fetched, , hasLoaded] = useBatchedGetter<C | undefined>(
     queryHandlers,
     'markets',
     initial.id,
-    initial,
+    undefined,
     isPageVisible
   )
-
-  // A late batch can predate a broadcast. On ties keep the websocket patches.
-  const shown = useRef(initial)
-  const contract =
-    maxBy(
-      [stored, shown.current, initial].filter((c) => c?.id === initial.id),
-      (c) => c.lastUpdatedTime ?? 0
-    ) ?? initial
-
+  // A fetch is sent when the page is visible, so its copy is from then or later.
+  const requestedAt = useRef(Date.now())
   useEffect(() => {
-    shown.current = contract
-    // Future broadcasts merge into the stored copy.
-    if (stored !== contract) setContract(withStoredExtras(contract, stored))
-  }, [stored, contract, setContract])
+    if (isPageVisible) requestedAt.current = Date.now()
+  }, [isPageVisible])
+  const fetchedAt = useMemo(() => requestedAt.current, [fetched])
+  const initialAt = useMemo(() => takenAt ?? Date.now(), [initial, takenAt])
 
-  useContractUpdates(initial, setContract)
-  return { contract, hasLoaded }
-}
-
-const hasAnswers = (c: unknown): c is { answers: Answer[] } =>
-  typeof c === 'object' &&
-  c !== null &&
-  Array.isArray((c as { answers?: unknown }).answers)
-
-// Home's copy leaves out the description and resolved answers. The market page
-// reads the same stored copy, so keep those from the older one.
-function withStoredExtras<C extends Contract>(next: C, stored: C | undefined) {
-  if (!stored || stored.id !== next.id) return next
-  const merged = { ...next }
-  let changed = false
-  if (next.description === undefined && stored.description !== undefined) {
-    merged.description = stored.description
-    changed = true
-  }
-  if (hasAnswers(merged) && hasAnswers(stored)) {
-    const ids = new Set(merged.answers.map((a) => a.id))
-    const resolved = stored.answers.filter(
-      (a) => a.resolution && !ids.has(a.id)
-    )
-    if (resolved.length) {
-      merged.answers = sortBy([...merged.answers, ...resolved], (a) => a.index)
-      changed = true
+  const [patches, setPatches] = useState<ContractPatch<C>[]>([])
+  const addPatch = useCallback((update: SetStateAction<C>) => {
+    const patch: ContractPatch<C> = {
+      at: Date.now(),
+      apply: isFunction(update) ? update : () => update,
     }
-  }
-  return changed ? merged : next
+    setPatches((list) => [...list, patch])
+  }, [])
+  useContractUpdates(initial, addPatch)
+
+  const loaded = hasLoaded && fetched?.id === initial.id ? fetched : undefined
+  // A copy with a later lastUpdatedTime was taken later. On a tie, compare
+  // when each was taken; this mount's fetch wins an exact tie because it was
+  // sent after the caller's copy was taken.
+  const updatedDiff =
+    (loaded?.lastUpdatedTime ?? 0) - (initial.lastUpdatedTime ?? 0)
+  const fromFetch =
+    !!loaded &&
+    (updatedDiff > 0 || (updatedDiff === 0 && fetchedAt >= initialAt))
+  const base = fromFetch && loaded ? loaded : initial
+  const since = (fromFetch ? fetchedAt : initialAt) - REPLAY_MARGIN_MS
+  const contract = useMemo(
+    () =>
+      patches
+        .filter((patch) => patch.at >= since)
+        .reduce((copy, patch) => patch.apply(copy), base),
+    [base, since, patches]
+  )
+
+  // Either copy can become the base again, and later ones are taken later.
+  const keepFrom =
+    Math.min(initialAt, loaded ? fetchedAt : initialAt) - REPLAY_MARGIN_MS
+  useEffect(() => {
+    setPatches((list) =>
+      list.some((patch) => patch.at < keepFrom)
+        ? list.filter((patch) => patch.at >= keepFrom)
+        : list
+    )
+  }, [keepFrom])
+
+  return { contract, hasLoaded: !!loaded }
 }

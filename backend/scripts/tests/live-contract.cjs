@@ -13,7 +13,9 @@ const useEvent = load('client-common/src/hooks/use-event.ts', {
 // Control when the batch and broadcasts land, keeping the real update hooks.
 function liveContracts(
   persisted,
-  contracts = { isMultiCpmmMechanism: () => false }
+  contracts = { isMultiCpmmMechanism: () => false },
+  // The caller's clock, so its times compare with the hook's.
+  globals = {}
 ) {
   const listeners = new Set()
   const subscription = {
@@ -51,22 +53,27 @@ function liveContracts(
   })
   let resolve
   const promise = new Promise((res) => (resolve = res))
-  const hooks = load('web/hooks/use-contract.ts', {
-    react: React,
-    lodash,
-    'common/supabase/contracts': {},
-    'web/lib/supabase/contracts': {},
-    './use-effect-check-equality': {},
-    'client-common/hooks/use-api-subscription': subscription,
-    './use-page-visible': { useIsPageVisible: () => true },
-    'web/lib/api/api': {},
-    'web/lib/supabase/db': {},
-    'client-common/hooks/use-batched-getter': batch,
-    'web/lib/supabase/batch-query-handlers': {
-      queryHandlers: { markets: () => promise },
+  const hooks = load(
+    'web/hooks/use-contract.ts',
+    {
+      react: React,
+      lodash,
+      'common/supabase/contracts': {},
+      'web/lib/supabase/contracts': {},
+      './use-effect-check-equality': {},
+      'client-common/hooks/use-api-subscription': subscription,
+      './use-page-visible': { useIsPageVisible: () => true },
+      'web/lib/api/api': {},
+      'web/lib/supabase/db': {},
+      'client-common/hooks/use-batched-getter': batch,
+      'client-common/hooks/use-persistent-in-memory-state': memory,
+      'web/lib/supabase/batch-query-handlers': {
+        queryHandlers: { markets: () => promise },
+      },
+      'client-common/hooks/use-contract-updates': updates,
     },
-    'client-common/hooks/use-contract-updates': updates,
-  })
+    globals
+  )
   return {
     hooks,
     memory,

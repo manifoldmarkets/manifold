@@ -1,5 +1,12 @@
 import { clamp, sortBy } from 'lodash'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react'
 
 import { useAPIGetterWithCall } from 'client-common/hooks/use-api-getter'
 import { useEvent } from 'client-common/hooks/use-event'
@@ -25,7 +32,7 @@ import { HomeSkeleton } from './home-skeleton'
 import { HomeTabs } from './home-tabs'
 import { HomeTracking } from './home-tracking'
 import { LiveNow } from './live-now'
-import { HideHomeMarket } from './use-home-contract'
+import { HideHomeMarket, HomeBuildTime } from './use-home-contract'
 import { MarketGrid } from './market-grid'
 
 const REBUILD_RETRY_MS = 15_000
@@ -36,7 +43,17 @@ type StampedHomeResponse = HomeResponse & {
   receivedMono: number
 }
 
+// The newest build received, which a request can deliver after Home unmounts.
 let latest: StampedHomeResponse | undefined
+const listeners = new Set<() => void>()
+const subscribeLatest = (listener: () => void) => {
+  listeners.add(listener)
+  return () => {
+    listeners.delete(listener)
+  }
+}
+const getLatest = () => latest
+const getNoLatest = () => undefined
 
 const homeApi: apiWithoutAuth<'get-home'> = async (path, params, options) => {
   if (latest && options?.cache !== 'no-store') return latest
@@ -48,6 +65,7 @@ const homeApi: apiWithoutAuth<'get-home'> = async (path, params, options) => {
     receivedAt: Date.now(),
     receivedMono: performance.now(),
   }
+  listeners.forEach((listener) => listener())
   return latest
 }
 
@@ -68,12 +86,13 @@ function createAgeReader(data: HomeResponse) {
     ? clamp(data.ageMs, 0, HOME_MAX_AGE_MS)
     : 0
   // Wall time covers sleep and monotonic time covers clock rollbacks.
-  return () =>
+  const getAge = () =>
     Math.max(
       performance.now() - (receivedMono - ageMs),
       Date.now() - (receivedAt - ageMs),
       0
     )
+  return { getAge, builtAt: receivedAt - ageMs }
 }
 
 function useHome() {
@@ -83,10 +102,11 @@ function useHome() {
     loading,
     refreshFresh,
   } = useAPIGetterWithCall('get-home', {}, homeApi)
-  // A refresh can finish after the getter unmounts and leave its copy behind.
+  const newest = useSyncExternalStore(subscribeLatest, getLatest, getNoLatest)
   const data =
-    latest && (!cached || latest.builtTime > cached.builtTime) ? latest : cached
-  const getAge = useMemo(() => data && createAgeReader(data), [data?.builtTime])
+    newest && (!cached || newest.builtTime > cached.builtTime) ? newest : cached
+  const build = useMemo(() => data && createAgeReader(data), [data?.builtTime])
+  const getAge = build?.getAge
   const checkedMount = useRef(false)
   const lastExpiryAttempt = useRef(-Infinity)
   const retries = useRef(0)
@@ -149,14 +169,14 @@ function useHome() {
     return () => window.clearTimeout(timer)
   }, [refreshes, loading, error, getAge])
 
-  return { data, error }
+  return { data, error, builtAt: build?.builtAt }
 }
 
 export function HomeLanding(props: {
   enrollment?: HomeLandingAssignment['enrollment']
   fallback: JSX.Element
 }) {
-  const { data, error } = useHome()
+  const { data, error, builtAt } = useHome()
   const [selected, setSelected] = usePersistentInMemoryState<HomeTabKey>(
     'trending',
     'home-landing-tab'
@@ -191,56 +211,58 @@ export function HomeLanding(props: {
   return (
     <HomeTracking.Provider value={props.enrollment}>
       <HideHomeMarket.Provider value={hide}>
-        <Page
-          trackPageView={false}
-          className="min-w-0 gap-6 px-3 py-4 sm:px-5 lg:col-span-10 lg:px-6"
-        >
-          <Welcome />
-          <VerificationResultModal />
-          <header className="flex min-w-0 flex-col gap-3">
-            <div className="lg:hidden">
-              <ManifoldLogo className="!px-0" />
-            </div>
-            <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between md:gap-6">
-              <div>
-                <h1 className="text-2xl font-semibold">
-                  Bet on the future with play money
-                </h1>
-                <p className="text-ink-700 text-base">
-                  Each percentage is how likely traders think it is. Pick a side
-                  to bet.
-                </p>
+        <HomeBuildTime.Provider value={builtAt}>
+          <Page
+            trackPageView={false}
+            className="min-w-0 gap-6 px-3 py-4 sm:px-5 lg:col-span-10 lg:px-6"
+          >
+            <Welcome />
+            <VerificationResultModal />
+            <header className="flex min-w-0 flex-col gap-3">
+              <div className="lg:hidden">
+                <ManifoldLogo className="!px-0" />
               </div>
-              <HomeSearch />
-            </div>
-          </header>
-          <div className="grid min-w-0 gap-5 md:grid-cols-[1.2fr_1fr] md:[&>:only-child]:col-span-2">
-            {featured.length > 0 && <Featured markets={featured} />}
-            <LiveNow
-              builtTime={data.builtTime}
-              movers={data.movers
-                .filter(visible)
-                .map((id) => data.contracts[id])}
-            />
-          </div>
-          {active && (
-            <div className="flex min-w-0 flex-col gap-3">
-              <HomeTabs
-                tabs={tabs}
-                active={active.key}
-                onSelect={setSelected}
+              <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between md:gap-6">
+                <div>
+                  <h1 className="text-2xl font-semibold">
+                    Bet on the future with play money
+                  </h1>
+                  <p className="text-ink-700 text-base">
+                    Each percentage is how likely traders think it is. Pick a
+                    side to bet.
+                  </p>
+                </div>
+                <HomeSearch />
+              </div>
+            </header>
+            <div className="grid min-w-0 gap-5 md:grid-cols-[1.2fr_1fr] md:[&>:only-child]:col-span-2">
+              {featured.length > 0 && <Featured markets={featured} />}
+              <LiveNow
+                builtTime={data.builtTime}
+                movers={data.movers
+                  .filter(visible)
+                  .map((id) => data.contracts[id])}
               />
-              <MarketGrid tab={active} contracts={data.contracts} />
             </div>
-          )}
-          <section className="border-ink-200 bg-canvas-50 rounded-xl border p-5 sm:p-6">
-            <h2 className="text-lg font-semibold">How Manifold works</h2>
-            <p className="text-ink-700 mt-2 max-w-3xl leading-relaxed">
-              Pick an outcome and bet with mana, our play money. If you're
-              right, you earn more mana. The percentages change as people bet.
-            </p>
-          </section>
-        </Page>
+            {active && (
+              <div className="flex min-w-0 flex-col gap-3">
+                <HomeTabs
+                  tabs={tabs}
+                  active={active.key}
+                  onSelect={setSelected}
+                />
+                <MarketGrid tab={active} contracts={data.contracts} />
+              </div>
+            )}
+            <section className="border-ink-200 bg-canvas-50 rounded-xl border p-5 sm:p-6">
+              <h2 className="text-lg font-semibold">How Manifold works</h2>
+              <p className="text-ink-700 mt-2 max-w-3xl leading-relaxed">
+                Pick an outcome and bet with mana, our play money. If you're
+                right, you earn more mana. The percentages change as people bet.
+              </p>
+            </section>
+          </Page>
+        </HomeBuildTime.Provider>
       </HideHomeMarket.Provider>
     </HomeTracking.Provider>
   )

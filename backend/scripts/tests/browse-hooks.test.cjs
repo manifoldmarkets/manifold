@@ -1366,7 +1366,7 @@ async function homePage(clockOffset = 0, strict = false, persisted) {
     return request.promise
   }
   // Back restores a JSON copy before the getter returns the cached object.
-  const live = liveContracts(persisted)
+  const live = liveContracts(persisted, undefined, { Date: { now: () => now } })
   const { memory } = live
   const getter = load('client-common/src/hooks/use-api-getter.ts', {
     react: React,
@@ -1541,6 +1541,8 @@ async function homePage(clockOffset = 0, strict = false, persisted) {
     },
     receive: (fields) =>
       act(async () => requests.at(-1).resolve({ ...payload, ...fields })),
+    receiveAt: (index, fields) =>
+      act(async () => requests[index].resolve({ ...payload, ...fields })),
     fail: (error = Object.assign(new Error('unavailable'), { status: 503 })) =>
       act(async () => requests.at(-1).reject(error)),
     leave: () => {
@@ -1673,6 +1675,36 @@ test('Home remount after a failed refresh issues just one no-store request', asy
     f.requests.map((request) => request.cache),
     [undefined, 'no-store', 'no-store']
   )
+})
+
+test('Home shows a refresh that finishes after a later one fails', async () => {
+  const f = await homePage()
+  await f.receive()
+  await f.back(homeCacheMs + 1)
+  assert.equal(f.requests[1]?.cache, 'no-store')
+  await f.leave()
+  await f.back(1)
+  assert.equal(f.requests[2]?.cache, 'no-store')
+  await f.fail()
+  await f.receiveAt(1, {
+    builtTime: f.builtTime + homeCacheMs,
+    contracts: homeContracts(0.25, 2),
+  })
+  assert.match(document.body.textContent, /0\.25/)
+})
+
+test('Home takes a newer build over an earlier fetch when lastUpdatedTime is unchanged', async () => {
+  const f = await homePage()
+  await f.receive()
+  await f.live.receive(homeContracts(0.1).a)
+  const price = () => document.querySelector('output[data-id="a"]').textContent
+  assert.equal(price(), '0.1')
+  await f.expire()
+  await f.receive({
+    builtTime: f.builtTime + homeHour,
+    contracts: homeContracts(0.3),
+  })
+  assert.equal(price(), '0.3')
 })
 
 test('Home refreshes the expired JSON copy on the first run after Back', async () => {
@@ -2180,7 +2212,7 @@ test('Home keeps a fresh mover over a persisted flat copy and resets flat rows p
   assert.match(document.body.textContent, /15 pts/)
 })
 
-test('Home keeps the description and resolved answers that the market page reads', async () => {
+test('Home never writes its cut-down copy into the cache the market page reads', async () => {
   const full = {
     id: 'a',
     lastUpdatedTime: 1,
@@ -2197,18 +2229,20 @@ test('Home keeps the description and resolved answers that the market page reads
   }
   const live = liveContracts(full)
   const home = await mount(() => live.hooks.useLiveContractFrom(snapshot))
-  assert.deepEqual(
-    home.value.contract.answers.map((a) => [a.id, a.prob]),
-    [
-      ['x', undefined],
-      ['y', 0.6],
-    ]
-  )
+  assert.equal(home.value.contract, snapshot)
+  await live.broadcast('contract/a', {
+    contract: { lastUpdatedTime: 3, prob: 0.7 },
+  })
+  assert.equal(home.value.contract.prob, 0.7)
+  assert.equal(home.value.contract.description, undefined)
   const page = await mount(() =>
     live.hooks.useLiveContractWithStatus({ ...full, description: 'Props' })
   )
   assert.equal(page.value.contract.description, 'Full text')
-  assert.equal(page.value.contract.answers[1].prob, 0.6)
+  assert.deepEqual(
+    page.value.contract.answers.map((a) => a.id),
+    ['x', 'y']
+  )
 })
 
 test('Home filters live games and drops the movers section when a move reverses', async () => {
