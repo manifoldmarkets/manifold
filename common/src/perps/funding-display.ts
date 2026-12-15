@@ -4,6 +4,7 @@ import {
   closePosition,
   getPerpMarkNotional,
   getPerpOpenUnits,
+  isFundingRemainderBelowMinimum,
   PERP_MIN_REMAINDER_COST_BASIS,
 } from './amm'
 import { creditPerpPoolFee } from './fees'
@@ -220,13 +221,18 @@ export const fundingCoverage = (
   )
     return
   const available = Math.min(margin, value)
-  const minimum = PERP_MIN_REMAINDER_COST_BASIS
-  let payments = Math.max(1, Math.floor((available - minimum) / charge) + 1)
+  // The engine's threshold test, so the count matches when funding acts.
+  const below = (n: number) =>
+    isFundingRemainderBelowMinimum(available, n * charge)
+  let payments = Math.max(
+    1,
+    Math.floor((available - PERP_MIN_REMAINDER_COST_BASIS) / charge) + 1
+  )
   if (!Number.isSafeInteger(payments)) return
-  // Division can round across an integer. Check the strict threshold
-  // directly on either side of the estimated payment.
-  if (payments > 1 && available - (payments - 1) * charge < minimum) payments--
-  else if (available - payments * charge >= minimum) payments++
+  // Division can round across an integer. Check the threshold directly on
+  // either side of the estimated payment.
+  if (payments > 1 && below(payments - 1)) payments--
+  else if (!below(payments)) payments++
   const durationMs = untilNextMs + (payments - 1) * periodMs
   if (!Number.isSafeInteger(payments) || !Number.isFinite(durationMs)) return
   return { payments, durationMs }
