@@ -19,7 +19,7 @@ export function BinaryBetButtons(props: {
 }) {
   const { contract, featured } = props
   const user = useUser()
-  const location = featured ? 'home featured' : 'browse card'
+  const location = featured ? 'home featured' : 'home card'
   const buttons = (
     <BetButton
       contract={contract}
@@ -74,7 +74,7 @@ export function GridTradeButton({ contract }: { contract: Contract }) {
           "[&_button]:after:content-['_on_an_answer']"
       )}
     >
-      <TradeButton contract={contract} />
+      <TradeButton contract={contract} location="home card" />
     </div>
   )
 }
@@ -99,7 +99,11 @@ export function FeaturedAnswerBet(props: {
       {user ? (
         <MultiBettor contract={contract} answer={answer} />
       ) : (
-        <TradeButton contract={contract} answerId={answer.id} />
+        <TradeButton
+          contract={contract}
+          answerId={answer.id}
+          location="home featured"
+        />
       )}
     </div>
   )

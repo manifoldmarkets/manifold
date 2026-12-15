@@ -46,6 +46,7 @@ const tradersSql = (fallback = false) => `
     from contract_perp_events
     where ts >= $(start) and ts < $(end) and user_id is not null
       and event_type in ('open', 'add', 'close')
+      and data->>'isApi' is distinct from 'true'
       and data->>'reason' is distinct from 'resolve-market'
       -- The open leg counts a flip. Match the participation index.
       and data->>'reason' is distinct from 'flip'
@@ -259,10 +260,8 @@ export async function getHomeCandidates(
         when q.outcome_type = 'BINARY' and q.created_time <= $(start)
           then (q.data #>> '{probChanges,day}')::numeric
         when q.mechanism in ${MULTI_CPMM_MECHANISMS_SQL}
-          and jsonb_typeof(q.data->'answers') = 'array'
-          then (select max(abs((a #>> '{probChanges,day}')::numeric))
-                from jsonb_array_elements(q.data->'answers') a
-                where a->>'resolution' is null and a->>'prob' is not null)
+          then (select max(abs(a.prob_change_day)) from answers a
+                where a.contract_id = q.id and a.resolution is null)
       end as "dayChange"`),
       from('pool p'),
       join('classified c on c.id = p.id'),

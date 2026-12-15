@@ -4,6 +4,7 @@ import { HOME_TAB_KEYS } from './home-types'
 import {
   featuredDecisions,
   HomeCandidate,
+  isHomeMove,
   isPersonalQuestion,
   isSameStory,
   pickFeatured,
@@ -190,6 +191,13 @@ describe('featured', () => {
 })
 
 describe('moving today', () => {
+  it.each([0.35 - 0.3, 0.3 - 0.35])(
+    'accepts a five-point change of %s',
+    (change) => {
+      expect(isHomeMove(change)).toBe(true)
+    }
+  )
+
   it('requires a finite move of at least five points in either direction', () => {
     const changes = [0, undefined, NaN, Infinity, 0.0499, -0.0499, 0.05, -0.05]
     const candidates = changes.map((dayChange, i) =>

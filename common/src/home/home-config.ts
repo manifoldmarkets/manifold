@@ -1,5 +1,5 @@
 import { getSubtopics } from 'common/topics'
-import { MINUTE_MS } from 'common/util/time'
+import { HOUR_MS, MINUTE_MS } from 'common/util/time'
 import { uniq } from 'lodash'
 import type { HomeTab, HomeTabKey } from './home-types'
 
@@ -18,11 +18,15 @@ export const HOME_MIN_TRADERS_TOTAL_TAB = 10
 export const HOME_MIN_HOURS_TO_CLOSE = 12
 export const HOME_SAME_STORY_SIMILARITY = 0.7
 export const HOME_CACHE_MS = 2 * MINUTE_MS
+export const HOME_MAX_AGE_MS = HOUR_MS
 export const HOME_MAX_PAYLOAD_BYTES = 1_000_000
+
+const numberedNouns =
+  'war|album|part|phase|title|act|chapter|season|book|type|class|stage|schedule'
 
 // Both engines add word boundaries. Avoid initials, numbered districts,
 // Roman numerals and the noun in "the mine" while keeping "is this mine?".
-export const HOME_PERSONAL_QUESTION_PATTERN = `((?<![.])(?<!war )(?<!album )i|my|me(?!-[0-9])|(?<!the )(?<!a )mine|myself)`
+export const HOME_PERSONAL_QUESTION_PATTERN = `((?<![.])(?<!(?<![a-z])(?:${numberedNouns})\\s+)i(?!-[0-9])|my|me(?!-[0-9])|(?<!the )(?<!a )mine|myself)`
 
 // Limit the markets considered before checking topics and other exclusions.
 export const HOME_IMPORTANCE_BASE = 3000

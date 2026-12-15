@@ -44,7 +44,7 @@ export function FeaturedMarket(props: { market: FeaturedItem; rank: number }) {
           ) : contract.mechanism === 'perp' ? (
             <PerpTrade contract={contract} />
           ) : (
-            <TradeButton contract={contract} />
+            <TradeButton contract={contract} location="home featured" />
           )}
         </div>
       )}

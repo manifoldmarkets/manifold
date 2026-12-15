@@ -2,7 +2,11 @@ import { sortBy } from 'lodash'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { usePersistentInMemoryState } from 'client-common/hooks/use-persistent-in-memory-state'
-import { HOME_CACHE_MS, HOME_FEATURED_COUNT } from 'common/home/home-config'
+import {
+  HOME_CACHE_MS,
+  HOME_FEATURED_COUNT,
+  HOME_MAX_AGE_MS,
+} from 'common/home/home-config'
 import type { HomeLandingAssignment } from 'common/home/home-rollout'
 import { HomeTabKey } from 'common/home/home-types'
 import { Page } from 'web/components/layout/page'
@@ -40,17 +44,22 @@ export function HomeLanding(props: {
   // Back can restore the cached promise before it restores its result.
   const refreshed = useRef<number>()
   useEffect(() => {
-    if (
-      data &&
-      refreshed.current !== data.builtTime &&
-      Date.now() - data.builtTime > HOME_CACHE_MS
-    ) {
+    if (!data) return
+    const age = Date.now() - data.builtTime
+    const reload = () => {
       refreshed.current = data.builtTime
       void refresh()
     }
+    if (refreshed.current !== data.builtTime && age > HOME_CACHE_MS) reload()
+    // A tab can stay open past the server's last-good window.
+    if (age <= HOME_MAX_AGE_MS) {
+      const timer = window.setTimeout(reload, HOME_MAX_AGE_MS - age + 1)
+      return () => window.clearTimeout(timer)
+    }
   }, [data, refresh])
 
-  if (!data) return error ? props.fallback : <HomeSkeleton />
+  if (!data || Date.now() - data.builtTime > HOME_MAX_AGE_MS)
+    return error ? props.fallback : <HomeSkeleton />
 
   const visible = (id: string) => !!data.contracts[id] && !hidden.has(id)
   const tabs = sortBy(

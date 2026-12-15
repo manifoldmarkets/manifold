@@ -5,7 +5,8 @@ import { getIsNative } from '../native/is-native'
 import { ShareEvent } from 'common/events'
 import { api, completeQuest } from 'web/lib/api/api'
 import { auth } from 'web/lib/firebase/users'
-import { ensureDeviceToken, getDeviceHistory } from 'web/lib/util/device-token'
+import { ensureDeviceToken } from 'web/lib/util/device-token'
+import { getHomeEnrollment } from 'web/lib/util/home-enrollment'
 import { getEventEnvironment } from 'web/lib/util/event-environment'
 import { QuestType } from 'common/quest'
 import { run, SupabaseClient } from 'common/supabase/utils'
@@ -45,17 +46,18 @@ export async function track(name: string, properties?: EventIds & EventData) {
     funnel ? { [STAT_SURFACE_EVENT_KEY]: funnel } : {}
   )
 
-  // The signed-out Browse events on / are the control for Home presses
-  // and opens. Keep other pages and signed-in activity out of that comparison.
+  // Both arms can see Browse on /. Home grid links already log a Home click.
+  const enrollment = getHomeEnrollment()
   if (
-    process.env.NEXT_PUBLIC_HOME_EXPERIMENT_START &&
+    enrollment &&
     !userId &&
     typeof window !== 'undefined' &&
     window.location.pathname === '/' &&
-    (name === 'bet intent' || name === 'click browse contract')
+    (name === 'bet intent' ||
+      (name === 'click browse contract' && properties?.section !== 'home grid'))
   ) {
     Object.assign(allProperties, {
-      browserId: getDeviceHistory()?.browserId,
+      browserId: enrollment.browserId,
       environment: getEventEnvironment(),
       path: '/',
     })

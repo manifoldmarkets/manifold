@@ -12,6 +12,7 @@ import { auth } from 'web/lib/firebase/users'
 import { getEventEnvironment } from 'web/lib/util/event-environment'
 import { track } from 'web/lib/service/analytics'
 import { getDeviceHistory } from 'web/lib/util/device-token'
+import { setHomeEnrollment } from 'web/lib/util/home-enrollment'
 
 const experimentStart = getHomeExperimentStart(
   process.env.NEXT_PUBLIC_HOME_EXPERIMENT_START,
@@ -63,16 +64,20 @@ export function useHomeLanding(): HomeLandingAssignment | undefined {
     if (enrollment && (signedIn !== false || auth.currentUser)) return
     sessionVisit = assignment
     setVisit(assignment)
-    if (!enrollment || exposed.current) return
-    exposed.current = true
-    const environment = getEventEnvironment()
-    track(HOME_EXPOSURE_EVENT, {
-      ...enrollment,
-      mobile: window.innerWidth < 640,
-      browseParams,
-      environment,
-    })
-    track('home view', { ...enrollment, browseParams, environment })
+    if (!enrollment) return
+    setHomeEnrollment(enrollment)
+    if (!exposed.current) {
+      exposed.current = true
+      const environment = getEventEnvironment()
+      track(HOME_EXPOSURE_EVENT, {
+        ...enrollment,
+        mobile: window.innerWidth < 640,
+        browseParams,
+        environment,
+      })
+      track('home view', { ...enrollment, browseParams, environment })
+    }
+    return () => setHomeEnrollment(undefined)
   }, [preview, signedIn, browseParams])
 
   if (preview) return { showHome: true }

@@ -1106,7 +1106,10 @@ function homeFixture(options = {}) {
     },
     process: {
       env: {
-        NEXT_PUBLIC_HOME_EXPERIMENT_START: options.off ? undefined : homeLaunch,
+        NEXT_PUBLIC_HOME_EXPERIMENT_START: options.off
+          ? undefined
+          : options.start ?? homeLaunch,
+        NEXT_PUBLIC_BROWSE_EXPERIMENT_START: options.browseStart,
       },
     },
   }
@@ -1121,6 +1124,7 @@ function homeFixture(options = {}) {
       track: (name, data) => events.push({ name, ...data }),
     },
   }
+  const enrollment = load('web/lib/util/home-enrollment.ts', {})
   const tracking = load(
     'web/components/home-landing/home-tracking.ts',
     services,
@@ -1131,6 +1135,7 @@ function homeFixture(options = {}) {
     {
       ...services,
       'common/home/home-rollout': homeRules,
+      'web/lib/util/home-enrollment': enrollment,
       'next/router': { useRouter: () => router },
       'web/hooks/use-user': { useIsAuthorized: () => state.signedIn },
       'web/lib/firebase/users': { auth: { currentUser: null } },
@@ -1143,7 +1148,7 @@ function homeFixture(options = {}) {
     },
     context
   )
-  return { useHomeLanding, state, router, events, tracking }
+  return { useHomeLanding, state, router, events, tracking, enrollment }
 }
 
 test('Home off renders Browse immediately without reading history or logging', async () => {
@@ -1191,6 +1196,31 @@ test('Home decides ineligible visits before auth, waits for eligible ones and re
     f.events.filter((e) => e.name === homeRules.HOME_EXPOSURE_EVENT).length,
     2
   )
+})
+
+test('Browse tracking requires a live Home enrollment outside preview', async () => {
+  for (const options of [
+    { start: 'invalid' },
+    { start: '2099-01-01T00:00:00Z' },
+    { browseStart: homeLaunch },
+    { signedIn: true },
+    { query: { home: 'preview' } },
+  ]) {
+    const f = homeFixture({ signedIn: false, ...options })
+    await mount(f.useHomeLanding)
+    assert.equal(f.enrollment.getHomeEnrollment(), undefined)
+  }
+  const f = homeFixture({ signedIn: false, query: { q: 'term' } })
+  const probe = await mount(f.useHomeLanding)
+  const enrolled = probe.value.enrollment
+  assert.equal(f.enrollment.getHomeEnrollment(), enrolled)
+  f.router.query = { home: 'preview' }
+  await probe.rerender()
+  assert.equal(f.enrollment.getHomeEnrollment(), undefined)
+  f.router.query = {}
+  await probe.rerender()
+  assert.equal(f.enrollment.getHomeEnrollment(), enrolled)
+  assert.equal(f.events.length, 2)
 })
 
 test('Home honors Browse params without changing the assignment or counting another exposure', async () => {
@@ -1291,7 +1321,9 @@ test('Home drops unavailable live contracts and keeps valid ones', async () => {
   }
 })
 
-test('Home keeps good data after a failed refresh, refreshes a late stale result once and omits empty tabs', async () => {
+test('Home refreshes stale data once and falls back on error only after expiry', async () => {
+  let now = Date.now()
+  let expiry
   let refreshes = 0
   const getter = { refresh: () => refreshes++ }
   const empty = () => null
@@ -1307,6 +1339,7 @@ test('Home keeps good data after a failed refresh, refreshes a late stale result
       },
       'common/home/home-config': {
         HOME_CACHE_MS: 120000,
+        HOME_MAX_AGE_MS: 3600000,
         HOME_FEATURED_COUNT: 3,
       },
       'web/hooks/use-api-getter': { useAPIGetter: () => getter },
@@ -1332,7 +1365,14 @@ test('Home keeps good data after a failed refresh, refreshes a late stale result
       './live-now': { LiveNow: empty },
       './market-grid': { MarketGrid: empty },
     },
-    globals
+    {
+      ...globals,
+      Date: { now: () => now },
+      window: {
+        setTimeout: (reload, delay) => (expiry = { reload, delay }),
+        clearTimeout: () => (expiry = undefined),
+      },
+    }
   )
   const probe = await mount(
     () => React.createElement(HomeLanding, { fallback: 'fallback' }),
@@ -1340,7 +1380,7 @@ test('Home keeps good data after a failed refresh, refreshes a late stale result
   )
   assert.equal(document.body.textContent, 'loading')
   getter.data = {
-    builtTime: 1,
+    builtTime: now - 180000,
     featured: [],
     movers: [],
     contracts: { a: { id: 'a' } },
@@ -1358,32 +1398,52 @@ test('Home keeps good data after a failed refresh, refreshes a late stale result
   await probe.rerender()
   assert.equal(refreshes, 1)
   assert.match(document.body.textContent, /Bet on the future/)
+  getter.error = undefined
+  getter.data = { ...getter.data, builtTime: now - 86400000 }
+  await probe.rerender()
+  assert.equal(refreshes, 2)
+  assert.equal(document.body.textContent, 'loading')
+  getter.error = new Error('503')
+  await probe.rerender()
+  assert.equal(document.body.textContent, 'fallback')
+  assert.equal(expiry, undefined)
+  // A successful refresh can also expire while the page stays open.
+  getter.error = undefined
+  getter.data = { ...getter.data, builtTime: now }
+  await probe.rerender()
+  assert.equal(expiry.delay, 3600001)
+  now += expiry.delay
+  expiry.reload()
+  await probe.rerender()
+  assert.equal(refreshes, 3)
+  assert.equal(document.body.textContent, 'loading')
   getter.data = undefined
+  getter.error = new Error('503')
   await probe.rerender()
   assert.equal(document.body.textContent, 'fallback')
 })
 
-test('Home hands the pressed answer to the signed-out trade button', async () => {
+test('Home buttons pass the answer and distinguish grid and featured presses from Browse', async () => {
   let pressed
-  const { FeaturedAnswerBet } = load(
+  const button = (props) =>
+    React.createElement('button', {
+      onClick: () => {
+        pressed = props
+      },
+    })
+  const { FeaturedAnswerBet, BinaryBetButtons, GridTradeButton } = load(
     'web/components/home-landing/home-bet-buttons.tsx',
     {
       'react/jsx-runtime': require('react/jsx-runtime'),
       clsx: { default: require('clsx') },
       'common/contract': { tradingAllowed: () => true },
       'web/components/answers/answer-components': {},
-      'web/components/bet/feed-bet-button': {},
-      'web/components/browse-v2/market-card': {
-        TradeButton: (props) =>
-          React.createElement('button', {
-            onClick: () => {
-              pressed = props.answerId
-            },
-          }),
-      },
+      'web/components/bet/feed-bet-button': { BetButton: button },
+      'web/components/browse-v2/market-card': { TradeButton: button },
       'web/hooks/use-user': { useUser: () => null },
-      'web/lib/service/analytics': {},
-    }
+      'web/lib/service/analytics': { track() {} },
+    },
+    { Element: window.Element }
   )
   const answers = [
     { id: 'one', text: 'First' },
@@ -1398,11 +1458,18 @@ test('Home hands the pressed answer to the signed-out trade button', async () =>
     true
   )
   document.querySelector('button').click()
-  assert.equal(pressed, 'two')
+  assert.equal(pressed.answerId, 'two')
+  assert.equal(pressed.location, 'home featured')
+  for (const Component of [GridTradeButton, BinaryBetButtons]) {
+    await mount(() => React.createElement(Component, { contract: {} }), true)
+    document.querySelector('body > div:last-child button').click()
+    assert.equal(pressed.location, 'home card')
+  }
 })
 
 test('Home carousel pauses and logs manual changes only', async () => {
   const events = []
+  const timers = new Map()
   const { Featured } = load(
     'web/components/home-landing/featured.tsx',
     {
@@ -1418,7 +1485,17 @@ test('Home carousel pauses and logs manual changes only', async () => {
         useTrackHome: () => (name, fields) => events.push(fields.action),
       },
     },
-    { window, document: { hidden: false }, localStorage: window.localStorage }
+    {
+      window: {
+        setTimeout: (fn, ms) => {
+          timers.set(ms, fn)
+          return ms
+        },
+        clearTimeout: (id) => timers.delete(id),
+      },
+      document: { hidden: false },
+      localStorage: window.localStorage,
+    }
   )
   let markets = ['a', 'b', 'c'].map((id) => ({
     contract: { id, question: id },
@@ -1449,6 +1526,19 @@ test('Home carousel pauses and logs manual changes only', async () => {
     document.querySelector('[aria-label^="Show featured"]').click()
   )
   assert.deepEqual(events, ['pause', 'play', 'select'])
+
+  await act(async () =>
+    document
+      .querySelector('section')
+      .dispatchEvent(new window.Event('touchstart', { bubbles: true }))
+  )
+  markets = [markets[1], { contract: { id: 'd', question: 'd' } }]
+  await probe.rerender()
+  const animation = () =>
+    document.querySelector('[style]').style.animationPlayState
+  assert.equal(animation(), 'paused')
+  await act(async () => timers.get(12000)?.())
+  assert.equal(animation(), 'running')
 })
 
 test('Home category links use a hub or a slug both Browse views read', async () => {
@@ -1523,6 +1613,9 @@ test('Home filters live games and drops the movers section when a move reverses'
       clampChange: (_, change) => change,
     },
     'common/home/select-home': load('common/src/home/select-home.ts', {
+      'common/util/math': load('common/src/util/math.ts', {
+        lodash: require('lodash'),
+      }),
       lodash: require('lodash'),
       './home-config': {
         ...shared['common/home/home-config'],

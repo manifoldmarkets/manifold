@@ -1,4 +1,5 @@
 import { sortBy } from 'lodash'
+import { floatingGreaterEqual } from 'common/util/math'
 import {
   HOME_CARDS_PER_TAB,
   HOME_FEATURE_PERPS,
@@ -150,7 +151,7 @@ function takeDistinct(
 export const isHomeMove = (change: number | null | undefined) =>
   change != null &&
   Number.isFinite(change) &&
-  Math.abs(change) >= HOME_MIN_MOVER_CHANGE
+  floatingGreaterEqual(Math.abs(change), HOME_MIN_MOVER_CHANGE)
 
 export function pickMovers(
   candidates: readonly HomeCandidate[],

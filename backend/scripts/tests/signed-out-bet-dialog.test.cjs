@@ -65,6 +65,7 @@ function ticket(options = {}) {
     contract: 'contract' in options ? options.contract : market(),
     // What the live subscription has, once it differs from the fetched copy.
     live: undefined,
+    hasLoaded: options.hasLoaded ?? true,
     router: options.router ?? { pathname: '/browse', query: {} },
     fetched: [],
     done: 0,
@@ -92,7 +93,10 @@ function ticket(options = {}) {
           state.fetched.push(id)
           return state.contract
         },
-        useLiveContract: (initial) => state.live ?? initial,
+        useLiveContractWithStatus: (initial) => ({
+          contract: state.live ?? initial,
+          hasLoaded: state.hasLoaded,
+        }),
       },
       'web/lib/service/analytics': {
         track: (name, properties) => {
@@ -142,7 +146,7 @@ afterEach(async () => {
 })
 
 test('a binary market reopens the ticket its row button opens, on the side that was pressed', async () => {
-  const t = ticket()
+  const t = ticket({ hasLoaded: false })
   const view = await mount(t, rowBet({ location: 'browse card' }))
   assert.equal(view.shown(), 'binary')
   assert.deepEqual(t.state.fetched.slice(0, 1), ['c1'])
@@ -309,6 +313,32 @@ test('the market page already has a ticket for its own market', async () => {
     assert.equal(view.shown(), 'binary', router.pathname)
     assert.equal(t.state.done, 0)
     assert.equal(t.state.events.length, 1)
+  }
+})
+
+test('waits for live answers before consuming or reporting a pending answer', async () => {
+  const contract = market({
+    mechanism: 'cpmm-multi-2',
+    outcomeType: 'MULTIPLE_CHOICE',
+    answers: [],
+  })
+  for (const exists of [true, false]) {
+    // The first copy can omit a new answer or retain a removed one.
+    const initial = exists
+      ? contract
+      : { ...contract, answers: [{ id: 'new' }] }
+    const t = ticket({ contract: initial, hasLoaded: false })
+    const view = await mount(t, rowBet({ answerId: 'new' }))
+    assert.equal(view.count(), 0)
+    assert.equal(t.state.done, 0)
+    assert.deepEqual(t.state.events, [])
+
+    t.state.live = { ...contract, answers: exists ? [{ id: 'new' }] : [] }
+    t.state.hasLoaded = true
+    await view.render()
+    assert.equal(view.shown(), exists ? 'answer' : undefined)
+    assert.equal(t.state.done, exists ? 0 : 1)
+    assert.equal(t.state.events.length, exists ? 1 : 0)
   }
 })
 

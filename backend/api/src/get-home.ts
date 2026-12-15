@@ -5,12 +5,12 @@ import { Contract } from 'common/contract'
 import {
   HOME_CACHE_MS,
   HOME_CARDS_PER_TAB,
+  HOME_MAX_AGE_MS,
   HOME_MAX_PAYLOAD_BYTES,
   HOME_TABS,
 } from 'common/home/home-config'
 import { HOME_TAB_KEYS, HomePayload, HomeTabKey } from 'common/home/home-types'
 import { pickFeatured, pickMovers, pickTab } from 'common/home/select-home'
-import { HOUR_MS } from 'common/util/time'
 import {
   getHomeCandidates,
   getHomeContracts,
@@ -54,7 +54,8 @@ export function createHomeCache(build: () => Promise<HomePayload>) {
     // Serve a recent entry while one rebuild runs in the background. With no
     // entry, or one over an hour old (failed rebuilds, or no traffic), wait
     // for the rebuild instead, unless it is backing off after a failure.
-    const payload = lastGood && age <= HOUR_MS ? lastGood : await pending
+    const payload =
+      lastGood && age <= HOME_MAX_AGE_MS ? lastGood : await pending
     if (!payload) throw new APIError(503, 'Home is temporarily unavailable')
     return payload
   }

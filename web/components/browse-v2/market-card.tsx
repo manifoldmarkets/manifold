@@ -504,8 +504,9 @@ export function TradeButton(props: {
   contract: Contract
   compact?: boolean
   answerId?: string
+  location?: string
 }) {
-  const { contract, compact } = props
+  const { contract, compact, location = 'browse card' } = props
   const user = useUser()
   const [open, setOpen] = useState(false)
   const isMulti = isMultiCpmm(contract)
@@ -525,7 +526,7 @@ export function TradeButton(props: {
           e.preventDefault()
           e.stopPropagation()
           track('bet intent', {
-            location: 'browse card',
+            location,
             token: contract.token,
             contractId: contract.id,
             signedOut: !user,
@@ -533,7 +534,7 @@ export function TradeButton(props: {
           if (!user) {
             onSignedOutBetPress({
               contractId: contract.id,
-              location: 'browse card',
+              location,
               surface: 'button',
               ...(props.answerId
                 ? { answerId: props.answerId, outcome: 'YES' }
@@ -562,7 +563,7 @@ export function TradeButton(props: {
             contract={contract as BinaryContract}
             open={open}
             setOpen={setOpen}
-            trackingLocation="browse card"
+            trackingLocation={location}
           />
         ))}
     </StopClicks>

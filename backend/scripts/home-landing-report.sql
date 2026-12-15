@@ -1,41 +1,27 @@
--- Cohort start, exclusive end, as-of, Home and Browse exposure names,
--- experiment id, launch. Scan back to launch before filtering entrants.
+-- One UTC entry day, exclusive end, as-of, Home and Browse exposure names,
+-- and the day's browsers with their follow-up events.
 with
   events as materialized (
     select
-      id,
-      ts,
-      name,
-      data,
-      data ->> 'browserId' as browser_id
+      *
     from
-      user_events
-    where
-      ts >= $7::timestamptz
-      and ts < least(
-        $3::timestamptz,
-        $2::timestamptz + interval '7 days'
-      )
-      and data ->> 'environment' = 'production'
-      and nullif(data ->> 'browserId', '') is not null
-      and (
-        (
-          name in ($4, 'home bet press', 'home card click')
-          and data ->> 'experiment' = $6
-        )
-        or name = $5
-        or (
-          name in ('bet intent', 'click browse contract')
-          and data ->> 'path' = '/'
-        )
+      jsonb_to_recordset($6::jsonb) as v (
+        id bigint,
+        ts timestamptz,
+        name text,
+        browser_id text,
+        device_id text,
+        variant text,
+        browse_params boolean,
+        location text
       )
   ),
   first_exposures as (
     select distinct
       on (browser_id) browser_id,
       ts,
-      data ->> 'variant' as variant,
-      coalesce(data ->> 'browseParams' = 'true', false) as browse_params
+      variant,
+      browse_params
     from
       events
     where
@@ -64,7 +50,9 @@ with
       e.variant,
       v.ts,
       v.name,
-      v.data
+      v.variant as observed_variant,
+      v.device_id,
+      v.location
     from
       entrants e
       join events v using (browser_id)
@@ -77,41 +65,27 @@ with
       browser_id,
       bool_or(
         name = $4
-        and data ->> 'variant' is distinct from variant
+        and observed_variant is distinct from variant
       ) as conflict,
       bool_or(
         name in ($4, $5)
         and ts >= entry + interval '1 day'
       ) as returned,
-      -- A Home grid button can also emit bet intent. Count only one source per arm.
       count(*) filter (
         where
           ts < entry + interval '1 day'
           and (
-            (
-              variant = 'treatment'
-              and name = 'home bet press'
-            )
+            name = 'home bet press'
             or (
-              variant = 'control'
-              and name = 'bet intent'
-              and data ->> 'location' in ('browse card', 'contract table')
+              name = 'bet intent'
+              and location in ('browse card', 'contract table')
             )
           )
       ) as presses,
       count(*) filter (
         where
           ts < entry + interval '1 day'
-          and (
-            (
-              variant = 'treatment'
-              and name = 'home card click'
-            )
-            or (
-              variant = 'control'
-              and name = 'click browse contract'
-            )
-          )
+          and name in ('home card click', 'click browse contract')
       ) as clicks
     from
       followup
@@ -123,22 +97,36 @@ with
     select distinct
       browser_id,
       entry,
-      data ->> 'deviceId' as device_id
+      device_id
     from
       followup
     where
       ts < entry + interval '1 day'
-      and nullif(data ->> 'deviceId', '') is not null
+      and nullif(device_id, '') is not null
   ),
-  signups as materialized (
-    select distinct
-      on (t.browser_id) t.browser_id,
+  signup_accounts as materialized (
+    select
+      t.browser_id,
       u.id,
-      u.created_time
+      u.created_time,
+      least(
+        u.created_time + interval '1 day',
+        $3::timestamptz
+      ) as deadline
     from
       users u
-      join private_users p on p.id = u.id
-      join browser_tokens t on t.device_id = p.data ->> 'initialDeviceToken'
+      -- Look up the token only for accounts created in the signup window.
+      join lateral (
+        select
+          data ->> 'initialDeviceToken' as device_id
+        from
+          private_users
+        where
+          id = u.id
+        limit
+          1
+      ) p on true
+      join browser_tokens t on t.device_id = p.device_id
     where
       u.created_time >= $1::timestamptz
       and u.created_time < least(
@@ -147,29 +135,94 @@ with
       )
       and u.created_time >= t.entry
       and u.created_time < t.entry + interval '1 day'
-    order by
-      t.browser_id,
-      u.created_time,
-      u.id
   ),
-  funded as (
-    select distinct
-      s.browser_id
+  signups as materialized (
+    -- Any account can fund the browser. Only the first sets the signup day.
+    select
+      s.browser_id,
+      min(s.created_time) as created_time,
+      bool_or(trade.funded) as funded
     from
-      signups s
-      join contract_bets b on b.user_id = s.id
-    where
-      b.created_time >= $1::timestamptz
-      and b.created_time < least(
-        $2::timestamptz + interval '2 days',
-        $3::timestamptz
-      )
-      and b.created_time >= s.created_time
-      and b.created_time < s.created_time + interval '1 day'
-      and b.amount > 0
-      and b.shares > 0
-      and coalesce(b.is_api, false) = false
-      and coalesce(b.is_redemption, false) = false
+      signup_accounts s
+      left join lateral (
+        select
+          true as funded
+        from
+          contract_bets b
+        where
+          b.user_id = s.id
+          and b.created_time >= s.created_time
+          and b.created_time < s.deadline
+          and b.amount > 0
+          and b.shares > 0
+          and coalesce(b.is_api, false) = false
+          and coalesce(b.is_redemption, false) = false
+          -- A resting order counts at its first positive fill, never before
+          -- placement. Only a missing or empty history uses placement alone.
+          and case
+            when jsonb_typeof(b.data -> 'fills') = 'array' then case
+              when jsonb_array_length(b.data -> 'fills') = 0 then extract(
+                epoch
+                from
+                  b.created_time
+              ) * 1000
+              else (
+                select
+                  case
+                    when min(filled.filled_ms) is null then null
+                    else greatest(
+                      min(filled.filled_ms),
+                      extract(
+                        epoch
+                        from
+                          b.created_time
+                      ) * 1000
+                    )
+                  end
+                from
+                  (
+                    select
+                      case
+                        when jsonb_typeof(fill -> 'timestamp') = 'number' then (fill ->> 'timestamp')::numeric
+                      end as filled_ms,
+                      case
+                        when jsonb_typeof(fill -> 'amount') = 'number' then (fill ->> 'amount')::numeric
+                      end as amount
+                    from
+                      jsonb_array_elements(b.data -> 'fills') fill
+                  ) filled
+                where
+                  filled.amount > 0
+              )
+            end
+            else extract(
+              epoch
+              from
+                b.created_time
+            ) * 1000
+          end < extract(
+            epoch
+            from
+              s.deadline
+          ) * 1000
+        union all
+        select
+          true
+        from
+          contract_perp_events p
+        where
+          p.user_id = s.id
+          and p.ts >= s.created_time
+          and p.ts < s.deadline
+          and p.event_type in ('open', 'add')
+          and p.data ->> 'reason' is distinct from 'flip'
+          and p.data ->> 'reason' is distinct from 'resolve-market'
+          and p.data ->> 'isApi' is distinct from 'true'
+        limit
+          1
+      ) trade on true
+    group by
+      s.browser_id
   ),
   summary as (
     select
@@ -188,7 +241,7 @@ with
         where
           mature_1d
       ) as mature_1d,
-      count(s.id) filter (
+      count(s.browser_id) filter (
         where
           mature_1d
       ) as signups_1d,
@@ -210,13 +263,14 @@ with
         where
           mature_2d
       ) as mature_2d,
-      count(s.id) filter (
+      count(s.browser_id) filter (
         where
           mature_2d
       ) as signups_in_mature_2d,
-      count(f.browser_id) filter (
+      count(*) filter (
         where
           mature_2d
+          and s.funded
       ) as funded,
       count(*) filter (
         where
@@ -231,7 +285,6 @@ with
       entrants e
       join engagement g using (browser_id)
       left join signups s using (browser_id)
-      left join funded f using (browser_id)
     group by
       grouping sets ((e.variant), (e.variant, e.browse_params))
   ),

@@ -71,6 +71,8 @@ beforeAll(async () => {
       home_page_score_adjustment numeric, home_page_score_adjustment_expires_at timestamptz
     );
     create index contracts_importance_score on contracts(importance_score desc);
+    create table answers(contract_id text, prob_change_day numeric, resolution text);
+    create index answer_contract_id on answers(contract_id);
     create table groups(id text primary key, slug text);
     create table group_contracts(group_id text, contract_id text, primary key(group_id, contract_id));
     create index group_contracts_contract_id on group_contracts(contract_id);
@@ -92,7 +94,7 @@ beforeEach(async () => {
   queries.length = 0
   jest.spyOn(Date, 'now').mockReturnValue(end)
   await db.exec(
-    'truncate contracts, groups, group_contracts, contract_bets, contract_perp_events, audit_events, contract_embeddings'
+    'truncate contracts, answers, groups, group_contracts, contract_bets, contract_perp_events, audit_events, contract_embeddings'
   )
   await db.query(
     `insert into contracts (id, importance_score, daily_score, unique_bettor_count)
@@ -103,6 +105,19 @@ beforeEach(async () => {
 
 afterEach(() => jest.restoreAllMocks())
 afterAll(async () => db.close())
+
+it('ignores a trader whose only perp activity came from the API', async () => {
+  await db.exec(`
+    insert into contracts (id, outcome_type) values ('perp', 'PERP');
+    insert into contract_perp_events values
+      ('perp', 'a', '2026-12-15', 'open', '{"isApi":true}'),
+      ('perp', 'a', '2026-12-15', 'add', '{"isApi":true}'),
+      ('perp', 'a', '2026-12-15', 'close', '{"isApi":true}'),
+      ('perp', 'b', '2026-12-15', 'close', '{"isApi":false}');
+  `)
+  const candidates = await getHomeCandidates(pg)
+  expect(candidates.find((c) => c.id === 'perp')?.tradersToday).toBe(1)
+})
 
 it('counts distinct human trades, including perp actions and NULL API sells', async () => {
   await db.exec(`
@@ -123,8 +138,10 @@ it('counts distinct human trades, including perp actions and NULL API sells', as
       ('nine','bot','2026-12-15'), ('ten','10','2026-12-15');
     update contracts set data = '{"probChanges":{"day":-0.05}}' where id = 'ten';
     update contracts set outcome_type = 'MULTIPLE_CHOICE', mechanism = 'cpmm-multi-2',
-      data = '{"answers":[{"prob":0.3,"probChanges":{"day":-0.2}},{"prob":1,"resolution":"YES","probChanges":{"day":1}}]}'
+      data = '{"answers":[{"prob":0.3,"probChanges":{"day":0.01}}]}'
       where id = 'nine';
+    insert into answers values ('nine', -0.2, null), ('nine', 0.1, null),
+      ('nine', 1, 'YES'), ('other', 0.9, null);
   `)
   const candidates = await getHomeCandidates(pg)
   expect(candidates.find((c) => c.id === 'nine')).toMatchObject({
@@ -139,7 +156,11 @@ it('counts distinct human trades, including perp actions and NULL API sells', as
   expect(plan).toContain('users_pkey')
   expect(plan).not.toContain('Seq Scan on users')
   const { featured, tabs } = await selectHomeMarkets(pg)
-  expect(featured.slice(0, 2).map((c) => c.id)).toEqual(['busy', 'ten'])
+  // busy is a perpetual: it stays in its own tab, not Featured.
+  expect(featured.slice(0, 2).map((c) => c.id)).toEqual(['ten', 'nine'])
+  expect(
+    tabs.find((t) => t.key === 'perpetuals')?.markets.map((c) => c.id)
+  ).toContain('busy')
   expect(
     tabs.find((t) => t.key === 'perpetuals')?.markets.map((c) => c.tradersToday)
   ).toEqual([20, 0])

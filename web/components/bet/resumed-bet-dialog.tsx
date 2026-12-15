@@ -9,7 +9,7 @@ import { PendingBet, SIGNED_OUT_BET_RESUME_EVENT } from 'common/signed-out-bet'
 import { useRouter } from 'next/router'
 import { useEffect, useRef } from 'react'
 
-import { useContract, useLiveContract } from 'web/hooks/use-contract'
+import { useContract, useLiveContractWithStatus } from 'web/hooks/use-contract'
 import { track } from 'web/lib/service/analytics'
 import { BetDialog, MultiBetDialog } from './bet-dialog'
 import { TradeDialog } from './trade-ticket'
@@ -38,11 +38,16 @@ function ResumedTicket(props: {
   onDone: () => void
 }) {
   const { bet, onDone } = props
-  const contract = useLiveContract(props.contract)
+  const { contract, hasLoaded } = useLiveContractWithStatus(props.contract)
+  // A new answer can be missing from the first copy of the market.
+  const waitingForAnswer = !!bet.answerId && !hasLoaded
   const router = useRouter()
   const isMulti = isMultiCpmm(contract)
   const answer =
-    bet.answerId && isMulti && contract.outcomeType === 'MULTIPLE_CHOICE'
+    !waitingForAnswer &&
+    bet.answerId &&
+    isMulti &&
+    contract.outcomeType === 'MULTIPLE_CHOICE'
       ? contract.answers.find((a) => a.id === bet.answerId)
       : undefined
   // The markets a row's Bet button opens a ticket for.
@@ -60,6 +65,7 @@ function ResumedTicket(props: {
   const reported = useRef(false)
 
   useEffect(() => {
+    if (waitingForAnswer) return
     if (!show) {
       onDone()
       return
@@ -74,7 +80,7 @@ function ResumedTicket(props: {
       forced: !!bet.forced,
       ms: Date.now() - bet.createdTime,
     })
-  }, [show])
+  }, [waitingForAnswer, show])
 
   if (!show) return null
   const setOpen = (open: boolean) => {

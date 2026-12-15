@@ -30,8 +30,9 @@ export function Featured({ markets }: { markets: FeaturedItem[] }) {
     } catch {
       // Rotation works without storage.
     }
-    return () => window.clearTimeout(touchTimer.current)
   }, [firstId])
+
+  useEffect(() => () => window.clearTimeout(touchTimer.current), [])
 
   const pauseForTouch = () => {
     setTouched(true)

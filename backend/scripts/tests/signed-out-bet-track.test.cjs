@@ -14,6 +14,7 @@ const rules = load('common/src/signed-out-bet.ts', {
 function analytics({ insert, api, user = null, pathname = '/browse' }) {
   const inserts = []
   const calls = []
+  const enrollment = load('web/lib/util/home-enrollment.ts', {})
   const { track } = load(
     'web/lib/service/analytics.ts',
     {
@@ -55,8 +56,8 @@ function analytics({ insert, api, user = null, pathname = '/browse' }) {
       },
       'web/lib/util/device-token': {
         ensureDeviceToken: () => 'device-1',
-        getDeviceHistory: () => ({ browserId: 'browser-1' }),
       },
+      'web/lib/util/home-enrollment': enrollment,
       'web/lib/util/event-environment': {
         getEventEnvironment: () => 'production',
       },
@@ -67,7 +68,7 @@ function analytics({ insert, api, user = null, pathname = '/browse' }) {
       console: { log() {} },
     }
   )
-  return { track, inserts, calls }
+  return { track, inserts, calls, enrollment }
 }
 
 const exposure = () => ({
@@ -152,7 +153,7 @@ test('events that go through the API answer the same way', async () => {
   assert.equal(await failed.track('view market', { contractId: 'c1' }), false)
 })
 
-test('signed-out Browse presses and clicks on / carry the browser and environment', async () => {
+test('an environment setting alone does not attach a Home browser id', async () => {
   const { track, inserts } = analytics({
     pathname: '/',
     insert: async () => ({}),
@@ -160,8 +161,34 @@ test('signed-out Browse presses and clicks on / carry the browser and environmen
   for (const event of ['bet intent', 'click browse contract']) {
     await track(event, { contractId: 'c' })
     const { data } = inserts.at(-1).row
-    assert.equal(data.environment, 'production')
-    assert.equal(data.browserId, 'browser-1')
-    assert.equal(data.path, '/')
+    assert.equal(data.browserId, undefined)
+    assert.equal(data.environment, undefined)
+    assert.equal(data.path, undefined)
+  }
+})
+
+test('signed-out Browse presses and clicks on / carry the browser and environment', async () => {
+  const { track, inserts, enrollment } = analytics({
+    pathname: '/',
+    insert: async () => ({}),
+  })
+  for (const variant of ['control', 'treatment']) {
+    enrollment.setHomeEnrollment({
+      variant,
+      experiment: 'home-landing-v1',
+      browserId: 'browser-1',
+    })
+    for (const event of ['bet intent', 'click browse contract']) {
+      await track(event, { contractId: 'c' })
+      const { data } = inserts.at(-1).row
+      assert.equal(data.environment, 'production')
+      assert.equal(data.browserId, 'browser-1')
+      assert.equal(data.path, '/')
+    }
+    await track('click browse contract', {
+      contractId: 'c',
+      section: 'home grid',
+    })
+    assert.equal(inserts.at(-1).row.data.path, undefined)
   }
 })
