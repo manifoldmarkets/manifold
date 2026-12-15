@@ -58,7 +58,8 @@ export const STAT_SURFACE_DEFINITIONS: Record<
     paths: ['/perps'],
     pillTopic: 'perps',
     sidebarEvents: ['sidebar: Perps'],
-    sidebarNote: 'Perps has been in the sidebar since Dec 3, 2026.',
+    sidebarNote:
+      'The sidebar linked to this page from Dec 3, 2026; the link has since been removed.',
     legacyViewEvents: ['view perps page'],
     legacyViewEventPrefixes: [],
   },
