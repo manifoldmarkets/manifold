@@ -628,9 +628,11 @@ export const API = (_apiTypeCheck = {
       .object({
         deviceToken: z.string().optional(),
         adminToken: z.string().optional(),
+        // Older tabs send the entire visit history.
         visitedContractIds: z
           .array(z.string())
-          .max(MAX_SIGNUP_VISITS)
+          .max(5000)
+          .transform((ids) => ids.slice(-MAX_SIGNUP_VISITS))
           .optional(),
       })
       .strict(),

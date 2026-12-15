@@ -763,9 +763,6 @@ async function authFixture() {
           throw new Error('Unexpected signup')
         },
       },
-      'web/hooks/use-state-check-equality': {
-        useStateCheckEquality: React.useState,
-      },
       'common/envs/constants': {
         AUTH_COOKIE_NAME: 'auth',
         BANNED_TRADING_USER_IDS: [],
@@ -802,7 +799,7 @@ async function authFixture() {
         getUserSafe: async (id) => ({ id }),
         getPrivateUser: async () => ({ id: auth.currentUser.uid }),
       },
-      'react-hot-toast': { default: { success: noop } },
+      'react-hot-toast': { default: { success: noop, error: noop } },
       'web/lib/util/device-token': { ensureDeviceToken: () => 'device' },
       './layout/row': { Row: noop },
       './widgets/token-number': { TokenNumber: noop },
@@ -930,16 +927,17 @@ test('account change clears the previous JWT immediately, even if new credential
   assert.equal(f.realtime.at(-1), null)
   // The websocket hears of Bob at once, while his credentials are pending.
   assert.equal(f.websocketUsers.at(-1), 'bob')
-  assert.equal(f.probe.value.props.value.authLoaded, false)
+  assert.equal(f.probe.value.props.value, undefined)
   await act(async () => {
     next.reject(new Error('offline'))
     await pending
   })
   assert.equal(f.db.rest.headers.Authorization, undefined)
-  assert.equal(f.probe.value.props.value.user.id, 'bob')
+  assert.equal(f.probe.value.props.value, undefined)
   f.request(async () => ({ jwt: 'jwt-bob' }))
   await act(async () => f.change('bob'))
   assert.equal(f.db.rest.headers.Authorization, 'Bearer jwt-bob')
+  assert.equal(f.probe.value.props.value.user.id, 'bob')
 })
 
 for (const nextUser of [null, 'bob']) {

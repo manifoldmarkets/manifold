@@ -6,6 +6,7 @@ import { createUserMain } from './create-user-main'
 import { generateAvatarUrl } from './helpers/generate-and-update-avatar-urls'
 import { onCreateUser } from './helpers/on-create-user'
 import { createSupabaseDirectClient, pgp } from './supabase/init'
+import * as utils from './utils'
 
 jest.mock('firebase-admin', () => ({
   auth: () => ({
@@ -130,6 +131,22 @@ it('rejects a repeat signup before touching the avatar', async () => {
   expect(generateAvatarUrl).not.toHaveBeenCalled()
 })
 
+it('returns the same 403 when another signup wins the users insert', async () => {
+  await signup()
+  // Both existence checks ran before the other tab committed.
+  const lookup = jest.spyOn(utils, 'getUser').mockResolvedValue(null)
+  try {
+    await expect(signup()).rejects.toMatchObject({
+      code: 403,
+      message: 'User already exists',
+      details: { userId: 'alice' },
+    })
+    expect((await db.query('select * from txns')).rows).toHaveLength(1)
+  } finally {
+    lookup.mockRestore()
+  }
+})
+
 it('checks the blocklist before generating an avatar', async () => {
   await db.exec(
     "insert into signup_blocklist (entry_type, value) values ('ip', '192.0.2.1')"
@@ -164,11 +181,12 @@ it('ignores duplicate and already recorded visits without interrupting signup', 
   expect(onCreateUser).toHaveBeenCalled()
 })
 
-it('accepts at most 100 visits at signup', () => {
-  const accepts = (count: number) =>
-    API.createuser.props.safeParse({
-      visitedContractIds: Array(count).fill('first'),
-    }).success
-  expect(accepts(100)).toBe(true)
-  expect(accepts(101)).toBe(false)
+it('keeps the last 100 visits from older tabs and bounds the input', () => {
+  const visits = Array.from({ length: 5001 }, (_, i) => String(i))
+  const parse = (visitedContractIds: string[]) =>
+    API.createuser.props.parse({ visitedContractIds }).visitedContractIds
+  expect(parse(visits.slice(0, 100))).toEqual(visits.slice(0, 100))
+  expect(parse(visits.slice(0, 101))).toEqual(visits.slice(1, 101))
+  expect(parse(visits.slice(0, 5000))).toEqual(visits.slice(4900, 5000))
+  expect(() => parse(visits)).toThrow()
 })

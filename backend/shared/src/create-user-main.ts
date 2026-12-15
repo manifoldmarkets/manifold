@@ -7,6 +7,7 @@ import { cleanDisplayName, cleanUsername } from 'common/util/clean-username'
 import { randomString } from 'common/util/random'
 import * as admin from 'firebase-admin'
 import { getStorage } from 'firebase-admin/storage'
+import { matches } from 'lodash'
 import { track } from 'shared/analytics'
 import { trackSignupFB } from 'shared/fb-analytics'
 import {
@@ -34,6 +35,8 @@ import { SIGNUP_BONUS_DESCRIPTION, STARTING_BALANCE } from 'common/economy'
 import { onCreateUser } from 'shared/helpers/on-create-user'
 import { insert } from 'shared/supabase/utils'
 import { runTxnFromBank } from 'shared/txn/run-txn'
+
+const isUserConflict = matches({ code: '23505', table: 'users' })
 
 export const createUserMain = async (
   props: ValidatedAPIParams<'createuser'>,
@@ -86,9 +89,9 @@ export const createUserMain = async (
     throw new APIError(403, 'Account creation is not available')
   }
 
-  if (await getUser(userId, pg)) {
-    throw new APIError(403, 'User already exists', { userId })
-  }
+  const userAlreadyExists = () =>
+    new APIError(403, 'User already exists', { userId })
+  if (await getUser(userId, pg)) throw userAlreadyExists()
 
   // Two signups can pass the check together. Give each upload its own name
   // so the losing request can't replace the winner's avatar.
@@ -109,11 +112,7 @@ export const createUserMain = async (
   if (usernameExists || isReservedName) username += randomString(4)
 
   const { user, privateUser } = await pg.tx(async (tx) => {
-    const preexistingUser = await getUser(userId, tx)
-    if (preexistingUser)
-      throw new APIError(403, 'User already exists', {
-        userId: userId,
-      })
+    if (await getUser(userId, tx)) throw userAlreadyExists()
 
     // Check exact username to avoid problems with duplicate requests
     const sameNameUser = await getUserByUsername(username, tx)
@@ -147,6 +146,10 @@ export const createUserMain = async (
       name: name,
       username: username,
       data: userData,
+    }).catch((error: unknown) => {
+      // Another tab can commit between the existence check and this insert.
+      if (isUserConflict(error)) throw userAlreadyExists()
+      throw error
     })
 
     // The full signup bonus is paid up front; identity verification is

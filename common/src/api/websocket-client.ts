@@ -281,7 +281,14 @@ class Connection {
    * token on this socket. Cheap to call often. One runs at a time; calls made
    * meanwhile are folded into one more run after it.
    */
-  syncIdentity() {
+  async syncIdentity(afterSignup = false) {
+    if (afterSignup) {
+      // A pre-signup refusal can arrive after the profile was created.
+      await this.identifying
+      if (this.retired) return
+      // Retry the same credential, but still respect server rate limits.
+      if (this.failed !== undefined) this.retryAt = 0
+    }
     if (this.identifying) {
       this.identifyAgain = true
       return this.identifying
@@ -470,7 +477,7 @@ export class APIRealtimeClient {
    * nothing still arriving on the old socket reaches the new one. The topics
    * the app is subscribed to are sent again when the new socket opens.
    */
-  setUser(user: RealtimeUser | undefined) {
+  setUser(user: RealtimeUser | undefined, options?: { afterSignup: boolean }) {
     const changed = user?.uid !== this.user?.uid
     this.user = user
     // A sign-out also replaces a socket that has identified when no user was
@@ -478,7 +485,7 @@ export class APIRealtimeClient {
     if ((changed || !user) && this.connection.identityStarted && !this.closed) {
       this.connect()
     }
-    return this.connection.syncIdentity()
+    return this.connection.syncIdentity(options?.afterSignup)
   }
 
   /** See Connection.syncIdentity. */

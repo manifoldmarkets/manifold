@@ -1,12 +1,11 @@
 'use client'
 import { createContext, ReactNode, useEffect, useRef, useState } from 'react'
-import { pickBy } from 'lodash'
+import { isEqual, pickBy } from 'lodash'
 import { onIdTokenChanged, User as FirebaseUser } from 'firebase/auth'
 import { auth, firebaseLogout } from 'web/lib/firebase/users'
 import { createUser, getSupabaseToken } from 'web/lib/api/api'
 import { MAX_SIGNUP_VISITS } from 'common/api/schema'
 import { sleep } from 'common/util/time'
-import { useStateCheckEquality } from 'web/hooks/use-state-check-equality'
 import {
   AUTH_COOKIE_NAME,
   BANNED_TRADING_USER_IDS,
@@ -109,6 +108,32 @@ async function readProfile<T>(
   }
 }
 
+async function createOrRecoverUser(uid: string): Promise<User> {
+  try {
+    const created = (await createUser({
+      deviceToken: ensureDeviceToken(),
+      adminToken: getAdminToken(),
+      visitedContractIds: getSavedContractVisitsLocally()?.slice(
+        -MAX_SIGNUP_VISITS
+      ),
+    })) as UserAndPrivateUser
+    return created.user
+  } catch (e) {
+    // Another tab may have won, or we may have lost the signup response.
+    if (auth.currentUser?.uid !== uid) throw e
+    const user = await getUserSafe(uid)
+    if (!user) throw e
+    return user
+  }
+}
+
+async function getSupabaseJwt() {
+  const { jwt } = await getSupabaseToken()
+  if (typeof jwt !== 'string' || !jwt)
+    throw new Error('Missing Supabase token.')
+  return jwt
+}
+
 export const AuthContext = createContext<AuthUser>(undefined)
 
 export function AuthProvider(props: {
@@ -117,21 +142,25 @@ export function AuthProvider(props: {
 }) {
   const { children, serverUser } = props
 
-  const [user, setUser] = useStateCheckEquality<User | undefined | null>(
+  const [user, setUserState] = useState<User | undefined | null>(
     serverUser ? serverUser.user : serverUser
   )
-  const [privateUser, setPrivateUser] = useStateCheckEquality<
-    PrivateUser | undefined
-  >(serverUser ? serverUser.privateUser : undefined)
+  const [privateUser, setPrivateUserState] = useState<PrivateUser | undefined>(
+    serverUser ? serverUser.privateUser : undefined
+  )
+  // Keep the current object when nothing changed, so a token refresh or a
+  // repeated socket update doesn't re-render every consumer. Compared with the
+  // queued state, not the last render, so a pending switch isn't skipped.
+  const setUser = (next: User | undefined | null) =>
+    setUserState((prev) => (isEqual(prev, next) ? prev : next))
+  const setPrivateUser = (next: PrivateUser | undefined) =>
+    setPrivateUserState((prev) => (isEqual(prev, next) ? prev : next))
   const [authLoaded, setAuthLoaded] = useState(false)
   // Whether this page session has ever observed a signed-in Firebase user. Gates
   // the sign-out we forward to the native app — see the null branch below.
   const sawFbUser = useRef(false)
-  // Track observed Firebase identity separately from the asynchronously loaded
-  // profile, so credentials clear as soon as an account switch begins.
-  const supabaseUserId = useRef<string>()
-  const committedUserId = useRef(user?.id)
-  committedUserId.current = user?.id
+  // A cached profile can render before this session has loaded its credentials.
+  const committedUserId = useRef<string>()
 
   const authUser = !user
     ? user
@@ -179,6 +208,7 @@ export function AuthProvider(props: {
     user: User,
     privateUser: PrivateUser
   ) => {
+    committedUserId.current = fbUser.uid
     setUser(user)
     setPrivateUser(privateUser)
     setAuthLoaded(true)
@@ -235,20 +265,17 @@ export function AuthProvider(props: {
       auth,
       async (fbUser) => {
         if (auth.currentUser?.uid !== fbUser?.uid) return
-        if (supabaseUserId.current !== fbUser?.uid) {
+        if (!fbUser || fbUser.uid !== committedUserId.current) {
+          committedUserId.current = undefined
           updateSupabaseAuth(undefined)
-          supabaseUserId.current = fbUser?.uid
-        }
-        // Firebase switches its request credential before the profile lookup
-        // below finishes. Mark real identity changes transitional immediately
-        // so requests cannot use the previous app user with the new token.
-        // Ordinary same-user token refreshes should not blank the UI.
-        if (fbUser?.uid !== committedUserId.current) {
           setAuthLoaded(false)
-          // A known anonymous context does not carry authLoaded, so changing
-          // null to undefined is what makes consumers wait during login.
-          if (fbUser && committedUserId.current === undefined) {
-            setUser(undefined)
+          if (fbUser) {
+            // Check queued updates too. React may not have rendered the
+            // previous account yet, and requests already use the new token.
+            setUserState((prev) => (prev?.id === fbUser.uid ? prev : undefined))
+            setPrivateUserState((prev) =>
+              prev?.id === fbUser.uid ? prev : undefined
+            )
           }
         }
         if (fbUser) {
@@ -267,20 +294,19 @@ export function AuthProvider(props: {
 
             // Only the public profile's 404 means this is a new account.
             if (user === null) {
-              const created = (await createUser({
-                deviceToken: ensureDeviceToken(),
-                adminToken: getAdminToken(),
-                visitedContractIds: getSavedContractVisitsLocally()?.slice(
-                  -MAX_SIGNUP_VISITS
-                ),
-              })) as UserAndPrivateUser
+              user = await createOrRecoverUser(uid)
               if (auth.currentUser?.uid !== uid) return
-              user = created.user
+              if (user.id !== uid) {
+                throw new Error('Profile does not match the signed-in account.')
+              }
+              setWebsocketFirebaseUser(auth.currentUser, { afterSignup: true })
             }
 
             const [privateUser, supabaseJwt] = await Promise.all([
               readProfile(uid, getPrivateUser),
-              getSupabaseToken().catch((e) => {
+              readProfile(uid, getSupabaseJwt).catch((e) => {
+                // Only an established session has a JWT to fall back on.
+                if (committedUserId.current !== uid) throw e
                 console.error('Error getting supabase token', e)
                 return null
               }),
@@ -291,9 +317,7 @@ export function AuthProvider(props: {
               throw new Error('Profile does not match the signed-in account.')
             }
 
-            // A failed same-user refresh must not discard a still-valid JWT.
-            // Logout/account changes already clear credentials above/below.
-            if (supabaseJwt) updateSupabaseAuth(supabaseJwt.jwt)
+            if (supabaseJwt) updateSupabaseAuth(supabaseJwt)
 
             // Include broadcasts that arrived while the reads were in flight.
             onAuthLoad(fbUser, { ...user, ...changes.since }, privateUser)
@@ -321,7 +345,6 @@ export function AuthProvider(props: {
             changes.stop()
           }
         } else {
-          updateSupabaseAuth(undefined)
           // User logged out; reset to null
           setUserCookie(undefined)
           setUser(null)
