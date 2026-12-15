@@ -90,11 +90,14 @@ type Called<T extends (...args: never[]) => unknown> = {
   auth: Parameters<T>[1]
   req: Parameters<T>[2]
 }
+// Signed in on the website unless `kind` says the call came with an API key.
 const callAs = <T extends (...args: never[]) => unknown>(
-  uid: string | undefined
+  uid: string | undefined,
+  kind: 'jwt' | 'key' = 'jwt'
 ): Called<T> => {
+  const creds = kind === 'jwt' ? { kind, data: {} } : { kind, data: 'key' }
   return {
-    auth: (uid ? { uid } : undefined) as Parameters<T>[1],
+    auth: (uid ? { uid, creds } : undefined) as Parameters<T>[1],
     req: {} as Parameters<T>[2],
   }
 }
@@ -102,9 +105,10 @@ const idsOf = (rows: { id: string }[]) => rows.map((r) => r.id).sort()
 
 const watched = async (
   uid: string | undefined,
-  props: { term?: string; limit?: number; offset?: number } = {}
+  props: { term?: string; limit?: number; offset?: number } = {},
+  kind: 'jwt' | 'key' = 'jwt'
 ) => {
-  const { auth, req } = callAs<typeof getWatchedMarkets>(uid)
+  const { auth, req } = callAs<typeof getWatchedMarkets>(uid, kind)
   const result = (await getWatchedMarkets(
     { userId: OWNER, limit: 100, offset: 0, ...props },
     auth,
@@ -113,8 +117,11 @@ const watched = async (
   return { ...result, ids: idsOf(result.contracts) }
 }
 
-const orders = async (uid: string | undefined) => {
-  const { auth, req } = callAs<typeof getUserLimitOrdersWithContracts>(uid)
+const orders = async (uid: string | undefined, kind: 'jwt' | 'key' = 'jwt') => {
+  const { auth, req } = callAs<typeof getUserLimitOrdersWithContracts>(
+    uid,
+    kind
+  )
   const result = (await getUserLimitOrdersWithContracts(
     {
       userId: OWNER,
@@ -281,6 +288,13 @@ describe("a user's watchlist", () => {
     }
   })
 
+  it("shows the user's own key everything, an admin's key the public ones", async () => {
+    expect((await watched(OWNER, {}, 'key')).ids).toEqual([PUBLIC, UNLISTED])
+    const { ids, totalCount } = await watched(ADMIN, {}, 'key')
+    expect(ids).toEqual([PUBLIC])
+    expect(totalCount).toBe(1)
+  })
+
   it('declares every response private and uncacheable', () => {
     expect(API['get-watched-markets'].cache).toBe('private, no-store')
   })
@@ -304,6 +318,13 @@ describe("a user's open limit orders", () => {
       expect(contractIds).toEqual([PUBLIC, UNLISTED])
       expect(betContractIds).toEqual([PUBLIC, UNLISTED])
     }
+  })
+
+  it("shows the user's own key every order, an admin's key the public ones", async () => {
+    expect((await orders(OWNER, 'key')).contractIds).toEqual([PUBLIC, UNLISTED])
+    const { contractIds, betContractIds } = await orders(ADMIN, 'key')
+    expect(contractIds).toEqual([PUBLIC])
+    expect(betContractIds).toEqual([PUBLIC])
   })
 
   it('declares every response private and uncacheable', () => {
