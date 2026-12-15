@@ -1,0 +1,22 @@
+// Shared by the TypeScript predicate and the offline PostgreSQL tests.
+export const personalQuestionCases: [string, boolean][] = [
+  ['Will I kiss someone…', true],
+  ['will i pass my math finals', true],
+  ['Will my Etsy shop…', true],
+  ['Will anyone catch me out…', true],
+  ["I'm sure…", true],
+  ["Who thinks I'll win?", true],
+  ["I've made a prediction", true],
+  ['Who will be my most streamed artist?', true],
+  ['Is this MINE?', true],
+  ['Can this be done by myself?', true],
+  ['Will Taylor Swift release album I…', true],
+  ['Will AI pass the bar?', false],
+  ['Will Apple ship iOS 27?', false],
+  ['Will the iPhone 18 have…', false],
+  ['Mike Tyson vs Jake Paul', false],
+  ['Will MIT win…', false],
+  ['Will Iñaki win?', false],
+  ['Will the miners return?', false],
+  ['Will team_i beat i2?', false],
+]
