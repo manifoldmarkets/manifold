@@ -6,10 +6,10 @@ import {
   SupporterTier,
   TIER_ORDER,
 } from './supporter-config'
-import { DAY_MS } from './util/time'
+import { DAY_MS, HOUR_MS } from './util/time'
 
 export const MAX_FREE_MEMBERSHIP_HELD_MS = 30 * DAY_MS
-const startsPausedReason = 'Free membership starts are temporarily paused.'
+const startsPausedReason = 'Free membership days are temporarily paused.'
 const readyReason = 'Ready to start.'
 
 export type PausedPaid = {
@@ -30,14 +30,20 @@ export type MembershipGrant = {
   id: string
   userId: string
   tier: SupporterTier
+  grantedMs: number
   durationMs: number
   source: string
   sourceId: string
-  status: 'banked' | 'active' | 'used' | 'revoked'
+  status: 'banked' | 'active' | 'used' | 'revoked' | 'applied'
   createdTime: number
   startedTime: number | null
   endsTime: number | null
   endedTime: number | null
+  appliedTime: number | null
+  appliedTier: SupporterTier | null
+  appliedMs: number | null
+  appliedFrom: number | null
+  appliedTo: number | null
   pausedPaid: PausedPaid | null
   note: string | null
 }
@@ -45,7 +51,7 @@ export type MembershipGrant = {
 export type MembershipGrantResult = {
   grant: MembershipGrant
   // capped: the holding cap left nothing to give; kept as a used receipt.
-  outcome: 'started' | 'banked' | 'duplicate' | 'capped'
+  outcome: 'started' | 'applied' | 'banked' | 'duplicate' | 'capped'
   reason?: string
 }
 
@@ -105,11 +111,116 @@ export function capGrantDuration(
   }
 }
 
+// A renewal awaiting its charge still owns the row, even beyond the access grace period.
+export function paidMembershipTier(row: GrantSupporterRow | null, now: number) {
+  if (
+    !row ||
+    row.metadata?.membershipGrantId != null ||
+    (!row.autoRenew && !getSupporterEntitlement([row], now))
+  )
+    return null
+  return (
+    TIER_ORDER.find((tier) => SUPPORTER_TIERS[tier].id === row.entitlementId) ??
+    null
+  )
+}
+
+// Billing and grant decisions must see the underlying plan even when a higher
+// free tier supplies the benefits. Keep overdue renewals until settled.
+export function getPaidSupporterEntitlement<T extends GrantSupporterRow>(
+  rows: T[] | undefined,
+  now = Date.now()
+) {
+  return rows?.find((row) => paidMembershipTier(row, now) !== null) ?? null
+}
+
+// Member rewards and duplicate purchases require access now. A renewal can
+// still own an overdue row after its access grace period ends.
+export function getActivePaidSupporterEntitlement<T extends GrantSupporterRow>(
+  rows: T[] | undefined,
+  now = Date.now()
+) {
+  return getSupporterEntitlement(
+    rows?.filter((row) => row.metadata?.membershipGrantId == null),
+    now
+  )
+}
+
+export type SupporterRows = {
+  paid: GrantSupporterRow | null // includes a lapsed row that can be replaced
+  free: GrantSupporterRow | null
+}
+
+export function orderedBankedGrants(grants: MembershipGrant[]) {
+  const eligible = grants.filter((g) => g.status === 'banked')
+  eligible.sort(
+    (a, b) =>
+      SUPPORTER_TIERS[b.tier].order - SUPPORTER_TIERS[a.tier].order ||
+      a.createdTime - b.createdTime ||
+      a.id.length - b.id.length ||
+      a.id.localeCompare(b.id)
+  )
+  return eligible
+}
+
+export function membershipExtensionMs(
+  durationMs: number,
+  tier: SupporterTier,
+  paidTier: SupporterTier
+) {
+  milliseconds(durationMs, 1)
+  const price = (t: SupporterTier) => {
+    const value = SUPPORTER_TIERS[t].price
+    if (!Number.isFinite(value) || !Number.isSafeInteger(value) || value <= 0)
+      throw new Error('Invalid membership price')
+    return BigInt(value)
+  }
+  // The intermediate product can exceed MAX_SAFE_INTEGER even when the
+  // quotient is safe. Positive integer division floors once, per grant.
+  return milliseconds(
+    Number((BigInt(durationMs) * price(tier)) / price(paidTier))
+  )
+}
+
+// One decision for the grant writer, checkout and trophy previews. An active
+// free row occupies the start slot, never the paid row's extension slot.
+export function planMembershipBenefit(
+  tier: SupporterTier,
+  durationMs: number,
+  paid: GrantSupporterRow | null,
+  now: number,
+  startsNow = true
+) {
+  milliseconds(now)
+  milliseconds(durationMs, 1)
+  const paidTier = paidMembershipTier(paid, now)
+  const part = { tier, durationMs }
+  if (!paidTier || !paid) return { ...part, kind: 'free' as const, startsNow }
+  if (SUPPORTER_TIERS[tier].order > SUPPORTER_TIERS[paidTier].order)
+    return { ...part, kind: 'upgrade' as const, paidTier, startsNow }
+  const appliedMs = membershipExtensionMs(durationMs, tier, paidTier)
+  if (!appliedMs || paid.expiresTime === undefined)
+    return { ...part, kind: 'saved' as const }
+  const expiresTime = milliseconds(milliseconds(paid.expiresTime) + appliedMs)
+  if (!Number.isFinite(new Date(expiresTime).getTime()))
+    throw new Error('Invalid extended membership expiry')
+  return {
+    ...part,
+    kind: 'extension' as const,
+    paidTier,
+    appliedMs,
+    expiresTime,
+    autoRenew: paid.autoRenew,
+    renewalDue: paid.autoRenew && expiresTime <= now,
+  }
+}
+
+export type MembershipBenefit = ReturnType<typeof planMembershipBenefit>
+
 export function planGrantStart(
   row: GrantSupporterRow | null,
   grants: MembershipGrant[],
-  now: number,
-  originalExpiresTime?: string
+  now: number
 ) {
   milliseconds(now)
   if (
@@ -118,54 +229,19 @@ export function planGrantStart(
   )
     return null
   if (row?.expiresTime !== undefined) milliseconds(row.expiresTime)
-  const current = row && getSupporterEntitlement([row], now)
-  const paidTier = TIER_ORDER.find(
-    (tier) => SUPPORTER_TIERS[tier].id === row?.entitlementId
-  )
-  const eligible = grants.filter(
-    (g) =>
-      g.status === 'banked' &&
-      (!current ||
-        !paidTier ||
-        SUPPORTER_TIERS[g.tier].order >= SUPPORTER_TIERS[paidTier].order)
-  )
-  eligible.sort(
-    (a, b) =>
-      SUPPORTER_TIERS[b.tier].order - SUPPORTER_TIERS[a.tier].order ||
-      a.createdTime - b.createdTime ||
-      a.id.length - b.id.length ||
-      a.id.localeCompare(b.id)
-  )
-  const grant = eligible[0]
+  const grant = orderedBankedGrants(grants)[0]
   if (!grant) return null
-  // A membership with no end date can't be set aside and resumed, so the
-  // grant waits in the bank. Prod had no such rows on 25 Nov 2026.
-  if (row && row.expiresTime === undefined) return null
-  const pausedPaid: PausedPaid | null =
-    row && paidTier && row.expiresTime !== undefined
-      ? {
-          rail: 'mana',
-          tier: paidTier,
-          remainingMs: row.expiresTime - now,
-          originalExpiresTime:
-            originalExpiresTime ??
-            row.expiresTimeText ??
-            new Date(row.expiresTime).toISOString(),
-          autoRenew: row.autoRenew,
-          enabled: row.enabled,
-          grantedTime: row.grantedTime,
-          metadata: row.metadata,
-        }
-      : null
+  const benefit = planMembershipBenefit(grant.tier, grant.durationMs, row, now)
+  if (benefit.kind !== 'free' && benefit.kind !== 'upgrade') return null
   const newRow: GrantSupporterRow = {
     entitlementId: SUPPORTER_TIERS[grant.tier].id,
     enabled: true,
     autoRenew: false,
-    grantedTime: row?.grantedTime ?? now,
+    grantedTime: benefit.kind === 'upgrade' ? now : row?.grantedTime ?? now,
     expiresTime: milliseconds(now + milliseconds(grant.durationMs, 1)),
     metadata: { membershipGrantId: grant.id },
   }
-  return { grant, newRow, pausedPaid }
+  return { grant, newRow, benefit }
 }
 
 export function originalPaidExpiry(paid: PausedPaid, startedTime: number) {
@@ -218,21 +294,23 @@ export class MembershipGrantMismatchError extends Error {
   }
 }
 
-// A single instant for the end and next start keeps paused milliseconds intact,
-// even when the scheduler is late. Only the final supporter row is written.
+// Plan the end and next start at one instant, including legacy paid restorations.
 export function planGrantTransition(
-  row: GrantSupporterRow | null,
+  { paid, free }: SupporterRows,
   grants: MembershipGrant[],
   now: number,
   mode: GrantTransitionMode = 'advance',
   startsDisabled = false
 ) {
   const active = grants.find((g) => g.status === 'active')
-  if (String(row?.metadata?.membershipGrantId ?? '') !== (active?.id ?? ''))
+  if (
+    String(free?.metadata?.membershipGrantId ?? '') !== (active?.id ?? '') ||
+    (active?.pausedPaid && paid)
+  )
     throw new MembershipGrantMismatchError()
   const end = active && planGrantEnd(active, now, mode === 'end-active')
-  if (active && !end) return { ended: null, start: null, restored: null }
-  const restored = end ? end.newRow : row
+  if (active && !end) return { ended: null, start: null, restored: paid }
+  const restored = end?.newRow ?? paid
   if (mode === 'end-active' || startsDisabled)
     return { ended: active ?? null, start: null, restored }
   const start = planGrantStart(
@@ -240,35 +318,43 @@ export function planGrantTransition(
     grants.filter((g) => g !== active),
     now
   )
-  if (start && active) {
-    start.pausedPaid = active.pausedPaid
-    // Carry the first pause instant across chains for pre-upgrade snapshots.
-    if (start.pausedPaid && !start.pausedPaid.originalExpiresTime)
-      start.pausedPaid = {
-        ...start.pausedPaid,
-        originalExpiresTime: originalPaidExpiry(
-          start.pausedPaid,
-          active.startedTime!
-        ),
-      }
-    start.newRow.grantedTime = row?.grantedTime ?? now
-  }
+  if (start && active) start.newRow.grantedTime = free?.grantedTime ?? now
   return { ended: active ?? null, start, restored }
 }
 
 export function getMembershipGrantView(
-  row: GrantSupporterRow | null,
+  rows: SupporterRows,
   grants: MembershipGrant[],
   now: number,
   startsDisabled = false
 ) {
   const active = grants.find((g) => g.status === 'active')
+  const bankedReason = (grant: MembershipGrant) => {
+    if (startsDisabled) return startsPausedReason
+    const benefit = planMembershipBenefit(
+      grant.tier,
+      grant.durationMs,
+      rows.paid,
+      now
+    )
+    if (benefit.kind === 'extension')
+      return 'Waiting to be added to your membership.'
+    if (benefit.kind === 'saved')
+      return rows.paid?.expiresTime === undefined
+        ? 'Your membership has no end date.'
+        : 'Too short to add to this tier.'
+    return active ? 'Waiting for the current free days to end.' : readyReason
+  }
+  const benefit =
+    active &&
+    planMembershipBenefit(active.tier, active.durationMs, rows.paid, now)
   const paused = active?.pausedPaid
   const endsTime = active ? endTime(active) : now
   const transition =
     active &&
-    planGrantTransition(row, grants, endsTime, 'advance', startsDisabled)
+    planGrantTransition(rows, grants, endsTime, 'advance', startsDisabled)
   const restored = transition?.restored
+  const returnTier = paidMembershipTier(restored ?? null, endsTime)
   const next = transition?.start
     ? { kind: 'free' as const, tier: transition.start.grant.tier }
     : paused &&
@@ -276,11 +362,19 @@ export function getMembershipGrantView(
       restored.expiresTime !== undefined &&
       restored.expiresTime <= endsTime
     ? { kind: 'renewal' as const, tier: paused.tier }
-    : paused && restored && getSupporterEntitlement([restored], endsTime)
-    ? { kind: 'paid' as const, tier: paused.tier }
+    : returnTier &&
+      restored?.enabled &&
+      restored.autoRenew &&
+      restored.expiresTime !== undefined &&
+      restored.expiresTime <= endsTime
+    ? { kind: 'conditional' as const, tier: returnTier }
+    : returnTier && restored?.enabled
+    ? { kind: 'paid' as const, tier: returnTier }
     : null
   return {
+    startsDisabled,
     next,
+    upgrade: benefit?.kind === 'upgrade' ? benefit : null,
     active: active
       ? {
           id: active.id,
@@ -289,68 +383,47 @@ export function getMembershipGrantView(
           source: active.source,
         }
       : null,
-    paid: paused
-      ? {
-          tier: paused.tier,
-          daysLeft: Math.max(0, Math.ceil(paused.remainingMs / DAY_MS)),
-          autoRenew: paused.autoRenew,
-        }
-      : null,
-    banked: grants
-      .filter((g) => g.status === 'banked')
-      .map((g) => ({
-        id: g.id,
-        tier: g.tier,
-        days: milliseconds(g.durationMs, 1) / DAY_MS,
-        reason: startsDisabled
-          ? startsPausedReason
-          : active
-          ? 'Waiting for the current free days to end.'
-          : planGrantStart(row, [g], now)
-          ? readyReason
-          : row && row.expiresTime === undefined
-          ? 'Starts when your current membership ends.'
-          : `Starts when your membership is ${
-              SUPPORTER_TIERS[g.tier].name
-            } or lower.`,
-      })),
-    isLocked: !!active,
+    paid:
+      paused && active
+        ? {
+            tier: paused.tier,
+            enabled: paused.enabled ?? true,
+            daysLeft: Math.max(0, Math.ceil(paused.remainingMs / DAY_MS)),
+            remainingMs: paused.remainingMs,
+            checkoutExpiresTime: Date.parse(
+              originalPaidExpiry(paused, active.startedTime!)
+            ),
+            autoRenew: paused.autoRenew,
+          }
+        : null,
+    banked: orderedBankedGrants(grants).map((g) => ({
+      id: g.id,
+      tier: g.tier,
+      days: milliseconds(g.durationMs, 1) / DAY_MS,
+      reason: bankedReason(g),
+    })),
   }
 }
 
-export type MembershipGrantView = ReturnType<typeof getMembershipGrantView>
+export type MembershipAddition = {
+  id: string
+  tier: SupporterTier
+  appliedTier: SupporterTier
+  appliedMs: number
+  appliedTime: number
+}
 
-export function purchaseGrantMessage(
-  view: MembershipGrantView | undefined,
-  target: SupporterTier
-) {
-  // A ready grant locks checkout before the purchase. Only preview one unlocked by the purchase.
-  if (
-    !view ||
-    view.active ||
-    view.banked.some(
-      (g) => g.reason === readyReason || g.reason === startsPausedReason
-    )
-  )
-    return
-  const tier = TIER_ORDER.slice()
-    .reverse()
-    .find(
-      (t) =>
-        SUPPORTER_TIERS[t].order >= SUPPORTER_TIERS[target].order &&
-        view.banked.some((g) => g.tier === t)
-    )
-  if (!tier) return
-  const days = view.banked
-    .filter((g) => g.tier === tier)
-    .reduce((sum, g) => sum + g.days, 0)
-  const amount =
-    days < 0.001
-      ? 'less than 0.001'
-      : days.toLocaleString(undefined, { maximumFractionDigits: 3 })
-  return days === 1
-    ? `You have 1 free ${SUPPORTER_TIERS[tier].name} day waiting; it'll start first and this purchase will wait behind it.`
-    : `You have ${amount} free ${SUPPORTER_TIERS[tier].name} days waiting; they'll start first and this purchase will wait behind them.`
+export type PendingMembershipReward = {
+  sourceId: string
+  tier: SupporterTier
+  days: number
+}
+
+export type MembershipGrantView = ReturnType<typeof getMembershipGrantView> & {
+  hasPendingRewards?: boolean
+  pendingRewards?: PendingMembershipReward[]
+  recentAdditions: MembershipAddition[]
+  remainingFreeMs: number
 }
 
 export function nextMembershipMessage(
@@ -360,7 +433,85 @@ export function nextMembershipMessage(
   if (next.kind === 'free') return `Your banked free ${name} days start next.`
   if (next.kind === 'renewal')
     return `Your paid ${name} membership is then due for renewal.`
-  return `Your paid ${name} membership resumes then.`
+  if (next.kind === 'conditional')
+    return `You'll return to ${name} if it renews.`
+  return `Then you're back on your paid ${name} membership.`
+}
+
+const shortDate = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'America/Los_Angeles',
+  month: 'short',
+  day: 'numeric',
+})
+export const formatMembershipDay = (time: number) => shortDate.format(time)
+
+export function formatMembershipDays(ms: number, label = '', compact = false) {
+  const days = milliseconds(ms) >= DAY_MS
+  const amount = Math.floor(ms / ((days ? DAY_MS : HOUR_MS) / 10)) / 10
+  const count =
+    ms > 0 && amount === 0 ? (compact ? '<0.1' : 'less than 0.1') : amount
+  if (compact) return `${count}${days ? 'd' : 'h'}`
+  return `${count} ${label ? label + ' ' : ''}${days ? 'day' : 'hour'}${
+    amount === 1 ? '' : 's'
+  }`
+}
+
+export function membershipUpgradeMessage(
+  { tier }: { tier: SupporterTier },
+  endsTime: number,
+  next: MembershipGrantView['next']
+) {
+  const until = `You're on ${
+    SUPPORTER_TIERS[tier].name
+  } until ${formatMembershipDay(endsTime)}`
+  if (next?.kind === 'paid')
+    return `${until}, then back to your ${SUPPORTER_TIERS[next.tier].name}.`
+  if (next?.kind === 'conditional')
+    return `${until}, then back to ${
+      SUPPORTER_TIERS[next.tier].name
+    } if it renews.`
+  return next ? `${until}. ${nextMembershipMessage(next)}` : `${until}.`
+}
+
+export function membershipExtensionMessage(
+  parts: { tier: SupporterTier; durationMs: number; appliedMs: number }[],
+  paidTier: SupporterTier,
+  expiresTime: number,
+  autoRenew: boolean,
+  now = Date.now()
+) {
+  const name = SUPPORTER_TIERS[paidTier].name
+  const end =
+    autoRenew && expiresTime <= now
+      ? 'is still due to renew.'
+      : `now ${autoRenew ? 'renews' : 'ends'} ${formatMembershipDay(
+          expiresTime
+        )}.`
+  const total = parts.reduce((sum, p) => sum + p.appliedMs, 0)
+  if (parts.every((p) => p.tier === paidTier))
+    return `${formatMembershipDays(
+      total,
+      'free'
+    )} added to your ${name} membership. It ${end}`
+  const sources = formatGrantSources(parts)
+  return `${sources} added as ${formatMembershipDays(
+    total,
+    name
+  )}. Your ${name} membership ${end}`
+}
+
+function formatGrantSources(
+  parts: { tier: SupporterTier; durationMs: number }[]
+) {
+  const byTier = new Map<SupporterTier, number>()
+  for (const part of parts)
+    byTier.set(part.tier, (byTier.get(part.tier) ?? 0) + part.durationMs)
+  const labels = Array.from(byTier, ([tier, ms]) =>
+    formatMembershipDays(ms, `free ${SUPPORTER_TIERS[tier].name}`)
+  )
+  return labels.length < 3
+    ? labels.join(' and ')
+    : `${labels.slice(0, -1).join(', ')}, and ${labels[labels.length - 1]}`
 }
 
 const membershipDate = new Intl.DateTimeFormat('en-US', {
@@ -373,22 +524,6 @@ const membershipDate = new Intl.DateTimeFormat('en-US', {
 
 export const formatMembershipDate = (time: number) =>
   `${membershipDate.format(time)} PT`
-
-export function membershipGrantLockMessage(
-  tier: SupporterTier,
-  endsTime: number,
-  next?: MembershipGrantView['next']
-) {
-  const chain =
-    next?.kind === 'free'
-      ? `, then free ${SUPPORTER_TIERS[next.tier].name} days start`
-      : ''
-  return `You're using free ${
-    SUPPORTER_TIERS[tier].name
-  } days until ${formatMembershipDate(
-    endsTime
-  )}${chain}. You can change your membership once your free days end.`
-}
 
 // Both checkout surfaces and the charging transaction use the same credit calculation.
 export function membershipChangeCredit(
@@ -411,7 +546,21 @@ export function membershipChangeCredit(
     milliseconds(row.expiresTime) - milliseconds(now)
   )
   const price = getShopItem(row.entitlementId)?.price ?? 0
-  if (!Number.isFinite(price) || price < 0)
+  if (!Number.isFinite(price) || !Number.isSafeInteger(price) || price < 0)
     throw new Error('Invalid membership price')
-  return Math.floor((remaining / DAY_MS) * (price / 30))
+  return Number((BigInt(remaining) * BigInt(price)) / BigInt(30 * DAY_MS))
+}
+
+export function membershipQuote(basePrice: number, credit: number) {
+  if (
+    !Number.isSafeInteger(basePrice) ||
+    basePrice < 0 ||
+    !Number.isSafeInteger(credit) ||
+    credit < 0
+  )
+    throw new Error('Invalid membership quote')
+  return {
+    price: Math.max(0, basePrice - credit),
+    lostCredit: Math.max(0, credit - basePrice),
+  }
 }

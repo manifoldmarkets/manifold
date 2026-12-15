@@ -106,6 +106,7 @@ beforeAll(async () => {
       last_page_view_ts timestamptz, last_promoted_view_ts timestamptz,
       last_card_view_ts timestamptz
     );
+    create table membership_payments (user_id text, status text, amount_mana int, amount_cents int);
     create table txns (
       id text primary key default md5(random()::text),
       category text not null, from_id text not null, to_id text not null,
@@ -138,6 +139,7 @@ beforeEach(async () => {
     delete from private_users;
     delete from user_bans;
     delete from txns;
+    delete from membership_payments;
     delete from users;
   `)
   jest.mocked(createStreakFreezeUsedNotification).mockClear()
@@ -609,10 +611,14 @@ describe('starter account stats', () => {
     await addUser('u')
     // Free days (membership_grants) change the entitlement and pay nothing.
     await txn('SHOP_PURCHASE', 'u', 'BANK', 500)
-    await txn('MEMBERSHIP_PAYMENT', 'other', 'BANK', 500)
+    await rows(
+      "insert into membership_payments values ('other', 'paid', 500, null), ('u', 'refunded', 500, null), ('u', 'paid', 0, null)"
+    )
     await txn('TROPHY_REWARD', 'BANK', 'u', 500)
     await expectStats('u', {})
-    await txn('MEMBERSHIP_PAYMENT', 'u', 'BANK', 500)
+    await rows(
+      "insert into membership_payments values ('u', 'paid', null, 500)"
+    )
     await expectStats('u', { paidMembership: 1 })
     await expectStats('other', { paidMembership: 1 })
   })

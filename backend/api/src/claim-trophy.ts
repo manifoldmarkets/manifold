@@ -26,6 +26,7 @@ import {
   isStarterTrophy,
   starterTrophiesLaunched,
 } from 'common/trophies'
+import { previewMembershipPrize } from 'common/membership-prize'
 import { isEmptyPrizeTotal } from 'common/trophy-prizes'
 import { getBanTypesForAction, isUserBanned } from 'common/ban-utils'
 import { UserBan } from 'common/user'
@@ -346,6 +347,11 @@ async function getMembershipResults(
         days: m.days,
         grantedDays: 0,
         outcome: 'skipped',
+        benefit: previewMembershipPrize(
+          [m],
+          { standing: { membership: true } },
+          Date.now()
+        )[0],
       })
     ),
   ]

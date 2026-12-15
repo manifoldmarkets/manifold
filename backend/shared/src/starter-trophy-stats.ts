@@ -123,8 +123,7 @@ type StarterAccountStatsRow = {
 // - popular_markets: contracts_creator_id. The Markets Created rule with a
 //   lower bar.
 // - referrals: user_referrals_idx. Only Bring a Friend has a launch cutoff.
-// - paid_membership: txns_category_to_id_from_id. Buying or renewing a
-//   membership pays the bank; free days (membership_grants) write no txn.
+// - paid_membership: membership_payments_user_end covers both payment rails.
 const STARTER_ACCOUNT_STATS_QUERY = `
   select
     (
@@ -194,9 +193,9 @@ const STARTER_ACCOUNT_STATS_QUERY = `
       ) referred
     )::int as referrals,
     exists (
-      select 1 from txns t
-      where t.category = 'MEMBERSHIP_PAYMENT' and t.to_id = 'BANK'
-        and t.from_id = $[userId] and t.amount > 0
+      select 1 from membership_payments p
+      where p.user_id = $[userId] and p.status = 'paid'
+        and (p.amount_mana > 0 or p.amount_cents > 0)
     ) as paid_membership`
 
 // Every table the starter stats read.
@@ -207,6 +206,7 @@ export const STARTER_STATS_TABLES = [
   'user_contract_metrics',
   'group_members',
   'private_users',
+  'membership_payments',
   'txns',
   'users',
   'user_bans',

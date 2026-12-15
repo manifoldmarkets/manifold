@@ -3,8 +3,10 @@ import { useRouter } from 'next/router'
 import clsx from 'clsx'
 import { sumBy } from 'lodash'
 import { FaStar } from 'react-icons/fa'
-import { DAY_MS } from 'common/util/time'
-import { formatMembershipDate } from 'common/membership-grants'
+import {
+  formatMembershipDay,
+  formatMembershipDays,
+} from 'common/membership-grants'
 import { MAX_LOAN_NET_WORTH_PERCENT } from 'common/loans'
 import { ENV_CONFIG } from 'common/envs/constants'
 import { REFERRAL_AMOUNT } from 'common/economy'
@@ -17,9 +19,6 @@ import {
   EffectiveTier,
   EFFECTIVE_TIER_LABELS,
   TIER_BENEFITS,
-  TIER_ORDER,
-  getUserSupporterTier,
-  getSupporterEntitlement,
 } from 'common/supporter-config'
 import { getEffectiveTier } from 'common/user'
 import { Button } from 'web/components/buttons/button'
@@ -32,6 +31,7 @@ import { InfoTooltip } from 'web/components/widgets/info-tooltip'
 import { Modal } from 'web/components/layout/modal'
 import { FullscreenConfetti } from 'web/components/widgets/fullscreen-confetti'
 import { refreshUserEntitlements } from 'client-common/hooks/use-websocket-user'
+import { membershipStatus } from 'web/components/shop/supporter/membership-status'
 import {
   MembershipGrantsPanel,
   useMembershipGrants,
@@ -40,12 +40,15 @@ import { useUser } from 'web/hooks/use-user'
 import { useAdminOrMod } from 'web/hooks/use-admin'
 import { useCurrentPortfolio } from 'web/hooks/use-portfolio-history'
 import { APIError, api } from 'web/lib/api/api'
+import { useMembershipConfirmation } from 'web/components/shop/use-purchase-quote'
 import { toast } from 'react-hot-toast'
 import {
   TierBadge,
   BenefitsTable,
   TierSelector,
   SubscribeButton,
+  OverdueRenewal,
+  MembershipCheckoutStatus,
   PurchaseConfirmation,
   TIER_ITEMS,
 } from 'web/components/shop/supporter'
@@ -59,14 +62,9 @@ export default function SupporterPage() {
 
   const [purchasing, setPurchasing] = useState<string | null>(null)
   const [showCelebration, setShowCelebration] = useState(false)
-  const [purchaseSummary, setPurchaseSummary] = useState<{
-    paidTier: SupporterTier
-    grant?: { tier: SupporterTier; endsTime: number }
-  }>()
-  const celebrationTier =
-    purchaseSummary?.grant?.tier ?? purchaseSummary?.paidTier
-  const [confirmingPurchase, setConfirmingPurchase] =
-    useState<SupporterTier | null>(null)
+  const [celebrationTier, setCelebrationTier] = useState<SupporterTier>()
+  const confirmation = useMembershipConfirmation()
+  const confirmingPurchase = confirmation.quote
   const [confirmingCancel, setConfirmingCancel] = useState(false)
   const [cancelling, setCancelling] = useState(false)
   const [membershipRefreshByUser, setMembershipRefreshByUser] = useState<
@@ -93,23 +91,14 @@ export default function SupporterPage() {
     ? portfolio.balance + portfolio.investmentValue
     : user?.balance
 
-  const currentTier = getUserSupporterTier(user?.entitlements)
-  const currentEntitlement = getSupporterEntitlement(user?.entitlements)
+  const { checkout, benefitTier, overdueTier } = membershipStatus(
+    user?.entitlements,
+    grants.view
+  )
+  const { currentTier, currentEntitlement } = checkout
   const isSupporter = currentTier !== null
-
-  const daysRemaining = currentEntitlement?.expiresTime
-    ? Math.max(
-        0,
-        Math.ceil((currentEntitlement.expiresTime - Date.now()) / DAY_MS)
-      )
-    : 0
   const renewalDate = currentEntitlement?.expiresTime
-    ? currentEntitlement.metadata?.membershipGrantId != null
-      ? formatMembershipDate(currentEntitlement.expiresTime)
-      : new Date(currentEntitlement.expiresTime).toLocaleDateString(undefined, {
-          month: 'short',
-          day: 'numeric',
-        })
+    ? formatMembershipDay(currentEntitlement.expiresTime)
     : null
 
   const refreshMembership = async () => {
@@ -135,30 +124,31 @@ export default function SupporterPage() {
     setStatus('failed')
   }
 
-  const handlePurchase = async (tier: SupporterTier) => {
-    if (!user) return
+  const handlePurchase = async (
+    tier: SupporterTier,
+    expectedPrice: number,
+    expectedLostCredit: number
+  ) => {
+    if (!user || !checkoutGrantView) return
     const item = TIER_ITEMS[tier]
     setPurchasing(item.id)
     try {
-      const { entitlement } = await api('shop-purchase', { itemId: item.id })
-      const grantTier =
-        entitlement?.metadata?.membershipGrantId != null
-          ? TIER_ORDER.find(
-              (t) => SUPPORTER_TIERS[t].id === entitlement.entitlementId
-            )
-          : undefined
-      setPurchaseSummary({
-        paidTier: tier,
-        grant:
-          grantTier && entitlement?.expiresTime !== undefined
-            ? { tier: grantTier, endsTime: entitlement.expiresTime }
-            : undefined,
+      await api('shop-purchase', {
+        itemId: item.id,
+        expectedPrice,
+        expectedLostCredit,
       })
+      confirmation.close()
+      setCelebrationTier(tier)
       setShowCelebration(true)
       toast.success('Thank you for your support!')
+      await grants.refresh()
       await refreshMembership()
-    } catch (e: any) {
-      toast.error(e.message || 'Failed to purchase')
+    } catch (e) {
+      if (!confirmation.applyPriceChange(e, currentEntitlement)) {
+        confirmation.close()
+        toast.error(e instanceof Error ? e.message : 'Failed to purchase')
+      }
       // 409: the membership changed since this page loaded, so show it
       if (e instanceof APIError && (e.code === 409 || e.code === 403)) {
         await grants.refresh()
@@ -178,8 +168,10 @@ export default function SupporterPage() {
       toast.success('Automatic renewal is off.')
       setConfirmingCancel(false)
       await refreshMembership()
-    } catch (e: any) {
-      toast.error(e.message || 'Failed to cancel subscription')
+    } catch (e) {
+      toast.error(
+        e instanceof Error ? e.message : 'Failed to cancel subscription'
+      )
     } finally {
       setCancelling(false)
     }
@@ -190,9 +182,24 @@ export default function SupporterPage() {
   const membershipRefreshStatus = user && membershipRefreshByUser[user.id]
   const refreshingMembership = membershipRefreshStatus === 'refreshing'
   const membershipRefreshFailed = membershipRefreshStatus === 'failed'
+  // A failed refresh can leave a cached view without the paused paid plan.
+  const checkoutGrantView =
+    grants.loading ||
+    grants.error ||
+    refreshingMembership ||
+    membershipRefreshFailed
+      ? undefined
+      : grants.view
+  const retryCheckout = membershipRefreshFailed
+    ? refreshMembership
+    : grants.error
+    ? grants.refresh
+    : undefined
 
   // Active tier for highlighting (hovered or selected)
   const activeTier = hoveredTier ?? selectedTier
+  const canCancel = activeTier === currentTier && isAutoRenewing
+  const displayTier = hoveredTier ?? benefitTier ?? activeTier
 
   // Gate access after all hooks run (react-hooks/rules-of-hooks): hooks must be
   // called unconditionally on every render. Admins bypass the feature flag so
@@ -246,16 +253,12 @@ export default function SupporterPage() {
                     <FaStar
                       className={clsx(
                         'h-4 w-4 transition-colors duration-150',
-                        (hoveredTier ?? currentTier ?? activeTier) ===
-                          'basic' && 'text-gray-400',
-                        (hoveredTier ?? currentTier ?? activeTier) === 'plus' &&
-                          'text-indigo-500',
-                        (hoveredTier ?? currentTier ?? activeTier) ===
-                          'premium' && 'text-amber-500'
+                        displayTier === 'basic' && 'text-gray-400',
+                        displayTier === 'plus' && 'text-indigo-500',
+                        displayTier === 'premium' && 'text-amber-500'
                       )}
                     />
-                    {(hoveredTier ?? currentTier ?? activeTier) ===
-                      'premium' && (
+                    {displayTier === 'premium' && (
                       <FaStar className="absolute inset-0 h-4 w-4 animate-pulse text-amber-500 opacity-50 blur-[1px]" />
                     )}
                   </span>
@@ -264,15 +267,10 @@ export default function SupporterPage() {
                 <span
                   className={clsx(
                     'text-sm font-medium transition-colors duration-150',
-                    SUPPORTER_TIERS[hoveredTier ?? currentTier ?? activeTier]
-                      .textColor
+                    SUPPORTER_TIERS[displayTier].textColor
                   )}
                 >
-                  Manifold{' '}
-                  {
-                    SUPPORTER_TIERS[hoveredTier ?? currentTier ?? activeTier]
-                      .name
-                  }
+                  Manifold {SUPPORTER_TIERS[displayTier].name}
                 </span>
                 {currentEntitlement?.grantedTime && (
                   <span className="text-ink-400 text-xs">
@@ -292,7 +290,8 @@ export default function SupporterPage() {
             {isSupporter && renewalDate ? (
               <Col className="items-end gap-0.5">
                 <div className="text-ink-500 text-xs">
-                  {isAutoRenewing ? 'Renews' : 'Expires'}
+                  {currentTier && SUPPORTER_TIERS[currentTier].name}{' '}
+                  {isAutoRenewing ? 'renews' : 'ends'}
                 </div>
                 <span
                   className={clsx(
@@ -302,8 +301,14 @@ export default function SupporterPage() {
                 >
                   {renewalDate}
                 </span>
+                {!!grants.view?.remainingFreeMs && (
+                  <span className="text-ink-500 text-right text-xs">
+                    includes{' '}
+                    {formatMembershipDays(grants.view.remainingFreeMs, 'free')}
+                  </span>
+                )}
               </Col>
-            ) : (
+            ) : grants.active || overdueTier ? null : (
               <Col className="hidden items-end gap-0.5 sm:flex">
                 <span className="text-ink-600 text-sm font-medium">
                   Support Manifold
@@ -316,6 +321,13 @@ export default function SupporterPage() {
           </Row>
         </div>
 
+        {overdueTier && (
+          <OverdueRenewal
+            tier={overdueTier}
+            onCancel={() => setConfirmingCancel(true)}
+            disabled={!!purchasing || cancelling || refreshingMembership}
+          />
+        )}
         <MembershipGrantsPanel
           view={grants.view}
           cancelling={cancelling}
@@ -331,7 +343,6 @@ export default function SupporterPage() {
           onHover={setHoveredTier}
           onHoverEnd={() => setHoveredTier(null)}
           effectiveBalance={effectiveBalance}
-          lockMessage={grants.lockMessage}
           variant="page"
         />
 
@@ -351,10 +362,13 @@ export default function SupporterPage() {
             </Button>
           </Col>
         )}
-        {activeTier && (
+        {user && !checkoutGrantView && !membershipRefreshFailed && (
+          <MembershipCheckoutStatus onRetry={retryCheckout} />
+        )}
+        {(!user || checkoutGrantView || canCancel) && (
           <SubscribeButton
             tier={activeTier}
-            currentTier={currentTier}
+            {...checkout}
             effectiveBalance={effectiveBalance}
             loading={purchasing === TIER_ITEMS[activeTier].id || cancelling}
             disabled={
@@ -364,17 +378,15 @@ export default function SupporterPage() {
               refreshingMembership ||
               membershipRefreshFailed
             }
-            onClick={() => setConfirmingPurchase(activeTier)}
+            onClick={() => confirmation.open(activeTier)}
             onCancelClick={() => setConfirmingCancel(true)}
             entitlements={user?.entitlements}
-            currentEntitlement={currentEntitlement}
-            lockMessage={grants.lockMessage}
-            isAutoRenewing={isAutoRenewing}
+            isAutoRenewing={checkout.currentEntitlement?.autoRenew}
           />
         )}
 
         {/* Benefits Comparison Table with Column Highlight */}
-        <BenefitsTable currentTier={currentTier} activeTier={activeTier} />
+        <BenefitsTable currentTier={benefitTier} activeTier={activeTier} />
 
         {/* Monthly Value Breakdown */}
         <MonthlyValueBreakdown
@@ -388,22 +400,23 @@ export default function SupporterPage() {
       {/* Purchase Confirmation Modal */}
       <Modal
         open={!!confirmingPurchase}
-        setOpen={(open) => !open && setConfirmingPurchase(null)}
+        setOpen={(open) => !open && confirmation.close()}
       >
         {confirmingPurchase && (
           <PurchaseConfirmation
-            tier={confirmingPurchase}
-            currentTier={currentTier}
-            daysRemaining={daysRemaining}
-            currentEntitlement={currentEntitlement}
-            lockMessage={grants.lockMessage}
-            grantView={grants.view}
-            loading={purchasing === TIER_ITEMS[confirmingPurchase].id}
-            onConfirm={() => {
-              handlePurchase(confirmingPurchase)
-              setConfirmingPurchase(null)
-            }}
-            onCancel={() => setConfirmingPurchase(null)}
+            {...confirmingPurchase}
+            {...checkout}
+            grantView={checkoutGrantView}
+            onRetry={retryCheckout}
+            loading={purchasing === TIER_ITEMS[confirmingPurchase.tier].id}
+            onConfirm={(expectedPrice, expectedLostCredit) =>
+              handlePurchase(
+                confirmingPurchase.tier,
+                expectedPrice,
+                expectedLostCredit
+              )
+            }
+            onCancel={confirmation.close}
           />
         )}
       </Modal>
@@ -425,15 +438,6 @@ export default function SupporterPage() {
             )}{' '}
             member!
           </h2>
-
-          {purchaseSummary?.grant && (
-            <p className="text-ink-600 mb-6">
-              Your free {SUPPORTER_TIERS[purchaseSummary.grant.tier].name} days
-              run until {formatMembershipDate(purchaseSummary.grant.endsTime)}.
-              Your paid {SUPPORTER_TIERS[purchaseSummary.paidTier].name}{' '}
-              membership starts when your free days end.
-            </p>
-          )}
 
           <Col className="mb-6 gap-2 text-left">
             {celebrationTier && (
@@ -487,15 +491,25 @@ export default function SupporterPage() {
       <Modal open={confirmingCancel} setOpen={setConfirmingCancel}>
         <Col className="bg-canvas-0 max-w-md rounded-xl p-6">
           <h2 className="mb-2 text-xl font-bold">Cancel Subscription?</h2>
-          <p className="text-ink-600 mb-4">
-            Your membership will remain active until{' '}
-            <span className="font-semibold">
-              {currentEntitlement?.expiresTime
-                ? new Date(currentEntitlement.expiresTime).toLocaleDateString()
-                : 'the end of the current period'}
-            </span>
-            , but will not automatically renew.
-          </p>
+          {overdueTier ? (
+            <p className="text-ink-600 mb-4">
+              Turn off automatic renewal for {SUPPORTER_TIERS[overdueTier].name}
+              ?
+            </p>
+          ) : (
+            <p className="text-ink-600 mb-4">
+              Your paid {currentTier && SUPPORTER_TIERS[currentTier].name}{' '}
+              membership will remain active until{' '}
+              <span className="font-semibold">
+                {currentEntitlement?.expiresTime
+                  ? new Date(
+                      currentEntitlement.expiresTime
+                    ).toLocaleDateString()
+                  : 'the end of the current period'}
+              </span>
+              , but will not automatically renew.
+            </p>
+          )}
           <p className="text-ink-500 mb-6 text-sm">
             You can resubscribe at any time to continue enjoying your benefits.
           </p>

@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react'
 
 import {
   TrophyClaimPrize,
+  TrophyPrizeAccount,
   TrophyMembershipOutcome,
   TrophyMilestone,
   formatMembershipResult,
@@ -14,6 +15,7 @@ import { Button } from 'web/components/buttons/button'
 import { Modal } from 'web/components/layout/modal'
 import { Avatar } from 'web/components/widgets/avatar'
 import { FullscreenConfetti } from 'web/components/widgets/fullscreen-confetti'
+import { collectsTrophyPrizes } from 'web/hooks/use-trophy-prize-account'
 import { useUser } from 'web/hooks/use-user'
 import { ShowcaseBadge, getTrophyShowcaseBadge } from './profile-showcase'
 import { TrophyBadgeImage } from './trophy-badge-image'
@@ -23,12 +25,15 @@ import { TROPHY_TIER_STYLES } from './trophy-styles'
 export function TrophyClaimModal(props: {
   dialog: TrophyDialog
   // Whether the account's standing lets it collect prizes.
-  showPrizes: boolean
+  prizeAccount?: TrophyPrizeAccount
   onClose: () => void
   onExplain: (trophyId: string) => void
   onPin: (trophyId: string) => void
 }) {
-  const { dialog, showPrizes, onClose, onExplain, onPin } = props
+  const { dialog, prizeAccount, onClose, onExplain, onPin } = props
+  // Only the explainer needs standing. Celebration amounts come from the
+  // committed receipts, even if the live account has already refreshed.
+  const showPrizes = collectsTrophyPrizes(prizeAccount)
   const firstClaim = dialog.step === 'celebration' && dialog.first
   const onContinue = firstClaim ? () => onExplain(dialog.trophyId) : onClose
   return (
@@ -90,6 +95,7 @@ export function TrophyClaimModal(props: {
 const ADDED_OUTCOMES: TrophyMembershipOutcome[] = [
   'started',
   'banked',
+  'applied',
   'pending',
 ]
 
@@ -113,15 +119,21 @@ function ClaimPrizeList(props: { prize: TrophyClaimPrize }) {
   const notes = getPrizeNotes(
     freezes,
     membership
-      .filter((result) => ADDED_OUTCOMES.includes(result.outcome))
+      .filter(
+        (result) =>
+          ADDED_OUTCOMES.includes(result.outcome) &&
+          (!result.benefit ||
+            result.benefit.kind === 'free' ||
+            result.benefit.kind === 'upgrade')
+      )
       .map((result) => result.tier)
   )
   return (
     <>
       <ul className="flex flex-col items-center gap-1.5">
-        {lines.map(({ text, muted }) => (
+        {lines.map(({ text, muted }, index) => (
           <li
-            key={text}
+            key={`${index}-${text}`}
             className={clsx(
               'rounded-xl px-3 py-1 text-sm',
               muted

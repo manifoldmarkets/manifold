@@ -22,7 +22,9 @@ export async function settleTrophyPrizes() {
     maxUsers: MAX_USERS_PER_RUN,
   })
   await relayTrophyPrizeBroadcasts(
-    settled.filter((s) => s.outcome === 'started').map((s) => s.userId)
+    settled
+      .filter((s) => s.outcome === 'started' || s.outcome === 'applied')
+      .map((s) => s.userId)
   )
   if (settled.length || failed) {
     log(

@@ -1,7 +1,6 @@
 import { APIHandler } from 'api/helpers/endpoint'
 import {
   getStarterTrophyAccess,
-  getPaidMilestonePrizes,
   getRewardedMilestones,
   getShowcasePins,
   readTrophyClaims,
@@ -17,6 +16,7 @@ import {
   createSupabaseDirectClient,
   READ_ONLY_REPEATABLE_MODE,
 } from 'shared/supabase/init'
+import { getPaidMilestonePrizes } from 'shared/trophy-prizes'
 import { getStarterStats } from 'shared/starter-trophy-stats'
 import { getEffectiveCurrentSeason } from 'shared/supabase/leagues'
 

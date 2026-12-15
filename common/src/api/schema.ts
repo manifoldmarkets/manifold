@@ -4954,6 +4954,7 @@ export const API = (_apiTypeCheck = {
       .object({
         itemId: z.string(),
         expectedPrice: z.number().finite().nonnegative().optional(),
+        expectedLostCredit: z.number().int().nonnegative().safe().optional(),
       })
       .strict(),
     returns: {} as {
@@ -5222,6 +5223,7 @@ export const API = (_apiTypeCheck = {
         revenue: number
       }[]
       freeDayMembers: number
+      freeDaysAdded: number
       subscribersByTier: {
         tier: 'basic' | 'plus' | 'premium'
         count: number

@@ -93,6 +93,7 @@ beforeAll(async () => {
       is_bot boolean not null default false
     );
     create table private_users (id text primary key, data jsonb not null);
+    create table membership_payments (user_id text, status text, amount_mana int, amount_cents int);
     create table txns (
       id text primary key default md5(random()::text),
       category text not null, from_id text not null, to_id text not null,
