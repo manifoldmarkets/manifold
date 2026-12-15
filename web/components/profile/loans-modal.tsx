@@ -42,6 +42,8 @@ export function LoansModal(props: {
   const [loaning, setLoaning] = useState(false)
   const [quickLoanLoading, setQuickLoanLoading] = useState<number | null>(null)
   const [loanAmount, setLoanAmount] = useState<number | undefined>()
+  // Whether the amount was picked as "the max" rather than as an exact figure.
+  const [wantsMax, setWantsMax] = useState(false)
   const [requestLoanError, setRequestLoanError] = useState<string | undefined>()
   const { latestPortfolio } = useIsEligibleForLoans(user.id)
   // Refreshed past the endpoint's 1-second HTTP cache: right after a loan or
@@ -79,18 +81,22 @@ export function LoansModal(props: {
       return
     }
 
-    // At the (rounded) max, ask for the actual max and let the server cut it
-    // to the live limit. The max here was fetched earlier, and equity moves
-    // with every price change, so it's often a fraction over by now. A quick
-    // loan button names its amount, so it gets exactly that or fails.
+    // When the max was picked, ask for the actual max and let the server cut
+    // it to the live limit. The max here was fetched earlier, and equity
+    // moves with every price change, so it's often a fraction over by now.
+    // An exact pick, or a quick loan button, gets exactly its amount or fails.
     const atMax =
-      !isQuickLoan && requestLoanMax > 0 && amountToRequest >= requestLoanMax
+      !isQuickLoan &&
+      wantsMax &&
+      requestLoanMax > 0 &&
+      amountToRequest === requestLoanMax
     if (atMax) amountToRequest = requestLoanMaxActual
-    // For display, keep the rounded amount
-    setLoanAmount(Math.floor(amountToRequest))
 
     setLoaning(true)
     if (isQuickLoan) {
+      // Show the button's amount in the box, as an exact pick
+      setLoanAmount(amountToRequest)
+      setWantsMax(false)
       setQuickLoanLoading(isQuickLoan)
     }
     try {
@@ -101,7 +107,7 @@ export function LoansModal(props: {
       if (res) {
         toast.success(`Loan received! You borrowed ${formatMoney(res.amount)}`)
         setLoanAmount(undefined)
-        refreshLoanDataFresh()
+        setWantsMax(false)
         refetchTotalLoan()
         if (closeOnSuccess) {
           setOpen(false)
@@ -109,6 +115,8 @@ export function LoansModal(props: {
         track('request loan', {
           amount: res.amount,
         })
+        // The new limits before the buttons come back on
+        await refreshLoanDataFresh()
       }
     } catch (e: any) {
       console.error(e)
@@ -135,11 +143,37 @@ export function LoansModal(props: {
   // Round down for display/slider max
   const requestLoanMax = Math.floor(requestLoanMaxActual)
 
-  // Keep the selection within the limits when they drop, e.g. on the refetch
-  // after a failed request, so a retry can't resend an amount now over them.
+  // The hook keeps a successful read for the whole session, so without this a
+  // reopened modal would show the limits from when it was first opened.
   useEffect(() => {
-    if (loanData && loanAmount && loanAmount > requestLoanMax)
-      setLoanAmount(requestLoanMax > 0 ? requestLoanMax : undefined)
+    if (isOpen) refreshLoanDataFresh()
+  }, [isOpen])
+
+  // Whole mana, clamped to the max shown. Picking the max (or more) on the
+  // slider or in the box asks for the max, whatever it is when the request
+  // goes; any other pick is an exact amount.
+  const selectLoanAmount = (amount: number | undefined) => {
+    const whole = Math.floor(amount ?? 0)
+    if (!(whole > 0) || requestLoanMax <= 0) {
+      setLoanAmount(undefined)
+      setWantsMax(false)
+      return
+    }
+    setWantsMax(whole >= requestLoanMax)
+    setLoanAmount(Math.min(whole, requestLoanMax))
+  }
+
+  // Keep the selection in step when the limits move, e.g. on the refetch after
+  // a failed request. A max pick follows the max. An exact pick that no longer
+  // fits is cleared to be picked again, rather than resent or quietly turned
+  // into a different amount.
+  useEffect(() => {
+    if (!loanData || !loanAmount) return
+    if (wantsMax && requestLoanMax > 0) setLoanAmount(requestLoanMax)
+    else if (wantsMax || loanAmount > requestLoanMax) {
+      setLoanAmount(undefined)
+      setWantsMax(false)
+    }
   }, [requestLoanMax])
 
   // Create filtered slider values that respect the max (rounded down)
@@ -489,16 +523,7 @@ export function LoansModal(props: {
                 <BuyAmountInput
                   parentClassName="max-w-full"
                   amount={loanAmount ? Math.floor(loanAmount) : undefined}
-                  onChange={(newAmount) => {
-                    if (!newAmount || newAmount <= 0) {
-                      setLoanAmount(undefined)
-                      return
-                    }
-                    // Whole mana, clamped to the max available
-                    setLoanAmount(
-                      Math.min(Math.floor(newAmount), requestLoanMax)
-                    )
-                  }}
+                  onChange={selectLoanAmount}
                   error={requestLoanError}
                   setError={setRequestLoanError}
                   disabled={loaning}
@@ -513,12 +538,9 @@ export function LoansModal(props: {
                     min={0}
                     max={requestLoanSliderValues.length - 1}
                     amount={getRequestLoanSliderIndex(loanAmount)}
-                    onChange={(index) => {
-                      const newAmount = requestLoanSliderValues[index] ?? 0
-                      // Store rounded amount for display
-                      // If user selects the max slider value (rounded max), we'll send actual max in API call
-                      setLoanAmount(Math.floor(newAmount))
-                    }}
+                    onChange={(index) =>
+                      selectLoanAmount(requestLoanSliderValues[index])
+                    }
                     step={1}
                     disabled={loaning}
                     color="green"
