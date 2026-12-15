@@ -1118,6 +1118,13 @@ export type TrophyPrizeAccount = MembershipPrizeAccount & {
   freezeRoom?: number
 }
 
+/** Whether the account's standing lets it collect anything at all. */
+export const collectsTrophyPrizes = (account: TrophyPrizeAccount | undefined) =>
+  !!account &&
+  (account.standing.manaMultiplier > 0 ||
+    account.standing.freezes ||
+    account.standing.membership)
+
 /**
  * Trophy freezes stop at 30 held, on every trophy (Tod, 29 Nov). The shop's
  * lower limits apply to buying only, so new accounts can go past them.
@@ -1243,6 +1250,21 @@ export function getOwnMilestonePrize(
   return addPrizeTotals(
     getMilestonePrizesFor(definition, [milestone], account).map((p) => p.prize)
   )
+}
+
+/** Would this milestone itself pay if only the owner's standing changed? */
+export function isTrophyPrizePaused(
+  definition: TrophyDefinition,
+  milestone: TrophyMilestone,
+  rewarded: TrophyMilestoneRef[],
+  account: TrophyPrizeAccount | undefined
+): boolean {
+  if (!account || collectsTrophyPrizes(account)) return false
+  const fullPrize = getOwnMilestonePrize(definition, milestone, rewarded, {
+    ...account,
+    standing: getTrophyPrizeStanding('free'),
+  })
+  return !isEmptyPrizeTotal(fullPrize)
 }
 
 // Stay in the Loop replaces the push notification bonus older accounts were

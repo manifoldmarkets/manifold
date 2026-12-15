@@ -31,6 +31,7 @@ import {
   getTrophyDisplayStats,
   getTrophyPinId,
   isEmptyClaimPrize,
+  isTrophyPrizePaused,
   formatMembershipResult,
   summarizeMembershipResults,
 } from 'common/trophies'
@@ -131,7 +132,7 @@ export function TrophiesTab(props: {
         definition &&
         (getHighestClaimedMilestone(definition, newlyClaimed) ??
           getMilestone(definition, milestoneId))
-      if (milestone && (first || paid)) {
+      if (definition && milestone && (first || paid)) {
         setJustClaimed(null)
         setDialog({
           step: 'celebration',
@@ -139,6 +140,9 @@ export function TrophiesTab(props: {
           milestone,
           more: Math.max(0, newlyClaimed.length - 1),
           prize,
+          prizePaused:
+            !paid &&
+            isTrophyPrizePaused(definition, milestone, rewarded, prizeAccount),
           first,
           collected: newlyClaimed.length === 0,
         })

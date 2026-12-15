@@ -80,10 +80,3 @@ export function useTrophyPrizeAccount(isOwner: boolean) {
   }, [isOwner, request])
   return isOwner ? snapshot : null
 }
-
-/** Whether the account's standing lets it collect anything at all. */
-export const collectsTrophyPrizes = (account: TrophyPrizeAccount | undefined) =>
-  !!account &&
-  (account.standing.manaMultiplier > 0 ||
-    account.standing.freezes ||
-    account.standing.membership)

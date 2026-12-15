@@ -40,6 +40,27 @@ export function getTrophyRowPrize(
   return prize(definition, milestone, rewarded, account)
 }
 
+export const TROPHY_REWARDS_PAUSED =
+  'Trophy rewards are paused on your account.'
+
+export function PausedTrophyPrize(props: { className?: string }) {
+  return (
+    <Tooltip
+      text={TROPHY_REWARDS_PAUSED}
+      className={clsx('inline-flex max-w-full', props.className)}
+      showOnFocus
+    >
+      <button
+        type="button"
+        className="text-ink-500 cursor-help text-center text-xs font-semibold"
+      >
+        No reward on this account
+        <span className="sr-only"> {TROPHY_REWARDS_PAUSED}</span>
+      </button>
+    </Tooltip>
+  )
+}
+
 // What a milestone pays, as green text: "Reward: Ṁ50 · 1 🧊 · 3d Plus". Hover
 // or tap it for the prize in words. Renders nothing for an empty prize.
 export function TrophyPrizeChip(props: {
