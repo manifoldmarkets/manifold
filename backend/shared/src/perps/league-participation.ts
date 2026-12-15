@@ -27,6 +27,7 @@ export const getPerpParticipantsForPlacement = async (
       where e.user_id is not null and e.applied_ts >= $1 and e.applied_ts < $2
         and e.event_type in ('open', 'add', 'close')
         and e.data->>'reason' is distinct from 'resolve-market'
+        and e.data->>'reason' is distinct from 'funding'
      union
      select user_id from first_after where event_type <> 'open'
      union

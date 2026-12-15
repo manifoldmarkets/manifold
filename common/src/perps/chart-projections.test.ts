@@ -529,3 +529,98 @@ describe('personalBreakEvenPath', () => {
     ).toEqual([])
   })
 })
+
+describe('funding basis projections', () => {
+  const period = FUNDING_PERIOD_MS
+  const position = {
+    direction: 'long' as const,
+    entryPrice: 50,
+    size: 1000,
+    costBasis: 100,
+    originalCostBasis: 100,
+  }
+  it('keeps the legacy margin projections bit for bit', () => {
+    expect(carryNeutralPath(100, 0.01, NOW, 2 * period)[1].value).toBe(
+      102.03040506070809
+    )
+    expect(
+      personalBreakEvenPath(position, 0.01, 200, 100, NOW, 2 * period, 2).map(
+        (p) => p.value
+      )
+    ).toEqual([50, 50.050505050505045, 50.1015202530354])
+    expect(
+      personalBreakEvenPath(
+        { ...position, direction: 'short' },
+        0.01,
+        200,
+        100,
+        NOW,
+        2 * period,
+        2,
+        period,
+        'margin'
+      ).map((p) => p.value)
+    ).toEqual([50, 50.09803921568627, 50.19415609381007])
+  })
+
+  it.each([0.01, -0.01, 0])(
+    'compounds the notional carry hurdle from the current mark at %s',
+    (rate) => {
+      expect(
+        carryNeutralPath(50, rate, NOW, 3 * period, period, 'notional')
+      ).toEqual([
+        { ts: NOW, value: 50 },
+        { ts: NOW + 3 * period, value: 50 * (1 + rate) ** 3 },
+      ])
+    }
+  )
+
+  it.each([
+    ['long', 0.01, 20, 10, -0.01],
+    ['short', -0.01, 10, 20, -0.01],
+    ['long', -0.01, 10, 20, 0.02],
+    ['short', 0.01, 20, 10, 0.02],
+  ] as const)(
+    'balances the fixed-unit %s position each period at %s',
+    (direction, rate, long, short, change) => {
+      const path = personalBreakEvenPath(
+        { ...position, direction },
+        rate,
+        long,
+        short,
+        NOW,
+        3 * period,
+        3,
+        period,
+        'notional'
+      )
+      expect(path).toHaveLength(4)
+      expect(path[0]).toEqual({ ts: NOW, value: 50 })
+      let margin = position.costBasis
+      const units = position.size / position.entryPrice
+      for (const point of path) {
+        const profit =
+          (direction === 'long' ? 1 : -1) *
+          units *
+          (point.value - position.entryPrice)
+        expect(margin + profit).toBeCloseTo(position.originalCostBasis, 10)
+        margin += change * units * point.value
+      }
+    }
+  )
+
+  it('includes historical funding and fees and stops at margin exhaustion', () => {
+    const path = personalBreakEvenPath(
+      { ...position, costBasis: 25, takerFeeCostBasis: 5 },
+      0.01,
+      20,
+      10,
+      NOW,
+      5 * period,
+      5,
+      period,
+      'notional'
+    )
+    expect(path.map((p) => p.value)).toEqual([54, 54 * 1.01, 54 * 1.01 ** 2])
+  })
+})

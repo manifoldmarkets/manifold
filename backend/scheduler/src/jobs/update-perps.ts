@@ -5,6 +5,8 @@ import { getOracleFreshness, getPerpOracleFreshness } from 'common/perps/oracle'
 import { mapAsync } from 'common/util/promise'
 import { DAY_MS } from 'common/util/time'
 import {
+  createPerpFundingCloseNotification,
+  createPerpLiquidationNotification,
   notifyPerpAdlResult,
   notifyPerpOracleResult,
 } from 'shared/notifications/perps'
@@ -171,12 +173,37 @@ const updateOnePerp = async (contract: PerpContract) => {
     ) {
       const fundingResult = await runFunding(contract.id, now, oracleResult)
       if (fundingResult) {
-        await notifyPerpAdlResult(
-          pg,
-          contract,
-          fundingResult.fundingEvent.oraclePrice,
-          fundingResult
-        )
+        const { oraclePrice } = fundingResult.fundingEvent
+        for (const liq of fundingResult.fundingLiquidations) {
+          await createPerpLiquidationNotification(pg, contract, liq.userId, {
+            direction: liq.direction,
+            liquidationPrice: liq.liquidationPrice,
+            oraclePrice,
+            size: liq.size,
+            originalCostBasis: liq.originalCostBasis,
+            cause: 'funding',
+          })
+        }
+        for (const {
+          position,
+          charge,
+          payout,
+        } of fundingResult.fundingCloses) {
+          await createPerpFundingCloseNotification(
+            pg,
+            contract,
+            position.userId,
+            {
+              direction: position.direction,
+              oraclePrice,
+              size: position.size,
+              originalCostBasis: position.originalCostBasis,
+              fundingCharge: charge,
+              payout,
+            }
+          )
+        }
+        await notifyPerpAdlResult(pg, contract, oraclePrice, fundingResult)
       }
     }
   } catch (err) {

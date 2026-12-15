@@ -1,34 +1,65 @@
 // User-facing PnL helpers. Uses `originalCostBasis` (not the funding-adjusted
 // `costBasis`) so the number matches what the user actually put in.
 
-import { getPositionValue, getUnrealizedEquity } from './amm'
-import { PerpDirection, PerpPosition } from './position'
+import {
+  getPerpMarkNotional,
+  getPositionValue,
+  getUnrealizedEquity,
+} from './amm'
+import {
+  getPerpFundingBasis,
+  getPerpFundingExposure,
+  notionalFundingReturn,
+  PerpFundingExposure,
+} from './funding'
+import { PerpPosition } from './position'
 
 export { getPositionValue, getUnrealizedEquity }
 
 /**
- * Signed mana a position's value moves at the next funding event, at the
- * given price: positive = the position receives funding, negative = it
- * pays. Mirrors applyFunding exactly: the crowded side's size AND cost
- * basis scale by (1−f) — so a payer in profit also forfeits f of its
- * unrealized gains, not just f of margin — and the thin side scales up by
- * the transfer re-based on its own pool (f·L/S, resp. |f|·S/L), so with
- * imbalanced pools receivers earn more per mana of margin than payers pay.
+ * Signed mana paid or received next period at the given mark. Margin
+ * funding scales the entire position. Notional payers are capped at their
+ * value. The receiver estimate is exact when no payer is capped or closed.
  */
-export const fundingPerPeriod = (
+export const fundingPerPeriod = ({
+  position,
+  price,
+  fundingRate,
+  contract,
+}: {
   position: Pick<
     PerpPosition,
     'direction' | 'size' | 'costBasis' | 'entryPrice'
-  > & { direction: PerpDirection },
-  price: number,
-  fundingRate: number,
-  poolLong: number,
-  poolShort: number
-): number => {
+  >
+  price: number
+  fundingRate: number
+  contract: PerpFundingExposure & { poolLong: number; poolShort: number }
+}): number => {
+  const { poolLong, poolShort } = contract
   const f = fundingRate
   if (!Number.isFinite(f) || f === 0) return 0
-  if (!(poolLong > 0) || !(poolShort > 0)) return 0
   const value = getPositionValue(position as PerpPosition, price)
+  if (getPerpFundingBasis(contract) === 'notional') {
+    const notional = getPerpMarkNotional(position, price)
+    if (
+      !(price > 0) ||
+      !(position.size > 0) ||
+      !(notional > 0) ||
+      !Number.isFinite(notional)
+    )
+      return 0
+    const change =
+      notional *
+      notionalFundingReturn(
+        position.direction,
+        f,
+        getPerpFundingExposure(contract)
+      )
+    return Number.isFinite(change) && Number.isFinite(value)
+      ? Math.max(-value, change)
+      : 0
+  }
+  if (!(poolLong > 0) || !(poolShort > 0)) return 0
   if (!(value > 0)) return 0
   const scale =
     f > 0

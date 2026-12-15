@@ -11,7 +11,12 @@ import {
   applyOracleUpdate,
 } from './engine'
 import { getPerpOracleFreshness } from 'common/perps/oracle'
+import { liquidationPrice } from 'common/perps/amm'
+import { runTxnOutsideBetQueue } from '../txn/run-txn'
+import * as queries from './queries'
+import * as metrics from '../helpers/user-contract-metrics'
 
+jest.mock('../txn/run-txn', () => ({ runTxnOutsideBetQueue: jest.fn() }))
 jest.mock('../transact-with-retries', () => ({
   runTransactionWithRetries: jest.fn(),
 }))
@@ -48,9 +53,13 @@ const database = (
     poolShort: 25000,
     ...overrides,
   }
-  const one = jest.fn(async (sql: string) =>
-    sql.includes('from txns') ? { balance: 50000 } : {}
-  )
+  const one = jest.fn(async (sql: string) => {
+    if (!sql.includes('from txns')) return {}
+    const paid = jest
+      .mocked(runTxnOutsideBetQueue)
+      .mock.calls.reduce((sum, [, txn]) => sum + txn.amount, 0)
+    return { balance: 50000 - paid }
+  })
   const fundingRead = jest.fn(async () => null)
   const oneOrNone = jest.fn(async (sql: string) => {
     if (sql.includes('from perp_orders')) return null
@@ -286,4 +295,239 @@ it('the trading engine refuses a frozen provider before balance or position writ
     openOrAddPosition('h100', 'user', 'long', 100, 2, 'abcdefghij')
   ).rejects.toThrow(/oracle.*unavailable/i)
   expect(db.writes).not.toHaveBeenCalled()
+})
+
+const fundingRow = (
+  userId: string,
+  direction: PerpPosition['direction'],
+  size: number,
+  costBasis: number,
+  entryPrice: number
+): PerpPosition => ({
+  ...liquidatable,
+  userId,
+  direction,
+  size,
+  costBasis,
+  originalCostBasis: costBasis,
+  takerFeeCostBasis: 0.5,
+  entryPrice,
+  leverage: size / costBasis,
+  liquidationPrice: liquidationPrice(direction, entryPrice, size / costBasis),
+})
+
+const fundingMarket = {
+  createdTime: now - HOUR_MS,
+  oraclePrice: 120,
+  maxFundingRate: 0.02,
+  // The persisted aggregates deliberately point in the wrong direction.
+  openInterestLong: 1,
+  openInterestShort: 1000,
+  openUnitsLong: 1,
+  openUnitsShort: 1000,
+}
+
+it('prices notional funding from locked units and persists charges, liquidation and a single net close payout', async () => {
+  const positions = [
+    fundingRow('close', 'long', 1000, 10, 100),
+    fundingRow('loss', 'long', 1250, 55, 125),
+    fundingRow('stay', 'long', 1200, 100, 120),
+    fundingRow('receiver', 'short', 1800, 1800, 120),
+  ]
+  const db = database({ ...fundingMarket, fundingBasis: 'notional' }, positions)
+  const insert = jest.spyOn(queries, 'insertPerpEventsQuery')
+  const patch = jest.spyOn(queries, 'mergeContractDataQuery')
+  const deletes = jest.spyOn(queries, 'deletePositionsQuery')
+  const upserts = jest.spyOn(queries, 'upsertPositionsQuery')
+  const rebuilt = jest.spyOn(metrics, 'bulkUpdateContractMetricsQuery')
+  const result = await runFunding('h100', now)
+  // Thirty long units against fifteen short units give 1%. Entry interest
+  // would give a different rate even if the cached totals were up to date.
+  expect(result?.fundingEvent).toMatchObject({
+    fundingRate: 0.01,
+    poolLongBefore: 25000,
+    poolShortBefore: 25000,
+    poolLongAfter: 24973,
+    poolShortAfter: 24829,
+    numLiquidations: 1,
+    adlFactorLong: 1,
+    adlFactorShort: 1,
+  })
+  expect(result?.fundingCloses).toEqual([
+    { position: positions[0], charge: 12, payout: 198 },
+  ])
+  expect(result?.fundingLiquidations).toMatchObject([
+    { userId: 'loss', costBasis: 50, size: 1250 },
+  ])
+  const [events] = insert.mock.calls[0]
+  expect(events).toHaveLength(5)
+  expect(events.filter((e) => e.userId === 'close')).toMatchObject([
+    {
+      eventType: 'close',
+      sizeDelta: -1000,
+      costBasisDelta: -10,
+      originalCostBasisDelta: -10,
+      leverage: 0,
+      data: {
+        reason: 'funding',
+        fundingCharge: 12,
+        payout: 198,
+        pnl: 187.5,
+        pricePnl: 200,
+        entryPrice: 100,
+        closePrice: 120,
+        originalCostBasis: 10,
+        takerFeeCostBasis: 0.5,
+        fraction: 1,
+        remainingSize: 0,
+      },
+    },
+  ])
+  expect(events.filter((e) => e.userId === 'loss')).toMatchObject([
+    {
+      eventType: 'funding',
+      sizeDelta: 0,
+      costBasisDelta: -5,
+      originalCostBasisDelta: 0,
+      leverage: 25,
+      data: { basis: 'notional', fundingRate: 0.01, notional: 1200, charge: 5 },
+    },
+    {
+      eventType: 'liquidation',
+      sizeDelta: -1250,
+      costBasisDelta: -50,
+      originalCostBasisDelta: -55,
+      leverage: 0,
+      data: {
+        reason: 'funding',
+        payout: 0,
+        pnl: -55.5,
+        entryPrice: 125,
+        liquidationPrice: 120,
+      },
+    },
+  ])
+  expect(events.find((e) => e.userId === 'stay')).toMatchObject({
+    eventType: 'funding',
+    sizeDelta: 0,
+    costBasisDelta: -12,
+    originalCostBasisDelta: 0,
+    leverage: 1200 / 88,
+    data: { basis: 'notional', fundingRate: 0.01, notional: 1200, charge: 12 },
+  })
+  expect(events.find((e) => e.userId === 'receiver')).toMatchObject({
+    eventType: 'funding',
+    sizeDelta: 0,
+    costBasisDelta: 29,
+    originalCostBasisDelta: 0,
+    leverage: 1800 / 1829,
+    data: { basis: 'notional', fundingRate: 0.01, notional: 1800, credit: 29 },
+  })
+  expect(runTxnOutsideBetQueue).toHaveBeenCalledTimes(1)
+  expect(runTxnOutsideBetQueue).toHaveBeenCalledWith(
+    expect.anything(),
+    {
+      category: 'PERP_CLOSE_PAYOUT',
+      fromId: 'h100',
+      fromType: 'CONTRACT',
+      toId: 'close',
+      toType: 'USER',
+      amount: 198,
+      token: 'M$',
+      data: {
+        direction: 'long',
+        reason: 'funding',
+        pnl: 187.5,
+        entryPrice: 100,
+        closePrice: 120,
+      },
+    },
+    true
+  )
+  expect(
+    db.one.mock.calls.filter(([sql]) => sql.includes('from txns'))
+  ).toHaveLength(2)
+  expect(patch.mock.calls[0][1]).toEqual({
+    poolLong: 24973,
+    poolShort: 24829,
+    lastFundingTime: now,
+    // The funding liquidation and close removed positions.
+    lastUpdatedTime: now,
+    fundingRate: 0.01,
+    openInterestLong: 1200,
+    openInterestShort: 1800,
+    openUnitsLong: 10,
+    openUnitsShort: 15,
+  })
+  expect(deletes.mock.calls[0][1].map((p) => p.userId).sort()).toEqual([
+    'close',
+    'loss',
+  ])
+  expect(upserts.mock.calls[0][0]).toMatchObject([
+    { userId: 'stay', size: 1200, costBasis: 88 },
+    { userId: 'receiver', size: 1800, costBasis: 1829 },
+  ])
+  expect(rebuilt.mock.calls[0][0]).toMatchObject([
+    { userId: 'close', lastBetTime: 0, hasShares: false, totalAmountSold: 198 },
+    { userId: 'loss', lastBetTime: 0, hasShares: false, totalAmountSold: 0 },
+    { userId: 'stay', lastBetTime: 0, hasShares: true, payout: 88 },
+    { userId: 'receiver', lastBetTime: 0, hasShares: true, payout: 1829 },
+  ])
+  expect(db.writes).toHaveBeenCalledTimes(1)
+})
+
+it.each([undefined, 'margin'] as const)(
+  'keeps margin scaling and the original event shape with basis %s',
+  async (fundingBasis) => {
+    database({ ...fundingMarket, fundingBasis }, [
+      fundingRow('long', 'long', 1200, 100, 120),
+      fundingRow('short', 'short', 600, 100, 150),
+    ])
+    const insert = jest.spyOn(queries, 'insertPerpEventsQuery')
+    const patch = jest.spyOn(queries, 'mergeContractDataQuery')
+    const result = await runFunding('h100', now)
+    expect(result?.fundingEvent).toMatchObject({
+      fundingRate: 0.01,
+      poolLongAfter: 24750,
+      poolShortAfter: 25250,
+      numLiquidations: 0,
+    })
+    expect(insert.mock.calls[0][0]).toMatchObject([
+      { sizeDelta: -12, costBasisDelta: -1, originalCostBasisDelta: 0 },
+      { sizeDelta: 6, costBasisDelta: 1, originalCostBasisDelta: 0 },
+    ])
+    expect(insert.mock.calls[0][0].map((e) => e.data)).toEqual([
+      { fundingRate: 0.01 },
+      { fundingRate: 0.01 },
+    ])
+    expect(patch.mock.calls[0][1]).toMatchObject({
+      openInterestLong: 1188,
+      openInterestShort: 606,
+      openUnitsLong: 9.9,
+      openUnitsShort: 4.04,
+    })
+    expect(runTxnOutsideBetQueue).not.toHaveBeenCalled()
+  }
+)
+
+it('records an empty-side notional funding summary without moving balances or positions', async () => {
+  const db = database({ ...fundingMarket, fundingBasis: 'notional' }, [
+    fundingRow('only', 'short', 600, 100, 120),
+  ])
+  const insert = jest.spyOn(queries, 'insertPerpEventsQuery')
+  const patch = jest.spyOn(queries, 'mergeContractDataQuery')
+  const result = await runFunding('h100', now)
+  expect(result?.fundingEvent).toMatchObject({
+    fundingRate: 0,
+    poolLongAfter: 25000,
+    poolShortAfter: 25000,
+  })
+  expect(insert.mock.calls[0][0]).toEqual([])
+  expect(patch.mock.calls[0][1]).toMatchObject({
+    lastFundingTime: now,
+    openUnitsLong: 0,
+    openUnitsShort: 5,
+  })
+  expect(db.writes.mock.calls[0][0]).toContain('contract_perp_funding_events')
+  expect(runTxnOutsideBetQueue).not.toHaveBeenCalled()
 })

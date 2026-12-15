@@ -425,18 +425,13 @@ const PositionSummary = (props: {
   const isLong = p.direction === 'long'
   const pnlColor = pnl >= 0 ? 'text-teal-600' : 'text-scarlet-600'
 
-  // What the next funding transfer does to this position, in mana
-  // (+ = you receive). Uses the live open-interest-derived rate, and the
-  // exact applyFunding scaling — a receiver on the thin side earns the
-  // transfer re-based on its own pool, not just rate × margin.
   const liveFundingRate = getPerpFundingRate(contract)
-  const fundingMana = fundingPerPeriod(
-    p,
-    markPrice,
-    liveFundingRate,
-    contract.poolLong,
-    contract.poolShort
-  )
+  const fundingMana = fundingPerPeriod({
+    position: p,
+    price: markPrice,
+    fundingRate: liveFundingRate,
+    contract,
+  })
   const fundingPeriodMs = getFundingPeriodMs(contract)
   const nextFunding = nextFundingTimes(
     contract.lastFundingTime,

@@ -38,6 +38,7 @@ export const getPerpDashboardMarkets = async (
          from contract_perp_events
         where contract_id = any($1) and applied_ts >= $2 and applied_ts <= $3
           and event_type in ('open', 'add', 'close')
+          and data->>'reason' is distinct from 'funding'
         group by contract_id`,
       [ids, new Date(asOf - DAY_MS), new Date(asOf)]
     ),

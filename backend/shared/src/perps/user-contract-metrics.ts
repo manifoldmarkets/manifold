@@ -69,7 +69,9 @@ const applyEventToAgg = (
   if (
     eventType === 'open' ||
     eventType === 'add' ||
-    (eventType === 'close' && reason !== 'resolve-market')
+    (eventType === 'close' &&
+      reason !== 'resolve-market' &&
+      reason !== 'funding')
   ) {
     agg.lastBetTime = Math.max(agg.lastBetTime, appliedTime)
   }
@@ -132,6 +134,7 @@ export const buildPerpUserContractMetrics = async (
            or (
              event_type = 'close'
              and data->>'reason' is distinct from 'resolve-market'
+             and data->>'reason' is distinct from 'funding'
            )
        ) as last_bet_time
      from contract_perp_events

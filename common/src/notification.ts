@@ -424,6 +424,10 @@ export const NOTIFICATION_DESCRIPTIONS: notification_descriptions = {
     simple: 'Perp liquidations',
     detailed: 'When one of your perpetual futures positions is liquidated',
   },
+  perp_funding_close: {
+    simple: 'Perp funding closes',
+    detailed: 'When funding closes one of your perpetual futures positions',
+  },
   perp_adl: {
     simple: 'Perp auto-deleveraging',
     detailed:

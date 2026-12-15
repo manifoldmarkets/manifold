@@ -9,7 +9,12 @@
 
 import { sortBy, sumBy } from 'lodash'
 import { DAY_MS, HOUR_MS, MINUTE_MS } from '../util/time'
-import { FUNDING_PERIOD_MS } from './funding'
+import { PERP_MIN_REMAINDER_COST_BASIS } from './amm'
+import {
+  FUNDING_PERIOD_MS,
+  notionalFundingReturn,
+  PerpFundingBasis,
+} from './funding'
 import { PerpDirection } from './position'
 
 const samplingIntervalsMs = (points: { ts: number }[]) => {
@@ -201,11 +206,13 @@ export const projectionHorizonWithFunding = (
 /**
  * Carry-neutral path: where the price must be at time t for a 1× long opened
  * now to break even on funding alone. Above the line, longs net-win after
- * carry; below it, shorts do. Funding is charged on margin, so a leveraged
+ * carry; below it, shorts do. With margin funding, a leveraged
  * position's personal hurdle is shallower (see personalBreakEvenPath) — this
  * is the crowd-level hurdle / sentiment line, not a price forecast.
  *
- * Compounds: applyFunding multiplies the payer's size and cost basis by
+ * With notional funding, one period at mark P costs |f| × units × P.
+ * The next mark must move by f × P to offset it on the paying side.
+ * With margin funding, applyFunding multiplies the payer's size and cost basis by
  * (1 − f) every period, so the hurdle is P·(1 − f)^-n, not the first-order
  * P·(1 + f·n). The two agree only while f·n << 1 — at the 60-day horizon cap
  * with hourly funding the linear form understated the real hurdle by ~40%,
@@ -217,7 +224,8 @@ export const carryNeutralPath = (
   fundingRatePerPeriod: number,
   now: number,
   horizonMs: number,
-  fundingPeriodMs = FUNDING_PERIOD_MS
+  fundingPeriodMs = FUNDING_PERIOD_MS,
+  basis: PerpFundingBasis = 'margin'
 ): ProjectionPoint[] => {
   if (!Number.isFinite(price) || price <= 0) return []
   if (!Number.isFinite(fundingRatePerPeriod)) return []
@@ -228,7 +236,10 @@ export const carryNeutralPath = (
   // this is a guard against corrupt config rather than an expected path.
   if (fundingRatePerPeriod >= 1 || fundingRatePerPeriod <= -1) return []
   const periods = horizonMs / fundingPeriodMs
-  const end = price * Math.pow(1 - fundingRatePerPeriod, -periods)
+  const end =
+    basis === 'notional'
+      ? price * Math.pow(1 + fundingRatePerPeriod, periods)
+      : price * Math.pow(1 - fundingRatePerPeriod, -periods)
   if (!Number.isFinite(end) || end <= 0) return []
   return [
     { ts: now, value: price },
@@ -353,11 +364,10 @@ export const clusterLiquidationBands = (
 /**
  * Your funding break-even: the price path along which a position's
  * user-facing PnL (value − margin − opening fees) stays exactly zero as funding
- * compounds. Matches applyFunding's per-period scaling exactly: the paying
- * side's size and costBasis scale by (1−f) each period; the receiving side
- * scales by (1+g), g = transfer re-based onto the receiving pool. Slope is
- * ≈ Pe·f/ℓ for the paying side — at high leverage the personal hurdle is
- * nearly flat, because funding is charged on margin, not notional.
+ * compounds. Pass pool balances for margin funding and open unit counts
+ * for notional funding. Margin funding scales size and cost basis together,
+ * so leverage reduces the price move needed to recover a charge. Under
+ * notional funding, the same units remain exposed after each transfer.
  */
 export const personalBreakEvenPath = (
   position: {
@@ -369,12 +379,13 @@ export const personalBreakEvenPath = (
     entryPrice: number
   },
   fundingRatePerPeriod: number,
-  poolLong: number,
-  poolShort: number,
+  longWeight: number,
+  shortWeight: number,
   now: number,
   horizonMs: number,
   steps = 24,
-  fundingPeriodMs = FUNDING_PERIOD_MS
+  fundingPeriodMs = FUNDING_PERIOD_MS,
+  basis: PerpFundingBasis = 'margin'
 ): ProjectionPoint[] => {
   const {
     direction,
@@ -396,6 +407,44 @@ export const personalBreakEvenPath = (
   if (!Number.isFinite(fundingRatePerPeriod)) return []
   if (!Number.isFinite(horizonMs) || horizonMs <= 0) return []
 
+  if (basis === 'notional') {
+    if (
+      !Number.isFinite(fundingPeriodMs) ||
+      fundingPeriodMs <= 0 ||
+      !Number.isFinite(size) ||
+      Math.abs(fundingRatePerPeriod) >= 1 ||
+      !Number.isSafeInteger(steps) ||
+      steps < 1
+    )
+      return []
+    const sign = direction === 'long' ? 1 : -1
+    const units = size / entryPrice
+    if (!Number.isFinite(units) || units <= 0) return []
+    const rate = notionalFundingReturn(direction, fundingRatePerPeriod, {
+      long: longWeight,
+      short: shortWeight,
+    })
+    // At break-even, c + sign × units × (P - entry) equals total cost.
+    // Adding rate × units × P to c therefore moves the next break-even
+    // mark to P × (1 - sign × rate). This also interpolates fractional periods.
+    const start = entryPrice + (sign * (totalCost - costBasis)) / units
+    const factor = 1 - sign * rate
+    if (!(factor > 0)) return []
+    const path: ProjectionPoint[] = []
+    for (let i = 0; i <= steps; i++) {
+      const elapsed = (horizonMs * i) / steps
+      const value = start * Math.pow(factor, elapsed / fundingPeriodMs)
+      if (!Number.isFinite(value) || value <= 0) break
+      // Stop once the next charge would close the position.
+      const remaining = costBasis - sign * units * (value - start)
+      if (rate < 0 && remaining < PERP_MIN_REMAINDER_COST_BASIS) break
+      path.push({ ts: now + elapsed, value })
+    }
+    return path.length >= 2 ? path : []
+  }
+
+  const poolLong = longWeight
+  const poolShort = shortWeight
   // Per-period scale factor for this position's side (see applyFunding).
   const f = fundingRatePerPeriod
   let scale = 1

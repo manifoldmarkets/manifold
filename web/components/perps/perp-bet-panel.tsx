@@ -194,17 +194,17 @@ export const PerpBetPanel = (props: {
   ])
   const liqPrice = preview.liqPrice
   const fundingRate = getPerpFundingRate(contract)
-  // Signed mana per funding period for the position being configured
-  // (+ = earns). fundingPerPeriod mirrors applyFunding exactly — in
-  // particular the RECEIVING side earns the transfer re-based on its own
-  // pool (f·L/S), which at imbalanced pools is far more than rate × margin.
-  const fundingManaPerPeriod = fundingPerPeriod(
-    { direction, size: notional, costBasis: marginAmount, entryPrice: price },
+  const fundingManaPerPeriod = fundingPerPeriod({
+    position: {
+      direction,
+      size: notional,
+      costBasis: marginAmount,
+      entryPrice: price,
+    },
     price,
     fundingRate,
-    contract.poolLong,
-    contract.poolShort
-  )
+    contract,
+  })
 
   const isAdd = openDirection === direction
   // Flipping: user holds a position in the opposite direction, and we'll

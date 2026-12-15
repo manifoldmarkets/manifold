@@ -1,4 +1,5 @@
 import { PGlite } from '@electric-sql/pglite'
+import * as replay from 'common/perps/metric-periods'
 import * as pgPromise from 'pg-promise'
 import {
   createSupabaseDirectClient,
@@ -117,6 +118,7 @@ beforeAll(async () => {
       ('ranked','roundtrip','close','2020-12-10',-1000,-100,-100,'{"entryPrice":100,"payout":120}'),
       ('ranked','forced','liquidation','2020-12-15',-1000,-100,-100,'{"entryPrice":100,"payout":0}'),
       ('ranked','resolved','close','2020-12-15',-1000,-100,-100,'{"reason":"resolve-market","entryPrice":100,"payout":100}'),
+      ('ranked','funding-close','close','2020-12-15',-1000,-10,-10,'{"reason":"funding","entryPrice":100,"payout":198,"fundingCharge":12}'),
       ('ranked','late','open','2021-01-01 12:00Z',1000,100,100,'{"fee":10}'),
       ('hidden','hidden-user','open','2020-12-15',1000,100,100,'{}'),
       ('unranked','unranked-user','open','2020-12-15',1000,100,100,'{}');
@@ -146,6 +148,7 @@ it('scores actual cash flows and positions at the published cutoff across fundin
     'roundtrip',
     'late',
     'forced',
+    'funding-close',
     'hidden-user',
     'unranked-user',
     'passive',
@@ -163,9 +166,100 @@ it('scores actual cash flows and positions at the published cutoff across fundin
     roundtrip: 15,
     late: 0,
     forced: -200,
+    'funding-close': 88,
     passive: 100,
   })
 })
+
+it.each([
+  {
+    uid: 'all-notional',
+    deltas: [
+      [0, -5],
+      [0, 2],
+      [0, -4],
+    ],
+    rows: 1,
+  },
+  {
+    uid: 'same-sign',
+    deltas: [
+      [-100, -10],
+      [0, -4],
+    ],
+    rows: 1,
+  },
+  {
+    uid: 'mixed-sign',
+    deltas: [
+      [-100, -10],
+      [0, 15],
+    ],
+    rows: 2,
+  },
+])(
+  'matches uncompressed replay for $uid funding in $rows SQL rows',
+  async ({ uid, deltas, rows }) => {
+    const events = deltas.map(([sizeDelta, costBasisDelta], i) => ({
+      id: i + 1,
+      userId: uid,
+      contractId: 'ranked',
+      eventType: 'funding' as const,
+      ts: +start + i,
+      appliedTime: +start + i,
+      oraclePrice: 110,
+      direction: 'long' as const,
+      sizeDelta,
+      costBasisDelta,
+      originalCostBasisDelta: 0,
+      leverage: 10,
+    }))
+    const size = events.reduce((n, e) => n + e.sizeDelta, 1000)
+    const margin = events.reduce((n, e) => n + e.costBasisDelta, 100)
+    const calculation = jest.spyOn(replay, 'calculatePerpProfitSince')
+    try {
+      await db.exec(
+        pgp.as.format(
+          "insert into contract_perp_positions(contract_id,user_id,size,cost_basis) values ('ranked',$1,$2,$3)",
+          [uid, size, margin]
+        )
+      )
+      for (const event of events) {
+        await db.exec(
+          pgp.as.format(
+            `insert into contract_perp_events(contract_id,user_id,event_type,applied_ts,size_delta,cost_basis_delta,original_cost_basis_delta)
+         values ('ranked',$1,'funding',$2,$3,$4,0)`,
+            [
+              uid,
+              new Date(event.appliedTime),
+              event.sizeDelta,
+              event.costBasisDelta,
+            ]
+          )
+        )
+      }
+      const { profits, failures } = await calculatePerpSeasonProfits(
+        { ...args, userIds: [uid] },
+        client
+      )
+      expect(failures).toEqual([])
+      const [loaded] = calculation.mock.calls[0]
+      expect(loaded.events).toHaveLength(rows)
+      const raw = replay.calculatePerpProfitSince({ ...loaded, events })
+      expect(raw?.prevValue).toBe(200)
+      expect(profits[0].profit).toBe(raw?.profit)
+      expect(profits[0].profit).toBeCloseTo(margin + 0.2 * size - 200, 10)
+    } finally {
+      calculation.mockRestore()
+      await db.exec(
+        pgp.as.format(
+          'delete from contract_perp_positions where user_id=$1; delete from contract_perp_events where user_id=$1',
+          [uid]
+        )
+      )
+    }
+  }
+)
 
 it('excludes November perp activity from December placement', async () => {
   const novemberStart = new Date('2020-11-01T12:00:00Z')

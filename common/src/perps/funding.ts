@@ -6,15 +6,55 @@
 // see commit 846752c7d).
 
 import { computeFundingRate } from './amm'
+import type { PerpDirection } from './position'
 import { HOUR_MS, MINUTE_MS } from '../util/time'
+
+export type PerpFundingBasis = 'margin' | 'notional'
+
+export const getPerpFundingBasis = (contract: {
+  fundingBasis?: unknown
+}): PerpFundingBasis =>
+  contract.fundingBasis === 'notional' ? 'notional' : 'margin'
+
+export type PerpFundingExposure = {
+  fundingBasis?: PerpFundingBasis
+  openInterestLong?: number
+  openInterestShort?: number
+  openUnitsLong?: number
+  openUnitsShort?: number
+}
+
+// Until the first engine write backfills both unit counts, use entry open
+// interest on both sides. Mixing units and mana would distort the ratio.
+export const getPerpFundingExposure = (contract: PerpFundingExposure) =>
+  getPerpFundingBasis(contract) === 'notional' &&
+  contract.openUnitsLong != null &&
+  contract.openUnitsShort != null
+    ? { long: contract.openUnitsLong, short: contract.openUnitsShort }
+    : {
+        long: contract.openInterestLong ?? 0,
+        short: contract.openInterestShort ?? 0,
+      }
+
+// The receiver shares the payers' entire transfer in proportion to units.
+// This projection assumes no payer hits the cap at its remaining equity.
+export const notionalFundingReturn = (
+  direction: PerpDirection,
+  rate: number,
+  units: { long: number; short: number }
+) => {
+  const payer = rate > 0 ? 'long' : 'short'
+  if (direction === payer) return -Math.abs(rate)
+  if (!(units[payer] > 0) || !(units[direction] > 0)) return 0
+  const ratio = units[payer] / units[direction]
+  return Number.isFinite(ratio) && ratio > 0 ? Math.abs(rate) * ratio : 0
+}
 
 /**
  * The funding rate a contract is currently accruing, for display.
  *
- * Read-side counterpart to the engine's rate: both feed open interest into
- * `computeFundingRate`, so the number a trader sees matches the one that
- * will be applied. Callers must NOT reach for `computeFundingRate` with the
- * pools — that is the bug this exists to prevent.
+ * The engine uses the same measure of exposure from the locked positions.
+ * Pool balances can imply the opposite direction when leverage differs.
  *
  * Computed live rather than read from `contract.fundingRate`, which the
  * scheduler only refreshes at each funding event: a trader who just moved
@@ -26,18 +66,20 @@ import { HOUR_MS, MINUTE_MS } from '../util/time'
  * the field was added) reads as zero, which yields a zero rate — funding is
  * never displayed in a direction we cannot substantiate.
  */
-export const getPerpFundingRate = (contract: {
-  openInterestLong?: number
-  openInterestShort?: number
-  fundingSensitivity: number
-  maxFundingRate: number
-}): number =>
-  computeFundingRate(
-    contract.openInterestLong ?? 0,
-    contract.openInterestShort ?? 0,
+export const getPerpFundingRate = (
+  contract: PerpFundingExposure & {
+    fundingSensitivity: number
+    maxFundingRate: number
+  }
+): number => {
+  const { long, short } = getPerpFundingExposure(contract)
+  return computeFundingRate(
+    long,
+    short,
     contract.fundingSensitivity,
     contract.maxFundingRate
   )
+}
 
 /**
  * Default funding period. Contracts created before per-contract periods
