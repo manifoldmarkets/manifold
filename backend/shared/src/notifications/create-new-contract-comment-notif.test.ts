@@ -1,6 +1,7 @@
 import { getPrivateUser } from 'shared/utils'
 import { Expo } from 'expo-server-sdk'
 import { Contract } from 'common/contract'
+import { ENV_CONFIG } from 'common/envs/constants'
 import { PrivateUser, User } from 'common/user'
 import {
   getDefaultNotificationPreferences,
@@ -127,6 +128,24 @@ const notify = async (
     data: { reason: string }
   }[]
 }
+
+it.each([true, false])(
+  'respects staff powers for @traders on other markets (%s)',
+  async (staffPowers) => {
+    map.mockResolvedValueOnce([]).mockResolvedValueOnce([])
+    await createCommentOnContractNotification(
+      'comment',
+      { ...sourceUser, id: ENV_CONFIG.adminIds[0] },
+      '@traders',
+      contract,
+      {},
+      [tradersTag],
+      false,
+      staffPowers
+    )
+    expect(getUniqueVoterIds).toHaveBeenCalledTimes(staffPowers ? 1 : 0)
+  }
+)
 
 it('delivers traders push independently of disabled direct tags', async () => {
   const messages = await notify([], ['browser', 'mobile'])

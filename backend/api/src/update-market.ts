@@ -62,8 +62,11 @@ export const updateMarket: APIHandler<'market/:contractId/update'> =
       throwErrorIfNotMod(auth.uid)
       requireSignedInSession(auth, "edit someone else's market")
     }
-    if (contract.deleted && !isAdminId(auth.uid))
-      throw new APIError(403, 'Deleted markets cannot be edited')
+    if (contract.deleted) {
+      if (!isAdminId(auth.uid))
+        throw new APIError(403, 'Deleted markets cannot be edited')
+      requireSignedInSession(auth, 'edit a deleted market')
+    }
 
     const launchDefinition =
       contract.outcomeType === 'PERP'
@@ -91,6 +94,7 @@ export const updateMarket: APIHandler<'market/:contractId/update'> =
       // hub identify the market — not a creator-editable title.
       if (!isAdminId(auth.uid))
         throw new APIError(403, 'Only admins can change a perp market ticker')
+      requireSignedInSession(auth, 'change a perp ticker')
       // Same rule as create-perp: a feed named in PERP_FEED_TICKERS has one
       // ticker for every market on it.
       const canonicalTicker = getPerpFeedTicker(contract.oracleFeedId)
@@ -112,6 +116,7 @@ export const updateMarket: APIHandler<'market/:contractId/update'> =
           'Only admins or mods can update the home page score adjustment'
         )
       }
+      requireSignedInSession(auth, 'adjust the home page score')
       if (homePageScoreAdjustment === undefined) {
         throw new APIError(
           400,
@@ -138,30 +143,15 @@ export const updateMarket: APIHandler<'market/:contractId/update'> =
       }
     }
 
-    if (creatorBannedFromBetting !== undefined) {
-      // Only the creator or a mod/admin can set this flag
-      if (
-        contract.creatorId !== auth.uid &&
-        !isAdminId(auth.uid) &&
-        !isModId(auth.uid)
-      ) {
-        throw new APIError(
-          403,
-          'Only the creator or a moderator can set the creator betting ban'
-        )
-      }
-      // Only a mod/admin can unset it
-      if (
-        !creatorBannedFromBetting &&
-        contract.creatorId === auth.uid &&
-        !isAdminId(auth.uid) &&
-        !isModId(auth.uid)
-      ) {
+    // Creators can opt out of betting. Only signed-in staff can undo it.
+    if (creatorBannedFromBetting === false) {
+      if (!isAdminId(auth.uid) && !isModId(auth.uid)) {
         throw new APIError(
           403,
           'Only a moderator or admin can reverse the creator betting ban'
         )
       }
+      requireSignedInSession(auth, 'reverse the creator betting ban')
     }
 
     if (contract.isResolved && closeTime !== undefined) {

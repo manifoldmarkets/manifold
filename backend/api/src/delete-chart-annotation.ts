@@ -1,5 +1,9 @@
 import { z } from 'zod'
-import { authEndpoint, validate } from 'api/helpers/endpoint'
+import {
+  authEndpoint,
+  validate,
+  requireSignedInSession,
+} from 'api/helpers/endpoint'
 import { throwErrorIfNotMod } from 'shared/helpers/auth'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
 
@@ -17,7 +21,10 @@ export const deletechartannotation = authEndpoint(async (req, auth) => {
     `select creator_id from chart_annotations where id = $1`,
     [id]
   )
-  if (res.creator_id !== auth.uid) await throwErrorIfNotMod(auth.uid)
+  if (res.creator_id !== auth.uid) {
+    throwErrorIfNotMod(auth.uid)
+    requireSignedInSession(auth, "delete someone else's chart annotation")
+  }
   await pg.none(`delete from chart_annotations where id = $1`, [id])
 
   return { success: true, id }

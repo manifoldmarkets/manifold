@@ -47,20 +47,20 @@ export type AuthedUser = {
   creds: JwtCredentials | KeyCredentials
 }
 
-// Prize, payout and other money actions need a signed-in website session.
+// Staff overrides and money actions need a signed-in website session.
 // An API key alone is not enough: keys sit in bots and scripts and can leak.
 export const requireSignedInSession = (auth: AuthedUser, action: string) => {
   if (auth.creds.kind !== 'jwt') {
     throw new APIError(403, `Sign in on the website to ${action}.`)
   }
 }
-// Routes an API key can never call, whoever holds it: every admin- route, and
-// the routes below. They return other people's emails or IPs, change where
-// money or goods go, write identity or prize eligibility status, or are admin
-// switches with site-wide effect. Handlers keep their own role checks; this is
-// on top of them. Ordinary routes (create a market, bet, comment) still take
-// keys from ordinary accounts. Admin and mod accounts can't use keys at all
-// (see isStaffId), except the house accounts' short-lived ones.
+
+// When the same action has a narrower creator or member path, keys take it.
+export const hasModeratorSession = (auth: AuthedUser) =>
+  auth.creds.kind === 'jwt' && (isAdminId(auth.uid) || isModId(auth.uid))
+
+// Even a fresh house key must not reach staff or sensitive account routes.
+// Handlers still check roles. Mixed routes check the session at the override.
 export const requiresSignedInSession = (name: APIPath) =>
   name.startsWith('admin-') || SIGNED_IN_SESSION_ONLY.has(name)
 
@@ -69,6 +69,23 @@ const SIGNED_IN_SESSION_ONLY: ReadonlySet<APIPath> = new Set<APIPath>([
   'get-user-info',
   'get-user-private-data',
   'get-ticket-orders',
+  // Account deletion and push delivery
+  'me/delete',
+  'set-push-token',
+  // Moderation and site-wide curation
+  'ban-user',
+  'set-news',
+  'delete-spam-comments',
+  'get-suspected-spam-comments',
+  'dismiss-user-report',
+  'group/by-id/:topId/group/:bottomId',
+  'hide-perp-suggestion',
+  'get-openrouter-lab-classifications',
+  'update-post-comment',
+  // Prize selection and payouts
+  'select-charity-giveaway-winner',
+  'select-sweepstakes-winners',
+  'complete-cashout-session-gidx',
   // Destinations, identity and eligibility
   'shop-purchase-merch',
   'recover-user',
@@ -103,11 +120,8 @@ const SIGNED_IN_SESSION_ONLY: ReadonlySet<APIPath> = new Set<APIPath>([
   'update-mod-report',
 ])
 
-// Many handlers grant admin or mod powers by user id alone, so a key that
-// belongs to one of those accounts would carry the powers with it. Staff sign
-// in on the website; bots run on separate, ordinary accounts. The house
-// accounts in HOUSE_API_KEY_ACCOUNT_IDS run local scripts, so their keys work
-// for HOUSE_API_KEY_LIFETIME_HOURS after they're made.
+// Staff sign in on the website. House scripts can use short-lived keys
+// for market creation, subject to the same session checks as other keys.
 const isStaffId = (userId: string) =>
   isAdminId(userId) || isModId(userId) || isSweepstakesModId(userId)
 

@@ -1,7 +1,12 @@
 import { z } from 'zod'
 
 import { isAdminId, isModId } from 'common/envs/constants'
-import { APIError, authEndpoint, validate } from './helpers/endpoint'
+import {
+  APIError,
+  authEndpoint,
+  validate,
+  requireSignedInSession,
+} from './helpers/endpoint'
 import { createSupabaseClient } from 'shared/supabase/init'
 import { track } from 'shared/analytics'
 
@@ -18,6 +23,7 @@ export const deletedashboard = authEndpoint(async (req, auth) => {
     throw new APIError(403, 'You are not an admin or mod')
   }
 
+  requireSignedInSession(auth, 'delete a dashboard')
   const db = createSupabaseClient()
 
   const { error } = await db

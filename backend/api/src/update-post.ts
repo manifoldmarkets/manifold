@@ -6,24 +6,26 @@ import { sanitizeJsonContent } from 'shared/utils'
 import { getPost } from 'shared/supabase/posts'
 import { updateData } from 'shared/supabase/utils'
 import { revalidatePost } from './create-post-comment'
-import { APIError, APIHandler } from './helpers/endpoint'
+import {
+  APIError,
+  APIHandler,
+  requireSignedInSession,
+} from './helpers/endpoint'
 import { onlyUsersWhoCanPerformAction } from './helpers/rate-limit'
 
-export const updatePost: APIHandler<'update-post'> = onlyUsersWhoCanPerformAction('post',
-  async (props, auth) => {
+export const updatePost: APIHandler<'update-post'> =
+  onlyUsersWhoCanPerformAction('post', async (props, auth) => {
     const { id, title, content, visibility } = props
     const pg = createSupabaseDirectClient()
     const post = await getPost(pg, id)
     if (!post) throw new APIError(404, 'Post not found')
-    if (
-      !isAdminId(auth.uid) &&
-      !isModId(auth.uid) &&
-      post.creatorId !== auth.uid
-    ) {
-      throw new APIError(
-        403,
-        'You are not allowed to change this post unless you are the creator, an admin, or a mod.'
-      )
+    if (post.creatorId !== auth.uid) {
+      if (!isAdminId(auth.uid) && !isModId(auth.uid))
+        throw new APIError(
+          403,
+          'You are not allowed to change this post unless you are the creator, an admin, or a mod.'
+        )
+      requireSignedInSession(auth, "edit someone else's post")
     }
 
     const newData: Partial<TopLevelPost> = removeUndefinedProps({
@@ -37,14 +39,14 @@ export const updatePost: APIHandler<'update-post'> = onlyUsersWhoCanPerformActio
       if (
         post.visibility === 'unlisted' &&
         !!post.unlistedById &&
-        post.unlistedById !== auth.uid &&
-        !isAdminId(auth.uid) &&
-        !isModId(auth.uid)
+        post.unlistedById !== auth.uid
       ) {
-        throw new APIError(
-          403,
-          'This post was last unlisted by a mod. Only they can unlist it again or change its visibility.'
-        )
+        if (!isAdminId(auth.uid) && !isModId(auth.uid))
+          throw new APIError(
+            403,
+            'This post was last unlisted by a mod. Only they can unlist it again or change its visibility.'
+          )
+        requireSignedInSession(auth, 'restore a post unlisted by a moderator')
       }
       newData.visibility = 'public'
       newData.unlistedById = undefined
@@ -57,5 +59,4 @@ export const updatePost: APIHandler<'update-post'> = onlyUsersWhoCanPerformActio
     const updatedPost = await updateData(pg, 'old_posts', 'id', updatePayload)
     await revalidatePost(post)
     return { post: convertPost(updatedPost) }
-  }
-)
+  })

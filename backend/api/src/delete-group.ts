@@ -1,8 +1,11 @@
-import { isAdminId, isModId } from 'common/envs/constants'
 import { log } from 'shared/utils'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
 import { from, renderSql, select, where } from 'shared/supabase/sql-builder'
-import { APIError, type AuthedUser } from './helpers/endpoint'
+import {
+  APIError,
+  type AuthedUser,
+  hasModeratorSession,
+} from './helpers/endpoint'
 import { Row } from 'common/supabase/utils'
 
 export const deleteGroup = async (
@@ -31,7 +34,7 @@ export const deleteGroup = async (
 
   const id = group.id
 
-  if (!isModId(auth.uid) && !isAdminId(auth.uid)) {
+  if (!hasModeratorSession(auth)) {
     const requester = await pg.oneOrNone(
       'select role from group_members where group_id = $1 and member_id = $2',
       [id, auth.uid]

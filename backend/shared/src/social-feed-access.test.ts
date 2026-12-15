@@ -215,6 +215,13 @@ test('only admins and moderators can bypass personal blocks for report lookups',
   await expect(
     getSocialPosts(props, { uid: 'ordinary-user' } as AuthedUser, {} as Request)
   ).rejects.toMatchObject({ code: 403 })
+  await expect(
+    getSocialPosts(
+      props,
+      { uid: ENV_CONFIG.adminIds[0], creds: { kind: 'key' } } as AuthedUser,
+      {} as Request
+    )
+  ).rejects.toMatchObject({ code: 403 })
   expect(hydrate).not.toHaveBeenCalled()
   const rows = [{ id: 'reported', user_id: 'blocked-author' }] as SocialRow[]
   const manyOrNone = jest.fn().mockResolvedValue(rows)
@@ -243,7 +250,7 @@ test('only admins and moderators can bypass personal blocks for report lookups',
   for (const uid of [ENV_CONFIG.adminIds[0], MOD_IDS[0]]) {
     const moderation = (await getSocialPosts(
       props,
-      { uid } as AuthedUser,
+      { uid, creds: { kind: 'jwt' } } as AuthedUser,
       {} as Request
     )) as SocialPostPage
     expect(moderation.posts[0]).toMatchObject({
@@ -258,7 +265,7 @@ test('only admins and moderators can bypass personal blocks for report lookups',
     )
     const normal = (await getSocialPosts(
       API['get-social-posts'].props.parse({ ids: ['reported'] }),
-      { uid } as AuthedUser,
+      { uid, creds: { kind: 'jwt' } } as AuthedUser,
       {} as Request
     )) as SocialPostPage
     expect(normal.posts[0]).toMatchObject({ text: '', removed: 'blocked' })

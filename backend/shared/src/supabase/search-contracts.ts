@@ -165,6 +165,7 @@ type SharedSearchArgs = {
   token: TokenInputType
   creatorId?: string
   uid?: string
+  staffPowers?: boolean
   hasBets?: string
   liquidity?: number
   isPrizeMarket?: boolean
@@ -625,6 +626,7 @@ function getSearchContractWhereSQL(args: {
   contractType: string
   creatorId?: string
   uid?: string
+  staffPowers?: boolean
   hideStonks?: boolean
   hideLove?: boolean
   excludeOfficialSports?: boolean
@@ -699,7 +701,8 @@ function getSearchContractWhereSQL(args: {
   const visibilitySQL = getContractPrivacyWhereSQLFilter(
     uid,
     'contracts.id',
-    creatorId
+    creatorId,
+    args.staffPowers
   )
   const answerLiquidity =
     answerCostTiers[getTierIndexFromLiquidity(liquidity ?? 0)]

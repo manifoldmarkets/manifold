@@ -29,7 +29,10 @@ jest.mock('../../../api/src/helpers/rate-limit', () => ({
 jest.mock('../analytics', () => ({ trackPublicEvent: jest.fn() }))
 jest.mock('../audit-events', () => ({ trackAuditEvent: jest.fn() }))
 jest.mock('../record-contract-edit', () => ({ recordContractEdit: jest.fn() }))
-jest.mock('../supabase/contracts', () => ({ updateContract: jest.fn() }))
+jest.mock('../supabase/contracts', () => ({
+  updateContract: jest.fn(),
+  updateContractNativeColumns: jest.fn(),
+}))
 jest.mock('../utils', () => ({
   getContract: jest.fn(),
   sanitizeJsonContent: (content: unknown) => content,
@@ -88,6 +91,25 @@ const edit = async (
     }),
     { uid: userId, creds: { kind } }
   )
+
+it.each([
+  ['deleted market', { visibility: 'public' as const }, true],
+  ['ticker', { ticker: 'NEW' }, false],
+  ['home page ranking', { homePageScoreAdjustment: null }, false],
+  ['betting ban reversal', { creatorBannedFromBetting: false }, false],
+] as const)(
+  'requires a session even for the owner: %s',
+  async (_, fields, deleted) => {
+    const admin = ENV_CONFIG.adminIds[0]
+    contract = { ...contract, creatorId: admin, deleted, oracleFeedId: 'test' }
+    await expect(edit(fields, admin, 'key')).rejects.toMatchObject({
+      code: 403,
+    })
+    expect(updateContract).not.toHaveBeenCalled()
+    await edit(fields, admin)
+    expect(updateContract).toHaveBeenCalledTimes(1)
+  }
+)
 
 it('lets the pinned MNX owner edit title and description and records both edits', async () => {
   const result = await edit({

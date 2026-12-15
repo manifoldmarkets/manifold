@@ -16,11 +16,6 @@
 // network is used.
 import { PGlite } from '@electric-sql/pglite'
 
-jest.mock('api/helpers/endpoint', () => ({
-  APIError:
-    jest.requireActual<typeof import('common/api/utils')>('common/api/utils')
-      .APIError,
-}))
 jest.mock('api/helpers/rate-limit', () => ({
   onlyUsersWhoCanPerformAction: (_action: string, handler: unknown) => handler,
 }))

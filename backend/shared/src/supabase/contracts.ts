@@ -236,7 +236,8 @@ This market resolves YES if chance >=50% at time of closing January 9th. Otherwi
 export const getContractPrivacyWhereSQLFilter = (
   uid: string | undefined,
   contractIdString: string,
-  creatorId?: string
+  creatorId?: string,
+  staffPowers = true
 ) => {
   // contractIdString is a column reference supplied by the caller's code.
   const otherVisibilitySQL = pgp.as.format(
@@ -251,7 +252,7 @@ export const getContractPrivacyWhereSQLFilter = (
          select 1 from contract_perp_events where contract_id = $3:raw and user_id = $1
            and event_type in ('open', 'add', 'close'))
      ))`,
-    [uid, isAdminId(uid ?? '_'), contractIdString]
+    [uid, staffPowers && isAdminId(uid ?? '_'), contractIdString]
   )
   return !!creatorId && !!uid && creatorId === uid
     ? ''

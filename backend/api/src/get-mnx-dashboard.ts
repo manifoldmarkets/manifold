@@ -8,15 +8,18 @@ import { getMinTradingMarkAgeMs, getOracleFeed } from 'shared/oracle-feeds'
 import { getMnxCreatorId } from 'shared/perps/creator-accounts'
 import { requirePerpManager } from 'shared/perps/management-auth'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
-import { APIHandler } from './helpers/endpoint'
+import { APIHandler, requireSignedInSession } from './helpers/endpoint'
 
 export const getMnxDashboard: APIHandler<'get-mnx-dashboard'> = async (
   _,
   auth
 ) => {
+  const ownerId = getMnxCreatorId(ENV)
+  if (auth.uid !== ownerId)
+    requireSignedInSession(auth, 'view the MNX dashboard')
+
   const pg = createSupabaseDirectClient()
   const payer = await requirePerpManager(pg, auth.uid)
-  const ownerId = getMnxCreatorId(ENV)
   const account = ownerId
     ? await pg.oneOrNone(
         'select * from users where id = $1',

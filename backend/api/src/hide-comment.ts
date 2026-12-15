@@ -8,7 +8,11 @@ import { getComment } from 'shared/supabase/contract-comments'
 import { lockSocialThread } from 'shared/social-posts'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
 import { updateData } from 'shared/supabase/utils'
-import { APIError, type APIHandler } from './helpers/endpoint'
+import {
+  APIError,
+  type APIHandler,
+  hasModeratorSession,
+} from './helpers/endpoint'
 import { trackPublicEvent } from 'shared/analytics'
 import { onlyUsersWhoCanPerformAction } from './helpers/rate-limit'
 
@@ -35,17 +39,16 @@ export const hideComment: APIHandler<'hide-comment'> =
       if (!contract) throw new APIError(404, 'Contract not found')
 
       const isContractCreator = contract.creatorId === auth.uid
-      const isAdmin = isAdminId(auth.uid)
-      const isMod = isModId(auth.uid)
+      const canModerate = hasModeratorSession(auth)
 
       // For delete action, only admins and mods can delete (not contract creators)
       if (action === 'delete') {
-        if (!isAdmin && !isMod) {
+        if (!canModerate) {
           throw new APIError(403, 'Only admins and mods can delete comments')
         }
       } else {
         // For hide action, contract creators, admins, and mods can hide
-        if (!isAdmin && !isContractCreator && !isMod) {
+        if (!isContractCreator && !canModerate) {
           throw new APIError(
             403,
             'Only the market creator, admin, or mod can hide/unhide comments'
@@ -93,21 +96,20 @@ export const hideComment: APIHandler<'hide-comment'> =
           // A market creator's hide collapses the comment on their market and
           // goes no further. Only an admin or moderator hides or restores the
           // comment's post on Yap as well.
-          const onYap = linked && (isAdmin || isMod) ? linked : null
+          const onYap = linked && canModerate ? linked : null
           if (onYap) await lockSocialThread(tx, onYap.id)
           await updateData(tx, 'contract_comments', 'comment_id', {
             comment_id: commentId,
             hidden: hide,
             hiddenTime: hide ? Date.now() : undefined,
             hiderId: auth.uid,
-            hiddenOnYap:
-              isAdmin || isMod
-                ? hide
-                : comment.hiddenOnYap ??
-                  (!!comment.hidden &&
-                    (!comment.hiderId ||
-                      isAdminId(comment.hiderId) ||
-                      isModId(comment.hiderId))),
+            hiddenOnYap: canModerate
+              ? hide
+              : comment.hiddenOnYap ??
+                (!!comment.hidden &&
+                  (!comment.hiderId ||
+                    isAdminId(comment.hiderId) ||
+                    isModId(comment.hiderId))),
           })
           if (onYap)
             await tx.none(

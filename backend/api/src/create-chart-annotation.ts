@@ -1,6 +1,11 @@
 import { z } from 'zod'
 import { MAX_ANSWER_LENGTH } from 'common/answer'
-import { APIError, authEndpoint, validate } from 'api/helpers/endpoint'
+import {
+  APIError,
+  authEndpoint,
+  validate,
+  requireSignedInSession,
+} from 'api/helpers/endpoint'
 import {
   log,
   getContractSupabase,
@@ -42,7 +47,10 @@ export const createchartannotation = authEndpoint(async (req, auth) => {
 
   const contract = await getContractSupabase(contractId)
   if (!contract) throw new APIError(404, `Contract ${contractId} not found`)
-  if (contract.creatorId !== auth.uid) await throwErrorIfNotMod(auth.uid)
+  if (contract.creatorId !== auth.uid) {
+    throwErrorIfNotMod(auth.uid)
+    requireSignedInSession(auth, "annotate someone else's market")
+  }
 
   const creator = await getUser(auth.uid)
   if (!creator) throw new APIError(404, 'Your account was not found')

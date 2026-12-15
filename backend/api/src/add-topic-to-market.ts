@@ -1,4 +1,3 @@
-import { isAdminId, isModId } from 'common/envs/constants'
 import { MAX_GROUPS_PER_MARKET } from 'common/group'
 import {
   UNRANKED_GROUP_ID,
@@ -13,7 +12,11 @@ import {
   removeGroupFromContract,
 } from 'shared/update-group-contracts-internal'
 import { getContract, revalidateContractStaticProps } from 'shared/utils'
-import { APIError, type APIHandler } from './helpers/endpoint'
+import {
+  APIError,
+  type APIHandler,
+  hasModeratorSession,
+} from './helpers/endpoint'
 import { onlyUsersWhoCanPerformAction } from './helpers/rate-limit'
 
 export const addOrRemoveTopicFromContract: APIHandler<'market/:contractId/group'> =
@@ -47,8 +50,7 @@ export const addOrRemoveTopicFromContract: APIHandler<'market/:contractId/group'
     if (
       !remove &&
       (existingCount ?? 0) > MAX_GROUPS_PER_MARKET &&
-      !isModId(auth.uid) &&
-      !isAdminId(auth.uid) &&
+      !hasModeratorSession(auth) &&
       ![UNSUBSIDIZED_GROUP_ID, UNRANKED_GROUP_ID].includes(groupId)
     ) {
       throw new APIError(

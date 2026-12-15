@@ -7,7 +7,7 @@ import {
 } from 'common/perps/suggestion'
 import { isAdminId, isModId } from 'common/envs/constants'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
-import { APIError, APIHandler } from './helpers/endpoint'
+import { APIError, APIHandler, hasModeratorSession } from './helpers/endpoint'
 import { onlyUsersWhoCanPerformAction } from './helpers/rate-limit'
 
 const isModOrAdmin = (userId: string) => isModId(userId) || isAdminId(userId)
@@ -52,7 +52,8 @@ export const getPerpSuggestions: APIHandler<'get-perp-suggestions'> = async (
   // Only a mod or admin can ask past the filter. For anyone else the flag is
   // ignored rather than refused: no response should reveal that a moderated
   // row exists at all.
-  const canSeeHidden = !!props.includeHidden && !!auth && isModOrAdmin(auth.uid)
+  const canSeeHidden =
+    !!props.includeHidden && !!auth && hasModeratorSession(auth)
   return pg.map(
     `${SELECT_SUGGESTION}
      ${canSeeHidden ? '' : 'where not s.hidden'}

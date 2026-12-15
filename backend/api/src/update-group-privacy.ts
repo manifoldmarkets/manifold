@@ -1,6 +1,11 @@
 import { z } from 'zod'
 import { isAdminId } from 'common/envs/constants'
-import { APIError, authEndpoint, validate } from './helpers/endpoint'
+import {
+  APIError,
+  authEndpoint,
+  validate,
+  requireSignedInSession,
+} from './helpers/endpoint'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
 
 const bodySchema = z
@@ -26,11 +31,14 @@ export const updategroupprivacy = authEndpoint(async (req, auth) => {
 
   if (!group) throw new APIError(404, 'Group cannot be found')
 
-  if (requester?.role !== 'admin' && !isAdminId(auth.uid))
-    throw new APIError(
-      403,
-      'You do not have permission to change group privacy'
-    )
+  if (requester?.role !== 'admin') {
+    if (!isAdminId(auth.uid))
+      throw new APIError(
+        403,
+        'You do not have permission to change group privacy'
+      )
+    requireSignedInSession(auth, 'override group privacy')
+  }
 
   if (privacy == group.privacy_status) {
     throw new APIError(403, 'Group privacy is already set to this!')

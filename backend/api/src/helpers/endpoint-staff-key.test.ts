@@ -1,6 +1,5 @@
-// Admin and mod powers are granted by user id in many handlers, so lookupUser
-// refuses any API key that belongs to an admin or mod account, on every route.
-// Ordinary accounts keep their keys, and staff keep their website sessions.
+// Staff keys are refused at lookup except for short-lived house keys.
+// Session-only routes must refuse those keys too.
 jest.mock('firebase-admin', () => ({
   auth: () => ({
     verifyIdToken: jest.fn(async () => ({ user_id: 'admin' })),
@@ -15,7 +14,31 @@ jest.mock('shared/utils', () => ({
   }),
   getUnbannedPrivateUserByKey: jest.fn(),
   isApiKeyFresh: jest.fn(),
+  getUser: async (id: string) => ({ id, username: 'user' }),
+  getPrivateUser: async () => ({ email: 'user@example.com' }),
 }))
+const mockTx = {
+  none: jest.fn(),
+  one: jest.fn(async () => ({ data: { pushToken: 'device' } })),
+  oneOrNone: jest.fn(async () => ({ id: 'previous-bonus' })),
+}
+jest.mock('shared/supabase/init', () => ({
+  createSupabaseDirectClient: () => ({
+    tx: (_mode: unknown, fn: (tx: typeof mockTx) => unknown) => fn(mockTx),
+  }),
+}))
+jest.mock('shared/supabase/users', () => ({
+  updatePrivateUser: jest.fn(),
+  updateUser: jest.fn(),
+}))
+jest.mock('shared/supabase/utils', () => ({
+  FieldVal: { delete: () => 'removed' },
+}))
+jest.mock('shared/websockets/helpers', () => ({
+  broadcastUpdatedPrivateUser: jest.fn(),
+}))
+jest.mock('shared/create-notification', () => ({}))
+jest.mock('shared/txn/run-txn', () => ({}))
 jest.mock('common/envs/constants', () => ({
   ...jest.requireActual('common/envs/constants'),
   isAdminId: (id: string) => id === 'admin' || id === 'house',
@@ -28,7 +51,11 @@ jest.mock('common/envs/constants', () => ({
 import type { Request, Response } from 'express'
 import type { APIPath } from 'common/api/schema'
 import { HOUSE_API_KEY_LIFETIME_HOURS } from 'common/envs/constants'
+import { updatePrivateUser, updateUser } from 'shared/supabase/users'
 import { getUnbannedPrivateUserByKey, isApiKeyFresh, log } from 'shared/utils'
+import { deleteMe } from '../delete-me'
+import { setPushToken } from '../push-token'
+import { updatePrivateUser as updatePrivate } from '../update-private-user'
 import {
   type APIHandler,
   lookupUser,
@@ -63,22 +90,34 @@ const request = (authorization: string, query: Record<string, unknown> = {}) =>
       header === 'Authorization' ? authorization : undefined,
   } as unknown as Request)
 
-const call = async (
-  name: APIPath,
+const invoke = async <N extends APIPath>(
+  name: N,
+  handler: APIHandler<N>,
   authorization: string,
-  query: Record<string, unknown> = {}
+  query: Record<string, unknown>
 ) => {
-  const handler = jest.fn(async () => ({ ok: true }))
-  const endpoint = typedEndpoint(
-    name,
-    handler as unknown as APIHandler<typeof name>
-  )
+  const endpoint = typedEndpoint(name, handler)
   const res = { status: jest.fn().mockReturnThis(), json: jest.fn() }
   const next = jest.fn()
   await endpoint(
     request(authorization, query),
     res as unknown as Response,
     next
+  )
+  return next
+}
+
+const call = async (
+  name: APIPath,
+  authorization: string,
+  query: Record<string, unknown> = {}
+) => {
+  const handler = jest.fn(async () => ({ ok: true }))
+  const next = await invoke(
+    name,
+    handler as unknown as APIHandler<typeof name>,
+    authorization,
+    query
   )
   return { handler, next }
 }
@@ -97,7 +136,7 @@ beforeEach(() => {
 })
 
 describe('house accounts', () => {
-  it('accept a key made within the lifetime, with admin powers', async () => {
+  it('accept a key made within the lifetime', async () => {
     const authed = await lookup('Key key-house')
     expect(authed.uid).toBe('house')
     expect(isApiKeyFresh).toHaveBeenCalledWith(
@@ -106,6 +145,38 @@ describe('house accounts', () => {
     )
 
     const { handler, next } = await call('me', 'Key key-house')
+    expect(next).not.toHaveBeenCalled()
+    expect(handler).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    [
+      'market',
+      {
+        question: 'Who wins?',
+        outcomeType: 'BINARY',
+        liquidityTier: 100,
+        initialProb: 50,
+      },
+    ],
+    ['market/:contractId/update', { contractId: 'c', visibility: 'public' }],
+    ['market/:contractId/answer', { contractId: 'c', text: 'Another' }],
+    ['get-known-oracle-feeds', {}],
+    [
+      'create-perp',
+      {
+        question: 'Price?',
+        oracleFeedId: 'btc-usd',
+        maxLeverage: 5,
+        maxFundingRate: 0.01,
+        fundingSensitivity: 1,
+        maxOraclePriceAgeMs: 5000,
+        subsidyLong: 100,
+        subsidyShort: 100,
+      },
+    ],
+  ] as const)('can still call %s with a fresh key', async (name, props) => {
+    const { handler, next } = await call(name, 'Key key-house', props)
     expect(next).not.toHaveBeenCalled()
     expect(handler).toHaveBeenCalledTimes(1)
   })
@@ -148,6 +219,122 @@ describe('house accounts', () => {
     expect(isApiKeyFresh).not.toHaveBeenCalled()
   })
 })
+
+it.each([
+  ['ban-user', { userId: 'other', bans: { posting: true } }],
+  ['set-news', { dashboardIds: ['d'], endpoint: 'news' }],
+  ['select-charity-giveaway-winner', { giveawayNum: 1 }],
+  ['select-sweepstakes-winners', { sweepstakesNum: 1 }],
+  [
+    'complete-cashout-session-gidx',
+    {
+      userId: 'other',
+      ip: 'test',
+      txnId: 't',
+      MerchantSessionID: 'session',
+      MerchantTransactionID: 'transaction',
+      PaymentAmount: { manaCash: 100, dollars: 1 },
+      SavePaymentMethod: false,
+      PaymentMethod: {
+        Type: 'ACH',
+        NameOnAccount: 'test',
+        AccountNumber: '1',
+        RoutingNumber: '2',
+        BillingAddress: {
+          City: '',
+          StateCode: '',
+          PostalCode: '',
+          CountryCode: '',
+          AddressLine1: '',
+        },
+      },
+      DeviceGPS: {
+        Latitude: 0,
+        Longitude: 0,
+        Radius: 0,
+        Altitude: 0,
+        Speed: 0,
+        DateTime: '',
+      },
+    },
+  ],
+  ['delete-spam-comments', { commentIds: ['c'] }],
+  ['get-suspected-spam-comments', {}],
+  ['dismiss-user-report', { reportId: 'r' }],
+  ['group/by-id/:topId/group/:bottomId', { topId: 'a', bottomId: 'b' }],
+  ['hide-perp-suggestion', { suggestionId: 1 }],
+  ['get-openrouter-lab-classifications', {}],
+  ['update-post-comment', { postId: 'p', commentId: 'c', hidden: true }],
+] as const)(
+  '%s stops both keys before the handler and admits sessions',
+  async (name, props) => {
+    for (const key of ['Key key-user', 'Key key-house']) {
+      const { handler, next } = await call(name, key, props)
+      expect(handler).not.toHaveBeenCalled()
+      expect(next).toHaveBeenCalledWith(expect.objectContaining({ code: 403 }))
+    }
+    const { handler, next } = await call(name, 'Bearer session', props)
+    expect(next).not.toHaveBeenCalled()
+    expect(handler).toHaveBeenCalledTimes(1)
+  }
+)
+
+it('requires a session before deleting the account', async () => {
+  const remove = (auth: string) =>
+    invoke('me/delete', deleteMe, auth, { username: 'user' })
+  for (const key of ['Key key-user', 'Key key-house']) {
+    expect(await remove(key)).toHaveBeenCalledWith(
+      expect.objectContaining({ code: 403 })
+    )
+  }
+  expect(updateUser).not.toHaveBeenCalled()
+  expect(updatePrivateUser).not.toHaveBeenCalled()
+  expect(await remove('Bearer session')).not.toHaveBeenCalled()
+  expect(updateUser).toHaveBeenCalledWith(
+    expect.anything(),
+    'admin',
+    expect.objectContaining({ userDeleted: true })
+  )
+})
+
+it('requires a session before reclaiming a device', async () => {
+  const register = (auth: string) =>
+    invoke('set-push-token', setPushToken, auth, { pushToken: 'device' })
+  for (const key of ['Key key-user', 'Key key-house']) {
+    expect(await register(key)).toHaveBeenCalledWith(
+      expect.objectContaining({ code: 403 })
+    )
+  }
+  expect(mockTx.none).not.toHaveBeenCalled()
+  expect(mockTx.one).not.toHaveBeenCalled()
+  expect(await register('Bearer session')).not.toHaveBeenCalled()
+  expect(mockTx.none).toHaveBeenCalledWith(
+    expect.stringContaining("data - 'pushToken'"),
+    ['admin', 'device']
+  )
+  expect(mockTx.one).toHaveBeenCalledWith(
+    expect.stringContaining("jsonb_build_object('pushToken'"),
+    ['device', 'admin']
+  )
+})
+
+it.each(['Key key-user', 'Key key-house', 'Bearer session'])(
+  'allows only clearing a push token on generic updates with %s',
+  async (authorization) => {
+    const update = (pushToken: string) =>
+      invoke('me/private/update', updatePrivate, authorization, { pushToken })
+    expect(await update('device-token')).toHaveBeenCalledWith(
+      expect.objectContaining({ code: 400 })
+    )
+    expect(updatePrivateUser).not.toHaveBeenCalled()
+    expect(await update('delete')).not.toHaveBeenCalled()
+    expect(updatePrivateUser).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.any(String),
+      { pushToken: 'removed' }
+    )
+  }
+)
 
 it("accepts an ordinary account's key", async () => {
   const authed = await lookup('Key key-user')

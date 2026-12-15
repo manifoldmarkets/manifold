@@ -223,7 +223,8 @@ export const handleCommentNotifications = async (
     contract,
     repliedUsers,
     mentionedUsers,
-    needsResponse
+    needsResponse,
+    !comment.isApi
   )
   return [...mentionedUsers, ...Object.keys(repliedUsers)]
 }

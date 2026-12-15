@@ -1,4 +1,10 @@
-import { APIError, authEndpoint, validate } from './helpers/endpoint'
+import {
+  APIError,
+  authEndpoint,
+  validate,
+  hasModeratorSession,
+  requireSignedInSession,
+} from './helpers/endpoint'
 import { getActiveUserBans } from './helpers/rate-limit'
 import { z } from 'zod'
 import {
@@ -14,8 +20,6 @@ import { isTVElectionBoardInput, TV_ELECTION_BOARD_ID } from 'common/tv'
 
 // tv_schedule.id is a serial integer; anything else is refused up front.
 const eventIdSchema = z.string().regex(/^\d{1,9}$/, 'Invalid TV event id')
-
-const canModerateTV = (userId: string) => isModId(userId) || isAdminId(userId)
 
 // What an edit or delete reports about the event it named. Both come from the
 // statement that did the write, with the event's row locked, so "it existed
@@ -73,7 +77,9 @@ export const settv = authEndpoint(async (req, auth) => {
 
   const { id, slug, streamId, source, title, startTime, endTime } = tvSettings
 
-  const isMod = canModerateTV(auth.uid)
+  if (tvSettings.isFeatured && (isModId(auth.uid) || isAdminId(auth.uid)))
+    requireSignedInSession(auth, 'feature a TV event')
+  const isMod = hasModeratorSession(auth)
   const isFeatured = isMod && tvSettings.isFeatured
 
   await throwIfCannotPost(pg, auth.uid)
@@ -157,7 +163,7 @@ export const deletetv = authEndpoint(async (req, auth) => {
     select
       exists (select 1 from target) as existed,
       exists (select 1 from written) as written`,
-    [id, canModerateTV(userId), userId]
+    [id, hasModeratorSession(auth), userId]
   )
   throwUnlessWritten(result)
 
