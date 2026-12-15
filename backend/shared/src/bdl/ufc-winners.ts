@@ -7,7 +7,7 @@ import { bdlHeadToHeadEventId, parseBdlEventId } from 'common/sports-ids'
 import { parseSportsKickoffMs } from 'common/sports-kickoff-interface'
 import type { ProviderOdds } from 'common/sports-provider'
 import { DAY_MS, MINUTE_MS } from 'common/util/time'
-import { log } from '../utils'
+import { createFailureTracker, isProviderAuthFailure } from '../ops-alerts'
 import { headToHeadFinal } from './entrant-markets'
 import type { createBdlClient } from '../balldontlie-client'
 import type {
@@ -146,6 +146,13 @@ const cancelled = (s: unknown) =>
   s === 'cancelled' ||
   s === 'withdrawn' ||
   s === 'abandoned'
+// A UFC card that keeps failing to read for the offers emails on the third
+// failure in a row, a refused key or plan at once. A results read's failure
+// is the participant watch's to count (entrant-result-watch.ts), once.
+const cardReadFailures = createFailureTracker({
+  label: '[sports-bdl] UFC card',
+  afterFailures: 3,
+})
 async function readCards<T>(
   ids: Iterable<number>,
   read: (cardId: number) => Promise<T[]>,
@@ -156,9 +163,14 @@ async function readCards<T>(
   for (const cardId of ids) {
     try {
       rows.push(...(await read(cardId)))
+      cardReadFailures.succeed(String(cardId))
     } catch (error) {
-      log.error('[sports-bdl] UFC card unavailable', { cardId })
       if (failOnError) throw error
+      cardReadFailures.fail(
+        String(cardId),
+        `[sports-bdl] UFC card ${cardId} unavailable: ${error}`,
+        { props: { cardId }, escalate: isProviderAuthFailure(error) }
+      )
     }
   }
   return rows

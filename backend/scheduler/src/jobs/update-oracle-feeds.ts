@@ -2,13 +2,15 @@ import { deliverPerpOrderEffects } from 'shared/perps/order-effects'
 import { settlePerpOrderBacklog } from 'shared/perps/engine'
 import {
   publishOracleObservation,
+  reportOracleFetchFailure,
   reportOracleTickFailure,
+  reportOracleTickSuccess,
 } from 'shared/perps/publish-oracle-observation'
 import { normalizeOraclePointBatch } from 'common/perps/oracle'
 import { MINUTE_MS } from 'common/util/time'
 
 import { insertOraclePrices } from 'shared/oracle'
-import { databaseOracleClock } from 'shared/oracle-clock'
+import { databaseOracleClock, isOracleClockError } from 'shared/oracle-clock'
 import {
   ORACLE_FEEDS,
   OracleFeedDef,
@@ -310,8 +312,14 @@ const tickOneFeed = async (
   feed: OracleFeedDef,
   isCurrent: () => boolean
 ) => {
-  // Observations are stamped on the clock that stamps pending orders.
+  // Observations are stamped on the clock that stamps pending orders. Its
+  // failure is the database's, not the provider's, even inside a fetch, and
+  // even when a sibling feed made the shared read (isOracleClockError).
   const clock = databaseOracleClock(pg)
+  // While a provider read (fetchLatest, fetchRecent) is in flight, and the
+  // newest point the feed had before it.
+  let fetching = false
+  let lastTs: number | null = null
   try {
     if (feed.fetchObservation) {
       const observation = await feed.fetchObservation(clock)
@@ -322,6 +330,7 @@ const tickOneFeed = async (
         observation,
         FAST_TICK_ORACLE_BOUNDS
       )
+      reportOracleTickSuccess(feed.id)
       return
     }
     const prevRow = await pg.oneOrNone<{ ts: string; price: number | string }>(
@@ -332,6 +341,7 @@ const tickOneFeed = async (
     const prev = prevRow
       ? { ts: new Date(prevRow.ts).getTime(), price: Number(prevRow.price) }
       : null
+    lastTs = prev?.ts ?? null
 
     let latest = prev
     if (feed.fetchRecent) {
@@ -341,7 +351,9 @@ const tickOneFeed = async (
       // block that finalized after its successor. Row growth is bounded by
       // the source's block cadence, not the tick rate, so shouldWrite's
       // dedupe isn't needed here.
+      fetching = true
       const points = await feed.fetchRecent()
+      fetching = false
       if (discardIfAbandoned(feed, isCurrent)) return
       const valid: { ts: number; price: number }[] = []
       for (const point of points) {
@@ -369,7 +381,9 @@ const tickOneFeed = async (
         }
       }
     } else if (feed.fetchLatest) {
+      fetching = true
       const point = await feed.fetchLatest(clock)
+      fetching = false
       if (discardIfAbandoned(feed, isCurrent)) return
       if (point) {
         const rejection = validateOraclePoint(feed, prev, point)
@@ -425,10 +439,44 @@ const tickOneFeed = async (
       latestPoint,
       FAST_TICK_ORACLE_BOUNDS
     )
+    reportOracleTickSuccess(feed.id)
   } catch (err) {
-    if (feed.fetchObservation)
-      reportOracleTickFailure(feed.id, err, FAST_TICK_ORACLE_BOUNDS)
+    // A provider read's failure: an ERROR (an email) once the feed has been
+    // failing for two minutes, or at once if its last point is already
+    // stale or the key was refused (see reportOracleFetchFailure). Anything
+    // else, the database clock included: an ERROR at once.
+    if (isOracleClockError(err))
+      log.error(`[oracle-feeds] ${feed.id}: tick failed — ${err}`)
+    else if (feed.fetchObservation)
+      reportOracleTickFailure(
+        feed.id,
+        err,
+        FAST_TICK_ORACLE_BOUNDS,
+        await isFeedStale(pg, feed)
+      )
+    else if (fetching)
+      reportOracleFetchFailure(
+        feed.id,
+        err,
+        lastTs === null || Date.now() - lastTs > feed.staleAfterMs
+      )
     else log.error(`[oracle-feeds] ${feed.id}: tick failed — ${err}`)
+  }
+}
+
+// Whether the feed's newest published point is past its staleAfterMs, or
+// there is none. One that can't be read counts as stale: the database is
+// failing too.
+const isFeedStale = async (pg: SupabaseDirectClient, feed: OracleFeedDef) => {
+  try {
+    const row = await pg.oneOrNone<{ ts: string }>(
+      `select ts from oracle_prices
+       where feed_id = $1 order by ts desc limit 1`,
+      [feed.id]
+    )
+    return !row || Date.now() - new Date(row.ts).getTime() > feed.staleAfterMs
+  } catch {
+    return true
   }
 }
 

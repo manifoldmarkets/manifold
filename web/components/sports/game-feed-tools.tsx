@@ -12,14 +12,16 @@ import clsx from 'clsx'
 import dayjs from 'dayjs'
 import { ReactNode, useEffect, useRef, useState } from 'react'
 
+import { EsportsChoice, EsportsSwitch } from './esports-switch'
+
 export type FeedFilter = 'all' | 'live' | 'liked' | 'mine'
 export type FeedView = 'cards' | 'compact'
 
 /**
  * The game board's search, filters and layout, small enough to sit at the end
  * of the tab row: a search icon that opens a field, one Filters button whose
- * popover holds what to show, the day and the sort, and the Cards / Compact
- * switch.
+ * popover holds what to show, the day, the sort and (on All sports) esports,
+ * that page's Esports button, and the Cards / Compact switch.
  */
 export function GameFeedTools(props: {
   query: string
@@ -42,8 +44,16 @@ export function GameFeedTools(props: {
   view: FeedView
   onView: (view: FeedView) => void
   onReset: () => void
+  /**
+   * All sports' Esports choice (useShowEsports), which gets two controls
+   * here: a button after Filters and a group inside it. It's saved on the
+   * device, not in the link, so it isn't counted on the Filters button and
+   * Reset leaves it alone.
+   */
+  esports?: EsportsChoice
 }) {
-  const { filters, filter, date, sort, showDates, sortDisabled } = props
+  const { filters, filter, date, sort, showDates, sortDisabled, esports } =
+    props
   const active =
     (filters.length > 1 && filter !== 'all' ? 1 : 0) +
     (showDates && date !== 'all' ? 1 : 0) +
@@ -140,6 +150,17 @@ export function GameFeedTools(props: {
                 { key: 'volume', label: 'Most traded' },
               ]}
             />
+            {esports && (
+              <ChipGroup
+                title="Esports"
+                value={esports.on ? 'show' : 'hide'}
+                onChange={(next) => esports.setOn(next === 'show', 'filters')}
+                options={[
+                  { key: 'show', label: 'Show' },
+                  { key: 'hide', label: 'Hide' },
+                ]}
+              />
+            )}
             {active > 0 && (
               <button
                 type="button"
@@ -152,6 +173,14 @@ export function GameFeedTools(props: {
           </div>
         </PopoverPanel>
       </Popover>
+      {esports && (
+        // A phone's open search field needs the room: the button steps aside
+        // for it, and Filters still has the choice.
+        <EsportsSwitch
+          {...esports}
+          className="max-sm:peer-data-[search-open]:hidden"
+        />
+      )}
       <ViewSwitch view={props.view} onView={props.onView} />
     </div>
   )
@@ -217,6 +246,68 @@ export function SearchToggle(props: {
     onQuery('')
     setOpen(false)
   }
+  // Whether a press is under way anywhere on the page, and whether the field
+  // is waiting for it to end before it folds.
+  const pressing = useRef(false)
+  const folding = useRef(false)
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const fold = () => {
+      const field = input.current
+      if (field && !field.value && document.activeElement !== field)
+        setOpen(false)
+    }
+    // Which pointer is pressing: another's move isn't its release.
+    let presser: number | undefined
+    const pointerDown = (event: globalThis.PointerEvent) => {
+      presser = event.pointerId
+    }
+    const down = () => {
+      pressing.current = true
+    }
+    // After the click the press ends in, so that lands first.
+    const end = () => {
+      pressing.current = false
+      if (!folding.current) return
+      folding.current = false
+      clearTimeout(timer)
+      timer = setTimeout(fold)
+    }
+    // A press doesn't always end in a mouseup: it can turn into a drag, open
+    // a context menu, or be let go in another window. And should none of
+    // those say so, that pointer's next move with no button down does.
+    const ends = ['mouseup', 'dragend', 'contextmenu']
+    const moved = (event: globalThis.PointerEvent) => {
+      if (
+        pressing.current &&
+        event.pointerId === presser &&
+        event.buttons === 0
+      )
+        end()
+    }
+    document.addEventListener('pointerdown', pointerDown, true)
+    document.addEventListener('mousedown', down, true)
+    document.addEventListener('pointermove', moved, true)
+    ends.forEach((type) => document.addEventListener(type, end, true))
+    window.addEventListener('blur', end)
+    return () => {
+      clearTimeout(timer)
+      document.removeEventListener('pointerdown', pointerDown, true)
+      document.removeEventListener('mousedown', down, true)
+      document.removeEventListener('pointermove', moved, true)
+      ends.forEach((type) => document.removeEventListener(type, end, true))
+      window.removeEventListener('blur', end)
+    }
+  }, [])
+  // Emptied and left, the field folds back. That moves whatever comes after
+  // it in the row, and a press on one of those takes the focus first. So the
+  // fold waits for the press to end: the control is still under the pointer
+  // when its click lands.
+  const leave = () => {
+    if (query) return
+    if (!pressing.current) return setOpen(false)
+    folding.current = true
+  }
   if (!open && !query)
     return (
       <button
@@ -230,7 +321,11 @@ export function SearchToggle(props: {
       </button>
     )
   return (
-    <div className="border-ink-200 bg-canvas-0 focus-within:border-primary-400 focus-within:ring-primary-200 flex h-9 w-[min(13rem,calc(100vw-15rem))] items-center gap-1.5 rounded-lg border pl-2 focus-within:ring-2">
+    // A peer, marked open, for what comes after it in a tight row to go by.
+    <div
+      data-search-open
+      className="border-ink-200 bg-canvas-0 focus-within:border-primary-400 focus-within:ring-primary-200 peer flex h-9 w-[min(13rem,calc(100vw-15rem))] items-center gap-1.5 rounded-lg border pl-2 focus-within:ring-2"
+    >
       <SearchIcon className="text-ink-400 h-3.5 w-3.5 shrink-0" />
       <input
         ref={input}
@@ -240,7 +335,7 @@ export function SearchToggle(props: {
         value={query}
         onChange={(event) => onQuery(event.target.value)}
         onKeyDown={(event) => event.key === 'Escape' && close()}
-        onBlur={() => !query && setOpen(false)}
+        onBlur={leave}
         className="placeholder:text-ink-400 w-full min-w-0 border-0 bg-transparent p-0 text-base focus:outline-none focus:ring-0 sm:text-sm"
       />
       <button

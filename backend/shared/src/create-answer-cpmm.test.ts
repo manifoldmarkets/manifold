@@ -573,6 +573,7 @@ describe('createAnswerCPMM', () => {
       balanceUpdates: [],
       updatedMakers: [],
       bulkUpdateLimitOrdersQuery: 'select 1',
+      fillsAsBets: [],
     } as Awaited<ReturnType<typeof updateMakers>>)
     mocked(insertBet).mockImplementation(async (bet) => ({
       insertedBet: { bet_id: bet.answerId } as Awaited<
