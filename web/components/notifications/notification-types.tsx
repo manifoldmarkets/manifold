@@ -27,7 +27,11 @@ import {
   MANIFOLD_USER_NAME,
   MANIFOLD_USER_USERNAME,
 } from 'common/user'
-import { formatMoney, formatMoneyUSD } from 'common/util/format'
+import {
+  formatMoney,
+  formatMoneyPrecise,
+  formatMoneyUSD,
+} from 'common/util/format'
 import { OFFER_MAX_DISCOUNT_PCT } from 'common/personalized-mana-offer'
 import { floatingEqual } from 'common/util/math'
 import { removeUndefinedProps } from 'common/util/object'
@@ -389,6 +393,7 @@ export function NotificationItem(props: {
     )
   } else if (
     reason === 'perp_liquidation' ||
+    reason === 'perp_funding_close' ||
     reason === 'perp_adl' ||
     reason === 'perp_order_failed'
   ) {
@@ -2682,9 +2687,7 @@ function MarketMovementNotification(props: {
   )
 }
 
-// Liquidation and ADL events from the perp engine. The backend composes the
-// full sentence in sourceText (margin lost / before→after notional); render
-// it verbatim so copy iterations stay a backend-only change.
+// Keep sourceText as the fallback for older notifications without exit data.
 function PerpEngineNotification(props: {
   notification: Notification
   highlighted: boolean
@@ -2692,8 +2695,31 @@ function PerpEngineNotification(props: {
   isChildOfGroup?: boolean
 }) {
   const { notification, isChildOfGroup, highlighted, setHighlighted } = props
-  const { sourceText, reason } = notification
+  const { sourceText, reason, sourceContractTitle, data } = notification
   const isLiquidation = reason === 'perp_liquidation'
+  const direction: unknown = data?.direction
+  const payout: unknown = data?.payout
+  const margin: unknown = data?.originalCostBasis
+  let message = sourceText
+  if (sourceContractTitle && (direction === 'long' || direction === 'short')) {
+    if (
+      reason === 'perp_funding_close' &&
+      typeof payout === 'number' &&
+      Number.isFinite(payout)
+    )
+      message = `Funding closed your ${direction} position in ${sourceContractTitle}: paid out ${formatMoneyPrecise(
+        payout
+      )}.`
+    if (
+      isLiquidation &&
+      data?.cause === 'funding' &&
+      typeof margin === 'number' &&
+      Number.isFinite(margin)
+    )
+      message = `Liquidated by funding. Your ${direction} position in ${sourceContractTitle} lost its ${formatMoneyPrecise(
+        margin
+      )} margin.`
+  }
   return (
     <NotificationFrame
       notification={notification}
@@ -2702,7 +2728,7 @@ function PerpEngineNotification(props: {
       setHighlighted={setHighlighted}
       icon={
         <div className="flex h-full w-full items-center justify-center">
-          {isLiquidation ? (
+          {isLiquidation || reason === 'perp_funding_close' ? (
             <FaBolt className="text-scarlet-500 h-6 w-6" />
           ) : (
             <FaScaleUnbalanced className="h-6 w-6 text-amber-500" />
@@ -2711,7 +2737,7 @@ function PerpEngineNotification(props: {
       }
       link={getSourceUrl(notification)}
     >
-      <div className="line-clamp-4">{sourceText}</div>
+      <div className="line-clamp-4">{message}</div>
     </NotificationFrame>
   )
 }

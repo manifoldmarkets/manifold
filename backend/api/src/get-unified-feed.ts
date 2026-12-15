@@ -439,6 +439,7 @@ async function fetchSiteActivity(
     join contracts c on c.id = pe.contract_id
     where pe.user_id is not null
       and pe.event_type in ('open', 'add', 'close')
+      and pe.data->>'reason' is distinct from 'funding'
       and pe.data->>'reason' is distinct from 'flip'
       and pe.data->>'reason' is distinct from 'resolve-market'
       and abs(pe.original_cost_basis_delta) >= $1

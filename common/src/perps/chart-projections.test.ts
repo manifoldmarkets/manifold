@@ -1,4 +1,10 @@
-import { applyFunding, computeFundingRate, getPositionValue } from './amm'
+import {
+  applyFunding,
+  applyNotionalFunding,
+  computeFundingRate,
+  getPositionValue,
+  openPosition,
+} from './amm'
 import {
   carryNeutralPath,
   clusterLiquidationBands,
@@ -527,5 +533,138 @@ describe('personalBreakEvenPath', () => {
         FUNDING_PERIOD_MS
       )
     ).toEqual([])
+  })
+})
+
+describe('funding basis projections', () => {
+  const period = FUNDING_PERIOD_MS
+  const position = {
+    direction: 'long' as const,
+    entryPrice: 50,
+    size: 1000,
+    costBasis: 100,
+    originalCostBasis: 100,
+  }
+  it('keeps the legacy margin projections bit for bit', () => {
+    expect(carryNeutralPath(100, 0.01, NOW, 2 * period)[1].value).toBe(
+      102.03040506070809
+    )
+    expect(
+      personalBreakEvenPath(position, 0.01, 200, 100, NOW, 2 * period, 2).map(
+        (p) => p.value
+      )
+    ).toEqual([50, 50.050505050505045, 50.1015202530354])
+    expect(
+      personalBreakEvenPath(
+        { ...position, direction: 'short' },
+        0.01,
+        200,
+        100,
+        NOW,
+        2 * period,
+        2,
+        period,
+        'margin'
+      ).map((p) => p.value)
+    ).toEqual([50, 50.09803921568627, 50.19415609381007])
+  })
+
+  it.each([0.01, -0.01, 0])(
+    'interpolates the notional carry hurdle at fractional periods at %s',
+    (rate) => {
+      const horizon = 2.5 * period
+      const carry = carryNeutralPath(50, rate, NOW, horizon, period, 'notional')
+      expect(carry[1].value).toBeCloseTo(50 / (1 - rate) ** 2.5, 12)
+      const path = personalBreakEvenPath(
+        position,
+        rate,
+        rate > 0 ? 20 : 10,
+        rate > 0 ? 10 : 20,
+        NOW,
+        horizon,
+        5,
+        period,
+        'notional'
+      )
+      expect(path[5]).toEqual(carry[1])
+    }
+  )
+
+  it.each([
+    ['long', 0.01, 20, 10],
+    ['short', -0.01, 10, 20],
+    ['long', -0.01, 10, 20],
+    ['short', 0.01, 20, 10],
+    // An externally supplied rate can also limit the receiver by payer units.
+    ['short', 0.01, 10, 20],
+  ] as const)(
+    'breaks even after funding the %s at each event mark at %s (%s vs %s units)',
+    (direction, rate, long, short) => {
+      const empty = { positions: [], pool: { L: 1000, S: 1000 } }
+      const first = openPosition(empty, 'l', 'c', 'long', 100, long / 2, 50)
+      let { state } = openPosition(
+        first.state,
+        's',
+        'c',
+        'short',
+        100,
+        short / 2,
+        50
+      )
+      const index = direction === 'long' ? 0 : 1
+      const held = state.positions[index]
+      const path = personalBreakEvenPath(
+        held,
+        rate,
+        long,
+        short,
+        NOW,
+        3 * period,
+        3,
+        period,
+        'notional'
+      )
+      expect(path).toHaveLength(4)
+      expect(path[0]).toEqual({ ts: NOW, value: 50 })
+      for (const point of path.slice(1)) {
+        state = applyNotionalFunding(state, rate, point.value).state
+        expect(
+          getPositionValue(state.positions[index], point.value)
+        ).toBeCloseTo(
+          held.originalCostBasis + (held.takerFeeCostBasis ?? 0),
+          10
+        )
+        if (Math.sign(rate) === Math.sign(long - short)) {
+          const carry = carryNeutralPath(
+            50,
+            rate,
+            NOW,
+            point.ts - NOW,
+            period,
+            'notional'
+          )
+          expect(point.value).toBeCloseTo(carry[1].value, 12)
+        }
+      }
+    }
+  )
+
+  it('includes historical funding and fees and stops at margin exhaustion', () => {
+    const path = personalBreakEvenPath(
+      { ...position, costBasis: 25, takerFeeCostBasis: 5 },
+      0.01,
+      20,
+      10,
+      NOW,
+      5 * period,
+      5,
+      period,
+      'notional'
+    )
+    expect(path.map((p) => p.value)).toEqual([
+      54,
+      54 * 0.99 ** -1,
+      54 * 0.99 ** -2,
+    ])
   })
 })

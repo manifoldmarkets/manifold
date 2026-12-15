@@ -214,6 +214,7 @@ const getVolumeAndCountSince = async (
          where ts >= millis_to_ts($1)
            and event_type in ('open', 'add', 'close')
            and data->>'reason' is distinct from 'resolve-market'
+           and data->>'reason' is distinct from 'funding'
            and contract_id = any($2)
        )
        select contract_id, sum(volume) as volume,

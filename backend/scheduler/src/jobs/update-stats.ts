@@ -344,6 +344,7 @@ export async function getDailyNewUsers(
               and e.ts >= u.created_time
               and e.ts <= u.created_time + interval '24 hours'
               and e.event_type in ('open', 'add', 'close')
+              and e.data->>'reason' is distinct from 'funding'
               and e.data->>'reason' is distinct from 'flip'
               and e.data->>'reason' is distinct from 'resolve-market'
           ) as bet_count_within_24h,
@@ -357,6 +358,7 @@ export async function getDailyNewUsers(
               and e.ts >= u.created_time
               and e.ts <= u.created_time + interval '24 hours'
               and e.event_type in ('open', 'add', 'close')
+              and e.data->>'reason' is distinct from 'funding'
               and e.data->>'reason' is distinct from 'flip'
               and e.data->>'reason' is distinct from 'resolve-market'
               and e.data->>'isApi' = 'true'
@@ -371,6 +373,7 @@ export async function getDailyNewUsers(
               and e.ts >= u.created_time
               and e.ts <= u.created_time + interval '24 hours'
               and e.event_type in ('open', 'add', 'close')
+              and e.data->>'reason' is distinct from 'funding'
               and e.data->>'reason' is distinct from 'flip'
               and e.data->>'reason' is distinct from 'resolve-market'
               and e.ts < $3
@@ -513,6 +516,7 @@ const REBUILD_ACTIVITY_DAY = `
       and e.ts < date_to_midnight_pt($2)
       and e.user_id is not null
       and e.event_type in ('open', 'add', 'close')
+      and e.data->>'reason' is distinct from 'funding'
       and e.data->>'reason' is distinct from 'flip'
       and e.data->>'reason' is distinct from 'resolve-market'
     group by e.user_id
@@ -708,7 +712,9 @@ export const updateActivityStats = async (
     throw new Error(
       `activity rollup covers ${daily.length} of ${windowDays.length} days ` +
         `in ${startWithBuffer}..${end}; refusing to compute trailing windows ` +
-        `over a gap (failed: [${failed.join(', ')}], out of time: [${skipped.join(', ')}])`
+        `over a gap (failed: [${failed.join(
+          ', '
+        )}], out of time: [${skipped.join(', ')}])`
     )
   }
   if (stale.length) {
@@ -1240,6 +1246,7 @@ async function calculateTopicDaus(
         and e.ts < date_to_midnight_pt($2)
         and e.user_id is not null
         and e.event_type in ('open', 'add', 'close')
+        and e.data->>'reason' is distinct from 'funding'
         and e.data->>'reason' is distinct from 'flip'
         and e.data->>'reason' is distinct from 'resolve-market'
       union

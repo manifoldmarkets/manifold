@@ -145,7 +145,7 @@ export const getUserCalibration: APIHandler<'get-user-calibration'> = async (
       // not contract_bets; their volume is the margin the user moved
       // (original cost basis), matching the engine's contract.volume
       // convention — user opens/adds/closes count (a flip is two legs),
-      // forced settlement (liquidation/ADL/resolution) does not.
+      // forced settlement (liquidation, ADL, funding or resolution) does not.
       pg.oneOrNone<{ total_volume: number }>(
         `
       SELECT
@@ -160,7 +160,8 @@ export const getUserCalibration: APIHandler<'get-user-calibration'> = async (
           WHERE user_id = $1
             AND (event_type IN ('open', 'add')
               OR (event_type = 'close'
-                AND data->>'reason' IS DISTINCT FROM 'resolve-market'))
+                AND data->>'reason' IS DISTINCT FROM 'resolve-market'
+                AND data->>'reason' IS DISTINCT FROM 'funding'))
         ), 0) as total_volume
       `,
         [userId]
@@ -233,7 +234,8 @@ export const getUserCalibration: APIHandler<'get-user-calibration'> = async (
                 AND contract_id = ANY($2)
                 AND (event_type IN ('open', 'add')
                   OR (event_type = 'close'
-                    AND data->>'reason' IS DISTINCT FROM 'resolve-market'))
+                    AND data->>'reason' IS DISTINCT FROM 'resolve-market'
+                    AND data->>'reason' IS DISTINCT FROM 'funding'))
               GROUP BY contract_id
             ) combined
             GROUP BY contract_id

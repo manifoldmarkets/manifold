@@ -32,10 +32,11 @@ import {
   fundingPeriodNoun,
   fundingPeriodUnit,
   getFundingPeriodMs,
-  getPerpFundingRate,
+  getPerpFundingBasis,
+  PerpFundingBasis,
 } from 'common/perps/funding'
+import { fundingAmount, previewPerpFunding } from 'common/perps/funding-display'
 import {
-  fundingPerPeriod,
   getPerpPositionTotalCost,
   getPerpProfitScenarios,
   PerpPnlPositionInput,
@@ -193,18 +194,6 @@ export const PerpBetPanel = (props: {
     effectiveLeverage,
   ])
   const liqPrice = preview.liqPrice
-  const fundingRate = getPerpFundingRate(contract)
-  // Signed mana per funding period for the position being configured
-  // (+ = earns). fundingPerPeriod mirrors applyFunding exactly — in
-  // particular the RECEIVING side earns the transfer re-based on its own
-  // pool (f·L/S), which at imbalanced pools is far more than rate × margin.
-  const fundingManaPerPeriod = fundingPerPeriod(
-    { direction, size: notional, costBasis: marginAmount, entryPrice: price },
-    price,
-    fundingRate,
-    contract.poolLong,
-    contract.poolShort
-  )
 
   const isAdd = openDirection === direction
   // Flipping: user holds a position in the opposite direction, and we'll
@@ -337,6 +326,13 @@ export const PerpBetPanel = (props: {
     takerFeeCostBasis: (heldForAdd?.takerFeeCostBasis ?? 0) + openFee,
     entryPrice: preview.entryPrice,
   }
+  const fundingBasis = getPerpFundingBasis(contract)
+  const { fundingRate, fundingMana: fundingManaPerPeriod } = previewPerpFunding(
+    contract,
+    myPosition ? { ...myPosition, contractId: contract.id } : null,
+    resultingPosition,
+    openFee
+  )
   // Price protection sent with the trade: the engine rejects rather than
   // charges if the authoritative fee exceeds this. The band is the DISPLAYED
   // fee plus PERP_FEE_SLIPPAGE_BPS of notional — see perpMaxFeeFor for why it
@@ -657,6 +653,7 @@ export const PerpBetPanel = (props: {
         liqPrice={liqPrice}
         priceDecimals={priceDecimals}
         marketFundingRate={fundingRate}
+        fundingBasis={fundingBasis}
         fundingManaPerPeriod={fundingManaPerPeriod}
         fundingPeriodMs={getFundingPeriodMs(contract)}
         isAddPreview={isAddPreview}
@@ -858,8 +855,8 @@ const StatsGrid = (props: {
   entryPrice: number
   liqPrice: number
   priceDecimals: number
-  // Market rate (positive = longs pay shorts), mirrors the Funding column in
-  // the overview header.
+  // Positive means longs pay. On notional markets this includes the trade.
+  fundingBasis: PerpFundingBasis
   marketFundingRate: number
   // Signed mana per funding period for this configuration (positive = the
   // user earns). Drives row color so a payer reads red, a receiver teal.
@@ -895,6 +892,7 @@ const StatsGrid = (props: {
     liqPrice,
     priceDecimals,
     marketFundingRate,
+    fundingBasis,
     fundingManaPerPeriod,
     fundingPeriodMs,
     isAddPreview,
@@ -940,13 +938,21 @@ const StatsGrid = (props: {
 
   const periodPct = marketFundingRate * 100
   // Dust from a near-balanced pool would otherwise read "-Ṁ0/hr".
-  const paysFunding = fundingManaPerPeriod <= -MONEY_PRECISE_DUST
-  const earnsFunding = fundingManaPerPeriod >= MONEY_PRECISE_DUST
+  const isNotional = fundingBasis === 'notional'
+  const paysFunding = isNotional
+    ? fundingManaPerPeriod < 0
+    : fundingManaPerPeriod <= -MONEY_PRECISE_DUST
+  const earnsFunding = isNotional
+    ? fundingManaPerPeriod > 0
+    : fundingManaPerPeriod >= MONEY_PRECISE_DUST
+  const amount = isNotional
+    ? fundingAmount(fundingManaPerPeriod)
+    : formatMoneyPrecise(Math.abs(fundingManaPerPeriod))
   const fundingValue = `${
     paysFunding ? '-' : earnsFunding ? '+' : ''
-  }${formatMoneyPrecise(Math.abs(fundingManaPerPeriod))}/${fundingPeriodUnit(
-    fundingPeriodMs
-  )} · ${periodPct >= 0 ? '+' : ''}${periodPct.toFixed(3)}%`
+  }${amount}/${fundingPeriodUnit(fundingPeriodMs)}${
+    isNotional ? '' : ` · ${periodPct >= 0 ? '+' : ''}${periodPct.toFixed(3)}%`
+  }`
 
   return (
     <Col className="bg-canvas-50 border-ink-200 gap-2 rounded-md border p-3 text-sm">
@@ -961,7 +967,9 @@ const StatsGrid = (props: {
         valueClass="text-scarlet-600"
       />
       <StatRow
-        label="Funding"
+        label={
+          isNotional ? 'Funding after trade' : 'Funding on margin after trade'
+        }
         value={fundingValue}
         valueClass={
           paysFunding
@@ -971,6 +979,22 @@ const StatsGrid = (props: {
             : undefined
         }
       />
+      {isNotional && (
+        <p className="text-ink-500 text-xs">
+          {marketFundingRate === 0 ? (
+            'The funding rate on position value is zero.'
+          ) : (
+            <>
+              {marketFundingRate > 0 ? 'Longs' : 'Shorts'} pay{' '}
+              {Math.abs(periodPct).toFixed(3)}% of position value per{' '}
+              {fundingPeriodNoun(fundingPeriodMs)}.{' '}
+              {earnsFunding
+                ? 'You earn up to this rate on your position value, added to your margin.'
+                : 'Funding comes out of your margin.'}
+            </>
+          )}
+        </p>
+      )}
       {/* feeDepthExhausted must force the block open: with base = 0 both
           fee components read zero exactly when the explanation for the
           disabled submit lives here. */}

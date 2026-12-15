@@ -177,16 +177,42 @@ export const getPerpOpenInterest = (positions: PerpPosition[]) => {
   }
 }
 
+type Exposure = Pick<PerpPosition, 'size' | 'entryPrice'>
+
+export const getPerpOpenUnits = (
+  positions: (Exposure & Pick<PerpPosition, 'direction'>)[]
+) => {
+  let long = 0
+  let short = 0
+  for (const p of positions) {
+    if (
+      !Number.isFinite(p.size) ||
+      p.size <= 0 ||
+      !Number.isFinite(p.entryPrice) ||
+      p.entryPrice <= 0
+    )
+      continue
+    const units = p.size / p.entryPrice
+    if (!Number.isFinite(units) || units <= 0) continue
+    if (p.direction === 'long') long += units
+    else short += units
+  }
+  return {
+    long: Number.isFinite(long) ? long : 0,
+    short: Number.isFinite(short) ? short : 0,
+  }
+}
+
+export const getPerpMarkNotional = (position: Exposure, price: number) =>
+  (position.size / position.entryPrice) * price
+
 /**
- * Funding rate for the period, from the two sides' OPEN INTEREST (notional).
+ * Funding rate for the period, from the two sides' exposure.
  *
- *   +ve means longs pay shorts (longs crowded);
- *   -ve means shorts pay longs (shorts crowded).
+ *   Positive rates charge longs. Negative rates charge shorts.
  *
- * Pass `getPerpOpenInterest(...)`, never the backing pools — see that
- * function for why the two disagree. The parameters are deliberately named
- * for the quantity rather than L/S: those names are what invited the pools
- * in the first place.
+ * Use entry open interest for margin funding and units for notional funding.
+ * Both sides share an oracle price, so it cancels in the notional ratio.
  *
  * A side with zero open interest yields a rate of zero: funding transfers
  * between the two sides' positions, so with nobody on one side there is no
@@ -315,6 +341,254 @@ export const applyFunding = (state: PerpState, fundingRate: number) => {
   })
 
   return { pool: { L: newL, S: newS }, positions: newPositions }
+}
+
+export type FundingClose = {
+  position: PerpPosition
+  charge: number
+  payout: number
+}
+
+type FundingChange = {
+  // The event needs the charged row even when a liquidation immediately follows.
+  position: PerpPosition
+  notional: number
+  // The rounded change to the stored margin is what reverse replay undoes.
+  costBasisDelta: number
+} & ({ charge: number } | { credit: number })
+
+/** Compare the remainder to one cent allowing only subtraction roundoff. */
+export const isFundingRemainderBelowMinimum = (
+  before: number,
+  charge: number
+) => {
+  const rounding = Math.min(
+    1e-6,
+    4 * Number.EPSILON * Math.max(Math.abs(before), Math.abs(charge))
+  )
+  return before - charge < PERP_MIN_REMAINDER_COST_BASIS - rounding
+}
+
+const withFundingMargin = (position: PerpPosition, costBasis: number) => {
+  const { direction, entryPrice, size } = position
+  const leverage = getLeverage(size, costBasis)
+  return {
+    ...position,
+    costBasis,
+    leverage,
+    // A charge can consume all margin at entry. The limiting liquidation
+    // price is the entry itself, even for a short whose leverage is now zero.
+    liquidationPrice:
+      costBasis === 0
+        ? entryPrice
+        : liquidationPrice(direction, entryPrice, leverage),
+  }
+}
+
+// A small reserve can be the difference of two much larger numbers. Bound
+// cancellation in the funding calculation while those operands are available.
+const fundingRoundingBudget = (state: PerpState, price: number) => {
+  const scale = state.positions.reduce(
+    (sum, p) =>
+      sum + p.size + p.costBasis + Math.abs(getUnrealizedEquity(p, price)),
+    0
+  )
+  if (!Number.isFinite(scale)) return 0
+  return (
+    2 * getPerpSolvencyDust(state, price) +
+    Math.min(1e-6, 4 * Number.EPSILON * scale)
+  )
+}
+
+const fundingPoolMinimum = (
+  side: PerpDirection,
+  projected: number,
+  next: PerpState,
+  prior: PerpState,
+  price: number
+) => {
+  const opposite = side === 'long' ? 'short' : 'long'
+  const reserve = calculateSideReserve(side, next, price)
+  const profit = calculateSideProfit(opposite, next, price)
+  const due = reserve + profit
+  // Keep a strictly covered book strictly covered even if subtracting
+  // reserve from the rounded sum would leave cover one ulp short.
+  const minimum =
+    due - reserve < profit &&
+    calculateAvailableCover(opposite, prior, price) >=
+      calculateSideProfit(opposite, prior, price)
+      ? due + Number.EPSILON * due
+      : due
+  const gap = minimum - projected
+  assertFiniteNumber('funding pool gap', gap)
+  if (gap > 0) {
+    const budget =
+      fundingRoundingBudget(prior, price) +
+      PERP_SOLVENCY_FACTOR_TOLERANCE *
+        calculateSideProfit(opposite, prior, price)
+    if (gap > budget)
+      throw new Error('funding pool shortfall exceeds rounding budget')
+  }
+  return minimum
+}
+
+// Settle against one escrow total. Raising either pool to its minimum
+// consumes the other side's surplus first. Only a shortfall across both
+// pools can reduce an exit payout.
+const reconcileFundingPools = (
+  prior: PerpState,
+  positions: PerpPosition[],
+  payer: PerpDirection,
+  payerDebit: number,
+  closed: FundingClose[],
+  price: number
+) => {
+  const { L, S } = prior.pool
+  const next = { pool: prior.pool, positions }
+  const receiver = payer === 'long' ? 'short' : 'long'
+  const afterPayouts = (exits: FundingClose[]) =>
+    L + S - exits.reduce((sum, exit) => sum + exit.payout, 0)
+  const target = afterPayouts(closed)
+  const projected = (payer === 'long' ? L : S) - payerDebit
+  const payerMin = fundingPoolMinimum(payer, projected, next, prior, price)
+  const receiverMin = fundingPoolMinimum(
+    receiver,
+    target - projected,
+    next,
+    prior,
+    price
+  )
+  const trim = payerMin + receiverMin - target
+  const exits = trimSettlements(closed, payer, trim)
+  const total = exits === closed ? target : afterPayouts(exits)
+
+  let paying = Math.max(payerMin, Math.min(projected, total - receiverMin))
+  let receiving = Math.max(receiverMin, total - paying)
+  // Subtracting the larger pool from escrow is exact (within a factor
+  // of two). If it rounded up at the smaller pool's expense, round it
+  // down out of surplus first. With no surplus or payouts left, the
+  // final solvency check decides whether the residual is tolerable.
+  if (paying + receiving !== total) {
+    const balanceLarger = (
+      large: number,
+      minimum: number,
+      otherMinimum: number
+    ) => {
+      const adjusted =
+        total - large < otherMinimum
+          ? Math.max(minimum, large - Number.EPSILON * large)
+          : large
+      return Math.min(total, adjusted)
+    }
+    if (paying >= receiving) {
+      paying = balanceLarger(paying, payerMin, receiverMin)
+      receiving = total - paying
+    } else {
+      receiving = balanceLarger(receiving, receiverMin, payerMin)
+      paying = total - receiving
+    }
+  }
+  const pool =
+    payer === 'long' ? { L: paying, S: receiving } : { L: receiving, S: paying }
+  return { pool, closed: exits }
+}
+
+/**
+ * Funding on mark notional leaves units and unrealized profit unchanged.
+ * A charge releases the same amount of refundable reserve on the paying
+ * side. A profitable exit instead releases all its margin and the opposing
+ * pool's obligation to pay its profit. The receiving pool gets all charges,
+ * including those withheld from exits. Receivers earn the rate on their
+ * own mark notional, scaled down together if collections fall short.
+ * Any excess stays in that pool as house surplus against opposing profits.
+ */
+export const applyNotionalFunding = (
+  state: PerpState,
+  fundingRate: number,
+  price: number
+) => {
+  const changes: FundingChange[] = []
+  const liquidated: PerpPosition[] = []
+  const closed: FundingClose[] = []
+  const units = getPerpOpenUnits(state.positions)
+  if (fundingRate === 0 || units.long === 0 || units.short === 0)
+    return {
+      state,
+      changes,
+      liquidated,
+      closed,
+      poolLongDelta: 0,
+      poolShortDelta: 0,
+    }
+
+  const payer = fundingRate > 0 ? 'long' : 'short'
+  const receiver = payer === 'long' ? 'short' : 'long'
+  let totalCharge = 0
+  let payerDebit = 0
+  const charged = state.positions.flatMap((p) => {
+    if (p.size <= 0 || p.direction !== payer) return [p]
+    const notional = getPerpMarkNotional(p, price)
+    const profit = getUnrealizedEquity(p, price)
+    const value = getPositionValue(p, price)
+    assertFiniteNumber('mark notional', notional)
+    assertFiniteNumber('position value', value)
+    const charge = Math.min(Math.abs(fundingRate) * notional, value)
+    totalCharge += charge
+    const margin = p.costBasis - charge
+    if (profit > 0 && isFundingRemainderBelowMinimum(p.costBasis, charge)) {
+      closed.push({ position: p, charge, payout: value - charge })
+      payerDebit += p.costBasis
+      return []
+    }
+
+    payerDebit += charge
+    const position = withFundingMargin(p, margin)
+    const costBasisDelta = position.costBasis - p.costBasis
+    if (costBasisDelta !== 0)
+      changes.push({ position, notional, charge, costBasisDelta })
+    // A profitable payer still here has at least the minimum margin, and
+    // value exceeds margin. Only a flat or losing payer can forfeit dust.
+    if (profit <= 0 && isFundingRemainderBelowMinimum(value, charge)) {
+      liquidated.push(position)
+      return [{ ...position, size: 0, costBasis: 0, leverage: 0 }]
+    }
+    return [position]
+  })
+  assertFiniteNumber('total funding', totalCharge)
+  const positions = charged.map((p) => {
+    if (p.size <= 0 || p.direction !== receiver) return p
+    const notional = getPerpMarkNotional(p, price)
+    assertFiniteNumber('mark notional', notional)
+    // Taking the unit ratio first avoids overflowing D × notional when
+    // payers have too little equity to cover the full rate.
+    const credit = Math.min(
+      Math.abs(fundingRate) * notional,
+      totalCharge * (p.size / p.entryPrice / units[receiver])
+    )
+    const position = withFundingMargin(p, p.costBasis + credit)
+    const costBasisDelta = position.costBasis - p.costBasis
+    if (costBasisDelta !== 0)
+      changes.push({ position, notional, credit, costBasisDelta })
+    return position
+  })
+
+  const { L, S } = state.pool
+  const { pool, closed: exits } = reconcileFundingPools(
+    state,
+    positions,
+    payer,
+    payerDebit,
+    closed,
+    price
+  )
+  return {
+    state: { pool, positions },
+    changes,
+    liquidated,
+    closed: exits,
+    poolLongDelta: pool.L - L,
+    poolShortDelta: pool.S - S,
+  }
 }
 
 // -------- liquidation & ADL --------
@@ -525,8 +799,8 @@ export const applyADL = (state: PerpState, price: number) => {
 }
 
 /** Takes `trim` off `side`'s settlements, the largest first. */
-const trimSettlements = (
-  settled: AdlSettlement[],
+const trimSettlements = <T extends AdlSettlement>(
+  settled: T[],
   side: PerpDirection,
   trim: number
 ) => {
@@ -1406,4 +1680,27 @@ export const applyFundingWithSolvency = (
 
   assertPerpStateSolvent(corrected.state, price)
   return { ...corrected, fundedState: funded }
+}
+
+export const applyNotionalFundingWithSolvency = (
+  state: PerpState,
+  fundingRate: number,
+  price: number
+) => {
+  assertFiniteNumber('funding rate', fundingRate)
+  if (Math.abs(fundingRate) >= 1)
+    throw new Error('absolute funding rate must be below 1')
+  assertPerpStateSolvent(state, price)
+  const funded = applyNotionalFunding(state, fundingRate, price)
+  // Fixed units preserve unrealized profit. A strict ADL pass here would
+  // settle positions over rounding dust already accepted by both checks.
+  assertPerpStateSolvent(funded.state, price)
+  return {
+    ...funded,
+    fundedState: funded.state,
+    adlFactorLong: 1,
+    adlFactorShort: 1,
+    crossSideTransfer: 0,
+    settled: [],
+  }
 }

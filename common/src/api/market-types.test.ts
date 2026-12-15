@@ -109,6 +109,16 @@ describe('createPerpSchema', () => {
     subsidyShort: 100,
   }
 
+  it('allows either funding basis or the legacy default', () => {
+    for (const fundingBasis of [undefined, 'margin', 'notional'])
+      expect(
+        createPerpSchema.safeParse({ ...validPerp, fundingBasis }).success
+      ).toBe(true)
+    expect(
+      createPerpSchema.safeParse({ ...validPerp, fundingBasis: 'pool' }).success
+    ).toBe(false)
+  })
+
   it('requires the per-period funding cap to be strictly below one', () => {
     expect(
       createPerpSchema.safeParse({
@@ -278,6 +288,15 @@ describe('toLiteMarket', () => {
       poolLong: 0,
       poolShort: 0,
       fundingRate: 0.001,
+      fundingBasis: 'notional',
+      fundingBasisTime: 1_700_000_070_000,
+      fundingBasisChanges: [{ time: 1_700_000_070_000, basis: 'notional' }],
+      fundingPeriodMs: 86_400_000,
+      perpConfigRevision: 2,
+      maxFundingRate: 0.002,
+      fundingSensitivity: 2,
+      openUnitsLong: 0,
+      openUnitsShort: 0,
       lastFundingTime: 1_700_000_080_000,
       maxLeverage: 10,
       takerFeeBps: 12,
@@ -298,6 +317,15 @@ describe('toLiteMarket', () => {
         poolLong: 0,
         poolShort: 0,
         fundingRate: 0.001,
+        fundingBasis: 'notional',
+        fundingBasisTime: 1_700_000_070_000,
+        fundingBasisChanges: contract.fundingBasisChanges,
+        fundingPeriodMs: 86_400_000,
+        perpConfigRevision: 2,
+        maxFundingRate: 0.002,
+        fundingSensitivity: 2,
+        openUnitsLong: 0,
+        openUnitsShort: 0,
         lastFundingTime: 1_700_000_080_000,
         takerFeeBps: 12,
         takerFeeImpact: 90,
@@ -433,13 +461,18 @@ describe('update-perp-config props', () => {
   )._def.schema.shape
   // Optimistic checks of what the operator reviewed. They change nothing, so
   // a request carrying only these must still count as "nothing to update".
-  const previewFields = ['expectedConfig', 'expectedManagerId']
+  const previewFields = [
+    'expectedConfig',
+    'expectedConfigRevision',
+    'expectedManagerId',
+  ]
   const tunableFields = Object.keys(shape).filter(
     (k) => k !== 'contractId' && !previewFields.includes(k)
   )
 
   it('enumerates the tunable fields, so the loop below cannot pass vacuously', () => {
     expect(tunableFields.sort()).toEqual([
+      'fundingBasis',
       'fundingSensitivity',
       'maxFundingRate',
       'maxLeverage',
@@ -455,7 +488,8 @@ describe('update-perp-config props', () => {
   })
 
   it('accepts each tunable field on its own', () => {
-    const sample: Record<string, number> = {
+    const sample: Record<string, number | string> = {
+      fundingBasis: 'margin',
       maxLeverage: 10,
       maxFundingRate: 0.02,
       fundingSensitivity: 5,
@@ -480,10 +514,24 @@ describe('update-perp-config props', () => {
       props.safeParse({
         contractId: 'c1',
         expectedConfig: { maxLeverage: 10 },
+        expectedConfigRevision: 0,
         expectedManagerId: 'u1',
       }).success
     ).toBe(false)
   })
+
+  it.each([-1, 1.5, Infinity, Number.MAX_SAFE_INTEGER + 1])(
+    'rejects invalid config revision %s',
+    (expectedConfigRevision) => {
+      expect(
+        props.safeParse({
+          contractId: 'c1',
+          maxLeverage: 5,
+          expectedConfigRevision,
+        }).success
+      ).toBe(false)
+    }
+  )
 
   it('rejects an out-of-bounds takerFeeImpact at the schema', () => {
     expect(

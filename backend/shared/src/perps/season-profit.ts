@@ -83,16 +83,15 @@ const loadPositions = (
   )
 
 // Hourly funding is most of a season's events: every open position gets one
-// row an hour. Funding scales a position's size and cost basis by one common
-// factor and never touches its entry price, so a run of funding rows with no
+// row an hour. Both funding bases preserve entry price, so a run with no
 // other event of that user on that contract between them replays exactly as
 // one row carrying their summed deltas. Collapse each run in SQL rather than
 // ship ~720 rows per position per season to Node on every 15-minute run; the
 // window carries no jsonb, which is fetched only for the rows returned.
 //
-// The sums are same-signed in exact arithmetic; if rounding ever leaves a
-// net-zero run with opposite signs, that run falls back to its individual
-// rows, so the replay's own funding checks see exactly what they always did.
+// Notional funding leaves size unchanged. A basis switch or rounding can
+// leave a nonzero size change with a conflicting margin change. Replay
+// those runs individually so each event still passes its own sign check.
 const loadSeasonEvents = (
   tx: SupabaseTransaction,
   contractIds: string[],
@@ -139,7 +138,7 @@ const loadSeasonEvents = (
             r.original_cost_basis_delta, w.direction, w.leverage, null
        from runs r
        join windowed w on w.id = r.id
-      where sign(r.size_delta) = sign(r.cost_basis_delta)
+      where r.size_delta = 0 or sign(r.size_delta) = sign(r.cost_basis_delta)
      union all
      select w.id, w.contract_id, w.user_id, w.event_type, w.applied_ts, w.ts,
             w.oracle_price, w.size_delta, w.cost_basis_delta,
@@ -152,6 +151,7 @@ const loadSeasonEvents = (
         and w.after_end = r.after_end
         and w.direction is not distinct from r.direction
       where w.event_type = 'funding'
+        and r.size_delta <> 0
         and sign(r.size_delta) <> sign(r.cost_basis_delta)`,
     [
       contractIds,

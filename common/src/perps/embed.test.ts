@@ -42,6 +42,15 @@ describe('getPerpEmbedSummary', () => {
     )
   })
 
+  it('follows units when they disagree with entry exposure on a notional market', () => {
+    const contract = getContract({
+      fundingBasis: 'notional',
+      openUnitsLong: 1,
+      openUnitsShort: 2,
+    })
+    expect(getPerpEmbedSummary(contract, NOW).funding?.payer).toBe('shorts')
+  })
+
   it('uses the contract funding period when annualizing', () => {
     const summary = getPerpEmbedSummary(
       getContract({ fundingPeriodMs: DAY_MS }),

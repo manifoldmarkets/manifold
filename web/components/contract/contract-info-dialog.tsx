@@ -28,14 +28,21 @@ import {
   fundingPeriodNoun,
   fundingPeriodUnit,
   getFundingPeriodMs,
+  getPerpFundingBasis,
   getPerpFundingRate,
 } from 'common/perps/funding'
+import {
+  fundingBasisLabel,
+  fundingDirectionLabel,
+  notionalReceiverExplanation,
+} from 'common/perps/funding-display'
 import {
   formatFeePct,
   formatFeePctApprox,
   inferPriceDecimals,
   perpFeeScheduleSummary,
 } from 'common/perps/format'
+import { getPerpConfigRevision } from 'common/perps/management'
 import { UNRANKED_GROUP_ID } from 'common/supabase/groups'
 import { BETTORS, User } from 'common/user'
 import { formatNumber, formatWithCommas } from 'common/util/format'
@@ -667,13 +674,13 @@ function PerpStatsRows(props: { contract: PerpContract }) {
       ? Number(contract.resolvedOraclePrice ?? contract.oraclePrice)
       : Number(contract.oraclePrice)
   const fundingRate = getPerpFundingRate(contract)
+  const basis = getPerpFundingBasis(contract)
+  const basisLabel = fundingBasisLabel(basis)
+  // Discard draft inputs when a new set of rules arrives, so typed values
+  // can never be submitted against a revision the editor didn't review.
+  const revision = getPerpConfigRevision(contract)
   const fundingPeriodMs = getFundingPeriodMs(contract)
-  const fundingDirection =
-    fundingRate > 0
-      ? 'longs pay shorts'
-      : fundingRate < 0
-      ? 'shorts pay longs'
-      : 'balanced'
+  const fundingDirection = fundingDirectionLabel(fundingRate, basis)
   const fundingDisplay = Number.isFinite(fundingRate)
     ? `${fundingRate > 0 ? '+' : ''}${(fundingRate * 100).toFixed(
         3
@@ -719,7 +726,7 @@ function PerpStatsRows(props: { contract: PerpContract }) {
         </td>
         <td>
           {canEdit ? (
-            <MaxLeverageInput contract={contract} />
+            <MaxLeverageInput key={revision} contract={contract} />
           ) : Number.isFinite(contract.maxLeverage) ? (
             `${formatLeverage(contract.maxLeverage)}×`
           ) : (
@@ -727,17 +734,26 @@ function PerpStatsRows(props: { contract: PerpContract }) {
           )}
         </td>
       </tr>
+      <tr>
+        <td>Funding charged on</td>
+        <td>{basis === 'notional' ? 'Position value' : 'Margin'}</td>
+      </tr>
       <tr className={clsx(canEdit && 'bg-purple-500/30')}>
         <td className={clsx(canEdit && MOD_ACTION_TEXT_CLASS)}>
           {canEdit && (
             <ModActionBadge admin className="mr-1 inline align-middle" />
           )}
           Max funding rate{' '}
-          <InfoTooltip text="Per-period cap on the funding haircut at full pool imbalance" />
+          <InfoTooltip
+            text={`The most the crowded side pays each period as a share of ${basisLabel}.`}
+          />
         </td>
         <td>
           {canEdit ? (
-            <MaxFundingRateInput contract={contract} />
+            <MaxFundingRateInput
+              key={`${revision}-${basis}`}
+              contract={contract}
+            />
           ) : (
             <MaxFundingRateDisplay
               maxFundingRate={contract.maxFundingRate}
@@ -756,7 +772,7 @@ function PerpStatsRows(props: { contract: PerpContract }) {
         </td>
         <td>
           {canEdit ? (
-            <TakerFeeBpsInput contract={contract} />
+            <TakerFeeBpsInput key={revision} contract={contract} />
           ) : (
             <span className="tabular-nums">
               {formatFeePct(takerFeeBps)} to open
@@ -774,7 +790,7 @@ function PerpStatsRows(props: { contract: PerpContract }) {
         </td>
         <td>
           {canEdit ? (
-            <TakerFeeApiBpsInput contract={contract} />
+            <TakerFeeApiBpsInput key={revision} contract={contract} />
           ) : (
             <span className="tabular-nums">
               {formatFeePct(fees.apiBps)} to open
@@ -798,7 +814,7 @@ function PerpStatsRows(props: { contract: PerpContract }) {
         </td>
         <td>
           {canEdit ? (
-            <TakerFeeImpactInput contract={contract} />
+            <TakerFeeImpactInput key={revision} contract={contract} />
           ) : (
             // The Table is `table-fixed ... sm:whitespace-nowrap`, so this
             // cell must opt back into wrapping (`!` beats the sm: variant) or
@@ -821,7 +837,11 @@ function PerpStatsRows(props: { contract: PerpContract }) {
       <tr>
         <td>
           Current funding{' '}
-          <InfoTooltip text="The crowded side pays this fraction of margin to the other side each funding period" />
+          <InfoTooltip
+            text={`The crowded side pays this share of ${basisLabel} each funding period.${
+              basis === 'notional' ? ` ${notionalReceiverExplanation}` : ''
+            }`}
+          />
         </td>
         <td>
           {fundingDisplay}{' '}
@@ -978,6 +998,7 @@ function MaxLeverageInput(props: { contract: PerpContract }) {
     try {
       const res = await api('update-perp-config', {
         contractId: contract.id,
+        expectedConfigRevision: getPerpConfigRevision(contract),
         maxLeverage: parsed,
       })
       setJustSaved(res.maxLeverage)
@@ -1044,6 +1065,7 @@ function TakerFeeBpsInput(props: { contract: PerpContract }) {
     try {
       const res = await api('update-perp-config', {
         contractId: contract.id,
+        expectedConfigRevision: getPerpConfigRevision(contract),
         takerFeeBps: parsed,
       })
       setJustSaved(res.takerFeeBps)
@@ -1120,6 +1142,7 @@ function TakerFeeApiBpsInput(props: { contract: PerpContract }) {
     try {
       const res = await api('update-perp-config', {
         contractId: contract.id,
+        expectedConfigRevision: getPerpConfigRevision(contract),
         takerFeeApiBps: parsed,
       })
       // The echo is the effective rate, so a submitted value the base
@@ -1216,6 +1239,7 @@ function TakerFeeImpactInput(props: { contract: PerpContract }) {
     try {
       const res = await api('update-perp-config', {
         contractId: contract.id,
+        expectedConfigRevision: getPerpConfigRevision(contract),
         takerFeeImpact: parsed,
       })
       setJustSaved({ saved: res.takerFeeImpact, baseline: stored })
@@ -1291,6 +1315,7 @@ function TakerFeeImpactInput(props: { contract: PerpContract }) {
 // funding event; must stay under 100% or funding fail-closes entirely.
 function MaxFundingRateInput(props: { contract: PerpContract }) {
   const { contract } = props
+  const basis = getPerpFundingBasis(contract)
   const fundingPeriodMs = getFundingPeriodMs(contract)
   const [input, setInput] = useState('')
   const [saving, setSaving] = useState(false)
@@ -1309,14 +1334,21 @@ function MaxFundingRateInput(props: { contract: PerpContract }) {
     try {
       const res = await api('update-perp-config', {
         contractId: contract.id,
+        expectedConfigRevision: getPerpConfigRevision(contract),
         maxFundingRate: parsed,
+        expectedConfig: {
+          fundingBasis: basis,
+          maxFundingRate: contract.maxFundingRate,
+        },
       })
       setJustSaved(res.maxFundingRate)
       setInput('')
       toast.success(
         `Max funding rate is now ${(res.maxFundingRate * 100).toFixed(
           4
-        )}% / ${fundingPeriodNoun(fundingPeriodMs)}`
+        )}% of ${fundingBasisLabel(basis)} per ${fundingPeriodNoun(
+          fundingPeriodMs
+        )}`
       )
     } catch (err) {
       toast.error(
@@ -1329,11 +1361,11 @@ function MaxFundingRateInput(props: { contract: PerpContract }) {
 
   return (
     <Row className="flex-wrap items-center gap-1.5">
-      <span className="tabular-nums">
+      <span className="!whitespace-normal tabular-nums">
         {Number.isFinite(current)
           ? `${(current * 100).toFixed(4)}%/${fundingPeriodUnit(
               fundingPeriodMs
-            )}`
+            )} of ${fundingBasisLabel(basis)}`
           : '—'}
       </span>
       <input
@@ -1344,6 +1376,9 @@ function MaxFundingRateInput(props: { contract: PerpContract }) {
         value={input}
         disabled={saving}
         placeholder="New %"
+        aria-label={`Funding cap as a percentage of ${fundingBasisLabel(
+          basis
+        )} per ${fundingPeriodNoun(fundingPeriodMs)}`}
         onChange={(e) => setInput(e.target.value)}
         onKeyDown={(e) => {
           if (e.key === 'Enter') submit()

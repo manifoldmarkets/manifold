@@ -26,6 +26,7 @@ export async function getPerpTradeCount(
       .select('*', { head: true, count: 'exact' })
       .eq('contract_id', contractId)
       .neq('event_type', 'funding')
+      .or('data->>reason.is.null,data->>reason.neq.funding')
       .not('user_id', 'is', null)
   )
   return count
