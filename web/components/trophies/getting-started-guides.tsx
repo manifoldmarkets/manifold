@@ -5,10 +5,12 @@ import {
 } from '@headlessui/react'
 import { CheckCircleIcon, ChevronDownIcon } from '@heroicons/react/solid'
 import Link from 'next/link'
+import { useEffect, useRef } from 'react'
 
 import { LEARN_STEPS, LEARN_STEPS_ENABLED, LearnStep } from 'common/onboarding'
 import { isStarterTrophy, TROPHY_DEFINITIONS } from 'common/trophies'
 import { usePrivateUser } from 'web/hooks/use-user'
+import { TrophyCtaButton } from './trophy-cta-button'
 import { TrophyHowTo } from './trophy-how-to'
 
 const actions: Record<LearnStep, { title: string; text: string }> = {
@@ -24,13 +26,23 @@ const actions: Record<LearnStep, { title: string; text: string }> = {
 
 export function GettingStartedGuides() {
   const account = usePrivateUser()
+  const section = useRef<HTMLElement>(null)
+  useEffect(() => {
+    // The tab loads after the router tries to scroll to the fragment.
+    if (window.location.hash === '#getting-started')
+      section.current?.scrollIntoView({ block: 'start' })
+  }, [account?.id])
   if (!LEARN_STEPS_ENABLED || !account) return null
   const done = LEARN_STEPS.filter((step) => account.learnSteps?.includes(step))
   return (
-    <section className="border-ink-200 rounded-xl border px-4 py-3">
+    <section
+      ref={section}
+      id="getting-started"
+      className="border-ink-200 scroll-mt-16 rounded-xl border px-4 py-3"
+    >
       <h2 className="flex items-center justify-between gap-2 font-semibold">
-        Getting Started
-        <span className="text-ink-600 text-sm font-normal">
+        Getting Started guides
+        <span className="text-ink-600 shrink-0 text-sm font-normal">
           {done.length}/{LEARN_STEPS.length} explored
         </span>
       </h2>
@@ -39,7 +51,7 @@ export function GettingStartedGuides() {
           <div key={step} className="py-3">
             <Link
               href={'/home#' + step}
-              className="text-primary-600 flex items-center gap-2 font-medium hover:underline"
+              className="text-primary-600 flex min-h-[44px] items-center gap-2 font-medium hover:underline"
             >
               {done.includes(step) && (
                 <CheckCircleIcon
@@ -53,7 +65,7 @@ export function GettingStartedGuides() {
           </div>
         ))}
         <Disclosure as="div">
-          <DisclosureButton className="text-ink-800 group flex w-full items-center justify-between pt-3 font-semibold">
+          <DisclosureButton className="text-ink-800 group flex min-h-[44px] w-full items-center justify-between pt-2 font-semibold">
             Browse all how-tos
             <ChevronDownIcon className="h-5 w-5 group-data-[open]:rotate-180" />
           </DisclosureButton>
@@ -66,15 +78,16 @@ export function GettingStartedGuides() {
                 </DisclosureButton>
                 <DisclosurePanel className="text-ink-700 space-y-2 pb-3 text-sm">
                   <p>{def.howTo ?? def.description}</p>
-                  <TrophyHowTo trophyId={def.id} />
-                  {def.link && (
-                    <Link
-                      className="text-primary-600 inline-block font-medium hover:underline"
-                      href={def.link.href}
-                    >
-                      {def.link.text}
-                    </Link>
-                  )}
+                  {def.about && <p>{def.about}</p>}
+                  <TrophyHowTo
+                    trophyId={def.id}
+                    source="getting started guides"
+                  />
+                  <TrophyCtaButton
+                    definition={def}
+                    source="getting started guides"
+                    className="min-h-[44px] w-full"
+                  />
                 </DisclosurePanel>
               </Disclosure>
             ))}

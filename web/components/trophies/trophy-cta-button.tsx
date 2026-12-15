@@ -17,7 +17,7 @@ import { FollowTopicsModal } from './follow-topics-modal'
 // a phone browser goes to its app store and a computer gets the QR code.
 export function TrophyCtaButton(props: {
   definition: TrophyDefinition
-  source: 'next trophy' | 'trophy modal'
+  source: 'next trophy' | 'trophy modal' | 'getting started guides'
   size?: SizeType
   className?: string
   // Opens a topic picker the caller keeps open, when this button can unmount
