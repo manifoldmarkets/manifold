@@ -3,7 +3,7 @@ import { readFileSync } from 'fs'
 import { resolve } from 'path'
 import * as pgPromise from 'pg-promise'
 
-import { Bet, LimitBet } from 'common/bet'
+import { Bet } from 'common/bet'
 import { Contract } from 'common/contract'
 import { topicRotation } from 'common/daily-topic'
 import { getPacificDayPeriod, QUEST_DETAILS } from 'common/quest'
@@ -221,20 +221,12 @@ it('checks account standing again under the payout lock', async () => {
   expect(runTxnOutsideBetQueue).not.toHaveBeenCalled()
 })
 
-it('counts a resting order only on the day of its qualifying fill', async () => {
-  const order = {
-    ...buy,
-    amount: 0,
-    shares: 0,
-    createdTime: day.periodStart - 1,
-  } as LimitBet
-  await completeDailyTopicQuest(market, user, [order])
+it('ignores unfilled orders and other users’ fills even for an eligible taker', async () => {
+  await completeDailyTopicQuest(market, user, [
+    { ...buy, amount: 0, shares: 0 },
+    { ...buy, userId: 'resting-maker' },
+  ])
+  await completeDailyTopicQuest(market, user, [{ ...buy, isApi: true }])
   expect(runTxnOutsideBetQueue).not.toHaveBeenCalled()
-  await completeDailyTopicQuest(
-    market,
-    user,
-    [],
-    [{ bet: order, amount: 10, shares: 14, timestamp: buy.createdTime }]
-  )
-  expect(await getDailyTopicStatus(user.id)).toMatchObject({ complete: true })
+  expect(await getDailyTopicStatus(user.id)).toMatchObject({ complete: false })
 })

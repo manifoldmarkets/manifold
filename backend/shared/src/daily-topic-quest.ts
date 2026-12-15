@@ -1,6 +1,4 @@
-import { uniqBy } from 'lodash'
-
-import { Bet, maker } from 'common/bet'
+import { Bet } from 'common/bet'
 import {
   Contract,
   isMultiCpmmMechanism,
@@ -109,67 +107,45 @@ export const isOpenTopicMarket = (c: Contract, at: number) =>
   (c.closeTime === undefined ||
     (Number.isFinite(c.closeTime) && c.closeTime > at))
 
-// The server supplies the pre-trade contract and committed executions from
-// one action. For resting orders only the new fill spent mana today.
+// The quest rewards exploring a topic today. An old resting limit order
+// filled by someone else is passive, even when the maker is a human.
 export async function completeDailyTopicQuest(
   contract: Contract,
   bettor: User,
-  bets: Bet[],
-  makers: maker[] = []
+  bets: Bet[]
 ) {
-  if (!DAILY_TOPIC_QUEST_ENABLED) return
-  const executions = [
-    ...bets.filter(
-      (b) => b.userId === bettor.id && b.contractId === contract.id
-    ),
-    ...makers
-      .filter((m) => m.bet.contractId === contract.id)
-      .map(({ bet, amount, shares, timestamp }) => ({
-        ...bet,
-        amount,
-        shares,
-        createdTime: timestamp,
-      })),
-  ]
-  const purchases = uniqBy(
-    qualifyingBuys(executions).filter((b) =>
-      isOpenTopicMarket(contract, b.createdTime)
-    ),
-    (b) => JSON.stringify([b.userId, b.period.periodStart])
-  )
-  if (!purchases.length) return
+  if (!DAILY_TOPIC_QUEST_ENABLED || !eligible(bettor)) return
+  const buy = qualifyingBuys(
+    bets.filter((b) => b.userId === bettor.id && b.contractId === contract.id)
+  ).find((b) => isOpenTopicMarket(contract, b.createdTime))
+  if (!buy) return
 
-  const pg = createSupabaseDirectClient()
-  await Promise.all(
-    purchases.map(async ({ userId, period }) => {
-      try {
-        const { group_id } = await dailyTopic(pg, period.periodStart)
-        if (!group_id) return
-        const qualifies = await pg.oneOrNone(
-          `select 1 from group_contracts
-         where group_id = $1 and contract_id = $2
-           and not exists (select 1 from daily_topic_claims
-             where user_id = $3 and period_start = $4)`,
-          [group_id, contract.id, userId, period.periodStart]
-        )
-        if (!qualifies) return
-        const user = userId === bettor.id ? bettor : await getUser(userId, pg)
-        if (!user || !eligible(user)) return
-        const reward = await awardQuestBonus(user, 'DAILY_TOPIC', period)
-        if (reward?.txn)
-          await notifyQuestPayout(
-            user,
-            'DAILY_TOPIC',
-            reward.txn.id,
-            reward.bonusAmount
-          )
-      } catch (error) {
-        log.error('Daily topic reward failed', {
-          userId,
-          contractId: contract.id,
-          error: error instanceof Error ? error.message : String(error),
-        })
-      }
+  const { period, userId } = buy
+  try {
+    const pg = createSupabaseDirectClient()
+    const { group_id } = await dailyTopic(pg, period.periodStart)
+    if (!group_id) return
+    const qualifies = await pg.oneOrNone(
+      `select 1 from group_contracts
+       where group_id = $1 and contract_id = $2
+         and not exists (select 1 from daily_topic_claims
+           where user_id = $3 and period_start = $4)`,
+      [group_id, contract.id, userId, period.periodStart]
+    )
+    if (!qualifies) return
+    const reward = await awardQuestBonus(bettor, 'DAILY_TOPIC', period)
+    if (reward?.txn)
+      await notifyQuestPayout(
+        bettor,
+        'DAILY_TOPIC',
+        reward.txn.id,
+        reward.bonusAmount
+      )
+  } catch (error) {
+    log.error('Daily topic reward failed', {
+      userId,
+      contractId: contract.id,
+      error: error instanceof Error ? error.message : String(error),
     })
-  )
+  }
 }

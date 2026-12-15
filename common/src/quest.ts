@@ -1,11 +1,11 @@
 import { uniq } from 'lodash'
 
+import { ENV } from 'common/envs/constants'
 import { pacificStartOfDayMs } from 'common/streak-snapshot'
 import { DAY_MS, HOUR_MS } from 'common/util/time'
 
-// Opt in after the daily topic tables exist. The same flag gates web and API.
-export const DAILY_TOPIC_QUEST_ENABLED =
-  process.env.NEXT_PUBLIC_DAILY_TOPIC_QUEST === 'true'
+// Requires 2026121601_daily_topic_quest.sql on the target environment.
+export const DAILY_TOPIC_QUEST_ENABLED = ENV === 'DEV'
 export const TOPIC_MIN_BUY = 10
 
 // Only these quests use scores and scheduled resets. Topic progress is the
@@ -90,7 +90,7 @@ export const fromNotificationQuestType = (
   questType: QuestType,
   questCount: number | undefined
 ): QuestType =>
-  questType === 'BETTING_STREAK' && questCount === TOPIC_MIN_BUY
+  questType === 'BETTING_STREAK' && (questCount ?? 0) > 1
     ? 'DAILY_TOPIC'
     : questType === 'MARKETS_CREATED' &&
       (questCount ?? 0) >= QUEST_DETAILS.MARKETS_CREATED_3.requiredCount

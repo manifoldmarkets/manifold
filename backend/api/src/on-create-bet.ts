@@ -175,9 +175,7 @@ export const onCreateBets = async (result: ExecuteNewBetResult) => {
     )
   }
 
-  // An API taker can fill a person's resting order, so check both sides
-  // before filtering out API bets for streaks.
-  await completeDailyTopicQuest(contract, originalBettor, bets, makers)
+  await completeDailyTopicQuest(contract, originalBettor, bets)
 
   const replyBet = bets.find((bet) => bet.replyToCommentId)
 
