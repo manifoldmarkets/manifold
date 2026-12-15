@@ -64,7 +64,7 @@ export function WelcomeGuide(props: {
               <h2 className="text-ink-1000 text-xl font-semibold leading-tight sm:text-2xl">
                 Will it rain tomorrow?
               </h2>
-              <span className="bg-primary-500/10 text-primary-600 dark:text-primary-400 flex h-10 w-10 shrink-0 items-center justify-center rounded-xl">
+              <span className="bg-primary-500/10 text-primary-700 flex h-10 w-10 shrink-0 items-center justify-center rounded-xl">
                 {weather === 'NO' ? (
                   <LuSun aria-hidden className="h-6 w-6" />
                 ) : (
@@ -81,9 +81,7 @@ export function WelcomeGuide(props: {
                 <span
                   className={clsx(
                     'ml-auto text-sm font-semibold',
-                    delta > 0
-                      ? 'text-teal-700 dark:text-teal-400'
-                      : 'text-scarlet-600 dark:text-scarlet-400'
+                    delta > 0 ? 'text-teal-700' : 'text-scarlet-700'
                   )}
                 >
                   {delta > 0 ? '+' : ''}
@@ -111,8 +109,8 @@ export function WelcomeGuide(props: {
                         className={clsx(
                           'rounded-lg px-2 py-2',
                           side === 'YES'
-                            ? 'bg-teal-600/10 text-teal-700 dark:text-teal-400'
-                            : 'bg-scarlet-500/10 text-scarlet-600 dark:text-scarlet-400'
+                            ? 'bg-teal-600/10 text-teal-700'
+                            : 'bg-scarlet-500/10 text-scarlet-700'
                         )}
                       >
                         <p className="font-semibold">
@@ -151,7 +149,7 @@ export function WelcomeGuide(props: {
                         className={clsx(
                           'flex min-h-[60px] items-center justify-center gap-2 rounded-lg text-sm font-semibold transition-colors',
                           weather === side
-                            ? 'bg-primary-600 text-white'
+                            ? 'bg-primary-700 text-ink-0'
                             : 'bg-canvas-0 text-ink-700 ring-ink-200 ring-1 ring-inset'
                         )}
                         onClick={() => setWeather(side)}

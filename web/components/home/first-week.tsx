@@ -168,7 +168,7 @@ export function FirstWeekCard({
           onDismiss()
         }}
       >
-        <div className="text-primary-600 dark:text-primary-400 text-xs font-semibold">
+        <div className="text-primary-700 text-xs font-semibold">
           {related
             ? 'Another question on this topic'
             : 'An update on your prediction'}
