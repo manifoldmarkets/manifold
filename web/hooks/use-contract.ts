@@ -122,25 +122,14 @@ export function useLiveContractWithStatus<C extends Contract = Contract>(
   return { contract: contract ?? initial, hasLoaded }
 }
 
-// Broadcasts that predate the base copy are skipped below, so replaying a few
-// extra is harmless. This covers the request's travel time in Home's estimate
-// of when its build was taken.
-const REPLAY_MARGIN_MS = 3_000
-// Enough history to move onto a newer copy: Home builds are under an hour old.
-const PATCH_LOG_MS = 60 * 60_000
-const PATCH_LOG_MAX = 1_000
-
-type ContractPatch<C> = { at: number; apply: (contract: C) => C }
-
 type LiveCopy<C> = {
   // The last copy of each kind already considered.
   initial: C
   fetched?: C
-  base: C
-  baseAt: number
-  // The base with the broadcasts received since it was taken.
+  // When the copy on screen was taken, on the performance.now() clock.
+  takenAt: number
+  // That copy with the broadcasts received since.
   shown: C
-  log: ContractPatch<C>[]
 }
 
 // Perps stamp some updates with the oracle's time, so there lastUpdatedTime
@@ -148,59 +137,37 @@ type LiveCopy<C> = {
 const ordered = (contract: Contract) => contract.mechanism !== 'perp'
 const updatedTime = (contract: Contract) => contract.lastUpdatedTime ?? 0
 
-// A later lastUpdatedTime means the copy was taken later. On a tie compare when
-// each copy was taken on this device; the copy seen last wins an exact tie.
-function isNewerCopy(
-  next: Contract,
-  nextAt: number,
-  current: Contract,
-  currentAt: number
-) {
-  if (ordered(next) && ordered(current)) {
-    const diff = updatedTime(next) - updatedTime(current)
+// Whether a full copy taken at `at` should replace the one on screen. One with
+// an older lastUpdatedTime predates a broadcast already shown. On a tie, or for
+// perps, the copy taken later wins; closing a market, perp price ticks and the
+// daily change job leave lastUpdatedTime as it was.
+function isNewerCopy(copy: Contract, at: number, state: LiveCopy<Contract>) {
+  if (ordered(copy) && ordered(state.shown)) {
+    const diff = updatedTime(copy) - updatedTime(state.shown)
     if (diff !== 0) return diff > 0
   }
-  return nextAt >= currentAt
-}
-
-// A broadcast that would move lastUpdatedTime back predates the copy.
-function applyPatch<C extends Contract>(copy: C, patch: ContractPatch<C>) {
-  const next = patch.apply(copy)
-  return ordered(copy) && updatedTime(next) < updatedTime(copy) ? copy : next
-}
-
-function rebase<C extends Contract>(
-  state: LiveCopy<C>,
-  base: C,
-  baseAt: number
-): LiveCopy<C> {
-  const since = baseAt - REPLAY_MARGIN_MS
-  const shown = state.log
-    .filter((patch) => patch.at >= since)
-    .reduce(applyPatch, base)
-  return { ...state, base, baseAt, shown }
+  return at >= state.takenAt
 }
 
 /**
  * A live market that starts from a copy fetched for the caller: a Home build,
  * or the row a resumed bet just fetched. Copies cached by earlier pages are
- * ignored, since they can be older; only this mount's own fetch is used.
- *
- * Shows the newer of the caller's copy (taken at `takenAt` on the
- * performance.now() clock, by default when first seen) and this mount's fetch,
- * with the broadcasts received since. lastUpdatedTime alone can't decide:
- * closing a market, perp price ticks and the daily change job leave it.
+ * ignored, since they can be older than the caller's; only this mount's own
+ * fetch is used. Broadcasts apply as they arrive, as for every live card.
  *
  * The caller's copy never goes into the shared market cache: Home's copy
  * leaves out the description and resolved answers, and the market page reads
- * the cache. Broadcasts do update the cached full copy, as other cards do.
+ * the cache. Only the batch fetch itself stores its full rows there.
+ *
+ * `takenAt` is when the caller's copy was taken on the performance.now()
+ * clock; by default, when this hook first sees it.
  */
 export function useLiveContractFrom<C extends Contract>(
   initial: C,
   takenAt?: number
 ) {
   const isPageVisible = useIsPageVisible()
-  const [fetched, setFetched, hasLoaded] = useBatchedGetter<C | undefined>(
+  const [fetched, , hasLoaded] = useBatchedGetter<C | undefined>(
     queryHandlers,
     'markets',
     initial.id,
@@ -212,70 +179,40 @@ export function useLiveContractFrom<C extends Contract>(
   useEffect(() => {
     if (isPageVisible) requestedAt.current = performance.now()
   }, [isPageVisible])
-  // Cached copies this hook updated, which aren't new fetches.
-  const ownWrites = useRef(new WeakSet<C>())
-  const hasCachedCopy = useRef(false)
-  useEffect(() => {
-    hasCachedCopy.current = fetched != null
-  }, [fetched])
 
-  const [state, setState] = useState<LiveCopy<C>>(() => {
-    const at = takenAt ?? performance.now()
-    return { initial, base: initial, baseAt: at, shown: initial, log: [] }
-  })
+  const [state, setState] = useState<LiveCopy<C>>(() => ({
+    initial,
+    takenAt: takenAt ?? performance.now(),
+    shown: initial,
+  }))
 
   // Take each new copy as it arrives, before anything renders with the old one.
   let next = state
   if (initial !== next.initial) {
     const at = takenAt ?? performance.now()
-    next = { ...next, initial }
-    if (isNewerCopy(initial, at, next.base, next.baseAt))
-      next = rebase(next, initial, at)
+    next = isNewerCopy(initial, at, next)
+      ? { ...next, initial, takenAt: at, shown: initial }
+      : { ...next, initial }
   }
   const loaded =
-    hasLoaded &&
-    fetched != null &&
-    fetched.id === initial.id &&
-    !ownWrites.current.has(fetched)
+    hasLoaded && fetched != null && fetched.id === initial.id
       ? fetched
       : undefined
   if (loaded && loaded !== next.fetched) {
     const at = requestedAt.current
-    next = { ...next, fetched: loaded }
-    if (isNewerCopy(loaded, at, next.base, next.baseAt))
-      next = rebase(next, loaded, at)
+    next = isNewerCopy(loaded, at, next)
+      ? { ...next, fetched: loaded, takenAt: at, shown: loaded }
+      : { ...next, fetched: loaded }
   }
   if (next !== state) setState(next)
 
-  const addPatch = useCallback(
-    (update: SetStateAction<C>) => {
-      const patch: ContractPatch<C> = {
-        at: performance.now(),
-        apply: isFunction(update) ? update : () => update,
-      }
-      setState((current) => {
-        const cutoff = patch.at - PATCH_LOG_MS
-        const kept =
-          (current.log[0]?.at ?? cutoff) < cutoff
-            ? current.log.filter((old) => old.at >= cutoff)
-            : current.log
-        return {
-          ...current,
-          log: [...kept.slice(1 - PATCH_LOG_MAX), patch],
-          shown: applyPatch(current.shown, patch),
-        }
-      })
-      if (!hasCachedCopy.current) return
-      setFetched((cached) => {
-        if (!cached) return cached
-        const updated = patch.apply(cached)
-        ownWrites.current.add(updated)
-        return updated
-      })
-    },
-    [setFetched]
-  )
-  useContractUpdates(initial, addPatch)
+  const update = useCallback((action: SetStateAction<C>) => {
+    setState((current) => ({
+      ...current,
+      shown: isFunction(action) ? action(current.shown) : action,
+    }))
+  }, [])
+  useContractUpdates(initial, update)
 
   return { contract: next.shown, hasLoaded: !!next.fetched }
 }

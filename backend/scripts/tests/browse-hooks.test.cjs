@@ -2240,13 +2240,13 @@ test('Home never writes its cut-down copy into the cache the market page reads',
   const page = await mount(() =>
     live.hooks.useLiveContractWithStatus({ ...full, description: 'Props' })
   )
-  // The cached full copy keeps its fields and takes the broadcast.
+  // The cached full copy is left as it was.
   assert.equal(page.value.contract.description, 'Full text')
   assert.deepEqual(
     Array.from(page.value.contract.answers, (a) => a.id),
     ['x', 'y']
   )
-  assert.equal(page.value.contract.prob, 0.7)
+  assert.equal(page.value.contract.lastUpdatedTime, 1)
 
   // With nothing cached, a broadcast leaves the cache empty.
   const fresh = liveContracts(undefined)
@@ -2276,16 +2276,19 @@ test('Home applies each broadcast once, however many arrive', async () => {
   assert.ok(reads <= 300, `${reads} reads for 100 broadcasts`)
 })
 
-test('Home ignores the wall clock going back', async () => {
-  let wall = Date.now()
+test("Home's live copy never reads the wall clock", async () => {
   const live = liveContracts(undefined, undefined, {
-    Date: { now: () => wall },
+    Date: {
+      now: () => {
+        throw new Error('wall clock')
+      },
+    },
   })
   const snapshot = { id: 'a', lastUpdatedTime: 1 }
   const probe = await mount(() => live.hooks.useLiveContractFrom(snapshot))
-  wall -= 60_000
-  await live.broadcast('contract/a', { contract: { isResolved: true } })
-  // The fetch sent at mount lands after the broadcast and keeps it.
+  await live.broadcast('contract/a', {
+    contract: { isResolved: true, lastUpdatedTime: 2 },
+  })
   await live.receive(snapshot)
   assert.equal(probe.value.contract.isResolved, true)
 })
