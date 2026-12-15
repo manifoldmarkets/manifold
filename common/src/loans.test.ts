@@ -289,4 +289,54 @@ describe('sizeGeneralLoan', () => {
       sizeGeneralLoan(0.5, true, { availableTotal: 0.3, availableToday: 60 })
     ).toEqual({ exceeded: 'total' })
   })
+
+  // The cases below come from PR #4489 (bobalobascrob), which fixed the same
+  // bug with an always-on sub-M$1 tolerance instead of the opt-in clamp.
+
+  it('refuses any loan when there is no equity', () => {
+    const headroom = getGeneralLoanHeadroom(0, 1, 0, 0)
+    expect(sizeGeneralLoan(1, false, headroom)).toEqual({ exceeded: 'total' })
+    expect(sizeGeneralLoan(1, true, headroom)).toEqual({ exceeded: 'total' })
+  })
+
+  // 0.3 + (0.9 - 0.3) is 0.9000000000000001, so the old
+  // `loanTotal + amount <= maxLoan` check refused the room it reported.
+  it('accepts the exact total headroom despite float rounding', () => {
+    const loanTotal = 0.3
+    const { maxLoan, availableTotal } = getGeneralLoanHeadroom(
+      0.9,
+      1,
+      loanTotal,
+      0
+    )
+    expect(loanTotal + availableTotal).toBeGreaterThan(maxLoan)
+    const headroom = { availableTotal, availableToday: 50 }
+    expect(sizeGeneralLoan(availableTotal, false, headroom)).toEqual({
+      loanAmount: availableTotal,
+    })
+  })
+
+  // Only the slider/input max asks with clampToLimit. Any other request,
+  // including a quick-loan button, lends exactly what it names or fails,
+  // however small the overshoot.
+  it('cuts a sub-M$1 overshoot only when clampToLimit is set', () => {
+    const headroom = { availableTotal: 99.4, availableToday: 500 }
+    expect(sizeGeneralLoan(100, false, headroom)).toEqual({
+      exceeded: 'total',
+    })
+    expect(sizeGeneralLoan(100, true, headroom)).toEqual({ loanAmount: 99.4 })
+  })
+
+  it('cuts an overshoot of M$1 or more when clampToLimit is set', () => {
+    // #4489 left this case refused; the modal's max now gets the live room.
+    expect(
+      sizeGeneralLoan(150, true, { availableTotal: 100, availableToday: 500 })
+    ).toEqual({ loanAmount: 100 })
+  })
+
+  it('does not clamp a request down to a dust loan', () => {
+    expect(
+      sizeGeneralLoan(1, true, { availableTotal: 0.01, availableToday: 500 })
+    ).toEqual({ exceeded: 'total' })
+  })
 })

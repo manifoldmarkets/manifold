@@ -44,7 +44,9 @@ export function LoansModal(props: {
   const [loanAmount, setLoanAmount] = useState<number | undefined>()
   const [requestLoanError, setRequestLoanError] = useState<string | undefined>()
   const { latestPortfolio } = useIsEligibleForLoans(user.id)
-  const { data: loanData, refresh: refetchLoanData } = useAPIGetter(
+  // Refreshed past the endpoint's 1-second HTTP cache: right after a loan or
+  // a refusal, the cached figures are the ones that just went out of date.
+  const { data: loanData, refreshFresh: refreshLoanDataFresh } = useAPIGetter(
     'get-next-loan-amount',
     { userId: user.id }
   )
@@ -69,14 +71,13 @@ export function LoansModal(props: {
     closeOnSuccess?: boolean,
     isQuickLoan?: number
   ) => {
-    let amountToRequest = amountOverride ?? loanAmount
-    if (!amountToRequest || amountToRequest <= 0) {
+    // Whole mana only. Checked after rounding, so an amount under M$1 is
+    // stopped here instead of going to the server as 0.
+    let amountToRequest = Math.floor(amountOverride ?? loanAmount ?? 0)
+    if (!(amountToRequest > 0)) {
       toast.error('Please enter a valid loan amount')
       return
     }
-
-    // Round input to whole number for display
-    amountToRequest = Math.floor(amountToRequest)
 
     // At the (rounded) max, ask for the actual max and let the server cut it
     // to the live limit. The max here was fetched earlier, and equity moves
@@ -100,7 +101,7 @@ export function LoansModal(props: {
       if (res) {
         toast.success(`Loan received! You borrowed ${formatMoney(res.amount)}`)
         setLoanAmount(undefined)
-        refetchLoanData()
+        refreshLoanDataFresh()
         refetchTotalLoan()
         if (closeOnSuccess) {
           setOpen(false)
@@ -112,8 +113,9 @@ export function LoansModal(props: {
     } catch (e: any) {
       console.error(e)
       toast.error(e.message || 'Error requesting loan')
-      // The limits may have moved; show the current ones.
-      refetchLoanData()
+      // The limits may have moved; show the current ones before the buttons
+      // come back on.
+      await refreshLoanDataFresh()
     } finally {
       setLoaning(false)
       setQuickLoanLoading(null)
@@ -492,20 +494,15 @@ export function LoansModal(props: {
                       setLoanAmount(undefined)
                       return
                     }
-                    // Round to whole number
-                    const roundedAmount = Math.floor(newAmount)
-                    const maxAvailable = requestLoanMaxActual
-                    // Clamp to max available
-                    if (roundedAmount > maxAvailable) {
-                      setLoanAmount(Math.floor(maxAvailable))
-                    } else {
-                      setLoanAmount(roundedAmount)
-                    }
+                    // Whole mana, clamped to the max available
+                    setLoanAmount(
+                      Math.min(Math.floor(newAmount), requestLoanMax)
+                    )
                   }}
                   error={requestLoanError}
                   setError={setRequestLoanError}
                   disabled={loaning}
-                  maximumAmount={requestLoanMaxActual}
+                  maximumAmount={requestLoanMax}
                   showSlider={false}
                   token="M$"
                   disregardUserBalance
@@ -577,7 +574,7 @@ export function LoansModal(props: {
             hasLotsOfMoney={hasLotsOfMoney}
             onSuccess={() => {
               refetchTotalLoan()
-              refetchLoanData()
+              refreshLoanDataFresh()
               if (refreshPortfolio) {
                 setTimeout(refreshPortfolio, 1000)
               }
