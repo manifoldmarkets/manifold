@@ -32,6 +32,7 @@ import { runTransactionWithRetries } from 'shared/transact-with-retries'
 import { betsQueue } from 'shared/helpers/fn-queue'
 import {
   accrueLoanTrackingQuery,
+  getTransactionStartTime,
   incrementLoanFieldsQuery,
 } from 'shared/helpers/user-contract-loans'
 import {
@@ -114,7 +115,8 @@ export const requestLoan: APIHandler<'request-loan'> = async (props, auth) => {
           throw new APIError(404, `No portfolio found for user ${auth.uid}`)
         }
 
-        const midnightPT = getMidnightPacific()
+        // The day the loan's txn will be stamped with, not the app clock
+        const midnightPT = getMidnightPacific(await getTransactionStartTime(tx))
 
         const { loanAmount, distributions } = await planGeneralLoan(
           tx,
