@@ -3,6 +3,7 @@ const assert = require('node:assert/strict')
 const { test, before, beforeEach, after } = require('node:test')
 const fs = require('node:fs')
 const path = require('node:path')
+const { txMode } = require('pg-promise')()
 const { PGlite } = require('./runtime/node_modules/@electric-sql/pglite')
 const { load } = require('./load-ts.cjs')
 const home = load('common/src/home/home-rollout.ts', { '../ab-test': {} })
@@ -67,15 +68,22 @@ const bet = (id, hours, data = {}) =>
   )
 
 // Capture the two tables and the statements the CLI actually issues.
-async function report({ explain = false, until = end, now = asOf } = {}) {
+async function report({
+  explain = false,
+  until = end,
+  now = asOf,
+  error,
+} = {}) {
   const tables = []
   const reads = []
   const plans = []
   let options
-  let failure
+  let begin
+  const errors = []
   let finish
   const done = new Promise((resolve) => (finish = resolve))
   async function run({ text, values }) {
+    if (error) throw error
     if (explain) {
       const plan = await db.query(
         'explain (analyze, costs off) ' + text,
@@ -97,14 +105,19 @@ async function report({ explain = false, until = end, now = asOf } = {}) {
   const pgp = Object.assign(
     (config) => {
       options = config
-      return { tx: (_, run) => run(pg) }
+      return {
+        tx: async ({ mode }, run) => {
+          begin = mode.begin()
+          await db.exec(begin)
+          return run(pg)
+        },
+      }
     },
     {
-      txMode: { TransactionMode: class {}, isolationLevel: {} },
+      txMode,
       end: () => finish(),
     }
   )
-  await db.exec('begin isolation level repeatable read read only')
   try {
     load(
       'backend/scripts/home-landing-report.ts',
@@ -137,21 +150,40 @@ async function report({ explain = false, until = end, now = asOf } = {}) {
         console: {
           log() {},
           table: (rows) => tables.push(Array.from(rows)),
-          error: (message) => (failure = new Error(message)),
+          error: (...args) => errors.push(args.join(' ')),
         },
       }
     )
     await done
-    if (failure) throw failure
+    if (errors.length) throw new Error(errors.join('\n'))
     const [summary, daily] = tables
     const arm = summary.find(
       (row) => row.variant === 'treatment' && row.browse_params === null
     )
-    return { summary, daily, arm, reads, plans, options }
+    return { summary, daily, arm, reads, plans, options, begin }
   } finally {
     await db.exec('rollback')
   }
 }
+
+test('daily scans use a read-only transaction with a new snapshot per statement', async () => {
+  const { begin } = await report()
+  assert.equal(begin, 'begin isolation level read committed read only')
+})
+
+test('a failed scan reports the code and message without the connection string', async () => {
+  const error = Object.assign(new Error('conflict with recovery on unused'), {
+    code: '40001',
+  })
+  await assert.rejects(report({ error }), (failure) => {
+    assert.match(
+      failure.message,
+      /^Home report failed[^\n]+\n40001.*conflict with recovery/
+    )
+    assert.doesNotMatch(failure.message, /unused/)
+    return true
+  })
+})
 
 test('a funded order needs a positive fill within 24 hours of signup', async () => {
   const fill = (hours, amount = 10) => ({

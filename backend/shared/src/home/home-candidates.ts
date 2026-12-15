@@ -1,5 +1,6 @@
 import {
   Contract,
+  isMultiCpmm,
   MULTI_CPMM_MECHANISMS_SQL,
   nativeContractColumnsArray,
 } from 'common/contract'
@@ -22,6 +23,7 @@ import {
 import type { HomeCandidate, SimilarityLookup } from 'common/home/select-home'
 import { convertContract } from 'common/supabase/contracts'
 import { DAY_MS, HOUR_MS } from 'common/util/time'
+import { getAnswersForContractsDirect } from 'shared/supabase/answers'
 import { SupabaseTransaction } from 'shared/supabase/init'
 import { officialSportsGameSql } from 'shared/supabase/official-sports-game'
 import {
@@ -383,10 +385,18 @@ export async function getHomeTabFallback(
 
 // Use the same native columns and conversion as search. Drop the description
 // in Postgres and only load the contracts that survived selection.
-export function getHomeContracts(pg: SupabaseTransaction, ids: string[]) {
-  return pg.map<Contract>(
+export async function getHomeContracts(pg: SupabaseTransaction, ids: string[]) {
+  const contracts = await pg.map<Contract>(
     `select data - 'description' as data, $1:name from contracts where id = any($2::text[])`,
     [nativeContractColumnsArray.filter((column) => column !== 'data'), ids],
     convertContract
   )
+  // Read moves from the same rows as the ranking query.
+  const multi = contracts.filter(isMultiCpmm)
+  const answers = await getAnswersForContractsDirect(
+    pg,
+    multi.map((c) => c.id)
+  )
+  for (const contract of multi) contract.answers = answers[contract.id] ?? []
+  return contracts
 }

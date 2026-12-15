@@ -1321,11 +1321,34 @@ test('Home drops unavailable live contracts and keeps valid ones', async () => {
   }
 })
 
-test('Home refreshes stale data once and falls back on error only after expiry', async () => {
-  let now = Date.now()
+const homeHour = 3600000
+async function homePage(clockOffset = 0) {
+  const builtTime = Date.now()
+  let now = builtTime + clockOffset
   let expiry
-  let refreshes = 0
-  const getter = { refresh: () => refreshes++ }
+  const requests = []
+  const api = (_path, _props, options) => {
+    const request = deferred()
+    requests.push({ ...request, cache: options?.cache })
+    return request.promise
+  }
+  // Back restores a JSON copy before the getter returns the cached object.
+  const memory = load(
+    'client-common/src/hooks/use-persistent-in-memory-state.ts',
+    {
+      react: React,
+      'common/util/json': json,
+      'client-common/hooks/use-event': useEvent,
+    }
+  )
+  const { useAPIGetterWithCall } = load(
+    'client-common/src/hooks/use-api-getter.ts',
+    {
+      react: React,
+      './use-persistent-in-memory-state': memory,
+      './use-event': useEvent,
+    }
+  )
   const empty = () => null
   let tabs
   const { HomeLanding } = load(
@@ -1339,10 +1362,12 @@ test('Home refreshes stale data once and falls back on error only after expiry',
       },
       'common/home/home-config': {
         HOME_CACHE_MS: 120000,
-        HOME_MAX_AGE_MS: 3600000,
+        HOME_MAX_AGE_MS: homeHour,
         HOME_FEATURED_COUNT: 3,
       },
-      'web/hooks/use-api-getter': { useAPIGetter: () => getter },
+      'web/hooks/use-api-getter': {
+        useAPIGetter: (path, props) => useAPIGetterWithCall(path, props, api),
+      },
       'web/hooks/use-save-referral': { useSaveReferral: empty },
       'web/hooks/use-user': { useUser: empty },
       'web/components/layout/page': { Page: ({ children }) => children },
@@ -1374,13 +1399,13 @@ test('Home refreshes stale data once and falls back on error only after expiry',
       },
     }
   )
+  let key = 0
   const probe = await mount(
-    () => React.createElement(HomeLanding, { fallback: 'fallback' }),
+    () => React.createElement(HomeLanding, { key, fallback: 'fallback' }),
     true
   )
-  assert.equal(document.body.textContent, 'loading')
-  getter.data = {
-    builtTime: now - 180000,
+  const payload = {
+    builtTime,
     featured: [],
     movers: [],
     contracts: { a: { id: 'a' } },
@@ -1389,38 +1414,110 @@ test('Home refreshes stale data once and falls back on error only after expiry',
       { key: 'ai', contractIds: ['a'] },
     ],
   }
-  await probe.rerender()
-  assert.equal(refreshes, 1)
-  assert.equal(tabs.tabs.length, 1)
-  assert.equal(tabs.active, 'ai')
-  getter.data = { ...getter.data }
-  getter.error = new Error('offline')
-  await probe.rerender()
-  assert.equal(refreshes, 1)
+  return {
+    requests,
+    get tabs() {
+      return tabs
+    },
+    get delay() {
+      return expiry?.delay
+    },
+    receive: () => act(async () => requests.at(-1).resolve({ ...payload })),
+    fail: () => act(async () => requests.at(-1).reject(new Error('503'))),
+    back: (elapsed) => {
+      now += elapsed
+      key++
+      return probe.rerender()
+    },
+    expire: () => {
+      now += expiry.delay
+      return act(async () => expiry.reload())
+    },
+    rerender: probe.rerender,
+  }
+}
+
+test('Home shows a skeleton on first load and Browse if that load fails', async () => {
+  const f = await homePage()
+  assert.equal(document.body.textContent, 'loading')
+  await f.fail()
+  assert.equal(document.body.textContent, 'fallback')
+})
+
+test('Home shows a new response on a fast clock', async () => {
+  const f = await homePage(2 * homeHour)
+  await f.receive()
   assert.match(document.body.textContent, /Bet on the future/)
-  getter.error = undefined
-  getter.data = { ...getter.data, builtTime: now - 86400000 }
-  await probe.rerender()
-  assert.equal(refreshes, 2)
-  assert.equal(document.body.textContent, 'loading')
-  getter.error = new Error('503')
-  await probe.rerender()
+  assert.equal(f.tabs.tabs.length, 1)
+  assert.equal(f.tabs.active, 'ai')
+  assert.equal(f.requests.length, 1)
+  assert.equal(f.delay, homeHour)
+})
+
+test('Home bounds the timer on a slow clock and after a clock rollback', async () => {
+  const slow = -26 * 24 * homeHour
+  const f = await homePage(slow)
+  await f.receive()
+  assert.equal(f.delay, homeHour)
+  await f.back(slow)
+  assert.equal(f.delay, homeHour)
+  assert.equal(f.requests.length, 1)
+})
+
+test('Home refreshes once per cached object on Back even with the same builtTime', async () => {
+  const f = await homePage()
+  await f.receive()
+  await f.back(180000)
+  await f.rerender()
+  assert.equal(f.requests.length, 2)
+  assert.equal(f.requests[1].cache, undefined)
+  assert.match(document.body.textContent, /Bet on the future/)
+  await f.receive()
+  assert.equal(f.delay, homeHour)
+  await f.back(180000)
+  assert.equal(f.requests.length, 3)
+})
+
+test('Home skips the HTTP cache on Back with a day-old payload', async () => {
+  const f = await homePage()
+  await f.receive()
+  await f.back(24 * homeHour)
+  assert.equal(f.requests.length, 2)
+  assert.equal(f.requests[1].cache, 'no-store')
+  assert.match(document.body.textContent, /Bet on the future/)
+  await f.receive()
+  assert.equal(f.delay, homeHour)
+  assert.match(document.body.textContent, /Bet on the future/)
+})
+
+test('Home keeps the page mounted during expiry and accepts the same builtTime again', async () => {
+  const f = await homePage()
+  await f.receive()
+  const heading = document.querySelector('h1')
+  assert.ok(heading)
+  await f.expire()
+  assert.equal(document.querySelector('h1'), heading)
+  assert.equal(f.requests.length, 2)
+  assert.equal(f.requests[1].cache, 'no-store')
+  await f.receive()
+  assert.equal(document.querySelector('h1'), heading)
+  assert.equal(f.delay, homeHour)
+})
+
+test('Home falls back only if the max-age refresh fails', async () => {
+  const f = await homePage()
+  await f.receive()
+  await f.back(180000)
+  await f.fail()
+  assert.match(document.body.textContent, /Bet on the future/)
+  assert.equal(f.requests.length, 2)
+  await f.expire()
+  assert.match(document.body.textContent, /Bet on the future/)
+  assert.equal(f.requests[2].cache, 'no-store')
+  await f.fail()
   assert.equal(document.body.textContent, 'fallback')
-  assert.equal(expiry, undefined)
-  // A successful refresh can also expire while the page stays open.
-  getter.error = undefined
-  getter.data = { ...getter.data, builtTime: now }
-  await probe.rerender()
-  assert.equal(expiry.delay, 3600001)
-  now += expiry.delay
-  expiry.reload()
-  await probe.rerender()
-  assert.equal(refreshes, 3)
-  assert.equal(document.body.textContent, 'loading')
-  getter.data = undefined
-  getter.error = new Error('503')
-  await probe.rerender()
-  assert.equal(document.body.textContent, 'fallback')
+  assert.equal(f.delay, undefined)
+  assert.equal(f.requests.length, 3)
 })
 
 test('Home buttons pass the answer and distinguish grid and featured presses from Browse', async () => {

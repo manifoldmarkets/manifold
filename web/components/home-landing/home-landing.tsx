@@ -1,5 +1,5 @@
 import { sortBy } from 'lodash'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 
 import { usePersistentInMemoryState } from 'client-common/hooks/use-persistent-in-memory-state'
 import {
@@ -8,7 +8,7 @@ import {
   HOME_MAX_AGE_MS,
 } from 'common/home/home-config'
 import type { HomeLandingAssignment } from 'common/home/home-rollout'
-import { HomeTabKey } from 'common/home/home-types'
+import type { HomePayload, HomeTabKey } from 'common/home/home-types'
 import { Page } from 'web/components/layout/page'
 import { ManifoldLogo } from 'web/components/nav/manifold-logo'
 import { VerificationResultModal } from 'web/components/onboarding/verification-result-modal'
@@ -25,11 +25,19 @@ import { LiveNow } from './live-now'
 import { HideHomeMarket } from './use-home-contract'
 import { MarketGrid } from './market-grid'
 
+// Back can restore the same object. A new response can have the same builtTime.
+const receivedAt = new WeakMap<HomePayload, number>()
+const refreshed = new WeakSet<HomePayload>()
+const refreshedAtExpiry = new WeakSet<HomePayload>()
+
 export function HomeLanding(props: {
   enrollment?: HomeLandingAssignment['enrollment']
   fallback: JSX.Element
 }) {
-  const { data, error, refresh } = useAPIGetter('get-home', {})
+  const { data, error, loading, refresh, refreshFresh } = useAPIGetter(
+    'get-home',
+    {}
+  )
   const [selected, setSelected] = usePersistentInMemoryState<HomeTabKey>(
     'trending',
     'home-landing-tab'
@@ -41,25 +49,32 @@ export function HomeLanding(props: {
     setHidden((ids) => (ids.has(id) ? ids : new Set(ids).add(id)))
   }, [])
 
-  // Back can restore the cached promise before it restores its result.
-  const refreshed = useRef<number>()
   useEffect(() => {
-    if (!data) return
-    const age = Date.now() - data.builtTime
-    const reload = () => {
-      refreshed.current = data.builtTime
-      void refresh()
-    }
-    if (refreshed.current !== data.builtTime && age > HOME_CACHE_MS) reload()
-    // A tab can stay open past the server's last-good window.
-    if (age <= HOME_MAX_AGE_MS) {
-      const timer = window.setTimeout(reload, HOME_MAX_AGE_MS - age + 1)
-      return () => window.clearTimeout(timer)
-    }
-  }, [data, refresh])
+    if (!data || refreshedAtExpiry.has(data)) return
+    const received = receivedAt.get(data) ?? Date.now()
+    receivedAt.set(data, received)
 
-  if (!data || Date.now() - data.builtTime > HOME_MAX_AGE_MS)
-    return error ? props.fallback : <HomeSkeleton />
+    let timer: number | undefined
+    const checkAge = () => {
+      // The clock can move backwards while the tab is open.
+      const age = Math.max(0, Date.now() - received)
+      if (age >= HOME_MAX_AGE_MS) {
+        refreshedAtExpiry.add(data)
+        void refreshFresh()
+        return
+      }
+      if (age > HOME_CACHE_MS && !refreshed.has(data)) {
+        refreshed.add(data)
+        void refresh()
+      }
+      timer = window.setTimeout(checkAge, HOME_MAX_AGE_MS - age)
+    }
+    checkAge()
+    return () => window.clearTimeout(timer)
+  }, [data, refresh, refreshFresh])
+
+  if (!data) return error ? props.fallback : <HomeSkeleton />
+  if (error && !loading && refreshedAtExpiry.has(data)) return props.fallback
 
   const visible = (id: string) => !!data.contracts[id] && !hidden.has(id)
   const tabs = sortBy(

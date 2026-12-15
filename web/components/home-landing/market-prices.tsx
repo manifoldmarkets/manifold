@@ -1,9 +1,9 @@
 import { UserGroupIcon } from '@heroicons/react/outline'
 import clsx from 'clsx'
-import { orderBy } from 'lodash'
 
 import { getDisplayProbability } from 'common/calculate'
 import { Contract, isMultiCpmm } from 'common/contract'
+import { homeCardAnswers } from 'common/home/card-answers'
 import { formatSportsPrice } from 'common/sports-price'
 import { formatWithCommas } from 'common/util/format'
 import { ProbSparkline } from 'web/components/browse-v2/prob-sparkline'
@@ -51,13 +51,7 @@ export function MarketPrices(props: {
     )
   }
   if (contract.outcomeType === 'MULTIPLE_CHOICE' && isMultiCpmm(contract)) {
-    const answers = orderBy(
-      contract.answers.filter(
-        (answer) => !answer.resolution && Number.isFinite(answer.prob)
-      ),
-      'prob',
-      'desc'
-    ).slice(0, 2)
+    const answers = homeCardAnswers(contract.answers)
     return (
       <div
         className={clsx(

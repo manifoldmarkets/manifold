@@ -14,7 +14,11 @@ import {
 import { personalQuestionCases } from 'common/home/select-home.fixtures'
 import { MANIFOLD_SPORTS_USER_IDS } from 'common/sports'
 import type { SupabaseTransaction } from 'shared/supabase/init'
-import { getHomeCandidates, getHomeTabFallback } from './home-candidates'
+import {
+  getHomeCandidates,
+  getHomeContracts,
+  getHomeTabFallback,
+} from './home-candidates'
 
 jest.mock('api/helpers/endpoint', () => ({}))
 jest.mock('shared/utils', () => ({}))
@@ -35,6 +39,11 @@ async function queryRows(query: string, params: Record<string, unknown>) {
 }
 const pg = {
   manyOrNone: queryRows,
+  map: async (
+    query: string,
+    params: unknown[],
+    convert: (row: unknown) => unknown
+  ) => (await db.query(pgp.as.format(query, params))).rows.map(convert),
   one: async (query: string, params: Record<string, unknown>) =>
     (await queryRows(query, params))[0],
 } as unknown as SupabaseTransaction
@@ -68,10 +77,12 @@ beforeAll(async () => {
       data jsonb default '{}', question text, mechanism text, outcome_type text default 'BINARY',
       unique_bettor_count bigint default 0, importance_score numeric default 0,
       freshness_score numeric default 0, daily_score numeric default 0,
+      conversion_score numeric, view_count bigint, boosted boolean,
       home_page_score_adjustment numeric, home_page_score_adjustment_expires_at timestamptz
     );
     create index contracts_importance_score on contracts(importance_score desc);
-    create table answers(contract_id text, prob_change_day numeric, resolution text);
+    create table answers(contract_id text, prob_change_day numeric, resolution text,
+      id text, index int, prob numeric, text text);
     create index answer_contract_id on answers(contract_id);
     create table groups(id text primary key, slug text);
     create table group_contracts(group_id text, contract_id text, primary key(group_id, contract_id));
@@ -164,6 +175,26 @@ it('counts distinct human trades, including perp actions and NULL API sells', as
   expect(
     tabs.find((t) => t.key === 'perpetuals')?.markets.map((c) => c.tradersToday)
   ).toEqual([20, 0])
+})
+
+it('sends movers with the same daily changes used to select them', async () => {
+  await db.exec(`
+    insert into contracts (id, outcome_type, mechanism, data, daily_score, unique_bettor_count)
+      values ('mc', 'MULTIPLE_CHOICE', 'cpmm-multi-2',
+        '{"id":"mc","outcomeType":"MULTIPLE_CHOICE","mechanism":"cpmm-multi-2",
+          "answers":[{"id":"a","prob":0.4,"probChanges":{"day":0.01}}]}', 9000, 30);
+    insert into answers (contract_id, id, index, prob, prob_change_day, text) values
+      ('mc', 'b', 1, 0.4, -0.1, 'Second'), ('mc', 'a', 0, 0.6, 0.20, 'First');
+  `)
+  const candidates = await getHomeCandidates(pg)
+  expect(candidates.find((c) => c.id === 'mc')?.dayChange).toBe(0.2)
+  const [contract] = await getHomeContracts(pg, ['mc'])
+  expect(contract).toMatchObject({
+    answers: [
+      { id: 'a', prob: 0.6, probChanges: { day: 0.2 } },
+      { id: 'b', prob: 0.4, probChanges: { day: -0.1 } },
+    ],
+  })
 })
 
 it('skips idle markets past the importance limit but classifies both push signs', async () => {

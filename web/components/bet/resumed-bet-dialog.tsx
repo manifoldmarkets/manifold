@@ -5,9 +5,13 @@ import {
   isMultiCpmm,
   tradingAllowed,
 } from 'common/contract'
-import { PendingBet, SIGNED_OUT_BET_RESUME_EVENT } from 'common/signed-out-bet'
+import {
+  PendingBet,
+  readPendingBet,
+  SIGNED_OUT_BET_RESUME_EVENT,
+} from 'common/signed-out-bet'
 import { useRouter } from 'next/router'
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 import { useContract, useLiveContractWithStatus } from 'web/hooks/use-contract'
 import { track } from 'web/lib/service/analytics'
@@ -28,7 +32,14 @@ export function ResumedBetDialog(props: {
   }, [contract])
 
   if (!contract) return null
-  return <ResumedTicket contract={contract} bet={bet} onDone={onDone} />
+  return (
+    <ResumedTicket
+      key={bet.createdTime}
+      contract={contract}
+      bet={bet}
+      onDone={onDone}
+    />
+  )
 }
 
 // The same dialog the pressed button opens for someone who is signed in.
@@ -39,8 +50,18 @@ function ResumedTicket(props: {
 }) {
   const { bet, onDone } = props
   const { contract, hasLoaded } = useLiveContractWithStatus(props.contract)
-  // A new answer can be missing from the first copy of the market.
-  const waitingForAnswer = !!bet.answerId && !hasLoaded
+  // Expiry only matters until the ticket opens.
+  const opened = useRef(false)
+  const valid = opened.current || !!readPendingBet(bet, Date.now())
+  // A new answer can be missing from the first copy. A failed live fetch
+  // never calls back, so use the copy we have after five seconds.
+  const [timedOut, setTimedOut] = useState(false)
+  const waitingForAnswer = valid && !!bet.answerId && !hasLoaded && !timedOut
+  useEffect(() => {
+    if (!waitingForAnswer) return
+    const timer = window.setTimeout(() => setTimedOut(true), 5000)
+    return () => window.clearTimeout(timer)
+  }, [waitingForAnswer])
   const router = useRouter()
   const isMulti = isMultiCpmm(contract)
   const answer =
@@ -60,9 +81,7 @@ function ResumedTicket(props: {
   const onOwnPage =
     router.pathname === MARKET_PAGE &&
     router.query.contractSlug === contract.slug
-  const show = canTrade && !onOwnPage
-  // Strict mode runs the effect twice in development; report once.
-  const reported = useRef(false)
+  const show = valid && canTrade && !onOwnPage
 
   useEffect(() => {
     if (waitingForAnswer) return
@@ -70,9 +89,10 @@ function ResumedTicket(props: {
       onDone()
       return
     }
+    if (opened.current) return
+    opened.current = true
     // Only a press that was part of the test is reported, like its exposure.
-    if (reported.current || !bet.enrolled) return
-    reported.current = true
+    if (!bet.enrolled) return
     track(SIGNED_OUT_BET_RESUME_EVENT, {
       contractId: contract.id,
       location: bet.location,

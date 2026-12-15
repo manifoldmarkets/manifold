@@ -59,7 +59,7 @@ const database = pgp({
   query_timeout: 125000,
 })
 const mode = new pgp.txMode.TransactionMode({
-  tiLevel: pgp.txMode.isolationLevel.repeatableRead,
+  tiLevel: pgp.txMode.isolationLevel.readCommitted,
   readOnly: true,
 })
 
@@ -223,10 +223,14 @@ async function report() {
 }
 
 report()
-  .catch(() => {
+  .catch((error: NodeJS.ErrnoException) => {
     console.error(
       'Home report failed. Check the reporting connection and query limits.'
     )
+    if (typeof error?.message === 'string') {
+      const detail = [error.code, error.message].filter(Boolean).join(' ')
+      console.error(detail.replaceAll(connectionString, '[redacted]'))
+    }
     process.exitCode = 1
   })
   .finally(() => pgp.end())

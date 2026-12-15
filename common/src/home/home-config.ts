@@ -23,10 +23,15 @@ export const HOME_MAX_PAYLOAD_BYTES = 1_000_000
 
 const numberedNouns =
   'war|album|part|phase|title|act|chapter|season|book|type|class|stage|schedule'
+const firstPersonVerbs =
+  'am|was|have|had|wrote|write|made|make|bought|took|take|got|get|want|need|think|own|use|love|like|read|joined|started'
+
+// A verb or contraction makes "I" a pronoun even after a word like "book".
+const personalI = `(?<![.])(?:(?<!(?<![a-z])(?:${numberedNouns})\\s+)i(?!-[0-9])|i(?:['’](?:m|ve|ll|d)|\\s+(?:${firstPersonVerbs})))`
 
 // Both engines add word boundaries. Avoid initials, numbered districts,
 // Roman numerals and the noun in "the mine" while keeping "is this mine?".
-export const HOME_PERSONAL_QUESTION_PATTERN = `((?<![.])(?<!(?<![a-z])(?:${numberedNouns})\\s+)i(?!-[0-9])|my|me(?!-[0-9])|(?<!the )(?<!a )mine|myself)`
+export const HOME_PERSONAL_QUESTION_PATTERN = `(${personalI}|my|me(?!-[0-9])|(?<!the )(?<!a )mine|myself)`
 
 // Limit the markets considered before checking topics and other exclusions.
 export const HOME_IMPORTANCE_BASE = 3000

@@ -110,7 +110,13 @@ function ticket(options = {}) {
         MultiBetDialog: dialog('multi'),
       },
     },
-    { Date: { now: () => clock.now } }
+    {
+      Date: { now: () => clock.now },
+      window: {
+        setTimeout: (run, delay) => (state.timer = { run, delay }),
+        clearTimeout: () => (state.timer = undefined),
+      },
+    }
   )
   return { state, ResumedBetDialog }
 }
@@ -336,10 +342,80 @@ test('waits for live answers before consuming or reporting a pending answer', as
     t.state.live = { ...contract, answers: exists ? [{ id: 'new' }] : [] }
     t.state.hasLoaded = true
     await view.render()
+    assert.equal(t.state.timer, undefined)
     assert.equal(view.shown(), exists ? 'answer' : undefined)
     assert.equal(t.state.done, exists ? 0 : 1)
     assert.equal(t.state.events.length, exists ? 1 : 0)
   }
+})
+
+function waitingTicket(answers) {
+  return ticket({
+    contract: market({
+      mechanism: 'cpmm-multi-2',
+      outcomeType: 'MULTIPLE_CHOICE',
+      answers,
+    }),
+    hasLoaded: false,
+  })
+}
+
+async function timeOut(t) {
+  assert.equal(t.state.timer?.delay, 5000)
+  clock.now += t.state.timer.delay
+  await act(async () => t.state.timer.run())
+}
+
+test('a stalled live fetch opens the pressed answer from the first copy after five seconds', async () => {
+  const answer = { id: 'a' }
+  const t = waitingTicket([answer])
+  const view = await mount(t, rowBet({ answerId: 'a' }))
+  assert.equal(view.count(), 0)
+  await timeOut(t)
+  assert.equal(view.shown(), 'answer')
+  assert.equal(t.state.dialog.multiProps.answerToBuy, answer)
+  assert.equal(t.state.events.length, 1)
+  assert.equal(t.state.done, 0)
+})
+
+test('a stalled live fetch drops a missing or resolved answer after five seconds', async () => {
+  for (const answers of [[], [{ id: 'a', resolution: 'NO' }]]) {
+    const t = waitingTicket(answers)
+    const view = await mount(t, rowBet({ answerId: 'a' }))
+    assert.equal(t.state.done, 0)
+    await timeOut(t)
+    assert.equal(view.count(), 0)
+    assert.equal(t.state.done, 1)
+    assert.deepEqual(t.state.events, [])
+  }
+})
+
+test('a pending bet that expires while waiting never opens or reports', async () => {
+  for (const live of [true, false]) {
+    const t = waitingTicket([{ id: 'a' }])
+    const createdTime = clock.now - rules.PENDING_BET_TTL_MS + 1000
+    const view = await mount(t, rowBet({ answerId: 'a', createdTime }))
+    if (live) {
+      clock.now += 1000
+      t.state.hasLoaded = true
+      await view.render()
+    } else await timeOut(t)
+    assert.equal(view.count(), 0)
+    assert.equal(t.state.done, 1)
+    assert.deepEqual(t.state.events, [])
+  }
+})
+
+test('expiry prevents opening a late binary ticket but leaves an open one alone', async () => {
+  const open = ticket()
+  const view = await mount(open)
+  clock.now += rules.PENDING_BET_TTL_MS
+  await view.render()
+  assert.equal(view.shown(), 'binary')
+  const late = ticket()
+  assert.equal((await mount(late)).count(), 0)
+  assert.equal(late.state.done, 1)
+  assert.deepEqual(late.state.events, [])
 })
 
 test('reopens the requested answer and skips a removed or resolved answer', async () => {
