@@ -2530,7 +2530,7 @@ test("the resumed ticket's market is read fresh, keeping only the current answer
   assert.equal(missing.value, null)
 })
 
-test("the resumed ticket's market read gives up on failure and never shows another id's market", async () => {
+test("the resumed ticket's market read gives up on failure and never shows another id's market or an earlier read", async () => {
   const requests = []
   const live = liveContracts(
     undefined,
@@ -2551,7 +2551,17 @@ test("the resumed ticket's market read gives up on failure and never shows anoth
     id = 'b'
     await probe.rerender()
     assert.equal(probe.value, undefined)
+    // Back to a while b is still loading: a's earlier read doesn't return.
+    id = 'a'
+    await probe.rerender()
+    assert.equal(probe.value, undefined)
     await act(async () => requests[1].reject(new Error('503')))
+    assert.equal(probe.value, undefined)
+    await act(async () => requests[2].resolve([{ id: 'a', v: 2 }]))
+    assert.equal(probe.value.v, 2)
+    id = 'b'
+    await probe.rerender()
+    await act(async () => requests[3].reject(new Error('503')))
     assert.equal(probe.value, null)
   } finally {
     console.error = errors

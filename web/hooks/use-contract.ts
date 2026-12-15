@@ -106,6 +106,8 @@ export const useFreshContract = (contractId: string) => {
     }
   }, [contractId])
 
+  // Another id's read must not come back if this id is asked for again.
+  if (read && read.id !== contractId) setRead(undefined)
   return read?.id === contractId ? read.contract : undefined
 }
 
