@@ -459,8 +459,10 @@ test('the inline editor displays the restored text after a rejected save', async
   }
   const { default: TodoPage } = await import('web/pages/todo')
   await mountComponent(() => {
-    // The page keys its content by account: render that content in place.
-    const content = TodoPage().type as () => ReactElement
+    // The page keys its content by account inside the layout: render that
+    // content in place.
+    const layout = TodoPage() as ReactElement<{ children: ReactElement }>
+    const content = layout.props.children.type as () => ReactElement
     return findEditor(content())
   })
   const displayed = () => view.props.children.props.children

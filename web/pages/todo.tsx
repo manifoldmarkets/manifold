@@ -37,8 +37,13 @@ const chachingSound =
 export default function TodoPage() {
   const user = useUser()
   const authorized = useIsAuthorized()
-  // Drafts, open modals and the selected task belong to one account.
-  return <TodoPageContent key={authorized ? user?.id : undefined} />
+  // Drafts, open modals and the selected task belong to one account. The
+  // layout stays mounted, so its own state survives sign-in.
+  return (
+    <Page trackPageView="todo">
+      <TodoPageContent key={authorized ? user?.id : undefined} />
+    </Page>
+  )
 }
 
 function TodoPageContent() {
@@ -160,7 +165,7 @@ function TodoPageContent() {
   }, [isSidebarOpen, isMobile])
 
   return (
-    <Page trackPageView="todo">
+    <>
       <DragDropContext
         onDragEnd={async (result) => {
           console.log('Drag ended:', result)
@@ -672,6 +677,6 @@ function TodoPageContent() {
           />
         )}
       </DragDropContext>
-    </Page>
+    </>
   )
 }
