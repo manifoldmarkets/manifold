@@ -2,6 +2,7 @@ import Image from 'next/image'
 import { FormEvent, useRef, useState } from 'react'
 
 import { TRADE_TERM } from 'common/envs/constants'
+import { WELCOME_V3_ENABLED } from 'common/onboarding'
 import type { User } from 'common/user'
 import { cleanDisplayName, cleanUsername } from 'common/util/clean-username'
 import { randomString } from 'common/util/random'
@@ -11,6 +12,7 @@ import {
 } from 'common/welcome-flow'
 import { Button } from 'web/components/buttons/button'
 import { Input } from 'web/components/widgets/input'
+import { useDisplayUserById } from 'web/hooks/use-user-supabase'
 import { APIError, updateUser } from 'web/lib/api/api'
 import {
   canSetReferrer,
@@ -25,10 +27,12 @@ export function WelcomeIntro({
   user,
   onNext,
   nextLabel,
+  onSkip,
 }: {
   user: User
   onNext: () => void | Promise<void>
   nextLabel: string
+  onSkip?: () => void
 }) {
   const savedIdentity = useRef<{ name: string; username?: string }>({
     name: user.name,
@@ -39,10 +43,11 @@ export function WelcomeIntro({
   )
   const [name, setName] = useState(user.name)
   const [cached] = useState(getCachedReferralInfo)
-  const prefilled = !!cached?.explicit
+  const savedReferrer = useDisplayUserById(user.referredByUserId)
+  const prefilled = !!cached && (WELCOME_V3_ENABLED || !!cached.explicit)
   const [referrer, setReferrer] = useState(prefilled ? cached.username : '')
   const [touched, setTouched] = useState(false)
-  const [expanded, setExpanded] = useState(prefilled)
+  const [expanded, setExpanded] = useState(prefilled && !WELCOME_V3_ENABLED)
   const [referralSent, setReferralSent] = useState(false)
   const [referralError, setReferralError] = useState('')
   const [nameError, setNameError] = useState('')
@@ -84,13 +89,15 @@ export function WelcomeIntro({
 
   const saveReferral = async (ownUsername: string) => {
     if (referralSent || !canSetReferrer(user)) return true
+    // Merely displaying a cached creator must never turn it into a paid invite.
+    if (!cached?.explicit && !touched) return true
     const username = normalizeReferrerInput(referrer)
     const report = (
       result: 'ok' | 'self' | 'not-found' | 'error' | 'cleared'
     ) => track('onboarding referral entered', { result, prefilled })
     const currentReferral = getCachedReferralInfo()
     if (!username) {
-      if (currentReferral?.explicit && (prefilled || touched)) {
+      if (currentReferral && (prefilled || touched)) {
         clearCachedReferralInfo()
         report('cleared')
       }
@@ -139,7 +146,14 @@ export function WelcomeIntro({
     setReferralError('')
     try {
       const ownUsername = await saveName()
-      if (await saveReferral(ownUsername)) await onNext()
+      if (await saveReferral(ownUsername)) {
+        if (
+          (event.nativeEvent as SubmitEvent).submitter?.id === 'skip-welcome' &&
+          onSkip
+        )
+          onSkip()
+        else await onNext()
+      }
     } catch (error) {
       console.error('Could not save onboarding name', error)
       setNameError("We couldn't save your name. Please try again.")
@@ -154,8 +168,14 @@ export function WelcomeIntro({
         <Image src="/logo.svg" alt="" width={44} height={44} />
         <h2 className="text-2xl font-semibold">Welcome to Manifold!</h2>
         <p className="text-ink-700">
-          Use play money to {TRADE_TERM} on politics, tech, sports, and more for
-          a chance to win real cash prizes.
+          {WELCOME_V3_ENABLED ? (
+            'Predict what happens next with mana, our play money.'
+          ) : (
+            <>
+              Use play money to {TRADE_TERM} on politics, tech, sports, and more
+              for a chance to win real cash prizes.
+            </>
+          )}
         </p>
         <div>
           <label htmlFor="display-name" className="mb-1 block font-semibold">
@@ -180,12 +200,21 @@ export function WelcomeIntro({
             </p>
           )}
         </div>
+        {WELCOME_V3_ENABLED && (user.referredByUserId || referralSent) && (
+          <p className="text-ink-600 text-sm">
+            Referred by{' '}
+            {savedReferrer?.name ??
+              (referralSent
+                ? '@' + normalizeReferrerInput(referrer)
+                : 'a member')}
+          </p>
+        )}
         {canSetReferrer(user) &&
           !referralSent &&
           (expanded ? (
             <div>
               <label htmlFor="invited-by" className="mb-1 block font-semibold">
-                Invited by
+                {WELCOME_V3_ENABLED ? 'Referrer username' : 'Invited by'}
               </label>
               <div className="relative">
                 <span
@@ -215,6 +244,21 @@ export function WelcomeIntro({
                   }}
                 />
               </div>
+              {WELCOME_V3_ENABLED && (
+                <button
+                  type="button"
+                  className="text-ink-600 py-2 text-sm hover:underline"
+                  disabled={busy}
+                  onClick={() => {
+                    setReferrer('')
+                    setTouched(true)
+                    setReferralError('')
+                    setExpanded(false)
+                  }}
+                >
+                  Nobody
+                </button>
+              )}
               {referralError && (
                 <p
                   id="invited-by-error"
@@ -225,6 +269,19 @@ export function WelcomeIntro({
                 </p>
               )}
             </div>
+          ) : WELCOME_V3_ENABLED ? (
+            <p className="text-ink-600 break-words text-sm">
+              Referred by{' '}
+              {referrer ? '@' + normalizeReferrerInput(referrer) : 'Nobody'} ·{' '}
+              <button
+                type="button"
+                className="text-primary-600 py-1 hover:underline"
+                disabled={busy}
+                onClick={() => setExpanded(true)}
+              >
+                change
+              </button>
+            </p>
           ) : (
             <button
               type="button"
@@ -236,9 +293,21 @@ export function WelcomeIntro({
             </button>
           ))}
       </div>
-      <Button type="submit" className="shrink-0 self-end" loading={busy}>
-        {nextLabel}
-      </Button>
+      <div className="flex shrink-0 flex-row-reverse items-center justify-between gap-2">
+        <Button type="submit" loading={busy}>
+          {nextLabel}
+        </Button>
+        {onSkip && (
+          <button
+            type="submit"
+            id="skip-welcome"
+            className="text-ink-600 py-2 text-sm hover:underline"
+            disabled={busy}
+          >
+            Skip guide
+          </button>
+        )}
+      </div>
     </form>
   )
 }

@@ -5,6 +5,7 @@ import { type ComponentProps, useEffect, useState } from 'react'
 import { getDisplayProbability } from 'common/calculate'
 import type { BinaryContract } from 'common/contract'
 import { ENV } from 'common/envs/constants'
+import { WELCOME_V3_ENABLED } from 'common/onboarding'
 import { WELCOME_FLOW_TOPICS } from 'common/topics'
 import type { User } from 'common/user'
 import { formatMoney, formatPercent } from 'common/util/format'
@@ -37,6 +38,20 @@ const topicAccounts: Partial<Record<string, string>> = {
 const location = 'onboarding first bet'
 type Outcome = 'YES' | 'NO'
 
+export async function loadWelcomeMarkets(topic: string) {
+  const groupId = topics[topic]?.groupId
+  const contracts = await api('search-markets-full', {
+    term: '',
+    filter: 'open',
+    sort: 'score',
+    contractType: 'BINARY',
+    token: 'MANA',
+    limit: 24,
+    ...(groupId && { gids: groupId }),
+  })
+  return pickFirstBetMarkets(contracts, Date.now(), 3, ENV === 'PROD' ? 10 : 1)
+}
+
 export default function WelcomeFirstBet({
   user,
   marketsByTopic,
@@ -60,24 +75,9 @@ export default function WelcomeFirstBet({
   useEffect(() => {
     if (markets) return
     let active = true
-    const groupId = topics[topic]?.groupId
-    api('search-markets-full', {
-      term: '',
-      filter: 'open',
-      sort: 'score',
-      contractType: 'BINARY',
-      token: 'MANA',
-      limit: 24,
-      ...(groupId && { gids: groupId }),
-    })
-      .then((contracts) => {
+    loadWelcomeMarkets(topic)
+      .then((picks) => {
         if (!active) return
-        const picks = pickFirstBetMarkets(
-          contracts,
-          Date.now(),
-          3,
-          ENV === 'PROD' ? 10 : 1
-        )
         if (picks.length === 0 && topic === 'Popular') {
           void finish('no-markets')
         } else saveMarkets(topic, picks)
@@ -118,35 +118,49 @@ export default function WelcomeFirstBet({
 
   return (
     <>
-      <div className="shrink-0 space-y-2">
-        <h2 className="text-2xl font-semibold">Make your first prediction</h2>
+      <div className="motion-safe:animate-slide-up-and-fade shrink-0 space-y-2">
+        <h2 className="pr-5 text-2xl font-semibold">
+          Make your first prediction
+        </h2>
         <p className="text-ink-700 text-sm">
-          You have {formatMoney(user.balance)} to start. Pick Yes or No and win
-          mana if you're right. The percentage is the crowd's current forecast.
+          {WELCOME_V3_ENABLED ? (
+            <>
+              You have {formatMoney(user.balance)}. Pick a side to preview your
+              payout.
+            </>
+          ) : (
+            <>
+              You have {formatMoney(user.balance)} to start. Pick Yes or No and
+              win mana if you're right. The percentage is the crowd's current
+              forecast.
+            </>
+          )}
         </p>
       </div>
-      <div
-        role="group"
-        aria-label="Market topics"
-        className="scrollbar-hide flex shrink-0 gap-2 overflow-x-auto pb-1"
-      >
-        {chipNames.map((name) => (
-          <button
-            key={name}
-            type="button"
-            aria-pressed={topic === name}
-            onClick={() => selectTopic(name)}
-            className={clsx(
-              'shrink-0 rounded-full px-3 py-1.5 text-sm font-medium',
-              topic === name
-                ? 'bg-primary-600 text-white'
-                : 'bg-canvas-100 text-ink-700 hover:bg-canvas-200'
-            )}
-          >
-            {name}
-          </button>
-        ))}
-      </div>
+      {!WELCOME_V3_ENABLED && (
+        <div
+          role="group"
+          aria-label="Market topics"
+          className="scrollbar-hide flex shrink-0 gap-2 overflow-x-auto pb-1"
+        >
+          {chipNames.map((name) => (
+            <button
+              key={name}
+              type="button"
+              aria-pressed={topic === name}
+              onClick={() => selectTopic(name)}
+              className={clsx(
+                'shrink-0 rounded-full px-3 py-1.5 text-sm font-medium',
+                topic === name
+                  ? 'bg-primary-600 text-white'
+                  : 'bg-canvas-100 text-ink-700 hover:bg-canvas-200'
+              )}
+            >
+              {name}
+            </button>
+          ))}
+        </div>
+      )}
       <div
         className="divide-ink-200 min-h-0 divide-y overflow-y-auto overscroll-contain"
         aria-busy={markets === undefined}

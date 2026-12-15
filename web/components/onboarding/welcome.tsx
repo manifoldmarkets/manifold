@@ -2,12 +2,14 @@ import dynamic from 'next/dynamic'
 import { useRouter } from 'next/router'
 import { useEffect } from 'react'
 
+import { WELCOME_V3_ENABLED } from 'common/onboarding'
 import { useSaveReferral } from 'web/hooks/use-save-referral'
 import { useUser } from 'web/hooks/use-user'
 import { setCachedReferralInfoForUser } from 'web/lib/firebase/users'
 import { getWelcomeState, registerWelcome } from 'web/lib/util/signed-out-bet'
 
 const WelcomeDialog = dynamic(() => import('./welcome-dialog'), { ssr: false })
+const WelcomeTips = dynamic(() => import('./welcome-tips'), { ssr: false })
 const implicitReferralPages = ['/', '/home', '/browse', '/feed']
 
 export function Welcome({ hideSteps }: { hideSteps?: boolean }) {
@@ -29,6 +31,8 @@ export function Welcome({ hideSteps }: { hideSteps?: boolean }) {
     }
   }, [user?.id, user?.shouldShowWelcome, allowImplicit])
 
+  if (!hideSteps && WELCOME_V3_ENABLED && user && !user.shouldShowWelcome)
+    return <WelcomeTips key={user.id} />
   if (
     hideSteps ||
     !user?.shouldShowWelcome ||

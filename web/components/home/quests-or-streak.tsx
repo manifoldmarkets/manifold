@@ -75,6 +75,7 @@ export const QuestsOrStreak = memo(function DailyProfit(props: {
     <>
       <button
         className={clsx('cursor-pointer', dailyStatsClass)}
+        data-welcome-tip="quests"
         onClick={handleQuestsClick}
       >
         <Col className={clsx(getStyle(), 'items-center')}>
