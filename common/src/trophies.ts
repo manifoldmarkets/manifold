@@ -476,7 +476,7 @@ export const TROPHY_DEFINITIONS: TrophyDefinition[] = [
       m('day-trader', 'Day Trader', '🖥', 1_000, 'pink'),
       m('grinder', 'Grinder', '⛏', 2_500, 'crimson'),
       m('workhorse', 'Workhorse', '🐎', 5_000, 'orange'),
-      m('machine', 'Machine', '⚙', 10_000, 'gold'),
+      m('machine', 'Situation Monitor', '⚙', 10_000, 'gold'),
       m('terminator', 'Terminator', '🤖', 25_000, 'prismatic'),
     ],
   },
