@@ -100,6 +100,11 @@ export function BetButton(props: {
             questionTitle ?? contract.question
           }`}
           aria-haspopup="dialog"
+          data-welcome-tip={
+            contract.outcomeType === 'BINARY' && contract.token === 'MANA'
+              ? 'discover'
+              : undefined
+          }
           onClick={(e) => {
             e.preventDefault()
             e.stopPropagation()

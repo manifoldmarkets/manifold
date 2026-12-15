@@ -466,6 +466,7 @@ function YesNoButtons(props: { contract: BinaryContract; compact?: boolean }) {
       <button
         type="button"
         onClick={open('YES')}
+        data-welcome-tip={contract.token === 'MANA' ? 'discover' : undefined}
         aria-label={`${capitalize(TRADE_TERM)} YES on ${contract.question}`}
         className={clsx(
           'rounded-md bg-teal-600/10 text-sm font-semibold text-teal-700 transition-colors hover:bg-teal-600 hover:text-white dark:text-teal-400',

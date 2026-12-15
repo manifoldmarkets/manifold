@@ -22,7 +22,13 @@ const WelcomeFirstBet = dynamic(loadFirstBet, {
   ssr: false,
   loading: () => <p role="status">Loading markets…</p>,
 })
-type Outcome = 'tips' | 'bet' | 'skipped' | 'no-markets' | 'no-first-bet-step'
+type Outcome =
+  | 'skip-to-tips'
+  | 'tips'
+  | 'bet'
+  | 'skipped'
+  | 'no-markets'
+  | 'no-first-bet-step'
 
 export default function WelcomeDialog({
   user,
@@ -94,10 +100,15 @@ export default function WelcomeDialog({
       finishing.current = true
       setSaving(true)
       try {
-        if (outcome === 'tips') {
-          await api('record-welcome-tip', { event: 'start' }).catch(
-            console.error
-          )
+        if (outcome === 'tips' || outcome === 'skip-to-tips') {
+          // A failed tip enrolment must never trap someone in Welcome.
+          const started = await api('record-welcome-tip', {
+            event: 'start',
+          }).catch((error) => {
+            console.error('Could not start onboarding tips', error)
+            return undefined
+          })
+          track('welcome tips requested', { flow, outcome, saved: !!started })
         }
         await api('me/update', { shouldShowWelcome: false })
         track('welcome screen: complete', { flow, outcome })
@@ -151,7 +162,7 @@ export default function WelcomeDialog({
     >
       <fieldset
         disabled={saving && !retryOutcome}
-        className="bg-canvas-0 text-ink-1000 flex max-h-[calc(var(--modal-viewport-height,100dvh)-var(--modal-top-spacing))] min-w-0 flex-col gap-4 rounded-md p-4 sm:p-6"
+        className="bg-canvas-0 text-ink-1000 flex max-h-[calc(var(--modal-viewport-height,100dvh)-var(--modal-top-spacing))] min-w-0 flex-col gap-4 rounded-t-2xl p-4 pb-[max(1rem,env(safe-area-inset-bottom))] shadow-xl sm:rounded-2xl sm:p-6"
       >
         {retryOutcome ? (
           <>
@@ -174,7 +185,7 @@ export default function WelcomeDialog({
               <WelcomeIntro
                 user={user}
                 onNext={guide ? () => setStep('guide') : onNext}
-                onSkip={guide ? () => void finish('skipped') : undefined}
+                onSkip={guide ? () => void finish('skip-to-tips') : undefined}
                 nextLabel={guide || firstBetStep ? 'Next' : 'Done'}
               />
             </div>

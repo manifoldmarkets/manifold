@@ -7,6 +7,12 @@ import {
   shift,
   useFloating,
 } from '@floating-ui/react'
+import {
+  LuMousePointerClick,
+  LuWallet,
+  LuFlame,
+  LuTrendingUp,
+} from 'react-icons/lu'
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 
@@ -16,23 +22,43 @@ import { api } from 'web/lib/api/api'
 import { track } from 'web/lib/service/analytics'
 
 const messages = {
-  bet: 'Pick a side to preview your payout.',
-  balance: 'This is your mana to spend on predictions.',
-  quests: 'Open your streak to find today’s quests.',
+  discover: {
+    title: 'Try a prediction',
+    text: 'Tap here to preview a trade.',
+    Icon: LuMousePointerClick,
+  },
+  bet: {
+    title: 'Check your payout',
+    text: 'Choose a side and an amount.',
+    Icon: LuTrendingUp,
+  },
+  balance: {
+    title: 'Your mana',
+    text: 'This is your spending balance.',
+    Icon: LuWallet,
+  },
+  quests: {
+    title: 'Daily quests',
+    text: 'Tap your streak to see quests.',
+    Icon: LuFlame,
+  },
 }
 
 type Active = { tip: WelcomeTip; anchor: HTMLElement }
 
 function visible(anchor: HTMLElement) {
-  if (!anchor.isConnected || anchor.closest('[inert]')) return false
+  if (!anchor.isConnected || anchor.closest('[inert], [aria-hidden="true"]'))
+    return false
+  const dialog = document.querySelector('[role="dialog"]:not([inert])')
+  if (dialog && !anchor.closest('[role="dialog"]')) return false
   const box = anchor.getBoundingClientRect()
   return (
     box.width > 0 &&
     box.height > 0 &&
-    box.top < window.innerHeight &&
-    box.bottom > 0 &&
-    box.left < window.innerWidth &&
-    box.right > 0
+    box.top < window.innerHeight - 16 &&
+    box.bottom > 16 &&
+    box.left < window.innerWidth - 8 &&
+    box.right > 8
   )
 }
 
@@ -53,21 +79,61 @@ export default function WelcomeTips() {
   const [error, setError] = useState(false)
   const [saving, setSaving] = useState(false)
   const pending = useRef(false)
+  const [attempt, setAttempt] = useState(0)
   const stopped = skipped || events?.includes('skip')
 
   useEffect(() => {
+    if (!active || stopped) return
+    const { anchor } = active
+    const halo = [
+      'outline',
+      'outline-2',
+      'outline-primary-500',
+      'outline-offset-4',
+      'rounded-lg',
+    ].filter((name) => !anchor.classList.contains(name))
+    anchor.classList.add(...halo)
+    // Following the pointer is as good as pressing Got it. Never intercept
+    // the user's click or prevent the target's own action.
+    const dismiss = () => setActive(undefined)
+    const escape = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !anchor.closest('[role="dialog"]')) dismiss()
+    }
+    anchor.addEventListener('click', dismiss, true)
+    document.addEventListener('keydown', escape)
+    return () => {
+      anchor.classList.remove(...halo)
+      anchor.removeEventListener('click', dismiss, true)
+      document.removeEventListener('keydown', escape)
+    }
+  }, [active, stopped])
+
+  useEffect(() => {
     if (stopped || !events) return
+    if (active) pending.current = false
     const remaining = remainingTips(events).filter(
       (t) => !claimed.current.has(t)
     )
     if (!active && !remaining.length) return
 
+    // Let Headless UI finish removing inert and restoring focus before
+    // claiming a tip. An impression belongs to the settled page.
+    let ready = !!active
     const check = () => {
+      // A backgrounded WebView can report a 1px viewport during resume.
+      // It hasn't actually scrolled away from its target.
+      if (
+        !ready ||
+        document.hidden ||
+        window.innerHeight <= 1 ||
+        window.innerWidth <= 1
+      )
+        return
       if (active) {
         if (!visible(active.anchor)) setActive(undefined)
         return
       }
-      if (pending.current || document.hidden) return
+      if (pending.current) return
       const next = remaining
         .map((tip) => ({
           tip,
@@ -84,35 +150,53 @@ export default function WelcomeTips() {
       claimed.current.add(tip)
       void api('record-welcome-tip', { event: tip })
         .then(({ recorded }) => {
-          if (alive.current && recorded && visible(anchor)) {
+          if (alive.current && recorded && anchor.isConnected) {
             setActive({ tip, anchor })
             track('welcome tip shown', { tip })
+            // Keep the guard until React commits the active tip. A mutation
+            // between the response and render must not claim the next one.
+            return
           }
-        })
-        .catch(console.error)
-        .finally(() => {
           pending.current = false
+          if (alive.current) setAttempt((value) => value + 1)
+        })
+        .catch((error) => {
+          pending.current = false
+          console.error(error)
+          if (alive.current) setAttempt((value) => value + 1)
         })
     }
-    const observer = new MutationObserver(check)
+    let frame = 0
+    const schedule = () => {
+      if (frame) return
+      frame = requestAnimationFrame(() => {
+        frame = 0
+        check()
+      })
+    }
+    const observer = new MutationObserver(schedule)
     observer.observe(document.body, {
       childList: true,
       subtree: true,
       attributes: true,
-      attributeFilter: ['inert'],
+      attributeFilter: ['inert', 'aria-hidden'],
     })
     window.addEventListener('resize', check)
-    document.addEventListener('scroll', check, true)
+    document.addEventListener('scroll', schedule, true)
     document.addEventListener('visibilitychange', check)
-    const timer = setTimeout(check, 250)
+    const timer = setTimeout(() => {
+      ready = true
+      check()
+    }, 300)
     return () => {
       clearTimeout(timer)
       observer.disconnect()
       window.removeEventListener('resize', check)
-      document.removeEventListener('scroll', check, true)
+      document.removeEventListener('scroll', schedule, true)
+      cancelAnimationFrame(frame)
       document.removeEventListener('visibilitychange', check)
     }
-  }, [events, active, stopped])
+  }, [events, active, stopped, attempt])
 
   const arrowRef = useRef<SVGSVGElement>(null)
   const { refs, floatingStyles, context } = useFloating({
@@ -128,6 +212,7 @@ export default function WelcomeTips() {
     ],
   })
   if (!active || stopped) return null
+  const { title, text, Icon } = messages[active.tip]
   const skip = async () => {
     setSaving(true)
     try {
@@ -144,19 +229,27 @@ export default function WelcomeTips() {
       ref={refs.setFloating}
       style={floatingStyles}
       aria-label="Manifold tip"
-      className="bg-canvas-0 text-ink-900 ring-primary-500 z-[70] max-w-[calc(100vw-1rem)] rounded-xl px-4 pt-3 text-sm shadow-lg ring-1"
+      className="bg-canvas-0 text-ink-900 ring-primary-500 z-[70] w-72 max-w-[calc(100vw-1rem)] rounded-2xl p-4 text-sm shadow-xl ring-1"
     >
       <FloatingArrow
         ref={arrowRef}
         context={context}
         className="fill-primary-500"
       />
-      <p role="status">{messages[active.tip]}</p>
+      <div role="status" className="flex items-start gap-3">
+        <span className="bg-primary-500/10 text-primary-600 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl">
+          <Icon aria-hidden className="h-5 w-5" />
+        </span>
+        <div>
+          <p className="font-semibold">{title}</p>
+          <p className="text-ink-700 mt-0.5">{text}</p>
+        </div>
+      </div>
       {error && <p role="alert">Couldn’t skip tips. Try again.</p>}
-      <div className="flex items-center justify-between gap-4">
+      <div className="mt-3 flex items-center justify-between gap-4">
         <button
           type="button"
-          className="text-ink-600 py-3"
+          className="text-ink-600 px-1 py-2 hover:underline"
           disabled={saving}
           onClick={skip}
         >
@@ -164,7 +257,7 @@ export default function WelcomeTips() {
         </button>
         <button
           type="button"
-          className="text-primary-600 py-3 font-semibold"
+          className="bg-primary-600 rounded-lg px-4 py-2 font-semibold text-white"
           disabled={saving}
           onClick={() => {
             setError(false)

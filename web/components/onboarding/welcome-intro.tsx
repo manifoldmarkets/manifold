@@ -4,6 +4,7 @@ import { FormEvent, useRef, useState } from 'react'
 import { TRADE_TERM } from 'common/envs/constants'
 import { WELCOME_V3_ENABLED } from 'common/onboarding'
 import type { User } from 'common/user'
+import { formatMoney } from 'common/util/format'
 import { cleanDisplayName, cleanUsername } from 'common/util/clean-username'
 import { randomString } from 'common/util/random'
 import {
@@ -44,7 +45,9 @@ export function WelcomeIntro({
   const [name, setName] = useState(user.name)
   const [cached] = useState(getCachedReferralInfo)
   const savedReferrer = useDisplayUserById(user.referredByUserId)
-  const prefilled = !!cached && (WELCOME_V3_ENABLED || !!cached.explicit)
+  // An inferred creator isn't an invitation. Preserve the original
+  // attribution window unless the user explicitly edits or clears it.
+  const prefilled = !!cached?.explicit
   const [referrer, setReferrer] = useState(prefilled ? cached.username : '')
   const [touched, setTouched] = useState(false)
   const [expanded, setExpanded] = useState(prefilled && !WELCOME_V3_ENABLED)
@@ -168,11 +171,24 @@ export function WelcomeIntro({
   return (
     <form onSubmit={submit} className="flex min-h-0 flex-col gap-4">
       <div className="min-h-0 space-y-4 overflow-y-auto">
-        <Image src="/logo.svg" alt="" width={44} height={44} />
+        <div className="flex items-center justify-between">
+          <Image
+            src="/logo.svg"
+            alt=""
+            width={44}
+            height={44}
+            className="dark:brightness-150"
+          />
+          {WELCOME_V3_ENABLED && Number.isFinite(user.balance) && (
+            <span className="bg-primary-500/10 text-primary-600 rounded-full px-3 py-1.5 text-sm font-semibold">
+              {formatMoney(user.balance)} to start
+            </span>
+          )}
+        </div>
         <h2 className="text-2xl font-semibold">Welcome to Manifold!</h2>
         <p className="text-ink-700">
           {WELCOME_V3_ENABLED ? (
-            'Predict what happens next with mana, our play money.'
+            'Turn your hunches into predictions with mana, our play money.'
           ) : (
             <>
               Use play money to {TRADE_TERM} on politics, tech, sports, and more
@@ -304,10 +320,11 @@ export function WelcomeIntro({
           <button
             type="submit"
             id="skip-welcome"
-            className="text-ink-600 py-2 text-sm hover:underline"
+            className="text-ink-600 min-h-[44px] text-left text-sm hover:underline"
             disabled={busy}
           >
             Skip guide
+            <span className="block text-xs">Show tips on the site</span>
           </button>
         )}
       </div>
