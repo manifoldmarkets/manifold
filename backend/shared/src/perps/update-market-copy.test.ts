@@ -1,6 +1,11 @@
 import { API, ValidatedAPIParams } from 'common/api/schema'
 import { PerpContract } from 'common/contract'
-import { ENV, ENV_CONFIG } from 'common/envs/constants'
+import {
+  ENV,
+  ENV_CONFIG,
+  isHouseApiKeyAccountId,
+  MOD_IDS,
+} from 'common/envs/constants'
 import { MNX_CREATOR_IDS } from 'common/perps/creator-accounts'
 import { MNX_INSTRUMENTS } from 'common/perps/mnx'
 import { recordContractEdit } from '../record-contract-edit'
@@ -110,6 +115,79 @@ it.each([
     expect(updateContract).toHaveBeenCalledTimes(1)
   }
 )
+
+describe('market visibility', () => {
+  beforeEach(() => {
+    contract.visibility = 'unlisted'
+    contract.unlistedById = MOD_IDS[0]
+  })
+
+  it.each(['key', 'jwt'] as const)(
+    'blocks the creator from reversing a moderator unlist with a %s',
+    async (kind) => {
+      await expect(
+        edit({ visibility: 'public' }, mnxId, kind)
+      ).rejects.toMatchObject({
+        code: 403,
+        message: expect.stringContaining('moderator or admin'),
+      })
+      expect(updateContract).not.toHaveBeenCalled()
+    }
+  )
+
+  it('lets another signed-in moderator relist the market', async () => {
+    await edit({ visibility: 'public' }, MOD_IDS[1])
+    expect(updateContract).toHaveBeenCalledWith(
+      {},
+      contract.id,
+      expect.objectContaining({ visibility: 'public' })
+    )
+  })
+
+  it('requires a session even when a house account owns the market', async () => {
+    const house = ENV_CONFIG.adminIds.find(isHouseApiKeyAccountId)!
+    contract.creatorId = house
+    await expect(
+      edit({ visibility: 'public' }, house, 'key')
+    ).rejects.toMatchObject({
+      code: 403,
+      message: expect.stringContaining('Sign in on the website'),
+    })
+    expect(updateContract).not.toHaveBeenCalled()
+    await edit({ visibility: 'public' }, house)
+    expect(updateContract).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([mnxId, undefined])(
+    'lets the creator key publish when unlistedById is %s',
+    async (unlistedById) => {
+      contract.unlistedById = unlistedById
+      await edit({ visibility: 'public' }, mnxId, 'key')
+      expect(updateContract).toHaveBeenCalledWith(
+        {},
+        contract.id,
+        expect.objectContaining({ visibility: 'public' })
+      )
+    }
+  )
+
+  it('preserves the moderator ID on a redundant creator unlist', async () => {
+    await edit({ visibility: 'unlisted' }, mnxId, 'key')
+    expect(jest.mocked(updateContract).mock.calls[0][2]).not.toHaveProperty(
+      'unlistedById'
+    )
+  })
+
+  it('records the creator when their key unlists a public market', async () => {
+    contract.visibility = 'public'
+    await edit({ visibility: 'unlisted' }, mnxId, 'key')
+    expect(updateContract).toHaveBeenCalledWith(
+      {},
+      contract.id,
+      expect.objectContaining({ visibility: 'unlisted', unlistedById: mnxId })
+    )
+  })
+})
 
 it('lets the pinned MNX owner edit title and description and records both edits', async () => {
   const result = await edit({

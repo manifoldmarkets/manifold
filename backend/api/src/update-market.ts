@@ -67,6 +67,19 @@ export const updateMarket: APIHandler<'market/:contractId/update'> =
         throw new APIError(403, 'Deleted markets cannot be edited')
       requireSignedInSession(auth, 'edit a deleted market')
     }
+    if (
+      visibility === 'public' &&
+      contract.visibility === 'unlisted' &&
+      contract.unlistedById &&
+      contract.unlistedById !== auth.uid
+    ) {
+      if (!isAdminId(auth.uid) && !isModId(auth.uid))
+        throw new APIError(
+          403,
+          'Only a moderator or admin can relist this market.'
+        )
+      requireSignedInSession(auth, 'relist a market unlisted by someone else')
+    }
 
     const launchDefinition =
       contract.outcomeType === 'PERP'
@@ -175,7 +188,10 @@ export const updateMarket: APIHandler<'market/:contractId/update'> =
       coverImageUrl,
       closeTime,
       visibility,
-      unlistedById: visibility === 'unlisted' ? auth.uid : undefined,
+      unlistedById:
+        visibility === 'unlisted' && contract.visibility !== 'unlisted'
+          ? auth.uid
+          : undefined,
       addAnswersMode,
       sort,
       description,
