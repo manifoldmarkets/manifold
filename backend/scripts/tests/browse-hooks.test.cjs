@@ -2303,6 +2303,23 @@ test('Home takes a later perp copy even when its lastUpdatedTime is lower', asyn
   assert.equal(probe.value.contract.price, 2)
 })
 
+test('a live copy starts again when its caller passes another market', async () => {
+  const live = liveContracts(undefined)
+  let initial = { id: 'a', lastUpdatedTime: 5, prob: 0.2 }
+  const probe = await mount(() => live.hooks.useLiveContractFrom(initial))
+  await live.broadcast('contract/a', {
+    contract: { lastUpdatedTime: 6, prob: 0.3 },
+  })
+  initial = { id: 'b', lastUpdatedTime: 1, prob: 0.9 }
+  await probe.rerender()
+  assert.equal(probe.value.contract.id, 'b')
+  assert.equal(probe.value.contract.prob, 0.9)
+  await live.broadcast('contract/b', {
+    contract: { lastUpdatedTime: 2, prob: 0.8 },
+  })
+  assert.equal(probe.value.contract.prob, 0.8)
+})
+
 test('Home filters live games and drops the movers section when a move reverses', async () => {
   const now = Date.now()
   const game = { id: 'live', status: 'live', closeTime: now + 60000 }

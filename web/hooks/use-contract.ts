@@ -188,7 +188,10 @@ export function useLiveContractFrom<C extends Contract>(
 
   // Take each new copy as it arrives, before anything renders with the old one.
   let next = state
-  if (initial !== next.initial) {
+  if (initial.id !== next.initial.id) {
+    // Another market: start again from its copy.
+    next = { initial, takenAt: takenAt ?? performance.now(), shown: initial }
+  } else if (initial !== next.initial) {
     const at = takenAt ?? performance.now()
     next = isNewerCopy(initial, at, next)
       ? { ...next, initial, takenAt: at, shown: initial }
