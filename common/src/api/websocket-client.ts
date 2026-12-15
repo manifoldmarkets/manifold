@@ -57,6 +57,8 @@ export type RealtimeUser = {
   // Resolves to the user's current Firebase ID token. Left out only against a
   // server that trusts the uid (LOCAL_ONLY development).
   getToken?: () => Promise<string>
+  // Called on confirmation, including a later retry or reconnect.
+  onIdentified?: () => void
 }
 
 /** The server answered a request and refused it. */
@@ -349,9 +351,12 @@ class Connection {
       this.identifyFailed(slowDown ? undefined : credential)
       throw err
     }
+    if (this.retired) return
     this.confirmed = credential
     this.failures = 0
     this.retryAt = 0
+    // Signup can finish while an earlier identify for this uid is in flight.
+    client.user?.onIdentified?.()
   }
 
   private identifyFailed(credential?: string) {
@@ -485,6 +490,9 @@ export class APIRealtimeClient {
     if ((changed || !user) && this.connection.identityStarted && !this.closed) {
       this.connect()
     }
+    // Older servers can confirm the uid before signup finishes.
+    if (this.connection.isOpen && this.connection.confirmed)
+      user?.onIdentified?.()
     return this.connection.syncIdentity(options?.afterSignup)
   }
 

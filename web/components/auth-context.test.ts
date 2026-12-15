@@ -3,6 +3,7 @@ import { afterEach, it, mock } from 'node:test'
 import { createElement, useContext } from 'react'
 
 import { APIError } from 'common/api/utils'
+import { APIRealtimeClient } from 'common/api/websocket-client'
 import {
   ClientMessage,
   ServerMessage,
@@ -23,7 +24,9 @@ import {
 
 const modules = [
   'client-common/hooks/use-api-subscription',
+  'client-common/hooks/use-websocket-user',
   'web/components/auth-context',
+  'web/lib/native/is-native',
   'web/lib/supabase/db',
   'web/lib/supabase/users',
   'web/lib/util/local',
@@ -42,7 +45,7 @@ afterEach(async () => {
 })
 
 type Identity = { uid: string } | null
-type Profile = { id: string }
+type Profile = { id: string; blockedContractIds?: string[] }
 const mount = async (
   options: {
     publicRead?: (id: string) => Promise<Profile>
@@ -52,6 +55,7 @@ const mount = async (
     visits?: string[]
     cachedUser?: string
     inApp?: boolean
+    livePrivate?: boolean
     firstIdentify?: 'refused' | 'pending' | 'rate-limited'
   } = {}
 ) => {
@@ -74,6 +78,7 @@ const mount = async (
   const calls: string[] = []
   const errors: string[] = []
   const native: string[] = []
+  const nativeProfiles: Profile[] = []
   const identities: string[] = []
   const realtime: (string | null)[] = []
   const headers: Record<string, string> = {}
@@ -83,14 +88,25 @@ const mount = async (
 
   // Exercise the real client's identify frames and backoff without a network.
   let finishIdentify: () => void = noop
+  const sockets: TestSocket[] = []
   const closeSocket = mock.fn()
   class TestSocket {
     static OPEN = 1
     readyState = TestSocket.OPEN
     onmessage?: (event: { data: string }) => void
     close = closeSocket
+    constructor() {
+      sockets.push(this)
+    }
+    receive(message: ServerMessage) {
+      this.onmessage?.({ data: JSON.stringify(message) })
+    }
     send(data: string) {
       const frame = JSON.parse(data) as ClientMessage
+      if (frame.type === 'subscribe' || frame.type === 'unsubscribe') {
+        this.receive({ type: 'ack', txid: frame.txid, success: true })
+        return
+      }
       if (frame.type !== 'identify' || !frame.uid) throw new Error(data)
       identities.push(frame.uid)
       const failure =
@@ -106,7 +122,7 @@ const mount = async (
             ? WS_ACK_CODES.rateLimited
             : WS_ACK_CODES.unverified),
       }
-      const reply = () => this.onmessage?.({ data: JSON.stringify(ack) })
+      const reply = () => this.receive(ack)
       if (failure === 'pending') finishIdentify = reply
       else reply()
     }
@@ -124,16 +140,13 @@ const mount = async (
     'web/lib/util/cookie': { getCookie: noop, setCookie: noop },
     'web/lib/util/device-token': { ensureDeviceToken: () => 'device' },
     'web/lib/native/native-messages': {
-      nativePassUsers: (data: string) =>
-        native.push(JSON.parse(data).fbUser.uid),
+      nativePassUsers: (data: string) => {
+        const { fbUser, privateUser } = JSON.parse(data)
+        native.push(fbUser.uid)
+        nativeProfiles.push(privateUser)
+      },
       nativeSetStreak: noop,
       nativeSignOut: noop,
-    },
-    'web/hooks/use-user': {
-      useWebsocketUser: noop,
-      useWebsocketPrivateUser: (uid?: string) => {
-        if (uid) privateSubscriptions.push(uid)
-      },
     },
     'web/components/widgets/token-number': { TokenNumber: noop },
     'react-hot-toast': { error: (message: string) => errors.push(message) },
@@ -175,6 +188,21 @@ const mount = async (
       },
     },
   })
+  const { useWebsocketPrivateUser } = await import(
+    'client-common/hooks/use-websocket-user'
+  )
+  const { getPrivateUserSafe } = await import('web/lib/supabase/users')
+  standIn({
+    'web/hooks/use-user': {
+      useWebsocketUser: noop,
+      useWebsocketPrivateUser: options.livePrivate
+        ? (uid?: string) =>
+            useWebsocketPrivateUser(uid, true, getPrivateUserSafe)
+        : (uid?: string) => {
+            if (uid) privateSubscriptions.push(uid)
+          },
+    },
+  })
   const { AuthProvider, AuthContext } = await import('./auth-context')
   let context: AuthUser
   const Consumer = () => {
@@ -203,9 +231,17 @@ const mount = async (
     calls,
     errors,
     native,
+    nativeProfiles,
+    storage: page.localStorage,
     identities,
     closeSocket,
     finishIdentify: () => finishIdentify(),
+    broadcast: (uid: string) =>
+      sockets.at(-1)!.receive({
+        type: 'broadcast',
+        topic: `private-user/${uid}`,
+        data: {},
+      }),
     realtime,
     headers,
     alerts,
@@ -248,18 +284,116 @@ it('creates only after a public 404, then reads private data and gets a token', 
   assert.deepEqual(f.identities, ['new', 'new'])
 })
 
-it('retries an early identify even if its refusal arrives after signup', async () => {
-  const f = await mount({ publicRead: missing, firstIdentify: 'pending' })
+for (const signup of ['created', 'recovered']) {
+  it(`refreshes the ${signup} profile once when a delayed identify succeeds`, async () => {
+    let created = false
+    let blockedContractIds: string[] = []
+    const f = await mount({
+      livePrivate: true,
+      firstIdentify: 'pending',
+      publicRead: async (id) => (created ? { id } : missing()),
+      create: async (id) => {
+        created = true
+        if (signup === 'recovered') throw new Error('lost response')
+        return { id }
+      },
+      privateRead: async (id) => ({ id, blockedContractIds }),
+    })
+    await settled(() => f.change('new'))
+    assert.deepEqual(f.identities, ['new'])
+    assert.equal(f.context()?.authLoaded, true)
+    assert.deepEqual(f.context()?.privateUser.blockedContractIds, [])
+    const before = f.calls.length
+    // The server filtered this broadcast while identification was pending.
+    blockedContractIds = ['market']
+    await settled(f.finishIdentify)
+    assert.deepEqual(f.identities, ['new', 'new'])
+    assert.deepEqual(f.calls.slice(before), ['me/private'])
+    assert.deepEqual(f.context()?.privateUser.blockedContractIds, ['market'])
+  })
+}
+
+for (const next of ['an account switch', 'a token refresh', 'a broadcast']) {
+  it(`drops a post-signup private read overtaken by ${next}`, async () => {
+    const delayed = pause()
+    let reads = 0
+    const f = await mount({
+      livePrivate: true,
+      firstIdentify: 'pending',
+      publicRead: async (id) => (reads ? { id } : missing()),
+      privateRead: async (id) => {
+        const read = ++reads
+        if (read === 3) await delayed.wait
+        return { id, blockedContractIds: [String(read)] }
+      },
+    })
+    await settled(() => f.change('new'))
+    await settled(f.finishIdentify)
+    assert.equal(reads, 3)
+    const uid = next === 'an account switch' ? 'bob' : 'new'
+    if (next === 'a broadcast') await settled(() => f.broadcast(uid))
+    else await settled(() => f.change(uid))
+    const latest = f.context()?.privateUser
+    assert.equal(latest?.id, uid)
+    assert.deepEqual(latest?.blockedContractIds, [String(reads)])
+    await settled(delayed.release)
+    assert.equal(f.context()?.privateUser, latest)
+  })
+}
+
+it('keeps the identified profile when the initial subscription read finishes last', async () => {
+  const initial = pause()
+  let reads = 0
+  const f = await mount({
+    livePrivate: true,
+    firstIdentify: 'pending',
+    publicRead: missing,
+    privateRead: async (id) => {
+      const read = ++reads
+      if (read === 2) await initial.wait
+      return { id, blockedContractIds: read === 3 ? ['market'] : [] }
+    },
+  })
   await settled(() => f.change('new'))
-  assert.deepEqual(f.identities, ['new'])
   await settled(f.finishIdentify)
-  assert.deepEqual(f.identities, ['new', 'new'])
+  await settled(initial.release)
+  assert.deepEqual(f.context()?.privateUser.blockedContractIds, ['market'])
 })
 
-it('respects an identify rate limit even after signup', async () => {
-  const f = await mount({ publicRead: missing, firstIdentify: 'rate-limited' })
+it('respects an identify rate limit and refreshes only on the first confirmation', async () => {
+  const setUser = mock.method(APIRealtimeClient.prototype, 'setUser')
+  const f = await mount({
+    livePrivate: true,
+    publicRead: missing,
+    firstIdentify: 'rate-limited',
+  })
   await settled(() => f.change('new'))
   assert.deepEqual(f.identities, ['new'])
+  assert.equal(f.calls.filter((path) => path === 'me/private').length, 2)
+  const client = setUser.mock.calls[0].this
+  assert.ok(client instanceof APIRealtimeClient)
+  const before = f.calls.length
+  const later = Date.now() + 60_000
+  mock.method(Date, 'now', () => later)
+  await settled(() => client.syncIdentity())
+  assert.deepEqual(f.calls.slice(before), ['me/private'])
+  client.connect()
+  await settled(() => client.syncIdentity())
+  assert.deepEqual(f.identities, ['new', 'new', 'new'])
+  assert.deepEqual(f.calls.slice(before), ['me/private'])
+})
+
+it('uses the initial subscription read when the server already identified the user', async () => {
+  const setUser = mock.method(APIRealtimeClient.prototype, 'setUser')
+  const f = await mount({ livePrivate: true, publicRead: missing })
+  await settled(() => f.change('new'))
+  assert.deepEqual(f.identities, ['new'])
+  const client = setUser.mock.calls[0].this
+  assert.ok(client instanceof APIRealtimeClient)
+  client.connect()
+  await settled(() => client.syncIdentity())
+  assert.deepEqual(f.identities, ['new', 'new'])
+  assert.equal(f.calls.filter((path) => path === 'me/private').length, 2)
 })
 
 it('keeps the current profile during a refresh and clears it while another account loads', async () => {
@@ -366,6 +500,138 @@ it('keeps the same profile objects when a refresh reads equal data', async () =>
   // Every consumer re-renders when these change identity.
   assert.equal(f.context()?.user, before?.user)
   assert.equal(f.context()?.privateUser, before?.privateUser)
+})
+
+for (const token of ['failed', 'delayed']) {
+  it(`discards a refresh with a ${token} token across logout and same-account sign-in`, async () => {
+    const old = pause()
+    const fresh = pause()
+    let stage = 'initial'
+    const f = await mount({
+      privateRead: async (id) => {
+        if (stage === 'refresh' && token === 'failed') await old.wait
+        return { id }
+      },
+      token: async () => {
+        if (stage === 'refresh') {
+          if (token === 'failed') throw new Error('offline')
+          await old.wait
+          return 'stale'
+        }
+        if (stage === 'reentry') await fresh.wait
+        return stage
+      },
+    })
+    await settled(() => f.change('alice'))
+    stage = 'refresh'
+    let refresh!: Promise<void>
+    await settled(() => {
+      refresh = f.change('alice')
+    })
+    await settled(() => f.change(null))
+    stage = 'reentry'
+    let reentry!: Promise<void>
+    await settled(() => {
+      reentry = f.change('alice')
+    })
+    await settled(async () => {
+      old.release()
+      await refresh
+    })
+    assert.equal(f.headers.Authorization, undefined)
+    assert.deepEqual(f.realtime, ['initial', null])
+    assert.equal(f.context(), undefined)
+    assert.deepEqual(f.native, ['alice'])
+    assert.deepEqual(f.errors, [])
+    await settled(async () => {
+      fresh.release()
+      await reentry
+    })
+    assert.equal(f.headers.Authorization, 'Bearer reentry')
+    assert.equal(f.context()?.authLoaded, true)
+  })
+}
+
+for (const stage of ['signup', 'private read']) {
+  it(`does not retry or report a stale ${stage} failure after switching away and back`, async () => {
+    const delayed = pause()
+    let first = true
+    const fail = async () => {
+      await delayed.wait
+      throw new Error('lost response')
+    }
+    const f = await mount({
+      publicRead: async (id) =>
+        first && stage === 'signup' ? missing() : { id },
+      create: fail,
+      privateRead: async (id) => (first ? fail() : { id }),
+    })
+    let pending!: Promise<void>
+    await settled(() => {
+      pending = f.change('alice')
+    })
+    first = false
+    await settled(() => f.change('bob'))
+    await settled(() => f.change('alice'))
+    const before = f.calls.length
+    await settled(async () => {
+      delayed.release()
+      await pending
+    })
+    assert.equal(f.calls.length, before)
+    assert.deepEqual(f.native, ['bob', 'alice'])
+    assert.deepEqual(f.errors, [])
+  })
+}
+
+for (const update of ['changed', 'repeated']) {
+  it(`keeps a ${update} private update during token retries in context and native`, async () => {
+    const retry = pause()
+    let attempts = 0
+    let blockedContractIds = update === 'changed' ? [] : ['market']
+    const f = await mount({
+      livePrivate: true,
+      privateRead: async (id) => ({ id, blockedContractIds }),
+      token: async () => {
+        if (++attempts === 2) throw new Error('offline')
+        if (attempts === 3) await retry.wait
+        return String(attempts)
+      },
+    })
+    await settled(() => f.change('alice'))
+    blockedContractIds = []
+    let refresh!: Promise<void>
+    await settled(() => {
+      refresh = f.change('alice')
+    })
+    assert.equal(attempts, 3)
+    blockedContractIds = ['market']
+    await settled(() => f.broadcast('alice'))
+    const updated = f.context()?.privateUser
+    assert.deepEqual(updated?.blockedContractIds, ['market'])
+    await settled(async () => {
+      retry.release()
+      await refresh
+    })
+    assert.equal(f.context()?.privateUser, updated)
+    assert.deepEqual(f.nativeProfiles.at(-1), updated)
+    assert.equal(f.headers.Authorization, 'Bearer 3')
+  })
+}
+
+it('cleans up after a failed cached load but preserves anonymous referral info', async () => {
+  const f = await mount({ cachedUser: 'alice', privateRead: missing })
+  f.storage.setItem('device-token', 'alice-device')
+  f.storage.setItem('referral-complete', 'true')
+  await settled(() => f.change('alice'))
+  assert.equal(f.cached(), null)
+  assert.equal(f.storage.getItem('device-token'), 'alice-device')
+  await settled(() => f.change(null))
+  assert.equal(f.storage.getItem('device-token'), null)
+  assert.equal(f.storage.getItem('referral-complete'), null)
+  f.storage.setItem('CACHED_REFERRAL_KEY', 'referrer')
+  await settled(() => f.change(null))
+  assert.equal(f.storage.getItem('CACHED_REFERRAL_KEY'), 'referrer')
 })
 
 it('retries a transient private read without signing up again', async () => {

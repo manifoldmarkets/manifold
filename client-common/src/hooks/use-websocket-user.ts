@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react'
-import { useApiSubscription } from './use-api-subscription'
+import { onSignupIdentified, useApiSubscription } from './use-api-subscription'
 import { User } from 'common/user'
 import { useState } from 'react'
 import { FullUser } from 'common/api/user-types'
@@ -202,22 +202,42 @@ export const useWebsocketPrivateUser = (
     PrivateUser | null | undefined
   >()
 
+  // A slow initial read must not undo a later refresh or broadcast.
+  const latestFetch = useRef(0)
+  const refresh = async (
+    source: 'initial' | 'broadcast' | 'signup',
+    isCurrent = () => true
+  ) => {
+    const fetchId = ++latestFetch.current
+    const result = await getPrivateUser()
+    if (fetchId !== latestFetch.current || !isCurrent()) return
+    if (result ? result.id === userId : source === 'initial')
+      setPrivateUser(result)
+  }
+
   useApiSubscription({
     topics: [`private-user/${userId ?? '_'}`],
-    onBroadcast: () => {
-      getPrivateUser().then((result) => {
-        if (result) {
-          setPrivateUser(result)
-        }
-      })
-    },
+    onBroadcast: () => refresh('broadcast'),
   })
+
+  // Before identification the server filters private broadcasts. If it
+  // already succeeded before we subscribed, the initial read covers the gap.
+  useEffect(() => {
+    if (!userId) return
+    const unsubscribe = onSignupIdentified((uid, isCurrent) => {
+      if (uid === userId) refresh('signup', isCurrent)
+    })
+    return () => {
+      latestFetch.current++
+      unsubscribe()
+    }
+  }, [userId])
 
   useEffect(() => {
     if (!isPageVisible) return
 
     if (userId) {
-      getPrivateUser().then((result) => setPrivateUser(result))
+      refresh('initial')
     } else {
       setPrivateUser(null)
     }
