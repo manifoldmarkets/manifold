@@ -5,16 +5,15 @@ import {
 } from 'shared/supabase/init'
 import { getUser, log } from 'shared/utils'
 import {
-  calculateMaxGeneralLoanAmount,
-  calculateDailyLoanLimit,
   distributeMarginLoan,
   filterLoanEquityMetrics,
+  getGeneralLoanHeadroom,
   getMarginLoanCapacity,
   getMarginLoanPositions,
   getMaxPositionLoanToValue,
-  isUserEligibleForGeneralLoan,
   getMidnightPacific,
   keyContractsWithLiveAnswers,
+  sizeGeneralLoan,
 } from 'common/loans'
 import { MarginLoanTxn } from 'common/txn'
 import { txnToRow } from 'shared/txn/run-txn'
@@ -24,7 +23,6 @@ import {
   getUnresolvedStatsForToken,
 } from 'shared/update-user-portfolio-histories-core'
 import { convertPortfolioHistory } from 'common/supabase/portfolio-metrics'
-import { PortfolioMetrics } from 'common/portfolio-metrics'
 import { getInsertQuery } from 'shared/supabase/utils'
 import {
   broadcastUserUpdates,
@@ -35,6 +33,7 @@ import { runTransactionWithRetries } from 'shared/transact-with-retries'
 import { betsQueue } from 'shared/helpers/fn-queue'
 import {
   accrueLoanTrackingQuery,
+  getTransactionStartTime,
   incrementLoanFieldsQuery,
 } from 'shared/helpers/user-contract-loans'
 import {
@@ -45,7 +44,7 @@ import { type Row } from 'common/supabase/utils'
 import { getActiveSupporterEntitlements } from 'shared/supabase/entitlements'
 
 export const requestLoan: APIHandler<'request-loan'> = async (props, auth) => {
-  const { amount, contractId, answerId: _answerId } = props
+  const { amount, clampToLimit, contractId, answerId: _answerId } = props
   const pg = createSupabaseDirectClient()
 
   // Check if loans are globally enabled
@@ -76,9 +75,7 @@ export const requestLoan: APIHandler<'request-loan'> = async (props, auth) => {
     )
   }
 
-  const { txnQuery, balanceUpdateQuery } = payUserLoan(user.id, amount)
-
-  const { userUpdates, distributions } = await betsQueue.enqueueFn(async () => {
+  const loan = await betsQueue.enqueueFn(async () => {
     return runTransactionWithRetries(
       async (tx) => {
         // Lock the user row to serialize loan requests (and bets, which update
@@ -119,15 +116,20 @@ export const requestLoan: APIHandler<'request-loan'> = async (props, auth) => {
           throw new APIError(404, `No portfolio found for user ${auth.uid}`)
         }
 
-        const midnightPT = getMidnightPacific()
+        // The day the loan's txn will be stamped with, not the app clock
+        const midnightPT = getMidnightPacific(await getTransactionStartTime(tx))
 
-        const distributions = await planGeneralLoan(
+        const { loanAmount, distributions } = await planGeneralLoan(
           tx,
           user.id,
           amount,
+          !!clampToLimit,
           maxLoanPercent,
-          portfolioMetric,
           midnightPT
+        )
+        const { txnQuery, balanceUpdateQuery } = payUserLoan(
+          user.id,
+          loanAmount
         )
 
         // Loan tracking must accrue against the old marginLoan, so it runs
@@ -153,19 +155,20 @@ export const requestLoan: APIHandler<'request-loan'> = async (props, auth) => {
            ${incrementLoansQ}`
         )
         const userUpdates = res[0] as UserUpdate[]
-        return { userUpdates, distributions }
+        return { userUpdates, loanAmount, distributions }
       },
       3,
       { mode: 'default', isExpectedError: (error) => error instanceof APIError }
     )
   }, [auth.uid])
+  const { userUpdates, loanAmount, distributions } = loan
 
   broadcastUserUpdates(userUpdates)
-  log(`User ${user.id} took general loan of ${amount}`)
+  log(`User ${user.id} took general loan of ${loanAmount}`)
 
   return {
     success: true,
-    amount,
+    amount: loanAmount,
     distributed: distributions,
   }
 }
@@ -176,8 +179,8 @@ const planGeneralLoan = async (
   tx: SupabaseTransaction,
   userId: string,
   amount: number,
+  clampToLimit: boolean,
   maxLoanPercent: number,
-  portfolioMetric: PortfolioMetrics,
   midnightPT: Date
 ) => {
   // General loan - distribute proportionally across all markets
@@ -203,30 +206,7 @@ const planGeneralLoan = async (
   // Note: Balance is not included since loans are taken against positions.
   const equity = Math.max(0, portfolioValueNet)
 
-  // Check total loan limit based on equity (tier-specific)
-  // Override loanTotal with live value so validation matches the UI display
-  if (
-    !isUserEligibleForGeneralLoan(
-      { ...portfolioMetric, loanTotal },
-      equity,
-      amount,
-      maxLoanPercent
-    )
-  ) {
-    const maxLoan = calculateMaxGeneralLoanAmount(equity, maxLoanPercent)
-    const currentLoan = loanTotal
-    throw new APIError(
-      400,
-      `Loan amount exceeds maximum. Max loan: ${maxLoan.toFixed(
-        2
-      )}, current loan: ${currentLoan.toFixed(2)}, available: ${(
-        maxLoan - currentLoan
-      ).toFixed(2)}`
-    )
-  }
-
-  // Check daily loan limit based on equity (10% of equity per day, resets at midnight PT)
-  const dailyLimit = calculateDailyLoanLimit(equity)
+  // Daily limit is 10% of equity per day, resetting at midnight PT.
   const todayLoansResult = await tx.oneOrNone<{ total: number }>(
     `select coalesce(sum(amount), 0)::float as total
      from txns
@@ -236,18 +216,6 @@ const planGeneralLoan = async (
     [userId, midnightPT.toISOString()]
   )
   const todayLoans = todayLoansResult?.total ?? 0
-
-  if (todayLoans + amount > dailyLimit) {
-    const availableToday = Math.max(0, dailyLimit - todayLoans)
-    throw new APIError(
-      400,
-      `Daily loan limit exceeded. You can borrow up to ${dailyLimit.toFixed(
-        2
-      )} per day (resets at midnight PT). You've already borrowed ${todayLoans.toFixed(
-        2
-      )} today. Available today: ${availableToday.toFixed(2)}`
-    )
-  }
 
   // Only unresolved MANA markets that meet the eligibility criteria take the
   // loan. Perps are inherently leveraged and never do.
@@ -262,21 +230,48 @@ const planGeneralLoan = async (
 
   // Each position can owe at most maxLoanToValue of its current value, so
   // selling one doesn't cost more in loan repayment than it brings in. The
-  // limits above count every position, but only these take the loan, so their
-  // room can run out first.
+  // total and daily limits count every position, but only these take the
+  // loan, so their room can run out first.
   const maxLoanToValue = getMaxPositionLoanToValue(maxLoanPercent)
   const capacity = getMarginLoanCapacity(positions, maxLoanToValue)
-  // Strict, so nothing above capacity is paid out without being distributed.
-  if (!(amount <= capacity)) {
+
+  // Total limit is tier-specific. Use the live loanTotal so validation
+  // matches the UI display.
+  const { maxLoan, dailyLimit, availableTotal, availableToday } =
+    getGeneralLoanHeadroom(equity, maxLoanPercent, loanTotal, todayLoans)
+  const sized = sizeGeneralLoan(amount, clampToLimit, {
+    availableTotal,
+    availableToday,
+    availableRoom: capacity,
+  })
+  if ('exceeded' in sized) {
     throw new APIError(
       400,
-      `Loan amount exceeds what your eligible positions can carry. Each position can owe up to ${Math.round(
-        maxLoanToValue * 100
-      )}% of its current value. Available: ${capacity.toFixed(2)}`
+      sized.exceeded === 'total'
+        ? `Loan amount exceeds maximum. Max loan: ${maxLoan.toFixed(
+            2
+          )}, current loan: ${loanTotal.toFixed(
+            2
+          )}, available: ${availableTotal.toFixed(2)}`
+        : sized.exceeded === 'daily'
+        ? `Daily loan limit exceeded. You can borrow up to ${dailyLimit.toFixed(
+            2
+          )} per day (resets at midnight PT). You've already borrowed ${todayLoans.toFixed(
+            2
+          )} today. Available today: ${availableToday.toFixed(2)}`
+        : `Loan amount exceeds what your eligible positions can carry. Each position can owe up to ${Math.round(
+            maxLoanToValue * 100
+          )}% of its current value. Available: ${capacity.toFixed(2)}`
     )
   }
+  // Never above capacity, so the amount paid out is the amount distributed.
+  const { loanAmount } = sized
 
-  const distributions = distributeMarginLoan(amount, positions, maxLoanToValue)
+  const distributions = distributeMarginLoan(
+    loanAmount,
+    positions,
+    maxLoanToValue
+  )
 
   if (distributions.length === 0) {
     throw new APIError(
@@ -285,7 +280,7 @@ const planGeneralLoan = async (
     )
   }
 
-  return distributions
+  return { loanAmount, distributions }
 }
 
 const payUserLoan = (userId: string, payout: number) => {

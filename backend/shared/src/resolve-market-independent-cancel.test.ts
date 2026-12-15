@@ -39,6 +39,7 @@ jest.mock('./supabase/utils', () => ({
 }))
 jest.mock('./txn/run-txn', () => ({ txnToRow: jest.fn() }))
 jest.mock('./websockets/helpers', () => ({
+  broadcastUpdatedAnswers: jest.fn(),
   broadcastUpdatedContract: jest.fn(),
   broadcastUpdatedMetrics: jest.fn(),
 }))
@@ -60,6 +61,7 @@ import {
 import { bulkIncrementBalancesQuery } from './supabase/users'
 import { updateDataQuery } from './supabase/utils'
 import { getContractAndMetricsAndLiquidities, log } from './utils'
+import { broadcastUpdatedAnswers } from './websockets/helpers'
 import { resolveMarketHelper } from './resolve-market-helpers'
 
 const CREATOR = 'creator'
@@ -174,6 +176,7 @@ beforeEach(() => {
     contract.answers = contract.answers.map((a) =>
       a.id === answerId ? { ...a, ...update } : a
     )
+    return contract.answers.find((a) => a.id === answerId)
   }) as unknown as typeof updateAnswer)
   jest.mocked(updateDataQuery).mockImplementation(((
     _table: string,
@@ -338,4 +341,45 @@ it('still refunds a full share to answers that were all there for the subsidy', 
   expect(paid).toEqual([400, 400, 400])
   expect(contract.subsidyPool).toBe(0)
   expect(log.warn).not.toHaveBeenCalled()
+})
+
+describe('announcing the resolved answer (Codex #1)', () => {
+  const run = (afterWork: () => void) =>
+    jest.mocked(createSupabaseDirectClient).mockReturnValue({
+      tx: async (
+        _options: unknown,
+        work: (task: SupabaseTransaction) => Promise<unknown>
+      ) => {
+        const result = await work({
+          multi: jest.fn().mockResolvedValue([[], [], [], []]),
+          oneOrNone: jest.fn().mockResolvedValue({}),
+        } as unknown as SupabaseTransaction)
+        afterWork()
+        return result
+      },
+    } as unknown as ReturnType<typeof createSupabaseDirectClient>)
+
+  it('waits for the commit: the write inside the transaction announces nothing', async () => {
+    run(() => expect(broadcastUpdatedAnswers).not.toHaveBeenCalled())
+    await resolve(0, 'NO')
+    expect(jest.mocked(updateAnswer).mock.calls[0][3]).toEqual({
+      broadcast: false,
+    })
+    expect(broadcastUpdatedAnswers).toHaveBeenCalledTimes(1)
+    expect(broadcastUpdatedAnswers).toHaveBeenCalledWith('market', [
+      expect.objectContaining({ id: 'answer-0', resolution: 'NO' }),
+    ])
+  })
+
+  it('announces nothing when the transaction rolls back after the write', async () => {
+    const lost = Object.assign(new Error('could not serialize access'), {
+      code: '40001',
+    })
+    run(() => {
+      throw lost
+    })
+    await expect(resolve(0, 'NO')).rejects.toBe(lost)
+    expect(updateAnswer).toHaveBeenCalledTimes(1)
+    expect(broadcastUpdatedAnswers).not.toHaveBeenCalled()
+  })
 })

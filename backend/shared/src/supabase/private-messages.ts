@@ -1,5 +1,6 @@
 import { JSONContent } from '@tiptap/core'
 import { APIError } from 'common/api/utils'
+import { websocketTopic } from 'common/api/websocket-topics'
 import { ChatVisibility } from 'common/chat-message'
 import { Notification } from 'common/notification'
 import { Json } from 'common/supabase/schema'
@@ -126,7 +127,7 @@ export const createPrivateUserMessageMain = async (
     (r) => r.user_id
   )
   otherUserIds.concat(creator.id).forEach((otherUserId) => {
-    broadcast(`private-user-messages/${otherUserId}`, {})
+    broadcast(websocketTopic('private-user-messages/:userId', otherUserId), {})
   })
 
   track(creator.id, 'send private message', {

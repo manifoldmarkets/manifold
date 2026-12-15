@@ -11,6 +11,7 @@ import { onCreateBets } from 'api/on-create-bet'
 import { Answer, answerP } from 'common/answer'
 import { ValidatedAPIParams } from 'common/api/schema'
 import { Bet, getNewBetId, LimitBet, maker } from 'common/bet'
+import { MarginalBet } from 'common/calculate-metrics'
 import {
   CPMM_MULTI_2_UNPRICED_ERROR,
   cpmmMultiTradeMissesSumToOne,
@@ -340,6 +341,19 @@ export type NewBetResult = BetInfo & {
     ordersToCancel: LimitBet[]
   }[]
 }
+// The taker's bets in legs of a request, as executeNewBetResult will write
+// them. A multi-sell or a multi-bet runs one leg for each answer, one after
+// another: each is given the legs still to come.
+export const getTakerBetsOfLegs = (
+  legs: NewBetResult[],
+  userId: string
+): MarginalBet[] =>
+  legs.flatMap((leg) =>
+    [leg.newBet, ...(leg.otherBetResults ?? []).map((r) => r.bet)].map(
+      (bet) => ({ ...bet, userId })
+    )
+  )
+
 export const executeNewBetResult = async (
   pgTrans: SupabaseTransaction,
   newBetResult: NewBetResult,
@@ -354,7 +368,11 @@ export const executeNewBetResult = async (
   deterministic?: boolean,
   firstBetInMultiBet?: boolean,
   silent?: boolean,
-  isMultiBet?: boolean
+  isMultiBet?: boolean,
+  // The taker's bets in the legs of the same request that come after this
+  // one, so are not stored yet (getTakerBetsOfLegs). A numeric market's
+  // redemption counts them: this leg must not redeem shares a later leg sells.
+  laterLegBets: MarginalBet[] = []
 ) => {
   const {
     newBet,
@@ -618,7 +636,14 @@ export const executeNewBetResult = async (
     balanceUpdates: makerRedemptionAndFillBalanceUpdates,
     bulkUpdateLimitOrdersQuery,
     updatedMakers,
-  } = await updateMakers(makersByTakerBetId, contract, updatedMetrics, pgTrans)
+    fillsAsBets: makerFillsAsBets,
+  } = await updateMakers(
+    makersByTakerBetId,
+    contract,
+    updatedMetrics,
+    pgTrans,
+    [...betsToInsert, ...laterLegBets]
+  )
   // Create redemption bets for bettor w/o limit fills if needed:
   const {
     betsToInsert: bettorRedemptionBetsToInsert,
@@ -629,7 +654,11 @@ export const executeNewBetResult = async (
     [user.id],
     contract,
     [candidateBet],
-    makerRedemptionAndFillUpdatedMetrics
+    makerRedemptionAndFillUpdatedMetrics,
+    // Not stored yet either: what was just redeemed for the makers, what was
+    // just filled of their orders (the taker's own among them), and the
+    // taker's bets in the legs to come.
+    [...makerRedemptionBetsToInsert, ...makerFillsAsBets, ...laterLegBets]
   )
 
   const userBalanceUpdatesQuery = bulkIncrementBalancesQuery([

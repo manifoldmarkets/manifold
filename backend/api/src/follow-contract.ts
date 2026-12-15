@@ -4,6 +4,7 @@ import {
 } from 'shared/supabase/init'
 import { APIHandler } from './helpers/endpoint'
 import { broadcast } from 'shared/websockets/server'
+import { websocketTopic } from 'common/api/websocket-topics'
 import { getContract, getPrivateUser, getUser, log } from 'shared/utils'
 import { getNotificationDestinationsForUser } from 'common/user-notification-preferences'
 import { userIsBlocked } from 'common/user-notification-preferences'
@@ -17,7 +18,7 @@ export const followContract: APIHandler<'follow-contract'> = async (
 ) => {
   const pg = createSupabaseDirectClient()
   await followContractInternal(pg, contractId, follow, auth.uid)
-  broadcast(`contract-follow/${contractId}`, {
+  broadcast(websocketTopic('contract-follow/:contractId', contractId), {
     follow,
     followerId: auth.uid,
   })

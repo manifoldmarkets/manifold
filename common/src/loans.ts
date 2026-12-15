@@ -4,7 +4,8 @@ import { ContractMetric } from './contract-metric'
 import { Answer } from './answer'
 import { Contract, ContractToken, isMultiCpmm } from './contract'
 import { filterDefined } from './util/array'
-import { EPSILON } from './util/math'
+import { EPSILON, floatingLesserEqual } from './util/math'
+import { pacificStartOfDayMs } from './streak-snapshot'
 
 export type LoanTrackingRow = {
   id?: number
@@ -28,44 +29,26 @@ export const MIN_AGE_HOURS_FOR_MARKET_LOAN = 24
 export const PACIFIC_TIMEZONE = 'America/Los_Angeles'
 
 /**
- * Get midnight Pacific Time for today or a given date.
- * Returns a Date representing 00:00:00 Pacific Time on the given date.
+ * The instant the Pacific day containing `date` began (00:00 PT), the daily
+ * loan reset. Uses the streak day boundary, which reads the UTC offset at
+ * midnight itself. The previous version read it at noon UTC, after the 2am
+ * clock change on both DST days: on the fall-back day it returned 01:00 PDT,
+ * an hour in the future during the first hour of the day (daily limit and
+ * free-loan claim not enforced), and on the spring-forward day 23:00 PST the
+ * evening before (that hour's loans counted twice).
  */
-export const getMidnightPacific = (date: Date = new Date()): Date => {
-  // Get the date string in Pacific timezone (YYYY-MM-DD format)
-  const pacificDateStr = date.toLocaleDateString('en-CA', {
-    timeZone: PACIFIC_TIMEZONE,
-  })
-
-  // Parse it back as a date and get the Pacific timezone offset at that time
-  // We need to find what UTC time corresponds to midnight Pacific
-  const [year, month, day] = pacificDateStr.split('-').map(Number)
-
-  // Create a date at noon UTC on that day (to avoid DST edge cases)
-  const noonUtc = new Date(Date.UTC(year, month - 1, day, 12, 0, 0))
-
-  // Get the Pacific time string at noon UTC
-  const pacificTimeAtNoon = noonUtc.toLocaleString('en-US', {
-    timeZone: PACIFIC_TIMEZONE,
-    hour: 'numeric',
-    hour12: false,
-  })
-  const pacificHourAtNoon = parseInt(pacificTimeAtNoon, 10)
-
-  // The offset in hours from UTC is (12 - pacificHourAtNoon)
-  // So midnight Pacific = midnight UTC + offset hours
-  const offsetHours = 12 - pacificHourAtNoon
-  return new Date(Date.UTC(year, month - 1, day, offsetHours, 0, 0))
-}
+export const getMidnightPacific = (date: Date = new Date()): Date =>
+  new Date(pacificStartOfDayMs(date))
 
 /**
  * Check if user can claim daily free loan (hasn't claimed since midnight PT today).
  */
 export const canClaimDailyFreeLoan = (
-  lastClaimTime: Date | null | undefined
+  lastClaimTime: Date | null | undefined,
+  now: Date = new Date()
 ): boolean => {
   if (!lastClaimTime) return true
-  const midnightPT = getMidnightPacific()
+  const midnightPT = getMidnightPacific(now)
   return new Date(lastClaimTime) < midnightPT
 }
 
@@ -234,22 +217,81 @@ export const isUserEligibleForLoan = (portfolio: PortfolioMetrics) => {
   return investmentValue > 0 && !overLeveraged(loanTotal ?? 0, investmentValue)
 }
 
+export type GeneralLoanHeadroom = {
+  maxLoan: number
+  dailyLimit: number
+  // What's left under each limit.
+  availableTotal: number
+  availableToday: number
+}
+
 /**
- * Check if user is eligible for a general loan based on equity.
+ * The room left under the total and daily general loan limits. Both
+ * get-next-loan-amount (which shows it) and request-loan (which checks it)
+ * use this, so a figure the UI shows passes the check when sent back.
  * Using equity instead of net worth prevents the feedback loop.
  */
-export const isUserEligibleForGeneralLoan = (
-  portfolio: PortfolioMetrics,
+export const getGeneralLoanHeadroom = (
   equity: number,
-  requestedAmount: number,
-  maxLoanPercent: number = MAX_LOAN_NET_WORTH_PERCENT
-): boolean => {
-  const { loanTotal } = portfolio
-  if (equity <= 0) return false
-
+  maxLoanPercent: number,
+  currentLoan: number,
+  todayLoans: number
+): GeneralLoanHeadroom => {
   const maxLoan = calculateMaxGeneralLoanAmount(equity, maxLoanPercent)
-  const currentLoan = loanTotal ?? 0
-  return currentLoan + requestedAmount <= maxLoan
+  const dailyLimit = calculateDailyLoanLimit(equity)
+  return {
+    maxLoan,
+    dailyLimit,
+    availableTotal: Math.max(0, maxLoan - currentLoan),
+    availableToday: Math.max(0, dailyLimit - todayLoans),
+  }
+}
+
+/**
+ * Sizes a general loan request against the live headroom.
+ *
+ * Without clampToLimit the loan is exactly `amount`, or fails. With it, the
+ * loan is cut to the headroom instead of failing, as long as that leaves at
+ * least M$1 (or `amount`, if less). The loan modal's max is a snapshot:
+ * equity moves with every price change, so by the time a max request lands
+ * the live limit is often a fraction lower.
+ *
+ * availableRoom, when given, is the room under each eligible position's
+ * loan-to-value cap (getMarginLoanCapacity) and bounds the loan like the
+ * other two. The loan never exceeds it, even within the float tolerance:
+ * distributeMarginLoan stops there, so more would be paid but not recorded.
+ */
+export const sizeGeneralLoan = (
+  amount: number,
+  clampToLimit: boolean,
+  headroom: Pick<GeneralLoanHeadroom, 'availableTotal' | 'availableToday'> & {
+    availableRoom?: number
+  }
+): { loanAmount: number } | { exceeded: 'total' | 'daily' | 'room' } => {
+  const { availableTotal, availableToday, availableRoom } = headroom
+  // An infinite request must not clamp down to the max as if it were one.
+  if (!Number.isFinite(amount)) return { exceeded: 'total' }
+  const exceeds = (available: number) =>
+    !Number.isFinite(available) ||
+    available <= 0 ||
+    (clampToLimit
+      ? available < Math.min(amount, 1)
+      : !floatingLesserEqual(amount, available))
+
+  if (exceeds(availableTotal)) return { exceeded: 'total' }
+  if (exceeds(availableToday)) return { exceeded: 'daily' }
+  if (availableRoom !== undefined && exceeds(availableRoom)) {
+    return { exceeded: 'room' }
+  }
+  const loanAmount = clampToLimit
+    ? Math.min(amount, availableTotal, availableToday)
+    : amount
+  return {
+    loanAmount:
+      availableRoom === undefined
+        ? loanAmount
+        : Math.min(loanAmount, availableRoom),
+  }
 }
 
 /**

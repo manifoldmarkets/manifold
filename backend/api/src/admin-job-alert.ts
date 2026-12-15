@@ -43,7 +43,7 @@ const SAMPLE_SIZE = 500
 const EMAIL_CONCURRENCY = 5
 const REASON = 'job_alerts'
 
-type Match = {
+export type JobAlertMatch = {
   privateUser: PrivateUser
   user: JobAlertRecipient
 }
@@ -262,7 +262,7 @@ export const adminJobAlert: APIHandler<'admin-job-alert'> = async (
 export async function getMatches(
   pg: SupabaseDirectClient,
   params: { audience: JobAlertAudience } | { onlyUserId: string }
-): Promise<Match[]> {
+): Promise<JobAlertMatch[]> {
   const rows = await pg.manyOrNone<{
     private_user: PrivateUser
     id: string
@@ -334,7 +334,7 @@ export async function getMatches(
 // The selected channels this person would get the alert on: their
 // job_alerts preference (and opt-out-of-all) allows it, and they have a
 // push token or an email address for those channels.
-function reachableChannels(
+export function reachableChannels(
   privateUser: PrivateUser,
   channels: JobAlertChannels
 ): JobAlertChannels {
@@ -433,7 +433,7 @@ function sortedAudience(audience: JobAlertAudience): JobAlertAudience {
 // Who the alert reaches and on which channels, as a short hash. The page
 // sends back the key it previewed, so a send can't reach different people
 // than the preview showed, even when the count is the same.
-function getAudienceKey(matches: Match[]) {
+function getAudienceKey(matches: JobAlertMatch[]) {
   const entries = matches
     .map(
       (m) =>
@@ -447,7 +447,7 @@ function getAudienceKey(matches: Match[]) {
     .slice(0, 32)
 }
 
-function countReach(matches: Match[]): JobAlertChannelCounts {
+function countReach(matches: JobAlertMatch[]): JobAlertChannelCounts {
   return {
     notification: matches.filter((m) => m.user.channels.notification).length,
     push: matches.filter((m) => m.user.channels.push).length,
@@ -457,7 +457,7 @@ function countReach(matches: Match[]): JobAlertChannelCounts {
 
 export async function sendJobAlert(
   pg: SupabaseDirectClient,
-  matches: Match[],
+  matches: JobAlertMatch[],
   message: JobAlertMessage,
   url: string,
   alertId: string
@@ -568,7 +568,7 @@ export async function sendJobAlert(
 }
 
 function buildNotification(
-  match: Match,
+  match: JobAlertMatch,
   message: JobAlertMessage,
   alertId: string,
   plainBody: string
@@ -594,7 +594,11 @@ function buildNotification(
   }
 }
 
-function emailPreview(match: Match, message: JobAlertMessage, url: string) {
+function emailPreview(
+  match: JobAlertMatch,
+  message: JobAlertMessage,
+  url: string
+) {
   const firstName = (match.user.name ?? '').trim().split(/\s+/)[0] ?? ''
   return {
     to: match.privateUser.email ?? '',

@@ -69,7 +69,8 @@ jest.mock('shared/odds-markets', () => {
 
 import { User } from 'common/user'
 import { Cron, CronOptions } from 'croner'
-import { createJob } from 'scheduler/jobs/helpers'
+import { createJob, resetJobCrashStreaks } from 'scheduler/jobs/helpers'
+import { isMainManaJob } from 'scheduler/jobs/mana-jobs'
 import { resolveOddsSportsMarkets } from 'scheduler/jobs/sports-odds-resolve'
 import { newScorePollState, pollOddsScoresAndResolve } from './odds-markets'
 import { createSupabaseDirectClient } from './supabase/init'
@@ -145,7 +146,10 @@ function reservations(error: unknown): unknown {
 function schedulerRun() {
   // Cron itself is stubbed to avoid background schedules. Execute the actual
   // catch callback configured by createJob and the real production serializer.
-  const job = createJob('sports-odds-resolve', null, resolveOddsSportsMarkets)
+  // As ./jobs/index.ts registers it: a mana job, so its first crash emails.
+  const job = createJob('sports-odds-resolve', null, resolveOddsSportsMarkets, {
+    alertOnAnyFirstCrash: isMainManaJob('sports-odds-resolve'),
+  })
   const calls = jest.mocked(Cron).mock.calls
   const options = calls[calls.length - 1][1] as CronOptions
   return resolveOddsSportsMarkets().catch((error: unknown) => {
@@ -156,6 +160,7 @@ function schedulerRun() {
   })
 }
 
+// sports-odds-resolve pays out, so every crash emails, the first included.
 function assertDeadlineLog(error: unknown, at: number) {
   const entry = output[output.length - 1]
   const parsed = JSON.parse(entry.line) as {
@@ -179,6 +184,7 @@ function assertDeadlineLog(error: unknown, at: number) {
 beforeEach(() => {
   jest.useFakeTimers().setSystemTime(NOW)
   jest.clearAllMocks()
+  resetJobCrashStreaks()
   output.length = 0
   jest.spyOn(console, 'log').mockImplementation((line: unknown) => {
     output.push({ at: Date.now(), line: String(line) })

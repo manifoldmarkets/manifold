@@ -116,7 +116,7 @@ import { Row } from 'common/supabase/utils'
 import type { ManaPayTxn, Txn } from 'common/txn'
 import { z } from 'zod'
 import { ModReport } from '../mod-report'
-import { PrivateUser, User, UserBan } from '../user'
+import { AdminPrivateUserView, PrivateUser, User, UserBan } from '../user'
 import {
   FIRESTORE_DOC_REF_ID_REGEX,
   type FullMarketSearchResult,
@@ -1778,9 +1778,11 @@ export const API = (_apiTypeCheck = {
         userId: z.string().min(1).optional(),
         beforeId: z.coerce.number().int().optional(),
         limit: z.coerce.number().int().positive().max(200).optional(),
-        // Drops trades placed with an API key. Liquidations and ADL stay:
-        // they aren't anyone's order. Events written before the flag shipped
-        // carry no marker and read as manual.
+        // Drops trades placed with an API key, and partial ADL trims (adl
+        // rows with no payout: one per winning holder per tick while price
+        // sits on the ADL boundary). Liquidations and ADL closes stay: they
+        // aren't anyone's order. Events written before the isApi flag
+        // shipped carry no marker and read as manual.
         excludeApi: coerceBoolean.optional(),
       })
       .strict()
@@ -1932,7 +1934,10 @@ export const API = (_apiTypeCheck = {
     visibility: 'undocumented',
     authed: true,
     props: z.object({
-      amount: z.number().positive(),
+      amount: z.number().positive().finite(),
+      // Lend up to `amount`, cut to the live limit instead of failing when
+      // the limit has dropped below it. `amount` in the reply is what was lent.
+      clampToLimit: z.boolean().optional(),
       contractId: z.string().optional(),
       answerId: z.string().optional(),
     }),
@@ -2103,7 +2108,7 @@ export const API = (_apiTypeCheck = {
     props: z
       .object({
         email: z.string().email().optional(),
-        apiKey: z.string().optional(),
+        // API keys are made on the server: see 'me/api-key/create'.
         pushToken: z.string().optional(),
         rejectedPushNotificationsOn: z.number().optional(),
         lastPromptedToEnablePushNotifications: z.number().optional(),
@@ -2116,6 +2121,25 @@ export const API = (_apiTypeCheck = {
       })
       .strict(),
   },
+  // When the caller's personal API key was made, if they have one. The key
+  // itself is stored only as a hash, so it can't be shown again.
+  'me/api-key': {
+    method: 'GET',
+    visibility: 'private',
+    authed: true,
+    props: z.object({}).strict(),
+    returns: {} as { createdTime?: number },
+  },
+  // Makes a new personal API key and returns it this once. Signed-in website
+  // sessions only. Fails with 409 if the caller already has a key, unless
+  // replace is true, in which case the old key stops working.
+  'me/api-key/create': {
+    method: 'POST',
+    visibility: 'private',
+    authed: true,
+    props: z.object({ replace: z.boolean().optional() }).strict(),
+    returns: {} as { apiKey: string },
+  },
   'get-user-private-data': {
     method: 'GET',
     visibility: 'public',
@@ -2123,7 +2147,7 @@ export const API = (_apiTypeCheck = {
     props: z.object({
       userId: z.string(),
     }),
-    returns: {} as PrivateUser,
+    returns: {} as AdminPrivateUserView,
   },
   'user/:username': {
     method: 'GET',
