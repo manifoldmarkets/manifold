@@ -1,11 +1,13 @@
+import type { Task } from 'common/todo'
+import { createSupabaseDirectClient } from 'shared/supabase/init'
 import { log } from 'shared/utils'
 import { APIHandler } from './helpers/endpoint'
-import { createSupabaseDirectClient } from 'shared/supabase/init'
+import { assertCanUseTaskCategory } from './helpers/task-category'
 
 export const createTask: APIHandler<'create-task'> = async (props, auth) => {
   const {
     text,
-    category_id: categoryId,
+    category_id: categoryId = -1,
     priority,
     assignee_id: assigneeId,
   } = props
@@ -19,12 +21,13 @@ export const createTask: APIHandler<'create-task'> = async (props, auth) => {
     assigneeId,
   })
 
-  const result = await pg.one(
-    `insert into tasks (creator_id, assignee_id, text, category_id, priority)
-     values ($1, $2, $3, $4, $5)
-     returning *`,
-    [auth.uid, assigneeId || auth.uid, text, categoryId, priority]
-  )
-
-  return result
+  return pg.tx(async (tx) => {
+    await assertCanUseTaskCategory(tx, auth.uid, categoryId)
+    return tx.one<Task>(
+      `insert into tasks (creator_id, assignee_id, text, category_id, priority)
+       values ($1, $2, $3, $4, $5)
+       returning *`,
+      [auth.uid, assigneeId || auth.uid, text, categoryId, priority]
+    )
+  })
 }

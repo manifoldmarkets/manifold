@@ -6,14 +6,16 @@ import {
 } from 'common/top-level-post'
 export async function getPost(
   pg: SupabaseDirectClient,
-  postId: string
+  postId: string,
+  forUpdate = false
 ): Promise<TopLevelPost | null> {
-  const row = await pg.oneOrNone(
-    `SELECT data, importance_score, boosted FROM old_posts WHERE id = $1`,
+  const query =
+    'select data, importance_score, boosted from old_posts where id = $1'
+  return pg.oneOrNone(
+    forUpdate ? query + ' for update' : query,
     [postId],
     convertPost
   )
-  return row
 }
 
 export async function incrementPostTippedAmount(

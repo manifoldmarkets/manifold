@@ -23,12 +23,22 @@ export const allowCorsUnrestricted: RequestHandler = cors({
   maxAge: 86400, // 24 hours
 })
 
-function cacheController(policy?: string): RequestHandler {
-  return (_req, res, next) => {
+export function cacheController(route: {
+  cache?: string
+  authed: boolean
+}): RequestHandler {
+  // The shared cache keys on URL alone, even for routes with optional auth.
+  const privatePolicy = route.cache?.replace(/\bpublic\b/gi, 'private')
+  return (req, res, next) => {
+    const policy =
+      route.authed || req.headers.authorization !== undefined
+        ? privatePolicy
+        : route.cache
     if (policy) res.appendHeader('Cache-Control', policy)
     next()
   }
 }
+
 const ignoredEndpoints = [
   '/internal-perp-broadcast',
   '/get-channel-messages',
@@ -160,7 +170,7 @@ app.post(
 
 Object.entries(handlers).forEach(([path, handler]) => {
   const api = API[path as APIPath]
-  const cache = cacheController((api as any).cache)
+  const cache = cacheController(api)
   const url = '/' + pathWithPrefix(path as APIPath)
 
   const apiRoute = [
