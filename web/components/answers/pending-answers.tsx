@@ -31,6 +31,7 @@ const PENDING_ANSWERS_SHOWN = 5
 export function PendingAnswers(props: {
   contract: MultiContract
   canReview: boolean
+  atCapacity: boolean
   pendingAnswers: PendingAnswer[]
   refresh: () => void
 }) {
@@ -65,6 +66,7 @@ export function PendingAnswers(props: {
           key={pendingAnswer.id}
           pendingAnswer={pendingAnswer}
           canReview={canReview && pendingAnswer.userId !== user.id}
+          atCapacity={props.atCapacity}
           closeTime={contract.deleted ? 0 : contract.closeTime}
           onAction={refresh}
         />
@@ -82,6 +84,7 @@ export function PendingAnswers(props: {
 function PendingAnswerCard(props: {
   pendingAnswer: PendingAnswer
   canReview: boolean
+  atCapacity: boolean
   closeTime?: number
   onAction: () => void
 }) {
@@ -150,7 +153,7 @@ function PendingAnswerCard(props: {
               <ClockIcon className="h-3.5 w-3.5" />
               {refunding
                 ? 'Being refunded'
-                : `Refunded ${fromNow(expiresTime)} if not reviewed`}
+                : `Refunded ${fromNow(deadline)} if not reviewed`}
             </Row>
             <span>
               <MoneyDisplay amount={amount} isCashContract={false} /> held
@@ -180,7 +183,12 @@ function PendingAnswerCard(props: {
                     act('approve', 'Answer added', 'Failed to approve answer')
                   }
                   loading={action === 'approve'}
-                  disabled={!!action}
+                  disabled={!!action || props.atCapacity}
+                  title={
+                    props.atCapacity
+                      ? 'This market has the most answers it can take'
+                      : undefined
+                  }
                 >
                   <CheckIcon className="mr-1 h-4 w-4" />
                   Approve

@@ -4,7 +4,10 @@ create table
     contract_id text not null references contracts (id),
     user_id text not null references users (id),
     text text not null check (char_length(btrim(text)) between 1 and 240),
-    amount numeric not null check (amount > 0),
+    amount numeric not null check (
+      amount > 0
+      and amount < 1000000000
+    ),
     created_time timestamptz not null,
     expires_time timestamptz not null,
     status text not null default 'pending' check (
@@ -17,11 +20,11 @@ create table
         'cancelled'
       )
     ),
-    hold_txn_id text not null unique,
-    refund_txn_id text unique,
+    hold_txn_id text not null unique references txns (id),
+    refund_txn_id text unique references txns (id),
     reviewed_time timestamptz,
     reviewer_id text,
-    answer_id text unique,
+    answer_id text unique references answers (id),
     refund_reason text check (
       refund_reason in (
         'expired',

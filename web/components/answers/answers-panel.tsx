@@ -222,6 +222,8 @@ export const AnswersPanel = memo(function AnswersPanel(props: {
 
   const privateUser = usePrivateUser()
   const unresolvedAnswers = answers.filter((a) => !a.resolution)
+  const atCapacity =
+    unresolvedAnswers.length >= getMaximumAnswers(shouldAnswersSumToOne)
   // Adding answers is blocked by any ban type - check legacy field for now
   // (granular bans are enforced server-side via rate-limit middleware)
   const userHasAnyBan = user ? !!user.isBannedFromPosting : false
@@ -234,7 +236,7 @@ export const AnswersPanel = memo(function AnswersPanel(props: {
             canStaffAddSportsAnswers(contract, user.id)))) &&
       tradingAllowed(contract) &&
       !privateUser?.blockedByUserIds.includes(contract.creatorId) &&
-      unresolvedAnswers.length < getMaximumAnswers(shouldAnswersSumToOne)
+      !atCapacity
   )
 
   // Turning review off doesn't remove holds already waiting for a decision.
@@ -244,7 +246,8 @@ export const AnswersPanel = memo(function AnswersPanel(props: {
   const { pendingAnswers, refresh: refreshPendingAnswers } = usePendingAnswers(
     contract.id,
     user?.id,
-    !contract.isResolved && ('answersNeedApproval' in contract || canReview)
+    !contract.isResolved && ('answersNeedApproval' in contract || canReview),
+    contract.deleted ? 0 : contract.closeTime
   )
 
   const answersContainerRef = useRef<HTMLDivElement>(null)
@@ -298,6 +301,7 @@ export const AnswersPanel = memo(function AnswersPanel(props: {
       <PendingAnswers
         contract={contract}
         canReview={canReview}
+        atCapacity={atCapacity}
         pendingAnswers={pendingAnswers}
         refresh={refreshPendingAnswers}
       />

@@ -29,17 +29,22 @@ const convertPendingAnswer = (row: PendingAnswerRow): PendingAnswer => ({
   status: row.status as PendingAnswerStatus,
 })
 
-export const getPendingAnswerRoute = async (
+export const getPendingAnswerRoute = (
   pg: SupabaseDirectClient,
   pendingAnswerId: number
-) => {
-  const row = await pg.oneOrNone<{ contract_id: string; user_id: string }>(
-    `select contract_id, user_id from pending_answers where id = $1`,
+) =>
+  pg.oneOrNone<{
+    contractId: string
+    userId: string
+    creatorId: string
+    pendingAnswerId: number
+  }>(
+    `select p.contract_id as "contractId", p.user_id as "userId",
+            c.creator_id as "creatorId", p.id as "pendingAnswerId"
+     from pending_answers p join contracts c on c.id = p.contract_id
+     where p.id = $1`,
     [pendingAnswerId]
   )
-  if (!row) throw new APIError(404, 'Pending answer not found')
-  return { contractId: row.contract_id, userId: row.user_id, pendingAnswerId }
-}
 
 export const getPendingAnswers = async (
   pg: SupabaseDirectClient,

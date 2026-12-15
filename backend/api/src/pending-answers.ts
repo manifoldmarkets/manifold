@@ -1,4 +1,4 @@
-import { APIError, APIHandler } from 'api/helpers/endpoint'
+import { APIError, APIHandler, AuthedUser } from 'api/helpers/endpoint'
 import { betsQueue } from 'shared/helpers/fn-queue'
 import {
   createPendingAnswerNotification,
@@ -57,14 +57,27 @@ export const getPendingAnswers: APIHandler<'get-pending-answers'> = async (
   )
 }
 
+const getVisiblePendingAnswerRoute = async (
+  pendingAnswerId: number,
+  auth: AuthedUser
+) => {
+  const route = await getPendingAnswerRoute(
+    createSupabaseDirectClient(),
+    pendingAnswerId
+  )
+  if (
+    !route ||
+    (route.userId !== auth.uid && !canReview(route.creatorId, auth))
+  )
+    throw new APIError(404, 'Pending answer not found')
+  return route
+}
+
 export const approvePendingAnswer: APIHandler<'approve-pending-answer'> =
   onlyUsersWhoCanPerformAction(
     'updateMarket',
     async ({ pendingAnswerId }, auth) => {
-      const route = await getPendingAnswerRoute(
-        createSupabaseDirectClient(),
-        pendingAnswerId
-      )
+      const route = await getVisiblePendingAnswerRoute(pendingAnswerId, auth)
       const { newAnswerId, continuation } = await createApprovedAnswer(
         route,
         auth
@@ -78,10 +91,7 @@ export const cancelPendingAnswer: APIHandler<'cancel-pending-answer'> = async (
   auth,
   req
 ) => {
-  const route = await getPendingAnswerRoute(
-    createSupabaseDirectClient(),
-    props.pendingAnswerId
-  )
+  const route = await getVisiblePendingAnswerRoute(props.pendingAnswerId, auth)
   const { contractId, userId } = route
   const withdraw = userId === auth.uid
   const cancel = () =>

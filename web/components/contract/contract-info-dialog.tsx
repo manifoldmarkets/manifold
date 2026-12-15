@@ -164,7 +164,7 @@ export const Stats = (props: {
     : 0
 
   const { prefersPlay, setPrefersPlay } = useSweepstakes()
-  const isPlay = contract.token == 'MANA'
+  const isPlay = contract.token === 'MANA'
   const sweepsEnabled = !!contract.siblingContractId
 
   const isNonBetPollOrBountiedQuestion =
@@ -445,6 +445,7 @@ export const Stats = (props: {
 
         {addAnswersPossible &&
           addAnswersMode === 'ANYONE' &&
+          isPlay &&
           contract.outcomeType === 'MULTIPLE_CHOICE' &&
           (isCreator || isMod) && (
             <tr className={clsx(modOverridesCreator && 'bg-purple-500/30')}>

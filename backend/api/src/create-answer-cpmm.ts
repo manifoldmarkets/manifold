@@ -491,13 +491,16 @@ const createAnswerCpmmMain = async (
         if (funding.kind === 'held') {
           // A split or LP issuance can run past the deadline. Roll the entire
           // transaction back if the hold can no longer fund this answer.
-          await checkAnswerMarketOpen(pgTrans, contractId)
           const approved = await pgTrans.oneOrNone(
-            `update pending_answers
-           set status = 'approved', reviewed_time = clock_timestamp(),
-               reviewer_id = $2, answer_id = $3
-           where id = $1 and status = 'pending' and expires_time > clock_timestamp()
-           returning id`,
+            `with review as (select clock_timestamp() as t)
+             update pending_answers p
+             set status = 'approved', reviewed_time = review.t,
+                 reviewer_id = $2, answer_id = $3
+             from review, contracts c
+             where p.id = $1 and p.status = 'pending' and c.id = p.contract_id
+               and p.expires_time > review.t
+               and (c.close_time is null or c.close_time > review.t)
+             returning p.id`,
             [funding.pendingAnswerId, funding.reviewer.uid, id]
           )
           if (!approved)

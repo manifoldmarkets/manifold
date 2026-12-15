@@ -15,7 +15,8 @@ import {
 import { updateMarket } from 'api/update-market'
 import { PENDING_ANSWER_HOLD_MS } from 'common/pending-answer'
 import { refundPendingAnswers } from 'scheduler/jobs/refund-pending-answers'
-import { refundPendingAnswer } from 'shared/pending-answers'
+import { createPushNotifications } from 'shared/create-push-notifications'
+import * as pendingAnswers from 'shared/pending-answers'
 import {
   createSupabaseDirectClient,
   pgp,
@@ -197,7 +198,7 @@ beforeEach(async () => {
       select id, id, id, 500, 500 from unnest(array['u','creator','mod','admin','other']) id;
     insert into private_users select id, jsonb_build_object(
       'id', id, 'blockedUserIds', '[]'::jsonb, 'blockedByUserIds', '[]'::jsonb,
-      'notificationPreferences', '{"answer_approvals":[],"all_answers_on_my_markets":[]}'::jsonb
+      'notificationPreferences', '{"answer_approvals":["browser"],"opt_out_all":[],"all_answers_on_my_markets":[]}'::jsonb
     ) from users;
     insert into system_trading_status values ('MANA', true);
     insert into contracts (id, creator_id, data) values ('c', 'creator', '{
@@ -259,6 +260,7 @@ it('conserves mana from submission through independent approval and forbids auth
     }),
     expect.anything()
   )
+  expect(createPushNotifications).not.toHaveBeenCalled()
   const response = await approve()
   if (!('result' in response)) throw new Error('Expected approval')
   const answerId = response.result.newAnswerId
@@ -299,6 +301,17 @@ it('conserves mana from submission through independent approval and forbids auth
   await change({ color: '#abcdef' })
 })
 
+it('sends a mobile-only approval request without inserting it in the inbox', async () => {
+  await db.exec(`update private_users set data = data || '{
+    "pushToken":"token","notificationPreferences":{"answer_approvals":["mobile"],"opt_out_all":[]}
+  }' where id = 'creator'`)
+  const submission = await suggest()
+  if (!('result' in submission)) throw new Error('Expected suggestion')
+  await submission.continue()
+  expect(insertNotificationToSupabase).not.toHaveBeenCalled()
+  expect(createPushNotifications).toHaveBeenCalledTimes(1)
+})
+
 it('credits a banned submitter exactly once, even during a trading halt', async () => {
   await suggest()
   await db.exec(
@@ -309,10 +322,11 @@ it('credits a banned submitter exactly once, even during a trading halt', async 
   await cancel(auth('u'))
   await expectMoney(500, 0, 100, 1)
   const retry = await transaction((tx: SupabaseTransaction) =>
-    refundPendingAnswer(tx, { contractId: 'c', pendingAnswerId: 1 }, () => ({
-      status: 'withdrawn',
-      actorId: 'u',
-    }))
+    pendingAnswers.refundPendingAnswer(
+      tx,
+      { contractId: 'c', pendingAnswerId: 1 },
+      () => ({ status: 'withdrawn', actorId: 'u' })
+    )
   )
   expect(retry).toBeNull()
   expect(
@@ -376,6 +390,11 @@ it('refuses unsupported review settings, including a linked market without Other
   })
   await db.exec("update answers set is_other = true where id = 'b'")
   await enable('ANYONE')
+  await db.exec("update contracts set token = 'CASH'")
+  await expect(enable()).rejects.toMatchObject({
+    code: 400,
+    message: 'Only mana markets can review answers',
+  })
 })
 
 it('refuses a creator block, bans, a trading halt and insufficient funds without charging', async () => {
@@ -411,6 +430,18 @@ it('rejects a normalized duplicate and sixth pending submission without extra ho
   expect(await list(auth('u'))).toHaveLength(5)
 })
 
+it('hides pending, finished and missing submissions alike from unrelated users', async () => {
+  await suggest()
+  await suggest('Pear')
+  await cancel(auth('u'), 2)
+  const other = auth('other')
+  const notFound = { code: 404, message: 'Pending answer not found' }
+  for (const id of [1, 2, 3]) {
+    await expect(approve(other, id)).rejects.toMatchObject(notFound)
+    await expect(cancel(other, id)).rejects.toMatchObject(notFound)
+  }
+})
+
 it('limits listings and decisions to reviewers, withholding staff powers from keys', async () => {
   await suggest()
   await suggest('Pear', 25, 'other')
@@ -425,8 +456,8 @@ it('limits listings and decisions to reviewers, withholding staff powers from ke
     expect(await list(viewer)).not.toContainEqual(
       expect.objectContaining({ text: 'Cherry' })
     )
-    await expect(approve(viewer)).rejects.toMatchObject({ code: 403 })
-    await expect(cancel(viewer)).rejects.toMatchObject({ code: 403 })
+    await expect(approve(viewer)).rejects.toMatchObject({ code: 404 })
+    await expect(cancel(viewer)).rejects.toMatchObject({ code: 404 })
   }
   await db.exec("insert into user_bans values ('creator','marketControl')")
   await expect(cancel(auth('creator'))).rejects.toMatchObject({ code: 403 })
@@ -457,25 +488,29 @@ it('treats a moderator cancelling their own submission as a withdrawal', async (
   expect(insertNotificationToSupabase).not.toHaveBeenCalled()
 })
 
-it('rolls back the answer, LP and total liquidity if the final conditional update fails', async () => {
+it('rolls back approval if the market closes after the initial open check', async () => {
   await suggest()
-  await db.exec(`
-    create function skip_approval() returns trigger language plpgsql as $$begin return null; end$$;
-    create trigger skip_approval before update on pending_answers
-      for each row when (new.status = 'approved') execute function skip_approval();
-  `)
+  const checkOpen = pendingAnswers.checkAnswerMarketOpen
+  const check = jest
+    .spyOn(pendingAnswers, 'checkAnswerMarketOpen')
+    .mockImplementationOnce(async (tx, contractId) => {
+      await checkOpen(tx, contractId)
+      await tx.one(
+        'update contracts set close_time = clock_timestamp() where id = $1 returning id',
+        [contractId]
+      )
+    })
   try {
     await expect(approve()).rejects.toMatchObject({ code: 409 })
     await expectMoney(475, 25, 100)
+    expect(await query('select id from answers')).toHaveLength(2)
     expect(await query('select * from contract_liquidity')).toEqual([])
     expect(
       await query("select data->'totalLiquidity' as total from contracts")
     ).toEqual([{ total: 100 }])
     expect(broadcastPendingAnswersChanged).toHaveBeenCalledTimes(1)
   } finally {
-    await db.exec(
-      'drop trigger skip_approval on pending_answers; drop function skip_approval()'
-    )
+    check.mockRestore()
   }
 })
 

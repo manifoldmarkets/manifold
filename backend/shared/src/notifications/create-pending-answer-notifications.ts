@@ -6,6 +6,7 @@ import {
   PendingAnswerNotificationData,
 } from 'common/pending-answer'
 import { User } from 'common/user'
+import { getNotificationDestinationsForUser } from 'common/user-notification-preferences'
 import { createPushNotifications } from 'shared/create-push-notifications'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
 import { insertNotificationToSupabase } from 'shared/supabase/notifications'
@@ -43,13 +44,16 @@ const pendingAnswerNotification = (
   data: { pendingAnswer: data },
 })
 
-// Always put requests and outcomes in the inbox. createPushNotifications
-// separately checks the recipient's mobile preference for answer_approvals.
 const deliver = async (notification: Notification, title: string) => {
   const pg = createSupabaseDirectClient()
-  await insertNotificationToSupabase(notification, pg)
   const recipient = await getPrivateUser(notification.userId, pg)
-  if (recipient)
+  if (!recipient) return
+  const { sendToBrowser, sendToMobile } = getNotificationDestinationsForUser(
+    recipient,
+    notification.reason
+  )
+  if (sendToBrowser) await insertNotificationToSupabase(notification, pg)
+  if (sendToMobile)
     await createPushNotifications([
       [recipient, notification, title, notification.sourceText ?? ''],
     ])

@@ -177,6 +177,8 @@ export const updateMarket: APIHandler<'market/:contractId/update'> =
           'Only multiple choice markets can review answers'
         )
       if (answersNeedApproval) {
+        if (contract.token !== 'MANA')
+          throw new APIError(400, 'Only mana markets can review answers')
         if ((addAnswersMode ?? contract.addAnswersMode) !== 'ANYONE')
           throw new APIError(
             400,
