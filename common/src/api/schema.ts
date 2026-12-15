@@ -94,6 +94,7 @@ import { Row } from 'common/supabase/utils'
 import type { ManaPayTxn, Txn } from 'common/txn'
 import { z } from 'zod'
 import { ModReport } from '../mod-report'
+import type { DailyTopicStatus } from '../daily-topic'
 import { LEARN_STEPS, WELCOME_TIPS } from '../onboarding'
 import { PrivateUser, User, UserBan } from '../user'
 import {
@@ -3502,6 +3503,14 @@ export const API = (_apiTypeCheck = {
         userId: z.string().optional(),
       })
       .strict(),
+  },
+  'get-daily-topic-quest': {
+    method: 'GET',
+    visibility: 'private',
+    authed: true,
+    cache: 'private, no-store',
+    props: z.object({}).strict(),
+    returns: {} as { topic: DailyTopicStatus | null },
   },
   'get-browse-personalization': {
     method: 'GET',
