@@ -3,6 +3,7 @@ import { PortfolioMetrics } from './portfolio-metrics'
 import { ContractMetric } from './contract-metric'
 import { Contract, ContractToken } from './contract'
 import { floatingLesserEqual } from './util/math'
+import { pacificStartOfDayMs } from './streak-snapshot'
 
 export type LoanTrackingRow = {
   id?: number
@@ -26,44 +27,26 @@ export const MIN_AGE_HOURS_FOR_MARKET_LOAN = 24
 export const PACIFIC_TIMEZONE = 'America/Los_Angeles'
 
 /**
- * Get midnight Pacific Time for today or a given date.
- * Returns a Date representing 00:00:00 Pacific Time on the given date.
+ * The instant the Pacific day containing `date` began (00:00 PT), the daily
+ * loan reset. Uses the streak day boundary, which reads the UTC offset at
+ * midnight itself. The previous version read it at noon UTC, after the 2am
+ * clock change on both DST days: on the fall-back day it returned 01:00 PDT,
+ * an hour in the future during the first hour of the day (daily limit and
+ * free-loan claim not enforced), and on the spring-forward day 23:00 PST the
+ * evening before (that hour's loans counted twice).
  */
-export const getMidnightPacific = (date: Date = new Date()): Date => {
-  // Get the date string in Pacific timezone (YYYY-MM-DD format)
-  const pacificDateStr = date.toLocaleDateString('en-CA', {
-    timeZone: PACIFIC_TIMEZONE,
-  })
-
-  // Parse it back as a date and get the Pacific timezone offset at that time
-  // We need to find what UTC time corresponds to midnight Pacific
-  const [year, month, day] = pacificDateStr.split('-').map(Number)
-
-  // Create a date at noon UTC on that day (to avoid DST edge cases)
-  const noonUtc = new Date(Date.UTC(year, month - 1, day, 12, 0, 0))
-
-  // Get the Pacific time string at noon UTC
-  const pacificTimeAtNoon = noonUtc.toLocaleString('en-US', {
-    timeZone: PACIFIC_TIMEZONE,
-    hour: 'numeric',
-    hour12: false,
-  })
-  const pacificHourAtNoon = parseInt(pacificTimeAtNoon, 10)
-
-  // The offset in hours from UTC is (12 - pacificHourAtNoon)
-  // So midnight Pacific = midnight UTC + offset hours
-  const offsetHours = 12 - pacificHourAtNoon
-  return new Date(Date.UTC(year, month - 1, day, offsetHours, 0, 0))
-}
+export const getMidnightPacific = (date: Date = new Date()): Date =>
+  new Date(pacificStartOfDayMs(date))
 
 /**
  * Check if user can claim daily free loan (hasn't claimed since midnight PT today).
  */
 export const canClaimDailyFreeLoan = (
-  lastClaimTime: Date | null | undefined
+  lastClaimTime: Date | null | undefined,
+  now: Date = new Date()
 ): boolean => {
   if (!lastClaimTime) return true
-  const midnightPT = getMidnightPacific()
+  const midnightPT = getMidnightPacific(now)
   return new Date(lastClaimTime) < midnightPT
 }
 

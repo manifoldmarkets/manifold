@@ -1,7 +1,9 @@
 import {
+  canClaimDailyFreeLoan,
   canTakeLoans,
   filterLoanEquityMetrics,
   getGeneralLoanHeadroom,
+  getMidnightPacific,
   sizeGeneralLoan,
   sumExcludedPerpEquity,
 } from './loans'
@@ -338,5 +340,86 @@ describe('sizeGeneralLoan', () => {
     expect(
       sizeGeneralLoan(1, true, { availableTotal: 0.01, availableToday: 500 })
     ).toEqual({ exceeded: 'total' })
+  })
+})
+
+describe('getMidnightPacific', () => {
+  const midnight = (iso: string) =>
+    getMidnightPacific(new Date(iso)).toISOString()
+
+  it('returns 00:00 PT on ordinary PST and PDT days', () => {
+    expect(midnight('2026-12-15T20:00:00Z')).toBe('2026-12-15T08:00:00.000Z')
+    expect(midnight('2026-07-01T20:00:00Z')).toBe('2026-07-01T07:00:00.000Z')
+  })
+
+  it('starts the fall-back day at 00:00 PDT, never in the future', () => {
+    // 2026-11-01: midnight is still PDT (07:00Z); clocks fall back at 09:00Z.
+    expect(midnight('2026-11-01T07:30:00Z')).toBe('2026-11-01T07:00:00.000Z')
+    expect(midnight('2026-11-01T20:00:00Z')).toBe('2026-11-01T07:00:00.000Z')
+    expect(midnight('2026-11-02T07:30:00Z')).toBe('2026-11-01T07:00:00.000Z')
+    expect(midnight('2026-11-02T08:30:00Z')).toBe('2026-11-02T08:00:00.000Z')
+  })
+
+  it('starts the spring-forward day at 00:00 PST, not the evening before', () => {
+    // 2027-03-14: midnight is still PST (08:00Z); clocks spring forward at 10:00Z.
+    expect(midnight('2027-03-14T07:30:00Z')).toBe('2027-03-13T08:00:00.000Z')
+    expect(midnight('2027-03-14T08:30:00Z')).toBe('2027-03-14T08:00:00.000Z')
+    expect(midnight('2027-03-14T20:00:00Z')).toBe('2027-03-14T08:00:00.000Z')
+  })
+
+  it('is a past Pacific midnight within the last 25 hours, every hour of 2026 to 2028', () => {
+    const pacificClock = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'America/Los_Angeles',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    })
+    const start = Date.parse('2026-01-01T00:00:00Z')
+    const end = Date.parse('2029-01-01T00:00:00Z')
+    for (let t = start; t < end; t += 60 * 60 * 1000) {
+      const at = new Date(t + 17 * 60 * 1000)
+      const m = getMidnightPacific(at)
+      const elapsed = at.getTime() - m.getTime()
+      expect(elapsed).toBeGreaterThan(0)
+      expect(elapsed).toBeLessThan(25 * 60 * 60 * 1000)
+      expect(pacificClock.format(m).replace(/^24/, '00')).toBe('00:00')
+      // Same Pacific calendar day as `at`.
+      expect(
+        m.toLocaleDateString('en-CA', { timeZone: 'America/Los_Angeles' })
+      ).toBe(
+        at.toLocaleDateString('en-CA', { timeZone: 'America/Los_Angeles' })
+      )
+    }
+  })
+})
+
+describe('canClaimDailyFreeLoan', () => {
+  it('allows one claim per Pacific day', () => {
+    const now = new Date('2026-12-15T20:00:00Z')
+    expect(canClaimDailyFreeLoan(null, now)).toBe(true)
+    expect(canClaimDailyFreeLoan(new Date('2026-12-15T07:59:00Z'), now)).toBe(
+      true
+    )
+    expect(canClaimDailyFreeLoan(new Date('2026-12-15T08:01:00Z'), now)).toBe(
+      false
+    )
+  })
+
+  it('blocks a second claim in the first hour of the fall-back day', () => {
+    const now = new Date('2026-11-01T07:40:00Z')
+    expect(canClaimDailyFreeLoan(new Date('2026-11-01T07:10:00Z'), now)).toBe(
+      false
+    )
+    expect(canClaimDailyFreeLoan(new Date('2026-11-01T06:50:00Z'), now)).toBe(
+      true
+    )
+  })
+
+  it('allows a claim on the spring-forward day after one late the evening before', () => {
+    // 07:30Z on 2027-03-14 is 23:30 PST on the 13th.
+    const now = new Date('2027-03-14T20:00:00Z')
+    expect(canClaimDailyFreeLoan(new Date('2027-03-14T07:30:00Z'), now)).toBe(
+      true
+    )
   })
 })
