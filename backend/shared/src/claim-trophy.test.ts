@@ -457,7 +457,7 @@ describe('the starter launch backfill', () => {
     expect(preview).toHaveLength(5)
     expect(await claimRows('old')).toEqual([])
     expect(await rewardRows('old')).toEqual([])
-    expect((await trophiesOf('old')).starter).toBeNull()
+    expect((await trophiesOf('old', 'old')).starter).toBeNull()
     expect(new Set(await run(true))).toEqual(new Set(preview))
     const profile = await trophiesOf('old')
     const starterClaims = profile.claims.filter((c) =>
@@ -568,12 +568,12 @@ describe('the starter launch backfill', () => {
       expect(await backfillStarterTrophies(pg(), 'old', pg(), true)).toEqual([])
       expect(await claimRows('old')).toEqual([])
       expect(await rewardRows('old')).toEqual([])
-      expect((await trophiesOf('old')).starter?.starterReferrals).toBe(0)
+      expect((await trophiesOf('old', 'old')).starter?.starterReferrals).toBe(0)
       const invite = () => claim('old', 'starter-referrals', 'bring-a-friend')
       await expect(invite()).rejects.toMatchObject({ code: 403 })
 
       await addUser('friend', { createdTime: START + offset, data })
-      expect((await trophiesOf('old')).starter?.starterReferrals).toBe(1)
+      expect((await trophiesOf('old', 'old')).starter?.starterReferrals).toBe(1)
       expect((await invite()).prize.membership).toEqual([
         {
           tier: 'basic',
@@ -642,7 +642,7 @@ describe('the starter launch backfill', () => {
     }
     expect(await claimRows('old')).toEqual([])
     expect(await rewardRows('old')).toEqual([])
-    expect((await trophiesOf('old')).starter).toBeNull()
+    expect((await trophiesOf('old', 'old')).starter).toBeNull()
     expect(await backfillStarterTrophies(pg(), 'old', pg(), true)).toHaveLength(
       1
     )
@@ -699,9 +699,9 @@ describe('the starter launch backfill', () => {
       expect(
         await backfillStarterTrophies(pg(), 'finishing-signup', source, true)
       ).toEqual([])
-      expect((await trophiesOf('finishing-signup')).starter).toEqual(
-        trophies.EMPTY_STARTER_STATS
-      )
+      expect(
+        (await trophiesOf('finishing-signup', 'finishing-signup')).starter
+      ).toEqual(trophies.EMPTY_STARTER_STATS)
     } finally {
       await snapshot.close()
     }
@@ -732,7 +732,7 @@ describe('starter stats', () => {
     await bet('u', 'm3', 30, 2, { isRedemption: true })
     await bet('u', 'cash1', 30, 2) // not a mana market
 
-    expect((await trophiesOf('u')).starter).toEqual({
+    expect((await trophiesOf('u', 'u')).starter).toEqual({
       ...trophies.EMPTY_STARTER_STATS,
       starterTrades: 3,
       starterMarkets: 2,
@@ -745,7 +745,7 @@ describe('starter stats', () => {
     await addUser('u')
     await bet('u', 'm1', 5, 0)
     await bet('u', 'm1', 5, 0)
-    expect((await trophiesOf('u')).starter).toEqual({
+    expect((await trophiesOf('u', 'u')).starter).toEqual({
       ...trophies.EMPTY_STARTER_STATS,
       starterTrades: 1,
       starterMarkets: 1,
@@ -757,20 +757,18 @@ describe('starter stats', () => {
     await addUser('u')
     await bet('u', 'm1', 4.999999999999993, 0)
     await bet('u', 'm1', 4.999999999999993, 0)
-    expect((await trophiesOf('u')).starter?.starterTrades).toBe(1)
+    expect((await trophiesOf('u', 'u')).starter?.starterTrades).toBe(1)
   })
 
   it('are hidden for a pre-launch account until its backfill commits', async () => {
     await addUser('old', { createdTime: START - 1 })
     await bet('old', 'm1', 100, 0)
-    expect((await trophiesOf('old')).starter).toBeNull()
+    expect((await trophiesOf('old', 'old')).starter).toBeNull()
     await backfillStarterTrophies(pg(), 'old', pg(), true)
-    expect((await trophiesOf('old')).starter?.starterTrades).toBe(1)
+    expect((await trophiesOf('old', 'old')).starter?.starterTrades).toBe(1)
   })
 
-  // get-user-trophies is public. Push settings and membership payments are
-  // the owner's to see.
-  it('show whether push is on and a membership was paid for to the owner only', async () => {
+  it('keeps starter stats private even after an unrelated claim', async () => {
     await addUser('u')
     await addUser('visitor')
     await bet('u', 'm1', 10, 0)
@@ -785,21 +783,15 @@ describe('starter stats', () => {
       pushEnabled: 1,
       paidMembership: 1,
     })
-    for (const viewer of ['visitor', undefined]) {
-      // Everything public is the same; the two private counts read as zero.
-      expect((await trophiesOf('u', viewer)).starter).toEqual({
-        ...own,
-        pushEnabled: 0,
-        paidMembership: 0,
-      })
-    }
-
-    // A claim is public, so what it shows is no longer hidden.
     await claim('u', 'starter-push', 'stay-in-the-loop')
-    expect((await trophiesOf('u', 'visitor')).starter).toMatchObject({
-      pushEnabled: 1,
-      paidMembership: 0,
-    })
+    for (const viewer of ['visitor', undefined]) {
+      const profile = await trophiesOf('u', viewer)
+      expect(profile.starter).toBeNull()
+      expect(profile.memberMonths).toBeUndefined()
+      expect(profile.claims).toContainEqual(
+        expect.objectContaining({ trophyId: 'starter-push' })
+      )
+    }
     expect((await trophiesOf('u', 'u')).starter).toEqual(own)
   })
 })
@@ -884,6 +876,9 @@ describe('claiming a starter milestone', () => {
     await expect(
       claim('u', 'starter-trades', 'getting-going')
     ).rejects.toMatchObject({ code: 403 })
+    await expect(claim('u', 'starter-membership', 'member')).rejects.toThrow(
+      /needs 1 month$/
+    )
     expect(await rewardTxns('u')).toHaveLength(0)
     expect(await claimRows('u')).toHaveLength(0)
   })
@@ -3607,8 +3602,36 @@ describe('trophy prizes', () => {
       expect(await claimRows('u')).toEqual([])
       expect(await rewardRows('u')).toEqual([])
       expect((await trophiesOf('u', 'u')).starter?.paidMembership).toBe(1)
-      expect((await trophiesOf('u')).starter?.paidMembership).toBe(0)
+      expect((await trophiesOf('u')).memberMonths).toBeUndefined()
     }
+
+    it('publishes live months only while Member is claimed, even if a receipt remains', async () => {
+      await payment(at(20))
+      await subscribe('plus', '10 days')
+      expect(await backfillStarterTrophies(pg(), 'u', pg(), true)).toEqual([])
+      expect((await trophiesOf('u', 'u')).starter?.paidMembership).toBe(2)
+      expect((await trophiesOf('u')).memberMonths).toBeUndefined()
+      const paid = await claimMember()
+      expect(paid.prize.membership).toEqual([
+        expect.objectContaining({ tier: 'plus', days: 7 }),
+      ])
+      expect((await trophiesOf('u')).memberMonths).toBe(2)
+      await payment(at(50))
+      await payment(at(80))
+      for (const viewer of ['visitor', undefined]) {
+        expect(await trophiesOf('u', viewer)).toMatchObject({
+          starter: null,
+          memberMonths: 4,
+          paidPrizes: [],
+        })
+      }
+      await unclaim(ENV_CONFIG.adminIds[0], 'u', 'starter-membership')
+      expect(await rewardRows('u')).toHaveLength(1)
+      const publicProfile = await trophiesOf('u')
+      expect(publicProfile.memberMonths).toBeUndefined()
+      expect(publicProfile.rewarded).toEqual([])
+      expect((await trophiesOf('u', 'u')).starter?.paidMembership).toBe(4)
+    })
 
     it('pays a current pre-launch member seven days of their paid tier once', async () => {
       await subscribe('plus', '10 days')
@@ -3635,6 +3658,7 @@ describe('trophy prizes', () => {
       await backfill()
       const first = await claimMember()
       expect(first.newlyClaimed).toHaveLength(1)
+      expect((await trophiesOf('u')).memberMonths).toBe(1)
       expect(first.prize).toEqual({
         mana: 0,
         freezes: 0,

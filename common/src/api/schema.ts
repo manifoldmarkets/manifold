@@ -3335,8 +3335,7 @@ export const API = (_apiTypeCheck = {
     method: 'GET',
     visibility: 'undocumented',
     authed: false,
-    // The owner gets the private starter stats too, so the client waits for
-    // sign-in to settle before it asks.
+    // The client waits for sign-in so the owner gets their starter stats.
     preferAuth: true,
     returns: {} as {
       ranks: TrophyRank[]
@@ -3349,10 +3348,10 @@ export const API = (_apiTypeCheck = {
       league: Pick<League, 'season' | 'division'> | null
       // Effective season used for the league lookup, even when league is null.
       season: number
-      // Null before launch or while an account awaits its backfill.
-      // Only the owner gets the
-      // private ones as they are (getPublicStarterStats).
+      // Owner only, once Getting Started has launched and any backfill is done.
       starter: StarterStats | null
+      // Visitors only, and only while the profile has a Member claim.
+      memberMonths?: number
       // Milestones whose prize has been paid. A milestone pays once.
       rewarded: TrophyMilestoneRef[]
       // What each paid milestone gave. The owner's only: [] for anyone else.

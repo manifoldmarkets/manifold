@@ -18,12 +18,15 @@ const answerFor = (userId: string, viewerId: string): UserTrophies => ({
   pins: null,
   league: null,
   season: 1,
-  starter: {
-    ...EMPTY_STARTER_STATS,
-    starterTrades: 4,
-    pushEnabled: viewerId === userId ? 1 : 0,
-    paidMembership: viewerId === userId ? 1 : 0,
-  },
+  starter:
+    viewerId === userId
+      ? {
+          ...EMPTY_STARTER_STATS,
+          starterTrades: 4,
+          pushEnabled: 1,
+          paidMembership: 4,
+        }
+      : null,
   rewarded: [],
   paidPrizes: [],
   ranks: [],
@@ -76,16 +79,14 @@ describe('user trophies store: one entry per profile and viewer', () => {
     const { session, requests, shown, read } = setup(OWNER)
     await read(OWNER)
     assert.equal(shown(OWNER)?.starter?.pushEnabled, 1)
-    assert.equal(shown(OWNER)?.starter?.paidMembership, 1)
+    assert.equal(shown(OWNER)?.starter?.paidMembership, 4)
 
     // Signed out, in this tab or another.
     session.viewerId = ANON_VIEWER
     assert.equal(shown(OWNER), undefined)
     await read(OWNER)
-    assert.equal(shown(OWNER)?.starter?.pushEnabled, 0)
-    assert.equal(shown(OWNER)?.starter?.paidMembership, 0)
-    // Public counts are the same either way.
-    assert.equal(shown(OWNER)?.starter?.starterTrades, 4)
+    assert.equal(shown(OWNER)?.starter, null)
+    assert.equal(shown(OWNER)?.memberMonths, undefined)
     assert.deepEqual(requests, [
       { userId: OWNER, as: OWNER },
       { userId: OWNER, as: ANON_VIEWER },
@@ -95,7 +96,7 @@ describe('user trophies store: one entry per profile and viewer', () => {
   it("does not show a visitor's view to the owner after sign-in", async () => {
     const { session, shown, read } = setup(ANON_VIEWER)
     await read(OWNER)
-    assert.equal(shown(OWNER)?.starter?.pushEnabled, 0)
+    assert.equal(shown(OWNER)?.starter, null)
 
     session.viewerId = OWNER
     // Nothing to show until it has been read as the owner.
@@ -107,7 +108,7 @@ describe('user trophies store: one entry per profile and viewer', () => {
     session.viewerId = VISITOR
     assert.equal(shown(OWNER), undefined)
     await read(OWNER)
-    assert.equal(shown(OWNER)?.starter?.pushEnabled, 0)
+    assert.equal(shown(OWNER)?.starter, null)
     // Back as the owner, the owner's own entry is there still.
     session.viewerId = OWNER
     assert.equal(shown(OWNER)?.starter?.pushEnabled, 1)
@@ -186,9 +187,8 @@ describe('user trophies store: one entry per profile and viewer', () => {
     // held the private stats.
     assert.equal(shown(OWNER)?.starter?.pushEnabled, 1)
     assert.equal(
-      store.getSnapshot(store.keyOf(OWNER, ANON_VIEWER))?.data?.starter
-        ?.pushEnabled,
-      0
+      store.getSnapshot(store.keyOf(OWNER, ANON_VIEWER))?.data?.starter,
+      null
     )
   })
 

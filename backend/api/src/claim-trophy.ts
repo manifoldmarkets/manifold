@@ -101,7 +101,7 @@ export const claimTrophy: APIHandler<'claim-trophy'> =
         const toClaim = getMilestonesToClaim(def, milestoneId, value)
         if (toClaim) return toClaim
         const needed =
-          def.unit === 'league' || def.unit === 'years'
+          def.unit === 'league' || def.unit === 'years' || def.unit === 'months'
             ? formatTrophyValue(def, milestone.threshold)
             : `${milestone.threshold.toLocaleString()} ${def.unit}`
         throw new APIError(

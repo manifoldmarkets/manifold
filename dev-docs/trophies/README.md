@@ -100,9 +100,11 @@ New accounts start with M500 (`STARTING_BALANCE`, M1,000 before trophy prizes); 
 | Stay in the Loop | Stay in the Loop 1                                                          | A push token on the account, or the old push notification bonus                                              |
 | First Question   | First Question 1                                                            | Public mana markets the account created with at least 5 traders, excluding polls and bounties                |
 | Bring a Friend   | Bring a Friend 1                                                            | People who signed up with the referral at or after launch. The usual person rules apply                      |
-| Member           | Member 1                                                                    | A positive payment in `membership_payments` on either rail. Free days and M0 changes don't count                         |
+| Member           | Member 1                                                                    | Months paid for on either rail, including credit-funded tier changes. Free days don't count                  |
 
-The bet stats (trades, markets, days, sales and limit orders) read the account's first 500 bets and orders. Only those placed in mana markets and not via the API count, but API bets and bets in other currencies still use up the 500. Arbitrage legs, redemptions and automatic full-set redemptions (`isAutoRedemption`) don't use it up and never count, but the read stops after 3,000 rows in all. These limits also apply to pre-launch accounts. A heavy trader whose first sale or limit order fell outside their first 500 bets cannot earn that trophy through later trades. The Next trophy card can keep asking for it. The other counts stop at their top milestone: Wins shows at most 3.
+Member keeps counting after the first month. Each `paid` row in `membership_payments` counts from its start to its end or the next paid start, whichever comes first. This includes the whole current period and excludes free extensions. Divide the total by 30 days and round to the nearest month, with a minimum of one for any paid history.
+
+The bet stats (trades, markets, days, sales and limit orders) read the account's first 500 bets and orders. Only those placed in mana markets and not via the API count, but API bets and bets in other currencies still use up the 500. Arbitrage legs, redemptions and automatic full-set redemptions (`isAutoRedemption`) don't use it up and never count, but the read stops after 3,000 rows in all. These limits also apply to pre-launch accounts. A heavy trader whose first sale or limit order fell outside their first 500 bets cannot earn that trophy through later trades. The Next trophy card can keep asking for it. The remaining counts stop at their top milestone. Wins shows at most 3.
 
 From launch, `set-push-token` stops paying the automatic M1,000 bonus for everyone. Turning on push earns Stay in the Loop. An old `PUSH_NOTIFICATION_BONUS` transaction counts as having reached the milestone even if its token was later removed. The backfill records that milestone with zero mana and zero freezes. On ordinary claims, the payout also checks for that transaction and withholds Stay in the Loop's M500 if the account already received the old bonus.
 
@@ -110,13 +112,13 @@ Newcomer pays M50 to accounts created at or after the launch timestamp. Older ac
 
 Navigation and the Trophies tab share claim counts and unlock notifications. Missing badge art falls back to the milestone emoji. Markets Viewed has no art yet (`ART_PENDING` in `trophies-art.test.ts`).
 
-Markets Viewed pays M10, M10, M25 and M50. It is easy to farm, and that's fine (Tod, 1 Dec): opening markets is what new accounts should do. A promoted market's page view is recorded as promoted and doesn't count. Market views are private (`user_contract_views` is readable only by its owner), so other viewers get the views count only as far as the account's claims show. Its claims stay public, unlike Stay in the Loop's and Member's. Other viewers don't get those two trophies' receipts in `rewarded` either unless the milestone is claimed (`getPublicRewarded`): a receipt could otherwise reveal a private stat after an admin removes a claim. Opening a market triggers no bet, so while a Markets Viewed step is left, the nudge provider reads the Getting Started stats again 5 seconds after each page change (a change inside 30 seconds of the last read waits for the end of them), so its unlock toast shows without a bet. The API queues view writes; one that lands later still shows at the next page change.
+Markets Viewed pays M10, M10, M25 and M50. It is easy to farm, and that's fine (Tod, 1 Dec): opening markets is what new accounts should do. A promoted market's page view is recorded as promoted and doesn't count. Market views are private (`user_contract_views` is readable only by its owner), so other viewers get the views count only as far as the account's claims show. For Markets Viewed, Stay in the Loop and Member, visitors see receipts in `rewarded` only for claimed milestones (`getPublicRewarded`). A receipt could otherwise reveal a private stat after an admin removes a claim. Opening a market triggers no bet, so while a Markets Viewed step is left, the nudge provider reads the Getting Started stats again 5 seconds after each page change (a change inside 30 seconds of the last read waits for the end of them), so its unlock toast shows without a bet. The API queues view writes; one that lands later still shows at the next page change.
 
 The "Next trophy" box follows `ONBOARDING_ORDER` in `common/src/trophies.ts` (Tod, 1 Dec): First Trade, Look Around, Pick Your Topics, First Sale, Limit Order, Window Shopper, Called It, then the rest. The Days Active steps come last, so the box never tells someone to come back tomorrow. "Ready to claim" lists in the same order.
 
 Every trophy card shows a short line saying what to do (`description`). Clicking the badge or the name opens the trophy's explanation (`about`, and `link` where there is one), for anyone viewing. Hovering or tapping a prize chip, or a Collect button, says the prize in words and what a streak freeze or a membership is.
 
-`get-user-trophies` is public. It returns `pushEnabled` and `paidMembership` as they are only to the account's owner (`preferAuth`, so the page waits for sign-in). Anyone else gets what the account's claims already show: 1 once Stay in the Loop or Member is claimed, otherwise 0 (`getPublicStarterStats`). The page keeps what it was sent per profile and per viewer (`web/hooks/user-trophies-store.ts`), so a sign-in, a sign-out or an account switch reads the profile again as the new viewer.
+`get-user-trophies` returns `starter` only to the owner (`preferAuth`, so the page waits for sign-in). Visitors receive `memberMonths` only while the owner has a Member claim. The card and profile pin show that count. Other starter badges show only the thresholds already public in the claims (`getPublicStarterStats`). The page keeps what it was sent per profile and per viewer (`web/hooks/user-trophies-store.ts`), so a sign-in, a sign-out or an account switch reads the profile again as the new viewer.
 
 ## Prizes
 
@@ -153,14 +155,14 @@ The trophies tab, cards, onboarding, unlock toasts and claim dialog share the ow
 
 `previewMembershipPrize` in `common/src/membership-prize.ts` takes the membership parts, account standing, entitlements, owner grant view and time. It returns one result per part in input order. It uses the same tier comparison, integer conversion, and settlement order as the writer. Existing free time keeps its place. An older banked grant wins at equal tier. Extensions go through even with free time running. When several parts extend a plan, they show the same final renewal or end date.
 
-| Account claiming three Pro days | Reward line | Outcome |
-| --- | --- | --- |
-| No membership | 3d Pro | `started` |
+| Account claiming three Pro days       | Reward line          | Outcome                                           |
+| ------------------------------------- | -------------------- | ------------------------------------------------- |
+| No membership                         | 3d Pro               | `started`                                         |
 | Paid Premium and one pending Plus day | +18h to your Premium | `applied`, with 19.2 hours added across the batch |
-| Free days already running | 3d Pro later | `banked` |
-| Paid Plus | 3d Pro upgrade | `started` |
-| Paid Pro | +3d to your Pro | `applied` |
-| Paid Premium | +18h to your Premium | `applied` |
+| Free days already running             | 3d Pro later         | `banked`                                          |
+| Paid Plus                             | 3d Pro upgrade       | `started`                                         |
+| Paid Pro                              | +3d to your Pro      | `applied`                                         |
+| Paid Premium                          | +18h to your Premium | `applied`                                         |
 
 The owner view reports `hasPendingRewards` for unsettled parts without a grant receipt. Its `pendingRewards` list contains the eligible parts with their source IDs, tiers and days. The view and settlement share the standing checks, paid Member eligibility and priority order. The preview combines those parts with the new claim, highest tier first, then longest, then oldest. Each conversion rounds down separately. Only this claim's parts appear in the reward line, while the final expiry includes the whole batch. Collecting a pending Member reward retries the same part once.
 
@@ -184,7 +186,7 @@ After commit, settlement takes the user's bet queue slot and opens one retried s
 
 | Outcome     | Meaning                                                      |
 | ----------- | ------------------------------------------------------------ |
-| `started`   | A free membership or higher-tier upgrade is running         |
+| `started`   | A free membership or higher-tier upgrade is running          |
 | `applied`   | The days extended the paid membership                        |
 | `banked`    | The days are saved for a later start or extension            |
 | `capped`    | The 30-day cap left nothing (only grants from before 29 Nov) |

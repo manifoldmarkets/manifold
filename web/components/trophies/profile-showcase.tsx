@@ -362,6 +362,8 @@ export function getTrophyShowcaseBadge(
       ? `${def.label} · #${held.rank}`
       : value === undefined
       ? def.label
+      : def.unit === 'months'
+      ? `${def.label} · ${value}`
       : `${def.label}: ${value}${
           def.formatPrefix || def.unit === 'league' || def.unit === 'years'
             ? ''
@@ -484,6 +486,7 @@ export function ShowcaseBadge(props: {
               isLarge ? 'text-xs' : 'text-[10px]'
             )}
           >
+            {badge.art?.trophyId === 'starter-membership' && '· '}
             {badge.stat}
           </span>
         )}
