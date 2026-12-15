@@ -29,6 +29,9 @@ const PUBLIC_TOPIC_PATTERNS = [
   'contract/:contractId/updated-answers',
   'contract/:contractId/chart-annotation',
   'contract/:contractId/pending-clarification',
+  // Carries nothing, only that the market's answers awaiting approval
+  // changed: each client then fetches the ones it may see.
+  'contract/:contractId/pending-answers',
   'contract/:contractId/sports-live',
   'contract/:contractId/perp-quote',
   // Positions are public.

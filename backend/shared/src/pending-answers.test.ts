@@ -257,7 +257,9 @@ const privateUser = (
     blockedByUserIds: [],
   } as unknown as PrivateUser)
 
-const auth = (uid: string) => ({ uid } as AuthedUser)
+// A signed-in website session: since #4459 some actions refuse an API key.
+const auth = (uid: string) =>
+  ({ uid, creds: { kind: 'jwt' } } as unknown as AuthedUser)
 const req = {} as Request
 // A handler's result, once the work it leaves for after the response is done.
 const finish = async <T>(

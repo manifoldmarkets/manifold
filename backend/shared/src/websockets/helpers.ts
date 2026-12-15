@@ -248,5 +248,5 @@ export function broadcastNewPendingClarification(
 // reviewers only, and anyone can listen, so each client fetches what it's
 // allowed to see.
 export function broadcastPendingAnswersChanged(contractId: string) {
-  broadcast(`contract/${contractId}/pending-answers`, {})
+  broadcast(websocketTopic('contract/:contractId/pending-answers', contractId), {})
 }
