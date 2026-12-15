@@ -72,7 +72,7 @@ function liveContracts(
       },
       'client-common/hooks/use-contract-updates': updates,
     },
-    globals
+    { performance, ...globals }
   )
   return {
     hooks,

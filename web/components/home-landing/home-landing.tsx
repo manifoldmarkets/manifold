@@ -92,7 +92,7 @@ function createAgeReader(data: HomeResponse) {
       Date.now() - (receivedAt - ageMs),
       0
     )
-  return { getAge, builtAt: receivedAt - ageMs }
+  return { getAge, builtAt: receivedMono - ageMs }
 }
 
 function useHome() {

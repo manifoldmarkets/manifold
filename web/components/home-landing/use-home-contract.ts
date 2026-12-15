@@ -8,7 +8,7 @@ export const HideHomeMarket = createContext<(id: string) => void>(
   () => undefined
 )
 
-// When the page's build was made, on this device's clock.
+// When the page's build was made, on this device's performance.now() clock.
 export const HomeBuildTime = createContext<number | undefined>(undefined)
 
 export const hiddenTopic = (market: { groupSlugs?: string[] }) =>

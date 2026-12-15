@@ -63,7 +63,7 @@ const mounted = []
 // while it is loading, null if there is no such market.
 function ticket(options = {}) {
   const live = liveContracts(options.persisted, contracts, {
-    Date: { now: () => clock.now },
+    performance: { now: () => clock.now },
   })
   const state = {
     contract: 'contract' in options ? options.contract : market(),
@@ -462,6 +462,25 @@ test('a price broadcast during the wait keeps the fetched close time over an exp
   assert.equal(t.state.dialog.contract.prob, 0.6)
   assert.equal(t.state.events.length, 1)
   assert.equal(t.state.done, 0)
+})
+
+test("a broadcast older than this visit's fetch cannot reopen a resolved answer", async () => {
+  const t = waitingTicket([{ id: 'a' }])
+  const view = await mount(t, rowBet({ answerId: 'a' }))
+  await t.live.broadcast('contract/c1', {
+    contract: { lastUpdatedTime: NOW + 1, answers: [{ id: 'a' }] },
+  })
+  await t.live.receive(
+    market({
+      mechanism: 'cpmm-multi-2',
+      outcomeType: 'MULTIPLE_CHOICE',
+      lastUpdatedTime: NOW + 2,
+      answers: [{ id: 'a', resolution: 'NO' }],
+    })
+  )
+  assert.equal(view.count(), 0)
+  assert.deepEqual(t.state.events, [])
+  assert.equal(t.state.done, 1)
 })
 
 async function expectResolvedTicketDropped(topic, patch) {

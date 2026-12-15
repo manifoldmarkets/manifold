@@ -1366,7 +1366,9 @@ async function homePage(clockOffset = 0, strict = false, persisted) {
     return request.promise
   }
   // Back restores a JSON copy before the getter returns the cached object.
-  const live = liveContracts(persisted, undefined, { Date: { now: () => now } })
+  const live = liveContracts(persisted, undefined, {
+    performance: { now: () => mono },
+  })
   const { memory } = live
   const getter = load('client-common/src/hooks/use-api-getter.ts', {
     react: React,
@@ -2238,11 +2240,64 @@ test('Home never writes its cut-down copy into the cache the market page reads',
   const page = await mount(() =>
     live.hooks.useLiveContractWithStatus({ ...full, description: 'Props' })
   )
+  // The cached full copy keeps its fields and takes the broadcast.
   assert.equal(page.value.contract.description, 'Full text')
   assert.deepEqual(
-    page.value.contract.answers.map((a) => a.id),
+    Array.from(page.value.contract.answers, (a) => a.id),
     ['x', 'y']
   )
+  assert.equal(page.value.contract.prob, 0.7)
+
+  // With nothing cached, a broadcast leaves the cache empty.
+  const fresh = liveContracts(undefined)
+  await mount(() => fresh.hooks.useLiveContractFrom(snapshot))
+  await fresh.broadcast('contract/a', {
+    contract: { lastUpdatedTime: 3, prob: 0.7 },
+  })
+  const props = { ...full, description: 'Props' }
+  const empty = await mount(() => fresh.hooks.useLiveContractWithStatus(props))
+  assert.equal(empty.value.contract, props)
+})
+
+test('Home applies each broadcast once, however many arrive', async () => {
+  const live = liveContracts(undefined)
+  const snapshot = { id: 'a', lastUpdatedTime: 1 }
+  const probe = await mount(() => live.hooks.useLiveContractFrom(snapshot))
+  let reads = 0
+  for (let i = 1; i <= 100; i++) {
+    const contract = {}
+    Object.defineProperty(contract, 'prob', {
+      enumerable: true,
+      get: () => (reads++, i / 100),
+    })
+    await live.broadcast('contract/a', { contract })
+  }
+  assert.equal(probe.value.contract.prob, 1)
+  assert.ok(reads <= 300, `${reads} reads for 100 broadcasts`)
+})
+
+test('Home ignores the wall clock going back', async () => {
+  let wall = Date.now()
+  const live = liveContracts(undefined, undefined, {
+    Date: { now: () => wall },
+  })
+  const snapshot = { id: 'a', lastUpdatedTime: 1 }
+  const probe = await mount(() => live.hooks.useLiveContractFrom(snapshot))
+  wall -= 60_000
+  await live.broadcast('contract/a', { contract: { isResolved: true } })
+  // The fetch sent at mount lands after the broadcast and keeps it.
+  await live.receive(snapshot)
+  assert.equal(probe.value.contract.isResolved, true)
+})
+
+test('Home takes a later perp copy even when its lastUpdatedTime is lower', async () => {
+  const live = liveContracts(undefined)
+  const snapshot = { id: 'a', mechanism: 'perp', lastUpdatedTime: 5, price: 1 }
+  const probe = await mount(() =>
+    live.hooks.useLiveContractFrom(snapshot, performance.now() - 10_000)
+  )
+  await live.receive({ ...snapshot, lastUpdatedTime: 4, price: 2 })
+  assert.equal(probe.value.contract.price, 2)
 })
 
 test('Home filters live games and drops the movers section when a move reverses', async () => {

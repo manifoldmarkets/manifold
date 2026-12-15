@@ -110,6 +110,9 @@ export async function selectHomeMarkets(tx: SupabaseTransaction) {
 
 async function buildHome(): Promise<HomePayload> {
   const pg = createSupabaseDirectClient()
+  // The page shows the database as of the transaction's start, so stamp that.
+  // Pages use this to replay live updates made while the build ran.
+  const builtTime = Date.now()
   const payload = await pg.tx(async (tx) => {
     await tx.none('set transaction isolation level repeatable read, read only')
     await tx.none("set local statement_timeout = '20s'")
@@ -120,18 +123,21 @@ async function buildHome(): Promise<HomePayload> {
     const contracts = await getHomeContracts(tx, ids)
     return { contracts, featured, movers, tabs }
   })
-  return limitHomePayload(createHomePayload(payload))
+  return limitHomePayload(createHomePayload(payload, builtTime))
 }
 
-export function createHomePayload(selection: {
-  contracts: Contract[]
-  featured: { id: string; tradersToday: number }[]
-  movers: { id: string }[]
-  tabs: { key: HomeTabKey; markets: { id: string }[] }[]
-}): HomePayload {
+export function createHomePayload(
+  selection: {
+    contracts: Contract[]
+    featured: { id: string; tradersToday: number }[]
+    movers: { id: string }[]
+    tabs: { key: HomeTabKey; markets: { id: string }[] }[]
+  },
+  builtTime = Date.now()
+): HomePayload {
   const { contracts, featured, movers, tabs } = selection
   return {
-    builtTime: Date.now(),
+    builtTime,
     contracts: keyBy(contracts, 'id'),
     featured: featured.map(({ id, tradersToday }) => ({
       contractId: id,
