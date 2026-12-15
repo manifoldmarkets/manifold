@@ -23,6 +23,7 @@ const market = (
   pushedUp: false,
   importanceScore: 0,
   dailyScore: 0,
+  dayChange: 0.05,
   freshnessScore: 0,
   outcomeType: 'BINARY',
   tabKeys: ['politics'],
@@ -99,6 +100,30 @@ describe('featured', () => {
     expect(candidates[0].id).toBe('popular')
   })
 
+  it('leaves perpetuals out, even as fill, unless a mod pushed one up', () => {
+    const candidates = [
+      market('perp', { outcomeType: 'PERP', tradersToday: 90 }),
+      market('quiet perp', {
+        outcomeType: 'PERP',
+        tradersToday: 0,
+        importanceScore: 9,
+      }),
+      market('pushed perp', { outcomeType: 'PERP', pushedUp: true }),
+      market('binary', { tradersToday: 20 }),
+      market('fill', { tradersToday: 0 }),
+    ]
+    expect(ids(pickFeatured(candidates, unrelated))).toEqual([
+      'pushed perp',
+      'binary',
+      'fill',
+    ])
+    expect(
+      featuredDecisions(candidates, unrelated).find(
+        (d) => d.market.id === 'perp'
+      )?.reason
+    ).toBe('perpetual')
+  })
+
   it('continues past duplicates and compares only with accepted stories', () => {
     const candidates = ['a', 'b', 'c', 'd', 'e'].map((id) => market(id))
     expect(ids(pickFeatured(candidates, stories('a-b', 'b-c', 'c-d')))).toEqual(
@@ -165,6 +190,14 @@ describe('featured', () => {
 })
 
 describe('moving today', () => {
+  it('requires a finite move of at least five points in either direction', () => {
+    const changes = [0, undefined, NaN, Infinity, 0.0499, -0.0499, 0.05, -0.05]
+    const candidates = changes.map((dayChange, i) =>
+      market(String(i), { dayChange, dailyScore: 100 - i })
+    )
+    expect(ids(pickMovers(candidates, [], unrelated))).toEqual(['6', '7'])
+  })
+
   it('requires ten total, excludes featured ids even with no embeddings and ranks by daily score', () => {
     const featured = market('top', { dailyScore: 100 })
     const candidates = [

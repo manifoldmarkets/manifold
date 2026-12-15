@@ -4,7 +4,11 @@ import { uniq } from 'lodash'
 import type { HomeTab, HomeTabKey } from './home-types'
 
 export const HOME_FEATURED_COUNT = 3
+// Perpetuals stay in their own tab, not Featured, until the perp funding
+// change ships. A mod push still features one.
+export const HOME_FEATURE_PERPS = false
 export const HOME_MOVERS_COUNT = 4
+export const HOME_MIN_MOVER_CHANGE = 0.05
 export const HOME_CARDS_PER_TAB = 12
 export const HOME_MIN_TRADERS_TODAY_FEATURED = 10
 export const HOME_MIN_TRADERS_TOTAL_FEATURED = 30
@@ -14,12 +18,11 @@ export const HOME_MIN_TRADERS_TOTAL_TAB = 10
 export const HOME_MIN_HOURS_TO_CLOSE = 12
 export const HOME_SAME_STORY_SIMILARITY = 0.7
 export const HOME_CACHE_MS = 2 * MINUTE_MS
-export const HOME_MAX_PAYLOAD_BYTES = 420_000
+export const HOME_MAX_PAYLOAD_BYTES = 1_000_000
 
-// PostgreSQL and TypeScript add their own word boundaries. A standalone
-// Roman numeral I also matches, even in an album title.
-export const HOME_PERSONAL_QUESTION_PATTERN =
-  "(i|my|me|mine|myself|i'm|i'll|i've)"
+// Both engines add word boundaries. Avoid initials, numbered districts,
+// Roman numerals and the noun in "the mine" while keeping "is this mine?".
+export const HOME_PERSONAL_QUESTION_PATTERN = `((?<![.])(?<!war )(?<!album )i|my|me(?!-[0-9])|(?<!the )(?<!a )mine|myself)`
 
 // Limit the markets considered before checking topics and other exclusions.
 export const HOME_IMPORTANCE_BASE = 3000

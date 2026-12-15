@@ -8,7 +8,8 @@ import { shortFormatNumber } from 'common/util/format'
 import { removeEmojis } from 'common/util/string'
 import { Action } from 'web/components/contract/contract-table-action'
 import { MarketTitleLabel } from 'web/components/contract/market-title-label'
-import { useLiveContract } from 'web/hooks/use-contract'
+import { BoostedTag } from 'web/components/browse-v2/market-card'
+import { useHomeContract } from './use-home-contract'
 import { track } from 'web/lib/service/analytics'
 import { BinaryBetButtons, GridTradeButton } from './home-bet-buttons'
 import { MarketPrices } from './market-prices'
@@ -21,7 +22,8 @@ export function GridCard(props: {
   rank: number
 }) {
   const { tab, rank } = props
-  const contract = useLiveContract(props.contract)
+  const contract = useHomeContract(props.contract)
+  if (!contract) return null
   const multipleChoice = contract.outcomeType === 'MULTIPLE_CHOICE'
   const traders = contract.uniqueBettorCount ?? 0
 
@@ -69,6 +71,7 @@ export function GridCard(props: {
             multipleChoice && 'col-start-2 row-start-1 self-start sm:self-auto'
           )}
         >
+          {contract.boosted && <BoostedTag iconOnly />}
           <UserIcon aria-hidden className="h-3.5 w-3.5" />
           {shortFormatNumber(traders)} {traders === 1 ? 'trader' : 'traders'}
         </span>

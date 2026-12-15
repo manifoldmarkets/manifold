@@ -1,10 +1,16 @@
 import Link from 'next/link'
 
-import { HOME_CARDS_PER_TAB, HOME_TAB_GROUP_IDS } from 'common/home/home-config'
-import { HomeTab, HomeTabKey } from 'common/home/home-types'
+import { HOME_CARDS_PER_TAB } from 'common/home/home-config'
+import { HomeTab, HomePayload } from 'common/home/home-types'
 import { GridCard } from './grid-card'
 
-export function MarketGrid({ tab }: { tab: HomeTab }) {
+export function MarketGrid({
+  tab,
+  contracts,
+}: {
+  tab: HomeTab
+  contracts: HomePayload['contracts']
+}) {
   const linkClass =
     'text-primary-700 hover:text-primary-800 text-sm font-medium hover:underline'
   return (
@@ -17,22 +23,15 @@ export function MarketGrid({ tab }: { tab: HomeTab }) {
         <h2 id="home-category" className="text-xl font-semibold">
           {tab.label}
         </h2>
-        <div className="flex flex-wrap items-baseline gap-x-4">
-          {tab.hubHref && (
-            <Link href={tab.hubHref} className={linkClass}>
-              {tab.key === 'politics' ? 'Elections' : tab.label} →
-            </Link>
-          )}
-          <Link href={browseHref(tab.key)} className={linkClass}>
-            Browse all markets
-          </Link>
-        </div>
+        <Link href={browseHref(tab)} className={linkClass}>
+          Browse all markets
+        </Link>
       </div>
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        {tab.contracts.slice(0, HOME_CARDS_PER_TAB).map((contract, index) => (
+        {tab.contractIds.slice(0, HOME_CARDS_PER_TAB).map((id, index) => (
           <GridCard
-            key={contract.id}
-            contract={contract}
+            key={id}
+            contract={contracts[id]}
             tab={tab.key}
             rank={index + 1}
           />
@@ -42,11 +41,14 @@ export function MarketGrid({ tab }: { tab: HomeTab }) {
   )
 }
 
-function browseHref(key: HomeTabKey) {
+function browseHref({ key, hubHref }: HomeTab) {
+  if (hubHref) return hubHref
   if (key === 'trending') return '/browse'
-  if (key === 'perpetuals') return '/browse?ct=PERP'
-  return {
-    pathname: '/browse',
-    query: { gids: HOME_TAB_GROUP_IDS[key].join(',') },
-  }
+  const slug =
+    key === 'tech-science'
+      ? 'technology-default'
+      : key === 'culture'
+      ? 'culture-default'
+      : key
+  return { pathname: '/browse', query: { tf: slug } }
 }

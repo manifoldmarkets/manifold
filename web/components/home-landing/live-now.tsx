@@ -6,6 +6,7 @@ import { Contract } from 'common/contract'
 import { HOME_MOVERS_COUNT } from 'common/home/home-config'
 import { GameRow } from 'web/components/sports/game-row'
 import { useSportsSchedule } from 'web/hooks/use-sports-schedule'
+import { hiddenTopic } from './use-home-contract'
 import { MoverRow } from './mover-row'
 import { TrackedMarket } from './tracked-market'
 
@@ -16,11 +17,20 @@ export function LiveNow(props: { movers: Contract[] }) {
   const { schedule } = useSportsSchedule('all')
   const games = sortBy(
     schedule?.games.filter(
-      (game) => game.status === 'live' && !game.isResolved && !game.isCanceled
+      (game) =>
+        game.status === 'live' &&
+        !game.isResolved &&
+        !game.isCanceled &&
+        game.closeTime > Date.now() &&
+        !hiddenTopic(game)
     ),
     'startTime'
   ).slice(0, 3)
-  const movers = props.movers.slice(0, HOME_MOVERS_COUNT)
+  // A move can reverse while the page is open. Remove only its mover row.
+  const [flat, setFlat] = useState<string[]>([])
+  const movers = props.movers
+    .filter((market) => !flat.includes(market.id))
+    .slice(0, HOME_MOVERS_COUNT)
   const count = games.length + movers.length
   if (!count) return null
   const phoneRows = expanded ? count : PHONE_ROWS
@@ -46,7 +56,12 @@ export function LiveNow(props: { movers: Contract[] }) {
           phoneRows={phoneRows - games.length}
         >
           {movers.map((contract, index) => (
-            <MoverRow key={contract.id} contract={contract} rank={index + 1} />
+            <MoverRow
+              key={contract.id}
+              contract={contract}
+              rank={index + 1}
+              onFlat={(id) => setFlat((ids) => [...ids, id])}
+            />
           ))}
         </TodaySection>
       </div>

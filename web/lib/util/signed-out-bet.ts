@@ -36,6 +36,7 @@ export type SignedOutBetPress = {
   location: string
   surface: SignedOutBetSurface
   outcome?: 'YES' | 'NO'
+  answerId?: string
 }
 
 // Module state lasts for one page load, like the exposure cache in
@@ -213,8 +214,14 @@ export const takePendingBet = (): PendingBet | undefined => {
   const mode = getMode()
   if (!bet || mode === 'off') return undefined
   if (mode === 'experiment') return bet
-  const { contractId, location, createdTime, outcome } = bet
-  return { contractId, location, createdTime, ...(outcome ? { outcome } : {}) }
+  const { contractId, location, createdTime, outcome, answerId } = bet
+  return {
+    contractId,
+    location,
+    createdTime,
+    ...(outcome ? { outcome } : {}),
+    ...(answerId ? { answerId } : {}),
+  }
 }
 
 // The welcome steps report in, so a reopened bet can wait its turn.
@@ -241,7 +248,7 @@ export const getWelcomeState = (userId: string | undefined) => ({
 // calling firebaseLogin directly. It has to run inside the click: browsers
 // block a sign-in window that opens later.
 export function onSignedOutBetPress(press: SignedOutBetPress) {
-  const { contractId, location, surface, outcome } = press
+  const { contractId, location, surface, outcome, answerId } = press
   const { variant, enrolled, forced } = getAssignment()
   const plan = getSignedOutBetPressPlan({
     variant,
@@ -284,6 +291,7 @@ export function onSignedOutBetPress(press: SignedOutBetPress) {
       location,
       createdTime: Date.now(),
       ...(outcome ? { outcome } : {}),
+      ...(answerId ? { answerId } : {}),
       ...(enrolled ? { enrolled, forced } : {}),
     })
 

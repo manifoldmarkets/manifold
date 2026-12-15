@@ -100,6 +100,7 @@ function ticket(options = {}) {
           return Promise.resolve(true)
         },
       },
+      './trade-ticket': { TradeDialog: dialog('answer') },
       './bet-dialog': {
         BetDialog: dialog('binary'),
         MultiBetDialog: dialog('multi'),
@@ -308,5 +309,23 @@ test('the market page already has a ticket for its own market', async () => {
     assert.equal(view.shown(), 'binary', router.pathname)
     assert.equal(t.state.done, 0)
     assert.equal(t.state.events.length, 1)
+  }
+})
+
+test('reopens the requested answer and skips a removed or resolved answer', async () => {
+  const answers = [{ id: 'a' }, { id: 'b' }, { id: 'c', resolution: 'NO' }]
+  const contract = market({
+    mechanism: 'cpmm-multi-2',
+    outcomeType: 'MULTIPLE_CHOICE',
+    answers,
+  })
+  const t = ticket({ contract })
+  const view = await mount(t, rowBet({ answerId: 'b', outcome: 'YES' }))
+  assert.equal(view.shown(), 'answer')
+  assert.equal(t.state.dialog.multiProps.answerToBuy, answers[1])
+  assert.equal(t.state.dialog.initialOutcome, 'YES')
+  for (const answerId of ['c', 'gone']) {
+    const other = await mount(ticket({ contract }), rowBet({ answerId }))
+    assert.equal(other.count(), 0)
   }
 })

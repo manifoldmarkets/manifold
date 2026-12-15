@@ -65,7 +65,7 @@ beforeAll(async () => {
       id text primary key, visibility text default 'public', deleted boolean default false,
       token text default 'MANA', created_time timestamptz default '2026-01-01',
       resolution_time timestamptz, close_time timestamptz, creator_id text,
-      data jsonb default '{}', question text, outcome_type text default 'BINARY',
+      data jsonb default '{}', question text, mechanism text, outcome_type text default 'BINARY',
       unique_bettor_count bigint default 0, importance_score numeric default 0,
       freshness_score numeric default 0, daily_score numeric default 0,
       home_page_score_adjustment numeric, home_page_score_adjustment_expires_at timestamptz
@@ -74,6 +74,12 @@ beforeAll(async () => {
     create table groups(id text primary key, slug text);
     create table group_contracts(group_id text, contract_id text, primary key(group_id, contract_id));
     create index group_contracts_contract_id on group_contracts(contract_id);
+    create table users(id text primary key, is_bot boolean default false);
+    insert into users select n, false from generate_series(1, 10000) n;
+    insert into users values ('bot', true), ('a', false), ('b', false), ('c', false), ('d', false);
+    analyze users;
+    create table contract_perp_events(contract_id text, user_id text, ts timestamptz,
+      event_type text, data jsonb);
     create table contract_bets(contract_id text, user_id text, amount numeric default 1,
       created_time timestamptz, is_api boolean default false, is_redemption boolean default false);
     create table audit_events(id bigint generated always as identity primary key,
@@ -86,7 +92,7 @@ beforeEach(async () => {
   queries.length = 0
   jest.spyOn(Date, 'now').mockReturnValue(end)
   await db.exec(
-    'truncate contracts, groups, group_contracts, contract_bets, audit_events, contract_embeddings'
+    'truncate contracts, groups, group_contracts, contract_bets, contract_perp_events, audit_events, contract_embeddings'
   )
   await db.query(
     `insert into contracts (id, importance_score, daily_score, unique_bettor_count)
@@ -97,6 +103,47 @@ beforeEach(async () => {
 
 afterEach(() => jest.restoreAllMocks())
 afterAll(async () => db.close())
+
+it('counts distinct human trades, including perp actions and NULL API sells', async () => {
+  await db.exec(`
+    insert into contracts (id, outcome_type, unique_bettor_count, importance_score) values
+      ('idle', 'PERP', 40, 8000), ('busy', 'PERP', 40, 5000),
+      ('nine', 'BINARY', 40, 7000), ('ten', 'BINARY', 40, 6000);
+    insert into contract_perp_events
+      select 'busy', n, '2026-12-15', 'open', null from generate_series(1,20) n;
+    insert into contract_perp_events values
+      ('busy','1','2026-12-15','add',null),
+      ('busy','bot','2026-12-15','close',null),
+      ('busy','21','2026-12-15','close','{"reason":"resolve-market"}'),
+      ('busy','22','2026-12-15','funding',null);
+    insert into contract_bets (contract_id, user_id, created_time, amount, is_api)
+      select id, n, '2026-12-15', -1, null from contracts cross join generate_series(1,9) n
+      where id in ('nine','ten');
+    insert into contract_bets (contract_id, user_id, created_time) values
+      ('nine','bot','2026-12-15'), ('ten','10','2026-12-15');
+    update contracts set data = '{"probChanges":{"day":-0.05}}' where id = 'ten';
+    update contracts set outcome_type = 'MULTIPLE_CHOICE', mechanism = 'cpmm-multi-2',
+      data = '{"answers":[{"prob":0.3,"probChanges":{"day":-0.2}},{"prob":1,"resolution":"YES","probChanges":{"day":1}}]}'
+      where id = 'nine';
+  `)
+  const candidates = await getHomeCandidates(pg)
+  expect(candidates.find((c) => c.id === 'nine')).toMatchObject({
+    tradersToday: 9,
+    dayChange: 0.2,
+  })
+  expect(candidates.find((c) => c.id === 'ten')).toMatchObject({
+    tradersToday: 10,
+    dayChange: -0.05,
+  })
+  const plan = JSON.stringify((await db.query('explain ' + statement)).rows)
+  expect(plan).toContain('users_pkey')
+  expect(plan).not.toContain('Seq Scan on users')
+  const { featured, tabs } = await selectHomeMarkets(pg)
+  expect(featured.slice(0, 2).map((c) => c.id)).toEqual(['busy', 'ten'])
+  expect(
+    tabs.find((t) => t.key === 'perpetuals')?.markets.map((c) => c.tradersToday)
+  ).toEqual([20, 0])
+})
 
 it('skips idle markets past the importance limit but classifies both push signs', async () => {
   await db.exec(`

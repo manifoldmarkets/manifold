@@ -12,6 +12,7 @@ import { useEffect, useRef } from 'react'
 import { useContract, useLiveContract } from 'web/hooks/use-contract'
 import { track } from 'web/lib/service/analytics'
 import { BetDialog, MultiBetDialog } from './bet-dialog'
+import { TradeDialog } from './trade-ticket'
 
 const MARKET_PAGE = '/[username]/[contractSlug]'
 
@@ -40,9 +41,15 @@ function ResumedTicket(props: {
   const contract = useLiveContract(props.contract)
   const router = useRouter()
   const isMulti = isMultiCpmm(contract)
+  const answer =
+    bet.answerId && isMulti && contract.outcomeType === 'MULTIPLE_CHOICE'
+      ? contract.answers.find((a) => a.id === bet.answerId)
+      : undefined
   // The markets a row's Bet button opens a ticket for.
   const canTrade =
-    tradingAllowed(contract) && (contract.mechanism === 'cpmm-1' || isMulti)
+    (!bet.answerId || !!answer) &&
+    tradingAllowed(contract, answer) &&
+    (contract.mechanism === 'cpmm-1' || isMulti)
   // The market's own page already shows a ticket for it. That page is found
   // by slug alone, so a link with an old username still counts.
   const onOwnPage =
@@ -72,6 +79,20 @@ function ResumedTicket(props: {
   if (!show) return null
   const setOpen = (open: boolean) => {
     if (!open) onDone()
+  }
+  if (answer && isMulti && contract.outcomeType === 'MULTIPLE_CHOICE') {
+    return (
+      <TradeDialog
+        contract={contract}
+        multiProps={{ answers: contract.answers, answerToBuy: answer }}
+        open
+        setOpen={setOpen}
+        title={answer.text}
+        question={contract.question}
+        trackingLocation={bet.location}
+        initialOutcome={bet.outcome}
+      />
+    )
   }
   return isMulti ? (
     <MultiBetDialog

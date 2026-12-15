@@ -5,7 +5,8 @@ import { getIsNative } from '../native/is-native'
 import { ShareEvent } from 'common/events'
 import { api, completeQuest } from 'web/lib/api/api'
 import { auth } from 'web/lib/firebase/users'
-import { ensureDeviceToken } from 'web/lib/util/device-token'
+import { ensureDeviceToken, getDeviceHistory } from 'web/lib/util/device-token'
+import { getEventEnvironment } from 'web/lib/util/event-environment'
 import { QuestType } from 'common/quest'
 import { run, SupabaseClient } from 'common/supabase/utils'
 import { Json } from 'common/supabase/schema'
@@ -43,6 +44,22 @@ export async function track(name: string, properties?: EventIds & EventData) {
     { isNative, deviceId },
     funnel ? { [STAT_SURFACE_EVENT_KEY]: funnel } : {}
   )
+
+  // The signed-out Browse events on / are the control for Home presses
+  // and opens. Keep other pages and signed-in activity out of that comparison.
+  if (
+    process.env.NEXT_PUBLIC_HOME_EXPERIMENT_START &&
+    !userId &&
+    typeof window !== 'undefined' &&
+    window.location.pathname === '/' &&
+    (name === 'bet intent' || name === 'click browse contract')
+  ) {
+    Object.assign(allProperties, {
+      browserId: getDeviceHistory()?.browserId,
+      environment: getEventEnvironment(),
+      path: '/',
+    })
+  }
 
   const { contractId, adId, commentId, ...data } = allProperties
   let stored = false

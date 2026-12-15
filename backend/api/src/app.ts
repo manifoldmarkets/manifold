@@ -101,9 +101,8 @@ export const apiErrorHandler: ErrorRequestHandler = (
   if (error instanceof APIError) {
     log.info(error)
     if (!res.headersSent) {
-      // A 401 or 403 depends on the caller's credentials, which the route's
-      // public cache policy doesn't key on. Never let a cache keep one.
-      if (error.code === 401 || error.code === 403) {
+      // Override public route policies for auth failures and server errors.
+      if (error.code === 401 || error.code === 403 || error.code >= 500) {
         res.set('Cache-Control', 'no-store')
       }
       const output: { [k: string]: unknown } = { message: error.message }
@@ -118,6 +117,7 @@ export const apiErrorHandler: ErrorRequestHandler = (
     // a stack trace to the client.
     log.info(`Transaction conflict (${error.code}); returning 503.`)
     if (!res.headersSent) {
+      res.set('Cache-Control', 'no-store')
       res
         .status(503)
         .json({ message: 'Transaction conflict. Please try again.' })
@@ -128,6 +128,7 @@ export const apiErrorHandler: ErrorRequestHandler = (
     // indecipherable wall of text in place of an error message.
     log.error(error)
     if (!res.headersSent) {
+      res.set('Cache-Control', 'no-store')
       res.status(500).json({
         message:
           'An unexpected error occurred. Please try again, and report it if it persists.',

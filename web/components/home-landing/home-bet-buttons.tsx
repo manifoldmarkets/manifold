@@ -99,7 +99,7 @@ export function FeaturedAnswerBet(props: {
       {user ? (
         <MultiBettor contract={contract} answer={answer} />
       ) : (
-        <TradeButton contract={contract} />
+        <TradeButton contract={contract} answerId={answer.id} />
       )}
     </div>
   )

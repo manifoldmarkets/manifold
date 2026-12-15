@@ -1,7 +1,9 @@
 import { sortBy } from 'lodash'
 import {
   HOME_CARDS_PER_TAB,
+  HOME_FEATURE_PERPS,
   HOME_FEATURED_COUNT,
+  HOME_MIN_MOVER_CHANGE,
   HOME_MIN_TRADERS_TODAY_FEATURED,
   HOME_MIN_TRADERS_TODAY_TAB,
   HOME_MIN_TRADERS_TOTAL_FEATURED,
@@ -20,6 +22,7 @@ export type HomeCandidate = {
   importanceScore: number
   freshnessScore: number
   dailyScore: number
+  dayChange?: number | null
   pushedUp: boolean
   outcomeType: string
   tabKeys: readonly HomeTabKey[]
@@ -91,13 +94,18 @@ export function featuredDecisions<T extends FeaturedCandidate>(
     const meetsThreshold =
       market.tradersToday >= HOME_MIN_TRADERS_TODAY_FEATURED &&
       market.tradersTotal >= HOME_MIN_TRADERS_TOTAL_FEATURED
-    if (market.ineligibleReason || !meetsThreshold) {
+    const ineligibleReason =
+      market.ineligibleReason ??
+      (!HOME_FEATURE_PERPS && market.outcomeType === 'PERP' && !market.pushedUp
+        ? 'perpetual'
+        : undefined)
+    if (ineligibleReason || !meetsThreshold) {
       decisions.push({
         market,
-        reason: market.ineligibleReason ?? 'below threshold',
+        reason: ineligibleReason ?? 'below threshold',
         fill: false,
       })
-      if (!market.ineligibleReason) remaining.push(market)
+      if (!ineligibleReason) remaining.push(market)
       continue
     }
     consider(market, false)
@@ -139,6 +147,11 @@ function takeDistinct(
   return picked
 }
 
+export const isHomeMove = (change: number | null | undefined) =>
+  change != null &&
+  Number.isFinite(change) &&
+  Math.abs(change) >= HOME_MIN_MOVER_CHANGE
+
 export function pickMovers(
   candidates: readonly HomeCandidate[],
   featured: readonly HomeCandidate[],
@@ -147,7 +160,9 @@ export function pickMovers(
   const featuredIds = new Set(featured.map((c) => c.id))
   const eligible = candidates.filter(
     (c) =>
-      c.tradersTotal >= HOME_MIN_TRADERS_TOTAL_MOVER && !featuredIds.has(c.id)
+      c.tradersTotal >= HOME_MIN_TRADERS_TOTAL_MOVER &&
+      isHomeMove(c.dayChange) &&
+      !featuredIds.has(c.id)
   )
   return takeDistinct(
     sortBy(eligible, (c) => descending(c.dailyScore), 'id'),

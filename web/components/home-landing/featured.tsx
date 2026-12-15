@@ -2,23 +2,24 @@ import clsx from 'clsx'
 import dayjs from 'dayjs'
 import { useEffect, useRef, useState } from 'react'
 
-import { HomeFeatured } from 'common/home/home-types'
 import { useIsPageVisible } from 'web/hooks/use-page-visible'
-import { FeaturedMarket } from './featured-market'
+import { FeaturedItem, FeaturedMarket } from './featured-market'
 import { useTrackHome } from './home-tracking'
 
-export function Featured({ markets }: { markets: HomeFeatured[] }) {
+export function Featured({ markets }: { markets: FeaturedItem[] }) {
   const firstId = markets[0].contract.id
-  const [index, setIndex] = useState(() =>
+  const [position, setPosition] = useState(() =>
     markets.length > 1 && seenOnEarlierDay(firstId) ? 1 : 0
   )
+  const index = position % markets.length
+  const [stopped, setStopped] = useState(false)
   const [hovered, setHovered] = useState(false)
   const [focused, setFocused] = useState(false)
   const [touched, setTouched] = useState(false)
   const touchTimer = useRef<number>()
   const visible = useIsPageVisible()
   const trackHome = useTrackHome()
-  const paused = !visible || hovered || focused || touched
+  const paused = stopped || !visible || hovered || focused || touched
 
   useEffect(() => {
     try {
@@ -40,12 +41,13 @@ export function Featured({ markets }: { markets: HomeFeatured[] }) {
 
   function select(next: number, auto: boolean) {
     if (index === next || (auto && (paused || document.hidden))) return
-    setIndex(next)
+    setPosition(next)
+    if (auto) return
     trackHome('home featured rotate', {
       block: 'featured',
       rank: next + 1,
       contractId: markets[next].contract.id,
-      auto,
+      action: 'select',
     })
   }
 
@@ -67,7 +69,25 @@ export function Featured({ markets }: { markets: HomeFeatured[] }) {
           Featured
         </h2>
         {markets.length > 1 && (
-          <div className="flex gap-1">
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              className="text-primary-800 hover:bg-primary-50 focus-visible:ring-primary-500 rounded px-2 py-2 text-sm font-medium focus-visible:ring-2"
+              aria-label={
+                stopped ? 'Play featured markets' : 'Pause featured markets'
+              }
+              onClick={() => {
+                setStopped(!stopped)
+                trackHome('home featured rotate', {
+                  block: 'featured',
+                  rank: index + 1,
+                  contractId: markets[index].contract.id,
+                  action: stopped ? 'play' : 'pause',
+                })
+              }}
+            >
+              {stopped ? 'Play' : 'Pause'}
+            </button>
             {markets.map(({ contract }, i) => (
               <button
                 type="button"

@@ -1,4 +1,8 @@
-import { Contract, nativeContractColumnsArray } from 'common/contract'
+import {
+  Contract,
+  MULTI_CPMM_MECHANISMS_SQL,
+  nativeContractColumnsArray,
+} from 'common/contract'
 import { HIDE_FROM_NEW_USER_SLUGS } from 'common/envs/constants'
 import {
   HOME_CANDIDATES_PER_RANKING,
@@ -32,12 +36,29 @@ import {
 const HOME_TAB_FALLBACK_BASE = 20_000
 
 const tradersSql = (fallback = false) => `
-  traders as (
-    select contract_id, count(distinct user_id)::int as today
+  recent_trades as (
+    select contract_id, user_id
     from contract_bets
     where created_time >= $(start) and created_time < $(end)
-      and not is_api and not is_redemption and amount <> 0
-      ${fallback ? 'and contract_id in (select id from pool)' : ''}
+      and coalesce(is_api, false) = false and not is_redemption and amount <> 0
+    union all
+    select contract_id, user_id
+    from contract_perp_events
+    where ts >= $(start) and ts < $(end) and user_id is not null
+      and event_type in ('open', 'add', 'close')
+      and data->>'reason' is distinct from 'resolve-market'
+      -- The open leg counts a flip. Match the participation index.
+      and data->>'reason' is distinct from 'flip'
+  ), traders as (
+    select contract_id, count(*)::int as today
+    from (
+      select distinct contract_id, user_id from recent_trades
+      ${fallback ? 'where contract_id in (select id from pool)' : ''}
+    ) t
+    -- Keep the lookup on users_pkey, with one probe per trader and market.
+    join lateral (
+      select 1 from users u where u.id = t.user_id and not u.is_bot offset 0
+    ) human on true
     group by contract_id
   )`
 
@@ -233,11 +254,20 @@ export async function getHomeCandidates(
           ? 'q.question, array[]::text[] as "tabKeys"'
           : 'coalesce(m.tabs, array[]::text[]) as "tabKeys"'
       ),
+      // Only inspect probability history for the bounded candidate pool.
+      select(`case
+        when q.outcome_type = 'BINARY' and q.created_time <= $(start)
+          then (q.data #>> '{probChanges,day}')::numeric
+        when q.mechanism in ${MULTI_CPMM_MECHANISMS_SQL}
+          and jsonb_typeof(q.data->'answers') = 'array'
+          then (select max(abs((a #>> '{probChanges,day}')::numeric))
+                from jsonb_array_elements(q.data->'answers') a
+                where a->>'resolution' is null and a->>'prob' is not null)
+      end as "dayChange"`),
       from('pool p'),
       join('classified c on c.id = p.id'),
-      replay
-        ? join('contracts q on q.id = p.id')
-        : leftJoin('memberships m on m.contract_id = p.id')
+      join('contracts q on q.id = p.id'),
+      ...(!replay ? [leftJoin('memberships m on m.contract_id = p.id')] : [])
     ),
     {
       ...candidateParams(replayEnd ?? liveEnd),

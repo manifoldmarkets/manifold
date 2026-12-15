@@ -21,22 +21,23 @@ export type HomeTab = {
   label: string
   // The hub page for this category, when there is one.
   hubHref?: string
-  // Up to HOME_CARDS_PER_TAB markets, best first. Lite contracts: no
-  // description, the same shape the search API returns.
-  contracts: Contract[]
+  // Up to HOME_CARDS_PER_TAB markets, best first.
+  contractIds: string[]
 }
 
 export type HomeFeatured = {
-  contract: Contract
+  contractId: string
   // Distinct people who placed a non-bot bet in the last 24 hours.
   tradersToday: number
 }
 
 export type HomePayload = {
   builtTime: number
+  // Lite contracts, shared across all blocks.
+  contracts: Record<string, Contract>
   // Up to 3, best first, at most one per story.
   featured: HomeFeatured[]
   // Up to 4 markets with today's biggest moves.
-  movers: Contract[]
+  movers: string[]
   tabs: HomeTab[]
 }

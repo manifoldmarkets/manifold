@@ -817,3 +817,12 @@ test('the welcome steps report in and out', () => {
   })
   assert.equal(notified, 6)
 })
+
+test('a featured answer survives sign-in and reload', () => {
+  const { lib, session } = fixture()
+  lib.onSignedOutBetPress({ ...button('c9', 'YES'), answerId: 'second' })
+  const bet = fixture({ session, mode: 'on' }).lib.takePendingBet()
+  assert.equal(bet.answerId, 'second')
+  assert.equal(bet.outcome, 'YES')
+  assert.equal(rules.readPendingBet({ ...bet, answerId: 7 }, START), undefined)
+})

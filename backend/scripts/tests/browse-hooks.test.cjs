@@ -449,6 +449,11 @@ function browseFixture() {
     {
       react: React,
       'common/browse-rollout': rules,
+      'web/lib/util/event-environment': load(
+        'web/lib/util/event-environment.ts',
+        {},
+        globals
+      ),
       'next/router': { useRouter: () => ({ pathname: '/home' }) },
       'web/components/auth-context': { AuthContext },
       'web/hooks/use-persistent-local-state': persistent,
@@ -1071,4 +1076,486 @@ test('the sidebar links Sports right after Browse, signed in or out, and first i
   assert.equal(signedOut.listScrolls, true)
   assert.equal(signedIn.listScrolls, true)
   assert.equal(phone.listScrolls, false)
+})
+
+const homeRules = load('common/src/home/home-rollout.ts', { '../ab-test': ab })
+const homeLaunch = '2026-01-01T00:00:00Z'
+const startTime = Date.parse(homeLaunch)
+const homeHistory = Array.from({ length: 20 }, (_, i) => ({
+  firstSeenTime: startTime,
+  browserId: 'test-' + i,
+})).find(
+  (history) =>
+    homeRules.getHomeLandingAssignment({
+      preview: false,
+      signedIn: false,
+      experimentStart: startTime,
+      now: startTime,
+      history,
+    }).showHome
+)
+
+function homeFixture(options = {}) {
+  const events = []
+  const router = { query: options.query ?? {} }
+  const state = { reads: 0, signedIn: options.signedIn }
+  const context = {
+    window: {
+      innerWidth: 400,
+      location: { hostname: options.hostname ?? 'manifold.markets' },
+    },
+    process: {
+      env: {
+        NEXT_PUBLIC_HOME_EXPERIMENT_START: options.off ? undefined : homeLaunch,
+      },
+    },
+  }
+  const services = {
+    react: React,
+    'web/lib/util/event-environment': load(
+      'web/lib/util/event-environment.ts',
+      {},
+      context
+    ),
+    'web/lib/service/analytics': {
+      track: (name, data) => events.push({ name, ...data }),
+    },
+  }
+  const tracking = load(
+    'web/components/home-landing/home-tracking.ts',
+    services,
+    context
+  )
+  const { useHomeLanding } = load(
+    'web/hooks/use-home-landing.ts',
+    {
+      ...services,
+      'common/home/home-rollout': homeRules,
+      'next/router': { useRouter: () => router },
+      'web/hooks/use-user': { useIsAuthorized: () => state.signedIn },
+      'web/lib/firebase/users': { auth: { currentUser: null } },
+      'web/lib/util/device-token': {
+        getDeviceHistory: () => {
+          state.reads++
+          return 'history' in options ? options.history : homeHistory
+        },
+      },
+    },
+    context
+  )
+  return { useHomeLanding, state, router, events, tracking }
+}
+
+test('Home off renders Browse immediately without reading history or logging', async () => {
+  const f = homeFixture({ off: true })
+  const unavailable = () => assert.fail('Home must stay unloaded')
+  const { default: Index } = load('web/pages/index.tsx', {
+    'react/jsx-runtime': require('react/jsx-runtime'),
+    'next/dynamic': { default: () => unavailable },
+    'web/components/home-landing/home-skeleton': { HomeSkeleton: unavailable },
+    'web/hooks/use-home-landing': f,
+    'web/lib/firebase/server-auth': { redirectIfLoggedIn: () => unavailable },
+    './browse': { default: () => 'Browse' },
+  })
+  assert.equal(
+    require('react-dom/server').renderToString(React.createElement(Index)),
+    'Browse'
+  )
+  await mount(() => React.createElement(Index), true)
+  assert.equal(document.body.textContent, 'Browse')
+  assert.equal(f.state.reads, 0)
+  assert.deepEqual(f.events, [])
+})
+
+test('Home decides ineligible visits before auth, waits for eligible ones and remembers the assignment', async () => {
+  for (const history of [
+    undefined,
+    { ...homeHistory, firstSeenTime: startTime - 1 },
+  ]) {
+    const f = homeFixture({ history })
+    const probe = await mount(f.useHomeLanding)
+    assert.equal(probe.value.showHome, false)
+    assert.equal(f.events.length, 0)
+  }
+  const f = homeFixture()
+  const probe = await mount(f.useHomeLanding)
+  assert.equal(probe.value, undefined)
+  assert.equal(f.events.length, 0)
+  f.state.signedIn = false
+  await probe.rerender()
+  assert.equal(probe.value.showHome, true)
+  const renders = []
+  await mount(() => renders.push(f.useHomeLanding()?.showHome))
+  assert.equal(renders[0], true)
+  assert.equal(
+    f.events.filter((e) => e.name === homeRules.HOME_EXPOSURE_EVENT).length,
+    2
+  )
+})
+
+test('Home honors Browse params without changing the assignment or counting another exposure', async () => {
+  const f = homeFixture({ signedIn: false, query: { q: 'term' } })
+  const probe = await mount(f.useHomeLanding)
+  assert.equal(f.events[0].browseParams, true)
+  assert.equal(f.events[0].variant, 'treatment')
+  for (const key of [
+    'q',
+    's',
+    'f',
+    'ct',
+    't',
+    'p',
+    'fy',
+    'tf',
+    'topic',
+    'sw',
+    'gids',
+    'li',
+    'hb',
+  ]) {
+    f.router.query = { [key]: '' }
+    await probe.rerender()
+    assert.equal(probe.value.showHome, false, key)
+  }
+  f.router.query = { utm_source: 'newsletter' }
+  await probe.rerender()
+  assert.equal(probe.value.showHome, true)
+  assert.equal(f.events.length, 2)
+})
+
+test('Home exposure, view and interactions carry the same environment and browser', async () => {
+  for (const [hostname, expected] of [
+    ['manifold.markets', 'production'],
+    ['www.manifold.markets', 'production'],
+    ['localhost', 'local'],
+    ['127.0.0.1', 'local'],
+    ['preview.vercel.app', 'preview'],
+  ]) {
+    const f = homeFixture({ signedIn: false, hostname })
+    const probe = await mount(f.useHomeLanding)
+    const { HomeTracking, useTrackHome } = f.tracking
+    let send
+    const Child = () => {
+      send = useTrackHome()
+      return null
+    }
+    await mount(
+      () =>
+        React.createElement(
+          HomeTracking.Provider,
+          { value: probe.value.enrollment },
+          React.createElement(Child)
+        ),
+      true
+    )
+    send('home bet press', { contractId: 'one' })
+    assert.deepEqual(
+      f.events.map((e) => e.name),
+      ['home landing exposure', 'home view', 'home bet press']
+    )
+    for (const e of f.events) {
+      assert.equal(e.environment, expected)
+      assert.equal(e.browserId, homeHistory.browserId)
+    }
+  }
+})
+
+test('Home drops unavailable live contracts and keeps valid ones', async () => {
+  const { useHomeContract } = load(
+    'web/components/home-landing/use-home-contract.ts',
+    {
+      react: React,
+      'common/envs/constants': { HIDE_FROM_NEW_USER_SLUGS: ['hidden'] },
+      'web/hooks/use-contract': { useLiveContract: (c) => c },
+    },
+    globals
+  )
+  const market = { id: 'one', visibility: 'public' }
+  let live = market
+  const probe = await mount(() => useHomeContract(live))
+  assert.equal(probe.value, market)
+  for (const update of [
+    { isResolved: true },
+    { deleted: true },
+    { visibility: 'unlisted' },
+    { closeTime: Date.now() },
+    { groupSlugs: ['hidden'] },
+    {
+      homePageScoreAdjustment: -1,
+      homePageScoreAdjustmentExpiresAt: Date.now() + 60000,
+    },
+  ]) {
+    live = { ...market, ...update }
+    await probe.rerender()
+    assert.equal(probe.value, undefined)
+  }
+})
+
+test('Home keeps good data after a failed refresh, refreshes a late stale result once and omits empty tabs', async () => {
+  let refreshes = 0
+  const getter = { refresh: () => refreshes++ }
+  const empty = () => null
+  let tabs
+  const { HomeLanding } = load(
+    'web/components/home-landing/home-landing.tsx',
+    {
+      react: React,
+      lodash: require('lodash'),
+      'react/jsx-runtime': require('react/jsx-runtime'),
+      'client-common/hooks/use-persistent-in-memory-state': {
+        usePersistentInMemoryState: React.useState,
+      },
+      'common/home/home-config': {
+        HOME_CACHE_MS: 120000,
+        HOME_FEATURED_COUNT: 3,
+      },
+      'web/hooks/use-api-getter': { useAPIGetter: () => getter },
+      'web/hooks/use-save-referral': { useSaveReferral: empty },
+      'web/hooks/use-user': { useUser: empty },
+      'web/components/layout/page': { Page: ({ children }) => children },
+      'web/components/nav/manifold-logo': { ManifoldLogo: empty },
+      'web/components/onboarding/verification-result-modal': {
+        VerificationResultModal: empty,
+      },
+      'web/components/onboarding/welcome': { Welcome: empty },
+      './featured': { Featured: empty },
+      './home-search': { HomeSearch: empty },
+      './home-skeleton': { HomeSkeleton: () => 'loading' },
+      './home-tabs': {
+        HomeTabs: (props) => {
+          tabs = props
+          return null
+        },
+      },
+      './home-tracking': { HomeTracking: React.createContext() },
+      './use-home-contract': { HideHomeMarket: React.createContext() },
+      './live-now': { LiveNow: empty },
+      './market-grid': { MarketGrid: empty },
+    },
+    globals
+  )
+  const probe = await mount(
+    () => React.createElement(HomeLanding, { fallback: 'fallback' }),
+    true
+  )
+  assert.equal(document.body.textContent, 'loading')
+  getter.data = {
+    builtTime: 1,
+    featured: [],
+    movers: [],
+    contracts: { a: { id: 'a' } },
+    tabs: [
+      { key: 'trending', contractIds: [] },
+      { key: 'ai', contractIds: ['a'] },
+    ],
+  }
+  await probe.rerender()
+  assert.equal(refreshes, 1)
+  assert.equal(tabs.tabs.length, 1)
+  assert.equal(tabs.active, 'ai')
+  getter.data = { ...getter.data }
+  getter.error = new Error('offline')
+  await probe.rerender()
+  assert.equal(refreshes, 1)
+  assert.match(document.body.textContent, /Bet on the future/)
+  getter.data = undefined
+  await probe.rerender()
+  assert.equal(document.body.textContent, 'fallback')
+})
+
+test('Home hands the pressed answer to the signed-out trade button', async () => {
+  let pressed
+  const { FeaturedAnswerBet } = load(
+    'web/components/home-landing/home-bet-buttons.tsx',
+    {
+      'react/jsx-runtime': require('react/jsx-runtime'),
+      clsx: { default: require('clsx') },
+      'common/contract': { tradingAllowed: () => true },
+      'web/components/answers/answer-components': {},
+      'web/components/bet/feed-bet-button': {},
+      'web/components/browse-v2/market-card': {
+        TradeButton: (props) =>
+          React.createElement('button', {
+            onClick: () => {
+              pressed = props.answerId
+            },
+          }),
+      },
+      'web/hooks/use-user': { useUser: () => null },
+      'web/lib/service/analytics': {},
+    }
+  )
+  const answers = [
+    { id: 'one', text: 'First' },
+    { id: 'two', text: 'Second' },
+  ]
+  await mount(
+    () =>
+      React.createElement(FeaturedAnswerBet, {
+        contract: { answers },
+        answer: answers[1],
+      }),
+    true
+  )
+  document.querySelector('button').click()
+  assert.equal(pressed, 'two')
+})
+
+test('Home carousel pauses and logs manual changes only', async () => {
+  const events = []
+  const { Featured } = load(
+    'web/components/home-landing/featured.tsx',
+    {
+      react: React,
+      'react/jsx-runtime': require('react/jsx-runtime'),
+      clsx: { default: require('clsx') },
+      dayjs: { default: require('dayjs') },
+      'web/hooks/use-page-visible': { useIsPageVisible: () => true },
+      './featured-market': {
+        FeaturedMarket: ({ market }) => market.contract.id,
+      },
+      './home-tracking': {
+        useTrackHome: () => (name, fields) => events.push(fields.action),
+      },
+    },
+    { window, document: { hidden: false }, localStorage: window.localStorage }
+  )
+  let markets = ['a', 'b', 'c'].map((id) => ({
+    contract: { id, question: id },
+  }))
+  const probe = await mount(
+    () => React.createElement(Featured, { markets }),
+    true
+  )
+  const rotate = () =>
+    act(async () =>
+      document
+        .querySelector('[style]')
+        .dispatchEvent(new window.Event('animationend', { bubbles: true }))
+    )
+  await rotate()
+  assert.match(document.body.textContent, /b$/)
+  assert.deepEqual(events, [])
+  const toggle = document.querySelector('[aria-label="Pause featured markets"]')
+  await act(async () => toggle.click())
+  assert.equal(toggle.getAttribute('aria-label'), 'Play featured markets')
+  await rotate()
+  assert.match(document.body.textContent, /b$/)
+  markets = [markets[0], markets[2]]
+  await probe.rerender()
+  assert.match(document.body.textContent, /c$/)
+  await act(async () => toggle.click())
+  await act(async () =>
+    document.querySelector('[aria-label^="Show featured"]').click()
+  )
+  assert.deepEqual(events, ['pause', 'play', 'select'])
+})
+
+test('Home category links use a hub or a slug both Browse views read', async () => {
+  let href
+  const { MarketGrid } = load('web/components/home-landing/market-grid.tsx', {
+    'react/jsx-runtime': require('react/jsx-runtime'),
+    'next/link': {
+      default: (props) => {
+        href = props.href
+        return null
+      },
+    },
+    'common/home/home-config': { HOME_CARDS_PER_TAB: 12 },
+    './grid-card': {},
+  })
+  for (const [key, hubHref, expected] of [
+    ['trending', undefined, '/browse'],
+    ['sports', '/sports', '/sports'],
+    ['ai', undefined, 'ai'],
+    ['culture', undefined, 'culture-default'],
+    ['business', undefined, 'business'],
+    ['tech-science', undefined, 'technology-default'],
+  ]) {
+    await mount(
+      () =>
+        React.createElement(MarketGrid, {
+          tab: { key, hubHref, contractIds: [] },
+        }),
+      true
+    )
+    assert.equal(typeof href === 'string' ? href : href.query.tf, expected)
+  }
+})
+
+test('Home filters live games and drops the movers section when a move reverses', async () => {
+  const now = Date.now()
+  const game = { id: 'live', status: 'live', closeTime: now + 60000 }
+  const games = [
+    game,
+    { ...game, id: 'closed', closeTime: now - 1 },
+    { ...game, id: 'hidden', groupSlugs: ['hidden'] },
+    { ...game, id: 'canceled', isCanceled: true },
+    { ...game, id: 'resolved', isResolved: true },
+  ]
+  const shared = {
+    react: React,
+    'react/jsx-runtime': require('react/jsx-runtime'),
+    clsx: { default: require('clsx') },
+    lodash: require('lodash'),
+    './tracked-market': { TrackedMarket: ({ children }) => children },
+    './use-home-contract': load(
+      'web/components/home-landing/use-home-contract.ts',
+      {
+        react: React,
+        'common/envs/constants': { HIDE_FROM_NEW_USER_SLUGS: ['hidden'] },
+        'web/hooks/use-contract': { useLiveContract: (market) => market },
+      },
+      globals
+    ),
+    'common/home/home-config': {
+      HOME_MIN_MOVER_CHANGE: 0.05,
+      HOME_MOVERS_COUNT: 4,
+    },
+  }
+  const mover = load('web/components/home-landing/mover-row.tsx', {
+    ...shared,
+    'next/link': { default: ({ children }) => children },
+    'common/calculate': { getDisplayProbability: () => 0.5 },
+    'common/contract': {
+      dayProbChange: () => 6,
+      contractPath: () => '/test',
+      clampChange: (_, change) => change,
+    },
+    'common/home/select-home': load('common/src/home/select-home.ts', {
+      lodash: require('lodash'),
+      './home-config': {
+        ...shared['common/home/home-config'],
+        HOME_PERSONAL_QUESTION_PATTERN: 'i',
+      },
+    }),
+    'common/sports-price': { formatSportsPrice: () => '50%' },
+    'web/components/browse-v2/market-card': { BoostedTag: () => 'Boosted' },
+  })
+  const { LiveNow } = load('web/components/home-landing/live-now.tsx', {
+    ...shared,
+    './mover-row': mover,
+    'web/components/sports/game-row': { GameRow: ({ game }) => game.id },
+    'web/hooks/use-sports-schedule': {
+      useSportsSchedule: () => ({ schedule: { games } }),
+    },
+  })
+  const contract = {
+    id: 'a',
+    visibility: 'public',
+    boosted: true,
+    outcomeType: 'BINARY',
+    probChanges: { day: 0.06 },
+  }
+  const probe = await mount(
+    () => React.createElement(LiveNow, { movers: [contract] }),
+    true
+  )
+  assert.match(
+    document.body.textContent,
+    /Live nowliveBiggest moves todayBoosted/
+  )
+  contract.probChanges.day = 0
+  await probe.rerender()
+  assert.equal(document.body.textContent, 'Live nowlive')
 })

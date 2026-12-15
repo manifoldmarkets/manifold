@@ -1,17 +1,19 @@
 import Link from 'next/link'
 
-import { contractPath, isMultiCpmm } from 'common/contract'
-import { HomeFeatured } from 'common/home/home-types'
-import { TradeButton } from 'web/components/browse-v2/market-card'
-import { useLiveContract } from 'web/hooks/use-contract'
+import { Contract, contractPath, isMultiCpmm } from 'common/contract'
+import { BoostedTag, TradeButton } from 'web/components/browse-v2/market-card'
+import { useHomeContract } from './use-home-contract'
 import { BinaryBetButtons } from './home-bet-buttons'
 import { MarketPrices } from './market-prices'
 import { PerpTrade } from './perp-trade'
 import { TrackedMarket } from './tracked-market'
 
-export function FeaturedMarket(props: { market: HomeFeatured; rank: number }) {
+export type FeaturedItem = { contract: Contract; tradersToday: number }
+
+export function FeaturedMarket(props: { market: FeaturedItem; rank: number }) {
   const { market, rank } = props
-  const contract = useLiveContract(market.contract)
+  const contract = useHomeContract(market.contract)
+  if (!contract) return null
   const hasAnswerButtons =
     contract.outcomeType === 'MULTIPLE_CHOICE' && isMultiCpmm(contract)
   return (
@@ -21,6 +23,11 @@ export function FeaturedMarket(props: { market: HomeFeatured; rank: number }) {
       rank={rank}
       className="border-ink-200 bg-canvas-0 dark:border-ink-300 relative isolate flex min-h-[18rem] flex-1 flex-col gap-4 rounded-xl border p-4 sm:p-5"
     >
+      {contract.boosted && (
+        <div className="text-xs">
+          <BoostedTag />
+        </div>
+      )}
       <h3 className="text-ink-1000 line-clamp-3 text-xl font-semibold leading-snug sm:text-2xl">
         <Link
           href={contractPath(contract)}

@@ -500,7 +500,11 @@ function YesNoButtons(props: { contract: BinaryContract; compact?: boolean }) {
 
 // Trade button for everything that isn't a plain yes/no market, styled to
 // match the Yes and No buttons.
-export function TradeButton(props: { contract: Contract; compact?: boolean }) {
+export function TradeButton(props: {
+  contract: Contract
+  compact?: boolean
+  answerId?: string
+}) {
   const { contract, compact } = props
   const user = useUser()
   const [open, setOpen] = useState(false)
@@ -531,6 +535,9 @@ export function TradeButton(props: { contract: Contract; compact?: boolean }) {
               contractId: contract.id,
               location: 'browse card',
               surface: 'button',
+              ...(props.answerId
+                ? { answerId: props.answerId, outcome: 'YES' }
+                : {}),
             })
             return
           }

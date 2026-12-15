@@ -1,19 +1,16 @@
-import { keyBy, maxBy, uniq, uniqBy } from 'lodash'
+import { countBy, keyBy, maxBy, uniq, uniqBy } from 'lodash'
 
+import { APIError } from 'common/api/utils'
+import { Contract } from 'common/contract'
 import {
   HOME_CACHE_MS,
   HOME_CARDS_PER_TAB,
   HOME_MAX_PAYLOAD_BYTES,
   HOME_TABS,
 } from 'common/home/home-config'
-import { HOME_TAB_KEYS, HomePayload } from 'common/home/home-types'
-import {
-  HomeCandidate,
-  pickFeatured,
-  pickMovers,
-  pickTab,
-} from 'common/home/select-home'
-import { createSingleFlightCache } from 'shared/helpers/single-flight-cache'
+import { HOME_TAB_KEYS, HomePayload, HomeTabKey } from 'common/home/home-types'
+import { pickFeatured, pickMovers, pickTab } from 'common/home/select-home'
+import { HOUR_MS } from 'common/util/time'
 import {
   getHomeCandidates,
   getHomeContracts,
@@ -25,33 +22,45 @@ import {
   SupabaseTransaction,
 } from 'shared/supabase/init'
 import { log } from 'shared/utils'
-import { APIError, APIHandler } from './helpers/endpoint'
+import type { APIHandler } from './helpers/endpoint'
 
-const cache = createSingleFlightCache<HomePayload>({
-  ttlMs: HOME_CACHE_MS,
-  maxEntries: 1,
-})
-let lastGood: HomePayload | undefined
+const RETRY_MS = 30_000
 
-async function refreshHome() {
-  try {
-    const payload = await buildHome()
-    lastGood = payload
+export function createHomeCache(build: () => Promise<HomePayload>) {
+  let lastGood: HomePayload | undefined
+  let pending: Promise<HomePayload | undefined> | undefined
+  let retryAt = 0
+
+  async function rebuild() {
+    try {
+      lastGood = await build()
+      return lastGood
+    } catch (error) {
+      retryAt = Date.now() + RETRY_MS
+      log.error('Failed to rebuild home', { error })
+      return undefined
+    }
+  }
+
+  return async () => {
+    const now = Date.now()
+    const age = lastGood ? now - lastGood.builtTime : Infinity
+    if (lastGood && age <= HOME_CACHE_MS) return lastGood
+    if (!pending && now >= retryAt) {
+      pending = rebuild().finally(() => {
+        pending = undefined
+      })
+    }
+    // Serve a recent entry while one rebuild runs in the background. With no
+    // entry, or one over an hour old (failed rebuilds, or no traffic), wait
+    // for the rebuild instead, unless it is backing off after a failure.
+    const payload = lastGood && age <= HOUR_MS ? lastGood : await pending
+    if (!payload) throw new APIError(503, 'Home is temporarily unavailable')
     return payload
-  } catch (error) {
-    log.error('Failed to rebuild home', { error })
-    throw new APIError(503, 'Home is temporarily unavailable')
   }
 }
 
-export const getHome: APIHandler<'get-home'> = async () => {
-  try {
-    return await cache.get('home', refreshHome)
-  } catch (error) {
-    if (lastGood) return lastGood
-    throw error
-  }
-}
+export const getHome: APIHandler<'get-home'> = createHomeCache(buildHome)
 
 export async function selectHomeMarkets(tx: SupabaseTransaction) {
   const end = Date.now()
@@ -102,31 +111,73 @@ async function buildHome(): Promise<HomePayload> {
 
     const selected = [...featured, ...movers, ...tabs.flatMap((t) => t.markets)]
     const ids = uniq(selected.map((c) => c.id))
-    const contracts = keyBy(await getHomeContracts(tx, ids), 'id')
-    const contractFor = (market: HomeCandidate) => contracts[market.id]
-    return {
-      builtTime: Date.now(),
-      featured: featured.map((c) => ({
-        contract: contractFor(c),
-        tradersToday: c.tradersToday,
-      })),
-      movers: movers.map(contractFor),
-      tabs: tabs.map(({ key, markets }) => ({
-        key,
-        ...HOME_TABS[key],
-        contracts: markets.map(contractFor),
-      })),
-    }
+    const contracts = await getHomeContracts(tx, ids)
+    return { contracts, featured, movers, tabs }
   })
+  return limitHomePayload(createHomePayload(payload))
+}
 
-  // Large answer lists can make a card unusually heavy. Keep the best
-  // prefix of each tab and never send a partial contract.
-  let bytes = Buffer.byteLength(JSON.stringify(payload))
-  while (bytes > HOME_MAX_PAYLOAD_BYTES) {
-    const longest = maxBy(payload.tabs, (tab) => tab.contracts.length)
-    const removed = longest?.contracts.pop()
-    if (!removed) throw new Error('Home exceeds the payload size limit')
-    bytes -= Buffer.byteLength(JSON.stringify(removed))
+export function createHomePayload(selection: {
+  contracts: Contract[]
+  featured: { id: string; tradersToday: number }[]
+  movers: { id: string }[]
+  tabs: { key: HomeTabKey; markets: { id: string }[] }[]
+}): HomePayload {
+  const { contracts, featured, movers, tabs } = selection
+  return {
+    builtTime: Date.now(),
+    contracts: keyBy(contracts, 'id'),
+    featured: featured.map(({ id, tradersToday }) => ({
+      contractId: id,
+      tradersToday,
+    })),
+    movers: movers.map((c) => c.id),
+    tabs: tabs.map(({ key, markets }) => ({
+      key,
+      ...HOME_TABS[key],
+      contractIds: markets.map((c) => c.id),
+    })),
+  }
+}
+
+const bytesOf = (value: unknown) => Buffer.byteLength(JSON.stringify(value))
+
+export function limitHomePayload(
+  payload: HomePayload,
+  limit = HOME_MAX_PAYLOAD_BYTES
+) {
+  let bytes = bytesOf(payload)
+  if (bytes <= limit) return payload
+
+  const { contracts, featured, movers, tabs } = payload
+  const references = countBy([
+    ...featured.map((m) => m.contractId),
+    ...movers,
+    ...tabs.flatMap((t) => t.contractIds),
+  ])
+  // Subtract only the removed reference until the last block drops a
+  // contract. Count JSON separators too, without re-encoding the full map.
+  let remaining = Object.keys(contracts).length
+  while (bytes > limit) {
+    const longest = maxBy(tabs, (tab) => tab.contractIds.length)
+    const list = longest?.contractIds.length
+      ? longest.contractIds
+      : movers.length
+      ? movers
+      : featured.length > 1
+      ? featured
+      : undefined
+    const removed = list?.pop()
+    if (!list || removed === undefined) {
+      log.warn('Home exceeds the payload size limit', { bytes })
+      break
+    }
+    bytes -= bytesOf(removed) + (list.length ? 1 : 0)
+    const id = typeof removed === 'string' ? removed : removed.contractId
+    if (--references[id] === 0 && contracts[id]) {
+      bytes -= bytesOf(id) + 1 + bytesOf(contracts[id]) + (--remaining ? 1 : 0)
+      delete contracts[id]
+    }
   }
   return payload
 }

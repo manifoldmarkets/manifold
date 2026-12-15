@@ -23,9 +23,6 @@ export default function Index() {
   if (!assignment) return <HomeSkeleton />
   if (!assignment.showHome) return <BrowsePage />
   return (
-    <HomeLanding
-      trackEvents={!!assignment.enrollment}
-      fallback={<BrowsePage />}
-    />
+    <HomeLanding enrollment={assignment.enrollment} fallback={<BrowsePage />} />
   )
 }

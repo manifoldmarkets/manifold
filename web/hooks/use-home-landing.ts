@@ -9,6 +9,7 @@ import {
 } from 'common/home/home-rollout'
 import { useIsAuthorized } from 'web/hooks/use-user'
 import { auth } from 'web/lib/firebase/users'
+import { getEventEnvironment } from 'web/lib/util/event-environment'
 import { track } from 'web/lib/service/analytics'
 import { getDeviceHistory } from 'web/lib/util/device-token'
 
@@ -17,41 +18,67 @@ const experimentStart = getHomeExperimentStart(
   process.env.NEXT_PUBLIC_BROWSE_EXPERIMENT_START
 )
 
-export function useHomeLanding() {
+// Search's URL keys, plus old links that use topic instead of tf.
+const browseKeys = [
+  'q',
+  's',
+  'f',
+  'ct',
+  't',
+  'p',
+  'fy',
+  'mt',
+  'tf',
+  'topic',
+  'sw',
+  'gids',
+  'li',
+  'hb',
+]
+
+// Only populated after mount, never shared by server renders.
+let sessionVisit: HomeLandingAssignment | undefined
+
+export function useHomeLanding(): HomeLandingAssignment | undefined {
   const router = useRouter()
   const preview = router.query.home === 'preview'
   const signedIn = useIsAuthorized()
-  const [visit, setVisit] = useState<HomeLandingAssignment>()
+  const [visit, setVisit] = useState(sessionVisit)
   const exposed = useRef(false)
+  const browseParams = browseKeys.some((key) => key in router.query)
 
   useEffect(() => {
-    if (preview || experimentStart === undefined || signedIn !== false) return
-    // Wait for Firebase and the profile to agree, as on Browse.
-    if (auth.currentUser) return
-    const assignment = getHomeLandingAssignment({
-      preview,
-      signedIn,
-      experimentStart,
-      history: readHistory(),
-      now: Date.now(),
-    })
+    if (preview || experimentStart === undefined || signedIn) return
+    const assignment =
+      sessionVisit ??
+      getHomeLandingAssignment({
+        preview: false,
+        signedIn: false,
+        experimentStart,
+        history: readHistory(),
+        now: Date.now(),
+      })
+    const { enrollment } = assignment
+    // Only eligible browsers need Firebase and the profile to agree.
+    if (enrollment && (signedIn !== false || auth.currentUser)) return
+    sessionVisit = assignment
     setVisit(assignment)
-    if (!assignment.enrollment || exposed.current) return
+    if (!enrollment || exposed.current) return
     exposed.current = true
+    const environment = getEventEnvironment()
     track(HOME_EXPOSURE_EVENT, {
-      ...assignment.enrollment,
+      ...enrollment,
       mobile: window.innerWidth < 640,
+      browseParams,
+      environment,
     })
-    track('home view', { variant: assignment.enrollment.variant })
-  }, [preview, signedIn])
+    track('home view', { ...enrollment, browseParams, environment })
+  }, [preview, signedIn, browseParams])
 
-  if (preview || signedIn || experimentStart === undefined)
-    return getHomeLandingAssignment({
-      preview,
-      signedIn: !!signedIn,
-      now: Date.now(),
-    })
-  return signedIn === false ? visit : undefined
+  if (preview) return { showHome: true }
+  if (signedIn || experimentStart === undefined) return { showHome: false }
+  if (browseParams) return { ...visit, showHome: false }
+  return visit
 }
 
 // This shared localStorage record is created on the first visit to any page.
