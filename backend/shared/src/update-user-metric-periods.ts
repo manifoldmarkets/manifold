@@ -48,23 +48,23 @@ export async function updateUserMetricPeriods(
     with recent_bets as (
       select distinct contract_id
       from contract_bets
-      where created_time > now() - interval '${daysAgo} day'
+      where created_time > now() - interval $1
     ),
     recent_contracts as (
       select distinct id as contract_id
       from contracts
-      where resolution_time > now() - interval '${daysAgo} day'
+      where resolution_time > now() - interval $1
     ),
     recent_answers as (
       select distinct a.contract_id
       from answers a
-      where a.resolution_time > now() - interval '${daysAgo} day'
+      where a.resolution_time > now() - interval $1
     ),
     recent_perp_events as (
       select distinct contract_id
       from contract_perp_events
       where user_id is not null
-        and applied_ts > now() - interval '${perpDaysAgo} day'
+        and applied_ts > now() - interval $2
     ),
     open_perp_contracts as (
       select distinct contract_id
@@ -83,7 +83,7 @@ export async function updateUserMetricPeriods(
       select contract_id from open_perp_contracts
     ) as combined_contracts;
     `,
-        [],
+        [`${daysAgo} day`, `${perpDaysAgo} day`],
         (r) => r.contract_id as string
       )
   log('Loading active users...')
@@ -105,11 +105,11 @@ export async function updateUserMetricPeriods(
             from contract_perp_events e
             where e.contract_id = ucm.contract_id
               and e.user_id = ucm.user_id
-              and e.applied_ts > now() - interval '${perpDaysAgo} day'
+              and e.applied_ts > now() - interval $2
           )
         )
       `,
-        [activeContractIds],
+        [activeContractIds, `${perpDaysAgo} day`],
         (r) => r.user_id as string
       )
 
@@ -223,8 +223,11 @@ export async function updateUserMetricPeriods(
       .map(
         (r) =>
           ({
-            id: r.id,
             ...r.data,
+            // After the data, so it is always the row's own id: the writes
+            // below match rows on it, and an id inside data can be missing
+            // or stale.
+            id: r.id,
             loan: r.loan ?? r.data.loan ?? 0,
             marginLoan: r.margin_loan ?? r.data.marginLoan ?? 0,
           } as ContractMetric)
@@ -369,33 +372,37 @@ export async function updateUserMetricPeriods(
 
     if (totalUpdates > 0 && !skipUpdates) {
       log('Writing updates')
-      const queries: string[] = []
-      if (contractMetricUpdates.length > 0) {
-        queries.push(
-          bulkUpdateDataQuery('user_contract_metrics', contractMetricUpdates),
-          bulkUpdateQuery(
-            'user_contract_metrics',
-            ['id'],
-            contractMetricUpdates.map((metric) => ({
-              id: metric.id,
-              profit: metric.profit,
-            })) as any[]
+      // Building the queries is inside the try with running them:
+      // bulkUpdateQuery throws on a value it can't write (a NaN profit), and
+      // that batch is logged and skipped like one whose SQL failed, so the
+      // remaining batches still run.
+      try {
+        const queries: string[] = []
+        if (contractMetricUpdates.length > 0) {
+          queries.push(
+            bulkUpdateDataQuery('user_contract_metrics', contractMetricUpdates),
+            bulkUpdateQuery(
+              'user_contract_metrics',
+              ['id'],
+              contractMetricUpdates.map((metric) => ({
+                id: metric.id,
+                profit: metric.profit,
+              })) as any[]
+            )
           )
-        )
+        }
+        if (perpPeriodUpdates.length > 0) {
+          queries.push(
+            bulkUpdateDataQuery('user_contract_metrics', perpPeriodUpdates)
+          )
+        }
+        await pg.multi(queries.join(';\n'))
+      } catch (error) {
+        log.error('Error updating contract metrics', { error })
       }
-      if (perpPeriodUpdates.length > 0) {
-        queries.push(
-          bulkUpdateDataQuery('user_contract_metrics', perpPeriodUpdates)
-        )
-      }
-      await pg
-        .multi(queries.join(';\n'))
-        .catch((e) => log.error('Error updating contract metrics', e))
-        .then(() =>
-          log('Finished updating user period metrics.', {
-            totalUpdates,
-          })
-        )
+      log('Finished updating user period metrics.', {
+        totalUpdates,
+      })
     }
   }
   log('Finished running user metrics period update')
@@ -463,8 +470,9 @@ const getContractMetricsWithoutRecentActivity = async (
     [userIds, new Date(since).toISOString(), contractIdsWithRecentActivity],
     (r) =>
       ({
-        id: r.id as number,
         ...r.data,
+        // The row's own id, not one carried in data (see the reader above).
+        id: r.id as number,
         loan: r.loan ?? r.data.loan ?? 0,
         marginLoan: r.margin_loan ?? r.data.marginLoan ?? 0,
       } as ContractMetric)
@@ -483,6 +491,17 @@ const getUnresolvedOrRecentlyResolvedBets = async (
     return {}
   }
 
+  // Skip rows with zero amount and zero shares: limit orders that never
+  // filled. They add nothing to any metric computed from these bets
+  // (calculateTotalSpentAndShares already skips them; see
+  // common/src/calculate-metrics-empty-bets.test.ts). They did give an answer
+  // holding only such rows an all-zero metric, which hid its stored metric:
+  // e.g. a multiple choice holding from redemptions, which this query leaves
+  // out. That stored metric now stands, as it does without such an order.
+  // Null amounts or shares are kept, as update-league does. A market-making
+  // bot's rows are mostly unfilled orders (1.69M of the 1.72M this query
+  // loaded for one account), and converting them blocked an API read worker
+  // for about a minute per call (2026-11-30).
   const bets = await pg.map(
     `
     select cb.amount, cb.shares, cb.outcome, cb.loan_amount, cb.user_id, cb.answer_id, cb.contract_id, cb.created_time, cb.is_redemption
@@ -492,6 +511,7 @@ const getUnresolvedOrRecentlyResolvedBets = async (
     where
       cb.user_id in ($1:list)
       and cb.contract_id in ($3:list)
+      and (cb.amount is distinct from 0 or cb.shares is distinct from 0)
       and (c.mechanism not in ${MULTI_CPMM_MECHANISMS_SQL} or not cb.is_redemption)
       and (c.resolution_time is null or c.resolution_time > $2)
       and (a is null or a.resolution_time is null or a.resolution_time > $2)

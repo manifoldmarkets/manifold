@@ -23,7 +23,7 @@ import {
   DisplayMention,
   createDisplayMention,
 } from '../editor/user-mention/mention-extension'
-import { generateReact, insertContent } from '../editor/utils'
+import { generateReact, insertContent, toEditorContent } from '../editor/utils'
 import { Linkify } from './linkify'
 
 import { useEvent } from 'client-common/hooks/use-event'
@@ -38,7 +38,9 @@ import { Row } from 'web/components/layout/row'
 import { usePersistentLocalState } from 'web/hooks/use-persistent-local-state'
 import { safeLocalStorage } from 'web/lib/util/local'
 
-const editorExtensions = (
+// What the editor can hold. Exported for the tests in components/editor,
+// which check stored rich text against this list rather than a copy of it.
+export const editorExtensions = (
   simple = false,
   priorityUserIds?: string[]
 ): Extensions =>
@@ -130,6 +132,27 @@ export function useTextEditor(props: {
     },
   })
 
+  const extensions = [
+    ...editorExtensions(simple, priorityUserIds),
+    Placeholder.configure({
+      placeholder,
+      emptyEditorClass:
+        'before:content-[attr(data-placeholder)] before:text-ink-500 before:float-left before:h-0 cursor-text',
+    }),
+    CharacterCount.configure({ limit: max }),
+    ...(props.extensions ?? []),
+  ]
+  // The editor is created once, from what the first render passes. A stored
+  // document is cleaned before it goes in: see toEditorContent.
+  const initialContent = useMemo(
+    () =>
+      toEditorContent(
+        defaultValue ?? (key && content ? content : ''),
+        extensions
+      ),
+    []
+  )
+
   const editor = useEditor({
     editorProps: getEditorProps(),
     onTransaction: !key
@@ -138,17 +161,8 @@ export function useTextEditor(props: {
           save(editor.getJSON())
           debouncedAddPreviewIfLinkPresent()
         },
-    extensions: [
-      ...editorExtensions(simple, priorityUserIds),
-      Placeholder.configure({
-        placeholder,
-        emptyEditorClass:
-          'before:content-[attr(data-placeholder)] before:text-ink-500 before:float-left before:h-0 cursor-text',
-      }),
-      CharacterCount.configure({ limit: max }),
-      ...(props.extensions ?? []),
-    ],
-    content: defaultValue ?? (key && content ? content : ''),
+    extensions,
+    content: initialContent,
     // idk why but `autofocus: undefined` and `autofocus: false` don't work right
     ...(autofocus ? { autofocus: true } : {}),
   })
