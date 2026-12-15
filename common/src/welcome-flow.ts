@@ -1,4 +1,4 @@
-import { uniqBy } from 'lodash'
+import { sortBy, uniqBy } from 'lodash'
 
 import { getDisplayProbability } from './calculate'
 import type { BinaryContract, Contract } from './contract'
@@ -73,4 +73,30 @@ export function pickFirstBetMarkets(
     )
   })
   return uniqBy(eligible, 'id').slice(0, limit)
+}
+
+// Keep the search ranking within each band. In particular, dev has many
+// one-word fixtures and questions about years that have already passed.
+export function introductoryMarkets(
+  contracts: Contract[],
+  now: number,
+  minTraders: number
+) {
+  const eligible = pickFirstBetMarkets(
+    contracts,
+    now,
+    contracts.length,
+    minTraders
+  )
+  const year = new Date(now).getUTCFullYear()
+  const ranked = sortBy(
+    uniqBy(eligible, (c) => c.question.trim().toLowerCase()),
+    (c) => {
+      const text = c.question.trim()
+      const years = text.match(/\b20\d{2}\b/g)
+      if (years && years.every((y) => Number(y) < year)) return 2
+      return text.length <= 100 && /[?？]$/.test(text) ? 0 : 1
+    }
+  )
+  return ranked.filter((c) => c.question.trim().length >= 10).slice(0, 3)
 }

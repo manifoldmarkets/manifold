@@ -29,7 +29,7 @@ const messages = {
   },
   bet: {
     title: 'Check your payout',
-    text: 'Choose a side and an amount.',
+    text: 'Change the amount to see it update.',
     Icon: LuTrendingUp,
   },
   balance: {
@@ -91,13 +91,16 @@ export default function WelcomeTips({ replay = false }: { replay?: boolean }) {
   useEffect(() => {
     if (!active || stopped) return
     const { anchor } = active
-    const halo = [
-      'outline',
-      'outline-2',
-      'outline-primary-500',
-      'outline-offset-4',
-      'rounded-lg',
-    ].filter((name) => !anchor.classList.contains(name))
+    const halo =
+      active.tip === 'bet'
+        ? []
+        : [
+            'outline',
+            'outline-2',
+            'outline-primary-500',
+            'outline-offset-4',
+            'rounded-lg',
+          ].filter((name) => !anchor.classList.contains(name))
     anchor.classList.add(...halo)
     // Following the pointer is as good as pressing Got it. Never intercept
     // the user's click or prevent the target's own action.
@@ -223,7 +226,7 @@ export default function WelcomeTips({ replay = false }: { replay?: boolean }) {
   const { refs, floatingStyles, context } = useFloating({
     elements: { reference: active?.anchor },
     whileElementsMounted: autoUpdate,
-    placement: 'top',
+    placement: active?.tip === 'discover' ? 'bottom' : 'top',
     strategy: 'fixed',
     middleware: [
       offset(14),
@@ -250,7 +253,7 @@ export default function WelcomeTips({ replay = false }: { replay?: boolean }) {
       ref={refs.setFloating}
       style={floatingStyles}
       aria-label="Manifold tip"
-      className="bg-canvas-0 text-ink-900 ring-primary-500 z-[70] w-72 max-w-[calc(100vw-1rem)] rounded-2xl p-4 text-sm shadow-xl ring-1"
+      className="motion-safe:animate-fade-in bg-canvas-0 text-ink-900 ring-primary-500 z-[70] w-72 max-w-[calc(100vw-1rem)] rounded-2xl p-4 text-sm shadow-xl ring-1"
     >
       <FloatingArrow
         ref={arrowRef}

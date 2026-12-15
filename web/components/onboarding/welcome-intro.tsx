@@ -4,7 +4,7 @@ import { FormEvent, useRef, useState } from 'react'
 import { TRADE_TERM } from 'common/envs/constants'
 import { WELCOME_V3_ENABLED } from 'common/onboarding'
 import type { User } from 'common/user'
-import { formatMoney } from 'common/util/format'
+import { formatMoney, formatMoneyShort } from 'common/util/format'
 import { cleanDisplayName, cleanUsername } from 'common/util/clean-username'
 import { randomString } from 'common/util/random'
 import {
@@ -190,7 +190,9 @@ export function WelcomeIntro({
           />
           {WELCOME_V3_ENABLED && Number.isFinite(user.balance) && (
             <span className="bg-primary-500/10 text-primary-600 rounded-full px-3 py-1.5 text-sm font-semibold">
-              {formatMoney(user.balance)} to start
+              {replay
+                ? formatMoneyShort(user.balance) + ' balance'
+                : formatMoney(user.balance) + ' to start'}
             </span>
           )}
         </div>

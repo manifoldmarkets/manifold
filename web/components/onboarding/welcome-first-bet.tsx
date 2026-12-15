@@ -9,7 +9,7 @@ import { WELCOME_V3_ENABLED } from 'common/onboarding'
 import { WELCOME_FLOW_TOPICS } from 'common/topics'
 import type { User } from 'common/user'
 import { formatMoney, formatPercent } from 'common/util/format'
-import { pickFirstBetMarkets } from 'common/welcome-flow'
+import { introductoryMarkets, pickFirstBetMarkets } from 'common/welcome-flow'
 import { BuyPanel } from 'web/components/bet/bet-panel'
 import { MarketRowSkeleton } from 'web/components/browse-v2/market-card'
 import { useLiveContract } from 'web/hooks/use-contract'
@@ -46,10 +46,13 @@ export async function loadWelcomeMarkets(topic: string) {
     sort: 'score',
     contractType: 'BINARY',
     token: 'MANA',
-    limit: 24,
+    limit: WELCOME_V3_ENABLED && ENV === 'DEV' ? 48 : 24,
     ...(groupId && { gids: groupId }),
   })
-  return pickFirstBetMarkets(contracts, Date.now(), 3, ENV === 'PROD' ? 10 : 1)
+  const minimum = ENV === 'PROD' ? 10 : 1
+  return WELCOME_V3_ENABLED
+    ? introductoryMarkets(contracts, Date.now(), minimum)
+    : pickFirstBetMarkets(contracts, Date.now(), 3, minimum)
 }
 
 export default function WelcomeFirstBet({
@@ -116,27 +119,38 @@ export default function WelcomeFirstBet({
     setTicket({ contractId: contract.id, outcome })
   }
 
+  const choosingAmount = WELCOME_V3_ENABLED ? ticket : undefined
+  const questions = choosingAmount
+    ? markets?.filter((c) => c.id === choosingAmount.contractId)
+    : markets
   return (
     <>
-      <div className="motion-safe:animate-slide-up-and-fade shrink-0 space-y-2">
-        <h2 className="pr-5 text-2xl font-semibold">
-          Make your first prediction
-        </h2>
-        <p className="text-ink-700 text-sm">
-          {WELCOME_V3_ENABLED ? (
-            <>
-              You have {formatMoney(user.balance)}. Pick a side to preview your
-              payout.
-            </>
-          ) : (
-            <>
-              You have {formatMoney(user.balance)} to start. Pick Yes or No and
-              win mana if you're right. The percentage is the crowd's current
-              forecast.
-            </>
-          )}
-        </p>
-      </div>
+      {choosingAmount ? (
+        <button
+          type="button"
+          className="text-primary-600 dark:text-primary-400 min-h-10 self-start pr-8 text-sm font-semibold hover:underline"
+          onClick={() => setTicket(undefined)}
+        >
+          ← Other questions
+        </button>
+      ) : (
+        <div className="motion-safe:animate-slide-up-and-fade shrink-0 space-y-2">
+          <h2 className="pr-5 text-2xl font-semibold">
+            Make your first prediction
+          </h2>
+          <p className="text-ink-700 text-sm">
+            {WELCOME_V3_ENABLED ? (
+              <>Pick a side to check the payout before you buy.</>
+            ) : (
+              <>
+                You have {formatMoney(user.balance)} to start. Pick Yes or No
+                and win mana if you're right. The percentage is the crowd's
+                current forecast.
+              </>
+            )}
+          </p>
+        </div>
+      )}
       {!WELCOME_V3_ENABLED && (
         <div
           role="group"
@@ -163,23 +177,36 @@ export default function WelcomeFirstBet({
       )}
       <div
         className="divide-ink-200 min-h-0 divide-y overflow-y-auto overscroll-contain"
-        aria-busy={markets === undefined}
+        key={choosingAmount?.contractId ?? 'questions'}
+        aria-busy={questions === undefined}
       >
-        {markets === undefined ? (
+        {questions === undefined ? (
           <>
             <MarketRowSkeleton />
             <MarketRowSkeleton />
             <MarketRowSkeleton />
           </>
-        ) : markets.length === 0 ? (
+        ) : questions.length === 0 ? (
           <p className="text-ink-600 py-3 text-sm" role="status">
             Nothing open here right now
           </p>
         ) : (
-          markets.map((contract) => (
+          questions.map((contract) => (
             <div key={contract.id} className="space-y-2 py-3">
-              <div className="flex items-center gap-2">
-                <span className="line-clamp-2 min-w-0 flex-1 text-sm font-medium">
+              <div
+                className={clsx(
+                  'flex items-center gap-2',
+                  WELCOME_V3_ENABLED && 'flex-wrap'
+                )}
+              >
+                <span
+                  className={clsx(
+                    'min-w-0 flex-1 font-medium',
+                    WELCOME_V3_ENABLED
+                      ? 'basis-3/4 break-words leading-snug'
+                      : 'line-clamp-2 text-sm'
+                  )}
+                >
                   {contract.question}
                 </span>
                 <span className="text-ink-700 text-sm font-semibold tabular-nums">
@@ -193,6 +220,7 @@ export default function WelcomeFirstBet({
                       type="button"
                       className={clsx(
                         'rounded-md px-2.5 py-1.5 text-sm font-semibold transition-colors hover:text-white',
+                        WELCOME_V3_ENABLED && 'min-h-[44px] grow basis-[45%]',
                         outcome === 'YES'
                           ? 'bg-teal-600/10 text-teal-700 hover:bg-teal-600 dark:text-teal-400'
                           : 'bg-scarlet-500/10 text-scarlet-600 hover:bg-scarlet-500 dark:text-scarlet-400'
@@ -207,7 +235,13 @@ export default function WelcomeFirstBet({
               {ticket?.contractId === contract.id && (
                 // The ticket pulls itself out by -mx-2 below sm; pad it back
                 // so the list doesn't scroll sideways.
-                <div className="px-2 sm:px-0">
+                <div
+                  className={clsx(
+                    'px-2 sm:px-0',
+                    WELCOME_V3_ENABLED &&
+                      'motion-safe:animate-slide-up-and-fade'
+                  )}
+                >
                   <LiveBuyPanel
                     contract={contract}
                     inModal

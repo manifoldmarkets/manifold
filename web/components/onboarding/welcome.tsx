@@ -1,6 +1,6 @@
 import dynamic from 'next/dynamic'
 import { useRouter } from 'next/router'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 import { ENV } from 'common/envs/constants'
 import type { User } from 'common/user'
@@ -18,6 +18,9 @@ const implicitReferralPages = ['/', '/home', '/browse', '/feed']
 export function Welcome({ hideSteps }: { hideSteps?: boolean }) {
   const user = useUser()
   const { pathname, query, isReady } = useRouter()
+  // Finishing a genuine signup at a replay URL must not open a second modal.
+  const signup = useRef<string>()
+  if (user?.shouldShowWelcome) signup.current = user.id
   const replay =
     ENV === 'DEV' &&
     WELCOME_V3_ENABLED &&
@@ -25,6 +28,7 @@ export function Welcome({ hideSteps }: { hideSteps?: boolean }) {
     query.replay === '1' &&
     (query.guide === 'a' || query.guide === 'b') &&
     !!user &&
+    user.id !== signup.current &&
     !user.shouldShowWelcome
   const onContractPage = pathname === '/[username]/[contractSlug]'
   // The market page already captures links together with their contract ID.
