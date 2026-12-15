@@ -229,6 +229,8 @@ export default function WelcomeTips({ replay = false }: { replay?: boolean }) {
     whileElementsMounted: autoUpdate,
     placement: active?.tip === 'discover' ? 'bottom' : 'top',
     strategy: 'fixed',
+    // fade-in owns transform even after it finishes. Position via top and left.
+    transform: false,
     middleware: [
       offset(14),
       flip(),
