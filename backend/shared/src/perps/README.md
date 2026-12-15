@@ -336,8 +336,9 @@ cap in effect when it takes the market lock, including for existing positions.
   (`size / entryPrice`). At oracle price P, position value for funding is
   `units × P`. A payer owes `abs(rate) × units × P`, capped at its remaining
   equity. Debiting margin leaves size and entry price unchanged, raises
-  leverage and brings the liquidation price closer. Receivers get margin
-  credits in proportion to their units.
+  leverage and brings the liquidation price closer. Receivers earn the same
+  rate on their own position value, added to margin. If payers cannot cover
+  that amount, receivers split what was collected in proportion to units.
 
 Changing basis through `update-perp-config` requires `maxFundingRate` in the
 same write. A margin cap applied to position value could charge 100 times
@@ -362,12 +363,25 @@ using that market's period and checks the reviewed config under lock.
   `fundingCharge` and `payout`. The payout is remaining equity after the
   charge. There is no separate funding row for that exit.
 
-For notional funding, let D be the total collected, including charges withheld
-from forced exits. Receivers gain exactly D in margin. Each ordinary debit or
-credit changes the corresponding pool and refundable reserve equally. A
-profitable close releases its margin and the other pool's obligation to pay
-its profit. Escrow falls only by the payouts. Both sides retain their surplus,
-so funding alone never triggers ADL.
+### House share on position value
+
+The receiving pool gets all funding collected, including charges withheld
+from forced exits. It pays the profits of traders on the crowded side. The
+house keeps any funding left after receiver credits in that pool to back
+those profits.
+
+A pool's surplus is its balance less its own refundable margin reserve and
+the other side's unrealized profits. The paying pool's surplus stays the
+same except for dust forfeited in liquidations. The receiving pool's surplus
+rises by exactly the charges collected less the credits paid, which is never
+negative. Funding alone cannot trigger ADL. Only forced close payouts reduce
+total escrow.
+
+For example, at a price of 120, a long with 10 units entered at 100 has
+M$200 profit and M$10 margin. Funding at 1% costs M$12, so the long closes
+and gets M$198. A short with 5 units earns M$6 on its M$600 position value.
+The house keeps the other M$6 in the short pool. Escrow falls from M$1,110
+to M$912.
 
 ## Funding imbalance
 
@@ -393,10 +407,8 @@ rate without loading positions — always via `getPerpFundingRate`
 If either unit count is missing, the display uses entry exposure on both
 sides. Missing entry exposure reads as zero.
 
-A side with no open interest yields no funding: the transfer moves value
-between the two sides' positions, so an empty side has no counterparty to
-receive it. Inducing entry onto an empty side would need a mechanism paying
-from somewhere other than the absent side.
+Both sides must have open positions for funding to run. If either side is
+empty, the rate is zero and the house collects nothing.
 
 ## Exposure capacity
 
@@ -478,7 +490,7 @@ cross-side transfer to its donor: `100,000.01 − 100,000` lands 5e-12 under a
 0.01 reserve.
 
 Tolerating that dust is not enough. The later debit that drains the pool is far
-smaller than the one that left the gap, and funding scales a receiving pool
+smaller than the one that left the gap. Margin funding scales a receiving pool
 and its positions by the same `1 + g`, so a gap below a reserve grows with the
 pool until it is no longer dust. So `debitPool` reconciles it where it is made:
 when a close or settlement would leave a pool short of what it owes (its own
@@ -836,9 +848,9 @@ totals, per-placement and per-instrument breakdowns, and who clicked). Any
 ad-hoc query must bound `ts` — that is the only index on `user_events`, and the
 table is hundreds of millions of rows:
 
-```sql
+```postgresql
 select
-  data - > > 'location' as placement,
+  data ->> 'location' as placement,
   count(*),
   count(distinct user_id)
 from

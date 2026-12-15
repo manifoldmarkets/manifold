@@ -7,6 +7,19 @@ DEV and PROD rollout commands, validation and deployment order live in
 
 The integration uses the shared 2-second oracle tick and requires no MNX migration.
 
+## Funding basis
+
+When funding is based on position value, the crowded side pays the funding
+rate. The other side earns that rate on its own position value, added to
+margin. If payers run out of equity, receivers split the amount collected
+in proportion to their units. At 1% on M$1,000 of paying positions and
+M$200 of receiving positions, a full M$10 collection credits M$2 to receivers.
+The house keeps M$8 in the receiving pool to cover the paying side's profits.
+
+The receiving pool's surplus rises by the house share. The paying pool's
+surplus holds steady except for forfeited liquidation dust. Funding cannot
+trigger ADL, and only forced close payouts reduce escrow.
+
 See [Funding basis](../backend/shared/src/perps/README.md#funding-basis) for
 the per-market plan format, the same-write cap requirement and how funding
 affects open positions.

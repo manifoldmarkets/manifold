@@ -2,6 +2,7 @@ import { InformationCircleIcon, XIcon } from '@heroicons/react/outline'
 import clsx from 'clsx'
 import { PerpContract } from 'common/contract'
 import { getPerpFundingBasis } from 'common/perps/funding'
+import { notionalReceiverExplanation } from 'common/perps/funding-display'
 import {
   formatFeePct,
   formatFeePctApprox,
@@ -207,10 +208,10 @@ export function PerpExplainerContent(props: {
           </>
         ) : basis === 'notional' ? (
           <>
-            Funding is a share of your position’s value at the current price,
-            taken from or added to your margin. Paying funding can liquidate
-            you. If your margin runs out while you’re in profit, your position
-            closes and you get the rest after funding.
+            The crowded side pays the funding rate on its position value at the
+            current price. {notionalReceiverExplanation} Payments come from your
+            margin and can liquidate you. If your margin runs out while you’re
+            in profit, your position closes and you get the rest after funding.
           </>
         ) : (
           <>

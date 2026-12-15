@@ -15,6 +15,18 @@ import type { PerpPosition } from './position'
 export const fundingBasisLabel = (basis: PerpFundingBasis) =>
   basis === 'notional' ? 'position value' : 'margin'
 
+export const fundingDirectionLabel = (
+  rate: number,
+  basis: PerpFundingBasis
+) => {
+  if (rate === 0) return 'balanced'
+  if (basis === 'notional') return rate > 0 ? 'longs pay' : 'shorts pay'
+  return rate > 0 ? 'longs pay shorts' : 'shorts pay longs'
+}
+
+export const notionalReceiverExplanation =
+  'The other side earns the same rate on its own position value, added to margin. It earns less if the paying side can’t cover it, and the house keeps any extra.'
+
 // Keep transfers visible after a rollback. Older margin-only APIs reject
 // unknown query parameters, so omit the flag on never-switched markets.
 export const hasNotionalFundingHistory = (
@@ -94,7 +106,7 @@ type PreviewPosition = Pick<
 >
 
 // Replace the trader's old row with the merged position (or the new leg
-// of a flip) before pricing both the rate and the receiver's share.
+// of a flip) because the trade can change the rate or reverse who pays.
 export const previewNotionalFunding = (
   contract: PerpContract,
   held: PreviewPosition | null,

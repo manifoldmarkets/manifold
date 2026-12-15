@@ -348,7 +348,9 @@ it('prices notional funding from locked units and persists charges, liquidation 
     poolLongBefore: 25000,
     poolShortBefore: 25000,
     poolLongAfter: 24973,
-    poolShortAfter: 24829,
+    // All 29 collected reach the pool. It pays 200 of price profit and
+    // owes 18 more to the receiver, leaving 11 more in surplus.
+    poolShortAfter: 25000 + 29 - 200,
     numLiquidations: 1,
     adlFactorLong: 1,
     adlFactorShort: 1,
@@ -418,11 +420,16 @@ it('prices notional funding from locked units and persists charges, liquidation 
   expect(events.find((e) => e.userId === 'receiver')).toMatchObject({
     eventType: 'funding',
     sizeDelta: 0,
-    costBasisDelta: 29,
+    costBasisDelta: 18,
     originalCostBasisDelta: 0,
-    leverage: 1800 / 1829,
-    data: { basis: 'notional', fundingRate: 0.01, notional: 1800, credit: 29 },
+    leverage: 1800 / 1818,
+    data: { basis: 'notional', fundingRate: 0.01, notional: 1800, credit: 18 },
   })
+  const [, receiver] = upserts.mock.calls[0][0]
+  const surplusBefore = 25000 - 1800 - 200
+  expect(result?.fundingEvent.poolShortAfter).toBe(
+    receiver.costBasis + surplusBefore + 11
+  )
   expect(runTxnOutsideBetQueue).toHaveBeenCalledTimes(1)
   expect(runTxnOutsideBetQueue).toHaveBeenCalledWith(
     expect.anything(),
@@ -465,13 +472,13 @@ it('prices notional funding from locked units and persists charges, liquidation 
   ])
   expect(upserts.mock.calls[0][0]).toMatchObject([
     { userId: 'stay', size: 1200, costBasis: 88 },
-    { userId: 'receiver', size: 1800, costBasis: 1829 },
+    { userId: 'receiver', size: 1800, costBasis: 1818 },
   ])
   expect(rebuilt.mock.calls[0][0]).toMatchObject([
     { userId: 'close', lastBetTime: 0, hasShares: false, totalAmountSold: 198 },
     { userId: 'loss', lastBetTime: 0, hasShares: false, totalAmountSold: 0 },
     { userId: 'stay', lastBetTime: 0, hasShares: true, payout: 88 },
-    { userId: 'receiver', lastBetTime: 0, hasShares: true, payout: 1829 },
+    { userId: 'receiver', lastBetTime: 0, hasShares: true, payout: 1818 },
   ])
   expect(db.writes).toHaveBeenCalledTimes(1)
 })

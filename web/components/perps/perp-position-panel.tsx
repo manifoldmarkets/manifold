@@ -662,10 +662,11 @@ const PositionSummary = (props: {
       {isNotional && fundingMana !== 0 && (
         <div className="text-ink-600 space-y-1 px-4 pb-3 text-xs sm:px-5">
           <p className="text-ink-800 font-medium tabular-nums">
-            {fundingMana > 0 ? 'You earn' : 'You pay'}{' '}
-            {fundingAmount(fundingMana)}/{fundingPeriodUnit(fundingPeriodMs)} in
-            funding.
-            {fundingMana > 0 && ' It’s added to your margin.'}
+            {fundingMana > 0
+              ? 'You earn the funding rate on your position value. About '
+              : 'You pay '}
+            {fundingAmount(fundingMana)}/{fundingPeriodUnit(fundingPeriodMs)}
+            {fundingMana > 0 ? ' is added to your margin.' : ' in funding.'}
           </p>
           {coverage ? (
             <p>

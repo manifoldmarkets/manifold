@@ -36,8 +36,9 @@ export const getPerpFundingExposure = (contract: PerpFundingExposure) =>
         short: contract.openInterestShort ?? 0,
       }
 
-// The receiver shares the payers' entire transfer in proportion to units.
-// This projection assumes no payer hits the cap at its remaining equity.
+// Receivers earn at most the payer rate on their own exposure. The unit
+// ratio limits the estimate to what payers can fund at the full rate.
+// Actual receipts can be lower if payers run out of equity.
 export const notionalFundingReturn = (
   direction: PerpDirection,
   rate: number,
@@ -45,9 +46,14 @@ export const notionalFundingReturn = (
 ) => {
   const payer = rate > 0 ? 'long' : 'short'
   if (direction === payer) return -Math.abs(rate)
-  if (!(units[payer] > 0) || !(units[direction] > 0)) return 0
-  const ratio = units[payer] / units[direction]
-  return Number.isFinite(ratio) && ratio > 0 ? Math.abs(rate) * ratio : 0
+  if (
+    !Number.isFinite(units[payer]) ||
+    !(units[payer] > 0) ||
+    !Number.isFinite(units[direction]) ||
+    !(units[direction] > 0)
+  )
+    return 0
+  return Math.abs(rate) * Math.min(1, units[payer] / units[direction])
 }
 
 /**

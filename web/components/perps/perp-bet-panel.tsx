@@ -1004,7 +1004,7 @@ const StatsGrid = (props: {
               {Math.abs(periodPct).toFixed(3)}% of position value per{' '}
               {fundingPeriodNoun(fundingPeriodMs)}.{' '}
               {earnsFunding
-                ? 'You earn funding, added to your margin.'
+                ? 'You earn this rate on your position value. It’s added to your margin.'
                 : 'Funding comes out of your margin.'}
             </>
           )}

@@ -1,7 +1,7 @@
 // Models moving perp funding from a charge on margin to a charge on position
-// value, market by market, before the bulk switch. Every funding, liquidation
-// and ADL number comes from the real common/perps functions; this file only
-// loads books, runs them forward and tabulates. It reads public data only
+// value, market by market, before the bulk switch. Funding, liquidation
+// and ADL use the common engine. For comparison, the former split gives
+// the house share back to receivers. This script reads public data only
 // (the public API and each market page) and writes nothing to Manifold.
 //
 //   npx ts-node perp-funding-basis-model.ts pull <dir>
@@ -25,6 +25,7 @@
 
 import * as fs from 'fs'
 import * as path from 'path'
+import { sumBy } from 'lodash'
 
 import {
   PerpState,
@@ -203,36 +204,26 @@ const valueOf = (ps: PerpPosition[], price: number) =>
   ps.reduce((s, p) => s + getPositionValue(p, price), 0)
 const key = (p: PerpPosition) => `${p.userId}:${p.direction}`
 
-// 'notional' is the rule as built: receivers share everything payers pay.
-// 'notional-house' is the alternative: receivers earn the same rate the
-// payers pay, on their own position value, and the rest stays in the
-// receiving pool. The house is the counterparty to the gap between the
-// sides, so it earns funding on that gap like any other receiver.
 type Rule = {
-  basis: 'margin' | 'notional' | 'notional-house'
+  basis: 'margin' | 'notional' | 'former-split'
   maxFundingRate: number
   k: number
 }
 
-// Takes each receiver's credit above |rate| x its value back out of its
-// margin. The pool is untouched, so the difference stays as house surplus.
-const capReceiverCredits = (
-  before: PerpState,
-  after: PerpState,
-  rate: number,
-  price: number
+// Only the historical comparison redistributes the house share. The pool
+// already contains the full collection, so only receiver margins change.
+const restoreFormerSplit = (
+  state: PerpState,
+  receiver: PerpDirection,
+  house: number
 ): PerpState => {
-  const receiver: PerpDirection = rate > 0 ? 'short' : 'long'
-  const prior = new Map(before.positions.map((p) => [key(p), p]))
+  const totalUnits = getPerpOpenUnits(state.positions)[receiver]
+  if (!(house > 0) || !(totalUnits > 0)) return state
   return {
-    pool: after.pool,
-    positions: after.positions.map((p) => {
-      const q = prior.get(key(p))
-      if (!q || p.direction !== receiver || !(p.size > 0)) return p
-      const credit = p.costBasis - q.costBasis
-      const due = Math.abs(rate) * units(p) * price
-      if (!(credit > due)) return p
-      const costBasis = p.costBasis - (credit - due)
+    pool: state.pool,
+    positions: state.positions.map((p) => {
+      if (p.direction !== receiver || !(p.size > 0)) return p
+      const costBasis = p.costBasis + house * (units(p) / totalUnits)
       const leverage = getLeverage(p.size, costBasis)
       return {
         ...p,
@@ -277,15 +268,30 @@ const fundOnce = (
     closePayouts: 0,
   }
   if (rate === 0) return { state, tally, rate }
-  const funded =
-    rule.basis === 'margin'
-      ? applyFundingWithSolvency(state, rate, price).state
-      : applyNotionalFundingWithSolvency(state, rate, price).state
-  const next =
-    rule.basis === 'notional-house'
-      ? capReceiverCredits(state, funded, rate, price)
-      : funded
   const receiver: PerpDirection = rate > 0 ? 'short' : 'long'
+  if (rule.basis !== 'margin') {
+    const funded = applyNotionalFundingWithSolvency(state, rate, price)
+    // Liquidation dust stays on the paying side and is not a funding charge.
+    tally.paid =
+      sumBy(funded.changes, (c) => ('charge' in c ? c.charge : 0)) +
+      sumBy(funded.closed, (c) => c.charge)
+    tally.moved = sumBy(funded.changes, (c) => ('credit' in c ? c.credit : 0))
+    tally.house = Math.max(0, tally.paid - tally.moved)
+    tally.fundingLiquidations = funded.liquidated.length
+    tally.fundingCloses = funded.closed.length
+    tally.closePayouts = sumBy(funded.closed, (c) => c.payout)
+    if (rule.basis === 'former-split') {
+      const next = restoreFormerSplit(funded.state, receiver, tally.house)
+      return {
+        state: next,
+        tally: { ...tally, house: 0, moved: tally.paid },
+        rate,
+      }
+    }
+    return { state: funded.state, tally, rate }
+  }
+
+  const next = applyFundingWithSolvency(state, rate, price).state
   const after = new Map(next.positions.map((p) => [key(p), p]))
   for (const p of state.positions) {
     if (!(p.size > 0)) continue
@@ -446,16 +452,17 @@ const modelMarket = (snap: Snapshot, sharpe: number) => {
     maxFundingRate: capRecommendedYear / periodsPerYear,
     k,
   }
-  const houseRule: Rule = { ...notionalRule, basis: 'notional-house' }
+  const formerRule: Rule = { ...notionalRule, basis: 'former-split' }
   const rateNotional = rateFor(state, notionalRule)
-  const oiMarkPayer = payerSide === 'short' ? oiMarkShort : oiMarkLong
-  const oiMarkReceiver = payerSide === 'short' ? oiMarkLong : oiMarkShort
-  // What one mana of receiving exposure earns a year under each rule.
-  const receiverYieldPeerYear =
-    oiMarkReceiver > 0
-      ? (Math.abs(rateNotional) * periodsPerYear * oiMarkPayer) / oiMarkReceiver
+  const oiMarkReceiver = rateNotional < 0 ? oiMarkLong : oiMarkShort
+  // Annualize the first payment so equity caps affect both comparisons.
+  const first = run(state, [price, price], periodMs, periodMs, notionalRule)
+  const annualYield = (credit: number) =>
+    !first.error && oiMarkReceiver > 0
+      ? (credit / oiMarkReceiver) * periodsPerYear
       : NaN
-  const receiverYieldHouseYear = Math.abs(rateNotional) * periodsPerYear
+  const receiverYieldPeerYear = annualYield(first.paid)
+  const receiverYieldHouseYear = annualYield(first.moved)
 
   // 30 days, flat price: what funding alone does to today's book.
   const steps = (30 * DAY) / HOUR
@@ -468,12 +475,12 @@ const modelMarket = (snap: Snapshot, sharpe: number) => {
       : undefined
 
   const flatMargin = run(state, flat, HOUR, periodMs, marginRule)
-  const flatNotional = run(state, flat, HOUR, periodMs, notionalRule)
-  const flatHouse = run(state, flat, HOUR, periodMs, houseRule)
+  // Preserve the original report keys so saved comparisons remain readable.
+  const flatNotional = run(state, flat, HOUR, periodMs, formerRule)
+  const flatHouse = run(state, flat, HOUR, periodMs, notionalRule)
   const histMargin = replay && run(state, replay, HOUR, periodMs, marginRule)
-  const histNotional =
-    replay && run(state, replay, HOUR, periodMs, notionalRule)
-  const histHouse = replay && run(state, replay, HOUR, periodMs, houseRule)
+  const histNotional = replay && run(state, replay, HOUR, periodMs, formerRule)
+  const histHouse = replay && run(state, replay, HOUR, periodMs, notionalRule)
 
   // The holders the switch changes most: payers, largest exposure first.
   const holders = payers
@@ -619,18 +626,18 @@ const report = (
     '',
     '## Receivers and the house',
     '',
-    'As built, receivers share everything payers pay. In the alternative,',
-    'receivers earn the same rate payers pay and the house keeps the rest,',
-    'which is funding on the gap between the sides that it carries.',
+    'Receivers earn the funding rate on their own position value, up to',
+    'the amount collected. The house keeps any excess in the receiving pool.',
+    'The former split gave receivers the full collection.',
     ''
   )
   row([
     'market',
-    'receiver yield/yr, as built',
-    'receiver yield/yr, alternative',
+    'receiver yield/yr, former split',
+    'receiver yield/yr, current rule',
     'house funding/30d today',
-    'house/30d as built',
-    'house/30d alternative',
+    'house/30d former split',
+    'house/30d current rule',
   ])
   row(Array(6).fill('---'))
   for (const m of models)
@@ -671,7 +678,7 @@ const report = (
     ],
   ] as const) {
     lines.push('', `## 30 days at ${title}, book frozen (no new trades)`)
-    row(['market', 'today', 'as built', 'alternative'])
+    row(['market', 'today', 'former split', 'current rule'])
     row(Array(4).fill('---'))
     for (const m of models) row([m.slug, ...pick(m).map(sim)])
   }

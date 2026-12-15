@@ -31,7 +31,11 @@ import {
   getPerpFundingBasis,
   getPerpFundingRate,
 } from 'common/perps/funding'
-import { fundingBasisLabel } from 'common/perps/funding-display'
+import {
+  fundingBasisLabel,
+  fundingDirectionLabel,
+  notionalReceiverExplanation,
+} from 'common/perps/funding-display'
 import {
   formatFeePct,
   formatFeePctApprox,
@@ -672,12 +676,7 @@ function PerpStatsRows(props: { contract: PerpContract }) {
   const basis = getPerpFundingBasis(contract)
   const basisLabel = fundingBasisLabel(basis)
   const fundingPeriodMs = getFundingPeriodMs(contract)
-  const fundingDirection =
-    fundingRate > 0
-      ? 'longs pay shorts'
-      : fundingRate < 0
-      ? 'shorts pay longs'
-      : 'balanced'
+  const fundingDirection = fundingDirectionLabel(fundingRate, basis)
   const fundingDisplay = Number.isFinite(fundingRate)
     ? `${fundingRate > 0 ? '+' : ''}${(fundingRate * 100).toFixed(
         3
@@ -832,7 +831,9 @@ function PerpStatsRows(props: { contract: PerpContract }) {
         <td>
           Current funding{' '}
           <InfoTooltip
-            text={`The crowded side pays this share of ${basisLabel} each funding period.`}
+            text={`The crowded side pays this share of ${basisLabel} each funding period.${
+              basis === 'notional' ? ` ${notionalReceiverExplanation}` : ''
+            }`}
           />
         </td>
         <td>

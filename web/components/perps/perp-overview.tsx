@@ -12,9 +12,14 @@ import {
   fundingPeriodUnit,
   getFundingPeriodMs,
   getPerpFundingBasis,
+  PerpFundingBasis,
   getPerpFundingRate,
 } from 'common/perps/funding'
-import { fundingBasisLabel } from 'common/perps/funding-display'
+import {
+  fundingBasisLabel,
+  fundingDirectionLabel,
+  notionalReceiverExplanation,
+} from 'common/perps/funding-display'
 import { formatCountdown, inferPriceDecimals } from 'common/perps/format'
 import { getPerpOracleFreshness } from 'common/perps/oracle'
 import { YEAR_MS } from 'common/util/time'
@@ -168,7 +173,7 @@ export const PerpOverview = (props: {
               </Col>
             ) : (
               <FundingRateColumn
-                basisLabel={fundingBasisLabel(getPerpFundingBasis(contract))}
+                basis={getPerpFundingBasis(contract)}
                 rate={liveFundingRate}
                 lastFundingTime={contract.lastFundingTime}
                 fundingStartTime={contract.createdTime}
@@ -288,13 +293,15 @@ export const PerpOverview = (props: {
 }
 
 const FundingRateColumn = (props: {
-  basisLabel: string
+  basis: PerpFundingBasis
   rate: number | undefined
   lastFundingTime: number | undefined
   fundingStartTime: number
   fundingPeriodMs: number
 }) => {
-  const { rate, lastFundingTime, fundingStartTime, fundingPeriodMs } = props
+  const { basis, rate, lastFundingTime, fundingStartTime, fundingPeriodMs } =
+    props
+  const basisLabel = fundingBasisLabel(basis)
   // Client-only: the countdown is Date.now()-derived, so the server's
   // render goes stale by hydration time whenever a minute boundary passes
   // in between — a 1-in-60 hydration mismatch per hard load.
@@ -312,14 +319,13 @@ const FundingRateColumn = (props: {
   }
 
   // Funding is a per-period cash flow viewed on a chart read in the same
-  // units — lead with the per-period rate and who pays whom. The annualized
+  // units — lead with the per-period rate and which side pays. The annualized
   // number reads as apocalyptic (±500%/yr) while the per-period reality is
   // a rounding error; it lives in the tooltip for the finance-brained.
   const periodPct = rate * 100
   const annualPct = rate * (YEAR_MS / fundingPeriodMs) * 100
   const sign = rate > 0 ? '+' : ''
-  const directionText =
-    rate > 0 ? 'longs pay shorts' : rate < 0 ? 'shorts pay longs' : 'balanced'
+  const directionText = fundingDirectionLabel(rate, basis)
   const nextEvent = nextFundingTimes(
     lastFundingTime,
     Date.now(),
@@ -342,7 +348,8 @@ const FundingRateColumn = (props: {
         <div className="max-w-[18rem] text-left">
           <div className="font-medium">
             Every {fundingPeriodNoun(fundingPeriodMs)}, the crowded side pays
-            this share of its {props.basisLabel}.
+            this share of its {basisLabel}.
+            {basis === 'notional' && ` ${notionalReceiverExplanation}`}
           </div>
           <div className="text-ink-200 mt-1 text-xs">
             Annualized: {sign}
@@ -352,9 +359,7 @@ const FundingRateColumn = (props: {
       }
     >
       <Col>
-        <div className="text-ink-500 text-sm">
-          Funding on {props.basisLabel}
-        </div>
+        <div className="text-ink-500 text-sm">Funding on {basisLabel}</div>
         <div className={`text-3xl font-semibold tabular-nums ${color}`}>
           {sign}
           {periodPct.toFixed(3)}%

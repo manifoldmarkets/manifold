@@ -10,6 +10,7 @@ import {
   displayedOpenInterest,
   displayedPositionSize,
   fundingBasisLabel,
+  fundingDirectionLabel,
 } from 'common/perps/funding-display'
 import { getUserFacingPnl } from 'common/perps/pnl'
 import { PerpPosition } from 'common/perps/position'
@@ -313,9 +314,10 @@ const PerpHoldersSummary = (props: {
               } only, so no funding is flowing`
             : fundingRate === 0
             ? 'sides balanced, no funding flowing'
-            : `${(longShare * 100).toFixed(0)}% long · ${
-                fundingRate > 0 ? 'longs pay shorts' : 'shorts pay longs'
-              } ${Math.abs(fundingRate * 100).toFixed(
+            : `${(longShare * 100).toFixed(0)}% long · ${fundingDirectionLabel(
+                fundingRate,
+                basis
+              )} ${Math.abs(fundingRate * 100).toFixed(
                 3
               )}%/${fundingUnit} of ${fundingBasisLabel(basis)}`}
         </span>

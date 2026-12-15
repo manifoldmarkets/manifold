@@ -19,7 +19,8 @@ export { getPositionValue, getUnrealizedEquity }
 /**
  * Signed mana paid or received next period at the given mark. Margin
  * funding scales the entire position. Notional payers are capped at their
- * value. The receiver estimate is exact when no payer is capped or closed.
+ * value. Receivers earn the rate on their own mark notional unless the
+ * actual charges collected fall short of the projected credits.
  */
 export const fundingPerPeriod = ({
   position,

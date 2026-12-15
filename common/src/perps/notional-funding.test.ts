@@ -13,7 +13,11 @@ import {
   liquidationPrice,
   PerpState,
 } from './amm'
-import { getPerpFundingBasis, getPerpFundingRate } from './funding'
+import {
+  getPerpFundingBasis,
+  getPerpFundingRate,
+  notionalFundingReturn,
+} from './funding'
 import { fundingPerPeriod } from './pnl'
 import { PerpDirection, PerpPosition } from './position'
 
@@ -64,27 +68,40 @@ const rateFor = (positions: PerpPosition[]) => {
 const checkConservation = (
   before: PerpState,
   result: ReturnType<typeof applyNotionalFunding>,
-  price: number
+  price: number,
+  rate: number
 ) => {
   const { state, changes, closed, liquidated } = result
   const charged =
     sumBy(changes, (x) => ('charge' in x ? x.charge : 0)) +
     sumBy(closed, (x) => x.charge)
   const credited = sumBy(changes, (x) => ('credit' in x ? x.credit : 0))
-  expect(credited).toBeCloseTo(charged, 8)
+  const payer = rate > 0 ? 'long' : 'short'
+  const receiver = payer === 'long' ? 'short' : 'long'
+  const receiverValue = sumBy(before.positions, (p) =>
+    p.direction === receiver ? (p.size / p.entryPrice) * price : 0
+  )
+  // Compute the aggregate entitlement independently. Redistributing all
+  // charges would still balance escrow but would erase the house share.
+  expect(credited).toBeCloseTo(
+    Math.min(charged, Math.abs(rate) * receiverValue),
+    8
+  )
+  expect(credited).toBeLessThanOrEqual(charged + 1e-8)
+  const houseShare = charged - credited
   expect(state.pool.L + state.pool.S).toBeCloseTo(
     before.pool.L + before.pool.S - sumBy(closed, (x) => x.payout),
     8
   )
-  for (const side of ['long', 'short'] as const) {
-    const dust = sumBy(liquidated, (p) =>
-      p.direction === side ? getPositionValue(p, price) : 0
-    )
-    expect(surplus(state, side, price)).toBeCloseTo(
-      surplus(before, side, price) + dust,
-      8
-    )
-  }
+  const dust = sumBy(liquidated, (p) => getPositionValue(p, price))
+  expect(surplus(state, payer, price)).toBeCloseTo(
+    surplus(before, payer, price) + dust,
+    8
+  )
+  expect(surplus(state, receiver, price)).toBeCloseTo(
+    surplus(before, receiver, price) + houseShare,
+    8
+  )
 }
 
 it('charges equal exposure equally at 100x and 1x while margin funding differs by 100x', () => {
@@ -100,14 +117,53 @@ it('charges equal exposure equally at 100x and 1x while margin funding differs b
   expect(margin.positions[0].costBasis).toBeCloseTo(99.9)
   expect(margin.positions[1].costBasis).toBe(9990)
   expect(result.state.positions.map((p) => p.costBasis)).toEqual([
-    90, 9990, 5020,
+    90, 9990, 5010,
   ])
   expect(result.state.positions[0].liquidationPrice).toBeGreaterThan(
     positions[0].liquidationPrice
   )
   expect(result.state.positions[0].leverage).toBeGreaterThan(100)
   expect(result.state.positions[2].leverage).toBeLessThan(2)
-  checkConservation(state, result, 100)
+  checkConservation(state, result, 100, rate)
+})
+
+it('a lopsided book pays the receiver its own rate and retains the gap as house surplus', () => {
+  const positions = [
+    row('long', 'long', 100000, 5000),
+    row('short', 'short', 100, 100),
+  ]
+  const state = { positions, pool: { L: 5000, S: 100 } }
+  expect(getPerpOpenUnits(positions)).toEqual({ long: 1000, short: 1 })
+  const result = applyNotionalFundingWithSolvency(state, 0.01, 100)
+  expect(result.changes).toMatchObject([{ charge: 1000 }, { credit: 1 }])
+  expect(result.state.positions[1].costBasis).toBe(101)
+  expect(result.state.pool).toEqual({ L: 4000, S: 1100 })
+  expect(
+    surplus(result.state, 'short', 100) - surplus(state, 'short', 100)
+  ).toBe(999)
+  checkConservation(state, result, 100, 0.01)
+})
+
+it('splits capped collections by units with zero house share when the full rate is unaffordable', () => {
+  // The long has M$2 left at 99. The two shorts own one and four units,
+  // so their full-rate credits would total M$4.95.
+  const positions = [
+    row('payer', 'long', 1000, 12),
+    row('first', 'short', 99, 99, 99),
+    row('second', 'short', 420, 200, 105),
+  ]
+  const state = { positions, pool: { L: 100, S: 300 } }
+  const rate = rateFor(positions)
+  expect(rate).toBe(0.01)
+  const result = applyNotionalFundingWithSolvency(state, rate, 99)
+  expect(result.changes).toMatchObject([
+    { charge: 2 },
+    { credit: 0.4 },
+    { credit: 1.6 },
+  ])
+  expect(result.liquidated).toHaveLength(1)
+  expect(surplus(result.state, 'short', 99)).toBe(surplus(state, 'short', 99))
+  checkConservation(state, result, 99, rate)
 })
 
 it('reference force close takes escrow from 1,110 to 912 with a 198 payout', () => {
@@ -120,9 +176,9 @@ it('reference force close takes escrow from 1,110 to 912 with a 198 payout', () 
   expect(result.closed).toEqual([{ position: long, charge: 12, payout: 198 }])
   expect(result.changes).toEqual([
     {
-      position: expect.objectContaining({ size: 600, costBasis: 612 }),
+      position: expect.objectContaining({ size: 600, costBasis: 606 }),
       notional: 600,
-      credit: 12,
+      credit: 6,
     },
   ])
   expect(result.state.positions).toHaveLength(1)
@@ -132,10 +188,12 @@ it('reference force close takes escrow from 1,110 to 912 with a 198 payout', () 
   expect(result.state.pool.L + result.state.pool.S).toBe(912)
   expect(result.state.positions[0].leverage).toBeLessThan(1)
   assertPerpStateSolvent(result.state, 120)
-  checkConservation(state, result, 120)
+  expect(surplus(state, 'short', 120)).toBe(200)
+  expect(surplus(result.state, 'short', 120)).toBe(206)
+  checkConservation(state, result, 120, rate)
 })
 
-it('credits the full charge even when it exceeds the profit of a forced exit', () => {
+it('credits only the rate even when the charge exceeds the profit of a forced exit', () => {
   const state = {
     positions: [
       row('long', 'long', 1000, 1),
@@ -146,8 +204,9 @@ it('credits the full charge even when it exceeds the profit of a forced exit', (
   const result = applyNotionalFundingWithSolvency(state, 0.01, 100.5)
   expect(result.closed[0]).toMatchObject({ charge: 6, payout: 0 })
   expect(result.state.pool).toEqual({ L: 0, S: 106 })
-  expect(result.changes[0]).toMatchObject({ credit: 6 })
-  checkConservation(state, result, 100.5)
+  expect(result.changes[0]).toMatchObject({ credit: 1 })
+  expect(surplus(result.state, 'short', 100.5)).toBe(5)
+  checkConservation(state, result, 100.5, 0.01)
 })
 
 it.each([0, 0.005])(
@@ -165,7 +224,7 @@ it.each([0, 0.005])(
     const result = applyNotionalFundingWithSolvency(state, 0.01, 99)
     const charge = dust === 0 ? 2 : 9.9
     expect(result.changes[0]).toMatchObject({ charge })
-    expect(result.changes[1]).toMatchObject({ credit: charge })
+    expect(result.changes[1]).toMatchObject({ credit: Math.min(charge, 4.95) })
     expect(result.liquidated).toHaveLength(1)
     expect(getUnrealizedEquity(result.liquidated[0], 99)).toBeLessThanOrEqual(0)
     expect(result.liquidated[0].costBasis).toBeCloseTo(10 + dust, 10)
@@ -188,7 +247,7 @@ it.each([0, 0.005])(
         },
       })
     ).toBe(-charge)
-    checkConservation(state, result, 99)
+    checkConservation(state, result, 99, 0.01)
   }
 )
 
@@ -204,7 +263,7 @@ it('keeps the liquidation price finite when a short pays its entire margin at en
   })
   expect(result.state.positions[1].liquidationPrice).toBeLessThan(0)
   assertPerpStateSolvent(result.state, 100)
-  checkConservation(state, result, 100)
+  checkConservation(state, result, 100, -0.01)
 })
 
 it('marks the long entered at 96 at 127.65 before charging funding', () => {
@@ -342,6 +401,14 @@ it.each(['long', 'short'] as const)(
     const result = applyNotionalFundingWithSolvency(state, fundingRate, 101)
     positions.forEach((p, i) => {
       const after = result.state.positions[i]
+      const signedRate =
+        p.direction === payer ? -Math.abs(fundingRate) : Math.abs(fundingRate)
+      expect(notionalFundingReturn(p.direction, fundingRate, units)).toBe(
+        signedRate
+      )
+      expect(
+        fundingPerPeriod({ position: p, contract, price: 101, fundingRate })
+      ).toBeCloseTo(signedRate * (p.size / p.entryPrice) * 101, 10)
       expect(after).toEqual({
         ...p,
         costBasis: after.costBasis,
@@ -356,11 +423,23 @@ it.each(['long', 'short'] as const)(
         fundingPerPeriod({ position: p, contract, price: 101, fundingRate })
       ).toBeCloseTo(after.costBasis - p.costBasis, 10)
     })
-    checkConservation(state, result, 101)
+    checkConservation(state, result, 101, fundingRate)
   }
 )
 
-it('preserves both surpluses, escrow and exact ADL factors across 500 seeded mixed books', () => {
+it('bounds the receiver preview by payer units even for an externally supplied rate', () => {
+  expect(notionalFundingReturn('short', 0.01, { long: 1, short: 4 })).toBe(
+    0.0025
+  )
+  expect(
+    notionalFundingReturn('short', 0.01, { long: 1e300, short: 1e-100 })
+  ).toBe(0.01)
+  expect(
+    notionalFundingReturn('short', 0.01, { long: Infinity, short: 1 })
+  ).toBe(0)
+})
+
+it('preserves payer surplus and escrow, credits the house and avoids ADL across 500 seeded mixed books', () => {
   let seed = 0x71357
   const random = () => {
     seed = (Math.imul(1664525, seed) + 1013904223) >>> 0
@@ -416,7 +495,7 @@ it('preserves both surpluses, escrow and exact ADL factors across 500 seeded mix
     expect(result.liquidated.length).toBeGreaterThanOrEqual(1)
     for (const p of result.liquidated)
       expect(getUnrealizedEquity(p, price)).toBeLessThanOrEqual(0)
-    checkConservation(state, result, price)
+    checkConservation(state, result, price, fundingRate)
     expect(applyADL(result.fundedState, price)).toMatchObject(noAdl)
   }
 })

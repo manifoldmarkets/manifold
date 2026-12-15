@@ -51,6 +51,8 @@ import {
   displayedOpenInterest,
   displayedPositionSize,
   fundingBasisLabel,
+  fundingDirectionLabel,
+  notionalReceiverExplanation,
   fundingEventLabel,
 } from 'common/perps/funding-display'
 import {
@@ -1941,7 +1943,8 @@ const Terminal = (props: {
   const rate = getPerpFundingRate(contract)
   const periodMs = getFundingPeriodMs(contract)
   const lean = leanOf(contract)
-  const basisLabel = fundingBasisLabel(getPerpFundingBasis(contract))
+  const basis = getPerpFundingBasis(contract)
+  const basisLabel = fundingBasisLabel(basis)
   const change = weekChange(week, contract)
   const dayChange = changeSince(week, contract, DAY_MS)
   // Countdown and "updated ago" are Date.now()-derived: client-only so the
@@ -2052,9 +2055,10 @@ const Terminal = (props: {
             <div className="text-ink-500 text-xs">Funding</div>
             {lean && rate !== 0 ? (
               <Tooltip
-                text={`${
-                  rate > 0 ? 'Longs pay shorts' : 'Shorts pay longs'
-                } every ${fundingPeriodNoun(
+                text={`Funding · ${fundingDirectionLabel(
+                  rate,
+                  basis
+                )} every ${fundingPeriodNoun(
                   periodMs
                 )} on ${basisLabel} · annualized ${rate > 0 ? '+' : ''}${(
                   rate *
@@ -2869,7 +2873,7 @@ const PerpsIntroduction = (props: {
       <h2 className="text-ink-900 text-sm font-semibold">New to perps?</h2>
       <p className="text-ink-600 text-sm">
         Trade with play money. Leverage magnifies gains and losses, positions
-        can be liquidated, and the crowded side pays funding to the other side.
+        can be liquidated, and the crowded side pays funding.
       </p>
       <button
         type="button"
@@ -2934,9 +2938,10 @@ const MarketParameters = (props: { contract: PerpContract }) => {
     {
       label: 'Funding',
       value: `every ${fundingPeriodNoun(periodMs)}`,
-      note: `The crowded side pays a share of ${fundingBasisLabel(
-        getPerpFundingBasis(contract)
-      )}. The current rate and next payment are above the chart.`,
+      note:
+        getPerpFundingBasis(contract) === 'notional'
+          ? `The crowded side pays funding on position value. ${notionalReceiverExplanation}`
+          : 'The crowded side pays a share of margin. The current rate and next payment are above the chart.',
     },
     {
       label: 'Oracle',

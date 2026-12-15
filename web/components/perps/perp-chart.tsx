@@ -29,6 +29,7 @@ import {
   displayedPositionSize,
   fundingBasisAt,
   fundingBasisLabel,
+  fundingDirectionLabel,
 } from 'common/perps/funding-display'
 import { inferPriceDecimals } from 'common/perps/format'
 import { TokenNumber } from 'web/components/widgets/token-number'
@@ -1150,12 +1151,10 @@ export const PerpChart = (props: {
                       className="cursor-help"
                       role="img"
                       tabIndex={0}
-                      aria-label={`Funding mark, ${formatHoverDate(m.ts)}. ${
-                        liveFundingRate > 0
-                          ? 'Longs pay shorts'
-                          : liveFundingRate < 0
-                          ? 'Shorts pay longs'
-                          : 'No funding transfer'
+                      aria-label={`Funding mark, ${formatHoverDate(m.ts)}, ${
+                        liveFundingRate === 0
+                          ? 'no funding transfer'
+                          : fundingDirectionLabel(liveFundingRate, basis)
                       }, ${(Math.abs(liveFundingRate) * 100).toFixed(
                         3
                       )}% of ${basisLabel}.`}
@@ -1410,11 +1409,10 @@ export const PerpChart = (props: {
             </div>
             {mode === 'funding' && (
               <div className="text-ink-500">
-                {hovered.value > 0
-                  ? 'longs pay shorts'
-                  : hovered.value < 0
-                  ? 'shorts pay longs'
-                  : 'balanced'}
+                {fundingDirectionLabel(
+                  hovered.value,
+                  hovered.ghost ? basis : fundingBasisAt(contract, hovered.ts)
+                )}
                 {hovered.value !== 0 &&
                   fundingPeriodMs < DAY_MS &&
                   ` · ≈${(
@@ -1446,11 +1444,7 @@ export const PerpChart = (props: {
             <div className="text-ink-900 font-semibold">Funding transfer</div>
             <div className="text-ink-500">
               {formatHoverDate(hoveredMark.ts)} ·{' '}
-              {liveFundingRate > 0
-                ? 'longs pay shorts'
-                : liveFundingRate < 0
-                ? 'shorts pay longs'
-                : 'balanced'}{' '}
+              {fundingDirectionLabel(liveFundingRate, basis)}{' '}
               {(Math.abs(liveFundingRate) * 100).toFixed(3)}% of {basisLabel}
             </div>
           </div>

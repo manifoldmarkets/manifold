@@ -578,8 +578,8 @@ describe('funding basis projections', () => {
   it.each([
     ['long', 0.01, 20, 10, -0.01],
     ['short', -0.01, 10, 20, -0.01],
-    ['long', -0.01, 10, 20, 0.02],
-    ['short', 0.01, 20, 10, 0.02],
+    ['long', -0.01, 10, 20, 0.01],
+    ['short', 0.01, 20, 10, 0.01],
   ] as const)(
     'balances the fixed-unit %s position each period at %s',
     (direction, rate, long, short, change) => {
@@ -596,6 +596,15 @@ describe('funding basis projections', () => {
       )
       expect(path).toHaveLength(4)
       expect(path[0]).toEqual({ ts: NOW, value: 50 })
+      const carry = carryNeutralPath(
+        50,
+        rate,
+        NOW,
+        3 * period,
+        period,
+        'notional'
+      )
+      expect(path[3].value).toBeCloseTo(carry[1].value, 12)
       let margin = position.costBasis
       const units = position.size / position.entryPrice
       for (const point of path) {

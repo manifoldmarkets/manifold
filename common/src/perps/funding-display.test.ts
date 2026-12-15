@@ -7,6 +7,7 @@ import {
   displayedPositionSize,
   fundingBasisAt,
   fundingCoverage,
+  fundingDirectionLabel,
   fundingEventLabel,
   previewNotionalFunding,
 } from './funding-display'
@@ -28,6 +29,13 @@ const short = {
   entryPrice: 10,
   costBasis: 2,
 }
+
+it('identifies the paying side without promising the full transfer to receivers', () => {
+  expect(fundingDirectionLabel(0.01, 'notional')).toBe('longs pay')
+  expect(fundingDirectionLabel(-0.01, 'notional')).toBe('shorts pay')
+  expect(fundingDirectionLabel(0, 'notional')).toBe('balanced')
+  expect(fundingDirectionLabel(0.01, 'margin')).toBe('longs pay shorts')
+})
 
 it('labels the switch boundary and respects the legacy default', () => {
   expect(fundingBasisAt({}, 0)).toBe('margin')
@@ -51,7 +59,7 @@ it('marks both sides together, keeping the entry-interest fallback in mana', () 
   expect(displayedPositionSize(market, { size: 40, entryPrice: 0 })).toBe(0)
 })
 
-it('dilutes a new receiver and reprices both sides including adds and flips', () => {
+it('reprices a receiver at the post-trade rate including adds and flips', () => {
   const check = (
     held: Parameters<typeof previewNotionalFunding>[1],
     long: number,
@@ -65,6 +73,7 @@ it('dilutes a new receiver and reprices both sides including adds and flips', ()
       fundingRate,
       contract,
     })
+    expect(fundingMana).toBeCloseTo(fundingRate * short.size, 12)
     expect(previewNotionalFunding(market, held, short)).toEqual({
       fundingRate,
       fundingMana,

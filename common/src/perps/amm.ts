@@ -209,8 +209,7 @@ export const getPerpMarkNotional = (position: Exposure, price: number) =>
 /**
  * Funding rate for the period, from the two sides' exposure.
  *
- *   +ve means longs pay shorts (longs crowded);
- *   -ve means shorts pay longs (shorts crowded).
+ *   Positive rates charge longs. Negative rates charge shorts.
  *
  * Use entry open interest for margin funding and units for notional funding.
  * Both sides share an oracle price, so it cancels in the notional ratio.
@@ -405,8 +404,10 @@ const debitFundingPool = (
  * Funding on mark notional leaves units and unrealized profit unchanged.
  * A charge releases the same amount of refundable reserve on the paying
  * side. A profitable exit instead releases all its margin and the opposing
- * pool's obligation to pay its profit. That pool reserves the full credit,
- * including the charge withheld from the exit, exactly once.
+ * pool's obligation to pay its profit. The receiving pool gets all charges,
+ * including those withheld from exits. Receivers earn the rate on their
+ * own mark notional, scaled down together if collections fall short.
+ * Any excess stays in that pool as house surplus against opposing profits.
  */
 export const applyNotionalFunding = (
   state: PerpState,
@@ -465,8 +466,12 @@ export const applyNotionalFunding = (
     if (p.size <= 0 || p.direction !== receiver) return p
     const notional = getPerpMarkNotional(p, price)
     assertFiniteNumber('mark notional', notional)
-    // The common mark cancels. Take the ratio first to avoid overflowing D × N.
-    const credit = totalCharge * (p.size / p.entryPrice / units[receiver])
+    // Taking the unit ratio first avoids overflowing D × notional when
+    // payers have too little equity to cover the full rate.
+    const credit = Math.min(
+      Math.abs(fundingRate) * notional,
+      totalCharge * (p.size / p.entryPrice / units[receiver])
+    )
     const position = withFundingMargin(p, p.costBasis + credit)
     if (position.costBasis !== p.costBasis)
       changes.push({ position, notional, credit })
