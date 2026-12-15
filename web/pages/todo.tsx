@@ -27,7 +27,7 @@ import toast from 'react-hot-toast'
 import { AssignUserModal } from 'web/components/tasks/assign-user-modal'
 import { useTodos } from 'web/components/tasks/use-todos'
 import { UserAvatar } from 'web/components/widgets/user-link'
-import { useUser } from 'web/hooks/use-user'
+import { useIsAuthorized, useUser } from 'web/hooks/use-user'
 import { useIsMobile } from 'web/hooks/use-is-mobile'
 import { isAdminId } from 'common/envs/constants'
 import { buildArray } from 'common/util/array'
@@ -35,6 +35,13 @@ const chachingSound =
   typeof window !== 'undefined' ? new Audio('/sounds/droplet3.m4a') : null
 
 export default function TodoPage() {
+  const user = useUser()
+  const authorized = useIsAuthorized()
+  // Drafts, open modals and the selected task belong to one account.
+  return <TodoPageContent key={authorized ? user?.id : undefined} />
+}
+
+function TodoPageContent() {
   const TASK_PRIORITIES = {
     URGENT: 3,
     HIGH: 2,

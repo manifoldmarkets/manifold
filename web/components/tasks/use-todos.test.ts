@@ -21,6 +21,7 @@ afterEach(async () => {
 
 const task = {
   id: 1,
+  creator_id: 'alice',
   category_id: 2,
   assignee_id: 'alice',
   text: 'original',
@@ -233,6 +234,20 @@ test('puts a task taken back from another assignee in the returned Inbox', async
   assert.equal(calls.filter((path) => path === 'get-tasks').length, 1)
 })
 
+test('drops a task handed back to its creator, keeps one handed out by us', async () => {
+  const theirs = { ...task, creator_id: 'bob', category_id: -1 }
+  const ours = { ...task, id: 4, creator_id: 'alice', category_id: -1 }
+  const { current } = await mount({
+    replies: {
+      'get-tasks': () => ({ tasks: [theirs, ours] }),
+      'update-task': () => ({ success: true, category_id: -1 }),
+    },
+  })
+  await settled(() => current().updateTask({ id: 1, assignee_id: 'bob' }))
+  await settled(() => current().updateTask({ id: 4, assignee_id: 'bob' }))
+  assert.deepEqual(current().tasks, [{ ...ours, assignee_id: 'bob' }])
+})
+
 test('refetches tasks if an old API omits the saved category', async () => {
   const { current, replies } = await mount({
     replies: { 'update-task': () => ({ success: true }) },
@@ -443,7 +458,11 @@ test('the inline editor displays the restored text after a rejected save', async
     })
   }
   const { default: TodoPage } = await import('web/pages/todo')
-  await mountComponent(() => findEditor(TodoPage()))
+  await mountComponent(() => {
+    // The page keys its content by account: render that content in place.
+    const content = TodoPage().type as () => ReactElement
+    return findEditor(content())
+  })
   const displayed = () => view.props.children.props.children
   assert.equal(displayed(), 'original')
   await settled(() => view.props.onClick())

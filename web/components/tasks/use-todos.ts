@@ -135,6 +135,14 @@ export function useTodos() {
           )
         }
       }
+      if (
+        updates.assignee_id !== undefined &&
+        updates.assignee_id !== userId &&
+        previous.creator_id !== userId
+      ) {
+        // Handed back to someone else: get-tasks won't return it to us now.
+        setTasks((list) => list.filter((task) => task.id !== id))
+      }
       if (membershipChange) await active.refreshCategories()
       return active.isCurrent()
     } catch {
