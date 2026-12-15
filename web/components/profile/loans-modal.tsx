@@ -48,10 +48,14 @@ export function LoansModal(props: {
   const { latestPortfolio } = useIsEligibleForLoans(user.id)
   // Refreshed past the endpoint's 1-second HTTP cache: right after a loan or
   // a refusal, the cached figures are the ones that just went out of date.
-  const { data: loanData, refreshFresh: refreshLoanDataFresh } = useAPIGetter(
-    'get-next-loan-amount',
-    { userId: user.id }
-  )
+  const {
+    data: loanData,
+    loading: loanDataLoading,
+    refreshFresh: refreshLoanDataFresh,
+  } = useAPIGetter('get-next-loan-amount', { userId: user.id })
+  // Amount and borrow controls wait for any read of the limits in flight, so
+  // nothing is picked or sent against figures that are about to change.
+  const controlsLocked = loaning || loanDataLoading
   const { data: totalLoanData, refresh: refetchTotalLoan } = useAPIGetter(
     'get-total-loan-amount',
     {}
@@ -144,15 +148,19 @@ export function LoansModal(props: {
   const requestLoanMax = Math.floor(requestLoanMaxActual)
 
   // The hook keeps a successful read for the whole session, so without this a
-  // reopened modal would show the limits from when it was first opened.
+  // reopened modal would show the figures from when it was first opened. A
+  // first open has no earlier read, and the hook's own read is fresh enough.
   useEffect(() => {
-    if (isOpen) refreshLoanDataFresh()
+    if (!isOpen) return
+    if (loanData) refreshLoanDataFresh()
+    if (totalLoanData) refetchTotalLoan()
   }, [isOpen])
 
   // Whole mana, clamped to the max shown. Picking the max (or more) on the
-  // slider or in the box asks for the max, whatever it is when the request
-  // goes; any other pick is an exact amount.
+  // slider or in the box asks for the max; any other pick is an exact amount.
   const selectLoanAmount = (amount: number | undefined) => {
+    // The box's +/- buttons stay clickable while it is disabled
+    if (controlsLocked) return
     const whole = Math.floor(amount ?? 0)
     if (!(whole > 0) || requestLoanMax <= 0) {
       setLoanAmount(undefined)
@@ -164,13 +172,17 @@ export function LoansModal(props: {
   }
 
   // Keep the selection in step when the limits move, e.g. on the refetch after
-  // a failed request. A max pick follows the max. An exact pick that no longer
-  // fits is cleared to be picked again, rather than resent or quietly turned
-  // into a different amount.
+  // a failed request. A selection is never raised without the user: a max
+  // pick follows the max down, and becomes an exact pick of its amount if the
+  // max goes up. An exact pick that no longer fits is cleared to be picked
+  // again, rather than resent or quietly turned into a different amount.
   useEffect(() => {
     if (!loanData || !loanAmount) return
-    if (wantsMax && requestLoanMax > 0) setLoanAmount(requestLoanMax)
-    else if (wantsMax || loanAmount > requestLoanMax) {
+    if (loanAmount <= requestLoanMax) {
+      if (wantsMax && loanAmount < requestLoanMax) setWantsMax(false)
+    } else if (wantsMax && requestLoanMax > 0) {
+      setLoanAmount(requestLoanMax)
+    } else {
       setLoanAmount(undefined)
       setWantsMax(false)
     }
@@ -318,7 +330,7 @@ export function LoansModal(props: {
                   )
                   const isButtonLoading = quickLoanLoading === quickAmount
                   const isDisabled =
-                    loaning ||
+                    controlsLocked ||
                     quickAmount > maxAvailable ||
                     quickAmount > availableGeneralLoan ||
                     quickAmount > availableToday
@@ -526,7 +538,7 @@ export function LoansModal(props: {
                   onChange={selectLoanAmount}
                   error={requestLoanError}
                   setError={setRequestLoanError}
-                  disabled={loaning}
+                  disabled={controlsLocked}
                   maximumAmount={requestLoanMax}
                   showSlider={false}
                   token="M$"
@@ -542,7 +554,7 @@ export function LoansModal(props: {
                       selectLoanAmount(requestLoanSliderValues[index])
                     }
                     step={1}
-                    disabled={loaning}
+                    disabled={controlsLocked}
                     color="green"
                     marks={requestLoanSliderMarks}
                   />
@@ -551,7 +563,7 @@ export function LoansModal(props: {
                   color="green"
                   size="xl"
                   loading={loaning}
-                  disabled={loaning || !loanAmount || loanAmount <= 0}
+                  disabled={controlsLocked || !loanAmount || loanAmount <= 0}
                   onClick={() => requestLoan()}
                   className="w-full"
                 >
