@@ -199,7 +199,7 @@
         },
         {
           "milestoneId": "machine",
-          "name": "Machine",
+          "name": "Situation Monitor",
           "tier": "gold",
           "subject": "A complex gear mechanism with interlocking cogs",
           "keep": true

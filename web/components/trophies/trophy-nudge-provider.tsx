@@ -1,6 +1,12 @@
 import Link from 'next/link'
 import { useRouter } from 'next/router'
-import { createContext, ReactNode, useContext, useEffect } from 'react'
+import {
+  createContext,
+  ReactNode,
+  useContext,
+  useEffect,
+  useState,
+} from 'react'
 import toast from 'react-hot-toast'
 
 import {
@@ -25,6 +31,12 @@ const BET_REFRESH_MS = 30_000
 // A market page records its view as it loads; the API queues the write.
 // If it lands later still, the next page change reads it.
 const VIEW_RECORD_DELAY_MS = 5_000
+// Unlock toasts wait until no modal is open, so they don't cover one the
+// person is using (like the streak modal that opens after a bet) and they
+// get the toast's full few seconds. The wait restarts if another modal opens
+// within MODAL_SETTLE_MS of the last one closing.
+const MODAL_SETTLE_MS = 1_000
+const MODAL_POLL_MS = 250
 
 export function TrophyNudgeProvider(props: { children: ReactNode }) {
   const { user, achievements, trophies, ready, loading, refreshAchievements } =
@@ -46,6 +58,7 @@ export function TrophyNudgeProvider(props: { children: ReactNode }) {
   const { account: prizeAccount, requestGrants, error: grantError } = snapshot
   const visible = useIsPageVisible()
   const { asPath } = useRouter()
+  const [toastsQueued, setToastsQueued] = useState(0)
   const viewsPending =
     !!trophies?.starter &&
     starterLeft.some((d) => d.statKey === 'starterViews') &&
@@ -158,31 +171,24 @@ export function TrophyNudgeProvider(props: { children: ReactNode }) {
       // The session still remembers these milestones if storage is unavailable.
     }
 
-    const showToast = (message: string) =>
-      toast((t) => (
-        <Link
-          href={`/${username}?tab=trophies`}
-          onClick={() => toast.dismiss(t.id)}
-          className="font-medium hover:underline"
-        >
-          {message}
-        </Link>
-      ))
+    const messages: string[] = []
     for (const [index, { milestone }] of milestones.entries()) {
       const total = prizes[index]
       const prize = total ? describePrize(total, prizeAccount).parts : []
       const claim = prize.length ? `claim ${prize.join(' + ')}` : 'claim trophy'
-      showToast(
+      messages.push(
         `${milestone.emoji} Trophy unlocked: ${milestone.name} · ${claim}`
       )
     }
     if (moreCount) {
-      showToast(
+      messages.push(
         `${moreCount} more ${
           moreCount === 1 ? 'trophy' : 'trophies'
         } ready to claim`
       )
     }
+    session.pendingToasts = [...(session.pendingToasts ?? []), ...messages]
+    setToastsQueued((n) => n + 1)
   }, [
     userId,
     username,
@@ -194,6 +200,28 @@ export function TrophyNudgeProvider(props: { children: ReactNode }) {
     requestGrants,
     grantError,
   ])
+
+  // Show queued toasts once no modal has been open for MODAL_SETTLE_MS. The
+  // queue lives in the session, so a page change keeps it.
+  useEffect(() => {
+    if (!userId || !username || session?.userId !== userId) return
+    const current = session
+    if (!current.pendingToasts?.length) return
+    let clearSince: number | undefined
+    const timer = setInterval(() => {
+      if (document.visibilityState !== 'visible' || isModalOpen()) {
+        clearSince = undefined
+        return
+      }
+      clearSince ??= Date.now()
+      if (Date.now() - clearSince < MODAL_SETTLE_MS) return
+      clearInterval(timer)
+      const messages = current.pendingToasts ?? []
+      current.pendingToasts = []
+      for (const message of messages) showTrophyToast(message, username)
+    }, MODAL_POLL_MS)
+    return () => clearInterval(timer)
+  }, [userId, username, toastsQueued])
 
   return (
     <TrophyPrizeContext.Provider value={snapshot}>
@@ -216,8 +244,26 @@ let session:
       nextRefreshAt: number
       nextViewRefreshAt?: number
       seen?: Set<string>
+      pendingToasts?: string[]
     }
   | undefined
+
+// Every Modal is a Headless UI dialog, which carries aria-modal while open.
+function isModalOpen() {
+  return !!document.querySelector('[aria-modal="true"]')
+}
+
+function showTrophyToast(message: string, username: string) {
+  toast((t) => (
+    <Link
+      href={`/${username}?tab=trophies`}
+      onClick={() => toast.dismiss(t.id)}
+      className="font-medium hover:underline"
+    >
+      {message}
+    </Link>
+  ))
+}
 
 function readToastKeys(storageKey: string): string[] {
   try {
