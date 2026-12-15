@@ -18,7 +18,6 @@ import {
 import { FDMatch } from 'common/sports'
 import { createMarketHelper } from 'api/create-market'
 import { getPrivateUser } from 'shared/utils'
-import { PrivateUser } from 'common/user'
 import { AuthedUser } from 'api/helpers/endpoint'
 import { addGroupToContract } from 'shared/update-group-contracts-internal'
 import { convertContract } from 'common/supabase/contracts'
@@ -68,7 +67,7 @@ if (require.main === module) {
 
     const auth: AuthedUser = {
       uid: creatorId,
-      creds: { kind: 'key', data: '', privateUser: privateUser as PrivateUser },
+      creds: { kind: 'key', data: '' },
     }
 
     const groupResult = await ensureOfficialGroup(config, creatorId, pg)

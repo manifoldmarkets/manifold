@@ -230,12 +230,7 @@ export const fetchContractBetDataAndValidate = async (
   const systemStatus = results[6][0]
   const userBans = results[7] as UserBan[]
 
-  if (!systemStatus.status) {
-    throw new APIError(
-      403,
-      `Trading with ${contract.token} is currently disabled.`
-    )
-  }
+  assertTradingEnabled(systemStatus, contract.token)
 
   if (!user) throw new APIError(404, 'User not found.')
   if (!contract) throw new APIError(404, 'Contract not found.')
@@ -271,34 +266,7 @@ export const fetchContractBetDataAndValidate = async (
   if (amount !== undefined && balance < amount)
     throw new APIError(403, 'Insufficient balance.')
 
-  if (
-    (BANNED_TRADING_USER_IDS.includes(user.id) || user.userDeleted) &&
-    !isAdminTrade
-  ) {
-    throw new APIError(403, 'You are banned or deleted. And not #blessed.')
-  }
-
-  // Check new granular trading ban
-  if (!isAdminTrade && isUserBanned(userBans, 'trading')) {
-    const message = getUserBanMessage(userBans, 'trading')
-    const errorMsg = message
-      ? `You are banned from trading. Reason: ${message}`
-      : 'You are banned from trading'
-    throw new APIError(403, errorMsg)
-  }
-  if (contract.outcomeType === 'STONK' && isApi) {
-    throw new APIError(403, 'API users cannot bet on STONK contracts.')
-  }
-  if (
-    contract.creatorBannedFromBetting &&
-    uid === contract.creatorId &&
-    !isAdminTrade
-  ) {
-    throw new APIError(
-      403,
-      'You have blocked yourself from betting on this market. Contact a moderator if you need this reversed.'
-    )
-  }
+  assertUserCanTrade({ user, userBans, contract, isApi, isAdminTrade })
   log(
     `Loaded user ${user.username} with id ${user.id} betting on slug ${contract.slug} with contract id: ${contract.id}.`
   )
@@ -457,7 +425,10 @@ export const getBulkUpdateLimitOrdersQueryAndValues = (
       ...bet,
       ...updateData,
     }
-    const updateQ = `('${bet.id}', '${JSON.stringify(updateData)}'::jsonb)`
+    const updateQ = pgp.as.format('($1, $2::jsonb)', [
+      bet.id,
+      JSON.stringify(updateData),
+    ])
     return { updatedBet, updateQ }
   })
 
@@ -475,7 +446,11 @@ export const updateMakers = async (
   makersByTakerBetId: Record<string, maker[]>,
   contract: MarketContract,
   contractMetrics: ContractMetric[],
-  pgTrans: SupabaseTransaction
+  pgTrans: SupabaseTransaction,
+  // The taker's bets in the same request, which are not stored yet. A maker
+  // who is also the taker has both counted when their complete sets are
+  // redeemed.
+  takerBets: MarginalBet[] = []
 ) => {
   const allFillsAsNewBets: MarginalBet[] = []
   const allMakerIds: string[] = []
@@ -535,6 +510,7 @@ export const updateMakers = async (
       balanceUpdates: [],
       bulkUpdateLimitOrdersQuery: 'select 1 where false',
       updatedMakers: [],
+      fillsAsBets: [],
     }
   }
 
@@ -563,7 +539,8 @@ export const updateMakers = async (
     makerIds,
     contract,
     allFillsAsNewBets,
-    allUpdatedMetrics
+    allUpdatedMetrics,
+    takerBets
   )
   const { query: bulkUpdateLimitOrdersQuery, updatedMakers } =
     getBulkUpdateLimitOrdersQueryAndValues(allUpdates)
@@ -575,6 +552,9 @@ export const updateMakers = async (
     ),
     bulkUpdateLimitOrdersQuery,
     updatedMakers,
+    // What these fills added to each order, as bets: not what the orders had
+    // filled before, which is stored.
+    fillsAsBets: allFillsAsNewBets,
   }
 }
 
@@ -704,5 +684,64 @@ export const getUniqueBettorBonusQuery = (
   return {
     balanceUpdate,
     txnQuery,
+  }
+}
+
+// Whether trading in a market's token is switched on (system_trading_status).
+// Shared by every path that moves a trader's position, so a path that reads
+// the row itself (rebalance) refuses with the same check as the rest. A token
+// with no row is not switched on.
+export const assertTradingEnabled = (
+  systemStatus: { status: boolean } | undefined,
+  token: string
+) => {
+  if (!systemStatus?.status) {
+    throw new APIError(403, `Trading with ${token} is currently disabled.`)
+  }
+}
+
+// Whether this account may trade on this market: not a banned or deleted
+// account, not under a trading ban, and not a creator who blocked themselves
+// from betting on it. fetchContractBetDataAndValidate applies it to bets and
+// sales; a path that doesn't go through that (rebalance, which is allowed on
+// a closed market) applies it to the rows it reads under its own lock.
+export const assertUserCanTrade = (args: {
+  user: Pick<User, 'id' | 'userDeleted'>
+  userBans: UserBan[]
+  contract: Pick<
+    Contract,
+    'outcomeType' | 'creatorId' | 'creatorBannedFromBetting'
+  >
+  isApi: boolean
+  isAdminTrade: boolean
+}) => {
+  const { user, userBans, contract, isApi, isAdminTrade } = args
+  if (
+    (BANNED_TRADING_USER_IDS.includes(user.id) || user.userDeleted) &&
+    !isAdminTrade
+  ) {
+    throw new APIError(403, 'You are banned or deleted. And not #blessed.')
+  }
+
+  // Check new granular trading ban
+  if (!isAdminTrade && isUserBanned(userBans, 'trading')) {
+    const message = getUserBanMessage(userBans, 'trading')
+    const errorMsg = message
+      ? `You are banned from trading. Reason: ${message}`
+      : 'You are banned from trading'
+    throw new APIError(403, errorMsg)
+  }
+  if (contract.outcomeType === 'STONK' && isApi) {
+    throw new APIError(403, 'API users cannot bet on STONK contracts.')
+  }
+  if (
+    contract.creatorBannedFromBetting &&
+    user.id === contract.creatorId &&
+    !isAdminTrade
+  ) {
+    throw new APIError(
+      403,
+      'You have blocked yourself from betting on this market. Contact a moderator if you need this reversed.'
+    )
   }
 }

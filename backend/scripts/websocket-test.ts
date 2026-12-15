@@ -22,7 +22,8 @@ function waitForConnected(client: APIRealtimeClient) {
 }
 
 async function subscribeToSomething(client: APIRealtimeClient) {
-  const topic = crypto.randomUUID()
+  // Only declared topics are delivered; test/<name> is the one for this.
+  const topic = `test/${crypto.randomUUID()}`
   await client.subscribe([topic], (msg) => {
     log.debug(`Received message on ${topic}: ${JSON.stringify(msg)}`)
   })

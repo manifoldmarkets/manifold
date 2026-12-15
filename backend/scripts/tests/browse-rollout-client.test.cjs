@@ -26,7 +26,25 @@ function fixture(entries = {}, prefix = 'new-token') {
   return { store, token }
 }
 
-function logout(store) {
+// The real rule for "is this the app?", which is-native.ts asks of `window`.
+const nativeSource = load('web/lib/native/native-message-source.ts', {})
+
+// A browser's window: a top-level page with nothing from the app in it.
+function browserWindow() {
+  const window = {}
+  window.self = window
+  window.top = window
+  return window
+}
+
+// The window of the page the app's shell loaded: the same, with its bridge.
+function shellWindow() {
+  const window = browserWindow()
+  window.ReactNativeWebView = { postMessage() {} }
+  return window
+}
+
+function logout(store, window = browserWindow()) {
   const native = load(
     'web/lib/native/is-native.ts',
     {
@@ -41,9 +59,10 @@ function logout(store) {
         safeLocalStorage: store,
         safeSessionStorage: store,
       },
+      'web/lib/native/native-message-source': nativeSource,
       '../api/api': {},
     },
-    { window: {}, localStorage: store }
+    { window, localStorage: store }
   )
   native.clearLocalStoragePreservingNativeInfo()
 }
@@ -124,7 +143,9 @@ test('logout clears account data while preserving the browser assignment and cho
   })
   store.setItem(rules.BROWSE_ENROLLMENT_KEY, JSON.stringify(enrollment))
   store.setItem(rules.BROWSE_CHOICE_KEY, JSON.stringify('legacy'))
-  logout(store)
+  // This sign-out happens in the app: its flag is stored and its page has the
+  // shell's bridge.
+  logout(store, shellWindow())
   assert.equal(store.getItem('CACHED_USER_KEY_V2'), null)
   assert.equal(store.getItem('is-native'), 'true')
   assert.equal(store.getItem(rules.BROWSE_CHOICE_KEY), '"legacy"')
