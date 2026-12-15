@@ -1,4 +1,10 @@
-import { applyFunding, computeFundingRate, getPositionValue } from './amm'
+import {
+  applyFunding,
+  applyNotionalFunding,
+  computeFundingRate,
+  getPositionValue,
+  openPosition,
+} from './amm'
 import {
   carryNeutralPath,
   clusterLiquidationBands,
@@ -564,27 +570,51 @@ describe('funding basis projections', () => {
   })
 
   it.each([0.01, -0.01, 0])(
-    'compounds the notional carry hurdle from the current mark at %s',
+    'interpolates the notional carry hurdle at fractional periods at %s',
     (rate) => {
-      expect(
-        carryNeutralPath(50, rate, NOW, 3 * period, period, 'notional')
-      ).toEqual([
-        { ts: NOW, value: 50 },
-        { ts: NOW + 3 * period, value: 50 * (1 + rate) ** 3 },
-      ])
+      const horizon = 2.5 * period
+      const carry = carryNeutralPath(50, rate, NOW, horizon, period, 'notional')
+      expect(carry[1].value).toBeCloseTo(50 / (1 - rate) ** 2.5, 12)
+      const path = personalBreakEvenPath(
+        position,
+        rate,
+        rate > 0 ? 20 : 10,
+        rate > 0 ? 10 : 20,
+        NOW,
+        horizon,
+        5,
+        period,
+        'notional'
+      )
+      expect(path[5]).toEqual(carry[1])
     }
   )
 
   it.each([
-    ['long', 0.01, 20, 10, -0.01],
-    ['short', -0.01, 10, 20, -0.01],
-    ['long', -0.01, 10, 20, 0.01],
-    ['short', 0.01, 20, 10, 0.01],
+    ['long', 0.01, 20, 10],
+    ['short', -0.01, 10, 20],
+    ['long', -0.01, 10, 20],
+    ['short', 0.01, 20, 10],
+    // An externally supplied rate can also limit the receiver by payer units.
+    ['short', 0.01, 10, 20],
   ] as const)(
-    'balances the fixed-unit %s position each period at %s',
-    (direction, rate, long, short, change) => {
+    'breaks even after funding the %s at each event mark at %s (%s vs %s units)',
+    (direction, rate, long, short) => {
+      const empty = { positions: [], pool: { L: 1000, S: 1000 } }
+      const first = openPosition(empty, 'l', 'c', 'long', 100, long / 2, 50)
+      let { state } = openPosition(
+        first.state,
+        's',
+        'c',
+        'short',
+        100,
+        short / 2,
+        50
+      )
+      const index = direction === 'long' ? 0 : 1
+      const held = state.positions[index]
       const path = personalBreakEvenPath(
-        { ...position, direction },
+        held,
         rate,
         long,
         short,
@@ -596,24 +626,25 @@ describe('funding basis projections', () => {
       )
       expect(path).toHaveLength(4)
       expect(path[0]).toEqual({ ts: NOW, value: 50 })
-      const carry = carryNeutralPath(
-        50,
-        rate,
-        NOW,
-        3 * period,
-        period,
-        'notional'
-      )
-      expect(path[3].value).toBeCloseTo(carry[1].value, 12)
-      let margin = position.costBasis
-      const units = position.size / position.entryPrice
-      for (const point of path) {
-        const profit =
-          (direction === 'long' ? 1 : -1) *
-          units *
-          (point.value - position.entryPrice)
-        expect(margin + profit).toBeCloseTo(position.originalCostBasis, 10)
-        margin += change * units * point.value
+      for (const point of path.slice(1)) {
+        state = applyNotionalFunding(state, rate, point.value).state
+        expect(
+          getPositionValue(state.positions[index], point.value)
+        ).toBeCloseTo(
+          held.originalCostBasis + (held.takerFeeCostBasis ?? 0),
+          10
+        )
+        if (Math.sign(rate) === Math.sign(long - short)) {
+          const carry = carryNeutralPath(
+            50,
+            rate,
+            NOW,
+            point.ts - NOW,
+            period,
+            'notional'
+          )
+          expect(point.value).toBeCloseTo(carry[1].value, 12)
+        }
       }
     }
   )
@@ -630,6 +661,10 @@ describe('funding basis projections', () => {
       period,
       'notional'
     )
-    expect(path.map((p) => p.value)).toEqual([54, 54 * 1.01, 54 * 1.01 ** 2])
+    expect(path.map((p) => p.value)).toEqual([
+      54,
+      54 * 0.99 ** -1,
+      54 * 0.99 ** -2,
+    ])
   })
 })

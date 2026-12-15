@@ -9,7 +9,7 @@
 
 import { sortBy, sumBy } from 'lodash'
 import { DAY_MS, HOUR_MS, MINUTE_MS } from '../util/time'
-import { PERP_MIN_REMAINDER_COST_BASIS } from './amm'
+import { isFundingRemainderBelowMinimum } from './amm'
 import {
   FUNDING_PERIOD_MS,
   notionalFundingReturn,
@@ -210,8 +210,9 @@ export const projectionHorizonWithFunding = (
  * position's personal hurdle is shallower (see personalBreakEvenPath) — this
  * is the crowd-level hurdle / sentiment line, not a price forecast.
  *
- * With notional funding, one period at mark P costs |f| × units × P.
- * The next mark must move by f × P to offset it on the paying side.
+ * Notional funding uses the mark at the event. A move from B to P
+ * offsets funding when P − B = f × P, hence P = B / (1 − f).
+ * Both bases therefore give the same carry hurdle for a 1× long.
  * With margin funding, applyFunding multiplies the payer's size and cost basis by
  * (1 − f) every period, so the hurdle is P·(1 − f)^-n, not the first-order
  * P·(1 + f·n). The two agree only while f·n << 1 — at the 60-day horizon cap
@@ -225,7 +226,7 @@ export const carryNeutralPath = (
   now: number,
   horizonMs: number,
   fundingPeriodMs = FUNDING_PERIOD_MS,
-  basis: PerpFundingBasis = 'margin'
+  _basis: PerpFundingBasis = 'margin'
 ): ProjectionPoint[] => {
   if (!Number.isFinite(price) || price <= 0) return []
   if (!Number.isFinite(fundingRatePerPeriod)) return []
@@ -236,10 +237,7 @@ export const carryNeutralPath = (
   // this is a guard against corrupt config rather than an expected path.
   if (fundingRatePerPeriod >= 1 || fundingRatePerPeriod <= -1) return []
   const periods = horizonMs / fundingPeriodMs
-  const end =
-    basis === 'notional'
-      ? price * Math.pow(1 + fundingRatePerPeriod, periods)
-      : price * Math.pow(1 - fundingRatePerPeriod, -periods)
+  const end = price * Math.pow(1 - fundingRatePerPeriod, -periods)
   if (!Number.isFinite(end) || end <= 0) return []
   return [
     { ts: now, value: price },
@@ -424,20 +422,19 @@ export const personalBreakEvenPath = (
       long: longWeight,
       short: shortWeight,
     })
-    // At break-even, c + sign × units × (P - entry) equals total cost.
-    // Adding rate × units × P to c therefore moves the next break-even
-    // mark to P × (1 - sign × rate). This also interpolates fractional periods.
+    // At the event mark P, sign × (P − previous) + rate × P = 0 per unit.
+    // A receiver's path assumes the quoted credit is fully collectible.
     const start = entryPrice + (sign * (totalCost - costBasis)) / units
-    const factor = 1 - sign * rate
+    const factor = 1 + sign * rate
     if (!(factor > 0)) return []
     const path: ProjectionPoint[] = []
     for (let i = 0; i <= steps; i++) {
       const elapsed = (horizonMs * i) / steps
-      const value = start * Math.pow(factor, elapsed / fundingPeriodMs)
+      const value = start * Math.pow(factor, -elapsed / fundingPeriodMs)
       if (!Number.isFinite(value) || value <= 0) break
       // Stop once the next charge would close the position.
-      const remaining = costBasis - sign * units * (value - start)
-      if (rate < 0 && remaining < PERP_MIN_REMAINDER_COST_BASIS) break
+      const charge = sign * units * (value - start)
+      if (rate < 0 && isFundingRemainderBelowMinimum(costBasis, charge)) break
       path.push({ ts: now + elapsed, value })
     }
     return path.length >= 2 ? path : []

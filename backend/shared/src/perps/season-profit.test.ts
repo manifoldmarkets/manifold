@@ -1,10 +1,20 @@
 import { PGlite } from '@electric-sql/pglite'
+import { PerpContract } from 'common/contract'
+import {
+  applyNotionalFundingWithSolvency,
+  computeFundingRate,
+  openPosition,
+} from 'common/perps/amm'
+import { PerpEvent } from 'common/perps/position'
+import { HOUR_MS } from 'common/util/time'
 import * as replay from 'common/perps/metric-periods'
 import * as pgPromise from 'pg-promise'
 import {
   createSupabaseDirectClient,
   SupabaseDirectClientTimeout,
 } from 'shared/supabase/init'
+import { buildNotionalFundingEvents } from './engine'
+import { insertPerpEventsQuery, positionToRow } from './queries'
 import { getPerpParticipantsForPlacement } from './league-participation'
 import {
   calculatePerpSeasonProfits,
@@ -260,6 +270,108 @@ it.each([
     }
   }
 )
+
+it('replays 300 fractional notional payments through SQL compression back to the open', async () => {
+  const contract = { id: 'ranked', oraclePrice: 100 } as PerpContract
+  const empty = { pool: { L: 0, S: 0 }, positions: [] }
+  const long = openPosition(
+    empty,
+    'payer',
+    contract.id,
+    'long',
+    600002,
+    1,
+    100,
+    undefined,
+    +start
+  )
+  let { state } = openPosition(
+    long.state,
+    'receiver',
+    contract.id,
+    'short',
+    300001,
+    1,
+    100,
+    undefined,
+    +start
+  )
+  const events: PerpEvent[] = state.positions.map((p) => ({
+    userId: p.userId,
+    contractId: contract.id,
+    direction: p.direction,
+    leverage: 1,
+    eventType: 'open',
+    ts: +start,
+    appliedTime: +start,
+    oraclePrice: 100,
+    sizeDelta: p.size,
+    costBasisDelta: p.costBasis,
+    originalCostBasisDelta: p.originalCostBasis,
+  }))
+  const rate = computeFundingRate(600002 / 100, 300001 / 100, 1, 0.00002)
+  for (let i = 1; i <= 300; i++) {
+    const ts = +start + i * HOUR_MS
+    const funded = applyNotionalFundingWithSolvency(state, rate, 100)
+    events.push(...buildNotionalFundingEvents(contract, funded, rate, ts, ts))
+    state = funded.state
+  }
+
+  const userIds = state.positions.map((p) => p.userId)
+  const calculation = jest.spyOn(replay, 'calculatePerpProfitSince')
+  try {
+    const rows = state.positions.map(positionToRow)
+    await db.exec(
+      pgp.helpers.insert(rows, Object.keys(rows[0]), 'contract_perp_positions')
+    )
+    await db.exec(insertPerpEventsQuery(events))
+    await query(
+      'update contract_perp_events set applied_ts = ts where user_id = any($1)',
+      [userIds]
+    )
+    const { profits, failures } = await calculatePerpSeasonProfits(
+      { ...args, userIds },
+      client
+    )
+    expect(failures).toEqual([])
+    expect(profits).toHaveLength(2)
+    expect(calculation).toHaveBeenCalledTimes(2)
+    for (const [loaded] of calculation.mock.calls.slice()) {
+      expect(loaded.events).toHaveLength(2)
+      const [position] = loaded.currentPositions
+      const raw = events
+        .filter((e) => e.userId === position.userId)
+        .map((e, id) => ({ ...e, id }))
+      const uncompressed = replay.calculatePerpProfitSince({
+        ...loaded,
+        events: raw,
+      })
+      expect(uncompressed?.prevValue).toBe(0)
+      expect(profits.find((p) => p.userId === position.userId)?.profit).toBe(
+        uncompressed?.profit
+      )
+      expect(
+        loaded.events.find((e) => e.eventType === 'funding')?.costBasisDelta
+      ).toBeCloseTo(position.costBasis - position.originalCostBasis, 10)
+    }
+    expect(events[2]).toMatchObject({
+      costBasisDelta: 600002 - 6.00002 - 600002,
+      data: { charge: 6.00002 },
+    })
+    expect(events[3]).toMatchObject({
+      costBasisDelta: 300001 + 3.00001 - 300001,
+      data: { credit: 3.00001 },
+    })
+  } finally {
+    calculation.mockRestore()
+    await db.exec(
+      pgp.as.format(
+        'delete from contract_perp_positions where user_id = any($1); delete from contract_perp_events where user_id = any($1)',
+        [userIds]
+      )
+    )
+  }
+})
 
 it('excludes November perp activity from December placement', async () => {
   const novemberStart = new Date('2020-11-01T12:00:00Z')

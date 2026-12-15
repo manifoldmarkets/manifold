@@ -54,9 +54,11 @@ export const getPerpFundingExposure = (contract: PerpFundingExposure) =>
         short: contract.openInterestShort ?? 0,
       }
 
-// Receivers earn at most the payer rate on their own exposure. The unit
-// ratio limits the estimate to what payers can fund at the full rate.
-// Actual receipts can be lower if payers run out of equity.
+/**
+ * Signed funding rate on a position's mark notional. For receivers this is
+ * an upper bound assuming all payers can pay the full rate. Aggregate units
+ * limit the estimate but cannot tell us how much equity is collectible.
+ */
 export const notionalFundingReturn = (
   direction: PerpDirection,
   rate: number,

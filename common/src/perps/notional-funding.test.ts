@@ -11,6 +11,7 @@ import {
   getPositionValue,
   getUnrealizedEquity,
   liquidationPrice,
+  mergedEntryPrice,
   PerpState,
 } from './amm'
 import {
@@ -18,6 +19,7 @@ import {
   getPerpFundingRate,
   notionalFundingReturn,
 } from './funding'
+import { getPerpEscrowTolerance } from './escrow'
 import { fundingPerPeriod } from './pnl'
 import { PerpDirection, PerpPosition } from './position'
 
@@ -178,6 +180,7 @@ it('reference force close takes escrow from 1,110 to 912 with a 198 payout', () 
     {
       position: expect.objectContaining({ size: 600, costBasis: 606 }),
       notional: 600,
+      costBasisDelta: 6,
       credit: 6,
     },
   ])
@@ -361,6 +364,192 @@ it('does not turn an idle tick into ADL at a floating-point boundary', () => {
   })
 })
 
+it('keeps a merged receiver open when only floating-point dust is uncovered', () => {
+  const entry = mergedEntryPrice(1003, 100, 1, 100)
+  expect(entry).toBe(100.00000000000001)
+  const positions = [
+    row('payer', 'long', 20000, 10000),
+    row('receiver', 'short', 1004, 1004, entry),
+  ]
+  const state = { positions, pool: { L: 10000, S: 3004 } }
+  const units = getPerpOpenUnits(positions)
+  const rate = computeFundingRate(units.long, units.short, 1, 0.00002)
+  const result = applyNotionalFundingWithSolvency(state, rate, 100)
+  expect(result).toMatchObject({
+    adlFactorLong: 1,
+    adlFactorShort: 1,
+    crossSideTransfer: 0,
+    settled: [],
+  })
+  expect(result.state).toBe(result.fundedState)
+  expect(result.state.positions[1].costBasis).toBeCloseTo(
+    1004 + rate * 1004,
+    10
+  )
+})
+
+it('covers a small reserve recomputed from large offsetting margin and loss', () => {
+  const positions = [
+    row('losing', 'long', 200000, 100002),
+    row('receiver', 'short', 0.25, 0.25, 50),
+  ]
+  const state = { positions, pool: { L: 2, S: 1.25 } }
+  expect(applyADL(state, 50)).toMatchObject({
+    adlFactorLong: 1,
+    adlFactorShort: 1,
+  })
+  const rate = computeFundingRate(2000, 0.005, 1, 0.00001)
+  const result = applyNotionalFundingWithSolvency(state, rate, 50)
+  expect(result.changes[0]).toMatchObject({
+    charge: expect.closeTo(0.9999975, 14),
+  })
+  const reserve = 100002 - 0.9999975 - 100000
+  expect(result.state.pool).toEqual({ L: reserve, S: 3.25 - reserve })
+  expect(result.closed).toEqual([])
+  assertPerpStateSolvent(result.state, 50)
+})
+
+it('keeps the smaller pool covered when rounding the larger pool back to escrow', () => {
+  const positions = [
+    row('payer', 'long', 20, 1),
+    row('receiver', 'short', 19.2, 19.2),
+  ]
+  const rate = computeFundingRate(20, 19.2, 1, 0.02)
+  const { state } = applyNotionalFundingWithSolvency(
+    { positions, pool: { L: 1, S: 19.2 } },
+    rate,
+    100
+  )
+  expect(state.pool.L + state.pool.S).toBe(20.2)
+  expect(state.pool.L).toBeGreaterThanOrEqual(1 - 20 * rate)
+  expect(state.pool.S).toBeGreaterThanOrEqual(19.2 + 19.2 * rate)
+})
+
+it('covers receiver rounding out of payer surplus when collections are capped', () => {
+  const collected = 1.0000025
+  const state = {
+    positions: [
+      row('payer', 'long', 125000, collected, 50),
+      row('losing', 'short', 100000, 100002, 25),
+    ],
+    pool: { L: 1 + collected, S: 2 },
+  }
+  const result = applyNotionalFundingWithSolvency(state, 0.00001, 50)
+  const reserve = 100002 + collected - 100000
+  expect(result.state.pool.S).toBe(reserve)
+  expect(result.state.pool.L).toBe(1 + collected + 2 - reserve)
+  expect(result.closed).toEqual([])
+})
+
+it('trims a payout only when neither pool has surplus for reserve rounding', () => {
+  const rate = 0.000009999975
+  const positions = [
+    row('losing', 'long', 200000, 100002),
+    row('flat', 'long', 50000, 0.01, 50),
+    row('winner', 'long', 49, 0.0101, 49),
+    row('receiver', 'short', 125000, 1, 50),
+  ]
+  const pool = { L: 2.0201, S: 2 }
+  const result = applyNotionalFundingWithSolvency({ positions, pool }, rate, 50)
+  const [exit] = result.closed
+  const collected = 100000 * rate + 0.01 + 50 * rate
+  expect(result.state.pool.L).toBe(100002 - 100000 * rate - 100000)
+  expect(result.state.pool.S).toBe(1 + collected)
+  expect(exit.payout).toBeLessThan(1.0101 - 50 * rate)
+  expect(result.state.pool.L + result.state.pool.S).toBeCloseTo(
+    pool.L + pool.S - exit.payout,
+    14
+  )
+})
+
+it.each([
+  ['long', 120, 1000, 12],
+  ['short', 80, 1500, 12],
+  ['long', 100, 200, 2],
+  ['short', 100, 200, 2],
+  ['long', 99, 1000, 19.9],
+  ['short', 101, 1000, 20.1],
+] as const)(
+  'uses an inclusive one-cent minimum for a %s payer at %s',
+  (side, price, size, required) => {
+    const isLong = side === 'long'
+    const receiver = isLong ? 'short' : 'long'
+    const winner = isLong ? price > 100 : price < 100
+    const rate = isLong ? 0.01 : -0.01
+    // The required margin covers the charge and any unrealized loss.
+    for (const remainder of [0.00999999, 0.01, 0.01000001]) {
+      const state = {
+        positions: [
+          row('payer', side, size, required + remainder),
+          row('receiver', receiver, price, 50, price),
+        ],
+        pool: { L: 1000, S: 1000 },
+      }
+      const result = applyNotionalFundingWithSolvency(state, rate, price)
+      const exits = remainder < 0.01
+      expect(result.closed).toHaveLength(exits && winner ? 1 : 0)
+      expect(result.liquidated).toHaveLength(exits && !winner ? 1 : 0)
+      expect(
+        result.state.positions.some((p) => p.userId === 'payer' && p.size > 0)
+      ).toBe(!exits)
+    }
+  }
+)
+
+it('keeps escrow balanced and both pools solvent through 5000 fractional transfers', () => {
+  const long = 5000001
+  const short = 2500000.5
+  const subsidy = 500001
+  let state = {
+    positions: [
+      row('payer', 'long', long, long),
+      row('receiver', 'short', short, short),
+    ],
+    pool: { L: long + subsidy, S: short + subsidy },
+  }
+  const ledgerBalance = long + short + 2 * subsidy
+  const rate = computeFundingRate(long / 100, short / 100, 1, 0.00002)
+  for (let period = 1; period <= 5000; period++) {
+    state = applyNotionalFundingWithSolvency(state, rate, 100).state
+    const { L, S } = state.pool
+    expect(Math.abs(L + S - ledgerBalance)).toBeLessThanOrEqual(
+      getPerpEscrowTolerance({ ledgerBalance, poolLong: L, poolShort: S })
+    )
+    assertPerpStateSolvent(state, 100)
+  }
+})
+
+it('treats the receiver preview as an upper bound near payer liquidation', () => {
+  const payer = row('payer', 'long', 1000, 10.01)
+  const position = row('receiver', 'short', 495, 100, 99)
+  const contract = {
+    fundingBasis: 'notional' as const,
+    poolLong: 10.01,
+    poolShort: 100,
+    openUnitsLong: 10,
+    openUnitsShort: 5,
+  }
+  const preview = fundingPerPeriod({
+    position,
+    contract,
+    price: 99,
+    fundingRate: 0.01,
+  })
+  const result = applyNotionalFundingWithSolvency(
+    { positions: [payer, position], pool: { L: 10.01, S: 100 } },
+    0.01,
+    99
+  )
+  expect(preview).toBe(4.95)
+  expect(notionalFundingReturn('short', 0.01, { long: 10, short: 5 })).toBe(
+    0.01
+  )
+  expect(result.changes[1]).toMatchObject({ credit: expect.closeTo(0.01, 10) })
+  expect(result.state.positions[1].costBasis - position.costBasis).toBeLessThan(
+    preview
+  )
+})
+
 it('rejects invalid numbers and pre-existing insolvency before funding', () => {
   const state = {
     positions: [row('long', 'long', 200, 100), row('short', 'short', 100, 100)],
@@ -438,6 +627,91 @@ it('bounds the receiver preview by payer units even for an externally supplied r
     notionalFundingReturn('short', 0.01, { long: Infinity, short: 1 })
   ).toBe(0)
 })
+
+it.each(['long', 'short'] as const)(
+  'prices each transfer independently across capped collections, exits and a reversal from %s',
+  (payer) => {
+    const sign = payer === 'long' ? 1 : -1
+    const receiver = payer === 'long' ? 'short' : 'long'
+    const payingPool = payer === 'long' ? 'L' : 'S'
+    const receivingPool = payer === 'long' ? 'S' : 'L'
+    // At 100 the 20-unit loser has 0.80 left, the 1-unit winner has 11,
+    // and the flat 2-unit payer survives. The other side holds 3 + 7 units.
+    const lossEntry = 100 + sign
+    const winEntry = 100 - 10 * sign
+    const initial = {
+      pool: { L: 2000, S: 2000 },
+      positions: [
+        row('loss', payer, 20 * lossEntry, 20.8, lossEntry),
+        row('win', payer, winEntry, 1, winEntry),
+        row('flat', payer, 200, 100),
+        row('a', receiver, 300, 150),
+        row('b', receiver, 700, 350),
+      ],
+    }
+    const units = getPerpOpenUnits(initial.positions)
+    const rate = computeFundingRate(units.long, units.short, 0.5, 0.08)
+    const perUnit = (100 * 0.08 * 13) / (13 + 0.5 * 10)
+    const collected = 0.8 + perUnit + 2 * perUnit
+    const payout = 11 - perUnit
+    const first = applyNotionalFundingWithSolvency(initial, rate, 100)
+    expect(first.liquidated.map((p) => p.userId)).toEqual(['loss'])
+    expect(first.closed).toMatchObject([
+      {
+        position: { userId: 'win' },
+        charge: expect.closeTo(perUnit, 10),
+        payout: expect.closeTo(payout, 10),
+      },
+    ])
+    expect(first.changes).toMatchObject([
+      { position: { userId: 'loss' }, charge: expect.closeTo(0.8, 10) },
+      { position: { userId: 'flat' }, charge: expect.closeTo(2 * perUnit, 10) },
+      {
+        position: { userId: 'a' },
+        credit: expect.closeTo(0.3 * collected, 10),
+      },
+      {
+        position: { userId: 'b' },
+        credit: expect.closeTo(0.7 * collected, 10),
+      },
+    ])
+    let left = 2000 - 0.8 - 1 - 2 * perUnit
+    let right = 2000 + collected - 10
+    let { state } = first
+    expect(state.pool[payingPool]).toBeCloseTo(left, 10)
+    expect(state.pool[receivingPool]).toBeCloseTo(right, 10)
+    expect(state.pool.L + state.pool.S).toBe(4000 - payout)
+
+    // The exits flip the imbalance to 10 vs 2. All payers now have
+    // enough margin, so 8 units of each transfer stay with the house.
+    for (const [price, k, cap] of [
+      [101, 2, 0.06],
+      [99, 0.25, 0.001],
+      [100, 4, 0.12],
+    ]) {
+      const { long, short } = getPerpOpenUnits(state.positions)
+      const rate = computeFundingRate(long, short, k, cap)
+      const amount = (price * cap * 8) / (8 + 2 * k)
+      const next = applyNotionalFundingWithSolvency(state, rate, price)
+      expect(next.liquidated).toEqual([])
+      expect(next.closed).toEqual([])
+      expect(next.changes).toMatchObject([
+        { position: { userId: 'a' }, charge: expect.closeTo(3 * amount, 10) },
+        { position: { userId: 'b' }, charge: expect.closeTo(7 * amount, 10) },
+        {
+          position: { userId: 'flat' },
+          credit: expect.closeTo(2 * amount, 10),
+        },
+      ])
+      state = next.state
+      left += 10 * amount
+      right -= 10 * amount
+      expect(state.pool[payingPool]).toBeCloseTo(left, 10)
+      expect(state.pool[receivingPool]).toBeCloseTo(right, 10)
+      expect(state.pool.L + state.pool.S).toBe(4000 - payout)
+    }
+  }
+)
 
 it('preserves payer surplus and escrow, credits the house and avoids ADL across 500 seeded mixed books', () => {
   let seed = 0x71357

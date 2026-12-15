@@ -2668,7 +2668,7 @@ export type FundingUpdateResult = AdlNotificationResult & {
   fundingCloses: FundingClose[]
 }
 
-const buildNotionalFundingEvents = (
+export const buildNotionalFundingEvents = (
   contract: PerpContract,
   result: ReturnType<typeof applyNotionalFundingWithSolvency>,
   fundingRate: number,
@@ -2685,7 +2685,7 @@ const buildNotionalFundingEvents = (
       direction: position.direction,
       leverage: position.leverage,
       sizeDelta: 0,
-      costBasisDelta: 'charge' in change ? -change.charge : change.credit,
+      costBasisDelta: change.costBasisDelta,
       originalCostBasisDelta: 0,
       data: { fundingRate, basis: 'notional', notional, ...payment },
       appliedTime,
@@ -2848,8 +2848,8 @@ export const runFunding = async (
     const poolLongBefore = state.pool.L
     const poolShortBefore = state.pool.S
 
-    // Both paths expose the state before ADL so any subsequent adjustment
-    // gets its own event, even on a tick that also closed positions.
+    // Only margin funding can trigger ADL. Keep those adjustments separate
+    // from the funding events used for replay.
     const notional = isNotional
       ? applyNotionalFundingWithSolvency(
           state,

@@ -17,10 +17,10 @@ import { PerpPosition } from './position'
 export { getPositionValue, getUnrealizedEquity }
 
 /**
- * Signed mana paid or received next period at the given mark. Margin
- * funding scales the entire position. Notional payers are capped at their
- * value. Receivers earn the rate on their own mark notional unless the
- * actual charges collected fall short of the projected credits.
+ * Signed mana for the next period at the given mark. Margin funding scales
+ * the entire position. Notional charges are capped at the payer's equity.
+ * A notional receiver's estimate is an upper bound. Only the engine sees
+ * all payer equities and can scale credits down to actual collections.
  */
 export const fundingPerPeriod = ({
   position,

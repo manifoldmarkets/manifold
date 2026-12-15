@@ -340,6 +340,12 @@ cap in effect when it takes the market lock, including for existing positions.
   rate on their own position value, added to margin. If payers cannot cover
   that amount, receivers split what was collected in proportion to units.
 
+For receivers, `notionalFundingReturn` (rate) and `fundingPerPeriod` (mana)
+give upper bounds at the quoted mark and rate. Aggregate units cannot tell
+how much payer equity remains. For example, a 1% rate on five units at 99
+quotes up to M$4.95. If the only payer has M$0.01 left and this is the only
+receiver, the credit is M$0.01.
+
 Changing basis through `update-perp-config` requires `maxFundingRate` in the
 same write. A margin cap applied to position value could charge 100 times
 as much. The transaction stamps `fundingBasisTime` and, on a switch to
@@ -352,7 +358,9 @@ using that market's period and checks the reviewed config under lock.
 ### Position events and exits
 
 - A notional `funding` row has zero size and original margin deltas. Its
-  signed `costBasisDelta` records the margin change. Event data includes
+  signed `costBasisDelta` records the difference between the stored margins
+  after and before funding so summed deltas replay correctly. Event data
+  preserves the calculated payment before margin rounding and includes
   `fundingRate`, `basis: 'notional'`, `notional` and either `charge` or
   `credit`. Margin funding rows carry `fundingRate` and change size too.
 - A flat or losing payer with less than M$0.01 of equity left is liquidated.
