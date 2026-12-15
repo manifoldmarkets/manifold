@@ -2,6 +2,7 @@ import type { BinaryContract, MultiContract } from './contract'
 import { HOUR_MS } from './util/time'
 import {
   getWelcomeSteps,
+  introductoryMarkets,
   isPermanentReferralError,
   normalizeReferrerInput,
   pickFirstBetMarkets,
@@ -171,4 +172,31 @@ describe('pickFirstBetMarkets', () => {
     expect(pickFirstBetMarkets([quiet], now, Infinity, 1)).toEqual([])
     expect(pickFirstBetMarkets([quiet], now, 3, NaN)).toEqual([])
   })
+})
+
+it('prefers readable current questions and avoids duplicate titles without weakening eligibility', () => {
+  const pick = (id: string, question: string) => binary(id, { question })
+  const past = pick('old', 'Did it rain in 2022?')
+  const current = pick('rain', 'Will it rain this weekend?')
+  const future = pick('mars', 'Will we reach Mars by 2040?')
+  const statement = pick('snow', 'Snow on Friday')
+  const pool = [
+    pick('empty', 'a'),
+    past,
+    statement,
+    current,
+    pick('duplicate', '  will it rain this weekend? '),
+    future,
+  ]
+  const today = Date.UTC(2026, 11, 15)
+  expect(introductoryMarkets(pool, today, 10)).toEqual([
+    current,
+    future,
+    statement,
+  ])
+  expect(introductoryMarkets(pool, today, 11)).toEqual([])
+  expect(introductoryMarkets([current, past], today, 1)).toEqual([
+    current,
+    past,
+  ])
 })

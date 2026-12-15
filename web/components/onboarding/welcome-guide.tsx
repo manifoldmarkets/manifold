@@ -37,7 +37,7 @@ export function WelcomeGuide(props: {
   const forecast = quote?.forecast ?? STARTING_FORECAST
   const delta = Math.round((forecast - STARTING_FORECAST) * 100)
   return (
-    <div className="flex min-h-0 flex-col gap-4">
+    <div className="motion-safe:animate-slide-up-and-fade flex min-h-0 flex-col gap-4">
       <div className="min-h-0 space-y-4 overflow-y-auto overscroll-contain">
         <div className="text-ink-600 min-h-6 flex items-center justify-between gap-1 pr-7 text-sm">
           <span className="text-primary-600 font-semibold">
@@ -149,7 +149,7 @@ export function WelcomeGuide(props: {
                         type="button"
                         aria-pressed={weather === side}
                         className={clsx(
-                          'flex min-h-[44px] items-center justify-center gap-2 rounded-lg text-sm font-semibold transition-colors',
+                          'flex min-h-[60px] items-center justify-center gap-2 rounded-lg text-sm font-semibold transition-colors',
                           weather === side
                             ? 'bg-primary-600 text-white'
                             : 'bg-canvas-0 text-ink-700 ring-ink-200 ring-1 ring-inset'

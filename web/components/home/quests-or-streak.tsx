@@ -273,7 +273,7 @@ export function QuestsModal(props: {
         {LEARN_STEPS_ENABLED && (
           <Link
             className="text-primary-600 block py-2 text-center text-sm hover:underline"
-            href={`/${user.username}?tab=trophies`}
+            href={`/${user.username}?tab=trophies#getting-started`}
             onClick={() => setOpen(false)}
           >
             Browse Getting Started guides
