@@ -352,7 +352,7 @@ import {
   approvePendingAnswer,
   cancelPendingAnswer,
   getPendingAnswers,
-  internalApprovePendingAnswer,
+  suggestAnswer,
 } from './pending-answers'
 import {
   applyPendingClarification,
@@ -661,7 +661,7 @@ export const handlers: { [k in APIPath]: APIHandler<k> } = {
   'get-pending-answers': getPendingAnswers,
   'approve-pending-answer': approvePendingAnswer,
   'cancel-pending-answer': cancelPendingAnswer,
-  'internal-approve-pending-answer': internalApprovePendingAnswer,
+  'market/:contractId/suggest-answer': suggestAnswer,
   'get-predictle-markets': getPredictle,
   'save-predictle-result': savePredicleResult,
   'get-predictle-result': getPredictleResult,

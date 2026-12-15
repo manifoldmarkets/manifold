@@ -22,7 +22,7 @@ import { isProd } from 'shared/utils'
 import { sendWeeklyMarketsEmails } from 'shared/weekly-markets-emails'
 import { sendPortfolioUpdateEmailsToAllUsers } from 'shared/weekly-portfolio-emails'
 import { applyPendingClarifications } from './apply-pending-clarifications'
-import { autoApprovePendingAnswers } from './auto-approve-pending-answers'
+import { refundPendingAnswers } from './refund-pending-answers'
 import { autoAwardBounty } from './auto-award-bounty'
 // Autoresolve temporarily disabled — uncomment to continue with $100/day.
 // import { autoGenerateAndResolvePrizeDrawings } from './auto-generate-and-resolve-prize-drawings'
@@ -266,9 +266,9 @@ export function createJobs(jobSet: SchedulerJobSet) {
       applyPendingClarifications
     ),
     createJob(
-      'auto-approve-pending-answers',
+      'refund-pending-answers',
       '15 */5 * * * *', // every 5 minutes
-      autoApprovePendingAnswers
+      refundPendingAnswers
     ),
     createJob(
       'resume-announcement-deliveries',

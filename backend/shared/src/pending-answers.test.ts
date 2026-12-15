@@ -1,1049 +1,591 @@
-const quietLog = () =>
-  Object.assign(jest.fn(), {
-    warn: jest.fn(),
-    error: jest.fn(),
-    info: jest.fn(),
-    debug: jest.fn(),
-  })
-// Whether the scheduler job believes it's running on a developer's machine.
-let mockLocalDev = false
-jest.mock('shared/monitoring/log', () => ({ log: quietLog() }))
-jest.mock('shared/utils', () => ({
-  get LOCAL_DEV() {
-    return mockLocalDev
-  },
-  log: quietLog(),
-  getContract: jest.fn(),
-  getUser: jest.fn(),
-  getPrivateUser: jest.fn(),
-  revalidateContractStaticProps: jest.fn(),
-}))
-// What update-market does besides writing the contract.
-jest.mock('shared/analytics', () => ({ trackPublicEvent: jest.fn() }))
-jest.mock('shared/audit-events', () => ({ trackAuditEvent: jest.fn() }))
-jest.mock('shared/record-contract-edit', () => ({
-  recordContractEdit: jest.fn(),
-}))
-jest.mock('shared/supabase/contracts', () => ({
-  updateContract: jest.fn(),
-  updateContractNativeColumns: jest.fn(),
-}))
-jest.mock('shared/supabase/init', () => ({
-  createSupabaseDirectClient: jest.fn(),
-}))
-jest.mock('shared/supabase/notifications', () => ({
-  insertNotificationToSupabase: jest.fn(),
-}))
-jest.mock('shared/create-push-notifications', () => ({
-  createPushNotifications: jest.fn(),
-}))
-jest.mock('shared/websockets/helpers', () => ({
-  broadcastPendingAnswersChanged: jest.fn(),
-}))
-// Adding the answer itself is covered in create-answer-cpmm.test.ts.
-jest.mock('api/create-answer-cpmm', () => ({ createApprovedAnswer: jest.fn() }))
-jest.mock('api/helpers/rate-limit', () => ({
-  onlyUsersWhoCanPerformAction: (_action: string, handler: unknown) => handler,
-  throwIfBannedFromAction: jest.fn(),
-}))
-jest.mock('common/envs/constants', () => ({
-  ...jest.requireActual('common/envs/constants'),
-  isAdminId: (id: string) => id === 'admin',
-  isModId: (id: string) => id === 'mod',
-}))
-
+import { PGlite } from '@electric-sql/pglite'
 import { Request } from 'express'
-import { createApprovedAnswer } from 'api/create-answer-cpmm'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+
+import { createAnswerCPMM } from 'api/create-answer-cpmm'
+import { editanswercpmm } from 'api/edit-answer'
 import { AuthedUser } from 'api/helpers/endpoint'
-import { throwIfBannedFromAction } from 'api/helpers/rate-limit'
 import {
   approvePendingAnswer,
   cancelPendingAnswer,
   getPendingAnswers,
-  internalApprovePendingAnswer,
+  suggestAnswer,
 } from 'api/pending-answers'
 import { updateMarket } from 'api/update-market'
-import { Answer } from 'common/answer'
-import { APIError } from 'common/api/utils'
-import { CPMMMultiContract } from 'common/contract'
-import { Notification } from 'common/notification'
+import { PENDING_ANSWER_HOLD_MS } from 'common/pending-answer'
+import { refundPendingAnswers } from 'scheduler/jobs/refund-pending-answers'
+import { refundPendingAnswer } from 'shared/pending-answers'
 import {
-  ANSWER_AUTO_APPROVE_GIVE_UP_MS,
-  MAX_PENDING_ANSWERS_PER_USER,
-  PendingAnswer,
-} from 'common/pending-answer'
-import { getAnswerCostFromLiquidity } from 'common/tier'
-import { PrivateUser, User } from 'common/user'
-import { HOUR_MS } from 'common/util/time'
-import { autoApprovePendingAnswers } from 'scheduler/jobs/auto-approve-pending-answers'
-import { createPushNotifications } from 'shared/create-push-notifications'
-import {
-  createPendingAnswerNotification,
-  createPendingAnswerReviewedNotification,
-} from 'shared/notifications/create-pending-answer-notifications'
-import {
-  PendingAnswerRow,
-  closePendingAnswer,
-  convertPendingAnswer,
-  submitPendingAnswer,
-} from 'shared/pending-answers'
-import { updateContract } from 'shared/supabase/contracts'
-import {
-  SupabaseDirectClient,
   createSupabaseDirectClient,
+  pgp,
+  SupabaseTransaction,
 } from 'shared/supabase/init'
 import { insertNotificationToSupabase } from 'shared/supabase/notifications'
-import { getContract, getPrivateUser, getUser } from 'shared/utils'
-import { broadcastPendingAnswersChanged } from 'shared/websockets/helpers'
+import {
+  broadcastPendingAnswersChanged,
+  broadcastUpdatedUser,
+} from 'shared/websockets/helpers'
 
-const mocked = <T extends (...args: any[]) => any>(fn: T) =>
-  fn as unknown as jest.MockedFunction<T>
-
-const NOW = Date.parse('2026-12-04T00:00:00Z')
-const ts = (ms: number) => new Date(ms).toISOString()
-
-// The pending_answers table, as far as the code under test queries it.
-type Row = PendingAnswerRow & {
-  reviewer_id?: string | null
-  failure_reason?: string | null
-}
-let rows: Row[]
-const row = (id: number, fields: Partial<Row> = {}): Row => ({
-  id,
-  contract_id: 'c1',
-  user_id: 'u1',
-  text: `Answer ${id}`,
-  created_time: ts(NOW - HOUR_MS),
-  max_cost: 100,
-  auto_approve_time: null,
-  status: 'pending',
-  ...fields,
-})
-const find = (id: unknown) => rows.find((r) => r.id === id)
-
-const pg = {
-  oneOrNone: jest.fn(async (sql: string, args: unknown[]) => {
-    const q = sql.replace(/\s+/g, ' ').trim()
-    if (q === 'select * from pending_answers where id = $1')
-      return find(args[0]) ?? null
-    if (
-      q ===
-      'select *, coalesce(auto_approve_time <= now(), false) as due from pending_answers where id = $1'
-    ) {
-      const r = find(args[0])
-      const due =
-        !!r?.auto_approve_time && Date.parse(r.auto_approve_time) <= NOW
-      return r ? { ...r, due } : null
-    }
-    if (
-      q ===
-      "update pending_answers set status = $2, reviewed_time = now(), reviewer_id = $3, failure_reason = $4 where id = $1 and status = 'pending' returning id"
-    ) {
-      const r = find(args[0])
-      if (!r || r.status !== 'pending') return null
-      Object.assign(r, {
-        status: args[1],
-        reviewer_id: args[2],
-        failure_reason: args[3],
-      })
-      return { id: r.id }
-    }
-    if (q === 'select creator_id from contracts where id = $1')
-      return args[0] === 'c1' ? { creator_id: 'creator' } : null
-    throw new Error('unexpected query: ' + q)
-  }),
-  map: jest.fn(
-    async (sql: string, args: unknown[], fn: (r: any) => unknown) => {
-      const q = sql.replace(/\s+/g, ' ').trim()
-      const pending = rows.filter(
-        (r) => r.contract_id === args[0] && r.status === 'pending'
-      )
-      if (
-        q ===
-        "select * from pending_answers where contract_id = $1 and status = 'pending' and ($3 or user_id = $2) order by created_time, id"
-      )
-        return pending.filter((r) => args[2] || r.user_id === args[1]).map(fn)
-      if (
-        q ===
-        "select text from pending_answers where contract_id = $1 and user_id = $2 and status = 'pending'"
-      )
-        return pending.filter((r) => r.user_id === args[1]).map(fn)
-      // The scheduler's scan, by the limit and the give-up window it passes.
-      if (
-        q ===
-        "select id from pending_answers where status = 'pending' and auto_approve_time <= now() and auto_approve_time > now() - $2 * interval '1 millisecond' order by auto_approve_time limit $1"
-      )
-        return rows
-          .filter(
-            (r) =>
-              r.status === 'pending' &&
-              !!r.auto_approve_time &&
-              Date.parse(r.auto_approve_time) <= NOW &&
-              Date.parse(r.auto_approve_time) > NOW - (args[1] as number)
-          )
-          .sort((a, b) =>
-            a.auto_approve_time!.localeCompare(b.auto_approve_time!)
-          )
-          .slice(0, args[0] as number)
-          .map(fn)
-      throw new Error('unexpected query: ' + q)
-    }
+jest.mock('shared/supabase/init', () => ({
+  createSupabaseDirectClient: jest.fn(),
+  pgp: jest.requireActual<typeof import('pg-promise')>('pg-promise')(),
+}))
+jest.mock('shared/monitoring/log', () => ({
+  log: Object.assign(jest.fn(), { warn: jest.fn(), error: jest.fn() }),
+}))
+jest.mock('shared/monitoring/metrics', () => ({ metrics: {} }))
+jest.mock('shared/helpers/openai-utils', () => ({}))
+jest.mock('shared/helpers/prompt-ai', () => ({}))
+jest.mock('shared/analytics', () => ({}))
+jest.mock('shared/audit-events', () => ({}))
+jest.mock('shared/record-contract-edit', () => ({
+  recordContractEdit: jest.fn(),
+}))
+jest.mock('shared/create-notification', () => ({
+  createNewAnswerOnContractNotification: jest.fn(),
+}))
+jest.mock('shared/create-push-notifications', () => ({
+  createPushNotifications: jest.fn(),
+}))
+jest.mock('shared/supabase/notifications', () => ({
+  insertNotificationToSupabase: jest.fn(),
+}))
+jest.mock('shared/helpers/fn-queue', () => ({
+  betsQueue: { enqueueFn: (fn: () => unknown) => fn() },
+}))
+jest.mock('shared/websockets/helpers', () => ({
+  broadcastNewAnswer: jest.fn(),
+  broadcastOrders: jest.fn(),
+  broadcastPendingAnswersChanged: jest.fn(),
+  broadcastUpdatedContract: jest.fn(),
+  broadcastUpdatedAnswers: jest.fn(),
+  broadcastUpdatedMetrics: jest.fn(),
+  broadcastUpdatedUser: jest.fn(),
+}))
+jest.mock('shared/helpers/user-contract-metrics', () => ({}))
+jest.mock('shared/supabase/bets', () => ({}))
+jest.mock('api/helpers/bets', () => ({}))
+jest.mock('api/redeem-shares', () => ({}))
+jest.mock('api/follow-contract', () => ({ followContractInternal: jest.fn() }))
+jest.mock('api/helpers/endpoint', () => ({
+  ...jest.requireActual<typeof import('api/helpers/endpoint')>(
+    'api/helpers/endpoint'
   ),
-  one: jest.fn(async (sql: string, args: unknown[]) => {
-    const q = sql.replace(/\s+/g, ' ').trim()
-    if (
-      q !==
-      "insert into pending_answers (contract_id, user_id, text, max_cost, auto_approve_time) values ($1, $2, $3, $4, now() + $5 * interval '1 millisecond') returning *"
-    )
-      throw new Error('unexpected query: ' + q)
-    const [contract_id, user_id, text, max_cost, wait] = args as [
-      string,
-      string,
-      string,
-      number,
-      number | null
-    ]
-    const inserted = row(rows.length + 1, {
-      contract_id,
-      user_id,
-      text,
-      max_cost,
-      created_time: ts(NOW),
-      auto_approve_time: wait === null ? null : ts(NOW + wait),
-    })
-    rows.push(inserted)
-    return inserted
-  }),
-}
-const db = pg as unknown as SupabaseDirectClient
+  authEndpoint: (fn: unknown) => fn,
+}))
+jest.mock('common/envs/constants', () => ({
+  ...jest.requireActual<typeof import('common/envs/constants')>(
+    'common/envs/constants'
+  ),
+  isAdminId: (id: string) => id === 'admin',
+  isModId: (id: string) => id === 'mod',
+}))
 
-const answer = (id: string, resolution?: 'YES') =>
-  ({ id, text: id, resolution } as Answer)
-const contract = {
-  id: 'c1',
-  slug: 'which-fruit',
-  question: 'Which fruit?',
-  outcomeType: 'MULTIPLE_CHOICE',
-  mechanism: 'cpmm-multi-2',
-  creatorId: 'creator',
-  creatorName: 'Casey',
-  creatorUsername: 'casey',
-  creatorAvatarUrl: 'casey.png',
-  addAnswersMode: 'ANYONE',
-  answersNeedApproval: true,
-  shouldAnswersSumToOne: true,
-  totalLiquidity: 1000,
-  answers: [answer('a'), answer('b'), answer('other')],
-} as unknown as CPMMMultiContract
-const cost = getAnswerCostFromLiquidity(1000, 3)
+jest.setTimeout(60000)
+let db: PGlite
+type Row = Record<string, unknown>
 
-const user = (id: string, fields: Partial<User> = {}) =>
-  ({
-    id,
-    name: `Name of ${id}`,
-    username: id,
-    avatarUrl: `${id}.png`,
-    balance: 10_000,
-    ...fields,
-  } as User)
-const privateUser = (
-  id: string,
-  notificationPreferences: Partial<PrivateUser['notificationPreferences']> = {}
-) =>
-  ({
-    id,
-    notificationPreferences: { opt_out_all: [], ...notificationPreferences },
-    blockedUserIds: [],
-    blockedByUserIds: [],
-  } as unknown as PrivateUser)
-
-// A signed-in website session: since #4459 some actions refuse an API key.
-const auth = (uid: string) =>
-  ({ uid, creds: { kind: 'jwt' } } as unknown as AuthedUser)
-const req = {} as Request
-// A handler's result, once the work it leaves for after the response is done.
-const finish = async <T>(
-  response: T | { result: T; continue: () => Promise<void> }
-) => {
-  if (response && typeof response === 'object' && 'continue' in response) {
-    await response.continue()
-    return response.result
-  }
-  return response
-}
-const notifications = () =>
-  mocked(insertNotificationToSupabase).mock.calls.map(([n]) => n)
-
-beforeEach(() => {
-  jest.clearAllMocks()
-  rows = []
-  mockLocalDev = false
-  mocked(createSupabaseDirectClient).mockReturnValue(
-    db as ReturnType<typeof createSupabaseDirectClient>
-  )
-  mocked(getContract).mockImplementation(async (_pg, id) =>
-    id === 'c1' ? contract : undefined
-  )
-  mocked(getUser).mockImplementation(async (id) => user(id))
-  mocked(getPrivateUser).mockImplementation(async (id) => privateUser(id))
-  mocked(throwIfBannedFromAction).mockResolvedValue(undefined)
-  mocked(createApprovedAnswer).mockResolvedValue({
-    newAnswerId: 'new-answer',
-    cost: 25,
-    continuation: jest.fn(),
-  })
-})
-
-describe('convertPendingAnswer', () => {
-  it('reads times as milliseconds and leaves out a wait that was never set', () => {
-    expect(convertPendingAnswer(row(3))).toEqual({
-      id: 3,
-      contractId: 'c1',
-      userId: 'u1',
-      text: 'Answer 3',
-      createdTime: NOW - HOUR_MS,
-      maxCost: 100,
-      status: 'pending',
-    })
-    expect(
-      convertPendingAnswer(row(3, { auto_approve_time: ts(NOW + HOUR_MS) }))
-        .autoApproveTime
-    ).toBe(NOW + HOUR_MS)
-  })
-})
-
-describe('submitPendingAnswer', () => {
-  const submit = (
-    fields: Partial<CPMMMultiContract> = {},
-    text = 'Cherry',
-    userId = 'u1'
-  ) => submitPendingAnswer(db, { ...contract, ...fields }, text, userId)
-  const expectRefused = async (
-    submission: Promise<unknown>,
-    code: number,
-    message: string
+// Use pg-promise formatting and real PostgreSQL transactions, including
+// rollbacks. Only the transport and services outside the database are fakes.
+const clientFor = (dbClient: Pick<PGlite, 'query' | 'exec'>) => {
+  const rows = async (sql: string, params?: unknown) =>
+    (await dbClient.query<Row>(pgp.as.format(sql, params))).rows
+  const oneOrNone = async (
+    sql: string,
+    params?: unknown,
+    map?: (row: Row) => unknown
   ) => {
-    const before = rows.length
-    await expect(submission).rejects.toMatchObject({ code, message })
-    expect(pg.one).not.toHaveBeenCalled()
-    expect(rows).toHaveLength(before)
+    const result = await rows(sql, params)
+    if (result.length > 1) throw new Error('Expected at most one row')
+    if (!result.length) return null
+    return map ? map(result[0]) : result[0]
   }
-
-  it("records what an answer costs now as the most it'll be charged, charging nothing yet", async () => {
-    const { pendingAnswer, submitter } = await submit()
-    expect(pendingAnswer).toEqual({
-      id: 1,
-      contractId: 'c1',
-      userId: 'u1',
-      text: 'Cherry',
-      createdTime: NOW,
-      maxCost: cost,
-      status: 'pending',
-    })
-    expect(submitter.id).toBe('u1')
-    // No wait: it stays until someone reviews it.
-    expect(pg.one.mock.calls[0][1]).toEqual(['c1', 'u1', 'Cherry', cost, null])
-  })
-
-  it("gives it the wait the market's creator set", async () => {
-    const { pendingAnswer } = await submit({ answerAutoApproveMs: 6 * HOUR_MS })
-    expect(pendingAnswer.autoApproveTime).toBe(NOW + 6 * HOUR_MS)
-    expect(pg.one.mock.calls[0][1][4]).toBe(6 * HOUR_MS)
-  })
-
-  it('refuses a resolved market, an unknown user, and a user who could not pay for it today', async () => {
-    await expectRefused(
-      submit({ isResolved: true }),
-      403,
-      'This market has already resolved'
-    )
-    mocked(getUser).mockResolvedValueOnce(null)
-    await expectRefused(submit(), 401, 'Your account was not found')
-    mocked(getUser).mockResolvedValueOnce(user('u1', { balance: cost - 1 }))
-    await expectRefused(submit(), 403, 'Insufficient balance, need M' + cost)
-  })
-
-  it('refuses a market that already has as many open answers as it can hold', async () => {
-    const full = (n: number) =>
-      Array.from({ length: n }, (_, i) => answer(`a${i}`))
-    await expectRefused(
-      submit({ answers: full(100) }),
-      403,
-      'Cannot add an answer: Maximum number (100) of open answers reached.'
-    )
-    // Resolved answers of an independent market don't count against it.
-    const answers = [...full(199), answer('done', 'YES')]
-    await submit({ answers, shouldAnswersSumToOne: false })
-    expect(rows).toHaveLength(1)
-  })
-
-  it("caps one user's queue on a market, counting only what is still pending there", async () => {
-    rows = [
-      ...Array.from({ length: MAX_PENDING_ANSWERS_PER_USER - 1 }, (_, i) =>
-        row(i + 1)
-      ),
-      row(10, { status: 'denied' }),
-      row(11, { user_id: 'someone-else' }),
-      row(12, { contract_id: 'another-market' }),
-    ]
-    await submit()
-    pg.one.mockClear()
-    await expectRefused(
-      submit({}, 'One more'),
-      403,
-      `You already have ${MAX_PENDING_ANSWERS_PER_USER} answers awaiting approval on this question. Wait for one to be reviewed, or withdraw one.`
-    )
-    // Somebody else still can.
-    await submit({}, 'Theirs', 'u2')
-  })
-
-  it('refuses the same answer twice from one user, whatever its case or spacing', async () => {
-    rows = [
-      row(1, { text: 'Cherry' }),
-      row(2, { text: 'Fig', status: 'denied' }),
-    ]
-    await expectRefused(
-      submit({}, '  cHERRY '),
-      400,
-      'You have already submitted this answer for approval.'
-    )
-    // Declined before is no bar, and nor is another user's.
-    await submit({}, 'Fig')
-    await submit({}, 'Cherry', 'u2')
-  })
-})
-
-describe('closePendingAnswer', () => {
-  it('closes a pending answer once', async () => {
-    rows = [row(1)]
-    expect(await closePendingAnswer(db, 1, 'failed', null, 'Why')).toBe(true)
-    expect(rows[0]).toMatchObject({
-      status: 'failed',
-      reviewer_id: null,
-      failure_reason: 'Why',
-    })
-    expect(await closePendingAnswer(db, 1, 'denied', 'creator')).toBe(false)
-    expect(rows[0].status).toBe('failed')
-  })
-})
-
-describe('get-pending-answers', () => {
-  beforeEach(() => {
-    rows = [
-      row(1, { user_id: 'u1' }),
-      row(2, { user_id: 'u2' }),
-      row(3, { user_id: 'u1', status: 'approved' }),
-      row(4, { user_id: 'u1', contract_id: 'another-market' }),
-    ]
-  })
-  const idsFor = async (uid: string, contractId = 'c1') =>
-    (await finish(await getPendingAnswers({ contractId }, auth(uid), req))).map(
-      (p) => p.id
-    )
-
-  it('shows the creator, a mod and an admin every pending answer on the market', async () => {
-    for (const reviewer of ['creator', 'mod', 'admin'])
-      expect(await idsFor(reviewer)).toEqual([1, 2])
-  })
-
-  it('shows anyone else only their own', async () => {
-    expect(await idsFor('u1')).toEqual([1])
-    expect(await idsFor('u2')).toEqual([2])
-    expect(await idsFor('u3')).toEqual([])
-  })
-
-  it("doesn't make the creator of one market a reviewer of another", async () => {
-    expect(await idsFor('creator', 'another-market')).toEqual([])
-    expect(await idsFor('u1', 'another-market')).toEqual([4])
-  })
-})
-
-describe('approve-pending-answer', () => {
-  beforeEach(() => {
-    rows = [row(1, { auto_approve_time: ts(NOW + HOUR_MS) })]
-  })
-  const approve = (uid: string, pendingAnswerId = 1) =>
-    approvePendingAnswer({ pendingAnswerId }, auth(uid), req)
-
-  it('adds the answer as its submitter, then tells them who approved it and what it cost', async () => {
-    const response = await approve('creator')
-    const [pendingAnswer, reviewerId] =
-      mocked(createApprovedAnswer).mock.calls[0]
-    expect(pendingAnswer).toEqual(convertPendingAnswer(rows[0]))
-    expect(reviewerId).toBe('creator')
-    expect(notifications()).toHaveLength(0)
-
-    expect(await finish(response)).toEqual({ newAnswerId: 'new-answer' })
-    const { continuation } = await mocked(createApprovedAnswer).mock.results[0]
-      .value
-    expect(continuation).toHaveBeenCalledTimes(1)
-    expect(notifications()).toEqual([
-      expect.objectContaining({
-        id: 'pending-answer-1-approved',
-        userId: 'u1',
-        reason: 'answer_approvals',
-        sourceType: 'answer',
-        sourceText: 'Answer 1',
-        sourceUserName: 'Casey',
-        sourceUserUsername: 'casey',
-        sourceContractId: 'c1',
-        sourceContractSlug: 'which-fruit',
-        data: { pendingAnswer: { status: 'approved', cost: 25 } },
-      }),
-    ])
-  })
-
-  it('lets a mod or an admin approve, under their own name', async () => {
-    await finish(await approve('mod'))
-    expect(mocked(createApprovedAnswer).mock.calls[0][1]).toBe('mod')
-    expect(notifications()[0].sourceUserName).toBe('Name of mod')
-    rows = [row(2)]
-    await finish(await approve('admin', 2))
-    expect(mocked(createApprovedAnswer).mock.calls[1][1]).toBe('admin')
-  })
-
-  it('refuses anyone else, its submitter included', async () => {
-    for (const uid of ['u1', 'u2'])
-      await expect(approve(uid)).rejects.toMatchObject({
-        code: 403,
-        message:
-          "Only the question's creator or a moderator can review its pending answers",
-      })
-    expect(createApprovedAnswer).not.toHaveBeenCalled()
-  })
-
-  it("refuses one that isn't there, or has been reviewed already", async () => {
-    await expect(approve('creator', 99)).rejects.toMatchObject({ code: 404 })
-    rows[0].status = 'withdrawn'
-    await expect(approve('creator')).rejects.toMatchObject({
-      code: 409,
-      message: 'This answer has already been reviewed',
-    })
-    expect(createApprovedAnswer).not.toHaveBeenCalled()
-  })
-
-  it("tells nobody when the answer couldn't be added, and leaves it pending", async () => {
-    mocked(createApprovedAnswer).mockRejectedValueOnce(
-      new APIError(403, 'Trading is closed')
-    )
-    await expect(approve('creator')).rejects.toMatchObject({
-      code: 403,
-      message: 'Trading is closed',
-    })
-    expect(notifications()).toHaveLength(0)
-    expect(rows[0].status).toBe('pending')
-  })
-})
-
-describe('cancel-pending-answer', () => {
-  beforeEach(() => {
-    rows = [row(1)]
-  })
-  const cancel = (uid: string, pendingAnswerId = 1) =>
-    cancelPendingAnswer({ pendingAnswerId }, auth(uid), req)
-
-  it('withdraws it for its submitter, who needs no standing and is told nothing', async () => {
-    // Even banned from editing markets, and even on a market that's gone.
-    mocked(throwIfBannedFromAction).mockRejectedValue(new APIError(403, 'No'))
-    mocked(getContract).mockResolvedValue(undefined)
-    expect(await finish(await cancel('u1'))).toEqual({ success: true })
-    expect(rows[0]).toMatchObject({ status: 'withdrawn', reviewer_id: 'u1' })
-    expect(throwIfBannedFromAction).not.toHaveBeenCalled()
-    expect(broadcastPendingAnswersChanged).toHaveBeenCalledWith('c1')
-    expect(notifications()).toHaveLength(0)
-  })
-
-  it('declines it for the creator or a mod, and tells its submitter who did', async () => {
-    expect(await finish(await cancel('creator'))).toEqual({ success: true })
-    expect(rows[0]).toMatchObject({ status: 'denied', reviewer_id: 'creator' })
-    expect(throwIfBannedFromAction).toHaveBeenCalledWith(
-      db,
-      'creator',
-      'updateMarket'
-    )
-    expect(broadcastPendingAnswersChanged).toHaveBeenCalledWith('c1')
-    expect(notifications()).toEqual([
-      expect.objectContaining({
-        id: 'pending-answer-1-denied',
-        userId: 'u1',
-        reason: 'answer_approvals',
-        sourceUserName: 'Casey',
-        data: { pendingAnswer: { status: 'denied' } },
-      }),
-    ])
-
-    rows = [row(2)]
-    await finish(await cancel('mod', 2))
-    expect(rows[0]).toMatchObject({ status: 'denied', reviewer_id: 'mod' })
-    expect(notifications()[1].sourceUserName).toBe('Name of mod')
-  })
-
-  it('changes nothing for a stranger, or for a reviewer banned from editing markets', async () => {
-    await expect(cancel('u2')).rejects.toMatchObject({ code: 403 })
-    mocked(throwIfBannedFromAction).mockRejectedValueOnce(
-      new APIError(403, 'You are banned from editing markets')
-    )
-    await expect(cancel('creator')).rejects.toMatchObject({
-      code: 403,
-      message: 'You are banned from editing markets',
-    })
-    expect(rows[0].status).toBe('pending')
-    expect(broadcastPendingAnswersChanged).not.toHaveBeenCalled()
-    expect(notifications()).toHaveLength(0)
-  })
-
-  it('refuses one already reviewed, to its submitter and its reviewers alike', async () => {
-    rows[0].status = 'approved'
-    for (const uid of ['u1', 'creator'])
-      await expect(cancel(uid)).rejects.toMatchObject({
-        code: 409,
-        message: 'This answer has already been reviewed',
-      })
-    await expect(cancel('creator', 99)).rejects.toMatchObject({ code: 404 })
-    expect(rows[0].status).toBe('approved')
-    expect(broadcastPendingAnswersChanged).not.toHaveBeenCalled()
-  })
-})
-
-describe('internal-approve-pending-answer', () => {
-  const secret = process.env.API_SECRET
-  beforeEach(() => {
-    process.env.API_SECRET = 'the-secret'
-    rows = [row(1, { auto_approve_time: ts(NOW - 60_000) })]
-  })
-  afterAll(() => {
-    if (secret === undefined) delete process.env.API_SECRET
-    else process.env.API_SECRET = secret
-  })
-  const autoApprove = (pendingAnswerId = 1, apiSecret = 'the-secret') =>
-    internalApprovePendingAnswer({ apiSecret, pendingAnswerId }, undefined, req)
-
-  it('does nothing without the API secret', async () => {
-    // Too long, too short, and the right length.
-    for (const wrong of ['the-secret-and-more', 'the-secre', 'the-secreT'])
-      await expect(autoApprove(1, wrong)).rejects.toMatchObject({
-        code: 403,
-        message: 'Invalid API secret.',
-      })
-    delete process.env.API_SECRET
-    await expect(autoApprove()).rejects.toMatchObject({ code: 500 })
-    expect(pg.oneOrNone).not.toHaveBeenCalled()
-    expect(createApprovedAnswer).not.toHaveBeenCalled()
-  })
-
-  it('approves one whose wait has run out, as nobody, and tells its submitter', async () => {
-    const response = await autoApprove()
-    const [pendingAnswer, reviewerId] =
-      mocked(createApprovedAnswer).mock.calls[0]
-    expect(pendingAnswer.id).toBe(1)
-    expect(reviewerId).toBeNull()
-
-    expect(await finish(response)).toEqual({ status: 'approved' })
-    const { continuation } = await mocked(createApprovedAnswer).mock.results[0]
-      .value
-    expect(continuation).toHaveBeenCalledTimes(1)
-    expect(notifications()).toEqual([
-      expect.objectContaining({
-        id: 'pending-answer-1-approved',
-        userId: 'u1',
-        reason: 'answer_approvals',
-        // Nobody reviewed it: shown as coming from the market's creator.
-        sourceUserName: 'Casey',
-        data: {
-          pendingAnswer: { status: 'approved', automatic: true, cost: 25 },
-        },
-      }),
-    ])
-  })
-
-  it("leaves alone one that isn't due, was never given a wait, or is already reviewed", async () => {
-    rows = [
-      row(1, { auto_approve_time: ts(NOW + 60_000) }),
-      row(2),
-      row(3, { auto_approve_time: ts(NOW - 60_000), status: 'denied' }),
-    ]
-    for (const id of [1, 2])
-      await expect(autoApprove(id)).rejects.toMatchObject({
-        code: 400,
-        message: 'This answer is not due for automatic approval',
-      })
-    expect(await finish(await autoApprove(3))).toEqual({ status: 'denied' })
-    await expect(autoApprove(99)).rejects.toMatchObject({ code: 404 })
-    expect(createApprovedAnswer).not.toHaveBeenCalled()
-  })
-
-  it("closes one that can't be added as things stand, and tells its submitter why", async () => {
-    mocked(createApprovedAnswer).mockRejectedValueOnce(
-      new APIError(403, 'Insufficient balance, need M25')
-    )
-    expect(await finish(await autoApprove())).toEqual({ status: 'failed' })
-    expect(rows[0]).toMatchObject({
-      status: 'failed',
-      reviewer_id: null,
-      failure_reason: 'Insufficient balance, need M25',
-    })
-    expect(broadcastPendingAnswersChanged).toHaveBeenCalledWith('c1')
-    expect(notifications()).toEqual([
-      expect.objectContaining({
-        id: 'pending-answer-1-failed',
-        userId: 'u1',
-        data: {
-          pendingAnswer: {
-            status: 'failed',
-            failureReason: 'Insufficient balance, need M25',
-          },
-        },
-      }),
-    ])
-  })
-
-  it('leaves one pending for the next run when the failure is ours', async () => {
-    for (const error of [
-      new APIError(503, 'High volume of requests'),
-      new APIError(500, '"Other" answer not found'),
-      new Error('Connection terminated due to connection timeout'),
-    ]) {
-      mocked(createApprovedAnswer).mockRejectedValueOnce(error)
-      await expect(autoApprove()).rejects.toBe(error)
-    }
-    expect(rows[0].status).toBe('pending')
-    expect(broadcastPendingAnswersChanged).not.toHaveBeenCalled()
-    expect(notifications()).toHaveLength(0)
-  })
-
-  it("reports a review that beat it, and doesn't call that a failure", async () => {
-    // The creator approved it while this waited for the market.
-    mocked(createApprovedAnswer).mockImplementationOnce(async () => {
-      rows[0].status = 'approved'
-      throw new APIError(409, 'This answer has already been reviewed')
-    })
-    expect(await finish(await autoApprove())).toEqual({ status: 'approved' })
-
-    // Withdrawn between the failed attempt and closing it.
-    rows = [row(2, { auto_approve_time: ts(NOW - 60_000) })]
-    mocked(createApprovedAnswer).mockImplementationOnce(async () => {
-      rows[0].status = 'withdrawn'
-      throw new APIError(403, 'Trading is closed')
-    })
-    expect(await finish(await autoApprove(2))).toEqual({ status: 'withdrawn' })
-    expect(rows[0].failure_reason).toBeUndefined()
-    expect(notifications()).toHaveLength(0)
-    expect(broadcastPendingAnswersChanged).not.toHaveBeenCalled()
-  })
-})
-
-describe('the auto-approve-pending-answers job', () => {
-  const env = { ...process.env }
-  // What the API answers for each pending answer id, or an error if it doesn't.
-  let replies: Record<number, { status: number; body: string } | Error>
-  const fetchMock = jest.fn(async (_address: unknown, init: RequestInit) => {
-    const { pendingAnswerId } = JSON.parse(init.body as string)
-    const reply = replies[pendingAnswerId] ?? {
-      status: 200,
-      body: '{"status":"approved"}',
-    }
-    if (reply instanceof Error) throw reply
-    return {
-      ok: reply.status === 200,
-      status: reply.status,
-      text: async () => reply.body,
-    }
-  })
-  const requested = () =>
-    fetchMock.mock.calls.map(
-      ([, init]) => JSON.parse(init.body as string).pendingAnswerId
-    )
-  const realFetch = global.fetch
-  const realNow = Date.now
-
-  beforeEach(() => {
-    replies = {}
-    global.fetch = fetchMock as unknown as typeof fetch
-    process.env.API_SECRET = 'the-secret'
-    process.env.NEXT_PUBLIC_API_URL = 'api.example.com'
-    Date.now = () => NOW
-    rows = [
-      // Due, longest overdue first.
-      row(1, { auto_approve_time: ts(NOW - 2 * HOUR_MS) }),
-      row(2, { auto_approve_time: ts(NOW - HOUR_MS) }),
-      row(3, { auto_approve_time: ts(NOW - 60_000) }),
-      // Not due, never due, already reviewed, and overdue so long the job
-      // has given up on it.
-      row(4, { auto_approve_time: ts(NOW + 60_000) }),
-      row(5),
-      row(6, { auto_approve_time: ts(NOW - HOUR_MS), status: 'denied' }),
-      row(7, {
-        auto_approve_time: ts(NOW - ANSWER_AUTO_APPROVE_GIVE_UP_MS - 1),
-      }),
-    ]
-  })
-  afterAll(() => {
-    global.fetch = realFetch
-    Date.now = realNow
-    process.env = env
-  })
-
-  it('asks the API to approve each pending answer whose wait has run out', async () => {
-    await autoApprovePendingAnswers()
-    expect(requested()).toEqual([1, 2, 3])
-    const [address, init] = fetchMock.mock.calls[0]
-    expect(String(address)).toBe(
-      'http://api.example.com/internal-approve-pending-answer'
-    )
-    expect(init.method).toBe('POST')
-    expect(JSON.parse(init.body as string)).toEqual({
-      apiSecret: 'the-secret',
-      pendingAnswerId: 1,
-    })
-  })
-
-  it('makes no request when nothing is due', async () => {
-    rows = rows.filter((r) => r.id > 3)
-    delete process.env.API_SECRET
-    await autoApprovePendingAnswers()
-    expect(fetchMock).not.toHaveBeenCalled()
-  })
-
-  it("goes on to the others when the API refuses one or doesn't answer", async () => {
-    replies[1] = { status: 500, body: '{"message":"Broken market"}' }
-    replies[2] = new Error('The operation was aborted due to timeout')
-    await autoApprovePendingAnswers()
-    expect(requested()).toEqual([1, 2, 3])
-  })
-
-  it('stops asking once the API has gone unanswered three times', async () => {
-    rows.push(
-      row(8, { auto_approve_time: ts(NOW - 30_000) }),
-      row(9, { auto_approve_time: ts(NOW - 20_000) })
-    )
-    for (const id of [1, 2, 3]) replies[id] = new Error('fetch failed')
-    await expect(autoApprovePendingAnswers()).rejects.toThrow(
-      'The API did not reply to 3 automatic approvals; leaving the rest for the next run'
-    )
-    expect(requested()).toEqual([1, 2, 3])
-  })
-
-  it('fails loudly without the API secret', async () => {
-    delete process.env.API_SECRET
-    await expect(autoApprovePendingAnswers()).rejects.toThrow(
-      'Missing internal API credentials'
-    )
-    expect(fetchMock).not.toHaveBeenCalled()
-  })
-
-  it('never has a deployed API add answers from a local run', async () => {
-    mockLocalDev = true
-    await autoApprovePendingAnswers()
-    expect(fetchMock).not.toHaveBeenCalled()
-
-    process.env.NEXT_PUBLIC_API_URL = 'localhost:8088'
-    await autoApprovePendingAnswers()
-    expect(requested()).toEqual([1, 2, 3])
-  })
-})
-
-describe('changing whether a market reviews new answers (update-market)', () => {
-  const update = (
-    fields: {
-      answersNeedApproval?: boolean
-      answerAutoApproveMs?: number | null
+  return {
+    oneOrNone,
+    one: async (sql: string, params?: unknown) => {
+      const row = await oneOrNone(sql, params)
+      if (!row) throw new Error('Expected a row')
+      return row
     },
-    uid = 'creator'
-  ) => updateMarket({ contractId: 'c1', ...fields }, auth(uid), req)
-  // The fields written to the contract, less the time of the edit.
-  const written = () => {
-    const { lastUpdatedTime, ...fields } = mocked(updateContract).mock
-      .calls[0][2] as Record<string, unknown>
-    expect(typeof lastUpdatedTime).toBe('number')
-    return fields
+    manyOrNone: rows,
+    map: async (sql: string, params: unknown, map: (row: Row) => unknown) =>
+      (await rows(sql, params)).map(map),
+    multi: async (sql: string, params: unknown) =>
+      (await dbClient.exec(pgp.as.format(sql, params))).map((r) => r.rows),
   }
-  const useContract = (fields: object) =>
-    mocked(getContract).mockResolvedValue({
-      ...contract,
-      ...fields,
-    } as CPMMMultiContract)
-
-  it('turns approval on, with a wait or without', async () => {
-    await update({ answersNeedApproval: true, answerAutoApproveMs: HOUR_MS })
-    expect(written()).toEqual({
-      answersNeedApproval: true,
-      answerAutoApproveMs: HOUR_MS,
-    })
-    mocked(updateContract).mockClear()
-    await update({ answersNeedApproval: true })
-    expect(written()).toEqual({ answersNeedApproval: true })
+}
+type Work = (tx: SupabaseTransaction) => Promise<unknown>
+const transaction = (first: Work | object, second?: Work) =>
+  db.transaction(async (tx) => {
+    const run = typeof first === 'function' ? first : second
+    if (!run) throw new Error('Expected transaction callback')
+    return run(clientFor(tx) as unknown as SupabaseTransaction)
   })
+const query = async (sql: string) => (await db.query<Row>(sql)).rows
+const req = {} as Request
+const auth = (uid: string, kind: 'jwt' | 'key' = 'jwt') =>
+  ({ uid, creds: { kind, data: kind === 'key' ? 'key' : {} } } as AuthedUser)
+const suggest = (text = 'Cherry', expectedCost = 25, uid = 'u') =>
+  suggestAnswer({ contractId: 'c', text, expectedCost }, auth(uid), req)
+const approve = (reviewer = auth('creator'), pendingAnswerId = 1) =>
+  approvePendingAnswer({ pendingAnswerId }, reviewer, req)
+const cancel = (actor: AuthedUser, pendingAnswerId = 1) =>
+  cancelPendingAnswer({ pendingAnswerId }, actor, req)
+const list = (viewer: AuthedUser) =>
+  getPendingAnswers({ contractId: 'c' }, viewer, req)
 
-  it('changes the wait of a market that already reviews answers, or removes it', async () => {
-    await update({ answerAutoApproveMs: 6 * HOUR_MS })
-    expect(written()).toEqual({ answerAutoApproveMs: 6 * HOUR_MS })
-    mocked(updateContract).mockClear()
-    // Null: no automatic approval. The field is deleted, not stored as null.
-    await update({ answerAutoApproveMs: null })
-    expect(written()).toEqual({ answerAutoApproveMs: expect.any(Function) })
-  })
-
-  it('drops the wait when approval is turned off', async () => {
-    useContract({ answerAutoApproveMs: HOUR_MS })
-    await update({ answersNeedApproval: false })
-    expect(written()).toEqual({
-      answersNeedApproval: false,
-      answerAutoApproveMs: expect.any(Function),
-    })
-  })
-
-  it('refuses a wait where answers are not held for approval', async () => {
-    useContract({ answersNeedApproval: false })
-    for (const fields of [
-      { answerAutoApproveMs: HOUR_MS },
-      { answersNeedApproval: false, answerAutoApproveMs: HOUR_MS },
-    ])
-      await expect(update(fields)).rejects.toMatchObject({
-        code: 400,
-        message:
-          'Answers are only approved automatically where they need approval',
-      })
-    expect(updateContract).not.toHaveBeenCalled()
-  })
-
-  it('refuses a market with no answers to add', async () => {
-    useContract({ outcomeType: 'BINARY', mechanism: 'cpmm-1' })
-    for (const fields of [
-      { answersNeedApproval: true },
-      { answerAutoApproveMs: null },
-    ])
-      await expect(update(fields)).rejects.toMatchObject({
-        code: 400,
-        message: 'Only multiple choice markets can hold answers for approval',
-      })
-    expect(updateContract).not.toHaveBeenCalled()
-  })
-
-  it("is the creator's to change, or a mod's", async () => {
-    await expect(
-      update({ answersNeedApproval: false }, 'u1')
-    ).rejects.toMatchObject({ code: 403 })
-    expect(updateContract).not.toHaveBeenCalled()
-    await update({ answersNeedApproval: false }, 'mod')
-    expect(updateContract).toHaveBeenCalledTimes(1)
-  })
+beforeAll(async () => {
+  db = new PGlite({ parsers: { 1700: parseFloat, 20: Number } })
+  jest.mocked(createSupabaseDirectClient).mockReturnValue({
+    ...clientFor(db),
+    tx: transaction,
+  } as unknown as ReturnType<typeof createSupabaseDirectClient>)
+  await db.exec(`
+    create table contracts (
+      id text primary key, data jsonb not null, creator_id text, close_time timestamptz,
+      deleted boolean default false, resolution text, resolution_time timestamptz,
+      importance_score numeric, home_page_score_adjustment numeric,
+      home_page_score_adjustment_expires_at timestamptz, freshness_score numeric,
+      conversion_score numeric, view_count bigint, boosted boolean,
+      daily_score numeric, token text default 'MANA'
+    );
+    create table users (
+      id text primary key, data jsonb default '{}', balance numeric, total_deposits numeric,
+      name text, username text, created_time timestamptz default now()
+    );
+    create table private_users (id text primary key, data jsonb);
+    create table user_bans (user_id text, ban_type text, ended_at timestamptz, end_time timestamptz);
+    create table system_trading_status (token text, status boolean);
+    create table answers (
+      id text primary key, index int, contract_id text, user_id text, text text, color text,
+      pool_yes numeric, pool_no numeric, p numeric, prob numeric, total_liquidity numeric,
+      subsidy_pool numeric, created_time timestamptz, is_other boolean default false,
+      resolution text, resolution_time timestamptz, resolution_probability numeric, resolver_id text,
+      prob_change_day numeric, prob_change_week numeric, prob_change_month numeric,
+      image_url text, short_text text, midpoint numeric, volume numeric
+    );
+    create table contract_bets (contract_id text, is_filled boolean, is_cancelled boolean);
+    create table user_contract_metrics (contract_id text);
+    create table contract_liquidity (contract_id text, liquidity_id text, data jsonb);
+    create table txns (
+      id text primary key default gen_random_uuid()::text, created_time timestamptz default now(),
+      amount numeric, token text, category text, from_id text, to_id text,
+      from_type text, to_type text, data jsonb
+    );
+  `)
+  await db.exec(
+    readFileSync(
+      join(
+        __dirname,
+        '../../supabase/migrations/2026121501_pending_answers.sql'
+      ),
+      'utf8'
+    )
+  )
+})
+afterAll(async () => {
+  await db.close()
 })
 
-describe('the notifications about a pending answer', () => {
-  const pendingAnswer: PendingAnswer = {
-    id: 5,
-    contractId: 'c1',
-    userId: 'u1',
-    text: 'Cherry',
-    createdTime: NOW,
-    maxCost: 25,
-    autoApproveTime: NOW + HOUR_MS,
-    status: 'pending',
-  }
+beforeEach(async () => {
+  jest.clearAllMocks()
+  await db.exec(`
+    truncate pending_answers, contracts, users, private_users, user_bans, answers,
+      system_trading_status, txns, contract_liquidity restart identity;
+    insert into users (id, name, username, balance, total_deposits)
+      select id, id, id, 500, 500 from unnest(array['u','creator','mod','admin','other']) id;
+    insert into private_users select id, jsonb_build_object(
+      'id', id, 'blockedUserIds', '[]'::jsonb, 'blockedByUserIds', '[]'::jsonb,
+      'notificationPreferences', '{"answer_approvals":[],"all_answers_on_my_markets":[]}'::jsonb
+    ) from users;
+    insert into system_trading_status values ('MANA', true);
+    insert into contracts (id, creator_id, data) values ('c', 'creator', '{
+      "id":"c","creatorId":"creator","creatorName":"Creator","creatorUsername":"creator",
+      "slug":"fruit","question":"Which fruit?","mechanism":"cpmm-multi-2",
+      "outcomeType":"MULTIPLE_CHOICE","answers":[],"totalLiquidity":100,
+      "addAnswersMode":"ANYONE","answersNeedApproval":true,"shouldAnswersSumToOne":false
+    }');
+    insert into answers (id, index, contract_id, text, prob, pool_yes, pool_no)
+      values ('a',0,'c','Apple',0.5,50,50), ('b',1,'c','Banana',0.5,50,50);
+  `)
+})
 
-  it('tell the creator one is waiting, and when it will be approved without them', async () => {
-    await createPendingAnswerNotification(contract, user('u1'), pendingAnswer)
-    const expected: Partial<Notification> = {
-      id: 'pending-answer-5',
+const expectMoney = async (
+  balance: number,
+  held: number,
+  pools: number,
+  refunds = 0
+) => {
+  const [row] = await query(`
+    select balance, total_deposits,
+      (select coalesce(sum(amount),0) from pending_answers where status = 'pending') as held,
+      (select sum(prob * pool_yes + (1-prob) * pool_no) from answers) as pools,
+      (select count(*) from txns where category = 'ANSWER_HOLD') as holds,
+      (select count(*) from txns where category = 'ANSWER_REFUND') as refunds
+    from users where id = 'u'
+  `)
+  expect(row).toEqual({
+    balance,
+    total_deposits: balance,
+    held,
+    pools,
+    holds: 1,
+    refunds,
+  })
+  expect(Number(row.balance) + Number(row.held) + Number(row.pools)).toBe(600)
+}
+
+it('conserves mana from submission through independent approval and forbids author rewrites', async () => {
+  const submission = await suggest()
+  if (!('result' in submission)) throw new Error('Expected suggestion')
+  const { pendingAnswer } = submission.result
+  expect(pendingAnswer.expiresTime - pendingAnswer.createdTime).toBe(
+    PENDING_ANSWER_HOLD_MS
+  )
+  await expectMoney(475, 25, 100)
+  expect(
+    await query('select amount, from_id, to_id, token, data from txns')
+  ).toEqual([
+    { amount: 25, from_id: 'u', to_id: 'c', token: 'M$', data: { data: {} } },
+  ])
+  expect(insertNotificationToSupabase).not.toHaveBeenCalled()
+  await submission.continue()
+  expect(insertNotificationToSupabase).toHaveBeenCalledWith(
+    expect.objectContaining({
+      id: 'pending-answer-1',
+      reason: 'answer_approvals',
       userId: 'creator',
-      reason: 'all_answers_on_my_markets',
-      sourceId: '5',
-      sourceType: 'answer',
-      sourceUpdateType: 'created',
-      sourceContractId: 'c1',
-      sourceUserName: 'Name of u1',
-      sourceUserUsername: 'u1',
-      sourceUserAvatarUrl: 'u1.png',
-      sourceText: 'Cherry',
-      sourceContractTitle: 'Which fruit?',
-      sourceContractCreatorUsername: 'casey',
-      sourceContractSlug: 'which-fruit',
-      data: {
-        pendingAnswer: { status: 'pending', autoApproveTime: NOW + HOUR_MS },
-      },
-    }
-    expect(notifications()).toEqual([expect.objectContaining(expected)])
-    // The phone gets it too, where the creator has asked for that.
-    const [[creator, pushed, title, body]] = mocked(createPushNotifications)
-      .mock.calls[0][0]
-    expect([creator.id, pushed.id, title, body]).toEqual([
-      'creator',
-      'pending-answer-5',
-      'Name of u1 submitted an answer for your approval',
-      'Cherry',
-    ])
-  })
-
-  it("respect the creator's choice not to hear about answers, and who they've blocked", async () => {
-    mocked(getPrivateUser).mockResolvedValueOnce(
-      privateUser('creator', { all_answers_on_my_markets: [] })
-    )
-    await createPendingAnswerNotification(contract, user('u1'), pendingAnswer)
-    mocked(getPrivateUser).mockResolvedValueOnce({
-      ...privateUser('creator'),
-      blockedUserIds: ['u1'],
-    } as PrivateUser)
-    await createPendingAnswerNotification(contract, user('u1'), pendingAnswer)
-    expect(notifications()).toHaveLength(0)
-  })
-
-  it("tell the submitter what became of it, unless they've turned that off", async () => {
-    await createPendingAnswerReviewedNotification(
-      contract,
-      pendingAnswer,
-      user('mod'),
-      { status: 'approved', cost: 25 }
-    )
-    await createPendingAnswerReviewedNotification(
-      contract,
-      pendingAnswer,
-      undefined,
-      { status: 'failed', failureReason: 'Trading is closed' }
-    )
-    expect(notifications()).toEqual([
-      expect.objectContaining({
-        id: 'pending-answer-5-approved',
-        userId: 'u1',
-        reason: 'answer_approvals',
-        sourceUpdateType: 'updated',
-        sourceUserName: 'Name of mod',
-        sourceText: 'Cherry',
-        data: { pendingAnswer: { status: 'approved', cost: 25 } },
+    }),
+    expect.anything()
+  )
+  const response = await approve()
+  if (!('result' in response)) throw new Error('Expected approval')
+  const answerId = response.result.newAnswerId
+  await response.continue()
+  await expectMoney(475, 0, 125)
+  expect(await query('select data from contract_liquidity')).toEqual([
+    {
+      data: expect.objectContaining({
+        amount: 25,
+        fundedByAnswerHold: true,
+        answerId,
+        userId: 'u',
       }),
+    },
+  ])
+  expect(
+    await query('select text, user_id from answers where index = 2')
+  ).toEqual([{ text: 'Cherry', user_id: 'u' }])
+  expect(
+    await query("select data->'totalLiquidity' as total from contracts")
+  ).toEqual([{ total: 125 }])
+  expect(broadcastUpdatedUser).toHaveBeenCalledTimes(1)
+  await expect(approve()).rejects.toMatchObject({ code: 409 })
+  await expect(cancel(auth('u'))).rejects.toMatchObject({ code: 409 })
+  await expectMoney(475, 0, 125)
+  const edit = editanswercpmm as unknown as (
+    req: Request,
+    user: AuthedUser
+  ) => Promise<unknown>
+  const change = (fields: object) =>
+    edit(
+      { body: { contractId: 'c', answerId, ...fields } } as Request,
+      auth('u')
+    )
+  await expect(change({ text: 'Different' })).rejects.toMatchObject({
+    code: 403,
+  })
+  await change({ color: '#abcdef' })
+})
+
+it('credits a banned submitter exactly once, even during a trading halt', async () => {
+  await suggest()
+  await db.exec(
+    `insert into user_bans values ('u', 'posting'); update system_trading_status set status = false;`
+  )
+  await expect(approve()).rejects.toMatchObject({ code: 403 })
+  await expectMoney(475, 25, 100)
+  await cancel(auth('u'))
+  await expectMoney(500, 0, 100, 1)
+  const retry = await transaction((tx: SupabaseTransaction) =>
+    refundPendingAnswer(tx, { contractId: 'c', pendingAnswerId: 1 }, () => ({
+      status: 'withdrawn',
+      actorId: 'u',
+    }))
+  )
+  expect(retry).toBeNull()
+  expect(
+    await query(`select p.status, t.amount, t.from_id, t.to_id from pending_answers p
+    join txns t on t.id = p.refund_txn_id`)
+  ).toEqual([{ status: 'withdrawn', amount: 25, from_id: 'c', to_id: 'u' }])
+  await expectMoney(500, 0, 100, 1)
+  expect(insertNotificationToSupabase).not.toHaveBeenCalled()
+})
+
+it('requires the locked price and an explicit suggestion when review is on', async () => {
+  const direct = () =>
+    createAnswerCPMM({ contractId: 'c', text: 'Cherry' }, auth('u'), req)
+  await expect(direct()).rejects.toMatchObject({ code: 409 })
+  await expect(suggest('Cherry', 100)).rejects.toMatchObject({
+    code: 409,
+    message: expect.stringContaining('M25'),
+  })
+  await expect(suggest('Cherry', 25, 'creator')).rejects.toMatchObject({
+    code: 409,
+  })
+  await updateMarket(
+    { contractId: 'c', answersNeedApproval: false },
+    auth('creator'),
+    req
+  )
+  expect(
+    await query("select data->'answersNeedApproval' as review from contracts")
+  ).toEqual([{ review: false }])
+  await expect(suggest()).rejects.toMatchObject({ code: 409 })
+  expect(await query('select id from txns')).toEqual([])
+  expect(broadcastUpdatedUser).not.toHaveBeenCalled()
+  await direct()
+  expect(await query("select balance from users where id = 'u'")).toEqual([
+    { balance: 475 },
+  ])
+})
+
+it('refuses unsupported review settings, including a linked market without Other', async () => {
+  const enable = (addAnswersMode?: 'ONLY_CREATOR' | 'ANYONE') =>
+    updateMarket(
+      { contractId: 'c', addAnswersMode, answersNeedApproval: true },
+      auth('creator'),
+      req
+    )
+  await expect(enable('ONLY_CREATOR')).rejects.toMatchObject({ code: 400 })
+  await db.exec(
+    `update contracts set data = data || '{"addAnswersMode":"DISABLED"}'`
+  )
+  await expect(enable()).rejects.toMatchObject({ code: 400 })
+  await db.exec(
+    `update contracts set data = data || '{"shouldAnswersSumToOne":true}'`
+  )
+  await expect(enable('ANYONE')).rejects.toMatchObject({ code: 400 })
+  await db.exec(
+    `update contracts set data = data || '{"addAnswersMode":"ANYONE"}'`
+  )
+  await expect(suggest()).rejects.toMatchObject({
+    code: 403,
+    message: expect.stringContaining('Other'),
+  })
+  await db.exec("update answers set is_other = true where id = 'b'")
+  await enable('ANYONE')
+})
+
+it('refuses a creator block, bans, a trading halt and insufficient funds without charging', async () => {
+  await db.exec(
+    `update private_users set data = data || '{"blockedUserIds":["u"]}' where id = 'creator'`
+  )
+  await expect(suggest()).rejects.toMatchObject({ code: 403 })
+  await db.exec(`update private_users set data = data || '{"blockedUserIds":[]}' where id = 'creator';
+    insert into user_bans values ('u','trading')`)
+  await expect(suggest()).rejects.toMatchObject({ code: 403 })
+  await db.exec(
+    'delete from user_bans; update system_trading_status set status = false'
+  )
+  await expect(suggest()).rejects.toMatchObject({ code: 403 })
+  await db.exec(
+    "update system_trading_status set status = true; update users set balance = 0 where id = 'u'"
+  )
+  await expect(suggest()).rejects.toMatchObject({ code: 403 })
+  expect(await query('select * from txns')).toHaveLength(0)
+})
+
+it('rejects a normalized duplicate and sixth pending submission without extra holds', async () => {
+  await suggest()
+  await expect(suggest('  cHeRry ')).rejects.toMatchObject({
+    code: 409,
+    message: expect.stringContaining('already submitted'),
+  })
+  for (const text of ['D', 'E', 'F', 'G']) await suggest(text)
+  await expect(suggest('H')).rejects.toMatchObject({ code: 403 })
+  expect(await query('select * from txns')).toHaveLength(5)
+  await cancel(auth('u'))
+  await suggest('Cherry')
+  expect(await list(auth('u'))).toHaveLength(5)
+})
+
+it('limits listings and decisions to reviewers, withholding staff powers from keys', async () => {
+  await suggest()
+  await suggest('Pear', 25, 'other')
+  await expect(list(auth('u'))).resolves.toMatchObject([{ text: 'Cherry' }])
+  for (const viewer of [auth('creator'), auth('mod'), auth('admin')])
+    expect(await list(viewer)).toHaveLength(2)
+  for (const viewer of [
+    auth('admin', 'key'),
+    auth('mod', 'key'),
+    auth('other'),
+  ]) {
+    expect(await list(viewer)).not.toContainEqual(
+      expect.objectContaining({ text: 'Cherry' })
+    )
+    await expect(approve(viewer)).rejects.toMatchObject({ code: 403 })
+    await expect(cancel(viewer)).rejects.toMatchObject({ code: 403 })
+  }
+  await db.exec("insert into user_bans values ('creator','marketControl')")
+  await expect(cancel(auth('creator'))).rejects.toMatchObject({ code: 403 })
+  await expect(approve()).rejects.toMatchObject({ code: 403 })
+  const denied = await cancel(auth('mod'))
+  if (!('result' in denied)) throw new Error('Expected a decline')
+  await denied.continue()
+  expect(insertNotificationToSupabase).toHaveBeenCalledWith(
+    expect.objectContaining({
+      id: 'pending-answer-1-denied',
+      userId: 'u',
+      reason: 'answer_approvals',
+      data: { pendingAnswer: { status: 'denied', amount: 25 } },
+    }),
+    expect.anything()
+  )
+  expect(await query("select balance from users where id = 'u'")).toEqual([
+    { balance: 500 },
+  ])
+})
+
+it('treats a moderator cancelling their own submission as a withdrawal', async () => {
+  await suggest('Pear', 25, 'mod')
+  await cancel(auth('mod'))
+  expect(await query('select status from pending_answers')).toEqual([
+    { status: 'withdrawn' },
+  ])
+  expect(insertNotificationToSupabase).not.toHaveBeenCalled()
+})
+
+it('rolls back the answer, LP and total liquidity if the final conditional update fails', async () => {
+  await suggest()
+  await db.exec(`
+    create function skip_approval() returns trigger language plpgsql as $$begin return null; end$$;
+    create trigger skip_approval before update on pending_answers
+      for each row when (new.status = 'approved') execute function skip_approval();
+  `)
+  try {
+    await expect(approve()).rejects.toMatchObject({ code: 409 })
+    await expectMoney(475, 25, 100)
+    expect(await query('select * from contract_liquidity')).toEqual([])
+    expect(
+      await query("select data->'totalLiquidity' as total from contracts")
+    ).toEqual([{ total: 100 }])
+    expect(broadcastPendingAnswersChanged).toHaveBeenCalledTimes(1)
+  } finally {
+    await db.exec(
+      'drop trigger skip_approval on pending_answers; drop function skip_approval()'
+    )
+  }
+})
+
+it('funds a cheaper current tier with the full M100 hold and no available balance', async () => {
+  await db.exec(`update users set balance = 100, total_deposits = 100 where id = 'u';
+    update contracts set data = data || '{"totalLiquidity":1000}'`)
+  await suggest('Cherry', 100)
+  await expect(suggest('CHERRY', 100)).rejects.toMatchObject({ code: 409 })
+  await db.exec(`update contracts set data = data || '{"totalLiquidity":100}'`)
+  await approve()
+  expect(
+    await query("select balance, total_deposits from users where id = 'u'")
+  ).toEqual([{ balance: 0, total_deposits: 0 }])
+  expect(
+    await query('select pool_yes, pool_no from answers where index = 2')
+  ).toEqual([{ pool_yes: 100, pool_no: 100 }])
+  expect(
+    await query("select data->'amount' as amount from contract_liquidity")
+  ).toEqual([{ amount: 100 }])
+})
+
+it('does not refund an open market that closed and reopened before the sweep', async () => {
+  await suggest()
+  await db.exec('update contracts set close_time = now()')
+  await expect(approve()).rejects.toMatchObject({ code: 403 })
+  await db.exec('update contracts set close_time = null')
+  await refundPendingAnswers()
+  await expectMoney(475, 25, 100)
+  await approve()
+  await expectMoney(475, 0, 125)
+})
+
+it('holds through a trading halt and approves after review is turned off', async () => {
+  await suggest()
+  await db.exec('update system_trading_status set status = false')
+  await expect(approve()).rejects.toMatchObject({ code: 403 })
+  await expectMoney(475, 25, 100)
+  await db.exec(`update system_trading_status set status = true;
+    update contracts set data = data || '{"answersNeedApproval":false,"totalLiquidity":1000}';
+    update users set balance = 0 where id = 'u'`)
+  await approve()
+  expect(await query("select balance from users where id = 'u'")).toEqual([
+    { balance: 0 },
+  ])
+  expect(
+    await query('select pool_yes, pool_no from answers where index = 2')
+  ).toEqual([{ pool_yes: 25, pool_no: 25 }])
+})
+
+it.each([
+  ['update contracts set close_time = now()', 'cancelled', 'market_closed'],
+  ['update contracts set deleted = true', 'cancelled', 'market_deleted'],
+  [
+    'update contracts set resolution_time = now()',
+    'cancelled',
+    'market_resolved',
+  ],
+  ["update contracts set resolution = 'YES'", 'cancelled', 'market_resolved'],
+  [
+    `update pending_answers set created_time = now() - interval '30 days', expires_time = now() - interval '23 days'`,
+    'expired',
+    'expired',
+  ],
+])(
+  'sweeps overdue holds exactly once after %s',
+  async (sql, status, refund_reason) => {
+    await suggest()
+    await db.exec(sql)
+    await expect(approve()).rejects.toMatchObject({
+      code: status === 'expired' ? 409 : 403,
+    })
+    await db.exec('update system_trading_status set status = false')
+    await refundPendingAnswers()
+    await refundPendingAnswers()
+    await expectMoney(500, 0, 100, 1)
+    expect(
+      await query('select status, refund_reason from pending_answers')
+    ).toEqual([{ status, refund_reason }])
+    expect(insertNotificationToSupabase).toHaveBeenCalledTimes(1)
+    expect(insertNotificationToSupabase).toHaveBeenCalledWith(
       expect.objectContaining({
-        id: 'pending-answer-5-failed',
-        userId: 'u1',
-        sourceUserName: 'Casey',
-        sourceUserUsername: 'casey',
-        sourceUserAvatarUrl: 'casey.png',
+        userId: 'u',
         data: {
-          pendingAnswer: {
-            status: 'failed',
-            failureReason: 'Trading is closed',
-          },
+          pendingAnswer: { status, refundReason: refund_reason, amount: 25 },
         },
       }),
-    ])
+      expect.anything()
+    )
+    expect(broadcastUpdatedUser).toHaveBeenCalledTimes(1)
+  }
+)
 
-    mocked(insertNotificationToSupabase).mockClear()
-    mocked(getPrivateUser).mockResolvedValueOnce(
-      privateUser('u1', { answer_approvals: [] })
-    )
-    await createPendingAnswerReviewedNotification(
-      contract,
-      pendingAnswer,
-      user('creator'),
-      { status: 'denied' }
-    )
-    mocked(getPrivateUser).mockResolvedValueOnce(
-      privateUser('u1', { opt_out_all: ['browser'] })
-    )
-    await createPendingAnswerReviewedNotification(
-      contract,
-      pendingAnswer,
-      user('creator'),
-      { status: 'denied' }
-    )
-    expect(notifications()).toHaveLength(0)
-  })
+it('skips a failed refund, rolls back its credit, then retries it on the next sweep', async () => {
+  await suggest()
+  await suggest('Pear', 25, 'other')
+  await db.exec(`update contracts set close_time = now();
+    alter table txns add constraint fail_one check (category <> 'ANSWER_REFUND' or to_id <> 'u')`)
+  try {
+    await refundPendingAnswers()
+    expect(
+      await query('select status from pending_answers order by id')
+    ).toEqual([{ status: 'pending' }, { status: 'cancelled' }])
+    expect(await query("select balance from users where id = 'u'")).toEqual([
+      { balance: 475 },
+    ])
+  } finally {
+    await db.exec('alter table txns drop constraint fail_one')
+  }
+  await refundPendingAnswers()
+  expect(await query("select balance from users where id = 'u'")).toEqual([
+    { balance: 500 },
+  ])
 })

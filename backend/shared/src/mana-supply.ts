@@ -218,9 +218,9 @@ const readManaSupply = async (pg: SupabaseDirectClient) => {
 // What the pools of open markets hold, and the pending liquidity not yet in
 // them: binary markets' pools and pending, open answers' pools and pending
 // (a resolved answer of an independent market has paid out), and a multiple
-// choice market's own pending, not yet in any answer's pool. Deleted markets
-// hold nothing. One statement, so a drizzle that moves pending into an
-// answer's pool meanwhile is counted once, on one side.
+// choice market's pending subsidy. Count every pending answer hold, even on
+// a deleted market, until it becomes pool liquidity or is refunded. One
+// statement sees a hold or the resulting pool, never both.
 const getAMMLiquidity = async (pg: SupabaseDirectClient) => {
   const totals = await pg.manyOrNone<{ sum: number; token: 'MANA' | 'CASH' }>(
     `with binary_pools as (
@@ -251,6 +251,8 @@ const getAMMLiquidity = async (pg: SupabaseDirectClient) => {
       select * from binary_pools
       union all select * from answer_pools
       union all select * from market_pending
+      union all select 'MANA' as token, amount as value
+        from pending_answers where status = 'pending'
     ) held
     group by token`,
     []

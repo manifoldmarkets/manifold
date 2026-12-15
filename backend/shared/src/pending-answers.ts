@@ -1,55 +1,46 @@
 import { getMaximumAnswers } from 'common/answer'
 import { APIError } from 'common/api/utils'
-import { CPMMMultiContract } from 'common/contract'
+import { isMultiCpmm } from 'common/contract'
 import {
+  AnswerCancellationReason,
+  answerNeedsApproval,
   MAX_PENDING_ANSWERS_PER_USER,
   PendingAnswer,
   PendingAnswerStatus,
 } from 'common/pending-answer'
-import { tsToMillis } from 'common/supabase/utils'
+import { Row, tsToMillis } from 'common/supabase/utils'
 import { getAnswerCostFromLiquidity } from 'common/tier'
-import { removeUndefinedProps } from 'common/util/object'
-import { SupabaseDirectClient } from 'shared/supabase/init'
-import { getUser } from 'shared/utils'
+import { userIsBlocked } from 'common/user-notification-preferences'
+import { SupabaseDirectClient, SupabaseTransaction } from 'shared/supabase/init'
+import { incrementBalance } from 'shared/supabase/users'
+import { insertTxn } from 'shared/txn/run-txn'
+import { getContract, getPrivateUser, getUser } from 'shared/utils'
 
-export type PendingAnswerRow = {
-  id: number
-  contract_id: string
-  user_id: string
-  text: string
-  created_time: string
-  max_cost: number
-  auto_approve_time: string | null
-  status: PendingAnswerStatus
-}
+type PendingAnswerRow = Row<'pending_answers'>
 
-export const convertPendingAnswer = (row: PendingAnswerRow): PendingAnswer =>
-  removeUndefinedProps({
-    id: row.id,
-    contractId: row.contract_id,
-    userId: row.user_id,
-    text: row.text,
-    createdTime: tsToMillis(row.created_time),
-    maxCost: row.max_cost,
-    autoApproveTime: row.auto_approve_time
-      ? tsToMillis(row.auto_approve_time)
-      : undefined,
-    status: row.status,
-  })
+const convertPendingAnswer = (row: PendingAnswerRow): PendingAnswer => ({
+  id: row.id,
+  contractId: row.contract_id,
+  userId: row.user_id,
+  text: row.text,
+  amount: row.amount,
+  createdTime: tsToMillis(row.created_time),
+  expiresTime: tsToMillis(row.expires_time),
+  status: row.status as PendingAnswerStatus,
+})
 
-export const getPendingAnswer = async (
+export const getPendingAnswerRoute = async (
   pg: SupabaseDirectClient,
   pendingAnswerId: number
 ) => {
-  const row = await pg.oneOrNone<PendingAnswerRow>(
-    `select * from pending_answers where id = $1`,
+  const row = await pg.oneOrNone<{ contract_id: string; user_id: string }>(
+    `select contract_id, user_id from pending_answers where id = $1`,
     [pendingAnswerId]
   )
-  return row ? convertPendingAnswer(row) : null
+  if (!row) throw new APIError(404, 'Pending answer not found')
+  return { contractId: row.contract_id, userId: row.user_id, pendingAnswerId }
 }
 
-// The answers still awaiting approval on a market, oldest first: all of them
-// for someone who can review them, otherwise only the user's own.
 export const getPendingAnswers = async (
   pg: SupabaseDirectClient,
   contractId: string,
@@ -58,94 +49,269 @@ export const getPendingAnswers = async (
 ) =>
   await pg.map(
     `select * from pending_answers
-     where contract_id = $1
-       and status = 'pending'
+     where contract_id = $1 and status = 'pending'
        and ($3 or user_id = $2)
      order by created_time, id`,
     [contractId, userId, canReview],
     convertPendingAnswer
   )
 
-// Holds an answer for the market creator's approval instead of adding it.
-// Nothing is charged here: the submitter pays when it's approved, and then no
-// more than an answer costs now.
+// All writers take this lock first, including the scheduler. Read the market
+// again after any wait, so the settings and answers are from the same market.
+export const lockAnswerContract = async (
+  tx: SupabaseTransaction,
+  contractId: string
+) => {
+  const row = await tx.oneOrNone<{
+    creator_id: string
+    deleted: boolean
+    resolved: boolean
+  }>(
+    `select creator_id, deleted, resolution is not null or resolution_time is not null as resolved
+     from contracts where id = $1 for update`,
+    [contractId]
+  )
+  if (!row) throw new APIError(404, 'Contract not found')
+  return row
+}
+
+export const lockPendingAnswer = async (
+  tx: SupabaseTransaction,
+  contractId: string,
+  pendingAnswerId: number
+) => {
+  const row = await tx.oneOrNone<
+    PendingAnswerRow & { expired: boolean; closed: boolean }
+  >(
+    `select p.*, p.expires_time <= clock_timestamp() as expired,
+       coalesce(c.close_time <= clock_timestamp(), false) as closed
+     from pending_answers p join contracts c on c.id = p.contract_id
+     where p.id = $1 and p.contract_id = $2 and p.status = 'pending'
+     for update of p`,
+    [pendingAnswerId, contractId]
+  )
+  if (!row) return null
+  return {
+    answer: convertPendingAnswer(row),
+    expired: row.expired,
+    closed: row.closed,
+  }
+}
+
+export const checkAnswerTrading = async (
+  tx: SupabaseTransaction,
+  token: string
+) => {
+  const trading = await tx.oneOrNone<{ status: boolean }>(
+    `select status from system_trading_status where token = $1`,
+    [token]
+  )
+  if (!trading?.status)
+    throw new APIError(403, `Trading with ${token} is currently disabled.`)
+}
+
+export const checkAnswerMarketOpen = async (
+  tx: SupabaseTransaction,
+  contractId: string
+) => {
+  const { closed } = await tx.one<{ closed: boolean | null }>(
+    `select close_time <= clock_timestamp() as closed from contracts where id = $1`,
+    [contractId]
+  )
+  if (closed) throw new APIError(403, 'Trading is closed')
+}
+
 export const submitPendingAnswer = async (
-  pg: SupabaseDirectClient,
-  contract: CPMMMultiContract,
-  text: string,
+  tx: SupabaseTransaction,
+  {
+    contractId,
+    text,
+    expectedCost,
+  }: { contractId: string; text: string; expectedCost: number },
   userId: string
 ) => {
-  if (contract.isResolved)
-    throw new APIError(403, 'This market has already resolved')
+  const locked = await lockAnswerContract(tx, contractId)
+  const contract = await getContract(tx, contractId)
+  if (!contract) throw new APIError(404, 'Contract not found')
+  if (
+    contract.token !== 'MANA' ||
+    !isMultiCpmm(contract) ||
+    contract.outcomeType !== 'MULTIPLE_CHOICE'
+  )
+    throw new APIError(
+      403,
+      'Only multiple choice mana questions can accept suggestions'
+    )
+  if (locked.deleted || locked.resolved || contract.isResolved)
+    throw new APIError(403, 'This question has been deleted or resolved')
+  if (!answerNeedsApproval(contract, userId))
+    throw new APIError(
+      409,
+      'This question does not require approval. Add your answer directly.'
+    )
+  if (
+    contract.shouldAnswersSumToOne &&
+    !contract.answers.some((a) => a.isOther)
+  )
+    throw new APIError(403, 'This question has no Other answer to split')
+  const max = getMaximumAnswers(contract.shouldAnswersSumToOne)
+  if (contract.answers.filter((a) => !a.resolution).length >= max)
+    throw new APIError(
+      403,
+      `This question already has the maximum of ${max} open answers.`
+    )
+  await checkAnswerTrading(tx, contract.token)
+  const creator = await getPrivateUser(contract.creatorId, tx)
+  if (creator && userIsBlocked(creator, userId))
+    throw new APIError(403, 'You cannot submit answers to this creator')
 
-  const user = await getUser(userId, pg)
-  if (!user) throw new APIError(401, 'Your account was not found')
+  await tx.oneOrNone('select id from users where id = $1 for update', [userId])
+  const submitter = await getUser(userId, tx)
+  if (!submitter || submitter.userDeleted)
+    throw new APIError(403, 'Your account is unavailable')
 
-  // What adding the answer would cost them right now.
-  const cost = getAnswerCostFromLiquidity(
+  // Match the partial unique index, including the database's lowercasing.
+  // Check duplicates before affordability so retries after the last M25
+  // was held still explain what happened.
+  const mine = await tx.one<{ count: number; duplicate: boolean | null }>(
+    `select count(*) as count, bool_or(lower(btrim(text)) = lower(btrim($3))) as duplicate
+     from pending_answers
+     where contract_id = $1 and user_id = $2 and status = 'pending'`,
+    [contractId, userId, text]
+  )
+  if (mine.duplicate)
+    throw new APIError(
+      409,
+      'You have already submitted this answer for approval.'
+    )
+  if (mine.count >= MAX_PENDING_ANSWERS_PER_USER)
+    throw new APIError(
+      403,
+      `You already have ${MAX_PENDING_ANSWERS_PER_USER} answers awaiting approval on this question.`
+    )
+
+  const amount = getAnswerCostFromLiquidity(
     contract.totalLiquidity,
     contract.answers.length
   )
-  if (user.balance < cost)
-    throw new APIError(403, 'Insufficient balance, need M' + cost)
-
-  const maxAnswers = getMaximumAnswers(contract.shouldAnswersSumToOne)
-  if (contract.answers.filter((a) => !a.resolution).length >= maxAnswers)
+  if (!Number.isFinite(amount) || amount <= 0)
+    throw new APIError(500, 'Invalid answer cost')
+  if (amount !== expectedCost)
     throw new APIError(
-      403,
-      `Cannot add an answer: Maximum number (${maxAnswers}) of open answers reached.`
+      409,
+      `An answer now costs M${amount}. Review the new price and try again.`,
+      { answerCost: amount }
     )
+  if (!Number.isFinite(submitter.balance) || submitter.balance < amount)
+    throw new APIError(403, 'Insufficient balance, need M' + amount)
+  await checkAnswerMarketOpen(tx, contractId)
 
-  // One user's submissions to one market arrive one at a time (the bets
-  // queue), so this count can't be raced past.
-  const mine = await pg.map(
-    `select text from pending_answers
-     where contract_id = $1 and user_id = $2 and status = 'pending'`,
-    [contract.id, userId],
-    (r: { text: string }) => r.text
+  const update = await incrementBalance(
+    tx,
+    userId,
+    { balance: -amount, totalDeposits: -amount },
+    { broadcast: false }
   )
-  if (mine.length >= MAX_PENDING_ANSWERS_PER_USER)
+  const hold = await insertTxn(tx, {
+    category: 'ANSWER_HOLD',
+    fromType: 'USER',
+    fromId: userId,
+    toType: 'CONTRACT',
+    toId: contractId,
+    token: 'M$',
+    amount,
+    data: {},
+  })
+  const row = await tx.oneOrNone<PendingAnswerRow>(
+    `with creation as (select clock_timestamp() as t)
+     insert into pending_answers
+       (contract_id, user_id, text, amount, hold_txn_id, created_time, expires_time)
+     select $1, $2, $3, $4, $5, t, t + interval '168 hours' from creation
+     on conflict (contract_id, user_id, lower(btrim(text))) where status = 'pending'
+     do nothing returning *`,
+    [contractId, userId, text, amount, hold.id]
+  )
+  if (!row)
     throw new APIError(
-      403,
-      `You already have ${MAX_PENDING_ANSWERS_PER_USER} answers awaiting approval on this question. Wait for one to be reviewed, or withdraw one.`
-    )
-  const normalized = text.trim().toLowerCase()
-  if (mine.some((t) => t.trim().toLowerCase() === normalized))
-    throw new APIError(
-      400,
+      409,
       'You have already submitted this answer for approval.'
     )
-
-  const row = await pg.one<PendingAnswerRow>(
-    `insert into pending_answers
-       (contract_id, user_id, text, max_cost, auto_approve_time)
-     values ($1, $2, $3, $4, now() + $5 * interval '1 millisecond')
-     returning *`,
-    [contract.id, userId, text, cost, contract.answerAutoApproveMs ?? null]
-  )
-  return { pendingAnswer: convertPendingAnswer(row), submitter: user }
+  return {
+    contract,
+    submitter,
+    pendingAnswer: convertPendingAnswer(row),
+    update,
+  }
 }
 
-// Closes a pending answer without adding it. (Approval is recorded by
-// createAnswerCpmmMain, in the transaction that adds the answer.) Returns
-// whether it was still pending: false means someone else reviewed it first.
-export const closePendingAnswer = async (
-  pg: SupabaseDirectClient,
-  pendingAnswerId: number,
-  status: 'denied' | 'withdrawn' | 'failed',
-  // The creator or mod who denied it, or the submitter who withdrew it.
-  reviewerId: string | null,
-  failureReason?: string
+type Refund =
+  | { status: 'denied' | 'withdrawn'; actorId: string }
+  | { status: 'expired'; reason: 'expired' }
+  | { status: 'cancelled'; reason: AnswerCancellationReason }
+
+// Decide under both locks. A stale sweep candidate (e.g. a reopened
+// question) can be skipped without touching the user's account.
+export const refundPendingAnswer = async (
+  tx: SupabaseTransaction,
+  {
+    contractId,
+    pendingAnswerId,
+  }: { contractId: string; pendingAnswerId: number },
+  decide: (state: {
+    creatorId: string
+    userId: string
+    deleted: boolean
+    resolved: boolean
+    closed: boolean
+    expired: boolean
+  }) => Refund | undefined
 ) => {
-  const closed = await pg.oneOrNone(
-    `update pending_answers
-     set status = $2,
-       reviewed_time = now(),
-       reviewer_id = $3,
-       failure_reason = $4
-     where id = $1 and status = 'pending'
-     returning id`,
-    [pendingAnswerId, status, reviewerId, failureReason ?? null]
+  const market = await lockAnswerContract(tx, contractId)
+  const pending = await lockPendingAnswer(tx, contractId, pendingAnswerId)
+  if (!pending) return null
+  const { answer, expired, closed } = pending
+  const { amount, userId } = answer
+  const decision = decide({
+    creatorId: market.creator_id,
+    userId,
+    deleted: market.deleted,
+    resolved: market.resolved,
+    expired,
+    closed,
+  })
+  if (!decision) return null
+  if (!Number.isFinite(amount) || amount <= 0)
+    throw new APIError(500, 'Invalid answer hold')
+  const update = await incrementBalance(
+    tx,
+    userId,
+    { balance: amount, totalDeposits: amount },
+    { broadcast: false }
   )
-  return !!closed
+  const refund = await insertTxn(tx, {
+    category: 'ANSWER_REFUND',
+    fromType: 'CONTRACT',
+    fromId: contractId,
+    toType: 'USER',
+    toId: userId,
+    token: 'M$',
+    amount,
+    data: {},
+  })
+  // The status and refund ID must satisfy the table check in one write.
+  const changed = await tx.oneOrNone(
+    `update pending_answers
+     set status = $2, reviewed_time = clock_timestamp(), reviewer_id = $3,
+         refund_reason = $4, refund_txn_id = $5
+     where id = $1 and status = 'pending' returning id`,
+    [
+      pendingAnswerId,
+      decision.status,
+      'actorId' in decision ? decision.actorId : null,
+      'reason' in decision ? decision.reason : null,
+      refund.id,
+    ]
+  )
+  if (!changed) throw new APIError(409, 'Answer is no longer pending')
+  return { answer, decision, update }
 }

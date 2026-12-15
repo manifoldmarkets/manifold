@@ -116,7 +116,6 @@ export function duplicateContractHref(
       contract.answersNeedApproval
     ) {
       params.answersNeedApproval = true
-      params.answerAutoApproveMs = contract.answerAutoApproveMs ?? undefined
     }
     params.shouldAnswersSumToOne = contract.shouldAnswersSumToOne
     // cpmm-multi-2: carry the answers' CURRENT probabilities as the duplicate's

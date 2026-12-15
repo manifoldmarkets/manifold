@@ -6,7 +6,7 @@ import { getAnswerCostFromLiquidity } from 'common/tier'
 import { useLayoutEffect, useRef, useState } from 'react'
 import { FaSearch } from 'react-icons/fa'
 import toast from 'react-hot-toast'
-import { api } from 'web/lib/api/api'
+import { api, APIError } from 'web/lib/api/api'
 import { withTracking } from 'web/lib/service/analytics'
 import { Button } from '../buttons/button'
 import DropdownMenu from '../widgets/dropdown-menu'
@@ -83,34 +83,52 @@ export function SearchCreateAnswerPanel(props: {
   const [isInputFocused, setIsInputFocused] = useState(false)
   const shouldExpandSearch = isInputFocused || text.length > 0
 
-  const canSubmit = text && !isSubmitting
+  // If the live contract is behind the server, keep the locked quote until
+  // the next contract update. A retry still requires an explicit click.
+  const [quote, setQuote] = useState<{
+    contract: MultiContract
+    amount: number
+  }>()
+  const answerCost =
+    quote?.contract === contract
+      ? quote.amount
+      : getAnswerCostFromLiquidity(
+          contract.totalLiquidity,
+          contract.answers.length
+        )
 
   const submitAnswer = async () => {
-    if (canSubmit) {
-      setIsSubmitting(true)
-
-      let held = false
-      try {
-        const result = await api('market/:contractId/answer', {
-          contractId: contract.id,
-          text,
+    if (!text.trim() || isSubmitting) return
+    setIsSubmitting(true)
+    try {
+      const props = { contractId: contract.id, text: text.trim() }
+      if (needsApproval) {
+        await api('market/:contractId/suggest-answer', {
+          ...props,
+          expectedCost: answerCost,
         })
-        setText('')
-        if ('pendingAnswer' in result) {
-          held = true
-          toast.success(
-            "Sent to the creator for approval. You only pay if it's approved."
-          )
-          onAnswerHeld?.()
-        }
-      } catch (e: any) {
-        toast.error(e?.message || 'Error adding answer')
+        toast.success('Submitted for approval')
+        onAnswerHeld?.()
+      } else {
+        await api('market/:contractId/answer', props)
+        setSort('new')
       }
-
+      setText('')
+    } catch (e) {
+      if (
+        e instanceof APIError &&
+        e.code === 409 &&
+        e.details &&
+        typeof e.details === 'object' &&
+        'answerCost' in e.details
+      ) {
+        const amount = e.details.answerCost
+        if (typeof amount === 'number' && Number.isFinite(amount) && amount > 0)
+          setQuote({ contract, amount })
+      }
+      toast.error(e instanceof Error ? e.message : 'Error adding answer')
+    } finally {
       setIsSubmitting(false)
-      // To the top of the list, where the new answer is. A held one isn't in
-      // the list yet.
-      if (!held) setSort('new')
     }
   }
 
@@ -124,11 +142,6 @@ export function SearchCreateAnswerPanel(props: {
   }
 
   const isCashContract = contract.token === 'CASH'
-  const answerCost = getAnswerCostFromLiquidity(
-    contract.totalLiquidity,
-    contract.answers.length
-  )
-
   const inputRef = useRef<HTMLInputElement>(null)
   const buttonsRef = useRef<HTMLDivElement>(null)
 
@@ -137,7 +150,7 @@ export function SearchCreateAnswerPanel(props: {
       const buttonsWidth = buttonsRef.current.offsetWidth
       inputRef.current.style.paddingRight = `${buttonsWidth + 8}px`
     }
-  }, [text, canAddAnswer, needsApproval])
+  }, [text, canAddAnswer, needsApproval, answerCost])
 
   return (
     <Col className={clsx(className)}>
@@ -199,16 +212,22 @@ export function SearchCreateAnswerPanel(props: {
                   loading={isSubmitting}
                   onClick={withTracking(handleAddAnswerClick, 'submit answer')}
                 >
-                  <span className="">{needsApproval ? 'Suggest' : 'Add'}</span>
-                  {text ? (
-                    <span className="text-ink-200 dark:text-ink-800 ml-1">
-                      <MoneyDisplay
-                        amount={answerCost}
-                        isCashContract={isCashContract}
-                      />
-                    </span>
+                  {needsApproval && text ? (
+                    'Submit for approval'
                   ) : (
-                    <span className="ml-1">answer</span>
+                    <>
+                      {needsApproval ? 'Suggest' : 'Add'}
+                      {text ? (
+                        <span className="text-ink-200 dark:text-ink-800 ml-1">
+                          <MoneyDisplay
+                            amount={answerCost}
+                            isCashContract={isCashContract}
+                          />
+                        </span>
+                      ) : (
+                        <span className="ml-1">answer</span>
+                      )}
+                    </>
                   )}
                 </Button>
               )}
@@ -226,9 +245,9 @@ export function SearchCreateAnswerPanel(props: {
       </Row>
       {canAddAnswer && needsApproval && (text || isAddingAnswer) && (
         <div className="text-ink-500 px-2 pb-1 text-xs">
-          The creator reviews new answers. You pay{' '}
           <MoneyDisplay amount={answerCost} isCashContract={isCashContract} />{' '}
-          only if yours is approved.
+          is held now. You get it back if it's declined or withdrawn, or isn't
+          reviewed within 7 days.
         </div>
       )}
       {showDefaultSort && (

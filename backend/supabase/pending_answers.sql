@@ -1,38 +1,71 @@
--- Answers held for a market creator's approval; see
--- migrations/2026120401_pending_answers.sql.
-create table if not exists
+create table
   pending_answers (
-    id bigint primary key generated always as identity,
+    id bigint generated always as identity primary key,
     contract_id text not null references contracts (id),
-    user_id text not null,
-    text text not null,
-    created_time timestamptz not null default now(),
-    max_cost numeric not null,
-    auto_approve_time timestamptz,
-    status text not null default 'pending' constraint pending_answers_status_check check (
+    user_id text not null references users (id),
+    text text not null check (char_length(btrim(text)) between 1 and 240),
+    amount numeric not null check (amount > 0),
+    created_time timestamptz not null,
+    expires_time timestamptz not null,
+    status text not null default 'pending' check (
       status in (
         'pending',
         'approved',
         'denied',
         'withdrawn',
-        'failed'
+        'expired',
+        'cancelled'
       )
     ),
+    hold_txn_id text not null unique,
+    refund_txn_id text unique,
     reviewed_time timestamptz,
     reviewer_id text,
-    answer_id text,
-    failure_reason text
+    answer_id text unique,
+    refund_reason text check (
+      refund_reason in (
+        'expired',
+        'market_closed',
+        'market_resolved',
+        'market_deleted'
+      )
+    ),
+    check (
+      expires_time = created_time + interval '168 hours'
+    ),
+    check ((status = 'pending') = (reviewed_time is null)),
+    check ((status = 'approved') = (answer_id is not null)),
+    check (
+      (
+        status in ('denied', 'withdrawn', 'expired', 'cancelled')
+      ) = (refund_txn_id is not null)
+    ),
+    check (
+      (status in ('approved', 'denied', 'withdrawn')) = (reviewer_id is not null)
+    ),
+    check (
+      (status in ('expired', 'cancelled')) = (refund_reason is not null)
+    ),
+    check (
+      (status = 'expired') = (refund_reason is not distinct from 'expired')
+    )
   );
 
--- Row Level Security
+-- Only the API and the refund job may access private submissions.
 alter table pending_answers enable row level security;
 
--- Indexes
-create index if not exists pending_answers_contract_pending on pending_answers (contract_id, created_time)
+create index pending_answers_contract_pending on pending_answers (contract_id, created_time, id)
 where
   status = 'pending';
 
-create index if not exists pending_answers_auto_approve on pending_answers (auto_approve_time)
+create index pending_answers_user_market on pending_answers (contract_id, user_id)
 where
-  status = 'pending'
-  and auto_approve_time is not null;
+  status = 'pending';
+
+create index pending_answers_expiry on pending_answers (expires_time, id)
+where
+  status = 'pending';
+
+create unique index pending_answers_unique_text on pending_answers (contract_id, user_id, lower(btrim(text)))
+where
+  status = 'pending';

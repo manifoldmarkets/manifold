@@ -477,8 +477,7 @@ type FullMarket = LiteMarket & {
   // only id, text and probability.
   shouldAnswersSumToOne?: boolean // multi markets only, whether answers are dependant (that is add up to 100%, typically used when only one answer should win). Always true for dpm-2 multiple choice and free response
   addAnswersMode?: 'ANYONE' | 'ONLY_CREATOR' | 'DISABLED' // multi markets only, who can add answers
-  answersNeedApproval?: boolean // multi markets only, set when answers from anyone but the creator are held for the creator's approval
-  answerAutoApproveMs?: number // with answersNeedApproval, how long a held answer waits before it's approved automatically. Unset: until the creator reviews it
+  answersNeedApproval?: boolean // multiple choice only. True when the creator reviews new answers from others.
 
   options?: { text: string; votes: number }[] // poll only
 
@@ -1270,7 +1269,6 @@ For multiple choice markets, you must also provide:
 - `answers`: An array of strings, each of which will be a valid answer for the market.
 - `addAnswersMode`: Optional. Controls who can add answers to the market after it has been created. Must be one of `'DISABLED' | 'ONLY_CREATOR' | 'ANYONE'`. Defaults to `'DISABLED'`.
 - `answersNeedApproval`: Optional. With `addAnswersMode: 'ANYONE'`, set to `true` to hold answers from anyone but you for your approval before they're added. Ignored otherwise.
-- `answerAutoApproveMs`: Optional. With `answersNeedApproval`, how long in milliseconds a held answer waits for your review before it's approved automatically, from one hour (`3600000`) to 30 days. Leave it out and answers wait until you review them.
 - `shouldAnswersSumToOne`: Optional. Defaults to `true`. If `true`, makes this market auto-arbitrage so that probabilities add up to 100% and restricts market resolution accordingly.
 - `answerProbs`: Optional. An array of starting probabilities in percent, one per entry in `answers` and in the same order, each between 1 and 99. Defaults to an even split. The market's liquidity is spread around whatever probabilities you set. When `shouldAnswersSumToOne` is `true` (the default) these must add up to 100 — or to less than 100 when `addAnswersMode` is not `'DISABLED'`, in which case the `Other` answer takes the remainder.
 
@@ -1300,7 +1298,20 @@ Parameter:
 
 Response type: `{ newAnswerId: string }`.
 
-On a market with `answersNeedApproval`, an answer from anyone but the market's creator isn't added straight away. It is held until the creator approves it (or until the market's `answerAutoApproveMs` passes), and the response is instead:
+If the creator reviews new answers and you aren't the creator, this endpoint returns `409` without charging you. Use `POST /v0/market/[marketId]/suggest-answer` to submit for review.
+
+### `POST /v0/market/[marketId]/suggest-answer`
+
+[Requires Auth](#authentication). Submit an answer on a multiple choice mana market where `addAnswersMode` is `ANYONE` and `answersNeedApproval` is true. The creator adds answers directly.
+
+- `text` must be 1 to 240 characters after trimming.
+- `expectedCost` is the positive, finite amount of mana you agree to hold. If the cost changes, the server returns `409` with the new cost. If you no longer need approval, it returns `409` and directs you to add the answer directly. Neither error charges you.
+
+A successful submission immediately takes the quoted amount from your balance. Approval uses that exact amount, even if the cost changes. You get a full refund if the reviewer declines, you withdraw, the answer waits 7 days without review, or the question closes, resolves or is deleted before approval. The refund job checks every 5 minutes.
+
+You can have up to 5 waiting answers per market. Submitting the same text again while it is pending returns `409`. Only you, the creator, and moderators or admins signed in with a session can see the waiting answer. Balance history shows the market and amount publicly without the text.
+
+The response includes Unix timestamps in milliseconds.
 
 ```tsx
 {
@@ -1309,15 +1320,13 @@ On a market with `answersNeedApproval`, an answer from anyone but the market's c
     contractId: string
     userId: string
     text: string
+    amount: number
     createdTime: number
-    maxCost: number // what adding an answer cost when you submitted this one
-    autoApproveTime?: number // when it's approved automatically, if the creator set a wait
+    expiresTime: number
     status: 'pending'
   }
 }
 ```
-
-You aren't charged when you submit an answer for approval. You pay for it when it's approved, at the cost of an answer at that time and never more than `maxCost`: if the cost has gone up since, the answer isn't added and you can submit it again. Each user can have up to 5 answers awaiting approval on a market.
 
 ### `POST /v0/market/[marketId]/add-liquidity`
 

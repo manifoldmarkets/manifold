@@ -5,15 +5,13 @@ import {
 } from 'common/api/market-types'
 import { CPMMMultiContract } from 'common/contract'
 import { getNewContract } from 'common/new-contract'
+import { API } from 'common/api/schema'
 import {
-  ANSWER_AUTO_APPROVE_OPTIONS,
-  MAX_ANSWER_AUTO_APPROVE_MS,
-  MIN_ANSWER_AUTO_APPROVE_MS,
   answerNeedsApproval,
-  formatAnswerAutoApproveWait,
+  PENDING_ANSWER_HOLD_MS,
 } from 'common/pending-answer'
 import { User } from 'common/user'
-import { DAY_MS, HOUR_MS } from 'common/util/time'
+import { DAY_MS } from 'common/util/time'
 
 describe('answerNeedsApproval', () => {
   const market = { creatorId: 'creator', addAnswersMode: 'ANYONE' as const }
@@ -51,22 +49,27 @@ describe('answerNeedsApproval', () => {
   })
 })
 
-describe('the wait before answers are approved automatically', () => {
-  it('offers only waits the API accepts', () => {
-    for (const { ms } of ANSWER_AUTO_APPROVE_OPTIONS) {
-      expect(ms).toBeGreaterThanOrEqual(MIN_ANSWER_AUTO_APPROVE_MS)
-      expect(ms).toBeLessThanOrEqual(MAX_ANSWER_AUTO_APPROVE_MS)
-    }
+describe('submitting an answer for approval', () => {
+  const parse = (text: string, expectedCost = 25) =>
+    API['market/:contractId/suggest-answer'].props.safeParse({
+      contractId: 'c',
+      text,
+      expectedCost,
+    })
+
+  it('trims before checking the length', () => {
+    expect(parse('  \t\n').success).toBe(false)
+    expect(parse('x'.repeat(241)).success).toBe(false)
+    expect(parse('  cherry  ')).toMatchObject({
+      success: true,
+      data: { text: 'cherry' },
+    })
   })
 
-  it('is named as its option, or to the nearest hour or day', () => {
-    expect(formatAnswerAutoApproveWait(HOUR_MS)).toBe('1 hour')
-    expect(formatAnswerAutoApproveWait(DAY_MS)).toBe('1 day')
-    expect(formatAnswerAutoApproveWait(7 * DAY_MS)).toBe('1 week')
-    // Set through the API.
-    expect(formatAnswerAutoApproveWait(2 * HOUR_MS)).toBe('2 hours')
-    expect(formatAnswerAutoApproveWait(36 * HOUR_MS)).toBe('36 hours')
-    expect(formatAnswerAutoApproveWait(10 * DAY_MS)).toBe('10 days')
+  it('requires a positive finite quote and holds for seven days', () => {
+    for (const cost of [0, -1, NaN, Infinity])
+      expect(parse('Pear', cost).success).toBe(false)
+    expect(PENDING_ANSWER_HOLD_MS).toBe(7 * DAY_MS)
   })
 })
 
@@ -81,33 +84,9 @@ describe('creating a market that reviews new answers', () => {
   const parse = (fields: object) =>
     createMarketProps.safeParse({ ...market, ...fields })
 
-  it('accepts the setting, with or without a wait', () => {
+  it('accepts the review setting', () => {
     expect(parse({}).success).toBe(true)
     expect(parse({ answersNeedApproval: true }).success).toBe(true)
-    const withWait = parse({
-      answersNeedApproval: true,
-      answerAutoApproveMs: DAY_MS,
-    })
-    expect(withWait.success && withWait.data).toMatchObject({
-      answersNeedApproval: true,
-      answerAutoApproveMs: DAY_MS,
-    })
-  })
-
-  it('refuses a wait shorter than an hour, longer than 30 days, or not whole', () => {
-    for (const answerAutoApproveMs of [
-      0,
-      HOUR_MS - 1,
-      30 * DAY_MS + 1,
-      HOUR_MS + 0.5,
-    ])
-      expect(
-        parse({ answersNeedApproval: true, answerAutoApproveMs }).success
-      ).toBe(false)
-    for (const answerAutoApproveMs of [HOUR_MS, 30 * DAY_MS])
-      expect(
-        parse({ answersNeedApproval: true, answerAutoApproveMs }).success
-      ).toBe(true)
   })
 
   const newContract = (fields: object) =>
@@ -137,35 +116,27 @@ describe('creating a market that reviews new answers', () => {
       pollType: undefined,
       maxSelections: undefined,
       ...fields,
-    } as any) as CPMMMultiContract
+    }) as CPMMMultiContract
 
   it('keeps the setting on the market, and shows it in the API', () => {
     const contract = newContract({
       answersNeedApproval: true,
-      answerAutoApproveMs: DAY_MS,
     })
     expect(contract).toMatchObject({
       addAnswersMode: 'ANYONE',
       answersNeedApproval: true,
-      answerAutoApproveMs: DAY_MS,
     })
     expect(toFullMarket(contract)).toMatchObject({
       answersNeedApproval: true,
-      answerAutoApproveMs: DAY_MS,
     })
-
-    const noWait = newContract({ answersNeedApproval: true })
-    expect(noWait.answersNeedApproval).toBe(true)
-    expect(noWait).not.toHaveProperty('answerAutoApproveMs')
   })
 
   it('leaves it off a market that never asked for it', () => {
     for (const contract of [
       newContract({}),
-      newContract({ answersNeedApproval: false, answerAutoApproveMs: DAY_MS }),
+      newContract({ answersNeedApproval: false }),
     ]) {
       expect(contract).not.toHaveProperty('answersNeedApproval')
-      expect(contract).not.toHaveProperty('answerAutoApproveMs')
       expect(toFullMarket(contract)).not.toHaveProperty('answersNeedApproval')
     }
   })
@@ -175,11 +146,9 @@ describe('creating a market that reviews new answers', () => {
       const contract = newContract({
         addAnswersMode,
         answersNeedApproval: true,
-        answerAutoApproveMs: DAY_MS,
       })
       expect(contract.addAnswersMode).toBe(addAnswersMode)
       expect(contract).not.toHaveProperty('answersNeedApproval')
-      expect(contract).not.toHaveProperty('answerAutoApproveMs')
     }
   })
 })
@@ -188,12 +157,9 @@ describe('changing whether a market reviews new answers', () => {
   const parse = (fields: object) =>
     updateMarketProps.safeParse({ contractId: 'c1', ...fields })
 
-  it('takes the setting, a wait, or null for no wait', () => {
+  it('accepts only boolean values', () => {
     expect(parse({ answersNeedApproval: true }).success).toBe(true)
     expect(parse({ answersNeedApproval: false }).success).toBe(true)
-    expect(parse({ answerAutoApproveMs: 6 * HOUR_MS }).success).toBe(true)
-    expect(parse({ answerAutoApproveMs: null }).success).toBe(true)
-    expect(parse({ answerAutoApproveMs: 1000 }).success).toBe(false)
     expect(parse({ answersNeedApproval: 'yes' }).success).toBe(false)
   })
 })

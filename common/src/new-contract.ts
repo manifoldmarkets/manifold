@@ -68,11 +68,8 @@ export function getNewContract(
     // Multi-choice
     answers: string[]
     addAnswersMode?: add_answers_mode | undefined
-    // Hold answers from anyone but the creator for the creator's approval,
-    // and optionally approve them automatically after this long. Kept only
-    // where addAnswersMode is 'ANYONE' (common/pending-answer.ts).
+    // Only used when anyone can add answers.
     answersNeedApproval?: boolean | undefined
-    answerAutoApproveMs?: number | undefined
     shouldAnswersSumToOne?: boolean | undefined
     answerShortTexts?: string[]
     answerImageUrls?: string[]
@@ -126,7 +123,6 @@ export function getNewContract(
     answers,
     addAnswersMode,
     answersNeedApproval,
-    answerAutoApproveMs,
     shouldAnswersSumToOne,
     coverImageUrl,
     isAutoBounty,
@@ -173,7 +169,7 @@ export function getNewContract(
         cpmmMulti2Enabled
       ),
       ...(addAnswersMode === 'ANYONE' && answersNeedApproval
-        ? { answersNeedApproval: true, answerAutoApproveMs }
+        ? { answersNeedApproval: true }
         : {}),
     }),
     STONK: () => getStonkCpmmProps(initialProb, ante),

@@ -4,16 +4,12 @@ import {
   ClockIcon,
   XIcon,
 } from '@heroicons/react/solid'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import toast from 'react-hot-toast'
 
 import { fromNow } from 'client-common/lib/time'
 import { MultiContract } from 'common/contract'
-import { isAdminId, isModId } from 'common/envs/constants'
-import {
-  ANSWER_AUTO_APPROVE_GIVE_UP_MS,
-  PendingAnswer,
-} from 'common/pending-answer'
+import { PendingAnswer } from 'common/pending-answer'
 import { useDisplayUserById } from 'web/hooks/use-user-supabase'
 import { useUser } from 'web/hooks/use-user'
 import { api } from 'web/lib/api/api'
@@ -24,7 +20,6 @@ import { Row } from '../layout/row'
 import { MOD_ACTION_TEXT_CLASS, ModActionBadge } from '../moderation/mod-action'
 import { RelativeTimestamp } from '../relative-timestamp'
 import { Avatar } from '../widgets/avatar'
-import { InfoTooltip } from '../widgets/info-tooltip'
 import { UserLink } from '../widgets/user-link'
 
 // How many are listed before the rest fold away.
@@ -35,16 +30,16 @@ const PENDING_ANSWERS_SHOWN = 5
 // to approve or decline; anyone else gets their own, to withdraw.
 export function PendingAnswers(props: {
   contract: MultiContract
+  canReview: boolean
   pendingAnswers: PendingAnswer[]
   refresh: () => void
 }) {
-  const { contract, pendingAnswers, refresh } = props
+  const { contract, pendingAnswers, refresh, canReview } = props
   const user = useUser()
   const [showAll, setShowAll] = useState(false)
   if (!user || pendingAnswers.length === 0) return null
 
   const isCreator = user.id === contract.creatorId
-  const canReview = isCreator || isAdminId(user.id) || isModId(user.id)
   // A long queue doesn't push the answers themselves off the page.
   const shown = showAll
     ? pendingAnswers
@@ -64,21 +59,13 @@ export function PendingAnswers(props: {
         {canReview
           ? 'Answers awaiting approval'
           : 'Your answers awaiting approval'}
-        <InfoTooltip
-          size="sm"
-          text={
-            canReview
-              ? 'Approving an answer adds it to the question. Whoever submitted it pays for it, as if they had added it themselves.'
-              : "This question's creator reviews new answers. You only pay for yours if it's approved."
-          }
-        />
       </Row>
       {shown.map((pendingAnswer) => (
         <PendingAnswerCard
           key={pendingAnswer.id}
           pendingAnswer={pendingAnswer}
-          canReview={canReview}
-          isCashContract={contract.token === 'CASH'}
+          canReview={canReview && pendingAnswer.userId !== user.id}
+          closeTime={contract.deleted ? 0 : contract.closeTime}
           onAction={refresh}
         />
       ))}
@@ -95,21 +82,24 @@ export function PendingAnswers(props: {
 function PendingAnswerCard(props: {
   pendingAnswer: PendingAnswer
   canReview: boolean
-  isCashContract: boolean
+  closeTime?: number
   onAction: () => void
 }) {
-  const { pendingAnswer, canReview, isCashContract, onAction } = props
-  const { id, userId, text, createdTime, maxCost, autoApproveTime } =
-    pendingAnswer
-  // Reviewers see who it's from. Everyone else only ever sees their own.
-  const submitter = useDisplayUserById(canReview ? userId : undefined)
+  const { pendingAnswer, canReview, closeTime, onAction } = props
+  const { id, userId, text, createdTime, amount, expiresTime } = pendingAnswer
+  const submitter = useDisplayUserById(userId)
   const [action, setAction] = useState<'approve' | 'cancel'>()
-
-  // When it's approved without a review, if it will be. One that's long
-  // overdue isn't any more: the server gave up on it.
-  const now = Date.now()
-  const waitsForReview =
-    !autoApproveTime || autoApproveTime < now - ANSWER_AUTO_APPROVE_GIVE_UP_MS
+  const deadline = Math.min(expiresTime, closeTime ?? Infinity)
+  const [now, setNow] = useState(Date.now)
+  const refunding = Math.max(Date.now(), now) >= deadline
+  useEffect(() => {
+    if (refunding) return
+    const timer = setTimeout(
+      () => setNow(Date.now()),
+      Math.max(0, deadline - Date.now())
+    )
+    return () => clearTimeout(timer)
+  }, [deadline, refunding])
 
   const act = async (
     action: 'approve' | 'cancel',
@@ -125,9 +115,8 @@ function PendingAnswerCard(props: {
         { pendingAnswerId: id }
       )
       toast.success(done)
-    } catch (e: any) {
-      console.error(e)
-      toast.error(e?.message || failed)
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : failed)
     } finally {
       setAction(undefined)
       // Whatever happened, show where it stands now: a failure is often
@@ -159,67 +148,59 @@ function PendingAnswerCard(props: {
             />
             <Row className="items-center gap-0.5">
               <ClockIcon className="h-3.5 w-3.5" />
-              {waitsForReview
-                ? canReview
-                  ? 'Waits for a review'
-                  : 'Waiting for the creator'
-                : autoApproveTime > now
-                ? `Auto-approves ${fromNow(autoApproveTime)}`
-                : 'Auto-approving shortly'}
+              {refunding
+                ? 'Being refunded'
+                : `Refunded ${fromNow(expiresTime)} if not reviewed`}
             </Row>
-            {!canReview && (
-              <span>
-                <MoneyDisplay
-                  amount={maxCost}
-                  isCashContract={isCashContract}
-                />{' '}
-                if approved
-              </span>
-            )}
+            <span>
+              <MoneyDisplay amount={amount} isCashContract={false} /> held
+            </span>
           </Row>
         </Col>
-        <Row className="shrink-0 gap-2 self-end sm:self-auto">
-          {canReview ? (
-            <>
+        {!refunding && (
+          <Row className="shrink-0 gap-2 self-end sm:self-auto">
+            {canReview ? (
+              <>
+                <Button
+                  color="gray-outline"
+                  size="xs"
+                  onClick={() =>
+                    act('cancel', 'Answer declined', 'Failed to decline answer')
+                  }
+                  loading={action === 'cancel'}
+                  disabled={!!action}
+                >
+                  <XIcon className="mr-1 h-4 w-4" />
+                  Decline
+                </Button>
+                <Button
+                  color="green"
+                  size="xs"
+                  onClick={() =>
+                    act('approve', 'Answer added', 'Failed to approve answer')
+                  }
+                  loading={action === 'approve'}
+                  disabled={!!action}
+                >
+                  <CheckIcon className="mr-1 h-4 w-4" />
+                  Approve
+                </Button>
+              </>
+            ) : (
               <Button
                 color="gray-outline"
                 size="xs"
                 onClick={() =>
-                  act('cancel', 'Answer declined', 'Failed to decline answer')
+                  act('cancel', 'Answer withdrawn', 'Failed to withdraw answer')
                 }
                 loading={action === 'cancel'}
                 disabled={!!action}
               >
-                <XIcon className="mr-1 h-4 w-4" />
-                Decline
+                Withdraw
               </Button>
-              <Button
-                color="green"
-                size="xs"
-                onClick={() =>
-                  act('approve', 'Answer added', 'Failed to approve answer')
-                }
-                loading={action === 'approve'}
-                disabled={!!action}
-              >
-                <CheckIcon className="mr-1 h-4 w-4" />
-                Approve
-              </Button>
-            </>
-          ) : (
-            <Button
-              color="gray-outline"
-              size="xs"
-              onClick={() =>
-                act('cancel', 'Answer withdrawn', 'Failed to withdraw answer')
-              }
-              loading={action === 'cancel'}
-              disabled={!!action}
-            >
-              Withdraw
-            </Button>
-          )}
-        </Row>
+            )}
+          </Row>
+        )}
       </div>
     </div>
   )

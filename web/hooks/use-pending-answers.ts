@@ -1,8 +1,7 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 
 import { useApiSubscription } from 'client-common/hooks/use-api-subscription'
 import { useEvent } from 'client-common/hooks/use-event'
-import { usePersistentInMemoryState } from 'client-common/hooks/use-persistent-in-memory-state'
 import { PendingAnswer } from 'common/pending-answer'
 import { useIsPageVisible } from 'web/hooks/use-page-visible'
 import { api } from 'web/lib/api/api'
@@ -18,10 +17,16 @@ export const usePendingAnswers = (
   userId: string | undefined,
   enabled: boolean
 ) => {
-  const [pendingAnswers, setPendingAnswers] = usePersistentInMemoryState<
-    PendingAnswer[]
-  >([], `pending-answers-${contractId}-${userId}`)
-
+  // A new identity gets a fresh object, even if we later switch back. Never
+  // render another viewer's rows while the replacement request is in flight.
+  const identity = useMemo(
+    () => ({ contractId, userId, enabled }),
+    [contractId, userId, enabled]
+  )
+  const [loaded, setLoaded] = useState<{
+    identity: typeof identity
+    answers: PendingAnswer[]
+  }>()
   const active = enabled && !!userId
   // Each request's number; an older one that lands late is dropped.
   const latestRequest = useRef(0)
@@ -30,7 +35,8 @@ export const usePendingAnswers = (
     const request = ++latestRequest.current
     try {
       const latest = await api('get-pending-answers', { contractId })
-      if (request === latestRequest.current) setPendingAnswers(latest)
+      if (request === latestRequest.current)
+        setLoaded({ identity, answers: latest })
     } catch (e) {
       console.error('Failed to load pending answers', e)
     }
@@ -41,7 +47,10 @@ export const usePendingAnswers = (
   const isPageVisible = useIsPageVisible()
   useEffect(() => {
     if (isPageVisible) refresh()
-  }, [contractId, userId, active, isPageVisible])
+    return () => {
+      latestRequest.current++
+    }
+  }, [identity, isPageVisible, refresh])
 
   useApiSubscription({
     topics: [`contract/${contractId}/pending-answers`],
@@ -49,5 +58,9 @@ export const usePendingAnswers = (
     enabled: active,
   })
 
-  return { pendingAnswers: active ? pendingAnswers : NONE, refresh }
+  return {
+    pendingAnswers:
+      active && loaded?.identity === identity ? loaded.answers : NONE,
+    refresh,
+  }
 }

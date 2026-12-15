@@ -4,7 +4,6 @@ import {
   SparklesIcon,
   StarIcon,
 } from '@heroicons/react/solid'
-import { fromNow } from 'client-common/lib/time'
 import clsx from 'clsx'
 import { TRADED_TERM } from 'common/envs/constants'
 import {
@@ -1557,21 +1556,22 @@ function PendingAnswerNotification(props: {
     sourceText,
     sourceContractTitle,
   } = notification
-  const { status, autoApproveTime, automatic, cost, failureReason } =
-    pendingAnswer
-
+  const { status, amount, refundReason } = pendingAnswer
+  const cancelled =
+    refundReason === 'market_deleted'
+      ? 'was deleted'
+      : refundReason === 'market_resolved'
+      ? 'was resolved'
+      : 'closed'
   const sourceUser = (
     <NotificationUserLink name={sourceUserName} username={sourceUserUsername} />
   )
-  // On a line of its own: the sentence above it ends in the question's title.
   const detail =
     status === 'pending'
-      ? !!autoApproveTime &&
-        autoApproveTime > Date.now() &&
-        `Added automatically ${fromNow(autoApproveTime)} unless you decline it.`
+      ? `${formatMoney(amount)} held. Refunded in 7 days if not reviewed.`
       : status === 'approved'
-      ? cost !== undefined && `It cost you ${formatMoney(cost)}.`
-      : status === 'failed' && failureReason
+      ? undefined
+      : `${formatMoney(amount)} refunded.`
   const question = (preposition: string) =>
     !isChildOfGroup && (
       <span>
@@ -1611,19 +1611,15 @@ function PendingAnswerNotification(props: {
           </>
         ) : status === 'approved' ? (
           <>
-            {automatic ? (
-              'Your answer was approved automatically'
-            ) : (
-              <>{sourceUser} approved your answer</>
-            )}
+            {sourceUser} approved your answer
             {question('on')}
           </>
         ) : status === 'denied' ? (
-          <>
-            {sourceUser} declined your answer{question('on')}
-          </>
+          <>{sourceUser} declined your answer.</>
+        ) : status === 'expired' ? (
+          <>Your answer wasn't reviewed within 7 days.</>
         ) : (
-          <>Your answer couldn't be added{question('to')}</>
+          <>The question {cancelled} before your answer was reviewed.</>
         )}
       </div>
       {detail && <div className="text-ink-600 text-sm">{detail}</div>}

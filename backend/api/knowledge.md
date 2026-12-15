@@ -267,7 +267,8 @@ if (isUserBanned(userBans, 'trading')) {
 - `purchase-boost.ts` → `'boost'`
 - `add-topic-to-market.ts` → `'addTopic'`
 - `post.ts` (comments) → `'comment'`
-- `pending-answers.ts` (approving a pending answer) → `'updateMarket'`
+- `pending-answers.ts` (suggesting an answer) → `'createAnswer'`
+- `pending-answers.ts` (approving or declining a pending answer) → `'updateMarket'`
 
 **Using manual ban checks:**
 
@@ -283,7 +284,7 @@ if (isUserBanned(userBans, 'trading')) {
 - `create-private-user-message-channel.ts` → checks `posting`
 - `create-public-chat-message.ts` → checks `posting`
 - `create-post-comment.ts` → checks `posting`
-- `pending-answers.ts` (declining a pending answer) → checks `marketControl` via `throwIfBannedFromAction('updateMarket')`; withdrawing your own needs no check
+- `pending-answers.ts` lets submitters withdraw their own answers and reclaim held mana even when banned.
 - `create-answer-cpmm.ts` (`createApprovedAnswer`) → re-checks the submitter's `createAnswer` bans when their pending answer is approved, since they may have been banned after submitting it
 
 ### Endpoints That Intentionally Skip Ban Checks

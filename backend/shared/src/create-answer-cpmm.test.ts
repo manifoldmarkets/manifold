@@ -9,7 +9,7 @@ jest.mock('shared/monitoring/log', () => ({ log: quietLog() }))
 jest.mock('shared/utils', () => ({
   LOCAL_ONLY: true,
   log: quietLog(),
-  getContractSupabase: jest.fn(),
+  getContract: jest.fn(),
   getUser: jest.fn(),
 }))
 jest.mock('shared/supabase/init', () => ({
@@ -35,9 +35,9 @@ jest.mock('shared/create-notification', () => ({
   createNewAnswerOnContractNotification: jest.fn(),
 }))
 jest.mock('shared/notifications/create-pending-answer-notifications', () => ({
-  createPendingAnswerNotification: jest.fn(),
+  createPendingAnswerReviewedNotification: jest.fn(),
 }))
-jest.mock('shared/pending-answers', () => ({ submitPendingAnswer: jest.fn() }))
+jest.mock('shared/txn/run-txn', () => ({ insertTxn: jest.fn() }))
 jest.mock('shared/helpers/user-contract-metrics', () => ({
   bulkUpdateContractMetricsQuery: jest.fn(() => 'select 1'),
   getContractMetrics: jest.fn(async () => []),
@@ -89,7 +89,6 @@ import { Answer } from 'common/answer'
 import { Bet, LimitBet } from 'common/bet'
 import { CPMMMultiContract } from 'common/contract'
 import { ContractMetric } from 'common/contract-metric'
-import { PendingAnswer } from 'common/pending-answer'
 import { User, UserBan } from 'common/user'
 import { AuthedUser } from 'api/helpers/endpoint'
 import {
@@ -111,14 +110,13 @@ import {
   updateAnswers,
 } from 'shared/supabase/answers'
 import { createNewAnswerOnContractNotification } from 'shared/create-notification'
-import { createPendingAnswerNotification } from 'shared/notifications/create-pending-answer-notifications'
-import { submitPendingAnswer } from 'shared/pending-answers'
+import { createPendingAnswerReviewedNotification } from 'shared/notifications/create-pending-answer-notifications'
 import { cancelLimitOrders, insertBet } from 'shared/supabase/bets'
 import { updateContract } from 'shared/supabase/contracts'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
 import { broadcastUserUpdates, incrementBalance } from 'shared/supabase/users'
 import { getAnswerCostFromLiquidity } from 'common/tier'
-import { getContractSupabase, getUser } from 'shared/utils'
+import { getContract, getUser } from 'shared/utils'
 import {
   getNewAnswerLiquidityIssue,
   insertLiquidityAdjustments,
@@ -134,10 +132,10 @@ import {
   broadcastUpdatedUser,
 } from 'shared/websockets/helpers'
 
-const mocked = <T extends (...args: any[]) => any>(fn: T) =>
+const mocked = <T extends (...args: never[]) => unknown>(fn: T) =>
   fn as unknown as jest.MockedFunction<T>
 
-const callOrder = (fn: (...args: any[]) => any) =>
+const callOrder = (fn: (...args: never[]) => unknown) =>
   mocked(fn).mock.invocationCallOrder
 
 const answer = (
@@ -182,7 +180,7 @@ const order = (
   } as LimitBet)
 
 const user = { id: 'u1', balance: 1e6 } as User
-const auth = { uid: 'u1' } as AuthedUser
+const auth = { uid: 'u1', creds: { kind: 'jwt' } } as AuthedUser
 const req = {} as Request
 
 // Other at 1%, so every listed answer gives some of its price to the new
@@ -203,19 +201,33 @@ let txOptions: unknown[]
 // Results for the multi-statement writes, in order. The row-lock batch each
 // attempt opens with is answered without taking one.
 let multiWriteResults: unknown[][][]
-// The contract row each attempt reads under its lock.
-type LockedContract = {
-  mechanism: string
-  resolved?: boolean
-  closeTime?: number | null
-  totalLiquidity?: number | null
-}
+let contract: CPMMMultiContract
+let heldAmount: number | undefined
+let resolved: boolean
 const trans = {
-  one: jest.fn(
-    async (): Promise<LockedContract> => ({ mechanism: 'cpmm-multi-2' })
-  ),
-  // An approval's claim on its pending answer: the row, while it's pending.
-  oneOrNone: jest.fn(async (): Promise<{ id: number } | null> => ({ id: 7 })),
+  one: jest.fn(async () => ({
+    closed: !!contract.closeTime && contract.closeTime <= Date.now(),
+  })),
+  oneOrNone: jest.fn(async (sql: string) => {
+    if (sql.includes('from contracts'))
+      return { creator_id: contract.creatorId, resolved }
+    if (sql.includes('system_trading_status')) return { status: true }
+    if (!heldAmount) return null
+    if (sql.includes('update pending_answers')) {
+      heldAmount = undefined
+      return { id: 7 }
+    }
+    return {
+      id: 7,
+      user_id: user.id,
+      contract_id: 'c1',
+      text: 'Held answer',
+      status: 'pending',
+      amount: heldAmount,
+      created_time: new Date(),
+      expires_time: new Date(Date.now() + 60000),
+    }
+  }),
   map: jest.fn(async () => []),
   none: jest.fn(),
   multi: jest.fn(
@@ -232,6 +244,7 @@ const trans = {
 // Every websocket message the handler can send, so broadcastsAtCommit counts
 // balance, metric and contract updates as well as answer and order ones.
 const broadcastCount = () =>
+  mocked(broadcastPendingAnswersChanged).mock.calls.length +
   mocked(broadcastNewAnswer).mock.calls.length +
   mocked(broadcastUpdatedAnswers).mock.calls.length +
   mocked(broadcastOrders).mock.calls.length +
@@ -249,7 +262,9 @@ beforeEach(() => {
   txOptions = []
   multiWriteResults = []
 
-  const contract = {
+  heldAmount = undefined
+  resolved = false
+  contract = {
     id: 'c1',
     mechanism: 'cpmm-multi-2',
     outcomeType: 'MULTIPLE_CHOICE',
@@ -261,7 +276,10 @@ beforeEach(() => {
     totalLiquidity: 1000,
     answers: initialAnswers(),
   } as unknown as CPMMMultiContract
-  mocked(getContractSupabase).mockResolvedValue(contract)
+  mocked(getContract).mockImplementation(async () => ({
+    ...contract,
+    answers: answers.map((a) => ({ ...a })),
+  }))
   mocked(getUser).mockResolvedValue(user)
   mocked(getActiveUserBans).mockResolvedValue([])
 
@@ -269,11 +287,13 @@ beforeEach(() => {
     tx: async (opts: unknown, fn: (t: typeof trans) => Promise<unknown>) => {
       txOptions.push(opts)
       const before = answers.map((a) => ({ ...a }))
+      const heldBefore = heldAmount
       const result = await fn(trans)
       broadcastsAtCommit.push(broadcastCount())
       if (commitsToFail > 0) {
         commitsToFail--
         answers = before // rolled back
+        heldAmount = heldBefore
         throw Object.assign(
           new Error('could not serialize access due to concurrent update'),
           { code: '40001' }
@@ -281,7 +301,7 @@ beforeEach(() => {
       }
       return result
     },
-  } as any)
+  } as unknown as ReturnType<typeof createSupabaseDirectClient>)
 
   // Fresh objects each read, as rows from the database are.
   mocked(getAnswersForContract).mockImplementation(async () =>
@@ -326,7 +346,7 @@ beforeEach(() => {
   )
 })
 
-const committedResult = async <T>(fn: (...args: any[]) => Promise<T>) => {
+const committedResult = async <T>(fn: (...args: never[]) => Promise<T>) => {
   const results = mocked(fn).mock.results.map((r) => r.value as Promise<T>)
   const values = await Promise.all(results)
   expect(values[values.length - 1]).not.toEqual(values[0])
@@ -570,16 +590,12 @@ describe('createAnswerCPMM', () => {
       answer('other', 2, 900, 100, true),
     ]
     const before = answers.map((a) => ({ ...a }))
-    const current = await getContractSupabase('c1')
-    mocked(getContractSupabase).mockResolvedValue({
-      ...current,
+    contract = {
+      ...contract,
       mechanism: 'cpmm-multi-1',
       answers: before,
       collectedFees: { creatorFee: 0, platformFee: 0, liquidityFee: 0 },
-    } as CPMMMultiContract)
-    // One mechanism read per attempt.
-    trans.one.mockResolvedValueOnce({ mechanism: 'cpmm-multi-1' })
-    trans.one.mockResolvedValueOnce({ mechanism: 'cpmm-multi-1' })
+    } as CPMMMultiContract
     mocked(getUnfilledBetsAndUserBalances).mockResolvedValue({
       unfilledBets: [],
       balanceByUserId: { u1: 1e6 },
@@ -637,7 +653,7 @@ describe('createAnswerCPMM', () => {
     expect(txOptions).toHaveLength(1)
     expect(txOptions[0]).not.toHaveProperty('mode')
 
-    const [lockContractSql, lockContractArgs] = trans.one.mock
+    const [lockContractSql, lockContractArgs] = trans.oneOrNone.mock
       .calls[0] as unknown as [string, unknown[]]
     expect(lockContractSql).toMatch(/from contracts where id = \$1 for update/)
     expect(lockContractArgs).toEqual(['c1'])
@@ -657,10 +673,11 @@ describe('createAnswerCPMM', () => {
     expect(lockRowsArgs).toEqual(['c1', 'u1'])
     expect(trans.none).not.toHaveBeenCalled()
 
-    const lockContract = trans.one.mock.invocationCallOrder[0]
+    const lockContract = trans.oneOrNone.mock.invocationCallOrder[0]
     const lockRows = trans.multi.mock.invocationCallOrder[0]
     expect(lockContract).toBeLessThan(lockRows)
     expect(lockRows).toBeLessThan(callOrder(getUser)[0])
+    expect(lockContract).toBeLessThan(callOrder(getContract)[0])
     expect(lockRows).toBeLessThan(callOrder(getAnswersForContract)[0])
     expect(lockRows).toBeLessThan(callOrder(getUnfilledBets)[0])
     expect(lockRows).toBeLessThan(trans.map.mock.invocationCallOrder[0])
@@ -674,10 +691,7 @@ describe('createAnswerCPMM', () => {
     expect(getAnswerCostFromLiquidity(10, n)).not.toBe(
       getAnswerCostFromLiquidity(1000, n)
     )
-    trans.one.mockResolvedValueOnce({
-      mechanism: 'cpmm-multi-2',
-      totalLiquidity: 10,
-    })
+    contract.totalLiquidity = 10
     await createAnswer()
     const [, , deltas] = mocked(incrementBalance).mock.calls[0] as unknown as [
       unknown,
@@ -703,12 +717,7 @@ describe('createAnswerCPMM', () => {
   }
 
   it('refuses, writing nothing, when the market resolved while it waited for the lock', async () => {
-    trans.one.mockResolvedValueOnce({
-      mechanism: 'cpmm-multi-2',
-      resolved: true,
-      closeTime: null,
-    })
-
+    resolved = true
     await expect(createAnswer()).rejects.toMatchObject({
       code: 403,
       message: 'This market has already resolved',
@@ -726,16 +735,7 @@ describe('createAnswerCPMM', () => {
       now = closeTime + 1
       return [[], [], [], []]
     })
-    trans.one.mockResolvedValueOnce({
-      mechanism: 'cpmm-multi-2',
-      resolved: false,
-      closeTime,
-    })
-    mocked(getContractSupabase).mockResolvedValue({
-      ...(await getContractSupabase('c1')),
-      closeTime,
-    } as CPMMMultiContract)
-
+    contract.closeTime = closeTime
     try {
       await expect(createAnswer()).rejects.toMatchObject({
         code: 403,
@@ -774,6 +774,24 @@ describe('createAnswerCPMM', () => {
     expect(broadcastCount()).toBe(0)
   }
 
+  it('keeps the hold when a linked split has no room', async () => {
+    answers = [atItsFloor('Brazil', 0, 0.995), lowOther(1)]
+    heldAmount = 100
+    await expect(
+      createApprovedAnswer(
+        { pendingAnswerId: 7, contractId: 'c1', userId: user.id },
+        { uid: 'creator', creds: { kind: 'jwt' } } as AuthedUser
+      )
+    ).rejects.toMatchObject({
+      code: 403,
+      message: expect.stringContaining('no room'),
+    })
+    expect(heldAmount).toBe(100)
+    expect(incrementBalance).not.toHaveBeenCalled()
+    expect(insertLiquidity).not.toHaveBeenCalled()
+    expect(broadcastCount()).toBe(0)
+  })
+
   it('says which answer leaves no room for a new one, and what it has to come down to', async () => {
     answers = [atItsFloor('Brazil', 0, 0.995), lowOther(1)]
     await expectRefusedWith(
@@ -793,289 +811,88 @@ describe('createAnswerCPMM', () => {
   })
 })
 
-// A market whose creator reviews new answers, or the default market with
-// other fields changed.
-const useMarket = async (fields: Partial<CPMMMultiContract>) =>
-  mocked(getContractSupabase).mockResolvedValue({
-    ...(await getContractSupabase('c1')),
-    ...fields,
-  } as CPMMMultiContract)
+describe('funding an answer', () => {
+  const approve = () =>
+    createApprovedAnswer(
+      { pendingAnswerId: 7, contractId: 'c1', userId: user.id },
+      { uid: 'creator', creds: { kind: 'jwt' } } as AuthedUser
+    )
 
-const addAnswerAs = (uid: string) =>
-  createAnswerCPMM(
-    { contractId: 'c1', text: 'New answer' },
-    { uid } as AuthedUser,
-    req
+  it('uses the review setting under lock before charging a direct add', async () => {
+    contract.answersNeedApproval = true
+    await expect(createAnswer()).rejects.toMatchObject({ code: 409 })
+    expect(incrementBalance).not.toHaveBeenCalled()
+    expect(insertAnswer).not.toHaveBeenCalled()
+    contract.creatorId = user.id
+    await createAnswer()
+    expect(incrementBalance).toHaveBeenCalledTimes(1)
+    expect(broadcastPendingAnswersChanged).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    [25, 1000, 100],
+    [100, 75, 25],
+  ])(
+    'uses held M%i on a linked market with liquidity M%i (current price M%i)',
+    async (amount, totalLiquidity, current) => {
+      heldAmount = amount
+      contract.totalLiquidity = totalLiquidity
+      expect(getAnswerCostFromLiquidity(totalLiquidity, answers.length)).toBe(
+        current
+      )
+      mocked(getUser).mockResolvedValue({ ...user, balance: 0 })
+      const { newAnswerId, continuation } = await approve()
+      expect(incrementBalance).not.toHaveBeenCalled()
+      expect(getNewAnswerLiquidityIssue).toHaveBeenCalledWith(
+        trans,
+        'c1',
+        user.id,
+        amount,
+        newAnswerId
+      )
+      expect(mocked(insertLiquidity).mock.calls[0][1]).toMatchObject({
+        userId: user.id,
+        amount,
+        fundedByAnswerHold: true,
+      })
+      expect(broadcastUpdatedUser).not.toHaveBeenCalled()
+      await continuation()
+      expect(createPendingAnswerReviewedNotification).toHaveBeenCalledTimes(1)
+      expect(createNewAnswerOnContractNotification).toHaveBeenCalledWith(
+        newAnswerId,
+        expect.objectContaining({ id: user.id }),
+        'Held answer',
+        expect.anything(),
+        'creator'
+      )
+      await expect(approve()).rejects.toMatchObject({ code: 409 })
+      expect(insertLiquidity).toHaveBeenCalledTimes(1)
+    }
   )
 
-describe('an answer on a market whose creator reviews new answers', () => {
-  const pendingAnswer: PendingAnswer = {
-    id: 7,
-    contractId: 'c1',
-    userId: 'u1',
-    text: 'New answer',
-    createdTime: 1,
-    maxCost: 100,
-    status: 'pending',
-  }
-
-  beforeEach(async () => {
-    await useMarket({ answersNeedApproval: true })
-    mocked(submitPendingAnswer).mockResolvedValue({
-      pendingAnswer,
-      submitter: user,
-    })
-  })
-
-  it('is held for approval, charging and adding nothing, and the creator is told', async () => {
-    const response = await addAnswerAs('u1')
-    if (!('result' in response)) throw new Error('expected a result')
-    expect(response.result).toEqual({ pendingAnswer })
-
-    const [, contract, text, userId] = mocked(submitPendingAnswer).mock.calls[0]
-    expect([contract.id, text, userId]).toEqual(['c1', 'New answer', 'u1'])
-    // No transaction: nothing about the market or the user changes.
-    expect(txOptions).toHaveLength(0)
-    expect(incrementBalance).not.toHaveBeenCalled()
-    expect(insertAnswer).not.toHaveBeenCalled()
-    expect(broadcastCount()).toBe(0)
-    expect(broadcastPendingAnswersChanged).toHaveBeenCalledWith('c1')
-
-    expect(createPendingAnswerNotification).not.toHaveBeenCalled()
-    await response.continue()
-    expect(createPendingAnswerNotification).toHaveBeenCalledWith(
-      contract,
-      user,
-      pendingAnswer
-    )
-    expect(createNewAnswerOnContractNotification).not.toHaveBeenCalled()
-  })
-
-  it("goes straight in when it's the creator's own", async () => {
-    const response = await addAnswerAs('creator')
-    if (!('result' in response)) throw new Error('expected a result')
-    expect(response.result).toHaveProperty('newAnswerId')
-    expect(submitPendingAnswer).not.toHaveBeenCalled()
-    expect(insertAnswer).toHaveBeenCalledTimes(1)
-    // Nothing was pending, so there's no claim and no news of one.
-    expect(trans.oneOrNone).not.toHaveBeenCalled()
-    expect(broadcastPendingAnswersChanged).not.toHaveBeenCalled()
-  })
-
-  it('goes straight in where only the creator may add answers, as before', async () => {
-    // The flag does nothing without addAnswersMode 'ANYONE'.
-    await useMarket({
-      answersNeedApproval: true,
-      addAnswersMode: 'ONLY_CREATOR',
-    })
-    await expect(addAnswerAs('u1')).rejects.toMatchObject({
-      code: 403,
-      message: 'Only the creator or an admin can create an answer',
-    })
-    await addAnswerAs('creator')
-    expect(submitPendingAnswer).not.toHaveBeenCalled()
-    expect(insertAnswer).toHaveBeenCalledTimes(1)
-  })
-})
-
-describe('createApprovedAnswer', () => {
-  // What an answer costs on the default market, which is what gets charged.
-  const cost = getAnswerCostFromLiquidity(1000, initialAnswers().length)
-  const pendingAnswer: PendingAnswer = {
-    id: 7,
-    contractId: 'c1',
-    userId: 'u1',
-    text: 'Held answer',
-    createdTime: 1,
-    maxCost: cost,
-    status: 'pending',
-  }
-  const ban = (ban_type: UserBan['ban_type']) =>
-    ({ ban_type, end_time: null, ended_at: null } as UserBan)
-
-  const expectNothingWritten = () => {
-    expect(incrementBalance).not.toHaveBeenCalled()
-    expect(insertAnswer).not.toHaveBeenCalled()
-    expect(updateContract).not.toHaveBeenCalled()
-    expect(broadcastCount()).toBe(0)
-    expect(broadcastPendingAnswersChanged).not.toHaveBeenCalled()
-  }
-
-  it("claims the pending answer in the answer's own transaction, under the contract lock", async () => {
-    // The market is read needing approval, and the answer is the submitter's.
-    await useMarket({ answersNeedApproval: true })
-    const { newAnswerId } = await createApprovedAnswer(pendingAnswer, 'creator')
-
-    expect(submitPendingAnswer).not.toHaveBeenCalled()
-    expect(txOptions).toHaveLength(1)
-    expect(trans.oneOrNone).toHaveBeenCalledTimes(1)
-    const [sql, args] = trans.oneOrNone.mock.calls[0] as unknown as [
-      string,
-      unknown[]
-    ]
-    expect(sql.replace(/\s+/g, ' ')).toMatch(
-      /update pending_answers set status = 'approved', reviewed_time = now\(\), reviewer_id = \$2, answer_id = \$3 where id = \$1 and status = 'pending' returning id/
-    )
-    expect(args).toEqual([7, 'creator', newAnswerId])
-
-    // After the contract lock, which orders two approvals of one pending
-    // answer, and before anything is read or charged.
-    const claim = trans.oneOrNone.mock.invocationCallOrder[0]
-    expect(trans.one.mock.invocationCallOrder[0]).toBeLessThan(claim)
-    expect(claim).toBeLessThan(trans.multi.mock.invocationCallOrder[0])
-    expect(claim).toBeLessThan(callOrder(incrementBalance)[0])
-
-    const inserted = mocked(insertAnswer).mock.calls[0][1] as Answer
-    expect(inserted).toMatchObject({
-      id: newAnswerId,
-      userId: 'u1',
-      text: 'Held answer',
-    })
-  })
-
-  it('charges its submitter what an answer costs now, and says how much', async () => {
-    // Cheaper than when it was submitted: they pay the lower cost.
-    const { cost: charged } = await createApprovedAnswer(
-      { ...pendingAnswer, maxCost: cost * 10 },
-      'creator'
-    )
-    expect(charged).toBe(cost)
-    const [, userId, deltas] = mocked(incrementBalance).mock.calls[0]
-    expect(userId).toBe('u1')
-    expect(deltas).toEqual({ balance: -cost, totalDeposits: -cost })
-  })
-
-  it('announces the change to the pending answers once the answer has committed', async () => {
+  it('broadcasts the queue change only after a successful retry', async () => {
+    heldAmount = 100
     commitsToFail = 1
-    await createApprovedAnswer(pendingAnswer, 'creator')
-    // The failed attempt claimed it too, and rolled that back with the rest.
-    expect(trans.oneOrNone).toHaveBeenCalledTimes(2)
-    expect(trans.oneOrNone.mock.calls[0]).toEqual(trans.oneOrNone.mock.calls[1])
+    contract.addAnswersMode = 'ONLY_CREATOR'
+    await approve()
+    expect(broadcastsAtCommit).toEqual([0, 0])
     expect(broadcastPendingAnswersChanged).toHaveBeenCalledTimes(1)
-    expect(broadcastPendingAnswersChanged).toHaveBeenCalledWith('c1')
-    expect(broadcastNewAnswer).toHaveBeenCalledTimes(1)
+    expect(incrementBalance).not.toHaveBeenCalled()
   })
 
-  it('tells the followers about the new answer, but not the reviewer who approved it', async () => {
-    const approved = await createApprovedAnswer(pendingAnswer, 'creator')
-    await approved.continuation()
-    expect(mocked(createNewAnswerOnContractNotification).mock.calls[0]).toEqual(
-      [approved.newAnswerId, user, 'Held answer', expect.anything(), 'creator']
-    )
-
-    // Nobody approved an automatic one, so nobody is left out.
-    const automatic = await createApprovedAnswer(pendingAnswer, null)
-    await automatic.continuation()
-    expect(
-      mocked(createNewAnswerOnContractNotification).mock.calls[1][4]
-    ).toBeUndefined()
-    expect(trans.oneOrNone.mock.calls[1]).toEqual([
-      expect.any(String),
-      [7, null, automatic.newAnswerId],
-    ])
-  })
-
-  it('refuses, writing nothing, when it has already been reviewed', async () => {
-    // Approved, declined or withdrawn while this waited for the market.
-    trans.oneOrNone.mockResolvedValueOnce(null)
-    await expect(
-      createApprovedAnswer(pendingAnswer, 'creator')
-    ).rejects.toMatchObject({
-      code: 409,
-      message: 'This answer has already been reviewed',
-    })
-    expect(txOptions).toHaveLength(1)
-    expect(getAnswersForContract).not.toHaveBeenCalled()
-    expectNothingWritten()
-  })
-
-  it('never charges more than an answer cost when it was submitted', async () => {
-    // Liquidity added since has stepped the cost up.
-    expect(cost).toBeGreaterThan(25)
-    await expect(
-      createApprovedAnswer({ ...pendingAnswer, maxCost: 25 }, 'creator')
-    ).rejects.toMatchObject({
-      code: 403,
-      message: `Adding an answer now costs M${cost}, more than the M25 it cost when this one was submitted. It can be submitted again at the new cost.`,
-    })
-    expectNothingWritten()
-  })
-
-  it("says whose balance is short to a reviewer, and 'yours' to the submitter", async () => {
-    const poor = { ...user, name: 'Ada', balance: cost - 1 } as User
-    mocked(getUser).mockResolvedValue(poor)
-    await expect(
-      createApprovedAnswer(pendingAnswer, 'creator')
-    ).rejects.toMatchObject({
-      code: 403,
-      message: `Ada doesn't have the M${cost} it costs to add this answer`,
-    })
-    // An automatic approval's failure is read by the submitter.
-    await expect(
-      createApprovedAnswer(pendingAnswer, null)
-    ).rejects.toMatchObject({
-      code: 403,
-      message: `Insufficient balance, need M${cost}`,
-    })
-    expectNothingWritten()
-  })
-
-  it('adds it to a market since made creator-only when a reviewer approves, not automatically', async () => {
-    await useMarket({ addAnswersMode: 'ONLY_CREATOR' })
-    await expect(
-      createApprovedAnswer(pendingAnswer, null)
-    ).rejects.toMatchObject({
-      code: 403,
-      message: 'Only the creator or an admin can create an answer',
-    })
-    expect(txOptions).toHaveLength(0)
-
-    await createApprovedAnswer(pendingAnswer, 'creator')
-    expect(insertAnswer).toHaveBeenCalledTimes(1)
-  })
-
-  it('refuses a market that has closed, whoever approves', async () => {
-    await useMarket({ closeTime: Date.now() - 1 })
-    for (const reviewerId of ['creator', null])
-      await expect(
-        createApprovedAnswer(pendingAnswer, reviewerId)
-      ).rejects.toMatchObject({ code: 403, message: 'Trading is closed' })
-    expect(txOptions).toHaveLength(0)
-  })
-
-  it('refuses a submitter who has been banned or deleted since', async () => {
-    // Each of the bans that stops someone adding an answer themselves.
-    for (const type of ['posting', 'marketControl', 'trading'] as const) {
-      mocked(getActiveUserBans).mockResolvedValueOnce([ban(type)])
-      await expect(
-        createApprovedAnswer(pendingAnswer, 'creator')
-      ).rejects.toMatchObject({
-        code: 403,
-        message:
-          'The user who submitted this answer is banned from creating answers',
-      })
+  it('rechecks bans and account deletion in the transaction', async () => {
+    heldAmount = 25
+    for (const ban_type of ['posting', 'marketControl', 'trading'] as const) {
+      mocked(getActiveUserBans).mockResolvedValueOnce([
+        { ban_type, end_time: null, ended_at: null } as UserBan,
+      ])
+      await expect(approve()).rejects.toMatchObject({ code: 403 })
+      expect(getActiveUserBans).toHaveBeenCalledWith(user.id, trans)
     }
-    mocked(getActiveUserBans).mockResolvedValueOnce([ban('trading')])
-    await expect(
-      createApprovedAnswer(pendingAnswer, null)
-    ).rejects.toMatchObject({
-      code: 403,
-      message: 'You are banned from creating answers',
-    })
-    // A ban that blocks nothing doesn't block this.
-    mocked(getActiveUserBans).mockResolvedValueOnce([ban('modAlert')])
-    await createApprovedAnswer(pendingAnswer, 'creator')
-    expect(txOptions).toHaveLength(1)
-
-    mocked(getUser).mockResolvedValue({ ...user, userDeleted: true } as User)
-    await expect(
-      createApprovedAnswer(pendingAnswer, 'creator')
-    ).rejects.toMatchObject({
-      code: 403,
-      message: 'The user who submitted this answer no longer has an account',
-    })
-    expect(txOptions).toHaveLength(1)
-    expect(getActiveUserBans).toHaveBeenCalledWith('u1')
+    mocked(getUser).mockResolvedValue({ ...user, userDeleted: true })
+    await expect(approve()).rejects.toMatchObject({ code: 403 })
+    expect(heldAmount).toBe(25)
+    expect(broadcastCount()).toBe(0)
   })
 })
 

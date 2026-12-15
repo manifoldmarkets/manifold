@@ -237,19 +237,14 @@ export const AnswersPanel = memo(function AnswersPanel(props: {
       unresolvedAnswers.length < getMaximumAnswers(shouldAnswersSumToOne)
   )
 
-  // Answers held for the creator's approval (common/pending-answer.ts): the
-  // user's own, or all of them for someone who can review them. Looked for
-  // where the creator reviews answers, and by the creator wherever answers
-  // can be added, as theirs to deal with after turning the reviews off.
-  const answersNeedApproval =
-    'answersNeedApproval' in contract && !!contract.answersNeedApproval
+  // Turning review off doesn't remove holds already waiting for a decision.
+  const canReview =
+    !!user &&
+    (user.id === contract.creatorId || isAdminId(user.id) || isModId(user.id))
   const { pendingAnswers, refresh: refreshPendingAnswers } = usePendingAnswers(
     contract.id,
     user?.id,
-    !hideSearch &&
-      !contract.isResolved &&
-      addAnswersMode !== 'DISABLED' &&
-      (answersNeedApproval || user?.id === contract.creatorId)
+    !contract.isResolved && ('answersNeedApproval' in contract || canReview)
   )
 
   const answersContainerRef = useRef<HTMLDivElement>(null)
@@ -302,6 +297,7 @@ export const AnswersPanel = memo(function AnswersPanel(props: {
       )}
       <PendingAnswers
         contract={contract}
+        canReview={canReview}
         pendingAnswers={pendingAnswers}
         refresh={refreshPendingAnswers}
       />

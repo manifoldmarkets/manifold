@@ -47,7 +47,6 @@ import { useEffect, useState } from 'react'
 import { toast } from 'react-hot-toast'
 import { useAdmin, useDev, useTrusted } from 'web/hooks/use-admin'
 import { api, updateMarket } from 'web/lib/api/api'
-import { AnswerAutoApproveSelect } from '../answers/answer-auto-approve-select'
 import { MoneyDisplay } from '../bet/money-display'
 import { CopyLinkOrShareButton } from '../buttons/copy-link-button'
 import { ShareEmbedButton, ShareIRLButton } from '../buttons/share-embed-button'
@@ -79,14 +78,8 @@ export const Stats = (props: {
   const addAnswersMode = isMultiCpmm(contract)
     ? contract.addAnswersMode
     : 'DISABLED'
-  // Whether answers from anyone but the creator wait for approval, and for
-  // how long before they're approved automatically (common/pending-answer.ts).
   const answersNeedApproval =
     contract.outcomeType === 'MULTIPLE_CHOICE' && !!contract.answersNeedApproval
-  const answerAutoApproveMs =
-    contract.outcomeType === 'MULTIPLE_CHOICE'
-      ? contract.answerAutoApproveMs
-      : undefined
   const isCashContract = contract.token === 'CASH'
 
   const hideAdvanced = !user
@@ -461,13 +454,13 @@ export const Stats = (props: {
                 {modOverridesCreator && (
                   <ModActionBadge className="mr-1 inline align-middle" />
                 )}
-                Approve new answers{' '}
-                <InfoTooltip text="Answers from other users wait for the creator to approve them before they're added. Nobody pays for an answer until it's approved." />
+                Review new answers before they're added{' '}
+                <InfoTooltip text="Submitters pay when they submit. They get a refund if you decline or don't review within 7 days." />
               </td>
               <td>
                 <Row className="flex-wrap items-center gap-2">
                   <ShortToggle
-                    ariaLabel="Approve new answers"
+                    ariaLabel="Review new answers before they're added"
                     on={answersNeedApproval}
                     setOn={(on) =>
                       updateMarket({
@@ -476,17 +469,6 @@ export const Stats = (props: {
                       })
                     }
                   />
-                  {answersNeedApproval && (
-                    <AnswerAutoApproveSelect
-                      value={answerAutoApproveMs}
-                      onChange={(ms) =>
-                        updateMarket({
-                          contractId: contract.id,
-                          answerAutoApproveMs: ms ?? null,
-                        })
-                      }
-                    />
-                  )}
                 </Row>
               </td>
             </tr>

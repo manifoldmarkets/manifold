@@ -29,7 +29,6 @@ import {
   validateContractForm,
   ValidationErrors,
 } from 'web/lib/validation/contract-validation'
-import { AnswerAutoApproveSelect } from '../answers/answer-auto-approve-select'
 import { POLL_SEE_RESULTS_ANSWER } from '../answers/answer-constants'
 import { Button } from '../buttons/button'
 import { BackButton } from '../contract/back-button'
@@ -124,7 +123,6 @@ export function NewContractPanel(props: {
     shouldAnswersSumToOne: params?.shouldAnswersSumToOne ?? true,
     addAnswersMode: params?.addAnswersMode || 'DISABLED',
     answersNeedApproval: params?.answersNeedApproval,
-    answerAutoApproveMs: params?.answerAutoApproveMs,
     answerProbs: params?.answerProbs,
     probability: 50,
     min: params?.min,
@@ -975,8 +973,6 @@ export function NewContractPanel(props: {
           formState.answersNeedApproval
         ) {
           payload.answersNeedApproval = true
-          if (formState.answerAutoApproveMs)
-            payload.answerAutoApproveMs = formState.answerAutoApproveMs
         }
         if (formState.answerProbs)
           payload.answerProbs = filteredAnswers.map(
@@ -1196,20 +1192,12 @@ export function NewContractPanel(props: {
                       setOn={(value) =>
                         updateField('answersNeedApproval', value)
                       }
-                      ariaLabel="Approve new answers before they're added"
+                      ariaLabel="Review new answers before they're added"
                     />
                     <span className="text-ink-600 text-xs">
-                      Approve new answers before they're added
+                      Review new answers before they're added
                     </span>
-                    <InfoTooltip text="Answers from other users wait for you to approve them. Nobody pays for an answer until it's approved. You can have them approved automatically after a while, in case you don't get to them." />
-                    {formState.answersNeedApproval && (
-                      <AnswerAutoApproveSelect
-                        value={formState.answerAutoApproveMs}
-                        onChange={(ms) =>
-                          updateField('answerAutoApproveMs', ms)
-                        }
-                      />
-                    )}
+                    <InfoTooltip text="Submitters pay when they submit. They get a refund if you decline or don't review within 7 days." />
                   </Row>
                 )}
               </Col>

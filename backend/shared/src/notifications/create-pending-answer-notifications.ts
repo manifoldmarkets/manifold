@@ -1,26 +1,21 @@
 import { Contract } from 'common/contract'
 import { Notification } from 'common/notification'
 import {
+  AnswerCancellationReason,
   PendingAnswer,
   PendingAnswerNotificationData,
 } from 'common/pending-answer'
 import { User } from 'common/user'
-import {
-  getNotificationDestinationsForUser,
-  userIsBlocked,
-} from 'common/user-notification-preferences'
-import { removeUndefinedProps } from 'common/util/object'
 import { createPushNotifications } from 'shared/create-push-notifications'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
 import { insertNotificationToSupabase } from 'shared/supabase/notifications'
-import { getPrivateUser } from 'shared/utils'
+import { getContract, getPrivateUser, getUser } from 'shared/utils'
 
 type NotificationUser = Pick<User, 'id' | 'name' | 'username' | 'avatarUrl'>
 
 const pendingAnswerNotification = (
   id: string,
   userId: string,
-  reason: Notification['reason'],
   contract: Contract,
   pendingAnswer: PendingAnswer,
   // Whose name and picture the notification shows.
@@ -29,7 +24,7 @@ const pendingAnswerNotification = (
 ): Notification => ({
   id,
   userId,
-  reason,
+  reason: 'answer_approvals',
   createdTime: Date.now(),
   isSeen: false,
   sourceId: String(pendingAnswer.id),
@@ -45,77 +40,81 @@ const pendingAnswerNotification = (
   sourceContractSlug: contract.slug,
   sourceSlug: contract.slug,
   sourceTitle: contract.question,
-  data: { pendingAnswer: removeUndefinedProps(data) },
+  data: { pendingAnswer: data },
 })
 
-// Tells a market's creator that an answer is waiting for their approval.
+// Always put requests and outcomes in the inbox. createPushNotifications
+// separately checks the recipient's mobile preference for answer_approvals.
+const deliver = async (notification: Notification, title: string) => {
+  const pg = createSupabaseDirectClient()
+  await insertNotificationToSupabase(notification, pg)
+  const recipient = await getPrivateUser(notification.userId, pg)
+  if (recipient)
+    await createPushNotifications([
+      [recipient, notification, title, notification.sourceText ?? ''],
+    ])
+}
+
 export const createPendingAnswerNotification = async (
   contract: Contract,
   submitter: NotificationUser,
-  pendingAnswer: PendingAnswer
+  answer: PendingAnswer
 ) => {
-  const pg = createSupabaseDirectClient()
-  const privateUser = await getPrivateUser(contract.creatorId, pg)
-  if (!privateUser || userIsBlocked(privateUser, submitter.id)) return
-
-  const reason = 'all_answers_on_my_markets'
   const notification = pendingAnswerNotification(
-    `pending-answer-${pendingAnswer.id}`,
+    `pending-answer-${answer.id}`,
     contract.creatorId,
-    reason,
     contract,
-    pendingAnswer,
+    answer,
     submitter,
-    { status: 'pending', autoApproveTime: pendingAnswer.autoApproveTime }
+    { status: 'pending', amount: answer.amount }
   )
-  const { sendToBrowser } = getNotificationDestinationsForUser(
-    privateUser,
-    reason
+  await deliver(
+    notification,
+    `${submitter.name} submitted an answer for your approval`
   )
-  if (sendToBrowser) await insertNotificationToSupabase(notification, pg)
-  // Skips anyone who hasn't asked for these on their phone.
-  await createPushNotifications([
-    [
-      privateUser,
-      notification,
-      `${submitter.name} submitted an answer for your approval`,
-      pendingAnswer.text,
-    ],
-  ])
 }
 
-// Tells the submitter of a pending answer what became of it.
+type Outcome =
+  | { status: 'approved' | 'denied'; reviewerId: string }
+  | { status: 'expired'; reason: 'expired' }
+  | { status: 'cancelled'; reason: AnswerCancellationReason }
+
 export const createPendingAnswerReviewedNotification = async (
-  contract: Contract,
-  pendingAnswer: PendingAnswer,
-  // The creator or mod who reviewed it. Undefined when nobody did: its wait
-  // ran out, and it was approved automatically or couldn't be added.
-  reviewer: NotificationUser | undefined,
-  data: PendingAnswerNotificationData
+  answer: PendingAnswer,
+  outcome: Outcome,
+  market?: Contract
 ) => {
   const pg = createSupabaseDirectClient()
-  const privateUser = await getPrivateUser(pendingAnswer.userId, pg)
-  if (!privateUser) return
-
-  const reason = 'answer_approvals'
-  const { sendToBrowser } = getNotificationDestinationsForUser(
-    privateUser,
-    reason
-  )
-  if (!sendToBrowser) return
+  const contract = market ?? (await getContract(pg, answer.contractId))
+  if (!contract) return
+  const reviewer =
+    'reviewerId' in outcome && outcome.reviewerId !== contract.creatorId
+      ? await getUser(outcome.reviewerId, pg)
+      : undefined
+  const from = reviewer ?? {
+    id: contract.creatorId,
+    name: contract.creatorName,
+    username: contract.creatorUsername,
+    avatarUrl: contract.creatorAvatarUrl ?? '',
+  }
+  const { status } = outcome
   const notification = pendingAnswerNotification(
-    `pending-answer-${pendingAnswer.id}-${data.status}`,
-    pendingAnswer.userId,
-    reason,
+    `pending-answer-${answer.id}-${status}`,
+    answer.userId,
     contract,
-    pendingAnswer,
-    reviewer ?? {
-      id: contract.creatorId,
-      name: contract.creatorName,
-      username: contract.creatorUsername,
-      avatarUrl: contract.creatorAvatarUrl ?? '',
-    },
-    data
+    answer,
+    from,
+    {
+      status,
+      amount: answer.amount,
+      ...('reason' in outcome ? { refundReason: outcome.reason } : {}),
+    }
   )
-  await insertNotificationToSupabase(notification, pg)
+  const title =
+    status === 'approved'
+      ? `${from.name} approved your answer`
+      : status === 'denied'
+      ? `${from.name} declined your answer. M${answer.amount} refunded.`
+      : `Your answer wasn't reviewed. M${answer.amount} refunded.`
+  await deliver(notification, title)
 }
