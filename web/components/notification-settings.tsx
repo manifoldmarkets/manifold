@@ -179,7 +179,12 @@ const otherBalances: NotificationSectionData = {
 }
 const perps: NotificationSectionData = {
   label: 'Perps',
-  subscriptionTypes: ['perp_liquidation', 'perp_adl', 'perp_order_failed'],
+  subscriptionTypes: [
+    'perp_liquidation',
+    'perp_funding_close',
+    'perp_adl',
+    'perp_order_failed',
+  ],
 }
 const userInteractions: NotificationSectionData = {
   label: 'Users',

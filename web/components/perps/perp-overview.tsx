@@ -11,8 +11,10 @@ import {
   fundingPeriodNoun,
   fundingPeriodUnit,
   getFundingPeriodMs,
+  getPerpFundingBasis,
   getPerpFundingRate,
 } from 'common/perps/funding'
+import { fundingBasisLabel } from 'common/perps/funding-display'
 import { formatCountdown, inferPriceDecimals } from 'common/perps/format'
 import { getPerpOracleFreshness } from 'common/perps/oracle'
 import { YEAR_MS } from 'common/util/time'
@@ -166,6 +168,7 @@ export const PerpOverview = (props: {
               </Col>
             ) : (
               <FundingRateColumn
+                basisLabel={fundingBasisLabel(getPerpFundingBasis(contract))}
                 rate={liveFundingRate}
                 lastFundingTime={contract.lastFundingTime}
                 fundingStartTime={contract.createdTime}
@@ -285,6 +288,7 @@ export const PerpOverview = (props: {
 }
 
 const FundingRateColumn = (props: {
+  basisLabel: string
   rate: number | undefined
   lastFundingTime: number | undefined
   fundingStartTime: number
@@ -338,7 +342,7 @@ const FundingRateColumn = (props: {
         <div className="max-w-[18rem] text-left">
           <div className="font-medium">
             Every {fundingPeriodNoun(fundingPeriodMs)}, the crowded side pays
-            the thin side this fraction of its margin.
+            this share of its {props.basisLabel}.
           </div>
           <div className="text-ink-200 mt-1 text-xs">
             Annualized: {sign}
@@ -348,7 +352,9 @@ const FundingRateColumn = (props: {
       }
     >
       <Col>
-        <div className="text-ink-500 text-sm">Funding</div>
+        <div className="text-ink-500 text-sm">
+          Funding on {props.basisLabel}
+        </div>
         <div className={`text-3xl font-semibold tabular-nums ${color}`}>
           {sign}
           {periodPct.toFixed(3)}%

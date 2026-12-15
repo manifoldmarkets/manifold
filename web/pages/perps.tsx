@@ -43,8 +43,16 @@ import {
   fundingPeriodNoun,
   fundingPeriodUnit,
   getFundingPeriodMs,
+  getPerpFundingBasis,
+  getPerpFundingExposure,
   getPerpFundingRate,
 } from 'common/perps/funding'
+import {
+  displayedOpenInterest,
+  displayedPositionSize,
+  fundingBasisLabel,
+  fundingEventLabel,
+} from 'common/perps/funding-display'
 import {
   PerpExplainerContent,
   PerpExplainerModal,
@@ -231,10 +239,9 @@ const isNearCertain = (c: Contract) => {
 // This is the closest thing a perp has to "Manifold's forecast" — it is what
 // traders are actually positioned for, and it is what funding punishes.
 const leanOf = (c: PerpContract) => {
-  const long = c.openInterestLong ?? 0
-  const short = c.openInterestShort ?? 0
+  const { long, short } = getPerpFundingExposure(c)
   const total = long + short
-  if (total <= 0) return null
+  if (!Number.isFinite(total) || total <= 0) return null
   const longShare = long / total
   return {
     dir: longShare >= 0.5 ? ('long' as const) : ('short' as const),
@@ -845,10 +852,11 @@ export default function PerpsPage(props: { perps: Contract[] }) {
 
   const stats = {
     volume24h: open.reduce((sum, c) => sum + (c.volume24Hours ?? 0), 0),
-    openInterest: open.reduce(
-      (sum, c) => sum + (c.openInterestLong ?? 0) + (c.openInterestShort ?? 0),
-      0
-    ),
+    openInterest: open.reduce((sum, c) => {
+      const { long, short } = displayedOpenInterest(c)
+      const total = sum + long + short
+      return Number.isFinite(total) ? total : sum
+    }, 0),
     traders: open.reduce((sum, c) => sum + (c.uniqueBettorCount ?? 0), 0),
   }
 
@@ -1184,10 +1192,17 @@ const positionRows = (positions: MyPosition[], contracts: PerpContract[]) =>
         Number.isFinite(p.liquidationPrice) && price > 0
           ? (p.liquidationPrice - price) / price
           : undefined
-      return { p, contract, pnl, pnlPct, liqDistance }
+      return {
+        p,
+        contract,
+        pnl,
+        pnlPct,
+        liqDistance,
+        exposure: displayedPositionSize(contract, p),
+      }
     })
     .filter((r): r is NonNullable<typeof r> => r !== null)
-    .sort((a, b) => b.p.size - a.p.size)
+    .sort((a, b) => b.exposure - a.exposure)
 
 const totalPnlOf = (rows: ReturnType<typeof positionRows>) =>
   rows.reduce((sum, r) => sum + r.pnl, 0)
@@ -1238,7 +1253,7 @@ const YourPositions = (props: {
         tabIndex={0}
         className="divide-ink-200 dark:divide-ink-300 max-h-[min(22rem,45dvh)] divide-y overflow-y-auto overscroll-contain"
       >
-        {rows.map(({ p, contract, pnl, pnlPct, liqDistance }) => {
+        {rows.map(({ p, contract, pnl, pnlPct, liqDistance, exposure }) => {
           const long = p.direction === 'long'
           return (
             <button
@@ -1262,7 +1277,7 @@ const YourPositions = (props: {
                     {p.direction} {Math.round(p.leverage)}×
                   </span>
                   <TokenNumber
-                    amount={p.size}
+                    amount={exposure}
                     numberType="short"
                     className="text-ink-600 font-mono tabular-nums"
                   />
@@ -1370,7 +1385,9 @@ const RecentActivity = (props: {
                         : undefined
                     }
                   >
-                    {partialClose != null
+                    {e.reason === 'funding'
+                      ? `· ${fundingEventLabel(e)} ·`
+                      : partialClose != null
                       ? `closed ${formatPerpClosePercent(partialClose)} of`
                       : ACTIVITY_VERB[e.eventType]}
                   </span>{' '}
@@ -1414,11 +1431,19 @@ const RecentActivity = (props: {
                     </>
                   )}
                 </span>
-                <TokenNumber
-                  amount={Math.abs(e.sizeDelta)}
-                  numberType="short"
-                  className="text-ink-700 shrink-0 font-mono tabular-nums"
-                />
+                {e.reason === 'funding' &&
+                e.eventType === 'close' &&
+                e.payout != null ? (
+                  <span className="text-ink-700">
+                    Payout <TokenNumber amount={e.payout} numberType="short" />
+                  </span>
+                ) : (
+                  <TokenNumber
+                    amount={Math.abs(e.sizeDelta)}
+                    numberType="short"
+                    className="text-ink-700 shrink-0 font-mono tabular-nums"
+                  />
+                )}
                 <span className="text-ink-400 w-14 shrink-0 whitespace-nowrap text-right">
                   {isClient ? fromNow(e.ts).replace(' ago', '') : ''}
                 </span>
@@ -1689,7 +1714,8 @@ const useLeanHistory = (contract: PerpContract) => {
     setPoints(null)
     api('get-perp-funding-events', {
       contractId: contract.id,
-      since: Date.now() - 7 * DAY_MS,
+      // The current cap cannot invert rates recorded before a basis change.
+      since: Math.max(Date.now() - 7 * DAY_MS, contract.fundingBasisTime ?? 0),
       limit: 500,
     })
       .then((events) => {
@@ -1714,7 +1740,12 @@ const useLeanHistory = (contract: PerpContract) => {
     return () => {
       cancelled = true
     }
-  }, [contract.id, contract.fundingSensitivity, contract.maxFundingRate])
+  }, [
+    contract.id,
+    contract.fundingSensitivity,
+    contract.maxFundingRate,
+    contract.fundingBasisTime,
+  ])
   return points
 }
 
@@ -1751,7 +1782,7 @@ const LeanHistory = (props: { contract: PerpContract; className?: string }) => {
   const no = (shade: number) => `rgb(var(--color-no-${shade}))`
   return (
     <Tooltip
-      text="Share of open interest that is long, last 7 days. Above the line: net long. Below: net short."
+      text="Long share of open interest over the last 7 days on the current funding basis."
       className={className}
     >
       <Col className="items-end gap-0.5">
@@ -1909,10 +1940,8 @@ const Terminal = (props: {
   const flash = useTickFlash(price)
   const rate = getPerpFundingRate(contract)
   const periodMs = getFundingPeriodMs(contract)
-  const hasOI =
-    (contract.openInterestLong ?? 0) > 0 ||
-    (contract.openInterestShort ?? 0) > 0
   const lean = leanOf(contract)
+  const basisLabel = fundingBasisLabel(getPerpFundingBasis(contract))
   const change = weekChange(week, contract)
   const dayChange = changeSince(week, contract, DAY_MS)
   // Countdown and "updated ago" are Date.now()-derived: client-only so the
@@ -2021,13 +2050,17 @@ const Terminal = (props: {
           </Col>
           <Col>
             <div className="text-ink-500 text-xs">Funding</div>
-            {hasOI && rate !== 0 ? (
+            {lean && rate !== 0 ? (
               <Tooltip
                 text={`${
                   rate > 0 ? 'Longs pay shorts' : 'Shorts pay longs'
-                } every ${fundingPeriodUnit(periodMs)} · annualized ${
-                  rate > 0 ? '+' : ''
-                }${(rate * (YEAR_MS / periodMs) * 100).toFixed(0)}%/yr`}
+                } every ${fundingPeriodNoun(
+                  periodMs
+                )} on ${basisLabel} · annualized ${rate > 0 ? '+' : ''}${(
+                  rate *
+                  (YEAR_MS / periodMs) *
+                  100
+                ).toFixed(0)}%/yr`}
               >
                 <div
                   className={clsx(
@@ -2872,7 +2905,7 @@ const Explainer = (props: {
     >
       <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-[minmax(0,1fr)_300px]">
         <Col className="gap-5">
-          <PerpExplainerContent hideHeading />
+          <PerpExplainerContent fundingContract={contract} hideHeading />
         </Col>
         {contract && <MarketParameters contract={contract} />}
       </div>
@@ -2901,7 +2934,9 @@ const MarketParameters = (props: { contract: PerpContract }) => {
     {
       label: 'Funding',
       value: `every ${fundingPeriodNoun(periodMs)}`,
-      note: 'The more crowded side pays the other. The current rate and the next payment are shown above the chart.',
+      note: `The crowded side pays a share of ${fundingBasisLabel(
+        getPerpFundingBasis(contract)
+      )}. The current rate and next payment are above the chart.`,
     },
     {
       label: 'Oracle',

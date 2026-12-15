@@ -4,8 +4,8 @@ import { APIError, APIHandler } from './helpers/endpoint'
 // Fetches the event log for a perp contract with user info joined, paginated
 // by id (DESC). Excludes pool-level funding and aggregate ADL audit events:
 // neither is a user trade, and showing their null user as "anon" spams and
-// misrepresents the public Trades tab. Funding is surfaced by its chart, while
-// each affected ADL position already has its own user-attributed event.
+// misrepresents the public Trades tab. Position and trade histories can also
+// request notional funding transfers without flooding the hub's activity feed.
 //
 // excludeApi ("Hide API trades" on the Trades tab, always on for the /perps
 // hub) also drops partial ADL trims. While price sits on the ADL boundary
@@ -48,7 +48,8 @@ export const getPerpEvents: APIHandler<'get-perp-events'> = async (body) => {
        from contract_perp_events e
        left join users u on u.id = e.user_id
       where e.contract_id = any($1::text[])
-        and e.event_type <> 'funding'
+        and (e.event_type <> 'funding'
+             or ($6::boolean and e.data->>'basis' = 'notional'))
         and e.user_id is not null
         and ($2::text is null or e.user_id = $2::text)
         and ($3::bigint is null or e.id < $3::bigint)
@@ -58,7 +59,14 @@ export const getPerpEvents: APIHandler<'get-perp-events'> = async (body) => {
              or e.data->>'payout' is not null)
       order by e.id desc
       limit $4`,
-    [contractIds, userId ?? null, beforeId ?? null, limit, excludeApi ?? false]
+    [
+      contractIds,
+      userId ?? null,
+      beforeId ?? null,
+      limit,
+      excludeApi ?? false,
+      body.includeFunding ?? false,
+    ]
   )
 
   return rows.map((r) => {
@@ -77,6 +85,7 @@ export const getPerpEvents: APIHandler<'get-perp-events'> = async (body) => {
       ts: new Date(r.ts).getTime(),
       userId: r.user_id,
       direction: r.direction as 'long' | 'short' | null,
+      ...(data.reason === 'funding' && { reason: 'funding' as const }),
       eventType: r.event_type as
         | 'open'
         | 'add'

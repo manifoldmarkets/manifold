@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { useApiSubscription } from 'client-common/hooks/use-api-subscription'
 import { PerpContract } from 'common/contract'
+import { getPerpFundingBasis } from 'common/perps/funding'
 import { getPerpPollCadence } from 'common/perps/poll-cadence'
 import {
   isNewerPerpQuote,
@@ -191,6 +192,18 @@ export const useLivePerpContract = (
                   poolShort: market.poolShort,
                   openInterestLong: market.openInterestLong,
                   openInterestShort: market.openInterestShort,
+                  ...(market.fundingBasis != null && {
+                    fundingBasis: market.fundingBasis,
+                    fundingBasisTime: market.fundingBasisTime,
+                    openUnitsLong: market.openUnitsLong,
+                    openUnitsShort: market.openUnitsShort,
+                  }),
+                  ...(market.maxFundingRate != null && {
+                    maxFundingRate: market.maxFundingRate,
+                  }),
+                  ...(market.fundingSensitivity != null && {
+                    fundingSensitivity: market.fundingSensitivity,
+                  }),
                   fundingRate: market.fundingRate,
                   volume: market.volume,
                   uniqueBettorCount: market.uniqueBettorCount,
@@ -312,6 +325,14 @@ export const useLivePerpContract = (
     ...(propConfigIsNewer
       ? {
           maxLeverage: ssrContract.maxLeverage,
+          maxFundingRate: ssrContract.maxFundingRate,
+          fundingSensitivity: ssrContract.fundingSensitivity,
+          fundingBasis: getPerpFundingBasis(ssrContract),
+          fundingBasisTime: ssrContract.fundingBasisTime,
+          ...(ssrContract.fundingBasisTime !== meta?.fundingBasisTime && {
+            openUnitsLong: ssrContract.openUnitsLong,
+            openUnitsShort: ssrContract.openUnitsShort,
+          }),
           lastUpdatedTime: ssrContract.lastUpdatedTime,
           ...(ssrContract.takerFeeBps != null
             ? { takerFeeBps: ssrContract.takerFeeBps }

@@ -323,10 +323,55 @@ book, so it costs nothing in false rejections.
 That floor is what keeps a fat-fingered rate survivable rather than
 catastrophic; honest settings never approach it.
 
+## Funding basis
+
+Each market has a `fundingBasis`. The next funding event uses the basis and
+cap in effect when it takes the market lock, including for existing positions.
+
+- **Margin** is the default when the field is absent. The rate uses entry
+  open interest (the sum of position sizes on each side). The paying pool
+  transfers a fraction of its balance. Each side scales position size and
+  margin by its pool's factor, leaving leverage and entry price unchanged.
+- **Position value** (`notional`) uses the same imbalance formula on units
+  (`size / entryPrice`). At oracle price P, position value for funding is
+  `units × P`. A payer owes `abs(rate) × units × P`, capped at its remaining
+  equity. Debiting margin leaves size and entry price unchanged, raises
+  leverage and brings the liquidation price closer. Receivers get margin
+  credits in proportion to their units.
+
+Changing basis through `update-perp-config` requires `maxFundingRate` in the
+same write. A margin cap applied to position value could charge 100 times
+as much. The transaction stamps `fundingBasisTime` and, on a switch to
+position value, sums the locked positions into `openUnitsLong` and
+`openUnitsShort`. Explicitly setting an absent basis to `margin` records the
+default without marking a switch. The console accepts a plan with one
+`slug basis annualCapPercent [maxLeverage]` per line. It converts each cap
+using that market's period and checks the reviewed config under lock.
+
+### Position events and exits
+
+- A notional `funding` row has zero size and original margin deltas. Its
+  signed `costBasisDelta` records the margin change. Event data includes
+  `fundingRate`, `basis: 'notional'`, `notional` and either `charge` or
+  `credit`. Margin funding rows carry `fundingRate` and change size too.
+- A flat or losing payer with less than M$0.01 of equity left is liquidated.
+  The charge precedes the `liquidation` row with `reason: 'funding'`, which
+  removes the remaining position.
+- If a profitable payer would have less than M$0.01 of margin left, it closes
+  at the oracle price. A single `close` row records `reason: 'funding'`,
+  `fundingCharge` and `payout`. The payout is remaining equity after the
+  charge. There is no separate funding row for that exit.
+
+For notional funding, let D be the total collected, including charges withheld
+from forced exits. Receivers gain exactly D in margin. Each ordinary debit or
+credit changes the corresponding pool and refundable reserve equally. A
+profitable close releases its margin and the other pool's obligation to pay
+its profit. Escrow falls only by the payouts. Both sides retain their surplus,
+so funding alone never triggers ADL.
+
 ## Funding imbalance
 
-The funding rate is derived from each side's OPEN INTEREST (aggregate open
-notional), not from the backing pools:
+The funding rate uses each side's exposure on the current basis.
 
 `f = I(max(OI_L, OI_S) / min(OI_L, OI_S)) × f_max`, signed toward the crowded
 side.
@@ -339,13 +384,14 @@ were doing exactly that (BTC held 454k long vs 348k short of notional on pools
 of 59.6k vs 83.0k; the OpenRouter market, 1.96 long-heavy on 0.82 pools).
 
 `runFunding` recomputes open interest from the positions it holds under the
-advisory lock. `contract.openInterestLong` / `openInterestShort` are a
-denormalized copy maintained by every transition that can change a position
+advisory lock. `openInterestLong` / `openInterestShort` track entry exposure
+and `openUnitsLong` / `openUnitsShort` track units. The engine updates both
+pairs on every transition that can change a position
 size, so read paths (market page, chart, bet panel, embed) can show the live
 rate without loading positions — always via `getPerpFundingRate`
 (`common/perps/funding`), never by calling `computeFundingRate` with pools.
-An absent copy reads as zero, which yields a zero rate rather than a
-direction we cannot substantiate.
+If either unit count is missing, the display uses entry exposure on both
+sides. Missing entry exposure reads as zero.
 
 A side with no open interest yields no funding: the transfer moves value
 between the two sides' positions, so an empty side has no counterparty to
@@ -933,8 +979,8 @@ how its value moved after the boundary, so no mana is scored in two seasons.
 The gate is the season number, never the deploy time: a season that started
 under the old rule is never rescored, and past seasons carry no entry.
 
-Hourly funding is most of a season's event rows. Funding scales size and cost
-basis by one common factor and leaves the entry price alone, so
+Hourly funding is most of a season's event rows. Both bases preserve entry
+price, and notional transfers also preserve size, so
 `season-profit.ts` collapses each run of funding rows between two other events
 into one row in SQL. Funding runs split at season end. A pair whose history cannot be
 replayed keeps its user's last written total and logs under `update-league`

@@ -18,6 +18,7 @@ import { MAX_MULTI_NUMERIC_ANSWERS } from 'common/multi-numeric'
 import { MAX_ANSWER_PROB, MIN_ANSWER_PROB } from 'common/new-contract'
 import { MIN_PERP_LEVERAGE, PERP_MIN_CLOSE_FRACTION } from 'common/perps/amm'
 import { PERP_CREATOR_ACCOUNTS } from 'common/perps/creator-accounts'
+import { getPerpFundingBasis, PerpFundingBasis } from 'common/perps/funding'
 import {
   PERP_TICKER_MAX_LENGTH,
   PERP_TICKER_PATTERN,
@@ -103,6 +104,12 @@ export type LiteMarket = {
   // pools so a polling client's rate stays in step with the engine's.
   openInterestLong?: number
   openInterestShort?: number
+  openUnitsLong?: number
+  openUnitsShort?: number
+  fundingBasis?: PerpFundingBasis
+  fundingBasisTime?: number
+  maxFundingRate?: number
+  fundingSensitivity?: number
   fundingRate?: number
   lastFundingTime?: number
   maxLeverage?: number
@@ -263,6 +270,12 @@ export function toLiteMarket(
           poolShort: contract.poolShort,
           openInterestLong: contract.openInterestLong,
           openInterestShort: contract.openInterestShort,
+          openUnitsLong: contract.openUnitsLong,
+          openUnitsShort: contract.openUnitsShort,
+          fundingBasis: getPerpFundingBasis(contract),
+          fundingBasisTime: contract.fundingBasisTime,
+          maxFundingRate: contract.maxFundingRate,
+          fundingSensitivity: contract.fundingSensitivity,
           fundingRate: contract.fundingRate,
           lastFundingTime: contract.lastFundingTime,
           maxLeverage: contract.maxLeverage,
@@ -739,6 +752,7 @@ export const createPerpSchema = z.object({
     )
     .optional(),
   maxLeverage: z.number().gt(1).lte(100),
+  fundingBasis: z.enum(['margin', 'notional']).optional(),
   maxFundingRate: z.number().gt(0).lt(1),
   fundingSensitivity: z.number().gt(0).lte(100),
   maxOraclePriceAgeMs: z.number().int().positive(),

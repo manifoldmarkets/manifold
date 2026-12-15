@@ -26,6 +26,11 @@ import {
   inferPriceDecimals as inferPerpPriceDecimals,
 } from 'common/perps/format'
 import { getUserFacingPnl } from 'common/perps/pnl'
+import type { APIResponse } from 'common/api/schema'
+import {
+  fundingEventLabel,
+  hasNotionalFundingHistory,
+} from 'common/perps/funding-display'
 import { PerpPosition } from 'common/perps/position'
 import {
   formatMoney,
@@ -1266,20 +1271,9 @@ const ExpandedPerpRow = (props: {
   const [positions, setPositions] = useState<
     Omit<PerpPosition, 'contractId'>[] | undefined
   >()
-  const [events, setEvents] = useState<
-    | {
-        id: number
-        ts: number
-        eventType: string
-        direction: 'long' | 'short' | null
-        sizeDelta: number
-        originalCostBasisDelta: number
-        oraclePrice: number
-        payout: number | null
-        pnl: number | null
-      }[]
-    | undefined
-  >()
+  const [events, setEvents] = useState<APIResponse<'get-perp-events'>>()
+  const includeFunding =
+    contract.mechanism === 'perp' && hasNotionalFundingHistory(contract)
 
   useEffect(() => {
     let cancelled = false
@@ -1290,15 +1284,17 @@ const ExpandedPerpRow = (props: {
       contractId: contract.id,
       userId: user.id,
       limit: 10,
+      ...(includeFunding && { includeFunding: true }),
     })
       .then((e) => !cancelled && setEvents(e))
       .catch(() => !cancelled && setEvents([]))
     return () => {
       cancelled = true
     }
-  }, [contract.id, user.id])
+  }, [contract.id, user.id, includeFunding])
 
-  const markPrice = Number((contract as any).oraclePrice)
+  const markPrice =
+    contract.mechanism === 'perp' ? Number(contract.oraclePrice) : NaN
   const hasMark = Number.isFinite(markPrice)
   const decimals = inferPerpPriceDecimals([markPrice])
 
@@ -1408,14 +1404,16 @@ const ExpandedPerpRow = (props: {
               key={e.id}
               className="text-ink-700 flex-wrap items-baseline gap-x-4 gap-y-1 text-sm tabular-nums"
             >
-              <span className="text-ink-500 w-14 capitalize">
-                {e.eventType}
+              <span className="text-ink-500 first-letter:uppercase">
+                {fundingEventLabel(e) ?? e.eventType}
               </span>
               {e.direction && <span className="capitalize">{e.direction}</span>}
-              <span>
-                {e.sizeDelta >= 0 ? '+' : ''}
-                {formatMoney(e.sizeDelta)}
-              </span>
+              {e.eventType !== 'funding' && (
+                <span>
+                  {e.sizeDelta >= 0 ? '+' : ''}
+                  {formatMoney(e.sizeDelta)}
+                </span>
+              )}
               <span className="text-ink-500">
                 @ {formatPerpPrice(e.oraclePrice, decimals)}
               </span>

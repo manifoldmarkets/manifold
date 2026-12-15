@@ -5,8 +5,12 @@ import {
   PERP_TAKER_FEE_BPS_MAX,
   PERP_TAKER_FEE_IMPACT_MAX,
 } from 'common/perps/fees'
-import { getFundingPeriodMs } from 'common/perps/funding'
-import { PerpConfigPatch, perpConfigFields } from 'common/perps/management'
+import { getFundingPeriodMs, getPerpFundingBasis } from 'common/perps/funding'
+import {
+  getPerpConfig,
+  PerpConfigPatch,
+  perpConfigFields,
+} from 'common/perps/management'
 import { YEAR_MS } from 'common/util/time'
 
 export const MNX_RULE_FIELDS = [
@@ -38,6 +42,7 @@ export const MNX_RULE_FIELDS = [
     min: 1.01,
     max: 100,
   },
+  { key: 'fundingBasis', label: 'Funding charged on', unit: '' },
   { key: 'annualFunding', label: 'Annualized funding cap', unit: '%', min: 0 },
   {
     key: 'fundingSensitivity',
@@ -56,12 +61,17 @@ export const MNX_RULE_FIELDS = [
 export type RuleField = (typeof MNX_RULE_FIELDS)[number]['key']
 export type MnxRuleForm = Partial<Record<RuleField, string>>
 
-export const ruleValue = (contract: PerpContract, key: RuleField) =>
-  key === 'annualFunding'
-    ? (contract.maxFundingRate * YEAR_MS * 100) / getFundingPeriodMs(contract)
-    : key === 'oracleAgeSeconds'
+export const ruleValue = (contract: PerpContract, key: RuleField) => {
+  if (key === 'fundingBasis') return getPerpFundingBasis(contract)
+  if (key === 'annualFunding') {
+    const pct =
+      (contract.maxFundingRate * YEAR_MS * 100) / getFundingPeriodMs(contract)
+    return Number.isFinite(pct) ? pct : NaN
+  }
+  return key === 'oracleAgeSeconds'
     ? contract.maxOraclePriceAgeMs / 1000
     : contract[key] ?? 0
+}
 
 export const buildMnxRulePatch = (
   form: MnxRuleForm,
@@ -69,8 +79,22 @@ export const buildMnxRulePatch = (
 ): PerpConfigPatch => {
   const patch: PerpConfigPatch = {}
   for (const { key, label } of MNX_RULE_FIELDS) {
-    if (!form[key]?.trim()) continue
-    const value = Number(form[key])
+    const input = form[key]?.trim()
+    if (!input) continue
+    if (key === 'fundingBasis') {
+      if (input !== 'margin' && input !== 'notional')
+        throw new Error('Funding basis must be margin or notional.')
+      if (
+        input !== getPerpFundingBasis(contract) &&
+        !form.annualFunding?.trim()
+      )
+        throw new Error(
+          'Enter an annual funding cap when changing the funding basis.'
+        )
+      patch.fundingBasis = input
+      continue
+    }
+    const value = Number(input)
     if (!Number.isFinite(value)) throw new Error(`${label} must be a number.`)
     if (key === 'annualFunding')
       patch.maxFundingRate =
@@ -116,6 +140,59 @@ export type MnxBatch = {
   // Other tabs treat it as abandoned after MNX_BATCH_STALE_MS.
   runningAt?: number
   items: MnxBatchItem[]
+}
+
+// A plan names its own targets. Only hand the caller items if every line
+// validates, so a typo cannot silently leave one market on the old basis.
+export const parseMnxFundingPlan = (
+  text: string,
+  markets: PerpContract[],
+  actorId: string
+): { errors: string[]; items?: MnxBatchItem[] } => {
+  const bySlug = new Map(
+    markets.filter((c) => !c.isResolved).map((c) => [c.slug, c])
+  )
+  const seen = new Set<string>()
+  const errors: string[] = []
+  const items: MnxBatchItem[] = []
+  text.split(/\r?\n/).forEach((raw, index) => {
+    const line = raw.trim()
+    if (!line || line.startsWith('#')) return
+    const [slug, fundingBasis, annualFunding, maxLeverage, extra] =
+      line.split(/\s+/)
+    const contract = bySlug.get(slug)
+    const fail = (message: string) => {
+      errors.push(`Line ${index + 1} (${slug}) — ${message}`)
+    }
+    if (seen.has(slug)) return fail('Duplicate slug.')
+    seen.add(slug)
+    if (!contract)
+      return fail('Unknown slug. Use a live market in this console.')
+    if (!fundingBasis) return fail('Enter a funding basis and annual cap.')
+    if (!annualFunding) return fail('Enter an annual funding cap.')
+    if (extra) return fail('Unexpected text after leverage.')
+    try {
+      const patch = buildMnxRulePatch(
+        { fundingBasis, annualFunding, maxLeverage },
+        contract
+      )
+      items.push({
+        kind: 'rules',
+        status: 'pending',
+        title: slug,
+        params: {
+          contractId: contract.id,
+          ...patch,
+          expectedConfig: getPerpConfig(contract),
+          expectedManagerId: actorId,
+        },
+      })
+    } catch (error) {
+      fail(error instanceof Error ? error.message : String(error))
+    }
+  })
+  if (!seen.size) errors.push('Enter at least one market.')
+  return errors.length ? { errors } : { items, errors }
 }
 
 // A client waits this long for one response before giving up on it.

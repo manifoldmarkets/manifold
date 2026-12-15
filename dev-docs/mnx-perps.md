@@ -7,6 +7,10 @@ DEV and PROD rollout commands, validation and deployment order live in
 
 The integration uses the shared 2-second oracle tick and requires no MNX migration.
 
+See [Funding basis](../backend/shared/src/perps/README.md#funding-basis) for
+the per-market plan format, the same-write cap requirement and how funding
+affects open positions.
+
 ## Per-user invites
 
 The MNX market CTAs and tracked chart credits open the final external MNX URL

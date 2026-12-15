@@ -11,6 +11,7 @@ import {
 } from '../social-post'
 import { isEsportsLeague } from '../bdl/esports-tournaments'
 import { PerpOrder } from '../perps/orders'
+import type { PerpFundingBasis } from '../perps/funding'
 import { PerpSuggestion } from '../perps/suggestion'
 import { MNX_LINK_LOCATIONS } from 'common/perps/mnx-cta'
 import {
@@ -1423,6 +1424,7 @@ export const API = (_apiTypeCheck = {
     returns: {} as {
       success: true
       maxLeverage: number
+      fundingBasis: PerpFundingBasis
       maxFundingRate: number
       fundingSensitivity: number
       takerFeeBps: number
@@ -1768,6 +1770,7 @@ export const API = (_apiTypeCheck = {
       userId: string | null
       direction: 'long' | 'short' | null
       eventType: 'open' | 'add' | 'close' | 'liquidation' | 'adl' | 'funding'
+      reason?: 'funding'
       oraclePrice: number
       sizeDelta: number
       costBasisDelta: number
@@ -1794,6 +1797,8 @@ export const API = (_apiTypeCheck = {
         userId: z.string().min(1).optional(),
         beforeId: z.coerce.number().int().optional(),
         limit: z.coerce.number().int().positive().max(200).optional(),
+        // Include per-position margin transfers on notional markets.
+        includeFunding: coerceBoolean.optional(),
         // Drops trades placed with an API key, and partial ADL trims (adl
         // rows with no payout: one per winning holder per tick while price
         // sits on the ADL boundary). Liquidations and ADL closes stay: they

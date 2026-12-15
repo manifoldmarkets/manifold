@@ -23,7 +23,8 @@ import {
   TRADE_TERM,
 } from 'common/envs/constants'
 import { getPerpEmbedSummary } from 'common/perps/embed'
-import { fundingPeriodUnit } from 'common/perps/funding'
+import { fundingPeriodUnit, getPerpFundingBasis } from 'common/perps/funding'
+import { fundingBasisLabel } from 'common/perps/funding-display'
 import { inferPriceDecimals } from 'common/perps/format'
 import { getContractFromSlug } from 'common/supabase/contracts'
 import { formatMoney } from 'common/util/format'
@@ -606,6 +607,8 @@ function PerpContractSmolView(props: {
                       fundingPercent > 0 ? '+' : ''
                     }${fundingPercent.toFixed(3)}%/${fundingPeriodUnit(
                       funding.periodMs
+                    )} of ${fundingBasisLabel(
+                      getPerpFundingBasis(contract)
                     )} · ${fundingDirection}`
                   : ''}
               </span>

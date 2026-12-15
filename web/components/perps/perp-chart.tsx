@@ -21,8 +21,15 @@ import {
   fundingPeriodNoun,
   fundingPeriodUnit,
   getFundingPeriodMs,
+  getPerpFundingBasis,
+  getPerpFundingExposure,
   getPerpFundingRate,
 } from 'common/perps/funding'
+import {
+  displayedPositionSize,
+  fundingBasisAt,
+  fundingBasisLabel,
+} from 'common/perps/funding-display'
 import { inferPriceDecimals } from 'common/perps/format'
 import { TokenNumber } from 'web/components/widgets/token-number'
 import { median } from 'common/util/math'
@@ -344,6 +351,15 @@ export const PerpChart = (props: {
   // Live rate from the current open interest, not the per-funding-event-
   // refreshed contract.fundingRate — same rationale as perp-overview.tsx.
   const liveFundingRate = getPerpFundingRate(contract)
+  const basis = getPerpFundingBasis(contract)
+  const basisLabel = fundingBasisLabel(basis)
+  const exposure = getPerpFundingExposure(contract)
+  const longWeight = basis === 'notional' ? exposure.long : contract.poolLong
+  const shortWeight = basis === 'notional' ? exposure.short : contract.poolShort
+  const switchTime =
+    mode === 'funding' && Number.isFinite(contract.fundingBasisTime)
+      ? contract.fundingBasisTime
+      : undefined
   // Frozen at create from the feed's cadence; hourly on legacy contracts.
   // Everything time-denominated on this chart (projections, diamond gating,
   // axis/hover units) keys off it.
@@ -449,6 +465,7 @@ export const PerpChart = (props: {
   }, [
     contract.id,
     contract.oracleFeedId,
+    mode === 'funding' ? contract.lastFundingTime : undefined,
     mode,
     activeFrame,
     cadenceMs,
@@ -456,6 +473,19 @@ export const PerpChart = (props: {
   ])
 
   const allPositions = useMemo(() => positions ?? [], [positions])
+  // Only the liquidation overlays use marked sizes. Break-even needs the
+  // original size and entry price to recover the actual number of units.
+  const liquidationPositions = useMemo(
+    () =>
+      basis === 'notional'
+        ? allPositions.map((p) => ({
+            direction: p.direction,
+            liquidationPrice: p.liquidationPrice,
+            size: displayedPositionSize(contract, p),
+          }))
+        : allPositions,
+    [allPositions, basis, contract.oraclePrice]
+  )
   // Open notional on each side whose liquidation price is within a small
   // move of the current price — the number behind the liquidation bands.
   // A big figure here is a fragile side: a move that far force-closes it.
@@ -466,7 +496,7 @@ export const PerpChart = (props: {
     if (!(price > 0)) return null
     let longs = 0
     let shorts = 0
-    for (const p of allPositions) {
+    for (const p of liquidationPositions) {
       if (!Number.isFinite(p.liquidationPrice)) continue
       const d = (p.liquidationPrice - price) / price
       if (p.direction === 'long' && d < 0 && d >= -LIQ_PROXIMITY_BAND)
@@ -474,8 +504,9 @@ export const PerpChart = (props: {
       if (p.direction === 'short' && d > 0 && d <= LIQ_PROXIMITY_BAND)
         shorts += p.size
     }
+    if (!Number.isFinite(longs) || !Number.isFinite(shorts)) return null
     return longs > 0 || shorts > 0 ? { longs, shorts } : null
-  }, [allPositions, contract.oraclePrice])
+  }, [liquidationPositions, contract.oraclePrice])
   const userPositions = useMemo(
     () => (user ? allPositions.filter((p) => p.userId === user.id) : []),
     [allPositions, user?.id]
@@ -521,12 +552,7 @@ export const PerpChart = (props: {
     return priceSeries.filter((p) => p.ts >= cutoff)
   }, [priceSeries, activeFrame, chartNow])
 
-  // Funding is the venue-standard line of per-period rates (Hyperliquid
-  // renders funding history the same way, in the same %/hr units — ours are
-  // %/hr or %/day per the contract's period), anchored to "now" at the live
-  // pool rate so the line doesn't stop at the last transfer. The ghost flag
-  // marks that anchor for the hover copy — it's the current period accruing,
-  // not a transfer that happened.
+  // The ghost point anchors the line to the live rate at the current basis.
   const fundingSeries = useMemo(() => {
     if (mode !== 'funding') return fundingPoints
     return [
@@ -546,7 +572,7 @@ export const PerpChart = (props: {
     // The toggle can be on from another market this session while THIS
     // market has nothing to draw (the chip is even hidden then) — an
     // ungated check here would manufacture an empty future zone.
-    const showLiqs = overlays.liqs && allPositions.length > 0
+    const showLiqs = overlays.liqs && liquidationPositions.length > 0
     if (!overlays.carry && !overlays.cone && !showLiqs && !showYou) {
       return null
     }
@@ -576,7 +602,14 @@ export const PerpChart = (props: {
       : 0
 
     const carry = overlays.carry
-      ? carryNeutralPath(price, liveFundingRate, now, horizon, fundingPeriodMs)
+      ? carryNeutralPath(
+          price,
+          liveFundingRate,
+          now,
+          horizon,
+          fundingPeriodMs,
+          basis
+        )
       : []
     // Diamonds where the upcoming funding transfers land on the line —
     // only when the horizon spans few enough periods that each diamond
@@ -601,7 +634,7 @@ export const PerpChart = (props: {
     const ys = windowedSeries.map((p) => p.value)
     const histRange = Math.max(...ys) - Math.min(...ys) || price * 0.02 || 1
     const liqBands = showLiqs
-      ? clusterLiquidationBands(allPositions, histRange * 0.02)
+      ? clusterLiquidationBands(liquidationPositions, histRange * 0.02)
       : []
     const yours = showYou
       ? userPositions.map((p) => ({
@@ -611,12 +644,13 @@ export const PerpChart = (props: {
           breakEven: personalBreakEvenPath(
             p,
             liveFundingRate,
-            contract.poolLong,
-            contract.poolShort,
+            longWeight,
+            shortWeight,
             now,
             horizon,
             24,
-            fundingPeriodMs
+            fundingPeriodMs,
+            basis
           ),
         }))
       : []
@@ -626,12 +660,13 @@ export const PerpChart = (props: {
     windowedSeries,
     priceSeries,
     overlays,
-    allPositions,
+    liquidationPositions,
     userPositions,
     liveFundingRate,
     contract.oraclePrice,
-    contract.poolLong,
-    contract.poolShort,
+    longWeight,
+    shortWeight,
+    basis,
     contract.lastFundingTime,
     fundingPeriodMs,
     chartNow,
@@ -640,6 +675,8 @@ export const PerpChart = (props: {
   const { xScale, yScale, path } = useMemo(() => {
     if (!points.length) return { xScale: null, yScale: null, path: '' }
     const xs = points.map((p) => p.ts)
+    // Include the start of a new market even before the first transfer.
+    if (switchTime != null && fundingPoints.length < 5000) xs.push(switchTime)
     const ys = points.map((p) => p.value)
     const xMax =
       overlayGeom && overlayGeom.horizon > 0
@@ -718,7 +755,15 @@ export const PerpChart = (props: {
       .x((p) => x(p.ts))
       .y((p) => y(p.value))
     return { xScale: x, yScale: y, path: l(renderPoints) ?? '' }
-  }, [points, height, width, mode, overlayGeom])
+  }, [
+    points,
+    height,
+    width,
+    mode,
+    overlayGeom,
+    switchTime,
+    fundingPoints.length,
+  ])
 
   if (loading) {
     return (
@@ -754,6 +799,12 @@ export const PerpChart = (props: {
       ? stepDecimals(Math.abs(yTicks[1] - yTicks[0]))
       : priceDecimals
   const [domainStart, domainEnd] = xScale.domain()
+  const switchX =
+    switchTime != null &&
+    switchTime >= domainStart.getTime() &&
+    switchTime <= domainEnd.getTime()
+      ? xScale(switchTime)
+      : undefined
   const domainSpanMs = domainEnd.getTime() - domainStart.getTime()
   const projectionEnd =
     overlayGeom && overlayGeom.horizon > 0
@@ -883,7 +934,7 @@ export const PerpChart = (props: {
             active={overlays.carry}
             onClick={() => toggleOverlay('carry')}
             label="Hold cost"
-            tooltip="Where the price would have to move for a position opened now to break even on funding alone — not a price forecast. Diamonds mark the upcoming funding transfers. Finish above the line and longs came out ahead; below it, shorts did."
+            tooltip="The price move needed to offset funding at today’s rate. Diamonds mark upcoming payments."
             swatch={<CarrySwatch />}
           />
           <OverlayChip
@@ -1107,7 +1158,7 @@ export const PerpChart = (props: {
                           : 'No funding transfer'
                       }, ${(Math.abs(liveFundingRate) * 100).toFixed(
                         3
-                      )}% of margin.`}
+                      )}% of ${basisLabel}.`}
                       onMouseEnter={() => setHoveredMark(m)}
                       onMouseLeave={() => setHoveredMark(null)}
                       onFocus={() => setHoveredMark(m)}
@@ -1210,9 +1261,33 @@ export const PerpChart = (props: {
               className="text-primary-500"
             />
           )}
-          {/* A transfer with dead time on both sides has no line segment to
-              live on — the gap-break isolates it — so render it as a dot
-              rather than letting it vanish. */}
+          {switchX != null && (
+            <g
+              className="text-primary-600 pointer-events-none"
+              role="img"
+              aria-label={`Funding now charged on ${basisLabel}`}
+            >
+              <line
+                x1={switchX}
+                x2={switchX}
+                y1={24}
+                y2={height - 20}
+                stroke="currentColor"
+                strokeDasharray="3 3"
+              />
+              <circle cx={switchX} cy={24} r={3} fill="currentColor" />
+              <text
+                x={Math.max(142, Math.min(width - 111, switchX))}
+                y={15}
+                textAnchor="middle"
+                fontSize={10}
+                fill="currentColor"
+              >
+                Funding now charged on {basisLabel}
+              </text>
+            </g>
+          )}
+          {/* A transfer with dead time on both sides has no line segment. */}
           {isolatedFundingPoints.map((p) => (
             <circle
               key={p.ts}
@@ -1245,7 +1320,7 @@ export const PerpChart = (props: {
               tabIndex={0}
               aria-label={`Hold cost to the end of this projection: ${
                 liveFundingRate > 0 ? 'longs' : 'shorts'
-              } pay about ${formatCarryEndPct(carryEndPct)}% of margin.`}
+              } pay about ${formatCarryEndPct(carryEndPct)}% of ${basisLabel}.`}
               onMouseEnter={() => setHoveredCarryEnd(true)}
               onMouseLeave={() => setHoveredCarryEnd(false)}
               onFocus={() => setHoveredCarryEnd(true)}
@@ -1327,6 +1402,9 @@ export const PerpChart = (props: {
                 mode,
                 priceDecimals,
                 fundingPeriodUnit(fundingPeriodMs),
+                hovered.ghost
+                  ? basisLabel
+                  : fundingBasisLabel(fundingBasisAt(contract, hovered.ts)),
                 contract.oracleFeedId
               )}
             </div>
@@ -1373,7 +1451,7 @@ export const PerpChart = (props: {
                 : liveFundingRate < 0
                 ? 'shorts pay longs'
                 : 'balanced'}{' '}
-              {(Math.abs(liveFundingRate) * 100).toFixed(3)}% of margin
+              {(Math.abs(liveFundingRate) * 100).toFixed(3)}% of {basisLabel}
             </div>
           </div>
         )}
@@ -1395,7 +1473,7 @@ export const PerpChart = (props: {
             <div className="text-ink-500">
               Based on the current funding rate (
               {(Math.abs(liveFundingRate) * 100).toFixed(3)}%/
-              {fundingPeriodUnit(fundingPeriodMs)} of margin).
+              {fundingPeriodUnit(fundingPeriodMs)} of {basisLabel}).
             </div>
           </div>
         )}
@@ -1438,15 +1516,9 @@ export const PerpChart = (props: {
               )} of trading${
                 fundingPeriodMs > HOUR_MS ? ' and a new oracle update' : ''
               }.`
-            : `${
-                fundingPeriodMs === DAY_MS
-                  ? 'Daily'
-                  : fundingPeriodMs === HOUR_MS
-                  ? 'Hourly'
-                  : 'Per-period'
-              } funding rate, % of margin per ${fundingPeriodNoun(
+            : `Currently charged on ${basisLabel} every ${fundingPeriodNoun(
                 fundingPeriodMs
-              )}. Positive: longs pay shorts · negative: shorts pay longs.`}
+              )}. Longs pay when positive. Shorts pay when negative.`}
         </span>
       )}
     </Col>
@@ -1583,11 +1655,14 @@ const formatHoverValue = (
   mode: 'price' | 'funding',
   priceDecimals: number,
   fundingUnit: string,
+  basisLabel: string,
   feedId: string
 ) => {
   if (mode === 'funding') {
     const pct = v * 100
-    return `${pct > 0 ? '+' : ''}${pct.toFixed(3)}%/${fundingUnit} of margin`
+    return `${pct > 0 ? '+' : ''}${pct.toFixed(
+      3
+    )}%/${fundingUnit} of ${basisLabel}`
   }
   // For price mode, bump decimals slightly for the hover readout so tiny
   // movements are visible even on coarse-scale axes.

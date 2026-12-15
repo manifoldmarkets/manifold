@@ -8,7 +8,13 @@ import {
   PERP_CREATOR_ACCOUNTS,
   PerpCreatorAccount,
 } from 'common/perps/creator-accounts'
-import { fundingPeriodNoun, fundingPeriodUnit } from 'common/perps/funding'
+import {
+  fundingPeriodNoun,
+  fundingPeriodUnit,
+  getPerpFundingBasis,
+  PerpFundingBasis,
+} from 'common/perps/funding'
+import { fundingBasisLabel } from 'common/perps/funding-display'
 import {
   PERP_TICKER_MAX_LENGTH,
   derivePerpTicker,
@@ -43,7 +49,8 @@ export default function AdminCreatePerpPage() {
     creatorAccount: DEFAULT_PERP_CREATOR_ACCOUNT as PerpCreatorAccount,
     maxLeverage: 10,
     // Annualized max funding rate as a percentage (e.g. 50 means 50%/yr).
-    maxFundingRateAnnualPct: 50,
+    fundingBasis: 'margin' as PerpFundingBasis,
+    maxFundingRateAnnualPct: 50 as number | '',
     fundingSensitivity: 1,
     maxOraclePriceAgeHours: 6,
     // Per-side creator subsidy. Start symmetric; observed flow and stress
@@ -251,8 +258,14 @@ export default function AdminCreatePerpPage() {
     : HOUR_MS
 
   // Convert annual % to the per-period fraction the engine stores.
+  const basis = getPerpFundingBasis(form)
+  const basisLabel = fundingBasisLabel(basis)
   const maxFundingRatePerPeriod =
-    form.maxFundingRateAnnualPct / 100 / (YEAR_MS / fundingPeriodMs)
+    Number(form.maxFundingRateAnnualPct) / 100 / (YEAR_MS / fundingPeriodMs)
+  const validCap =
+    Number.isFinite(maxFundingRatePerPeriod) &&
+    maxFundingRatePerPeriod > 0 &&
+    maxFundingRatePerPeriod < 1
 
   const feedAgeMins = feedLatest
     ? Math.round((Date.now() - feedLatest.ts) / MINUTE_MS)
@@ -267,6 +280,7 @@ export default function AdminCreatePerpPage() {
       ...current,
       question: launchRecommendation.question,
       maxLeverage: launchRecommendation.maxLeverage,
+      fundingBasis: 'margin',
       maxFundingRateAnnualPct: launchRecommendation.annualMaxFundingRate * 100,
       fundingSensitivity: launchRecommendation.fundingSensitivity,
       maxOraclePriceAgeHours:
@@ -278,6 +292,7 @@ export default function AdminCreatePerpPage() {
   }
 
   const isUsingLaunchRecommendation =
+    basis === 'margin' &&
     hasCompleteLaunchRecommendation &&
     launchRecommendation != null &&
     form.question === launchRecommendation.question &&
@@ -324,6 +339,12 @@ export default function AdminCreatePerpPage() {
       toast.error(creatorBlockedReason)
       return
     }
+    if (!validCap) {
+      toast.error(
+        `Enter a funding cap for ${basisLabel} below 100% per funding period.`
+      )
+      return
+    }
     if (!isValidPerpTicker(form.ticker.trim())) {
       toast.error(
         `Ticker must be one alphanumeric token of at most ${PERP_TICKER_MAX_LENGTH} characters, starting with a letter.`
@@ -340,6 +361,7 @@ export default function AdminCreatePerpPage() {
         creatorAccount: form.creatorAccount,
         maxLeverage: form.maxLeverage,
         maxFundingRate: maxFundingRatePerPeriod,
+        fundingBasis: basis,
         fundingSensitivity: form.fundingSensitivity,
         maxOraclePriceAgeMs: Math.round(form.maxOraclePriceAgeHours * HOUR_MS),
         subsidyLong: form.subsidyLong,
@@ -452,7 +474,7 @@ export default function AdminCreatePerpPage() {
                         annual funding cap{' '}
                         {selectedFeed.launchRecommendation
                           .annualMaxFundingRate * 100}
-                        %, sensitivity{' '}
+                        % of margin, sensitivity{' '}
                         {selectedFeed.launchRecommendation.fundingSensitivity},
                       </>
                     ) : null}{' '}
@@ -500,7 +522,7 @@ export default function AdminCreatePerpPage() {
                         color="indigo-outline"
                         onClick={applyLaunchRecommendation}
                       >
-                        Apply launch recommendation
+                        Apply launch recommendation (margin)
                       </Button>
                       <span
                         className={
@@ -635,27 +657,50 @@ export default function AdminCreatePerpPage() {
               step={1}
               min={1.01}
             />
+            <label className="text-ink-700 min-w-[180px] flex-1 text-sm font-medium">
+              Funding charged on
+              <select
+                className="border-ink-300 bg-canvas-0 mt-2 w-full rounded-md border p-2.5"
+                value={basis}
+                onChange={(e) => {
+                  const fundingBasis = getPerpFundingBasis({
+                    fundingBasis: e.target.value,
+                  })
+                  setForm((prev) => ({
+                    ...prev,
+                    fundingBasis,
+                    maxFundingRateAnnualPct: '',
+                  }))
+                }}
+              >
+                <option value="margin">Margin</option>
+                <option value="notional">Position value</option>
+              </select>
+            </label>
             <NumberInput
-              label="Max funding rate (% / year)"
+              label={`Max funding rate (% of ${basisLabel} per year)`}
               value={form.maxFundingRateAnnualPct}
               onChange={(v) => update('maxFundingRateAnnualPct', v)}
               step={1}
               min={0.01}
-              // The engine caps the per-period rate at 1 (100%/period).
-              // Skewed markets need real teeth (Kalshi caps at ~6%/day), so
-              // allow well past 100%/yr; the hint shows the per-period cost.
               max={8000}
-              hint={`= ${(maxFundingRatePerPeriod * 100).toFixed(
-                4
-              )}%/${fundingPeriodUnit(fundingPeriodMs)} max${
-                fundingPeriodMs < DAY_MS
-                  ? `, ${(
-                      maxFundingRatePerPeriod *
-                      (DAY_MS / fundingPeriodMs) *
-                      100
-                    ).toFixed(2)}%/day`
-                  : ''
-              } — charged once per ${fundingPeriodNoun(fundingPeriodMs)}`}
+              hint={
+                !validCap
+                  ? `Enter the annual cap as a percentage of ${basisLabel}.`
+                  : `= ${(maxFundingRatePerPeriod * 100).toFixed(
+                      4
+                    )}%/${fundingPeriodUnit(fundingPeriodMs)} max${
+                      fundingPeriodMs < DAY_MS
+                        ? `, ${(
+                            maxFundingRatePerPeriod *
+                            (DAY_MS / fundingPeriodMs) *
+                            100
+                          ).toFixed(2)}%/day`
+                        : ''
+                    } of ${basisLabel}, charged once per ${fundingPeriodNoun(
+                      fundingPeriodMs
+                    )}`
+              }
             />
             <NumberInput
               label="Funding sensitivity (k)"
@@ -749,7 +794,7 @@ const LabeledInput = (props: {
 
 const NumberInput = (props: {
   label: string
-  value: number
+  value: number | ''
   onChange: (v: number) => void
   // Accepted for caller API compatibility but not forwarded to the DOM.
   // HTML5 step validation rejects values that aren't min + n*step, which

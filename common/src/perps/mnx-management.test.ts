@@ -1,12 +1,14 @@
 import { API } from '../api/schema'
 import { PerpContract } from '../contract'
 import { HOUR_MS, YEAR_MS } from '../util/time'
+import { getPerpConfig, perpConfigFields } from './management'
 import {
   buildMnxRulePatch,
   isMnxBatchInProgress,
   MNX_BATCH_STALE_MS,
   MnxBatch,
   MnxBatchStorage,
+  parseMnxFundingPlan,
   readMnxBatches,
   removeMnxBatch,
   runMnxBatch,
@@ -15,6 +17,128 @@ import {
 import { MNX_DEFAULT_FEES } from './mnx'
 
 const contract = { fundingPeriodMs: HOUR_MS } as PerpContract
+
+it('validates both funding bases, including the reviewed basis', () => {
+  expect(getPerpConfig(contract).fundingBasis).toBe('margin')
+  for (const fundingBasis of ['margin', 'notional']) {
+    expect(perpConfigFields.parse({ fundingBasis })).toEqual({ fundingBasis })
+    expect(
+      API['update-perp-config'].props.safeParse({
+        contractId: 'c',
+        maxFundingRate: 0.01,
+        expectedConfig: { fundingBasis },
+      }).success
+    ).toBe(true)
+  }
+  expect(perpConfigFields.safeParse({ fundingBasis: 'size' }).success).toBe(
+    false
+  )
+})
+
+it('requires an annual cap only when the basis would change', () => {
+  const notional = { ...contract, fundingBasis: 'notional' as const }
+  expect(() =>
+    buildMnxRulePatch({ fundingBasis: 'notional' }, contract)
+  ).toThrow('annual funding cap')
+  expect(() =>
+    buildMnxRulePatch({ fundingBasis: 'margin', annualFunding: ' ' }, notional)
+  ).toThrow('annual funding cap')
+  expect(buildMnxRulePatch({ fundingBasis: 'margin' }, contract)).toEqual({
+    fundingBasis: 'margin',
+  })
+  expect(
+    buildMnxRulePatch({ fundingBasis: '', maxLeverage: '5' }, notional)
+  ).toEqual({ maxLeverage: 5 })
+})
+
+const hourly = {
+  ...contract,
+  id: 'a',
+  slug: 'btc',
+  maxFundingRate: 0.002,
+  maxLeverage: 3,
+}
+const daily = {
+  ...hourly,
+  id: 'b',
+  slug: 'daily',
+  fundingPeriodMs: 24 * HOUR_MS,
+}
+it('imports one reviewed rule per slug with its own cap and cadence', () => {
+  const plan = parseMnxFundingPlan(
+    ' # markets\r\n btc  notional 50 10\n\n daily\tmargin 150.5',
+    [hourly, daily],
+    'manager'
+  )
+  expect(plan.errors).toEqual([])
+  expect(plan.items).toEqual([
+    {
+      kind: 'rules',
+      title: 'btc',
+      status: 'pending',
+      params: {
+        contractId: 'a',
+        expectedManagerId: 'manager',
+        expectedConfig: getPerpConfig(hourly),
+        fundingBasis: 'notional',
+        maxFundingRate: (0.5 * HOUR_MS) / YEAR_MS,
+        maxLeverage: 10,
+      },
+    },
+    {
+      kind: 'rules',
+      title: 'daily',
+      status: 'pending',
+      params: {
+        contractId: 'b',
+        expectedManagerId: 'manager',
+        expectedConfig: getPerpConfig(daily),
+        fundingBasis: 'margin',
+        maxFundingRate: (1.505 * (24 * HOUR_MS)) / YEAR_MS,
+      },
+    },
+  ])
+})
+
+it.each([
+  ['unknown margin 10', 'Unknown slug'],
+  ['btc margin 20', 'Duplicate slug'],
+  ['daily other 10', 'basis'],
+  ['daily margin', 'annual funding cap'],
+  ['daily notional NaN', 'number'],
+  ['daily margin Infinity', 'number'],
+  ['daily margin 0', 'maxFundingRate'],
+  ['daily notional 20 101', 'maxLeverage'],
+  ['daily notional 20 1', 'maxLeverage'],
+  ['daily margin 20 5 extra', 'Unexpected'],
+])(
+  'rejects the entire plan for %s and reports original line numbers',
+  (bad, error) => {
+    const result = parseMnxFundingPlan(
+      `# heading\nbtc notional 50\n\n${bad}\nmissing margin 10`,
+      [hourly, daily],
+      'manager'
+    )
+    expect(result.items).toBeUndefined()
+    expect(result.errors).toHaveLength(2)
+    expect(result.errors[0]).toContain('Line 4')
+    expect(result.errors[0]).toContain(error)
+    expect(result.errors[1]).toContain('Line 5')
+  }
+)
+
+it('rejects empty plans and resolved markets', () => {
+  expect(
+    parseMnxFundingPlan('# comment\n', [], 'manager').items
+  ).toBeUndefined()
+  expect(
+    parseMnxFundingPlan(
+      'btc margin 10',
+      [{ ...hourly, isResolved: true }],
+      'manager'
+    ).items
+  ).toBeUndefined()
+})
 
 it('converts an annual funding percentage separately for each market period', () => {
   expect(buildMnxRulePatch({ annualFunding: '100' }, contract)).toEqual({

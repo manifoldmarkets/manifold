@@ -7,6 +7,11 @@ import { contractPath, PerpContract } from 'common/contract'
 import { ENV, isAdminId } from 'common/envs/constants'
 import { getMnxCreatorId } from 'common/perps/creator-accounts'
 import { inferPriceDecimals } from 'common/perps/format'
+import { getPerpFundingBasis } from 'common/perps/funding'
+import {
+  displayedOpenInterest,
+  fundingBasisLabel,
+} from 'common/perps/funding-display'
 import {
   getPerpConfig,
   getEffectiveApiFee,
@@ -36,9 +41,11 @@ import {
   MnxBatchItem,
   MnxRuleForm,
   mnxBatchKeyPrefix,
+  parseMnxFundingPlan,
   readMnxBatches,
   removeMnxBatch,
   ruleValue,
+  RuleField,
   runMnxBatch,
   saveMnxBatch,
 } from 'common/perps/mnx-management'
@@ -46,6 +53,30 @@ import {
 const formatter = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 })
 const number = (value: number) => formatter.format(value)
 const mana = (value: number) => `M$${number(value)}`
+const displayRule = (c: PerpContract, key: RuleField) => {
+  const value = ruleValue(c, key)
+  if (typeof value === 'string') return fundingBasisLabel(value)
+  if (!Number.isFinite(value)) return '—'
+  return key === 'annualFunding'
+    ? String(Number(value.toPrecision(10)))
+    : number(value)
+}
+const fundingCap = (c: PerpContract) =>
+  `${displayRule(c, 'annualFunding')}%/yr of ${fundingBasisLabel(
+    getPerpFundingBasis(c)
+  )}`
+const marketInterest = ({
+  contract,
+  openInterestLong,
+  openInterestShort,
+}: PerpDashboardMarket) => {
+  const { long, short } = displayedOpenInterest({
+    ...contract,
+    openInterestLong,
+    openInterestShort,
+  })
+  return Number.isFinite(long + short) ? long + short : 0
+}
 const panel = 'border-ink-200 bg-canvas-0 rounded-xl border'
 const errorMessage = (error: unknown) =>
   error instanceof Error ? error.message : String(error)
@@ -66,16 +97,18 @@ type Sort = keyof typeof SORTS
 // Stable, so within a creator markets keep their creation order.
 const sortKey =
   (sort: Sort, creatorName: (id: string) => string) =>
-  ({ contract: c, ...m }: PerpDashboardMarket) =>
-    sort === 'creator'
+  (m: PerpDashboardMarket) => {
+    const c = m.contract
+    return sort === 'creator'
       ? creatorName(c.creatorId).toLowerCase()
       : sort === 'newest'
       ? -c.createdTime
       : sort === 'backing'
       ? -(c.poolLong + c.poolShort)
       : sort === 'interest'
-      ? -(m.openInterestLong + m.openInterestShort)
+      ? -marketInterest(m)
       : -m.volume24Hours
+  }
 
 const perpLabel = (c: PerpContract) =>
   getMnxInstrument(c.oracleFeedId)?.symbol ?? getPerpTicker(c)
@@ -120,15 +153,16 @@ export function PerpManagementConsole({
     'creator',
     'perp-console-sort'
   )
-  const [mode, setMode] = useState<'liquidity' | 'rules' | 'visibility'>(
-    'liquidity'
-  )
+  const [mode, setMode] = useState<
+    'liquidity' | 'rules' | 'plan' | 'visibility'
+  >('liquidity')
   const [visibility, setVisibility] = useState<'unlisted' | 'public'>(
     'unlisted'
   )
   const [side, setSide] = useState<'both' | 'long' | 'short'>('both')
   const [amount, setAmount] = useState('')
   const [rules, setRules] = useState<MnxRuleForm>({})
+  const [plan, setPlan] = useState('')
   const [preview, setPreview] = useState<MnxBatch>()
   // Every unfinished batch this account saved, in this or another tab.
   const [batches, setBatches] = useState<MnxBatch[]>([])
@@ -217,6 +251,11 @@ export function PerpManagementConsole({
       targets.every(({ contract }) => getMnxInstrument(contract.oracleFeedId)))
   const locked = batches.length > 0 || !!preview || !!runningId
   const one = targets.length === 1 ? targets[0].contract : undefined
+  const needsCap =
+    !!rules.fundingBasis &&
+    targets.some(
+      ({ contract }) => getPerpFundingBasis(contract) !== rules.fundingBasis
+    )
 
   const saveBatch = (next: MnxBatch) => {
     // If storage fails, runMnxBatch stops before sending another paid request.
@@ -278,9 +317,26 @@ export function PerpManagementConsole({
       }
     }
   }
+  const previewItems = (items: MnxBatchItem[]) =>
+    setPreview({
+      version: 2,
+      id: randomString(),
+      actorId: data.payer.id,
+      createdAt: Date.now(),
+      items,
+    })
   const review = () => {
     setError(undefined)
     try {
+      if (mode === 'plan') {
+        const { items, errors } = parseMnxFundingPlan(
+          plan,
+          data.markets.map((m) => m.contract),
+          data.payer.id
+        )
+        if (!items) return setError(errors.join('\n'))
+        return previewItems(items)
+      }
       if (!targets.length) throw new Error('Select at least one live market.')
       if (
         mode === 'liquidity' &&
@@ -363,13 +419,7 @@ export function PerpManagementConsole({
           }
         }
       )
-      setPreview({
-        version: 2,
-        id: randomString(),
-        actorId: data.payer.id,
-        createdAt: Date.now(),
-        items,
-      })
+      previewItems(items)
     } catch (error) {
       setError(errorMessage(error))
     }
@@ -453,7 +503,7 @@ export function PerpManagementConsole({
         />
         <Stat
           label="Open interest"
-          value={mana(sum((m) => m.openInterestLong + m.openInterestShort))}
+          value={mana(sum(marketInterest))}
           note="Leveraged notional across live markets"
         />
         <Stat
@@ -560,7 +610,7 @@ export function PerpManagementConsole({
                   <th className="py-3 pr-4">Backing · L / S</th>
                   <th className="py-3 pr-4">Open interest</th>
                   <th className="py-3 pr-4">24h volume / fees</th>
-                  <th className="py-3 pr-4">Fees · web / API</th>
+                  <th className="py-3 pr-4">Fees · web / API and caps</th>
                   <th className="p-3">
                     <span className="sr-only">Manage</span>
                   </th>
@@ -635,11 +685,7 @@ export function PerpManagementConsole({
                         <div className="text-ink-500">{mana(c.poolShort)}</div>
                       </td>
                       <td className="whitespace-nowrap py-4 pr-4 tabular-nums">
-                        <div>
-                          {mana(
-                            market.openInterestLong + market.openInterestShort
-                          )}
-                        </div>
+                        <div>{mana(marketInterest(market))}</div>
                         <div className="text-ink-500 text-xs">
                           {market.activeTraders} active traders
                         </div>
@@ -656,6 +702,9 @@ export function PerpManagementConsole({
                         </div>
                         <div className="text-ink-500 text-xs">
                           Impact {config.takerFeeImpact} · {c.maxLeverage}× cap
+                        </div>
+                        <div className="text-ink-500 text-xs">
+                          {fundingCap(c)}
                         </div>
                       </td>
                       <td className="p-3">
@@ -706,7 +755,7 @@ export function PerpManagementConsole({
       {error && (
         <div
           role="alert"
-          className="bg-scarlet-50 text-scarlet-700 rounded-lg p-4 text-sm"
+          className="bg-scarlet-50 text-scarlet-700 whitespace-pre-line break-words rounded-lg p-4 text-sm"
         >
           {error}
         </div>
@@ -735,7 +784,9 @@ export function PerpManagementConsole({
           </h2>
           <p className="text-ink-500 mt-1 text-sm">
             Applying as @{data.payer.username}. Markets are processed one at a
-            time; the batch stops if one fails.
+            time. The batch stops if one fails.
+            {preview.items[0]?.kind === 'rules' &&
+              ' Funding changes apply at the next funding event.'}
           </p>
           {preview.items[0]?.kind === 'liquidity' && (
             <div className="bg-primary-50 my-4 rounded-lg p-4">
@@ -768,9 +819,14 @@ export function PerpManagementConsole({
           )}
           <ul className="divide-ink-100 my-4 divide-y">
             {preview.items.map((item) => {
-              const c = data.markets.find(
+              const market = data.markets.find(
                 (m) => m.contract.id === item.params.contractId
               )!.contract
+              const c =
+                item.kind === 'rules'
+                  ? { ...market, ...item.params.expectedConfig }
+                  : market
+              const after = item.kind === 'rules' ? { ...c, ...item.params } : c
               return (
                 <li key={c.id} className="py-3 text-sm">
                   <b>{item.title}</b>
@@ -789,17 +845,26 @@ export function PerpManagementConsole({
                   ) : (
                     <>
                       <div className="text-ink-600 mt-1 flex flex-wrap gap-x-6 gap-y-1">
-                        {MNX_RULE_FIELDS.filter(({ key }) =>
-                          rules[key]?.trim()
+                        <span>
+                          Funding {fundingCap(c)} → <b>{fundingCap(after)}</b>
+                        </span>
+                        <span>
+                          Maximum leverage {c.maxLeverage}× →{' '}
+                          <b>{after.maxLeverage}×</b>
+                        </span>
+                        {MNX_RULE_FIELDS.filter(
+                          ({ key }) =>
+                            key !== 'fundingBasis' &&
+                            key !== 'annualFunding' &&
+                            key !== 'maxLeverage' &&
+                            (key === 'oracleAgeSeconds'
+                              ? item.params.maxOraclePriceAgeMs
+                              : item.params[key]) !== undefined
                         ).map(({ key, label, unit }) => (
                           <span key={key}>
-                            {label}:{' '}
-                            {number(
-                              ruleValue({ ...c, ...getPerpConfig(c) }, key)
-                            )}{' '}
-                            →{' '}
+                            {label}: {displayRule(c, key)} →{' '}
                             <b>
-                              {number(ruleValue({ ...c, ...item.params }, key))}
+                              {displayRule(after, key)}
                               {unit}
                             </b>
                           </span>
@@ -829,38 +894,71 @@ export function PerpManagementConsole({
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h2 className="text-lg font-semibold">
-                Manage{' '}
-                {one ? perpLabel(one) : `${targets.length} selected markets`}
+                {mode === 'plan'
+                  ? 'Import funding plan'
+                  : `Manage ${
+                      one
+                        ? perpLabel(one)
+                        : `${targets.length} selected markets`
+                    }`}
               </h2>
               <p className="text-ink-500 mt-1 text-sm">
-                Select one market for individual changes, or several for a bulk
-                update.
+                {mode === 'plan'
+                  ? 'The plan selects live markets by slug, regardless of filters or checkboxes.'
+                  : 'Select one market for individual changes, or several for a bulk update.'}
               </p>
             </div>
             <div className="bg-canvas-50 flex flex-wrap gap-1 rounded-lg p-1">
-              {(['liquidity', 'rules', 'visibility'] as const).map((tab) => (
-                <button
-                  key={tab}
-                  type="button"
-                  aria-pressed={mode === tab}
-                  onClick={() => setMode(tab)}
-                  className={clsx(
-                    'rounded-md px-3 py-2 text-sm',
-                    mode === tab
-                      ? 'bg-canvas-0 text-primary-700 shadow-sm'
-                      : 'text-ink-500'
-                  )}
-                >
-                  {tab === 'liquidity'
-                    ? 'Add liquidity'
-                    : tab === 'rules'
-                    ? 'Trading rules'
-                    : 'Visibility'}
-                </button>
-              ))}
+              {(['liquidity', 'rules', 'plan', 'visibility'] as const).map(
+                (tab) => (
+                  <button
+                    key={tab}
+                    type="button"
+                    aria-pressed={mode === tab}
+                    onClick={() => {
+                      setMode(tab)
+                      setError(undefined)
+                    }}
+                    className={clsx(
+                      'rounded-md px-3 py-2 text-sm',
+                      mode === tab
+                        ? 'bg-canvas-0 text-primary-700 shadow-sm'
+                        : 'text-ink-500'
+                    )}
+                  >
+                    {tab === 'liquidity'
+                      ? 'Add liquidity'
+                      : tab === 'rules'
+                      ? 'Trading rules'
+                      : tab === 'plan'
+                      ? 'Import plan'
+                      : 'Visibility'}
+                  </button>
+                )
+              )}
             </div>
           </div>
-          {mode === 'liquidity' ? (
+          {mode === 'plan' ? (
+            <label className="mt-5 block text-sm font-medium">
+              One market per line
+              <span className="text-ink-500 mt-1 block font-normal">
+                Enter slug, basis (margin or notional), annual cap in percent
+                and optional maximum leverage. Blank lines and lines starting
+                with # are ignored.
+              </span>
+              <textarea
+                className="border-ink-300 bg-canvas-0 mt-2 w-full rounded-md border p-3 font-mono text-sm"
+                rows={7}
+                spellCheck={false}
+                value={plan}
+                placeholder="bitcoin-price-usd notional 50 10"
+                onChange={(e) => {
+                  setPlan(e.target.value)
+                  setError(undefined)
+                }}
+              />
+            </label>
+          ) : mode === 'liquidity' ? (
             <div className="mt-5 grid gap-5 md:grid-cols-2">
               <div className="flex flex-col gap-4">
                 <label className="text-sm font-medium">
@@ -1021,24 +1119,45 @@ export function PerpManagementConsole({
                   >
                     {label}
                     {unit ? ` (${unit})` : ''}
-                    <Input
-                      className="mt-2 w-full"
-                      type="number"
-                      {...bounds}
-                      id={`mnx-rule-${key}`}
-                      step="any"
-                      value={rules[key] ?? ''}
-                      onChange={(e) =>
-                        setRules({ ...rules, [key]: e.target.value })
-                      }
-                      placeholder={
-                        one
-                          ? `Current: ${number(
-                              ruleValue({ ...one, ...getPerpConfig(one) }, key)
-                            )}`
-                          : 'Leave unchanged'
-                      }
-                    />
+                    {key === 'fundingBasis' ? (
+                      <select
+                        id={`mnx-rule-${key}`}
+                        className="border-ink-300 bg-canvas-0 mt-2 w-full rounded-md border p-2.5"
+                        value={rules.fundingBasis ?? ''}
+                        onChange={(e) =>
+                          setRules({ ...rules, fundingBasis: e.target.value })
+                        }
+                      >
+                        <option value="">
+                          Unchanged{one && ` (${displayRule(one, key)})`}
+                        </option>
+                        <option value="margin">Margin</option>
+                        <option value="notional">Position value</option>
+                      </select>
+                    ) : (
+                      <Input
+                        className="mt-2 w-full"
+                        type="number"
+                        {...bounds}
+                        id={`mnx-rule-${key}`}
+                        required={key === 'annualFunding' && needsCap}
+                        step="any"
+                        value={rules[key] ?? ''}
+                        onChange={(e) =>
+                          setRules({ ...rules, [key]: e.target.value })
+                        }
+                        placeholder={
+                          key === 'annualFunding' && needsCap
+                            ? 'Required for this switch'
+                            : one
+                            ? `Current: ${displayRule(
+                                { ...one, ...getPerpConfig(one) },
+                                key
+                              )}`
+                            : 'Leave unchanged'
+                        }
+                      />
+                    )}
                   </label>
                 ))}
               </div>
@@ -1049,8 +1168,8 @@ export function PerpManagementConsole({
                   size-impact fee. Closing is free.
                 </p>
                 <p>
-                  The annualized funding cap is converted using each market’s
-                  funding period; it is a maximum, not a promised yield. Lower
+                  Changing the funding basis requires a new annual cap. Each
+                  market uses its own funding period to convert the cap. Lower
                   leverage caps apply to new opens and adds.
                   {mnxTargets &&
                     ' A cap can be set above the leverage MNX itself offers.'}
@@ -1072,7 +1191,7 @@ export function PerpManagementConsole({
               onClick={review}
               disabled={
                 !ready ||
-                !targets.length ||
+                (mode === 'plan' ? !plan.trim() : !targets.length) ||
                 refreshing ||
                 (mode === 'liquidity' &&
                   funders.some(({ account }) => !account?.canFund)) ||
@@ -1087,6 +1206,8 @@ export function PerpManagementConsole({
                 ? 'contribution'
                 : mode === 'rules'
                 ? 'rule changes'
+                : mode === 'plan'
+                ? 'funding plan'
                 : 'visibility changes'}
             </Button>
           </div>

@@ -13,6 +13,7 @@ export type PerpEmbedStatus =
 
 export type PerpEmbedContract = Pick<
   PerpContract,
+  | 'fundingBasis'
   | 'fundingPeriodMs'
   | 'fundingSensitivity'
   | 'isResolved'
@@ -21,6 +22,8 @@ export type PerpEmbedContract = Pick<
   | 'maxOraclePriceAgeMs'
   | 'openInterestLong'
   | 'openInterestShort'
+  | 'openUnitsLong'
+  | 'openUnitsShort'
   | 'oraclePrice'
   | 'oraclePriceTime'
   // Backing pool only — the funding rate comes from open interest.
@@ -50,9 +53,8 @@ export type PerpEmbedSummary = {
  * Pure, defensive view model for small/off-site PERP cards.
  *
  * The full market and embeds must agree about whether the cached oracle can
- * execute a trade. Funding is recomputed from the current pools instead of
- * reading the last scheduler-applied rate, which can have the wrong sign
- * immediately after a trade changes the pool imbalance.
+ * execute a trade. Funding is recomputed from current exposure because a
+ * trade can reverse the imbalance since the last scheduler-applied rate.
  */
 export const getPerpEmbedSummary = (
   contract: PerpEmbedContract,

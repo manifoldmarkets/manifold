@@ -562,7 +562,7 @@ const report = (
     'market',
     'sigma/day',
     'drift/yr (t)',
-    'max lev now -> rec',
+    'max lev now (sigma rule, not applied)',
     'cap now (of margin/yr)',
     'cap rec (of value/yr)',
     'equal-flow cap',
@@ -709,14 +709,12 @@ const report = (
     fs.writeFileSync(jsonOut, JSON.stringify(shareable, null, 1))
   }
   if (planOut) {
-    // The console's plan import reads this: slug basis cap%/yr leverage.
+    // The console's plan import reads this: slug basis cap%/yr [leverage].
+    // Tod 12/15: funding only, so leverage is left out and stays as it is.
     const plan = [
-      `# Recommended settings, target Sharpe ${sharpe}. Review before applying.`,
+      `# Funding caps, target Sharpe ${sharpe}. Review before applying.`,
       ...models.map(
-        (m) =>
-          `${m.slug} notional ${+(m.capRecommendedYear * 100).toFixed(2)} ${
-            m.levRecommended
-          }`
+        (m) => `${m.slug} notional ${+(m.capRecommendedYear * 100).toFixed(2)}`
       ),
     ]
     fs.writeFileSync(planOut, plan.join('\n') + '\n')

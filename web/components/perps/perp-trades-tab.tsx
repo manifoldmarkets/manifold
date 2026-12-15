@@ -3,6 +3,11 @@ import clsx from 'clsx'
 import { orderBy, uniqBy } from 'lodash'
 import { useEffect, useRef, useState } from 'react'
 import { PerpContract } from 'common/contract'
+import type { APIResponse } from 'common/api/schema'
+import {
+  fundingEventLabel,
+  hasNotionalFundingHistory,
+} from 'common/perps/funding-display'
 import { formatPerpClosePercent, inferPriceDecimals } from 'common/perps/format'
 import { formatMoney, formatMoneyPrecise } from 'common/util/format'
 import { Col } from 'web/components/layout/col'
@@ -19,26 +24,7 @@ import { api } from 'web/lib/api/api'
 import { track } from 'web/lib/service/analytics'
 import { POSITIONS_POLL_MS as POLL_MS } from './use-perp-positions'
 
-type Event = {
-  id: number
-  ts: number
-  userId: string | null
-  direction: 'long' | 'short' | null
-  eventType: 'open' | 'add' | 'close' | 'liquidation' | 'adl' | 'funding'
-  oraclePrice: number
-  sizeDelta: number
-  costBasisDelta: number
-  originalCostBasisDelta: number
-  leverage: number | null
-  payout: number | null
-  pnl: number | null
-  adlFactor: number | null
-  fraction: number | null
-  isApi: boolean
-  userName: string | null
-  username: string | null
-  avatarUrl: string | null
-}
+type Event = APIResponse<'get-perp-events'>[number]
 
 const PAGE_SIZE = 50
 
@@ -55,6 +41,7 @@ export const PerpTradesTab = (props: {
   setTotalTrades?: (n: number) => void
 }) => {
   const { contract, setTotalTrades } = props
+  const includeFunding = hasNotionalFundingHistory(contract)
   const [events, setEvents] = useState<Event[] | null>(null)
   const [hasMore, setHasMore] = useState(true)
   const [loadingMore, setLoadingMore] = useState(false)
@@ -85,6 +72,7 @@ export const PerpTradesTab = (props: {
       api('get-perp-events', {
         contractId: contract.id,
         limit: PAGE_SIZE,
+        ...(includeFunding && { includeFunding: true }),
         // Omitted rather than sent as false: the props schema is strict, so
         // an unknown key 400s. Web deploys ahead of the API, and the default
         // view must keep working against an API that predates this filter.
@@ -110,12 +98,17 @@ export const PerpTradesTab = (props: {
       cancelled = true
       clearInterval(id)
     }
-  }, [contract.id, hideApiTrades])
+  }, [contract.id, hideApiTrades, includeFunding])
 
   // Count is a lower bound while pagination is in progress. Good enough for
   // the tab title in v1.
   useEffect(() => {
-    if (events) setTotalTrades?.(events.length)
+    if (events)
+      setTotalTrades?.(
+        events.filter(
+          (e) => e.eventType !== 'funding' && e.reason !== 'funding'
+        ).length
+      )
   }, [events?.length])
 
   const loadMore = async () => {
@@ -128,6 +121,7 @@ export const PerpTradesTab = (props: {
         contractId: contract.id,
         beforeId: oldest.id,
         limit: PAGE_SIZE,
+        ...(includeFunding && { includeFunding: true }),
         ...(hideApiTrades ? { excludeApi: true } : {}),
       })
       // Stale: the list was reset for another filter while this loaded.
@@ -228,6 +222,7 @@ const EventRow = (props: {
     event.eventType === 'liquidation' ||
     event.eventType === 'adl'
   const isLiquidation = event.eventType === 'liquidation'
+  const fundingLabel = fundingEventLabel(event)
 
   const marginOrPayout = isLiquidation
     ? null
@@ -273,7 +268,9 @@ const EventRow = (props: {
           {/* Aggregate rows (per-tick ADL) carry no direction; drop the
               trailing "on" so the label doesn't dangle before the price. */}
           <span className="text-ink-600">
-            {partialClose != null
+            {fundingLabel
+              ? `${fundingLabel} ·`
+              : partialClose != null
               ? `closed ${formatPerpClosePercent(partialClose)} of`
               : event.direction
               ? EVENT_LABELS[event.eventType]
@@ -323,6 +320,7 @@ const EventRow = (props: {
           // Payouts and PnL are fractional and match the position history
           // rows; posted margin stays whole-mana like everywhere else.
           <span className="text-ink-900">
+            {event.reason === 'funding' && 'Payout '}
             {isExit
               ? formatMoneyPrecise(marginOrPayout)
               : formatMoney(marginOrPayout)}

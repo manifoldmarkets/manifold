@@ -3,6 +3,7 @@ import clsx from 'clsx'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'react-hot-toast'
 import { PerpContract } from 'common/contract'
+import type { APIResponse } from 'common/api/schema'
 import {
   canEnterPerpCloseMana,
   getPerpCloseAmountError,
@@ -14,11 +15,20 @@ import { nextFundingTimes } from 'common/perps/chart-projections'
 import {
   fundingPeriodUnit,
   getFundingPeriodMs,
+  getPerpFundingBasis,
   getPerpFundingRate,
 } from 'common/perps/funding'
 import {
+  displayedPositionSize,
+  fundingAmount,
+  fundingCoverage,
+  fundingEventLabel,
+  hasNotionalFundingHistory,
+} from 'common/perps/funding-display'
+import {
   fundingPerPeriod,
   getPositionValue,
+  getUnrealizedEquity,
   getUserFacingPnl,
   getUserFacingPnlPercent,
 } from 'common/perps/pnl'
@@ -98,8 +108,7 @@ export const PerpPositionPanel = (props: {
     >
   >({})
   const [refresh, setRefresh] = useState(0)
-  // Terminal events for the tombstone section: a liquidated or fully
-  // auto-deleveraged position must NOT silently vanish from the page.
+  const includeFunding = hasNotionalFundingHistory(contract)
   const [pastEvents, setPastEvents] = useState<PerpHistoryEvent[]>([])
 
   useEffect(() => {
@@ -119,6 +128,7 @@ export const PerpPositionPanel = (props: {
           contractId: contract.id,
           userId: user.id,
           limit: 20,
+          ...(includeFunding && { includeFunding: true }),
         },
         fresh ? { cache: 'no-store' } : undefined
       )
@@ -128,6 +138,7 @@ export const PerpPositionPanel = (props: {
             events.filter(
               (e) =>
                 e.eventType === 'close' ||
+                e.eventType === 'funding' ||
                 e.eventType === 'liquidation' ||
                 (e.eventType === 'adl' && e.payout != null)
             )
@@ -139,7 +150,15 @@ export const PerpPositionPanel = (props: {
       cancelled = true
       cancelBurst?.()
     }
-  }, [contract.id, contract.resolutionTime, user?.id, refresh, refreshKey])
+  }, [
+    contract.id,
+    contract.resolutionTime,
+    contract.lastFundingTime,
+    includeFunding,
+    user?.id,
+    refresh,
+    refreshKey,
+  ])
 
   if (!user) return null
   if (!positions.length && !pastEvents.length) return null
@@ -233,18 +252,7 @@ export const PerpPositionPanel = (props: {
   )
 }
 
-type PerpHistoryEvent = {
-  id: number
-  ts: number
-  eventType: 'open' | 'add' | 'close' | 'liquidation' | 'adl' | 'funding'
-  direction: 'long' | 'short' | null
-  sizeDelta: number
-  originalCostBasisDelta: number
-  oraclePrice: number
-  payout: number | null
-  pnl: number | null
-  fraction: number | null
-}
+type PerpHistoryEvent = APIResponse<'get-perp-events'>[number]
 
 // Tombstones for closed/liquidated positions, so the outcome of a position
 // stays visible on the market page instead of the position just vanishing.
@@ -286,6 +294,25 @@ const PositionHistory = (props: {
           hour: 'numeric',
           minute: '2-digit',
         })
+        const label = fundingEventLabel(e)
+        if (e.eventType === 'funding')
+          return (
+            <Row
+              key={e.id}
+              className="flex-wrap items-baseline gap-x-3 gap-y-0.5 text-sm"
+            >
+              <span
+                className={clsx(
+                  'font-medium tabular-nums',
+                  e.costBasisDelta < 0 ? 'text-scarlet-600' : 'text-teal-600'
+                )}
+              >
+                {label}
+              </span>
+              <span className="text-ink-500">{e.direction}</span>
+              <span className="text-ink-400 text-xs">{at}</span>
+            </Row>
+          )
         if (e.eventType === 'liquidation') {
           // originalCostBasisDelta is negative on liquidation; the loss is
           // the full margin that was forfeited to the pool.
@@ -296,7 +323,7 @@ const PositionHistory = (props: {
               className="flex-wrap items-baseline gap-x-3 gap-y-0.5 text-sm"
             >
               <span className="text-scarlet-600 font-semibold">
-                💥 Liquidated {e.direction}
+                💥 {label ? `${label} ·` : 'Liquidated'} {e.direction}
               </span>
               <span className="text-scarlet-600 font-semibold tabular-nums">
                 −{formatMoneyPrecise(lost)} margin
@@ -349,7 +376,9 @@ const PositionHistory = (props: {
             className="flex-wrap items-baseline gap-x-3 gap-y-0.5 text-sm"
           >
             <span className="text-ink-700 font-medium">
-              {partial != null
+              {label
+                ? `${label} · ${e.direction}`
+                : partial != null
                 ? `Closed ${formatPerpClosePercent(partial)} of ${e.direction}`
                 : `Closed ${e.direction}`}
             </span>
@@ -433,6 +462,21 @@ const PositionSummary = (props: {
     contract,
   })
   const fundingPeriodMs = getFundingPeriodMs(contract)
+  const isNotional = getPerpFundingBasis(contract) === 'notional'
+  const exposure = displayedPositionSize(contract, p)
+  const displayedMargin = isNotional ? p.costBasis : p.originalCostBasis
+  // A final payment can be capped by equity, so divide by the full charge.
+  // A position in profit is closed when its margin runs out; one at a loss
+  // is liquidated when its value runs out, which comes first.
+  const inProfit = getUnrealizedEquity(position, markPrice) > 0
+  const coverage =
+    isNotional && fundingMana < 0
+      ? fundingCoverage(
+          Math.min(p.costBasis, getPositionValue(position, markPrice)),
+          Math.abs(liveFundingRate) * exposure,
+          fundingPeriodMs
+        )
+      : undefined
   const nextFunding = nextFundingTimes(
     contract.lastFundingTime,
     Date.now(),
@@ -496,7 +540,7 @@ const PositionSummary = (props: {
     closeFraction != null && closeFraction < 1 && effectiveFraction === 1
   const closePayout = (effectiveFraction ?? 0) * fullPayout
   const closePnl = (effectiveFraction ?? 0) * pnl
-  const remainingMargin = (1 - (effectiveFraction ?? 1)) * p.originalCostBasis
+  const remainingMargin = (1 - (effectiveFraction ?? 1)) * displayedMargin
   const sliderClosePercent =
     closeAmount.fraction != null && Number.isFinite(closeAmount.fraction)
       ? Math.min(100, Math.max(MIN_CLOSE_PERCENT, closeAmount.fraction * 100))
@@ -578,7 +622,7 @@ const PositionSummary = (props: {
         <dl className="mt-3 grid grid-cols-2 gap-x-4 gap-y-3">
           <div className="min-w-0">
             <dt className="text-ink-500 text-xs">
-              Position value{' '}
+              {isNotional ? 'Close payout' : 'Position value'}{' '}
               <InfoTooltip
                 size="sm"
                 text="Amount returned if you close the entire remaining position at the current oracle price. Closing is free; the price can change before execution."
@@ -615,10 +659,34 @@ const PositionSummary = (props: {
         </dl>
       </div>
 
+      {isNotional && fundingMana !== 0 && (
+        <div className="text-ink-600 space-y-1 px-4 pb-3 text-xs sm:px-5">
+          <p className="text-ink-800 font-medium tabular-nums">
+            {fundingMana > 0 ? 'You earn' : 'You pay'}{' '}
+            {fundingAmount(fundingMana)}/{fundingPeriodUnit(fundingPeriodMs)} in
+            funding.
+            {fundingMana > 0 && ' It’s added to your margin.'}
+          </p>
+          {coverage ? (
+            <p>
+              {inProfit
+                ? `At this price and rate, funding closes this position in ${coverage} and pays you the rest.`
+                : `At this price and rate, funding liquidates this position in ${coverage}.`}
+            </p>
+          ) : (
+            fundingMana < 0 && (
+              <p>
+                Funding can liquidate your position or close it if it’s in
+                profit.
+              </p>
+            )
+          )}
+        </div>
+      )}
       <details className="border-ink-200 group border-t">
         <summary className="text-ink-500 hover:bg-canvas-50 focus-visible:ring-primary-500 flex min-h-[48px] cursor-pointer list-none items-center justify-between gap-3 px-4 py-3 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset sm:px-5 [&::-webkit-details-marker]:hidden">
           <div className="flex flex-wrap gap-x-4 gap-y-1.5">
-            {Math.abs(fundingMana) >= MONEY_PRECISE_DUST && (
+            {!isNotional && Math.abs(fundingMana) >= MONEY_PRECISE_DUST && (
               <span className="tabular-nums">
                 Funding: {fundingMana > 0 ? 'earning' : 'paying'}{' '}
                 <span className="text-ink-700 font-medium">
@@ -654,23 +722,33 @@ const PositionSummary = (props: {
                 Margin{' '}
                 <InfoTooltip
                   size="sm"
-                  text="Original margin allocated to the portion of your position still open, excluding opening fees. Closing part of a position reduces this proportionally."
+                  text={
+                    isNotional
+                      ? 'Current margin after funding, excluding opening fees.'
+                      : 'Original margin allocated to the portion of your position still open, excluding opening fees. Closing part of a position reduces this proportionally.'
+                  }
                 />
               </dt>
               <dd className="text-ink-900 mt-1 tabular-nums">
-                {formatMoney(p.originalCostBasis)}
+                {isNotional
+                  ? formatMoneyPrecise(displayedMargin)
+                  : formatMoney(displayedMargin)}
               </dd>
             </div>
             <div>
               <dt className="text-ink-500 text-xs">
-                Notional exposure{' '}
+                {isNotional ? 'Position value' : 'Notional exposure'}{' '}
                 <InfoTooltip
                   size="sm"
-                  text="Notional exposure of your remaining open position, including leverage. This is not the amount returned when you close."
+                  text={
+                    isNotional
+                      ? 'Your units at the current oracle price. Funding uses this value.'
+                      : 'Notional exposure of your remaining open position, including leverage. This is not the amount returned when you close.'
+                  }
                 />
               </dt>
               <dd className="text-ink-900 mt-1 tabular-nums">
-                {formatMoney(p.size)}
+                {formatMoney(exposure)}
               </dd>
             </div>
             <div>
@@ -713,7 +791,7 @@ const PositionSummary = (props: {
                   {fundingMana > 0 ? 'Receive ' : 'Pay '}
                   {formatMoneyPrecise(Math.abs(fundingMana))}
                 </dd>
-                {fundingDailyPct >= 0.05 && (
+                {!isNotional && fundingDailyPct >= 0.05 && (
                   <p className="text-ink-500 mt-1 text-xs tabular-nums">
                     {fundingDailyPct >= 10
                       ? fundingDailyPct.toFixed(0)
@@ -756,7 +834,7 @@ const PositionSummary = (props: {
                 Close {p.direction} position
               </h2>
               <p className="text-ink-500 mt-1 text-sm">
-                {formatMoney(p.size)} notional at the latest oracle price of{' '}
+                {formatMoney(exposure)} notional at the latest oracle price of{' '}
                 {formatOraclePrice(
                   contract.oracleFeedId,
                   markPrice,

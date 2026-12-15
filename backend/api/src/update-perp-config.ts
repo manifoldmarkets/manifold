@@ -23,6 +23,9 @@ export const updatePerpConfig: APIHandler<'update-perp-config'> = async (
   broadcastUpdatedContract(updated.visibility, {
     id: updated.id,
     ...getPerpConfig(updated),
+    fundingBasisTime: updated.fundingBasisTime,
+    openUnitsLong: updated.openUnitsLong,
+    openUnitsShort: updated.openUnitsShort,
     lastUpdatedTime: updated.lastUpdatedTime,
   })
   return {

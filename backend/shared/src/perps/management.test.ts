@@ -488,6 +488,68 @@ it('updates the partner rules with an audit record inside the same transaction',
   expect(tx.none).toHaveBeenCalledTimes(1)
 })
 
+it('requires a cap in the same write for either funding switch', async () => {
+  for (const fundingBasis of ['notional', 'margin'] as const) {
+    contract.fundingBasis = fundingBasis === 'margin' ? 'notional' : undefined
+    await expect(
+      setPerpConfig({ contractId: 'c1', fundingBasis }, mnx)
+    ).rejects.toMatchObject({
+      code: 400,
+      message: expect.stringContaining('funding cap'),
+    })
+  }
+  expect(tx.none).not.toHaveBeenCalled()
+  expect(tx.any).not.toHaveBeenCalled()
+})
+
+it('stamps an explicit margin default without marking a switch', async () => {
+  const request = { contractId: 'c1', fundingBasis: 'margin' as const }
+  await setPerpConfig(request, mnx)
+  await setPerpConfig(request, mnx)
+  expect(contract.fundingBasis).toBe('margin')
+  expect(contract.fundingBasisTime).toBeUndefined()
+  expect(tx.none).toHaveBeenCalledTimes(1)
+})
+
+it('backfills units under lock once and rejects a stale basis on a cap edit', async () => {
+  const expectedConfig = getPerpConfig(contract)
+  const request = {
+    contractId: 'c1',
+    fundingBasis: 'notional' as const,
+    maxFundingRate: 0.0001,
+    expectedConfig,
+  }
+  jest.mocked(tx.any).mockImplementationOnce(async () => {
+    expect(locked).toBe(true)
+    return [
+      { direction: 'long', size: 100, entry_price: 25 },
+      { direction: 'short', size: 120, entry_price: 10 },
+    ]
+  })
+  const result = await setPerpConfig(request, mnx)
+  expect(tx.any).toHaveBeenCalledWith('positions:c1')
+  expect(result).toMatchObject({
+    fundingBasis: 'notional',
+    maxFundingRate: 0.0001,
+    fundingBasisTime: expect.any(Number),
+    openUnitsLong: 4,
+    openUnitsShort: 12,
+  })
+  await setPerpConfig(request, mnx)
+  expect(tx.any).toHaveBeenCalledTimes(1)
+  await expect(
+    setPerpConfig(
+      {
+        contractId: 'c1',
+        maxFundingRate: 0.002,
+        expectedConfig: { fundingBasis: 'margin' },
+      },
+      mnx
+    )
+  ).rejects.toMatchObject({ code: 409 })
+  expect(tx.none).toHaveBeenCalledTimes(1)
+})
+
 it('refuses a stale preview without overwriting another operator', async () => {
   const expectedConfig = getPerpConfig(contract)
   contract.takerFeeBps = 15

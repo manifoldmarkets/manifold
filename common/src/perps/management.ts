@@ -7,11 +7,13 @@ import {
   PERP_TAKER_FEE_API_BPS_MAX,
   PERP_TAKER_FEE_IMPACT_MAX,
 } from './fees'
+import { getPerpFundingBasis } from './funding'
 
 // Shared by the API and dashboard; omitted fields are left unchanged.
 export const perpConfigFields = z
   .object({
     maxLeverage: z.number().finite().gt(1).lte(100).optional(),
+    fundingBasis: z.enum(['margin', 'notional']).optional(),
     maxFundingRate: z.number().finite().gt(0).lt(1).optional(),
     fundingSensitivity: z.number().finite().gt(0).lte(100).optional(),
     takerFeeBps: z.number().finite().min(0).max(100).optional(),
@@ -34,6 +36,7 @@ export const perpConfigFields = z
 export type PerpConfigPatch = z.infer<typeof perpConfigFields>
 export const getPerpConfig = (contract: PerpContract) => ({
   maxLeverage: contract.maxLeverage,
+  fundingBasis: getPerpFundingBasis(contract),
   maxFundingRate: contract.maxFundingRate,
   fundingSensitivity: contract.fundingSensitivity,
   takerFeeBps: getPerpTakerFeeBps(contract),

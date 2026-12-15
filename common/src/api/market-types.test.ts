@@ -109,6 +109,16 @@ describe('createPerpSchema', () => {
     subsidyShort: 100,
   }
 
+  it('allows either funding basis or the legacy default', () => {
+    for (const fundingBasis of [undefined, 'margin', 'notional'])
+      expect(
+        createPerpSchema.safeParse({ ...validPerp, fundingBasis }).success
+      ).toBe(true)
+    expect(
+      createPerpSchema.safeParse({ ...validPerp, fundingBasis: 'pool' }).success
+    ).toBe(false)
+  })
+
   it('requires the per-period funding cap to be strictly below one', () => {
     expect(
       createPerpSchema.safeParse({
@@ -278,6 +288,12 @@ describe('toLiteMarket', () => {
       poolLong: 0,
       poolShort: 0,
       fundingRate: 0.001,
+      fundingBasis: 'notional',
+      fundingBasisTime: 1_700_000_070_000,
+      maxFundingRate: 0.002,
+      fundingSensitivity: 2,
+      openUnitsLong: 0,
+      openUnitsShort: 0,
       lastFundingTime: 1_700_000_080_000,
       maxLeverage: 10,
       takerFeeBps: 12,
@@ -298,6 +314,12 @@ describe('toLiteMarket', () => {
         poolLong: 0,
         poolShort: 0,
         fundingRate: 0.001,
+        fundingBasis: 'notional',
+        fundingBasisTime: 1_700_000_070_000,
+        maxFundingRate: 0.002,
+        fundingSensitivity: 2,
+        openUnitsLong: 0,
+        openUnitsShort: 0,
         lastFundingTime: 1_700_000_080_000,
         takerFeeBps: 12,
         takerFeeImpact: 90,
@@ -440,6 +462,7 @@ describe('update-perp-config props', () => {
 
   it('enumerates the tunable fields, so the loop below cannot pass vacuously', () => {
     expect(tunableFields.sort()).toEqual([
+      'fundingBasis',
       'fundingSensitivity',
       'maxFundingRate',
       'maxLeverage',
@@ -455,7 +478,8 @@ describe('update-perp-config props', () => {
   })
 
   it('accepts each tunable field on its own', () => {
-    const sample: Record<string, number> = {
+    const sample: Record<string, number | string> = {
+      fundingBasis: 'margin',
       maxLeverage: 10,
       maxFundingRate: 0.02,
       fundingSensitivity: 5,

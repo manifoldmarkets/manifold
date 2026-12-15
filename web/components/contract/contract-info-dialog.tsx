@@ -28,8 +28,10 @@ import {
   fundingPeriodNoun,
   fundingPeriodUnit,
   getFundingPeriodMs,
+  getPerpFundingBasis,
   getPerpFundingRate,
 } from 'common/perps/funding'
+import { fundingBasisLabel } from 'common/perps/funding-display'
 import {
   formatFeePct,
   formatFeePctApprox,
@@ -667,6 +669,8 @@ function PerpStatsRows(props: { contract: PerpContract }) {
       ? Number(contract.resolvedOraclePrice ?? contract.oraclePrice)
       : Number(contract.oraclePrice)
   const fundingRate = getPerpFundingRate(contract)
+  const basis = getPerpFundingBasis(contract)
+  const basisLabel = fundingBasisLabel(basis)
   const fundingPeriodMs = getFundingPeriodMs(contract)
   const fundingDirection =
     fundingRate > 0
@@ -727,17 +731,23 @@ function PerpStatsRows(props: { contract: PerpContract }) {
           )}
         </td>
       </tr>
+      <tr>
+        <td>Funding charged on</td>
+        <td>{basis === 'notional' ? 'Position value' : 'Margin'}</td>
+      </tr>
       <tr className={clsx(canEdit && 'bg-purple-500/30')}>
         <td className={clsx(canEdit && MOD_ACTION_TEXT_CLASS)}>
           {canEdit && (
             <ModActionBadge admin className="mr-1 inline align-middle" />
           )}
           Max funding rate{' '}
-          <InfoTooltip text="Per-period cap on the funding haircut at full pool imbalance" />
+          <InfoTooltip
+            text={`The most the crowded side pays each period as a share of ${basisLabel}.`}
+          />
         </td>
         <td>
           {canEdit ? (
-            <MaxFundingRateInput contract={contract} />
+            <MaxFundingRateInput key={basis} contract={contract} />
           ) : (
             <MaxFundingRateDisplay
               maxFundingRate={contract.maxFundingRate}
@@ -821,7 +831,9 @@ function PerpStatsRows(props: { contract: PerpContract }) {
       <tr>
         <td>
           Current funding{' '}
-          <InfoTooltip text="The crowded side pays this fraction of margin to the other side each funding period" />
+          <InfoTooltip
+            text={`The crowded side pays this share of ${basisLabel} each funding period.`}
+          />
         </td>
         <td>
           {fundingDisplay}{' '}
@@ -1291,6 +1303,7 @@ function TakerFeeImpactInput(props: { contract: PerpContract }) {
 // funding event; must stay under 100% or funding fail-closes entirely.
 function MaxFundingRateInput(props: { contract: PerpContract }) {
   const { contract } = props
+  const basis = getPerpFundingBasis(contract)
   const fundingPeriodMs = getFundingPeriodMs(contract)
   const [input, setInput] = useState('')
   const [saving, setSaving] = useState(false)
@@ -1310,13 +1323,16 @@ function MaxFundingRateInput(props: { contract: PerpContract }) {
       const res = await api('update-perp-config', {
         contractId: contract.id,
         maxFundingRate: parsed,
+        expectedConfig: { fundingBasis: basis },
       })
       setJustSaved(res.maxFundingRate)
       setInput('')
       toast.success(
         `Max funding rate is now ${(res.maxFundingRate * 100).toFixed(
           4
-        )}% / ${fundingPeriodNoun(fundingPeriodMs)}`
+        )}% of ${fundingBasisLabel(basis)} per ${fundingPeriodNoun(
+          fundingPeriodMs
+        )}`
       )
     } catch (err) {
       toast.error(
@@ -1329,11 +1345,11 @@ function MaxFundingRateInput(props: { contract: PerpContract }) {
 
   return (
     <Row className="flex-wrap items-center gap-1.5">
-      <span className="tabular-nums">
+      <span className="!whitespace-normal tabular-nums">
         {Number.isFinite(current)
           ? `${(current * 100).toFixed(4)}%/${fundingPeriodUnit(
               fundingPeriodMs
-            )}`
+            )} of ${fundingBasisLabel(basis)}`
           : '—'}
       </span>
       <input
@@ -1344,6 +1360,9 @@ function MaxFundingRateInput(props: { contract: PerpContract }) {
         value={input}
         disabled={saving}
         placeholder="New %"
+        aria-label={`Funding cap as a percentage of ${fundingBasisLabel(
+          basis
+        )} per ${fundingPeriodNoun(fundingPeriodMs)}`}
         onChange={(e) => setInput(e.target.value)}
         onKeyDown={(e) => {
           if (e.key === 'Enter') submit()

@@ -1,6 +1,7 @@
 import { InformationCircleIcon, XIcon } from '@heroicons/react/outline'
 import clsx from 'clsx'
 import { PerpContract } from 'common/contract'
+import { getPerpFundingBasis } from 'common/perps/funding'
 import {
   formatFeePct,
   formatFeePctApprox,
@@ -130,9 +131,12 @@ export function PerpExplainerModal(props: {
  */
 export function PerpExplainerContent(props: {
   contract?: PerpContract
+  fundingContract?: PerpContract
   hideHeading?: boolean
 }) {
   const { contract, hideHeading } = props
+  const fundingContract = props.fundingContract ?? contract
+  const basis = fundingContract && getPerpFundingBasis(fundingContract)
   const user = useUser()
   return (
     <>
@@ -196,14 +200,31 @@ export function PerpExplainerContent(props: {
       {contract && <PerpFeesItem contract={contract} />}
 
       <ExplainerItem title="Funding while you hold">
-        At each funding interval, the more crowded side pays the other side.
-        Funding can reduce or increase your margin; the current rate and next
-        funding time are shown above the chart.
+        {!basis ? (
+          <>
+            The crowded side pays funding. Each market charges a share of margin
+            or position value. Check the market’s funding basis before trading.
+          </>
+        ) : basis === 'notional' ? (
+          <>
+            Funding is a share of your position’s value at the current price,
+            taken from or added to your margin. Paying funding can liquidate
+            you. If your margin runs out while you’re in profit, your position
+            closes and you get the rest after funding.
+          </>
+        ) : (
+          <>
+            The more crowded side pays a share of its margin each funding
+            period. Funding scales your margin and position size together, so
+            your leverage stays the same.
+          </>
+        )}
       </ExplainerItem>
 
       <ExplainerItem title="No expiry">
-        Your position stays open until you close it, it is liquidated or
-        auto-deleveraged, or Manifold settles the market.
+        You can close your position at any time while trading is open.
+        Liquidation, auto-deleveraging, {basis !== 'margin' && 'funding '}
+        or market settlement can also end a position.
       </ExplainerItem>
 
       <ExplainerItem title="Stale feeds">
