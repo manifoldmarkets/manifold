@@ -770,6 +770,25 @@ describe('sizeGeneralLoan', () => {
       ).toEqual({ loanAmount: 32.5 })
     })
 
+    // With room supplied, the total or daily limit can still be the one that
+    // binds: the max must come down to it, not just to the room.
+    it('cuts a max down to the total or daily limit when either is tightest', () => {
+      expect(
+        sizeGeneralLoan(125, true, {
+          availableTotal: 700,
+          availableToday: 100,
+          availableRoom: 500,
+        })
+      ).toEqual({ loanAmount: 100 })
+      expect(
+        sizeGeneralLoan(125, true, {
+          availableTotal: 80,
+          availableToday: 100,
+          availableRoom: 500,
+        })
+      ).toEqual({ loanAmount: 80 })
+    })
+
     // The distribution stops at the room, so lending even a float's width
     // more would pay out mana that no position records as owed.
     it('never lends past the room, even within the float tolerance', () => {
