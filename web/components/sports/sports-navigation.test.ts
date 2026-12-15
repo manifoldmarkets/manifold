@@ -349,6 +349,40 @@ test('a single-league page offers its family until the API lists it', () => {
   assert.equal(isFamilyLeagueList('soccer', []), false)
 })
 
+test('a hidden league leaves the row, and nothing stale takes its place', () => {
+  const esports = (league: string) => league === 'cs' || league === 'dota'
+  // All sports with its Esports switch off.
+  assert.deepEqual(
+    leagueRailChoices(
+      'all',
+      ['nba', 'cs', 'epl', 'dota'],
+      null,
+      [],
+      [],
+      esports
+    ),
+    ['nba', 'epl']
+  )
+  // Only a hidden league has games now: the NBA from an earlier read doesn't
+  // come back to fill the row.
+  assert.deepEqual(
+    leagueRailChoices('all', ['cs'], null, ['cs', 'nba'], ['cs'], esports),
+    []
+  )
+  // While the page's own list loads, the earlier read holds the row, without
+  // the hidden leagues.
+  assert.deepEqual(
+    leagueRailChoices('all', [], null, ['cs', 'nba', 'nhl'], [], esports),
+    ['nba', 'nhl']
+  )
+  assert.deepEqual(
+    leagueRailChoices('all', [], null, [], ['dota', 'nfl'], esports),
+    ['nfl']
+  )
+  // Nothing hidden: as before.
+  assert.deepEqual(leagueRailChoices('all', ['cs', 'nba'], null), ['nba', 'cs'])
+})
+
 test('Motorsports and Combat Sports join their families: one chip each', () => {
   const topicSports = ['motorsports', 'combat-sports', 'road-bicycle-racing']
   const families = sportsFamilies([

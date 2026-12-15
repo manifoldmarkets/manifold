@@ -6,7 +6,8 @@ import type {
   SupabaseDirectClient,
   SupabaseTransaction,
 } from '../supabase/init'
-import { getContract } from '../utils'
+import { getContract, log } from '../utils'
+import { log as monitoringLog } from '../monitoring/log'
 import {
   settleMajorGame,
   settleNbaGame,
@@ -19,7 +20,7 @@ jest.mock('../resolve-market-helpers', () => ({
 }))
 jest.mock('../utils', () => ({
   getContract: jest.fn(),
-  log: { error: jest.fn() },
+  log: { error: jest.fn(), warn: jest.fn() },
 }))
 const id = 'sixers-bucks'
 const phase = 'Regular Season (BDL)'
@@ -111,7 +112,7 @@ beforeEach(() => {
             : { [args.outcome]: 100 }
         )
         paid.push(args.outcome)
-        return { contract: current, userUpdates: [] }
+        return { contract: current }
       }
     )
 })
@@ -248,6 +249,122 @@ it('rotates a bounded page of holds and lets an unrelated funded market proceed 
     expect.any(Number),
   ])
   expect(paid).toEqual([home.id])
+})
+
+describe('a payout that loses a serialization race or deadlock', () => {
+  const lost = (code: string) =>
+    Object.assign(new Error('could not serialize access'), { code })
+  const settlementLines = (spy: jest.SpyInstance) =>
+    spy.mock.calls.filter((c) =>
+      String(c[0]).startsWith('[sports-bdl-major] settlement failed for')
+    )
+  beforeEach(() => {
+    // The shortest wait between tries: 100 ms.
+    jest.spyOn(Math, 'random').mockReturnValue(0)
+    manyOrNone.mockResolvedValue([{ id, pendingNotice: false }])
+  })
+
+  it.each(['40001', '40P01'])(
+    'runs again in the same run: %s twice, then paid with no ERROR',
+    async (code) => {
+      const error = jest.spyOn(monitoringLog, 'error')
+      const warn = jest.spyOn(monitoringLog, 'warn')
+      jest
+        .mocked(resolveMarketHelper)
+        .mockRejectedValueOnce(lost(code))
+        .mockRejectedValueOnce(lost(code))
+      await settlePendingNbaGames(pg)
+      expect(resolveMarketHelper).toHaveBeenCalledTimes(3)
+      expect(paid).toEqual([home.id])
+      expect(log.error).not.toHaveBeenCalled()
+      expect(error).not.toHaveBeenCalled()
+      expect(settlementLines(warn)).toEqual([])
+      // Each retry is a digest WARN (Codex #15).
+      expect(jest.mocked(log.warn).mock.calls).toEqual([
+        [
+          expect.stringMatching(
+            /sixers-bucks: serialization failure\. Trying again \(try 2 of 3\)/
+          ),
+          { digest: true },
+        ],
+        [
+          expect.stringMatching(/Trying again \(try 3 of 3\)/),
+          { digest: true },
+        ],
+      ])
+    }
+  )
+
+  it('after three tries WARNs for the digest, and ERRORs once it has failed for 15 minutes', async () => {
+    const error = jest.spyOn(monitoringLog, 'error')
+    const warn = jest.spyOn(monitoringLog, 'warn')
+    const info = jest.spyOn(monitoringLog, 'info')
+    for (let i = 0; i < 6; i++)
+      jest.mocked(resolveMarketHelper).mockRejectedValueOnce(lost('40001'))
+
+    await settlePendingNbaGames(pg)
+    expect(resolveMarketHelper).toHaveBeenCalledTimes(3)
+    expect(settlementLines(warn)).toEqual([
+      [
+        `[sports-bdl-major] settlement failed for ${id} after 3 tries: Error: could not serialize access`,
+        expect.objectContaining({ digest: true, failures: 1 }),
+      ],
+    ])
+    expect(error).not.toHaveBeenCalled()
+    expect(log.error).not.toHaveBeenCalled()
+
+    jest.spyOn(Date, 'now').mockReturnValue(receipt + 60_000 + 16 * 60_000)
+    await settlePendingNbaGames(pg)
+    expect(resolveMarketHelper).toHaveBeenCalledTimes(6)
+    expect(settlementLines(error)).toEqual([
+      [
+        expect.stringMatching(
+          /after 3 tries: .* \(2 failures in a row over 16m\)$/
+        ),
+        expect.objectContaining({ alertKey: id, failures: 2 }),
+      ],
+    ])
+    expect(log.error).not.toHaveBeenCalled()
+
+    // Paid on the next run: the streak ends with one INFO line.
+    await settlePendingNbaGames(pg)
+    expect(paid).toEqual([home.id])
+    expect(info).toHaveBeenCalledWith(
+      `[sports-bdl-major] settlement of ${id} recovered after 2 failures in a row over 16m`
+    )
+  })
+
+  it('never retries once the payout committed, and emails the failure at once', async () => {
+    const warn = jest.spyOn(monitoringLog, 'warn')
+    jest
+      .mocked(resolveMarketHelper)
+      .mockImplementationOnce(
+        async (_market, _user, _creator, _args, observe) => {
+          observe?.('started')
+          observe?.('committed')
+          throw lost('40P01')
+        }
+      )
+    await settlePendingNbaGames(pg)
+    expect(resolveMarketHelper).toHaveBeenCalledTimes(1)
+    expect(log.error).toHaveBeenCalledWith(
+      `[sports-bdl-major] settlement failed for ${id}: Error: could not serialize access`
+    )
+    expect(settlementLines(warn)).toEqual([])
+  })
+
+  it('logs any other failure as an ERROR at once', async () => {
+    jest
+      .mocked(resolveMarketHelper)
+      .mockRejectedValueOnce(
+        Object.assign(new Error('lock timeout'), { code: '55P03' })
+      )
+    await settlePendingNbaGames(pg)
+    expect(resolveMarketHelper).toHaveBeenCalledTimes(1)
+    expect(log.error).toHaveBeenCalledWith(
+      `[sports-bdl-major] settlement failed for ${id}: Error: lock timeout`
+    )
+  })
 })
 
 it('pays a row-locked close committed after the provider receipt and before the payout', async () => {

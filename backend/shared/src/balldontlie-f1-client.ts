@@ -49,8 +49,24 @@ async function devF1Enabled() {
 }
 
 function apiKey(): string {
-  const key = process.env.BALLDONTLIE_API_KEY ?? ''
+  // fetch trims the ends of a header value, so a key stored with a trailing
+  // newline works: trim the same way rather than refuse it.
+  const key = (process.env.BALLDONTLIE_API_KEY ?? '').replace(
+    /^[\t\n\r ]+|[\t\n\r ]+$/g,
+    ''
+  )
   if (!key) throw new Error('BALLDONTLIE_API_KEY env var is not set')
+  // A value fetch would refuse: its own error repeats the whole value, and
+  // the jobs log it. Name the variable, never the key.
+  const refused = [...key].some((c) => {
+    const code = c.charCodeAt(0)
+    // A tab inside the value is allowed by fetch, so it stays allowed.
+    return (code < 0x20 && code !== 0x09) || code === 0x7f || code > 0xff
+  })
+  if (refused)
+    throw new Error(
+      'BALLDONTLIE_API_KEY env var has a control character or a non-Latin-1 character'
+    )
   return key
 }
 
