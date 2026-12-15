@@ -533,6 +533,31 @@ it('rolls back approval if the market closes after the initial open check', asyn
   }
 })
 
+it('rolls back a submission if the market closes after the open check', async () => {
+  // Close the market from inside the transaction, after the hold txn.
+  await db.exec(`
+    create function close_on_hold() returns trigger language plpgsql as $$
+    begin
+      update contracts set close_time = clock_timestamp() where id = new.to_id;
+      return new;
+    end$$;
+    create trigger close_on_hold after insert on txns
+      for each row when (new.category = 'ANSWER_HOLD') execute function close_on_hold();
+  `)
+  try {
+    await expect(suggest()).rejects.toMatchObject({
+      code: 403,
+      message: 'Trading is closed',
+    })
+    await expectMoney(500, 0, 100, 0, 0)
+    expect(await query('select id from pending_answers')).toEqual([])
+  } finally {
+    await db.exec(
+      'drop trigger close_on_hold on txns; drop function close_on_hold()'
+    )
+  }
+})
+
 it('funds a cheaper current tier with the full M100 hold and no available balance', async () => {
   await db.exec(`update users set balance = 100, total_deposits = 100 where id = 'u';
     update contracts set data = data || '{"totalLiquidity":1000}'`)

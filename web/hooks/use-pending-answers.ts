@@ -46,12 +46,14 @@ export const usePendingAnswers = (
   // Again whenever the page comes back into view: a change announced while
   // the socket was down would otherwise be missed.
   const isPageVisible = useIsPageVisible()
+  // And when the close time changes: reopening a market after the scheduler
+  // refunded its answers must not bring them back from the stale list.
   useEffect(() => {
     if (isPageVisible) refresh()
     return () => {
       latestRequest.current++
     }
-  }, [identity, isPageVisible, refresh])
+  }, [identity, isPageVisible, refresh, closeTime])
 
   useApiSubscription({
     topics: [`contract/${contractId}/pending-answers`],

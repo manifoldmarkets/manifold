@@ -239,20 +239,27 @@ export const submitPendingAnswer = async (
     amount,
     data: {},
   })
+  // The close check and the insert share one timestamp, so a hold can't
+  // land after the market closes.
   const row = await tx.oneOrNone<PendingAnswerRow>(
     `with creation as (select clock_timestamp() as t)
      insert into pending_answers
        (contract_id, user_id, text, amount, hold_txn_id, created_time, expires_time)
-     select $1, $2, $3, $4, $5, t, t + interval '168 hours' from creation
+     select $1, $2, $3, $4, $5, creation.t, creation.t + interval '168 hours'
+     from creation join contracts c on c.id = $1
+     where c.close_time is null or c.close_time > creation.t
      on conflict (contract_id, user_id, lower(btrim(text))) where status = 'pending'
      do nothing returning *`,
     [contractId, userId, text, amount, hold.id]
   )
-  if (!row)
+  if (!row) {
+    // Throws if the market closed; otherwise it was a duplicate.
+    await checkAnswerMarketOpen(tx, contractId)
     throw new APIError(
       409,
       'You have already submitted this answer for approval.'
     )
+  }
   return {
     contract,
     submitter,

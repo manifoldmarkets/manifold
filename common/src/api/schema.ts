@@ -4160,7 +4160,7 @@ export const API = (_apiTypeCheck = {
     visibility: 'undocumented',
     props: z
       .object({
-        pendingAnswerId: z.number(),
+        pendingAnswerId: z.number().int().positive().safe(),
       })
       .strict(),
     returns: {} as { newAnswerId: string },
@@ -4172,7 +4172,7 @@ export const API = (_apiTypeCheck = {
     visibility: 'undocumented',
     props: z
       .object({
-        pendingAnswerId: z.number(),
+        pendingAnswerId: z.number().int().positive().safe(),
       })
       .strict(),
     returns: {} as { success: true },
