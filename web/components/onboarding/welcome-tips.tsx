@@ -1,5 +1,7 @@
 import {
+  arrow,
   autoUpdate,
+  FloatingArrow,
   flip,
   offset,
   shift,
@@ -112,12 +114,18 @@ export default function WelcomeTips() {
     }
   }, [events, active, stopped])
 
-  const { refs, floatingStyles } = useFloating({
+  const arrowRef = useRef<SVGSVGElement>(null)
+  const { refs, floatingStyles, context } = useFloating({
     elements: { reference: active?.anchor },
     whileElementsMounted: autoUpdate,
     placement: 'top',
     strategy: 'fixed',
-    middleware: [offset(10), flip(), shift({ padding: 8 })],
+    middleware: [
+      offset(14),
+      flip(),
+      shift({ padding: 8 }),
+      arrow({ element: arrowRef, padding: 10 }),
+    ],
   })
   if (!active || stopped) return null
   const skip = async () => {
@@ -138,6 +146,11 @@ export default function WelcomeTips() {
       aria-label="Manifold tip"
       className="bg-canvas-0 text-ink-900 ring-primary-500 z-[70] max-w-[calc(100vw-1rem)] rounded-xl px-4 pt-3 text-sm shadow-lg ring-1"
     >
+      <FloatingArrow
+        ref={arrowRef}
+        context={context}
+        className="fill-primary-500"
+      />
       <p role="status">{messages[active.tip]}</p>
       {error && <p role="alert">Couldn’t skip tips. Try again.</p>}
       <div className="flex items-center justify-between gap-4">

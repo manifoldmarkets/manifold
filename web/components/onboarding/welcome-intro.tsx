@@ -153,6 +153,9 @@ export function WelcomeIntro({
         )
           onSkip()
         else await onNext()
+      } else {
+        // A bad invitation can fail before the user opens the editor.
+        setExpanded(true)
       }
     } catch (error) {
       console.error('Could not save onboarding name', error)
