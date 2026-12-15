@@ -63,6 +63,11 @@ function visible(anchor: HTMLElement) {
   )
 }
 
+const findAnchor = (tip: WelcomeTip) =>
+  Array.from(
+    document.querySelectorAll<HTMLElement>('[data-welcome-tip="' + tip + '"]')
+  ).find(visible)
+
 // Watch only while this account has tips left. A buy panel can mount in a
 // portal well after page load, and only one of the two navs is visible.
 const replayStart: readonly WelcomeTipEvent[] = ['start']
@@ -149,22 +154,21 @@ export default function WelcomeTips({ replay = false }: { replay?: boolean }) {
       if (pending.current) return
       const hidden = hiddenTip.current
       if (hidden) {
-        if (!hidden.anchor.isConnected) hiddenTip.current = undefined
-        else if (visible(hidden.anchor)) {
+        // A resize can swap desktop and mobile balance controls.
+        // Hand over the same impression without claiming another tip.
+        const anchor =
+          hidden.tip === 'balance'
+            ? findAnchor(hidden.tip) ?? hidden.anchor
+            : hidden.anchor
+        if (!anchor.isConnected) hiddenTip.current = undefined
+        else if (visible(anchor)) {
           hiddenTip.current = undefined
-          setActive(hidden)
+          setActive({ tip: hidden.tip, anchor })
           return
         } else if (!document.querySelector('[role="dialog"]')) return
       }
       const next = remaining
-        .map((tip) => ({
-          tip,
-          anchor: Array.from(
-            document.querySelectorAll<HTMLElement>(
-              '[data-welcome-tip="' + tip + '"]'
-            )
-          ).find(visible),
-        }))
+        .map((tip) => ({ tip, anchor: findAnchor(tip) }))
         .find((t) => t.anchor && !claimed.current.has(t.tip))
       if (!next?.anchor) return
       const { tip, anchor } = next
