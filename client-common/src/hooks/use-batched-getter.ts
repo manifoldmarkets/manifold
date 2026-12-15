@@ -77,6 +77,57 @@ export type QueryHandlers = {
   >
 }
 
+const MAX_BATCH_SIZE = 38
+
+// Adds `id` to the next batch query of its type and calls `onLoad` with its
+// result. Returns a function that stops waiting for it.
+export const subscribeToBatch = <T>(
+  handlers: QueryHandlers,
+  queryType: string,
+  id: string,
+  onLoad: (data: T) => void,
+  userId?: string
+) => {
+  const key = `${queryType}-${id}`
+
+  // Find the latest batch for this query type
+  let currentBatch = pendingRequests.findLast(
+    (batch) => batch.queryType === queryType
+  )
+
+  // Create new batch if needed
+  if (!currentBatch || currentBatch.ids.size >= MAX_BATCH_SIZE) {
+    currentBatch = {
+      queryType,
+      ids: new Set(),
+      userId,
+    }
+    pendingRequests.push(currentBatch)
+  }
+
+  currentBatch.ids.add(id)
+
+  if (!pendingCallbacks.has(key)) {
+    pendingCallbacks.set(key, [])
+  }
+  pendingCallbacks.get(key)!.push(onLoad)
+
+  executeBatchQuery(handlers)
+
+  return () => {
+    const callbacks = pendingCallbacks.get(key)
+    if (callbacks) {
+      const index = callbacks.indexOf(onLoad)
+      if (index > -1) {
+        callbacks.splice(index, 1)
+      }
+      if (callbacks.length === 0) {
+        pendingCallbacks.delete(key)
+      }
+    }
+  }
+}
+
 export const useBatchedGetter = <T>(
   handlers: QueryHandlers,
   queryType:
@@ -97,53 +148,16 @@ export const useBatchedGetter = <T>(
   const [state, setState] = usePersistentInMemoryState<T>(initialValue, key)
   const [loadedKey, setLoadedKey] = useState<string>()
 
-  const MAX_BATCH_SIZE = 38
-
   useEffect(() => {
     if (!enabled) return
 
-    // Find the latest batch for this query type
-    let currentBatch = pendingRequests.findLast(
-      (batch) => batch.queryType === queryType
-    )
-
-    // Create new batch if needed
-    if (!currentBatch || currentBatch.ids.size >= MAX_BATCH_SIZE) {
-      currentBatch = {
-        queryType,
-        ids: new Set(),
-        userId,
-      }
-      pendingRequests.push(currentBatch)
-    }
-
-    currentBatch.ids.add(id)
-
-    if (!pendingCallbacks.has(key)) {
-      pendingCallbacks.set(key, [])
-    }
     // Live updates can change state before the batch query finishes. Keep
     // successful loading separate from those updates and from cached state.
     const onLoad = (data: T) => {
       setState(data)
       setLoadedKey(data == null ? undefined : key)
     }
-    pendingCallbacks.get(key)!.push(onLoad)
-
-    executeBatchQuery(handlers)
-
-    return () => {
-      const callbacks = pendingCallbacks.get(key)
-      if (callbacks) {
-        const index = callbacks.indexOf(onLoad)
-        if (index > -1) {
-          callbacks.splice(index, 1)
-        }
-        if (callbacks.length === 0) {
-          pendingCallbacks.delete(key)
-        }
-      }
-    }
+    return subscribeToBatch(handlers, queryType, id, onLoad, userId)
   }, [queryType, id, enabled, userId])
 
   return [state, setState, loadedKey === key] as const

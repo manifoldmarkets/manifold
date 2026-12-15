@@ -2320,6 +2320,101 @@ test('a live copy starts again when its caller passes another market', async () 
   assert.equal(probe.value.contract.prob, 0.8)
 })
 
+test('a live copy keeps a broadcast that lands after its fetch but before React renders', async () => {
+  const live = liveContracts(undefined)
+  const snapshot = { id: 'a', lastUpdatedTime: 1, prob: 0.5 }
+  const probe = await mount(() =>
+    live.hooks.useLiveContractFrom(snapshot, performance.now() - 1000)
+  )
+  // Closing a market leaves lastUpdatedTime as it was.
+  await live.receiveThenBroadcast(
+    [{ ...snapshot, lastUpdatedTime: 2, prob: 0.6 }],
+    [['contract/a', { contract: { closeTime: 5 } }]]
+  )
+  assert.equal(probe.value.contract.prob, 0.6)
+  assert.equal(probe.value.contract.closeTime, 5)
+  assert.equal(probe.value.hasLoaded, true)
+})
+
+test("a live copy ignores the old market's broadcasts after a switch", async () => {
+  const live = liveContracts(undefined)
+  let initial = { id: 'a', lastUpdatedTime: 5, prob: 0.2 }
+  const probe = await mount(() => live.hooks.useLiveContractFrom(initial))
+  const [oldMarket] = live.subscribers('contract/a')
+  initial = { id: 'b', lastUpdatedTime: 1, prob: 0.9 }
+  await probe.rerender()
+  await oldMarket({ contract: { lastUpdatedTime: 6, prob: 0.3 } })
+  assert.equal(probe.value.contract.id, 'b')
+  assert.equal(probe.value.contract.prob, 0.9)
+})
+
+test("a live copy ignores the old market's fetch after a switch", async () => {
+  const live = liveContracts(undefined)
+  let initial = { id: 'a', lastUpdatedTime: 5, prob: 0.2 }
+  const probe = await mount(() => live.hooks.useLiveContractFrom(initial))
+  const [oldFetch] = live.waitingFor('a')
+  initial = { id: 'b', lastUpdatedTime: 1, prob: 0.9 }
+  await probe.rerender()
+  await oldFetch({ id: 'a', lastUpdatedTime: 6, prob: 0.3 })
+  // A row for another market never stands in for this one.
+  const [newFetch] = live.waitingFor('b')
+  await newFetch({ id: 'a', lastUpdatedTime: 6, prob: 0.3 })
+  assert.equal(probe.value.contract.id, 'b')
+  assert.equal(probe.value.contract.prob, 0.9)
+  assert.equal(probe.value.hasLoaded, false)
+})
+
+test('the same build delivered again as a new object keeps live updates', async () => {
+  const live = liveContracts(undefined)
+  const builtAt = performance.now() - 1000
+  let snapshot = { id: 'a', lastUpdatedTime: 5, prob: 0.2 }
+  const probe = await mount(() =>
+    live.hooks.useLiveContractFrom(snapshot, builtAt)
+  )
+  await live.broadcast('contract/a', { contract: { closeTime: 9 } })
+  snapshot = { ...snapshot }
+  await probe.rerender()
+  assert.equal(probe.value.contract.closeTime, 9)
+})
+
+test('a fetch older than the copy shown still counts as loaded', async () => {
+  const live = liveContracts(undefined)
+  const snapshot = { id: 'a', lastUpdatedTime: 5, prob: 0.2 }
+  const probe = await mount(() => live.hooks.useLiveContractFrom(snapshot))
+  await live.receive({ ...snapshot, lastUpdatedTime: 4, prob: 0.1 })
+  assert.equal(probe.value.contract.prob, 0.2)
+  assert.equal(probe.value.hasLoaded, true)
+})
+
+test('a live copy fetches only while the page is visible', async () => {
+  let visible = false
+  const live = liveContracts(undefined, undefined, {}, () => visible)
+  const snapshot = { id: 'a', lastUpdatedTime: 5, prob: 0.2 }
+  const probe = await mount(() => live.hooks.useLiveContractFrom(snapshot))
+  assert.equal(live.waitingFor('a').length, 0)
+  visible = true
+  await probe.rerender()
+  await live.receive({ ...snapshot, lastUpdatedTime: 6, prob: 0.4 })
+  assert.equal(probe.value.contract.prob, 0.4)
+  assert.equal(probe.value.hasLoaded, true)
+})
+
+test('a live copy times the fetch of a market it switched to from the switch', async () => {
+  let mono = 0
+  const live = liveContracts(undefined, undefined, {
+    performance: { now: () => mono },
+  })
+  let initial = { id: 'a', lastUpdatedTime: 5, prob: 0.2 }
+  const probe = await mount(() => live.hooks.useLiveContractFrom(initial))
+  mono = 100
+  initial = { id: 'b', lastUpdatedTime: 1, prob: 0.9 }
+  await probe.rerender()
+  // Same lastUpdatedTime, fetched after the switch: the fetch wins the tie.
+  await live.receive({ ...initial, prob: 0.7 })
+  assert.equal(probe.value.contract.prob, 0.7)
+  assert.equal(probe.value.hasLoaded, true)
+})
+
 test('Home filters live games and drops the movers section when a move reverses', async () => {
   const now = Date.now()
   const game = { id: 'live', status: 'live', closeTime: now + 60000 }

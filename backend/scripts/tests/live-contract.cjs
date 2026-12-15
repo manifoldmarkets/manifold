@@ -15,7 +15,8 @@ function liveContracts(
   persisted,
   contracts = { isMultiCpmmMechanism: () => false },
   // The caller's clock, so its times compare with the hook's.
-  globals = {}
+  globals = {},
+  isPageVisible = () => true
 ) {
   const listeners = new Set()
   const subscription = {
@@ -51,6 +52,10 @@ function liveContracts(
         ),
     },
   })
+  const send = (topic, data) =>
+    listeners.forEach(({ topics, onBroadcast }) => {
+      if (topics.includes(topic)) onBroadcast({ data })
+    })
   let resolve
   const promise = new Promise((res) => (resolve = res))
   const hooks = load(
@@ -62,7 +67,7 @@ function liveContracts(
       'web/lib/supabase/contracts': {},
       './use-effect-check-equality': {},
       'client-common/hooks/use-api-subscription': subscription,
-      './use-page-visible': { useIsPageVisible: () => true },
+      './use-page-visible': { useIsPageVisible: () => isPageVisible() },
       'web/lib/api/api': {},
       'web/lib/supabase/db': {},
       'client-common/hooks/use-batched-getter': batch,
@@ -82,12 +87,28 @@ function liveContracts(
         resolve(rows)
         await batch.executeBatchQuery.flush()
       }),
-    broadcast: (topic, data) =>
+    broadcast: (topic, data) => React.act(async () => send(topic, data)),
+    // A fetch result and then broadcasts, all before React renders again.
+    receiveThenBroadcast: (rows, broadcasts) =>
       React.act(async () => {
-        listeners.forEach(({ topics, onBroadcast }) => {
-          if (topics.includes(topic)) onBroadcast({ data })
-        })
+        resolve(rows)
+        await batch.executeBatchQuery.flush()
+        broadcasts.forEach(([topic, data]) => send(topic, data))
       }),
+    // The callbacks subscribed to a topic now, to call after they're replaced.
+    // The callbacks waiting for a market's row now, to call after a switch.
+    waitingFor: (id) =>
+      (batch.pendingCallbacks.get(`markets-${id}`) ?? []).map(
+        (onLoad) => (row) => React.act(async () => onLoad(row))
+      ),
+    subscribers: (topic) =>
+      [...listeners]
+        .filter(({ topics }) => topics.includes(topic))
+        .map(
+          ({ onBroadcast }) =>
+            (data) =>
+              React.act(async () => onBroadcast({ data }))
+        ),
   }
 }
 
