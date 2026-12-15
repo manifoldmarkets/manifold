@@ -18,6 +18,7 @@ import { throwErrorIfNotMod } from 'shared/helpers/auth'
 import { ALL_PERP_LAUNCH_MARKETS } from 'shared/perps/launch-manifest'
 import { recordContractEdit } from 'shared/record-contract-edit'
 import {
+  broadcastContractUpdate,
   updateContract,
   updateContractNativeColumns,
 } from 'shared/supabase/contracts'
@@ -67,19 +68,25 @@ export const updateMarket: APIHandler<'market/:contractId/update'> =
         throw new APIError(403, 'Deleted markets cannot be edited')
       requireSignedInSession(auth, 'edit a deleted market')
     }
-    if (
-      visibility === 'public' &&
-      contract.visibility === 'unlisted' &&
-      contract.unlistedById &&
-      contract.unlistedById !== auth.uid
-    ) {
-      if (!isAdminId(auth.uid) && !isModId(auth.uid))
-        throw new APIError(
-          403,
-          'Only a moderator or admin can relist this market.'
-        )
-      requireSignedInSession(auth, 'relist a market unlisted by someone else')
+    // A market someone else unlisted stays unlisted until a mod relists it.
+    const checkRelist = (
+      current: Pick<Contract, 'visibility' | 'unlistedById'>
+    ) => {
+      if (
+        visibility === 'public' &&
+        current.visibility === 'unlisted' &&
+        current.unlistedById &&
+        current.unlistedById !== auth.uid
+      ) {
+        if (!isAdminId(auth.uid) && !isModId(auth.uid))
+          throw new APIError(
+            403,
+            'Only a moderator or admin can relist this market.'
+          )
+        requireSignedInSession(auth, 'relist a market unlisted by someone else')
+      }
     }
+    checkRelist(contract)
 
     const launchDefinition =
       contract.outcomeType === 'PERP'
@@ -183,30 +190,61 @@ export const updateMarket: APIHandler<'market/:contractId/update'> =
       )
     }
 
-    const update = removeUndefinedProps({
-      question,
-      coverImageUrl,
-      closeTime,
-      visibility,
-      unlistedById:
-        visibility === 'unlisted' && contract.visibility !== 'unlisted'
-          ? auth.uid
-          : undefined,
-      addAnswersMode,
-      sort,
-      description,
-      display,
-      creatorBannedFromBetting,
-      ticker,
-      lastUpdatedTime: Date.now(),
-    })
-    await updateContract(pg, contractId, {
-      ...update,
-      coverImageUrl:
-        coverImageUrl === null
-          ? FieldVal.delete()
-          : update.coverImageUrl || undefined,
-    })
+    const buildUpdate = (currentVisibility: Contract['visibility']) => {
+      const update = removeUndefinedProps({
+        question,
+        coverImageUrl,
+        closeTime,
+        visibility,
+        unlistedById:
+          visibility === 'unlisted' && currentVisibility !== 'unlisted'
+            ? auth.uid
+            : undefined,
+        addAnswersMode,
+        sort,
+        description,
+        display,
+        creatorBannedFromBetting,
+        ticker,
+        lastUpdatedTime: Date.now(),
+      })
+      return {
+        ...update,
+        coverImageUrl:
+          coverImageUrl === null
+            ? FieldVal.delete()
+            : update.coverImageUrl || undefined,
+      }
+    }
+    if (visibility === undefined) {
+      await updateContract(pg, contractId, buildUpdate(contract.visibility))
+    } else {
+      // A mod can unlist the market after the read above. Check and record
+      // who unlisted it against the locked row, so their unlisting stands.
+      const { updated, update } = await pg.tx(async (tx) => {
+        const current = await tx.one<{
+          visibility: Contract['visibility']
+          unlisted_by_id: string | null
+        }>(
+          `select visibility, data->>'unlistedById' as unlisted_by_id
+           from contracts where id = $1
+           for update`,
+          [contractId]
+        )
+        checkRelist({
+          visibility: current.visibility,
+          unlistedById: current.unlisted_by_id ?? undefined,
+        })
+        const update = buildUpdate(current.visibility)
+        return {
+          updated: await updateContract(tx, contractId, update, {
+            broadcast: false,
+          }),
+          update,
+        }
+      })
+      broadcastContractUpdate(updated, update)
+    }
     const homePageScoreAdjustmentExpiresAt =
       homePageScoreAdjustment != null && homePageScoreAdjustmentDays != null
         ? Date.now() + homePageScoreAdjustmentDays * DAY_MS

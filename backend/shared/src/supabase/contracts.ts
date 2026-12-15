@@ -8,7 +8,7 @@ import {
 import { isAdminId } from 'common/envs/constants'
 import { convertAnswer, convertContract } from 'common/supabase/contracts'
 import { Tables } from 'common/supabase/utils'
-import { camelCase, groupBy, mapValues, sortBy, uniq } from 'lodash'
+import { camelCase, groupBy, sortBy, uniq } from 'lodash'
 import { generateEmbeddings } from 'shared/helpers/openai-utils'
 import { aiModels, promptAI } from 'shared/helpers/prompt-ai'
 import { pgp, SupabaseDirectClient } from 'shared/supabase/init'
@@ -311,14 +311,23 @@ export const updateContract = async (
     await updateData(pg, 'contracts', 'id', fullUpdate)
   )
   log('updated contract', update)
-  const updatedValues = mapValues(
-    fullUpdate,
-    (_, k) => newContract[k as keyof Contract] ?? null
-  ) as any
-  if (options?.broadcast !== false) {
-    broadcastUpdatedContract(newContract.visibility, updatedValues)
-  }
+  if (options?.broadcast !== false) broadcastContractUpdate(newContract, update)
   return newContract
+}
+
+// What updateContract broadcasts: the written fields as stored. After a write
+// made with broadcast: false, call it once the transaction has committed.
+export const broadcastContractUpdate = (
+  contract: Contract,
+  update: DataUpdate<'contracts'>
+) => {
+  const updatedValues = Object.fromEntries(
+    Object.keys({ ...update, id: contract.id }).map((k) => [
+      k,
+      contract[k as keyof Contract] ?? null,
+    ])
+  ) as Partial<Contract> & { id: string }
+  broadcastUpdatedContract(contract.visibility, updatedValues)
 }
 
 export const updateContractNativeColumns = async (

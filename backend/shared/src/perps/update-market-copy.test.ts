@@ -9,7 +9,7 @@ import {
 import { MNX_CREATOR_IDS } from 'common/perps/creator-accounts'
 import { MNX_INSTRUMENTS } from 'common/perps/mnx'
 import { recordContractEdit } from '../record-contract-edit'
-import { updateContract } from '../supabase/contracts'
+import { broadcastContractUpdate, updateContract } from '../supabase/contracts'
 import { getContract } from '../utils'
 
 // Exercise the API handler through the shared test runner, as the preflight
@@ -36,6 +36,7 @@ jest.mock('../audit-events', () => ({ trackAuditEvent: jest.fn() }))
 jest.mock('../record-contract-edit', () => ({ recordContractEdit: jest.fn() }))
 jest.mock('../supabase/contracts', () => ({
   updateContract: jest.fn(),
+  broadcastContractUpdate: jest.fn(),
   updateContractNativeColumns: jest.fn(),
 }))
 jest.mock('../utils', () => ({
@@ -44,8 +45,13 @@ jest.mock('../utils', () => ({
   revalidateContractStaticProps: jest.fn(),
   log: Object.assign(jest.fn(), { warn: jest.fn(), error: jest.fn() }),
 }))
+// A visibility change reads the row again under a lock, in a transaction.
+const mockTx = { one: jest.fn() }
+const mockPg = {
+  tx: async (fn: (tx: typeof mockTx) => unknown) => fn(mockTx),
+}
 jest.mock('../supabase/init', () => ({
-  createSupabaseDirectClient: () => ({}),
+  createSupabaseDirectClient: () => mockPg,
   pgp: jest.requireActual('pg-promise')(),
 }))
 
@@ -81,6 +87,10 @@ beforeEach(() => {
     question: MNX_INSTRUMENTS[0].question,
   } as PerpContract
   jest.mocked(getContract).mockImplementation(async () => contract)
+  mockTx.one.mockImplementation(async () => ({
+    visibility: contract.visibility ?? 'public',
+    unlisted_by_id: contract.unlistedById ?? null,
+  }))
 })
 afterEach(() => Object.assign(MNX_CREATOR_IDS, ids))
 
@@ -136,10 +146,16 @@ describe('market visibility', () => {
   )
 
   it('lets another signed-in moderator relist the market', async () => {
+    jest.mocked(updateContract).mockResolvedValue(contract)
     await edit({ visibility: 'public' }, MOD_IDS[1])
     expect(updateContract).toHaveBeenCalledWith(
-      {},
+      mockTx,
       contract.id,
+      expect.objectContaining({ visibility: 'public' }),
+      { broadcast: false }
+    )
+    expect(broadcastContractUpdate).toHaveBeenCalledWith(
+      contract,
       expect.objectContaining({ visibility: 'public' })
     )
   })
@@ -164,9 +180,10 @@ describe('market visibility', () => {
       contract.unlistedById = unlistedById
       await edit({ visibility: 'public' }, mnxId, 'key')
       expect(updateContract).toHaveBeenCalledWith(
-        {},
+        mockTx,
         contract.id,
-        expect.objectContaining({ visibility: 'public' })
+        expect.objectContaining({ visibility: 'public' }),
+        { broadcast: false }
       )
     }
   )
@@ -182,9 +199,37 @@ describe('market visibility', () => {
     contract.visibility = 'public'
     await edit({ visibility: 'unlisted' }, mnxId, 'key')
     expect(updateContract).toHaveBeenCalledWith(
-      {},
+      mockTx,
       contract.id,
-      expect.objectContaining({ visibility: 'unlisted', unlistedById: mnxId })
+      expect.objectContaining({ visibility: 'unlisted', unlistedById: mnxId }),
+      { broadcast: false }
+    )
+  })
+
+  it('lets a moderator unlisting that lands first stand', async () => {
+    // The creator's read saw a public market; the lock sees the mod's unlist.
+    contract.visibility = 'public'
+    mockTx.one.mockResolvedValue({
+      visibility: 'unlisted',
+      unlisted_by_id: MOD_IDS[0],
+    })
+    await expect(edit({ visibility: 'public' })).rejects.toMatchObject({
+      code: 403,
+      message: expect.stringContaining('moderator or admin'),
+    })
+    expect(updateContract).not.toHaveBeenCalled()
+    expect(broadcastContractUpdate).not.toHaveBeenCalled()
+  })
+
+  it('keeps the first unlister when two unlistings overlap', async () => {
+    contract.visibility = 'public'
+    mockTx.one.mockResolvedValue({
+      visibility: 'unlisted',
+      unlisted_by_id: MOD_IDS[0],
+    })
+    await edit({ visibility: 'unlisted' }, mnxId, 'key')
+    expect(jest.mocked(updateContract).mock.calls[0][2]).not.toHaveProperty(
+      'unlistedById'
     )
   })
 })
@@ -196,7 +241,7 @@ it('lets the pinned MNX owner edit title and description and records both edits'
   })
   expect(result.result.success).toBe(true)
   expect(updateContract).toHaveBeenCalledWith(
-    {},
+    mockPg,
     contract.id,
     expect.objectContaining({
       question: 'Anthropic valuation',
@@ -216,7 +261,7 @@ it('lets the pinned MNX owner edit title and description and records both edits'
 it('retains description-only editing through the existing creator API', async () => {
   await edit({ descriptionJson: JSON.stringify(description) })
   expect(updateContract).toHaveBeenCalledWith(
-    {},
+    mockPg,
     contract.id,
     expect.objectContaining({ description })
   )
