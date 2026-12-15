@@ -6,7 +6,12 @@ import { getMembershipGrantView } from 'common/membership-grants'
 import {
   EMPTY_CLAIM_PRIZE,
   EMPTY_STARTER_STATS,
+  ONBOARDING_MILESTONES,
+  computeTrophyProgress,
+  getClaimedMilestoneIds,
   getTrophyDefinition,
+  getTrophyDefinitionsFor,
+  getTrophyDisplayStats,
   getTrophyPrizeStanding,
   TrophyClaim,
   TrophyPrizeAccount,
@@ -20,6 +25,9 @@ require.extensions['.svg'] = () => undefined
 const { TrophyCard } =
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   require('./trophy-card') as typeof import('./trophy-card')
+const { ShowcaseBadge, getTrophyShowcaseBadge } =
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  require('./profile-showcase') as typeof import('./profile-showcase')
 const { TrophyOnboardingSection } =
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   require('./trophy-onboarding-section') as typeof import('./trophy-onboarding-section')
@@ -72,6 +80,93 @@ function assertPaused(html: string) {
   assert.match(html, /Trophy rewards are paused on your account\.</)
   assert.doesNotMatch(html, /Reward:|Loading membership reward|Try again/)
 }
+
+const member = getTrophyDefinition('starter-membership')!
+const memberClaim = {
+  trophyId: member.id,
+  milestoneId: 'member',
+  claimedTime: 1,
+}
+
+for (const [months, label] of [
+  [1, '1 month'],
+  [4, '4 months'],
+] as const) {
+  test(`Member shows ${label} on the owner and visitor cards and pins`, () => {
+    for (const isOwnProfile of [true, false]) {
+      const stats = getTrophyDisplayStats(undefined, {
+        ranks: [],
+        storedPeakNetWorth: null,
+        claims: [memberClaim],
+        starter: isOwnProfile
+          ? { ...EMPTY_STARTER_STATS, paidMembership: months }
+          : null,
+        memberMonths: isOwnProfile ? undefined : months,
+      })
+      const card = renderCard(member.id, {
+        isOwnProfile,
+        progress: computeTrophyProgress(member, stats),
+        claimedIds: new Set(['member']),
+        rewarded: [memberClaim],
+      })
+      assert.ok(card.includes(`>Member · ${label}</button>`))
+      assert.doesNotMatch(card, /1 months|1\/1 month/)
+
+      const badge = getTrophyShowcaseBadge(
+        member,
+        member.milestones[0],
+        stats.paidMembership
+      )
+      assert.equal(badge.stat, label)
+      assert.equal(badge.detail, `Member · ${label}`)
+      const pin = renderToStaticMarkup(<ShowcaseBadge badge={badge} />)
+      assert.ok(pin.includes(`>· ${label}</span>`))
+    }
+  })
+}
+
+test('unclaimed Member months are visible only to the owner', () => {
+  const progress = computeTrophyProgress(member, { paidMembership: 4 })
+  const owner = renderCard(member.id, { progress })
+  assert.match(owner, /Member · 4 months/)
+  assert.match(owner, /Claim Member/)
+  assert.equal(renderCard(member.id, { progress, isOwnProfile: false }), '')
+})
+
+test('an owner with no paid month sees progress, not "0 months"', () => {
+  const progress = computeTrophyProgress(member, { paidMembership: 0 })
+  const owner = renderCard(member.id, { progress })
+  assert.doesNotMatch(owner, /Member · 0 months/)
+  assert.match(owner, /Member/)
+})
+
+test('Member stays in the grid after the last onboarding claim', () => {
+  const claims = ONBOARDING_MILESTONES.map(({ definition, milestone }) => ({
+    trophyId: definition.id,
+    milestoneId: milestone.id,
+    claimedTime: 1,
+  }))
+  const starter = { ...EMPTY_STARTER_STATS, paidMembership: 4 }
+  const next = renderToStaticMarkup(
+    <TrophyOnboardingSection
+      userId="owner"
+      starter={starter}
+      claims={claims}
+      rewarded={claims}
+      prizeAccount={loaded}
+      claimingId={null}
+      onClaim={() => undefined}
+    />
+  )
+  assert.equal(next, '')
+  assert.ok(getTrophyDefinitionsFor(true).includes(member))
+  const card = renderCard(member.id, {
+    progress: computeTrophyProgress(member, starter),
+    claimedIds: getClaimedMilestoneIds(claims, member.id),
+    rewarded: claims,
+  })
+  assert.match(card, /Member · 4 months/)
+})
 
 test('cut standing explains future and claimed but unpaid rewards without offering Collect', () => {
   assertPaused(renderCard('starter-trades'))

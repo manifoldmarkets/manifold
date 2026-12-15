@@ -246,6 +246,12 @@ export function TrophyCard(props: {
   // Net Worth can fall below a tier claimed earlier; other stats count a
   // claimed tier as done.
   const done = isReached || (isClaimed && !isNetWorth)
+  // Member keeps its lifetime count in the title instead of a capped fraction,
+  // once there is at least one paid month. Before that, the usual progress.
+  const months =
+    definition.unit === 'months' && currentValue >= 1
+      ? formatTrophyValue(definition, currentValue)
+      : null
 
   const badge = (
     <TrophyRankRing tier={heldTier}>
@@ -379,22 +385,24 @@ export function TrophyCard(props: {
             earned ? style.textColor : 'text-ink-400'
           )}
         >
-          {viewing.name}
+          {months ? `${viewing.name} · ${months}` : viewing.name}
         </button>
 
         <span className="text-ink-700 text-center text-xs leading-snug">
           {definition.description}
         </span>
-        <span className="text-ink-500 text-center text-xs">
-          {formatProgress(
-            definition,
-            currentValue,
-            viewing,
-            done,
-            accountCreatedTime
-          )}
-          {best && ` · Best: ${best.name}`}
-        </span>
+        {!months && (
+          <span className="text-ink-500 text-center text-xs">
+            {formatProgress(
+              definition,
+              currentValue,
+              viewing,
+              done,
+              accountCreatedTime
+            )}
+            {best && ` · Best: ${best.name}`}
+          </span>
+        )}
 
         <MilestoneDots
           milestones={shown}

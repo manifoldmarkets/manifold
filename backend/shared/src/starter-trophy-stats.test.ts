@@ -106,7 +106,16 @@ beforeAll(async () => {
       last_page_view_ts timestamptz, last_promoted_view_ts timestamptz,
       last_card_view_ts timestamptz
     );
-    create table membership_payments (user_id text, status text, amount_mana int, amount_cents int);
+    create table membership_payments (
+      id integer generated always as identity primary key,
+      user_id text, status text, kind text, amount_mana int, amount_cents int,
+      period_start timestamptz not null, period_end timestamptz not null,
+      created_time timestamptz not null default now()
+    );
+    create index membership_payments_user_end on membership_payments (user_id, period_end);
+    create table membership_grants (
+      user_id text, status text, duration_ms bigint, applied_from timestamptz, applied_to timestamptz
+    );
     create table txns (
       id text primary key default md5(random()::text),
       category text not null, from_id text not null, to_id text not null,
@@ -140,6 +149,7 @@ beforeEach(async () => {
     delete from user_bans;
     delete from txns;
     delete from membership_payments;
+    delete from membership_grants;
     delete from users;
   `)
   jest.mocked(createStreakFreezeUsedNotification).mockClear()
@@ -606,21 +616,99 @@ describe('starter account stats', () => {
     await addUser('friend-2', { data: { referredByUserId: 'u' } })
     await expectStats('u', { starterReferrals: 1 })
   })
+})
 
-  it('see a membership as paid only once the account has paid for one', async () => {
+describe('paid membership months', () => {
+  const payment = (
+    kind: 'start' | 'change' | 'renewal',
+    start: number,
+    {
+      userId = 'u',
+      status = 'paid',
+      mana = 500,
+      days = 30,
+    }: {
+      userId?: string
+      status?: 'paid' | 'refunded' | 'disputed'
+      mana?: number | null
+      days?: number
+    } = {}
+  ) =>
+    rows(
+      `insert into membership_payments
+        (user_id, status, kind, amount_mana, amount_cents, period_start, period_end)
+       values ($1, $2, $3, $4, $5, $6, $7)`,
+      [
+        userId,
+        status,
+        kind,
+        mana,
+        mana === null ? 500 : null,
+        at(start),
+        at(start + days),
+      ]
+    )
+
+  it('counts only the user’s paid periods, including the first one in full', async () => {
     await addUser('u')
-    // Free days (membership_grants) change the entitlement and pay nothing.
-    await txn('SHOP_PURCHASE', 'u', 'BANK', 500)
-    await rows(
-      "insert into membership_payments values ('other', 'paid', 500, null), ('u', 'refunded', 500, null), ('u', 'paid', 0, null)"
-    )
-    await txn('TROPHY_REWARD', 'BANK', 'u', 500)
-    await expectStats('u', {})
-    await rows(
-      "insert into membership_payments values ('u', 'paid', null, 500)"
-    )
+    await expectStats('u', { paidMembership: 0 })
+    await payment('start', 0, { userId: 'other' })
+    await payment('start', 30, { status: 'refunded' })
+    await payment('renewal', 60, { status: 'disputed' })
+    await expectStats('u', { paidMembership: 0 })
+    await payment('start', 90, { mana: null }) // Stripe
     await expectStats('u', { paidMembership: 1 })
     await expectStats('other', { paidMembership: 1 })
+  })
+
+  it('counts a start and two renewals past the one-month milestone', async () => {
+    await payment('start', 0)
+    await payment('renewal', 30)
+    await payment('renewal', 60)
+    // A refunded change cannot cut the final paid period short.
+    await payment('change', 65, { status: 'refunded' })
+    await expectStats('u', { paidMembership: 3 })
+  })
+
+  it('rounds the total paid time after a mid-period change and renewal', async () => {
+    await payment('start', 0)
+    await payment('change', 20)
+    // [0,20) + [20,50) = 50 days, rounded to 2 months.
+    await expectStats('u', { paidMembership: 2 })
+    await payment('renewal', 50)
+    // [50,80) adds another 30 days. round(80 / 30) = 3 months.
+    await expectStats('u', { paidMembership: 3 })
+  })
+
+  it('counts an M0 credit-funded change and drops the time it replaced', async () => {
+    await payment('start', 0)
+    await payment('change', 10, { mana: 0 })
+    // 40 days rounds to 1. Counting both full periods would give 2.
+    await expectStats('u', { paidMembership: 1 })
+    await payment('change', 25, { mana: 0 })
+    // 55 days rounds to 2. Ignoring M0 changes would still give 1.
+    await expectStats('u', { paidMembership: 2 })
+  })
+
+  it('excludes free grants and gaps between paid periods, including applied extensions', async () => {
+    await txn('SHOP_PURCHASE', 'u', 'BANK', 500)
+    await txn('TROPHY_REWARD', 'BANK', 'u', 500)
+    await rows(
+      `insert into membership_grants values
+       ('u', 'active', $1, null, null), ('u', 'applied', $1, $2, $3)`,
+      [30 * DAY, at(30), at(60)]
+    )
+    await expectStats('u', { paidMembership: 0 })
+    await payment('start', 0)
+    await payment('renewal', 60)
+    await expectStats('u', { paidMembership: 2 })
+  })
+
+  it('awards at least one month and rounds half a month up', async () => {
+    await payment('start', 0, { days: 1 })
+    await expectStats('u', { paidMembership: 1 })
+    await payment('renewal', 1, { days: 44 })
+    await expectStats('u', { paidMembership: 2 })
   })
 })
 

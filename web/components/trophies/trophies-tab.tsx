@@ -262,7 +262,6 @@ export function TrophiesTab(props: {
     claims
   )
   const netWorth = getNetWorthStatus(stats, claims)
-  const progressList = computeAllTrophyProgress(stats, earnableDefs)
   const reached = countEarnedMilestones(stats, claims, earnableDefs)
   const total = getTotalPossibleMilestones(earnableDefs)
   const claimedCount = countClaimedMilestones(claims)
@@ -285,6 +284,8 @@ export function TrophiesTab(props: {
             (netWorth.current || netWorth.previousBest)) ||
           (d.ranked && ranks.some((r) => r.trophyId === d.id))
       )
+  // Visitors have no starter object, but their grid includes claimed starters.
+  const progressList = computeAllTrophyProgress(stats, visibleDefs)
 
   const byCategory = new Map<TrophyCategory, TrophyDefinition[]>(
     CATEGORY_ORDER.map((c) => [c, []])
