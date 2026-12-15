@@ -62,7 +62,7 @@ export function LiveNow(props: { movers: Contract[]; builtTime: number }) {
         >
           {movers.map((contract, index) => (
             <MoverRow
-              key={`${builtTime}-${contract.id}`}
+              key={contract.id}
               contract={contract}
               rank={index + 1}
               onFlat={(id) =>

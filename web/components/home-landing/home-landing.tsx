@@ -1,5 +1,5 @@
 import { clamp, sortBy } from 'lodash'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { useAPIGetterWithCall } from 'client-common/hooks/use-api-getter'
 import { useEvent } from 'client-common/hooks/use-event'
@@ -29,6 +29,7 @@ import { HideHomeMarket } from './use-home-contract'
 import { MarketGrid } from './market-grid'
 
 const REBUILD_RETRY_MS = 15_000
+const MAX_REBUILD_RETRIES = 3
 
 type StampedHomeResponse = HomeResponse & {
   receivedAt: number
@@ -38,10 +39,10 @@ type StampedHomeResponse = HomeResponse & {
 let latest: StampedHomeResponse | undefined
 
 const homeApi: apiWithoutAuth<'get-home'> = async (path, params, options) => {
+  if (latest && options?.cache !== 'no-store') return latest
   const response = await api(path, params, options)
   if (latest && response.builtTime <= latest.builtTime) return latest
 
-  // The request can finish while Home is unmounted.
   latest = {
     ...response,
     receivedAt: Date.now(),
@@ -59,40 +60,50 @@ function hasReceipt(data: HomeResponse): data is StampedHomeResponse {
   )
 }
 
-const isStale = (age: number) => age > HOME_CACHE_MS && age < HOME_MAX_AGE_MS
+function createAgeReader(data: HomeResponse) {
+  const { receivedAt, receivedMono } = hasReceipt(data)
+    ? data
+    : { receivedAt: Date.now(), receivedMono: performance.now() }
+  const ageMs = Number.isFinite(data.ageMs)
+    ? clamp(data.ageMs, 0, HOME_MAX_AGE_MS)
+    : 0
+  // Wall time covers sleep and monotonic time covers clock rollbacks.
+  return () =>
+    Math.max(
+      performance.now() - (receivedMono - ageMs),
+      Date.now() - (receivedAt - ageMs),
+      0
+    )
+}
 
 function useHome() {
-  const { data, error, refreshFresh } = useAPIGetterWithCall(
-    'get-home',
-    {},
-    homeApi
-  )
-  const refresh = useEvent(refreshFresh)
-  const refreshFailed = useEvent(() => !!error)
-  const mount = useRef<{ builtTime: number; request?: Promise<void> }>()
+  const {
+    data: cached,
+    error,
+    loading,
+    refreshFresh,
+  } = useAPIGetterWithCall('get-home', {}, homeApi)
+  // A refresh can finish after the getter unmounts and leave its copy behind.
+  const data =
+    latest && (!cached || latest.builtTime > cached.builtTime) ? latest : cached
+  const getAge = useMemo(() => data && createAgeReader(data), [data?.builtTime])
+  const checkedMount = useRef(false)
   const lastExpiryAttempt = useRef(-Infinity)
+  const retries = useRef(0)
+  const [refreshes, setRefreshes] = useState(0)
+  const refresh = useEvent(async () => {
+    await refreshFresh()
+    setRefreshes((count) => count + 1)
+  })
 
   useEffect(() => {
-    if (!data) return
-    const { receivedAt, receivedMono } = hasReceipt(data)
-      ? data
-      : { receivedAt: Date.now(), receivedMono: performance.now() }
-    const ageMs = Number.isFinite(data.ageMs)
-      ? clamp(data.ageMs, 0, HOME_MAX_AGE_MS)
-      : 0
+    if (!getAge) return
     let timer: number
-    let retry: number | undefined
-    let active = true
 
     const checkAge = () => {
       window.clearTimeout(timer)
-      // Wall time covers sleep and monotonic time covers clock rollbacks.
       const now = performance.now()
-      const age = Math.max(
-        now - (receivedMono - ageMs),
-        Date.now() - (receivedAt - ageMs),
-        0
-      )
+      const age = getAge()
       if (age >= HOME_MAX_AGE_MS) {
         if (now - lastExpiryAttempt.current >= HOME_CACHE_MS) {
           lastExpiryAttempt.current = now
@@ -109,19 +120,9 @@ function useHome() {
     }
 
     const age = checkAge()
-    // Strict Mode replays the effect while the first request is still pending.
-    mount.current ??= {
-      builtTime: data.builtTime,
-      request: isStale(age) ? refresh() : undefined,
-    }
-    if (mount.current.builtTime === data.builtTime) {
-      // The server can serve the same build while rebuilding in the background.
-      void mount.current.request?.then(() => {
-        if (!active) return
-        retry = window.setTimeout(() => {
-          if (isStale(checkAge()) && !refreshFailed()) void refresh()
-        }, REBUILD_RETRY_MS)
-      })
+    if (!checkedMount.current) {
+      checkedMount.current = true
+      if (age > HOME_CACHE_MS && age < HOME_MAX_AGE_MS) void refresh()
     }
 
     const onVisibilityChange = () => {
@@ -130,13 +131,23 @@ function useHome() {
     document.addEventListener('visibilitychange', onVisibilityChange)
     window.addEventListener('online', checkAge)
     return () => {
-      active = false
       document.removeEventListener('visibilitychange', onVisibilityChange)
       window.removeEventListener('online', checkAge)
       window.clearTimeout(timer)
-      window.clearTimeout(retry)
     }
-  }, [data?.builtTime])
+  }, [getAge])
+
+  // Different API instances can each serve a stale build while rebuilding.
+  useEffect(() => {
+    if (!refreshes || loading || error || !getAge) return
+    if (retries.current >= MAX_REBUILD_RETRIES || getAge() <= HOME_CACHE_MS)
+      return
+    const timer = window.setTimeout(() => {
+      retries.current++
+      void refresh()
+    }, REBUILD_RETRY_MS)
+    return () => window.clearTimeout(timer)
+  }, [refreshes, loading, error, getAge])
 
   return { data, error }
 }
@@ -204,9 +215,7 @@ export function HomeLanding(props: {
             </div>
           </header>
           <div className="grid min-w-0 gap-5 md:grid-cols-[1.2fr_1fr] md:[&>:only-child]:col-span-2">
-            {featured.length > 0 && (
-              <Featured builtTime={data.builtTime} markets={featured} />
-            )}
+            {featured.length > 0 && <Featured markets={featured} />}
             <LiveNow
               builtTime={data.builtTime}
               movers={data.movers
@@ -221,11 +230,7 @@ export function HomeLanding(props: {
                 active={active.key}
                 onSelect={setSelected}
               />
-              <MarketGrid
-                builtTime={data.builtTime}
-                tab={active}
-                contracts={data.contracts}
-              />
+              <MarketGrid tab={active} contracts={data.contracts} />
             </div>
           )}
           <section className="border-ink-200 bg-canvas-50 rounded-xl border p-5 sm:p-6">

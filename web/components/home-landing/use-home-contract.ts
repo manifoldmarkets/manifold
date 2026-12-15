@@ -2,7 +2,7 @@ import { createContext, useContext, useEffect } from 'react'
 
 import { Contract } from 'common/contract'
 import { HIDE_FROM_NEW_USER_SLUGS } from 'common/envs/constants'
-import { useLiveContractWithStatus } from 'web/hooks/use-contract'
+import { useLiveContractFrom } from 'web/hooks/use-contract'
 
 export const HideHomeMarket = createContext<(id: string) => void>(
   () => undefined
@@ -13,9 +13,7 @@ export const hiddenTopic = (market: { groupSlugs?: string[] }) =>
 
 // Tell the parent too, so repeats, carousel controls and row counts stay in sync.
 export function useHomeContract(initial: Contract) {
-  // A previous page can leave an older copy in the market cache.
-  const { contract: live, hasLoaded } = useLiveContractWithStatus(initial)
-  const contract = hasLoaded ? live : initial
+  const { contract } = useLiveContractFrom(initial)
   const hide = useContext(HideHomeMarket)
   const {
     id,

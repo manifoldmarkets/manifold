@@ -7,6 +7,7 @@ const { JSDOM } = require('./runtime/node_modules/jsdom')
 const React = require('react')
 const { createRoot } = require('react-dom/client')
 const { load } = require('./load-ts.cjs')
+const { liveContracts } = require('./live-contract.cjs')
 const { act } = React
 const dom = new JSDOM('<body></body>', { url: 'https://manifold.markets/' })
 global.window = dom.window
@@ -61,11 +62,9 @@ const mounted = []
 // One reopened ticket. `contract` is what the fetch by id returns: undefined
 // while it is loading, null if there is no such market.
 function ticket(options = {}) {
+  const live = liveContracts(options.persisted, contracts)
   const state = {
     contract: 'contract' in options ? options.contract : market(),
-    // What the live subscription has, once it differs from the fetched copy.
-    live: undefined,
-    hasLoaded: options.hasLoaded ?? true,
     router: options.router ?? { pathname: '/browse', query: {} },
     fetched: [],
     done: 0,
@@ -89,14 +88,11 @@ function ticket(options = {}) {
       react: React,
       'react/jsx-runtime': require('react/jsx-runtime'),
       'web/hooks/use-contract': {
+        ...live.hooks,
         useContract: (id) => {
           state.fetched.push(id)
           return state.contract
         },
-        useLiveContractWithStatus: (initial) => ({
-          contract: state.live ?? initial,
-          hasLoaded: state.hasLoaded,
-        }),
       },
       'web/lib/service/analytics': {
         track: (name, properties) => {
@@ -118,7 +114,7 @@ function ticket(options = {}) {
       },
     }
   )
-  return { state, ResumedBetDialog }
+  return { state, live, ResumedBetDialog }
 }
 
 async function mount(t, bet = rowBet(), { strict = false } = {}) {
@@ -152,7 +148,7 @@ afterEach(async () => {
 })
 
 test('a binary market reopens the ticket its row button opens, on the side that was pressed', async () => {
-  const t = ticket({ hasLoaded: false })
+  const t = ticket()
   const view = await mount(t, rowBet({ location: 'browse card' }))
   assert.equal(view.shown(), 'binary')
   assert.deepEqual(t.state.fetched.slice(0, 1), ['c1'])
@@ -268,8 +264,9 @@ test('a market that cannot be traded is dropped, unreported', async () => {
 
 test('the live market decides, not the copy that was fetched', async () => {
   // Fetched open, but it has closed since.
-  const stale = ticket()
-  stale.state.live = market({ closeTime: NOW - 1 })
+  const stale = ticket({
+    persisted: market({ closeTime: NOW - 1, lastUpdatedTime: NOW }),
+  })
   const staleView = await mount(stale)
   assert.equal(staleView.shown(), undefined)
   assert.ok(stale.state.done > 0)
@@ -279,8 +276,7 @@ test('the live market decides, not the copy that was fetched', async () => {
   const t = ticket()
   const view = await mount(t)
   assert.equal(view.shown(), 'binary')
-  t.state.live = market({ isResolved: true })
-  await view.render()
+  await t.live.broadcast('contract/c1', { contract: { isResolved: true } })
   assert.equal(view.shown(), undefined)
   assert.ok(t.state.done > 0)
   assert.equal(t.state.events.length, 1)
@@ -333,15 +329,16 @@ test('waits for live answers before consuming or reporting a pending answer', as
     const initial = exists
       ? contract
       : { ...contract, answers: [{ id: 'new' }] }
-    const t = ticket({ contract: initial, hasLoaded: false })
+    const t = ticket({ contract: initial })
     const view = await mount(t, rowBet({ answerId: 'new' }))
     assert.equal(view.count(), 0)
     assert.equal(t.state.done, 0)
     assert.deepEqual(t.state.events, [])
 
-    t.state.live = { ...contract, answers: exists ? [{ id: 'new' }] : [] }
-    t.state.hasLoaded = true
-    await view.render()
+    await t.live.receive({
+      ...contract,
+      answers: exists ? [{ id: 'new' }] : [],
+    })
     assert.equal(t.state.timer, undefined)
     assert.equal(view.shown(), exists ? 'answer' : undefined)
     assert.equal(t.state.done, exists ? 0 : 1)
@@ -349,14 +346,20 @@ test('waits for live answers before consuming or reporting a pending answer', as
   }
 })
 
-function waitingTicket(answers) {
+function waitingTicket(answers, persisted) {
+  const contract = market({
+    mechanism: 'cpmm-multi-2',
+    outcomeType: 'MULTIPLE_CHOICE',
+    lastUpdatedTime: NOW,
+    answers,
+  })
   return ticket({
-    contract: market({
-      mechanism: 'cpmm-multi-2',
-      outcomeType: 'MULTIPLE_CHOICE',
-      answers,
-    }),
-    hasLoaded: false,
+    contract,
+    persisted: persisted && {
+      ...contract,
+      lastUpdatedTime: NOW - 1,
+      ...persisted,
+    },
   })
 }
 
@@ -391,8 +394,9 @@ test('a stalled live fetch drops a missing or resolved answer after five seconds
 })
 
 test('a persisted open answer cannot reopen a bet the fetched row has resolved', async () => {
-  const t = waitingTicket([{ id: 'a', resolution: 'NO' }])
-  t.state.live = { ...t.state.contract, answers: [{ id: 'a' }] }
+  const t = waitingTicket([{ id: 'a', resolution: 'NO' }], {
+    answers: [{ id: 'a' }],
+  })
   const view = await mount(t, rowBet({ answerId: 'a' }))
   await timeOut(t)
   assert.equal(view.count(), 0)
@@ -402,8 +406,7 @@ test('a persisted open answer cannot reopen a bet the fetched row has resolved',
 
 test('a new answer missing from the persisted copy opens from the fetched row on timeout', async () => {
   const answer = { id: 'a' }
-  const t = waitingTicket([answer])
-  t.state.live = { ...t.state.contract, answers: [] }
+  const t = waitingTicket([answer], { answers: [] })
   const view = await mount(t, rowBet({ answerId: 'a' }))
   assert.equal(view.count(), 0)
   await timeOut(t)
@@ -413,42 +416,64 @@ test('a new answer missing from the persisted copy opens from the fetched row on
   assert.equal(t.state.done, 0)
 })
 
-test('a stalled batch uses the fetched row until a newer broadcast arrives', async () => {
+test('a stale batch cannot overwrite the fetched row or a newer price broadcast', async () => {
   const contract = market({ lastUpdatedTime: NOW })
-  const t = ticket({ contract, hasLoaded: false })
-  t.state.live = market({ lastUpdatedTime: NOW - 1 })
-  const view = await mount(t)
+  const t = ticket({
+    contract,
+    persisted: market({ lastUpdatedTime: NOW - 1 }),
+  })
+  await mount(t)
   assert.equal(t.state.dialog.contract, contract)
 
-  t.state.live = market({ lastUpdatedTime: NOW })
-  await view.render()
-  assert.equal(t.state.dialog.contract, contract)
-
-  t.state.live = market({ lastUpdatedTime: NOW + 1 })
-  await view.render()
-  assert.equal(t.state.dialog.contract, t.state.live)
+  await t.live.broadcast('contract/c1', {
+    contract: { lastUpdatedTime: NOW + 1, prob: 0.6 },
+  })
+  const updated = t.state.dialog.contract
+  assert.equal(updated.prob, 0.6)
+  await t.live.receive(market({ lastUpdatedTime: NOW - 1 }))
+  assert.equal(t.state.dialog.contract, updated)
   assert.equal(t.state.events.length, 1)
-
-  t.state.hasLoaded = true
-  t.state.live = market({ lastUpdatedTime: NOW - 1 })
-  await view.render()
-  assert.equal(t.state.dialog.contract, t.state.live)
 })
 
-test('a broadcast resolving the pressed answer during a stalled batch cancels the ticket', async () => {
-  const t = waitingTicket([{ id: 'a' }])
+test('a price broadcast during the wait keeps the fetched close time over an expired copy', async () => {
+  const t = waitingTicket([{ id: 'a' }], { closeTime: NOW - 1 })
   const view = await mount(t, rowBet({ answerId: 'a' }))
-  t.state.live = {
-    ...t.state.contract,
-    lastUpdatedTime: NOW,
-    answers: [{ id: 'a', resolution: 'NO' }],
-  }
-  await view.render()
+  await t.live.broadcast('contract/c1', {
+    contract: { lastUpdatedTime: NOW + 1, prob: 0.6 },
+  })
+  assert.equal(view.count(), 0)
+  await timeOut(t)
+  assert.equal(view.shown(), 'answer')
+  assert.equal(t.state.dialog.contract.closeTime, NOW + DAY)
+  assert.equal(t.state.dialog.contract.prob, 0.6)
+  assert.equal(t.state.events.length, 1)
+  assert.equal(t.state.done, 0)
+})
+
+async function expectResolvedTicketDropped(topic, patch) {
+  const t = waitingTicket([{ id: 'a' }], { answers: [] })
+  const view = await mount(t, rowBet({ answerId: 'a' }))
+  await t.live.broadcast(topic, patch)
   await timeOut(t)
   assert.equal(view.count(), 0)
   assert.equal(t.state.dialog, undefined)
   assert.deepEqual(t.state.events, [])
   assert.equal(t.state.done, 1)
+}
+
+test('a newer market broadcast resolving the pressed answer cancels the ticket', async () => {
+  await expectResolvedTicketDropped('contract/c1', {
+    contract: {
+      lastUpdatedTime: NOW + 1,
+      answers: [{ id: 'a', resolution: 'NO' }],
+    },
+  })
+})
+
+test('an answer broadcast resolving the pressed answer after seeding cancels the ticket', async () => {
+  await expectResolvedTicketDropped('contract/c1/updated-answers', {
+    answers: [{ id: 'a', resolution: 'NO' }],
+  })
 })
 
 test('a pending bet that expires while waiting never opens or reports', async () => {
@@ -458,8 +483,7 @@ test('a pending bet that expires while waiting never opens or reports', async ()
     const view = await mount(t, rowBet({ answerId: 'a', createdTime }))
     if (live) {
       clock.now += 1000
-      t.state.hasLoaded = true
-      await view.render()
+      await t.live.receive(t.state.contract)
     } else await timeOut(t)
     assert.equal(view.count(), 0)
     assert.equal(t.state.done, 1)
@@ -488,11 +512,15 @@ test('reopens the requested answer and skips a removed or resolved answer', asyn
   })
   const t = ticket({ contract })
   const view = await mount(t, rowBet({ answerId: 'b', outcome: 'YES' }))
+  await t.live.receive(contract)
   assert.equal(view.shown(), 'answer')
   assert.equal(t.state.dialog.multiProps.answerToBuy, answers[1])
   assert.equal(t.state.dialog.initialOutcome, 'YES')
   for (const answerId of ['c', 'gone']) {
-    const other = await mount(ticket({ contract }), rowBet({ answerId }))
+    const dropped = ticket({ contract })
+    const other = await mount(dropped, rowBet({ answerId }))
+    await dropped.live.receive(contract)
     assert.equal(other.count(), 0)
+    assert.equal(dropped.state.done, 1)
   }
 })

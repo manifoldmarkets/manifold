@@ -1,0 +1,87 @@
+const React = require('react')
+const lodash = require('lodash')
+const { load } = require('./load-ts.cjs')
+
+const json = load('common/src/util/json.ts', {})
+const useEvent = load('client-common/src/hooks/use-event.ts', {
+  react: React,
+  'client-common/hooks/use-safe-layout-effect': {
+    useSafeLayoutEffect: React.useLayoutEffect,
+  },
+})
+
+// Control when the batch and broadcasts land, keeping the real update hooks.
+function liveContracts(
+  persisted,
+  contracts = { isMultiCpmmMechanism: () => false }
+) {
+  const listeners = new Set()
+  const subscription = {
+    useApiSubscription: (options) => {
+      React.useEffect(() => {
+        if (options.enabled === false) return
+        listeners.add(options)
+        return () => listeners.delete(options)
+      }, [options])
+    },
+  }
+  const updates = load('client-common/src/hooks/use-contract-updates.ts', {
+    './use-api-subscription': subscription,
+    'common/contract': contracts,
+    lodash,
+  })
+  const memory = load(
+    'client-common/src/hooks/use-persistent-in-memory-state.ts',
+    {
+      react: React,
+      'common/util/json': json,
+      'client-common/hooks/use-event': useEvent,
+    }
+  )
+  const batch = load('client-common/src/hooks/use-batched-getter.ts', {
+    react: React,
+    lodash,
+    'client-common/hooks/use-persistent-in-memory-state': {
+      usePersistentInMemoryState: (initial, key) =>
+        memory.usePersistentInMemoryState(
+          key === `markets-${persisted?.id}` ? persisted : initial,
+          key
+        ),
+    },
+  })
+  let resolve
+  const promise = new Promise((res) => (resolve = res))
+  const hooks = load('web/hooks/use-contract.ts', {
+    react: React,
+    lodash,
+    'common/supabase/contracts': {},
+    'web/lib/supabase/contracts': {},
+    './use-effect-check-equality': {},
+    'client-common/hooks/use-api-subscription': subscription,
+    './use-page-visible': { useIsPageVisible: () => true },
+    'web/lib/api/api': {},
+    'web/lib/supabase/db': {},
+    'client-common/hooks/use-batched-getter': batch,
+    'web/lib/supabase/batch-query-handlers': {
+      queryHandlers: { markets: () => promise },
+    },
+    'client-common/hooks/use-contract-updates': updates,
+  })
+  return {
+    hooks,
+    memory,
+    receive: (...rows) =>
+      React.act(async () => {
+        resolve(rows)
+        await batch.executeBatchQuery.flush()
+      }),
+    broadcast: (topic, data) =>
+      React.act(async () => {
+        listeners.forEach(({ topics, onBroadcast }) => {
+          if (topics.includes(topic)) onBroadcast({ data })
+        })
+      }),
+  }
+}
+
+module.exports = { liveContracts }

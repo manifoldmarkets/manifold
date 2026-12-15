@@ -6,21 +6,14 @@ import { useIsPageVisible } from 'web/hooks/use-page-visible'
 import { FeaturedItem, FeaturedMarket } from './featured-market'
 import { useTrackHome } from './home-tracking'
 
-export function Featured({
-  markets,
-  builtTime,
-}: {
-  markets: FeaturedItem[]
-  builtTime: number
-}) {
-  const firstId = markets[0].contract.id
-  const ids = markets.map(({ contract }) => contract.id).join(',')
-  const [position, setPosition] = useState(() => ({
-    ids,
-    index: markets.length > 1 && seenOnEarlierDay(firstId) ? 1 : 0,
-  }))
-  if (position.ids !== ids) setPosition({ ids, index: 0 })
-  const index = position.index % markets.length
+export function Featured({ markets }: { markets: FeaturedItem[] }) {
+  const ids = markets.map(({ contract }) => contract.id)
+  const firstId = ids[0]
+  const [currentId, setCurrentId] = useState(() =>
+    ids.length > 1 && seenOnEarlierDay(firstId) ? ids[1] : firstId
+  )
+  const index = Math.max(0, ids.indexOf(currentId))
+  if (currentId !== ids[index]) setCurrentId(firstId)
   const [stopped, setStopped] = useState(false)
   const [hovered, setHovered] = useState(false)
   const [focused, setFocused] = useState(false)
@@ -51,7 +44,7 @@ export function Featured({
 
   function select(next: number, auto: boolean) {
     if (index === next || (auto && (paused || document.hidden))) return
-    setPosition({ ids, index: next })
+    setCurrentId(ids[next])
     if (auto) return
     trackHome('home featured rotate', {
       block: 'featured',
@@ -136,7 +129,7 @@ export function Featured({
         )}
       </div>
       <FeaturedMarket
-        key={`${builtTime}-${markets[index].contract.id}`}
+        key={markets[index].contract.id}
         market={markets[index]}
         rank={index + 1}
       />

@@ -4,6 +4,7 @@ const { JSDOM } = require('./runtime/node_modules/jsdom')
 const React = require('react')
 const { createRoot } = require('react-dom/client')
 const { load } = require('./load-ts.cjs')
+const { liveContracts } = require('./live-contract.cjs')
 const { act } = React
 const dom = new JSDOM('<body></body>', {
   url: 'https://preview.vercel.app/browse',
@@ -1290,21 +1291,22 @@ test('Home exposure, view and interactions carry the same environment and browse
   }
 })
 
-test('Home drops unavailable live contracts and keeps valid ones', async () => {
-  const { useHomeContract } = load(
+function homeContract(hooks) {
+  return load(
     'web/components/home-landing/use-home-contract.ts',
     {
       react: React,
       'common/envs/constants': { HIDE_FROM_NEW_USER_SLUGS: ['hidden'] },
-      'web/hooks/use-contract': {
-        useLiveContractWithStatus: (contract) => ({
-          contract,
-          hasLoaded: true,
-        }),
-      },
+      'web/hooks/use-contract': hooks,
     },
     globals
   )
+}
+
+test('Home drops unavailable live contracts and keeps valid ones', async () => {
+  const { useHomeContract } = homeContract({
+    useLiveContractFrom: (contract) => ({ contract, hasLoaded: true }),
+  })
   const market = { id: 'one', visibility: 'public' }
   let live = market
   const probe = await mount(() => useHomeContract(live))
@@ -1328,15 +1330,21 @@ test('Home drops unavailable live contracts and keeps valid ones', async () => {
 
 const homeHour = 3600000
 const homeCacheMs = 120_000
-const homeContracts = (day) =>
+const homeContracts = (day, lastUpdatedTime = 1) =>
   Object.fromEntries(
     ['a', 'b', 'c'].map((id) => [
       id,
-      { id, question: id, probChanges: { day } },
+      {
+        id,
+        question: id,
+        visibility: 'public',
+        lastUpdatedTime,
+        probChanges: { day },
+      },
     ])
   )
 
-async function homePage(clockOffset = 0, strict = false) {
+async function homePage(clockOffset = 0, strict = false, persisted) {
   const builtTime = Date.now()
   let now = builtTime + clockOffset
   let mono = 0
@@ -1358,27 +1366,39 @@ async function homePage(clockOffset = 0, strict = false) {
     return request.promise
   }
   // Back restores a JSON copy before the getter returns the cached object.
-  const memory = load(
-    'client-common/src/hooks/use-persistent-in-memory-state.ts',
-    {
-      react: React,
-      'common/util/json': json,
-      'client-common/hooks/use-event': useEvent,
-    }
-  )
+  const live = liveContracts(persisted)
+  const { memory } = live
   const getter = load('client-common/src/hooks/use-api-getter.ts', {
     react: React,
     './use-persistent-in-memory-state': memory,
     './use-event': useEvent,
   })
   const empty = () => null
-  // A mounted card keeps its own live state until its key changes.
+  const home = homeContract(live.hooks)
+  const { PerpTrade } = load('web/components/home-landing/perp-trade.tsx', {
+    react: React,
+    'react/jsx-runtime': require('react/jsx-runtime'),
+    clsx: { default: require('clsx') },
+    'next/dynamic': { default: () => empty },
+    'web/components/buttons/button': { Button: 'button' },
+    'web/components/layout/modal': {
+      Modal: ({ children }) =>
+        React.createElement('dialog', { open: true }, children),
+    },
+  })
   const Card = ({ contract, market }) => {
-    const [initial] = React.useState(contract ?? market.contract)
+    const current = home.useHomeContract(contract ?? market.contract)
+    if (!current) return null
     return React.createElement(
-      'output',
-      { 'data-id': initial.id },
-      initial.probChanges.day
+      React.Fragment,
+      null,
+      React.createElement(
+        'output',
+        { 'data-id': current.id },
+        current.probChanges.day
+      ),
+      current.mechanism === 'perp' &&
+        React.createElement(PerpTrade, { contract: current })
     )
   }
   const shared = {
@@ -1397,7 +1417,7 @@ async function homePage(clockOffset = 0, strict = false) {
       HomeTracking: React.createContext(),
       useTrackHome: () => empty,
     },
-    './use-home-contract': { HideHomeMarket: React.createContext() },
+    './use-home-contract': home,
   }
   let tabs
   const { HomeLanding } = load(
@@ -1501,6 +1521,7 @@ async function homePage(clockOffset = 0, strict = false) {
   return {
     requests,
     renders,
+    live,
     builtTime,
     advance,
     elapse,
@@ -1582,18 +1603,28 @@ test('Home checks wall time on becoming visible after sleep', async () => {
   assert.equal(f.requests.length, 2)
 })
 
+async function answerRetry(f, response) {
+  const count = f.requests.length
+  await f.advance(14_999)
+  assert.equal(f.requests.length, count)
+  await f.advance(1)
+  assert.equal(f.requests[count]?.cache, 'no-store')
+  await f.receive(response)
+}
+
 test('Home expires a 50-minute-old response in ten minutes', async () => {
   const f = await homePage()
   await f.receive({ ageMs: 50 * 60_000 })
   assert.equal(f.delay, 10 * 60_000)
   assert.equal(f.requests[1]?.cache, 'no-store')
   await f.receive({ ageMs: 0 })
-  await f.advance(15_000)
-  await f.receive({ ageMs: 0 })
-  await f.advance(10 * 60_000 - 15_001)
-  assert.equal(f.requests.length, 3)
+  await answerRetry(f, { ageMs: 0 })
+  await answerRetry(f, { ageMs: 0 })
+  await answerRetry(f, { ageMs: 0 })
+  await f.advance(10 * 60_000 - 3 * 15_000 - 1)
+  assert.equal(f.requests.length, 5)
   await f.advance(1)
-  assert.equal(f.requests[3]?.cache, 'no-store')
+  assert.equal(f.requests[5]?.cache, 'no-store')
 })
 
 test('Home counts a missing ageMs from first receipt across a JSON remount', async () => {
@@ -1613,6 +1644,35 @@ test('Home keeps the receipt of a response that arrived while unmounted', async 
   assert.equal(f.requests.length, 2)
   assert.equal(f.requests[1].cache, 'no-store')
   assert.equal(f.delay, homeCacheMs)
+})
+
+test('Home renders a refresh completed while away on the first render back', async () => {
+  const f = await homePage()
+  await f.receive()
+  await f.back(homeCacheMs + 1)
+  assert.equal(f.requests[1]?.cache, 'no-store')
+  await f.leave()
+  await f.receive({
+    builtTime: f.builtTime + homeCacheMs,
+    contracts: homeContracts(0.25, 2),
+  })
+  await f.back(1000)
+  assert.match(f.renders[0], /0\.25/)
+  assert.equal(f.requests.length, 2)
+  assert.equal(f.delay, homeHour - 1000)
+})
+
+test('Home remount after a failed refresh issues just one no-store request', async () => {
+  const f = await homePage()
+  await f.receive()
+  await f.back(homeCacheMs + 1)
+  await f.fail()
+  await f.leave()
+  await f.back(1)
+  assert.deepEqual(
+    f.requests.map((request) => request.cache),
+    [undefined, 'no-store', 'no-store']
+  )
 })
 
 test('Home refreshes the expired JSON copy on the first run after Back', async () => {
@@ -1650,32 +1710,52 @@ test('Home refreshes once per stale remount and never on a tab change', async ()
   assert.equal(f.requests.length, 3)
 })
 
-test('Home retries a stale mount once 15 seconds after the same build returns in Strict Mode', async () => {
+test('Home retries a stale mount 15 seconds after the same build returns in Strict Mode', async () => {
   const f = await homePage(0, true)
   await f.receive()
   await f.back(180_000)
   assert.equal(f.requests[1]?.cache, 'no-store')
   await f.advance(5_000)
   await f.receive()
-  await f.advance(14_999)
-  assert.equal(f.requests.length, 2)
-  await f.advance(1)
-  assert.equal(f.requests[2]?.cache, 'no-store')
-  await f.receive()
-  await f.advance(homeHour - 200_001)
+  await answerRetry(f, { builtTime: f.builtTime + 200_000 })
+  await f.advance(homeHour - 1)
   assert.equal(f.requests.length, 3)
   await f.advance(1)
   assert.equal(f.requests[3]?.cache, 'no-store')
 })
 
-test('Home skips the rebuild retry after a different build arrives', async () => {
+test('Home retries different stale builds at most three times per mount', async () => {
   const f = await homePage()
   await f.receive()
   await f.back(180_000)
-  await f.receive({ builtTime: f.builtTime + 1, ageMs: 180_000 })
+  const stale = (i) => ({ builtTime: f.builtTime + i, ageMs: 180_000 })
+  await f.receive(stale(1))
+  await answerRetry(f, stale(2))
+  await answerRetry(f, stale(3))
+  await answerRetry(f, stale(4))
   await f.advance(homeCacheMs)
-  assert.equal(f.requests.length, 2)
+  assert.equal(f.requests.length, 5)
   assert.equal(f.delay, homeHour - 180_000 - homeCacheMs)
+  await f.expire()
+  assert.equal(f.requests[5]?.cache, 'no-store')
+  await f.receive(stale(5))
+  await f.advance(15_000)
+  assert.equal(f.requests.length, 6)
+  await f.back(1)
+  await f.receive()
+  await f.advance(15_000)
+  assert.equal(f.requests[7]?.cache, 'no-store')
+})
+
+test('Home retries a still-stale expiry refresh and stops on a fresh build', async () => {
+  const f = await homePage()
+  await f.receive()
+  await f.expire()
+  await f.receive({ builtTime: f.builtTime + 30 * 60_000, ageMs: 30 * 60_000 })
+  await answerRetry(f, { builtTime: f.builtTime + homeHour })
+  await f.advance(homeCacheMs)
+  assert.equal(f.requests.length, 3)
+  assert.equal(f.delay, homeHour - homeCacheMs)
 })
 
 test('Home rejects older builds without looping between API instances', async () => {
@@ -1684,7 +1764,7 @@ test('Home rejects older builds without looping between API instances', async ()
   await f.expire()
   const newer = {
     builtTime: f.builtTime + homeHour,
-    contracts: homeContracts(0.25),
+    contracts: homeContracts(0.25, 2),
   }
   await f.receive(newer)
   await f.expire()
@@ -1694,39 +1774,42 @@ test('Home rejects older builds without looping between API instances', async ()
   assert.ok(document.querySelector('output') === current)
   assert.equal(f.requests.length, 3)
 
-  await f.advance(homeCacheMs)
-  await f.receive(newer)
-  await f.advance(homeCacheMs)
-  await f.receive()
-  await f.advance(homeCacheMs - 1)
+  await answerRetry(f, newer)
+  await answerRetry(f)
+  await answerRetry(f, newer)
+  await f.advance(homeCacheMs - 3 * 15_000 - 1)
   assert.ok(document.querySelector('output') === current)
-  assert.equal(f.requests.length, 5)
+  assert.equal(current.textContent, '0.25')
+  assert.equal(f.requests.length, 6)
   assert.ok(
     f.requests.slice(1).every((request) => request.cache === 'no-store')
   )
 })
 
-test('Home retries the same expired build one monotonic cache interval after the attempt', async () => {
+test('Home keeps the monotonic expiry deadline after three rebuild retries', async () => {
   const f = await homePage()
   await f.receive()
   await f.expire()
   assert.equal(f.requests[1]?.cache, 'no-store')
   await f.advance(500)
   await f.receive({ ageMs: homeHour - 1 })
+  await answerRetry(f)
+  await answerRetry(f)
+  await answerRetry(f)
 
   // Neither a clock jump nor a visibility check should move the deadline.
   f.shiftWall(homeHour)
   await f.visibility('visible')
-  await f.advance(homeCacheMs - 500 - 1)
-  assert.equal(f.requests.length, 2)
+  await f.advance(homeCacheMs - 500 - 3 * 15_000 - 1)
+  assert.equal(f.requests.length, 5)
   await f.advance(1)
-  assert.equal(f.requests.length, 3)
-  assert.equal(f.requests[2].cache, 'no-store')
+  assert.equal(f.requests.length, 6)
+  assert.equal(f.requests[5].cache, 'no-store')
 
   await f.receive({ builtTime: f.builtTime + homeHour })
   assert.equal(f.delay, homeHour)
   await f.advance(homeCacheMs)
-  assert.equal(f.requests.length, 3)
+  assert.equal(f.requests.length, 6)
 })
 
 test('Home keeps the page after a server error and retries at the next check', async () => {
@@ -1768,15 +1851,58 @@ test('Home survives a network error after wake and retries when online within th
   assert.ok(f.renders.every((view) => view.includes('Bet on the future')))
 })
 
-test('Home reloads each card but keeps Pause, position and Show all across builds', async () => {
+test('Home never renders an older persisted card or stale batch', async () => {
+  const f = await homePage(0, false, homeContracts(0.45, 1).a)
+  await f.receive({ contracts: homeContracts(0.25, 3) })
+  await f.live.receive(homeContracts(0.35, 2).a)
+  assert.ok(f.renders.every((view) => !/0\.(35|45)/.test(view)))
+  assert.equal(document.querySelector('output').textContent, '0.25')
+})
+
+test('Home keeps a broadcast ahead of a late batch and merges the next update into it', async () => {
   const f = await homePage()
   await f.receive()
+  const price = () => document.querySelector('output').textContent
+  await f.live.broadcast('contract/a', {
+    contract: { lastUpdatedTime: 3, probChanges: { day: 0.3 } },
+  })
+  assert.equal(price(), '0.3')
+  await f.live.receive(homeContracts(0.2, 2).a)
+  assert.equal(price(), '0.3')
+  await f.live.broadcast('contract/a', { contract: { lastUpdatedTime: 4 } })
+  assert.equal(price(), '0.3')
+})
+
+test('Home hides every copy on resolution even when the batch never loads', async () => {
+  const f = await homePage()
+  await f.receive()
+  const copies = () => document.querySelectorAll('output[data-id="a"]').length
+  assert.equal(copies(), 3)
+  await f.live.broadcast('contract/a', { contract: { isResolved: true } })
+  assert.equal(copies(), 0)
+  assert.equal(document.querySelector('output').dataset.id, 'b')
+})
+
+test('Home updates cards without remounting or losing an open trade dialog and focus', async () => {
+  const f = await homePage()
+  const contracts = (day, time) => {
+    const rows = homeContracts(day, time)
+    rows.a.mechanism = 'perp'
+    return rows
+  }
+  await f.receive({ contracts: contracts(0.1, 1) })
   const click = (selector) =>
     act(async () => document.querySelector(selector).click())
   const cards = () => Array.from(document.querySelectorAll('output'))
   await click('[aria-label^="Show featured market 2"]')
   await click('[aria-label="Pause featured markets"]')
   await click('[aria-controls="home-today"]')
+  const trade = '#home-markets [aria-haspopup="dialog"]'
+  const button = document.querySelector(trade)
+  button.focus()
+  await click(trade)
+  const dialog = document.querySelector('dialog[open]')
+  assert.ok(dialog)
   const first = cards()
   assert.deepEqual(
     first.map((card) => card.dataset.id),
@@ -1786,24 +1912,42 @@ test('Home reloads each card but keeps Pause, position and Show all across build
   first.forEach((card, i) => assert.equal(cards()[i], card))
   await f.receive({
     builtTime: f.builtTime + homeHour,
-    contracts: homeContracts(0.25),
+    contracts: contracts(0.25, 2),
   })
+  assert.ok(document.querySelector('dialog[open]') === dialog)
+  assert.ok(document.activeElement === button)
   assert.ok(document.querySelector('[aria-label="Play featured markets"]'))
   assert.ok(document.querySelector('[aria-expanded="true"]'))
   assert.equal(cards()[0].dataset.id, 'b')
   assert.equal(cards().length, first.length)
   cards().forEach((card, i) => {
-    assert.notEqual(card, first[i])
+    assert.ok(card === first[i])
     assert.equal(card.textContent, '0.25')
   })
+})
 
-  await f.expire()
+test('Home keeps the paused third market when the first hides and falls back when the third hides', async () => {
+  const f = await homePage()
   await f.receive({
-    builtTime: f.builtTime + 2 * homeHour,
-    featured: [{ contractId: 'c' }, { contractId: 'b' }],
+    featured: ['a', 'b', 'c'].map((contractId) => ({ contractId })),
   })
-  assert.equal(cards()[0].dataset.id, 'c')
+  const click = (selector) =>
+    act(async () => document.querySelector(selector).click())
+  await click('[aria-label^="Show featured market 3"]')
+  await click('[aria-label="Pause featured markets"]')
+  const slide = () => document.querySelector('output')
+  const third = slide()
+  assert.equal(third.dataset.id, 'c')
+  await f.live.broadcast('contract/a', { contract: { isResolved: true } })
+  assert.equal(slide().dataset.id, 'c')
+  assert.ok(slide() === third)
+  assert.match(
+    document.querySelector('[aria-pressed="true"]').getAttribute('aria-label'),
+    /market 2: c/
+  )
   assert.ok(document.querySelector('[aria-label="Play featured markets"]'))
+  await f.live.broadcast('contract/c', { contract: { isResolved: true } })
+  assert.equal(slide().dataset.id, 'b')
 })
 
 test('Home buttons pass the answer and distinguish grid and featured presses from Browse', async () => {
@@ -1956,22 +2100,14 @@ test('Home category links use a hub or a slug both Browse views read', async () 
   }
 })
 
-function loadLiveNow(games, useLiveContractWithStatus) {
+function loadLiveNow(games, useLiveContractFrom) {
   const shared = {
     react: React,
     'react/jsx-runtime': require('react/jsx-runtime'),
     clsx: { default: require('clsx') },
     lodash: require('lodash'),
     './tracked-market': { TrackedMarket: ({ children }) => children },
-    './use-home-contract': load(
-      'web/components/home-landing/use-home-contract.ts',
-      {
-        react: React,
-        'common/envs/constants': { HIDE_FROM_NEW_USER_SLUGS: ['hidden'] },
-        'web/hooks/use-contract': { useLiveContractWithStatus },
-      },
-      globals
-    ),
+    './use-home-contract': homeContract({ useLiveContractFrom }),
     'common/home/home-config': {
       HOME_MIN_MOVER_CHANGE: 0.05,
       HOME_MOVERS_COUNT: 4,
@@ -2010,38 +2146,69 @@ function loadLiveNow(games, useLiveContractWithStatus) {
   return LiveNow
 }
 
-test('Home keeps a fresh mover over a persisted flat copy until the live batch loads', async () => {
-  const snapshot = {
+test('Home keeps a fresh mover over a persisted flat copy and resets flat rows per build', async () => {
+  let snapshot = {
     id: 'a',
+    lastUpdatedTime: 2,
     visibility: 'public',
     outcomeType: 'BINARY',
     probChanges: { day: 0.15 },
   }
-  const flat = { ...snapshot, probChanges: { day: 0 } }
-  let live = { contract: flat, hasLoaded: false }
+  const flat = { ...snapshot, lastUpdatedTime: 1, probChanges: { day: 0 } }
+  const live = liveContracts(flat)
   let builtTime = 1
-  const LiveNow = loadLiveNow([], () => live)
+  const LiveNow = loadLiveNow([], live.hooks.useLiveContractFrom)
   const probe = await mount(
     () => React.createElement(LiveNow, { movers: [snapshot], builtTime }),
     true
   )
   assert.match(document.body.textContent, /15 pts/)
-  live = {
-    contract: { ...snapshot, probChanges: { day: 0.12 } },
-    hasLoaded: true,
-  }
-  await probe.rerender()
+  await live.receive({
+    ...snapshot,
+    lastUpdatedTime: 3,
+    probChanges: { day: 0.12 },
+  })
   assert.match(document.body.textContent, /12 pts/)
-  live = { contract: flat, hasLoaded: true }
-  await probe.rerender()
+  await live.broadcast('contract/a', { contract: { probChanges: { day: 0 } } })
   assert.equal(document.body.textContent, '')
 
-  live = { contract: flat, hasLoaded: false }
   await probe.rerender()
   assert.equal(document.body.textContent, '')
   builtTime++
+  snapshot = { ...snapshot, lastUpdatedTime: 4 }
   await probe.rerender()
   assert.match(document.body.textContent, /15 pts/)
+})
+
+test('Home keeps the description and resolved answers that the market page reads', async () => {
+  const full = {
+    id: 'a',
+    lastUpdatedTime: 1,
+    description: 'Full text',
+    answers: [
+      { id: 'x', index: 0, resolution: 'YES' },
+      { id: 'y', index: 1, prob: 0.4 },
+    ],
+  }
+  const snapshot = {
+    id: 'a',
+    lastUpdatedTime: 2,
+    answers: [{ id: 'y', index: 1, prob: 0.6 }],
+  }
+  const live = liveContracts(full)
+  const home = await mount(() => live.hooks.useLiveContractFrom(snapshot))
+  assert.deepEqual(
+    home.value.contract.answers.map((a) => [a.id, a.prob]),
+    [
+      ['x', undefined],
+      ['y', 0.6],
+    ]
+  )
+  const page = await mount(() =>
+    live.hooks.useLiveContractWithStatus({ ...full, description: 'Props' })
+  )
+  assert.equal(page.value.contract.description, 'Full text')
+  assert.equal(page.value.contract.answers[1].prob, 0.6)
 })
 
 test('Home filters live games and drops the movers section when a move reverses', async () => {

@@ -13,7 +13,7 @@ import {
 import { useRouter } from 'next/router'
 import { useEffect, useRef, useState } from 'react'
 
-import { useContract, useLiveContractWithStatus } from 'web/hooks/use-contract'
+import { useContract, useLiveContractFrom } from 'web/hooks/use-contract'
 import { track } from 'web/lib/service/analytics'
 import { BetDialog, MultiBetDialog } from './bet-dialog'
 import { TradeDialog } from './trade-ticket'
@@ -49,15 +49,7 @@ function ResumedTicket(props: {
   onDone: () => void
 }) {
   const { bet, onDone } = props
-  const { contract: live, hasLoaded } = useLiveContractWithStatus(
-    props.contract
-  )
-  // A broadcast can overtake the fetched row even if the batch stalls.
-  const contract =
-    hasLoaded ||
-    (live.lastUpdatedTime ?? 0) > (props.contract.lastUpdatedTime ?? 0)
-      ? live
-      : props.contract
+  const { contract, hasLoaded } = useLiveContractFrom(props.contract)
   // Expiry only matters until the ticket opens.
   const opened = useRef(false)
   const valid = opened.current || !!readPendingBet(bet, Date.now())
