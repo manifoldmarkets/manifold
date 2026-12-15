@@ -542,7 +542,7 @@ describe('membership prize previews', () => {
       expect(preview.kind).toBe(active ? 'extension' : 'subscribe')
       if (!active)
         expect(membershipPrizeText(preview).hover).toContain(
-          'Collect them when'
+          'Buy any membership'
         )
     }
   )
@@ -774,9 +774,7 @@ describe('membership prize previews', () => {
       { standing },
       now
     )
-    expect(membershipPrizeText(member).line).toBe(
-      '7d saved until your paid membership is active'
-    )
+    expect(membershipPrizeText(member).line).toBe('+7d on any plan you buy')
   })
 
   it('adds up converted parts before formatting and preserves the final renewal date', () => {

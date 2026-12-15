@@ -189,12 +189,13 @@ export function membershipPrizeText(part: MembershipPrizePreview) {
   const compact = (ms: number) => formatMembershipDays(ms, '', true)
   const duration = formatMembershipDays(part.durationMs)
   const short = compact(part.durationMs)
+  // Days of the paid tier, for an account with no paid plan right now. They
+  // are added once one is active (claim retry or the settle job).
   if (part.kind === 'subscribe') {
-    const message = `${duration} saved. Collect them when your paid membership is active.`
     return {
-      line: `${short} saved until your paid membership is active`,
-      hover: message,
-      claimed: message,
+      line: `+${short} on any plan you buy`,
+      hover: `Buy any membership and we add ${duration} to it.`,
+      claimed: `We'll add ${duration} to your next membership.`,
     }
   }
   const name = SUPPORTER_TIERS[part.tier].name
