@@ -884,6 +884,28 @@ it('rotates the device token after a signup whose credentials never load', async
   assert.equal(f.storage.getItem('device-token'), null)
 })
 
+it('leaves the sign-in marker to the tab that created the account', async () => {
+  let created = false
+  const f = await mount({
+    publicRead: async (id) => (created ? { id } : missing()),
+    create: async () => {
+      // Another tab won the signup.
+      created = true
+      throw new APIError(403, 'User already exists')
+    },
+    token: async () => {
+      throw new Error('offline')
+    },
+  })
+  await settled(() => f.change('new'))
+  assert.deepEqual(f.calls.slice(0, 3), [
+    'user/by-id/:id',
+    'createuser',
+    'user/by-id/:id',
+  ])
+  assert.equal(f.storage.getItem('manifold-signed-in'), null)
+})
+
 it('keeps a referral when a first sign-in fails before committing', async () => {
   const f = await mount({ privateRead: missing })
   f.storage.setItem('CACHED_REFERRAL_KEY', 'referrer')

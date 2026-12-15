@@ -123,7 +123,7 @@ async function readProfile<T>(
 async function createOrRecoverUser(
   uid: string,
   isCurrent: () => boolean
-): Promise<User> {
+): Promise<{ user: User; created: boolean }> {
   try {
     const created = (await createUser({
       deviceToken: ensureDeviceToken(),
@@ -132,13 +132,13 @@ async function createOrRecoverUser(
         -MAX_SIGNUP_VISITS
       ),
     })) as UserAndPrivateUser
-    return created.user
+    return { user: created.user, created: true }
   } catch (e) {
     // Another tab may have won, or we may have lost the signup response.
     if (!isCurrent()) throw e
     const user = await getUserSafe(uid)
     if (!user) throw e
-    return user
+    return { user, created: false }
   }
 }
 
@@ -326,14 +326,16 @@ export function AuthProvider(props: {
 
             // Only the public profile's 404 means this is a new account.
             if (user === null) {
-              user = await createOrRecoverUser(uid, isCurrent)
+              const signup = await createOrRecoverUser(uid, isCurrent)
+              user = signup.user
               if (!isCurrent()) return
               if (user.id !== uid) {
                 throw new Error('Profile does not match the signed-in account.')
               }
-              // Signup used this browser's device token and referral, so logout
-              // must clear them even if the rest of this load fails.
-              safeLocalStorage?.setItem(SIGNED_IN_KEY, '1')
+              // This tab's signup used the browser's device token and referral,
+              // so logout must clear them even if the rest of this load fails.
+              // A recovered profile was made, and marked, by another tab.
+              if (signup.created) safeLocalStorage?.setItem(SIGNED_IN_KEY, '1')
               setWebsocketFirebaseUser(auth.currentUser, { afterSignup: true })
             }
 
