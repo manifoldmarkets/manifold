@@ -10,6 +10,7 @@ import {
   getClaimableOnboardingMilestones,
   getRemainingOnboardingMilestones,
   getStarterMilestoneHint,
+  isTrophyPrizePaused,
 } from 'common/trophies'
 import { usePersistentInMemoryState } from 'client-common/hooks/use-persistent-in-memory-state'
 import { Button, buttonClass } from 'web/components/buttons/button'
@@ -22,6 +23,7 @@ import { TrophyInfoModal } from './trophy-info-modal'
 import {
   getTrophyRowPrize,
   membershipPreviewStatus,
+  PausedTrophyPrize,
   RetryMembershipPreview,
   TrophyPrizeChip,
 } from './trophy-prize-chip'
@@ -120,6 +122,12 @@ export function TrophyOnboardingSection(props: {
               prizeAccount,
               !next
             )
+          const prizePaused = isTrophyPrizePaused(
+            definition,
+            milestone,
+            rewarded,
+            prizeAccount
+          )
           return (
             <li
               key={`${definition.id}/${milestone.id}`}
@@ -137,7 +145,8 @@ export function TrophyOnboardingSection(props: {
                 <div className="text-ink-900 text-sm font-semibold">
                   {milestone.name}
                 </div>
-                {prize && (
+                {prizePaused && <PausedTrophyPrize className="mt-0.5" />}
+                {prize && !prizePaused && (
                   <TrophyPrizeChip
                     account={prizeAccount}
                     className="mt-0.5"

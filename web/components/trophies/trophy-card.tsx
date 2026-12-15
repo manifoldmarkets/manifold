@@ -26,6 +26,7 @@ import {
   getTrophyBadgeImagePath,
   getTrophyCollectPrize,
   isMilestoneReached,
+  isTrophyPrizePaused,
 } from 'common/trophies'
 import {
   EMPTY_PRIZE_TOTAL,
@@ -38,6 +39,7 @@ import { Tooltip } from 'web/components/widgets/tooltip'
 import { TrophyBadgeImage } from 'web/components/trophies/trophy-badge-image'
 import { TrophyRankChip, TrophyRankRing } from './trophy-rank'
 import {
+  PausedTrophyPrize,
   PrizeChipParts,
   PrizeExplanation,
   RetryMembershipPreview,
@@ -220,6 +222,9 @@ export function TrophyCard(props: {
         prizeAccount
       )
     : getTrophyRowPrize(definition, viewing, rewarded, prizeAccount, isReached)
+  const prizePaused =
+    isOwnProfile &&
+    isTrophyPrizePaused(definition, viewing, rewarded, prizeAccount)
   const unpaidPrize = !isEmptyPrizeTotal(claimPrize)
   const claimDisabled =
     !!claimingId || !!membershipPreviewStatus(claimPrize, prizeAccount)
@@ -398,12 +403,11 @@ export function TrophyCard(props: {
           onSelect={setViewingIdx}
         />
 
-        {isClaimed ? (
-          // A Collect button shows the prize itself.
-          !showCollect && (
-            <ClaimedLine prize={paidPrize} textColor={style.textColor} />
-          )
-        ) : (
+        {isClaimed && !showCollect && (
+          <ClaimedLine prize={paidPrize} textColor={style.textColor} />
+        )}
+        {prizePaused && <PausedTrophyPrize />}
+        {!isClaimed && unpaidPrize && (
           <TrophyPrizeChip prize={claimPrize} account={prizeAccount} />
         )}
 

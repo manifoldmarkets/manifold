@@ -1,13 +1,18 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import type { ComponentProps } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { getMembershipGrantView } from 'common/membership-grants'
 import {
+  EMPTY_CLAIM_PRIZE,
   EMPTY_STARTER_STATS,
   getTrophyDefinition,
   getTrophyPrizeStanding,
+  TrophyClaim,
   TrophyPrizeAccount,
 } from 'common/trophies'
+import { formatMoney } from 'common/util/format'
+import type { TrophyDialog } from './trophy-claim-modal'
 
 // The app shell imports the site logo through Next's asset loader.
 const svgLoader = require.extensions['.svg']
@@ -18,6 +23,12 @@ const { TrophyCard } =
 const { TrophyOnboardingSection } =
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   require('./trophy-onboarding-section') as typeof import('./trophy-onboarding-section')
+const { NativeContext } =
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  require('web/components/native-message-provider') as typeof import('web/components/native-message-provider')
+const { TrophyClaimModal } =
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  require('./trophy-claim-modal') as typeof import('./trophy-claim-modal')
 if (svgLoader) require.extensions['.svg'] = svgLoader
 else delete require.extensions['.svg']
 
@@ -27,6 +38,143 @@ const loaded: TrophyPrizeAccount = {
   noPrize: [],
   grants: getMembershipGrantView({ paid: null, free: null }, [], Date.now()),
 }
+
+const cut = { ...loaded, standing: getTrophyPrizeStanding('restricted') }
+
+function renderCard(
+  trophyId: string,
+  props: Partial<ComponentProps<typeof TrophyCard>> = {}
+) {
+  return renderToStaticMarkup(
+    <TrophyCard
+      definition={getTrophyDefinition(trophyId)!}
+      isOwnProfile
+      progress={{
+        trophyId,
+        currentValue: 0,
+        highestMilestone: null,
+        nextMilestone: null,
+      }}
+      claimedIds={new Set()}
+      rewarded={[]}
+      prizeAccount={cut}
+      onClaim={() => undefined}
+      {...props}
+    />
+  )
+}
+
+function assertPaused(html: string) {
+  assert.match(
+    html,
+    /<button type="button" class="[^"]*text-ink-500[^"]*">No reward on this account</
+  )
+  assert.match(html, /Trophy rewards are paused on your account\.</)
+  assert.doesNotMatch(html, /Reward:|Loading membership reward|Try again/)
+}
+
+test('cut standing explains future and claimed but unpaid rewards without offering Collect', () => {
+  assertPaused(renderCard('starter-trades'))
+  assertPaused(
+    renderCard('starter-limit-orders', {
+      prizeAccount: { ...cut, grants: undefined, grantsLoading: true },
+    })
+  )
+  const claimed = renderCard('starter-trades', {
+    claimedIds: new Set(['first-trade']),
+  })
+  assertPaused(claimed)
+  assert.doesNotMatch(claimed, /Collect/)
+})
+
+test('Legacy Charity, pre-launch steps, paid milestones and visitors have no reward preview', () => {
+  const settling = { trophyId: 'account-age', milestoneId: 'settling-in' }
+  const paid = { trophyId: 'starter-trades', milestoneId: 'first-trade' }
+  const claimedIds = new Set([paid.milestoneId])
+  for (const html of [
+    renderCard('charity-donated'),
+    renderCard(settling.trophyId, {
+      claimedIds: new Set([settling.milestoneId]),
+      prizeAccount: { ...cut, isStarterAccount: false, noPrize: [settling] },
+    }),
+    renderCard(paid.trophyId, { claimedIds, rewarded: [paid] }),
+    renderCard(paid.trophyId, { claimedIds, isOwnProfile: false }),
+  ]) {
+    assert.ok(html)
+    assert.doesNotMatch(html, /Reward:|No reward|Trophy rewards are paused/)
+  }
+})
+
+test('full standing keeps the green reward chip', () => {
+  const html = renderCard('starter-trades', { prizeAccount: loaded })
+  assert.match(html, /<button[^>]*text-teal-700[^>]*>.*Reward:/)
+  assert.ok(html.includes(formatMoney(50)))
+  assert.doesNotMatch(html, /No reward|Trophy rewards are paused/)
+})
+
+test('Ready to claim and Next trophy explain paused rewards and still allow claims', () => {
+  const web = { isNative: false, isIOS: false, platform: '', version: '' }
+  const owner = { ...loaded, standing: getTrophyPrizeStanding('reduced') }
+  const onboarding = (claims: TrophyClaim[]) =>
+    renderToStaticMarkup(
+      <NativeContext.Provider value={web}>
+        <TrophyOnboardingSection
+          userId="owner"
+          starter={EMPTY_STARTER_STATS}
+          claims={claims}
+          rewarded={[]}
+          prizeAccount={owner}
+          claimingId={null}
+          onClaim={() => undefined}
+        />
+      </NativeContext.Provider>
+    )
+  const ready = onboarding([])
+  assert.match(ready, /Ready to claim/)
+  assertPaused(ready)
+  assert.match(ready, /aria-label="Claim Newcomer"/)
+  assert.doesNotMatch(ready, / disabled=""/)
+  const next = onboarding([
+    { trophyId: 'account-age', milestoneId: 'newcomer', claimedTime: 1 },
+  ])
+  assert.match(next, /Next trophy/)
+  assertPaused(next)
+})
+
+test('the celebration keeps the claim result and the explainer uses current standing', () => {
+  const render = (dialog: TrophyDialog) => {
+    // The modal portal doesn't mount during server rendering.
+    const modal = TrophyClaimModal({
+      dialog,
+      prizeAccount: cut,
+      onClose: () => undefined,
+      onExplain: () => undefined,
+      onPin: () => undefined,
+    })
+    return renderToStaticMarkup(modal.props.children)
+  }
+  const first: TrophyDialog = {
+    step: 'celebration',
+    trophyId: 'starter-trades',
+    milestone: getTrophyDefinition('starter-trades')!.milestones[0],
+    more: 0,
+    prize: EMPTY_CLAIM_PRIZE,
+    prizePaused: true,
+    first: true,
+    collected: false,
+  }
+  assertPaused(render(first))
+  const paid = render({
+    ...first,
+    prize: { ...EMPTY_CLAIM_PRIZE, mana: 50 },
+    prizePaused: false,
+  })
+  assert.match(paid, /added to your balance/)
+  assert.doesNotMatch(paid, /No reward/)
+  const explainer = render({ step: 'explainer' })
+  assert.match(explainer, /Trophy rewards are paused on your account\./)
+  assert.doesNotMatch(explainer, /Claim one to get its reward/)
+})
 
 for (const [state, prizeAccount, message] of [
   [

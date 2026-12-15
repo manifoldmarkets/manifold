@@ -25,6 +25,7 @@ import {
   PRIVATE_STARTER_STAT_KEYS,
   PUSH_BONUS_MILESTONE,
   isPrizeStandingCut,
+  isTrophyPrizePaused,
   resolveTrophyPrizeTier,
   TROPHY_TIER_ORDER,
   getLeagueLevel,
@@ -1017,6 +1018,65 @@ describe('trophy claim prizes', () => {
       expect(getTrophyClaimPrize(trades, top, [], account(tier))).toEqual(
         EMPTY_PRIZE_TOTAL
       )
+  })
+
+  it.each(['restricted', 'reduced'] as const)(
+    'only marks unpaid prizes paused for %s standing',
+    (tier) => {
+      const owner = account(tier, true)
+      const starter = getTrophyDefinition('starter-trades')!
+      // Mana only, membership only and a freeze only.
+      expect(
+        isTrophyPrizePaused(starter, starter.milestones[0], [], owner)
+      ).toBe(true)
+      expect(isTrophyPrizePaused(starter, getTopOf(starter), [], owner)).toBe(
+        true
+      )
+      expect(isTrophyPrizePaused(trades, milestone('rookie'), [], owner)).toBe(
+        true
+      )
+      // An unpaid lower step doesn't make the paid milestone itself paused.
+      expect(
+        isTrophyPrizePaused(
+          trades,
+          milestone('regular'),
+          [claim(trades.id, 'regular')],
+          owner
+        )
+      ).toBe(false)
+    }
+  )
+
+  it('skips prizes that would still be empty at full standing', () => {
+    const owner = account('restricted')
+    const charity = getTrophyDefinition('charity-donated')!
+    expect(isTrophyPrizePaused(charity, getTopOf(charity), [], owner)).toBe(
+      false
+    )
+    const age = getTrophyDefinition('account-age')!
+    const [newcomer, settling] = age.milestones
+    expect(isTrophyPrizePaused(age, newcomer, [], owner)).toBe(false)
+    expect(
+      isTrophyPrizePaused(age, settling, [], {
+        ...owner,
+        noPrize: [claim(age.id, settling.id)],
+      })
+    ).toBe(false)
+    expect(
+      isTrophyPrizePaused(trades, milestone('rookie'), [], {
+        ...owner,
+        freezeRoom: 0,
+      })
+    ).toBe(false)
+  })
+
+  it('never marks prizes paused for full standing or visitors', () => {
+    expect(
+      isTrophyPrizePaused(trades, milestone('rookie'), [], account('free'))
+    ).toBe(false)
+    expect(
+      isTrophyPrizePaused(trades, milestone('rookie'), [], undefined)
+    ).toBe(false)
   })
 
   it('leaves out milestones that would pay the account nothing, so they stay unpaid', () => {
