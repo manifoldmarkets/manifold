@@ -10,7 +10,7 @@ export const WELCOME_TIPS = ['bet', 'balance', 'quests'] as const
 export type WelcomeTip = (typeof WELCOME_TIPS)[number]
 export type WelcomeTipEvent = WelcomeTip | 'start' | 'skip'
 
-export const chooseGuide = (value: unknown) => (value === 'b' ? 'b' : 'a')
+export const chooseGuide = (value: unknown): 'a' | 'b' => (value === 'b' ? 'b' : 'a')
 export const remainingTips = (events: readonly WelcomeTipEvent[] = []) =>
   events.includes('start') && !events.includes('skip')
     ? WELCOME_TIPS.filter((tip) => !events.includes(tip))
