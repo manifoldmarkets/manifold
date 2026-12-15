@@ -42,9 +42,19 @@ export async function runTxnInBetQueue(
 export async function runTxnOutsideBetQueueIgnoringBalance(
   pgTransaction: SupabaseTransaction,
   data: TxnData,
-  affectsProfit = false
+  affectsProfit = false,
+  // A transaction owner can collect updates and publish only after commit.
+  onUserUpdates: (updates: UserUpdate[]) => void = broadcastUserUpdates
 ) {
-  return await runTxnInternal(pgTransaction, data, affectsProfit, false, false)
+  return await runTxnInternal(
+    pgTransaction,
+    data,
+    affectsProfit,
+    false,
+    false,
+    false,
+    onUserUpdates
+  )
 }
 
 export async function runAdminTxnOutsideBetQueue(
@@ -141,18 +151,20 @@ async function runTxnInternal(
       }
 
       const setClause = Object.entries(update)
-        .map(([field, val]) => `${field} = ${field} + ${val}`)
+        .map(([field, val]) =>
+          pgp.as.format('$1:alias = $1:alias + $2', [field, val])
+        )
         .join(', ')
 
       queries.push(
         pgp.as.format(
           `
           update users 
-          set ${setClause}
+          set $2:raw
           where id = $1
           returning id, balance, cash_balance, total_deposits, total_cash_deposits;
         `,
-          [toId]
+          [toId, setClause]
         )
       )
     } else if (

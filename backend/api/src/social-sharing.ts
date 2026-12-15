@@ -19,6 +19,7 @@ import { getPrivateUser } from 'shared/utils'
 import { getNotificationDestinationsForUser } from 'common/user-notification-preferences'
 import { Notification } from 'common/notification'
 import { socialPostPath } from 'common/social-post'
+import { websocketTopic } from 'common/api/websocket-topics'
 import { broadcast } from 'shared/websockets/server'
 import { onlyUsersWhoCanPerformAction } from './helpers/rate-limit'
 
@@ -101,7 +102,9 @@ export const repostSocialPost: APIHandler<'repost-social-post'> =
           on conflict (user_id,notification_id) do update set data=excluded.data`,
           [row.user_id, notification.id, notification]
         )
-        broadcast(`user-notifications/${row.user_id}`, { notification })
+        broadcast(websocketTopic('user-notifications/:userId', row.user_id), {
+          notification,
+        })
       },
     }
   })
