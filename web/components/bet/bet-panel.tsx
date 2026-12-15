@@ -196,7 +196,11 @@ export function BuyPanel(
     }
   }
   return (
-    <Col>
+    <Col
+      data-welcome-tip={
+        !isCreatorBanned && !isPseudoNumeric && !isStonk ? 'bet' : undefined
+      }
+    >
       {isCreatorBanned ? (
         <div className="rounded-md border border-amber-200 bg-amber-50 p-3 text-sm dark:border-amber-800 dark:bg-amber-900/20 dark:text-amber-200">
           <span className="font-medium">Betting disabled:</span> You have
