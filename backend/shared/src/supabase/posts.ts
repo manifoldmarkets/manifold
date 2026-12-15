@@ -1,4 +1,5 @@
 import { SupabaseDirectClient } from './init'
+import type { Row } from 'common/supabase/utils'
 import {
   convertPost,
   POST_TIPPED_AMOUNT_FIELD,
@@ -14,7 +15,7 @@ export async function getPost(
   return pg.oneOrNone(
     forUpdate ? query + ' for update' : query,
     [postId],
-    convertPost
+    (row: Row<'old_posts'> | null) => (row ? convertPost(row) : null)
   )
 }
 

@@ -1,7 +1,11 @@
 // Routes with a public cache policy add Cache-Control before the handler runs,
 // so an error response would carry it too. A 401 or 403 depends on the
 // caller's credentials, so it must never be cached for everyone else.
+let mockLocalOnly = false
 jest.mock('shared/utils', () => ({
+  get LOCAL_ONLY() {
+    return mockLocalOnly
+  },
   log: Object.assign(jest.fn(), {
     info: jest.fn(),
     warn: jest.fn(),
@@ -28,11 +32,20 @@ import { APIError } from 'common/api/utils'
 import { apiErrorHandler, cacheController } from './app'
 
 describe('cacheController', () => {
+  afterEach(() => {
+    mockLocalOnly = false
+  })
+
   const header = (
     route: Parameters<typeof cacheController>[0],
-    authorization?: string
+    authorization?: string,
+    localUser?: string
   ) => {
-    const req = { headers: { authorization } } as Request
+    const headers: Request['headers'] = {
+      authorization,
+      'x-local-user': localUser,
+    }
+    const req = { headers } as Request
     const appendHeader = jest.fn()
     const res = { appendHeader } as unknown as Response
     const next = jest.fn()
@@ -68,10 +81,55 @@ describe('cacheController', () => {
     }
   )
 
-  it('leaves a restrictive policy alone', () => {
-    expect(
-      header({ authed: true, cache: 'private, no-store' })
-    ).toHaveBeenCalledWith('Cache-Control', 'private, no-store')
+  it('treats X-Local-User as signed in only in local mode', () => {
+    const route = API['get-posts']
+    mockLocalOnly = true
+    expect(header(route, undefined, 'alice')).toHaveBeenCalledWith(
+      'Cache-Control',
+      'private, max-age=5, stale-while-revalidate=10'
+    )
+    expect(header(route)).toHaveBeenCalledWith('Cache-Control', route.cache)
+  })
+
+  it('ignores X-Local-User in deployed mode', () => {
+    const route = API['get-posts']
+    expect(header(route, undefined, 'alice')).toHaveBeenCalledWith(
+      'Cache-Control',
+      route.cache
+    )
+  })
+
+  it('adds private to signed-in link previews and keeps both lifetimes', () => {
+    const route = API['fetch-link-preview']
+    expect(header(route, 'Bearer token')).toHaveBeenCalledWith(
+      'Cache-Control',
+      'private, max-age=86400, stale-while-revalidate=86400'
+    )
+    expect(header(route)).toHaveBeenCalledWith('Cache-Control', route.cache)
+  })
+
+  it('also covers a positive shared cache lifetime', () => {
+    const cache = 'max-age=0, s-maxage=60'
+    expect(header({ authed: true, cache })).toHaveBeenCalledWith(
+      'Cache-Control',
+      'private, max-age=0, s-maxage=60'
+    )
+  })
+
+  it.each([
+    'private, no-store',
+    'private, max-age=60',
+    'no-store',
+    'no-cache',
+    'no-cache, max-age=60',
+    'no-store, max-age=60',
+    'public, no-cache',
+    'max-age=0',
+  ])('leaves %s alone', (cache) => {
+    expect(header({ authed: true, cache })).toHaveBeenCalledWith(
+      'Cache-Control',
+      cache
+    )
   })
 
   it('adds no header without a policy', () => {

@@ -8,7 +8,7 @@ import * as express from 'express'
 import { ErrorRequestHandler, RequestHandler } from 'express'
 import { hrtime } from 'node:process'
 import { withMonitoringContext } from 'shared/monitoring/context'
-import { log, metrics } from 'shared/utils'
+import { LOCAL_ONLY, log, metrics } from 'shared/utils'
 import { typedEndpoint } from './helpers/endpoint'
 import { ipRateLimitMiddleware } from './helpers/rate-limit'
 import { handleMcpRequest } from './mcp'
@@ -23,17 +23,27 @@ export const allowCorsUnrestricted: RequestHandler = cors({
   maxAge: 86400, // 24 hours
 })
 
+function signedInCachePolicy(policy?: string) {
+  if (!policy || /\b(private|no-store|no-cache)\b/i.test(policy)) return policy
+  if (/\bpublic\b/i.test(policy))
+    return policy.replace(/\bpublic\b/gi, 'private')
+  return /\b(max-age|s-maxage)\s*=\s*0*[1-9]/i.test(policy)
+    ? 'private, ' + policy
+    : policy
+}
+
 export function cacheController(route: {
   cache?: string
   authed: boolean
 }): RequestHandler {
   // The shared cache keys on URL alone, even for routes with optional auth.
-  const privatePolicy = route.cache?.replace(/\bpublic\b/gi, 'private')
+  const privatePolicy = signedInCachePolicy(route.cache)
   return (req, res, next) => {
-    const policy =
-      route.authed || req.headers.authorization !== undefined
-        ? privatePolicy
-        : route.cache
+    const signedIn =
+      route.authed ||
+      req.headers.authorization !== undefined ||
+      (LOCAL_ONLY && req.headers['x-local-user'] !== undefined)
+    const policy = signedIn ? privatePolicy : route.cache
     if (policy) res.appendHeader('Cache-Control', policy)
     next()
   }

@@ -29,7 +29,7 @@ const client = (pg: PGlite | Transaction) => ({
     // PGlite serializes transactions, so check the row lock Postgres needs too.
     if (pg !== db) expect(query).toMatch(/for update/i)
     const { rows } = await pg.query(query)
-    return rows.length ? convert(rows[0]) : null
+    return convert(rows[0] ?? null)
   },
   one: async (sql: string) => (await pg.query(sql)).rows[0],
 })
@@ -75,6 +75,13 @@ beforeEach(async () => {
     insert into old_posts (id, data) values
       ('post', '{"id":"post","creatorId":"author","visibility":"public"}');
   `)
+})
+
+it('returns 404 when the post has been deleted', async () => {
+  await db.exec('delete from old_posts')
+  await expect(edit('author', { title: 'Edited' })).rejects.toMatchObject({
+    code: 404,
+  })
 })
 
 it.each([
