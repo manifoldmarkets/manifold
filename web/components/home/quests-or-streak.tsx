@@ -22,6 +22,7 @@ import {
   BETTING_STREAK_BONUS_AMOUNT,
   BETTING_STREAK_BONUS_MAX,
 } from 'common/economy'
+import { LEARN_STEPS_ENABLED } from 'common/onboarding'
 import { QUEST_DETAILS } from 'common/quest'
 import { getEffectiveBonusMultiplier } from 'common/supporter-config'
 import { useRecordLearnStep } from 'web/hooks/use-record-learn-step'
@@ -261,6 +262,15 @@ export function QuestsModal(props: {
             href={'/referrals'}
           /> */}
         </Col>
+        {LEARN_STEPS_ENABLED && (
+          <Link
+            className="text-primary-600 block py-2 text-center text-sm hover:underline"
+            href={`/${user.username}?tab=trophies`}
+            onClick={() => setOpen(false)}
+          >
+            Browse Getting Started guides
+          </Link>
+        )}
         <AddWidgetPrompt />
       </div>
       <BettingStreakModal
