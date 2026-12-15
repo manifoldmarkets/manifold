@@ -16,7 +16,7 @@ import {
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 
-import { remainingTips, WelcomeTip } from 'common/onboarding'
+import { remainingTips, WelcomeTip, WelcomeTipEvent } from 'common/onboarding'
 import { usePrivateUser } from 'web/hooks/use-user'
 import { api } from 'web/lib/api/api'
 import { track } from 'web/lib/service/analytics'
@@ -64,8 +64,11 @@ function visible(anchor: HTMLElement) {
 
 // Watch only while this account has tips left. A buy panel can mount in a
 // portal well after page load, and only one of the two navs is visible.
-export default function WelcomeTips() {
-  const events = usePrivateUser()?.welcomeTips
+const replayStart: readonly WelcomeTipEvent[] = ['start']
+
+export default function WelcomeTips({ replay = false }: { replay?: boolean }) {
+  const account = usePrivateUser()
+  const events = replay ? replayStart : account?.welcomeTips
   const [active, setActive] = useState<Active>()
   const [skipped, setSkipped] = useState(false)
   const alive = useRef(true)
@@ -114,9 +117,9 @@ export default function WelcomeTips() {
   useEffect(() => {
     if (stopped || !events) return
     if (active) pending.current = false
-    const remaining = remainingTips(events).filter(
-      (t) => !claimed.current.has(t)
-    )
+    const remaining = remainingTips(
+      replay ? [...events, ...Array.from(claimed.current)] : events
+    ).filter((t) => !claimed.current.has(t))
     if (!active && !remaining.length && !hiddenTip.current) return
 
     // Let Headless UI finish removing inert and restoring focus before
@@ -163,11 +166,14 @@ export default function WelcomeTips() {
       const { tip, anchor } = next
       pending.current = true
       claimed.current.add(tip)
-      void api('record-welcome-tip', { event: tip })
+      const impression = replay
+        ? Promise.resolve({ recorded: true })
+        : api('record-welcome-tip', { event: tip })
+      void impression
         .then(({ recorded }) => {
           if (alive.current && recorded && anchor.isConnected) {
             setActive({ tip, anchor })
-            track('welcome tip shown', { tip })
+            if (!replay) track('welcome tip shown', { tip })
             // Keep the guard until React commits the active tip. A mutation
             // between the response and render must not claim the next one.
             return
@@ -211,7 +217,7 @@ export default function WelcomeTips() {
       cancelAnimationFrame(frame)
       document.removeEventListener('visibilitychange', check)
     }
-  }, [events, active, stopped, attempt])
+  }, [events, active, stopped, attempt, replay])
 
   const arrowRef = useRef<SVGSVGElement>(null)
   const { refs, floatingStyles, context } = useFloating({
@@ -231,7 +237,7 @@ export default function WelcomeTips() {
   const skip = async () => {
     setSaving(true)
     try {
-      await api('record-welcome-tip', { event: 'skip' })
+      if (!replay) await api('record-welcome-tip', { event: 'skip' })
       setSkipped(true)
     } catch {
       setError(true)

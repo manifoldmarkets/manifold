@@ -29,11 +29,13 @@ export function WelcomeIntro({
   onNext,
   nextLabel,
   onSkip,
+  replay,
 }: {
   user: User
   onNext: () => void | Promise<void>
   nextLabel: string
   onSkip?: () => void
+  replay?: boolean
 }) {
   const savedIdentity = useRef<{ name: string; username?: string }>({
     name: user.name,
@@ -154,6 +156,11 @@ export function WelcomeIntro({
     setNameError('')
     setReferralError('')
     try {
+      if (replay) {
+        if (skip && onSkip) onSkip()
+        else await onNext()
+        return
+      }
       const ownUsername = await saveName()
       if (await saveReferral(ownUsername)) {
         if (skip && onSkip) onSkip()
@@ -187,6 +194,11 @@ export function WelcomeIntro({
             </span>
           )}
         </div>
+        {replay && (
+          <p className="text-ink-600 text-xs">
+            Dev replay · Profile edits won’t save. Trades use your dev balance.
+          </p>
+        )}
         <h2 className="text-2xl font-semibold">Welcome to Manifold!</h2>
         <p className="text-ink-700">
           {WELCOME_V3_ENABLED ? (
@@ -209,7 +221,7 @@ export function WelcomeIntro({
             disabled={busy}
             onChange={(event) => setName(event.target.value)}
             onBlur={() => {
-              void saveName().catch(console.error)
+              if (!replay) void saveName().catch(console.error)
             }}
             className="w-full"
             placeholder="Enter your name"
