@@ -4,6 +4,7 @@ import { isMultiCpmm } from 'common/contract'
 import {
   AnswerCancellationReason,
   answerNeedsApproval,
+  MAX_DAILY_ANSWER_SUBMISSIONS,
   MAX_PENDING_ANSWERS_PER_USER,
   PendingAnswer,
   PendingAnswerStatus,
@@ -178,18 +179,29 @@ export const submitPendingAnswer = async (
   // Match the partial unique index, including the database's lowercasing.
   // Check duplicates before affordability so retries after the last M25
   // was held still explain what happened.
-  const mine = await tx.one<{ count: number; duplicate: boolean | null }>(
-    `select count(*) as count, bool_or(lower(btrim(text)) = lower(btrim($3))) as duplicate
+  const mine = await tx.one<{
+    pendingCount: number
+    dailyCount: number
+    duplicate: boolean | null
+  }>(
+    `select count(*) filter (where status = 'pending') as "pendingCount",
+            count(*) filter (where created_time > statement_timestamp() - interval '24 hours') as "dailyCount",
+            bool_or(lower(btrim(text)) = lower(btrim($3))) filter (where status = 'pending') as duplicate
      from pending_answers
-     where contract_id = $1 and user_id = $2 and status = 'pending'`,
+     where contract_id = $1 and user_id = $2`,
     [contractId, userId, text]
   )
+  if (mine.dailyCount >= MAX_DAILY_ANSWER_SUBMISSIONS)
+    throw new APIError(
+      429,
+      'You have submitted too many answers to this market today. Try again tomorrow.'
+    )
   if (mine.duplicate)
     throw new APIError(
       409,
       'You have already submitted this answer for approval.'
     )
-  if (mine.count >= MAX_PENDING_ANSWERS_PER_USER)
+  if (mine.pendingCount >= MAX_PENDING_ANSWERS_PER_USER)
     throw new APIError(
       403,
       `You already have ${MAX_PENDING_ANSWERS_PER_USER} answers awaiting approval on this question.`

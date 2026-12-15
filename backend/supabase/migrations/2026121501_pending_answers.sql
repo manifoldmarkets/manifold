@@ -67,9 +67,8 @@ create index pending_answers_contract_pending on pending_answers (contract_id, c
 where
   status = 'pending';
 
-create index pending_answers_user_market on pending_answers (contract_id, user_id)
-where
-  status = 'pending';
+-- Every status: the daily submission cap counts finished rows too.
+create index pending_answers_user_market on pending_answers (contract_id, user_id, created_time);
 
 create index pending_answers_expiry on pending_answers (expires_time, id)
 where

@@ -95,6 +95,7 @@ const mobilePushEnabled: Array<notification_preference> = [
   'all_replies_to_my_answers_on_watched_markets',
   'all_comments_on_my_markets',
   'all_answers_on_my_markets',
+  'answer_approvals',
   'tagged_user',
   'tagged_all_traders',
   'betting_streaks',

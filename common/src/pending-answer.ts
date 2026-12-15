@@ -3,6 +3,7 @@ import { DAY_MS } from './util/time'
 
 export const PENDING_ANSWER_HOLD_MS = 7 * DAY_MS
 export const MAX_PENDING_ANSWERS_PER_USER = 5
+export const MAX_DAILY_ANSWER_SUBMISSIONS = 10
 
 export type PendingAnswer = {
   id: number

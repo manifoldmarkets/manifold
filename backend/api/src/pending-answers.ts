@@ -73,18 +73,21 @@ const getVisiblePendingAnswerRoute = async (
   return route
 }
 
-export const approvePendingAnswer: APIHandler<'approve-pending-answer'> =
-  onlyUsersWhoCanPerformAction(
+export const approvePendingAnswer: APIHandler<
+  'approve-pending-answer'
+> = async (props, auth, req) => {
+  const route = await getVisiblePendingAnswerRoute(props.pendingAnswerId, auth)
+  return onlyUsersWhoCanPerformAction<'approve-pending-answer'>(
     'updateMarket',
-    async ({ pendingAnswerId }, auth) => {
-      const route = await getVisiblePendingAnswerRoute(pendingAnswerId, auth)
+    async () => {
       const { newAnswerId, continuation } = await createApprovedAnswer(
         route,
         auth
       )
       return { result: { newAnswerId }, continue: continuation }
     }
-  )
+  )(props, auth, req)
+}
 
 export const cancelPendingAnswer: APIHandler<'cancel-pending-answer'> = async (
   props,

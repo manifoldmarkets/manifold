@@ -216,7 +216,8 @@ const expectMoney = async (
   balance: number,
   held: number,
   pools: number,
-  refunds = 0
+  refunds = 0,
+  holds = 1
 ) => {
   const [row] = await query(`
     select balance, total_deposits,
@@ -231,7 +232,7 @@ const expectMoney = async (
     total_deposits: balance,
     held,
     pools,
-    holds: 1,
+    holds,
     refunds,
   })
   expect(Number(row.balance) + Number(row.held) + Number(row.pools)).toBe(600)
@@ -430,16 +431,34 @@ it('rejects a normalized duplicate and sixth pending submission without extra ho
   expect(await list(auth('u'))).toHaveLength(5)
 })
 
+it('allows withdrawals but rejects an eleventh submission in 24 hours without charging', async () => {
+  for (let id = 1; id <= 10; id++) {
+    await suggest()
+    await cancel(auth('u'), id)
+  }
+  await expect(suggest()).rejects.toMatchObject({
+    code: 429,
+    message:
+      'You have submitted too many answers to this market today. Try again tomorrow.',
+  })
+  await expectMoney(500, 0, 100, 10, 10)
+})
+
 it('hides pending, finished and missing submissions alike from unrelated users', async () => {
   await suggest()
   await suggest('Pear')
   await cancel(auth('u'), 2)
   const other = auth('other')
   const notFound = { code: 404, message: 'Pending answer not found' }
-  for (const id of [1, 2, 3]) {
-    await expect(approve(other, id)).rejects.toMatchObject(notFound)
-    await expect(cancel(other, id)).rejects.toMatchObject(notFound)
+  const expectHidden = async () => {
+    for (const id of [1, 2, 3]) {
+      await expect(approve(other, id)).rejects.toMatchObject(notFound)
+      await expect(cancel(other, id)).rejects.toMatchObject(notFound)
+    }
   }
+  await expectHidden()
+  await db.exec("insert into user_bans values ('other','marketControl')")
+  await expectHidden()
 })
 
 it('limits listings and decisions to reviewers, withholding staff powers from keys', async () => {
