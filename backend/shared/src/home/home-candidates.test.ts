@@ -177,14 +177,16 @@ it('counts distinct human trades, including perp actions and NULL API sells', as
   ).toEqual([20, 0])
 })
 
-it('sends movers with the same daily changes used to select them', async () => {
+it('sends only open answers in index order with the moves used for selection', async () => {
   await db.exec(`
     insert into contracts (id, outcome_type, mechanism, data, daily_score, unique_bettor_count)
       values ('mc', 'MULTIPLE_CHOICE', 'cpmm-multi-2',
         '{"id":"mc","outcomeType":"MULTIPLE_CHOICE","mechanism":"cpmm-multi-2",
           "answers":[{"id":"a","prob":0.4,"probChanges":{"day":0.01}}]}', 9000, 30);
-    insert into answers (contract_id, id, index, prob, prob_change_day, text) values
-      ('mc', 'b', 1, 0.4, -0.1, 'Second'), ('mc', 'a', 0, 0.6, 0.20, 'First');
+    insert into answers (contract_id, id, index, prob, prob_change_day, text, resolution) values
+      ('mc', 'b', 2, 0.4, -0.1, 'Second', null),
+      ('mc', 'resolved', 1, 1, 0.9, 'Resolved', 'YES'),
+      ('mc', 'a', 0, 0.6, 0.20, 'First', null);
   `)
   const candidates = await getHomeCandidates(pg)
   expect(candidates.find((c) => c.id === 'mc')?.dayChange).toBe(0.2)

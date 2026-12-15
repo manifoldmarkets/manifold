@@ -390,6 +390,29 @@ test('a stalled live fetch drops a missing or resolved answer after five seconds
   }
 })
 
+test('a persisted open answer cannot reopen a bet the fetched row has resolved', async () => {
+  const t = waitingTicket([{ id: 'a', resolution: 'NO' }])
+  t.state.live = { ...t.state.contract, answers: [{ id: 'a' }] }
+  const view = await mount(t, rowBet({ answerId: 'a' }))
+  await timeOut(t)
+  assert.equal(view.count(), 0)
+  assert.deepEqual(t.state.events, [])
+  assert.equal(t.state.done, 1)
+})
+
+test('a new answer missing from the persisted copy opens from the fetched row on timeout', async () => {
+  const answer = { id: 'a' }
+  const t = waitingTicket([answer])
+  t.state.live = { ...t.state.contract, answers: [] }
+  const view = await mount(t, rowBet({ answerId: 'a' }))
+  assert.equal(view.count(), 0)
+  await timeOut(t)
+  assert.equal(view.shown(), 'answer')
+  assert.equal(t.state.dialog.multiProps.answerToBuy, answer)
+  assert.equal(t.state.events.length, 1)
+  assert.equal(t.state.done, 0)
+})
+
 test('a pending bet that expires while waiting never opens or reports', async () => {
   for (const live of [true, false]) {
     const t = waitingTicket([{ id: 'a' }])

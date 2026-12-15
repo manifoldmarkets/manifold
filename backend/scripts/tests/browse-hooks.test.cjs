@@ -1322,10 +1322,13 @@ test('Home drops unavailable live contracts and keeps valid ones', async () => {
 })
 
 const homeHour = 3600000
+const homeCacheMs = 120_000
 async function homePage(clockOffset = 0) {
   const builtTime = Date.now()
   let now = builtTime + clockOffset
+  let mono = 0
   let expiry
+  const page = new window.EventTarget()
   const requests = []
   const api = (_path, _props, options) => {
     const request = deferred()
@@ -1341,7 +1344,7 @@ async function homePage(clockOffset = 0) {
       'client-common/hooks/use-event': useEvent,
     }
   )
-  const { useAPIGetterWithCall } = load(
+  const { useAPIGetterWithCall, prepopulateCache } = load(
     'client-common/src/hooks/use-api-getter.ts',
     {
       react: React,
@@ -1350,6 +1353,11 @@ async function homePage(clockOffset = 0) {
     }
   )
   const empty = () => null
+  // Market hooks keep the initial contract until a new mount fetches it.
+  const Move = ({ contract }) => {
+    const [initial] = React.useState(contract)
+    return React.createElement('output', null, initial.probChanges.day)
+  }
   let tabs
   const { HomeLanding } = load(
     'web/components/home-landing/home-landing.tsx',
@@ -1360,8 +1368,9 @@ async function homePage(clockOffset = 0) {
       'client-common/hooks/use-persistent-in-memory-state': {
         usePersistentInMemoryState: React.useState,
       },
+      'client-common/hooks/use-event': useEvent,
       'common/home/home-config': {
-        HOME_CACHE_MS: 120000,
+        HOME_CACHE_MS: homeCacheMs,
         HOME_MAX_AGE_MS: homeHour,
         HOME_FEATURED_COUNT: 3,
       },
@@ -1376,7 +1385,9 @@ async function homePage(clockOffset = 0) {
         VerificationResultModal: empty,
       },
       'web/components/onboarding/welcome': { Welcome: empty },
-      './featured': { Featured: empty },
+      './featured': {
+        Featured: ({ markets }) => React.createElement(Move, markets[0]),
+      },
       './home-search': { HomeSearch: empty },
       './home-skeleton': { HomeSkeleton: () => 'loading' },
       './home-tabs': {
@@ -1387,52 +1398,91 @@ async function homePage(clockOffset = 0) {
       },
       './home-tracking': { HomeTracking: React.createContext() },
       './use-home-contract': { HideHomeMarket: React.createContext() },
-      './live-now': { LiveNow: empty },
-      './market-grid': { MarketGrid: empty },
+      './live-now': {
+        LiveNow: ({ movers }) =>
+          React.createElement(Move, { contract: movers[0] }),
+      },
+      './market-grid': {
+        MarketGrid: ({ contracts, tab }) =>
+          React.createElement(Move, {
+            contract: contracts[tab.contractIds[0]],
+          }),
+      },
     },
     {
       ...globals,
       Date: { now: () => now },
+      performance: { now: () => mono },
+      document: page,
       window: {
-        setTimeout: (reload, delay) => (expiry = { reload, delay }),
-        clearTimeout: () => (expiry = undefined),
+        setTimeout: (reload, delay) => (expiry = { reload, at: mono + delay }),
+        clearTimeout: (timer) => {
+          if (timer === expiry) expiry = undefined
+        },
       },
     }
   )
   let key = 0
+  const renders = []
   const probe = await mount(
-    () => React.createElement(HomeLanding, { key, fallback: 'fallback' }),
+    () =>
+      React.createElement(
+        React.Profiler,
+        { id: 'home', onRender: () => renders.push(document.body.textContent) },
+        React.createElement(HomeLanding, { key, fallback: 'fallback' })
+      ),
     true
   )
   const payload = {
     builtTime,
-    featured: [],
-    movers: [],
-    contracts: { a: { id: 'a' } },
+    featured: [{ contractId: 'a', tradersToday: 10 }],
+    movers: ['a'],
+    contracts: { a: { id: 'a', probChanges: { day: 0.1 } } },
     tabs: [
       { key: 'trending', contractIds: [] },
       { key: 'ai', contractIds: ['a'] },
     ],
   }
+  const advance = async (ms) => {
+    now += ms
+    mono += ms
+    if (expiry && expiry.at <= mono) {
+      const { reload } = expiry
+      expiry = undefined
+      await act(async () => reload())
+    }
+  }
   return {
     requests,
+    renders,
+    builtTime,
+    advance,
+    shiftWall: (ms) => (now += ms),
+    visibility: (state) =>
+      act(async () => {
+        page.visibilityState = state
+        page.dispatchEvent(new window.Event('visibilitychange'))
+      }),
     get tabs() {
       return tabs
     },
     get delay() {
-      return expiry?.delay
+      return expiry && expiry.at - mono
     },
-    receive: () => act(async () => requests.at(-1).resolve({ ...payload })),
+    receive: (fields) =>
+      act(async () => requests.at(-1).resolve({ ...payload, ...fields })),
     fail: () => act(async () => requests.at(-1).reject(new Error('503'))),
-    back: (elapsed) => {
+    back: (elapsed, copy = false) => {
+      // The getter's cached promise must not restore the original identity.
+      if (copy)
+        prepopulateCache('get-home', {}, JSON.parse(JSON.stringify(payload)))
       now += elapsed
+      mono += elapsed
       key++
+      renders.length = 0
       return probe.rerender()
     },
-    expire: () => {
-      now += expiry.delay
-      return act(async () => expiry.reload())
-    },
+    expire: () => advance(expiry.at - mono),
     rerender: probe.rerender,
   }
 }
@@ -1454,17 +1504,70 @@ test('Home shows a new response on a fast clock', async () => {
   assert.equal(f.delay, homeHour)
 })
 
-test('Home bounds the timer on a slow clock and after a clock rollback', async () => {
+test('Home expires after one monotonic hour despite a 26-day clock rollback', async () => {
   const slow = -26 * 24 * homeHour
   const f = await homePage(slow)
   await f.receive()
+  f.shiftWall(slow)
+  await f.advance(homeHour - 1)
+  assert.equal(f.requests.length, 1)
+  await f.advance(1)
+  assert.equal(f.requests[1]?.cache, 'no-store')
+})
+
+test('Home checks wall time on becoming visible after sleep', async () => {
+  const f = await homePage()
+  await f.receive()
+  f.shiftWall(180_000)
+  await f.visibility('visible')
+  assert.equal(f.requests.length, 1)
+  f.shiftWall(2 * homeHour)
+  await f.visibility('hidden')
+  assert.equal(f.requests.length, 1)
+  await f.visibility('visible')
+  assert.equal(f.requests[1]?.cache, 'no-store')
+  assert.equal(f.delay, homeCacheMs)
+  await f.visibility('visible')
+  assert.equal(f.requests.length, 2)
+})
+
+test('Home expires a 50-minute-old response in ten minutes', async () => {
+  const f = await homePage()
+  await f.receive({ ageMs: 50 * 60_000 })
+  assert.equal(f.delay, 10 * 60_000)
+  assert.equal(f.requests.length, 2)
+  assert.equal(f.requests[1].cache, undefined)
+  await f.receive({ ageMs: 0 })
+  await f.advance(10 * 60_000 - 1)
+  assert.equal(f.requests.length, 2)
+  await f.advance(1)
+  assert.equal(f.requests[2]?.cache, 'no-store')
+})
+
+test('Home counts a missing ageMs from first receipt across a JSON remount', async () => {
+  const f = await homePage(2 * homeHour)
+  await f.receive()
   assert.equal(f.delay, homeHour)
-  await f.back(slow)
-  assert.equal(f.delay, homeHour)
+  await f.back(60_000, true)
+  assert.equal(f.delay, homeHour - 60_000)
   assert.equal(f.requests.length, 1)
 })
 
-test('Home refreshes once per cached object on Back even with the same builtTime', async () => {
+test('Home does not refresh on a tab change after the cache interval', async () => {
+  const f = await homePage()
+  await f.receive({
+    tabs: [
+      { key: 'trending', contractIds: ['a'] },
+      { key: 'ai', contractIds: ['a'] },
+    ],
+  })
+  await f.advance(180000)
+  await act(async () => f.tabs.onSelect('ai'))
+  assert.equal(f.tabs.active, 'ai')
+  assert.equal(f.requests.length, 1)
+})
+
+test('Home keeps the first receipt and refreshes once on Back per builtTime', async () => {
   const f = await homePage()
   await f.receive()
   await f.back(180000)
@@ -1472,25 +1575,26 @@ test('Home refreshes once per cached object on Back even with the same builtTime
   assert.equal(f.requests.length, 2)
   assert.equal(f.requests[1].cache, undefined)
   assert.match(document.body.textContent, /Bet on the future/)
-  await f.receive()
-  assert.equal(f.delay, homeHour)
+  await f.receive({ ageMs: 0 })
+  assert.equal(f.delay, homeHour - 180000)
   await f.back(180000)
-  assert.equal(f.requests.length, 3)
+  assert.equal(f.requests.length, 2)
+  assert.equal(f.delay, homeHour - 360000)
 })
 
-test('Home skips the HTTP cache on Back with a day-old payload', async () => {
+test('Home skips the HTTP cache on Back with a JSON copy of a day-old payload', async () => {
   const f = await homePage()
   await f.receive()
-  await f.back(24 * homeHour)
+  await f.back(24 * homeHour, true)
   assert.equal(f.requests.length, 2)
   assert.equal(f.requests[1].cache, 'no-store')
   assert.match(document.body.textContent, /Bet on the future/)
-  await f.receive()
+  await f.receive({ builtTime: f.builtTime + 24 * homeHour })
   assert.equal(f.delay, homeHour)
   assert.match(document.body.textContent, /Bet on the future/)
 })
 
-test('Home keeps the page mounted during expiry and accepts the same builtTime again', async () => {
+test('Home keeps the page mounted during expiry without granting the same build another hour', async () => {
   const f = await homePage()
   await f.receive()
   const heading = document.querySelector('h1')
@@ -1501,7 +1605,33 @@ test('Home keeps the page mounted during expiry and accepts the same builtTime a
   assert.equal(f.requests[1].cache, 'no-store')
   await f.receive()
   assert.equal(document.querySelector('h1'), heading)
+  assert.equal(f.delay, homeCacheMs)
+  await f.back(homeHour)
+  assert.equal(f.requests.length, 3)
+  assert.equal(f.requests[2].cache, 'no-store')
+})
+
+test('Home retries the same expired build one monotonic cache interval after the attempt', async () => {
+  const f = await homePage()
+  await f.receive()
+  await f.expire()
+  assert.equal(f.requests[1]?.cache, 'no-store')
+  await f.advance(500)
+  await f.receive({ ageMs: homeHour - 1 })
+
+  // Neither a clock jump nor a visibility check should move the deadline.
+  f.shiftWall(homeHour)
+  await f.visibility('visible')
+  await f.advance(homeCacheMs - 500 - 1)
+  assert.equal(f.requests.length, 2)
+  await f.advance(1)
+  assert.equal(f.requests.length, 3)
+  assert.equal(f.requests[2].cache, 'no-store')
+
+  await f.receive({ builtTime: f.builtTime + homeHour })
   assert.equal(f.delay, homeHour)
+  await f.advance(homeCacheMs)
+  assert.equal(f.requests.length, 3)
 })
 
 test('Home falls back only if the max-age refresh fails', async () => {
@@ -1518,6 +1648,65 @@ test('Home falls back only if the max-age refresh fails', async () => {
   assert.equal(document.body.textContent, 'fallback')
   assert.equal(f.delay, undefined)
   assert.equal(f.requests.length, 3)
+})
+
+test('Home keeps Browse through loading after expiry failure and stops automatic retries', async () => {
+  const f = await homePage()
+  await f.receive()
+  await f.expire()
+  f.renders.length = 0
+  await f.fail()
+  assert.equal(f.renders[0], 'fallback')
+  await f.advance(homeCacheMs)
+  await f.visibility('visible')
+  assert.equal(f.requests.length, 2)
+
+  await f.back(1)
+  assert.equal(f.requests.length, 3)
+  assert.equal(f.requests[2].cache, undefined)
+  assert.equal(document.body.textContent, 'fallback')
+  await f.advance(homeCacheMs)
+  await f.visibility('visible')
+  assert.equal(f.requests.length, 3)
+  await f.fail()
+  assert.ok(f.renders.every((view) => view === 'fallback'))
+})
+
+test('Home restores Browse on the first render after expiry failure until a new build arrives', async () => {
+  const f = await homePage()
+  await f.receive()
+  await f.expire()
+  await f.fail()
+  await f.back(1)
+  assert.equal(f.renders[0], 'fallback')
+  // Remount while the getter's retry is pending and its stored error is gone.
+  await f.back(1)
+  assert.equal(f.renders[0], 'fallback')
+  assert.equal(f.requests.length, 3)
+  await f.receive({ builtTime: f.builtTime + homeHour })
+  assert.match(document.body.textContent, /Bet on the future/)
+  assert.equal(f.delay, homeHour)
+})
+
+test('Home replaces all three market views only when a new build arrives', async () => {
+  const f = await homePage()
+  await f.receive()
+  const views = () => Array.from(document.querySelectorAll('output'))
+  const first = views()
+  assert.deepEqual(
+    first.map((v) => v.textContent),
+    ['0.1', '0.1', '0.1']
+  )
+  await f.expire()
+  first.forEach((view, i) => assert.equal(views()[i], view))
+  await f.receive({
+    builtTime: f.builtTime + homeHour,
+    contracts: { a: { id: 'a', probChanges: { day: 0.25 } } },
+  })
+  assert.deepEqual(
+    views().map((v) => v.textContent),
+    ['0.25', '0.25', '0.25']
+  )
 })
 
 test('Home buttons pass the answer and distinguish grid and featured presses from Browse', async () => {

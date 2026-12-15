@@ -42,7 +42,7 @@ export function createHomeCache(build: () => Promise<HomePayload>) {
     }
   }
 
-  return async () => {
+  async function read() {
     const now = Date.now()
     const age = lastGood ? now - lastGood.builtTime : Infinity
     if (lastGood && age <= HOME_CACHE_MS) return lastGood
@@ -58,6 +58,11 @@ export function createHomeCache(build: () => Promise<HomePayload>) {
       lastGood && age <= HOME_MAX_AGE_MS ? lastGood : await pending
     if (!payload) throw new APIError(503, 'Home is temporarily unavailable')
     return payload
+  }
+
+  return async () => {
+    const payload = await read()
+    return { ...payload, ageMs: Math.max(0, Date.now() - payload.builtTime) }
   }
 }
 

@@ -23,11 +23,13 @@ export const HOME_MAX_PAYLOAD_BYTES = 1_000_000
 
 const numberedNouns =
   'war|album|part|phase|title|act|chapter|season|book|type|class|stage|schedule'
+const determiner = 'the|a|an|my|this|that|his|her|our|your|their'
 const firstPersonVerbs =
-  'am|was|have|had|wrote|write|made|make|bought|took|take|got|get|want|need|think|own|use|love|like|read|joined|started'
+  'am|was|have|had|wrote|write|made|make|bought|took|take|got|get|want|need|think|own|use|love|like|read|joined|started|teach|run|play|watch|attend'
 
-// A verb or contraction makes "I" a pronoun even after a word like "book".
-const personalI = `(?<![.])(?:(?<!(?<![a-z])(?:${numberedNouns})\\s+)i(?!-[0-9])|i(?:['’](?:m|ve|ll|d)|\\s+(?:${firstPersonVerbs})))`
+// A determiner distinguishes "the book I wrote" from "Part I get".
+const determinedNoun = `(?<![a-z])(?:${determiner})\\s+(?:${numberedNouns})\\s+`
+const personalI = `(?<![.])(?:(?<!(?<![a-z])(?:${numberedNouns})\\s+)i(?!-[0-9])|(?<=${determinedNoun})i(?:['’](?:m|ve|ll|d)|\\s+(?:${firstPersonVerbs})))`
 
 // Both engines add word boundaries. Avoid initials, numbered districts,
 // Roman numerals and the noun in "the mine" while keeping "is this mine?".

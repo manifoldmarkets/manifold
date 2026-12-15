@@ -41,3 +41,6 @@ export type HomePayload = {
   movers: string[]
   tabs: HomeTab[]
 }
+
+// A cached snapshot can be served at different ages.
+export type HomeResponse = HomePayload & { ageMs: number }

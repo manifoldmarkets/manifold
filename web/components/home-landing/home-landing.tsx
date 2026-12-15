@@ -1,6 +1,7 @@
-import { sortBy } from 'lodash'
+import { clamp, sortBy } from 'lodash'
 import { useCallback, useEffect, useState } from 'react'
 
+import { useEvent } from 'client-common/hooks/use-event'
 import { usePersistentInMemoryState } from 'client-common/hooks/use-persistent-in-memory-state'
 import {
   HOME_CACHE_MS,
@@ -8,7 +9,7 @@ import {
   HOME_MAX_AGE_MS,
 } from 'common/home/home-config'
 import type { HomeLandingAssignment } from 'common/home/home-rollout'
-import type { HomePayload, HomeTabKey } from 'common/home/home-types'
+import type { HomeResponse, HomeTabKey } from 'common/home/home-types'
 import { Page } from 'web/components/layout/page'
 import { ManifoldLogo } from 'web/components/nav/manifold-logo'
 import { VerificationResultModal } from 'web/components/onboarding/verification-result-modal'
@@ -25,10 +26,25 @@ import { LiveNow } from './live-now'
 import { HideHomeMarket } from './use-home-contract'
 import { MarketGrid } from './market-grid'
 
-// Back can restore the same object. A new response can have the same builtTime.
-const receivedAt = new WeakMap<HomePayload, number>()
-const refreshed = new WeakSet<HomePayload>()
-const refreshedAtExpiry = new WeakSet<HomePayload>()
+// Back restores a JSON copy, so only builtTime survives the trip.
+const snapshotStarts = new Map<number, { wall: number; mono: number }>()
+const refreshedBuilt = new Set<number>()
+const expiryAttempts = new Map<number, number>()
+const failedBuilt = new Set<number>()
+
+function getSnapshotStart({ builtTime, ageMs }: HomeResponse) {
+  const existing = snapshotStarts.get(builtTime)
+  if (existing) return existing
+
+  const age = Number.isFinite(ageMs) ? clamp(ageMs, 0, HOME_MAX_AGE_MS) : 0
+  const start = { wall: Date.now() - age, mono: performance.now() - age }
+  snapshotStarts.clear()
+  refreshedBuilt.clear()
+  expiryAttempts.clear()
+  failedBuilt.clear()
+  snapshotStarts.set(builtTime, start)
+  return start
+}
 
 export function HomeLanding(props: {
   enrollment?: HomeLandingAssignment['enrollment']
@@ -49,32 +65,58 @@ export function HomeLanding(props: {
     setHidden((ids) => (ids.has(id) ? ids : new Set(ids).add(id)))
   }, [])
 
+  const refreshOnMount = useEvent(refresh)
+  const refreshAtExpiry = useEvent(refreshFresh)
+  const showBrowse =
+    !!data &&
+    (failedBuilt.has(data.builtTime) ||
+      (!!error && !loading && expiryAttempts.has(data.builtTime)))
   useEffect(() => {
-    if (!data || refreshedAtExpiry.has(data)) return
-    const received = receivedAt.get(data) ?? Date.now()
-    receivedAt.set(data, received)
-
+    if (!data) return
+    const { builtTime } = data
+    // Keep Browse in place until the getter recovers a new build on mount.
+    if (showBrowse) {
+      failedBuilt.add(builtTime)
+      return
+    }
+    const { wall, mono } = getSnapshotStart(data)
     let timer: number | undefined
-    const checkAge = () => {
-      // The clock can move backwards while the tab is open.
-      const age = Math.max(0, Date.now() - received)
+    const checkAge = (onMount = false) => {
+      window.clearTimeout(timer)
+
+      // The wall clock covers sleep, and the monotonic clock covers rollbacks.
+      const now = performance.now()
+      const age = Math.max(now - mono, Date.now() - wall, 0)
       if (age >= HOME_MAX_AGE_MS) {
-        refreshedAtExpiry.add(data)
-        void refreshFresh()
+        // The server may return this build while it rebuilds in the background.
+        let lastAttempt = expiryAttempts.get(builtTime)
+        if (lastAttempt === undefined || now - lastAttempt >= HOME_CACHE_MS) {
+          lastAttempt = now
+          expiryAttempts.set(builtTime, now)
+          void refreshAtExpiry()
+        }
+        timer = window.setTimeout(checkAge, HOME_CACHE_MS - (now - lastAttempt))
         return
       }
-      if (age > HOME_CACHE_MS && !refreshed.has(data)) {
-        refreshed.add(data)
-        void refresh()
+      if (onMount && age > HOME_CACHE_MS && !refreshedBuilt.has(builtTime)) {
+        refreshedBuilt.add(builtTime)
+        void refreshOnMount()
       }
       timer = window.setTimeout(checkAge, HOME_MAX_AGE_MS - age)
     }
-    checkAge()
-    return () => window.clearTimeout(timer)
-  }, [data, refresh, refreshFresh])
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') checkAge()
+    }
+    checkAge(true)
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+      window.clearTimeout(timer)
+    }
+  }, [data?.builtTime, showBrowse])
 
   if (!data) return error ? props.fallback : <HomeSkeleton />
-  if (error && !loading && refreshedAtExpiry.has(data)) return props.fallback
+  if (showBrowse) return props.fallback
 
   const visible = (id: string) => !!data.contracts[id] && !hidden.has(id)
   const tabs = sortBy(
@@ -123,11 +165,15 @@ export function HomeLanding(props: {
           <div className="grid min-w-0 gap-5 md:grid-cols-[1.2fr_1fr] md:[&>:only-child]:col-span-2">
             {featured.length > 0 && (
               <Featured
-                key={data.featured.map((market) => market.contractId).join(',')}
+                key={[
+                  data.builtTime,
+                  ...data.featured.map((market) => market.contractId),
+                ].join(',')}
                 markets={featured}
               />
             )}
             <LiveNow
+              key={data.builtTime}
               movers={data.movers
                 .filter(visible)
                 .map((id) => data.contracts[id])}
@@ -140,7 +186,11 @@ export function HomeLanding(props: {
                 active={active.key}
                 onSelect={setSelected}
               />
-              <MarketGrid tab={active} contracts={data.contracts} />
+              <MarketGrid
+                key={data.builtTime}
+                tab={active}
+                contracts={data.contracts}
+              />
             </div>
           )}
           <section className="border-ink-200 bg-canvas-50 rounded-xl border p-5 sm:p-6">

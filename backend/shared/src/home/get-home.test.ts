@@ -41,6 +41,17 @@ describe('Home cache', () => {
     jest.useRealTimers()
   })
 
+  it('reports age at send time without changing the cached payload', async () => {
+    const first = payload()
+    const get = createHomeCache(async () => first)
+    await expect(get()).resolves.toEqual({ ...first, ageMs: 0 })
+    jest.advanceTimersByTime(50 * 60_000)
+    await expect(get()).resolves.toEqual({ ...first, ageMs: 50 * 60_000 })
+    expect(first).not.toHaveProperty('ageMs')
+    jest.setSystemTime(first.builtTime - 1)
+    await expect(get()).resolves.toEqual({ ...first, ageMs: 0 })
+  })
+
   it('shares a cold build and serves the prior timestamp while one refresh is pending', async () => {
     let finish!: (value: HomePayload) => void
     const build = jest.fn(
@@ -54,17 +65,19 @@ describe('Home cache', () => {
     expect(build).toHaveBeenCalledTimes(1)
     const first = payload()
     finish(first)
-    expect(await Promise.all(requests)).toEqual([first, first])
+    const fresh = { ...first, ageMs: 0 }
+    expect(await Promise.all(requests)).toEqual([fresh, fresh])
     jest.advanceTimersByTime(HOME_CACHE_MS)
-    expect(await get()).toBe(first)
+    expect(await get()).toEqual({ ...first, ageMs: HOME_CACHE_MS })
     expect(build).toHaveBeenCalledTimes(1)
     jest.advanceTimersByTime(1)
-    expect(await Promise.all([get(), get()])).toEqual([first, first])
+    const stale = { ...first, ageMs: HOME_CACHE_MS + 1 }
+    expect(await Promise.all([get(), get()])).toEqual([stale, stale])
     expect(build).toHaveBeenCalledTimes(2)
     const next = payload()
     finish(next)
     await new Promise((resolve) => setImmediate(resolve))
-    expect(await get()).toBe(next)
+    expect(await get()).toEqual({ ...next, ageMs: 0 })
   })
 
   it('shares a failed cold build and backs off for 30 seconds', async () => {
@@ -97,7 +110,7 @@ describe('Home cache', () => {
     const first = await get()
     build.mockRejectedValueOnce(new Error())
     jest.advanceTimersByTime(HOUR_MS)
-    expect(await get()).toBe(first)
+    expect(await get()).toEqual({ ...first, ageMs: HOUR_MS })
     await new Promise((resolve) => setImmediate(resolve))
     jest.advanceTimersByTime(29999)
     await expect(get()).rejects.toMatchObject({ code: 503 })

@@ -1,3 +1,5 @@
+import { groupBy, sortBy } from 'lodash'
+
 import {
   Contract,
   isMultiCpmm,
@@ -21,9 +23,8 @@ import {
   HOME_TAB_GROUP_IDS,
 } from 'common/home/home-config'
 import type { HomeCandidate, SimilarityLookup } from 'common/home/select-home'
-import { convertContract } from 'common/supabase/contracts'
+import { convertAnswer, convertContract } from 'common/supabase/contracts'
 import { DAY_MS, HOUR_MS } from 'common/util/time'
-import { getAnswersForContractsDirect } from 'shared/supabase/answers'
 import { SupabaseTransaction } from 'shared/supabase/init'
 import { officialSportsGameSql } from 'shared/supabase/official-sports-game'
 import {
@@ -387,16 +388,27 @@ export async function getHomeTabFallback(
 // in Postgres and only load the contracts that survived selection.
 export async function getHomeContracts(pg: SupabaseTransaction, ids: string[]) {
   const contracts = await pg.map<Contract>(
-    `select data - 'description' as data, $1:name from contracts where id = any($2::text[])`,
+    `select case when mechanism in ${MULTI_CPMM_MECHANISMS_SQL}
+              then data - 'description' - 'answers'
+              else data - 'description'
+            end as data, $1:name
+     from contracts where id = any($2::text[])`,
     [nativeContractColumnsArray.filter((column) => column !== 'data'), ids],
     convertContract
   )
-  // Read moves from the same rows as the ranking query.
   const multi = contracts.filter(isMultiCpmm)
-  const answers = await getAnswersForContractsDirect(
-    pg,
-    multi.map((c) => c.id)
+  if (!multi.length) return contracts
+
+  // Match the ranking query and keep resolved answers out of the payload.
+  const answers = await pg.map(
+    `select * from answers
+     where contract_id = any($1::text[]) and resolution is null`,
+    [multi.map((c) => c.id)],
+    convertAnswer
   )
-  for (const contract of multi) contract.answers = answers[contract.id] ?? []
+  const byContract = groupBy(answers, 'contractId')
+  multi.forEach((contract) => {
+    contract.answers = sortBy(byContract[contract.id] ?? [], 'index')
+  })
   return contracts
 }

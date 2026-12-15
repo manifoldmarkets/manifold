@@ -49,12 +49,15 @@ function ResumedTicket(props: {
   onDone: () => void
 }) {
   const { bet, onDone } = props
-  const { contract, hasLoaded } = useLiveContractWithStatus(props.contract)
+  const { contract: live, hasLoaded } = useLiveContractWithStatus(
+    props.contract
+  )
+  // A previous page's cached market can predate the fetched row.
+  const contract = hasLoaded ? live : props.contract
   // Expiry only matters until the ticket opens.
   const opened = useRef(false)
   const valid = opened.current || !!readPendingBet(bet, Date.now())
-  // A new answer can be missing from the first copy. A failed live fetch
-  // never calls back, so use the copy we have after five seconds.
+  // Wait for new answers, but a failed live fetch never calls back.
   const [timedOut, setTimedOut] = useState(false)
   const waitingForAnswer = valid && !!bet.answerId && !hasLoaded && !timedOut
   useEffect(() => {

@@ -26,7 +26,7 @@ import {
 } from 'common/bdl/attention'
 import type { Bet, LimitBet } from 'common/bet'
 import { ChatMessage, PrivateChatMessage } from 'common/chat-message'
-import type { HomePayload } from 'common/home/home-types'
+import type { HomeResponse } from 'common/home/home-types'
 import {
   Comment,
   CommentWithTotalReplies,
@@ -4137,7 +4137,7 @@ export const API = (_apiTypeCheck = {
     authed: false,
     cache: 'public, max-age=60, stale-while-revalidate=60',
     props: z.object({}).strict(),
-    returns: {} as HomePayload,
+    returns: {} as HomeResponse,
   },
   'get-predictle-markets': {
     method: 'GET',
