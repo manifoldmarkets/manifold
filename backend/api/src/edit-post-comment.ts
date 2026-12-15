@@ -1,5 +1,4 @@
 import { type APIHandler, APIError } from 'api/helpers/endpoint'
-import { onlyUsersWhoCanPerformAction } from 'api/helpers/rate-limit'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
 import { isAdminId, isModId } from 'common/envs/constants'
 import { updateData } from 'shared/supabase/utils'
@@ -8,6 +7,7 @@ import { getPost } from 'shared/supabase/posts' // TODO: Need this function
 import { PostComment } from 'common/comment'
 import { revalidatePost } from './create-post-comment'
 import { JSONContent } from '@tiptap/core'
+import { onlyUsersWhoCanPerformAction } from './helpers/rate-limit'
 
 interface EditProps {
   commentId: string
@@ -84,30 +84,26 @@ async function _editPostCommentInternal(props: EditProps, authId: string) {
   return { updatedComment, post }
 }
 
-const editPostCommentMain: APIHandler<'edit-post-comment'> = async (
-  props,
-  auth
-) => {
-  const { content } = props
-  if (!content) {
-    throw new APIError(400, 'Must provide content')
-  }
-  const { post } = await _editPostCommentInternal(
-    { ...props, content: content },
-    auth.uid
-  )
-
-  return {
-    result: { success: true },
-    continue: async () => {
-      await revalidatePost(post!)
-    },
-  }
-}
-
-// Rewriting a comment on a post is commenting, as in edit-comment.
+// Editing a comment is posting, as in edit-comment.ts, so a posting ban
+// applies.
 export const editPostComment: APIHandler<'edit-post-comment'> =
-  onlyUsersWhoCanPerformAction('comment', editPostCommentMain)
+  onlyUsersWhoCanPerformAction('comment', async (props, auth) => {
+    const { content } = props
+    if (!content) {
+      throw new APIError(400, 'Must provide content')
+    }
+    const { post } = await _editPostCommentInternal(
+      { ...props, content: content },
+      auth.uid
+    )
+
+    return {
+      result: { success: true },
+      continue: async () => {
+        await revalidatePost(post!)
+      },
+    }
+  })
 
 const updatePostCommentMain: APIHandler<'update-post-comment'> = async (
   props,

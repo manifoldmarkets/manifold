@@ -34,6 +34,11 @@ import {
   getF1Sessions,
   getF1ClientStatus,
 } from './balldontlie-f1-client'
+import {
+  countLogLine,
+  drainLogCounts,
+  enableLogCounting,
+} from './monitoring/log-counts'
 
 type Call = { url: URL; headers: Record<string, string> }
 
@@ -171,4 +176,58 @@ it('prevents a redirect from spending a second dev slot and preserves legacy pro
   expect(requests).toHaveLength(2)
   expect(requests[0][1]).not.toHaveProperty('redirect')
   expect(requests[1][1]).toMatchObject({ redirect: 'error' })
+})
+
+it('trims a key stored with a trailing newline, as fetch does, and still sends it', async () => {
+  process.env.BALLDONTLIE_API_KEY = ' test-key\r\n'
+  await getF1Events(2026)
+  expect(calls()[0].headers.Authorization).toBe('test-key')
+})
+
+it('still sends a key with a tab inside, which fetch accepts', async () => {
+  process.env.BALLDONTLIE_API_KEY = 'test\tkey'
+  await getF1Events(2026)
+  expect(calls()[0].headers.Authorization).toBe('test\tkey')
+})
+
+it('refuses a key with a newline before fetch, naming only the variable (round 8)', async () => {
+  const id = '3f2c8a3e-1d2b-4c5d-8e9f-0a1b2c3d4e5f'
+  const key = `${id}\nrotated 12/06`
+  process.env.BALLDONTLIE_API_KEY = key
+  const thrown = await getF1Events(2026).catch((e: unknown) => e)
+  expect(thrown).toBeInstanceOf(Error)
+  const message = (thrown as Error).message
+  expect(message).toBe(
+    'BALLDONTLIE_API_KEY env var has a control character or a non-Latin-1 character'
+  )
+  expect(global.fetch).not.toHaveBeenCalled()
+  // fetch's own error, had the key reached it, repeats the key whole.
+  let fetchError = ''
+  try {
+    new Headers({ Authorization: key })
+  } catch (e) {
+    fetchError = (e as Error).message
+  }
+  expect(fetchError).toContain(id)
+  // Neither, logged as the F1 job logs it, keeps the key in the digest.
+  enableLogCounting()
+  try {
+    for (const [job, why] of [
+      ['ours', message],
+      ['fetch', fetchError],
+    ])
+      countLogLine(
+        'error',
+        `[sports-f1-resolve] couldn't check session times: ${why}`,
+        { job }
+      )
+    const entries = drainLogCounts()
+    expect(entries).toHaveLength(2)
+    for (const e of entries) {
+      expect(e.sample).not.toContain(id)
+      expect(e.label).not.toContain(id)
+    }
+  } finally {
+    enableLogCounting(false)
+  }
 })
