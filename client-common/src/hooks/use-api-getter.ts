@@ -6,6 +6,28 @@ import { apiWithoutAuth } from '../lib/api'
 import { APIError } from 'common/api/utils'
 const promiseCache: Record<string, Promise<unknown> | undefined> = {}
 
+// Forgets every cached read of `path`, or those whose props `matches`:
+// the next read of each asks the server again.
+export function clearAPIGetterCache<P extends APIPath>(
+  path: P,
+  matches?: (props: APIParams<P>) => boolean
+) {
+  const prefix = `${path}-`
+  for (const key of Object.keys(promiseCache)) {
+    if (!key.startsWith(prefix)) continue
+    if (matches) {
+      let props: APIParams<P> | undefined
+      try {
+        props = JSON.parse(key.slice(prefix.length))
+      } catch {
+        props = undefined
+      }
+      if (!props || !matches(props)) continue
+    }
+    delete promiseCache[key]
+  }
+}
+
 // Prepopulate cache with data, e.g. from static props
 export function prepopulateCache<P extends APIPath>(
   path: P,
@@ -59,7 +81,8 @@ export const useAPIGetterWithCall = <P extends APIPath>(
 
     let promise = promiseCache[key] as Promise<APIResponse<P>> | undefined
     if (!promise) {
-      promise = apiCall(path, props)
+      // A fresh copy for each call, whatever the call does with it.
+      promise = apiCall(path, { ...props })
       promiseCache[key] = promise
     }
 

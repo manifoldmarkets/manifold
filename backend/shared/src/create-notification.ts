@@ -1,3 +1,4 @@
+import { MANIFOLD_SPORTS_USER_IDS } from 'common/sports'
 import { Answer } from 'common/answer'
 import { Bet, LimitBet } from 'common/bet'
 import { ContractComment } from 'common/comment'
@@ -581,7 +582,11 @@ export const createBettingStreakExpiringNotification = async (
 }
 
 export const createStreakFreezeUsedNotification = async (
-  usersWithFreezeUsed: { id: string; streak: number; freezesRemaining: number }[],
+  usersWithFreezeUsed: {
+    id: string
+    streak: number
+    freezesRemaining: number
+  }[],
   pg: SupabaseDirectClient
 ) => {
   if (usersWithFreezeUsed.length === 0) return
@@ -626,7 +631,9 @@ export const createStreakFreezeUsedNotification = async (
       const freezeText =
         freezesRemaining === 0
           ? "You're out of streak freezes!"
-          : `${freezesRemaining} freeze${freezesRemaining === 1 ? '' : 's'} remaining.`
+          : `${freezesRemaining} freeze${
+              freezesRemaining === 1 ? '' : 's'
+            } remaining.`
       bulkPushNotifications.push([
         privateUser,
         notification,
@@ -847,7 +854,21 @@ export const createNewBettorNotification = async (
   )
 }
 
-export const createContractResolvedNotifications = async (
+export const createContractResolvedNotifications = (
+  ...args: Parameters<typeof sendContractResolvedNotifications>
+) => {
+  const [contract, resolver] = args
+  if (
+    'sportsPendingCorrection' in contract &&
+    contract.sportsPendingCorrection &&
+    contract.creatorId === resolver.id &&
+    MANIFOLD_SPORTS_USER_IDS.includes(resolver.id)
+  )
+    return Promise.resolve()
+  return sendContractResolvedNotifications(...args)
+}
+
+export const sendContractResolvedNotifications = async (
   contract: Contract,
   resolver: User,
   creator: User,
@@ -863,7 +884,8 @@ export const createContractResolvedNotifications = async (
     creatorPayout: number
     resolutionProbability?: number
     resolutions?: { [outcome: string]: number }
-  }
+  },
+  correctionNoticeId?: string
 ) => {
   const { token } = contract
   const bulkNotifications: Notification[] = []
@@ -917,7 +939,7 @@ export const createContractResolvedNotifications = async (
     reason: NotificationReason
   ): Notification => {
     return {
-      id: nanoid(6),
+      id: correctionNoticeId ?? nanoid(6),
       userId,
       reason,
       createdTime: Date.now(),
@@ -1026,7 +1048,13 @@ export const createContractResolvedNotifications = async (
     20
   )
   await createPushNotifications(bulkPushNotifications)
-  await bulkInsertNotifications(bulkNotifications, pg)
+  if (correctionNoticeId)
+    await mapAsync(
+      bulkNotifications,
+      (n) => insertNotificationToSupabase(n, pg),
+      20
+    )
+  else await bulkInsertNotifications(bulkNotifications, pg)
   const subjectResolution = toDisplayResolution(
     contract,
     outcome,

@@ -351,13 +351,7 @@ export default function AdminUserInfoPage() {
                 When you anonymize a user:
               </p>
               <ul className="list-inside list-disc space-y-1 text-sm text-amber-800">
-                <li>Randomize username and name (cannot be undone)</li>
-                <li>Delete avatar, bio, website</li>
-                <li>Delete Twitter, Discord handles</li>
-                <li>Delete Twitch info</li>
-                <li>
-                  Email/old_e_mail preserved (for recovery or manual deletion)
-                </li>
+                <AnonymizeEffects />
               </ul>
             </div>
           </div>
@@ -965,11 +959,7 @@ export default function AdminUserInfoPage() {
                 <br />
                 This will <strong>permanently</strong>:
                 <ul className="list-inside list-disc space-y-1">
-                  <li>Randomize username and name (cannot be undone)</li>
-                  <li>Delete avatar, bio, website</li>
-                  <li>Delete Twitter, Discord handles</li>
-                  <li>Delete Twitch info</li>
-                  <li>Preserve email/old_e_mail for potential recovery</li>
+                  <AnonymizeEffects />
                 </ul>
               </>
             }
@@ -992,6 +982,21 @@ const MATCH_REASON_LABELS: Record<MatchReason, string> = {
   referrer: 'matching referrer',
   referee: 'matching referee',
   managram: 'matching managram history',
+}
+
+function AnonymizeEffects() {
+  return (
+    <>
+      <li>Randomize username and name (cannot be undone)</li>
+      <li>Replace their old name on markets, comments, bets and positions</li>
+      <li>Delete avatar, bio, website</li>
+      <li>Delete Twitter, Discord handles</li>
+      <li>Delete Twitch info</li>
+      <li>
+        Delete their email from our database (Firebase login keeps its own)
+      </li>
+    </>
+  )
 }
 
 function formatRelatedAccountsSummary(

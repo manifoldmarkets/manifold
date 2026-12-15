@@ -45,6 +45,7 @@ import { NextMarketPrompt } from 'web/components/bet/next-market-prompt'
 import { AnswerBetTrackingLocationContext } from 'web/hooks/use-answer-bet-tracking-location'
 import { ContractSummaryStats } from 'web/components/contract/contract-summary-stats'
 import { ContractTabs } from 'web/components/contract/contract-tabs'
+import { SportsGameSummary } from 'web/components/contract/sports-game-summary'
 import { VisibilityIcon } from 'web/components/contract/contracts-table'
 import { DangerZone } from 'web/components/contract/danger-zone'
 import { EditableQuestionTitle } from 'web/components/contract/editable-question-title'
@@ -439,6 +440,7 @@ export function ContractPageContent(props: ContractParams) {
                   isCashContract={isCashContract}
                 />
               </Row>
+              <SportsGameSummary contract={liveContract} />
               <Col className="gap-2">
                 <AnswerBetTrackingLocationContext.Provider value="contract page answer">
                   <ContractOverview

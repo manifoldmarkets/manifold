@@ -1,22 +1,24 @@
+import { isSportsBdlEnabled } from 'common/bdl/rollout'
 import { useEffect, useMemo, useRef, useState } from 'react'
+import type { BdlLeagueKey } from 'common/bdl/leagues'
 import { useApiSubscription } from 'client-common/hooks/use-api-subscription'
 import { useEvent } from 'client-common/hooks/use-event'
 import { usePersistentInMemoryState } from 'client-common/hooks/use-persistent-in-memory-state'
 import { SPORTS_SCHEDULE_PAGE_SIZE as SCHEDULE_PAGE_SIZE } from 'common/sports-game-feed'
-import {
-  AnySportKey,
-  LIVE_STATUSES,
-  SportsScheduleResponse,
-} from 'common/sports-schedule'
+import { AnySportKey, SportsScheduleResponse } from 'common/sports-schedule'
 import {
   adoptedGames,
   appendPage,
-  feedFromResponse,
   pruneLiveForPage,
-  refreshLimit,
+  refreshLoadedFeed,
   ScheduleFeed,
 } from 'common/sports-schedule-feed'
-import { applySportsLive, LiveGameState } from 'common/sports-schedule-live'
+import {
+  applySportsLive,
+  decodeSportsScoreTick,
+  newerSportsScoreTick,
+  LiveGameState,
+} from 'common/sports-schedule-live'
 import { HOUR_MS } from 'common/util/time'
 import { useIsPageVisible } from 'web/hooks/use-page-visible'
 import { api } from 'web/lib/api/api'
@@ -28,10 +30,13 @@ const ACTIVE_REFRESH_MS = 2 * 60_000
 /** …and while nothing is: still needed to pick up kickoffs, closes and new markets. */
 const IDLE_REFRESH_MS = 5 * 60_000
 
-/** What the sport rail shows: the same in every response, whatever the sport. */
+/**
+ * What the sport and league rails show: the same in every response, whatever
+ * the sport.
+ */
 export type SportsRailData = Pick<
   SportsScheduleResponse,
-  'sports' | 'counts' | 'liveCount'
+  'sports' | 'counts' | 'liveCount' | 'railLeagues'
 >
 
 /**
@@ -48,13 +53,15 @@ export function useSportsSchedule(
   sport: AnySportKey | 'all',
   enabled = true,
   /** A topic under Sports (SportsSubtopic.id): only its games and markets. */
-  topic?: string
+  topic?: string,
+  league?: BdlLeagueKey
 ) {
   // Everything loaded for this sport or topic (see ScheduleFeed), kept in
   // memory per page so switching back is instant. Tagged with what it's for:
   // the sport page stays mounted when the URL moves to another sport, and the
   // stored value for the new one only arrives after a render.
-  const view = topic ? `${sport}/${topic}` : sport
+  const scope = topic ? `${sport}/${topic}` : sport
+  const view = league ? `${scope}?league=${encodeURIComponent(league)}` : scope
   const [stored, setStored] = usePersistentInMemoryState<
     (ScheduleFeed & { sport: string }) | undefined
   >(undefined, `sports-feed-${view}`)
@@ -71,71 +78,94 @@ export function useSportsSchedule(
   // dropped rather than mixed in.
   const generation = useRef(0)
 
-  // Re-reads every page loaded so far in one request, so the games and the
-  // cursor come from the same read (see feedFromResponse).
+  const refreshing = useRef(false)
   const refresh = useEvent(async () => {
     if (!enabled) return
     const gen = ++generation.current
+    refreshing.current = true
     setLoading(true)
     try {
-      const response = await api('sports-schedule', {
-        sport,
-        topic,
-        limit: refreshLimit(
-          feedRef.current,
-          SCHEDULE_PAGE_SIZE,
-          MAX_SCHEDULE_LIMIT
-        ),
-      })
-      if (gen !== generation.current) return
-      // HTTP/client caches preserve the server's snapshot time. Request-start
-      // time in the browser says nothing about how fresh that response is.
-      setLive((prev) => pruneLiveForPage(prev, response))
-      setStored({ ...feedFromResponse(response), sport: view })
+      const result = await refreshLoadedFeed(
+        feedRef.current,
+        SCHEDULE_PAGE_SIZE,
+        MAX_SCHEDULE_LIMIT,
+        (limit, cursor) =>
+          api('sports-schedule', { sport, topic, limit, cursor, league }),
+        () => gen === generation.current,
+        isSportsBdlEnabled()
+      )
+      if (!result || gen !== generation.current) return
+      setLive((prev) => result.pages.reduce(pruneLiveForPage, prev))
+      setStored({ ...result.feed, sport: view })
     } catch (e) {
       console.error('Failed to load the sports schedule', e)
     } finally {
-      if (gen === generation.current) setLoading(false)
+      if (gen === generation.current) {
+        refreshing.current = false
+        setLoading(false)
+      }
     }
   })
 
   useEffect(() => {
     if (enabled) refresh()
+    return () => {
+      generation.current++
+      refreshing.current = false
+    }
   }, [view, enabled])
 
-  const loadingMore = useRef(false)
-  const loadMore = useEvent(async () => {
+  // The next-page read under way, and the generation it's for. Everyone who
+  // asks in that generation shares it, so a scroll marker that remounts gets
+  // the read's real answer. A read from before a refresh is dropped when it
+  // lands (below), so it doesn't hold up the next.
+  type PageRead = { gen: number; read?: Promise<boolean> }
+  const loadingMore = useRef<PageRead | undefined>(undefined)
+  const loadMore = useEvent((): Promise<boolean> => {
     const current = feedRef.current
     const cursor = current?.cursor
-    if (!current || !cursor || loadingMore.current) return false
-    loadingMore.current = true
     const gen = generation.current
-    try {
-      const page = await api('sports-schedule', {
-        sport,
-        topic,
-        limit: SCHEDULE_PAGE_SIZE,
-        cursor,
-      })
-      const latest = feedRef.current
-      const next =
-        gen === generation.current && latest
-          ? appendPage(latest, cursor, page)
-          : undefined
-      // A refresh replaced the pages meanwhile: say there's more, so the
-      // feed asks again from the refreshed cursor.
-      if (!next || !latest) return !!feedRef.current?.cursor
-      // Only the games the feed took from the page: see pruneLiveForPage.
-      const adopted = adoptedGames(latest, page)
-      setLive((prev) => pruneLiveForPage(prev, adopted))
-      setStored({ ...next, sport: view })
-      return !!next.cursor
-    } catch (e) {
-      console.error('Failed to load more sports games', e)
-      return false
-    } finally {
-      loadingMore.current = false
-    }
+    if (!current || !cursor) return Promise.resolve(false)
+    const pending = loadingMore.current
+    if (pending?.gen === gen && pending.read) return pending.read
+    // A refresh is re-reading the feed and its cursor. There's more, but not
+    // until it's done: the caller asks again (the scroll marker on its timer;
+    // useLoadPastBlocked when the refresh ends).
+    if (isSportsBdlEnabled() && refreshing.current) return Promise.resolve(true)
+    const mine: PageRead = { gen }
+    loadingMore.current = mine
+    mine.read = (async () => {
+      try {
+        const page = await api('sports-schedule', {
+          sport,
+          topic,
+          league,
+          limit: SCHEDULE_PAGE_SIZE,
+          cursor,
+        })
+        const latest = feedRef.current
+        const next =
+          gen === generation.current && latest
+            ? appendPage(latest, cursor, page)
+            : undefined
+        // A refresh replaced the pages meanwhile: say there's more, so the
+        // feed asks again from the refreshed cursor.
+        if (!next || !latest) return !!feedRef.current?.cursor
+        // Only the games the feed took from the page: see pruneLiveForPage.
+        const adopted = adoptedGames(latest, page)
+        setLive((prev) => pruneLiveForPage(prev, adopted))
+        setStored({ ...next, sport: view })
+        return !!next.cursor
+      } catch (e) {
+        console.error('Failed to load more sports games', e)
+        // A read a refresh has overtaken says nothing about the feed now: as
+        // above, there's more if the refreshed feed has a cursor.
+        return gen === generation.current ? false : !!feedRef.current?.cursor
+      } finally {
+        if (loadingMore.current === mine) loadingMore.current = undefined
+      }
+    })()
+    return mine.read
   })
 
   // The rail's sports, counts and live count cover every sport, whichever one
@@ -152,6 +182,7 @@ export function useSportsSchedule(
       sports: response.sports,
       counts: response.counts,
       liveCount: response.liveCount,
+      railLeagues: response.railLeagues,
     })
   }, [response])
   const rail: SportsRailData | undefined = response
@@ -159,6 +190,7 @@ export function useSportsSchedule(
         sports: response.sports,
         counts: response.counts,
         liveCount: response.liveCount,
+        railLeagues: response.railLeagues,
       }
     : lastRail
 
@@ -174,10 +206,18 @@ export function useSportsSchedule(
       // The poller only broadcasts around kickoff, so the topic is idle until
       // then; subscribing early means the first in-play tick flips the row to
       // live without waiting for a refetch. Community games have no feed.
-      if (g.kickoffKnown) out.push(`contract/${g.id}/sports-live`)
+      if (g.kickoffKnown || (isSportsBdlEnabled() && g.sportsLeagueKey))
+        out.push(`contract/${g.id}/sports-live`)
     }
     return out
-  }, [games.map((g) => `${g.id}:${g.status}`).join(',')])
+  }, [
+    games
+      .map(
+        (g) =>
+          `${g.id}:${g.status}:${g.kickoffKnown}:${g.sportsLeagueKey ?? ''}`
+      )
+      .join(','),
+  ])
 
   useApiSubscription({
     topics,
@@ -202,37 +242,21 @@ export function useSportsSchedule(
           return { ...prev, [id]: { ...prev[id], probs } }
         })
       } else if (topic.endsWith('/sports-live')) {
-        const status = data.sportsLiveStatus as string | undefined
-        const scoreTime = data.sportsLiveUpdatedTime as number | undefined
-        if (!status || scoreTime == null || !Number.isFinite(scoreTime)) return
-        const liveScore =
-          status && LIVE_STATUSES.has(status)
-            ? {
-                home: (data.sportsHomeScore as number | null) ?? null,
-                away: (data.sportsAwayScore as number | null) ?? null,
-                minute: (data.sportsLiveMinute as string | null) ?? null,
-                status,
-              }
-            : null
-        setLive((prev) =>
-          (prev[id]?.liveScore?.at ?? 0) > scoreTime
+        const tick = decodeSportsScoreTick(data, isSportsBdlEnabled())
+        if (!tick) return
+        setLive((prev) => {
+          const liveScore = newerSportsScoreTick(
+            prev[id]?.liveScore,
+            tick,
+            isSportsBdlEnabled()
+          )
+          return liveScore === prev[id]?.liveScore
             ? prev
             : {
                 ...prev,
-                [id]: {
-                  ...prev[id],
-                  liveScore: {
-                    value: liveScore,
-                    at: scoreTime,
-                    status,
-                    scoreUpdatedTime:
-                      typeof data.sportsScoreUpdatedTime === 'number'
-                        ? data.sportsScoreUpdatedTime
-                        : null,
-                  },
-                },
+                [id]: { ...prev[id], liveScore },
               }
-        )
+        })
       }
     },
   })
@@ -257,7 +281,12 @@ export function useSportsSchedule(
     return {
       ...feed.response,
       games: feed.games.map((g) =>
-        applySportsLive(g, live[g.id], feed.snapshotTimes[g.id])
+        applySportsLive(
+          g,
+          live[g.id],
+          feed.snapshotTimes[g.id],
+          isSportsBdlEnabled()
+        )
       ),
       nextCursor: feed.cursor,
     }
@@ -267,6 +296,8 @@ export function useSportsSchedule(
     schedule: merged,
     rail,
     loading: loading && !feed,
+    /** A read of the feed is in flight: the first, or a refresh (loadMore waits for it). */
+    refreshing: loading,
     refresh,
     loadMore,
     hasMore: !!feed?.cursor,

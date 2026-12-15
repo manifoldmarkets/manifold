@@ -32,6 +32,9 @@ export function FeedLiquidity(props: {
   const user = useUser()
   const isSelf = user?.id === userId
 
+  // A row of amount 0 only moves LP shares: nobody added or got back mana.
+  if (liquidity.amount === 0) return null
+
   return (
     <Row className={clsx('items-stretch gap-2', className)}>
       {isSelf ? (

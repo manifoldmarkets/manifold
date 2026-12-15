@@ -9,14 +9,28 @@
  * separate registry to keep in sync.
  */
 
-import { groupBy, uniq } from 'lodash'
+import { groupBy, isEqual, uniq } from 'lodash'
 import { SupabaseDirectClient } from 'shared/supabase/init'
-import { contractColumnsToSelect, getUser, isProd, log } from 'shared/utils'
+import {
+  contractColumnsToSelect,
+  getUser,
+  isProd,
+  LOCAL_ONLY,
+  log,
+} from 'shared/utils'
 import { anythingToRichText } from 'shared/tiptap'
 import { convertAnswer, convertContract } from 'common/supabase/contracts'
 import { resolveMarketHelper } from 'shared/resolve-market-helpers'
 import { scoreUpdatedTime } from 'common/sports-score-freshness'
 import { publishSportsLiveScore } from 'shared/publish-sports-live-score'
+import { updateSportsScore } from './update-sports-score'
+import {
+  createFailureTracker,
+  DIGEST_TAG,
+  isProviderAuthFailure,
+  isSerializationFailure,
+  retrySerializationFailures,
+} from './ops-alerts'
 import {
   createSportsContract,
   ensureOfficialGroup,
@@ -26,7 +40,12 @@ import {
 } from 'shared/sports-markets'
 import { getScores, getUpcomingOdds } from 'shared/the-odds-api-client'
 import { manifoldSportsUserId, MANIFOLD_SPORTS_USER_IDS } from 'common/sports'
-import { getCompetitionSwitches } from 'shared/supabase/sports-competition-switches'
+import { getCreationSwitches } from 'shared/supabase/sports-competition-switches'
+import { isMajorOddsEvent } from './bdl/major-moneyline-identity'
+import { UnidentifiedSportsMoneyline } from './sports-market-dedupe'
+import { moneylineLeagueForOdds } from 'common/bdl/major-leagues'
+import { isSportsBdlEnabled } from 'common/bdl/rollout'
+import { SPORTS_CREATION_BUDGET_LOCK_SQL } from 'shared/bdl/major-settings'
 import { getScorePollingSettings } from 'shared/supabase/sports-score-polling'
 import { LEGACY_OFFICIAL_SUFFIX } from 'common/sports-league-label'
 import {
@@ -59,11 +78,29 @@ import {
 import { sportTagIds } from 'common/sports-schedule'
 import {
   CPMMMultiContract,
+  isMultiCpmm,
   MarketContract,
   MULTI_CPMM_MECHANISMS_SQL,
 } from 'common/contract'
 import { User } from 'common/user'
 import { HOUR_MS, MINUTE_MS, sleep } from 'common/util/time'
+import { ENV } from 'common/envs/constants'
+import {
+  getCommittedLiquidityWithdrawalSwitches,
+  LiquidityWithdrawalSwitches,
+} from 'common/liquidity-withdrawal'
+import {
+  ANTE_RESERVE,
+  chooseKickoffAnte,
+  getKickoffMaxMode,
+  KickoffMode,
+} from 'common/sports-kickoff-liquidity'
+import {
+  getKickoffCreationPolicy,
+  readKickoffCreationPolicyLocked,
+} from 'shared/sports-kickoff-liquidity'
+
+class OddsCutoverHold extends Error {}
 
 const ROLLING_WINDOW_DAYS = 14
 /** The most the Odds API will look back for completed games. */
@@ -78,6 +115,12 @@ const LIQUIDITY_TIER = 1000
 export const MAX_NEW_MARKETS_PER_RUN = 25
 /** An unresolved game this long after close gets an error log. */
 const ATTENTION_AFTER_MS = 3 * HOUR_MS
+// A market whose writes keep losing serialization races or deadlocks (after
+// the in-run retries) emails once it has kept failing for 15 minutes.
+const settlementFailures = createFailureTracker({
+  label: '[sports-odds-resolve] settlement of',
+  afterMs: 15 * MINUTE_MS,
+})
 /**
  * A game kicking off sooner than this isn't created: a pregame line that
  * close to kickoff isn't worth opening, and the margin covers the time a run
@@ -139,8 +182,16 @@ export async function createOddsMarketsForCompetition(
      * minute's wait on a throttled provider.
      */
     retryDelaysMs?: number[]
+    /**
+     * The kickoff liquidity job's cap and the build's liquidity code
+     * switches, which choose a game's ante: the code's own unless given.
+     */
+    kickoff?: { cap?: KickoffMode; switches?: LiquidityWithdrawalSwitches }
   } = {}
 ): Promise<OddsCreateResult> {
+  const kickoffCap = opts.kickoff?.cap ?? getKickoffMaxMode(ENV, LOCAL_ONLY)
+  const kickoffSwitches =
+    opts.kickoff?.switches ?? getCommittedLiquidityWithdrawalSwitches()
   const phases = calendarEntriesFor(competitionId)
   const entry = phases[0]
   if (!entry) throw new Error(`No sports calendar entry for ${competitionId}`)
@@ -149,6 +200,8 @@ export async function createOddsMarketsForCompetition(
       `${competitionId} has no Odds API sport key; create by hand`
     )
   }
+  const league = moneylineLeagueForOdds(entry.sport, entry.oddsKey)
+  const guardMajor = isSportsBdlEnabled() && !!league
   const switches = opts.switches ?? {}
   // Every phase a market could have been made in: a market that exists is
   // re-synced to the provider's kickoff even after its phase is switched off,
@@ -204,10 +257,17 @@ export async function createOddsMarketsForCompetition(
     try {
       const params = buildOddsMarketParams(event, entry)
       question = params.question
+      if (
+        guardMajor &&
+        (event.sport_key !== entry.oddsKey ||
+          !isMajorOddsEvent(params.sportsEventId))
+      )
+        throw new OddsCutoverHold('Unverified Odds moneyline event identity')
       const existing = await findSportsMoneyline(pg, params.sportsEventId)
       if (existing) {
         const moved = await resyncKickoff(pg, existing.id, params, {
           dryRun: opts.dryRun,
+          guardMajor,
           titleFor: (start) =>
             buildOddsMarketParams({ ...event, commence_time: start }, entry)
               .question,
@@ -278,6 +338,23 @@ export async function createOddsMarketsForCompetition(
         continue
       }
       planned++
+      // The ante: the competition's auto-add ante (Ṁ2,000 unless set) when
+      // auto-add is on, the game's kickoff liquidity mode is live, the line
+      // is good and both liquidity code switches are on, and the funding
+      // account stays above its reserve (checked under its lock when the
+      // ante is paid); the tier's otherwise.
+      const kickoffPolicy = await getKickoffCreationPolicy(
+        pg,
+        { cap: kickoffCap },
+        { competitionId, kickoffTime: start }
+      )
+      const anteChoice = chooseKickoffAnte({
+        mode: kickoffPolicy.mode,
+        autoAdd: kickoffPolicy.autoAdd,
+        bookCount: params.openingBookCount,
+        switches: kickoffSwitches,
+      })
+      const addAnte = kickoffPolicy.addAnte
       if (opts.dryRun) {
         result.log.push({
           eventId: event.id,
@@ -285,7 +362,9 @@ export async function createOddsMarketsForCompetition(
           status: 'dry-run',
           reason: `would open at ${params.answers
             .map((a, i) => `${a} ${Math.round(answerProbs[i])}%`)
-            .join(', ')}`,
+            .join(', ')}${
+            anteChoice.fund ? `, with Ṁ${addAnte} (${anteChoice.reason})` : ''
+          }`,
         })
         continue
       }
@@ -305,6 +384,12 @@ export async function createOddsMarketsForCompetition(
           ...sportTagIds(SPORT_ID_TO_SPORT_KEY[entry.sport]),
         ])
       }
+      const atKickoff = isSportsBdlEnabled()
+        ? calendarEntriesOverlapping(start, start)
+        : []
+      const competing = atKickoff.filter(
+        (p) => p.provider === 'bdl' && p.bdlLeagueKey === league
+      )
       const contract = await createSportsContract(
         pg,
         creator,
@@ -326,23 +411,85 @@ export async function createOddsMarketsForCompetition(
           sportsHomeTeam: params.sportsHomeTeam,
           sportsAwayTeam: params.sportsAwayTeam,
           sportsMarketType: params.sportsMarketType,
+          openingBookCount: params.openingBookCount,
+          sportsCompetitionId: competitionId,
           groupIds,
         },
-        { deduplicateMoneyline: true, minLeadMs: MIN_CREATE_LEAD_MS }
+        {
+          deduplicateMoneyline: true,
+          minLeadMs: MIN_CREATE_LEAD_MS,
+          checkOddsCutover: guardMajor
+            ? async (tx) => {
+                const latest = await getCreationSwitches(tx)
+                if (competing.some((p) => autoCreates(p, latest)))
+                  throw new OddsCutoverHold(
+                    'BDL creation is enabled for this game'
+                  )
+                if (
+                  !atKickoff.some(
+                    (p) =>
+                      p.competitionId === competitionId &&
+                      p.oddsKey === entry.oddsKey &&
+                      autoCreates(p, latest)
+                  ) ||
+                  atKickoff.some(
+                    (p) =>
+                      p.oddsKey === entry.oddsKey && !autoCreates(p, latest)
+                  )
+                )
+                  throw new OddsCutoverHold(
+                    'Odds creation was switched off before the game was created'
+                  )
+              }
+            : undefined,
+          ...(anteChoice.fund
+            ? {
+                fundedAnte: {
+                  amount: addAnte,
+                  reserve: ANTE_RESERVE,
+                  // Asked again under the funding lock: the switch, auto-add
+                  // or its ante may have changed since they were read above.
+                  authorize: async (tx) => {
+                    const locked = await readKickoffCreationPolicyLocked(
+                      tx,
+                      { cap: kickoffCap },
+                      { competitionId, kickoffTime: start }
+                    )
+                    const again = chooseKickoffAnte({
+                      mode: locked.mode,
+                      autoAdd: locked.autoAdd,
+                      bookCount: params.openingBookCount,
+                      switches: kickoffSwitches,
+                    })
+                    if (again.fund && locked.addAnte !== addAnte)
+                      return {
+                        ok: false,
+                        reason: `the auto-add ante changed to Ṁ${locked.addAnte}`,
+                      }
+                    return { ok: again.fund, reason: again.reason }
+                  },
+                },
+              }
+            : {}),
+        }
       )
       result.created++
       result.log.push({
         eventId: event.id,
         question: params.question,
         status: 'created',
-        reason: contract.id,
+        reason: `${contract.id} (Ṁ${
+          (contract as CPMMMultiContract).totalLiquidity
+        })`,
       })
     } catch (e) {
       // Both are expected races, not failures: another run made the market,
       // or the game kicked off while this one was getting to it.
       const skipped =
         e instanceof SportsMarketAlreadyExistsError ||
-        e instanceof SportsGameStartedError
+        e instanceof SportsGameStartedError ||
+        e instanceof UnidentifiedSportsMoneyline ||
+        e instanceof OddsCutoverHold
       if (skipped) result.skipped++
       else result.errors++
       result.log.push({
@@ -367,6 +514,7 @@ async function resyncKickoff(
   params: OddsMarketParams,
   opts: {
     dryRun?: boolean
+    guardMajor: boolean
     /** The title the pipeline gives this game at a given kickoff. */
     titleFor: (start: string) => string
   }
@@ -394,18 +542,27 @@ async function resyncKickoff(
       row.question === pipelineTitle + LEGACY_OFFICIAL_SUFFIX) &&
     params.question !== row.question
   if (!opts.dryRun) {
-    await pg.none(
-      `update contracts set data = data || $1::jsonb
-       where id = $2 and resolution is null`,
-      [
-        JSON.stringify({
-          sportsStartTimestamp: params.sportsStartTimestamp,
-          closeTime: params.closeTime,
-          ...(retitle ? { question: params.question } : {}),
-        }),
-        contractId,
-      ]
-    )
+    const update =
+      'update contracts set data = data || $1::jsonb where id = $2 and resolution is null'
+    const patch = JSON.stringify({
+      sportsStartTimestamp: params.sportsStartTimestamp,
+      closeTime: params.closeTime,
+      ...(retitle ? { question: params.question } : {}),
+    })
+    if (opts.guardMajor) {
+      // Serialize only changed, real major kickoffs with the opposite provider's funding decision.
+      const updated = await pg.tx(async (tx) => {
+        await tx.one(SPORTS_CREATION_BUDGET_LOCK_SQL)
+        return tx.oneOrNone(
+          update +
+            " and data->>'sportsStartTimestamp' is not distinct from $3 and data->>'sportsEventId' = $4 returning id",
+          [patch, contractId, row.start, params.sportsEventId]
+        )
+      })
+      if (!updated) return false
+    } else {
+      await pg.none(update, [patch, contractId])
+    }
     log(
       `[sports-odds-create] ${contractId}: kickoff moved from ${row.start} to ${params.sportsStartTimestamp}`
     )
@@ -441,7 +598,7 @@ export async function createOddsMarketsForActiveCalendar(
   // create games an admin switched off.
   let switches: CompetitionSwitches
   try {
-    switches = await getCompetitionSwitches(pg)
+    switches = await getCreationSwitches(pg)
   } catch (e) {
     log.error(
       `[sports-odds-create] couldn't read the switches, so this run creates nothing: ${e}`
@@ -709,9 +866,10 @@ export async function pollOddsScoresAndResolve(
     } catch (e) {
       if (!isCurrent()) return stats
       state.failures[sportKey] = (state.failures[sportKey] ?? 0) + 1
-      log(
-        `[sports-odds-resolve] scores for ${sportKey} failed (${state.failures[sportKey]} in a row): ${e}`
-      )
+      const line = `[sports-odds-resolve] scores for ${sportKey} failed (${state.failures[sportKey]} in a row): ${e}`
+      // A refused key or plan (401, 403) needs a person now.
+      if (isProviderAuthFailure(e)) log.error(line)
+      else log(line)
       stats.errors += games.length
       continue
     }
@@ -735,7 +893,9 @@ export async function pollOddsScoresAndResolve(
         scores = await getScores(sportKey, { finishedDays: LOOKBACK_DAYS })
       } catch (e) {
         if (!isCurrent()) return stats
-        log(`[sports-odds-resolve] finished games for ${sportKey} failed: ${e}`)
+        const line = `[sports-odds-resolve] finished games for ${sportKey} failed: ${e}`
+        if (isProviderAuthFailure(e)) log.error(line)
+        else log(line)
       }
     }
     if (!isCurrent()) return stats
@@ -770,6 +930,7 @@ export async function pollOddsScoresAndResolve(
           }
           resolved.add(id)
           stats.resolved++
+          settlementFailures.succeed(id)
         } else if (
           score.scores &&
           score.scores.length > 0 &&
@@ -788,6 +949,7 @@ export async function pollOddsScoresAndResolve(
             continue
           }
           stats.live++
+          settlementFailures.succeed(id)
         } else {
           stats.pending++
         }
@@ -841,18 +1003,37 @@ async function withGameReservation<T>(
       },
       mutate: async (mutation) => {
         try {
-          return await mutation()
+          // A serialization failure or deadlock rolled the work back: the
+          // score write is one guarded statement, and the resolution one
+          // serializable transaction that pays, notifies and broadcasts only
+          // after it commits. So it runs again at once, from a fresh read.
+          // Not once the resolution has committed: a post-commit step failed
+          // then, and a second resolution would only be refused.
+          return await retrySerializationFailures(mutation, {
+            canRetry: () =>
+              isCurrent() && details.stage !== 'resolution-post-commit',
+            onRetry: (error, attempt) =>
+              log.warn(
+                `[sports-odds-resolve] ${id}: serialization failure; run=${runId} stage=${
+                  details.stage
+                }. Trying again (try ${attempt + 1} of 3). ${error}`,
+                DIGEST_TAG
+              ),
+          })
         } catch (error) {
-          // Match the pool's warning severity for routine serialization retries.
+          // After the resolution committed, a failure is in a post-commit
+          // step that won't run again: it emails at once, below.
           if (
-            typeof error === 'object' &&
-            error !== null &&
-            'code' in error &&
-            error.code === '40001'
+            isSerializationFailure(error) &&
+            details.stage !== 'resolution-post-commit'
           ) {
-            log.warn(
+            settlementFailures.fail(
+              id,
               `[sports-odds-resolve] ${id}: serialization failure; run=${runId} stage=${details.stage}. Later ticks may retry. ${error}`
             )
+          } else if (error instanceof FinalChangedError) {
+            // Nothing was written: the next poll reads the final again.
+            log.warn(`[sports-odds-resolve] ${error.message}`, DIGEST_TAG)
           } else {
             log.error(
               `[sports-odds-resolve] ${id}: helper rejected; run=${runId} stage=${details.stage}. Later ticks may retry through guarded writes and transactional resolution; rejection does not prove rollback. ${error}`
@@ -908,25 +1089,12 @@ async function writeScorePatch(
   patch: Record<string, unknown>,
   run: ScoreGameRun
 ): Promise<boolean> {
-  const updatedTime = patch.sportsLiveUpdatedTime
-  if (typeof updatedTime !== 'number' || !Number.isFinite(updatedTime))
-    throw new Error('Score update time must be finite')
   run.setStage('score-connection')
   return run.mutate(() =>
     pg.task(async (task) => {
       if (!run.isCurrent()) return false
       run.setStage('score-write')
-      // PostgreSQL rechecks these predicates after a concurrent row update.
-      // An old statement that outlives its client cannot undo newer/final state.
-      const written = await task.oneOrNone<{ id: string }>(
-        `update contracts set data = data || $1::jsonb
-         where id = $2 and resolution is null
-           and not coalesce((data->>'isResolved')::boolean, false)
-           and coalesce((data->>'sportsLiveUpdatedTime')::numeric, 0) < $3::numeric
-         returning id`,
-        [JSON.stringify(patch), id, updatedTime]
-      )
-      return written !== null
+      return updateSportsScore(task, id, patch)
     })
   )
 }
@@ -1000,6 +1168,14 @@ async function finishGame(
     sportsLiveUpdatedTime: Date.now(),
     sportsScoreUpdatedTime: scoreUpdatedTime(score.last_update, Date.now()),
   }
+  // The final this run stores, and the only one it may pay from.
+  const observed: StoredFinal = {
+    eventId: d.sportsEventId,
+    sportKey: game.sportKey,
+    home,
+    away,
+    at: patch.sportsLiveUpdatedTime,
+  }
   if (!run.isCurrent()) return
   const written = await writeScorePatch(pg, contract.id, patch, run)
   if (!written || !run.isCurrent()) return
@@ -1026,13 +1202,84 @@ async function finishGame(
   if (!run.isCurrent()) return
   run.setStage('resolution-connection')
   await run.mutate(() =>
-    resolveMarketHelper(multi, creator, creator, args, (transactionState) => {
-      run.setStage(
-        transactionState === 'started'
-          ? 'resolution-transaction'
-          : 'resolution-post-commit'
-      )
-    })
+    resolveMarketHelper(
+      multi,
+      creator,
+      creator,
+      args,
+      (transactionState) => {
+        run.setStage(
+          transactionState === 'started'
+            ? 'resolution-transaction'
+            : 'resolution-post-commit'
+        )
+      },
+      // The winner was mapped from reads outside the transaction, and an
+      // in-run retry reuses it after a backoff. So each try derives it again
+      // from the row it has locked: the same event, still the final this run
+      // stored, and the answers as they are now. If any of it changed (a
+      // corrected final stored by another writer, a renamed answer), resolve
+      // nothing; the next poll reads the final again.
+      (locked) => {
+        if (!isEqual(lockedFinalResolution(locked, observed), args))
+          throw new FinalChangedError(contract.id)
+      }
+    )
   )
   return true
+}
+
+type StoredFinal = {
+  eventId: string
+  sportKey: string
+  home: number
+  away: number
+  // sportsLiveUpdatedTime of the write: updateSportsScore applies only newer
+  // ones, so a later observation always changes it.
+  at: number
+}
+
+class FinalChangedError extends Error {
+  constructor(contractId: string) {
+    super(
+      `${contractId}: the final or the answers changed since this run read them; resolving nothing, the next poll reads the final again`
+    )
+    this.name = 'FinalChangedError'
+  }
+}
+
+/**
+ * How a game resolves from the market's row as a resolution transaction has
+ * locked it, or null unless that row still holds the final this run stored:
+ * the same event, FINISHED, the same scores and the same observation time.
+ * The winner comes from those stored scores, never from the payload.
+ */
+export function lockedFinalResolution(
+  locked: MarketContract,
+  observed: StoredFinal
+) {
+  if (!isMultiCpmm(locked)) return null
+  const d = locked as unknown as Record<string, unknown>
+  const { sportsHomeScore: home, sportsAwayScore: away } = d
+  if (
+    d.sportsEventId !== observed.eventId ||
+    d.sportsLiveStatus !== 'FINISHED' ||
+    d.sportsLiveUpdatedTime !== observed.at ||
+    home !== observed.home ||
+    away !== observed.away ||
+    typeof home !== 'number' ||
+    typeof away !== 'number' ||
+    !Number.isFinite(home) ||
+    !Number.isFinite(away)
+  )
+    return null
+  const side = home > away ? 'home' : away > home ? 'away' : 'tie'
+  if (side === 'tie' && !canEndLevel(observed.sportKey)) return null
+  const team = (v: unknown) => (typeof v === 'string' ? v : undefined)
+  return gameResolution(
+    locked.answers,
+    side,
+    team(d.sportsHomeTeam),
+    team(d.sportsAwayTeam)
+  )
 }

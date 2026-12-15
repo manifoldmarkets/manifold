@@ -1,0 +1,28 @@
+{
+  "data": [
+    {
+      "game_id": 6031,
+      "season": 2025,
+      "date": "2026-03-19T01:00:00.000Z",
+      "round": 0,
+      "bracket_location": 2,
+      "status": "post",
+      "status_state": "final",
+      "status_detail": "Final",
+      "home_team": {
+        "id": 162,
+        "full_name": "Missouri State Bears",
+        "score": 85,
+        "winner": true,
+        "seed": "16"
+      },
+      "away_team": {
+        "id": 319,
+        "full_name": "Stephen F. Austin Ladyjacks",
+        "score": 75,
+        "winner": null,
+        "seed": "16"
+      }
+    }
+  ]
+}

@@ -14,6 +14,7 @@ import {
   SparklesIcon,
   StarIcon,
   SunIcon,
+  TrendingUpIcon,
 } from '@heroicons/react/outline'
 // import { PiTelevisionSimple } from 'react-icons/pi'
 import clsx from 'clsx'
@@ -28,11 +29,13 @@ import { AppRouterInstance } from 'next/dist/shared/lib/app-router-context.share
 import { usePathname, useRouter } from 'next/navigation'
 import { LuGem } from 'react-icons/lu'
 import { IoCompassOutline } from 'react-icons/io5'
+import { TbBallBasketball } from 'react-icons/tb'
 import { AppBadgesOrGetAppButton } from 'web/components/buttons/app-badges-or-get-app-button'
 import { CreateQuestionButton } from 'web/components/buttons/create-question-button'
 import { NotificationsIcon } from 'web/components/notifications-icon'
 import { useAdminOrMod } from 'web/hooks/use-admin'
 import { useAPIGetter } from 'web/hooks/use-api-getter'
+import { useJobsNewBadge } from 'web/hooks/use-jobs-new-badge'
 import { useTheme } from 'web/hooks/use-theme'
 import { useUser } from 'web/hooks/use-user'
 import { firebaseLogin, firebaseLogout } from 'web/lib/firebase/users'
@@ -166,6 +169,10 @@ export default function Sidebar(props: {
   const lastShopVisit = user?.lastShopVisitTime ?? user?.createdTime ?? 0
   const showShopNewBadge = !!user && NEWEST_SHOP_ITEM_TIME > lastShopVisit
 
+  // Jobs moves up from "More" with a NEW badge until this browser opens /jobs
+  // after the board changes (see use-jobs-new-badge.ts).
+  const showJobsNewBadge = useJobsNewBadge(currentPage)
+
   const { data: sweepstakesData } = useAPIGetter('get-sweepstakes', {})
   const prizeCloseTime = sweepstakesData?.sweepstakes?.closeTime
   const prizePoolLabel =
@@ -179,6 +186,7 @@ export default function Sidebar(props: {
         isLiveTV,
         isAdminOrMod: isAdminOrMod,
         showShopNewBadge,
+        showJobsNewBadge,
         prizePoolLabel,
       })
     : getDesktopNav(!!user, () => setIsModalOpen(true), {
@@ -186,6 +194,7 @@ export default function Sidebar(props: {
         isLiveTV,
         isAdminOrMod: isAdminOrMod,
         showShopNewBadge,
+        showJobsNewBadge,
       })
 
   const bottomNavOptions = bottomNav(
@@ -193,7 +202,8 @@ export default function Sidebar(props: {
     theme,
     toggleTheme,
     router,
-    isMobile
+    isMobile,
+    showJobsNewBadge
   )
 
   const createMarketButton = user && !user.isBannedFromPosting && (
@@ -214,7 +224,11 @@ export default function Sidebar(props: {
   return (
     <nav
       aria-label="Sidebar"
-      className={clsx('flex h-screen flex-col', className)}
+      className={clsx(
+        'flex h-screen flex-col',
+        isMobile && 'sidebar-scroll overscroll-contain',
+        className
+      )}
     >
       <ManifoldLogo className="pb-3 pt-6" />
 
@@ -225,7 +239,18 @@ export default function Sidebar(props: {
         isModalOpen={isModalOpen}
         setIsModalOpen={setIsModalOpen}
       />
-      <ul className="m-0 mb-4 flex list-none flex-col gap-1 p-0">
+      <ul
+        className={clsx(
+          'm-0 mb-4 flex list-none flex-col gap-1 p-0',
+          // On a short desktop screen the links scroll, so "More" (theme,
+          // sign out) stays on screen. The phone drawer scrolls as a whole.
+          // The 4px of padding, taken back by the negative margin, and the
+          // matching scroll padding keep a focus outline (2px, 2px out)
+          // inside the scroll box.
+          !isMobile &&
+            'sidebar-scroll -mx-1 -mt-1 min-h-0 scroll-p-1 overflow-y-auto overflow-x-hidden overscroll-contain p-1'
+        )}
+      >
         {navOptions.map((item) => (
           <li key={item.name}>
             {item.name === 'Shop' && isAprilFools() ? (
@@ -316,20 +341,52 @@ export default function Sidebar(props: {
   )
 }
 
+function NewBadge() {
+  return (
+    <span className="ml-2 rounded-full bg-amber-400 px-1.5 py-0.5 text-[10px] font-bold text-amber-900">
+      NEW
+    </span>
+  )
+}
+
+const jobsNavItem = (showNewBadge: boolean): NavItem => ({
+  name: 'Jobs',
+  href: '/jobs',
+  icon: BriefcaseIcon,
+  children: showNewBadge ? (
+    <>
+      Jobs
+      <NewBadge />
+    </>
+  ) : undefined,
+})
+
+// The hub pages, beside Browse in every nav. Sports, which the sidebar never
+// linked, is where new visitors go on to bet most often. Elections stays out
+// of the sidebar for now. /stats counts clicks on these by their event name
+// ('sidebar: Sports'), so a renamed item needs its new name added to
+// sidebarEvents in common/src/stat-surfaces.ts.
+const HUB_NAV_ITEMS: NavItem[] = [
+  { name: 'Sports', href: '/sports', icon: TbBallBasketball },
+  { name: 'Perps', href: '/perps', icon: TrendingUpIcon },
+]
+
 const getDesktopNav = (
   loggedIn: boolean,
   openDownloadApp: () => void,
   options: {
     isNewUser: boolean
     showShopNewBadge: boolean
+    showJobsNewBadge: boolean
     isLiveTV?: boolean
     isAdminOrMod: boolean
   }
 ) => {
-  const { isLiveTV } = options
+  const { isLiveTV, showJobsNewBadge } = options
   if (loggedIn)
     return buildArray(
       { name: 'Browse', href: '/home', icon: SearchIcon },
+      ...HUB_NAV_ITEMS,
       {
         name: 'Yap',
         href: '/yap',
@@ -347,6 +404,8 @@ const getDesktopNav = (
         icon: NotificationsIcon,
       },
       { name: 'Leagues', href: '/leagues', icon: TrophyIcon },
+      // Otherwise under "More" (see bottomNav).
+      showJobsNewBadge && jobsNavItem(true),
       // Show shop when enabled OR for admins (testing)
       (SPEND_MANA_ENABLED || options.isAdminOrMod) && {
         name: 'Shop',
@@ -356,9 +415,7 @@ const getDesktopNav = (
         children: options.showShopNewBadge ? (
           <>
             Shop
-            <span className="ml-2 rounded-full bg-amber-400 px-1.5 py-0.5 text-[10px] font-bold text-amber-900">
-              NEW
-            </span>
+            <NewBadge />
           </>
         ) : undefined,
       },
@@ -372,7 +429,9 @@ const getDesktopNav = (
 
   return buildArray(
     { name: 'Browse', href: '/', icon: SearchIcon },
+    ...HUB_NAV_ITEMS,
     { name: 'Predictle', href: '/predictle', icon: SparklesIcon },
+    showJobsNewBadge && jobsNavItem(true),
     { name: 'About', href: '/about', icon: QuestionMarkCircleIcon },
     { name: 'App', onClick: openDownloadApp, icon: DeviceMobileIcon }
   )
@@ -383,14 +442,22 @@ const getMobileNav = (
   options: {
     isNewUser: boolean
     showShopNewBadge: boolean
+    showJobsNewBadge: boolean
     isLiveTV?: boolean
     isAdminOrMod: boolean
     prizePoolLabel?: string
   }
 ) => {
-  const { isAdminOrMod, isLiveTV, showShopNewBadge, prizePoolLabel } = options
+  const {
+    isAdminOrMod,
+    isLiveTV,
+    showShopNewBadge,
+    showJobsNewBadge,
+    prizePoolLabel,
+  } = options
 
   return buildArray<NavItem>(
+    ...HUB_NAV_ITEMS,
     loggedIn && {
       name: 'Prize Drawing',
       href: '/prize',
@@ -407,7 +474,7 @@ const getMobileNav = (
     { name: 'Leagues', href: '/leagues', icon: TrophyIcon },
     { name: 'Explore', href: '/explore', icon: IoCompassOutline },
     { name: 'Forum', href: '/posts', icon: ChatIcon },
-    { name: 'Jobs', href: '/jobs', icon: BriefcaseIcon },
+    jobsNavItem(showJobsNewBadge),
     { name: 'Charity', href: '/charity', icon: HeartIcon },
     loggedIn && {
       name: 'Referrals',
@@ -434,9 +501,7 @@ const getMobileNav = (
       children: showShopNewBadge ? (
         <>
           Shop
-          <span className="ml-2 rounded-full bg-amber-400 px-1.5 py-0.5 text-[10px] font-bold text-amber-900">
-            NEW
-          </span>
+          <NewBadge />
         </>
       ) : undefined,
     }
@@ -448,7 +513,8 @@ const bottomNav = (
   theme: 'light' | 'dark' | 'auto',
   toggleTheme: () => void,
   router: AppRouterInstance,
-  isMobile: boolean | undefined
+  isMobile: boolean | undefined,
+  showJobsNewBadge: boolean
 ) =>
   buildArray<NavItem>(
     loggedIn &&
@@ -459,8 +525,10 @@ const bottomNav = (
       },
     loggedIn && !isMobile && { name: 'Forum', href: '/posts', icon: ChatIcon },
     // Jobs only belongs in the bottom section on desktop (behind "More"). On
-    // mobile it lives higher up in the main nav list (see getMobileNav).
-    !isMobile && { name: 'Jobs', href: '/jobs', icon: BriefcaseIcon },
+    // mobile it lives higher up in the main nav list (see getMobileNav). While
+    // it has a NEW badge, desktop shows it in the main list instead.
+    !isMobile &&
+      !showJobsNewBadge && { name: 'Jobs', href: '/jobs', icon: BriefcaseIcon },
     loggedIn &&
       !isMobile && {
         name: 'Referrals',

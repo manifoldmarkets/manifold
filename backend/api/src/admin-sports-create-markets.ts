@@ -2,7 +2,6 @@ import { APIError, APIHandler } from './helpers/endpoint'
 import { throwErrorIfNotAdmin } from 'shared/helpers/auth'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
 import { getPrivateUser, getUser } from 'shared/utils'
-import { PrivateUser } from 'common/user'
 import { ENV } from 'common/envs/constants'
 import { liquidityTiers } from 'common/tier'
 import {
@@ -103,7 +102,7 @@ export const adminSportsCreateMarkets: APIHandler<
       throw new APIError(500, `Private user ${creatorId} not found`)
     creatorAuth = {
       uid: creatorId,
-      creds: { kind: 'key', data: '', privateUser: privateUser as PrivateUser },
+      creds: { kind: 'key', data: '' },
     }
   }
 

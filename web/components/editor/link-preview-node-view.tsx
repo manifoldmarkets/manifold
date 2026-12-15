@@ -11,6 +11,7 @@ import {
   replaceUrlWithTitleLink,
 } from 'web/components/editor/insert-manifold-mention'
 import { isFaviconAllowed } from 'common/favicon-allowlist'
+import { toPageUrl } from 'web/components/editor/utils'
 
 // Title-replacement is only safe when we recognise the destination host —
 // otherwise an attacker could host a page with a misleading `<title>` and the
@@ -25,26 +26,19 @@ const isHostTrustedForTitleSwap = (url: string) => {
 
 const linkPreviewDismissed: { [key: string]: boolean } = {}
 export const LinkPreviewNodeView = (props: LinkPreviewProps) => {
-  const {
-    title,
-    image,
-    url,
-    description,
-    id,
-    hideCloseButton,
-    inputKey,
-    deleteNode,
-  } = props
+  const { title, image, url, description, hideCloseButton, inputKey } = props
+  const { deleteNode } = props
 
   const handleDelete = () => {
     deleteNode()
     linkPreviewDismissed[inputKey + url] = true
   }
+  // url and image are stored content. A card links to an http(s) page or a
+  // page on this site, or it is not shown. Its image is one of those, or none.
+  const href = toPageUrl(url)
+  if (!href) return null
   return (
-    <div
-      className="border-ink-300 not-prose relative w-full max-w-[25rem] overflow-hidden rounded-lg border"
-      key={id}
-    >
+    <div className="border-ink-300 not-prose relative w-full max-w-[25rem] overflow-hidden rounded-lg border">
       {!hideCloseButton && (
         <button
           className={
@@ -57,14 +51,13 @@ export const LinkPreviewNodeView = (props: LinkPreviewProps) => {
       )}
       <a
         className="block"
-        key={id}
-        href={url}
-        target={url.includes('manifold.markets') ? '_self' : '_blank'}
+        href={href}
+        target={href.includes('manifold.markets') ? '_self' : '_blank'}
         rel="noreferrer ugc"
       >
         <img
           className="m-0 h-[200px] w-full object-cover"
-          src={image}
+          src={toPageUrl(image)}
           alt=""
           height={200}
         />

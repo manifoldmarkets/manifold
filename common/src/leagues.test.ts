@@ -1,6 +1,21 @@
 import { Bet } from './bet'
 import { noFees } from './fees'
-import { excludeSelfTrades } from './leagues'
+import {
+  excludeSelfTrades,
+  FIRST_SEASON_WITH_PERP_PROFIT,
+  seasonCountsPerpProfit,
+} from './leagues'
+
+describe('seasonCountsPerpProfit', () => {
+  it('starts with the December 2026 season and never reaches back', () => {
+    expect(FIRST_SEASON_WITH_PERP_PROFIT).toBe(44)
+    expect(seasonCountsPerpProfit(FIRST_SEASON_WITH_PERP_PROFIT - 1)).toBe(
+      false
+    )
+    expect(seasonCountsPerpProfit(FIRST_SEASON_WITH_PERP_PROFIT)).toBe(true)
+    expect(seasonCountsPerpProfit(FIRST_SEASON_WITH_PERP_PROFIT + 1)).toBe(true)
+  })
+})
 
 describe('adjustBetsForSelfTrades', () => {
   const userId = 'user1'

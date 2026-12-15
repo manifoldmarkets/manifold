@@ -1,3 +1,4 @@
+import { createHash } from 'crypto'
 import { Expo, ExpoPushMessage } from 'expo-server-sdk'
 
 import { Notification } from 'common/notification'
@@ -5,6 +6,7 @@ import { PrivateUser } from 'common/user'
 import { getNotificationDestinationsForUser } from 'common/user-notification-preferences'
 import { log } from 'shared/utils'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
+import { createExpoClient } from './expo-client'
 import { updatePrivateUser } from './supabase/users'
 import { bulkInsert, FieldVal } from './supabase/utils'
 
@@ -12,11 +14,18 @@ type ExpoPushMessageWithNotification = ExpoPushMessage & {
   data: Notification
 }
 
+// Names a push token in a log line without the token itself: the logs and
+// the ops digest keep only a short hash of it.
+const tokenRef = (token: string | undefined) =>
+  token
+    ? `sha256:${createHash('sha256').update(token).digest('hex').slice(0, 8)}`
+    : '(none)'
+
 export const createPushNotifications = async (
   userAndNotification: [PrivateUser, Notification, string, string][]
 ) => {
   const pg = createSupabaseDirectClient()
-  const expo = new Expo()
+  const expo = createExpoClient()
   const messages: ExpoPushMessageWithNotification[] = []
 
   for (const [privateUser, notification, title, body] of userAndNotification) {
@@ -28,7 +37,10 @@ export const createPushNotifications = async (
 
     const pushToken = privateUser.pushToken
     if (!Expo.isExpoPushToken(pushToken)) {
-      log.error(`Push token ${pushToken} is not a valid Expo push token`)
+      log.error(
+        `Push token ${tokenRef(pushToken)} is not a valid Expo push token`,
+        { userId: privateUser.id }
+      )
       continue
     }
 
@@ -47,6 +59,8 @@ export const createPushNotifications = async (
   // came from. The previous code indexed into post-partition/post-filter arrays,
   // which misattributed tickets and could delete the wrong user's push token.
   let messageOffset = 0
+  // Pushes Expo accepted (ok tickets), returned for callers that report it.
+  let accepted = 0
   for (const chunk of chunks) {
     const tickets = await expo.sendPushNotificationsAsync(chunk)
 
@@ -62,6 +76,7 @@ export const createPushNotifications = async (
       tickets.map(async (ticket, i) => {
         const message = messages[messageOffset + i]
         if (ticket.status === 'ok') {
+          accepted++
           values.push({
             id: ticket.id,
             receipt_status: 'not-checked',
@@ -88,4 +103,5 @@ export const createPushNotifications = async (
 
     messageOffset += chunk.length
   }
+  return accepted
 }

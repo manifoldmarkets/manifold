@@ -2,6 +2,7 @@ import { format } from 'node:util'
 import { isError, pick, omit } from 'lodash'
 import { dim, red, yellow } from 'colors/safe'
 import { getMonitoringContext } from './context'
+import { countLogLine } from './log-counts'
 
 // mapping JS log levels (e.g. functions on console object) to GCP log levels
 const JS_TO_GCP_LEVELS = {
@@ -72,6 +73,13 @@ function writeLog(
     const contextData = getMonitoringContext()
     const message = format(toString(msg), ...(rest ?? []))
     const data = { ...(contextData ?? {}), ...(props ?? {}) }
+    // For the daily ops digest: every ERROR and digest-tagged WARNING. Its
+    // own guard, so counting can never stop the line being written.
+    try {
+      countLogLine(level, message, data)
+    } catch {
+      // ignore
+    }
     if (IS_GCP) {
       const severity = JS_TO_GCP_LEVELS[level]
       const output: LogDetails = {

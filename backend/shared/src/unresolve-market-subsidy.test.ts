@@ -87,6 +87,8 @@ jest.mock('shared/supabase/utils', () => ({
   FieldVal: {
     delete: () => () => 'delete',
     increment: (by: number) => Object.assign(() => 'increment', { by }),
+    incrementFromZero: (by: number) =>
+      Object.assign(() => 'incrementFromZero', { by }),
   },
 }))
 jest.mock('shared/txn/run-txn', () => ({
@@ -580,7 +582,7 @@ beforeEach(async () => {
     const next = { ...contract } as Record<string, unknown>
     for (const [key, value] of Object.entries(update)) {
       if (typeof value !== 'function') next[key] = value
-      // FieldVal.increment(by)
+      // FieldVal.increment(by) and FieldVal.incrementFromZero(by)
       else if ('by' in value)
         next[key] = ((next[key] as number) ?? 0) + (value.by as number)
       // FieldVal.delete()

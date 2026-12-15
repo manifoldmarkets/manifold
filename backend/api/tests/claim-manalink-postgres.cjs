@@ -69,6 +69,10 @@ const endpoint = {
   APIError,
   authEndpoint: (fn) => fn,
   validate: (schema, value) => schema.parse(value),
+  requireSignedInSession: (auth, action) => {
+    if (auth.creds?.kind !== 'jwt')
+      throw new APIError(403, `Sign in on the website to ${action}.`)
+  },
 }
 const deferred = () => {
   let resolve
@@ -196,7 +200,10 @@ function handlers({
     claim: (id, slug = 'synthetic-link') =>
       claimModule.claimmanalink({ body: { slug } }, { uid: id }),
     convert: (id) =>
-      conversionModule.convertCashToMana({ amount: 1 }, { uid: id }),
+      conversionModule.convertCashToMana(
+        { amount: 1 },
+        { uid: id, creds: { kind: 'jwt' } }
+      ),
     firstDone,
     continueConversion,
     secondRequested: () => secondRequested,

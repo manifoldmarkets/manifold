@@ -636,7 +636,7 @@ class Sim {
     )
     const pools = halving
       ? halvingSplit(before, other.id, id, answerCost)
-      : addAnswerToCpmmMulti2Pools(before, other.id, id, answerCost)
+      : addAnswerToCpmmMulti2Pools(before, other.id, id, answerCost).pools
     if (!pools) throw new Error('No room for the new answer')
     const withPool = (a: Answer): Answer => {
       const { pool, p } = pools[a.id]

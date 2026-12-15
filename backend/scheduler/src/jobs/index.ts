@@ -1,4 +1,5 @@
 import { compact } from 'lodash'
+import { isSportsBdlEnabled } from 'common/bdl/rollout'
 
 import { calculateUserTopicInterests } from 'shared/calculate-user-topic-interests'
 import { checkPushNotificationReceipts } from 'shared/check-push-receipts'
@@ -29,7 +30,7 @@ import { autoLeaguesCycle } from './auto-leagues-cycle'
 import { cleanOldNotifications } from './clean-old-notifications'
 import { denormalizeAnswers } from './denormalize-answers'
 import { drizzleLiquidity } from './drizzle-liquidity'
-import { createJob as createCronJob, JobContext } from './helpers'
+import { createJob as createCronJob, JobContext, JobOptions } from './helpers'
 import { pollPollResolutions } from './poll-poll-resolutions'
 import { processMembershipRenewals } from './process-membership-renewals'
 import { checkSubscriptionExpiry } from './check-subscription-expiry'
@@ -52,6 +53,7 @@ import {
   resetWeeklyQuestStatsInternal,
 } from './reset-quests-stats'
 import { resetWeeklyEmailsFlags } from './reset-weekly-emails-flags'
+import { resumeAnnouncementDeliveries } from './resume-announcement-deliveries'
 import { scoreContracts } from './score-contracts'
 import { sendMarketCloseEmails } from './send-market-close-emails'
 import { sendPrizeEndingSoonNotifications } from './send-prize-ending-soon-notifications'
@@ -76,12 +78,17 @@ import { updateFearGreed } from './update-fear-greed'
 import { resolveSportsMarkets } from './sports-resolve'
 import { createUpcomingSportsMarkets } from './sports-create-markets'
 import { pollSportsLiveScores } from './sports-live'
+import { createEsportsMarkets } from 'shared/bdl/create-esports-markets'
+import { createMajorSportsMarkets } from './sports-bdl-create'
 import { createOddsSportsMarkets } from './sports-odds-create'
 import { resolveOddsSportsMarkets } from './sports-odds-resolve'
+import { runSportsKickoffLiquidity } from './sports-kickoff-liquidity'
 import { createF1SportsMarkets } from './sports-f1-create'
 import { resolveF1SportsMarkets } from './sports-f1-resolve'
 import { updateSportsLeaderboards } from './update-sports-leaderboards'
 import { updateElectionLeaderboards } from './update-election-leaderboards'
+import { sendOpsDigest } from './send-ops-digest'
+import { isManaJob } from './mana-jobs'
 
 // Which subset of jobs this process runs. The 2s oracle tick (and the other
 // PERP jobs that apply funding and liquidations) must not share an event loop
@@ -100,6 +107,14 @@ const PERP_JOB_NAMES = new Set([
   'update-fear-greed',
 ])
 
+// Whether a job's first crash is an ERROR: a PERP job's unless the error is
+// a transient infra blip, and a mana job's (./mana-jobs.ts, main or perps)
+// whatever it is.
+const firstCrashOptions = (name: string): JobOptions => ({
+  alertOnFirstCrash: PERP_JOB_NAMES.has(name),
+  alertOnAnyFirstCrash: isManaJob(name),
+})
+
 export function getSchedulerJobSet(): SchedulerJobSet {
   const raw = process.env.SCHEDULER_JOBS ?? 'all'
   if (raw === 'all' || raw === 'main' || raw === 'perps') return raw
@@ -117,19 +132,29 @@ export function createJobs(jobSet: SchedulerJobSet) {
   validateOracleFeedPollPeriods()
 
   // Schedules are 6-field croner expressions (seconds first) evaluated in
-  // America/Los_Angeles (DEFAULT_OPTS in ./helpers.ts) — NOT UTC. A run that
-  // is still going when its next firing comes due is skipped ("protect").
+  // America/Los_Angeles (DEFAULT_OPTS in ./helpers.ts) — NOT UTC, unless the
+  // job passes its own timezone. A run that is still going when its next
+  // firing comes due is skipped ("protect").
   //
   // A job excluded from this set must never be constructed: a Cron starts
   // ticking the moment `new Cron` runs, so filtering the returned array
   // would leave excluded jobs live.
+  //
+  // A crash of a PERP job or of a mana job (./mana-jobs.ts) alerts on the
+  // first crash (they move money; a mana job's even on a transient error);
+  // any other job's alerts only if its next run crashes too (see
+  // ./helpers.ts).
   const createJob = (
     name: string,
     schedule: string | null,
-    fn: (ctx: JobContext) => Promise<void>
+    fn: (ctx: JobContext) => Promise<void>,
+    opts: JobOptions = {}
   ) =>
     jobSet === 'all' || PERP_JOB_NAMES.has(name) === (jobSet === 'perps')
-      ? createCronJob(name, schedule, fn)
+      ? createCronJob(name, schedule, fn, {
+          ...firstCrashOptions(name),
+          ...opts,
+        })
       : null
   const jobs = compact([
     createJob(
@@ -238,6 +263,11 @@ export function createJobs(jobSet: SchedulerJobSet) {
       'apply-pending-clarifications',
       '0 */5 * * * *', // every 5 minutes
       applyPendingClarifications
+    ),
+    createJob(
+      'resume-announcement-deliveries',
+      '30 */5 * * * *', // every 5 minutes
+      resumeAnnouncementDeliveries
     ),
     createJob(
       'update-perps',
@@ -504,6 +534,14 @@ export function createJobs(jobSet: SchedulerJobSet) {
       '0 0 7 * * *', // daily at 7:00 AM LA
       createUpcomingSportsMarkets
     ),
+    isSportsBdlEnabled() &&
+      createJob(
+        'sports-bdl-esports-create',
+        '0 15 * * * *',
+        createEsportsMarkets
+      ),
+    isSportsBdlEnabled() &&
+      createJob('sports-bdl-create', '0 11 * * * *', createMajorSportsMarkets),
     // The Odds API sports (NFL, college football, MLB, NBA, WNBA, EPL, MLS):
     // create the coming two weeks' game markets, twice a day. Lines for a
     // day's games are often posted only that morning, so one failed morning
@@ -530,6 +568,16 @@ export function createJobs(jobSet: SchedulerJobSet) {
       'sports-odds-resolve',
       '*/10 * * * * *', // every 10 seconds
       resolveOddsSportsMarkets
+    ),
+    // Kickoff liquidity for the game markets: withdraw the house's extra
+    // liquidity two minutes before each funded kickoff, checking the
+    // provider every 5 minutes from 30 minutes before it. Off the minute's
+    // crowd of jobs. Dry run on prod by the code's cap; nothing is funded
+    // while either liquidity code switch is off. Main instance, not perps.
+    createJob(
+      'sports-kickoff-liquidity',
+      '15 * * * * *', // every minute at :15
+      runSportsKickoffLiquidity
     ),
     // F1 from BALLDONTLIE: the coming two weeks' session markets for the F1
     // phases switched on in /admin/sports (all off by default)...
@@ -573,6 +621,15 @@ export function createJobs(jobSet: SchedulerJobSet) {
       'update-election-leaderboards',
       '0 47 * * * *', // hourly at :47
       updateElectionLeaderboards
+    ),
+    // The daily ops digest: every ERROR and digest WARNING from the API and
+    // both schedulers over the last day, emailed on prod (logged on dev).
+    // 20:30 UTC is 07:00 in Adelaide in summer (06:00 in winter).
+    createJob(
+      'send-ops-digest',
+      '0 30 20 * * *', // daily at 20:30 UTC
+      sendOpsDigest,
+      { timezone: 'Etc/UTC' }
     ),
   ])
   if (jobSet === 'perps' && jobs.length !== PERP_JOB_NAMES.size)
