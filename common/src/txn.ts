@@ -53,6 +53,8 @@ type AnyTxnType =
   | LikePurchase
   | ContractUndoOldResolutionPayout
   | ContractAnte
+  | AnswerHold
+  | AnswerRefund
   | AddSubsidy
   | RemoveSubsidy
   | ReclaimMana
@@ -601,6 +603,20 @@ type LikePurchase = {
   category: 'LIKE_PURCHASE'
   fromType: 'USER'
   toType: 'BANK'
+  token: 'M$'
+}
+
+type AnswerHold = {
+  category: 'ANSWER_HOLD'
+  fromType: 'USER'
+  toType: 'CONTRACT'
+  token: 'M$'
+}
+
+type AnswerRefund = {
+  category: 'ANSWER_REFUND'
+  fromType: 'CONTRACT'
+  toType: 'USER'
   token: 'M$'
 }
 

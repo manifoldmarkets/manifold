@@ -9,7 +9,7 @@ jest.mock('shared/monitoring/log', () => ({ log: quietLog() }))
 jest.mock('shared/utils', () => ({
   LOCAL_ONLY: true,
   log: quietLog(),
-  getContractSupabase: jest.fn(),
+  getContract: jest.fn(),
   getUser: jest.fn(),
 }))
 jest.mock('shared/supabase/init', () => ({
@@ -21,6 +21,7 @@ jest.mock('shared/helpers/fn-queue', () => ({
 }))
 jest.mock('api/helpers/rate-limit', () => ({
   onlyUsersWhoCanPerformAction: (_action: string, handler: unknown) => handler,
+  getActiveUserBans: jest.fn(),
 }))
 jest.mock('api/follow-contract', () => ({ followContractInternal: jest.fn() }))
 jest.mock('api/redeem-shares', () => ({
@@ -33,6 +34,10 @@ jest.mock('api/redeem-shares', () => ({
 jest.mock('shared/create-notification', () => ({
   createNewAnswerOnContractNotification: jest.fn(),
 }))
+jest.mock('shared/notifications/create-pending-answer-notifications', () => ({
+  createPendingAnswerReviewedNotification: jest.fn(),
+}))
+jest.mock('shared/txn/run-txn', () => ({ insertTxn: jest.fn() }))
 jest.mock('shared/helpers/user-contract-metrics', () => ({
   bulkUpdateContractMetricsQuery: jest.fn(() => 'select 1'),
   getContractMetrics: jest.fn(async () => []),
@@ -72,6 +77,7 @@ jest.mock('shared/supabase/users', () => ({
 jest.mock('shared/websockets/helpers', () => ({
   broadcastNewAnswer: jest.fn(),
   broadcastOrders: jest.fn(),
+  broadcastPendingAnswersChanged: jest.fn(),
   broadcastUpdatedAnswers: jest.fn(),
   broadcastUpdatedContract: jest.fn(),
   broadcastUpdatedMetrics: jest.fn(),
@@ -83,17 +89,19 @@ import { Answer } from 'common/answer'
 import { Bet, LimitBet } from 'common/bet'
 import { CPMMMultiContract } from 'common/contract'
 import { ContractMetric } from 'common/contract-metric'
-import { User } from 'common/user'
+import { User, UserBan } from 'common/user'
 import { AuthedUser } from 'api/helpers/endpoint'
 import {
   addAnswerRefusalMessage,
   createAnswerCPMM,
+  createApprovedAnswer,
 } from 'api/create-answer-cpmm'
 import {
   getUnfilledBets,
   getUnfilledBetsAndUserBalances,
   updateMakers,
 } from 'api/helpers/bets'
+import { getActiveUserBans } from 'api/helpers/rate-limit'
 import { redeemShares } from 'api/redeem-shares'
 import {
   getAnswersForContract,
@@ -101,12 +109,14 @@ import {
   updateAnswer,
   updateAnswers,
 } from 'shared/supabase/answers'
+import { createNewAnswerOnContractNotification } from 'shared/create-notification'
+import { createPendingAnswerReviewedNotification } from 'shared/notifications/create-pending-answer-notifications'
 import { cancelLimitOrders, insertBet } from 'shared/supabase/bets'
 import { updateContract } from 'shared/supabase/contracts'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
 import { broadcastUserUpdates, incrementBalance } from 'shared/supabase/users'
 import { getAnswerCostFromLiquidity } from 'common/tier'
-import { getContractSupabase, getUser } from 'shared/utils'
+import { getContract, getUser } from 'shared/utils'
 import {
   getNewAnswerLiquidityIssue,
   insertLiquidityAdjustments,
@@ -115,16 +125,17 @@ import { insertLiquidity } from 'shared/supabase/liquidity'
 import {
   broadcastNewAnswer,
   broadcastOrders,
+  broadcastPendingAnswersChanged,
   broadcastUpdatedAnswers,
   broadcastUpdatedContract,
   broadcastUpdatedMetrics,
   broadcastUpdatedUser,
 } from 'shared/websockets/helpers'
 
-const mocked = <T extends (...args: any[]) => any>(fn: T) =>
+const mocked = <T extends (...args: never[]) => unknown>(fn: T) =>
   fn as unknown as jest.MockedFunction<T>
 
-const callOrder = (fn: (...args: any[]) => any) =>
+const callOrder = (fn: (...args: never[]) => unknown) =>
   mocked(fn).mock.invocationCallOrder
 
 const answer = (
@@ -169,7 +180,7 @@ const order = (
   } as LimitBet)
 
 const user = { id: 'u1', balance: 1e6 } as User
-const auth = { uid: 'u1' } as AuthedUser
+const auth = { uid: 'u1', creds: { kind: 'jwt' } } as AuthedUser
 const req = {} as Request
 
 // Other at 1%, so every listed answer gives some of its price to the new
@@ -190,17 +201,33 @@ let txOptions: unknown[]
 // Results for the multi-statement writes, in order. The row-lock batch each
 // attempt opens with is answered without taking one.
 let multiWriteResults: unknown[][][]
-// The contract row each attempt reads under its lock.
-type LockedContract = {
-  mechanism: string
-  resolved?: boolean
-  closeTime?: number | null
-  totalLiquidity?: number | null
-}
+let contract: CPMMMultiContract
+let heldAmount: number | undefined
+let resolved: boolean
 const trans = {
-  one: jest.fn(
-    async (): Promise<LockedContract> => ({ mechanism: 'cpmm-multi-2' })
-  ),
+  one: jest.fn(async () => ({
+    closed: !!contract.closeTime && contract.closeTime <= Date.now(),
+  })),
+  oneOrNone: jest.fn(async (sql: string) => {
+    if (sql.includes('from contracts'))
+      return { creator_id: contract.creatorId, resolved }
+    if (sql.includes('system_trading_status')) return { status: true }
+    if (!heldAmount) return null
+    if (sql.includes('update pending_answers')) {
+      heldAmount = undefined
+      return { id: 7 }
+    }
+    return {
+      id: 7,
+      user_id: user.id,
+      contract_id: 'c1',
+      text: 'Held answer',
+      status: 'pending',
+      amount: heldAmount,
+      created_time: new Date(),
+      expires_time: new Date(Date.now() + 60000),
+    }
+  }),
   map: jest.fn(async () => []),
   none: jest.fn(),
   multi: jest.fn(
@@ -217,6 +244,7 @@ const trans = {
 // Every websocket message the handler can send, so broadcastsAtCommit counts
 // balance, metric and contract updates as well as answer and order ones.
 const broadcastCount = () =>
+  mocked(broadcastPendingAnswersChanged).mock.calls.length +
   mocked(broadcastNewAnswer).mock.calls.length +
   mocked(broadcastUpdatedAnswers).mock.calls.length +
   mocked(broadcastOrders).mock.calls.length +
@@ -234,7 +262,9 @@ beforeEach(() => {
   txOptions = []
   multiWriteResults = []
 
-  const contract = {
+  heldAmount = undefined
+  resolved = false
+  contract = {
     id: 'c1',
     mechanism: 'cpmm-multi-2',
     outcomeType: 'MULTIPLE_CHOICE',
@@ -246,18 +276,24 @@ beforeEach(() => {
     totalLiquidity: 1000,
     answers: initialAnswers(),
   } as unknown as CPMMMultiContract
-  mocked(getContractSupabase).mockResolvedValue(contract)
+  mocked(getContract).mockImplementation(async () => ({
+    ...contract,
+    answers: answers.map((a) => ({ ...a })),
+  }))
   mocked(getUser).mockResolvedValue(user)
+  mocked(getActiveUserBans).mockResolvedValue([])
 
   mocked(createSupabaseDirectClient).mockReturnValue({
     tx: async (opts: unknown, fn: (t: typeof trans) => Promise<unknown>) => {
       txOptions.push(opts)
       const before = answers.map((a) => ({ ...a }))
+      const heldBefore = heldAmount
       const result = await fn(trans)
       broadcastsAtCommit.push(broadcastCount())
       if (commitsToFail > 0) {
         commitsToFail--
         answers = before // rolled back
+        heldAmount = heldBefore
         throw Object.assign(
           new Error('could not serialize access due to concurrent update'),
           { code: '40001' }
@@ -265,7 +301,7 @@ beforeEach(() => {
       }
       return result
     },
-  } as any)
+  } as unknown as ReturnType<typeof createSupabaseDirectClient>)
 
   // Fresh objects each read, as rows from the database are.
   mocked(getAnswersForContract).mockImplementation(async () =>
@@ -310,7 +346,7 @@ beforeEach(() => {
   )
 })
 
-const committedResult = async <T>(fn: (...args: any[]) => Promise<T>) => {
+const committedResult = async <T>(fn: (...args: never[]) => Promise<T>) => {
   const results = mocked(fn).mock.results.map((r) => r.value as Promise<T>)
   const values = await Promise.all(results)
   expect(values[values.length - 1]).not.toEqual(values[0])
@@ -324,6 +360,8 @@ const createAnswer = async () => {
     req
   )
   if (!('result' in response)) throw new Error('expected a result')
+  if (!('newAnswerId' in response.result))
+    throw new Error('expected the answer to be added')
   return response.result
 }
 
@@ -552,16 +590,12 @@ describe('createAnswerCPMM', () => {
       answer('other', 2, 900, 100, true),
     ]
     const before = answers.map((a) => ({ ...a }))
-    const current = await getContractSupabase('c1')
-    mocked(getContractSupabase).mockResolvedValue({
-      ...current,
+    contract = {
+      ...contract,
       mechanism: 'cpmm-multi-1',
       answers: before,
       collectedFees: { creatorFee: 0, platformFee: 0, liquidityFee: 0 },
-    } as CPMMMultiContract)
-    // One mechanism read per attempt.
-    trans.one.mockResolvedValueOnce({ mechanism: 'cpmm-multi-1' })
-    trans.one.mockResolvedValueOnce({ mechanism: 'cpmm-multi-1' })
+    } as CPMMMultiContract
     mocked(getUnfilledBetsAndUserBalances).mockResolvedValue({
       unfilledBets: [],
       balanceByUserId: { u1: 1e6 },
@@ -619,7 +653,7 @@ describe('createAnswerCPMM', () => {
     expect(txOptions).toHaveLength(1)
     expect(txOptions[0]).not.toHaveProperty('mode')
 
-    const [lockContractSql, lockContractArgs] = trans.one.mock
+    const [lockContractSql, lockContractArgs] = trans.oneOrNone.mock
       .calls[0] as unknown as [string, unknown[]]
     expect(lockContractSql).toMatch(/from contracts where id = \$1 for update/)
     expect(lockContractArgs).toEqual(['c1'])
@@ -639,10 +673,11 @@ describe('createAnswerCPMM', () => {
     expect(lockRowsArgs).toEqual(['c1', 'u1'])
     expect(trans.none).not.toHaveBeenCalled()
 
-    const lockContract = trans.one.mock.invocationCallOrder[0]
+    const lockContract = trans.oneOrNone.mock.invocationCallOrder[0]
     const lockRows = trans.multi.mock.invocationCallOrder[0]
     expect(lockContract).toBeLessThan(lockRows)
     expect(lockRows).toBeLessThan(callOrder(getUser)[0])
+    expect(lockContract).toBeLessThan(callOrder(getContract)[0])
     expect(lockRows).toBeLessThan(callOrder(getAnswersForContract)[0])
     expect(lockRows).toBeLessThan(callOrder(getUnfilledBets)[0])
     expect(lockRows).toBeLessThan(trans.map.mock.invocationCallOrder[0])
@@ -656,10 +691,7 @@ describe('createAnswerCPMM', () => {
     expect(getAnswerCostFromLiquidity(10, n)).not.toBe(
       getAnswerCostFromLiquidity(1000, n)
     )
-    trans.one.mockResolvedValueOnce({
-      mechanism: 'cpmm-multi-2',
-      totalLiquidity: 10,
-    })
+    contract.totalLiquidity = 10
     await createAnswer()
     const [, , deltas] = mocked(incrementBalance).mock.calls[0] as unknown as [
       unknown,
@@ -685,12 +717,7 @@ describe('createAnswerCPMM', () => {
   }
 
   it('refuses, writing nothing, when the market resolved while it waited for the lock', async () => {
-    trans.one.mockResolvedValueOnce({
-      mechanism: 'cpmm-multi-2',
-      resolved: true,
-      closeTime: null,
-    })
-
+    resolved = true
     await expect(createAnswer()).rejects.toMatchObject({
       code: 403,
       message: 'This market has already resolved',
@@ -708,16 +735,7 @@ describe('createAnswerCPMM', () => {
       now = closeTime + 1
       return [[], [], [], []]
     })
-    trans.one.mockResolvedValueOnce({
-      mechanism: 'cpmm-multi-2',
-      resolved: false,
-      closeTime,
-    })
-    mocked(getContractSupabase).mockResolvedValue({
-      ...(await getContractSupabase('c1')),
-      closeTime,
-    } as CPMMMultiContract)
-
+    contract.closeTime = closeTime
     try {
       await expect(createAnswer()).rejects.toMatchObject({
         code: 403,
@@ -756,6 +774,24 @@ describe('createAnswerCPMM', () => {
     expect(broadcastCount()).toBe(0)
   }
 
+  it('keeps the hold when a linked split has no room', async () => {
+    answers = [atItsFloor('Brazil', 0, 0.995), lowOther(1)]
+    heldAmount = 100
+    await expect(
+      createApprovedAnswer(
+        { pendingAnswerId: 7, contractId: 'c1', userId: user.id },
+        { uid: 'creator', creds: { kind: 'jwt' } } as AuthedUser
+      )
+    ).rejects.toMatchObject({
+      code: 403,
+      message: expect.stringContaining('no room'),
+    })
+    expect(heldAmount).toBe(100)
+    expect(incrementBalance).not.toHaveBeenCalled()
+    expect(insertLiquidity).not.toHaveBeenCalled()
+    expect(broadcastCount()).toBe(0)
+  })
+
   it('says which answer leaves no room for a new one, and what it has to come down to', async () => {
     answers = [atItsFloor('Brazil', 0, 0.995), lowOther(1)]
     await expectRefusedWith(
@@ -772,6 +808,91 @@ describe('createAnswerCPMM', () => {
     await expectRefusedWith(
       `Can't add an answer while Other is at 0.5%. It needs about 1.1%: the listed answers can't give up enough of their prices to make room for a new one.`
     )
+  })
+})
+
+describe('funding an answer', () => {
+  const approve = () =>
+    createApprovedAnswer(
+      { pendingAnswerId: 7, contractId: 'c1', userId: user.id },
+      { uid: 'creator', creds: { kind: 'jwt' } } as AuthedUser
+    )
+
+  it('uses the review setting under lock before charging a direct add', async () => {
+    contract.answersNeedApproval = true
+    await expect(createAnswer()).rejects.toMatchObject({ code: 409 })
+    expect(incrementBalance).not.toHaveBeenCalled()
+    expect(insertAnswer).not.toHaveBeenCalled()
+    contract.creatorId = user.id
+    await createAnswer()
+    expect(incrementBalance).toHaveBeenCalledTimes(1)
+    expect(broadcastPendingAnswersChanged).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    [25, 1000, 100],
+    [100, 75, 25],
+  ])(
+    'uses held M%i on a linked market with liquidity M%i (current price M%i)',
+    async (amount, totalLiquidity, current) => {
+      heldAmount = amount
+      contract.totalLiquidity = totalLiquidity
+      expect(getAnswerCostFromLiquidity(totalLiquidity, answers.length)).toBe(
+        current
+      )
+      mocked(getUser).mockResolvedValue({ ...user, balance: 0 })
+      const { newAnswerId, continuation } = await approve()
+      expect(incrementBalance).not.toHaveBeenCalled()
+      expect(getNewAnswerLiquidityIssue).toHaveBeenCalledWith(
+        trans,
+        'c1',
+        user.id,
+        amount,
+        newAnswerId
+      )
+      expect(mocked(insertLiquidity).mock.calls[0][1]).toMatchObject({
+        userId: user.id,
+        amount,
+        fundedByAnswerHold: true,
+      })
+      expect(broadcastUpdatedUser).not.toHaveBeenCalled()
+      await continuation()
+      expect(createPendingAnswerReviewedNotification).toHaveBeenCalledTimes(1)
+      expect(createNewAnswerOnContractNotification).toHaveBeenCalledWith(
+        newAnswerId,
+        expect.objectContaining({ id: user.id }),
+        'Held answer',
+        expect.anything(),
+        'creator'
+      )
+      await expect(approve()).rejects.toMatchObject({ code: 409 })
+      expect(insertLiquidity).toHaveBeenCalledTimes(1)
+    }
+  )
+
+  it('broadcasts the queue change only after a successful retry', async () => {
+    heldAmount = 100
+    commitsToFail = 1
+    contract.addAnswersMode = 'ONLY_CREATOR'
+    await approve()
+    expect(broadcastsAtCommit).toEqual([0, 0])
+    expect(broadcastPendingAnswersChanged).toHaveBeenCalledTimes(1)
+    expect(incrementBalance).not.toHaveBeenCalled()
+  })
+
+  it('rechecks bans and account deletion in the transaction', async () => {
+    heldAmount = 25
+    for (const ban_type of ['posting', 'marketControl', 'trading'] as const) {
+      mocked(getActiveUserBans).mockResolvedValueOnce([
+        { ban_type, end_time: null, ended_at: null } as UserBan,
+      ])
+      await expect(approve()).rejects.toMatchObject({ code: 403 })
+      expect(getActiveUserBans).toHaveBeenCalledWith(user.id, trans)
+    }
+    mocked(getUser).mockResolvedValue({ ...user, userDeleted: true })
+    await expect(approve()).rejects.toMatchObject({ code: 403 })
+    expect(heldAmount).toBe(25)
+    expect(broadcastCount()).toBe(0)
   })
 })
 

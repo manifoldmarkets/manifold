@@ -35,6 +35,7 @@ export type FormState = {
   liquidityTier: number
   shouldAnswersSumToOne?: boolean
   addAnswersMode?: 'DISABLED' | 'ONLY_CREATOR' | 'ANYONE'
+  answersNeedApproval?: boolean
   // Starting probability of each answer, in percent. Undefined means an even split.
   answerProbs?: number[]
   probability?: number

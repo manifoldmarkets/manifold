@@ -6,6 +6,7 @@ import {
 } from 'api/helpers/bets'
 import { Answer, getMaximumAnswers } from 'common/answer'
 import { getCpmmInitialLiquidity } from 'common/antes'
+import { getBanTypesForAction, isUserBanned } from 'common/ban-utils'
 import { Bet, getNewBetId, LimitBet, maker } from 'common/bet'
 import {
   AddAnswerRefusal,
@@ -24,6 +25,7 @@ import { ContractMetric } from 'common/contract-metric'
 import { isAdminId } from 'common/envs/constants'
 import { noFees } from 'common/fees'
 import { getBetDownToOneMultiBetInfo } from 'common/new-bet'
+import { answerNeedsApproval, PendingAnswer } from 'common/pending-answer'
 import { canStaffAddSportsAnswers } from 'common/sports'
 import { convertBet } from 'common/supabase/bets'
 import { getAnswerCostFromLiquidity } from 'common/tier'
@@ -35,6 +37,13 @@ import { randomString } from 'common/util/random'
 import { groupBy, partition, sumBy, uniq } from 'lodash'
 import { createNewAnswerOnContractNotification } from 'shared/create-notification'
 import { betsQueue } from 'shared/helpers/fn-queue'
+import {
+  checkAnswerMarketOpen,
+  checkAnswerTrading,
+  lockAnswerContract,
+  lockPendingAnswer,
+} from 'shared/pending-answers'
+import { createPendingAnswerReviewedNotification } from 'shared/notifications/create-pending-answer-notifications'
 import {
   bulkUpdateContractMetricsQuery,
   getContractMetrics,
@@ -70,17 +79,22 @@ import {
 } from 'shared/supabase/users'
 import { FieldVal } from 'shared/supabase/utils'
 import { runTransactionWithRetries } from 'shared/transact-with-retries'
-import { getContractSupabase, getUser, log } from 'shared/utils'
+import { getContract, getUser, log } from 'shared/utils'
 import {
   broadcastNewAnswer,
   broadcastOrders,
+  broadcastPendingAnswersChanged,
   broadcastUpdatedAnswers,
   broadcastUpdatedContract,
   broadcastUpdatedMetrics,
   broadcastUpdatedUser,
 } from 'shared/websockets/helpers'
-import { APIError, APIHandler } from './helpers/endpoint'
-import { onlyUsersWhoCanPerformAction } from './helpers/rate-limit'
+import { APIError, APIHandler, AuthedUser } from './helpers/endpoint'
+import { requireAnswerReviewer } from './helpers/answer-review'
+import {
+  getActiveUserBans,
+  onlyUsersWhoCanPerformAction,
+} from './helpers/rate-limit'
 import { redeemShares } from './redeem-shares'
 
 // (GPnn labels cite machine-checked proofs: https://github.com/evand/manifold-math/tree/main/cpmm-multi-2/proofs)
@@ -90,28 +104,50 @@ export const createAnswerCPMM: APIHandler<'market/:contractId/answer'> =
     // Adding answers to someone else's creator-only market is a staff power:
     // a signed-in session only. With an API key, staff are ordinary users.
     const staffPowers = auth.creds?.kind !== 'key'
-    return await betsQueue.enqueueFn(
-      () => createAnswerCpmmFull(contractId, text, auth.uid, staffPowers),
-      [contractId, auth.uid]
-    )
+    return await betsQueue.enqueueFn(async () => {
+      const { newAnswerId, continuation } = await createAnswerCpmmMain(
+        contractId,
+        auth.uid,
+        { kind: 'direct', text, staffPowers }
+      )
+      return { result: { newAnswerId }, continue: continuation }
+    }, [contractId, auth.uid])
   })
-const createAnswerCpmmFull = async (
-  contractId: string,
-  text: string,
-  userId: string,
-  staffPowers: boolean
-) => {
-  log('Received ' + contractId + ' ' + text)
-  const contract = await verifyContract(contractId, userId, staffPowers)
-  return await createAnswerCpmmMain(contract, text, userId)
-}
 
-const verifyContract = async (
-  contractId: string,
+type AnswerFunding =
+  | { kind: 'direct'; text: string; staffPowers: boolean }
+  | { kind: 'held'; pendingAnswerId: number; reviewer: AuthedUser }
+
+export const createApprovedAnswer = (
+  {
+    contractId,
+    userId,
+    pendingAnswerId,
+  }: {
+    contractId: string
+    userId: string
+    pendingAnswerId: number
+  },
+  reviewer: AuthedUser
+) =>
+  betsQueue.enqueueFn(
+    () =>
+      createAnswerCpmmMain(contractId, userId, {
+        kind: 'held',
+        pendingAnswerId,
+        reviewer,
+      }),
+    [contractId, userId]
+  )
+
+const verifyContract = (
+  contract: Contract | undefined,
   creatorId: string,
-  staffPowers: boolean
+  {
+    staffPowers,
+    approvedByReviewer,
+  }: { staffPowers: boolean; approvedByReviewer: boolean }
 ) => {
-  const contract = await getContractSupabase(contractId)
   if (!contract) throw new APIError(404, 'Contract not found')
   if (contract.token !== 'MANA') {
     throw new APIError(403, 'Cannot add answers to sweepstakes question')
@@ -121,9 +157,17 @@ const verifyContract = async (
   if (contract.outcomeType === 'NUMBER')
     throw new APIError(403, 'Cannot create new answers for numeric contracts')
 
-  const { closeTime } = contract
-  if (closeTime && Date.now() > closeTime)
-    throw new APIError(403, 'Trading is closed')
+  if (contract.deleted || contract.isResolved)
+    throw new APIError(403, 'This question has been deleted or resolved')
+  if (
+    !approvedByReviewer &&
+    contract.outcomeType === 'MULTIPLE_CHOICE' &&
+    answerNeedsApproval(contract, creatorId)
+  )
+    throw new APIError(
+      409,
+      'The creator reviews new answers. Submit your answer for approval.'
+    )
 
   const addAnswersMode = contract.addAnswersMode
 
@@ -137,7 +181,8 @@ const verifyContract = async (
     !(
       staffPowers &&
       (isAdminId(creatorId) || canStaffAddSportsAnswers(contract, creatorId))
-    )
+    ) &&
+    !approvedByReviewer
   ) {
     throw new APIError(403, 'Only the creator or an admin can create an answer')
   }
@@ -205,12 +250,10 @@ const sendPendingBroadcasts = (
 }
 
 const createAnswerCpmmMain = async (
-  contract: Awaited<ReturnType<typeof verifyContract>>,
-  text: string,
-  creatorId: string
+  contractId: string,
+  creatorId: string,
+  funding: AnswerFunding
 ) => {
-  const { shouldAnswersSumToOne } = contract
-
   // Chosen once, so a retried attempt inserts the same answer rather than a
   // second one under another id.
   const id = randomString()
@@ -222,51 +265,57 @@ const createAnswerCpmmMain = async (
   // site meanwhile aborts it: at ~10 bets a second, every attempt failed. The
   // row locks below order it against the writers it actually overlaps with
   // instead.
-  const { newAnswer, user, pending } = await runTransactionWithRetries(
-    async (pgTrans) => {
-      const pending = newPendingBroadcasts()
-      // Taken first, as bets take it (lockContractAndGetBetData): bets and
-      // sells on this market wait for this transaction before reading, and
-      // liquidity adds, multi-sells and resolutions wait when they write the
-      // row, then retry or fail to serialize. The mechanism picks the split
-      // below, and a liquidity add can convert a cpmm-multi-1 market to
-      // cpmm-multi-2 after `contract` was read, so it's read here, under the
-      // lock.
-      const {
-        mechanism,
-        resolved,
-        closeTime,
-        totalLiquidity: lockedLiquidity,
-      } = await pgTrans.one<
-        Pick<CPMMMultiContract, 'mechanism'> & {
-          resolved: boolean
-          closeTime: number | null
-          totalLiquidity: number | null
+  const { newAnswer, user, pending, contract, held } =
+    await runTransactionWithRetries(
+      async (pgTrans) => {
+        const pending = newPendingBroadcasts()
+        const market = await lockAnswerContract(pgTrans, contractId)
+        let text: string
+        let held: PendingAnswer | undefined
+        if (funding.kind === 'held') {
+          const row = await lockPendingAnswer(
+            pgTrans,
+            contractId,
+            funding.pendingAnswerId
+          )
+          requireAnswerReviewer(market.creator_id, funding.reviewer)
+          if (!row || row.answer.userId !== creatorId)
+            throw new APIError(409, 'Answer is no longer pending')
+          if (row.expired)
+            throw new APIError(
+              409,
+              'This answer has expired and is being refunded.'
+            )
+          held = row.answer
+          text = held.text
+        } else {
+          text = funding.text
         }
-      >(
-        `select mechanism,
-            (resolution is not null or resolution_time is not null) as resolved,
-            (extract(epoch from close_time) * 1000)::float8 as "closeTime",
-            (data->>'totalLiquidity')::float8 as "totalLiquidity"
-          from contracts where id = $1 for update`,
-        [contract.id]
-      )
-      // verifyContract read the market before this transaction waited for
-      // the lock; a resolution since then has paid out the pools this answer
-      // is about to change.
-      if (resolved) throw new APIError(403, 'This market has already resolved')
-      const currentContract = { ...contract, mechanism }
+        if (market.resolved)
+          throw new APIError(403, 'This market has already resolved')
+        if (market.deleted)
+          throw new APIError(403, 'This question has been deleted')
 
-      // Every row this transaction overwrites with values computed from what
-      // it read (the answers' pools, the open orders' fills, the positions)
-      // is locked before it's read, along with the creator, whose balance is
-      // checked below. A writer that doesn't take the contract lock (the
-      // per-answer drizzle, loans, cancelling an order) then either commits
-      // first and is read here, or waits for this transaction, where under
-      // SERIALIZABLE the overlap aborted one of them. Balances change by
-      // atomic increments and need no lock. count(*), so the rows stay here.
-      await pgTrans.multi(
-        `select count(*) from (
+        // Refuse ineligible requests before taking locks on the entire
+        // market's orders and positions. Read the pools after locking them.
+        const marketUnderLock = verifyContract(
+          await getContract(pgTrans, contractId),
+          creatorId,
+          {
+            staffPowers: funding.kind === 'direct' && funding.staffPowers,
+            approvedByReviewer: !!held,
+          }
+        )
+        // Every row this transaction overwrites with values computed from what
+        // it read (the answers' pools, the open orders' fills, the positions)
+        // is locked before it's read, along with the submitter's account.
+        // A writer that doesn't take the contract lock (the
+        // per-answer drizzle, loans, cancelling an order) then either commits
+        // first and is read here, or waits for this transaction, where under
+        // SERIALIZABLE the overlap aborted one of them. Balances change by
+        // atomic increments and need no lock. count(*), so the rows stay here.
+        await pgTrans.multi(
+          `select count(*) from (
           select 1 from answers where contract_id = $1 for update
         ) a;
         select count(*) from (
@@ -278,169 +327,226 @@ const createAnswerCpmmMain = async (
           select 1 from user_contract_metrics where contract_id = $1 for update
         ) m;
         select 1 from users where id = $2 for update`,
-        [contract.id, creatorId]
-      )
-      // Checked once every lock is held: waiting for them can run past the
-      // close.
-      if (closeTime != null && Date.now() > closeTime)
-        throw new APIError(403, 'Trading is closed')
-
-      // The answer's cost, from the market and its answers as they are under
-      // the locks: a withdrawal or another answer committed since the market
-      // was first read changes it, and the cost is what goes into the pools
-      // and what the answer's LP shares are priced for.
-      const answers = await getAnswersForContract(pgTrans, contract.id)
-      const answerCost = getAnswerCostFromLiquidity(
-        lockedLiquidity ?? contract.totalLiquidity,
-        answers.length
-      )
-
-      const user = await getUser(creatorId, pgTrans)
-      if (!user) throw new APIError(401, 'Your account was not found')
-
-      if (user.balance < answerCost)
-        throw new APIError(403, 'Insufficient balance, need M' + answerCost)
-
-      pending.creator = await incrementBalance(
-        pgTrans,
-        user.id,
-        { balance: -answerCost, totalDeposits: -answerCost },
-        { broadcast: false }
-      )
-
-      const unresolvedAnswers = answers.filter((a) => !a.resolution)
-      const maxAnswers = getMaximumAnswers(shouldAnswersSumToOne)
-      if (unresolvedAnswers.length >= maxAnswers) {
-        throw new APIError(
-          403,
-          `Cannot add an answer: Maximum number (${maxAnswers}) of open answers reached.`
+          [contractId, creatorId]
         )
-      }
+        await checkAnswerMarketOpen(pgTrans, contractId)
+        const answers = await getAnswersForContract(pgTrans, contractId)
+        const contract = { ...marketUnderLock, answers }
+        const { mechanism, shouldAnswersSumToOne } = contract
+        const answerCost =
+          held?.amount ??
+          getAnswerCostFromLiquidity(contract.totalLiquidity, answers.length)
+        if (!Number.isFinite(answerCost) || answerCost <= 0)
+          throw new APIError(500, 'Invalid answer cost')
 
-      const poolYes = answerCost
-      const poolNo = answerCost
-      const totalLiquidity = answerCost
-      const prob = 0.5
-
-      const n = answers.length
-      const createdTime = Date.now()
-      const newAnswer: Answer = removeUndefinedProps({
-        id,
-        index: n,
-        contractId: contract.id,
-        createdTime,
-        userId: user.id,
-        text,
-        isOther: false,
-        poolYes,
-        poolNo,
-        p: 0.5, // balanced pool at p=0.5; v2 lossless split sets per-answer p (PR2 late add-on)
-        prob,
-        totalLiquidity,
-        subsidyPool: 0,
-        probChanges: { day: 0, week: 0, month: 0 },
-        volume: 0,
-      })
-
-      const updatedAnswers: Answer[] = []
-      if (shouldAnswersSumToOne) {
-        if (mechanism === 'cpmm-multi-2') {
-          await createAnswerAndSumAnswersToOneV2(
-            pgTrans,
-            currentContract,
-            answers,
-            newAnswer,
-            answerCost,
-            pending
+        const user = await getUser(creatorId, pgTrans)
+        if (!user || user.userDeleted)
+          throw new APIError(
+            403,
+            held
+              ? "The submitter's account is unavailable"
+              : 'Your account is unavailable'
           )
+        if (held) {
+          const bans = await getActiveUserBans(user.id, pgTrans)
+          if (
+            getBanTypesForAction('createAnswer').some((type) =>
+              isUserBanned(bans, type)
+            )
+          )
+            throw new APIError(
+              403,
+              'The submitter is banned from creating answers'
+            )
+          await checkAnswerTrading(pgTrans, contract.token)
         } else {
-          await createAnswerAndSumAnswersToOne(
+          if (!Number.isFinite(user.balance) || user.balance < answerCost)
+            throw new APIError(403, 'Insufficient balance, need M' + answerCost)
+          pending.creator = await incrementBalance(
             pgTrans,
-            user,
-            currentContract,
-            answers,
-            newAnswer,
-            answerCost,
-            pending
+            user.id,
+            { balance: -answerCost, totalDeposits: -answerCost },
+            { broadcast: false }
           )
         }
-        const updatedAnswers = await getAnswersForContract(pgTrans, contract.id)
-        const redeemed = await convertOtherAnswerShares(
+
+        const unresolvedAnswers = answers.filter((a) => !a.resolution)
+        const maxAnswers = getMaximumAnswers(shouldAnswersSumToOne)
+        if (unresolvedAnswers.length >= maxAnswers) {
+          throw new APIError(
+            403,
+            `Cannot add an answer: Maximum number (${maxAnswers}) of open answers reached.`
+          )
+        }
+
+        const poolYes = answerCost
+        const poolNo = answerCost
+        const totalLiquidity = answerCost
+        const prob = 0.5
+
+        const n = answers.length
+        const createdTime = Date.now()
+        const newAnswer: Answer = removeUndefinedProps({
+          id,
+          index: n,
+          contractId: contract.id,
+          createdTime,
+          userId: user.id,
+          text,
+          isOther: false,
+          poolYes,
+          poolNo,
+          p: 0.5, // balanced pool at p=0.5; v2 lossless split sets per-answer p (PR2 late add-on)
+          prob,
+          totalLiquidity,
+          subsidyPool: 0,
+          probChanges: { day: 0, week: 0, month: 0 },
+          volume: 0,
+        })
+
+        if (shouldAnswersSumToOne) {
+          if (mechanism === 'cpmm-multi-2') {
+            await createAnswerAndSumAnswersToOneV2(
+              pgTrans,
+              contract,
+              answers,
+              newAnswer,
+              answerCost,
+              pending
+            )
+          } else {
+            await createAnswerAndSumAnswersToOne(
+              pgTrans,
+              user,
+              contract,
+              answers,
+              newAnswer,
+              answerCost,
+              pending
+            )
+          }
+          const updatedAnswers = await getAnswersForContract(
+            pgTrans,
+            contract.id
+          )
+          const redeemed = await convertOtherAnswerShares(
+            pgTrans,
+            contract,
+            updatedAnswers,
+            newAnswer.id
+          )
+          pending.userUpdates = redeemed.userUpdates
+          pending.metrics = redeemed.updatedMetrics
+        } else {
+          pending.newAnswer = await insertAnswer(pgTrans, newAnswer, {
+            broadcast: false,
+          })
+        }
+
+        const updatedContract = (await updateContract(
           pgTrans,
-          currentContract,
-          updatedAnswers,
+          contract.id,
+          { totalLiquidity: FieldVal.increment(answerCost) },
+          { broadcast: false }
+        )) as CPMMMultiContract
+        // What updateContract would have broadcast: the updated field read back
+        // from the row.
+        pending.contract = {
+          visibility: updatedContract.visibility,
+          update: {
+            id: contract.id,
+            totalLiquidity: updatedContract.totalLiquidity,
+          },
+        }
+
+        const lp = getCpmmInitialLiquidity(
+          user.id,
+          contract,
+          answerCost,
+          createdTime,
           newAnswer.id
         )
-        pending.userUpdates = redeemed.userUpdates
-        pending.metrics = redeemed.updatedMetrics
-      } else {
-        pending.newAnswer = await insertAnswer(pgTrans, newAnswer, {
-          broadcast: false,
+
+        // On a market that keeps LP shares, the LP shares the answer's
+        // liquidity is issued, under the locks taken above, once the answer is
+        // in: at what the pools are worth now less the answer's own riskless
+        // Ṁ(answerCost) in every outcome, i.e. the old pools at the prices the
+        // split left (getNewAnswerLiquidityIssue). Priced before the split, the
+        // split's own repricing of the old pools would go to the answer's
+        // creator. Elsewhere main's row, at par.
+        const priced = await getNewAnswerLiquidityIssue(
+          pgTrans,
+          contract.id,
+          user.id,
+          answerCost,
+          newAnswer.id
+        )
+        await insertLiquidityAdjustments(pgTrans, contract, priced)
+        await insertLiquidity(pgTrans, {
+          ...lp,
+          ...(held ? { fundedByAnswerHold: true as const } : {}),
+          ...(priced ? { shares: priced.shares } : {}),
         })
-      }
 
-      const updatedContract = (await updateContract(
-        pgTrans,
-        contract.id,
-        { totalLiquidity: FieldVal.increment(answerCost) },
-        { broadcast: false }
-      )) as CPMMMultiContract
-      // What updateContract would have broadcast: the updated field read back
-      // from the row.
-      pending.contract = {
-        visibility: updatedContract.visibility,
-        update: {
-          id: contract.id,
-          totalLiquidity: updatedContract.totalLiquidity,
-        },
-      }
-
-      const lp = getCpmmInitialLiquidity(
-        user.id,
-        currentContract,
-        answerCost,
-        createdTime,
-        newAnswer.id
-      )
-
-      // On a market that keeps LP shares, the LP shares the answer's
-      // liquidity is issued, under the locks taken above, once the answer is
-      // in: at what the pools are worth now less the answer's own riskless
-      // Ṁ(answerCost) in every outcome, i.e. the old pools at the prices the
-      // split left (getNewAnswerLiquidityIssue). Priced before the split, the
-      // split's own repricing of the old pools would go to the answer's
-      // creator. Elsewhere main's row, at par.
-      const priced = await getNewAnswerLiquidityIssue(
-        pgTrans,
-        contract.id,
-        user.id,
-        answerCost,
-        newAnswer.id
-      )
-      await insertLiquidityAdjustments(pgTrans, currentContract, priced)
-      await insertLiquidity(pgTrans, {
-        ...lp,
-        ...(priced ? { shares: priced.shares } : {}),
-      })
-
-      return { newAnswer, updatedAnswers, user, pending }
-    },
-    3,
-    { mode: 'default' }
-  )
+        if (funding.kind === 'held') {
+          // A split or LP issuance can run past the deadline. Roll the entire
+          // transaction back if the hold can no longer fund this answer.
+          const approved = await pgTrans.oneOrNone(
+            `with review as (select clock_timestamp() as t)
+             update pending_answers p
+             set status = 'approved', reviewed_time = review.t,
+                 reviewer_id = $2, answer_id = $3
+             from review, contracts c
+             where p.id = $1 and p.status = 'pending' and c.id = p.contract_id
+               and p.expires_time > review.t
+               and (c.close_time is null or c.close_time > review.t)
+             returning p.id`,
+            [funding.pendingAnswerId, funding.reviewer.uid, id]
+          )
+          if (!approved)
+            throw new APIError(
+              409,
+              'This answer has expired and is being refunded.'
+            )
+        }
+        return { newAnswer, user, pending, contract, held }
+      },
+      3,
+      { mode: 'default' }
+    )
   sendPendingBroadcasts(contract.id, pending)
+  if (held) broadcastPendingAnswersChanged(contract.id)
 
   const continuation = async () => {
-    await createNewAnswerOnContractNotification(
-      newAnswer.id,
-      user,
-      text,
-      contract
+    const reviewerId =
+      funding.kind === 'held' ? funding.reviewer.uid : undefined
+    await Promise.all([
+      held &&
+        reviewerId &&
+        createPendingAnswerReviewedNotification(
+          held,
+          {
+            status: 'approved',
+            reviewerId,
+          },
+          contract
+        ),
+      createNewAnswerOnContractNotification(
+        newAnswer.id,
+        user,
+        newAnswer.text,
+        contract,
+        reviewerId
+      ),
+    ])
+    await followContractInternal(
+      createSupabaseDirectClient(),
+      contract.id,
+      true,
+      creatorId
     )
-    const pg = createSupabaseDirectClient()
-    await followContractInternal(pg, contract.id, true, creatorId)
   }
-  return { result: { newAnswerId: newAnswer.id }, continue: continuation }
+  return { newAnswerId: newAnswer.id, continuation }
 }
 
 async function createAnswerAndSumAnswersToOne(
@@ -547,7 +653,6 @@ async function createAnswerAndSumAnswersToOne(
     balanceByUserId
   )
 
-  log('New answer', { newAnswer })
   log('Other answer', { updatedOtherAnswer })
   log('extraMana ' + extraMana)
   log('bet amounts', {
@@ -569,7 +674,6 @@ async function createAnswerAndSumAnswersToOne(
     const { YES: poolYes, NO: poolNo } = pool
     const prob = poolNo / (poolYes + poolNo)
     log('After arbitrage answer ', {
-      answerText: newAnswer.text,
       answerId,
       poolYes,
       poolNo,

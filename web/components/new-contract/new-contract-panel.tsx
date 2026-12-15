@@ -122,6 +122,7 @@ export function NewContractPanel(props: {
     liquidityTier: 100, // Default to tier 0 (100 mana)
     shouldAnswersSumToOne: params?.shouldAnswersSumToOne ?? true,
     addAnswersMode: params?.addAnswersMode || 'DISABLED',
+    answersNeedApproval: params?.answersNeedApproval,
     answerProbs: params?.answerProbs,
     probability: 50,
     min: params?.min,
@@ -967,6 +968,12 @@ export function NewContractPanel(props: {
         payload.answers = filteredAnswers.map(({ text }) => text)
         payload.shouldAnswersSumToOne = formState.shouldAnswersSumToOne
         payload.addAnswersMode = formState.addAnswersMode
+        if (
+          formState.addAnswersMode === 'ANYONE' &&
+          formState.answersNeedApproval
+        ) {
+          payload.answersNeedApproval = true
+        }
         if (formState.answerProbs)
           payload.answerProbs = filteredAnswers.map(
             ({ index }) => formState.answerProbs?.[index] ?? 0
@@ -1177,6 +1184,22 @@ export function NewContractPanel(props: {
                   }
                   className="w-fit"
                 />
+                {formState.addAnswersMode === 'ANYONE' && (
+                  <Row className="flex-wrap items-center gap-2">
+                    <ShortToggle
+                      size="sm"
+                      on={!!formState.answersNeedApproval}
+                      setOn={(value) =>
+                        updateField('answersNeedApproval', value)
+                      }
+                      ariaLabel="Review new answers before they're added"
+                    />
+                    <span className="text-ink-600 text-xs">
+                      Review new answers before they're added
+                    </span>
+                    <InfoTooltip text="Submitters pay when they submit. They get a refund if you decline or don't review within 7 days." />
+                  </Row>
+                )}
               </Col>
             </Row>
           </Col>

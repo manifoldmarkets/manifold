@@ -339,6 +339,7 @@ const getLiquidityBalanceChanges = async (
     and cl.created_time >= millis_to_ts($2)
     and ($3 is null or cl.created_time < millis_to_ts($3))
     and cl.data->>'answerId' is not null
+    and (cl.data->>'fundedByAnswerHold') is distinct from 'true'
     and jsonb_typeof(cl.data->'contractId') = 'string'
     and (abs(
       (cl.data->>'createdTime')::numeric

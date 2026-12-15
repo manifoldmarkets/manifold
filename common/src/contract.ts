@@ -207,6 +207,9 @@ export type CPMMMulti = {
   outcomeType: 'MULTIPLE_CHOICE'
   shouldAnswersSumToOne: boolean
   addAnswersMode?: add_answers_mode
+  // Where addAnswersMode is 'ANYONE': answers from anyone but the creator wait
+  // for the creator to approve them (common/pending-answer.ts).
+  answersNeedApproval?: boolean
 
   totalLiquidity: number // for historical reasons, this the total subsidy amount added in Ṁ
   subsidyPool: number // current value of subsidy pool in Ṁ

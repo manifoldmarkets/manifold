@@ -78,6 +78,8 @@ export const Stats = (props: {
   const addAnswersMode = isMultiCpmm(contract)
     ? contract.addAnswersMode
     : 'DISABLED'
+  const answersNeedApproval =
+    contract.outcomeType === 'MULTIPLE_CHOICE' && !!contract.answersNeedApproval
   const isCashContract = contract.token === 'CASH'
 
   const hideAdvanced = !user
@@ -162,7 +164,7 @@ export const Stats = (props: {
     : 0
 
   const { prefersPlay, setPrefersPlay } = useSweepstakes()
-  const isPlay = contract.token == 'MANA'
+  const isPlay = contract.token === 'MANA'
   const sweepsEnabled = !!contract.siblingContractId
 
   const isNonBetPollOrBountiedQuestion =
@@ -440,6 +442,38 @@ export const Stats = (props: {
             </td>
           </tr>
         )}
+
+        {addAnswersPossible &&
+          addAnswersMode === 'ANYONE' &&
+          isPlay &&
+          contract.outcomeType === 'MULTIPLE_CHOICE' &&
+          (isCreator || isMod) && (
+            <tr className={clsx(modOverridesCreator && 'bg-purple-500/30')}>
+              <td
+                className={clsx(modOverridesCreator && MOD_ACTION_TEXT_CLASS)}
+              >
+                {modOverridesCreator && (
+                  <ModActionBadge className="mr-1 inline align-middle" />
+                )}
+                Review new answers before they're added{' '}
+                <InfoTooltip text="Submitters pay when they submit. They get a refund if you decline or don't review within 7 days." />
+              </td>
+              <td>
+                <Row className="flex-wrap items-center gap-2">
+                  <ShortToggle
+                    ariaLabel="Review new answers before they're added"
+                    on={answersNeedApproval}
+                    setOn={(on) =>
+                      updateMarket({
+                        contractId: contract.id,
+                        answersNeedApproval: on,
+                      })
+                    }
+                  />
+                </Row>
+              </td>
+            </tr>
+          )}
 
         {!hideAdvanced && (
           <tr className={clsx(modOverridesCreator && 'bg-purple-500/30')}>

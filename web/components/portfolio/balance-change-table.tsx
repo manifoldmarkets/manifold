@@ -649,6 +649,8 @@ const TxnBalanceChangeRow = (props: {
     MARGIN_LOAN: 'bg-amber-500',
     CASH_OUT: 'bg-amber-500',
     CONTRACT_BOOST_PURCHASE: 'bg-scarlet-400',
+    ANSWER_HOLD: 'bg-amber-400',
+    ANSWER_REFUND: 'bg-teal-400',
     ADD_SUBSIDY: 'bg-red-100',
     PERP_OPEN_MARGIN: 'bg-indigo-400',
     PERP_CLOSE_PAYOUT: 'bg-teal-400',
@@ -690,6 +692,10 @@ const TxnBalanceChangeRow = (props: {
             ) : type === 'MARKET_BOOST_CREATE' ||
               type === 'CONTRACT_BOOST_PURCHASE' ? (
               '🚀'
+            ) : type === 'ANSWER_HOLD' ? (
+              '⏳'
+            ) : type === 'ANSWER_REFUND' ? (
+              '↩️'
             ) : type === 'ADD_SUBSIDY' ? (
               '💧'
             ) : type === 'PERP_OPEN_MARGIN' ? (
@@ -941,6 +947,9 @@ const txnTypeToDescription = (txnCategory: string) => {
       return `Undo ${PROFIT_FEE_FRACTION * 100}% profit fee at resolution`
     case 'MANA_PURCHASE':
       return ''
+    case 'ANSWER_HOLD':
+    case 'ANSWER_REFUND':
+      return BALANCE_CHANGE_TYPE_LABELS[txnCategory]
     case 'ADD_SUBSIDY':
       return 'Subsidy'
     case 'MARKET_BOOST_REDEEM':

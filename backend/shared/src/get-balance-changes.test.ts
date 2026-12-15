@@ -239,6 +239,14 @@ beforeAll(async () => {
       event_type: eventType,
     })
 
+  await txn('hold', [ME, 'USER'], ['mc', 'CONTRACT'], 'ANSWER_HOLD')
+  await txn('refund', ['mc', 'CONTRACT'], [ME, 'USER'], 'ANSWER_REFUND')
+  await liquidity('held-answer', {
+    contractId: 'mc',
+    answerId: 'mc-a1',
+    fundedByAnswerHold: true,
+  })
+
   // Interleave the four sources over time.
   for (let round = 0; round < 6; round++) {
     await txn(`in-${round}`, ['friend', 'USER'], [ME, 'USER'], 'MANA_PAYMENT')
@@ -487,6 +495,22 @@ describe('get-balance-changes', () => {
 
     const times = full.map((c) => c.createdTime)
     expect(times).toEqual([...times].sort((a, b) => b - a))
+  })
+
+  it('shows the hold and refund with their signs and no second answer debit', async () => {
+    const full = await fullLog({ userId: ME, after: 0 })
+    const byKey = new Map(full.map((c) => [c.key, c]))
+    expect(byKey.get('hold')).toMatchObject({
+      type: 'ANSWER_HOLD',
+      amount: -10,
+      contract: { slug: 'mc' },
+    })
+    expect(byKey.get('refund')).toMatchObject({
+      type: 'ANSWER_REFUND',
+      amount: 10,
+      contract: { slug: 'mc' },
+    })
+    expect(byKey.has('held-answer')).toBe(false)
   })
 
   it('names the answer only on public multiple choice markets', async () => {
