@@ -13,7 +13,7 @@ import {
 import { useRouter } from 'next/router'
 import { useEffect, useRef, useState } from 'react'
 
-import { useContract, useLiveContractFrom } from 'web/hooks/use-contract'
+import { useFreshContract, useLiveContractFrom } from 'web/hooks/use-contract'
 import { track } from 'web/lib/service/analytics'
 import { BetDialog, MultiBetDialog } from './bet-dialog'
 import { TradeDialog } from './trade-ticket'
@@ -25,7 +25,7 @@ export function ResumedBetDialog(props: {
   onDone: () => void
 }) {
   const { bet, onDone } = props
-  const contract = useContract(bet.contractId)
+  const contract = useFreshContract(bet.contractId)
 
   useEffect(() => {
     if (contract === null) onDone()

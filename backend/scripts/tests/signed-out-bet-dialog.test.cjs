@@ -91,7 +91,7 @@ function ticket(options = {}) {
       'react/jsx-runtime': require('react/jsx-runtime'),
       'web/hooks/use-contract': {
         ...live.hooks,
-        useContract: (id) => {
+        useFreshContract: (id) => {
           state.fetched.push(id)
           return state.contract
         },

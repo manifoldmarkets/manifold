@@ -16,7 +16,7 @@ function liveContracts(
   contracts = { isMultiCpmmMechanism: () => false },
   // The caller's clock, so its times compare with the hook's.
   globals = {},
-  { isPageVisible = () => true, getContract } = {}
+  { isPageVisible = () => true, api } = {}
 ) {
   const listeners = new Set()
   const subscription = {
@@ -88,12 +88,12 @@ function liveContracts(
     {
       react: React,
       lodash,
-      'common/supabase/contracts': { getContract },
+      'common/supabase/contracts': {},
       'web/lib/supabase/contracts': {},
       './use-effect-check-equality': {},
       'client-common/hooks/use-api-subscription': subscription,
       './use-page-visible': { useIsPageVisible: () => isPageVisible() },
-      'web/lib/api/api': {},
+      'web/lib/api/api': { api },
       'web/lib/supabase/db': {},
       'client-common/hooks/use-batched-getter': hookBatch,
       'client-common/hooks/use-persistent-in-memory-state': memory,

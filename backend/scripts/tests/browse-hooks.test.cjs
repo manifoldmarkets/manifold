@@ -2428,13 +2428,16 @@ test("Home's live cards ask for markets past the browser cache", async () => {
   assert.deepEqual([...live.queryTypes], ['markets-fresh'])
 })
 
-test("useContract keeps only its current request's answer", async () => {
+test("the resumed ticket's market is read fresh, keeping only the current answer", async () => {
   const requests = []
   const live = liveContracts(
     undefined,
     undefined,
     {},
-    { getContract: () => new Promise((resolve) => requests.push(resolve)) }
+    {
+      api: (...args) =>
+        new Promise((resolve) => requests.push({ args, resolve })),
+    }
   )
   const element = document.createElement('div')
   document.body.appendChild(element)
@@ -2442,7 +2445,7 @@ test("useContract keeps only its current request's answer", async () => {
   mounted.push(root)
   let value
   function Probe() {
-    value = live.hooks.useContract('a')
+    value = live.hooks.useFreshContract('a')
     return null
   }
   // Strict Mode runs the effect twice; the first run is discarded.
@@ -2452,9 +2455,19 @@ test("useContract keeps only its current request's answer", async () => {
     )
   )
   assert.equal(requests.length, 2)
-  await act(async () => requests[1]({ id: 'a', v: 2 }))
-  await act(async () => requests[0]({ id: 'a', v: 1 }))
+  assert.deepEqual(JSON.parse(JSON.stringify(requests[1].args)), [
+    'markets-by-ids',
+    { ids: ['a'] },
+    { cache: 'no-store' },
+  ])
+  assert.equal(value, undefined)
+  await act(async () => requests[1].resolve([{ id: 'a', v: 2 }]))
+  await act(async () => requests[0].resolve([{ id: 'a', v: 1 }]))
   assert.equal(value.v, 2)
+
+  const missing = await mount(() => live.hooks.useFreshContract('gone'))
+  await act(async () => requests.at(-1).resolve([]))
+  assert.equal(missing.value, null)
 })
 
 test('a fetch older than the copy shown still counts as loaded', async () => {
