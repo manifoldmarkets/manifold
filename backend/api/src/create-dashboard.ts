@@ -1,6 +1,7 @@
 import { createSupabaseDirectClient } from 'shared/supabase/init'
 import { z } from 'zod'
 import { APIError, authEndpoint, validate } from './helpers/endpoint'
+import { throwIfBannedFromAction } from './helpers/rate-limit'
 import { DashboardItemSchema } from 'common/api/zod-types'
 import { slugify } from 'common/util/slugify'
 import { randomString } from 'common/util/random'
@@ -23,6 +24,7 @@ export const createdashboard = authEndpoint(async (req, auth) => {
 
   log('creating dashboard')
   const pg = createSupabaseDirectClient()
+  await throwIfBannedFromAction(auth.uid, 'post', pg)
 
   const baseSlug = slugify(title)
   const existing = await pg.manyOrNone(

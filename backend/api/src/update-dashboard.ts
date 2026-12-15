@@ -3,6 +3,7 @@ import { log, revalidateStaticProps } from 'shared/utils'
 import { DashboardItemSchema } from 'common/api/zod-types'
 import { z } from 'zod'
 import { APIError, authEndpoint, validate } from './helpers/endpoint'
+import { throwIfBannedFromAction } from './helpers/rate-limit'
 import { isAdminId, isModId } from 'common/envs/constants'
 import { updateDashboardGroups } from 'shared/supabase/dashboard'
 import { MAX_DASHBOARD_TITLE_LENGTH } from 'common/dashboard'
@@ -25,6 +26,7 @@ export const updatedashboard = authEndpoint(async (req, auth) => {
   const isMod = isAdminId(auth.uid) || isModId(auth.uid)
 
   const pg = createSupabaseDirectClient()
+  await throwIfBannedFromAction(auth.uid, 'post', pg)
 
   // Both steps are awaited inside the transaction: if either fails, neither is
   // kept and the error reaches the caller.

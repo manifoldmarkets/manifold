@@ -21,6 +21,7 @@ jest.mock('api/helpers/endpoint', () => ({
 
 import { addOrRemoveTopicFromTopic } from 'api/add-topic-to-topic'
 import { closeMarket } from 'api/close-market'
+import { createdashboard } from 'api/create-dashboard'
 import { createTask } from 'api/create-task'
 import { deleteSpamComments } from 'api/delete-spam-comments'
 import { editPostComment, updatePostComment } from 'api/edit-post-comment'
@@ -28,6 +29,7 @@ import { manachantweet } from 'api/manachan-tweet'
 import { applyPendingClarification } from 'api/pending-clarifications'
 import { pinComment } from 'api/pin-comment'
 import { requestLoan } from 'api/request-loan'
+import { updatedashboard } from 'api/update-dashboard'
 import { updateTask } from 'api/update-task'
 import { APIError } from 'common/api/utils'
 import {
@@ -127,6 +129,11 @@ const typed = (handler: unknown, props: object): Run => {
   return async (uid) =>
     run(props, { uid, creds: { kind: 'jwt', data: {} } }, {})
 }
+const legacy = (handler: unknown, body: object): Run => {
+  const run = handler as (req: object, auth: object) => unknown
+  return async (uid) => run({ body }, { uid })
+}
+const dashboard = { title: 'Board', items: [], topics: [] }
 
 // name, the kind of ban that covers it, who calls it, the call.
 const ENDPOINTS: [string, BanType, string, Run][] = [
@@ -186,6 +193,13 @@ const ENDPOINTS: [string, BanType, string, Run][] = [
     'posting',
     USER,
     typed(createTask, { text: 'do this', priority: 0, assignee_id: OTHER }),
+  ],
+  ['createdashboard', 'posting', USER, legacy(createdashboard, dashboard)],
+  [
+    'updatedashboard',
+    'posting',
+    USER,
+    legacy(updatedashboard, { ...dashboard, dashboardId: 'board-1' }),
   ],
   [
     // authEndpoint handlers take (req, auth).
