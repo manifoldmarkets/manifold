@@ -1392,7 +1392,7 @@ describe('membership prize results', () => {
         grantedDays: 0,
         outcome: 'skipped',
       })
-    ).toBe('7 days saved. Collect them when your paid membership is active.')
+    ).toBe("We'll add 7 days to your next membership.")
     // Skipped because the account could no longer be paid.
     expect(
       formatMembershipResult({ ...part, grantedDays: 0, outcome: 'skipped' })
