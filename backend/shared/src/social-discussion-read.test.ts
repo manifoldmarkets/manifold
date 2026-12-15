@@ -1081,6 +1081,37 @@ describe('acting on a comment that has no post yet', () => {
     expect(await count('social_thread_subscriptions')).toBe(0)
   })
 
+  test('its author cannot like it on Yap, and can still take back a like they already have', async () => {
+    await expect(
+      reactToSocialPost(
+        API.react.props.parse({
+          contentId: 'mc-c1',
+          contentType: 'social_post',
+        }),
+        signedIn('bob'),
+        req
+      )
+    ).rejects.toMatchObject({ code: 403 })
+    expect(await count('user_reactions')).toBe(0)
+    expect(await stored('mc-c1')).toBeUndefined()
+
+    // A like Bob already has on his own comment, made on its market.
+    await rows(
+      `insert into user_reactions (content_id, content_type, content_owner_id, user_id)
+       values ('c2', 'comment', 'bob', 'bob')`
+    )
+    await reactToSocialPost(
+      API.react.props.parse({
+        contentId: 'mc-c2',
+        contentType: 'social_post',
+        remove: true,
+      }),
+      signedIn('bob'),
+      req
+    )
+    expect(await count('user_reactions', `content_id='c2'`)).toBe(0)
+  })
+
   test('someone with a block against its author cannot like it or follow from it, and the refusal leaves no post', async () => {
     await block('dave', { blockedUserIds: ['bob'] })
     await expect(
