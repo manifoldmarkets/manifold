@@ -16,7 +16,7 @@ function liveContracts(
   contracts = { isMultiCpmmMechanism: () => false },
   // The caller's clock, so its times compare with the hook's.
   globals = {},
-  isPageVisible = () => true
+  { isPageVisible = () => true, getContract } = {}
 ) {
   const listeners = new Set()
   const subscription = {
@@ -56,6 +56,31 @@ function liveContracts(
     listeners.forEach(({ topics, onBroadcast }) => {
       if (topics.includes(topic)) onBroadcast({ data })
     })
+  // The hook's own batch subscriptions now, by market id, and every query
+  // type it asked for.
+  const waiting = new Map()
+  const queryTypes = []
+  const hookBatch = {
+    ...batch,
+    subscribeToBatch: (handlers, queryType, id, onLoad, userId) => {
+      queryTypes.push(queryType)
+      waiting.set(id, [...(waiting.get(id) ?? []), onLoad])
+      const stop = batch.subscribeToBatch(
+        handlers,
+        queryType,
+        id,
+        onLoad,
+        userId
+      )
+      return () => {
+        waiting.set(
+          id,
+          waiting.get(id).filter((callback) => callback !== onLoad)
+        )
+        stop()
+      }
+    },
+  }
   let resolve
   const promise = new Promise((res) => (resolve = res))
   const hooks = load(
@@ -63,17 +88,20 @@ function liveContracts(
     {
       react: React,
       lodash,
-      'common/supabase/contracts': {},
+      'common/supabase/contracts': { getContract },
       'web/lib/supabase/contracts': {},
       './use-effect-check-equality': {},
       'client-common/hooks/use-api-subscription': subscription,
       './use-page-visible': { useIsPageVisible: () => isPageVisible() },
       'web/lib/api/api': {},
       'web/lib/supabase/db': {},
-      'client-common/hooks/use-batched-getter': batch,
+      'client-common/hooks/use-batched-getter': hookBatch,
       'client-common/hooks/use-persistent-in-memory-state': memory,
       'web/lib/supabase/batch-query-handlers': {
-        queryHandlers: { markets: () => promise },
+        queryHandlers: {
+          markets: () => promise,
+          'markets-fresh': () => promise,
+        },
       },
       'client-common/hooks/use-contract-updates': updates,
     },
@@ -95,12 +123,13 @@ function liveContracts(
         await batch.executeBatchQuery.flush()
         broadcasts.forEach(([topic, data]) => send(topic, data))
       }),
-    // The callbacks subscribed to a topic now, to call after they're replaced.
-    // The callbacks waiting for a market's row now, to call after a switch.
+    queryTypes,
+    // The hook's callbacks waiting for a market's row now, to call later.
     waitingFor: (id) =>
-      (batch.pendingCallbacks.get(`markets-${id}`) ?? []).map(
+      (waiting.get(id) ?? []).map(
         (onLoad) => (row) => React.act(async () => onLoad(row))
       ),
+    // The callbacks subscribed to a topic now, to call after they're replaced.
     subscribers: (topic) =>
       [...listeners]
         .filter(({ topics }) => topics.includes(topic))

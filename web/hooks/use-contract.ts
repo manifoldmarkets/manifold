@@ -69,10 +69,14 @@ export const useContract = (contractId: string | undefined) => {
   )
 
   useEffect(() => {
-    if (contractId) {
-      getContract(db, contractId).then((result) => {
-        setContract(result)
-      })
+    if (!contractId) return
+    // A request for an earlier id, or from a discarded effect, answers late.
+    let current = true
+    getContract(db, contractId).then((result) => {
+      if (current) setContract(result)
+    })
+    return () => {
+      current = false
     }
   }, [contractId])
 
@@ -201,11 +205,12 @@ export function useLiveContractFrom<C extends Contract>(
   // subscription or fetch can still answer just after a switch.
   useEffect(() => {
     if (!isPageVisible) return
-    // The fetch is sent after this, so its copy is from now or later.
+    // The fetch is sent after this and skips the browser's cache, and only
+    // its own answer comes back here, so its copy is from now or later.
     const at = performance.now()
     return subscribeToBatch<C | undefined>(
       queryHandlers,
-      'markets',
+      'markets-fresh',
       id,
       (fetched) => {
         if (fetched?.id !== id) return

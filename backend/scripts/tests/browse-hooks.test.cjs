@@ -2377,6 +2377,86 @@ test('the same build delivered again as a new object keeps live updates', async 
   assert.equal(probe.value.contract.closeTime, 9)
 })
 
+test("a batch subscription takes only its own request's answer", async () => {
+  const batch = load('client-common/src/hooks/use-batched-getter.ts', {
+    react: React,
+    lodash: require('lodash'),
+    'client-common/hooks/use-persistent-in-memory-state': {},
+  })
+  const requests = []
+  const handlers = {
+    markets: () => new Promise((resolve) => requests.push(resolve)),
+  }
+  const answers = []
+  const stopFirst = batch.subscribeToBatch(handlers, 'markets', 'a', (row) =>
+    answers.push(['first', row.v])
+  )
+  const first = batch.executeBatchQuery.flush()
+  // The tab is hidden and shown again while the first request is in flight.
+  stopFirst()
+  batch.subscribeToBatch(handlers, 'markets', 'a', (row) =>
+    answers.push(['second', row.v])
+  )
+  const second = batch.executeBatchQuery.flush()
+  assert.equal(requests.length, 2)
+  requests[0]([{ id: 'a', v: 1 }])
+  await first
+  assert.deepEqual(answers, [])
+  requests[1]([{ id: 'a', v: 2 }])
+  await second
+  assert.deepEqual(answers, [['second', 2]])
+})
+
+test("Home's live cards ask for markets past the browser cache", async () => {
+  const calls = []
+  const { queryHandlers } = load('web/lib/supabase/batch-query-handlers.ts', {
+    'common/supabase/utils': {},
+    'web/lib/supabase/db': {},
+    'web/lib/api/api': { api: async (...args) => (calls.push(args), []) },
+    'common/supabase/contract-metrics': {},
+    'web/lib/supabase/users': {},
+    'client-common/hooks/use-batched-getter': {},
+  })
+  await queryHandlers['markets-fresh']({ ids: new Set(['a']) })
+  await queryHandlers.markets({ ids: new Set(['a']) })
+  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [
+    ['markets-by-ids', { ids: ['a'] }, { cache: 'no-store' }],
+    ['markets-by-ids', { ids: ['a'] }],
+  ])
+  const live = liveContracts(undefined)
+  await mount(() => live.hooks.useLiveContractFrom({ id: 'a' }))
+  assert.deepEqual([...live.queryTypes], ['markets-fresh'])
+})
+
+test("useContract keeps only its current request's answer", async () => {
+  const requests = []
+  const live = liveContracts(
+    undefined,
+    undefined,
+    {},
+    { getContract: () => new Promise((resolve) => requests.push(resolve)) }
+  )
+  const element = document.createElement('div')
+  document.body.appendChild(element)
+  const root = createRoot(element)
+  mounted.push(root)
+  let value
+  function Probe() {
+    value = live.hooks.useContract('a')
+    return null
+  }
+  // Strict Mode runs the effect twice; the first run is discarded.
+  await act(async () =>
+    root.render(
+      React.createElement(React.StrictMode, null, React.createElement(Probe))
+    )
+  )
+  assert.equal(requests.length, 2)
+  await act(async () => requests[1]({ id: 'a', v: 2 }))
+  await act(async () => requests[0]({ id: 'a', v: 1 }))
+  assert.equal(value.v, 2)
+})
+
 test('a fetch older than the copy shown still counts as loaded', async () => {
   const live = liveContracts(undefined)
   const snapshot = { id: 'a', lastUpdatedTime: 5, prob: 0.2 }
@@ -2388,7 +2468,14 @@ test('a fetch older than the copy shown still counts as loaded', async () => {
 
 test('a live copy fetches only while the page is visible', async () => {
   let visible = false
-  const live = liveContracts(undefined, undefined, {}, () => visible)
+  const live = liveContracts(
+    undefined,
+    undefined,
+    {},
+    {
+      isPageVisible: () => visible,
+    }
+  )
   const snapshot = { id: 'a', lastUpdatedTime: 5, prob: 0.2 }
   const probe = await mount(() => live.hooks.useLiveContractFrom(snapshot))
   assert.equal(live.waitingFor('a').length, 0)

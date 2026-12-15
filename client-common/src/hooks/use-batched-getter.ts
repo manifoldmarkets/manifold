@@ -5,10 +5,14 @@ import { Reaction } from 'common/reaction'
 import { DisplayUser } from 'common/api/user-types'
 import { debounce } from 'lodash'
 
+type BatchCallback = (data: any) => void
+
 export const pendingRequests: {
   queryType: string
   ids: Set<string>
   userId?: string
+  // Callbacks that take only this batch's answer, by id (subscribeToBatch).
+  ownCallbacks?: Map<string, BatchCallback[]>
 }[] = []
 
 export const pendingCallbacks: Map<string, ((data: any) => void)[]> = new Map()
@@ -20,7 +24,7 @@ export const executeBatchQuery = debounce(async (handlers: QueryHandlers) => {
   const key = (queryType: string, id: string) => `${queryType}-${id}`
 
   const batchPromises = requestsToProcess.map(
-    async ({ queryType, ids, userId }) => {
+    async ({ queryType, ids, userId, ownCallbacks }) => {
       if (!ids.size) return
 
       try {
@@ -33,7 +37,10 @@ export const executeBatchQuery = debounce(async (handlers: QueryHandlers) => {
         const data = await handler({ ids, userId })
 
         ids.forEach((id) => {
-          const callbacks = pendingCallbacks.get(key(queryType, id)) || []
+          const callbacks = [
+            ...(pendingCallbacks.get(key(queryType, id)) || []),
+            ...(ownCallbacks?.get(id) ?? []),
+          ]
           pendingCallbacks.delete(key(queryType, id))
           const filteredData = filtersByQueryType[queryType](data, id)
           callbacks.forEach((callback) => callback(filteredData))
@@ -55,9 +62,12 @@ export const executeBatchQuery = debounce(async (handlers: QueryHandlers) => {
 const reactionsFilter = (data: Reaction[], id: string) =>
   data.filter((item) => item.content_id === id)
 
+const marketsFilter = (data: Contract[], id: string) =>
+  data.find((item) => item.id === id)
+
 export const filtersByQueryType: Record<string, FilterCallback<any>> = {
-  markets: (data: Contract[], id: string) =>
-    data.find((item) => item.id === id),
+  markets: marketsFilter,
+  'markets-fresh': marketsFilter,
   'comment-reactions': reactionsFilter,
   'post-reactions': reactionsFilter,
   'contract-reactions': reactionsFilter,
@@ -79,17 +89,8 @@ export type QueryHandlers = {
 
 const MAX_BATCH_SIZE = 38
 
-// Adds `id` to the next batch query of its type and calls `onLoad` with its
-// result. Returns a function that stops waiting for it.
-export const subscribeToBatch = <T>(
-  handlers: QueryHandlers,
-  queryType: string,
-  id: string,
-  onLoad: (data: T) => void,
-  userId?: string
-) => {
-  const key = `${queryType}-${id}`
-
+// The batch that the next request of this type joins.
+const nextBatch = (queryType: string, userId?: string) => {
   // Find the latest batch for this query type
   let currentBatch = pendingRequests.findLast(
     (batch) => batch.queryType === queryType
@@ -104,27 +105,30 @@ export const subscribeToBatch = <T>(
     }
     pendingRequests.push(currentBatch)
   }
+  return currentBatch
+}
 
-  currentBatch.ids.add(id)
-
-  if (!pendingCallbacks.has(key)) {
-    pendingCallbacks.set(key, [])
-  }
-  pendingCallbacks.get(key)!.push(onLoad)
+// Adds `id` to the next batch query of its type and calls `onLoad` with that
+// batch's answer only, never with an earlier request's that is still in
+// flight. Returns a function that stops waiting for it.
+export const subscribeToBatch = <T>(
+  handlers: QueryHandlers,
+  queryType: string,
+  id: string,
+  onLoad: (data: T) => void,
+  userId?: string
+) => {
+  const batch = nextBatch(queryType, userId)
+  batch.ids.add(id)
+  const callbacks = (batch.ownCallbacks ??= new Map<string, BatchCallback[]>())
+  callbacks.set(id, [...(callbacks.get(id) ?? []), onLoad])
 
   executeBatchQuery(handlers)
 
   return () => {
-    const callbacks = pendingCallbacks.get(key)
-    if (callbacks) {
-      const index = callbacks.indexOf(onLoad)
-      if (index > -1) {
-        callbacks.splice(index, 1)
-      }
-      if (callbacks.length === 0) {
-        pendingCallbacks.delete(key)
-      }
-    }
+    const waiting = callbacks.get(id)?.filter((callback) => callback !== onLoad)
+    if (waiting?.length) callbacks.set(id, waiting)
+    else callbacks.delete(id)
   }
 }
 
@@ -151,13 +155,34 @@ export const useBatchedGetter = <T>(
   useEffect(() => {
     if (!enabled) return
 
+    const currentBatch = nextBatch(queryType, userId)
+    currentBatch.ids.add(id)
+
+    if (!pendingCallbacks.has(key)) {
+      pendingCallbacks.set(key, [])
+    }
     // Live updates can change state before the batch query finishes. Keep
     // successful loading separate from those updates and from cached state.
     const onLoad = (data: T) => {
       setState(data)
       setLoadedKey(data == null ? undefined : key)
     }
-    return subscribeToBatch(handlers, queryType, id, onLoad, userId)
+    pendingCallbacks.get(key)!.push(onLoad)
+
+    executeBatchQuery(handlers)
+
+    return () => {
+      const callbacks = pendingCallbacks.get(key)
+      if (callbacks) {
+        const index = callbacks.indexOf(onLoad)
+        if (index > -1) {
+          callbacks.splice(index, 1)
+        }
+        if (callbacks.length === 0) {
+          pendingCallbacks.delete(key)
+        }
+      }
+    }
   }, [queryType, id, enabled, userId])
 
   return [state, setState, loadedKey === key] as const
