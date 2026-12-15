@@ -87,17 +87,30 @@ export const searchMarketsFull: APIHandler<'search-markets-full'> = async (
   })
 
   const excludeOfficialSports = shouldExcludeOfficialSports(props)
+  const excludeNewUserHiddenTopics =
+    auth?.uid === undefined &&
+    !props.term?.trim() &&
+    !props.topicSlug &&
+    !props.creatorId &&
+    !props.gids &&
+    props.forYou !== '1'
   const cursor =
     excludeOfficialSports &&
     props.sort === 'newest' &&
     props.sportsDiscoveryCursor
       ? parseSportsDiscoveryCursor(props.sportsDiscoveryCursor)
       : null
-  const query = cursor ? { ...props, ...cursor } : props
+  const query = {
+    ...props,
+    ...cursor,
+    // Whitespace would otherwise route Browse into a full-text search.
+    term: excludeNewUserHiddenTopics ? '' : props.term,
+  }
   const fullSearchOptions = {
     markSearchMatches: true as const,
     discoveryVariant,
     excludeOfficialSports,
+    excludeNewUserHiddenTopics,
   }
   const results: FullMarketSearchResult[] = await search(
     query,
@@ -156,7 +169,10 @@ type SearchOptions =
 const search = async (
   requestProps: z.infer<typeof searchProps> & { beforeId?: string },
   userId: string | undefined,
-  options: SearchOptions & { excludeOfficialSports?: boolean }
+  options: SearchOptions & {
+    excludeOfficialSports?: boolean
+    excludeNewUserHiddenTopics?: boolean
+  }
 ) => {
   // Control deliberately ignores a supplied seen anchor. This leaves the
   // reliability/privacy fixes common to both arms while reproducing the old
@@ -164,6 +180,7 @@ const search = async (
   const props = {
     ...requestProps,
     excludeOfficialSports: options.excludeOfficialSports,
+    excludeNewUserHiddenTopics: options.excludeNewUserHiddenTopics,
     discoveryVariant: options.discoveryVariant,
     seenMarketCutoffTime:
       options.discoveryVariant === 'treatment'
