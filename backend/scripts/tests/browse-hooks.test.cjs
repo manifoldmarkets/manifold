@@ -754,6 +754,9 @@ async function authFixture() {
         },
       },
       'web/lib/firebase/users': { auth, firebaseLogout: async () => {} },
+      'web/lib/native/native-message-source': { isShellPage: () => false },
+      'common/api/schema': { MAX_SIGNUP_VISITS: 100 },
+      'common/util/time': { sleep: async () => {} },
       'web/lib/api/api': {
         getSupabaseToken: () => tokenRequest(),
         createUser: () => {
@@ -797,7 +800,7 @@ async function authFixture() {
       },
       'web/lib/supabase/users': {
         getUserSafe: async (id) => ({ id }),
-        getPrivateUserSafe: async () => ({ id: auth.currentUser.uid }),
+        getPrivateUser: async () => ({ id: auth.currentUser.uid }),
       },
       'react-hot-toast': { default: { success: noop } },
       'web/lib/util/device-token': { ensureDeviceToken: () => 'device' },

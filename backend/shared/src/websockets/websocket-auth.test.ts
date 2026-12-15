@@ -3,6 +3,9 @@
 // the ones that fail if it stops verifying.
 
 const mockVerifyIdToken = jest.fn()
+jest.mock('shared/supabase/init', () => ({
+  createSupabaseDirectClient: () => ({ oneOrNone: async () => ({}) }),
+}))
 jest.mock('firebase-admin', () => ({
   __esModule: true,
   auth: () => ({ verifyIdToken: mockVerifyIdToken }),

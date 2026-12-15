@@ -36,13 +36,12 @@ export async function getUserSafe(userId: string) {
   }
 }
 
-export async function getPrivateUserSafe() {
-  try {
-    return await api('me/private')
-  } catch {
-    return null
-  }
+export async function getPrivateUser() {
+  return api('me/private')
 }
+
+// Websocket refreshes treat a failed read as an unavailable update.
+export const getPrivateUserSafe = () => getPrivateUser().catch(() => null)
 
 export async function searchUsers(prompt: string, limit: number) {
   return api('search-users', { term: prompt, limit: limit })

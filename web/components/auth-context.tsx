@@ -3,7 +3,9 @@ import { createContext, ReactNode, useEffect, useRef, useState } from 'react'
 import { pickBy } from 'lodash'
 import { onIdTokenChanged, User as FirebaseUser } from 'firebase/auth'
 import { auth, firebaseLogout } from 'web/lib/firebase/users'
-import { createUser } from 'web/lib/api/api'
+import { createUser, getSupabaseToken } from 'web/lib/api/api'
+import { MAX_SIGNUP_VISITS } from 'common/api/schema'
+import { sleep } from 'common/util/time'
 import { useStateCheckEquality } from 'web/hooks/use-state-check-equality'
 import {
   AUTH_COOKIE_NAME,
@@ -22,10 +24,10 @@ import {
   nativeSignOut,
 } from 'web/lib/native/native-messages'
 import { clearLocalStoragePreservingNativeInfo } from 'web/lib/native/is-native'
+import { isShellPage } from 'web/lib/native/native-message-source'
 import { streakBonusPerDay } from 'common/native-message'
 import { safeLocalStorage } from 'web/lib/util/local'
 import { getSavedContractVisitsLocally } from 'web/hooks/use-save-visits'
-import { getSupabaseToken } from 'web/lib/api/api'
 
 import { useWebsocketUser, useWebsocketPrivateUser } from 'web/hooks/use-user'
 import { trackUserChanges } from 'client-common/hooks/use-websocket-user'
@@ -34,7 +36,7 @@ import {
   setWebsocketLocalUser,
 } from 'client-common/hooks/use-api-subscription'
 import { useEffectCheckEquality } from 'web/hooks/use-effect-check-equality'
-import { getPrivateUserSafe, getUserSafe } from 'web/lib/supabase/users'
+import { getPrivateUser, getUserSafe } from 'web/lib/supabase/users'
 import toast from 'react-hot-toast'
 import { ensureDeviceToken } from 'web/lib/util/device-token'
 import { Row } from './layout/row'
@@ -89,6 +91,22 @@ const setUserCookie = (data: object | undefined) => {
     ['samesite', 'lax'],
     ['secure'],
   ])
+}
+
+// Only retry reads. A failed signup may already have committed.
+async function readProfile<T>(
+  uid: string,
+  read: () => Promise<T>,
+  retries = 2
+): Promise<T> {
+  try {
+    return await read()
+  } catch (e) {
+    if (!retries || auth.currentUser?.uid !== uid) throw e
+    await sleep(500)
+    if (auth.currentUser?.uid !== uid) throw e
+    return readProfile(uid, read, retries - 1)
+  }
 }
 
 export const AuthContext = createContext<AuthUser>(undefined)
@@ -241,44 +259,63 @@ export function AuthProvider(props: {
           // loads isn't missed.
           const changes = trackUserChanges(fbUser.uid)
           try {
-            const [user, privateUser, supabaseJwt] = await Promise.all([
-              getUserSafe(fbUser.uid),
-              getPrivateUserSafe(),
+            const { uid } = fbUser
+            let user: User | null = await readProfile(uid, () =>
+              getUserSafe(uid)
+            )
+            if (auth.currentUser?.uid !== uid) return
+
+            // Only the public profile's 404 means this is a new account.
+            if (user === null) {
+              const created = (await createUser({
+                deviceToken: ensureDeviceToken(),
+                adminToken: getAdminToken(),
+                visitedContractIds: getSavedContractVisitsLocally()?.slice(
+                  -MAX_SIGNUP_VISITS
+                ),
+              })) as UserAndPrivateUser
+              if (auth.currentUser?.uid !== uid) return
+              user = created.user
+            }
+
+            const [privateUser, supabaseJwt] = await Promise.all([
+              readProfile(uid, getPrivateUser),
               getSupabaseToken().catch((e) => {
                 console.error('Error getting supabase token', e)
                 return null
               }),
             ])
-            // The fetches above can outlive the user they were for: a sign-out
-            // or an account switch may have landed while they were in flight.
-            // If so, this callback is stale — drop it BEFORE any global side
-            // effect. updateSupabaseAuth in particular installs a token into
-            // the shared Supabase REST/realtime client, so a stale callback
-            // would otherwise leave Supabase authenticated as the old user
-            // while Firebase/UI are the new one. Committing it would also push
-            // the old user back to the native app (via onAuthLoad -> 'users').
-            if (auth.currentUser?.uid !== fbUser.uid) return
+            // Never install a stale callback's token or hand its user to native.
+            if (auth.currentUser?.uid !== uid) return
+            if (user.id !== uid || privateUser.id !== uid) {
+              throw new Error('Profile does not match the signed-in account.')
+            }
 
             // A failed same-user refresh must not discard a still-valid JWT.
             // Logout/account changes already clear credentials above/below.
             if (supabaseJwt) updateSupabaseAuth(supabaseJwt.jwt)
 
-            if (!user || !privateUser) {
-              const deviceToken = ensureDeviceToken()
-              const adminToken = getAdminToken()
-
-              const newUser = (await createUser({
-                deviceToken,
-                adminToken,
-                visitedContractIds: getSavedContractVisitsLocally(),
-              })) as UserAndPrivateUser
-
-              if (auth.currentUser?.uid !== fbUser.uid) return
-              onAuthLoad(fbUser, newUser.user, newUser.privateUser)
+            // Include broadcasts that arrived while the reads were in flight.
+            onAuthLoad(fbUser, { ...user, ...changes.since }, privateUser)
+          } catch (e) {
+            if (auth.currentUser?.uid !== fbUser.uid) return
+            console.error('Error loading account', e)
+            if (committedUserId.current !== fbUser.uid) {
+              // Firebase is still signed in. Don't redirect as a signed-out
+              // visitor or fall back to the previous account.
+              setUser(undefined)
+              setPrivateUser(undefined)
+              safeLocalStorage?.removeItem(CACHED_USER_KEY)
+            }
+            // The app's sign-in waiting page has no toaster.
+            if (isShellPage(window)) {
+              window.alert(
+                "Couldn't load your account. Reopen the app to try again."
+              )
             } else {
-              // The profile may have been read before changes made while these
-              // loaded, e.g. a setting saved during a token refresh.
-              onAuthLoad(fbUser, { ...user, ...changes.since }, privateUser)
+              toast.error(
+                "Couldn't load your account. Refresh the page to try again."
+              )
             }
           } finally {
             changes.stop()
@@ -353,7 +390,10 @@ export function AuthProvider(props: {
     setUser(listenUser)
   }, [authLoaded, listenUser])
 
-  const listenPrivateUser = useWebsocketPrivateUser(uid ?? undefined)
+  // A cached profile can render before we know whose credential Firebase has.
+  const listenPrivateUser = useWebsocketPrivateUser(
+    authLoaded ? uid ?? undefined : undefined
+  )
   useEffectCheckEquality(() => {
     // Same check: the private user is read with the current Firebase token,
     // which can belong to a different account than the one in context.

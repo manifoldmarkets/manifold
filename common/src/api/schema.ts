@@ -181,6 +181,7 @@ export const DEFAULT_CACHE_STRATEGY =
 export const LIGHT_CACHE_STRATEGY =
   'public, max-age=1, stale-while-revalidate=0'
 const MAX_EXPIRES_AT = 1_000 * YEAR_MS
+export const MAX_SIGNUP_VISITS = 100
 
 type APIGenericSchema = {
   // GET is for retrieval, POST is to mutate something, PUT is idempotent mutation (can be repeated safely)
@@ -189,6 +190,8 @@ type APIGenericSchema = {
   visibility: 'public' | 'undocumented' | 'private'
   // whether the endpoint requires authentication
   authed: boolean
+  // Only for requests that must run between Firebase sign-in and signup.
+  allowWithoutProfile?: boolean
   // zod schema for the request body (or for params for GET requests)
   props: z.ZodType
   // note this has to be JSON serializable
@@ -619,12 +622,16 @@ export const API = (_apiTypeCheck = {
     method: 'POST',
     visibility: 'public',
     authed: true,
+    allowWithoutProfile: true,
     returns: {} as { user: User; privateUser: PrivateUser },
     props: z
       .object({
         deviceToken: z.string().optional(),
         adminToken: z.string().optional(),
-        visitedContractIds: z.array(z.string()).optional(),
+        visitedContractIds: z
+          .array(z.string())
+          .max(MAX_SIGNUP_VISITS)
+          .optional(),
       })
       .strict(),
   },

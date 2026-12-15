@@ -1,6 +1,11 @@
 // Admin and mod powers are granted by user id in many handlers, so lookupUser
 // refuses any API key that belongs to an admin or mod account, on every route.
 // Ordinary accounts keep their keys, and staff keep their website sessions.
+jest.mock('shared/supabase/init', () => ({
+  createSupabaseDirectClient: () => ({
+    oneOrNone: async () => ({ id: 'admin' }),
+  }),
+}))
 jest.mock('firebase-admin', () => ({
   auth: () => ({
     verifyIdToken: jest.fn(async () => ({ user_id: 'admin' })),

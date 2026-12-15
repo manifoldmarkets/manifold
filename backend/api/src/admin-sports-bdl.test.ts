@@ -1,3 +1,4 @@
+jest.mock('./helpers/require-profile', () => ({ requireProfile: jest.fn() }))
 jest.mock('common/bdl/rollout', () => ({
   isSportsBdlEnabled: jest.fn(() => true),
 }))

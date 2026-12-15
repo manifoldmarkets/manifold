@@ -1,6 +1,7 @@
 // The dashboard create and update endpoints against a real Postgres engine
 // (PGlite), with real transactions: a failed statement aborts the transaction
 // and a thrown error rolls it back, as in production.
+jest.mock('api/helpers/require-profile', () => ({ requireProfile: jest.fn() }))
 jest.mock('./utils', () => ({
   LOCAL_ONLY: true,
   // Every level: the endpoint wrapper also logs requests made by staff.

@@ -20,12 +20,17 @@ import {
   createSupabaseDirectClient,
   SupabaseDirectClient,
 } from 'shared/supabase/init'
-import { getUser, getUserByUsername, isProd, log } from 'shared/utils'
+import {
+  getUser,
+  getUserAndPrivateUserOrThrow,
+  getUserByUsername,
+  isProd,
+  log,
+} from 'shared/utils'
 
 import { ValidatedAPIParams } from 'common/api/schema'
 import { APIError } from 'common/api/utils'
 import { SIGNUP_BONUS_DESCRIPTION, STARTING_BALANCE } from 'common/economy'
-import { convertPrivateUser, convertUser } from 'common/supabase/users'
 import { onCreateUser } from 'shared/helpers/on-create-user'
 import { insert } from 'shared/supabase/utils'
 import { runTxnFromBank } from 'shared/txn/run-txn'
@@ -68,11 +73,6 @@ export const createUserMain = async (
   const rawName = fbUser.displayName || emailName || 'User' + randomString(4)
   const name = cleanDisplayName(rawName)
 
-  const bucket = getStorageBucket()
-  const avatarUrl = fbUser.photoURL
-    ? fbUser.photoURL
-    : await generateAvatarUrl(userId, name, bucket)
-
   const pg = createSupabaseDirectClient()
 
   const isBlocked = await pg.oneOrNone<{ id: number }>(
@@ -85,6 +85,16 @@ export const createUserMain = async (
   if (isBlocked) {
     throw new APIError(403, 'Account creation is not available')
   }
+
+  if (await getUser(userId, pg)) {
+    throw new APIError(403, 'User already exists', { userId })
+  }
+
+  // Two signups can pass the check together. Give each upload its own name
+  // so the losing request can't replace the winner's avatar.
+  const avatarUrl =
+    fbUser.photoURL ||
+    (await generateAvatarUrl(userId, name, getStorageBucket(), true))
 
   let username = cleanUsername(name)
 
@@ -132,7 +142,7 @@ export const createUserMain = async (
       blockedGroupSlugs: [],
     }
 
-    const userRow = await insert(tx, 'users', {
+    await insert(tx, 'users', {
       id: userId,
       name: name,
       username: username,
@@ -151,15 +161,13 @@ export const createUserMain = async (
       description: SIGNUP_BONUS_DESCRIPTION,
     })
 
-    const privateUserRow = await insert(tx, 'private_users', {
+    await insert(tx, 'private_users', {
       id: privateUser.id,
       data: privateUser,
     })
 
-    return {
-      user: convertUser(userRow),
-      privateUser: convertPrivateUser(privateUserRow),
-    }
+    // The insert predates the credit to balance and total deposits.
+    return getUserAndPrivateUserOrThrow(userId, tx)
   })
 
   log('created user ', { username: user.username, firebaseId: userId })
@@ -198,14 +206,11 @@ async function addContractsToSeenMarketsTable(
 ) {
   if (!visitedContractIds || visitedContractIds.length === 0) return
 
-  await Promise.all(
-    visitedContractIds.map((contractId) =>
-      pg.none(
-        `insert into user_contract_views (user_id, contract_id, page_views, last_page_view_ts)
-            values ($1, $2, 1, now())`,
-        [userId, contractId]
-      )
-    )
+  await pg.none(
+    `insert into user_contract_views (user_id, contract_id, page_views, last_page_view_ts)
+     select $1, unnest($2::text[]), 1, now()
+     on conflict (user_id, contract_id) do nothing`,
+    [userId, visitedContractIds]
   )
 }
 
