@@ -57,8 +57,6 @@ export type RealtimeUser = {
   // Resolves to the user's current Firebase ID token. Left out only against a
   // server that trusts the uid (LOCAL_ONLY development).
   getToken?: () => Promise<string>
-  // Called on confirmation, including a later retry or reconnect.
-  onIdentified?: () => void
 }
 
 /** The server answered a request and refused it. */
@@ -352,11 +350,12 @@ class Connection {
       throw err
     }
     if (this.retired) return
+    // A change of uid always gets a new socket. A new token alone doesn't.
+    const firstConfirmation = this.confirmed === undefined
     this.confirmed = credential
     this.failures = 0
     this.retryAt = 0
-    // Signup can finish while an earlier identify for this uid is in flight.
-    client.user?.onIdentified?.()
+    if (firstConfirmation) client.notifyIdentified(user.uid)
   }
 
   private identifyFailed(credential?: string) {
@@ -380,6 +379,7 @@ export class APIRealtimeClient {
   // Who is signed in. With nobody, the connection is anonymous and only gets
   // public topics.
   user?: RealtimeUser
+  private identifiedListeners = new Set<(uid: string) => void>()
   private warnedNoTls = false
   // Set by close(). Until connect() is called, nothing reopens the client.
   private closed = false
@@ -428,6 +428,17 @@ export class APIRealtimeClient {
     if (connection !== this.connection) return
     connection.retire('Heartbeat failed.')
     this.waitAndReconnect()
+  }
+
+  onConnectionIdentified(listener: (uid: string) => void) {
+    this.identifiedListeners.add(listener)
+    return () => {
+      this.identifiedListeners.delete(listener)
+    }
+  }
+
+  notifyIdentified(uid: string) {
+    this.identifiedListeners.forEach((listener) => listener(uid))
   }
 
   // For the connection in use to hand over a broadcast.
@@ -490,9 +501,6 @@ export class APIRealtimeClient {
     if ((changed || !user) && this.connection.identityStarted && !this.closed) {
       this.connect()
     }
-    // Older servers can confirm the uid before signup finishes.
-    if (this.connection.isOpen && this.connection.confirmed)
-      user?.onIdentified?.()
     return this.connection.syncIdentity(options?.afterSignup)
   }
 

@@ -756,6 +756,7 @@ async function authFixture() {
       'web/lib/firebase/users': { auth, firebaseLogout: async () => {} },
       'web/lib/native/native-message-source': { isShellPage: () => false },
       'common/api/schema': { MAX_SIGNUP_VISITS: 100 },
+      'common/util/json': json,
       'common/util/time': { sleep: async () => {} },
       'web/lib/api/api': {
         getSupabaseToken: () => tokenRequest(),
@@ -787,6 +788,10 @@ async function authFixture() {
       'client-common/hooks/use-websocket-user': {
         trackUserChanges: () => ({ since: {}, stop: noop }),
       },
+      'client-common/lib/private-user-session': load(
+        'client-common/src/lib/private-user-session.ts',
+        {}
+      ),
       'client-common/hooks/use-api-subscription': {
         setWebsocketFirebaseUser: (user) =>
           websocketUsers.push(user?.uid ?? null),

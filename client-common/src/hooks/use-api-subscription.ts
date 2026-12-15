@@ -1,22 +1,15 @@
 import { useEffect } from 'react'
 import { getWebsocketUrl } from 'common/api/utils'
 import { ServerMessage } from 'common/api/websockets'
-import { APIRealtimeClient, RealtimeUser } from 'common/api/websocket-client'
+import { APIRealtimeClient } from 'common/api/websocket-client'
 
 const client =
   typeof window !== 'undefined'
     ? new APIRealtimeClient(getWebsocketUrl())
     : undefined
 
-type SignupListener = (uid: string, isCurrent: () => boolean) => void
-const signupListeners = new Set<SignupListener>()
-
-export function onSignupIdentified(listener: SignupListener) {
-  signupListeners.add(listener)
-  return () => {
-    signupListeners.delete(listener)
-  }
-}
+export const onConnectionIdentified = (listener: (uid: string) => void) =>
+  client?.onConnectionIdentified(listener)
 
 // The server only sends a user's own topics (their notifications, private
 // user and messages) to a connection that has shown it is that user.
@@ -29,19 +22,12 @@ export function setWebsocketFirebaseUser(
   fbUser: { uid: string; getIdToken: () => Promise<string> } | null | undefined,
   options?: { afterSignup: boolean }
 ) {
-  if (!client) return
-  const user: RealtimeUser | undefined = fbUser
-    ? { uid: fbUser.uid, getToken: () => fbUser.getIdToken() }
-    : undefined
-  if (user && options?.afterSignup) {
-    user.onIdentified = () => {
-      user.onIdentified = undefined
-      // Each Firebase notification supplies a new user, even for the same uid.
-      const isCurrent = () => client.user === user
-      signupListeners.forEach((listener) => listener(user.uid, isCurrent))
-    }
-  }
-  client.setUser(user, options)
+  client?.setUser(
+    fbUser
+      ? { uid: fbUser.uid, getToken: () => fbUser.getIdToken() }
+      : undefined,
+    options
+  )
 }
 
 // For a local API that trusts the uid (LOCAL_ONLY), where nobody has a token.
