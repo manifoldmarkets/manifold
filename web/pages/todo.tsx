@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react'
+import { useState, useEffect, useReducer, useRef } from 'react'
 import { DragDropContext, Droppable, Draggable } from '@hello-pangea/dnd'
 import { Modal } from 'web/components/layout/modal'
 import { Page } from 'web/components/layout/page'
@@ -62,12 +62,21 @@ export default function TodoPage() {
     refreshCategories,
     selectedCategoryId,
     setSelectedCategoryId,
+    canCreate,
     createTodo,
     updateTask,
   } = useTodos()
   const user = useUser()
   const isAdmin = isAdminId(user?.id ?? '')
   const [newTodoText, setNewTodoText] = useState('')
+  // Reset on save even if React batches the edit and rollback together.
+  const [editorKeys, resetEditor] = useReducer(
+    (keys: Record<number, number>, id: number) => ({
+      ...keys,
+      [id]: (keys[id] ?? 0) + 1,
+    }),
+    {}
+  )
   const [isSidebarOpen, setIsSidebarOpen] = useState(false)
   const router = useRouter()
   const sidebarRef = useRef<HTMLDivElement>(null)
@@ -82,17 +91,12 @@ export default function TodoPage() {
     const task = tasks.find((t) => t.id === taskId)
     if (task) {
       const newCompleted = !task.completed
-      try {
-        if (newCompleted) {
-          // Play sound and show toast only on completion
-          chachingSound?.play()
-          toast.success('Task completed! 🎉', {
-            duration: 2000,
-          })
-        }
-        await updateTask({ id: taskId, completed: newCompleted })
-      } catch (error) {
-        toast.error('Failed to toggle todo: ' + error)
+      const saved = await updateTask({ id: taskId, completed: newCompleted })
+      if (saved && newCompleted) {
+        chachingSound?.play()
+        toast.success('Task completed! 🎉', {
+          duration: 2000,
+        })
       }
     }
   }
@@ -217,6 +221,7 @@ export default function TodoPage() {
               <Input
                 type="text"
                 value={newTodoText}
+                disabled={!canCreate}
                 onChange={(e) => setNewTodoText(e.target.value)}
                 onKeyPress={(e) => e.key === 'Enter' && addTodo()}
                 placeholder="Add a new task..."
@@ -224,6 +229,7 @@ export default function TodoPage() {
               />
               <button
                 onClick={addTodo}
+                disabled={!canCreate}
                 className="bg-primary-500 hover:bg-primary-600 rounded-full p-2 text-white"
               >
                 <PlusIcon className="h-5 w-5" />
@@ -274,11 +280,13 @@ export default function TodoPage() {
                                 }
                               />
                               <EditInPlaceInput
+                                key={`${task.text}:${editorKeys[task.id] ?? 0}`}
                                 className="w-full"
                                 initialValue={task.text}
-                                onSave={(text) =>
+                                onSave={(text) => {
+                                  resetEditor(task.id)
                                   updateTask({ id: task.id, text })
-                                }
+                                }}
                               >
                                 {(value) => <span>{value}</span>}
                               </EditInPlaceInput>
@@ -298,7 +306,7 @@ export default function TodoPage() {
                                 {
                                   name: '🔴 Set urgent',
                                   onClick: () =>
-                                    updateTask({
+                                    void updateTask({
                                       id: task.id,
                                       priority: TASK_PRIORITIES.URGENT,
                                     }),
@@ -306,7 +314,7 @@ export default function TodoPage() {
                                 {
                                   name: '🟠 Set high',
                                   onClick: () =>
-                                    updateTask({
+                                    void updateTask({
                                       id: task.id,
                                       priority: TASK_PRIORITIES.HIGH,
                                     }),
@@ -314,7 +322,7 @@ export default function TodoPage() {
                                 {
                                   name: '🟡 Set medium',
                                   onClick: () =>
-                                    updateTask({
+                                    void updateTask({
                                       id: task.id,
                                       priority: TASK_PRIORITIES.MEDIUM,
                                     }),
@@ -322,7 +330,7 @@ export default function TodoPage() {
                                 {
                                   name: '🔵 Set low',
                                   onClick: () =>
-                                    updateTask({
+                                    void updateTask({
                                       id: task.id,
                                       priority: TASK_PRIORITIES.LOW,
                                     }),
@@ -330,7 +338,7 @@ export default function TodoPage() {
                                 {
                                   name: '⚫️ Set None',
                                   onClick: () =>
-                                    updateTask({
+                                    void updateTask({
                                       id: task.id,
                                       priority: TASK_PRIORITIES.NONE,
                                     }),

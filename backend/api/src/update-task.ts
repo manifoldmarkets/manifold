@@ -52,14 +52,14 @@ export const updateTask: APIHandler<'update-task'> = async (props, auth) => {
         fields = { ...updates, category_id: -1 }
       }
 
-      const result = await tx.oneOrNone(
+      const result = await tx.oneOrNone<Pick<Task, 'id' | 'category_id'>>(
         `update tasks set $3:raw
          where id = $1 and (creator_id = $2 or assignee_id = $2)
-         returning id`,
+         returning id, category_id`,
         [id, auth.uid, pgp.helpers.sets(fields)]
       )
       if (!result) throw new APIError(404, 'Task not found or unauthorized')
-      return { success: true }
+      return { success: true, category_id: result.category_id }
     },
     { mode: 'default' }
   )

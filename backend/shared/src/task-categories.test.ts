@@ -169,7 +169,7 @@ it('keeps Inbox available without a category row', async () => {
   await expect(create(-1)).resolves.toMatchObject({ category_id: -1 })
   await expect(create()).resolves.toMatchObject({ category_id: -1 })
   await move(1)
-  await expect(move(-1)).resolves.toEqual({ success: true })
+  await expect(move(-1)).resolves.toEqual({ success: true, category_id: -1 })
 })
 
 it('still allows ordinary edits without a move', async () => {
@@ -225,7 +225,9 @@ it("lets Alice take back a task without gaining access to Bob's private category
     updateTask({ id, assignee_id: auth.uid, category_id: 3 }, auth, req)
   ).rejects.toMatchObject({ code: 403 })
 
-  await updateTask({ id, assignee_id: auth.uid }, auth, req)
+  await expect(
+    updateTask({ id, assignee_id: auth.uid }, auth, req)
+  ).resolves.toEqual({ success: true, category_id: -1 })
   expect(transactions[3]).toEqual([
     taskLock,
     categoryCheck,
@@ -242,7 +244,9 @@ it("lets Alice take back a task without gaining access to Bob's private category
 })
 
 it("keeps Bob's category when Bob assigns his task to Alice", async () => {
-  await updateTask({ id: 3, assignee_id: auth.uid }, bob, req)
+  await expect(
+    updateTask({ id: 3, assignee_id: auth.uid }, bob, req)
+  ).resolves.toEqual({ success: true, category_id: 3 })
   const { rows } = await db.query(
     'select assignee_id, category_id from tasks where id = 3'
   )

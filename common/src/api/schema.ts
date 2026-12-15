@@ -3369,7 +3369,7 @@ export const API = (_apiTypeCheck = {
     method: 'POST',
     visibility: 'public',
     authed: true,
-    returns: {} as { success: boolean },
+    returns: {} as { success: boolean; category_id: number },
     props: z
       .object({
         id: z.number(),
