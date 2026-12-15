@@ -1,3 +1,4 @@
+import clsx from 'clsx'
 import dynamic from 'next/dynamic'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
@@ -17,6 +18,8 @@ import {
 import { WelcomeGuide } from './welcome-guide'
 import { WelcomeIntro } from './welcome-intro'
 
+const viewport = () =>
+  window.matchMedia('(max-width: 639px)').matches ? 'phone' : 'wide'
 const loadFirstBet = () => import('./welcome-first-bet')
 const WelcomeFirstBet = dynamic(loadFirstBet, {
   ssr: false,
@@ -34,10 +37,12 @@ export default function WelcomeDialog({
   user,
   pathname,
   onContractPage,
+  onReplayFinish,
 }: {
   user: User
   pathname: string
   onContractPage: boolean
+  onReplayFinish?: (tips: boolean) => void
 }) {
   const [guide] = useState(() =>
     WELCOME_V3_ENABLED
@@ -68,16 +73,17 @@ export default function WelcomeDialog({
   const landed = useRef(false)
 
   useEffect(() => {
-    if (!landed.current) {
+    if (!landed.current && !onReplayFinish) {
       landed.current = true
       track('welcome screen: landed', {
         flow,
         page: pathname,
+        ...(guide && { viewport: viewport() }),
         firstBetStep,
       })
     }
     if (firstBetStep) void loadFirstBet().catch(console.error)
-  }, [firstBetStep, pathname, flow])
+  }, [firstBetStep, pathname, flow, guide, onReplayFinish])
 
   // Have the first questions ready while the user tries the forecast.
   useEffect(() => {
@@ -98,6 +104,8 @@ export default function WelcomeDialog({
     async (outcome: Outcome) => {
       if (finishing.current) return
       finishing.current = true
+      if (onReplayFinish)
+        return onReplayFinish(outcome === 'tips' || outcome === 'skip-to-tips')
       setSaving(true)
       try {
         if (outcome === 'tips' || outcome === 'skip-to-tips') {
@@ -111,7 +119,11 @@ export default function WelcomeDialog({
           track('welcome tips requested', { flow, outcome, saved: !!started })
         }
         await api('me/update', { shouldShowWelcome: false })
-        track('welcome screen: complete', { flow, outcome })
+        track('welcome screen: complete', {
+          flow,
+          outcome,
+          ...(guide && { viewport: viewport() }),
+        })
         setOpen(false)
         markWelcomeFinished(user.id)
       } catch (error) {
@@ -121,7 +133,7 @@ export default function WelcomeDialog({
         setSaving(false)
       }
     },
-    [user.id, flow]
+    [user.id, flow, guide, onReplayFinish]
   )
 
   const onNext = async () => {
@@ -133,7 +145,7 @@ export default function WelcomeDialog({
       console.error('Could not open the first prediction step', error)
       return finish('no-markets')
     }
-    track('welcome screen: first bet')
+    if (!onReplayFinish) track('welcome screen: first bet')
     setStep('first-bet')
   }
   const saveMarkets = useCallback(
@@ -162,7 +174,12 @@ export default function WelcomeDialog({
     >
       <fieldset
         disabled={saving && !retryOutcome}
-        className="bg-canvas-0 text-ink-1000 flex max-h-[calc(var(--modal-viewport-height,100dvh)-var(--modal-top-spacing))] min-w-0 flex-col gap-4 rounded-t-2xl p-4 pb-[max(1rem,env(safe-area-inset-bottom))] shadow-xl sm:rounded-2xl sm:p-6"
+        className={clsx(
+          'bg-canvas-0 text-ink-1000 flex max-h-[calc(var(--modal-viewport-height,100dvh)-var(--modal-top-spacing))] min-w-0 flex-col gap-4 p-4 sm:p-6',
+          guide
+            ? 'rounded-t-2xl pb-[max(1rem,env(safe-area-inset-bottom))] shadow-xl sm:rounded-2xl'
+            : 'rounded-md'
+        )}
       >
         {retryOutcome ? (
           <>
@@ -183,6 +200,7 @@ export default function WelcomeDialog({
               className={step === 'intro' ? 'flex min-h-0 flex-col' : 'hidden'}
             >
               <WelcomeIntro
+                replay={!!onReplayFinish}
                 user={user}
                 onNext={guide ? () => setStep('guide') : onNext}
                 onSkip={guide ? () => void finish('skip-to-tips') : undefined}

@@ -29,11 +29,13 @@ export function WelcomeIntro({
   onNext,
   nextLabel,
   onSkip,
+  replay,
 }: {
   user: User
   onNext: () => void | Promise<void>
   nextLabel: string
   onSkip?: () => void
+  replay?: boolean
 }) {
   const savedIdentity = useRef<{ name: string; username?: string }>({
     name: user.name,
@@ -54,6 +56,7 @@ export function WelcomeIntro({
   const [referralSent, setReferralSent] = useState(false)
   const [referralError, setReferralError] = useState('')
   const [nameError, setNameError] = useState('')
+  const skipRequested = useRef(false)
   const [busy, setBusy] = useState(false)
 
   const persistName = async (newName: string) => {
@@ -100,7 +103,10 @@ export function WelcomeIntro({
     ) => track('onboarding referral entered', { result, prefilled })
     const currentReferral = getCachedReferralInfo()
     if (!username) {
-      if (currentReferral && (prefilled || touched)) {
+      if (
+        (WELCOME_V3_ENABLED ? currentReferral : currentReferral?.explicit) &&
+        (prefilled || touched)
+      ) {
         clearCachedReferralInfo()
         report('cleared')
       }
@@ -143,18 +149,21 @@ export function WelcomeIntro({
 
   const submit = async (event: FormEvent) => {
     event.preventDefault()
+    const skip = skipRequested.current
+    skipRequested.current = false
     if (busy) return
     setBusy(true)
     setNameError('')
     setReferralError('')
     try {
+      if (replay) {
+        if (skip && onSkip) onSkip()
+        else await onNext()
+        return
+      }
       const ownUsername = await saveName()
       if (await saveReferral(ownUsername)) {
-        if (
-          (event.nativeEvent as SubmitEvent).submitter?.id === 'skip-welcome' &&
-          onSkip
-        )
-          onSkip()
+        if (skip && onSkip) onSkip()
         else await onNext()
       } else {
         // A bad invitation can fail before the user opens the editor.
@@ -177,7 +186,7 @@ export function WelcomeIntro({
             alt=""
             width={44}
             height={44}
-            className="dark:brightness-150"
+            className={WELCOME_V3_ENABLED ? 'dark:brightness-150' : undefined}
           />
           {WELCOME_V3_ENABLED && Number.isFinite(user.balance) && (
             <span className="bg-primary-500/10 text-primary-600 rounded-full px-3 py-1.5 text-sm font-semibold">
@@ -185,6 +194,11 @@ export function WelcomeIntro({
             </span>
           )}
         </div>
+        {replay && (
+          <p className="text-ink-600 text-xs">
+            Dev replay · Profile edits won’t save. Trades use your dev balance.
+          </p>
+        )}
         <h2 className="text-2xl font-semibold">Welcome to Manifold!</h2>
         <p className="text-ink-700">
           {WELCOME_V3_ENABLED ? (
@@ -207,7 +221,7 @@ export function WelcomeIntro({
             disabled={busy}
             onChange={(event) => setName(event.target.value)}
             onBlur={() => {
-              void saveName().catch(console.error)
+              if (!replay) void saveName().catch(console.error)
             }}
             className="w-full"
             placeholder="Enter your name"
@@ -290,15 +304,20 @@ export function WelcomeIntro({
             </div>
           ) : WELCOME_V3_ENABLED ? (
             <p className="text-ink-600 break-words text-sm">
-              Referred by{' '}
-              {referrer ? '@' + normalizeReferrerInput(referrer) : 'Nobody'} ·{' '}
+              {(referrer || touched) && (
+                <>
+                  Referred by{' '}
+                  {referrer ? '@' + normalizeReferrerInput(referrer) : 'Nobody'}{' '}
+                  ·{' '}
+                </>
+              )}
               <button
                 type="button"
                 className="text-primary-600 py-1 hover:underline"
                 disabled={busy}
                 onClick={() => setExpanded(true)}
               >
-                change
+                {referrer || touched ? 'change' : 'Add a referrer'}
               </button>
             </p>
           ) : (
@@ -319,7 +338,9 @@ export function WelcomeIntro({
         {onSkip && (
           <button
             type="submit"
-            id="skip-welcome"
+            onClick={() => {
+              skipRequested.current = true
+            }}
             className="text-ink-600 min-h-[44px] text-left text-sm hover:underline"
             disabled={busy}
           >

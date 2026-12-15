@@ -17,6 +17,11 @@ import { Button } from 'web/components/buttons/button'
 import { track } from 'web/lib/service/analytics'
 import { ForecastChart } from './forecast-chart'
 
+const examples = (['YES', 'NO'] as const).map((side) => ({
+  side,
+  quote: practiceQuote(side),
+}))
+
 export function WelcomeGuide(props: {
   guide: 'a' | 'b'
   firstBet: boolean
@@ -59,7 +64,7 @@ export function WelcomeGuide(props: {
               <h2 className="text-ink-1000 text-xl font-semibold leading-tight sm:text-2xl">
                 Will it rain tomorrow?
               </h2>
-              <span className="bg-primary-500/10 text-primary-600 flex h-10 w-10 shrink-0 items-center justify-center rounded-xl">
+              <span className="bg-primary-500/10 text-primary-600 dark:text-primary-400 flex h-10 w-10 shrink-0 items-center justify-center rounded-xl">
                 {weather === 'NO' ? (
                   <LuSun aria-hidden className="h-6 w-6" />
                 ) : (
@@ -92,7 +97,36 @@ export function WelcomeGuide(props: {
               <span>{quote ? 'Your prediction' : 'Now'}</span>
             </div>
           </div>
-          {!compact && (
+          {compact ? (
+            <div className="border-ink-100 bg-canvas-50 border-t p-3 text-sm">
+              <p className="text-ink-600 mb-2 text-xs">
+                If you spend {formatMoney(PRACTICE_COST)} and get it right
+              </p>
+              <div className="grid grid-cols-2 gap-2">
+                {examples.map(
+                  ({ side, quote }) =>
+                    quote && (
+                      <div
+                        key={side}
+                        className={clsx(
+                          'rounded-lg px-2 py-2',
+                          side === 'YES'
+                            ? 'bg-teal-600/10 text-teal-700 dark:text-teal-400'
+                            : 'bg-scarlet-500/10 text-scarlet-600 dark:text-scarlet-400'
+                        )}
+                      >
+                        <p className="font-semibold">
+                          {side === 'YES' ? 'Yes · Rain' : 'No · Dry'}
+                        </p>
+                        <p className="text-ink-800 mt-0.5 text-xs tabular-nums">
+                          {formatMoneyPrecise(quote.payout)} back
+                        </p>
+                      </div>
+                    )
+                )}
+              </div>
+            </div>
+          ) : (
             <div className="bg-canvas-50 border-ink-100 border-t p-3">
               {quote ? (
                 <div className="space-y-3">
@@ -143,7 +177,7 @@ export function WelcomeGuide(props: {
                     Try a {formatMoney(PRACTICE_COST)} prediction
                   </p>
                   <div className="grid grid-cols-2 gap-2">
-                    {(['YES', 'NO'] as const).map((side) => (
+                    {examples.map(({ side, quote }) => (
                       <Button
                         key={side}
                         className="min-h-[44px] !rounded-lg font-semibold"
@@ -154,7 +188,16 @@ export function WelcomeGuide(props: {
                           track('welcome practice buy', { side })
                         }}
                       >
-                        {side === 'YES' ? 'Buy Yes ↑' : 'Buy No ↓'}
+                        <span className="flex flex-col items-center py-1">
+                          <span>
+                            {side === 'YES' ? 'Buy Yes ↑' : 'Buy No ↓'}
+                          </span>
+                          {quote && (
+                            <span className="text-xs font-normal">
+                              {formatMoneyPrecise(quote.payout)} if right
+                            </span>
+                          )}
+                        </span>
                       </Button>
                     ))}
                   </div>
@@ -181,12 +224,16 @@ export function WelcomeGuide(props: {
                       PRACTICE_COST
                     )} lost`}
               </p>
-              <p>Switch the weather to see the other result.</p>
+              <p>
+                Each winning share pays {formatMoney(1)}. Switch the weather to
+                compare.
+              </p>
             </div>
           ) : compact ? (
             <p>
-              The crowd puts rain at 60%. Think it's higher? Buy Yes. Lower? Buy
-              No. Each winning share pays {formatMoney(1)}.
+              Think rain is more likely than 60%? Buy <strong>Yes</strong>. Less
+              likely? Buy <strong>No</strong>. If you’re wrong, you lose what
+              you spent.
             </p>
           ) : (
             <p>
