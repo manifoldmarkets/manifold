@@ -869,6 +869,21 @@ it('cleans up after a committed sign-in even if the profile cache is gone', asyn
   assert.equal(f.storage.getItem('device-token'), null)
 })
 
+it('rotates the device token after a signup whose credentials never load', async () => {
+  const f = await mount({
+    publicRead: missing,
+    token: async () => {
+      throw new Error('offline')
+    },
+  })
+  f.storage.setItem('device-token', 'new-device')
+  await settled(() => f.change('new'))
+  assert.ok(f.calls.includes('createuser'))
+  assert.equal(f.context(), undefined)
+  await settled(() => f.change(null))
+  assert.equal(f.storage.getItem('device-token'), null)
+})
+
 it('keeps a referral when a first sign-in fails before committing', async () => {
   const f = await mount({ privateRead: missing })
   f.storage.setItem('CACHED_REFERRAL_KEY', 'referrer')

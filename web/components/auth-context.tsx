@@ -331,6 +331,9 @@ export function AuthProvider(props: {
               if (user.id !== uid) {
                 throw new Error('Profile does not match the signed-in account.')
               }
+              // Signup used this browser's device token and referral, so logout
+              // must clear them even if the rest of this load fails.
+              safeLocalStorage?.setItem(SIGNED_IN_KEY, '1')
               setWebsocketFirebaseUser(auth.currentUser, { afterSignup: true })
             }
 
