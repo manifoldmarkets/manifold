@@ -75,6 +75,9 @@ export default function WelcomeTips() {
       alive.current = false
     }
   }, [])
+  // A temporary dialog or a scroll can hide a target. Retain the same
+  // impression until it is dismissed or its element is unmounted.
+  const hiddenTip = useRef<Active>()
   const claimed = useRef(new Set<WelcomeTip>())
   const [error, setError] = useState(false)
   const [saving, setSaving] = useState(false)
@@ -114,7 +117,7 @@ export default function WelcomeTips() {
     const remaining = remainingTips(events).filter(
       (t) => !claimed.current.has(t)
     )
-    if (!active && !remaining.length) return
+    if (!active && !remaining.length && !hiddenTip.current) return
 
     // Let Headless UI finish removing inert and restoring focus before
     // claiming a tip. An impression belongs to the settled page.
@@ -130,10 +133,22 @@ export default function WelcomeTips() {
       )
         return
       if (active) {
-        if (!visible(active.anchor)) setActive(undefined)
+        if (!visible(active.anchor)) {
+          if (active.anchor.isConnected) hiddenTip.current = active
+          setActive(undefined)
+        }
         return
       }
       if (pending.current) return
+      const hidden = hiddenTip.current
+      if (hidden) {
+        if (!hidden.anchor.isConnected) hiddenTip.current = undefined
+        else if (visible(hidden.anchor)) {
+          hiddenTip.current = undefined
+          setActive(hidden)
+          return
+        } else if (!document.querySelector('[role="dialog"]')) return
+      }
       const next = remaining
         .map((tip) => ({
           tip,
@@ -268,6 +283,9 @@ export default function WelcomeTips() {
         </button>
       </div>
     </aside>,
-    active.anchor.closest('[role="dialog"]') ?? document.body
+    // A portal outside DialogPanel counts as an outside click in Headless UI.
+    active.anchor.closest('[data-modal-panel]') ??
+      active.anchor.closest('[role="dialog"]') ??
+      document.body
   )
 }

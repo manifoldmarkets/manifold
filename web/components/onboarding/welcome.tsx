@@ -3,6 +3,7 @@ import { useRouter } from 'next/router'
 import { useEffect } from 'react'
 
 import { WELCOME_V3_ENABLED } from 'common/onboarding'
+import { WEEK_MS } from 'common/util/time'
 import { useSaveReferral } from 'web/hooks/use-save-referral'
 import { useUser } from 'web/hooks/use-user'
 import { setCachedReferralInfoForUser } from 'web/lib/firebase/users'
@@ -32,7 +33,9 @@ export function Welcome({ hideSteps }: { hideSteps?: boolean }) {
   }, [user?.id, user?.shouldShowWelcome, allowImplicit])
 
   if (!hideSteps && WELCOME_V3_ENABLED && user && !user.shouldShowWelcome)
-    return <WelcomeTips key={user.id} />
+    return Date.now() - user.createdTime < WEEK_MS ? (
+      <WelcomeTips key={user.id} />
+    ) : null
   if (
     hideSteps ||
     !user?.shouldShowWelcome ||

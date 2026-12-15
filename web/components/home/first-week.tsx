@@ -134,7 +134,7 @@ function recap(market: Contract, after: number) {
     const current = getDisplayProbability(market)
     if ([after, current].every((p) => Number.isFinite(p) && p >= 0 && p <= 1))
       return (
-        'Yes after your buy ' +
+        'Chance after your trade ' +
         formatPercent(after) +
         ' → now ' +
         formatPercent(current)

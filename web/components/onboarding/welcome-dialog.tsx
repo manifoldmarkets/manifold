@@ -1,3 +1,4 @@
+import clsx from 'clsx'
 import dynamic from 'next/dynamic'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
@@ -75,12 +76,12 @@ export default function WelcomeDialog({
       track('welcome screen: landed', {
         flow,
         page: pathname,
-        viewport: viewport(),
+        ...(guide && { viewport: viewport() }),
         firstBetStep,
       })
     }
     if (firstBetStep) void loadFirstBet().catch(console.error)
-  }, [firstBetStep, pathname, flow])
+  }, [firstBetStep, pathname, flow, guide])
 
   // Have the first questions ready while the user tries the forecast.
   useEffect(() => {
@@ -117,7 +118,7 @@ export default function WelcomeDialog({
         track('welcome screen: complete', {
           flow,
           outcome,
-          viewport: viewport(),
+          ...(guide && { viewport: viewport() }),
         })
         setOpen(false)
         markWelcomeFinished(user.id)
@@ -128,7 +129,7 @@ export default function WelcomeDialog({
         setSaving(false)
       }
     },
-    [user.id, flow]
+    [user.id, flow, guide]
   )
 
   const onNext = async () => {
@@ -169,7 +170,12 @@ export default function WelcomeDialog({
     >
       <fieldset
         disabled={saving && !retryOutcome}
-        className="bg-canvas-0 text-ink-1000 flex max-h-[calc(var(--modal-viewport-height,100dvh)-var(--modal-top-spacing))] min-w-0 flex-col gap-4 rounded-t-2xl p-4 pb-[max(1rem,env(safe-area-inset-bottom))] shadow-xl sm:rounded-2xl sm:p-6"
+        className={clsx(
+          'bg-canvas-0 text-ink-1000 flex max-h-[calc(var(--modal-viewport-height,100dvh)-var(--modal-top-spacing))] min-w-0 flex-col gap-4 p-4 sm:p-6',
+          guide
+            ? 'rounded-t-2xl pb-[max(1rem,env(safe-area-inset-bottom))] shadow-xl sm:rounded-2xl'
+            : 'rounded-md'
+        )}
       >
         {retryOutcome ? (
           <>

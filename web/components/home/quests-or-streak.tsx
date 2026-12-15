@@ -24,7 +24,10 @@ import {
 } from 'common/economy'
 import { LEARN_STEPS_ENABLED } from 'common/onboarding'
 import { QUEST_DETAILS } from 'common/quest'
-import { getEffectiveBonusMultiplier } from 'common/supporter-config'
+import {
+  getEffectiveBonusMultiplier,
+  roundTierBonus,
+} from 'common/supporter-config'
 import { useRecordLearnStep } from 'web/hooks/use-record-learn-step'
 import { useQuestStatus } from 'web/hooks/use-quest-status'
 import { LoadingIndicator } from 'web/components/widgets/loading-indicator'
@@ -195,8 +198,13 @@ export function QuestsModal(props: {
                 complete={questStatus.topic.complete}
                 status={`Buy at least ${formatMoney(
                   QUEST_DETAILS.DAILY_TOPIC.requiredCount
-                )} in one ${questStatus.topic.name} market.`}
-                reward={QUEST_DETAILS.DAILY_TOPIC.rewardAmount}
+                )} in one ${questStatus.topic.name} market.${
+                  questMultiplier > 1 ? ' No membership boost.' : ''
+                }`}
+                reward={roundTierBonus(
+                  QUEST_DETAILS.DAILY_TOPIC.rewardAmount *
+                    Math.min(1, questMultiplier)
+                )}
               />
               <Link
                 className={buttonClass('sm', 'indigo')}
