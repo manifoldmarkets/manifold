@@ -17,6 +17,7 @@ import {
   isModId,
   isSweepstakesModId,
 } from 'common/envs/constants'
+import { describeTokenError } from 'shared/monitoring/redact'
 import {
   getUnbannedPrivateUserByKey,
   isApiKeyFresh,
@@ -125,21 +126,6 @@ const isRefusedCredential = (e: unknown) =>
 type JwtCredentials = { kind: 'jwt'; data: admin.auth.DecodedIdToken }
 type KeyCredentials = { kind: 'key'; data: string }
 type Credentials = JwtCredentials | KeyCredentials
-
-// Firebase and decoder messages can quote the token's claims.
-const describeTokenError = (err: unknown) => {
-  if (typeof err === 'object' && err !== null && 'code' in err) {
-    const { code } = err
-    if (typeof code === 'string' && /^auth\/[a-z0-9-]{1,75}$/.test(code))
-      return { code }
-  }
-  if (err instanceof Error) {
-    const name: unknown = Object.getPrototypeOf(err)?.constructor?.name
-    if (typeof name === 'string' && /^[A-Za-z_$][\w$]{0,79}$/.test(name))
-      return { code: 'unknown', name }
-  }
-  return { code: 'unknown' }
-}
 
 export const parseCredentials = async (req: Request): Promise<Credentials> => {
   // LOCAL_ONLY mode: accept X-Local-User header as trusted auth

@@ -1,5 +1,5 @@
-// What the API writes to its logs for a request, through the real request
-// middleware, the real credential parser and the real logger.
+// What the API writes to its logs for HTTP requests and websocket messages,
+// through the real handlers and logger.
 
 const verifyIdToken = jest.fn()
 jest.mock('firebase-admin', () => ({ auth: () => ({ verifyIdToken }) }))
@@ -7,11 +7,19 @@ jest.mock('shared/utils', () => ({
   LOCAL_ONLY: false,
   getUnbannedPrivateUserByKey: jest.fn(),
   log: jest.requireActual('shared/monitoring/log').log,
+  metrics: { inc: jest.fn(), set: jest.fn() },
 }))
 
+import { EventEmitter } from 'node:events'
+import { createServer } from 'node:http'
 import { Request, Response } from 'express'
+import { WebSocket } from 'ws'
+
 import { parseCredentials } from 'api/helpers/endpoint'
 import { requestMonitoring } from 'api/helpers/request-monitoring'
+import { authenticateWebsocket } from 'api/helpers/websocket-auth'
+import { ServerMessage, WS_ACK_CODES } from 'common/api/websockets'
+import { listen } from './websockets/server'
 
 const CONSOLE_METHODS = ['log', 'info', 'warn', 'error', 'debug'] as const
 
@@ -185,5 +193,68 @@ describe('a bearer token that fails verification', () => {
     expect(out).not.toContain('bad token')
     expect(out).toContain('unknown')
     expect(out).toContain('Error verifying Firebase JWT.')
+  })
+})
+
+describe('websocket identify', () => {
+  // Drive the server's message handler in memory, without opening a port.
+  const sendFrame = async (frame: string) => {
+    const redisUrl = process.env.REDIS_URL
+    delete process.env.REDIS_URL
+    const server = listen(createServer(), '/ws', authenticateWebsocket)
+    const socket = new EventEmitter()
+    try {
+      const reply = await new Promise<string>((send) => {
+        Object.assign(socket, { readyState: WebSocket.OPEN, send })
+        server.emit('connection', socket)
+        socket.emit('message', Buffer.from(frame))
+      })
+      return JSON.parse(reply) as ServerMessage<'ack'>
+    } finally {
+      socket.emit('close', 1000, Buffer.alloc(0))
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+      if (redisUrl !== undefined) process.env.REDIS_URL = redisUrl
+    }
+  }
+
+  it('logs the Firebase code without the token or the quoted claim', async () => {
+    const lines = captureConsole()
+    const token = 'private-header.private-payload.private-signature'
+    verifyIdToken.mockRejectedValue(
+      Object.assign(
+        new Error('Incorrect audience claim. Got "private-ws-audience".'),
+        { code: 'auth/argument-error' }
+      )
+    )
+
+    const ack = await sendFrame(
+      JSON.stringify({ type: 'identify', txid: 1, uid: 'alice', token })
+    )
+    expect(verifyIdToken).toHaveBeenCalledWith(token)
+    expect(ack).toEqual({
+      type: 'ack',
+      txid: 1,
+      success: false,
+      error: 'Could not verify that token.',
+      code: WS_ACK_CODES.unverified,
+    })
+
+    const out = lines.join('\n')
+    expect(out).not.toContain('private-ws-audience')
+    expect(out).not.toContain('Incorrect audience claim')
+    for (const part of token.split('.')) expect(out).not.toContain(part)
+    expect(out).toContain('Websocket identify refused.')
+    expect(out).toContain('auth/argument-error')
+  })
+
+  it('keeps token fragments from malformed JSON out of the log', async () => {
+    const lines = captureConsole()
+    const ack = await sendFrame('{"type":"identify","txid":1,"token":eySECRET}')
+    expect(ack).toEqual({
+      type: 'ack',
+      success: false,
+      error: 'Message was not valid UTF-8 encoded JSON.',
+    })
+    expect(lines.join('\n')).not.toContain('eySECRET')
   })
 })

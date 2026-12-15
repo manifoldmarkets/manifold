@@ -5,6 +5,21 @@
 
 export const REDACTED = '[REDACTED]'
 
+// Firebase and decoder messages can quote the token's claims.
+export const describeTokenError = (err: unknown) => {
+  if (typeof err === 'object' && err !== null && 'code' in err) {
+    const { code } = err
+    if (typeof code === 'string' && /^auth\/[a-z0-9-]{1,75}$/.test(code))
+      return { code }
+  }
+  if (err instanceof Error) {
+    const name: unknown = Object.getPrototypeOf(err)?.constructor?.name
+    if (typeof name === 'string' && /^[A-Za-z_$][\w$]{0,79}$/.test(name))
+      return { code: 'unknown', name }
+  }
+  return { code: 'unknown' }
+}
+
 // Names are compared lower-cased with '-' and '_' removed, so api_key, api-key
 // and apiKey are one entry.
 const normalizeName = (name: string) => name.toLowerCase().replace(/[-_]/g, '')
