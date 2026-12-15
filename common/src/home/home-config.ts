@@ -23,7 +23,8 @@ export const HOME_MAX_PAYLOAD_BYTES = 1_000_000
 
 const numberedNouns =
   'war|album|part|phase|title|act|chapter|season|book|type|class|stage|schedule'
-const determiner = 'the|a|an|my|this|that|his|her|our|your|their'
+const determiner =
+  'the|a|an|my|this|that|his|her|our|your|their|any|each|every|some'
 const firstPersonVerbs =
   'am|was|have|had|wrote|write|made|make|bought|took|take|got|get|want|need|think|own|use|love|like|read|joined|started|teach|run|play|watch|attend'
 

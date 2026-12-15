@@ -413,6 +413,44 @@ test('a new answer missing from the persisted copy opens from the fetched row on
   assert.equal(t.state.done, 0)
 })
 
+test('a stalled batch uses the fetched row until a newer broadcast arrives', async () => {
+  const contract = market({ lastUpdatedTime: NOW })
+  const t = ticket({ contract, hasLoaded: false })
+  t.state.live = market({ lastUpdatedTime: NOW - 1 })
+  const view = await mount(t)
+  assert.equal(t.state.dialog.contract, contract)
+
+  t.state.live = market({ lastUpdatedTime: NOW })
+  await view.render()
+  assert.equal(t.state.dialog.contract, contract)
+
+  t.state.live = market({ lastUpdatedTime: NOW + 1 })
+  await view.render()
+  assert.equal(t.state.dialog.contract, t.state.live)
+  assert.equal(t.state.events.length, 1)
+
+  t.state.hasLoaded = true
+  t.state.live = market({ lastUpdatedTime: NOW - 1 })
+  await view.render()
+  assert.equal(t.state.dialog.contract, t.state.live)
+})
+
+test('a broadcast resolving the pressed answer during a stalled batch cancels the ticket', async () => {
+  const t = waitingTicket([{ id: 'a' }])
+  const view = await mount(t, rowBet({ answerId: 'a' }))
+  t.state.live = {
+    ...t.state.contract,
+    lastUpdatedTime: NOW,
+    answers: [{ id: 'a', resolution: 'NO' }],
+  }
+  await view.render()
+  await timeOut(t)
+  assert.equal(view.count(), 0)
+  assert.equal(t.state.dialog, undefined)
+  assert.deepEqual(t.state.events, [])
+  assert.equal(t.state.done, 1)
+})
+
 test('a pending bet that expires while waiting never opens or reports', async () => {
   for (const live of [true, false]) {
     const t = waitingTicket([{ id: 'a' }])

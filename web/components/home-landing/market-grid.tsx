@@ -7,7 +7,9 @@ import { GridCard } from './grid-card'
 export function MarketGrid({
   tab,
   contracts,
+  builtTime,
 }: {
+  builtTime: number
   tab: HomeTab
   contracts: HomePayload['contracts']
 }) {
@@ -30,7 +32,7 @@ export function MarketGrid({
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
         {tab.contractIds.slice(0, HOME_CARDS_PER_TAB).map((id, index) => (
           <GridCard
-            key={id}
+            key={`${builtTime}-${id}`}
             contract={contracts[id]}
             tab={tab.key}
             rank={index + 1}

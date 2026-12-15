@@ -52,8 +52,12 @@ function ResumedTicket(props: {
   const { contract: live, hasLoaded } = useLiveContractWithStatus(
     props.contract
   )
-  // A previous page's cached market can predate the fetched row.
-  const contract = hasLoaded ? live : props.contract
+  // A broadcast can overtake the fetched row even if the batch stalls.
+  const contract =
+    hasLoaded ||
+    (live.lastUpdatedTime ?? 0) > (props.contract.lastUpdatedTime ?? 0)
+      ? live
+      : props.contract
   // Expiry only matters until the ticket opens.
   const opened = useRef(false)
   const valid = opened.current || !!readPendingBet(bet, Date.now())

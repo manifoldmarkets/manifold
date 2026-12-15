@@ -6,7 +6,7 @@ import {
   limitHomePayload,
 } from 'api/get-home'
 import { Contract } from 'common/contract'
-import { HOME_CACHE_MS } from 'common/home/home-config'
+import { HOME_CACHE_MS, HOME_MAX_PAYLOAD_BYTES } from 'common/home/home-config'
 import { HomePayload } from 'common/home/home-types'
 import { HOUR_MS } from 'common/util/time'
 import { log } from 'shared/utils'
@@ -50,6 +50,22 @@ describe('Home cache', () => {
     expect(first).not.toHaveProperty('ageMs')
     jest.setSystemTime(first.builtTime - 1)
     await expect(get()).resolves.toEqual({ ...first, ageMs: 0 })
+  })
+
+  it('keeps a payload at the byte limit within budget after adding ageMs', async () => {
+    const data = payload()
+    const padding =
+      HOME_MAX_PAYLOAD_BYTES - Buffer.byteLength(JSON.stringify(data))
+    data.contracts.a.question += 'x'.repeat(padding)
+    expect(Buffer.byteLength(JSON.stringify(data))).toBe(HOME_MAX_PAYLOAD_BYTES)
+    const get = createHomeCache(async () => limitHomePayload(data))
+    await get()
+    jest.advanceTimersByTime(HOUR_MS)
+    const response = await get()
+    expect(response.ageMs).toBe(HOUR_MS)
+    expect(Buffer.byteLength(JSON.stringify(response))).toBeLessThanOrEqual(
+      HOME_MAX_PAYLOAD_BYTES
+    )
   })
 
   it('shares a cold build and serves the prior timestamp while one refresh is pending', async () => {

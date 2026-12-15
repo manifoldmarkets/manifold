@@ -148,9 +148,12 @@ export function createHomePayload(selection: {
 
 const bytesOf = (value: unknown) => Buffer.byteLength(JSON.stringify(value))
 
+// The cache adds the age after trimming, when it serves the response.
+const AGE_MS_BYTES = Buffer.byteLength(`,"ageMs":${Number.MAX_SAFE_INTEGER}`)
+
 export function limitHomePayload(
   payload: HomePayload,
-  limit = HOME_MAX_PAYLOAD_BYTES
+  limit = HOME_MAX_PAYLOAD_BYTES - AGE_MS_BYTES
 ) {
   let bytes = bytesOf(payload)
   if (bytes <= limit) return payload

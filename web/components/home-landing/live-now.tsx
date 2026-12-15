@@ -12,7 +12,8 @@ import { TrackedMarket } from './tracked-market'
 
 const PHONE_ROWS = 2
 
-export function LiveNow(props: { movers: Contract[] }) {
+export function LiveNow(props: { movers: Contract[]; builtTime: number }) {
+  const { builtTime } = props
   const [expanded, setExpanded] = useState(false)
   const { schedule } = useSportsSchedule('all')
   const games = sortBy(
@@ -27,9 +28,13 @@ export function LiveNow(props: { movers: Contract[] }) {
     'startTime'
   ).slice(0, 3)
   // A move can reverse while the page is open. Remove only its mover row.
-  const [flat, setFlat] = useState<string[]>([])
+  const [flat, setFlat] = useState<{ builtTime: number; ids: string[] }>({
+    builtTime,
+    ids: [],
+  })
+  if (flat.builtTime !== builtTime) setFlat({ builtTime, ids: [] })
   const movers = props.movers
-    .filter((market) => !flat.includes(market.id))
+    .filter((market) => !flat.ids.includes(market.id))
     .slice(0, HOME_MOVERS_COUNT)
   const count = games.length + movers.length
   if (!count) return null
@@ -57,10 +62,12 @@ export function LiveNow(props: { movers: Contract[] }) {
         >
           {movers.map((contract, index) => (
             <MoverRow
-              key={contract.id}
+              key={`${builtTime}-${contract.id}`}
               contract={contract}
               rank={index + 1}
-              onFlat={(id) => setFlat((ids) => [...ids, id])}
+              onFlat={(id) =>
+                setFlat(({ ids }) => ({ builtTime, ids: [...ids, id] }))
+              }
             />
           ))}
         </TodaySection>
