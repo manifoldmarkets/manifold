@@ -26,6 +26,7 @@ import {
   getTrophyDisplayStats,
   getTrophyPinId,
   hasRankPinArt,
+  isStarterLesson,
   isStarterTrophy,
 } from 'common/trophies'
 import { Col } from 'web/components/layout/col'
@@ -336,7 +337,10 @@ export function getTrophyShowcaseBadge(
   held?: ReturnType<typeof getHeldTrophyTitles>[number],
   status?: ReturnType<typeof getNetWorthStatus>
 ): ShowcaseBadgeData {
-  const value = stat === undefined ? undefined : formatTrophyValue(def, stat)
+  // A completed lesson has a name and badge but no meaningful score.
+  const displayStat = isStarterLesson(def) ? undefined : stat
+  const value =
+    displayStat === undefined ? undefined : formatTrophyValue(def, displayStat)
   const historic = status && !status.current
   // A Net Worth pin shows the title only while still at the ranked tier.
   const rank =
@@ -347,7 +351,7 @@ export function getTrophyShowcaseBadge(
   const history = status?.previousBest
     ? `Best: ${status.previousBest.name}`
     : undefined
-  const scoreValue = held && !status ? held.value : stat
+  const scoreValue = held && !status ? held.value : displayStat
   const score =
     scoreValue === undefined ? undefined : formatRankValue(def, scoreValue)
   return {

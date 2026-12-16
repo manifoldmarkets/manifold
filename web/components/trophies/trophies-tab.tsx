@@ -256,7 +256,10 @@ export function TrophiesTab(props: {
   const { claims, starter, ranks, ranksComputedTime } = trophies
   const stats = getTrophyDisplayStats(achievements, trophies)
   const earnableDefs = withoutUnstartedRetired(
-    getTrophyDefinitionsFor(!!starter, !isOwnProfile || !!starter, starter),
+    getTrophyDefinitionsFor(!!starter, !isOwnProfile || !!starter, {
+      starter,
+      publicClaims: isOwnProfile ? undefined : claims,
+    }),
     stats,
     claims
   )
