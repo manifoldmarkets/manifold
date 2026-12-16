@@ -202,6 +202,7 @@ export default function WelcomeTips({ replay = false }: { replay?: boolean }) {
     if (!active || stopped) return
     const { anchor } = active
     anchor.classList.add(styles.target)
+    anchor.dataset.welcomeActive = ''
     if (active.tip === 'market') lastMarket.current = anchor
     // Following the pointer is as good as pressing Got it. Never intercept
     // the user's click or prevent the target's own action.
@@ -223,6 +224,7 @@ export default function WelcomeTips({ replay = false }: { replay?: boolean }) {
     return () => {
       observer?.disconnect()
       anchor.classList.remove(styles.target)
+      delete anchor.dataset.welcomeActive
       anchor.removeEventListener('click', dismiss, true)
       document.removeEventListener('keydown', escape)
     }
@@ -327,11 +329,14 @@ export default function WelcomeTips({ replay = false }: { replay?: boolean }) {
                 anchor.scrollIntoView({ block: 'center', inline: 'nearest' })
             }
             if (replay) tipsReplay(owner)?.shown.push(tip)
-            setActive({ tip, anchor })
             if (!replay) track('welcome tip shown', { tip })
-            // Keep the guard until React commits the active tip. A mutation
-            // between the response and render must not claim the next one.
-            return
+            // A user may already have read this tip by tapping its badge
+            // before the claim returned. Keep the claim without repeating it.
+            if (!anchor.hasAttribute('data-welcome-read')) {
+              setActive({ tip, anchor })
+              // Keep the guard until React commits the active tip.
+              return
+            }
           }
           pending.current = false
           if (alive.current) setAttempt((value) => value + 1)

@@ -34,10 +34,12 @@ value directly. The form works if the totals are unavailable.
   slider tip once across both paths. The same query starts the tour on
   a market URL. Reload to start over.
 - The chart header labels linked answers (chances total 100%) and
-  independent answers (set markets with no fixed total). These labels
-  stay visible after dismissal and with the chart hidden. The first
+  independent answers (set markets with no fixed total). Hover, focus or
+  tap a badge to read its explanation. The checked grid matches market
+  creation. Browse uses the same two icons and keeps the whole row clickable.
+  Labels stay visible after dismissal and with the chart hidden. The first
   tradable mana market of each kind with three or more answers gets its
-  own explanation. Two-answer matchups have a label without a popup.
+  own explanation. Two-answer matchups show help only on request.
 - The web route `/api/welcome/activity` is dev-only. It uses anonymous
   aggregate reads. Production needs a backend rollup and a shared cache
   sized for signup traffic before the counters can ship there.
