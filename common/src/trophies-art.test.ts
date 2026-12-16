@@ -15,27 +15,10 @@ const publicFile = (path: string) =>
 // Art pending: milestones that show their emoji until badge art is made. Add
 // a new milestone here until its WebP lands; the last test below fails if an
 // entry is left behind.
-const ART_PENDING: readonly string[] = [
-  'starter-views/look-around',
-  'starter-views/window-shopper',
-  'starter-views/sightseer',
-  'starter-views/well-read',
-  ...[
-    'payday',
-    'solid-season',
-    'good-month',
-    'big-month',
-    'breakout',
-    'top-form',
-    'banner-season',
-    'season-to-remember',
-    'record-breaker',
-    'all-time-great',
-  ].map((id) => `best-season/${id}`),
-]
+const ART_PENDING: readonly string[] = []
 // Ranked trophies whose Super, Mega and #1 art is still to come. The page
 // falls back to the milestone emoji.
-const RANK_ART_PENDING: readonly string[] = ['best-season']
+const RANK_ART_PENDING: readonly string[] = []
 
 // Every milestone has badge art (dev-docs/trophies/art-guide.md). The page
 // falls back to the emoji, so a missing image would otherwise go unnoticed.
