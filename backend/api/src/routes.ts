@@ -14,6 +14,7 @@ import { getBalanceChanges } from 'api/get-balance-changes'
 import { getBestComments } from 'api/get-best-comments'
 import { getBoostAnalytics } from 'api/get-boost-analytics'
 import { getBoostHistory } from 'api/get-boost-history'
+import { getDailyTopicQuest } from './get-daily-topic-quest'
 import { getBrowsePersonalization } from 'api/get-browse-personalization'
 import { getFeed } from 'api/get-feed'
 import { getInterestingGroupsFromViews } from 'api/get-interesting-groups-from-views'
@@ -554,6 +555,7 @@ export const handlers: { [k in APIPath]: APIHandler<k> } = {
   'request-otp': requestOTP,
   'multi-sell': multiSell,
   'get-feed': getFeed,
+  'get-daily-topic-quest': getDailyTopicQuest,
   'get-browse-personalization': getBrowsePersonalization,
   'get-unified-feed': getUnifiedFeed,
   'get-mana-supply': getManaSupply,

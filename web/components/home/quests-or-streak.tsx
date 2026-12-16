@@ -21,7 +21,10 @@ import {
   BETTING_STREAK_BONUS_MAX,
 } from 'common/economy'
 import { QUEST_DETAILS } from 'common/quest'
-import { getEffectiveBonusMultiplier } from 'common/supporter-config'
+import {
+  getEffectiveBonusMultiplier,
+  roundTierBonus,
+} from 'common/supporter-config'
 import { useQuestStatus } from 'web/hooks/use-quest-status'
 import { LoadingIndicator } from 'web/components/widgets/loading-indicator'
 import Link from 'next/link'
@@ -102,7 +105,7 @@ export function QuestsModal(props: {
   previewFrozen?: boolean
 }) {
   const { open, setOpen, user, previewFrozen } = props
-  const questStatus = useQuestStatus(user)
+  const questStatus = useQuestStatus(user, open)
   const [showStreakModal, setShowStreakModal] = useState(false)
 
   const { totalQuestsCompleted, totalQuests, questToCompletionStatus } =
@@ -172,6 +175,36 @@ export function QuestsModal(props: {
                 questMultiplier={streakMultiplier}
               />
             </Row>
+          )}
+          {questStatus?.topic && (
+            <div className="border-ink-200 bg-canvas-50 space-y-2 rounded-lg border p-3">
+              <QuestRow
+                emoji="🧭"
+                title={QUEST_DETAILS.DAILY_TOPIC.title}
+                complete={questStatus.topic.complete}
+                status={`Buy at least ${formatMoney(
+                  QUEST_DETAILS.DAILY_TOPIC.requiredCount
+                )} in one ${questStatus.topic.name} market.${
+                  questMultiplier > 1 ? ' No membership boost.' : ''
+                }`}
+                reward={roundTierBonus(
+                  QUEST_DETAILS.DAILY_TOPIC.rewardAmount *
+                    Math.min(1, questMultiplier)
+                )}
+              />
+              <Link
+                className={linkClass}
+                href={questStatus.topic.href}
+                onClick={() => {
+                  setOpen(false)
+                  track('daily topic quest opened', {
+                    topic: questStatus.topic?.name,
+                  })
+                }}
+              >
+                Go to {questStatus.topic.name}
+              </Link>
+            </div>
           )}
           <QuestRow
             emoji={'📤'}
