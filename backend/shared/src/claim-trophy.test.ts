@@ -434,8 +434,149 @@ const pg = () =>
     typeof membershipGrants.grantMembershipDays
   >[0]
 
-describe('the starter launch backfill', () => {
+const snapshotSource = (snapshot: Pick<PGlite, 'query'>) => {
+  const read = async (sql: string, params?: unknown) =>
+    (await snapshot.query(pgp.as.format(sql, params))).rows[0] ?? null
+  return { one: read } as Parameters<typeof backfillStarterTrophies>[2]
+}
+
+describe('the trophy launch backfill', () => {
   const nothing = { mana: 0, freezes: 0, membership: [] }
+
+  const expectZeroReceipts = async (uid: string) => {
+    expect(
+      await rows(
+        `select distinct mana, freezes, membership_tier, membership_days, membership_status, txn_id
+         from user_trophy_rewards where user_id = $1`,
+        [uid]
+      )
+    ).toEqual([
+      {
+        mana: 0,
+        freezes: 0,
+        membership_tier: null,
+        membership_days: null,
+        membership_status: 'none',
+        txn_id: null,
+      },
+    ])
+  }
+
+  const addSeasons = (uid: string) =>
+    rows(
+      `insert into leagues (season, division, cohort, user_id, mana_earned) values
+        (11, 5, 'c', $1, 3000), (12, 6, 'c', $1, 50000)`,
+      [uid]
+    )
+
+  it('holds the launch streak and league milestones and pays only the next streak step', async () => {
+    await addUser('old', {
+      createdTime: START - 365 * DAY,
+      data: { longestBettingStreak: 120, currentBettingStreak: 20 },
+    })
+    await addSeasons('old')
+    expect(await loadLive('old')).toMatchObject({
+      longestBettingStreak: 120,
+      leagueLevel: 5,
+      bestSeasonEarnings: 3000,
+    })
+    const snapshot = await db.clone()
+    const source = snapshotSource(snapshot)
+    try {
+      // Changes after the copy but before this account's turn must still pay.
+      await rows(
+        `update users set data = data || '{"currentBettingStreak":200}' where id = 'old'`
+      )
+      await rows(`update leagues set division = 6, mana_earned = 5000
+        where user_id = 'old' and season = 11`)
+
+      const preview = await backfillStarterTrophies(pg(), 'old', source, false)
+      expect(await claimRows('old')).toEqual([])
+      expect(await rewardRows('old')).toEqual([])
+      expect((await trophiesOf('old')).starter).toBeNull()
+      const recorded = await backfillStarterTrophies(pg(), 'old', source, true)
+      expect(new Set(recorded)).toEqual(new Set(preview))
+      expect(preview).toHaveLength(15)
+      expect(recorded).toHaveLength(15)
+      await expectZeroReceipts('old')
+      const ids = (trophyId: string) =>
+        recorded
+          ?.filter((r) => r.trophyId === trophyId)
+          .map((r) => r.milestoneId)
+          .sort()
+      expect(ids('prediction-streak')).toEqual([
+        'blaze',
+        'bonfire',
+        'ember',
+        'flame',
+        'kindling',
+        'spark',
+      ])
+      expect(ids('leagues')).toEqual([
+        'contender',
+        'diamond-season',
+        'gold-season',
+        'platinum-season',
+        'silver-season',
+      ])
+      expect(ids('best-season')).toEqual([
+        'big-month',
+        'good-month',
+        'payday',
+        'solid-season',
+      ])
+      const profile = await trophiesOf('old', 'old')
+      expect(profile.starter).not.toBeNull()
+      expect(new Set(profile.rewarded)).toEqual(new Set(recorded))
+      expect(await claimRows('old')).toHaveLength(15)
+      for (const ref of recorded!) {
+        expect(profile.claims).toContainEqual(expect.objectContaining(ref))
+        expect(profile.paidPrizes).toContainEqual({ ...ref, prize: nothing })
+      }
+    } finally {
+      await snapshot.close()
+    }
+
+    expect((await claim('old', 'prediction-streak', 'blaze')).prize).toEqual(
+      nothing
+    )
+    jest.mocked(loadUserAchievements).mockImplementationOnce(loadLive)
+    const wildfire = () => claim('old', 'prediction-streak', 'wildfire')
+    const result = await wildfire()
+    expect(result.newlyClaimed.map((c) => c.milestoneId)).toEqual(['wildfire'])
+    expect(result.prize).toEqual({
+      mana: 0,
+      freezes: 2,
+      membership: [
+        { tier: 'plus', days: 3, grantedDays: 3, outcome: 'started' },
+      ],
+    })
+    expect((await wildfire()).prize).toEqual(nothing)
+    expect(await freezesOf('old')).toBe(2)
+    expect(await grantRows('old')).toEqual([
+      expect.objectContaining({ source_id: 'prediction-streak/wildfire' }),
+    ])
+    expect(await rewardTxns('old')).toEqual([])
+  })
+
+  it('pays every reached streak and league step for a new account without a marker', async () => {
+    await addUser('new', { data: { currentBettingStreak: 200 } })
+    await addSeasons('new')
+    expect(await backfillStarterTrophies(pg(), 'new', pg(), true)).toBeNull()
+    for (const [trophyId, milestoneId, count] of [
+      ['prediction-streak', 'wildfire', 7],
+      ['leagues', 'contender', 5],
+      ['best-season', 'big-month', 4],
+    ] as const) {
+      jest.mocked(loadUserAchievements).mockImplementationOnce(loadLive)
+      const result = await claim('new', trophyId, milestoneId)
+      expect(result.newlyClaimed).toHaveLength(count)
+      const profile = await trophiesOf('new', 'new')
+      const prizes = profile.paidPrizes.filter((p) => p.trophyId === trophyId)
+      expect(prizes).toHaveLength(count)
+      for (const { prize } of prizes) expect(prize).not.toEqual(nothing)
+    }
+  })
 
   it('records reached steps without paying and never consumes later progress on a retry', async () => {
     await addUser('old', { createdTime: START - 10 * DAY })
@@ -465,19 +606,7 @@ describe('the starter launch backfill', () => {
     const own = await trophiesOf('old', 'old')
     expect(own.rewarded).toHaveLength(5)
     expect(own.rewarded).toEqual(expect.arrayContaining(preview!))
-    expect(
-      await rows(`select distinct mana, freezes, membership_tier, membership_days, membership_status, txn_id
-      from user_trophy_rewards where user_id = 'old'`)
-    ).toEqual([
-      {
-        mana: 0,
-        freezes: 0,
-        membership_tier: null,
-        membership_days: null,
-        membership_status: 'none',
-        txn_id: null,
-      },
-    ])
+    await expectZeroReceipts('old')
     expect((await claim('old', 'starter-days', 'three-days')).prize).toEqual(
       nothing
     )
@@ -610,8 +739,12 @@ describe('the starter launch backfill', () => {
   it('rolls back claims and leaves the account gated if a receipt cannot be written', async () => {
     await addUser('old', { createdTime: START - DAY })
     await bet('old', 'm1', 10, -1)
+    // The bonus is the only surviving evidence of a three-day streak.
+    await rows(`insert into txns (amount, category, from_id, from_type, to_id, to_type, token, data)
+      values (10, 'BETTING_STREAK_BONUS', 'BANK', 'BANK', 'old', 'USER', 'M$',
+        '{"data":{"currentBettingStreak":3}}')`)
     await rows(
-      `alter table user_trophy_rewards add constraint fail_receipt check (user_id <> 'old')`
+      `alter table user_trophy_rewards add constraint fail_receipt check (trophy_id <> 'prediction-streak')`
     )
     try {
       await expect(
@@ -623,9 +756,14 @@ describe('the starter launch backfill', () => {
     expect(await claimRows('old')).toEqual([])
     expect(await rewardRows('old')).toEqual([])
     expect((await trophiesOf('old')).starter).toBeNull()
-    expect(await backfillStarterTrophies(pg(), 'old', pg(), true)).toHaveLength(
-      1
+    const retry = await backfillStarterTrophies(pg(), 'old', pg(), true)
+    expect(new Set(retry)).toEqual(
+      new Set([
+        { trophyId: 'starter-trades', milestoneId: 'first-trade' },
+        { trophyId: 'prediction-streak', milestoneId: 'kindling' },
+      ])
     )
+    await expectZeroReceipts('old')
   })
 
   it('keeps an existing prize and skips accounts created at the launch instant', async () => {
@@ -656,11 +794,7 @@ describe('the starter launch backfill', () => {
     await rows(`insert into txns (amount, category, from_id, from_type, to_id, to_type, token)
       values (1000, 'PUSH_NOTIFICATION_BONUS', 'BANK', 'BANK', 'already-paid', 'USER', 'M$')`)
     const snapshot = await db.clone()
-    const read = async (sql: string, params?: unknown) =>
-      (await snapshot.query(pgp.as.format(sql, params))).rows[0] ?? null
-    const source = { one: read } as Parameters<
-      typeof backfillStarterTrophies
-    >[2]
+    const source = snapshotSource(snapshot)
     try {
       await rows(`insert into private_users values ('old', '{}')`)
       await setPushToken(
@@ -880,17 +1014,27 @@ describe('claiming a starter milestone', () => {
     expect(await rewardTxns('u')).toHaveLength(0)
   })
 
-  it('refuses starter claims while a pre-launch account awaits processing', async () => {
-    await addUser('old', { createdTime: START - 1 })
-    await bet('old', 'm1', 10, -1)
-    await expect(
-      claim('old', 'starter-trades', 'first-trade')
-    ).rejects.toMatchObject({
-      code: 409,
-      message: expect.stringContaining('being set up'),
+  it('gates starter and held ladders only while a pre-launch account awaits processing', async () => {
+    await addUser('old', {
+      createdTime: START - 1,
+      data: { streakFreezesUsed: 1 },
     })
+    for (const trophyId of [
+      'starter-trades',
+      ...trophies.PRELAUNCH_HELD_LADDER_IDS,
+    ]) {
+      const first = trophies.getTrophyDefinition(trophyId)!.milestones[0]
+      await expect(claim('old', trophyId, first.id)).rejects.toMatchObject({
+        code: 409,
+        message: expect.stringContaining('being set up'),
+      })
+    }
     expect(await claimRows('old')).toEqual([])
     expect(await rewardRows('old')).toEqual([])
+    jest.mocked(loadUserAchievements).mockImplementationOnce(loadLive)
+    expect(
+      (await claim('old', 'streak-saves', 'close-call')).prize.freezes
+    ).toBe(1)
   })
 
   it('leaves a flagged account unpaid, and pays it once unflagged', async () => {
@@ -1287,6 +1431,7 @@ describe('other trophies', () => {
 
   it('claims Best Season from finished seasons only, paying membership days', async () => {
     await addUser('u', { createdTime: START - 1 })
+    await backfillStarterTrophies(pg(), 'u', pg(), true)
     // Season 11 is finished; season 12 is still running and doesn't count.
     // A NaN in a finished season doesn't hide the real best.
     await rows(`insert into leagues_season_end_times values (10, 'complete')

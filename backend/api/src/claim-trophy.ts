@@ -24,6 +24,7 @@ import {
   getTrophyDefinition,
   getTrophyStatValue,
   isStarterTrophy,
+  requiresTrophyBackfill,
   starterTrophiesLaunched,
 } from 'common/trophies'
 import { isEmptyPrizeTotal } from 'common/trophy-prizes'
@@ -68,16 +69,10 @@ export const claimTrophy: APIHandler<'claim-trophy'> =
       const access = await getStarterTrophyAccess(pg, auth.uid)
       if (!access) throw new APIError(404, 'User not found')
       const { isStarterAccount, noPrize, starterReady } = access
-      if (isStarterTrophy(def) && !starterReady) {
+      if (requiresTrophyBackfill(def) && !starterReady) {
         if (!starterTrophiesLaunched())
-          throw new APIError(
-            403,
-            'Getting Started trophies have not launched yet.'
-          )
-        throw new APIError(
-          409,
-          'Getting Started trophies are being set up for your account. Try again in a few minutes.'
-        )
+          throw new APIError(403, 'Trophies have not launched yet.')
+        throw new APIError(409, 'Trophies are being set up. Try again soon.')
       }
 
       // An account from before Getting Started launched holds the Account

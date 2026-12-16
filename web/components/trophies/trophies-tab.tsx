@@ -10,7 +10,6 @@ import {
   CATEGORY_LABELS,
   CATEGORY_ORDER,
   SHOWCASE_SLOT_UNLOCKS,
-  TROPHY_DEFINITIONS,
   TrophyCategory,
   TrophyDefinition,
   EMPTY_CLAIM_PRIZE,
@@ -248,7 +247,7 @@ export function TrophiesTab(props: {
   const { claims, starter, ranks, ranksComputedTime } = trophies
   const stats = getTrophyDisplayStats(achievements, trophies)
   const earnableDefs = withoutUnstartedRetired(
-    getTrophyDefinitionsFor(!!starter),
+    getTrophyDefinitionsFor(!!starter, !isOwnProfile || !!starter),
     stats,
     claims
   )
@@ -264,12 +263,12 @@ export function TrophiesTab(props: {
   )
 
   const claimedIdsByTrophy = new Map(
-    TROPHY_DEFINITIONS.map((d) => [d.id, getClaimedMilestoneIds(claims, d.id)])
+    earnableDefs.map((d) => [d.id, getClaimedMilestoneIds(claims, d.id)])
   )
   // Nightly titles are public, even when the trophy has no claims.
   const visibleDefs = isOwnProfile
     ? earnableDefs
-    : TROPHY_DEFINITIONS.filter(
+    : earnableDefs.filter(
         (d) =>
           claimedIdsByTrophy.get(d.id)?.size ||
           (d.id === 'net-worth' &&
@@ -288,10 +287,12 @@ export function TrophiesTab(props: {
     accountCreatedTime === undefined
       ? []
       : getAutomaticClaims(accountCreatedTime)
-  const claimedTrophyIds = TROPHY_DEFINITIONS.filter((d) => {
-    const held = getClaimedMilestoneIds(automatic, d.id)
-    return [...(claimedIdsByTrophy.get(d.id) ?? [])].some((m) => !held.has(m))
-  }).map((d) => d.id)
+  const claimedTrophyIds = earnableDefs
+    .filter((d) => {
+      const held = getClaimedMilestoneIds(automatic, d.id)
+      return [...(claimedIdsByTrophy.get(d.id) ?? [])].some((m) => !held.has(m))
+    })
+    .map((d) => d.id)
 
   return (
     <Col className="gap-6 pt-4">

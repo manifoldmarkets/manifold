@@ -22,6 +22,7 @@ import {
   getPublicRewarded,
   getClaimedMilestonesUpTo,
   getTrophyCollectPrize,
+  PRELAUNCH_HELD_LADDER_IDS,
   PRIVATE_STARTER_STAT_KEYS,
   PUSH_BONUS_MILESTONE,
   isPrizeStandingCut,
@@ -134,7 +135,8 @@ describe('trophy definitions', () => {
       'prismatic',
     ]
     expect(TROPHY_TIER_ORDER).toEqual([...spectrum].reverse())
-    for (const def of getTrophyDefinitionsFor(false)) {
+    for (const def of TROPHY_DEFINITIONS) {
+      if (isStarterTrophy(def)) continue
       const expected =
         def.id === 'net-worth'
           ? spectrum.filter((t) => t !== 'teal')
@@ -164,7 +166,9 @@ describe('trophy definitions', () => {
       defs.length,
       defs.reduce((sum, d) => sum + d.milestones.length, 0),
     ]
-    expect(count(getTrophyDefinitionsFor(false))).toEqual([14, 126])
+    expect(
+      count(TROPHY_DEFINITIONS.filter((d) => !isStarterTrophy(d)))
+    ).toEqual([14, 126])
     expect(count(TROPHY_DEFINITIONS.filter(isStarterTrophy))).toEqual([12, 27])
     expect(count(TROPHY_DEFINITIONS)).toEqual([26, 153])
     expect(ONBOARDING_MILESTONES).toHaveLength(28)
@@ -513,6 +517,40 @@ describe('trophy unlock toasts', () => {
     getTrophyDefinitionsFor(false)
   )
 
+  it('keeps historical milestones out of claim counts and toasts across setup', () => {
+    const stats = {
+      longestBettingStreak: 200,
+      leagueLevel: 1,
+      bestSeasonEarnings: 250,
+      streakFreezesUsed: 1,
+    }
+    const claims = [claim('account-age', 'newcomer')]
+    const pending = getClaimableMilestones(
+      stats,
+      claims,
+      getTrophyDefinitionsFor(false)
+    )
+    const { newKeys } = selectTrophyUnlockToasts(pending, new Set())
+    expect(newKeys).toEqual(['streak-saves/close-call'])
+
+    const held = getClaimableMilestones(
+      { ...stats, longestBettingStreak: 120 },
+      claims
+    )
+      .filter(({ definition }) =>
+        PRELAUNCH_HELD_LADDER_IDS.includes(definition.id)
+      )
+      .map(({ definition, milestone }) => claim(definition.id, milestone.id))
+    const after = getClaimableMilestones(
+      stats,
+      [...claims, ...held],
+      getTrophyDefinitionsFor(true)
+    )
+    expect(selectTrophyUnlockToasts(after, new Set(newKeys)).newKeys).toEqual([
+      'prediction-streak/wildfire',
+    ])
+  })
+
   it('selects the highest new milestone per trophy regardless of input order', () => {
     const { milestones, moreCount } = selectTrophyUnlockToasts(
       [...ready].reverse(),
@@ -850,8 +888,14 @@ describe('getting started trophies', () => {
     expect(starterTrophiesLaunched(NaN, start)).toBe(false)
   })
 
-  it('are hidden while starter stats are unavailable', () => {
-    expect(getTrophyDefinitionsFor(false).some(isStarterTrophy)).toBe(false)
+  it('hides only starter and pre-launch held ladders until backfill finishes', () => {
+    const pending = getTrophyDefinitionsFor(false)
+    expect(pending.some(isStarterTrophy)).toBe(false)
+    expect(
+      TROPHY_DEFINITIONS.filter(
+        (d) => !isStarterTrophy(d) && !pending.includes(d)
+      ).map((d) => d.id)
+    ).toEqual(PRELAUNCH_HELD_LADDER_IDS)
     expect(getTrophyDefinitionsFor(true)).toEqual(TROPHY_DEFINITIONS)
   })
 
