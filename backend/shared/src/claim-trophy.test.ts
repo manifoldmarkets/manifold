@@ -557,6 +557,25 @@ describe('the trophy launch backfill', () => {
       expect.objectContaining({ source_id: 'prediction-streak/wildfire' }),
     ])
     expect(await rewardTxns('old')).toEqual([])
+
+    // Leagues and Best Season: only the step reached after the copy pays.
+    for (const [trophyId, milestoneId, freezes] of [
+      ['leagues', 'challenger', 1],
+      ['best-season', 'breakout', 0],
+    ] as const) {
+      jest.mocked(loadUserAchievements).mockImplementationOnce(loadLive)
+      const later = await claim('old', trophyId, milestoneId)
+      expect(later.newlyClaimed.map((c) => c.milestoneId)).toEqual([
+        milestoneId,
+      ])
+      expect(later.prize).toMatchObject({
+        mana: 0,
+        freezes,
+        membership: [expect.objectContaining({ tier: 'basic', days: 5 })],
+      })
+    }
+    expect(await freezesOf('old')).toBe(3)
+    expect(await rewardTxns('old')).toEqual([])
   })
 
   it('pays every reached streak and league step for a new account without a marker', async () => {

@@ -897,6 +897,12 @@ describe('getting started trophies', () => {
       ).map((d) => d.id)
     ).toEqual(PRELAUNCH_HELD_LADDER_IDS)
     expect(getTrophyDefinitionsFor(true)).toEqual(TROPHY_DEFINITIONS)
+    // Visitors get no starter stats but still see the held ladders.
+    const visitor = getTrophyDefinitionsFor(false, true)
+    expect(visitor.some(isStarterTrophy)).toBe(false)
+    expect(
+      PRELAUNCH_HELD_LADDER_IDS.every((id) => visitor.some((d) => d.id === id))
+    ).toBe(true)
   })
 
   it('claiming a higher starter milestone pays the lower ones too', () => {
