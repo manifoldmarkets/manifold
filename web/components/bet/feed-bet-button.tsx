@@ -4,6 +4,7 @@ import { Button } from '../buttons/button'
 import { Col } from '../layout/col'
 import { Row } from '../layout/row'
 import { Modal, MODAL_CLASS } from '../layout/modal'
+import { previewTourOrder } from '../onboarding/tips-replay'
 import { BuyPanel } from './bet-panel'
 import { track } from 'web/lib/service/analytics'
 import { BinaryContract, StonkContract } from 'common/contract'
@@ -47,7 +48,7 @@ export function BetButton(props: {
   const open = dialogueThatIsOpen === 'YES' || dialogueThatIsOpen === 'NO'
 
   const handleBetButtonClick = (outcome: 'YES' | 'NO') => {
-    if (!user) {
+    if (!user && !(user === null && previewTourOrder(contract))) {
       onSignedOutBetPress({
         contractId: contract.id,
         location,

@@ -31,10 +31,13 @@ value directly. The form works if the totals are unavailable.
   `/browse?replay=tips&guide=b` to start at the highlighted market. Open
   its question for the current percentage and Yes/No tips, or choose Next
   for the shortcut in the list. Pick either side to see the same amount
-  slider tip once across both paths. On the first unresolved multiple
-  choice market with three or more answers the tip distinguishes a shared
-  100% from independent probabilities. Two-answer matchups do not use it.
-  The same query starts the tour on a market URL. Reload to start over.
+  slider tip once across both paths. The same query starts the tour on
+  a market URL. Reload to start over.
+- The chart header labels linked answers (chances total 100%) and
+  independent answers (set markets with no fixed total). These labels
+  stay visible after dismissal and with the chart hidden. The first
+  tradable mana market of each kind with three or more answers gets its
+  own explanation. Two-answer matchups have a label without a popup.
 - The web route `/api/welcome/activity` is dev-only. It uses anonymous
   aggregate reads. Production needs a backend rollup and a shared cache
   sized for signup traffic before the counters can ship there.

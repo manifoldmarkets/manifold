@@ -12,7 +12,8 @@ export type LearnStep = (typeof LEARN_STEPS)[number]
 // Keep the original event names for users who already saw a Browse or order tip.
 export const WELCOME_TIPS = [
   'bet',
-  'multiple',
+  'linked',
+  'independent',
   'chance',
   'sides',
   'market',
@@ -37,20 +38,20 @@ export function remainingTips(events: readonly WelcomeTipEvent[] = []) {
         !seen.has('bet') &&
         !seen.has('chance') &&
         !seen.has('sides') &&
-        !seen.has('multiple')
+        !seen.has('linked') &&
+        !seen.has('independent')
       )
     if (tip === 'discover') return !seen.has('bet') && !seen.has('sides')
     return true
   })
 }
 
-// Two-answer matchups, numeric ranges and date bins have separate controls.
-export function multipleChoiceTip(
-  type: string,
-  count: number,
-  sumToOne: boolean
-) {
-  if (type !== 'MULTIPLE_CHOICE' || !Number.isSafeInteger(count) || count <= 2)
-    return undefined
-  return sumToOne ? 'exclusive' : 'independent'
+// The market sets the relationship. Rounded odds can give the wrong answer,
+// and independent percentages can also happen to add up to 100%.
+export function answerFormat(type: string, count: number, sumToOne: boolean) {
+  if (type !== 'MULTIPLE_CHOICE') return undefined
+  const kind: 'linked' | 'independent' = sumToOne ? 'linked' : 'independent'
+  // Label two-answer matchups too, but keep the tour for larger markets.
+  const tip = Number.isSafeInteger(count) && count > 2 ? kind : undefined
+  return { kind, tip }
 }

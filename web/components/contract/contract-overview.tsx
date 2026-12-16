@@ -29,6 +29,7 @@ import {
 } from 'common/contract'
 import { isAdminId, isModId } from 'common/envs/constants'
 import { getDefaultGraphedAnswerIds } from 'common/multi-chart'
+import { WELCOME_V3_ENABLED } from 'common/onboarding'
 import { Period, periodDurations } from 'common/period'
 import { getIsLive } from 'common/sports-info'
 import { NEW_GRAPH_COLOR } from 'common/src/number'
@@ -53,6 +54,7 @@ import {
   PseudoNumericResolutionOrExpectation,
   StonkPrice,
 } from 'web/components/contract/contract-price'
+import { AnswerFormatLabel } from 'web/components/contract/answer-format'
 import { SizedContainer } from 'web/components/sized-container'
 import { useAnnotateChartTools } from 'web/hooks/use-chart-annotations'
 import { useChartPositions } from 'web/hooks/use-chart-positions'
@@ -380,6 +382,33 @@ const NO_ANSWER_IDS: string[] = []
 // it should not happen for every row the pointer crosses.
 const HOVER_PREVIEW_DELAY_MS = 150
 
+const ChoiceChartHeader = ({
+  contract,
+  children,
+}: {
+  contract: CPMMMultiContract
+  children: ReactNode
+}) => (
+  <Row
+    className={clsx(
+      'relative justify-between gap-2',
+      WELCOME_V3_ENABLED && 'flex-wrap'
+    )}
+  >
+    {contract.resolution === 'CANCEL' ? (
+      <div className="flex items-end gap-2 text-2xl sm:text-3xl">
+        <span className="text-base">Resolved</span>
+        <CancelLabel />
+      </div>
+    ) : WELCOME_V3_ENABLED ? (
+      <AnswerFormatLabel contract={contract} />
+    ) : (
+      <div />
+    )}
+    {children}
+  </Row>
+)
+
 const ChoiceOverview = (props: {
   points: MultiPoints
   // The time of the latest bet among the rows `points` was made from.
@@ -560,18 +589,10 @@ const ChoiceOverview = (props: {
   })
   return (
     <>
-      <Row className="relative justify-between gap-2">
-        {contract.resolution === 'CANCEL' ? (
-          <div className="flex items-end gap-2 text-2xl sm:text-3xl">
-            <span className="text-base">Resolved</span>
-            <CancelLabel />
-          </div>
-        ) : (
-          <div />
-        )}
+      <ChoiceChartHeader contract={contract}>
         {!hideGraph && (
           <>
-            <Row className={'relative gap-1'}>
+            <Row className="relative ml-auto gap-1">
               {loading && (
                 <LoadingIndicator spinnerColor="border-ink-400" size="sm" />
               )}
@@ -597,7 +618,7 @@ const ChoiceOverview = (props: {
             </Row>
           </>
         )}
-      </Row>
+      </ChoiceChartHeader>
       {isMultiCpmm(contract) && !hideGraph && (
         <ChoiceChart
           hoverStore={hoverStore}
@@ -670,7 +691,7 @@ const ChoiceOverview = (props: {
             query={query}
             setQuery={setQuery}
             showSetDefaultSort={showSetDefaultSort}
-            className={hideGraph ? '-mt-4' : ''}
+            className={hideGraph && !WELCOME_V3_ENABLED ? '-mt-4' : ''}
           />
         </>
       )}
@@ -754,7 +775,6 @@ const NumberOverview = (props: {
   const { points, contract, showResolver, resolutionRating, setShowResolver } =
     props
   const { min, max } = contract
-  const user = useUser()
   const {
     currentTimePeriod,
     setCustomTimePeriod,
@@ -1079,7 +1099,6 @@ const BinaryChoiceOverview = (props: {
     setShowResolver,
     zoomY,
   } = props
-  const user = useUser()
 
   const [showZoomer, setShowZoomer] = useState(false)
   const { currentTimePeriod, setTimePeriod, maxRange, zoomParams } =
@@ -1119,16 +1138,8 @@ const BinaryChoiceOverview = (props: {
           )}
         </Row>
       )}
-      <Row className="justify-between gap-2">
-        {contract.resolution === 'CANCEL' ? (
-          <div className="flex items-end gap-2 text-2xl sm:text-3xl">
-            <span className="text-base">Resolved</span>
-            <CancelLabel />
-          </div>
-        ) : (
-          <div />
-        )}
-        <Row className={'gap-1'}>
+      <ChoiceChartHeader contract={contract}>
+        <Row className="ml-auto gap-1">
           {enableAdd && (
             <EditChartAnnotationsButton
               pointerMode={pointerMode}
@@ -1143,7 +1154,7 @@ const BinaryChoiceOverview = (props: {
             color="indigo"
           />
         </Row>
-      </Row>
+      </ChoiceChartHeader>
       {!!Object.keys(points).length && isMultiCpmm(contract) && (
         <SizedContainer
           className={clsx(

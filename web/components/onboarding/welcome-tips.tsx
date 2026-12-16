@@ -13,7 +13,6 @@ import {
   LuMousePointerClick,
   LuLineChart,
   LuPercent,
-  LuListChecks,
   LuSlidersHorizontal,
   LuArrowRight,
   LuWallet,
@@ -24,6 +23,7 @@ import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 
 import { remainingTips, WelcomeTip, WelcomeTipEvent } from 'common/onboarding'
+import { answerFormats } from 'web/components/contract/answer-format'
 import { usePrivateUser, useUser } from 'web/hooks/use-user'
 import { api } from 'web/lib/api/api'
 import { track } from 'web/lib/service/analytics'
@@ -56,11 +56,7 @@ const messages = {
     text: 'Slide to change how much mana you risk. “To win” includes your stake.',
     Icon: LuSlidersHorizontal,
   },
-  multiple: {
-    title: 'Multiple choice',
-    text: 'Each row shows an answer’s chance of winning. The chances add up to 100% before rounding.',
-    Icon: LuListChecks,
-  },
+  ...answerFormats,
   balance: {
     title: 'Your mana',
     text: 'This is your spending balance.',
@@ -97,23 +93,14 @@ function anchors(tip: WelcomeTip) {
     chance: '[data-welcome-page="BINARY"] [data-welcome-tip="chance"]',
     sides:
       '[data-welcome-page="BINARY"] [data-welcome-order] [data-welcome-tip="sides"]',
-    multiple: '[data-welcome-choice] [data-welcome-answer]',
   }
-  const targets = Array.from(
+  return Array.from(
     document.querySelectorAll<HTMLElement>(
-      tip === 'chance' || tip === 'sides' || tip === 'multiple' || tip === 'bet'
+      tip === 'chance' || tip === 'sides' || tip === 'bet'
         ? selector[tip]
         : '[data-welcome-tip="' + tip + '"]'
     )
   )
-  if (tip === 'multiple') {
-    // Large charts can push even the first answer below the fold.
-    const heading = document.querySelector<HTMLElement>(
-      '[data-welcome-tip="multiple"]'
-    )
-    if (heading) targets.push(heading)
-  }
-  return targets
 }
 
 function findAnchor(tip: WelcomeTip) {
@@ -147,14 +134,6 @@ function priceTarget({ tip, anchor }: Active) {
 
 function copyFor({ tip, anchor }: Active) {
   const message = messages[tip]
-  if (
-    tip === 'multiple' &&
-    anchor.closest('[data-welcome-choice="independent"]')
-  )
-    return {
-      ...message,
-      text: 'Each row has its own chance of Yes. Several answers can be right.',
-    }
   const chance = anchor.dataset.welcomeChance
   if (tip === 'chance' && chance) {
     const n = Number(chance.replace('%', ''))
@@ -257,7 +236,12 @@ export default function WelcomeTips({ replay = false }: { replay?: boolean }) {
       ...Array.from(claimed.current),
     ]).filter((tip) => {
       if (tip === 'bet') return true
-      if (tip === 'multiple' || tip === 'chance' || tip === 'sides')
+      if (
+        tip === 'linked' ||
+        tip === 'independent' ||
+        tip === 'chance' ||
+        tip === 'sides'
+      )
         return onMarket
       if (tip === 'market' || tip === 'discover') return onFeed
       return !onMarket
@@ -402,7 +386,12 @@ export default function WelcomeTips({ replay = false }: { replay?: boolean }) {
     },
     whileElementsMounted: autoUpdate,
     placement:
-      active?.tip === 'market' || active?.tip === 'chance' ? 'bottom' : 'top',
+      active?.tip === 'market' ||
+      active?.tip === 'chance' ||
+      active?.tip === 'linked' ||
+      active?.tip === 'independent'
+        ? 'bottom'
+        : 'top',
     strategy: 'fixed',
     // fade-in owns transform even after it finishes. Position via top and left.
     transform: false,

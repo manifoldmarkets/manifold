@@ -92,8 +92,12 @@ it('shows a tip to only one tab and never replays it after skipping', async () =
     'discover',
     'chance',
     'sides',
-    'multiple',
+    'linked',
+    'independent',
   ] as const) {
+    expect(API['record-welcome-tip'].props.safeParse({ event }).success).toBe(
+      true
+    )
     expect(await send(event)).toEqual({ recorded: true })
     expect(await send(event)).toEqual({ recorded: false })
   }

@@ -48,7 +48,7 @@ export function Welcome({ hideSteps }: { hideSteps?: boolean }) {
   const touring =
     WELCOME_V3_ENABLED &&
     user !== undefined &&
-    !user?.shouldShowWelcome &&
+    (!user || (user.id !== signup.current && !user.shouldShowWelcome)) &&
     (tipsOnly || !!tipsReplay(user?.id ?? null))
   // The market page already captures links together with their contract ID.
   useSaveReferral(

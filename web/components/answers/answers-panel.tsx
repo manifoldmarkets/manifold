@@ -750,7 +750,7 @@ export function AnswerComponent(props: {
   )
 
   return (
-    <Col data-welcome-answer="" className={'full rounded'}>
+    <Col className={'full rounded'}>
       <AnswerBar
         color={color}
         prob={prob}

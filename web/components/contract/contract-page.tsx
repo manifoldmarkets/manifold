@@ -18,7 +18,6 @@ import {
   type ContractParams,
   type PerpContract,
 } from 'common/contract'
-import { multipleChoiceTip } from 'common/onboarding'
 import { shouldHideGraph } from 'common/contract-params'
 import { movedProbability } from 'common/multi-chart'
 import { base64toPoints } from 'common/edge/og'
@@ -126,14 +125,6 @@ export function ContractPageContent(props: ContractParams) {
     hasLoaded
   )
 
-  const choiceTip =
-    liveContract.outcomeType === 'MULTIPLE_CHOICE' && !liveContract.isResolved
-      ? multipleChoiceTip(
-          liveContract.outcomeType,
-          liveContract.answers.length,
-          liveContract.shouldAnswersSumToOne
-        )
-      : undefined
   const user = useUser()
 
   const router = useRouter()
@@ -411,16 +402,16 @@ export function ContractPageContent(props: ContractParams) {
           )}
 
           <Col
-            data-welcome-page={liveContract.outcomeType}
-            data-welcome-choice={choiceTip}
+            data-welcome-page={
+              liveContract.token === 'MANA' && tradingAllowed(liveContract)
+                ? liveContract.outcomeType
+                : undefined
+            }
             className={clsx('mb-4 p-4 pt-0 md:pb-8 lg:px-8')}
           >
             <Col className="w-full gap-3 lg:gap-4">
               <Col>
-                <div
-                  ref={titleRef}
-                  data-welcome-tip={choiceTip ? 'multiple' : undefined}
-                >
+                <div ref={titleRef}>
                   <VisibilityIcon
                     contract={props.contract}
                     isLarge
