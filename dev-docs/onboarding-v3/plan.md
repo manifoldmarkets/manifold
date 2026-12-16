@@ -27,8 +27,19 @@ value directly. The form works if the totals are unavailable.
   from Home. Welcome writes are skipped. Confirmed trades use dev balances.
   For fresh accounts use `/admin/test-user?guide=a` or `?guide=b` with
   the existing setup. No random assignment. Measure crossover by original guide.
-- [Compare welcome pages](https://dev.manifold.markets/browse?replay=1&guide=b&review=1&welcome=3)
-  to revisit all ten versions. New users do not see the selector.
+- This branch keeps only welcome 03. On the local DEV build open
+  `/browse?replay=tips&guide=b` to start at the highlighted market. Open
+  its question for the current percentage and Yes/No tips, or choose Next
+  for the shortcut in the list. Pick either side to see the same amount
+  slider tip once across both paths. The same query starts the tour on
+  a market URL. Reload to start over.
+- The chart header labels linked answers (chances total 100%) and
+  independent answers (set markets with no fixed total). Hover, focus or
+  tap a badge to read its explanation. The checked grid matches market
+  creation. Browse uses the same two icons and keeps the whole row clickable.
+  Labels stay visible after dismissal and with the chart hidden. The first
+  tradable mana market of each kind with three or more answers gets its
+  own explanation. Two-answer matchups show help only on request.
 - The web route `/api/welcome/activity` is dev-only. It uses anonymous
   aggregate reads. Production needs a backend rollup and a shared cache
   sized for signup traffic before the counters can ship there.
@@ -44,19 +55,18 @@ value directly. The form works if the totals are unavailable.
 
 ## Independent flags
 
-All are enabled only in DEV. The first four live in `common/src/onboarding.ts`.
+All are enabled only in DEV. The first two live in `common/src/onboarding.ts`.
 
 | Flag                      | Scope                                                                |
 | ------------------------- | -------------------------------------------------------------------- |
 | WELCOME_V3_ENABLED        | Two guides, private tips and quiet attribution. Off restores #4364.  |
 | LEARN_STEPS_ENABLED       | Private loan and quests checklist, directory and contextual actions. |
-| SECOND_QUESTION_ENABLED   | One related Home question during the first 24h after one market.     |
-| FIRST_WEEK_RECAP_ENABLED  | Home update on an early public purchase at ages 24–168h.             |
 | DAILY_TOPIC_QUEST_ENABLED | Daily topic selection, UI and scoring in `common/src/quest.ts`.      |
 
 Read [retention](retention.md) for the 2,827-account cohort and
-[trophy review](trophies-review.md) for upstream findings. The Home cards
-are optional, dismissible and carry no new reward.
+[trophy review](trophies-review.md) for upstream findings. The related question and
+first-week recap have been removed from this rollout. The earlier dev build
+still includes them until a web update ships.
 
 ## Dev QA
 
@@ -71,11 +81,17 @@ Got it retaining the open order form, and return to quests on mobile Chrome.
 Checked 1280×800 desktop, 390×760 phone and dark 320×568 on the dev site.
 The payout tip fits at 320px. The balance pointer follows the active nav
 in both directions when resizing. Restored automatic theme after QA.
-Welcome 03 and v12 are live at 86a7ea99e, merged into trophies-dev at 060a92fda.
+Welcome 03 and v12 are live through 0f8bd49ee, merged into trophies-dev at 21dfcc8db.
 Verified both Browse replays signed in and out, including the first order
 preview and the tips. Checked the trade counter through a thousands rollover
 and tested market changes, quiet periods and reduced motion in a component test.
 The shared dev API is on 51cb38dd7.
+
+The expanded tips and selector removal are pending review on onboarding-v3.
+Deploy the API before the web after approval so the new private tip events
+pass validation. No migration is required for the tips. Checked the new
+paths in local DEV replay on desktop and at 320×568, including a changed
+amount, both kinds of multiple choice, and no repeat after navigating.
 
 Remaining checks before wider release:
 
@@ -88,16 +104,13 @@ Remaining checks before wider release:
    a sell, blocked account, passive maker fill, split purchase, simultaneous
    retries, and rollover. Confirm exactly one M10 credit per person per day.
    Local database tests cover the rules and race handling.
-4. Check the related question after a first buy and its removal after a
-   second distinct market. On a returning account verify a price change
-   or resolution and the day-seven cutoff. The recordings stop before buying.
 
 ## For Tod
 
 - Keep A as manual default until ready for an account-level A/B test.
   Preserve crossover, count by assignment and record skips separately.
   Use first-hour activation and 24–168h repeat buys per signup. M0/month
-  in new incentives for the guides, Home cards and learn steps.
+  in new incentives for the guides and learn steps.
 - Keep the creator attribution rule pending a separate decision. M0 change
   in rates. Each extra successful referral carries the existing M1,000
   base amount before account adjustments, so monitor payout volume.

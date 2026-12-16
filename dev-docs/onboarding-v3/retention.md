@@ -61,24 +61,18 @@ completion going forward. Width is a layout measure, not a device identifier.
    B path on every eligible page. A first-screen skip counts under the original
    assignment even though the tips are B. Compare all assigned accounts, also
    report exposure, skip, crossover and signed-out resume success separately.
-2. Show one related question on Home after a first public mana buy. Highest
-   potential for broader participation given the 8.6% vs 32.4% association.
-   SECOND_QUESTION_ENABLED gates this for the first 24 hours only. Omit when
-   multiple markets are known, ten rows leave uncertainty or no eligible match
-   exists. Use the existing topic recommender. Never open a ticket automatically.
-3. FIRST_WEEK_RECAP_ENABLED shows a returner their early public prediction
-   on Home through day seven. Show Yes at purchase vs now, closure or resolution.
-   Potentially improves repeat trading among visitors. It cannot bring absent
-   users back unaided. Both Home cards dismiss per account and browser, including
-   on opening. No push, payout, trade, or follow. Track shown/opened/dismissed
-   by mode. Suppress for blocked markets and during Welcome.
-4. Defer deadline sorting, more topic questions, automatic subscriptions,
+2. Defer both Home cards. The first-day related question and the days 2–7
+   prediction recap were removed together from this release. The prototype
+   at `a97e79727` can be reviewed separately. The recap could appear with no
+   visible change, including 20% to 20%. A future test should require new
+   information, such as a result, and use the feed's market layout.
+3. Defer deadline sorting, more topic questions, automatic subscriptions,
    and outbound reminders. The timing data is weak, 42% previously picked
    no topics, and an unsolicited message has consent and fatigue costs.
 
 Keep production off. Randomize only by stable account assignment if approved.
-Test the Home flags independently of guide choice and the market-page prompt
-experiment. Compare first-hour buyers and repeat buyers at 24–168 hours
+Keep future Home experiments separate from guide assignment. Compare
+first-hour buyers and repeat buyers at 24–168 hours
 per signup after full follow-up. Track two-market breadth as a secondary
 measure, and watch dismissal, failed trades, initial load and referral spend.
 No additional incentive budget.

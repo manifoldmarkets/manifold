@@ -1,7 +1,6 @@
 import Router from 'next/router'
 
 import { SEO } from 'web/components/SEO'
-import { FirstWeek } from 'web/components/home/first-week'
 import { DailyStats } from 'web/components/home/daily-stats'
 import { Page } from 'web/components/layout/page'
 import { DowntimeBanner, HolidaySaleBanner } from 'web/components/nav/banner'
@@ -30,7 +29,6 @@ export default function Home() {
       <DailyStats className="w-full px-3 pb-1 pt-2 lg:px-0" user={user}>
         <BrowseViewToggle browseView={browseView} />
       </DailyStats>
-      {user && <FirstWeek user={user} />}
       <BrowsePageContent browseView={browseView} hideViewSwitch />
       {user && (
         <button

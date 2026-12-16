@@ -1,5 +1,4 @@
 import Image from 'next/image'
-import { useRouter } from 'next/router'
 import { FormEvent, useRef, useState } from 'react'
 
 import { TRADE_TERM } from 'common/envs/constants'
@@ -24,7 +23,6 @@ import {
 } from 'web/lib/firebase/users'
 import { track } from 'web/lib/service/analytics'
 import { WelcomePitch } from './welcome-social'
-import { WelcomeReview, welcomeNumber } from './welcome-review'
 
 export function WelcomeIntro({
   user,
@@ -39,11 +37,6 @@ export function WelcomeIntro({
   nextLabel: string
   onSkip?: () => void
 } & ({ user: User; replay?: boolean } | { replay: 'preview'; user?: never })) {
-  const router = useRouter()
-  const comparing =
-    WELCOME_V3_ENABLED && !!replay && router.pathname === '/browse'
-  const reviewing = comparing && router.query.review === '1'
-  const version = welcomeNumber(comparing ? router.query.welcome : undefined)
   const savedIdentity = useRef<{ name: string; username?: string }>({
     name: user?.name ?? '',
     username: user?.username,
@@ -230,7 +223,7 @@ export function WelcomeIntro({
         }
       >
         {WELCOME_V3_ENABLED ? (
-          <WelcomePitch active={active} variant={version} review={reviewing} />
+          <WelcomePitch active={active} />
         ) : (
           <>
             <div className="flex items-center justify-between">
@@ -377,7 +370,6 @@ export function WelcomeIntro({
           {nextLabel}
         </Button>
       </div>
-      {reviewing && <WelcomeReview variant={version} />}
     </form>
   )
 }

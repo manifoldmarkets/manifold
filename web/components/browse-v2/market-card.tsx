@@ -27,6 +27,7 @@ import { BsRocketTakeoff } from 'react-icons/bs'
 import { FaArrowDown, FaArrowUp } from 'react-icons/fa'
 
 import { BetDialog, MultiBetDialog } from 'web/components/bet/bet-dialog'
+import { BrowseAnswerIcon } from 'web/components/contract/answer-format'
 import { getAnswerColor } from 'web/components/charts/contract/choice'
 import {
   ContractRow,
@@ -47,6 +48,8 @@ import { track } from 'web/lib/service/analytics'
 import { listGroupsBySlug } from 'web/lib/supabase/groups'
 import { shortenedFromNow } from 'web/lib/util/shortenedFromNow'
 import { onSignedOutBetPress } from 'web/lib/util/signed-out-bet'
+import { marketTipProps } from '../onboarding/market-tip'
+import { previewTourOrder } from '../onboarding/tips-replay'
 import { useBrowseTopics } from './browse-topics'
 import { ProbSparkline } from './prob-sparkline'
 
@@ -68,6 +71,7 @@ export function MarketCard(props: { contract: Contract; section: string }) {
   return (
     <Link
       href={contractPath(contract)}
+      {...marketTipProps(contract)}
       onClick={() => trackClick(contract, section)}
       className={clsx(
         'bg-canvas-0 border-ink-200 group flex min-w-0 flex-col gap-3 rounded-xl border p-4 transition-colors',
@@ -81,12 +85,14 @@ export function MarketCard(props: { contract: Contract; section: string }) {
         </h3>
         {isBinary ? (
           <BinaryOdds contract={contract as BinaryContract} />
-        ) : !isMulti ? (
+        ) : isMulti ? (
+          <BrowseAnswerIcon contract={contract} />
+        ) : (
           <ContractStatusLabel
             contract={contract}
             className="shrink-0 text-lg font-semibold"
           />
-        ) : null}
+        )}
       </div>
 
       {isMulti && <TopAnswers contract={contract as MultiContract} />}
@@ -129,6 +135,7 @@ export function MarketListRow(props: { contract: Contract; section: string }) {
       contract={contract}
       trackingPostfix={section}
       compactMobile
+      showAnswerFormat
       faded={
         (isClosed(contract) && contract.creatorId !== user?.id) ||
         contract.isResolved
@@ -412,6 +419,7 @@ export function BoostedTag(props: { iconOnly?: boolean }) {
 // Cards are links; dialogs and menus rendered inside them must not let a
 // click bubble up to the link and navigate away.
 function StopClicks(props: {
+  tip?: boolean
   children: ReactNode
   className?: string
   // Also cancel the link's navigation. Only for wrappers whose DOM sits
@@ -422,6 +430,7 @@ function StopClicks(props: {
     // eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions
     <span
       className={props.className}
+      data-welcome-tip={props.tip ? 'discover' : undefined}
       onClick={(e) => {
         if (props.preventDefault) e.preventDefault()
         e.stopPropagation()
@@ -448,7 +457,7 @@ function YesNoButtons(props: { contract: BinaryContract; compact?: boolean }) {
       contractId: contract.id,
       signedOut: !user,
     })
-    if (!user) {
+    if (!user && !(user === null && previewTourOrder(contract))) {
       onSignedOutBetPress({
         contractId: contract.id,
         location: 'browse card',
@@ -462,11 +471,13 @@ function YesNoButtons(props: { contract: BinaryContract; compact?: boolean }) {
   const size = compact ? 'px-2.5 py-1 sm:py-0.5' : 'px-3 py-1'
 
   return (
-    <StopClicks className="flex shrink-0 gap-1.5">
+    <StopClicks
+      className="flex shrink-0 gap-1.5"
+      tip={contract.token === 'MANA'}
+    >
       <button
         type="button"
         onClick={open('YES')}
-        data-welcome-tip={contract.token === 'MANA' ? 'discover' : undefined}
         aria-label={`${capitalize(TRADE_TERM)} YES on ${contract.question}`}
         className={clsx(
           'rounded-md bg-teal-600/10 text-sm font-semibold text-teal-700 transition-colors hover:bg-teal-600 hover:text-white dark:text-teal-400',

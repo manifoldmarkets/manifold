@@ -260,7 +260,10 @@ export function BuyAmountInput(props: {
     'hover:bg-ink-200 bg-canvas-100 rounded-md px-2 sm:px-3 py-1.5 text-sm'
   return (
     <>
-      <Col className={clsx('relative w-full max-w-[350px]', parentClassName)}>
+      <Col
+        data-welcome-amount={showSlider ? '' : undefined}
+        className={clsx('relative w-full max-w-[350px]', parentClassName)}
+      >
         <LiveRegion
           message={
             amount == undefined

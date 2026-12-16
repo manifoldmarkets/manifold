@@ -1,0 +1,28 @@
+.target {
+  outline: 2px solid rgb(var(--color-primary-500)) !important;
+  outline-offset: 4px;
+  border-radius: 0.6rem;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .target {
+    animation: highlight 280ms ease-out;
+  }
+}
+
+@keyframes highlight {
+  from {
+    outline-offset: 9px;
+    outline-color: transparent;
+  }
+  to {
+    outline-offset: 4px;
+    outline-color: rgb(var(--color-primary-500));
+  }
+}
+
+@media (max-width: 639px) {
+  .target[data-welcome-tip='market'] {
+    outline-offset: -2px;
+  }
+}
