@@ -852,7 +852,7 @@ const txnTitle = (change: TxnBalanceChange) => {
 
   switch (type) {
     case 'QUEST_REWARD':
-      return (questType && questBonusLabels[questType]) || 'Quest reward'
+      return questType ? questTypeToDescription(questType) : ''
     case 'BETTING_STREAK_BONUS':
       return 'Prediction streak bonus' // usually the question instead
     case 'ADMIN_REWARD':
@@ -977,3 +977,6 @@ const questBonusLabels: Record<QuestType, string> = {
   MARKETS_CREATED: 'Creation bonus',
   MARKETS_CREATED_3: '3-question creation bonus',
 }
+
+const questTypeToDescription = (questType: QuestType) =>
+  questBonusLabels[questType] ?? 'Quest reward'
