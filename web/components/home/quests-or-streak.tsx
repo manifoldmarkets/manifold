@@ -7,6 +7,8 @@ import { Row } from 'web/components/layout/row'
 import { formatMoney } from 'common/util/format'
 import { Modal } from 'web/components/layout/modal'
 import { Col } from 'web/components/layout/col'
+import { LEARN_STEPS_ENABLED } from 'common/learn-steps'
+import { useRecordLearnStep } from 'web/hooks/use-record-learn-step'
 import { dailyStatsClass } from 'web/components/home/daily-stats'
 import { InfoTooltip } from '../widgets/info-tooltip'
 import {
@@ -22,8 +24,6 @@ import {
 } from 'common/economy'
 import { QUEST_DETAILS } from 'common/quest'
 import { getEffectiveBonusMultiplier } from 'common/supporter-config'
-import { LEARN_STEPS_ENABLED } from 'common/learn-steps'
-import { useRecordLearnStep } from 'web/hooks/use-record-learn-step'
 import { useQuestStatus } from 'web/hooks/use-quest-status'
 import { LoadingIndicator } from 'web/components/widgets/loading-indicator'
 import Link from 'next/link'
@@ -109,12 +109,13 @@ export function QuestsModal(props: {
 }) {
   const { open, setOpen, user, previewFrozen } = props
   const questStatus = useQuestStatus(user)
+  const [showStreakModal, setShowStreakModal] = useState(false)
+  const [showCreateHowTo, setShowCreateHowTo] = useState(false)
+
   const recordQuests = useRecordLearnStep('quests')
   useEffect(() => {
     if (open) recordQuests()
   }, [open, recordQuests])
-  const [showStreakModal, setShowStreakModal] = useState(false)
-  const [showCreateHowTo, setShowCreateHowTo] = useState(false)
 
   const { totalQuestsCompleted, totalQuests, questToCompletionStatus } =
     questStatus ?? { questToCompletionStatus: null }
