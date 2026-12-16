@@ -311,16 +311,20 @@ export const getSaleResult = (
   const initialProb = answer
     ? answer.prob
     : getProbability(contract as CPMMContract)
+  // The profile trades table sends contracts trimmed to the fields it shows,
+  // without collectedFees. The price doesn't depend on them: a sale only adds
+  // its own fees to the total, which throws when there is no total.
+  const collectedFees = contract.collectedFees ?? noFees
   const initialCpmmState = answer
     ? {
         pool: { YES: answer.poolYes, NO: answer.poolNo },
         p: answerP(answer),
-        collectedFees: contract.collectedFees,
+        collectedFees,
       }
     : {
         pool: (contract as CPMMContract).pool,
         p: (contract as CPMMContract).p,
-        collectedFees: contract.collectedFees,
+        collectedFees,
       }
 
   const {

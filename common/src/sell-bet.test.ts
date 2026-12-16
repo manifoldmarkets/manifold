@@ -1,6 +1,140 @@
-import { getCpmmMultiSellSharesInfo, getSharesByAnswerId } from './sell-bet'
-import { MultiContract } from './contract'
+import {
+  getCpmmMultiSellSharesInfo,
+  getSaleResult,
+  getSharesByAnswerId,
+} from './sell-bet'
+import { Answer } from './answer'
+import { LimitBet } from './bet'
+import { CPMMContract, CPMMMultiContract, MultiContract } from './contract'
 import { noFees } from './fees'
+
+// The profile trades table gets its contracts from
+// get-user-contract-metrics-with-contracts, which sends only the fields the
+// table shows: the pool and p, but not collectedFees. Pricing a sale for the
+// sell panel there threw "Cannot convert undefined or null to object".
+describe('getSaleResult for a contract without collectedFees', () => {
+  const collectedFees = { creatorFee: 2, platformFee: 3, liquidityFee: 4 }
+  const binary = {
+    id: 'binary',
+    mechanism: 'cpmm-1',
+    outcomeType: 'BINARY',
+    pool: { YES: 1200, NO: 800 },
+    p: 0.45,
+    collectedFees,
+  } as unknown as CPMMContract
+  const answer = {
+    id: 'a',
+    index: 0,
+    prob: 0.25,
+    poolYes: 300,
+    poolNo: 100,
+  } as Answer
+  const independentMulti = {
+    id: 'multi',
+    mechanism: 'cpmm-multi-1',
+    outcomeType: 'MULTIPLE_CHOICE',
+    shouldAnswersSumToOne: false,
+    answers: [answer],
+    collectedFees,
+  } as unknown as CPMMMultiContract
+
+  const withoutCollectedFees = <T extends CPMMContract | MultiContract>(
+    contract: T
+  ) => {
+    const { collectedFees: _, ...rest } = contract
+    return rest as T
+  }
+
+  // A resting YES order at 30%. The market is at 35%, so a large YES sale
+  // fills it on the way down.
+  const order = {
+    id: 'order',
+    userId: 'maker',
+    contractId: 'binary',
+    outcome: 'YES',
+    limitProb: 0.3,
+    orderAmount: 50,
+    amount: 0,
+    shares: 0,
+    isFilled: false,
+    isCancelled: false,
+    fills: [],
+    createdTime: 0,
+  } as unknown as LimitBet
+
+  const priced = (result: ReturnType<typeof getSaleResult>) => ({
+    saleValue: result.saleValue,
+    buyAmount: result.buyAmount,
+    initialProb: result.initialProb,
+    resultProb: result.resultProb,
+    probChange: result.probChange,
+    fees: result.fees,
+    makers: result.makers,
+    pool: result.cpmmState.pool,
+    p: result.cpmmState.p,
+  })
+
+  describe.each(['YES', 'NO'] as const)('selling %s', (outcome) => {
+    // 0 is what the sell panel prices while its input is empty.
+    it.each([0, 1, 50, 400])(
+      'prices %s shares of a binary market the same as with collectedFees',
+      (shares) => {
+        const sale = getSaleResult(
+          withoutCollectedFees(binary),
+          shares,
+          outcome,
+          [],
+          {}
+        )
+        expect(priced(sale)).toEqual(
+          priced(getSaleResult(binary, shares, outcome, [], {}))
+        )
+        expect(Number.isFinite(sale.saleValue)).toBe(true)
+        expect(Number.isFinite(sale.resultProb)).toBe(true)
+      }
+    )
+
+    it('prices an answer of an independent market the same as with collectedFees', () => {
+      const sale = getSaleResult(
+        withoutCollectedFees(independentMulti),
+        50,
+        outcome,
+        [],
+        {},
+        answer
+      )
+      expect(priced(sale)).toEqual(
+        priced(getSaleResult(independentMulti, 50, outcome, [], {}, answer))
+      )
+      expect(Number.isFinite(sale.saleValue)).toBe(true)
+    })
+  })
+
+  it('prices a sale that fills a resting limit order the same as with collectedFees', () => {
+    const balances = { maker: 1000 }
+    const sale = getSaleResult(
+      withoutCollectedFees(binary),
+      400,
+      'YES',
+      [order],
+      balances
+    )
+    expect(sale.makers).toEqual([order])
+    expect(priced(sale)).toEqual(
+      priced(getSaleResult(binary, 400, 'YES', [order], balances))
+    )
+    expect(Number.isFinite(sale.saleValue)).toBe(true)
+  })
+
+  it("still adds the sale's fees to collectedFees when the contract has them", () => {
+    const { cpmmState, fees } = getSaleResult(binary, 50, 'YES', [], {})
+    expect(cpmmState.collectedFees).toEqual({
+      creatorFee: collectedFees.creatorFee + fees.creatorFee,
+      platformFee: collectedFees.platformFee + fees.platformFee,
+      liquidityFee: collectedFees.liquidityFee + fees.liquidityFee,
+    })
+  })
+})
 
 // getCpmmMultiSellSharesInfo redeems full YES sets at M$1 each, which is only
 // correct when the market's answers are constrained to sum to one. On an
