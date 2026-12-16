@@ -2,7 +2,7 @@ import { ENV } from './envs/constants'
 
 export const WELCOME_V3_ENABLED = ENV === 'DEV'
 
-export const LEARN_STEPS_ENABLED = ENV === 'DEV'
+export const LEARN_STEPS_ENABLED: boolean = false
 export const LEARN_STEPS = ['loan-chest', 'quests'] as const
 export type LearnStep = (typeof LEARN_STEPS)[number]
 
