@@ -6,7 +6,8 @@ import {
 import { Answer } from './answer'
 import { LimitBet } from './bet'
 import { CPMMContract, CPMMMultiContract, MultiContract } from './contract'
-import { noFees } from './fees'
+import * as feesModule from './fees'
+import { getFeeTotal, noFees } from './fees'
 
 // The profile trades table gets its contracts from
 // get-user-contract-metrics-with-contracts, which sends only the fields the
@@ -46,7 +47,7 @@ describe('getSaleResult for a contract without collectedFees', () => {
   }
 
   // A resting YES order at 30%. The market is at 35%, so a large YES sale
-  // fills it on the way down.
+  // partly fills it on the way down.
   const order = {
     id: 'order',
     userId: 'maker',
@@ -126,12 +127,63 @@ describe('getSaleResult for a contract without collectedFees', () => {
     expect(Number.isFinite(sale.saleValue)).toBe(true)
   })
 
-  it("still adds the sale's fees to collectedFees when the contract has them", () => {
-    const { cpmmState, fees } = getSaleResult(binary, 50, 'YES', [], {})
-    expect(cpmmState.collectedFees).toEqual({
-      creatorFee: collectedFees.creatorFee + fees.creatorFee,
-      platformFee: collectedFees.platformFee + fees.platformFee,
-      liquidityFee: collectedFees.liquidityFee + fees.liquidityFee,
+  it('keeps the collectedFees total of a contract that has one', () => {
+    const { cpmmState } = getSaleResult(binary, 50, 'YES', [], {})
+    expect(cpmmState.collectedFees).toEqual(collectedFees)
+  })
+
+  // Trading fees are zero today, so the tests above never add anything to the
+  // total. These switch a 7% taker fee on to check the total still stays out
+  // of the price when a sale does charge one.
+  describe('with a taker fee', () => {
+    beforeEach(() => {
+      jest
+        .spyOn(feesModule, 'getTakerFee')
+        .mockImplementation((shares, prob) => 0.07 * prob * (1 - prob) * shares)
+    })
+    afterEach(() => {
+      jest.restoreAllMocks()
+    })
+
+    it.each([
+      ['the pool', [] as LimitBet[]],
+      ['a resting limit order', [order]],
+    ])('prices a sale into %s the same as with collectedFees', (_, orders) => {
+      const balances = { maker: 1000 }
+      const sale = getSaleResult(
+        withoutCollectedFees(binary),
+        400,
+        'YES',
+        orders,
+        balances
+      )
+      expect(getFeeTotal(sale.fees)).toBeGreaterThan(0)
+      expect(priced(sale)).toEqual(
+        priced(getSaleResult(binary, 400, 'YES', orders, balances))
+      )
+    })
+
+    it("adds the sale's fees to the total, starting from zero without one", () => {
+      const full = getSaleResult(binary, 50, 'YES', [], {})
+      const trimmed = getSaleResult(
+        withoutCollectedFees(binary),
+        50,
+        'YES',
+        [],
+        {}
+      )
+      const feeKeys = ['creatorFee', 'platformFee', 'liquidityFee'] as const
+      expect(getFeeTotal(full.fees)).toBeGreaterThan(0)
+      for (const key of feeKeys) {
+        expect(full.cpmmState.collectedFees[key]).toBeCloseTo(
+          collectedFees[key] + full.fees[key],
+          10
+        )
+        expect(trimmed.cpmmState.collectedFees[key]).toBeCloseTo(
+          full.fees[key],
+          10
+        )
+      }
     })
   })
 })
