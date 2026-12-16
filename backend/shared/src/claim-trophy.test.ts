@@ -678,7 +678,7 @@ describe('the trophy launch backfill', () => {
       insert into contracts (id, token, creator_id, visibility, unique_bettor_count, mechanism)
         values ('question', 'MANA', 'old', 'public', 5, 'cpmm-1');
       insert into group_members select 'g' || i, 'old' from generate_series(1, 3) i;
-      insert into private_users values ('old', '{"pushToken":"device"}');
+      insert into private_users values ('old', '{"pushToken":"device","learnSteps":["quests","loan-chest"]}');
     `)
     await rows(
       `insert into contract_bets (bet_id, user_id, contract_id, amount, created_time, data)
@@ -697,7 +697,9 @@ describe('the trophy launch backfill', () => {
       (d) =>
         d.category === 'starter' &&
         d.id !== 'starter-membership' &&
-        d.id !== 'starter-referrals'
+        d.id !== 'starter-referrals' &&
+        d.id !== 'starter-quests' &&
+        d.id !== 'starter-loan-chest'
     ).flatMap((d) =>
       d.milestones.map((m) => ({ trophyId: d.id, milestoneId: m.id }))
     )
@@ -961,6 +963,46 @@ describe('starter stats', () => {
 })
 
 describe('claiming a starter milestone', () => {
+  it('keeps lessons private until claimed, records each once and pays nothing', async () => {
+    await addUser('u')
+    const before = await balance('u')
+    await expect(
+      claim('u', 'starter-quests', 'open-quests')
+    ).rejects.toMatchObject({ code: 403 })
+    await rows(`insert into private_users (id, data) values
+      ('u','{"learnSteps":["quests","loan-chest"]}')`)
+    expect((await trophiesOf('u')).claims).toEqual([])
+    expect((await trophiesOf('u')).starter).toBeNull()
+    for (const [id, step] of [
+      ['starter-quests', 'open-quests'],
+      ['starter-loan-chest', 'loan-chest'],
+    ]) {
+      const first = await claim('u', id, step)
+      expect(first.newlyClaimed).toHaveLength(1)
+      expect(first.prize).toEqual({ mana: 0, freezes: 0, membership: [] })
+      expect((await claim('u', id, step)).newlyClaimed).toEqual([])
+    }
+    expect((await trophiesOf('u')).claims).toHaveLength(2)
+    expect(await claimRows('u')).toHaveLength(2)
+    expect(await rewardRows('u')).toEqual([])
+    expect(await grantRows('u')).toEqual([])
+    expect(await rows('select category from txns')).toEqual([])
+    expect(await balance('u')).toEqual(before)
+  })
+
+  it('cannot claim the chest early even with progress saved by an old client', async () => {
+    await addUser('u', { createdTime: Date.now() })
+    await rows(`insert into private_users (id, data) values
+      ('u','{"learnSteps":["quests","loan-chest"]}')`)
+    const fresh = (await trophiesOf('u', 'u')).starter
+    expect(fresh?.questsOpened).toBe(1)
+    expect(fresh?.loanChestViewed).toBeUndefined()
+    await expect(
+      claim('u', 'starter-loan-chest', 'loan-chest')
+    ).rejects.toMatchObject({ code: 403 })
+    expect(await claimRows('u')).toEqual([])
+  })
+
   it('pays the reward of it and every lower milestone once', async () => {
     await addUser('u')
     for (const [m, day] of [

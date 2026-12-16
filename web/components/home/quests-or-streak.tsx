@@ -7,6 +7,7 @@ import { Row } from 'web/components/layout/row'
 import { formatMoney } from 'common/util/format'
 import { Modal } from 'web/components/layout/modal'
 import { Col } from 'web/components/layout/col'
+import { useRecordLearnStep } from 'web/hooks/use-record-learn-step'
 import { dailyStatsClass } from 'web/components/home/daily-stats'
 import { InfoTooltip } from '../widgets/info-tooltip'
 import {
@@ -103,6 +104,7 @@ export function QuestsModal(props: {
   setOpen: (open: boolean) => void
   user: User
   previewFrozen?: boolean
+  fromTrophies?: boolean
 }) {
   const { open, setOpen, user, previewFrozen } = props
   const questStatus = useQuestStatus(user)
@@ -111,6 +113,11 @@ export function QuestsModal(props: {
 
   const { totalQuestsCompleted, totalQuests, questToCompletionStatus } =
     questStatus ?? { questToCompletionStatus: null }
+  const recordQuests = useRecordLearnStep('quests')
+  useEffect(() => {
+    if (open && questToCompletionStatus) recordQuests()
+  }, [open, questToCompletionStatus, recordQuests])
+
   if (!questToCompletionStatus)
     return (
       <Modal open={open} setOpen={setOpen} size={'lg'}>
@@ -141,6 +148,12 @@ export function QuestsModal(props: {
       <div className="bg-canvas-0 text-ink-1000 rounded-lg p-3">
         <Col className={'mb-6 items-center justify-center gap-2'}>
           <Title className={'!mb-1'}> Your quests</Title>
+          {props.fromTrophies && (
+            <p className="text-ink-700 max-w-sm text-center text-sm">
+              Come back here anytime by tapping <b>Streak</b> on Home. When your
+              streak is frozen, tap <b>Frozen</b> instead.
+            </p>
+          )}
           <span className="text-ink-700 text-sm">
             {`🧭 ${totalQuestsCompleted}/${totalQuests}`} completed
           </span>

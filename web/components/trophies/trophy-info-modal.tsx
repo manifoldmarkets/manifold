@@ -1,6 +1,11 @@
 import clsx from 'clsx'
 
-import { TrophyDefinition, TrophyMilestone } from 'common/trophies'
+import {
+  isStarterLesson,
+  TrophyDefinition,
+  TrophyMilestone,
+} from 'common/trophies'
+import { TrophyLessonModal } from './trophy-lesson-modal'
 import { Modal } from 'web/components/layout/modal'
 import { TrophyBadgeImage } from './trophy-badge-image'
 import { TrophyCtaButton } from './trophy-cta-button'
@@ -15,9 +20,12 @@ export function TrophyInfoModal(props: {
   open: boolean
   setOpen: (open: boolean) => void
   // Scroll to the picture how-to on open.
+  isOwnProfile?: boolean
   focusHowTo?: boolean
 }) {
   const { definition, milestone, open, setOpen, focusHowTo } = props
+  if (open && props.isOwnProfile !== false && isStarterLesson(definition))
+    return <TrophyLessonModal definition={definition} setOpen={setOpen} />
   const style = TROPHY_TIER_STYLES[milestone.tier]
   return (
     <Modal
@@ -57,12 +65,14 @@ export function TrophyInfoModal(props: {
         {definition.about && (
           <p className="text-ink-600 text-sm">{definition.about}</p>
         )}
-        <TrophyCtaButton
-          definition={definition}
-          source="trophy modal"
-          size="md"
-          className="mt-1 w-full"
-        />
+        {!isStarterLesson(definition) && (
+          <TrophyCtaButton
+            definition={definition}
+            source="trophy modal"
+            size="md"
+            className="mt-1 w-full"
+          />
+        )}
       </div>
     </Modal>
   )

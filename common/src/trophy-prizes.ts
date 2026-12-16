@@ -67,10 +67,15 @@ export const NO_MANA_TROPHY_IDS: readonly string[] = ['leagues', 'account-age']
 
 // Legacy Charity counts donations from a program that has ended, so only
 // existing accounts can hold it. It pays nothing (Tod, 3 Dec).
-export const NO_PRIZE_TROPHY_IDS: readonly string[] = ['charity-donated']
+// The two lessons are self-reported and never pay any type of prize.
+export const NO_PRIZE_TROPHY_IDS: readonly string[] = [
+  'charity-donated',
+  'starter-quests',
+  'starter-loan-chest',
+]
 
 // Milestones with their own prize, by trophy id then milestone id. Every
-// starter milestone needs an entry (trophy-prizes.test.ts checks).
+// paid starter milestone needs an entry (trophy-prizes.test.ts checks).
 export const MILESTONE_PRIZES: Record<string, Record<string, TrophyPrize>> = {
   // --- Getting started ---
   'starter-trades': {

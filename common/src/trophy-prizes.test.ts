@@ -35,8 +35,9 @@ const allPrizes = (): TrophyPrize[] => [
 ]
 
 describe('trophy prizes', () => {
-  it('gives every starter milestone its own prize', () => {
+  it('gives every paid starter milestone its own prize', () => {
     for (const def of TROPHY_DEFINITIONS.filter(isStarterTrophy)) {
+      if (NO_PRIZE_TROPHY_IDS.includes(def.id)) continue
       for (const m of def.milestones) {
         expect([def.id, m.id, MILESTONE_PRIZES[def.id]?.[m.id]]).toEqual([
           def.id,
@@ -129,7 +130,11 @@ describe('trophy prizes', () => {
   })
 
   it('pays nothing for Legacy Charity, to any account', () => {
-    expect(NO_PRIZE_TROPHY_IDS).toEqual(['charity-donated'])
+    expect(NO_PRIZE_TROPHY_IDS).toEqual([
+      'charity-donated',
+      'starter-quests',
+      'starter-loan-chest',
+    ])
     expect(NO_MANA_TROPHY_IDS).not.toContain('charity-donated')
     expect(MILESTONE_PRIZES['charity-donated']).toBeUndefined()
     const def = TROPHY_DEFINITIONS.find((d) => d.id === 'charity-donated')!
@@ -202,6 +207,12 @@ describe('trophy prizes', () => {
       for (const m of def.milestones) {
         const old = getMilestonePrize(def.id, m, { isStarterAccount: false })
         const fresh = getMilestonePrize(def.id, m, { isStarterAccount: true })
+        if (NO_PRIZE_TROPHY_IDS.includes(def.id)) {
+          expect(old).toEqual({})
+          expect(fresh).toEqual({})
+          expect(MILESTONE_PRIZES[def.id]).toBeUndefined()
+          continue
+        }
         if (m.id === 'newcomer') {
           expect(old).toEqual({})
           continue

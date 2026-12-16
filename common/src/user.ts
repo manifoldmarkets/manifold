@@ -206,6 +206,7 @@ export type User = {
 
 export type PrivateUser = {
   id: string // same as User.id
+  learnSteps?: import('./learn-steps').LearnStep[]
   email?: string
   old_e_mail?: string // saved from deleted users
   manaBonusSent?: boolean

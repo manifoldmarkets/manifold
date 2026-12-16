@@ -25,6 +25,7 @@ import {
   getAccountAnniversaryTime,
   getTrophyBadgeImagePath,
   getTrophyCollectPrize,
+  isStarterLesson,
   isMilestoneReached,
   isTrophyPrizePaused,
 } from 'common/trophies'
@@ -286,6 +287,7 @@ export function TrophyCard(props: {
       definition={definition}
       milestone={viewing}
       open={infoOpen}
+      isOwnProfile={isOwnProfile}
       setOpen={setInfoOpen}
     />
   )
@@ -391,18 +393,29 @@ export function TrophyCard(props: {
         <span className="text-ink-700 text-center text-xs leading-snug">
           {definition.description}
         </span>
-        {!months && (
-          <span className="text-ink-500 text-center text-xs">
-            {formatProgress(
-              definition,
-              currentValue,
-              viewing,
-              done,
-              accountCreatedTime
+        {isStarterLesson(definition)
+          ? isOwnProfile &&
+            !done && (
+              <button
+                type="button"
+                className="text-primary-600 hover:bg-primary-50 min-h-[44px] w-full rounded-lg text-sm font-semibold"
+                onClick={openInfo}
+              >
+                {definition.link?.text}
+              </button>
+            )
+          : !months && (
+              <span className="text-ink-500 text-center text-xs">
+                {formatProgress(
+                  definition,
+                  currentValue,
+                  viewing,
+                  done,
+                  accountCreatedTime
+                )}
+                {best && ` · Best: ${best.name}`}
+              </span>
             )}
-            {best && ` · Best: ${best.name}`}
-          </span>
-        )}
 
         <MilestoneDots
           milestones={shown}
