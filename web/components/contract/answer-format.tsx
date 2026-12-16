@@ -1,18 +1,21 @@
 import clsx from 'clsx'
 import { LuListChecks, LuPieChart } from 'react-icons/lu'
 
-import { CPMMMultiContract, tradingAllowed } from 'common/contract'
-import { answerFormat } from 'common/onboarding'
+import { Contract, CPMMMultiContract, tradingAllowed } from 'common/contract'
+import { answerFormat, WELCOME_V3_ENABLED } from 'common/onboarding'
+import { Tooltip } from 'web/components/widgets/tooltip'
 
 export const answerFormats = {
   linked: {
     title: 'Linked answers',
+    tone: 'bg-primary-500/10 text-primary-700',
     hint: 'Chances total 100%',
     text: 'If one answer has a 60% chance, the rest share 40%. Rounding can make the total look slightly off.',
     Icon: LuPieChart,
   },
   independent: {
     title: 'Independent answers',
+    tone: 'bg-teal-600/10 text-teal-700',
     hint: 'No fixed total',
     text: 'Each row in a set market is its own Yes/No question. Two answers can both have an 80% chance.',
     Icon: LuListChecks,
@@ -32,7 +35,7 @@ export function AnswerFormatLabel({
   )
   if (!format) return null
   const { kind, tip } = format
-  const { title, hint, Icon } = answerFormats[kind]
+  const { title, hint, tone, Icon } = answerFormats[kind]
   return (
     <div
       data-welcome-tip={
@@ -43,9 +46,7 @@ export function AnswerFormatLabel({
       <span
         className={clsx(
           'inline-flex items-center gap-1.5 rounded-md px-2 py-1 font-semibold',
-          kind === 'linked'
-            ? 'bg-primary-500/10 text-primary-700'
-            : 'bg-teal-600/10 text-teal-700'
+          tone
         )}
       >
         <Icon aria-hidden className="h-4 w-4" />
@@ -53,5 +54,37 @@ export function AnswerFormatLabel({
       </span>
       <span>{hint}</span>
     </div>
+  )
+}
+
+// A passive part of the market link. Tapping it still opens the question.
+export function BrowseAnswerIcon({ contract }: { contract: Contract }) {
+  if (!WELCOME_V3_ENABLED || contract.outcomeType !== 'MULTIPLE_CHOICE')
+    return null
+  const format = answerFormat(
+    contract.outcomeType,
+    contract.answers.length,
+    contract.shouldAnswersSumToOne
+  )
+  if (!format) return null
+  const { title, hint, tone, Icon } = answerFormats[format.kind]
+  const label = title + ' · ' + hint
+  return (
+    <Tooltip
+      text={label}
+      noTap
+      className="ml-auto inline-flex shrink-0 self-start"
+    >
+      <span
+        role="img"
+        aria-label={label}
+        className={clsx(
+          'inline-flex h-6 w-6 items-center justify-center rounded-md',
+          tone
+        )}
+      >
+        <Icon aria-hidden className="h-4 w-4" />
+      </span>
+    </Tooltip>
   )
 }
