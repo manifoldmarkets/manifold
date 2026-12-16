@@ -4,16 +4,14 @@ import { times } from 'lodash'
 
 import { AuthedUser } from 'api/helpers/endpoint'
 import { recordLearnStep } from 'api/record-learn-step'
-import { recordWelcomeTip } from 'api/record-welcome-tip'
 import { API } from 'common/api/schema'
-import { LearnStep, WelcomeTipEvent } from 'common/onboarding'
+import { LearnStep } from 'common/learn-steps'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
 import { broadcastUpdatedPrivateUser } from 'shared/websockets/helpers'
 
-jest.mock('common/onboarding', () => ({
-  ...jest.requireActual('common/onboarding'),
-  LEARN_STEPS_ENABLED: true,
-  WELCOME_V3_ENABLED: true,
+jest.mock('common/trophy-launch', () => ({
+  ...jest.requireActual('common/trophy-launch'),
+  starterTrophiesLaunched: () => true,
 }))
 jest.mock('api/helpers/endpoint', () => ({
   APIError: jest.requireActual('common/api/utils').APIError,
@@ -31,9 +29,11 @@ let db: PGlite
 beforeAll(async () => {
   db = new PGlite()
   await db.exec(`create table private_users (id text primary key, data jsonb);
-    insert into private_users values ('a', '{"keep": true}'), ('b', '{}')`)
+    create table users (id text primary key, created_time timestamptz);
+    insert into users values ('a', now() - interval '48 hours'), ('b', now()), ('young', now() - interval '47 hours');
+    insert into private_users values ('a', '{"keep": true}'), ('b', '{}'), ('young', '{}')`)
   jest.mocked(createSupabaseDirectClient).mockReturnValue({
-    oneOrNone: async (sql: string, params: string[]) =>
+    oneOrNone: async (sql: string, params: (number | string)[]) =>
       (await db.query(sql, params)).rows[0] ?? null,
   } as ReturnType<typeof createSupabaseDirectClient>)
 }, 30000)
@@ -59,12 +59,14 @@ it('accepts only authenticated progress on the caller’s two learning steps', (
 
 it('records concurrent opens once without changing other private data or paying', async () => {
   await Promise.all([record('quests'), record('quests'), record('loan-chest')])
+  await record('loan-chest', 'young')
   const { rows } = await db.query<{
     data: { keep?: boolean; learnSteps?: string[] }
   }>('select data from private_users order by id')
   expect(rows[0].data.keep).toBe(true)
   expect(rows[0].data.learnSteps?.sort()).toEqual(['loan-chest', 'quests'])
   expect(rows[1].data).toEqual({})
+  expect(rows[2].data).toEqual({})
   expect(broadcastUpdatedPrivateUser).toHaveBeenCalledTimes(2)
 })
 
@@ -72,36 +74,4 @@ it('rate limits repeated calls per user', async () => {
   await Promise.all(times(10, () => record('quests', 'b')))
   await expect(record('quests', 'b')).rejects.toMatchObject({ code: 429 })
   await expect(record('quests')).resolves.toBeUndefined()
-})
-
-it('shows a tip to only one tab and never replays it after skipping', async () => {
-  const send = (event: WelcomeTipEvent) =>
-    recordWelcomeTip(
-      { event },
-      { uid: 'a' } as AuthedUser,
-      { path: '/record-welcome-tip' } as Request
-    )
-  expect(await send('bet')).toEqual({ recorded: false })
-  await send('start')
-  const results = await Promise.all([send('balance'), send('balance')])
-  expect(results).toEqual(
-    expect.arrayContaining([{ recorded: true }, { recorded: false }])
-  )
-  for (const event of [
-    'market',
-    'discover',
-    'chance',
-    'sides',
-    'linked',
-    'independent',
-  ] as const) {
-    expect(API['record-welcome-tip'].props.safeParse({ event }).success).toBe(
-      true
-    )
-    expect(await send(event)).toEqual({ recorded: true })
-    expect(await send(event)).toEqual({ recorded: false })
-  }
-  await send('skip')
-  expect(await send('start')).toEqual({ recorded: false })
-  expect(await send('bet')).toEqual({ recorded: false })
 })

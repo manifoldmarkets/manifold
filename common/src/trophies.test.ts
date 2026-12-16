@@ -52,6 +52,7 @@ import {
   toPrizeTotal,
   getTrophyDefinitionsFor,
   getTrophyDisplayStats,
+  isStarterLesson,
   isStarterTrophy,
   starterTrophiesLaunched,
   countEarnedMilestones,
@@ -162,7 +163,7 @@ describe('trophy definitions', () => {
     }
   })
 
-  it('counts 14 lifetime trophies and 12 getting started trophies', () => {
+  it('counts 14 lifetime trophies and 14 getting started trophies', () => {
     const count = (defs: typeof TROPHY_DEFINITIONS) => [
       defs.length,
       defs.reduce((sum, d) => sum + d.milestones.length, 0),
@@ -170,9 +171,9 @@ describe('trophy definitions', () => {
     expect(
       count(TROPHY_DEFINITIONS.filter((d) => !isStarterTrophy(d)))
     ).toEqual([14, 126])
-    expect(count(TROPHY_DEFINITIONS.filter(isStarterTrophy))).toEqual([12, 27])
-    expect(count(TROPHY_DEFINITIONS)).toEqual([26, 153])
-    expect(ONBOARDING_MILESTONES).toHaveLength(28)
+    expect(count(TROPHY_DEFINITIONS.filter(isStarterTrophy))).toEqual([14, 29])
+    expect(count(TROPHY_DEFINITIONS)).toEqual([28, 155])
+    expect(ONBOARDING_MILESTONES).toHaveLength(30)
   })
 
   it('only measure known stats', () => {
@@ -822,7 +823,7 @@ describe('getting started trophies', () => {
     expect(getTrophyRewardMultiplier(tier)).toBe(multiplier)
   })
 
-  it('list every starter milestone and Newcomer for onboarding, each with a prize', () => {
+  it('lists every starter milestone and Newcomer, with prizes only outside the lessons', () => {
     expect(starterDefs.length).toBeGreaterThan(0)
     for (const def of TROPHY_DEFINITIONS) {
       for (const m of def.milestones) {
@@ -842,7 +843,7 @@ describe('getting started trophies', () => {
           expect([def.id, m.id, isEmptyPrizeTotal(prize)]).toEqual([
             def.id,
             m.id,
-            false,
+            isStarterLesson(def),
           ])
         }
       }
@@ -878,6 +879,8 @@ describe('getting started trophies', () => {
       pushEnabled: 1,
       starterPopularMarkets: 1,
       starterReferrals: 1,
+      questsOpened: 1,
+      loanChestViewed: 1,
       paidMembership: 1,
     })
   })
@@ -1298,7 +1301,12 @@ describe('trophy claim prizes', () => {
 
 describe('starter stats other people can see', () => {
   it('shows only what the claims reveal without a Member claim', () => {
-    expect(PRIVATE_STARTER_STAT_KEYS).toEqual(['pushEnabled', 'paidMembership'])
+    expect(PRIVATE_STARTER_STAT_KEYS).toEqual([
+      'pushEnabled',
+      'questsOpened',
+      'loanChestViewed',
+      'paidMembership',
+    ])
     expect(getPublicStarterStats([], 4)).toEqual({})
     expect(
       getPublicStarterStats([claim('starter-trades', 'first-trade')], 4)
@@ -1616,6 +1624,32 @@ describe('onboarding milestones', () => {
     expect(keys.slice(-days.length)).toEqual(days)
   })
 
+  it('keeps quests early and hides the penultimate lesson until the chest appears', () => {
+    const { loanChestViewed: _, ...young } = zero
+    const cards = (stats: StarterStats) =>
+      getTrophyDefinitionsFor(true, true, stats)
+        .filter(isStarterTrophy)
+        .map((d) => d.id)
+    expect(cards(young)[2]).toBe('starter-quests')
+    expect(cards(young)).not.toContain('starter-loan-chest')
+    expect(cards(zero).slice(-2)).toEqual([
+      'starter-loan-chest',
+      'starter-days',
+    ])
+    expect(
+      getRemainingOnboardingMilestones(young, []).some(
+        (r) => r.definition.id === 'starter-loan-chest'
+      )
+    ).toBe(false)
+    expect(
+      getNextOnboardingMilestone({ ...all, loanChestViewed: 0 }, [])?.milestone
+        .id
+    ).toBe('loan-chest')
+    expect(
+      getPublicStarterStats([claim('starter-quests', 'open-quests')])
+    ).toEqual({ questsOpened: 1 })
+  })
+
   it('suggests the next milestone in the set order, not the closest one', () => {
     const next = (stats: StarterStats, claims: TrophyClaim[] = []) =>
       getNextOnboardingMilestone(stats, claims)?.milestone.id
@@ -1626,7 +1660,9 @@ describe('onboarding milestones', () => {
     expect(next({ ...traded, starterDays: 1, starterMarkets: 2 })).toBe(
       'look-around'
     )
-    const looked = { ...traded, starterViews: 3 }
+    const browsing = { ...traded, starterViews: 3 }
+    expect(next(browsing)).toBe('open-quests')
+    const looked = { ...browsing, questsOpened: 1 }
     expect(next(looked)).toBe('pick-your-topics')
     expect(next({ ...looked, topicsFollowed: 3 })).toBe('first-sale')
     expect(next({ ...looked, topicsFollowed: 3, starterSells: 1 })).toBe(
@@ -1642,7 +1678,12 @@ describe('onboarding milestones', () => {
     ).toBe('window-shopper')
     expect(next({ ...all, starterDays: 1 })).toBe('back-again')
     // An API from before Markets Viewed sends no views count: skip it.
-    const { starterViews: _, ...before } = traded
+    const {
+      starterViews: _,
+      questsOpened: _quests,
+      loanChestViewed: _loan,
+      ...before
+    } = traded
     expect(next(before as StarterStats)).toBe('pick-your-topics')
   })
 

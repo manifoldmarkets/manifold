@@ -1,6 +1,8 @@
 import { useCallback } from 'react'
 
-import { LearnStep, LEARN_STEPS_ENABLED } from 'common/onboarding'
+import { LearnStep } from 'common/learn-steps'
+import { starterTrophiesLaunched } from 'common/trophy-launch'
+import { refreshUserTrophies } from './use-user-trophies'
 import { api } from 'web/lib/api/api'
 import { usePrivateUser } from './use-user'
 
@@ -10,14 +12,20 @@ const sent = new Set<string>()
 export function useRecordLearnStep(step: LearnStep) {
   const account = usePrivateUser()
   return useCallback(() => {
-    if (!LEARN_STEPS_ENABLED || !account || account.learnSteps?.includes(step))
+    if (
+      !starterTrophiesLaunched() ||
+      !account ||
+      account.learnSteps?.includes(step)
+    )
       return
     const key = account.id + ':' + step
     if (sent.has(key)) return
     sent.add(key)
-    void api('record-learn-step', { step }).catch((error) => {
-      sent.delete(key)
-      console.error('Could not record learning progress', error)
-    })
+    void api('record-learn-step', { step })
+      .then(() => refreshUserTrophies(account.id))
+      .catch((error) => {
+        sent.delete(key)
+        console.error('Could not record learning progress', error)
+      })
   }, [account, step])
 }

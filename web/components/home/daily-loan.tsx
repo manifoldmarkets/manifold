@@ -13,8 +13,7 @@ import { Row } from 'web/components/layout/row'
 import { GiOpenChest, GiTwoCoins } from 'react-icons/gi'
 import { TRADE_TERM } from 'common/envs/constants'
 import { useAPIGetter } from 'web/hooks/use-api-getter'
-import { DAY_MS } from 'common/util/time'
-import { useRecordLearnStep } from 'web/hooks/use-record-learn-step'
+import { LOAN_CHEST_AGE_MS } from 'common/learn-steps'
 import { useIsMobile } from 'web/hooks/use-is-mobile'
 import { api } from 'web/lib/api/api'
 import { formatMoney } from 'common/util/format'
@@ -92,7 +91,6 @@ export function DailyLoan(props: {
     }
   }, [canClaimFreeLoan, isClaiming, refreshFreeLoan, refreshPortfolio])
 
-  const recordChest = useRecordLearnStep('loan-chest')
   const handleChestClick = useCallback(() => {
     // Flagged accounts must clear review before borrowing.
     if (!userCanTakeLoans) {
@@ -100,7 +98,6 @@ export function DailyLoan(props: {
       return
     }
 
-    recordChest()
     if (canClaimFreeLoan && !isClaiming) {
       // Golden chest - auto claim
       handleClaimFreeLoan()
@@ -108,15 +105,9 @@ export function DailyLoan(props: {
       // Brown chest - open daily free loan modal
       setShowFreeLoanModal(true)
     }
-  }, [
-    canClaimFreeLoan,
-    isClaiming,
-    handleClaimFreeLoan,
-    userCanTakeLoans,
-    recordChest,
-  ])
+  }, [canClaimFreeLoan, isClaiming, handleClaimFreeLoan, userCanTakeLoans])
 
-  const createdRecently = user.createdTime > Date.now() - 2 * DAY_MS
+  const createdRecently = user.createdTime > Date.now() - LOAN_CHEST_AGE_MS
   if (createdRecently) {
     return null
   }

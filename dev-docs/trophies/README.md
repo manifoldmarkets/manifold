@@ -1,6 +1,6 @@
 # Trophies
 
-The 14 main trophies have 126 milestones. The ten-step Spectrum runs from green through teal, blue, indigo, purple, pink, crimson, orange and gold to prismatic. Net Worth has nine steps and skips teal. Legacy Charity keeps six colours (green, blue, purple, crimson, gold and prismatic). Close Call has one step. The 12 Getting Started trophies have 27 additional milestones.
+The 14 main trophies have 126 milestones. The ten-step Spectrum runs from green through teal, blue, indigo, purple, pink, crimson, orange and gold to prismatic. Net Worth has nine steps and skips teal. Legacy Charity keeps six colours (green, blue, purple, crimson, gold and prismatic). Close Call has one step. The 14 Getting Started trophies have 29 additional milestones, including two unpaid lessons.
 
 `common/src/trophies.ts` defines thresholds, titles, claim eligibility and pin rules. Claiming records the selected milestone and all lower ones in `user_trophy_milestones`. The records last. Each milestone pays its prize once (see [Prizes](#prizes)). Retired IDs are ignored. Keep IDs stable after launch. Milestone IDs use lower-case letters, digits and hyphens only.
 
@@ -114,7 +114,9 @@ Navigation and the Trophies tab share claim counts and unlock notifications. Mis
 
 Markets Viewed pays M10, M10, M25 and M50. It is easy to farm, and that's fine (Tod, 1 Dec): opening markets is what new accounts should do. A promoted market's page view is recorded as promoted and doesn't count. Market views are private (`user_contract_views` is readable only by its owner), so other viewers get the views count only as far as the account's claims show. For Markets Viewed, Stay in the Loop and Member, visitors see receipts in `rewarded` only for claimed milestones (`getPublicRewarded`). A receipt could otherwise reveal a private stat after an admin removes a claim. Opening a market triggers no bet, so while a Markets Viewed step is left, the nudge provider reads the Getting Started stats again 5 seconds after each page change (a change inside 30 seconds of the last read waits for the end of them), so its unlock toast shows without a bet. The API queues view writes; one that lands later still shows at the next page change.
 
-The "Next trophy" box follows `ONBOARDING_ORDER` in `common/src/trophies.ts` (Tod, 1 Dec): First Trade, Look Around, Pick Your Topics, First Sale, Limit Order, Window Shopper, Called It, then the rest. The Days Active steps come last, so the box never tells someone to come back tomorrow. "Ready to claim" lists in the same order.
+Open Your Quests and Loan Chest are claimable lessons. Loading Quests from Home or the trophy counts. Loan Chest appears once the account is 48 hours old, just before Days Active. Acknowledging the explanation counts without drawing a loan. These opens are private until claimed. The authenticated progress endpoint only records these two steps. The launch backfill ignores them. Neither has a prize or a payment receipt. Each counts as a normal claimed milestone for pin slots.
+
+The "Next trophy" box follows `ONBOARDING_ORDER` in `common/src/trophies.ts` (Tod, 1 Dec): First Trade, Look Around, Open Your Quests, Pick Your Topics, First Sale, Limit Order, Window Shopper, Called It, then the rest. The Days Active steps come last, so the box never tells someone to come back tomorrow. "Ready to claim" lists in the same order.
 
 Every trophy card shows a short line saying what to do (`description`). Clicking the badge or the name opens the trophy's explanation (`about`, and `link` where there is one), for anyone viewing. Hovering or tapping a prize chip, or a Collect button, says the prize in words and what a streak freeze or a membership is.
 

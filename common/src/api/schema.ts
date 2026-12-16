@@ -127,10 +127,11 @@ import { ScorePollingPanel } from 'common/sports-score-polling'
 import type { SportsProviderUsage } from 'common/sports-provider-usage'
 import { Row } from 'common/supabase/utils'
 import type { ManaPayTxn, Txn } from 'common/txn'
+import { LEARN_STEPS } from '../learn-steps'
 import { z } from 'zod'
 import { ModReport } from '../mod-report'
 import type { DailyTopicStatus } from '../daily-topic'
-import { LEARN_STEPS, WELCOME_TIPS } from '../onboarding'
+import { WELCOME_TIPS } from '../onboarding'
 import { AdminPrivateUserView, PrivateUser, User, UserBan } from '../user'
 import {
   FIRESTORE_DOC_REF_ID_REGEX,
@@ -2083,6 +2084,12 @@ export const API = (_apiTypeCheck = {
     props: z.object({}),
     returns: {} as FullUser,
   },
+  'record-learn-step': {
+    method: 'POST',
+    visibility: 'private',
+    authed: true,
+    props: z.object({ step: z.enum(LEARN_STEPS) }).strict(),
+  },
   'me/update': {
     method: 'POST',
     visibility: 'public',
@@ -2125,12 +2132,6 @@ export const API = (_apiTypeCheck = {
     authed: true,
     props: z.object({}),
     returns: {} as PrivateUser,
-  },
-  'record-learn-step': {
-    method: 'POST',
-    visibility: 'private',
-    authed: true,
-    props: z.object({ step: z.enum(LEARN_STEPS) }).strict(),
   },
   'record-welcome-tip': {
     method: 'POST',

@@ -9,6 +9,7 @@ import { Row } from 'web/components/layout/row'
 import { formatMoney } from 'common/util/format'
 import { Modal } from 'web/components/layout/modal'
 import { Col } from 'web/components/layout/col'
+import { useRecordLearnStep } from 'web/hooks/use-record-learn-step'
 import { dailyStatsClass } from 'web/components/home/daily-stats'
 import { InfoTooltip } from '../widgets/info-tooltip'
 import {
@@ -22,13 +23,11 @@ import {
   BETTING_STREAK_BONUS_AMOUNT,
   BETTING_STREAK_BONUS_MAX,
 } from 'common/economy'
-import { LEARN_STEPS_ENABLED } from 'common/onboarding'
 import { QUEST_DETAILS } from 'common/quest'
 import {
   getEffectiveBonusMultiplier,
   roundTierBonus,
 } from 'common/supporter-config'
-import { useRecordLearnStep } from 'web/hooks/use-record-learn-step'
 import { useQuestStatus } from 'web/hooks/use-quest-status'
 import { LoadingIndicator } from 'web/components/widgets/loading-indicator'
 import { linkClass } from '../widgets/site-link'
@@ -111,18 +110,20 @@ export function QuestsModal(props: {
   setOpen: (open: boolean) => void
   user: User
   previewFrozen?: boolean
+  fromTrophies?: boolean
 }) {
   const { open, setOpen, user, previewFrozen } = props
-  const recordQuests = useRecordLearnStep('quests')
-  useEffect(() => {
-    if (open) recordQuests()
-  }, [open, recordQuests])
   const questStatus = useQuestStatus(user, open)
   const [showStreakModal, setShowStreakModal] = useState(false)
   const [showCreateHowTo, setShowCreateHowTo] = useState(false)
 
   const { totalQuestsCompleted, totalQuests, questToCompletionStatus } =
     questStatus ?? { questToCompletionStatus: null }
+  const recordQuests = useRecordLearnStep('quests')
+  useEffect(() => {
+    if (open && questToCompletionStatus) recordQuests()
+  }, [open, questToCompletionStatus, recordQuests])
+
   if (!questToCompletionStatus)
     return (
       <Modal open={open} setOpen={setOpen} size={'lg'}>
@@ -153,6 +154,12 @@ export function QuestsModal(props: {
       <div className="bg-canvas-0 text-ink-1000 rounded-lg p-3">
         <Col className={'mb-6 items-center justify-center gap-2'}>
           <Title className={'!mb-1'}> Your quests</Title>
+          {props.fromTrophies && (
+            <p className="text-ink-700 max-w-sm text-center text-sm">
+              Come back here anytime by tapping <b>Streak</b> on Home. When your
+              streak is frozen, tap <b>Frozen</b> instead.
+            </p>
+          )}
           <span className="text-ink-700 text-sm">
             {`🧭 ${totalQuestsCompleted}/${totalQuests}`} completed
           </span>
@@ -270,15 +277,6 @@ export function QuestsModal(props: {
             href={'/referrals'}
           /> */}
         </Col>
-        {LEARN_STEPS_ENABLED && (
-          <Link
-            className="text-primary-600 block py-2 text-center text-sm hover:underline"
-            href={`/${user.username}?tab=trophies#getting-started`}
-            onClick={() => setOpen(false)}
-          >
-            Browse Getting Started guides
-          </Link>
-        )}
         <AddWidgetPrompt />
       </div>
       <BettingStreakModal

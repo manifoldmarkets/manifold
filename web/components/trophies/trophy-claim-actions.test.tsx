@@ -81,6 +81,27 @@ function assertPaused(html: string) {
   assert.doesNotMatch(html, /Reward:|Loading membership reward|Try again/)
 }
 
+test('lessons offer an action, then a claim with no prize or progress counter', () => {
+  for (const [id, action] of [
+    ['starter-quests', 'Open quests'],
+    ['starter-loan-chest', 'View lesson'],
+  ]) {
+    const card = renderCard(id, { prizeAccount: loaded })
+    assert.ok(card.includes(action))
+    assert.doesNotMatch(
+      card,
+      /Reward:|0\/1 lesson|Getting Started guides|Browse all how-tos/
+    )
+    const def = getTrophyDefinition(id)!
+    const ready = renderCard(id, {
+      prizeAccount: loaded,
+      progress: computeTrophyProgress(def, { [def.statKey]: 1 }),
+    })
+    assert.ok(ready.includes('Claim ' + def.milestones[0].name))
+    assert.doesNotMatch(ready, /Reward:|1\/1 lesson|No reward on this account/)
+  }
+})
+
 const member = getTrophyDefinition('starter-membership')!
 const memberClaim = {
   trophyId: member.id,

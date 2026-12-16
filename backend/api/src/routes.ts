@@ -208,10 +208,10 @@ import { setnews } from './set-news'
 import { superBanUser } from './super-ban-user'
 import { toggleSystemTradingStatus } from './toggle-system-status'
 import { unresolve } from './unresolve'
+import { recordLearnStep } from './record-learn-step'
 import { updateMe } from './update-me'
 import { updateModReport } from './update-mod-report'
 import { updateNotifSettings } from './update-notif-settings'
-import { recordLearnStep } from './record-learn-step'
 import { recordWelcomeTip } from './record-welcome-tip'
 import { updatePrivateUser } from './update-private-user'
 import { setJobInterest } from './set-job-interest'
@@ -470,10 +470,10 @@ export const handlers: { [k in APIPath]: APIHandler<k> } = {
   'convert-sp-to-mana': convertSpiceToMana,
   'market/:id/positions': getPositions,
   me: getMe,
+  'record-learn-step': recordLearnStep,
   'me/update': updateMe,
   'me/delete': deleteMe,
   'me/private': getCurrentPrivateUser,
-  'record-learn-step': recordLearnStep,
   'record-welcome-tip': recordWelcomeTip,
   'me/private/update': updatePrivateUser,
   'me/api-key': getApiKeyStatus,

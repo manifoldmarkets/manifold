@@ -15,7 +15,10 @@
 // milestones on all of these ladders pay their usual prizes.
 
 import { groupBy, sortBy, sumBy, uniqBy } from 'lodash'
-import { ENV } from 'common/envs/constants'
+import {
+  STARTER_TROPHIES_START_TIME,
+  starterTrophiesLaunched,
+} from './trophy-launch'
 import { UserEntitlement } from 'common/shop/types'
 import {
   EffectiveTier,
@@ -122,6 +125,8 @@ export const CATEGORY_ORDER: TrophyCategory[] = [
 // - starterPopularMarkets: its public markets with
 //   STARTER_QUESTION_MIN_TRADERS traders or more
 // - starterReferrals: people who signed up with its referral since launch
+// - questsOpened: opened a loaded Quests panel
+// - loanChestViewed: reviewed the chest after it appears on Home
 // - paidMembership: paid time in 30-day months, rounded once, at least 1
 //   for any paid period. Free grants never count.
 export const STARTER_STAT_KEYS = [
@@ -136,10 +141,18 @@ export const STARTER_STAT_KEYS = [
   'pushEnabled',
   'starterPopularMarkets',
   'starterReferrals',
+  'questsOpened',
+  'loanChestViewed',
   'paidMembership',
 ] as const
 export type StarterStatKey = (typeof STARTER_STAT_KEYS)[number]
-export type StarterStats = Record<StarterStatKey, number>
+// The server omits the chest while Home still hides it.
+export type StarterStats = Record<
+  Exclude<StarterStatKey, 'loanChestViewed'>,
+  number
+> & {
+  loanChestViewed?: number
+}
 export const EMPTY_STARTER_STATS: StarterStats = {
   starterTrades: 0,
   starterMarkets: 0,
@@ -152,11 +165,15 @@ export const EMPTY_STARTER_STATS: StarterStats = {
   pushEnabled: 0,
   starterPopularMarkets: 0,
   starterReferrals: 0,
+  questsOpened: 0,
+  loanChestViewed: 0,
   paidMembership: 0,
 }
 // These milestones must be claimed by the owner before they become public.
 export const PRIVATE_STARTER_STAT_KEYS: readonly StarterStatKey[] = [
   'pushEnabled',
+  'questsOpened',
+  'loanChestViewed',
   'paidMembership',
 ]
 // Market views are private too. The backfill and public receipts must not
@@ -170,6 +187,9 @@ export const STARTER_QUESTION_MIN_TRADERS = 5
 
 // Tod, 14 Dec: anyone can earn these, whatever they did before launch.
 export const ALWAYS_EARNABLE_STARTER_TROPHY_IDS: readonly string[] = [
+  // No prizes or automatic public claims for private lessons.
+  'starter-quests',
+  'starter-loan-chest',
   'starter-membership',
   // A live backfill can already see friends who joined after launch.
   'starter-referrals',
@@ -182,21 +202,7 @@ export const PRELAUNCH_HELD_LADDER_IDS: readonly string[] = [
   'best-season',
 ]
 
-// This launch also switches the automatic push bonus to Stay in the Loop.
-// Keep production off until the rollout has an agreed timestamp.
-const STARTER_TROPHIES_START_TIMES: Record<typeof ENV, number | null> = {
-  PROD: null,
-  DEV: Date.UTC(2026, 10, 1),
-}
-export const STARTER_TROPHIES_START_TIME: number | null =
-  STARTER_TROPHIES_START_TIMES[ENV] ?? null
-
-export function starterTrophiesLaunched(
-  at: number = Date.now(),
-  startTime: number | null = STARTER_TROPHIES_START_TIME
-): boolean {
-  return startTime !== null && Number.isFinite(at) && at >= startTime
-}
+export { STARTER_TROPHIES_START_TIME, starterTrophiesLaunched }
 
 export const MARKET_CREATED_MIN_TRADERS = 10
 export const REFERRAL_MIN_TRADES = 10
@@ -303,6 +309,18 @@ export const TROPHY_DEFINITIONS: TrophyDefinition[] = [
       m('sightseer', 'Sightseer', '\u{1F52D}', 25, 'blue'),
       m('well-read', 'Well Read', '\u{1F4DA}', 50, 'indigo'),
     ],
+  },
+  {
+    id: 'starter-quests',
+    label: 'Open Your Quests',
+    description: 'Find daily and weekly ways to earn mana',
+    howTo:
+      'Tap Streak on Home to see your quests. When your streak is frozen, the button says Frozen.',
+    link: { text: 'Open quests', href: '/' },
+    category: 'starter',
+    statKey: 'questsOpened',
+    unit: 'lesson',
+    milestones: [m('open-quests', 'Open Your Quests', '📋', 1, 'green')],
   },
   {
     id: 'starter-topics',
@@ -430,6 +448,17 @@ export const TROPHY_DEFINITIONS: TrophyDefinition[] = [
     statKey: 'paidMembership',
     unit: 'months',
     milestones: [m('member', 'Member', '\u{1F4B3}', 1, 'gold')],
+  },
+  {
+    id: 'starter-loan-chest',
+    label: 'Loan Chest',
+    description: 'Learn what the chest and gold coins mean',
+    howTo: 'Look next to your net worth on Home.',
+    link: { text: 'View lesson', href: '/' },
+    category: 'starter',
+    statKey: 'loanChestViewed',
+    unit: 'lesson',
+    milestones: [m('loan-chest', 'Loan Chest', '🪙', 1, 'blue')],
   },
   {
     id: 'starter-days',
@@ -914,6 +943,9 @@ export function formatLeagueRemaining(current: number, target: number) {
   return `${remaining} more ${mastersUnit(remaining)}`
 }
 
+export const isStarterLesson = (def: TrophyDefinition) =>
+  def.statKey === 'questsOpened' || def.statKey === 'loanChestViewed'
+
 export const isStarterTrophy = (def: TrophyDefinition) =>
   def.category === 'starter'
 
@@ -927,10 +959,12 @@ export const requiresTrophyBackfill = (def: TrophyDefinition) =>
  */
 export function getTrophyDefinitionsFor(
   starterReady: boolean,
-  laddersReady: boolean = starterReady
+  laddersReady: boolean = starterReady,
+  starter?: StarterStats | null
 ): TrophyDefinition[] {
   return TROPHY_DEFINITIONS.filter(
     (d) =>
+      (!starter || sendsStat(d, starter)) &&
       (starterReady || !isStarterTrophy(d)) &&
       (laddersReady || !PRELAUNCH_HELD_LADDER_IDS.includes(d.id))
   )
@@ -1555,6 +1589,7 @@ export const ONBOARDING_ORDER: readonly (readonly [string, string])[] = [
   ['account-age', 'newcomer'],
   ['starter-trades', 'first-trade'],
   ['starter-views', 'look-around'],
+  ['starter-quests', 'open-quests'],
   ['starter-topics', 'pick-your-topics'],
   ['starter-sells', 'first-sale'],
   ['starter-limit-orders', 'limit-order'],
@@ -1575,6 +1610,7 @@ export const ONBOARDING_ORDER: readonly (readonly [string, string])[] = [
   ['starter-trades', 'in-the-groove'],
   ['starter-markets', 'cartographer'],
   ['starter-membership', 'member'],
+  ['starter-loan-chest', 'loan-chest'],
   ['starter-days', 'back-again'],
   ['starter-days', 'three-days'],
   ['starter-days', 'five-days'],
@@ -1701,6 +1737,10 @@ function getStarterHintText(next: {
       return `Ask a public question that gets ${STARTER_QUESTION_MIN_TRADERS} traders`
     case 'starterReferrals':
       return 'Invite a friend who signs up'
+    case 'questsOpened':
+      return 'Find your daily and weekly quests under Streak on Home'
+    case 'loanChestViewed':
+      return 'Learn how the loan chest works without borrowing mana'
     case 'paidMembership':
       return 'Become a member'
     default:

@@ -3,6 +3,8 @@ import clsx from 'clsx'
 import { useState } from 'react'
 
 import {
+  OnboardingMilestone,
+  isStarterLesson,
   StarterStats,
   TrophyClaim,
   TrophyMilestoneRef,
@@ -55,7 +57,9 @@ export function TrophyOnboardingSection(props: {
     null,
     `trophies-next-trophy-${userId}`
   )
-  const [howToOpen, setHowToOpen] = useState(false)
+  // A loaded quest list unlocks Claim. Keep the original lesson open
+  // while the row underneath changes.
+  const [info, setInfo] = useState<OnboardingMilestone>()
   // Kept here, not in the button: the row becomes Claim on the last follow.
   const [topicsOpen, setTopicsOpen] = useState(false)
   const ready = getClaimableOnboardingMilestones(starter, claims)
@@ -159,16 +163,22 @@ export function TrophyOnboardingSection(props: {
               </div>
               {next ? (
                 <div className="flex flex-col items-stretch gap-0.5">
-                  <TrophyCtaButton
-                    definition={definition}
-                    source="next trophy"
-                    onFollowTopics={() => setTopicsOpen(true)}
-                  />
+                  {isStarterLesson(definition) ? (
+                    <Button size="sm" onClick={() => setInfo(next)}>
+                      {definition.link?.text}
+                    </Button>
+                  ) : (
+                    <TrophyCtaButton
+                      definition={definition}
+                      source="next trophy"
+                      onFollowTopics={() => setTopicsOpen(true)}
+                    />
+                  )}
                   {getTrophyHowTo(definition.id) && (
                     <button
                       type="button"
                       className={buttonClass('2xs', 'gray-white')}
-                      onClick={() => setHowToOpen(true)}
+                      onClick={() => setInfo(next)}
                     >
                       How?
                     </button>
@@ -202,12 +212,14 @@ export function TrophyOnboardingSection(props: {
           )
         })}
       </ul>
-      {next && (
+      {info && (
         <TrophyInfoModal
-          definition={next.definition}
-          milestone={next.milestone}
-          open={howToOpen}
-          setOpen={setHowToOpen}
+          definition={info.definition}
+          milestone={info.milestone}
+          open
+          setOpen={(open) => {
+            if (!open) setInfo(undefined)
+          }}
           focusHowTo
         />
       )}

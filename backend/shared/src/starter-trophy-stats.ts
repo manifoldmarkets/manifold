@@ -1,3 +1,4 @@
+import { LOAN_CHEST_AGE_MS } from 'common/learn-steps'
 import { BANNED_TRADING_USER_IDS } from 'common/envs/constants'
 import {
   STARTER_MIN_TRADE_AMOUNT,
@@ -105,6 +106,9 @@ type StarterAccountStatsRow = {
   views: number
   wins: number
   topics: number
+  quests_opened: boolean
+  chest_locked: boolean
+  chest_viewed: boolean
   push_enabled: boolean
   popular_markets: number
   referrals: number
@@ -182,6 +186,12 @@ const STARTER_ACCOUNT_STATS_QUERY = `
         limit $[maxTopics]
       ) followed
     )::int as topics,
+    exists (select 1 from private_users pu where pu.id = $[userId]
+      and pu.data->'learnSteps' ? 'quests') as quests_opened,
+    exists (select 1 from users u where u.id = $[userId]
+      and u.created_time > now() - $[chestAgeMs] * interval '1 millisecond') as chest_locked,
+    exists (select 1 from private_users pu where pu.id = $[userId]
+      and pu.data->'learnSteps' ? 'loan-chest') as chest_viewed,
     (
       exists (
         select 1 from private_users pu
@@ -292,6 +302,7 @@ const accountParams = (userId: string, asOf: Date | null) => ({
   epsilon: EPSILON,
   bannedTradingIds: BANNED_TRADING_USER_IDS,
   minQuestionTraders: STARTER_QUESTION_MIN_TRADERS,
+  chestAgeMs: LOAN_CHEST_AGE_MS,
   maxViews: getStarterStatCap('starterViews'),
   maxWins: getStarterStatCap('starterWins'),
   maxTopics: getStarterStatCap('topicsFollowed'),
@@ -350,6 +361,10 @@ function toStarterStats(
     pushEnabled: account.push_enabled ? 1 : 0,
     starterPopularMarkets: toCount(account.popular_markets),
     starterReferrals: toCount(account.referrals),
+    questsOpened: account.quests_opened ? 1 : 0,
+    ...(account.chest_locked
+      ? {}
+      : { loanChestViewed: account.chest_viewed ? 1 : 0 }),
     paidMembership: toCount(account.paid_months),
   }
 }
