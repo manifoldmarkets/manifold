@@ -55,19 +55,18 @@ value directly. The form works if the totals are unavailable.
 
 ## Independent flags
 
-All are enabled only in DEV. The first four live in `common/src/onboarding.ts`.
+All are enabled only in DEV. The first two live in `common/src/onboarding.ts`.
 
 | Flag                      | Scope                                                                |
 | ------------------------- | -------------------------------------------------------------------- |
 | WELCOME_V3_ENABLED        | Two guides, private tips and quiet attribution. Off restores #4364.  |
 | LEARN_STEPS_ENABLED       | Private loan and quests checklist, directory and contextual actions. |
-| SECOND_QUESTION_ENABLED   | One related Home question during the first 24h after one market.     |
-| FIRST_WEEK_RECAP_ENABLED  | Home update on an early public purchase at ages 24–168h.             |
 | DAILY_TOPIC_QUEST_ENABLED | Daily topic selection, UI and scoring in `common/src/quest.ts`.      |
 
 Read [retention](retention.md) for the 2,827-account cohort and
-[trophy review](trophies-review.md) for upstream findings. The Home cards
-are optional, dismissible and carry no new reward.
+[trophy review](trophies-review.md) for upstream findings. The related question and
+first-week recap have been removed from this rollout. The earlier dev build
+still includes them until a web update ships.
 
 ## Dev QA
 
@@ -105,16 +104,13 @@ Remaining checks before wider release:
    a sell, blocked account, passive maker fill, split purchase, simultaneous
    retries, and rollover. Confirm exactly one M10 credit per person per day.
    Local database tests cover the rules and race handling.
-4. Check the related question after a first buy and its removal after a
-   second distinct market. On a returning account verify a price change
-   or resolution and the day-seven cutoff. The recordings stop before buying.
 
 ## For Tod
 
 - Keep A as manual default until ready for an account-level A/B test.
   Preserve crossover, count by assignment and record skips separately.
   Use first-hour activation and 24–168h repeat buys per signup. M0/month
-  in new incentives for the guides, Home cards and learn steps.
+  in new incentives for the guides and learn steps.
 - Keep the creator attribution rule pending a separate decision. M0 change
   in rates. Each extra successful referral carries the existing M1,000
   base amount before account adjustments, so monitor payout volume.
