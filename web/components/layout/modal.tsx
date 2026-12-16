@@ -105,6 +105,7 @@ export function Modal(props: {
       >
         <div className="flex min-h-full justify-center overflow-hidden">
           <DialogPanel
+            data-modal-panel=""
             transition
             className={clsx(
               'transition-opacity data-[closed]:opacity-0 data-[enter]:duration-300 data-[leave]:duration-200 data-[enter]:ease-out data-[leave]:ease-in',

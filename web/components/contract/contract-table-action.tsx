@@ -7,6 +7,7 @@ import {
 import { User } from 'common/user'
 import { useState } from 'react'
 import { firebaseLogin } from 'web/lib/firebase/users'
+import { previewTourOrder } from '../onboarding/tips-replay'
 import { BetDialog, MultiBetDialog } from '../bet/bet-dialog'
 import { Button } from '../buttons/button'
 import { MODAL_CLASS, Modal } from '../layout/modal'
@@ -100,6 +101,11 @@ export function BetButton(props: {
             questionTitle ?? contract.question
           }`}
           aria-haspopup="dialog"
+          data-welcome-tip={
+            contract.outcomeType === 'BINARY' && contract.token === 'MANA'
+              ? 'discover'
+              : undefined
+          }
           onClick={(e) => {
             e.preventDefault()
             e.stopPropagation()
@@ -110,7 +116,7 @@ export function BetButton(props: {
               outcome: initialOutcome,
               signedOut: !user,
             })
-            if (!user) {
+            if (!user && !(user === null && previewTourOrder(contract))) {
               onSignedOutBetPress({
                 contractId: contract.id,
                 location: 'contract table',

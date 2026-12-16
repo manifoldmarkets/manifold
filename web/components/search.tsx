@@ -1021,6 +1021,7 @@ export function Search(props: SearchProps) {
                 highlightContractIds={highlightContractIds}
                 answersByContractId={answersByContractId}
                 hideAvatars={hideAvatars}
+                showAnswerFormat={isWholePage}
                 hideActions={hideActions}
                 hasBets={hasBets}
                 discoveryVariant={discoveryVariant}

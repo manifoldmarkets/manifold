@@ -1,7 +1,9 @@
-import { memo, useEffect, useState } from 'react'
-import { useRouter } from 'next/router'
-import { getEffectiveTier, User } from 'common/user'
 import clsx from 'clsx'
+import Link from 'next/link'
+import { useRouter } from 'next/router'
+import { memo, useEffect, useState } from 'react'
+
+import { getEffectiveTier, User } from 'common/user'
 import { track } from 'web/lib/service/analytics'
 import { Row } from 'web/components/layout/row'
 import { formatMoney } from 'common/util/format'
@@ -20,11 +22,15 @@ import {
   BETTING_STREAK_BONUS_AMOUNT,
   BETTING_STREAK_BONUS_MAX,
 } from 'common/economy'
+import { LEARN_STEPS_ENABLED } from 'common/onboarding'
 import { QUEST_DETAILS } from 'common/quest'
-import { getEffectiveBonusMultiplier } from 'common/supporter-config'
+import {
+  getEffectiveBonusMultiplier,
+  roundTierBonus,
+} from 'common/supporter-config'
+import { useRecordLearnStep } from 'web/hooks/use-record-learn-step'
 import { useQuestStatus } from 'web/hooks/use-quest-status'
 import { LoadingIndicator } from 'web/components/widgets/loading-indicator'
-import Link from 'next/link'
 import { linkClass } from '../widgets/site-link'
 import { StreakProgressBar } from '../profile/streak-progress-bar'
 import { BonusStandingNotice } from 'web/components/upsell/bonus-standing-notice'
@@ -75,6 +81,8 @@ export const QuestsOrStreak = memo(function DailyProfit(props: {
     <>
       <button
         className={clsx('cursor-pointer', dailyStatsClass)}
+        id="quests"
+        data-welcome-tip="quests"
         onClick={handleQuestsClick}
       >
         <Col className={clsx(getStyle(), 'items-center')}>
@@ -105,7 +113,11 @@ export function QuestsModal(props: {
   previewFrozen?: boolean
 }) {
   const { open, setOpen, user, previewFrozen } = props
-  const questStatus = useQuestStatus(user)
+  const recordQuests = useRecordLearnStep('quests')
+  useEffect(() => {
+    if (open) recordQuests()
+  }, [open, recordQuests])
+  const questStatus = useQuestStatus(user, open)
   const [showStreakModal, setShowStreakModal] = useState(false)
   const [showCreateHowTo, setShowCreateHowTo] = useState(false)
 
@@ -178,6 +190,36 @@ export function QuestsModal(props: {
               />
             </Row>
           )}
+          {questStatus?.topic && (
+            <div className="border-ink-200 bg-canvas-50 space-y-2 rounded-lg border p-3">
+              <QuestRow
+                emoji="🧭"
+                title={QUEST_DETAILS.DAILY_TOPIC.title}
+                complete={questStatus.topic.complete}
+                status={`Buy at least ${formatMoney(
+                  QUEST_DETAILS.DAILY_TOPIC.requiredCount
+                )} in one ${questStatus.topic.name} market.${
+                  questMultiplier > 1 ? ' No membership boost.' : ''
+                }`}
+                reward={roundTierBonus(
+                  QUEST_DETAILS.DAILY_TOPIC.rewardAmount *
+                    Math.min(1, questMultiplier)
+                )}
+              />
+              <Link
+                className={buttonClass('sm', 'indigo')}
+                href={questStatus.topic.href}
+                onClick={() => {
+                  setOpen(false)
+                  track('daily topic quest opened', {
+                    topic: questStatus.topic?.name,
+                  })
+                }}
+              >
+                Go to {questStatus.topic.name}
+              </Link>
+            </div>
+          )}
           <QuestRow
             emoji={'📤'}
             title={`Share ${shareStatus.requiredCount} market today`}
@@ -228,6 +270,15 @@ export function QuestsModal(props: {
             href={'/referrals'}
           /> */}
         </Col>
+        {LEARN_STEPS_ENABLED && (
+          <Link
+            className="text-primary-600 block py-2 text-center text-sm hover:underline"
+            href={`/${user.username}?tab=trophies#getting-started`}
+            onClick={() => setOpen(false)}
+          >
+            Browse Getting Started guides
+          </Link>
+        )}
         <AddWidgetPrompt />
       </div>
       <BettingStreakModal

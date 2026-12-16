@@ -94,6 +94,8 @@ import { Row } from 'common/supabase/utils'
 import type { ManaPayTxn, Txn } from 'common/txn'
 import { z } from 'zod'
 import { ModReport } from '../mod-report'
+import type { DailyTopicStatus } from '../daily-topic'
+import { LEARN_STEPS, WELCOME_TIPS } from '../onboarding'
 import { PrivateUser, User, UserBan } from '../user'
 import {
   FIRESTORE_DOC_REF_ID_REGEX,
@@ -2008,6 +2010,21 @@ export const API = (_apiTypeCheck = {
     props: z.object({}),
     returns: {} as PrivateUser,
   },
+  'record-learn-step': {
+    method: 'POST',
+    visibility: 'private',
+    authed: true,
+    props: z.object({ step: z.enum(LEARN_STEPS) }).strict(),
+  },
+  'record-welcome-tip': {
+    method: 'POST',
+    visibility: 'private',
+    authed: true,
+    props: z
+      .object({ event: z.enum([...WELCOME_TIPS, 'start', 'skip']) })
+      .strict(),
+    returns: {} as { recorded: boolean },
+  },
   'me/private/update': {
     method: 'POST',
     visibility: 'private',
@@ -3486,6 +3503,14 @@ export const API = (_apiTypeCheck = {
         userId: z.string().optional(),
       })
       .strict(),
+  },
+  'get-daily-topic-quest': {
+    method: 'GET',
+    visibility: 'private',
+    authed: true,
+    cache: 'private, no-store',
+    props: z.object({}).strict(),
+    returns: {} as { topic: DailyTopicStatus | null },
   },
   'get-browse-personalization': {
     method: 'GET',
