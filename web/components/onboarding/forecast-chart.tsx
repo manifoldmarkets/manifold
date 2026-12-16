@@ -1,3 +1,4 @@
+import clsx from 'clsx'
 import { useId } from 'react'
 
 import { STARTING_FORECAST } from 'common/practice-market'
@@ -23,14 +24,27 @@ const history = [
   0.62,
   STARTING_FORECAST,
 ]
-const heightAt = (probability: number) => 76 - probability * 76
-const line = history
-  .map((p, i) => (i === 0 ? 'M' : 'L') + i * 16 + ' ' + heightAt(p))
-  .join(' ')
-const startY = heightAt(STARTING_FORECAST)
-
-export function ForecastChart({ forecast }: { forecast: number }) {
+export function ForecastChart({
+  forecast,
+  highlightTrade = false,
+}: {
+  forecast: number
+  highlightTrade?: boolean
+}) {
   const id = useId().replace(/:/g, '')
+  // Zoom the fixed practice market to make the price impact legible on phones.
+  const heightAt = (p: number) =>
+    highlightTrade ? ((0.8 - p) * 76) / 0.55 : (1 - p) * 76
+  const line = history
+    .map((p, i) => (i === 0 ? 'M' : 'L') + i * 16 + ' ' + heightAt(p))
+    .join(' ')
+  const startY = heightAt(STARTING_FORECAST)
+  const impact = highlightTrade && forecast !== STARTING_FORECAST
+  const color = !impact
+    ? undefined
+    : forecast > STARTING_FORECAST
+    ? 'text-teal-700'
+    : 'text-scarlet-700'
   const endY = heightAt(forecast)
   return (
     <svg
@@ -44,7 +58,7 @@ export function ForecastChart({ forecast }: { forecast: number }) {
           <stop offset="1" stopColor="currentColor" stopOpacity=".015" />
         </linearGradient>
       </defs>
-      {[0.25, 0.5, 0.75].map((p) => (
+      {(highlightTrade ? [0.3, 0.5, 0.7] : [0.25, 0.5, 0.75]).map((p) => (
         <path
           key={p}
           d={`M0 ${heightAt(p)}H300`}
@@ -67,12 +81,27 @@ export function ForecastChart({ forecast }: { forecast: number }) {
         fill="none"
         className="motion-safe:transition-[d] motion-safe:duration-500"
       />
+      {highlightTrade && (
+        <path
+          d={`M256 ${startY} L294 ${endY}`}
+          stroke="currentColor"
+          strokeWidth="2.6"
+          strokeLinecap="round"
+          className={clsx(
+            'motion-safe:transition-[d,color] motion-safe:duration-500',
+            color
+          )}
+        />
+      )}
       {forecast !== STARTING_FORECAST && (
         <circle cx="256" cy={startY} r="3" fill="currentColor" />
       )}
       <g
         style={{ transform: `translate(294px, ${endY}px)` }}
-        className="motion-safe:transition-transform motion-safe:duration-500"
+        className={clsx(
+          'motion-safe:transition-[transform,color] motion-safe:duration-500',
+          color
+        )}
         fill="currentColor"
       >
         <circle r="9" opacity=".18" />

@@ -1,40 +1,96 @@
-# Onboarding v3 review plan
+# Onboarding v3 rollout plan
 
-A fresh dev signup showed welcome, name, an animated rain forecast and topic
-chips. Skipping every topic still gave a populated Home. The first pass
-(`91f98eb98`) builds on #4364 and #4437. Keep the original recordings
-and each new comparison outside git.
+Original dev signup went through welcome, name, a rain animation and topic
+chips. No picks still produced a populated Home. Keep the entry coverage
+and signed-out order handoff from #4364. Ask only for a name and optional
+invitation. Explicit invitations settle after name save and become read-only.
+An untouched inferred creator waits until onboarding is over on /, /home,
+/browse or /feed. An explicit Nobody clears the pending choice.
 
-## Next pass
+## Browser comparison
 
-- A keeps one practice market in place. Show price history and a new quote
-  when buying Yes or No. Let people compare outcomes and take the same
-  action on three real questions. Never submit a trade from the simulation.
-- B gives one explanation and points at real controls as they appear.
-  Skip guide on the name screen goes straight to those tips. Skip tips ends
-  them. Store progress privately and count the crossover separately.
-- Compare fresh accounts via `/admin/test-user?guide=a` and `?guide=b`.
-  Leave assignment manual. Keep implicit creator attribution and the signed-out
-  handoff. Each of welcome, learn steps and daily topic has its own flag.
-- Measure non-API purchases in the first hour and repeat purchases 24–168
-  hours after signup in fully observed cohorts. Rank and test further changes.
-  Review the full trophy system and send upstream issues to its owner.
+- [A](https://dev.manifold.markets/home?guide=a&replay=1) is the default.
+  Practice a M10 rain prediction, see the price move, switch the result
+  and compare profit with total payout. Choose from up to three live markets.
+  A market link, pending order or signed-out experiment keeps its own entry.
+- [B](https://dev.manifold.markets/home?guide=b&replay=1) previews two payouts
+  then points at the actual controls. Skip guide on the first page takes
+  either version directly to B tips. Skip tips ends them. Claim each tip
+  privately once per account. Stop after the first week.
+- Replay is for an existing signed-in dev account. It skips welcome writes.
+  Trades still use dev balances. For fresh accounts use
+  `/admin/test-user?guide=a` or `?guide=b` with the existing test setup.
+  No random assignment. Measure crossover by original guide.
+- Video archive outside git in `C:\Projects\onboarding-v3-screens`.
+  Original signup and `v1` through `v4` each retained. Each version has
+  `guide-a.mp4` and `guide-b.mp4`. V1 (91f98eb98) and V2 (18e285e16)
+  used simulated site controls. V3 (a825828ed) and V4 (660319bf0 through 734737a7a) use
+  the deployed dev site. V4 improves question selection, focus and pointers.
+  In `v4`, `guide-a-desktop.mp4` shows a Yes practice run.
+  `guide-b-desktop.mp4` starts at the first-page skip in A. The phone
+  recordings show a No practice run and B's own introduction.
+
+## Independent flags
+
+All are enabled only in DEV. The first four live in `common/src/onboarding.ts`.
+
+| Flag                      | Scope                                                                |
+| ------------------------- | -------------------------------------------------------------------- |
+| WELCOME_V3_ENABLED        | Two guides, private tips and quiet attribution. Off restores #4364.  |
+| LEARN_STEPS_ENABLED       | Private loan and quests checklist, directory and contextual actions. |
+| SECOND_QUESTION_ENABLED   | One related Home question during the first 24h after one market.     |
+| FIRST_WEEK_RECAP_ENABLED  | Home update on an early public purchase at ages 24–168h.             |
+| DAILY_TOPIC_QUEST_ENABLED | Daily topic selection, UI and scoring in `common/src/quest.ts`.      |
+
+Read [retention](retention.md) for the 2,827-account cohort and
+[trophy review](trophies-review.md) for upstream findings. The Home cards
+are optional, dismissible and carry no new reward.
 
 ## Dev QA
 
-Coordinate the shared dev branch with Claude. Verify both phone themes,
-keyboard and WebView, referral settlement, signed-out resumption, first buy,
-tip dismissal across devices, and both private learn actions. Topic is off
-pending its schema and ten active markets in one group. Check shared daily
-selection, M9 versus M10, sells, repeated fills and Pacific rollover there.
-Test with local Postgres fixtures until ready. No production changes.
+The additive migration and four missing Science tags were applied to dev.
+Ten existing markets qualified at inspection. No seeded trades.
+Check counts again after expiries. The first lookup pins even an empty
+day, with one selection shared across all instances until Pacific midnight.
+The signed-in profile used for replay is bonus-restricted. Its quest list
+correctly omitted this card. The quests learn step appeared as 1/2 explored
+and the picture guide opened. Confirmed first-screen skip, preview controls,
+Got it retaining the open order form, and return to quests on mobile Chrome.
+Checked 1280×800 desktop, 390×760 phone and dark 320×568 on the dev site.
+The payout tip fits at 320px. The balance pointer follows the active nav
+in both directions when resizing. Restored automatic theme after QA.
+The final UI is 734737a7a, merged into trophies-dev at 0178aa471.
+The shared dev API is on 51cb38dd7.
+
+Remaining checks before wider release:
+
+1. On fresh accounts verify genuine name and referral writes including
+   Nobody, locked referrals, market deep links and pending order resumption.
+   Confirm tips never replay after reload, another device or Skip tips.
+2. Test store WebView, keyboard and dark mode on physical phones. Check a
+   loan-eligible account older than two days for the second private step.
+3. On two eligible dev accounts compare the topic and link. Test M9 vs M10,
+   a sell, blocked account, passive maker fill, split purchase, simultaneous
+   retries, and rollover. Confirm exactly one M10 credit per person per day.
+   Local database tests cover the rules and race handling.
+4. Check the related question after a first buy and its removal after a
+   second distinct market. On a returning account verify a price change
+   or resolution and the day-seven cutoff. The recordings stop before buying.
 
 ## For Tod
 
-- Keep existing creator attribution and manual previews for now. No additional
-  scheduled spend. If randomized later, analyse by original assignment.
-- Keep today's topic at a flat M10 with no membership uplift. At 680 daily
-  traders and 30 days, full participation would cost M204,000/month. Defer
-  enabling until dev QA. Leave perps out until fills have a suitable hook.
-- Learn steps, visual guidance and discovery changes add M0 in direct
-  incentives. Keep prize amounts, eligibility and launch backfill unchanged.
+- Keep A as manual default until ready for an account-level A/B test.
+  Preserve crossover, count by assignment and record skips separately.
+  Use first-hour activation and 24–168h repeat buys per signup. M0/month
+  in new incentives for the guides, Home cards and learn steps.
+- Keep the creator attribution rule pending a separate decision. M0 change
+  in rates. Each extra successful referral carries the existing M1,000
+  base amount before account adjustments, so monitor payout volume.
+- Keep the topic at M10 once daily without a membership uplift. At 680
+  daily traders for 30 days, 25% participation costs M51,000/month and
+  100% costs M204,000/month. Leave production off pending eligible QA.
+  Keep perps out. A submitted order may expire and settlement lacks a
+  clean post-commit hook. M0 added for perps.
+- Keep trophy prizes, thresholds and launch rules unchanged. M0 rate change.
+  Keep the read window on #4385 and monitor saturation. Claude found no
+  blocked initial purchases in a sample of 400 active traders (C15).

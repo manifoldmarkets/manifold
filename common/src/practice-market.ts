@@ -7,11 +7,12 @@ export const STARTING_FORECAST = getCpmmProbability(market.pool, market.p)
 export type PracticeSide = 'YES' | 'NO'
 
 // Both sides use the same starting pool. A replay never compounds a fill.
-export function practiceQuote(side: PracticeSide) {
-  const buy = calculateCpmmPurchase(market, PRACTICE_COST, side)
+export function practiceQuote(side: PracticeSide, cost = PRACTICE_COST) {
+  if (!Number.isFinite(cost) || cost <= 0) return
+  const buy = calculateCpmmPurchase(market, cost, side)
   const forecast = getCpmmProbability(buy.newPool, buy.newP)
   const payout = buy.shares
-  const profit = payout - PRACTICE_COST
+  const profit = payout - cost
   if (![forecast, payout, profit].every(Number.isFinite)) return
   return { forecast, payout, profit }
 }
