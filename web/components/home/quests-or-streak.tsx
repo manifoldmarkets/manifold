@@ -7,6 +7,8 @@ import { Row } from 'web/components/layout/row'
 import { formatMoney } from 'common/util/format'
 import { Modal } from 'web/components/layout/modal'
 import { Col } from 'web/components/layout/col'
+import { LEARN_STEPS_ENABLED } from 'common/learn-steps'
+import { useRecordLearnStep } from 'web/hooks/use-record-learn-step'
 import { dailyStatsClass } from 'web/components/home/daily-stats'
 import { InfoTooltip } from '../widgets/info-tooltip'
 import {
@@ -74,6 +76,7 @@ export const QuestsOrStreak = memo(function DailyProfit(props: {
   return (
     <>
       <button
+        id="quests"
         className={clsx('cursor-pointer', dailyStatsClass)}
         onClick={handleQuestsClick}
       >
@@ -108,6 +111,11 @@ export function QuestsModal(props: {
   const questStatus = useQuestStatus(user)
   const [showStreakModal, setShowStreakModal] = useState(false)
   const [showCreateHowTo, setShowCreateHowTo] = useState(false)
+
+  const recordQuests = useRecordLearnStep('quests')
+  useEffect(() => {
+    if (open) recordQuests()
+  }, [open, recordQuests])
 
   const { totalQuestsCompleted, totalQuests, questToCompletionStatus } =
     questStatus ?? { questToCompletionStatus: null }
@@ -228,6 +236,15 @@ export function QuestsModal(props: {
             href={'/referrals'}
           /> */}
         </Col>
+        {LEARN_STEPS_ENABLED && (
+          <Link
+            className="text-primary-600 block py-2 text-center text-sm hover:underline"
+            href={`/${user.username}?tab=trophies#getting-started`}
+            onClick={() => setOpen(false)}
+          >
+            Browse Getting Started guides
+          </Link>
+        )}
         <AddWidgetPrompt />
       </div>
       <BettingStreakModal

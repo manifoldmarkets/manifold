@@ -14,6 +14,7 @@ import { GiOpenChest, GiTwoCoins } from 'react-icons/gi'
 import { TRADE_TERM } from 'common/envs/constants'
 import { useAPIGetter } from 'web/hooks/use-api-getter'
 import { DAY_MS } from 'common/util/time'
+import { useRecordLearnStep } from 'web/hooks/use-record-learn-step'
 import { useIsMobile } from 'web/hooks/use-is-mobile'
 import { api } from 'web/lib/api/api'
 import { formatMoney } from 'common/util/format'
@@ -81,14 +82,17 @@ export function DailyLoan(props: {
       } else {
         setJustClaimed(false) // Revert if failed
       }
-    } catch (error: any) {
-      toast.error(error?.message || 'Failed to claim free loan')
+    } catch (error) {
+      toast.error(
+        error instanceof Error ? error.message : 'Failed to claim free loan'
+      )
       setJustClaimed(false) // Revert on error
     } finally {
       setIsClaiming(false)
     }
   }, [canClaimFreeLoan, isClaiming, refreshFreeLoan, refreshPortfolio])
 
+  const recordChest = useRecordLearnStep('loan-chest')
   const handleChestClick = useCallback(() => {
     // Flagged accounts must clear review before borrowing.
     if (!userCanTakeLoans) {
@@ -96,6 +100,7 @@ export function DailyLoan(props: {
       return
     }
 
+    recordChest()
     if (canClaimFreeLoan && !isClaiming) {
       // Golden chest - auto claim
       handleClaimFreeLoan()
@@ -103,7 +108,13 @@ export function DailyLoan(props: {
       // Brown chest - open daily free loan modal
       setShowFreeLoanModal(true)
     }
-  }, [canClaimFreeLoan, isClaiming, handleClaimFreeLoan, userCanTakeLoans])
+  }, [
+    canClaimFreeLoan,
+    isClaiming,
+    handleClaimFreeLoan,
+    userCanTakeLoans,
+    recordChest,
+  ])
 
   const createdRecently = user.createdTime > Date.now() - 2 * DAY_MS
   if (createdRecently) {
@@ -157,6 +168,7 @@ export function DailyLoan(props: {
       <>
         <Tooltip text={tooltipText} placement={'bottom'}>
           <button
+            id="loan-chest"
             onClick={isButtonDisabled ? undefined : handleChestClick}
             disabled={isClaiming || isButtonDisabled}
             className={clsx(

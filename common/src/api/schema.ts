@@ -127,6 +127,7 @@ import { ScorePollingPanel } from 'common/sports-score-polling'
 import type { SportsProviderUsage } from 'common/sports-provider-usage'
 import { Row } from 'common/supabase/utils'
 import type { ManaPayTxn, Txn } from 'common/txn'
+import { LEARN_STEPS } from '../learn-steps'
 import { z } from 'zod'
 import { ModReport } from '../mod-report'
 import { AdminPrivateUserView, PrivateUser, User, UserBan } from '../user'
@@ -2083,6 +2084,12 @@ export const API = (_apiTypeCheck = {
     authed: true,
     props: z.object({}),
     returns: {} as FullUser,
+  },
+  'record-learn-step': {
+    method: 'POST',
+    visibility: 'private',
+    authed: true,
+    props: z.object({ step: z.enum(LEARN_STEPS) }).strict(),
   },
   'me/update': {
     method: 'POST',

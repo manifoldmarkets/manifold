@@ -44,6 +44,7 @@ import { Row } from 'web/components/layout/row'
 import { openShowcasePicker } from 'web/components/trophies/open-showcase-picker'
 import { TrophyGrid } from 'web/components/trophies/trophy-card'
 import { TrophyClaimModal, TrophyDialog } from './trophy-claim-modal'
+import { GettingStartedGuides } from './getting-started-guides'
 import { TrophyOnboardingSection } from './trophy-onboarding-section'
 import { formatPrizeText } from './trophy-prize-chip'
 import { useTrophyPrizeAccount } from 'web/hooks/use-trophy-prize-account'
@@ -365,6 +366,7 @@ export function TrophiesTab(props: {
         )}
       </div>
 
+      {isOwnProfile && <GettingStartedGuides />}
       {CATEGORY_ORDER.map((category) => {
         const defs = byCategory.get(category)
         if (!defs?.length) return null

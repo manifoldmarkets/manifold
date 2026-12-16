@@ -10,6 +10,7 @@ import { HowToStep, TrophyHowToContent, getTrophyHowTo } from './trophy-how-tos'
 // itself into view when it mounts (the How? button under the next trophy).
 export function TrophyHowTo(props: {
   trophyId: string
+  source?: 'getting started guides'
   focus?: boolean
   className?: string
 }) {
@@ -20,7 +21,7 @@ export function TrophyHowTo(props: {
     if (!howTo) return
     track('trophies how-to opened', {
       trophyId,
-      source: focus ? 'next trophy' : 'trophy info',
+      source: props.source ?? (focus ? 'next trophy' : 'trophy info'),
     })
   }, [trophyId])
 
