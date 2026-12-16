@@ -209,6 +209,7 @@ import { unresolve } from './unresolve'
 import { updateMe } from './update-me'
 import { updateModReport } from './update-mod-report'
 import { updateNotifSettings } from './update-notif-settings'
+import { recordWelcomeTip } from './record-welcome-tip'
 import { updatePrivateUser } from './update-private-user'
 import { setJobInterest } from './set-job-interest'
 import { getJobInterest } from './get-job-interest'
@@ -463,6 +464,7 @@ export const handlers: { [k in APIPath]: APIHandler<k> } = {
   'me/update': updateMe,
   'me/delete': deleteMe,
   'me/private': getCurrentPrivateUser,
+  'record-welcome-tip': recordWelcomeTip,
   'me/private/update': updatePrivateUser,
   'me/api-key': getApiKeyStatus,
   'me/api-key/create': createPersonalApiKey,

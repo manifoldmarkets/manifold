@@ -264,7 +264,7 @@ function NavBarItem(props: {
               displayContext="profile_sidebar"
             />
           </div>
-          <Row className="mt-0.5 gap-1">
+          <Row data-welcome-tip="balance" className="mt-0.5 gap-1">
             <TokenNumber
               amount={user?.balance}
               className="text-violet-600 dark:text-violet-400"

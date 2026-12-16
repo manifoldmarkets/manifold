@@ -44,7 +44,7 @@ export function ProfileSummary(props: { user: User; className?: string }) {
       <div className="mr-1 w-2 shrink-[2]" />
       <div className="shrink-0 grow">
         {user.cashBalance < 1 && <div className="text-sm">{user.name}</div>}
-        <div className="flex items-center text-sm">
+        <div data-welcome-tip="balance" className="flex items-center text-sm">
           <TokenNumber
             amount={user?.balance}
             numberType="animated"

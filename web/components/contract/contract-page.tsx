@@ -40,6 +40,7 @@ import { ChangeBannerButton } from 'web/components/contract/change-banner-button
 import { ContractDescription } from 'web/components/contract/contract-description'
 import { AuthorInfo } from 'web/components/contract/contract-details'
 import { ContractLeaderboard } from 'web/components/contract/contract-leaderboard'
+import { answerFormat } from 'common/answer-format'
 import { ContractOverview } from 'web/components/contract/contract-overview'
 import { NextMarketPrompt } from 'web/components/bet/next-market-prompt'
 import { AnswerBetTrackingLocationContext } from 'web/hooks/use-answer-bet-tracking-location'
@@ -75,6 +76,10 @@ import { useIsPageVisible } from 'web/hooks/use-page-visible'
 import { useRelatedMarkets } from 'web/hooks/use-related-contracts'
 import { useReview } from 'web/hooks/use-review'
 import { useSaveCampaign } from 'web/hooks/use-save-campaign'
+import {
+  isTipsReplayRequest,
+  tipsReplay,
+} from 'web/components/onboarding/tips-replay'
 import { useSaveReferral } from 'web/hooks/use-save-referral'
 import { useSaveContractVisitsLocally } from 'web/hooks/use-save-visits'
 import { useSavedContractMetrics } from 'web/hooks/use-saved-contract-metrics'
@@ -124,7 +129,11 @@ export function ContractPageContent(props: ContractParams) {
 
   const user = useUser()
 
-  useSaveReferral(user, {
+  const router = useRouter()
+  // Visiting a market in the demo must not cache its creator as a referrer.
+  const touring =
+    isTipsReplayRequest(router.query) || tipsReplay(user?.id ?? null)
+  useSaveReferral(touring ? undefined : user, {
     defaultReferrerUsername: props.contract.creatorUsername,
     contractId: props.contract.id,
   })
@@ -226,7 +235,6 @@ export function ContractPageContent(props: ContractParams) {
   // Deep-linking to the graph (e.g. the elections page's "chart →" links): on
   // many-answer markets the graph is hidden by default, so `?graph` forces it
   // open. Done in an effect to avoid an SSR/hydration mismatch.
-  const router = useRouter()
   useEffect(() => {
     if (router.isReady && router.query.graph) setHideGraph(false)
   }, [router.isReady, router.query.graph])
@@ -395,10 +403,30 @@ export function ContractPageContent(props: ContractParams) {
             </Row>
           )}
 
-          <Col className={clsx('mb-4 p-4 pt-0 md:pb-8 lg:px-8')}>
+          <Col
+            data-welcome-page={
+              liveContract.token === 'MANA' && tradingAllowed(liveContract)
+                ? liveContract.outcomeType
+                : undefined
+            }
+            className={clsx('mb-4 p-4 pt-0 md:pb-8 lg:px-8')}
+          >
             <Col className="w-full gap-3 lg:gap-4">
               <Col>
-                <div ref={titleRef}>
+                <div
+                  ref={titleRef}
+                  data-welcome-format={
+                    liveContract.outcomeType === 'MULTIPLE_CHOICE' &&
+                    liveContract.token === 'MANA' &&
+                    tradingAllowed(liveContract)
+                      ? answerFormat(
+                          liveContract.outcomeType,
+                          liveContract.answers.length,
+                          liveContract.shouldAnswersSumToOne
+                        )?.tip
+                      : undefined
+                  }
+                >
                   <VisibilityIcon
                     contract={props.contract}
                     isLarge

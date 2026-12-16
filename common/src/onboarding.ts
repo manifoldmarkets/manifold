@@ -1,0 +1,40 @@
+import { ENV } from './envs/constants'
+
+export const WELCOME_V3_ENABLED = ENV === 'DEV'
+
+// Keep the original event names for users who already saw a Browse or order tip.
+export const WELCOME_TIPS = [
+  'bet',
+  'linked',
+  'independent',
+  'chance',
+  'sides',
+  'market',
+  'discover',
+  'balance',
+  'quests',
+] as const
+export type WelcomeTip = (typeof WELCOME_TIPS)[number]
+export type WelcomeTipEvent = WelcomeTip | 'start' | 'skip'
+
+export const chooseGuide = (value: unknown): 'a' | 'b' =>
+  value === 'b' ? 'b' : 'a'
+
+export function remainingTips(events: readonly WelcomeTipEvent[] = []) {
+  const seen = new Set(events)
+  if (!seen.has('start') || seen.has('skip')) return []
+  return WELCOME_TIPS.filter((tip) => {
+    if (seen.has(tip)) return false
+    if (tip === 'market')
+      return (
+        !seen.has('discover') &&
+        !seen.has('bet') &&
+        !seen.has('chance') &&
+        !seen.has('sides') &&
+        !seen.has('linked') &&
+        !seen.has('independent')
+      )
+    if (tip === 'discover') return !seen.has('bet') && !seen.has('sides')
+    return true
+  })
+}

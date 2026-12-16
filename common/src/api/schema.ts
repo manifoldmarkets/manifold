@@ -115,6 +115,7 @@ import type { SportsProviderUsage } from 'common/sports-provider-usage'
 import { Row } from 'common/supabase/utils'
 import type { ManaPayTxn, Txn } from 'common/txn'
 import { z } from 'zod'
+import { WELCOME_TIPS } from '../onboarding'
 import { ModReport } from '../mod-report'
 import { AdminPrivateUserView, PrivateUser, User, UserBan } from '../user'
 import {
@@ -2100,6 +2101,15 @@ export const API = (_apiTypeCheck = {
     authed: true,
     props: z.object({}),
     returns: {} as PrivateUser,
+  },
+  'record-welcome-tip': {
+    method: 'POST',
+    visibility: 'private',
+    authed: true,
+    props: z
+      .object({ event: z.enum([...WELCOME_TIPS, 'start', 'skip']) })
+      .strict(),
+    returns: {} as { recorded: boolean },
   },
   'me/private/update': {
     method: 'POST',
