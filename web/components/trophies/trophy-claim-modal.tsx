@@ -170,17 +170,19 @@ function TrophyExplainer(props: {
     <div className="flex flex-col gap-3 [text-wrap:pretty]">
       <ExplainerBadges />
       <h2 className="text-xl font-bold">How trophies work</h2>
-      <p>You earn trophies by doing things on Manifold.</p>
-      <p>Click on any trophy for help.</p>
+      <p>
+        Tap a trophy to see how to earn it. Claim it to add it to your
+        collection.
+      </p>
       {collectsTrophyPrizes(prizeAccount) ? (
         <p>
-          Claim one to get its reward: mana, streak freezes or free membership
+          Some trophies also give you mana, streak freezes or free membership
           days.
         </p>
       ) : (
         prizeAccount && <p className="text-ink-500">{TROPHY_REWARDS_PAUSED}</p>
       )}
-      <p>Pin your favourites to your profile:</p>
+      <p>Pin your favourites to your profile.</p>
       <ExampleProfile />
       <Button size="sm" className="mt-2 self-end" onClick={onClose}>
         Got it

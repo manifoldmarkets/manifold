@@ -906,6 +906,17 @@ describe('getting started trophies', () => {
     // Visitors get no starter stats but still see the held ladders.
     const visitor = getTrophyDefinitionsFor(false, true)
     expect(visitor.some(isStarterTrophy)).toBe(false)
+    const publicCards = getTrophyDefinitionsFor(false, true, {
+      publicClaims: [
+        { trophyId: 'starter-quests', milestoneId: 'open-quests' },
+        { trophyId: 'starter-views', milestoneId: 'look-around' },
+        { trophyId: 'starter-loan-chest', milestoneId: 'unknown' },
+      ],
+    })
+    expect(publicCards.filter(isStarterTrophy).map((d) => d.id)).toEqual([
+      'starter-views',
+      'starter-quests',
+    ])
     expect(
       PRELAUNCH_HELD_LADDER_IDS.every((id) => visitor.some((d) => d.id === id))
     ).toBe(true)
@@ -1627,7 +1638,7 @@ describe('onboarding milestones', () => {
   it('keeps quests early and hides the penultimate lesson until the chest appears', () => {
     const { loanChestViewed: _, ...young } = zero
     const cards = (stats: StarterStats) =>
-      getTrophyDefinitionsFor(true, true, stats)
+      getTrophyDefinitionsFor(true, true, { starter: stats })
         .filter(isStarterTrophy)
         .map((d) => d.id)
     expect(cards(young)[2]).toBe('starter-quests')

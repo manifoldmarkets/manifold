@@ -954,18 +954,27 @@ export const requiresTrophyBackfill = (def: TrophyDefinition) =>
 
 /**
  * No claims or prize previews until the launch backfill has recorded what an
- * older account already held. Visitors pass laddersReady: they see only
- * claimed milestones, and they don't get the starter stats.
+ * older account already held. Visitors pass only the public claims and
+ * laddersReady. They never receive the owner's starter stats.
  */
 export function getTrophyDefinitionsFor(
   starterReady: boolean,
   laddersReady: boolean = starterReady,
-  starter?: StarterStats | null
+  options: {
+    starter?: StarterStats | null
+    publicClaims?: TrophyMilestoneRef[]
+  } = {}
 ): TrophyDefinition[] {
+  const { starter, publicClaims } = options
   return TROPHY_DEFINITIONS.filter(
     (d) =>
       (!starter || sendsStat(d, starter)) &&
-      (starterReady || !isStarterTrophy(d)) &&
+      (starterReady ||
+        !isStarterTrophy(d) ||
+        publicClaims?.some(
+          (claim) =>
+            claim.trophyId === d.id && getMilestone(d, claim.milestoneId)
+        )) &&
       (laddersReady || !PRELAUNCH_HELD_LADDER_IDS.includes(d.id))
   )
 }

@@ -99,6 +99,19 @@ test('lessons offer an action, then a claim with no prize or progress counter', 
       progress: computeTrophyProgress(def, { [def.statKey]: 1 }),
     })
     assert.ok(ready.includes('Claim ' + def.milestones[0].name))
+    const pin = getTrophyShowcaseBadge(def, def.milestones[0], 1)
+    assert.equal(pin.stat, '')
+    assert.equal(pin.detail, def.label)
+    const visitor = renderCard(id, {
+      isOwnProfile: false,
+      claimedIds: new Set([def.milestones[0].id]),
+    })
+    assert.match(visitor, /Help:/)
+    assert.doesNotMatch(
+      visitor,
+      /Claim Open|Claim Loan|View lesson|Open quests|Reward:/
+    )
+    assert.equal(renderCard(id, { isOwnProfile: false }), '')
     assert.doesNotMatch(ready, /Reward:|1\/1 lesson|No reward on this account/)
   }
 })
@@ -261,11 +274,11 @@ test('Ready to claim and Next trophy explain paused rewards and still allow clai
 })
 
 test('the celebration keeps the claim result and the explainer uses current standing', () => {
-  const render = (dialog: TrophyDialog) => {
+  const render = (dialog: TrophyDialog, prizeAccount = cut) => {
     // The modal portal doesn't mount during server rendering.
     const modal = TrophyClaimModal({
       dialog,
-      prizeAccount: cut,
+      prizeAccount,
       onClose: () => undefined,
       onExplain: () => undefined,
       onPin: () => undefined,
@@ -292,7 +305,11 @@ test('the celebration keeps the claim result and the explainer uses current stan
   assert.doesNotMatch(paid, /No reward/)
   const explainer = render({ step: 'explainer' })
   assert.match(explainer, /Trophy rewards are paused on your account\./)
-  assert.doesNotMatch(explainer, /Claim one to get its reward/)
+  assert.doesNotMatch(explainer, /Some trophies also give/)
+  const normal = render({ step: 'explainer' }, loaded)
+  assert.match(normal, /Some trophies also give you mana/)
+  assert.match(normal, /add it to your collection/)
+  assert.doesNotMatch(normal, /Claim one to get its reward|rewards are paused/)
 })
 
 for (const [state, prizeAccount, message] of [
