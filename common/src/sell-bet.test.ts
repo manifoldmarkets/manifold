@@ -158,6 +158,7 @@ describe('getSaleResult for a contract without collectedFees', () => {
         balances
       )
       expect(getFeeTotal(sale.fees)).toBeGreaterThan(0)
+      expect(sale.makers).toEqual(orders)
       expect(priced(sale)).toEqual(
         priced(getSaleResult(binary, 400, 'YES', orders, balances))
       )
