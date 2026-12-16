@@ -248,7 +248,7 @@ export function TrophyCard(props: {
   // claimed tier as done.
   const done = isReached || (isClaimed && !isNetWorth)
   // Member keeps its lifetime count in the title instead of a capped fraction,
-  // once there is at least one paid month. Before that, the usual progress.
+  // once there is at least one paid month. Before that, show the target.
   const months =
     definition.unit === 'months' && currentValue >= 1
       ? formatTrophyValue(definition, currentValue)
@@ -349,32 +349,36 @@ export function TrophyCard(props: {
           {badgeButton}
         </div>
 
-        <button
-          className={clsx(
-            'absolute left-2 top-1/2 -translate-y-1/2 rounded-full p-1 transition-colors',
-            canGoLeft
-              ? 'text-ink-500 hover:text-ink-700 hover:bg-ink-100'
-              : 'text-ink-300 cursor-default'
-          )}
-          onClick={() => canGoLeft && setViewingIdx(viewingIdx - 1)}
-          disabled={!canGoLeft}
-          aria-label="Previous milestone"
-        >
-          <ChevronLeftIcon className="h-5 w-5" />
-        </button>
-        <button
-          className={clsx(
-            'absolute right-2 top-1/2 -translate-y-1/2 rounded-full p-1 transition-colors',
-            canGoRight
-              ? 'text-ink-500 hover:text-ink-700 hover:bg-ink-100'
-              : 'text-ink-300 cursor-default'
-          )}
-          onClick={() => canGoRight && setViewingIdx(viewingIdx + 1)}
-          disabled={!canGoRight}
-          aria-label="Next milestone"
-        >
-          <ChevronRightIcon className="h-5 w-5" />
-        </button>
+        {shown.length > 1 && (
+          <>
+            <button
+              className={clsx(
+                'absolute left-2 top-1/2 -translate-y-1/2 rounded-full p-1 transition-colors',
+                canGoLeft
+                  ? 'text-ink-500 hover:text-ink-700 hover:bg-ink-100'
+                  : 'text-ink-300 cursor-default'
+              )}
+              onClick={() => canGoLeft && setViewingIdx(viewingIdx - 1)}
+              disabled={!canGoLeft}
+              aria-label="Previous milestone"
+            >
+              <ChevronLeftIcon className="h-5 w-5" />
+            </button>
+            <button
+              className={clsx(
+                'absolute right-2 top-1/2 -translate-y-1/2 rounded-full p-1 transition-colors',
+                canGoRight
+                  ? 'text-ink-500 hover:text-ink-700 hover:bg-ink-100'
+                  : 'text-ink-300 cursor-default'
+              )}
+              onClick={() => canGoRight && setViewingIdx(viewingIdx + 1)}
+              disabled={!canGoRight}
+              aria-label="Next milestone"
+            >
+              <ChevronRightIcon className="h-5 w-5" />
+            </button>
+          </>
+        )}
       </div>
 
       <Col className="items-center gap-1.5 px-3 pb-3 pt-1">
@@ -417,12 +421,14 @@ export function TrophyCard(props: {
               </span>
             )}
 
-        <MilestoneDots
-          milestones={shown}
-          isEarned={isEarned}
-          viewingIndex={viewingIdx}
-          onSelect={setViewingIdx}
-        />
+        {shown.length > 1 && (
+          <MilestoneDots
+            milestones={shown}
+            isEarned={isEarned}
+            viewingIndex={viewingIdx}
+            onSelect={setViewingIdx}
+          />
+        )}
 
         {isClaimed && !showCollect && (
           <ClaimedLine prize={paidPrize} textColor={style.textColor} />
@@ -594,6 +600,7 @@ function formatProgress(
   accountCreatedTime?: number
 ) {
   const target = milestone.threshold
+  if (def.unit === 'months') return `0/${formatTrophyValue(def, target)}`
   if (def.unit === 'league' || def.unit === 'years') {
     const now = formatStat(def, current, accountCreatedTime)
     if (done) return now
