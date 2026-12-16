@@ -1,4 +1,5 @@
 import { OutcomeType } from 'common/contract'
+import { starterTrophiesLaunched } from './trophy-launch'
 import {
   answerCostTiers,
   getTierIndexFromLiquidity,
@@ -38,12 +39,13 @@ export const BETTING_STREAK_SWEEPS_BONUS_AMOUNT = 0.05
 export const BETTING_STREAK_SWEEPS_BONUS_MAX = 0.25
 
 /* Mana bonuses */
-// Every new account gets the full starting balance at signup. Identity
-// verification is optional and pays nothing extra. M500 since trophies pay new
-// accounts more as they get going (Tod, 4 Dec); it was M1,000.
-export const STARTING_BALANCE = 500
+// Keep the full signup grant until new accounts can earn starter rewards.
+// Use the account creation instant for grants, never the API process start.
+export function getStartingBalance(at = Date.now(), startTime?: number | null) {
+  return starterTrophiesLaunched(at, startTime) ? 500 : 1000
+}
 export const SIGNUP_BONUS_DESCRIPTION = 'Signup bonus'
-// Accounts created before signup paid STARTING_BALANCE up front got
+// Accounts created before signup paid the full grant up front got
 // LEGACY_PRE_KYC_STARTING_BALANCE at signup and were promised the
 // LEGACY_VERIFIED_SIGNUP_TOP_UP on identity verification. idenfy/callback.ts
 // still honors that for them; new accounts (signupBonusPaid set at creation)

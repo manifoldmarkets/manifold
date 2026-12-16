@@ -6,7 +6,7 @@ import {
   URL_REGEX,
   VIETNAMESE_GAMBLING_TERMS,
 } from 'common/spam-terms'
-import { STARTING_BALANCE } from 'common/economy'
+import { getStartingBalance } from 'common/economy'
 import { MANIFOLD_USER_USERNAME } from 'common/user'
 import { DAY_MS } from 'common/util/time'
 import { superBanUserCore } from 'shared/helpers/super-ban'
@@ -20,6 +20,7 @@ type CandidateUserRow = {
   name: string
   username: string
   balance: number
+  signupTime: number
   userData: {
     avatarUrl?: string
     bio?: string
@@ -145,6 +146,7 @@ export async function autobanUsers({ lastEndTime }: JobContext) {
        u.name,
        u.username,
        u.balance,
+       floor(extract(epoch from u.created_time) * 1000)::float8 as "signupTime",
        u.data as "userData",
        pu.data as "privateData"
      from users u
@@ -221,10 +223,10 @@ export async function autobanUsers({ lastEndTime }: JobContext) {
   for (const candidate of candidates) {
     const hasBets = usersWithBets.has(candidate.id)
     // The amount this account was given at signup: an account created before
-    // STARTING_BALANCE changed still holds the old amount untouched.
+    // the signup grant changed still holds the old amount untouched.
     const paid = Number(candidate.userData.signupBonusPaid)
     const startingBalance =
-      Number.isFinite(paid) && paid > 0 ? paid : STARTING_BALANCE
+      Number.isFinite(paid) && paid > 0 ? paid : getStartingBalance(candidate.signupTime)
     if (candidate.balance > startingBalance || hasBets) continue
 
     const referrerId = candidate.userData.referredByUserId

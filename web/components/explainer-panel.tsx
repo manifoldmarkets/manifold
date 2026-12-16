@@ -14,7 +14,7 @@ import { Card } from './widgets/card'
 
 import { ManaCoin } from 'web/public/custom-components/manaCoin'
 import { formatMoney } from 'common/util/format'
-import { STARTING_BALANCE } from 'common/economy'
+import { getStartingBalance } from 'common/economy'
 
 export const ExplainerPanel = (props: {
   className?: string
@@ -133,7 +133,7 @@ const PlayMoney = ({
     <div className="pb-2">
       Mana ({ENV_CONFIG.moneyMoniker}) is the play-money currency used to bet on
       Manifold. It cannot be converted to cash. All users start with{' '}
-      {formatMoney(STARTING_BALANCE)} for free.
+      {formatMoney(getStartingBalance())} for free.
     </div>
     <div className="pb-2">
       Play money means it's much easier for anyone anywhere in the world to get

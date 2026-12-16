@@ -15,7 +15,10 @@
 // milestones on all of these ladders pay their usual prizes.
 
 import { groupBy, sortBy, sumBy, uniqBy } from 'lodash'
-import { ENV } from 'common/envs/constants'
+import {
+  STARTER_TROPHIES_START_TIME,
+  starterTrophiesLaunched,
+} from './trophy-launch'
 import { UserEntitlement } from 'common/shop/types'
 import {
   EffectiveTier,
@@ -182,21 +185,7 @@ export const PRELAUNCH_HELD_LADDER_IDS: readonly string[] = [
   'best-season',
 ]
 
-// This launch also switches the automatic push bonus to Stay in the Loop.
-// Keep production off until the rollout has an agreed timestamp.
-const STARTER_TROPHIES_START_TIMES: Record<typeof ENV, number | null> = {
-  PROD: null,
-  DEV: Date.UTC(2026, 10, 1),
-}
-export const STARTER_TROPHIES_START_TIME: number | null =
-  STARTER_TROPHIES_START_TIMES[ENV] ?? null
-
-export function starterTrophiesLaunched(
-  at: number = Date.now(),
-  startTime: number | null = STARTER_TROPHIES_START_TIME
-): boolean {
-  return startTime !== null && Number.isFinite(at) && at >= startTime
-}
+export { STARTER_TROPHIES_START_TIME, starterTrophiesLaunched }
 
 export const MARKET_CREATED_MIN_TRADERS = 10
 export const REFERRAL_MIN_TRADES = 10
