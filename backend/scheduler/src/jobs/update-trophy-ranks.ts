@@ -5,7 +5,7 @@ import {
   NET_WORTH_RANK_ACTIVE_DAYS,
   RANKED_TROPHY_DEFINITIONS,
   REFERRAL_MIN_TRADES,
-  getTopMilestone,
+  getRankThreshold,
 } from 'common/trophies'
 import { EPSILON } from 'common/util/math'
 import {
@@ -25,10 +25,26 @@ import { transactWithRetries } from 'shared/transact-with-retries'
 import { log } from 'shared/utils'
 
 const valueQueries: Record<string, string> = {
-  // Restrict the indexed bet and order lookups to Whale candidates.
-  'net-worth': `with candidates as materialized (
-      select * from trophy_net_worth_sample
-      where value >= $[threshold] and value < 'Infinity'::numeric
+  // Every Minnow can rank, but only the 25 richest active traders do. A
+  // recent lastBetTime proves activity without a lookup. Below the 25th such
+  // eligible score nobody can make the top 25, so only accounts at or above
+  // it need the indexed bet and order lookups (prod, 29 Nov: ~8,000 fresh
+  // snapshots above Minnow, ~6,000 of them without a recent lastBetTime).
+  'net-worth': `with eligible as materialized (
+      select sample.* from trophy_net_worth_sample sample
+      join users person on person.id = sample.user_id
+      where sample.value >= $[threshold] and sample.value < 'Infinity'::numeric
+        and ${TROPHY_PERSON_FILTER}
+        and not exists (select 1 from trophy_rank_exclusions e where e.user_id = sample.user_id)
+    ), candidates as materialized (
+      select * from eligible
+      where value >= coalesce((
+        select recent.value from eligible recent
+        where recent.last_bet_time between
+          extract(epoch from (now() - make_interval(days => $[activeDays]))) * 1000
+          and extract(epoch from now()) * 1000
+        order by recent.value desc offset ($[maxRank] - 1) limit 1
+      ), $[threshold])
     )
     select n.user_id, n.value from candidates n
     where n.last_bet_time between
@@ -92,6 +108,15 @@ const valueQueries: Record<string, string> = {
       when max(division) >= 2 then 1
       else 0 end as value
     from leagues group by user_id`,
+  // Same whole-mana sum as get-user-achievements.
+  'charity-giveaways': `select user_id, floor(sum(mana_spent)) as value
+    from charity_giveaway_tickets group by user_id`,
+  // Same as get-user-achievements: the best finished season, in whole mana.
+  'best-season': `select l.user_id, floor(max(l.mana_earned)) as value
+    from leagues l
+    join leagues_season_end_times e on e.season = l.season and e.status = 'complete'
+    where l.mana_earned > '-Infinity'::numeric and l.mana_earned < 'Infinity'::numeric
+    group by l.user_id`,
 }
 
 // PostgreSQL numeric sorts NaN above Infinity.
@@ -168,7 +193,7 @@ async function readTrophyRanks(tx: SupabaseTransaction) {
     const rows = await tx.manyOrNone<Score & { rank: number | null }>(
       def.id === 'net-worth' ? withNetWorthPeaks(holders) : holders,
       {
-        threshold: getTopMilestone(def).threshold,
+        threshold: getRankThreshold(def),
         maxRank: MAX_TROPHY_RANK,
         activeDays: NET_WORTH_RANK_ACTIVE_DAYS,
         bannedTradingIds: BANNED_TRADING_USER_IDS,
@@ -224,15 +249,6 @@ async function publishTrophyRanks(
      join users u on u.id = r.user_id
      order by r.user_id for key share of u`,
     { ranks, computedTime }
-  )
-  await tx.none(
-    `insert into user_trophy_rank_peaks as peak
-       (user_id, trophy_id, best_rank, first_ranked_time, best_rank_time)
-     select user_id, trophy_id, rank, computed_time, computed_time from trophy_ranks
-     on conflict (user_id, trophy_id) do update set
-       best_rank = least(peak.best_rank, excluded.best_rank),
-       best_rank_time = excluded.best_rank_time
-     where excluded.best_rank < peak.best_rank`
   )
   await tx.none(
     `insert into trophy_rank_state (computed_time) values ($1)

@@ -2650,6 +2650,116 @@ export type Database = {
           }
         ]
       }
+      membership_grants: {
+        Row: {
+          created_time: string
+          duration_ms: number
+          ended_time: string | null
+          ends_time: string | null
+          id: number
+          note: string | null
+          paused_paid: Json | null
+          source: string
+          source_id: string
+          started_time: string | null
+          status: string
+          tier: string
+          user_id: string
+        }
+        Insert: {
+          created_time?: string
+          duration_ms: number
+          ended_time?: string | null
+          ends_time?: string | null
+          id?: never
+          note?: string | null
+          paused_paid?: Json | null
+          source: string
+          source_id: string
+          started_time?: string | null
+          status: string
+          tier: string
+          user_id: string
+        }
+        Update: {
+          created_time?: string
+          duration_ms?: number
+          ended_time?: string | null
+          ends_time?: string | null
+          id?: never
+          note?: string | null
+          paused_paid?: Json | null
+          source?: string
+          source_id?: string
+          started_time?: string | null
+          status?: string
+          tier?: string
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: 'membership_grants_user_id_fkey'
+            columns: ['user_id']
+            isOneToOne: false
+            referencedRelation: 'mv_user_achievement_stats'
+            referencedColumns: ['user_id']
+          },
+          {
+            foreignKeyName: 'membership_grants_user_id_fkey'
+            columns: ['user_id']
+            isOneToOne: false
+            referencedRelation: 'user_referrals_profit'
+            referencedColumns: ['id']
+          },
+          {
+            foreignKeyName: 'membership_grants_user_id_fkey'
+            columns: ['user_id']
+            isOneToOne: false
+            referencedRelation: 'users'
+            referencedColumns: ['id']
+          }
+        ]
+      }
+      membership_notice_deliveries: {
+        Row: {
+          created_time: string
+          notice_key: string
+          user_id: string
+        }
+        Insert: {
+          created_time?: string
+          notice_key: string
+          user_id: string
+        }
+        Update: {
+          created_time?: string
+          notice_key?: string
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: 'membership_notice_deliveries_user_id_fkey'
+            columns: ['user_id']
+            isOneToOne: false
+            referencedRelation: 'mv_user_achievement_stats'
+            referencedColumns: ['user_id']
+          },
+          {
+            foreignKeyName: 'membership_notice_deliveries_user_id_fkey'
+            columns: ['user_id']
+            isOneToOne: false
+            referencedRelation: 'user_referrals_profit'
+            referencedColumns: ['id']
+          },
+          {
+            foreignKeyName: 'membership_notice_deliveries_user_id_fkey'
+            columns: ['user_id']
+            isOneToOne: false
+            referencedRelation: 'users'
+            referencedColumns: ['id']
+          }
+        ]
+      }
       mod_reports: {
         Row: {
           comment_id: string
@@ -3853,6 +3963,29 @@ export type Database = {
           }
         ]
       }
+      trophy_starter_backfill: {
+        Row: {
+          processed_time: string
+          user_id: string
+        }
+        Insert: {
+          processed_time?: string
+          user_id: string
+        }
+        Update: {
+          processed_time?: string
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: 'trophy_starter_backfill_user_id_fkey'
+            columns: ['user_id']
+            isOneToOne: true
+            referencedRelation: 'users'
+            referencedColumns: ['id']
+          }
+        ]
+      }
       txns: {
         Row: {
           amount: number
@@ -4512,38 +4645,6 @@ export type Database = {
           user_id?: string
         }
         Relationships: []
-      }
-      user_trophy_rank_peaks: {
-        Row: {
-          best_rank: number
-          best_rank_time: string
-          first_ranked_time: string
-          trophy_id: string
-          user_id: string
-        }
-        Insert: {
-          best_rank: number
-          best_rank_time: string
-          first_ranked_time: string
-          trophy_id: string
-          user_id: string
-        }
-        Update: {
-          best_rank?: number
-          best_rank_time?: string
-          first_ranked_time?: string
-          trophy_id?: string
-          user_id?: string
-        }
-        Relationships: [
-          {
-            foreignKeyName: 'user_trophy_rank_peaks_user_id_fkey'
-            columns: ['user_id']
-            isOneToOne: false
-            referencedRelation: 'users'
-            referencedColumns: ['id']
-          }
-        ]
       }
       user_view_events: {
         Row: {

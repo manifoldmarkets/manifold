@@ -1,39 +1,108 @@
-import Link from 'next/link'
+import { ChevronLeftIcon, ChevronRightIcon } from '@heroicons/react/solid'
+import clsx from 'clsx'
+import { useState } from 'react'
 
 import {
-  STARTER_MIN_TRADE_AMOUNT,
   StarterStats,
   TrophyClaim,
   TrophyMilestoneRef,
+  TrophyPrizeAccount,
   getClaimableOnboardingMilestones,
-  getNextOnboardingMilestone,
-  getTrophyClaimReward,
+  getOwnMilestonePrize,
+  getRemainingOnboardingMilestones,
+  getStarterMilestoneHint,
 } from 'common/trophies'
-import { formatMoney } from 'common/util/format'
-import { Button, buttonClass } from 'web/components/buttons/button'
+import { usePersistentInMemoryState } from 'client-common/hooks/use-persistent-in-memory-state'
+import { Button } from 'web/components/buttons/button'
 import { track } from 'web/lib/service/analytics'
+import { FollowTopicsModal } from './follow-topics-modal'
 import { TrophyBadgeImage } from './trophy-badge-image'
-import { TrophyRewardChip } from './trophy-reward-chip'
+import { TrophyCtaButton } from './trophy-cta-button'
+import { TrophyPrizeChip } from './trophy-prize-chip'
 
 export function TrophyOnboardingSection(props: {
+  userId: string
   starter: StarterStats
   claims: TrophyClaim[]
   rewarded: TrophyMilestoneRef[]
-  multiplier: number
+  // The account's standing, to show what each milestone pays it.
+  prizeAccount: TrophyPrizeAccount | undefined
   claimingId: string | null
   onClaim: (trophyId: string, milestoneId: string) => void
+  className?: string
 }) {
-  const { starter, claims, rewarded, multiplier, claimingId, onClaim } = props
+  const {
+    userId,
+    starter,
+    claims,
+    rewarded,
+    prizeAccount,
+    claimingId,
+    onClaim,
+    className,
+  } = props
+  // The trophy picked with the arrows. It stays picked as its milestones are
+  // claimed; once it's done, Next trophy goes back to the first one left.
+  const [pickedId, setPickedId] = usePersistentInMemoryState<string | null>(
+    null,
+    `trophies-next-trophy-${userId}`
+  )
+  // Kept here, not in the button: the row becomes Claim on the last follow.
+  const [topicsOpen, setTopicsOpen] = useState(false)
   const ready = getClaimableOnboardingMilestones(starter, claims)
-  const next = ready.length ? null : getNextOnboardingMilestone(starter, claims)
+  const remaining = ready.length
+    ? []
+    : getRemainingOnboardingMilestones(starter, claims)
+  const index = Math.max(
+    0,
+    remaining.findIndex((r) => r.definition.id === pickedId)
+  )
+  const next = remaining[index] ?? null
   if (!ready.length && !next) return null
+  const hint = next && getStarterMilestoneHint(next)
+
+  const step = (by: 1 | -1) => {
+    const to = remaining[index + by]
+    if (!to || !next) return
+    setPickedId(to.definition.id)
+    track('trophies next trophy skipped', {
+      from: next.definition.id,
+      to: to.definition.id,
+      direction: by === 1 ? 'forward' : 'back',
+    })
+  }
 
   return (
-    <section className="border-ink-200 bg-canvas-0 rounded-xl border px-3 py-3 sm:px-4">
-      <h2 className="text-ink-900 text-base font-bold">
-        {next ? 'Next trophy' : 'Ready to claim'}
-      </h2>
-      <ul className="divide-ink-100 divide-y">
+    <section
+      className={clsx(
+        'border-ink-200 bg-canvas-0 rounded-xl border px-3 py-3 sm:px-4',
+        className
+      )}
+    >
+      <div className="flex items-center justify-between gap-2">
+        <h2 className="text-ink-900 text-base font-bold">
+          {next ? 'Next trophy' : 'Ready to claim'}
+        </h2>
+        {next && remaining.length > 1 && (
+          <div className="-mr-1 flex items-center">
+            <SkipButton
+              label="Previous trophy"
+              disabled={index === 0}
+              onClick={() => step(-1)}
+            >
+              <ChevronLeftIcon className="h-4 w-4" />
+            </SkipButton>
+            <SkipButton
+              label="Skip to the next trophy"
+              disabled={index === remaining.length - 1}
+              onClick={() => step(1)}
+            >
+              <ChevronRightIcon className="h-4 w-4" />
+            </SkipButton>
+          </div>
+        )}
+      </div>
+      <ul className="divide-ink-100 divide-y" aria-live="polite">
         {(next ? [next] : ready).map(({ definition, milestone }) => (
           <li
             key={`${definition.id}/${milestone.id}`}
@@ -51,28 +120,24 @@ export function TrophyOnboardingSection(props: {
               <div className="text-ink-900 text-sm font-semibold">
                 {milestone.name}
               </div>
-              <div className="text-ink-500 text-xs">{definition.label}</div>
-              <TrophyRewardChip
-                amount={getTrophyClaimReward(
-                  definition,
-                  milestone,
-                  rewarded,
-                  multiplier
-                )}
-              />
+              {prizeAccount && (
+                <TrophyPrizeChip
+                  className="mt-0.5"
+                  prize={getOwnMilestonePrize(
+                    definition,
+                    milestone,
+                    rewarded,
+                    prizeAccount
+                  )}
+                />
+              )}
             </div>
             {next ? (
-              <Link
-                href="/home"
-                className={buttonClass('sm', 'indigo')}
-                onClick={() =>
-                  track('trophies find a market clicked', {
-                    source: 'next trophy',
-                  })
-                }
-              >
-                Find a market
-              </Link>
+              <TrophyCtaButton
+                definition={definition}
+                source="next trophy"
+                onFollowTopics={() => setTopicsOpen(true)}
+              />
             ) : (
               <Button
                 size="sm"
@@ -83,11 +148,9 @@ export function TrophyOnboardingSection(props: {
                 Claim
               </Button>
             )}
-            {next && (
+            {next && hint && (
               <div className="w-full">
-                <p className="text-ink-600 text-sm">
-                  {getOnboardingHint(next)}
-                </p>
+                <p className="text-ink-600 text-sm">{hint.text}</p>
                 <progress
                   aria-label={`${milestone.name} progress`}
                   value={next.value}
@@ -99,28 +162,35 @@ export function TrophyOnboardingSection(props: {
           </li>
         ))}
       </ul>
+      {topicsOpen && (
+        <FollowTopicsModal
+          userId={userId}
+          open={topicsOpen}
+          setOpen={setTopicsOpen}
+        />
+      )}
     </section>
   )
 }
 
-function getOnboardingHint(
-  next: NonNullable<ReturnType<typeof getNextOnboardingMilestone>>
-) {
-  const remaining = next.milestone.threshold - next.value
-  const minimum = `${formatMoney(STARTER_MIN_TRADE_AMOUNT)} or more`
-  if (next.definition.statKey === 'starterDays') {
-    return remaining === 1
-      ? `Trade ${minimum} on another day`
-      : `Trade ${minimum} on ${remaining} more days`
-  }
-  if (next.definition.statKey === 'starterMarkets') {
-    return remaining === 1
-      ? `Trade ${minimum} in one more market`
-      : `Trade ${minimum} in ${remaining} more markets`
-  }
-  return next.milestone.threshold === 1
-    ? `Make a trade of ${minimum}`
-    : `Make ${remaining} more ${
-        remaining === 1 ? 'trade' : 'trades'
-      } of ${minimum}, one per market per day`
+// Small on purpose: for skipping one you can't or won't do, not for browsing.
+function SkipButton(props: {
+  label: string
+  disabled: boolean
+  onClick: () => void
+  children: React.ReactNode
+}) {
+  const { label, disabled, onClick, children } = props
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      title={label}
+      disabled={disabled}
+      onClick={onClick}
+      className="text-ink-400 hover:text-ink-700 rounded p-1 transition-colors disabled:pointer-events-none disabled:opacity-30"
+    >
+      {children}
+    </button>
+  )
 }

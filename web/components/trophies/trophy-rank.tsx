@@ -7,6 +7,7 @@ import {
   formatTrophyValue,
   getTrophyRankTitle,
   getNetWorthStatus,
+  getRankMilestone,
 } from 'common/trophies'
 
 const rankRing = (tier: TrophyRankTier) =>
@@ -15,7 +16,7 @@ const rankRing = (tier: TrophyRankTier) =>
     : 'ring-amber-500 dark:ring-amber-400'
 
 export function formatRankValue(def: TrophyDefinition, value: number) {
-  return (def.id === 'net-worth' ? 'M' : '') + formatTrophyValue(def, value)
+  return (def.unit === 'mana' ? 'M' : '') + formatTrophyValue(def, value)
 }
 
 // Everything the chip means is in its text; the trophies page explains ranks.
@@ -28,11 +29,12 @@ export function TrophyRankChip(props: {
   netWorthStatus?: ReturnType<typeof getNetWorthStatus>
 }) {
   const { definition, tier, rank, value, hideScore } = props
-  const title = getTrophyRankTitle(definition, tier)
+  const title = getTrophyRankTitle(definition, tier, value)
   const score = formatRankValue(definition, value)
   const status = props.netWorthStatus
+  // Net Worth can drop below the tier the nightly score reached.
   const currentLabel =
-    status && status.current?.tier !== 'prismatic'
+    status && status.current?.id !== getRankMilestone(definition, value).id
       ? ` · Now: ${status.current?.name ?? 'below Minnow'}`
       : ''
   const bestLabel = status?.previousBest

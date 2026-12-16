@@ -209,15 +209,18 @@ function UserProfile(props: {
     }
   }, [user.isBannedFromPosting, user.userDeleted, currentUser, user.id])
 
-  // "Pin to profile" in the Trophies tab opens the picker in ProfileShowcase,
-  // which is only mounted while the header is expanded. Once it mounts, it
-  // takes the waiting request itself.
+  // Pinned trophies show even while the header is collapsed, except on a
+  // banned or deleted account, where they wait for the header to expand.
+  const alwaysShowShowcase = !user.isBannedFromPosting && !user.userDeleted
+  // "Pin to profile" in the Trophies tab opens the picker in ProfileShowcase.
+  // If the showcase is hidden, expand the header; once it mounts, it takes
+  // the waiting request itself.
   useEffect(() => {
-    if (!isCurrentUser) return
+    if (!isCurrentUser || alwaysShowShowcase) return
     const handler = () => setExpandProfileInfo(true)
     window.addEventListener(OPEN_SHOWCASE_PICKER_EVENT, handler)
     return () => window.removeEventListener(OPEN_SHOWCASE_PICKER_EVENT, handler)
-  }, [isCurrentUser])
+  }, [isCurrentUser, alwaysShowShowcase])
   const [showConfetti, setShowConfetti] = useState(false)
   const [followsYou, setFollowsYou] = useState(false)
   const { bans: userBans } = useUserBans(user.id)
@@ -413,9 +416,15 @@ function UserProfile(props: {
             This account has been deleted. Only mods can see this profile.
           </Row>
         )}
+        {(alwaysShowShowcase || expandProfileInfo) && (
+          <ProfileShowcase
+            userId={user.id}
+            isOwnProfile={!!isCurrentUser}
+            className="mx-4 mt-1"
+          />
+        )}
         {expandProfileInfo && (
-          <Col className={'mx-4 mt-1 gap-2'}>
-            <ProfileShowcase userId={user.id} isOwnProfile={!!isCurrentUser} />
+          <Col className={'mx-4 mt-2 gap-2'}>
             <ProfilePublicStats user={user} currentUser={currentUser} />
             {user.bio && (
               <div className="sm:text-md mt-1 text-sm">
