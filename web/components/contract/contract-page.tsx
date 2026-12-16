@@ -2,7 +2,7 @@ import { StarIcon, XIcon } from '@heroicons/react/solid'
 import { useContractBets } from 'client-common/hooks/use-bets'
 import { getMultiBetPointsFromBets } from 'client-common/lib/choice'
 import clsx from 'clsx'
-import { Answer } from 'common/answer'
+import { Answer, getShouldAnswersSumToOne } from 'common/answer'
 import { hasAllAnswersForCopy } from 'common/answer-probs'
 import { Bet } from 'common/bet'
 import {
@@ -422,7 +422,7 @@ export function ContractPageContent(props: ContractParams) {
                       ? answerFormat(
                           liveContract.outcomeType,
                           liveContract.answers.length,
-                          liveContract.shouldAnswersSumToOne
+                          getShouldAnswersSumToOne(liveContract)
                         )?.tip
                       : undefined
                   }

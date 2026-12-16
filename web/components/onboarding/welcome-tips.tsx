@@ -214,6 +214,15 @@ export default function WelcomeTips({ replay = false }: { replay?: boolean }) {
     // Following the pointer is as good as pressing Got it. Never intercept
     // the user's click or prevent the target's own action.
     const dismiss = () => setActive(undefined)
+    const follow = () => {
+      if (active.tip === 'linked' || active.tip === 'independent') {
+        // Keep the guide marker until this click has passed through the badge.
+        // Otherwise closing the guide can reopen the same text as a tooltip.
+        window.setTimeout(() => {
+          setActive((current) => (current === active ? undefined : current))
+        }, 0)
+      } else dismiss()
+    }
     const escape = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !anchor.closest('[role="dialog"]')) dismiss()
     }
@@ -226,13 +235,13 @@ export default function WelcomeTips({ replay = false }: { replay?: boolean }) {
       })
     if (price && observer)
       observer.observe(price, { attributeFilter: ['data-welcome-chance'] })
-    anchor.addEventListener('click', dismiss, true)
+    anchor.addEventListener('click', follow, true)
     document.addEventListener('keydown', escape)
     return () => {
       observer?.disconnect()
       anchor.classList.remove(styles.target)
       delete anchor.dataset.welcomeActive
-      anchor.removeEventListener('click', dismiss, true)
+      anchor.removeEventListener('click', follow, true)
       document.removeEventListener('keydown', escape)
     }
   }, [active, stopped])
@@ -336,10 +345,10 @@ export default function WelcomeTips({ replay = false }: { replay?: boolean }) {
                 anchor.scrollIntoView({ block: 'center', inline: 'nearest' })
             }
             if (replay) tipsReplay(owner)?.shown.push(tip)
-            if (!replay) track('welcome tip shown', { tip })
             // A user may already have read this tip by tapping its badge
             // before the claim returned. Keep the claim without repeating it.
             if (!anchor.hasAttribute('data-welcome-read')) {
+              if (!replay) track('welcome tip shown', { tip })
               setActive({ tip, anchor })
               // Keep the guard until React commits the active tip.
               return
