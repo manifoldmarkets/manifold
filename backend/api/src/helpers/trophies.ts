@@ -40,9 +40,8 @@ export async function getTrophyClaims(
   return (await readTrophyClaims(pg, userId)).claims
 }
 
-// Stored claims are the account's own doing. Automatic ones are the Account
-// Age milestones an older account reached before launch: no evidence of a
-// private stat, and paid nothing.
+// Stored claims include public milestones held at launch. Automatic claims
+// are the Account Age anniversaries an older account reached before launch.
 export async function readTrophyClaims(
   pg: SupabaseDirectClient,
   userId: string
@@ -108,7 +107,7 @@ export async function getRewardedMilestones(
 }
 
 // The marker commits with the historical claims and zero-prize rows, so a
-// request that sees it can safely offer all the remaining starter prizes.
+// request that sees it can safely offer the remaining prizes on these ladders.
 export async function getStarterTrophyAccess(
   pg: SupabaseDirectClient,
   userId: string
