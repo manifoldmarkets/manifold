@@ -451,17 +451,22 @@ describe('the launch backfill source', () => {
     await db.exec(`
       alter table user_contract_views enable row level security;
       create policy own_rows on user_contract_views for select using (false);
+      create table leagues (user_id text);
+      create table leagues_season_end_times (season int);
+      alter table leagues enable row level security;
+      alter table leagues_season_end_times enable row level security;
       create role copy_reader;
       grant select on all tables in schema public to copy_reader;
       set role copy_reader;
     `)
     try {
       await expect(assertStarterStatsReadable(source)).rejects.toThrow(
-        /Row security hides rows of user_contract_views/
+        /Row security hides rows of user_contract_views, leagues, leagues_season_end_times/
       )
     } finally {
       await db.exec(`
         reset role;
+        drop table leagues, leagues_season_end_times;
         drop policy own_rows on user_contract_views;
         alter table user_contract_views disable row level security;
       `)

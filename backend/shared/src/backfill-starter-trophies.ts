@@ -5,19 +5,20 @@ import {
   TROPHY_DEFINITIONS,
   TrophyMilestoneRef,
   getClaimableMilestones,
-  isStarterTrophy,
+  requiresTrophyBackfill,
   starterTrophiesLaunched,
 } from 'common/trophies'
-import { getStarterStats } from 'shared/starter-trophy-stats'
+import { getLaunchTrophyStats } from 'shared/starter-trophy-stats'
 import { SupabaseDirectClient } from 'shared/supabase/init'
 
-const starterDefinitions = TROPHY_DEFINITIONS.filter(
+const backfillDefinitions = TROPHY_DEFINITIONS.filter(
   (def) =>
-    isStarterTrophy(def) && !ALWAYS_EARNABLE_STARTER_TROPHY_IDS.includes(def.id)
+    requiresTrophyBackfill(def) &&
+    !ALWAYS_EARNABLE_STARTER_TROPHY_IDS.includes(def.id)
 )
 
-// A launch snapshot preserves order fills, follows and push settings even
-// on a resumed run. With --live we see them at this account's turn.
+// A launch copy preserves progress across retries. With --live we see
+// progress at this account's turn.
 export async function backfillStarterTrophies(
   pg: SupabaseDirectClient,
   userId: string,
@@ -26,7 +27,7 @@ export async function backfillStarterTrophies(
 ): Promise<TrophyMilestoneRef[] | null> {
   const start = STARTER_TROPHIES_START_TIME
   if (start === null || !starterTrophiesLaunched())
-    throw new Error('Getting Started trophies have not launched yet.')
+    throw new Error('Trophies have not launched yet.')
   const launchTime = new Date(start)
   return pg.tx(async (tx) => {
     const user = await tx.oneOrNone(
@@ -44,8 +45,8 @@ export async function backfillStarterTrophies(
 
     // A signup can have a pre-launch created_time but commit just after the
     // snapshot. Its empty history should open claims just like any other.
-    const stats = await getStarterStats(launchSnapshot, userId, launchTime)
-    const reached = getClaimableMilestones(stats, [], starterDefinitions).map(
+    const stats = await getLaunchTrophyStats(launchSnapshot, userId, launchTime)
+    const reached = getClaimableMilestones(stats, [], backfillDefinitions).map(
       ({ definition, milestone }) => ({
         trophy_id: definition.id,
         milestone_id: milestone.id,
@@ -55,7 +56,7 @@ export async function backfillStarterTrophies(
     // Record only the zero receipt for those steps.
     const claimed = reached.filter(
       (r) =>
-        !starterDefinitions.some(
+        !backfillDefinitions.some(
           (d) =>
             d.id === r.trophy_id &&
             HIDDEN_STARTER_STAT_KEYS.some((key) => key === d.statKey)

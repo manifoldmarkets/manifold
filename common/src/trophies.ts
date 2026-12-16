@@ -8,10 +8,11 @@
 // the authority on what can be claimed (claim-trophy recomputes the stat); the
 // helpers here are shared so the web shows the same answer.
 //
-// The launch backfill records zero prizes for starter milestones already
-// reached, except for ALWAYS_EARNABLE_STARTER_TROPHY_IDS. Later steps pay
-// their usual prizes. Older accounts automatically hold the Account Age
-// milestones reached before launch for no prize (getAutomaticClaims).
+// For older accounts the launch backfill records zero prizes for milestones
+// already reached on PRELAUNCH_HELD_LADDER_IDS and Getting Started (except
+// ALWAYS_EARNABLE_STARTER_TROPHY_IDS). Account Age milestones reached before
+// launch are held automatically for no prize (getAutomaticClaims). Later
+// milestones on all of these ladders pay their usual prizes.
 
 import { groupBy, sortBy, sumBy, uniqBy } from 'lodash'
 import { ENV } from 'common/envs/constants'
@@ -172,6 +173,13 @@ export const ALWAYS_EARNABLE_STARTER_TROPHY_IDS: readonly string[] = [
   'starter-membership',
   // A live backfill can already see friends who joined after launch.
   'starter-referrals',
+]
+
+// The old streak bonuses and league prizes already rewarded this progress.
+export const PRELAUNCH_HELD_LADDER_IDS: readonly string[] = [
+  'prediction-streak',
+  'leagues',
+  'best-season',
 ]
 
 // This launch also switches the automatic push bonus to Stay in the Loop.
@@ -909,13 +917,23 @@ export function formatLeagueRemaining(current: number, target: number) {
 export const isStarterTrophy = (def: TrophyDefinition) =>
   def.category === 'starter'
 
-/** Starter progress is available once the launch backfill has cleared the account. */
+export const requiresTrophyBackfill = (def: TrophyDefinition) =>
+  isStarterTrophy(def) || PRELAUNCH_HELD_LADDER_IDS.includes(def.id)
+
+/**
+ * No claims or prize previews until the launch backfill has recorded what an
+ * older account already held. Visitors pass laddersReady: they see only
+ * claimed milestones, and they don't get the starter stats.
+ */
 export function getTrophyDefinitionsFor(
-  starterReady: boolean
+  starterReady: boolean,
+  laddersReady: boolean = starterReady
 ): TrophyDefinition[] {
-  return starterReady
-    ? TROPHY_DEFINITIONS
-    : TROPHY_DEFINITIONS.filter((d) => !isStarterTrophy(d))
+  return TROPHY_DEFINITIONS.filter(
+    (d) =>
+      (starterReady || !isStarterTrophy(d)) &&
+      (laddersReady || !PRELAUNCH_HELD_LADDER_IDS.includes(d.id))
+  )
 }
 
 /**

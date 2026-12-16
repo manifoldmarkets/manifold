@@ -7,6 +7,11 @@ import {
   getStarterStatCap,
 } from 'common/trophies'
 import { EPSILON } from 'common/util/math'
+import {
+  STREAK_AND_LEAGUE_STATS_QUERY,
+  StreakAndLeagueStatsRow,
+  getStreakAndLeagueStats,
+} from 'shared/streak-and-league-stats'
 import { SupabaseDirectClient } from 'shared/supabase/init'
 import { TROPHY_PERSON_FILTER_AS_OF } from 'shared/supabase/trophy-eligibility'
 
@@ -211,7 +216,7 @@ const STARTER_ACCOUNT_STATS_QUERY = `
     )::int as referrals,
     (${PAID_MONTHS_QUERY}) as paid_months`
 
-// Every table the starter stats read.
+// Every table the launch backfill reads, including streak and league stats.
 export const STARTER_STATS_TABLES = [
   'contract_bets',
   'contracts',
@@ -223,6 +228,8 @@ export const STARTER_STATS_TABLES = [
   'txns',
   'users',
   'user_bans',
+  'leagues',
+  'leagues_season_end_times',
 ] as const
 
 // The launch backfill marks an account done whatever the stats say, so a
@@ -265,39 +272,72 @@ export async function getPaidMembershipMonths(
   return toCount(paid_months)
 }
 
-// Counts for the "Getting started" trophies (see STARTER_STAT_KEYS). Runs on
-// profile views, claims and the launch backfill.
-export async function getStarterStats(
-  pg: Pick<SupabaseDirectClient, 'one'>,
-  userId: string,
-  // A launch snapshot keeps the rows as they were, but its database clock still advances.
-  asOf: Date | null = null
-): Promise<StarterStats> {
-  const bets = await pg.one<StarterBetStatsRow>(STARTER_BET_STATS_QUERY, {
+type StatsSource = Pick<SupabaseDirectClient, 'one'>
+
+const getStarterBetStats = (pg: StatsSource, userId: string) =>
+  pg.one<StarterBetStatsRow>(STARTER_BET_STATS_QUERY, {
     userId,
     rowLimit: STARTER_STATS_ROW_LIMIT,
     betLimit: STARTER_STATS_BET_LIMIT,
     minAmount: STARTER_MIN_TRADE_AMOUNT,
   })
+
+const accountParams = (userId: string, asOf: Date | null) => ({
+  userId,
+  asOf,
+  launchTime:
+    STARTER_TROPHIES_START_TIME === null
+      ? null
+      : new Date(STARTER_TROPHIES_START_TIME),
+  epsilon: EPSILON,
+  bannedTradingIds: BANNED_TRADING_USER_IDS,
+  minQuestionTraders: STARTER_QUESTION_MIN_TRADERS,
+  maxViews: getStarterStatCap('starterViews'),
+  maxWins: getStarterStatCap('starterWins'),
+  maxTopics: getStarterStatCap('topicsFollowed'),
+  maxPopularMarkets: getStarterStatCap('starterPopularMarkets'),
+  maxReferrals: getStarterStatCap('starterReferrals'),
+})
+
+// Live counts for Getting Started profile views and claims.
+export async function getStarterStats(
+  pg: StatsSource,
+  userId: string,
+  asOf: Date | null = null
+) {
+  const bets = await getStarterBetStats(pg, userId)
   const account = await pg.one<StarterAccountStatsRow>(
     STARTER_ACCOUNT_STATS_QUERY,
-    {
-      userId,
-      asOf,
-      launchTime:
-        STARTER_TROPHIES_START_TIME === null
-          ? null
-          : new Date(STARTER_TROPHIES_START_TIME),
-      epsilon: EPSILON,
-      bannedTradingIds: BANNED_TRADING_USER_IDS,
-      minQuestionTraders: STARTER_QUESTION_MIN_TRADERS,
-      maxViews: getStarterStatCap('starterViews'),
-      maxWins: getStarterStatCap('starterWins'),
-      maxTopics: getStarterStatCap('topicsFollowed'),
-      maxPopularMarkets: getStarterStatCap('starterPopularMarkets'),
-      maxReferrals: getStarterStatCap('starterReferrals'),
-    }
+    accountParams(userId, asOf)
   )
+  return toStarterStats(bets, account)
+}
+
+// Include the held ladders in the same round trip as the starter account
+// stats. Even on a launch copy the database clock advances, so pin asOf.
+export async function getLaunchTrophyStats(
+  pg: StatsSource,
+  userId: string,
+  launchTime: Date
+) {
+  const bets = await getStarterBetStats(pg, userId)
+  const account = await pg.one<
+    StarterAccountStatsRow & StreakAndLeagueStatsRow
+  >(
+    `select * from (${STARTER_ACCOUNT_STATS_QUERY}) starter
+     cross join (${STREAK_AND_LEAGUE_STATS_QUERY}) streak_and_leagues`,
+    accountParams(userId, launchTime)
+  )
+  return {
+    ...toStarterStats(bets, account),
+    ...getStreakAndLeagueStats(account),
+  }
+}
+
+function toStarterStats(
+  bets: StarterBetStatsRow,
+  account: StarterAccountStatsRow
+): StarterStats {
   return {
     starterTrades: toCount(bets.trades),
     starterMarkets: toCount(bets.markets),

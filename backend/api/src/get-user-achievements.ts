@@ -10,10 +10,14 @@ import { BANNED_TRADING_USER_IDS } from 'common/envs/constants'
 import {
   MARKET_CREATED_MIN_TRADERS,
   REFERRAL_MIN_TRADES,
-  getLeagueLevel,
 } from 'common/trophies'
 import { EPSILON } from 'common/util/math'
 import { HOUR_MS, MINUTE_MS } from 'common/util/time'
+import {
+  STREAK_AND_LEAGUE_STATS_QUERY,
+  StreakAndLeagueStatsRow,
+  getStreakAndLeagueStats,
+} from 'shared/streak-and-league-stats'
 import {
   TROPHY_FRESH_PORTFOLIO_FILTER,
   TROPHY_PERSON_FILTER,
@@ -67,17 +71,9 @@ export async function loadUserAchievements(
     ])
   ) as Record<RankKey, Rank>
 
-  const seasons = {
-    seasonsSilverOrHigher: Number(result?.seasons_silver_or_higher ?? 0),
-    seasonsGoldOrHigher: Number(result?.seasons_gold_or_higher ?? 0),
-    seasonsPlatinumOrHigher: Number(result?.seasons_platinum_or_higher ?? 0),
-    seasonsDiamondOrHigher: Number(result?.seasons_diamond_or_higher ?? 0),
-    seasonsMasters: Number(result?.seasons_masters ?? 0),
-  }
   return {
     userId,
-    ...seasons,
-    leagueLevel: getLeagueLevel(seasons),
+    ...getStreakAndLeagueStats(result),
     netWorth: Number(result?.net_worth ?? 0),
     peakNetWorth: Number(result?.peak_net_worth ?? 0),
     likedComments: Number(result?.liked_comments ?? 0),
@@ -90,9 +86,6 @@ export async function loadUserAchievements(
     totalReferrals: Number(result?.total_referrals ?? 0),
     totalReferredProfitMana: Number(result?.total_referred_profit_mana ?? 0),
     totalVolumeMana: Number(result?.total_volume_mana ?? 0),
-    largestLeagueSeasonEarnings: Number(
-      result?.largest_league_season_earnings ?? 0
-    ),
     numberOfComments: Number(result?.number_of_comments ?? 0),
     totalLiquidityCreatedMarkets: Number(
       result?.total_liquidity_created_markets ?? 0
@@ -108,12 +101,10 @@ export async function loadUserAchievements(
     largestUnprofitableTradeValue: Number(
       result?.largest_unprofitable_trade_value ?? 0
     ),
-    longestBettingStreak: Number(result?.longest_betting_streak ?? 0),
     streakFreezesUsed: Number(result?.streak_freezes_used ?? 0),
     modTicketsResolved: Number(result?.mod_tickets_resolved ?? 0),
     charityDonatedMana: Number(result?.charity_donated_mana ?? 0),
     charityGiveawayMana: Number(result?.charity_giveaway_mana ?? 0),
-    bestSeasonEarnings: Number(result?.best_season_earnings ?? 0),
     ranks,
   }
 }
@@ -181,23 +172,17 @@ const RANK_KEYS: RankKey[] = [
   'charityDonated',
 ]
 
-type StatsRow = {
+type StatsRow = StreakAndLeagueStatsRow & {
   net_worth: number | null
   peak_net_worth: number | null
   liked_comments: number | null
   markets_created_with_traders: number | null
   referred_traders: number | null
   resolved_profitable_markets: number | null
-  seasons_silver_or_higher: number | null
-  seasons_gold_or_higher: number | null
   creator_traders: number | null
   total_referrals: number | null
   total_referred_profit_mana: number | null
   total_volume_mana: number | null
-  seasons_platinum_or_higher: number | null
-  seasons_diamond_or_higher: number | null
-  seasons_masters: number | null
-  largest_league_season_earnings: number | null
   number_of_comments: number | null
   total_liquidity_created_markets: number | null
   total_markets_created: number | null
@@ -206,12 +191,10 @@ type StatsRow = {
   unprofitable_markets_count: number | null
   largest_profitable_trade_value: number | null
   largest_unprofitable_trade_value: number | null
-  longest_betting_streak: number | null
   streak_freezes_used: number | null
   mod_tickets_resolved: number | null
   charity_donated_mana: number | null
   charity_giveaway_mana: number | null
-  best_season_earnings: number | null
   ranks_json: Partial<Record<RankKey, number | null>> | null
 }
 
@@ -287,28 +270,7 @@ const STATS_QUERY = `with
       and ucm.answer_id is null
       and c.token = 'MANA'
   ),
-  -- From leagues directly: the user_league_info view ranks every cohort.
-  leagues_cte as (
-    select
-      count(*) filter (where division >= 2) as seasons_silver_or_higher,
-      count(*) filter (where division >= 3) as seasons_gold_or_higher,
-      count(*) filter (where division >= 4) as seasons_platinum_or_higher,
-      count(*) filter (where division >= 5) as seasons_diamond_or_higher,
-      count(*) filter (where division = 6) as seasons_masters,
-      max(mana_earned) as largest_league_season_earnings
-    from leagues
-    where user_id = $[userId]
-  ),
-  -- Best Season: finished seasons only, since a running season's earnings
-  -- move both ways until it ends. Whole mana, as in update-trophy-ranks.
-  best_season as (
-    select floor(coalesce(max(l.mana_earned), 0)) as best_season_earnings
-    from leagues l
-    join leagues_season_end_times e on e.season = l.season and e.status = 'complete'
-    where l.user_id = $[userId]
-      -- NaN sorts above every number, so max() would pick it.
-      and l.mana_earned > '-Infinity'::numeric and l.mana_earned < 'Infinity'::numeric
-  ),
+  streak_and_leagues as (${STREAK_AND_LEAGUE_STATS_QUERY}),
   comments as (
     select
       (select count(*) from contract_comments where user_id = $[userId]) +
@@ -353,24 +315,6 @@ const STATS_QUERY = `with
     select (whole + floor(10000 * extract(epoch from (today - previous))
       / extract(epoch from (following - previous))) / 10000) / 12 as account_age_years
     from anniversaries
-  ),
-  -- The longest of: any streak a bonus was paid for, the longest ended
-  -- streak (kept by reset-betting-streaks) and the current one. Accounts
-  -- that can't receive bonuses get no bonus txns.
-  longest_streak as (
-    select greatest(
-      coalesce(max((tx.data->'data'->>'currentBettingStreak')::int), 0),
-      coalesce((
-        select greatest(
-          coalesce((u.data->>'longestBettingStreak')::int, 0),
-          coalesce((u.data->>'currentBettingStreak')::int, 0)
-        )
-        from users u where u.id = $[userId]
-      ), 0)
-    ) as longest_betting_streak
-    from txns tx
-    where tx.to_id = $[userId]
-      and tx.category = 'BETTING_STREAK_BONUS'
   )
   select
     coalesce(portfolio.net_worth, 0) as net_worth,
@@ -380,16 +324,11 @@ const STATS_QUERY = `with
     created.markets_created_with_traders,
     referrals.referred_traders,
     metrics.resolved_profitable_markets,
-    leagues_cte.seasons_silver_or_higher,
-    leagues_cte.seasons_gold_or_higher,
+    streak_and_leagues.*,
     creators.creator_traders,
     referrals.total_referrals,
     referrals.total_referred_profit_mana,
     metrics.total_volume_mana,
-    leagues_cte.seasons_platinum_or_higher,
-    leagues_cte.seasons_diamond_or_higher,
-    leagues_cte.seasons_masters,
-    leagues_cte.largest_league_season_earnings,
     comments.number_of_comments,
     created.total_liquidity_created_markets,
     created.total_markets_created,
@@ -398,12 +337,10 @@ const STATS_QUERY = `with
     metrics.unprofitable_markets_count,
     metrics.largest_profitable_trade_value,
     metrics.largest_unprofitable_trade_value,
-    longest_streak.longest_betting_streak,
     creators.streak_freezes_used,
     mod_tickets.mod_tickets_resolved,
     charity.charity_donated_mana,
     giveaway.charity_giveaway_mana,
-    best_season.best_season_earnings,
     json_build_object(
       'creatorTraders', (select creator_traders_rank from mv_ach_creator_traders where user_id = $[userId]),
       'totalReferrals', (select total_referrals_rank from mv_ach_referrals where user_id = $[userId]),
@@ -437,9 +374,7 @@ const STATS_QUERY = `with
   left join mod_tickets on true
   left join charity on true
   left join giveaway on true
-  left join leagues_cte on true
-  left join best_season on true
+  cross join streak_and_leagues
   left join comments on true
   left join created on true
-  left join account_age on true
-  left join longest_streak on true`
+  left join account_age on true`

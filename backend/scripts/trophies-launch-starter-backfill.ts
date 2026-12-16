@@ -2,6 +2,7 @@ import { chunk } from 'lodash'
 
 import { ENV } from 'common/envs/constants'
 import {
+  PRELAUNCH_HELD_LADDER_IDS,
   STARTER_TROPHIES_START_TIME,
   starterTrophiesLaunched,
 } from 'common/trophies'
@@ -19,10 +20,10 @@ runScript(async ({ pg }) => {
     )
   const start = STARTER_TROPHIES_START_TIME
   if (start === null || !starterTrophiesLaunched())
-    throw new Error('Getting Started trophies have not launched yet.')
-  // A copy of the database at launch keeps the boundary exact. --live reads
-  // live stats instead. Member and Bring a Friend are always skipped. For
-  // other steps, progress between launch and the account's turn counts as
+    throw new Error('Trophies have not launched yet.')
+  // Read starter, streak and league stats from the same launch copy or
+  // live database. Member and Bring a Friend are always skipped. For
+  // other steps with --live, progress up to the account's turn counts as
   // done before launch. Mutable stats such as follows can change too.
   // Recently active accounts go first to keep this window short.
   const connectionString = process.env.TROPHY_STARTER_LAUNCH_DATABASE_URL
@@ -43,7 +44,9 @@ runScript(async ({ pg }) => {
   let cursor: string | null = null
   let accounts = 0
   let milestones = 0
-  const byTrophy: Record<string, number> = {}
+  const byTrophy: Record<string, number> = Object.fromEntries(
+    PRELAUNCH_HELD_LADDER_IDS.map((id) => [id, 0])
+  )
   try {
     if (snapshot) {
       // A copy from after launch, or long before it (a stale backup, or
