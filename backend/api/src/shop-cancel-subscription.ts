@@ -14,12 +14,7 @@ export const shopCancelSubscription: APIHandler<
   const userId = auth.uid
   const entitlements = await runTransactionWithRetries(async (tx) => {
     const active = await getActiveMembershipGrant(tx, userId)
-    if (active) {
-      if (!active.pausedPaid)
-        throw new APIError(
-          404,
-          'You have free days and no paid membership to cancel.'
-        )
+    if (active?.pausedPaid) {
       if (active.pausedPaid.autoRenew)
         await tx.one(
           `update membership_grants set paused_paid = jsonb_set(paused_paid, '{autoRenew}', 'false')
@@ -38,7 +33,12 @@ export const shopCancelSubscription: APIHandler<
       if (!cancelled.length) {
         const activePaid = await getActiveSupporterEntitlements(tx, userId)
         if (!activePaid.some((row) => row.metadata?.membershipGrantId == null))
-          throw new APIError(404, 'No active membership subscription found')
+          throw new APIError(
+            404,
+            active
+              ? 'You have free days and no paid membership to cancel.'
+              : 'No active membership subscription found'
+          )
       }
     }
     return getUserEntitlements(tx, userId)

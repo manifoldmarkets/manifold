@@ -16,6 +16,22 @@ import { log } from 'shared/monitoring/log'
 import type { SupabaseTransaction } from 'shared/supabase/init'
 import { runTransactionWithRetries } from 'shared/transact-with-retries'
 
+export function checkMembershipQuote(
+  quote: { price: number; lostCredit: number },
+  expectedPrice?: number,
+  expectedLostCredit?: number
+) {
+  if (
+    (expectedPrice !== undefined && quote.price !== expectedPrice) ||
+    (expectedLostCredit !== undefined && quote.lostCredit > expectedLostCredit)
+  )
+    throw new APIError(
+      409,
+      'Your membership price or credit changed. Please confirm again.',
+      quote
+    )
+}
+
 export function checkPriceCeiling(
   price: number,
   ceiling?: number,
@@ -44,6 +60,10 @@ export async function runShopCheckout<T>(
   const settleCheckout = async (tx: SupabaseTransaction) => {
     const now = await readDbNowMs(tx)
     const transition = await advanceGrants(tx, userId, now, {
+      // Re-bank only unserved free time before pricing. A refusal rolls this
+      // back together with the order, paid row and any restarted upgrade.
+      mode: isMembershipPurchase ? 'end-active' : 'advance',
+      forMembershipPurchase: isMembershipPurchase,
       allowRowMismatch: !isMembershipPurchase,
       deferExpiryNotices: true,
     })
@@ -51,10 +71,12 @@ export async function runShopCheckout<T>(
     try {
       outcome = { result: await tx.tx((savepoint) => purchase(savepoint, now)) }
     } catch (error) {
-      // The savepoint discarded the purchase. Keep a grant change on refusal.
+      // Only unrelated shop purchases can commit a natural grant transition
+      // independently of a refused order.
       if (
+        isMembershipPurchase ||
         !(error instanceof APIError) ||
-        !(transition.started || transition.ended)
+        !(transition.started || transition.ended || transition.extended)
       )
         throw error
       outcome = { error }
@@ -81,7 +103,13 @@ export async function runShopCheckout<T>(
         grantRetryOptions
       )
       // Publish absolute state before another checkout can acquire this queue slot.
-      broadcastGrantTransition(userId, committed.transition)
+      // Only publish the final entitlement, never an intermediate free/paid swap.
+      broadcastGrantTransition(
+        userId,
+        isMembershipPurchase && 'result' in committed.outcome
+          ? { ...committed.transition, entitlements: null }
+          : committed.transition
+      )
       if ('result' in committed.outcome) {
         try {
           publisher.broadcast(committed.outcome.result)

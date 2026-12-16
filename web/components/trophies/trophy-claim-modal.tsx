@@ -3,8 +3,10 @@ import { useEffect, useState } from 'react'
 
 import {
   TrophyClaimPrize,
+  TrophyPrizeAccount,
   TrophyMembershipOutcome,
   TrophyMilestone,
+  collectsTrophyPrizes,
   formatMembershipResult,
   getMilestone,
   getTrophyDefinition,
@@ -17,18 +19,22 @@ import { FullscreenConfetti } from 'web/components/widgets/fullscreen-confetti'
 import { useUser } from 'web/hooks/use-user'
 import { ShowcaseBadge, getTrophyShowcaseBadge } from './profile-showcase'
 import { TrophyBadgeImage } from './trophy-badge-image'
-import { formatTrophyMana, getPrizeNotes } from './trophy-prize-chip'
+import {
+  PausedTrophyPrize,
+  TROPHY_REWARDS_PAUSED,
+  formatTrophyMana,
+  getPrizeNotes,
+} from './trophy-prize-chip'
 import { TROPHY_TIER_STYLES } from './trophy-styles'
 
 export function TrophyClaimModal(props: {
   dialog: TrophyDialog
-  // Whether the account's standing lets it collect prizes.
-  showPrizes: boolean
+  prizeAccount?: TrophyPrizeAccount
   onClose: () => void
   onExplain: (trophyId: string) => void
   onPin: (trophyId: string) => void
 }) {
-  const { dialog, showPrizes, onClose, onExplain, onPin } = props
+  const { dialog, prizeAccount, onClose, onExplain, onPin } = props
   const firstClaim = dialog.step === 'celebration' && dialog.first
   const onContinue = firstClaim ? () => onExplain(dialog.trophyId) : onClose
   return (
@@ -62,7 +68,11 @@ export function TrophyClaimModal(props: {
               <p className="text-ink-600 text-sm">and {dialog.more} more</p>
             )}
           </div>
-          <ClaimPrizeList prize={dialog.prize} />
+          {dialog.prizePaused ? (
+            <PausedTrophyPrize />
+          ) : (
+            <ClaimPrizeList prize={dialog.prize} />
+          )}
           <div className="mt-2 flex flex-wrap justify-center gap-2">
             {!dialog.first && (
               <Button
@@ -79,7 +89,7 @@ export function TrophyClaimModal(props: {
           </div>
         </div>
       ) : (
-        <TrophyExplainer showPrizes={showPrizes} onClose={onClose} />
+        <TrophyExplainer prizeAccount={prizeAccount} onClose={onClose} />
       )}
     </Modal>
   )
@@ -90,6 +100,7 @@ export function TrophyClaimModal(props: {
 const ADDED_OUTCOMES: TrophyMembershipOutcome[] = [
   'started',
   'banked',
+  'applied',
   'pending',
 ]
 
@@ -113,15 +124,21 @@ function ClaimPrizeList(props: { prize: TrophyClaimPrize }) {
   const notes = getPrizeNotes(
     freezes,
     membership
-      .filter((result) => ADDED_OUTCOMES.includes(result.outcome))
+      .filter(
+        (result) =>
+          ADDED_OUTCOMES.includes(result.outcome) &&
+          (!result.benefit ||
+            result.benefit.kind === 'free' ||
+            result.benefit.kind === 'upgrade')
+      )
       .map((result) => result.tier)
   )
   return (
     <>
       <ul className="flex flex-col items-center gap-1.5">
-        {lines.map(({ text, muted }) => (
+        {lines.map(({ text, muted }, index) => (
           <li
-            key={text}
+            key={`${index}-${text}`}
             className={clsx(
               'rounded-xl px-3 py-1 text-sm',
               muted
@@ -144,19 +161,24 @@ function ClaimPrizeList(props: { prize: TrophyClaimPrize }) {
   )
 }
 
-function TrophyExplainer(props: { showPrizes: boolean; onClose: () => void }) {
-  const { showPrizes, onClose } = props
+function TrophyExplainer(props: {
+  prizeAccount?: TrophyPrizeAccount
+  onClose: () => void
+}) {
+  const { prizeAccount, onClose } = props
   return (
     <div className="flex flex-col gap-3 [text-wrap:pretty]">
       <ExplainerBadges />
       <h2 className="text-xl font-bold">How trophies work</h2>
       <p>You earn trophies by doing things on Manifold.</p>
       <p>Click on any trophy for help.</p>
-      {showPrizes && (
+      {collectsTrophyPrizes(prizeAccount) ? (
         <p>
           Claim one to get its reward: mana, streak freezes or free membership
           days.
         </p>
+      ) : (
+        prizeAccount && <p className="text-ink-500">{TROPHY_REWARDS_PAUSED}</p>
       )}
       <p>Pin your favourites to your profile:</p>
       <ExampleProfile />
@@ -273,6 +295,8 @@ export type TrophyDialog =
       milestone: TrophyMilestone
       more: number
       prize: TrophyClaimPrize
+      // Snapshot at claim time. A later standing change doesn't alter the receipt.
+      prizePaused: boolean
       first: boolean
       // Collecting the prize of a milestone claimed earlier: nothing new is
       // unlocked.

@@ -19,9 +19,12 @@ import {
 } from 'common/trophies'
 import { useClaimableTrophies } from 'web/hooks/use-claimable-trophies'
 import { useIsPageVisible } from 'web/hooks/use-page-visible'
-import { useTrophyPrizeAccount } from 'web/hooks/use-trophy-prize-account'
+import {
+  TrophyPrizeContext,
+  useTrophyPrizeSnapshot,
+} from 'web/hooks/use-trophy-prize-account'
 import { refreshUserTrophies } from 'web/hooks/use-user-trophies'
-import { formatPrizeText } from './trophy-prize-chip'
+import { describePrize } from './trophy-prize-chip'
 
 const NAV_FRESH_MS = 5 * 60_000
 const BET_REFRESH_MS = 30_000
@@ -51,7 +54,8 @@ export function TrophyNudgeProvider(props: { children: ReactNode }) {
       })
     : []
   const hasStarterStats = starterLeft.length > 0
-  const prizeAccount = useTrophyPrizeAccount()
+  const snapshot = useTrophyPrizeSnapshot()
+  const { account: prizeAccount, requestGrants, error: grantError } = snapshot
   const visible = useIsPageVisible()
   const { asPath } = useRouter()
   const [toastsQueued, setToastsQueued] = useState(0)
@@ -140,6 +144,26 @@ export function TrophyNudgeProvider(props: { children: ReactNode }) {
       seen
     )
     if (!newKeys.length) return
+    // Don't consume the toast while the grant view is loading. A failed
+    // read still allows the unlock and any non-membership prizes to show.
+    const prizes = milestones.map(
+      ({ definition, milestone }) =>
+        prizeAccount &&
+        getTrophyClaimPrize(
+          definition,
+          milestone,
+          trophies.rewarded,
+          prizeAccount
+        )
+    )
+    if (
+      prizeAccount?.grantsLoading &&
+      !grantError &&
+      prizes.some((p) => p?.membership.length)
+    ) {
+      requestGrants()
+      return
+    }
     for (const key of newKeys) seen.add(key)
     try {
       localStorage.setItem(storageKey, JSON.stringify([...stored, ...newKeys]))
@@ -148,17 +172,9 @@ export function TrophyNudgeProvider(props: { children: ReactNode }) {
     }
 
     const messages: string[] = []
-    for (const { definition, milestone } of milestones) {
-      const prize = prizeAccount
-        ? formatPrizeText(
-            getTrophyClaimPrize(
-              definition,
-              milestone,
-              trophies.rewarded,
-              prizeAccount
-            )
-          )
-        : []
+    for (const [index, { milestone }] of milestones.entries()) {
+      const total = prizes[index]
+      const prize = total ? describePrize(total, prizeAccount).parts : []
       const claim = prize.length ? `claim ${prize.join(' + ')}` : 'claim trophy'
       messages.push(
         `${milestone.emoji} Trophy unlocked: ${milestone.name} · ${claim}`
@@ -173,7 +189,17 @@ export function TrophyNudgeProvider(props: { children: ReactNode }) {
     }
     session.pendingToasts = [...(session.pendingToasts ?? []), ...messages]
     setToastsQueued((n) => n + 1)
-  }, [userId, username, trophies, achievements, ready, prizeAccount, visible])
+  }, [
+    userId,
+    username,
+    trophies,
+    achievements,
+    ready,
+    prizeAccount,
+    visible,
+    requestGrants,
+    grantError,
+  ])
 
   // Show queued toasts once no modal has been open for MODAL_SETTLE_MS. The
   // queue lives in the session, so a page change keeps it.
@@ -198,9 +224,11 @@ export function TrophyNudgeProvider(props: { children: ReactNode }) {
   }, [userId, username, toastsQueued])
 
   return (
-    <TrophyCountContext.Provider value={ready.length}>
-      {props.children}
-    </TrophyCountContext.Provider>
+    <TrophyPrizeContext.Provider value={snapshot}>
+      <TrophyCountContext.Provider value={ready.length}>
+        {props.children}
+      </TrophyCountContext.Provider>
+    </TrophyPrizeContext.Provider>
   )
 }
 

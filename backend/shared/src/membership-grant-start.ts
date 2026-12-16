@@ -1,18 +1,22 @@
 import {
   GrantSupporterRow,
-  PausedPaid,
+  MembershipGrant,
+  planMembershipBenefit,
+  orderedBankedGrants,
+  paidMembershipTier,
   planGrantStart,
 } from 'common/membership-grants'
-import { getSupporterRow } from './supabase/entitlements'
+import { getSupporterRows } from './supabase/entitlements'
 import { heldGrants } from './supabase/membership-grants'
 import { SupabaseTransaction } from './supabase/init'
 import {
   TransitionExpiryNotice,
+  writeUpgradeNotice,
   writeTransitionExpiryNotice,
 } from './membership-expiry-notice'
 import { canStartMembershipGrant } from './membership-grant-config'
 
-async function writeSupporterRow(
+export async function writeSupporterRow(
   tx: SupabaseTransaction,
   userId: string,
   previous: GrantSupporterRow | null,
@@ -51,32 +55,49 @@ async function writeSupporterRow(
   }
 }
 
-// A Stripe rail must defer the next invoice for each grant (e.g. extend trial_end
-// with proration_behavior: 'none'), keep Stripe IDs in private paused_paid, and sync
-// on resume. Use idempotent post-commit work for remote calls. A webhook must
-// update paused_paid while a grant owns the row, including during chained grants.
-type Swap = {
-  previous: GrantSupporterRow | null
-  next: GrantSupporterRow | null
-  paid: PausedPaid | null
+// The caller locks the supporter row and held grants, and checks the switch.
+// Keep timestamp arithmetic in Postgres so the original microseconds survive.
+// Only a banked receipt can feed the update. A missing row aborts the transaction.
+export async function extendPaidMembership(
+  tx: SupabaseTransaction,
+  userId: string,
+  row: GrantSupporterRow | null,
+  grants: MembershipGrant[],
   now: number
-}
-export interface MembershipBillingRail {
-  pause(
-    tx: SupabaseTransaction,
-    userId: string,
-    swap: Swap
-  ): Promise<PausedPaid | null>
-  resume(tx: SupabaseTransaction, userId: string, swap: Swap): Promise<void>
-}
-export const mana: MembershipBillingRail = {
-  async pause(tx, userId, { previous, next, paid }) {
-    await writeSupporterRow(tx, userId, previous, next)
-    return paid
-  },
-  async resume(tx, userId, { previous, next }) {
-    await writeSupporterRow(tx, userId, previous, next)
-  },
+) {
+  const tier = paidMembershipTier(row, now)
+  if (!tier || row?.expiresTime === undefined) return null
+  let expiresTime = row.expiresTime
+  let expiresTimeText: string | undefined
+  for (const grant of orderedBankedGrants(grants)) {
+    const benefit = planMembershipBenefit(
+      grant.tier,
+      grant.durationMs,
+      { ...row, expiresTime },
+      now
+    )
+    if (benefit.kind !== 'extension') continue
+    const ms = benefit.appliedMs
+    expiresTime = benefit.expiresTime
+    const updated = await tx.one<{ expires_time: string }>(
+      `with applied as (
+        update membership_grants g set status = 'applied', applied_time = now(),
+          applied_tier = $4, applied_ms = $5, applied_from = e.expires_time,
+          applied_to = e.expires_time + $5 * interval '1 millisecond'
+        from user_entitlements e
+        where g.id = $1 and g.status = 'banked' and g.user_id = $2
+          and e.user_id = g.user_id and e.entitlement_id = $3
+          and e.metadata->>'membershipGrantId' is null
+        returning g.applied_to
+      )
+      update user_entitlements e set expires_time = applied.applied_to
+      from applied where e.user_id = $2 and e.entitlement_id = $3
+      returning e.expires_time`,
+      [grant.id, userId, row.entitlementId, tier, ms]
+    )
+    expiresTimeText = updated.expires_time
+  }
+  return expiresTimeText ? { ...row, expiresTime, expiresTimeText } : null
 }
 
 export async function startMembershipGrant(
@@ -85,29 +106,41 @@ export async function startMembershipGrant(
   previous: GrantSupporterRow | null,
   start: NonNullable<ReturnType<typeof planGrantStart>>,
   now: number,
-  deferredNotices?: TransitionExpiryNotice[]
+  deferredNotices?: TransitionExpiryNotice[],
+  quietStart = false
 ) {
-  const { grant, newRow, pausedPaid } = start
+  const { grant, newRow, benefit } = start
   const endsTime = newRow.expiresTime!
-  const paid = await mana.pause(tx, userId, {
-    previous,
-    next: newRow,
-    paid: pausedPaid,
-    now,
-  })
-  await tx.one(
-    `update membership_grants set status = 'active', started_time = $2, ends_time = $3, paused_paid = $4
-     where id = $1 and status = 'banked' returning id`,
-    [grant.id, new Date(now), new Date(endsTime), paid]
-  )
-  const notice = await writeTransitionExpiryNotice(
+  await writeSupporterRow(
     tx,
     userId,
-    newRow,
-    grant.id,
-    now,
-    deferredNotices
+    benefit.kind === 'upgrade' ? null : previous,
+    newRow
   )
+  const { upgraded } = await tx.one<{ upgraded: boolean }>(
+    `update membership_grants set status = 'active', started_time = $2, ends_time = $3,
+       upgraded_time = coalesce(upgraded_time, case when $4::text is not null then $2::timestamptz end),
+       upgraded_from = coalesce(upgraded_from, $4)
+     where id = $1 and status = 'banked' returning upgraded_time is not null as upgraded`,
+    [
+      grant.id,
+      new Date(now),
+      new Date(endsTime),
+      benefit.kind === 'upgrade' ? benefit.paidTier : null,
+    ]
+  )
+  const notice = upgraded
+    ? quietStart
+      ? null
+      : await writeUpgradeNotice(tx, userId, grant.id, now)
+    : await writeTransitionExpiryNotice(
+        tx,
+        userId,
+        newRow,
+        grant.id,
+        now,
+        deferredNotices
+      )
   return { id: grant.id, tier: grant.tier, endsTime, notice }
 }
 
@@ -115,7 +148,6 @@ export async function getOrStartMembershipGrant(
   tx: SupabaseTransaction,
   userId: string,
   now: number,
-  originalExpiresTime?: string,
   deferredNotices?: TransitionExpiryNotice[]
 ) {
   const grants = await heldGrants(tx, userId)
@@ -129,8 +161,9 @@ export async function getOrStartMembershipGrant(
       notice: null,
     }
   if (!(await canStartMembershipGrant(tx))) return null
-  const row = await getSupporterRow(tx, userId, true)
-  const start = planGrantStart(row, grants, now, originalExpiresTime)
+  const { paid: row, free } = await getSupporterRows(tx, userId, true)
+  if (free) return null
+  const start = planGrantStart(row, grants, now)
   if (!start) return null
   return {
     started: true as const,

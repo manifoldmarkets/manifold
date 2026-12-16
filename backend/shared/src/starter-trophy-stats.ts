@@ -108,11 +108,28 @@ type StarterAccountStatsRow = {
   push_enabled: boolean
   popular_markets: number
   referrals: number
-  paid_membership: boolean
+  paid_months: number
 }
 
-// From the account. Each count stops at its top milestone (the limits), and
-// every part reads only this user's rows through an index:
+// A tier change credits the unused time and starts a new paid period, even
+// when the credit covers the whole price. Stop at the next start or the paid
+// end, whichever comes first. Grants extend entitlements, never these periods.
+const PAID_MONTHS_QUERY = `
+  select case when count(*) = 0 then 0 else greatest(1, round(
+    extract(epoch from sum(least(period_end, next_start) - period_start))
+    / extract(epoch from interval '30 days')
+  )::int) end as paid_months
+  from (
+    select period_start, period_end,
+      lead(period_start, 1, period_end) over (
+        order by period_start, created_time, id
+      ) as next_start
+    from membership_payments
+    where user_id = $[userId] and status = 'paid'
+  ) periods`
+
+// From the account. Only paid months count past the top milestone here.
+// Every part reads only this user's rows through an index:
 // - views: markets whose page it opened. user_contract_views_user_contract_ts
 //   holds both timestamps, so this reads the index only. Opening a boosted
 //   market records a promoted view instead of a page view, so those count
@@ -128,8 +145,7 @@ type StarterAccountStatsRow = {
 // - popular_markets: contracts_creator_id. The Markets Created rule with a
 //   lower bar.
 // - referrals: user_referrals_idx. Only Bring a Friend has a launch cutoff.
-// - paid_membership: txns_category_to_id_from_id. Buying or renewing a
-//   membership pays the bank; free days (membership_grants) write no txn.
+// - paid_months: membership_payments_user_end covers both payment rails.
 const STARTER_ACCOUNT_STATS_QUERY = `
   select
     (
@@ -198,11 +214,7 @@ const STARTER_ACCOUNT_STATS_QUERY = `
         limit $[maxReferrals]
       ) referred
     )::int as referrals,
-    exists (
-      select 1 from txns t
-      where t.category = 'MEMBERSHIP_PAYMENT' and t.to_id = 'BANK'
-        and t.from_id = $[userId] and t.amount > 0
-    ) as paid_membership`
+    (${PAID_MONTHS_QUERY}) as paid_months`
 
 // Every table the launch backfill reads, including streak and league stats.
 export const STARTER_STATS_TABLES = [
@@ -212,6 +224,7 @@ export const STARTER_STATS_TABLES = [
   'user_contract_metrics',
   'group_members',
   'private_users',
+  'membership_payments',
   'txns',
   'users',
   'user_bans',
@@ -245,6 +258,18 @@ export async function assertStarterStatsReadable(
 const toCount = (value: number | null | undefined) => {
   const count = Number(value ?? 0)
   return Number.isFinite(count) && count > 0 ? Math.floor(count) : 0
+}
+
+// Visitors to a claimed Member trophy need only this single count.
+export async function getPaidMembershipMonths(
+  pg: Pick<SupabaseDirectClient, 'one'>,
+  userId: string
+) {
+  const { paid_months } = await pg.one<{ paid_months: number }>(
+    PAID_MONTHS_QUERY,
+    { userId }
+  )
+  return toCount(paid_months)
 }
 
 type StatsSource = Pick<SupabaseDirectClient, 'one'>
@@ -325,6 +350,6 @@ function toStarterStats(
     pushEnabled: account.push_enabled ? 1 : 0,
     starterPopularMarkets: toCount(account.popular_markets),
     starterReferrals: toCount(account.referrals),
-    paidMembership: account.paid_membership ? 1 : 0,
+    paidMembership: toCount(account.paid_months),
   }
 }

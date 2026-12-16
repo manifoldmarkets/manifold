@@ -1,23 +1,26 @@
 import { APIHandler } from 'api/helpers/endpoint'
 import {
   getStarterTrophyAccess,
-  getPaidMilestonePrizes,
   getRewardedMilestones,
   getShowcasePins,
+  holdsMilestone,
   readTrophyClaims,
 } from 'api/helpers/trophies'
 import {
   RANKED_TROPHY_DEFINITIONS,
   type TrophyRank,
   getPublicRewarded,
-  getPublicStarterStats,
 } from 'common/trophies'
 import type { League } from 'common/leagues'
 import {
   createSupabaseDirectClient,
   READ_ONLY_REPEATABLE_MODE,
 } from 'shared/supabase/init'
-import { getStarterStats } from 'shared/starter-trophy-stats'
+import { getPaidMilestonePrizes } from 'shared/trophy-prizes'
+import {
+  getPaidMembershipMonths,
+  getStarterStats,
+} from 'shared/starter-trophy-stats'
 import { getEffectiveCurrentSeason } from 'shared/supabase/leagues'
 
 export const getUserTrophies: APIHandler<'get-user-trophies'> = async (
@@ -35,27 +38,25 @@ export const getUserTrophies: APIHandler<'get-user-trophies'> = async (
       `select season, division from leagues where user_id = $1 and season = $2`,
       [userId, season]
     )
-    const access = await getStarterTrophyAccess(tx, userId)
-    const stats = access?.starterReady
+    const isOwner = auth?.uid === userId
+    const access = isOwner ? await getStarterTrophyAccess(tx, userId) : null
+    const starter = access?.starterReady
       ? await getStarterStats(tx, userId)
       : null
-    // The endpoint is public. Whether push is on, and whether the account
-    // has paid for a membership, are for its owner: anyone else sees only
-    // what its own claims already show.
-    const starter =
-      stats && auth?.uid !== userId
-        ? getPublicStarterStats(stats, stored)
-        : stats
+    // Only a stored Member claim publishes the count. A receipt can outlive
+    // an admin unclaim, and the owner already has the count in starter.
+    const memberMonths =
+      !isOwner && holdsMilestone(stored, 'starter-membership', 'member')
+        ? await getPaidMembershipMonths(tx, userId)
+        : undefined
     // Every account's milestones pay a prize once. Others don't see a
     // receipt that would show push or a paid membership without a claim.
     const allRewarded = await getRewardedMilestones(tx, userId)
-    const rewarded =
-      auth?.uid !== userId
-        ? getPublicRewarded(allRewarded, stored)
-        : allRewarded
+    const rewarded = isOwner
+      ? allRewarded
+      : getPublicRewarded(allRewarded, stored)
     // Only the owner sees prizes, so only the owner gets what each one paid.
-    const paidPrizes =
-      auth?.uid === userId ? await getPaidMilestonePrizes(tx, userId) : []
+    const paidPrizes = isOwner ? await getPaidMilestonePrizes(tx, userId) : []
     const rankedIds = RANKED_TROPHY_DEFINITIONS.map((def) => def.id)
     const ranks = await tx.manyOrNone<TrophyRank>(
       `select trophy_id as "trophyId", rank, value from trophy_ranks
@@ -77,6 +78,7 @@ export const getUserTrophies: APIHandler<'get-user-trophies'> = async (
       league,
       season,
       starter,
+      memberMonths,
       rewarded,
       paidPrizes,
       ranks,

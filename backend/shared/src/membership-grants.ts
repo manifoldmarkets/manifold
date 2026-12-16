@@ -5,6 +5,7 @@ import {
   MembershipGrantResult,
   originalPaidExpiry,
   planGrantTransition,
+  paidMembershipTier,
 } from 'common/membership-grants'
 import {
   broadcastMembershipRenewal,
@@ -13,12 +14,11 @@ import {
   renewDueMembership,
 } from './membership-renewal'
 import { SupporterTier } from 'common/supporter-config'
-import { DAY_MS } from 'common/util/time'
 import {
   SupabaseDirectClientTimeout,
   SupabaseTransaction,
 } from './supabase/init'
-import { getSupporterRow, getUserEntitlements } from './supabase/entitlements'
+import { getSupporterRows, getUserEntitlements } from './supabase/entitlements'
 import { transactWithRetries } from './transact-with-retries'
 import { broadcastShopUserState } from './shop-broadcast'
 import {
@@ -26,15 +26,22 @@ import {
   heldGrants,
   readMembershipGrantView,
 } from './supabase/membership-grants'
-import { startMembershipGrant, mana } from './membership-grant-start'
+import {
+  extendPaidMembership,
+  startMembershipGrant,
+  writeSupporterRow,
+} from './membership-grant-start'
 import { canStartMembershipGrant } from './membership-grant-config'
 import { log } from './monitoring/log'
 import { betsQueue } from './helpers/fn-queue'
 import {
   ExpiryNoticeDelivery,
+  noticeRecoveryCutoffSql,
   TransitionExpiryNotice,
   publishExpiryNotice,
-  writeExpiryNotice,
+  writeExtensionNotice,
+  writeUpgradeNotice,
+  writePastExtensionNotices,
   writeTransitionExpiryNotice,
 } from './membership-expiry-notice'
 
@@ -42,7 +49,6 @@ export {
   getActiveMembershipGrant,
   readMembershipGrantView,
 } from './supabase/membership-grants'
-export type { MembershipBillingRail } from './membership-grant-start'
 
 export async function readDbNowMsExact(tx: SupabaseTransaction) {
   const { now } = await tx.one<{ now: number }>(
@@ -75,35 +81,60 @@ export async function advanceGrants(
   now: number,
   {
     mode = 'advance',
+    forMembershipPurchase = false,
     allowRowMismatch = false,
     deferExpiryNotices = false,
+    quietStart = false,
   }: {
     mode?: GrantTransitionMode
+    forMembershipPurchase?: boolean
     allowRowMismatch?: boolean
     deferExpiryNotices?: boolean
+    quietStart?: boolean
   } = {}
 ) {
-  const row = await getSupporterRow(tx, userId, true)
-  const grants = await heldGrants(tx, userId)
-  const startsDisabled =
+  const rows = await getSupporterRows(tx, userId, true)
+  const grants = await heldGrants(tx, userId, true)
+  const canStart =
     mode === 'advance' &&
     grants.some((g) => g.status === 'banked') &&
-    !(await canStartMembershipGrant(tx))
+    (await canStartMembershipGrant(tx))
   let plan: ReturnType<typeof planGrantTransition>
   try {
-    plan = planGrantTransition(row, grants, now, mode, startsDisabled)
+    // A stray marker without a live grant carries no paid credit. Checkout
+    // can safely replace it, but a conflicting live owner still needs repair.
+    const stale =
+      mode === 'end-active' &&
+      rows.free &&
+      !grants.some((g) => g.status === 'active')
+    if (stale) {
+      await writeSupporterRow(tx, userId, rows.free, null)
+      rows.free = null
+    }
+    plan = planGrantTransition(rows, grants, now, mode, !canStart)
   } catch (error) {
     if (!allowRowMismatch || !(error instanceof MembershipGrantMismatchError))
       throw error
     log.error(error.message, { userId })
     // Non-membership checkout can still price against the current entitlement.
-    plan = { ended: null, start: null, restored: row }
+    plan = { ended: null, start: null, restored: null }
   }
-  const { ended, start, restored } = plan
+  const { ended, start } = plan
+  let { restored } = plan
+  // A purchase replaces the snapshot. Credit only time left at its stored
+  // expiry, without advancing the clock or charging an intervening renewal.
+  if (forMembershipPurchase && ended?.pausedPaid && restored) {
+    const expiry = originalPaidExpiry(ended.pausedPaid, ended.startedTime!)
+    restored = {
+      ...restored,
+      expiresTime: Date.parse(expiry),
+      expiresTimeText: expiry,
+    }
+  }
   let renewal: MembershipRenewal | null = null
-  let notice: ExpiryNoticeDelivery = null
+  const notices: ExpiryNoticeDelivery[] = []
   const deferredNotices: TransitionExpiryNotice[] | undefined =
-    deferExpiryNotices ? [] : undefined
+    deferExpiryNotices || quietStart ? [] : undefined
   const unservedMs =
     ended && mode === 'end-active' ? Math.max(0, ended.endsTime! - now) : 0
   if (ended && !unservedMs)
@@ -112,72 +143,89 @@ export async function advanceGrants(
     where id = $1 and status = 'active' returning id`,
       [ended.id, new Date(now)]
     )
+  // End only the grant-owned row. A live paid row keeps its original
+  // timestamps and renewal choice. Only legacy grants restore a snapshot.
+  if (ended)
+    await writeSupporterRow(
+      tx,
+      userId,
+      rows.free,
+      ended.pausedPaid ? restored : null
+    )
+  const extended =
+    canStart && restored
+      ? await extendPaidMembership(tx, userId, restored, grants, now)
+      : null
+  if (extended && !quietStart)
+    notices.push(await writeExtensionNotice(tx, userId, extended, now, 'new'))
+
   if (start) {
     const started = await startMembershipGrant(
       tx,
       userId,
-      row,
+      restored,
       start,
       now,
-      deferredNotices
+      deferredNotices,
+      quietStart
     )
-    notice = started.notice
-  } else if (ended) {
-    await mana.resume(tx, userId, {
-      previous: row,
-      next: restored,
-      paid: ended.pausedPaid,
-      now,
-    })
+    notices.push(started.notice)
+  }
+  if (ended?.pausedPaid) {
+    const paid = extended ?? restored
     if (
-      restored?.autoRenew &&
-      restored.expiresTime !== undefined &&
-      restored.expiresTime <= now
+      !forMembershipPurchase &&
+      paid?.autoRenew &&
+      paid.expiresTime !== undefined &&
+      paid.expiresTime <= now
     )
       renewal = await renewDueMembership(
         tx,
         userId,
-        restored.entitlementId,
+        paid.entitlementId,
         now,
         mode,
-        ended.pausedPaid
+        ended.pausedPaid && !extended
           ? originalPaidExpiry(ended.pausedPaid, ended.startedTime!)
           : undefined,
         deferredNotices
       )
-    else if (restored)
-      notice = await writeTransitionExpiryNotice(
-        tx,
-        userId,
-        restored,
-        null,
-        now,
-        deferredNotices
+    else if (!forMembershipPurchase && restored && !extended && !start)
+      notices.push(
+        await writeTransitionExpiryNotice(
+          tx,
+          userId,
+          restored,
+          null,
+          now,
+          deferredNotices
+        )
       )
-    if (unservedMs > 0)
-      await tx.one(
-        `update membership_grants set status = 'banked', duration_ms = $2,
+  }
+  if (ended && unservedMs > 0)
+    await tx.one(
+      `update membership_grants set status = 'banked', duration_ms = $2,
         started_time = null, ends_time = null, ended_time = null, paused_paid = null,
         note = concat_ws(' ', note, $3)
         where id = $1 and status = 'active' returning id`,
-        [
-          ended.id,
-          unservedMs,
-          `Ended early at ${new Date(
-            now
-          ).toISOString()}. Re-banked ${unservedMs} ms.`,
-        ]
-      )
-  }
+      [
+        ended.id,
+        unservedMs,
+        `Ended early at ${new Date(
+          now
+        ).toISOString()}. Re-banked ${unservedMs} ms.`,
+      ]
+    )
   return {
     started: start?.grant.id ?? renewal?.grant?.id ?? null,
     ended: ended?.id ?? null,
+    extended: !!extended,
     entitlements:
-      (start || ended) && !renewal?.grant
+      (start || ended || extended) && !renewal?.grant
         ? await getUserEntitlements(tx, userId)
         : null,
     renewal,
-    notice,
+    notices,
     deferredNotices,
   }
 }
@@ -197,7 +245,7 @@ export async function hasDueMembershipGrant(
 
 type GrantTransitionUpdates = Pick<
   Awaited<ReturnType<typeof advanceGrants>>,
-  'entitlements' | 'renewal' | 'notice'
+  'entitlements' | 'renewal' | 'notices'
 >
 
 export function broadcastGrantTransition(
@@ -210,10 +258,10 @@ export function broadcastGrantTransition(
 
 export async function notifyGrantTransition({
   renewal,
-  notice,
+  notices,
 }: GrantTransitionUpdates) {
   if (renewal) await notifyMembershipRenewal(renewal)
-  if (notice) await publishExpiryNotice(notice)
+  for (const notice of notices) await publishExpiryNotice(notice)
 }
 
 // API entry points call this before taking any queue slot for the user.
@@ -242,19 +290,24 @@ export async function processUserMembershipGrants(
   mode: GrantTransitionMode = 'advance',
   onChangeCommitted?: (userId: string) => void
 ) {
-  const change = await transactWithRetries(
-    pg,
-    5,
-    async (tx) => {
-      const now = await readDbNowMs(tx)
-      return advanceGrants(tx, userId, now, { mode })
-    },
-    grantRetryOptions
-  )
-  if (change.started || change.ended) onChangeCommitted?.(userId)
-  broadcastGrantTransition(userId, change)
+  const change = await betsQueue.enqueueFn(async () => {
+    const committed = await transactWithRetries(
+      pg,
+      5,
+      async (tx) => advanceGrants(tx, userId, await readDbNowMs(tx), { mode }),
+      grantRetryOptions
+    )
+    if (committed.started || committed.ended || committed.extended)
+      onChangeCommitted?.(userId)
+    broadcastGrantTransition(userId, committed)
+    return committed
+  }, [userId])
   await notifyGrantTransition(change)
-  return { started: change.started, ended: change.ended }
+  return {
+    started: change.started,
+    ended: change.ended,
+    extended: change.extended,
+  }
 }
 
 type MembershipGrantInput = {
@@ -264,59 +317,62 @@ type MembershipGrantInput = {
   source: string
   sourceId: string
   note?: string
-  // Skip the 30-day holding cap: the whole duration is banked and waits its
-  // turn behind the rest (trophy prizes, Tod 29 Nov). Banked grants start
-  // highest tier first, then oldest, and wait behind a higher paid tier.
+  // Trophy prizes bypass the holding cap.
   uncapped?: boolean
-  // No expiry notice from this grant's transitions. The caller sends one
-  // with writeCurrentExpiryNotice once its other grants are in: trophy
-  // prizes settle one grant at a time, and a notice as the first starts
-  // can't see the rest.
+  // Settle trophy parts quietly, then send one notice for the whole account.
   quietStart?: boolean
 }
 
-/**
- * The expiry notice for whatever membership the account has now: a free
- * grant or a restored paid membership. For callers that made grants with
- * quietStart. The usual rules decide whether it's due (the 3-day window, the
- * same-tier skip), and a notice already sent isn't sent again.
- */
+// A quiet trophy batch can both start an upgrade and extend the paid plan.
+// The sweep recovers either missing receipt even after prize settlement.
 export async function writeCurrentExpiryNotice(
   pg: SupabaseDirectClientTimeout,
-  userId: string
+  userId: string,
+  sweep = false
 ) {
-  const delivery = await transactWithRetries(
+  const deliveries = await transactWithRetries(
     pg,
     3,
     async (tx) => {
-      const row = await getSupporterRow(tx, userId)
+      const { paid, free } = await getSupporterRows(tx, userId, true)
       const now = await readDbNowMs(tx)
-      // writeTransitionExpiryNotice's window, with the row's exact expiry:
-      // a paid row can carry microseconds that a Date would drop, and the
-      // notice matches the row on it.
-      if (
-        !row ||
-        row.expiresTime === undefined ||
-        row.expiresTime <= now ||
-        row.expiresTime > now + 3 * DAY_MS
+      const tier = paidMembershipTier(paid, now)
+      const notices: ExpiryNoticeDelivery[] = []
+      if (paid && tier) {
+        const extension = await writeExtensionNotice(
+          tx,
+          userId,
+          paid,
+          now,
+          sweep ? 'sweep' : 'batch'
+        )
+        if (extension) notices.push(extension)
+      }
+      notices.push(...(await writePastExtensionNotices(tx, userId, now, sweep)))
+      const upgrades = await tx.manyOrNone<{ id: string }>(
+        `select id from pending_membership_upgrades where user_id = $1
+          ${sweep ? `and pending_since < ${noticeRecoveryCutoffSql}` : ''}`,
+        [userId]
       )
-        return null
-      return writeExpiryNotice(
-        tx,
-        {
-          user_id: userId,
-          entitlement_id: row.entitlementId,
-          expires_time:
-            row.expiresTimeText ?? new Date(row.expiresTime).toISOString(),
-          auto_renew: row.autoRenew,
-          grant_id: row.metadata?.membershipGrantId ?? null,
-        },
-        now
-      )
+      for (const { id } of upgrades)
+        notices.push(await writeUpgradeNotice(tx, userId, id, now))
+      if (!sweep && !notices.length && (free || paid)) {
+        const row = (free ?? paid)!
+        notices.push(
+          await writeTransitionExpiryNotice(
+            tx,
+            userId,
+            row,
+            row.metadata?.membershipGrantId ?? null,
+            now
+          )
+        )
+      }
+      return notices
     },
     grantRetryOptions
   )
-  await publishExpiryNotice(delivery)
+  for (const delivery of deliveries) await publishExpiryNotice(delivery)
 }
 
 // A caller's own condition on a new grant. It is asked inside the grant's
@@ -382,8 +438,8 @@ function commitMembershipDays(
         // Nothing left under the cap: keep a used receipt so the source
         // can't grant again, and let the caller (e.g. a trophy claim) succeed.
         await tx.none(
-          `insert into membership_grants (user_id,tier,duration_ms,source,source_id,status,note,ended_time)
-        values ($1,$2,0,$3,$4,'used',$5,$6) on conflict (user_id,source,source_id) do nothing`,
+          `insert into membership_grants (user_id,tier,duration_ms,granted_ms,source,source_id,status,note,ended_time)
+        values ($1,$2,0,0,$3,$4,'used',$5,$6) on conflict (user_id,source,source_id) do nothing`,
           [userId, tier, source, sourceId, note, new Date(now)]
         )
         const grant = await lookup()
@@ -394,19 +450,21 @@ function commitMembershipDays(
         }
       }
       const inserted = await tx.oneOrNone(
-        `insert into membership_grants (user_id,tier,duration_ms,source,source_id,status,note)
-      values ($1,$2,$3,$4,$5,'banked',$6) on conflict (user_id,source,source_id) do nothing returning id`,
+        `insert into membership_grants (user_id,tier,duration_ms,granted_ms,source,source_id,status,note)
+      values ($1,$2,$3,$3,$4,$5,'banked',$6) on conflict (user_id,source,source_id) do nothing returning id`,
         [userId, tier, durationMs, source, sourceId, note]
       )
       const change = inserted
         ? await advanceGrants(tx, userId, now, {
-            deferExpiryNotices: !!input.quietStart,
+            quietStart: input.quietStart,
           })
         : null
       const grant = await lookup()
       if (!grant) throw new Error('Membership grant receipt missing')
       const outcome: MembershipGrantResult['outcome'] = !inserted
         ? 'duplicate'
+        : grant.status === 'applied'
+        ? 'applied'
         : grant.status === 'active'
         ? 'started'
         : 'banked'

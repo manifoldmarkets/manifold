@@ -1,10 +1,13 @@
 import { useEffect } from 'react'
 import { uniq } from 'lodash'
+
 import { useEvent } from 'client-common/hooks/use-event'
 import {
   formatMembershipDate,
+  formatMembershipDay,
+  formatMembershipDays,
   MembershipGrantView,
-  membershipGrantLockMessage,
+  membershipUpgradeMessage,
   nextMembershipMessage,
 } from 'common/membership-grants'
 import {
@@ -13,12 +16,13 @@ import {
   TIER_ORDER,
 } from 'common/supporter-config'
 import { User } from 'common/user'
+import { DAY_MS } from 'common/util/time'
 import { Button } from 'web/components/buttons/button'
 import { getUserSafe } from 'web/lib/supabase/users'
 import { useAPIGetter } from 'web/hooks/use-api-getter'
 
 export function useMembershipGrants(user: User | null | undefined) {
-  const { data, refresh } = useAPIGetter(
+  const { data, refresh, loading, error } = useAPIGetter(
     'get-membership-grants',
     user ? { userId: user.id } : undefined,
     [],
@@ -55,7 +59,8 @@ export function useMembershipGrants(user: User | null | undefined) {
   }, [userId, mismatch, refreshEntitlements])
 
   // Refreshing the owner view also settles an expired grant.
-  const poll = !!active || !!view?.banked.length || mismatch
+  const poll =
+    !!active || !!view?.banked.length || !!view?.hasPendingRewards || mismatch
   useEffect(() => {
     if (!poll) return
     const timer = setInterval(() => {
@@ -67,10 +72,7 @@ export function useMembershipGrants(user: User | null | undefined) {
     return () => clearInterval(timer)
   }, [poll, refreshView, refreshEntitlements])
 
-  const lockMessage = active
-    ? membershipGrantLockMessage(active.tier, active.endsTime, view?.next)
-    : undefined
-  return { view, active, lockMessage, refresh: refreshView }
+  return { view, active, refresh: refreshView, loading, error }
 }
 
 export function MembershipGrantsPanel({
@@ -82,7 +84,11 @@ export function MembershipGrantsPanel({
   cancelling: boolean
   turnOffRenewal: () => void
 }) {
-  if (!view || (!view.active && !view.banked.length)) return null
+  if (
+    !view ||
+    (!view.active && !view.banked.length && !view.recentAdditions?.length)
+  )
+    return null
   const { active, paid } = view
   const banked = groupBankedDays(view.banked)
   // One shared reason is said once, under the list.
@@ -99,18 +105,21 @@ export function MembershipGrantsPanel({
       {active && (
         <p>
           <strong>
-            You're using free {SUPPORTER_TIERS[active.tier].name} days until{' '}
-            {formatMembershipDate(active.endsTime)}.
+            {view.upgrade
+              ? membershipUpgradeMessage(active, active.endsTime, view.next)
+              : `${
+                  SUPPORTER_TIERS[active.tier].name
+                } (free) until ${formatMembershipDate(active.endsTime)}.`}
           </strong>
           {source && ` From ${source}.`}
         </p>
       )}
-      {view.next && <p>{nextMembershipMessage(view.next)}</p>}
+      {view.next && !view.upgrade && <p>{nextMembershipMessage(view.next)}</p>}
       {paid && (
         <p>
           Paid {SUPPORTER_TIERS[paid.tier].name} is paused with{' '}
-          {paid.daysLeft > 0
-            ? `${paid.daysLeft} ${paid.daysLeft === 1 ? 'day' : 'days'} left`
+          {paid.remainingMs > 0
+            ? `${formatMembershipDays(paid.remainingMs)} left`
             : paid.autoRenew
             ? 'renewal due'
             : 'no paid time left'}
@@ -142,6 +151,25 @@ export function MembershipGrantsPanel({
           {sharedReason && <p className="text-ink-500">{sharedReason}</p>}
         </div>
       )}
+      {!!view.recentAdditions?.length && (
+        <div>
+          <h3 className="font-semibold">Recent additions</h3>
+          <ul>
+            {view.recentAdditions.map(
+              ({ id, appliedTier, appliedMs, appliedTime }) => {
+                const name = SUPPORTER_TIERS[appliedTier].name
+                return (
+                  <li key={id}>
+                    Added to your {name} membership:{' '}
+                    {formatMembershipDays(appliedMs, name)},{' '}
+                    {formatMembershipDay(appliedTime)}
+                  </li>
+                )
+              }
+            )}
+          </ul>
+        </div>
+      )}
     </section>
   )
 }
@@ -159,6 +187,4 @@ function groupBankedDays(banked: MembershipGrantView['banked']) {
 }
 
 const formatDays = (days: number) =>
-  `${days.toLocaleString(undefined, { maximumFractionDigits: 3 })} ${
-    days === 1 ? 'day' : 'days'
-  }`
+  formatMembershipDays(Math.round(days * DAY_MS))

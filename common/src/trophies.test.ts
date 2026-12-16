@@ -1,5 +1,5 @@
 import { formatMoney } from './util/format'
-import { DAY_MS } from './util/time'
+import { DAY_MS, HOUR_MS } from './util/time'
 import {
   EMPTY_STARTER_STATS,
   LEAGUE_SHOWCASE_PIN,
@@ -26,6 +26,7 @@ import {
   PRIVATE_STARTER_STAT_KEYS,
   PUSH_BONUS_MILESTONE,
   isPrizeStandingCut,
+  isTrophyPrizePaused,
   resolveTrophyPrizeTier,
   TROPHY_TIER_ORDER,
   getLeagueLevel,
@@ -321,6 +322,7 @@ describe('league level', () => {
 describe('progress', () => {
   it('shows known trophy stats while achievements are unavailable', () => {
     const trophies = {
+      claims: [],
       starter: EMPTY_STARTER_STATS,
       storedPeakNetWorth: 600_000,
       ranks: [{ trophyId: 'net-worth', rank: 1, value: 510_000 }],
@@ -354,6 +356,7 @@ describe('progress', () => {
       starterDays: 1,
     }
     const trophies = {
+      claims: [],
       starter,
       storedPeakNetWorth: null,
       ranks: [{ trophyId: 'liked-comments', rank: 1, value: 900_000 }],
@@ -858,7 +861,7 @@ describe('getting started trophies', () => {
     expect(new Set(Object.values(EMPTY_STARTER_STATS))).toEqual(new Set([0]))
   })
 
-  it('cap each live count at the top milestone of its stat', () => {
+  it('use the top milestone for each starter stat threshold', () => {
     expect(
       Object.fromEntries(
         STARTER_STAT_KEYS.map((key) => [key, getStarterStatCap(key)])
@@ -1069,6 +1072,65 @@ describe('trophy claim prizes', () => {
       )
   })
 
+  it.each(['restricted', 'reduced'] as const)(
+    'only marks unpaid prizes paused for %s standing',
+    (tier) => {
+      const owner = account(tier, true)
+      const starter = getTrophyDefinition('starter-trades')!
+      // Mana only, membership only and a freeze only.
+      expect(
+        isTrophyPrizePaused(starter, starter.milestones[0], [], owner)
+      ).toBe(true)
+      expect(isTrophyPrizePaused(starter, getTopOf(starter), [], owner)).toBe(
+        true
+      )
+      expect(isTrophyPrizePaused(trades, milestone('rookie'), [], owner)).toBe(
+        true
+      )
+      // An unpaid lower step doesn't make the paid milestone itself paused.
+      expect(
+        isTrophyPrizePaused(
+          trades,
+          milestone('regular'),
+          [claim(trades.id, 'regular')],
+          owner
+        )
+      ).toBe(false)
+    }
+  )
+
+  it('skips prizes that would still be empty at full standing', () => {
+    const owner = account('restricted')
+    const charity = getTrophyDefinition('charity-donated')!
+    expect(isTrophyPrizePaused(charity, getTopOf(charity), [], owner)).toBe(
+      false
+    )
+    const age = getTrophyDefinition('account-age')!
+    const [newcomer, settling] = age.milestones
+    expect(isTrophyPrizePaused(age, newcomer, [], owner)).toBe(false)
+    expect(
+      isTrophyPrizePaused(age, settling, [], {
+        ...owner,
+        noPrize: [claim(age.id, settling.id)],
+      })
+    ).toBe(false)
+    expect(
+      isTrophyPrizePaused(trades, milestone('rookie'), [], {
+        ...owner,
+        freezeRoom: 0,
+      })
+    ).toBe(false)
+  })
+
+  it('never marks prizes paused for full standing or visitors', () => {
+    expect(
+      isTrophyPrizePaused(trades, milestone('rookie'), [], account('free'))
+    ).toBe(false)
+    expect(
+      isTrophyPrizePaused(trades, milestone('rookie'), [], undefined)
+    ).toBe(false)
+  })
+
   it('leaves out milestones that would pay the account nothing, so they stay unpaid', () => {
     // A bonus-blocked or flagged account collects nothing, so every
     // milestone stays unpaid until its standing clears.
@@ -1235,25 +1297,12 @@ describe('trophy claim prizes', () => {
 })
 
 describe('starter stats other people can see', () => {
-  const stats = {
-    ...EMPTY_STARTER_STATS,
-    starterTrades: 7,
-    topicsFollowed: 3,
-    pushEnabled: 1,
-    paidMembership: 1,
-  }
-
-  it('hide whether push is on and whether the account has paid for a membership', () => {
+  it('shows only what the claims reveal without a Member claim', () => {
     expect(PRIVATE_STARTER_STAT_KEYS).toEqual(['pushEnabled', 'paidMembership'])
-    expect(getPublicStarterStats(stats, [])).toEqual({
-      ...stats,
-      pushEnabled: 0,
-      paidMembership: 0,
-    })
-    // Other trophies' claims say nothing about them.
+    expect(getPublicStarterStats([], 4)).toEqual({})
     expect(
-      getPublicStarterStats(stats, [claim('starter-trades', 'first-trade')])
-    ).toMatchObject({ starterTrades: 7, pushEnabled: 0, paidMembership: 0 })
+      getPublicStarterStats([claim('starter-trades', 'first-trade')], 4)
+    ).toEqual({ starterTrades: 1 })
   })
 
   it('hide a private receipt that has no claim', () => {
@@ -1271,29 +1320,23 @@ describe('starter stats other people can see', () => {
   })
 
   it('show the views count only as far as the claims go', () => {
-    const viewed = { ...stats, starterViews: 37 }
-    expect(getPublicStarterStats(viewed, []).starterViews).toBe(0)
+    expect(getPublicStarterStats([]).starterViews).toBeUndefined()
     expect(
-      getPublicStarterStats(viewed, [
+      getPublicStarterStats([
         claim('starter-views', 'look-around'),
         claim('starter-views', 'window-shopper'),
       ]).starterViews
     ).toBe(10)
   })
 
-  it('show what a claim has already made public, and no more', () => {
-    expect(
-      getPublicStarterStats(stats, [claim('starter-push', 'stay-in-the-loop')])
-    ).toMatchObject({ pushEnabled: 1, paidMembership: 0 })
-    expect(
-      getPublicStarterStats(stats, [claim('starter-membership', 'member')])
-    ).toMatchObject({ pushEnabled: 0, paidMembership: 1 })
-    // A claim shows the threshold claimed, not the live value behind it.
-    expect(
-      getPublicStarterStats({ ...stats, pushEnabled: 0 }, [
-        claim('starter-push', 'stay-in-the-loop'),
-      ]).pushEnabled
-    ).toBe(1)
+  it('shows the full month count only on a claimed Member trophy', () => {
+    const push = claim('starter-push', 'stay-in-the-loop')
+    const member = claim('starter-membership', 'member')
+    expect(getPublicStarterStats([push], 4)).toEqual({ pushEnabled: 1 })
+    expect(getPublicStarterStats([member], 4)).toEqual({ paidMembership: 4 })
+    expect(getPublicStarterStats([member], 0)).toEqual({ paidMembership: 0 })
+    expect(getPublicStarterStats([member], NaN)).toEqual({})
+    expect(getPublicStarterStats([member], Infinity)).toEqual({})
   })
 
   it('cover every private stat with a trophy, so a claim can show it', () => {
@@ -1380,6 +1423,9 @@ describe('membership prize results', () => {
     expect(formatMembershipResult({ ...part, outcome: 'banked' })).toBe(
       '3 days of Plus: saved for later'
     )
+    expect(formatMembershipResult({ ...part, outcome: 'applied' })).toBe(
+      '3 days of Plus: added to your membership'
+    )
     expect(
       formatMembershipResult({ ...part, grantedDays: 0, outcome: 'capped' })
     ).toBe('3 days of Plus: 30-day limit reached')
@@ -1396,7 +1442,7 @@ describe('membership prize results', () => {
         grantedDays: 0,
         outcome: 'skipped',
       })
-    ).toBe('7 days of your membership: needs a paid membership')
+    ).toBe("We'll add 7 days to your next membership.")
     // Skipped because the account could no longer be paid.
     expect(
       formatMembershipResult({ ...part, grantedDays: 0, outcome: 'skipped' })
@@ -1409,6 +1455,48 @@ describe('membership prize results', () => {
         outcome: 'started',
       })
     ).toBe('1 day of Pro: started')
+  })
+
+  it('keeps each paid tier and start slot and omits the superseded date', () => {
+    const part = {
+      tier: 'basic',
+      days: 1,
+      grantedDays: 1,
+      outcome: 'applied',
+    } as const
+    const extension = {
+      kind: 'extension',
+      tier: 'basic',
+      durationMs: DAY_MS,
+      autoRenew: true,
+      renewalDue: false,
+    } as const
+    const pro = {
+      ...extension,
+      paidTier: 'plus',
+      appliedMs: 4.8 * HOUR_MS,
+    } as const
+    const premium = {
+      ...extension,
+      paidTier: 'premium',
+      appliedMs: 1.2 * HOUR_MS,
+      expiresTime: Date.UTC(2026, 11, 18, 12),
+    } as const
+    const free = { kind: 'free', tier: 'basic', durationMs: DAY_MS } as const
+    const summary = summarizeMembershipResults([
+      { ...part, benefit: pro },
+      { ...part, benefit: premium },
+      { ...part, benefit: pro },
+      { ...part, outcome: 'started', benefit: { ...free, startsNow: true } },
+      { ...part, outcome: 'started', benefit: { ...free, startsNow: false } },
+    ])
+    expect(summary.map(formatMembershipResult)).toEqual([
+      '1 day of free Plus started.',
+      '1 day of free Plus after your current free days.',
+      '+9.6 hours to your Pro.',
+      '+1.2 hours to your Premium. It now renews Dec 18.',
+    ])
+    expect(summary.reduce((total, p) => total + p.grantedDays, 0)).toBe(5)
   })
 
   it('add up parts that share a tier and an outcome, best tier first', () => {
@@ -1456,7 +1544,7 @@ describe('membership prize results', () => {
     ).toBe('3 days of Plus: saved for later (1 day)')
     expect(
       formatMembershipResult({ ...part, grantedDays: 0.01, outcome: 'started' })
-    ).toBe('3 days of Plus: started (under 0.1 days)')
+    ).toBe('3 days of Plus: started (0.2 hours)')
     expect(
       formatMembershipResult({ ...part, grantedDays: NaN, outcome: 'started' })
     ).toBe('3 days of Plus: started')
@@ -1474,6 +1562,16 @@ describe('onboarding milestones', () => {
   const newcomer = claim('account-age', 'newcomer')
   const toClaim = (m: (typeof ONBOARDING_MILESTONES)[number]) =>
     claim(m.definition.id, m.milestone.id)
+
+  it('offers Member once even when paid months keep growing', () => {
+    const stats = { ...zero, paidMembership: 4 }
+    const ready = getClaimableOnboardingMilestones(stats, [newcomer])
+    const { newKeys } = selectTrophyUnlockToasts(ready, new Set())
+    expect(newKeys).toEqual(['starter-membership/member'])
+    const claims = [newcomer, claim('starter-membership', 'member')]
+    expect(getClaimableOnboardingMilestones(stats, claims)).toEqual([])
+    expect(getClaimableMilestones({ paidMembership: 5 }, claims)).toEqual([])
+  })
 
   it('starts with Newcomer and lists only unclaimed reached milestones in the onboarding order', () => {
     const ids = (stats: StarterStats | null, claims: TrophyClaim[]) =>

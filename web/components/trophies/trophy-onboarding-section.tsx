@@ -8,9 +8,9 @@ import {
   TrophyMilestoneRef,
   TrophyPrizeAccount,
   getClaimableOnboardingMilestones,
-  getOwnMilestonePrize,
   getRemainingOnboardingMilestones,
   getStarterMilestoneHint,
+  isTrophyPrizePaused,
 } from 'common/trophies'
 import { usePersistentInMemoryState } from 'client-common/hooks/use-persistent-in-memory-state'
 import { Button } from 'web/components/buttons/button'
@@ -18,7 +18,13 @@ import { track } from 'web/lib/service/analytics'
 import { FollowTopicsModal } from './follow-topics-modal'
 import { TrophyBadgeImage } from './trophy-badge-image'
 import { TrophyCtaButton } from './trophy-cta-button'
-import { TrophyPrizeChip } from './trophy-prize-chip'
+import {
+  getTrophyRowPrize,
+  membershipPreviewStatus,
+  PausedTrophyPrize,
+  RetryMembershipPreview,
+  TrophyPrizeChip,
+} from './trophy-prize-chip'
 
 export function TrophyOnboardingSection(props: {
   userId: string
@@ -103,64 +109,84 @@ export function TrophyOnboardingSection(props: {
         )}
       </div>
       <ul className="divide-ink-100 divide-y" aria-live="polite">
-        {(next ? [next] : ready).map(({ definition, milestone }) => (
-          <li
-            key={`${definition.id}/${milestone.id}`}
-            className="flex flex-wrap items-center gap-x-3 gap-y-2 py-2"
-          >
-            <span className={next ? 'opacity-50 grayscale' : undefined}>
-              <TrophyBadgeImage
-                trophyId={definition.id}
-                milestone={milestone}
-                className="h-12 w-12"
-                emojiClassName="text-3xl"
-              />
-            </span>
-            <div className="min-w-28 flex-1">
-              <div className="text-ink-900 text-sm font-semibold">
-                {milestone.name}
-              </div>
-              {prizeAccount && (
-                <TrophyPrizeChip
-                  className="mt-0.5"
-                  prize={getOwnMilestonePrize(
-                    definition,
-                    milestone,
-                    rewarded,
-                    prizeAccount
-                  )}
+        {(next ? [next] : ready).map(({ definition, milestone }) => {
+          const prize =
+            prizeAccount &&
+            getTrophyRowPrize(
+              definition,
+              milestone,
+              rewarded,
+              prizeAccount,
+              !next
+            )
+          const prizePaused = isTrophyPrizePaused(
+            definition,
+            milestone,
+            rewarded,
+            prizeAccount
+          )
+          return (
+            <li
+              key={`${definition.id}/${milestone.id}`}
+              className="flex flex-wrap items-center gap-x-3 gap-y-2 py-2"
+            >
+              <span className={next ? 'opacity-50 grayscale' : undefined}>
+                <TrophyBadgeImage
+                  trophyId={definition.id}
+                  milestone={milestone}
+                  className="h-12 w-12"
+                  emojiClassName="text-3xl"
                 />
+              </span>
+              <div className="min-w-28 flex-1">
+                <div className="text-ink-900 text-sm font-semibold">
+                  {milestone.name}
+                </div>
+                {prizePaused && <PausedTrophyPrize className="mt-0.5" />}
+                {prize && !prizePaused && (
+                  <TrophyPrizeChip
+                    account={prizeAccount}
+                    className="mt-0.5"
+                    prize={prize}
+                  />
+                )}
+                {!!prize?.membership.length && prizeAccount?.grantsError && (
+                  <RetryMembershipPreview />
+                )}
+              </div>
+              {next ? (
+                <TrophyCtaButton
+                  definition={definition}
+                  source="next trophy"
+                  onFollowTopics={() => setTopicsOpen(true)}
+                />
+              ) : (
+                <Button
+                  size="sm"
+                  disabled={
+                    !!claimingId ||
+                    !!(prize && membershipPreviewStatus(prize, prizeAccount))
+                  }
+                  onClick={() => onClaim(definition.id, milestone.id)}
+                  aria-label={`Claim ${milestone.name}`}
+                >
+                  Claim
+                </Button>
               )}
-            </div>
-            {next ? (
-              <TrophyCtaButton
-                definition={definition}
-                source="next trophy"
-                onFollowTopics={() => setTopicsOpen(true)}
-              />
-            ) : (
-              <Button
-                size="sm"
-                disabled={!!claimingId}
-                onClick={() => onClaim(definition.id, milestone.id)}
-                aria-label={`Claim ${milestone.name}`}
-              >
-                Claim
-              </Button>
-            )}
-            {next && hint && (
-              <div className="w-full">
-                <p className="text-ink-600 text-sm">{hint.text}</p>
-                <progress
-                  aria-label={`${milestone.name} progress`}
-                  value={next.value}
-                  max={milestone.threshold}
-                  className="accent-primary-500 h-1.5 w-full"
-                />
-              </div>
-            )}
-          </li>
-        ))}
+              {next && hint && (
+                <div className="w-full">
+                  <p className="text-ink-600 text-sm">{hint.text}</p>
+                  <progress
+                    aria-label={`${milestone.name} progress`}
+                    value={next.value}
+                    max={milestone.threshold}
+                    className="accent-primary-500 h-1.5 w-full"
+                  />
+                </div>
+              )}
+            </li>
+          )
+        })}
       </ul>
       {topicsOpen && (
         <FollowTopicsModal

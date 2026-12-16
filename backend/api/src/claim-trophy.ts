@@ -27,6 +27,7 @@ import {
   requiresTrophyBackfill,
   starterTrophiesLaunched,
 } from 'common/trophies'
+import { previewMembershipPrize } from 'common/membership-prize'
 import { isEmptyPrizeTotal } from 'common/trophy-prizes'
 import { getBanTypesForAction, isUserBanned } from 'common/ban-utils'
 import { UserBan } from 'common/user'
@@ -95,7 +96,7 @@ export const claimTrophy: APIHandler<'claim-trophy'> =
         const toClaim = getMilestonesToClaim(def, milestoneId, value)
         if (toClaim) return toClaim
         const needed =
-          def.unit === 'league' || def.unit === 'years'
+          def.unit === 'league' || def.unit === 'years' || def.unit === 'months'
             ? formatTrophyValue(def, milestone.threshold)
             : `${milestone.threshold.toLocaleString()} ${def.unit}`
         throw new APIError(
@@ -341,6 +342,11 @@ async function getMembershipResults(
         days: m.days,
         grantedDays: 0,
         outcome: 'skipped',
+        benefit: previewMembershipPrize(
+          [m],
+          { standing: { membership: true } },
+          Date.now()
+        )[0],
       })
     ),
   ]

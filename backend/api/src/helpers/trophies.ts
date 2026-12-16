@@ -2,13 +2,11 @@ import { APIError, AuthedUser } from 'api/helpers/endpoint'
 import {
   TrophyClaim,
   TrophyMilestoneRef,
-  TrophyPaidPrize,
   getAutomaticClaims,
   getNoPrizeMilestones,
   mergeTrophyClaims,
   starterTrophiesLaunched,
 } from 'common/trophies'
-import { getRecordedPrize } from 'common/trophy-prizes'
 import { SupabaseDirectClient } from 'shared/supabase/init'
 
 // The page sends the profile it is changing. A session that switched accounts
@@ -94,51 +92,17 @@ export async function getRewardedMilestones(
   userId: string
 ): Promise<TrophyMilestoneRef[]> {
   const rows = await pg.manyOrNone<{ trophy_id: string; milestone_id: string }>(
-    `select trophy_id, milestone_id from user_trophy_rewards where user_id = $1`,
+    // Member has no mana or freezes. Until the grant exists, the owner
+    // can still collect it if access lapsed while settlement was queued.
+    `select trophy_id, milestone_id from user_trophy_rewards r where user_id = $1
+       and not (r.trophy_id = 'starter-membership' and r.membership_status = 'pending'
+         and not exists (select 1 from membership_grants g where g.user_id = r.user_id
+           and g.source = 'trophy' and g.source_id = r.trophy_id || '/' || r.milestone_id))`,
     [userId]
   )
   return rows.map((r) => ({
     trophyId: r.trophy_id,
     milestoneId: r.milestone_id,
-  }))
-}
-
-// What each paid milestone gave, for its owner's cards. Rows from before
-// prizes were recorded (starter mana on dev) have no amounts and are left out.
-export async function getPaidMilestonePrizes(
-  pg: SupabaseDirectClient,
-  userId: string
-): Promise<TrophyPaidPrize[]> {
-  const rows = await pg.manyOrNone<{
-    trophy_id: string
-    milestone_id: string
-    mana: string
-    freezes: number | null
-    membership_tier: string | null
-    membership_days: number | null
-    membership_status: string
-    membership_outcome: string | null
-    membership_granted_ms: string | null
-  }>(
-    `select trophy_id, milestone_id, mana, freezes, membership_tier,
-       membership_days, membership_status, membership_outcome,
-       membership_granted_ms
-     from user_trophy_rewards
-     where user_id = $1 and mana is not null`,
-    [userId]
-  )
-  return rows.map((r) => ({
-    trophyId: r.trophy_id,
-    milestoneId: r.milestone_id,
-    prize: getRecordedPrize({
-      mana: r.mana,
-      freezes: r.freezes,
-      membershipTier: r.membership_tier,
-      membershipDays: r.membership_days,
-      membershipStatus: r.membership_status,
-      membershipOutcome: r.membership_outcome,
-      membershipGrantedMs: r.membership_granted_ms,
-    }),
   }))
 }
 

@@ -10,6 +10,7 @@
 // getPrizeStanding. Legacy Charity pays nothing (Tod, 3 Dec).
 
 import type { EffectiveTier, SupporterTier } from 'common/supporter-config'
+import type { MembershipPrizePreview } from 'common/membership-prize'
 import type { TrophyTier } from 'common/trophies'
 import { DAY_MS } from 'common/util/time'
 
@@ -18,6 +19,8 @@ export type TrophyMembershipPrize = {
   // 'paid-tier' is the tier of the membership the account pays for (Member).
   tier: SupporterTier | 'paid-tier'
   days: number
+  // Present only in the owner's recorded prize history.
+  benefit?: MembershipPrizePreview
 }
 
 export type TrophyPrize = {
@@ -211,6 +214,7 @@ export function getRecordedPrize(row: {
   membershipStatus: string
   membershipOutcome: string | null
   membershipGrantedMs: number | string | null
+  benefit?: MembershipPrizePreview
 }): TrophyPrizeTotal {
   const mana = Number(row.mana)
   const freezes = Number(row.freezes ?? 0)
@@ -223,7 +227,7 @@ export function getRecordedPrize(row: {
       : row.membershipStatus !== 'granted'
       ? 0
       : Number.isFinite(grantedMs)
-      ? Math.round((grantedMs / DAY_MS) * 10) / 10
+      ? grantedMs / DAY_MS
       : row.membershipOutcome === 'capped'
       ? 0
       : Number(row.membershipDays ?? 0)
@@ -231,7 +235,10 @@ export function getRecordedPrize(row: {
   return {
     mana: isPositive(mana) ? Math.round(mana * 100) / 100 : 0,
     freezes: isPositive(freezes) ? Math.floor(freezes) : 0,
-    membership: owed && tier && isPositive(days) ? [{ tier, days }] : [],
+    membership:
+      owed && tier
+        ? [{ tier, days, ...(row.benefit && { benefit: row.benefit }) }]
+        : [],
   }
 }
 

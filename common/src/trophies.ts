@@ -22,7 +22,17 @@ import {
   getEffectiveBonusMultiplier,
   resolveEffectiveTier,
 } from 'common/supporter-config'
-import { MAX_FREE_MEMBERSHIP_HELD_MS } from 'common/membership-grants'
+import {
+  MembershipPrizeAccount,
+  MembershipPrizePreview,
+  membershipPrizeText,
+  membershipBenefitKey,
+  addMembershipBenefits,
+} from 'common/membership-prize'
+import {
+  formatMembershipDays,
+  MAX_FREE_MEMBERSHIP_HELD_MS,
+} from 'common/membership-grants'
 import {
   PrizeStanding,
   TrophyMembershipPrize,
@@ -101,7 +111,7 @@ export const CATEGORY_ORDER: TrophyCategory[] = [
 //   orders don't count (Tod, 29 Nov), nor quick orders that expire at once
 //   (slippage protection)
 //
-// From the account, each counted only as far as its top milestone:
+// From the account, counted up to the top milestone except for paid months:
 // - starterViews: markets whose page it has opened (user_contract_views),
 //   including those opened before signup. Easy to farm, and meant to be: it
 //   pays a little mana for looking around (Tod, 1 Dec)
@@ -112,7 +122,8 @@ export const CATEGORY_ORDER: TrophyCategory[] = [
 // - starterPopularMarkets: its public markets with
 //   STARTER_QUESTION_MIN_TRADERS traders or more
 // - starterReferrals: people who signed up with its referral since launch
-// - paidMembership: 1 once it has paid for a membership; free days don't count
+// - paidMembership: paid time in 30-day months, rounded once, at least 1
+//   for any paid period. Free grants never count.
 export const STARTER_STAT_KEYS = [
   'starterTrades',
   'starterMarkets',
@@ -143,17 +154,13 @@ export const EMPTY_STARTER_STATS: StarterStats = {
   starterReferrals: 0,
   paidMembership: 0,
 }
-// Starter stats only the account's owner may read: whether push is on is in
-// private_users, and whether it has paid for a membership is its own business.
-// get-user-trophies is public, so other callers get getPublicStarterStats.
+// These milestones must be claimed by the owner before they become public.
 export const PRIVATE_STARTER_STAT_KEYS: readonly StarterStatKey[] = [
   'pushEnabled',
   'paidMembership',
 ]
-// Counts other callers see only as far as the account's claims show. Market
-// views are private (user_contract_views is readable only by its owner), so
-// the live count would show each new market opened. A claim of a views
-// milestone is fine to show, so unlike the keys above its claims stay public.
+// Market views are private too. The backfill and public receipts must not
+// reveal any of these milestones before the owner claims them.
 export const HIDDEN_STARTER_STAT_KEYS: readonly StarterStatKey[] = [
   ...PRIVATE_STARTER_STAT_KEYS,
   'starterViews',
@@ -417,10 +424,11 @@ export const TROPHY_DEFINITIONS: TrophyDefinition[] = [
     description: 'Buy a Manifold membership',
     howTo: 'Pick Plus, Pro or Premium on the Membership page.',
     link: { text: 'See memberships', href: '/membership' },
-    about: "Free membership days don't count.",
+    about:
+      "Counts the months you've paid for. Free membership days don't count.",
     category: 'starter',
     statKey: 'paidMembership',
-    unit: 'memberships',
+    unit: 'months',
     milestones: [m('member', 'Member', '\u{1F4B3}', 1, 'gold')],
   },
   {
@@ -781,14 +789,20 @@ export function getTrophyDisplayStats(
     | {
         ranks: TrophyRank[]
         starter: StarterStats | null
+        claims: TrophyClaim[]
+        memberMonths?: number
         storedPeakNetWorth: number | null
       }
     | undefined
 ): TrophyStats {
   const held = trophies?.ranks.find((rank) => rank.trophyId === 'net-worth')
+  const starter =
+    trophies &&
+    (trophies.starter ??
+      getPublicStarterStats(trophies.claims, trophies.memberMonths))
   return {
     ...achievements,
-    ...trophies?.starter,
+    ...starter,
     peakNetWorth: getNetWorthPeak(
       achievements?.peakNetWorth,
       trophies?.storedPeakNetWorth,
@@ -1011,24 +1025,20 @@ export function withoutUnstartedRetired(
   })
 }
 
-/**
- * Starter stats as anyone may see them. A private stat shows only what the
- * account's claims already show in public: the highest threshold it has
- * claimed on the trophies that measure it, or 0.
- */
+// Visitor cards and pins can show the highest threshold already public in
+// the claims. Only Member also publishes its live count after a claim.
 export function getPublicStarterStats(
-  stats: StarterStats,
-  claims: TrophyMilestoneRef[]
-): StarterStats {
-  const shown = { ...stats }
-  for (const key of HIDDEN_STARTER_STAT_KEYS) {
-    const claimed = TROPHY_DEFINITIONS.filter(
-      (d) => isStarterTrophy(d) && d.statKey === key
-    ).flatMap((d) => {
-      const ids = getClaimedMilestoneIds(claims, d.id)
-      return d.milestones.filter((m) => ids.has(m.id)).map((m) => m.threshold)
-    })
-    shown[key] = Math.max(0, ...claimed.filter((t) => Number.isFinite(t)))
+  claims: TrophyClaim[],
+  memberMonths?: number
+): TrophyStats {
+  const shown: TrophyStats = {}
+  for (const def of starterDefinitions) {
+    const claimed = getHighestClaimedMilestone(def, claims)
+    if (!claimed) continue
+    const value =
+      def.statKey === 'paidMembership' ? memberMonths : claimed.threshold
+    if (value != null && Number.isSafeInteger(value) && value >= 0)
+      shown[def.statKey] = value
   }
   return shown
 }
@@ -1055,8 +1065,8 @@ export function getPublicRewarded(
   )
 }
 
-/** The top milestone threshold of a starter stat: counting past it changes
- * nothing, so the live count can stop there. 0 if no trophy measures it. */
+/** The top milestone threshold, or 0 if no trophy measures it.
+ * Member keeps displaying paid months beyond this threshold. */
 export function getStarterStatCap(key: StarterStatKey): number {
   const thresholds = TROPHY_DEFINITIONS.filter(
     (d) => isStarterTrophy(d) && d.statKey === key
@@ -1114,7 +1124,7 @@ export const getPaidEntitlements = (
 
 // Who is collecting. Newcomer pays new accounts differently, and standing
 // reduces what flagged and bonus-blocked accounts get.
-export type TrophyPrizeAccount = {
+export type TrophyPrizeAccount = MembershipPrizeAccount & {
   // Only Newcomer uses the signup date to decide the prize.
   isStarterAccount: boolean
   // Milestones that pay it nothing (getNoPrizeMilestones), even when a
@@ -1125,6 +1135,13 @@ export type TrophyPrizeAccount = {
   // out, no limit is applied here (claim-trophy applies it when paying).
   freezeRoom?: number
 }
+
+/** Whether the account's standing lets it collect anything at all. */
+export const collectsTrophyPrizes = (account: TrophyPrizeAccount | undefined) =>
+  !!account &&
+  (account.standing.manaMultiplier > 0 ||
+    account.standing.freezes ||
+    account.standing.membership)
 
 /**
  * Trophy freezes stop at 30 held, on every trophy (Tod, 29 Nov). The shop's
@@ -1253,6 +1270,21 @@ export function getOwnMilestonePrize(
   )
 }
 
+/** Would this milestone itself pay if only the owner's standing changed? */
+export function isTrophyPrizePaused(
+  definition: TrophyDefinition,
+  milestone: TrophyMilestone,
+  rewarded: TrophyMilestoneRef[],
+  account: TrophyPrizeAccount | undefined
+): boolean {
+  if (!account || collectsTrophyPrizes(account)) return false
+  const fullPrize = getOwnMilestonePrize(definition, milestone, rewarded, {
+    ...account,
+    standing: getTrophyPrizeStanding('free'),
+  })
+  return !isEmptyPrizeTotal(fullPrize)
+}
+
 // Stay in the Loop replaces the push notification bonus older accounts were
 // paid (PUSH_NOTIFICATION_BONUS). An account that already has that bonus is
 // paid no mana for this milestone: claim-trophy checks.
@@ -1262,7 +1294,7 @@ export const PUSH_BONUS_MILESTONE: TrophyMilestoneRef = {
 }
 
 // How the membership days of a paid prize ended up.
-// - started: running now. banked: saved, they start later.
+// - started: running now. banked: saved for later. applied: extended paid time.
 // - capped: the account already holds the most free days allowed.
 // - duplicate: granted by an earlier attempt that has since run out.
 // - pending: not granted yet; the claim and the scheduler retry it.
@@ -1272,6 +1304,7 @@ export const PUSH_BONUS_MILESTONE: TrophyMilestoneRef = {
 export type TrophyMembershipOutcome =
   | 'started'
   | 'banked'
+  | 'applied'
   | 'capped'
   | 'duplicate'
   | 'pending'
@@ -1283,6 +1316,8 @@ export type TrophyMembershipResult = {
   // Fewer than `days` when the holding cap cut the grant short.
   grantedDays: number
   outcome: TrophyMembershipOutcome
+  // The grant's actual disposition, including the paid tier and converted time.
+  benefit?: MembershipPrizePreview
 }
 
 /** What a claim paid, as claim-trophy returns it. */
@@ -1305,6 +1340,7 @@ const MEMBERSHIP_CAP_DAYS = MAX_FREE_MEMBERSHIP_HELD_MS / DAY_MS
 const MEMBERSHIP_OUTCOME_TEXT: Record<TrophyMembershipOutcome, string> = {
   started: 'started',
   banked: 'saved for later',
+  applied: 'added to your membership',
   capped: `${MEMBERSHIP_CAP_DAYS}-day limit reached`,
   duplicate: 'already added',
   pending: 'on its way',
@@ -1320,6 +1356,7 @@ const MEMBERSHIP_TIER_DISPLAY_ORDER: TrophyMembershipPrize['tier'][] = [
 const MEMBERSHIP_OUTCOME_DISPLAY_ORDER: TrophyMembershipOutcome[] = [
   'started',
   'banked',
+  'applied',
   'pending',
   'capped',
   'duplicate',
@@ -1334,7 +1371,11 @@ export function summarizeMembershipResults(
   results: TrophyMembershipResult[]
 ): TrophyMembershipResult[] {
   const groups = Object.values(
-    groupBy(results, (r) => `${r.tier}/${r.outcome}`)
+    groupBy(results, (r) =>
+      [r.tier, r.outcome, r.benefit && membershipBenefitKey(r.benefit)].join(
+        '/'
+      )
+    )
   )
   return sortBy(
     groups.map((group) => ({
@@ -1344,6 +1385,9 @@ export function summarizeMembershipResults(
         Number.isFinite(r.grantedDays) ? r.grantedDays : 0
       ),
       outcome: group[0].outcome,
+      benefit: group[0].benefit
+        ? group.map((r) => r.benefit!).reduce(addMembershipBenefits)
+        : undefined,
     })),
     (r) => MEMBERSHIP_TIER_DISPLAY_ORDER.indexOf(r.tier),
     (r) => MEMBERSHIP_OUTCOME_DISPLAY_ORDER.indexOf(r.outcome)
@@ -1359,7 +1403,11 @@ export const toPrizeTotal = (prize: TrophyClaimPrize): TrophyPrizeTotal => ({
 
 /** One short line per membership part, e.g. "3 days of Plus: started". */
 export function formatMembershipResult(result: TrophyMembershipResult) {
-  const { tier, days, grantedDays, outcome } = result
+  const { tier, days, grantedDays, outcome, benefit } = result
+  if (benefit) return membershipPrizeText(benefit).claimed
+  if (tier === 'paid-tier' && outcome === 'skipped')
+    return membershipPrizeText({ kind: 'subscribe', durationMs: days * DAY_MS })
+      .claimed
   const [label] = formatPrizeParts({
     mana: 0,
     freezes: 0,
@@ -1370,7 +1418,7 @@ export function formatMembershipResult(result: TrophyMembershipResult) {
       ? 'not added'
       : MEMBERSHIP_OUTCOME_TEXT[outcome]
   const cut =
-    (outcome === 'started' || outcome === 'banked') &&
+    (outcome === 'started' || outcome === 'banked' || outcome === 'applied') &&
     Number.isFinite(grantedDays) &&
     grantedDays > 0 &&
     grantedDays < days
@@ -1378,11 +1426,7 @@ export function formatMembershipResult(result: TrophyMembershipResult) {
   // Rounded down, so a cut grant never reads as the full prize. Since 29 Nov
   // trophy days skip the holding cap, so a short grant is an older capped one
   // or the rest of one that ended early; the reason isn't shown.
-  const granted = Math.floor(grantedDays * 10) / 10
-  const amount =
-    granted < 0.1
-      ? 'under 0.1 days'
-      : `${granted} ${granted === 1 ? 'day' : 'days'}`
+  const amount = formatMembershipDays(Math.round(grantedDays * DAY_MS))
   return `${label}: ${text} (${amount})`
 }
 
@@ -1889,6 +1933,12 @@ export function formatTrophyValue(
   rounding: 'down' | 'up' = 'down'
 ): string {
   const round = rounding === 'up' ? Math.ceil : Math.floor
+  if (def.unit === 'months') {
+    const months = Number.isFinite(value) ? Math.max(0, round(value)) : 0
+    return `${months.toLocaleString('en-US')} ${
+      months === 1 ? 'month' : 'months'
+    }`
+  }
   if (def.unit === 'league') {
     const level = Number.isFinite(value) ? Math.max(0, Math.floor(value)) : 0
     return leagueNames[level] ?? `${level - 4} ${mastersUnit(level - 4)}`
